@@ -73,8 +73,8 @@ fn seal(
     let mut reads_rest = false;
     for (at, inst) in body.iter_mut().enumerate() {
         check(at, &inst.op)?;
-        // Validation alone installs a typed handler.
-        if !install_typed(inst) && audited::is_typed(inst.handler) {
+        // Validation alone installs a typed handler (in `handler` or `kernel`).
+        if !install_typed(inst) && (audited::is_typed(inst.handler) || audited::is_typed(inst.kernel)) {
             return Err(Refusal::Typed { at });
         }
         reads_rest |= observes(&inst.op);
@@ -173,9 +173,18 @@ fn install_typed(inst: &mut Inst) -> bool {
             inst.c = narrow(start);
             inst.handler = audited::t_map_next;
         }
-        // A late binding's or a capture cell's registers, as wide operands,
-        // and the symbol slot it names, if any: an op with one register
-        // names it twice.
+        Op::Closure(dest, function, site) => {
+            (inst.a, inst.b, inst.c) = (dest, function, narrow(site));
+            inst.handler = audited::t_closure;
+        }
+        Op::Direct(..) | Op::Sealed(..) => return install_call(inst),
+        _ => return install_vars(inst),
+    }
+    true
+}
+/// Install a `Vars` typed handler for binding, global-write, and cell ops.
+fn install_vars(inst: &mut Inst) -> bool {
+    match inst.op {
         Op::BindLate(slot, cell) => vars(inst, audited::t_bind_late, (cell, cell, slot)),
         Op::UnbindLate(cell) => vars(inst, audited::t_unbind_late, (cell, cell, 0)),
         Op::ReadLate(a, cell, slot) => vars(inst, audited::t_read_late, (a, cell, slot)),
@@ -183,14 +192,35 @@ fn install_typed(inst: &mut Inst) -> bool {
         Op::WriteLate(cell, b, slot) => vars(inst, audited::t_write_late, (cell, b, slot)),
         Op::ReadCell(a, cell) => vars(inst, audited::t_read_cell, (a, cell, 0)),
         Op::WriteCell(cell, b) => vars(inst, audited::t_write_cell, (cell, b, 0)),
-        Op::Sealed(a, _, d, argc) => {
-            let Some(typed) = typed_kernel(inst.value, argc) else { return false };
-            (inst.a, inst.d, inst.e) = (a, d, narrow(argc));
-            return kernel_bytes(inst, typed);
-        }
+        Op::Cell(a) => vars(inst, audited::t_cell, (a, a, 0)),
+        Op::SetGlobal(slot, reg) => vars(inst, audited::t_assign_global, (reg, reg, slot)),
+        Op::Bind(slot, reg) => vars(inst, audited::t_bind, (reg, reg, slot)),
+        Op::Unbind(n) => vars(inst, audited::t_unbind, (0, 0, n)),
         _ => return false,
     }
     true
+}
+/// Install a typed kernel handler for `Op::Sealed` or specialized `Op::Direct`.
+fn install_call(inst: &mut Inst) -> bool {
+    match inst.op {
+        Op::Sealed(a, _, d, argc) => {
+            (inst.a, inst.d, inst.e) = (a, d, narrow(argc));
+            if let Some(typed) = typed_kernel(inst.value, argc) && kernel_bytes(inst, typed) {
+                return true;
+            }
+            let Some(k) = kernel(inst.value, argc) else { return false };
+            inst.handler = k;
+            true
+        }
+        Op::Direct(a, b, d, argc) => {
+            let Some(k) = kernel(inst.value, argc) else { return false };
+            (inst.a, inst.b, inst.d, inst.e) = (a, b, d, narrow(argc));
+            inst.kernel = k;
+            inst.handler = audited::t_direct_kernel;
+            true
+        }
+        _ => false,
+    }
 }
 /// OP's handler on a frame whose operands A, B and D fit a byte, that is
 /// TYPED, else WIDE, either with the bytes `Inst` keeps for it.
@@ -208,29 +238,116 @@ fn vars(i: &mut Inst, handler: Handler, (a, b, slot): (usize, usize, usize)) {
     (i.a, i.b, i.c) = (a, b, narrow(slot));
     i.handler = handler;
 }
-/// The typed fast path (`threaded_hot.rs`) of `kernel(TARGET, ARGC)`, if it
+/// The specialized wide/direct typed handler (`Prim`) for calling primitive
+/// TARGET with ARGC arguments, if one exists.
+pub(super) fn kernel(target: Value, argc: usize) -> Option<Handler> {
+    if let Some(d) = prim::generated(target) {
+        return generated_kernel(d.name, argc);
+    }
+    legacy_kernel(prim::legacy(target)?, argc)
+}
+/// Wide/direct typed handler for a generated primitive NAME and ARGC.
+fn generated_kernel(name: &str, argc: usize) -> Option<Handler> {
+    Some(match (name, argc) {
+        ("insert", 1) => audited::t_insert_string,
+        ("listp", 1) => audited::t_listp,
+        ("numberp", 1) => audited::t_numberp,
+        ("%", 2) => audited::t_remainder,
+        ("cdr-safe", 1) => audited::t_cdr_safe,
+        ("nconc", 2) => audited::t_nconc2,
+        ("plist-get", 2) => audited::t_plist_get,
+        ("symbol-function", 1) => audited::t_symbol_function,
+        (">", 2) => audited::t_greater_wide,
+        ("<=", 2) => audited::t_less_equal_wide,
+        (">=", 2) => audited::t_greater_equal_wide,
+        ("nthcdr", 2) => audited::t_nthcdr,
+        ("current-buffer", 0) => audited::t_current_buffer,
+        ("point", 0) => audited::t_point,
+        ("point-min", 0) => audited::t_point_min,
+        ("point-max", 0) => audited::t_point_max,
+        ("buffer-size", 0 | 1) => audited::t_buffer_size,
+        ("goto-char", 1) => audited::t_goto_char,
+        ("char-after", 0 | 1) => audited::t_char_after,
+        ("char-before", 0 | 1) => audited::t_char_before,
+        ("following-char", 0) => audited::t_following_char,
+        ("preceding-char", 0) => audited::t_preceding_char,
+        ("bobp", 0) => audited::t_bobp,
+        ("eobp", 0) => audited::t_eobp,
+        ("bolp", 0) => audited::t_bolp,
+        ("eolp", 0) => audited::t_eolp,
+        ("forward-char", 0 | 1) => audited::t_forward_char,
+        ("backward-char", 0 | 1) => audited::t_backward_char,
+        _ => return None,
+    })
+}
+/// Wide/direct typed handler for a legacy `Primitive` P and ARGC.
+fn legacy_kernel(p: Primitive, argc: usize) -> Option<Handler> {
+    Some(match (p, argc) {
+        (Primitive::Car, 1) => audited::t_car_wide,
+        (Primitive::Cdr, 1) => audited::t_cdr_wide,
+        (Primitive::Null, 1) => audited::t_null_wide,
+        (Primitive::Eq, 2) => audited::t_eq_wide,
+        (Primitive::Memq, 2) => audited::t_memq,
+        (Primitive::Assq, 2) => audited::t_assq,
+        (Primitive::Nth, 2) => audited::t_nth,
+        (Primitive::Setcar, 2) => audited::t_setcar,
+        (Primitive::Setcdr, 2) => audited::t_setcdr,
+        (Primitive::Add, 2) => audited::t_add_wide,
+        (Primitive::Sub, 2) => audited::t_sub_wide,
+        (Primitive::Mul, 2) => audited::t_mul_wide,
+        (Primitive::Inc, 1) => audited::t_inc_wide,
+        (Primitive::Dec, 1) => audited::t_dec_wide,
+        (Primitive::Less, 2) => audited::t_less_wide,
+        (Primitive::Equal, 2) => audited::t_equal_wide,
+        (Primitive::Cons, 2) => audited::t_cons,
+        (Primitive::Div, 2) => audited::t_divide_wide,
+        (Primitive::Max, 2) => audited::t_max,
+        (Primitive::Min, 2) => audited::t_min,
+        (Primitive::Aset, 3) => audited::t_aset,
+        (Primitive::DeepEqual, 2) => audited::t_deep_equal,
+        (Primitive::Member, 2) => audited::t_member,
+        (Primitive::Get, 2) => audited::t_get,
+        (Primitive::List, _) => audited::t_list,
+        (Primitive::Consp, 1) => audited::t_consp_wide,
+        (Primitive::Symbolp, 1) => audited::t_symbolp,
+        (Primitive::Stringp, 1) => audited::t_stringp,
+        (Primitive::Integerp, 1) => audited::t_integerp,
+        (Primitive::CarSafe, 1) => audited::t_car_safe,
+        (Primitive::SymbolValue, 1) => audited::t_symbol_value,
+        (Primitive::Aref, 2) => audited::t_sequence_read,
+        (Primitive::Length, 1) => audited::t_length,
+        (Primitive::MatchBeginning, 1) => audited::t_match_beginning,
+        (Primitive::MatchEnd, 1) => audited::t_match_end,
+        _ => return None,
+    })
+}
+/// The byte-window typed fast path (`Kernel`) of `kernel(TARGET, ARGC)`, if it
 /// has one, X at D and Y at D+1 in a window, and the handler of its other
 /// cases: the general path the kernel would reach after its own fast test,
 /// so a case the typed handler leaves is not tested twice.
 pub(super) fn typed_kernel(target: Value, argc: usize) -> Option<(Handler, Handler)> {
-    use super::numbers::op;
-    use super::{not_fixnums, traversal};
     if let Some(d) = prim::generated(target) {
-        return matches!((d.name, argc), (">", 2))
-            .then_some((audited::t_greater as Handler, not_fixnums::<{ op::GREATER }> as Handler));
+        return Some(match (d.name, argc) {
+            (">", 2) => (audited::t_greater, audited::t_not_fixnums_greater),
+            ("<=", 2) => (audited::t_less_equal, audited::t_not_fixnums_less_equal),
+            (">=", 2) => (audited::t_greater_equal, audited::t_not_fixnums_greater_equal),
+            _ => return None,
+        });
     }
     Some(match (prim::legacy(target)?, argc) {
-        (Primitive::Car, 1) => (audited::t_car, traversal::mapped_car),
-        (Primitive::Cdr, 1) => (audited::t_cdr, traversal::mapped_cdr),
-        (Primitive::Null, 1) => (audited::t_null, traversal::null),
-        (Primitive::Eq, 2) => (audited::t_eq, traversal::eq),
-        (Primitive::Add, 2) => (audited::t_add, not_fixnums::<{ op::ADD }>),
-        (Primitive::Sub, 2) => (audited::t_sub, not_fixnums::<{ op::SUB }>),
-        (Primitive::Inc, 1) => (audited::t_inc, not_fixnums::<{ op::ADD }>),
-        (Primitive::Dec, 1) => (audited::t_dec, not_fixnums::<{ op::SUB }>),
-        (Primitive::Less, 2) => (audited::t_less, not_fixnums::<{ op::LESS }>),
-        (Primitive::Equal, 2) => (audited::t_equal, not_fixnums::<{ op::EQUAL }>),
-        (Primitive::Consp, 1) => (audited::t_consp, super::consp),
+        (Primitive::Car, 1) => (audited::t_car, audited::t_mapped_car),
+        (Primitive::Cdr, 1) => (audited::t_cdr, audited::t_mapped_cdr),
+        (Primitive::Null, 1) => (audited::t_null, audited::t_null_wide),
+        (Primitive::Eq, 2) => (audited::t_eq, audited::t_eq_wide),
+        (Primitive::Add, 2) => (audited::t_add, audited::t_not_fixnums_add),
+        (Primitive::Sub, 2) => (audited::t_sub, audited::t_not_fixnums_sub),
+        (Primitive::Mul, 2) => (audited::t_mul, audited::t_not_fixnums_mul),
+        (Primitive::Inc, 1) => (audited::t_inc, audited::t_not_fixnums_add),
+        (Primitive::Dec, 1) => (audited::t_dec, audited::t_not_fixnums_sub),
+        (Primitive::Less, 2) => (audited::t_less, audited::t_not_fixnums_less),
+        (Primitive::Equal, 2) => (audited::t_equal, audited::t_not_fixnums_equal),
+        (Primitive::Div, 2) => (audited::t_divide, audited::t_not_fixnums_div),
+        (Primitive::Consp, 1) => (audited::t_consp, audited::t_consp_wide),
         _ => return None,
     })
 }
@@ -381,6 +498,11 @@ mod tests {
         let mut outside = body.clone();
         outside[0] = lower(&vm, Op::WriteLate(width, 0, 0));
         assert_eq!(validate(&f, outside).err(), Some(Refusal::Register { at: 0, register: width, width }));
+        // A forged typed `kernel` on an unspecialized op is refused too.
+        let mut stray_kernel = body.clone();
+        stray_kernel[0] = lower(&vm, Op::Return(0));
+        stray_kernel[0].kernel = audited::t_cons;
+        assert_eq!(validate(&f, stray_kernel).err(), Some(Refusal::Typed { at: 0 }));
     }
 
     #[test]

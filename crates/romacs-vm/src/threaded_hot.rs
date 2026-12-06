@@ -8,7 +8,11 @@
 //! no `Drop` or address-taken local across it, so it compiles to a jump
 //! (`tools/check_threading.py` checks).
 #![forbid(unsafe_code)]
-use super::audited::{go, invoke, legacy, poll, slow, Branch, Bytes, Hot, Kernel, Map, Pc, Regs, Vars, Wides};
+use super::audited::{
+    direct_miss, go, invoke, invoke_direct, legacy, mapped_half, not_fixnums, poll, sealed, slow,
+    stop, Branch, Bytes, Closure, Direct, FloatOp, Hot, Kernel, Map, Pc, PointOp, Prim, Regs, Step,
+    ThroughOp, TraversalOp, TypePred, Vars, Wides,
+};
 use super::Value;
 
 macro_rules! truth {
@@ -151,11 +155,15 @@ fn one(_: &[Value; 257], _: Pc<'_, Kernel>) -> Value {
 }
 fixnums!(t_add, second, |x, y| x.0.cast_signed().checked_add((y.0 - 1).cast_signed()).map(|n| Value(n.cast_unsigned())));
 fixnums!(t_sub, second, |x, y| x.0.cast_signed().checked_sub((y.0 - 1).cast_signed()).map(|n| Value(n.cast_unsigned())));
+fixnums!(t_mul, second, |x, y| (x.0.cast_signed() >> 2).checked_mul(y.0.cast_signed() >> 2).and_then(Value::fixnum));
 fixnums!(t_inc, one, |x, _y| x.0.cast_signed().checked_add(4).map(|n| Value(n.cast_unsigned())));
 fixnums!(t_dec, one, |x, _y| x.0.cast_signed().checked_sub(4).map(|n| Value(n.cast_unsigned())));
 fixnums!(t_less, second, |x, y| Some(truth!(x.0.cast_signed() < y.0.cast_signed())));
 fixnums!(t_greater, second, |x, y| Some(truth!(x.0.cast_signed() > y.0.cast_signed())));
+fixnums!(t_less_equal, second, |x, y| Some(truth!(x.0.cast_signed() <= y.0.cast_signed())));
+fixnums!(t_greater_equal, second, |x, y| Some(truth!(x.0.cast_signed() >= y.0.cast_signed())));
 fixnums!(t_equal, second, |x, y| Some(truth!(x == y)));
+fixnums!(t_divide, second, |x, y| (x.0.cast_signed() >> 2).checked_div(y.0.cast_signed() >> 2).and_then(Value::fixnum));
 
 #[inline]
 pub(super) fn t_null<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f, Kernel>) -> Value {
@@ -262,3 +270,442 @@ pub(super) fn t_write_cell<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'
     e.set_capture_cell(i, value);
     go(e, r, pc.next())
 }
+#[inline]
+pub(super) fn t_cell<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f, Vars>) -> Value {
+    let value = *r.slot(&mut e, pc.wide_a());
+    let index = e.alloc_cell(value);
+    *r.slot(&mut e, pc.wide_a()) = Value::reference(index, 5);
+    go(e, r, pc.next())
+}
+#[inline]
+pub(super) fn t_assign_global<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f, Vars>) -> Value {
+    let value = *r.slot(&mut e, pc.wide_a());
+    if e.set_global_now(pc.slot(), value) {
+        return go(e, r, pc.next());
+    }
+    slow(e, r, pc)
+}
+#[inline]
+pub(super) fn t_bind<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f, Vars>) -> Value {
+    let value = *r.slot(&mut e, pc.wide_a());
+    match e.bind_step(pc.slot(), value) {
+        Step::Done => go(e, r, pc.next()),
+        Step::Slow => slow(e, r, pc),
+        Step::Stop(s) => stop(e, s),
+    }
+}
+#[inline]
+pub(super) fn t_unbind<'f>(mut e: Hot<'f, '_, '_>, r: Regs<'f>, pc: Pc<'f, Vars>) -> Value {
+    match e.unbind_step(pc.slot()) {
+        Step::Done => go(e, r, pc.next()),
+        Step::Slow => slow(e, r, pc),
+        Step::Stop(s) => stop(e, s),
+    }
+}
+#[inline]
+pub(super) fn t_closure<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f, Closure>) -> Value {
+    let value = e.make_closure(&r, pc.function(), pc.site());
+    *r.slot(&mut e, pc.dest()) = value;
+    go(e, r, pc.next())
+}
+/// A named call specialized to a kernel while its symbol slot's version holds.
+#[inline]
+pub(super) fn t_direct_kernel<'f>(e: Hot<'f, '_, '_>, r: Regs<'f>, pc: Pc<'f, Direct>) -> Value {
+    if e.slot_version_matches(pc.slot(), pc.version()) {
+        invoke_direct(e, r, pc)
+    } else {
+        direct_miss(e, r, pc)
+    }
+}
+
+/// A numeric kernel's non-fixnum fallback: `Vm::float_kernel`, else `sealed`.
+macro_rules! not_fixnums_handlers {
+    ($($name:ident => $op:ident),* $(,)?) => {$(
+        #[inline]
+        pub(super) fn $name<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f, Prim>) -> Value {
+            let Some(d0) = pc.arg(0) else { return sealed(e, r, pc); };
+            let x = *r.slot(&mut e, d0);
+            let y = pc.arg(1).map_or(Value(5), |d1| *r.slot(&mut e, d1));
+            let value = e.float_kernel(FloatOp::$op, x, y);
+            if value == Value::UNBOUND {
+                return sealed(e, r, pc);
+            }
+            *r.slot(&mut e, pc.dest()) = value;
+            go(e, r, pc.next())
+        }
+    )*};
+}
+not_fixnums_handlers!(
+    t_not_fixnums_add => Add,
+    t_not_fixnums_sub => Sub,
+    t_not_fixnums_mul => Mul,
+    t_not_fixnums_div => Div,
+    t_not_fixnums_less => Less,
+    t_not_fixnums_greater => Greater,
+    t_not_fixnums_less_equal => LessEqual,
+    t_not_fixnums_greater_equal => GreaterEqual,
+    t_not_fixnums_equal => Equal,
+);
+
+/// Wide/direct numeric kernels (`Prim`): fast fixnum path, float fallback out of line.
+macro_rules! fixnums_wide {
+    ($name:ident, $op:ident, unary, |$x:ident, $yv:ident| $body:expr) => {
+        #[inline]
+        pub(super) fn $name<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f, Prim>) -> Value {
+            let Some(d0) = pc.arg(0) else { return sealed(e, r, pc); };
+            let $x = *r.slot(&mut e, d0);
+            let $yv = Value(5);
+            if $x.0.wrapping_sub(1) & 3 != 0 {
+                return not_fixnums(e, r, pc, FloatOp::$op);
+            }
+            match $body {
+                Some(v) => {
+                    *r.slot(&mut e, pc.dest()) = v;
+                    go(e, r, pc.next())
+                }
+                None => sealed(e, r, pc),
+            }
+        }
+    };
+    ($name:ident, $op:ident, binary, |$x:ident, $yv:ident| $body:expr) => {
+        #[inline]
+        pub(super) fn $name<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f, Prim>) -> Value {
+            let (Some(d0), Some(d1)) = (pc.arg(0), pc.arg(1)) else { return sealed(e, r, pc); };
+            let $x = *r.slot(&mut e, d0);
+            let $yv = *r.slot(&mut e, d1);
+            if ($x.0.wrapping_sub(1) | $yv.0.wrapping_sub(1)) & 3 != 0 {
+                return not_fixnums(e, r, pc, FloatOp::$op);
+            }
+            match $body {
+                Some(v) => {
+                    *r.slot(&mut e, pc.dest()) = v;
+                    go(e, r, pc.next())
+                }
+                None => sealed(e, r, pc),
+            }
+        }
+    };
+}
+fixnums_wide!(t_add_wide, Add, binary, |x, y| x.0.cast_signed().checked_add((y.0 - 1).cast_signed()).map(|n| Value(n.cast_unsigned())));
+fixnums_wide!(t_sub_wide, Sub, binary, |x, y| x.0.cast_signed().checked_sub((y.0 - 1).cast_signed()).map(|n| Value(n.cast_unsigned())));
+fixnums_wide!(t_mul_wide, Mul, binary, |x, y| (x.0.cast_signed() >> 2).checked_mul(y.0.cast_signed() >> 2).and_then(Value::fixnum));
+fixnums_wide!(t_inc_wide, Add, unary, |x, _y| x.0.cast_signed().checked_add(4).map(|n| Value(n.cast_unsigned())));
+fixnums_wide!(t_dec_wide, Sub, unary, |x, _y| x.0.cast_signed().checked_sub(4).map(|n| Value(n.cast_unsigned())));
+fixnums_wide!(t_less_wide, Less, binary, |x, y| Some(truth!(x.0.cast_signed() < y.0.cast_signed())));
+fixnums_wide!(t_greater_wide, Greater, binary, |x, y| Some(truth!(x.0.cast_signed() > y.0.cast_signed())));
+fixnums_wide!(t_less_equal_wide, LessEqual, binary, |x, y| Some(truth!(x.0.cast_signed() <= y.0.cast_signed())));
+fixnums_wide!(t_greater_equal_wide, GreaterEqual, binary, |x, y| Some(truth!(x.0.cast_signed() >= y.0.cast_signed())));
+fixnums_wide!(t_equal_wide, Equal, binary, |x, y| Some(truth!(x == y)));
+fixnums_wide!(t_divide_wide, Div, binary, |x, y| (x.0.cast_signed() >> 2).checked_div(y.0.cast_signed() >> 2).and_then(Value::fixnum));
+
+/// Pure VM read kernels; UNBOUND hands the call to `sealed`.
+macro_rules! through_handlers {
+    (unary $($name:ident => $op:ident),* $(,)?) => {$(
+        #[inline]
+        pub(super) fn $name<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f, Prim>) -> Value {
+            let Some(d0) = pc.arg(0) else { return sealed(e, r, pc); };
+            let x = *r.slot(&mut e, d0);
+            let value = e.through(ThroughOp::$op, x, Value::NIL);
+            if value == Value::UNBOUND {
+                return sealed(e, r, pc);
+            }
+            *r.slot(&mut e, pc.dest()) = value;
+            go(e, r, pc.next())
+        }
+    )*};
+    (binary $($name:ident => $op:ident),* $(,)?) => {$(
+        #[inline]
+        pub(super) fn $name<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f, Prim>) -> Value {
+            let (Some(d0), Some(d1)) = (pc.arg(0), pc.arg(1)) else { return sealed(e, r, pc); };
+            let x = *r.slot(&mut e, d0);
+            let y = *r.slot(&mut e, d1);
+            let value = e.through(ThroughOp::$op, x, y);
+            if value == Value::UNBOUND {
+                return sealed(e, r, pc);
+            }
+            *r.slot(&mut e, pc.dest()) = value;
+            go(e, r, pc.next())
+        }
+    )*};
+}
+through_handlers!(binary
+    t_deep_equal => DeepEqual,
+    t_member => Member,
+    t_get => Get,
+    t_nthcdr => Nthcdr,
+);
+through_handlers!(unary
+    t_symbol_function => SymbolFunction,
+    t_symbol_value => SymbolValue,
+    t_match_beginning => MatchBeginning,
+    t_match_end => MatchEnd,
+);
+
+#[inline]
+pub(super) fn t_max<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f, Prim>) -> Value {
+    let (Some(d0), Some(d1)) = (pc.arg(0), pc.arg(1)) else { return sealed(e, r, pc); };
+    let (x, y) = (*r.slot(&mut e, d0), *r.slot(&mut e, d1));
+    if (x.0.wrapping_sub(1) | y.0.wrapping_sub(1)) & 3 != 0 {
+        return sealed(e, r, pc);
+    }
+    *r.slot(&mut e, pc.dest()) = if y.0.cast_signed() > x.0.cast_signed() { y } else { x };
+    go(e, r, pc.next())
+}
+#[inline]
+pub(super) fn t_min<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f, Prim>) -> Value {
+    let (Some(d0), Some(d1)) = (pc.arg(0), pc.arg(1)) else { return sealed(e, r, pc); };
+    let (x, y) = (*r.slot(&mut e, d0), *r.slot(&mut e, d1));
+    if (x.0.wrapping_sub(1) | y.0.wrapping_sub(1)) & 3 != 0 {
+        return sealed(e, r, pc);
+    }
+    *r.slot(&mut e, pc.dest()) = if y.0.cast_signed() < x.0.cast_signed() { y } else { x };
+    go(e, r, pc.next())
+}
+#[inline]
+pub(super) fn t_aset<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f, Prim>) -> Value {
+    let (Some(d0), Some(d1), Some(d2)) = (pc.arg(0), pc.arg(1), pc.arg(2)) else {
+        return sealed(e, r, pc);
+    };
+    let (array, index, value) = (*r.slot(&mut e, d0), *r.slot(&mut e, d1), *r.slot(&mut e, d2));
+    if !e.aset(array, index, value) {
+        return sealed(e, r, pc);
+    }
+    *r.slot(&mut e, pc.dest()) = value;
+    go(e, r, pc.next())
+}
+#[inline]
+pub(super) fn t_length<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f, Prim>) -> Value {
+    let Some(d0) = pc.arg(0) else { return sealed(e, r, pc); };
+    let x = *r.slot(&mut e, d0);
+    let value = if x != Value::NIL && x.0 & 7 != 3 {
+        e.sequence_read(x, Value::NIL, 1)
+    } else {
+        e.list_length(x)
+    };
+    if value == Value::UNBOUND {
+        return sealed(e, r, pc);
+    }
+    *r.slot(&mut e, pc.dest()) = value;
+    go(e, r, pc.next())
+}
+#[inline]
+pub(super) fn t_list<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f, Prim>) -> Value {
+    let mut tail = Value::NIL;
+    for at in (0..pc.argc()).rev() {
+        if let Some(arg) = pc.arg(at) {
+            let item = *r.slot(&mut e, arg);
+            tail = e.alloc_cons(item, tail);
+        }
+    }
+    *r.slot(&mut e, pc.dest()) = tail;
+    go(e, r, pc.next())
+}
+#[inline]
+pub(super) fn t_insert_string<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f, Prim>) -> Value {
+    let Some(d0) = pc.arg(0) else { return sealed(e, r, pc); };
+    let s = *r.slot(&mut e, d0);
+    match e.quiet_insert(s) {
+        None => sealed(e, r, pc),
+        Some(false) => e.fail("an insertion's undo record or deactivate-mark failed"),
+        Some(true) => {
+            *r.slot(&mut e, pc.dest()) = Value::NIL;
+            go(e, r, pc.next())
+        }
+    }
+}
+#[inline]
+pub(super) fn t_remainder<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f, Prim>) -> Value {
+    let (Some(d0), Some(d1)) = (pc.arg(0), pc.arg(1)) else { return sealed(e, r, pc); };
+    let (x, y) = (*r.slot(&mut e, d0), *r.slot(&mut e, d1));
+    let divisor = y.0.cast_signed() >> 2;
+    if !x.tag_is(1) || !y.tag_is(1) || divisor == 0 {
+        return sealed(e, r, pc);
+    }
+    let Some(rem) = Value::fixnum((x.0.cast_signed() >> 2) % divisor) else {
+        return sealed(e, r, pc);
+    };
+    *r.slot(&mut e, pc.dest()) = rem;
+    go(e, r, pc.next())
+}
+#[inline]
+pub(super) fn t_sequence_read<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f, Prim>) -> Value {
+    let Some(d0) = pc.arg(0) else { return sealed(e, r, pc); };
+    let x = *r.slot(&mut e, d0);
+    let y = pc.arg(1).map_or(Value::NIL, |d1| *r.slot(&mut e, d1));
+    let value = e.sequence_read(x, y, pc.argc());
+    if value == Value::UNBOUND {
+        return sealed(e, r, pc);
+    }
+    *r.slot(&mut e, pc.dest()) = value;
+    go(e, r, pc.next())
+}
+#[inline]
+pub(super) fn t_nconc2<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f, Prim>) -> Value {
+    let (Some(d0), Some(d1)) = (pc.arg(0), pc.arg(1)) else { return sealed(e, r, pc); };
+    let (list, tail) = (*r.slot(&mut e, d0), *r.slot(&mut e, d1));
+    if list == Value::NIL {
+        *r.slot(&mut e, pc.dest()) = tail;
+        return go(e, r, pc.next());
+    }
+    let value = e.nconc2(list, tail);
+    if value == Value::UNBOUND {
+        return sealed(e, r, pc);
+    }
+    *r.slot(&mut e, pc.dest()) = value;
+    go(e, r, pc.next())
+}
+#[inline]
+pub(super) fn t_cons<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f, Prim>) -> Value {
+    let (Some(d0), Some(d1)) = (pc.arg(0), pc.arg(1)) else { return sealed(e, r, pc); };
+    let (car, cdr) = (*r.slot(&mut e, d0), *r.slot(&mut e, d1));
+    let pair = e.alloc_cons_unflagged(car, cdr);
+    *r.slot(&mut e, pc.dest()) = pair;
+    go(e, r, pc.next())
+}
+
+/// In-place point/buffer read and motion kernels (`point_reads`).
+macro_rules! point_handlers {
+    ($($name:ident => $op:ident),* $(,)?) => {$(
+        #[inline]
+        pub(super) fn $name<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f, Prim>) -> Value {
+            let x = pc.arg(0).map_or(Value::NIL, |d0| *r.slot(&mut e, d0));
+            let Some(value) = e.point_read(PointOp::$op, x) else {
+                return sealed(e, r, pc);
+            };
+            *r.slot(&mut e, pc.dest()) = value;
+            go(e, r, pc.next())
+        }
+    )*};
+}
+point_handlers!(
+    t_current_buffer => CurrentBuffer, t_point => Point, t_point_min => PointMin,
+    t_point_max => PointMax, t_buffer_size => BufferSize, t_goto_char => GotoChar,
+    t_char_after => CharAfter, t_char_before => CharBefore, t_following_char => FollowingChar,
+    t_preceding_char => PrecedingChar, t_bobp => Bobp, t_eobp => Eobp,
+    t_bolp => Bolp, t_eolp => Eolp, t_forward_char => ForwardChar, t_backward_char => BackwardChar,
+);
+
+/// Type predicate kernels (`Prim`): no fallback.
+macro_rules! predicate_handlers {
+    ($($name:ident => |$hot:ident, $x:ident| $body:expr),* $(,)?) => {$(
+        #[inline]
+        pub(super) fn $name<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f, Prim>) -> Value {
+            let Some(d0) = pc.arg(0) else { return sealed(e, r, pc); };
+            let $x = *r.slot(&mut e, d0);
+            let $hot = &e;
+            let holds = $body;
+            *r.slot(&mut e, pc.dest()) = truth!(holds);
+            go(e, r, pc.next())
+        }
+    )*};
+}
+predicate_handlers!(
+    t_consp_wide => |_e, x| x.0 & 7 == 3,
+    t_listp => |_e, x| x == Value::NIL || x.0 & 7 == 3,
+    t_symbolp => |_e, x| x == Value::NIL || x == Value::TRUE || (x.0 & 7 == 7 && x != Value::UNBOUND),
+    t_integerp => |e, x| x.0 & 3 == 1 || e.type_pred(TypePred::Integer, x),
+    t_numberp => |e, x| x.0 & 3 == 1 || e.type_pred(TypePred::Number, x),
+    t_stringp => |e, x| e.type_pred(TypePred::String, x),
+);
+
+macro_rules! safe_half_handlers {
+    ($($name:ident => $cdr:expr),* $(,)?) => {$(
+        #[inline]
+        pub(super) fn $name<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f, Prim>) -> Value {
+            let Some(d0) = pc.arg(0) else { return sealed(e, r, pc); };
+            let x = *r.slot(&mut e, d0);
+            let Some(value) = e.safe_half(x, $cdr) else {
+                return sealed(e, r, pc);
+            };
+            *r.slot(&mut e, pc.dest()) = value;
+            go(e, r, pc.next())
+        }
+    )*};
+}
+safe_half_handlers!(t_car_safe => false, t_cdr_safe => true);
+
+/// Wide/direct `car` and `cdr`: private cons or nil inline, else `mapped_half`.
+macro_rules! half_wide {
+    ($name:ident, $field:tt, $cdr:expr) => {
+        #[inline]
+        pub(super) fn $name<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f, Prim>) -> Value {
+            let Some(d0) = pc.arg(0) else { return sealed(e, r, pc); };
+            let x = *r.slot(&mut e, d0);
+            if x.0 & 7 == 3 {
+                if let Some(pair) = e.pair((x.0 >> 3) as usize) {
+                    *r.slot(&mut e, pc.dest()) = pair.$field;
+                    return go(e, r, pc.next());
+                }
+            } else if x == Value::NIL {
+                *r.slot(&mut e, pc.dest()) = Value::NIL;
+                return go(e, r, pc.next());
+            }
+            mapped_half(e, r, pc, $cdr)
+        }
+    };
+}
+half_wide!(t_car_wide, 0, false);
+half_wide!(t_cdr_wide, 1, true);
+
+#[inline]
+pub(super) fn t_null_wide<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f, Prim>) -> Value {
+    let Some(d0) = pc.arg(0) else { return sealed(e, r, pc); };
+    let holds = *r.slot(&mut e, d0) == Value::NIL;
+    *r.slot(&mut e, pc.dest()) = truth!(holds);
+    go(e, r, pc.next())
+}
+#[inline]
+pub(super) fn t_eq_wide<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f, Prim>) -> Value {
+    let (Some(d0), Some(d1)) = (pc.arg(0), pc.arg(1)) else { return sealed(e, r, pc); };
+    let x = *r.slot(&mut e, d0);
+    let y = *r.slot(&mut e, d1);
+    *r.slot(&mut e, pc.dest()) = truth!(x == y);
+    go(e, r, pc.next())
+}
+
+macro_rules! traversal_handlers {
+    (unary $($name:ident => $op:ident),* $(,)?) => {$(
+        #[inline]
+        pub(super) fn $name<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f, Prim>) -> Value {
+            let Some(d0) = pc.arg(0) else { return sealed(e, r, pc); };
+            let x = *r.slot(&mut e, d0);
+            let value = e.traversal(TraversalOp::$op, x, Value::NIL);
+            if value == Value::UNBOUND {
+                return sealed(e, r, pc);
+            }
+            *r.slot(&mut e, pc.dest()) = value;
+            go(e, r, pc.next())
+        }
+    )*};
+    (binary $($name:ident => $op:ident),* $(,)?) => {$(
+        #[inline]
+        pub(super) fn $name<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f, Prim>) -> Value {
+            let (Some(d0), Some(d1)) = (pc.arg(0), pc.arg(1)) else { return sealed(e, r, pc); };
+            let (x, y) = (*r.slot(&mut e, d0), *r.slot(&mut e, d1));
+            let value = e.traversal(TraversalOp::$op, x, y);
+            if value == Value::UNBOUND {
+                return sealed(e, r, pc);
+            }
+            *r.slot(&mut e, pc.dest()) = value;
+            go(e, r, pc.next())
+        }
+    )*};
+}
+traversal_handlers!(unary t_mapped_car => Car, t_mapped_cdr => Cdr);
+traversal_handlers!(binary t_memq => Memq, t_assq => Assq, t_nth => Nth, t_plist_get => PlistGet);
+
+macro_rules! store_half_handlers {
+    ($($name:ident => $field:literal),* $(,)?) => {$(
+        #[inline]
+        pub(super) fn $name<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f, Prim>) -> Value {
+            let (Some(d0), Some(d1)) = (pc.arg(0), pc.arg(1)) else { return sealed(e, r, pc); };
+            let (x, y) = (*r.slot(&mut e, d0), *r.slot(&mut e, d1));
+            if !e.set_half(x, $field, y) {
+                return sealed(e, r, pc);
+            }
+            *r.slot(&mut e, pc.dest()) = y;
+            go(e, r, pc.next())
+        }
+    )*};
+}
+store_half_handlers!(t_setcar => 0, t_setcdr => 1);

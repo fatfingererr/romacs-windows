@@ -21,10 +21,11 @@
 //!   more, and every branch inside the code, ends it with `terminator`, whose
 //!   handler is here, and installs every typed handler itself, from the
 //!   operation it checked. A handler's `Pc` offers only the operands its kind
-//!   names (`Bytes`, `Wides`, `Kernel`, `Branch`, `Map`, `Vars`), and
-//!   validation writes each of those from that operation: registers of the
-//!   frame, a `Vars` op's symbol slot (an index the VM's safe code checks),
-//!   and for a `Kernel` the fallback `legacy` runs.
+//!   names (`Bytes`, `Wides`, `Kernel`, `Branch`, `Map`, `Vars`, `Prim`,
+//!   `Closure`, `Direct`), and validation writes each of those from that
+//!   operation: registers of the frame, an argument window inside the frame,
+//!   a validated closure site, a symbol slot (an index the VM's safe code
+//!   checks), and for a `Kernel` or `Direct` the fallback or kernel it runs.
 //! - I4, instruction pointers: a `Pc` points into a `Code` that outlives the
 //!   handler holding it: code is replaced or cleared only while no engine
 //!   runs it (`Program::retire_code`, `lower_function`), and `Hot` reaches
@@ -33,15 +34,19 @@
 //!   invariant brand `'f`, which `enter` picks for each handler call; a body
 //!   is generic over it, so it can neither keep a capability past its call
 //!   (none is `'static`) nor pair two calls' capabilities.
-use super::{cold, fail, next, poll_resume, Eng, Handler, Inst, Value};
+use super::{
+    bind_step, cold, direct_generic, fail, float_op, make_closure_at, nconc2_value, next, point_op,
+    poll_resume, quiet_insert, safe_half, sealed_call, sequence_read_value, set_global_now,
+    slot_version_matches, through_op, type_pred, unbind_step, Eng, Handler, Inst, Value,
+};
 use std::marker::PhantomData;
 
 /// One handler call's brand (I7): invariant in `'f`.
 type Brand<'f> = PhantomData<fn(&'f ()) -> &'f ()>;
 
-/// The engine as a typed handler sees it: its budget, the conses it reads,
-/// capture cells and whether a symbol is special, and nothing that frees or
-/// moves a register file or code, or collects (I1, I4).
+/// The engine as a typed handler sees it: its budget, non-collecting heap
+/// reads, writes, and allocations, and nothing that frees or moves a register
+/// file or code, or collects (I1, I4).
 pub(super) struct Hot<'f, 'x, 'a> {
     e: Eng<'x, 'a>,
     _f: Brand<'f>,
@@ -80,6 +85,66 @@ pub(super) enum Map {}
 /// operands, the symbol slot it names (an index, not a register), and its
 /// general path behind `slow`.
 pub(super) enum Vars {}
+/// A primitive kernel's op (wide `Op::Sealed`, `Op::Direct`'s specialized
+/// kernel, or a `Kernel`'s fallback): its destination, argument window
+/// (`arg`), count (`argc`), and its general path behind `sealed`.
+pub(super) enum Prim {}
+/// `Op::Closure`: its destination register, inner function id, and capture
+/// site index.
+pub(super) enum Closure {}
+/// `Op::Direct` with a specialized kernel: its symbol slot, cell version,
+/// kernel behind `invoke_direct`, and redefinition miss behind `direct_miss`.
+pub(super) enum Direct {}
+
+/// Proof that an engine step already left an error or escape pending.
+pub(super) struct Stopped(());
+/// Outcome of an in-place dynamic binding step (`bind_step`, `unbind_step`).
+pub(super) enum Step {
+    Done,
+    Slow,
+    Stop(Stopped),
+}
+/// A numeric kernel's non-fixnum fallback selector.
+#[derive(Clone, Copy)]
+pub(super) enum FloatOp {
+    Add, Sub, Mul, Div, Less, Greater, LessEqual, GreaterEqual, Equal,
+}
+impl FloatOp {
+    fn handler(self) -> Handler {
+        match self {
+            Self::Add => t_not_fixnums_add,
+            Self::Sub => t_not_fixnums_sub,
+            Self::Mul => t_not_fixnums_mul,
+            Self::Div => t_not_fixnums_div,
+            Self::Less => t_not_fixnums_less,
+            Self::Greater => t_not_fixnums_greater,
+            Self::LessEqual => t_not_fixnums_less_equal,
+            Self::GreaterEqual => t_not_fixnums_greater_equal,
+            Self::Equal => t_not_fixnums_equal,
+        }
+    }
+}
+/// A pure VM read kernel selector (`through_op`).
+#[derive(Clone, Copy)]
+pub(super) enum ThroughOp {
+    DeepEqual, Member, Get, Nthcdr, SymbolFunction, SymbolValue, MatchBeginning, MatchEnd,
+}
+/// An in-place point/buffer read or motion selector (`point_reads`).
+#[derive(Clone, Copy)]
+pub(super) enum PointOp {
+    CurrentBuffer, Point, PointMin, PointMax, BufferSize, GotoChar, CharAfter, CharBefore,
+    FollowingChar, PrecedingChar, Bobp, Eobp, Bolp, Eolp, ForwardChar, BackwardChar,
+}
+/// A heap-object type predicate selector (`type_pred`).
+#[derive(Clone, Copy)]
+pub(super) enum TypePred {
+    Integer, Number, String,
+}
+/// A list-traversal kernel selector (`traversal::op`).
+#[derive(Clone, Copy)]
+pub(super) enum TraversalOp {
+    Car, Cdr, Memq, Assq, Nth, PlistGet,
+}
 
 /// A register operand of a frame wider than a byte, which validation
 /// proved lies inside the frame: made only from a `Pc`'s operand.
@@ -130,10 +195,121 @@ impl Hot<'_, '_, '_> {
     pub(super) fn set_capture_cell(&mut self, i: usize, value: Value) {
         self.e.vm.write_capture_cell(i, value);
     }
+    /// Allocate a cons cell inline (for `list`).
+    #[inline]
+    pub(super) fn alloc_cons(&mut self, car: Value, cdr: Value) -> Value {
+        self.e.vm.alloc_cons(car, cdr)
+    }
+    /// Allocate a cons cell out of line (for `cons`).
+    #[inline]
+    pub(super) fn alloc_cons_unflagged(&mut self, car: Value, cdr: Value) -> Value {
+        self.e.vm.alloc_cons_unflagged(car, cdr)
+    }
+    /// Allocate a capture cell holding VALUE.
+    #[inline]
+    pub(super) fn alloc_cell(&mut self, value: Value) -> usize {
+        self.e.vm.alloc_cell_unflagged(value)
+    }
+    /// Plain writable global store; false leaves the write to `slow`.
+    #[inline]
+    pub(super) fn set_global_now(&mut self, slot: usize, value: Value) -> bool {
+        set_global_now(&mut self.e, slot, value)
+    }
+    /// In-place dynamic bind when no watcher runs.
+    #[inline]
+    pub(super) fn bind_step(&mut self, slot: usize, value: Value) -> Step {
+        match bind_step(&mut self.e, slot, value) {
+            Some(true) => Step::Done,
+            Some(false) => Step::Stop(Stopped(())),
+            None => Step::Slow,
+        }
+    }
+    /// In-place dynamic unbind when no watcher runs.
+    #[inline]
+    pub(super) fn unbind_step(&mut self, n: usize) -> Step {
+        match unbind_step(&mut self.e, n) {
+            Some(true) => Step::Done,
+            Some(false) => Step::Stop(Stopped(())),
+            None => Step::Slow,
+        }
+    }
+    /// Whether SLOT's function-cell version still matches VERSION.
+    #[inline]
+    pub(super) fn slot_version_matches(&self, slot: usize, version: u64) -> bool {
+        slot_version_matches(self.e.vm, slot, version)
+    }
+    /// Float arithmetic or comparison for a numeric kernel's non-fixnum case.
+    #[inline]
+    pub(super) fn float_kernel(&mut self, op: FloatOp, x: Value, y: Value) -> Value {
+        float_op(self.e.vm, op, x, y)
+    }
+    /// Pure VM read kernel; UNBOUND falls back to `sealed`.
+    #[inline]
+    pub(super) fn through(&self, op: ThroughOp, x: Value, y: Value) -> Value {
+        through_op(&self.e, op, x, y)
+    }
+    /// In-place `aset` on a private array, string, or char table.
+    #[inline]
+    pub(super) fn aset(&mut self, array: Value, index: Value, value: Value) -> bool {
+        self.e.vm.aset_kernel(array, index, value)
+    }
+    /// Proper-list length; UNBOUND falls back to `sealed`.
+    #[inline]
+    pub(super) fn list_length(&self, x: Value) -> Value {
+        self.e.vm.list_length_kernel(x)
+    }
+    /// Sequence length (`argc == 1`) or element read (`argc == 2`); UNBOUND on miss.
+    #[inline]
+    pub(super) fn sequence_read(&self, x: Value, y: Value, argc: usize) -> Value {
+        sequence_read_value(self.e.vm, x, y, argc)
+    }
+    /// Quiet UTF-8 buffer insertion when it runs no Lisp.
+    #[inline]
+    pub(super) fn quiet_insert(&mut self, s: Value) -> Option<bool> {
+        quiet_insert(self.e.vm, s)
+    }
+    /// In-place point/buffer read or motion; None falls back to `sealed`.
+    #[inline]
+    pub(super) fn point_read(&mut self, op: PointOp, x: Value) -> Option<Value> {
+        point_op(self.e.vm, op, x)
+    }
+    /// Heap-object type predicate (bignum, float, string).
+    #[inline]
+    pub(super) fn type_pred(&self, pred: TypePred, x: Value) -> bool {
+        type_pred(self.e.vm, pred, x)
+    }
+    /// `car-safe` or `cdr-safe` of X; None falls back to `sealed`.
+    #[inline]
+    pub(super) fn safe_half(&self, x: Value, cdr: bool) -> Option<Value> {
+        safe_half(self.e.vm, x, cdr)
+    }
+    /// In-place two-argument `nconc` on a private list; UNBOUND on miss.
+    #[inline]
+    pub(super) fn nconc2(&mut self, list: Value, tail: Value) -> Value {
+        nconc2_value(self.e.vm, list, tail)
+    }
+    /// List-traversal kernel; UNBOUND falls back to `sealed`.
+    #[inline]
+    pub(super) fn traversal(&mut self, op: TraversalOp, x: Value, y: Value) -> Value {
+        super::traversal::op(self.e.vm, op, x, y)
+    }
+    /// In-place `setcar` (0) or `setcdr` (1) on a private cons.
+    #[inline]
+    pub(super) fn set_half(&mut self, x: Value, field: usize, y: Value) -> bool {
+        super::traversal::store_half(self.e.vm, x, field, y)
+    }
     /// End the run with MESSAGE, as an error the driver unwinds.
     #[inline]
     pub(super) fn fail(mut self, message: &str) -> Value {
         fail(&mut self.e, message)
+    }
+}
+
+impl<'f> Hot<'f, '_, '_> {
+    /// Allocate a closure capturing from this call's frame R at SITE.
+    #[inline]
+    pub(super) fn make_closure(&mut self, r: &Regs<'f>, function: usize, site: usize) -> Value {
+        make_closure_at(&mut self.e, r.0 as usize, function, site)
     }
 }
 
@@ -285,6 +461,52 @@ impl<'f> Pc<'f, Wides> {
     }
 }
 
+impl<'f> Pc<'f, Prim> {
+    /// The result register validation held inside the frame (`code::install_typed`).
+    #[inline]
+    pub(super) fn dest(self) -> Wide<'f> {
+        Wide(self.inst().a, PhantomData)
+    }
+    /// The call's argument count (`d..d+argc` inside the frame).
+    #[inline]
+    pub(super) fn argc(self) -> usize {
+        self.inst().e as usize
+    }
+    /// Argument INDEX of the call's validated window, when INDEX < argc.
+    #[inline]
+    pub(super) fn arg(self, index: usize) -> Option<Wide<'f>> {
+        (index < self.inst().e as usize).then(|| Wide(self.inst().d + index, PhantomData))
+    }
+}
+
+impl<'f> Pc<'f, Closure> {
+    /// The destination register, inner function id, and validated capture site.
+    #[inline]
+    pub(super) fn dest(self) -> Wide<'f> {
+        Wide(self.inst().a, PhantomData)
+    }
+    #[inline]
+    pub(super) fn function(self) -> usize {
+        self.inst().b
+    }
+    #[inline]
+    pub(super) fn site(self) -> usize {
+        self.inst().c as usize
+    }
+}
+
+impl Pc<'_, Direct> {
+    /// The called symbol slot and its lowered function-cell version.
+    #[inline]
+    pub(super) fn slot(self) -> usize {
+        self.inst().b
+    }
+    #[inline]
+    pub(super) fn version(self) -> u64 {
+        self.inst().version
+    }
+}
+
 /// HANDLER on the frame R and the instruction AT: every way out of a typed
 /// handler is this one call.
 #[inline]
@@ -321,6 +543,40 @@ pub(super) fn invoke<'f>(hot: Hot<'f, '_, '_>, r: Regs<'f>, pc: Pc<'f, Map>) -> 
 #[cold]
 pub(super) fn slow<'f>(hot: Hot<'f, '_, '_>, r: Regs<'f>, pc: Pc<'f, Vars>) -> Value {
     call(cold, hot, r, pc.0)
+}
+/// Hand PC to the primitive's general call (`threaded::sealed_call`).
+#[inline(never)]
+#[cold]
+pub(super) fn sealed<'f>(hot: Hot<'f, '_, '_>, r: Regs<'f>, pc: Pc<'f, Prim>) -> Value {
+    call(sealed_call, hot, r, pc.0)
+}
+/// Hand a wide numeric kernel's non-fixnum case to its float handler.
+#[inline(never)]
+#[cold]
+pub(super) fn not_fixnums<'f>(hot: Hot<'f, '_, '_>, r: Regs<'f>, pc: Pc<'f, Prim>, op: FloatOp) -> Value {
+    call(op.handler(), hot, r, pc.0)
+}
+/// Hand a wide `car`/`cdr` miss (mapped cons or non-cons) to its general handler.
+#[inline(never)]
+#[cold]
+pub(super) fn mapped_half<'f>(hot: Hot<'f, '_, '_>, r: Regs<'f>, pc: Pc<'f, Prim>, cdr: bool) -> Value {
+    call(if cdr { t_mapped_cdr } else { t_mapped_car }, hot, r, pc.0)
+}
+/// Hand a validated `Op::Direct` call to its specialized kernel (`Inst::kernel`).
+#[inline]
+pub(super) fn invoke_direct<'f>(hot: Hot<'f, '_, '_>, r: Regs<'f>, pc: Pc<'f, Direct>) -> Value {
+    call(pc.inst().kernel, hot, r, pc.0)
+}
+/// Hand a invalidated `Op::Direct` call to `threaded::direct_generic`.
+#[inline(never)]
+#[cold]
+pub(super) fn direct_miss<'f>(hot: Hot<'f, '_, '_>, r: Regs<'f>, pc: Pc<'f, Direct>) -> Value {
+    call(direct_generic, hot, r, pc.0)
+}
+/// Stop the run after an engine step left an error or escape pending.
+#[inline]
+pub(super) fn stop(_: Hot<'_, '_, '_>, _: Stopped) -> Value {
+    Value::UNBOUND
 }
 /// Poll, then run TO.
 #[inline]
@@ -384,8 +640,30 @@ macro_rules! handlers {
 handlers!(
     t_mov: Bytes, t_mov_wide: Wides, t_constant: Bytes, t_constant_wide: Wides,
     t_unless: Bytes, t_unless_wide: Wides, t_jump: Branch, t_map_call: Map, t_map_next: Map,
-    t_car: Kernel, t_cdr: Kernel, t_add: Kernel, t_sub: Kernel, t_inc: Kernel, t_dec: Kernel,
-    t_less: Kernel, t_greater: Kernel, t_equal: Kernel, t_null: Kernel, t_consp: Kernel, t_eq: Kernel,
+    t_car: Kernel, t_cdr: Kernel, t_add: Kernel, t_sub: Kernel, t_mul: Kernel, t_inc: Kernel, t_dec: Kernel,
+    t_less: Kernel, t_greater: Kernel, t_less_equal: Kernel, t_greater_equal: Kernel, t_equal: Kernel,
+    t_divide: Kernel, t_null: Kernel, t_consp: Kernel, t_eq: Kernel,
     t_bind_late: Vars, t_unbind_late: Vars, t_read_late: Vars, t_late_forwarded: Vars, t_write_late: Vars,
     t_read_cell: Vars, t_write_cell: Vars,
+    t_cell: Vars, t_assign_global: Vars, t_bind: Vars, t_unbind: Vars,
+    t_closure: Closure, t_direct_kernel: Direct,
+    t_not_fixnums_add: Prim, t_not_fixnums_sub: Prim, t_not_fixnums_mul: Prim, t_not_fixnums_div: Prim,
+    t_not_fixnums_less: Prim, t_not_fixnums_greater: Prim, t_not_fixnums_less_equal: Prim,
+    t_not_fixnums_greater_equal: Prim, t_not_fixnums_equal: Prim,
+    t_add_wide: Prim, t_sub_wide: Prim, t_mul_wide: Prim, t_inc_wide: Prim, t_dec_wide: Prim,
+    t_less_wide: Prim, t_greater_wide: Prim, t_less_equal_wide: Prim, t_greater_equal_wide: Prim,
+    t_equal_wide: Prim, t_divide_wide: Prim,
+    t_deep_equal: Prim, t_member: Prim, t_get: Prim, t_nthcdr: Prim,
+    t_symbol_function: Prim, t_symbol_value: Prim, t_match_beginning: Prim, t_match_end: Prim,
+    t_max: Prim, t_min: Prim,
+    t_aset: Prim, t_length: Prim, t_list: Prim, t_insert_string: Prim,
+    t_remainder: Prim, t_sequence_read: Prim, t_nconc2: Prim, t_cons: Prim,
+    t_current_buffer: Prim, t_point: Prim, t_point_min: Prim, t_point_max: Prim, t_buffer_size: Prim,
+    t_goto_char: Prim, t_char_after: Prim, t_char_before: Prim, t_following_char: Prim, t_preceding_char: Prim,
+    t_bobp: Prim, t_eobp: Prim, t_bolp: Prim, t_eolp: Prim, t_forward_char: Prim, t_backward_char: Prim,
+    t_consp_wide: Prim, t_listp: Prim, t_symbolp: Prim, t_integerp: Prim, t_numberp: Prim, t_stringp: Prim,
+    t_car_safe: Prim, t_cdr_safe: Prim,
+    t_car_wide: Prim, t_cdr_wide: Prim, t_mapped_car: Prim, t_mapped_cdr: Prim,
+    t_null_wide: Prim, t_eq_wide: Prim, t_memq: Prim, t_assq: Prim, t_nth: Prim, t_plist_get: Prim,
+    t_setcar: Prim, t_setcdr: Prim,
 );

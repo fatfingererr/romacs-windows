@@ -81,12 +81,14 @@ mod control_tests {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     fn hot_handlers_are_fetch_aligned() {
         use audited::*;
-        let typed: [Handler; 28] = [
+        let typed: [Handler; 38] = [
             t_mov, t_mov_wide, t_constant, t_constant_wide, t_unless, t_unless_wide, t_jump, t_map_call, t_map_next,
-            t_car, t_cdr, t_add, t_sub, t_inc, t_dec, t_less, t_greater, t_equal, t_null, t_consp, t_eq,
+            t_car, t_cdr, t_add, t_sub, t_mul, t_inc, t_dec, t_less, t_greater, t_less_equal, t_greater_equal,
+            t_equal, t_divide, t_null, t_consp, t_eq,
             t_bind_late, t_unbind_late, t_read_late, t_late_forwarded, t_write_late, t_read_cell, t_write_cell,
+            t_cell, t_assign_global, t_bind, t_unbind, t_closure, t_direct_kernel,
         ];
-        for handler in typed.into_iter().chain([mul as Handler]) {
+        for handler in typed {
             assert_eq!((handler as usize) % 64, 0);
         }
     }
@@ -119,7 +121,7 @@ mod control_tests {
                 continue;
             }
             let covered = (min..=max.min(3)).any(|argc| {
-                kernel(crate::sealed::target(name, argc).expect("a row's own count"), argc).is_some()
+                code::kernel(crate::sealed::target(name, argc).expect("a row's own count"), argc).is_some()
             });
             assert!(covered, "{name} has no kernel and is not named generic");
         }
@@ -428,34 +430,6 @@ mod control_tests {
         }
     }
 }
-
-// Keep these tiny dispatch bodies within aligned fetch blocks. A layout-only
-// control restored the call-free loop without changing its retired instructions.
-// The empty ELF sections set alignment without executing padding in the handler.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-::core::arch::global_asm!(
-    ".pushsection .text.vm2.mul,\"ax\",@progbits",
-    ".p2align 6",
-    ".popsection",
-    ".pushsection .text.vm2.sub,\"ax\",@progbits",
-    ".p2align 6",
-    ".popsection",
-    ".pushsection .text.vm2.dec,\"ax\",@progbits",
-    ".p2align 6",
-    ".popsection",
-    ".pushsection .text.vm2.equal,\"ax\",@progbits",
-    ".p2align 6",
-    ".popsection",
-    ".pushsection .text.vm2.add,\"ax\",@progbits",
-    ".p2align 6",
-    ".popsection",
-    ".pushsection .text.vm2.inc,\"ax\",@progbits",
-    ".p2align 6",
-    ".popsection",
-    ".pushsection .text.vm2.less,\"ax\",@progbits",
-    ".p2align 6",
-    ".popsection",
-);
 
 /// A raw handler's engine: moved into its dispatch (`crate::brand`).
 pub(super) type Eng<'x, 'a> = crate::brand::Eng<'x, Engine<'a>>;
@@ -2371,7 +2345,7 @@ fn lower(vm: &Vm, op: Op) -> Inst {
             i.d = d;
             i.e = code::narrow(e);
             i.value = sealed::target(&vm.symbol_names[b], e).expect("sealed call of a byte-op primitive");
-            i.handler = kernel(i.value, e).unwrap_or(sealed_call);
+            i.handler = sealed_call;
         }
         Op::Global(a, b) => {
             // The buffer representation and the first read of truncate-lines need the cold lookup.
@@ -2379,32 +2353,9 @@ fn lower(vm: &Vm, op: Op) -> Inst {
             i.a = a;
             i.b = b;
         }
-        Op::Cell(a) => {
-            i.handler = cell;
-            i.a = a;
-        }
-        Op::Closure(a, b, c) => {
-            i.handler = closure;
-            i.a = a;
-            i.b = b;
-            i.c = code::narrow(c);
-        }
-        Op::SetGlobal(a, b) => {
-            i.handler = assign_global;
-            i.a = a;
-            i.b = b;
-        }
-        Op::Bind(a, b) => {
-            i.handler = bind;
-            i.a = a;
-            i.b = b;
-        }
-        Op::Unbind(a) => {
-            i.handler = unbind;
-            i.a = a;
-        }
-        // A late binding's or a capture cell's handler and operands are
-        // validation's too (`code::install_typed`).
+        // Cells, closures, global writes, dynamic and late bindings, and
+        // specialized call kernels get their typed handlers and operands from
+        // validation (`code::install_typed`).
         // A branch's target is `Inst::branch`, its handler validation's; a
         // jump has no operand to lower.
         Op::Unless(a, _) => i.a = a,
@@ -2424,8 +2375,9 @@ fn lower(vm: &Vm, op: Op) -> Inst {
     }
     i
 }
-/// Lower an `Op::Direct` call, specializing to `direct_kernel` while slot B
-/// holds a non-macro primitive with a kernel at its current cell version.
+/// Lower an `Op::Direct` call, recording the primitive target and cell version
+/// for validation to specialize (`audited::t_direct_kernel`) while slot B holds
+/// a non-macro primitive with a kernel.
 fn lower_direct(vm: &Vm, i: &mut Inst, a: usize, b: usize, d: usize, e: usize) {
     i.handler = direct;
     i.a = a;
@@ -2433,89 +2385,10 @@ fn lower_direct(vm: &Vm, i: &mut Inst, a: usize, b: usize, d: usize, e: usize) {
     i.d = d;
     i.e = code::narrow(e);
     let slot = &vm.slots[b];
-    if !slot.is_macro && let Some(k) = kernel(slot.function, e) {
-        i.handler = direct_kernel;
+    if !slot.is_macro && code::kernel(slot.function, e).is_some() {
         i.value = slot.function;
         i.version = slot.version;
-        i.kernel = k;
     }
-}
-/// The specialized handler for a call of primitive TARGET with ARGC
-/// arguments, if one exists. A kernel computes the common case in place and
-/// calls TARGET itself (`sealed_call`) for the rest; it never reads the
-/// function cell, so its caller must know the cell question is settled.
-fn kernel(target: Value, argc: usize) -> Option<Handler> {
-    if let Some(d) = prim::generated(target) {
-        return match (d.name, argc) {
-            ("insert", 1) => Some(insert_string),
-            ("listp", 1) => Some(listp),
-            ("numberp", 1) => Some(numberp),
-            ("%", 2) => Some(remainder),
-            ("cdr-safe", 1) => Some(cdr_safe),
-            ("nconc", 2) => Some(nconc2),
-            ("plist-get", 2) => Some(traversal::plist_get),
-            ("symbol-function", 1) => Some(symbol_function),
-            (">", 2) => Some(greater),
-            ("<=", 2) => Some(less_equal),
-            (">=", 2) => Some(greater_equal),
-            ("nthcdr", 2) => Some(nthcdr),
-            ("current-buffer", 0) => Some(in_place::current_buffer),
-            ("point", 0) => Some(in_place::point),
-            ("point-min", 0) => Some(in_place::point_min),
-            ("point-max", 0) => Some(in_place::point_max),
-            ("buffer-size", 0 | 1) => Some(in_place::buffer_size),
-            ("goto-char", 1) => Some(in_place::goto_char),
-            ("char-after", 0 | 1) => Some(in_place::char_after),
-            ("char-before", 0 | 1) => Some(in_place::char_before),
-            ("following-char", 0) => Some(in_place::following_char),
-            ("preceding-char", 0) => Some(in_place::preceding_char),
-            ("bobp", 0) => Some(in_place::bobp),
-            ("eobp", 0) => Some(in_place::eobp),
-            ("bolp", 0) => Some(in_place::bolp),
-            ("eolp", 0) => Some(in_place::eolp),
-            ("forward-char", 0 | 1) => Some(in_place::forward_char),
-            ("backward-char", 0 | 1) => Some(in_place::backward_char),
-            _ => None,
-        };
-    }
-    Some(match (prim::legacy(target)?, argc) {
-        (Primitive::Car, 1) => traversal::car,
-        (Primitive::Cdr, 1) => traversal::cdr,
-        (Primitive::Null, 1) => traversal::null,
-        (Primitive::Eq, 2) => traversal::eq,
-        (Primitive::Memq, 2) => traversal::memq,
-        (Primitive::Assq, 2) => traversal::assq,
-        (Primitive::Nth, 2) => traversal::nth,
-        (Primitive::Setcar, 2) => traversal::setcar,
-        (Primitive::Setcdr, 2) => traversal::setcdr,
-        (Primitive::Add, 2) => add,
-        (Primitive::Sub, 2) => sub,
-        (Primitive::Mul, 2) => mul,
-        (Primitive::Inc, 1) => inc,
-        (Primitive::Dec, 1) => dec,
-        (Primitive::Less, 2) => less,
-        (Primitive::Equal, 2) => equal,
-        (Primitive::Cons, 2) => cons,
-        (Primitive::Div, 2) => divide,
-        (Primitive::Max, 2) => max,
-        (Primitive::Min, 2) => min,
-        (Primitive::Aset, 3) => aset,
-        (Primitive::DeepEqual, 2) => deep_equal,
-        (Primitive::Member, 2) => member,
-        (Primitive::Get, 2) => get,
-        (Primitive::List, _) => list,
-        (Primitive::Consp, 1) => consp,
-        (Primitive::Symbolp, 1) => symbolp,
-        (Primitive::Stringp, 1) => stringp,
-        (Primitive::Integerp, 1) => integerp,
-        (Primitive::CarSafe, 1) => car_safe,
-        (Primitive::SymbolValue, 1) => symbol_value,
-        (Primitive::Aref, 2) => sequence_read,
-        (Primitive::Length, 1) => length,
-        (Primitive::MatchBeginning, 1) => match_beginning,
-        (Primitive::MatchEnd, 1) => match_end,
-        _ => return None,
-    })
 }
 #[inline(always)]
 /// # Safety
@@ -2850,25 +2723,10 @@ fn return_unbind_now(e: &mut Engine<'_>, n: usize) -> Option<bool> {
 fn return_lent<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, (pc, n): (Pc<'x>, usize)) -> Continue<'x> {
     if unbind_lent(&mut m, gc.by_ref(), n) { Continue::Stop } else { Continue::Return(pc) }
 }
-/// A named call whose cell held a primitive with a kernel when lowered: the
-/// kernel while the slot's function-cell version matches lowering (any
-/// redefinition, including wrapping the primitive in a macro, bumps the
-/// version and falls through to `direct_generic`), as GNU's Bcall reads the
-/// cell after the arguments.
-/// # Safety
-/// R is the running engine's current frame (`Engine::regs`) and PC an
-/// instruction of the function running in it: the registers and constants
-/// its operands name lie in that frame and code, as lowering checked.
-unsafe fn direct_kernel(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
-    // SAFETY: R and PC as the function's contract (`# Safety`).
-    unsafe {
-        let i = &*pc;
-        if e.vm.slots.get(i.b).is_some_and(|slot| slot.version == i.version) {
-            (i.kernel)(e, r, pc)
-        } else {
-            direct_generic(e, r, pc)
-        }
-    }
+/// Whether SLOT's function-cell version still matches VERSION (`t_direct_kernel`).
+#[inline(always)]
+fn slot_version_matches(vm: &Vm, slot: usize, version: u64) -> bool {
+    vm.slots.get(slot).is_some_and(|s| s.version == version)
 }
 /// The general call of the primitive an instruction was lowered for: the
 /// `Sealed` handler without a kernel, and every kernel's fallback.
@@ -4323,15 +4181,25 @@ fn continue_lent(e: Eng<'_, '_>, to: Continue<'_>) -> Value {
         to => continue_at(e, to),
     }
 }
+/// Record a park site when the engine may park; false means the run stops now
+/// (kept out of line so `WaitRecord`'s stack temporary does not inhibit
+/// `park_or_block`'s tail dispatch).
+#[inline(never)]
+fn should_block_parked(e: &mut Engine<'_>) -> bool {
+    if e.vm.may_park() {
+        let Some(site) = e.vm.turn_blocks_at() else { return false };
+        e.park = e.park.take().map(|wait| wait.at(site));
+    }
+    true
+}
 /// A `Step::Park`: the engine stops for its turn to wait off the native
 /// stack where it may (`Vm::may_park`, `park_exit`), else it waits here and
 /// its continuation runs on what woke it.
 #[cold]
 #[inline(never)]
 fn park_or_block(mut e: Eng<'_, '_>) -> Value {
-    if e.vm.may_park() {
-        let Some(site) = e.vm.turn_blocks_at() else { return Value::UNBOUND };
-        e.park = e.park.take().map(|wait| wait.at(site));
+    if !should_block_parked(&mut e) {
+        return Value::UNBOUND;
     }
     orchestrate(e, (), block_parked, continue_at)
 }
@@ -6094,199 +5962,80 @@ fn loader_body<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, (pc, cal
     after_if(ok, pc)
 }
 
-/// A kernel's case with an operand that is no fixnum: `Vm::float_kernel',
-/// else the primitive. A handler of its own, so a kernel's fixnum path needs
-/// no stack frame.
+/// Float arithmetic or comparison for `threaded_hot`'s non-fixnum fallback.
+#[inline(always)]
+fn float_op(vm: &mut Vm, op: audited::FloatOp, x: Value, y: Value) -> Value {
+    let code = match op {
+        audited::FloatOp::Add => numbers::op::ADD,
+        audited::FloatOp::Sub => numbers::op::SUB,
+        audited::FloatOp::Mul => numbers::op::MUL,
+        audited::FloatOp::Div => numbers::op::DIV,
+        audited::FloatOp::Less => numbers::op::LESS,
+        audited::FloatOp::Greater => numbers::op::GREATER,
+        audited::FloatOp::LessEqual => numbers::op::LESS_EQUAL,
+        audited::FloatOp::GreaterEqual => numbers::op::GREATER_EQUAL,
+        audited::FloatOp::Equal => numbers::op::EQUAL,
+    };
+    vm.float_kernel(code, x, y)
+}
+/// Pure VM read kernel for `threaded_hot`: UNBOUND falls back to `sealed_call`.
+#[inline(always)]
+fn through_op(e: &Engine<'_>, op: audited::ThroughOp, x: Value, y: Value) -> Value {
+    use audited::ThroughOp::*;
+    match op {
+        DeepEqual => e.vm.equal_site_kernel(x, y),
+        Member => e.vm.member_kernel(x, y),
+        Get => e.vm.get_kernel(x, y),
+        Nthcdr => e.vm.nthcdr_kernel(x, y),
+        SymbolFunction => function_cell(e.vm, x).unwrap_or(Value::UNBOUND),
+        SymbolValue => if watched(e) { Value::UNBOUND } else { e.vm.plain_symbol_value(x) },
+        MatchBeginning => e.vm.match_limit_kernel(x, false),
+        MatchEnd => e.vm.match_limit_kernel(x, true),
+    }
+}
+/// In-place point/buffer read or motion for `threaded_hot`.
+#[inline(always)]
+fn point_op(vm: &mut Vm, op: audited::PointOp, x: Value) -> Option<Value> {
+    use audited::PointOp::*;
+    use crate::point_reads;
+    match op {
+        CurrentBuffer => point_reads::current_buffer(vm, x),
+        Point => point_reads::point(vm, x),
+        PointMin => point_reads::point_min(vm, x),
+        PointMax => point_reads::point_max(vm, x),
+        BufferSize => point_reads::buffer_size(vm, x),
+        GotoChar => point_reads::goto_char(vm, x),
+        CharAfter => point_reads::char_after(vm, x),
+        CharBefore => point_reads::char_before(vm, x),
+        FollowingChar => point_reads::following_char(vm, x),
+        PrecedingChar => point_reads::preceding_char(vm, x),
+        Bobp => point_reads::bobp(vm, x),
+        Eobp => point_reads::eobp(vm, x),
+        Bolp => point_reads::bolp(vm, x),
+        Eolp => point_reads::eolp(vm, x),
+        ForwardChar => point_reads::forward_char(vm, x),
+        BackwardChar => point_reads::backward_char(vm, x),
+    }
+}
+/// Heap-object type predicate for `threaded_hot` (out-of-line so no frame
+/// address leaks into the handler).
+#[inline(always)]
+fn type_pred(vm: &Vm, pred: audited::TypePred, x: Value) -> bool {
+    match pred {
+        audited::TypePred::Integer => is_bignum(vm, x),
+        audited::TypePred::Number => is_bignum_or_float(vm, x),
+        audited::TypePred::String => is_string(vm, x),
+    }
+}
 #[inline(never)]
-/// # Safety
-/// R is the running engine's current frame (`Engine::regs`) and PC an
-/// instruction of the function running in it: the registers and constants
-/// its operands name lie in that frame and code, as lowering checked.
-unsafe fn not_fixnums<const KERNEL: u8>(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
-    // SAFETY: R and PC as the function's contract (`# Safety`).
-    unsafe {
-        let i = &*pc;
-        let x = *r.add(i.d);
-        let y = if i.e == 2 { *r.add(i.d + 1) } else { Value(5) };
-        let value = e.vm.float_kernel(KERNEL, x, y);
-        if value == Value::UNBOUND {
-            return sealed_call(e, r, pc);
-        }
-        *r.add(i.a) = value;
-        advance(e, r, pc)
-    }
+fn is_bignum(vm: &Vm, x: Value) -> bool {
+    matches!(vm.object_if(x), Some(data::Object::Bignum(_)))
 }
-// Binary by default: the kernel table gives each handler one argument count.
-macro_rules! numeric {
-    ($name:ident,$kernel:expr,$body:expr) => {
-        numeric!($name, $kernel, $body, |r: *mut Value, i: &Inst| *r.add(i.d + 1));
-    };
-    ($name:ident,$kernel:expr,$body:expr,$second:expr) => {
-        // SAFETY: a section of this binary's own text, laid out by the
-        // `global_asm!` above; it holds only this handler's code.
-        #[cfg_attr(all(target_os = "linux", target_arch = "x86_64"), unsafe(link_section = concat!(".text.vm2.", stringify!($name))))]
-        /// # Safety
-        /// R is the running engine's current frame (`Engine::regs`) and PC an
-        /// instruction of the function running in it: the registers and constants
-        /// its operands name lie in that frame and code, as lowering checked.
-        unsafe fn $name(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
-            // SAFETY: R and PC as the function's contract (`# Safety`).
-            unsafe {
-                let i = &*pc;
-                let x = *r.add(i.d);
-                let y: Value = ($second)(r, i);
-                // Both tags at once: a fixnum less one has clear low bits.
-                if (x.0.wrapping_sub(1) | y.0.wrapping_sub(1)) & 3 != 0 {
-                    return not_fixnums::<{ $kernel }>(e, r, pc);
-                }
-                let result: Option<Value> = ($body)(x, y);
-                match result {
-                    Some(v) => {
-                        *r.add(i.a) = v;
-                        advance(e, r, pc)
-                    }
-                    None => sealed_call(e, r, pc),
-                }
-            }
-        }
-    };
+#[inline(never)]
+fn is_bignum_or_float(vm: &Vm, x: Value) -> bool {
+    matches!(vm.object_if(x), Some(data::Object::Bignum(_) | data::Object::Float(_)))
 }
-numeric!(mul, numbers::op::MUL, |x: Value, y: Value| ((x.0 as i64) >> 2)
-    .checked_mul((y.0 as i64) >> 2)
-    .and_then(Value::fixnum));
-numeric!(add, numbers::op::ADD, |x: Value, y: Value| (x.0 as i64)
-    .checked_add((y.0 - 1) as i64)
-    .map(|n| Value(n as u64)));
-numeric!(sub, numbers::op::SUB, |x: Value, y: Value| (x.0 as i64)
-    .checked_sub((y.0 - 1) as i64)
-    .map(|n| Value(n as u64)));
-numeric!(inc, numbers::op::ADD, |x: Value, _y: Value| (x.0 as i64)
-    .checked_add(4)
-    .map(|n| Value(n as u64)), |_, _| Value(5));
-numeric!(dec, numbers::op::SUB, |x: Value, _y: Value| (x.0 as i64)
-    .checked_sub(4)
-    .map(|n| Value(n as u64)), |_, _| Value(5));
-fn truth(holds: bool) -> Value {
-    if holds { Value::TRUE } else { Value::NIL }
-}
-numeric!(less, numbers::op::LESS, |x: Value, y: Value| Some(truth((x.0 as i64) < (y.0 as i64))));
-numeric!(greater, numbers::op::GREATER, |x: Value, y: Value| Some(truth((x.0 as i64) > (y.0 as i64))));
-numeric!(less_equal, numbers::op::LESS_EQUAL, |x: Value, y: Value| Some(truth((x.0 as i64) <= (y.0 as i64))));
-numeric!(greater_equal, numbers::op::GREATER_EQUAL, |x: Value, y: Value| Some(truth((x.0 as i64) >= (y.0 as i64))));
-numeric!(equal, numbers::op::EQUAL, |x: Value, y: Value| Some(truth(x == y)));
-// A zero divisor and the one quotient past the fixnums are the primitive's.
-numeric!(divide, numbers::op::DIV, |x: Value, y: Value| ((x.0 as i64) >> 2)
-    .checked_div((y.0 as i64) >> 2)
-    .and_then(Value::fixnum));
-/// A kernel over its argument registers. UNBOUND hands the call to the
-/// general primitive path.
-macro_rules! through {
-    ($name:ident, |$eng:ident, $x:ident $(, $y:ident)?| $body:expr) => {
-        /// # Safety
-        /// R is the running engine's current frame (`Engine::regs`) and PC an
-        /// instruction of the function running in it: the registers and constants
-        /// its operands name lie in that frame and code, as lowering checked.
-        // UNSAFE(the threaded calling convention passes raw frame and instruction pointers)
-        // SAFETY: callers supply the live frame and validated instruction as above.
-        unsafe fn $name(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
-            // UNSAFE(the register file's live frame is passed as a raw pointer)
-            // SAFETY: R and PC as the function's contract (`# Safety`).
-            unsafe {
-                let i = &*pc;
-                let $x = *r.add(i.d);
-                $(let $y = *r.add(i.d + 1);)?
-                let $eng = &mut *e;
-                let value = $body;
-                if value == Value::UNBOUND {
-                    return sealed_call(e, r, pc);
-                }
-                *r.add(i.a) = value;
-                advance(e, r, pc)
-            }
-        }
-    };
-}
-through!(deep_equal, |e, x, y| e.vm.equal_site_kernel(x, y));
-through!(member, |e, x, y| e.vm.member_kernel(x, y));
-through!(get, |e, x, y| e.vm.get_kernel(x, y));
-through!(nthcdr, |e, x, y| e.vm.nthcdr_kernel(x, y));
-through!(symbol_function, |e, x| function_cell(e.vm, x).unwrap_or(Value::UNBOUND));
-through!(symbol_value, |e, x| if watched(e) { Value::UNBOUND } else { e.vm.plain_symbol_value(x) });
-through!(match_beginning, |e, x| e.vm.match_limit_kernel(x, false));
-through!(match_end, |e, x| e.vm.match_limit_kernel(x, true));
-through!(max, |_e, x, y| if x.0 & 3 != 1 || y.0 & 3 != 1 { Value::UNBOUND } else if (y.0 as i64) > (x.0 as i64) { y } else { x });
-through!(min, |_e, x, y| if x.0 & 3 != 1 || y.0 & 3 != 1 { Value::UNBOUND } else if (y.0 as i64) < (x.0 as i64) { y } else { x });
-/// # Safety
-/// R is the running engine's current frame (`Engine::regs`) and PC an
-/// instruction of the function running in it: the registers and constants
-/// its operands name lie in that frame and code, as lowering checked.
-unsafe fn aset(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
-    // SAFETY: R and PC as the function's contract (`# Safety`).
-    unsafe {
-        let i = &*pc;
-        let value = *r.add(i.d + 2);
-        if !e.vm.aset_kernel(*r.add(i.d), *r.add(i.d + 1), value) {
-            return sealed_call(e, r, pc);
-        }
-        *r.add(i.a) = value;
-        advance(e, r, pc)
-    }
-}
-/// # Safety
-/// R is the running engine's current frame (`Engine::regs`) and PC an
-/// instruction of the function running in it: the registers and constants
-/// its operands name lie in that frame and code, as lowering checked.
-unsafe fn length(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
-    // SAFETY: R and PC as the function's contract (`# Safety`).
-    unsafe {
-        let i = &*pc;
-        let x = *r.add(i.d);
-        if x != Value::NIL && x.0 & 7 != 3 {
-            return sequence_read(e, r, pc);
-        }
-        let value = e.vm.list_length_kernel(x);
-        if value == Value::UNBOUND {
-            return sealed_call(e, r, pc);
-        }
-        *r.add(i.a) = value;
-        advance(e, r, pc)
-    }
-}
-/// # Safety
-/// R is the running engine's current frame (`Engine::regs`) and PC an
-/// instruction of the function running in it: the registers and constants
-/// its operands name lie in that frame and code, as lowering checked.
-unsafe fn list(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
-    // SAFETY: R and PC as the function's contract (`# Safety`).
-    unsafe {
-        let i = &*pc;
-        let mut tail = Value::NIL;
-        for at in (0..i.e as usize).rev() {
-            tail = e.vm.alloc_cons(*r.add(i.d + at), tail);
-        }
-        *r.add(i.a) = tail;
-        advance(e, r, pc)
-    }
-}
-/// # Safety
-/// R is the running engine's current frame (`Engine::regs`) and PC an
-/// instruction of the function running in it: the registers and constants
-/// its operands name lie in that frame and code, as lowering checked.
-unsafe fn insert_string(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
-    // SAFETY: R and PC as the function's contract (`# Safety`).
-    unsafe {
-        let i = &*pc;
-        match quiet_insert(e.vm, *r.add(i.d)) {
-            None => sealed_call(e, r, pc),
-            Some(false) => fail(&mut e, "an insertion's undo record or deactivate-mark failed"),
-            Some(true) => {
-                *r.add(i.a) = Value::NIL;
-                advance(e, r, pc)
-            }
-        }
-    }
-}
-/// `insert_string''s insertion of string S at point in the current
+/// `insert_string`'s insertion of string S at point in the current
 /// buffer when it runs no Lisp: None for the general call, Some(false) if
 /// its undo record or mark deactivation failed. Kept out of line, as
 /// the point reads are (`crate::point_reads'), so the handler's dispatch stays a tail call.
@@ -6318,72 +6067,43 @@ fn quiet_insert(vm: &mut Vm, s: Value) -> Option<bool> {
     vm.display_state.version += 1;
     Some(true)
 }
-/// # Safety
-/// R is the running engine's current frame (`Engine::regs`) and PC an
-/// instruction of the function running in it: the registers and constants
-/// its operands name lie in that frame and code, as lowering checked.
-unsafe fn remainder(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
-    // SAFETY: R and PC as the function's contract (`# Safety`).
-    unsafe {
-        let i = &*pc;
-        let x = *r.add(i.d);
-        let y = *r.add(i.d + 1);
-        if !x.tag_is(1) || !y.tag_is(1) || y.0 as i64 >> 2 == 0 {
-            return sealed_call(e, r, pc);
-        }
-        *r.add(i.a) = Value::fixnum((x.0 as i64 >> 2) % (y.0 as i64 >> 2)).unwrap();
-        advance(e, r, pc)
+/// Sequence length (`argc == 1`) or element read (`argc == 2`) for `t_length`
+/// and `t_sequence_read`; UNBOUND falls back to `sealed_call`.
+#[inline(never)]
+fn sequence_read_value(vm: &Vm, x: Value, y: Value, argc: usize) -> Value {
+    if x == Value::NIL || !x.tag_is(0) {
+        return Value::UNBOUND;
     }
-}
-/// # Safety
-/// R is the running engine's current frame (`Engine::regs`) and PC an
-/// instruction of the function running in it: the registers and constants
-/// its operands name lie in that frame and code, as lowering checked.
-unsafe fn sequence_read(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
-    // SAFETY: R and PC as the function's contract (`# Safety`).
-    unsafe {
-        let i = &*pc;
-        let x = *r.add(i.d);
-        if x == Value::NIL || !x.tag_is(0) {
-            return sealed_call(e, r, pc);
+    let Some(object) = vm.objects.get(x.payload() as usize - 1) else {
+        return Value::UNBOUND;
+    };
+    let result = if argc == 1 {
+        match object {
+            data::Object::String(s) | data::Object::RawString(s) => Value::fixnum(s.len() as i64),
+            data::Object::Vector(s) | data::Object::Record(s) => Value::fixnum(s.len() as i64),
+            _ => None,
         }
-        let Some(object) = e.vm.objects.get(x.payload() as usize - 1) else {
-            return sealed_call(e, r, pc);
-        };
-        let result = if i.e == 1 {
-            match object {
-                data::Object::String(s) | data::Object::RawString(s) => Value::fixnum(s.len() as i64),
-                data::Object::Vector(s) | data::Object::Record(s) => Value::fixnum(s.len() as i64),
-                _ => None,
-            }
-        } else {
-            let y = *r.add(i.d + 1);
-            if !y.tag_is(1) {
-                return sealed_call(e, r, pc);
-            }
-            let at = (y.0 as i64 >> 2) as usize;
-            match object {
-                data::Object::String(s) | data::Object::RawString(s) => s
-                    .char_code(coordinates::CharOffset(at))
-                    .and_then(|c| Value::fixnum(c as i64)),
-                data::Object::Vector(s) | data::Object::Record(s) => s.get(at).copied(),
-                // A char table's own value when it is an immediate: nil
-                // reads the parent, and a uniprop table's compressed block
-                // is a string (`Vm::char_table_get` takes both).
-                data::Object::CharTable(t) => char_table_immediate(t, at),
-                _ => None,
-            }
-        };
-        let Some(value) = result else {
-            return sealed_call(e, r, pc);
-        };
-        *r.add(i.a) = value;
-        advance(e, r, pc)
-    }
+    } else {
+        if !y.tag_is(1) {
+            return Value::UNBOUND;
+        }
+        let at = (y.0.cast_signed() >> 2) as usize;
+        match object {
+            data::Object::String(s) | data::Object::RawString(s) => s
+                .char_code(coordinates::CharOffset(at))
+                .and_then(|c| Value::fixnum(c as i64)),
+            data::Object::Vector(s) | data::Object::Record(s) => s.get(at).copied(),
+            // A char table's own value when it is an immediate: nil
+            // reads the parent, and a uniprop table's compressed block
+            // is a string (`Vm::char_table_get` takes both).
+            data::Object::CharTable(t) => char_table_immediate(t, at),
+            _ => None,
+        }
+    };
+    result.unwrap_or(Value::UNBOUND)
 }
 /// A char table's own value at AT when it is an immediate, for
-/// `sequence_read`. Out of line: its `Result` kept a frame that turned that
-/// handler's `sealed_call`s from jumps into calls.
+/// `sequence_read_value`.
 #[inline(never)]
 fn char_table_immediate(t: &crate::char_table::CharTable, at: usize) -> Option<Value> {
     t.get(at).ok().filter(|v| *v != Value::NIL && !v.tag_is(0))
@@ -6410,61 +6130,6 @@ fn quiet_append(vm: &mut Vm, a: usize, b: usize) -> Option<usize> {
     }
     Some(length)
 }
-/// The point primitives' threaded kernels: each runs its in-place case
-/// (`crate::point_reads`) on the call's one argument, nil for none, and
-/// calls the leaf for the rest.
-mod in_place {
-    use super::{advance, sealed_call, Eng, Inst, Value};
-    use crate::point_reads;
-    macro_rules! kernel {
-        ($($name:ident),*) => {$(
-            /// # Safety
-            /// R is the running engine's current frame (`Engine::regs`) and PC an
-            /// instruction of the function running in it: the registers and constants
-            /// its operands name lie in that frame and code, as lowering checked.
-            pub(super) unsafe fn $name(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
-                // SAFETY: R and PC as the function's contract (`# Safety`).
-                unsafe {
-                    let i = &*pc;
-                    let x = if i.e == 0 { Value::NIL } else { *r.add(i.d) };
-                    let Some(value) = point_reads::$name(e.vm, x) else {
-                        return sealed_call(e, r, pc);
-                    };
-                    *r.add(i.a) = value;
-                    advance(e, r, pc)
-                }
-            }
-        )*};
-    }
-    kernel!(current_buffer, point, point_min, point_max, buffer_size, goto_char, char_after, char_before,
-        following_char, preceding_char, bobp, eobp, bolp, eolp, forward_char, backward_char);
-}
-/// A type predicate kernel: BODY maps the argument to a bool with no
-/// fallback, as GNU's `Bconsp` and friends do.
-macro_rules! predicate {
-    ($name:ident, |$vm:ident, $x:ident| $body:expr) => {
-        /// # Safety
-        /// R is the running engine's current frame (`Engine::regs`) and PC an
-        /// instruction of the function running in it: the registers and constants
-        /// its operands name lie in that frame and code, as lowering checked.
-        unsafe fn $name(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
-            // SAFETY: R and PC as the function's contract (`# Safety`).
-            unsafe {
-                let i = &*pc;
-                let $x = *r.add(i.d);
-                let $vm: &Vm = e.vm;
-                *r.add(i.a) = if $body { Value::TRUE } else { Value::NIL };
-                advance(e, r, pc)
-            }
-        }
-    };
-}
-predicate!(consp, |_vm, x| x.0 & 7 == 3);
-predicate!(listp, |_vm, x| x == Value::NIL || x.0 & 7 == 3);
-predicate!(symbolp, |_vm, x| x == Value::NIL || x == Value::TRUE || x.0 & 7 == 7 && x != Value::UNBOUND);
-predicate!(integerp, |vm, x| x.0 & 3 == 1 || matches!(vm.object_if(x), Some(data::Object::Bignum(_))));
-predicate!(numberp, |vm, x| x.0 & 3 == 1 || matches!(vm.object_if(x), Some(data::Object::Bignum(_) | data::Object::Float(_))));
-predicate!(stringp, |vm, x| is_string(vm, x));
 /// Out of line, returning a register-sized value: a wide or address-taken
 /// result in the handler keeps a native frame across its dispatch (the
 /// bounded-stack regression: `tests/traversal.rs`).
@@ -6481,27 +6146,6 @@ fn safe_half(vm: &Vm, x: Value, cdr: bool) -> Option<Value> {
     }
     traversal::pair(vm, x).map(|(a, d)| if cdr { d } else { a })
 }
-macro_rules! safe_half {
-    ($name:ident, $cdr:expr) => {
-        /// # Safety
-        /// R is the running engine's current frame (`Engine::regs`) and PC an
-        /// instruction of the function running in it: the registers and constants
-        /// its operands name lie in that frame and code, as lowering checked.
-        unsafe fn $name(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
-            // SAFETY: R and PC as the function's contract (`# Safety`).
-            unsafe {
-                let i = &*pc;
-                let Some(value) = safe_half(e.vm, *r.add(i.d), $cdr) else {
-                    return sealed_call(e, r, pc);
-                };
-                *r.add(i.a) = value;
-                advance(e, r, pc)
-            }
-        }
-    };
-}
-safe_half!(car_safe, false);
-safe_half!(cdr_safe, true);
 /// The function cell of symbol X (nil when void), as `symbol-function'
 /// answers; None for anything else, or a macro, whose answer it conses.
 #[inline(never)]
@@ -6516,56 +6160,28 @@ fn function_cell(vm: &Vm, x: Value) -> Option<Value> {
     }
     Some(if cell.function == Value::UNBOUND { Value::NIL } else { cell.function })
 }
-/// `(nconc LIST TAIL)` where LIST is nil or a private list that ends within
-/// the list limit: TAIL on its last cons. Anything else (a non-list, an image
-/// cons, a cycle) is the primitive's, which signals as GNU's Fnconc does.
-/// # Safety
-/// R is the running engine's current frame (`Engine::regs`) and PC an
-/// instruction of the function running in it: the registers and constants
-/// its operands name lie in that frame and code, as lowering checked.
-unsafe fn nconc2(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
-    // SAFETY: R and PC as the function's contract (`# Safety`).
-    unsafe {
-        let i = &*pc;
-        let (list, tail) = (*r.add(i.d), *r.add(i.d + 1));
-        if list == Value::NIL {
-            *r.add(i.a) = tail;
-            return advance(e, r, pc);
+/// `(nconc LIST TAIL)` on a non-nil private list that ends within the list
+/// limit: TAIL on its last cons, or UNBOUND for the general primitive.
+#[inline(never)]
+fn nconc2_value(vm: &mut Vm, list: Value, tail: Value) -> Value {
+    let limit = vm.list_limit();
+    let mut last = list;
+    let mut steps = 0;
+    loop {
+        if !last.tag_is(3) || Vm::image_value(last) || steps > limit {
+            return Value::UNBOUND;
         }
-        let limit = e.vm.list_limit();
-        let mut last = list;
-        let mut steps = 0;
-        loop {
-            if !last.tag_is(3) || Vm::image_value(last) || steps > limit {
-                return sealed_call(e, r, pc);
-            }
-            let Some(&(_, next)) = e.vm.conses.inline_get(last.payload() as usize) else {
-                return sealed_call(e, r, pc);
-            };
-            if !next.tag_is(3) {
-                break;
-            }
-            last = next;
-            steps += 1;
+        let Some(&(_, next)) = vm.conses.inline_get(last.payload() as usize) else {
+            return Value::UNBOUND;
+        };
+        if !next.tag_is(3) {
+            break;
         }
-        e.vm.conses.set_cdr(last.payload() as usize, tail);
-        *r.add(i.a) = list;
-        advance(e, r, pc)
+        last = next;
+        steps += 1;
     }
-}
-/// # Safety
-/// R is the running engine's current frame (`Engine::regs`) and PC an
-/// instruction of the function running in it: the registers and constants
-/// its operands name lie in that frame and code, as lowering checked.
-// UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
-unsafe fn cons(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
-    // UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
-    // SAFETY: R and PC as the function's contract (`# Safety`).
-    unsafe {
-        let i = &*pc;
-        *r.add(i.a) = e.vm.alloc_cons_unflagged(*r.add(i.d), *r.add(i.d + 1));
-        advance(e, r, pc)
-    }
+    vm.conses.set_cdr(last.payload() as usize, tail);
+    list
 }
 // Never inlined: its call would give every handler that leaves here a frame.
 /// # Safety
@@ -6575,7 +6191,13 @@ unsafe fn cons(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
 unsafe fn cold(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
     // SAFETY: R and PC as the function's contract (`# Safety`).
     unsafe {
-        match cold_step(&mut e, r, pc) {
+        let step = match (*pc).op {
+            Op::SetGlobal(slot, reg) => assign_global_step(&mut e, slot, reg),
+            Op::Bind(slot, reg) => bind_step(&mut e, slot, *r.add(reg)),
+            Op::Unbind(n) => unbind_step(&mut e, n),
+            _ => cold_step(&mut e, r, pc),
+        };
+        match step {
             Some(true) => advance(e, r, pc),
             Some(false) => Value::UNBOUND,
             None => {
@@ -6583,6 +6205,9 @@ unsafe fn cold(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
                 let lent = match (*pc).op {
                     Op::BindLate(..) => bind_late_lent,
                     Op::UnbindLate(..) => unbind_late_lent,
+                    Op::SetGlobal(..) => assign_lent,
+                    Op::Bind(..) => bind_lent,
+                    Op::Unbind(..) => unbind_lent_at,
                     _ => write_late_lent,
                 };
                 orchestrate(e, Pc::new(pc), lent, continue_at)
@@ -6590,38 +6215,12 @@ unsafe fn cold(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
         }
     }
 }
-/// # Safety
-/// R is the running engine's current frame (`Engine::regs`) and PC an
-/// instruction of the function running in it: the registers and constants
-/// its operands name lie in that frame and code, as lowering checked.
-// UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
-unsafe fn cell(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
-    // UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
-    // SAFETY: R and PC as the function's contract (`# Safety`).
-    unsafe {
-        let reg = (*pc).a;
-        let index = e.vm.alloc_cell_unflagged(*r.add(reg));
-        *r.add(reg) = Value::reference(index, 5);
-        advance(e, r, pc)
-    }
-}
+/// Allocate a closure capturing from frame address REGS_ADDR at SITE.
 #[inline(never)]
-fn make_closure(e: &mut Engine<'_>, base: usize, function: usize, site: usize) -> Value {
+fn make_closure_at(e: &mut Engine<'_>, regs_addr: usize, function: usize, site: usize) -> Value {
+    let base = regs_addr.wrapping_sub(e.vm.mutator.stack.as_ptr() as usize) / std::mem::size_of::<Value>();
     let captures = e.vm.functions[e.function].sites[site].iter().map(|&reg| e.vm.mutator.stack[base + reg]).collect();
     e.vm.alloc_closure(Closure { function, captures, metadata: vec![], document: Value::NIL })
-}
-/// # Safety
-/// R is the running engine's current frame (`Engine::regs`) and PC an
-/// instruction of the function running in it: the registers and constants
-/// its operands name lie in that frame and code, as lowering checked.
-unsafe fn closure(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
-    // SAFETY: R and PC as the function's contract (`# Safety`).
-    unsafe {
-        let i = &*pc;
-        let base = r.offset_from(e.vm.mutator.stack.as_ptr()) as usize;
-        *r.add(i.a) = make_closure(&mut e, base, i.b, i.c as usize);
-        advance(e, r, pc)
-    }
 }
 /// A step's outcome as dispatch wants it: an error or an escape stops.
 fn stepped(e: &mut Engine<'_>, outcome: Result<()>) -> bool {
@@ -6656,74 +6255,25 @@ fn unbind_step(e: &mut Engine<'_>, n: usize) -> Option<bool> {
 fn assign_global_step(e: &mut Engine<'_>, slot: usize, reg: usize) -> Option<bool> {
     set_global_checked(e, slot, reg).map(|outcome| stepped(e, outcome))
 }
-/// # Safety
-/// R is the running engine's current frame (`Engine::regs`) and PC an
-/// instruction of the function running in it: the registers and constants
-/// its operands name lie in that frame and code, as lowering checked.
-unsafe fn assign_global(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
-    // SAFETY: R and PC as the function's contract (`# Safety`).
-    unsafe {
-        let i = &*pc;
-        if set_global_now(&mut e, i.a, *r.add(i.b)) {
-            return advance(e, r, pc);
-        }
-        assign_global_slow(e, Pc::new(pc))
-    }
-}
-/// Keep the checked write's register saves off the plain store path.
-#[cold]
-#[inline(never)]
-fn assign_global_slow(mut e: Eng<'_, '_>, pc: Pc<'_>) -> Value {
-    match assign_global_step(&mut e, pc.a(), pc.b()) {
-        Some(ok) => continue_at(e, after_if(ok, pc)),
-        None => orchestrate(e, pc, assign_lent, continue_at),
-    }
-}
 #[inline(never)]
 fn assign_lent<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, pc: Pc<'x>) -> Continue<'x> {
-    let outcome = set_global_lent(&mut m, gc.by_ref(), pc.a(), pc.b());
+    let (slot, reg) = pc.set_global();
+    let outcome = set_global_lent(&mut m, gc.by_ref(), slot, reg);
     after_if(m.leaf(outcome, |e, outcome| stepped(e, outcome)), pc)
-}
-/// # Safety
-/// R is the running engine's current frame (`Engine::regs`) and PC an
-/// instruction of the function running in it: the registers and constants
-/// its operands name lie in that frame and code, as lowering checked.
-unsafe fn bind(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
-    // SAFETY: R and PC as the function's contract (`# Safety`).
-    unsafe {
-        match bind_step(&mut e, (*pc).a, *r.add((*pc).b)) {
-            Some(true) => advance(e, r, pc),
-            Some(false) => Value::UNBOUND,
-            None => orchestrate(e, Pc::new(pc), bind_lent, continue_at),
-        }
-    }
 }
 #[inline(never)]
 fn bind_lent<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, pc: Pc<'x>) -> Continue<'x> {
-    let frame = m.leaf(pc.b(), |e, reg| { let value = e.reg(reg); e.vm.root_frame(&[value]) });
-    let outcome = bind_special(&mut m, gc.by_ref(), pc.a(), &frame, 0);
+    let (slot, reg) = pc.bind();
+    let frame = m.leaf(reg, |e, reg| { let value = e.reg(reg); e.vm.root_frame(&[value]) });
+    let outcome = bind_special(&mut m, gc.by_ref(), slot, &frame, 0);
     after_if(m.leaf((frame, outcome), |e, (frame, outcome)| {
         e.vm.drop_frame(frame);
         stepped(e, outcome)
     }), pc)
 }
-/// # Safety
-/// R is the running engine's current frame (`Engine::regs`) and PC an
-/// instruction of the function running in it: the registers and constants
-/// its operands name lie in that frame and code, as lowering checked.
-unsafe fn unbind(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
-    // SAFETY: R and PC as the function's contract (`# Safety`).
-    unsafe {
-        match unbind_step(&mut e, (*pc).a) {
-            Some(true) => advance(e, r, pc),
-            Some(false) => Value::UNBOUND,
-            None => orchestrate(e, Pc::new(pc), unbind_lent_at, continue_at),
-        }
-    }
-}
 #[inline(never)]
 fn unbind_lent_at<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, pc: Pc<'x>) -> Continue<'x> {
-    unbind_lent(&mut m, gc.by_ref(), pc.a());
+    unbind_lent(&mut m, gc.by_ref(), pc.unbind_count());
     after_if(m.leaf((), |e, ()| e.escape.is_none()), pc)
 }
 // Owned result/error/control payloads must be dropped before tail dispatch.
@@ -6969,9 +6519,9 @@ mod register_tests {
             } else {
                 2
             };
-            let direct = lower(&vm, Op::Direct(0, slot, 1, argc));
+            let direct = code::Code::for_test(vec![lower(&vm, Op::Direct(0, slot, 1, argc))])[0];
             assert!(
-                std::ptr::fn_addr_eq(direct.handler, direct_kernel as Handler),
+                std::ptr::fn_addr_eq(direct.handler, audited::t_direct_kernel as Handler),
                 "{name} still uses generic dispatch"
             );
             if name == "plist-get" {

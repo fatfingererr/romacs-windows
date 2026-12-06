@@ -1,4 +1,5 @@
 //! Coarse list kernels shared by sealed handlers and indirect primitive calls.
+#![forbid(unsafe_code)]
 use super::*;
 
 impl Vm {
@@ -267,82 +268,22 @@ fn kernel<const P: usize>(vm: &mut Vm, x: Value, y: Value) -> Option<Value> {
     }
 }
 
-/// `car' or `cdr' of a private cons or nil, with no stack frame: tag bits
-/// alone say cons, the image bit puts an index past the arena, and whatever
-/// else arrives leaves by tail call.
-macro_rules! half {
-    ($name:ident, $general:ident, $field:tt) => {
-        /// # Safety
-        /// R is the running engine's current frame (`Engine::regs`) and PC an
-        /// instruction of the function running in it: the registers and constants
-        /// its operands name lie in that frame and code, as lowering checked.
-        pub(super) unsafe fn $name(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
-            // SAFETY: R and PC as the function's contract (`# Safety`).
-            unsafe {
-                let i = &*pc;
-                let x = *r.add(i.d);
-                if x.0 & 7 == 3 {
-                    let index = (x.0 >> 3) as usize;
-                    if let Some(pair) = e.vm.conses.get(index) {
-                        *r.add(i.a) = pair.$field;
-                        return advance(e, r, pc);
-                    }
-                } else if x == Value::NIL {
-                    *r.add(i.a) = Value::NIL;
-                    return advance(e, r, pc);
-                }
-                $general(e, r, pc)
-            }
-        }
-    };
-}
-macro_rules! handler {
-    ($(#[$attribute:meta])* $name:ident, $p:ident) => {
-        $(#[$attribute])*
-        /// # Safety
-        /// R is the running engine's current frame (`Engine::regs`) and PC an
-        /// instruction of the function running in it: the registers and constants
-        /// its operands name lie in that frame and code, as lowering checked.
-        pub(super) unsafe fn $name(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
-            // SAFETY: R and PC as the function's contract (`# Safety`).
-            unsafe {
-                let i = &*pc;
-                let x = *r.add(i.d);
-                let y = if i.e > 1 { *r.add(i.d + 1) } else { Value::NIL };
-                let Some(value) = kernel::<{ Primitive::$p as usize }>(e.vm, x, y) else {
-                    return sealed_call(e, r, pc);
-                };
-                *r.add(i.a) = value;
-                advance(e, r, pc)
-            }
-        }
-    };
-}
-// Never inlined into `car' and `cdr': their calls would give those a frame.
-handler!(#[inline(never)] mapped_car, Car);
-handler!(#[inline(never)] mapped_cdr, Cdr);
-half!(car, mapped_car, 0);
-half!(cdr, mapped_cdr, 1);
-handler!(null, Null);
-handler!(eq, Eq);
-handler!(memq, Memq);
-handler!(assq, Assq);
-// GNU plist_get, the eq walk of a two-argument `plist-get'.
-/// # Safety
-/// R is the running engine's current frame (`Engine::regs`) and PC an
-/// instruction of the function running in it: the registers and constants
-/// its operands name lie in that frame and code, as lowering checked.
-pub(super) unsafe fn plist_get(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
-    // SAFETY: R and PC as the function's contract (`# Safety`).
-    unsafe {
-        let i = &*pc;
-        let Some(value) = plist_get_eq(e.vm, *r.add(i.d), *r.add(i.d + 1)) else {
-            return sealed_call(e, r, pc);
-        };
-        *r.add(i.a) = value;
-        advance(e, r, pc)
+/// Dispatch a list-traversal kernel op for `threaded_hot`, returning UNBOUND
+/// when the general primitive path must run.
+#[inline(always)]
+pub(super) fn op(vm: &mut Vm, op: super::audited::TraversalOp, x: Value, y: Value) -> Value {
+    use super::audited::TraversalOp::{Assq, Car, Cdr, Memq, Nth, PlistGet};
+    match op {
+        Car => kernel::<{ Primitive::Car as usize }>(vm, x, Value::NIL),
+        Cdr => kernel::<{ Primitive::Cdr as usize }>(vm, x, Value::NIL),
+        Memq => kernel::<{ Primitive::Memq as usize }>(vm, x, y),
+        Assq => kernel::<{ Primitive::Assq as usize }>(vm, x, y),
+        Nth => kernel::<{ Primitive::Nth as usize }>(vm, x, y),
+        PlistGet => plist_get_eq(vm, x, y),
     }
+    .unwrap_or(Value::UNBOUND)
 }
+
 #[inline(always)]
 fn plist_get_eq(vm: &Vm, mut tail: Value, key: Value) -> Option<Value> {
     let limit = vm.list_limit();
@@ -364,35 +305,20 @@ fn plist_get_eq(vm: &Vm, mut tail: Value, key: Value) -> Option<Value> {
     }
     Some(Value::NIL)
 }
-handler!(nth, Nth);
-/// `setcar' or `setcdr' (FIELD 0 or 1) of a private cons, making no call;
-/// whatever else arrives leaves by tail call.
-macro_rules! store_half {
-    ($name:ident, $field:literal) => {
-        /// # Safety
-        /// R is the running engine's current frame (`Engine::regs`) and PC an
-        /// instruction of the function running in it: the registers and constants
-        /// its operands name lie in that frame and code, as lowering checked.
-        // UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
-        pub(super) unsafe fn $name(mut e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
-            // UNSAFE(a raw handler's frame and instruction pointers, the threaded calling convention)
-            // SAFETY: R and PC as the function's contract (`# Safety`).
-            unsafe {
-                let i = &*pc;
-                let Some(index) = private_cons(e.vm, *r.add(i.d)) else { return sealed_call(e, r, pc) };
-                let y = if i.e > 1 { *r.add(i.d + 1) } else { Value::NIL };
-                e.vm.conses.set_half_unflagged(index, $field, y);
-                *r.add(i.a) = y;
-                advance(e, r, pc)
-            }
-        }
+
+/// `setcar` (0) or `setcdr` (1) of a private cons, making no call.
+#[inline(always)]
+pub(super) fn store_half(vm: &mut Vm, x: Value, field: usize, y: Value) -> bool {
+    let Some(index) = private_cons(vm, x) else {
+        return false;
     };
+    vm.conses.set_half_unflagged(index, field, y);
+    true
 }
+
 /// The private cons X names, in the table.
 #[inline(always)]
 fn private_cons(vm: &Vm, x: Value) -> Option<usize> {
     let i = x.index_if(3)?;
     (i & crate::frozen::IMAGE == 0 && i < vm.conses.inline_len()).then_some(i)
 }
-store_half!(setcar, 0);
-store_half!(setcdr, 1);
