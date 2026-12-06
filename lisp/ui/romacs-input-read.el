@@ -29,6 +29,9 @@
 (defvar romacs-input--active-reads nil
   "Stack of active `romacs-input--read' structs, innermost first.")
 
+(defvar romacs-input--saved-cursors nil
+  "Alist of (ROOT ORIG . APPLIED) for root frames with elevated `cursor-color'.")
+
 (defun romacs-input--default-value (default)
   "Normalize DEFAULT (nil, string, or list) to GNU `read-string' semantics."
   (cond ((consp default) (or (car default) ""))
@@ -306,7 +309,7 @@ Separate command from `romacs-input-cancel' so key hints show `ESC cancel'."
   (setq-local mode-line-format nil
               truncate-lines nil
               word-wrap t
-              cursor-type 'bar
+              cursor-type '(bar . 2)
               left-margin-width 1
               right-margin-width 1)
   (face-remap-add-relative 'default 'romacs-input-surface)
@@ -359,9 +362,31 @@ Separate command from `romacs-input-cancel' so key hints show `ESC cancel'."
     (add-hook 'input-method-activate-hook #'romacs-input--read-im-activated nil t)
     (add-hook 'input-method-deactivate-hook #'romacs-input--read-im-deactivated nil t)))
 
+(defun romacs-input--apply-root-cursor (state)
+  "Apply a legible `cursor-color' to STATE's root frame while STATE runs."
+  (let* ((root (romacs-input--read-root state))
+         (cursor (and (frame-live-p root) (romacs-input--cursor-color)))
+         (orig (and cursor (frame-parameter root 'cursor-color))))
+    (when (and cursor orig (not (equal orig cursor))
+               (not (assq root romacs-input--saved-cursors)))
+      (push (cons root (cons orig cursor)) romacs-input--saved-cursors)
+      (set-frame-parameter root 'cursor-color cursor))))
+
+(defun romacs-input--restore-root-cursor (state)
+  "Restore STATE's root frame `cursor-color' once no read uses that root."
+  (let ((root (romacs-input--read-root state)))
+    (when-let* ((entry (and root (assq root romacs-input--saved-cursors)))
+                ((not (cl-some (lambda (r) (eq (romacs-input--read-root r) root))
+                               romacs-input--active-reads))))
+      (setq romacs-input--saved-cursors (delq entry romacs-input--saved-cursors))
+      (when (and (frame-live-p root)
+                 (equal (frame-parameter root 'cursor-color) (cddr entry)))
+        (set-frame-parameter root 'cursor-color (cadr entry))))))
+
 (defun romacs-input--read-teardown (state)
   "Clean up STATE's timer, hooks, child frame, buffer, and conditional focus."
   (setq romacs-input--active-reads (delq state romacs-input--active-reads))
+  (romacs-input--restore-root-cursor state)
   (when (timerp (romacs-input--read-cancel-timer state))
     (cancel-timer (romacs-input--read-cancel-timer state))
     (setf (romacs-input--read-cancel-timer state) nil))
@@ -382,6 +407,7 @@ Separate command from `romacs-input-cancel' so key hints show `ESC cancel'."
   (push state romacs-input--active-reads)
   (unwind-protect
       (progn
+        (romacs-input--apply-root-cursor state)
         (romacs-input--read-setup-buffer state initial method)
         (romacs-input--read-hooks t (romacs-input--read-owner state))
         (let ((frame (romacs-input--read-fit state t)))

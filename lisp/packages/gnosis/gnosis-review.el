@@ -291,11 +291,22 @@ PROPERTIES take precedence over the common ones.  Do nothing unless
   "Face for the number of themata reviewed in the review header.
 The slash and the batch's total are dim (`shadow').")
 
+(defun gnosis-review--derive-header-face (&rest _)
+  "Keep `gnosis-face-header-count' in primary foreground across inactive headers."
+  (when-let* ((fg (face-foreground 'default nil t))
+              ((and (stringp fg) (not (string-prefix-p "unspecified" fg)))))
+    (let ((spec `((t :inherit bold :foreground ,fg))))
+      (unless (equal spec (get 'gnosis-face-header-count 'face-defface-spec))
+        (face-spec-set 'gnosis-face-header-count spec 'face-defface-spec)))))
+
+(add-hook 'romacs-chrome-faces-functions #'gnosis-review--derive-header-face)
+(gnosis-review--derive-header-face)
+
 (defun gnosis-review--header-line ()
   "Return centered header string derived from `gnosis-review--state'."
   (when gnosis-review--state
     (let ((reviewed (gnosis-review-state-reviewed gnosis-review--state))
-	  (total (gnosis-review-state-total gnosis-review--state)))
+          (total (gnosis-review-state-total gnosis-review--state)))
       (gnosis-center-string
        (concat (propertize (number-to-string reviewed) 'face 'gnosis-face-header-count)
                (propertize (format " / %d" total) 'face 'shadow))))))

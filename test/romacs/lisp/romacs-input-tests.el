@@ -427,5 +427,57 @@
         (should (equal (alist-get 'romacs-popup-kind params-seen) 'input))
         (should (eq (alist-get 'no-accept-focus params-seen) nil))))))
 
+(ert-deftest romacs-input-derive-faces-handles-named-colors-and-mid-gray ()
+  "Named accents like `gold' and mid-gray `#666666' backgrounds derive legible >= 7:1 cards."
+  (let ((saved (mapcar (lambda (f) (cons f (get f 'face-defface-spec)))
+                       '(romacs-input-surface romacs-input-header romacs-input-badge
+                         romacs-input-key romacs-input-hint romacs-input-placeholder))))
+    (unwind-protect
+        (cl-letf (((symbol-function 'face-background)
+                   (lambda (face &rest _)
+                     (if (eq face 'default) "#666666" nil)))
+                  ((symbol-function 'face-foreground)
+                   (lambda (face &rest _)
+                     (pcase face
+                       ('default "#ffffff")
+                       ('romacs-layer-glow "gold")
+                       ('romacs-popup-dim "gray70")
+                       ('shadow "gray60")
+                       (_ nil))))
+                  ((symbol-function 'romacs-chrome-mix) (lambda (_amount) "#7a7a7a")))
+          (romacs-input--derive-faces)
+          (let* ((surf (plist-get (cdar (get 'romacs-input-surface 'face-defface-spec)) :background))
+                 (fg (plist-get (cdar (get 'romacs-input-surface 'face-defface-spec)) :foreground))
+                 (key (plist-get (cdar (get 'romacs-input-key 'face-defface-spec)) :foreground))
+                 (badge (plist-get (cdar (get 'romacs-input-badge 'face-defface-spec)) :foreground)))
+            (should (stringp surf))
+            (should (stringp fg))
+            (should (>= (romacs-color-contrast fg surf) 7.0))
+            (should (>= (romacs-color-contrast key surf) 4.5))
+            (should (>= (romacs-color-contrast badge surf) 4.5))))
+      (dolist (pair saved)
+        (when (cdr pair) (face-spec-set (car pair) (cdr pair) 'face-defface-spec))))))
+
+(ert-deftest romacs-input-read-elevates-and-restores-root-cursor ()
+  "Floating read elevates root `cursor-color' and restores it on teardown."
+  (let ((romacs-input--active-reads nil)
+        (romacs-input--saved-cursors nil)
+        (cursor "#dc8a78")
+        (state (romacs-input--read-create :root (selected-frame))))
+    (unwind-protect
+        (cl-letf (((symbol-function 'romacs-input--cursor-color) (lambda () "#8839ef"))
+                  ((symbol-function 'frame-parameter)
+                   (lambda (_f p) (when (eq p 'cursor-color) cursor)))
+                  ((symbol-function 'set-frame-parameter)
+                   (lambda (_f p v) (when (eq p 'cursor-color) (setq cursor v)))))
+          (push state romacs-input--active-reads)
+          (romacs-input--apply-root-cursor state)
+          (should (equal cursor "#8839ef"))
+          (setq romacs-input--active-reads (delq state romacs-input--active-reads))
+          (romacs-input--restore-root-cursor state)
+          (should (equal cursor "#dc8a78")))
+      (setq romacs-input--active-reads nil
+            romacs-input--saved-cursors nil))))
+
 (provide 'romacs-input-tests)
 ;;; romacs-input-tests.el ends here
