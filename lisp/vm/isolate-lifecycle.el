@@ -200,7 +200,7 @@ LIMIT, ENDING whether one is on its way out, ROOM whether the pool's
 memory fits: `admit', `wait' (the room comes at an end), `evict' (end an
 idle worker for it) or `refuse'.  An owner, which cannot wait, ends no
 worker for room: it is admitted or refused, its zygote counted in NEED."
-  (cond ((and (<= (+ count need) limit) (or (not (eq kind 'start)) (not ending) room)) 'admit)
+  (cond ((and (or (null limit) (<= (+ count need) limit)) (or (not (eq kind 'start)) (not ending) room)) 'admit)
         ((eq kind 'owner) 'refuse)
         (ending 'wait)
         (t 'evict)))

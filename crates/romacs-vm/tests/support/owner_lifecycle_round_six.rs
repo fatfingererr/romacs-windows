@@ -113,7 +113,7 @@ fn stale_admission() {
                     (members (copy-sequence romacs--isolates))
                     (outcome
                      (let ((isolate-process-limit (length romacs--isolates))
-                           (isolate-job-memory-headroom (+ isolate-job-memory-headroom 4096)))
+                           (isolate-job-memory-headroom (+ (or isolate-job-memory-headroom 0) 4096)))
                        (condition-case e (progn (owner--spawn) 'admitted)
                          (isolate-error (car e))))))
                (list outcome (equal members romacs--isolates)

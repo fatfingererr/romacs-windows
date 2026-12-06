@@ -15,7 +15,7 @@
 
 (require 'romacs-agent)
 
-(defcustom romacs-agent-idle-compaction t
+(defcustom romacs-agent-idle-compaction nil
   "Whether a large idle thread is compacted just before its
 prompt cache expires: its last request's time and the cache's life that
 request reported (an hour, or five minutes)."

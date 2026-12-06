@@ -32,7 +32,7 @@
 (require 'romacs-agent-reap)
 (require 'romacs-agent-delegate)
 
-(defcustom romacs-agent-eval-budget 5000
+(defcustom romacs-agent-eval-budget 0
   "Milliseconds an agent's `romacs_eval' may run before it is quit, as
 by C-g, at its next safepoint.  0 means no budget."
   :type 'integer :group 'romacs-agent)
@@ -534,7 +534,7 @@ the user sees what an agent changed.  VERB names it."
 (romacs-mcp-register-tool
  "romacs_eval"
  "Evaluate Emacs Lisp in the running editor (its buffers, frames and state) and return the last value printed. \
-Runs at a wait point of the editor's command loop; C-g or budgetMs (default 5000, 0 for none) quits it at its next \
+Runs at a wait point of the editor's command loop; C-g or budgetMs (default 0, none) quits it at its next \
 safepoint. instance (from romacs_identity) is optional: given, a call that would reach a restarted Romacs is \
 refused. Never safe to repeat after an unknown outcome: on `Romacs instance mismatch', call romacs_identity, \
 then romacs_call_outcome for your in-flight ids."
@@ -872,7 +872,7 @@ autoloaded option whose library is not loaded says loaded false and little else.
 72, t, nil, \"text\", (a b). A value that does not fit :type is refused and nothing changes. The answer gives \
 previous, value and state: set previous back to restore the value, though what a :set function did stays done. \
 A value is null when it has no printed form or is past 8 KB. A setter that waits for input quits at budgetMs \
-(default 5000). Faces are read-only here. Loads the option's library when it must."
+(default 0, none). Faces are read-only here. Loads the option's library when it must."
  (romacs-mcp--schema '(("instance" . "string") ("name" . "string") ("value" . "string") ("budgetMs" . "integer"))
                      '("name" "value"))
  (lambda (arguments) (romacs-agent-tools--option-write #'romacs-option-set "set" arguments)))

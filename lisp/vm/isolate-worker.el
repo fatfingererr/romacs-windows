@@ -283,7 +283,7 @@ zygote that cannot fork ends, and its spawner forgets it."
         (setq romacs--isolate-forks nil romacs--isolate-deferred nil romacs--isolate-inbox nil
               romacs--isolate-cancelled nil romacs--isolate-retired nil
               romacs--isolate-zygote nil romacs--isolate-job-worker t romacs--isolate-serving t)
-        (romacs--isolate-job-budget romacs--isolate-job-headroom)))))
+        (when romacs--isolate-job-headroom (romacs--isolate-job-budget romacs--isolate-job-headroom))))))
 
 (defun romacs--isolate-become-zygote (headroom)
   "In a prepared worker: become the zygote of its features, a process that

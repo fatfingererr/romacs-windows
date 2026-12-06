@@ -370,7 +370,7 @@ fn a_stale_zygote_counts_as_two_processes_for_an_owner() {
                                       (members (copy-sequence romacs--isolates))
                                       (outcome
                                        (let ((isolate-process-limit (1+ (length romacs--isolates)))
-                                             (isolate-job-memory-headroom (+ isolate-job-memory-headroom 4096)))
+                                             (isolate-job-memory-headroom (+ (or isolate-job-memory-headroom 0) 4096)))
                                          (condition-case e (progn (owner--spawn) 'admitted)
                                            (isolate-error (car e))))))
                                  (list outcome (equal members romacs--isolates)
