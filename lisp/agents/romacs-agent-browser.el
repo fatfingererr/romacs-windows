@@ -45,6 +45,7 @@
 (declare-function romacs-browser-read "romacs-browser-read" (page options))
 (declare-function romacs-browser-read-act "romacs-browser-read" (page ref action &optional value))
 (declare-function romacs-browser-read-state "romacs-browser-read" (page ref))
+(declare-function romacs-browser-read-forget "romacs-browser-read" (page))
 (declare-function romacs-browser-url-from-input "romacs-browser-url" (input))
 (declare-function romacs-browser-show-page-in-buffer "romacs-browser-show" (buffer))
 (declare-function romacs-browser-downloads-destination "romacs-browser-downloads" (plist))
@@ -144,7 +145,7 @@ word, section, limit, offset and from; DEFAULT the include when they
 name none (a section's is text), nil for no read then; `none' when
 include is \"none\"."
   (let* ((arg (lambda (name) (romacs-agent-browser--arg arguments name)))
-         (find (let ((find (funcall arg "find"))) (and find (not (string-empty-p find)) find)))
+         (find (let ((find (string-trim (or (funcall arg "find") "")))) (and (not (string-empty-p find)) find)))
          (section (funcall arg "section"))
          (limit (funcall arg "limit"))
          (include (or (funcall arg "include") (and section "text") (and find "both") default)))
@@ -181,14 +182,18 @@ include is \"none\"."
 as its STATE says; JSON null for what READ has as nil."
   (romacs-agent-browser--with-read
    (romacs-mcp--object "page" page "url" (romacs-agent-browser--clip-url (plist-get read :url))
-                       "title" (plist-get read :title) "loading" (if (plist-get state :loading) t :false))
+                       "title" (romacs-agent-browser--title (plist-get read :title) state)
+                       "loading" (if (plist-get state :loading) t :false))
    read))
 
-(defun romacs-agent-browser--question-line (plist ok)
-  "The line that tells a page's question PLIST, answered OK or not."
+(defun romacs-agent-browser--question-line (plist ok &optional text)
+  "The line that tells a page's question PLIST, answered OK or not, a
+prompt accepted with TEXT."
   (format "%s: %s (%s)" (plist-get plist :type)
           (or (plist-get plist :message) (plist-get plist :url) (plist-get plist :origin) "")
-          (if ok "accepted" "dismissed")))
+          (cond ((not ok) "dismissed")
+                ((eq (plist-get plist :type) 'prompt) (format "accepted: %S" (or text "")))
+                (t "accepted"))))
 
 (defun romacs-agent-browser--question-answer (plist policy)
   "Whether a hidden page answers its question PLIST yes, by POLICY, an
@@ -252,6 +257,7 @@ buffer's end closes it, and it closes once unused for a while."
 
 (defun romacs-agent-browser--forget (page)
   "Forget the agent's page PAGE, and kill its hidden buffer."
+  (romacs-browser-read-forget page)
   (remhash page romacs-agent-browser--owners)
   (remhash page romacs-agent-browser--late)
   (remhash page romacs-agent-browser--last)
@@ -310,12 +316,12 @@ act waiting on PAGE then waits a moment for a load to start, not more."
     (let ((watch (cl-find page romacs-agent-browser--watches :key #'car)))
       (if (eq (plist-get plist :type) 'download)
           (romacs-agent-browser--save plist)
-        (let ((ok (romacs-agent-browser--question-answer plist (plist-get (cdr watch) :question))))
+        (let ((ok (romacs-agent-browser--question-answer plist (plist-get (cdr watch) :question)))
+              (text (or (plist-get (cdr watch) :answer-text) (plist-get plist :default) "")))
           (ignore-errors
             (romacs-browser-answer (plist-get plist :prompt) ok
-                                   (and ok (eq (plist-get plist :type) 'prompt)
-                                        (list (or (plist-get (cdr watch) :answer-text) (plist-get plist :default) "")))))
-          (romacs-agent-browser--tell page :questions (romacs-agent-browser--question-line plist ok))))
+                                   (and ok (eq (plist-get plist :type) 'prompt) (list text))))
+          (romacs-agent-browser--tell page :questions (romacs-agent-browser--question-line plist ok text))))
       (when watch
         (when (eq (plist-get (cdr watch) :kind) 'act)
           (setcdr watch (plist-put (cdr watch) :until-start
@@ -575,11 +581,18 @@ result as one, waiting TIMEOUT seconds at most."
                                 10)))
 
 (defun romacs-agent-browser--close (arguments)
-  "Close the page ARGUMENTS name, and its buffer."
-  (let ((page (romacs-agent-browser--page arguments t)))
-    (kill-buffer (romacs-agent-browser--buffer page))
-    (romacs-agent-browser--forget page)
-    (romacs-mcp--object "page" page "closed" t)))
+  "Close the page ARGUMENTS name, or the pages, and their buffers: none
+unless all are there."
+  (let* ((many (romacs-agent-browser--arg arguments "pages"))
+         (_ (unless (or many (romacs-agent-browser--arg arguments "page")) (user-error "Give page, or pages")))
+         (pages (mapcar (lambda (page) (romacs-agent-browser--page (romacs-mcp--object "page" page) t))
+                        (if many (append many nil) (list (romacs-agent-browser--page arguments t))))))
+    (dolist (page pages)
+      (kill-buffer (romacs-agent-browser--buffer page))
+      (romacs-agent-browser--forget page))
+    (if many
+        (romacs-mcp--object "pages" (vconcat pages) "closed" t)
+      (romacs-mcp--object "page" (car pages) "closed" t))))
 
 ;;;; The tools
 
@@ -594,9 +607,15 @@ type's name or a schema, and REQUIRED, their names."
    "required" (vconcat required) "additionalProperties" :false))
 
 (defconst romacs-agent-browser--fill-schema
-  (romacs-mcp--object "anyOf" (vector (romacs-mcp--object "type" "object")
-                                      (romacs-mcp--object "type" "array" "items" (romacs-mcp--object))))
-  "The schema of an act's fill: an object, or an array of pairs.")
+  (romacs-mcp--object
+   "type" "array"
+   "items" (romacs-mcp--object
+            "type" "array" "minItems" 2 "maxItems" 2
+            "items" (romacs-mcp--object "anyOf" (vector (romacs-mcp--object "type" "integer")
+                                                        (romacs-mcp--object "type" "string")
+                                                        (romacs-mcp--object "type" "boolean")))))
+  "The schema of an act's fill: [ref, value] pairs.  The handler takes an
+object of refs to values too, which some clients cannot send.")
 
 (defmacro romacs-agent-browser--tool (name description properties required function &rest annotations)
   "Register browser tool NAME, which FUNCTION answers."
@@ -638,13 +657,15 @@ you opened it (mine)."
 (romacs-agent-browser--tool "browser_snapshot"
   (concat "Read a page, as little as you need. include: both (default: a first page of elements and of text), \
 outline (its headings, each `INDEX @OFFSET # HEADING', and how many elements), elements, or text. section: a \
-heading's index or name, for its section's text alone. limit: characters of text (default 7000). find: words \
-(whole words when word is true), which gives instead where the text has them (@offset and the text around; from \
-offset on, next where the rest start, of matchCount) and the elements whose name has them, else whose link: the \
-cheapest way to a link or a field. Elements are lines `REF ROLE NAME', with ` -> HREF', ` [x]'/` [ ]' (checked), \
-` = VALUE' (a password's never), ` {OPTIONS}' and ` [focused]' as they have them; ROLE is link, button, select, or \
-an input's type (text, checkbox, radio, email, date...). A ref stays its element's for as long as the document \
-lives. Paging: from (next_from: where the rest start, of elementCount) and offset (next: where the rest of the text \
+heading's index or name, for its section's text alone (no heading of that name: the stretch where its words occur \
+most, with a note). limit: characters of text (default 7000). find: words, all of them (whole words when word is \
+true), which gives instead where the text has them near each other (@offset [section index and heading] and the \
+text around; from offset on, next where the rest start, of matchCount) and the elements whose name has them, else \
+whose name and link: the cheapest way to a link or a field; include elements or text gives only those. Elements are \
+lines `REF ROLE NAME', with ` (CONTEXT)' (its row or list item, when others share its role and name), ` -> HREF', \
+` [x]'/` [ ]' (checked), ` = VALUE' (a password's never), ` {OPTIONS}' and ` [focused]' as they have them; ROLE is \
+link, button, select, or an input's type (text, checkbox, radio, email, date...). A ref names one element for the \
+life of the page: one from before a new document is gone. Paging: from (next_from: where the rest start, of elementCount) and offset (next: where the rest of the text \
 starts, of textLength); null at the end. Headings in the text are marked # as in Markdown. "
           romacs-agent-browser--which)
   (cons '("page" . "integer") romacs-agent-browser--reading)
@@ -652,10 +673,10 @@ starts, of textLength); null at the end. Headings in the text are marked # as in
 
 (romacs-agent-browser--tool "browser_act"
   (concat "Act on a page's elements by their snapshot refs, as the user would, and answer once what the act loads \
-is in and the page settled: its url and title, changed (url, content or nothing), the fields' lines after (fields), \
-pages it opened (opened), the dialogs it answered (dialogs), the files it downloaded (downloads), and after a press \
-the element that has the focus (focus). fill, set first: an object, each ref to its value, set in ref order, or an \
-array of [ref, value] pairs, in their order: text for a text field (replaces its text), a date, time, number or \
+is in and the page settled: its url and title, changed (url, content, fields or nothing), the fields' lines after \
+(fields), pages it opened (opened), the dialogs it answered (dialogs), the files it downloaded (downloads), and after \
+a press the element that has the focus (focus). fill, set first: [ref, value] pairs, in their order: text for a text \
+field (replaces its text), a date, time, number or \
 color; an option's value or text for a select; true or false for a checkbox or radio. action, after: click; type \
 (replaces the field's text with text); press (text is keys as Emacs writes them, RET, TAB, <down>, C-a, sent to \
 the element ref focuses, else to the one that has the focus); select (the option whose value or text is text). \
@@ -693,8 +714,9 @@ and big integers as their text. " romacs-agent-browser--which)
   '(("page" . "integer") ("method" . "string") ("params" . "object")) '("method") romacs-agent-browser--cdp)
 
 (romacs-agent-browser--tool "browser_close"
-  "Close a page, dead or alive, and its buffer."
-  '(("page" . "integer")) '("page") romacs-agent-browser--close)
+  "Close a page, dead or alive, and its buffer; pages: several at once, none unless all are there."
+  `(("page" . "integer") ("pages" . ,(romacs-mcp--object "type" "array" "items" (romacs-mcp--object "type" "integer"))))
+  nil romacs-agent-browser--close)
 
 (provide 'romacs-agent-browser)
 ;;; romacs-agent-browser.el ends here

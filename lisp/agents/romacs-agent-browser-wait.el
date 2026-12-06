@@ -99,10 +99,28 @@ events update (`romacs-agent-browser--heard').")
 ;;;; Deciding (pure)
 
 (defun romacs-agent-browser--clip-url (url)
-  "URL, cut to `romacs-agent-browser--url-limit' characters."
-  (if (and (stringp url) (> (length url) romacs-agent-browser--url-limit))
-      (concat (substring url 0 (1- romacs-agent-browser--url-limit)) "\u2026")
-    url))
+  "URL, cut to `romacs-agent-browser--url-limit' characters; a long data:
+URL as its media type and size."
+  (cond ((not (stringp url)) url)
+        ((and (string-prefix-p "data:" url) (> (length url) 60))
+         (let ((bytes (string-bytes url)))
+           (format "%s\u2026(%s)" (truncate-string-to-width url (min 40 (1+ (or (string-search "," url) 39))))
+                   (if (< bytes 1000) (format "%d B" bytes) (format "%.1f kB" (/ bytes 1000.0))))))
+        ((> (length url) romacs-agent-browser--url-limit)
+         (concat (substring url 0 (1- romacs-agent-browser--url-limit)) "\u2026"))
+        (t url)))
+
+(defun romacs-agent-browser--title (title state)
+  "A page's TITLE as its document says it, else as its STATE does, as
+the browser lists it."
+  (if (and title (not (string-empty-p title))) title (plist-get state :title)))
+
+(defun romacs-agent-browser--mark-focus (fields focus)
+  "FIELDS, lines, with the one of the element FOCUS, a line, marked
+focused."
+  (let ((ref (and focus (car (split-string focus " ")))))
+    (mapcar (lambda (line) (if (and ref (string-prefix-p (concat ref " ") line)) (concat line " [focused]") line))
+            fields)))
 
 (defun romacs-agent-browser--answer-object (page state head note told before fields)
   "PAGE's answer: its URL and title as its document's HEAD (as
@@ -111,10 +129,10 @@ whether it loads, and NOTE; what it TOLD, a plist: the :questions it
 answered, the pages it :opened (objects), its :downloads, and the
 element that has the :focus, lines; what changed since
 the head BEFORE an act (a new document with the same URL is new
-content), and the act's FIELDS, lines."
+content, and a fill alone changes fields), and the act's FIELDS, lines."
   (let ((answer (romacs-mcp--object "page" page
                                     "url" (romacs-agent-browser--clip-url (or (plist-get head :url) (plist-get state :url)))
-                                    "title" (or (plist-get head :title) (plist-get state :title))
+                                    "title" (romacs-agent-browser--title (plist-get head :title) state)
                                     "loading" (if (plist-get state :loading) t :false)))
         (note (if (plist-get state :dead)
                   "The page is dead: its browser could not start, or it crashed (open it again)"
@@ -124,6 +142,7 @@ content), and the act's FIELDS, lines."
                                ((not (equal (plist-get head :url) (plist-get before :url))) "url")
                                ((not (equal (plist-get head :token) (plist-get before :token))) "content")
                                ((/= (plist-get head :mutations) (plist-get before :mutations)) "content")
+                               (fields "fields")
                                (t "nothing"))
                answer))
     (when fields (puthash "fields" (string-join fields "\n") answer))
@@ -149,15 +168,17 @@ outline."
 
 (defun romacs-agent-browser--with-read (answer read)
   "ANSWER, an object, with what READ (`romacs-browser-read''s) has but
-the head, and a note of READ's error (no section, or no read)."
+the head, and a note of READ's error (no section, or no read) or of a
+section it took by its words."
   (cl-loop for (key value) on read by #'cddr
-           unless (memq key '(:url :title :mutations :quiet :token :focus :error))
+           unless (memq key '(:url :title :mutations :quiet :token :focus :error :sectionBy))
            do (puthash (substring (symbol-name key) 1) (if (null value) :null value) answer))
-  (when-let* ((error (plist-get read :error)))
-    (puthash "note" (string-join (delq nil (list (gethash "note" answer)
-                                                 (if (equal error "no-section") "No such section: the outline lists them" error)))
-                                 ". ")
-             answer))
+  (when-let* ((note (cond ((equal (plist-get read :error) "no-section")
+                           "No such section, nor one with its words: the outline lists them")
+                          ((plist-get read :error))
+                          ((plist-get read :sectionBy)
+                           "No heading has that name: this is the stretch where its words occur most"))))
+    (puthash "note" (string-join (delq nil (list (gethash "note" answer) note)) ". ") answer))
   answer)
 
 (defun romacs-agent-browser--late-line (label line)
@@ -340,7 +361,7 @@ read is in: a quit meanwhile leaves it for the next answer."
                   (list :questions (plist-get w :questions) :downloads (plist-get w :downloads)
                         :opened (mapcar #'romacs-agent-browser--opened-object (plist-get w :opened))
                         :focus (and (plist-get w :press) (plist-get head :focus)))
-                  (plist-get w :before) (plist-get w :fields)))
+                  (plist-get w :before) (romacs-agent-browser--mark-focus (plist-get w :fields) (plist-get head :focus))))
          (read (and head (not (plist-get w :gone)) (not (plist-get w :asked))
                     (romacs-agent-browser--inline w (gethash "changed" answer))))
          (answer (if (not read)
@@ -372,7 +393,8 @@ the page."
       (setcdr watch (plist-put (cdr watch) :settle-by
                                (+ now (if (plist-get (cdr watch) :routes) romacs-agent-browser--route-seconds
                                         romacs-agent-browser--settle-seconds)))))
-    (let* ((head (and (not note) (romacs-agent-browser--head (car watch) nil (plist-get (cdr watch) :press))))
+    (let* ((head (and (not note) (romacs-agent-browser--head (car watch) nil (or (plist-get (cdr watch) :press)
+                                                                                   (plist-get (cdr watch) :fields)))))
            (now (float-time))
            (settled (or (null head) (romacs-agent-browser--settle (cdr watch) head now))))
       (if (memq settled '(t capped))

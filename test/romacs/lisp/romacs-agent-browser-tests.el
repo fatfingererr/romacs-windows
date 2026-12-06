@@ -207,9 +207,19 @@
     (should (eq (gethash "next" answer) :null))
     (should-not (gethash "token" answer))
     (should (string-prefix-p "n. No such section" (gethash "note" answer))))
-  (let ((url (concat "data:text/plain," (make-string 900 ?x))))
+  (let ((url (concat "https://a/" (make-string 900 ?x))))
     (should (= (length (romacs-agent-browser--clip-url url)) romacs-agent-browser--url-limit))
-    (should (equal (romacs-agent-browser--clip-url "https://a") "https://a")))
+    (should (equal (romacs-agent-browser--clip-url "https://a") "https://a"))
+    (should (equal (romacs-agent-browser--clip-url (concat "data:text/plain," (make-string 1185 ?x)))
+                   "data:text/plain,\u2026(1.2 kB)"))
+    (should (equal (romacs-agent-browser--clip-url "data:text/plain,hi") "data:text/plain,hi")))
+  (should (equal (romacs-agent-browser--title "" '(:title "a.html")) "a.html"))
+  (should (equal (romacs-agent-browser--title "T" '(:title "a.html")) "T"))
+  (should (equal (romacs-agent-browser--mark-focus '("1 text A = x" "12 text B = y") "12 text B = y [focused]")
+                 '("1 text A = x" "12 text B = y [focused]")))
+  (should (equal (romacs-agent-browser--mark-focus '("1 text A = x") nil) '("1 text A = x")))
+  (should (equal (romacs-agent-browser--question-line '(:type prompt :message "who?") t "Ada")
+                 "prompt: who? (accepted: \"Ada\")"))
   (let ((options (romacs-agent-browser--read-options (romacs-mcp--object "section" "History" "limit" 99999) nil)))
     (should (equal (plist-get options :include) "text"))
     (should (= (plist-get options :textLimit) romacs-agent-browser--text-limit)))
@@ -277,14 +287,20 @@ asks the page nothing, nor one whose answer has a note; C-g answers."
   (should (= (romacs-agent-browser--act-start "click" nil t) romacs-agent-browser--question-start))
   (should (= (romacs-agent-browser--act-start "press" nil nil) romacs-agent-browser--press-start)))
 
-(ert-deftest romacs-agent-browser-fill-takes-an-object-or-pairs-in-a-plain-schema ()
-  "Clients that read schemas as OpenAPI take no list of types."
+(ert-deftest romacs-agent-browser-fill-is-advertised-as-pairs ()
+  "Clients that read schemas as OpenAPI take an array of typed pairs, and
+no list of types; the handler still takes an object."
   (let* ((schema (romacs-mcp--normalize-schema (romacs-agent-browser--schema
                                                 `(("fill" . ,romacs-agent-browser--fill-schema)) nil)))
-         (fill (gethash "fill" (gethash "properties" schema))))
-    (should-not (gethash "type" fill))
-    (should (equal (mapcar (lambda (one) (gethash "type" one)) (gethash "anyOf" fill)) '("object" "array")))
-    (should (hash-table-p (gethash "items" (aref (gethash "anyOf" fill) 1))))))
+         (fill (gethash "fill" (gethash "properties" schema)))
+         (pair (gethash "items" fill)))
+    (should (equal (gethash "type" fill) "array"))
+    (should (equal (gethash "type" pair) "array"))
+    (should (= (gethash "minItems" pair) 2))
+    (should (= (gethash "maxItems" pair) 2))
+    (should (equal (mapcar (lambda (one) (gethash "type" one)) (gethash "anyOf" (gethash "items" pair)))
+                   '("integer" "string" "boolean")))
+    (should (equal (romacs-agent-browser--fill-steps (romacs-mcp--object "2" "x")) '((2 . "x"))))))
 
 (ert-deftest romacs-agent-browser-a-download-is-told-once-while-it-runs ()
   "Its id is forgotten once it ends or a page dies: a new browser counts
@@ -454,6 +470,67 @@ document.querySelector('main').innerHTML = '<button onclick=\"document.title = \
           (should-error (funcall act "action" "click" "ref" delete) :type 'user-error)
           (should-error (funcall act "action" "click" "ref" docs) :type 'user-error)
           (should (equal (romacs-agent-browser-tests--value page "document.title") "Rows")))))))
+
+(ert-deftest romacs-agent-browser-reads-say-more-in-fewer-bytes-on-cef ()
+  "find takes all its words, near each other, and gives only what include
+asks; a section with no heading of its name is where its words occur
+most; elements alike say their row; a ref never comes back with a new
+document; a fill alone says its fields changed."
+  (romacs-agent-browser-tests--on-cef
+      `(("plain.html" . "<!doctype html><p>no title here</p>")
+        ("find.html" . ,(concat "<!doctype html><title>Find</title><main><h1>Lisp</h1>"
+                                "<p>Richard M. Stallman wrote Emacs.</p>"
+                                "<h2>Dialects</h2><p>Scheme is a dialect. Scheme is small.</p>"
+                                "<h2>Other</h2><p>Richard, alone, and a long way after him, as far as can be, Stallman.</p>"
+                                "<ul><li>Item 1 <button>Delete</button></li><li>Item 2 <button>Delete</button></li></ul>"
+                                "<a href=\"https://example.org/richard-stallman\">RMS</a> "
+                                "<a href=\"data:text/html," (make-string 1200 ?x) "\">blob</a>"
+                                "<input aria-label=Name></main>")))
+    (let* ((page (gethash "page" (romacs-agent-browser-tests--call #'romacs-agent-browser--open "url" (funcall url "find.html"))))
+           (snap (lambda (&rest pairs) (apply #'romacs-agent-browser-tests--call #'romacs-agent-browser--snapshot "page" page pairs)))
+           (text (funcall snap "find" "richard stallman" "include" "text"))
+           (elements (funcall snap "find" "richard stallman" "include" "elements"))
+           (lines (gethash "elements" (funcall snap "include" "elements"))))
+      (should (= (gethash "matchCount" text) 1))
+      (should (string-match-p "\\`@[0-9]+ \\[0 Lisp\\] .*Richard M\\. Stallman" (gethash "matches" text)))
+      (should-not (gethash "elements" text))
+      (should (string-match-p "link RMS" (gethash "elements" elements)))
+      (should-not (gethash "matches" elements))
+      (let ((part (funcall snap "section" "scheme")))
+        (should (equal (gethash "section" part) "## Dialects"))
+        (should (string-match-p "words occur most" (gethash "note" part))))
+      (let ((none (funcall snap "section" "zebra")))
+        (should (gethash "outline" none))
+        (should (= (gethash "elementCount" none) 5)))
+      (should (string-match-p "button Delete (Item 1)" lines))
+      (should (string-match-p "button Delete (Item 2)" lines))
+      (should (string-match-p "link blob -> data:text/html,\u2026(1\\.2 kB)" lines))
+      (let ((filled (romacs-agent-browser-tests--call #'romacs-agent-browser--act "page" page
+                                                      "fill" (vector (vector (romacs-agent-browser-tests--ref lines "text Name") "Ada")))))
+        (should (equal (gethash "changed" filled) "fields"))
+        (should (string-match-p "text Name = Ada \\[focused\\]$" (gethash "fields" filled))))
+      (let ((last (apply #'max (mapcar #'string-to-number (split-string lines "\n" t))))
+            (old (romacs-agent-browser-tests--ref lines "link RMS")))
+        (romacs-agent-browser-tests--call #'romacs-agent-browser--navigate "page" page "url" (funcall url "plain.html"))
+        (let ((title (gethash "title" (romacs-agent-browser-tests--call #'romacs-agent-browser--snapshot "page" page
+                                                                        "include" "outline"))))
+          (should (equal title (gethash "title" (seq-find (lambda (p) (eql (gethash "page" p) page))
+                                                          (gethash "pages" (romacs-agent-browser--pages nil))))))
+          (should-not (string-empty-p title)))
+        (romacs-agent-browser-tests--call #'romacs-agent-browser--navigate "page" page "url" (funcall url "find.html"))
+        (should-error (romacs-agent-browser-tests--call #'romacs-agent-browser--act "page" page "action" "click" "ref" old)
+                      :type 'user-error)
+        (should (> (apply #'min (mapcar #'string-to-number
+                                        (split-string (gethash "elements" (funcall snap "include" "elements")) "\n" t)))
+                   last)))
+      (let ((other (gethash "page" (romacs-agent-browser-tests--call #'romacs-agent-browser--open "url" (funcall url "plain.html")))))
+        (should-error (romacs-agent-browser-tests--call #'romacs-agent-browser--close "pages" (vector page 999999))
+                      :type 'user-error)
+        (should (romacs-agent-browser--buffer page))
+        (should (equal (gethash "pages" (romacs-agent-browser-tests--call #'romacs-agent-browser--close
+                                                                          "pages" (vector page other)))
+                       (vector page other)))
+        (should-not (romacs-agent-browser--buffer other))))))
 
 (ert-deftest romacs-agent-browser-journey-on-cef ()
   "An agent's journey on its hidden page; no question of its page reaches
