@@ -157,8 +157,8 @@ This is set automatically based on buffer type:
   "Face for unanswered clozes.")
 
 (defface gnosis-face-hint
-  '((t :inherit warning))
-  "Face for user choice.")
+  '((t :inherit italic))
+  "Face for study hints (neutral italic, never colliding with `error').")
 
 (defface gnosis-face-cloze-unanswered
   '((t :inherit underline))
@@ -564,26 +564,36 @@ Optional VALIDATE checks caller ownership before and after confirmation."
 Ignore quote wrappers, case and whitespace, preserving short-string rules."
   (gnosis-answer-match-p str1 str2 nil gnosis-string-difference))
 
+(declare-function romacs-input-read-string "romacs-input-read" (prompt &rest args))
+
 (defun gnosis--read-string-with-input-method (prompt answer)
   "Read string with PROMPT, activating input method matching ANSWER's script.
-Activates the input method in the current buffer so `read-string' with
-INHERIT-INPUT-METHOD propagates it into the minibuffer.  Restore the
-original buffer's previous input method on return, error or quit.
-Every caller reads an encounter's answer: the panel is at the bottom."
+Uses `romacs-input-read-string' anchored to the study window on graphic
+glass displays, falling back to `read-string' at the bottom panel otherwise.
+Restores the original buffer's previous input method on return, error or quit."
   (let ((method (alist-get (gnosis-utils-detect-script answer)
                            gnosis-script-input-method-alist))
         (buffer (current-buffer))
-        (previous-method current-input-method))
+        (previous-method current-input-method)
+        (placeholder (if (string-prefix-p "Name" prompt) "Type name…" "Type answer…")))
     (gnosis--with-bottom-prompt
-      (if (not method)
-          (read-string prompt)
-        (unwind-protect
-            (progn
-              (activate-input-method method)
-              (read-string prompt nil nil nil t))
-          (when (buffer-live-p buffer)
-            (with-current-buffer buffer
-              (activate-input-method previous-method))))))))
+      (if (and (require 'romacs-input nil t) (fboundp 'romacs-input-read-string))
+          (romacs-input-read-string
+           prompt
+           :input-method method
+           :history t
+           :max-columns 58
+           :placeholder placeholder
+           :window (or (get-buffer-window buffer) (get-buffer-window buffer t)))
+        (if (not method)
+            (read-string prompt)
+          (unwind-protect
+              (progn
+                (activate-input-method method)
+                (read-string prompt nil nil nil t))
+            (when (buffer-live-p buffer)
+              (with-current-buffer buffer
+                (activate-input-method previous-method)))))))))
 
 (defun gnosis-suspended-p (id)
   "Return t if thema with ID is suspended."
