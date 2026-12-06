@@ -330,7 +330,7 @@ close the window; the session goes on (`romacs --stop' ends it)."
 
 (defvar romacs-layer-toast-timeout)
 (declare-function romacs-layer-toast "romacs-layer")
-(declare-function romacs-agent--route-attached "romacs-agent")
+(declare-function romacs-agent--route-attached "romacs-agent-relay")
 
 (defvar romacs-server--build nil
   "The watched build's identity when this server started, then when it
