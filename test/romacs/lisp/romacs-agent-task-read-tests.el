@@ -668,6 +668,41 @@ at seq 6 (a run note in SQLite), a turn after it in SQLite (seqs 7-9)."
               (should (equal texts '("Mid" "Mid reply" "Next" "Done again."))))
             (should (eq (gethash "historyCut" page) t))))))))
 
+;; Cut inside SQLite: its first records ran under the harness SQLite's
+;; run notes say, not the session's now.
+(ert-deftest romacs-agent-task-read-a-cut-run-before-a-switch ()
+  (romacs-agent-task-read-tests--with
+    (let* ((session (romacs-agent-task-read-tests--session
+                     "01dc0000-0000-4000-8000-0000000000fa" :harness 'claude :provider "claude"))
+           (seq 0) (o #'romacs-mcp--object)
+           (romacs-agent-task-read--records 20))
+      (cl-flet ((line (key value) (romacs-agent--json (funcall o key value "seq" (cl-incf seq) "t" (+ 1794600000.25 seq)))))
+        (romacs-agent--write-json (expand-file-name "manifest.json" (romacs-agent-dir session))
+                                  (funcall o "id" (romacs-agent-id session) "harness" "claude" "startHarness" "codex"))
+        (romacs-agent-test-old-records
+         session
+         (append
+          (list (line "note" (funcall o "type" "run" "harness" "codex")))
+          (mapcan (lambda (k)
+                    (let ((id (format "i%d" k)) (text (format "Codex %d" k)))
+                      (list (line "out" (funcall o "method" "item/agentMessage/delta"
+                                                 "params" (funcall o "delta" text "itemId" id)))
+                            (line "out" (funcall o "method" "item/completed"
+                                                 "params" (funcall o "item" (funcall o "type" "agentMessage" "id" id "text" text)))))))
+                  (number-sequence 1 10))
+          (list (line "note" (funcall o "type" "run" "harness" "claude"))
+                (line "in" (funcall o "type" "user" "romacsRequest" 23 "message" (funcall o "role" "user" "content" "Claude prompt")))
+                (line "out" (funcall o "type" "assistant" "parent_tool_use_id" :null
+                                     "message" (funcall o "id" "m23" "content" (vector (funcall o "type" "text" "text" "Claude reply")))))
+                (line "out" (funcall o "type" "result" "result" "Claude reply")))))
+        (cl-letf (((symbol-function 'romacs-agent--harness-at) (lambda (&rest _) (error "Searched for a run note"))))
+          (let* ((page (romacs-agent-task-read-tests--read session))
+                 (texts (romacs-agent-task-read-tests--field (gethash "items" page) "text")))
+            (should (eq (gethash "historyCut" page) t))
+            (should-not (member "Codex 1" texts))
+            (should (member "Codex 10" texts))
+            (should (equal (last texts 3) '("Codex 10" "Claude prompt" "Claude reply")))))))))
+
 ;; A page beginning with a record too long to read, past SQLite's end:
 ;; no overlap with SQLite, so the records between are unread.
 (ert-deftest romacs-agent-task-read-a-page-from-a-large-record ()

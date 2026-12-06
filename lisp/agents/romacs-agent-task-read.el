@@ -124,17 +124,19 @@ shows nothing yet: an older one is never taken for the current."
 (defun romacs-agent-task-read--harness (session records gap)
   "The harness the first of RECORDS, SESSION's, ran under, found without
 searching its records (`romacs-agent--harness-at' may): nil for a
-session that never switched harness.  A run note first names it; with
-GAP, records unread before them, its harness now; else its last run
-note in SQLite before them (indexed), else the one it began in."
+session that never switched harness.  A run note first names it; one
+inside SQLite, its last run note there before it (indexed), else the
+one it began in; past SQLite, with GAP (records unread before them, so
+run notes unseen), its harness now; else as inside."
   (when-let* ((start (romacs-agent--switched-from session)))
     (let* ((first (seq-find #'hash-table-p records))
-           (seq (and first (gethash "seq" first))))
+           (seq (and first (gethash "seq" first)))
+           (end (and (integerp seq) (romacs-agent-events-p session) (romacs-agent-events-end session))))
       (or (and first (romacs-agent--note-p first "run")
                (romacs-agent-task-read--note-harness (gethash "note" first)))
-          (and gap (romacs-agent-harness session))
-          (and (integerp seq) (romacs-agent-events-p session)
-               (romacs-agent-task-read--note-harness (car (last (romacs-agent-events-notes session "run" seq)))))
+          (and gap (not (and end (< seq end))) (romacs-agent-harness session))
+          (and end (romacs-agent-task-read--note-harness
+                    (car (last (romacs-agent-events-notes session "run" (min seq end))))))
           (intern start)))))
 
 (defun romacs-agent-task-read--replayed (session records &optional gap)
