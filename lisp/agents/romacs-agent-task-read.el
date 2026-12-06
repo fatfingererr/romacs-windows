@@ -129,7 +129,7 @@ shows nothing yet: an older one is never taken for the current."
 the one the first of them ran under, found without searching its records
 \(`romacs-agent--harness-at' may), nil for a session that never switched
 harness.  A run note first names it; one inside SQLite, its last run
-note there before it (indexed), else the one it began in.  Past SQLite
+note there before it (one row, indexed), else the one it began in.  Past SQLite
 with GAP, records unread before them, run notes were unseen: those up to
 a run note in RECORDS ran under one unknown and are left out, the note
 naming the rest's; with none in them, all ran under its harness now."
@@ -142,7 +142,7 @@ naming the rest's; with none in them, all ran under its harness now."
         (cond ((romacs-agent-task-read--run-harness first) (cons (romacs-agent-task-read--run-harness first) records))
               (switch (let ((rest (nthcdr switch records))) (cons (romacs-agent-task-read--run-harness (car rest)) rest)))
               (unseen (cons (romacs-agent-harness session) records))
-              (t (let ((note (and end (car (last (romacs-agent-events-notes session "run" (min seq end)))))))
+              (t (let ((note (and end (romacs-agent-events-last-note session "run" (min seq end)))))
                    (cons (or (and (hash-table-p note) (stringp (gethash "harness" note)) (intern (gethash "harness" note)))
                              (intern start))
                          records)))))

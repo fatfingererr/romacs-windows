@@ -695,13 +695,34 @@ at seq 6 (a run note in SQLite), a turn after it in SQLite (seqs 7-9)."
                 (line "out" (funcall o "type" "assistant" "parent_tool_use_id" :null
                                      "message" (funcall o "id" "m23" "content" (vector (funcall o "type" "text" "text" "Claude reply")))))
                 (line "out" (funcall o "type" "result" "result" "Claude reply")))))
-        (cl-letf (((symbol-function 'romacs-agent--harness-at) (lambda (&rest _) (error "Searched for a run note"))))
+        (cl-letf (((symbol-function 'romacs-agent--harness-at) (lambda (&rest _) (error "Searched for a run note")))
+                  ((symbol-function 'romacs-agent-events-notes) (lambda (&rest _) (error "Read every run note"))))
           (let* ((page (romacs-agent-task-read-tests--read session))
                  (texts (romacs-agent-task-read-tests--field (gethash "items" page) "text")))
             (should (eq (gethash "historyCut" page) t))
             (should-not (member "Codex 1" texts))
             (should (member "Codex 10" texts))
             (should (equal (last texts 3) '("Codex 10" "Claude prompt" "Claude reply")))))))))
+
+;; However many run notes come before, the one before a read is one row.
+(ert-deftest romacs-agent-task-read-the-last-run-note-is-one-row ()
+  (romacs-agent-task-read-tests--with
+    (let ((session (romacs-agent-task-read-tests--session
+                    "01dc0000-0000-4000-8000-0000000000fc" :harness 'claude :provider "claude"))
+          (o #'romacs-mcp--object))
+      (romacs-agent-test-old-records
+       session (mapcar (lambda (seq)
+                         (romacs-agent--json (funcall o "note" (funcall o "type" "run" "harness" (if (= seq 200) "codex" "claude"))
+                                                      "seq" seq "t" (+ 1794600000.25 seq))))
+                       (number-sequence 1 201)))
+      (let* ((parse (symbol-function 'romacs-agent-events--parse)) (parsed 0))
+        (cl-letf (((symbol-function 'romacs-agent-events--parse)
+                   (lambda (text) (cl-incf parsed) (funcall parse text))))
+          (should (equal (gethash "harness" (romacs-agent-events-last-note session "run" 201)) "codex"))
+          (should (= parsed 1))
+          (should (equal (gethash "harness" (romacs-agent-events-last-note session "run" 2)) "claude"))
+          (should-not (romacs-agent-events-last-note session "run" 1))
+          (should (= parsed 2)))))))
 
 ;; A cut journal page across a switch: what came before the run note in it
 ;; ran under a harness unknown, left out; from the note on, as it names.

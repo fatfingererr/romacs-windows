@@ -279,6 +279,20 @@ Uses the `events_kind' index, bounded by SESSION's note count."
                                                 " and json_extract(record, '$.note.type') = ? order by seq, rowid")
                                      (list (romacs-agent-id session) (or end most-positive-fixnum) type))))))
 
+(defun romacs-agent-events-last-note (session type end)
+  "SESSION's last note of TYPE (a string) before seq END, or nil: one row
+read and parsed, newest first by the `events_kind' index, however many
+come before it."
+  (when-let* ((db (romacs-agent-events--db))
+              (row (car (sqlite-select db (concat "select record from events indexed by events_kind"
+                                                  " where session = ? and kind = 'note' and seq < ?"
+                                                  " and json_extract(record, '$.note.type') = ?"
+                                                  " order by seq desc, rowid desc limit 1")
+                                       (list (romacs-agent-id session) end type))))
+              (record (romacs-agent-events--parse (car row)))
+              ((hash-table-p record)))
+    (gethash "note" record)))
+
 (defun romacs-agent-events-note-seq (session type end)
   "The seq of SESSION's last note of TYPE (a string) before seq END, or nil."
   (when-let* ((db (romacs-agent-events--db)))
