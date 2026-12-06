@@ -5,9 +5,10 @@ use super::flags::Flags;
 use super::plan::{FolderState, Pair};
 use crate::db::index::{index_files, indexed_message_of};
 use crate::db::tag::apply_tags_to;
-use crate::maildir::{apply_flag_rename, plan_flag_rename};
+use crate::maildir::{StagedDelivery, apply_flag_rename, plan_flag_rename};
 use crate::model::{MailConfig, MailError};
 use rusqlite::{Connection, OptionalExtension, params};
+use rustc_hash::FxHashSet;
 use std::path::{Path, PathBuf};
 
 /// Sync tables: one row per folder, one per paired (or local-only) file.
@@ -68,7 +69,7 @@ pub fn load_folder(
 }
 
 /// What one folder pass hands the writer thread.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct SyncCommit {
     pub account: String,
     /// Server folder name.
@@ -81,6 +82,8 @@ pub struct SyncCommit {
     pub drop_rows: Vec<String>,
     /// Files delivered (or recovered) by this pass, to index.
     pub new_files: Vec<PathBuf>,
+    /// Files downloaded into `tmp/` by this pass, published into `cur/`/`new/` on the writer thread.
+    pub staged_files: Vec<StagedDelivery>,
     /// Local files whose flags change to the server's.
     pub flag_pulls: Vec<FlagPull>,
 }
@@ -103,6 +106,72 @@ pub struct CommitOutcome {
     pub inbox_arrivals: usize,
 }
 
+struct PublishResult {
+    all_new: Vec<PathBuf>,
+    unpublished_bases: FxHashSet<String>,
+    err: Option<MailError>,
+}
+
+fn publish_staged(commit: &mut SyncCommit) -> PublishResult {
+    let mut all_new = commit.new_files.clone();
+    let mut unpublished_bases = FxHashSet::default();
+    let mut err = None;
+    for (idx, staged) in commit.staged_files.iter_mut().enumerate() {
+        match staged.publish() {
+            Ok(dest) => all_new.push(dest),
+            Err(io_err) => {
+                for rest in &commit.staged_files[idx..] {
+                    if let Some(name) = rest.tmp.file_name().and_then(|n| n.to_str()) {
+                        unpublished_bases.insert(name.to_owned());
+                    }
+                }
+                err = Some(io_err.into());
+                break;
+            }
+        }
+    }
+    PublishResult {
+        all_new,
+        unpublished_bases,
+        err,
+    }
+}
+
+fn index_commit_files(
+    conn: &mut Connection,
+    config: &MailConfig,
+    local_folder: &str,
+    all_new: &[PathBuf],
+    out: &mut CommitOutcome,
+) -> Result<(), MailError> {
+    if all_new.is_empty() {
+        return Ok(());
+    }
+    let mut files: Vec<(String, PathBuf)> = Vec::with_capacity(all_new.len());
+    let mut known = Vec::new();
+    for path in all_new {
+        let path = match indexed_message_of(conn, path)? {
+            Some(msg) => {
+                known.push(msg);
+                match_message_flags(conn, path, msg.0)?
+            }
+            None => path.clone(),
+        };
+        files.push((local_folder.to_owned(), path));
+    }
+    out.changed_threads = index_files(conn, config, &files, sync_tags)?.changed_threads;
+    if is_inbox_folder(local_folder) && !known.is_empty() {
+        let inbox = ["inbox".to_owned()];
+        out.changed_threads
+            .extend(apply_tags_to(conn, known, &inbox, &[], false)?.changed_threads);
+        out.changed_threads.sort_unstable();
+        out.changed_threads.dedup();
+    }
+    let paths: Vec<PathBuf> = files.into_iter().map(|(_, p)| p).collect();
+    (out.inbox_arrivals, out.new_threads) = inbox_arrivals(conn, &paths)?;
+    Ok(())
+}
+
 /// Apply a folder pass on the writer thread.
 ///
 /// # Errors
@@ -110,52 +179,65 @@ pub struct CommitOutcome {
 pub fn apply_commit(
     conn: &mut Connection,
     config: &MailConfig,
-    commit: &SyncCommit,
+    commit: &mut SyncCommit,
 ) -> Result<CommitOutcome, MailError> {
-    let mut out = CommitOutcome::default();
-    if !commit.new_files.is_empty() {
-        let mut files: Vec<(String, PathBuf)> = Vec::with_capacity(commit.new_files.len());
-        let mut known = Vec::new();
-        for path in &commit.new_files {
-            let path = match indexed_message_of(conn, path)? {
-                Some(msg) => {
-                    known.push(msg);
-                    match_message_flags(conn, path, msg.0)?
-                }
-                None => path.clone(),
-            };
-            files.push((commit.local_folder.clone(), path));
-        }
-        out.changed_threads = index_files(conn, config, &files, sync_tags)?.changed_threads;
-        if is_inbox_folder(&commit.local_folder) && !known.is_empty() {
-            let inbox = ["inbox".to_owned()];
-            out.changed_threads
-                .extend(apply_tags_to(conn, known, &inbox, &[], false)?.changed_threads);
-            out.changed_threads.sort_unstable();
-            out.changed_threads.dedup();
-        }
-        let paths: Vec<PathBuf> = files.into_iter().map(|(_, p)| p).collect();
-        (out.inbox_arrivals, out.new_threads) = inbox_arrivals(conn, &paths)?;
-    }
-    // A file renamed since the pass listed it (the user retagged it) keeps
-    // its old agreed flags, so the next pass merges both changes.
-    let mut stale: Vec<&str> = Vec::new();
-    for pull in &commit.flag_pulls {
-        match pull_flags(conn, &pull.path, pull.flags)? {
-            Some(threads) => out.changed_threads.extend(threads),
-            None => stale.push(&pull.base),
-        }
-    }
-    out.changed_threads.sort_unstable();
-    out.changed_threads.dedup();
+    let (out, res) = apply_commit_with_partial(conn, config, commit);
+    res.map(|()| out)
+}
 
+/// Apply a folder pass, returning any committed prefix `CommitOutcome` alongside a
+/// partial delivery error so the server can still publish counts and `changed` events.
+pub fn apply_commit_with_partial(
+    conn: &mut Connection,
+    config: &MailConfig,
+    commit: &mut SyncCommit,
+) -> (CommitOutcome, Result<(), MailError>) {
+    let mut out = CommitOutcome::default();
+    let res = (|| -> Result<(), MailError> {
+        let published = publish_staged(commit);
+        index_commit_files(conn, config, &commit.local_folder, &published.all_new, &mut out)?;
+        // A file renamed since the pass listed it (the user retagged it) keeps
+        // its old agreed flags, so the next pass merges both changes.
+        let mut stale: Vec<&str> = Vec::new();
+        if published.err.is_none() {
+            for pull in &commit.flag_pulls {
+                match pull_flags(conn, &pull.path, pull.flags)? {
+                    Some(threads) => out.changed_threads.extend(threads),
+                    None => stale.push(&pull.base),
+                }
+            }
+        } else {
+            for pull in &commit.flag_pulls {
+                stale.push(&pull.base);
+            }
+        }
+        out.changed_threads.sort_unstable();
+        out.changed_threads.dedup();
+        persist_sync_rows(conn, commit, &stale, &published.unpublished_bases, published.err.is_none())?;
+        if let Some(err) = published.err {
+            return Err(err);
+        }
+        Ok(())
+    })();
+    (out, res)
+}
+
+fn persist_sync_rows(
+    conn: &mut Connection,
+    commit: &SyncCommit,
+    stale: &[&str],
+    unpublished_bases: &FxHashSet<String>,
+    advance_highest: bool,
+) -> Result<(), MailError> {
     let tx = conn.transaction()?;
     {
-        let mut del = tx.prepare_cached(
-            "DELETE FROM sync_files WHERE account = ?1 AND folder = ?2 AND base = ?3",
-        )?;
-        for base in &commit.drop_rows {
-            del.execute(params![commit.account, commit.folder, base])?;
+        if advance_highest {
+            let mut del = tx.prepare_cached(
+                "DELETE FROM sync_files WHERE account = ?1 AND folder = ?2 AND base = ?3",
+            )?;
+            for base in &commit.drop_rows {
+                del.execute(params![commit.account, commit.folder, base])?;
+            }
         }
         let mut up = tx.prepare_cached(
             "INSERT OR REPLACE INTO sync_files (account, folder, base, uid, flags)
@@ -164,7 +246,7 @@ pub fn apply_commit(
         for row in commit
             .rows
             .iter()
-            .filter(|r| !stale.contains(&r.base.as_str()))
+            .filter(|r| !stale.contains(&r.base.as_str()) && !unpublished_bases.contains(&r.base))
         {
             up.execute(params![
                 commit.account,
@@ -174,19 +256,22 @@ pub fn apply_commit(
                 row.flags.letters()
             ])?;
         }
-        tx.execute(
-            "INSERT OR REPLACE INTO sync_folders (account, folder, uidvalidity, highest)
-             VALUES (?1, ?2, ?3, ?4)",
-            params![
-                commit.account,
-                commit.folder,
-                commit.uidvalidity,
-                commit.highest
-            ],
-        )?;
+        if advance_highest {
+            tx.execute(
+                "INSERT OR REPLACE INTO sync_folders (account, folder, uidvalidity, highest)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![commit.account, commit.folder, commit.uidvalidity, commit.highest],
+            )?;
+        } else {
+            tx.execute(
+                "INSERT OR IGNORE INTO sync_folders (account, folder, uidvalidity, highest)
+                 VALUES (?1, ?2, ?3, 0)",
+                params![commit.account, commit.folder, commit.uidvalidity],
+            )?;
+        }
     }
     tx.commit()?;
-    Ok(out)
+    Ok(())
 }
 
 /// First tags of a message sync brings in: its flags' tags, `sent` when
@@ -358,7 +443,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tmp");
         let mut conn = open_writer(&dir.path().join("i.sqlite")).expect("open");
         assert_eq!(load_folder(&conn, "A", "INBOX").expect("load"), None);
-        let commit = SyncCommit {
+        let mut commit = SyncCommit {
             account: "A".into(),
             folder: "INBOX".into(),
             uidvalidity: 9,
@@ -377,14 +462,14 @@ mod tests {
             ],
             ..SyncCommit::default()
         };
-        apply_commit(&mut conn, &MailConfig::default(), &commit).expect("commit");
-        let again = SyncCommit {
+        apply_commit(&mut conn, &MailConfig::default(), &mut commit).expect("commit");
+        let mut again = SyncCommit {
             drop_rows: vec!["b".into()],
             highest: 13,
             rows: Vec::new(),
             ..commit
         };
-        apply_commit(&mut conn, &MailConfig::default(), &again).expect("commit");
+        apply_commit(&mut conn, &MailConfig::default(), &mut again).expect("commit");
         let st = load_folder(&conn, "A", "INBOX")
             .expect("load")
             .expect("state");
@@ -426,7 +511,7 @@ mod tests {
             new_files: vec![path.clone()],
             ..SyncCommit::default()
         };
-        let out = apply_commit(&mut conn, &MailConfig::default(), &commit).expect("commit");
+        let out = apply_commit(&mut conn, &MailConfig::default(), &mut commit).expect("commit");
         assert_eq!(out.new_threads.len(), 1);
         let tags = |conn: &Connection| -> String {
             conn.query_row(
@@ -450,7 +535,7 @@ mod tests {
             path,
             flags: Flags::from_letters("FS"),
         }];
-        let out = apply_commit(&mut conn, &MailConfig::default(), &commit).expect("commit");
+        let out = apply_commit(&mut conn, &MailConfig::default(), &mut commit).expect("commit");
         assert_eq!(out.changed_threads.len(), 1);
         assert_eq!(tags(&conn), "flagged inbox");
         let moved = dir.path().join("Acct/Inbox/cur/b1:2,FS");
@@ -474,7 +559,7 @@ mod tests {
             flags: Flags::from_letters("S"),
         }];
         commit.flag_pulls[0].flags = Flags::from_letters("S");
-        apply_commit(&mut conn, &MailConfig::default(), &commit).expect("commit");
+        apply_commit(&mut conn, &MailConfig::default(), &mut commit).expect("commit");
         let st = load_folder(&conn, "A", "INBOX").expect("load").expect("st");
         assert_eq!(st.pairs[0].flags, Flags::from_letters("FS"));
         assert!(moved.is_file());
@@ -523,7 +608,7 @@ mod tests {
         };
         // Indexed from All Mail first, then read, flagged and archived.
         let all = put("All", "a1:2,");
-        apply_commit(&mut conn, &MailConfig::default(), &commit("All", all)).expect("commit");
+        apply_commit(&mut conn, &MailConfig::default(), &mut commit("All", all)).expect("commit");
         conn.execute_batch(
             "DELETE FROM tags WHERE tag IN ('unread', 'inbox');
              INSERT INTO tags (message_id, tag) SELECT id, 'flagged' FROM messages;",
@@ -532,13 +617,13 @@ mod tests {
 
         // Another unread copy in All Mail: tags stay, the file takes them.
         let again = put("All", "a2:2,");
-        apply_commit(&mut conn, &MailConfig::default(), &commit("All", again)).expect("commit");
+        apply_commit(&mut conn, &MailConfig::default(), &mut commit("All", again)).expect("commit");
         assert_eq!(tags(&conn), "flagged");
         assert!(dir.path().join("All/cur/a2:2,FS").is_file());
 
         // The same message arriving in the Inbox: back in the inbox, still read.
         let inbox = put("Inbox", "i1:2,");
-        let out = apply_commit(&mut conn, &MailConfig::default(), &commit("Inbox", inbox))
+        let out = apply_commit(&mut conn, &MailConfig::default(), &mut commit("Inbox", inbox))
             .expect("commit");
         assert_eq!(tags(&conn), "flagged inbox");
         assert_eq!(out.changed_threads.len(), 1);

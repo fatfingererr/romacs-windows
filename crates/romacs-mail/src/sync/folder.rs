@@ -14,7 +14,7 @@ use super::plan::{
     adopted_mark, check_uidvalidity, match_by_message_id, plan_folder,
 };
 use super::store::{FlagPull, SyncCommit, load_folder};
-use crate::maildir::deliver;
+use crate::maildir::stage_delivery;
 use crate::net::imap::{FlagOp, ImapClient};
 use crate::net::{ErrorKind, NetError, SyncMode};
 use rusqlite::Connection;
@@ -170,27 +170,17 @@ pub fn sync_folder<S: Read + Write>(
         return Ok(report);
     };
 
-    let mut commit = SyncCommit {
-        account: job.account.clone(),
-        folder: job.server.clone(),
-        local_folder: job.local_rel.clone(),
-        uidvalidity,
-        highest: state.highest,
-        rows: if adoption.is_some() {
-            state.pairs.clone()
-        } else {
-            Vec::new()
-        },
-        drop_rows: plan.drop_rows.clone(),
-        ..SyncCommit::default()
-    };
-    commit.rows.extend(plan.rows.iter().cloned());
+    let mut commit = build_commit(job, uidvalidity, &state, adoption.is_some(), &plan);
     let guard = WriteGuard::from_env(job.mode);
-    let done = carry_out(client, job, &plan, &guard, &mut commit);
+    let mut done = carry_out_incoming(client, job, &plan, &guard, &mut commit);
     if done.is_ok() && adoption.is_some() {
         commit.highest = adopted_mark(commit.highest, &state.pairs);
     }
+    let highest_after_incoming = commit.highest;
     let outcome = host.commit(commit).map_err(folder_err)?;
+    if done.is_ok() && !plan.uploads.is_empty() {
+        done = run_uploads(client, job, &plan, &guard, uidvalidity, highest_after_incoming, *host);
+    }
     done?;
     if job.announce && outcome.inbox_arrivals > 0 {
         host.arrived(
@@ -326,24 +316,46 @@ impl WriteGuard {
     }
 }
 
-/// Carry out `plan`, recording progress in `commit` as it goes, so a failure
-/// part way still commits what was done.
-fn carry_out<S: Read + Write>(
+fn build_commit(
+    job: &FolderJob,
+    uidvalidity: u32,
+    state: &FolderState,
+    adopted: bool,
+    plan: &Plan,
+) -> SyncCommit {
+    let mut rows = if adopted { state.pairs.clone() } else { Vec::new() };
+    rows.extend(plan.rows.iter().cloned());
+    SyncCommit {
+        account: job.account.clone(),
+        folder: job.server.clone(),
+        local_folder: job.local_rel.clone(),
+        uidvalidity,
+        highest: state.highest,
+        rows,
+        drop_rows: plan.drop_rows.clone(),
+        ..SyncCommit::default()
+    }
+}
+
+fn stage_new_messages<S: Read + Write>(
     client: &mut ImapClient<S>,
     job: &FolderJob,
     plan: &Plan,
-    guard: &WriteGuard,
     commit: &mut SyncCommit,
 ) -> Result<(), FolderError> {
     for n in &plan.new {
-        let (base, flags, path) = match &n.present {
-            Some(f) => (f.base.clone(), f.flags, f.path.clone()),
+        let (base, flags) = match &n.present {
+            Some(f) => {
+                commit.new_files.push(f.path.clone());
+                (f.base.clone(), f.flags)
+            }
             None => {
                 let body = client.uid_fetch_body(n.uid)?;
                 let base = download_base(commit.uidvalidity, n.uid);
-                let path = deliver(&job.dir, &base, &n.flags.letters(), &crlf_to_lf(&body))
+                let staged = stage_delivery(&job.dir, &base, &n.flags.letters(), &crlf_to_lf(&body))
                     .map_err(folder_err)?;
-                (base, n.flags, path)
+                commit.staged_files.push(staged);
+                (base, n.flags)
             }
         };
         commit.rows.push(Pair {
@@ -351,9 +363,21 @@ fn carry_out<S: Read + Write>(
             base,
             flags,
         });
-        commit.new_files.push(path);
         commit.highest = commit.highest.max(n.uid);
     }
+    Ok(())
+}
+
+/// Carry out incoming downloads and flag updates, recording progress in `commit`
+/// so a failure part way still commits what was done.
+fn carry_out_incoming<S: Read + Write>(
+    client: &mut ImapClient<S>,
+    job: &FolderJob,
+    plan: &Plan,
+    guard: &WriteGuard,
+    commit: &mut SyncCommit,
+) -> Result<(), FolderError> {
+    stage_new_messages(client, job, plan, commit)?;
     for fs in &plan.flags {
         if fs.pushes() {
             if !guard.may_store(&fs.path) {
@@ -380,6 +404,43 @@ fn carry_out<S: Read + Write>(
             flags: fs.merged,
         });
     }
+    Ok(())
+}
+
+/// Carry out `APPEND` uploads after incoming publication succeeded, and persist
+/// any completed upload pairings (even if a later upload fails).
+fn run_uploads<S: Read + Write>(
+    client: &mut ImapClient<S>,
+    job: &FolderJob,
+    plan: &Plan,
+    guard: &WriteGuard,
+    uidvalidity: u32,
+    highest: u32,
+    host: &dyn SyncHost,
+) -> Result<(), FolderError> {
+    let mut commit = SyncCommit {
+        account: job.account.clone(),
+        folder: job.server.clone(),
+        local_folder: job.local_rel.clone(),
+        uidvalidity,
+        highest,
+        ..SyncCommit::default()
+    };
+    let done = carry_out_uploads(client, job, plan, guard, &mut commit);
+    if !commit.rows.is_empty() {
+        host.commit(commit).map_err(folder_err)?;
+    }
+    done
+}
+
+/// Carry out `APPEND` uploads into `commit.rows`.
+fn carry_out_uploads<S: Read + Write>(
+    client: &mut ImapClient<S>,
+    job: &FolderJob,
+    plan: &Plan,
+    guard: &WriteGuard,
+    commit: &mut SyncCommit,
+) -> Result<(), FolderError> {
     for f in &plan.uploads {
         if !guard.may_append(&f.path) {
             continue;

@@ -2,7 +2,7 @@
 
 use crate::db::eval::Clock;
 use crate::db::fast_index::FastIndex;
-use crate::db::index::{index_maildir, index_sent_file};
+use crate::db::index::index_sent_file;
 use crate::db::schema::{expand_tilde, load_config, open_reader, open_writer, save_config};
 use crate::db::search::{clear_search_results, drop_search_result, execute_count, execute_search};
 use crate::db::show::{extract_message_part, show_message, show_thread};
@@ -21,9 +21,9 @@ use crate::proto::{
     make_hello, read_bounded_line,
 };
 use crate::query::compiler::{CompiledSearch, compile_search};
-use crate::sync::store::{CommitOutcome, SyncCommit, apply_commit};
+use crate::sync::store::{CommitOutcome, SyncCommit, apply_commit_with_partial};
 use crate::sync::{SyncHost, SyncManager, dry_run_accounts};
-use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded, unbounded};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::io::{BufReader, Write};
@@ -35,6 +35,8 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod find;
+mod rescan;
+use rescan::read_counts;
 
 /// A request handler.
 type Handler = fn(&Value, &SharedState) -> Result<Value, MailError>;
@@ -137,6 +139,7 @@ struct SharedState {
     fast_index: RwLock<FastIndex>,
     shutdown: Arc<AtomicBool>,
     spam_training: AtomicBool,
+    index_queued: AtomicBool,
     sync: OnceLock<SyncManager>,
     find: find::FindState,
 }
@@ -184,8 +187,16 @@ impl SharedState {
             fast_index: RwLock::new(fast_index),
             shutdown,
             spam_training: AtomicBool::new(false),
+            index_queued: AtomicBool::new(false),
             sync: OnceLock::new(),
             find: find::FindState::default(),
+        }
+    }
+
+    /// Queue at most one incremental local Maildir rescan pass on the writer thread.
+    fn queue_index(&self) {
+        if !self.index_queued.swap(true, Ordering::SeqCst) {
+            let _ = self.writer_tx.send(WriteCmd::TriggerIndex);
         }
     }
 
@@ -294,6 +305,17 @@ fn lock_beside(index: &Path) -> Result<std::fs::File, MailError> {
 /// # Errors
 /// Returns `MailError::Io` or `MailError::Db` if binding or DB setup fails.
 pub fn start_server(paths: ServerPaths) -> Result<Option<ServerHandle>, MailError> {
+    start_server_with_rescan(paths, rescan::LOCAL_RESCAN_INTERVAL)
+}
+
+/// Start the daemon with a custom local Maildir rescan interval.
+///
+/// # Errors
+/// Returns `MailError::Io` or `MailError::Db` if binding or DB setup fails.
+pub fn start_server_with_rescan(
+    paths: ServerPaths,
+    rescan_interval: Duration,
+) -> Result<Option<ServerHandle>, MailError> {
     // A second `serve` waits here until the first has migrated and bound,
     // then finds its socket alive.
     let startup = lock_beside(&paths.index_path)?;
@@ -331,11 +353,12 @@ pub fn start_server(paths: ServerPaths) -> Result<Option<ServerHandle>, MailErro
     shared.find.refresh_book(&paths.index_path);
 
     if !initial_cfg.root.is_empty() {
-        let _ = writer_tx.send(WriteCmd::TriggerIndex);
+        shared.queue_index();
     }
 
     let writer_shared = Arc::clone(&shared);
-    let writer_thread = std::thread::spawn(move || writer_loop(conn, writer_rx, &writer_shared));
+    let writer_thread =
+        std::thread::spawn(move || writer_loop(conn, writer_rx, &writer_shared, rescan_interval));
 
     let accept_shared = Arc::clone(&shared);
     let accept_thread = std::thread::spawn(move || accept_loop(&listener, &accept_shared));
@@ -397,16 +420,15 @@ fn handle_client(stream: UnixStream, shared: &Arc<SharedState>) {
     let Ok(writer_stream) = stream.try_clone() else { return };
     let (out_tx, out_rx) = bounded::<String>(256);
     let client_id = shared.next_client_id.fetch_add(1, Ordering::Relaxed);
-    if let Ok(mut clients) = shared.clients.lock() {
-        clients.push((client_id, out_tx.clone()));
-    }
-
-    let writer_handle = std::thread::spawn(move || client_write_loop(writer_stream, &out_rx));
     let hello = make_hello(&shared.paths.index_path.to_string_lossy());
     if let Ok(mut banner) = serde_json::to_string(&hello) {
         banner.push('\n');
         let _ = out_tx.send(banner);
     }
+    if let Ok(mut clients) = shared.clients.lock() {
+        clients.push((client_id, out_tx.clone()));
+    }
+    let writer_handle = std::thread::spawn(move || client_write_loop(writer_stream, &out_rx));
 
     let reader_conn = open_reader(&shared.paths.index_path).ok();
     let mut reader = BufReader::new(stream);
@@ -761,16 +783,44 @@ fn handle_sync(params: &Value, shared: &SharedState) -> Result<Value, MailError>
     if let Some(sync) = shared.sync.get() {
         sync.request(account)?;
     }
+    if account.is_none() {
+        shared.queue_index();
+    }
     Ok(json!({}))
 }
 
-fn writer_loop(mut conn: Connection, rx: Receiver<WriteCmd>, shared: &SharedState) {
+fn writer_loop(
+    mut conn: Connection,
+    rx: Receiver<WriteCmd>,
+    shared: &SharedState,
+    rescan_interval: Duration,
+) {
     let mut next_search_id = 1i64;
-    for cmd in rx {
-        if matches!(cmd, WriteCmd::Shutdown) {
+    let mut last_rescan = Instant::now();
+    loop {
+        if shared.shutdown.load(Ordering::SeqCst) {
             break;
         }
-        handle_write_cmd(&mut conn, cmd, &mut next_search_id, shared);
+        if last_rescan.elapsed() >= rescan_interval {
+            let cfg = shared.config.lock().map(|c| c.clone()).unwrap_or_default();
+            if !cfg.root.is_empty() {
+                rescan::run_index_pass(&mut conn, &cfg, shared, true);
+            }
+            last_rescan = Instant::now();
+            continue;
+        }
+        let wait = rescan_interval.saturating_sub(last_rescan.elapsed());
+        match rx.recv_timeout(wait) {
+            Ok(WriteCmd::Shutdown) | Err(RecvTimeoutError::Disconnected) => break,
+            Ok(cmd) => {
+                let rescanned = matches!(cmd, WriteCmd::TriggerIndex | WriteCmd::Configure { .. });
+                handle_write_cmd(&mut conn, cmd, &mut next_search_id, shared);
+                if rescanned {
+                    last_rescan = Instant::now();
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+        }
     }
 }
 
@@ -807,7 +857,9 @@ fn handle_write_cmd(
             let _ = drop_search_result(conn, id);
         }
         WriteCmd::Tag(cmd) => write_tag(conn, &cmd, shared),
-        WriteCmd::SyncCommit { commit, reply } => write_sync_commit(conn, &commit, &reply, shared),
+        WriteCmd::SyncCommit { mut commit, reply } => {
+            write_sync_commit(conn, &mut commit, &reply, shared);
+        }
         WriteCmd::ApplySpamModel(model) => {
             let _ = crate::spam::apply_trained_model(conn, &model);
         }
@@ -817,9 +869,10 @@ fn handle_write_cmd(
             reply,
         } => write_index_sent_file(conn, &path, &folder, &reply, shared),
         WriteCmd::TriggerIndex => {
+            shared.index_queued.store(false, Ordering::SeqCst);
             let cfg = shared.config.lock().map(|c| c.clone()).unwrap_or_default();
             if !cfg.root.is_empty() {
-                run_index_pass(conn, &cfg, shared);
+                rescan::run_index_pass(conn, &cfg, shared, false);
             }
         }
     }
@@ -844,7 +897,7 @@ fn write_configure(
     }
     let _ = reply.send(res);
     if trigger {
-        run_index_pass(conn, config, shared);
+        rescan::run_index_pass(conn, config, shared, false);
     }
 }
 
@@ -879,27 +932,26 @@ fn write_tag(conn: &mut Connection, cmd: &TagCmd, shared: &SharedState) {
 
 fn write_sync_commit(
     conn: &mut Connection,
-    commit: &SyncCommit,
+    commit: &mut SyncCommit,
     reply: &Sender<Result<CommitOutcome, MailError>>,
     shared: &SharedState,
 ) {
     let cfg = shared.config.lock().map(|c| c.clone()).unwrap_or_default();
-    let res = apply_commit(conn, &cfg, commit);
-    if res.is_ok() && !commit.new_files.is_empty() {
-        shared.find.refresh_book(&shared.paths.index_path);
-    }
-    if let Ok(out) = &res
-        && !out.changed_threads.is_empty()
-    {
+    let (out, res) = apply_commit_with_partial(conn, &cfg, commit);
+    if !out.changed_threads.is_empty() {
+        if !commit.new_files.is_empty() || !commit.staged_files.is_empty() {
+            shared.find.refresh_book(&shared.paths.index_path);
+        }
         if let Ok(mut fi) = shared.fast_index.write() {
             let _ = fi.refresh_threads(conn, &out.changed_threads);
         }
         let (msgs, threads) = read_counts(conn);
         shared.msg_count.store(msgs, Ordering::Relaxed);
         shared.thread_count.store(threads, Ordering::Relaxed);
+        shared.emit_status(false);
         shared.emit_changed(&out.changed_threads, true);
     }
-    let _ = reply.send(res);
+    let _ = reply.send(res.map(|()| out));
 }
 
 fn write_index_sent_file(
@@ -930,71 +982,6 @@ fn write_index_sent_file(
             let _ = reply.send(Err(e));
         }
     }
-}
-
-fn run_index_pass(conn: &mut Connection, cfg: &MailConfig, shared: &SharedState) {
-    let res = index_maildir(conn, cfg, |done, total| {
-        if let Ok(mut g) = shared.indexing.lock() {
-            *g = Some(IndexingProgress { done, total });
-        }
-        shared.emit_status(false);
-    });
-    if let Ok(mut g) = shared.indexing.lock() {
-        *g = None;
-    }
-    let (msgs, threads) = read_counts(conn);
-    shared.msg_count.store(msgs, Ordering::Relaxed);
-    shared.thread_count.store(threads, Ordering::Relaxed);
-    // A pass that found nothing new (every `configure` runs one) leaves
-    // the index as it is: reading it is seconds on a cold disk.
-    let unchanged = res
-        .as_ref()
-        .is_ok_and(|s| s.files_scanned == 0 && s.files_removed == 0 && s.changed_threads.is_empty());
-    if !unchanged
-        && let Ok(reloaded) = FastIndex::load(conn)
-        && let Ok(mut fi) = shared.fast_index.write()
-    {
-        *fi = reloaded;
-    }
-    shared.emit_status(true);
-    if let Ok(stats) = res {
-        if stats.messages_added > 0 {
-            shared.find.refresh_book(&shared.paths.index_path);
-        }
-        if !stats.changed_threads.is_empty() {
-            shared.emit_changed(&stats.changed_threads, true);
-        } else if stats.messages_added > 0 {
-            shared.broadcast(&format_event_line("changed", &json!({ "threads": [] })));
-        }
-        if msgs > 0
-            && crate::spam::needs_auto_train(conn).is_ok_and(|need| need)
-            && !shared.spam_training.swap(true, Ordering::SeqCst)
-        {
-            spawn_background_train(shared);
-        }
-    }
-}
-
-fn spawn_background_train(shared: &SharedState) {
-    let index_path = shared.paths.index_path.clone();
-    let writer_tx = shared.writer_tx.clone();
-    std::thread::spawn(move || {
-        if let Ok(reader) = open_reader(&index_path)
-            && let Ok(model) = crate::spam::build_training_model(&reader)
-        {
-            let _ = writer_tx.send(WriteCmd::ApplySpamModel(model));
-        }
-    });
-}
-
-fn read_counts(conn: &Connection) -> (i64, i64) {
-    let msgs = conn
-        .query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0))
-        .unwrap_or(0);
-    let threads = conn
-        .query_row("SELECT COUNT(*) FROM threads", [], |r| r.get(0))
-        .unwrap_or(0);
-    (msgs, threads)
 }
 
 fn req_str<'a>(params: &'a Value, key: &str) -> Result<&'a str, MailError> {

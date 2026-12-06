@@ -2,11 +2,11 @@
 
 use crate::db::schema::expand_tilde;
 use crate::model::MailError;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
-use walkdir::WalkDir;
 
 static SENT_FILE_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -120,54 +120,99 @@ pub struct MaildirSubdir {
 }
 
 /// Discover all `cur/` and `new/` Maildir subdirectories under `root`, honoring `ignores`.
+///
+/// Classifies each directory entry by name before opening it, so `cur/`, `new/`,
+/// `tmp/`, and ignored directories are never opened or enumerated here.
 #[must_use]
 pub fn discover_maildir_dirs(root: &Path, ignores: &IgnoreSet) -> Vec<MaildirSubdir> {
     let mut dirs = Vec::new();
-    let walker = WalkDir::new(root).follow_links(false).into_iter();
-    for entry in walker.filter_entry(|e| should_descend(e, root, ignores)) {
-        let Ok(entry) = entry else { continue };
-        if !entry.file_type().is_dir() {
-            continue;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(current) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&current) else { continue };
+        for entry in entries.flatten() {
+            if !entry.file_type().is_ok_and(|ft| ft.is_dir()) {
+                continue;
+            }
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            if name_str == "tmp" || ignores.is_ignored(&name_str) {
+                continue;
+            }
+            let path = entry.path();
+            if name_str == "cur" || name_str == "new" {
+                let folder = current
+                    .strip_prefix(root)
+                    .map_or_else(|_| String::new(), |p| p.to_string_lossy().into_owned());
+                let (sec, nsec) = dir_mtime(&path);
+                dirs.push(MaildirSubdir {
+                    folder,
+                    dir_path: path,
+                    mtime_sec: sec,
+                    mtime_nsec: nsec,
+                });
+            } else {
+                stack.push(path);
+            }
         }
-        let name = entry.file_name().to_string_lossy();
-        if name != "cur" && name != "new" {
-            continue;
-        }
-        let Some(parent) = entry.path().parent() else { continue };
-        let folder = parent
-            .strip_prefix(root)
-            .map_or_else(|_| String::new(), |p| p.to_string_lossy().into_owned());
-        let (sec, nsec) = dir_mtime(entry.path());
-        dirs.push(MaildirSubdir {
-            folder,
-            dir_path: entry.path().to_path_buf(),
-            mtime_sec: sec,
-            mtime_nsec: nsec,
-        });
     }
     dirs
 }
 
-fn should_descend(entry: &walkdir::DirEntry, root: &Path, ignores: &IgnoreSet) -> bool {
-    if entry.path() == root {
-        return true;
-    }
-    if !entry.file_type().is_dir() {
-        return false;
-    }
-    let name = entry.file_name().to_string_lossy();
-    if name == "tmp" || ignores.is_ignored(&name) {
-        return false;
-    }
-    // Never descend inside cur/ or new/.
-    if let Some(parent_name) = entry.path().parent().and_then(|p| p.file_name())
-        && (parent_name == "cur" || parent_name == "new") {
-            return false;
+/// Return `cur/` or `new/` sibling directories of `removed_paths` whose on-disk
+/// mtime changed since `subdirs` was sampled (e.g. a concurrent `new` -> `cur` move),
+/// honoring `ignores` identically to [`discover_maildir_dirs`].
+#[must_use]
+pub fn stale_sibling_dirs(
+    removed_paths: &[String],
+    subdirs: &[MaildirSubdir],
+    ignores: &IgnoreSet,
+) -> FxHashSet<PathBuf> {
+    let sampled: FxHashMap<&Path, (i64, i64)> = subdirs
+        .iter()
+        .map(|d| (d.dir_path.as_path(), (d.mtime_sec, d.mtime_nsec)))
+        .collect();
+    let mut stale = FxHashSet::default();
+    for path in removed_paths {
+        let Some(maildir) = Path::new(path).parent().and_then(Path::parent) else { continue };
+        for sub in ["cur", "new"] {
+            if ignores.is_ignored(sub) {
+                continue;
+            }
+            let cand = maildir.join(sub);
+            if std::fs::symlink_metadata(&cand).is_ok_and(|m| m.file_type().is_dir())
+                && sampled.get(cand.as_path()) != Some(&dir_mtime(&cand))
+            {
+                stale.insert(cand);
+            }
         }
-    true
+    }
+    stale
 }
 
-fn dir_mtime(path: &Path) -> (i64, i64) {
+/// Drop any path in `removed_paths` whose Maildir has a stale sibling in `stale`,
+/// and add both `cur/` and `new/` of those Maildirs to `failed_dirs` so their mtimes
+/// stay uncheckpointed for the next pass.
+pub fn defer_stale_removals(
+    removed_paths: &mut Vec<String>,
+    failed_dirs: &mut FxHashSet<PathBuf>,
+    stale: &FxHashSet<PathBuf>,
+) {
+    let stale_maildirs: FxHashSet<&Path> = stale.iter().filter_map(|p| p.parent()).collect();
+    removed_paths.retain(|p| {
+        !Path::new(p)
+            .parent()
+            .and_then(Path::parent)
+            .is_some_and(|m| stale_maildirs.contains(m))
+    });
+    for m in stale_maildirs {
+        failed_dirs.insert(m.join("cur"));
+        failed_dirs.insert(m.join("new"));
+    }
+}
+
+/// Read `(mtime_sec, mtime_nsec)` of `path` (or `(0, 0)` on metadata error).
+#[must_use]
+pub fn dir_mtime(path: &Path) -> (i64, i64) {
     let Ok(meta) = std::fs::metadata(path) else {
         return (0, 0);
     };
@@ -182,14 +227,15 @@ fn dir_mtime(path: &Path) -> (i64, i64) {
     (sec, nsec)
 }
 
-/// List regular message files directly inside a `cur/` or `new/` directory.
-#[must_use]
-pub fn list_maildir_files(dir: &Path, ignores: &IgnoreSet) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
+/// List regular message files directly inside a `cur/` or `new/` directory,
+/// propagating I/O errors so callers do not confuse a failed read with an empty folder.
+///
+/// # Errors
+/// Returns any I/O error from opening or reading `dir`.
+pub fn try_list_maildir_files(dir: &Path, ignores: &IgnoreSet) -> std::io::Result<Vec<PathBuf>> {
     let mut files = Vec::new();
-    for entry in entries.flatten() {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
         let name = entry.file_name();
         let name_str = name.to_string_lossy();
         if name_str.starts_with('.') || ignores.is_ignored(&name_str) {
@@ -199,7 +245,13 @@ pub fn list_maildir_files(dir: &Path, ignores: &IgnoreSet) -> Vec<PathBuf> {
             files.push(entry.path());
         }
     }
-    files
+    Ok(files)
+}
+
+/// List regular message files directly inside a `cur/` or `new/` directory.
+#[must_use]
+pub fn list_maildir_files(dir: &Path, ignores: &IgnoreSet) -> Vec<PathBuf> {
+    try_list_maildir_files(dir, ignores).unwrap_or_default()
 }
 
 /// Decode initial tags implied by a Maildir filename's `:2,FLAGS` suffix.
@@ -222,6 +274,23 @@ pub fn tags_from_maildir_flags(path: &Path) -> Vec<&'static str> {
     }
     if flags.contains('D') {
         tags.push("draft");
+    }
+    tags
+}
+
+/// Default initial tags for a message discovered on disk in `folder`.
+#[must_use]
+pub fn indexer_tags(folder: &str, from_own: bool, flag_tags: &[&'static str]) -> Vec<&'static str> {
+    let mut tags = flag_tags.to_vec();
+    let folder_lower = folder.to_ascii_lowercase();
+    if from_own || folder_lower.ends_with("sent") || folder_lower.ends_with("sent mail") {
+        tags.push("sent");
+    } else if folder_lower.contains("spam") || folder_lower.contains("junk") {
+        tags.push("spam");
+    } else if folder_lower.contains("draft") {
+        tags.push("draft");
+    } else if folder_lower.is_empty() || folder_lower.ends_with("inbox") {
+        tags.push("inbox");
     }
     tags
 }
@@ -324,13 +393,49 @@ pub fn write_sent_maildir_copy(sent_dir: &Path, raw: &[u8]) -> Result<PathBuf, M
     Ok(deliver(sent_dir, &unique, "S", raw)?)
 }
 
-/// Deliver `bytes` into the Maildir at `dir` (created as needed) as
-/// `<base>:2,<flags>`: written and synced in `tmp/`, then renamed into `cur/`
-/// when seen (`S`), else `new/`.  The `tmp/` file never outlives a failure.
+/// A message written and fsynced in `tmp/`, waiting to be renamed into `cur/` or `new/`.
+///
+/// Removes its `tmp` file on drop if it was never published.
+#[derive(Debug)]
+pub struct StagedDelivery {
+    /// Temporary file inside `tmp/`.
+    pub tmp: PathBuf,
+    /// Target path inside `cur/` or `new/`.
+    pub dest: PathBuf,
+    published: bool,
+}
+
+impl Drop for StagedDelivery {
+    fn drop(&mut self) {
+        if !self.published {
+            let _ = std::fs::remove_file(&self.tmp);
+        }
+    }
+}
+
+impl StagedDelivery {
+    /// Rename this staged `tmp/` delivery into `cur/` or `new/`.
+    ///
+    /// # Errors
+    /// I/O errors from renaming the file (on error, `Drop` removes `tmp`).
+    pub fn publish(&mut self) -> std::io::Result<PathBuf> {
+        std::fs::rename(&self.tmp, &self.dest)?;
+        self.published = true;
+        Ok(self.dest.clone())
+    }
+}
+
+/// Write and fsync `bytes` into `dir/tmp/<base>` (creating `tmp/`, `cur/`, `new/`),
+/// returning a staged delivery to rename later.  The `tmp/` file never outlives a failure.
 ///
 /// # Errors
-/// I/O errors from creating directories, writing or renaming.
-pub fn deliver(dir: &Path, base: &str, flags: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+/// I/O errors from creating directories or writing/syncing the file.
+pub fn stage_delivery(
+    dir: &Path,
+    base: &str,
+    flags: &str,
+    bytes: &[u8],
+) -> std::io::Result<StagedDelivery> {
     for sub in ["tmp", "cur", "new"] {
         std::fs::create_dir_all(dir.join(sub))?;
     }
@@ -340,13 +445,28 @@ pub fn deliver(dir: &Path, base: &str, flags: &str, bytes: &[u8]) -> std::io::Re
     let written = (|| {
         let mut f = std::fs::File::create(&tmp)?;
         f.write_all(bytes)?;
-        f.sync_all()?;
-        std::fs::rename(&tmp, &dest)
+        f.sync_all()
     })();
-    if written.is_err() {
+    if let Err(err) = written {
         let _ = std::fs::remove_file(&tmp);
+        return Err(err);
     }
-    written.map(|()| dest)
+    Ok(StagedDelivery {
+        tmp,
+        dest,
+        published: false,
+    })
+}
+
+/// Deliver `bytes` into the Maildir at `dir` (created as needed) as
+/// `<base>:2,<flags>`: written and synced in `tmp/`, then renamed into `cur/`
+/// when seen (`S`), else `new/`.  The `tmp/` file never outlives a failure.
+///
+/// # Errors
+/// I/O errors from creating directories, writing or renaming.
+pub fn deliver(dir: &Path, base: &str, flags: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    let mut staged = stage_delivery(dir, base, flags, bytes)?;
+    staged.publish()
 }
 
 /// List the message files in a Maildir's `cur/` and `new/` (missing: none).

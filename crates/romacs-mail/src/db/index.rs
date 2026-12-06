@@ -5,7 +5,8 @@ use crate::db::schema::{SECONDARY_INDEXES, expand_tilde};
 use crate::db::authors::{drop_authors, drop_stored_authors};
 use crate::db::threads::{rebuild_all_threads_in, refresh_one_thread, resolve_incremental_thread};
 use crate::maildir::{
-    IgnoreSet, MaildirSubdir, discover_maildir_dirs, list_maildir_files, tags_from_maildir_flags,
+    IgnoreSet, MaildirSubdir, defer_stale_removals, discover_maildir_dirs, indexer_tags,
+    stale_sibling_dirs, tags_from_maildir_flags, try_list_maildir_files,
 };
 use crate::mime::{ParsedForIndex, parse_for_index};
 use crate::model::{MailConfig, MailError, excluded_mask_for_tags};
@@ -41,55 +42,49 @@ struct ParsedFile {
     parsed: ParsedForIndex,
 }
 
-/// Index or incrementally rescan `config.root` into `conn`.
-///
-/// Calls `on_progress(done, total)` periodically while processing files.
+/// Index or incrementally rescan `config.root` into `conn`, calling `on_progress`.
 ///
 /// # Errors
 /// Returns `MailError::Db` or `MailError::Io` on failure.
-pub fn index_maildir<F>(
+pub fn index_maildir<F: Fn(u64, u64) + Sync>(
     conn: &mut Connection,
     config: &MailConfig,
     on_progress: F,
-) -> Result<IndexStats, MailError>
-where
-    F: Fn(u64, u64) + Sync,
-{
+) -> Result<IndexStats, MailError> {
     let root = expand_tilde(&config.root);
     if !root.is_dir() {
         return Ok(IndexStats::default());
     }
-    let existing_msgs: i64 =
-        conn.query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0))?;
-    if existing_msgs == 0 {
-        bulk_initial_index(conn, &root, config, &on_progress)
-    } else {
+    let has_msgs: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM messages)", [], |r| r.get(0))?;
+    if has_msgs {
         incremental_rescan(conn, &root, config, &on_progress)
+    } else {
+        bulk_initial_index(conn, &root, config, &on_progress)
     }
 }
 
-fn bulk_initial_index<F>(
+fn bulk_initial_index<F: Fn(u64, u64) + Sync>(
     conn: &mut Connection,
     root: &Path,
     config: &MailConfig,
     on_progress: &F,
-) -> Result<IndexStats, MailError>
-where
-    F: Fn(u64, u64) + Sync,
-{
+) -> Result<IndexStats, MailError> {
     let ignores = IgnoreSet::new(&config.ignore);
     let subdirs = discover_maildir_dirs(root, &ignores);
     let tagger = Tagger::new(config, indexer_tags);
 
-    let file_jobs: Vec<(String, PathBuf)> = subdirs
-        .par_iter()
-        .flat_map(|sub| {
-            list_maildir_files(&sub.dir_path, &ignores)
-                .into_iter()
-                .map(|p| (sub.folder.clone(), p))
-                .collect::<Vec<_>>()
-        })
+    let listed: Vec<_> = subdirs
+        .into_par_iter()
+        .filter_map(|sub| try_list_maildir_files(&sub.dir_path, &ignores).ok().map(|f| (sub, f)))
         .collect();
+    let ok_subdirs: Vec<MaildirSubdir> = listed.iter().map(|(s, _)| s.clone()).collect();
+    let file_jobs: Vec<(String, PathBuf)> = listed
+        .into_iter()
+        .flat_map(|(sub, paths)| paths.into_iter().map(move |p| (sub.folder.clone(), p)))
+        .collect();
+    if file_jobs.is_empty() {
+        return Ok(IndexStats::default());
+    }
 
     let total = u64::try_from(file_jobs.len()).unwrap_or(0);
     on_progress(0, total);
@@ -116,7 +111,7 @@ where
         result
     })?;
 
-    save_dir_mtimes(conn, &subdirs)?;
+    save_dir_mtimes(conn, &ok_subdirs)?;
     conn.execute_batch(SECONDARY_INDEXES)?;
     let tx = conn.transaction()?;
     drop_stored_authors(&tx)?;
@@ -272,43 +267,77 @@ fn insert_fts_row(tx: &Connection, msg_id: i64, parsed: &ParsedForIndex) -> Resu
     Ok(())
 }
 
-fn incremental_rescan<F>(
+fn collect_stable_diff(
+    conn: &Connection,
+    root: &Path,
+    ignores: &IgnoreSet,
+    saved_dirs: &FxHashMap<String, (i64, i64)>,
+) -> Result<Option<(Vec<MaildirSubdir>, DirDiff)>, MailError> {
+    for attempt in 0..2 {
+        let subdirs = discover_maildir_dirs(root, ignores);
+        let changed: Vec<&MaildirSubdir> = subdirs
+            .iter()
+            .filter(|d| saved_dirs.get(d.dir_path.to_string_lossy().as_ref()) != Some(&(d.mtime_sec, d.mtime_nsec)))
+            .collect();
+        if changed.is_empty() {
+            return Ok(None);
+        }
+        let mut diff = diff_changed_dirs(conn, &changed, ignores)?;
+        if !diff.failed_dirs.is_empty() {
+            let failed = diff.failed_dirs.clone();
+            defer_stale_removals(&mut diff.removed_paths, &mut diff.failed_dirs, &failed);
+        }
+        let stale = stale_sibling_dirs(&diff.removed_paths, &subdirs, ignores);
+        if stale.is_empty() {
+            return Ok(Some((subdirs, diff)));
+        }
+        if attempt == 1 {
+            defer_stale_removals(&mut diff.removed_paths, &mut diff.failed_dirs, &stale);
+            return Ok(Some((subdirs, diff)));
+        }
+    }
+    Ok(None)
+}
+
+fn incremental_rescan<F: Fn(u64, u64) + Sync>(
     conn: &mut Connection,
     root: &Path,
     config: &MailConfig,
     on_progress: &F,
-) -> Result<IndexStats, MailError>
-where
-    F: Fn(u64, u64) + Sync,
-{
+) -> Result<IndexStats, MailError> {
     let ignores = IgnoreSet::new(&config.ignore);
-    let subdirs = discover_maildir_dirs(root, &ignores);
-    let tagger = Tagger::new(config, indexer_tags);
     let saved_dirs = load_dir_mtimes(conn)?;
-    let changed_dirs: Vec<&MaildirSubdir> = subdirs
-        .iter()
-        .filter(|d| {
-            let key = d.dir_path.to_string_lossy();
-            saved_dirs.get(key.as_ref()) != Some(&(d.mtime_sec, d.mtime_nsec))
-        })
-        .collect();
-    if changed_dirs.is_empty() {
+    let Some((subdirs, mut diff)) = collect_stable_diff(conn, root, &ignores, &saved_dirs)? else {
         return Ok(IndexStats::default());
-    }
-
-    let diff = diff_changed_dirs(conn, &changed_dirs, &ignores)?;
+    };
+    let tagger = Tagger::new(config, indexer_tags);
     let total = u64::try_from(diff.new_files.len()).unwrap_or(0);
     on_progress(0, total);
-    let parsed: Vec<ParsedFile> = diff
+    let parsed_or_err: Vec<Result<ParsedFile, PathBuf>> = diff
         .new_files
         .par_iter()
-        .filter_map(|(folder, path)| parse_one_file(folder, path))
+        .map(|(folder, path)| parse_one_file(folder, path).ok_or_else(|| path.clone()))
         .collect();
-
+    let mut parsed = Vec::with_capacity(parsed_or_err.len());
+    let mut parse_failed = FxHashSet::default();
+    for item in parsed_or_err {
+        match item {
+            Ok(p) => parsed.push(p),
+            Err(path) => parse_failed.extend(path.parent().map(Path::to_path_buf)),
+        }
+    }
+    if !parse_failed.is_empty() {
+        defer_stale_removals(&mut diff.removed_paths, &mut diff.failed_dirs, &parse_failed);
+    }
+    let post_stale = stale_sibling_dirs(&diff.removed_paths, &subdirs, &ignores);
+    if !post_stale.is_empty() {
+        defer_stale_removals(&mut diff.removed_paths, &mut diff.failed_dirs, &post_stale);
+    }
     let mut stats = IndexStats::default();
-    let affected =
-        apply_incremental_changes(conn, parsed, &diff.removed_paths, &tagger, &mut stats)?;
-    save_dir_mtimes(conn, &subdirs)?;
+    let affected = apply_incremental_changes(conn, parsed, &diff.removed_paths, &tagger, &mut stats)?;
+    let ok_subdirs: Vec<MaildirSubdir> =
+        subdirs.into_iter().filter(|d| !diff.failed_dirs.contains(&d.dir_path)).collect();
+    save_dir_mtimes(conn, &ok_subdirs)?;
     stats.changed_threads = affected;
     on_progress(total, total);
     Ok(stats)
@@ -393,6 +422,7 @@ pub fn indexed_message_of(conn: &Connection, path: &Path) -> Result<Option<(i64,
 struct DirDiff {
     new_files: Vec<(String, PathBuf)>,
     removed_paths: Vec<String>,
+    failed_dirs: FxHashSet<PathBuf>,
 }
 
 fn diff_changed_dirs(
@@ -402,8 +432,13 @@ fn diff_changed_dirs(
 ) -> Result<DirDiff, MailError> {
     let mut new_files = Vec::new();
     let mut removed_paths = Vec::new();
+    let mut failed_dirs = FxHashSet::default();
     for sub in changed_dirs {
-        let on_disk: FxHashSet<String> = list_maildir_files(&sub.dir_path, ignores)
+        let Ok(listed) = try_list_maildir_files(&sub.dir_path, ignores) else {
+            failed_dirs.insert(sub.dir_path.clone());
+            continue;
+        };
+        let on_disk: FxHashSet<String> = listed
             .into_iter()
             .map(|p| p.to_string_lossy().into_owned())
             .collect();
@@ -422,6 +457,7 @@ fn diff_changed_dirs(
     Ok(DirDiff {
         new_files,
         removed_paths,
+        failed_dirs,
     })
 }
 
@@ -693,22 +729,6 @@ fn collect_own_addresses(config: &MailConfig) -> FxHashSet<String> {
         .iter()
         .filter_map(|addr| normalize_address(addr))
         .collect()
-}
-
-/// The indexer's rule for messages it finds on disk.
-fn indexer_tags(folder: &str, from_own: bool, flag_tags: &[&'static str]) -> Vec<&'static str> {
-    let mut tags = flag_tags.to_vec();
-    let folder_lower = folder.to_ascii_lowercase();
-    if from_own || folder_lower.ends_with("sent") || folder_lower.ends_with("sent mail") {
-        tags.push("sent");
-    } else if folder_lower.contains("spam") || folder_lower.contains("junk") {
-        tags.push("spam");
-    } else if folder_lower.contains("draft") {
-        tags.push("draft");
-    } else if folder_lower.is_empty() || folder_lower.ends_with("inbox") {
-        tags.push("inbox");
-    }
-    tags
 }
 
 fn drop_secondary_indexes(conn: &Connection) -> Result<(), MailError> {
