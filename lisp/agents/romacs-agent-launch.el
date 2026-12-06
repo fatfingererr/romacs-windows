@@ -295,7 +295,7 @@ began: the error then reaches that caller too."
                        "provider" (romacs-agent-provider session)
                        "configDir" (or (romacs-agent-config-dir session) :null)
                        "cwd" (romacs-agent-cwd session) "title" (romacs-agent-title session)
-                       "titleAuto" (if (romacs-agent-title-auto session) t :false)
+                       "titleAuto" (romacs-agent--title-auto-json (romacs-agent-title-auto session))
                        "imported" (let ((imported (romacs-agent-imported session)))
                                     (if imported (apply #'romacs-mcp--object "path" (plist-get imported :path)
                                                         "size" (plist-get imported :size)

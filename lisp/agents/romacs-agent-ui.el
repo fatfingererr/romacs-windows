@@ -413,7 +413,7 @@ When NEXT starts a new turn, discard the rows of finished workers."
   "Whether EVENT may change its session's state (`romacs-agent-ui--state-key'):
 a plan only when it is offered to proceed with (`romacs-agent-plan-offer')."
   (or (memq (plist-get event :type)
-            '(run session input approval answered done exit unstarted settled watch-changed rolled-back))
+            '(run session input approval answered done exit unstarted settled watch-changed rolled-back title))
       (and (eq (plist-get event :type) 'plan) (plist-get event :proceed))
       (and (eq (plist-get event :type) 'status) (member (plist-get event :text) romacs-agent-ui--state-statuses))))
 

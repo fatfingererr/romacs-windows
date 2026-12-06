@@ -480,7 +480,9 @@ MODE, when non-nil, is the session's configured `:mode' override."
        (list (list :type 'error :text (format "Codex could not start: %s" error))))
       ("initialize" (list (list :type 'handshake :state (list :initialized t))))
       ((or "thread/start" "thread/resume" "thread/fork")
-       (let* ((thread (gethash "id" (gethash "thread" result)))
+       (let* ((thread-obj (gethash "thread" result))
+              (thread (gethash "id" thread-obj))
+              (title (romacs-agent--value (gethash "name" thread-obj)))
               (selected-model (or (romacs-agent--value (gethash "model" result)) model))
               (effort (romacs-agent--value (gethash "reasoningEffort" result))))
          (append (list (list :type 'handshake :state
@@ -489,7 +491,7 @@ MODE, when non-nil, is the session's configured `:mode' override."
                        (append (list :type 'session :harness-session thread :model selected-model)
                                (when-let* ((reported (or mode (romacs-agent--codex-mode result))))
                                  (list :permission-mode reported))))
-                 ;; Codex takes up no turn its last run was cut in: it is over.
+                 (and (stringp title) (list (list :type 'title :title title)))
                  (when interrupted
                    (list (list :type 'done :error t :interrupted t :reason "Cut short when Codex stopped"))))))
       ("turn/start"
@@ -784,40 +786,33 @@ not a model's own."
       ("item/reasoning/summaryTextDelta"
        (list (list :type 'record-state :state (list :streamed (gethash "itemId" params)))
              (list :type 'thinking :text (gethash "delta" params))))
-      ;; A command's output as it runs, and an MCP call's progress: shown
-      ;; under their call while it runs.
-      ("item/commandExecution/outputDelta"
-       (list (list :type 'tool-output :id (gethash "itemId" params) :text (gethash "delta" params))))
+      ("item/commandExecution/outputDelta" (list (list :type 'tool-output :id (gethash "itemId" params) :text (gethash "delta" params))))
       ("item/mcpToolCall/progress"
        (when-let* ((message (romacs-agent--value (gethash "message" params))))
          (list (list :type 'tool-output :id (gethash "itemId" params) :text (concat message "\n")))))
       ("item/reasoning/summaryPartAdded"
        (when (> (gethash "summaryIndex" params 0) 0) (list (list :type 'thinking :text "\n\n"))))
       ("turn/plan/updated" (list (list :type 'status :text (romacs-agent--codex-plan params (plist-get context :marks)))))
-      ;; Its account's usage, the windows it names.
       ("account/rateLimits/updated" (romacs-agent--codex-rate-limits-events params))
       ("thread/tokenUsage/updated" (romacs-agent--codex-token-usage-events state params))
+      ((or "thread/name/updated" "thread/started")
+       (let* ((thread (romacs-agent--value (gethash "thread" params)))
+              (name (or (romacs-agent--value (gethash "threadName" params))
+                        (and (hash-table-p thread) (romacs-agent--value (gethash "name" thread))))))
+         (and (stringp name) (list (list :type 'title :title name)))))
       ("error"
        (let ((text (romacs-agent--codex-error params)))
-         (if (eq (gethash "willRetry" params) t)
-             (list (list :type 'status :text (format "Retrying: %s" text)))
+         (if (eq (gethash "willRetry" params) t) (list (list :type 'status :text (format "Retrying: %s" text)))
            (list (list :type 'error :text text)))))
       ("serverRequest/resolved"
-       ;; Settled by the harness before any answer (its turn ended, it
-       ;; was cancelled): no longer the user's to answer.
-       (when-let* ((id (plist-get context :resolved)))
-         (list (list :type 'answered :request-id id :how 'harness))))
-      ("model/rerouted"
-       (list (list :type 'status :text (format "Model rerouted to %s" (gethash "toModel" params)))))
+       (when-let* ((id (plist-get context :resolved))) (list (list :type 'answered :request-id id :how 'harness))))
+      ("model/rerouted" (list (list :type 'status :text (format "Model rerouted to %s" (gethash "toModel" params)))))
       ((or "warning" "configWarning" "deprecationNotice")
        (list (list :type 'status :text (or (gethash "message" params) (gethash "summary" params)))))
-      ((or "thread/started" "thread/status/changed" "thread/settings/updated" "thread/compacted"
-           "mcpServer/startupStatus/updated" "remoteControl/status/changed" "skills/changed"
-           "item/fileChange/outputDelta" "item/fileChange/patchUpdated"
-           "item/reasoning/textDelta" "item/plan/delta"
-           "hook/started" "hook/completed" "turn/diff/updated"
-           ;; Its own bookkeeping, nothing a person reads.
-           "turn/moderationMetadata" "thread/readState/changed")
+      ((or "thread/status/changed" "thread/settings/updated" "thread/compacted" "thread/readState/changed"
+           "mcpServer/startupStatus/updated" "remoteControl/status/changed" "skills/changed" "turn/diff/updated"
+           "item/fileChange/outputDelta" "item/fileChange/patchUpdated" "item/reasoning/textDelta" "item/plan/delta"
+           "hook/started" "hook/completed" "turn/moderationMetadata")
        nil)
       ((pred (string-prefix-p "account/")) nil)
       (_ (list (list :type 'unknown :raw params :method method))))))

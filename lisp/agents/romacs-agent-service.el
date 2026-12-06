@@ -40,6 +40,7 @@
 (require 'romacs-agent-wire)
 (require 'romacs-agent-events)
 (require 'romacs-agent-renew)
+(require 'romacs-agent-service-catalog)
 (require 'romacs-agent-service-history)
 (require 'romacs-mcp)
 
@@ -227,6 +228,7 @@ other first message closes it."
     ("agents/interrupt" . romacs-agent-service--interrupt)
     ("agents/select" . romacs-agent-service--select)
     ("agents/settle" . romacs-agent-service--settle)
+    ("agents/rename" . romacs-agent-service--rename)
     ("agents/start" . romacs-agent-service--start)
     ("agents/projects.list" . romacs-agent-service--projects-list)
     ("agents/providers.list" . romacs-agent-service--providers-list))
@@ -1314,6 +1316,26 @@ list's revision once its row is made again."
          (romacs-agent-rpc-object "state" (if applied "applied" "unknown")
                                   "revision" (romacs-agent-service--list-revision romacs-agent-service--list)))))))
 
+(defun romacs-agent-service--rename (rpc params)
+  "`agents/rename': name session ID TITLE (`romacs-agent-rename').
+Its state: applied, or unknown when there is no such session; and the
+list's revision once its row is made again."
+  (romacs-agent-service--command
+   rpc "agents/rename" params
+   (lambda ()
+     (let* ((id (gethash "id" params))
+            (raw (gethash "title" params))
+            (title (and (stringp raw) (string-trim raw))))
+       (unless (and (stringp id) title (not (string-empty-p title)))
+         (romacs-agent-service--fail -32602 "bad-params" "Rename takes an id and a non-empty title"))
+       (let ((applied (and (romacs-agent-get id)
+                           (progn (romacs-agent-rename id title) t))))
+         (when applied
+           (push id romacs-agent-service--dirty)
+           (romacs-agent-service--refresh))
+         (romacs-agent-rpc-object "state" (if applied "applied" "unknown")
+                                  "revision" (romacs-agent-service--list-revision romacs-agent-service--list)))))))
+
 (defun romacs-agent-service--asked-by (session handle)
   "The harness's id of what SESSION waits on that HANDLE (a table) names,
 and its approval event, or nil."
@@ -1438,93 +1460,14 @@ queued at DEADLINE (a repeat then reads it again,
 
 
 
-(defun romacs-agent-service--main-checkout (gitfile)
-  "The main checkout of the linked worktree whose .git file is GITFILE, or
-nil when GITFILE names no worktree of a non-bare repository."
-  (with-temp-buffer
-    (insert-file-contents gitfile)
-    (when (re-search-forward "^gitdir: \\(.*\\)$" nil t)
-      (let* ((gitdir (file-name-as-directory
-                      (expand-file-name (match-string 1) (file-name-directory gitfile))))
-             (pointer (expand-file-name "commondir" gitdir)))
-        (when (file-regular-p pointer)
-          (erase-buffer)
-          (insert-file-contents pointer)
-          (let ((common (directory-file-name
-                         (expand-file-name (string-trim (buffer-string)) gitdir))))
-            (when (equal (file-name-nondirectory common) ".git")
-              (directory-file-name (file-name-directory common)))))))))
-
-(defun romacs-agent-service--git-top (dir)
-  "The nearest of DIR and its parents holding a .git, or nil."
-  (let (top)
-    (while (and dir (not top))
-      (if (file-exists-p (expand-file-name ".git" dir))
-          (setq top dir)
-        (let ((up (directory-file-name (file-name-directory dir))))
-          (setq dir (and (not (equal up dir)) up)))))
-    top))
-
-(defun romacs-agent-service--project-of (cwd)
-  "The project CWD belongs to: its git repository's top, the main checkout
-for a linked worktree; else CWD itself; nil when CWD is a local directory
-no longer there.  A remote CWD is CWD, never touched."
-  (if (file-remote-p cwd)
-      cwd
-    (let ((cwd (directory-file-name (expand-file-name cwd))))
-      (when (file-directory-p cwd)
-        (let* ((top (romacs-agent-service--git-top cwd))
-               (dot (and top (expand-file-name ".git" top))))
-          (cond ((null top) cwd)
-                ((file-regular-p dot) (or (romacs-agent-service--main-checkout dot) top))
-                (t top)))))))
-
-(defvar romacs-agent-service--project-of (make-hash-table :test #'equal)
-  "Each working directory's project (`romacs-agent-service--project-of'),
-made once: `agents/projects.list' asks of every directory sessions ran in.")
-
 (defun romacs-agent-service--projects-list (_rpc _params)
-  "`agents/projects.list': each project sessions worked in, the last time
-one did, the newest first.  A directory in a git repository counts as the
-repository's top, a linked worktree as its main checkout
-\(`romacs-agent-service--project-of'); a directory gone is left out, and one
-that cannot be read stands for itself."
+  "`agents/projects.list': each project sessions worked in, newest first."
   (romacs-agent-service--catch-up)
-  (let ((cwds (make-hash-table :test #'equal)) (latest (make-hash-table :test #'equal)))
-    (maphash (lambda (_ row)
-               (let ((cwd (gethash "cwd" row)) (time (gethash "last_time" row)))
-                 (when (stringp cwd)
-                   (puthash cwd (max (or (gethash cwd cwds) 0) (if (numberp time) time 0)) cwds))))
-             (romacs-agent-service--list-rows romacs-agent-service--list))
-    (maphash (lambda (cwd time)
-               (let ((project (with-memoization (gethash cwd romacs-agent-service--project-of)
-                                (condition-case nil (romacs-agent-service--project-of cwd)
-                                  (error cwd)))))
-                 (when project
-                   (puthash project (max (or (gethash project latest) 0) time) latest))))
-             cwds)
-    (romacs-agent-rpc-object
-     "projects" (vconcat (mapcar (lambda (pair) (romacs-agent-rpc-object "cwd" (car pair) "last_time" (cdr pair)))
-                                 (sort (let ((pairs nil)) (maphash (lambda (cwd time) (push (cons cwd time) pairs)) latest) pairs)
-                                       (lambda (a b) (> (cdr a) (cdr b)))))))))
+  (romacs-agent-service-catalog-projects (romacs-agent-service--list-rows romacs-agent-service--list)))
 
 (defun romacs-agent-service--providers-list (_rpc _params)
-  "`agents/providers.list': the instances sessions start under, enabled,
-each with its harness and the models it offers (`romacs-agent--want-models')."
-  (romacs-agent--want-models)
-  (romacs-agent-rpc-object
-   "providers"
-   (vconcat (cl-loop for instance in (romacs-agent-instances)
-                     when (plist-get instance :enabled)
-                     collect (romacs-agent-rpc-object
-                              "name" (plist-get instance :name)
-                              "harness" (symbol-name (plist-get instance :harness))
-                              "models" (vconcat (mapcar (lambda (row)
-                                                          (romacs-agent-rpc-object
-                                                           "id" (car row)
-                                                           "label" (or (plist-get (cdr row) :label) (car row))
-                                                           "efforts" (vconcat (plist-get (cdr row) :efforts))))
-                                                        (romacs-agent--models instance))))))))
+  "`agents/providers.list': enabled instances and the models they offer."
+  (romacs-agent-service-catalog-providers))
 
 ;;; Pending requests
 

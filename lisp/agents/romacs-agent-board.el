@@ -727,7 +727,7 @@ Unfiltered opens read `romacs-agent-board--window-size' (default
 
 (defun romacs-agent-board--listing-event (_session event)
   "Invalidate the local listing when EVENT can move its filter inputs."
-  (when-let* (((memq (plist-get event :type) '(changed selection cwd)))
+  (when-let* (((memq (plist-get event :type) '(changed selection cwd title)))
               ((romacs-agent-log-local-source-p romacs-agent-board-source))
               (buffer (get-buffer romacs-agent-board--name)))
     (with-current-buffer buffer (setq romacs-agent-board--listing nil))))
