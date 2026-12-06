@@ -13,7 +13,7 @@
 
 use super::colr::{MAX_PIXELS, MAX_SIDE};
 use super::{ColorGlyphRaster, ColorGlyphRequest};
-use crate::raster_sources::ColorGlyphSource;
+use crate::font_materializer::raster_sources::ColorGlyphSource;
 use resvg::{tiny_skia, usvg};
 use std::io::Read as _;
 use ttf_parser::{Face, GlyphId};
@@ -52,21 +52,7 @@ pub(super) fn paint_svg_glyph(
     // Design units are the document's own space (y-down from the baseline),
     // so the device transform scales and offsets without a y flip.
     let bounds = node.abs_layer_bounding_box()?;
-    let left = (bounds.x() * scale + request.offset.0).floor();
-    let top = (bounds.y() * scale + request.offset.1).floor();
-    let right = ((bounds.x() + bounds.width()) * scale + request.offset.0).ceil();
-    let bottom = ((bounds.y() + bounds.height()) * scale + request.offset.1).ceil();
-    let width = right - left;
-    let height = bottom - top;
-    let cap = MAX_SIDE as f32;
-    if !(1.0..=cap).contains(&width) || !(1.0..=cap).contains(&height) {
-        return None;
-    }
-    let width_cells = width as u32;
-    let height_cells = height as u32;
-    if u64::from(width_cells) * u64::from(height_cells) > MAX_PIXELS {
-        return None;
-    }
+    let (left, top, width_cells, height_cells) = svg_device_window(bounds, scale, request.offset)?;
 
     let mut pixmap = tiny_skia::Pixmap::new(width_cells, height_cells)?;
     // The pruned tree renders only the glyph description, in the document's
@@ -90,6 +76,29 @@ pub(super) fn paint_svg_glyph(
         rgba,
         source: ColorGlyphSource::SvgDocuments,
     })
+}
+
+fn svg_device_window(
+    bounds: usvg::NonZeroRect,
+    scale: f32,
+    offset: (f32, f32),
+) -> Option<(f32, f32, u32, u32)> {
+    let left = (bounds.x() * scale + offset.0).floor();
+    let top = (bounds.y() * scale + offset.1).floor();
+    let right = ((bounds.x() + bounds.width()) * scale + offset.0).ceil();
+    let bottom = ((bounds.y() + bounds.height()) * scale + offset.1).ceil();
+    let width = right - left;
+    let height = bottom - top;
+    let cap = MAX_SIDE as f32;
+    if !(1.0..=cap).contains(&width) || !(1.0..=cap).contains(&height) {
+        return None;
+    }
+    let width_cells = width as u32;
+    let height_cells = height as u32;
+    if u64::from(width_cells) * u64::from(height_cells) > MAX_PIXELS {
+        return None;
+    }
+    Some((left, top, width_cells, height_cells))
 }
 
 /// Decompressed-document ceiling.  Real documents stay far below it — the

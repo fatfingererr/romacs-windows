@@ -2,7 +2,7 @@
 //! synthetic-table serializer, and the rasterizer harness.
 
 use super::*;
-use crate::FontFileCache;
+use crate::font_materializer::FontFileCache;
 use romacs_display_protocol::font::{FontMemoryAsset, FontOutlineAsset};
 use std::sync::Arc;
 

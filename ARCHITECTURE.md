@@ -45,7 +45,7 @@ frozen snapshots.
 | Tree-sitter | `crates/romacs-vm/src/treesit/`, grammars in `crates/romacs-grammars` |
 | What the VM and display exchange | `crates/romacs-display-protocol` |
 | Layout | `crates/romacs-layout-input` (owned input), `crates/romacs-layout` (the pass) |
-| Faces, themes, fonts | `crates/romacs-face`, `crates/romacs-font`, `crates/romacs-font-materializer` |
+| Faces, themes, fonts | `crates/romacs-face`, `crates/romacs-font` |
 | Drawing | `crates/romacs-display-runtime` (the render thread), `romacs-renderer-wgpu`, `romacs-scene` |
 | Images | `crates/romacs-imaging` |
 | Documents (PDF engine) | `crates/romacs-documents` |

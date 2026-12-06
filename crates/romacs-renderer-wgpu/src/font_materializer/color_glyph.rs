@@ -17,7 +17,7 @@
 mod colr;
 mod svg;
 
-use crate::raster_sources::{ColorGlyphSource, SfntFaceRasterSources, classify_sfnt_face};
+use super::raster_sources::{ColorGlyphSource, SfntFaceRasterSources, classify_sfnt_face};
 use romacs_display_protocol::font::FontOutlineAsset;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -101,9 +101,9 @@ fn classify_file(
         .take(12)
         .read_to_end(&mut header)
         .map_err(read_error)?;
-    match crate::fontdb::classify_sfnt_stream(&mut file, &header, face_index).map_err(read_error)? {
-        crate::fontdb::StreamedSfntSource::Sfnt(sources) => Ok(sources),
-        crate::fontdb::StreamedSfntSource::NotSfnt => Ok(None),
+    match super::fontdb::classify_sfnt_stream(&mut file, &header, face_index).map_err(read_error)? {
+        super::fontdb::StreamedSfntSource::Sfnt(sources) => Ok(sources),
+        super::fontdb::StreamedSfntSource::NotSfnt => Ok(None),
     }
 }
 

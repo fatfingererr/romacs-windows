@@ -107,7 +107,7 @@ fn mixed_composition_keeps_sampling_homogeneous_atlas_parts() {
 
 #[test]
 fn color_bitmap_pixels_always_keep_linear_sampling() {
-    use romacs_font_materializer::RasterPixels;
+    use crate::font_materializer::RasterPixels;
 
     assert_eq!(
         super::bitmap_fonts::bitmap_pixel_sampling(
@@ -204,7 +204,7 @@ fn renderer_reopens_the_exact_physical_bitmap_strike_without_rescaling() {
         FontSlantKind, ResolvedFont, ResolvedFontId, ResolvedFontIdentity,
     };
     use romacs_display_protocol::geometry::DeviceScale;
-    use romacs_font_materializer::{FixedFontSpacing, FontMaterializer, FontOpenRequest};
+    use crate::font_materializer::{FixedFontSpacing, FontMaterializer, FontOpenRequest};
 
     let path = test_font_path(romacs_test_fonts::spleen_2_2_0().pcf_gz());
     let identity = ResolvedFontIdentity::from_file(&path, 0, None);
@@ -216,7 +216,7 @@ fn renderer_reopens_the_exact_physical_bitmap_strike_without_rescaling() {
             requested_layout_px: 16.0,
             device_scale: DeviceScale::new(1.0).unwrap(),
             selected_device_ppem_26_6: None,
-            line_height: romacs_font_materializer::BitmapLineHeightPolicy::GnuDefault,
+            line_height: crate::font_materializer::BitmapLineHeightPolicy::GnuDefault,
             spacing: FixedFontSpacing::MonospaceOrCharacterCell,
         })
         .expect("layout-side fixed strike");
@@ -759,7 +759,7 @@ fn renderer_replays_a_native_memory_asset_in_its_own_font_system() {
     };
     let path = romacs_test_fonts::spleen_2_2_0().woff();
     let mut source_db = fontdb::Database::new();
-    let source_ids = romacs_font_materializer::FontFileCache::open_file(
+    let source_ids = crate::font_materializer::FontFileCache::open_file(
         &mut source_db,
         &path.to_string_lossy(),
         0,
@@ -1388,7 +1388,7 @@ fn faceless_text_draws_in_the_frames_default_face() {
 fn color_variation_settings_prefer_resolved_coordinates() {
     use romacs_display_protocol::font::{FontVariationCoord, FontVariationSet};
 
-    let tag = |bytes: &[u8; 4]| romacs_font_materializer::Tag::from_bytes(bytes);
+    let tag = |bytes: &[u8; 4]| crate::font_materializer::Tag::from_bytes(bytes);
     let empty = FontVariationSet::default();
     assert_eq!(
         super::color_variation_settings(&empty, 700),

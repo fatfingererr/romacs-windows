@@ -6,7 +6,9 @@ into a texture Romacs owns. The one home of these Vulkan calls.
 ## Boundary
 - It holds every unsafe Vulkan call the browser's frames need; ash is the
   only Vulkan binding in `Cargo.lock`. `romacs-renderer-wgpu` stays
-  `#![forbid(unsafe_code)]` and calls this crate's safe functions.
+  `#![deny(unsafe_code)]` (FreeType slices in
+  `crates/romacs-renderer-wgpu/src/font_materializer/mod.rs` alone) and
+  calls this crate's safe functions.
 - No GPU state of its own: callers pass their device and queue, and wait
   on the submission `copy_into` returns.
 - No windows, no sockets, no records: the import thread in

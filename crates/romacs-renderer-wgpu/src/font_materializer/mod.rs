@@ -179,47 +179,7 @@ impl OpenedFont {
             })?;
         let slot = self.face.glyph();
         let bitmap = slot.bitmap();
-        let mode = bitmap.pixel_mode().map_err(|error| {
-            FontMaterializationError::UnsupportedPixelMode(error.to_string())
-        })?;
-        let pixels = match mode {
-            freetype::bitmap::PixelMode::Mono => RasterPixels::Mask8(normalize_mono_bitmap(
-                &bitmap,
-                bitmap.width() as u32,
-                bitmap.rows() as u32,
-            )?),
-            freetype::bitmap::PixelMode::Gray => RasterPixels::Mask8(normalize_gray_bitmap(
-                &bitmap,
-                bitmap.width() as u32,
-                bitmap.rows() as u32,
-            )?),
-            freetype::bitmap::PixelMode::Gray2 => {
-                RasterPixels::Mask8(normalize_packed_gray_bitmap(
-                    &bitmap,
-                    bitmap.width() as u32,
-                    bitmap.rows() as u32,
-                    2,
-                )?)
-            }
-            freetype::bitmap::PixelMode::Gray4 => {
-                RasterPixels::Mask8(normalize_packed_gray_bitmap(
-                    &bitmap,
-                    bitmap.width() as u32,
-                    bitmap.rows() as u32,
-                    4,
-                )?)
-            }
-            freetype::bitmap::PixelMode::Bgra => RasterPixels::Bgra8(normalize_bgra_bitmap(
-                &bitmap,
-                bitmap.width() as u32,
-                bitmap.rows() as u32,
-            )?),
-            other => {
-                return Err(FontMaterializationError::UnsupportedPixelMode(format!(
-                    "{other:?}"
-                )));
-            }
-        };
+        let pixels = normalize_bitmap_pixels(&bitmap)?;
         Ok(RasterizedGlyph {
             width_px: bitmap.width() as u32,
             height_px: bitmap.rows() as u32,
@@ -355,51 +315,8 @@ impl FontMaterializer {
         let face = self.open_bitmap_face(request)?;
         let scale = request.device_scale.get();
         let device_px = (request.requested_layout_px * scale).round().max(1.0) as u32;
-        let strike_index = if let Some(selected_ppem) = request.selected_device_ppem_26_6 {
-            let selected_ppem = i64::from(selected_ppem);
-            let index = exact_strike_index(&face, selected_ppem)
-                .ok_or(FontMaterializationError::MissingSelectedStrike)?;
-            face.select_size(index as i32).map_err(|error| {
-                FontMaterializationError::SelectStrike {
-                    index,
-                    reason: error.to_string(),
-                }
-            })?;
-            index
-        } else {
-            match face.set_pixel_sizes(device_px, device_px) {
-                Ok(()) => {
-                    let size = face
-                        .size_metrics()
-                        .ok_or(FontMaterializationError::MissingSizeMetrics)?;
-                    selected_strike_index(&face, size.x_ppem, size.y_ppem)
-                        .ok_or(FontMaterializationError::MissingSelectedStrike)?
-                }
-                Err(size_error) => {
-                    // GNU's font entity normally carries the concrete size chosen
-                    // by Fontconfig before `ftfont_open` calls
-                    // `FT_Set_Pixel_Sizes`. The replay boundary receives only the
-                    // requested layout size, so fixed-only SFNT wrappers (OTB in
-                    // particular) can reject that intermediate request. Select
-                    // the nearest advertised strike explicitly, then record it;
-                    // renderer replay never repeats this policy decision.
-                    let target_ppem_26_6 = i64::from(device_px) << 6;
-                    let Some(index) = closest_strike_index(&face, target_ppem_26_6) else {
-                        return Err(FontMaterializationError::SelectSize {
-                            device_px,
-                            reason: size_error.to_string(),
-                        });
-                    };
-                    face.select_size(index as i32).map_err(|error| {
-                        FontMaterializationError::SelectStrike {
-                            index,
-                            reason: error.to_string(),
-                        }
-                    })?;
-                    index
-                }
-            }
-        };
+        let strike_index =
+            select_bitmap_strike(&face, device_px, request.selected_device_ppem_26_6)?;
         let size = face
             .size_metrics()
             .ok_or(FontMaterializationError::MissingSizeMetrics)?;
@@ -594,6 +511,87 @@ fn normalize_bgra_bitmap(
     Ok(pixels)
 }
 
+fn select_bitmap_strike(
+    face: &freetype::Face,
+    device_px: u32,
+    selected_device_ppem_26_6: Option<u32>,
+) -> Result<u32, FontMaterializationError> {
+    if let Some(selected_ppem) = selected_device_ppem_26_6 {
+        let index = exact_strike_index(face, i64::from(selected_ppem))
+            .ok_or(FontMaterializationError::MissingSelectedStrike)?;
+        face.select_size(index as i32).map_err(|error| {
+            FontMaterializationError::SelectStrike {
+                index,
+                reason: error.to_string(),
+            }
+        })?;
+        return Ok(index);
+    }
+    match face.set_pixel_sizes(device_px, device_px) {
+        Ok(()) => {
+            let size = face
+                .size_metrics()
+                .ok_or(FontMaterializationError::MissingSizeMetrics)?;
+            selected_strike_index(face, size.x_ppem, size.y_ppem)
+                .ok_or(FontMaterializationError::MissingSelectedStrike)
+        }
+        Err(size_error) => {
+            // GNU's font entity normally carries the concrete size chosen
+            // by Fontconfig before `ftfont_open` calls `FT_Set_Pixel_Sizes`.
+            // The replay boundary receives only the requested layout size, so
+            // fixed-only SFNT wrappers (OTB in particular) can reject that
+            // intermediate request. Select the nearest advertised strike
+            // explicitly, then record it; renderer replay never repeats this
+            // policy decision.
+            let target_ppem_26_6 = i64::from(device_px) << 6;
+            let Some(index) = closest_strike_index(face, target_ppem_26_6) else {
+                return Err(FontMaterializationError::SelectSize {
+                    device_px,
+                    reason: size_error.to_string(),
+                });
+            };
+            face.select_size(index as i32).map_err(|error| {
+                FontMaterializationError::SelectStrike {
+                    index,
+                    reason: error.to_string(),
+                }
+            })?;
+            Ok(index)
+        }
+    }
+}
+
+fn normalize_bitmap_pixels(
+    bitmap: &freetype::Bitmap,
+) -> Result<RasterPixels, FontMaterializationError> {
+    let mode = bitmap
+        .pixel_mode()
+        .map_err(|error| FontMaterializationError::UnsupportedPixelMode(error.to_string()))?;
+    let width = bitmap.width() as u32;
+    let height = bitmap.rows() as u32;
+    match mode {
+        freetype::bitmap::PixelMode::Mono => {
+            Ok(RasterPixels::Mask8(normalize_mono_bitmap(bitmap, width, height)?))
+        }
+        freetype::bitmap::PixelMode::Gray => {
+            Ok(RasterPixels::Mask8(normalize_gray_bitmap(bitmap, width, height)?))
+        }
+        freetype::bitmap::PixelMode::Gray2 => Ok(RasterPixels::Mask8(
+            normalize_packed_gray_bitmap(bitmap, width, height, 2)?,
+        )),
+        freetype::bitmap::PixelMode::Gray4 => Ok(RasterPixels::Mask8(
+            normalize_packed_gray_bitmap(bitmap, width, height, 4)?,
+        )),
+        freetype::bitmap::PixelMode::Bgra => {
+            Ok(RasterPixels::Bgra8(normalize_bgra_bitmap(bitmap, width, height)?))
+        }
+        other => Err(FontMaterializationError::UnsupportedPixelMode(format!(
+            "{other:?}"
+        ))),
+    }
+}
+
+#[expect(unsafe_code, reason = "FreeType bitmap row slice: see the SAFETY comment")]
 fn bitmap_row(
     bitmap: &freetype::Bitmap,
     y: usize,
@@ -619,6 +617,7 @@ fn bitmap_row(
 }
 
 /// The face's fixed strikes: FreeType's `available_sizes` array.
+#[expect(unsafe_code, reason = "FreeType available_sizes slice: see the SAFETY comment")]
 fn strikes(face: &freetype::Face) -> &[freetype::ffi::FT_Bitmap_Size] {
     let raw = face.raw();
     let Ok(count) = usize::try_from(raw.num_fixed_sizes) else {

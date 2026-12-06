@@ -25,7 +25,6 @@ members = [
     "crates/romacs-display-runtime",
     "crates/romacs-face",
     "crates/romacs-font",
-    "crates/romacs-font-materializer",
     "crates/romacs-gui-oracle",
     "crates/romacs-gui-tests",
     "crates/romacs-attach",
@@ -84,7 +83,6 @@ romacs-display-protocol = { path = "crates/romacs-display-protocol" }
 romacs-logo = { path = "crates/romacs-logo" }
 romacs-face = { path = "crates/romacs-face" }
 romacs-font = { path = "crates/romacs-font" }
-romacs-font-materializer = { path = "crates/romacs-font-materializer" }
 romacs-test-fonts = { path = "crates/romacs-test-fonts" }
 romacs-imaging = { path = "crates/romacs-imaging" }
 romacs-renderer-wgpu = { path = "crates/romacs-renderer-wgpu", default-features = false }

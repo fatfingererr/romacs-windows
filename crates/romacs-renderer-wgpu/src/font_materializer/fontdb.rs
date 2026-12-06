@@ -15,7 +15,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::raster_sources::{SfntFaceRasterSources, classify_sfnt_face, classify_table_directory};
+use super::raster_sources::{SfntFaceRasterSources, classify_sfnt_face, classify_table_directory};
 
 /// The public pin handle carries a static selector. Retain each spelling once,
 /// rather than once per native-cache generation or worker lifetime. The pool
@@ -667,6 +667,15 @@ impl FontFileCache {
                 reason: format!("face {face_index}: {error:?}"),
             })?;
 
+        let tables = Self::extract_web_font_tables(file_path, &provider)?;
+        let sfnt_version = Self::sfnt_version_for_tables(provider.sfnt_version(), &tables);
+        Ok(Self::serialize_sfnt(sfnt_version, tables))
+    }
+
+    fn extract_web_font_tables(
+        file_path: &str,
+        provider: &impl FontTableProvider,
+    ) -> Result<Vec<(u32, Vec<u8>)>, FontDbSourceError> {
         let mut tags = provider.table_tags().unwrap_or_default();
         if tags.is_empty() {
             return Err(FontDbSourceError::MissingTables {
@@ -701,23 +710,24 @@ impl FontFileCache {
                 path: file_path.to_owned(),
             });
         }
+        Ok(tables)
+    }
 
-        let sfnt_version = if provider.sfnt_version() == TTCF_TAG {
-            // allsorts currently reports the WOFF2 container's `ttcf` flavor
-            // for every selected collection member. We emit one standalone
-            // face, so its header must name that face's outline flavor.
-            if tables
-                .iter()
-                .any(|(tag, _)| *tag == CFF_TAG || *tag == CFF2_TAG)
-            {
-                OTTO_TAG
-            } else {
-                TRUE_TYPE_TAG
-            }
+    fn sfnt_version_for_tables(provider_version: u32, tables: &[(u32, Vec<u8>)]) -> u32 {
+        if provider_version != TTCF_TAG {
+            return provider_version;
+        }
+        // allsorts currently reports the WOFF2 container's `ttcf` flavor
+        // for every selected collection member. We emit one standalone
+        // face, so its header must name that face's outline flavor.
+        if tables
+            .iter()
+            .any(|(tag, _)| *tag == CFF_TAG || *tag == CFF2_TAG)
+        {
+            OTTO_TAG
         } else {
-            provider.sfnt_version()
-        };
-        Ok(Self::serialize_sfnt(sfnt_version, tables))
+            TRUE_TYPE_TAG
+        }
     }
 
     fn serialize_sfnt(sfnt_version: u32, tables: Vec<(u32, Vec<u8>)>) -> Vec<u8> {

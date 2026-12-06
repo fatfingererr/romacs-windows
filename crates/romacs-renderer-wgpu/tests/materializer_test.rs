@@ -1,8 +1,8 @@
 #![cfg(any(windows, target_os = "linux"))]
 
 use romacs_display_protocol::geometry::DeviceScale;
-use romacs_font_materializer::RasterPixels;
-use romacs_font_materializer::{
+use romacs_renderer_wgpu::font_materializer::RasterPixels;
+use romacs_renderer_wgpu::font_materializer::{
     FixedFontSpacing, FontDbSourceError, FontFileAsset, FontFileCache, FontMaterializer,
     FontOpenRequest, FontReplay, LegacyBitmapFormat,
 };
@@ -37,7 +37,7 @@ fn rasterizes_bitmap_glyphs_to_a_normalized_eight_bit_mask() {
             requested_layout_px: 16.0,
             device_scale: DeviceScale::new(1.0).unwrap(),
             selected_device_ppem_26_6: None,
-            line_height: romacs_font_materializer::BitmapLineHeightPolicy::GnuDefault,
+            line_height: romacs_renderer_wgpu::font_materializer::BitmapLineHeightPolicy::GnuDefault,
             spacing: FixedFontSpacing::MonospaceOrCharacterCell,
         })
         .expect("exact BDF face");
@@ -66,7 +66,7 @@ fn replays_the_exact_selected_strike_for_pcf_gzip_and_otb() {
             requested_layout_px: 16.0,
             device_scale: DeviceScale::new(1.0).unwrap(),
             selected_device_ppem_26_6: None,
-            line_height: romacs_font_materializer::BitmapLineHeightPolicy::GnuDefault,
+            line_height: romacs_renderer_wgpu::font_materializer::BitmapLineHeightPolicy::GnuDefault,
             spacing: FixedFontSpacing::MonospaceOrCharacterCell,
         };
         let selected = materializer.open(request).expect("layout opens exact face");
@@ -90,7 +90,7 @@ fn bitmap_replay_rejects_a_different_file_asset() {
         requested_layout_px: 16.0,
         device_scale: DeviceScale::new(1.0).unwrap(),
         selected_device_ppem_26_6: None,
-        line_height: romacs_font_materializer::BitmapLineHeightPolicy::GnuDefault,
+        line_height: romacs_renderer_wgpu::font_materializer::BitmapLineHeightPolicy::GnuDefault,
         spacing: FixedFontSpacing::MonospaceOrCharacterCell,
     };
     let selected = materializer
@@ -106,7 +106,7 @@ fn bitmap_replay_rejects_a_different_file_asset() {
         materializer
             .reopen(different_request, selected.replay())
             .expect_err("replay must not substitute a different source file"),
-        romacs_font_materializer::FontMaterializationError::ReplayAssetMismatch
+        romacs_renderer_wgpu::font_materializer::FontMaterializationError::ReplayAssetMismatch
     );
 }
 
@@ -119,7 +119,7 @@ fn selects_the_nearest_fixed_strike_when_otb_rejects_the_requested_size() {
         requested_layout_px: 11.0,
         device_scale: DeviceScale::new(1.0).unwrap(),
         selected_device_ppem_26_6: None,
-        line_height: romacs_font_materializer::BitmapLineHeightPolicy::GnuDefault,
+        line_height: romacs_renderer_wgpu::font_materializer::BitmapLineHeightPolicy::GnuDefault,
         spacing: FixedFontSpacing::MonospaceOrCharacterCell,
     };
 
@@ -154,7 +154,7 @@ fn replays_the_native_selectors_exact_fixed_size_instead_of_reselecting() {
             requested_layout_px: 30.0,
             device_scale: DeviceScale::new(1.0).unwrap(),
             selected_device_ppem_26_6: Some(16 * 64),
-            line_height: romacs_font_materializer::BitmapLineHeightPolicy::GnuDefault,
+            line_height: romacs_renderer_wgpu::font_materializer::BitmapLineHeightPolicy::GnuDefault,
             spacing: FixedFontSpacing::MonospaceOrCharacterCell,
         })
         .expect("native-selected 16px strike");
@@ -175,7 +175,7 @@ fn selects_a_device_scale_strike_and_reports_logical_metrics() {
         requested_layout_px: 8.0,
         device_scale: DeviceScale::new(2.0).unwrap(),
         selected_device_ppem_26_6: None,
-        line_height: romacs_font_materializer::BitmapLineHeightPolicy::GnuDefault,
+        line_height: romacs_renderer_wgpu::font_materializer::BitmapLineHeightPolicy::GnuDefault,
         spacing: FixedFontSpacing::MonospaceOrCharacterCell,
     };
 
@@ -197,7 +197,7 @@ fn selects_a_device_scale_strike_and_reports_logical_metrics() {
         requested_layout_px: selected.metrics().effective_layout_px,
         device_scale: DeviceScale::new(1.0).unwrap(),
         selected_device_ppem_26_6: None,
-        line_height: romacs_font_materializer::BitmapLineHeightPolicy::GnuDefault,
+        line_height: romacs_renderer_wgpu::font_materializer::BitmapLineHeightPolicy::GnuDefault,
         spacing: FixedFontSpacing::MonospaceOrCharacterCell,
     };
     let renderer = materializer
@@ -224,7 +224,7 @@ fn opens_an_exact_freetype_bitmap_face_without_semantic_fallback() {
             requested_layout_px: 16.0,
             device_scale: DeviceScale::new(1.0).unwrap(),
             selected_device_ppem_26_6: None,
-            line_height: romacs_font_materializer::BitmapLineHeightPolicy::GnuDefault,
+            line_height: romacs_renderer_wgpu::font_materializer::BitmapLineHeightPolicy::GnuDefault,
             spacing: FixedFontSpacing::MonospaceOrCharacterCell,
         })
         .expect("the exact BDF face must open");
@@ -263,7 +263,7 @@ fn fixed_font_spacing_policy_controls_gnu_space_and_average_metrics() {
                 requested_layout_px: 16.0,
                 device_scale: DeviceScale::new(1.0).unwrap(),
                 selected_device_ppem_26_6: None,
-                line_height: romacs_font_materializer::BitmapLineHeightPolicy::GnuDefault,
+                line_height: romacs_renderer_wgpu::font_materializer::BitmapLineHeightPolicy::GnuDefault,
                 spacing,
             })
             .expect("derived BDF face")
@@ -287,13 +287,13 @@ fn selected_fixed_entity_size_must_exist_in_the_exact_face() {
             requested_layout_px: 16.0,
             device_scale: DeviceScale::new(1.0).unwrap(),
             selected_device_ppem_26_6: Some(99 * 64),
-            line_height: romacs_font_materializer::BitmapLineHeightPolicy::GnuDefault,
+            line_height: romacs_renderer_wgpu::font_materializer::BitmapLineHeightPolicy::GnuDefault,
             spacing: FixedFontSpacing::MonospaceOrCharacterCell,
         })
         .expect_err("a selected entity strike is replay identity, not a nearest-size hint");
     assert_eq!(
         error,
-        romacs_font_materializer::FontMaterializationError::MissingSelectedStrike
+        romacs_renderer_wgpu::font_materializer::FontMaterializationError::MissingSelectedStrike
     );
 }
 
