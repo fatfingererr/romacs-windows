@@ -112,9 +112,9 @@ session ID in /p/, delegated by PARENT, its turns done through DONE."
           (should (equal (car seen) '(nil ("other")))))))))
 
 (ert-deftest romacs-agent-service-rows-list-the-running-workers ()
-  ;; A row lists the work its harness still runs in the background; put
-  ;; to sleep here, with no event its followers are sent, its next row
-  ;; lists none.
+  ;; A row lists the work its harness still runs, with the record it was
+  ;; read at; put to sleep here, with no event its followers are sent,
+  ;; its next row lists none.
   (let* ((romacs-agent--sessions (make-hash-table :test #'equal))
          (romacs-agent--children (make-hash-table :test #'equal))
          (romacs-agent-ui--children-changed (make-hash-table :test #'eq))
@@ -124,11 +124,17 @@ session ID in /p/, delegated by PARENT, its turns done through DONE."
               ((symbol-function 'romacs-agent-index-one) #'ignore))
       (romacs-agent-ui-track-workers busy '(:type task :id "t9" :state started :task "b1" :background t))
       (romacs-agent-ui-track-workers busy '(:type task :id "t8" :state started :task "b2"))
-      (romacs-agent-ui--summarize-children busy)
-      (should (equal (gethash "workers" (romacs-agent-service-row (romacs-agent-summary "busy"))) ["t9"]))
+      (setf (romacs-agent-seq busy) 12)
+      (let ((workers (gethash "workers" (romacs-agent-service-row (romacs-agent-summary "busy")))))
+        (should (= (gethash "seq" workers) 12))
+        (should (equal (sort (append (gethash "running" workers) nil) #'string<) '("t8" "t9"))))
       (romacs-agent-ui-track-workers busy '(:type status :text "asleep"))
       (romacs-agent-ui--summarize-children busy)
-      (should (equal (gethash "workers" (romacs-agent-service-row (romacs-agent-summary "busy"))) [])))))
+      (should (equal (gethash "running" (gethash "workers" (romacs-agent-service-row (romacs-agent-summary "busy"))))
+                     []))
+      ;; Not loaded here: its work is not known.
+      (remhash "busy" romacs-agent--sessions)
+      (should (eq (romacs-agent-service--workers (romacs-agent-summary--make :id "busy")) :null)))))
 
 (ert-deftest romacs-agent-service-counts-a-new-child ()
   ;; A task delegated after the list was made: its parent's row counts it,

@@ -289,7 +289,7 @@ follow, and the parent of one whose state that changed, in the next batch."
               (romacs-agent-ui--track-task session (list :id parent :state 'progress :activity name :time time)))
              ((and (stringp id) (not row) (not parent) (member name romacs-agent-ui--subagent-tools))
               (romacs-agent-ui--track-task
-               session (list :id id :state 'started :subagent t :time time
+               session (list :id id :state 'started :subagent t :time time :seq (plist-get event :seq)
                              :title (car (romacs-agent-ui--delegation name (plist-get event :input))))))))
       ;; A background task ends by its own notice.
       ((or 'completed 'failed)
@@ -320,7 +320,10 @@ whose row runs it.  A task's event finds its row by it, not by a scan.")
     (remhash task (romacs-agent-ui--task-tools session))))
 
 (defun romacs-agent-ui--task-row (row event)
-  "Return worker ROW with the lifecycle change described by EVENT."
+  "Return worker ROW with the lifecycle change described by EVENT.
+A row that starts keeps the record it started at, :since.  An end only
+inferred (:inferred, `romacs-agent-ui-end-workers-but') gives way to the
+harness's own report of it."
   (let ((row (copy-sequence row))
         (state (plist-get event :state)))
     (pcase state
@@ -328,7 +331,9 @@ whose row runs it.  A task's event finds its row by it, not by a scan.")
        (when (plist-get event :subagent)
          (setq row (plist-put (plist-put row :subagent t) :hidden nil)))
        (unless (equal (plist-get row :state) "running")
-         (setq row (plist-put (plist-put row :activity nil) :started (plist-get event :time))))
+         (setq row (plist-put (plist-put (plist-put (plist-put row :activity nil) :started (plist-get event :time))
+                                         :since (plist-get event :seq))
+                              :inferred nil)))
        (when (and (not (plist-get row :title)) (plist-get event :title))
          (setq row (plist-put row :title (plist-get event :title))))
        (setq row (plist-put row :state "running"))
@@ -343,8 +348,9 @@ whose row runs it.  A task's event finds its row by it, not by a scan.")
       ;; Ended once: a second notice of its end (its status update, then
       ;; its notification) leaves it as it ended.
       ((or 'completed 'failed 'stopped)
-       (if (equal (plist-get row :state) "running")
-           (plist-put (plist-put (plist-put (plist-put row :task nil) :state (romacs-agent-ui--task-state state))
+       (if (or (equal (plist-get row :state) "running") (plist-get row :inferred))
+           (plist-put (plist-put (plist-put (plist-put (plist-put row :task nil) :inferred nil)
+                                            :state (romacs-agent-ui--task-state state))
                                  :unseen (eq state 'failed))
                       :time (or (plist-get event :time) (plist-get row :time)))
          row))
@@ -362,7 +368,8 @@ foreground, as the tool's own card shows it."
          (state (plist-get event :state)))
     (when (and id (or old (memq state '(started completed failed stopped))))
       (let ((row (romacs-agent-ui--task-row
-                  (or old (list :tool id :state "running" :time (plist-get event :time) :started (plist-get event :time)
+                  (or old (list :tool id :state "running" :since (plist-get event :seq)
+                                :time (plist-get event :time) :started (plist-get event :time)
                                 :title (plist-get event :title) :subagent (plist-get event :subagent)
                                 :hidden (not (plist-get event :background))))
                   event)))
@@ -380,7 +387,9 @@ When NEXT starts a new turn, discard the rows of finished workers."
   (when-let* ((table (romacs-agent-subagents session)))
     (maphash (lambda (id row)
                (let ((running (equal (plist-get row :state) "running")))
-                 (cond (next (unless running (remhash id table)))
+                 (cond (next (unless running
+                               (romacs-agent-ui--forget-task session row)
+                               (remhash id table)))
                        ((and running (or gone (not (plist-get row :task))))
                         (romacs-agent-ui--forget-task session row)
                         (puthash id (romacs-agent-ui--task-row row (list :state 'stopped :time time)) table)))))
@@ -445,21 +454,29 @@ a switch of harness), which the run before it may have left unjournaled."
     (_ (when (romacs-agent-ui--harness-gone-p event)
          (romacs-agent-ui--end-subagents session nil t (plist-get event :time))))))
 
-(defun romacs-agent-ui-end-workers-but (session ids)
-  "End SESSION's shown workers that run here but are not among IDS, the
-tool ids of those its own editor says still run (its service's row):
-gone with a harness stopped or replaced there, which no record says."
+(defun romacs-agent-ui-running-workers (session)
+  "The tool ids of SESSION's harness's workers that run, as rows say."
+  (when-let* ((table (romacs-agent-subagents session)))
+    (cl-loop for id being the hash-keys of table using (hash-values row)
+             when (equal (plist-get row :state) "running") collect id)))
+
+(defun romacs-agent-ui-end-workers-but (session seq ids)
+  "End SESSION's workers that run here, started by its record SEQ, but are
+not among IDS: those its own editor says ran once it had applied its
+records through SEQ (its service's row).  A stop, a reap or another
+harness there ended them, and no record says so: their end is inferred
+\(:inferred), and the harness's own report of it, should it come, says
+how they ended (`romacs-agent-ui--task-row')."
   (when-let* ((table (romacs-agent-subagents session)))
     (let ((gone nil))
       (maphash (lambda (id row)
-                 (when (and (equal (plist-get row :state) "running") (not (plist-get row :hidden))
-                            (not (member id ids)))
+                 (when (and (equal (plist-get row :state) "running") (not (member id ids))
+                            (integerp (plist-get row :since)) (<= (plist-get row :since) seq))
                    (push id gone)))
                table)
       (dolist (id gone)
-        (let ((row (gethash id table)))
-          (romacs-agent-ui--forget-task session row)
-          (puthash id (romacs-agent-ui--task-row row '(:state stopped)) table)))
+        (puthash id (plist-put (plist-put (copy-sequence (gethash id table)) :state "cancelled") :inferred t)
+                 table))
       (when gone (romacs-agent-ui--children-changed session)))))
 
 (defun romacs-agent-ui-reset-workers (session)

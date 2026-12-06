@@ -340,6 +340,36 @@
           (should-not (romacs-agent-ui-worker parent "bg")))
       (when romacs-agent-ui--children-timer (cancel-timer romacs-agent-ui--children-timer)))))
 
+;; A worker whose end is only inferred, from what its service's row says.
+
+(ert-deftest romacs-agent-children-an-inferred-end-gives-way ()
+  ;; Ended by its service's row, the harness's own end of it, by its tool
+  ;; or by its task alone, says how it ended; once.  One started after
+  ;; the record the row was read at, or with no record known, is left.
+  (dolist (by-task '(nil t))
+    (romacs-agent-children-tests--with
+      (romacs-agent-ui-track-workers parent '(:type task :id "t9" :state started :task "b1" :background t :seq 5))
+      (romacs-agent-ui-track-workers parent '(:type task :id "t7" :state started :task "b3" :background t :seq 9))
+      (romacs-agent-ui-track-workers parent '(:type task :id "t6" :state started :task "b4" :background t))
+      (romacs-agent-ui-end-workers-but parent 6 nil)
+      (should (equal (mapcar (lambda (id) (plist-get (romacs-agent-ui-worker parent id) :state)) '("t9" "t7" "t6"))
+                     '("cancelled" "running" "running")))
+      (should (plist-get (romacs-agent-ui-worker parent "t9") :inferred))
+      (romacs-agent-ui-track-workers parent (if by-task '(:type task :task "b1" :state failed)
+                                              '(:type task :id "t9" :state failed)))
+      (let ((row (romacs-agent-ui-worker parent "t9")))
+        (should (equal (plist-get row :state) "failed"))
+        (should (plist-get row :unseen))
+        (should-not (plist-get row :inferred))
+        (romacs-agent-ui-track-workers parent '(:type task :id "t9" :state completed))
+        (should (equal (romacs-agent-ui-worker parent "t9") row)))
+      ;; Its next turn drops it, and its task with it.
+      (romacs-agent-ui-end-workers-but parent 10 '("t6"))
+      (romacs-agent-ui-track-workers parent '(:type input))
+      (should-not (romacs-agent-ui-worker parent "t7"))
+      (should-not (gethash "b3" (romacs-agent-ui--task-tools parent)))
+      (when romacs-agent-ui--children-timer (cancel-timer romacs-agent-ui--children-timer)))))
+
 ;; A harness this editor stopped, put to sleep or replaced journals no
 ;; exit: what it ran in the background ended with it all the same.
 

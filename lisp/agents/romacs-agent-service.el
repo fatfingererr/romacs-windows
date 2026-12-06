@@ -358,11 +358,14 @@ counted where the rows are kept."
    "children" 0))
 
 (defun romacs-agent-service--workers (summary)
-  "The tool ids of the harness's own workers SUMMARY shows running: a
-client following the session ends any other it shows running."
-  (vconcat (cl-loop for row in (romacs-agent-summary-children-rows summary)
-                    when (and (stringp (plist-get row :tool)) (equal (plist-get row :state) "running"))
-                    collect (plist-get row :tool))))
+  "The work SUMMARY's session's harness runs past its calls, as this
+editor knows it now: `running', the tool ids of those that run once its
+records through `seq' are applied, read together; null for a session not
+loaded here, whose work is not known."
+  (if-let* ((session (gethash (romacs-agent-summary-id summary) romacs-agent--sessions)))
+      (romacs-agent-rpc-object "seq" (romacs-agent-seq session)
+                               "running" (vconcat (romacs-agent-ui-running-workers session)))
+    :null))
 
 (defun romacs-agent-service--parent (row)
   (let ((parent (and row (gethash "parent" row)))) (and (stringp parent) parent)))

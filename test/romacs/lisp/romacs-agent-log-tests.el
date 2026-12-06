@@ -314,8 +314,8 @@ them inherits."
         (should (equal (plist-get (gethash "a" (romacs-agent-subagents session)) :state) "completed"))))))
 
 (defun romacs-agent-log-tests--far-chat (source session notices)
-  "In a chat of SOURCE's SESSION, `S-far', follow NOTICES; return the
-state of its worker `t9'."
+  "In a chat of SOURCE's SESSION, `S-far', follow NOTICES, each one, or a
+function telling them; return the row of its worker `t9'."
   (with-temp-buffer
     (romacs-agent-log-mode)
     (setq romacs-agent-log--source source romacs-agent-log--session session
@@ -323,41 +323,138 @@ state of its worker `t9'."
     (set-marker-insertion-type romacs-agent-log--end t)
     (puthash "S-far" (current-buffer) (romacs-agent-remote-chats source))
     (romacs-agent-log--separator t)
-    (dolist (notice notices) (romacs-agent-remote--followed 'far "S-far" notice))
-    (plist-get (romacs-agent-ui-worker session "t9") :state)))
+    (dolist (notice notices)
+      (if (functionp notice) (funcall notice) (romacs-agent-remote--followed 'far "S-far" notice)))
+    (romacs-agent-ui-worker session "t9")))
+
+(defun romacs-agent-log-tests--far-unit (seq &rest event)
+  "A unit of record SEQ the service sends, of task EVENT's."
+  (romacs-mcp--object "seq" seq "events"
+                      (vector (romacs-agent-wire-event (append (list :type 'task :seq seq) event)))))
+
+(defmacro romacs-agent-log-tests--far (&rest body)
+  "BODY with `source', the far machine, `session', its session `S-far',
+`row', a row of it of FIELDS, `workers', its `workers' at SEQ running
+IDS, `started' and `ended', units of SEQ starting and ending `t9'."
+  (declare (indent 0))
+  `(let* ((source (romacs-agent-remote--make :client 'far))
+          (romacs-agent-remote--source source)
+          (romacs-agent-ui--children-changed (make-hash-table :test #'eq))
+          (romacs-agent-ui--children-timer 'coalesced))
+     (cl-flet* ((row (&rest fields) (apply #'romacs-mcp--object "id" "S-far" "harness" "claude" "title" "far" fields))
+                (workers (seq &rest ids) (romacs-mcp--object "seq" seq "running" (vconcat ids)))
+                (started (seq) (romacs-agent-log-tests--far-unit seq :id "t9" :task "b1" :state 'started
+                                                                 :title "make" :background t))
+                (ended (seq state &optional by-task)
+                  (if by-task (romacs-agent-log-tests--far-unit seq :task "b1" :state state)
+                    (romacs-agent-log-tests--far-unit seq :id "t9" :state state))))
+       ;; Its chat's header reads the rows of no connection.
+       (cl-letf (((symbol-function 'romacs-agent-remote--rows) (lambda (_) (make-hash-table :test #'equal))))
+         (let ((session (romacs-agent-remote--mirror source (row "state" "idle"))))
+           (ignore #'row #'workers #'started #'ended)
+           ,@body)))))
 
 (ert-deftest romacs-agent-log-remote-workers-end-as-the-service-says ()
   ;; A stop, a reap or another harness on the far machine ends its work
   ;; with no event sent: its row's `workers' no longer lists it, and the
-  ;; chat ends it too; a row of an older service, which lists none, ends
+  ;; chat ends it too; a row of an older service, which says none, ends
   ;; nothing.  A history drawn after the row ends what the row has not.
   (require 'romacs-agent-remote)
-  (let* ((source (romacs-agent-remote--make :client 'far))
-         (romacs-agent-remote--source source)
-         (romacs-agent-ui--children-changed (make-hash-table :test #'eq))
-         (romacs-agent-ui--children-timer 'coalesced)
-         (row (lambda (&rest fields)
-                (apply #'romacs-mcp--object "id" "S-far" "harness" "claude" "title" "far" fields)))
-         (session (romacs-agent-remote--mirror source (funcall row "state" "idle")))
-         (started (list 'drawn (list (romacs-mcp--object
-                                      "seq" 5 "events"
-                                      (vector (romacs-agent-wire-event
-                                               '(:type task :id "t9" :task "b1" :state started :title "make"
-                                                       :background t :seq 5)))))
-                        nil)))
-    (should (equal (romacs-agent-log-tests--far-chat
-                    source session (list started (list 'row (funcall row "state" "idle" "workers" ["t9"]))))
-                   "running"))
-    (dolist (gone (list (funcall row "state" "ended" "workers" [])
-                        (funcall row "state" "idle" "workers" [])
-                        (funcall row "state" "idle" "harness" "agy" "workers" [])))
-      (should (equal (romacs-agent-log-tests--far-chat source session (list started (list 'row gone)))
-                     "cancelled")))
-    (should (equal (romacs-agent-log-tests--far-chat source session (list started (list 'row (funcall row "state" "idle"))))
-                   "running"))
-    (should (equal (romacs-agent-log-tests--far-chat
-                    source session (list (list 'row (funcall row "state" "idle" "workers" [])) started))
-                   "cancelled"))))
+  (romacs-agent-log-tests--far
+    (let ((drawn (lambda (&rest units) (list 'drawn units nil))))
+      (should (equal (plist-get (romacs-agent-log-tests--far-chat
+                                 source session (list (funcall drawn (started 5))
+                                                      (list 'row (row "workers" (workers 5 "t9")))))
+                                :state)
+                     "running"))
+      (dolist (gone (list (row "state" "ended" "workers" (workers 5))
+                          (row "state" "idle" "workers" (workers 5))
+                          (row "state" "idle" "harness" "agy" "workers" (workers 5))))
+        (should (equal (plist-get (romacs-agent-log-tests--far-chat
+                                   source session (list (funcall drawn (started 5)) (list 'row gone)))
+                                  :state)
+                       "cancelled")))
+      (should (equal (plist-get (romacs-agent-log-tests--far-chat
+                                 source session (list (funcall drawn (started 5)) (list 'row (row "state" "idle"))))
+                                :state)
+                     "running"))
+      (should (equal (plist-get (romacs-agent-log-tests--far-chat
+                                 source session (list (list 'row (row "workers" (workers 5))) (funcall drawn (started 5))))
+                                :state)
+                     "cancelled")))))
+
+(ert-deftest romacs-agent-log-remote-workers-held-past-a-row ()
+  ;; While history is read, live units are held and rows are not: a start
+  ;; held from before a row that no longer lists it ends once drawn; one
+  ;; after the record the row read it at is none of its business.
+  (require 'romacs-agent-remote)
+  (romacs-agent-log-tests--far
+    (let ((stopped (list 'row (row "workers" (workers 6)))))
+      (should (equal (plist-get (romacs-agent-log-tests--far-chat
+                                 source session (list stopped (list 'drawn nil nil) (list 'more (list (started 5)))))
+                                :state)
+                     "cancelled"))
+      (should (equal (plist-get (romacs-agent-log-tests--far-chat
+                                 source session (list stopped (list 'drawn nil nil) (list 'more (list (started 7)))))
+                                :state)
+                     "running"))
+      ;; An older row, told after a newer one, says nothing more.
+      (should (equal (plist-get (romacs-agent-log-tests--far-chat
+                                 source session (list (list 'drawn (list (started 7)) nil)
+                                                      (list 'row (row "workers" (workers 7 "t9")))
+                                                      (list 'row (row "workers" (workers 6)))))
+                                :state)
+                     "running")))))
+
+(ert-deftest romacs-agent-log-remote-workers-race-the-held-history ()
+  ;; As the client follows: its history read, a start comes live and is
+  ;; held; a row past a stop, sent at once, lists it no more; the history
+  ;; drawn, the held start is released, and ends.  A start at the row's
+  ;; own record ends too; one after it, held with it, goes on.
+  (require 'romacs-agent-remote)
+  (dolist (case '((5 . "cancelled") (6 . "cancelled") (7 . "running")))
+    (romacs-agent-log-tests--far
+      (let* ((client (romacs-agent-client--make))
+             (romacs-agent-remote--source source)
+             (read nil))
+        (cl-letf (((symbol-function 'romacs-agent-remote--of) (lambda (_) source))
+                  ((symbol-function 'romacs-agent-client-history)
+                   (lambda (_client _id _params callback &optional _expect) (setq read callback))))
+          (puthash "S-far" (romacs-agent-client--follow-make :turns 1 :records 10) (romacs-agent-client-follows client))
+          (should (equal (plist-get
+                          (romacs-agent-log-tests--far-chat
+                           source session
+                           (list (lambda ()
+                                   (romacs-agent-client--followed
+                                    client "S-far" (list 'opened (romacs-mcp--object
+                                                                  "cursor" (romacs-mcp--object "seq" 4)
+                                                                  "row" (row "state" "idle")))))
+                                 (lambda ()
+                                   (romacs-agent-client--followed
+                                    client "S-far" (list 'event (started (car case)))))
+                                 (lambda ()
+                                   (romacs-agent-client--followed
+                                    client "S-far" (list 'changed (romacs-mcp--object
+                                                                   "row" (row "state" "idle" "workers" (workers 6)))))
+                                   (should (romacs-agent-client--follow-held
+                                            (gethash "S-far" (romacs-agent-client-follows client)))))
+                                 (lambda () (funcall read (list nil (romacs-mcp--object "seq" 4) nil nil)))))
+                          :state)
+                         (cdr case))))))))
+
+(ert-deftest romacs-agent-log-remote-inferred-end-gives-way ()
+  ;; Its end inferred from a row, its harness's own report of it after,
+  ;; by its tool or its task alone, still says how it ended.
+  (require 'romacs-agent-remote)
+  (romacs-agent-log-tests--far
+    (dolist (by-task '(nil t))
+      (let ((worker (romacs-agent-log-tests--far-chat
+                     source session (list (list 'drawn (list (started 5)) nil)
+                                          (list 'row (row "workers" (workers 5)))
+                                          (list 'more (list (ended 6 'failed by-task)))))))
+        (should (equal (plist-get worker :state) "failed"))
+        (should (plist-get worker :unseen))
+        (should-not (plist-get worker :inferred))))))
 
 (ert-deftest romacs-agent-log-a-remote-question-waits-before-its-row ()
   ;; The service sends a session's pending requests at once and its row
