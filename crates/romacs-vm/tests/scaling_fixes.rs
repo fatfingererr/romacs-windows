@@ -76,3 +76,25 @@ fn test_completion_rejects_longer_names_before_comparing() {
     let large = cost(&mut vm, &setup(4096), probe);
     assert!(large < small * 3.0, "test-completion compares before its length check: {small} at 64 characters, {large} at 4,096");
 }
+
+/// `line-move` (its native half) onto a line of adjacent folds walks back over them a run
+/// at a time (simple.el `line-move-to-column`), in a unibyte buffer as in
+/// a multibyte one: 4,096 folds cost about 8 times 512, where rebuilding
+/// the boundaries left at each step cost 64 times.
+#[test]
+fn line_move_walks_adjacent_folds_once() {
+    for multibyte in ["nil", "t"] {
+        let mut vm = Vm::new();
+        vm.install_lisp_prelude().unwrap();
+        let setup = |n: usize| format!("(progn (set-buffer (get-buffer-create \"sf-{n}-{multibyte}\")) (set-buffer-multibyte {multibyte})
+            (insert \"a\\nb\" (make-string {n} ?x) \"c\") (dotimes (i {n}) (put-text-property (+ i 4) (+ i 5) 'invisible (if (= 0 (% i 2)) 'even 'odd)))
+            (goto-char 2))");
+        eval(&mut vm, "(setq line-move-visual nil line-move-ignore-invisible t last-command nil goal-column nil track-eol nil)");
+        let probe = "(romacs--line-move 1 t)";
+        let small = cost(&mut vm, &setup(512), probe);
+        assert_eq!(eval(&mut vm, "(point)"), "4");
+        let large = cost(&mut vm, &setup(4096), probe);
+        assert_eq!(eval(&mut vm, "(point)"), "4");
+        assert!(large < small * 12.0, "line-move over folds (multibyte {multibyte}): {small} at 512, {large} at 4,096");
+    }
+}

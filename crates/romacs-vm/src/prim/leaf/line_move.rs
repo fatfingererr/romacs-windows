@@ -6,6 +6,12 @@
 use super::{Fault, Leaf, Value};
 use crate::known::Known;
 
+/// Where `line-move-finish` puts point on its line: a column
+/// (`most-positive-fixnum` for a line's end), or a row's x in canonical
+/// columns, as `vertical-motion` reads it.
+#[derive(Clone, Copy)]
+enum Place { Column(i64), Row(f64) }
+
 /// The variables one `line-move` reads, once.
 #[expect(clippy::struct_excessive_bools, reason = "one flag per option `line-move` reads")]
 struct Options {
@@ -91,7 +97,7 @@ impl Leaf<'_> {
 
     /// GNU's `line-move-1` and `line-move-finish`: ARG buffer lines to the
     /// goal column, in the goal's field.
-    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a goal column clamped at 0 is a column")]
+    #[expect(clippy::cast_possible_truncation, reason = "a goal column clamped at 0 is a column")]
     fn logical_lines(&mut self, window: Value, o: &Options, arg: i64) -> std::result::Result<bool, Fault> {
         let mut goal = o.temporary;
         if let Some((col, hscroll)) = self.pair(goal) {
@@ -119,67 +125,127 @@ impl Leaf<'_> {
         let column = o.goal_column.or_else(|| self.number(goal)).unwrap_or(0.0);
         let to_eol = o.goal_column.is_none() && goal == ends;
         let rows = o.visual && o.interactive && self.vm.window_options_wrap(window, buffer).map_err(Fault::Error)? != romacs_layout_input::LineWrap::Truncate;
-        if to_eol || !rows {
-            self.line_move_to_column(if to_eol { usize::MAX } else { column.max(0.0) as usize }, o.hide_invisible)?;
-        } else {
-            let column = self.float(column);
-            let motion = self.cons(column, Value::integer(0).map_err(Fault::Error)?);
-            self.vertical_motion(motion, Value::NIL, Value::NIL)?;
-        }
-        self.keep_field(buffer, opoint)?;
+        let place = if to_eol { Place::Column(Value::MAX_FIXNUM) } else if rows { Place::Row(column) } else { Place::Column(column.max(0.0) as i64) };
+        self.line_move_finish((buffer, opoint, arg > 0), place, o.hide_invisible)?;
         Ok(true)
     }
 
+    /// GNU's `line-move-finish` from OPOINT (moving FORWARD or back) in
+    /// BUFFER: point to PLACE on its line and kept in OPOINT's field, then
+    /// all again from there while that left the line, as a replacement
+    /// or a field may: its start is `line-beginning-position`, its end
+    /// past newlines that are hidden. Past that end, point first goes
+    /// back a character, else to the end.
+    fn line_move_finish(&mut self, (buffer, opoint, forward): (Value, i64, bool), place: Place, ignore: bool) -> std::result::Result<(), Fault> {
+        loop {
+            self.native_poll()?;
+            let old = self.point()?;
+            let start = self.line_field_position(Value::NIL, false)?.integer_value().unwrap_or(old);
+            let end = self.shown_line_end(old)?;
+            match place {
+                Place::Column(goal) => self.line_move_to_column(goal, ignore)?,
+                Place::Row(column) => {
+                    let (column, zero) = (self.float(column), Value::integer(0).map_err(Fault::Error)?);
+                    let motion = self.cons(column, zero);
+                    self.vertical_motion(motion, Value::NIL, Value::NIL)?;
+                }
+            }
+            let mut new = if forward { self.point()?.max(old) } else { self.point()? };
+            if new > end { new = if (forward && start < new - 1) || (!forward && new - 1 <= end) { new - 1 } else { end }; }
+            self.goto_char_position(new)?;
+            self.keep_field(buffer, opoint)?;
+            let at = self.point()?;
+            if start <= at && at <= end { return Ok(()); }
+        }
+    }
+
+    /// `line-move-finish`'s LINE-END for the line at FROM: its first
+    /// newline that is not hidden (`invisible-p`), else the accessible
+    /// end; fields aside.
+    fn shown_line_end(&mut self, from: i64) -> std::result::Result<i64, Fault> {
+        let zv = self.buffer_shape()?.zv;
+        let mut at = self.newline_from(from)?;
+        while at < zv && self.invisible_at(at)? != 0 {
+            self.native_poll()?;
+            let past = self.hidden_change(at, zv)?;
+            at = self.newline_from(past)?;
+        }
+        Ok(at)
+    }
+
+    /// The position of the first newline at or after AT, else of the
+    /// accessible end.
+    fn newline_from(&mut self, at: i64) -> std::result::Result<i64, Fault> {
+        use crate::text::Newlines as _;
+        let buffer = self.current_buffer_value()?;
+        let byte = self.byte_of(buffer, at)?;
+        let b = self.vm.shown_text(buffer).map_err(Fault::Error)?;
+        let end = b.accessible().end.0;
+        let newline = b.body().next_newline(byte, end).unwrap_or(end);
+        self.position_of(buffer, newline)
+    }
+
     /// simple.el `line-move-to-column`: point to column GOAL of its line
-    /// (the line's start for 0). Where that leaves it after hidden text
+    /// (for 0, its start in its field). Where that leaves it after hidden text
     /// and IGNORE (`line-move-ignore-invisible`) is on, hidden text after
     /// it is passed when that reaches a later column, toward GOAL again;
     /// else point goes back before the hidden text, as far as the line's
     /// start.
-    fn line_move_to_column(&mut self, mut goal: usize, ignore: bool) -> std::result::Result<(), Fault> {
+    fn line_move_to_column(&mut self, mut goal: i64, ignore: bool) -> std::result::Result<(), Fault> {
         loop {
             self.native_poll()?;
-            if goal == 0 { self.goto_line_edge(false)?; } else { self.scan_to_column(goal)?; }
-            let (normal, start) = (self.point()?, self.line_edge(false)?);
+            if goal == 0 { self.beginning_of_line()?; } else { self.scan_to_column(usize::try_from(goal).unwrap_or(0))?; }
+            let (normal, start) = (self.point()?, self.line_start()?);
             if !ignore || normal == start || self.invisible_at(normal - 1)? == 0 { return Ok(()); }
             let column = self.column_number()?;
             let zv = self.buffer_shape()?.zv;
             let past = self.hidden_change(normal, zv)?;
             self.goto_char_position(past)?;
             let reached = self.column_number()?;
-            if reached > column { goal = (reached + goal).saturating_sub(column); continue; }
+            if reached > column { goal = self.next_goal(goal, reached - column)?; continue; }
             let before = self.hidden_change(normal, start)?;
             return self.goto_char_position(before);
         }
     }
 
+    /// GOAL + MORE, the column `line-move-to-column` tries next; past a
+    /// fixnum (GOAL `most-positive-fixnum` under `track-eol`), the
+    /// argument `move-to-column` refuses.
+    fn next_goal(&mut self, goal: i64, more: i64) -> std::result::Result<i64, Fault> {
+        match goal.checked_add(more).filter(|&n| n <= Value::MAX_FIXNUM) {
+            Some(next) => Ok(next),
+            None => Err(Fault::Wrong("wholenump", self.bigint(num_bigint::BigInt::from(goal) + more))),
+        }
+    }
+
     /// From AT toward LIMIT (either way), the first position where hidden
     /// text stops: forward, one not hidden; back, one not after hidden.
+    /// It steps over the runs that decide `invisible` and the overlays'
+    /// ends, each step polled.
     fn hidden_change(&mut self, mut at: i64, limit: i64) -> std::result::Result<i64, Fault> {
-        let key = self.known_symbol(Known::Invisible);
+        let (keys, buffer) = (self.shown_keys(Known::Invisible)?, self.vm.buffer_cell());
         let forward = limit > at;
         while at != limit && self.invisible_at(if forward { at } else { at - 1 })? != 0 {
-            let (pos, end) = (Value::integer(at).map_err(Fault::Error)?, Value::integer(limit).map_err(Fault::Error)?);
-            let next = if forward { self.next_single_char_property_change(pos, key, Value::NIL, end)? }
-                else { self.previous_single_char_property_change(pos, key, Value::NIL, end)? };
-            at = next.integer_value().unwrap_or(limit);
+            self.native_poll()?;
+            let next = if forward { self.vm.next_keys_change(buffer, (at, limit), &keys) }
+                else { self.vm.previous_keys_change(buffer, (at, limit), &keys) };
+            at = next.map_err(Fault::Error)?;
         }
         Ok(at)
     }
 
-    /// The position of point's line's start (or, with END, its end),
-    /// newlines alone deciding.
-    fn line_edge(&mut self, end: bool) -> std::result::Result<i64, Fault> {
-        Ok(self.line_boundary_position(Value::NIL, end)?.integer_value().unwrap_or(0))
+    /// The position of point's line's start, newlines alone deciding.
+    fn line_start(&mut self) -> std::result::Result<i64, Fault> {
+        Ok(self.line_boundary_position(Value::NIL, false)?.integer_value().unwrap_or(0))
     }
-    /// Point to `line_edge`.
-    fn goto_line_edge(&mut self, end: bool) -> std::result::Result<(), Fault> {
-        let at = self.line_edge(end)?;
+    /// `beginning-of-line`: point to its line's start in its field.
+    fn beginning_of_line(&mut self) -> std::result::Result<(), Fault> {
+        let at = self.line_field_position(Value::NIL, false)?.integer_value().unwrap_or(0);
         self.goto_char_position(at)
     }
     /// Point's `current-column`.
-    fn column_number(&mut self) -> std::result::Result<usize, Fault> {
-        Ok(self.native_current_column()?.integer_value().and_then(|c| usize::try_from(c).ok()).unwrap_or(0))
+    fn column_number(&mut self) -> std::result::Result<i64, Fault> {
+        Ok(self.native_current_column()?.integer_value().unwrap_or(0))
     }
 
     /// Whether byte AT of BUFFER is at a line's end and at its start.

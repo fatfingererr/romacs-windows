@@ -57,4 +57,24 @@ BINDINGS are extra `let' bindings around the move."
   (should (= 20 (line-move-hidden-tests--at (line-move-hidden-tests--folded) 3)))
   (should (= 28 (line-move-hidden-tests--at (line-move-hidden-tests--folded) 20))))
 
+;; A replacement that hides a newline carries `move-to-column' onto the
+;; next line, so `line-move-finish' places point again from there.
+(ert-deftest line-move-hidden-tests-retries-on-the-line-a-replacement-reaches ()
+  (should (= 15 (line-move-hidden-tests--at
+                 (insert "123456\na" (propertize "X\nY" 'display "Q") "abcd\nxyz") 5
+                 (line-move-ignore-invisible nil)))))
+
+;; Under `track-eol' the goal is `most-positive-fixnum'; passing a fold
+;; that ends on a later line raises it past a fixnum, which
+;; `move-to-column' refuses after point went past the fold.
+(ert-deftest line-move-hidden-tests-track-eol-goal-past-a-fixnum ()
+  (with-temp-buffer
+    (setq-local buffer-invisibility-spec '((fold . t)))
+    (insert "a\nb" (propertize "x\nabcdefghijk" 'invisible 'fold) "done\nlast")
+    (goto-char 2)
+    (let ((line-move-visual nil) (last-command 'line-move-hidden-tests) (track-eol t))
+      (should (equal (should-error (line-move 1 t) :type 'wrong-type-argument)
+                     (list 'wrong-type-argument 'wholenump (+ most-positive-fixnum 9))))
+      (should (= (point) 17)))))
+
 ;;; line-move-hidden-tests.el ends here

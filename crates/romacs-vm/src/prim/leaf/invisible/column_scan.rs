@@ -3,7 +3,8 @@
 //! `invisible` (without an ellipsis) counts nothing; a `display` string or
 //! `(space ...)` spec counts its own width once for the text it covers.
 //! Static compositions and image specs are not measured: their text counts
-//! as characters.
+//! as characters, and a composed `display` string as its characters' own
+//! widths, as the display draws them.
 use super::{Fault, Leaf, Value};
 use crate::coordinates::{ByteOffset, CharOffset};
 use crate::data::Object;
@@ -76,6 +77,15 @@ fn position(at: usize) -> std::result::Result<i64, Fault> {
     i64::try_from(at + 1).map_err(|_| Fault::Error("position out of range".into()))
 }
 
+/// The first text-property run change and the first overlay change of
+/// BUFFER after FROM, at most TO.
+fn next_changes(vm: &crate::Vm, buffer: Value, (from, to): (CharOffset, CharOffset)) -> crate::Result<[CharOffset; 2]> {
+    let text = vm.shown_text(buffer)?;
+    let (at, limit) = (text.byte_of_char(from)?, text.byte_of_char(to)?);
+    let props = text.char_of_byte(vm.next_property_boundary(buffer, at, limit)?.min(limit))?;
+    Ok([props, text.char_of_byte(vm.next_overlay_change_byte(buffer, at)?.min(limit))?])
+}
+
 impl Leaf<'_> {
     /// `Fmove_to_column`'s scan toward GOAL from the start of point's line,
     /// as far as the accessible end: point is left where it stopped.
@@ -93,25 +103,71 @@ impl Leaf<'_> {
         let (start, plain) = self.column_line(end)?;
         let start = self.line_start_position(start)?;
         let end = match end { ScanEnd::Point => self.point()?, ScanEnd::Accessible => self.buffer_shape()?.zv };
-        let keys = if plain { Vec::new() } else { self.column_keys()? };
+        let keys = if plain { Vec::new() } else { self.shown_keys(Known::Display)? };
         let mut scan = ColumnScan::at(start);
-        let mut boundary = if plain { end } else { start };
+        // Where invisibility is next tested (GNU's `NEXT_BOUNDARY`: only
+        // there, so never again once a replacement jumped past it), and
+        // where a `display` spec may next start.
+        let (mut hidden, mut shown) = if plain { (None, end) } else { (Some(start), start) };
         while scan.pos < end {
             self.vm.native_poll()?;
-            if scan.pos >= boundary {
-                boundary = self.column_boundary(scan.pos, end, &keys)?;
-                if self.column_hidden(scan.pos)? { scan.pos = boundary; continue; }
-                if scan.column >= goal { break; }
-                if let Some((width, to)) = self.display_columns(scan.pos, scan.column)? {
-                    scan.prev = (scan.pos, scan.column, self.with_chars((scan.pos, scan.pos + 1), first)?);
-                    scan.column += width;
-                    if to > scan.pos { (scan.pos, boundary) = (to, to); continue; }
-                }
+            if hidden == Some(scan.pos) {
+                hidden = Some(self.skip_column_hidden(&mut scan.pos, end)?);
+                if scan.pos >= end { break; }
             }
-            let to = boundary.min(scan.pos + SEGMENT);
+            if scan.column >= goal { break; }
+            if scan.pos >= shown {
+                shown = self.column_boundary(scan.pos, end, &keys)?;
+                if let Some(to) = self.display_jump(&mut scan)? { hidden = hidden.filter(|&at| at >= to); continue; }
+            }
+            let to = hidden.unwrap_or(end).min(shown).min(scan.pos + SEGMENT);
             if self.with_chars((scan.pos, to), |chars| scan.fold(chars, &rule, goal))? { break; }
         }
         Ok(scan)
+    }
+
+    /// `skip_invisible` from POS while it lands on its own boundary: POS
+    /// past text hidden with no ellipsis (text an ellipsis stands for
+    /// still counts its columns), and the boundary where invisibility is
+    /// next tested.
+    fn skip_column_hidden(&mut self, pos: &mut i64, end: i64) -> std::result::Result<i64, Fault> {
+        loop {
+            let boundary = self.invisible_boundary(*pos, end)?;
+            if self.invisible_at(*pos)? != 1 { return Ok(boundary); }
+            *pos = boundary;
+            if *pos >= end { return Ok(boundary); }
+            self.vm.native_poll()?;
+        }
+    }
+
+    /// `skip_invisible`'s `NEXT_BOUNDARY` after POS, at most END: the next
+    /// text-property run or overlay change when that is more than 100
+    /// characters after POS or at END, else where `invisible`'s text property
+    /// next changes within those 100 and before the next overlay change.
+    /// GNU's runs are its intervals, which may also split where no
+    /// property changes.
+    fn invisible_boundary(&mut self, pos: i64, end: i64) -> std::result::Result<i64, Fault> {
+        let range = (CharOffset(offset(pos)?), CharOffset(offset(end)?));
+        let buffer = self.vm.buffer_cell();
+        let changes = next_changes(self.vm, buffer, range).map_err(Fault::Error)?;
+        let [props, overlay] = [position(changes[0].0)?, position(changes[1].0)?];
+        if props > pos + 100 || props >= end { return Ok(props.min(end)); }
+        let cap = (pos + 100).min(end).min(overlay);
+        let (at, limit, key) = (Value::integer(pos).map_err(Fault::Error)?, Value::integer(cap).map_err(Fault::Error)?, self.known_symbol(Known::Invisible));
+        let next = self.vm.next_single_property_change_values(at, key, Value::NIL, limit)?;
+        Ok(next.integer_value().unwrap_or(cap).clamp(pos + 1, end))
+    }
+
+    /// `check_display_width`'s jump at SCAN's position: a `display`
+    /// replacement's columns counted there and, when it covers text, the
+    /// position after it, where SCAN goes on.
+    fn display_jump(&mut self, scan: &mut ColumnScan) -> std::result::Result<Option<i64>, Fault> {
+        let Some((width, to)) = self.display_columns(scan.pos, scan.column)? else { return Ok(None) };
+        scan.prev = (scan.pos, scan.column, self.with_chars((scan.pos, scan.pos + 1), first)?);
+        scan.column += width;
+        if to <= scan.pos { return Ok(None); }
+        scan.pos = to;
+        Ok(Some(to))
     }
 
     /// The byte where point's line starts, and whether the text from it
@@ -152,32 +208,20 @@ impl Leaf<'_> {
         }
     }
 
-    /// The text properties whose runs decide `invisible` or `display`, a
+    /// The text properties whose runs decide char property NAME, a
     /// unibyte buffer mirrored first so its overlays can be read.
-    fn column_keys(&mut self) -> std::result::Result<Vec<crate::properties::Key>, Fault> {
+    pub(crate) fn shown_keys(&mut self, name: Known) -> std::result::Result<Vec<crate::properties::Key>, Fault> {
         let buffer = self.vm.buffer_cell();
         self.vm.mirror_shown(buffer).map_err(Fault::Error)?;
-        let mut keys = Vec::new();
-        for name in [Known::Invisible, Known::Display] {
-            let property = self.known_symbol(name);
-            for key in self.vm.deciding_keys(property).map_err(Fault::Error)? {
-                if !keys.contains(&key) { keys.push(key); }
-            }
-        }
-        Ok(keys)
+        let property = self.known_symbol(name);
+        self.vm.deciding_keys(property).map_err(Fault::Error)
     }
 
-    /// The first position after POS, at most END, where `invisible`,
-    /// `display` or an overlay may change.
+    /// The first position after POS, at most END, where `display` or an
+    /// overlay may change.
     fn column_boundary(&mut self, pos: i64, end: i64, keys: &[crate::properties::Key]) -> std::result::Result<i64, Fault> {
         let buffer = self.vm.buffer_cell();
         self.vm.next_keys_change(buffer, (pos, end), keys).map_err(Fault::Error)
-    }
-
-    /// `skip_invisible`'s test with no window: POS is hidden with no
-    /// ellipsis. Text an ellipsis stands for still counts its columns.
-    fn column_hidden(&mut self, pos: i64) -> std::result::Result<bool, Fault> {
-        Ok(self.invisible_at(pos)? == 1)
     }
 
     /// `invisible_kind` of the `invisible` char property at POS of the
@@ -212,7 +256,7 @@ impl Leaf<'_> {
     fn display_spec_columns(&mut self, spec: Value, pos: i64, column: usize) -> std::result::Result<Option<usize>, Fault> {
         if self.vm.str_view(spec).is_some() {
             let size = self.string_shape(spec)?.0;
-            return Ok(self.string_width(spec, 0, size)?.integer_value().and_then(|w| usize::try_from(w).ok()));
+            return Ok(self.uncomposed_width(spec, 0, size)?.integer_value().and_then(|w| usize::try_from(w).ok()));
         }
         let Some((head, plist)) = self.pair(spec) else { return Ok(None) };
         if head != self.intern("space") { return Ok(None); }
@@ -220,11 +264,21 @@ impl Leaf<'_> {
         let column = i64::try_from(column).map_err(|_| Fault::Error("column out of range".into()))?;
         let Some(columns) = space_columns(width.0, relative.0, align.0, column) else { return Ok(None) };
         // :relative-width scales by the covered character's width.
-        let scale = if relative.1 && !self.buffer_shape()?.unibyte {
-            let rule = self.vm.width_rule().map_err(Fault::Error)?;
-            self.with_chars((pos, pos + 1), first)?.map_or(1, |c| rule.width(u32::from(c)))
-        } else { 1 };
+        let scale = match self.with_chars((pos, pos + 1), first)? {
+            Some(c) if relative.1 && !self.buffer_shape()?.unibyte => self.covered_width(c)?,
+            _ => 1,
+        };
         Ok(usize::try_from(columns).ok().map(|w| w * scale))
+    }
+
+    /// `MULTIBYTE_BYTES_WIDTH`'s columns of C, a character a display spec
+    /// covers: a display-table vector's glyph count, else its own width.
+    fn covered_width(&mut self, c: char) -> std::result::Result<usize, Fault> {
+        if let Some(table) = self.display_table()? {
+            let entry = self.vm.char_table_get(table, c as usize).map_err(Fault::Error)?;
+            if let Ok(glyphs) = self.vector_len(entry) { return Ok(glyphs.min(1000)); }
+        }
+        Ok(self.vm.width_rule().map_err(Fault::Error)?.width(u32::from(c)))
     }
 
     /// KEY's value in a `(space ...)` PLIST as a number, and whether it is

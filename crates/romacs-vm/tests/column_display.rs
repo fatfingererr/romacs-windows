@@ -3,7 +3,11 @@
 //! properties and overlays under each `buffer-invisibility-spec` shape,
 //! ellipsis text, hidden newlines, `display` strings and `(space ...)`
 //! specs from text and overlays, tabs after them, FORCE, narrowing and
-//! unibyte buffers. One divergence is deliberate: where a `display`
+//! unibyte buffers, display-table glyphs under `:relative-width`, and
+//! GNU's `skip_invisible` boundary, which a `display` jump past it leaves
+//! untested for the rest of the line (each case puts its runs in one
+//! `insert`: GNU's boundary is its next interval, and intervals split
+//! where no property changes too). One divergence is deliberate: where a `display`
 //! stretch runs past a narrowing, GNU's `move-to-column` leaves point past
 //! `point-max`; Romacs stops at it, so that case compares columns only.
 use romacs_vm::Vm;
@@ -61,6 +65,13 @@ const CASES: &str = r#"
 (with-temp-buffer (set-buffer-multibyte nil) (insert "ab" (propertize "XYZ" 'invisible t) "c\377") (list (current-column) (progn (goto-char 1) (list (move-to-column 3) (point)))))
 (with-temp-buffer (set-buffer-multibyte nil) (insert "ab" (propertize "XYZ" 'display "Q") "cd") (current-column))
 (with-temp-buffer (set-buffer-multibyte nil) (insert "abXYZcd") (overlay-put (make-overlay 3 6) 'invisible t) (current-column))
+(with-temp-buffer (insert (propertize "abcd" 'display "Q") (propertize "HIDDEN" 'invisible t) "z") (overlay-put (make-overlay 2 3) 'face 'bold) (list (current-column) (progn (goto-char 1) (list (move-to-column 2) (point)))))
+(with-temp-buffer (insert "abcd" (propertize "HIDDEN" 'invisible t) "z") (overlay-put (make-overlay 1 5) 'display "Q") (overlay-put (make-overlay 2 3) 'face 'bold) (list (current-column) (progn (goto-char 1) (list (move-to-column 2) (point)))))
+(with-temp-buffer (insert (propertize "abcd" 'display "Q") "xy" (propertize "HIDDEN" 'invisible t) "z") (overlay-put (make-overlay 2 3) 'face 'bold) (list (current-column) (progn (goto-char 1) (list (move-to-column 30) (point)))))
+(with-temp-buffer (insert (propertize "ab" 'display "Q") (propertize "cd" 'display "R") (propertize "HIDDEN" 'invisible t) "z") (put-text-property 2 3 'face 'bold) (list (current-column) (progn (goto-char 1) (list (move-to-column 30) (point)))))
+(with-temp-buffer (insert (propertize (make-string 150 ?a) 'display "Q") (propertize "HIDDEN" 'invisible t) "z") (put-text-property 2 3 'face 'bold) (list (current-column) (progn (goto-char 1) (list (move-to-column 2) (point)))))
+(with-temp-buffer (insert (propertize (make-string 150 ?a) 'display "Q") (propertize "HIDDEN" 'invisible t) "z") (list (current-column) (progn (goto-char 1) (list (move-to-column 2) (point)))))
+(with-temp-buffer (put 'display-table 'char-table-extra-slots 18) (setq buffer-display-table (make-char-table 'display-table)) (aset buffer-display-table ?日 [?a ?あ ?z]) (insert (propertize "日" 'display '(space :relative-width 2)) "!") (list (current-column) (progn (goto-char 1) (list (move-to-column 5) (point)))))
 "#;
 
 #[test]
@@ -83,4 +94,22 @@ fn columns_over_displayed_text_match_pinned_gnu() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A composed `display` string counts its characters' own widths, as the
+/// display draws composed text (VM2-COMPOSITE1). GNU counts the
+/// composition's width instead (`(compose-string "ab")` is 1 there, so
+/// its first case is column 2), so these are Romacs's values, not GNU's.
+/// The strings carry the property `compose-string` puts.
+#[test]
+fn composed_display_strings_count_their_characters() {
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    let cases = [
+        (r#"(with-temp-buffer (insert (propertize "XYZ" 'display #("ab" 0 2 (composition ((2))))) "z") (list (current-column) (progn (goto-char 1) (list (move-to-column 2) (point)))))"#, "(3 (2 4))"),
+        (r#"(with-temp-buffer (insert "- " (propertize "[-]" 'display #("□–" 0 2 (composition ((2))))) " item") (list (current-column) (progn (goto-char 1) (list (move-to-column 4) (point)))))"#, "(9 (4 6))"),
+    ];
+    for (expression, expected) in cases {
+        assert_eq!(vm.eval_source(expression).and_then(romacs_vm::Local::display).as_deref(), Ok(expected), "{expression}");
+    }
 }

@@ -2,6 +2,8 @@
 #[cfg(test)]
 #[path = "annotation_tests.rs"]
 mod tests;
+#[path = "annotation_keys.rs"]
+mod keys;
 use crate::{
     annotations::{Marker, Overlay},
     coordinates::{ByteOffset, CharOffset},
@@ -821,25 +823,6 @@ impl Vm {
             if !keys.contains(&key) { keys.push(key); }
         }
         Ok(keys)
-    }
-    /// The first position after POS, at most END, of BUFFER where a text
-    /// property named in KEYS or an overlay may change: where a char
-    /// property KEYS decide may change, so a walk by it pays for those runs,
-    /// not every property's. A unibyte buffer's properties are not kept by
-    /// key: there, where any may.
-    pub(crate) fn next_keys_change(&self, buffer: Value, (pos, end): (i64, i64), keys: &[crate::properties::Key]) -> Result<i64> {
-        let text = self.shown_text(buffer)?;
-        let offset = |n: i64| usize::try_from(n - 1).map(CharOffset).map_err(|_| "position out of range".to_owned());
-        let (at, limit) = (text.byte_of_char(offset(pos)?)?, text.byte_of_char(offset(end)?)?);
-        let next = match self.object_if(buffer) {
-            Some(Object::Buffer(b)) => keys.iter()
-                .fold(limit, |next, key| next.min(ByteOffset(b.store().props().single_prop_change(romacs_store::Dir::Forward, at.0, next.0, crate::store_val::store_key(*key)).0)))
-                .min(self.next_overlay_change_byte(buffer, at)?),
-            _ => self.next_property_boundary(buffer, at, limit)?,
-        };
-        let next = text.char_of_byte(next.min(limit))?.0;
-        let next = i64::try_from(next).map_err(|_| "position out of range".to_owned())? + 1;
-        Ok(next.max(pos + 1).min(end))
     }
     /// The display ignores an overlay whose `window' property names
     /// another window (xdisp.c load_overlay_strings).
