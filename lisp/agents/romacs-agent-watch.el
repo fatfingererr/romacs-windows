@@ -21,6 +21,11 @@
 ;; hook may record its exit in $XDG_RUNTIME_DIR/unit-exit/UNIT; the record
 ;; must name the invocation the watch registered.
 ;; Watches are kept in their task's directory: a restarted server goes on.
+;;
+;; An interval watch sends its task a prompt every so many seconds (an
+;; overseer's checkpoint), on the same timer.  A tick that finds the task
+;; busy waits a whole period: prompts do not pile up.  It ends with its
+;; task, with its task's parent, or after its last tick.
 
 ;;; Code:
 
@@ -50,9 +55,11 @@
 
 (defvar romacs-agent-watch--watches (make-hash-table :test #'equal)
   "A task's id to its watches, oldest first, each a plist: (:unit UNIT
-:output FILE :invocation ID), or (:file FILE :section HEADING :seen KEYS
-:version VERSION).  KEYS are the first words of the entries already there.
-VERSION records the file last checked here and is kept only in memory.")
+:output FILE :invocation ID), (:file FILE :section HEADING :seen KEYS
+:version VERSION), or (:interval NAME :every SECONDS :prompt TEXT :next-at
+TIME :ticks N :max-ticks MAX).  KEYS are the first words of the entries
+already there.  VERSION records the file last checked here and is kept only
+in memory.  TIME is a `float-time' the next tick is due; MAX may be nil.")
 
 (defvar romacs-agent-watch--timer nil)
 
@@ -79,6 +86,39 @@ VERSION records the file last checked here and is kept only in memory.")
 (defun romacs-agent-watch--file (session)
   (expand-file-name "watches.json" (romacs-agent-dir session)))
 
+;; A watch as its task's watches.json keeps it.
+(defun romacs-agent-watch--encode (w)
+  "W as a JSON object."
+  (cond ((plist-get w :file)
+         (romacs-mcp--object "file" (plist-get w :file) "section" (or (plist-get w :section) :null)
+                             "seen" (vconcat (plist-get w :seen))))
+        ((plist-get w :interval)
+         (romacs-mcp--object "interval" (plist-get w :interval) "every" (plist-get w :every)
+                             "prompt" (plist-get w :prompt) "nextAt" (plist-get w :next-at)
+                             "ticks" (plist-get w :ticks) "maxTicks" (or (plist-get w :max-ticks) :null)))
+        (t (romacs-mcp--object "unit" (plist-get w :unit) "output" (or (plist-get w :output) :null)
+                               "invocation" (or (plist-get w :invocation) :null)))))
+
+(defun romacs-agent-watch--decode (w now)
+  "The watch JSON object W keeps.  An interval tick due before NOW, missed
+while Romacs was down, comes a little after NOW: not all at once."
+  (cond ((gethash "file" w)
+         (list :file (gethash "file" w) :section (romacs-agent--value (gethash "section" w))
+               :seen (append (gethash "seen" w) nil) :version nil))
+        ((gethash "interval" w)
+         (let ((every (gethash "every" w)) (next (gethash "nextAt" w)))
+           (romacs-agent-watch--interval
+            (gethash "interval" w) every (gethash "prompt" w)
+            (if (< next now) (+ now (min 60 every)) next)
+            (gethash "ticks" w) (romacs-agent--value (gethash "maxTicks" w)))))
+        (t (list :unit (gethash "unit" w) :output (romacs-agent--value (gethash "output" w))
+                 :invocation (romacs-agent--value (gethash "invocation" w))))))
+
+(defun romacs-agent-watch--interval (name every prompt next-at ticks max-ticks)
+  "An interval watch NAME: PROMPT every EVERY seconds, next at NEXT-AT,
+told TICKS times, ended after MAX-TICKS when that is non-nil."
+  (list :interval name :every every :prompt prompt :next-at next-at :ticks ticks :max-ticks max-ticks))
+
 (defun romacs-agent-watch--write (session watches)
   "Keep WATCHES in SESSION's directory, or remove its watch file."
   (let ((file (romacs-agent-watch--file session)))
@@ -86,16 +126,7 @@ VERSION records the file last checked here and is kept only in memory.")
     ;; between leaves a mark too many, which a load sees through.
     (when watches (romacs-agent-mark (romacs-agent-id session) 'watches t))
     (if watches
-        (romacs-agent--write-json
-         file (vconcat (mapcar (lambda (w)
-                                 (if (plist-get w :file)
-                                     (romacs-mcp--object "file" (plist-get w :file)
-                                                         "section" (or (plist-get w :section) :null)
-                                                         "seen" (vconcat (plist-get w :seen)))
-                                   (romacs-mcp--object "unit" (plist-get w :unit)
-                                                       "output" (or (plist-get w :output) :null)
-                                                       "invocation" (or (plist-get w :invocation) :null))))
-                               watches)))
+        (romacs-agent--write-json file (vconcat (mapcar #'romacs-agent-watch--encode watches)))
       (when (file-exists-p file) (delete-file file)))
     (unless watches
       (with-demoted-errors "romacs_task_watch: clearing the watch mark: %S"
@@ -135,16 +166,9 @@ With PERSIST, write the change before publishing and scheduling it."
   (let ((kept (and (romacs-agent-dir session)
                    (romacs-agent--read-json (romacs-agent-watch--file session)))))
     (when (vectorp kept)
-      (romacs-agent-watch--set
-       session
-       (mapcar (lambda (w)
-                 (if (gethash "file" w)
-                     (list :file (gethash "file" w) :section (romacs-agent--value (gethash "section" w))
-                           :seen (append (gethash "seen" w) nil) :version nil)
-                   (list :unit (gethash "unit" w)
-                         :output (romacs-agent--value (gethash "output" w))
-                         :invocation (romacs-agent--value (gethash "invocation" w)))))
-               kept)))))
+      (let ((now (float-time)))
+        (romacs-agent-watch--set
+         session (mapcar (lambda (w) (romacs-agent-watch--decode w now)) kept))))))
 
 ;;; Reading systemd
 
@@ -269,14 +293,18 @@ The function reads the file once, on demand, and caches each section's entries."
     (dolist (key seen) (puthash key t keys))
     (cl-remove-if (lambda (entry) (gethash (car entry) keys)) entries)))
 
-(defun romacs-agent-watch--record-file (task watch keys version)
-  "Keep KEYS and VERSION for TASK's WATCH if it is still registered."
+(defun romacs-agent-watch--replace (task watch next)
+  "Put NEXT in place of TASK's WATCH, kept on disk, if it is still registered."
   (let* ((id (romacs-agent-id task)) (watches (gethash id romacs-agent-watch--watches)))
     (when (and (memq watch watches) (eq task (gethash id romacs-agent--sessions)))
-      (let* ((next (plist-put (copy-sequence watch) :seen keys))
-             (updated (cl-substitute (plist-put next :version version) watch watches :test #'eq)))
+      (let ((updated (cl-substitute next watch watches :test #'eq)))
         (romacs-agent-watch--write task updated)
         (romacs-agent-watch--put id updated)))))
+
+(defun romacs-agent-watch--record-file (task watch keys version)
+  "Keep KEYS and VERSION for TASK's WATCH if it is still registered."
+  (romacs-agent-watch--replace
+   task watch (plist-put (plist-put (copy-sequence watch) :seen keys) :version version)))
 
 (defun romacs-agent-watch--check-file (id watch view)
   "Tell task ID what is new in WATCH's section of VIEW, then record it."
@@ -297,6 +325,58 @@ The function reads the file once, on demand, and caches each section's entries."
                             (if section (format "\"%s\"" section) "its lines")
                             (plist-get watch :file) (mapconcat #'cdr new "\n"))))
             (romacs-agent-watch--record-file task watch keys version)))))))
+
+;;; Interval watches
+
+(defconst romacs-agent-watch--fewest-seconds 60
+  "The shortest period of an interval watch.")
+
+(defun romacs-agent-watch--busy-p (task now)
+  "Whether TASK cannot take a tick at NOW: a turn under way or starting,
+an approval awaited, a message already waiting, or a usage limit not yet
+reset."
+  (or (memq (romacs-agent-state task) '(running waiting-approval starting))
+      (romacs-agent-queue task)
+      (let ((resets (plist-get (romacs-agent-limited task) :resets)))
+        (and (numberp resets) (> resets now)))))
+
+(defun romacs-agent-watch--orphan-p (task)
+  "Whether TASK's parent was stopped or cancelled.  A parent no longer
+recorded anywhere orphans nothing: a root task's watches go on."
+  (when-let* ((parent (plist-get (romacs-agent-options task) :parent))
+              (session (romacs-agent-get parent)))
+    (romacs-agent-watch--stopped-p session)))
+
+(defun romacs-agent-watch--tick-interval (id watch now)
+  "Send task ID WATCH's prompt when due at NOW, unless it is busy: then
+the tick waits a period.  The last tick retires the watch."
+  (when-let* ((task (romacs-agent-get id))
+              ((>= now (plist-get watch :next-at))))
+    (let* ((every (plist-get watch :every))
+           (busy (romacs-agent-watch--busy-p task now))
+           (ticks (+ (plist-get watch :ticks) (if busy 0 1)))
+           (max (plist-get watch :max-ticks)))
+      (if (and max (>= ticks max))
+          (romacs-agent-watch--forget id (list watch))
+        (romacs-agent-watch--replace
+         task watch (plist-put (plist-put (copy-sequence watch) :ticks ticks) :next-at (+ now every))))
+      (unless busy
+        (romacs-agent-tools--tell
+         task (format "[watch: %s #%d%s] (romacs_task_watch, every %ds)\n%s"
+                      (plist-get watch :interval) ticks (if max (format "/%d" max) "")
+                      every (plist-get watch :prompt)))))))
+
+(defun romacs-agent-watch--check-intervals (watches now)
+  "Tick the interval WATCHES due at NOW; a task whose parent ended has its
+interval watches retired, its others kept."
+  (pcase-dolist (`(,id . ,watch) watches)
+    (when (plist-get watch :interval)
+      (condition-case err
+          (if (romacs-agent-watch--orphan-p (romacs-agent-get id))
+              (romacs-agent-watch--forget id (list watch))
+            (romacs-agent-watch--tick-interval id watch now))
+        (error (message "romacs_task_watch: %s: %s" (plist-get watch :interval)
+                        (error-message-string err)))))))
 
 ;;; The reactor
 
@@ -381,6 +461,7 @@ at once; report what changed."
          (watches (cl-remove-if-not (lambda (pair) (plist-get (cdr pair) :unit)) all)))
     (romacs-agent-watch--schedule)
     (romacs-agent-watch--check-files all)
+    (romacs-agent-watch--check-intervals all (float-time))
     (when (and watches (not (process-live-p romacs-agent-watch--asking)))
       (setq romacs-agent-watch--asking
             (romacs-agent-watch--show
@@ -407,20 +488,27 @@ at once; report what changed."
 
 (defun romacs-agent-watch--same-p (a b)
   "Whether watches A and B watch the same: a unit, or a file's section."
-  (if (plist-get a :unit) (equal (plist-get a :unit) (plist-get b :unit))
-    (and (equal (plist-get a :file) (plist-get b :file)) (equal (plist-get a :section) (plist-get b :section)))))
+  (cond ((plist-get a :unit) (equal (plist-get a :unit) (plist-get b :unit)))
+        ((plist-get a :interval) (equal (plist-get a :interval) (plist-get b :interval)))
+        (t (and (equal (plist-get a :file) (plist-get b :file))
+                (equal (plist-get a :section) (plist-get b :section))))))
 
 (defun romacs-agent-watch--named (watch)
-  (if (plist-get watch :unit) (plist-get watch :unit)
-    (concat (plist-get watch :file) (if (plist-get watch :section) (concat " § " (plist-get watch :section)) ""))))
+  (cond
+   ((plist-get watch :unit) (plist-get watch :unit))
+   ((plist-get watch :interval) (concat "interval:" (plist-get watch :interval)))
+   (t (concat (plist-get watch :file) (if (plist-get watch :section) (concat " § " (plist-get watch :section)) "")))))
 
 (defun romacs-agent-watch--described (arguments task)
   "The watch ARGUMENTS describe for TASK: a unit, or a readable file and
 its section, its entries now already seen; with stop, only its name (a
 watched file may be gone)."
   (let ((unit (gethash "unit" arguments)) (file (gethash "file" arguments))
+        (interval (gethash "interval" arguments))
         (stop (eq (gethash "stop" arguments) t)))
-    (cond ((and unit file) (user-error "Watch a unit or a file, not both"))
+    (cond ((> (length (delq nil (list unit file interval))) 1)
+           (user-error "Watch a unit, a file or an interval: one of them"))
+          (interval (romacs-agent-watch--described-interval arguments interval stop))
           (unit (list :unit (romacs-agent-watch--unit-name unit)
                       :output (and (gethash "output" arguments)
                                    (expand-file-name (gethash "output" arguments) (romacs-agent-cwd task)))))
@@ -430,7 +518,23 @@ watched file may be gone)."
                   (unless (or stop (file-readable-p file)) (user-error "%s cannot be read" file))
                   (list :file file :section section :version version
                         :seen (and (not stop) (mapcar #'car (romacs-agent-watch--entries file section))))))
-          (t (user-error "Name a unit or a file to watch")))))
+          (t (user-error "Name a unit, a file or an interval to watch")))))
+
+(defun romacs-agent-watch--described-interval (arguments name stop)
+  "The interval watch NAME ARGUMENTS describe, its first tick a period
+from now; with STOP, only its name."
+  (let ((every (gethash "everySeconds" arguments))
+        (prompt (gethash "prompt" arguments))
+        (max (romacs-agent--value (gethash "maxTicks" arguments))))
+    (cond (stop (list :interval name))
+          ((not (and (integerp every) (>= every romacs-agent-watch--fewest-seconds)))
+           (user-error "everySeconds must be a whole number of seconds, at least %d"
+                       romacs-agent-watch--fewest-seconds))
+          ((not (and (stringp prompt) (not (string-blank-p prompt))))
+           (user-error "prompt is required: the message sent on each tick"))
+          ((not (or (null max) (and (integerp max) (> max 0))))
+           (user-error "maxTicks must be a positive whole number"))
+          (t (romacs-agent-watch--interval name every prompt (+ (float-time) every) 0 max)))))
 
 (defun romacs-agent-watch--add (id task watch)
   "Watch WATCH for TASK, whose id is ID, and keep it in its directory."
@@ -455,6 +559,11 @@ STOP removes the watch.  STATUS is the unit's (STATE . INVOCATION)."
                                   (gethash id romacs-agent-watch--watches))))
     (cond
      (stop (when known (romacs-agent-watch--forget id known)))
+     ((plist-get watch :interval)
+      (romacs-agent-watch--set task (append (cl-remove-if (lambda (w) (memq w known))
+                                                          (gethash id romacs-agent-watch--watches))
+                                            (list watch))
+                               t))
      ((null unit) (unless known (romacs-agent-watch--add id task watch)))
      ((romacs-agent-watch--running-p (car status))
       (unless (cl-find (cdr status) known :test #'equal :key (lambda (w) (plist-get w :invocation)))
@@ -535,10 +644,13 @@ STOP means a watch was removed."
    "taskId" id
    "unit" (or (plist-get watch :unit) :null) "output" (or (plist-get watch :output) :null)
    "file" (or (plist-get watch :file) :null) "section" (or (plist-get watch :section) :null)
+   "interval" (or (plist-get watch :interval) :null)
    "watching" (vconcat (mapcar #'romacs-agent-watch--named (gethash id romacs-agent-watch--watches)))
    "next" (cond (stop :null)
                 ((plist-get watch :unit)
                  "End your turn now: when the unit ends, its status and the output's last lines come as your next message. Do not wait on it or poll it.")
+                ((plist-get watch :interval)
+                 "Each tick's prompt comes to the task as its next message; a busy task's tick waits a period.")
                 (t "End your turn now: entries new in it come as your next message. Do not poll it."))))
 
 (romacs-mcp-register-tool
@@ -551,9 +663,13 @@ woken for it; the task's own next end wakes its parent as usual. The unit must b
 a task you delegated. Or watch a file: file (relative to the task's directory), section (a heading's text; \
 default the whole file): entries new under it are sent to the task as they appear, each known by its first word \
 (an id: a line rewritten is not new), until stopped: a queue's \"To decide\" section wakes you as it fills. stop \
-true ends the watch named. Watches outlive a Romacs restart."
+true ends the watch named. Or tick an interval: interval (a name, unique on the task; again replaces it), \
+everySeconds (at least 60), prompt (sent to the task on each tick; a busy task's tick waits a period), maxTicks \
+(optional cap); it ends when the task or its parent stops. Watches outlive a Romacs restart."
  (romacs-mcp--schema '(("instance" . "string") ("taskId" . "string") ("unit" . "string") ("output" . "string")
-                       ("file" . "string") ("section" . "string") ("stop" . "boolean"))
+                       ("file" . "string") ("section" . "string") ("interval" . "string")
+                       ("everySeconds" . "integer") ("prompt" . "string") ("maxTicks" . "integer")
+                       ("stop" . "boolean"))
                      nil)
  #'romacs-agent-watch--watch)
 
