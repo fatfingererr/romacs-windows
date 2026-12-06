@@ -58,6 +58,13 @@
     (when (romacs-input-session-open-p session)
       (romacs-input-fit session (romacs-input-session-window session)))))
 
+(defun romacs-input--buffer-killed ()
+  "Destroy the floating input session attached to this dying companion buffer."
+  (save-current-buffer
+    (when-let* ((session romacs-input--session)
+                ((romacs-input-session-p session)))
+      (romacs-input-destroy session))))
+
 (defun romacs-input--attach-buffer (session)
   "Install placeholder, auto-refit, and fallback dismiss keys on SESSION's buffer."
   (when-let* ((buf (romacs-input-session-buffer session))
@@ -68,7 +75,8 @@
         (let ((ov (make-overlay (point-min) (point-min) nil t nil)))
           (setf (romacs-input-session-placeholder-ov session) ov)
           (romacs-input-sync-placeholder buf ov text)))
-      (add-hook 'after-change-functions #'romacs-input--session-on-change nil t)
+      (add-hook 'after-change-functions #'romacs-input--session-on-change 50 t)
+      (add-hook 'kill-buffer-hook #'romacs-input--buffer-killed -50 t)
       (let ((local (current-local-map))
             (map (make-sparse-keymap))
             (bound nil))
@@ -90,6 +98,7 @@
               ((buffer-live-p buf)))
     (with-current-buffer buf
       (remove-hook 'after-change-functions #'romacs-input--session-on-change t)
+      (remove-hook 'kill-buffer-hook #'romacs-input--buffer-killed t)
       (when-let* ((ov (romacs-input-session-placeholder-ov session))
                   ((overlayp ov)))
         (delete-overlay ov))
@@ -144,6 +153,13 @@
       (with-current-buffer owner
         (add-hook 'kill-buffer-hook #'romacs-input--owner-killed nil t)))
     session))
+
+(defun romacs-input-buffer-session (&optional buffer)
+  "Return the live `romacs-input-session' attached to BUFFER, or nil.
+BUFFER defaults to the current buffer."
+  (let* ((buf (or buffer (current-buffer)))
+         (s (and (buffer-live-p buf) (buffer-local-value 'romacs-input--session buf))))
+    (and (romacs-input-session-p s) (not (romacs-input-session-destroyed-p s)) s)))
 
 (defun romacs-input-visible-p (session)
   "Non-nil when SESSION's input child frame is currently visible."
@@ -231,7 +247,7 @@
   "Render SESSION's 1-line pill with LABEL and RIM over WINDOW."
   (let* ((pill (romacs-input--ensure-pill-buffer session))
          (text (propertize label 'mouse-face 'highlight 'keymap romacs-input--pill-map))
-         (cols (max 20 (+ (string-width label) 4)))
+         (cols (max 16 (1+ (string-width label))))
          (edge (or rim 'romacs-layer-glow))
          (geom (list (window-edges window t nil t) edge cols))
          (changed (or (not (romacs-input-pill-visible-p session))
@@ -287,18 +303,25 @@
           (with-current-buffer buf
             (setq-local header-line-format (funcall hfn cols))))))))
 
+(defun romacs-input--session-root (session &optional window frame)
+  "Return the top-level root frame owning SESSION."
+  (or (and (window-live-p window) (romacs-layer--root-of (window-frame window)))
+      (and (frame-live-p frame) (romacs-layer--root-of frame))
+      (romacs-layer--root-frame)))
+
 (defun romacs-input--suspend-for-room (session win)
   "Hide SESSION's input frame over WIN because WIN is `:too-small'."
   (let* ((frame (romacs-input-session-frame session))
+         (root (romacs-input--session-root session win frame))
          (return-p (romacs-input-should-return-focus-p nil (selected-frame) frame)))
+    (romacs-input--release-root-cursor root session)
     (romacs-input--hide-frame frame)
     (setf (romacs-input-session-window session) win
           (romacs-input-session-open-p session) nil
           (romacs-input-session-suspended-p session) t
           (romacs-input-session-last-geom session) nil)
-    (when (and return-p (window-live-p win))
-      (romacs-input--restore-focus (romacs-input-session-owner session)
-                                   win (romacs-layer--root-of (window-frame win))))
+    (when return-p
+      (romacs-input--restore-focus (romacs-input-session-owner session) win root))
     (romacs-input-sync-pill session win)))
 
 (defun romacs-input--session-geometry (session win root)
@@ -338,7 +361,9 @@
                     :max-lines (max 1 (plist-get geom :lines))
                     :parameters (romacs-input--frame-parameters rim))))
         (setf (romacs-input-session-frame session) frame)
-        (when (frame-live-p frame) (set-window-margins (frame-root-window frame) 1 1)))
+        (when (frame-live-p frame)
+          (romacs-input--claim-root-cursor root session)
+          (set-window-margins (frame-root-window frame) 1 1)))
       (if (> (plist-get geom :header) 0)
           (romacs-input-refresh-header session)
         (with-current-buffer buf (setq-local header-line-format nil))))
@@ -371,6 +396,8 @@ When INITIAL-TEXT is a character or string, insert it at the end of BUFFER."
             (romacs-input-session-pending-pill-p session) nil)
       (romacs-input--pill-hide session)
       (let ((frame (romacs-input-fit session win t)))
+        (unless (or (frame-live-p frame) (romacs-input-session-suspended-p session))
+          (setf (romacs-input-session-open-p session) nil))
         (romacs-input--sync-hooks)
         (when (frame-live-p frame)
           (select-frame-set-input-focus frame)
@@ -386,22 +413,21 @@ When INITIAL-TEXT is a character or string, insert it at the end of BUFFER."
   (unless (romacs-input-session-destroyed-p session)
     (let* ((frame (romacs-input-session-frame session))
            (win (romacs-input-session-window session))
+           (root (romacs-input--session-root session win frame))
            (return-p (romacs-input-should-return-focus-p return-focus (selected-frame) frame)))
       (setf (romacs-input-session-open-p session) nil
             (romacs-input-session-suspended-p session) nil
             (romacs-input-session-last-geom session) nil)
+      (romacs-input--release-root-cursor root session)
       (romacs-input--hide-frame frame)
-      (when (and return-p (window-live-p win))
-        (romacs-input--restore-focus (romacs-input-session-owner session)
-                                     win (romacs-layer--root-of (window-frame win))))
+      (when return-p
+        (romacs-input--restore-focus (romacs-input-session-owner session) win root))
       (romacs-input-sync-pill session win))))
 
 (defun romacs-input-other-window (session count)
   "Focus SESSION's root frame and owner window, then call `(other-window COUNT)'."
   (let* ((win (romacs-input-session-window session))
-         (root (if (window-live-p win)
-                   (romacs-layer--root-of (window-frame win))
-                 (romacs-layer--root-frame))))
+         (root (romacs-input--session-root session win (romacs-input-session-frame session))))
     (when (frame-live-p root) (select-frame-set-input-focus root))
     (when (window-live-p win) (select-window win))
     (other-window count)))
@@ -409,22 +435,29 @@ When INITIAL-TEXT is a character or string, insert it at the end of BUFFER."
 (defun romacs-input-destroy (session)
   "Hide and tear down SESSION's frames, pill buffer, and tracking state."
   (unless (romacs-input-session-destroyed-p session)
-    (setf (romacs-input-session-destroyed-p session) t
-          (romacs-input-session-open-p session) nil
-          (romacs-input-session-pill-open-p session) nil
-          (romacs-input-session-pending-pill-p session) nil
-          (romacs-input-session-suspended-p session) nil)
-    (setq romacs-input--sessions (delq session romacs-input--sessions))
-    (romacs-input--detach-buffer session)
-    (romacs-input--hide-frame (romacs-input-session-frame session))
-    (romacs-input--hide-frame (romacs-input-session-pill-frame session))
-    (when-let* ((pbuf (romacs-input-session-pill-buffer session))
-                ((buffer-live-p pbuf)))
-      (kill-buffer pbuf))
-    (setf (romacs-input-session-pill-buffer session) nil
-          (romacs-input-session-frame session) nil
-          (romacs-input-session-pill-frame session) nil)
-    (romacs-input--sync-hooks)))
+    (let* ((frame (romacs-input-session-frame session))
+           (win (romacs-input-session-window session))
+           (root (romacs-input--session-root session win frame))
+           (return-p (romacs-input-should-return-focus-p nil (selected-frame) frame)))
+      (setf (romacs-input-session-destroyed-p session) t
+            (romacs-input-session-open-p session) nil
+            (romacs-input-session-pill-open-p session) nil
+            (romacs-input-session-pending-pill-p session) nil
+            (romacs-input-session-suspended-p session) nil)
+      (setq romacs-input--sessions (delq session romacs-input--sessions))
+      (romacs-input--release-root-cursor root session)
+      (romacs-input--detach-buffer session)
+      (romacs-input--hide-frame frame)
+      (romacs-input--hide-frame (romacs-input-session-pill-frame session))
+      (when-let* ((pbuf (romacs-input-session-pill-buffer session))
+                  ((buffer-live-p pbuf)))
+        (kill-buffer pbuf))
+      (setf (romacs-input-session-pill-buffer session) nil
+            (romacs-input-session-frame session) nil
+            (romacs-input-session-pill-frame session) nil)
+      (when return-p
+        (romacs-input--restore-focus (romacs-input-session-owner session) win root))
+      (romacs-input--sync-hooks))))
 
 (defun romacs-input--follow (&optional _frame)
   "Reconcile all tracked floating input sessions after window changes."

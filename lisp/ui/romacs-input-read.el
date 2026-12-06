@@ -29,9 +29,6 @@
 (defvar romacs-input--active-reads nil
   "Stack of active `romacs-input--read' structs, innermost first.")
 
-(defvar romacs-input--saved-cursors nil
-  "Alist of (ROOT ORIG . APPLIED) for root frames with elevated `cursor-color'.")
-
 (defun romacs-input--default-value (default)
   "Normalize DEFAULT (nil, string, or list) to GNU `read-string' semantics."
   (cond ((consp default) (or (car default) ""))
@@ -364,24 +361,11 @@ Separate command from `romacs-input-cancel' so key hints show `ESC cancel'."
 
 (defun romacs-input--apply-root-cursor (state)
   "Apply a legible `cursor-color' to STATE's root frame while STATE runs."
-  (let* ((root (romacs-input--read-root state))
-         (cursor (and (frame-live-p root) (romacs-input--cursor-color)))
-         (orig (and cursor (frame-parameter root 'cursor-color))))
-    (when (and cursor orig (not (equal orig cursor))
-               (not (assq root romacs-input--saved-cursors)))
-      (push (cons root (cons orig cursor)) romacs-input--saved-cursors)
-      (set-frame-parameter root 'cursor-color cursor))))
+  (romacs-input--claim-root-cursor (romacs-input--read-root state) state))
 
 (defun romacs-input--restore-root-cursor (state)
-  "Restore STATE's root frame `cursor-color' once no read uses that root."
-  (let ((root (romacs-input--read-root state)))
-    (when-let* ((entry (and root (assq root romacs-input--saved-cursors)))
-                ((not (cl-some (lambda (r) (eq (romacs-input--read-root r) root))
-                               romacs-input--active-reads))))
-      (setq romacs-input--saved-cursors (delq entry romacs-input--saved-cursors))
-      (when (and (frame-live-p root)
-                 (equal (frame-parameter root 'cursor-color) (cddr entry)))
-        (set-frame-parameter root 'cursor-color (cadr entry))))))
+  "Restore STATE's root frame `cursor-color' once no owner uses that root."
+  (romacs-input--release-root-cursor (romacs-input--read-root state) state))
 
 (defun romacs-input--read-teardown (state)
   "Clean up STATE's timer, hooks, child frame, buffer, and conditional focus."

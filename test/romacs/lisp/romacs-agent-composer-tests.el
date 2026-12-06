@@ -21,26 +21,32 @@
      ,@body))
 
 (ert-deftest romacs-agent-composer-pure-geometry-and-header ()
-  ;; Geometry uses 16px symmetric margins (32px total) and clamps to [min, max] + 1 header row.
-  ;; It says whether the whole draft fits in max-lines rows.
-  (should (equal (romacs-agent-composer--geometry 800 10 10 "" 1 10) '(74 2 . t)))
-  (should (equal (romacs-agent-composer--geometry 800 10 10 "a\nb\nc\nd" 1 10) '(74 5 . t)))
-  (should (equal (romacs-agent-composer--geometry 800 10 10 (make-string 300 ?x) 1 10) '(74 6 . t)))
-  (should (equal (romacs-agent-composer--geometry 800 10 10 (mapconcat #'number-to-string (number-sequence 1 10) "\n") 1 10)
-                 '(74 11 . t)))
-  (should (equal (romacs-agent-composer--geometry 800 10 10 (mapconcat #'number-to-string (number-sequence 1 20) "\n") 1 10)
-                 '(74 11)))
+  ;; Geometry delegates to `romacs-input-geometry' with 16px side insets + 1 header row.
+  (let ((g0 (romacs-input-geometry 800 400 10 20 10 "" 1 10 :header-lines 1))
+        (g4 (romacs-input-geometry 800 400 10 20 10 "a\nb\nc\nd" 1 10 :header-lines 1))
+        (gw (romacs-input-geometry 800 400 10 20 10 (make-string 300 ?x) 1 10 :header-lines 1))
+        (g10 (romacs-input-geometry 800 400 10 20 10 (mapconcat #'number-to-string (number-sequence 1 10) "\n") 1 10 :header-lines 1))
+        (g20 (romacs-input-geometry 800 400 10 20 10 (mapconcat #'number-to-string (number-sequence 1 20) "\n") 1 10 :header-lines 1)))
+    (should (equal (list (plist-get g0 :columns) (plist-get g0 :lines) (plist-get g0 :fits)) '(74 2 t)))
+    (should (equal (list (plist-get g4 :columns) (plist-get g4 :lines) (plist-get g4 :fits)) '(74 5 t)))
+    (should (equal (list (plist-get gw :columns) (plist-get gw :lines) (plist-get gw :fits)) '(74 6 t)))
+    (should (equal (list (plist-get g10 :columns) (plist-get g10 :lines) (plist-get g10 :fits)) '(74 11 t)))
+    (should (equal (list (plist-get g20 :columns) (plist-get g20 :lines) (plist-get g20 :fits)) '(74 11 nil))))
   ;; Draft pill is nil when blank, descriptive with Romacs mark when non-blank.
   (should-not (romacs-agent-composer--draft-pill ""))
   (should-not (romacs-agent-composer--draft-pill "   \n  "))
   (let ((pill (romacs-agent-composer--draft-pill "hello world")))
     (should (string-match-p "draft (11 chars)" pill))
     (should (string-match-p (regexp-quote (romacs-agent-composer--mark 'romacs-agent-composer-pill-mark)) pill)))
-  ;; Header shows clean Romacs R mark alone when idle/default, mode/status when relevant, no crescent or "compose".
+  ;; Header shows clean Romacs R mark alone when idle/default, mode/status when relevant.
   (let ((s-plan (romacs-agent--make :id "c1" :harness 'agy :state 'idle :options '(:mode "plan")))
         (s-ask (romacs-agent--make :id "c2" :harness 'agy :state 'idle :options '(:mode "default")))
         (s-run (romacs-agent--make :id "c3" :harness 'agy :state 'running :options '(:mode "default"))))
-    (should (eq (romacs-agent-composer--rim-face s-plan nil nil) 'romacs-agent-mode-plan))
+    (should (eq (romacs-agent-composer--rim-face s-plan nil nil) 'romacs-layer-glow))
+    (should (eq (romacs-agent-composer--rim-face
+                 (romacs-agent--make :id "cb" :harness 'agy :state 'idle :options '(:mode "bypass"))
+                 nil nil)
+                'romacs-agent-mode-bypass))
     (should (eq (romacs-agent-composer--rim-face s-ask nil nil) 'romacs-layer-glow))
     (should (eq (romacs-agent-composer--rim-face s-run t nil) 'romacs-layer-glow))
     (should (eq (romacs-agent-composer--rim-face s-plan nil t) 'romacs-agent-glyph-mutate))
@@ -60,68 +66,6 @@
       (should (string-match-p "editing queued" h-edit))
       (should (string-match-p "sending" h-send)))))
 
-;; Rows as the display wraps them at words (`row_break',
-;; crates/romacs-layout/src/wrap.rs), where counting characters undercounts.
-(ert-deftest romacs-agent-composer-counts-word-wrapped-rows ()
-  ;; A word that does not fit whole moves to the next row: one word a row.
-  (should (= (romacs-agent-composer--wrapped-lines "aaaaa bbbbb ccccc ddddd eeeee" 10) 5))
-  ;; A word wider than a row breaks at the glyph that does not fit.
-  (should (= (romacs-agent-composer--wrapped-lines (make-string 25 ?x) 10) 3))
-  ;; A line as wide as the row is one row: its cursor shows in the
-  ;; column the window keeps for the continuation glyph.
-  (should (= (romacs-agent-composer--wrapped-lines (make-string 10 ?x) 10) 1))
-  (should (= (romacs-agent-composer--wrapped-lines "aaaaa bbbbb ccccc ddddd eeeee" 10 3) 3))
-  ;; Seven 40-column words at 100 columns: two a row, four rows, 286 characters.
-  (with-temp-buffer
-    (insert (mapconcat (lambda (_) (make-string 40 ?w)) (number-sequence 1 7) " "))
-    (should (= (romacs-agent-composer--buffer-lines (current-buffer) 100 10) 4)))
-  ;; A tab stops at the line's columns, not its row's: after 71 columns
-  ;; and an `a' it goes to column 80, and 63 `b's no longer fit the row.
-  (let ((tab-width 8))
-    (should (= (romacs-agent-composer--wrapped-lines
-                (concat (make-string 72 ?a) "\t" (make-string 63 ?b)) 71)
-               3)))
-  ;; A tab width that is no positive integer stops tabs every 8 columns.
-  (let ((tab-width 0))
-    (should (= (romacs-agent-composer--wrapped-lines "a\tb" 10) 1))
-    (should (= (romacs-agent-composer--wrapped-lines "aaaaaa\tb" 8) 2)))
-  ;; Wide characters take two columns: four to a 9-column row.
-  (should (= (string-width "漢") 2))
-  (should (= (romacs-agent-composer--wrapped-lines (make-string 13 ?漢) 9) 4)))
-
-(ert-deftest romacs-agent-composer-counts-display-strings-as-shown ()
-  ;; Where overlays overlap, each position shows the one that wins there:
-  ;; "0123" shows X, then "45" the long one, then "6789".
-  (with-temp-buffer
-    (insert "0123456789")
-    (overlay-put (make-overlay 1 5) 'display "X")
-    (overlay-put (make-overlay 3 7) 'display (make-string 30 ?y))
-    (should (= (romacs-agent-composer--buffer-lines (current-buffer) 10 10) 4))
-    (should (equal (car (romacs-agent-composer--display-line (point-min)))
-                   (concat "X" (make-string 30 ?y) "6789"))))
-  ;; The higher-priority overlay shows.
-  (with-temp-buffer
-    (insert "0123456789")
-    (overlay-put (make-overlay 1 5) 'display "s")
-    (let ((long (make-overlay 1 5)))
-      (overlay-put long 'display (make-string 30 ?y))
-      (overlay-put long 'priority 10))
-    (should (= (romacs-agent-composer--buffer-lines (current-buffer) 10 10) 4))
-    (should (equal (car (romacs-agent-composer--display-line (point-min)))
-                   (concat (make-string 30 ?y) "456789"))))
-  ;; An overlay over a newline joins its lines and shows once.
-  (with-temp-buffer
-    (insert "ab\ncd\nef")
-    (overlay-put (make-overlay 2 5) 'display "Z")
-    (should (= (romacs-agent-composer--buffer-lines (current-buffer) 10 10) 2))
-    (should (equal (romacs-agent-composer--display-line (point-min)) '("aZd" . 6))))
-  ;; So does one starting at the newline itself.
-  (with-temp-buffer
-    (insert "ab\ncd")
-    (overlay-put (make-overlay 3 4) 'display "")
-    (should (= (romacs-agent-composer--buffer-lines (current-buffer) 10 10) 1))
-    (should (equal (romacs-agent-composer--display-line (point-min)) '("abcd" . 6)))))
-
 (ert-deftest romacs-agent-composer-numbers-no-lines ()
   ;; Global line numbers would take the columns the draft's wrapping counts on.
   (let ((was global-display-line-numbers-mode))
@@ -135,58 +79,64 @@
 
 (ert-deftest romacs-agent-composer-fit-shows-a-fitting-draft-from-its-top ()
   (let* ((chat (generate-new-buffer " *test-fc-top*"))
-         (comp (generate-new-buffer " *test-fc-top-comp*"))
          (chat-win (selected-window))
          (comp-win (split-window chat-win))
-         (frame-root-window (symbol-function 'frame-root-window)))
+         (frame-root-window (symbol-function 'frame-root-window))
+         comp)
     (unwind-protect
-        (cl-letf (((symbol-function 'romacs-agent-composer--window-for) (lambda (&rest _) chat-win))
-                  ((symbol-function 'romacs-agent-composer--busy-p) #'ignore)
-                  ((symbol-function 'romacs-agent-composer-refresh-header) #'ignore)
-                  ((symbol-function 'romacs-layer--frame) (lambda (_) 'comp-frame))
-                  ((symbol-function 'romacs-layer-show) #'ignore)
-                  ((symbol-function 'modify-frame-parameters) #'ignore)
-                  ((symbol-function 'frame-visible-p) (lambda (_) t))
-                  ((symbol-function 'frame-root-window)
-                   (lambda (&optional f) (if (eq f 'comp-frame) comp-win (funcall frame-root-window f)))))
+        (progn
           (set-window-buffer chat-win chat)
+          (setq comp (romacs-agent-composer-buffer chat))
           (set-window-buffer comp-win comp)
-          (with-current-buffer comp
-            (setq-local romacs-agent-composer--chat chat)
-            (insert "one\ntwo\nthree"))
-          ;; A start scrolled forward while the frame was short comes back.
-          (set-window-start comp-win 5)
-          (romacs-agent-composer-fit comp)
-          (should (= (window-start comp-win) 1))
-          ;; So it does when the geometry is unchanged, with any scroll.
-          (let ((shown 0))
-            (cl-letf (((symbol-function 'romacs-layer-show) (lambda (&rest _) (cl-incf shown))))
-              (set-window-start comp-win 5)
-              (set-window-hscroll comp-win 3)
-              (set-window-vscroll comp-win 2 t)
-              (should (= (window-hscroll comp-win) 3))
-              (should (> (window-vscroll comp-win t) 0))
-              (romacs-agent-composer-fit comp)
-              (should (= shown 0))
-              (should (= (window-start comp-win) 1))
-              (should (= (window-hscroll comp-win) 0))
-              (should (= (window-vscroll comp-win t) 0))))
-          ;; A draft longer than the composer keeps its scrolled view.
-          (with-current-buffer comp
-            (dotimes (i 20) (insert (format "\nline %d" i))))
-          (set-window-start comp-win 5)
-          (romacs-agent-composer-fit comp)
-          (should (= (window-start comp-win) 5))
-          ;; Deleting back to a fitting draft brings its top back.
-          (with-current-buffer comp
-            (delete-region (point-min) (point-max))
-            (insert "one\ntwo"))
-          (set-window-start comp-win 5)
-          (romacs-agent-composer-fit comp)
-          (should (= (window-start comp-win) 1)))
+          (cl-letf (((symbol-function 'romacs-input-active-p) (lambda (&optional _) t))
+                    ((symbol-function 'romacs-input-window-for) (lambda (&rest _) chat-win))
+                    ((symbol-function 'romacs-agent-composer--busy-p) #'ignore)
+                    ((symbol-function 'romacs-input-refresh-header) #'ignore)
+                    ((symbol-function 'window-edges) (lambda (&rest _) (list 0 0 800 400)))
+                    ((symbol-function 'frame-char-width) (lambda (&rest _) 10))
+                    ((symbol-function 'frame-char-height) (lambda (&rest _) 20))
+                    ((symbol-function 'romacs-layer-show) (lambda (&rest _) 'comp-frame))
+                    ((symbol-function 'frame-live-p) (lambda (f) (or (eq f 'comp-frame) (framep f))))
+                    ((symbol-function 'frame-visible-p) (lambda (f) (eq f 'comp-frame)))
+                    ((symbol-function 'set-window-margins) #'ignore)
+                    ((symbol-function 'frame-root-window)
+                     (lambda (&optional f) (if (eq f 'comp-frame) comp-win (funcall frame-root-window f)))))
+            (with-current-buffer comp
+              (insert "one\ntwo\nthree"))
+            ;; A start scrolled forward while the frame was short comes back.
+            (set-window-start comp-win 5)
+            (romacs-agent-composer-fit comp)
+            (should (= (window-start comp-win) 1))
+            ;; So it does when the geometry is unchanged, with any scroll.
+            (let ((shown 0))
+              (cl-letf (((symbol-function 'romacs-layer-show)
+                         (lambda (&rest _) (cl-incf shown) 'comp-frame)))
+                (set-window-start comp-win 5)
+                (set-window-hscroll comp-win 3)
+                (set-window-vscroll comp-win 2 t)
+                (should (= (window-hscroll comp-win) 3))
+                (should (> (window-vscroll comp-win t) 0))
+                (romacs-agent-composer-fit comp)
+                (should (= shown 0))
+                (should (= (window-start comp-win) 1))
+                (should (= (window-hscroll comp-win) 0))
+                (should (= (window-vscroll comp-win t) 0))))
+            ;; A draft longer than the composer keeps its scrolled view.
+            (with-current-buffer comp
+              (dotimes (i 20) (insert (format "\nline %d" i))))
+            (set-window-start comp-win 5)
+            (romacs-agent-composer-fit comp)
+            (should (= (window-start comp-win) 5))
+            ;; Deleting back to a fitting draft brings its top back.
+            (with-current-buffer comp
+              (delete-region (point-min) (point-max))
+              (insert "one\ntwo"))
+            (set-window-start comp-win 5)
+            (romacs-agent-composer-fit comp)
+            (should (= (window-start comp-win) 1))))
       (when (window-live-p comp-win) (delete-window comp-win))
-      (kill-buffer chat)
-      (kill-buffer comp))))
+      (when (buffer-live-p chat) (kill-buffer chat))
+      (when (buffer-live-p comp) (kill-buffer comp)))))
 
 (ert-deftest romacs-agent-composer-header-shows-the-chats-chip ()
   ;; What the chat runs on, after the mark and before its state: the chip
@@ -282,7 +232,6 @@
          (pill-shown nil)
          (hidden 0)
          (submitted nil)
-         (romacs-agent-composer--open nil)
          (chat (generate-new-buffer " *test-fc-chat*")))
     (unwind-protect
         (cl-letf (((symbol-function 'romacs-agent-composer-active-p) (lambda () t))
@@ -292,7 +241,7 @@
                    (lambda (c &optional _w ch)
                      (let ((comp (romacs-agent-composer-buffer c)))
                        (setq shown comp pill-shown nil)
-                       (cl-pushnew comp romacs-agent-composer--open)
+                       (setf (romacs-input-session-open-p (romacs-agent-composer--session-of c)) t)
                        (when ch
                          (with-current-buffer comp
                            (goto-char (point-max))
@@ -300,18 +249,18 @@
                        comp)))
                   ((symbol-function 'romacs-agent-composer-hide)
                    (lambda (c &optional _rf)
-                     (let ((comp (buffer-local-value 'romacs-agent-log--composer c)))
-                       (setq shown nil
-                             romacs-agent-composer--open (delq comp romacs-agent-composer--open))
-                       (cl-incf hidden)
-                       (romacs-agent-composer-sync-pill c))))
+                     (setq shown nil)
+                     (when-let* ((s (romacs-agent-composer--session-of c)))
+                       (setf (romacs-input-session-open-p s) nil))
+                     (cl-incf hidden)
+                     (romacs-agent-composer-sync-pill c)))
                   ((symbol-function 'romacs-agent-composer-sync-pill)
                    (lambda (c &optional _w)
                      (let* ((comp (buffer-local-value 'romacs-agent-log--composer c))
                             (txt (and (buffer-live-p comp)
                                       (with-current-buffer comp (buffer-string)))))
                        (setq pill-shown (and (not shown) (romacs-agent-composer--draft-pill txt))))))
-                  ((symbol-function 'romacs-agent-composer-fit) #'ignore)
+                  ((symbol-function 'romacs-input-fit) #'ignore)
                   ((symbol-function 'romacs-agent-log--act)
                    (lambda (fn &rest args)
                      (when (eq fn #'romacs-agent-log-source-submit)
@@ -332,22 +281,26 @@
             (let ((last-command-event ?h))
               (romacs-agent-log-type 1))
             (should (buffer-live-p romacs-agent-log--composer))
-            (with-current-buffer romacs-agent-log--composer
-              (should-not (overlay-get romacs-agent-composer--placeholder 'after-string))
-              (insert "ello"))
-            (should (equal (romacs-agent-log--draft) "hello"))
-            ;; Dismissing hides the floater and surfaces the bottom floating draft pill.
-            (with-current-buffer romacs-agent-log--composer
-              (romacs-agent-composer-dismiss))
-            (should (= hidden 1))
-            (should (and pill-shown (string-match-p "draft (5 chars)" pill-shown)))
-            ;; Desktop save captures the floating composer's draft.
-            (should (equal (plist-get (romacs-agent-log--desktop-save nil) :draft) "hello"))
-            ;; Sending from the composer submits, clears draft, hides floater & pill, restores placeholder.
-            (romacs-agent-composer-open chat)
-            (with-current-buffer romacs-agent-log--composer
-              (romacs-agent-composer-send)
-              (should (overlay-get romacs-agent-composer--placeholder 'after-string)))
+            (let ((ov (romacs-input-session-placeholder-ov (romacs-agent-composer--session-of chat))))
+              (with-current-buffer romacs-agent-log--composer
+                (should-not (overlay-get ov 'after-string))
+                ;; Exactly one session/placeholder overlay exists: no orphaned placeholder text.
+                (should-not (cl-some (lambda (o) (overlay-get o 'after-string))
+                                     (overlays-in (point-min) (point-max))))
+                (insert "ello"))
+              (should (equal (romacs-agent-log--draft) "hello"))
+              ;; Dismissing hides the floater and surfaces the bottom floating draft pill.
+              (with-current-buffer romacs-agent-log--composer
+                (romacs-agent-composer-dismiss))
+              (should (= hidden 1))
+              (should (and pill-shown (string-match-p "draft (5 chars)" pill-shown)))
+              ;; Desktop save captures the floating composer's draft.
+              (should (equal (plist-get (romacs-agent-log--desktop-save nil) :draft) "hello"))
+              ;; Sending from the composer submits, clears draft, hides floater & pill, restores placeholder.
+              (romacs-agent-composer-open chat)
+              (with-current-buffer romacs-agent-log--composer
+                (romacs-agent-composer-send)
+                (should (overlay-get ov 'after-string))))
             (should (= (length submitted) 1))
             (should (equal (plist-get (car submitted) :text) "hello"))
             (should (equal (romacs-agent-log--draft) ""))
@@ -366,26 +319,32 @@
             (let ((kill-ring '("pasted text")))
               (romacs-agent-log-yank-to-composer))
             (should (equal (romacs-agent-log--draft) "pasted text"))
-            ;; Killing chat cleans up its companion composer buffer.
-            (let ((comp romacs-agent-log--composer))
+            ;; Killing the composer buffer destroys its session; next open recreates both.
+            (let* ((old-comp romacs-agent-log--composer)
+                   (old-sess (romacs-agent-composer--session-of chat)))
+              (kill-buffer old-comp)
+              (should (romacs-input-session-destroyed-p old-sess))
+              (should-not (memq old-sess romacs-input--sessions))
+              (should-not (romacs-agent-composer--session-of chat))
+              (romacs-agent-composer-open chat nil ?z)
+              (should (buffer-live-p romacs-agent-log--composer))
+              (should-not (eq romacs-agent-log--composer old-comp))
+              (should (equal (romacs-agent-log--draft) "z")))
+            ;; Killing chat cleans up its companion composer buffer and input session.
+            (let ((comp romacs-agent-log--composer)
+                  (in-sess (romacs-agent-composer--session-of chat)))
               (kill-buffer chat)
-              (should-not (buffer-live-p comp)))))
+              (should-not (buffer-live-p comp))
+              (should (romacs-input-session-destroyed-p in-sess)))))
       (when (buffer-live-p chat) (kill-buffer chat)))))
 
-(ert-deftest romacs-agent-composer-read-only-focus-and-follow-lifecycle ()
-  ;; Pure focus-return policy: async hides never steal focus unless composer was selected.
-  (should-not (romacs-agent-composer--should-return-focus-p nil 'other-frame 'comp-frame))
-  (should (romacs-agent-composer--should-return-focus-p nil 'comp-frame 'comp-frame))
-  (should (romacs-agent-composer--should-return-focus-p t 'other-frame 'comp-frame))
+(ert-deftest romacs-agent-composer-read-only-and-session-follow-lifecycle ()
   ;; Floating chat buffer is read-only so stray C-j / S-RET never insert into chat.
   (let* ((session (romacs-agent--make :id "fc-ro" :harness 'agy :provider "agy" :state 'idle :caught-up t))
-         (chat (generate-new-buffer " *test-fc-ro*"))
-         (romacs-agent-composer--open nil)
-         (romacs-agent-composer--pills nil)
-         (romacs-agent-composer--drafts nil))
+         (chat (generate-new-buffer " *test-fc-ro*")))
     (unwind-protect
         (cl-letf (((symbol-function 'romacs-agent-composer-active-p) (lambda () t))
-                  ((symbol-function 'romacs-agent-composer-fit) #'ignore))
+                  ((symbol-function 'romacs-input-fit) #'ignore))
           (with-current-buffer chat
             (romacs-agent-log-mode)
             (setq romacs-agent-log--session session
@@ -393,29 +352,18 @@
                   romacs-agent-log--input (point-min-marker))
             (should buffer-read-only)
             (should-error (newline) :type 'buffer-read-only)
-            ;; Buffer line counter counts exact visual lines and caps cleanly at max-lines.
-            (let ((comp (romacs-agent-composer-buffer chat)))
-              (with-current-buffer comp
-                (insert "line 1\nline 2"))
-              (should (= (romacs-agent-composer--buffer-lines comp 80 10) 2))
-              (with-current-buffer comp
-                (dotimes (_ 30) (insert "\nline")))
-              (should (= (romacs-agent-composer--buffer-lines comp 40 10) 10))
-              ;; Follow re-syncs saved drafts when chat returns to a window and cleans hooks when gone.
-              (let ((synced 0))
-                (push chat romacs-agent-composer--drafts)
-                (romacs-agent-composer--hooks t)
-                (should (memq #'romacs-agent-composer--follow (default-value 'window-configuration-change-hook)))
-                (cl-letf (((symbol-function 'get-buffer-window) (lambda (b &optional _) (and (eq b chat) 'fake-win)))
-                          ((symbol-function 'romacs-agent-composer-sync-pill)
-                           (lambda (c &optional _w) (when (eq c chat) (cl-incf synced)))))
-                  (romacs-agent-composer--follow)
-                  (should (= synced 1)))
-                (kill-buffer chat)
-                (should-not (memq chat romacs-agent-composer--drafts))
-                (should-not (memq #'romacs-agent-composer--follow (default-value 'window-configuration-change-hook)))))))
-      (when (buffer-live-p chat) (kill-buffer chat))
-      (romacs-agent-composer--hooks nil))))
+            ;; Pending draft pill installs `romacs-input' follow hook and cleans up on kill.
+            (let* ((comp (romacs-agent-composer-buffer chat))
+                   (in-sess (romacs-agent-composer--session-of chat)))
+              (with-current-buffer comp (insert "saved draft"))
+              (cl-letf (((symbol-function 'romacs-input-active-p) (lambda (&optional _) nil)))
+                (romacs-agent-composer-sync-pill chat))
+              (should (romacs-input-session-pending-pill-p in-sess))
+              (should (memq #'romacs-input--follow (default-value 'window-configuration-change-hook)))
+              (kill-buffer chat)
+              (should (romacs-input-session-destroyed-p in-sess))
+              (should-not (memq in-sess romacs-input--sessions)))))
+      (when (buffer-live-p chat) (kill-buffer chat)))))
 
 (ert-deftest romacs-agent-composer-anchors-to-the-split-in-use ()
   ;; A chat shown in two splits anchors its floater to the selected one, not
@@ -432,51 +380,45 @@
             (select-window second)
             (should (eq (romacs-agent-composer--window-for chat) second))
             (should (eq (romacs-agent-composer--window-for chat first) first))
-            (let ((comp (with-current-buffer chat
-                          (setq-local romacs-agent-log--composer (generate-new-buffer " *test-fc-split-comp*")))))
-              (unwind-protect
-                  (progn
-                    (with-current-buffer comp (setq-local romacs-agent-composer--window second))
-                    (let ((other (split-window-below)))
-                      (set-window-buffer other "*scratch*")
-                      (select-window other))
-                    (should (eq (romacs-agent-composer--window-for chat) second)))
-                (kill-buffer comp)))
+            (romacs-agent-composer-buffer chat)
+            (setf (romacs-input-session-window (romacs-agent-composer--session-of chat)) second)
+            (let ((other (split-window-below)))
+              (set-window-buffer other "*scratch*")
+              (select-window other))
+            (should (eq (romacs-agent-composer--window-for chat) second))
             (set-window-buffer first "*scratch*")
             (set-window-buffer second "*scratch*")
             (should-not (romacs-agent-composer--window-for chat))))
       (set-window-configuration config)
-      (kill-buffer chat))))
+      (when (buffer-live-p chat) (kill-buffer chat)))))
 
 (ert-deftest romacs-agent-composer-pill-stays-on-its-split ()
   ;; A draft pill moved to split B of a chat shown in A and B stays on B when
   ;; an unrelated window is selected, though the hidden composer was on A.
   (let ((chat (generate-new-buffer " *test-fc-pill-split*"))
         (config (current-window-configuration))
-        (romacs-agent-composer--open nil)
-        (romacs-agent-composer--pills nil)
-        (romacs-agent-composer--drafts nil)
-        (romacs-agent-composer--fx-chats nil)
         (shown nil))
     (unwind-protect
-        (cl-letf (((symbol-function 'romacs-agent-composer-visible-p) #'ignore)
-                  ((symbol-function 'romacs-agent-composer--pill-show)
-                   (lambda (c win _label &optional _rim)
-                     (let ((pill (romacs-agent-composer--pill-buffer c)))
-                       (with-current-buffer pill (setq romacs-agent-composer--window win))
-                       (cl-pushnew pill romacs-agent-composer--pills)
-                       (push win shown))))
-                  ((symbol-function 'romacs-agent-composer--pill-hide)
-                   (lambda (_c) (push 'hidden shown))))
+        (cl-letf (((symbol-function 'romacs-input-active-p) (lambda (&optional _) t))
+                  ((symbol-function 'romacs-input--pill-fits-p) (lambda (&rest _) t))
+                  ((symbol-function 'romacs-input--pill-show)
+                   (lambda (s win _label _rim)
+                     (setf (romacs-input-session-window s) win
+                           (romacs-input-session-pill-open-p s) t)
+                     (push win shown)))
+                  ((symbol-function 'romacs-input--pill-hide)
+                   (lambda (s)
+                     (setf (romacs-input-session-pill-open-p s) nil)
+                     (push 'hidden shown))))
           (delete-other-windows)
           (set-window-buffer (selected-window) chat)
           (with-current-buffer chat (setq-local romacs-agent-log--floating t))
           (let* ((a (selected-window))
                  (b (split-window-right))
-                 (comp (romacs-agent-composer-buffer chat)))
-            (with-current-buffer comp
-              (insert "a draft")
-              (setq romacs-agent-composer--window a))
+                 (comp (romacs-agent-composer-buffer chat))
+                 (in-sess (romacs-agent-composer--session-of chat)))
+            (with-current-buffer comp (insert "a draft"))
+            (setf (romacs-input-session-window in-sess) a)
             (select-window b)
             (romacs-agent-composer-sync-pill chat)
             (should (equal shown (list b)))
@@ -484,12 +426,11 @@
               (set-window-buffer other "*scratch*")
               (select-window other))
             (setq shown nil)
-            (romacs-agent-composer--follow)
+            (romacs-input--follow)
             (should shown)
             (should (cl-every (lambda (w) (eq w b)) shown))))
-      (romacs-agent-composer--hooks nil)
       (set-window-configuration config)
-      (kill-buffer chat))))
+      (when (buffer-live-p chat) (kill-buffer chat)))))
 
 (ert-deftest romacs-agent-composer-slash-recognition-and-fx-pills ()
   ;; Exact matching on strings (with optional args and leading space); non-commands ignored.
@@ -539,14 +480,10 @@
 (ert-deftest romacs-agent-composer-slash-overlay-and-event-lifecycle ()
   (let* ((session (romacs-agent--make :id "sl-lc" :harness 'agy :provider "agy" :state 'idle
                                       :caught-up t :context-used 74000 :context-window 100000))
-         (romacs-agent-composer--open nil)
-         (romacs-agent-composer--pills nil)
-         (romacs-agent-composer--drafts nil)
-         (romacs-agent-composer--fx-chats nil)
          (chat (generate-new-buffer " *test-sl-chat*")))
     (unwind-protect
         (cl-letf (((symbol-function 'romacs-agent-composer-active-p) (lambda () t))
-                  ((symbol-function 'romacs-agent-composer-fit) #'ignore)
+                  ((symbol-function 'romacs-input-fit) #'ignore)
                   ((symbol-function 'romacs-agent-composer-sync-pill) #'ignore)
                   ((symbol-function 'romacs-agent-composer-refresh-header) #'ignore))
           (with-current-buffer chat
@@ -584,25 +521,22 @@
             (should (equal (romacs-agent-composer-slash-doing chat) '(working . "clearing conversation...")))
             (romacs-agent-composer-observe-event chat session '(:type renewed :why "clear"))
             (should (eq (plist-get romacs-agent-composer--fx :phase) 'done))
-            ;; Killing chat cleans up settle timer and tracking list cleanly.
+            ;; Killing chat cleans up settle timer and session cleanly.
             (let ((timer romacs-agent-composer--fx-settle-timer))
               (should (timerp timer))
               (should (memq timer timer-list))
               (kill-buffer chat)
-              (should-not (memq chat romacs-agent-composer--fx-chats))
               (should-not (memq timer timer-list)))))
       (when (buffer-live-p chat)
         (romacs-agent-composer-slash-clear chat)
-        (kill-buffer chat))
-      (romacs-agent-composer--hooks nil))))
+        (kill-buffer chat)))))
 
 (ert-deftest romacs-agent-composer-accounts-for-attach-tray-and-link-display ()
   (let* ((session (romacs-agent--make :id "fc-att-lines" :harness 'agy :provider "agy" :state 'idle :caught-up t))
-         (chat (generate-new-buffer " *test-fc-att-lines*"))
-         (romacs-agent-composer--open nil))
+         (chat (generate-new-buffer " *test-fc-att-lines*")))
     (unwind-protect
         (cl-letf (((symbol-function 'romacs-agent-composer-active-p) (lambda () t))
-                  ((symbol-function 'romacs-agent-composer-fit) #'ignore))
+                  ((symbol-function 'romacs-input-fit) #'ignore))
           (with-current-buffer chat
             (romacs-agent-log-mode)
             (setq romacs-agent-log--session session
@@ -615,7 +549,11 @@
                 (insert "Check [image](/a/very/long/path/that/would/otherwise/wrap/twice/across/the/line/shot.png) ok")
                 (let ((ov (make-overlay 7 90 nil t nil)))
                   (overlay-put ov 'display "▣ shot.png")
-                  (should (= (romacs-agent-composer--buffer-lines comp 60 10) 1))
+                  (should (= (plist-get (romacs-input-geometry
+                                         660 400 10 20 10 comp 1 10 :header-lines 0
+                                         :extra-lines-fn #'romacs-agent-composer--attach-lines)
+                                        :lines)
+                             1))
                   (delete-overlay ov))
                 ;; An image thumbnail chip adds 3 visual rows (2-em + margin); a file chip adds 1.
                 (cl-letf (((symbol-function 'romacs-attach-tray-string)
@@ -625,7 +563,7 @@
                   (let ((romacs-attach-items (list (list :id "2" :name "notes.txt"))))
                     (should (= (romacs-agent-composer--attach-lines comp 80) 1))))
                 ;; Redisplaying the attachment tray refits an open floating composer.
-                (push comp romacs-agent-composer--open)
+                (setf (romacs-input-session-open-p romacs-input--session) t)
                 (cl-letf (((symbol-function 'romacs-agent-composer-fit)
                            (lambda (b &rest _) (when (eq b comp) (cl-incf fit-calls)))))
                   (let ((romacs-agent-log-attach--reading t))
@@ -635,11 +573,10 @@
 
 (ert-deftest romacs-agent-composer-draft-replaced-hook-and-child-frame-display ()
   (let* ((session (romacs-agent--make :id "fc-hooks" :harness 'agy :provider "agy" :state 'idle :caught-up t))
-         (chat (generate-new-buffer " *test-fc-hooks*"))
-         (romacs-agent-composer--open nil))
+         (chat (generate-new-buffer " *test-fc-hooks*")))
     (unwind-protect
         (cl-letf (((symbol-function 'romacs-agent-composer-active-p) (lambda () t))
-                  ((symbol-function 'romacs-agent-composer-fit) #'ignore))
+                  ((symbol-function 'romacs-input-fit) #'ignore))
           (with-current-buffer chat
             (romacs-agent-log-mode)
             (setq romacs-agent-log--session session
@@ -656,13 +593,12 @@
               (should (= comp-fires 1)))
             ;; Displaying from a focused child frame switches back to root frame & owner window.
             (let* ((events nil)
-                   (romacs-agent-composer--window 'owner-win)
                    (romacs-agent-display-function (lambda (buf) (push (list 'display buf) events))))
               (cl-letf (((symbol-function 'frame-parent) (lambda (&optional _) 'root-frame))
+                        ((symbol-function 'romacs-agent-composer--anchor-window) (lambda () 'owner-win))
                         ((symbol-function 'romacs-layer--root-frame) (lambda () 'root-frame))
                         ((symbol-function 'select-frame-set-input-focus)
                          (lambda (frame) (push (list 'focus frame) events)))
-                        ((symbol-function 'window-live-p) (lambda (w) (eq w 'owner-win)))
                         ((symbol-function 'select-window)
                          (lambda (w &optional _) (push (list 'win w) events))))
                 (romacs-agent-display chat))
@@ -675,13 +611,12 @@
             (let* ((comp (romacs-agent-composer-buffer chat))
                    (events nil)
                    (orig-window-buffer (symbol-function 'window-buffer))
-                   (romacs-agent-composer--window 'owner-win)
                    (romacs-agent-display-function (lambda (buf) (push (list 'display buf) events))))
               (cl-letf (((symbol-function 'frame-parent) (lambda (&optional _) 'root-frame))
+                        ((symbol-function 'romacs-agent-composer--anchor-window) (lambda () 'owner-win))
                         ((symbol-function 'romacs-layer--root-frame) (lambda () 'root-frame))
                         ((symbol-function 'select-frame-set-input-focus)
                          (lambda (frame) (push (list 'focus frame) events)))
-                        ((symbol-function 'window-live-p) (lambda (w) (eq w 'owner-win)))
                         ((symbol-function 'select-window)
                          (lambda (w &optional _) (push (list 'win w) events)))
                         ((symbol-function 'selected-window) (lambda () 'child-win))
