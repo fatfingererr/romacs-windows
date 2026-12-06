@@ -3,7 +3,7 @@
 //! renderer's emergency path.
 //!
 //! This test binary's dependency graph is `romacs-font` +
-//! `romacs-renderer-wgpu` (+ protocol, materializer, fixtures): no evaluator.
+//! `romacs-renderer-wgpu` (+ protocol, fixtures): no evaluator.
 //! A missing GPU adapter FAILS the test rather than skipping it.
 
 use romacs_display_protocol::frame_glyphs::{FrameGlyphBuffer, GlyphRowRole};

@@ -10,7 +10,7 @@ use romacs_display_protocol::font::{
     FontReplay, GlyphSampling, ResolvedFont, ResolvedFontIdentity, ResolvedGlyphId,
 };
 use romacs_display_protocol::geometry::DeviceScale;
-use romacs_font_materializer::{
+use crate::font_materializer::{
     FontMaterializationError, FontMaterializer, FontOpenRequest, OpenedFont, RasterPixels,
 };
 
@@ -87,7 +87,7 @@ impl BitmapFontReplayCache {
                     device_scale: DeviceScale::new(1.0)
                         .expect("one is always a valid device scale"),
                     selected_device_ppem_26_6: None,
-                    line_height: romacs_font_materializer::BitmapLineHeightPolicy::GnuDefault,
+                    line_height: crate::font_materializer::BitmapLineHeightPolicy::GnuDefault,
                     spacing: *spacing,
                 },
                 font.replay.clone(),

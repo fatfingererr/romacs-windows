@@ -166,7 +166,6 @@ This hook will be run even when there are no matching sections in
     (magik-ts-mode magik-indent-level)
     (meson-mode meson-indent-basic)
     (mips-mode mips-tab-width)
-    (nxml-mode . editorconfig--get-indentation-nxml-mode)
     (octave-mode octave-block-offset)
     (ps-mode ps-mode-tab)
     (pug-mode pug-tab-width)
@@ -175,6 +174,7 @@ This hook will be run even when there are no matching sections in
     (rjsx-mode js-indent-level sgml-basic-offset)
     (ruby-ts-mode ruby-indent-level)
     (scala-mode scala-indent:step)
+    (sgml-mode sgml-basic-offset)
     (swift-mode swift-mode:basic-offset)
     (tcl-mode tcl-indent-level
               tcl-continued-indent-level)
@@ -267,11 +267,6 @@ Make a message by passing ARGS to `format-message'."
     (TeX-brace-indent-level . ,size)
     (LaTeX-indent-level . ,size)
     (LaTeX-item-indent . ,(- size))))
-
-(defun editorconfig--get-indentation-nxml-mode (size)
-  "Vars to set `nxml-mode' indent size to SIZE."
-  `((nxml-child-indent . ,size)
-    (nxml-attribute-indent . ,(* 2 size))))
 
 (defun editorconfig--get-indentation-lisp-mode (size)
   "Set indent size to SIZE for Lisp mode(s)."

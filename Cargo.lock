@@ -1268,9 +1268,12 @@ dependencies = [
 [[package]]
 name = "freetype-sys"
 version = "0.23.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eab537ce43cab850c64b4cdc390ce7e4f47f877485ddc323208e268280c308ae"
 dependencies = [
  "cc",
  "libz-sys",
+ "pkg-config",
 ]
 
 [[package]]
@@ -3577,24 +3580,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "romacs-font-materializer"
-version = "0.0.22"
-dependencies = [
- "allsorts",
- "cosmic-text",
- "flate2",
- "fontdb",
- "freetype-rs",
- "resvg",
- "romacs-display-protocol",
- "romacs-test-fonts",
- "thiserror 2.0.21",
- "tiny-skia",
- "tracing",
- "ttf-parser",
-]
-
-[[package]]
 name = "romacs-gnu-tests"
 version = "0.1.0"
 dependencies = [
@@ -3632,10 +3617,12 @@ dependencies = [
 name = "romacs-gui-oracle"
 version = "0.0.22"
 dependencies = [
+ "flate2",
  "freetype-rs",
  "png",
  "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
@@ -3814,11 +3801,13 @@ dependencies = [
 name = "romacs-renderer-wgpu"
 version = "0.0.22"
 dependencies = [
+ "allsorts",
  "bytemuck",
  "cosmic-text",
  "enum_dispatch",
  "flate2",
  "fontdb",
+ "freetype-rs",
  "image",
  "image-extras",
  "imagesize 0.15.0",
@@ -3833,7 +3822,6 @@ dependencies = [
  "romacs-display-protocol",
  "romacs-dmabuf",
  "romacs-font",
- "romacs-font-materializer",
  "romacs-imaging",
  "romacs-infra",
  "romacs-logo",
@@ -3847,8 +3835,10 @@ dependencies = [
  "svgtypes",
  "swash",
  "thiserror 2.0.21",
+ "tiny-skia",
  "tracing",
  "tracing-test",
+ "ttf-parser",
  "unicode-script",
  "unicode-segmentation",
  "wgpu",

@@ -4,11 +4,14 @@
 // parameters (geometry, colors, atlas/pipeline handles); folding them into
 // structs is a separate refactor, so this bulk category is allowed crate-wide.
 #![allow(clippy::too_many_arguments)]
-#![forbid(unsafe_code)]
+// Unsafe code lives in `font_materializer`'s FreeType slice wrappers alone,
+// behind safe functions.
+#![deny(unsafe_code)]
 
 pub mod gpu_policy;
 pub mod cost;
 pub mod diagnostics;
+pub mod font_materializer;
 pub(crate) mod frame_post;
 pub mod glyph_atlas;
 pub mod image_cache;

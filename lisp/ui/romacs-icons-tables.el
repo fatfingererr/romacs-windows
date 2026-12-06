@@ -635,7 +635,7 @@ suffixes."
     (dockerfile-mode "nf-seti-docker" romacs-icons-blue)
     (dockerfile-ts-mode "nf-seti-docker" romacs-icons-blue)
     (docker-compose-mode "nf-seti-docker" romacs-icons-blue)
-    (nxml-mode "nf-fa-file_code_o" romacs-icons-orange)
+    (xml-mode "nf-fa-file_code_o" romacs-icons-orange)
     (conf-mode "nf-md-cog_outline" romacs-icons-yellow)
     (json-mode "nf-md-code_json" romacs-icons-yellow)
     (json-ts-mode "nf-md-code_json" romacs-icons-yellow)

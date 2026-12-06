@@ -27,8 +27,8 @@ use romacs_display_protocol::font::{
     ResolvedFont, ResolvedFontId, ResolvedFontTable, ResolvedGlyph, ShapedClusterTable,
 };
 use romacs_display_protocol::font::{FontFileAsset, FontOutlineAsset};
-use romacs_font_materializer::FontFileCache;
-use romacs_font_materializer::{ColorGlyphRaster, ColorGlyphRasterizer, ColorGlyphRequest, Tag};
+use crate::font_materializer::FontFileCache;
+use crate::font_materializer::{ColorGlyphRaster, ColorGlyphRasterizer, ColorGlyphRequest, Tag};
 use romacs_font::subpixel::{FontconfigSubpixelOrder, default_subpixel_order};
 use swash::scale::{Render, ScaleContext, Source, StrikeWith};
 use swash::zeno::{Angle, Format, Transform, Vector};
@@ -2046,7 +2046,7 @@ impl WgpuGlyphAtlas {
             .font_file_cache
             .pin_exact_asset(&mut self.font_system, asset)
             .ok()
-            .map(romacs_font_materializer::PinnedFontFace::fontdb_id);
+            .map(crate::font_materializer::PinnedFontFace::fontdb_id);
         if let Some(fontdb_id) = found {
             self.color_font_assets.insert(fontdb_id, asset.clone());
             self.resolved_fonts_by_fontdb

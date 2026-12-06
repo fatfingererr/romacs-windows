@@ -65,7 +65,7 @@
 (declare-function romacs-agent-log-rounds-end "romacs-agent-log-rounds" ())
 (declare-function romacs-agent-history--get "romacs-agent-history" (harness property))
 (declare-function romacs-agent-transcript-read "romacs-agent-transcript" (file beg end keep))
-(declare-function romacs-agent-incoming-of "romacs-agent-tools" (text))
+(declare-function romacs-agent-incoming-of "romacs-agent-wake" (text))
 (declare-function romacs-agent-log-faces-output "romacs-agent-log-faces" (text))
 (declare-function romacs-agent-log-faces-drop "romacs-agent-log-faces" ())
 (declare-function romacs-agent-log-faces-end "romacs-agent-log-faces" (start at))
