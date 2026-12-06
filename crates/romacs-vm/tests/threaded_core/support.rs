@@ -21,6 +21,16 @@ impl Value {
     fn payload(self) -> u64 {
         self.0 >> 3
     }
+    fn fixnum(n: i64) -> Option<Self> {
+        Some(Self(((n.cast_unsigned()) << 2) | 1))
+    }
+    const fn reference(index: usize, tag: u64) -> Self {
+        if tag == 5 {
+            Self((((index as u64) + 1) << 3) | 2)
+        } else {
+            Self(((index as u64) << 3) | tag)
+        }
+    }
 }
 type Handler = unsafe fn(Eng<'_, '_>, *mut Value, *const Inst) -> Value;
 #[derive(Clone, Copy)]
@@ -29,11 +39,14 @@ struct Inst {
     a: usize,
     b: usize,
     c: u32,
+    d: usize,
+    e: u32,
     a8: u8,
     b8: u8,
     d8: u8,
     branch: i32,
     value: Value,
+    version: u64,
 }
 struct Vm {
     stack: Vec<Value>,
@@ -53,6 +66,23 @@ impl Vm {
     fn write_capture_cell(&mut self, i: usize, value: Value) {
         self.stack[i] = value;
     }
+    fn alloc_cons(&mut self, car: Value, cdr: Value) -> Value {
+        self.conses.push((car, cdr));
+        Value::reference(self.conses.len() - 1, 3)
+    }
+    fn alloc_cons_unflagged(&mut self, car: Value, cdr: Value) -> Value {
+        self.alloc_cons(car, cdr)
+    }
+    fn alloc_cell_unflagged(&mut self, value: Value) -> usize {
+        self.stack.push(value);
+        self.stack.len() - 1
+    }
+    fn aset_kernel(&mut self, _: Value, _: Value, _: Value) -> bool {
+        false
+    }
+    fn list_length_kernel(&self, _: Value) -> Value {
+        Value::UNBOUND
+    }
 }
 struct Engine<'a> {
     vm: &'a mut Vm,
@@ -70,7 +100,7 @@ impl std::ops::DerefMut for Eng<'_, '_> {
         self.0
     }
 }
-// The engine's three raw entries the core calls, as `Handler`s; never run here.
+// The engine's raw entries the core calls, as `Handler`s; never run here.
 fn stub(_: Eng<'_, '_>, _: *mut Value, _: *const Inst) -> Value {
     Value::NIL
 }
@@ -80,13 +110,62 @@ const next: Handler = stub;
 const poll_resume: Handler = stub;
 #[allow(non_upper_case_globals, reason = "named as the engine's functions are")]
 const cold: Handler = stub;
+#[allow(non_upper_case_globals, reason = "named as the engine's functions are")]
+const sealed_call: Handler = stub;
+#[allow(non_upper_case_globals, reason = "named as the engine's functions are")]
+const direct_generic: Handler = stub;
 fn fail(_: &mut Engine<'_>, _: &str) -> Value {
     Value::NIL
 }
-// The engine's cons reader, which `Hot::cons` calls.
+fn make_closure_at(_: &mut Engine<'_>, _: usize, _: usize, _: usize) -> Value {
+    Value::NIL
+}
+fn set_global_now(_: &mut Engine<'_>, _: usize, _: Value) -> bool {
+    false
+}
+fn bind_step(_: &mut Engine<'_>, _: usize, _: Value) -> Option<bool> {
+    None
+}
+fn unbind_step(_: &mut Engine<'_>, _: usize) -> Option<bool> {
+    None
+}
+fn slot_version_matches(_: &Vm, _: usize, _: u64) -> bool {
+    false
+}
+fn float_op(_: &mut Vm, _: audited::FloatOp, _: Value, _: Value) -> Value {
+    Value::UNBOUND
+}
+fn through_op(_: &Engine<'_>, _: audited::ThroughOp, _: Value, _: Value) -> Value {
+    Value::UNBOUND
+}
+fn point_op(_: &mut Vm, _: audited::PointOp, _: Value) -> Option<Value> {
+    None
+}
+fn type_pred(_: &Vm, _: audited::TypePred, _: Value) -> bool {
+    false
+}
+fn sequence_read_value(_: &Vm, _: Value, _: Value, _: usize) -> Value {
+    Value::UNBOUND
+}
+fn quiet_insert(_: &mut Vm, _: Value) -> Option<bool> {
+    None
+}
+fn safe_half(_: &Vm, _: Value, _: bool) -> Option<Value> {
+    None
+}
+fn nconc2_value(_: &mut Vm, _: Value, _: Value) -> Value {
+    Value::UNBOUND
+}
+// The engine's traversal helpers, which `Hot` calls.
 mod traversal {
     pub(super) fn pair(vm: &super::Vm, _: super::Value) -> Option<(super::Value, super::Value)> {
         vm.conses.first().copied()
+    }
+    pub(super) fn op(_: &mut super::Vm, _: super::audited::TraversalOp, _: super::Value, _: super::Value) -> super::Value {
+        super::Value::UNBOUND
+    }
+    pub(super) fn store_half(_: &mut super::Vm, _: super::Value, _: usize, _: super::Value) -> bool {
+        false
     }
 }
 
@@ -100,10 +179,24 @@ where
 
 fn main() {
     use audited::*;
-    let _: [Handler; 29] = [
+    let _: &[Handler] = &[
         t_mov, t_mov_wide, t_constant, t_constant_wide, t_unless, t_unless_wide, t_jump, t_map_call, t_map_next,
-        t_car, t_cdr, t_add, t_sub, t_inc, t_dec, t_less, t_greater, t_equal, t_null, t_consp, t_eq,
-        t_bind_late, t_unbind_late, t_read_late, t_late_forwarded, t_write_late, t_read_cell, t_write_cell, terminator,
+        t_car, t_cdr, t_add, t_sub, t_mul, t_inc, t_dec, t_less, t_greater, t_less_equal, t_greater_equal,
+        t_equal, t_divide, t_null, t_consp, t_eq,
+        t_bind_late, t_unbind_late, t_read_late, t_late_forwarded, t_write_late, t_read_cell, t_write_cell,
+        t_cell, t_assign_global, t_bind, t_unbind, t_closure, t_direct_kernel,
+        t_not_fixnums_add, t_not_fixnums_sub, t_not_fixnums_mul, t_not_fixnums_div,
+        t_not_fixnums_less, t_not_fixnums_greater, t_not_fixnums_less_equal, t_not_fixnums_greater_equal,
+        t_not_fixnums_equal,
+        t_add_wide, t_sub_wide, t_mul_wide, t_inc_wide, t_dec_wide, t_less_wide, t_greater_wide,
+        t_less_equal_wide, t_greater_equal_wide, t_equal_wide, t_divide_wide,
+        t_deep_equal, t_member, t_get, t_nthcdr, t_symbol_function, t_symbol_value, t_match_beginning, t_match_end,
+        t_max, t_min, t_aset, t_length, t_list, t_insert_string, t_remainder, t_sequence_read, t_nconc2, t_cons,
+        t_current_buffer, t_point, t_point_min, t_point_max, t_buffer_size, t_goto_char, t_char_after, t_char_before,
+        t_following_char, t_preceding_char, t_bobp, t_eobp, t_bolp, t_eolp, t_forward_char, t_backward_char,
+        t_consp_wide, t_listp, t_symbolp, t_integerp, t_numberp, t_stringp, t_car_safe, t_cdr_safe,
+        t_car_wide, t_cdr_wide, t_mapped_car, t_mapped_cdr, t_null_wide, t_eq_wide, t_memq, t_assq, t_nth,
+        t_plist_get, t_setcar, t_setcdr, terminator,
     ];
     check(misuse::body);
     let _ = is_typed(stub);

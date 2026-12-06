@@ -69,16 +69,10 @@ impl<'x> Pc<'x> {
         // SAFETY: `new`'s contract: a live instruction for 'x.
         unsafe { &*self.0 }
     }
-    /// The instruction's first operand: its destination register, or a
-    /// binding's slot.
+    /// The instruction's first operand: its destination register.
     #[inline(always)]
     pub(super) fn a(self) -> usize {
         self.inst().a
-    }
-    /// The instruction's second operand: a binding's value register.
-    #[inline(always)]
-    pub(super) fn b(self) -> usize {
-        self.inst().b
     }
     /// A late binding's slot and cell (Op::BindLate).
     pub(super) fn late_bind(self) -> (usize, usize) {
@@ -92,6 +86,27 @@ impl<'x> Pc<'x> {
         match self.inst().op {
             Op::WriteLate(_, reg, slot) => (slot, reg),
             _ => unreachable!("a late write"),
+        }
+    }
+    /// A global write's slot and value register (Op::SetGlobal).
+    pub(super) fn set_global(self) -> (usize, usize) {
+        match self.inst().op {
+            Op::SetGlobal(slot, reg) => (slot, reg),
+            _ => unreachable!("a global write"),
+        }
+    }
+    /// A dynamic binding's slot and value register (Op::Bind).
+    pub(super) fn bind(self) -> (usize, usize) {
+        match self.inst().op {
+            Op::Bind(slot, reg) => (slot, reg),
+            _ => unreachable!("a dynamic binding"),
+        }
+    }
+    /// A dynamic unbinding's count (Op::Unbind).
+    pub(super) fn unbind_count(self) -> usize {
+        match self.inst().op {
+            Op::Unbind(n) => n,
+            _ => unreachable!("a dynamic unbinding"),
         }
     }
 }
