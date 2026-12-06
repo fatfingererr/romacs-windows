@@ -661,12 +661,13 @@ heading's index or name, for its section's text alone (no heading of that name: 
 most, with a note). limit: characters of text (default 7000). find: words, all of them (whole words when word is \
 true), which gives instead where the text has them near each other (@offset [section index and heading] and the \
 text around; from offset on, next where the rest start, of matchCount) and the elements whose name has them, else \
-whose name and link: the cheapest way to a link or a field; include elements or text gives only those. Elements are \
+whose name and link; include elements or text gives only those. find with include elements is the cheapest way to \
+a link or a field. Elements are \
 lines `REF ROLE NAME', with ` (CONTEXT)' (its row or list item, when others share its role and name), ` -> HREF', \
 ` [x]'/` [ ]' (checked), ` = VALUE' (a password's never), ` {OPTIONS}' and ` [focused]' as they have them; ROLE is \
 link, button, select, or an input's type (text, checkbox, radio, email, date...). A ref names one element for the \
-life of the page: one from before a new document is gone. Paging: from (next_from: where the rest start, of elementCount) and offset (next: where the rest of the text \
-starts, of textLength); null at the end. Headings in the text are marked # as in Markdown. "
+life of the page: one from before a new document is gone. Paging: from (next_from: where the rest start, of \
+elementCount) and offset (next: where the rest of the text starts, of textLength); null at the end. Headings in the text are marked # as in Markdown. "
           romacs-agent-browser--which)
   (cons '("page" . "integer") romacs-agent-browser--reading)
   nil romacs-agent-browser--snapshot (romacs-mcp--object "readOnlyHint" t))
