@@ -4,6 +4,8 @@
 //! (handle_invisible_prop), then overlay strings (load_overlay_strings),
 //! then the characters, each classified as get_next_display_element and
 //! term.c produce_glyphs do. The window's buffer is current throughout.
+//! A `composition' property is not realized: composed text shows as its
+//! characters (ledger/divergences/VM2-COMPOSITE1.md).
 use super::*;
 use crate::coordinates::{ByteOffset, CharOffset};
 use crate::data::Object;
@@ -133,7 +135,7 @@ pub(super) struct Source<'l, 'a> {
 
 #[derive(Clone, Copy)]
 struct Syms {
-    display: Value, invisible: Value, composition: Value, before: Value, after: Value, priority: Value,
+    display: Value, invisible: Value, before: Value, after: Value, priority: Value,
     space: Value, when: Value, disable_eval: Value, margin: Value,
     left_margin: Value, right_margin: Value, left_fringe: Value, right_fringe: Value, image: Value, surface: Value,
     slice: Value, space_width: Value, height: Value, raise: Value, min_width: Value, width: Value,
@@ -287,7 +289,6 @@ impl<'l, 'a> Source<'l, 'a> {
         self.stop_due = false;
         if self.pre.is_none() { self.pre = Some(p); }
         if p < self.view.zv {
-            composition_refusal(self.property(p, self.syms.composition)?.0)?;
             let (spec, overlay) = self.property(p, self.syms.display)?;
             if spec != Value::NIL && let Some(replacement) = self.display_spec(spec, false, false)? {
                 let end = match self.overlay_span(overlay)? {
@@ -442,7 +443,6 @@ impl<'l, 'a> Source<'l, 'a> {
         while i < chars.len() {
             self.step()?;
             let here = Origin { strpos: Some(i), ..origin };
-            composition_refusal(self.leaf.vm.property_textget(string, i as i64, self.syms.composition)?)?;
             let spec = self.leaf.vm.property_textget(string, i as i64, self.syms.display)?;
             if spec != Value::NIL && let Some(replacement) = self.display_spec(spec, true, origin.from_display)? {
                 let end = self.string_run_end(string, i, self.syms.display, spec, &chars, end_byte)?;
@@ -964,11 +964,6 @@ fn unibyte_char(b: u8) -> u32 {
     if b.is_ascii() { u32::from(b) } else { 0x3fff00 + u32::from(b) }
 }
 
-/// Composed text, in a buffer or a string, has no terminal model here.
-fn composition_refusal(property: Value) -> R<()> {
-    if property == Value::NIL { Ok(()) } else { Err(unsupported("of composed text (the `composition' property)")) }
-}
-
 /// printablep (character.c): not a control, surrogate or unassigned
 /// character. Codes beyond Unicode have no category.
 fn printable(category: Option<i64>) -> bool {
@@ -1058,7 +1053,7 @@ impl Syms {
     fn new(leaf: &mut Leaf<'_>) -> Self {
         let mut i = |name: &str| leaf.intern(name);
         Syms {
-            display: i("display"), invisible: i("invisible"), composition: i("composition"), before: i("before-string"),
+            display: i("display"), invisible: i("invisible"), before: i("before-string"),
             after: i("after-string"), priority: i("priority"),
             space: i("space"), when: i("when"), disable_eval: i("disable-eval"), margin: i("margin"), left_margin: i("left-margin"),
             right_margin: i("right-margin"), left_fringe: i("left-fringe"), right_fringe: i("right-fringe"), image: i("image"), surface: i("surface"),
