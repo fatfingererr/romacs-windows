@@ -110,18 +110,24 @@
   const footnote = (el, text) => /^(\\[[^\\]]{1,6}\\]|\\^|\\u2191|[a-z])$/i.test(text) && (el.getAttribute('href') || '').startsWith('#');
   const ids = new WeakMap(), elements = new Map(), keys = new Map();
   let nextId = 0;
-  const keyOf = (item) => `${item.role}|${item.name}|${item.href || ''}`;
-  const refOf = (el, key) => {
+  const keyOf = (item) => `${item.name}|${item.href}`;
+  const page = (url) => String(url).split('#')[0];
+  const refOf = (el) => {
     if (!ids.has(el)) { ids.set(el, nextId); elements.set(nextId, new WeakRef(el)); nextId++; }
-    const ref = ids.get(el);
-    if (key) keys.set(ref, key);
-    return ref;
+    return ids.get(el);
+  };
+  const remember = (ref, item) => {
+    if (!('unique' in item)) return;
+    if (item.unique) keys.set(ref, {key: keyOf(item), at: page(location.href)});
+    else keys.delete(ref);
   };
   const elementOf = (ref) => {
     const el = elements.has(ref) && elements.get(ref).deref();
     if (el && el.isConnected) return el;
-    const same = keys.has(ref) ? items().filter((item) => keyOf(item) === keys.get(ref)) : [];
-    if (same.length !== 1) return null;
+    const was = keys.get(ref);
+    if (!was || was.at !== page(location.href)) return null;
+    const same = items().filter((item) => item.unique && keyOf(item) === was.key);
+    if (same.length !== 1 || (ids.has(same[0].el) && ids.get(same[0].el) !== ref)) return null;
     ids.set(same[0].el, ref);
     elements.set(ref, new WeakRef(same[0].el));
     return same[0].el;
@@ -151,6 +157,9 @@
       }
       out.push({el, role: r, name: n, href, disabled: disabled(el)});
     }
+    const counts = new Map();
+    for (const item of out) if (item.href) counts.set(keyOf(item), (counts.get(keyOf(item)) || 0) + 1);
+    for (const item of out) item.unique = !!item.href && counts.get(keyOf(item)) === 1;
     const root = main();
     return root === document.body ? out : [...out.filter((item) => root.contains(item.el)),
                                            ...out.filter((item) => !root.contains(item.el))];
@@ -161,7 +170,9 @@
   };
   const line = (item) => {
     const s = state(item.el);
-    let text = `${refOf(item.el, keyOf(item))} ${item.role}`;
+    const ref = refOf(item.el);
+    remember(ref, item);
+    let text = `${ref} ${item.role}`;
     if (item.name) text += ` ${item.name}`;
     if (item.href) text += ` -> ${clip(short(item.href), 120)}`;
     if ('checked' in s) text += s.checked ? ' [x]' : ' [ ]';
@@ -300,7 +311,6 @@
     return out;
   };
   const opensPage = (target) => !!target && !/^_(self|top|parent)$/i.test(target);
-  const page = (url) => String(url).split('#')[0];
   const click = (el) => {
     let navigated = null, submitted = null, clicked = null, downloads = false;
     const before = location.href;

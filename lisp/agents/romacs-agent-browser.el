@@ -98,7 +98,8 @@ FILL's values and the keys to press are checked by
 `romacs-agent-browser--fill-steps' and `romacs-agent-browser--presses'."
   (when (and fill (not (or (hash-table-p fill) (vectorp fill))))
     (user-error "fill is an object, each ref to its value, or an array of [ref, value] pairs"))
-  (unless (or action fill) (user-error "Give an action, or fields to fill"))
+  (unless (or action (and fill (> (if (hash-table-p fill) (hash-table-count fill) (length fill)) 0)))
+    (user-error "Give an action, or fields to fill"))
   (when (and action (not (member action romacs-agent-browser--actions)))
     (user-error "action is one of %s" (string-join romacs-agent-browser--actions ", ")))
   (when (and action (not ref) (not (equal action "press"))) (user-error "%s needs the ref of an element" action))

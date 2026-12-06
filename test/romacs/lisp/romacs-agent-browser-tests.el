@@ -35,6 +35,8 @@
   (should-error (romacs-agent-browser--check-act nil nil nil nil nil) :type 'user-error)
   (should-error (romacs-agent-browser--check-act "click" 1 nil nil "maybe") :type 'user-error)
   (should-not (romacs-agent-browser--check-act nil nil nil (romacs-mcp--object "3" "x") nil))
+  (should-error (romacs-agent-browser--check-act nil nil nil (romacs-mcp--object) nil) :type 'user-error)
+  (should-error (romacs-agent-browser--check-act nil nil nil [] nil) :type 'user-error)
   (should-not (romacs-agent-browser--check-act "click" 0 nil nil "accept"))
   (should-not (romacs-agent-browser--check-act "press" nil "RET" nil nil)))
 
@@ -164,6 +166,14 @@
       (should (eq (romacs-agent-browser--settle (append '(:started t) routed)
                                                 '(:quiet 500 :title "Old" :url "https://a/y") 1.0)
                   t)))
+    (ert-info ("A document quiet since before the click (a router's) counts from the click")
+      (let ((since (append '(:since 0.85) routed)))
+        (should (= (romacs-agent-browser--settle since '(:quiet 5000 :title "Old" :url "https://a/y") 1.0) 1.1))
+        (should (= (romacs-agent-browser--settle since '(:quiet 5000 :title "Old" :url "https://a/y") 2.0) 2.1))
+        (should (eq (romacs-agent-browser--settle since '(:quiet 5000 :title "Old" :url "https://a/y") 2.6) t))
+        (should (eq (romacs-agent-browser--settle since '(:quiet 5000 :title "New" :url "https://a/y") 1.1) t))
+        (should (= (romacs-agent-browser--settle (append '(:since 0.95) watch) '(:quiet 5000 :url "https://a/y") 1.0)
+                   1.1))))
     (ert-info ("A load that left the document as it was waits for a download")
       (should (= (romacs-agent-browser--settle loads '(:quiet 500 :url "https://a/x" :token "a") 1.0) 1.1))
       (should (eq (romacs-agent-browser--settle (append '(:downloaded t) loads) '(:quiet 500 :url "https://a/x" :token "a")
@@ -222,6 +232,7 @@ asks the page nothing, nor one whose answer has a note; C-g answers."
   (should-not (romacs-agent-browser--early-p '(:look-at 2.0) 2.0))
   (should-not (romacs-agent-browser--early-p '(:look-at 2.0 :gone closed) 1.0))
   (should-not (romacs-agent-browser--early-p '(:look-at 2.0 :asked "?") 1.0))
+  (should-not (romacs-agent-browser--early-p (romacs-agent-browser--heard '(:look-at 2.0) 'download '(:download 1)) 1.0))
   (should-not (romacs-agent-browser--early-p '(:settle-by 9.0 :deadline 2.0) 1.0))
   (let ((asked 0))
     (cl-letf (((symbol-function 'romacs-agent-browser--head) (lambda (&rest _) (cl-incf asked) '(:quiet 0)))
@@ -394,6 +405,49 @@ alist (NAME . HTML), on the system's CEF; skip without it."
           "<button type=button onclick=\"document.title = confirm('Sure?') ? 'yes' : 'no'\">ask</button>"
           "<div tabindex=0>1\n2\n3</div></main>"))
 
+(ert-deftest romacs-agent-browser-a-gone-ref-finds-only-its-own-link-on-cef ()
+  "A ref whose element is gone acts on nothing, but a link the page drew
+again, the only one of its name and URL, on the page it was read on."
+  (romacs-agent-browser-tests--on-cef
+      `(("docs.html" . "<!doctype html><title>Docs</title><p>docs</p>")
+        ("rows.html" . ,(concat "<!doctype html><title>Rows</title><main>"
+                                "<div id=r1>one <button onclick=\"document.title = 'deleted 1'\">Delete</button></div>"
+                                "<div id=r2>two <button onclick=\"document.title = 'deleted 2'\">Delete</button></div>"
+                                "<p id=save><button onclick=\"document.title = 'saved'\">Save</button></p>"
+                                "<p id=docs><a href=\"docs.html\">Docs</a></p></main>")))
+    (let* ((page (gethash "page" (romacs-agent-browser-tests--call #'romacs-agent-browser--open "url" (funcall url "rows.html"))))
+           (act (lambda (&rest pairs) (apply #'romacs-agent-browser-tests--call #'romacs-agent-browser--act "page" page pairs)))
+           (lines (lambda () (gethash "elements" (romacs-agent-browser-tests--call #'romacs-agent-browser--snapshot
+                                                                                 "page" page "include" "elements"))))
+           (deletes (lambda (text) (mapcar #'string-to-number (seq-filter (lambda (line) (string-match-p "button Delete$" line))
+                                                                           (split-string text "\n")))))
+           (first-delete (car (funcall deletes (funcall lines))))
+           (save (romacs-agent-browser-tests--ref (funcall lines) "button Save"))
+           (docs (romacs-agent-browser-tests--ref (funcall lines) "link Docs")))
+      (ert-info ("Of two buttons alike, the one gone is gone: its twin is not clicked")
+        (romacs-agent-browser-tests--value page "document.getElementById('r1').remove()")
+        (should-error (funcall act "action" "click" "ref" first-delete) :type 'user-error)
+        (should (equal (romacs-agent-browser-tests--value page "document.title") "Rows")))
+      (ert-info ("A button drawn again, the only one of its name, is gone too")
+        (romacs-agent-browser-tests--value page "(() => { const p = document.getElementById('save'); \
+p.innerHTML = p.innerHTML; return true; })()")
+        (should-error (funcall act "action" "click" "ref" save) :type 'user-error)
+        (should (equal (romacs-agent-browser-tests--value page "document.title") "Rows")))
+      (ert-info ("A unique link drawn again is found again")
+        (romacs-agent-browser-tests--value page "(() => { const p = document.getElementById('docs'); \
+p.innerHTML = p.innerHTML; return true; })()")
+        (should (equal (gethash "title" (funcall act "action" "click" "ref" docs)) "Docs")))
+      (romacs-agent-browser-tests--call #'romacs-agent-browser--navigate "page" page "go" "back")
+      (let ((docs (romacs-agent-browser-tests--ref (funcall lines) "link Docs"))
+            (delete (car (funcall deletes (funcall lines)))))
+        (ert-info ("A page a router drew anew has none of the refs before")
+          (romacs-agent-browser-tests--value page "(() => { history.pushState({}, '', 'rows.html?other'); \
+document.querySelector('main').innerHTML = '<button onclick=\"document.title = \\'wrong\\'\">Delete</button> \
+<a href=\"docs.html\">Docs</a>'; return true; })()")
+          (should-error (funcall act "action" "click" "ref" delete) :type 'user-error)
+          (should-error (funcall act "action" "click" "ref" docs) :type 'user-error)
+          (should (equal (romacs-agent-browser-tests--value page "document.title") "Rows")))))))
+
 (ert-deftest romacs-agent-browser-journey-on-cef ()
   "An agent's journey on its hidden page; no question of its page reaches
 the user's dialogs, which in batch answer unasked and tell nothing, so
@@ -475,10 +529,6 @@ the test records each that would be asked."
         (funcall act "action" "type" "ref" field "text" "")
         (should (equal (romacs-agent-browser-tests--value page "document.forms[0].q.value") ""))
         (funcall act "action" "type" "ref" field "text" "hello")
-        (ert-info ("A ref whose element a page rendered again finds its twin")
-          (romacs-agent-browser-tests--value
-           page "(() => { const b = [...document.querySelectorAll('button')].find((x) => x.textContent === 'warn'); \
-b.replaceWith(b.cloneNode(true)); return true; })()"))
         (let ((warned (funcall act "action" "click" "ref" (romacs-agent-browser-tests--ref lines "button warn"))))
           (should (equal (gethash "dialogs" warned) "alert: hi (accepted)"))
           (should-not (gethash "note" warned)))

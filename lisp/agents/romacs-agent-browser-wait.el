@@ -185,7 +185,7 @@ the page, :asked what it asks the user (not where a download goes),
                                          (if (and message (not (string-empty-p message))) message
                                            (format "%s" (plist-get plist :type)))))))
     ('popup (plist-put watch :popped t))
-    ('download (plist-put watch :downloaded t))
+    ('download (plist-put (plist-put watch :downloaded t) :look-at nil))
     (_ watch)))
 
 (defun romacs-agent-browser--verdict (watch now ended)
@@ -262,8 +262,12 @@ WATCH's :settle-by.  It has once its document had no change for
 document as it was, once a download started; a page a click routed
 \(`romacs-agent-browser--routed-p'), once its title is no longer the one
 before, else once the document was quiet
-`romacs-agent-browser--title-wait' milliseconds more."
-  (let ((quiet (plist-get head :quiet))
+`romacs-agent-browser--title-wait' milliseconds more.  Quiet counts from
+WATCH's :since at the earliest: a document quiet before the act or load,
+as a router's is, has not settled after it."
+  (let ((quiet (let ((since (plist-get watch :since)))
+                 (if since (min (plist-get head :quiet) (max 0 (round (* 1000 (- now since)))))
+                   (plist-get head :quiet))))
         (by (plist-get watch :settle-by)))
     (cond ((>= now by) 'capped)
           ((< quiet romacs-agent-browser--quiet) (min by (+ now (/ (- romacs-agent-browser--quiet quiet) 1000.0))))
@@ -384,7 +388,6 @@ look at its page again (:look-at), and nothing ended or stopped the
 page: an event, as every page's wakes every wait, which a settling wait
 does not need."
   (and (plist-get watch :look-at) (not (plist-get watch :gone)) (not (plist-get watch :asked))
-       (not (plist-get watch :downloaded))
        (< now (- (plist-get watch :look-at) 0.005))))
 
 (defun romacs-agent-browser--answer (watch)
