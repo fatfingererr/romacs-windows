@@ -414,5 +414,174 @@ systemd reports `state' and `invocation' for each unit."
         (with-temp-file record (insert bad))
         (should-not (romacs-agent-watch--exit-record "check.service" id))))))
 
+;;; Interval watches
+
+(defun romacs-agent-watch-tests--intervals (id)
+  (cl-remove-if-not (lambda (w) (plist-get w :interval)) (gethash id romacs-agent-watch--watches)))
+
+(defun romacs-agent-watch-tests--due (id)
+  "Tick task ID's interval watches as if its first were due now."
+  (let ((now (+ (plist-get (car (romacs-agent-watch-tests--intervals id)) :next-at) 1)))
+    (romacs-agent-watch--check-intervals (romacs-agent-watch--all) now)
+    now))
+
+(ert-deftest romacs-agent-watch-interval-registers-persists-replaces-stops ()
+  (romacs-agent-watch-tests--with
+    (let ((answer (romacs-agent-watch-tests--watch "taskId" "child" "interval" "oversight"
+                                                   "everySeconds" 600 "prompt" "Check the lane.")))
+      (should (equal (gethash "watching" answer) ["interval:oversight"]))
+      (should (equal (gethash "interval" answer) "oversight")))
+    (should romacs-agent-watch--timer)
+    (let ((w (car (romacs-agent-watch-tests--intervals "child"))))
+      (should (equal (plist-get w :every) 600))
+      (should (equal (plist-get w :ticks) 0))
+      (should (> (plist-get w :next-at) (+ (float-time) 590))))
+    (let ((kept (aref (romacs-agent--read-json (romacs-agent-watch--file child)) 0)))
+      (should (equal (gethash "interval" kept) "oversight"))
+      (should (equal (gethash "every" kept) 600))
+      (should-not (romacs-agent--value (gethash "maxTicks" kept))))
+    ;; Another name is another watch; the same name again replaces it.
+    (romacs-agent-watch-tests--watch "taskId" "child" "interval" "drift" "everySeconds" 60 "prompt" "x")
+    (romacs-agent-watch-tests--watch "taskId" "child" "interval" "oversight"
+                                     "everySeconds" 900 "prompt" "Check again." "maxTicks" 3)
+    (should (equal (mapcar #'romacs-agent-watch--named (gethash "child" romacs-agent-watch--watches))
+                   '("interval:drift" "interval:oversight")))
+    (should (equal (plist-get (cadr (romacs-agent-watch-tests--intervals "child")) :max-ticks) 3))
+    ;; Kept across a restart.
+    (clrhash romacs-agent-watch--watches)
+    (romacs-agent-watch--restore)
+    (should (equal (mapcar (lambda (w) (plist-get w :prompt)) (romacs-agent-watch-tests--intervals "child"))
+                   '("x" "Check again.")))
+    ;; Stopped by name, idempotently.
+    (romacs-agent-watch-tests--watch "taskId" "child" "interval" "drift" "stop" t)
+    (let ((answer (romacs-agent-watch-tests--watch "taskId" "child" "interval" "drift" "stop" t)))
+      (should (equal (gethash "watching" answer) ["interval:oversight"])))
+    (romacs-agent-watch-tests--watch "taskId" "child" "interval" "oversight" "stop" t)
+    (should-not (gethash "child" romacs-agent-watch--watches))
+    (should-not (file-exists-p (romacs-agent-watch--file child)))
+    (should-not romacs-agent-watch--timer)))
+
+(ert-deftest romacs-agent-watch-interval-refusals ()
+  (romacs-agent-watch-tests--with
+    (dolist (bad '(("everySeconds" 59 "prompt" "x") ("prompt" "x") ("everySeconds" 60.5 "prompt" "x")
+                   ("everySeconds" 60) ("everySeconds" 60 "prompt" "  ")
+                   ("everySeconds" 60 "prompt" "x" "maxTicks" 0) ("everySeconds" 60 "prompt" "x" "unit" "check")))
+      (should-error (apply #'romacs-agent-watch-tests--watch "taskId" "child" "interval" "o" bad)
+                    :type 'user-error))
+    (should-not (gethash "child" romacs-agent-watch--watches))
+    ;; Only the task's own parent may tick it.
+    (setq caller "stranger")
+    (should-error (romacs-agent-watch-tests--watch "taskId" "child" "interval" "o" "everySeconds" 60 "prompt" "x")
+                  :type 'user-error)))
+
+(ert-deftest romacs-agent-watch-interval-ticks-the-task-not-the-lead ()
+  (romacs-agent-watch-tests--with
+    (romacs-agent-watch-tests--watch "taskId" "child" "interval" "oversight"
+                                     "everySeconds" 600 "prompt" "Check the lane." "maxTicks" 2)
+    ;; Not due yet: nothing.
+    (romacs-agent-watch--check-intervals (romacs-agent-watch--all) (float-time))
+    (should-not told)
+    (let ((now (romacs-agent-watch-tests--due "child")))
+      (should (equal (mapcar #'car told) (list child)))
+      (should (string-match-p "\\`\\[watch: oversight #1/2\\]" (cdar told)))
+      (should (string-match-p "Check the lane\\.\\'" (cdar told)))
+      (let ((w (car (romacs-agent-watch-tests--intervals "child"))))
+        (should (equal (plist-get w :ticks) 1))
+        (should (equal (plist-get w :next-at) (+ now 600))))
+      (should (equal (gethash "ticks" (aref (romacs-agent--read-json (romacs-agent-watch--file child)) 0)) 1)))
+    ;; The lead hears of it only by the child's end and its wake rule:
+    ;; a green checkpoint is quiet.
+    (should (romacs-agent-tools--quiet-p "[quiet] all on track"))
+    (should-not (romacs-agent-tools--quiet-p "Lane stalled: no commit in 2 h."))
+    ;; The last tick is told and retires the watch.
+    (romacs-agent-watch-tests--due "child")
+    (should (equal (mapcar #'car told) (list child child)))
+    (should (string-match-p "#2/2" (cdar told)))
+    (should-not (gethash "child" romacs-agent-watch--watches))
+    ;; The one watch timer's tick is what ticks it.
+    (romacs-agent-watch-tests--watch "taskId" "child" "interval" "o" "everySeconds" 600 "prompt" "p")
+    (let ((w (car (romacs-agent-watch-tests--intervals "child"))))
+      (romacs-agent-watch--replace child w (plist-put (copy-sequence w) :next-at 1.0)))
+    (romacs-agent-watch--tick)
+    (should (string-match-p "\\`\\[watch: o #1\\]" (cdar told)))
+    (romacs-agent-watch-tests--watch "taskId" "child" "interval" "o" "stop" t)
+    (should-not (gethash "child" romacs-agent-watch--watches))
+    (should-not (file-exists-p (romacs-agent-watch--file child)))))
+
+(ert-deftest romacs-agent-watch-interval-waits-for-a-busy-task ()
+  (romacs-agent-watch-tests--with
+    (romacs-agent-watch-tests--watch "taskId" "child" "interval" "o" "everySeconds" 600 "prompt" "p")
+    (dolist (busy (list (lambda () (setf (romacs-agent-state child) 'running))
+                        (lambda () (setf (romacs-agent-state child) 'waiting-approval))
+                        (lambda () (setf (romacs-agent-limited child) (list :resets (+ (float-time) 9999))))))
+      (funcall busy)
+      (let ((now (romacs-agent-watch-tests--due "child")))
+        (should-not told)
+        (let ((w (car (romacs-agent-watch-tests--intervals "child"))))
+          (should (equal (plist-get w :ticks) 0))
+          (should (equal (plist-get w :next-at) (+ now 600)))))
+      (setf (romacs-agent-state child) 'idle (romacs-agent-limited child) nil))
+    ;; A limit since reset no longer holds it.
+    (setf (romacs-agent-limited child) (list :resets 1))
+    (romacs-agent-watch-tests--due "child")
+    (should (= (length told) 1))))
+
+(ert-deftest romacs-agent-watch-interval-ends-with-its-task-or-parent ()
+  (romacs-agent-watch-tests--with
+    (romacs-agent-watch-tests--watch "taskId" "child" "interval" "o" "everySeconds" 600 "prompt" "p")
+    (setf (romacs-agent-cancelled child) t)
+    (romacs-agent-watch-tests--due "child")
+    (should-not told)
+    (should-not (gethash "child" romacs-agent-watch--watches))
+    (setf (romacs-agent-cancelled child) nil)
+    ;; Its parent stopped: the interval goes, a unit it waits on stays.
+    (romacs-agent-watch-tests--watch "taskId" "child" "interval" "o" "everySeconds" 600 "prompt" "p")
+    (romacs-agent-watch-tests--watch "taskId" "child" "unit" "check")
+    (romacs-agent--set-stopped lead t)
+    (romacs-agent-watch-tests--due "child")
+    (should-not told)
+    (should (equal (mapcar #'romacs-agent-watch--named (gethash "child" romacs-agent-watch--watches))
+                   '("check.service")))))
+
+(ert-deftest romacs-agent-watch-interval-restore-drops-malformed-records ()
+  (romacs-agent-watch-tests--with
+    (let ((good (format "{\"interval\":\"ok\",\"every\":600,\"prompt\":\"p\",\"nextAt\":%s,\"ticks\":0,\"maxTicks\":null}"
+                        (+ (float-time) 600)))
+          (unit "{\"unit\":\"check.service\",\"output\":null,\"invocation\":null}"))
+      (with-temp-file (romacs-agent-watch--file child)
+        (insert "[" (string-join
+                     (list "{\"interval\":\"no-next\",\"every\":600,\"prompt\":\"p\",\"ticks\":0}"
+                           "{\"interval\":\"fast\",\"every\":5,\"prompt\":\"p\",\"nextAt\":1.0,\"ticks\":0}"
+                           "{\"interval\":\"\",\"every\":600,\"prompt\":\"p\",\"nextAt\":1.0,\"ticks\":0}"
+                           "{\"interval\":\"t\",\"every\":600,\"prompt\":\" \",\"nextAt\":1.0,\"ticks\":-1}"
+                           "{\"interval\":\"m\",\"every\":600,\"prompt\":\"p\",\"nextAt\":1.0,\"ticks\":0,\"maxTicks\":0}"
+                           "7" unit good)
+                     ",")
+                "]"))
+      ;; The next session restored too: child's directory sorts first.
+      (with-temp-file (romacs-agent-watch--file lead) (insert "[" good "]")))
+    (romacs-agent-watch--restore)
+    (should (equal (mapcar #'romacs-agent-watch--named (gethash "child" romacs-agent-watch--watches))
+                   '("check.service" "interval:ok")))
+    (should (equal (mapcar #'romacs-agent-watch--named (gethash "lead" romacs-agent-watch--watches))
+                   '("interval:ok")))
+    (should romacs-agent-watch--timer)))
+
+(ert-deftest romacs-agent-watch-interval-restore-does-not-stampede ()
+  (romacs-agent-watch-tests--with
+    (romacs-agent-watch-tests--watch "taskId" "child" "interval" "o" "everySeconds" 3600 "prompt" "p")
+    (romacs-agent-watch-tests--watch "taskId" "child" "interval" "later" "everySeconds" 3600 "prompt" "p")
+    (let* ((late (car (romacs-agent-watch-tests--intervals "child")))
+           (future (+ (float-time) 1800)))
+      (romacs-agent-watch--replace child late (plist-put (copy-sequence late) :next-at 100.0))
+      (let ((other (cadr (romacs-agent-watch-tests--intervals "child"))))
+        (romacs-agent-watch--replace child other (plist-put (copy-sequence other) :next-at future)))
+      (clrhash romacs-agent-watch--watches)
+      (let ((before (float-time)))
+        (romacs-agent-watch--restore)
+        (let ((restored (romacs-agent-watch-tests--intervals "child")))
+          (should (<= (+ before 60) (plist-get (car restored) :next-at) (+ (float-time) 60)))
+          (should (equal (plist-get (cadr restored) :next-at) future)))))))
+
 (provide 'romacs-agent-watch-tests)
 ;;; romacs-agent-watch-tests.el ends here

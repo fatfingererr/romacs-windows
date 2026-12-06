@@ -445,11 +445,11 @@ and its usage after it).  RET still shows all of it."
                     (romacs-agent-rows--tasks output) "\n")))
 
 (defun romacs-agent-rows--watched (input)
-  "What a watch call names: its unit, or its file and section."
+  "What a watch call names: its unit, its file and section, or its interval."
   (or (romacs-agent-rows--field input "unit")
       (and-let* ((file (romacs-agent-rows--field input "file")))
         (if-let* ((section (romacs-agent-rows--field input "section"))) (format "%s § %s" file section) file))
-      "its watches"))
+      (if-let* ((name (romacs-agent-rows--field input "interval"))) (concat "interval:" name) "its watches")))
 
 (romacs-agent-rows-define
  "romacs_task_watch"
