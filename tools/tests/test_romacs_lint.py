@@ -31,6 +31,15 @@ class AddedTest(unittest.TestCase):
         now = "lisp/session/a.el:9: error: in g: `strng-trim' is not defined; fix: did you mean `strng-trip'? else require its library"
         self.assertEqual(lint.added([now], [was]), [])
 
+    def test_a_module_boundary_finding_the_base_gives_is_old_and_a_new_one_fails(self):
+        reach = ("lisp/ui/romacs-panel.el:{}: warning: in romacs-panel-show: reaches `romacs-agent--secret', "
+                 "internal to lisp/agents/romacs-agent-core.el of subsystem agents; fix: give agents a public entry point")
+        cycle = ("lisp/ui/romacs-panel.el:3: error: requires lisp/ui/romacs-frame.el, which closes a require cycle: "
+                 "lisp/ui/romacs-panel.el -> lisp/ui/romacs-frame.el -> lisp/ui/romacs-panel.el; fix: move it down")
+        fresh = lint.added([reach.format(40), cycle], [reach.format(12)])
+        self.assertEqual(fresh, [cycle])
+        self.assertEqual(lint.verdict(fresh, 0), 1)
+
     def test_a_host_that_ends_before_the_closing_line_gave_no_result(self):
         self.assertTrue(lint.COMPLETE.search(NEW + '\nromacs-lint: 1 file, 1 error, 0 warnings, 0 hints\n'))
         self.assertFalse(lint.COMPLETE.search(NEW + '\n'))
