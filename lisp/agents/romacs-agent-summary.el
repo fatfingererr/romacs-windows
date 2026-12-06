@@ -31,9 +31,9 @@
 (require 'romacs-agent-store)
 (require 'romacs-agent-index)
 
-(declare-function romacs-agent-resume-time "romacs-agent-tools" (session))
-(declare-function romacs-agent-tools--wake-rule "romacs-agent-tools" (child))
-(declare-function romacs-agent-tools--wanted-p "romacs-agent-tools" (session seq &optional summary))
+(declare-function romacs-agent-resume-time "romacs-agent-reap" (session))
+(declare-function romacs-agent-tools--wake-rule "romacs-agent-wake" (child))
+(declare-function romacs-agent-tools--wanted-p "romacs-agent-wake" (session seq &optional summary))
 (declare-function romacs-agent-ui--shown-key "romacs-agent-ui" (key parent done failed))
 (declare-function romacs-agent-ui--state-key "romacs-agent-ui" (session))
 (declare-function romacs-agent-watch-unit "romacs-agent-watch" (session))

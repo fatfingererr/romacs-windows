@@ -5,16 +5,16 @@ drivers, the MCP bridge, and the chat/board UI.
 
 ## Boundary
 
-- `lisp/agents/romacs-agent.el` owns session structs, the session registry
-  and lookups, lifecycle, record application, and the driver registry; it
-  holds no harness-specific options.
-- Focused submodules own separate domains: `lisp/agents/romacs-agent-driver.el`
-  (pure JSON-RPC, mode, and image helpers), `lisp/agents/romacs-agent-pools.el`
-  (account pools, usage polling, sign-in refusals), `lisp/agents/romacs-agent-queue.el`
-  (queue admission, dispatch, draft submission, and queue editing), `lisp/agents/romacs-agent-kept.el`
-  (state snapshots and restore), `lisp/agents/romacs-agent-fold.el`
-  (background journal folding and lazy loading), and
-  `lisp/agents/romacs-agent-task-read.el` (a task's progress and history for MCP).
+- `lisp/agents/romacs-agent.el` owns session structs, registry/lookups,
+  lifecycle, record application, and driver registry; no harness-specific options.
+- Focused submodules: `lisp/agents/romacs-agent-driver.el` (JSON-RPC/mode/image),
+  `lisp/agents/romacs-agent-pools.el` (pools/usage/auth), `lisp/agents/romacs-agent-queue.el`
+  (queue/draft admission), `lisp/agents/romacs-agent-kept.el` (snapshots/restore),
+  `lisp/agents/romacs-agent-fold.el` (journal folding), `lisp/agents/romacs-agent-wake.el`
+  (wakes/envelopes/questions/reparenting), `lisp/agents/romacs-agent-reap.el`
+  (reaping/limit recovery), `lisp/agents/romacs-agent-delegate.el`
+  (delegation/messaging/queries), `lisp/agents/romacs-agent-task-read.el` (history),
+  `lisp/agents/romacs-agent-tools.el` (call log, editor/options/restart, MCP registration).
 - Each harness lives in one driver file (`lisp/agents/romacs-agent-claude.el`,
   `lisp/agents/romacs-agent-codex.el`, `lisp/agents/romacs-agent-agy.el`)
   that owns its own `defcustom` options and calls `romacs-agent-define-harness`.
@@ -27,9 +27,8 @@ drivers, the MCP bridge, and the chat/board UI.
   `romacs-agent--driver-features`; adding a new harness requires only its
   driver file, a glyph in `lisp/agents/romacs-agent-glyphs.el`, and a
   `require` at the end of `lisp/agents/romacs-agent.el`.
-- All hooks in `lisp/agents/` run through `romacs-agent--run-hook` so
-  draft admission can defer observers; `romacs-agent-submit-admission-tests.el`
-  enforces this.
+- All hooks in `lisp/agents/` run through `romacs-agent--run-hook` so draft
+  admission defers observers (`romacs-agent-submit-admission-tests.el` checks this).
 - Chat reasoning in `lisp/agents/romacs-agent-log.el` keeps full text in
   the buffer and folds via `buffer-invisibility-spec` (`summary`, `full`,
   `hide`), so streaming stays O(1) per chunk and copy keeps full text.

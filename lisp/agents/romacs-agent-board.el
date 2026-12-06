@@ -938,8 +938,8 @@ delegated tasks are still at work."
                         (romacs-agent-summary-children-rows summary)))
       (message "Delegated tasks are still at work. Their results will wait until you bring this thread back."))))
 
-(declare-function romacs-agent-adopt "romacs-agent-tools" (child parent &optional steal))
-(declare-function romacs-agent-read-adoption "romacs-agent-tools" (&optional child))
+(declare-function romacs-agent-adopt "romacs-agent-delegate" (child parent &optional steal))
+(declare-function romacs-agent-read-adoption "romacs-agent-delegate" (&optional child))
 
 (defun romacs-agent-board-adopt ()
   "Move this thread under another thread, read, as its parent

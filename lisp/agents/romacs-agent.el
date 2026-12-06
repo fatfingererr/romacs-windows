@@ -2134,7 +2134,7 @@ tasks, adds :wake (:state, :chars and, for a copy, :to)."
     object))
 
 (defvar romacs-agent--parent-reply-line)
-(declare-function romacs-agent-tools--wakes-p "romacs-agent-tools")
+(declare-function romacs-agent-tools--wakes-p "romacs-agent-wake")
 
 (defun romacs-agent--turn-answers-p (receiver message)
   "Whether RECEIVER's turn's reply answers MESSAGE: one from its parent,
@@ -2620,7 +2620,7 @@ harness's, the one EVENT names when it does (`romacs-agent-switch-harness')."
                    (format "the harness exited (%s) before its turn ended" (plist-get event :status)))
         :seq (or (plist-get event :seq) 0)))
 
-(declare-function romacs-agent-tools--forget-ask "romacs-agent-tools" (session request-id))
+(declare-function romacs-agent-tools--forget-ask "romacs-agent-wake" (session request-id))
 
 (defun romacs-agent--apply-exit-event (session event)
   "End SESSION's run from EVENT and keep any failed turn for its parent."
