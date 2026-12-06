@@ -339,11 +339,13 @@ impl Transcript {
     /// stopped, whether that is past a newline, framing the line ending
     /// there, and whether the page ends there.
     fn up_segment(&self, up: &mut Up, segment: usize, range: (u64, u64), ended: bool, frame: Option<Frame>) -> io::Result<(u64, bool, Option<Frame>, bool)> {
-        let base = up.edge.read;
-        let mut lines = Backward::new(&self.segments[segment].file, range, ended, frame, KEEP);
+        let (base_read, base_scanned) = (up.edge.read, up.edge.scanned);
+        let mut lines = Backward::new(&self.segments[segment].file, range, ended, frame, KEEP)
+            .with_chunk(up.edge.budget.scan);
         loop {
             let next = lines.next_line(up.edge.allow());
-            up.edge.read = base + lines.read;
+            up.edge.read = base_read + lines.read;
+            up.edge.scanned = base_scanned + lines.consumed();
             let (at, ended) = lines.edge();
             match next? {
                 Next::End => return Ok((at, ended, None, false)),
@@ -390,14 +392,16 @@ impl Transcript {
     /// line starting at AT.  Where it stopped, framing the line starting
     /// there, and whether the page ends there.
     fn down_segment(&self, down: &mut Down, segment: usize, range: (u64, u64), frame: Option<Frame>) -> io::Result<(u64, Option<Frame>, bool)> {
-        let base = down.edge.read;
-        let mut lines = Forward::new(&self.segments[segment].file, range, frame, KEEP);
+        let (base_read, base_scanned) = (down.edge.read, down.edge.scanned);
+        let mut lines = Forward::new(&self.segments[segment].file, range, frame, KEEP)
+            .with_chunk(down.edge.budget.scan);
         loop {
             if down.done() {
                 return Ok((lines.edge(), None, true));
             }
             let next = lines.next_line(down.edge.allow());
-            down.edge.read = base + lines.read;
+            down.edge.read = base_read + lines.read;
+            down.edge.scanned = base_scanned + lines.consumed();
             match next? {
                 Next::End => return Ok((lines.edge(), None, false)),
                 Next::Short(frame) => return Ok((lines.edge(), Some(frame), true)),
@@ -426,7 +430,10 @@ const KEEP: Keep = Keep { whole: Transcript::LARGE, head: Transcript::HEAD };
 struct Edge {
     budget: Budget,
     hard: u64,
+    /// Total raw bytes read from the logs (for `hard` cap and `Page::scanned`).
     read: u64,
+    /// Bytes consumed by lines (excludes unconsumed prefetch still buffered).
+    scanned: u64,
     taken: usize,
     /// Lines shown, and their bytes.
     shown: usize,
@@ -438,7 +445,7 @@ struct Edge {
 
 impl Edge {
     fn new(budget: Budget) -> Edge {
-        Edge { budget, hard: budget.cap(), read: 0, taken: 0, shown: 0, shown_bytes: 0, open: HashSet::new() }
+        Edge { budget, hard: budget.cap(), read: 0, scanned: 0, taken: 0, shown: 0, shown_bytes: 0, open: HashSet::new() }
     }
 
     /// The bytes the page may still read.
@@ -447,11 +454,11 @@ impl Edge {
     }
 
     /// Whether it is past a limit but the turn's: twice its lines, its
-    /// bytes shown or its bytes read.
+    /// bytes shown or its bytes scanned.
     fn past(&self) -> bool {
         self.shown >= self.budget.lines.saturating_mul(2)
             || self.shown_bytes >= self.budget.bytes
-            || self.read >= self.budget.scan
+            || self.scanned >= self.budget.scan
     }
 
     /// Count a shown line of LEN bytes, the calls it WANTS and MEETS.

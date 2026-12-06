@@ -1354,3 +1354,75 @@ fn journal_pages_tail_turns_with_streaming_deltas_and_rejects_directories() {
     assert!(!p1_texts.iter().any(|t| t.contains("\"p4\"")));
     assert!(tx.hole().is_some());
 }
+
+/// A small scan budget (below the 256 KiB read chunk) must fill lines up to
+/// its scan budget rather than stopping after 1 line because the first chunk
+/// prefetch exceeded `budget.scan`.
+#[test]
+fn journal_small_scan_budget_fills_multiple_lines_up_and_down() {
+    use std::fmt::Write as _;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("small-budget.jsonl");
+    let mut body = String::new();
+    let mut seq = 0usize;
+    for turn in 1..=6 {
+        seq += 1;
+        let _ = writeln!(
+            body,
+            "{{\"in\":{{\"id\":\"session/prompt:{turn}\",\"method\":\"session/prompt\",\"params\":{{\"prompt\":[{{\"type\":\"text\",\"text\":\"p{turn}\"}}]}}}},\"seq\":{seq},\"t\":1.0}}"
+        );
+        for d in 0..80 {
+            seq += 1;
+            let _ = writeln!(
+                body,
+                "{{\"out\":{{\"method\":\"session/update\",\"params\":{{\"update\":{{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{{\"type\":\"text\",\"text\":\"r{turn}.{d} \"}}}}}}}},\"seq\":{seq},\"t\":1.0}}"
+            );
+        }
+        seq += 1;
+        let _ = writeln!(
+            body,
+            "{{\"out\":{{\"id\":\"session/prompt:{turn}\",\"result\":{{\"stopReason\":\"end_turn\"}}}},\"seq\":{seq},\"t\":1.0}}"
+        );
+    }
+    let expected: Vec<&str> = body.lines().collect();
+    std::fs::write(&path, &body).unwrap();
+
+    for scan in [4 << 10, 64 << 10] {
+        for direction in [Direction::Up, Direction::Down] {
+            let (mut tx, tok) = Transcript::open_with(
+                &[Log { path: path.clone(), end: None }],
+                1,
+                romacs_agent_log::Format::Journal,
+            )
+            .unwrap();
+            let tok = tok.unwrap();
+            let budget = Budget { lines: 10, bytes: 64 << 10, scan };
+            let first = tx.fill(tok, direction, budget).unwrap();
+            let first_lines = first.items.iter().filter(|i| matches!(i, Item::Line(_))).count();
+            assert!(
+                first_lines > 10,
+                "scan={scan} direction={direction:?}: expected >10 lines on first page, got {first_lines} (scanned={})",
+                first.scanned
+            );
+            assert!(
+                first.scanned <= scan.saturating_mul(2),
+                "scan={scan} direction={direction:?}: read {} without bounding prefetch to scan budget",
+                first.scanned
+            );
+            // Paging through the rest collects every line in exact file order without loss or duplicates.
+            let mut all = first.items.clone();
+            let mut next = hole(&first);
+            while let Some(t) = next {
+                let page = tx.fill(t, direction, budget).unwrap();
+                all.extend(page.items.iter().cloned());
+                next = hole(&page);
+            }
+            let collected: Vec<String> = placed(all)
+                .items
+                .into_iter()
+                .filter_map(|i| match i { Item::Line(l) => Some(l.text), _ => None })
+                .collect();
+            assert_eq!(collected, expected, "scan={scan} direction={direction:?}");
+        }
+    }
+}

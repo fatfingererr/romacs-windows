@@ -146,3 +146,16 @@ fn a_row_shows_codes_unicode_lacks_as_octal_escapes_and_their_twins_as_themselve
     assert!(escapes.clone().all(escaped), "{:?}", text.face_runs);
     assert!(!escaped(0) && !(escapes.end..row.len()).any(escaped), "{:?}", text.face_runs);
 }
+
+#[test]
+fn set_window_vscroll_initializes_selected_window_before_validating_amount() {
+    let mut vm = Vm::new();
+    assert_eq!(vm.selected_window_peek(), Value::UNBOUND);
+    let err = vm.eval_source(r#"(set-window-vscroll nil "not-a-number")"#).unwrap_err();
+    assert!(err.contains("numberp"), "unexpected error: {err}");
+    assert_ne!(
+        vm.selected_window_peek(),
+        Value::UNBOUND,
+        "set-window-vscroll must initialize the selected window before validating VSCROLL"
+    );
+}

@@ -16,6 +16,7 @@ use std::os::unix::fs::FileExt;
 /// How much a reader asks the file for at once; framing a longer line
 /// doubles it, up to what the caller allows.
 const CHUNK: u64 = 256 * 1024;
+const MIN_CHUNK: u64 = 4096;
 
 /// A whole line of the file, ended by a newline: where it starts, and its
 /// bytes without the newline.
@@ -104,6 +105,7 @@ pub(crate) struct Backward<'f> {
     file: &'f File,
     lo: u64,
     keep: Keep,
+    chunk: u64,
     /// The start of the line returned last, or HI.
     end: u64,
     /// Whether a newline ends the next line, at `end - 1`.
@@ -129,7 +131,18 @@ impl<'f> Backward<'f> {
             Some(Frame::At(start)) => (start, Some(start)),
             None => (body, None),
         };
-        Backward { file, lo, keep, end: hi, ended, buf: Vec::new(), mid, start, read: 0 }
+        Backward { file, lo, keep, chunk: CHUNK, end: hi, ended, buf: Vec::new(), mid, start, read: 0 }
+    }
+
+    /// Cap the initial prefetch chunk to CHUNK (at least `MIN_CHUNK`, at most `CHUNK`).
+    pub fn with_chunk(mut self, chunk: u64) -> Self {
+        self.chunk = chunk.clamp(MIN_CHUNK, CHUNK);
+        self
+    }
+
+    /// Bytes read from the file that are no longer buffered ahead.
+    pub fn consumed(&self) -> u64 {
+        self.read.saturating_sub(self.buf.len() as u64)
     }
 
     /// Where the lines not returned end, and whether a newline ends them.
@@ -154,7 +167,7 @@ impl<'f> Backward<'f> {
             if low <= self.lo {
                 break self.lo;
             }
-            let want = CHUNK.max(self.buf.len() as u64).min(low - self.lo).min(allow);
+            let want = self.chunk.max(self.buf.len() as u64).min(low - self.lo).min(allow);
             if want == 0 {
                 return Ok(Next::Short(Frame::Beyond(low)));
             }
@@ -193,6 +206,7 @@ pub(crate) struct Forward<'f> {
     file: &'f File,
     hi: u64,
     keep: Keep,
+    chunk: u64,
     /// Where the next line starts.
     start: u64,
     /// Between the next line's start and it lies no newline, none of it in
@@ -214,7 +228,18 @@ impl<'f> Forward<'f> {
             Some(Frame::At(end)) => (end, Some(end)),
             None => (lo, None),
         };
-        Forward { file, hi, keep, start: lo, mid, buf: Vec::new(), end, read: 0 }
+        Forward { file, hi, keep, chunk: CHUNK, start: lo, mid, buf: Vec::new(), end, read: 0 }
+    }
+
+    /// Cap the initial prefetch chunk to CHUNK (at least `MIN_CHUNK`, at most `CHUNK`).
+    pub fn with_chunk(mut self, chunk: u64) -> Self {
+        self.chunk = chunk.clamp(MIN_CHUNK, CHUNK);
+        self
+    }
+
+    /// Bytes read from the file that are no longer buffered ahead.
+    pub fn consumed(&self) -> u64 {
+        self.read.saturating_sub(self.buf.len() as u64)
     }
 
     /// Where the lines not returned start.
@@ -238,7 +263,7 @@ impl<'f> Forward<'f> {
             if high >= self.hi {
                 break None;
             }
-            let want = CHUNK.max(self.buf.len() as u64).min(self.hi - high).min(allow);
+            let want = self.chunk.max(self.buf.len() as u64).min(self.hi - high).min(allow);
             if want == 0 {
                 return Ok(Next::Short(Frame::Beyond(high)));
             }
