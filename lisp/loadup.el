@@ -305,7 +305,6 @@
 
 (if (featurep 'x)
     (progn
-      (load "touch-screen")
       (load "x-dnd")
       (load "term/common-win")
       (load "term/x-win")))
@@ -313,7 +312,6 @@
 (if (featurep 'pgtk)
     (progn
       (load "pgtk-dnd")
-      (load "touch-screen")
       (load "term/common-win")
       (load "term/pgtk-win")))
 (if (fboundp 'x-create-frame)

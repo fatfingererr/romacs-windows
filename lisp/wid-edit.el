@@ -1200,41 +1200,32 @@ If nothing was called, return non-nil."
 		        (when face ; avoid changing around image
 		          (overlay-put overlay 'face pressed-face)
 		          (overlay-put overlay 'mouse-face pressed-face))
-                        (if (eq (car event) 'touchscreen-begin)
-                            ;; This a touchscreen event and must be
-                            ;; handled specially through
-                            ;; `touch-screen-track-tap'.
-                            (progn
-                              (unless (touch-screen-track-tap event nil nil t)
-                                ;; Report the current position of point
-                                ;; to the catch block.
-                                (throw 'button-press-cancelled (point))))
-                          (unless (widget-apply button :mouse-down-action event)
-                            (let ((track-mouse t))
-                              (while (not (widget-button-release-event-p event))
-                                (setq event (read--potential-mouse-event))
-                                (when (and mouse-1 (mouse-movement-p event))
-                                  (push event unread-command-events)
-                                  (setq event oevent)
-                                  (throw 'button-press-cancelled nil))
-                                (unless (or (integerp event)
-                                            (memq (car event)
-                                                  '(switch-frame select-window))
-                                            (eq (car event)
-                                                'scroll-bar-movement))
-                                  (setq pos (widget-event-point event))
-                                  (if (and pos
-                                           (eq (get-char-property pos 'button)
-                                               button))
-                                      (when face
-                                        (overlay-put overlay
-                                                     'face pressed-face)
-                                        (overlay-put overlay
-                                                     'mouse-face pressed-face))
-                                    (overlay-put overlay
-                                                 'face face)
-                                    (overlay-put overlay
-                                                 'mouse-face mouse-face)))))))
+                        (unless (widget-apply button :mouse-down-action event)
+                          (let ((track-mouse t))
+                            (while (not (widget-button-release-event-p event))
+                              (setq event (read--potential-mouse-event))
+                              (when (and mouse-1 (mouse-movement-p event))
+                                (push event unread-command-events)
+                                (setq event oevent)
+                                (throw 'button-press-cancelled nil))
+                              (unless (or (integerp event)
+                                          (memq (car event)
+                                                '(switch-frame select-window))
+                                          (eq (car event)
+                                              'scroll-bar-movement))
+                                (setq pos (widget-event-point event))
+                                (if (and pos
+                                         (eq (get-char-property pos 'button)
+                                             button))
+                                    (when face
+                                      (overlay-put overlay
+                                                   'face pressed-face)
+                                      (overlay-put overlay
+                                                   'mouse-face pressed-face))
+                                  (overlay-put overlay
+                                               'face face)
+                                  (overlay-put overlay
+                                               'mouse-face mouse-face))))))
 
 		        ;; When mouse is released over the button, run
 		        ;; its action function.
@@ -1275,8 +1266,6 @@ If nothing was called, return non-nil."
 	    ;; command to run, and check whether it is bound to an
 	    ;; up event.
             (cond
-             ((eq (car event) 'touchscreen-begin)
-              (setq command 'touch-screen-handle-touch))
              (mouse-1 (cond ((setq command	;down event
                                    (lookup-key widget-global-map [down-mouse-1]))
                              (setq up nil))

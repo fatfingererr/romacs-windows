@@ -1,0 +1,5 @@
+## Observable by a package
+
+| # | mechanism | GNU | romacs | why |
+|---|---|---|---|---|
+| LISP-ETC-CHARSETS | Unreferenced charset map files in `etc/charsets/` | Ships 131 `.map` files in `etc/charsets/` generated from `admin/charsets/mapfiles/`, including 23 files (`CP10007.map`, `IBM037.map`, `IBM1004.map`, `IBM1026.map`, `IBM420.map`, `IBM423.map`, `IBM424.map`, `IBM500.map`, `IBM856.map`, `IBM868.map`, `IBM870.map`, `IBM871.map`, `IBM875.map`, `IBM880.map`, `IBM891.map`, `IBM903.map`, `IBM904.map`, `IBM905.map`, `IBM918.map`, `JOHAB.map`, `KOI-8.map`, `KSC5636.map`, `TIS-620.map`) not referenced by `mule-conf.el` or any bundled Lisp/test | The 23 unreferenced `.map` files are deleted; all 108 `.map` files referenced by `lisp/international/mule-conf.el` (plus `etc/charsets/README`) remain | **Package-observable:** a third-party `define-charset` passing `:map` naming one of the 23 deleted files (such as `"JOHAB"` or `"IBM037"`) cannot load it from `charset-map-path`. No bundled charset, coding system, or test reads those 23 files | <!-- symbols: charset-map-path, define-charset -->

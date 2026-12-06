@@ -418,7 +418,6 @@
   (xml . [nil nil "XML parser"])
   (xref . [(1 7 0) nil "Cross-referencing commands"])
   (xscheme . [nil nil "run MIT Scheme under Emacs"])
-  (xwidget . [nil nil "api functions for xwidgets"])
   (yaml-ts-mode . [nil nil "tree-sitter support for YAML"])
   (yank-media . [nil nil "Yanking images and HTML"])
   (yenc . [nil nil "elisp native yenc decoder"])

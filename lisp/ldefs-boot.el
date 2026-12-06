@@ -26298,120 +26298,6 @@ holds a keymap.
 (register-definition-prefixes "tool-bar" '("modifier-bar-" "secondary-tool-bar-map" "toggle-tool-bar-mode-from-frame" "tool-bar-"))
 
 
-;;; Generated autoloads from touch-screen.el
-
-(autoload 'touch-screen-hold "touch-screen"
-"Handle a long press EVENT.
-Ding and select the window at EVENT, then activate the mark.  If
-`touch-screen-word-select' is enabled, try to select the whole
-word around EVENT; otherwise, set point to the location of EVENT.
-
-(fn EVENT)" t)
-(autoload 'touch-screen-translate-touch "touch-screen"
-"Translate touch screen events into a sequence of mouse events.
-PROMPT is the prompt string given to `read-key-sequence', or nil
-if this function is being called from the keyboard command loop.
-Value is a new key sequence.
-
-Read the touch screen event within `current-key-remap-sequence'
-and give it to `touch-screen-handle-touch'.  Return any key
-sequence signaled.
-
-If `touch-screen-handle-touch' does not signal for an event to be
-returned after the last element of the key sequence is read,
-continue reading touch screen events until
-`touch-screen-handle-touch' signals.  Return a sequence
-consisting of the first event encountered that is not a touch
-screen event.
-
-In addition to non-touchscreen events read, key sequences
-returned may contain any one of the following events:
-
-  (touchscreen-scroll WINDOW DX DY)
-
-where WINDOW specifies a window to scroll, and DX and DY are
-integers describing how many pixels to be scrolled horizontally
-and vertically,
-
-  (touchscreen-hold POSN)
-  (touchscreen-drag POSN)
-
-where POSN is the position of the long-press or touchpoint
-motion,
-
-  (touchscreen-restart-drag POSN)
-
-where POSN is the position of the tap,
-
-  (down-mouse-1 POSN)
-  (drag-mouse-1 POSN)
-
-where POSN is the position of the mouse button press or click,
-
-  (mouse-1 POSN)
-  (mouse-2 POSN)
-
-where POSN is the position of the mouse click, either `mouse-2'
-if POSN is on a link or a button, or `mouse-1' otherwise.
-
-(fn PROMPT)")
-(autoload 'touch-screen-track-tap "touch-screen"
-"Track a single tap starting from EVENT.
-EVENT should be a `touchscreen-begin' event.
-
-Read touch screen events until a `touchscreen-end' event is
-received with the same ID as in EVENT.  If UPDATE is non-nil and
-a `touchscreen-update' event is received in the mean time and
-contains a touch point with the same ID as in EVENT, call UPDATE
-with that event and DATA.
-
-If THRESHOLD is non-nil, enforce a threshold of movement that is
-either itself or 10 pixels when it is not a number.  If the
-aforementioned touch point moves beyond that threshold on any
-axis, return nil immediately, and further resume mouse event
-translation for the touch point at hand.
-
-Return nil immediately if any other kind of event is received;
-otherwise, return t once the `touchscreen-end' event arrives.
-
-(fn EVENT &optional UPDATE DATA THRESHOLD)")
-(autoload 'touch-screen-track-drag "touch-screen"
-"Track a single drag starting from EVENT.
-EVENT should be a `touchscreen-begin' event.
-
-Read touch screen events until a `touchscreen-end' event is
-received with the same ID as in EVENT.  For each
-`touchscreen-update' event received in the mean time containing a
-touch point with the same ID as in EVENT, call UPDATE with the
-touch point in event and DATA, once the touch point has moved
-significantly by at least 5 pixels from where it was in EVENT.
-
-Return nil immediately if any other kind of event is received;
-otherwise, return either t or `no-drag' once the
-`touchscreen-end' event arrives; return `no-drag' returned if the
-touch point in EVENT did not move significantly, and t otherwise.
-
-(fn EVENT UPDATE &optional DATA)")
-(autoload 'touch-screen-inhibit-drag "touch-screen"
-"Inhibit subsequent `touchscreen-drag' events from being sent.
-Prevent `touchscreen-drag' and translated mouse events from being
-sent until the touch sequence currently being translated ends.
-Must be called from a command bound to a `touchscreen-hold' or
-`touchscreen-drag' event.")
-(autoload 'touch-screen-last-drag-position "touch-screen"
-"Return the last attested position of the current touch screen tool.
-Value is a pair of integers (X . Y) representing the pixel
-position of the said tool relative to the frame where it was
-placed (not the selected frame), or nil if this function was
-not invoked after the generation of a `mouse-movement' or
-`down-mouse-1' event by touch screen event translation.
-
-This function must be consulted in preference to
-`mouse-absolute-pixel-position' if the latter is required in any
-command that handles `mouse-movement' or `down-mouse-1' events.")
-(register-definition-prefixes "touch-screen" '("touch-screen-"))
-
-
 ;;; Generated autoloads from emacs-lisp/tq.el
 
 (autoload 'tq-create "tq"
@@ -31276,23 +31162,6 @@ to control which program to use when looking for matches.
 ;;; Generated autoloads from progmodes/xscheme.el
 
 (register-definition-prefixes "xscheme" '("exit-scheme-interaction-mode" "global-set-scheme-interaction-buffer" "local-" "reset-scheme" "run-scheme" "scheme-" "start-scheme" "xscheme-"))
-
-
-;;; Generated autoloads from xwidget.el
-
-(autoload 'xwidget-webkit-browse-url "xwidget"
-"Ask xwidget-webkit to browse URL.
-NEW-SESSION specifies whether to create a new xwidget-webkit session.
-Interactively, URL defaults to the string looking like a url around point.
-
-(fn URL &optional NEW-SESSION)" t)
-(autoload 'xwidget-webkit-bookmark-jump-handler "xwidget"
-"Jump to the web page bookmarked by the bookmark record BOOKMARK.
-If `xwidget-webkit-bookmark-jump-new-session' is non-nil, create
-a new xwidget-webkit session, otherwise use an existing session.
-
-(fn BOOKMARK)")
-(register-definition-prefixes "xwidget" '("xwidget-"))
 
 
 ;;; Generated autoloads from textmodes/yaml-ts-mode.el
