@@ -368,7 +368,7 @@
                        '("/work/new" "/work/old")))))))
 
 (ert-deftest romacs-agent-index-window-keeps-waiting-child-and-older-waiting-root ()
-  "Attention-first window keeps waiting children under settled parents and older waiting roots."
+  "Attention-first window returns waiting children and older waiting roots; default board stays root-only."
   (romacs-agent-index-tests--with-no-sqlite
     (let* ((parent (romacs-agent-index-tests--seed root 30 'claude 'idle :settled -1 :status "idle" :project "waiting"))
            (child (romacs-agent-index-tests--seed root 31 'codex 'waiting-approval :status "ask" :project "waiting"
@@ -381,15 +381,19 @@
             (dotimes (i 65)
               (romacs-agent-index-tests--seed root (+ i 100) 'claude 'idle :status "idle"
                                               :project "recent" :at (+ 1700000100 i)))
+            (let ((windowed (romacs-agent-summary nil romacs-agent-log-local 64)))
+              (should (eq (romacs-agent-summary-state-key
+                           (cl-find (romacs-agent-id child) windowed
+                                    :key #'romacs-agent-summary-id :test #'equal))
+                          'approval)))
             (with-temp-buffer
               (romacs-agent-board-mode)
               (romacs-agent-board--redraw t)
-              (let ((waiting (cl-find (romacs-agent-id child) (romacs-list-shown-rows)
-                                      :key (lambda (r) (plist-get r :id)) :test #'equal))
-                    (order (cl-loop for row in (romacs-list-shown-rows)
+              (let ((order (cl-loop for row in (romacs-list-shown-rows)
                                     when (eq (plist-get row :kind) 'thread) collect (plist-get row :cwd))))
-                (should (eq (plist-get waiting :key) 'approval))
-                (should (member "/work/needs-approval" (seq-take order 2))))))
+                (should-not (cl-find (romacs-agent-id child) (romacs-list-shown-rows)
+                                     :key (lambda (r) (plist-get r :id)) :test #'equal))
+                (should (equal (car order) "/work/needs-approval")))))
         (mapc #'delete-process procs)))))
 
 (ert-deftest romacs-agent-index-watcher-and-archive-gate ()

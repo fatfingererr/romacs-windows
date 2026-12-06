@@ -4,14 +4,16 @@
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
 ;;; Commentary:
-;; The agent board: every unsettled agent session across all projects in
-;; one flat todo-like list, ordered by what needs the user first and then
-;; newest first, with delegated threads folded under their parent and a
-;; subtle second-line subtitle for each session's project, activity, and
-;; model.  Settling a thread (`s') acknowledges it like completing a todo:
-;; it moves to the Settled view (`M-RET') until brought back or active
-;; again.  Harness transcripts count as settled and follow settled
-;; threads there.
+;; The agent board: every unsettled root agent session across all
+;; projects in one flat todo drawer, ordered by what needs the user
+;; first and then newest first, with a calm second-line subtitle for
+;; each session's project, activity or worker rollup, and model.
+;; Delegated children stay inside their parent chat (and remain
+;; reachable flat via `parent:ID' drill-down).  Settling a thread (`s')
+;; acknowledges it like completing a todo and pushes it onto a local
+;; undo stack (`u'): it moves to the Settled view (`M-RET') until
+;; brought back or active again, never promoting its children.  Harness
+;; transcripts count as settled and follow settled threads there.
 ;;
 ;; By default on graphic displays (`romacs-agent-board-display'),
 ;; `romacs-agents' (`C-x C-a a') opens the board as a floating glass side
@@ -59,7 +61,7 @@
   :group 'romacs-agent)
 
 (defface romacs-agent-board-settled '((t :inherit romacs-popup-also))
-  "A settled or context thread's title, quieter than active items yet legible."
+  "A settled or idle thread's title, quieter than active items yet legible."
   :group 'romacs-agent)
 
 (defface romacs-agent-board-filter '((t :inherit romacs-popup-key))
@@ -102,7 +104,7 @@ always takes precedence."
 
 (defvar-local romacs-agent-board--settled nil "Non-nil: the Settled view shows.")
 (defvar-local romacs-agent-board--words nil "Filter terms every thread shown matches, or nil.")
-(defvar-local romacs-agent-board--folds nil "Session id -> `open' or `closed', as the user left it.")
+(defvar-local romacs-agent-board--settled-undo nil "Stack of recently settled session ID lists for undo.")
 (defvar-local romacs-agent-board--all-history nil "Every transcript shows in Settled, not only the newest slice.")
 (defvar-local romacs-agent-board--window-size nil "Current unloaded root window size, growing as the user scrolls.")
 (defvar-local romacs-agent-board--more-sessions 0 "Unscanned older sessions beyond the current board window.")
@@ -110,34 +112,24 @@ always takes precedence."
 (defvar-local romacs-agent-board--last-rows nil "Rows rendered in the latest draw, for header counts.")
 (defconst romacs-agent-board--scroll-margin 8
   "Lines from the end of the board at which the next window loads automatically.")
+(defconst romacs-agent-board--context-threshold 60
+  "Minimum context fill percentage shown in a board item's subtitle.")
 
 (defun romacs-agent-board--view ()
   "The board's view, from its buffer's choices, for `romacs-agent-board-rows'."
-  (list :settled romacs-agent-board--settled :words romacs-agent-board--words
-        :folds (or romacs-agent-board--folds (setq romacs-agent-board--folds (make-hash-table :test #'equal)))
+  (list :settled romacs-agent-board--settled
+        :words romacs-agent-board--words
         :all-history romacs-agent-board--all-history))
 
 ;;; Rows
 
-(defvar romacs-agent-board--index nil
-  "While rows are made, the summaries by id and by parent id: (BY-ID . CHILDREN).")
-
-(defun romacs-agent-board--index-of (summaries)
-  "SUMMARIES by id, and by their parent's id (`romacs-agent-board--index')."
-  (let ((by-id (make-hash-table :test #'equal)) (children (make-hash-table :test #'equal)))
+(defun romacs-agent-board--children-of (summaries)
+  "Map each parent id in SUMMARIES to its direct child summaries."
+  (let ((children (make-hash-table :test #'equal)))
     (dolist (summary (reverse summaries))
-      (puthash (romacs-agent-summary-id summary) summary by-id)
       (when-let* ((parent (romacs-agent-summary-parent summary)))
         (push summary (gethash parent children))))
-    (cons by-id children)))
-
-(defun romacs-agent-board--parent (summary)
-  "The summary of the session SUMMARY was delegated by, when known, or nil."
-  (gethash (romacs-agent-summary-parent summary) (car romacs-agent-board--index)))
-
-(defun romacs-agent-board--children (summary)
-  "The summaries of the sessions SUMMARY delegated."
-  (gethash (romacs-agent-summary-id summary) (cdr romacs-agent-board--index)))
+    children))
 
 (defvar romacs-agent-board-source romacs-agent-log-local
   "Whose sessions the board shows and opens: this editor's or a remote's.")
@@ -216,66 +208,29 @@ When DISAMBIGUATE is non-nil, prepend its parent directory name."
                 (> (or (romacs-agent-summary-last-time a) 0) (or (romacs-agent-summary-last-time b) 0))
               (< x y))))))
 
-(defun romacs-agent-board--marks (sessions keys view)
-  "A table of each of SESSIONS to whether it shows in VIEW: `own' when its
-section and filter match, `context' when only a delegated descendant shows."
-  (let ((marks (make-hash-table :test #'eq)) (settled (and (plist-get view :settled) t)))
-    (cl-labels ((mark (session)
-                  (pcase (gethash session marks 'unknown)
-                    ('unknown
-                     (let ((own (and (eq (eq (gethash session keys) 'settled) settled)
-                                     (romacs-agent-board--matches-p session (plist-get view :words))))
-                           (under nil))
-                       (dolist (child (romacs-agent-board--children session))
-                         (when (mark child) (setq under t)))
-                       (puthash session (cond (own 'own) (under 'context)) marks)))
-                    (value value))))
-      (mapc #'mark sessions))
-    marks))
+(defun romacs-agent-board--parent-filter-p (words)
+  "Whether filter WORDS include an explicit `parent:ID' drill-down."
+  (and (cl-some (lambda (word) (string-prefix-p "parent:" word)) words) t))
 
-(defun romacs-agent-board--open-p (session children keys view)
-  "Whether SESSION's CHILDREN show under it: as the user left it, else
-while filtering or while one of them wants the user or works."
-  (pcase (gethash (romacs-agent-summary-id session) (plist-get view :folds))
-    ('open t)
-    ('closed nil)
-    (_ (or (plist-get view :words)
-           (cl-some (lambda (child)
-                      (let ((key (gethash child keys)))
-                        (or (eq key 'failed) (memq key romacs-agent-ui--live-keys))))
-                    children)))))
+(defun romacs-agent-board--child-keys (session children keys)
+  "Unsettled state keys of SESSION's direct delegated children."
+  (if-let* ((direct (gethash (romacs-agent-summary-id session) children)))
+      (cl-loop for child in direct
+               for key = (gethash child keys)
+               unless (eq key 'settled)
+               collect key)
+    (cl-loop for row in (romacs-agent-summary-children-rows session)
+             for key = (plist-get row :key)
+             when (and (plist-get row :id) (not (eq key 'settled)))
+             collect key)))
 
-(defun romacs-agent-board--hidden-context-p (session marks)
-  "Whether SESSION is settled and only needed to reach visible children."
-  (and (eq (gethash session marks) 'context)
-       (eql (romacs-agent-summary-settled-seq session) romacs-agent--inactive-settlement)))
-
-(defun romacs-agent-board--shown-children (session marks)
-  "SESSION's marked children, with hidden parents skipped."
-  (mapcan (lambda (child)
-            (when (gethash child marks)
-              (if (romacs-agent-board--hidden-context-p child marks)
-                  (romacs-agent-board--shown-children child marks)
-                (list child))))
-          (romacs-agent-board--children session)))
-
-(defun romacs-agent-board--thread (session depth keys marks view labels)
-  "SESSION's row, DEPTH deep, then its visible delegated rows in VIEW.
-KEYS holds state keys, MARKS visibility, LABELS project short names."
-  (let* ((children (romacs-agent-board--sorted (romacs-agent-board--shown-children session marks) keys))
-         (context (eq (gethash session marks) 'context))
-         (hidden (romacs-agent-board--hidden-context-p session marks))
-         (open (and children (or context (romacs-agent-board--open-p session children keys view))))
-         (rows (and open (mapcan (lambda (child)
-                                   (romacs-agent-board--thread child (if hidden depth (1+ depth)) keys marks view labels))
-                                 children)))
-         (cwd (romacs-agent-board--project (romacs-agent-summary-cwd session))))
-    (if hidden rows
-      (cons (list :kind 'thread :id (romacs-agent-summary-id session) :summary session
-                  :key (gethash session keys) :depth depth :open open :context context
-                  :cwd cwd :project (or (gethash cwd labels) (romacs-agent-board--short-project cwd))
-                  :children (mapcar (lambda (child) (gethash child keys)) children))
-            rows))))
+(defun romacs-agent-board--thread-row (session children keys labels)
+  "Flat board row plist for SESSION using CHILDREN, KEYS, and project LABELS."
+  (let ((cwd (romacs-agent-board--project (romacs-agent-summary-cwd session))))
+    (list :kind 'thread :id (romacs-agent-summary-id session) :summary session
+          :key (gethash session keys) :cwd cwd
+          :project (or (gethash cwd labels) (romacs-agent-board--short-project cwd))
+          :children (romacs-agent-board--child-keys session children keys))))
 
 (defun romacs-agent-board--history-text (item cwd)
   "Lower-case searchable text for transcript ITEM in project CWD."
@@ -308,33 +263,28 @@ KEYS holds state keys, MARKS visibility, LABELS project short names."
 
 (defun romacs-agent-board--prepare (sessions history)
   "Index SESSIONS, sort roots across all projects, and compute project labels."
-  (let* ((index (romacs-agent-board--index-of sessions))
-         (romacs-agent-board--index index)
-         (keys (make-hash-table :test #'eq))
-         (settled 0)
-         cwds roots)
+  (let ((children (romacs-agent-board--children-of sessions))
+        (keys (make-hash-table :test #'eq))
+        cwds)
     (dolist (session sessions)
-      (let ((key (romacs-agent-summary-state-key session)))
-        (puthash session key keys)
-        (when (eq key 'settled) (cl-incf settled))
-        (push (romacs-agent-board--project (romacs-agent-summary-cwd session)) cwds)))
+      (puthash session (romacs-agent-summary-state-key session) keys)
+      (push (romacs-agent-board--project (romacs-agent-summary-cwd session)) cwds))
     (dolist (item history)
       (push (romacs-agent-board--project (plist-get item :cwd)) cwds))
-    (dolist (session (romacs-agent-board--sorted sessions keys))
-      (unless (romacs-agent-board--parent session)
-        (push session roots)))
-    (list sessions index keys (nreverse roots) history (romacs-agent-board--project-labels cwds)
-          (+ settled (length history)))))
+    (let* ((sorted (romacs-agent-board--sorted sessions keys))
+           (roots (seq-filter (lambda (session) (null (romacs-agent-summary-parent session))) sorted)))
+      (list sorted children keys roots history (romacs-agent-board--project-labels cwds)))))
 
 (defun romacs-agent-board--listing-rows (listing view)
   "Project a prepared LISTING into flat rows for VIEW."
-  (pcase-let* ((`(,sessions ,romacs-agent-board--index ,keys ,roots ,history ,labels ,_settled) listing)
-               (marks (romacs-agent-board--marks sessions keys view))
-               (settled-view (plist-get view :settled))
-               (threads (mapcan (lambda (root)
-                                  (when (gethash root marks)
-                                    (romacs-agent-board--thread root 0 keys marks view labels)))
-                                roots)))
+  (pcase-let* ((`(,sessions ,children ,keys ,roots ,history ,labels) listing)
+               (words (plist-get view :words))
+               (settled-view (and (plist-get view :settled) t))
+               (pool (if (romacs-agent-board--parent-filter-p words) sessions roots))
+               (threads (cl-loop for session in pool
+                                 when (and (eq (eq (gethash session keys) 'settled) settled-view)
+                                           (romacs-agent-board--matches-p session words))
+                                 collect (romacs-agent-board--thread-row session children keys labels))))
     (append threads
             (when settled-view
               (or (romacs-agent-board--history-rows history view labels)
@@ -343,9 +293,10 @@ KEYS holds state keys, MARKS visibility, LABELS project short names."
 
 (defun romacs-agent-board-rows (sessions history view)
   "The board's flat rows for SESSIONS and HISTORY in VIEW.
-Active view lists all unsettled root sessions across projects ordered by
-urgency then recency, with delegated sessions folded under their parent.
-Settled view lists settled sessions followed by harness transcripts.
+Active view lists unsettled root sessions across projects ordered by
+urgency then recency; Settled view lists settled root sessions followed
+by harness transcripts.  An explicit `parent:ID' filter term in VIEW's
+:words lists that parent's delegated children flat.
 Each row is a plist of :kind (`thread', `history', `more', or `reading'),
 :id, and for threads/history :project and :cwd."
   (romacs-agent-board--listing-rows (romacs-agent-board--prepare sessions history) view))
@@ -358,7 +309,9 @@ Each row is a plist of :kind (`thread', `history', `more', or `reading'),
     (let* ((state (romacs-agent-ui--state-of key (romacs-agent-summary-watch-unit (plist-get row :summary))))
            (word (nth 2 state)))
       (if romacs-agent-glyphs
-          (let ((mark (romacs-agent-ui--mark (romacs-agent-ui--chip-kind key))))
+          (let ((mark (if (eq key 'settled)
+                          (propertize (romacs-agent-glyph 'board-settled) 'face 'romacs-agent-dim)
+                        (romacs-agent-ui--mark (romacs-agent-ui--chip-kind key)))))
             (if word (propertize mark 'help-echo word) mark))
         (romacs-agent-ui--label state)))))
 
@@ -370,36 +323,59 @@ Each row is a plist of :kind (`thread', `history', `more', or `reading'),
                                   romacs-agent-ui--states)))))
 
 (defun romacs-agent-board-title (row)
-  "ROW's title: softer when settled or context, bold unread, full on hover."
+  "ROW's title: bold unread, crisp active, softer when idle or settled."
   (let* ((summary (plist-get row :summary))
+         (key (plist-get row :key))
          (text (or (romacs-agent-summary-title summary) "")))
     (propertize text
                 'help-echo text
-                'face (cond ((or (plist-get row :context) (eq (plist-get row :key) 'settled)) 'romacs-agent-board-settled)
+                'face (cond ((eq key 'settled) 'romacs-agent-board-settled)
                             ((romacs-agent--unseen-p (romacs-agent-summary-seen-seq summary)
                                                      (romacs-agent-summary-done-seq summary))
                              'romacs-agent-unread)
+                            ((memq key '(idle ended detached)) 'romacs-agent-board-settled)
                             (t 'default)))))
 
+(defun romacs-agent-board--status-word (row)
+  "Short semantic status cue for ROW when glyph mode hides the state word."
+  (when romacs-agent-glyphs
+    (pcase (plist-get row :key)
+      ('approval (propertize "approval" 'face 'romacs-agent-approval))
+      ('question (propertize "question" 'face 'romacs-agent-approval))
+      ('failed (propertize "failed" 'face 'romacs-agent-error))
+      ('watching (let* ((unit (romacs-agent-summary-watch-unit (plist-get row :summary)))
+                        (label (and unit (nth 2 (romacs-agent-ui--state-of 'watching unit)))))
+                   (propertize (or label "watching") 'face 'romacs-agent-running)))
+      ('working (propertize "working" 'face 'romacs-agent-running)))))
+
 (defun romacs-agent-board-doing (row)
-  "What ROW's folded threads are doing, else the tool its turn runs."
-  (or (when-let* ((children (plist-get row :children))
-                  ((not (plist-get row :open))))
-        (if romacs-agent-glyphs
-            (or (romacs-agent-ui--kind-counts children)
-                (propertize (format "%s%d" (romacs-agent-glyph 'board-threads) (length children))
-                            'face 'romacs-agent-board-meta))
-          (romacs-agent-ui--rollup children)))
-      (and (eq (plist-get row :key) 'working)
-           (when-let* ((tool (romacs-agent-summary-active-tool (plist-get row :summary))))
-             (propertize (romacs-agent-ui--tool-name tool) 'face 'romacs-agent-running)))))
+  "ROW's worker rollup, active tool, or concise status cue."
+  (let ((children (plist-get row :children)))
+    (or (and children
+             (if romacs-agent-glyphs
+                 (romacs-agent-ui--kind-counts children)
+               (romacs-agent-ui--rollup children)))
+        (and (eq (plist-get row :key) 'working)
+             (when-let* ((tool (romacs-agent-summary-active-tool (plist-get row :summary))))
+               (propertize (romacs-agent-ui--tool-name tool) 'face 'romacs-agent-running)))
+        (and children romacs-agent-glyphs
+             (let ((n (length children)))
+               (propertize (format "%s %d" (romacs-agent-glyph 'delegate) n)
+                           'face 'romacs-agent-board-meta
+                           'help-echo (format "%d delegated thread%s" n (if (= n 1) "" "s")))))
+        (romacs-agent-board--status-word row))))
 
 (defun romacs-agent-board-context (row)
-  "How full ROW's context is."
+  "How full ROW's context is when it meets the display threshold.
+Returns nil below `romacs-agent-board--context-threshold' percent."
   (when-let* ((summary (plist-get row :summary))
-              (share (romacs-agent-ui--context-share (romacs-agent-summary-context-used summary)
-                                                     (romacs-agent-summary-context-window summary))))
-    (propertize share 'face 'romacs-agent-board-meta)))
+              (used (romacs-agent-summary-context-used summary))
+              (window (romacs-agent-summary-context-window summary))
+              ((and (numberp used) (numberp window) (> window 0)))
+              (pct (round (* 100.0 (/ used (float window)))))
+              ((>= pct romacs-agent-board--context-threshold)))
+    (propertize (format "%d%%" pct)
+                'face (if (>= pct 85) 'warning 'romacs-agent-board-meta))))
 
 (defun romacs-agent-board-instance (row)
   "ROW's harness and model; its account on hover."
@@ -456,9 +432,6 @@ Each row is a plist of :kind (`thread', `history', `more', or `reading'),
 
 ;;; Lines (2-line todo cards)
 
-(defconst romacs-agent-board--max-indent-depth 6
-  "Deepest indent for delegated threads (2 columns per level).")
-
 (defun romacs-agent-board--align-pad (text col &optional align-col)
   "Pad TEXT to width COL, snapping visually to ALIGN-COL (default COL)."
   (let ((n (max 1 (- col (string-width text)))))
@@ -475,76 +448,48 @@ Each row is a plist of :kind (`thread', `history', `more', or `reading'),
             (propertize (make-string gap ?\s) 'display `(space :align-to (- right ,target)))
             right)))
 
-(defun romacs-agent-board--fold-mark (row)
-  "ROW's fold mark, open or folded, or blank when it has no children."
-  (let ((blank (make-string (string-width (romacs-agent-glyph-padded 'board-open 'board-closed)) ?\s)))
-    (cond ((null (plist-get row :children)) blank)
-          ((plist-get row :open) (romacs-agent-glyph-padded 'board-open 'board-closed))
-          (t (romacs-agent-glyph-padded 'board-closed 'board-open)))))
-
 (defun romacs-agent-board--state-cell (row width)
   "State mark for ROW padded to WIDTH columns."
   (romacs-list-cell (romacs-agent-board-state row) width))
 
+(defun romacs-agent-board--live-cell (fn row width live)
+  "Format FN on ROW to WIDTH, marking it live when LIVE is non-nil."
+  (let ((cell (romacs-list-cell (funcall fn row) width)))
+    (if live (propertize cell 'romacs-list-live (list fn width)) cell)))
+
 (defun romacs-agent-board--thread-glyph-line (row width)
-  "Thread ROW with pixel-aligned HUD marks and tree guides, WIDTH cols wide."
+  "Thread ROW with 1-cell HUD mark, crisp title, and subtitle, WIDTH cols wide."
   (let* ((gutter (if romacs-list-selection-bar 1 0))
-         (depth (min (plist-get row :depth) romacs-agent-board--max-indent-depth))
-         (step (if (< width 46) 1 2))
-         (indent (max 0 (min (* step depth) (- width 26))))
          (live (eq (plist-get row :key) 'working))
+         (title-col 2)
          (time-w 4)
-         (has-children (plist-get row :children))
-         (guide (propertize (romacs-agent-glyph 'subagent) 'face 'romacs-agent-dim))
-         (lead1 (cond ((> depth 0)
-                       (let ((gcol (max 0 (+ 2 (- indent step)))))
-                         (concat (if (> gcol 0) (romacs-agent-board--align-pad "" gcol (+ gutter gcol)) "")
-                                 (if has-children (romacs-agent-board--fold-mark row) guide))))
-                      (t (romacs-agent-board--fold-mark row))))
-         (state-col (+ 2 indent))
-         (title-col (+ 5 indent))
-         (head (romacs-agent-board--align-pad
-                (concat (romacs-agent-board--align-pad lead1 state-col (+ gutter state-col))
-                        (or (romacs-agent-board-state row) ""))
-                title-col (+ gutter title-col)))
-         (title-w (max 8 (- width title-col time-w 2)))
-         (title (romacs-truncate (romacs-agent-board-title row) title-w))
-         (time (let ((cell (romacs-list-cell (romacs-agent-board--time-cell row) time-w)))
-                 (if live (propertize cell 'romacs-list-live (list #'romacs-agent-board--time-cell time-w)) cell)))
+         (head (romacs-agent-board--align-pad (or (romacs-agent-board-state row) "")
+                                              title-col (+ gutter title-col)))
+         (title (romacs-truncate (romacs-agent-board-title row) (max 8 (- width title-col time-w 2))))
+         (time (romacs-agent-board--live-cell #'romacs-agent-board--time-cell row time-w live))
          (line1 (romacs-agent-board--align-right (concat head title) time width 1))
-         (lead2 (if (> depth 0)
-                    (let ((gcol (max 0 (+ 2 (- indent step)))))
-                      (romacs-agent-board--align-pad
-                       (concat (if (> gcol 0) (romacs-agent-board--align-pad "" gcol (+ gutter gcol)) "") guide)
-                       title-col (+ gutter title-col)))
-                  (romacs-agent-board--align-pad "" title-col (+ gutter title-col))))
+         (lead2 (romacs-agent-board--align-pad "" title-col (+ gutter title-col)))
          (sub-w (max 8 (- width title-col 2)))
          (sub (if live
-                  (propertize (romacs-list-cell (romacs-agent-board--subtitle-text row) sub-w)
-                              'romacs-list-live (list #'romacs-agent-board--subtitle-text sub-w))
+                  (romacs-agent-board--live-cell #'romacs-agent-board--subtitle-text row sub-w t)
                 (romacs-truncate (romacs-agent-board--subtitle-text row) sub-w))))
     (concat line1 "\n" lead2 sub)))
 
 (defun romacs-agent-board--thread-plain-line (row width)
-  "Thread ROW rendered as plain text (when `romacs-agent-glyphs' is nil)."
+  "Thread ROW rendered as plain text when `romacs-agent-glyphs' is nil."
   (let* ((lead (if romacs-list-selection-bar "" " "))
-         (indent (make-string (* 2 (min (plist-get row :depth) romacs-agent-board--max-indent-depth)) ?\s))
-         (fold (romacs-agent-board--fold-mark row))
          (state-w (romacs-agent-board-state-width))
-         (head (concat lead indent fold " " (romacs-agent-board--state-cell row state-w) " "))
-         (head-w (string-width head))
+         (head (concat lead (romacs-agent-board--state-cell row state-w) " "))
          (live (eq (plist-get row :key) 'working))
          (time-w 4)
-         (title-w (max 8 (- width head-w 1 time-w)))
-         (time-cell (let ((cell (romacs-list-cell (romacs-agent-board--time-cell row) time-w)))
-                      (if live (propertize cell 'romacs-list-live (list #'romacs-agent-board--time-cell time-w)) cell)))
-         (line1 (concat head (romacs-list-cell (romacs-agent-board-title row) title-w) " " time-cell))
-         (sub-lead (concat lead indent (make-string (min (- head-w (length lead) (length indent)) 6) ?\s)))
+         (title-w (max 8 (- width (string-width head) 1 time-w)))
+         (time (romacs-agent-board--live-cell #'romacs-agent-board--time-cell row time-w live))
+         (line1 (concat head (romacs-list-cell (romacs-agent-board-title row) title-w) " " time))
+         (sub-lead (concat lead "  "))
          (sub-w (max 8 (- width (string-width sub-lead))))
-         (sub-cell (let ((cell (romacs-list-cell (romacs-agent-board--subtitle-text row) sub-w)))
-                     (if live (propertize cell 'romacs-list-live (list #'romacs-agent-board--subtitle-text sub-w)) cell))))
+         (sub (romacs-agent-board--live-cell #'romacs-agent-board--subtitle-text row sub-w live)))
     (concat (if (<= (string-width line1) width) line1 (romacs-truncate line1 width))
-            "\n" sub-lead sub-cell)))
+            "\n" sub-lead sub)))
 
 (defun romacs-agent-board--thread-line (row width)
   "Thread ROW rendered as two lines WIDTH columns wide."
@@ -557,29 +502,25 @@ Each row is a plist of :kind (`thread', `history', `more', or `reading'),
   (let* ((gutter (if romacs-list-selection-bar 1 0))
          (item (plist-get row :item))
          (glyph (propertize (romacs-agent-glyph 'board-history) 'face 'romacs-agent-dim))
-         (title-col (if romacs-agent-glyphs 5 (+ (if romacs-list-selection-bar 2 3) (romacs-agent-board-state-width) 1)))
+         (title-col (if romacs-agent-glyphs 2 (+ (if romacs-list-selection-bar 0 1) (romacs-agent-board-state-width) 1)))
          (head (if romacs-agent-glyphs
-                   (romacs-agent-board--align-pad
-                    (concat (romacs-agent-board--align-pad " " 2 (+ gutter 2)) glyph)
-                    title-col (+ gutter title-col))
-                 (concat (if romacs-list-selection-bar "  " "   ")
+                   (romacs-agent-board--align-pad glyph title-col (+ gutter title-col))
+                 (concat (if romacs-list-selection-bar "" " ")
                          (romacs-list-cell glyph (romacs-agent-board-state-width)) " ")))
-         (time-w 4)
          (raw-title (or (plist-get item :title) ""))
-         (title (propertize (romacs-truncate raw-title (max 8 (- width title-col time-w 2)))
+         (title (propertize (romacs-truncate raw-title (max 8 (- width title-col 6)))
                             'face 'romacs-agent-board-settled 'help-echo raw-title))
          (age (romacs-agent-board--right-cell
-               (propertize (romacs-agent-ui--ago (plist-get item :mtime)) 'face 'romacs-popup-also)
-               time-w))
+               (propertize (romacs-agent-ui--ago (plist-get item :mtime)) 'face 'romacs-popup-also) 4))
          (line1 (romacs-agent-board--align-right (concat head title) age width 1))
          (sub-lead (if romacs-agent-glyphs
                        (romacs-agent-board--align-pad "" title-col (+ gutter title-col))
-                     (make-string (min title-col 6) ?\s)))
+                     (concat (if romacs-list-selection-bar "" " ") "  ")))
          (harness (when-let* ((h (plist-get item :harness))) (propertize (format "%s" h) 'face 'romacs-agent-board-meta)))
          (project (when-let* ((p (plist-get row :project)))
                     (propertize p 'face 'romacs-agent-board-project 'help-echo (plist-get row :cwd))))
          (sub (mapconcat #'identity (delq nil (list project harness)) (propertize " · " 'face 'romacs-agent-board-meta))))
-    (concat line1 "\n" sub-lead (romacs-truncate sub (max 8 (- width title-col 2))))))
+    (concat line1 "\n" sub-lead (romacs-truncate sub (max 8 (- width (string-width sub-lead) 2))))))
 
 (defun romacs-agent-board--line (row width)
   "ROW as one or two lines WIDTH columns wide."
@@ -613,13 +554,13 @@ Each row is a plist of :kind (`thread', `history', `more', or `reading'),
   "Fixed 1-line header WIDTH columns wide: title, filter, and counts."
   (let* ((machine (and (not (eq romacs-agent-board--drawn-source 'drawing))
                        (romacs-agent-board-source-machine (or romacs-agent-board--drawn-source romacs-agent-board-source))))
-         (title (concat " " (propertize (if romacs-agent-board--settled "Settled" "Agents")
-                                        'face 'romacs-agent-board-header)
-                        (if machine (propertize (concat " · " machine) 'face 'romacs-popup-also) "")
-                        (if romacs-agent-board--words
-                            (concat "  " (propertize (concat "/ " (string-join romacs-agent-board--words " "))
-                                                     'face 'romacs-agent-board-filter))
-                          "")))
+         (raw-title (concat " " (propertize (if romacs-agent-board--settled "Settled" "Agents")
+                                            'face 'romacs-agent-board-header)
+                            (if machine (propertize (concat " · " machine) 'face 'romacs-popup-also) "")
+                            (if romacs-agent-board--words
+                                (concat "  " (propertize (concat "/ " (string-join romacs-agent-board--words " "))
+                                                         'face 'romacs-agent-board-filter))
+                              "")))
          (rows romacs-agent-board--last-rows)
          (count (cl-count-if (lambda (r) (memq (plist-get r :kind) '(thread history))) rows))
          (rollup (unless romacs-agent-board--settled
@@ -628,11 +569,12 @@ Each row is a plist of :kind (`thread', `history', `more', or `reading'),
                          (romacs-agent-ui--kind-counts keys)
                        (romacs-agent-ui--rollup keys)))))
          (summary (propertize (number-to-string count) 'face 'romacs-popup-also))
-         (right (concat (if rollup (concat rollup (propertize " · " 'face 'romacs-agent-dim)) "") summary)))
+         (right (concat (if rollup (concat rollup (propertize " · " 'face 'romacs-agent-dim)) "") summary))
+         (title (romacs-truncate raw-title (max 8 (- width (string-width right) 3)))))
     (romacs-agent-board--align-right title right width 1)))
 
-(defun romacs-agent-board--footer-specs (row)
-  "Prioritized (COMMAND . LABEL) hints for ROW in the current view."
+(defun romacs-agent-board--footer-specs (row &optional finished)
+  "Prioritized (COMMAND . LABEL) hints for ROW and FINISHED count."
   (let ((kind (plist-get row :kind))
         (key (plist-get row :key))
         (hist-label (if romacs-agent-board--all-history "recent" "all")))
@@ -645,29 +587,35 @@ Each row is a plist of :kind (`thread', `history', `more', or `reading'),
                     '(romacs-agent-board-toggle-settled . "inbox")))
       (delq nil
             (list (when (memq key '(approval question)) '(romacs-agent-board-approve . "approve"))
-                  '(romacs-agent-board-open . "open")
-                  '(romacs-agent-board-settle . "settle")
+                  (when row '(romacs-agent-board-open . "open"))
+                  (when (eq kind 'thread) '(romacs-agent-board-settle . "settle"))
+                  (when (and finished (> finished 0))
+                    (cons 'romacs-agent-board-settle-finished (format "settle %d" finished)))
                   '(romacs-agent-board-toggle-settled . "settled")
+                  (when romacs-agent-board--settled-undo '(romacs-agent-board-undo-settle . "undo"))
                   '(romacs-agent-board-filter . "filter")
                   '(romacs-agent-board-new . "new"))))))
 
-(defun romacs-agent-board--footer-string (width row)
-  "Pinned 1-line footer WIDTH columns wide for ROW, dropping low-priority hints."
+(defun romacs-agent-board--footer-string (width row finished)
+  "Pinned 1-line footer WIDTH columns wide for ROW and FINISHED count."
   (let* ((close (romacs-key-hints '((quit-window . "close")) 'romacs-popup-also))
          (limit (max 8 (- width (string-width close) 3)))
-         (left (romacs-key-hints (romacs-agent-board--footer-specs row) 'romacs-popup-also limit "  ")))
+         (left (romacs-key-hints (romacs-agent-board--footer-specs row finished) 'romacs-popup-also limit "  ")))
     (romacs-agent-board--align-right (concat " " left) close width 1)))
 
 (defun romacs-agent-board--footer ()
   "Cached pinned bottom footer for the board's `mode-line-format'."
   (let* ((row (romacs-list-row))
          (width (or romacs-list--width 55))
+         (finished (if romacs-agent-board--settled 0
+                     (length (romacs-agent-board--finished romacs-agent-board--last-rows))))
+         (undo (and romacs-agent-board--settled-undo t))
          (key (list romacs-agent-board--settled romacs-agent-board--all-history
-                    (plist-get row :kind) (plist-get row :key) width)))
+                    finished undo (plist-get row :kind) (plist-get row :key) width)))
     (unless (and (equal key (car romacs-agent-board--footer-cache))
                  (eql (cadr romacs-agent-board--footer-cache) (romacs--keymap-generation)))
       (setq romacs-agent-board--footer-cache
-            (list key (romacs--keymap-generation) (romacs-agent-board--footer-string width row))))
+            (list key (romacs--keymap-generation) (romacs-agent-board--footer-string width row finished))))
     (nth 2 romacs-agent-board--footer-cache)))
 
 ;;; Drawing
@@ -858,37 +806,6 @@ all transcripts."
   "Session ID, loaded first when it is not."
   (romacs-agent-get id))
 
-(defun romacs-agent-board--fold (open)
-  "Show delegated threads under this one when OPEN is t, hide when nil,
-or flip when `toggle'."
-  (let ((row (romacs-list-row)))
-    (unless (plist-get row :children)
-      (when-let* ((summary (plist-get row :summary))
-                  (parent (romacs-agent-summary-parent summary))
-                  ((romacs-list--find parent)))
-        (setq row (list :id parent :open t :children t))))
-    (unless (plist-get row :children) (user-error "No threads under this one"))
-    (puthash (plist-get row :id)
-             (if (if (eq open 'toggle) (not (plist-get row :open)) open) 'open 'closed)
-             (plist-get (romacs-agent-board--view) :folds))
-    (romacs-agent-board--redraw)
-    (romacs-list-goto (plist-get row :id))))
-
-(defun romacs-agent-board-fold ()
-  "Fold or unfold the threads this one delegated."
-  (interactive nil romacs-agent-board-mode)
-  (romacs-agent-board--fold 'toggle))
-
-(defun romacs-agent-board-unfold ()
-  "Show the threads this one delegated."
-  (interactive nil romacs-agent-board-mode)
-  (romacs-agent-board--fold t))
-
-(defun romacs-agent-board-close-fold ()
-  "Hide the threads this one delegated, or its parent's."
-  (interactive nil romacs-agent-board-mode)
-  (romacs-agent-board--fold nil))
-
 (defun romacs-agent-board-approve ()
   "Allow the tool call this thread waits on; a question opens its chat."
   (interactive nil romacs-agent-board-mode)
@@ -920,23 +837,47 @@ or flip when `toggle'."
         (romacs-agent-history-resume (plist-get row :item) romacs-agent-board--here)
       (romacs-agent-resume (romacs-agent-board--session)))))
 
+(defun romacs-agent-board--live-workers-p (summary)
+  "Whether SUMMARY has any delegated worker still live."
+  (cl-some (lambda (child)
+             (and (plist-get child :id)
+                  (memq (plist-get child :key) romacs-agent-ui--live-keys)))
+           (romacs-agent-summary-children-rows summary)))
+
 (defun romacs-agent-board-settle ()
-  "Hide this thread in Settled until explicitly brought back with this key.
-A thread drawn settled is brought back, any other settled.  Say when its
-delegated tasks are still at work."
+  "Hide this thread in Settled until brought back, or restore a settled one.
+Push settled threads onto the local undo stack and warn when delegated
+tasks are still at work."
   (interactive nil romacs-agent-board-mode)
   (romacs-agent-board--acting)
   (let* ((row (romacs-list-row))
-         (summary (or (plist-get row :summary) (user-error "No thread on this line"))))
-    (unless (romacs-agent-settle-recorded (romacs-agent-summary-id summary) (eq (plist-get row :key) 'settled))
+         (summary (or (plist-get row :summary) (user-error "No thread on this line")))
+         (id (romacs-agent-summary-id summary))
+         (was-settled (eq (plist-get row :key) 'settled)))
+    (unless (romacs-agent-settle-recorded id was-settled)
+      (user-error "That thread is gone"))
+    (unless was-settled
+      (push (list id) romacs-agent-board--settled-undo))
+    (romacs-agent-board--redraw t)
+    (unless was-settled
+      (if (romacs-agent-board--live-workers-p summary)
+          (message "Delegated tasks are still at work. Their results will wait until you bring this thread back.")
+        (message "%s" (romacs-key-hint "Settled (\\[romacs-agent-board-undo-settle] to undo)"))))))
+
+(defun romacs-agent-board-undo-settle ()
+  "Restore the most recently settled thread or batch on this board."
+  (interactive nil romacs-agent-board-mode)
+  (romacs-agent-board--acting)
+  (unless romacs-agent-board--settled-undo
+    (user-error "Nothing to undo"))
+  (let* ((ids (pop romacs-agent-board--settled-undo))
+         (restored (cl-remove-if-not (lambda (id) (romacs-agent-settle-recorded id t)) ids)))
+    (unless restored
       (user-error "That thread is gone"))
     (romacs-agent-board--redraw t)
-    (when (and (not (eq (plist-get row :key) 'settled))
-               (cl-some (lambda (child)
-                          (and (plist-get child :id)
-                               (memq (plist-get child :key) romacs-agent-ui--live-keys)))
-                        (romacs-agent-summary-children-rows summary)))
-      (message "Delegated tasks are still at work. Their results will wait until you bring this thread back."))))
+    (romacs-list-goto (car restored))
+    (romacs-list-highlight)
+    (message "Restored %d thread%s" (length restored) (if (cdr restored) "s" ""))))
 
 (declare-function romacs-agent-adopt "romacs-agent-delegate" (child parent &optional steal))
 (declare-function romacs-agent-read-adoption "romacs-agent-delegate" (&optional child))
@@ -949,10 +890,9 @@ delegated tasks are still at work."
   (romacs-agent-board--redraw t))
 
 (defun romacs-agent-board--finished (rows)
-  "The ids of the threads of ROWS (top-level and delegated) with nothing going on."
+  "The ids of the threads of ROWS with nothing going on."
   (cl-loop for row in rows
            when (and (eq (plist-get row :kind) 'thread)
-                     (not (plist-get row :context))
                      (not (memq (plist-get row :key) romacs-agent-ui--live-keys))
                      (not (eq (plist-get row :key) 'settled)))
            collect (plist-get row :id)))
@@ -966,7 +906,11 @@ delegated tasks are still at work."
     (when (y-or-n-p (format "Settle %d finished thread%s? " (length finished) (if (cdr finished) "s" "")))
       (dolist (id finished)
         (romacs-agent-settle-recorded id))
-      (romacs-agent-board--redraw t))))
+      (push finished romacs-agent-board--settled-undo)
+      (romacs-agent-board--redraw t)
+      (message "%s" (romacs-key-hint
+                     (format "Settled %d thread%s (\\[romacs-agent-board-undo-settle] to undo)"
+                             (length finished) (if (cdr finished) "s" "")))))))
 
 (defun romacs-agent-board-new (&optional source)
   "Start a new thread on SOURCE, offering this item's project directory."
@@ -1065,9 +1009,6 @@ A parent:ID term matches threads directly delegated by session ID."
 (defvar-keymap romacs-agent-board-mode-map
   :doc "Keys of the agent board, besides `special-mode''s."
   :parent romacs-list-mode-map
-  "f" #'romacs-agent-board-unfold
-  "b" #'romacs-agent-board-close-fold
-  "TAB" #'romacs-agent-board-fold
   "RET" #'romacs-agent-board-open
   "a" #'romacs-agent-board-approve
   "A" #'romacs-agent-board-adopt
@@ -1076,6 +1017,7 @@ A parent:ID term matches threads directly delegated by session ID."
   "r" #'romacs-agent-board-resume
   "s" #'romacs-agent-board-settle
   "S" #'romacs-agent-board-settle-finished
+  "u" #'romacs-agent-board-undo-settle
   "c" #'romacs-agent-board-new
   "/" #'romacs-agent-board-filter
   "M-RET" #'romacs-agent-board-toggle-settled
