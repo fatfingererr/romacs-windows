@@ -348,13 +348,13 @@ fn child_frames_and_the_mini_window_show_no_line_numbers() {
     let width = "(list (line-number-display-width) (line-number-display-width 'columns))";
     for _ in 0..2 {
         let snapshot = vm.frame_snapshot(800, 600).unwrap();
-        // The root frame draws its window and the mini-window: one numbers.
+        // The root frame draws its window, then the mini-window: one numbers.
         let root: Vec<_> = snapshot.windows.iter().map(|w| w.snapshot.line_numbers.is_some()).collect();
-        assert_eq!((root.len(), root.iter().filter(|&&n| n).count()), (2, 1), "only the root window numbers its lines: {root:?}");
+        assert_eq!(root, vec![true, false], "only the root window numbers its lines");
         let child: Vec<_> = snapshot.children.iter().flat_map(|c| &c.windows).map(|w| w.snapshot.line_numbers.is_some()).collect();
         assert_eq!(child, vec![false], "the child frame numbers none");
     }
-    assert_ne!(vm.eval_source(width).unwrap().display().unwrap(), "(0 0.0)");
+    assert_eq!(vm.eval_source("(and (> (line-number-display-width) 0) (> (line-number-display-width 'columns) 0))").unwrap().display().unwrap(), "t");
     assert_eq!(vm.eval_source(&format!("(let ((old (selected-window))) (select-window (frame-root-window c) t) (prog1 {width} (select-window old t)))")).unwrap().display().unwrap(), "(0 0.0)");
     assert_eq!(vm.eval_source(&format!("(let ((old (selected-window))) (select-window (minibuffer-window) t) (prog1 {width} (select-window old t)))")).unwrap().display().unwrap(), "(0 0.0)");
 }
