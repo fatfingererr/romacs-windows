@@ -23110,6 +23110,7 @@ Do \\[describe-key] on the following bindings to discover what they do.
 In addition to any hooks its parent mode `text-mode' might have run,
 this mode runs the hook `sgml-mode-hook', as the final or penultimate
 step during initialization." t)
+(when (eq (symbol-function 'xml-mode) 'nxml-mode) (fmakunbound 'xml-mode))
 (autoload 'xml-mode "sgml-mode"
 "Major mode for editing XML documents.
 SGML mode with `sgml-xml-mode' on, whatever the file's prolog says.

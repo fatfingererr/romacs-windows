@@ -678,6 +678,11 @@ Do \\[describe-key] on the following bindings to discover what they do.
   (setq-local hs-c-start-regexp "<!--")
   (setq-local hs-forward-sexp-function #'sgml-skip-tag-forward))
 
+;; An image from before nxml-mode left aliases `xml-mode' to it; drop that
+;; alias so the autoload below installs and `nxml-mode' never loops.
+;;;###autoload
+(when (eq (symbol-function 'xml-mode) 'nxml-mode) (fmakunbound 'xml-mode))
+
 ;;;###autoload
 (define-derived-mode xml-mode sgml-mode "XML"
   "Major mode for editing XML documents.
