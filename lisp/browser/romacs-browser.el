@@ -149,8 +149,17 @@ A dead page keeps its last state until it is closed."
 
 (defun romacs-browser-wait-load (page &optional timeout)
   "Wait until PAGE's current load ends, and return its state.
-Waits at most TIMEOUT seconds when non-nil; C-g quits the wait."
+The current load is the last the session asked for (an open, a
+navigation, a move in history); a load the page starts itself, as a
+click on a link does, is not awaited: `romacs-browser-arm-navigation'
+hears that one.  Waits at most TIMEOUT seconds when non-nil; C-g quits
+the wait."
   (romacs-browser--wait page timeout))
+
+(defun romacs-browser-load-ended (page)
+  "PAGE's state when its current load (as `romacs-browser-wait-load'
+says it) has ended, else nil, at once."
+  (condition-case nil (romacs-browser--wait page 0) (error nil)))
 
 (defun romacs-browser-answer (prompt ok &optional values)
   "Answer PROMPT, a `prompt' event's :prompt: when OK, with VALUES, a list

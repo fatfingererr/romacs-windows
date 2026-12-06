@@ -1064,10 +1064,49 @@ def tour_pdf():
                   % (len(objects) + 1, table, len(objects) + 1, len(out)))
 
 
+# The page browser_open answers with, which the browser steps after it act on.
+OPENED_PAGE = '<the page browser_open returned>'
+
+
+def browser_ready():
+    """Whether the browser tools can run here: the system's CEF, which the
+    browser helper Romacs ships loads.  Without it they are left out."""
+    return Path('/usr/lib/cef/libcef.so').exists()
+
+
+def tour_web(work):
+    """Two local pages that link each other: the first file:// URL."""
+    (work / 'tour-two.html').write_text('<!doctype html><title>Tour two</title><p>the second page</p>'
+                                        '<a href="tour.html">back home</a>')
+    (work / 'tour.html').write_text('<!doctype html><title>Tour</title><p>a toured page</p>'
+                                    '<a href="tour-two.html">to two</a>')
+    return (work / 'tour.html').resolve().as_uri()
+
+
+def browser_tour(work):
+    """The browser tools' steps: open a local page, read it, follow its link
+    (the answer waits for the page the click loads), come back, show it,
+    look at it, script it, and close it."""
+    url = tour_web(work)
+    return [
+        ('browser_open', {'url': url}, lambda t: '"title":"Tour"' in t and '"page"' in t),
+        ('browser_pages', {}, lambda t: 'tour.html' in t),
+        ('browser_snapshot', {'page': OPENED_PAGE}, lambda t: 'a toured page' in t and '"ref":0' in t),
+        ('browser_act', {'page': OPENED_PAGE, 'ref': 0, 'action': 'click'}, lambda t: '"title":"Tour two"' in t),
+        ('browser_navigate', {'page': OPENED_PAGE, 'go': 'back'}, lambda t: '"title":"Tour"' in t),
+        ('browser_show', {'page': OPENED_PAGE}, lambda t: 'tour.html' in t),
+        ('browser_screenshot', {'page': OPENED_PAGE}, lambda t: '"path"' in t and '.png' in t),
+        ('browser_eval', {'page': OPENED_PAGE, 'expression': 'document.title'}, lambda t: '"value":"Tour"' in t),
+        ('browser_cdp', {'page': OPENED_PAGE, 'method': 'Runtime.evaluate',
+                         'params': {'expression': '6*7', 'returnByValue': True}}, lambda t: '42' in t),
+        ('browser_close', {'page': OPENED_PAGE}, lambda t: '"closed":true' in t),
+    ] if browser_ready() else []
+
+
 def tour(work, delegate_target):
     page = str(work / 'tour.txt')
     (work / 'tour.pdf').write_bytes(tour_pdf())
-    return [
+    return browser_tour(work) + [
         ('romacs_identity', {}, lambda t: '"instance"' in t),
         ('romacs_eval', {'code': '(+ 1 2)'}, lambda t: t.strip() == '3'),
         ('romacs_help', {}, lambda t: t.startswith('core:') and 'romacs_delegate_task' in t),
@@ -1182,11 +1221,13 @@ def tools(args, base):
         sid = a.start('say ready')
         a.idle(sid)
         steps = tour(a.work, {'task': 'review this', 'target': {'provider': 'codex'}})
-        task_id = None
+        task_id = page_id = None
         results = []
         for tool, arguments, _ in steps:
             if 'taskId' in arguments:
                 arguments = {**arguments, 'taskId': task_id}
+            if arguments.get('page') == OPENED_PAGE:
+                arguments = {**arguments, 'page': page_id}
             # No instance: it is optional, and the tour shows each tool works without one.
             a.send(sid, f'call {tool} ' + json.dumps(arguments))
             a.idle(sid, 60)
@@ -1195,9 +1236,12 @@ def tools(args, base):
             results.append((call['tool'], call['text'], call['error']))
             if tool == 'romacs_delegate_task':
                 task_id = json.loads(call['text'])['taskId']
+            if tool == 'browser_open' and not call['error']:
+                page_id = json.loads(call['text'])['page']
         checked = {tool: (name == tool and bool(error) == (tool in REFUSED_IN_TOUR) and check(text))
                    for (tool, _, check), (name, text, error) in zip(steps, results)}
-        missing = sorted(set(offered(a)) - set(checked) - set(ELSEWHERE) - {t for t in offered(a) if t.startswith('gnosis_')})
+        missing = sorted(set(offered(a)) - set(checked) - set(ELSEWHERE) - {t for t in offered(a) if t.startswith('gnosis_')}
+                         - ({t for t in offered(a) if t.startswith('browser_')} if not browser_ready() else set()))
         result = {'checked': checked, 'not_in_tour': missing,
                   'notes': a.eval('(with-current-buffer "notes" (buffer-string))'),
                   'file': (a.work / 'tour.txt').read_text(),
@@ -2682,8 +2726,20 @@ def mcp_tour(args, base):
             on_task = ('romacs_task_status', 'romacs_task_read', 'romacs_task_send', 'romacs_task_switch', 'romacs_task_cancel')
             # A restart would end the tour's server: the `restart' workflows call it.
             elsewhere = ('romacs_restart',)
-            for name in [n for n in names if n not in on_task + ('romacs_restart_request',) + elsewhere]:
+            web = tuple(n for n in names if n.startswith('browser_'))
+            for name in [n for n in names if n not in on_task + web + ('romacs_restart_request',) + elsewhere]:
                 call(name, given(name))
+            # The browser's on a page browser_open made, which each acts on; without CEF, none.
+            if browser_ready():
+                page = None
+                for name, arguments, _ in browser_tour(a.work):
+                    if name in names:
+                        text = call(name, {'instance': mcp.identity(),
+                                           **{k: (page if v == OPENED_PAGE else v) for k, v in arguments.items()}})
+                        if name == 'browser_open' and text and name not in errors:
+                            page = json.loads(text).get('page')
+            else:
+                elsewhere += web
             task = (json.loads(answered['romacs_delegate_task']).get('taskId')
                     if 'romacs_delegate_task' in answered and 'romacs_delegate_task' not in errors else None)
             # The task this caller delegated: its status, a message to it, its end.
@@ -3738,7 +3794,8 @@ def real(args, base):
                         outputs.setdefault(uses.get(block['tool_use_id']), (text, block.get('is_error')))
         checked = {tool: tool in outputs and bool(outputs[tool][1]) == (tool in REFUSED_IN_TOUR) and check(outputs[tool][0])
                    for tool, _, check in steps}
-        missing = sorted(set(offered(a)) - set(checked) - set(ELSEWHERE) - {t for t in offered(a) if t.startswith('gnosis_')})
+        missing = sorted(set(offered(a)) - set(checked) - set(ELSEWHERE) - {t for t in offered(a) if t.startswith('gnosis_')}
+                         - ({t for t in offered(a) if t.startswith('browser_')} if not browser_ready() else set()))
         cost = [r['out'].get('total_cost_usd') for r in a.journal(sid)
                 if isinstance(r.get('out'), dict) and r['out'].get('type') == 'result']
         review = outputs.get('romacs_delegate_task', ('', None))[0]

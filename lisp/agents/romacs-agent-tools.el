@@ -890,6 +890,7 @@ in the user's init.el, which only its owner writes: propose that edit to the use
 ;; Gnosis's agent API, when gnosis is installed (it loads at a tool's first call).
 (when (locate-library "gnosis-agent") (require 'romacs-agent-gnosis))
 (require 'romacs-agent-documents)
+(require 'romacs-agent-browser)
 (romacs-mcp-enable-session-tools)
 (romacs-mcp-enable-dev-tools)
 
