@@ -25,7 +25,7 @@
      (mapcar (lambda (session) (romacs-agent-summary (romacs-agent-id session)))
              (hash-table-values romacs-agent--sessions)))
    (plist-get view :history)
-   (append view (list :folds (or (plist-get view :folds) (make-hash-table :test #'equal))))))
+   view))
 
 (defmacro romacs-agent-board-tests--with (&rest body)
   "BODY with a registry of its own, `mk' making a session in it (ID TITLE
@@ -71,35 +71,32 @@ STATE AGE &rest FIELDS), and `rows' the board's rows for a VIEW plist."
     (mk "child" "child" 'idle 30 :cwd "/p/worktree/" :options '(:parent "a")
         :settled-seq romacs-agent--inactive-settlement)
     (should (equal (romacs-agent-board-tests--ids (rows)) '("b")))
-    (let ((folds (make-hash-table :test #'equal)))
-      (puthash "a" 'open folds)
-      (should (equal (romacs-agent-board-tests--ids (rows :settled t :folds folds)) '("a" "child"))))))
+    (should (equal (romacs-agent-board-tests--ids (rows :settled t)) '("a")))
+    (should (equal (romacs-agent-board-tests--ids (rows :settled t :words '("parent:a"))) '("child")))))
 
-(ert-deftest romacs-agent-board-hides-an-inactive-parent-without-losing-its-child ()
+(ert-deftest romacs-agent-board-settled-parent-hides-children ()
   (romacs-agent-board-tests--with
-    (mk "lead" "lead" 'running 10 :settled-seq romacs-agent--inactive-settlement)
-    (mk "worker" "worker" 'running 5 :options '(:parent "lead"))
-    (should (equal (romacs-agent-board-tests--ids (rows)) '("worker")))
-    (should (equal (romacs-agent-board-tests--ids (rows :settled t)) '("lead")))))
+    (mk "lead" "lead" 'idle 10 :done-seq 2 :settled-seq romacs-agent--inactive-settlement)
+    (mk "done-w" "done worker" 'idle 5 :done-seq 2 :options '(:parent "lead"))
+    (mk "live-w" "live worker" 'running 3 :options '(:parent "lead"))
+    (should-not (rows))
+    (should (equal (romacs-agent-board-tests--ids (rows :settled t)) '("lead")))
+    (should (equal (romacs-agent-board-tests--ids (rows :words '("parent:lead"))) '("live-w" "done-w")))))
 
-(ert-deftest romacs-agent-board-children-fold-under-their-parent ()
+(ert-deftest romacs-agent-board-lists-only-roots-with-worker-rollup ()
   (romacs-agent-board-tests--with
     (mk "lead" "lead" 'idle 10)
     (mk "w1" "w1" 'idle 30 :done-seq 2 :options '(:parent "lead"))
     (mk "w2" "w2" 'idle 20 :done-seq 2 :options '(:parent "lead"))
-    ;; Nothing goes on under it: folded, a rollup of what is done.
     (let ((lead (car (rows))))
       (should (equal (romacs-agent-board-tests--ids (rows)) '("lead")))
       (should (equal (plist-get lead :children) '(completed completed)))
-      (should (equal (substring-no-properties (romacs-agent-ui--rollup (plist-get lead :children))) "2 completed")))
-    ;; One works: unfolded, nested a level, what works first.
+      (should (equal (substring-no-properties (romacs-agent-board-doing lead)) "2 completed"))
+      (should (string-search "2 completed" (substring-no-properties (romacs-agent-board--line lead 80)))))
     (setf (romacs-agent-state (romacs-agent-get "w1")) 'running)
-    (should (equal (romacs-agent-board-tests--ids (rows)) '("lead" "w1" "w2")))
-    (should (equal (mapcar (lambda (row) (plist-get row :depth)) (rows)) '(0 1 1)))
-    ;; The user's fold wins.
-    (let ((folds (make-hash-table :test #'equal)))
-      (puthash "lead" 'closed folds)
-      (should (equal (romacs-agent-board-tests--ids (rows :folds folds)) '("lead"))))))
+    (let ((lead (car (rows))))
+      (should (equal (romacs-agent-board-tests--ids (rows)) '("lead")))
+      (should (string-search "1 working" (substring-no-properties (romacs-agent-board-doing lead)))))))
 
 (ert-deftest romacs-agent-board-filters-by-words ()
   (romacs-agent-board-tests--with
@@ -109,8 +106,8 @@ STATE AGE &rest FIELDS), and `rows' the board's rows for a VIEW plist."
     (mk "w" "write the docs" 'idle 40 :options '(:parent "lead"))
     (should (equal (romacs-agent-board-tests--ids (rows :words '("parser"))) '("a")))
     (should (equal (romacs-agent-board-tests--ids (rows :words '("opus" "theme"))) '("b")))
-    ;; A delegated thread that matches brings its parent, unfolded.
-    (should (equal (romacs-agent-board-tests--ids (rows :words '("docs"))) '("lead" "w")))
+    (should-not (rows :words '("docs")))
+    (should (equal (romacs-agent-board-tests--ids (rows :words '("parent:lead" "docs"))) '("w")))
     (should-not (rows :words '("nothing")))))
 
 (ert-deftest romacs-agent-board-lists-transcripts-flat ()
@@ -152,7 +149,7 @@ STATE AGE &rest FIELDS), and `rows' the board's rows for a VIEW plist."
       (should (= (length lines) 2))
       (should (= (string-width (car lines)) 100))
       (should (= (string-width (cadr lines)) 100))
-      (should (string-match-p "\\`   Working +Port the theme +now *\\'" (car lines)))
+      (should (string-match-p "\\` Working +Port the theme +now *\\'" (car lines)))
       (should (string-match-p "\\` +one · claude · opus-5-5 *\\'" (cadr lines))))))
 
 (ert-deftest romacs-agent-board-project-subtitle-disambiguates-same-basenames ()
@@ -168,36 +165,28 @@ STATE AGE &rest FIELDS), and `rows' the board's rows for a VIEW plist."
         (should pos)
         (should (equal (get-text-property pos 'help-echo sub) "/work/rust/romacs"))))))
 
-(ert-deftest romacs-agent-board-a-deep-chain-keeps-its-titles-in-view ()
+(ert-deftest romacs-agent-board-parent-drilldown-lists-children-flat ()
   (romacs-agent-board-tests--with
-    (dotimes (i 40)
+    (dotimes (i 5)
       (mk (format "c%02d" i) (format "link %d" i) 'idle (- 100 i)
           :options (and (> i 0) (list :parent (format "c%02d" (1- i))))))
-    ;; Filtered to the last: every thread above it shows, each a level
-    ;; deeper, and each row indents no further than the last level.
-    (let* ((rows (rows :words '("39")))
-           (deep (car (last rows)))
-           (lines (split-string (substring-no-properties (romacs-agent-board--line deep 80)) "\n")))
-      (should (= (plist-get deep :depth) 39))
+    (should (equal (romacs-agent-board-tests--ids (rows)) '("c00")))
+    (let* ((child-rows (rows :words '("parent:c03")))
+           (lines (split-string (substring-no-properties (romacs-agent-board--line (car child-rows) 80)) "\n")))
+      (should (equal (romacs-agent-board-tests--ids child-rows) '("c04")))
       (should (= (string-width (car lines)) 80))
-      (should (string-match-p (format "\\` %s +link 39 " (make-string (* 2 (1+ romacs-agent-board--max-indent-depth)) ?\s))
-                              (car lines))))))
+      (should (string-search "link 4" (car lines))))))
 
 (ert-deftest romacs-agent-board-a-thread-shows-in-its-own-section ()
   (romacs-agent-board-tests--with
     (mk "lead" "lead" 'idle 10)
     (mk "w" "w" 'idle 20 :done-seq 2 :settled-seq 2 :options '(:parent "lead"))
-    ;; A settled child leaves the board; the Settled section has it, under
-    ;; its parent shown dim for context.
     (should-not (plist-get (car (rows)) :children))
-    (should (equal (romacs-agent-board-tests--ids (rows :settled t)) '("lead" "w")))
-    (should (equal (mapcar (lambda (row) (plist-get row :context)) (rows :settled t)) '(t nil)))
-    ;; A settled parent with a child at work: the child stays on the board.
+    (should-not (rows :settled t))
     (setf (romacs-agent-settled-seq (romacs-agent-get "lead")) 0
           (romacs-agent-settled-seq (romacs-agent-get "w")) nil
           (romacs-agent-state (romacs-agent-get "w")) 'running)
-    (should (equal (romacs-agent-board-tests--ids (rows)) '("lead" "w")))
-    (should (plist-get (car (rows)) :context))
+    (should-not (rows))
     (should (equal (romacs-agent-board-tests--ids (rows :settled t)) '("lead")))))
 
 (ert-deftest romacs-agent-board-a-filter-matches-history-and-threads ()
@@ -327,23 +316,58 @@ Record each chat shown in `shown' as (SESSION ACTION)."
                 (should-not (gethash "lead" romacs-agent-tools--pending)))))
         (delete-directory dir t)))))
 
-(ert-deftest romacs-agent-board-keys-fold-and-open ()
+(ert-deftest romacs-agent-board-keys-open-and-parent-drilldown ()
   (romacs-agent-board-tests--with
     (let ((lead (mk "lead" "lead" 'idle 10)))
-      (mk "w" "w" 'idle 20 :done-seq 2 :options '(:parent "lead"))
+      (mk "w1" "worker 1" 'running 20 :options '(:parent "lead"))
+      (mk "w2" "worker 2" 'idle 30 :done-seq 2 :options '(:parent "lead"))
       (romacs-agent-board-tests--board
         (should (equal (romacs-agent-board-tests--ids (romacs-list-shown-rows)) '("lead")))
-        (romacs-agent-board-fold)
-        (should (equal (romacs-agent-board-tests--ids (romacs-list-shown-rows)) '("lead" "w")))
-        (should (equal (romacs-agent-board-tests--at) "lead"))
-        ;; b on a delegated thread folds its parent's.
-        (romacs-list-next 1)
-        (romacs-agent-board-close-fold)
-        (should (equal (romacs-agent-board-tests--ids (romacs-list-shown-rows)) '("lead")))
-        (should (equal (romacs-agent-board-tests--at) "lead"))
-        ;; RET opens its chat in the board's window.
         (romacs-agent-board-open)
-        (should (equal shown (list (list lead '(display-buffer-same-window)))))))))
+        (should (equal shown (list (list lead '(display-buffer-same-window))))))
+      (unwind-protect
+          (cl-letf (((symbol-function 'romacs-agent-know-sessions) #'ignore)
+                    ((symbol-function 'romacs-agent-history-list) #'ignore)
+                    ((symbol-function 'romacs-agent-history-items) #'ignore))
+            (save-window-excursion
+              (romacs-agent-board-open-threads lead)
+              (with-current-buffer romacs-agent-board--name
+                (should (equal romacs-agent-board--words '("parent:lead")))
+                (should (equal (romacs-agent-board-tests--ids (romacs-list-shown-rows)) '("w1" "w2"))))))
+        (when-let* ((buf (get-buffer romacs-agent-board--name)))
+          (kill-buffer buf))))))
+
+(ert-deftest romacs-agent-board-undo-settle-restores-single-and-batch ()
+  (romacs-agent-board-tests--with
+    (mk "a" "Alpha" 'idle 10 :done-seq 3 :seen-seq 3)
+    (mk "b" "Beta" 'idle 20 :done-seq 4 :seen-seq 4)
+    (mk "c" "Gamma" 'idle 30 :done-seq 5 :seen-seq 5)
+    (let ((dir (make-temp-file "romacs-board-undo-" t))
+          (notices nil))
+      (unwind-protect
+          (progn
+            (dolist (session (hash-table-values romacs-agent--sessions))
+              (setf (romacs-agent-dir session) dir))
+            (romacs-agent-board-tests--board
+              (cl-letf (((symbol-function 'message)
+                         (lambda (fmt &rest args) (when fmt (push (substring-no-properties (apply #'format fmt args)) notices))))
+                        ((symbol-function 'y-or-n-p) (lambda (_) t)))
+                (should-error (romacs-agent-board-undo-settle) :type 'user-error)
+                (romacs-agent-board-settle)
+                (should (equal (car notices) "Settled (u to undo)"))
+                (romacs-agent-board-settle)
+                (should (equal (romacs-agent-board-tests--ids (romacs-list-shown-rows)) '("c")))
+                (romacs-agent-board-undo-settle)
+                (should-not (romacs-agent-settled-p (romacs-agent-get "b")))
+                (should (equal (romacs-agent-board-tests--at) "b"))
+                (romacs-agent-board-undo-settle)
+                (should-not (romacs-agent-settled-p (romacs-agent-get "a")))
+                (should (equal (romacs-agent-board-tests--ids (romacs-list-shown-rows)) '("a" "b" "c")))
+                (romacs-agent-board-settle-finished)
+                (should-not (romacs-list-shown-rows))
+                (romacs-agent-board-undo-settle)
+                (should (equal (romacs-agent-board-tests--ids (romacs-list-shown-rows)) '("a" "b" "c"))))))
+        (delete-directory dir t)))))
 
 (ert-deftest romacs-agent-board-keys-open-what-is-there ()
   (romacs-agent-board-tests--with
@@ -408,17 +432,74 @@ Record each chat shown in `shown' as (SESSION ACTION)."
 
 (ert-deftest romacs-agent-board-doing-and-time ()
   (romacs-agent-board-tests--with
-    (mk "lead" "lead" 'running 5 :activity "mcp__romacs__romacs_eval" :turn-start (- now 75))
+    (mk "solo" "solo" 'running 5 :activity "mcp__romacs__romacs_eval" :turn-start (- now 75))
+    (mk "lead" "lead" 'idle 10)
     (mk "w" "w" 'idle 20 :done-seq 2 :options '(:parent "lead"))
-    (let ((folds (make-hash-table :test #'equal)))
-      ;; Unfolded: the tool its turn runs, and how long the turn has.
-      (puthash "lead" 'open folds)
-      (let ((lead (car (rows :folds folds))))
-        (should (equal (substring-no-properties (romacs-agent-board-doing lead)) "romacs_eval"))
-        (should (equal (substring-no-properties (romacs-agent-board-time lead)) "1m")))
-      ;; Folded: what its threads are doing.
-      (puthash "lead" 'closed folds)
-      (should (equal (substring-no-properties (romacs-agent-board-doing (car (rows :folds folds)))) "1 completed")))))
+    (let ((solo (cl-find "solo" (rows) :key (lambda (r) (plist-get r :id)) :test #'equal))
+          (lead (cl-find "lead" (rows) :key (lambda (r) (plist-get r :id)) :test #'equal)))
+      (should (equal (substring-no-properties (romacs-agent-board-doing solo)) "romacs_eval"))
+      (should (equal (substring-no-properties (romacs-agent-board-time solo)) "1m"))
+      (should (equal (substring-no-properties (romacs-agent-board-doing lead)) "1 completed")))
+    (mk "idle-lead" "idle lead" 'idle 30)
+    (mk "iw1" "iw1" 'idle 40 :options '(:parent "idle-lead"))
+    (mk "iw2" "iw2" 'idle 50 :options '(:parent "idle-lead"))
+    (let ((romacs-agent-glyphs t))
+      (let ((idle-lead (cl-find "idle-lead" (rows) :key (lambda (r) (plist-get r :id)) :test #'equal)))
+        (should (equal (substring-no-properties (romacs-agent-board-doing idle-lead))
+                       (concat (romacs-agent-glyph 'delegate) " 2")))))))
+
+(ert-deftest romacs-agent-board-subtitle-context-threshold ()
+  (romacs-agent-board-tests--with
+    (mk "low" "Low ctx" 'idle 10 :context-used 59000 :context-window 100000)
+    (mk "mid" "Mid ctx" 'idle 20 :context-used 60000 :context-window 100000)
+    (mk "high" "High ctx" 'idle 30 :context-used 90000 :context-window 100000)
+    (let ((by-id (lambda (id) (cl-find id (rows) :key (lambda (r) (plist-get r :id)) :test #'equal))))
+      (should-not (romacs-agent-board-context (funcall by-id "low")))
+      (should-not (string-search "59%" (substring-no-properties (romacs-agent-board--subtitle-text (funcall by-id "low")))))
+      (let ((mid-ctx (romacs-agent-board-context (funcall by-id "mid")))
+            (high-ctx (romacs-agent-board-context (funcall by-id "high"))))
+        (should (equal (substring-no-properties mid-ctx) "60%"))
+        (should (eq (get-text-property 0 'face mid-ctx) 'romacs-agent-board-meta))
+        (should (string-search "60%" (substring-no-properties (romacs-agent-board--subtitle-text (funcall by-id "mid")))))
+        (should (equal (substring-no-properties high-ctx) "90%"))
+        (should (eq (get-text-property 0 'face high-ctx) 'warning))))))
+
+(ert-deftest romacs-agent-board-glyph-card-layout-and-title-faces ()
+  (romacs-agent-board-tests--with
+    (let ((romacs-agent-glyphs t))
+      (mk "ask" "Approve build" 'waiting-approval 10 :driver-state '(:asks ("r1")))
+      (mk "done" "Unread finish" 'idle 20 :done-seq 2)
+      (mk "seen" "Seen idle" 'idle 30 :done-seq 2 :seen-seq 2)
+      (mk "archived" "Done todo" 'idle 40 :done-seq 2 :settled-seq 2)
+      (let ((by-id (lambda (id &optional settled)
+                     (cl-find id (rows :settled settled) :key (lambda (r) (plist-get r :id)) :test #'equal))))
+        (should (eq (get-text-property 0 'face (romacs-agent-board-title (funcall by-id "ask"))) 'default))
+        (should (eq (get-text-property 0 'face (romacs-agent-board-title (funcall by-id "done"))) 'romacs-agent-unread))
+        (should (eq (get-text-property 0 'face (romacs-agent-board-title (funcall by-id "seen"))) 'romacs-agent-board-settled))
+        (should (eq (get-text-property 0 'face (romacs-agent-board-title (funcall by-id "archived" t))) 'romacs-agent-board-settled))
+        (let* ((ask-row (funcall by-id "ask"))
+               (lines (split-string (substring-no-properties (romacs-agent-board--line ask-row 54)) "\n")))
+          (should (string-prefix-p (concat (romacs-agent-glyph 'chip-you) " Approve build") (car lines)))
+          (should (string-search "approval" (cadr lines))))
+        (let ((archived-mark (romacs-agent-board-state (funcall by-id "archived" t))))
+          (should (equal (substring-no-properties archived-mark) (romacs-agent-glyph 'board-settled)))
+          (should (eq (get-text-property 0 'face archived-mark) 'romacs-agent-dim)))))))
+
+(ert-deftest romacs-agent-board-footer-shows-settle-finished-count ()
+  (romacs-agent-board-tests--with
+    (mk "live" "Live" 'running 5)
+    (mk "done1" "Done 1" 'idle 10 :done-seq 2)
+    (mk "done2" "Done 2" 'idle 20 :done-seq 2)
+    (romacs-agent-board-tests--board
+      (let ((footer (substring-no-properties (romacs-agent-board--footer))))
+        (should (string-search "S settle 2" footer)))
+      (dolist (id '("done1" "done2"))
+        (let ((s (romacs-agent-get id)))
+          (setf (romacs-agent-state s) 'running)
+          (romacs-agent--changed s)))
+      (romacs-agent-board--redraw t)
+      (let ((footer (substring-no-properties (romacs-agent-board--footer))))
+        (should-not (string-search "S settle" footer))))))
 
 (ert-deftest romacs-agent-board-activity-is-the-turn-s-last-tool ()
   (let ((session (romacs-agent--make :id "s" :harness 'claude :state 'idle))
@@ -689,7 +770,8 @@ Record each chat shown in `shown' as (SESSION ACTION)."
       (should-not (string-search "build-check.service" line))
       (should (string-search "build-check.service" (get-text-property 0 'help-echo line))))
     (should (equal (romacs-agent-board-tests--ids (rows))
-                   '("lead" "lane" "writer")))))
+                   '("lead")))
+    (should (equal (plist-get (car (rows)) :children) '(waiting)))))
 
 (ert-deftest romacs-agent-board-watch-end-moves-idle-threads-out-of-activity ()
   (romacs-agent-board-tests--watch-tree
@@ -875,9 +957,11 @@ Record each chat shown in `shown' as (SESSION ACTION)."
             (romacs-agent-board-tests--flush-worker-rows)
             (should (eq (romacs-agent-ui--state-key lead) 'waiting))
             (should (equal (romacs-agent-board-tests--ids
-                            (romacs-agent-board-rows (romacs-agent-summary nil) nil
-                                                     (list :folds (make-hash-table :test #'equal))))
-                           '("lead" "middle" "lane" "writer")))
+                            (romacs-agent-board-rows (romacs-agent-summary nil) nil nil))
+                           '("lead")))
+            (should (equal (romacs-agent-board-tests--ids
+                            (romacs-agent-board-rows (romacs-agent-summary nil) nil '(:words ("parent:lane"))))
+                           '("writer")))
             (romacs-agent-watch--forget "writer" (gethash "writer" romacs-agent-watch--watches))
             (romacs-agent-board-tests--flush-worker-rows)
             (should (eq (romacs-agent-ui--state-key lead) 'detached)))
