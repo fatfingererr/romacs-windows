@@ -19,6 +19,8 @@
   ;; Thinking says itself by its emoji; a role left out of the table
   ;; draws its default.
   (should (equal (romacs-agent-glyph 'thinking) "💭"))
+  (should (equal (romacs-agent-glyph 'skill) "📜"))
+  (should (eq (romacs-agent-glyph-face 'skill) 'romacs-agent-glyph-skill))
   (should (eq (romacs-agent-glyph-face 'shell) 'romacs-agent-glyph-exec))
   (should (eq (get-text-property 0 'face (romacs-agent-glyph-styled 'shell)) 'romacs-agent-glyph-exec))
   (should-not (get-text-property 0 'face (romacs-agent-glyph-styled 'subagent)))

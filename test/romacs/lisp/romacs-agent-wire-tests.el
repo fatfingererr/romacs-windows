@@ -136,6 +136,26 @@ raised: each sent field as it held it, the last of them marked :last."
                       (should (romacs-agent-wire-tests--same (list key (plist-get back key))
                                                              (list key (plist-get event key))))))))))
 
+(ert-deftest romacs-agent-wire-a-task-ends-once-for-every-client ()
+  ;; Claude Code's status update ending a task, before its notification,
+  ;; is the editor's own (`task-end'): no event is sent for it, so a client
+  ;; of any version draws the task's end once, with its summary.
+  (let ((session (romacs-agent--make :id "w" :harness 'claude :state 'running :title "t"))
+        (records '("{\"type\":\"assistant\",\"message\":{\"id\":\"m\",\"content\":[{\"type\":\"tool_use\",\"id\":\"t9\",\"name\":\"Bash\",\"input\":{\"command\":\"make\"}}]}}"
+                   "{\"type\":\"system\",\"subtype\":\"task_started\",\"task_id\":\"b1\",\"tool_use_id\":\"t9\",\"description\":\"make\",\"task_type\":\"local_bash\"}"
+                   "{\"type\":\"system\",\"subtype\":\"task_updated\",\"task_id\":\"b1\",\"patch\":{\"is_backgrounded\":true}}"
+                   "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t9\",\"content\":\"in the background\"}]}}"
+                   "{\"type\":\"system\",\"subtype\":\"task_updated\",\"task_id\":\"b1\",\"patch\":{\"status\":\"completed\",\"end_time\":1}}"
+                   "{\"type\":\"system\",\"subtype\":\"task_notification\",\"task_id\":\"b1\",\"tool_use_id\":\"t9\",\"status\":\"completed\",\"summary\":\"built\"}")))
+    (let* ((raised (mapcar (lambda (json) (romacs-agent--claude-events session (json-parse-string json))) records))
+           (sent (mapcar #'romacs-agent-wire-tests--sent raised))
+           (drawn (romacs-agent-wire-tests--draw sent)))
+      (should (equal (mapcar (lambda (event) (plist-get event :type)) (nth 4 raised)) '(task-end)))
+      (should-not (nth 4 sent))
+      (should (string-match-p "completed: built" drawn))
+      (should (= (with-temp-buffer (insert drawn) (how-many "completed" (point-min) (point-max))) 1))
+      (should (equal (romacs-agent-wire-tests--draw raised) drawn)))))
+
 (ert-deftest romacs-agent-wire-claude-vector ()
   (romacs-agent-wire-tests--check 'claude romacs-agent-wire-tests--claude))
 
@@ -203,6 +223,9 @@ raised: each sent field as it held it, the last of them marked :last."
         (list :type 'approval :request-id "req-2" :run 1 :tool "AskUserQuestion" :input (json-parse-string "{}")
               :description nil :plan nil :user t :policy nil
               :questions '(("Tea or coffee?" :header "Drink" :options ("Tea" "Coffee") :notes (("Tea" . "hot")) :multi nil)))
+        (list :type 'approval :request-id "req-3" :run 1 :tool "Question" :input (json-parse-string "{}")
+              :description "Confirm?" :plan nil :user t :policy nil
+              :questions '(("Confirm?" :header "Question" :options ("Yes" "No") :notes nil :multi nil :no-other t)))
         (list :type 'answered :request-id "req-2" :run 1 :behavior "allow"
               :answers (json-parse-string "{\"Tea or coffee?\":\"Tea\"}"))
         (list :type 'answered :request-id "req-1" :run 1 :how 'harness)

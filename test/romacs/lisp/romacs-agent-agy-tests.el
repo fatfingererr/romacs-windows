@@ -142,12 +142,12 @@ journals what its harness writes."
            (argv-default (romacs-agent--agy-argv default-s nil))
            (argv-custom (romacs-agent--agy-argv custom-s nil))
            (servers (romacs-agent--agy-mcp-servers default-s)))
-      (should (equal (seq-take argv-default 3) '("env" "-u" "AGY_CONFIG_DIR")))
+      (should (equal (seq-take argv-default 3) '("env" "-u" "GEMINI_HOME")))
       (should (member "acp" argv-default))
       (should (member "--stdio" argv-default))
       (should (member "--sandbox" argv-default))
       (should-not (member "--gemini-dir" argv-default))
-      (should (equal (seq-take argv-custom 2) '("env" "AGY_CONFIG_DIR=/tmp/agy-work")))
+      (should (equal (seq-take argv-custom 2) '("env" "GEMINI_HOME=/tmp/agy-work")))
       (should (equal (cadr (member "--gemini-dir" argv-custom)) "/tmp/agy-work"))
       (should (= (length servers) 2))
       (should (equal (gethash "name" (aref servers 0)) "romacs"))
@@ -1682,6 +1682,438 @@ journals what its harness writes."
                 (puthash "kept" kept romacs-agent--sessions)
                 (romacs-agent--run-hook 'romacs-agent-caught-up-functions kept)
                 (should (equal (plist-get (romacs-agent-driver-state kept) :seen-subagents) '("child-old")))))))
+      (delete-directory agy-home t))))
+
+(ert-deftest romacs-agent-agy-nonzero-shell-exit-code-marks-tool-failed ()
+  (romacs-agent-agy-tests--with ()
+    (let ((seen nil)
+          (start (romacs-agent-agy-tests--handshake session #'last-written #'echo #'out)))
+      (echo)
+      (out "jsonrpc" "2.0" "id" (gethash "id" start)
+           "result" (romacs-agent-agy-tests--session-result "12121212-1212-4121-8121-121212121212"))
+      (setq romacs-agent-event-functions (list (lambda (_s ev) (push ev seen))))
+      (update "sessionUpdate" "tool_call" "toolCallId" "sh-1" "name" "run_command" "status" "in_progress"
+              "args" (romacs-mcp--object "CommandLine" "false"))
+      (update "sessionUpdate" "tool_call_update" "toolCallId" "sh-1" "name" "run_command" "status" "completed"
+              "rawOutput" (romacs-mcp--object "output" "boom" "exitCode" 1))
+      (update "sessionUpdate" "tool_call_update" "toolCallId" "sh-2" "name" "run_command" "status" "completed"
+              "rawOutput" (romacs-mcp--object "output" "err" "exit_code" 2))
+      (update "sessionUpdate" "tool_call_update" "toolCallId" "sh-ok" "name" "run_command" "status" "completed"
+              "rawOutput" (romacs-mcp--object "output" "ok" "exitCode" 0))
+      (let ((ev1 (cl-find-if (lambda (e) (and (eq (plist-get e :type) 'tool) (equal (plist-get e :id) "sh-1")
+                                              (not (eq (plist-get e :state) 'started)))) seen))
+            (ev2 (cl-find-if (lambda (e) (and (eq (plist-get e :type) 'tool) (equal (plist-get e :id) "sh-2")
+                                              (not (eq (plist-get e :state) 'started)))) seen))
+            (ev-ok (cl-find-if (lambda (e) (and (eq (plist-get e :type) 'tool) (equal (plist-get e :id) "sh-ok")
+                                                (not (eq (plist-get e :state) 'started)))) seen)))
+        (should (eq (plist-get ev1 :state) 'failed))
+        (should (eq (plist-get ev2 :state) 'failed))
+        (should (eq (plist-get ev-ok :state) 'completed))))))
+
+(ert-deftest romacs-agent-agy-system-idle-notice-settles-and-send-message-revives ()
+  (require 'romacs-agent-ui)
+  (let ((agy-home (make-temp-file "romacs-agy-idle-revive-" t))
+        (root-sid "13131313-1313-4131-8131-131313131313"))
+    (unwind-protect
+        (romacs-agent-agy-tests--with (:config-dir agy-home)
+          (let ((romacs-agent-ui--children-timer 'coalesced)
+                (seen nil)
+                (start (romacs-agent-agy-tests--handshake session #'last-written #'echo #'out)))
+            (echo)
+            (out "jsonrpc" "2.0" "id" (gethash "id" start)
+                 "result" (romacs-agent-agy-tests--session-result root-sid))
+            (setq romacs-agent-event-functions
+                  (list #'romacs-agent-ui-track-workers (lambda (_s ev) (push ev seen))))
+            (let ((prompt (romacs-agent--agy-input session "run worker" 50)))
+              (romacs-agent--line session prompt)
+              (echo)
+              (update "sessionUpdate" "tool_call" "toolCallId" "sa-idle" "name" "invoke_subagent"
+                      "status" "in_progress"
+                      "args" (romacs-mcp--object "Role" "Quiet Worker" "TypeName" "self" "Prompt" "Work"))
+              (update "sessionUpdate" "tool_call_update" "toolCallId" "sa-idle" "name" "invoke_subagent"
+                      "status" "completed"
+                      "args" (romacs-mcp--object "Role" "Quiet Worker" "TypeName" "self" "Prompt" "Work")
+                      "rawOutput" (romacs-mcp--object "conversationId" "child-idle"))
+              (romacs-agent-agy-tests--write-subagent agy-home "antigravity-cli" root-sid "child-idle" "Quiet Worker")
+              (romacs-agent-agy-tests--write-msg
+               agy-home "antigravity-cli" "child-idle" "launch-1" root-sid "child-idle" "2026-12-06T01:00:00Z")
+              ;; Child goes idle without send_message: system notice names it in sourceMetadata.conversationId.
+              (romacs-agent-agy-tests--write-json
+               (expand-file-name (format "antigravity-cli/brain/%s/.system_generated/messages/idle-1.json" root-sid)
+                                 agy-home)
+               (romacs-mcp--object
+                "id" "idle-1" "sender" "system" "recipient" root-sid "timestamp" "2026-12-06T01:01:00Z"
+                "sourceMetadata" (romacs-mcp--object "conversationId" "child-idle")))
+              (update "sessionUpdate" "usage_update" "used" 400 "size" 1048576)
+              (should (equal (plist-get (gethash "sa-idle" (romacs-agent-subagents session)) :state) "completed"))
+              (should-not (plist-get (romacs-agent-driver-state session) :subagents))
+              ;; Sending a follow-up message revives the retired subagent back to running with its title.
+              (setq seen nil)
+              (update "sessionUpdate" "tool_call" "toolCallId" "msg-revive" "name" "send_message"
+                      "status" "in_progress"
+                      "args" (romacs-mcp--object "Recipient" "child-idle" "Message" "Keep going"))
+              (update "sessionUpdate" "tool_call_update" "toolCallId" "msg-revive" "name" "send_message"
+                      "status" "completed"
+                      "args" (romacs-mcp--object "Recipient" "child-idle" "Message" "Keep going"))
+              (let ((msg-ev (cl-find-if (lambda (e) (and (eq (plist-get e :type) 'tool)
+                                                         (equal (plist-get e :id) "msg-revive")
+                                                         (eq (plist-get e :state) 'started))) seen)))
+                (should (equal (gethash "recipient_title" (plist-get msg-ev :input)) "Quiet Worker")))
+              (should (equal (plist-get (gethash "sa-idle" (romacs-agent-subagents session)) :state) "running"))
+              (should (equal (plist-get (gethash "sa-idle" (romacs-agent-subagents session)) :activity) "Message sent"))
+              (should (equal (mapcar #'car (plist-get (romacs-agent-driver-state session) :subagents)) '("sa-idle"))))))
+      (delete-directory agy-home t))))
+
+(ert-deftest romacs-agent-agy-refusal-json-quota-and-sqlite-error-step ()
+  ;; stopReason "refusal" marks limit + error.
+  (let* ((events (romacs-agent--agy-answer
+                  '(:state (:prompt "session/prompt:1")) "session/prompt:1"
+                  (romacs-agent-agy-tests--json
+                   (romacs-mcp--object "jsonrpc" "2.0" "id" "session/prompt:1"
+                                       "result" (romacs-mcp--object "stopReason" "refusal")))))
+         (done (cl-find-if (lambda (e) (eq (plist-get e :type) 'done)) events)))
+    (should done)
+    (should (eq (plist-get done :limit) t))
+    (should (eq (plist-get done :error) t)))
+  ;; JSON quota reset timestamp and Go durations parse cleanly.
+  (let* ((json-err "{\"error\":{\"code\":429,\"status\":\"RESOURCE_EXHAUSTED\",\"details\":[{\"reason\":\"QUOTA_EXHAUSTED\",\"metadata\":{\"quotaResetTimeStamp\":\"2026-12-06T08:00:00Z\",\"quotaResetDelay\":\"1h30m\"}}]}}")
+         (parsed (romacs-agent--agy-parse-error-step json-err))
+         (lim (plist-get parsed :limit))
+         (rl (romacs-agent--agy-rate-limit-event lim "Google AI Ultra")))
+    (should lim)
+    (should (= (plist-get lim :resets) (float-time (parse-iso8601-time-string "2026-12-06T08:00:00Z"))))
+    (should (= (plist-get lim :resets-in) 5400))
+    (should rl)
+    (should (= (plist-get (cdr (assoc "quota" (plist-get rl :windows))) :resets)
+               (plist-get lim :resets))))
+  (should (= (romacs-agent--agy-reset-seconds "{\"retryDelay\": \"45s\"}") 45))
+  (should (= (romacs-agent--agy-duration-seconds "500ms") 0.5))
+  (should (string-match-p "invalid thinking signature"
+                          (plist-get (romacs-agent--agy-parse-error-step
+                                      "messages.4.content.0.thinking.signature: Field required") :error)))
+  (should (string-match-p "https://accounts.google.com/verify"
+                          (plist-get (romacs-agent--agy-parse-error-step
+                                      "{\"error\":{\"code\":403,\"status\":\"PERMISSION_DENIED\",\"details\":[{\"reason\":\"VALIDATION_REQUIRED\",\"metadata\":{\"validation_url\":\"https://accounts.google.com/verify\"}}]}}")
+                                     :error)))
+  ;; End-to-end live SQLite ERROR_MESSAGE step hidden behind stopReason "end_turn".
+  (when (fboundp 'sqlite-open)
+    (let* ((agy-home (make-temp-file "romacs-agy-db-" t))
+           (root-sid "14141414-1414-4141-8141-141414141414")
+           (db-path (expand-file-name (format "antigravity-cli/conversations/%s.db" root-sid) agy-home)))
+      (make-directory (file-name-directory db-path) t)
+      (let ((db (sqlite-open db-path)))
+        (unwind-protect
+            (progn
+              (sqlite-execute db "CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_payload BLOB)")
+              (sqlite-execute db "INSERT INTO steps VALUES (1, 15, 3, 'ok')"))
+          (sqlite-close db)))
+      (unwind-protect
+          (romacs-agent-agy-tests--with (:config-dir agy-home)
+            (let ((seen nil)
+                  (start (romacs-agent-agy-tests--handshake session #'last-written #'echo #'out)))
+              (echo)
+              (out "jsonrpc" "2.0" "id" (gethash "id" start)
+                   "result" (romacs-agent-agy-tests--session-result root-sid))
+              (setq romacs-agent-event-functions (list (lambda (_s ev) (push ev seen))))
+              (let ((prompt (romacs-agent--agy-input session "hit quota" 60)))
+                ;; Fast error written after :input (before inbound echo) is still caught by baseline.
+                (let ((db (sqlite-open db-path)))
+                  (unwind-protect
+                      (sqlite-execute db "INSERT INTO steps VALUES (2, 17, 3, ?)"
+                                      (list "{\"error\":{\"details\":[{\"reason\":\"QUOTA_EXHAUSTED\",\"metadata\":{\"retryDelay\":\"42s\",\"quotaResetDelay\":\"2h\"}}]}}"))
+                    (sqlite-close db)))
+                (romacs-agent--line session prompt)
+                (echo)
+                (should (= (plist-get (romacs-agent-driver-state session) :step-idx) 1))
+                (out "jsonrpc" "2.0" "id" (gethash "id" prompt) "result" (romacs-mcp--object "stopReason" "end_turn"))
+                (let ((done (cl-find-if (lambda (e) (eq (plist-get e :type) 'done)) seen))
+                      (rl (cl-find-if (lambda (e) (eq (plist-get e :type) 'rate-limit)) seen)))
+                  (should done)
+                  (should (eq (plist-get done :limit) t))
+                  (should (eq (plist-get done :error) t))
+                  (should rl)
+                  ;; Prefers quotaResetDelay (7200s) over earlier retryDelay (42s).
+                  (should (= (plist-get (cdr (assoc "quota" (plist-get rl :windows))) :resets-in) 7200))))))
+        (delete-directory agy-home t)))))
+
+(ert-deftest romacs-agent-agy-mid-reply-steer-orders-after-first-answer ()
+  (require 'romacs-agent-log)
+  (romacs-agent-agy-tests--with ()
+    (let ((seen nil)
+          (start (romacs-agent-agy-tests--handshake session #'last-written #'echo #'out)))
+      (echo)
+      (out "jsonrpc" "2.0" "id" (gethash "id" start)
+           "result" (romacs-agent-agy-tests--session-result "15151515-1515-4151-8151-151515151515"))
+      (setq romacs-agent-event-functions (list (lambda (_s ev) (push ev seen))))
+      (let ((p1 (romacs-agent--agy-input session "first question" 70))
+            (p2 (romacs-agent--agy-input session "steer note" 71)))
+        (puthash "uuid" "steer-uuid-71" p2)
+        (puthash "queued" "draft-71" p2)
+        (romacs-agent--line session p1)
+        (echo)
+        ;; All agy steers skip optimistic composer drawing regardless of :msg-open timing;
+        ;; unknown/remote harnesses return nil without signaling.
+        (should (romacs-agent--steer-deferred-p session))
+        (should-not (romacs-agent--steer-deferred-p (romacs-agent--make :id "rem" :harness 'remote-only)))
+        (update "sessionUpdate" "agent_message_chunk"
+                "content" (romacs-mcp--object "type" "text" "text" "Part 1 "))
+        (with-temp-buffer
+          (romacs-agent-log-mode)
+          (setq romacs-agent-log--session session
+                romacs-agent-log--end (point-min-marker)
+                romacs-agent-log--input (point-min-marker))
+          (set-marker-insertion-type romacs-agent-log--end t)
+          (romacs-agent-log--draw-sent '(:draft-id "draft-71") nil t)
+          (should-not romacs-agent-log--drawn-ahead)
+          (should (string-empty-p (buffer-substring-no-properties (point-min) romacs-agent-log--end))))
+        ;; Steer arrives mid-reply while :msg-open is active: deferred, not emitted yet.
+        (setq seen nil)
+        (romacs-agent--line session p2)
+        (echo)
+        (should-not (cl-find-if (lambda (e) (eq (plist-get e :type) 'input)) seen))
+        (should (plist-get (romacs-agent-driver-state session) :msg-open))
+        (should (= (length (plist-get (romacs-agent-driver-state session) :deferred-steers)) 1))
+        ;; Rest of reply 1 still streams into reply 1, then usage_update closes reply 1 and releases steer.
+        (update "sessionUpdate" "agent_message_chunk"
+                "content" (romacs-mcp--object "type" "text" "text" "end."))
+        (update "sessionUpdate" "usage_update" "used" 500 "size" 1048576)
+        ;; Even after usage_update clears :msg-open, a late submit callback still skips optimistic drawing.
+        (should (romacs-agent--steer-deferred-p session))
+        (let* ((ordered (nreverse seen))
+               (tail-pos (cl-position-if (lambda (e) (and (eq (plist-get e :type) 'delta)
+                                                          (equal (plist-get e :text) "end."))) ordered))
+               (end-pos (cl-position-if (lambda (e) (eq (plist-get e :type) 'message-end)) ordered))
+               (steer-pos (cl-position-if (lambda (e) (and (eq (plist-get e :type) 'input)
+                                                           (equal (plist-get e :text) "steer note"))) ordered))
+               (steer-ev (and steer-pos (nth steer-pos ordered))))
+          (should (and tail-pos end-pos steer-pos (< tail-pos end-pos) (< end-pos steer-pos)))
+          (should (equal (plist-get steer-ev :uuid) "steer-uuid-71"))
+          (should (eq (plist-get steer-ev :steer) t)))
+        (should-not (plist-get (romacs-agent-driver-state session) :deferred-steers))
+        ;; Follow-up reply answers the steer cleanly.
+        (update "sessionUpdate" "agent_message_chunk"
+                "content" (romacs-mcp--object "type" "text" "text" "Handled steer."))
+        (out "jsonrpc" "2.0" "id" (gethash "id" p2) "result" (romacs-mcp--object "stopReason" "end_turn"))
+        (should (equal (romacs-agent-reply session) "Handled steer."))))))
+
+(ert-deftest romacs-agent-agy-elicitation-interaction-and-update-steps ()
+  (romacs-agent-agy-tests--with ()
+    (let ((romacs-agent-approval-policy 'ask)
+          (seen nil)
+          (start (romacs-agent-agy-tests--handshake session #'last-written #'echo #'out)))
+      (echo)
+      (out "jsonrpc" "2.0" "id" (gethash "id" start)
+           "result" (romacs-agent-agy-tests--session-result "16161616-1616-4161-8161-161616161616"))
+      (setq romacs-agent-event-functions (list (lambda (_s ev) (push ev seen))))
+      ;; elicitation/create sorts q1, q2, q10 numerically and folds qN_other for single & multi-select.
+      (let* ((props (romacs-mcp--object
+                     "q10" (romacs-mcp--object "type" "array" "title" "Pick features"
+                                               "items" (romacs-mcp--object "enum" ["Lint" "Tests"]))
+                     "q10_other" (romacs-mcp--object "type" "string" "title" "Other")
+                     "q2" (romacs-mcp--object "type" "string" "title" "Deploy target?" "enum" ["Prod" "Stage"])
+                     "q1" (romacs-mcp--object "type" "string" "title" "Framework?"
+                                              "oneOf" (vector (romacs-mcp--object "const" "elisp" "title" "Elisp")
+                                                              (romacs-mcp--object "const" "rust" "title" "Rust")))
+                     "q1_other" (romacs-mcp--object "type" "string" "title" "Other")))
+             (params (romacs-mcp--object "mode" "form" "message" "3 questions"
+                                         "requestedSchema" (romacs-mcp--object "type" "object" "properties" props))))
+        (out "jsonrpc" "2.0" "id" "el-1" "method" "elicitation/create" "params" params)
+        (let* ((ev (cl-find-if (lambda (e) (eq (plist-get e :type) 'approval)) seen))
+               (qs (plist-get ev :questions))
+               (handle (plist-get ev :request-id)))
+          (should ev)
+          (should (eq (plist-get ev :user) t))
+          (should (equal (mapcar #'car qs) '("Framework?" "Deploy target?" "Pick features")))
+          (should (equal (plist-get (cdr (nth 2 qs)) :multi) t))
+          (let* ((reply (romacs-agent--agy-respond
+                         session handle
+                         (list :answers '(("Framework?" . "CustomLang")
+                                          ("Deploy target?" . "Prod")
+                                          ("Pick features" . "Lint, CustomCheck")))
+                         nil))
+                 (content (gethash "content" (gethash "result" reply))))
+            (should (equal (gethash "action" (gethash "result" reply)) "accept"))
+            (should (equal (gethash "q1_other" content) "CustomLang"))
+            (should (equal (gethash "q2" content) "Prod"))
+            (should (equal (gethash "q10" content) ["Lint"]))
+            (should (equal (gethash "q10_other" content) "CustomCheck"))
+            (setq seen nil)
+            (romacs-agent--line session reply)
+            (echo)
+            (let ((ans (cl-find-if (lambda (e) (eq (plist-get e :type) 'answered)) seen)))
+              (should (equal (plist-get ans :behavior) "allow"))
+              (should (equal (gethash "Pick features" (plist-get ans :answers)) "Lint, CustomCheck"))))))
+      ;; interaction_* permission request maps to :questions and resolves chosen optionId.
+      (setq seen nil)
+      (out "jsonrpc" "2.0" "id" "int-1" "method" "session/request_permission"
+           "params" (romacs-mcp--object
+                     "toolCall" (romacs-mcp--object "toolCallId" "interaction_42" "title" "Continue?")
+                     "options" (vector (romacs-mcp--object "optionId" "opt_yes" "name" "Yes")
+                                       (romacs-mcp--object "optionId" "opt_no" "name" "No"))))
+      (let* ((ev (cl-find-if (lambda (e) (eq (plist-get e :type) 'approval)) seen))
+             (handle (plist-get ev :request-id))
+             (reply (romacs-agent--agy-respond session handle '(:answers (("Continue?" . "Yes"))) nil)))
+        (should (equal (mapcar #'car (plist-get ev :questions)) '("Continue?")))
+        (should (eq (plist-get (cdar (plist-get ev :questions)) :no-other) t))
+        (should (equal (gethash "optionId" (gethash "outcome" (gethash "result" reply))) "opt_yes"))
+        (romacs-agent--line session reply)
+        (echo)
+        (should-not (romacs-agent-asks session)))
+      ;; Native title-only "Run update_steps" with rawInput.steps emits Plan status.
+      (setq seen nil)
+      (update "sessionUpdate" "tool_call" "toolCallId" "us-1" "title" "Run update_steps" "status" "in_progress"
+              "rawInput" (romacs-mcp--object
+                          "steps" (vector (romacs-mcp--object "title" "Inspect" "status" "done")
+                                          (romacs-mcp--object "title" "Patch" "status" "in_progress"))))
+      (let ((status (cl-find-if (lambda (e) (eq (plist-get e :type) 'status)) seen)))
+        (should status)
+        (should (string-match-p "Plan:.*Inspect.*Patch" (plist-get status :text)))))))
+
+(ert-deftest romacs-agent-agy-disable-auto-update-and-usage-isolation ()
+  (let ((romacs-agent-providers '(("agy" . "~/.gemini")
+                                  ("agy-work" . "/tmp/agy-work")))
+        (romacs-agent-agy-program "agy"))
+    (let* ((s (romacs-agent--make :id "s1" :harness 'agy :provider "agy" :cwd "/tmp" :dir "/tmp"))
+           (argv (romacs-agent--agy-argv s nil))
+           (probe (romacs-agent--agy-models-probe '(:harness agy :program "agy" :arguments nil)))
+           (env-default (romacs-agent--agy-usage-env nil)))
+      (should (member "AGY_CLI_DISABLE_AUTO_UPDATE=true" argv))
+      (should (member "AGY_CLI_DISABLE_AUTO_UPDATE=true" (plist-get probe :argv)))
+      (should (member "AGY_CLI_DISABLE_AUTO_UPDATE=true" env-default))
+      (should-not (cl-some (lambda (e) (string-prefix-p "SSH_CONNECTION=" e)) env-default)))
+    ;; Non-default profile without an OAuth token refuses without spawning agy.
+    (let ((empty-home (make-temp-file "romacs-agy-empty-" t))
+          (called nil)
+          (got nil))
+      (unwind-protect
+          (cl-letf (((symbol-function 'make-process)
+                     (lambda (&rest _) (setq called t) (error "must not spawn"))))
+            (should-not (romacs-agent--agy-usage empty-home (lambda (rep why) (setq got (list rep why)))))
+            (should-not called)
+            (should (equal got '(nil "not signed in"))))
+        (delete-directory empty-home t)))
+    ;; Non-default home with an OAuth token gets a private temp usage-home linking the token.
+    (let* ((alt-home (make-temp-file "romacs-agy-alt-" t))
+           (tok (expand-file-name "antigravity-acp/antigravity-oauth-token" alt-home)))
+      (unwind-protect
+          (progn
+            (make-directory (file-name-directory tok) t)
+            (write-region "secret" nil tok nil 'silent)
+            (let* ((usage-home (romacs-agent--agy-usage-home alt-home))
+                   (env-alt (romacs-agent--agy-usage-env alt-home usage-home)))
+              (unwind-protect
+                  (progn
+                    (should (stringp usage-home))
+                    (should (file-symlink-p
+                             (expand-file-name ".gemini/antigravity-cli/antigravity-oauth-token" usage-home)))
+                    (should (member (format "HOME=%s" usage-home) env-alt))
+                    (should (member "AGY_ACP_FORCE_FILE_STORAGE=1" env-alt))
+                    (should (cl-some (lambda (e) (string-prefix-p "SSH_CONNECTION=" e)) env-alt)))
+                (when (and usage-home (file-directory-p usage-home))
+                  (delete-directory usage-home t)))))
+        (delete-directory alt-home t)))
+    (should (equal (romacs-agent--agy-usage-failure 1 nil "Error: Please sign in to view account usage.")
+                   "not signed in"))
+    (should (equal (romacs-agent--agy-usage-failure 2 nil "unexpected argument \"usage\"")
+                   "update agy to 1.5.22+ for usage"))))
+
+(ert-deftest romacs-agent-agy-credentials-stamp-and-conversation-files ()
+  (require 'romacs-agent-pools)
+  (let* ((home (make-temp-file "romacs-agy-home-" t))
+         (sid "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
+         (s (romacs-agent--make :id "s-move" :harness 'agy :provider "agy"
+                                :harness-session sid :config-dir home :cwd "/tmp" :dir "/tmp")))
+    (unwind-protect
+        (progn
+          ;; Absent OAuth token yields nil credentials stamp.
+          (should-not (romacs-agent--agy-credentials-stamp home))
+          (let ((cli-tok (expand-file-name "antigravity-cli/antigravity-oauth-token" home))
+                (acp-tok (expand-file-name "antigravity-acp/antigravity-oauth-token" home)))
+            (make-directory (file-name-directory cli-tok) t)
+            (make-directory (file-name-directory acp-tok) t)
+            (write-region "t1" nil cli-tok nil 'silent)
+            (set-file-times cli-tok '(26000 100))
+            (let ((s1 (romacs-agent--agy-credentials-stamp home)))
+              (should (romacs-agent--valid-stamp-p s1))
+              (should (equal (car s1) (file-truename cli-tok)))
+              ;; Newer ACP token replaces CLI stamp.
+              (write-region "t2" nil acp-tok nil 'silent)
+              (set-file-times acp-tok '(26000 200))
+              (let ((s2 (romacs-agent--agy-credentials-stamp home)))
+                (should (romacs-agent--valid-stamp-p s2))
+                (should (equal (car s2) (file-truename acp-tok)))
+                (should-not (romacs-agent--same-stamp-p s1 s2)))))
+          ;; Conversation files include symlink-free SQLite db/wal and brain directory.
+          (let ((db (expand-file-name (format "antigravity-cli/conversations/%s.db" sid) home))
+                (wal (expand-file-name (format "antigravity-cli/conversations/%s.db-wal" sid) home))
+                (shm (expand-file-name (format "antigravity-cli/conversations/%s.db-shm" sid) home))
+                (brain (expand-file-name (format "antigravity-cli/brain/%s" sid) home)))
+            (make-directory (file-name-directory db) t)
+            (make-directory brain t)
+            (write-region "db" nil db nil 'silent)
+            (write-region "wal" nil wal nil 'silent)
+            (make-symbolic-link db shm)
+            (let ((files (romacs-agent--agy-conversation-files home s)))
+              (should (equal (sort files #'string<)
+                             (sort (list (format "antigravity-cli/conversations/%s.db" sid)
+                                         (format "antigravity-cli/conversations/%s.db-wal" sid)
+                                         (format "antigravity-cli/brain/%s" sid))
+                                   #'string<))))))
+      (delete-directory home t))))
+
+(ert-deftest romacs-agent-agy-resume-seeds-resumable-subagents-without-phantoms ()
+  (require 'romacs-agent-ui)
+  (let ((agy-home (make-temp-file "romacs-agy-resumable-" t))
+        (root-sid "cccccccc-cccc-4ccc-8ccc-cccccccccccc"))
+    (unwind-protect
+        (progn
+          (romacs-agent-agy-tests--write-subagent agy-home "antigravity-cli" root-sid
+                                                  "child-alive" "Researcher" "SUBAGENT_STATE_ALIVE")
+          (romacs-agent-agy-tests--write-subagent agy-home "antigravity-cli" root-sid
+                                                  "child-dead" "Dead" "SUBAGENT_STATE_KILLED")
+          (romacs-agent-agy-tests--with (:config-dir agy-home :harness-session root-sid)
+            (let ((romacs-agent-ui--children-timer 'coalesced)
+                  (seen nil)
+                  (start (romacs-agent-agy-tests--handshake session #'last-written #'echo #'out)))
+              (should (equal (gethash "method" start) "session/resume"))
+              (echo)
+              (setq romacs-agent-event-functions
+                    (list #'romacs-agent-ui-track-workers (lambda (_s ev) (push ev seen))))
+              (out "jsonrpc" "2.0" "id" (gethash "id" start)
+                   "result" (romacs-agent-agy-tests--session-result root-sid))
+              ;; No phantom running subagents on resume, but alive child is seeded for revival.
+              (should-not (plist-get (romacs-agent-driver-state session) :subagents))
+              (should-not (romacs-agent-subagents session))
+              (should (member "child-alive" (plist-get (romacs-agent-driver-state session) :seen-subagents)))
+              (should (member "child-dead" (plist-get (romacs-agent-driver-state session) :seen-subagents)))
+              (let ((retired (plist-get (romacs-agent-driver-state session) :retired-subagents)))
+                (should (equal (mapcar #'cadr retired) '("child-alive")))
+                (should (equal (nth 2 (car retired)) "Researcher")))
+              ;; Native "Run send_message" start + ID-only completion revives child-alive.
+              (let ((prompt (romacs-agent--agy-input session "follow up" 5)))
+                (romacs-agent--line session prompt)
+                (echo)
+                (setq seen nil)
+                (update "sessionUpdate" "tool_call" "toolCallId" "msg-1" "title" "Run send_message"
+                        "status" "in_progress"
+                        "rawInput" (romacs-mcp--object "Recipient" "child-alive" "Message" "ping"))
+                ;; ID-only completion frame (no title, no rawInput) still revives via retained pending tool.
+                (update "sessionUpdate" "tool_call_update" "toolCallId" "msg-1" "status" "completed")
+                (let ((msg-ev (cl-find-if (lambda (e) (and (eq (plist-get e :type) 'tool)
+                                                           (equal (plist-get e :id) "msg-1")
+                                                           (eq (plist-get e :state) 'started)))
+                                          seen)))
+                  (should msg-ev)
+                  (should (equal (gethash "recipient_title" (plist-get msg-ev :input)) "Researcher")))
+                (should (equal (plist-get (gethash "child-alive" (romacs-agent-subagents session)) :state) "running"))
+                (should-not (plist-get (romacs-agent-driver-state session) :pending-tools))
+                ;; Native "Run manage_subagents" + ID-only completion removes killed subagent.
+                (update "sessionUpdate" "tool_call" "toolCallId" "kill-1" "title" "Run manage_subagents"
+                        "status" "in_progress"
+                        "rawInput" (romacs-mcp--object "Action" "kill" "ConversationIds" (vector "child-alive")))
+                (update "sessionUpdate" "tool_call_update" "toolCallId" "kill-1" "status" "completed")
+                (should-not (plist-get (romacs-agent-driver-state session) :subagents))
+                (should-not (plist-get (romacs-agent-driver-state session) :retired-subagents))))))
       (delete-directory agy-home t))))
 
 (provide 'romacs-agent-agy-tests)

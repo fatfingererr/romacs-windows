@@ -181,6 +181,28 @@ date from it: the same record for its id each time."
   (romacs-agent-log--separator t)
   (romacs-agent-log--header-show))
 
+(defvar-local romacs-agent-remote--workers nil
+  "What the chat's session's service said last of the work its harness
+runs, its row's `workers': {seq, running}; nil before a row says it.")
+
+(defun romacs-agent-remote--note-workers (row)
+  "Keep ROW's `workers' (`romacs-agent-remote--workers'), unless a row
+already told of a later record."
+  (let ((workers (gethash "workers" row)))
+    (when (and (hash-table-p workers) (integerp (gethash "seq" workers))
+               (not (and romacs-agent-remote--workers
+                         (< (gethash "seq" workers) (gethash "seq" romacs-agent-remote--workers)))))
+      (setq romacs-agent-remote--workers workers))))
+
+(defun romacs-agent-remote--reconcile (session)
+  "End SESSION's workers its service no longer runs
+\(`romacs-agent-remote--workers'): a stop, a reap or another harness
+there ended them, which no record it sends says.  Only those started by
+the record its row read them at: units held, or drawn since, are
+checked against it each time they are drawn."
+  (when-let* ((workers romacs-agent-remote--workers))
+    (romacs-agent-ui-end-workers-but session (gethash "seq" workers) (append (gethash "running" workers) nil))))
+
 (defun romacs-agent-remote--of (client)
   "The machine whose service CLIENT is connected to, or nil."
   (if (and romacs-agent-remote--source (eq client (romacs-agent-remote-client romacs-agent-remote--source)))
@@ -197,9 +219,16 @@ date from it: the same record for its id each time."
       (with-current-buffer buffer
         (let ((session romacs-agent-log--session))
           (pcase notice
-            (`(drawn ,units ,from) (romacs-agent-remote--drawn session units from))
-            (`(more ,units) (dolist (unit units) (romacs-agent-remote--draw-unit session unit 'live)))
-            (`(row ,_) (romacs-agent-log--separator) (romacs-agent-log--header-show))
+            (`(drawn ,units ,from)
+             (romacs-agent-remote--drawn session units from)
+             (romacs-agent-remote--reconcile session))
+            (`(more ,units)
+             (dolist (unit units) (romacs-agent-remote--draw-unit session unit 'live))
+             (romacs-agent-remote--reconcile session))
+            (`(row ,row)
+             (romacs-agent-remote--note-workers row)
+             (romacs-agent-remote--reconcile session)
+             (romacs-agent-log--separator) (romacs-agent-log--header-show))
             (`(pending ,_)
              (when romacs-agent-log--filled (romacs-agent-log--sync-asks session))
              (romacs-agent-log--separator))

@@ -2831,7 +2831,8 @@ harness's (its prompt's record names no item).  STEER: sent into a
 turn under way."
   (let ((session romacs-agent-log--session))
     (unless (or (plist-get answer :queued) (plist-get answer :command) slash-name
-                (not (romacs-agent-log--commands-p)) (romacs-agent--per-turn-p session))
+                (not (romacs-agent-log--commands-p)) (romacs-agent--per-turn-p session)
+                (and steer (romacs-agent--steer-deferred-p session)))
       (let ((start (copy-marker romacs-agent-log--end)))
         (romacs-agent-log--prompt-own (list :text (romacs-agent-log--draft) :steer steer))
         (push (cons (plist-get answer :draft-id) (cons start (copy-marker romacs-agent-log--end)))

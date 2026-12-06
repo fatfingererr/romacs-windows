@@ -354,7 +354,18 @@ counted where the rows are kept."
    "cost" (romacs-agent-service--number (romacs-agent-summary-cost summary))
    "context_used" (romacs-agent-service--number (romacs-agent-summary-context-used summary))
    "context_window" (romacs-agent-service--number (romacs-agent-summary-context-window summary))
+   "workers" (romacs-agent-service--workers summary)
    "children" 0))
+
+(defun romacs-agent-service--workers (summary)
+  "The work SUMMARY's session's harness runs past its calls, as this
+editor knows it now: `running', the tool ids of those that run once its
+records through `seq' are applied, read together; null for a session not
+loaded here, whose work is not known."
+  (if-let* ((session (gethash (romacs-agent-summary-id summary) romacs-agent--sessions)))
+      (romacs-agent-rpc-object "seq" (romacs-agent-seq session)
+                               "running" (vconcat (romacs-agent-ui-running-workers session)))
+    :null))
 
 (defun romacs-agent-service--parent (row)
   (let ((parent (and row (gethash "parent" row)))) (and (stringp parent) parent)))

@@ -393,12 +393,18 @@ JSON-RPC errors with numeric codes and =data.kind=:
    "key": "working", "pending": 0, "queued": 0, "activity": null, "turn_start": null,
    "input_seq": 0, "done_seq": 0, "seen_seq": null, "settled_seq": null, "failed": false,
    "last_time": 0.0, "cost": null, "context_used": null, "context_window": null,
-   "children": 0}
+   "workers": {"seq": 0, "running": []}, "children": 0}
   #+end_src
   Every field is present; =null= means unknown.  =key= is the session's
   state as this machine's board shows it (its summary's =state-key=),
   made by the service alone: a client draws it, never derives it.
-  =pending= counts the session's pending requests.  The seqs are those a
+  =pending= counts the session's pending requests.  =workers= is the
+  work its harness runs on past a call (a =task='s =id=) as the service
+  knows it, read together: =running= once its records through =seq= are
+  applied; =null= for a session the service has not loaded.  A client
+  ends any it shows running that started at or before =seq= and is not
+  listed, as a stop, a reap or another harness ends them with no event
+  sent; a =task= end that comes after still says how it ended.  The seqs are those a
   store row keeps: a client makes its session of a row as a row's is made.
   A =settled_seq= of =-1= means explicitly settled until brought back.
   Older nonnegative values acknowledge activity through that sequence.
