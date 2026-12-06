@@ -481,7 +481,7 @@ impl Vm {
     fn record_point(&mut self, buffer: usize, beg: i64, unmodified: bool) -> Result<()> {
         let list = self.undo_list_of(buffer);
         let at_boundary = self.cons_pair(list).map_or(true, |(car, _)| car == Value::NIL);
-        let (point, owner) = self.command_point;
+        let (point, owner) = self.mutator.command_point;
         let records_point = at_boundary && point != beg && owner == Value::reference(buffer + 1, 0);
         // undo-inhibit-record-point stops both records; read it only when
         // one would be made.
@@ -597,7 +597,7 @@ impl Vm {
     pub(crate) fn note_command_point(&mut self) -> Result<()> {
         let buffer = self.current_undo_buffer()?;
         let point = self.text_at(buffer)?.pt()?;
-        self.command_point = (point, Value::reference(buffer + 1, 0));
+        self.mutator.command_point = (point, Value::reference(buffer + 1, 0));
         Ok(())
     }
 }

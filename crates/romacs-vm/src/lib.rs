@@ -776,9 +776,6 @@ pub struct Vm {
     standard_case_tables: [Value; 4],
     // GC_CLASS(Root)
     json_empty_vector: Value,
-    /// undo.c's point_before_last_command_or_undo and its buffer.
-    // GC_CLASS(Root)
-    command_point: (i64, Value),
     /// The slots of the symbols the VM's Rust names (`known::Known`), each
     /// resolved on first use (usize::MAX until then).
     // GC_CLASS(Free)
@@ -908,9 +905,6 @@ pub struct Vm {
     /// Tree-sitter deferred and plain redisplay window tracking (`display.rs`).
     // GC_CLASS(Free)
     treesit_redisplay: TreesitRedisplay,
-    /// keyboard.c force_quit_count: `C-g's in a row that found `quit-flag' set.
-    // GC_CLASS(Free)
-    force_quit_count: u8,
     /// The escapes deferred to a reach so far (`defer_escape`): each one`s
     /// id, never used again, so code compiled for a spent one takes no other.
     // GC_CLASS(Free)

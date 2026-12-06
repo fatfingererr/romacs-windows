@@ -88,7 +88,7 @@ fn attributes_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> N
     if handler != Value::NIL {
         let mut args = vec![operation, expanded];
         if id_format != Value::NIL { args.push(id_format); }
-        return Ok(Step::Call { f: handler, args, then: returned, saved: vec![] });
+        return Ok(Step::Call { f: handler, args, then: super::returned, saved: vec![] });
     }
     Ok(Step::Done(native_attributes(cx, &path, id_format)?))
 }
@@ -129,7 +129,7 @@ fn symlink_expanded(cx: &mut Leaf<'_>, filename: Value, _: &[Value]) -> Next {
     let operation = cx.intern("file-symlink-p");
     let handler = super::fileio::find_file_name_handler(cx, filename, operation)?;
     if handler != Value::NIL {
-        return Ok(Step::Call { f: handler, args: vec![operation, filename], then: returned, saved: vec![] });
+        return Ok(Step::Call { f: handler, args: vec![operation, filename], then: super::returned, saved: vec![] });
     }
     let path = super::fileio::file_name_path(cx, filename)?;
     let target = match crate::host::read_link(path) {
@@ -252,10 +252,6 @@ fn file_name_directory(cx, filename: Value) -> Step {
     Ok(Step::Done(cx.make_string(bytes, multibyte)))
 }}
 
-fn returned(_: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next {
-    Ok(Step::Done(value))
-}
-
 /// A unibyte non-ASCII NAME is an encoded file name (ENCODE_FILE's output,
 /// which `set-auto-coding-function' receives). VM2 file names are UTF-8, so
 /// its bytes name the same file as the multibyte string they spell.
@@ -279,7 +275,7 @@ fn case_expanded(cx: &mut Leaf<'_>, expanded: Value, _: &[Value]) -> Next {
     let operation = cx.intern("file-name-case-insensitive-p");
     let handler = super::fileio::find_file_name_handler(cx, expanded, operation)?;
     if handler != Value::NIL {
-        return Ok(Step::Call { f: handler, args: vec![operation, expanded], then: returned, saved: vec![] });
+        return Ok(Step::Call { f: handler, args: vec![operation, expanded], then: super::returned, saved: vec![] });
     }
     let path = super::fileio::file_name_path(cx, expanded)?;
     Ok(Step::Done(if folds_case(&path) { Value::TRUE } else { Value::NIL }))

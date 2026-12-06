@@ -62,6 +62,11 @@ pub(crate) fn lisp_half(cx: &mut Leaf<'_>, path: &str) -> std::result::Result<Va
     Ok(cx.pair(form).expect("read-from-string returns (OBJECT . POSITION)").0)
 }
 
+/// The continuation of a `Step::Call` whose value is the primitive's own.
+pub(crate) fn returned(_: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next {
+    Ok(Step::Done(value))
+}
+
 // Compile-fail probes for the T1 boundary. `tests/primitive_gc_boundary.rs`
 // checks this crate with `--cfg vm2_gc_probe="..."`, which places a fixture
 // body exactly where a declared primitive lives, and requires rustc to refuse.

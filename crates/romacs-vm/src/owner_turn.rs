@@ -64,12 +64,10 @@ pub(super) struct ParkedTurn {
     macros: MacroActive,
     input: CommandKeys,
     typing: Vec<crate::typing::Active>,
-    command_point: (i64, Value),
     command_variables: [Value; 9],
     owner: Option<Value>,
     current: Value,
     quit_flag: Value,
-    force_quit_count: u8,
     wait: Option<WaitRecord>,
     /// When a fallback block saw its wait ready, which it then stayed buried
     /// under until resumed (`Vm::watch_buried`).
@@ -101,12 +99,10 @@ impl Vm {
             loader: self.loader.take_active(),
             macros: self.macro_record.take_active(),
             typing: self.typing.park_active(),
-            command_point: std::mem::replace(&mut self.command_point, (0, Value::NIL)),
             command_variables,
             owner: self.owner_turns.owner.take(),
             current,
             quit_flag: self.var(self.known_captured(Known::QuitFlag)),
-            force_quit_count: std::mem::take(&mut self.force_quit_count),
             wait: wait.cloned(),
             ready_at: None,
             busy: None,
@@ -135,10 +131,8 @@ impl Vm {
         self.macro_record.restore_active(parked.macros);
         self.store_stream(Store::ExchangeKeys(&mut parked.input));
         self.typing.restore_active(parked.typing);
-        self.command_point = parked.command_point;
         self.owner_turns.owner = parked.owner;
         self.set_var(self.known_captured(Known::QuitFlag), parked.quit_flag);
-        self.force_quit_count = parked.force_quit_count;
         assert!(self.restore_bindings(parked.bindings).is_ok(), "parked pair and bindings belong together");
         let restored = self.restore_turn_command_variables(parked.command_variables);
         debug_assert!(restored.is_ok(), "unwatched command cells accept the saved values");
@@ -301,12 +295,12 @@ impl ParkedTurn {
 
     fn visit_roots(&mut self, visit: &mut impl FnMut(&mut Value)) {
         self.input.visit_values(visit);
-        visit(&mut self.command_point.1);
         self.command_variables.iter_mut().for_each(&mut *visit);
         visit(&mut self.current);
         visit(&mut self.quit_flag);
         if let Some(owner) = &mut self.owner { visit(owner); }
         let mutator = &mut self.mutator;
+        visit(&mut mutator.command_point.1);
         mutator.external_roots.iter_mut().for_each(&mut *visit);
         mutator.parked_bases.iter_mut().flatten().for_each(&mut *visit);
         // HOST(dynamic:saved): parked bindings are traced as the active ones are

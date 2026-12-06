@@ -275,7 +275,7 @@ fn prepare(
         return Ok(Step::Call {
             f: collection,
             args: vec![input, predicate, flag],
-            then: delegated,
+            then: super::returned,
             saved: vec![],
         });
     }
@@ -307,10 +307,6 @@ fn prepare(
     } else {
         walk(cx, state)
     }
-}
-
-fn delegated(_: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next {
-    Ok(Step::Done(value))
 }
 
 /// CANDIDATE's name: the candidate itself in a hash table or an obarray
@@ -557,7 +553,7 @@ fn test_found(cx: &mut Leaf<'_>, state: State, candidate: Value, associated: Val
     Ok(Step::Call {
         f: state.predicate,
         args,
-        then: delegated,
+        then: super::returned,
         saved: vec![],
     })
 }

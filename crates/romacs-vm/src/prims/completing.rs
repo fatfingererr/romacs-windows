@@ -13,11 +13,7 @@ fn completing_read(cx, prompt: Value, collection: Value; optional predicate: Val
         f: function,
         args: vec![prompt, collection, predicate, require_match, initial_input,
                    hist, def, inherit_input_method],
-        then: completed,
+        then: super::returned,
         saved: vec![],
     })
 }}
-
-fn completed(_: &mut Leaf<'_>, result: Value, _: &[Value]) -> Next {
-    Ok(Step::Done(result))
-}

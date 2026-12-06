@@ -116,17 +116,11 @@ impl Vm {
         granted
     }
 
-    /// A write of point in the buffer at INDEX: claimed as `claim_write`'s
-    /// when it MOVED point, and nothing when it leaves it where it was.
-    pub(crate) fn claim_point(&mut self, index: usize, moved: bool) -> Result<(), Fault> {
-        if moved { self.claim_write(index, "point") } else { Ok(()) }
-    }
-
     /// Put point of the buffer at INDEX at AT, which the caller has checked:
-    /// claimed for the running turn when it moves.
+    /// claimed for the running turn as `claim_write`'s when it moves, and
+    /// nothing when it stays where it was.
     pub(crate) fn put_point(&mut self, index: usize, at: crate::coordinates::ByteOffset) -> Result<(), Fault> {
-        let moved = self.text_at(index).map_err(Fault::Error)?.point() != at;
-        self.claim_point(index, moved)?;
+        if self.text_at(index).map_err(Fault::Error)?.point() != at { self.claim_write(index, "point")?; }
         self.text_at_mut(index).map_err(Fault::Error)?.set_point(at);
         Ok(())
     }
@@ -169,12 +163,12 @@ impl Vm {
         self.buffer_id_at(index).map(BufferId)
     }
 
-    /// Turn ID runs: its writes claim.
     /// The host turn running now, if any.
     pub(crate) fn running_turn(&self) -> Option<TurnId> {
         self.turn_claims.running
     }
 
+    /// Turn ID runs: its writes claim.
     pub(crate) fn claims_run(&mut self, id: TurnId) {
         self.turn_claims.running = Some(id);
         self.turn_claims.granted = None;
@@ -251,9 +245,5 @@ fn claimed(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     if !written.is_some_and(|id| cx.vm_mut().buffer_with_id_live(id)) {
         return Err(Fault::Error("Selecting deleted buffer".into()));
     }
-    Ok(Step::Call { f: saved[1], args: saved[2..].to_vec(), then: retried, saved: Vec::new() })
-}
-
-fn retried(_: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next {
-    Ok(Step::Done(value))
+    Ok(Step::Call { f: saved[1], args: saved[2..].to_vec(), then: crate::prim::prims::returned, saved: Vec::new() })
 }

@@ -18,9 +18,6 @@ fn fixnum(n: i64) -> Value {
 fn index(v: Value) -> usize {
     v.integer_value().expect("index register") as usize
 }
-fn done(_: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next {
-    Ok(Step::Done(value))
-}
 
 /// GNU `indirect_function` (data.c): follow symbol function cells; a void
 /// cell ends the chain as nil. `fset`/`defalias` refuse cycles; the bound
@@ -117,7 +114,7 @@ pub(super) fn prefix_numeric(cx: &mut Leaf<'_>, raw: Value) -> Value {
 // frames, so the mark itself is not observable (ledger/divergences VM2-CALLINT1).
 defsubr! { name = "funcall-interactively", gnu = "callint.c:239", effect = Global,
 fn funcall_interactively(cx, function: Value; rest args) -> Step {
-    Ok(Step::Call { f: function, args: args.to_vec(), then: done, saved: vec![] })
+    Ok(Step::Call { f: function, args: args.to_vec(), then: super::returned, saved: vec![] })
 }}
 
 // ---------------------------------------------------------------------------
@@ -167,7 +164,7 @@ fn form_of(cx: &mut Leaf<'_>, cmd: Value) -> Next {
         Kind::Closure => match cx.interactive_spec(fun) {
             Some((spec, _)) => Ok(Step::Done(list(cx, &[interactive, spec]))),
             None if oclosure_p(cx, fun) =>
-                Ok(Step::Call { f: cx.intern("oclosure-interactive-form"), args: vec![fun], then: loaded_form, saved: vec![] }),
+                Ok(Step::Call { f: cx.intern("oclosure-interactive-form"), args: vec![fun], then: super::returned, saved: vec![] }),
             None => Ok(Step::Done(Value::NIL)) },
         Kind::Cons => {
             let head = cx.pair(fun).expect("cons").0;
@@ -529,7 +526,7 @@ fn run_command(cx: &mut Leaf<'_>, saved: &[Value]) -> Next {
     }
     args[1..].reverse();
     let f = cx.known_symbol(Known::FuncallInteractively);
-    Ok(Step::Call { f, args, then: done, saved: vec![] })
+    Ok(Step::Call { f, args, then: super::returned, saved: vec![] })
 }
 
 /// The spec's codes: a subr's own spec in place (`plain_subr_spec'), else
@@ -995,10 +992,6 @@ fn command_modes(cx, command: Value) {
         _ => Ok(Value::NIL),
     }
 }}
-
-fn loaded_form(_: &mut Leaf<'_>, form: Value, _: &[Value]) -> Next {
-    Ok(Step::Done(form))
-}
 
 /// eval.c/data.c: a closure whose docstring slot holds neither nil nor a
 /// valid docstring (a string, an integer, a (FILE . OFFSET) reference) is

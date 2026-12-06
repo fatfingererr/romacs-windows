@@ -22,12 +22,8 @@ fn read_process_output(cx, proc: Value; optional from_wait: Value) -> Step {
         return Ok(Step::Done(nread));
     }
     let args = cx.step_vec(&[proc, nread, text, from_wait]);
-    Ok(Step::Call { f: cx.known_symbol(Known::RomacsHandleProcessOutput), args, then: handled, saved: Vec::new() })
+    Ok(Step::Call { f: cx.known_symbol(Known::RomacsHandleProcessOutput), args, then: super::returned, saved: Vec::new() })
 }}
-
-fn handled(_: &mut Leaf<'_>, nread: Value, _: &[Value]) -> Next {
-    Ok(Step::Done(nread))
-}
 
 /// Whether TEXT, N bytes read, went to PROC's default filter with no Lisp
 /// run, as `romacs--handle-process-output' would leave it: one more of

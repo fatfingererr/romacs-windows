@@ -27,14 +27,11 @@ fn resume(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
         crate::map_keymap::Advance::Done(result) => Ok(Step::Done(result)),
     }
 }
-fn sorted_done(_: &mut Leaf<'_>, result: Value, _: &[Value]) -> Next {
-    Ok(Step::Done(result))
-}
 defsubr! { name = "map-keymap", gnu = "keymap.c:625", effect = Global,
 fn map_keymap(cx, function: Value, keymap: Value; optional sort_first: Value) -> Step {
     if sort_first != Value::NIL {
         let f = cx.intern("map-keymap-sorted");
-        return Ok(Step::Call { f, args: vec![function, keymap], then: sorted_done, saved: vec![] });
+        return Ok(Step::Call { f, args: vec![function, keymap], then: super::returned, saved: vec![] });
     }
     let cursor = cx.map_cursor(keymap, false);
     start(cx, function, cursor)

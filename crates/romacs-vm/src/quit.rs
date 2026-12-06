@@ -801,8 +801,8 @@ impl Vm {
     /// and the third `C-g' in a row that found it set clears `inhibit-quit'.
     pub(crate) fn handle_interrupt(&mut self) {
         let pending = self.quit_variables()[0] != Value::NIL;
-        self.force_quit_count = if pending { self.force_quit_count.saturating_add(1) } else { 1 };
-        if self.force_quit_count == 3 {
+        self.mutator.force_quit_count = if pending { self.mutator.force_quit_count.saturating_add(1) } else { 1 };
+        if self.mutator.force_quit_count == 3 {
             self.set_quit_variable("inhibit-quit", Value::NIL);
         }
         self.set_quit_variable("quit-flag", Value::TRUE);
