@@ -436,7 +436,8 @@ the font.")
                        (if (= q 0)
                            1.0
                          (/ (* 1.0 (string-to-number (match-string-no-properties 3))) q))))))
-         (w org-modern-progress)
+         ;; Romacs: a cookie wider than the bar widens it (see VENDOR).
+         (w (max org-modern-progress (- end beg 2)))
          (complete (floor (* w val)))
          (w0 (- end beg 2))
          (w1 (/ (- w w0) 2))
