@@ -30,13 +30,14 @@ static SPAN: AtomicU64 = AtomicU64::new(0);
 
 /// The evaluator's span of work is now STAMP (0: it waits, in none): a
 /// call it begins says so, and a stall names only its own span's calls.
+// HOST(pure): updates this process's blocking-call span meter: no host access
 pub fn set_span(stamp: u64) {
     SPAN.store(stamp, Relaxed);
 }
 
 /// The evaluator's current span stamp (`0` between spans).
 #[must_use]
-pub fn current_span() -> u64 {
+pub(super) fn current_span() -> u64 {
     SPAN.load(Relaxed)
 }
 
@@ -78,6 +79,7 @@ fn add(tallies: &mut Vec<Tally>, api: &'static str, class: &'static str, nanos: 
 
 /// The evaluator's ended calls by API and class since SINCE, emptied: the
 /// next count starts now.  A meter, read on any thread.
+// HOST(pure): drains this process's blocking-call tallies: no host access
 #[must_use]
 pub fn take_blocked_by(since: Since) -> Vec<Tally> {
     std::mem::take(&mut by_slot()[since as usize])
@@ -94,12 +96,12 @@ fn now_slot() -> std::sync::MutexGuard<'static, Option<Blocking>> {
 pub(super) fn evaluator_here() -> bool {
     #[cfg(test)]
     if tests::EVALUATOR.get() { return true; }
-    let target = super::INSPECT_TARGET.load(Relaxed);
-    super::INSPECT_WATCHED.load(Relaxed) && target != 0 && super::INSPECT_HERE.with(std::cell::Cell::get) == target
+    super::inspect::is_watched_evaluator()
 }
 
 /// CALL, a host call of API that may block (CLASS, as its HOST comment
 /// says), counted and timed when the evaluator's thread makes it.
+// HOST(pure): meters CALL on the evaluator thread; CALL itself carries its own class
 pub fn blocking<T>(api: &'static str, class: &'static str, call: impl FnOnce() -> T) -> T {
     metered(evaluator_here(), api, class, call)
 }
@@ -131,6 +133,7 @@ struct Ended {
 }
 
 impl Drop for Ended {
+    // HOST(pure): closes a metered blocking-call span in process memory: no host access
     fn drop(&mut self) {
         #[cfg(test)]
         if let Some(teardown) = tests::TEARDOWN.get() { teardown(); }
@@ -144,12 +147,14 @@ impl Drop for Ended {
 
 /// The evaluator's blocking calls so far, ended ones: how many, and how
 /// long they took together.  A meter, read on any thread.
+// HOST(pure): reads this process's blocking-call counters: no host access
 #[must_use]
 pub fn blocked() -> (u64, Duration) {
     (CALLS.load(Relaxed), Duration::from_nanos(NANOS.load(Relaxed)))
 }
 
 /// The evaluator's blocking call in progress, if any.
+// HOST(pure): reads this process's active blocking-call slot: no host access
 #[must_use]
 pub fn blocking_now() -> Option<Blocking> {
     *now_slot()
