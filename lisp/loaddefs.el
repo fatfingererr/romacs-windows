@@ -2404,6 +2404,8 @@ and exists only for compatibility reasons.
  (put 'java-font-lock-extra-types 'safe-local-variable #'c-string-list-p)
  (put 'idl-font-lock-extra-types 'safe-local-variable #'c-string-list-p)
  (put 'pike-font-lock-extra-types 'safe-local-variable #'c-string-list-p)
+(put 'c-noise-macro-names 'safe-local-variable (lambda (val) (or (stringp val) (and (proper-list-p val) (list-of-strings-p val)))))
+(put 'c-noise-macro-with-parens-names 'safe-local-variable (lambda (val) (or (stringp val) (and (proper-list-p val) (list-of-strings-p val)))))
 (put 'c-file-style 'safe-local-variable 'string-or-null-p)
 (register-definition-prefixes "cc-vars" '("awk-mode-hook" "c++-" "c-" "defcustom-c-stylevar" "idl-" "java-" "objc-" "pike-"))
 

@@ -1741,7 +1741,11 @@ this implicitly by reinitializing C/C++/Objc Mode on any buffer)."
 	  (repeat :tag "List of names (possibly empty)" string)
 	  (regexp :tag "Names regexp"))
   :group 'c)
-(put 'c-noise-macro-names 'safe-local-variable #'c-string-list-p)
+;;;###autoload
+(put 'c-noise-macro-names 'safe-local-variable
+     (lambda (val)
+       (or (stringp val)
+           (and (proper-list-p val) (list-of-strings-p val)))))
 (make-variable-buffer-local 'c-noise-macro-names)
 
 (defcustom c-noise-macro-with-parens-names nil
@@ -1760,7 +1764,11 @@ this implicitly by reinitializing C/C++/Objc Mode on any buffer)."
 	  (repeat :tag "List of names (possibly empty)" string)
 	  (regexp :tag "Names regexp"))
   :group 'c)
-(put 'c-noise-macro-with-parens-names 'safe-local-variable #'c-string-list-p)
+;;;###autoload
+(put 'c-noise-macro-with-parens-names 'safe-local-variable
+     (lambda (val)
+       (or (stringp val)
+           (and (proper-list-p val) (list-of-strings-p val)))))
 (make-variable-buffer-local 'c-noise-macro-with-parens-names)
 
 (defun c-make-noise-macro-regexps ()
