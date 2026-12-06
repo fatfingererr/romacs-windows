@@ -218,6 +218,10 @@ raised: each sent field as it held it, the last of them marked :last."
         (list :type 'forked :from "s0" :title "First" :seq-from 40 :turns 3 :after 2)
         (list :type 'rolled-back :to 30 :turns 2 :prompt "again" :files t)
         (list :type 'replied :message "m-9" :reply "yes" :by-user t)
+        (list :type 'attachments :id "att-1"
+              :attachments '((:path "/tmp/a.png" :kind image :alt "Before" :size 120 :sha "abc")
+                             (:path "/tmp/b.png" :kind image :alt "After" :size 140 :sha "def"))
+              :compare '("/tmp/a.png" "/tmp/b.png"))
         (list :type 'unknown :raw (json-parse-string "{\"type\":\"odd\"}") :method nil)
         (list :type 'unknown :raw "a line")
         (list :type 'exit :status 0)
