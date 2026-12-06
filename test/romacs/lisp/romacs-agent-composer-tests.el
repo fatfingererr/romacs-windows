@@ -81,6 +81,10 @@
     (should (= (romacs-agent-composer--wrapped-lines
                 (concat (make-string 72 ?a) "\t" (make-string 63 ?b)) 71)
                3)))
+  ;; A tab width that is no positive integer stops tabs every 8 columns.
+  (let ((tab-width 0))
+    (should (= (romacs-agent-composer--wrapped-lines "a\tb" 10) 1))
+    (should (= (romacs-agent-composer--wrapped-lines "aaaaaa\tb" 8) 2)))
   ;; Wide characters take two columns: four to a 9-column row.
   (should (= (string-width "漢") 2))
   (should (= (romacs-agent-composer--wrapped-lines (make-string 13 ?漢) 9) 4)))
@@ -110,7 +114,13 @@
     (insert "ab\ncd\nef")
     (overlay-put (make-overlay 2 5) 'display "Z")
     (should (= (romacs-agent-composer--buffer-lines (current-buffer) 10 10) 2))
-    (should (equal (romacs-agent-composer--display-line (point-min)) '("aZd" . 6)))))
+    (should (equal (romacs-agent-composer--display-line (point-min)) '("aZd" . 6))))
+  ;; So does one starting at the newline itself.
+  (with-temp-buffer
+    (insert "ab\ncd")
+    (overlay-put (make-overlay 3 4) 'display "")
+    (should (= (romacs-agent-composer--buffer-lines (current-buffer) 10 10) 1))
+    (should (equal (romacs-agent-composer--display-line (point-min)) '("abcd" . 6)))))
 
 (ert-deftest romacs-agent-composer-numbers-no-lines ()
   ;; Global line numbers would take the columns the draft's wrapping counts on.

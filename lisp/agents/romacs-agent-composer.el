@@ -365,14 +365,16 @@ crates/romacs-layout/src/wrap.rs): a row ends where its next glyph would
 pass COLUMNS, at its last wrap point (the first non-blank after a blank),
 or at that glyph when the row has none.  A tab stops at the line's
 columns, the rows before carrying the width up to each break (a tab
-breaking a row with no wrap point, all COLUMNS)."
+breaking a row with no wrap point, all COLUMNS), every `tab-width'
+columns, 8 when that is not a positive integer, as redisplay reads it."
   (let ((cols (max 1 columns)) (len (length text))
+        (tab (if (and (integerp tab-width) (> tab-width 0)) tab-width 8))
         (i 0) (start 0) (x 0) (carry 0) (rows 1) (blank nil) (wrap nil))
     (while (and (< i len) (or (not limit) (< rows limit)))
       (let* ((ch (aref text i))
              (white (memq ch '(?\s ?\t)))
              (advance (if (eq ch ?\t)
-                          (- tab-width (% (+ carry x) tab-width))
+                          (- tab (% (+ carry x) tab))
                         (char-width ch))))
         (when (and blank (not white)) (setq wrap (cons i x)))
         (setq blank white)
@@ -419,9 +421,11 @@ links, in place of the text they cover; END the newline ending it, or the
 buffer's end.  As redisplay reads them (`handle_stop' in
 crates/romacs-vm/src/prim/leaf/display_elements.rs): at each position the
 highest-priority value there, its text skipped to its overlay's end, so
-an overlay over a newline joins two lines and shows once."
+a value over a newline joins two lines and shows once."
   (let ((parts nil))
-    (while (and (< pos (point-max)) (not (eq (char-after pos) ?\n)))
+    (while (and (< pos (point-max))
+                (or (not (eq (char-after pos) ?\n))
+                    (stringp (get-char-property pos 'display))))
       (pcase-let ((`(,disp . ,ov) (get-char-property-and-overlay pos 'display)))
         (if (stringp disp)
             (setq parts (cons disp parts)
