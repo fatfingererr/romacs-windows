@@ -20,7 +20,13 @@ use crate::image_bands::{
 };
 use crate::image_sequence::{ImageSequenceCache, ImageSequenceResolution};
 
-/// Maximum texture dimension (width or height)
+/// Decode image bytes without the `image` crate's 512 MiB default allocation cap.
+fn decode_image_bytes(data: &[u8]) -> image::ImageResult<image::DynamicImage> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format()?;
+    reader.limits(image::Limits::no_limits());
+    reader.decode()
+}
+
 pub const MAX_TEXTURE_SIZE: u32 = 4096;
 
 /// Where a banded decode hands each band as it lands. Its answer decides
@@ -499,12 +505,8 @@ impl DecodeFailureSource {
         // The format was recognised and the decode failed inside it, which is
         // GNU's `PNG error: %s` / `Error reading JPEG image ...` arm.
         let format = identity.format().clone();
-        match image::load_from_memory(data) {
-            // libpng's `png_read_data` reports a short read as `Read error`,
-            // and a stream that ends early is exactly what the `image` crate
-            // calls `UnexpectedEof`. Anything else keeps the decoder's own
-            // words, which is what GNU passes through verbatim
-            // (`image_error ("PNG error: %s", ...)`, `src/image.c:8184`).
+        match decode_image_bytes(data) {
+            // Map UnexpectedEof to libpng's `Read error`; keep other messages verbatim (image.c:8184).
             Err(image::ImageError::IoError(error))
                 if error.kind() == std::io::ErrorKind::UnexpectedEof =>
             {
@@ -517,7 +519,6 @@ impl DecodeFailureSource {
                 format,
                 detail: error.to_string(),
             },
-            // The bytes decoded; something after the decoder refused them.
             Ok(_) => ImageDiagnostic::NotDrawable,
         }
     }
@@ -805,10 +806,9 @@ impl Decode {
         }
     }
 
-    /// The whole image in one decode: the path every source took before
-    /// banding, and the one a banded attempt falls back to.
+    /// Whole-image decode (fallback when banded decode is abandoned).
     pub fn decode_whole(data: EncodedBytes) -> Option<NativePixels> {
-        Self::process_image(image::load_from_memory(&data).ok()?)
+        Self::process_image(decode_image_bytes(&data).ok()?)
     }
 
     pub fn metadata_from_rgba(

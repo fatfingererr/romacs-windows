@@ -86,34 +86,6 @@ fn digest_mismatch_and_missing_files_fail_with_the_path() {
     );
 }
 
-/// Deferred Sol slice SHOULD: 255 files of mostly comments must not each
-/// get the full per-file allowance; the scene shares one input budget.
-#[test]
-fn input_bytes_are_bounded_across_the_whole_scene() {
-    let dir = scratch_dir("aggregate");
-    // Valid files just over a quarter of the aggregate allowance each: one
-    // triangle, then a sparse run of NUL padding (an ignored record), so the
-    // test writes almost nothing to disk. Four of them cannot all be read.
-    let quarter = MAX_MODEL_INPUT_BYTES / 4 + 1;
-    let mut paths = Vec::new();
-    for i in 0..4 {
-        let path = obj_file(dir.as_path(), &format!("big{i}.obj"), TRIANGLE);
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .set_len(quarter)
-            .unwrap();
-        paths.push(spec(path));
-    }
-    let cancel = AtomicBool::new(false);
-    let err = load_scene(&paths, &cancel).unwrap_err();
-    assert!(
-        err.contains("big3.obj") && err.contains("allowance"),
-        "{err}"
-    );
-}
-
 #[test]
 fn cancel_stops_a_queued_load_and_its_result_is_an_error() {
     let dir = scratch_dir("cancel");

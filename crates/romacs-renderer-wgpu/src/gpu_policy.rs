@@ -105,14 +105,12 @@ fn requested_features(adapter: &wgpu::Adapter) -> wgpu::Features {
 }
 
 /// The limits the renderer asks of a device on an adapter that allows
-/// ADAPTER: WebGPU's defaults, each lowered to what the adapter allows. A
-/// GPU that meets the defaults gets exactly them; an older one (OpenGL 3.3
-/// without compute or storage buffers, as Intel's Sandy Bridge) gets its
-/// own, and the features that need more turn themselves off
-/// (`disabled_features`).
+/// ADAPTER: what the adapter itself supports (after `adapter_limits`, so
+/// `ROMACS_GPU_LIMITS=gl33` still simulates an OpenGL 3.3 GPU and features
+/// that need more turn themselves off via `disabled_features`).
 #[must_use]
 pub fn renderer_limits(adapter: &wgpu::Limits) -> wgpu::Limits {
-    wgpu::Limits::default().or_worse_values_from(adapter)
+    adapter.clone()
 }
 
 /// What the adapter allows, as the renderer takes it. `ROMACS_GPU_LIMITS=gl33`
@@ -317,13 +315,13 @@ mod tests {
         }
     }
 
-    /// A GPU that meets WebGPU's defaults is asked for exactly them, however
-    /// much more it allows; an OpenGL 3.3 one (Intel Sandy Bridge: no compute,
-    /// no storage buffers) for what it allows, with 3D models off.
+    /// A device asks for the limits its adapter allows (no clamping strong GPUs
+    /// down to WebGPU minimums), while an OpenGL 3.3 adapter still gets its own
+    /// limits with 3D models disabled.
     #[test]
     fn a_device_asks_only_what_its_adapter_allows() {
         let generous = wgpu::Limits { max_texture_dimension_2d: 16384, max_storage_buffers_per_shader_stage: 64, ..wgpu::Limits::default() };
-        assert_eq!(renderer_limits(&generous), wgpu::Limits::default());
+        assert_eq!(renderer_limits(&generous), generous);
         assert_eq!(renderer_limits(&wgpu::Limits::default()), wgpu::Limits::default());
         let all = wgpu::DownlevelFlags::all();
         assert!(disabled_features(&wgpu::Limits::default(), all).is_empty());
@@ -340,14 +338,11 @@ mod tests {
         assert!(off[0].starts_with("3D models"), "{off:?}");
     }
 
-    /// On this machine's GPU, when it meets the defaults, the device
-    /// descriptor is the one the renderer asked for before.
+    /// On this machine's GPU, the renderer requests the adapter's own limits.
     #[test]
-    fn a_capable_gpu_is_asked_for_exactly_the_defaults() {
+    fn a_capable_gpu_gets_its_adapter_limits() {
         let Some(adapter) = test_gpu::adapter() else { return };
-        if wgpu::Limits::default().check_limits(&adapter.limits()) {
-            assert_eq!(renderer_limits(&adapter.limits()), wgpu::Limits::default());
-        }
+        assert_eq!(renderer_limits(&adapter.limits()), adapter.limits());
     }
 
     /// The renderer's device imports DMA-BUFs whenever its adapter can:

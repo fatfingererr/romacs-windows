@@ -36,10 +36,6 @@ pub const WHEEL_QUIET: Duration = Duration::from_millis(150);
 pub(crate) const PICK_TIMEOUT: Duration = Duration::from_millis(500);
 /// Poll interval while a load or a pick is outstanding.
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(16);
-/// Most vertices over every live model's retained scene (design §4.3).
-pub(crate) const MAX_LIVE_VERTICES: u64 = 8_000_000;
-/// Most triangles over every live model's retained scene (design §4.3).
-pub(crate) const MAX_LIVE_TRIANGLES: u64 = 8_000_000;
 
 /// The GPU operations the store needs. Each `Err` leaves the model's GPU
 /// state as it was before the call.
@@ -337,45 +333,12 @@ impl ModelStore {
     /// Vertices and triangles of every retained scene: the live totals the
     /// aggregate caps bound. Derived from the scenes themselves, so a
     /// scene dropped by free or failure releases its share with it.
-    fn live_geometry(&self) -> (u64, u64) {
-        self.entries
-            .values()
-            .filter_map(|e| e.scene.as_ref())
-            .fold((0, 0), |(v, t), scene| {
-                let (sv, st) = scene_geometry(scene);
-                (v + sv, t + st)
-            })
-    }
-
-    /// Why `scene` may not join the live models, if it may not.
-    fn admission_error(&self, scene: &ModelScene) -> Option<String> {
-        let (vertices, triangles) = self.live_geometry();
-        let (sv, st) = scene_geometry(scene);
-        if vertices + sv > MAX_LIVE_VERTICES {
-            Some(format!(
-                "live models would exceed {MAX_LIVE_VERTICES} vertices"
-            ))
-        } else if triangles + st > MAX_LIVE_TRIANGLES {
-            Some(format!(
-                "live models would exceed {MAX_LIVE_TRIANGLES} triangles"
-            ))
-        } else {
-            None
-        }
-    }
-
     fn loaded(&mut self, result: LoadResult, host: Option<&mut dyn ModelGpuHost>) {
         let LoadResult { id, token, outcome } = result;
         // A result whose (id, token) is no longer live is dropped.
         if self.entries.get(&id).is_none_or(|e| e.token != token) {
             return;
         }
-        // Admission against the live aggregate caps comes before the scene
-        // is retained or uploaded, renderer or not.
-        let outcome = outcome.and_then(|scene| match self.admission_error(&scene) {
-            Some(error) => Err(error),
-            None => Ok(scene),
-        });
         match outcome {
             Err(error) => self.fail(id, error, host),
             Ok(scene) => {
@@ -1133,12 +1096,6 @@ impl ModelStore {
         }
         self.start_queued_pick(id, now, host);
     }
-}
-
-/// (vertices, triangles) of `scene`.
-fn scene_geometry(scene: &ModelScene) -> (u64, u64) {
-    let vertices: usize = scene.meshes().iter().map(|m| m.vertices.len()).sum();
-    (vertices as u64, scene.triangle_count() as u64)
 }
 
 /// Map a GPU pick to the Lisp-facing hit: per-mesh face and the point in
