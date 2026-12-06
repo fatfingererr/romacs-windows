@@ -30,7 +30,7 @@
 (require 'romacs-agent-record)
 (require 'romacs-agent-driver)
 (require 'romacs-agent-usage)
-(declare-function romacs-agent-show "romacs-agent-log-commands")
+(declare-function romacs-agent-show "romacs-agent-log")
 (defvar romacs-agent-room-check-interval)
 (defvar romacs-agent-pools)
 (declare-function romacs-agent--note-room "romacs-agent-pools" (session event))
@@ -3189,6 +3189,10 @@ reader of a session's history replays into one."
           (list :run (or (and from (romacs-agent-events-p session) (romacs-agent-events-note-seq session "run" from))
                          (plist-get (romacs-agent-driver-state session) :run))))
     scratch))
+
+(defun romacs-agent--clear-message (session)
+  "Clear SESSION's in-flight message slot before replaying records."
+  (setf (romacs-agent-message session) nil))
 
 (defun romacs-agent-replay-record (copy record)
   "Fold RECORD into COPY (`romacs-agent-replay-copy'), as a view's replay

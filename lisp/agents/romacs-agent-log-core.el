@@ -1,11 +1,13 @@
-;;; romacs-agent-log-core.el --- Core state, faces, writing and streaming for agent chats  -*- lexical-binding: t -*-
+;;; romacs-agent-log-core.el --- Core state, faces, source protocol, writing and streaming for agent chats  -*- lexical-binding: t -*-
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
 ;;; Commentary:
-;; Foundational faces, customization options, buffer-local state, sealed
-;; transcript writing with deferred composer undo shifts, and streaming /
-;; reasoning-fold primitives shared across the `romacs-agent-log' modules.
+;; Base layer of the `romacs-agent-log' DAG (core -> render -> source -> log).
+;; Owns faces, core options, bare transcript/ask/plan/mode keymaps (populated
+;; in place by `romacs-agent-log'), structs and buffer-local state, the
+;; `romacs-agent-log-source-*' generic protocol, sealed transcript writing
+;; with deferred composer undo shifts, and the streaming/reasoning fold engine.
 
 ;;; Code:
 
@@ -15,8 +17,7 @@
 (require 'romacs-agent-glyphs)
 (require 'romacs-working)
 
-(defvar romacs-agent-log-transcript-map)
-(defvar romacs-agent-log--sending)
+(declare-function romacs-agent-summary "romacs-agent-summary" (id &optional source window))
 (declare-function romacs-agent-log-faces-soon "romacs-agent-log-faces" ())
 (declare-function romacs-agent-log-faces-drop "romacs-agent-log-faces" ())
 (declare-function romacs-agent-log-faces-end "romacs-agent-log-faces" (start at))
@@ -118,6 +119,29 @@ that extend alone: the rule's colour is inherited, not merged.")
   "An answer that allowed.")
 (defface romacs-agent-log-denied '((t :inherit error))
   "An answer that denied, and an error.")
+
+;;; Keymaps (populated in place by `romacs-agent-log')
+
+(defvar romacs-agent-log-transcript-map (make-sparse-keymap)
+  "Keys of a chat's transcript: a `keymap' text property, as a view's.
+A character typed on it goes to the composer.")
+
+(defvar romacs-agent-log-plan-map
+  (let ((map (make-sparse-keymap)))
+    (set-keymap-parent map romacs-agent-log-transcript-map)
+    map)
+  "Keys of a plan to proceed with by leaving plan mode.")
+
+(defvar romacs-agent-log-ask-map
+  (let ((map (make-sparse-keymap)))
+    (set-keymap-parent map romacs-agent-log-transcript-map)
+    map)
+  "Keys of an approval waiting on the user.")
+
+(defvar romacs-agent-log-mode-map (make-sparse-keymap)
+  "Keys of an agent chat; the composer edits as any buffer does.
+The session's commands are the menu's (romacs-agent-menu.el), here
+under C-c as well.")
 
 ;;; State
 
@@ -271,12 +295,127 @@ into: what the session waited on then, not now.")
 (defvar-local romacs-agent-log--state nil "What the separator last said.")
 (defvar-local romacs-agent-log--prompts nil
   "The user's prompts this chat has drawn, the newest first: what M-p recalls.")
+(defvar-local romacs-agent-log--sending nil
+  "The draft id of the draft being sent, until its answer comes; nil when none is.")
+(defvar-local romacs-agent-log--drawn-ahead nil
+  "The prompts drawn as they were accepted, their records not come yet,
+\(DRAFT-ID START . END), START and END markers around each: drawn then,
+not again, its record's seq and turn put on it (`romacs-agent-log--prompt').")
+(defvar romacs-agent-log--chats (make-hash-table :test #'equal)
+  "Each session id's chat buffer.")
+
 (defvar-local romacs-agent-log--offered nil
   "The seq of the plan whose row this chat drew taking y, or nil.")
 
 (defvar-local romacs-agent-log--title nil "The title the chat's name was made from.")
 (defvar-local romacs-agent-log--header-made nil
   "What the header was last made from: made again only when it differs.")
+
+(defvar-local romacs-agent-log--floating nil
+  "Non-nil when this chat uses a floating glass composer instead of inline.")
+
+(defvar-local romacs-agent-log--composer nil
+  "Companion floating composer buffer owned by this agent chat buffer.")
+(put 'romacs-agent-log--composer 'permanent-local t)
+;;; The source
+
+;; Where a chat reads its session's events and acts on it: this editor's
+;; own sessions, or another machine's through the agents service.  Each
+;; source is a type with a method of each generic here; a chat draws the
+;; same from any.
+
+(cl-defstruct (romacs-agent-log-local-source (:constructor romacs-agent-log--local-source) (:copier nil))
+  "The sessions this editor runs: their records replayed, their events
+drawn as they are raised, acted on here.")
+
+(defvar romacs-agent-log-local (romacs-agent-log--local-source)
+  "This editor's own sessions, as a chat's source.  One object for the
+editor's life: a `defvar', so a reload of this file keeps the one every
+view already holds.")
+
+(defvar-local romacs-agent-log--source romacs-agent-log-local
+  "Where this chat reads its session and acts on it (;;; The source).")
+
+(cl-defgeneric romacs-agent-log-source-fill (source session)
+  "Draw SESSION's last turns in the current chat, from SOURCE: at once, or
+as they come.")
+
+(cl-defgeneric romacs-agent-log-source-earlier (source session)
+  "Draw SESSION's turns before those the current chat shows, from SOURCE,
+above them.")
+
+(cl-defgeneric romacs-agent-log-source-approvals (source session)
+  "What SESSION waits on now, as SOURCE says: a table of request id to
+request, as `romacs-agent-approvals' is.")
+
+(cl-defgeneric romacs-agent-log-source-submit (source session intent callback)
+  "Submit INTENT, the user's draft, to SESSION through SOURCE, and call
+CALLBACK with the answer, as `romacs-agent-submit' does: once, after
+this returns, refusals included.")
+
+(cl-defgeneric romacs-agent-log-source-interrupt (source session)
+  "Interrupt SESSION's turn under way, through SOURCE.")
+
+(cl-defgeneric romacs-agent-log-source-respond (source session id allow reason)
+  "Answer SESSION's request ID as the user, through SOURCE: ALLOW as
+`romacs-agent-respond' takes it, REASON telling the agent why it is denied.")
+
+(cl-defgeneric romacs-agent-log-source-ask (source session id questions)
+  "Open the layer that answers SESSION's request ID, its QUESTIONS, through SOURCE.")
+
+(cl-defgeneric romacs-agent-log-source-seen (source session)
+  "SESSION's chat has been shown to its end, through SOURCE.")
+
+(cl-defgeneric romacs-agent-log-source-request-event (source session id request)
+  "The approval event that asks REQUEST, ID, of what SOURCE's session
+waits on (`romacs-agent-log-source-approvals').")
+
+(cl-defgeneric romacs-agent-log-source-chats (source)
+  "SOURCE's chat buffers, a table by session id.")
+
+(cl-defgeneric romacs-agent-log-source-close (_source _id)
+  "Release SOURCE's resources for the chat of session ID."
+  nil)
+
+(cl-defgeneric romacs-agent-log-source-answers-p (_source _session _event)
+  "Whether this editor answers SESSION's approval EVENT itself, by its
+policy, as SOURCE has it: no other source's requests."
+  nil)
+
+(cl-defgeneric romacs-agent-log-source-directory (_source _session)
+  "The directory SESSION runs in, as this editor reaches it through
+SOURCE, or nil when it reaches none: the chat's `default-directory'."
+  nil)
+
+(cl-defgeneric romacs-agent-log-source-commands-p (_source)
+  "Whether this editor's session commands (its model, rename, fork, stop
+and the others of the chat's menu) act on SOURCE's sessions."
+  nil)
+
+(defun romacs-agent-log--summary ()
+  "The summary of the session this chat shows (`romacs-agent-summary'), as
+its source says it, or nil."
+  (and romacs-agent-log--session-id
+       (romacs-agent-summary romacs-agent-log--session-id romacs-agent-log--source)))
+
+(cl-defgeneric romacs-agent-log-source-restorable-p (_source)
+  "Whether a chat of SOURCE's is saved with the desktop and restored
+\(`romacs-agent-log-desktop-restore'): it is not, as of no source here."
+  nil)
+
+(defun romacs-agent-log--commands-p ()
+  "Whether this editor's session commands act on the chat's session."
+  (romacs-agent-log-source-commands-p romacs-agent-log--source))
+
+(defun romacs-agent-log--act (function &rest args)
+  "Call FUNCTION, a source's generic, with the chat's source, its session and ARGS."
+  (apply function romacs-agent-log--source romacs-agent-log--session args))
+
+(defun romacs-agent-log--pending ()
+  "The approvals this chat shows that the live session still waits on,
+the oldest first, `romacs-agent-log-ask's."
+  (let ((approvals (romacs-agent-log--act #'romacs-agent-log-source-approvals)))
+    (reverse (cl-remove-if-not (lambda (ask) (gethash (romacs-agent-log-ask-id ask) approvals)) romacs-agent-log--asks))))
 
 (defconst romacs-agent-log--thread-cols 8
   "Characters of the working thread that starts the separator.")

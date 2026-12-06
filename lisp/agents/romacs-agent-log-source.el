@@ -1,24 +1,55 @@
-;;; romacs-agent-log-source.el --- Chat source protocol, replay, and history paging  -*- lexical-binding: t -*-
+;;; romacs-agent-log-source.el --- Local chat source, replay, and history paging  -*- lexical-binding: t -*-
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
 ;;; Commentary:
-;; Where a chat reads its session's events and acts on it: this editor's
-;; own sessions, or another machine's through the agents service.  Owns
-;; the `romacs-agent-log-source-*' generic protocol, the local source
-;; implementation, journal/ring replay, imported transcripts, and paging.
+;; Third layer of the `romacs-agent-log' DAG (core -> render -> source -> log).
+;; Owns the local source implementation (`romacs-agent-log-local-source'
+;; methods), session binding/reset helpers, journal/ring replay, imported
+;; transcripts, segment-plan and Rust tail paging, earlier-turn loading,
+;; and ask synchronization.
 
 ;;; Code:
 
 (require 'cl-lib)
 (require 'subr-x)
 (require 'seq)
-(require 'romacs-agent)
 (require 'romacs-agent-glyphs)
-(require 'romacs-agent-store)
 (require 'romacs-agent-log-core)
+(require 'romacs-agent-log-render)
 
+(defvar romacs-agent-event-functions)
+(defvar romacs-agent-ui--session)
 (defvar romacs-agent-log-tables--target)
+(declare-function romacs-agent-id "romacs-agent" (session))
+(declare-function romacs-agent-cwd "romacs-agent" (session))
+(declare-function romacs-agent-title "romacs-agent" (session))
+(declare-function romacs-agent-state "romacs-agent" (session))
+(declare-function romacs-agent-harness "romacs-agent" (session))
+(declare-function romacs-agent-harness-session "romacs-agent" (session))
+(declare-function romacs-agent-dir "romacs-agent" (session))
+(declare-function romacs-agent-options "romacs-agent" (session))
+(declare-function romacs-agent-imported "romacs-agent" (session))
+(declare-function romacs-agent-seq "romacs-agent" (session))
+(declare-function romacs-agent-approvals "romacs-agent" (session))
+(declare-function romacs-agent-loaded "romacs-agent" (id))
+(declare-function romacs-agent-get "romacs-agent" (id &optional row-only))
+(declare-function romacs-agent-submit "romacs-agent-queue" (session-id intent callback))
+(declare-function romacs-agent-interrupt "romacs-agent" (session))
+(declare-function romacs-agent-respond "romacs-agent" (session request-id allow &optional message by))
+(declare-function romacs-agent-mark-seen "romacs-agent" (session))
+(declare-function romacs-agent-request-event "romacs-agent" (session id request))
+(declare-function romacs-agent-replay-copy "romacs-agent" (session from &optional harness))
+(declare-function romacs-agent--clear-message "romacs-agent" (session))
+(declare-function romacs-agent-replay-record "romacs-agent" (copy record))
+(declare-function romacs-agent-tail-start "romacs-agent-kept" (session turns records &optional end))
+(declare-function romacs-agent--harness-get "romacs-agent" (session key))
+(declare-function romacs-agent--auto-answer-p "romacs-agent" (_session event))
+(declare-function romacs-agent--read-journal "romacs-agent" (session function &optional from end skip))
+(declare-function romacs-agent--value "romacs-agent-record" (value))
+(declare-function romacs-agent--fetch-ring "romacs-agent" (session))
+(declare-function romacs-agent--live-host-p "romacs-agent" (session))
+(declare-function romacs-agent--ring-host-p "romacs-agent" (session))
 (declare-function romacs-agent-ask-open "romacs-agent-ask" (session id questions &optional place respond))
 (declare-function romacs-agent-events-p "romacs-agent-events" (session))
 (declare-function romacs-agent-events-journal-page "romacs-agent-events" (session items more))
@@ -36,18 +67,9 @@
 (declare-function romacs-agent-history-close "romacs-agent-history" (handle))
 (declare-function romacs--harness-log-open "crates/romacs-vm/src/prims/agent_log.rs" (logs &optional harness))
 (declare-function romacs--harness-log-fill "crates/romacs-vm/src/prims/agent_log.rs" (handle direction lines bytes scan))
+(declare-function romacs-agent-log-activity-set "romacs-agent-log-activity" (text &optional at))
 (declare-function romacs-agent-log-tables--width "romacs-agent-log-tables" ())
 (declare-function romacs-agent-log-turns--dim-above "romacs-agent-log-turns" (end))
-(declare-function romacs-agent-log-draw "romacs-agent-log" (session event))
-(declare-function romacs-agent-log--note "romacs-agent-log" (event text))
-(declare-function romacs-agent-log--ask-block "romacs-agent-log" (event))
-(declare-function romacs-agent-log--settle-ask "romacs-agent-log" (id))
-(declare-function romacs-agent-log--separator "romacs-agent-log" (&optional force))
-(declare-function romacs-agent-log--activity-refresh "romacs-agent-log" ())
-(declare-function romacs-agent-log--header-show "romacs-agent-log" ())
-(declare-function romacs-agent-log--set-session "romacs-agent-log-commands" (session))
-(declare-function romacs-agent-log--clear "romacs-agent-log-commands" ())
-(declare-function romacs-agent-log-mode "romacs-agent-log-commands" ())
 
 (defcustom romacs-agent-log-records 4000
   "The most of a session's latest records its chat draws as it opens,
@@ -78,98 +100,49 @@ none is.")
   "Whether the chat has drawn its session's records: a restored chat does
 when a window first shows it.")
 
-(defvar romacs-agent-log--chats (make-hash-table :test #'equal)
-  "Each session id's chat buffer.")
+(defun romacs-agent-log--buffer-name (session)
+  "SESSION's chat buffer name: *subagent: TITLE* when another session
+delegated it, else *agent: TITLE*."
+  (format (if (plist-get (romacs-agent-options session) :parent) "*subagent: %s*" "*agent: %s*")
+          (or (romacs-agent-title session) (romacs-agent-id session))))
 
-;;; The source
+(defun romacs-agent-log--set-session (session)
+  "Make SESSION the current chat's, named by its title; the session this
+editor's session commands act on (`romacs-agent-ui--session'), when they
+act on its source's."
+  (setq romacs-agent-log--session session romacs-agent-log--session-id (romacs-agent-id session))
+  (setq-local romacs-agent-ui--session (and (romacs-agent-log--commands-p) session))
+  (let ((name (romacs-agent-log--buffer-name session)))
+    (unless (equal (buffer-name) name) (rename-buffer name t)))
+  (when-let* ((directory (romacs-agent-log-source-directory romacs-agent-log--source session)))
+    (setq default-directory (file-name-as-directory directory)))
+  (romacs-agent-log--header-show))
 
-;; Where a chat reads its session's events and acts on it: this editor's
-;; own sessions, or another machine's through the agents service.  Each
-;; source is a type with a method of each generic here; a chat draws the
-;; same from any.
-
-(cl-defstruct (romacs-agent-log-local-source (:constructor romacs-agent-log--local-source) (:copier nil))
-  "The sessions this editor runs: their records replayed, their events
-drawn as they are raised, acted on here.")
-
-(defvar romacs-agent-log-local (romacs-agent-log--local-source)
-  "This editor's own sessions, as a chat's source.  One object for the
-editor's life: a `defvar', so a reload of this file keeps the one every
-view already holds.")
-
-(defvar-local romacs-agent-log--source romacs-agent-log-local
-  "Where this chat reads its session and acts on it (;;; The source).")
-
-(cl-defgeneric romacs-agent-log-source-fill (source session)
-  "Draw SESSION's last turns in the current chat, from SOURCE: at once, or
-as they come.")
-
-(cl-defgeneric romacs-agent-log-source-earlier (source session)
-  "Draw SESSION's turns before those the current chat shows, from SOURCE,
-above them.")
-
-(cl-defgeneric romacs-agent-log-source-approvals (source session)
-  "What SESSION waits on now, as SOURCE says: a table of request id to
-request, as `romacs-agent-approvals' is.")
-
-(cl-defgeneric romacs-agent-log-source-submit (source session intent callback)
-  "Submit INTENT, the user's draft, to SESSION through SOURCE, and call
-CALLBACK with the answer, as `romacs-agent-submit' does: once, after
-this returns, refusals included.")
-
-(cl-defgeneric romacs-agent-log-source-interrupt (source session)
-  "Interrupt SESSION's turn under way, through SOURCE.")
-
-(cl-defgeneric romacs-agent-log-source-respond (source session id allow reason)
-  "Answer SESSION's request ID as the user, through SOURCE: ALLOW as
-`romacs-agent-respond' takes it, REASON telling the agent why it is denied.")
-
-(cl-defgeneric romacs-agent-log-source-ask (source session id questions)
-  "Open the layer that answers SESSION's request ID, its QUESTIONS, through SOURCE.")
-
-(cl-defgeneric romacs-agent-log-source-seen (source session)
-  "SESSION's chat has been shown to its end, through SOURCE.")
-
-(cl-defgeneric romacs-agent-log-source-request-event (source session id request)
-  "The approval event that asks REQUEST, ID, of what SOURCE's session
-waits on (`romacs-agent-log-source-approvals').")
-
-(cl-defgeneric romacs-agent-log-source-chats (source)
-  "SOURCE's chat buffers, a table by session id.")
-
-(cl-defgeneric romacs-agent-log-source-close (_source _id)
-  "Release SOURCE's resources for the chat of session ID."
-  nil)
-
-(cl-defgeneric romacs-agent-log-source-answers-p (_source _session _event)
-  "Whether this editor answers SESSION's approval EVENT itself, by its
-policy, as SOURCE has it: no other source's requests."
-  nil)
-
-(cl-defgeneric romacs-agent-log-source-directory (_source _session)
-  "The directory SESSION runs in, as this editor reaches it through
-SOURCE, or nil when it reaches none: the chat's `default-directory'."
-  nil)
+(defun romacs-agent-log--clear ()
+  "Empty the current chat's transcript, to draw its session afresh: what it
+drew forgotten, its markers let go, its composer kept."
+  ;; What streams is dropped, not faced: its text goes too.
+  (romacs-agent-log--close-stream 'discard)
+  (romacs-agent-log--close-transcript)
+  (romacs-agent-log--writing (romacs-agent-log-activity-set ""))
+  (when romacs-agent-log--blocks
+    (mapc #'romacs-agent-log--close-block (hash-table-values romacs-agent-log--blocks)))
+  (dolist (ask romacs-agent-log--asks)
+    (set-marker (romacs-agent-log-ask-start ask) nil)
+    (set-marker (romacs-agent-log-ask-end ask) nil))
+  (dolist (owed romacs-agent-log--ended-asks) (set-marker (romacs-agent-log-owed-at owed) nil))
+  (pcase-dolist (`(,_ ,start . ,end) romacs-agent-log--drawn-ahead) (set-marker start nil) (set-marker end nil))
+  (romacs-agent-log--writing
+    (delete-region (point-min) romacs-agent-log--end))
+  (setq romacs-agent-log--current nil romacs-agent-log--early nil romacs-agent-log--asks nil
+        romacs-agent-log--attributed nil romacs-agent-log--ended-asks nil
+        romacs-agent-log--prompts nil romacs-agent-log--seq 0 romacs-agent-log--drawn-ahead nil
+        romacs-agent-log--from nil romacs-agent-log--root-kind nil romacs-agent-log--offered nil
+        romacs-agent-log--thinking-overrides nil romacs-agent-log--earlier-segments nil))
 
 (cl-defmethod romacs-agent-log-source-directory ((_source romacs-agent-log-local-source) session)
   (let ((cwd (romacs-agent-cwd session)))
     (and cwd (file-directory-p cwd) (expand-file-name cwd))))
-
-(cl-defgeneric romacs-agent-log-source-commands-p (_source)
-  "Whether this editor's session commands (its model, rename, fork, stop
-and the others of the chat's menu) act on SOURCE's sessions."
-  nil)
-
-(defun romacs-agent-log--summary ()
-  "The summary of the session this chat shows (`romacs-agent-summary'), as
-its source says it, or nil."
-  (and romacs-agent-log--session-id
-       (romacs-agent-summary romacs-agent-log--session-id romacs-agent-log--source)))
-
-(cl-defgeneric romacs-agent-log-source-restorable-p (_source)
-  "Whether a chat of SOURCE's is saved with the desktop and restored
-\(`romacs-agent-log-desktop-restore'): it is not, as of no source here."
-  nil)
 
 (defun romacs-agent-log--loaded (session)
   "SESSION, the chat's, loaded: a restored chat's is its row until used."
@@ -211,14 +184,6 @@ its source says it, or nil."
 (cl-defmethod romacs-agent-log-source-restorable-p ((_source romacs-agent-log-local-source))
   t)
 
-(defun romacs-agent-log--commands-p ()
-  "Whether this editor's session commands act on the chat's session."
-  (romacs-agent-log-source-commands-p romacs-agent-log--source))
-
-(defun romacs-agent-log--act (function &rest args)
-  "Call FUNCTION, a source's generic, with the chat's source, its session and ARGS."
-  (apply function romacs-agent-log--source romacs-agent-log--session args))
-
 ;;; Replay
 
 (defun romacs-agent-log--replay (session from end)
@@ -228,7 +193,7 @@ end, replayed into a copy so the session is not touched."
     ;; Its message is the live session's: a delta before the first message
     ;; begun here is of none, and marks none as streamed, so that one is
     ;; drawn whole whose own deltas are passed over.
-    (setf (romacs-agent-message scratch) nil)
+    (romacs-agent--clear-message scratch)
     (let ((romacs-agent-event-functions
            (list (lambda (_ event)
                    (with-current-buffer buffer
@@ -534,7 +499,7 @@ event (a `large' record's) is drawn as it is.
 When KEEP-STREAM is non-nil, leave any open streaming block unclosed."
   (let ((scratch (romacs-agent-replay-copy session nil))
         (buffer (current-buffer)))
-    (setf (romacs-agent-message scratch) nil)
+    (romacs-agent--clear-message scratch)
     (let ((romacs-agent-event-functions
            (list (lambda (_ event)
                    (with-current-buffer buffer
@@ -752,6 +717,10 @@ above them, as a fill from the start draws it."
                                     (when read (funcall (car read)))
                                     (romacs-agent-log--replay session from end)))))
 
+(defvar romacs-agent-log-page-init-function nil
+  "Function initializing the scratch buffer for `romacs-agent-log--draw-above'.
+Set to `romacs-agent-log-mode' when `romacs-agent-log' is loaded.")
+
 (defun romacs-agent-log--draw-above (session from draw)
   "Put above what the current chat shows the turns DRAW draws of SESSION,
 called in a chat of its own: the live end is untouched.  They begin at
@@ -759,12 +728,15 @@ FROM, nil at the session's start."
   (let* ((width (romacs-agent-log-tables--width))
          (text-map romacs-agent-log--text-map)
          (text (with-temp-buffer
-                 (romacs-agent-log-mode)
-                 (setq romacs-agent-log-tables--target width
-                       romacs-agent-log--text-map text-map
-                       romacs-agent-log--session session
-                       romacs-agent-log--end (point-max-marker)
-                       romacs-agent-log--input (point-max-marker))
+                 (if romacs-agent-log-page-init-function
+                     (funcall romacs-agent-log-page-init-function)
+                   (setq-local romacs-agent-log--thinking-display romacs-agent-log-thinking-display
+                               romacs-agent-log--thinking-applied nil))
+                 (setq-local romacs-agent-log-tables--target width
+                             romacs-agent-log--text-map text-map
+                             romacs-agent-log--session session
+                             romacs-agent-log--end (point-max-marker)
+                             romacs-agent-log--input (point-max-marker))
                  (set-marker-insertion-type romacs-agent-log--end t)
                  (funcall draw)
                  (romacs-agent-log--close-stream)

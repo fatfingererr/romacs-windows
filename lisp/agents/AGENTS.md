@@ -15,8 +15,8 @@ drivers, the MCP bridge, and the chat/board UI.
   (reaping/limit recovery), `lisp/agents/romacs-agent-delegate.el`
   (delegation/messaging/queries), `lisp/agents/romacs-agent-task-read.el` (history),
   `lisp/agents/romacs-agent-tools.el` (call log, editor/options/restart, MCP),
-  chat log DAG: `lisp/agents/romacs-agent-log-core.el` -> `lisp/agents/romacs-agent-log-source.el`
-  -> `lisp/agents/romacs-agent-log-commands.el` -> `lisp/agents/romacs-agent-log.el`.
+  chat log DAG: `lisp/agents/romacs-agent-log-core.el` -> `lisp/agents/romacs-agent-log-render.el`
+  -> `lisp/agents/romacs-agent-log-source.el` -> `lisp/agents/romacs-agent-log.el`.
 - Each harness lives in one driver file (`lisp/agents/romacs-agent-claude.el`,
   `lisp/agents/romacs-agent-codex.el`, `lisp/agents/romacs-agent-agy.el`)
   that owns its own `defcustom` options and calls `romacs-agent-define-harness`.
