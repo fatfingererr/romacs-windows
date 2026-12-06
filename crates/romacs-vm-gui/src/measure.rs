@@ -1393,7 +1393,7 @@ mod tests {
         let ok = |h: &mut Hosted, form: &str| h.eval(&format!("(condition-case e {form} (error (list 'error (car (cdr e)))))"));
         h.eval("(progn (erase-buffer) (kill-all-local-variables) (insert \"a\\n\\n\") (setq selective-display t) (set-window-start nil 1))");
         assert!(!ok(&mut h, "(window-text-pixel-size nil (point-max) t)").starts_with("(error"), "FROM after TO");
-        h.eval("(progn (erase-buffer) (kill-all-local-variables) (insert (propertize \"x\" 'composition '(1 . \"y\")) (make-string 3000 ?w) \"\\nend\") (goto-char 1) (set-window-start nil 1))");
+        h.eval("(progn (erase-buffer) (kill-all-local-variables) (insert (propertize \"x\" 'display '(when (bobp) . \"y\")) (make-string 3000 ?w) \"\\nend\") (goto-char 1) (set-window-start nil 1))");
         h.paint();
         assert_eq!(ok(&mut h, "(pos-visible-in-window-p 2900)"), "nil", "a position right of a truncated line's text area");
         assert_eq!(ok(&mut h, "(window-text-pixel-size nil nil nil 50 30)"), "(50 . 30)", "X-LIMIT and Y-LIMIT bound the answer");
@@ -1413,16 +1413,48 @@ mod tests {
         h.eval("(progn (erase-buffer) (set-buffer-multibyte t))");
     }
 
-    /// Over composed text (a `composition' property) motion goes to the
-    /// end past the last line: a line scroll near the end still advances
-    /// the start, and the last line ends the motion.
+    /// Over text the iterator refuses (a `(when FORM ...)' display spec)
+    /// motion goes to the end past the last line: a line scroll near the end
+    /// still advances the start, and the last line ends the motion.
     #[test]
-    fn motion_over_composed_text_ends_past_the_last_line() {
+    fn motion_over_refused_text_ends_past_the_last_line() {
         let mut h = hosted();
-        h.eval("(progn (erase-buffer) (kill-all-local-variables) (insert \"ab\\ncd\\nlast\") (put-text-property 1 2 'composition '(1 . \"x\")) (goto-char 1) (set-window-start nil 1))");
+        h.eval("(progn (erase-buffer) (kill-all-local-variables) (insert \"ab\\ncd\\nlast\") (put-text-property 1 2 'display '(when (bobp) . \"x\")) (goto-char 1) (set-window-start nil 1))");
         assert_eq!(h.eval("(condition-case e (consp (window-text-pixel-size)) (error (car (cdr e))))"), "t");
         assert_eq!(h.eval("(progn (goto-char 4) (list (vertical-motion 5) (point)))"), "(1 11)", "TO_THE_END_PAST_THE_LAST_LINE");
         assert_eq!(h.eval("(progn (goto-char (point-max)) (set-window-start nil 1) (scroll-up 1) (window-start))"), "4", "SCROLL_NEAR_THE_END");
+        // The refusal is what these answers come from: another line's
+        // `display' string shows as its characters while the refused
+        // spec is in view, and as itself once it is gone.
+        let shown = |h: &mut Hosted| h.vm.frame_snapshot(h.width, h.height).unwrap().windows[0].snapshot.text.utf8.clone();
+        h.eval("(progn (put-text-property 4 6 'display \"ZZ\") (goto-char 1) (set-window-start nil 1))");
+        assert!(shown(&mut h).starts_with("ab\ncd\n"), "REFUSED_WINDOW_SHOWS_ITS_CHARACTERS: {:?}", shown(&mut h));
+        h.eval("(remove-text-properties 1 2 '(display nil))");
+        assert!(shown(&mut h).starts_with("ab\nZZ\n"), "ORDINARY_LAYOUT_SHOWS_THE_STRING: {:?}", shown(&mut h));
+    }
+
+    /// Composed text (a `composition' property, in the buffer or in a
+    /// display string) shows as its characters (VM2-COMPOSITE1), and the
+    /// window's other display and invisible properties still show: one
+    /// composition never turns the whole window back into its characters.
+    #[test]
+    fn composed_text_keeps_the_windows_display_elements() {
+        let mut h = hosted();
+        h.eval(r#"(progn (erase-buffer) (kill-all-local-variables)
+          (insert "1 foo\n2 [hidden] seen\n3 lambda\n4 " (propertize "[-]" 'display (propertize "ab" 'composition '((2)))) "\n")
+          (put-text-property 3 6 'display "BAR")
+          (put-text-property 9 18 'invisible t)
+          (compose-region-internal 25 31 ?λ)
+          (goto-char 1) (set-window-start nil 1))"#);
+        let frame = h.vm.frame_snapshot(h.width, h.height).unwrap();
+        let shown = &frame.windows[0].snapshot.text.utf8;
+        assert!(shown.starts_with("1 BAR\n2 seen\n3 lambda\n4 ab\n"), "{shown:?}");
+        let paint = h.paint();
+        let mut first: Vec<_> = paint.glyphs.iter().filter(|g| g.5 == GlyphRowRole::Text && g.2 == 0.0).collect();
+        first.sort_by(|a, b| a.1.total_cmp(&b.1));
+        assert_eq!(first.iter().map(|g| g.0).collect::<String>(), "1 BAR");
+        let width = first.last().map_or(0.0, |g| g.1 + g.3);
+        assert_eq!(h.eval("(window-text-pixel-size nil 1 6)"), cons(width, paint.rows[0].height), "measured as painted");
     }
 
     /// GNU shows a control character as ^X (`ctl-arrow'), a C1 control or

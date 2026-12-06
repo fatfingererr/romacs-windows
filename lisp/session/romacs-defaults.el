@@ -10,8 +10,9 @@
 ;; blink, long lines wrapped at words in every buffer but tables and lists,
 ;; buffers that follow their files, relative line numbers in
 ;; programming buffers, tree-sitter modes for the languages whose
-;; grammars Romacs ships, backups and auto-saves kept out of the
-;; directories being edited and no lock files written there, VC logs of the whole history, which
+;; grammars Romacs ships, Org buffers styled by org-modern, backups and
+;; auto-saves kept out of the directories being edited and no lock files
+;; written there, VC logs of the whole history, which
 ;; C-g stops while they arrive, secrets from the password store, and a
 ;; notmuch hello refreshed on demand only.
 ;; `romacs-defaults-settings' lists them.  ledger/divergences VM2-OOB-DEFAULTS.
@@ -58,6 +59,7 @@
 (require 'display-line-numbers)
 (require 'romacs-ram-files)
 (require 'romacs-search)
+(require 'romacs-org-modern)
 (require 'treesit)
 (declare-function romacs-mail "romacs-mail-home" ())
 
@@ -163,6 +165,9 @@
     ;; whatever this switch says: lisp/progmodes/romacs-ts-modes.el.
     ;; A search shows its matches in a floater (lisp/ui/romacs-search.el).
     (romacs-search-mode t)
+    ;; Org buffers in org-modern's look (lisp/ui/romacs-org-modern.el),
+    ;; which loads with the first Org buffer.
+    (romacs-org-modern-mode t)
     (imenu-auto-rescan t)
     (imenu-flatten 'prefix)
     ;; `use-package' forms in a Lisp buffer's imenu, under "Packages".
