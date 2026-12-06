@@ -9,7 +9,7 @@
 
 ;;; Code:
 
-(declare-function romacs-agent--driver-sender-fields "romacs-agent" ())
+(declare-function romacs-agent--driver-sender-fields "romacs-agent-drivers" ())
 
 (defconst romacs-agent--legacy-sender-fields '((:claude-session . "claudeSession"))
   "Legacy external sender identity fields decoded even before drivers load.")

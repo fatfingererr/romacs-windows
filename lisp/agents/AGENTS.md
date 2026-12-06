@@ -5,17 +5,17 @@ drivers, the MCP bridge, and the chat/board UI.
 
 ## Boundary
 
-- `lisp/agents/romacs-agent.el` owns session structs, registry/lookups,
-  lifecycle, record application, and driver registry; no harness-specific options.
+- Session DAG (strictly acyclic, zero upward refs; no harness-specific options):
+  `lisp/agents/romacs-agent-core.el` -> `lisp/agents/romacs-agent-drivers.el`
+  -> `lisp/agents/romacs-agent-providers.el` -> `lisp/agents/romacs-agent-transport.el`
+  -> `lisp/agents/romacs-agent-journal.el` -> `lisp/agents/romacs-agent.el`.
 - Focused submodules: `lisp/agents/romacs-agent-driver.el` (JSON-RPC/mode/image),
   `lisp/agents/romacs-agent-pools.el` (pools/usage/auth), `lisp/agents/romacs-agent-queue.el`
-  (queue/draft admission), `lisp/agents/romacs-agent-kept.el` (snapshots/restore),
-  `lisp/agents/romacs-agent-fold.el` (journal folding), `lisp/agents/romacs-agent-wake.el`
-  (wakes/envelopes/questions/reparenting), `lisp/agents/romacs-agent-reap.el`
-  (reaping/limit recovery), `lisp/agents/romacs-agent-delegate.el`
-  (delegation/messaging/queries), `lisp/agents/romacs-agent-task-read.el` (history),
-  `lisp/agents/romacs-agent-tools.el` (call log, editor/options/restart, MCP),
-  chat log DAG: `lisp/agents/romacs-agent-log-core.el` -> `lisp/agents/romacs-agent-log-blocks.el`
+  (queue/draft), `lisp/agents/romacs-agent-kept.el` (snapshots), `lisp/agents/romacs-agent-fold.el`
+  (folding), `lisp/agents/romacs-agent-wake.el` (wakes/asks), `lisp/agents/romacs-agent-reap.el`
+  (reaping), `lisp/agents/romacs-agent-delegate.el` (delegation), `lisp/agents/romacs-agent-task-read.el`
+  (history), `lisp/agents/romacs-agent-tools.el` (MCP/tools); chat log DAG:
+  `lisp/agents/romacs-agent-log-core.el` -> `lisp/agents/romacs-agent-log-blocks.el`
   -> `lisp/agents/romacs-agent-log-render.el` -> `lisp/agents/romacs-agent-log-source.el`
   -> `lisp/agents/romacs-agent-log-draft.el` -> `lisp/agents/romacs-agent-log.el`.
 - Each harness lives in one driver file (`lisp/agents/romacs-agent-claude.el`,

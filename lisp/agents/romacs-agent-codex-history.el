@@ -10,7 +10,8 @@
 (require 'cl-lib)
 (require 'romacs-agent-transcript)
 (require 'romacs-agent-record)
-(declare-function romacs-agent--text-of "romacs-agent" (content))
+(declare-function romacs-agent--text-of "romacs-agent-transport" (content))
+(declare-function romacs-agent-incoming-of "romacs-agent-wake" (text))
 
 (defun romacs-agent-codex-history--field (object &rest keys)
   "OBJECT's value at KEYS, each a key of the object the last one gave."
