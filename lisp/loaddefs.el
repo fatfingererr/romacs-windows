@@ -5517,11 +5517,6 @@ directory DIRNAME.
 (register-definition-prefixes "desktop" '("desktop-"))
 
 
-;;; Generated autoloads from dframe.el
-
-(register-definition-prefixes "dframe" '("dframe-"))
-
-
 ;;; Generated autoloads from calendar/diary-lib.el
 
 (register-definition-prefixes "diary-lib" '("diary-"))
@@ -8980,214 +8975,6 @@ With ARG, insert that many delimiters.
 (register-definition-prefixes "quail/ethiopic" '("ethio-select-a-translation"))
 
 
-;;; Generated autoloads from net/eudc.el
-
-(autoload 'eudc-set-server "eudc"
-"Set the directory server to SERVER using PROTOCOL.
-Unless NO-SAVE is non-nil, the server is saved as the default
-server for future sessions.
-
-(fn SERVER PROTOCOL &optional NO-SAVE)" t)
-(autoload 'eudc-get-email "eudc"
-"Get the email field of NAME from the directory server.
-If ERROR is non-nil, report an error if there is none.
-
-(fn NAME &optional ERROR)" t)
-(autoload 'eudc-get-phone "eudc"
-"Get the phone field of NAME from the directory server.
-If ERROR is non-nil, report an error if there is none.
-
-(fn NAME &optional ERROR)" t)
-(autoload 'eudc-expand-try-all "eudc"
-"Wrap `eudc-expand-inline' with a prefix argument.
-If TRY-ALL-SERVERS -- the prefix argument when called
-interactively -- is non-nil, collect results from all servers.
-If TRY-ALL-SERVERS is nil, do not try subsequent servers after
-one server returns any match.
-
-(fn &optional TRY-ALL-SERVERS)" t)
-(autoload 'eudc-expand-inline "eudc"
-"Query the directory server, and expand the query string before point.
-The query string consists of the buffer substring from the point back to
-the preceding comma, colon or beginning of line.
-The variable `eudc-inline-query-format' controls how to associate the
-individual inline query words with directory attribute names.
-After querying the server for the given string, the expansion specified by
-`eudc-inline-expansion-format' is inserted in the buffer at point.
-If SAVE-QUERY-AS-KILL is non-nil, then save the pre-expansion
-text to the kill ring.  `eudc-expansion-save-query-as-kill' being
-non-nil inverts the meaning of SAVE-QUERY-AS-KILL.
-Multiple servers can be tried with the same query until one finds a match,
-see `eudc-inline-expansion-servers'.  If TRY-ALL-SERVERS is
-non-nil, collect results from all servers.
-
-(fn &optional SAVE-QUERY-AS-KILL TRY-ALL-SERVERS)" t)
-(autoload 'eudc-format-inline-expansion-result "eudc"
-"Format a query result RES according to `eudc-inline-expansion-format'.
-QUERY-ATTRS is a list of attributes to include in the expansion.
-
-(fn RES QUERY-ATTRS)")
-(autoload 'eudc-query-with-words "eudc"
-"Query the directory server, and return the matching responses.
-The variable `eudc-inline-query-format' controls how to associate the
-individual QUERY-WORDS with directory attribute names.
-After querying the server for the given string, the expansion
-specified by `eudc-inline-expansion-format' is applied to the
-matches before returning them.
-Multiple servers can be tried with the same query until one finds a match,
-see `eudc-inline-expansion-servers'.   When TRY-ALL-SERVERS is non-nil,
-keep collecting results from subsequent servers after the first match.
-
-(fn QUERY-WORDS &optional TRY-ALL-SERVERS)")
-(autoload 'eudc-query-form "eudc"
-"Display a form to query the directory server.
-If given a non-nil argument GET-FIELDS-FROM-SERVER, the function first
-queries the server for the existing fields and displays a corresponding form.
-
-(fn &optional GET-FIELDS-FROM-SERVER)" t)
-(autoload 'eudc-load-eudc "eudc"
-"Load the Emacs Unified Directory Client.
-This does nothing except loading eudc by autoload side-effect." t)
-(defvar eudc-tools-menu (let ((map (make-sparse-keymap "Directory Servers"))) (define-key map [phone] '(menu-item "Get Phone" eudc-get-phone :help "Get the phone field of name from the directory server")) (define-key map [email] '(menu-item "Get Email" eudc-get-email :help "Get the email field of NAME from the directory server")) (define-key map [separator-eudc-email] menu-bar-separator) (define-key map [expand-inline] '(menu-item "Expand Inline Query" eudc-expand-inline :help "Query the directory server, and expand the query string before point")) (define-key map [query] '(menu-item "Query with Form" eudc-query-form :help "Display a form to query the directory server")) (define-key map [separator-eudc-query] menu-bar-separator) (define-key map [new] '(menu-item "New Server" eudc-set-server :help "Set the directory server to SERVER using PROTOCOL")) (define-key map [load] '(menu-item "Load Hotlist of Servers" eudc-load-eudc :help "Load the Emacs Unified Directory Client")) map))
-(fset 'eudc-tools-menu (symbol-value 'eudc-tools-menu))
-(register-definition-prefixes "eudc" '("eudc-"))
-
-
-;;; Generated autoloads from net/eudc-bob.el
-
-(autoload 'eudc-display-generic-binary "eudc-bob"
-"Display a button for unidentified binary DATA.
-
-(fn DATA)")
-(autoload 'eudc-display-url "eudc-bob"
-"Display URL and make it clickable.
-
-(fn URL)")
-(autoload 'eudc-display-mail "eudc-bob"
-"Display e-mail address and make it clickable.
-
-(fn MAIL)")
-(autoload 'eudc-display-sound "eudc-bob"
-"Display a button to play the sound DATA.
-
-(fn DATA)")
-(autoload 'eudc-display-jpeg-inline "eudc-bob"
-"Display the JPEG DATA inline at point if possible.
-
-(fn DATA)")
-(autoload 'eudc-display-jpeg-as-button "eudc-bob"
-"Display a button for the JPEG DATA.
-
-(fn DATA)")
-(register-definition-prefixes "eudc-bob" '("eudc-bob-"))
-
-
-;;; Generated autoloads from net/eudc-capf.el
-
-(autoload 'eudc-capf-complete "eudc-capf"
-"Email address completion function for `completion-at-point-functions'.
-
-This function checks whether the current major mode is one of the
-modes listed in `eudc-capf-modes', and whether point is on a line
-with a message header listing email recipients, that is, a line
-whose beginning matches `message-email-recipient-header-regexp',
-and, if the check succeeds, searches for records matching the
-words before point.
-
-The return value is either nil when no match is found, or a
-completion table as required for functions listed in
-`completion-at-point-functions'.")
-(autoload 'eudc-capf-message-expand-name "eudc-capf"
-"Email address completion function for `message-completion-alist'.
-
-When this function is added to `message-completion-alist',
-replacing any existing entry for `message-expand-name' there,
-with an appropriate regular expression such as for example
-`message-email-recipient-header-regexp', then EUDC will be
-queried for email addresses, and the results delivered to
-`completion-at-point'.")
-(register-definition-prefixes "eudc-capf" '("eudc-capf-modes"))
-
-
-;;; Generated autoloads from net/eudc-export.el
-
-(autoload 'eudc-insert-record-at-point-into-bbdb "eudc-export"
-"Insert record at point into the BBDB database.
-This function can only be called from a directory query result buffer." t)
-(autoload 'eudc-try-bbdb-insert "eudc-export"
-"Call `eudc-insert-record-at-point-into-bbdb' if on a record." t)
-(register-definition-prefixes "eudc-export" '("eudc-"))
-
-
-;;; Generated autoloads from net/eudc-hotlist.el
-
-(autoload 'eudc-edit-hotlist "eudc-hotlist"
-"Edit the hotlist of directory servers in a specialized buffer." t)
-(register-definition-prefixes "eudc-hotlist" '("eudc-hotlist-"))
-
-
-;;; Generated autoloads from net/eudc-vars.el
-
-(register-definition-prefixes "eudc-vars" '("eudc-"))
-
-
-;;; Generated autoloads from net/eudcb-bbdb.el
-
-(register-definition-prefixes "eudcb-bbdb" '("eudc-bbdb-"))
-
-
-;;; Generated autoloads from net/eudcb-ecomplete.el
-
-(autoload 'eudc-ecomplete-query-internal "eudcb-ecomplete"
-"Query `ecomplete' with QUERY.
-QUERY is a list of cons cells (ATTR . VALUE).  Since `ecomplete'
-does not provide attributes in the usual sense, the
-back-end-specific attribute names in
-`eudc-ecomplete-attributes-translation-alist' are used as the
-KEY (that is, the \"type\" of match) when looking for matches in
-`ecomplete-database'.
-
-RETURN-ATTRS is ignored.
-
-(fn QUERY &optional RETURN-ATTRS)")
-(register-definition-prefixes "eudcb-ecomplete" '("eudc-ecomplete-attributes-translation-alist"))
-
-
-;;; Generated autoloads from net/eudcb-ldap.el
-
-(register-definition-prefixes "eudcb-ldap" '("eudc-"))
-
-
-;;; Generated autoloads from net/eudcb-mab.el
-
-(register-definition-prefixes "eudcb-mab" '("eudc-"))
-
-
-;;; Generated autoloads from net/eudcb-macos-contacts.el
-
-(register-definition-prefixes "eudcb-macos-contacts" '("eudc-macos-contacts-"))
-
-
-;;; Generated autoloads from net/eudcb-mailabbrev.el
-
-(autoload 'eudc-mailabbrev-query-internal "eudcb-mailabbrev"
-"Query `mailabbrev' with QUERY.
-QUERY is a list of cons cells (ATTR . VALUE).  Since `mailabbrev'
-does not provide attributes in the usual sense, only the email,
-name, and firstname attributes in the QUERY are considered, and
-their values are matched against the alias names in the mailrc
-file.  When a mailrc alias is a distribution list, that is it
-expands to more that one email address, the individual recipient
-specifications are formatted using `eudc-rfc5322-make-address',
-and returned as a comma-separated list in the email address
-attribute.
-
-RETURN-ATTRS is a list of attributes to return, defaulting to
-`eudc-default-return-attributes'.
-
-(fn QUERY &optional RETURN-ATTRS)")
-
-
 ;;; Generated autoloads from emacs-lisp/ewoc.el
 
 (autoload 'ewoc-create "ewoc"
@@ -9290,11 +9077,6 @@ This is used only in conjunction with `expand-add-abbrevs'." t)
 
 (push '(external-completion 0 1) package--builtin-versions)
 (register-definition-prefixes "external-completion" '("external-completion-"))
-
-
-;;; Generated autoloads from ezimage.el
-
-(register-definition-prefixes "ezimage" '("defezimage" "ezimage-"))
 
 
 ;;; Generated autoloads from progmodes/f90.el
@@ -14567,9 +14349,6 @@ or in another manual found via COMMAND's `info-file' property or
 the variable `Info-file-list-for-emacs'.
 
 (fn KEY)" t)
-(autoload 'Info-speedbar-browser "info"
-"Initialize speedbar to display an Info node browser.
-This will add a speedbar major display mode." t)
 (autoload 'Info-bookmark-jump "info"
 "This implements the `handler' function interface for the record
 type returned by `Info-bookmark-make-record', which see.
@@ -15362,11 +15141,6 @@ penultimate step during initialization.
 
 \\{ld-script-mode-map}" t)
 (register-definition-prefixes "ld-script" '("ld-script-"))
-
-
-;;; Generated autoloads from net/ldap.el
-
-(register-definition-prefixes "ldap" '("ldap-"))
 
 
 ;;; Generated autoloads from textmodes/less-css-mode.el
@@ -20422,7 +20196,7 @@ The current buffer's `default-directory' is available as part of
 (autoload 'project-dired "project"
 "Start Dired in the current project's root." t)
 (autoload 'project-vc-dir "project"
-"Run VC-Dir in the current project's root." t)
+"Run VC status or VC-Dir in the current project's root." t)
 (autoload 'project-customize-dirlocals "project"
 "Run `customize-dirlocals' in current project's root." t)
 (autoload 'project-shell "project"
@@ -23159,49 +22933,6 @@ DOM should be a parse tree as generated by
 (register-definition-prefixes "shr-color" '("shr-color-"))
 
 
-;;; Generated autoloads from net/sieve.el
-
-(autoload 'sieve-manage "sieve"
-"Open ManageSieve SERVER.
-Optional argument PORT, if non-nil, specifies which port use;
-otherwise it defaults to `sieve-manage-default-port'.
-
-When called interactively, prompt for SERVER and PORT.  If PORT is not
-specified, fall back to `sieve-manage-default-port'.
-
-(fn SERVER &optional PORT)" t)
-(autoload 'sieve-upload "sieve"
-"Upload script NAME to currently opened server.
-If NAME is nil, detect it from script buffer name.
-If no open sieve buffer exists, call `sieve-manage' first.
-
-(fn &optional NAME)" t)
-(autoload 'sieve-upload-and-bury "sieve"
-"Upload script NAME and bury the current buffer.
-
-(fn &optional NAME)" t)
-(autoload 'sieve-upload-and-kill "sieve"
-"Upload script NAME and kill the current buffer.
-
-(fn &optional NAME)" t)
-(register-definition-prefixes "sieve" '("sieve-"))
-
-
-;;; Generated autoloads from net/sieve-manage.el
-
-(register-definition-prefixes "sieve-manage" '("sieve-"))
-
-
-;;; Generated autoloads from net/sieve-mode.el
-
-(autoload 'sieve-mode "sieve-mode"
-"Major mode for editing Sieve code.
-Turning on Sieve mode runs `sieve-mode-hook'.
-
-\\{sieve-mode-map}" t)
-(register-definition-prefixes "sieve-mode" '("sieve-"))
-
-
 ;;; Generated autoloads from progmodes/simula.el
 
 (autoload 'simula-mode "simula"
@@ -23435,29 +23166,6 @@ If no conflict maker is found, turn off `smerge-mode'.
 (autoload 'smtpmail-send-queued-mail "smtpmail"
 "Send mail that was queued as a result of setting `smtpmail-queue-mail'." t)
 (register-definition-prefixes "smtpmail" '("smtpmail-"))
-
-
-;;; Generated autoloads from net/snmp-mode.el
-
-(autoload 'snmp-mode "snmp-mode"
-"Major mode for editing SNMP MIBs.
-Expression and list commands understand all C brackets.
-Tab indents for C code.
-Comments start with -- and end with newline or another --.
-Delete converts tabs to spaces as it moves back.
-\\{snmp-mode-map}
-Turning on `snmp-mode' runs the hooks in `snmp-common-mode-hook', then
-`snmp-mode-hook'." t)
-(autoload 'snmpv2-mode "snmp-mode"
-"Major mode for editing SNMPv2 MIBs.
-Expression and list commands understand all C brackets.
-Tab indents for C code.
-Comments start with -- and end with newline or another --.
-Delete converts tabs to spaces as it moves back.
-\\{snmp-mode-map}
-Turning on `snmp-mode' runs the hooks in `snmp-common-mode-hook',
-then `snmpv2-mode-hook'." t)
-(register-definition-prefixes "snmp-mode" '("snmp"))
 
 
 ;;; Generated autoloads from so-long.el
@@ -23762,45 +23470,6 @@ is non-nil, it also prints a message describing the number of deletions.
 ;;; Generated autoloads from soundex.el
 
 (register-definition-prefixes "soundex" '("soundex"))
-
-
-;;; Generated autoloads from speedbar.el
-
-(autoload 'speedbar "speedbar"
-"Open or close the `speedbar'.
-Positive ARG means turn on, negative turn off.
-A nil ARG means toggle.  If `speedbar-prefer-window' is t, open the
-speedbar in a window instead of in a separate frame.
-
-(fn &optional ARG)" t)
-(defalias 'speedbar-frame 'speedbar-frame-mode)
-(autoload 'speedbar-frame-mode "speedbar"
-"Enable or disable speedbar.
-Positive ARG means turn on, negative turn off.  A nil ARG means toggle.
-Once the speedbar frame is activated, a buffer in `speedbar-mode' will
-be displayed.  Currently, only one speedbar is supported at a time.
-`speedbar-before-popup-hook' is called before popping up the speedbar frame.
-`speedbar-before-delete-hook' is called before the frame is deleted.
-
-(fn &optional ARG)" t)
-(defalias 'speedbar-window 'speedbar-window-mode)
-(autoload 'speedbar-window-mode "speedbar"
-"Enable or disable speedbar window mode.
-Positive ARG means turn on, negative turn off.
-A nil ARG means toggle.  Once the speedbar window is activated, a buffer in
-`speedbar-mode' will be displayed.  Currently, only one speedbar is
-supported at a time.
-`speedbar-before-delete-hook' is called before the frame is deleted.
-
-(fn &optional ARG)" t)
-(autoload 'speedbar-get-focus "speedbar"
-"Select speedbar window.
-
-If `speedbar-prefer-window' is nil, select the speedbar frame; if
-no such frame exists, create it.  If `speedbar-prefer-window' is
-non-nil, select the speedbar window; if no such window exists,
-create it." t)
-(register-definition-prefixes "speedbar" '("speedbar-"))
 
 
 ;;; Generated autoloads from progmodes/sql.el
@@ -24331,111 +24000,6 @@ Also see `string-edit'.
 
 (fn PROMPT STRING)")
 (register-definition-prefixes "string-edit" '("string-edit-"))
-
-
-;;; Generated autoloads from strokes.el
-
-(autoload 'strokes-global-set-stroke "strokes"
-"Interactively give STROKE the global binding as COMMAND.
-Works just like `global-set-key', except for strokes.  COMMAND is
-a symbol naming an interactively-callable function.  STROKE is a
-list of sampled positions on the stroke grid as described in the
-documentation for the `strokes-define-stroke' function.
-
-See also `strokes-global-set-stroke-string'.
-
-(fn STROKE COMMAND)" t)
-(autoload 'strokes-read-stroke "strokes"
-"Read a simple stroke (interactively) and return the stroke.
-Optional PROMPT in minibuffer displays before and during stroke reading.
-This function will display the stroke interactively as it is being
-entered in the strokes buffer if the variable
-`strokes-use-strokes-buffer' is non-nil.
-Optional EVENT is acceptable as the starting event of the stroke.
-
-(fn &optional PROMPT EVENT)")
-(autoload 'strokes-read-complex-stroke "strokes"
-"Read a complex stroke (interactively) and return the stroke.
-Optional PROMPT in minibuffer displays before and during stroke reading.
-Note that a complex stroke allows the user to pen-up and pen-down.  This
-is implemented by allowing the user to paint with button 1 or button 2 and
-then complete the stroke with button 3.
-Optional EVENT is acceptable as the starting event of the stroke.
-
-(fn &optional PROMPT EVENT)")
-(autoload 'strokes-do-stroke "strokes"
-"Read a simple stroke from the user and then execute its command.
-This must be bound to a mouse event.
-
-(fn EVENT)" t)
-(autoload 'strokes-do-complex-stroke "strokes"
-"Read a complex stroke from the user and then execute its command.
-This must be bound to a mouse event.
-
-(fn EVENT)" t)
-(autoload 'strokes-describe-stroke "strokes"
-"Displays the command which STROKE maps to, reading STROKE interactively.
-
-(fn STROKE)" t)
-(autoload 'strokes-help "strokes"
-"Get instruction on using the Strokes package." t)
-(autoload 'strokes-load-user-strokes "strokes"
-"Load user-defined strokes from file named by `strokes-file'." t)
-(autoload 'strokes-list-strokes "strokes"
-"Pop up a buffer containing an alphabetical listing of strokes in STROKES-MAP.
-With CHRONOLOGICAL prefix arg (\\[universal-argument]) list strokes chronologically
-by command name.
-If STROKES-MAP is not given, `strokes-global-map' will be used instead.
-
-(fn &optional CHRONOLOGICAL STROKES-MAP)" t)
-(defvar strokes-mode nil
-"Non-nil if Strokes mode is enabled.
-See the `strokes-mode' command
-for a description of this minor mode.
-Setting this variable directly does not take effect;
-either customize it (see the info node `Easy Customization')
-or call the function `strokes-mode'.")
-(custom-autoload 'strokes-mode "strokes" nil)
-(autoload 'strokes-mode "strokes"
-"Toggle Strokes mode, a global minor mode.
-
-\\<strokes-mode-map>
-Strokes are pictographic mouse gestures which invoke commands.
-Strokes are invoked with \\[strokes-do-stroke].  You can define
-new strokes with \\[strokes-global-set-stroke].  See also
-\\[strokes-do-complex-stroke] for `complex' strokes.
-
-To use strokes for pictographic editing, such as Chinese/Japanese, use
-\\[strokes-compose-complex-stroke], which draws strokes and inserts them.
-Encode/decode your strokes with \\[strokes-encode-buffer],
-\\[strokes-decode-buffer].
-
-\\{strokes-mode-map}
-
-This is a global minor mode.  If called interactively, toggle the
-`Strokes mode' mode.  If the prefix argument is positive, enable the
-mode, and if it is zero or negative, disable the mode.
-
-If called from Lisp, toggle the mode if ARG is `toggle'.  Enable the
-mode if ARG is nil, omitted, or is a positive number.  Disable the mode
-if ARG is a negative number.
-
-To check whether the minor mode is enabled in the current buffer,
-evaluate `(default-value \\='strokes-mode)'.
-
-The mode's hook is called both when the mode is enabled and when it is
-disabled.
-
-(fn &optional ARG)" t)
-(autoload 'strokes-decode-buffer "strokes"
-"Decode stroke strings in BUFFER and display their corresponding glyphs.
-Optional BUFFER defaults to the current buffer.
-Optional FORCE non-nil will ignore the buffer's read-only status.
-
-(fn &optional BUFFER FORCE)" t)
-(autoload 'strokes-compose-complex-stroke "strokes"
-"Read a complex stroke and insert its glyph into the current buffer." t)
-(register-definition-prefixes "strokes" '("strokes-"))
 
 
 ;;; Generated autoloads from emacs-lisp/subr-x.el
@@ -25482,17 +25046,6 @@ converts a table into plain text without frames.  It is a companion to
 (push '(tabulated-list 1 0) package--builtin-versions)
 
 
-;;; Generated autoloads from talk.el
-
-(autoload 'talk-connect "talk"
-"Connect to display DISPLAY for the Emacs talk group.
-
-(fn DISPLAY)" t)
-(autoload 'talk "talk"
-"Connect to the Emacs talk group from the current X display or tty frame." t)
-(register-definition-prefixes "talk" '("talk-"))
-
-
 ;;; Generated autoloads from tar-mode.el
 
 (autoload 'tar-mode "tar-mode"
@@ -25560,30 +25113,6 @@ Prefix argument means invert sense of `tcl-use-smart-word-finder'.
 
 (fn COMMAND &optional ARG)" t)
 (register-definition-prefixes "tcl" '("inferior-tcl-" "run-tcl" "switch-to-tcl" "tcl-"))
-
-
-;;; Generated autoloads from net/telnet.el
-
-(autoload 'telnet "telnet"
-"Open a network login connection to host named HOST (a string).
-Optional arg PORT specifies alternative port to connect to.
-Interactively, use \\[universal-argument] prefix to be prompted for port number.
-
-Communication with HOST is recorded in a buffer `*PROGRAM-HOST*'
-where PROGRAM is the telnet program being used.  This program
-is controlled by the contents of the global variable `telnet-host-properties',
-falling back on the value of the global variable `telnet-program'.
-Normally input is edited in Emacs and sent a line at a time.
-
-(fn HOST &optional PORT)" t)
-(autoload 'rsh "telnet"
-"Open a network login connection to host named HOST (a string).
-Communication with HOST is recorded in a buffer `*rsh-HOST*'.
-Normally input is edited in Emacs and sent a line at a time.
-
-(fn HOST)" t)
-(make-obsolete 'rsh 'nil "29.1")
-(register-definition-prefixes "telnet" '("send-process-next-char" "telnet-"))
 
 
 ;;; Generated autoloads from tempo.el
@@ -27856,18 +27385,6 @@ if it had been inserted from a file named URL.
 (register-definition-prefixes "url-irc" '("url-irc-"))
 
 
-;;; Generated autoloads from url/url-ldap.el
-
-(autoload 'url-ldap "url-ldap"
-"Perform an LDAP search specified by URL.
-The return value is a buffer displaying the search results in HTML.
-URL can be a URL string, or a URL record of the type returned by
-`url-generic-parse-url'.
-
-(fn URL)")
-(register-definition-prefixes "url-ldap" '("url-ldap-"))
-
-
 ;;; Generated autoloads from url/url-mailto.el
 
 (defalias 'url-mail #'message-mail)
@@ -29718,15 +29235,27 @@ One buffer per repository root; showing it again reads the status again.
 
 (fn &optional DIRECTORY)" t)
 (autoload 'vc-status-or-dir "vc-status"
-"Show the status of `default-directory''s repository where its backend
-reads one (`vc-status'; with a prefix argument, of a directory read),
-else run `vc-dir' as a command." t)
+"Show the status of DIRECTORY's repository (default `default-directory')
+where its backend reads one (`vc-status'; with a prefix argument and no
+DIRECTORY, of a directory read), else run `vc-dir' as a command.
+
+(fn &optional DIRECTORY)" t)
 (register-definition-prefixes "vc-status" '("vc-status-"))
 
 
-;;; Generated autoloads from vcursor.el
+;;; Generated autoloads from vc/vc-status-commit.el
 
-(register-definition-prefixes "vcursor" '("vcursor-"))
+(register-definition-prefixes "vc-status-commit" '("vc-status-"))
+
+
+;;; Generated autoloads from vc/vc-status-render.el
+
+(register-definition-prefixes "vc-status-render" '("vc-status-render-"))
+
+
+;;; Generated autoloads from vc/vc-status-worktrees.el
+
+(register-definition-prefixes "vc-status-worktrees" '("vc-"))
 
 
 ;;; Generated autoloads from progmodes/vera-mode.el

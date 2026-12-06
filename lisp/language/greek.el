@@ -80,8 +80,7 @@
 	   (nonascii-translation . iso-8859-7)
 	   (input-method . "greek")
 	   (documentation . "Support for Greek ISO-8859-7 using the greek input method.")
-           (sample-text . "Greek (ελληνικά)	Γειά σας")
-           (tutorial . "TUTORIAL.el_GR")))
+           (sample-text . "Greek (ελληνικά)	Γειά σας")))
 
 (provide 'greek)
 

@@ -1385,6 +1385,8 @@ With arg, enter name of variable to be watched in the minibuffer."
   (let ((minor-mode (buffer-local-value 'gud-minor-mode gud-comint-buffer)))
     (if (eq minor-mode 'gdbmi)
 	(progn
+	  (unless (fboundp 'speedbar)
+	    (user-error "Speedbar is not bundled in Romacs"))
 	  (if event (posn-set-point (event-end event)))
 	  (require 'tooltip)
 	  (save-selected-window

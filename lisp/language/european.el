@@ -280,8 +280,7 @@ Latin-9 is sometimes nicknamed `Latin-0'."))
  '("European"))
 
 (set-language-info-alist
- "Esperanto" '((tutorial . "TUTORIAL.eo")
-	       (charset iso-8859-3)
+ "Esperanto" '((charset iso-8859-3)
 	       (coding-system iso-latin-3)
 	       (coding-priority iso-latin-3)
 	       (nonascii-translation . latin-iso8859-3)
@@ -485,8 +484,7 @@ Latin-9 is sometimes nicknamed `Latin-0'."))
 (define-coding-system-alias 'ibm437 'cp437)
 
 (set-language-info-alist
- "Dutch" '((tutorial . "TUTORIAL.nl")
-	   (charset iso-8859-1)
+ "Dutch" '((charset iso-8859-1)
 	   (coding-system iso-latin-1 iso-latin-9)
 	   (coding-priority iso-latin-1)
 	   (nonascii-translation . iso-8859-1)
@@ -495,12 +493,11 @@ Latin-9 is sometimes nicknamed `Latin-0'."))
 	   (sample-text . "Er is een aantal manieren waarop je dit kan doen")
 	   (documentation . "\
 This language environment is almost the same as Latin-1,
-but it selects the Dutch tutorial and input method."))
+but it selects the Dutch input method."))
  '("European"))
 
 (set-language-info-alist
- "German" '((tutorial . "TUTORIAL.de")
-	    (charset iso-8859-1)
+ "German" '((charset iso-8859-1)
 	    (coding-system iso-latin-1 iso-latin-9)
 	    (coding-priority iso-latin-1)
 	    (nonascii-translation . iso-8859-1)
@@ -511,13 +508,11 @@ German (Deutsch Nord)	Guten Tag
 German (Deutsch Süd)	Grüß Gott")
 	    (documentation . "\
 This language environment is almost the same as Latin-1,
-but sets the default input method to \"german-postfix\".
-Additionally, it selects the German tutorial."))
+but sets the default input method to \"german-postfix\"."))
  '("European"))
 
 (set-language-info-alist
- "French" '((tutorial . "TUTORIAL.fr")
-	    (charset iso-8859-1)
+ "French" '((charset iso-8859-1)
 	    (coding-system iso-latin-1 iso-latin-9)
 	    (coding-priority iso-latin-1)
 	    (nonascii-translation . iso-8859-1)
@@ -526,12 +521,11 @@ Additionally, it selects the German tutorial."))
 	    (sample-text . "French (Français)	Bonjour, Salut")
 	    (documentation . "\
 This language environment is almost the same as Latin-1,
-but it selects the French tutorial and input method."))
+but it selects the French input method."))
  '("European"))
 
 (set-language-info-alist
- "Italian" '((tutorial . "TUTORIAL.it")
-	    (charset iso-8859-1)
+ "Italian" '((charset iso-8859-1)
 	    (coding-system iso-latin-1 iso-latin-9)
 	    (coding-priority iso-latin-1)
 	    (nonascii-translation . iso-8859-1)
@@ -540,8 +534,7 @@ but it selects the French tutorial and input method."))
 	    (sample-text . "Salve, ciao!")
 	    (documentation . "\
 This language environment is almost the same as Latin-1,
-but sets the default input method to \"italian-postfix\".
-Additionally, it selects the Italian tutorial."))
+but sets the default input method to \"italian-postfix\"."))
  '("European"))
 
 (set-language-info-alist
@@ -551,16 +544,14 @@ Additionally, it selects the Italian tutorial."))
 	      (nonascii-translation . iso-8859-2)
 	      (input-method . "slovenian")
 	      (unibyte-display . iso-8859-2)
-	      (tutorial . "TUTORIAL.sl")
 	      (sample-text . "Želimo vam uspešen dan!")
 	      (documentation . "\
 This language environment is almost the same as Latin-2,
-but it selects the Slovenian tutorial and input method."))
+but it selects the Slovenian input method."))
  '("European"))
 
 (set-language-info-alist
- "Spanish" '((tutorial . "TUTORIAL.es")
-	    (charset iso-8859-1)
+ "Spanish" '((charset iso-8859-1)
 	    (coding-system iso-latin-1 iso-latin-9)
 	    (coding-priority iso-latin-1)
 	    (input-method . "spanish-postfix")
@@ -569,8 +560,7 @@ but it selects the Slovenian tutorial and input method."))
 	    (sample-text . "Spanish (Español)	¡Hola!")
 	    (documentation . "\
 This language environment is almost the same as Latin-1,
-but it sets the default input method to \"spanish-postfix\",
-and it selects the Spanish tutorial."))
+but it sets the default input method to \"spanish-postfix\"."))
  '("European"))
 
 ;; For Turkish, the character set ISO-8859-9 (Latin-5) is used.  But,
@@ -616,7 +606,6 @@ method and applying Turkish case rules for the characters i, I, ı, İ.")))
 	   (input-method . "polish-slash")
 	   (nonascii-translation . iso-8859-2)
 	   (unibyte-display . iso-8859-2)
-	   (tutorial . "TUTORIAL.pl")
 	   (sample-text . "Pójdź, kiń-że tę chmurność w głąb flaszy")
 	   (documentation . t))
  '("European"))
@@ -663,8 +652,7 @@ method and applying Turkish case rules for the characters i, I, ı, İ.")))
  '("European"))
 
 (set-language-info-alist
- "Swedish" '((tutorial . "TUTORIAL.sv")
-	    (charset iso-8859-1)
+ "Swedish" '((charset iso-8859-1)
 	    (coding-system iso-latin-1)
 	    (coding-priority iso-latin-1)
 	    (nonascii-translation . iso-8859-1)
@@ -684,8 +672,7 @@ method and applying Turkish case rules for the characters i, I, ı, İ.")))
  '("European"))
 
 (set-language-info-alist
- "Brazilian Portuguese" '((tutorial . "TUTORIAL.pt_BR")
-	    (charset iso-8859-1)
+ "Brazilian Portuguese" '((charset iso-8859-1)
 	    (coding-system iso-latin-1 iso-latin-9)
 	    (coding-priority iso-latin-1)
 	    (nonascii-translation . iso-8859-1)

@@ -212,39 +212,18 @@ Whether the passphrase is cached at all is controlled by
       (quit))
     result))
 
-(defun mml-smime-get-ldap-cert ()
-  ;; todo: deal with comma separated multiple recipients
-  (let (result who bad cert)
-    (condition-case ()
-	(while (not result)
-	  (setq who (read-from-minibuffer
-		     (format "%sLookup certificate for: " (or bad ""))
-		     (cadr (mail-extract-address-components
-				    (or (save-excursion
-					  (save-restriction
-					    (message-narrow-to-headers)
-					    (message-fetch-field "to")))
-					"")))))
-	  (if (setq cert (smime-cert-by-ldap who))
-	      (setq result (list 'certfile (buffer-name cert)))
-	    (setq bad (format-message "`%s' not found. " who))))
-      (quit))
-    result))
-
 (autoload 'gnus-completing-read "gnus-util")
 
 (defun mml-smime-openssl-encrypt-query ()
-  ;; todo: try dns/ldap automatically first, before prompting user
+  ;; todo: try dns automatically first, before prompting user
   (let (certs done)
     (while (not done)
       (cl-ecase (read (gnus-completing-read
 		    "Fetch certificate from"
-		    '("dns" "ldap" "file") t nil nil
-                    "ldap"))
+		    '("dns" "file") t nil nil
+                    "file"))
 	(dns (setq certs (append certs
 				 (mml-smime-get-dns-cert))))
-	(ldap (setq certs (append certs
-				  (mml-smime-get-ldap-cert))))
 	(file (setq certs (append certs
 				  (mml-smime-get-file-cert)))))
       (setq done (not (y-or-n-p "Add more recipients? "))))

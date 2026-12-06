@@ -1251,15 +1251,6 @@ mail status in mode line"))
     (define-key menu [datetime-separator]
       menu-bar-separator)
 
-    (define-key menu [showhide-speedbar]
-      '(menu-item "Speedbar" speedbar-frame-mode
-                  :help "Display a Speedbar quick-navigation frame"
-                  :button (:toggle
-                           . (and (boundp 'speedbar-frame)
-                                  (frame-live-p (symbol-value 'speedbar-frame))
-                                  (frame-visible-p
-                                   (symbol-value 'speedbar-frame))))))
-
     (define-key menu [showhide-outline-minor-mode]
       '(menu-item "Outlines" outline-minor-mode
                   :help "Turn outline-minor-mode on/off"
@@ -1711,8 +1702,6 @@ mail status in mode line"))
 
     (define-key menu [browse-web]
       '(menu-item "Browse the Web..." browse-web))
-    (define-key menu [directory-search]
-      '(menu-item "Directory Servers" eudc-tools-menu))
     (define-key menu [compose-mail]
       '(menu-item "Compose New Mail" compose-mail
                   :visible (and mail-user-agent (not (eq mail-user-agent 'ignore)))

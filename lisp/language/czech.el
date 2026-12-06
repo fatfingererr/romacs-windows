@@ -34,12 +34,10 @@
 	   (input-method . "czech")
 	   (nonascii-translation . iso-8859-2)
 	   (unibyte-display . iso-8859-2)
-	   (tutorial . "TUTORIAL.cs")
 	   (sample-text . "Přejeme vám hezký den!")
 	   (documentation . "\
 This language environment is almost the same as Latin-2,
-but sets the default input method to \"czech\",
-and selects the Czech tutorial."))
+but sets the default input method to \"czech\"."))
  '("European"))
 
 (provide 'czech)

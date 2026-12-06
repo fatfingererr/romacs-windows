@@ -108,8 +108,7 @@
 	     (unibyte-display . cyrillic-koi8)
 	     (sample-text . "Russian (Русский)	Здравствуйте!")
 	     (documentation . "\
-Support for Russian using koi8-r and the russian-computer input method.")
-	     (tutorial . "TUTORIAL.ru"))
+Support for Russian using koi8-r and the russian-computer input method."))
  '("Cyrillic"))
 
 (define-coding-system 'koi8-u
@@ -121,8 +120,7 @@ Support for Russian using koi8-r and the russian-computer input method.")
   :mime-charset 'koi8-u)
 
 (set-language-info-alist
- "Ukrainian" '((tutorial . "TUTORIAL.uk")
-	       (charset koi8-u)
+ "Ukrainian" '((charset koi8-u)
 	       (coding-system koi8-u)
 	       (coding-priority koi8-u)
 	       (nonascii-translation . koi8-u)

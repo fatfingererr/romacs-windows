@@ -54,8 +54,6 @@
 (declare-function gdb-tooltip-print-1 "gdb-mi" (expr))
 (declare-function gud-pp "gdb-mi" (arg))
 (declare-function gdb-var-delete "gdb-mi" ())
-(declare-function speedbar-toggle-line-expansion "speedbar" ())
-(declare-function speedbar-edit-line "speedbar" ())
 ;; FIXME: The declares below are necessary because we don't call `gud-def'
 ;; at toplevel, so the compiler doesn't know under which circumstances
 ;; they're defined.
@@ -482,201 +480,6 @@ we're in the GUD buffer)."
 ;; something else.
 
 ;; ======================================================================
-;; speedbar support functions and variables.
-(eval-when-compile (require 'dframe)) ; for dframe-with-attached-buffer
-
-(defvar gud-last-speedbar-stackframe nil
-  "Description of the currently displayed GUD stack.
-The value t means that there is no stack, and we are in display-file mode.")
-
-(defvar gud-speedbar-key-map nil
-  "Keymap used when in the buffers display mode.")
-
-;; At runtime, will be pulled in as a require of speedbar.
-(declare-function dframe-message "dframe" (fmt &rest args))
-
-(defun gud-speedbar-item-info ()
-  "Display the data type of the watch expression element."
-  (let ((var (nth (- (line-number-at-pos (point)) 2) gdb-var-list)))
-    (if (nth 7 var)
-	(dframe-message "%s: %s" (nth 7 var) (nth 3 var))
-      (dframe-message "%s" (nth 3 var)))))
-
-(declare-function speedbar-make-specialized-keymap "speedbar" ())
-(declare-function speedbar-add-expansion-list "speedbar" (new-list))
-(defvar speedbar-mode-functions-list)
-
-(defun gud-install-speedbar-variables ()
-  "Install those variables used by speedbar to enhance gud/gdb."
-  (unless gud-speedbar-key-map
-    (setq gud-speedbar-key-map (speedbar-make-specialized-keymap))
-    (define-key gud-speedbar-key-map "j" #'speedbar-edit-line)
-    (define-key gud-speedbar-key-map "e" #'speedbar-edit-line)
-    (define-key gud-speedbar-key-map (kbd "RET") #'speedbar-edit-line)
-    (define-key gud-speedbar-key-map " " #'speedbar-toggle-line-expansion)
-    (define-key gud-speedbar-key-map "D" #'gdb-var-delete)
-    (define-key gud-speedbar-key-map "p" #'gud-pp))
-
-  (speedbar-add-expansion-list '("GUD" gud-speedbar-menu-items
-				 gud-speedbar-key-map
-				 gud-expansion-speedbar-buttons))
-
-  (add-to-list
-   'speedbar-mode-functions-list
-   '("GUD" (speedbar-item-info . gud-speedbar-item-info)
-     (speedbar-line-directory . ignore))))
-
-(defvar gud-speedbar-menu-items
-  '(["Jump to stack frame" speedbar-edit-line
-     :visible (not (eq (buffer-local-value 'gud-minor-mode gud-comint-buffer)
-		    'gdbmi))]
-    ["Edit value" speedbar-edit-line
-     :visible (eq (buffer-local-value 'gud-minor-mode gud-comint-buffer)
-		    'gdbmi)]
-    ["Delete expression" gdb-var-delete
-     :visible (eq (buffer-local-value 'gud-minor-mode gud-comint-buffer)
-		    'gdbmi)]
-    ["Auto raise frame" gdb-speedbar-auto-raise
-     :style toggle :selected gdb-speedbar-auto-raise
-     :visible (eq (buffer-local-value 'gud-minor-mode gud-comint-buffer)
-		    'gdbmi)]
-    ("Output Format"
-     :visible (eq (buffer-local-value 'gud-minor-mode gud-comint-buffer)
-		    'gdbmi)
-     ["Binary" (gdb-var-set-format "binary") t]
-     ["Natural" (gdb-var-set-format  "natural") t]
-     ["Hexadecimal" (gdb-var-set-format "hexadecimal") t]))
-  "Additional menu items to add to the speedbar frame.")
-
-;; Make sure our special speedbar mode is loaded
-(with-eval-after-load 'speedbar
-  (gud-install-speedbar-variables))
-
-(defun gud-expansion-speedbar-buttons (_directory _zero)
-  "Wrapper for call to `speedbar-add-expansion-list'.
-DIRECTORY and ZERO are not used, but are required by the caller."
-  (gud-speedbar-buttons gud-comint-buffer))
-
-(declare-function speedbar-make-tag-line "speedbar"
-                  (type char func data tag tfunc tdata tface depth))
-(declare-function speedbar-remove-localized-speedbar-support "speedbar"
-                  (buffer))
-(declare-function speedbar-insert-button "speedbar"
-		  (text face mouse function &optional token prevline))
-
-(defun gud-speedbar-buttons (buffer)
-  "Create a speedbar display based on the current state of GUD.
-If the GUD BUFFER is not running a supported debugger, then turn
-off the specialized speedbar mode.  BUFFER is not used, but is
-required by the caller."
-  (when (and gud-comint-buffer
-	     ;; gud-comint-buffer might be killed
-	     (buffer-name gud-comint-buffer))
-    (let* ((minor-mode (with-current-buffer buffer gud-minor-mode))
-	  (window (get-buffer-window (current-buffer) 0))
-	  (start (window-start window))
-	  (p (window-point window)))
-      (cond
-       ((eq minor-mode 'gdbmi)
-	(erase-buffer)
-	(insert "Watch Expressions:\n")
-	(let ((var-list gdb-var-list) parent)
-	  (while var-list
-	    (let* (char (depth 0) (start 0) (var (car var-list))
-			(varnum (car var)) (expr (nth 1 var))
-			(type (copy-sequence (or (nth 3 var) " ")))
-			(value (nth 4 var)) (status (nth 5 var))
-			(has-more (nth 6 var)))
-	      (put-text-property
-	       0 (length expr) 'face 'font-lock-variable-name-face expr)
-	      (put-text-property
-	       0 (length type) 'face 'font-lock-type-face type)
-	      (while (string-match "\\." varnum start)
-		(setq depth (1+ depth)
-		      start (1+ (match-beginning 0))))
-	      (if (eq depth 0) (setq parent nil))
-	      (if (and (or (not has-more) (string-equal has-more "0"))
-		       (or (equal (nth 2 var) "0")
-			   (and (equal (nth 2 var) "1")
-			   (string-match "char \\*$" type)) ))
-		  (speedbar-make-tag-line
-		   'bracket ?? nil nil
-		   (concat expr "\t" value)
-		   (if (or parent (eq status 'out-of-scope))
-		       nil 'gdb-edit-value)
-		   nil
-		   (if gdb-show-changed-values
-		       (or parent (pcase status
-				    ('changed 'font-lock-warning-face)
-				    ('out-of-scope 'shadow)
-				    (_ t)))
-		     t)
-		   depth)
-		(if (eq status 'out-of-scope) (setq parent 'shadow))
-		(if (and (nth 1 var-list)
-			 (string-match (concat varnum "\\.")
-				       (car (nth 1 var-list))))
-		    (setq char ?-)
-		  (setq char ?+))
-		(if (string-match "\\*$\\|\\*&$" type)
-		    (speedbar-make-tag-line
-		     'bracket char
-		     'gdb-speedbar-expand-node varnum
-		     (concat expr "\t" type "\t" value)
-		     (if (or parent (eq status 'out-of-scope))
-			 nil 'gdb-edit-value)
-		     nil
-		     (if gdb-show-changed-values
-			 (or parent (pcase status
-				      ('changed 'font-lock-warning-face)
-				      ('out-of-scope 'shadow)
-				      (_ t)))
-		       t)
-		     depth)
-		  (speedbar-make-tag-line
-		   'bracket char
-		   'gdb-speedbar-expand-node varnum
-		   (concat expr "\t" type)
-		   nil nil
-		   (if (and (or parent status) gdb-show-changed-values)
-		       'shadow t)
-		   depth))))
-	    (setq var-list (cdr var-list)))))
-       (t (unless (and (save-excursion
-			 (goto-char (point-min))
-			 (looking-at "Current Stack:"))
-		       (equal gud-last-last-frame gud-last-speedbar-stackframe))
-	    (let ((gud-frame-list
-	    (cond ((eq minor-mode 'gdb)
-		   (gud-gdb-get-stackframe buffer))
-		  ;; Add more debuggers here!
-		  (t (speedbar-remove-localized-speedbar-support buffer)
-		     nil))))
-	      (erase-buffer)
-	      (if (not gud-frame-list)
-		  (insert "No Stack frames\n")
-		(insert "Current Stack:\n"))
-	      (dolist (frame gud-frame-list)
-		(insert (nth 1 frame) ":\n")
-		(if (= (length frame) 2)
-		(progn
-		  (speedbar-insert-button (car frame)
-					  'speedbar-directory-face
-					  nil nil nil t))
-		(speedbar-insert-button
-		 (car frame)
-		 'speedbar-file-face
-		 'speedbar-highlight-face
-		 (cond ((memq minor-mode '(gdbmi gdb))
-			'gud-gdb-goto-stackframe)
-		       (t (error "Should never be here")))
-		 frame t))))
-	    (setq gud-last-speedbar-stackframe gud-last-last-frame))))
-      (set-window-start window start)
-      (set-window-point window p))))
-
-
-;; ======================================================================
 ;; gdb functions
 
 ;; History of argument lists passed to gdb.
@@ -975,61 +778,6 @@ It is passed through `gud-gdb-marker-filter' before we look at it."
     (progn
       (setq gud-gdb-fetch-lines-string string)
       "")))
-
-
-;; gdb speedbar functions
-
-;; Part of the macro expansion of dframe-with-attached-buffer.
-;; At runtime, will be pulled in as a require of speedbar.
-(declare-function dframe-select-attached-frame "dframe" (&optional frame))
-(declare-function dframe-maybee-jump-to-attached-frame "dframe" ())
-
-(defun gud-gdb-goto-stackframe (_text token _indent)
-  "Goto the stackframe described by TEXT, TOKEN, and INDENT."
-  (dframe-with-attached-buffer
-   (gud-basic-call (concat "server frame " (nth 1 token)))
-   (sit-for 1)))
-
-(defvar gud-gdb-fetched-stack-frame nil
-  "Stack frames we are fetching from GDB.")
-
-(defun gud-gdb-get-stackframe (buffer)
-  "Extract the current stack frame out of the GUD GDB BUFFER."
-  (let ((newlst nil)
-	(fetched-stack-frame-list
-	 (gud-gdb-run-command-fetch-lines "server backtrace" buffer)))
-    (if (and (car fetched-stack-frame-list)
-	     (string-match "No stack" (car fetched-stack-frame-list)))
-	;; Go into some other mode???
-	nil
-      (dolist (e fetched-stack-frame-list)
-	(let ((name nil) (num nil))
-	  (if (not (or
-		    (string-match "^#\\([0-9]+\\) +[0-9a-fx]+ in \\([:0-9a-zA-Z_]+\\) (" e)
-		    (string-match "^#\\([0-9]+\\) +\\([:0-9a-zA-Z_]+\\) (" e)))
-	      (if (not (string-match
-			"at \\([-0-9a-zA-Z_/.]+\\):\\([0-9]+\\)$" e))
-		  nil
-		(setcar newlst
-			(list (nth 0 (car newlst))
-			      (nth 1 (car newlst))
-			      (match-string 1 e)
-			      (match-string 2 e))))
-	    (setq num (match-string 1 e)
-		  name (match-string 2 e))
-	    (setq newlst
-		  (cons
-		   (if (string-match
-			"at \\([-0-9a-zA-Z_/.]+\\):\\([0-9]+\\)$" e)
-		       (list name num (match-string 1 e)
-			     (match-string 2 e))
-		     (list name num))
-		   newlst)))))
-      (nreverse newlst))))
-
-;(defun gud-gdb-selected-frame-info (buffer)
-;  "Learn GDB information for the currently selected stack frame in BUFFER."
-;  )
 
 (defun gud-gdb-run-command-fetch-lines (command buffer &optional skip)
   "Run COMMAND, and return the list of lines it outputs.
@@ -2910,8 +2658,6 @@ It is saved for when this flag is not set.")
 (add-to-list 'overlay-arrow-variable-list 'gud-overlay-arrow-position)
 
 (declare-function gdb-reset "gdb-mi" ())
-(declare-function speedbar-change-initial-expansion-list "speedbar" (new))
-(defvar speedbar-previously-used-expansion-list-name)
 
 (defvar gud-highlight-current-line-overlay nil
   "Overlay created for `gud-highlight-current-line'.
@@ -2933,10 +2679,6 @@ It is nil if not yet present.")
 	 ;; Stop displaying an arrow and highlight overlay in a source file.
 	 (gud-hide-current-line-indicator t)
 	 (set-process-buffer proc nil)
-	 (if (and (boundp 'speedbar-initial-expansion-list-name)
-		  (string-equal speedbar-initial-expansion-list-name "GUD"))
-	     (speedbar-change-initial-expansion-list
-	      speedbar-previously-used-expansion-list-name))
 	 (if (eq gud-minor-mode-type 'gdbmi)
 	     (gdb-reset)
 	   (gud-reset)))
