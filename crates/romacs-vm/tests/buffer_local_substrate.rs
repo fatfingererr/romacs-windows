@@ -29,6 +29,8 @@ fn check(source: &str, expected: &str) {
 fn mode_fields_are_inherently_local_and_reset_unconditionally() {
     check("(with-temp-buffer (list (local-variable-p 'major-mode) (local-variable-p 'mode-name) major-mode (equal mode-name \"Fundamental\")))", "(t t fundamental-mode t)");
     check("(with-temp-buffer (setq major-mode 'other mode-name \"Other\") (put 'major-mode 'permanent-local t) (kill-local-variable 'major-mode) (kill-all-local-variables) (list major-mode (equal mode-name \"Fundamental\")))", "(fundamental-mode t)");
+    // reset_buffer_local_variables (buffer.c:1163): bset_invisibility_spec (b, Qt).
+    check("(with-temp-buffer (setq buffer-invisibility-spec '(x t)) (kill-all-local-variables) (list buffer-invisibility-spec (local-variable-p 'buffer-invisibility-spec)))", "(t t)");
 }
 
 #[test]

@@ -1010,10 +1010,11 @@ pub(crate) fn always_local_indices() -> impl Iterator<Item = usize> {
     ALWAYS_LOCAL.iter().enumerate().filter_map(|(i, &always)| always.then_some(i))
 }
 
-/// The places of `major-mode' and `mode-name', which every
-/// `kill-all-local-variables' resets.
-static MODE_PLACES: std::sync::LazyLock<[u16; 2]> = std::sync::LazyLock::new(|| {
-    ["major-mode", "mode-name"].map(|name| match Forwarded::lookup(name) { Some(Fwd::Buffer(i)) => i, _ => unreachable!("per-buffer") })
+/// The places of `major-mode', `mode-name' and `buffer-invisibility-spec',
+/// local in every buffer, which every `kill-all-local-variables' resets to
+/// their defaults (reset_buffer_local_variables, buffer.c:1148-1163).
+static RESET_PLACES: std::sync::LazyLock<[u16; 3]> = std::sync::LazyLock::new(|| {
+    ["major-mode", "mode-name", "buffer-invisibility-spec"].map(|name| match Forwarded::lookup(name) { Some(Fwd::Buffer(i)) => i, _ => unreachable!("per-buffer") })
 });
 
 /// How many per-buffer built-ins there are: the length of a buffer's
@@ -1641,7 +1642,7 @@ impl Vm {
         } else { self.per_buffer_default(i) }
     }
     pub(super) fn reset_forwarded_modes(&mut self, buffer: usize) {
-        for &i in MODE_PLACES.iter() {
+        for &i in RESET_PLACES.iter() {
             self.per_buffer_mut(buffer).expect("buffer").clear_local(i);
             self.forwarded_buffer_value(buffer, i);
         }
