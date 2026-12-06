@@ -38,13 +38,13 @@ Lisp, with no module gatekeeping deciding what software you are allowed to run.
 
 | | Romacs | GNU Emacs | |
 | --- | ---: | ---: | ---: |
-| Syntax parse a 40K-line C file (10 edits) | **1.63 ms** | 256 ms | **157×** |
-| Open a 15 MB C header, UI freeze | **139 ms** | 5.26 s | **38×** |
-| Fuzzy file-find across 5,000 files (`C-x C-f`) | **6.98 ms** | 171 ms | **24×** |
-| Type a key in a 40K-line C file | **2.5 ms** | 42.8 ms | **17×** |
-| Fontify a 40K-line C file | **749 ms** | 2.01 s | **2.7×** |
-| Open a 15 MB C header | **2.59 s** | 5.39 s | **2.1×** |
-| Open a 40K-line C file | **580 ms** | 1.07 s | **1.8×** |
+| Syntax parse a 40K-line C file (10 edits) | **594 µs** | 108 ms | **181×** |
+| Open a 15 MB C header, UI freeze | **12.8 ms** | 1.84 s | **144×** |
+| Fuzzy file-find across 5,000 files (`C-x C-f`) | **2.51 ms** | 88.2 ms | **35×** |
+| Type a key in a 40K-line C file | **1.04 ms** | 15.4 ms | **15×** |
+| Fontify a 40K-line C file | **303 ms** | 831 ms | **2.7×** |
+| Open a 15 MB C header | **12.9 ms** | 1.9 s | **147×** |
+| Open a 40K-line C file | **23 ms** | 423 ms | **18×** |
 
 Full results, losses included: [doc/benchmarks.md](doc/benchmarks.md).
 <!-- perfbench-lead-end -->
