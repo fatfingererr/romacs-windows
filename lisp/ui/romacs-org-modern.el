@@ -18,8 +18,8 @@
 ;; `org-modern-agenda' overwrites the faces Org gave an agenda, and Org
 ;; then copies them around, so only a rebuild gives an agenda back plain.
 ;; Turning the mode off rebuilds each owned agenda, except one with remote
-;; undo pending: a rebuild would empty it (`org-agenda-redo'), so that
-;; agenda keeps its styling until its own next rebuild.
+;; undo pending or its Columns view on: a rebuild (`org-agenda-redo') would
+;; lose those, so that agenda keeps its styling until its next rebuild.
 ;;
 ;; `romacs-defaults-mode' turns it on (`romacs-defaults-settings');
 ;; `(romacs-org-modern-mode -1)' in the init, or Customize, turns it off.
@@ -36,6 +36,7 @@
 (defvar org-agenda-finalize-hook)
 (defvar org-agenda-undo-list)
 (defvar org-agenda-pending-undo-list)
+(defvar org-agenda-columns-active)
 (declare-function org-agenda-redo "org-agenda" (&optional all))
 
 (defvar-local romacs-org-modern--owned nil
@@ -68,12 +69,14 @@ the agenda's undo list, which `org-agenda-undo' walks."
     (setq romacs-org-modern--owned t)))
 
 (defun romacs-org-modern--release-agenda ()
-  "Give up this owned agenda: rebuild it plain, unless remote undo is pending.
-An agenda with remote undo pending keeps its styling, and its undo, until
-its next rebuild, which comes up plain.  One that cannot be rebuilt (its
-files gone, say) only warns."
+  "Give up this owned agenda: rebuild it plain, unless that would lose state.
+An agenda with remote undo pending, or showing its Columns view, keeps its
+styling, its undo and its columns until its next rebuild, which comes up
+plain: a rebuild empties the undo, and closes the columns unless the user
+asked for it.  One that cannot be rebuilt (its files gone, say) only warns."
   (setq romacs-org-modern--owned nil)
-  (unless (or org-agenda-undo-list org-agenda-pending-undo-list)
+  (unless (or org-agenda-undo-list org-agenda-pending-undo-list
+              org-agenda-columns-active)
     (remove-hook 'pre-redisplay-functions #'org-modern--pre-redisplay t)
     (with-demoted-errors "romacs-org-modern: agenda not rebuilt: %S"
       (org-agenda-redo t))))
@@ -108,9 +111,9 @@ both after the user's own entries, and the Org buffers and agendas already
 open are styled.  Off, both leave their hooks, and the buffers this mode
 styled are unstyled; a user's own org-modern styling stays.  An agenda is
 unstyled by rebuilding it, unless it has remote undo pending
-(`org-agenda-undo'): a rebuild would lose that, so it stays styled
-until its next rebuild (\\<org-agenda-mode-map>\\[org-agenda-redo]),
-which comes up plain.
+(`org-agenda-undo') or shows its Columns view (`org-agenda-columns'): a
+rebuild would lose those, so it stays styled until its next rebuild
+\(\\<org-agenda-mode-map>\\[org-agenda-redo]), which comes up plain.
 Neither Org nor org-modern loads until an Org buffer opens."
   :global t
   :group 'org-modern

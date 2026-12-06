@@ -14,6 +14,7 @@
 ;; Org's hooks and agenda options are special variables the tests bind.
 (require 'org)
 (require 'org-agenda)
+(require 'org-colview)
 (require 'org-modern)
 
 (defmacro romacs-org-modern-tests--with-mode (on &rest body)
@@ -295,6 +296,23 @@ the agenda's next rebuild is plain."
             (org-agenda-redo t)
             (should-not (memq #'org-modern--pre-redisplay pre-redisplay-functions))
             (should-not (romacs-org-modern-tests--styled-todo-p "TODO [#A] Agenda"))))))))
+
+(ert-deftest romacs-org-modern-mode-off-keeps-agenda-columns ()
+  "Turning the mode off leaves an owned agenda showing its Columns view
+as it is: a rebuild would close the columns."
+  (romacs-org-modern-tests--with-agenda
+    (romacs-org-modern-tests--with-mode t
+      (org-todo-list)
+      (with-current-buffer org-agenda-buffer-name
+        (should romacs-org-modern--owned)
+        (org-agenda-columns)
+        (should org-agenda-columns-active)
+        (should org-columns-overlays)
+        (romacs-org-modern-mode -1)
+        (should-not romacs-org-modern--owned)
+        (should org-agenda-columns-active)
+        (should org-columns-overlays)
+        (org-columns-quit)))))
 
 (ert-deftest romacs-org-modern-loads-without-warnings ()
   "Loading org-modern and styling a buffer logs no warning and signals nothing."
