@@ -198,6 +198,75 @@ an error with the browser's message when the call fails."
                                     timeout)))
     (json-parse-string json :object-type 'plist :null-object nil :false-object nil)))
 
+;;;; Isolated worlds
+
+(defvar romacs-browser--worlds (make-hash-table :test #'equal)
+  "Pages' isolated worlds: (PAGE . NAME) to (CONTEXT . TOKEN), the
+world's execution context id and the token its functions answer to.")
+
+(defun romacs-browser--world-eval (page context expression gesture deadline)
+  "Evaluate EXPRESSION in PAGE's CONTEXT by DEADLINE, a `float-time', and
+return its value, as the user's own act when GESTURE.  Signals an error
+with the page's message when it throws."
+  (let* ((reply (romacs-browser-call page "Runtime.evaluate"
+                                     (append (list :expression expression :contextId context :returnByValue t)
+                                             (and gesture '(:userGesture t)))
+                                     (max 0.01 (- deadline (float-time)))))
+         (thrown (plist-get reply :exceptionDetails)))
+    (when thrown
+      (error "Page script failed: %s"
+             (or (plist-get (plist-get thrown :exception) :description) (plist-get thrown :text))))
+    (plist-get (plist-get reply :result) :value)))
+
+(defun romacs-browser--world-make (page world deadline)
+  "Make WORLD in PAGE's main frame by DEADLINE, and return its (CONTEXT . TOKEN)."
+  (pcase-let* ((`(,name ,_global ,script) world)
+               (tree (romacs-browser-call page "Page.getFrameTree" nil (max 0.01 (- deadline (float-time)))))
+               (frame (plist-get (plist-get (plist-get tree :frameTree) :frame) :id))
+               (context (plist-get (romacs-browser-call page "Page.createIsolatedWorld"
+                                                        (list :frameId frame :worldName name)
+                                                        (max 0.01 (- deadline (float-time))))
+                                   :executionContextId)))
+    (puthash (cons page name) (cons context (romacs-browser--world-eval page context script nil deadline))
+             romacs-browser--worlds)))
+
+(defun romacs-browser--world-expression (global token function args)
+  "The expression that calls GLOBAL's FUNCTION with ARGS, JSON values, in
+the world whose token is TOKEN, and fails in any other."
+  (format "(window.%s && %s.token === %s) ? %s.%s(%s) : (() => { throw new Error('No world'); })()"
+          global global (json-serialize token) global function (mapconcat #'json-serialize args ",")))
+
+(defun romacs-browser--world-gone-p (err)
+  "Whether ERR, a world call's error, says the world is not the page's."
+  (string-match-p "No world\\|Cannot find context\\|context was destroyed" (error-message-string err)))
+
+(defun romacs-browser-world-call (page world function args &optional timeout gesture keep)
+  "Call FUNCTION with ARGS, JSON values, in PAGE's isolated WORLD, and
+return its value, in TIMEOUT seconds in all (10 when nil), as the user's
+own act when GESTURE.  WORLD is (NAME GLOBAL SCRIPT): SCRIPT installs
+`window.GLOBAL', an object with FUNCTION and a `token', once, and
+returns the token.  The page's scripts and CSP cannot see or stop it.
+A world gone with its document, or in a context that is no longer it
+(an id a new process reused), or not made yet, is made first, unless
+KEEP: then the call fails.  Any other failure is the call's error."
+  (let* ((deadline (+ (float-time) (or timeout 10)))
+         (key (cons page (car world)))
+         (call (lambda (made)
+                 (romacs-browser--world-eval page (car made)
+                                             (romacs-browser--world-expression (nth 1 world) (cdr made) function args)
+                                             gesture deadline))))
+    (condition-case err
+        (funcall call (or (gethash key romacs-browser--worlds) (error "No world")))
+      (error (when (or keep (not (romacs-browser--world-gone-p err))) (signal (car err) (cdr err)))
+             (remhash key romacs-browser--worlds)
+             (funcall call (romacs-browser--world-make page world deadline))))))
+
+(defun romacs-browser-world-forget (page)
+  "Forget PAGE's isolated worlds."
+  (let ((keys nil))
+    (maphash (lambda (key _) (when (eql (car key) page) (push key keys))) romacs-browser--worlds)
+    (dolist (key keys) (remhash key romacs-browser--worlds))))
+
 ;;;###autoload
 (defun romacs-browser-shutdown ()
   "End the browser helper and every page it hosts.
@@ -212,6 +281,7 @@ with no live buffer only runs `romacs-browser-page-functions'."
   (let ((buffer (gethash page romacs-browser--buffers))
         (handler (alist-get type romacs-browser-event-handlers)))
     (when (eq type 'closed) (remhash page romacs-browser--buffers))
+    (when (memq type '(closed dead crashed)) (romacs-browser-world-forget page))
     (when handler (funcall handler page plist))
     (if (buffer-live-p buffer)
         (with-current-buffer buffer

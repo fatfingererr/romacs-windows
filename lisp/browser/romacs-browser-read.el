@@ -14,23 +14,22 @@
 ;;   ` {OPTION|...}' as it has them; a password's value never.  A ref
 ;;   is the element's for as long as the world lives: a later read gives
 ;;   an element it gave before the same ref.  Nameless elements, a link
-;;   to where an earlier one goes, and footnote marks are left out.
+;;   to where an earlier one goes (but one to this page, an action's),
+;;   and footnote marks are left out.
 ;; - Text: the text the document shows, its main part's when it marks
 ;;   one, its headings marked `#' as in Markdown, and its outline: each
 ;;   heading with its offset in it; a read-only text area's text (a code
-;;   view's) follows it.  Elements in the main part come
-;;   first.
+;;   view's) follows it.  Elements in the main part come first.
 ;; - Find: where words occur in that text, each with the text around
 ;;   it, and the elements whose name or link has them.
 ;; - Acts: a click says whether it starts loading another document, opens
-;;   a page, or has the page's own script go to another URL; a fill sets a field as typing or choosing would and
-;;   says its value after.
+;;   a page, or has the page's own script go to another URL; a fill sets
+;;   a field as typing or choosing would and gives its line after.
 ;; - Quiet: how long since the document last changed, for an answer
 ;;   that waits until a page's own scripts are done with it.
 ;;
-;; The world lives as long as the page's document.  A call in a world
-;; gone with its document, or in a context that is no longer it (an id
-;; a new process reused), makes a new one.
+;; The world (`romacs-browser-world-call') lives as long as the page's
+;; document; a call after makes a new one.
 
 ;;; Code:
 
@@ -93,7 +92,8 @@
     const title = el.querySelector('svg title');
     if (title && squash(title.textContent)) return squash(title.textContent);
     return squash(el.getAttribute('title') || el.getAttribute('placeholder') || el.getAttribute('alt') ||
-                  (field(el) ? el.getAttribute('name') : ''));
+                  (field(el) ? el.getAttribute('name') : '')) ||
+      (buttonLike(el) ? ({submit: 'Submit', image: 'Submit', reset: 'Reset'})[el.type] || '' : '');
   };
   const state = (el) => {
     if (el.tagName === 'SELECT')
@@ -101,11 +101,12 @@
               options: [...el.options].slice(0, 20).map((o) => clip(squash(o.text), 40))};
     if (el.tagName === 'INPUT' && /^(checkbox|radio)$/.test(el.type)) return {checked: el.checked};
     if (el.tagName === 'INPUT' && el.type === 'password') return {value: el.value ? `(${el.value.length} characters)` : ''};
-    if (field(el)) return {value: clip(el.value, 100)};
+    if (field(el)) return {value: clip(squash(el.value), 100)};
     if (el.isContentEditable) return {value: clip(squash(el.innerText), 100)};
     const checked = el.getAttribute('aria-checked');
     return checked ? {checked: checked === 'true'} : {};
   };
+  const disabled = (el) => !!el.disabled || el.getAttribute('aria-disabled') === 'true';
   const footnote = (el, text) => /^(\\[[^\\]]{1,6}\\]|\\^|\\u2191|[a-z])$/i.test(text) && (el.getAttribute('href') || '').startsWith('#');
   const ids = new WeakMap(), elements = new Map();
   let nextId = 0;
@@ -126,11 +127,15 @@
       let href = null;
       if (r === 'link' && el.href && !/^javascript:/i.test(el.href)) {
         const key = `${el.href} ${el.getAttribute('target') || ''}`;
-        if (footnote(el, n) || hrefs.has(key)) continue;
-        hrefs.add(key);
+        const raw = (el.getAttribute('href') || '').trim();
+        if (footnote(el, n)) continue;
+        if (!(raw === '' || raw === '#' || el.href === location.href)) {
+          if (hrefs.has(key)) continue;
+          hrefs.add(key);
+        }
         href = el.href;
       }
-      out.push({el, role: r, name: n, href, disabled: el.disabled || el.getAttribute('aria-disabled') === 'true'});
+      out.push({el, role: r, name: n, href, disabled: disabled(el)});
     }
     const root = main();
     return root === document.body ? out : [...out.filter((item) => root.contains(item.el)),
@@ -151,6 +156,7 @@
     if (item.disabled) text += ' (disabled)';
     return text;
   };
+  const lineOf = (el) => line({el, role: role(el), name: clip(name(el), 80), disabled: disabled(el)});
   const encoder = new TextEncoder();
   const pack = (out, list, from, budget) => {
     const lines = [];
@@ -170,7 +176,7 @@
     [...h.parentElement.querySelectorAll('a, button')].filter((x) => !h.contains(x)).map(textOf).join('') : '';
   const main = () => {
     const root = document.querySelector('main, [role=main]');
-    return root && root.innerText.trim().length > 200 ? root : document.body;
+    return root && (root.innerText || '').trim().length > 200 ? root : document.body;
   };
   const reading = () => {
     const root = main();
@@ -216,12 +222,17 @@
   if (loaded && loaded.loadEventEnd > 0) last = loaded.loadEventEnd;
   new MutationObserver((records) => { mutations += records.length; last = performance.now(); })
     .observe(document, {childList: true, subtree: true, characterData: true});
-  const head = () => ({url: location.href, title: document.title, mutations, quiet: Math.round(performance.now() - last)});
+  const token = Math.random().toString(36).slice(2);
+  const head = () => ({url: location.href, title: document.title, mutations, quiet: Math.round(performance.now() - last), token});
   const opensPage = (target) => !!target && !/^_(self|top|parent)$/i.test(target);
   const page = (url) => url.split('#')[0];
   const click = (el) => {
-    let navigated = null, submitted = null, clicked = null;
-    const hear = (e) => { if (!e.destination.sameDocument && !e.downloadRequest) navigated = e; };
+    let navigated = null, submitted = null, clicked = null, downloads = false;
+    const before = location.href;
+    const hear = (e) => {
+      if (e.downloadRequest != null) downloads = true;
+      else if (!e.destination.sameDocument) navigated = e;
+    };
     const submit = (e) => { submitted = e; };
     const press = (e) => { clicked = e; };
     if (window.navigation) navigation.addEventListener('navigate', hear);
@@ -238,8 +249,8 @@
                           submitted.target.getAttribute('target')
                         : link && link.getAttribute('target');
     const loads = (!!navigated && !navigated.defaultPrevented) || (!!sent && !opensPage(target));
-    const routes = !loads && !!link && !!clicked && clicked.defaultPrevented && page(link.href) !== page(location.href);
-    return {loads, opens: opensPage(target) && (sent || (!!clicked && !clicked.defaultPrevented)), routes};
+    const routes = !loads && !!link && !!clicked && clicked.defaultPrevented && page(link.href) !== page(before);
+    return {loads, opens: opensPage(target) && (sent || (!!clicked && !clicked.defaultPrevented)), routes, downloads};
   };
   const setValue = (el, value) => {
     const prototype = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype
@@ -252,27 +263,27 @@
     const option = [...el.options].find((o) => o.value === value) || [...el.options].find((o) => squash(o.text) === value);
     if (!option) return {error: 'no-option', ...state(el)};
     setValue(el, option.value);
-    return state(el);
+    return {};
   };
   const fill = (el, value) => {
-    if (el.tagName === 'SELECT') return choose(el, String(value));
+    if (el.tagName === 'SELECT') return typeof value === 'boolean' ? {error: 'not-a-checkbox'} : choose(el, String(value));
     if (el.tagName === 'INPUT' && /^(checkbox|radio)$/.test(el.type)) {
       const want = value === true || /^(true|on|yes|1|checked)$/i.test(String(value));
       if (el.checked !== want) el.click();
-      return state(el);
+      return {};
     }
-    if (el.tagName === 'INPUT' && SETTABLE.test(el.type)) { setValue(el, String(value)); return state(el); }
+    if (typeof value === 'boolean') return {error: 'not-a-checkbox'};
+    if (el.tagName === 'INPUT' && SETTABLE.test(el.type)) { setValue(el, String(value)); return {}; }
     if (!textField(el)) return {error: 'not-a-field'};
     el.focus();
     if (value === '') {
       if (el.isContentEditable) { el.textContent = ''; el.dispatchEvent(new Event('input', {bubbles: true})); }
       else setValue(el, '');
-      return state(el);
+      return {};
     }
     if (el.select) el.select(); else getSelection().selectAllChildren(el);
     return {type: true};
   };
-  const token = Math.random().toString(36).slice(2);
   window.__romacsRead = {
     token,
     read(o) {
@@ -298,11 +309,13 @@
       if (!el) return {gone: true};
       if (action === 'click') return click(el);
       if (action === 'focus') { el.focus(); return {}; }
-      return fill(el, value);
+      const did = fill(el, value);
+      if (!did.error && !did.type) did.line = lineOf(el);
+      return did;
     },
     state(ref) {
       const el = elementOf(ref);
-      return el ? {line: line({el, role: role(el), name: clip(name(el), 80)})} : {gone: true};
+      return el ? {line: lineOf(el)} : {gone: true};
     },
     head
   };
@@ -312,58 +325,15 @@
 `window.__romacsRead': `read', `act', `state' and `head'.  Returns the
 world's token, which its callers check it still has.")
 
-(defvar romacs-browser--read-worlds (make-hash-table)
-  "Each page's read world: page id to (CONTEXT . TOKEN), its execution
-context id and the token its functions answer to.")
+(defconst romacs-browser--read-world
+  (list "romacs-read" "__romacsRead" romacs-browser--read-script)
+  "The read world, as `romacs-browser-world-call' takes it.")
 
-(defun romacs-browser--read-new-world (page)
-  "Make a read world in PAGE's main frame, and return (CONTEXT . TOKEN)."
-  (let* ((tree (romacs-browser-call page "Page.getFrameTree" nil 10))
-         (frame (plist-get (plist-get (plist-get tree :frameTree) :frame) :id))
-         (context (plist-get (romacs-browser-call page "Page.createIsolatedWorld"
-                                                  (list :frameId frame :worldName "romacs-read") 10)
-                             :executionContextId))
-         (token (romacs-browser--read-eval page context romacs-browser--read-script nil)))
-    (puthash page (cons context token) romacs-browser--read-worlds)))
-
-(defun romacs-browser--read-eval (page context expression gesture)
-  "Evaluate EXPRESSION in PAGE's CONTEXT and return its value, as the
-user's own act when GESTURE.  Signals an error with the page's message
-when it throws."
-  (let* ((reply (romacs-browser-call page "Runtime.evaluate"
-                                     (append (list :expression expression :contextId context :returnByValue t)
-                                             (and gesture '(:userGesture t)))
-                                     10))
-         (thrown (plist-get reply :exceptionDetails)))
-    (when thrown
-      (error "Page script failed: %s"
-             (or (plist-get (plist-get thrown :exception) :description) (plist-get thrown :text))))
-    (plist-get (plist-get reply :result) :value)))
-
-(defun romacs-browser--read-expression (token function args)
-  "The expression that calls the read world FUNCTION with ARGS, JSON
-values, in the world whose token is TOKEN, and fails in any other."
-  (format "(window.__romacsRead && __romacsRead.token === %s) ? __romacsRead.%s(%s) : (() => { throw new Error('No read world'); })()"
-          (json-serialize token) function (mapconcat #'json-serialize args ",")))
-
-(defun romacs-browser--read-gone-p (err)
-  "Whether ERR, a read call's error, says its world is not the page's."
-  (string-match-p "No read world\\|Cannot find context\\|context was destroyed\\|__romacsRead is not defined"
-                  (error-message-string err)))
-
-(defun romacs-browser--read-call (page gesture function &rest args)
+(defun romacs-browser--read-call (page gesture timeout function &rest args)
   "Call the read world FUNCTION in PAGE with ARGS, JSON values, as the
-user's own act when GESTURE, and return its value: a world gone, or not
-made yet, is made first.  Any other failure (a page that does not
-answer, or asks the user a question) is the call's error."
-  (cl-flet ((call (world) (romacs-browser--read-eval page (car world)
-                                                     (romacs-browser--read-expression (cdr world) function args)
-                                                     gesture)))
-    (let ((world (gethash page romacs-browser--read-worlds)))
-      (condition-case err
-          (if world (call world) (error "No read world"))
-        (error (unless (romacs-browser--read-gone-p err) (signal (car err) (cdr err)))
-               (call (romacs-browser--read-new-world page)))))))
+user's own act when GESTURE, in TIMEOUT seconds at most (10 when nil),
+and return its value (`romacs-browser-world-call')."
+  (romacs-browser-world-call page romacs-browser--read-world function args timeout gesture))
 
 (defun romacs-browser-read (page options)
   "PAGE's document as OPTIONS, a plist, ask, as a plist: its :url, :title,
@@ -377,7 +347,7 @@ says, \"elements\", \"text\", \"both\" or \"outline\":
 With :find, words: :matches, a line `@OFFSET TEXT' each of the first
 :matchLimit, :matchCount in all, and the :elements whose name or link
 has them, paged as above."
-  (romacs-browser--read-call page nil "read" (romacs-browser--read-options options)))
+  (romacs-browser--read-call page nil nil "read" (romacs-browser--read-options options)))
 
 (defun romacs-browser--read-options (options)
   "OPTIONS, a plist, as the JSON object `read' takes."
@@ -389,23 +359,27 @@ has them, paged as above."
 (defun romacs-browser-read-act (page ref action &optional value)
   "Do ACTION to PAGE's element REF as the user's own act, and return what
 it did as a plist: `click' gives :loads when another document starts
-loading, :opens when a page opens, and :routes when the page took over
-a link to another URL (as a script that routes in the page does);
+loading, :opens when a page opens, :routes when the page took over a
+link to another URL (as a script that routes in the page does), and
+:downloads when it starts a download;
 `focus' nothing; `fill' sets it to VALUE as typing or choosing would:
 :type when VALUE is for the caller to type now (the field focused, its
-text selected), else its :value or :checked after, or :error.  :gone
+text selected), else its elements :line after, or :error: `no-option'
+\(with its :options), `not-a-checkbox' for a boolean VALUE, or
+`not-a-field'.  :gone
 when there is no element REF any more."
-  (romacs-browser--read-call page (eq action 'click) "act" ref (symbol-name action) (or value :null)))
+  (romacs-browser--read-call page (eq action 'click) nil "act" ref (symbol-name action) (or value :null)))
 
 (defun romacs-browser-read-state (page ref)
   "PAGE's element REF as an elements line, (:line LINE), or (:gone t)."
-  (romacs-browser--read-call page nil "state" ref))
+  (romacs-browser--read-call page nil nil "state" ref))
 
-(defun romacs-browser-read-head (page)
+(defun romacs-browser-read-head (page &optional timeout)
   "PAGE's :url and :title as its document says them, how many changes
 the document had (:mutations) and for how many milliseconds it has had
-none (:quiet)."
-  (romacs-browser--read-call page nil "head"))
+none (:quiet), and the :token of the world that read them, a new one
+for each document; in TIMEOUT seconds at most (10 when nil)."
+  (romacs-browser--read-call page nil timeout "head"))
 
 (provide 'romacs-browser-read)
 ;;; romacs-browser-read.el ends here

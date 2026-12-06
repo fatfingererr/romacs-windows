@@ -577,7 +577,6 @@ start dies in turn, and the same key tries again."
          (url (plist-get (romacs-browser-page-state dead) :url)))
     (when (member url '(nil "")) (user-error "This buffer's page had no URL"))
     (romacs-browser-view-open url)
-    (setq romacs-browser--hint-context nil)
     (remhash dead romacs-browser--buffers)
     (ignore-errors (romacs-browser-close-page dead))
     (setq romacs-browser--editable-focus nil

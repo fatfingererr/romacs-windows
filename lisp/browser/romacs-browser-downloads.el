@@ -70,6 +70,9 @@ update its plist in place.")
 (defvar romacs-browser-downloads--taken-by-id (make-hash-table)
   "Each running download's reserved file path, keyed by its :download id.")
 
+(defvar romacs-browser-downloads--quiet (make-hash-table)
+  "The running downloads the echo area does not tell, by their :download.")
+
 (defun romacs-browser-downloads--fresh-name (dir name)
   "A file named NAME in DIR that neither exists nor is given to a download
 yet: NAME, else NAME with \" (N)\" before its extension, N counting
@@ -95,6 +98,11 @@ replace it."
                   (y-or-n-p (format "%s exists; replace it? " (abbreviate-file-name chosen))))
           (setq file chosen))))
     file))
+
+(defun romacs-browser-downloads-quietly (id)
+  "Have download ID's start and end not said in the echo area: one a
+program asked for, which tells it itself."
+  (when id (puthash id t romacs-browser-downloads--quiet)))
 
 (defun romacs-browser-downloads-release (id &optional path)
   "Release any file reservation held for download ID and PATH."
@@ -155,8 +163,10 @@ when missing, or the file the user names when
                (romacs-browser-downloads-release id (plist-get download :path)))
       (puthash id download romacs-browser-downloads--active))
     (setq romacs-browser-downloads--badge (romacs-browser-downloads--count))
-    (when (or (not known) (and (romacs-browser-downloads--ended-p download) (not was-ended)))
+    (when (and (or (not known) (and (romacs-browser-downloads--ended-p download) (not was-ended)))
+               (not (gethash id romacs-browser-downloads--quiet)))
       (message "Download: %s" (romacs-browser-downloads--describe download)))
+    (when (romacs-browser-downloads--ended-p download) (remhash id romacs-browser-downloads--quiet))
     (force-mode-line-update t)))
 
 (defun romacs-browser-downloads--record (id known plist)

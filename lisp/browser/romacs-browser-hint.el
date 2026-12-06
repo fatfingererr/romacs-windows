@@ -44,7 +44,7 @@
 
 (defconst romacs-browser--hint-world-script
   "(() => {
-  if (window.__romacsHints) return true;
+  if (window.__romacsHints) return window.__romacsHints.token;
   const selectors = {
     links: 'a[href], area[href]',
     inputs: 'input:not([type=hidden]):not([disabled]), textarea:not([disabled]), select:not([disabled]), [contenteditable=\"\"], [contenteditable=true]',
@@ -63,7 +63,9 @@
   const typesText = (el) => !!el && (el.isContentEditable || el.tagName === 'TEXTAREA' ||
     (el.tagName === 'INPUT' && !/^(button|checkbox|color|file|hidden|image|radio|range|reset|submit)$/i.test(el.type)));
   let refs = [], host = null, labels = [];
+  const token = Math.random().toString(36).slice(2);
   window.__romacsHints = {
+    token,
     index(group) {
       refs = [];
       const out = [];
@@ -122,58 +124,27 @@
       return typesText(document.activeElement) ? 'editable' : true;
     }
   };
-  return true;
+  return token;
 })()"
   "The hint functions, installed once in the hint world as
-`window.__romacsHints': `index', `draw', `filter', `remove' and `act'.")
+`window.__romacsHints': `index', `draw', `filter', `remove' and `act'.
+Returns the world's token.")
 
-(defvar-local romacs-browser--hint-context nil
-  "This buffer's hint world, its execution context id: valid while the
-page shows the document it was made in, a pushState or fragment change
-included; a call in it fails once a navigation replaced that document.")
+(defconst romacs-browser--hint-world
+  (list "romacs-hints" "__romacsHints" romacs-browser--hint-world-script)
+  "The hint world, as `romacs-browser-world-call' takes it.")
 
 (defconst romacs-browser--hint-cleanup-seconds 0.2
   "How long removing the labels as a hint read ends may wait for the page.")
 
 ;;;; The element index (data)
 
-(defun romacs-browser--hint-new-world (page)
-  "Make an isolated world in PAGE's main frame with the hint functions
-installed, and return its execution context id."
-  (let* ((tree (romacs-browser-call page "Page.getFrameTree" nil 10))
-         (frame (plist-get (plist-get (plist-get tree :frameTree) :frame) :id))
-         (world (romacs-browser-call page "Page.createIsolatedWorld"
-                                     (list :frameId frame :worldName "romacs-hints") 10))
-         (context (plist-get world :executionContextId)))
-    (romacs-browser--hint-eval page context romacs-browser--hint-world-script)
-    context))
-
-(defun romacs-browser--hint-eval (page context expression &optional timeout gesture)
-  "Evaluate EXPRESSION in PAGE's world CONTEXT and return its value,
-waiting TIMEOUT seconds at most (10 when nil), as the user's own act
-when GESTURE: Chromium's back then stops at the page it left, as for a
-real click.  Signals an error with the page's message when it throws."
-  (let* ((reply (romacs-browser-call page "Runtime.evaluate"
-                                     (append (list :expression expression :contextId context :returnByValue t)
-                                             (and gesture '(:userGesture t)))
-                                     (or timeout 10)))
-         (thrown (plist-get reply :exceptionDetails)))
-    (when thrown
-      (error "Page script failed: %s"
-             (or (plist-get (plist-get thrown :exception) :description) (plist-get thrown :text))))
-    (plist-get (plist-get reply :result) :value)))
-
-(defun romacs-browser--hint-expression (function args)
-  "The expression that calls the hint world's FUNCTION with ARGS, JSON values."
-  (format "__romacsHints.%s(%s)" function (mapconcat (lambda (arg) (json-serialize arg)) args ",")))
-
-(defun romacs-browser--hint-invoke (page gesture function args)
+(defun romacs-browser--hint-invoke (page gesture function args &optional timeout)
   "Call the hint world's FUNCTION in PAGE with ARGS, JSON values, as the
-user's own act when GESTURE, and return its value.  Signals an error
-when PAGE has no hint world, or its document is gone."
-  (unless romacs-browser--hint-context (error "No hint world in this page"))
-  (romacs-browser--hint-eval page romacs-browser--hint-context (romacs-browser--hint-expression function args)
-                             nil gesture))
+user's own act when GESTURE, waiting TIMEOUT seconds at most (10 when
+nil), and return its value.  Signals an error when PAGE has no hint
+world, or its document is gone."
+  (romacs-browser-world-call page romacs-browser--hint-world function args timeout gesture t))
 
 (defun romacs-browser--hint-call (page function &rest args)
   "Call the hint world's FUNCTION in PAGE with ARGS, JSON values, and
@@ -186,22 +157,14 @@ return its value (`romacs-browser--hint-invoke')."
 GROUP is `links', `inputs' or `all'.  Each :ref names its element in the
 hint world until the next index.  A world gone with its document, or
 not made yet, is made first."
-  (let ((expression (romacs-browser--hint-expression "index" (list (symbol-name group)))))
-    (append (condition-case nil
-                (romacs-browser--hint-eval page (or romacs-browser--hint-context (error "No world")) expression)
-              (error (setq romacs-browser--hint-context (romacs-browser--hint-new-world page))
-                     (romacs-browser--hint-eval page romacs-browser--hint-context expression)))
-            nil)))
+  (append (romacs-browser-world-call page romacs-browser--hint-world "index" (list (symbol-name group))) nil))
 
 (defun romacs-browser--hint-remove (page)
   "Remove the labels from PAGE, waiting
 `romacs-browser--hint-cleanup-seconds' at most; C-g stops the wait, and
 a page that does not answer keeps its labels until its next hints."
-  (when romacs-browser--hint-context
-    (with-local-quit
-      (ignore-errors
-        (romacs-browser--hint-eval page romacs-browser--hint-context (romacs-browser--hint-expression "remove" nil)
-                                   romacs-browser--hint-cleanup-seconds)))))
+  (with-local-quit
+    (ignore-errors (romacs-browser--hint-invoke page nil "remove" nil romacs-browser--hint-cleanup-seconds))))
 
 ;;;; Labels (pure)
 

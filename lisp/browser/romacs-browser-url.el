@@ -100,7 +100,7 @@ KEYWORD names; any other text searches the default engine.  Signals a
   (let* ((text (string-trim input))
          (one-word (not (string-match-p "[[:space:]]" text))))
     (cond ((string-empty-p text) (user-error "No URL"))
-          ((and (or one-word (string-prefix-p "data:" text)) (string-match-p romacs-browser--scheme-regexp text)) text)
+          ((and (or one-word (string-prefix-p "data:" text t)) (string-match-p romacs-browser--scheme-regexp text)) text)
           ((and one-word (string-match-p romacs-browser--host-regexp text))
            (concat (if (romacs-browser--local-host-p text) "http://" "https://") text))
           ((and (string-match "\\`\\(\\S-+\\)\\s-+\\(.+\\)\\'" text)
