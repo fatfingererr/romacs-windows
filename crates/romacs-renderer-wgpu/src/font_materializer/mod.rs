@@ -610,6 +610,7 @@ fn bitmap_row(
     // FreeType's buffer holds `rows` rows of |pitch| bytes; a negative pitch
     // stores them bottom row first (ftbitmap.c's flow handling).
     let row_start = if pitch >= 0 { y } else { rows - 1 - y } * row_bytes;
+    // UNSAFE(freetype-rs 0.38 exposes raw bitmap buffers without negative-pitch row slicing)
     // SAFETY: `y < rows` and `required_len <= row_bytes`, so the slice lies
     // inside the `rows * row_bytes` block FreeType owns for this bitmap, which
     // stays valid and unwritten while `bitmap` borrows its face's slot.
@@ -626,6 +627,7 @@ fn strikes(face: &freetype::Face) -> &[freetype::ffi::FT_Bitmap_Size] {
     if count == 0 || raw.available_sizes.is_null() {
         return &[];
     }
+    // UNSAFE(freetype-rs 0.38 exposes fixed strikes only via the raw FT_FaceRec::available_sizes pointer)
     // SAFETY: FreeType sets `available_sizes` to an array of
     // `num_fixed_sizes` entries that lives, unchanged, as long as the face.
     unsafe { std::slice::from_raw_parts(raw.available_sizes, count) }
