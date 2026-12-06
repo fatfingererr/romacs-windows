@@ -15,5 +15,5 @@ The editor core: the turn, wait and claim types `romacs-vm`'s command loop parks
 
 ## Tests
 
-- `cargo test --offline -p romacs-core` runs the `claims` and `bidi` unit tests; `cargo test --offline -p romacs-vm --test parked_turns` drives parked turns through the VM.
+- `cargo test --offline -p romacs-core` runs the `claims`, `bidi` and `window_geometry` unit tests; `cargo test --offline -p romacs-vm --test parked_turns` drives parked turns through the VM.
 - `cargo test --offline -p romacs-vm --test bidi_paragraph` checks `current-bidi-paragraph-direction` against pinned GNU.

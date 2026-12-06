@@ -271,7 +271,7 @@ impl Vm {
         let data = (**data).clone();
         let current = self.buffer_cell();
         let new_current = if self.config_buffer_live(data.current_buffer) { data.current_buffer } else { Value::NIL };
-        let selected = self.window_root(SELECTED);
+        let selected = self.window_root_peek(SELECTED);
         let current_window_buffer = self.window(data.current_window)?.buffer;
         // Point of the buffer to make current, chosen as GNU does so that one
         // window's point is not copied into another.
@@ -415,7 +415,7 @@ impl Vm {
         }
         if new_current != Value::NIL && self.config_buffer_live(new_current) {
             self.set_buffer_cell(new_current);
-            let selected = self.window_root(SELECTED);
+            let selected = self.window_root_peek(SELECTED);
             if self.window(selected)?.buffer != new_current {
                 self.config_goto(old_point)?;
             }

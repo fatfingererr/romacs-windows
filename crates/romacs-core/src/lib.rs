@@ -9,5 +9,6 @@
 pub mod bidi;
 pub mod claims;
 pub mod turn;
+pub mod window_geometry;
 
 pub use turn::{BufferId, Busy, Step, TurnId, Wait, Woke};
