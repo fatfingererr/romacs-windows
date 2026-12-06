@@ -58,6 +58,12 @@ keeps it, saying the page closed."
                  (const :tag "Keep the buffer" keep))
   :group 'romacs-browser)
 
+(defvar romacs-browser-popup-claim-functions nil
+  "Functions called with (OPENER PLIST) for a page the page OPENER
+opened, PLIST its `popup' event's, before it gets a buffer of its own:
+the first that returns non-nil, the buffer it gave the page, has taken
+it.")
+
 (defun romacs-browser-popup--action (disposition)
   "How a page that wants to be shown as DISPOSITION is shown."
   (alist-get disposition romacs-browser-popup-action 'switch))
@@ -69,11 +75,18 @@ keeps it, saying the page closed."
     ('background (message "Opened %s in the background" (buffer-name buffer)))
     (_ (pop-to-buffer-same-window buffer))))
 
-(defun romacs-browser-popup-open (_opener plist)
-  "Give the page a page opened, PLIST's :popup-page, a browser buffer of
+(defun romacs-browser-popup-open (opener plist)
+  "Give the page OPENER opened, PLIST's :popup-page, a browser buffer of
 its own, shown as `romacs-browser-popup-action' says for PLIST's
-:disposition; the `popup' event's handler.  Returns the buffer, or nil
-when the page is gone already (it closed in the same batch of events)."
+:disposition, unless one of `romacs-browser-popup-claim-functions' took
+it; the `popup' event's handler.  Returns the buffer, or nil when the
+page is gone already (it closed in the same batch of events)."
+  (or (run-hook-with-args-until-success 'romacs-browser-popup-claim-functions opener plist)
+      (romacs-browser-popup--own plist)))
+
+(defun romacs-browser-popup--own (plist)
+  "Give the page a page opened, PLIST's :popup-page, a browser buffer
+shown as `romacs-browser-popup-action' says: `romacs-browser-popup-open'."
   ;; The mode needs this file: it loads here, not at its top.
   (require 'romacs-browser-mode)
   (let* ((page (plist-get plist :popup-page))

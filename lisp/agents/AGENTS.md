@@ -58,7 +58,3 @@ drivers, the MCP bridge, and the chat/board UI.
   log (Claude/Codex `.jsonl`, agy's conversation DB), read through its driver.
 - Nothing writes the old SQLite store (read-only for old chats). Romacs keeps
   only its own metadata (answers, inter-session messages, queue, titles) and view caches.
-- Agents drive the browser through `lisp/agents/romacs-agent-browser.el` on
-  the user's own profile, logged in as the user is: no agent profile, no
-  sandbox. An agent's page stays hidden until shown, then it is one of the
-  user's browser buffers.

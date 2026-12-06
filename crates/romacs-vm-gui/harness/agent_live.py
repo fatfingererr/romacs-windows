@@ -1070,8 +1070,9 @@ OPENED_PAGE = '<the page browser_open returned>'
 
 def browser_ready():
     """Whether the browser tools can run here: the system's CEF, which the
-    browser helper Romacs ships loads.  Without it they are left out."""
-    return Path('/usr/lib/cef/libcef.so').exists()
+    browser helper Romacs ships loads, where `romacs-browser-cef-path' looks
+    by default.  Without it they are left out."""
+    return any(Path(d, 'libcef.so').exists() for d in ('/usr/lib/cef', '/usr/lib64/cef', '/usr/local/lib/cef'))
 
 
 def tour_web(work):
