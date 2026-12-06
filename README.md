@@ -47,19 +47,30 @@ Lisp, with no module gatekeeping deciding what software you are allowed to run.
 | Open a 40K-line C file | **23 ms** | 423 ms | **18×** |
 
 Full results, losses included: [doc/benchmarks.md](doc/benchmarks.md).
-
-### T3 Code
-
-A multi-agent coding UI.  Romacs takes the same core idea — wrapping existing
-harnesses (Claude Code, Codex, `agy`) across git worktrees instead of replacing
-them — and brings it inside a native, programmable Lisp machine rather than an
-Electron shell.  Agents get cross-harness delegation, mid-turn steering,
-reactive wakes without polling, multi-account quota pools with mid-task
-switching, out-of-process supervision (`romacs-agent-host` + `romacs-keeper`)
-that survives live Lisp updates and full Rust restarts, Tailnet relay
-(`romacs-relay`), and native MCP access to buffers, windows, open PDFs, live
-Lisp, and ERT tests.
 <!-- perfbench-lead-end -->
+
+### T3Code
+
+Romacs's built-in agent orchestration module is heavily inspired by
+[T3Code](https://github.com/pingdotgg/t3code).  Like T3Code, Romacs works as an
+ADE by wrapping existing agent harnesses (Claude Code, Codex, `agy`) across git
+worktrees rather than replacing them with a custom agent loop.
+
+Where Romacs differs is the process architecture and the tools it exposes to
+those harnesses:
+
+- **Out-of-process supervision and MCP relay.**  `romacs-agent-host` supervises
+  every harness in its own process over NDJSON on a Unix socket, and
+  `romacs-mcp` runs as a separate stdio-to-Unix-socket relay with automatic
+  reconnect.  Harnesses stay alive and keep their MCP connection across live
+  Lisp updates and full Romacs restarts (with `romacs-keeper` carrying session
+  state).
+- **Orchestration and machine tools.**  Through MCP, harnesses get cross-harness
+  delegation in isolated worktrees, mid-turn steering, reactive wakes (no
+  polling), multi-account quota pools with mid-task switching, and persistent
+  `systemd`/file watches — plus direct access to the live Lisp machine itself:
+  buffers, windows, open PDFs, live Lisp eval, live ERT runs, and supervised
+  restarts.
 
 ## Install
 

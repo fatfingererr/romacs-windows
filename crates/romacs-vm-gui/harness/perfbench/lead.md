@@ -46,15 +46,3 @@ Lisp, with no module gatekeeping deciding what software you are allowed to run.
 | Open a 40K-line C file | **{{open-xdisp-romacs}}** | {{open-xdisp-gnu}} | **{{open-xdisp-speedup}}** |
 
 Full results, losses included: [doc/benchmarks.md](doc/benchmarks.md).
-
-### T3 Code
-
-A multi-agent coding UI.  Romacs takes the same core idea — wrapping existing
-harnesses (Claude Code, Codex, `agy`) across git worktrees instead of replacing
-them — and brings it inside a native, programmable Lisp machine rather than an
-Electron shell.  Agents get cross-harness delegation, mid-turn steering,
-reactive wakes without polling, multi-account quota pools with mid-task
-switching, out-of-process supervision (`romacs-agent-host` + `romacs-keeper`)
-that survives live Lisp updates and full Rust restarts, Tailnet relay
-(`romacs-relay`), and native MCP access to buffers, windows, open PDFs, live
-Lisp, and ERT tests.
