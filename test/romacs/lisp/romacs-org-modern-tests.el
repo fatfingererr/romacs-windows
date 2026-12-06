@@ -9,6 +9,7 @@
 ;;; Code:
 
 (require 'ert)
+(require 'cl-lib)
 (require 'romacs-org-modern)
 ;; Org's hooks and agenda options are special variables the tests bind.
 (require 'org)
@@ -153,10 +154,25 @@ the agenda, in `org-agenda-buffer-name'."
 
 (defvar romacs-org-modern-tests--file)
 
+(defun romacs-org-modern-tests--text ()
+  "This agenda's text with its properties, its markers as positions:
+Org frees an agenda's markers when it rebuilds it."
+  (let ((text (buffer-string)) (i 0))
+    (while (< i (length text))
+      (let ((next (next-property-change i text (length text)))
+            (properties nil))
+        (cl-loop for (property value) on (text-properties-at i text) by #'cddr
+                 do (setq properties (append properties (list property (if (markerp value)
+                                                                           (marker-position value)
+                                                                         value)))))
+        (set-text-properties i next properties text)
+        (setq i next)))
+    text))
+
 (defun romacs-org-modern-tests--agenda-state ()
   "This agenda's text with its properties, its overlays' faces, and the
 buffer state org-modern changes: what unstyling must give back."
-  (list (buffer-string)
+  (list (romacs-org-modern-tests--text)
         (mapcar (lambda (ov) (list (overlay-start ov) (overlay-get ov 'face)))
                 (overlays-in (point-min) (point-max)))
         face-remapping-alist
@@ -168,24 +184,58 @@ buffer state org-modern changes: what unstyling must give back."
   (and (equal-including-properties (car a) (car b))
        (equal (cdr a) (cdr b))))
 
+(defun romacs-org-modern-tests--styles-and-restores (&optional between)
+  "Style this agenda with the mode, run BETWEEN, turn the mode off, and
+check the agenda is back as Org's own rebuild makes it."
+  (org-agenda-redo t)
+  (let ((plain (romacs-org-modern-tests--agenda-state)))
+    (romacs-org-modern-mode 1)
+    (should romacs-org-modern--owned)
+    (should (memq #'org-modern--pre-redisplay pre-redisplay-functions))
+    (should (romacs-org-modern-tests--styled-todo-p "TODO [#A] Agenda"))
+    (when between (funcall between))
+    (romacs-org-modern-mode -1)
+    (should-not romacs-org-modern--owned)
+    (should (romacs-org-modern-tests--same-state-p
+             plain (romacs-org-modern-tests--agenda-state)))))
+
 (ert-deftest romacs-org-modern-mode-styles-and-unstyles-an-agenda ()
-  "An agenda styled by the mode is owned; turning the mode off gives it
-back exactly as Org built it, and turning it on styles it again."
+  "An agenda styled by the mode is owned; turning the mode off rebuilds
+it plain, and turning it on styles it again."
   (romacs-org-modern-tests--with-agenda
     (romacs-org-modern-tests--with-mode nil
       (org-todo-list)
       (with-current-buffer org-agenda-buffer-name
-        (let ((plain (romacs-org-modern-tests--agenda-state)))
-          (romacs-org-modern-mode 1)
-          (should romacs-org-modern--owned)
-          (should (memq #'org-modern--pre-redisplay pre-redisplay-functions))
-          (should (romacs-org-modern-tests--styled-todo-p "TODO [#A] Agenda"))
-          (romacs-org-modern-mode -1)
-          (should-not romacs-org-modern--owned)
-          (should (romacs-org-modern-tests--same-state-p
-                   plain (romacs-org-modern-tests--agenda-state)))
-          (romacs-org-modern-mode 1)
-          (should (romacs-org-modern-tests--styled-todo-p "TODO [#A] Agenda")))))))
+        (romacs-org-modern-tests--styles-and-restores)
+        (romacs-org-modern-mode 1)
+        (should (romacs-org-modern-tests--styled-todo-p "TODO [#A] Agenda"))))))
+
+(ert-deftest romacs-org-modern-mode-restores-an-agenda-without-colors ()
+  "Without `org-agenda-with-colors' a keyword has no face or display of
+its own; turning the mode off still takes org-modern's off it."
+  (romacs-org-modern-tests--with-agenda
+    (let ((org-agenda-with-colors nil))
+      (romacs-org-modern-tests--with-mode nil
+        (org-todo-list)
+        (with-current-buffer org-agenda-buffer-name
+          (romacs-org-modern-tests--styles-and-restores))))))
+
+(ert-deftest romacs-org-modern-mode-restores-an-agenda-styled-twice ()
+  "An owned agenda styled again, with other faces, by a finalize that
+does not rebuild it (which realigns its tags) still comes back plain."
+  (romacs-org-modern-tests--with-agenda
+    (let ((org-modern-todo-faces nil))
+      (romacs-org-modern-tests--with-mode nil
+        (org-todo-list)
+        (with-current-buffer org-agenda-buffer-name
+          (romacs-org-modern-tests--styles-and-restores
+           (lambda ()
+             (setq org-modern-todo-faces '(("TODO" . error)))
+             (org-agenda-filter-remove-all)
+             (goto-char (point-min))
+             (search-forward "TODO [#A]")
+             (should (equal (get-text-property (match-beginning 0) 'face)
+                            '(error org-modern-label))))))))))
 
 (ert-deftest romacs-org-modern-mode-keeps-an-owned-agenda-styled-on-refresh ()
   "An agenda built and refreshed while the mode is on stays styled and owned."
@@ -214,8 +264,9 @@ turning the mode on and off leaves it styled."
                    styled (romacs-org-modern-tests--agenda-state))))))))
 
 (ert-deftest romacs-org-modern-mode-off-keeps-agenda-undo ()
-  "Turning the mode off unstyles an owned agenda without losing its
-remote undo: `org-agenda-undo' still takes back a TODO change made there."
+  "Turning the mode off leaves an owned agenda with remote undo pending
+styled: `org-agenda-undo' still takes back a TODO change made there, and
+the agenda's next rebuild is plain."
   (romacs-org-modern-tests--with-agenda
     (let ((org-agenda-allow-remote-undo t))
       (romacs-org-modern-tests--with-mode t
@@ -231,19 +282,19 @@ remote undo: `org-agenda-undo' still takes back a TODO change made there."
             (should (with-current-buffer source
                       (save-excursion (goto-char (point-min))
                                       (search-forward "* DONE Other task" nil t))))
+            ;; Off, the agenda keeps its styling and its remote undo.
             (romacs-org-modern-mode -1)
-            (should-not (memq #'org-modern--pre-redisplay pre-redisplay-functions))
-            (should-not (romacs-org-modern-tests--styled-todo-p "TODO [#A] Agenda"))
+            (should-not romacs-org-modern--owned)
+            (should (romacs-org-modern-tests--styled-todo-p "TODO [#A] Agenda"))
             (let ((this-command 'org-agenda-undo) (last-command nil))
               (org-agenda-undo))
             (should (with-current-buffer source
                       (save-excursion (goto-char (point-min))
                                       (search-forward "* TODO Other task" nil t))))
-            ;; The line the undo brought back is plain too.
-            (goto-char (point-min))
-            (search-forward "TODO Other task")
-            (should-not (text-property-not-all (pos-bol) (pos-eol) 'display nil))
-            (should-not (text-property-not-all (pos-bol) (pos-eol) 'romacs-org-modern--before nil))))))))
+            ;; Its next rebuild comes up plain.
+            (org-agenda-redo t)
+            (should-not (memq #'org-modern--pre-redisplay pre-redisplay-functions))
+            (should-not (romacs-org-modern-tests--styled-todo-p "TODO [#A] Agenda"))))))))
 
 (ert-deftest romacs-org-modern-loads-without-warnings ()
   "Loading org-modern and styling a buffer logs no warning and signals nothing."
