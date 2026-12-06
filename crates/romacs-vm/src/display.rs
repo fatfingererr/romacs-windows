@@ -2578,7 +2578,7 @@ impl Vm {
         };
         // Labelled as from START, a span's too: GNU's iterator sizes them
         // from the line it starts on, not from the window's start.
-        let labels = if mini { None } else { crate::prim::window_line_numbers(self, window, start).ok().flatten() };
+        let labels = crate::prim::window_line_numbers(self, window, start).ok().flatten();
         Ok((shown_rows::Question { shown, start_byte, start, point_byte, point, at_zv, labels }, rows, region, mini))
     }
     /// `window_text`, its rows read from the walk the window keeps when

@@ -733,7 +733,7 @@ impl Leaf<'_> {
             Ok(leaf.variable_value(symbol)?.unwrap_or(Value::NIL))
         };
         let mode = var(self, "display-line-numbers")?;
-        if mode == Value::NIL || self.vm.window(area.window).map_err(Fault::Error)?.mini { return Ok(None); }
+        if mode == Value::NIL || self.vm.window_hides_line_numbers(area.window).map_err(Fault::Error)? { return Ok(None); }
         let (relative, visual) = (self.intern("relative"), self.intern("visual"));
         if mode == visual { return Ok(None); }
         if var(self, "display-line-numbers-offset")?.integer_value().is_some_and(|n| n != 0)
@@ -817,6 +817,7 @@ impl Leaf<'_> {
     /// current: GNU's iterator sizes the labels from the line it starts on.
     pub(crate) fn window_line_numbers(&mut self, window: Value, first: i64) -> std::result::Result<Option<LineLabels>, Fault> {
         // Most windows show none: say so before measuring the window.
+        if self.vm.window_hides_line_numbers(window).map_err(Fault::Error)? { return Ok(None); }
         let buffer = self.vm.window(window).map_err(Fault::Error)?.buffer;
         let mode = self.vm.known_symbol(crate::known::Known::DisplayLineNumbers);
         if self.with_buffer(buffer, |leaf| leaf.variable_value(mode))?.is_none_or(|v| v == Value::NIL) { return Ok(None); }
