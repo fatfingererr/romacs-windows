@@ -4,6 +4,7 @@
 Run: python3 -B -m unittest discover -s crates/romacs-vm-gui/harness/perfbench -p 'test_perfbench*.py'
 """
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -635,9 +636,9 @@ class Catalogue(unittest.TestCase):
         self.assertEqual([n for n in self.NAMES if ',' in n], [])
 
     def test_no_selection_excludes_headline_and_the_whole_elb_suite(self):
-        headline_names = {case.name for case in headline.ROWS}
+        opt_in = {case.name for case in headline.ROWS} | {name for name, _ in pb.MAIL_ROWS}
         self.assertEqual(pb.selection(None, pb.catalogue()),
-                         ([name for name in self.NAMES if name not in headline_names], False))
+                         ([name for name in self.NAMES if name not in opt_in], False))
 
     def test_areas_pick_their_rows_and_no_others(self):
         chosen, every = pb.selection(['syntax,typing'], pb.catalogue())
@@ -679,7 +680,7 @@ class Catalogue(unittest.TestCase):
         self.assertEqual(len(steps), 2)
         self.assertTrue(all(any(n in ('prim gethash', 'key C-f text') for n in names) for names, _ in steps))
         self.assertEqual(len(pb.plan(None, set(self.NAMES), False)),
-                         len(pb.BATCH) + len(pb.syntax_rows()) + len(headline.ROWS) + 6)
+                         len(pb.BATCH) + len(pb.syntax_rows()) + len(headline.ROWS) + 7)
 
 
 class Change(unittest.TestCase):
@@ -736,8 +737,12 @@ class Change(unittest.TestCase):
 class Source(unittest.TestCase):
     def test_no_function_is_defined_twice(self):
         # A later definition silently replaces an earlier one, and only a live run shows it.
-        names = re.findall(r'^def (\w+)\(', Path(pb.__file__).read_text(), re.M)
-        self.assertEqual(sorted({n for n in names if names.count(n) > 1}), [])
+        directory = Path(pb.__file__).resolve().parent
+        for path in sorted(directory.glob('*.py')):
+            if path.name.startswith('test_'):
+                continue
+            names = re.findall(r'^def (\w+)\(', path.read_text(), re.M)
+            self.assertEqual(sorted({n for n in names if names.count(n) > 1}), [], path.name)
 
 
 def lead_results(**overrides):
@@ -1352,6 +1357,199 @@ class Readme(unittest.TestCase):
         self.assertIn('OLD EDITOR', text)
         self.assertNotIn('OLD ELB', text)
         self.assertIn('| fibn |', text)
+
+
+class Campaigns(unittest.TestCase):
+    def test_quick_flag_defaults_runs_to_one_and_selects_quick_area(self):
+        args = pb.parse_args(['--quick'])
+        self.assertTrue(args.quick)
+        self.assertEqual(args.runs, 1)
+        self.assertEqual(args.only, ['quick'])
+        chosen, every = pb.selection(args.only, pb.catalogue())
+        self.assertFalse(every)
+        self.assertEqual(set(chosen), set(pb.QUICK_ROWS))
+        self.assertGreaterEqual(len(chosen), 10)
+        self.assertLessEqual(len(chosen), 12)
+
+    def test_quick_respects_explicit_runs_and_explicit_only(self):
+        args = pb.parse_args(['--quick', '--runs', '4', '--only', 'mail'])
+        self.assertEqual(args.runs, 4)
+        self.assertEqual(args.only, ['mail'])
+        default_args = pb.parse_args([])
+        self.assertEqual(default_args.runs, 3)
+        self.assertFalse(default_args.quick)
+
+    def test_elisp_area_selects_all_lisp_and_every_elb_member(self):
+        chosen, every = pb.selection(['elisp'], pb.catalogue())
+        self.assertTrue(every)
+        for name, _ in pb.MICRO + pb.UNCOMPILED:
+            self.assertIn(name, chosen)
+        for member in pb.ELB_DEFAULT:
+            self.assertIn(f'elb {member}', chosen)
+        self.assertNotIn('startup -Q --batch', chosen)
+
+    def test_list_displays_all_campaign_and_opt_in_areas(self):
+        listing = pb.format_list()
+        for area in ('quick', 'elisp', 'mail', 'headline', 'elb'):
+            self.assertIn(area, listing)
+
+
+class Mail(unittest.TestCase):
+    def test_mail_area_selection_and_plan_wiring(self):
+        chosen, every = pb.selection(['mail'], pb.catalogue())
+        self.assertFalse(every)
+        self.assertEqual(chosen, [name for name, _ in pb.MAIL_ROWS])
+        steps = pb.plan(None, set(chosen), False)
+        self.assertEqual(len(steps), 1)
+        self.assertEqual(steps[0][0], chosen)
+
+    def test_missing_binary_skips_cleanly_with_note(self):
+        ctx = mock.Mock(engines={'romacs': '/nonexistent/romacs-vm-gui'},
+                        args=mock.Mock(romacs_mail=None, quick=True),
+                        skipped=[])
+        with mock.patch.object(pb.mail, 'discover_binaries', return_value=(None, '/usr/bin/romacs-mail')), \
+             contextlib.redirect_stdout(io.StringIO()):
+            rows = pb.mail_rows(ctx, {'mail cold index'})
+        self.assertEqual(rows, [])
+        self.assertEqual(len(ctx.skipped), 1)
+        self.assertIn('notmuch', ctx.skipped[0])
+
+    def test_mail_table_and_synthetic_maildir_formatting(self):
+        with tempfile.TemporaryDirectory() as directory:
+            mdir = Path(directory) / 'maildir'
+            pb.write_maildir_batch(mdir, 20, 4)
+            files = sorted((mdir / 'INBOX/cur').iterdir())
+            self.assertEqual(len(files), 20)
+            self.assertIn(pb.RARE_TOKEN, files[0].read_text())
+            self.assertIn(pb.COMMON_TOKEN, files[0].read_text())
+            self.assertIn('In-Reply-To:', files[1].read_text())
+        made_rows = [pb.row('mail cold index', 'mail', 'run',
+                            {'instructions': 2000, 'wall': 2.0, 'db_bytes': 2 * 1024 * 1024},
+                            {'instructions': 1000, 'wall': 0.5, 'db_bytes': 1 * 1024 * 1024},
+                            1, '1000 msgs / 200 threads; DB size notmuch 2.00 MiB, romacs-mail 1.00 MiB')]
+        made = results(made_rows)
+        made['meta'].update(romacs='r', romacs_sha256='0' * 64, runtime='t', gnu='g',
+                            load_start=1.0, load_end=1.0, previous=None, romacs_lisp='compiled store')
+        text = pb.table(made)
+        self.assertIn('Mail: romacs-mail vs notmuch', text)
+        self.assertIn('| mail cold index | run |', text)
+        self.assertIn('0.25x', text)
+
+
+class Baseline(unittest.TestCase):
+    def test_baseline_loads_from_file_or_run_directory_and_formats_campaign_summary(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = Path(directory) / 'base-run'
+            run_dir.mkdir()
+            base_rows = [
+                pb.row('micro named call', 'micro', 'iteration', {'instructions': 100, 'wall': 1.0},
+                       {'instructions': 200, 'wall': 2.0}, 1),
+                pb.row('prim gethash', 'micro', 'iteration', {'instructions': 100, 'wall': 1.0},
+                       {'instructions': 100, 'wall': 1.0}, 1),
+                pb.row('startup -Q --batch', 'batch', 'run', {'instructions': 100, 'wall': 1.0},
+                       {'instructions': 100, 'wall': 1.0}, 1),
+            ]
+            base_data = {'meta': {'commit': '111111111111', 'started': '20261201T000000Z',
+                                  'romacs_lisp': 'compiled store'}, 'rows': base_rows}
+            base_file = run_dir / 'results.json'
+            base_file.write_text(json.dumps(base_data))
+
+            loaded_dir, path_dir = pb.load_baseline(run_dir)
+            loaded_file, path_file = pb.load_baseline(base_file)
+            self.assertEqual(path_dir, base_file)
+            self.assertEqual(path_file, base_file)
+            self.assertEqual(loaded_dir['meta']['commit'], '111111111111')
+
+            after_rows = [
+                pb.row('micro named call', 'micro', 'iteration', {'instructions': 100, 'wall': 1.0},
+                       {'instructions': 150, 'wall': 1.5}, 1),
+                pb.row('prim gethash', 'micro', 'iteration', {'instructions': 100, 'wall': 1.0},
+                       {'instructions': 110, 'wall': 1.1}, 1),
+                pb.row('startup -Q --batch', 'batch', 'run', {'instructions': 100, 'wall': 1.0},
+                       {'instructions': 101, 'wall': 1.01}, 1),
+            ]
+            made = {
+                'meta': {'commit': '222222222222', 'started': '20261206T000000Z', 'romacs': 'r',
+                         'romacs_sha256': '0' * 64, 'runtime': 't', 'gnu': 'g', 'runs': 1,
+                         'max_load': 8.0, 'load_start': 1.0, 'load_end': 1.0,
+                         'previous': '20261201T000000Z', 'baseline': str(base_file),
+                         'baseline_label': '111111111111 20261201T000000Z', 'romacs_lisp': 'compiled store'},
+                'skipped': [],
+                'rows': pb.with_ratios(after_rows, [loaded_file]),
+            }
+            text = pb.table(made)
+            self.assertIn('## Campaign delta summary (vs 111111111111 20261201T000000Z)', text)
+            self.assertIn('1 improved, 1 regressed, 1 unchanged', text)
+            self.assertIn('Improved: `micro named call`', text)
+            self.assertIn('Regressed: `prim gethash`', text)
+            self.assertIn('Unchanged (1): `startup -Q --batch`', text)
+
+    def test_baseline_and_previous_together_are_rejected(self):
+        with self.assertRaises(SystemExit):
+            pb.parse_args(['--baseline', 'a.json', '--previous', 'b.json'])
+
+
+class FailFastPrompt(unittest.TestCase):
+    def test_session_error_record_raises_refused_immediately(self):
+        with self.assertRaisesRegex(pb.Refused, 'open-xdisp-ts: unexpected minibuffer prompt: Apply local'):
+            pb.parse_session_result('open-xdisp-ts', '(:error "unexpected minibuffer prompt: Apply local")\n')
+        self.assertEqual(pb.parse_session_result('ok', '(0.5 0.01 nil nil 0)\n'), [0.5, 0.01, None, None, 0])
+
+    def test_active_minibuffer_fails_fast_with_prompt_text(self):
+        session = mock.Mock()
+        session.ask.return_value = 'Apply local variables? (y or n)'
+        with self.assertRaisesRegex(pb.Refused, 'Apply local variables'):
+            pb.check_minibuffer_free(session, 'code_keys xdisp.c')
+        session.ask.return_value = None
+        pb.check_minibuffer_free(session, 'code_keys xdisp.c')
+
+
+class ReuseRuntime(unittest.TestCase):
+    def test_reuse_runtime_uses_matching_compiled_store_without_staging(self):
+        with tempfile.TemporaryDirectory() as directory:
+            prefix = Path(directory) / 'build'
+            current = installation(prefix)
+            binary = current.resolve()
+            sha = hashlib.sha256(binary.read_bytes()).hexdigest()
+            (prefix / 'build.json').write_text(json.dumps({'commit': 'c' * 40, 'binary_sha256': sha}))
+            store = binary.with_name(f'{binary.name}.lisp')
+            (store / 'gen/key').mkdir(parents=True)
+            (store / 'gen/key/subr.rlc').write_bytes(b'rlc')
+            cache = Path(directory) / 'cache'
+            cache.mkdir()
+            with mock.patch.object(pb.staging, 'stage_install', side_effect=AssertionError('must not stage')), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                got_bin, got_rt, got_store, meta = pb.resolve_romacs_runtime(
+                    cache, binary, prefix / 'share/romacs', reuse_runtime=True)
+            self.assertEqual(got_bin, binary)
+            self.assertEqual(got_store, store)
+            self.assertEqual(got_rt, (prefix / 'share/romacs').resolve())
+            self.assertTrue(meta['reused'])
+            self.assertEqual(meta['files'], 1)
+
+    def test_reuse_runtime_falls_back_to_staging_on_sha_mismatch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            prefix = Path(directory) / 'build'
+            binary = installation(prefix).resolve()
+            (prefix / 'build.json').write_text(json.dumps({'commit': 'c' * 40, 'binary_sha256': '0' * 64}))
+            store = binary.with_name(f'{binary.name}.lisp')
+            (store / 'gen/key').mkdir(parents=True)
+            (store / 'gen/key/subr.rlc').write_bytes(b'rlc')
+            self.assertIsNone(pb.try_reuse_runtime(binary, prefix / 'share/romacs'))
+
+    def test_prepare_batch_world_recognizes_prebuilt_worlds_beside_binary(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            binary = root / 'romacs-vm-gui'
+            binary.write_text('')
+            worlds = root / 'romacs-vm-gui.worlds'
+            worlds.mkdir()
+            (worlds / 'batch.rwi').write_bytes(b'world')
+            ctx = mock.Mock(engines={'romacs': str(binary)})
+            with mock.patch.object(pb.staging, 'boot_instructions', return_value=10_000_000), \
+                 mock.patch.object(pb.staging, 'wait_for_world', side_effect=AssertionError('must not wait')):
+                ceiling = pb.prepare_batch_world(ctx, {'XDG_CACHE_HOME': str(root / 'cache')})
+            self.assertEqual(ceiling, 20_000_000)
 
 
 if __name__ == '__main__':

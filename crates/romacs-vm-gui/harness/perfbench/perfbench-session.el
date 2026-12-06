@@ -66,7 +66,9 @@ C files in `c-ts-mode' in either engine."
   (list :setup (lambda ()
                  (setq large-file-warning-threshold nil)
                  (add-to-list 'major-mode-remap-alist '(c-mode . c-ts-mode)))
-        :run (lambda () (find-file (funcall file)))
+        :run (lambda ()
+               (let ((enable-local-variables :safe))
+                 (find-file (funcall file))))
         :shown (lambda () (perfbench-session--shown-p name))
         :ready (lambda () (perfbench-session--faces-p name))
         :check (lambda () (buffer-size (get-buffer name)))
@@ -168,20 +170,53 @@ It takes from its sending to the first tick after its command ended."
   ;; After the harness stops counting, so the probe's polling is not counted.
   (run-with-timer 0.6 nil #'perfbench-gui-resume))
 
+(defun perfbench-session--fail (reason)
+  "Record a fail-fast error REASON to `perfbench-session--file' and disarm."
+  (when perfbench-session--file
+    (let ((inhibit-message t))
+      (write-region (format "(:error %S)\n" reason) nil perfbench-session--file nil 'silent)))
+  (setq perfbench-session--state nil perfbench-session--started nil)
+  (run-with-timer 0.6 nil #'perfbench-gui-resume))
+
+(defun perfbench-session--unexpected-prompt (prompt &rest _args)
+  "Signal immediately when a session command asks for unexpected input."
+  (error "unexpected prompt: %s" prompt))
+
+(defun perfbench-session--run (steps)
+  "Run STEPS's `:run' body, failing fast on unexpected prompts or errors."
+  (condition-case err
+      (if (plist-get steps :allow-minibuffer)
+          (funcall (plist-get steps :run))
+        (cl-letf (((symbol-function 'y-or-n-p) #'perfbench-session--unexpected-prompt)
+                  ((symbol-function 'yes-or-no-p) #'perfbench-session--unexpected-prompt)
+                  ((symbol-function 'read-char-choice) #'perfbench-session--unexpected-prompt))
+          (funcall (plist-get steps :run))))
+    (error
+     (perfbench-session--fail (error-message-string err)))))
+
 (defun perfbench-session--tick ()
   (let ((now (float-time)))
     (when perfbench-session--last
       (setq perfbench-session-worst-gap (max perfbench-session-worst-gap (- now perfbench-session--last))))
     (setq perfbench-session--last now)
     (when (and perfbench-session--state perfbench-session--started)
-      (when (and (not perfbench-session--first) (plist-get perfbench-session--state :shown)
+      (when (and (> (minibuffer-depth) 0)
+                 (not (plist-get perfbench-session--state :allow-minibuffer)))
+        (let ((prompt (if (fboundp 'perfbench-gui-minibuffer-prompt)
+                          (perfbench-gui-minibuffer-prompt)
+                        "minibuffer active")))
+          (perfbench-session--fail (format "unexpected minibuffer prompt: %s" prompt))
+          (run-at-time 0 nil (lambda () (ignore-errors (abort-recursive-edit))))))
+      (when (and perfbench-session--state
+                 (not perfbench-session--first) (plist-get perfbench-session--state :shown)
                  (ignore-errors (funcall (plist-get perfbench-session--state :shown))))
         (setq perfbench-session--first (- now perfbench-session--started)))
-      (perfbench-session--send-key now)
-      (when (and (or perfbench-session--ended (> (minibuffer-depth) 0))
-                 (not perfbench-session--key-sent)
-                 (ignore-errors (funcall (plist-get perfbench-session--state :ready))))
-        (perfbench-session--finish)))))
+      (when perfbench-session--state
+        (perfbench-session--send-key now)
+        (when (and (or perfbench-session--ended (> (minibuffer-depth) 0))
+                   (not perfbench-session--key-sent)
+                   (ignore-errors (funcall (plist-get perfbench-session--state :ready))))
+          (perfbench-session--finish))))))
 
 (defun perfbench-session--begin ()
   (when (and perfbench-session--state (not perfbench-session--started))
@@ -208,7 +243,7 @@ It takes from its sending to the first tick after its command ended."
   "Run NAME's setup and bind F5 to it; its result goes to FILE."
   (let ((steps (alist-get name perfbench-session-commands)))
     (when-let* ((setup (plist-get steps :setup))) (funcall setup))
-    (global-set-key [f5] (lambda () (interactive) (funcall (plist-get steps :run))))
+    (global-set-key [f5] (lambda () (interactive) (perfbench-session--run steps)))
     (setq perfbench-session--state steps perfbench-session--file file perfbench-session--started nil))
   t)
 

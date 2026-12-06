@@ -9,6 +9,8 @@
 
 ;;; Code:
 
+(require 'cl-lib)
+
 (defvar perfbench-gui--started nil "When the running command began.")
 (defvar perfbench-gui-latencies nil "Seconds from each command's start to the next idle moment.")
 (defvar perfbench-gui-commands 0
@@ -75,6 +77,19 @@ below a window for point before it recentres.")
 (global-set-key [f6] #'perfbench-gui-jump-down)
 (global-set-key [f7] #'perfbench-gui-jump-up)
 
+(defun perfbench-gui-minibuffer-prompt ()
+  "Return the active minibuffer contents when inside a minibuffer, or nil."
+  (when (> (minibuffer-depth) 0)
+    (let ((win (active-minibuffer-window)))
+      (if win
+          (with-current-buffer (window-buffer win)
+            (buffer-substring-no-properties (point-min) (point-max)))
+        "minibuffer active"))))
+
+(defun perfbench-gui--unexpected-prompt (prompt &rest _args)
+  "Fail fast when an unprompted benchmark step asks for interactive input."
+  (error "perfbench unexpected prompt: %s" prompt))
+
 (defun perfbench-gui-visit (file ts where)
   "Visit FILE afresh in the selected window alone, C in `c-ts-mode' when TS,
 point at WHERE: `top', `bottom', or `middle' (`perfbench-middle'), where the
@@ -84,8 +99,16 @@ far jumps start.  Its major mode."
       (with-current-buffer old (set-buffer-modified-p nil))
       (kill-buffer old)))
   (delete-other-windows)
-  (let ((major-mode-remap-alist (if ts (cons '(c-mode . c-ts-mode) major-mode-remap-alist) major-mode-remap-alist)))
-    (find-file file))
+  (let ((major-mode-remap-alist (if ts (cons '(c-mode . c-ts-mode) major-mode-remap-alist) major-mode-remap-alist))
+        (enable-local-variables :safe)
+        (large-file-warning-threshold nil))
+    (cl-letf (((symbol-function 'y-or-n-p) #'perfbench-gui--unexpected-prompt)
+              ((symbol-function 'yes-or-no-p) #'perfbench-gui--unexpected-prompt)
+              ((symbol-function 'read-from-minibuffer) #'perfbench-gui--unexpected-prompt)
+              ((symbol-function 'read-char-choice) #'perfbench-gui--unexpected-prompt))
+      (find-file file)))
+  (when (> (minibuffer-depth) 0)
+    (error "perfbench stuck in minibuffer: %s" (perfbench-gui-minibuffer-prompt)))
   (pcase where
     ('middle (perfbench-middle))
     ('bottom (goto-char (point-max)))
