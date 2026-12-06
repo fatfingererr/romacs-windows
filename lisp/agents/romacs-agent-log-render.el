@@ -1,12 +1,13 @@
-;;; romacs-agent-log-render.el --- Event/block rendering and chrome for agent chats  -*- lexical-binding: t -*-
+;;; romacs-agent-log-render.el --- Event dispatch, approvals, and chat chrome  -*- lexical-binding: t -*-
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
 ;;; Commentary:
-;; Second layer of the `romacs-agent-log' DAG (core -> render -> source -> log).
-;; Owns normalized event rendering (`romacs-agent-log-draw'), tool/task and
-;; approval/ask blocks, prompt/done/note/plan/exit rendering, and the
-;; separator, live activity, and header chrome.
+;; Third layer of the `romacs-agent-log' DAG
+;; (core -> blocks -> render -> source -> draft -> log).
+;; Owns approval/ask blocks, prompt/done/plan/exit event rendering,
+;; `romacs-agent-log-draw', separator/activity/header chrome, and the
+;; elapsed-time header ticker.
 
 ;;; Code:
 
@@ -18,6 +19,7 @@
 (require 'romacs-agent-log-images)
 (require 'romacs-agent-composer)
 (require 'romacs-agent-log-core)
+(require 'romacs-agent-log-blocks)
 
 (declare-function romacs-agent-id "romacs-agent" (session))
 (declare-function romacs-agent-title "romacs-agent" (session))
@@ -31,18 +33,8 @@
 (declare-function romacs-agent-plan-offer-waits "romacs-agent" (session))
 (declare-function romacs-agent--live-p "romacs-agent" (session))
 (declare-function romacs-agent--per-turn-p "romacs-agent" (session))
-(declare-function romacs-agent--harness-get "romacs-agent" (session key))
 (declare-function romacs-agent--background-waiting-p "romacs-agent" (session))
-(declare-function romacs-agent-rows-glimpse "romacs-agent-rows" (text limit &optional width blanks))
-(declare-function romacs-agent-rows-size "romacs-agent-rows" (text))
-(declare-function romacs-agent-rows-readable-p "romacs-agent-rows" (text))
-(declare-function romacs-agent-rows-get "romacs-agent-rows" (name))
-(declare-function romacs-agent-rows--brief "romacs-agent-rows" (input))
-(declare-function romacs-agent-rows-ended "romacs-agent-rows" (name input row output))
-(declare-function romacs-agent-rows-clip "romacs-agent-rows" (text))
 (declare-function romacs-agent-rows-name "romacs-agent-rows" (name))
-(declare-function romacs-agent-rows-texts "romacs-agent-rows" (name input output))
-(declare-function romacs-agent-rows-outcome "romacs-agent-rows" (output))
 (declare-function romacs-agent-log-activity-bounds "romacs-agent-log-activity" ())
 (declare-function romacs-agent-log-activity-lines "romacs-agent-log-activity" (rows width))
 (declare-function romacs-agent-log-activity-set "romacs-agent-log-activity" (text &optional at))
@@ -50,335 +42,13 @@
 (declare-function romacs-agent-log-rounds-you "romacs-agent-log-rounds" (text))
 (declare-function romacs-agent-log-rounds-incoming "romacs-agent-log-rounds" (event incoming))
 (declare-function romacs-agent-log-rounds-end "romacs-agent-log-rounds" ())
-(declare-function romacs-agent-log-faces-output "romacs-agent-log-faces" (text))
 (declare-function romacs-agent-log-turns-rolled-back "romacs-agent-log-turns" (event))
 (declare-function romacs-agent-incoming-of "romacs-agent-wake" (text))
-(declare-function romacs-agent-ui-worker "romacs-agent-ui" (session id))
 (declare-function romacs-agent-ui--header-text "romacs-agent-ui" (inputs))
 (declare-function romacs-agent-ui-chip-of "romacs-agent-ui" (chat))
 (declare-function romacs-agent-ui--header-inputs "romacs-agent-ui" (session &optional summary))
-(declare-function romacs-agent-ui--subagent-meta "romacs-agent-ui" (session event))
 
-;;; Blocks and events
-
-(defun romacs-agent-log--lines (text limit)
-  "TEXT's first LIMIT lines, each cut to
-`romacs-agent-log-output-width' columns, and how many it has:
-\(SHOWN . COUNT)."
-  (pcase-let ((`(,lines . ,count)
-               ;; A character is a column at least: read no more of a line
-               ;; than its width needs, and one more for the ellipsis.
-               (romacs-agent-rows-glimpse (or text "") limit (1+ romacs-agent-log-output-width) " \t\n\r")))
-    (cons (mapconcat (lambda (line) (truncate-string-to-width line romacs-agent-log-output-width nil nil (truncate-string-ellipsis)))
-                     lines "\n")
-          count)))
-
-(defun romacs-agent-log--more (count limit whole)
-  "What a preview of LIMIT lines of WHOLE leaves out, in the note face:
-how many more lines of its COUNT, or its size when COUNT is nil (past
-what the chat reads), and the key that shows all; nil when nothing is
-left out."
-  (when (or (not count) (> count limit))
-    (propertize (concat (if count
-                            (let ((n (- count limit)))
-                              (format "… %d more line%s" n (if (= n 1) "" "s")))
-                          (format "… %s in all" (romacs-agent-rows-size whole)))
-                        (format " · %s shows all" (romacs-agent-log--key 'romacs-agent-log-open)))
-                'face 'romacs-agent-log-note)))
-
-(defconst romacs-agent-log--tool-indent "  "
-  "Indent of a tool row within its turn, after any subagent bars.")
-
-(defun romacs-agent-log--output (output face full)
-  "OUTPUT under its call, its mark first, its first lines in FACE, then how
-many more there are.  FULL, (INPUT . OUTPUT), is what RET on it shows."
-  (pcase-let ((`(,shown . ,count) (romacs-agent-log--lines output romacs-agent-log-output-lines)))
-    ;; OUTPUT may be part of what the call answered: past what the chat
-    ;; reads, the answer's size, never the part's count.
-    (unless (romacs-agent-rows-readable-p (cdr full)) (setq count nil))
-    (let* ((more (romacs-agent-log--more count romacs-agent-log-output-lines (cdr full)))
-           (prefix (concat romacs-agent-log--tool-indent "  " (romacs-agent-glyph 'output) " "))
-           (hang (concat "\n" (romacs-agent-glyph-hang prefix)))
-           (shown (propertize (replace-regexp-in-string "\n" hang (if (string-empty-p shown) "(no output)" shown) t t)
-                              'face face))
-           (shown (if (eq face 'romacs-agent-log-output) (romacs-agent-log-faces-output shown) shown))
-           (text (concat (propertize prefix 'face 'romacs-agent-log-rule)
-                         shown
-                         (if more (concat hang more) "")
-                         "\n")))
-      (propertize text 'romacs-agent-log-full full))))
-
-(defun romacs-agent-log--call-row (name input &optional failed)
-  "The row of a call of tool NAME with INPUT, a table, as it starts: its
-renderer's, else its name and a brief.  FAILED leaves the fallback mark off."
-  (let* ((input (if (hash-table-p input) input (make-hash-table :test #'equal)))
-         (renderer (romacs-agent-rows-get name))
-         (row (and renderer
-                   (condition-case err (funcall (plist-get renderer :row) input)
-                     (error (message "The row of %s failed: %s" name (error-message-string err)) nil)))))
-    (or row (concat (unless failed (concat (romacs-agent-glyph 'tool) " ")) name
-                    ;; One line of it, its own description when it gives
-                    ;; one: RET shows all of it.
-                    (let* ((described (gethash "description" input))
-                           (brief (truncate-string-to-width
-                                   (car (split-string (if (stringp described) described (romacs-agent-rows--brief input)) "\n"))
-                                   48 nil nil (truncate-string-ellipsis))))
-                      (cond ((string-empty-p brief) "")
-                            ((stringp described) (concat " " brief))
-                            (t (concat "(" brief ")"))))))))
-
-(defconst romacs-agent-log--row-chars 240
-  "The most characters a call's row holds, whatever its renderer says:
-RET shows the rest.")
-
-(defun romacs-agent-log--one-line (text limit)
-  "TEXT on one line, cut to LIMIT characters.
-Read only a bounded prefix.  RET shows the whole text."
-  (and text
-       (let* ((read (min (length text) (* 2 limit)))
-              (row (replace-regexp-in-string "[ \t]*[\n\r]+[ \t]*" " " (substring text 0 read) t t))
-              (ellipsis (truncate-string-ellipsis)))
-         (if (or (< read (length text)) (> (length row) limit))
-             (concat (substring row 0 (min (length row) (- limit (length ellipsis)))) ellipsis)
-           row))))
-
-(defun romacs-agent-log--style-tool-row (row &optional failed)
-  "Dim ROW while keeping the renderer's outcome faces.
-Mark FAILED calls in the error face."
-  (let ((text (romacs-agent-log--one-line
-               (if failed (concat (romacs-agent-glyph 'denied) " " row) row)
-               (- romacs-agent-log--row-chars (length romacs-agent-log--tool-indent)))))
-    (add-face-text-property 0 (length text)
-                            (if failed 'romacs-agent-log-tool-failed 'romacs-agent-log-tool)
-                            (not failed) text)
-    text))
-
-(defun romacs-agent-log--call (name input)
-  "The first line of tool NAME with INPUT, indented within the turn."
-  (concat romacs-agent-log--tool-indent
-          (romacs-agent-log--style-tool-row (romacs-agent-log--call-row name input))))
-
-(defun romacs-agent-log--replace-tool-row (block row &optional failed)
-  "Replace BLOCK's row text with ROW, styling it for FAILED."
-  (save-excursion
-    (let* ((start (romacs-agent-log-call-start block))
-           (at (+ start (romacs-agent-log-call-indent block)))
-           (mark (romacs-agent-log-call-mark block))
-           (prefix (if mark (concat mark " ") romacs-agent-log--tool-indent))
-           (body (+ at (length prefix)))
-           (end (progn (goto-char at) (line-end-position))))
-      (when (and (<= body end) (equal (buffer-substring-no-properties at body) prefix))
-        (let ((text (romacs-agent-log--style-tool-row row failed))
-              (properties (list 'romacs-agent-log-seq (get-text-property at 'romacs-agent-log-seq)
-                                'romacs-agent-log-full (get-text-property at 'romacs-agent-log-full)
-                                'romacs-agent-log-tool (get-text-property at 'romacs-agent-log-tool))))
-          (romacs-agent-log--writing
-            (goto-char body)
-            (delete-region body end)
-            (insert (romacs-agent-log--sealed (apply #'propertize text properties)))))))))
-
-(defun romacs-agent-log--ended-row (block output)
-  "BLOCK's row, its call ended well with OUTPUT, rewritten to say what came
-of it (`romacs-agent-rows-ended'), after its mark."
-  (let* ((name (romacs-agent-log-call-name block))
-         (input (let ((input (romacs-agent-log-call-input block))) (if (hash-table-p input) input (make-hash-table :test #'equal))))
-         (ended (condition-case err (romacs-agent-rows-ended name input (romacs-agent-log--call-row name input) output)
-                  (error (message "The row of %s failed: %s" name (error-message-string err)) nil))))
-    (when ended (romacs-agent-log--replace-tool-row block ended))))
-
-(defun romacs-agent-log--failure (output)
-  "A failed call's OUTPUT as its error says it, normalized by its driver."
-  (let* ((text (or output ""))
-         (cleaner (and romacs-agent-log--session
-                       (romacs-agent--harness-get romacs-agent-log--session :tool-error))))
-    (string-trim (if cleaner (funcall cleaner text) text))))
-
-(defun romacs-agent-log--failed-text (output full)
-  "What goes under a call that failed with OUTPUT: why, RET showing FULL.
-Anything else, a command's output or a subagent's report, is RET away:
-a call that ended well is its row (while a command runs, its last lines
-show)."
-  (romacs-agent-log--output (romacs-agent-log--failure (romacs-agent-rows-clip output)) 'romacs-agent-log-denied full))
-
-(defun romacs-agent-log--live (block text)
-  "BLOCK's output streamed so far grows by TEXT: its last lines show under
-its call, in place of those shown before."
-  (let* ((streamed (concat (romacs-agent-log-call-streamed block) text))
-         (streamed (substring streamed (max 0 (- (length streamed) 65536))))
-         (count (+ (romacs-agent-log-call-count block) (cl-count ?\n text)))
-         ;; Lines whole and the one under way.
-         (total (+ count (if (string-suffix-p "\n" streamed) 0 1)))
-         (shown (last (let ((lines (split-string streamed "\n")))
-                        ;; The empty piece after a final newline is no line.
-                        (if (string-suffix-p "\n" streamed) (butlast lines) lines))
-                      romacs-agent-log-output-lines))
-         (prefix (concat romacs-agent-log--tool-indent "  " (romacs-agent-glyph 'running) " "))
-         (hang (romacs-agent-glyph-hang prefix))
-         (under (romacs-agent-log-call-under block))
-         (live (or (romacs-agent-log-call-live block) (copy-marker under))))
-    (setf (romacs-agent-log-call-streamed block) streamed
-          (romacs-agent-log-call-live block) live
-          (romacs-agent-log-call-count block) count)
-    (romacs-agent-log--writing (delete-region live under))
-    (romacs-agent-log--put (romacs-agent-log--indent
-                            (concat (propertize (concat prefix
-                                                        (if (> total (length shown))
-                                                            (format "running: %d lines so far, the last %d\n" total (length shown))
-                                                          (format "running: %d line%s so far\n" total (if (= total 1) "" "s"))))
-                                                'face 'romacs-agent-log-note)
-                                    (propertize (concat hang (string-join shown (concat "\n" hang)) "\n") 'face 'romacs-agent-log-output))
-                            (romacs-agent-log-call-depth block))
-                           block)))
-
-(defun romacs-agent-log--tool (event)
-  "Draw tool EVENT: its call as it starts, its output under it as it ends."
-  (pcase (plist-get event :state)
-    ('started (romacs-agent-log--tool-started event))
-    ((or 'completed 'failed)
-     (let ((block (romacs-agent-log--block (plist-get event :id))))
-       (when (equal (plist-get event :id) romacs-agent-log--current) (setq romacs-agent-log--current nil))
-       (if (and block (not (romacs-agent-log-call-ended block)))
-           (romacs-agent-log--tool-ended block event)
-         (romacs-agent-log--tool-unseen event))))))
-
-(defun romacs-agent-log--tool-started (event)
-  "Draw EVENT's call as it starts, open for what comes under it."
-  (pcase-let ((`(,parent . ,depth) (romacs-agent-log--where event)))
-    (if parent (romacs-agent-log--flush parent) (romacs-agent-log--close-stream))
-    (let* ((id (plist-get event :id))
-           (input (plist-get event :input))
-           (name (romacs-agent-rows-name (plist-get event :name)))
-           (place (lambda () (copy-marker (if parent (romacs-agent-log-call-under parent) romacs-agent-log--end))))
-           (start (funcall place)))
-      (romacs-agent-log--put (romacs-agent-log--indent
-                              (propertize (romacs-agent-log--entry (romacs-agent-log--call name input) 'tool event)
-                                          'romacs-agent-log-full (list input) 'romacs-agent-log-tool name)
-                              depth)
-                             parent)
-      ;; Its row in place: what an earlier call puts after it, at the
-      ;; same place, goes before it.
-      (set-marker-insertion-type start t)
-      (when (zerop depth) (setq romacs-agent-log--current id))
-      (unless romacs-agent-log--blocks (setq romacs-agent-log--blocks (make-hash-table :test #'equal)))
-      (puthash id (romacs-agent-log-call--make :id id :name name :input input :depth depth
-                                               :parent (and parent (romacs-agent-log-call-id parent))
-                                               :start start :under (funcall place)
-                                               :indent (1- (length (romacs-agent-log--indent "x" depth))))
-               romacs-agent-log--blocks)
-      (when-let* ((subagent (romacs-agent-ui--subagent-meta romacs-agent-log--session event)))
-        (unless romacs-agent-log--subagents
-          (setq romacs-agent-log--subagents (make-hash-table :test #'equal)))
-        (puthash id subagent romacs-agent-log--subagents))
-      (when-let* ((early (alist-get id romacs-agent-log--early nil nil #'equal)))
-        (setf (alist-get id romacs-agent-log--early nil t #'equal) nil)
-        (romacs-agent-log--live (romacs-agent-log--block id) early)))))
-
-(defun romacs-agent-log--goes-on-p (block)
-  "Whether BLOCK's call stays open as it ends: work its harness runs under
-it (a subagent, a command in the background) goes on."
-  (and (or (romacs-agent-log--block-subagent block)
-           (romacs-agent-log-call-task block))
-       (not (romacs-agent-log-call-task-ended block))))
-
-(defun romacs-agent-log--tool-ended (block event)
-  "Draw BLOCK's call ended, as EVENT says: its row says what came of it,
-RET on it shows all."
-  (let ((output (or (plist-get event :output) ""))
-        (failed (eq (plist-get event :state) 'failed))
-        (start (romacs-agent-log-call-start block)))
-    (romacs-agent-log--flush block)
-    ;; What streamed as it ran gives way to the whole output.
-    (when-let* ((live (romacs-agent-log-call-live block)))
-      (romacs-agent-log--writing (delete-region live (romacs-agent-log-call-under block)))
-      (set-marker live nil))
-    ;; Some calls fill their input in only as they end.
-    (when-let* ((input (plist-get event :input))) (setf (romacs-agent-log-call-input block) input))
-    (let ((full (cons (romacs-agent-log-call-input block) output)))
-      (romacs-agent-log--writing
-        (put-text-property start (save-excursion (goto-char start) (line-end-position)) 'romacs-agent-log-full full))
-      (if failed
-          (progn
-            (romacs-agent-log--replace-tool-row
-             block (romacs-agent-log--call-row (romacs-agent-log-call-name block) (car full) t) t)
-            (romacs-agent-log--put (romacs-agent-log--indent (romacs-agent-log--failed-text output full)
-                                                             (romacs-agent-log-call-depth block))
-                                   block))
-        (romacs-agent-log--ended-row block output)))
-    (if (romacs-agent-log--goes-on-p block)
-        (setf (romacs-agent-log-call-ended block) t)
-      (romacs-agent-log--close-block block))))
-
-(defun romacs-agent-log--unseen-row (name output failed)
-  "The row of a call of NAME never drawn, ended with OUTPUT, FAILED or not."
-  (let ((row (if failed (format "%s failed" name)
-               (or (plist-get (romacs-agent-rows-texts name nil output) :ended)
-                   (concat (romacs-agent-glyph 'tool) " " name " ended" (romacs-agent-rows-outcome output))))))
-    (concat romacs-agent-log--tool-indent
-            (romacs-agent-log--style-tool-row row failed))))
-
-(defun romacs-agent-log--tool-unseen (event)
-  "Draw EVENT's call, ended but never drawn (it ended after the turn, or
-before this chat's first record): at the end, with its output."
-  (romacs-agent-log--close-stream)
-  (let* ((output (or (plist-get event :output) ""))
-         (failed (eq (plist-get event :state) 'failed))
-         (full (cons nil output)))
-    (romacs-agent-log--put
-     (propertize (concat (romacs-agent-log--entry
-                          (romacs-agent-log--unseen-row (romacs-agent-rows-name (plist-get event :name)) output failed)
-                          'tool event)
-                         (if failed (romacs-agent-log--failed-text output full) ""))
-                 'romacs-agent-log-full full))))
-
-(defun romacs-agent-log--task-block (event)
-  "The call EVENT, a task's, is under: by its tool's id, else its task's."
-  (or (romacs-agent-log--block (plist-get event :id))
-      (when-let* ((task (plist-get event :task)) (blocks romacs-agent-log--blocks))
-        (catch 'found
-          (maphash (lambda (_ block) (when (equal (romacs-agent-log-call-task block) task) (throw 'found block))) blocks)
-          nil))))
-
-(defun romacs-agent-log--task-text (event block subagent)
-  "What task EVENT says in the transcript under BLOCK, its call, if any.
-SUBAGENT progress belongs to the live view."
-  (let ((state (plist-get event :state)))
-    (pcase state
-      ('backgrounded "moved to the background")
-      ('progress (let ((activity (plist-get event :activity)))
-                   (and activity (not subagent)
-                        (not (and block (equal activity (romacs-agent-log-call-activity block))))
-                        (format "now: %s" activity))))
-      ;; Its summary, but a subagent's: its call's output, drawn, is its report.
-      ((or 'completed 'failed 'stopped)
-       (unless (and subagent (not block) (not (plist-get event :summary)))
-         (concat (symbol-name state)
-                 (when-let* ((summary (and (not (and subagent block (romacs-agent-log-call-ended block)))
-                                           (plist-get event :summary))))
-                   (concat ": " summary))))))))
-
-(defun romacs-agent-log--task (session event)
-  "Draw SESSION's task EVENT, what work under a call says
-of itself, under that call; with its call gone, at the end.  Its work
-over, a call already ended closes; one still running closes as it ends."
-  (let* ((block (romacs-agent-log--task-block event))
-         (state (plist-get event :state))
-         (subagent (or (plist-get event :subagent)
-                       (and block (romacs-agent-log--block-subagent block))
-                       (plist-get (romacs-agent-ui-worker session (plist-get event :id)) :subagent)))
-         (text (romacs-agent-log--task-text event block subagent)))
-    (when block
-      (when (and text (eq state 'progress)) (setf (romacs-agent-log-call-activity block) (plist-get event :activity)))
-      (when (and (eq state 'started) (plist-get event :task)) (setf (romacs-agent-log-call-task block) (plist-get event :task))))
-    (cond ((not text))
-          ((not block) (romacs-agent-log--note event (concat (if subagent "subagent " "task ") text)))
-          (t (romacs-agent-log--flush block)
-             (romacs-agent-log--put (romacs-agent-log--indent (propertize (concat "· " text "\n") 'face 'romacs-agent-log-note)
-                                                              (1+ (romacs-agent-log-call-depth block)))
-                                    block)))
-    (when (and block (memq state '(completed failed stopped)))
-      (if (romacs-agent-log-call-ended block)
-          (romacs-agent-log--close-block block)
-        (setf (romacs-agent-log-call-task-ended block) t)))))
+;;; Approvals and events
 
 (defun romacs-agent-log--ask (session event)
   "Draw approval EVENT: a block at the end that waits on the user, unless
@@ -622,15 +292,6 @@ why it failed; what it cost RET on it shows, never the rule."
                        'face 'romacs-agent-log-rule))
               'romacs-agent-log-full (and cost (cons nil (format "This turn cost $%.2f." cost))))))))
 
-(defun romacs-agent-log--note (event text)
-  "Draw note line TEXT for EVENT, marking it openable when EVENT has `:journal'."
-  (if (plist-get event :journal)
-      (romacs-agent-log--line event 'note
-                              (propertize (concat "· " text)
-                                          'face 'romacs-agent-log-note
-                                          'romacs-agent-log-journal t))
-    (romacs-agent-log--line event 'note (concat "· " text) 'romacs-agent-log-note)))
-
 (defun romacs-agent-log--retire-offer ()
   "The plan row drawn taking y offers nothing more: its keys are the
 transcript's again, as any other row's."
@@ -656,18 +317,6 @@ that plan: replaced, proceeded with or taken back."
 mode, its event's seq, or nil: the session's own fact
 \=(`romacs-agent-proceed')."
   (and romacs-agent-log--session (romacs-agent-plan-offered romacs-agent-log--session)))
-
-(defun romacs-agent-log--tool-output (event)
-  "Draw EVENT, output a call streams as it runs, under its call; before
-its call (Codex's first line can be), held for it, its last 64K, until
-its turn ends."
-  (when-let* ((text (plist-get event :text)))
-    (if-let* ((block (romacs-agent-log--block (plist-get event :id))))
-        (romacs-agent-log--live block text)
-      (let* ((id (plist-get event :id))
-             (held (concat (alist-get id romacs-agent-log--early nil nil #'equal) text)))
-        (setf (alist-get id romacs-agent-log--early nil nil #'equal)
-              (substring held (max 0 (- (length held) 65536))))))))
 
 (defun romacs-agent-log--attributed (event)
   "Draw EVENT, who answered a request: said, its block settled once its
@@ -977,6 +626,32 @@ HISTORY says the chat shows a read-only transcript."
             (propertize (format "  %ds · %s stops" elapsed
                                 (substitute-command-keys "\\<romacs-agent-log-mode-map>\\[romacs-agent-log-interrupt]"))
                         'face 'romacs-agent-log-note))))
+
+;;; The clock
+
+;; One timer redraws the header of every shown chat whose turn runs, once
+;; a second; it ends when none runs.
+(defvar romacs-agent-log--ticker nil
+  "Timer refreshing elapsed-time headers for visible running chats.")
+
+(defun romacs-agent-log--tick ()
+  "Refresh headers of visible running chats and stop when none run."
+  (let ((running nil))
+    (dolist (window (window-list-1 nil 'nomini 'visible))
+      (with-current-buffer (window-buffer window)
+        (when (and (derived-mode-p 'romacs-agent-log-mode)
+                   (memq (romacs-agent-state romacs-agent-log--session) '(starting running waiting-approval))
+                   (not (romacs-agent--background-waiting-p romacs-agent-log--session)))
+          (setq running t)
+          (romacs-agent-log--header-show))))
+    (unless (or running (not (timerp romacs-agent-log--ticker)))
+      (cancel-timer romacs-agent-log--ticker)
+      (setq romacs-agent-log--ticker nil))))
+
+(defun romacs-agent-log--tick-start ()
+  "Start the elapsed-time header ticker if it is not already running."
+  (unless (timerp romacs-agent-log--ticker)
+    (setq romacs-agent-log--ticker (run-at-time 1 1 #'romacs-agent-log--tick))))
 
 (provide 'romacs-agent-log-render)
 ;;; romacs-agent-log-render.el ends here

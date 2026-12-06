@@ -1,13 +1,14 @@
-;;; romacs-agent-log-core.el --- Core state, faces, source protocol, writing and streaming for agent chats  -*- lexical-binding: t -*-
+;;; romacs-agent-log-core.el --- Core state, faces, source protocol and writing for agent chats  -*- lexical-binding: t -*-
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
 ;;; Commentary:
-;; Base layer of the `romacs-agent-log' DAG (core -> render -> source -> log).
-;; Owns faces, core options, bare transcript/ask/plan/mode keymaps (populated
-;; in place by `romacs-agent-log'), structs and buffer-local state, the
-;; `romacs-agent-log-source-*' generic protocol, sealed transcript writing
-;; with deferred composer undo shifts, and the streaming/reasoning fold engine.
+;; Base layer of the `romacs-agent-log' DAG
+;; (core -> blocks -> render -> source -> draft -> log).
+;; Owns faces, core options, bare transcript/plan/ask/mode keymaps
+;; (populated in place by `romacs-agent-log'), structs and buffer-local
+;; state, the `romacs-agent-log-source-*' generic protocol, and sealed
+;; transcript writing with deferred composer undo shifts.
 
 ;;; Code:
 
@@ -18,7 +19,6 @@
 (require 'romacs-working)
 
 (declare-function romacs-agent-summary "romacs-agent-summary" (id &optional source window))
-(declare-function romacs-agent-log-faces-soon "romacs-agent-log-faces" ())
 (declare-function romacs-agent-log-faces-drop "romacs-agent-log-faces" ())
 (declare-function romacs-agent-log-faces-end "romacs-agent-log-faces" (start at))
 (declare-function romacs-agent-log-tables-draw "romacs-agent-log-tables" (start end &optional closed))
@@ -619,15 +619,6 @@ known to n and p."
       (put-text-property 0 (length text) 'romacs-agent-log-at at text))
     text))
 
-(defun romacs-agent-log--line (event kind text &optional face)
-  "Draw TEXT, in FACE, as EVENT's entry of KIND, where EVENT goes."
-  (pcase-let ((`(,at . ,depth) (romacs-agent-log--where event)))
-    (if at (romacs-agent-log--flush at) (romacs-agent-log--close-stream))
-    (romacs-agent-log--put (romacs-agent-log--indent
-                            (romacs-agent-log--entry (if face (propertize text 'face face) text) kind event)
-                            depth)
-                           at)))
-
 (defun romacs-agent-log--key (command &optional map)
   "COMMAND's key in MAP (the transcript's), as `substitute-command-keys' says it."
   (substitute-command-keys (format "\\<%s>\\[%s]" (or map 'romacs-agent-log-transcript-map) command)))
@@ -677,253 +668,6 @@ for each message cost a realization each redraw (romacs#377).")
             (push (substring text at next) parts))
           (setq at next)))
       (apply #'concat (nreverse parts)))))
-
-(defun romacs-agent-log--stream-split (text)
-  "TEXT as (LEAD BODY TRAIL): the count of line breaks before its body,
-its body, and the count after."
-  (let* ((lead (or (string-match-p "[^\n]" text) (length text)))
-         (end (if (= lead (length text)) lead (string-match-p "\n*\\'" text lead))))
-    (list lead (substring text lead end) (- (length text) end))))
-
-(defun romacs-agent-log--whole-lines (text)
-  "TEXT as (LINES . REST): its whole lines without their last newline, nil
-if none ended, and the start of a line after them."
-  (if-let* ((cut (string-match-p "\n[^\n]*\\'" text)))
-      (cons (substring text 0 cut) (substring text (1+ cut)))
-    (cons nil text)))
-
-(defun romacs-agent-log--thinking-marks (body opens)
-  "BODY, thinking, in its face, each paragraph after its first opened with
-the mark, its first too if it OPENS one: none reads as the answer."
-  (propertize (let* ((mark (concat (romacs-agent-glyph 'thinking) " "))
-                     (hang (romacs-agent-glyph-hang mark)))
-                (concat (if opens mark "")
-                        ;; A paragraph's later lines hang under its first's words.
-                        (replace-regexp-in-string "\n\n?" (lambda (breaks) (concat breaks (if (= (length breaks) 2) mark hang)))
-                                                  body t t)))
-              'face 'romacs-agent-log-thinking))
-
-(defun romacs-agent-log--stream-chunk (kind first held body)
-  "What BODY, a stream's text of KIND, puts at its end after HELD line
-breaks: at most one blank line parts paragraphs, and its FIRST text,
-the entry's start, has none before it."
-  (let ((parted (cond (first "")
-                      ;; A thinking paragraph's line goes on under its words.
-                      ((and (eq kind 'thinking) (= held 1))
-                       (concat "\n" (romacs-agent-glyph-hang (concat (romacs-agent-glyph 'thinking) " "))))
-                      (t (make-string (min held 2) ?\n))))
-        (body (replace-regexp-in-string "\n\n\n+" "\n\n" body)))
-    (let ((chunk (concat parted (if (eq kind 'thinking)
-                                    (romacs-agent-log--thinking-marks body (or first (>= held 2)))
-                                  body))))
-      (when first (put-text-property 0 1 'romacs-agent-log-entry kind chunk))
-      chunk)))
-
-(defun romacs-agent-log--stream-of (kind)
-  "The stream of KIND at the end: the one there, or a new one, the other
-kind's closed."
-  (let ((stream romacs-agent-log--stream))
-    (if (and stream (eq (romacs-agent-log-stream-kind stream) kind)) stream
-      (romacs-agent-log--close-stream)
-      (setq romacs-agent-log--stream (romacs-agent-log-stream--make :kind kind)))))
-
-(defconst romacs-agent-log--thinking-preview-invis '(romacs-agent-log-thinking-all)
-  "Invisibility tags on the preview prefix and newline of a reasoning block.")
-
-(defconst romacs-agent-log--thinking-tail-invis
-  '(romacs-agent-log-thinking-body romacs-agent-log-thinking-all)
-  "Invisibility tags on the folded tail of a reasoning block.")
-
-(defconst romacs-agent-log--thinking-collapsed-invis
-  '(romacs-agent-log-thinking-body romacs-agent-log-thinking-all romacs-agent-log-thinking-collapsed)
-  "Invisibility tags on a reasoning block explicitly collapsed inline.")
-
-(defun romacs-agent-log--thinking-line-cutoff (text start end max-width)
-  "Return the character offset where line START..END of TEXT exceeds MAX-WIDTH,
-or nil when the whole line fits."
-  (let ((line (substring text start end)))
-    (when (> (string-width line) max-width)
-      (let* ((cut (truncate-string-to-width line max-width))
-             (len (length cut))
-             (word (and (< len (length line))
-                        (not (memq (aref line len) '(?\s ?\t)))
-                        (string-match "[ \t]+[^ \t]*\\'" cut)))
-             (trimmed (if (and word (> word 0)) (substring cut 0 word) cut))
-             (pos (string-trim-right trimmed "[ \t]+")))
-        (+ start (if (> (length pos) 0) (length pos) len))))))
-
-(defun romacs-agent-log--thinking-cutoff (text max-lines max-width)
-  "Return the character offset in TEXT where its reasoning summary ends,
-or nil when TEXT fits within MAX-LINES lines and MAX-WIDTH columns."
-  (let ((len (length text)) (pos 0) (lines 0) (limit (max 1 max-lines)) (cutoff nil))
-    (while (and (< pos len) (not cutoff))
-      (let* ((nl (string-search "\n" text pos))
-             (end (or nl len)))
-        (setq lines (1+ lines))
-        (cond
-         ((setq cutoff (romacs-agent-log--thinking-line-cutoff text pos end max-width)))
-         ((and nl (>= lines limit))
-          (setq cutoff nl))
-         (t (setq pos (if nl (1+ nl) len))))))
-    cutoff))
-
-(defun romacs-agent-log--apply-thinking-display ()
-  "Apply `romacs-agent-log--thinking-display' to `buffer-invisibility-spec'."
-  (setq romacs-agent-log--thinking-applied t)
-  (remove-from-invisibility-spec '(romacs-agent-log-thinking-body . t))
-  (remove-from-invisibility-spec 'romacs-agent-log-thinking-all)
-  (remove-from-invisibility-spec '(romacs-agent-log-thinking-collapsed . t))
-  (when romacs-agent-log--thinking-overrides
-    (add-to-invisibility-spec '(romacs-agent-log-thinking-collapsed . t)))
-  (pcase (or romacs-agent-log--thinking-display romacs-agent-log-thinking-display)
-    ('summary (add-to-invisibility-spec '(romacs-agent-log-thinking-body . t)))
-    ('hide (add-to-invisibility-spec 'romacs-agent-log-thinking-all))))
-
-(defun romacs-agent-log--ensure-thinking-display ()
-  "Install reasoning invisibility rules once a chat carries or toggles reasoning."
-  (unless romacs-agent-log--thinking-applied
-    (romacs-agent-log--apply-thinking-display)))
-
-(defun romacs-agent-log--stream-open (stream)
-  "Give STREAM its line at the end, a blank line apart from thinking or
-work that the agent's words follow."
-  (when (and (eq (romacs-agent-log-stream-kind stream) 'text)
-             (memq romacs-agent-log--root-kind '(thinking tool))
-             (not (romacs-agent-log--blank-p)))
-    (romacs-agent-log--put "\n"))
-  ;; Its text goes before its line's newline: the separator is never on it.
-  (let* ((thinking (eq (romacs-agent-log-stream-kind stream) 'thinking))
-         (start (copy-marker romacs-agent-log--end))
-         (nl (if thinking
-                 (progn
-                   (romacs-agent-log--ensure-thinking-display)
-                   (propertize "\n" 'romacs-agent-log-thinking t
-                               'invisible romacs-agent-log--thinking-preview-invis))
-               "\n")))
-    (romacs-agent-log--put nl)
-    (setf (romacs-agent-log-stream-start stream) start
-          (romacs-agent-log-stream-at stream) (copy-marker start t)))
-  (setq romacs-agent-log--root-kind (romacs-agent-log-stream-kind stream)))
-
-(defun romacs-agent-log--fold-thinking-stream (stream)
-  "Fold STREAM's thinking text past its summary cutoff in the buffer."
-  (let* ((start (marker-position (romacs-agent-log-stream-start stream)))
-         (at (marker-position (romacs-agent-log-stream-at stream)))
-         (cutoff (romacs-agent-log--thinking-cutoff
-                  (buffer-substring-no-properties start at)
-                  romacs-agent-log-thinking-lines romacs-agent-log-thinking-width)))
-    (when cutoff
-      (add-text-properties (+ start cutoff) at
-                           (list 'invisible romacs-agent-log--thinking-tail-invis
-                                 'romacs-agent-log-thinking-tail t))
-      (setf (romacs-agent-log-stream-thinking-folded stream) t))))
-
-(defun romacs-agent-log--stream-root (kind text &optional at)
-  "Stream TEXT of KIND at the transcript's end, tagged with transcript
-coordinate AT when given."
-  (pcase-let* ((`(,lead ,body ,trail) (romacs-agent-log--stream-split text))
-               (stream (romacs-agent-log--stream-of kind))
-               (held (+ (romacs-agent-log-stream-held stream) lead)))
-    (if (string-empty-p body)
-        (setf (romacs-agent-log-stream-held stream) held)
-      (let* ((first (not (romacs-agent-log-stream-start stream)))
-             (chunk (romacs-agent-log--stream-chunk kind first held body))
-             (thinking (eq kind 'thinking)))
-        (when at (put-text-property 0 (length chunk) 'romacs-agent-log-at at chunk))
-        (when thinking
-          (add-text-properties 0 (length chunk)
-                               (if (romacs-agent-log-stream-thinking-folded stream)
-                                   (list 'romacs-agent-log-thinking t
-                                         'romacs-agent-log-thinking-tail t
-                                         'invisible romacs-agent-log--thinking-tail-invis)
-                                 (list 'romacs-agent-log-thinking t
-                                       'invisible romacs-agent-log--thinking-preview-invis))
-                               chunk))
-        (when first (romacs-agent-log--stream-open stream))
-        (romacs-agent-log--writing
-          (save-excursion (goto-char (romacs-agent-log-stream-at stream))
-                          (insert (romacs-agent-log--sealed chunk)))
-          (when (and thinking (not (romacs-agent-log-stream-thinking-folded stream)))
-            (romacs-agent-log--fold-thinking-stream stream)))
-        (when (eq kind 'text) (romacs-agent-log-faces-soon))
-        (setf (romacs-agent-log-stream-held stream) trail)))))
-
-(defun romacs-agent-log--stream-under (block kind text depth)
-  "Stream TEXT of KIND under BLOCK's call, DEPTH deep, in whole lines,
-the rest held for what follows."
-  (let ((same (eq (romacs-agent-log-call-kind block) kind)))
-    (unless same (romacs-agent-log--flush block))
-    (pcase-let ((`(,lines . ,rest) (romacs-agent-log--whole-lines
-                                    (concat (if same (romacs-agent-log-call-held block) "") text))))
-      (setf (romacs-agent-log-call-kind block) kind
-            (romacs-agent-log-call-held block) rest)
-      (when lines (romacs-agent-log--under block kind lines depth)))))
-
-(defun romacs-agent-log--stream (event kind text)
-  "Stream TEXT, KIND `text' or `thinking', at the end, or under EVENT's
-parent call."
-  (pcase-let ((`(,block . ,depth) (romacs-agent-log--where event)))
-    (if block (romacs-agent-log--stream-under block kind text depth)
-      (romacs-agent-log--stream-root kind text (plist-get event :at)))))
-
-(defun romacs-agent-log--put-subagent-thinking (block rendered)
-  "Insert subagent thinking batch RENDERED under BLOCK, folding the whole run."
-  (romacs-agent-log--ensure-thinking-display)
-  (let* ((under (romacs-agent-log-call-under block))
-         (before (marker-position under))
-         (len (length rendered))
-         (body-end (if (and (> len 0) (= (aref rendered (1- len)) ?\n)) (1- len) len)))
-    (if (romacs-agent-log-call-thinking-folded block)
-        (progn
-          (add-text-properties 0 len (list 'romacs-agent-log-thinking t
-                                           'invisible romacs-agent-log--thinking-preview-invis)
-                               rendered)
-          (add-text-properties 0 body-end (list 'romacs-agent-log-thinking-tail t
-                                                'invisible romacs-agent-log--thinking-tail-invis)
-                               rendered)
-          (when (and (> before (point-min)) (get-text-property (1- before) 'romacs-agent-log-thinking))
-            (romacs-agent-log--writing
-              (add-text-properties (1- before) before (list 'romacs-agent-log-thinking-tail t
-                                                            'invisible romacs-agent-log--thinking-tail-invis))))
-          (romacs-agent-log--put rendered block))
-      (unless (romacs-agent-log-call-thinking-start block)
-        (setf (romacs-agent-log-call-thinking-start block) (copy-marker before)))
-      (add-text-properties 0 len (list 'romacs-agent-log-thinking t
-                                       'invisible romacs-agent-log--thinking-preview-invis)
-                           rendered)
-      (romacs-agent-log--put rendered block)
-      (let* ((start (marker-position (romacs-agent-log-call-thinking-start block)))
-             (after-body (1- (marker-position under)))
-             (cutoff (and (< start after-body)
-                          (romacs-agent-log--thinking-cutoff
-                           (buffer-substring-no-properties start after-body)
-                           romacs-agent-log-thinking-lines romacs-agent-log-thinking-width))))
-        (when cutoff
-          (romacs-agent-log--writing
-            (add-text-properties (+ start cutoff) after-body
-                                 (list 'romacs-agent-log-thinking-tail t
-                                       'invisible romacs-agent-log--thinking-tail-invis)))
-          (setf (romacs-agent-log-call-thinking-folded block) t))))))
-
-(defun romacs-agent-log--under (block kind text depth)
-  "Put TEXT, whole lines of KIND, under BLOCK, DEPTH deep."
-  (unless (string-blank-p text)
-    (let ((rendered (romacs-agent-log--indent
-                     (concat (propertize (replace-regexp-in-string "\n\n\n+" "\n\n" (string-trim text "\n+" "[ \t\n]+"))
-                                         'face (and (eq kind 'thinking) 'romacs-agent-log-thinking))
-                             "\n")
-                     depth)))
-      (if (eq kind 'thinking)
-          (romacs-agent-log--put-subagent-thinking block rendered)
-        (romacs-agent-log--put rendered block)))))
-
-(defun romacs-agent-log--flush (block)
-  "Put what BLOCK holds of a subagent's text under it."
-  (let ((held (romacs-agent-log-call-held block)))
-    (unless (string-empty-p held)
-      (setf (romacs-agent-log-call-held block) "")
-      (romacs-agent-log--under block (romacs-agent-log-call-kind block) held (1+ (romacs-agent-log-call-depth block)))))
-  (romacs-agent-log--close-subagent-thinking block))
 
 (provide 'romacs-agent-log-core)
 ;;; romacs-agent-log-core.el ends here

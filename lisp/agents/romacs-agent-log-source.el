@@ -3,7 +3,8 @@
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
 ;;; Commentary:
-;; Third layer of the `romacs-agent-log' DAG (core -> render -> source -> log).
+;; Fourth layer of the `romacs-agent-log' DAG
+;; (core -> blocks -> render -> source -> draft -> log).
 ;; Owns the local source implementation (`romacs-agent-log-local-source'
 ;; methods), session binding/reset helpers, journal/ring replay, imported
 ;; transcripts, segment-plan and Rust tail paging, earlier-turn loading,
@@ -16,6 +17,7 @@
 (require 'seq)
 (require 'romacs-agent-glyphs)
 (require 'romacs-agent-log-core)
+(require 'romacs-agent-log-blocks)
 (require 'romacs-agent-log-render)
 
 (defvar romacs-agent-event-functions)

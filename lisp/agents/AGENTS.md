@@ -15,8 +15,9 @@ drivers, the MCP bridge, and the chat/board UI.
   (reaping/limit recovery), `lisp/agents/romacs-agent-delegate.el`
   (delegation/messaging/queries), `lisp/agents/romacs-agent-task-read.el` (history),
   `lisp/agents/romacs-agent-tools.el` (call log, editor/options/restart, MCP),
-  chat log DAG: `lisp/agents/romacs-agent-log-core.el` -> `lisp/agents/romacs-agent-log-render.el`
-  -> `lisp/agents/romacs-agent-log-source.el` -> `lisp/agents/romacs-agent-log.el`.
+  chat log DAG: `lisp/agents/romacs-agent-log-core.el` -> `lisp/agents/romacs-agent-log-blocks.el`
+  -> `lisp/agents/romacs-agent-log-render.el` -> `lisp/agents/romacs-agent-log-source.el`
+  -> `lisp/agents/romacs-agent-log-draft.el` -> `lisp/agents/romacs-agent-log.el`.
 - Each harness lives in one driver file (`lisp/agents/romacs-agent-claude.el`,
   `lisp/agents/romacs-agent-codex.el`, `lisp/agents/romacs-agent-agy.el`)
   that owns its own `defcustom` options and calls `romacs-agent-define-harness`.
@@ -31,7 +32,7 @@ drivers, the MCP bridge, and the chat/board UI.
   `require` at the end of `lisp/agents/romacs-agent.el`.
 - All hooks in `lisp/agents/` run through `romacs-agent--run-hook` so draft
   admission defers observers (`romacs-agent-submit-admission-tests.el`).
-- Chat reasoning (`lisp/agents/romacs-agent-log-core.el`) keeps full text in
+- Chat reasoning (`lisp/agents/romacs-agent-log-blocks.el`) keeps full text in
   the buffer and folds via `buffer-invisibility-spec` (`summary`, `full`, `hide`).
 - Floating chat drafts live in `lisp/agents/romacs-agent-composer.el`; read via
   `romacs-agent-log--draft-raw` and mutate via `romacs-agent-log--edit-draft`.
