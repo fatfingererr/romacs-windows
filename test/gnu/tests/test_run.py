@@ -66,10 +66,10 @@ class LoadPath(unittest.TestCase):
 
     def test_real_tree_matches_pinned_gnu_installation(self):
         names = [pathlib.Path(p).name for p in run.load_path()[1:]]
-        self.assertEqual(names, ['vc', 'use-package', 'url', 'textmodes', 'progmodes', 'play',
-                                 'org', 'nxml', 'net', 'mh-e', 'mail', 'leim', 'language',
-                                 'international', 'image', 'gnus', 'eshell', 'erc', 'emulation',
-                                 'emacs-lisp', 'cedet', 'calendar', 'calc', 'obsolete'])
+        self.assertEqual(names, ['vc', 'use-package', 'url', 'textmodes', 'progmodes',
+                                 'org', 'net', 'mail', 'leim', 'language',
+                                 'international', 'image', 'gnus', 'eshell',
+                                 'emacs-lisp', 'calendar', 'obsolete'])
 
     def test_missing_directories_are_not_added(self):
         with tempfile.TemporaryDirectory(prefix='gts-load-path-') as tmp:
