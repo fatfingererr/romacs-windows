@@ -438,11 +438,29 @@ a switch of harness), which the run before it may have left unjournaled."
   "Update SESSION's harness workers from EVENT, for local or remote views."
   (pcase (plist-get event :type)
     ('tool (romacs-agent-ui--track-subagent session event))
-    ('task (romacs-agent-ui--track-task session event))
+    ;; A harness's notice of a task's end alone (`romacs-agent--claude-task-update').
+    ((or 'task 'task-end) (romacs-agent-ui--track-task session event))
     ('input (romacs-agent-ui--end-subagents session t nil nil))
     ('done (romacs-agent-ui--end-subagents session nil nil (plist-get event :time)))
     (_ (when (romacs-agent-ui--harness-gone-p event)
          (romacs-agent-ui--end-subagents session nil t (plist-get event :time))))))
+
+(defun romacs-agent-ui-end-workers-but (session ids)
+  "End SESSION's shown workers that run here but are not among IDS, the
+tool ids of those its own editor says still run (its service's row):
+gone with a harness stopped or replaced there, which no record says."
+  (when-let* ((table (romacs-agent-subagents session)))
+    (let ((gone nil))
+      (maphash (lambda (id row)
+                 (when (and (equal (plist-get row :state) "running") (not (plist-get row :hidden))
+                            (not (member id ids)))
+                   (push id gone)))
+               table)
+      (dolist (id gone)
+        (let ((row (gethash id table)))
+          (romacs-agent-ui--forget-task session row)
+          (puthash id (romacs-agent-ui--task-row row '(:state stopped)) table)))
+      (when gone (romacs-agent-ui--children-changed session)))))
 
 (defun romacs-agent-ui-reset-workers (session)
   "Forget SESSION's worker state before replaying it from a fresh snapshot."

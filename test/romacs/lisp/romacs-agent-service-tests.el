@@ -111,6 +111,25 @@ session ID in /p/, delegated by PARENT, its turns done through DONE."
           (should-not (gethash "other" (romacs-agent-client-rows client)))
           (should (equal (car seen) '(nil ("other")))))))))
 
+(ert-deftest romacs-agent-service-rows-list-the-running-workers ()
+  ;; A row lists the work its harness still runs in the background; put
+  ;; to sleep here, with no event its followers are sent, its next row
+  ;; lists none.
+  (let* ((romacs-agent--sessions (make-hash-table :test #'equal))
+         (romacs-agent--children (make-hash-table :test #'equal))
+         (romacs-agent-ui--children-changed (make-hash-table :test #'eq))
+         (romacs-agent-ui--children-timer 'coalesced)
+         (busy (romacs-agent-service-tests--make "busy" 'idle (float-time))))
+    (cl-letf (((symbol-function 'romacs-agent-index-unloaded) #'ignore)
+              ((symbol-function 'romacs-agent-index-one) #'ignore))
+      (romacs-agent-ui-track-workers busy '(:type task :id "t9" :state started :task "b1" :background t))
+      (romacs-agent-ui-track-workers busy '(:type task :id "t8" :state started :task "b2"))
+      (romacs-agent-ui--summarize-children busy)
+      (should (equal (gethash "workers" (romacs-agent-service-row (romacs-agent-summary "busy"))) ["t9"]))
+      (romacs-agent-ui-track-workers busy '(:type status :text "asleep"))
+      (romacs-agent-ui--summarize-children busy)
+      (should (equal (gethash "workers" (romacs-agent-service-row (romacs-agent-summary "busy"))) [])))))
+
 (ert-deftest romacs-agent-service-counts-a-new-child ()
   ;; A task delegated after the list was made: its parent's row counts it,
   ;; though only the child raised an event.

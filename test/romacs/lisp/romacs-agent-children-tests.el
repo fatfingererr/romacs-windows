@@ -231,11 +231,11 @@
     (should-not (funcall line "{\"type\":\"system\",\"subtype\":\"task_started\",\"task_id\":\"b2\",\"tool_use_id\":\"t5\",\"parent_task_id\":\"a1\",\"owned_by_subagent\":true}"))
     (should (equal (funcall line "{\"type\":\"system\",\"subtype\":\"task_updated\",\"task_id\":\"b3\",\"patch\":{\"is_backgrounded\":true}}")
                    '((:type task :task "b3" :state backgrounded))))
-    ;; Its status update ending it ends its row (:update), before its
+    ;; Its status update ending it ends its row (`task-end'), before its
     ;; notification; one that says it runs is no end.
     (dolist (status '(("completed" . completed) ("failed" . failed) ("killed" . stopped) ("stopped" . stopped)))
       (should (equal (funcall line (format "{\"type\":\"system\",\"subtype\":\"task_updated\",\"task_id\":\"b3\",\"patch\":{\"status\":\"%s\",\"end_time\":1}}" (car status)))
-                     `((:type task :task "b3" :state ,(cdr status) :update t)))))
+                     `((:type task-end :task "b3" :state ,(cdr status))))))
     (should-not (funcall line "{\"type\":\"system\",\"subtype\":\"task_updated\",\"task_id\":\"b3\",\"patch\":{\"status\":\"running\"}}"))
     (should (equal (funcall line "{\"type\":\"system\",\"subtype\":\"task_progress\",\"task_id\":\"a1\",\"tool_use_id\":\"t1\",\"description\":\"Reading\",\"last_tool_name\":\"Read\"}")
                    '((:type task :id "t1" :state progress :activity "Read"))))

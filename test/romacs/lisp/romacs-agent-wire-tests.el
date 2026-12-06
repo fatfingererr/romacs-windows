@@ -136,6 +136,26 @@ raised: each sent field as it held it, the last of them marked :last."
                       (should (romacs-agent-wire-tests--same (list key (plist-get back key))
                                                              (list key (plist-get event key))))))))))
 
+(ert-deftest romacs-agent-wire-a-task-ends-once-for-every-client ()
+  ;; Claude Code's status update ending a task, before its notification,
+  ;; is the editor's own (`task-end'): no event is sent for it, so a client
+  ;; of any version draws the task's end once, with its summary.
+  (let ((session (romacs-agent--make :id "w" :harness 'claude :state 'running :title "t"))
+        (records '("{\"type\":\"assistant\",\"message\":{\"id\":\"m\",\"content\":[{\"type\":\"tool_use\",\"id\":\"t9\",\"name\":\"Bash\",\"input\":{\"command\":\"make\"}}]}}"
+                   "{\"type\":\"system\",\"subtype\":\"task_started\",\"task_id\":\"b1\",\"tool_use_id\":\"t9\",\"description\":\"make\",\"task_type\":\"local_bash\"}"
+                   "{\"type\":\"system\",\"subtype\":\"task_updated\",\"task_id\":\"b1\",\"patch\":{\"is_backgrounded\":true}}"
+                   "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t9\",\"content\":\"in the background\"}]}}"
+                   "{\"type\":\"system\",\"subtype\":\"task_updated\",\"task_id\":\"b1\",\"patch\":{\"status\":\"completed\",\"end_time\":1}}"
+                   "{\"type\":\"system\",\"subtype\":\"task_notification\",\"task_id\":\"b1\",\"tool_use_id\":\"t9\",\"status\":\"completed\",\"summary\":\"built\"}")))
+    (let* ((raised (mapcar (lambda (json) (romacs-agent--claude-events session (json-parse-string json))) records))
+           (sent (mapcar #'romacs-agent-wire-tests--sent raised))
+           (drawn (romacs-agent-wire-tests--draw sent)))
+      (should (equal (mapcar (lambda (event) (plist-get event :type)) (nth 4 raised)) '(task-end)))
+      (should-not (nth 4 sent))
+      (should (string-match-p "completed: built" drawn))
+      (should (= (with-temp-buffer (insert drawn) (how-many "completed" (point-min) (point-max))) 1))
+      (should (equal (romacs-agent-wire-tests--draw raised) drawn)))))
+
 (ert-deftest romacs-agent-wire-claude-vector ()
   (romacs-agent-wire-tests--check 'claude romacs-agent-wire-tests--claude))
 
@@ -188,7 +208,6 @@ raised: each sent field as it held it, the last of them marked :last."
         (list :type 'tool :id "t1" :state 'failed :output "no")
         (list :type 'task :id "k" :task "k1" :state 'progress :background t :activity "reading" :summary "s" :title "T")
         (list :type 'task :id "k" :state 'backgrounded)
-        (list :type 'task :task "k1" :state 'completed :update t)
         (list :type 'done :text "ok" :error t :limit 'model :interrupted t :duration 1.5 :cost 0.25 :reason "cut")
         (list :type 'done :text "ok" :limit t)
         (list :type 'selection :from '(:model "m" :effort nil :provider "claude") :to '(:model nil :effort "high" :provider "codex"))

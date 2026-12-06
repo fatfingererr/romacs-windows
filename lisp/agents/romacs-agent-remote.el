@@ -181,6 +181,17 @@ date from it: the same record for its id each time."
   (romacs-agent-log--separator t)
   (romacs-agent-log--header-show))
 
+(defvar-local romacs-agent-remote--workers nil
+  "The tool ids of the workers the chat's session runs, as its service's
+last row said them; nil before a row that says them.")
+
+(defun romacs-agent-remote--reconcile (session)
+  "End SESSION's workers its service's last row no longer lists
+\(`romacs-agent-remote--workers'): a stop, a reap or another harness
+there ended them, which no record it sends says."
+  (when (vectorp romacs-agent-remote--workers)
+    (romacs-agent-ui-end-workers-but session (append romacs-agent-remote--workers nil))))
+
 (defun romacs-agent-remote--of (client)
   "The machine whose service CLIENT is connected to, or nil."
   (if (and romacs-agent-remote--source (eq client (romacs-agent-remote-client romacs-agent-remote--source)))
@@ -197,9 +208,14 @@ date from it: the same record for its id each time."
       (with-current-buffer buffer
         (let ((session romacs-agent-log--session))
           (pcase notice
-            (`(drawn ,units ,from) (romacs-agent-remote--drawn session units from))
+            (`(drawn ,units ,from)
+             (romacs-agent-remote--drawn session units from)
+             (romacs-agent-remote--reconcile session))
             (`(more ,units) (dolist (unit units) (romacs-agent-remote--draw-unit session unit 'live)))
-            (`(row ,_) (romacs-agent-log--separator) (romacs-agent-log--header-show))
+            (`(row ,row)
+             (setq romacs-agent-remote--workers (gethash "workers" row))
+             (romacs-agent-remote--reconcile session)
+             (romacs-agent-log--separator) (romacs-agent-log--header-show))
             (`(pending ,_)
              (when romacs-agent-log--filled (romacs-agent-log--sync-asks session))
              (romacs-agent-log--separator))

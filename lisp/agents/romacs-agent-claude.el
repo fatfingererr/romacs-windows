@@ -282,14 +282,14 @@ the end each is.")
 
 (defun romacs-agent--claude-task-update (task patch)
   "The events of task TASK's status update PATCH: moved to the
-background, or ended.  An end is said with :update, for the workers'
-rows: it comes before the task's own notification, which the transcript
-draws with its summary."
+background (`task'), or ended (`task-end').  An end comes before the
+task's own notification, which the transcript draws with its summary:
+it is the workers' rows' alone, and no client is sent it."
   (when (and task (hash-table-p patch))
     (let ((end (cdr (assoc (gethash "status" patch) romacs-agent--claude-task-ends))))
       (delq nil (list (and (eq (gethash "is_backgrounded" patch) t)
                            (list :type 'task :task task :state 'backgrounded))
-                      (and end (list :type 'task :task task :state end :update t)))))))
+                      (and end (list :type 'task-end :task task :state end)))))))
 
 (defun romacs-agent--claude-task-says (line)
   "What LINE, a task's notice, says of it: started (in the background or

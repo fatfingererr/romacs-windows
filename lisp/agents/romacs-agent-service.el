@@ -354,7 +354,15 @@ counted where the rows are kept."
    "cost" (romacs-agent-service--number (romacs-agent-summary-cost summary))
    "context_used" (romacs-agent-service--number (romacs-agent-summary-context-used summary))
    "context_window" (romacs-agent-service--number (romacs-agent-summary-context-window summary))
+   "workers" (romacs-agent-service--workers summary)
    "children" 0))
+
+(defun romacs-agent-service--workers (summary)
+  "The tool ids of the harness's own workers SUMMARY shows running: a
+client following the session ends any other it shows running."
+  (vconcat (cl-loop for row in (romacs-agent-summary-children-rows summary)
+                    when (and (stringp (plist-get row :tool)) (equal (plist-get row :state) "running"))
+                    collect (plist-get row :tool))))
 
 (defun romacs-agent-service--parent (row)
   (let ((parent (and row (gethash "parent" row)))) (and (stringp parent) parent)))
