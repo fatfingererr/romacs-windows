@@ -406,11 +406,8 @@ folded yet."
           :journal-start 0
           :cwd (gethash "cwd" manifest) :title (gethash "title" manifest)
           ;; Earlier records named a session "<dir> <id>": generated.
-          :title-auto (let ((auto (gethash "titleAuto" manifest :absent)))
-                        (if (eq auto :absent)
-                            (string-suffix-p (romacs-agent--short (gethash "id" manifest))
-                                             (or (gethash "title" manifest) ""))
-                          (eq auto t)))
+          :title-auto (romacs-agent--title-auto-of (gethash "titleAuto" manifest :absent)
+                                                   (gethash "id" manifest) (gethash "title" manifest))
           :dir dir :unit (gethash "unit" manifest)
           :seen-seq (let ((seen (gethash "seenSeq" manifest))) (and (integerp seen) seen))
           :settled-seq (let ((settled (gethash "settledSeq" manifest))) (and (integerp settled) settled))

@@ -674,5 +674,27 @@ journals what its harness writes."
             (should (cl-every (lambda (event) (eq (plist-get event :type) 'tool-output))
                               (romacs-agent--codex-events session (gethash "out" record))))))))))
 
+(ert-deftest romacs-agent-codex-thread-title-notifications ()
+  (let ((session (romacs-agent--make :id "cx-title" :harness 'codex :title "proj cx" :title-auto 'prompt)))
+    (should (equal (romacs-agent--codex-events
+                    session (romacs-mcp--object "method" "thread/name/updated"
+                                                "params" (romacs-mcp--object "threadId" "t1" "threadName" "Fix Parser")))
+                   '((:type title :title "Fix Parser"))))
+    (should-not (romacs-agent--codex-events
+                 session (romacs-mcp--object "method" "thread/name/updated"
+                                             "params" (romacs-mcp--object "threadId" "t1" "threadName" :null))))
+    (should (equal (romacs-agent--codex-events
+                    session (romacs-mcp--object "method" "thread/started"
+                                                "params" (romacs-mcp--object "thread" (romacs-mcp--object "id" "t1" "name" "Started Name"))))
+                   '((:type title :title "Started Name"))))
+    (should-not (romacs-agent--codex-events
+                 session (romacs-mcp--object "method" "thread/started"
+                                             "params" (romacs-mcp--object "thread" (romacs-mcp--object "id" "t1" "name" :null)))))
+    (let ((events (romacs-agent--codex-events
+                   session (romacs-mcp--object "id" "thread/resume:1"
+                                               "result" (romacs-mcp--object "thread" (romacs-mcp--object "id" "t1" "name" "Resumed Name")
+                                                                            "model" "gpt-5")))))
+      (should (member '(:type title :title "Resumed Name") events)))))
+
 (provide 'romacs-agent-codex-tests)
 ;;; romacs-agent-codex-tests.el ends here

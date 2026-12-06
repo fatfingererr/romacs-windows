@@ -628,6 +628,21 @@ other; empty for none."
       (setq lines (cdr lines)))
     (or (car lines) "")))
 
+(defun romacs-agent--title-auto-json (value)
+  "Encode `romacs-agent-title-auto' VALUE for `manifest.json'."
+  (cond ((eq value t) t)
+        ((memq value '(prompt harness)) (symbol-name value))
+        (t :false)))
+
+(defun romacs-agent--title-auto-of (raw id title)
+  "Decode manifest `titleAuto' RAW for session ID and TITLE."
+  (pcase raw
+    (:absent (string-suffix-p (romacs-agent--short id) (or title "")))
+    ('t t)
+    ("prompt" 'prompt)
+    ("harness" 'harness)
+    (_ nil)))
+
 (defun romacs-agent-activity-seq (session)
   "The seq of SESSION's last turn activity: its last prompt or turn end."
   (max (or (romacs-agent-input-seq session) 0) (romacs-agent-done-seq session)))

@@ -1259,10 +1259,7 @@ message with words, as Codex's: `:reply-msg', else an open message (live load)."
                (next (copy-sequence state)))
           (cl-loop for (k v) on patch by #'cddr do (setq next (plist-put next k v)))
           (cons (cons (list :type 'handshake :state patch)
-                      (mapcar (lambda (entry)
-                                (list :type 'task :id (car entry)
-                                      :state (cdr (assoc (car entry) settled))
-                                      :subagent t))
+                      (mapcar (lambda (entry) (list :type 'task :id (car entry) :state (cdr (assoc (car entry) settled)) :subagent t))
                               done))
                 next))))))
 
@@ -1301,7 +1298,10 @@ message with words, as Codex's: `:reply-msg', else an open message (live load)."
             ("plan"
              (when-let* ((entries (romacs-agent--value (gethash "entries" update))) ((vectorp entries)))
                (list (list :type 'status :text (romacs-agent--agy-plan-status entries (plist-get ctx :marks))))))
-            ((or "available_commands_update" "session_info_update" "user_message_chunk") nil)
+            ("session_info_update"
+             (when-let* ((title (romacs-agent--agy-non-blank (romacs-agent--value (gethash "title" update)))))
+               (list (list :type 'title :title title))))
+            ((or "available_commands_update" "user_message_chunk") nil)
             (_ (list (list :type 'unknown :raw update :method kind))))))
     (append settled-events body)))
 

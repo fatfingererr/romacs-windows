@@ -136,7 +136,8 @@ Replay copies share a path with the recorded session and leave it alone."
 (defun romacs-agent--update-manifest (session &optional then)
   "Write SESSION's title back to its manifest.
 THEN, when given, is called once written."
-  (romacs-agent--manifest-put session "title" (romacs-agent-title session) "titleAuto" :false)
+  (romacs-agent--manifest-put session "title" (romacs-agent-title session)
+                              "titleAuto" (romacs-agent--title-auto-json (romacs-agent-title-auto session)))
   (when then (funcall then)))
 
 (defun romacs-agent--record-echo (session input)
