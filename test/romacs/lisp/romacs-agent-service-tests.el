@@ -642,8 +642,9 @@ session ID in /p/, delegated by PARENT, its turns done through DONE."
     (should-not romacs-agent-service--peers)))
 
 (ert-deftest romacs-agent-service-projects-fold-worktrees ()
-  "A linked worktree is its main checkout's project; a directory gone is
-none; a plain or remote one is itself."
+  "A directory in a repository is its top's project, in a linked worktree
+its main checkout's; a directory gone is none; a plain or remote one is
+itself."
   (let* ((root (make-temp-file "romacs-projects" t))
          (main (expand-file-name "main" root))
          (tree (expand-file-name "trees/wt" root))
@@ -652,12 +653,14 @@ none; a plain or remote one is itself."
         (progn
           (make-directory admin t)
           (make-directory (expand-file-name "sub" tree) t)
+          (make-directory (expand-file-name "lisp" main))
           (make-directory (expand-file-name "plain" root))
           (write-region "../..\n" nil (expand-file-name "commondir" admin))
           (write-region (format "gitdir: %s\n" admin) nil (expand-file-name ".git" tree))
           (should (equal (romacs-agent-service--project-of tree) main))
           (should (equal (romacs-agent-service--project-of (concat tree "/sub/")) main))
           (should (equal (romacs-agent-service--project-of (concat main "/")) main))
+          (should (equal (romacs-agent-service--project-of (expand-file-name "lisp" main)) main))
           (should (equal (romacs-agent-service--project-of (expand-file-name "plain" root))
                          (expand-file-name "plain" root)))
           (should-not (romacs-agent-service--project-of (expand-file-name "gone" root)))
