@@ -1158,3 +1158,36 @@ fn r2_5_ielm_change_working_buffer_updates_status_bar() {
     let after = bar(&mut vm).text.utf8;
     assert!(after.contains("on ielm-w2"), "ielm-change-working-buffer must invalidate cached mode-line-process: {after:?}");
 }
+
+#[test]
+fn status_bar_omits_ignored_recursive_depth_and_pads_brackets() {
+    let mut vm = romacs_lines();
+    eval(&mut vm, "(progn (defvar romacs-status-bar-ignore-recursive-depth 0)
+        (setq romacs--command-loop-level 1 romacs-status-bar-ignore-recursive-depth 1))");
+    let hidden = bar(&mut vm);
+    assert!(!hidden.text.utf8.contains("[]"), "ignored recursive depth should hide brackets: {:?}", hidden.text.utf8);
+    assert!(hidden.marks.segments.iter().all(|s| s.name != "state"), "no empty state pill when only ignored recursion is active");
+
+    eval(&mut vm, "(overwrite-mode 1)");
+    let with_ovr = bar(&mut vm);
+    assert!(!with_ovr.text.utf8.contains("[]"), "ignored recursive depth must still omit brackets with overwrite: {:?}", with_ovr.text.utf8);
+    assert!(with_ovr.marks.segments.iter().any(|s| s.name == "state"), "overwrite state segment must remain visible: {:?}", with_ovr.marks.segments);
+
+    eval(&mut vm, "(progn (overwrite-mode -1) (start-kbd-macro nil))");
+    let with_macro = bar(&mut vm);
+    assert!(!with_macro.text.utf8.contains("[]"), "ignored recursive depth must still omit brackets during kbd macro: {:?}", with_macro.text.utf8);
+    assert!(with_macro.marks.segments.iter().any(|s| s.name == "state"), "kbd-macro state segment must remain visible");
+
+    eval(&mut vm, "(progn (end-kbd-macro) (setq romacs--command-loop-level 2 romacs-status-bar-ignore-recursive-depth 1))");
+    let genuine = bar(&mut vm).text.utf8;
+    assert!(genuine.contains(" [] "), "genuine recursive edit above ignored depth renders padded brackets without force-mode-line-update: {genuine:?}");
+
+    eval(&mut vm, "(setq romacs--command-loop-level 1 romacs-status-bar-ignore-recursive-depth 1)");
+    let unwound = bar(&mut vm);
+    assert!(!unwound.text.utf8.contains("[]"), "unwinding nested recursive edit must clear cached brackets immediately: {:?}", unwound.text.utf8);
+    assert!(unwound.marks.segments.iter().all(|s| s.name != "state"), "unwound state pill must clear immediately");
+
+    eval(&mut vm, "(setq romacs--command-loop-level 6 romacs-status-bar-ignore-recursive-depth 0)");
+    let deep = bar(&mut vm).text.utf8;
+    assert!(deep.contains(" ... "), "deep recursive edit renders padded ellipsis without force-mode-line-update: {deep:?}");
+}

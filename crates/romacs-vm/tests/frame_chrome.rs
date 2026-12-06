@@ -519,3 +519,16 @@ fn a_passive_child_frame_leaves_the_focus_edge_on_the_pane() {
     assert_eq!(vm.frame_snapshot(1216, 876).unwrap().children.len(), 1, "the layer shows");
     assert_eq!(chrome(&mut vm).selected, w2);
 }
+
+#[test]
+fn child_frame_snapshot_carries_own_cursor_color_without_touching_root() {
+    let (mut vm, _w2) = split_session();
+    eval(&mut vm, "(set-frame-parameter root 'cursor-color \"#dc8a78\")");
+    eval(&mut vm, "(setq c1 (romacs--create-frame `((parent-frame . ,root) (cursor-color . \"#8839ef\") (width . 30) (height . 2) (left . 10) (top . 10))))");
+    eval(&mut vm, "(setq c2 (romacs--create-frame `((parent-frame . ,root) (width . 30) (height . 2) (left . 50) (top . 10))))");
+    let snap = vm.frame_snapshot(1216, 876).unwrap();
+    assert_eq!(snap.chrome.cursor, Some([0xdc, 0x8a, 0x78]));
+    assert_eq!(snap.children.len(), 2);
+    assert!(snap.children.iter().any(|c| c.cursor_color == Some([0x88, 0x39, 0xef])));
+    assert!(snap.children.iter().any(|c| c.cursor_color.is_none()));
+}

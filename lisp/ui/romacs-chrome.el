@@ -64,6 +64,9 @@ windows.  Setting it moves the bar at once."
   :initialize #'custom-initialize-default
   :set #'romacs-chrome--set)
 
+(defvar romacs-status-bar-ignore-recursive-depth 0
+  "Number of active internal recursive edits omitted from the `state' segment.")
+
 (defcustom romacs-pane-dim 0.12
   "How far the panes other than the selected one are blended toward the
 frame background, from 0 to 0.3."
@@ -288,21 +291,28 @@ theme's or user's tokens change."
       (romacs-style . ,(romacs-style--wire style)))))
 
 (defvar romacs-classic-chrome)
+(defvar romacs-chrome--last-dim nil
+  "Last effective `romacs-pane-dim' published by `romacs-chrome-apply'.")
 
 (defun romacs-chrome-apply (&rest _)
   "Apply the chrome options and the style in force to the root frame, on a
 window system only."
   (setq romacs-style--resolved (romacs-style-resolve))
-  (let ((frame (romacs-chrome--root-frame)))
+  (let* ((frame (romacs-chrome--root-frame))
+         (classic (bound-and-true-p romacs-classic-chrome))
+         (params (romacs-chrome--parameters classic))
+         (next-dim (cdr (assq 'romacs-pane-dim params))))
     (when (window-system frame)
-      (let ((classic (bound-and-true-p romacs-classic-chrome)))
-        ;; The bar is the mode line, in every look (VM2-STATUS-BAR).
-        (modify-frame-parameters frame `((romacs-status-bar-lines . 1)
-                                         (romacs-status-bar-position . ,romacs-status-bar-position)
-                                         ,@(romacs-chrome--parameters classic)))
-        ;; Toasts shown keep clear of where the bar is now.
-        (when (and (bound-and-true-p romacs-layer--toasts) (fboundp 'romacs-layer--toast-stack))
-          (romacs-layer--toast-stack))))))
+      ;; The bar is the mode line, in every look (VM2-STATUS-BAR).
+      (modify-frame-parameters frame `((romacs-status-bar-lines . 1)
+                                       (romacs-status-bar-position . ,romacs-status-bar-position)
+                                       ,@params))
+      ;; Toasts shown keep clear of where the bar is now.
+      (when (and (bound-and-true-p romacs-layer--toasts) (fboundp 'romacs-layer--toast-stack))
+        (romacs-layer--toast-stack)))
+    (unless (equal romacs-chrome--last-dim next-dim)
+      (setq romacs-chrome--last-dim next-dim)
+      (run-hooks 'romacs-chrome-faces-functions))))
 
 (defun romacs-chrome--style-sync (&rest _)
   "Publish the style in force, if it changed: once a theme's faces are

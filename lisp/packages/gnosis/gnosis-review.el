@@ -286,18 +286,76 @@ PROPERTIES take precedence over the common ones.  Do nothing unless
                      :t-ms (gnosis-review--now-ms)))
        "Gnosis review event"))))
 
-(defface gnosis-face-header-count
-  '((t :inherit bold))
-  "Face for the number of themata reviewed in the review header.
-The slash and the batch's total are dim (`shadow').")
+(defface gnosis-face-header-count '((t :inherit bold))
+  "Face for the reviewed count in the review header.")
+(defface gnosis-face-header-total '((t :inherit shadow))
+  "Face for the slash and total in the review header, with >= 4.5:1 contrast.")
+
+(defun gnosis-review--blend-linear (src over alpha)
+  "Composite sRGB hex SRC under OVER at opacity ALPHA in linear sRGB."
+  (if (<= alpha 0.0) src
+    (let* ((a (min 1.0 (max 0.0 (float alpha))))
+           (to-lin (lambda (c) (if (<= c 0.04045) (/ c 12.92) (expt (/ (+ c 0.055) 1.055) 2.4))))
+           (to-srgb (lambda (l)
+                      (round (* 255.0 (min 1.0 (max 0.0
+                        (if (<= l 0.0031308) (* 12.92 l) (- (* 1.055 (expt l (/ 1.0 2.4))) 0.055))))))))
+           (ch (lambda (hex i) (/ (float (string-to-number (substring hex i (+ i 2)) 16)) 255.0))))
+      (apply #'format "#%02x%02x%02x"
+             (mapcar (lambda (i)
+                       (funcall to-srgb (+ (* (- 1.0 a) (funcall to-lin (funcall ch src i)))
+                                           (* a (funcall to-lin (funcall ch over i))))))
+                     '(1 3 5))))))
+
+(defun gnosis-review--header-total-color (raw act-bg inact-bg frame-bg dim &optional floor)
+  "Return a color from RAW clearing FLOOR (4.55) on active and dimmed headers."
+  (let* ((min-cr (or floor 4.55))
+         (eff-bg (gnosis-review--blend-linear inact-bg frame-bg dim))
+         (score (lambda (c)
+                  (min (romacs-color-contrast c act-bg)
+                       (romacs-color-contrast (gnosis-review--blend-linear c frame-bg dim) eff-bg))))
+         (base (romacs-color-legible raw act-bg min-cr)))
+    (if (>= (funcall score base) min-cr) base
+      (let* ((target (if (>= (funcall score "#000000") (funcall score "#ffffff"))
+                         "#000000" "#ffffff"))
+             (lo 0.0) (hi 1.0) (best target))
+        (dotimes (_ 12)
+          (let* ((mid (* 0.5 (+ lo hi)))
+                 (cand (romacs-color-mix base target mid)))
+            (if (>= (funcall score cand) min-cr) (setq best cand hi mid) (setq lo mid))))
+        best))))
 
 (defun gnosis-review--derive-header-face (&rest _)
-  "Keep `gnosis-face-header-count' in primary foreground across inactive headers."
+  "Keep review header faces legible across active and dimmed inactive headers."
   (when-let* ((fg (face-foreground 'default nil t))
               ((and (stringp fg) (not (string-prefix-p "unspecified" fg)))))
-    (let ((spec `((t :inherit bold :foreground ,fg))))
-      (unless (equal spec (get 'gnosis-face-header-count 'face-defface-spec))
-        (face-spec-set 'gnosis-face-header-count spec 'face-defface-spec)))))
+    (let* ((hex (lambda (c) (and (fboundp 'romacs-color-hex) c (romacs-color-hex c))))
+           (frame-bg (funcall hex (face-background 'default nil t)))
+           (act-bg (or (funcall hex (face-background 'header-line nil t)) frame-bg))
+           (inact-bg (or (and (facep 'header-line-inactive)
+                              (funcall hex (face-background 'header-line-inactive nil t)))
+                         act-bg))
+           (dim (let* ((root (if (fboundp 'romacs-chrome--root-frame)
+                                 (romacs-chrome--root-frame) (selected-frame)))
+                       (fdim (and (frame-live-p root) (frame-parameter root 'romacs-pane-dim)))
+                       (odim (and (boundp 'romacs-pane-dim) romacs-pane-dim)))
+                  (cond ((numberp fdim) (float fdim))
+                        ((numberp odim) (float odim))
+                        (t 0.0))))
+           (fhex (funcall hex fg))
+           (raw (or (face-foreground 'shadow nil t) fg))
+           (shex (funcall hex raw))
+           (cnt (if (and act-bg inact-bg frame-bg fhex (fboundp 'romacs-color-legible))
+                    (gnosis-review--header-total-color fhex act-bg inact-bg frame-bg dim 4.6)
+                  fg))
+           (tot (if (and act-bg inact-bg frame-bg shex (fboundp 'romacs-color-legible))
+                    (gnosis-review--header-total-color shex act-bg inact-bg frame-bg dim 4.55)
+                  raw))
+           (cspec `((t :inherit bold :foreground ,cnt)))
+           (tspec `((t :foreground ,tot))))
+      (unless (equal cspec (get 'gnosis-face-header-count 'face-defface-spec))
+        (face-spec-set 'gnosis-face-header-count cspec 'face-defface-spec))
+      (unless (equal tspec (get 'gnosis-face-header-total 'face-defface-spec))
+        (face-spec-set 'gnosis-face-header-total tspec 'face-defface-spec)))))
 
 (add-hook 'romacs-chrome-faces-functions #'gnosis-review--derive-header-face)
 (gnosis-review--derive-header-face)
@@ -305,11 +363,9 @@ The slash and the batch's total are dim (`shadow').")
 (defun gnosis-review--header-line ()
   "Return centered header string derived from `gnosis-review--state'."
   (when gnosis-review--state
-    (let ((reviewed (gnosis-review-state-reviewed gnosis-review--state))
-          (total (gnosis-review-state-total gnosis-review--state)))
-      (gnosis-center-string
-       (concat (propertize (number-to-string reviewed) 'face 'gnosis-face-header-count)
-               (propertize (format " / %d" total) 'face 'shadow))))))
+    (gnosis-center-string
+     (concat (propertize (number-to-string (gnosis-review-state-reviewed gnosis-review--state)) 'face 'gnosis-face-header-count)
+             (propertize (format " / %d" (gnosis-review-state-total gnosis-review--state)) 'face 'gnosis-face-header-total)))))
 
 (defun gnosis-review--setup-buffer (themata &optional mode)
   "Create or reset the review buffer for THEMATA.

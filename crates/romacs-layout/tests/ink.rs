@@ -50,7 +50,7 @@ fn layer(window: WindowSnapshot, border: u32, radius: u32) -> ChildFrameSnapshot
     let (left, right) = window.chrome.insets();
     ChildFrameSnapshot { id: 2, x: 30, y: 5, width: window.width + left + right + 2 * border, height: window.height + 2 * border, border, border_color: [0; 3],
         background: [20; 3], background_alpha: 1.0, windows: vec![PlacedWindowSnapshot { buffer_id: None, x: border + left, y: border, snapshot: window }],
-        selection: None, radius, glow: None, shadow: false, outline: None }
+        selection: None, radius, glow: None, shadow: false, outline: None, cursor_color: None }
 }
 
 #[test]
@@ -133,4 +133,26 @@ fn face_paint_keeps_the_text_area() {
     for glyph in &text { assert_eq!(glyph.clip_rect(), area, "{glyph:?}"); }
     let ink = clip_of(&frame, 1, '\u{1F1D}');
     assert_eq!((ink.x, ink.x + ink.width), (1.0, 115.0), "{ink:?}");
+}
+
+#[test]
+fn child_frame_cursor_color_overrides_root_and_falls_back() {
+    use romacs_display_protocol::Color;
+    let mut engine = romacs_layout::LayoutEngine::new().unwrap();
+    let root_color = Color::from_pixel(0xdc8a78);
+    let child_rgb = [0x88, 0x39, 0xef];
+    let child_color = Color::from_pixel(0x8839ef);
+    let mut child = layer(window(3, "hello", 0), 10, 8);
+    child.cursor_color = Some(child_rgb);
+    let snap = root(240, vec![placed(0, window(1, "root", 0))], vec![child]);
+    let (children, _) = engine.layout_children(&snap, 1, Some((3, root_color))).unwrap();
+    let active = children[0].window_cursors.iter().find(|c| c.active).expect("active child cursor");
+    assert_eq!(active.color, child_color);
+
+    let mut fallback = layer(window(3, "hello", 0), 10, 8);
+    fallback.cursor_color = None;
+    let snap_fb = root(240, vec![placed(0, window(1, "root", 0))], vec![fallback]);
+    let (children_fb, _) = engine.layout_children(&snap_fb, 2, Some((3, root_color))).unwrap();
+    let active_fb = children_fb[0].window_cursors.iter().find(|c| c.active).expect("fallback child cursor");
+    assert_eq!(active_fb.color, root_color);
 }

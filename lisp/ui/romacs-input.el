@@ -314,7 +314,6 @@ BUFFER defaults to the current buffer."
   (let* ((frame (romacs-input-session-frame session))
          (root (romacs-input--session-root session win frame))
          (return-p (romacs-input-should-return-focus-p nil (selected-frame) frame)))
-    (romacs-input--release-root-cursor root session)
     (romacs-input--hide-frame frame)
     (setf (romacs-input-session-window session) win
           (romacs-input-session-open-p session) nil
@@ -347,9 +346,9 @@ BUFFER defaults to the current buffer."
          (rim (or (and (romacs-input-session-rim-fn session)
                        (funcall (romacs-input-session-rim-fn session)))
                   'romacs-layer-glow))
-         (sig (list edges geom rim))
-         (changed (or force (not (romacs-input-visible-p session))
-                      (not (equal sig (romacs-input-session-last-geom session))))))
+          (sig (list edges geom rim))
+          (changed (or force (not (romacs-input-visible-p session))
+                       (not (equal sig (romacs-input-session-last-geom session))))))
     (setf (romacs-input-session-window session) win
           (romacs-input-session-suspended-p session) nil
           (romacs-input-session-last-geom session) sig)
@@ -362,7 +361,6 @@ BUFFER defaults to the current buffer."
                     :parameters (romacs-input--frame-parameters rim))))
         (setf (romacs-input-session-frame session) frame)
         (when (frame-live-p frame)
-          (romacs-input--claim-root-cursor root session)
           (set-window-margins (frame-root-window frame) 1 1)))
       (if (> (plist-get geom :header) 0)
           (romacs-input-refresh-header session)
@@ -418,7 +416,6 @@ When INITIAL-TEXT is a character or string, insert it at the end of BUFFER."
       (setf (romacs-input-session-open-p session) nil
             (romacs-input-session-suspended-p session) nil
             (romacs-input-session-last-geom session) nil)
-      (romacs-input--release-root-cursor root session)
       (romacs-input--hide-frame frame)
       (when return-p
         (romacs-input--restore-focus (romacs-input-session-owner session) win root))
@@ -445,7 +442,6 @@ When INITIAL-TEXT is a character or string, insert it at the end of BUFFER."
             (romacs-input-session-pending-pill-p session) nil
             (romacs-input-session-suspended-p session) nil)
       (setq romacs-input--sessions (delq session romacs-input--sessions))
-      (romacs-input--release-root-cursor root session)
       (romacs-input--detach-buffer session)
       (romacs-input--hide-frame frame)
       (romacs-input--hide-frame (romacs-input-session-pill-frame session))
@@ -488,6 +484,16 @@ When INITIAL-TEXT is a character or string, insert it at the end of BUFFER."
                (win (and (window-live-p kept) (eq (window-buffer kept) owner) kept)))
           (romacs-input-sync-pill s win))))))
   (romacs-input--sync-hooks))
+
+(defun romacs-input--refresh-session-cursors (&rest _)
+  "Refresh child-frame `cursor-color' on open sessions after face changes."
+  (when-let* ((cursor (romacs-input--cursor-color)))
+    (dolist (s romacs-input--sessions)
+      (let ((frame (romacs-input-session-frame s)))
+        (when (frame-live-p frame)
+          (set-frame-parameter frame 'cursor-color cursor))))))
+
+(add-hook 'romacs-chrome-faces-functions #'romacs-input--refresh-session-cursors 10)
 
 (provide 'romacs-input)
 ;;; romacs-input.el ends here
