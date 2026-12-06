@@ -15,8 +15,16 @@
 (require 'cl-lib)
 (require 'vc-git)
 
+(declare-function vc-git--log-ref "vc-git-log" (text))
+(declare-function vc-git-review-main-root "vc-git-review" (root))
+
 (defcustom vc-git-status-log-limit 50
   "The most unpushed or unpulled commits a status buffer lists."
+  :type 'natnum
+  :version "31.1")
+
+(defcustom vc-git-status-recent-limit 10
+  "The most recent commits a status buffer lists."
   :type 'natnum
   :version "31.1")
 
@@ -90,6 +98,18 @@ on disk has an entry in each."
               (list :id id :subject (string-join subject "\x1f"))))
           (split-string text "\n" t)))
 
+(defun vc-git-status-parse-commits (text)
+  "TEXT, `git log' lines of ID US SHORT US REFS US AUTHOR US TIME US SUBJECT,
+as (:id :short :refs :author :time :subject) plists."
+  (mapcar (lambda (line)
+            (pcase-let ((`(,id ,short ,refs ,author ,time . ,subject) (split-string line "\x1f")))
+              (list :id id :short short
+                    :refs (mapcar #'vc-git--log-ref (split-string (or refs "") ", " t))
+                    :author author
+                    :time (and time (not (string-empty-p time)) (string-to-number time))
+                    :subject (string-join subject "\x1f"))))
+          (split-string text "\n" t)))
+
 (defun vc-git-status-parse-stashes (text)
   "TEXT, `git stash list' lines of NAME US ID US SUBJECT, as (:name :id
 :subject) plists."
@@ -97,6 +117,54 @@ on disk has an entry in each."
             (pcase-let ((`(,name ,id . ,subject) (split-string line "\x1f")))
               (list :name name :id id :subject (string-join subject "\x1f"))))
           (split-string text "\n" t)))
+
+(defun vc-git-status-parse-timed-stashes (text)
+  "TEXT, `git stash list' lines of NAME US ID US TIME US SUBJECT, as
+\(:name :id :time :subject) plists."
+  (mapcar (lambda (line)
+            (pcase-let ((`(,name ,id ,time . ,subject) (split-string line "\x1f")))
+              (list :name name :id id
+                    :time (and time (not (string-empty-p time)) (string-to-number time))
+                    :subject (string-join subject "\x1f"))))
+          (split-string text "\n" t)))
+
+(defun vc-git-status-parse-describe (text)
+  "TEXT, `git describe --tags --long' output, as (:name TAG :distance N), or nil."
+  (let ((trimmed (string-trim text)))
+    (when (string-match "\\`\\(.+\\)-\\([0-9]+\\)-g[0-9a-f]+\\'" trimmed)
+      (list :name (match-string 1 trimmed) :distance (string-to-number (match-string 2 trimmed))))))
+
+(defun vc-git-status-parse-numstat (text)
+  "TEXT, `git diff --numstat -z' output, as a hash table from path to
+\(:added N :deleted M :binary BOOL)."
+  (let ((tokens (split-string text "\0"))
+        (table (make-hash-table :test #'equal)))
+    (while tokens
+      (let ((token (pop tokens)))
+        (unless (string-empty-p token)
+          (pcase-let* ((`(,added ,deleted . ,rest) (split-string token "\t"))
+                       (path (string-join rest "\t")))
+            (when (string-empty-p path)
+              (pop tokens)
+              (setq path (pop tokens)))
+            (when (and path (not (string-empty-p path)))
+              (puthash path
+                       (if (equal added "-")
+                           (list :added 0 :deleted 0 :binary t)
+                         (list :added (string-to-number added)
+                               :deleted (string-to-number deleted) :binary nil))
+                       table))))))
+    table))
+
+(defun vc-git--status-attach-stats (files unstaged staged)
+  "FILES with :added, :deleted and :binary from UNSTAGED and STAGED tables."
+  (mapcar (lambda (entry)
+            (let* ((table (pcase (plist-get entry :section)
+                            ('unstaged unstaged)
+                            ('staged staged)))
+                   (stat (and table (gethash (plist-get entry :file) table))))
+              (if stat (append entry stat) entry)))
+          files))
 
 (defun vc-git--status-git-dir (root)
   "ROOT's own git directory: its .git, or where a linked worktree's .git
@@ -126,62 +194,112 @@ or nil when git fails: no upstream, no HEAD yet.  Return a stopper."
                  (lambda (out _error)
                    (funcall join index (and out (with-current-buffer out (funcall parse (buffer-string)))) nil))))
 
+(defconst vc-git--status-commit-format "%H%x1f%h%x1f%D%x1f%aN%x1f%at%x1f%s"
+  "Format of commit records read for status buffers.")
+
 (defconst vc-git--status-queries
-  ["git status" "git log (HEAD)" "git stash list" "git log (unpushed)" "git log (unpulled)"]
+  ["git status" "git log (HEAD)" "git stash list" "git log (unpushed)"
+   "git log (unpulled)" "git describe" "git log (upstream)" "git diff --numstat"]
   "What each of a status read's gits is called while it is waited on.")
+
+(defun vc-git--status-fetch-stats (root files add-stop on-start done)
+  "Fetch unstaged and staged numstats for FILES in ROOT.
+Call ON-START when any diff starts, ADD-STOP for each stopper, and DONE
+once with (UNSTAGED . STAGED) hash tables."
+  (let* ((u-p (seq-some (lambda (f) (eq (plist-get f :section) 'unstaged)) files))
+         (s-p (seq-some (lambda (f) (eq (plist-get f :section) 'staged)) files))
+         (count (+ (if u-p 1 0) (if s-p 1 0))))
+    (if (zerop count)
+        (funcall done (cons nil nil))
+      (let* ((unstaged nil) (staged nil) (left count) (finished nil) (local-stops nil)
+             (finish (lambda (res) (unless finished (setq finished t) (funcall done res))))
+             (step (lambda (which table)
+                     (if (eq which 'u) (setq unstaged table) (setq staged table))
+                     (when (zerop (cl-decf left)) (funcall finish (cons unstaged staged)))))
+             (run (lambda (which args)
+                    (let ((s (vc-git--async root args
+                                            (lambda (out _err)
+                                              (funcall step which (and out (with-current-buffer out
+                                                                             (vc-git-status-parse-numstat (buffer-string)))))))))
+                      (push s local-stops)
+                      (funcall add-stop s)))))
+        (funcall on-start)
+        (condition-case nil
+            (progn
+              (when u-p (funcall run 'u '("diff" "--no-ext-diff" "--no-color" "-M" "--numstat" "-z" "--")))
+              (when s-p (funcall run 's '("diff" "--no-ext-diff" "--no-color" "-M" "--cached" "--numstat" "-z" "--"))))
+          (t (mapc #'funcall local-stops)
+             (funcall finish (cons nil nil))))))))
+
+(defun vc-git--status-assemble (root operation results)
+  "Combine RESULTS of a status read in ROOT with OPERATION into one plist."
+  (pcase-let* ((`(,status ,recent ,stashes ,unpushed ,unpulled ,tag ,upstream ,stats) results)
+               (head (car recent))
+               (files (vc-git--status-attach-stats (plist-get status :files) (car stats) (cdr stats)))
+               (base (plist-put (copy-sequence status) :files files)))
+    (append base (list :head head :subject (plist-get head :subject) :recent recent
+                       :stashes stashes :unpushed unpushed :unpulled unpulled
+                       :tag tag :upstream-commit (car upstream)
+                       :operation operation :bisect (vc-git-ops-bisect-state root)
+                       :main-root (vc-git-review-main-root root)))))
+
+(defun vc-git--status-starters (root part on-status)
+  "Return Phase 1 query starter thunks for ROOT, reporting to PART and ON-STATUS."
+  (let ((fmt (concat "--format=" vc-git--status-commit-format))
+        (limit (format "--max-count=%d" vc-git-status-log-limit))
+        (recent-limit (format "--max-count=%d" vc-git-status-recent-limit)))
+    (list (lambda () (vc-git--async root '("status" "--porcelain=v2" "--branch" "--show-stash" "-z")
+                                    (vc-git--change-output on-status #'vc-git-status-parse)))
+          (lambda () (vc-git--status-part root (list "log" recent-limit "--no-show-signature" "--decorate=full" fmt "HEAD" "--")
+                                          #'vc-git-status-parse-commits part 1))
+          (lambda () (vc-git--status-part root '("stash" "list" "--format=%gd%x1f%H%x1f%at%x1f%s")
+                                          #'vc-git-status-parse-timed-stashes part 2))
+          (lambda () (vc-git--status-part root (list "log" limit "--no-show-signature" "--decorate=full" fmt "@{upstream}..HEAD" "--")
+                                          #'vc-git-status-parse-commits part 3))
+          (lambda () (vc-git--status-part root (list "log" limit "--no-show-signature" "--decorate=full" fmt "HEAD..@{upstream}" "--")
+                                          #'vc-git-status-parse-commits part 4))
+          (lambda () (vc-git--status-part root '("describe" "--tags" "--long" "HEAD")
+                                          #'vc-git-status-parse-describe part 5))
+          (lambda () (vc-git--status-part root (list "log" "-1" "--no-show-signature" "--decorate=full" fmt "@{upstream}" "--")
+                                          #'vc-git-status-parse-commits part 6)))))
 
 (defun vc-git-status (root waiting callback)
   "Start reading ROOT's status; return a function that stops it.
 CALLBACK gets a plist and nil, or nil and an error: the plist of
-`vc-git-status-parse', with :subject, HEAD's subject, :stashes
-\(`vc-git-status-parse-stashes'), :unpushed and :unpulled, the commits
-HEAD is ahead of and behind its upstream (`vc-git-status-parse-log'),
-and :operation (`vc-git-status-operation'), and :bisect, the state of a
-bisect in progress (`vc-git-ops-bisect-state'), whatever the operation
-is.  Five gits run at once; only the status's failing fails it.
-WAITING, nil or a function, gets the names of the gits still running
-\(`vc-git--status-queries') as they start and each time one ends: a hook
-or a lock can hold any of them."
-  (let* ((log (list "log" (format "--max-count=%d" vc-git-status-log-limit) "--format=%H%x1f%s"))
-         (operation (vc-git-status-operation (vc-git--status-git-dir root)))
-         (left (number-sequence 0 (1- (length vc-git--status-queries))))
+`vc-git-status-parse' with per-file numstats, :head, :subject, :recent,
+:stashes, :unpushed, :unpulled, :tag, :upstream-commit, :operation,
+:bisect and :main-root.  WAITING, nil or a function, gets the names of
+the gits still running (`vc-git--status-queries')."
+  (let* ((operation (vc-git-status-operation (vc-git--status-git-dir root)))
+         (left (number-sequence 0 6))
+         (stops nil)
+         (stopped nil)
          (said (lambda ()
                  (when waiting
                    (funcall waiting (mapcar (lambda (i) (aref vc-git--status-queries i)) left)))))
          (join (vc-git--change-join
-                5 (lambda (results error)
-                    (funcall callback
-                             (and results
-                                  (pcase-let ((`(,status ,subject ,stashes ,unpushed ,unpulled) results))
-                                    (append status (list :subject subject :stashes stashes :unpushed unpushed
-                                                         :unpulled unpulled :operation operation
-                                                         :bisect (vc-git-ops-bisect-state root)))))
-                             error))))
+                8 (lambda (results error)
+                    (funcall callback (and results (vc-git--status-assemble root operation results)) error))))
          (part (lambda (index value error)
                  (setq left (delq index left))
                  (when left (funcall said))
                  (funcall join index value error)))
-         (stops nil))
-    ;; A git that cannot start, or whose start is quit, signals: the ones
-    ;; started before it are stopped, so none answers a read that failed.
+         (on-status (lambda (value error)
+                      (funcall part 0 value error)
+                      (if (or error stopped (null value))
+                          (funcall join 7 (cons nil nil) nil)
+                        (vc-git--status-fetch-stats
+                         root (plist-get value :files) (lambda (stop) (push stop stops))
+                         (lambda () (push 7 left) (funcall said))
+                         (lambda (stats) (funcall part 7 stats nil)))))))
     (condition-case failure
-        (dolist (start (list (lambda () (vc-git--async root '("status" "--porcelain=v2" "--branch" "--show-stash" "-z")
-                                                       (vc-git--change-output (lambda (v e) (funcall part 0 v e))
-                                                                              #'vc-git-status-parse)))
-                             (lambda () (vc-git--status-part root '("log" "-1" "--format=%s" "HEAD")
-                                                             #'string-trim-right part 1))
-                             (lambda () (vc-git--status-part root '("stash" "list" "--format=%gd%x1f%H%x1f%s")
-                                                             #'vc-git-status-parse-stashes part 2))
-                             (lambda () (vc-git--status-part root (append log '("@{upstream}..HEAD" "--"))
-                                                             #'vc-git-status-parse-log part 3))
-                             (lambda () (vc-git--status-part root (append log '("HEAD..@{upstream}" "--"))
-                                                             #'vc-git-status-parse-log part 4))))
+        (dolist (start (vc-git--status-starters root part on-status))
           (push (funcall start) stops))
-      (t (setq waiting nil callback #'ignore)
+      (t (setq stopped t waiting nil callback #'ignore)
          (mapc #'funcall stops)
          (signal (car failure) (cdr failure))))
     (funcall said)
-    (lambda () (mapc #'funcall stops))))
+    (lambda () (setq stopped t) (mapc #'funcall stops))))
 
 (defun vc-git--status-run (root args callback &optional input)
   "Run git ARGS in ROOT, INPUT on its standard input; CALLBACK gets nil or

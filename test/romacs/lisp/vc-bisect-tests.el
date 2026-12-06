@@ -178,7 +178,7 @@ good one's; once found, the first bad commit shows as its change."
 
 (ert-deftest vc-bisect-shows-in-the-status-banner ()
   "The status banner says a bisect runs, its marks and the commit being
-tested, and offers good, bad, skip and reset from the popup's keys."
+tested, without key hints."
   (vc-bisect-tests--with-repo
     (should-not (vc-ops-tests--do t #'vc-ops-bisect-start "HEAD" (nth 0 commits)))
     (let ((status (vc-status root)))
@@ -190,8 +190,7 @@ tested, and offers good, bad, skip and reset from the popup's keys."
         (let ((banner (buffer-substring-no-properties (pos-bol 2) (pos-eol 2))))
           (should (string-match-p "Bisect in progress" banner))
           (should (string-match-p "1 good · 1 bad · 0 skipped · testing" banner))
-          (should (string-match-p "B g good" banner))
-          (should (string-match-p "B r reset" banner)))))))
+          (should-not (string-match-p "B g good" banner)))))))
 
 (defun vc-bisect-tests--banners (root)
   "The banner lines of ROOT's status, read anew, as plain text."
@@ -213,7 +212,7 @@ and marking marks the one checked out."
       (vc-ops-tests--git root "checkout" "-q" "--detach" other)
       (let ((banner (car (vc-bisect-tests--banners root))))
         (should (string-match-p (concat "testing " (vc-change-short other)) banner))
-        (should (string-match-p (format "(git picked %s)" (vc-change-short expected)) banner)))
+        (should (string-match-p (format "(bisect picked %s)" (vc-change-short expected)) banner)))
       (should-not (vc-ops-tests--do t #'vc-ops-bisect-good))
       (should (member other (mapcar #'car (plist-get (vc-ops-bisect-state root) :good))))
       (should-not (member expected (mapcar #'car (plist-get (vc-ops-bisect-state root) :good)))))))

@@ -301,12 +301,15 @@ object name of the content it deletes."
     (plist-get entry :file)))
 
 (defun vc-change--file-stats (entry largest)
-  "ENTRY's counts and a bar as long as its lines are of LARGEST's."
+  "ENTRY's counts and a bar scaled against at least 10 lines or LARGEST."
   (let ((added (plist-get entry :added)) (deleted (plist-get entry :deleted)))
     (cond ((plist-get entry :binary) (propertize "binary" 'face 'shadow))
-          (added (concat (vc-change--counts added deleted) " "
-                         (vc-change--bar added deleted
-                                         (max 1 (round (* 10 (/ (+ added deleted) (float (max 1 largest))))))))))))
+          (added (let* ((total (+ added deleted))
+                        (scale (max 10 largest))
+                        (len (if (zerop total) 0
+                               (max 1 (round (* 10 (/ total (float scale))))))))
+                   (concat (vc-change--counts added deleted) " "
+                           (vc-change--bar added deleted len)))))))
 
 (defun vc-change--file-heading (entry width largest)
   "ENTRY's heading line: mark, icon, status, path padded to WIDTH, then its
@@ -342,12 +345,13 @@ counts and bar (`vc-change--file-stats'); dimmed when marked reviewed."
       (insert (vc-change--header))
       (delete-region (point) (+ (point) (- end (point-min)))))))
 
-(defun vc-change-insert-files (change files)
+(defun vc-change-insert-files (change files &optional largest)
   "Insert at point a folded section per entry of FILES, CHANGE's files with
 its endpoints resolved; each section's patch is fetched as it unfolds.
+With LARGEST, scale diffstat bars against it across sections.
 Return the sections."
   (let ((width (vc-change--width files))
-        (largest (vc-change--largest files)))
+        (largest (or largest (vc-change--largest files))))
     (mapcar (lambda (entry)
               (let ((entry (append entry (list :change change))))
                 (romacs-sections-insert (vc-change--file-heading entry width largest)

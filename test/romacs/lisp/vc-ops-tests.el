@@ -290,7 +290,7 @@ anywhere but under the test's scratch directory."
           (while (and (or (vc-change-busy-p) (not vc-status--data)) (< (float-time) deadline)) (accept-process-output nil 0.05)))
         (goto-char (point-min))
         (should (search-forward "Merge in progress" nil t))
-        (should (string-match-p "m c continue · m a abort" (buffer-substring-no-properties (pos-bol) (pos-eol))))))
+        (should-not (string-match-p "m c continue" (buffer-substring-no-properties (pos-bol) (pos-eol))))))
     (should-not (vc-ops-tests--do t #'vc-ops-abort))
     (should-not (vc-ops-operation root))
     (should (equal (vc-ops-tests--read root "a.txt") "main\n"))

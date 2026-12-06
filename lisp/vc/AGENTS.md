@@ -6,10 +6,10 @@ GNU's vc plus Romacs's review views.  GNU's files (`vc.el`, `vc-git.el`,
 ## Boundary
 
 - Generic views carry no "git" literal and no process call: `vc-change.el`,
-  `vc-change-marks.el`, `vc-status.el`, `vc-review.el`, `vc-log-graph.el`,
-  `vc-blame.el`, `vc-reflog.el`, `vc-rebase.el`, `vc-ops.el` and its
-  `vc-ops-*.el` files, `lisp/ui/romacs-sections.el`.  They reach git only
-  through `vc-call-backend` (`vc-ops-step` inside an operation).
+  `vc-change-marks.el`, `vc-status*.el`, `vc-review.el`, `vc-log-graph.el`,
+  `vc-blame.el`, `vc-reflog.el`, `vc-rebase.el`, `vc-ops.el`, `vc-ops-*.el`,
+  `lisp/ui/romacs-sections.el`.  They reach git only through `vc-call-backend`
+  (`vc-ops-step` inside an operation).
 - Git lives in one backend file per view, `vc-git-change.el` (with the
   runner and joins), `vc-git-review.el`, `vc-git-status.el`, `vc-git-log.el`,
   `vc-git-ops.el`, `vc-git-blame.el`, `vc-git-reflog.el`, `vc-git-bisect.el`,
