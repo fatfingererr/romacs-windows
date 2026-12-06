@@ -3,8 +3,9 @@
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
 ;;; Commentary:
-;; Draft admission (`romacs-agent-submit'), slash-command routing, and
-;; user queue management (hold, edit, reorder, drop, and SQLite backing).
+;; Queue item representation, admission, coalescing, dispatch, draft
+;; submission (`romacs-agent-submit'), slash-command routing, and user
+;; queue management (hold, edit, reorder, drop, and durable backing).
 
 ;;; Code:
 
@@ -15,6 +16,454 @@
 
 (declare-function romacs-agent-mark "romacs-agent-fold" (id kind on))
 (declare-function romacs-agent-events-p "romacs-agent-events" (session))
+
+;;; Queue items, holds, admission and dispatch
+
+(defvar romacs-agent-hold-functions nil
+  "Functions of a session saying whether something holds its messages:
+any true holds them (`romacs-agent--held-p').")
+
+(defun romacs-agent--held-p (session)
+  "Whether SESSION's messages wait whatever its harness does: a rollback
+or a renewal (romacs-agent-renew.el) holds them for the conversation it
+leaves them to, a renewal until its new conversation's run starts, and a
+relaunch until the run it ends has gone."
+  (or (plist-get (romacs-agent-driver-state session) :rolling-back)
+      (plist-get (romacs-agent-driver-state session) :relaunching)
+      (romacs-agent-renewing session)
+      (run-hook-with-args-until-success 'romacs-agent-hold-functions session)))
+
+;; A message for a harness is an item of its queue, written by one
+;; dispatcher when one predicate says it may be (romacs#308): whether a
+;; message may go is never decided where it is sent.
+
+(cl-defstruct (romacs-agent-item (:type list) (:copier nil)
+                                 (:constructor romacs-agent-item
+                                               (text &key images messages delivered valid (kind 'now) own token id position kept user)))
+  "A message waiting for its harness.  KIND says when it may go: `now', a
+steer into the turn under way as it was sent (TURN, that turn's number,
+set at admission) while that turn runs and its harness can steer it,
+else as a new turn; `next' only as a new turn.  OWN, Romacs's own
+prompt (`romacs-agent--input'), goes as a new turn through the hold whose
+TOKEN it carries.  VALID, when given, is asked as it would go: nil drops
+it.  DELIVERED is called once it is written.  IMAGES and MESSAGES as
+`romacs-agent--input' says.  One that is all data (no DELIVERED, no
+VALID, no TOKEN) is kept across a restart (`romacs-agent--keep-item'):
+ID names it, POSITION orders it, KEPT says its record is there.  FRONT:
+put ahead of what waited (`romacs-agent--enqueue-first').  USER: its user
+wrote it in a chat, theirs to change (`romacs-agent-queue-own-p').  HELD:
+the user edits it, so it and what waits behind it wait
+\(`romacs-agent-queue-hold'); `sending' from the moment the dispatcher
+takes it, `written' once it is, no longer theirs to change
+\(`romacs-agent--written')."
+  text images messages delivered valid kind own token turn id position kept front user held)
+
+(defvar romacs-agent--queue-quiet nil
+  "Non-nil while a queue is rebuilt whole: its views are told once, after.")
+
+(defun romacs-agent--turn-under-way-p (session)
+  "Whether SESSION's records, or the message written last, have a turn
+under way: a new turn waits for its end."
+  (or (memq (romacs-agent-state session) '(running waiting-approval))
+      (> (or (romacs-agent-input-seq session) 0) (romacs-agent-completed-seq session))))
+
+(defun romacs-agent--steerable-p (session)
+  "Whether SESSION's harness takes a message into the turn under way: its
+driver's :steerable says, else any turn may be steered."
+  (funcall (or (romacs-agent--harness-get session :steerable) #'always) session))
+
+(defun romacs-agent--may-write-p (session item)
+  "Whether ITEM may be written to SESSION's harness now: the gate is open
+for it (`romacs-agent--open-p') and it goes as a new turn or a steer
+\(`romacs-agent--goes-p')."
+  (and (romacs-agent--open-p session (romacs-agent-item-token item)) (romacs-agent--goes-p session item)))
+
+(defun romacs-agent--open-p (session token)
+  "Whether SESSION's harness takes a message now, whatever it is.  Nothing
+goes while a worker folds SESSION, it waits at its usage limit to move
+on (its `limited' says `:moving'), its selection changes, or a rollback, a
+renewal or a relaunch holds it (but the holder's own prompt, of TOKEN).  A
+per-turn harness's starts a turn when none runs.  A persistent harness's
+goes on the current attachment only, once it has replayed its records
+\(caught up), its driver is ready and the line it wrote last is journaled
+back, never to a harness stopped or ended."
+  (and (not (plist-get (romacs-agent-limited session) :moving))
+       (not (romacs-agent-pending-selection session))
+       (if token (eq token (romacs-agent--held-p session)) (not (romacs-agent--held-p session)))
+       (if (romacs-agent--per-turn-p session)
+           ;; Its last run retired: its supervisor gone.
+           (not (or (process-live-p (romacs-agent-connection session))
+                    (memq (romacs-agent-state session) '(starting running waiting-approval))))
+         (and (process-live-p (romacs-agent-connection session))
+              (romacs-agent-caught-up session)
+              (not (memq (romacs-agent-state session) '(ended unstarted detached)))
+              (romacs-agent--ready-p session)
+              (not (romacs-agent-startup-pending session))
+              ;; Its mark is a file: asked last.
+              (not (romacs-agent-stopped session))))))
+
+(defun romacs-agent--goes-p (session item)
+  "Whether ITEM goes to SESSION's open harness now: a new turn when none
+is under way, a waiting message when the open turn is parked on
+background workers (`romacs-agent--background-waiting-p'), else a steer
+of the turn it was sent into, still running."
+  (or (romacs-agent--per-turn-p session)
+      (not (romacs-agent--turn-under-way-p session))
+      (and (romacs-agent--background-waiting-p session)
+           (romacs-agent--steerable-p session)
+           (not (romacs-agent--cwd-gone-p session)))
+      (romacs-agent--steer-p session item)))
+
+(defun romacs-agent--steer-p (session item)
+  "Whether ITEM steers SESSION's turn under way: the turn it was sent into,
+which its harness can steer."
+  (and (eql (romacs-agent-item-turn item) (romacs-agent-turns session))
+       (romacs-agent--steerable-p session)
+       ;; Its directory gone, it waits for the turn's end, and the run
+       ;; that follows (`romacs-agent--stranded-p').
+       (not (romacs-agent--cwd-gone-p session))))
+
+(defun romacs-agent--pending-renewal-input (session)
+  "The pending continuation of SESSION's automatic renewal, if any."
+  (when (and (romacs-agent-brief session) (romacs-agent--live-p session)
+             (not (romacs-agent-settled-p session)))
+    (plist-get (romacs-agent-driver-state session) :renew-continuation)))
+
+(defun romacs-agent--renewal-item (session)
+  "The fallback message of SESSION's automatic renewal, when it may go."
+  (when-let* ((prompt (romacs-agent--pending-renewal-input session))
+              (item (romacs-agent-item
+                     prompt :kind 'next :own romacs-agent--renew-continuation
+                     :valid (lambda ()
+                              (and (not (romacs-agent-queue session))
+                                   (equal prompt (romacs-agent--pending-renewal-input session))))))
+              ((romacs-agent--may-write-p session item)))
+    item))
+
+(defun romacs-agent--next-item (session)
+  "The first message SESSION may send now, or nil.
+A steer may pass a message waiting for a new turn.  A hold's own prompt
+waits first.  An automatic renewal supplies a message to an empty queue."
+  (if-let* ((head (car (romacs-agent-queue session))))
+      ;; Its gate asked first: a hold predicate may wait, and what waits
+      ;; may change meanwhile, so the head is read again after.
+      (when (and (romacs-agent--open-p session (romacs-agent-item-token head))
+                 (eq head (car (romacs-agent-queue session))))
+        (cond ((romacs-agent-item-held head) nil)
+              ((romacs-agent--goes-p session head) head)
+              ;; A steer passes what waits for a new turn, never what its
+              ;; user holds: that and what waits behind it wait.
+              (t (cl-loop for item in (cdr (romacs-agent-queue session))
+                          until (romacs-agent-item-held item)
+                          when (and (romacs-agent-item-turn item) (romacs-agent--steer-p session item))
+                          return item))))
+    ;; Its directory gone, the run that follows takes it (`romacs-agent--stranded-p').
+    (unless (romacs-agent--cwd-gone-p session) (romacs-agent--renewal-item session))))
+
+(defun romacs-agent--wanted-item-p (session item)
+  "Whether ITEM is still wanted at dispatch time.  A VALID that fails
+cannot say so: ITEM is not, its failure said on SESSION, and nothing
+behind it waits on it."
+  (let ((valid (romacs-agent-item-valid item)))
+    (or (null valid)
+        (condition-case err (funcall valid)
+          (error (romacs-agent--raise session (list :type 'error :text (format "A message was not sent: %s"
+                                                                              (error-message-string err))))
+                 nil)))))
+
+(defun romacs-agent--encodable-p (item)
+  "Whether ITEM is text JSON carries: its text, images and messages as
+its line and its record hold them.  One that is not (a raw byte, as a
+Lisp caller's string can hold) goes to no harness and no store."
+  (ignore-errors
+    (json-serialize (vconcat (list (romacs-agent-item-text item)) (romacs-agent-item-images item)
+                             (mapcar #'romacs-agent--message-json (romacs-agent-item-messages item))))
+    t))
+
+(defun romacs-agent--validate-queue-group (session head)
+  "Return (PARTS . STALE) for HEAD's turn in SESSION's queue, calling
+followers' validators.  A steer passing the queue's head goes alone."
+  (let ((queue (romacs-agent-queue session)) (parts (list head)) (stale nil))
+    (when (and (eq head (car queue)) (romacs-agent--joinable-p head))
+      (let ((results (romacs-agent--results-p head)))
+        ;; A validator can reorder items farther down the queue.
+        (cl-loop for item in (cdr queue)
+                 while (romacs-agent--queue-group-follower-p item results)
+                 do (if (romacs-agent--wanted-item-p session item) (push item parts) (push item stale)))))
+    (cons (nreverse parts) stale)))
+
+(defvar romacs-agent--writing nil
+  "The queue items whose line is being written (`romacs-agent--write-queue-group').")
+
+(defvar romacs-agent--failed nil
+  "While `romacs-agent--opened' dispatches a session: (SESSION . ITEMS),
+ITEMS the ones of SESSION whose write or delivery failed, as that failure
+leaves the dispatch (`romacs-agent--send-queue-group').  Nil otherwise.")
+
+(defun romacs-agent--written (unsure)
+  "The items being written (`romacs-agent--writing') are: `written',
+never sent or restored again, and so are the drafts they are
+\(`romacs-agent--draft-written'), or, UNSURE, `unconfirmed' ones: their
+line cut short as it went, it may not have gone, and goes no second time."
+  (let ((inhibit-quit t))
+    (dolist (part romacs-agent--writing)
+      (setf (romacs-agent-item-held part) 'written)
+      (romacs-agent--draft-written (romacs-agent-item-id part))
+      (when unsure (romacs-agent--draft-unsure (romacs-agent-item-id part))))))
+
+(defun romacs-agent--sent (write)
+  "Call WRITE, which sends a line (or starts a turn), and commit what is
+written at the moment it returns, nothing quitting between
+\(`romacs-agent--written').  A quit within WRITE commits it unsure: a
+message cut by C-g as it is sent may be lost, never sent twice."
+  (let ((inhibit-quit t))
+    (condition-case err
+        (let ((inhibit-quit nil)) (funcall write))
+      (quit (romacs-agent--written t) (signal (car err) (cdr err))))
+    (romacs-agent--written nil)))
+
+(defun romacs-agent--write-queue-group (session next parts)
+  "Write PARTS as one turn, restoring NEXT's queue record on a failure
+before it was written (`romacs-agent--written'), never after.  They are
+`sending' while it is written."
+  (romacs-agent--unkeep-item session next)
+  (condition-case err
+      (progn
+        (dolist (part parts) (setf (romacs-agent-item-held part) 'sending))
+        (let ((romacs-agent--writing parts))
+          (romacs-agent--write session (romacs-agent--joined parts))
+          ;; A write that returned has written: committed as its line was,
+          ;; and so here should it have written no line through `romacs-agent--sent'.
+          (unless (eq (romacs-agent-item-held (car parts)) 'written) (romacs-agent--written nil))))
+    ((error quit)
+     (unless (eq (romacs-agent-item-held (car parts)) 'written)
+       (dolist (part parts) (setf (romacs-agent-item-held part) nil))
+       (romacs-agent--keep-item session next))
+     (signal (car err) (cdr err)))))
+
+(defun romacs-agent--notify-delivered (parts)
+  "Call each of PARTS' delivery callbacks and propagate the first failure."
+  (let ((failed nil))
+    (dolist (part parts)
+      (when-let* ((delivered (romacs-agent-item-delivered part)))
+        (condition-case err (funcall delivered)
+          ((error quit) (setq failed (or failed err))))))
+    (when failed (signal (car failed) (cdr failed)))))
+
+(defun romacs-agent--send-queue-group (session next)
+  "Write NEXT with its group and retire the accepted and stale entries:
+once written, whatever follows the write.  Should the write or their
+delivery fail, the group is what failed (`romacs-agent--failed')."
+  (pcase-let ((`(,parts . ,stale) (romacs-agent--validate-queue-group session next)))
+    (condition-case err
+        (progn
+          ;; A kept row restored after the write is skipped by its journaled id.
+          (unwind-protect (romacs-agent--write-queue-group session next parts)
+            ;; Get every accepted entry off the queue before a view or a quit can run.
+            (when (eq (romacs-agent-item-held (car parts)) 'written)
+              (let ((inhibit-quit t) (romacs-agent--queue-quiet t))
+                (dolist (part (append parts stale)) (romacs-agent--dequeue session part)))))
+          (romacs-agent--after-write "romacs-agent--changed" (lambda () (romacs-agent--changed session)))
+          (romacs-agent--observe (lambda () (romacs-agent--notify-delivered parts))))
+      ((error quit)
+       (when (eq (car romacs-agent--failed) session) (setcdr romacs-agent--failed parts))
+       (signal (car err) (cdr err))))))
+
+(defun romacs-agent--dispatch-one (session)
+  "Send or discard the next eligible item.  Return non-nil on progress:
+an item written, or taken out of the queue.  A renewal's prompt let go
+is none: in no queue, it would be the next item again.
+A queued item is captured `sending' as it is chosen, before anything can
+wait (its validator), so nothing takes it out of the queue or changes it
+meanwhile; unwritten, it is let go again."
+  (when (eq (car romacs-agent--failed) session) (setcdr romacs-agent--failed nil))
+  (when-let* ((next (romacs-agent--next-item session)))
+    (when (memq next (romacs-agent-queue session))
+      (setf (romacs-agent-item-held next) 'sending))
+    (unwind-protect
+        (cond ((not (romacs-agent--wanted-item-p session next)) (romacs-agent--dequeue session next))
+              ((romacs-agent--encodable-p next) (romacs-agent--send-queue-group session next) t)
+              (t (prog1 (romacs-agent--dequeue session next)
+                   (romacs-agent--raise session (list :type 'error :text "A message was not sent: its text is not UTF-8")))))
+      (when (eq (romacs-agent-item-held next) 'sending) (setf (romacs-agent-item-held next) nil)))))
+
+(defun romacs-agent--dispatch (session)
+  "Drain SESSION's eligible messages, deferring reentrant dispatch requests.
+A harness whose directory is gone runs again first, from another
+\(`romacs-agent--stranded-p'): they go to that run."
+  (cond ((romacs-agent-dispatch session) (setf (romacs-agent-dispatch session) 'again))
+        ((romacs-agent--stranded-p session) (romacs-agent--relaunch session))
+        (t (setf (romacs-agent-dispatch session) 'busy)
+           (unwind-protect
+               (let ((more t))
+                 (while more
+                   (setq more (or (romacs-agent--dispatch-one session)
+                                  (eq (romacs-agent-dispatch session) 'again)))
+                   (setf (romacs-agent-dispatch session) 'busy)))
+             (setf (romacs-agent-dispatch session) nil)))))
+
+;; Messages from other sessions that wait for a new turn go in one turn
+;; (romacs#405): a turn each, a lane with a backlog would read its
+;; parent's answers several turns late, each turn as long as its work.
+
+(defun romacs-agent--joinable-p (item)
+  "Whether ITEM may go in one turn with others like it: messages from
+other sessions waiting for a new turn, nothing else riding on its write
+\(no images, no hold's prompt, none kept across a restart, whose record
+names the one item it was), not sent first (an interrupt's, which goes
+alone), and not held by its user (who edits it: what waits behind it
+waits); the dispatcher's own capture of it (`sending') is no hold."
+  (and (eq (romacs-agent-item-kind item) 'next) (romacs-agent-item-messages item)
+       (not (or (romacs-agent-item-images item) (romacs-agent-item-own item) (romacs-agent-item-token item)
+                (romacs-agent-item-front item) (eq (romacs-agent-item-held item) t) (romacs-agent--keepable-p item)))))
+
+(defun romacs-agent--results-p (item)
+  "Whether ITEM delivers delegated tasks' results: its text is theirs."
+  (and (cl-some (lambda (m) (plist-get m :wake)) (romacs-agent-item-messages item)) t))
+
+(defun romacs-agent--queue-group-follower-p (item results)
+  "Whether ITEM can follow a queue head whose result flag is RESULTS: one
+not encodable ends the group, let go as a head."
+  (and (romacs-agent--joinable-p item) (eq (romacs-agent--results-p item) results)
+       (romacs-agent--encodable-p item)))
+
+(defun romacs-agent--joined (parts)
+  "PARTS, the wanted messages of a queue group, as the one item
+written: the only one as it is; else their texts in order, and their
+messages, each with its own text (results' text is the delivery's)."
+  (if (null (cdr parts)) (car parts)
+    (romacs-agent-item
+     (mapconcat #'romacs-agent-item-text parts "\n\n")
+     :kind 'next
+     :messages (cl-loop for part in parts
+                        append (mapcar (lambda (m) (if (plist-get m :text) m
+                                                     (plist-put (copy-sequence m) :text (romacs-agent-item-text part))))
+                                       (romacs-agent-item-messages part))))))
+
+(defvar romacs-agent--dispatching nil
+  "Sessions whose dispatch is due (`romacs-agent--dispatch-soon').")
+
+(defun romacs-agent--dispatch-soon (session)
+  "Dispatch SESSION's waiting messages once the editor is idle: after the
+record being handled and the hooks it runs (a renewal taking its hold
+first).  One timer for however many records come meanwhile."
+  (when (and (or (romacs-agent-queue session) (romacs-agent--pending-renewal-input session))
+             (not (memq session romacs-agent--dispatching)))
+    (push session romacs-agent--dispatching)
+    (run-at-time 0 nil (lambda ()
+                         (setq romacs-agent--dispatching (delq session romacs-agent--dispatching))
+                         (romacs-agent--dispatch session)))))
+
+(defun romacs-agent--write (session item)
+  "Write ITEM to SESSION's harness: a per-turn one's starts a turn."
+  (if (romacs-agent--per-turn-p session)
+      (romacs-agent--sent (lambda () (romacs-agent--turn session (romacs-agent-item-text item) (romacs-agent-item-images item)
+                                                      (romacs-agent-item-messages item))))
+    (romacs-agent--input session (romacs-agent-item-text item) (romacs-agent-item-images item)
+                         (romacs-agent-item-messages item) (romacs-agent-item-own item)
+                         (romacs-agent-item-id item))))
+
+(defun romacs-agent--ended-text (session)
+  "What a refusal of SESSION, its harness ended, says."
+  (format "Session %s has ended: resume it (r) to go on" (romacs-agent-title session)))
+
+(defun romacs-agent--message-ended (session)
+  "Refuse a message or a control line to SESSION until its harness is resumed."
+  (user-error "%s" (romacs-agent--ended-text session)))
+
+(defun romacs-agent--records-ended-p (session attached)
+  "Whether SESSION's records say its harness ended: when ATTACHED, once
+the replay has finished."
+  (and (memq (romacs-agent-state session) '(ended unstarted))
+       (or (not attached) (romacs-agent-caught-up session))))
+
+(defun romacs-agent--check-message-run (session attached)
+  "Refuse a message to SESSION if its records say its harness ended.
+When ATTACHED, let the replay finish before deciding."
+  (when (romacs-agent--records-ended-p session attached)
+    (romacs-agent--message-ended session)))
+
+(defun romacs-agent--ended-p (session)
+  "Whether SESSION's harness has ended, so no message goes until it is
+resumed (`romacs-agent--open' refuses one): its records say so, or it
+is neither attached, starting, nor has a supervisor's socket to attach
+to.  A per-turn harness's or a stopped one's never has: a message starts
+or resumes it.  A socket nothing listens on is found only by attaching."
+  (and (not (romacs-agent--per-turn-p session))
+       (not (romacs-agent-stopped session))
+       (let ((attached (process-live-p (romacs-agent-connection session))))
+         (or (romacs-agent--records-ended-p session attached)
+             (not (or attached (eq (romacs-agent-state session) 'starting)
+                      (when-let* ((socket (romacs-agent-host-socket session))) (file-exists-p socket))))))))
+
+(defun romacs-agent--open (session)
+  "Start what lets SESSION's waiting messages go: a supervisor still
+running is attached; a stopped harness is resumed once it has gone
+\(`romacs-agent--sentinel' resumes it otherwise).  An ended harness is
+not resumed by a message: `user-error' says to resume it."
+  (cond ((romacs-agent--per-turn-p session))
+        ((romacs-agent-stopped session)
+         (unless (process-live-p (romacs-agent-connection session)) (romacs-agent-resume session)))
+        ((romacs-agent--ended-p session) (romacs-agent--message-ended session))
+        ;; Its socket there: attached, else nothing listens on it.
+        ((not (or (process-live-p (romacs-agent-connection session)) (eq (romacs-agent-state session) 'starting)
+                  (processp (romacs-agent--attach session 0))))
+         (romacs-agent--message-ended session))))
+
+(defun romacs-agent--admit (session item &optional first keep)
+  "Put ITEM in SESSION's queue (FIRST: ahead of what waits), start what
+lets it go, and dispatch.  Refused (`user-error', ITEM not kept) when
+SESSION's harness ended: nothing sends it.  KEEP, for a message no sender
+keeps (a tool's delivery): kept for the resume instead, the refusal said
+on SESSION."
+  ;; Sent into a turn under way: a steer of that turn alone.
+  (when (and (eq (romacs-agent-item-kind item) 'now) (romacs-agent--turn-under-way-p session))
+    (setf (romacs-agent-item-turn item) (romacs-agent-turns session)))
+  (let ((kept (if first (romacs-agent--enqueue-first session item) (romacs-agent--enqueue session item))))
+    (when (and (eq (car-safe kept) 'error) (romacs-agent-item-user item))
+      (romacs-agent--dequeue session item t)
+      (if (consp (cadr kept))
+          (signal (caadr kept) (cdadr kept))
+        (error "%s" (cadr kept)))))
+  (if (not keep)
+      (romacs-agent--opened session item)
+    (condition-case err (romacs-agent--opened session)
+      (error (romacs-agent--raise session (list :type 'error :text (error-message-string err))))))
+  ;; A message to a settled session, from its user or another session,
+  ;; brings it back: it is active again.  Romacs's own prompts do not.
+  (when (and (or (romacs-agent-item-user item) (romacs-agent-item-messages item))
+             (eql (romacs-agent-settled-seq session) romacs-agent--inactive-settlement))
+    (romacs-agent-settle session t))
+  item)
+
+(defun romacs-agent--opened (session &optional item)
+  "Start what lets SESSION's waiting messages go, and dispatch.  ITEM,
+when given, is taken out of the queue should that fail, or its own write
+or delivery fail: its sender keeps it, and sends it again.  Another
+message's failure is not ITEM's: it is said on SESSION, a message whose
+write failed stays first for its next chance, and ITEM waits behind it."
+  (let ((romacs-agent--failed (list session)))
+    (condition-case err
+        (progn
+          ;; Not while its selection changes or something holds it: that resumes it.
+          (unless (or (romacs-agent-pending-selection session) (romacs-agent--held-p session))
+            (romacs-agent--open session))
+          (romacs-agent--dispatch session))
+      (error
+       (if (and (cdr romacs-agent--failed) (not (memq item (cdr romacs-agent--failed))))
+           (romacs-agent--raise session (list :type 'error :text (error-message-string err)))
+         (when item (romacs-agent--dequeue session item))
+         (signal (car err) (cdr err)))))))
+
+(defun romacs-agent-send-later (session text &optional first images valid messages user)
+  "Send TEXT to SESSION, with the attached IMAGES, as a turn of its own:
+once the turn under way ends, now when none is; FIRST puts it ahead of
+the messages already waiting.  VALID, when given, is asked before it
+goes: nil drops it.  MESSAGES: from other sessions (`romacs-agent--input').
+USER: its user wrote it, theirs to change while it waits."
+  (romacs-agent--admit session (romacs-agent-item text :images images :messages messages :valid valid :kind 'next
+                                                  :user user)
+                       first))
 
 ;;; Submitting a draft
 
@@ -349,9 +798,6 @@ short by a quit as it was written (`romacs-agent--sent'): it goes no
 second time.  A remote chat's source answers it as well when its
 service's answer is not known (`romacs-agent-remote--unconfirmed')."
   (romacs-agent--submit-draft nil session-id intent callback))
-
-(defvar romacs-agent--queue-quiet nil
-  "Non-nil while a queue is rebuilt whole: its views are told once, after.")
 
 (defun romacs-agent--enqueue-first (session item &optional done)
   "Put ITEM ahead of what waits for SESSION's harness; DONE as

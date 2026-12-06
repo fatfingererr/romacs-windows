@@ -1,5 +1,5 @@
 {
- "what": "test/gnu/test is GNU Emacs's test/ directory at the oracle pin, imported byte-for-byte and never edited, less the GNU files `excluded` drops deliberately: its ChangeLog, README, build files and CI under infra/, which no test or tool reads, and the suites of GNU mechanisms Romacs deleted, which cannot load without them (lisp/textmodes/ispell-*: the spelling-program protocol; see ledger/divergences/LISP-SPELL.md).",
+ "what": "test/gnu/test is GNU Emacs's test/ directory at the oracle pin, imported byte-for-byte and never edited, less the GNU files `excluded` drops deliberately: its ChangeLog, README, build files and CI under infra/, which no test or tool reads, and the suites of GNU mechanisms and libraries Romacs deleted, which cannot load without them (lisp/textmodes/ispell-*: the spelling-program protocol, see ledger/divergences/LISP-SPELL.md; lisp/nxml/nxml-mode-tests.el: nxml-mode and its RELAX NG validator, XML files open in sgml-mode's xml-mode; lisp/play/* and lisp/obsolete/*: the games and the obsoleted libraries, all but morse.el and package-x.el).",
  "gnu_repository": "https://git.savannah.gnu.org/git/emacs.git",
  "gnu_local_mirror": "<recording-path-redacted>/gnu-emacs-ref",
  "gnu_commit": "45b0f7699df36b3849edc3bdef37d4cb9e75b9ea",
@@ -9,9 +9,17 @@
   "README",
   "file-organization.org",
   "infra/*",
-  "lisp/textmodes/ispell-*"
+  "lisp/textmodes/ispell-*",
+  "lisp/nxml/nxml-mode-tests.el",
+  "lisp/obsolete/*",
+  "lisp/play/animate-tests.el",
+  "lisp/play/cookie1-*",
+  "lisp/play/dissociate-tests.el",
+  "lisp/play/fortune-*",
+  "lisp/play/life-tests.el",
+  "lisp/play/studly-tests.el"
  ],
- "test_tree": "977d5eb9719c7bb39120c51aa3e4ec5b60411eec",
+ "test_tree": "2c4d1fdf7cf29ea08859f97392ed4273205a3a0c",
  "rederive": "git -C GNU archive --format=tar --prefix=test/ 45b0f7699df:test | tar -x -C test/gnu && (delete each path `excluded` names) && git add -f test/gnu/test && git write-tree --prefix=test/gnu/test/  # must print test_tree",
  "drift_check": "python3 test/gnu/run.py verify-pin [--gnu GNU]  # the working tree hashes to test_tree; with GNU, test_tree is GNU's test/ less excluded"
 }

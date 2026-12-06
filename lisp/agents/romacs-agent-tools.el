@@ -1727,7 +1727,7 @@ Romacs (its own channel's reply line says how), or a sender gone."
          (sender (cond ((null sender-id)
                         ;; Its own channel's, when it came by one: the call to copy.
                         (user-error "Message %s came from outside Romacs. %s" id
-                                    (romacs-agent--message-reply-line message)))
+                                    (romacs-agent--message-reply-line message session)))
                        ;; One a start left a row: loaded, to be answered.
                        ((romacs-agent-get sender-id))
                        (t (user-error "Message %s's sender, session %s, is gone" id sender-id))))

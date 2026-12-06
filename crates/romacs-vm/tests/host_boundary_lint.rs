@@ -54,7 +54,7 @@ const CRATES: &[&str] = &[
     "crates/romacs-agent-log",
 ];
 const BOUNDARY: &str = "crates/romacs-vm/src/host.rs";
-/// host.rs's own modules, its C library calls (`host/sys.rs`).
+/// host.rs's own modules: its domain submodules and C library calls (`host/sys.rs`).
 const BOUNDARY_MODULES: &str = "crates/romacs-vm/src/host/";
 const FIXTURES: &str = "crates/romacs-vm/tests/host_boundary_fixtures";
 const ENVIRONMENT_OWNERS: &[&str] = &[
@@ -650,10 +650,8 @@ fn file_scan(rel: &str, src: &str) -> (Vec<Violation>, Vec<Tag>, Outline, Vec<Ro
     }
     let inside = rel == BOUNDARY || rel.starts_with(BOUNDARY_MODULES);
     let found = if inside { Vec::new() } else { violations(rel, &v) };
-    let rows = if rel == BOUNDARY {
+    let rows = if inside {
         boundary_functions(rel, &v)
-    } else if inside {
-        Vec::new()
     } else {
         descriptor_operations(rel, src, &v)
     };
@@ -1069,7 +1067,7 @@ fn calls_effect(c: &Code, from: usize, to: usize) -> bool {
             m = c.body_end(c.signature_end(m)) + 1;
             continue;
         }
-        let path = !c.punct(m - 1, b':') || (m >= 3 && c.punct(m - 2, b':') && matches!(c.word(m - 3), "self" | "super" | "host"));
+        let path = !c.punct(m - 1, b':') || (m >= 3 && c.punct(m - 2, b':') && matches!(c.word(m - 3), "self" | "super" | "host" | "record"));
         if c.word(m) == "gate" && c.punct(m + 1, b'(') && !c.punct(m - 1, b'.') && path {
             return true;
         }
@@ -1078,13 +1076,13 @@ fn calls_effect(c: &Code, from: usize, to: usize) -> bool {
     false
 }
 
-/// The row of the `fn` at I in STACK, if host.rs gives it the workspace:
-/// `pub` or `pub(..)` but `pub(super)` in a module, or a trait impl's method;
-/// not nested, nor a trait's declaration.
+/// The row of the `fn` at I in STACK, if host.rs or a `host/` submodule gives
+/// it the workspace: `pub` or `pub(..)` but `pub(super)` in a module, or a
+/// trait impl's method; not nested, nor a trait's declaration.
 fn function_row(rel: &str, c: &Code, stack: &[(Scope, usize, String)], i: usize, line: &dyn Fn(usize) -> usize) -> Option<Row> {
     let (k, visibility) = visibility(c, i);
     let enclosing = stack.iter().rev().find(|s| s.0 != Scope::Other).map(|s| s.0);
-    let in_module = stack.iter().any(|s| s.0 == Scope::Module);
+    let in_module = rel.starts_with(BOUNDARY_MODULES) || stack.iter().any(|s| s.0 == Scope::Module);
     let of_trait = matches!(enclosing, Some(Scope::Impl { of_trait: true }));
     let in_function = stack.iter().any(|s| s.0 == Scope::Function);
     let listed = !in_function && enclosing != Some(Scope::Trait)
@@ -1098,9 +1096,9 @@ fn function_row(rel: &str, c: &Code, stack: &[(Scope, usize, String)], i: usize,
     Some(Row { path: rel.to_owned(), line: line(c.toks[k].0), what: format!("fn {}", path.join("::")), effect })
 }
 
-/// The functions host.rs gives the workspace, outside `#[cfg(test)]` (blanked
-/// in V), as `function_row` lists them. `host/` is reached only through
-/// host.rs, so it holds no row.
+/// The functions host.rs and its `host/` submodules give the workspace,
+/// outside `#[cfg(test)]` (blanked in V), as `function_row` lists them.
+/// Internal `pub(super)` helpers in `host/` submodules hold no row.
 fn boundary_functions(rel: &str, v: &Views) -> Vec<Row> {
     let c = Code { code: &v.code, toks: tokens(&v.code) };
     let newlines: Vec<usize> = v.code.iter().enumerate().filter(|&(_, &b)| b == b'\n').map(|(i, _)| i).collect();

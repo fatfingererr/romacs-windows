@@ -430,5 +430,100 @@ line's `env' sets only its own configuration variable."
                                             :files)))))
       (delete-file file))))
 
+(ert-deftest romacs-agent-driver-decoupled-hooks ()
+  ;; Claude normalizes <tool_use_error> and subagent tool metadata upstream.
+  (let* ((err-line (romacs-mcp--object
+                    "type" "user"
+                    "message" (romacs-mcp--object
+                               "role" "user"
+                               "content" (vector (romacs-mcp--object
+                                                  "type" "tool_result" "tool_use_id" "t1"
+                                                  "is_error" t
+                                                  "content" "<tool_use_error>boom</tool_use_error>")))))
+         (err-ev (car (romacs-agent--claude-user-events err-line nil nil)))
+         (sub-msg (romacs-mcp--object
+                   "id" "m1"
+                   "content" (vector (romacs-mcp--object
+                                      "type" "tool_use" "id" "a1" "name" "Agent"
+                                      "input" (romacs-mcp--object "description" "audit" "subagent_type" "explore")))))
+         (sub-ev (car (romacs-agent--claude-message-events sub-msg nil nil))))
+    (should (equal (plist-get err-ev :output) "boom"))
+    (should (equal (plist-get sub-ev :subagent) '(:title "audit" :type "explore"))))
+  ;; External reply line and sender fields dispatch through the driver registry.
+  (romacs-agent-driver-test--registry
+    (romacs-agent-define-harness
+     'custom-peer
+     :sender-fields '((:peer-token . "peerToken"))
+     :external-reply-line (lambda (addr) (format "PeerReply(%s)" addr))
+     :subagent-tool (lambda (name input)
+                      (when (equal name "Spawn") (list :title (and (hash-table-p input) (gethash "label" input)))))
+     :history '(:unavailable-note "Custom history missing"))
+    (let* ((custom (romacs-agent--make :id "cp" :harness 'custom-peer))
+           (codex (romacs-agent--make :id "cx" :harness 'codex))
+           (msg (romacs-agent-make-message "m-1" "external" '(:name "ext" :address "peer-1" :peer-token "tok-9")))
+           (json (romacs-agent--message-json msg))
+           (round-trip (romacs-agent--message-of
+                        (json-parse-string (json-serialize json) :object-type 'hash-table
+                                           :null-object :null :false-object :false)))
+           (legacy (romacs-agent--message-of
+                    (json-parse-string "{\"id\":\"m-0\",\"kind\":\"external\",\"from\":{\"session\":null,\"name\":\"old\",\"claudeSession\":\"cs-1\"}}"
+                                       :object-type 'hash-table :null-object :null :false-object :false))))
+      (should (equal (gethash "peerToken" (gethash "from" json)) "tok-9"))
+      (should (equal (plist-get (plist-get round-trip :from) :peer-token) "tok-9"))
+      (should (equal (plist-get (plist-get legacy :from) :claude-session) "cs-1"))
+      (should (equal (romacs-agent--message-reply-line msg custom) "PeerReply(peer-1)"))
+      (should (string-search "has no reply route" (romacs-agent--message-reply-line msg codex)))
+      (should (equal (romacs-agent-ui--subagent-meta
+                      custom (list :type 'tool :state 'started :id "s1" :name "Spawn"
+                                   :input (romacs-mcp--object "label" "worker")))
+                     '(:title "worker")))
+      (romacs-agent--set-segments custom '((:harness custom-peer :id "seg-1")))
+      (require 'romacs-agent-history)
+      (should (equal (romacs-agent-history-unavailable-note custom) "Custom history missing")))))
+
+(ert-deftest romacs-agent-driver-historical-claude-subagent-in-codex-session ()
+  ;; Replaying a historical Claude Agent call in a session now running Codex
+  ;; retains :subagent on the call block so --goes-on-p and --task keep it open
+  ;; and render its task notification as a subagent.
+  (require 'romacs-agent-log)
+  (let* ((claude (romacs-agent--make :id "c" :harness 'claude :state 'running))
+         (codex (romacs-agent--make :id "x" :harness 'codex :state 'running
+                                    :tools (make-hash-table :test #'equal)
+                                    :streamed (make-hash-table :test #'equal)))
+         (start-events (romacs-agent--claude-events
+                        claude
+                        (json-parse-string
+                         "{\"type\":\"assistant\",\"message\":{\"id\":\"m1\",\"content\":[{\"type\":\"tool_use\",\"id\":\"a1\",\"name\":\"Agent\",\"input\":{\"description\":\"audit\"}}]}}"
+                         :null-object :null :false-object :false)))
+         (end-events (romacs-agent--claude-events
+                      claude
+                      (json-parse-string
+                       "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"a1\",\"content\":\"report body\",\"is_error\":false}]}}"
+                       :null-object :null :false-object :false)))
+         (task-events (romacs-agent--claude-events
+                       claude
+                       (json-parse-string
+                        "{\"type\":\"system\",\"subtype\":\"task_notification\",\"task_id\":\"tk1\",\"tool_use_id\":\"a1\",\"status\":\"completed\",\"summary\":\"done\"}"
+                        :null-object :null :false-object :false))))
+    (with-temp-buffer
+      (romacs-agent-log-mode)
+      (setq romacs-agent-log--session codex
+            romacs-agent-log--end (point-min-marker)
+            romacs-agent-log--input (point-min-marker))
+      (set-marker-insertion-type romacs-agent-log--end t)
+      (dolist (ev start-events) (romacs-agent-log-draw codex ev))
+      (dolist (ev end-events) (romacs-agent-log-draw codex ev))
+      ;; Subagent block stays open after tool_result even though session is Codex.
+      (let ((block (romacs-agent-log--block "a1")))
+        (should block)
+        (should (romacs-agent-log--block-subagent block))
+        (should (romacs-agent-log-call-ended block)))
+      (dolist (ev task-events) (romacs-agent-log-draw codex ev))
+      ;; Task notification closes the block and omits duplicate summary (subagent semantics).
+      (should-not (romacs-agent-log--block "a1"))
+      (let ((text (buffer-substring-no-properties (point-min) romacs-agent-log--end)))
+        (should (string-search "· completed\n" text))
+        (should-not (string-search "completed: done" text))))))
+
 (provide 'romacs-agent-driver-tests)
 ;;; romacs-agent-driver-tests.el ends here
