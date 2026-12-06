@@ -182,7 +182,7 @@ possible; say so where you do.
 - No test pins a source line number. Name a declaration by its file and a
   form by its text: a line moves whenever anything above it changes.
 - `tools/lib/smells.py` (also run by `tools/check-derived`) counts the
-  smells: `allow(dead_code|unused*)`, TODO/FIXME, files over 1,500 lines,
+  smells: `allow(dead_code|unused*)`, TODO/FIXME, non-test Rust and Romacs's own Lisp files over 800 lines (none may grow),
   unsafe sites, every rustc and Clippy pedantic warning by lint, tracked files
   that say a tool wrote them, primitives declared outside `crates/romacs-vm/src/prims/` or
   through lib.rs's own enum, Romacs's own Lisp functions over 40 code lines and the
