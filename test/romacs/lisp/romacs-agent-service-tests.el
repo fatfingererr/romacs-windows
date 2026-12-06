@@ -2242,3 +2242,33 @@ a state root of its own, and a service of its own on `socket'."
       (romacs-agent-service-stop)
       (when (cdr romacs-agent-store--db) (ignore-errors (sqlite-close (cdr romacs-agent-store--db))))
       (delete-directory root t))))
+
+(ert-deftest romacs-agent-service-rename-updates-row-and-rejects-blank ()
+  ;; `agents/rename' renames a known session, refreshes its row, answers
+  ;; unknown for a missing id, and refuses blank titles with bad-params.
+  (romacs-agent-service-tests--with-stored
+    (romacs-agent-service-start socket)
+    (let ((client (romacs-agent-client-connect socket)))
+      (should (wait (romacs-agent-client-revision client)))
+      (let ((reply nil) (err nil))
+        (romacs-agent-client-request
+         client "agents/rename" (romacs-agent-rpc-object "cid" "r1" "id" id "title" "  Clean Title  ")
+         (lambda (r e) (setq reply r err e)))
+        (should (wait (or reply err)))
+        (should-not err)
+        (should (equal (gethash "state" reply) "applied"))
+        (should (equal (romacs-agent-title session) "Clean Title"))
+        (should-not (romacs-agent-title-auto session))
+        (should (wait (equal (gethash "title" (gethash id (romacs-agent-client-rows client))) "Clean Title"))))
+      (let ((reply nil))
+        (romacs-agent-client-request
+         client "agents/rename" (romacs-agent-rpc-object "cid" "r2" "id" "missing-id" "title" "Nope")
+         (lambda (r _e) (setq reply r)))
+        (should (wait reply))
+        (should (equal (gethash "state" reply) "unknown")))
+      (let ((err nil))
+        (romacs-agent-client-request
+         client "agents/rename" (romacs-agent-rpc-object "cid" "r3" "id" id "title" "   ")
+         (lambda (_r e) (setq err e)))
+        (should (wait err))
+        (should (equal (gethash "kind" (gethash "data" err)) "bad-params"))))))
