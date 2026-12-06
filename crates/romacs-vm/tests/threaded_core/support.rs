@@ -33,6 +33,18 @@ impl Value {
     }
 }
 type Handler = unsafe fn(Eng<'_, '_>, *mut Value, *const Inst) -> Value;
+mod lend {
+    use super::Inst;
+    #[derive(Clone, Copy)]
+    pub(super) struct LendPc<'x>(*const Inst, std::marker::PhantomData<&'x Inst>);
+    fn pc_stub<'x>(pc: *const Inst) -> LendPc<'x> {
+        LendPc(pc, std::marker::PhantomData)
+    }
+    impl<'x> LendPc<'x> {
+        #[allow(non_upper_case_globals, reason = "named as the engine's constructor is")]
+        pub(super) const new: unsafe fn(*const Inst) -> LendPc<'x> = pc_stub;
+    }
+}
 #[derive(Clone, Copy)]
 struct Inst {
     kernel: Handler,
@@ -87,6 +99,7 @@ impl Vm {
 struct Engine<'a> {
     vm: &'a mut Vm,
     budget: i64,
+    regs: *mut Value,
 }
 struct Eng<'x, 'a>(&'x mut Engine<'a>);
 impl<'a> std::ops::Deref for Eng<'_, 'a> {
@@ -108,12 +121,35 @@ fn stub(_: Eng<'_, '_>, _: *mut Value, _: *const Inst) -> Value {
 const next: Handler = stub;
 #[allow(non_upper_case_globals, reason = "named as the engine's functions are")]
 const poll_resume: Handler = stub;
-#[allow(non_upper_case_globals, reason = "named as the engine's functions are")]
-const cold: Handler = stub;
-#[allow(non_upper_case_globals, reason = "named as the engine's functions are")]
-const sealed_call: Handler = stub;
-#[allow(non_upper_case_globals, reason = "named as the engine's functions are")]
-const direct_generic: Handler = stub;
+fn direct_generic(_: Eng<'_, '_>, _: lend::LendPc<'_>) -> Value {
+    Value::NIL
+}
+fn cold_dispatch_step(_: &mut Engine<'_>, _: lend::LendPc<'_>) -> Option<bool> {
+    None
+}
+fn cold_lent(_: Eng<'_, '_>, _: lend::LendPc<'_>) -> Value {
+    Value::NIL
+}
+fn global_now(_: &Vm, _: usize) -> Value {
+    Value::UNBOUND
+}
+fn ret_needs_slow(_: &Engine<'_>) -> bool {
+    false
+}
+fn pop_fast_frame(_: &mut Engine<'_>, _: Value) -> *const Inst {
+    std::ptr::null()
+}
+fn pop_slow_frame(_: &mut Engine<'_>, _: Value) -> *const Inst {
+    std::ptr::null()
+}
+fn ret_slow(_: Eng<'_, '_>, _: lend::LendPc<'_>) -> Value {
+    Value::NIL
+}
+fn invoke_stub(_: Eng<'_, '_>, _: *mut Value, _: *const Inst, _: Value, _: usize, _: usize) -> Value {
+    Value::NIL
+}
+#[allow(non_upper_case_globals, reason = "named as the engine's function is")]
+const invoke: unsafe fn(Eng<'_, '_>, *mut Value, *const Inst, Value, usize, usize) -> Value = invoke_stub;
 fn fail(_: &mut Engine<'_>, _: &str) -> Value {
     Value::NIL
 }
@@ -184,7 +220,8 @@ fn main() {
         t_car, t_cdr, t_add, t_sub, t_mul, t_inc, t_dec, t_less, t_greater, t_less_equal, t_greater_equal,
         t_equal, t_divide, t_null, t_consp, t_eq,
         t_bind_late, t_unbind_late, t_read_late, t_late_forwarded, t_write_late, t_read_cell, t_write_cell,
-        t_cell, t_assign_global, t_bind, t_unbind, t_closure, t_direct_kernel,
+        t_cell, t_assign_global, t_bind, t_unbind, t_global, t_return, t_call, t_sealed_call, t_cold,
+        t_closure, t_direct_kernel,
         t_not_fixnums_add, t_not_fixnums_sub, t_not_fixnums_mul, t_not_fixnums_div,
         t_not_fixnums_less, t_not_fixnums_greater, t_not_fixnums_less_equal, t_not_fixnums_greater_equal,
         t_not_fixnums_equal,
@@ -199,6 +236,7 @@ fn main() {
         t_plist_get, t_setcar, t_setcdr, terminator,
     ];
     check(misuse::body);
+    let _: fn(Eng<'_, '_>, Value) -> Value = return_popped;
     let _ = is_typed(stub);
     // The engine's file, which only `file_read_under_window` reads.
     let vm = Vm { stack: Vec::new(), conses: Vec::new() };

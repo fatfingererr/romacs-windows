@@ -40,6 +40,7 @@ pub(super) type Orch<'e, 'b, 'a> = Mx<'e, 'b, Engine<'a>>;
 /// (`continue_at`).
 #[derive(Clone, Copy)]
 pub(super) struct Pc<'x>(*const Inst, PhantomData<&'x Inst>);
+pub(super) type LendPc<'x> = Pc<'x>;
 // SAFETY: a code address. Orchestration reads only the instruction's plain
 // operands through it (`a`, `b`, `late_bind`, `late_write`); constants stay
 // engine code, traced in place while the engine's state is with the Vm.
@@ -56,6 +57,8 @@ impl<'x> Pc<'x> {
     pub(super) fn get(self) -> *const Inst {
         self.0
     }
+    #[inline]
+    pub(super) fn k_call() -> Pc<'static> { Pc(K_CODE.as_ptr(), PhantomData) }
     /// `K_CODE[1]`, where a parked step's continuation runs on `K_RES`
     /// (`t2_resume`). Invariant: its operands name only a continuation
     /// activation's own header and saved registers, so it is good exactly
@@ -64,16 +67,26 @@ impl<'x> Pc<'x> {
         debug_assert_eq!(engine.function, K_FUNCTION, "K_CODE runs only in a continuation activation");
         Pc(&raw const K_CODE[1], PhantomData)
     }
+    #[inline]
+    pub(super) fn is_k(self, index: usize) -> bool { std::ptr::eq(self.0, std::ptr::from_ref(&K_CODE[index])) }
     #[inline(always)]
     fn inst(self) -> &'x Inst {
         // SAFETY: `new`'s contract: a live instruction for 'x.
         unsafe { &*self.0 }
     }
-    /// The instruction's first operand: its destination register.
+    /// The instruction's operands.
     #[inline(always)]
-    pub(super) fn a(self) -> usize {
-        self.inst().a
-    }
+    pub(super) fn a(self) -> usize { self.inst().a }
+    #[inline]
+    pub(super) fn b(self) -> usize { self.inst().b }
+    #[inline]
+    pub(super) fn d(self) -> usize { self.inst().d }
+    #[inline]
+    pub(super) fn e(self) -> usize { self.inst().e as usize }
+    #[inline]
+    pub(super) fn site(self) -> usize { self.inst().site }
+    #[inline]
+    pub(super) fn op(self) -> Op { self.inst().op }
     /// A late binding's slot and cell (Op::BindLate).
     pub(super) fn late_bind(self) -> (usize, usize) {
         match self.inst().op {
@@ -148,7 +161,7 @@ impl Engine<'_> {
     }
     /// The current frame's offset in the register stack.
     #[inline(always)]
-    fn frame_base(&self) -> usize {
+    pub(super) fn frame_base(&self) -> usize {
         (self.regs as usize - self.vm.mutator.stack.as_ptr() as usize) / std::mem::size_of::<Value>()
     }
     /// Register I of the current frame, bounds-checked: for orchestration's
@@ -162,6 +175,12 @@ impl Engine<'_> {
     pub(super) fn set_reg(&mut self, i: usize, value: Value) {
         let at = self.frame_base() + i;
         self.vm.mutator.stack[at] = value;
+    }
+    /// Registers `START..START+LEN` of the current frame, bounds-checked.
+    #[inline]
+    pub(super) fn regs_slice(&self, start: usize, len: usize) -> &[Value] {
+        let from = self.frame_base() + start;
+        &self.vm.mutator.stack[from..from + len]
     }
     /// RUN with only this engine's state and code suspended: the registers
     /// stay in place (a watcher, a reader body, a handler callback, a
