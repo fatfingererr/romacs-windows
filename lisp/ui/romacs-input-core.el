@@ -123,12 +123,14 @@
            (hint-src (or (face-foreground 'romacs-popup-dim nil t)
                          (face-foreground 'shadow nil t)
                          fg))
-           (hint-hex (and hint-src (romacs-color-hex hint-src)))
-           (hint (and hint-hex (romacs-color-legible hint-hex surface 4.2)))
-           (key-mix (if (and accent-hex hint) (romacs-color-mix accent-hex hint 0.4) accent-hex))
-           (key (and key-mix (romacs-color-legible key-mix surface 4.5)))
+           (hint-raw (and hint-src (romacs-color-hex hint-src)))
+           (hint-hex (and hint-raw (romacs-color-chroma hint-raw 0.35)))
+           (hint (and hint-hex (romacs-color-legible hint-hex surface 4.3)))
+           (key (and accent-hex (romacs-color-legible accent-hex surface 4.8)))
            (ph-src (or (face-foreground 'shadow nil t) hint-src))
-           (ph (and ph-src (romacs-color-legible ph-src surface 4.5))))
+           (ph-raw (and ph-src (romacs-color-hex ph-src)))
+           (ph-hex (and ph-raw (romacs-color-chroma ph-raw 0.35)))
+           (ph (and ph-hex (romacs-color-legible ph-hex surface 4.5))))
       (romacs-input--apply-card-faces surface fg badge key hint ph))))
 
 (add-hook 'romacs-chrome-faces-functions #'romacs-input--derive-faces)
@@ -145,23 +147,51 @@ When REQUIRE-GLASS is non-nil, also requires `romacs-layer-glass'."
        (or (not require-glass) romacs-layer-glass)
        t))
 
+(defun romacs-input--wrap-char (state ch cols tab)
+  "Advance word-wrap STATE [X CARRY ROWS BLANK WRAP-X] by character CH.
+Matches `row_break' in crates/romacs-layout/src/wrap.rs across plain text,
+buffers, and string `display' overlays without materializing the line."
+  (if (eq ch ?\n)
+      (progn
+        (aset state 0 0) (aset state 1 0) (aset state 2 (1+ (aref state 2)))
+        (aset state 3 nil) (aset state 4 nil))
+    (let* ((x (aref state 0)) (carry (aref state 1))
+           (blank (aref state 3)) (white (memq ch '(?\s ?\t)))
+           (adv (if (eq ch ?\t) (- tab (% (+ carry x) tab)) (char-width ch))))
+      (when (and blank (not white)) (aset state 4 x))
+      (aset state 3 white)
+      (if (and (> x 0) (> (+ x adv) cols))
+          (let ((wx (aref state 4)))
+            (if wx
+                (let* ((ncarry (+ carry wx))
+                       (word (- x wx))
+                       (nadv (if (eq ch ?\t) (- tab (% (+ ncarry word) tab)) adv)))
+                  (aset state 2 (1+ (aref state 2)))
+                  (aset state 4 nil)
+                  (if (and (> word 0) (> (+ word nadv) cols))
+                      (let ((c2 (+ ncarry (if (eq ch ?\t) cols word))))
+                        (aset state 1 c2)
+                        (aset state 2 (1+ (aref state 2)))
+                        (aset state 0 (if (eq ch ?\t) (- tab (% c2 tab)) adv)))
+                    (aset state 1 ncarry)
+                    (aset state 0 (+ word nadv))))
+              (let ((ncarry (+ carry (if (eq ch ?\t) cols x))))
+                (aset state 1 ncarry)
+                (aset state 2 (1+ (aref state 2)))
+                (aset state 4 nil)
+                (aset state 0 (if (eq ch ?\t) (- tab (% ncarry tab)) adv)))))
+        (aset state 0 (+ x adv))))))
+
 (defun romacs-input--line-rows (text columns &optional limit)
   "Visual rows TEXT (one line without newlines) occupies wrapped to COLUMNS.
 Stops once LIMIT rows are reached; honours tabs and word-wrap breaks."
   (let ((cols (max 1 columns)) (len (length text))
         (tab (if (and (integerp tab-width) (> tab-width 0)) tab-width 8))
-        (i 0) (start 0) (x 0) (carry 0) (rows 1) (blank nil) (wrap nil))
-    (while (and (< i len) (or (not limit) (< rows limit)))
-      (let* ((ch (aref text i))
-             (white (memq ch '(?\s ?\t)))
-             (adv (if (eq ch ?\t) (- tab (% (+ carry x) tab)) (char-width ch))))
-        (when (and blank (not white)) (setq wrap (cons i x)))
-        (setq blank white)
-        (if (and (> i start) (> (+ x adv) cols))
-            (setq carry (+ carry (cond (wrap (cdr wrap)) ((eq ch ?\t) cols) (t x)))
-                  rows (1+ rows) i (if wrap (car wrap) i) start i x 0 blank nil wrap nil)
-          (setq x (+ x adv) i (1+ i)))))
-    rows))
+        (state (vector 0 0 1 nil nil)) (i 0))
+    (while (and (< i len) (or (not limit) (< (aref state 2) limit)))
+      (romacs-input--wrap-char state (aref text i) cols tab)
+      (setq i (1+ i)))
+    (if limit (min (aref state 2) limit) (aref state 2))))
 
 (defun romacs-input--wrapped-lines (text columns &optional limit)
   "Total visual rows string TEXT occupies wrapped to COLUMNS, capped at LIMIT."
@@ -172,70 +202,29 @@ Stops once LIMIT rows are reached; honours tabs and word-wrap breaks."
                                       line columns (and limit (- limit total))))))
     (max 1 total)))
 
-(defun romacs-input--buffer-line-step (state ch pos cols tab)
-  "Advance wrap STATE vector [X CARRY ROWS BLANK WRAP-POS WRAP-X START] by CH."
-  (let* ((x (aref state 0)) (carry (aref state 1))
-         (blank (aref state 3))
-         (white (memq ch '(?\s ?\t)))
-         (adv (if (eq ch ?\t) (- tab (% (+ carry x) tab)) (char-width ch))))
-    (when (and blank (not white))
-      (aset state 4 pos)
-      (aset state 5 x))
-    (aset state 3 white)
-    (if (and (> pos (aref state 6)) (> (+ x adv) cols))
-        (let* ((wpos (aref state 4))
-               (next-pos (or wpos pos))
-               (break-x (cond (wpos (aref state 5))
-                              ((eq ch ?\t) cols)
-                              (t x))))
-          (aset state 1 (+ carry break-x))
-          (aset state 2 (1+ (aref state 2)))
-          (aset state 6 next-pos)
-          (aset state 0 0)
-          (aset state 3 nil)
-          (aset state 4 nil)
-          (aset state 5 0)
-          next-pos)
-      (aset state 0 (+ x adv))
-      (1+ pos))))
-
-(defun romacs-input--advance-display (state disp end cols tab limit)
-  "Advance wrap STATE over atomic display string DISP ending at buffer END."
-  (let ((i 0) (len (length disp)))
-    (while (and (< i len) (< (aref state 2) limit))
-      (let* ((ch (aref disp i))
-             (x (aref state 0)) (carry (aref state 1))
-             (adv (if (eq ch ?\t) (- tab (% (+ carry x) tab)) (char-width ch))))
-        (if (and (> x 0) (> (+ x adv) cols))
-            (progn
-              (aset state 1 (+ carry x))
-              (aset state 2 (1+ (aref state 2)))
-              (aset state 0 adv)
-              (aset state 6 end))
-          (aset state 0 (+ x adv)))
-        (aset state 3 (memq ch '(?\s ?\t)))
-        (aset state 4 nil)
-        (aset state 5 0)
-        (setq i (1+ i)))))
-  end)
-
 (defun romacs-input--buffer-line-rows (pos cols limit)
   "Count visual rows from POS to end of current logical line in COLS up to LIMIT.
 Returns (ROWS . NEXT-POS) without materializing the full logical line."
   (let* ((tab (if (and (integerp tab-width) (> tab-width 0)) tab-width 8))
-         (state (vector 0 0 1 nil nil 0 pos))
+         (state (vector 0 0 1 nil nil))
          (done nil))
     (while (and (not done) (< pos (point-max)) (< (aref state 2) limit))
       (pcase-let ((`(,disp . ,ov) (get-char-property-and-overlay pos 'display)))
         (cond
          ((stringp disp)
-          (let ((end (if ov (overlay-end ov) (next-single-char-property-change pos 'display))))
-            (setq pos (romacs-input--advance-display state disp end cols tab limit))))
+          (let ((end (if ov (overlay-end ov) (next-single-char-property-change pos 'display)))
+                (i 0) (len (length disp)))
+            (while (and (< i len) (< (aref state 2) limit))
+              (romacs-input--wrap-char state (aref disp i) cols tab)
+              (setq i (1+ i)))
+            (setq pos end)))
          ((eq (char-after pos) ?\n)
           (setq done t))
          (t
-          (setq pos (romacs-input--buffer-line-step state (char-after pos) pos cols tab))))))
-    (cons (aref state 2) (if (and (< pos (point-max)) (eq (char-after pos) ?\n)) (1+ pos) pos))))
+          (romacs-input--wrap-char state (char-after pos) cols tab)
+          (setq pos (1+ pos))))))
+    (cons (min (aref state 2) limit)
+          (if (and (< pos (point-max)) (eq (char-after pos) ?\n)) (1+ pos) pos))))
 
 (defun romacs-input--buffer-lines (buffer columns limit &optional extra-lines-fn)
   "Visual row count of BUFFER wrapped to COLUMNS, stopping at LIMIT."
@@ -314,6 +303,10 @@ COMMANDS is a list of commands or (COMMAND . LABEL) pairs.  Keys render in
   (romacs-input--accent-keys
    (romacs-key-hints commands 'romacs-input-hint max-cols (or separator "  "))))
 
+(defun romacs-input-format-hint (template)
+  "Format a single `romacs-key-hint' TEMPLATE with keys in `romacs-input-key'."
+  (romacs-input--accent-keys (romacs-key-hint template 'romacs-input-hint)))
+
 (defun romacs-input--escape-percent (text)
   "Escape literal `%' in TEXT for `header-line-format', preserving faces."
   (replace-regexp-in-string "%" (lambda (match) (concat match match)) text t t))
@@ -345,6 +338,9 @@ Returns non-nil when RETURN-FOCUS is set or SELECTED-FRAME is INPUT-FRAME."
 
 ;;; Frame parameters & helpers
 
+(defvar romacs-input--saved-cursors nil
+  "Alist of (ROOT ORIG APPLIED . CLAIMS) for elevated root `cursor-color'.")
+
 (defun romacs-input--cursor-color ()
   "Return a legible cursor hex color against `romacs-input-surface', or nil."
   (when-let* ((surface (face-background 'romacs-input-surface nil t))
@@ -355,6 +351,29 @@ Returns non-nil when RETURN-FOCUS is set or SELECTED-FRAME is INPUT-FRAME."
           chex
         (or (romacs-color-hex (face-foreground 'romacs-input-badge nil t))
             (romacs-color-hex (face-foreground 'romacs-input-surface nil t)))))))
+
+(defun romacs-input--claim-root-cursor (root owner)
+  "Elevate ROOT's `cursor-color' for OWNER so child-frame carets stay legible."
+  (when (frame-live-p root)
+    (let ((entry (assq root romacs-input--saved-cursors)))
+      (if entry
+          (cl-pushnew owner (cdddr entry) :test #'eq)
+        (let ((cursor (romacs-input--cursor-color))
+              (orig (frame-parameter root 'cursor-color)))
+          (when (and cursor orig (not (equal orig cursor)))
+            (push (cons root (cons orig (cons cursor (list owner))))
+                  romacs-input--saved-cursors)
+            (set-frame-parameter root 'cursor-color cursor)))))))
+
+(defun romacs-input--release-root-cursor (root owner)
+  "Release OWNER's `cursor-color' claim on ROOT, restoring when last leaves."
+  (when-let* ((entry (and root (assq root romacs-input--saved-cursors))))
+    (setf (cdddr entry) (delq owner (cdddr entry)))
+    (unless (cdddr entry)
+      (setq romacs-input--saved-cursors (delq entry romacs-input--saved-cursors))
+      (when (and (frame-live-p root)
+                 (equal (frame-parameter root 'cursor-color) (caddr entry)))
+        (set-frame-parameter root 'cursor-color (cadr entry))))))
 
 (defun romacs-input--frame-parameters (&optional rim)
   "Child-frame parameters for an open focusable floating input with RIM."

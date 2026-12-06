@@ -336,7 +336,8 @@
             (should (string-search "Ask..." (overlay-get (romacs-input-session-placeholder-ov session) 'after-string))))
           (romacs-input-session-dismiss)
           (should-not (romacs-input-session-open-p session))
-          (romacs-input-destroy session)
+          (setf (romacs-input-session-frame session) nil)
+      (romacs-input-destroy session)
           (should-not (romacs-input-session-placeholder-ov session))
           (should-not (eq (key-binding [escape]) #'romacs-input-session-dismiss)))
       (when (buffer-live-p owner) (kill-buffer owner))
@@ -375,6 +376,7 @@
             (should (romacs-input-session-suspended-p session))
             (should (eq (romacs-input-session-window session) lower))
             (should-not (eq pill-win upper))))
+      (setf (romacs-input-session-frame session) nil)
       (romacs-input-destroy session)
       (when (window-live-p lower) (delete-window lower))
       (when (buffer-live-p owner) (kill-buffer owner))
@@ -478,6 +480,133 @@
           (should (equal cursor "#dc8a78")))
       (setq romacs-input--active-reads nil
             romacs-input--saved-cursors nil))))
+
+(ert-deftest romacs-input-hide-restores-focus-when-anchor-window-died ()
+  "Hiding a focused floating session returns focus to root even if anchor window died."
+  (let* ((owner (generate-new-buffer " *ri-dead-win-owner*"))
+         (comp (generate-new-buffer " *ri-dead-win-comp*"))
+         (session (romacs-input-create :owner owner :buffer comp))
+         (focused nil))
+    (unwind-protect
+        (let ((root (selected-frame)))
+          (setf (romacs-input-session-frame session) 'fake-child
+                (romacs-input-session-window session) 'dead-win
+                (romacs-input-session-open-p session) t)
+          (cl-letf (((symbol-function 'selected-frame) (lambda () 'fake-child))
+                    ((symbol-function 'window-live-p) (lambda (_) nil))
+                    ((symbol-function 'frame-live-p) (lambda (f) (or (eq f root) (eq f 'fake-child))))
+                    ((symbol-function 'romacs-layer--root-of) (lambda (_) root))
+                    ((symbol-function 'romacs-input--hide-frame) #'ignore)
+                    ((symbol-function 'select-frame-set-input-focus)
+                     (lambda (f) (setq focused f))))
+            (romacs-input-hide session nil)
+            (should (eq focused root))))
+      (setf (romacs-input-session-frame session) nil)
+      (romacs-input-destroy session)
+      (when (buffer-live-p owner) (kill-buffer owner))
+      (when (buffer-live-p comp) (kill-buffer comp)))))
+
+(ert-deftest romacs-input-session-refit-runs-after-depth-zero-cleanup ()
+  "Session `after-change-functions' refit runs after depth-0 domain cleanup hooks."
+  (let* ((owner (generate-new-buffer " *ri-order-owner*"))
+         (comp (generate-new-buffer " *ri-order-comp*"))
+         (order nil)
+         session)
+    (unwind-protect
+        (progn
+          (with-current-buffer comp
+            (add-hook 'after-change-functions (lambda (&rest _) (push 'cleanup order)) nil t))
+          (setq session (romacs-input-create :owner owner :buffer comp))
+          (setf (romacs-input-session-open-p session) t)
+          (cl-letf (((symbol-function 'romacs-input-fit)
+                     (lambda (&rest _) (push 'fit order))))
+            (with-current-buffer comp
+              (insert "x")))
+          (should (equal (nreverse order) '(cleanup fit))))
+      (when session (romacs-input-destroy session))
+      (when (buffer-live-p owner) (kill-buffer owner))
+      (when (buffer-live-p comp) (kill-buffer comp)))))
+
+(ert-deftest romacs-input-kill-hook-runs-before-layer-and-preserves-current-buffer ()
+  "Companion kill hook runs at depth -50 and preserves current buffer for later hooks."
+  (let* ((owner (generate-new-buffer " *ri-kill-owner*"))
+         (comp (generate-new-buffer " *ri-kill-comp*"))
+         (session (romacs-input-create :owner owner :buffer comp))
+         (layer-saw nil))
+    (unwind-protect
+        (progn
+          (with-current-buffer comp
+            (add-hook 'kill-buffer-hook
+                      (lambda () (setq layer-saw (current-buffer)))
+                      nil t))
+          (cl-letf (((symbol-function 'romacs-input-destroy)
+                     (lambda (s)
+                       (setf (romacs-input-session-destroyed-p s) t)
+                       (set-buffer owner))))
+            (kill-buffer comp))
+          (should (romacs-input-session-destroyed-p session))
+          (should (eq layer-saw comp)))
+      (when (buffer-live-p comp) (kill-buffer comp))
+      (when (buffer-live-p owner) (kill-buffer owner))
+      (setq romacs-input--sessions (delq session romacs-input--sessions)))))
+
+(ert-deftest romacs-input-follow-recovery-reclaims-root-cursor ()
+  "Recovering a suspended session via `romacs-input--follow' reclaims root cursor color."
+  (let* ((owner (generate-new-buffer " *ri-rec-owner*"))
+         (comp (generate-new-buffer " *ri-rec-comp*"))
+         (win (selected-window))
+         (root (selected-frame))
+         (romacs-input--saved-cursors nil)
+         (cursor "#dc8a78")
+         (session (romacs-input-create :owner owner :buffer comp)))
+    (unwind-protect
+        (progn
+          (set-window-buffer win owner)
+          (setf (romacs-input-session-window session) win
+                (romacs-input-session-suspended-p session) t)
+          (cl-letf (((symbol-function 'romacs-input-active-p) (lambda (&optional _) t))
+                    ((symbol-function 'romacs-input--cursor-color) (lambda () "#8839ef"))
+                    ((symbol-function 'frame-parameter)
+                     (lambda (_f p) (when (eq p 'cursor-color) cursor)))
+                    ((symbol-function 'set-frame-parameter)
+                     (lambda (_f p v) (when (eq p 'cursor-color) (setq cursor v))))
+                    ((symbol-function 'window-edges) (lambda (&rest _) (list 0 0 800 400)))
+                    ((symbol-function 'frame-char-width) (lambda (&rest _) 10))
+                    ((symbol-function 'frame-char-height) (lambda (&rest _) 20))
+                    ((symbol-function 'romacs-layer-show) (lambda (&rest _) root))
+                    ((symbol-function 'set-window-margins) #'ignore)
+                    ((symbol-function 'romacs-input--show-top) #'ignore)
+                    ((symbol-function 'romacs-input--pill-hide) #'ignore))
+            (romacs-input--follow)
+            (should (romacs-input-session-open-p session))
+            (should (equal cursor "#8839ef"))))
+      (setf (romacs-input-session-frame session) nil)
+      (romacs-input-destroy session)
+      (when (buffer-live-p owner) (kill-buffer owner))
+      (when (buffer-live-p comp) (kill-buffer comp))
+      (setq romacs-input--saved-cursors nil))))
+
+(ert-deftest romacs-input-geometry-word-wraps-attachment-display-labels ()
+  "Two attachment display labels with spaces word-wrap identically to rendered text."
+  (with-temp-buffer
+    (let* ((a "[img](/tmp/first.png)")
+           (b "[img](/tmp/second.png)")
+           (lbl-a "▣ alpha_long_word beta_long_word.png")
+           (lbl-b "▣ gamma_long_word delta_long_word.png")
+           (rendered (concat "Compare " lbl-a " and " lbl-b " please")))
+      (insert "Compare ")
+      (let ((a-beg (point)))
+        (insert a)
+        (overlay-put (make-overlay a-beg (point)) 'display lbl-a))
+      (insert " and ")
+      (let ((b-beg (point)))
+        (insert b)
+        (overlay-put (make-overlay b-beg (point)) 'display lbl-b))
+      (insert " please")
+      (dolist (width '(320 400 500))
+        (let ((from-buf (romacs-input-geometry width 400 10 20 10 (current-buffer) 1 10 :header-lines 1))
+              (from-str (romacs-input-geometry width 400 10 20 10 rendered 1 10 :header-lines 1)))
+          (should (equal from-buf from-str)))))))
 
 (provide 'romacs-input-tests)
 ;;; romacs-input-tests.el ends here
