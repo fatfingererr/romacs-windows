@@ -117,14 +117,9 @@ fn background_due(vm: &mut Vm, (): ()) -> bool {
         && fboundp_at(vm, Known::RomacsProcessDispatchReady)
 }
 
-/// `read_char`'s requeued input or the host's: `romacs--input-pending-p`.
-fn input_pending(vm: &mut Vm) -> bool {
-    crate::prim::prims::timer::input_pending(&mut Leaf::new(vm)).unwrap_or(false)
-}
-
-/// `read_char`'s requeued events or the host's pending input.
+/// `read_char`'s requeued events or the host's pending input (including a pending quit).
 fn input_waits(vm: &mut Vm) -> bool {
-    super::read_char::unread_p(vm) || input_pending(vm)
+    super::read_char::unread_p(vm) || Leaf::new(vm).host_input_pending()
 }
 
 /// The current idle time in seconds, while the command loop idles.
@@ -212,22 +207,42 @@ fn collect_due(vm: &mut Vm, in_lisp: bool) -> Option<f64> {
     (!input_waits(vm)).then_some((delay - idle).max(0.0))
 }
 
+/// How a `timers` pass runs: the host's outer idle round (`IdleRound`, which
+/// starts idleness, reaches a safe point and lets a parking host run each
+/// ripe timer as its own turn), or a `read_char` wait (`ReadWait`, which
+/// runs ripe timers directly with `inhibit-quit` bound because the host's
+/// outer loop is not running).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TimerPass {
+    IdleRound,
+    ReadWait,
+}
+
 /// One `timer_check` pass, Lisp entered only for a ripe timer (the pass,
 /// `romacs--timer-check`): whether a timer ran, and the seconds until the
-/// next is due. With START it is `romacs--timer-check-idle`'s: idleness
-/// starts first (`internal-timer-start-idle` called only when redefined or
-/// advised), then a safe point is reached when one has work to do.
-fn timers<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, start: bool, quiet: bool) -> Done<(bool, Option<f64>)> {
-    if start {
+/// next is due. In `IdleRound`, idleness starts first
+/// (`internal-timer-start-idle` called only when redefined or advised), a
+/// safe point is reached when one has work to do, and a parking host defers
+/// ripe timers to `Vm::run_timer_turn`. In `ReadWait`, ripe timers run
+/// directly with `inhibit-quit` bound.
+fn timers<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, pass: TimerPass) -> Done<(bool, Option<f64>)> {
+    if pass == TimerPass::IdleRound {
         start_idle(m, gc.by_ref(), own)?;
         if m.leaf((), |vm, ()| safepoint_due(vm)) {
             call_into(m, gc.by_ref(), own, Known::RomacsSafepoint, (), |_, ()| Args::none())?;
         }
     }
     let due = m.leaf((), |vm, ()| vm.next_timer_deadline().map(|due| due.map(|left| left.as_secs_f64())).map_err(|error| escape(vm, error)))?;
+    // In the outer idle round, a host that parks turns runs each ripe timer as
+    // a turn of its own (`Vm::run_timer_turn`): the pass only answers when the
+    // next is due. Inside `read_char`'s wait (`ReadWait`), the outer loop is
+    // not running, so ripe timers run here instead of spinning at 0.0.
+    if pass == TimerPass::IdleRound && m.leaf((), |vm, ()| vm.host_parks()) {
+        return Ok((false, due.map(|left| left.max(0.0))));
+    }
     match due {
         Some(left) if left <= 0.0 => {
-            call_quiet(m, gc, own, Known::RomacsTimerCheck, quiet)?;
+            call_quiet(m, gc, own, Known::RomacsTimerCheck, pass == TimerPass::ReadWait)?;
             Ok((true, m.leaf(own, |vm, own| seconds(vm, vm.rooted(own, VALUE)))))
         }
         due => Ok((false, due)),
@@ -276,7 +291,7 @@ pub(super) fn pass<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, auto_save: bool) -
 
 fn pass_in<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, auto_save: bool) -> Done<Pass> {
     let output = dispatch(m, gc.by_ref(), own, false, true)?;
-    let (timers_ran, timer_delay) = timers(m, gc.by_ref(), own, true, false)?;
+    let (timers_ran, timer_delay) = timers(m, gc.by_ref(), own, TimerPass::IdleRound)?;
     let mut saved = false;
     let mut save_delay = None;
     if auto_save && m.leaf((), |vm, ()| fboundp_at(vm, Known::RomacsAutoSave)) {
@@ -348,7 +363,7 @@ fn host_input_in<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, own: &Roo
         let mut event = vm.rooted(own, EVENT);
         let quit = event.integer_value() == Some(7);
         let mut recorded = false;
-        if event == Value::NIL && !sit && !vm.owner_reader_yielded()
+        if event == Value::NIL && !sit
             && let unread = var(vm, Known::UnreadCommandEvents)
             && let Some((head, rest)) = Leaf::new(vm).pair(unread) {
             event = head;
@@ -377,6 +392,11 @@ fn host_input_in<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, own: &Roo
 /// mouse event (`romacs--pointer-event`); one outside every window is no
 /// input, and the wait goes on for what is left of SECONDS.
 fn pointer_input<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, seconds: Option<f64>, sit: Option<f64>) -> Done<()> {
+    // Under a host that parks turns, a read that waits is a fallback block:
+    // a timed one is `sit-for''s (`read-event' with SECONDS).
+    m.leaf(seconds, |vm, seconds| if seconds.is_none_or(|seconds| seconds > 0.0) && !input_waits(vm) {
+        vm.count_turn_block(if seconds.is_some() { "read-timed" } else { "read" });
+    });
     let end = seconds.map(|seconds| crate::host::monotonic() + duration(seconds));
     loop {
         let left = end.map(|end| end.saturating_duration_since(crate::host::monotonic()).as_secs_f64());
@@ -413,13 +433,6 @@ fn duration(seconds: f64) -> Duration {
 /// idle seconds with no input, it auto-saves once and waits on. A VM
 /// without the process prelude runs no timers.
 fn host_char<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, seconds: Option<f64>, auto_save: Option<f64>) -> Done<()> {
-    if m.leaf((), |vm, ()| vm.owner_key_admitted()) {
-        // This chord is already in the host stream. No intervening
-        // timer or process callback can change the maps before its read.
-        event(m, gc.by_ref(), own, Some(0.0), true)?;
-        if dispatch_host_special(m, gc, own)? { m.leaf((), |vm, ()| vm.yield_owner_reader()); }
-        return Ok(());
-    }
     let timers = m.leaf(own, |vm, own| {
         vm.set_rooted(own, EVENT, Value::NIL);
         fboundp_at(vm, Known::RomacsTimerRun)
@@ -433,7 +446,7 @@ fn host_char<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, seconds
 }
 
 fn timers_pass<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, own: &RootFrame) -> Done<()> {
-    timers(m, gc, own, false, true).map(|_| ())
+    timers(m, gc, own, TimerPass::ReadWait).map(|_| ())
 }
 
 /// The rounds of `host_char`, `inhibit-quit` bound to t.
@@ -501,7 +514,7 @@ fn wait<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, seconds: Opt
         // what the binding changed. It quits as the read's caller does, as
         // GNU runs it outside the wait.
         if dispatch_host_special(m, gc.by_ref(), own)? { shown = None; }
-        if m.leaf(own, |vm, own| vm.rooted(own, EVENT) != Value::NIL || vm.owner_idle_ready()) { return Ok(()); }
+        if m.leaf(own, |vm, own| vm.rooted(own, EVENT) != Value::NIL) { return Ok(()); }
     }
 }
 
@@ -707,8 +720,9 @@ mod tests {
         assert_eq!(got, "(t (outer inner t) (t) nil)");
     }
 
-    /// A browser host with no pages, whose pending flag the test sets.
-    struct Pages(std::sync::Arc<std::sync::atomic::AtomicBool>);
+    /// A browser host with no pages, whose pending flag the test sets, and
+    /// the events its next drain gives.
+    struct Pages(std::sync::Arc<std::sync::atomic::AtomicBool>, Vec<crate::BrowserEvent>);
     impl crate::BrowserHost for Pages {
         fn open(&mut self, _: &crate::BrowserOpen) -> Result<u64, String> { Err("none".into()) }
         fn navigate(&mut self, _: u64, _: &str) -> Result<(), String> { Err("none".into()) }
@@ -725,9 +739,11 @@ mod tests {
         fn call(&mut self, _: u64, _: &str, _: &str) -> Result<crate::BrowserTicket, String> { Err("none".into()) }
         fn take_reply(&mut self, _: u64) -> Option<Result<String, String>> { None }
         fn cancel(&mut self, _: u64) {}
+        fn answer(&mut self, _: u64, _: bool, _: &[String]) -> Result<(), String> { Err("none".into()) }
+        fn download(&mut self, _: u64, _: crate::BrowserDownloadAction) -> Result<(), String> { Err("none".into()) }
         fn watch(&mut self, _: u64) -> Result<crate::BrowserTicket, String> { Err("none".into()) }
         fn unwatch(&mut self, _: u64) {}
-        fn take_events(&mut self) -> Vec<crate::BrowserEvent> { Vec::new() }
+        fn take_events(&mut self) -> Vec<crate::BrowserEvent> { std::mem::take(&mut self.1) }
         fn status(&mut self) -> crate::BrowserStatus { crate::BrowserStatus::default() }
         fn cef_runtime(&mut self, _: &[std::path::PathBuf]) -> Option<std::path::PathBuf> { None }
         fn shutdown(&mut self) {}
@@ -742,12 +758,27 @@ mod tests {
         use std::sync::atomic::Ordering;
         let mut vm = logging_vm();
         let pending = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        vm.set_browser_host(Some(Box::new(Pages(pending.clone()))));
+        vm.set_browser_host(Some(Box::new(Pages(pending.clone(), Vec::new()))));
         assert_eq!(shown(&mut vm, "(list (car (romacs--idle-round nil)) calls)"), "(nil nil)");
         pending.store(true, Ordering::Release);
         assert_eq!(shown(&mut vm, "(list (car (romacs--idle-round nil)) calls)"), "(nil (romacs--browser-dispatch))");
         pending.store(false, Ordering::Release);
         assert_eq!(shown(&mut vm, "(progn (setq calls nil) (list (car (romacs--idle-round nil)) calls))"), "(nil nil)");
+        vm.set_browser_host(None);
+    }
+
+    /// A page's popup reaches Lisp as its opener's `popup` event, the new
+    /// page's id (above the session's own, still a fixnum) in its fields.
+    #[test]
+    fn a_popup_event_names_its_page() {
+        use crate::{BrowserEvent, BrowserEventKind, BrowserField};
+        let mut vm = logging_vm();
+        let fields = vec![(":popup-page", BrowserField::Int((1 << 32) + 1)), (":url", BrowserField::Text("https://id.example/".into())),
+                          (":disposition", BrowserField::Symbol("popup"))];
+        let popup = BrowserEvent { page: 3, kind: BrowserEventKind::Popup, fields, ..BrowserEvent::default() };
+        vm.set_browser_host(Some(Box::new(Pages(std::sync::Arc::default(), vec![popup]))));
+        let got = shown(&mut vm, "(let ((event (car (romacs-browser--take-events)))) (list event (fixnump (plist-get (nthcdr 2 event) :popup-page))))");
+        assert_eq!(got, "((3 popup :popup-page 4294967297 :url \"https://id.example/\" :disposition popup) t)");
         vm.set_browser_host(None);
     }
 }

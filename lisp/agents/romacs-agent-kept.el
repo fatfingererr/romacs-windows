@@ -13,190 +13,23 @@
 (require 'seq)
 (require 'romacs-agent)
 (require 'romacs-agent-record)
-(require 'romacs-agent-writer)
 
-(defvar romacs-agent-fold-bytes)
 (defvar romacs-agent-loaded-functions)
-(declare-function romacs-agent--fold-aside-p "romacs-agent-fold" (session from))
-(declare-function romacs-agent--fold-aside "romacs-agent-fold" (session manifest))
 (declare-function romacs-agent--to-load "romacs-agent-fold" (dirs &optional few))
-(declare-function romacs-agent-turns-fold "romacs-agent-turns" (id))
-(declare-function romacs-agent-turns-fold-put "romacs-agent-turns" (id text))
-(declare-function romacs-agent-turns-first-seqs "romacs-agent-turns" (session n &optional before))
 (declare-function romacs-agent-events-p "romacs-agent-events" (session))
+(declare-function romacs-agent-events-last-prompt "romacs-agent-events" (session))
+(declare-function romacs-agent-events-journal-page "romacs-agent-events" (session items more))
+(declare-function romacs-agent-events-journal-turn-p "romacs-agent-events" (items))
+(declare-function romacs-agent-events-seam "romacs-agent-events" (session))
 (declare-function romacs-agent-events-end "romacs-agent-events" (session))
-(declare-function romacs-agent-events-after "romacs-agent-events" (session seq))
+(declare-function romacs-agent-events-after "romacs-agent-events" (session seq &optional limit))
 (declare-function romacs-agent-events-head "romacs-agent-events" (session &optional end))
 (declare-function romacs-agent-events-notes "romacs-agent-events" (session type &optional end))
-(declare-function romacs-agent-events-tail "romacs-agent-events" (session turns &optional end begin))
+(declare-function romacs-agent-events-tail "romacs-agent-events" (session turns &optional end))
 (declare-function romacs-agent-index-session "romacs-agent-index" (id))
-
-;;; A session's state, kept
-
-;; A server restoring a session reads its records only after the state
-;; it kept: what its records had folded the session into, as of one of
-;; them, kept in its rows of the agents' database, one copy a session
-;; (romacs-agent-turns; an earlier build's state.eld is moved in once).  It is written once the editor
-;; is idle after a record ending a turn or a run where its records are the
-;; live ones, and after a restore or an attachment has caught up with the
-;; journal: a record is handled whole before any timer runs, so the state
-;; then is the fold of every record up to its seq.  A
-;; restore takes it back when this build defines the session record as it
-;; was written, and when the journal still holds the record it ends at;
-;; else the whole journal is read, as before there was one.  Its manifest
-;; keeps what is not folded from records, and this process what is its own.
-
-(defconst romacs-agent--unkept
-  '(;; Its manifest's, read from it.  Its harness is kept: the one its
-    ;; records ran under as of the kept seq (`romacs-agent-switch-harness').
-    id provider config-dir cwd dir host-socket unit title title-auto options
-    seen-seq settled-seq imported cancelled pending-selection journal-start
-    ;; This process's own: its connection, its views, what it sends.
-    connection buffer driver queue queue-tail queue-length dispatch caught-up
-    startup-pending models-request requests children-rows children-summary)
-  "The fields of a session its kept state leaves out (`romacs-agent--keep').
-The others are what its journal's records fold into.")
-
-(defconst romacs-agent--kept-version 1
-  "The form of a kept state this build writes and reads.")
-
-(defvar romacs-agent--kept (make-hash-table :test #'eq :weakness 'key)
-  "Each session to the seq its kept state is at, as this process last
-wrote or read it: it is not written again for the same seq.")
-
-(defun romacs-agent--kept-file (session)
-  "Where an earlier build kept SESSION's state: read once, then removed
-\(`romacs-agent--kept-get')."
-  (expand-file-name "state.eld" (romacs-agent-dir session)))
-
-(defun romacs-agent--kept-put (session text)
-  "Keep TEXT as SESSION's state (`romacs-agent--kept-text'), its only copy,
-in its rows (`romacs-agent-turns-fold-put'), by the writer from the
-editor; non-nil when kept or queued to be."
-  ;; One that fails is kept by the writer and made later, unless a later
-  ;; keep of the session supersedes it.
-  (romacs-agent-written-p
-   (romacs-agent-write 'romacs-agent-turns-fold-put (list (romacs-agent-id session) text)
-                       nil (list 'kept (romacs-agent-id session)))))
-
-(defun romacs-agent--kept-get (session)
-  "SESSION's state as kept, as text, or nil.  One an earlier build kept in
-its directory is read from there.  It is moved into its rows, and its
-file removed, only off the editor's main VM (`romacs-agent--kept-moves-p'):
-the editor reads it as it is and writes nothing."
-  (or (romacs-agent-turns-fold (romacs-agent-id session))
-      (let ((file (romacs-agent--kept-file session)))
-        (when (file-readable-p file)
-          ;; Gone since: moved in meanwhile, read from the rows below.
-          (when-let* ((text (ignore-error file-missing
-                              (with-temp-buffer
-                                (let ((coding-system-for-read 'utf-8)) (insert-file-contents file))
-                                (buffer-string)))))
-            (when (and (romacs-agent--kept-moves-p) (romacs-agent--kept-put session text)) (delete-file file))
-            text)))
-      ;; Moved in meanwhile, by a process off the editor.
-      (romacs-agent-turns-fold (romacs-agent-id session))))
-
-(defun romacs-agent--kept-moves-p ()
-  "Whether this process moves a kept state from its file into its rows: a
-batch process (the turns' fill) or a worker VM, never the editor's main
-VM, whose start writes no state of the sessions it restores."
-  (or noninteractive (and (fboundp 'isolate-main-p) (not (isolate-main-p)))))
-
-(defun romacs-agent--kept-text (session &optional state)
-  "SESSION's state to keep, as text that reads back as it is; nil when a
-field holds what cannot be read back (a buffer, a process).  STATE, when
-given, is its state as its records left it."
-  (let ((layout (romacs-agent--slot-names 'romacs-agent)))
-    (catch 'unreadable
-      (let ((print-circle t) (print-length nil) (print-level nil)
-            (print-unreadable-function (lambda (_object _escape) (throw 'unreadable nil))))
-        (prin1-to-string
-         (list :version romacs-agent--kept-version :layout layout :seq (romacs-agent-seq session)
-               ;; Folded from its journal (a fork's note), though its options are its manifest's.
-               :forked (plist-get (romacs-agent-options session) :forked)
-               :fields (cl-loop for slot in layout unless (memq slot romacs-agent--unkept)
-                                collect (cons slot (pcase slot
-                                                     ;; As its records left it, not as this
-                                                     ;; process's view of its connection has it.
-                                                     ('state (or state (romacs-agent-state session)))
-                                                     ;; A rollback's hold is this process's own.
-                                                     ('driver-state (romacs-agent--without
-                                                                     (romacs-agent-driver-state session)
-                                                                     '(:rolling-back)))
-                                                     ;; So is a move's wait at a limit.
-                                                     ('limited (romacs-agent--without
-                                                                (romacs-agent-limited session)
-                                                                '(:moving :moving-since)))
-                                                     (_ (cl-struct-slot-value 'romacs-agent slot session)))))))))))
-
-(defvar romacs-agent-kept-functions nil
-  "Called with a session and its state as its records left it (or nil:
-its own) each time its state is kept (`romacs-agent--keep').")
-
-(defun romacs-agent--keep (session &optional state)
-  "Write SESSION's state, as its records have folded it, to its directory:
-only the registered session's (a copy replaying them keeps nothing), and
-not again for the seq it was kept at.  STATE, when given, is its state as
-its records left it (`romacs-agent--keep-soon')."
-  (let ((seq (romacs-agent-seq session)))
-    (when (and (> seq 0) (romacs-agent-dir session) (file-directory-p (romacs-agent-dir session))
-               (eq (romacs-agent-loaded (romacs-agent-id session)) session)
-               (not (eql seq (gethash session romacs-agent--kept))))
-      (when-let* ((text (romacs-agent--kept-text session state)))
-        (if (not (romacs-agent--kept-put session text))
-            ;; Not kept (the database another writer's a while): tried again
-            ;; at the next idle moment, a few times, as of the same record.
-            (when (< (cl-incf (alist-get session romacs-agent--keep-tries 0)) romacs-agent--keep-retries)
-              (romacs-agent--keep-again session seq state))
-          (setf (alist-get session romacs-agent--keep-tries nil t) nil)
-          (puthash session seq romacs-agent--kept)
-          (romacs-agent--run-hook 'romacs-agent-kept-functions session state))))))
-
-(defun romacs-agent--keep-again (session seq state)
-  "Keep SESSION's state at the editor's next idle moment as of record SEQ,
-STATE its state as its records left it: what failed to be kept, unless a
-record since is waiting to be kept in its place."
-  (unless (assq session romacs-agent--keeping)
-    (unless romacs-agent--keeping (run-with-idle-timer 0.5 nil #'romacs-agent--keep-pending))
-    (push (list session seq state) romacs-agent--keeping)))
-
-(defconst romacs-agent--keep-every 1000
-  "Records after which a session's state is kept again within a turn, at
-the editor's next idle moment (`romacs-agent--keep-soon'): a turn's end
-alone left a long turn's records all to replay after a restart
-\(2026-11-21: a lane's turn ran 13,000 records past its kept state).  An
-attachment's replay is this many records, and what came while the editor
-was never idle since; a keep costs milliseconds.")
-
-(defconst romacs-agent--keep-retries 20
-  "How many times a session's state that could not be kept is tried again.")
-
-(defvar romacs-agent--keep-tries nil
-  "Each session whose state could not be kept, to the times it was tried.")
-
-(defvar romacs-agent--keeping nil
-  "The sessions whose state is kept at the editor's next idle moment,
-each (SESSION SEQ STATE): the record it is kept as of, and its state as
-the records left it.")
-
-(defun romacs-agent--keep-soon (session)
-  "Keep SESSION's state once the editor is idle: a write costs a few
-milliseconds, tens for a session with a long history, never in the middle
-of what the user is doing.  Its state is taken now, as its records leave
-it: a server's view of its connection (detached, ended) is laid over it
-after.  A record handled meanwhile takes this one's place."
-  (unless romacs-agent--keeping (run-with-idle-timer 0.5 nil #'romacs-agent--keep-pending))
-  (setq romacs-agent--keeping (cons (list session (romacs-agent-seq session) (romacs-agent-state session))
-                                    (cl-remove session romacs-agent--keeping :key #'car))))
-
-(defun romacs-agent--keep-pending ()
-  "Keep the state of every session waiting to be kept, as of the record it
-waits at."
-  (let ((waiting (nreverse romacs-agent--keeping)))
-    (setq romacs-agent--keeping nil)
-    (pcase-dolist (`(,session ,seq ,state) waiting)
-      (when (eql seq (romacs-agent-seq session)) (romacs-agent--keep session state)))))
+(declare-function romacs--harness-log-open "crates/romacs-vm/src/prims/agent_log.rs" (logs &optional harness))
+(declare-function romacs--harness-log-fill "crates/romacs-vm/src/prims/agent_log.rs" (handle direction lines bytes scan))
+(declare-function romacs--harness-log-close "crates/romacs-vm/src/prims/agent_log.rs" (handle))
 
 (defun romacs-agent--record-line-end (seq)
   "In the current buffer, bytes of a journal, the end of record SEQ's line
@@ -220,15 +53,17 @@ and nothing nested can stand at a line's start or end."
         (file-exists-p (expand-file-name "journal.jsonl" (romacs-agent-dir session))))))
 
 (defun romacs-agent--journal-end (session)
-  "The place after SESSION's last record (`romacs-agent--read-journal')."
-  (if (romacs-agent-events-p session) (romacs-agent-events-end session)
-    (or (file-attribute-size (file-attributes (expand-file-name "journal.jsonl" (romacs-agent-dir session)))) 0)))
+  "The place after SESSION's last record (`romacs-agent--read-journal'):
+an imported session's, SQLite's or its journal's past them."
+  (let ((journal (expand-file-name "journal.jsonl" (romacs-agent-dir session))))
+    (if (romacs-agent-events-p session)
+        (max (romacs-agent-events-end session) (1+ (or (romacs-agent-store--last-seq journal) 0)))
+      (or (file-attribute-size (file-attributes journal)) 0))))
 
 (defun romacs-agent--journal-after (session seq &optional limit)
-  "The place after SESSION's record SEQ, or nil when it has none; for a
-journal, with LIMIT, as `romacs-agent--journal-file-after' says.  SQLite
-finds any seq at once: never `beyond'."
-  (if (romacs-agent-events-p session) (romacs-agent-events-after session seq)
+  "The place after SESSION's record SEQ, or nil when it has none; with
+LIMIT, as `romacs-agent--journal-file-after' says, of whichever holds it."
+  (if (romacs-agent-events-p session) (romacs-agent-events-after session seq limit)
     (romacs-agent--journal-file-after session seq limit)))
 
 (defun romacs-agent--journal-file-after (session seq &optional limit at)
@@ -404,55 +239,27 @@ last turns go further back starts at the earliest turn within it, so no
 first show reads or replays more; a last turn longer than that is all
 read.")
 
-(defun romacs-agent--journal-tail (session turns &optional end begin budget)
+(defun romacs-agent--journal-tail (session turns &optional end)
   "Where to replay SESSION's records from to draw its last TURNS prompts
-between places BEGIN and END: (FROM . PROMPTS), as
-`romacs-agent--journal-file-tail' says (BUDGET its), of whichever holds
-them.  SQLite's records' last turns, when it has rows for them, are where
-its turns' rows say they begin (romacs-agent-turns): no record is read to
-find it.  A journal's tail is read from its end, within BUDGET: its rows
-would only name a seq to search the same bytes for, further back when
-they lag."
+before place END: (FROM . PROMPTS), as `romacs-agent--journal-file-tail'
+says, of whichever holds them: a journal's tail is read from its end."
   (if (romacs-agent-events-p session)
-      (or (and (not begin) (romacs-agent--turns-tail session turns budget end))
-          (romacs-agent-events-tail session turns end begin))
-    (romacs-agent--journal-file-tail session turns end begin budget)))
+      (romacs-agent-events-tail session turns end)
+    (romacs-agent--journal-file-tail session turns end)))
 
 (defun romacs-agent-tail-start (session turns records &optional end)
   "Where a reader of SESSION's last TURNS turns before place END, its end
 by default, begins: the place of the TURNSth latest turn's start
 \(`romacs-agent--journal-tail'), nil for its start; but no more than
-RECORDS of SQLite's records before END (`romacs-agent-events-p'), within
-a turn longer than that.  A chat begins there, and so does the history
-the agents service reads for one."
+RECORDS of an imported session's records before END (`romacs-agent-events-p'),
+within a turn longer than that.  A chat begins there, and so does the
+history the agents service reads for one."
   (let ((from (car (romacs-agent--journal-tail session turns end))))
     (if-let* (((romacs-agent-events-p session))
-              (end (or end (romacs-agent-events-end session)))
+              (end (or end (romacs-agent--journal-end session)))
               ((> (- end (or from 0)) records)))
         (- end records)
       from)))
-
-(defun romacs-agent--turns-tail (session turns &optional budget before)
-  "(FROM . TURNS), FROM the place of SESSION's TURNSth latest turn's first
-record, from its turns' rows (those before seq BEFORE when given, of
-SQLite's records); nil when it has fewer rows than that, none earlier
-\(all of it is then drawn), or for a journal when it begins more than
-BUDGET bytes before the journal's end (`romacs-agent-journal-tail-bytes'
-by default; `none', no bound)."
-  ;; Bounded as the journal's own tail is (`none', not at all): looked for
-  ;; only within the bound's bytes.
-  (let ((bound (cond ((eq budget 'none) nil) (budget) (t romacs-agent-journal-tail-bytes))))
-    (when-let* (((fboundp 'romacs-agent-turns-first-seqs))
-                (seqs (romacs-agent-turns-first-seqs session (1+ turns) before))
-                ;; One turn more than drawn: what is before it is earlier turns.
-                ((> (length seqs) turns))
-                (seq (nth (1- turns) seqs))
-                (from (if (romacs-agent-events-p session) seq
-                        (romacs-agent--journal-file-after session seq bound t)))
-                ((integerp from))
-                ((or (romacs-agent-events-p session) (not bound)
-                     (<= (- (romacs-agent--journal-end session) from) bound))))
-      (cons from turns))))
 
 (defvar romacs-agent--scan-deadline nil
   "A `float-time' a scan of a journal for its last turns must end by, or
@@ -545,18 +352,22 @@ first turn, read from its start in growing spans."
 
 (defun romacs-agent--journal-notes (session type &optional end)
   "SESSION's notes of TYPE (a string) before place END, oldest first."
-  (if (romacs-agent-events-p session) (romacs-agent-events-notes session type end)
+  (if-let* ((seam (romacs-agent-events-seam session)))
+      (append (romacs-agent-events-notes session type (if end (min end (car seam)) (car seam)))
+              (when-let* (((null end)) (from (cdr seam)))
+                (romacs-agent--journal-file-notes session type nil from)))
     (romacs-agent--journal-file-notes session type end)))
 
-(defun romacs-agent--journal-file-notes (session type &optional end)
-  "SESSION's journal's notes of TYPE (a string) before byte END, oldest
-first, each a hash table: their lines are found by the type's text, which
-no string in a record can hold, and only those are parsed."
+(defun romacs-agent--journal-file-notes (session type &optional end from)
+  "SESSION's journal's notes of TYPE (a string) from byte FROM, a
+record's start, to byte END, oldest first, each a hash table: their
+lines are found by the type's text, which no string in a record can
+hold, and only those are parsed."
   (let ((journal (expand-file-name "journal.jsonl" (romacs-agent-dir session)))
         (key (format "\"type\":%s" (json-serialize type))) (notes nil))
     (when (file-readable-p journal)
       (with-temp-buffer
-        (let ((coding-system-for-read 'utf-8)) (insert-file-contents journal nil 0 end))
+        (let ((coding-system-for-read 'utf-8)) (insert-file-contents journal nil (or from 0) end))
         (goto-char (point-min))
         (while (search-forward key nil t)
           (let* ((line (buffer-substring (line-beginning-position) (line-end-position)))
@@ -566,43 +377,6 @@ no string in a record can hold, and only those are parsed."
             (when (and (hash-table-p note) (equal (gethash "type" note) type)) (push note notes)))
           (forward-line 1))))
     (nreverse notes)))
-
-(defun romacs-agent--read-kept (session)
-  "SESSION's kept state as written, or nil when there is none it can read."
-  (when-let* ((text (romacs-agent--kept-get session)))
-    (ignore-errors (car (read-from-string text)))))
-
-(defun romacs-agent--restore-kept (session &optional limit)
-  "Put SESSION's kept state back, when its journal holds the record it is
-at: the byte its journal goes on from after that record.  Else nil,
-SESSION untouched.  A field this build added since keeps its default: a
-new field only records can give a value must change
-`romacs-agent--kept-version', unless its store row keeps it too and its
-loss at the upgrade is acceptable (`plan-offer': an offer standing then
-is lost, as every offer was across a restart before it was kept).  A
-field this build removed is dropped:
-nothing reads it.  (2026-11-21: a build that removed one refused every
-kept state, and each session's whole history was replayed into the
-editor.)  With LIMIT, `beyond' and SESSION untouched when that record is
-not within the journal's last LIMIT bytes (`romacs-agent--journal-after')."
-  (when-let* ((kept (romacs-agent--read-kept session))
-              ((eql (plist-get kept :version) romacs-agent--kept-version))
-              ((integerp (plist-get kept :seq)))
-              (from (romacs-agent--journal-after session (plist-get kept :seq) limit)))
-    (unless (eq from 'beyond)
-      ;; Each field by its name, where this build has it.
-      (let ((slots (romacs-agent--slot-names 'romacs-agent)))
-        (pcase-dolist (`(,slot . ,value) (plist-get kept :fields))
-          (when (memq slot slots)
-            (aset session (cl-struct-slot-offset 'romacs-agent slot) value)))
-        ;; Its driver is its kept harness's.
-        (setf (romacs-agent-driver session) nil))
-      (when-let* ((forked (plist-get kept :forked)))
-        (setf (romacs-agent-options session) (plist-put (copy-sequence (romacs-agent-options session)) :forked forked)))
-      (puthash session (plist-get kept :seq) romacs-agent--kept)
-      ;; Its fields written in place: no event says so.
-      (romacs-agent--summary-stale (romacs-agent-id session)))
-    from))
 
 ;;; A new server
 
@@ -645,9 +419,7 @@ folded yet."
     session))
 
 (defun romacs-agent--load-ring (session manifest)
-  "Fast-load SESSION when a live ring supervisor listens, skipping folds.
-Returns non-nil for live ring hosts; non-ring live hosts (old hosts,
-Codex, agy) return nil and keep the shared restore path unchanged."
+  "Fast-load SESSION when a live ring supervisor listens."
   (when (and (romacs-agent--supervisor-listens-p session)
              (romacs-agent--ring-host-p session))
     (when-let* ((status (romacs-agent--read-status session)))
@@ -656,31 +428,18 @@ Codex, agy) return nil and keep the shared restore path unchanged."
     t))
 
 (defun romacs-agent--load (dir)
-  "The session recorded in DIR, attached when its supervisor runs.  A long
-journal past its kept state (or with none this build reads) is folded by
-a worker VM first (`romacs-agent--fold-aside'): the session is known at
-once, and loads on once its kept state is written."
+  "Load the session recorded in DIR, attaching when its supervisor runs."
   (let ((manifest (romacs-agent--read-json (expand-file-name "manifest.json" dir))))
     (when (and manifest (not (gethash (gethash "id" manifest) romacs-agent--sessions)))
       (let ((session (romacs-agent--of-manifest dir manifest)))
-        ;; The plan it offered as its row says it, its kept state's or its
-        ;; records' word over it once read.
         (setf (romacs-agent-plan-offer session)
               (and-let* ((row (romacs-agent-index-session (romacs-agent-id session))))
                 (romacs-agent-plan-offer row)))
         (puthash (romacs-agent-id session) session romacs-agent--sessions)
         (romacs-agent--index session)
-        ;; Its kept state back, its journal is read on from there: by its
-        ;; supervisor's replay from that record, or here.  A read that
-        ;; fails leaves it unknown, not half loaded: the next ask loads it.
         (condition-case err
             (unless (romacs-agent--load-ring session manifest)
-              (let ((from (romacs-agent--restore-kept session (and (romacs-agent--fold-aside-p session 0)
-                                                                   romacs-agent-fold-bytes))))
-                (if (or (eq from 'beyond) (romacs-agent--fold-aside-p session from))
-                    (romacs-agent--fold-aside session manifest)
-                  (when from (setf (romacs-agent-journal-start session) from))
-                  (romacs-agent--load-rest session manifest))))
+              (romacs-agent--load-rest session manifest))
           ((error quit)
            (romacs-agent--unpublish session)
            (signal (car err) (cdr err))))
@@ -705,7 +464,6 @@ switch under way, state not yet kept, or an attach or relaunch going."
       (> (hash-table-count (romacs-agent-approvals session)) 0)
       (romacs-agent-renewing session) (romacs-agent-startup-pending session)
       (eq (plist-get (romacs-agent-pending-selection session) :state) 'armed)
-      (assq session romacs-agent--keeping) (assq session romacs-agent--keep-tries)
       (gethash session romacs-agent--reattaching) (gethash session romacs-agent--attempts)
       (gethash session romacs-agent--relaunching)
       (and (boundp 'romacs-agent-tools--held) (gethash session romacs-agent-tools--held))
@@ -715,10 +473,8 @@ switch under way, state not yet kept, or an attach or relaunch going."
   "Unload every loaded session a start would leave unloaded
 \(`romacs-agent--to-load') that holds nothing only memory has
 \(`romacs-agent--holds-p'): it is known by its row again, and loads
-when next asked for.  Its state is kept first.  Return how many were
-unloaded."
+when next asked for.  Return how many were unloaded."
   (interactive)
-  (romacs-agent--keep-pending)
   (let* ((idle (seq-remove #'romacs-agent--holds-p (hash-table-values romacs-agent--sessions)))
          (load (make-hash-table :test #'equal)))
     (dolist (dir (romacs-agent--to-load (mapcar #'romacs-agent-dir idle)))
@@ -740,6 +496,62 @@ views are told.  What is kept stays its records' state
     (setf (romacs-agent-state session) state)
     (romacs-agent--changed session)))
 
+(defun romacs-agent--load-journal-tail (session manifest)
+  "Restore ended SESSION from `journal.jsonl' via the Rust journal pager.
+Reads the whole file when <= 256 KiB and only the last turn when larger.
+An imported session's is read from SQLite's end on
+\(`romacs-agent-events-journal-page'), and not here when no prompt is
+there: SQLite's last turn is read first (`romacs-agent--load-events-tail').
+Signals on an unreadable journal; returns non-nil when handled."
+  (when-let* ((dir (romacs-agent-dir session))
+              (journal (expand-file-name "journal.jsonl" dir))
+              ((file-exists-p journal)))
+    (let* ((attrs (file-attributes journal))
+           (large (and attrs (integerp (file-attribute-size attrs)) (> (file-attribute-size attrs) 262144)))
+           (handle (romacs--harness-log-open (list journal) 'journal))
+           (romacs-agent-event-functions nil))
+      (if (not handle) t
+        (unwind-protect
+            (let* ((page (if large
+                             (romacs--harness-log-fill handle 'up 2 262144 1048576)
+                           (romacs--harness-log-fill handle 'up 100000 524288 1048576)))
+                   (journal (romacs-agent-events-journal-page session (plist-get page :items) (plist-get page :hole)))
+                   (records (delq nil (mapcar (lambda (item)
+                                                (when (eq (car-safe item) 'line)
+                                                  (let ((rec (ignore-errors
+                                                               (json-parse-string (nth 3 item) :object-type 'hash-table
+                                                                                  :null-object :null :false-object :false))))
+                                                    (and (hash-table-p rec) rec))))
+                                              (if journal (cdr journal) (plist-get page :items))))))
+              (unless (and (car journal) (not (romacs-agent-events-journal-turn-p (cdr journal))))
+                ;; Its turns before this page, or in SQLite, are counted when asked.
+                (when (or large journal)
+                  (puthash session t romacs-agent--turns-partial))
+                (when (and large (hash-table-p manifest) (stringp (gethash "harness" manifest)))
+                  (setf (romacs-agent-harness session) (intern (gethash "harness" manifest))))
+                (dolist (rec records) (romacs-agent--record session rec))
+                t))
+          (romacs--harness-log-close handle))))))
+
+(defconst romacs-agent--events-tail-seqs 500
+  "Records past which an ended SQLite-backed session loads from its last
+prompt on (`romacs-agent--load-events-tail'), not from its first.")
+
+(defun romacs-agent--load-events-tail (session manifest)
+  "Restore ended SQLite-backed SESSION from its last prompt on, when that
+is more than `romacs-agent--events-tail-seqs' records in: one indexed
+query finds it.  Non-nil when handled."
+  (when-let* (((romacs-agent-events-p session))
+              (from (romacs-agent-events-last-prompt session))
+              ((> from romacs-agent--events-tail-seqs)))
+    (puthash session t romacs-agent--turns-partial)
+    (when (and (hash-table-p manifest) (stringp (gethash "harness" manifest)))
+      (setf (romacs-agent-harness session) (intern (gethash "harness" manifest))))
+    (let ((romacs-agent-event-functions nil))
+      ;; Its journal's records past SQLite's after them (`romacs-agent--read-journal').
+      (romacs-agent--read-journal session (lambda (rec) (romacs-agent--record session rec)) from))
+    t))
+
 (defun romacs-agent--load-rest (session manifest)
   "SESSION, made from MANIFEST and its kept state back: attached when its
 supervisor runs, else its journal read on here."
@@ -749,17 +561,21 @@ supervisor runs, else its journal read on here."
     ;; read.  Read or not, its state is not a supervisor's.
     (unwind-protect
         (progn
-          (if-let* (((romacs-agent--ring-host-p session))
-                    (status (romacs-agent--read-status session)))
+          (cond
+           ((when-let* (((romacs-agent--ring-host-p session))
+                        (status (romacs-agent--read-status session)))
               (let ((st (romacs-agent--apply-status session status)))
                 (setf (romacs-agent-state session)
                       (if (or (eq st 'ended) (romacs-agent--host-pid-gone-p session))
                           'ended
-                        (or st 'detached))))
+                        (or st 'detached)))
+                t)))
+           ((romacs-agent--load-journal-tail session manifest))
+           ((romacs-agent--load-events-tail session manifest))
+           (t
             (let ((romacs-agent-event-functions nil))
               (romacs-agent--read-journal session (lambda (record) (romacs-agent--record session record))
-                                          (romacs-agent-journal-start session)))
-            (romacs-agent--keep-soon session)))
+                                          (romacs-agent-journal-start session))))))
       (romacs-agent--unsupervised session))
     ;; A cancelled or settled one's goes nowhere.
     ;; Nor one a journaled renewal, a switch to another harness say, replaces.

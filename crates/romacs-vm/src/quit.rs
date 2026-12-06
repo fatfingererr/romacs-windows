@@ -25,7 +25,7 @@ use crate::{Known, Value, Vm, threaded::Escape};
 /// evaluator's quit polls read, resolved as the VM starts.
 pub(crate) const QUIT_NAMES: [Known; 3] = [Known::QuitFlag, Known::InhibitQuit, Known::ThrowOnInput];
 use romacs_display_protocol::frame_time::EventTime;
-use std::sync::{Arc, Weak, atomic::{AtomicU32, AtomicU64, Ordering}};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
 /// The evaluator's half of the host's `C-g': whether it is busy and how
@@ -40,20 +40,18 @@ pub struct QuitSignal {
     /// wrote it reads it: a host shares its own signal
     /// (`Vm::share_quit_signal`) before it runs a command.
     since: AtomicU64,
-    #[snapshot(fresh)]
-    busy_owner: AtomicU64,
+    /// Commands that have parked at a wait (`park.rs`), by turn.
     // CELL(Plain)
     #[snapshot(fresh)]
-    nested_owners: std::sync::Mutex<Vec<u64>>,
-    // CELL(Plain)
-    #[snapshot(fresh)]
-    turn_route: std::sync::Mutex<Option<TurnRoute>>,
+    waiting_owners: std::sync::Mutex<std::collections::BTreeMap<u64, Waiting>>,
 }
 
-#[derive(Debug, romacs_snapshot::Snapshot)]
-struct TurnRoute {
-    running: Weak<QuitSignal>,
-    selected_parked: Option<Weak<QuitSignal>>,
+/// A command that has parked at a wait: the buffer it owns (a busy buffer
+/// id), and when it first parked, in nanoseconds of [`clock`].
+#[derive(Clone, Copy, Debug, romacs_snapshot::Snapshot)]
+struct Waiting {
+    owner: u64,
+    since: u64,
 }
 
 /// How long a quittable wait blocks between looks at the press count.
@@ -79,9 +77,16 @@ pub(crate) struct WaitRecord {
     pub(crate) quit: Quit,
     /// A `debug-on-event' signal ends the wait too.
     pub(crate) debug_events: bool,
-    /// The wait of `accept-process-output''s loop, whose Lisp runs the
-    /// timers, filters and sentinels around it.
-    pub(crate) pumps: bool,
+    /// A claim's wait: until the buffer is handed to the turn
+    /// (`turn_claims.rs`), with no descriptors.
+    pub(crate) buffer: Option<romacs_core::BufferId>,
+    /// The descriptor only this wait reads while its turn is parked: the
+    /// output of the process it waits for, which no other wait reads
+    /// meanwhile (`Vm::held_by_parked_turn`), as GNU's `waiting_thread`.
+    pub(crate) held: Option<std::os::fd::RawFd>,
+    /// What waits, for the count of waits a host turn blocked on in place
+    /// (`Vm::turn_blocks`).
+    pub(crate) site: &'static str,
 }
 
 /// The deadline TIMEOUT from now: None waits for ever, and a zero one is a
@@ -101,25 +106,28 @@ impl WaitRecord {
     /// FDS for at most TIMEOUT, ended by a press or a debug event:
     /// a process wait's (`romacs--proc-select').
     pub(crate) fn input(fds: Vec<(std::os::fd::RawFd, i16)>, timeout: Option<Duration>) -> Self {
-        Self { fds, deadline: deadline_after(timeout), quit: Quit::Pressed, debug_events: true, pumps: false }
+        Self { fds, deadline: deadline_after(timeout), quit: Quit::Pressed, debug_events: true, buffer: None, held: None, site: "process" }
     }
     /// A child's wait for FDS, at most TIMEOUT (`call-process`'s): QUIT
     /// ends it, and a debug event too when DEBUG_EVENTS.
     pub(crate) fn child(fds: Vec<(std::os::fd::RawFd, i16)>, timeout: Option<Duration>, quit: Quit, debug_events: bool) -> Self {
-        Self { fds, deadline: deadline_after(timeout), quit, debug_events, pumps: false }
+        Self { fds, deadline: deadline_after(timeout), quit, debug_events, buffer: None, held: None, site: "call-process" }
+    }
+    /// Until BUFFER is claimed for the waiting turn, or a C-g quits it.
+    pub(crate) fn claim(buffer: romacs_core::BufferId) -> Self {
+        Self { fds: Vec::new(), deadline: None, quit: Quit::Pressed, debug_events: false, buffer: Some(buffer), held: None, site: "claim" }
+    }
+    /// The same wait, holding HELD while its turn is parked.
+    pub(crate) fn holding(self, held: Option<std::os::fd::RawFd>) -> Self {
+        Self { held, ..self }
+    }
+    /// The same wait, counted as SITE's.
+    pub(crate) fn at(self, site: &'static str) -> Self {
+        Self { site, ..self }
     }
     /// The time left until its deadline (None, for ever).
     pub(super) fn left(&self) -> Option<Duration> {
         self.deadline.map(|end| if end <= past() { Duration::ZERO } else { end.saturating_duration_since(crate::host::monotonic()) })
-    }
-
-    pub(super) fn ready(&self, quit: &QuitSignal, debug: u8) -> std::io::Result<Option<Vec<i16>>> {
-        let quit = match self.quit { Quit::Never => false, Quit::Pressed => quit.pressed(), Quit::Due => quit.due() };
-        if quit || self.debug_events && crate::host::user_signal_waiting(debug) {
-            return Ok(Some(vec![0; self.fds.len()]));
-        }
-        let events = crate::subprocess::poll_now(&self.fds)?;
-        Ok((events.iter().any(|&event| event != 0) || self.left().is_some_and(|left| left.is_zero())).then_some(events))
     }
 }
 
@@ -127,9 +135,7 @@ const BUSY: u32 = 1 << 31;
 /// A call's deadline passed (`arm_deadline'): taken, like a press, at the
 /// evaluator's next safepoint while it is busy, and only for that call.
 const DEADLINE: u32 = 1 << 30;
-pub(super) const INPUT_PENDING: u32 = 1 << 29;
 pub(super) const TURN_EXIT: u32 = 1 << 28;
-const TURN_PARKED: u32 = 1 << 27;
 pub(super) const TURN_CLOSED: u32 = 1 << 26;
 /// Non-command work (timers, process filters, background callbacks): the first
 /// `C-g' queues as an ordinary key; clearing this bit arms the second `C-g'
@@ -142,7 +148,6 @@ const NON_COMMAND: u32 = 1 << 24;
 const FORCE_QUIT: u32 = 1 << 23;
 const BUSY_MODE_BITS: u32 = BUSY | DEFER_FIRST_QUIT | NON_COMMAND;
 const BUSY_BITS: u32 = BUSY_MODE_BITS | FORCE_QUIT;
-pub(super) const TURN_ATTENTION: u32 = INPUT_PENDING | TURN_EXIT | TURN_CLOSED;
 const PRESSES: u32 = 0xffff;
 
 /// Whether the evaluator is waiting for input, running a command (quits on
@@ -189,7 +194,6 @@ impl BusyState {
 enum Interrupt {
     Taken,
     Queued,
-    Routed,
 }
 
 /// Nanoseconds of the host's monotonic clock since this process first
@@ -203,24 +207,7 @@ fn clock_at(now: EventTime) -> u64 {
     u64::try_from(now.saturating_since(*EPOCH.get_or_init(|| now)).as_nanos()).unwrap_or(u64::MAX)
 }
 
-#[cfg(test)]
-thread_local! {
-    static BUSY_OWNER_STORES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(test)]
-pub(super) fn busy_owner_stores() -> u64 { BUSY_OWNER_STORES.get() }
-
 impl QuitSignal {
-    /// A physical key was published to the live input queue.
-    pub fn note_busy_input(&self) {
-        let _ = self.word.fetch_update(Ordering::Release, Ordering::Relaxed, |word| {
-            (word & (BUSY | INPUT_PENDING) == BUSY).then_some(word | INPUT_PENDING)
-        });
-    }
-
-    pub(super) fn note_input(&self) { self.word.fetch_or(INPUT_PENDING, Ordering::Release); }
-    pub(super) fn clear_input(&self) { self.word.fetch_and(!INPUT_PENDING, Ordering::Relaxed); }
     pub(super) fn note_turn_exit(&self) { self.word.fetch_or(TURN_EXIT, Ordering::Relaxed); }
     pub(super) fn clear_turn_exit(&self) { self.word.fetch_and(!(TURN_EXIT | TURN_CLOSED), Ordering::Release); }
 
@@ -229,35 +216,38 @@ impl QuitSignal {
         self.word.load(Ordering::Acquire)
     }
 
-    pub(super) fn busy_since(&self) -> u64 { self.since.load(Ordering::Relaxed) }
     /// A signal for an evaluator that is busy: in batch every evaluation may
     /// quit; a host with a keyboard marks its waits idle.
     pub fn new() -> Self {
-        Self { word: AtomicU32::new(BUSY), since: AtomicU64::new(0), busy_owner: AtomicU64::new(0), nested_owners: Default::default(), turn_route: Default::default() }
+        Self { word: AtomicU32::new(BUSY), since: AtomicU64::new(0), waiting_owners: Default::default() }
     }
 
-    pub(super) fn set_busy_owner(&self, depth: usize, owner: u64) {
-        #[cfg(test)]
-        BUSY_OWNER_STORES.set(BUSY_OWNER_STORES.get() + 1);
-        if depth == 0 {
-            self.busy_owner.store(owner, Ordering::Release);
-        } else if let Ok(mut owners) = self.nested_owners.lock() {
-            owners.resize(depth, 0);
-            owners[depth - 1] = owner;
+    /// Command TURN, parked at a wait, owns buffer OWNER (a busy buffer id)
+    /// until it ends (`end_waiting`), since it first parked, however often
+    /// it runs on and parks again.
+    pub(super) fn set_waiting_owner(&self, turn: u64, owner: u64) {
+        if let Ok(mut owners) = self.waiting_owners.lock() {
+            owners.entry(turn).or_insert(Waiting { owner, since: clock() }).owner = owner;
         }
     }
 
-    pub(super) fn restore_busy_owners(&self, depth: usize) {
-        if let Ok(mut owners) = self.nested_owners.lock() { owners.truncate(depth); }
+    /// Command TURN has ended: it waits no more.
+    pub(super) fn end_waiting(&self, turn: u64) {
+        if let Ok(mut owners) = self.waiting_owners.lock() { owners.remove(&turn); }
     }
 
-    /// Buffers with a running or parked command, as stable opaque IDs.
+    /// The commands that have parked at a wait and not ended.
+    fn parked(&self) -> Vec<Waiting> {
+        self.waiting_owners.lock().map(|waiting| waiting.values().copied().collect()).unwrap_or_default()
+    }
+
+    /// Buffers with a command that has parked at a wait and not ended, as
+    /// stable opaque IDs.
     pub fn busy_owners(&self) -> Vec<u64> {
-        let root = self.busy_owner.load(Ordering::Acquire);
-        let mut owners: Vec<u64> = (root != 0).then_some(root).into_iter().collect();
-        if let Ok(nested) = self.nested_owners.lock() {
-            owners.extend(nested.iter().copied().filter(|&owner| owner != 0));
-        }
+        let mut owners: Vec<u64> = self.parked().into_iter().map(|waiting| waiting.owner).collect();
+        // Several turns wait in one buffer: a key's and the command it waits for.
+        owners.sort_unstable();
+        owners.dedup();
         owners
     }
 
@@ -265,54 +255,19 @@ impl QuitSignal {
     /// busy; false when it waits for input (or on the first press of a
     /// non-command span), which then reads the key itself.
     pub fn interrupt(&self) -> bool {
-        self.try_interrupt(false) == Interrupt::Taken
+        self.try_interrupt() == Interrupt::Taken
     }
 
-    /// The host targets a parked owner selected in its window, or the
-    /// active turn. A turn waiting for its own key still reads C-g normally.
-    pub fn interrupt_from_host(&self) -> bool {
-        match self.try_interrupt(true) {
-            Interrupt::Taken => true,
-            Interrupt::Queued => false,
-            Interrupt::Routed => self.turn_route.lock().is_ok_and(|route| match route.as_ref() {
-                Some(route) => route.selected_parked.as_ref().and_then(Weak::upgrade)
-                    .or_else(|| route.running.upgrade()).is_some_and(|target| target.interrupt()),
-                None => self.interrupt(),
-            }),
-        }
-    }
-
-    /// The terminal stops the running turn, including child cleanup. The
-    /// root also carries the stop when the scheduler restores its callers.
+    /// The terminal stops the running turn, including child cleanup.
     pub fn close_terminal(&self) {
-        let route = self.turn_route.lock();
         self.word.fetch_or(TURN_EXIT | TURN_CLOSED, Ordering::Release);
-        if let Ok(route) = route {
-            if let Some(running) = route.as_ref().and_then(|route| route.running.upgrade()) {
-                running.word.fetch_or(TURN_EXIT | TURN_CLOSED, Ordering::Release);
-            }
-        }
     }
 
     pub(super) fn terminal_closed(&self) -> bool { self.poll_word() & TURN_CLOSED != 0 }
 
-    pub(super) fn route_turn_quit(&self, running: Option<&Arc<Self>>, selected: Option<&Arc<Self>>) {
-        if let Ok(mut route) = self.turn_route.lock() {
-            *route = running.map(|running| TurnRoute {
-                running: Arc::downgrade(running), selected_parked: selected.map(Arc::downgrade),
-            });
-            if route.is_some() { self.word.fetch_or(TURN_PARKED, Ordering::Release); }
-            else { self.word.fetch_and(!TURN_PARKED, Ordering::Release); }
-        }
-    }
-
-    fn try_interrupt(&self, check_parked: bool) -> Interrupt {
+    fn try_interrupt(&self) -> Interrupt {
         let mut outcome = Interrupt::Queued;
         let _ = self.word.fetch_update(Ordering::AcqRel, Ordering::Acquire, |word| {
-            if check_parked && word & TURN_PARKED != 0 {
-                outcome = Interrupt::Routed;
-                return None;
-            }
             if word & BUSY == 0 {
                 outcome = Interrupt::Queued;
                 return None;
@@ -340,8 +295,7 @@ impl QuitSignal {
         self.set_busy_state_inner(state, false)
     }
 
-    /// Temporarily mark the evaluator idle while preserving `INPUT_PENDING`
-    /// for any owner-turn input still queued.
+    /// Temporarily mark the evaluator idle, keeping a forced quit's presses.
     pub(crate) fn pause_busy(&self) -> u32 {
         self.set_busy_state_inner(BusyState::Idle, true)
     }
@@ -353,7 +307,7 @@ impl QuitSignal {
             let clear = if keep_input {
                 if current & FORCE_QUIT != 0 { BUSY_MODE_BITS } else { BUSY_MODE_BITS | PRESSES }
             } else {
-                BUSY_BITS | PRESSES | INPUT_PENDING
+                BUSY_BITS | PRESSES
             };
             if current & clear == 0 {
                 return 0;
@@ -374,11 +328,11 @@ impl QuitSignal {
             Some(if busy {
                 (word & !BUSY_MODE_BITS) | bits
             } else if keep_input {
-                let keep = DEADLINE | TURN_EXIT | TURN_PARKED | TURN_CLOSED | INPUT_PENDING
+                let keep = DEADLINE | TURN_EXIT | TURN_CLOSED
                     | if word & FORCE_QUIT != 0 { FORCE_QUIT | PRESSES } else { 0 };
                 word & keep
             } else {
-                word & (DEADLINE | TURN_EXIT | TURN_PARKED | TURN_CLOSED)
+                word & (DEADLINE | TURN_EXIT | TURN_CLOSED)
             })
         }).expect("the update always answers");
         if busy || (keep_input && previous & FORCE_QUIT != 0) { 0 } else { previous & PRESSES }
@@ -420,6 +374,16 @@ impl QuitSignal {
     /// Busy age at the host's already observed event-loop time.
     pub fn busy_for_at(&self, now: EventTime) -> Option<Duration> {
         self.busy_age(clock_at(now))
+    }
+
+    /// How long the busy mark's work has run at the host's event-loop time
+    /// NOW: the evaluator's busy span or a command parked at a wait since
+    /// it first parked, whichever is older. A parked command leaves the
+    /// evaluator idle, but its buffer is busy until it ends.
+    pub fn busy_mark_for_at(&self, now: EventTime) -> Option<Duration> {
+        let now = clock_at(now);
+        let parked = self.parked().into_iter().map(|waiting| Duration::from_nanos(now.saturating_sub(waiting.since))).max();
+        self.busy_age(now).max(parked)
     }
 
     fn busy_age(&self, now: u64) -> Option<Duration> {
@@ -571,7 +535,7 @@ impl Vm {
     /// own entry granted ([`Self::inside_quit_scope`]), where the caller
     /// raises the escape it leaves in `propagated_escape`, as
     /// [`Self::poll_quit`] leaves it; the failure is [`ESCAPED`]. Reached
-    /// without one (the source cache's direct tier calls the same kernels),
+    /// without one (a native caller's kernel, as process output's),
     /// it only answers inspections.
     // Out of line, as `native_poll`.
     #[cold]
@@ -726,6 +690,12 @@ impl Vm {
         }
         for _ in 0..take(&self.mutator.quit) {
             self.handle_interrupt();
+        }
+        // A resumed turn whose window went signals, `inhibit-quit' or not:
+        // it must not run on in the user's (`turn_selection.rs`).
+        if let Some(escape) = self.take_window_lost() {
+            self.set_quit_variable("quit-flag", Value::NIL);
+            return (Some(escape), false);
         }
         // A call's budget spent is its C-g (`romacs--call-deadline').
         let expired = self.mutator.quit.take_deadline();
@@ -1017,15 +987,12 @@ impl Vm {
     /// (`worker_quit') or dispatch them; a press or debug event returns no
     /// events, for the caller's next look at the quit. It never signals.
     /// In an owner the wait answers its spawner's pings (`poll_answering`).
-    /// A wait that can block, reached where the collector may not run
-    /// (anywhere but a lend, `threaded::block'), is counted
-    /// ([`Vm::unswitchable_waits`]).
+    /// Under a host that parks turns a wait that can block is a fallback,
+    /// counted by its site (`Vm::turn_blocks`).
     pub(crate) fn block(&mut self, wait: &WaitRecord) -> std::io::Result<Vec<i16>> {
         if self.session_stopping_at_wait() { return Ok(vec![0; wait.fds.len()]); }
         let left = wait.left();
-        if left.is_none_or(|left| !left.is_zero()) && !self.may_collect(0) {
-            self.unswitchable_waits += 1;
-        }
+        if left.is_none_or(|left| !left.is_zero()) { self.count_turn_block(wait.site); }
         let fds = &wait.fds;
         let debug = if wait.debug_events { self.debug_event_mask() } else { 0 };
         // A debug event ends it too, without a host (handle_user_signal
@@ -1041,7 +1008,7 @@ impl Vm {
         };
         let wake = self.worker_wake_fd();
         let set: Vec<_> = fds.iter().copied().chain(wake.map(|fd| (fd, libc::POLLIN))).collect();
-        let turn_quit = self.turn_input_signal().clone();
+        let turn_quit = self.mutator.quit.clone();
         let may_stop = !self.mutator.quit_unwinding && !self.aftermath_held();
         let mut stop = || pending() || (may_stop && turn_quit.terminal_closed())
             || crate::host::user_signal_waiting(debug) || crate::host::interrupt_pending();
@@ -1067,12 +1034,6 @@ impl Vm {
                 return Ok(revents);
             }
         }
-    }
-
-    /// How many waits that could block were reached where no other turn
-    /// could run meanwhile: outside a lend, or under a hold.
-    pub fn unswitchable_waits(&self) -> u64 {
-        self.unswitchable_waits
     }
 
     /// `subprocess::poll_retrying` of SET for at most TIMEOUT. In an owner it
@@ -1203,26 +1164,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn quit_targets_the_selected_parked_owner_and_close_stops_the_running_turn() {
-        let signal = Arc::new(QuitSignal::new());
-        let owner = Arc::new(QuitSignal::new());
-        let running = Arc::new(QuitSignal::new());
-        signal.route_turn_quit(Some(&running), Some(&owner));
-        assert!(signal.interrupt_from_host());
-        assert_eq!(owner.take(), 1);
-        assert_eq!(running.take(), 0);
-        assert_eq!(signal.take(), 0);
-        signal.route_turn_quit(Some(&running), None);
-        assert!(signal.interrupt_from_host());
-        assert_eq!(running.take(), 1);
-        signal.route_turn_quit(Some(&running), Some(&owner));
-        signal.close_terminal();
-        assert!(signal.terminal_closed());
-        assert!(running.terminal_closed());
-        assert!(!owner.terminal_closed());
-    }
-
-    #[test]
     fn busy_age_uses_the_supplied_event_time() {
         let signal = QuitSignal::new();
         let sample = EventTime::from_observed_instant(crate::host::monotonic());
@@ -1232,6 +1173,27 @@ mod tests {
         assert_eq!(signal.busy_for_at(sample.plus(Duration::from_secs(3))), Some(Duration::from_secs(3)));
         signal.set_busy(false);
         assert_eq!(signal.busy_for_at(sample), None);
+    }
+
+    #[test]
+    fn a_parked_command_keeps_the_mark_from_its_first_park_until_it_ends() {
+        let signal = QuitSignal::new();
+        signal.set_busy(false);
+        let sample = EventTime::from_observed_instant(crate::host::monotonic());
+        assert_eq!(signal.busy_mark_for_at(sample), None, "idle, nothing parked");
+        signal.set_waiting_owner(7, 31);
+        let first = signal.waiting_owners.lock().unwrap()[&7].since;
+        let later = sample.plus(Duration::from_secs(2));
+        assert!(signal.busy_mark_for_at(later).is_some_and(|age| age >= Duration::from_secs(1)), "parked: marked");
+        assert_eq!(signal.busy_owners(), vec![31]);
+        signal.set_busy(true);
+        signal.set_waiting_owner(7, 31);
+        signal.set_busy(false);
+        assert_eq!(signal.waiting_owners.lock().unwrap()[&7].since, first, "run on and parked again: since its first park");
+        assert_eq!(signal.busy_owners(), vec![31]);
+        signal.end_waiting(7);
+        assert_eq!((signal.busy_owners(), signal.busy_mark_for_at(later)), (vec![], None), "ended: unmarked");
+        assert_eq!(signal.busy_for_at(later), None, "the evaluator's own age ignores parked commands");
     }
 
     #[test]
@@ -1304,8 +1266,8 @@ mod tests {
         assert!(!signal.busy() && !signal.forced());
 
         signal.set_busy_state(BusyState::NonCommand { defer_first: true });
-        assert!(!signal.interrupt_from_host(), "fresh non-command span defers first C-g again");
-        assert!(signal.interrupt_from_host(), "second C-g force-quits");
+        assert!(!signal.interrupt(), "fresh non-command span defers first C-g again");
+        assert!(signal.interrupt(), "second C-g force-quits");
     }
 }
 

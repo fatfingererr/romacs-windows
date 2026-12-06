@@ -12,6 +12,7 @@
   (require 'romacs-agent-codex)
   (require 'romacs-agent-events)
   (require 'romacs-agent-log))
+(require 'romacs-agent-test-stored)
 
 (defun romacs-agent-fill-skip-tests--claude-stream (id event)
   (cons "out" (romacs-mcp--object "api_message_id" id "event" event
@@ -212,7 +213,7 @@
   "Call EXERCISE with a fresh session and its RECORDS in STORE."
   (let* ((root (make-temp-file "fill-skip-" t))
          (process-environment (cons (concat "XDG_STATE_HOME=" root "/state") process-environment))
-         (romacs-agent-store--db nil) (romacs-agent-events--made nil)
+         (romacs-agent-store--db nil)
          (romacs-agent-events--imported (make-hash-table :test #'equal))
          (romacs-agent--sessions (make-hash-table :test #'equal))
          (id "f1110000-2222-4333-8444-555566667777")
@@ -229,7 +230,7 @@
             (write-region (apply #'concat lines) nil journal nil 'silent))
           (when (eq store 'sqlite)
             (should (sqlite-available-p))
-            (should (romacs-agent-events-import session t))
+            (should (romacs-agent-test-import session t))
             (delete-file journal))
           (should (eq (and (romacs-agent-events-p session) t) (eq store 'sqlite)))
           (funcall exercise session lines))
@@ -258,7 +259,8 @@
             romacs-agent-log--input (point-min-marker))
       (set-marker-insertion-type romacs-agent-log--end t)
       ;; Choose the record boundary independently of how the tail finds it.
-      (cl-letf (((symbol-function 'romacs-agent-tail-start)
+      (cl-letf (((symbol-function 'romacs-agent-log--fill-journal) #'ignore)
+                ((symbol-function 'romacs-agent-tail-start)
                  (lambda (&rest args) (or from (apply tail args)))))
         (romacs-agent-log-source-fill romacs-agent-log-local session))
       (when earlier (romacs-agent-log-source-earlier romacs-agent-log-local session))

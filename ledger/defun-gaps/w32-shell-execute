@@ -1,1 +1,5 @@
 platform: MS-Windows build only
+called: lisp/dired-aux.el shell-command-do-open
+called: lisp/image/image-dired.el image-dired-thumbnail-display-external
+called: lisp/net/browse-url.el browse-url-default-windows-browser
+called: lisp/org/org.el top-level

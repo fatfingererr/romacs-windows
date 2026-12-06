@@ -205,31 +205,29 @@ impl Leaf<'_> {
         let value = self.map_table_entry(table, index)?;
         Ok(if value == Value::NIL { self.map_table_default(table) } else { value })
     }
+    /// A traversal of MAP's bindings, opened and held for the activation
+    /// the next `Step::Call` opens: its index, for the continuation's saved.
     pub(crate) fn map_cursor(&mut self, map: Value, internal: bool) -> Value {
-        self.vm
-            .allocate_object(data::Object::MapKeymapCursor(Box::new(
-                crate::map_keymap::Cursor::new(map, internal),
-            )))
+        self.open_cursor(crate::map_keymap::Cursor::new(map, internal))
     }
     pub(crate) fn char_table_cursor(&mut self, table: Value) -> super::super::Out {
         let cursor = crate::map_keymap::Cursor::char_table(self, table)?;
-        Ok(self
-            .vm
-            .allocate_object(data::Object::MapKeymapCursor(Box::new(cursor))))
+        Ok(self.open_cursor(cursor))
+    }
+    fn open_cursor(&mut self, cursor: crate::map_keymap::Cursor) -> Value {
+        let index = Value::integer(self.vm.map_cursors.open(cursor) as i64).expect("a cursor's index fits a fixnum");
+        self.vm.hold_cursor(index);
+        index
     }
     pub(crate) fn map_cursor_next(
         &mut self,
         value: Value,
     ) -> std::result::Result<crate::map_keymap::Advance, Fault> {
-        let index = value.index(0).expect("cursor") - 1;
-        // Leaf calls cannot collect. Moving the cursor out avoids exposing Vm
-        // to its state machine or retaining an arena borrow during allocation.
-        let data::Object::MapKeymapCursor(cursor) = &self.vm.objects[index] else {
-            unreachable!()
-        };
-        let mut cursor = cursor.clone();
-        let next = cursor.next(self)?;
-        *self.vm.objects.entry_mut(index) = data::Object::MapKeymapCursor(cursor);
-        Ok(next)
+        // Out of the table while it steps, as a leaf, which cannot collect:
+        // the walk needs the Leaf, and the table is the VM's.
+        let Some((index, mut cursor)) = self.vm.map_cursors.take(value) else { return Err(Fault::Wrong("traversal-cursor-p", value)) };
+        let next = cursor.next(self);
+        self.vm.map_cursors.put(index, cursor);
+        next
     }
 }

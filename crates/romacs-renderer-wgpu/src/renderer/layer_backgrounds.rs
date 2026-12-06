@@ -18,11 +18,7 @@ impl WgpuRenderer {
     /// Merge adjacent boxed glyphs into spans.
     pub(super) fn collect_box_spans(&self, params: &FrameParams<'_>) -> BoxSpanSet {
         BoxSpanSet {
-            spans: collect_frame_box_spans(
-                params.frame_glyphs,
-                params.faces,
-                &params.pointer_override,
-            ),
+            spans: collect_frame_box_spans(params.frame_glyphs, params.faces),
         }
     }
 
@@ -55,7 +51,7 @@ impl WgpuRenderer {
             }
         }
         // Non-overlay stretches (skip those inside a box span)
-        for (glyph_index, glyph) in frame_glyphs.glyphs.iter().enumerate() {
+        for glyph in &frame_glyphs.glyphs {
             if let FrameGlyph::Stretch {
                 x,
                 y,
@@ -69,19 +65,94 @@ impl WgpuRenderer {
             } = glyph
                 && !row_role.is_chrome()
             {
-                for paint in params.pointer_override.face_paints(
-                    glyph_index,
+                let paint = super::clip::FacePaint::new(
                     *face_id,
                     romacs_display_protocol::Rect::new(*x, *y, *width, *height),
-                    clip_rect.as_ref(),
+                    *clip_rect,
+                );
+                let face_id = paint.face_id();
+                let effective_clip = paint.clip();
+                if Self::paint_has_rounded_box_span(
+                    *x,
+                    *y,
+                    *width,
+                    *height,
+                    face_id,
+                    effective_clip.as_ref(),
+                    *row_role,
+                    box_spans,
+                    faces,
                 ) {
-                    let bg = if paint.face_id() == *face_id {
-                        *bg
-                    } else {
-                        frame_glyphs.resolved_face(paint.face_id()).bg
-                    };
-                    let face_id = paint.face_id();
-                    let effective_clip = paint.clip();
+                    continue;
+                }
+                let face = faces.get(&face_id);
+                self.add_face_paint_background(
+                    &mut non_overlay_rect_vertices,
+                    face,
+                    bg,
+                    paint,
+                    0.0,
+                    0.0,
+                );
+                // Draw the face's own `:stipple` over the stretch background,
+                // 1-bits in the face foreground (GNU `stippled_p`). A run of
+                // indentation whitespace carrying a stipple face (indent-bars /
+                // highlight-indent-guides) may be emitted as a Stretch, so —
+                // like the Char background path below — the stretch honors
+                // `face.stipple` (the single source of truth for stipples).
+                if let Some(pat) = face.and_then(|f| f.stipple.as_deref()) {
+                    let rf = frame_glyphs.resolved_face(face_id);
+                    self.add_stipple_paint(
+                        &mut foreground_rect_vertices,
+                        &rf.fg,
+                        pat,
+                        paint,
+                        0.0,
+                        0.0,
+                    );
+                }
+            }
+        }
+        // Non-overlay char backgrounds (skip boxed chars — they get rounded bg instead)
+        let mut bg_face_cache: Option<(FaceId, MaterializedFaceData)> = None;
+        for glyph in &frame_glyphs.glyphs {
+            if let FrameGlyph::Char {
+                x,
+                y,
+                width,
+                height,
+                face_id,
+                row_role,
+                clip_rect,
+                ..
+            } = glyph
+                && !row_role.is_chrome()
+            {
+                let paint = super::clip::FacePaint::new(
+                    *face_id,
+                    romacs_display_protocol::Rect::new(*x, *y, *width, *height),
+                    *clip_rect,
+                );
+                let face_id = paint.face_id();
+                let effective_clip = paint.clip();
+                // The per-glyph background used to be inlined as
+                // `Some(face.background)` by materialization, so resolving
+                // it from the face reproduces that value exactly.
+                let rf = match bg_face_cache {
+                    Some((id, ref data)) if id == face_id => *data,
+                    _ => {
+                        let data = frame_glyphs.resolved_face(face_id);
+                        bg_face_cache = Some((face_id, data));
+                        data
+                    }
+                };
+                let bg: Option<Color> = Some(rf.bg);
+                let face = faces.get(&face_id);
+                let has_gradient = face
+                    .and_then(|resolved| resolved.background_gradient.as_deref())
+                    .is_some();
+                let has_solid_bg = face.map(|f| f.background.a > f32::EPSILON).unwrap_or(false);
+                if bg.is_some() || has_gradient || has_solid_bg {
                     if Self::paint_has_rounded_box_span(
                         *x,
                         *y,
@@ -95,23 +166,23 @@ impl WgpuRenderer {
                     ) {
                         continue;
                     }
-                    let face = faces.get(&face_id);
+                    let fallback = bg.unwrap_or(
+                        face.map(|resolved| resolved.background)
+                            .unwrap_or(Color::TRANSPARENT),
+                    );
                     self.add_face_paint_background(
                         &mut non_overlay_rect_vertices,
                         face,
-                        &bg,
+                        &fallback,
                         paint,
                         0.0,
                         0.0,
                     );
-                    // Draw the face's own `:stipple` over the stretch background,
-                    // 1-bits in the face foreground (GNU `stippled_p`). A run of
-                    // indentation whitespace carrying a stipple face (indent-bars /
-                    // highlight-indent-guides) may be emitted as a Stretch, so —
-                    // like the Char background path below — the stretch honors
-                    // `face.stipple` (the single source of truth for stipples).
+                    // Stipple: tile the face's `:stipple` bitmap over the
+                    // glyph background, 1-bits in the face foreground (GNU
+                    // `stippled_p`). This is how `indent-bars` /
+                    // `highlight-indent-guides` draw their vertical bars.
                     if let Some(pat) = face.and_then(|f| f.stipple.as_deref()) {
-                        let rf = frame_glyphs.resolved_face(face_id);
                         self.add_stipple_paint(
                             &mut foreground_rect_vertices,
                             &rf.fg,
@@ -124,90 +195,6 @@ impl WgpuRenderer {
                 }
             }
         }
-        // Non-overlay char backgrounds (skip boxed chars — they get rounded bg instead)
-        let mut bg_face_cache: Option<(FaceId, MaterializedFaceData)> = None;
-        for (glyph_index, glyph) in frame_glyphs.glyphs.iter().enumerate() {
-            if let FrameGlyph::Char {
-                x,
-                y,
-                width,
-                height,
-                face_id,
-                row_role,
-                clip_rect,
-                ..
-            } = glyph
-                && !row_role.is_chrome()
-            {
-                for paint in params.pointer_override.face_paints(
-                    glyph_index,
-                    *face_id,
-                    romacs_display_protocol::Rect::new(*x, *y, *width, *height),
-                    clip_rect.as_ref(),
-                ) {
-                    let face_id = paint.face_id();
-                    let effective_clip = paint.clip();
-                    // The per-glyph background used to be inlined as
-                    // `Some(face.background)` by materialization, so resolving
-                    // it from the face reproduces that value exactly.
-                    let rf = match bg_face_cache {
-                        Some((id, ref data)) if id == face_id => *data,
-                        _ => {
-                            let data = frame_glyphs.resolved_face(face_id);
-                            bg_face_cache = Some((face_id, data));
-                            data
-                        }
-                    };
-                    let bg: Option<Color> = Some(rf.bg);
-                    let face = faces.get(&face_id);
-                    let has_gradient = face
-                        .and_then(|resolved| resolved.background_gradient.as_deref())
-                        .is_some();
-                    let has_solid_bg = face.map(|f| f.background.a > f32::EPSILON).unwrap_or(false);
-                    if bg.is_some() || has_gradient || has_solid_bg {
-                        if Self::paint_has_rounded_box_span(
-                            *x,
-                            *y,
-                            *width,
-                            *height,
-                            face_id,
-                            effective_clip.as_ref(),
-                            *row_role,
-                            box_spans,
-                            faces,
-                        ) {
-                            continue;
-                        }
-                        let fallback = bg.unwrap_or(
-                            face.map(|resolved| resolved.background)
-                                .unwrap_or(Color::TRANSPARENT),
-                        );
-                        self.add_face_paint_background(
-                            &mut non_overlay_rect_vertices,
-                            face,
-                            &fallback,
-                            paint,
-                            0.0,
-                            0.0,
-                        );
-                        // Stipple: tile the face's `:stipple` bitmap over the
-                        // glyph background, 1-bits in the face foreground (GNU
-                        // `stippled_p`). This is how `indent-bars` /
-                        // `highlight-indent-guides` draw their vertical bars.
-                        if let Some(pat) = face.and_then(|f| f.stipple.as_deref()) {
-                            self.add_stipple_paint(
-                                &mut foreground_rect_vertices,
-                                &rf.fg,
-                                pat,
-                                paint,
-                                0.0,
-                                0.0,
-                            );
-                        }
-                    }
-                }
-            }
-        }
 
         // Non-overlay image backgrounds: the image texture covers only its
         // margin-inset content rect, so the face background for the full GNU
@@ -215,7 +202,7 @@ impl WgpuRenderer {
         // Without it a masked/transparent image (telega's reply icon) shows
         // the window background through its slot instead of the face
         // background GNU paints behind the glyph.
-        for (glyph_index, glyph) in frame_glyphs.glyphs.iter().enumerate() {
+        for glyph in &frame_glyphs.glyphs {
             if let FrameGlyph::Image {
                 face_id,
                 row_role,
@@ -227,64 +214,62 @@ impl WgpuRenderer {
             {
                 let (x, y, width, height) =
                     (box_rect.x, box_rect.y, box_rect.width, box_rect.height);
-                for paint in params.pointer_override.face_paints(
-                    glyph_index,
+                let paint = super::clip::FacePaint::new(
                     *face_id,
                     *box_rect,
-                    clip_rect.as_ref(),
-                ) {
-                    let face_id = paint.face_id();
-                    let effective_clip = paint.clip();
-                    let rf = match bg_face_cache {
-                        Some((id, ref data)) if id == face_id => *data,
-                        _ => {
-                            let data = frame_glyphs.resolved_face(face_id);
-                            bg_face_cache = Some((face_id, data));
-                            data
-                        }
-                    };
-                    let bg: Option<Color> = Some(rf.bg);
-                    let face = faces.get(&face_id);
-                    let has_gradient = face
-                        .and_then(|resolved| resolved.background_gradient.as_deref())
-                        .is_some();
-                    let has_solid_bg = face.map(|f| f.background.a > f32::EPSILON).unwrap_or(false);
-                    if bg.is_some() || has_gradient || has_solid_bg {
-                        if Self::paint_has_rounded_box_span(
-                            x,
-                            y,
-                            width,
-                            height,
-                            face_id,
-                            effective_clip.as_ref(),
-                            *row_role,
-                            box_spans,
-                            faces,
-                        ) {
-                            continue;
-                        }
-                        let fallback = bg.unwrap_or(
-                            face.map(|resolved| resolved.background)
-                                .unwrap_or(Color::TRANSPARENT),
-                        );
-                        self.add_face_paint_background(
-                            &mut non_overlay_rect_vertices,
-                            face,
-                            &fallback,
+                    *clip_rect,
+                );
+                let face_id = paint.face_id();
+                let effective_clip = paint.clip();
+                let rf = match bg_face_cache {
+                    Some((id, ref data)) if id == face_id => *data,
+                    _ => {
+                        let data = frame_glyphs.resolved_face(face_id);
+                        bg_face_cache = Some((face_id, data));
+                        data
+                    }
+                };
+                let bg: Option<Color> = Some(rf.bg);
+                let face = faces.get(&face_id);
+                let has_gradient = face
+                    .and_then(|resolved| resolved.background_gradient.as_deref())
+                    .is_some();
+                let has_solid_bg = face.map(|f| f.background.a > f32::EPSILON).unwrap_or(false);
+                if bg.is_some() || has_gradient || has_solid_bg {
+                    if Self::paint_has_rounded_box_span(
+                        x,
+                        y,
+                        width,
+                        height,
+                        face_id,
+                        effective_clip.as_ref(),
+                        *row_role,
+                        box_spans,
+                        faces,
+                    ) {
+                        continue;
+                    }
+                    let fallback = bg.unwrap_or(
+                        face.map(|resolved| resolved.background)
+                            .unwrap_or(Color::TRANSPARENT),
+                    );
+                    self.add_face_paint_background(
+                        &mut non_overlay_rect_vertices,
+                        face,
+                        &fallback,
+                        paint,
+                        0.0,
+                        0.0,
+                    );
+                    if let Some(pat) = face.and_then(|f| f.stipple.as_deref()) {
+                        self.add_stipple_paint(
+                            &mut foreground_rect_vertices,
+                            &rf.fg,
+                            pat,
                             paint,
                             0.0,
                             0.0,
                         );
-                        if let Some(pat) = face.and_then(|f| f.stipple.as_deref()) {
-                            self.add_stipple_paint(
-                                &mut foreground_rect_vertices,
-                                &rf.fg,
-                                pat,
-                                paint,
-                                0.0,
-                                0.0,
-                            );
-                        }
                     }
                 }
             }
@@ -343,7 +328,7 @@ impl WgpuRenderer {
         let mut overlay_rect_vertices: Vec<RectVertex> = Vec::new();
 
         // Overlay stretches (skip those inside a box span)
-        for (glyph_index, glyph) in frame_glyphs.glyphs.iter().enumerate() {
+        for glyph in &frame_glyphs.glyphs {
             if let FrameGlyph::Stretch {
                 x,
                 y,
@@ -357,19 +342,75 @@ impl WgpuRenderer {
             } = glyph
                 && row_role.is_chrome()
             {
-                for paint in params.pointer_override.face_paints(
-                    glyph_index,
+                let paint = super::clip::FacePaint::new(
                     *face_id,
                     romacs_display_protocol::Rect::new(*x, *y, *width, *height),
-                    clip_rect.as_ref(),
+                    *clip_rect,
+                );
+                let face_id = paint.face_id();
+                let effective_clip = paint.clip();
+                if Self::paint_has_rounded_box_span(
+                    *x,
+                    *y,
+                    *width,
+                    *height,
+                    face_id,
+                    effective_clip.as_ref(),
+                    *row_role,
+                    box_spans,
+                    faces,
                 ) {
-                    let bg = if paint.face_id() == *face_id {
-                        *bg
-                    } else {
-                        frame_glyphs.resolved_face(paint.face_id()).bg
-                    };
-                    let face_id = paint.face_id();
-                    let effective_clip = paint.clip();
+                    continue;
+                }
+                let face = faces.get(&face_id);
+                self.add_face_paint_background(
+                    &mut overlay_rect_vertices,
+                    face,
+                    bg,
+                    paint,
+                    0.0,
+                    0.0,
+                );
+            }
+        }
+        // Overlay char backgrounds (skip those inside a box span)
+        let mut overlay_bg_face_cache: Option<(FaceId, MaterializedFaceData)> = None;
+        for glyph in &frame_glyphs.glyphs {
+            if let FrameGlyph::Char {
+                x,
+                y,
+                width,
+                height,
+                face_id,
+                row_role,
+                clip_rect,
+                ..
+            } = glyph
+                && row_role.is_chrome()
+            {
+                let paint = super::clip::FacePaint::new(
+                    *face_id,
+                    romacs_display_protocol::Rect::new(*x, *y, *width, *height),
+                    *clip_rect,
+                );
+                let face_id = paint.face_id();
+                let effective_clip = paint.clip();
+                // Background was inlined as `Some(face.background)`.
+                let rf = match overlay_bg_face_cache {
+                    Some((id, ref data)) if id == face_id => *data,
+                    _ => {
+                        let data = frame_glyphs.resolved_face(face_id);
+                        overlay_bg_face_cache = Some((face_id, data));
+                        data
+                    }
+                };
+                let bg: Option<Color> = Some(rf.bg);
+                let face = faces.get(&face_id);
+                let has_gradient = face
+                    .and_then(|resolved| resolved.background_gradient.as_deref())
+                    .is_some();
+                let has_solid_bg = face.map(|f| f.background.a > f32::EPSILON).unwrap_or(false);
+                if bg.is_some() || has_gradient || has_solid_bg {
                     if Self::paint_has_rounded_box_span(
                         *x,
                         *y,
@@ -383,83 +424,18 @@ impl WgpuRenderer {
                     ) {
                         continue;
                     }
-                    let face = faces.get(&face_id);
+                    let fallback = bg.unwrap_or(
+                        face.map(|resolved| resolved.background)
+                            .unwrap_or(Color::TRANSPARENT),
+                    );
                     self.add_face_paint_background(
                         &mut overlay_rect_vertices,
                         face,
-                        &bg,
+                        &fallback,
                         paint,
                         0.0,
                         0.0,
                     );
-                }
-            }
-        }
-        // Overlay char backgrounds (skip those inside a box span)
-        let mut overlay_bg_face_cache: Option<(FaceId, MaterializedFaceData)> = None;
-        for (glyph_index, glyph) in frame_glyphs.glyphs.iter().enumerate() {
-            if let FrameGlyph::Char {
-                x,
-                y,
-                width,
-                height,
-                face_id,
-                row_role,
-                clip_rect,
-                ..
-            } = glyph
-                && row_role.is_chrome()
-            {
-                for paint in params.pointer_override.face_paints(
-                    glyph_index,
-                    *face_id,
-                    romacs_display_protocol::Rect::new(*x, *y, *width, *height),
-                    clip_rect.as_ref(),
-                ) {
-                    let face_id = paint.face_id();
-                    let effective_clip = paint.clip();
-                    // Background was inlined as `Some(face.background)`.
-                    let rf = match overlay_bg_face_cache {
-                        Some((id, ref data)) if id == face_id => *data,
-                        _ => {
-                            let data = frame_glyphs.resolved_face(face_id);
-                            overlay_bg_face_cache = Some((face_id, data));
-                            data
-                        }
-                    };
-                    let bg: Option<Color> = Some(rf.bg);
-                    let face = faces.get(&face_id);
-                    let has_gradient = face
-                        .and_then(|resolved| resolved.background_gradient.as_deref())
-                        .is_some();
-                    let has_solid_bg = face.map(|f| f.background.a > f32::EPSILON).unwrap_or(false);
-                    if bg.is_some() || has_gradient || has_solid_bg {
-                        if Self::paint_has_rounded_box_span(
-                            *x,
-                            *y,
-                            *width,
-                            *height,
-                            face_id,
-                            effective_clip.as_ref(),
-                            *row_role,
-                            box_spans,
-                            faces,
-                        ) {
-                            continue;
-                        }
-                        let fallback = bg.unwrap_or(
-                            face.map(|resolved| resolved.background)
-                                .unwrap_or(Color::TRANSPARENT),
-                        );
-                        self.add_face_paint_background(
-                            &mut overlay_rect_vertices,
-                            face,
-                            &fallback,
-                            paint,
-                            0.0,
-                            0.0,
-                        );
-                    }
                 }
             }
         }

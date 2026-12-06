@@ -1442,7 +1442,8 @@ impl Vm {
                 return Ok(Value::NIL);
             }
         }
-        self.text_at_mut(index)?.set_point(ByteOffset(point));
+        // A legacy primitive, entered with no park: its claim goes through.
+        self.put_point(index, ByteOffset(point)).map_err(|_| Fault::Internal("point".into()))?;
         match value {
             Some(position) => Ok(Value::integer(i64::try_from(position).map_err(|e| Fault::Internal(e.to_string()))?)?),
             None => Ok(Value::NIL),
@@ -1518,11 +1519,6 @@ impl Armed {
 }
 thread_local! {
     static ARMED: std::cell::Cell<Armed> = const { std::cell::Cell::new(Armed::idle(false)) };
-}
-
-pub(super) fn search_armed() -> bool {
-    let armed = ARMED.with(std::cell::Cell::get);
-    !armed.quit.is_null() || armed.debug_events != 0 || armed.frames.is_some()
 }
 
 /// The matcher's quit probe (romacs_regex::host): a C-g the host

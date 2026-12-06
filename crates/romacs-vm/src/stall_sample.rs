@@ -76,6 +76,7 @@ mod tests {
 
     #[test]
     fn native_guard_nests_and_restores() {
+        if !crate::alone_tests::in_child() { return; }
         let _turn = crate::inspect::tests::inspection();
         clear();
         assert_eq!(current_native(), None);

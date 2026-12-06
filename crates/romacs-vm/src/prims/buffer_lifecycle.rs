@@ -187,6 +187,10 @@ fn kill_run(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
                     cx.make_current(saved[K_PREVIOUS]);
                 }
                 if saved[K_ALLOW] == Value::NIL { return Ok(Step::Done(Value::NIL)); }
+                // The hooks ran Lisp, which may have parked: the checks at
+                // entry again before anything changes, as buffer.c's after
+                // its hooks. A buffer a turn waits in since stays.
+                if live && !cx.lifecycle_killable(buffer) { return Ok(Step::Done(Value::NIL)); }
                 phase = INDIRECT;
             }
             // A base buffer's indirect buffers die before it, and one that
@@ -268,6 +272,9 @@ fn kill_run(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
             }
             _ => {
                 if !live { return Ok(Step::Done(Value::TRUE)); }
+                // And again after the later phases' Lisp, which may park too
+                // (an indirect buffer's query functions).
+                if !cx.lifecycle_killable(buffer) { return Ok(Step::Done(Value::NIL)); }
                 let inhibited = cx.buffer_state(buffer).is_some_and(|s| s.inhibit_buffer_hooks);
                 cx.kill_buffer(buffer)?;
                 return if inhibited { Ok(Step::Done(Value::TRUE)) } else { list_updated(cx, Value::TRUE) };

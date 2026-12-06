@@ -94,7 +94,7 @@ fn the_no_match_data_path_reads_the_table_only_for_a_pattern_that_reads_it() {
 }
 
 /// `find-file-name-handler' keeps its compiled patterns when the mutator's
-/// pattern cache empties, as a parked owner turn's does at every
+/// pattern cache empties, as a parked turn's does at every
 /// collection: the next lookup compiles nothing and answers alike. A pattern
 /// changed in place is compiled afresh, and a table-reading pattern is
 /// classified once and still observes syntax changes.

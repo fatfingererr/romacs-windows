@@ -117,6 +117,8 @@ struct Env<'a, 'v> {
     geom: WrapGeom,
     point_line: Option<usize>,
     fast_rows: bool,
+    /// Per face handle, once asked: whether it lays out as the default.
+    plain_faces: Vec<Option<bool>>,
 }
 
 impl<'a, 'v> Env<'a, 'v> {
@@ -140,7 +142,7 @@ impl<'a, 'v> Env<'a, 'v> {
             .flatten();
         Ok(Self {
             ctx, table, line_view: LineView::default(), scratch: ViewScratch::default(), slices: Vec::new(),
-            metrics0, geom, point_line, fast_rows,
+            metrics0, geom, point_line, fast_rows, plain_faces: Vec::new(),
         })
     }
 
@@ -236,7 +238,13 @@ impl<'a, 'v> Env<'a, 'v> {
         let range = span.start..span.end;
         self.scratch.runs.clear();
         view.face_runs(range.clone(), &mut self.scratch.runs);
-        if !self.scratch.runs.is_empty() { return None; }
+        // A face that asks for the default's font lays out as no face.
+        let (faces, plain) = (self.ctx.faces, &mut self.plain_faces);
+        if !self.scratch.runs.is_empty() && !self.scratch.runs.iter().all(|run| {
+            let at = run.face.0 as usize;
+            if plain.len() <= at { plain.resize(at + 1, None); }
+            *plain[at].get_or_insert_with(|| faces.get(at).is_some_and(|face| face.lays_out_as(&faces[0])))
+        }) { return None; }
         self.scratch.stretches.clear();
         view.stretches(range.clone(), &mut self.scratch.stretches);
         if !self.scratch.stretches.is_empty() { return None; }

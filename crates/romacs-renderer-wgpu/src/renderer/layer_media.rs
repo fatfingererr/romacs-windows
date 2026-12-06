@@ -1,10 +1,12 @@
 //! Inline media draw phases of `render_frame_glyphs` (z-order step 7):
-//! images, videos, and WebKit xwidget views.
+//! images and shader surfaces.
 
-use romacs_display_protocol::frame_glyphs::FrameGlyph;
+use romacs_display_protocol::frame_glyphs::{FrameGlyph, FrameGlyphBuffer};
 use romacs_display_protocol::types::Rect;
 
-use super::super::vertex::{GlyphVertex, RectVertex};
+use crate::shader_surface_cache::ShaderSurfaceCache;
+
+use super::super::vertex::GlyphVertex;
 use super::WgpuRenderer;
 use super::frame_pass::FramePassCtx;
 
@@ -69,6 +71,95 @@ pub(super) fn clipped_media_rect(
     })
 }
 
+/// Where a surface glyph at `(x, y)`, `width` × `height` logical pixels,
+/// draws inside CLIP, and which part of its texture shows there.
+///
+/// A stretched surface (`native` `None`) spans the glyph. A pixel-native
+/// one, its texture `native` logical pixels, draws 1:1 from the glyph's
+/// top-left: cropped where the texture is larger, short where it is
+/// smaller. A texture within one device pixel (at `scale` per logical one)
+/// of the glyph spans it exactly, so a fractional scale's rounding leaves
+/// no seam.
+pub(super) fn clipped_surface_rect(
+    (x, y, width, height): (f32, f32, f32, f32),
+    clip: Option<&Rect>,
+    native: Option<(f32, f32)>,
+    scale: f32,
+) -> Option<ClippedMediaRect> {
+    let tolerance = if scale > 0.0 { 1.0 / scale } else { 0.0 };
+    let (span_w, uv_w) = native_span(width, native.map(|n| n.0), tolerance);
+    let (span_h, uv_h) = native_span(height, native.map(|n| n.1), tolerance);
+    if !(span_w > 0.0 && span_h > 0.0) {
+        return None;
+    }
+    let rect = clipped_media_rect(x, y, span_w, span_h, clip)?;
+    let (su, sv) = (span_w / uv_w, span_h / uv_h);
+    Some(ClippedMediaRect {
+        u_min: (rect.u_min * su).clamp(0.0, 1.0),
+        u_max: (rect.u_max * su).clamp(0.0, 1.0),
+        v_min: (rect.v_min * sv).clamp(0.0, 1.0),
+        v_max: (rect.v_max * sv).clamp(0.0, 1.0),
+        ..rect
+    })
+}
+
+/// A glyph EXTENT's drawn span and its texture's span, `(drawn, texture)`:
+/// both EXTENT when stretched or when the TEXTURE is within TOLERANCE of it.
+fn native_span(extent: f32, texture: Option<f32>, tolerance: f32) -> (f32, f32) {
+    match texture {
+        Some(texture) if texture > 0.0 && (texture - extent).abs() > tolerance => (extent.min(texture), texture),
+        _ => (extent, extent),
+    }
+}
+
+/// The quads of FRAME's surface glyphs that SURFACES holds, `offset` past
+/// their places (a child frame's origin), clipped to each glyph's clip
+/// rect, at `scale` device pixels per logical one. Every visible glyph's
+/// surface is noted referenced, and every one drawn stamped drawn; the root
+/// and child-frame paths both gather here, so they cannot place a surface
+/// differently.
+pub(super) fn surface_quads(
+    surfaces: &mut ShaderSurfaceCache,
+    frame: &FrameGlyphBuffer,
+    (offset_x, offset_y): (f32, f32),
+    scale: f32,
+) -> Vec<MediaQuad<u32>> {
+    let mut quads = Vec::new();
+    for glyph in &frame.glyphs {
+        let FrameGlyph::Surface { surface_id, x, y, width, height, clip_rect, .. } = glyph else {
+            continue;
+        };
+        let id = surface_id.get();
+        let cached = surfaces.get(id);
+        #[expect(clippy::cast_precision_loss, reason = "a texture edge is at most 16384 pixels")]
+        let native = cached.and_then(|c| c.native_px()).map(|(w, h)| (w as f32 / scale, h as f32 / scale));
+        let Some(rect) = clipped_surface_rect((*x, *y, *width, *height), clip_rect.as_ref(), native, scale) else {
+            continue;
+        };
+        let present = cached.is_some();
+        surfaces.note_referenced(id);
+        if !present {
+            tracing::warn!("shader surface {id} not found in cache");
+            continue;
+        }
+        surfaces.mark_drawn(id);
+        quads.push(MediaQuad {
+            id,
+            vertices: textured_quad_vertices_uv(
+                rect.draw_x + offset_x,
+                rect.draw_y + offset_y,
+                rect.draw_width,
+                rect.draw_height,
+                rect.u_min,
+                rect.u_max,
+                rect.v_min,
+                rect.v_max,
+            ),
+        });
+    }
+    quads
+}
+
 /// Untinted (white) textured quad spanning the full u range and the given
 /// (possibly clip-trimmed) v range.
 // Default features use this only from test and feature-gated video/WebKit paths.
@@ -128,15 +219,6 @@ pub(super) fn textured_quad_vertices_uv(
     ]
 }
 
-
-/// Resolve scene geometry and native sampling metadata together from one
-/// immutable preparation. Root and child-frame paths share this operation so
-/// neither re-queries video state between vertex generation and binding.
-
-/// One canonical preparation for root and child inline-video passes. It owns
-/// ID discovery, generation-checked frame preparation, clipping, and native
-/// sampling transforms so the two render targets cannot drift.
-
 impl WgpuRenderer {
     /// Draw inline images on top of text.
     pub(super) fn draw_inline_images(&mut self, ctx: &mut FramePassCtx<'_, '_>) {
@@ -144,9 +226,8 @@ impl WgpuRenderer {
         // Gather quads for images with a ready texture (same skip logic the
         // per-quad draw used), then upload once and draw per-image ranges.
         let mut quads = Vec::new();
-        let mut relief_vertices: Vec<RectVertex> = Vec::new();
 
-        for (glyph_index, glyph) in frame_glyphs.glyphs.iter().enumerate() {
+        for glyph in &frame_glyphs.glyphs {
             if let FrameGlyph::Image {
                 image_id,
                 source_rect,
@@ -273,25 +354,6 @@ impl WgpuRenderer {
                         tex_v_max,
                     ),
                 });
-                if let Some(override_paint) =
-                    ctx.params.pointer_override.image_override(glyph_index)
-                    && let romacs_display_protocol::PointerDrawMode::ImageRelief(relief) =
-                        override_paint.mode()
-                {
-                    let relief_clip = ctx
-                        .params
-                        .pointer_override
-                        .image_clip(glyph_index, clip_rect.as_ref());
-                    super::pointer_override::append_clipped_relief(
-                        &mut relief_vertices,
-                        *x,
-                        *y,
-                        *width,
-                        *height,
-                        relief,
-                        relief_clip.as_ref(),
-                    );
-                }
             }
         }
 
@@ -304,7 +366,7 @@ impl WgpuRenderer {
             .image
             .upload(&self.device, &self.queue, &all_vertices);
 
-        // Pipeline + uniforms are set even with zero images: the inline-video
+        // Pipeline + uniforms are set even with zero images: the surface
         // phase that follows inherits this pipeline state.
         let render_pass = &mut ctx.pass;
         render_pass.set_pipeline(&self.pipelines.image);
@@ -318,14 +380,7 @@ impl WgpuRenderer {
                 render_pass.draw((i * 6) as u32..(i * 6 + 6) as u32, 0..1);
             }
         }
-        self.draw_rect_vertex_layer(&mut ctx.pass, &relief_vertices);
-        // Feature-gated video rendering intentionally inherits the image
-        // pipeline from this phase, so restore it after relief edges.
-        ctx.pass.set_pipeline(&self.pipelines.image);
     }
-
-    /// Draw inline videos (inherits the image pipeline set by the inline
-    /// image phase).
 
     /// Draw inline shader surfaces (image pipeline, alpha blended; a
     /// premultiplied surface through the composition pipeline). Also
@@ -337,106 +392,9 @@ impl WgpuRenderer {
     /// calls `surface_mouse_hover`.
     pub(super) fn draw_inline_surfaces(&mut self, ctx: &mut FramePassCtx<'_, '_>) {
         self.caches.surface.note_composite();
-        let frame_glyphs = ctx.params.frame_glyphs;
-        let mut quads = Vec::new();
-        for glyph in &frame_glyphs.glyphs {
-            if let FrameGlyph::Surface {
-                surface_id,
-                x,
-                y,
-                width,
-                height,
-                clip_rect,
-                ..
-            } = glyph
-            {
-                let (draw_x, draw_y, clipped_width, clipped_height, u0, u1, v0, v1) =
-                    if let Some(clip) = clip_rect {
-                        let mut x0 = *x;
-                        let mut y0 = *y;
-                        let mut w0 = *width;
-                        let mut h0 = *height;
-                        let mut u0 = 0.0_f32;
-                        let mut u1 = 1.0_f32;
-                        let mut v0 = 0.0_f32;
-                        let mut v1 = 1.0_f32;
-                        let left = clip.x;
-                        let right = clip.x + clip.width;
-                        let top = clip.y;
-                        let bottom = clip.y + clip.height;
-                        if x0 < left {
-                            let cut = left - x0;
-                            if cut >= w0 {
-                                continue;
-                            }
-                            x0 = left;
-                            w0 -= cut;
-                            if *width > 0.0 {
-                                u0 += cut / *width;
-                            }
-                        }
-                        if x0 + w0 > right {
-                            let cut = (x0 + w0) - right;
-                            if cut >= w0 {
-                                continue;
-                            }
-                            w0 -= cut;
-                            if *width > 0.0 {
-                                u1 -= cut / *width;
-                            }
-                        }
-                        if y0 < top {
-                            let cut = top - y0;
-                            if cut >= h0 {
-                                continue;
-                            }
-                            y0 = top;
-                            h0 -= cut;
-                            if *height > 0.0 {
-                                v0 += cut / *height;
-                            }
-                        }
-                        if y0 + h0 > bottom {
-                            let cut = (y0 + h0) - bottom;
-                            if cut >= h0 {
-                                continue;
-                            }
-                            h0 -= cut;
-                            if *height > 0.0 {
-                                v1 -= cut / *height;
-                            }
-                        }
-                        (x0, y0, w0, h0, u0, u1, v0, v1)
-                    } else {
-                        (*x, *y, *width, *height, 0.0, 1.0, 0.0, 1.0)
-                    };
-
-                if clipped_width <= 0.0 || clipped_height <= 0.0 {
-                    continue;
-                }
-
-                self.caches.surface.note_referenced(surface_id.get());
-                if self.caches.surface.get(surface_id.get()).is_some() {
-                    self.caches.surface.mark_drawn(surface_id.get());
-                    self.media_budget
-                        .touch(crate::media_budget::MediaType::Surface, surface_id.get());
-                    quads.push(MediaQuad {
-                        id: surface_id.get(),
-                        vertices: textured_quad_vertices_uv(
-                            draw_x,
-                            draw_y,
-                            clipped_width,
-                            clipped_height,
-                            u0,
-                            u1,
-                            v0,
-                            v1,
-                        ),
-                    });
-                } else {
-                    tracing::warn!("shader surface {} not found in cache", surface_id);
-                }
-            }
+        let quads = surface_quads(&mut self.caches.surface, ctx.params.frame_glyphs, (0.0, 0.0), self.scale_factor);
+        for quad in &quads {
+            self.media_budget.touch(crate::media_budget::MediaType::Surface, quad.id);
         }
 
         let all_vertices: Vec<GlyphVertex> = quads
@@ -467,3 +425,5 @@ impl WgpuRenderer {
     }
 }
 
+#[cfg(test)]
+mod tests;

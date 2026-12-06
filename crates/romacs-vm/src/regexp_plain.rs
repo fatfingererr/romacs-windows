@@ -9,7 +9,7 @@ use romacs_regex as regex;
 /// The compiled patterns `find-file-name-handler` matches file names with,
 /// kept apart from the mutators' pattern caches. Every file primitive walks
 /// `file-name-handler-alist`, and a pattern that left a mutator's cache (a
-/// parked owner turn's cache empties at every collection) costs a compile
+/// parked turn's cache empties at every collection) costs a compile
 /// per pattern per walk. Only a pattern that reads no syntax or category
 /// table is kept: it holds no Value, so collections leave it alone. An
 /// entry is found by the pattern's text, so a changed alist or an `aset`

@@ -1,18 +1,13 @@
-use crate::render_thread::state::{PointerAppearanceState, PresentedAppearanceKey};
-use romacs_display_protocol::frame_chrome::PresentationId;
 use romacs_display_protocol::frame_glyphs::{
-    CursorStyle, DisplaySlotId, FrameGlyphBuffer, WindowCursor,
+    CursorStyle, FrameGlyphBuffer, WindowCursor,
 };
-use romacs_display_protocol::{
-    Color, DisplayWindowId, PointerAppearanceId,
-};
+use romacs_display_protocol::{Color, DisplayWindowId};
 
 fn cursor_frame() -> FrameGlyphBuffer {
     let window_id = DisplayWindowId::new(1);
     let mut frame = FrameGlyphBuffer::with_size(20.0, 20.0);
     frame.window_cursors.push(WindowCursor {
         window_id,
-        slot_id: DisplaySlotId::ZERO,
         x: 1.0,
         y: 2.0,
         width: 3.0,
@@ -20,8 +15,8 @@ fn cursor_frame() -> FrameGlyphBuffer {
         style: CursorStyle::FilledBox,
         color: Color::WHITE,
         cursor_fg: Color::BLACK,
-        ascent: 0.0,
         active: true,
+        char_cell: None,
     });
     frame
 }
@@ -51,22 +46,6 @@ fn a_visible_busy_logo_can_use_the_retained_scene() {
     assert!(super::is_eligible(true, &render));
     render.overlays.busy_since = None;
     assert!(super::is_eligible(true, &render));
-}
-
-#[test]
-fn a_hovered_or_pressed_pointer_appearance_forces_the_full_render() {
-    let mut pointer = PointerAppearanceState::default();
-    assert!(super::pointer_appearance_allowed(&pointer));
-
-    let key = PresentedAppearanceKey::new(
-        PresentationId::new(7),
-        PointerAppearanceId::try_from(0usize).unwrap(),
-    );
-    pointer.hover(Some(key));
-    assert!(!super::pointer_appearance_allowed(&pointer));
-
-    pointer.press();
-    assert!(!super::pointer_appearance_allowed(&pointer));
 }
 
 fn snapshot(rev: u64, yaw: f64) -> romacs_renderer_wgpu::model::store::Snapshot {

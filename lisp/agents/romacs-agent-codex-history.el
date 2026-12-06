@@ -10,10 +10,7 @@
 (require 'cl-lib)
 (require 'romacs-agent-transcript)
 (require 'romacs-agent-record)
-(require 'romacs-mcp)
 (declare-function romacs-agent--text-of "romacs-agent" (content))
-(declare-function romacs-agent--uuid-p "romacs-agent" (id))
-(declare-function romacs-agent-incoming-of "romacs-agent-tools" (text))
 
 (defun romacs-agent-codex-history--field (object &rest keys)
   "OBJECT's value at KEYS, each a key of the object the last one gave."
@@ -101,43 +98,65 @@
       (when (romacs-agent-transcript-title prompt)
         (list (list :type 'input :text prompt))))))
 
-(defun romacs-agent-codex-history--events (objects)
-  "A Codex rollout's OBJECTS as chat events."
-  (let ((events nil) (turn nil) (last nil) (model nil) (messages 0))
+(defun romacs-agent-codex-history--tag (event at)
+  "Attach transcript coordinate AT to EVENT when AT is non-nil."
+  (if at (append event (list :at at)) event))
+
+(defun romacs-agent-codex-history--events (objects &optional above below)
+  "A Codex rollout's OBJECTS as chat events.
+Each entry is a hash table, `(AT . TABLE)' with transcript coordinate
+`(SEGMENT . OFFSET)', or a prebuilt page event (`large').  ABOVE and
+BELOW indicate unread pages before or after OBJECTS."
+  (let ((events nil) (turn (and above 'above)) (last nil) (model nil) (messages 0))
     (cl-flet ((close ()
-                (when turn
-                  (push (list :type 'done :duration (romacs-agent-transcript-duration turn last)) events)
-                  (setq turn nil))))
-      (dolist (line objects)
-        (when-let* ((payload (gethash "payload" line))
-                    ((hash-table-p payload)))
-          (let ((kind (gethash "type" line))
-                (type (gethash "type" payload))
-                (time (gethash "timestamp" line)))
-            (setq last (or time last))
-            (pcase kind
-              ("turn_context"
-               (let ((name (romacs-agent--value (gethash "model" payload))))
-                 (when (and (stringp name) (not (equal name model)))
+                (when (if (eq turn 'above) events turn)
+                  (push (list :type 'done :duration (and (stringp turn) (romacs-agent-transcript-duration turn last)))
+                        events))
+                (setq turn nil)))
+      (dolist (entry objects)
+        (let* ((tagged (and (consp entry) (hash-table-p (cdr entry))))
+               (at (and tagged (car entry)))
+               (line (if tagged (cdr entry) entry))
+               (payload (and (hash-table-p line) (gethash "payload" line))))
+          (cond
+           ((not (hash-table-p line)) (push line events))
+           ((hash-table-p payload)
+            (let ((kind (gethash "type" line)) (type (gethash "type" payload)) (time (gethash "timestamp" line)))
+              (setq last (or time last))
+              (pcase kind
+                ("turn_context"
+                 (when-let* ((name (romacs-agent--value (gethash "model" payload)))
+                             ((and (stringp name) (not (equal name model)))))
                    (setq model name)
-                   (push (list :type 'meta :model name) events))))
-              ("event_msg"
-               (pcase type
-                 ("task_complete" (close))
-                 ("token_count"
-                  (when-let* ((usage (romacs-agent-codex-history--usage payload)))
-                    (push usage events)))
-                 (_ (when-let* ((begun (romacs-agent-codex-history--turn-start payload)))
-                      (close)
-                      (setq turn time)
-                      (dolist (event begun) (push event events))))))
-              ("response_item"
-               (when (and (equal type "message") (equal (gethash "role" payload) "assistant"))
-                 (cl-incf messages))
-               (dolist (event (romacs-agent-codex-history--response type payload messages))
-                 (push event events)))))))
-      (close))
+                   (push (list :type 'meta :model name) events)))
+                ("event_msg"
+                 (pcase type
+                   ("task_complete" (close))
+                   ("token_count" (when-let* ((u (romacs-agent-codex-history--usage payload))) (push u events)))
+                   (_ (when-let* ((begun (romacs-agent-codex-history--turn-start payload)))
+                        (close)
+                        (setq turn time)
+                        (dolist (ev begun) (push (romacs-agent-codex-history--tag ev at) events))))))
+                ("response_item"
+                 (when (and (equal type "message") (equal (gethash "role" payload) "assistant")) (cl-incf messages))
+                 (dolist (ev (romacs-agent-codex-history--response type payload messages))
+                   (push (romacs-agent-codex-history--tag ev at) events)))))))))
+      (unless below (close)))
     (nreverse events)))
+
+(defun romacs-agent-codex-history--page-events (items above below)
+  "Convert a Rust page's ITEMS from a Codex rollout into chat events.
+ABOVE and BELOW indicate unread content before or after this page."
+  (romacs-agent-codex-history--events
+   (delq nil (mapcar (lambda (item)
+                       (pcase item
+                         (`(line ,seg ,off ,text)
+                          (when-let* ((table (romacs-agent-transcript-parse text)))
+                            (cons (cons seg off) table)))
+                         (`(large ,seg ,off ,bytes)
+                          (list :type 'large :bytes bytes :at (cons seg off)))))
+                     items))
+   above below))
 
 (provide 'romacs-agent-codex-history)
 ;;; romacs-agent-codex-history.el ends here

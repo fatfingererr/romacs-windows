@@ -31,7 +31,6 @@ plan of seq 43."
             (romacs-agent--children (make-hash-table :test #'equal))
             (romacs-agent--summaries (make-hash-table :test #'equal))
             (romacs-agent-log--chats (make-hash-table :test #'equal))
-            (romacs-agent-writer-queued nil)
             (romacs-agent-board-source romacs-agent-log-local)
             (romacs-agent-event-functions nil)
             (romacs-agent-glyphs nil)
@@ -52,7 +51,7 @@ plan of seq 43."
 
 (defun romacs-agent-plan-offer-rules-tests--board (settled)
   "The board's thread rows as (ID KEY), its Settled section with SETTLED."
-  (let ((view (list :project "/p/rules" :settled settled :folds (make-hash-table :test #'equal))))
+  (let ((view (list :settled settled :folds (make-hash-table :test #'equal))))
     (cl-loop for row in (romacs-agent-board-rows (romacs-agent-summary nil) nil view)
              when (eq (plist-get row :kind) 'thread)
              collect (list (plist-get row :id) (plist-get row :key)))))

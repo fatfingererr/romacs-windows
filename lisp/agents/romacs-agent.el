@@ -48,20 +48,13 @@
 (declare-function romacs-agent-pool-pick "romacs-agent-pools" (harness &optional except))
 (declare-function romacs-agent--moved "romacs-agent-pools" (session from to limited))
 (declare-function romacs-agent-events-end "romacs-agent-events" (session))
-(declare-function romacs-agent-events-last "romacs-agent-events" (session needles predicate))
-(declare-function romacs-agent-events-own "romacs-agent-events" (session))
+(declare-function romacs-agent-events-last "romacs-agent-events" (session needles predicate &optional end))
 (declare-function romacs-agent-events-p "romacs-agent-events" (session))
-(declare-function romacs-agent-events-pager "romacs-agent-events" (session))
+(declare-function romacs-agent-events-pager "romacs-agent-events" (session &optional from))
 (declare-function romacs-agent-events-read "romacs-agent-events" (session function &optional from end skip))
-(declare-function romacs-agent-events-then "romacs-agent-events" (session then))
-(declare-function romacs-agent-events-waiting-p "romacs-agent-events" (id))
+(declare-function romacs-agent-events-seam "romacs-agent-events" (session))
 (declare-function romacs-agent-machines-start "romacs-agent-remote" ())
-(declare-function romacs-agent-store--file "romacs-agent-store" ())
 (declare-function romacs-agent-index-session "romacs-agent-index" (id))
-(defvar romacs-agent--kept)
-(defvar romacs-agent--keep-every)
-(defvar romacs-agent--keeping)
-(defvar romacs-agent--fold-parked)
 (declare-function romacs-agent--draft-written "romacs-agent-queue" (id))
 (declare-function romacs-agent--draft-unsure "romacs-agent-queue" (id))
 (declare-function romacs-agent-submit "romacs-agent-queue" (session-id intent callback))
@@ -73,15 +66,11 @@
 (declare-function romacs-agent--keepable-p "romacs-agent-queue" (item))
 (declare-function romacs-agent--keep-item "romacs-agent-queue" (session item &optional done))
 (declare-function romacs-agent--unkeep-item "romacs-agent-queue" (session item))
-(declare-function romacs-agent--keep-soon "romacs-agent-kept" (session))
 (declare-function romacs-agent--recorded-p "romacs-agent-kept" (session))
 (declare-function romacs-agent--journal-end "romacs-agent-kept" (session))
 (declare-function romacs-agent--journal-after "romacs-agent-kept" (session seq &optional limit))
 (declare-function romacs-agent--journal-notes "romacs-agent-kept" (session type &optional end))
 (declare-function romacs-agent--load "romacs-agent-kept" (dir))
-(declare-function romacs-agent--folding-p "romacs-agent-fold" (session))
-(declare-function romacs-agent--when-folded "romacs-agent-fold" (sessions then))
-(declare-function romacs-agent--fold-now "romacs-agent-fold" (session))
 (declare-function romacs-agent-mark "romacs-agent-fold" (id kind on))
 (declare-function romacs-agent--unloaded-p "romacs-agent-fold" (dir &optional listed marked live))
 (declare-function romacs-agent-restore-soon "romacs-agent-fold" ())
@@ -748,16 +737,13 @@ user."
        (not (memq (romacs-agent-state session) '(ended detached)))
        (romacs-agent-plan-offered session)))
 
-(defvar romacs-agent--folding)
-
 (defun romacs-agent--read-through-p (session)
-  "Whether SESSION's records are all folded into it: the registered
-session, its supervisor's replay over (`romacs-agent--live-p'), or none
-attached nor its journal folded aside, its journal read here."
+  "Whether SESSION's records are all read into it: the registered session,
+its supervisor's replay over (`romacs-agent--live-p'), or none attached."
   (let ((id (romacs-agent-id session)))
     (and (eq (romacs-agent-loaded id) session)
          (or (romacs-agent-caught-up session)
-             (not (or (process-live-p (romacs-agent-connection session)) (gethash id romacs-agent--folding)))))))
+             (not (process-live-p (romacs-agent-connection session)))))))
 
 (defun romacs-agent-proceed (id seq)
   "Proceed with the plan session ID offers, its event's SEQ: it leaves
@@ -2012,7 +1998,6 @@ what the journal keeps of it: a message (`romacs-agent--input'), which
 goes on the attachment the dispatcher checked only.  For a control line,
 a detached session whose supervisor still runs is attached first; one
 whose supervisor ended says so: it resumes with `romacs-agent-resume'."
-  (romacs-agent--fold-now session)
   (let ((connection (romacs-agent-connection session))
         ;; The harness's line is text inside the envelope: serialized once.
         (line (concat (json-serialize
@@ -2274,7 +2259,6 @@ prompt Romacs supplies.  QUEUED names the persisted queue entry.
 The harness reads the delivery envelopes and any renewal brief.  The
 journal keeps the original text, file paths, and metadata for replay.
 Both encodings use the same request id and turn uuid."
-  (romacs-agent--fold-now session)
   (let* ((romacs-agent--message-uuid (romacs-agent--uuid))
          (encode (romacs-agent--harness-get session :input))
          (images (romacs-agent--sendable-images images))
@@ -2360,15 +2344,10 @@ on whatever becomes of this server."
     (set-file-modes input #o600)
     (setf (romacs-agent-state session) 'starting)
     (romacs-agent--changed session)
-    ;; Moved to SQLite first, in a worker when it is long: the start is a
-    ;; place of where its records will be.
-    (romacs-agent-events-then
-     session
-     (lambda ()
-       (setf (romacs-agent-journal-start session) (romacs-agent--journal-end session))
-       (romacs-agent--launch session (let ((romacs-agent--message-images images)) (romacs-agent--argv session t))
-                             input images)
-       (romacs-agent--attach session romacs-agent--launch-tries)))))
+    (setf (romacs-agent-journal-start session) (romacs-agent--journal-end session))
+    (romacs-agent--launch session (let ((romacs-agent--message-images images)) (romacs-agent--argv session t))
+                          input images)
+    (romacs-agent--attach session romacs-agent--launch-tries)))
 
 ;;; Journal records
 
@@ -2995,13 +2974,9 @@ Return the public events in their original order."
   (cl-loop for (event . rest) on events
            do (romacs-agent--raise session (append event (list :seq seq :last (null rest) :time time)))))
 
-(defun romacs-agent--after-record (session seq ends)
-  "Advance a caught-up SESSION after journal record SEQ.
-ENDS says a turn or run ended in that record."
+(defun romacs-agent--after-record (session _seq _ends)
+  "Advance a caught-up SESSION after a journal record."
   (when (romacs-agent-caught-up session)
-    (when (or ends (assq session romacs-agent--keeping)
-              (>= (- seq (gethash session romacs-agent--kept 0)) romacs-agent--keep-every))
-      (romacs-agent--keep-soon session))
     (romacs-agent--step session)
     (when (eq (romacs-agent-loaded (romacs-agent-id session)) session)
       (romacs-agent--dispatch-soon session))))
@@ -3091,14 +3066,18 @@ has startup steps."
   "Replay copies whose harness is still to be set from their first record
 \(`romacs-agent--harness-at').")
 
-(declare-function romacs-agent-events-run-harness "romacs-agent-events" (session end))
-
 (defun romacs-agent--harness-at (session seq)
   "The harness SESSION's record SEQ ran under: the one its last run note
 up to SEQ names, else the one its records began in; for a session that
 never switched harness (`romacs-agent-switch-harness'), its own."
   (if-let* ((start (romacs-agent--switched-from session)))
-      (or (and (romacs-agent-events-p session) (romacs-agent-events-run-harness session seq)) (intern start))
+      (or (when-let* ((record (romacs-agent--journal-last
+                               session '("\"type\":\"run\"")
+                               (lambda (record)
+                                 (and (<= (gethash "seq" record 0) seq) (romacs-agent--note-p record "run")
+                                      (stringp (gethash "harness" (gethash "note" record))))))))
+            (intern (gethash "harness" (gethash "note" record))))
+          (intern start))
     (romacs-agent-harness session)))
 
 (defun romacs-agent--switched-from (session)
@@ -3183,9 +3162,12 @@ Records in SQLite are read a page of seqs at a time
          (fold (lambda (record) (romacs-agent--record scratch record))))
     (if (not (romacs-agent-events-p session))
         (romacs-agent--read-journal session fold from end)
-      (let ((end (or end (romacs-agent-events-end session))))
-        (cl-loop for page from (or from 0) below end by romacs-agent--events-page
-                 do (romacs-agent--read-journal session fold page (min end (+ page romacs-agent--events-page))))))
+      ;; Its journal's records past them read at once.
+      (let ((end (or end (romacs-agent--journal-end session))) (seam (car (romacs-agent-events-seam session))))
+        (cl-loop for page from (or from 0) below (min end seam) by romacs-agent--events-page
+                 do (romacs-agent--read-journal session fold page (min end seam (+ page romacs-agent--events-page))))
+        (when (< (max (or from 0) seam) end)
+          (romacs-agent--read-journal session fold (max (or from 0) seam) end))))
     (nreverse events)))
 
 (defconst romacs-agent--journal-slice (* 1024 1024)
@@ -3256,10 +3238,8 @@ signalled."
     (funcall step)))
 
 ;; The journal reader below (this pager, `romacs-agent--read-journal-file'
-;; and the `romacs-agent--journal-file-*' functions) is for sessions still
-;; in a journal: an earlier build's that an install found running.  The
-;; installer moves them (`romacs-agent-events-migrate'); once none is left
-;; the reader goes (romacs#317).  No feature grows on it.
+;; and the `romacs-agent--journal-file-*' functions) reads a session's
+;; journal.jsonl, as its host writes it.
 
 (defun romacs-agent--journal-pager (session)
   "SESSION's records a page at a time, as they are now: (FETCH . CLOSE),
@@ -3281,26 +3261,29 @@ FETCH called with a place giving (LINES . NEXT) as
   "The last record of SESSION's records that PREDICATE holds for, or nil.
 Only a record holding one of NEEDLES, strings, is parsed: from SQLite
 \(`romacs-agent-events-last') or a journal (`romacs-agent--journal-file-last')."
-  (if (romacs-agent-events-p session) (romacs-agent-events-last session needles predicate)
+  (if-let* ((seam (romacs-agent-events-seam session)))
+      (or (and (cdr seam) (romacs-agent--journal-file-last session needles predicate (cdr seam)))
+          (romacs-agent-events-last session needles predicate (car seam)))
     (romacs-agent--journal-file-last session needles predicate)))
 
-(defun romacs-agent--journal-file-last (session needles predicate)
+(defun romacs-agent--journal-file-last (session needles predicate &optional from)
   "The last record of SESSION's journal that PREDICATE holds for, or nil.
 Only a line holding one of NEEDLES, strings, is parsed: the journal is
 read back from its end in growing spans, so a long one is read only as
-far back as that record."
+far back as that record, nor before byte FROM, a record's start."
   (let* ((journal (expand-file-name "journal.jsonl" (romacs-agent-dir session)))
          (end (file-attribute-size (file-attributes journal)))
+         (from (or from 0))
          (pattern (regexp-opt needles)) (span 262144) (found nil))
     (when (and end (file-readable-p journal))
       (with-temp-buffer
         (set-buffer-multibyte nil)
-        (while (and (not found) (> end 0))
-          (let ((start (max 0 (- end span))))
+        (while (and (not found) (> end from))
+          (let ((start (max from (- end span))))
             (erase-buffer)
             (insert-file-contents-literally journal nil start end)
             ;; Begun inside a record: its part is read whole with the next span.
-            (let ((first (if (= start 0) (point-min)
+            (let ((first (if (= start from) (point-min)
                            (goto-char (point-min))
                            (min (point-max) (1+ (line-end-position))))))
               (goto-char (point-max))
@@ -3311,7 +3294,7 @@ far back as that record."
                                  :object-type 'hash-table :null-object :null :false-object :false))))
                   (when (and (hash-table-p record) (funcall predicate record)) (setq found record))
                   (goto-char (line-beginning-position))))
-              (setq end (if (= start 0) 0 (+ start (1- first))) span (* 4 span)))))))
+              (setq end (if (= start from) from (+ start (1- first))) span (* 4 span)))))))
     found))
 
 (defun romacs-agent--live-records (records)
@@ -3336,7 +3319,16 @@ SQLite, `romacs-agent-events-p'), passed on without looking inside.
 SKIP, called in a buffer of the records read, one a line, returns a
 function of a line's start and end, or nil: the lines it says yes to are
 passed over, unparsed."
-  (if (romacs-agent-events-p session) (romacs-agent-events-read session function from end skip)
+  (if-let* ((seam (romacs-agent-events-seam session)))
+      ;; SQLite's records before its seam, then its journal's, places seqs still.
+      (let ((floor (max (or from 0) (car seam))))
+        (romacs-agent-events-read session function from (if end (min end (car seam)) (car seam)) skip)
+        (when (and (cdr seam) (or (null end) (< floor end)))
+          (romacs-agent--read-journal-file
+           session (lambda (record)
+                     (let ((seq (gethash "seq" record)))
+                       (when (and (integerp seq) (>= seq floor) (or (null end) (< seq end))) (funcall function record))))
+           (cdr seam) nil skip)))
     (romacs-agent--read-journal-file session function from end skip)))
 
 (defun romacs-agent--read-lines (function skip)
@@ -3445,12 +3437,13 @@ answer not handled leaves its session starting)."
       (romacs-agent--raise session (list :type 'error :text text)))))
 
 (defun romacs-agent--ring-launch-p (session)
-  "Known harness log path for launching SESSION in ring mode, or nil.
-Returns nil when the harness cannot name its log (e.g. a fresh Claude
-conversation in a project slug over 200 characters), keeping the old path."
-  (when-let* (((not (romacs-agent--per-turn-p session)))
-              (log-fn (romacs-agent--harness-get session :log-path)))
-    (funcall log-fn session)))
+  "Launch target for SESSION in `--ring' mode: log path string, t, or nil.
+Returns a log path when the harness names one on disk, t when the harness
+declares `:ring t' (Codex fresh threads and agy), or nil otherwise."
+  (unless (romacs-agent--per-turn-p session)
+    (let ((log-fn (romacs-agent--harness-get session :log-path)))
+      (or (and log-fn (funcall log-fn session))
+          (and (romacs-agent--harness-get session :ring) t)))))
 
 (defun romacs-agent--ring-host-p (session)
   "Whether SESSION's supervisor `host.json' declares memory-only ring mode."
@@ -3479,7 +3472,10 @@ conversation in a project slug over 200 characters), keeping the old path."
   "Map host status string NAME to a `romacs-agent' state symbol, or nil."
   (pcase name
     ("starting" 'starting) ("running" 'running) ("ask" 'waiting-approval)
-    ("idle" 'idle) ("exited" 'ended)))
+    ("idle" 'idle) ("unstarted" 'unstarted) ("exited" 'ended)))
+
+(defvar romacs-agent--turns-partial (make-hash-table :test #'eq :weakness 'key)
+  "Sessions loaded from a partial tail whose full turn count is uncounted.")
 
 (defun romacs-agent--apply-status (session status &optional keep-seq)
   "Apply host STATUS fields to SESSION and return its mapped state symbol.
@@ -3487,6 +3483,7 @@ When KEEP-SEQ is non-nil, leave `romacs-agent-seq' unchanged for cold attach."
   (when (hash-table-p status)
     (let ((seq (gethash "seq" status))
           (done (gethash "doneSeq" status))
+          (turns (gethash "turns" status))
           (failed (romacs-agent--value (gethash "failed" status)))
           (state (romacs-agent--status-state (gethash "state" status))))
       (when (and (not keep-seq) (integerp seq) (> seq (romacs-agent-seq session)))
@@ -3494,6 +3491,8 @@ When KEEP-SEQ is non-nil, leave `romacs-agent-seq' unchanged for cold attach."
       (when (and (integerp done) (> done (romacs-agent-completed-seq session)))
         (setf (romacs-agent-completed-seq session) done
               (romacs-agent-done-seq session) done))
+      (when (and (not keep-seq) (integerp turns) (> turns (romacs-agent-turns session)))
+        (setf (romacs-agent-turns session) turns))
       (when (stringp failed) (setf (romacs-agent-failed session) failed))
       state)))
 
@@ -3578,7 +3577,6 @@ Returns `(STATE . REATTACH-EVENT)' for ring hosts, or nil."
       (romacs-agent--raise session (cdr ring))))
   (setf (romacs-agent-caught-up session) t)
   (romacs-agent--run-hook 'romacs-agent-caught-up-functions session)
-  (romacs-agent--keep-soon session)
   (romacs-agent--seen-caught-up session)
   (romacs-agent--allow-tool-calls session)
   (romacs-agent--step session)
@@ -3719,12 +3717,9 @@ known, would go on unseen; STEAL takes it over, the first let go.
 One a worker folds still attaches once it is folded, and this is nil:
 its supervisor would replay to the editor every record past its kept
 state, which may be most of its history."
-  (cond ((romacs-agent--folding-p session)
-         (romacs-agent--when-folded session (lambda () (romacs-agent--attach-listening session)))
-         nil)
-        ((and (not steal) (process-live-p (romacs-agent-connection session)))
-         (romacs-agent-connection session))
-        (t (romacs-agent--connect session tries steal))))
+  (if (and (not steal) (process-live-p (romacs-agent-connection session)))
+      (romacs-agent-connection session)
+    (romacs-agent--connect session tries steal)))
 
 (defun romacs-agent--attach-from (session)
   "Initial attach `from' seq for SESSION (0 on cold attach to a ring host)."
@@ -3847,7 +3842,6 @@ What the replay folded is kept, so the next start reads on from there."
           (romacs-agent--apply-status session status)
           (setf (romacs-agent-state session) (romacs-agent--ended-state session))
           (setq ended t)))
-      (romacs-agent--keep-soon session)
       ended)))
 
 (defun romacs-agent--run-ended (session)
@@ -4204,8 +4198,6 @@ with the conversation it leaves, and its next message tells it
       (romacs-agent--note session (romacs-mcp--object "type" "cwd" "from" from "to" to "lost" (if lost t :false)
                                                       "conversation" conversation
                                                       "anew" (if lost (or (romacs-agent-harness-session session) :null) :null)))
-      ;; Its row too (its transcript, by the conversation's id), once idle.
-      (romacs-agent--keep-soon session)
       (romacs-agent--changed session))))
 
 (defun romacs-agent--apply-cwd-event (session event)
@@ -4236,8 +4228,8 @@ directory removed since it started: it runs again first, elsewhere."
 
 (defun romacs-agent--enqueue-kept (session item)
   "Put ITEM first in SESSION's queue; return a function of THEN, which
-calls THEN with the write's answer (`romacs-agent-write') once ITEM is
-kept, at once when it is already."
+calls THEN with the write's answer (`romacs-agent--keep-item') once ITEM
+is kept, at once when it is already."
   (let ((answer nil) (waiting nil))
     (romacs-agent--enqueue-first session item (lambda (written)
                                                 (setq answer written)
@@ -4317,10 +4309,8 @@ acknowledged it, else nil."
 
 (defun romacs-agent--ensure-host (session)
   "A host to write SESSION's held notes: its supervisor, attached when one
-may run, else a notes-only host started off the main VM once SESSION's
-records are where they stay (`romacs-agent-events-then'), unless one is
-by then.  Nothing while a host is on its way: it takes them as it
-attaches."
+may run, else a notes-only host started off the main VM.  Nothing while
+a host is on its way: it takes them as it attaches."
   (let ((id (romacs-agent-id session)))
     (cond ((process-live-p (romacs-agent-connection session)))
           ((gethash id romacs-agent--launched))
@@ -4331,14 +4321,8 @@ attaches."
           ;; with it; no host makes it again.
           ((not (file-directory-p (romacs-agent-dir session)))
            (remhash id romacs-agent--held-notes))
-          (t (romacs-agent-events-then
-              session
-              (lambda ()
-                (unless (or (null (gethash id romacs-agent--held-notes))
-                            (process-live-p (romacs-agent-connection session))
-                            (gethash id romacs-agent--launched)
-                            (gethash id romacs-agent--note-hosts))
-                  (funcall romacs-agent--notes-host session))))))))
+          ((null (gethash id romacs-agent--held-notes)))
+          (t (funcall romacs-agent--notes-host session)))))
 
 (defvar romacs-agent--notes-host #'romacs-agent--launch-notes
   "Start a notes-only host for a session: the real one, a process.  A
@@ -4346,11 +4330,12 @@ test puts in its place one that writes the held notes and echoes them.")
 
 (defun romacs-agent--launch-notes (session)
   "Start a notes-only host for SESSION, asynchronously, and attach to it:
-it writes the notes held for SESSION and ends as this server lets go."
+it journals the notes held for SESSION, numbered on from its last seq,
+and ends as this server lets go."
   (let* ((id (romacs-agent-id session))
          (command (append (list (romacs-agent--program "romacs-agent-host") "--dir" (romacs-agent-dir session)
                                 "--socket" (romacs-agent-host-socket session))
-                          (and (romacs-agent-events-p session) (list "--store" (romacs-agent-store--file)))
+                          (romacs-agent--seq-floor session)
                           (list "--notes-only"))))
     (make-directory (file-name-directory (romacs-agent-host-socket session)) t)
     (puthash id t romacs-agent--note-hosts)
@@ -4420,27 +4405,23 @@ started for them a second later, a few times in a row."
 
 (defun romacs-agent--held-hosts ()
   "Start a host for each session's held notes that none is on its way
-to (`romacs-agent-writer-held-start-functions'): a drain then waits for
-them."
+to: a batch process's exit then waits for them
+\(`romacs-agent--flush-batch-notes')."
   (maphash (lambda (id _notes)
              (when-let* ((session (romacs-agent-loaded id)))
                (remhash id romacs-agent--notes-tried)
                (romacs-agent--ensure-host session)))
            (copy-hash-table romacs-agent--held-notes)))
 
-(add-hook 'romacs-agent-writer-held-start-functions #'romacs-agent--held-hosts)
-
 (defun romacs-agent--held-given-up ()
-  "A drain ends with notes still held (`romacs-agent-writer-gave-up-functions'):
-each session's, by their types, in the log and the usage log."
+  "A batch process ends with notes still held: name each session's, by
+their types, in the log and the usage log."
   (maphash (lambda (id notes)
              (let ((types (mapcar (lambda (note) (format "%s" (gethash "type" note))) notes)))
                (message "romacs-agent: %d notes of session %s not saved: %s" (length notes) id (string-join types ", "))
                (when (fboundp 'romacs-usage-log-note)
                  (romacs-usage-log-note "agent-notes-not-saved" :session id :notes (vconcat types)))))
            romacs-agent--held-notes))
-
-(add-hook 'romacs-agent-writer-gave-up-functions #'romacs-agent--held-given-up)
 
 (defun romacs-agent--end-notes-host (session)
   "Let SESSION's notes-only host go, starting or attached: it ends, and
@@ -4519,8 +4500,6 @@ this runs from, whose records after the acknowledgement would be lost."
     (maphash (lambda (_id notes) (cl-incf count (length notes))) romacs-agent--held-notes)
     count))
 
-(add-hook 'romacs-agent-writer-held-functions #'romacs-agent-held-notes-count)
-
 (defun romacs-agent-held-notes-live-p ()
   "Whether a host is on its way for some held notes: launched here,
 attached, or to start once its session is moved."
@@ -4529,13 +4508,10 @@ attached, or to start once its session is moved."
                (when (or (gethash id romacs-agent--launched)
                          (gethash id romacs-agent--note-hosts)
                          (gethash id romacs-agent--notes-retrying)
-                         (romacs-agent-events-waiting-p id)
                          (when-let* ((session (romacs-agent-loaded id))) (process-live-p (romacs-agent-connection session))))
                  (throw 'live t)))
              romacs-agent--held-notes)
     nil))
-
-(add-hook 'romacs-agent-writer-held-live-functions #'romacs-agent-held-notes-live-p)
 
 (defun romacs-agent--restart (session)
   "Stop SESSION's harness to go on with its selection in a new one."
@@ -4560,8 +4536,7 @@ failed, saying so: a launch never leaves a session starting for ever,
 whether no run of its harness began (no `run' record from its
 supervisor) or one began and never came up (its startup unanswered),
 which is left to come up later or be stopped by hand.  Counted from the
-launch itself: the wait for a worker VM moving its records to SQLite
-first ends by itself, moved or not."
+launch itself."
   :type 'number :group 'romacs-agent)
 
 (defvar romacs-agent--attempts (make-hash-table :test #'eq :weakness 'key)
@@ -4625,13 +4600,11 @@ sent through another host, unless its supervisor is RUNNING."
     (romacs-usage-log-note "agent-unstarted" :session (romacs-agent-id session) :reason why))
   (unless running (romacs-agent--no-supervisor session)))
 
-(defun romacs-agent--launch-when-placed (session launch)
-  "Call LAUNCH, which launches SESSION, once its records' place is known
-\(`romacs-agent-events-then'), as one launch attempt with a deadline
-\(`romacs-agent-start-deadline', from the launch: `romacs-agent--attempted')."
-  (let ((now t) (token (romacs-agent--attempt session)))
-    (romacs-agent-events-then session (lambda () (romacs-agent--attempted session token now launch)))
-    (setq now nil)))
+(defun romacs-agent--launch-attempt (session launch)
+  "Call LAUNCH, which launches SESSION, as one launch attempt with a
+deadline (`romacs-agent-start-deadline', from the launch:
+`romacs-agent--attempted')."
+  (romacs-agent--attempted session (romacs-agent--attempt session) t launch))
 
 (defun romacs-agent--attempted (session token now launch)
   "Call LAUNCH, SESSION's launch attempt TOKEN, unless the attempt is over
@@ -4795,8 +4768,7 @@ per-turn harness's starts a turn when none runs.  A persistent harness's
 goes on the current attachment only, once it has replayed its records
 \(caught up), its driver is ready and the line it wrote last is journaled
 back, never to a harness stopped or ended."
-  (and (not (romacs-agent--folding-p session))
-       (not (plist-get (romacs-agent-limited session) :moving))
+  (and (not (plist-get (romacs-agent-limited session) :moving))
        (not (romacs-agent-pending-selection session))
        (if token (eq token (romacs-agent--held-p session)) (not (romacs-agent--held-p session)))
        (if (romacs-agent--per-turn-p session)
@@ -5123,36 +5095,29 @@ not resumed by a message: `user-error' says to resume it."
 
 (defun romacs-agent--admit (session item &optional first keep)
   "Put ITEM in SESSION's queue (FIRST: ahead of what waits), start what
-lets it go, and dispatch.  A worker folding SESSION still, that waits for
-the fold.  Refused (`user-error', ITEM not kept) when SESSION's harness
-ended: nothing sends it.  KEEP, for a message no sender keeps (a tool's
-delivery): kept for the resume instead, the refusal said on SESSION."
-  (let ((id (romacs-agent-id session)))
-    ;; Sent into a turn under way: a steer of that turn alone.
-    (when (and (eq (romacs-agent-item-kind item) 'now) (romacs-agent--turn-under-way-p session))
-      (setf (romacs-agent-item-turn item) (romacs-agent-turns session)))
-    (let ((kept (if first (romacs-agent--enqueue-first session item) (romacs-agent--enqueue session item))))
-      (when (and (eq (car-safe kept) 'error) (romacs-agent-item-user item))
-        (romacs-agent--dequeue session item t)
-        (if (consp (cadr kept))
-            (signal (caadr kept) (cdadr kept))
-          (error "%s" (cadr kept)))))
-    (if (romacs-agent--folding-p session)
-        (progn
-          ;; Dropped with the fold, should its records not be read.
-          (push item (gethash id romacs-agent--fold-parked))
-          (romacs-agent--when-folded
-           session (lambda ()
-                     (puthash id (delq item (gethash id romacs-agent--fold-parked)) romacs-agent--fold-parked)
-                     ;; Its sender has gone on: kept, should nothing send
-                     ;; it now (the error is said on SESSION).
-                     (when (memq item (romacs-agent-queue session))
-                       (romacs-agent--opened session)))))
-      (if (not keep)
-          (romacs-agent--opened session item)
-        (condition-case err (romacs-agent--opened session)
-          (error (romacs-agent--raise session (list :type 'error :text (error-message-string err)))))))
-    item))
+lets it go, and dispatch.  Refused (`user-error', ITEM not kept) when
+SESSION's harness ended: nothing sends it.  KEEP, for a message no sender
+keeps (a tool's delivery): kept for the resume instead, the refusal said
+on SESSION."
+  ;; Sent into a turn under way: a steer of that turn alone.
+  (when (and (eq (romacs-agent-item-kind item) 'now) (romacs-agent--turn-under-way-p session))
+    (setf (romacs-agent-item-turn item) (romacs-agent-turns session)))
+  (let ((kept (if first (romacs-agent--enqueue-first session item) (romacs-agent--enqueue session item))))
+    (when (and (eq (car-safe kept) 'error) (romacs-agent-item-user item))
+      (romacs-agent--dequeue session item t)
+      (if (consp (cadr kept))
+          (signal (caadr kept) (cdadr kept))
+        (error "%s" (cadr kept)))))
+  (if (not keep)
+      (romacs-agent--opened session item)
+    (condition-case err (romacs-agent--opened session)
+      (error (romacs-agent--raise session (list :type 'error :text (error-message-string err))))))
+  ;; A message to a settled session, from its user or another session,
+  ;; brings it back: it is active again.  Romacs's own prompts do not.
+  (when (and (or (romacs-agent-item-user item) (romacs-agent-item-messages item))
+             (eql (romacs-agent-settled-seq session) romacs-agent--inactive-settlement))
+    (romacs-agent-settle session t))
+  item)
 
 (defun romacs-agent--opened (session &optional item)
   "Start what lets SESSION's waiting messages go, and dispatch.  ITEM,
@@ -5448,15 +5413,12 @@ shows on a command line other users can read."
 
 (defun romacs-agent--before-launch (session)
   "Make SESSION ready for its supervisor's launch (`romacs-agent--launch')."
-  (romacs-agent--fold-now session)
   ;; A notes-only host of it is let go: this supervisor takes the lock as
   ;; it ends, and is the one attached.
   (romacs-agent--end-notes-host session)
   ;; The process launching it attaches it: its relays lead here from the start.
   (romacs-agent-relay-claimed (romacs-agent-id session))
-  (romacs-agent--set-stopped session nil)
-  ;; Its records move to SQLite before a supervisor writes any more of them.
-  (romacs-agent-events-own session))
+  (romacs-agent--set-stopped session nil))
 
 (defun romacs-agent--run-note (session)
   "The note SESSION's supervisor journals first, where its run's records
@@ -5472,20 +5434,26 @@ run is of that login (`romacs-agent--attempt-stamp')."
                          "credentials" (if (romacs-agent--valid-stamp-p stamp) (car stamp) :null)
                          "stamp" (if (romacs-agent--valid-stamp-p stamp) (romacs-agent--time-text (cdr stamp)) :null)))))
 
+(defun romacs-agent--seq-floor (session)
+  "`--seq-floor' and SESSION's last seq, for a host to number on from, or
+nil at none: its records in SQLite (`romacs-agent-events-p') included,
+which no host reads, so its journal or ring goes on from them."
+  (let ((seq (max (romacs-agent-seq session)
+                  (if (romacs-agent-events-p session) (1- (romacs-agent-events-end session)) 0))))
+    (and (> seq 0) (list "--seq-floor" (number-to-string seq)))))
+
 (defun romacs-agent--host-command (session argv input images)
   "Build `romacs-agent-host' argv for SESSION running ARGV with INPUT/IMAGES.
-Uses memory-only `--ring' mode (with `--log' and `--seq-floor') when the
-harness names its log path, keeping `--store' / journal otherwise."
+Uses memory-only `--ring' mode (with `--log' when known) for ring-capable
+harnesses, its journal otherwise, numbered on from its last seq
+\(`romacs-agent--seq-floor')."
   (let* ((host (romacs-agent--program "romacs-agent-host"))
-         (log-path (romacs-agent--ring-launch-p session)))
+         (ring (romacs-agent--ring-launch-p session)))
     (append (list host "--dir" (romacs-agent-dir session)
                   "--socket" (romacs-agent-host-socket session)
                   "--note" (romacs-agent--run-note session))
-            (if log-path
-                (append (list "--ring" "--log" log-path)
-                        (and (> (romacs-agent-seq session) 0)
-                             (list "--seq-floor" (number-to-string (romacs-agent-seq session)))))
-              (and (romacs-agent-events-p session) (list "--store" (romacs-agent-store--file))))
+            (romacs-agent--seq-floor session)
+            (and ring (cons "--ring" (and (stringp ring) (list "--log" ring))))
             (and input (list "--input" input))
             (and images (list "--input-images" (json-serialize (vconcat images))))
             (cons "--" argv))))
@@ -5495,13 +5463,6 @@ harness names its log path, keeping `--store' / journal otherwise."
 manager answers, else detached.  INPUT is a file the supervisor gives the
 harness as its whole stdin, and IMAGES what the journal keeps as attached
 to it."
-  ;; An ending editor, or one handing over, starts no harness: a launch
-  ;; waiting for a move it saw end is left to the next.
-  (when (bound-and-true-p romacs-agent-writer--draining)
-    ;; None runs: ended, to be resumed again (a handover cancelled).
-    (setf (romacs-agent-state session) 'ended)
-    (romacs-agent--changed session)
-    (user-error "Session %s is not started: the editor is ending" (romacs-agent-title session)))
   (romacs-agent--before-launch session)
   (let* ((command (romacs-agent--host-command session argv input images))
          (unit (format "romacs-agent-%s" (romacs-agent--key (romacs-agent-id session))))
@@ -5617,9 +5578,7 @@ Interactively, open the chat without sending an initial prompt."
                  (romacs-agent--changed session)
                  (romacs-agent--manifest session nil)
                  (when prompt (romacs-agent-send session prompt)))
-        ;; Launched once its records' place is known: early in a fresh
-        ;; start, once the writer has made the store it goes to.
-        (romacs-agent--launch-when-placed
+        (romacs-agent--launch-attempt
          session
          (lambda ()
            (romacs-agent--launch session (romacs-agent--argv session nil))
@@ -5695,10 +5654,9 @@ Romacs is resuming THREAD.  Once started, the supervisor owns it."
               (if (romacs-agent--per-turn-p session)
                   (romacs-agent--manifest session nil)
                 (let ((argv (romacs-agent--argv session t)))
-                  ;; Its supervisor's from here, launched once its records'
-                  ;; place is known (`romacs-agent-events-then').
+                  ;; Its supervisor's from here.
                   (setq dir nil)
-                  (romacs-agent--launch-when-placed
+                  (romacs-agent--launch-attempt
                    session (lambda ()
                              (romacs-agent--launch session argv)
                              (romacs-agent--attach session romacs-agent--launch-tries)))))
@@ -5763,16 +5721,12 @@ SESSION's last fork note, a new one says how far the fork now goes."
               ((funcall forking session))
               (forked (plist-get (romacs-agent-options session) :forked))
               (source (romacs-agent-get (car forked)))
-              ;; Folded first: one a worker folds still has no seq of its
-              ;; records yet.
-              ((progn (romacs-agent--fold-now source) t))
               ((> (romacs-agent-seq source) (cadr forked))))
     (romacs-agent--note session (romacs-agent--fork-note source (cadr forked)))))
 
 (defun romacs-agent--continuation (session)
   "Choose how SESSION can continue, without starting or attaching it."
-  (cond ((romacs-agent--folding-p session) 'fold)
-        ((romacs-agent--per-turn-p session) 'turn)
+  (cond ((romacs-agent--per-turn-p session) 'turn)
         ((process-live-p (romacs-agent-connection session)) 'attached)
         ((eq (plist-get (romacs-agent-pending-selection session) :state) 'restarting) 'restart)
         ((when-let* ((socket (romacs-agent-host-socket session))) (file-exists-p socket)) 'attach)
@@ -5797,7 +5751,6 @@ SESSION's last fork note, a new one says how far the fork now goes."
 resumed; a per-turn harness goes on with its next message.  One a
 worker folds still goes on once it is folded."
   (pcase (romacs-agent--continuation session)
-    ('fold (romacs-agent--when-folded session (lambda () (romacs-agent--continue session))))
     ;; A stopped supervisor leaves its socket behind.
     ('attach (unless (processp (romacs-agent--attach session 0))
                (romacs-agent-resume session)))
@@ -5827,17 +5780,15 @@ while it waits.  `user-error' when its harness ended: resume it."
 (defun romacs-agent-interrupt (session)
   "Interrupt SESSION's turn; queued messages stay.  A per-turn harness's
 run ends (its supervisor journals the exit): the next message continues
-its thread.  One a worker folds still is interrupted once it is folded."
-  (if (romacs-agent--folding-p session)
-      (romacs-agent--when-folded session (lambda () (romacs-agent-interrupt session)))
-    (let ((how (funcall (romacs-agent--harness-get session :interrupt) session)))
-      (pcase how
-        ;; The harness alone: the supervisor goes on to journal its exit.
-        ('signal (when-let* (((process-live-p (romacs-agent-connection session)))
-                             (pid (romacs-agent-harness-pid session)))
-                   (signal-process pid 'TERM)))
-        ('nil (user-error "Session %s has no turn to interrupt yet" (romacs-agent-title session)))
-        (_ (romacs-agent--line session how))))))
+its thread."
+  (let ((how (funcall (romacs-agent--harness-get session :interrupt) session)))
+    (pcase how
+      ;; The harness alone: the supervisor goes on to journal its exit.
+      ('signal (when-let* (((process-live-p (romacs-agent-connection session)))
+                           (pid (romacs-agent-harness-pid session)))
+                 (signal-process pid 'TERM)))
+      ('nil (user-error "Session %s has no turn to interrupt yet" (romacs-agent-title session)))
+      (_ (romacs-agent--line session how)))))
 
 (defun romacs-agent--actor (by)
   "BY, who answers (`romacs-agent-respond'), as an actor: this editor's
@@ -6029,19 +5980,14 @@ run is not read again.  Its records' place now, moved or not."
 (defun romacs-agent-resume (session)
   "Run SESSION's harness again on its conversation, after it ended, in the
 configuration directory its instance had when it started: the harness
-keeps the conversation there.  One a worker folds still, or whose fork's
-source a worker folds, is resumed once they are folded."
-  (let ((source (when-let* ((forked (plist-get (romacs-agent-options session) :forked)))
-                  (gethash (car forked) romacs-agent--sessions))))
-    (if (seq-some #'romacs-agent--folding-p (delq nil (list session source)))
-        (romacs-agent--when-folded (delq nil (list session source)) (lambda () (romacs-agent-resume session)))
-      (when (process-live-p (romacs-agent-connection session))
-        (user-error "Session %s is still attached" (romacs-agent-title session)))
-      (when (romacs-agent--per-turn-p session)
-        (user-error "Session %s continues with its next message" (romacs-agent-title session)))
-      ;; Resumed already, waiting for its move: that launch drains the queue.
-      (unless (gethash (romacs-agent-id session) romacs-agent--resuming)
-        (romacs-agent--resume-now session)))))
+keeps the conversation there."
+  (when (process-live-p (romacs-agent-connection session))
+    (user-error "Session %s is still attached" (romacs-agent-title session)))
+  (when (romacs-agent--per-turn-p session)
+    (user-error "Session %s continues with its next message" (romacs-agent-title session)))
+  ;; Resumed already, waiting for its move: that launch drains the queue.
+  (unless (gethash (romacs-agent-id session) romacs-agent--resuming)
+    (romacs-agent--resume-now session)))
 
 (defun romacs-agent--check-resume (session)
   "Check SESSION's configuration directory and launch companions."
@@ -6059,10 +6005,10 @@ source a worker folds, is resumed once they are folded."
   (romacs-agent--changed session)
   ;; A turn the harness's end cut short goes on (Claude Code's own switch).
   (let ((environment (append (romacs-agent--harness-get session :resume-environment) process-environment)))
-    ;; Moved to SQLite first, in a worker when it is long; a launch that
-    ;; fails, is quit or never runs ends it failed (`romacs-agent--launch-when-placed').
+    ;; A launch that fails, is quit or never runs ends it failed
+    ;; (`romacs-agent--launch-attempt').
     (puthash (romacs-agent-id session) t romacs-agent--resuming)
-    (romacs-agent--launch-when-placed
+    (romacs-agent--launch-attempt
      session
      (lambda ()
        (remhash (romacs-agent-id session) romacs-agent--resuming)
@@ -6135,15 +6081,8 @@ neither callback runs after it."
        ;; A session another process is attached to: its relay belongs
        ;; there, through its route, and retries until the route leads there.
        (unless (process-live-p (romacs-agent-connection session))
-         ;; One a worker folds still is attached once it is folded.
-         (romacs-agent--when-folded
-          session
-          (lambda ()
-            ;; Attaching here makes the relay's next try stay (a supervisor
-            ;; attached elsewhere refuses).  With no supervisor listening,
-            ;; the relay stays served rather than turned away to retry for ever.
-            (when (romacs-agent--ensure-attached id)
-              (run-at-time 0 nil (lambda () (when (memq peer romacs-mcp--peers) (romacs-mcp--close peer))))))))))
+         (when (romacs-agent--ensure-attached id)
+           (run-at-time 0 nil (lambda () (when (memq peer romacs-mcp--peers) (romacs-mcp--close peer))))))))
    (romacs-mcp--object)))
 
 (provide 'romacs-agent)
@@ -6162,5 +6101,4 @@ neither callback runs after it."
 (require 'romacs-agent-watch)
 (require 'romacs-agent-store)
 (require 'romacs-agent-events)
-(require 'romacs-agent-turns)
 ;;; romacs-agent.el ends here

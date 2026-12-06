@@ -522,6 +522,31 @@ The (fn ...) line and a line that is one long word are as they must be."
                                 (format "pins a line of %s, which moves when anything above it changes; fix: name the declaration by its file and its text"
                                         (match-string 1)))))))
 
+(defconst romacs-lint--hint-key
+  "\\(?:[CMs]-[^ \"\\\n]\\|RET\\|TAB\\|SPC\\|DEL\\|ESC\\|[^[:digit:][:space:]\"\\]\\)"
+  "A key as a hand-written hint spells it: a chord, a named key or one character.")
+
+(defconst romacs-lint--hint-directories '("lisp/ui/" "lisp/mail/" "lisp/agents/" "lisp/completion/")
+  "Where UI Lisp lives, whose strings must not spell keys.")
+
+(defun romacs-lint--key-hints (text file root)
+  "Warnings for each string in TEXT, of FILE's own UI Lisp under ROOT,
+that spells keys as a hint line does: `KEY word · KEY word'."
+  (let ((relative (and root (file-in-directory-p file root) (file-relative-name file root)))
+        (hint (concat "\\(?:^\\|[\" (]\\)" romacs-lint--hint-key " [[:alpha:]][[:alpha:] -]* · "
+                      romacs-lint--hint-key " [[:alpha:]]")))
+    (and relative
+         (seq-some (lambda (directory) (string-prefix-p directory relative)) romacs-lint--hint-directories)
+         (romacs-lint--own-file-p file root)
+         (with-temp-buffer
+           (insert text)
+           (with-syntax-table emacs-lisp-mode-syntax-table
+             (goto-char (point-min))
+             (cl-loop while (re-search-forward hint nil t)
+                      when (nth 3 (save-excursion (syntax-ppss (match-end 0))))
+                      collect (list (line-number-at-pos (match-beginning 0)) 'warning
+                                    "spells keys in UI text, which go stale when a binding or a buffer's map changes; fix: name the commands with `romacs-key-hints'")))))))
+
 (defvar romacs-lint-root nil
   "The source tree files are judged in, when not the one they are in.
 A base's text, kept outside the tree, is linted with this set.")
@@ -619,7 +644,7 @@ gives the LOAD-ERROR of one that did not.  BASE-REVISION is the git
 revision its struct layouts are held to."
   (let* ((text (romacs-lint--file-text file))
          (root (romacs-lint--root file))
-         (pins (romacs-lint--line-pins text root)))
+         (pins (append (romacs-lint--line-pins text root) (romacs-lint--key-hints text file root))))
     (if (not (string-suffix-p ".el" file))
         pins
       (pcase-let* ((`(,forms . ,unread) (romacs-lint--read text))

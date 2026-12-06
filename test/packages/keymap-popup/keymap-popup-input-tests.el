@@ -332,6 +332,22 @@ With STAY-OPEN, exercise the non-exiting action before DRIVE."
         (when (boundp 'keymap-popup-exit-hook)
           (remove-hook 'keymap-popup-exit-hook record))))))
 
+(ert-deftest keymap-popup-open-hook-runs-in-the-opening-buffer ()
+  (keymap-popup-input--with-source
+    (let* ((origin (current-buffer))
+           (keymap-popup-backend #'keymap-popup-backend-side-window)
+           (seen nil)
+           (record (lambda () (push (list (current-buffer) (get-buffer keymap-popup--buffer-name)) seen))))
+      (add-hook 'keymap-popup-open-hook record)
+      (unwind-protect
+          (progn
+            (keymap-popup (keymap-popup-input--suffix-map #'ignore nil))
+            ;; Once, in the opening buffer, before the popup shows.
+            (should (equal seen (list (list origin nil))))
+            (execute-kbd-macro (kbd "q"))
+            (should (= (length seen) 1)))
+        (remove-hook 'keymap-popup-open-hook record)))))
+
 (ert-deftest keymap-popup-exit-hook-selection ()
   (let ((invocations 0))
     (keymap-popup-input--check-exit-hook

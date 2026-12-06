@@ -42,8 +42,8 @@ const LONG: &[(&str, &str)] = &[
     ("prim/leaf/sqlite.rs", "pub(crate) fn sqlite_select("),
     ("treesit/native.rs", "pub(crate) fn parse_until("),
     ("treesit/query/execute.rs", "pub(super) fn matches<C: Cursor, N>("),
-    // call_process_wait's loop asks `look' for a quit before each wait.
-    ("prim/leaf/call_process_wait.rs", "fn look(vm: &mut Vm,"),
+    // call_process_wait's rounds ask `look' for a quit before each park.
+    ("prim/leaf/call_process_wait.rs", "fn look(cx: &mut Leaf<'_>,"),
     // Measured by the probe (a3/GAPS.md).
     ("prim/leaf/coding.rs", "fn coding_convert(&mut self"),
     ("prim/leaf/coding.rs", "fn coding_encode_tokens(&mut self"),

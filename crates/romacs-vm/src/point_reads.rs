@@ -116,11 +116,14 @@ pub(crate) fn buffer_size(vm: &mut Vm, buffer: Value) -> Option<Value> {
 #[inline(never)]
 pub(crate) fn goto_char(vm: &mut Vm, x: Value) -> Option<Value> {
     let c = fixnum(x)?;
-    let t = current_mut(vm)?;
+    let t = current(vm)?;
     let accessible = t.accessible();
     let c = (c.saturating_sub(1).max(0) as usize).min(t.len_chars());
     let at = if ascii(t) { ByteOffset(c) } else { t.byte_of_char(CharOffset(c)).ok()? };
-    t.point = at.clamp(accessible.start, accessible.end);
+    let at = at.clamp(accessible.start, accessible.end);
+    // A move in another turn's buffer: the general case parks on it.
+    if at != t.point && !vm.claim_free(vm.buffer_cell().payload() as usize - 1) { return None; }
+    current_mut(vm)?.point = at;
     Some(x)
 }
 
@@ -219,6 +222,9 @@ pub(crate) fn eolp(vm: &mut Vm, _: Value) -> Option<Value> {
 /// Point N characters on, nil for 1, when that stays within the
 /// accessible region; the edge's signal is the leaf's.
 fn move_chars(vm: &mut Vm, n: i64) -> Option<Value> {
+    current(vm)?;
+    // A move in another turn's buffer: the general case parks on it.
+    if n != 0 && !vm.claim_free(vm.buffer_cell().payload() as usize - 1) { return None; }
     let t = current_mut(vm)?;
     let accessible = t.accessible();
     if ascii(t) {

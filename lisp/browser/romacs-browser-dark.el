@@ -78,10 +78,12 @@ when set to `theme')."
 (defun romacs-browser-dark--apply-buffer (&optional force)
   "Apply the effective dark mode to the current browser buffer's live page.
 With FORCE non-nil, sends the CDP calls even if the same state was sent."
-  (when (and romacs-browser-page
-             (fboundp 'romacs-browser-status)
-             (plist-get (romacs-browser-status) :running)
-             (not (plist-get (romacs-browser-page-state romacs-browser-page) :dead)))
+  (when-let* ((page romacs-browser-page)
+              ((fboundp 'romacs-browser-status))
+              ((plist-get (romacs-browser-status) :running))
+              ;; A page closed meanwhile has no state.
+              (state (ignore-errors (romacs-browser-page-state page)))
+              ((not (plist-get state :dead))))
     (let* ((dark-p (romacs-browser-dark--effective-p))
            (key (cons romacs-browser-page dark-p)))
       (when (or force (not (equal romacs-browser-dark--applied key)))

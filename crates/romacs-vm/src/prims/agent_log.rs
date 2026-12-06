@@ -3,14 +3,15 @@
 //! fixnum handle, which also names its one unread part, its hole.
 use super::*;
 
-// (romacs--harness-log-open LOGS): open LOGS, a session's logs in order, each
-// a file name, or (FILE . END) read to END bytes; a log is read to its size
-// now otherwise. Return a handle, a fixnum, naming the transcript and its
-// hole, all of it unread; nil when the logs hold no byte. A log that
+// (romacs--harness-log-open LOGS &optional HARNESS): open LOGS, a session's
+// logs in order, each a file name, or (FILE . END) read to END bytes; a log
+// is read to its size now otherwise. Optional HARNESS is `claude' (default),
+// `codex', or `journal'. Return a handle, a fixnum, naming the transcript and
+// its hole, all of it unread; nil when the logs hold no byte. A log that
 // cannot be read signals `error'.
 defsubr! { name = "romacs--harness-log-open", gnu = "romacs:agent-log", effect = Global,
-fn agent_log_open(cx, logs: Value) {
-    cx.agent_log_open(logs)
+fn agent_log_open(cx, logs: Value; optional harness: Value) {
+    cx.agent_log_open(logs, harness)
 }}
 
 // (romacs--harness-log-fill HANDLE DIRECTION LINES BYTES SCAN): read the hole
@@ -35,6 +36,13 @@ defsubr! { name = "romacs--harness-log-close", gnu = "romacs:agent-log", effect 
 fn agent_log_close(cx, handle: Integer) {
     cx.agent_log_close(handle.0);
     Ok(Value::NIL)
+}}
+
+// (romacs--journal-turn-count PATH): count completed turns in `journal.jsonl'
+// at PATH by scanning wire turn-end markers.
+defsubr! { name = "romacs--journal-turn-count", gnu = "romacs:agent-log", effect = Global,
+fn agent_journal_turns(cx, path: Value) {
+    cx.agent_journal_turns(path)
 }}
 
 // (romacs--agent-rows-candidates ROOT EXCLUDE OFFSET LIMIT INCLUDE-CHILDREN

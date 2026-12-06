@@ -6,7 +6,7 @@ use crate::host_types::GuiFrameGeometryHints;
 use crate::thread_comm::{ThreadComms, WindowCommand};
 use crate::thread_comm::FrameRef;
 use romacs_display_protocol::{
-    Color, CursorStyle, DisplaySlotId, PhysCursor,
+    Color, CursorStyle, WindowCursor,
 };
 use std::sync::{Arc, Mutex};
 use winit::keyboard::{Key, NamedKey};
@@ -132,20 +132,17 @@ fn reported_display_rate_is_a_hard_cap_even_below_30_hz() {
 fn frame_with_cursor(cursor_style: CursorStyle) -> FrameGlyphBuffer {
     let window_id = DisplayWindowId::new(7);
     let mut frame = FrameGlyphBuffer::with_size(800.0, 600.0);
-    frame.set_phys_cursor(PhysCursor {
+    frame.window_cursors.push(WindowCursor {
         window_id,
-        charpos: 0,
-        row: 0,
-        col: 0,
-        slot_id: DisplaySlotId::ZERO,
         x: 0.0,
         y: 0.0,
         width: 8.0,
         height: 16.0,
-        ascent: 12.0,
         style: cursor_style,
         color: Color::WHITE,
         cursor_fg: Color::BLACK,
+        active: true,
+        char_cell: None,
     });
     frame
 }
@@ -153,20 +150,17 @@ fn frame_with_cursor(cursor_style: CursorStyle) -> FrameGlyphBuffer {
 /// A frame whose one cursor, a box, stands in WINDOW at X, Y.
 fn frame_with_cursor_at(window: i64, x: f32, y: f32) -> FrameGlyphBuffer {
     let mut frame = FrameGlyphBuffer::with_size(800.0, 600.0);
-    frame.set_phys_cursor(PhysCursor {
+    frame.window_cursors.push(WindowCursor {
         window_id: DisplayWindowId::new(window),
-        charpos: 0,
-        row: 0,
-        col: 0,
-        slot_id: DisplaySlotId::ZERO,
         x,
         y,
         width: 8.0,
         height: 16.0,
-        ascent: 12.0,
         style: CursorStyle::FilledBox,
         color: Color::WHITE,
         cursor_fg: Color::BLACK,
+        active: true,
+        char_cell: None,
     });
     frame
 }
@@ -531,61 +525,6 @@ fn adopt_primary_window_command_updates_existing_primary_render_state_identity()
             .map(|ws| &ws.render)
             .map(|frame| frame.emacs_frame_id),
         Some(0x1000)
-    );
-}
-
-#[test]
-fn keyboard_heading_switch_uses_controller_identity_and_wraps() {
-    use romacs_display_protocol::frame_chrome::*;
-    let mut app = make_test_app();
-    let items = ["help-menu", "lisp-interaction"]
-        .iter()
-        .enumerate()
-        .map(|(index, key)| {
-            romacs_display_protocol::frame_chrome::PositionedMenuHeading::measure(
-                romacs_display_protocol::MenuBarItem {
-                    index: index as u32,
-                    key: (*key).into(),
-                    label: (*key).into(),
-                },
-                index as f32 * 100.0,
-                18.0,
-                0.0,
-                |_| romacs_display_protocol::frame_chrome::MenuHeadingText::Cells { width: 100.0 },
-            )
-        })
-        .collect();
-    let mut frame = FrameGlyphBuffer::with_size(800.0, 600.0);
-    frame.frame_chrome = FrameChrome::layout(
-        FrameSize::new(800.0, 600.0).unwrap(),
-        vec![ChromeBandRequest::new(
-            FrameChromeKind::MenuBar,
-            18.0,
-            FrameChromeContent::MenuBar(MenuBarContent::new(items, Color::WHITE, Color::BLACK)),
-        )],
-    )
-    .unwrap();
-    let window = app.frame_windows.primary_window_mut().unwrap();
-    let owner = window.render.emacs_frame_id;
-    window.render.compositor.current_frame = Some(std::sync::Arc::new(frame));
-    app.menu_bar.select(
-        crate::menu_bar::MenuHeading {
-            frame: owner,
-            parent: winit::window::WindowId::from_raw(1),
-            key: "help-menu".into(),
-            index: 0,
-            compact: false,
-        },
-        false,
-    );
-    assert!(app.switch_native_menu_heading(-1));
-    assert_eq!(app.menu_bar.heading().unwrap().key, "lisp-interaction");
-    assert!(app.switch_native_menu_heading(1));
-    assert_eq!(app.menu_bar.heading().unwrap().key, "help-menu");
-    let heading = app.menu_bar.heading().unwrap().clone();
-    assert_eq!(
-        app.menu_bar.select(heading, false),
-        crate::menu_bar::HeadingAction::Keep
     );
 }
 

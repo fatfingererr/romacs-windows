@@ -17,7 +17,7 @@ fn read_process_output(cx, proc: Value; optional from_wait: Value) -> Step {
     // loop's end-of-file and error handling.
     let result = cx.process_read(proc)?;
     let (nread, text) = cx.pair(result).unwrap_or((Value::integer(-1).map_err(Fault::Error)?, Value::NIL));
-    if let Some(n) = nread.integer_value() && disposed_quietly(cx, proc, n, text)? {
+    if let Some(n) = nread.integer_value() && quiet_filter(cx, proc, n, text)? {
         if from_wait != Value::NIL { cx.process_read_done(proc, n, 0)?; }
         return Ok(Step::Done(nread));
     }
@@ -33,6 +33,15 @@ fn handled(_: &mut Leaf<'_>, nread: Value, _: &[Value]) -> Next {
 /// run, as `romacs--handle-process-output' would leave it: one more of
 /// `romacs--process-dispatches' spent, `deactivate-mark' as it was. Only
 /// with `fast-read-process-output', as GNU's read_and_insert_process_output.
+/// `disposed_quietly`, as a filter's write: one that claims nothing for
+/// the running turn (`Vm::filtering`).
+fn quiet_filter(cx: &mut Leaf<'_>, proc: Value, n: i64, text: Value) -> Faulty<bool> {
+    cx.vm_mut().set_quiet_filter(true);
+    let quiet = disposed_quietly(cx, proc, n, text);
+    cx.vm_mut().set_quiet_filter(false);
+    quiet
+}
+
 fn disposed_quietly(cx: &mut Leaf<'_>, proc: Value, n: i64, text: Value) -> Faulty<bool> {
     if n < 0 || !matches!(cx.kind(text), Kind::String | Kind::Bytes) { return Ok(false); }
     if cx.process_slot(proc, Slot::Filter)? != cx.known_symbol(Known::InternalDefaultProcessFilter) { return Ok(false); }

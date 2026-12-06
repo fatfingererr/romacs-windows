@@ -46,11 +46,7 @@ impl Leaf<'_> {
     }
     pub fn set_point_byte(&mut self, byte: usize) -> std::result::Result<(), Fault> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        self.vm
-            .text_at_mut(index)
-            .map_err(Fault::Error)?
-            .set_point(crate::coordinates::ByteOffset(byte));
-        Ok(())
+        self.vm.put_point(index, crate::coordinates::ByteOffset(byte))
     }
     /// Point to character position POSITION (1-based), already in range.
     pub fn goto_char_position(&mut self, position: i64) -> std::result::Result<(), Fault> {

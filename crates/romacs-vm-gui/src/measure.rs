@@ -35,6 +35,8 @@ mod tests {
     use romacs_display_protocol::{FrameGlyph, frame_glyphs::GlyphRowRole};
     use romacs_vm::Vm;
 
+    mod line_move;
+
     struct Hosted { vm: Vm, engine: Rc<RefCell<romacs_layout::LayoutEngine>>, width: u32, height: u32 }
 
     fn hosted() -> Hosted { hosted_with(None) }
@@ -1247,7 +1249,8 @@ mod tests {
         // (buffer.c:1163); Romacs's keeps the last case's.
         h.eval(&format!("(progn (erase-buffer) (delete-all-overlays) (kill-all-local-variables) (setq buffer-invisibility-spec t truncate-partial-width-windows nil) {insert} (goto-char 1) (set-window-start nil 1))"));
         let paint = h.paint();
-        let mut text: Vec<_> = paint.glyphs.iter().filter(|g| g.5 == GlyphRowRole::Text).copied().collect();
+        // A row as it shows, its line number's gutter first.
+        let mut text: Vec<_> = paint.glyphs.iter().filter(|g| g.5.is_text_row()).copied().collect();
         text.sort_by(|a, b| (a.2, a.1).partial_cmp(&(b.2, b.1)).unwrap());
         let row_of = |y: f32| paint.rows.iter().position(|r| r.y == y).unwrap();
         let mut painted = vec![String::new(); paint.rows.len()];
@@ -1314,7 +1317,7 @@ mod tests {
         // A line after hidden ones shows its own, longer number.
         h.eval(r#"(progn (erase-buffer) (setq buffer-invisibility-spec t display-line-numbers t) (insert "a\n" (propertize (make-string 120 ?\n) 'invisible t) "b") (goto-char 1) (set-window-start nil 1))"#);
         let paint = h.paint();
-        let mut glyphs: Vec<_> = paint.glyphs.iter().filter(|g| g.5 == GlyphRowRole::Text).collect();
+        let mut glyphs: Vec<_> = paint.glyphs.iter().filter(|g| g.5.is_text_row()).collect();
         glyphs.sort_by(|a, b| (a.2, a.1).partial_cmp(&(b.2, b.1)).unwrap());
         let second: String = glyphs.iter().filter(|g| g.2 > 0.0).map(|g| g.0).collect();
         assert_eq!(second, "122 b");
@@ -1323,7 +1326,7 @@ mod tests {
         // A continued row's gutter is blanks in the line numbers' face.
         h.eval(r#"(progn (erase-buffer) (setq truncate-partial-width-windows nil display-line-numbers t) (insert (make-string 40 ?x)) (goto-char 1) (set-window-start nil 1))"#);
         let paint = h.paint();
-        let mut glyphs: Vec<_> = paint.glyphs.iter().filter(|g| g.5 == GlyphRowRole::Text).collect();
+        let mut glyphs: Vec<_> = paint.glyphs.iter().filter(|g| g.5.is_text_row()).collect();
         glyphs.sort_by(|a, b| (a.2, a.1).partial_cmp(&(b.2, b.1)).unwrap());
         let second: String = glyphs.iter().filter(|g| g.2 > 0.0).map(|g| g.0).collect();
         assert!(second.starts_with("    x"), "{second:?}");
@@ -1989,6 +1992,83 @@ mod tests {
         assert_eq!(h.eval("wsf-calls"), "1", "paint scroll hook calling redisplay must not recurse");
     }
 
+    /// Text faces and overlay faces read as the query asks (L3-3) answer as
+    /// the copied text does: every motion, visibility and position query
+    /// over text in taller, shorter, proportional, bold and colour faces,
+    /// as text properties, face lists and overlays, with the region shown,
+    /// matches the same queries once an overlay sends the window to
+    /// ShownText; the plain view copies nothing, and makes a face it met
+    /// for the first time once; a face overlay that comes to hide text
+    /// sends the window back to ShownText.
+    #[test]
+    fn read_time_faces_answer_as_the_copied_text_does() {
+        let mut h = hosted();
+        h.eval(r#"(progn (erase-buffer) (kill-all-local-variables) (setq truncate-lines nil) (delete-other-windows-internal)
+          (dotimes (i 90)
+            (insert (propertize (format "w%d " i) 'face (nth (% i 7) '(hosted-big bold hosted-small hosted-sans font-lock-keyword-face (bold hosted-small) nil)))
+                    (make-string (* 7 (% i 11)) ?x) "\n"))
+          (dotimes (i 30) (overlay-put (make-overlay (+ 3 (* i 97)) (+ 9 (* i 97))) 'face (if (= (% i 2) 0) 'hosted-big 'italic)))
+          (setq transient-mark-mode t) (goto-char 200) (set-mark 400) (goto-char 1) (set-window-start nil 1)
+          (defun l3-probe ()
+            (let (out)
+              (dolist (p '(1 150 900 2000 3100))
+                (goto-char p) (set-window-start nil 1)
+                (push (list (vertical-motion 3) (point)) out)
+                (goto-char p) (push (list (vertical-motion '(4 . -5)) (point)) out)
+                (goto-char p) (recenter) (redisplay) (push (list (window-start) (window-end nil t)) out)
+                (push (pos-visible-in-window-p p nil t) out)
+                (push (nth 2 (posn-at-point p)) out)
+                (goto-char p) (recenter 2) (redisplay) (push (window-start) out)
+                (condition-case nil (scroll-up 4) (error nil)) (redisplay) (push (list (window-start) (point)) out))
+              (nreverse out)))
+          (defun l3-count (name) (or (nth 2 (assq name (romacs--host-calls))) 0)))"#);
+        h.paint();
+        let counts = |h: &mut Hosted| h.eval("(list (l3-count 'layout.shown-query) (l3-count 'layout.face-miss))");
+        let before = counts(&mut h);
+        let plain = h.eval("(l3-probe)");
+        let cold = counts(&mut h);
+        assert_eq!(h.eval("(l3-probe)"), plain, "a warm view answers as the cold one");
+        assert_eq!(counts(&mut h), cold, "a warm view copies nothing and misses no face");
+        let parse = |s: &str| s.trim_matches(|c| c == '(' || c == ')').split(' ').map(|n| n.parse::<u64>().unwrap()).collect::<Vec<_>>();
+        let (before, cold) = (parse(&before), parse(&cold));
+        assert_eq!(cold[0], before[0], "the plain view copied text");
+        assert!(cold[1] > before[1], "a cold view met no face to make: {cold:?}");
+        h.eval("(progn (setq l3-empty (make-overlay 1 2)) (overlay-put l3-empty 'before-string \"\"))");
+        let shown = h.eval("(l3-probe)");
+        assert!(parse(&counts(&mut h))[0] > cold[0], "the overlay did not send the window to ShownText");
+        assert_eq!(plain, shown);
+        // An overlay that came to hide text sends the window back.
+        h.eval("(delete-overlay l3-empty)");
+        let face_only = parse(&counts(&mut h));
+        h.eval("(l3-probe)");
+        assert_eq!(parse(&counts(&mut h))[0], face_only[0], "face overlays alone copied text");
+        h.eval("(overlay-put (car (overlays-in 3 4)) 'invisible t)");
+        h.eval("(l3-probe)");
+        assert!(parse(&counts(&mut h))[0] > face_only[0], "an overlay made invisible stayed on the plain view");
+    }
+
+    /// On a cold table each round of a row-bounded query makes narrow
+    /// faces, so lines that wrapped fit a row, the next round reaches
+    /// further and meets faces no round met before; the reply waits for
+    /// every face, as ShownText's does (motion's L3-3 review).
+    #[test]
+    fn a_cold_table_meeting_new_faces_each_round_answers_as_shown_text() {
+        let mut h = hosted();
+        h.eval(r##"(progn (erase-buffer) (kill-all-local-variables) (setq truncate-lines nil) (delete-other-windows-internal)
+          (dotimes (i 600)
+            (insert (propertize (concat (format "l%d " i) (make-string 140 ?x) "\n")
+                                'face (list :height (+ 0.4 (* 0.03 (% i 5))) :foreground (format "#00%04x" i)))))
+          (defun l3-count (name) (or (nth 2 (assq name (romacs--host-calls))) 0))
+          (defun l3-probe () (goto-char 1) (list (vertical-motion 300) (point))))"##);
+        let misses = |h: &mut Hosted| h.eval("(l3-count 'layout.face-miss)").parse::<u64>().unwrap();
+        let before = misses(&mut h);
+        let plain = h.eval("(l3-probe)");
+        let rounds = misses(&mut h) - before;
+        h.eval("(overlay-put (make-overlay 1 2) 'before-string \"\")");
+        assert_eq!(plain, h.eval("(l3-probe)"), "the plain view answered unlike ShownText");
+        assert!(rounds >= 5, "the query met its faces in {rounds} rounds, not 5 or more");
+    }
+
     #[test]
     fn non_plain_upward_jump_wrapped_boundary() {
         let mut h = hosted();
@@ -2003,5 +2083,47 @@ mod tests {
         h.paint();
         let (ws, pt_line): (i64, i64) = (h.eval("(window-start)").parse().unwrap(), h.eval("(line-beginning-position)").parse().unwrap());
         assert!(ws < pt_line, "wrapped upward jump > body_rows must centre ({ws} vs {pt_line})");
+    }
+
+    /// C-n near the window's bottom in an Org buffer, over tall headings,
+    /// wrapped lines and folded subtrees, moves point on every key and
+    /// signals nothing.
+    #[test]
+    fn next_line_near_the_bottom_over_tall_and_wrapped_rows() {
+        std::thread::Builder::new().stack_size(64 << 20).spawn(|| {
+            let mut vm = Vm::new();
+            vm.set_frame_geometry(600, 410, 20, 10).unwrap();
+            vm.set_display_host(Some(Box::new(crate::fonts::Display::new().unwrap())));
+            crate::test_home::private_home(&mut vm, "next-line-near-bottom");
+            crate::startup::initialize_loadup(&mut vm, crate::startup::Launch::Loadup, None).unwrap();
+            let engine = Rc::new(RefCell::new(romacs_layout::LayoutEngine::new().unwrap()));
+            vm.set_layout_host(Some(Box::new(Host { engine })));
+            vm.eval_source(r#"(progn (switch-to-buffer (get-buffer-create "notes.org"))
+              (setq noninteractive nil truncate-partial-width-windows nil)
+              (org-mode)
+              (setq truncate-lines nil)
+              (face-remap-add-relative 'org-level-1 :height 1.6)
+              (insert "* A first heading long enough that it wraps onto a second screen row of this window, and on\n")
+              (dotimes (i 40)
+                (insert (format "* Heading %d\n" i) "A body line long enough to wrap " (make-string (* 9 (1+ (% i 5))) ?w) " onto the next screen rows\n"
+                        "** Folded\nfolded body\nmore folded body\n"))
+              (font-lock-ensure)
+              (goto-char 1)
+              (while (re-search-forward "^\\*\\* Folded" nil t) (org-fold-subtree t))
+              (goto-char 1) (set-window-start nil 1))"#).unwrap();
+            vm.display_apply_layout(&[]).unwrap();
+            let point = |vm: &mut Vm| vm.eval_source("(point)").unwrap().display().unwrap().parse::<i64>().unwrap();
+            let mut at = point(&mut vm);
+            for _ in 0..60 {
+                vm.set_host_input(Some(Box::new(Keys([14].into()))));
+                let step = vm.host_command().unwrap();
+                assert!(step.signal.is_none(), "{step:?}");
+                let next = point(&mut vm);
+                assert!(next > at, "C-n moved from {at} to {next}");
+                at = next;
+            }
+            vm.set_host_input(None);
+            assert_eq!(vm.eval_source("last-command").unwrap().display().unwrap(), "next-line");
+        }).unwrap().join().unwrap();
     }
 }

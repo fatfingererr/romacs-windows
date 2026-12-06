@@ -364,7 +364,7 @@
         (romacs-agent-board-mode)
         (romacs-agent-board--redraw t)
         (should (equal (cl-loop for row in (romacs-list-shown-rows)
-                                when (eq (plist-get row :kind) 'project) collect (plist-get row :cwd))
+                                when (eq (plist-get row :kind) 'thread) collect (plist-get row :cwd))
                        '("/work/new" "/work/old")))))))
 
 (ert-deftest romacs-agent-index-window-keeps-waiting-child-and-older-waiting-root ()
@@ -384,11 +384,11 @@
             (with-temp-buffer
               (romacs-agent-board-mode)
               (romacs-agent-board--redraw t)
-              (let ((waiting (cl-find "/work/waiting" (romacs-list-shown-rows)
+              (let ((waiting (cl-find (romacs-agent-id child) (romacs-list-shown-rows)
                                       :key (lambda (r) (plist-get r :id)) :test #'equal))
                     (order (cl-loop for row in (romacs-list-shown-rows)
-                                    when (eq (plist-get row :kind) 'project) collect (plist-get row :cwd))))
-                (should (memq 'approval (plist-get waiting :keys)))
+                                    when (eq (plist-get row :kind) 'thread) collect (plist-get row :cwd))))
+                (should (eq (plist-get waiting :key) 'approval))
                 (should (member "/work/needs-approval" (seq-take order 2))))))
         (mapc #'delete-process procs)))))
 
@@ -441,7 +441,7 @@
           (romacs-agent-board-mode)
           (romacs-agent-board--redraw t)
           (let ((projects (cl-loop for row in (romacs-list-shown-rows)
-                                   when (eq (plist-get row :kind) 'project) collect (plist-get row :cwd))))
+                                   when (eq (plist-get row :kind) 'thread) collect (plist-get row :cwd))))
             (should (= scans 1))
             (should (equal projects '("/work/older-unsettled")))
             (should (= romacs-agent-board--more-sessions 0))))))))
@@ -521,7 +521,7 @@
 
 (defun romacs-agent-index-tests--fold (dir)
   "Fold DIR's journal through the standard Lisp drivers for parity checking."
-  (let ((romacs-agent-events-store nil)
+  (let (
         (copy (romacs-agent-replay-copy
                (romacs-agent--of-manifest dir (romacs-agent--read-json (expand-file-name "manifest.json" dir)))
                nil)))

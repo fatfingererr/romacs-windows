@@ -69,7 +69,6 @@ fn native_inset_clear_matches_completed_content_opacity() {
                 mapping_for(&frame, cw, ch),
                 false,
                 None,
-                None,
             );
             for alpha in [1.0, 0.5, 0.25] {
                 let placement =
@@ -140,7 +139,6 @@ fn render(h: &mut Harness, frame: &FrameGlyphBuffer, view: &wgpu::TextureView) {
         mapping_for(frame, W, H),
         false,
         None,
-        None,
     );
 }
 
@@ -200,7 +198,6 @@ fn child_background_alpha_and_frame_opacity_apply_once() {
                 mapping_for(&parent, W, H),
                 false,
                 None,
-                None,
             );
             h.renderer
                 .render_child_frame(
@@ -219,7 +216,6 @@ fn child_background_alpha_and_frame_opacity_apply_once() {
                     0,
                     0.0,
                     0.0,
-                    None,
                     alpha,
                 )
                 .expect("child picture admitted");
@@ -253,7 +249,6 @@ fn draw_popup(h: &mut Harness, child: &FrameGlyphBuffer, radius: f32, alpha: f32
             0,
             0.0,
             0.0,
-            None,
             alpha,
         )
         .expect("child picture admitted");
@@ -404,7 +399,6 @@ fn mandatory_child_picture_refusal_is_typed_and_recovers_after_lease_release() {
             0,
             0.0,
             0.0,
-            None,
             1.0,
         )
     };

@@ -21,9 +21,10 @@
 //!   more, and every branch inside the code, ends it with `terminator`, whose
 //!   handler is here, and installs every typed handler itself, from the
 //!   operation it checked. A handler's `Pc` offers only the operands its kind
-//!   names (`Bytes`, `Wides`, `Kernel`, `Branch`), and validation writes
-//!   each of those from that operation: registers of the frame, and for a
-//!   `Kernel` the fallback `legacy` runs.
+//!   names (`Bytes`, `Wides`, `Kernel`, `Branch`, `Map`, `Vars`), and
+//!   validation writes each of those from that operation: registers of the
+//!   frame, a `Vars` op's symbol slot (an index the VM's safe code checks),
+//!   and for a `Kernel` the fallback `legacy` runs.
 //! - I4, instruction pointers: a `Pc` points into a `Code` that outlives the
 //!   handler holding it: code is replaced or cleared only while no engine
 //!   runs it (`Program::retire_code`, `lower_function`), and `Hot` reaches
@@ -32,14 +33,15 @@
 //!   invariant brand `'f`, which `enter` picks for each handler call; a body
 //!   is generic over it, so it can neither keep a capability past its call
 //!   (none is `'static`) nor pair two calls' capabilities.
-use super::{fail, next, poll_resume, Eng, Handler, Inst, Value};
+use super::{cold, fail, next, poll_resume, Eng, Handler, Inst, Value};
 use std::marker::PhantomData;
 
 /// One handler call's brand (I7): invariant in `'f`.
 type Brand<'f> = PhantomData<fn(&'f ()) -> &'f ()>;
 
-/// The engine as a typed handler sees it: its budget and the conses it
-/// reads, and nothing that frees or moves a register file or code (I1, I4).
+/// The engine as a typed handler sees it: its budget, the conses it reads,
+/// capture cells and whether a symbol is special, and nothing that frees or
+/// moves a register file or code, or collects (I1, I4).
 pub(super) struct Hot<'f, 'x, 'a> {
     e: Eng<'x, 'a>,
     _f: Brand<'f>,
@@ -74,6 +76,10 @@ pub(super) enum Branch {}
 /// `romacs--map-list`'s ops: the cursor's three registers (argument, tail,
 /// count) and the branch, and for `MapCall` its call behind `invoke`.
 pub(super) enum Map {}
+/// A late binding's or a capture cell's op: its two registers as wide
+/// operands, the symbol slot it names (an index, not a register), and its
+/// general path behind `slow`.
+pub(super) enum Vars {}
 
 /// A register operand of a frame wider than a byte, which validation
 /// proved lies inside the frame: made only from a `Pc`'s operand.
@@ -102,6 +108,32 @@ impl Hot<'_, '_, '_> {
     #[inline]
     pub(super) fn cons(&self, x: Value) -> Option<(Value, Value)> {
         super::traversal::pair(self.e.vm, x)
+    }
+    /// Whether SLOT's symbol is special now: a late binding of it is dynamic.
+    #[inline]
+    pub(super) fn special(&self, slot: usize) -> bool {
+        self.e.vm.slot_is_special(slot)
+    }
+    /// Capture cell I's value, through its lexical pair if it has one.
+    #[inline]
+    pub(super) fn capture_cell(&self, i: usize) -> Value {
+        self.e.vm.read_capture_cell(i)
+    }
+    /// Capture cell I's value when it has no lexical pair, which a read
+    /// leaves to the general path.
+    #[inline]
+    pub(super) fn unpaired_cell(&self, i: usize) -> Option<Value> {
+        self.e.vm.unpaired_cell(i)
+    }
+    /// Set capture cell I, and its lexical pair if it has one.
+    #[inline]
+    pub(super) fn set_capture_cell(&mut self, i: usize, value: Value) {
+        self.e.vm.write_capture_cell(i, value);
+    }
+    /// End the run with MESSAGE, as an error the driver unwinds.
+    #[inline]
+    pub(super) fn fail(mut self, message: &str) -> Value {
+        fail(&mut self.e, message)
     }
 }
 
@@ -224,6 +256,23 @@ impl<'f> Pc<'f, Map> {
     }
 }
 
+impl<'f> Pc<'f, Vars> {
+    /// The op's registers, which validation held inside the frame
+    /// (`code::install_typed`), and the symbol slot it names.
+    #[inline]
+    pub(super) fn wide_a(self) -> Wide<'f> {
+        Wide(self.inst().a, PhantomData)
+    }
+    #[inline]
+    pub(super) fn wide_b(self) -> Wide<'f> {
+        Wide(self.inst().b, PhantomData)
+    }
+    #[inline]
+    pub(super) fn slot(self) -> usize {
+        self.inst().c as usize
+    }
+}
+
 impl<'f> Pc<'f, Wides> {
     /// The full operands, registers of a frame wider than a byte (`Regs::slot`).
     #[inline]
@@ -265,6 +314,13 @@ pub(super) fn legacy<'f>(hot: Hot<'f, '_, '_>, r: Regs<'f>, pc: Pc<'f, Kernel>) 
 #[inline]
 pub(super) fn invoke<'f>(hot: Hot<'f, '_, '_>, r: Regs<'f>, pc: Pc<'f, Map>) -> Value {
     call(pc.inst().kernel, hot, r, pc.0)
+}
+/// Hand PC to the engine's general path (`threaded::cold`), which reads
+/// its op, validated as every op is (I3). Out of line, as `legacy` is.
+#[inline(never)]
+#[cold]
+pub(super) fn slow<'f>(hot: Hot<'f, '_, '_>, r: Regs<'f>, pc: Pc<'f, Vars>) -> Value {
+    call(cold, hot, r, pc.0)
 }
 /// Poll, then run TO.
 #[inline]
@@ -330,4 +386,6 @@ handlers!(
     t_unless: Bytes, t_unless_wide: Wides, t_jump: Branch, t_map_call: Map, t_map_next: Map,
     t_car: Kernel, t_cdr: Kernel, t_add: Kernel, t_sub: Kernel, t_inc: Kernel, t_dec: Kernel,
     t_less: Kernel, t_greater: Kernel, t_equal: Kernel, t_null: Kernel, t_consp: Kernel, t_eq: Kernel,
+    t_bind_late: Vars, t_unbind_late: Vars, t_read_late: Vars, t_late_forwarded: Vars, t_write_late: Vars,
+    t_read_cell: Vars, t_write_cell: Vars,
 );

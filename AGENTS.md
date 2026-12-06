@@ -84,9 +84,16 @@ possible; say so where you do.
 - A build or fix request authorizes focused edits, checks, review, and a local
   commit. Questions, explanations, and reviews remain read-only unless changes
   are requested.
-- In Lisp the user sees, use faces, not bare strings: key hints through
-  `substitute-command-keys` or `help-key-binding`, mode-line and status text in
-  named faces that inherit theme faces. A command that only makes sense in a mode
+- In Lisp the user sees, use faces, not bare strings: mode-line and status text
+  in named faces that inherit theme faces.
+- Key hints: UI text names commands, never keys. A hint line, header, message,
+  empty state or popup label never spells a key; the key is resolved live in
+  the buffer that shows it, from its active keymaps, in `help-key-binding`.
+  Use `romacs-key-hints` (from `lisp/ui/romacs-key-hint.el`) for a line of
+  commands, its labels from the keymap-popup descriptions, and
+  `romacs-key-hint` or `substitute-command-keys` with a bare `\\[COMMAND]`
+  for a sentence. Name a map (`\\<MAP>`) only when that map, not the
+  buffer's, is the one active (a transient or text-property map). A command that only makes sense in a mode
   declares it (`(interactive nil some-mode)`), so `M-x` lists what applies.
 - Romacs's own Lisp passes `tools/romacs-lint` with no new finding: Romacs loads
   each touched file and holds what it names to what the machine defines (functions
@@ -285,11 +292,10 @@ possible; say so where you do.
 
 Run commands directly from the repository root in the prepared project
 environment. Keep your HOME and Cargo environment. Never enter `nix develop`
-for a toolchain: the flake's dev shell builds WPE WebKit from source, which
-takes every core for hours and starves running sessions. If `cargo` is not on
-PATH, ask the maintainer for the prepared environment. The acceptance gate
-owns its isolated test homes and runs one gate per lane group. Use worktrees when parallel
-writers need isolation; ordinary development does not need a lane registry.
+for a toolchain. If `cargo` is not on PATH, ask the maintainer for the
+prepared environment. The acceptance gate owns its isolated test homes and
+runs one gate per lane group. Use worktrees when parallel writers need
+isolation; ordinary development does not need a lane registry.
 
 Use the configured pinned GNU oracle and mirror. Retain an explicit
 `ROMACS_GNU_SOURCE` when tests isolate HOME, and never substitute PATH's Emacs for

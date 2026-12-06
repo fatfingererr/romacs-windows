@@ -62,11 +62,24 @@ pub(super) fn read_char<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, ar
     })
 }
 
+/// Monotonic deadline for a clamped SECONDS timeout (`None` when untimed).
+fn deadline(seconds: Option<f64>) -> Option<std::time::Instant> {
+    seconds.map(|seconds| {
+        let wait = std::time::Duration::try_from_secs_f64(seconds.clamp(0.0, 1e9))
+            .unwrap_or(std::time::Duration::ZERO);
+        crate::host::monotonic() + wait
+    })
+}
+
+/// Remaining seconds before END, or `None` when untimed.
+fn remaining_seconds(end: Option<std::time::Instant>) -> Option<f64> {
+    end.map(|end| end.saturating_duration_since(crate::host::monotonic()).as_secs_f64())
+}
+
 fn read<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, own: &RootFrame, mut args: CharArgs) -> Done<bool> {
     // Clamped as the host wait clamps it (`host_input.rs`): a huge or
     // infinite SECONDS bounds nothing it could reach.
-    let end = args.seconds.and_then(|seconds| std::time::Duration::try_from_secs_f64(seconds.clamp(0.0, 1e9)).ok())
-        .map(|wait| crate::host::monotonic() + wait);
+    let end = deadline(args.seconds);
     let mut quit = false;
     let taken = loop {
         let (source, packed) = step(m, gc.by_ref(), at, (at, own), take_queued)?;
@@ -92,7 +105,7 @@ fn read<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, own: &RootFrame, m
             if !gave {
                 taken.again = true;
                 // SECONDS bound the whole read, the method's time included.
-                args.seconds = end.map(|end| end.saturating_duration_since(crate::host::monotonic()).as_secs_f64());
+                args.seconds = remaining_seconds(end);
             }
         }
         if !taken.again { break taken; }
@@ -215,11 +228,10 @@ fn macro_event(vm: &mut Vm, at: usize) -> Done<Value> {
     Ok(event)
 }
 
-/// Whether `read_char` has a requeued event: in any of its unread queues, or
-/// a `switch-frame` a focus change queued.
+/// Whether `read_char` has a requeued event: a cons cell in any of its
+/// unread queues, or a `switch-frame` a focus change queued.
 pub(super) fn unread_p(vm: &mut Vm) -> bool {
-    [Known::UnreadPostInputMethodEvents, Known::UnreadCommandEvents, Known::UnreadInputMethodEvents]
-        .into_iter().any(|name| var(vm, name) != Value::NIL)
+    super::unread_queues_pending(vm)
         || { let slot = vm.known_slot(Known::UnreadSwitchFrame); vm.unread_switch_frame_waits_at(slot) }
 }
 
@@ -238,7 +250,7 @@ fn host_event<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, own: &RootFr
         let quit = parts.get(2).is_some_and(|&v| v != Value::NIL);
         let event = if event == Value::NIL { event } else { keyboard_translate(vm, event) };
         vm.set_rooted(own, 0, event);
-        if event == Value::NIL { taken.again = !vm.owner_reader_yielded() && unread_p(vm); }
+        if event == Value::NIL { taken.again = unread_p(vm); }
         (taken.pack(), quit)
     });
     let mut taken = Taken::unpack(packed);
@@ -467,10 +479,12 @@ fn filtered<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, place: (usize,
 /// requeued with an error. The event in the activation's result.
 fn filter_events<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, delayed: &RootFrame,
     (seconds, method, ascii, error_nonascii): (Option<f64>, bool, bool, bool)) -> Done<()> {
+    let end = deadline(seconds);
+    let mut left = seconds;
     loop {
-        let quit = read_char(m, gc.by_ref(), at, CharArgs { seconds, method, keymap_read: false })?;
+        let quit = read_char(m, gc.by_ref(), at, CharArgs { seconds: left, method, keymap_read: false })?;
         // `read_char`'s quit: `maybe_quit` acts on a C-g before the event is returned.
-        let verdict = step(m, gc.by_ref(), at, ((at, delayed), quit, seconds.is_some(), (ascii, error_nonascii)),
+        let verdict = step(m, gc.by_ref(), at, ((at, delayed), quit, end.is_some(), (ascii, error_nonascii)),
             |vm, ((at, delayed), quit, timed, (ascii, error_nonascii))| {
             if quit && var(vm, Known::InhibitQuit) == Value::NIL {
                 let condition = vm.known_symbol(Known::Quit);
@@ -493,7 +507,13 @@ fn filter_events<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, delayed: 
         })?;
         match verdict {
             0 => return Ok(()),
-            1 => {}
+            1 => {
+                if end.is_some_and(|end| crate::host::monotonic() >= end) {
+                    m.leaf(at, |vm, at| vm.reads.act(at).result = Value::NIL);
+                    return Ok(());
+                }
+                left = remaining_seconds(end);
+            }
             _ => {
                 call(m, gc, at, (), |vm, ()| {
                     let error = vm.known_symbol(Known::Error);

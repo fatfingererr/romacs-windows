@@ -61,5 +61,46 @@
             (should (equal-including-properties (car pair) (cdr pair)))))
       (mapc #'kill-buffer buffers))))
 
+(ert-deftest romacs-complete-insert-replaces-only-the-field-at-point ()
+  "A term completed amid the input keeps the input after it."
+  (with-temp-buffer
+    (dolist (var romacs-complete--locals)
+      (set (make-local-variable (car var)) (cdr var)))
+    (let ((minibuffer-completion-table
+           (lambda (string pred action)
+             (pcase action
+               (`(boundaries . ,suffix)
+                `(boundaries ,(string-match-p "[^ ]*\\'" string)
+                             . ,(or (string-match-p " " suffix) (length suffix))))
+               (_ (let ((start (string-match-p "[^ ]*\\'" string)))
+                    (completion-table-with-context
+                     (substring string 0 start) '("from:alice" "from:bob")
+                     (substring string start) pred action))))))
+          (minibuffer-completion-predicate nil)
+          (completion-styles '(basic))
+          (completion-category-defaults nil)
+          (completion-category-overrides nil))
+      (insert "is:unread from:al tag:inbox")
+      (goto-char 18)
+      (dolist (pair (romacs-complete--compute (cons (buffer-string) (1- (point)))))
+        (set (car pair) (cdr pair)))
+      (romacs-complete-insert)
+      (should (equal (buffer-string) "is:unread from:alice tag:inbox"))
+      (should (= (point) 21)))))
+
+(ert-deftest romacs-complete-layer-stays-inside-its-frame ()
+  "A window at the frame's top under a 3-line (81 px) minibuffer window
+puts the layer's top above the frame; it is kept inside, as the right
+and bottom edges keep it."
+  (let* ((border 8) (window-top 6) (line 27) (mini 81)
+         (top (- (+ window-top line) mini (* 2 border))))
+    (should (< top 0))
+    (should (equal (romacs-complete--fit (list 6 top 940 (+ mini (* 10 line))) border 1920 1080)
+                   (list 6 0 940 351)))
+    (should (equal (romacs-complete--fit (list 966 700 940 500) border 1920 1080)
+                   (list 964 564 940 500)))
+    (should (equal (romacs-complete--fit (list 10 10 3000 2000) border 1920 1080)
+                   (list 0 0 1904 1064)))))
+
 (provide 'romacs-complete-buffer-tests)
 ;;; romacs-complete-buffer-tests.el ends here

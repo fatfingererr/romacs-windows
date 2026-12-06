@@ -6,7 +6,6 @@ mod scroll_input;
 
 #[test]
 fn native_xi2_detent_reaches_lisp_input() {
-    use romacs_display_protocol::DisplayWindowId;
     use scroll_input::{ScrollInput, ScrollTarget};
     use thread_comm::*;
     use winit::event::{MouseScrollDelta, TouchPhase};
@@ -14,13 +13,12 @@ fn native_xi2_detent_reaches_lisp_input() {
     let delta = ScrollInput::default().convert(
         MouseScrollDelta::ContinuousLineDelta(0.0, -1.0),
         ScrollTarget {
-            frame: 1, window: Some(DisplayWindowId::new(2)), buffer: Some(3),
-            height: 64.0, scale: 1.0, x11_factor: 1.0, modifiers: 0, device: None,
+            frame: 1, height: 64.0, scale: 1.0, x11_factor: 1.0, modifiers: 0, device: None,
         }, TouchPhase::Moved,
     ).unwrap();
     let actual = romacs_vm_gui::native::translate(InputEvent::PositionedPointer(PositionedPointerInput {
         position: PointerPosition { x: 40.0, y: 25.0, target_frame_id: 1 },
-        target: PointerTarget::Presented { presentation: 1, hit: None },
+        target: PointerTarget::Presented { presentation: 1 },
         action: PointerAction::Scroll { delta, modifiers: 0 },
     }));
     assert!(matches!(actual, Some(romacs_vm::CommandEvent::Pointer(romacs_vm::PointerEvent {

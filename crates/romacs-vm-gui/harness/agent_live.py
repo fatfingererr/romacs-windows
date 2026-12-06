@@ -476,10 +476,6 @@ def renew(args, base):
         a.idle(sid)
         a.send(sid, 'say before')
         a.idle(sid)
-        # Its finished turns' rows filled (a moment after each end), so the
-        # renewal reads them, not its records.
-        until(lambda: a.eval(f"(progn (require 'romacs-agent-turns) (romacs-agent-turns-count {a.s(sid)}))") == '2',
-              30, 'its turns rows filled')
         # Its only session: a renewed run is logged under its new conversation.
         runs = lambda: [e for e in a.logged() if 'started' in e]
         before = len(runs())
@@ -577,10 +573,8 @@ def providers(args, base):
         a.idle(first)
         a.idle(other)
         started = {'default': a.config_dirs(first), 'claude2': a.config_dirs(other)}
-        # The board names each session's harness, its account on hover, in
-        # their project's threads.
+        # The board names each session's harness, its account on hover.
         hovers = parity_live.read_sexp(a.eval('(progn (require (quote romacs-agent-board)) (with-temp-buffer (romacs-agent-board-mode) '
-                                              f'(setq romacs-agent-board--project (romacs-agent-board--project {lisp(a.work)})) '
                                               '(romacs-list-draw (romacs-agent-board-rows (romacs-agent-summary nil) '
                                               'nil (romacs-agent-board--view)) 120) '
                                               '(let ((pos (point-min)) (found nil)) '
@@ -3569,12 +3563,11 @@ def history(args, base):
         setting = [('claude', claude_dir), ('codex', codex_home, CODEX, [])]
         a.providers(setting)
         text = lambda form: parity_live.read_sexp(a.eval(form))
-        board = lambda project: text(f'(progn (save-window-excursion (romacs-agents)) (with-current-buffer "*romacs-agents*" '
-                                     f'(romacs-list-enter {project}) '
+        board = lambda settled: text(f'(progn (save-window-excursion (romacs-agents)) (with-current-buffer "*romacs-agents*" '
+                                     f'(setq romacs-agent-board--settled {settled}) (romacs-agent-board--redraw t) '
                                      '(buffer-substring-no-properties (point-min) (point-max))))')
-        # The home board lists the project; choosing it lists its transcripts.
         home = board('nil')
-        project = board(f'(romacs-agent-board--project {lisp(a.work)})')
+        project = board('t')
         item = lambda ident: (f'(seq-find (lambda (i) (equal (plist-get i :id) {lisp_text(ident)})) '
                               '(romacs-agent-history-items))')
         views = {}
@@ -4095,15 +4088,13 @@ PLAN_PROMPT = 'Plan how you would add the line "third" to notes.txt. Present the
 
 
 def board_keys(args, base):
-    """The agent board by real keys (C-x C-a a, RET), a buffer in the
-    selected window: it lists projects, one with only transcripts too, in
-    the Settled section, where transcripts count; RET
-    on one shows its rows, and RET again its first row opens in the board's
-    window, the thread that wants the user most, else the newest (a
-    delegated one folds under its parent) or, with no thread, its newest
-    transcript; on "◇ N more", every transcript is shown and the board
-    stays; a thread gone since the board was drawn is said so, and the
-    board is drawn again."""
+    """The agent board by real keys (C-x C-a a, RET), a flat todo drawer:
+    active sessions appear across all projects sorted by urgency/recency with
+    delegated threads folded under their parent; Settled (M-RET) lists settled
+    threads and transcripts; RET opens the selected thread or transcript in the
+    underlying window and dismisses the drawer; on "◇ N more", every transcript
+    is shown and the drawer stays; a thread gone since the board was drawn says
+    so and redraws."""
     a = Agents(args, base, 'hk')
     try:
         a.up()
@@ -4141,8 +4132,6 @@ def board_keys(args, base):
             '(and (bound-and-true-p romacs-agent-ui--session) (romacs-agent-id romacs-agent-ui--session)))'))
 
         def open_board():
-            # Keys must reach the frame, then the board, before one is
-            # relied on: a loaded host runs a key later than it is typed.
             a.keyboard_ready()
             a.keys('-M', 'ctrl', '-k', 'x', '-k', 'a', '-m', 'ctrl', '-k', 'a')
             until(lambda: shown() == 't', 15, 'board shown')
@@ -4159,20 +4148,7 @@ def board_keys(args, base):
                    f'(re-search-forward {lisp_text(regexp)}) (beginning-of-line) t)')
             a.keys('-k', 'Return')
 
-        def line(name):
-            """The regexp of project NAME's line: its mark, then its name."""
-            return f'^▌ .*[ ]{name}  '
-
-        def enter(name):
-            """From the project list, RET on project NAME's line: its rows show."""
-            a.eval(f'(with-selected-window {board} (when romacs-agent-board--project (romacs-agent-board-projects)) t)')
-            ret_on(line(name))
-            until(lambda: a.eval(f'(with-selected-window {board} (and romacs-agent-board--project t))') == 't',
-                  15, f'{name} entered')
-
         def settled(read, want, seconds=15):
-            """READ's value once it is WANT, or its last after SECONDS: a
-            loaded host runs the key later than it is typed."""
             end = time.time() + seconds
             value = read()
             while value != want and time.time() < end:
@@ -4191,43 +4167,31 @@ def board_keys(args, base):
                 until(lambda: a.eval(f'(with-selected-window {board} (and romacs-agent-board--settled t))') == want,
                       15, f'settled section {want}')
 
-        # Transcripts count as settled: the Settled section lists them.
+        # Transcripts count as settled: the Settled view lists them flat.
         section(True)
-        # The transcripts are listed once their scan, aside, ends: the
-        # board is drawn again then.
         until(lambda: a.eval(f'(with-selected-window {board} (save-excursion (goto-char (point-min)) '
-                             f'(and (re-search-forward {lisp_text(line("transcripts"))} nil t) t)))') == 't', 30, 'transcripts listed')
-        enter('transcripts')
-        a.keys('-k', 'Return')
+                             '(and (re-search-forward "transcripts" nil t) t)))') == 't', 30, 'transcripts listed')
+        ret_on('transcripts')
         steps['project_without_session'] = settled(lambda: parity_live.read_sexp(a.eval(
             '(with-current-buffer (window-buffer (selected-window)) '
             '(list buffer-read-only (plist-get (bound-and-true-p romacs-agent-history--item) :path)))')) + [shown()],
             ['t', str(codex_file), 'nil'])
         open_board()
         section(False)
-        enter('work')
-        a.keys('-k', 'Return')
+        ret_on('say two')
         steps['project_with_session'] = settled(lambda: [showing(), shown()], [sids[1], 'nil'])
         steps['nested'] = parity_live.read_sexp(a.eval(
             f'(length (plist-get (seq-find (lambda (row) (equal (plist-get row :id) {lisp_text(sids[0])})) '
             '(romacs-agent-board-rows (romacs-agent-summary nil) nil '
-            f'(append (list :project (romacs-agent-board--project {lisp(a.work)})) (romacs-agent-board--view)))) '
+            '(romacs-agent-board--view))) '
             ':children))'))
         open_board()
         section(True)
-        enter('transcripts')
         ret_on('◇ +[0-9]+ more')
         steps['more'] = settled(lambda: [shown(), a.eval('(buffer-local-value (quote romacs-agent-board--all-history) (get-buffer "*romacs-agents*"))'),
                                          a.eval('(with-current-buffer "*romacs-agents*" (and (string-search " more  (" (buffer-string)) t))')],
                                 ['t', 't', 'nil'])
-        # The newest thread gone after the board was drawn: its records too
-        # (a session still recorded is listed from its row and loaded when asked).
-        # Removed from outside the editor, whose own connection only reads.
-        # The board is not told until RET: a redraw (a batch of session
-        # events, the store's rows, a transcript scan ending) would drop
-        # its row before the key reaches it.
         section(False)
-        enter('work')
         hooks = "'(romacs-agent-ui-changed-hook)"
         a.eval(f'(progn (dolist (hook {hooks}) (remove-hook hook (function romacs-agent-board--refresh))) t)')
         a.eval(f'(let ((id {lisp_text(sids[1])})) (delete-directory (romacs-agent-dir (romacs-agent-get id)) t) '
@@ -4236,12 +4200,10 @@ def board_keys(args, base):
         steps['gone'] = settled(lambda: [shown(), parity_live.read_sexp(a.eval('(current-message)'))],
                                 ['t', 'That thread is gone: the board is drawn again'])
         a.eval(f'(progn (dolist (hook {hooks}) (add-hook hook (function romacs-agent-board--refresh))) t)')
-        ret_on(line('work'))
+        ret_on('say one')
         steps['after_gone'] = settled(showing, sids[0])
         open_board()
         thread = lisp_text(sids[0])
-        project_row = ('(romacs-list--find (romacs-agent-board--project '
-                       f'(romacs-agent-cwd (romacs-agent-get {thread}))))')
 
         def thread_row():
             return a.eval(f'(with-selected-window {board} (and (romacs-list--find {thread}) t))')
@@ -4252,12 +4214,11 @@ def board_keys(args, base):
             return settled(thread_row, want)
 
         steps['hidden_after_settle'] = settle_thread('nil')
-        steps['shows_settled_count'] = a.eval(f'(with-selected-window {board} (goto-char {project_row}) '
-                                             '(and (string-search "✓ 1" (buffer-substring-no-properties '
+        steps['shows_settled_count'] = a.eval(f'(with-selected-window {board} (goto-char (point-min)) '
+                                             '(and (string-search "0 open" (buffer-substring-no-properties '
                                              '(line-beginning-position) (line-end-position))) t))')
         a.keys('-M', 'alt', '-k', 'Return', '-m', 'alt')
         steps['visible_in_settled'] = settled(thread_row, 't')
-        steps['keeps_project_on_toggle'] = a.eval(f'(with-selected-window {board} (eql (point) {project_row}))')
         steps['gone_from_settled_after_undo'] = settle_thread('nil')
         result = {'steps': steps, 'sessions': sids, 'codex_file': str(codex_file)}
         result['ok'] = (steps['project_without_session'] == ['t', str(codex_file), 'nil']
@@ -4268,7 +4229,6 @@ def board_keys(args, base):
                         and steps['hidden_after_settle'] == 'nil'
                         and steps['shows_settled_count'] == 't'
                         and steps['visible_in_settled'] == 't'
-                        and steps['keeps_project_on_toggle'] == 't'
                         and steps['gone_from_settled_after_undo'] == 'nil')
         return result
     finally:
@@ -4327,7 +4287,7 @@ def start_picker(args, base):
 
         def on_project(path):
             a.eval('(progn (switch-to-buffer "*romacs-agents*") (delete-other-windows) (goto-char (point-min)) '
-                   f'(re-search-forward {lisp_text("^" + path.name + "  ")}) (beginning-of-line) t)')
+                   f'(re-search-forward {lisp_text(path.name)}) (goto-char (car (romacs-list-row-bounds))) t)')
 
         def where():
             """The selected window's buffer and mode, and the minibuffer's input

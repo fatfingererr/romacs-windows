@@ -38,16 +38,28 @@ const HEAP: &str = "a_restored_process_allocates_from_the_system_and_an_arena_re
 /// Before the runtime's first allocation, so before the arena reserves its
 /// window: a page mapped at the address ROMACS_WORLD_IMAGE_TEST_PREMAP
 /// names (hexadecimal), as a library's or the loader's own mapping would be.
+/// libc only, allocating nothing: no Rust runtime or allocator exists yet.
 #[used]
+// UNSAFE(a constructor before main has no safe spelling: std runs nothing before main, and Cargo.lock has no ctor or linkme)
+// SAFETY: the section holds only this pointer to a C-ABI function taking
+// nothing, the loader's own constructor signature; it runs once, alone.
 #[unsafe(link_section = ".init_array")]
-static PREMAP: unsafe extern "C" fn() = premap;
-unsafe extern "C" fn premap() {
+static PREMAP: extern "C" fn() = premap;
+extern "C" fn premap() {
+    // UNSAFE(std::env allocates, and nothing may allocate before the arena exists)
+    // SAFETY: the name is a NUL-terminated literal; no other thread exists yet
+    // to change the environment while getenv reads it.
     let at = unsafe { libc::getenv(c"ROMACS_WORLD_IMAGE_TEST_PREMAP".as_ptr()) };
     if at.is_null() {
         return;
     }
+    // UNSAFE(parsing as a str would need the C string's length first; strtoull reads it in place, allocating nothing)
+    // SAFETY: AT is getenv's NUL-terminated value; a null end pointer is allowed.
     let at = unsafe { libc::strtoull(at, std::ptr::null_mut(), 16) } as usize;
     let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED_NOREPLACE;
+    // UNSAFE(rustix's mmap_anonymous is itself unsafe, and a fixed address is the point of the probe)
+    // SAFETY: MAP_FIXED_NOREPLACE never replaces a mapping: the page is new or
+    // the call fails, which this test then sees. Nothing reads the page.
     unsafe { libc::mmap(at as *mut libc::c_void, 4096, libc::PROT_NONE, flags, -1, 0) };
 }
 
@@ -57,6 +69,10 @@ unsafe extern "C" fn premap() {
 /// address-space limit leaves the arena nothing to reserve the window with.
 fn with_limits(mut command: Command, stack: u64, address_space: u64) -> Command {
     use std::os::unix::process::CommandExt;
+    // UNSAFE(pre_exec is unsafe in std, and limits set before exec have no other spelling there)
+    // SAFETY: the hook runs in the forked child before exec and makes only
+    // setrlimit calls, async-signal-safe, on captured integers, and
+    // allocates nothing (an OS error is only its number).
     unsafe {
         command.pre_exec(move || {
             for (resource, limit) in [(libc::RLIMIT_STACK, stack), (libc::RLIMIT_AS, address_space)] {
@@ -73,9 +89,7 @@ fn with_limits(mut command: Command, stack: u64, address_space: u64) -> Command 
 /// limit: the hard limit is none. A runner that sets one on the test
 /// process leaves a child no way to raise it.
 fn address_space_unlimited() -> bool {
-    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
-    let asked = unsafe { libc::getrlimit(libc::RLIMIT_AS, &mut limit) };
-    asked == 0 && limit.rlim_max == libc::RLIM_INFINITY
+    rustix::process::getrlimit(rustix::process::Resource::As).maximum.is_none()
 }
 
 /// Test NAME in a process of its own, in ROLE, with STORE.
@@ -99,7 +113,7 @@ fn act_in_role() -> bool {
         Ok("open-launch") => {
             // As a user whose umask lets everyone write: the builder this
             // spawns inherits it.
-            unsafe { libc::umask(0) };
+            rustix::process::umask(rustix::fs::Mode::empty());
             launch(&store.unwrap())
         }
         Ok("probe") => probe(),
@@ -196,6 +210,9 @@ fn launch(store: &Path) {
 
 /// `launch`, of the world of RECIPE.
 fn launch_world(store: &Path, recipe: &str) {
+    // UNSAFE(rustix lists pthread_atfork as not implemented; in Cargo.lock only libc binds it, unsafely)
+    // SAFETY: COUNT_FORK, the prepare handler, takes nothing and only bumps a
+    // thread-local counter; null parent and child handlers are allowed.
     unsafe { libc::pthread_atfork(Some(count_fork), None, None) };
     let world = match World::new(store.to_owned(), vec![recipe.into()]) {
         Ok(world) => world,
@@ -302,10 +319,15 @@ fn image_base(store: &Path) -> usize {
 /// Whether a page can be mapped at AT: the error that refuses it, if any.
 fn mapping_at(at: usize) -> Option<i32> {
     let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED_NOREPLACE;
+    // UNSAFE(rustix's mmap_anonymous is itself unsafe, and a fixed address is the point of the probe)
+    // SAFETY: MAP_FIXED_NOREPLACE never replaces a mapping: the page is new or
+    // the call fails. Nothing reads the page.
     let mapped = unsafe { libc::mmap(at as *mut libc::c_void, 4096, libc::PROT_NONE, flags, -1, 0) };
     if mapped == libc::MAP_FAILED {
         return std::io::Error::last_os_error().raw_os_error();
     }
+    // UNSAFE(rustix's munmap is itself unsafe)
+    // SAFETY: MAPPED is the one page just mapped above, and nothing refers to it.
     unsafe { libc::munmap(mapped, 4096) };
     None
 }
@@ -351,6 +373,7 @@ fn guard(store: &Path) {
     let old = image_executable(store);
     if std::env::var_os("ROMACS_WORLD_IMAGE_TEST_TAKE").is_some() {
         let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED_NOREPLACE;
+        // UNSAFE(rustix's mmap_anonymous is itself unsafe, and a fixed address is the point of the probe)
         // SAFETY: a new anonymous page where nothing of this process is
         // (MAP_FIXED_NOREPLACE): it replaces nothing, and is never freed.
         unsafe { libc::mmap(old as *mut libc::c_void, 4096, libc::PROT_READ, flags, -1, 0) };
@@ -381,6 +404,7 @@ fn stray(store: &Path) {
         // The fault is the test's: no core for it. Every run otherwise
         // hands the system's core dumper this process whole.
         rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable).unwrap();
+        // UNSAFE(inline assembly: a fault no Rust load may make, as a load of an inaccessible page is undefined behaviour)
         // SAFETY: a load, in assembly, from a page this process reserved
         // inaccessible: it faults, which is what the parent expects. Rust
         // code never reads the address, and the instruction writes nothing.
@@ -871,20 +895,23 @@ fn pages(scratch: &Path) {
     const PAGE: usize = 4096;
     // A page run, not a slab block: page-aligned.
     let mut block = vec![0u8; 16 * PAGE];
+    // UNSAFE(std has no safe volatile store: a plain one may be elided as storing what is already there)
+    // SAFETY: the pointer is to the first byte of BLOCK, live and exclusively borrowed.
     unsafe { std::ptr::write_volatile(block.as_mut_ptr(), 0) };
     block[PAGE..2 * PAGE].fill(0xab);
     let out = std::fs::File::create(scratch.join("pages.rwi")).unwrap();
     let fields = arena::ImageFields { len: 0, root: block.as_ptr() as usize, counters: [0; 4], executable: 0, key: [0; 32], carry: 0,
                                       carry_name: [0; arena::CARRY_NAME] };
+    // UNSAFE(write_image is the arena's own unsafe fn under test: its root must be a live allocation)
+    // SAFETY: ROOT is BLOCK's, live until the drop below; no reader ever
+    // restores this image, so nothing else takes ownership of it.
     let len = unsafe { arena::write_image(&out, fields) }.unwrap();
     let bytes = std::fs::read(scratch.join("pages.rwi")).unwrap();
     assert_eq!(bytes.len(), len);
     let second = (0..len / PAGE).map(|p| p * PAGE).find(|&at| bytes[at..at + PAGE].iter().all(|&b| b == 0xab)).unwrap();
-    use std::os::fd::AsRawFd;
-    let data_from = |at: usize| unsafe { libc::lseek(out.as_raw_fd(), at as i64, libc::SEEK_DATA) };
-    println!("WORLD-IMAGE {}", json!({"first": data_from(second - PAGE) == (second - PAGE) as i64,
-                                       "second": data_from(second) == second as i64,
-                                       "third": data_from(second + PAGE) == (second + PAGE) as i64}));
+    // Where data starts at or past AT: ENXIO (none) or another offset is false.
+    let data_at = |at: usize| rustix::fs::seek(&out, rustix::fs::SeekFrom::Data(at as u64)).ok() == Some(at as u64);
+    println!("WORLD-IMAGE {}", json!({"first": data_at(second - PAGE), "second": data_at(second), "third": data_at(second + PAGE)}));
     drop(block);
 }
 
@@ -998,6 +1025,9 @@ fn a_build_that_fails_to_publish_records_its_failure() {
     // disk, but a failure record can.
     let full = || {
         let mut command = child_of(PUBLISH, "launch", &store);
+        // UNSAFE(pre_exec is unsafe in std, and limits set before exec have no other spelling there)
+        // SAFETY: the hook runs in the forked child before exec and makes only
+        // signal and setrlimit calls, both async-signal-safe, on constants.
         unsafe { command.pre_exec(|| {
             libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
             let limit = libc::rlimit { rlim_cur: 1 << 20, rlim_max: libc::RLIM_INFINITY };

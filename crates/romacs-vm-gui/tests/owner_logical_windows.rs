@@ -253,7 +253,6 @@ fn assert_same_paint(mut picture: PanePicture, mut master: FrameGlyphBuffer, sel
         panic!("the master painted {} cursors", master.window_cursors.len());
     };
     cursor.window_id = expected.window_id;
-    cursor.slot_id.window_id = expected.slot_id.window_id;
     assert_eq!(cursor.active, selected);
     assert_eq!(cursor, *expected);
 }
@@ -412,10 +411,7 @@ fn every_wire_window_id_is_the_masters() {
             "{slots:?}"
         );
         let cursor = picture.cursor.unwrap();
-        assert_eq!(
-            (cursor.window_id, cursor.slot_id.window_id),
-            (master, master)
-        );
+        assert_eq!(cursor.window_id, master);
         let [(key, animation)] = picture.animations.as_slice() else {
             panic!("expected the working thread, got {:?}", picture.animations);
         };

@@ -103,6 +103,17 @@ fn an_attach_before_the_loop_runs_is_read_from_its_first_drain() {
     assert!(paint_and_time_the_ack(&helper) < ACK_BOUND);
 }
 
+/// A page the session binds (`PaintSender::bind_browser_surface`) is bound
+/// for the import thread at once, with no command drained: a paint it
+/// makes as soon as it is shown finds its surface.
+#[test]
+fn a_page_the_session_binds_is_bound_at_once() {
+    let (app, _emacs) = app();
+    let sessions = Arc::clone(&app.comms.browser_bindings);
+    assert_eq!(sessions.bind(1, 40), None);
+    assert_eq!(app.browser_frames.shared.binding(1).map(|binding| binding.surface), Some(40));
+}
+
 /// B7: an install the import thread left for a page the render thread has
 /// since unbound, or for a helper since replaced, is never installed.
 #[test]
@@ -119,13 +130,13 @@ fn an_install_for_a_binding_since_changed_is_dropped() {
         let binding = app.browser_frames.shared.binding(page).expect("bound");
         crate::browser_frames::Install { page, surface: binding.surface, epoch: binding.epoch, texture: texture(), generation: 1 }
     };
-    app.handle_browser_bind(1, 40);
+    app.browser_frames.shared.bind(1, 40);
     let current = install(&app, 1);
     assert_eq!(app.current_installs(vec![current]).len(), 1, "a current binding's install goes in");
     let stale = install(&app, 1);
     app.handle_browser_unbind(1);
     assert!(app.current_installs(vec![stale]).is_empty(), "unbound since its copy");
-    app.handle_browser_bind(1, 40);
+    app.browser_frames.shared.bind(1, 40);
     let stale = install(&app, 1);
     let (_helper, theirs) = UnixStream::pair().expect("a socketpair");
     app.handle_browser_frames_attach(theirs);
@@ -190,7 +201,7 @@ fn a_page_painting_asks_frames_only_of_the_window_showing_it() {
     app.renderer = Some(renderer);
     app.browser_frames.generation = 1;
     two_frames(&mut app, (1, 40), (2, 41));
-    app.handle_browser_bind(1, 40);
+    app.browser_frames.shared.bind(1, 40);
     let shared = Arc::clone(&app.browser_frames.shared);
     let (mut asked_a, mut asked_b) = (0u32, 0u32);
     let gpu = crate::browser_frames::Gpu { device, queue, generation: 1 };

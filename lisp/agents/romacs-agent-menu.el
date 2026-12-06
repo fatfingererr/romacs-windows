@@ -473,7 +473,7 @@ you say so."
 
 (defun romacs-agent-chat-diff (&optional all)
   "Show what the turn at point changed in the project (the last turn
-from the composer) in `diff-mode', in another window; with a prefix
+from the composer) in a change view, in another window; with a prefix
 argument ALL, what every turn of the session did."
   (interactive "P" romacs-agent-log-mode)
   (let ((session (romacs-agent-menu--session)))
@@ -530,10 +530,10 @@ the session, the view."
   "i" ("Interrupt" romacs-agent-log-interrupt :inapt-if (lambda () (not (romacs-agent-log--running-p))))
   "k" ("Interrupt, then send" romacs-agent-log-interrupt-and-send)
   "q" ("Send when the turn ends" romacs-agent-log-queue)
-  "A" ("Attach clipboard image (C-u: file)" romacs-agent-chat-attach)
-  "u" ("Roll back this turn (C-u: last)" romacs-agent-chat-rollback
+  "A" ("Attach clipboard image" romacs-agent-chat-attach :c-u "attach a file")
+  "u" ("Roll back this turn" romacs-agent-chat-rollback :c-u "roll back the last turn"
        :inapt-if (lambda () (not (romacs-agent--harness-free-p romacs-agent-log--session))))
-  "D" ("Diff this turn (C-u: session)" romacs-agent-chat-diff)
+  "D" ("Diff this turn" romacs-agent-chat-diff :c-u "diff the session")
   :group ("Queued" :if (lambda () (and romacs-agent-log--session
                                        (romacs-agent-log-source-queue romacs-agent-log--source romacs-agent-log--session))))
   "Q" ("Edit the queued message here" romacs-agent-log-queue-edit :inapt-if #'romacs-agent-log-queue-cannot-edit-p)

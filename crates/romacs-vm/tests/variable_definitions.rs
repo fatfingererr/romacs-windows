@@ -48,6 +48,34 @@ fn defvar_keymap_parses_key_descriptions_and_preserves_existing_value() {
     assert_eq!(answer(&mut vm, "(defvar-keymap s123-map :doc \"map\" \"C-c a\" 's123-command \"<f5>\" 's123-other) (defvar-keymap s123-map \"b\" (error \"must not run\")) (list (keymapp s123-map) (lookup-key s123-map (kbd \"C-c a\")) (lookup-key s123-map (kbd \"<f5>\")) (lookup-key s123-map (kbd \"b\")) (get 's123-map 'variable-documentation))"), "(t s123-command s123-other nil \"map\")");
 }
 
+/// A loaded file's key strings reach the lowering as string objects, as
+/// lisp/indent.el's `indent-rigidly-map` does: keys that differ define a
+/// map, and a key given twice is still refused, as GNU's `define-keymap`.
+/// Keys of the same bytes and other characters (multibyte "é", unibyte
+/// "\303\251") are no duplicate: the form fails on the second key's text,
+/// as pinned GNU's does (`key-valid-p`), not as a key given twice.
+#[test]
+fn defvar_keymap_in_a_loaded_file_tells_its_keys_apart() {
+    let dir = std::env::temp_dir().join(format!("romacs-keymap-keys-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let load = |name: &str, source: &str, query: &str| {
+        let file = dir.join(name);
+        std::fs::write(&file, source).unwrap();
+        let mut vm = Vm::new();
+        let loaded = vm.load_file(&file).map(|_| ());
+        loaded.map(|()| answer(&mut vm, query))
+    };
+    let distinct = load("distinct.el", "(defvar-keymap k1-map :doc \"d\" \"TAB\" #'k1-right \"<left>\" #'k1-left)\n",
+                        "(list (lookup-key k1-map (kbd \"TAB\")) (lookup-key k1-map (kbd \"<left>\")))");
+    let widths = load("widths.el", "(defvar-keymap k1-map \"é\" #'k1-wide \"\\303\\251\" #'k1-bytes)\n",
+                      "nil");
+    let repeated = load("repeated.el", "(defvar-keymap k1-map \"TAB\" #'k1-right \"TAB\" #'k1-left)\n", "nil");
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(distinct.as_deref(), Ok("(k1-right k1-left)"));
+    assert!(widths.is_err_and(|error| !error.contains("duplicate key definition")));
+    assert!(repeated.is_err_and(|error| error.contains("duplicate key definition")));
+}
+
 #[test]
 fn variable_definition_values_survive_counted_moving_collection() {
     let mut vm = Vm::new();

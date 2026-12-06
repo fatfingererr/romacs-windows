@@ -3,8 +3,8 @@
 //! and non-ASCII lines, truncation (in a narrowing, and where invisible
 //! text hides a newline), counts that run past either end or over more
 //! rows than a motion goes between its polls, the argument
-//! checks, and `line-pixel-height`. Batch moves over paint's layout in
-//! the frame's cells (VM2-VMOTION1).
+//! checks and `line-pixel-height`. Batch moves over paint's layout in the
+//! frame's cells (VM2-VMOTION1).
 use romacs_vm::Vm;
 #[path = "support/cells.rs"]
 mod cells;

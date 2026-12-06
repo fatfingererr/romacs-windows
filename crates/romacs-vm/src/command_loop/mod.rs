@@ -37,9 +37,8 @@ pub(crate) use idle::idle_round;
 pub(crate) use dispatch::native as native_command;
 pub use idle::IdleRound;
 pub(crate) use read_char::read_filtered_event;
-pub(crate) use idle::special as special_host_key;
-pub(crate) use step::{command_loop_step, finish, reset};
-pub(crate) use turn::command_loop_prologue;
+pub(crate) use step::{command_loop_read, command_loop_step, command_turn, finish, reset};
+pub(crate) use turn::{command_loop_prologue, command_loop_recover};
 pub(crate) use stream::{MAIN, Reads, Store, StreamId, Streams};
 use stream::Act;
 
@@ -79,8 +78,13 @@ impl Vm {
     /// Whether a Lisp unread queue holds an event, for the host's loop:
     /// `read_char`'s first sources (`take_queued`), read with no Lisp.
     pub fn unread_pending(&mut self) -> bool {
-        [Known::UnreadPostInputMethodEvents, Known::UnreadCommandEvents, Known::UnreadInputMethodEvents]
-            .into_iter().any(|name| get(self, name) != Value::NIL)
+        unread_queues_pending(self)
+    }
+    /// Clear Lisp's unread input queues (keyboard.c `command_loop_1` on `C-g`).
+    pub fn clear_unread_events(&mut self) {
+        for name in UNREAD_QUEUES {
+            let _ = put_raw(self, name, Value::NIL);
+        }
     }
     /// The selected window's buffer made current, as the command loop
     /// makes it before a command.
@@ -149,10 +153,22 @@ impl Vm {
     }
 }
 
-impl Vm {
-    pub(crate) fn unread_before_owner_input(&mut self) -> bool {
-        self.deferred_event.is_some() || read_char::unread_p(self)
-    }
+const UNREAD_QUEUES: [Known; 3] = [
+    Known::UnreadPostInputMethodEvents,
+    Known::UnreadCommandEvents,
+    Known::UnreadInputMethodEvents,
+];
+
+/// Whether the unread queue NAME holds a cons cell (`pop` only consumes cons
+/// cells, matching GNU keyboard.c's `CONSP` checks).
+fn unread_queue_pending(vm: &mut Vm, name: Known) -> bool {
+    let value = get(vm, name);
+    crate::prim::Leaf::new(vm).pair(value).is_some()
+}
+
+/// Whether any Lisp unread queue holds a queued event cons cell.
+pub(super) fn unread_queues_pending(vm: &mut Vm) -> bool {
+    UNREAD_QUEUES.into_iter().any(|name| unread_queue_pending(vm, name))
 }
 
 /// A step of the reader: `Err(())` when an escape waits in
@@ -396,9 +412,6 @@ impl Args {
     pub(super) fn one(a: Value) -> Self {
         Self { values: [a, Value::NIL], count: 1 }
     }
-    pub(super) fn two(a: Value, b: Value) -> Self {
-        Self { values: [a, b], count: 2 }
-    }
 }
 
 /// Run BODY in a fresh non-command busy scope (first `C-g` queues as key 7;
@@ -415,16 +428,6 @@ pub(crate) fn non_command_scope<'b, T>(
     outcome
 }
 
-/// The function NAME called on the arguments ARGS gives, its value dropped.
-fn call_named<'b, A: crate::brand::Plain>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, name: Known, a: A,
-    args: impl FnOnce(&mut Vm, A) -> Args + Copy + 'static) -> Done<()> {
-    let frame = m.leaf(a, move |vm, a| {
-        let Args { values: [first, second], count } = args(vm, a);
-        let call = [vm.known_symbol(name), first, second];
-        vm.root_frame(&call[..=count])
-    });
-    call_to(m, gc, frame, None)
-}
 /// `call` with the variables NAMES bound to the values BIND gives, as `let`
 /// binds them, around the call.
 fn call_bound<'b, A: crate::brand::Plain + Copy>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, at: usize, names: &'static [&'static str], a: A,

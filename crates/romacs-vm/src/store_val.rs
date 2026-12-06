@@ -387,12 +387,16 @@ impl<'a> StoreKeyReader<'a> {
         }
         let bit = romacs_store::props::key_bit(self.key);
         let exact = romacs_store::props::key_is_exact_bit(self.key);
+        let keyed = |s: &PropSet<StoreVal>| exact || s.get(self.key).is_some();
+        // A read behind the last stretch is a backward scan's: its stretch
+        // reaches back to the key's run before it, so the next reads hit it.
         let next_unset = |until: usize| {
-            self.cached.set((byte, until, None));
-            if let Some((cell, epoch)) = self.shared_unset { cell.set((epoch, byte, until)); }
+            let from = if byte < start { self.runs.find_last_in(0..byte, bit, keyed).map_or(0, |(r, _)| r.end) } else { byte };
+            self.cached.set((from, until, None));
+            if let Some((cell, epoch)) = self.shared_unset { cell.set((epoch, from, until)); }
             until
         };
-        match self.runs.find_first_in(byte..len, bit, |s| exact || s.get(self.key).is_some()) {
+        match self.runs.find_first_in(byte..len, bit, keyed) {
             None => next_unset(usize::MAX),
             Some((r, _)) if r.start > byte => next_unset(r.start),
             Some((r, set)) => {
@@ -809,5 +813,48 @@ mod tests {
         vm.eval_source_raw("(progn (setq str-s nil str-sub nil str-uk nil) (garbage-collect))").unwrap();
         assert_eq!(vm.store_pool.live_slots(), 0);
         assert_eq!(vm.store_pool.allocated_slots(), 0);
+    }
+
+    /// A warm reader, read forward and backward in any order, answers what
+    /// a fresh one does and each byte's own property: an unset stretch it
+    /// remembers, widened back on a backward read, holds no value.
+    #[test]
+    fn a_warm_reader_reads_what_the_runs_hold() {
+        let mut vm = Vm::new();
+        let keys = ["face", "syntax-table", "x"].map(|name| crate::properties::Key::of(vm.intern(name)).unwrap());
+        let mut seed = 11u64;
+        let mut next = |n: usize| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) as usize % n
+        };
+        for round in 0..60 {
+            let mut runs = Runs::new(600, PropSet::default());
+            let mut values = vec![[None; 3]; 600];
+            for write in 0..round * 3 {
+                let (start, key) = (next(500), next(3));
+                let end = start + 1 + next(8);
+                let value = (next(4) != 0).then(|| if next(5) == 0 { Value::NIL } else { Value::fixnum(i64::from(write)).unwrap() });
+                match value {
+                    Some(value) => { let held = vm.intern_store_val(value); runs.put_props(start..end, &[(store_key(keys[key]), held, Typed::None)]); }
+                    None => { runs.remove_props(start..end, &[store_key(keys[key])]); }
+                }
+                for row in &mut values[start..end] {
+                    row[key] = value;
+                }
+            }
+            for (k, key) in keys.into_iter().enumerate() {
+                let reader = StoreKeyReader::new(&runs, &vm.store_pool, key);
+                for at in [599, 0, 300, 600, 599].into_iter().chain(0..610).chain((0..610).rev()) {
+                    let value = values.get(at).and_then(|row| row[k]);
+                    let fresh = StoreKeyReader::new(&runs, &vm.store_pool, key);
+                    let until = reader.unset_until(at);
+                    assert_eq!(reader.get(at), value, "round {round}, key {k} at {at}");
+                    assert_eq!(fresh.get(at), value, "round {round}, key {k} at {at}, fresh");
+                    assert_eq!(until, fresh.unset_until(at), "round {round}, key {k} unset from {at}");
+                    assert_eq!(until == at, value.is_some(), "round {round}, key {k} unset from {at}");
+                    assert!(values[at.min(600)..until.min(600)].iter().all(|row| row[k].is_none()), "round {round}, key {k} unset from {at} until {until}");
+                }
+            }
+        }
     }
 }

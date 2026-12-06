@@ -31,9 +31,11 @@ fn lifecycle_matches_gnus_profiler_tests() {
 /// vectors of `profiler-max-stack-depth' innermost-first frames. The loop
 /// runs for CPU time: a sample counts only on a CPU, so wall time on a
 /// loaded host would take too few. A second of it outlasts a spell of the
-/// sampler sharing the thread's CPU, when it sees nothing.
+/// sampler sharing the thread's CPU, when it sees nothing. That CPU time
+/// is the process's (`get-internal-run-time'), so the test runs alone.
 #[test]
 fn cpu_log_records_the_running_backtrace() {
+    if !crate::alone_tests::in_child() { return; }
     let mut vm = Vm::new();
     let source = r#"
       (progn
@@ -258,11 +260,13 @@ fn romacs_instructions_counts_the_threads_work() {
 }
 
 /// `romacs-native-stack-room' is the evaluating thread's remaining native
-/// stack: less inside a nested Lisp recursion than at its top.
+/// stack: less inside a nested Lisp recursion (macro expansions, each a
+/// nested engine; `eval' runs in its caller's) than at its top.
 #[test]
 fn romacs_native_stack_room_shrinks_inside_recursion() {
     let mut vm = Vm::new();
-    let source = "(progn (defun room-at (n) (if (= n 0) (romacs-native-stack-room) (eval (list 'room-at (1- n)))))
+    let source = "(progn (defmacro room-at-m (n) (if (= n 0) (romacs-native-stack-room) (macroexpand (list 'room-at-m (1- n)))))
+                    (defun room-at (n) (macroexpand (list 'room-at-m n)))
                     (let ((top (romacs-native-stack-room)) (deep (room-at 40))) (list (integerp top) (< deep top))))";
     assert_eq!(eval(&mut vm, source), "(t t)");
 }

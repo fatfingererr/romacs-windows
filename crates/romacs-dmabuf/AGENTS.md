@@ -29,7 +29,8 @@ into a texture Romacs owns. The one home of these Vulkan calls.
 - `cargo test --offline -p romacs-display-runtime --lib browser_frames`:
   the import thread over a socketpair, and against the real helper (build
   `romacs-browser` into the same target first; CEF at `/usr/lib/cef`; X11
-  with `ROMACS_TEST_XVFB`), a page's colour read back from its surface.
+  with `ROMACS_TEST_XVFB`), a page's colour read back from its surface,
+  and a `<select>` list drawn over it and gone once closed.
 
 ## Traps
 - The `testing` feature's exporter fills the image through wgpu; a buffer

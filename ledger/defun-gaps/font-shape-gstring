@@ -1,1 +1,14 @@
 Pending compatibility work: lane builtins-b (fonts, coding, images, system, processes, threads, bytecode, internals)
+called: lisp/composite.el compose-gstring-for-dotted-circle
+called: lisp/composite.el compose-gstring-for-graphic
+called: lisp/language/burmese.el top-level
+called: lisp/language/cham.el top-level
+called: lisp/language/hebrew.el hebrew-shape-gstring
+called: lisp/language/khmer.el top-level
+called: lisp/language/korean.el top-level
+called: lisp/language/lao-util.el lao-composition-function
+called: lisp/language/misc-lang.el arabic-shape-gstring
+called: lisp/language/misc-lang.el egyptian-shape-grouping
+called: lisp/language/misc-lang.el top-level
+called: lisp/language/sinhala.el top-level
+called: lisp/language/thai-util.el thai-composition-function

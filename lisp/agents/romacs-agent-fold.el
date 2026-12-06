@@ -3,8 +3,8 @@
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
 ;;; Commentary:
-;; Background worker folding of long journals, lazy session loading
-;; (`romacs-agent-load-session'), startup restoration, and relay attachment.
+;; Lazy session loading (`romacs-agent-load-session'), startup restoration,
+;; quiet-session watching, and relay attachment.
 
 ;;; Code:
 
@@ -14,123 +14,13 @@
 (require 'romacs-agent)
 (require 'romacs-agent-kept)
 (require 'romacs-agent-queue)
-(require 'romacs-agent-writer)
-
-(declare-function romacs-agent-events-p "romacs-agent-events" (session))
-(declare-function romacs-agent-events-over-p "romacs-agent-events" (session from limit))
-
-;;; A long journal folded aside
-
-(declare-function isolate-spawn "isolate" (function &rest args))
-(declare-function isolate-on-done "isolate" (future callback))
-(declare-function isolate-await "isolate" (future &optional timeout))
-(declare-function isolate-main-p "isolate" ())
-
-(defcustom romacs-agent-fold-bytes 1048576
-  "A recorded session with more than this of its journal to fold, past
-the kept state this build reads or from its start, is folded by a worker
-VM instead of the editor's: tens of megabytes fold for many seconds.  nil
-folds every journal in the editor."
-  :type '(choice (const :tag "Always in the editor" nil) integer)
-  :group 'romacs-agent)
-
-(defcustom romacs-agent-fold-jobs (max 4 (- (num-processors) 4))
-  "How many journals worker VMs fold at once: by default all but four of
-this machine's processors, at least four."
-  :type 'natnum
-  :group 'romacs-agent)
-
-(defvar romacs-agent--folding (make-hash-table :test #'equal)
-  "The id of each session a worker VM folds now or will, to (SESSION .
-MANIFEST).")
-
-(defvar romacs-agent--fold-queue nil
-  "The folds waiting for a worker, each (SESSION . MANIFEST), in order.")
-
-(defvar romacs-agent--fold-running 0
-  "How many fold jobs workers run now.")
-
-(defconst romacs-agent--fold-batch '(8 . 33554432)
-  "How much one fold job takes: (SESSIONS . BYTES), at most SESSIONS and,
-past its first, journals of at most BYTES in all.  Each job costs the
-editor a worker's start and end, a few hundred milliseconds under load.")
-
-(defvar romacs-agent--fold-loading nil
-  "Sessions a worker folded, waiting to load on here, each (SESSION
-MANIFEST FAILURE), FAILURE why its job failed, or nil.")
-
-(defvar romacs-agent--fold-load-timer nil
-  "The timer of the next `romacs-agent--fold-load-step', or nil.")
-
-(defvar romacs-agent--fold-here nil
-  "Non-nil while every journal is folded in this VM: a restore that ends
-at once (`romacs-agent-restore').")
-
-(defun romacs-agent--fold-aside-p (session from)
-  "Whether a worker VM folds SESSION's records from place FROM, where its
-kept state ends (nil: its start): more than `romacs-agent-fold-bytes' of
-them are left to read."
-  (and romacs-agent-fold-bytes (not romacs-agent--fold-here)
-       (fboundp 'isolate-spawn) (isolate-main-p)
-       (if (romacs-agent-events-p session) (romacs-agent-events-over-p session from romacs-agent-fold-bytes)
-         (> (- (or (file-attribute-size (file-attributes (expand-file-name "journal.jsonl" (romacs-agent-dir session))))
-                   0)
-               (or from 0))
-            romacs-agent-fold-bytes))))
-
-(defun romacs-agent--fold-aside (session manifest)
-  "Have a worker VM fold SESSION's journal and write its kept state;
-SESSION, made from MANIFEST, loads on from it once that is done
-\(`romacs-agent--folded').  Until then it is known, unattached, its
-journal unread here: with no supervisor listening, in the state its
-loading on will give it (`romacs-agent--unsupervised'), not the one it
-was kept in mid-turn."
-  (puthash (romacs-agent-id session) (cons session manifest) romacs-agent--folding)
-  (unless (romacs-agent--supervisor-listens-p session) (romacs-agent--unsupervised session))
-  (setq romacs-agent--fold-queue (append romacs-agent--fold-queue (list (cons session manifest))))
-  (romacs-agent--fold-next))
-
-(defun romacs-agent--fold-next ()
-  "Give waiting folds to worker VMs, a batch a job
-\(`romacs-agent--fold-batch'), while fewer than `romacs-agent-fold-jobs'
-run."
-  (while (and romacs-agent--fold-queue (< romacs-agent--fold-running (max 1 romacs-agent-fold-jobs)))
-    (let ((batch nil) (bytes 0) (size nil))
-      ;; A journal past the bound goes alone, as a batch's first.
-      (while (and romacs-agent--fold-queue (< (length batch) (car romacs-agent--fold-batch))
-                  ;; One something waits for goes alone, and first.
-                  (not (and batch (or (gethash (romacs-agent-id (car (car batch))) romacs-agent--fold-waiters)
-                                      (gethash (romacs-agent-id (car (car romacs-agent--fold-queue))) romacs-agent--fold-waiters))))
-                  (setq size (or (file-attribute-size
-                                  (file-attributes (expand-file-name "journal.jsonl"
-                                                                     (romacs-agent-dir (car (car romacs-agent--fold-queue))))))
-                                 0))
-                  (or (null batch) (<= (+ bytes size) (cdr romacs-agent--fold-batch))))
-        (push (pop romacs-agent--fold-queue) batch)
-        (cl-incf bytes size))
-      (setq batch (nreverse batch))
-      (cl-incf romacs-agent--fold-running)
-      (let ((future (condition-case err
-                        (isolate-spawn 'romacs-agent--fold-job (mapcar (lambda (entry) (romacs-agent-dir (car entry))) batch)
-                                       ;; All a fold loads: a worker that loads more is
-                                       ;; ended after its job, which waits for its exit.
-                                       :name "romacs-agent fold" :require '(romacs-agent cl-extra help-mode)
-                                       ;; Every driver: a session's records may be of
-                                       ;; more than one harness (`romacs-agent-switch-harness').
-                                       :bindings (romacs-agent--fold-bindings (mapcar #'car romacs-agent--drivers)))
-                      (error (list 'error err)))))
-        (if (eq (car-safe future) 'error)
-            (romacs-agent--folded batch future)
-          (isolate-on-done future (lambda (done) (romacs-agent--folded batch done))))))))
 
 (defvar romacs-agent--fold-drivers nil
-  "The driver sources the editor gives a background journal reader.")
+  "The driver sources the editor gives a background worker.")
 
 (defun romacs-agent--fold-bindings (&optional harnesses)
-  "This editor's values of the agents' options, which a worker's fold reads
-as the editor's own would (an approval policy, its preambles); one no
-worker can be given, a function made here, is left out.  HARNESSES names
-the drivers the worker will use to decode records, when it reads any."
+  "This editor's values of the agents' options for worker VMs.
+HARNESSES names the drivers the worker will use to decode records."
   (let ((options
          (cl-loop for (symbol kind) in (get 'romacs-agent 'custom-group)
                   when (and (eq kind 'custom-variable) (boundp symbol)
@@ -139,183 +29,6 @@ the drivers the worker will use to decode records, when it reads any."
     (if harnesses
         (cons (cons 'romacs-agent--fold-drivers (romacs-agent--driver-sources harnesses)) options)
       options)))
-
-(defun romacs-agent--fold-job (dirs)
-  "In a worker VM: fold the journals of the sessions recorded in DIRS and
-write their kept states.  The seqs they are kept at, each or nil."
-  (let ((load-path load-path))
-    (romacs-agent--load-driver-sources romacs-agent--fold-drivers)
-    (mapcar #'romacs-agent--fold-one dirs)))
-
-(defun romacs-agent--fold-one (dir)
-  "Fold the journal of the session recorded in DIR and write its kept
-state.  The seq it is kept at, or nil."
-  (when-let* ((manifest (romacs-agent--read-json (expand-file-name "manifest.json" dir)))
-              (session (romacs-agent--of-manifest dir manifest)))
-    ;; A worker folds one journal after another: nothing of one stays.
-    (let ((romacs-agent--sessions (make-hash-table :test #'equal))
-          (romacs-agent--kept (make-hash-table :test #'eq :weakness 'key))
-          (romacs-agent-event-functions nil))
-      (puthash (romacs-agent-id session) session romacs-agent--sessions)
-      (romacs-agent--read-journal session (lambda (record) (romacs-agent--record session record))
-                                  (romacs-agent--restore-kept session))
-      (romacs-agent--keep session)
-      (gethash session romacs-agent--kept))))
-
-(defun romacs-agent--folded (batch done)
-  "A worker's fold of BATCH, (SESSION . MANIFEST) entries, ended, DONE its
-future (or (error ERR) when none started): its sessions load on here from
-the kept states it wrote, a turn's worth at a time."
-  (cl-decf romacs-agent--fold-running)
-  (let ((failure (if (eq (car-safe done) 'error)
-                     ;; No worker could start: folded here, as with none.
-                     (list 'no-worker (error-message-string (cadr done)))
-                   (condition-case err (progn (isolate-await done) nil) (error (error-message-string err))))))
-    (setq romacs-agent--fold-loading
-          (append romacs-agent--fold-loading (mapcar (lambda (entry) (list (car entry) (cdr entry) failure)) batch))))
-  (romacs-agent--fold-next)
-  (romacs-agent--fold-load-soon))
-
-(defun romacs-agent--fold-load-soon ()
-  "Load on the folded sessions waiting from the command loop, one timer
-for all."
-  (unless romacs-agent--fold-load-timer
-    (setq romacs-agent--fold-load-timer (run-at-time 0 nil #'romacs-agent--fold-load-step))))
-
-(defun romacs-agent--fold-load-step ()
-  "Load on folded sessions, `romacs-agent--restore-turn' seconds of them;
-the rest a turn later.  Run by its timer alone (`romacs-agent--fold-load-soon')."
-  (setq romacs-agent--fold-load-timer nil)
-  (let ((until (+ (float-time) romacs-agent--restore-turn)))
-    (while (when-let* ((entry (pop romacs-agent--fold-loading)))
-             (apply #'romacs-agent--folded-one entry)
-             (< (float-time) until))))
-  (if romacs-agent--fold-loading (romacs-agent--fold-load-soon) (romacs-agent--restore-finish)))
-
-(defconst romacs-agent--fold-retries 2
-  "How many times a fold that kept no state is given to a worker again
-before its session is said unfolded.")
-
-(defvar romacs-agent--fold-tries (make-hash-table :test #'equal)
-  "Each session id whose fold kept no state to the times it was retried.")
-
-(defvar romacs-agent--fold-waiters (make-hash-table :test #'equal)
-  "Each session id a worker folds to the functions waiting for its fold,
-oldest first (`romacs-agent--when-folded').")
-
-(defvar romacs-agent--fold-parked (make-hash-table :test #'equal)
-  "Each session id a worker folds to the messages sent to it meanwhile,
-waiting in its queue for the fold (`romacs-agent-send').")
-
-(defun romacs-agent--folded-one (session manifest failure)
-  "SESSION, made from MANIFEST, folded by a worker (FAILURE, why its job
-failed, or nil): it loads on from the kept state written, and what waits
-for it goes on.  With none kept, it is given to a worker again, a few
-times (`romacs-agent--fold-retries'), then said unfolded: a long journal
-is folded here only when no worker could start (FAILURE `no-worker').
-One that cannot be loaded on is said unfolded too, and what waits for it
-is dropped: nothing goes on from a state its records did not make."
-  ;; One acted on meanwhile was folded here already (`romacs-agent--fold-now').
-  (when (and (eq (car (gethash (romacs-agent-id session) romacs-agent--folding)) session)
-             (eq (gethash (romacs-agent-id session) romacs-agent--sessions) session))
-    (let* ((id (romacs-agent-id session)) (from (romacs-agent--restore-kept session)))
-      (cond
-       ((or from (eq (car-safe failure) 'no-worker))
-        (remhash id romacs-agent--folding)
-        (remhash id romacs-agent--fold-tries)
-        (when from (setf (romacs-agent-journal-start session) from))
-        (if-let* ((unread (condition-case err (progn (romacs-agent--load-rest session manifest) nil)
-                            (error (format "loading it: %s" (error-message-string err))))))
-            (romacs-agent--fold-failed session unread)
-          (romacs-agent--fold-waited session)))
-       ((< (gethash id romacs-agent--fold-tries 0) romacs-agent--fold-retries)
-        (puthash id (1+ (gethash id romacs-agent--fold-tries 0)) romacs-agent--fold-tries)
-        (setq romacs-agent--fold-queue (cons (cons session manifest) romacs-agent--fold-queue))
-        (romacs-agent--fold-next))
-       (t
-        (remhash id romacs-agent--folding)
-        (remhash id romacs-agent--fold-tries)
-        (romacs-agent--fold-failed session failure))))))
-
-(defun romacs-agent--fold-failed (session failure)
-  "SESSION's records were not read (FAILURE why, or nil): what waits for
-its fold is dropped, never called, and SESSION says so."
-  (let* ((id (romacs-agent-id session))
-         (waiting (length (gethash id romacs-agent--fold-waiters))))
-    (remhash id romacs-agent--fold-waiters)
-    ;; Its messages dropped with them, out of its queue, but its
-    ;; user's: accepted, they wait, kept, for a load that reads it.
-    (let ((kept 0))
-      (dolist (item (gethash id romacs-agent--fold-parked))
-        (if (romacs-agent-item-user item) (cl-incf kept) (romacs-agent--dequeue session item)))
-      (remhash id romacs-agent--fold-parked)
-      (romacs-agent--raise session (list :type 'error
-                                         :text (format "Its records could not be read by a worker (%s): %s%s"
-                                                       (or failure "it kept no state")
-                                                       (if (> waiting 0) (format "%d action(s) on it dropped" waiting)
-                                                         "it is left unread")
-                                                       (if (> kept 0)
-                                                           (format "; %d message(s) of its user wait in its queue for a load that reads it" kept)
-                                                         "")))))))
-
-(defun romacs-agent--fold-waited (session)
-  "What waits for SESSION's fold goes on, oldest first; an error in one
-is said on SESSION."
-  (let ((thens (gethash (romacs-agent-id session) romacs-agent--fold-waiters)))
-    (remhash (romacs-agent-id session) romacs-agent--fold-waiters)
-    (dolist (then thens)
-      (condition-case err (funcall then)
-        (error (romacs-agent--raise session (list :type 'error :text (error-message-string err))))))))
-
-(defun romacs-agent--folding-p (session)
-  "Whether a worker VM folds SESSION still (`romacs-agent--fold-aside')."
-  (eq (car (gethash (romacs-agent-id session) romacs-agent--folding)) session))
-
-(defun romacs-agent--when-folded (sessions then)
-  "Call THEN once no worker VM folds any of SESSIONS (a session or a list)
-any more: at once when none does.  A fold waited for goes first, alone
-in its job.  An action on a session is never made before its fold, nor
-by folding a long journal here."
-  (if-let* ((session (seq-find #'romacs-agent--folding-p (ensure-list sessions))))
-      (let ((id (romacs-agent-id session)))
-        (puthash id (append (gethash id romacs-agent--fold-waiters)
-                            (list (lambda () (romacs-agent--when-folded sessions then))))
-                 romacs-agent--fold-waiters)
-        (when-let* ((entry (assq session romacs-agent--fold-queue)))
-          (setq romacs-agent--fold-queue (cons entry (delq entry romacs-agent--fold-queue)))
-          (romacs-agent--fold-next)))
-    (funcall then)))
-
-(defun romacs-agent--fold-now (session)
-  "SESSION, when a worker folds it still, folded here at once: something
-acts on it at once (a line written, a launch), which its folded state must
-come before.  What the worker answers later is let go.  An action waits
-for the worker instead (`romacs-agent--when-folded'), so this reads on
-only from the state a worker kept, `romacs-agent-fold-bytes' of it at
-most; past that, as a restore that ends at once does
-\(`romacs-agent-restore'), it folds the journal here, and says so in the
-usage log."
-  (when-let* ((entry (gethash (romacs-agent-id session) romacs-agent--folding))
-              ((eq (car entry) session)))
-    (let ((bounded (and (not romacs-agent--fold-here)
-                        (romacs-agent--restore-kept session (and (romacs-agent--fold-aside-p session 0) romacs-agent-fold-bytes)))))
-      (remhash (romacs-agent-id session) romacs-agent--folding)
-      (setq romacs-agent--fold-queue (cl-remove session romacs-agent--fold-queue :key #'car)
-            romacs-agent--fold-loading (cl-remove session romacs-agent--fold-loading :key #'car))
-      (if (and (integerp bounded) (not (romacs-agent--fold-aside-p session bounded)))
-          (setf (romacs-agent-journal-start session) bounded)
-        (unless romacs-agent--fold-here
-          (when (fboundp 'romacs-usage-log-note)
-            (romacs-usage-log-note "agent-fold-on-main" :session (romacs-agent-id session))))
-        (when-let* ((from (if (integerp bounded) bounded (romacs-agent--restore-kept session))))
-          (setf (romacs-agent-journal-start session) from)))
-      (romacs-agent--load-rest session (cdr entry))
-      (romacs-agent--fold-waited session)
-      (romacs-agent--restore-finish))))
-
-(defun romacs-agent--fold-all-now ()
-  "Every session a worker folds still, folded here at once."
-  (dolist (entry (hash-table-values romacs-agent--folding)) (romacs-agent--fold-now (car entry))))
 
 ;;;###autoload
 (defvar romacs-agent-restored-hook nil
@@ -581,12 +294,15 @@ query for those in SQLite, a journal's size for the others."
                                    most-positive-fixnum
                                  (or (gethash "seq" status) 0))
                             ends))
-                  ((romacs-agent-events-p (romacs-agent--quiet-session dir))
-                   (push id in-sqlite))
-                  (t (puthash id (romacs-agent--journal-end (romacs-agent--quiet-session dir)) ends)))))
+                  ;; Its store not read: not looked at until it is.
+                  (t (ignore-error romacs-agent-store-unread
+                       (if (romacs-agent-events-p (romacs-agent--quiet-session dir)) (push id in-sqlite)
+                         (puthash id (romacs-agent--journal-end (romacs-agent--quiet-session dir)) ends)))))))
              romacs-agent--quiet)
-    (when in-sqlite
-      (pcase-dolist (`(,id . ,end) (romacs-agent-events-ends in-sqlite)) (puthash id end ends)))
+    ;; Past SQLite's records, an old chat resumed writes its journal.
+    (pcase-dolist (`(,id . ,end) (and in-sqlite (romacs-agent-events-ends in-sqlite)))
+      (let ((journal (expand-file-name "journal.jsonl" (expand-file-name id (romacs-agent--state-root)))))
+        (puthash id (max end (1+ (or (romacs-agent-store--last-seq journal) 0))) ends)))
     ends))
 
 (defun romacs-agent--quiet-tick ()
@@ -645,7 +361,7 @@ opens."
    ((not (eq romacs-agent--restored romacs-agent--sessions)) (romacs-agent-restore))
    ;; A session recorded since is known as a restore knows one: its
    ;; watches, missed wakes and the rest (`romacs-agent-restored-hook').
-   ((let ((romacs-agent--fold-here t)) (romacs-agent--load-new)) (run-hooks 'romacs-agent-restored-hook))))
+   ((romacs-agent--load-new) (run-hooks 'romacs-agent-restored-hook))))
 
 (declare-function romacs-startup-progress "animate.rs" (stage &optional label state))
 
@@ -673,7 +389,7 @@ waits for no step.")
   "Know every recorded session, and attach to those whose supervisor runs.
 A server runs this at its start, so sessions survive it; a restore
 `romacs-agent-restore-soon' began ends here, at once."
-  (let ((pending romacs-agent--restore-pending) (romacs-agent--fold-here t) (unread nil))
+  (let ((pending romacs-agent--restore-pending) (unread nil))
     ;; Its tail tells what loads now, late loads too: once.
     (setq romacs-agent--restore-pending nil romacs-agent--restoring nil romacs-agent--late-loads nil)
     (if pending (mapc #'romacs-agent--restore-load pending)
@@ -682,7 +398,6 @@ A server runs this at its start, so sessions survive it; a restore
     (if unread
         ;; Not restored: the store read, it goes on (`romacs-agent--restore-later').
         (romacs-agent--restore-later)
-      (romacs-agent--fold-all-now)
       (romacs-agent--restore-tail)
       (when pending (romacs-agent--restore-progress 'done)))))
 
@@ -704,9 +419,9 @@ start, so sessions survive it."
     (pcase (condition-case err (pcase-let ((`(,dirs . ,quick) (romacs-agent--start-choice)))
                                  (cons 'chosen (romacs-agent--to-load dirs quick)))
              ;; Not chosen: no start under way, so the next view's asks again.
-             ;; The store not read yet (the writer making it again for this
-             ;; build) is no rows unknown: chosen once it is, never every
-             ;; session loaded as unlisted.
+             ;; A session's queue not read (an I/O error) is no rows
+             ;; unknown: chosen once it is, never every session loaded as
+             ;; unlisted.
              (romacs-agent-store-unread
               (setq romacs-agent--restoring nil romacs-agent--rows-seen nil)
               (romacs-agent--restore-later)
@@ -720,8 +435,6 @@ start, so sessions survive it."
       ;; Its tail waits for sessions loaded earlier and folded aside still.
       (`(chosen . ,_) (romacs-agent--restore-finish)))))
 
-(defvar romacs-agent-store-readable-hook)
-
 (defvar romacs-agent--restore-retry nil
   "The timer trying a start's restore again, held by an unread store.")
 
@@ -729,18 +442,14 @@ start, so sessions survive it."
   "Seconds after which a restore an unread store held is tried again.")
 
 (defun romacs-agent--restore-later ()
-  "Restore once the store is read: when its writer says so, or, a read
-that failed for a moment having no writer to answer it, a while later,
-whichever comes first."
-  (add-hook 'romacs-agent-store-readable-hook #'romacs-agent--restore-when-readable)
+  "Restore a while later: a read that failed for a moment goes again."
   (unless (timerp romacs-agent--restore-retry)
     (setq romacs-agent--restore-retry
           (run-at-time romacs-agent--restore-retry-after nil #'romacs-agent--restore-when-readable))))
 
 (defun romacs-agent--restore-when-readable ()
-  "The store is read now, or a while has passed: the start's restore it
-held goes on, once, unless one ran meanwhile."
-  (remove-hook 'romacs-agent-store-readable-hook #'romacs-agent--restore-when-readable)
+  "A while has passed: the start's restore an unread store held goes on,
+once, unless one ran meanwhile."
   (when (timerp romacs-agent--restore-retry) (cancel-timer romacs-agent--restore-retry))
   (setq romacs-agent--restore-retry nil)
   (unless (or romacs-agent--restoring romacs-agent--restore-pending
@@ -768,16 +477,12 @@ on."
 known as a restore knows them once they have (`romacs-agent-restored-hook').")
 
 (defun romacs-agent--restore-finish ()
-  "A `romacs-agent-restore-soon' with nothing left to load, nor folded
-aside, ends: its tail runs, and its progress says done.  Sessions loaded
-after it ended are known as it knows them: its hook runs again."
-  (when (and romacs-agent--late-loads (not romacs-agent--restoring) (null romacs-agent--restore-pending)
-             ;; Their records read: a worker folding one still calls this.
-             (zerop (hash-table-count romacs-agent--folding)))
+  "Finish `romacs-agent-restore-soon' once nothing is left to load."
+  (when (and romacs-agent--late-loads (not romacs-agent--restoring) (null romacs-agent--restore-pending))
     (setq romacs-agent--late-loads nil)
     (run-hooks 'romacs-agent-restored-hook))
   (when romacs-agent--restoring
-    (if (or romacs-agent--restore-pending (> (hash-table-count romacs-agent--folding) 0))
+    (if romacs-agent--restore-pending
         (romacs-agent--restore-progress 'running)
       (setq romacs-agent--restoring nil)
       (romacs-agent--restore-tail)
@@ -785,8 +490,7 @@ after it ended are known as it knows them: its hook runs again."
 
 (defun romacs-agent--restore-progress (status)
   "Say where a `romacs-agent-restore-soon' is, its STATUS `running' or `done'."
-  (let ((done (max 0 (- romacs-agent--restore-count (length romacs-agent--restore-pending)
-                        (hash-table-count romacs-agent--folding)))))
+  (let ((done (max 0 (- romacs-agent--restore-count (length romacs-agent--restore-pending)))))
     (romacs-startup-progress 'agents (format "Agent sessions %d/%d" done romacs-agent--restore-count)
                              (list :status status :done done :of romacs-agent--restore-count))))
 
@@ -805,7 +509,6 @@ supervisor listens (one a start left a row, quiet: its first use)."
   "Attach SESSION when it is detached and its supervisor listens."
   (when (and (romacs-agent-p session) (eq (romacs-agent-state session) 'detached) (not (romacs-agent-cancelled session))
              (not (process-live-p (romacs-agent-connection session)))
-             (not (gethash (romacs-agent-id session) romacs-agent--folding))
              (file-exists-p (romacs-agent-host-socket session)))
     (remhash session romacs-agent--reattaching)
     (romacs-agent--attach session 0)))

@@ -311,7 +311,7 @@ as rows come above."
         (cl-letf (((symbol-function 'input-pending-p) (lambda (&rest _) t)))
           (dotimes (n 2)
             (romacs-list-rows--turn (current-buffer))
-            (should (= (plist-get romacs-list-rows--ends :rows) (+ first (* (1+ n) romacs-list-rows--slice))))))
+            (should (= (plist-get romacs-list-rows--ends :rows) (+ first (* (1+ n) romacs-list-rows-slice))))))
         (romacs-list-rows--turn (current-buffer))
         (romacs-list-rows-tests--same (buffer-string) rows)))))
 
@@ -328,7 +328,7 @@ as rows come above."
                                            (if (= (setq calls (1+ calls)) 3) (signal 'quit nil) (apply insert args)))))
                                 (call-interactively #'romacs-list-rows-last))
                             (quit 'quit))))
-        (should (= (plist-get romacs-list-rows--ends :rows) (length (romacs-list-rows-tests--ids)) (+ first (* 2 romacs-list-rows--slice))))
+        (should (= (plist-get romacs-list-rows--ends :rows) (length (romacs-list-rows-tests--ids)) (+ first (* 2 romacs-list-rows-slice))))
         (should (= (get-text-property marker 'romacs-list-id) 3))
         (should (eq buffer-undo-list t))
         (should-not (buffer-modified-p))
@@ -536,7 +536,7 @@ as rows come above."
                (lambda (rows &rest more) (push (length rows) sizes) (apply insert rows more))))
       (romacs-list-rows-tests--with source
         (romacs-list-rows-grow)
-        (should (<= (apply #'max sizes) romacs-list-rows--slice))
+        (should (<= (apply #'max sizes) romacs-list-rows-slice))
         (romacs-list-rows-tests--same (buffer-string) rows)))))
 
 (ert-deftest romacs-list-rows-a-limit-of-none ()

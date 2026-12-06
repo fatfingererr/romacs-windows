@@ -53,17 +53,19 @@ impl Vm {
     }
     /// Why this VM cannot be captured, or Ok when it can.
     pub fn world_quiescent(&self) -> Result<(), String> {
-        let checks: [(&str, bool); 39] = [
+        let checks: [(&str, bool); 40] = [
             ("stack", self.mutator.stack.is_empty()),
             ("site_leaf", self.mutator_rest.site_leaf == (0, 0)),
             ("images", self.images.is_empty()),
             ("dynamic", self.mutator.dynamic.is_empty()),
+            // Each cursor is held by a binding, so none is open at rest.
+            ("map_cursors", self.map_cursors.is_empty()),
             ("eval_depth", self.mutator.eval_depth == 0),
             ("entries", self.mutator.entries == 0),
             ("external_roots", self.mutator.external_roots.is_empty()),
             ("suspended", self.mutator_rest.suspended.is_empty()),
             ("frames", self.mutator_rest.frames.is_empty()),
-            ("owner_turns", self.owner_turns.parked.is_empty() && self.owner_turns.spare.is_empty()),
+            ("owner_turns", self.owner_turns.none_parked() && self.owner_turns.spare.is_empty()),
             ("signal_handlers", self.mutator.signal_handlers.is_empty()),
             ("propagated_escape", self.mutator.propagated_escape.is_none()),
             ("reads", self.reads.idle()), // no key read in progress (command_loop)

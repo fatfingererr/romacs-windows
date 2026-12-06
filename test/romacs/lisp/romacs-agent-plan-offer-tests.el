@@ -32,7 +32,6 @@
      (let* ((romacs-agent--sessions (make-hash-table :test #'equal))
             (romacs-agent--children (make-hash-table :test #'equal))
             (romacs-agent-log--chats (make-hash-table :test #'equal))
-            (romacs-agent-writer-queued nil)
             (romacs-agent-board-source romacs-agent-log-local)
             (romacs-agent-event-functions nil)
             (romacs-agent-loaded-functions nil)
@@ -70,7 +69,6 @@
     (romacs-agent-plan-offer-tests--offer session 41)
     (with-temp-buffer
       (romacs-agent-board-mode)
-      (setq romacs-agent-board--project "/p/offer")
       (romacs-agent-board--render (current-buffer) 100)
       (should (string-match-p "Asks you +Plan fixture" (buffer-string))))
     (should (= 0 (hash-table-count romacs-agent-log--chats)))))

@@ -463,6 +463,25 @@ impl<V: PartialEq + DiffMasked + Default> Runs<V> {
         Some((start.max(range.start)..(start + run.len).min(range.end), &run.value))
     }
 
+    /// The last run overlapping RANGE whose mask intersects MASK and satisfies
+    /// PRED, clipped to RANGE: `find_first_in` searched from RANGE's end.
+    pub fn find_last_in(
+        &self,
+        range: Range<usize>,
+        mask: u64,
+        pred: impl Fn(&V) -> bool,
+    ) -> Option<(Range<usize>, &V)> {
+        let (hit, _) = self.tree.find_in(
+            false,
+            range.start,
+            range.end,
+            |s| if (s.mask & mask) != 0 { SubtreeDecision::Descend } else { SubtreeDecision::Skip },
+            |r| (r.value.mask() & mask) != 0 && pred(&r.value),
+        );
+        let (run, start) = hit?.1?;
+        Some((start.max(range.start)..(start + run.len).min(range.end), &run.value))
+    }
+
     /// Map the values over RANGE through F, given each run's range clipped
     /// to RANGE, merging runs that become equal.
     pub fn map(&mut self, range: Range<usize>, f: impl FnMut(Range<usize>, &V) -> V) {

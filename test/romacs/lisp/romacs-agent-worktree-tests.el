@@ -229,5 +229,20 @@ message; STARTED each (CWD OPTIONS) a child was started with."
   (dolist (name '("GIT_DIR" "GIT_WORK_TREE" "GIT_INDEX_FILE"))
     (should (member name (romacs-agent--dropped-variables)))))
 
+(ert-deftest romacs-agent-worktree-owner-is-a-live-session-inside ()
+  (let ((romacs-agent--sessions (make-hash-table :test #'equal))
+        (live (make-pipe-process :name "romacs-agent-worktree-owner" :noquery t)))
+    (unwind-protect
+        (progn
+          (puthash "a" (romacs-agent--make :id "a" :cwd "/w/one/sub" :title "Fixer" :connection live)
+                   romacs-agent--sessions)
+          (puthash "b" (romacs-agent--make :id "b" :cwd "/w/two" :title "Gone") romacs-agent--sessions)
+          (should (equal (romacs-agent-worktree-owner "/w/one") "Fixer"))
+          ;; A session no longer connected owns nothing; a name's prefix is
+          ;; no directory.
+          (should-not (romacs-agent-worktree-owner "/w/two"))
+          (should-not (romacs-agent-worktree-owner "/w/on")))
+      (delete-process live))))
+
 (provide 'romacs-agent-worktree-tests)
 ;;; romacs-agent-worktree-tests.el ends here

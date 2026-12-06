@@ -328,14 +328,10 @@ impl Vm {
         // REENTRY(read_source_raw, rooted): the last value is a frame; the source is plain text
         while let Some((value, used)) = self.read_source_raw(source)? {
             let form = self.source_form(value, 0)?;
-            let result = if let Some(result) = self.direct_form(&form) {
-                result?
-            } else {
-                // REENTRY(cached_source_form, held): an open compiler builder holds collection
-                let function = self.cached_source_form(&source[..used], &form)?;
-                // REENTRY(execute_raw, rooted): the last value is a frame; the form's objects are rooted
-                self.execute_raw(function)?
-            };
+            // REENTRY(cached_source_form, held): an open compiler builder holds collection
+            let function = self.cached_source_form(&source[..used], &form)?;
+            // REENTRY(execute_raw, rooted): the last value is a frame; the form's objects are rooted
+            let result = self.execute_raw(function)?;
             self.set_rooted(last, 0, result);
             source = &source[used..];
         }

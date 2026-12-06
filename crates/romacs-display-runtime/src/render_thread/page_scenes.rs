@@ -23,9 +23,7 @@ use kurbo::{Rect, Size};
 use romacs_display_protocol::frame_glyphs::{FrameGlyph, FrameGlyphBuffer, GlyphRowRole};
 use romacs_display_protocol::text_animation::{LogoColours, TextAnimation, TextAnimationKind};
 use romacs_display_protocol::types::{FaceId, SurfaceId};
-use romacs_renderer_wgpu::shader_surface::{
-    SurfaceChannelSource, SurfaceShaderLanguage, SurfaceUniformInit,
-};
+use romacs_renderer_wgpu::shader_surface::{SurfaceShaderLanguage, SurfaceUniformInit};
 use romacs_renderer_wgpu::{WgpuGlyphAtlas, WgpuRenderer};
 use romacs_scene::draw::{DrawList, Source};
 use romacs_scene::layout::{self, Measure, Measured};
@@ -60,8 +58,8 @@ pub(crate) struct Block {
 /// `text_animation::paint` places its cells.
 pub(crate) fn block(frame: &FrameGlyphBuffer, animation: &TextAnimation) -> Option<Block> {
     let in_window = |glyph: &&FrameGlyph| matches!(glyph,
-        FrameGlyph::Char { slot_id, row_role: GlyphRowRole::Text, composed: None, .. }
-            if slot_id.window_id.get() as u64 == animation.window);
+        FrameGlyph::Char { slot_id, row_role, composed: None, .. }
+            if row_role.is_text_row() && slot_id.window_id.get() as u64 == animation.window);
     let first = frame.glyphs.iter().filter(in_window).fold(None, |origin: Option<(u32, u16)>, glyph| {
         let FrameGlyph::Char { slot_id, .. } = glyph else { return origin };
         Some(origin.map_or((slot_id.row, slot_id.col), |(r, c)| (r.min(slot_id.row), c.min(slot_id.col))))
@@ -289,7 +287,7 @@ impl PageScene {
             .collect();
         let created = renderer.create_shader_surface(mark, SurfaceShaderLanguage::Wgsl, landing::mark_wgsl(),
                                                       &uniforms, size.0, size.1, false, None,
-                                                      Some(SurfaceChannelSource::Surface(field)), false);
+                                                      Some(field), false);
         match created {
             Ok(()) => {
                 self.mark_size = Some(size);

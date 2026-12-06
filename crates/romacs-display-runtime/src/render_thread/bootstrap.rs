@@ -269,8 +269,6 @@ impl RenderApp {
             .populate_glyph_atlas(&device, pending_scale_factor);
         self.install_backend_profile(backend_profile);
 
-        self.synchronize_toolbar_resources();
-
     }
 
     /// Rebuild the entire GPU stack after the wgpu device was lost (a user
@@ -299,11 +297,6 @@ impl RenderApp {
         // Per-window GPU-resident compositor state. `current_frame` (CPU
         // glyph data) is deliberately kept.
         self.frame_windows.clear_gpu_resident_state();
-
-        // Toolbar icon ids point into the dropped renderer's image cache;
-        // clear them so synchronize_toolbar_resources (run by init_wgpu below)
-        // re-uploads the icons into the new renderer.
-        self.toolbar.forget_after_device_loss();
 
         // Destroy every old swapchain/native association before replacement creation.
         // Keep the windows and their CPU/input state, not their old surfaces.

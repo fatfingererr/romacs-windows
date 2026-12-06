@@ -14,13 +14,12 @@ pub struct QuitHook(pub Arc<QuitSignal>, pub Arc<InputCutoff>);
 
 impl InputInterrupt for QuitHook {
     fn interrupt(&self, event: &InputEvent) -> bool {
-        is_quit_char(event) && self.0.interrupt_from_host()
+        is_quit_char(event) && self.0.interrupt()
     }
-    fn key_queued(&self) { self.0.note_busy_input(); }
     fn input_generation(&self) -> u64 { self.1.current() }
     fn window_closed(&self) { self.0.close_terminal(); }
     fn busy_for_at(&self, now: romacs_display_protocol::frame_time::EventTime) -> Option<std::time::Duration> {
-        self.0.busy_for_at(now)
+        self.0.busy_mark_for_at(now)
     }
     fn busy_owners(&self) -> Vec<u64> { self.0.busy_owners() }
 }
@@ -28,13 +27,21 @@ impl InputInterrupt for QuitHook {
 /// Whether EVENT is the quit character as typed: its key with its control
 /// folded in (make_ctrl_char) and no other modifier, before
 /// `keyboard-translate-table' or any key map, as GNU compares it.
+/// Unwraps `InputEvent::Tracked` by reference without cloning its receipt.
+#[must_use]
 pub fn is_quit_char(event: &InputEvent) -> bool {
-    matches!(event, InputEvent::Key { pressed: true, .. })
-        && crate::native::translate(event.clone()) == Some(CommandEvent::Character(QUIT_CHAR))
+    match event {
+        InputEvent::Tracked { event, .. } => is_quit_char(event),
+        InputEvent::Key { pressed: true, .. } => {
+            crate::native::translate(event.clone()) == Some(CommandEvent::Character(QUIT_CHAR))
+        }
+        _ => false,
+    }
 }
 
 /// The quit character as a key event typed in FRAME: what read_char
 /// returns for a quit that is pending when it reads.
+#[must_use]
 pub fn quit_key(frame: u64) -> InputEvent {
     InputEvent::Key { key: FrontendKey::Character('g'), modifiers: ROMACS_CTRL_MASK, pressed: true, emacs_frame_id: frame }
 }
@@ -68,6 +75,25 @@ mod tests {
         signal.set_busy(true);
         assert!(!hook.interrupt(&key('x', 0)));
         assert!(hook.interrupt(&quit_key(2)), "from any frame's window");
+        assert_eq!(signal.set_busy(false), 1);
+    }
+
+    #[test]
+    fn tracked_control_g_is_recognized_as_the_quit_character() {
+        use romacs_display_protocol::input_progress::InputDelivery;
+        let wrap = |event| InputEvent::Tracked { delivery: InputDelivery::new(), event: Box::new(event) };
+        assert!(is_quit_char(&wrap(quit_key(1))));
+        assert!(is_quit_char(&wrap(wrap(quit_key(3)))), "nested Tracked unwraps");
+        assert!(!is_quit_char(&wrap(key('x', 0))));
+        assert!(!is_quit_char(&wrap(key('g', ROMACS_CTRL_MASK | ROMACS_META_MASK))));
+        let released = InputEvent::Key { key: FrontendKey::Character('g'), modifiers: ROMACS_CTRL_MASK, pressed: false, emacs_frame_id: 1 };
+        assert!(!is_quit_char(&wrap(released)));
+        assert!(!is_quit_char(&wrap(InputEvent::WindowClose { emacs_frame_id: 1 })));
+
+        let signal = Arc::new(QuitSignal::new());
+        let hook = QuitHook(signal.clone(), Arc::new(InputCutoff::default()));
+        signal.set_busy(true);
+        assert!(hook.interrupt(&wrap(quit_key(1))));
         assert_eq!(signal.set_busy(false), 1);
     }
 }

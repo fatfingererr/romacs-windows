@@ -167,7 +167,8 @@ fn rgb_and_rgbi_color_values_resolve_like_gnu() {
 #[test]
 fn shipped_commit_xpm_keeps_its_named_gray_ladder() {
     let path = romacs_test_fonts::workspace_root().join("etc/images/commit.xpm");
-    let (width, height, rgba) = decode_xpm_file(&path, FALLBACK).expect("commit.xpm decodes");
+    let data = std::fs::read(&path).expect("commit.xpm is shipped");
+    let (width, height, rgba) = decode_xpm_data(&data, FALLBACK).expect("commit.xpm decodes");
     assert!(width > 0 && height > 0);
     let painted: std::collections::HashSet<[u8; 3]> = rgba
         .chunks_exact(4)

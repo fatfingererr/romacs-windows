@@ -4,11 +4,8 @@ use self::deferred_resource::DeferredResource;
 use std::sync::Arc;
 mod deferred_resource;
 
-use wgpu::util::DeviceExt;
-
 use romacs_display_protocol::face::BoxVerticalEdges;
 use romacs_display_protocol::frame_glyphs::{FringeBitmapData, StipplePattern};
-use romacs_display_protocol::scene::{Scene, SceneCursorStyle};
 use romacs_display_protocol::types::Color;
 
 use super::image_cache::ImageCache;
@@ -46,7 +43,8 @@ mod layer_media;
 mod layer_text;
 mod media;
 mod models;
-mod pointer_override;
+mod clip;
+mod overhang;
 mod resources;
 mod root_picture;
 pub use root_picture::{Painted, PaintTarget, RootPicture};
@@ -90,8 +88,6 @@ fn background_blend(premultiplied: bool) -> wgpu::BlendState {
 pub struct WgpuRenderer {
     pub(crate) device: Arc<wgpu::Device>,
     pub(crate) queue: Arc<wgpu::Queue>,
-    pub(super) surface: Option<wgpu::Surface<'static>>,
-    pub(super) surface_config: Option<wgpu::SurfaceConfiguration>,
     pub(super) surface_format: wgpu::TextureFormat,
     /// Render pipelines (base + stencil-clipped variants)
     pub(super) pipelines: Pipelines,
@@ -158,7 +154,6 @@ impl WgpuRenderer {
             device,
             queue,
             None,
-            None,
             width,
             height,
             1.0,
@@ -183,16 +178,12 @@ impl WgpuRenderer {
         Self::create_renderer_internal(
             device,
             queue,
-            None,
             Some(surface_format),
             width,
             height,
             scale_factor,
         )
     }
-
-    /// Create a renderer whose native video adapters share this render
-    /// thread's wake source and device generation.
 
     /// Internal helper that creates the renderer with the given device/queue.
     ///
@@ -204,7 +195,6 @@ impl WgpuRenderer {
     fn create_renderer_internal(
         device: Arc<wgpu::Device>,
         queue: Arc<wgpu::Queue>,
-        surface: Option<wgpu::Surface<'static>>,
         surface_format: Option<wgpu::TextureFormat>,
         width: u32,
         height: u32,
@@ -563,10 +553,6 @@ impl WgpuRenderer {
         // Create image cache (also creates its bind group layout)
         let image_cache = ImageCache::new(&device);
 
-        // Create video cache
-
-        // Create the WebView texture cache.
-
         // Create shader-surface cache
         let shader_surface_cache = crate::shader_surface_cache::ShaderSurfaceCache::new(&device);
 
@@ -761,7 +747,7 @@ impl WgpuRenderer {
                     },
                     fragment: Some(wgpu::FragmentState {
                         module: &rounded_rect_shader,
-                        entry_point: Some("fs_main"),
+                        entry_point: Some("fs_stencil"),
                         targets: &[Some(wgpu::ColorTargetState {
                             format: target_format,
                             blend: Some(wgpu::BlendState::ALPHA_BLENDING),
@@ -811,34 +797,12 @@ impl WgpuRenderer {
             })
         };
 
-        // Create surface_config from format if we have a surface
-        let surface_config = if let Some(ref s) = surface {
-            let config = wgpu::SurfaceConfiguration {
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                format: target_format,
-                color_space: wgpu::SurfaceColorSpace::Auto,
-                width,
-                height,
-                present_mode: wgpu::PresentMode::Fifo, // VSync
-                alpha_mode: wgpu::CompositeAlphaMode::Auto,
-                view_formats: vec![],
-                desired_maximum_frame_latency: 2,
-            };
-            tracing::warn!(present_mode = ?config.present_mode, maximum_frame_latency = config.desired_maximum_frame_latency, format = ?config.format, "renderer standalone surface configuration");
-            s.configure(&device, &config);
-            Some(config)
-        } else {
-            None
-        };
-
         // Adapter read: the render epoch, minted once at construction.
         let render_start_time = romacs_display_protocol::frame_time::observe_platform_now();
         let (root_gpu_timer, stencil) = (crate::root_gpu_timing::RootGpuTimer::new(&device), StencilTargets::placeholder(&device));
         let mut renderer = Self {
             device,
             queue,
-            surface,
-            surface_config,
             surface_format: target_format,
             pipelines: Pipelines {
                 rect: rect_pipeline,
@@ -928,14 +892,8 @@ impl WgpuRenderer {
     /// One renderer is shared across every frame window, so each window render
     /// brackets itself with `resize(that window)` ... `resize(previous)` —
     /// meaning this runs twice per present, and on the common single-window
-    /// path both calls pass the dimensions already in effect. Every step here
-    /// is idempotent for unchanged inputs, so each is guarded by what it
-    /// depends on: the swapchain configuration and stencil texture on geometry,
-    /// the uniform buffer on geometry *and* scale (`set_scale_factor` only
-    /// stores the scale; this is what uploads it). A surface is only ever
-    /// installed by the constructor — device loss builds a whole new renderer —
-    /// so skipping a redundant `configure` can never leave a fresh surface
-    /// unconfigured.
+    /// path both calls pass the dimensions already in effect, so the stencil
+    /// texture is reallocated only when the geometry actually changes.
     pub fn resize(&mut self, width: u32, height: u32) {
         if width == 0 || height == 0 {
             return;
@@ -946,13 +904,6 @@ impl WgpuRenderer {
         self.height = height;
 
         if geometry_changed {
-            // Update surface configuration
-            if let (Some(surface), Some(config)) = (&self.surface, &mut self.surface_config) {
-                config.width = width;
-                config.height = height;
-                surface.configure(&self.device, config);
-            }
-
             self.install_stencil_targets(width, height);
         }
     }
@@ -993,215 +944,6 @@ impl WgpuRenderer {
 
     pub fn set_frame_sample(&mut self, sample: romacs_display_protocol::frame_time::FrameSample) {
         self.frame_sample = sample;
-    }
-
-    /// Render a scene to the configured surface.
-    pub fn render(&mut self, scene: &Scene) {
-        let surface = match &self.surface {
-            Some(s) => s,
-            None => return,
-        };
-
-        let output = match surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(output)
-            | wgpu::CurrentSurfaceTexture::Suboptimal(output) => output,
-            wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
-                self.resize(self.width, self.height);
-                return;
-            }
-            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
-                return;
-            }
-            wgpu::CurrentSurfaceTexture::Validation => {
-                tracing::warn!("Surface validation error");
-                return;
-            }
-        };
-
-        let view = output
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
-
-        self.render_to_view(&view, scene);
-
-        self.queue.present(output);
-    }
-
-    /// Render a scene to a texture view.
-    pub(crate) fn render_to_view(&self, view: &wgpu::TextureView, scene: &Scene) {
-        // Collect all rectangles to render
-        let mut vertices: Vec<RectVertex> = Vec::new();
-
-        // 1. Draw scene background
-        self.add_rect(
-            &mut vertices,
-            0.0,
-            0.0,
-            scene.width,
-            scene.height,
-            &scene.background,
-        );
-
-        // 2. For each window: draw background, then cursor if visible
-        for window in &scene.windows {
-            // Window background
-            self.add_rect(
-                &mut vertices,
-                window.bounds.x,
-                window.bounds.y,
-                window.bounds.width,
-                window.bounds.height,
-                &window.background,
-            );
-
-            // Cursor
-            if let Some(cursor) = &window.cursor
-                && cursor.visible
-            {
-                let cursor_x = window.bounds.x + cursor.x;
-                let cursor_y = window.bounds.y + cursor.y;
-
-                match cursor.style {
-                    SceneCursorStyle::Box => {
-                        // Filled box cursor
-                        self.add_rect(
-                            &mut vertices,
-                            cursor_x,
-                            cursor_y,
-                            cursor.width,
-                            cursor.height,
-                            &cursor.color,
-                        );
-                    }
-                    SceneCursorStyle::Bar => {
-                        // Thin vertical bar
-                        self.add_rect(
-                            &mut vertices,
-                            cursor_x,
-                            cursor_y,
-                            2.0, // Bar width
-                            cursor.height,
-                            &cursor.color,
-                        );
-                    }
-                    SceneCursorStyle::Underline => {
-                        // Horizontal line at bottom
-                        self.add_rect(
-                            &mut vertices,
-                            cursor_x,
-                            cursor_y + cursor.height - 2.0,
-                            cursor.width,
-                            2.0, // Underline thickness
-                            &cursor.color,
-                        );
-                    }
-                    SceneCursorStyle::Hollow => {
-                        // Hollow box (4 lines forming a rectangle)
-                        let thickness = 1.0;
-                        // Top
-                        self.add_rect(
-                            &mut vertices,
-                            cursor_x,
-                            cursor_y,
-                            cursor.width,
-                            thickness,
-                            &cursor.color,
-                        );
-                        // Bottom
-                        self.add_rect(
-                            &mut vertices,
-                            cursor_x,
-                            cursor_y + cursor.height - thickness,
-                            cursor.width,
-                            thickness,
-                            &cursor.color,
-                        );
-                        // Left
-                        self.add_rect(
-                            &mut vertices,
-                            cursor_x,
-                            cursor_y,
-                            thickness,
-                            cursor.height,
-                            &cursor.color,
-                        );
-                        // Right
-                        self.add_rect(
-                            &mut vertices,
-                            cursor_x + cursor.width - thickness,
-                            cursor_y,
-                            thickness,
-                            cursor.height,
-                            &cursor.color,
-                        );
-                    }
-                }
-            }
-        }
-
-        // 3. Draw borders
-        for border in &scene.borders {
-            self.add_rect(
-                &mut vertices,
-                border.x,
-                border.y,
-                border.width,
-                border.height,
-                &border.color,
-            );
-        }
-
-        // Skip rendering if there's nothing to draw
-        if vertices.is_empty() {
-            return;
-        }
-
-        // Create vertex buffer
-        let vertex_buffer = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("Rect Vertex Buffer"),
-                contents: bytemuck::cast_slice(&vertices),
-                usage: wgpu::BufferUsages::VERTEX,
-            });
-
-        // Create command encoder and render pass
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Render Encoder"),
-            });
-
-        {
-            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Rect Render Pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: scene.background.r as f64,
-                            g: scene.background.g as f64,
-                            b: scene.background.b as f64,
-                            a: scene.background.a as f64,
-                        }),
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-
-            render_pass.set_pipeline(&self.pipelines.rect);
-            render_pass.set_bind_group(0, self.frame_parameters().binding(), &[]);
-            render_pass.set_vertex_buffer(0, vertex_buffer.slice(..));
-            render_pass.draw(0..vertices.len() as u32, 0..1);
-        }
-
-        self.submit_commands(std::iter::once(encoder.finish()));
     }
 
     /// Add a rectangle to the vertex list (6 vertices = 2 triangles).
@@ -1615,10 +1357,6 @@ impl WgpuRenderer {
         self.scale_factor
     }
 
-    // =========== Image Loading Methods ===========
-
-    // =========== Video Loading Methods ===========
-
     /// Get the surface format
     pub fn surface_format(&self) -> wgpu::TextureFormat {
         self.surface_format
@@ -1643,20 +1381,6 @@ impl WgpuRenderer {
     /// vertex builder.
     fn parameters_with_alpha(&self, size: [f32; 2], time: f32, alpha: f32) -> draw::DrawParameters {
         self.draw_parameters.get(&self.device, size, time, alpha)
-    }
-
-    fn frame_parameters(&self) -> draw::DrawParameters {
-        let time = self
-            .frame_sample
-            .since_at_presentation(self.render_start_time)
-            .as_secs_f32();
-        self.parameters(
-            [
-                self.width as f32 / self.scale_factor,
-                self.height as f32 / self.scale_factor,
-            ],
-            time,
-        )
     }
 
     /// Lease a full-frame texture from the snapshot pool.

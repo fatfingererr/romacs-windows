@@ -6,7 +6,7 @@
 use super::*;
 use romacs_agent_log::rows::{self, SessionRow, SincePlace};
 use romacs_agent_log::transcripts::{self, ScannedTranscript, TranscriptHarness, TranscriptPlace};
-use romacs_agent_log::{Budget, Direction, Error, Item, Log, Page, SeamKind, Transcript};
+use romacs_agent_log::{Budget, Direction, Error, Format, Item, Log, Page, SeamKind, Transcript};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
@@ -48,15 +48,25 @@ impl Leaf<'_> {
         entries.into_iter().map(|entry| {
             let (file, end) = self.pair(entry).unwrap_or((entry, Value::NIL));
             let end = if end == Value::NIL { None } else {
-                Some(end.as_integer().ok().and_then(|end| u64::try_from(end).ok()).ok_or(Fault::Wrong("natnump", end))?)
+                Some(end.as_integer().ok().and_then(|end| u64::try_from(end).ok()).ok_or_else(|| Fault::Wrong("natnump", end))?)
             };
             Ok(Log { path: PathBuf::from(OsString::from_vec(self.file_name_bytes(file)?)), end })
         }).collect()
     }
 
-    /// Open LOGS: its handle, or nil when they hold no byte.
-    pub(crate) fn agent_log_open(&mut self, logs: Value) -> Out {
+    /// Open LOGS for HARNESS (`claude` default, `codex`, or `journal`): its handle, or nil when empty.
+    pub(crate) fn agent_log_open(&mut self, logs: Value, harness: Value) -> Out {
         gated()?;
+        let format = if harness == Value::NIL {
+            Format::Claude
+        } else {
+            match self.symbol_name_ref(harness)? {
+                "claude" => Format::Claude,
+                "codex" => Format::Codex,
+                "journal" => Format::Journal,
+                _ => return Err(Fault::Wrong("romacs-agent-log-harness-p", harness)),
+            }
+        };
         let logs = self.agent_log_logs(logs)?;
         let handle = match self.vm.agent_logs.last {
             0 => crate::host::clock().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| {
@@ -66,7 +76,7 @@ impl Leaf<'_> {
         } + 1;
         let value = Value::integer(handle).map_err(Fault::Error)?;
         let token = u64::try_from(handle).map_err(|_| Fault::Error("Agent log handles are spent".into()))?;
-        match Transcript::open(&logs, token) {
+        match Transcript::open_with(&logs, token, format) {
             Ok((transcript, Some(_))) => {
                 self.vm.agent_logs.last = handle;
                 self.vm.agent_logs.open.insert(handle, transcript);
@@ -96,6 +106,14 @@ impl Leaf<'_> {
     /// Close HANDLE's transcript.
     pub(crate) fn agent_log_close(&mut self, handle: i64) {
         self.vm.agent_logs.open.remove(&handle);
+    }
+
+    /// The turns the `journal.jsonl` at PATH saw end.
+    pub(crate) fn agent_journal_turns(&mut self, path: Value) -> Out {
+        gated()?;
+        let path = PathBuf::from(OsString::from_vec(self.file_name_bytes(path)?));
+        let count = romacs_agent_log::journal::count_turns(&path).map_err(|e| Fault::Error(e.to_string()))?;
+        number(count)
     }
 
     /// PAGE as `romacs--harness-log-fill` gives it.
@@ -288,7 +306,7 @@ impl Leaf<'_> {
         if place == Value::NIL {
             return Ok(None);
         }
-        let (sec_v, rest) = self.pair(place).ok_or(Fault::Wrong("consp", place))?;
+        let (sec_v, rest) = self.pair(place).ok_or_else(|| Fault::Wrong("consp", place))?;
         let sec = sec_v.as_integer().map_err(|_| Fault::Wrong("integerp", sec_v))?;
         if let Some((nsec_v, mut cursor)) = self.pair(rest) {
             let nsec = nsec_v.as_integer().map_err(|_| Fault::Wrong("integerp", nsec_v))?;

@@ -92,7 +92,7 @@ JABBER = """(progn
   (switch-to-buffer (jabber-chat-create-buffer 'compat-offline "friend@example.com"))
   t)"""
 
-# notmuch-hello's shape (crates/romacs-vm/tests/owner_turns.rs): a command
+# notmuch-hello's shape (crates/romacs-vm/tests/parked_turns.rs): a command
 # erases a buffer and redraws it around a process wait, and the next key
 # redraws the same buffer during that wait.
 HELLO_REFRESH = """(progn

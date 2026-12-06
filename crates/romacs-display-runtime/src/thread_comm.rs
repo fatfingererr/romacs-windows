@@ -16,10 +16,7 @@ pub(crate) use frame_opacity::FrameOpacityState;
 use romacs_display_protocol::{
     ImageId, ImageLoadToken,
 };
-pub use romacs_display_protocol::{
-    ImageStateEvent, MenuBarItem, PopupMenuItem, TabBarItem, ToolBarImageSource, ToolBarItem,
-    ToolBarItemType, VisualConfig,
-};
+pub use romacs_display_protocol::{ImageStateEvent, PopupMenuItem, VisualConfig};
 
 /// Selection addressed by a clipboard request.
 ///
@@ -44,8 +41,7 @@ pub struct MonitorInfo {
 }
 
 /// Frame-local logical coordinates shared by one pointer action and its
-/// presentation-qualified target. Keeping the coordinates here prevents the
-/// semantic hit and raw action from disagreeing about where the input occurred.
+/// presentation-qualified target.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PointerPosition {
     pub x: f32,
@@ -59,10 +55,7 @@ pub struct PointerPosition {
 /// accidentally omit presentation state from a pointer action.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PointerTarget {
-    Presented {
-        presentation: u64,
-        hit: Option<romacs_display_protocol::PresentedHit>,
-    },
+    Presented { presentation: u64 },
     Unpresented,
 }
 
@@ -181,28 +174,13 @@ pub enum InputEvent {
     /// `make_lispy_position` (src/keyboard.c, `DRAG_N_DROP_EVENT`) — the same
     /// posn a mouse click gets, naming the window, the part of it, and the
     /// buffer position under the pointer — so the eventual target here is the
-    /// presentation-qualified route `PresentedPointer` already takes, not a
-    /// pair of surface coordinates. A pair sitting here would be the wrong
+    /// presentation-qualified `PointerTarget` that `PositionedPointer` carries,
+    /// not a pair of surface coordinates. A pair sitting here would be the wrong
     /// answer waiting to be used: it is the pointer's position on the root
     /// surface, while everything a drop has to be resolved against belongs to
     /// the presentation.
     FileDrop {
         paths: Vec<String>,
-    },
-    /// Toolbar button clicked (index into toolbar items)
-    ToolBarClick {
-        index: i32,
-        emacs_frame_id: u64,
-    },
-    /// Pointer observation resolved against an immutable displayed presentation.
-    PresentedPointer {
-        presentation: u64,
-        interaction: u32,
-        pressed: bool,
-        button: u8,
-        x: f32,
-        y: f32,
-        emacs_frame_id: u64,
     },
     /// Renderer installed this presentation as its drawing and hit-test source.
     /// This editor-snapshot lifetime event is neither GPU submission nor native
@@ -219,18 +197,6 @@ pub enum InputEvent {
     /// Renderer no longer displays or generates hits for this presentation.
     PresentationRetired {
         presentation: u64,
-    },
-    /// Menu bar item clicked. `menu_x` is the Emacs menu-bar column used by
-    /// legacy Lisp paths; `key` is the exact rendered top-level menu key; and
-    /// `anchor` is the frame-local logical-pixel rectangle used by the native
-    /// popup renderer.
-    MenuBarClick {
-        request_id: Option<romacs_display_protocol::menu::MenuBarRequestId>,
-        index: i32,
-        key: String,
-        menu_x: f32,
-        anchor: PopupAnchorRect,
-        emacs_frame_id: u64,
     },
 }
 
@@ -289,8 +255,6 @@ pub enum Fact {
     BrowserDisplay(Option<(u64, Vec<(u32, u64)>)>),
 }
 
-pub(crate) type PopupAnchorRect = romacs_display_protocol::Rect;
-
 /// Frame reference in commands flowing from Emacs to the render thread.
 ///
 /// Replaces raw `u64` `emacs_frame_id` — no sentinel values.
@@ -340,9 +304,6 @@ pub fn is_discardable_user_input(event: &InputEvent) -> bool {
         InputEvent::Tracked { event, .. } => is_discardable_user_input(event),
         InputEvent::Key { .. }
         | InputEvent::PositionedPointer(_)
-        | InputEvent::PresentedPointer { .. }
-        | InputEvent::ToolBarClick { .. }
-        | InputEvent::MenuBarClick { .. }
         | InputEvent::MenuSelection { .. }
         | InputEvent::FileDrop { .. } => true,
         InputEvent::WindowResize { .. }
@@ -534,8 +495,8 @@ pub(crate) enum AssetCommand {
     /// replaces the last.
     #[cfg(target_os = "linux")]
     BrowserFramesAttach { stream: std::os::unix::net::UnixStream },
-    /// Paints of browser PAGE show as SURFACE.
-    BrowserBind { page: u64, surface: u32 },
+    /// Free SURFACE, which a browser page bound again showed as before.
+    BrowserFree { surface: u32 },
     /// Browser PAGE's paints are dropped and its surface freed.
     BrowserUnbind { page: u64 },
 }
@@ -669,6 +630,8 @@ impl ThreadComms {
         let render = RenderComms {
             input_interrupt: None,
             busy_completion_watch: Arc::default(),
+            #[cfg(target_os = "linux")]
+            browser_bindings: Arc::default(),
             keep_alive_without_frames: false,
             pixel_policy: crate::render_thread::PixelPolicy::Physical,
             maximize_primary: false,
@@ -702,14 +665,13 @@ pub trait InputInterrupt: Send + Sync {
     /// Whether the key EVENT was taken as an interrupt instead of being
     /// queued: true only while the evaluator is busy.
     fn interrupt(&self, event: &InputEvent) -> bool;
-    /// A physical key was published to the evaluator's input queue.
-    fn key_queued(&self) {}
     /// Current `discard-input` generation read at ingress (0 when unused).
     fn input_generation(&self) -> u64 { 0 }
     /// The last native window requested a close.
     fn window_closed(&self) {}
-    /// How long the evaluator has been busy, while it is: since it last
-    /// left a wait for input.
+    /// How long the busy mark's work has run, while it does: the
+    /// evaluator's span since it last left a wait for input, or a command
+    /// parked at a wait since it first parked (`busy_owners`).
     fn busy_for_at(&self, now: romacs_display_protocol::frame_time::EventTime) -> Option<std::time::Duration>;
     /// Opaque buffer IDs of running and parked commands.
     fn busy_owners(&self) -> Vec<u64> { Vec::new() }
@@ -723,6 +685,10 @@ pub(crate) struct RenderComms {
     /// The embedder's quit for a busy evaluator, when it has one.
     pub input_interrupt: Option<Arc<dyn InputInterrupt>>,
     pub(crate) busy_completion_watch: Arc<std::sync::atomic::AtomicBool>,
+    /// The browser's page→surface bindings, which the session's sender
+    /// sets as it binds (`PaintSender::bind_browser_surface`).
+    #[cfg(target_os = "linux")]
+    pub(crate) browser_bindings: Arc<crate::browser_frames::Shared>,
     /// Daemon root, rather than the primary native frame, owns display lifetime.
     pub keep_alive_without_frames: bool,
     pub cmd_rx: CommandReceiver,
@@ -789,12 +755,9 @@ impl RenderComms {
             InputEvent::FrameShaderFailed { .. } => "frame-shader-failed",
             InputEvent::MenuSelection { .. } => "menu-selection",
             InputEvent::FileDrop { .. } => "file-drop",
-            InputEvent::ToolBarClick { .. } => "toolbar-click",
-            InputEvent::PresentedPointer { .. } => "presented-pointer",
             InputEvent::PresentationActivated { .. } => "presentation-activated",
             InputEvent::PresentationDiscarded { .. } => "presentation-discarded",
             InputEvent::PresentationRetired { .. } => "presentation-retired",
-            InputEvent::MenuBarClick { .. } => "menubar-click",
         }
     }
 
@@ -848,7 +811,6 @@ impl RenderComms {
             .then(|| romacs_display_protocol::input_progress::InputDelivery::with_ingress(ingress));
         let receipt = delivery.as_ref().map(|delivery| delivery.receipt());
         self.queue_input(event, delivery, false);
-        if receipt.is_some() && let Some(hook) = &self.input_interrupt { hook.key_queued(); }
         receipt
     }
 

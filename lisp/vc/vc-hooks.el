@@ -1028,13 +1028,17 @@ In the latter case, VC mode is deactivated for this buffer."
   "b l" #'vc-print-fileset-branch-log
   "b L" #'vc-print-root-branch-log
   "b s" #'vc-switch-branch
-  "d"   #'vc-dir
-  "g"   #'vc-annotate
+  "c r" #'vc-change-show-revision
+  "c R" #'vc-change-show-range
+  "c l" #'vc-log-graph-range
+  "c w" #'vc-change-show-worktree
+  "d"   #'vc-status-or-dir
+  "g"   #'vc-blame                        ; Romacs: blame in the buffer, vc-annotate without it.
   "G"   #'vc-ignore
   "h"   #'vc-region-history
   "i"   #'vc-register
-  "l"   #'vc-print-log
-  "L"   #'vc-print-root-log
+  "l"   #'vc-log-graph-file                ; Romacs: vc-print-log without a file.
+  "L"   #'vc-log-graph-repository          ; Romacs: vc-print-root-log without log graphs.
   "I"   #'vc-root-log-incoming
   "O"   #'vc-root-log-outgoing
   "M L" #'vc-log-mergebase
@@ -1056,6 +1060,7 @@ In the latter case, VC mode is deactivated for this buffer."
   "E =" #'vc-diff-outgoing-and-edited
   "E D" #'vc-root-diff-outgoing-and-edited
   "m"   #'vc-merge
+  "o"   #'vc-ops-dispatch                ; Romacs: branch, merge, rebase, stash, remote popups.
   "r"   #'vc-retrieve-tag
   "s"   #'vc-create-tag
   "u"   #'vc-revert                     ; The traditional binding.
@@ -1069,6 +1074,7 @@ In the latter case, VC mode is deactivated for this buffer."
   "R"   #'vc-rename-file
   "x"   #'vc-delete-file
   "!"   #'vc-edit-next-command
+  "W"   #'vc-review                     ; Romacs: the work in flight, for review.
   "w c" #'vc-add-working-tree
   "w w" #'vc-switch-working-tree
   "w k" #'vc-kill-other-working-tree-buffers

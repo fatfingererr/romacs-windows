@@ -1,1 +1,2 @@
 platform: MS-DOS build only
+called: lisp/frame.el display-mouse-p

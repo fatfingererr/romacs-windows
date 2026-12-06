@@ -13,6 +13,13 @@
   (require 'romacs-agent-log-queue)
   (require 'romacs-agent-composer))
 
+(defmacro romacs-agent-composer-tests--in-composer (&rest body)
+  "Run BODY in a buffer with the composer's keys, as its header is built."
+  (declare (indent 0) (debug t))
+  `(with-temp-buffer
+     (use-local-map romacs-agent-composer-mode-map)
+     ,@body))
+
 (ert-deftest romacs-agent-composer-pure-geometry-and-header ()
   ;; Geometry uses 16px symmetric margins (32px total) and clamps to [min, max] + 1 header row.
   (should (equal (romacs-agent-composer--geometry 800 10 10 "" 1 10) '(74 . 2)))
@@ -34,7 +41,7 @@
     (should (eq (romacs-agent-composer--rim-face s-ask nil nil) 'romacs-layer-glow))
     (should (eq (romacs-agent-composer--rim-face s-run t nil) 'romacs-layer-glow))
     (should (eq (romacs-agent-composer--rim-face s-plan nil t) 'romacs-agent-glyph-mutate))
-    (let ((h-plan (romacs-agent-composer--header s-plan 90 nil nil nil))
+    (let ((h-plan (romacs-agent-composer-tests--in-composer (romacs-agent-composer--header s-plan 90 nil nil nil)))
           (h-ask (romacs-agent-composer--header s-ask 90 nil nil nil))
           (h-steer (romacs-agent-composer--header s-run 90 t nil nil))
           (h-edit (romacs-agent-composer--header s-plan 90 nil t nil))
@@ -279,6 +286,80 @@
       (when (buffer-live-p chat) (kill-buffer chat))
       (romacs-agent-composer--hooks nil))))
 
+(ert-deftest romacs-agent-composer-anchors-to-the-split-in-use ()
+  ;; A chat shown in two splits anchors its floater to the selected one, not
+  ;; the first; from the composer, to the split it is anchored to.
+  (let ((chat (generate-new-buffer " *test-fc-split*"))
+        (config (current-window-configuration)))
+    (unwind-protect
+        (progn
+          (delete-other-windows)
+          (set-window-buffer (selected-window) chat)
+          (let* ((first (selected-window))
+                 (second (split-window-right)))
+            (should (eq (get-buffer-window chat t) first))
+            (select-window second)
+            (should (eq (romacs-agent-composer--window-for chat) second))
+            (should (eq (romacs-agent-composer--window-for chat first) first))
+            (let ((comp (with-current-buffer chat
+                          (setq-local romacs-agent-log--composer (generate-new-buffer " *test-fc-split-comp*")))))
+              (unwind-protect
+                  (progn
+                    (with-current-buffer comp (setq-local romacs-agent-composer--window second))
+                    (let ((other (split-window-below)))
+                      (set-window-buffer other "*scratch*")
+                      (select-window other))
+                    (should (eq (romacs-agent-composer--window-for chat) second)))
+                (kill-buffer comp)))
+            (set-window-buffer first "*scratch*")
+            (set-window-buffer second "*scratch*")
+            (should-not (romacs-agent-composer--window-for chat))))
+      (set-window-configuration config)
+      (kill-buffer chat))))
+
+(ert-deftest romacs-agent-composer-pill-stays-on-its-split ()
+  ;; A draft pill moved to split B of a chat shown in A and B stays on B when
+  ;; an unrelated window is selected, though the hidden composer was on A.
+  (let ((chat (generate-new-buffer " *test-fc-pill-split*"))
+        (config (current-window-configuration))
+        (romacs-agent-composer--open nil)
+        (romacs-agent-composer--pills nil)
+        (romacs-agent-composer--drafts nil)
+        (romacs-agent-composer--fx-chats nil)
+        (shown nil))
+    (unwind-protect
+        (cl-letf (((symbol-function 'romacs-agent-composer-visible-p) #'ignore)
+                  ((symbol-function 'romacs-agent-composer--pill-show)
+                   (lambda (c win _label &optional _rim)
+                     (let ((pill (romacs-agent-composer--pill-buffer c)))
+                       (with-current-buffer pill (setq romacs-agent-composer--window win))
+                       (cl-pushnew pill romacs-agent-composer--pills)
+                       (push win shown))))
+                  ((symbol-function 'romacs-agent-composer--pill-hide)
+                   (lambda (_c) (push 'hidden shown))))
+          (delete-other-windows)
+          (set-window-buffer (selected-window) chat)
+          (with-current-buffer chat (setq-local romacs-agent-log--floating t))
+          (let* ((a (selected-window))
+                 (b (split-window-right))
+                 (comp (romacs-agent-composer-buffer chat)))
+            (with-current-buffer comp
+              (insert "a draft")
+              (setq romacs-agent-composer--window a))
+            (select-window b)
+            (romacs-agent-composer-sync-pill chat)
+            (should (equal shown (list b)))
+            (let ((other (split-window-below)))
+              (set-window-buffer other "*scratch*")
+              (select-window other))
+            (setq shown nil)
+            (romacs-agent-composer--follow)
+            (should shown)
+            (should (cl-every (lambda (w) (eq w b)) shown))))
+      (romacs-agent-composer--hooks nil)
+      (set-window-configuration config)
+      (kill-buffer chat))))
+
 (ert-deftest romacs-agent-composer-slash-recognition-and-fx-pills ()
   ;; Exact matching on strings (with optional args and leading space); non-commands ignored.
   (let ((m-compact (romacs-agent-composer-slash-match "/compact keep api notes"))
@@ -294,8 +375,10 @@
     (let ((s (romacs-agent--make :id "sl-1" :harness 'agy :state 'idle :options '(:mode "default"))))
       (should (eq (romacs-agent-composer--rim-face s nil nil m-compact) 'romacs-agent-mode-plan))
       (should (eq (romacs-agent-composer--rim-face s nil nil m-clear) 'romacs-working-waiting))
-      (let ((h-compact (romacs-agent-composer--header s 96 nil nil nil m-compact))
-            (h-clear (romacs-agent-composer--header s 96 nil nil nil m-clear)))
+      (let ((h-compact (romacs-agent-composer-tests--in-composer
+                        (romacs-agent-composer--header s 96 nil nil nil m-compact)))
+            (h-clear (romacs-agent-composer-tests--in-composer
+                      (romacs-agent-composer--header s 96 nil nil nil m-clear))))
         (should (string-match-p "/compact" h-compact))
         (should (string-match-p "compress context" h-compact))
         (should (string-match-p "RET compact" h-compact))
@@ -473,7 +556,8 @@
                         ((symbol-function 'selected-window) (lambda () 'child-win))
                         ((symbol-function 'window-buffer)
                          (lambda (&optional w)
-                           (if (eq (or w 'child-win) 'child-win) comp (funcall orig-window-buffer w))))
+                           (cond ((eq (or w 'child-win) 'child-win) comp)
+                                 ((windowp w) (funcall orig-window-buffer w)))))
                         ((symbol-function 'romacs-agent-composer-visible-p) (lambda (_) t))
                         ((symbol-function 'romacs-agent-log-chat) (lambda (&rest _) chat))
                         ((symbol-function 'romacs-agent-log--show-end) #'ignore)

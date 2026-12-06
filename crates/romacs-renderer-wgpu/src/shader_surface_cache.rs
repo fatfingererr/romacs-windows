@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use bytemuck::Zeroable;
 
 use crate::shader_surface::{
-    SURFACE_UNIFORM_BYTES, SURFACE_USER_UNIFORM_SLOTS, SurfaceChannelSource, SurfaceContract,
+    SURFACE_UNIFORM_BYTES, SURFACE_USER_UNIFORM_SLOTS, SurfaceContract,
     SurfaceShaderLanguage, SurfaceUniformInit, SurfaceUniforms, compose_surface_glsl,
     compose_surface_wgsl, uniform_accessor_name,
 };
@@ -108,6 +108,11 @@ pub(crate) fn build_surface_pipeline(
 /// `ImageCache::MAX_TEXTURE_SIZE`).
 pub(crate) const MAX_SURFACE_SIZE: u32 = 4096;
 
+/// SCALE when it is a usable display scale (finite and positive), else 1.
+fn usable_scale(scale: f32) -> f32 {
+    if scale.is_finite() && scale > 0.0 { scale } else { 1.0 }
+}
+
 /// How long after its last composite a surface still counts as visible for
 /// animation demand.
 const ACTIVE_GRACE: Duration = Duration::from_millis(500);
@@ -121,9 +126,9 @@ pub struct CachedShaderSurface {
     /// User render pipeline; `None` for pixel-upload surfaces.
     pipeline: Option<wgpu::RenderPipeline>,
     uniform_buffer: Option<wgpu::Buffer>,
-    /// Media sampled as `iChannel0` (resolved per pass so late creation,
-    /// decode completion, and per-frame video uploads are picked up).
-    channel0: Option<SurfaceChannelSource>,
+    /// The shader surface sampled as `iChannel0`, resolved per pass so a
+    /// source created later is picked up.
+    channel0: Option<u32>,
     /// name -> (slot, components) for `set_uniform` by Lisp name.
     uniform_slots: HashMap<String, (usize, u8)>,
     custom: [[f32; 4]; SURFACE_USER_UNIFORM_SLOTS],
@@ -169,6 +174,11 @@ pub struct CachedShaderSurface {
     /// The texture holds premultiplied colour (a scene placement's root);
     /// every other surface holds straight alpha.
     pub premultiplied: bool,
+    /// The texture's pixels map 1:1 to device pixels from the glyph's
+    /// top-left (a browser page's paint), not stretched over the glyph: a
+    /// texture painted for another size shows cropped or short, never
+    /// squashed.
+    pixel_native: bool,
 }
 
 /// A rendered-texture surface entry built by
@@ -180,6 +190,13 @@ impl PreparedSurface {
     /// composite paths blend it premultiplied.
     pub fn premultiplied(mut self) -> Self {
         self.0.premultiplied = true;
+        self
+    }
+
+    /// The same entry, marked as drawing its pixels 1:1 from the glyph's
+    /// top-left ([`CachedShaderSurface::native_px`]).
+    pub fn pixel_native(mut self) -> Self {
+        self.0.pixel_native = true;
         self
     }
 }
@@ -325,11 +342,7 @@ impl ShaderSurfaceCache {
     }
 
     fn clamp_size(width: u32, height: u32, scale: f32) -> (u32, u32) {
-        let scale = if scale.is_finite() && scale > 0.0 {
-            scale
-        } else {
-            1.0
-        };
+        let scale = usable_scale(scale);
         let px = |v: u32| ((v as f32 * scale).round() as u32).clamp(1, MAX_SURFACE_SIZE);
         (px(width), px(height))
     }
@@ -405,7 +418,7 @@ impl ShaderSurfaceCache {
         scale: f32,
         animate: bool,
         fps: Option<u32>,
-        channel0: Option<SurfaceChannelSource>,
+        channel0: Option<u32>,
     ) -> Result<(u32, u32), String> {
         let (width_px, height_px) = Self::clamp_size(width, height, scale);
         let names: Vec<(String, u8)> = uniforms
@@ -441,7 +454,7 @@ impl ShaderSurfaceCache {
         // Sampling the texture a pass renders into is a wgpu validation error;
         // treat self-reference as unbound (transparent black).
         let channel0 = match channel0 {
-            Some(SurfaceChannelSource::Surface(channel)) if channel == id => {
+            Some(channel) if channel == id => {
                 tracing::warn!("shader surface {id}: :channel0 cannot reference itself; ignored");
                 None
             }
@@ -478,12 +491,9 @@ impl ShaderSurfaceCache {
                 height,
                 width_px,
                 height_px,
-                scale: if scale.is_finite() && scale > 0.0 {
-                    scale
-                } else {
-                    1.0
-                },
+                scale: usable_scale(scale),
                 premultiplied: false,
+                pixel_native: false,
             },
         );
         tracing::info!(
@@ -566,6 +576,7 @@ impl ShaderSurfaceCache {
                 height_px: height,
                 scale: 1.0,
                 premultiplied: false,
+                pixel_native: false,
             },
         );
         tracing::info!("pixel surface {id} created: {width}x{height}px");
@@ -616,6 +627,7 @@ impl ShaderSurfaceCache {
             height_px,
             scale: 1.0,
             premultiplied: false,
+            pixel_native: false,
         }))
     }
 
@@ -662,11 +674,7 @@ impl ShaderSurfaceCache {
         target_format: wgpu::TextureFormat,
         new_scale: f32,
     ) -> Vec<(u32, u32, u32)> {
-        let new_scale = if new_scale.is_finite() && new_scale > 0.0 {
-            new_scale
-        } else {
-            1.0
-        };
+        let new_scale = usable_scale(new_scale);
         let mut rescaled = Vec::new();
         for (id, surface) in &mut self.surfaces {
             if surface.pipeline.is_none() {
@@ -907,29 +915,11 @@ impl ShaderSurfaceCache {
         max_cap
     }
 
-    /// Cache ids of every image/video channel referenced by a shader surface
-    /// (surface-to-surface channels resolve internally). The caller resolves
-    /// these against the image/video caches and passes the views into
-    /// [`Self::render_pending`].
-    pub(crate) fn external_channel_sources(&self) -> Vec<SurfaceChannelSource> {
-        let mut sources: Vec<SurfaceChannelSource> = self
-            .surfaces
-            .values()
-            .filter_map(|surface| surface.channel0)
-            .filter(|source| !matches!(source, SurfaceChannelSource::Surface(_)))
-            .collect();
-        sources.sort_unstable();
-        sources.dedup();
-        sources
-    }
-
     /// Render every surface that needs a new frame (dirty, or animated and
     /// recently composited). One encoder for all passes, submitted before the
     /// main frame pass samples the textures. Returns how many passes ran.
     ///
-    /// `external` maps image/video channel sources (from
-    /// [`Self::external_channel_sources`]) to their current texture views;
-    /// missing entries sample the transparent-black fallback.
+    /// A missing `iChannel0` source samples the transparent-black fallback.
     ///
     /// Two phases: advance clocks + write uniform buffers while collecting the
     /// render list (with each target's `iChannel0` view resolved — possibly
@@ -940,7 +930,6 @@ impl ShaderSurfaceCache {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        external: &std::collections::HashMap<SurfaceChannelSource, wgpu::TextureView>,
         sample: FrameSample,
     ) -> usize {
         // Two clocks, two questions. `iTime`, `iTimeDelta` and the `:fps`
@@ -1019,14 +1008,8 @@ impl ShaderSurfaceCache {
                 .surfaces
                 .get(id)
                 .and_then(|surface| surface.channel0)
-                .and_then(|channel| match channel {
-                    SurfaceChannelSource::Surface(source_id) => self
-                        .surfaces
-                        .get(&source_id)
-                        .map(|source| source.view.clone()),
-                    external_source => external.get(&external_source).cloned(),
-                })
-                .unwrap_or_else(|| self.fallback_channel_view.clone());
+                .and_then(|channel| self.surfaces.get(&channel))
+                .map_or_else(|| self.fallback_channel_view.clone(), |source| source.view.clone());
             let Some(surface) = self.surfaces.get(id) else {
                 continue;
             };
@@ -1082,6 +1065,13 @@ impl ShaderSurfaceCache {
 }
 
 impl CachedShaderSurface {
+    /// The texture's size in device pixels, `(width, height)`, when it
+    /// draws 1:1 from the glyph's top-left; `None` when it stretches over
+    /// the glyph.
+    pub fn native_px(&self) -> Option<(u32, u32)> {
+        self.pixel_native.then(|| (self.texture.width(), self.texture.height()))
+    }
+
     /// Takes a wall-clock `Instant`, matching `active_until`: this is the
     /// lifetime question, not the phase one.
     fn is_active(&self, now: Instant) -> bool {

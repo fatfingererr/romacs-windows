@@ -30,11 +30,14 @@
 (require 'romacs-browser)
 (require 'romacs-browser-adblock)
 (require 'romacs-browser-dark)
+(require 'romacs-browser-dialogs)
+(require 'romacs-browser-downloads)
 (require 'romacs-browser-log)
 (require 'romacs-browser-url)
 (require 'romacs-browser-hint)
 (require 'romacs-browser-kill)
 (require 'romacs-browser-view)
+(require 'romacs-browser-popup)
 (require 'romacs-browser-pointer)
 (require 'romacs-mode-buffers)
 
@@ -122,6 +125,9 @@ Defaults to nil so the web page fills the entire viewport."
     (define-key map "l" #'romacs-browser-log)
     (define-key map "u" #'romacs-browser-adblock-update)
     (define-key map "a" #'romacs-browser-adblock-status)
+    (define-key map "d" #'romacs-browser-downloads-status)
+    (define-key map "D" #'romacs-browser-download-dired)
+    (define-key map "k" #'romacs-browser-download-cancel)
     map)
   "Global prefix map for opening, switching, and inspecting browser pages.
 \\{romacs-browser-prefix-map}")
@@ -322,14 +328,16 @@ TIMEOUT seconds (10 by default); return its value."
                 'face 'romacs-browser-zoom-badge)))
 
 (defun romacs-browser--badge ()
-  "The mode line's key-state badge, in its state's face, plus zoom and adblock."
+  "The mode line's key-state badge, in its state's face, plus zoom, adblock
+and the active downloads."
   (concat
    (pcase romacs-browser-key-state
      ('insert (propertize " Insert" 'face 'romacs-browser-insert-state))
      ('passthrough (propertize " Pass" 'face 'romacs-browser-passthrough-state))
      (_ (propertize " Normal" 'face 'romacs-browser-normal-state)))
    (romacs-browser--zoom-badge)
-   (romacs-browser-adblock--badge)))
+   (romacs-browser-adblock--badge)
+   (romacs-browser-downloads-badge)))
 
 (defun romacs-browser--retitle (title)
   "Name this buffer after TITLE using `romacs-browser-buffer-name-format'.
@@ -374,7 +382,8 @@ page runs headless (`romacs-browser-status'); a finished load's history
 entry, and outside Passthrough the
 key state the loaded page's focus calls for (Insert in a text field the
 page focused, such as an `autofocus' one, else Normal); a death's line
-in place of the page."
+in place of the page; a page a page opened that closed itself leaves
+\(`romacs-browser-popup-closed')."
   (when (eq page romacs-browser-page)
     (romacs-browser--on-own-event type plist)))
 
@@ -388,10 +397,16 @@ in place of the page."
     ((or 'crashed 'dead 'start-failed)
      (setq romacs-browser--zoom-percent 100)
      (romacs-browser--gone type plist))
+    ('closed (romacs-browser-view-gone (if (plist-get plist :itself)
+                                           "The page closed itself."
+                                         "The page closed."))
+             (setq romacs-browser-page nil)
+             (when (and romacs-browser-popup-p (plist-get plist :itself))
+               (romacs-browser-popup-closed)))
     ('state (romacs-browser--retitle (plist-get plist :title))
             (romacs-browser--focus-edge (and (plist-get plist :editable-focus) t))
             (romacs-browser-view-headless (plist-get (romacs-browser-status) :headless)))
-    ('load-finished (let ((state (romacs-browser-page-state romacs-browser-page)))
+    ('load-finished (when-let* ((state (ignore-errors (romacs-browser-page-state romacs-browser-page))))
                       (romacs-browser-history-add (plist-get state :url) (plist-get state :title)))
                     (unless (eq romacs-browser-key-state 'passthrough)
                       (romacs-browser--set-key-state (if romacs-browser--editable-focus 'insert 'normal))))))

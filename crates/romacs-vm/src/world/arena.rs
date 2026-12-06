@@ -65,8 +65,6 @@ mod write;
 pub(crate) use save::{Routing, close_save, open_save, write_save};
 pub use write::write_image;
 
-pub(crate) fn routes_save_allocations() -> bool { save::routed() }
-
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicUsize, Ordering};

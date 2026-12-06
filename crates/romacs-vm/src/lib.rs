@@ -7,6 +7,8 @@
 #[cfg(test)]
 mod callint_tests;
 #[cfg(test)]
+mod park_tests;
+#[cfg(test)]
 mod search_scaling_tests;
 #[cfg(test)]
 mod insdel_prepare_tests;
@@ -20,6 +22,8 @@ mod file_name_handler_tests;
 mod keymap_tests;
 #[cfg(test)]
 mod lazy_tests;
+#[cfg(test)]
+mod alone_tests;
 #[cfg(test)]
 mod locals_ownership_tests;
 #[cfg(test)]
@@ -39,6 +43,9 @@ mod command_set;
 mod command;
 mod command_loop;
 mod owner_turn;
+mod park;
+mod turn_claims;
+mod turn_selection;
 mod interpreted_closure;
 use interpreted_closure::{CaptureBinding, CaptureLayout, CaptureSlot};
 mod cell_pairs;
@@ -83,9 +90,10 @@ mod watchers;
 mod user_db;
 mod locale_info;
 pub use command::{CommandEvent, CommandOutcome, CommandSignal, PointerAction, PointerEvent};
+pub use park::CommandStep;
 pub use command_loop::IdleRound;
-pub use host_input::{HostEvent, HostFrame, HostInput, NativeWindow, PendingInput, QUIT_CHAR};
-pub use subprocess::{ProcessWatch, ready_now};
+pub use host_input::{HostEvent, HostFrame, HostInput, NativeWindow, QUIT_CHAR};
+pub use subprocess::{ProcessWatch, poll_now, ready_now};
 pub use layout_host::LayoutHost;
 pub use owner::display::{OwnerDisplay, cursor_colour, placed_animations};
 pub use display_host::{DECODE_QUIT, DisplayHost, DocumentCreate, FaceFont, FontEntity, FontQuery, GlyphMetrics, ModelCreate, NO_MODELS, OpenedFont, OtfTable};
@@ -94,7 +102,7 @@ pub use session_host::SessionHost;
 pub use romacs_layout_input::WindowEnd;
 pub use terminal_edits::{TerminalBatch, TerminalDelta, TerminalEdit, TerminalPublication};
 pub use browser_host::{
-    BrowserButton, BrowserEvent, BrowserEventKind, BrowserGo, BrowserHost, BrowserKey, BrowserMouse, BrowserOpen, BrowserPageState, BrowserPointer,
+    BrowserButton, BrowserDownloadAction, BrowserEvent, BrowserEventKind, BrowserField, BrowserGo, BrowserHost, BrowserKey, BrowserMouse, BrowserOpen, BrowserPageState, BrowserPointer,
     BrowserStatus, BrowserTicket,
 };
 pub use terminal_host::{DEFAULT_ANSI, TerminalColor, TerminalFallback, TerminalHost, TerminalInputState, TerminalPalette, TerminalSnapshot, TerminalStyle, TerminalStyleRun};
@@ -259,7 +267,7 @@ mod eval_data;
 mod eval_buffer;
 mod source_cache;
 mod macroexpand;
-pub use source_cache::{DIRECT_NODE_LIMIT, PreparedHandle, SourceCacheStats};
+pub use source_cache::{PreparedHandle, SourceCacheStats};
 mod bootstrap;
 mod capture;
 mod loader;
@@ -277,6 +285,8 @@ mod regexp;
 mod line_events;
 mod syntax_index;
 mod markdown;
+mod spell;
+mod spell_frames;
 mod syntax_scan;
 mod syntax_summary;
 mod surface;
@@ -814,7 +824,7 @@ const PRIMITIVES: &[(&str, Primitive)] = &[
     ("eval-cache-entries", Primitive::CacheEntries),
     ("load", Primitive::Load),
     ("require", Primitive::Require),
-    ("eval", Primitive::Eval),
+    ("#:vm2-eval", Primitive::Eval), // T2 defsubr now (prims/eval.rs); the ordinal stays.
     // `provide' is a T2 defsubr (prims/provide.rs) so it can run load hooks;
     // the row stays because legacy primitive references are table ordinals.
     ("#:vm2-provide", Primitive::Provide),
@@ -1453,10 +1463,6 @@ pub struct Vm {
     standard_case_tables: [Value; 4],
     // GC_CLASS(Root)
     json_empty_vector: Value,
-    /// The original `:null` and `:false` symbols, even after `unintern`.
-    // Their initial-obarray slots are never reclaimed.
-    // GC_CLASS(Free)
-    json_defaults: [Value; 2],
     /// undo.c's point_before_last_command_or_undo and its buffer.
     // GC_CLASS(Root)
     command_point: (i64, Value),
@@ -1491,6 +1497,11 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Root)
     owner_turns: owner_turn::Turns,
+    /// The host turns' buffer write claims (`turn_claims.rs`).
+    #[snapshot(at_rest)]
+    // Turn and buffer serials: no Value.
+    // GC_CLASS(Free)
+    turn_claims: turn_claims::TurnClaims,
     /// Compiled tree-sitter queries by grammar and text (`treesit::query_memo`).
     #[snapshot(at_rest)]
     // Compiled tree-sitter queries by grammar and text: no Value (`treesit::query_memo`).
@@ -1599,9 +1610,6 @@ pub struct Vm {
     /// id, never used again, so code compiled for a spent one takes no other.
     // GC_CLASS(Free)
     deferred_escapes: i64,
-    /// Blocking waits reached where no other turn could run (`Vm::block`).
-    // GC_CLASS(Free)
-    unswitchable_waits: u64,
     /// The symbols face primitives compare against.
     // Interned symbols, which no collection frees, and indices.
     // GC_CLASS(Free)
@@ -1819,6 +1827,9 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     tracking: Option<Box<world::Tracking>>,
+    /// The keymap and char-table traversals under way (`map_keymap::Cursors`).
+    // GC_CLASS(Root)
+    map_cursors: map_keymap::Cursors,
     /// The local time zone set-time-zone-rule installed.
     // GC_CLASS(Free)
     local_zone: LocalZone,
@@ -1933,7 +1944,6 @@ impl Vm {
             charsets: charset::Registry::default(),
             standard_case_tables: [Value::NIL; 4],
             json_empty_vector: Value::NIL,
-            json_defaults: [Value::NIL; 2],
             command_point: (0, Value::NIL),
             known_slots: [usize::MAX; known::KNOWN_COUNT],
             print_number_index: 0,
@@ -1946,6 +1956,7 @@ impl Vm {
             mutator: mutator::Mutator::new(),
             mutator_rest: mutator::MutatorRest::default(),
             owner_turns: Default::default(),
+            turn_claims: Default::default(),
             treesit_queries: treesit::query_memo::Memo::default(),
             file_name_patterns: regexp::FileNamePatterns::default(),
             flat_tables: char_table::FlatTables::default(),
@@ -1972,7 +1983,6 @@ impl Vm {
             treesit_running: false,
             force_quit_count: 0,
             deferred_escapes: 0,
-            unswitchable_waits: 0,
             face_keys: crate::prim::FaceKeys::EMPTY,
             keymap_generation: 0,
             process_jobs: process_jobs::Jobs::default(),
@@ -2028,6 +2038,7 @@ impl Vm {
             cell_pairs: cell_pairs::CellPairs::default(),
             random: random::Random::from_entropy(),
             tracking: None,
+            map_cursors: Default::default(),
             local_zone: LocalZone::Process,
             zone_cache: None,
             recent_keys: std::collections::VecDeque::new(),
@@ -2149,12 +2160,10 @@ impl Vm {
         for name in forwarded::Forwarded::names() {
             vm.declare_special_name(name);
         }
-        vm.json_defaults = [":null", ":false"].map(|name| {
-            let slot = vm.slot(name);
-            let symbol = Value::reference(slot + 1, 7);
-            vm.set_var(slot, symbol);
-            symbol
-        });
+        for k in [known::Known::KeyNull, known::Known::KeyFalse] {
+            let slot = vm.known_slot(k);
+            vm.set_var(slot, Value::reference(slot + 1, 7));
+        }
         vm.finish_initialization()
     }
 
@@ -3644,7 +3653,6 @@ impl Vm {
                         data::Object::CharTable(_) => char_table::CharTable::LEN,
                         data::Object::Bytes(v) => v.len(),
                         data::Object::SubCharTable(_)
-                        | data::Object::MapKeymapCursor(_)
                         | data::Object::Float(_)
                         | data::Object::Bignum(_)
                         | data::Object::Buffer(_)
@@ -3661,7 +3669,6 @@ impl Vm {
                         | data::Object::Sqlite(_)
                         | data::Object::Treesit(_)
                         | data::Object::Finalizer(_)
-                        | data::Object::Thread
                         | data::Object::Backing(_)
                         | data::Object::FileChunks(_)
                         | data::Object::Process(_)
@@ -3710,7 +3717,6 @@ impl Vm {
                 data::Object::Treesit(t) => Ok(crate::treesit::describe(self, t)),
                 // print.c PVEC_FINALIZER.
                 data::Object::Finalizer(function) => Ok(if *function == Value::NIL { "#<finalizer used>" } else { "#<finalizer>" }.into()),
-                data::Object::Thread => Ok("#<thread>".into()),
                 data::Object::Backing(b) => Ok(format!("#<frozen-backing {} bytes>", b.len())),
                 data::Object::FileChunks(_) => Err("private file chunks".into()),
                 data::Object::Process(p) => Ok(format!("#<process {}>", self.process_name_text(p))),
@@ -3720,7 +3726,6 @@ impl Vm {
                 data::Object::SyntaxTable(_) => Ok("#<syntax-table>".into()),
                 data::Object::CharTable(_) => Ok("#<char-table>".into()),
                 data::Object::SubCharTable(_) => Ok("#<sub-char-table>".into()),
-                data::Object::MapKeymapCursor(_) => Err("private traversal cursor".into()),
                 data::Object::HashTable(t) => self.display_table(t, depth),
                 data::Object::Obarray(t) => Ok(format!("#<obarray n={}>", self.obarray_count(t))),
                 data::Object::Free => Err("invalid object reference".into()),

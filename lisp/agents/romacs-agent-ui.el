@@ -24,7 +24,6 @@
 (require 'romacs-agent-rows)
 (require 'romacs-agent-ask)
 (require 'romacs-markdown)
-(require 'romacs-agent-turns)
 (require 'romacs-agent-log)
 (require 'romacs-agent-menu)
 
@@ -162,13 +161,6 @@ much of it its deltas wrote.")
 (defvar-local romacs-agent-ui--staying nil
   "Markers that stay before text the transcript's end takes, as a
 window's start does: where what an event draws starts.")
-
-(defun romacs-agent-ui--clock (seconds)
-  "SECONDS as a clock: 12s, 4:26 or 1:02:03."
-  (let ((s (max 0 (floor seconds))))
-    (cond ((< s 60) (format "%ds" s))
-          ((< s 3600) (format "%d:%02d" (/ s 60) (% s 60)))
-          (t (format "%d:%02d:%02d" (/ s 3600) (/ (% s 3600) 60) (% s 60))))))
 
 ;;; What the board and the header share
 

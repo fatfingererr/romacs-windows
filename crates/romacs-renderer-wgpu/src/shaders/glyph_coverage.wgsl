@@ -76,9 +76,13 @@ fn fs_subpixel(in: VertexOutput) -> @location(0) vec4<f32> {
 // Transparent backgrounds cannot use opaque LCD glyph patches: their
 // precomputed background would become an opaque halo. Grayscale source-over
 // leaves the background alpha intact, with fully covered text still opaque.
+// A character's ink past its text area blends the same way, over a fringe or
+// padding; an LCD mask's coverage there is its strongest channel's (a mask
+// atlas samples as r, 0, 0).
 @fragment
 fn fs_transparent(in: VertexOutput) -> @location(0) vec4<f32> {
-    let coverage = textureSample(glyph_texture, glyph_sampler, in.tex_coords).r;
+    let texel = textureSample(glyph_texture, glyph_sampler, in.tex_coords);
+    let coverage = max(texel.r, max(texel.g, texel.b));
     return vec4<f32>(in.fg_color.rgb, coverage * in.fg_color.a * uniforms.content_alpha);
 }
 

@@ -360,6 +360,93 @@ mod tests {
         assert_eq!(vm.display(cell).unwrap(), "(autoload \"al-gc-nodef\" nil nil nil)");
     }
 
+    /// `eval` called from running Lisp compiles its form in place; a macro
+    /// autoload in it loads its file, a run nested in the calling engine's,
+    /// whose registers must be set aside first.
+    #[test]
+    fn eval_from_lisp_loads_an_autoloaded_macro_in_its_form() {
+        let d = dir("eval-macro");
+        let mut vm = Vm::new();
+        vm.set_load_path(std::slice::from_ref(&d)).unwrap();
+        // Each way running Lisp can compile a form, its own macro and file.
+        for (name, call) in [
+            ("eval", "(eval '(al-m-eval 7))"),
+            ("eval-lexical", "(eval '(al-m-eval-lexical 7) t)"),
+            ("macroexpand", "(eval (macroexpand '(al-m-macroexpand 7)))"),
+            ("funcall", "(funcall '(lambda () (al-m-funcall 7)))"),
+            ("closure", "(funcall (eval '(lambda () (al-m-closure 7)) t))"),
+        ] {
+            std::fs::write(d.join(format!("al-m-{name}.el")), format!("(defmacro al-m-{name} (x) `(list ,x ,x))\n")).unwrap();
+            vm.eval_source_raw(&format!("(autoload 'al-m-{name} \"al-m-{name}\" nil nil 'macro) \
+                (defun al-m-caller-{name} (n) (let ((kept (list n))) (cons kept {call})))")).unwrap();
+            let shown = vm.eval_source_raw(&format!("(al-m-caller-{name} 1)")).unwrap();
+            assert_eq!(vm.display(shown).unwrap(), "((1) 7 7)", "{name}");
+        }
+        // A loaded file's function, still lazy, first called from running
+        // Lisp, expands its body then.
+        std::fs::write(d.join("al-m-lazy.el"), "(defmacro al-m-lazy (x) `(list ,x ,x))\n").unwrap();
+        std::fs::write(d.join("al-m-lazy-user.el"), "(defun al-m-inner-lazy () (al-m-lazy 7))\n").unwrap();
+        vm.eval_source_raw("(autoload 'al-m-lazy \"al-m-lazy\" nil nil 'macro) (load \"al-m-lazy-user\") \
+            (defun al-m-caller-lazy (n) (let ((kept (list n))) (cons kept (al-m-inner-lazy))))").unwrap();
+        let closure = vm.slots[vm.names["al-m-inner-lazy"]].function;
+        let inner = vm.closures[usize::try_from(closure.payload()).unwrap()].function;
+        assert!(vm.functions[inner].lazy.is_some(), "the inner function is lazy until its first call");
+        let shown = vm.eval_source_raw("(al-m-caller-lazy 1)").unwrap();
+        assert_eq!(vm.display(shown).unwrap(), "((1) 7 7)", "lazy");
+    }
+    /// A quit in the file a macro's autoload loads, asked for only the first
+    /// time, leaves the `eval` that expanded it: its caller's handler sees
+    /// it, and nothing loads the file again behind it.
+    #[test]
+    fn a_quit_in_a_macro_autoload_reaches_the_caller_of_eval() {
+        let d = dir("eval-quit");
+        std::fs::write(d.join("al-q-macro.el"), "(setq al-q-loads (1+ al-q-loads))\n\
+            (when al-q-once (setq al-q-once nil) (setq quit-flag t))\n\
+            (defmacro al-q-twice (x) `(list ,x ,x))\n").unwrap();
+        let mut vm = Vm::new();
+        vm.set_load_path(std::slice::from_ref(&d)).unwrap();
+        vm.eval_source_raw("(defvar al-q-once t) (defvar al-q-loads 0) \
+            (autoload 'al-q-twice \"al-q-macro\" nil nil 'macro) \
+            (defun al-q-caller () (condition-case nil (eval '(al-q-twice 7)) (quit 'quit-caught)))").unwrap();
+        let shown = vm.eval_source_raw("(list (al-q-caller) al-q-loads)").unwrap();
+        assert_eq!(vm.display(shown).unwrap(), "(quit-caught 1)");
+        // The same quit, taken at a safepoint inside the form that asked for
+        // it rather than between forms.
+        std::fs::write(d.join("al-q-inner.el"), "(setq al-q-loads (1+ al-q-loads))\n\
+            (when al-q-inner-once (setq al-q-inner-once nil) (setq quit-flag t) (dotimes (_ 20000) (ignore)))\n\
+            (defmacro al-q-inner (x) `(list ,x ,x))\n").unwrap();
+        vm.eval_source_raw("(defvar al-q-inner-once t) (setq al-q-loads 0) \
+            (autoload 'al-q-inner \"al-q-inner\" nil nil 'macro) \
+            (defun al-q-inner-caller () (condition-case nil (eval '(al-q-inner 7)) (quit 'quit-caught)))").unwrap();
+        let shown = vm.eval_source_raw("(list (al-q-inner-caller) al-q-loads)").unwrap();
+        assert_eq!(vm.display(shown).unwrap(), "(quit-caught 1)", "a quit inside a loaded form");
+        // A load's other error is the expansion's failure, as before: at the
+        // reach the macro is loaded again and signals there.
+        std::fs::write(d.join("al-q-error.el"), "(error \"al-q-error fails\")\n").unwrap();
+        vm.eval_source_raw("(autoload 'al-q-error \"al-q-error\" nil nil 'macro) \
+            (defun al-q-error-caller () (condition-case e (eval '(al-q-error 7)) (error (car (cdr e)))))").unwrap();
+        let shown = vm.eval_source_raw("(list (al-q-error-caller) (al-q-error-caller))").unwrap();
+        let shown = vm.display(shown).unwrap();
+        let wanted = format!("{}/al-q-error.el: line 1 form 1: (error \\\"al-q-error fails\\\"): al-q-error fails", d.display());
+        assert_eq!(shown, format!("(\"{wanted}\" \"{wanted}\")"), "a load's error stays its text");
+        assert!(vm.mutator.propagated_escape.is_none(), "no escape is left behind");
+    }
+    /// `eval` near `max-lisp-eval-depth` expands its form at its caller's
+    /// depth: an expander that needs more levels than are left signals
+    /// `excessive-lisp-nesting`, as GNU's would, instead of running at the
+    /// depth its engine entered at.
+    #[test]
+    fn an_expander_under_eval_shares_the_callers_depth_budget() {
+        let mut vm = Vm::new();
+        vm.eval_source_raw("(setq max-lisp-eval-depth 400) \
+            (defun al-d-burn (n) (if (> n 0) (1+ (al-d-burn (1- n))) 0)) \
+            (defmacro al-d-deep-m () (al-d-burn 150) 1) \
+            (defmacro al-d-shallow-m () (al-d-burn 150) 1) \
+            (defun al-d-down (n form) (if (> n 0) (al-d-down (1- n) form) (eval form))) \
+            (defun al-d-try (n form) (condition-case nil (al-d-down n form) (excessive-lisp-nesting 'too-deep)))").unwrap();
+        let shown = vm.eval_source_raw("(list (al-d-try 300 '(al-d-deep-m)) (al-d-try 50 '(al-d-shallow-m)))").unwrap();
+        assert_eq!(vm.display(shown).unwrap(), "(too-deep 1)");
+    }
     /// A load's bindings are made with what they bind rooted, so a watcher on one
     /// may collect, and the load goes on with what moved. A watcher's signal ends
     /// the load, and every binding it made unwinds.

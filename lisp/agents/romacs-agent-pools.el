@@ -583,7 +583,8 @@ selection moved it from, the one it runs on, the limit it was at
 \=(`romacs-agent-limited') and KEPT, once the selection is in effect: the
 two accounts are the same when the move did not take effect.  KEPT, nil
 when no continuation was made, is a function of THEN, which it calls
-with the continuation's write once that is kept (`romacs-agent-write').")
+with the answer of the continuation's write (`romacs-agent--keep-item')
+once that is kept.")
 
 (defun romacs-agent--earliest-reset (harness)
   "When the first of HARNESS's spent accounts gets room again, or nil."

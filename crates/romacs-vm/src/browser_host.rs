@@ -34,8 +34,9 @@ pub struct BrowserPageState {
 
 /// What happened to a page: a change of state (one per drain, the latest),
 /// or an edge in its life.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BrowserEventKind {
+    #[default]
     State,
     LoadFinished,
     LoadFailed,
@@ -45,6 +46,17 @@ pub enum BrowserEventKind {
     /// No helper could start for the page; the event's message says why.
     StartFailed,
     Closed,
+    /// The page asks the user something and waits for the answer
+    /// (`BrowserHost::answer`); the event's fields say what.
+    Prompt,
+    /// The page no longer waits on a prompt: it closed, moved on, crashed.
+    PromptGone,
+    /// A download of the page changed (one per drain, the latest).
+    Download,
+    /// The page opened a page of its own (a popup, a link to a new tab):
+    /// the fields name it (`:popup-page`), its URL and where it wants
+    /// to be shown (`:disposition`).
+    Popup,
 }
 
 impl BrowserEventKind {
@@ -59,20 +71,46 @@ impl BrowserEventKind {
             BrowserEventKind::Dead => "dead",
             BrowserEventKind::StartFailed => "start-failed",
             BrowserEventKind::Closed => "closed",
+            BrowserEventKind::Prompt => "prompt",
+            BrowserEventKind::PromptGone => "prompt-gone",
+            BrowserEventKind::Download => "download",
+            BrowserEventKind::Popup => "popup",
         }
     }
 }
 
 /// One event of PAGE: a `State` carries the page's state, an edge its
 /// STATUS (an HTTP status, an error code, a termination status, or 0), and
-/// a failed start the MESSAGE the user should read.
-#[derive(Clone, Debug, PartialEq)]
+/// a failed start the MESSAGE the user should read. A prompt, a download
+/// or a popup carries its FIELDS instead, each a keyword's name and its value: the VM
+/// passes them to Lisp as they are, and only Lisp reads their kinds.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct BrowserEvent {
     pub page: u64,
     pub kind: BrowserEventKind,
     pub status: i64,
     pub state: Option<BrowserPageState>,
     pub message: Option<String>,
+    pub fields: Vec<(&'static str, BrowserField)>,
+}
+
+/// A value in a prompt's or a download's fields, as Lisp reads it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BrowserField {
+    Int(i64),
+    Text(String),
+    Texts(Vec<String>),
+    /// A symbol: a prompt's type, a download's status.
+    Symbol(&'static str),
+    Flag(bool),
+}
+
+/// What to do to a running download.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrowserDownloadAction {
+    Cancel,
+    Pause,
+    Resume,
 }
 
 /// How a page moves through its history.
@@ -216,6 +254,13 @@ pub trait BrowserHost {
     fn take_reply(&mut self, id: u64) -> Option<Result<String, String>>;
     /// Give up request ID: its late answer is dropped.
     fn cancel(&mut self, id: u64);
+    /// Answer prompt PROMPT (a `Prompt` event's `:prompt`): OK with VALUES
+    /// (a script prompt's text, the files chosen, a user and password, a
+    /// download's path), or not (cancel, deny). A prompt the page no
+    /// longer waits on is an error.
+    fn answer(&mut self, prompt: u64, ok: bool, values: &[String]) -> Result<(), String>;
+    /// Do ACTION to DOWNLOAD (a `Download` event's `:download`).
+    fn download(&mut self, download: u64, action: BrowserDownloadAction) -> Result<(), String>;
     /// A ticket readable at PAGE's next change of state or event.
     fn watch(&mut self, page: u64) -> Result<BrowserTicket, String>;
     fn unwatch(&mut self, id: u64);

@@ -1250,12 +1250,12 @@ fn mode_line_note(gnu: bool) -> String {
 /// The mode line used when `mode-line-format` keeps buffer.c's default
 /// after loadup: the default launch loads no GNU Lisp, and under `--loadup`
 /// bindings.el can stop before its default (see ledger/divergences GUI-ML1). Built from GNU's own
-/// %-constructs in GNU's order (coding/EOL, modified, remote, buffer name,
+/// %-constructs in GNU's order (coding, modified, remote, buffer name,
 /// position, line) and expanded by GNU's display_mode_element/decode_mode_spec;
 /// the label says on screen that bindings.el did not load. [`workspace`] gives
 /// each of its buffers its own copy with that buffer's tag appended.
 pub const STAND_IN_MODE_LINE: &str =
-    r#"'("-" "%z%Z%*%+%@" "  " "%12b" "   " "%p L%l" "   " "[stand-in: no bindings.el]")"#;
+    r#"'("-" "%z%*%+%@" "  " "%12b" "   " "%p L%l" "   " "[stand-in: no bindings.el]")"#;
 
 /// The Rum workspace: *scratch* with a status that names, per key, whether
 /// GNU or romacs is running it. With SHOWCASE (no FILE arguments) it sits
@@ -2011,7 +2011,7 @@ mod tests {
                 &mut vm,
                 "(with-current-buffer \"*VM evaluations*\" mode-line-format)"
             ),
-            "(\"-\" \"%z%Z%*%+%@\" \"  \" \"%12b\" \"   \" \"%p L%l\" \"   \" \"[stand-in: no bindings.el]\" \"   evaluated at startup\")"
+            "(\"-\" \"%z%*%+%@\" \"  \" \"%12b\" \"   \" \"%p L%l\" \"   \" \"[stand-in: no bindings.el]\" \"   evaluated at startup\")"
         );
         // Each workspace buffer has its own format, as before the stand-in.
         for name in ["*scratch*", "*VM evaluations*"] {
@@ -2021,7 +2021,7 @@ mod tests {
         // GNU's engine: both windows show their own buffer and position.
         for window in &snapshot.windows[..2] {
             let band = &window.snapshot.mode_line.as_ref().unwrap().utf8;
-            assert!(band.starts_with("---:"), "{band}");
+            assert!(band.starts_with("--"), "{band}");
             assert!(band.contains("[stand-in: no bindings.el]"), "{band}");
             assert!(band.contains(" L"), "{band}");
         }
@@ -2602,7 +2602,7 @@ mod tests {
         let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lisp");
         let broken = |path: &str| format!("(error \"broken on purpose\")\n{}", std::fs::read_to_string(source.join(path)).unwrap());
         let files = [("completion/romacs-buffer-switch.el", broken("completion/romacs-buffer-switch.el")),
-                     ("ui/romacs-key-hint.el", broken("ui/romacs-key-hint.el"))];
+                     ("vm/process.el", broken("vm/process.el"))];
         let files: Vec<(&str, &str)> = files.iter().map(|(path, text)| (*path, text.as_str())).collect();
         // Shown with nothing but `message': no usage log, no warnings.
         let bare = scratch_runtime("broken-bare", "", &files);
@@ -2624,14 +2624,14 @@ mod tests {
         let (noted, reported, again, _) = report(bare, "(fmakunbound 'romacs-usage-log-note)");
         assert_eq!(noted, "2");
         let at = |file: &str| reported.find(&format!("{file}: line 1 "));
-        assert!(at("completion/romacs-buffer-switch.el").is_some() && at("ui/romacs-key-hint.el").is_some(), "{reported}");
-        assert!(at("completion/romacs-buffer-switch.el") < at("ui/romacs-key-hint.el"), "in launch order: {reported}");
+        assert!(at("completion/romacs-buffer-switch.el").is_some() && at("vm/process.el").is_some(), "{reported}");
+        assert!(at("completion/romacs-buffer-switch.el") < at("vm/process.el"), "in launch order: {reported}");
         assert_eq!(reported, again, "an error is reported once");
         let (_, reported, _, shown) = report(warned, "(progn
             (defvar romacs-test-shown nil)
             (defun display-warning (&rest _) (error \"a warning that signals\"))
             (defun romacs-usage-log-note (kind &rest plist) (setq romacs-test-shown (cons (list kind (plist-get plist :error)) romacs-test-shown))))");
-        assert!(reported.contains("romacs-buffer-switch.el: line 1 ") && reported.contains("romacs-key-hint.el: line 1 "), "{reported}");
+        assert!(reported.contains("romacs-buffer-switch.el: line 1 ") && reported.contains("process.el: line 1 "), "{reported}");
         assert_eq!(shown.matches("\"lisp-error\"").count(), 2, "{shown}");
     }
 
@@ -2745,11 +2745,11 @@ mod tests {
     fn workspace_mode_lines_are_labelled_stand_ins_when_bindings_el_did_not_load() {
         let (bands, locals, global, gnu) = loadup_mode_lines("ml-stand-in", "(setq romacs-test-loadup-ran t)\n");
         assert!(!gnu);
-        let stand_in = r#""-" "%z%Z%*%+%@" "  " "%12b" "   " "%p L%l" "   " "[stand-in: no bindings.el]""#;
+        let stand_in = r#""-" "%z%*%+%@" "  " "%12b" "   " "%p L%l" "   " "[stand-in: no bindings.el]""#;
         assert_eq!(locals, ["GLOBAL", "GLOBAL"]);
         assert_eq!(global, format!("({stand_in} \"   Rum / VM\")"));
         for (band, name) in bands.iter().zip([STARTUP_SCREEN]) {
-            assert!(band.starts_with("---:") && band.contains(name) && band.contains(" L"), "{band}");
+            assert!(band.starts_with("--") && band.contains(name) && band.contains(" L"), "{band}");
             assert!(band.contains("[stand-in: no bindings.el]"), "{band}");
         }
     }

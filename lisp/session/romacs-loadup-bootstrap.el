@@ -15,6 +15,9 @@
 
 ;;; Code:
 
+;; Romacs, as GNU's C provides `emacs' (fns.c:6827): `(featurep 'romacs)'
+;; and `(use-package romacs ...)' name the editor itself.
+(provide 'romacs)
 (load "emacs-lisp/debug-early.el" nil t t)
 (load "emacs-lisp/byte-run.el" nil t t)
 (load "emacs-lisp/backquote.el" nil t t)
@@ -222,6 +225,9 @@ and load nothing when none is."
 (load "progmodes/prog-mode.el" nil t t)
 (load "emacs-lisp/lisp-mode.el" nil t t)
 (load "textmodes/text-mode.el" nil t t)
+;; Romacs preloads spell checking, on by default (`global-flyspell-mode').
+(load "textmodes/ispell.el" nil t t)
+(load "textmodes/flyspell.el" nil t t)
 (load "textmodes/fill.el" nil t t)
 (load "newcomment.el" nil t t)
 (load "replace.el" nil t t)

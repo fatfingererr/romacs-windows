@@ -119,12 +119,15 @@ The value should lie between 0 and romacs-complete-count/2."
   "Where the minibuffer's panel shows, vertically.
 `top': near the frame's top.  `center': centred on the frame.
 `bottom': near its bottom, above the mode line of the window the
-minibuffer was entered from.  The panel is the same in each: centred
+minibuffer was entered from.  `window': over the header line (else the
+top line) of that window, as wide as it, so a reader that filters the
+window's rows covers none of them while it offers no candidates; bind
+it around such a read.  The panel is otherwise the same in each: centred
 across the frame, `romacs-complete-center-width' of it wide, glass
 \(`romacs-layer-glass'), its input on top and its candidates below.
 Its input stays where the tallest panel would start, so it grows
 downward as candidates come and go."
-  :type '(choice (const top) (const center) (const bottom)))
+  :type '(choice (const top) (const center) (const bottom) (const window)))
 
 (defcustom romacs-complete-center-width 0.42
   "Width of the centred panel, as a fraction of the frame's width."
@@ -823,16 +826,23 @@ When the prefix argument is 0, the group order is reset."
     (kill-new (substring-no-properties (romacs-complete--candidate)))))
 
 (defun romacs-complete-insert ()
-  "Insert current candidate in minibuffer."
+  "Insert current candidate in minibuffer.
+It takes the place of the field at point, as the completion table's
+boundaries end it; the input after that field stays."
   (interactive)
-  ;; XXX There is a small bug here, depending on interpretation. When completing
-  ;; "~/emacs/master/li|/calc" where "|" is the cursor, then the returned
-  ;; candidate only includes the prefix "~/emacs/master/lisp/", but not the
-  ;; suffix "/calc". Default completion has the same problem when selecting in
-  ;; the *Completions* buffer. See bug#48356.
   (when (> romacs-complete--total 0)
-    (let ((romacs-complete--index (max 0 romacs-complete--index)))
-      (insert (prog1 (romacs-complete--candidate) (delete-minibuffer-contents))))))
+    (let* ((romacs-complete--index (max 0 romacs-complete--index))
+           (cand (romacs-complete--candidate))
+           (at (max (point) (minibuffer-prompt-end)))
+           (before (buffer-substring-no-properties (minibuffer-prompt-end) at))
+           (after (buffer-substring-no-properties at (point-max)))
+           (end (cdr (completion-boundaries before minibuffer-completion-table
+                                            minibuffer-completion-predicate after))))
+      (delete-minibuffer-contents)
+      (insert cand)
+      ;; "~/a/li|/calc" to "~/a/lisp/" keeps "calc", as `completion-basic' does.
+      (save-excursion
+        (insert (completion--merge-suffix cand (length before) (substring after end)))))))
 
 ;;;; Sorting (vertico-sort.el)
 
@@ -1143,6 +1153,22 @@ above, but at least one."
                     (* 2 (or (frame-parameter frame 'child-frame-border-width) 0)))))
       (max 1 (min romacs-complete-count (/ room ch))))))
 
+(defun romacs-complete--window-placement (frame rows)
+  "FRAME's (LEFT TOP WIDTH HEIGHT) for `window' with ROWS candidate rows:
+its input over the header line of the window the minibuffer was entered
+from (else that window's top line), its bottom on that line's, as wide
+as the window; the candidates below it.  Nil without that window."
+  (let ((window (minibuffer-selected-window)) (root (frame-parent frame)))
+    (when (and window (eq (window-frame window) root))
+      (pcase-let* ((border (or (frame-parameter frame 'child-frame-border-width) 0))
+                   (`(,left ,top . ,_) (window-edges window nil nil t))
+                   (line (max (window-header-line-height window) (frame-char-height root)))
+                   (mini (window-pixel-height (minibuffer-window root))))
+        (list left
+              (- (+ top (window-tab-line-height window) line) mini (* 2 border))
+              (max (frame-char-width root) (- (window-pixel-width window) (* 2 border)))
+              (+ (* rows (frame-char-height root)) mini))))))
+
 (defun romacs-complete--placement (frame rows)
   "Where FRAME goes with ROWS candidate rows below the minibuffer
 window: (LEFT TOP WIDTH HEIGHT) in pixels, the outer position in the
@@ -1179,9 +1205,26 @@ when the setting changed."
       (setq romacs-complete--looks look)
       (modify-frame-parameters frame (romacs-layer-glass-parameters romacs-layer-glass)))))
 
+(defun romacs-complete--fit (placement border frame-width frame-height)
+  "PLACEMENT, (LEFT TOP WIDTH HEIGHT) with BORDER round it, moved and cut
+to lie inside a FRAME-WIDTH by FRAME-HEIGHT parent: a child frame out
+of its parent is not drawn."
+  (pcase-let* ((`(,left ,top ,width ,height) placement)
+               (width (max 1 (min width (- frame-width (* 2 border)))))
+               (height (max 1 (min height (- frame-height (* 2 border))))))
+    (list (max 0 (min left (- frame-width width (* 2 border))))
+          (max 0 (min top (- frame-height height (* 2 border))))
+          width height)))
+
 (defun romacs-complete--place (frame rows)
   "Move and size FRAME for ROWS candidate rows (`romacs-complete--placement')."
-  (pcase-let ((`(,left ,top ,width ,height) (romacs-complete--placement frame rows)))
+  (pcase-let ((`(,left ,top ,width ,height)
+               (romacs-complete--fit
+                (or (and (eq romacs-complete-position 'window) (romacs-complete--window-placement frame rows))
+                    (romacs-complete--placement frame rows))
+                (or (frame-parameter frame 'child-frame-border-width) 0)
+                (frame-native-width (frame-parent frame))
+                (frame-native-height (frame-parent frame)))))
     (unless (equal (frame-position frame) (cons left top))
       (set-frame-position frame left top))
     (unless (and (= (frame-text-width frame) width) (= (frame-text-height frame) height))

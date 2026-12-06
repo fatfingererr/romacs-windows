@@ -80,6 +80,11 @@ pub(crate) enum Fault {
     /// `propagated_escape': the engine resumes it rather than signalling
     /// again, so handlers run once.
     Escape,
+    /// Another turn holds this buffer (`turn_claims.rs`): the running turn,
+    /// queued for it, parks at its primitive's entry and calls it again
+    /// once the claim is its own (`Vm::call_generated`): the claim, then
+    /// the id of the very buffer it writes, which may be an indirect one.
+    Claim(u64, u64),
 }
 pub(crate) type Out = std::result::Result<Value, Fault>;
 
@@ -144,6 +149,16 @@ pub(crate) enum Step {
     /// copied: a walk calling each member with the same arguments (a hook)
     /// changes one register a member.
     Again { f: Value, register: usize, value: Value },
+    /// Wait for WAIT, then run `then` with what it woke with (`park::woke`)
+    /// and `saved`. At an entry that may park (`Vm::may_park`), the engine
+    /// leaves without unwinding and its turn waits off the native stack
+    /// (`park.rs`); anywhere else it blocks in place.
+    Park {
+        /// Boxed: every step moves by value (`a_step_is_no_larger_than_a_call`).
+        wait: Box<crate::quit::WaitRecord>,
+        then: Then,
+        saved: Vec<Value>,
+    },
 }
 /// A protected call's continuations and its guard, a primitive's const
 /// (`&CONST` is `'static`): `Step::Protected` stays the size of `Call`,
@@ -153,6 +168,16 @@ pub(crate) struct Protect {
     pub(crate) then: Then,
     pub(crate) caught: Then,
     pub(crate) thrown: Then,
+    /// The call's `unwind-protect`, outside its guard: an escape the guard
+    /// leaves runs this cleanup on its outcome, `(throw TAG VALUE)`,
+    /// `(quit)` or `(error (CONDITION . DATA))` as `romacs-turn-end` takes
+    /// it, and the saved registers. Its steps run as any continuation's;
+    /// when the last is `Done` the escape goes on, unless one the cleanup
+    /// made replaced it.
+    pub(crate) unwound: Option<Then>,
+    /// Whether the call's activation is one GNU counts no eval level for:
+    /// Lisp's `eval''s request (`threaded::count_level`).
+    pub(crate) free_level: bool,
 }
 /// What a protected call establishes around its call, outermost first, as
 /// `(catch TAG (condition-case nil (handler-bind-1 F '(t) BIND) CATCHES))`
@@ -166,6 +191,11 @@ pub(crate) struct Guard {
     /// A `handler-bind` handler for every condition, innermost: called with
     /// the error object before anything unwinds.
     pub(crate) bind: Option<crate::known::Known>,
+}
+impl Guard {
+    /// Nothing caught, bound or handled: a protected call for its
+    /// `unwound` cleanup alone.
+    pub(crate) const NONE: Guard = Guard { catches: Catches::Nothing, tag: None, bind: None };
 }
 /// The conditions a guard's condition case catches.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -289,7 +319,6 @@ mod leaf {
         Sqlite,
         Process,
         Finalizer,
-        Thread,
         Backing,
         TreesitParser,
         TreesitNode,
@@ -323,7 +352,6 @@ mod leaf {
                 Kind::Sqlite => T::Sqlite,
                 Kind::Process => T::Process,
                 Kind::Finalizer => T::Finalizer,
-                Kind::Thread => T::Thread,
                 Kind::Backing => T::Backing,
                 Kind::TreesitParser => T::TreesitParser,
                 Kind::TreesitNode => T::TreesitNode,
@@ -1832,6 +1860,9 @@ mod leaf {
         }
         /// The symbol K names, interned once per VM.
         pub(crate) fn known_symbol(&mut self, k: crate::known::Known) -> Value { self.vm.known_symbol(k) }
+        /// The VM, for a T2 chain outside `prim` whose steps work on it
+        /// directly (`command_loop`).
+        pub(crate) fn vm_mut(&mut self) -> &mut Vm { self.vm }
         pub fn intern(&mut self, name: &str) -> Value {
             #[cfg(test)]
             super::NAME_LOOKUPS.with(|lookups| lookups.set(lookups.get() + 1));
@@ -1964,7 +1995,6 @@ mod leaf {
                 Some(data::Object::SyntaxTable(_)) => Kind::SyntaxTable,
                 Some(data::Object::CharTable(_)) => Kind::CharTable,
                 Some(data::Object::SubCharTable(_)) => Kind::SubCharTable,
-                Some(data::Object::MapKeymapCursor(_)) => Kind::Invalid,
                 Some(data::Object::Window(_)) => Kind::Window,
                 Some(data::Object::Frame(_)) => Kind::Frame,
                 Some(data::Object::Terminal(_)) => Kind::Terminal,
@@ -1972,7 +2002,6 @@ mod leaf {
                 Some(data::Object::Sqlite(_)) => Kind::Sqlite,
                 Some(data::Object::Process(_)) => Kind::Process,
                 Some(data::Object::Finalizer(_)) => Kind::Finalizer,
-                Some(data::Object::Thread) => Kind::Thread,
                 Some(data::Object::Backing(_)) => Kind::Backing,
                 Some(data::Object::FileChunks(_)) => Kind::Invalid,
                 Some(data::Object::Treesit(t)) => match &**t {
@@ -2269,6 +2298,7 @@ mod leaf {
     mod fontify_stops;
     mod line_events;
     mod markdown;
+    mod spell;
     mod compiled_lisp;
     mod casetab;
     mod casing;
@@ -2314,7 +2344,7 @@ mod leaf {
     pub(crate) use process::{CallOutput, Select, Target, strerror};
     pub(crate) use call_process_wait::call_process;
     #[cfg(test)]
-    pub(crate) use call_process_wait::{ChildEnd, call_process_reap, call_process_stop, call_process_wait};
+    pub(crate) use call_process_wait::{ChildEnd, call_process_reap, call_process_stop, wait_child};
     mod random;
     mod labeled_restrictions;
     mod hash_walk;
@@ -2330,6 +2360,7 @@ mod leaf {
     #[cfg(test)]
     pub(crate) use display_hosted::{NO_RUNS, RUN_CHARS};
     mod text_pixel_size;
+    mod line_move;
     mod quit_poll;
     mod bidi;
     pub(crate) use text_pixel_size::{TextSizeArgs, LineLabels};
@@ -2803,6 +2834,7 @@ impl Vm {
             heap = self.mutator.stack[start..start + argc].to_vec();
             &heap
         };
+        self.turn_claims.enter();
         let step = crate::gap_probe::within(self, move || d.name, |vm| no_collection(vm, |vm| {
             let mut cx = Leaf::new(vm);
             match d.body {
@@ -2811,7 +2843,16 @@ impl Vm {
                 Body::Reader(_) => unreachable!("a reading primitive is lent from its engine (`read_body`)"),
             }
         }));
-        step.map_err(|fault| self.step_fault(fault))
+        self.turn_claims.parks = false;
+        self.entry_step(step, target, args)
+    }
+    /// A primitive TARGET's outcome at its entry with ARGS: a refused claim
+    /// parks to call it again (`turn_claims::park_for_claim`).
+    fn entry_step(&mut self, step: std::result::Result<Step, Fault>, target: Value, args: &[Value]) -> std::result::Result<Step, Option<(Value, Value)>> {
+        match step {
+            Err(Fault::Claim(buffer, written)) => Ok(crate::turn_claims::park_for_claim(buffer, written, target, args)),
+            step => step.map_err(|fault| self.step_fault(fault)),
+        }
     }
     /// The arity error D, the generated primitive TARGET, raises for ARGC
     /// arguments, if it does.
@@ -2836,7 +2877,10 @@ impl Vm {
     #[inline(never)]
     pub(crate) fn leaf_value(&mut self, f: LeafBody, args: &[Value], fault: &mut Option<Fault>) -> Value {
         debug_assert!(!self.mutator.native_quit, "a site leaf entered inside a caller's quit scope");
-        match no_collection(self, |vm| f(&mut Leaf::new(vm), args)) {
+        self.turn_claims.enter();
+        let value = no_collection(self, |vm| f(&mut Leaf::new(vm), args));
+        self.turn_claims.parks = false;
+        match value {
             Ok(value) => value,
             Err(failed) => {
                 *fault = Some(failed);
@@ -2844,9 +2888,9 @@ impl Vm {
             }
         }
     }
-    /// A leaf's fault, as `call_generated' reports one.
-    pub(crate) fn leaf_step(&mut self, fault: Fault) -> std::result::Result<Step, Option<(Value, Value)>> {
-        Err(self.step_fault(fault))
+    /// A leaf TARGET's fault with ARGS, as `call_generated' reports one.
+    pub(crate) fn leaf_step(&mut self, fault: Fault, target: Value, args: &[Value]) -> std::result::Result<Step, Option<(Value, Value)>> {
+        self.entry_step(Err(fault), target, args)
     }
     /// Run a T2 continuation with the callback's value and the saved registers.
     pub(crate) fn resume_generated(
@@ -2875,6 +2919,12 @@ impl Vm {
                     self.condition("error", &[text])
                 }
             },
+            // Raised only where it parks (`claim_write`'s `parks`).
+            Fault::Claim(..) => {
+                debug_assert!(false, "a refused claim reached no primitive's entry");
+                let text = self.make_lisp_string(b"Buffer is busy".to_vec(), false);
+                self.condition("error", &[text])
+            }
             Fault::Wrong(pred, v) => {
                 let p = self.intern(pred);
                 self.condition("wrong-type-argument", &[p, v])
@@ -3077,7 +3127,7 @@ mod tests {
             Body::Reader(_) => unreachable!("the arity fixtures declare no reading primitive"),
             Body::Call(f) => match f(&mut cx, args)? {
                 Step::Done(v) => Ok(v),
-                Step::Call { .. } | Step::Protected { .. } | Step::Again { .. } | Step::Handle { .. } | Step::Collect | Step::CollectIdle | Step::Safepoint => panic!("expected immediate test result"),
+                Step::Call { .. } | Step::Protected { .. } | Step::Again { .. } | Step::Handle { .. } | Step::Park { .. } | Step::Collect | Step::CollectIdle | Step::Safepoint => panic!("expected immediate test result"),
             },
         }
     }

@@ -3,14 +3,30 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::{
-    DisplayFrameId, GeometryRect, LogicalPixels, ParentFrameSpace, PresentationId,
+    DisplayFrameId, GeometryRect, LogicalPixels, ParentFrameSpace,
     RootSurfaceSpace, SpaceTranslation,
 };
 
+/// Identifies the immutable evaluator presentation that produced a frame.
+#[derive(
+    Clone, Copy, Debug, Default, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize,
+)]
+#[serde(transparent)]
+pub struct PresentationId(u64);
+
+impl PresentationId {
+    pub const fn new(value: u64) -> Self {
+        Self(value)
+    }
+
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
 /// A frame rectangle in placement coordinates.
 ///
-/// Unlike [`crate::FrameRect`], whose origin is inside a frame's own nonnegative
-/// chrome coordinate space, a child frame's origin is relative to its parent
+/// A child frame's origin is relative to its parent
 /// and may be negative when the child is clipped at the parent's top or left
 /// edge.
 pub type ParentFrameRect = GeometryRect<ParentFrameSpace, LogicalPixels>;

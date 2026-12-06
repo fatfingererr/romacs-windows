@@ -36,13 +36,14 @@ work.  Status: slice 0 built.
 
 ** The supervisor: =romacs-agent-host=
 =crates/romacs-mcp/src/host.rs= (1,329 lines) runs one harness per
-session, owns its stdio, and keeps every line as a record:
-=events= rows in =sessions.sqlite= (=--store=), or =journal.jsonl= for a
-session not yet imported.
+session, owns its stdio, and keeps every line as a record: in
+=journal.jsonl=, or in a ring in memory (=--ring=).  Records an earlier
+build moved to =events= rows in =sessions.sqlite= are read there, and
+written to no more.
 
 - *Records:* ={"seq":N,"t":T,"out"|"in"|"note"|"exit":...}=.  A line that
   parses as JSON is kept as JSON.  Thinking-token counter lines and
-  Claude's =input_json_delta= events are dropped in SQLite.  A record that
+  Claude's =input_json_delta= events are dropped in a ring.  A record that
   ends a turn (Claude =result=, Codex =turn/completed=), a note and an exit
   are synced.
 - *Socket:* =$XDG_RUNTIME_DIR/romacs/agents/KEY/host.sock=.
@@ -57,8 +58,8 @@ session not yet imported.
     ={"storage":"failing"}=.
 - *One attachment at a time.*  Another is refused unless it steals, which
   closes the first.
-- *Around it:* notes-only hosts, =--input= per-turn runs,
-  =--stage=/=--hold=/=--supervised=, and the session lock (=host.lock=).
+- *Around it:* notes-only hosts, =--input= per-turn runs, =--seq-floor=
+  past an old chat's records, and the session lock (=host.lock=).
 
 ** The attached editor: where meaning lives
 The host knows no harness format.  The editor attached to a session gives
@@ -93,8 +94,8 @@ its lines their meaning, in Lisp.
   reported rejected that the user never saw; the affected records would
   confirm it.  The chat rebuild removes both deny arms and records who
   answered each request.
-- *Store writes.* The host writes =events=.  The editor's writer worker VM
-  writes =sessions=, =turns= and the folded state.
+- *Store writes.* The host writes the session's journal.  The editor only
+  reads =sessions.sqlite=, for chats imported there before journals.
 - *Harness tools.* Each harness runs =romacs-mcp --reconnect= as its Romacs
   MCP server.  Its route link (=route/ID.sock=) leads to the attached
   editor.  The reconnect helper answers discovery and
@@ -159,7 +160,7 @@ speak a semantic protocol.  The four candidates, with their costs:
     restarts.
 - *(ii-b) The service as its own process* (recommended).  A headless
   Romacs process runs today's Lisp agent layer: drivers, fold, policy,
-  queue, notes, store writer, agent tools.
+  queue, notes, agent tools.
   - /Startup/: 0.43 s.  /Memory/: 180 MB RSS; a bare batch process is
     0.08 s and 94 MB.  Measured three times on the Ryzen 9 5950X, build
     d886623c, with =/usr/bin/time= around =romacs-vm-gui --batch= requiring
@@ -334,24 +335,20 @@ JSON-RPC errors with numeric codes and =data.kind=:
   - =N= is the seq of the last record whose events were delivered.  A
     seq is one unit: of records sharing one (legacy staged journals have
     a few), the first is folded, as the editor folds them.
-  - =E= is the session's epoch, 0 for none (=epochs= in the store).  A
-    record's events depend on the records before it: a streamed
-    message's whole record raises no text, its deltas having raised it.
-    Compaction removes those deltas, and the whole record then raises the
-    text, so a client resuming after a delta would draw it twice
-    (=romacs-agent-events-compaction-changes-what-follows-a-seq=).  So
-    every transaction that deletes any of the session's records raises
-    the epoch in that same transaction, as does the flip that moves the
-    session's reader from its journal to SQLite.  A cursor or a page
-    read before either always carries an older epoch.
+  - =E= is the session's epoch: the run of its host its =status.json=
+    names (=hostRun=), 0 before any.  A record's events depend on the
+    records before it: a streamed message's whole record raises no
+    text, its deltas having raised it.  A new run's records go on in a
+    ring or a journal begun anew, whose reader holds none of the last
+    run's, so a cursor or a page read in another run carries another
+    epoch.  A notes-only host is no run: the epoch stays.
   - =A= is the adapter version: a digest of the driver that made the
     events.
 - *Epochs are read where history is.*  An open and each page carry the
   cursor with its epoch and adapter; a page of another than the open's
   makes the client discard its history and open again.  A live event
-  carries its seq alone.  Records a client was sent live can still be
-  compacted once the harness stops; its next history read sees the
-  epoch move.
+  carries its seq alone.  A client sent records live by one run sees
+  the epoch move at its next history read once another runs.
 - *A client's resume cursor* is the end of what it holds without a gap:
   the highest seq below which it holds every record unit.  Live events
   past a gap it is still pulling never advance it, so a second
@@ -483,8 +480,9 @@ paging ever holds live delivery back.
   cursor's seq where: the client asks on from there.  The epoch is read
   before and after the replay: moved, the reply is =reset=.  A client
   compares a reply's epoch and adapter with those its history was read
-  under, and draws afresh on any other.  A session still in a journal
-  (one an install found running) has none served (=unsupported=).
+  under, and draws afresh on any other.  Only a session whose records
+  an earlier build moved to SQLite has history served; another has
+  none (=unsupported=).
 
 ** Pending requests
 - *Request (normative):*
@@ -1022,8 +1020,8 @@ Once the service runs on its own, an agent's editor tool needs an editor.
   capabilities and keeps v0.
 - *Cut over in order.*  Moving authority from the desktop editor to the
   service is one ordered handoff:
-  1. the editor stops its restore, attach and writer paths;
-  2. it drains what it owes (notes, queued writes);
+  1. the editor stops its restore and attach paths;
+  2. it drains what it owes (notes);
   3. the service restores and attaches;
   4. the routes are relinked to the service;
   5. commands are admitted again, with =busy= returned until then.
@@ -1043,7 +1041,7 @@ Each slice is landable on its own:
 - *S0 — the specification.*  This document's v1 as a reference
   (=doc/agent-protocol.org=):
   - the event schema and its vectors (Events);
-  - the epoch, raised by compaction and by the flip (Cursors).
+  - the epoch, the host's run (Cursors).
 - *S1 — the service core*, inside the desktop process:
   - the host's v0.1 changes: the journaled =written= record, and
     =--input-tag= for per-turn prompts;
@@ -1059,7 +1057,7 @@ Each slice is landable on its own:
   - a conformance suite against a private editor with a scripted
     harness:
     - replay racing live output and a queue change;
-    - a reconnect across compaction;
+    - a reconnect across a new run;
     - an oversized event and a paged reply: a unit just over and just
       under 256 KiB with the largest permitted request =id= and token, a
       catalog with a provider over 256 KiB and another entry after it,

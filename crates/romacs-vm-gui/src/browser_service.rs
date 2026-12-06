@@ -197,6 +197,7 @@ impl Service {
             (owned.link, owned.error) = (Link::Starting(Vec::new()), None);
             mirror.gone = None;
             mirror.generation += 1;
+            let _ = owned.enqueue(popup_ids(mirror.generation));
             (retired, Some(mirror.generation))
         };
         mirror.open(page, &open.url);
@@ -434,6 +435,13 @@ fn retire_on_eof(enqueue: &Weak<Sender<Job>>, shared: &Shared, owned: &Mutex<Own
 
 fn viewport(width: u32, height: u32, scale: f32) -> Viewport { Viewport { width, height, scale } }
 
+/// The first request to the helper of start GENERATION: the base its
+/// popups' ids count from, its own, so a page of an earlier helper (a
+/// buffer's, until Lisp hears it died) never shares an id with one of its.
+fn popup_ids(generation: u64) -> Vec<u8> {
+    wire(&Request::PopupIds { base: proto::POPUP_BASE.saturating_mul(generation) }).unwrap_or_default()
+}
+
 impl BrowserHost for Service {
     fn open(&mut self, open: &BrowserOpen) -> Result<u64, String> {
         let page = self.next_page + 1;
@@ -501,8 +509,10 @@ impl BrowserHost for Service {
         let (ready, theirs) = eventfd()?;
         let id = self.next_request + 1;
         self.next_request = id;
-        self.shared.mirror().expect_reply(id, theirs);
-        if let Err(error) = self.send(&Request::Call { page, request: id, method: method.to_owned(), params: params.to_owned() }) {
+        let request = Request::Call { page, request: id, method: method.to_owned(), params: params.to_owned() };
+        wire(&request)?;
+        self.shared.mirror().expect_reply(id, page, theirs)?;
+        if let Err(error) = self.send(&request) {
             self.shared.mirror().cancel(id);
             return Err(error);
         }
@@ -512,6 +522,27 @@ impl BrowserHost for Service {
     fn take_reply(&mut self, id: u64) -> Option<Result<String, String>> { self.shared.mirror().take_reply(id) }
 
     fn cancel(&mut self, id: u64) { self.shared.mirror().cancel(id); }
+
+    /// Answer prompt PROMPT, the session's id, as the helper's own: a prompt
+    /// of a helper that ended is no longer waiting.
+    fn answer(&mut self, prompt: u64, ok: bool, values: &[String]) -> Result<(), String> {
+        let mut request = Request::PromptReply { prompt: 0, ok, values: values.to_vec() };
+        wire(&request)?;
+        if let Request::PromptReply { prompt: theirs, .. } = &mut request {
+            *theirs = self.shared.mirror().answered(prompt)?;
+        }
+        self.send(&request)
+    }
+
+    fn download(&mut self, download: u64, action: romacs_vm::BrowserDownloadAction) -> Result<(), String> {
+        let download = self.shared.mirror().their_download(download)?;
+        let action = match action {
+            romacs_vm::BrowserDownloadAction::Cancel => proto::DownloadAction::Cancel,
+            romacs_vm::BrowserDownloadAction::Pause => proto::DownloadAction::Pause,
+            romacs_vm::BrowserDownloadAction::Resume => proto::DownloadAction::Resume,
+        };
+        self.send(&Request::Download { download, action })
+    }
 
     fn watch(&mut self, page: u64) -> Result<BrowserTicket, String> {
         let (ready, theirs) = eventfd()?;
@@ -880,5 +911,70 @@ mod tests {
         assert!(content.contains("signal=15 (SIGTERM)"), "{content}");
         assert!(content.contains("paints="), "{content}");
         assert!(content.contains("paints_dropped="), "{content}");
+    }
+
+    /// Call METHOD with PARAMS on PAGE of SERVICE and its answer, within 10 s.
+    fn answered(service: &mut Service, page: u64, method: &str, params: &str) -> Result<String, String> {
+        let ticket = service.call(page, method, params)?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(answer) = service.take_reply(ticket.id) { return answer; }
+            if Instant::now() > deadline { return Err(format!("no answer to {method}")); }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// SERVICE's events until one FOUND accepts, within 10 s: all of them.
+    fn events_until(service: &mut Service, found: impl Fn(&BrowserEvent) -> bool) -> Vec<BrowserEvent> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut seen = Vec::new();
+        while !seen.iter().any(&found) && Instant::now() < deadline {
+            seen.extend(service.take_events());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        seen
+    }
+
+    /// A page's popup, on the stand-in helper: the opener hears it, the
+    /// session drives it as a page it opened under the helper's id, and
+    /// its `window.close()` closes it alone.
+    #[test]
+    fn a_popup_is_a_page_of_the_session() {
+        let (dir, cef) = scratch("popup");
+        let mut svc = service(&dir, None);
+        assert!(started(&mut svc, &cef).running);
+        let popup = proto::POPUP_BASE + 1;
+        assert_eq!(answered(&mut svc, 1, "Stub.popup", r#"{"url":"file:///p.html"}"#), Ok(format!("{{\"page\":{popup}}}")));
+        let events = events_until(&mut svc, |event| event.kind == BrowserEventKind::Popup);
+        let opened = events.iter().find(|event| event.kind == BrowserEventKind::Popup).expect("the popup event");
+        assert_eq!(opened.page, 1);
+        assert!(opened.fields.contains(&(":popup-page", romacs_vm::BrowserField::Int(4_294_967_297))), "{opened:?}");
+        assert!(svc.settled(popup).is_ok());
+        svc.resize(popup, 640, 480, 1.0).expect("a popup resizes as any page");
+        svc.navigate(popup, "file:///q.html").expect("and navigates");
+        assert_eq!(answered(&mut svc, popup, "Stub.close-self", "{}"), Ok("{}".into()));
+        let events = events_until(&mut svc, |event| event.page == popup && event.kind == BrowserEventKind::Closed);
+        let closed = events.iter().find(|event| event.page == popup && event.kind == BrowserEventKind::Closed);
+        assert_eq!(closed.map(|event| event.fields.clone()), Some(vec![(":itself", romacs_vm::BrowserField::Flag(true))]), "{events:?}");
+        assert!(svc.page_state(popup).is_err() && svc.page_state(1).is_ok(), "the opener stays");
+        drop(svc);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Each helper's popups take ids no earlier helper's took: a dead
+    /// popup's buffer, until it hears, never names a new one's page.
+    #[test]
+    fn a_restarted_helpers_popups_take_ids_of_their_own() {
+        let (dir, cef) = scratch("popup-ids");
+        let mut svc = service(&dir, None);
+        assert!(started(&mut svc, &cef).running);
+        let first = answered(&mut svc, 1, "Stub.popup", "{}");
+        svc.shutdown();
+        assert!(started(&mut svc, &cef).running);
+        let again = answered(&mut svc, 2, "Stub.popup", "{}");
+        assert_eq!(first, Ok(format!("{{\"page\":{}}}", proto::POPUP_BASE + 1)));
+        assert_eq!(again, Ok(format!("{{\"page\":{}}}", 3 * proto::POPUP_BASE + 1)), "the third start's base, past the first's ids");
+        drop(svc);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

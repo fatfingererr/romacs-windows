@@ -100,7 +100,7 @@ fn composite_layers_union() {
                 layers: LayerMask::MEDIA,
             },
             cadence: Cadence::NextPresentation,
-            reason: DemandReason::Video,
+            reason: DemandReason::ShaderSurface,
         },
         now,
     );
@@ -168,72 +168,7 @@ fn earliest_deadline_wins() {
     assert_eq!(c.next_wake_deadline(), Some(now.plus(ms(200))));
 }
 
-#[test]
-fn ripe_video_deadline_requests_service_without_creating_frame_work() {
-    let mut c = FrameCoordinator::new();
-    let now = t0();
-    let video_at = now.plus(ms(100));
-    let frame_at = now.plus(ms(200));
-    c.submit_demand(
-        win(1),
-        FrameDemand {
-            invalidation: Invalidation::CompositeOnly {
-                layers: LayerMask::TRANSIENT_OVERLAYS,
-            },
-            cadence: Cadence::At(frame_at),
-            reason: DemandReason::Terminal,
-        },
-        now,
-    );
-    c.reconcile_video_service_deadline(Some(video_at));
 
-    assert_eq!(
-        c.service_deadlines(now).wake,
-        LoopWake::At(FutureDeadline(video_at))
-    );
-
-    let due = c.service_deadlines(video_at);
-    assert!(
-        due.video_service_due,
-        "a ripe media deadline must request another decoder service pass"
-    );
-    assert!(due.redraw.is_empty());
-    assert_eq!(due.wake, LoopWake::At(FutureDeadline(frame_at)));
-    assert_eq!(
-        c.begin_frame(win(1), tick_at(video_at)).work,
-        RenderWork::None,
-        "a decoder-service wake is not itself permission to repaint"
-    );
-
-    // The service pass replaces the consumed deadline with its next future
-    // wake. Reconciliation must converge without manufacturing frame work.
-    let next_video_at = video_at.plus(ms(50));
-    c.reconcile_video_service_deadline(Some(next_video_at));
-    let reconciled = c.service_deadlines(video_at);
-    assert!(!reconciled.video_service_due);
-    assert!(reconciled.redraw.is_empty());
-    assert_eq!(reconciled.wake, LoopWake::At(FutureDeadline(next_video_at)));
-}
-
-#[test]
-fn a_ready_video_frame_becomes_media_damage_before_sleep() {
-    let mut c = FrameCoordinator::new();
-    let now = t0();
-
-    assert_eq!(
-        c.submit_ready_video_frame(win(1), now),
-        PacingAction::RequestRedraw
-    );
-    let plan = c.begin_frame(win(1), tick_at(now));
-    assert_eq!(
-        plan.work,
-        RenderWork::RepaintLayers {
-            layers: LayerMask::MEDIA,
-            damage: Damage::FullLayer,
-        }
-    );
-    assert!(plan.reasons.contains(DemandReason::Video));
-}
 
 #[test]
 fn deadline_not_consumed_before_it_is_ripe() {
@@ -561,7 +496,7 @@ fn windows_are_independent() {
                 layers: LayerMask::MEDIA,
             },
             cadence: Cadence::At(now.plus(ms(300))),
-            reason: DemandReason::Video,
+            reason: DemandReason::ShaderSurface,
         },
         now,
     );
@@ -871,7 +806,6 @@ fn demand_reason_names_are_an_explicit_golden_in_index_order() {
         vec![
             "editor_commit",
             "finite_effect",
-            "video",
             "shader_surface",
             "frame_shader",
             "terminal",
@@ -883,7 +817,7 @@ fn demand_reason_names_are_an_explicit_golden_in_index_order() {
             "busy_logo",
         ]
     );
-    assert_eq!(DemandReason::COUNT, 12);
+    assert_eq!(DemandReason::COUNT, 11);
 }
 
 #[test]
@@ -1073,7 +1007,7 @@ fn a_ripe_at_demand_does_not_leave_its_old_deadline_behind() {
 // =======================================================================
 //
 // The event loop used to read the clock four separate times in a single pass:
-// once for stats, once for video, once for cursor ticks, once for scheduling.
+// once for stats, once for media, once for cursor ticks, once for scheduling.
 // Servicing now happens at the pass's own timestamp, which is earlier than the
 // separate read it replaced. These tests pin the consequence: a deadline that
 // falls inside the collapsed window is deferred by exactly one pass and the
@@ -1132,9 +1066,7 @@ fn the_deferred_deadline_is_serviced_on_the_next_pass() {
 
 #[test]
 fn servicing_twice_at_one_timestamp_is_idempotent() {
-    // The pass services, runs the video producer, then services again at the
-    // *same* timestamp. The second call must find nothing ripe, which is what
-    // lets the debug_assert in that path hold.
+    // Servicing again at the *same* timestamp must find nothing ripe.
     let mut c = FrameCoordinator::new();
     let now = t0();
 

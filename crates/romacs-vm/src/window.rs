@@ -254,6 +254,15 @@ impl Vm {
         Ok(false)
     }
 
+    /// The selected window's id, read without interning; None before the
+    /// windows exist.
+    pub(crate) fn selected_window_id_peek(&self) -> Option<u64> {
+        self.window(self.selected_window_peek()).ok().map(|w| w.id)
+    }
+    /// The selected window, read without interning (`window_root_peek`).
+    pub(crate) fn selected_window_peek(&self) -> Value {
+        self.window_root_peek(SELECTED)
+    }
     /// The buffer the minibuffer window shows (every frame shares it).
     pub(crate) fn minibuffer_window_buffer(&self) -> Option<Value> {
         self.window(self.window_root_peek(MINI)).ok().map(|w| w.buffer)
@@ -267,13 +276,8 @@ impl Vm {
         match name { ROOT => f.root, SELECTED => f.selected, MINI => f.minibuffer, _ => unreachable!() }
     }
 
-    pub(crate) fn selected_window_buffer_peek(&self) -> Option<Value> {
-        self.window(self.window_root_peek(SELECTED)).ok().filter(|window| window.live()).map(|window| window.buffer)
-    }
-
     pub(super) fn set_frame_window_selection(&mut self, frame: Value, window: Value) -> Result<()> {
         self.frame_mut(frame)?.selected = window;
-        self.sync_owner_quit_target();
         Ok(())
     }
 
@@ -359,7 +363,6 @@ impl Vm {
     pub(crate) fn show_in_window(&mut self, v: Value, buffer: Value) -> Result<()> {
         self.window_mut(v)?.show(buffer);
         self.note_window_named(buffer);
-        if self.window_root_peek(SELECTED) == v { self.sync_owner_quit_target(); }
         Ok(())
     }
     pub(super) fn allocate_window(&mut self, buffer: Value) -> Result<Value> {
@@ -2045,6 +2048,25 @@ impl<'a> Windows<'a> {
         let w = self.live(window)?;
         Self::int(self.get(w)?.use_time as i64)
     }
+    /// GNU `CHECK_LIVE_WINDOW`: WINDOW, a live window (nil is none).
+    pub(crate) fn check_live_window(&mut self, window: Value) -> Out {
+        if window == Value::NIL { return Err(Fault::Wrong("window-live-p", window)); }
+        self.live(window)
+    }
+    /// window.c:783: live WINDOW becomes second most recently used when it
+    /// is not selected and the selected window is the most recent: WINDOW
+    /// takes the selected window's use time, which the selected window
+    /// passes by one. WINDOW's new use time, else nil.
+    pub(crate) fn window_bump_use_time(&mut self, window: Value) -> Out {
+        let w = self.live(window)?;
+        let selected = self.vm.window_root(SELECTED);
+        let count = self.vm.window_state.select_count;
+        if w == selected || self.get(selected)?.use_time != count { return Ok(Value::NIL); }
+        self.get_mut(w)?.use_time = count;
+        self.vm.window_state.select_count = count + 1;
+        self.get_mut(selected)?.use_time = count + 1;
+        Self::int(i64::try_from(count).map_err(|e| internal(e.to_string()))?)
+    }
     pub(crate) fn window_dedicated_p(&mut self, window: Value) -> Out {
         let w = self.live(window)?;
         Ok(self.get(w)?.dedicated)
@@ -2595,10 +2617,13 @@ impl<'a> Windows<'a> {
         let frame = if frame == Value::NIL { self.frame() } else { frame };
         Ok(self.vm.frame(frame).map_err(internal)?.terminal)
     }
+    /// GNU `decode_terminal`: OBJECT's live terminal, OBJECT a terminal or a
+    /// frame (nil the selected one). A deleted frame has none, as GNU's
+    /// `delete_frame` clears its terminal.
     fn terminal(&mut self, object: Value) -> Option<Value> {
         let object = if object == Value::NIL { self.frame() } else { object };
         let terminal = match self.vm.object_if(object) {
-            Some(Object::Frame(f)) => f.terminal,
+            Some(Object::Frame(f)) if f.live => f.terminal,
             Some(Object::Terminal(_)) => object,
             _ => return None,
         };

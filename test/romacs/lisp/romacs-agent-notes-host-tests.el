@@ -18,7 +18,6 @@
 (let ((romacs-mcp-call-function romacs-mcp-call-function)
       (romacs-mcp-tools (copy-alist romacs-mcp-tools)))
   (require 'romacs-agent))
-(require 'romacs-agent-writer)
 (require 'romacs-test-socket)
 
 (defun romacs-agent-notes-host-tests--host ()
@@ -67,7 +66,7 @@ state and runtime directories its own."
          (process-environment (append (list (concat "XDG_STATE_HOME=" root "/state")
                                             (concat "XDG_RUNTIME_DIR=" run))
                                       process-environment))
-         (romacs-agent-events-store nil)
+
          (romacs-agent--sessions (make-hash-table :test #'equal))
          (romacs-agent--launched (make-hash-table :test #'equal))
          (romacs-agent--held-notes (make-hash-table :test #'equal))
@@ -128,10 +127,9 @@ state and runtime directories its own."
   (romacs-agent-notes-host-tests--with
    (lambda (session)
      (let ((real (symbol-function 'call-process)))
-       ;; Journal-mode supervisor handoff uses a non-ring harness.
-       (setf (romacs-agent-harness session) 'codex
-             (romacs-agent-driver session) nil)
-       (cl-letf (((symbol-function 'call-process)
+       ;; Journal-mode supervisor handoff uses a non-ring launch.
+       (cl-letf (((symbol-function 'romacs-agent--ring-launch-p) #'ignore)
+                 ((symbol-function 'call-process)
                   ;; No user manager: detached, as in a session without one.
                   (lambda (program &rest args) (if (equal program "systemd-run") 1 (apply real program args)))))
          (romacs-agent--note session (romacs-mcp--object "type" "plan"))
@@ -155,14 +153,14 @@ state and runtime directories its own."
          (romacs-agent-notes-host-tests--check session '("plan")))))))
 
 (ert-deftest romacs-agent-notes-host-an-ending-editor-waits-for-it ()
-  ;; Ending: the drain waits for the notes on their way.
+  ;; A batch process ending waits for the notes on their way.
   (skip-unless (romacs-agent-notes-host-tests--host))
   (romacs-agent-notes-host-tests--with
    (lambda (session)
      (cl-letf (((symbol-function 'redisplay) #'ignore)
                ((symbol-function 'message) #'ignore))
        (romacs-agent--note session (romacs-mcp--object "type" "plan"))
-       (romacs-agent-writer-drain)
+       (romacs-agent--flush-batch-notes)
        (should (zerop (romacs-agent-held-notes-count)))
        (romacs-agent-notes-host-tests--check session '("plan"))))))
 
@@ -178,8 +176,8 @@ state and runtime directories its own."
      (let ((id (romacs-agent-id session)))
        (with-temp-buffer
          (call-process (expand-file-name invocation-name invocation-directory) nil t nil "--batch"
-                       "-l" "romacs-agent" "-l" "romacs-agent-writer"
-                       "--eval" (format "(progn (setq romacs-agent-events-store nil) (romacs-agent--load %S) (romacs-agent--note (romacs-agent-get %S) (romacs-mcp--object \"type\" \"plan\")))"
+                       "-l" "romacs-agent"
+                       "--eval" (format "(progn (romacs-agent--load %S) (romacs-agent--note (romacs-agent-get %S) (romacs-mcp--object \"type\" \"plan\")))"
                                         (romacs-agent-dir session) id)))
        (romacs-agent-notes-host-tests--check session '("plan"))
        ;; Its host ends a moment after the process that attached to it.

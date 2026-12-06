@@ -25,8 +25,6 @@ pub(crate) struct RootFrame {
     len: usize,
     /// Only compared, to refuse a frame of another VM.
     vm: *const Vm,
-    #[cfg(debug_assertions)]
-    turn: usize,
 }
 // SAFETY: a frame holds indices into its VM's traced `external_roots`, never a
 // Value; every read, write and release checks the VM is the frame's.
@@ -413,7 +411,7 @@ pub(crate) fn shares_storage(object: &data::Object) -> bool {
 /// whichever buffer was written through is dirty, and each reads the
 /// text's record of its writes then (`AnnotatedBuffer::visit_values_but`).
 pub(crate) fn shares_nodes(object: &data::Object) -> bool {
-    matches!(object, data::Object::CharTable(_) | data::Object::SubCharTable(_) | data::Object::MapKeymapCursor(_))
+    matches!(object, data::Object::CharTable(_) | data::Object::SubCharTable(_))
 }
 /// Values an idle collection marks between its looks for a key press
 /// (`Vm::collect_marked'): well under a millisecond of marking in memory,
@@ -652,27 +650,21 @@ impl Vm {
     pub(crate) fn root_frame(&mut self, values: &[Value]) -> RootFrame {
         let base = self.mutator.external_roots.len();
         self.mutator.external_roots.extend_from_slice(values);
-        RootFrame { base, len: values.len(), vm: std::ptr::from_ref(self),
-            #[cfg(debug_assertions)]
-            turn: self.active_turn_id(),
-        }
+        RootFrame { base, len: values.len(), vm: std::ptr::from_ref(self) }
     }
     pub(crate) fn rooted(&self, frame: &RootFrame, i: usize) -> Value {
         assert!(std::ptr::eq(frame.vm, self), "a root frame of another VM");
-        self.check_root_turn(frame);
         assert!(i < frame.len, "root frame index");
         self.mutator.external_roots[frame.base + i]
     }
     pub(crate) fn set_rooted(&mut self, frame: &RootFrame, i: usize, value: Value) {
         assert!(std::ptr::eq(frame.vm, self), "a root frame of another VM");
-        self.check_root_turn(frame);
         assert!(i < frame.len, "root frame index");
         self.mutator.external_roots[frame.base + i] = value;
     }
     /// FRAME's values, forwarded.
     pub(crate) fn rooted_values(&self, frame: &RootFrame) -> &[Value] {
         assert!(std::ptr::eq(frame.vm, self), "a root frame of another VM");
-        self.check_root_turn(frame);
         &self.mutator.external_roots[frame.base..frame.base + frame.len]
     }
     /// Release FRAME, returning its forwarded values.
@@ -684,14 +676,8 @@ impl Vm {
     }
     pub(crate) fn drop_frame(&mut self, frame: RootFrame) {
         assert!(std::ptr::eq(frame.vm, self), "a root frame of another VM");
-        self.check_root_turn(&frame);
         assert_eq!(self.mutator.external_roots.len(), frame.base + frame.len, "root frames are released in reverse order");
         self.mutator.external_roots.truncate(frame.base);
-    }
-    #[inline(always)]
-    fn check_root_turn(&self, _frame: &RootFrame) {
-        #[cfg(debug_assertions)]
-        assert_eq!(_frame.turn, self.active_turn_id(), "a root frame of another turn");
     }
     /// GNU's `garbage_collection_inhibited`, derived from its owners: a
     /// collection may run only when no frame keeps heap Values in untraced
@@ -706,41 +692,6 @@ impl Vm {
     pub(crate) fn may_collect(&self, own: usize) -> bool {
         self.mutator.gc_holds == 0 && self.mutator.deferred_writes.is_empty()
             && self.mutator.running_engines.saturating_sub(self.mutator_rest.suspended.len()) == own
-    }
-    /// What still holds the VM on this turn at a proposed lend, if anything.
-    pub(super) fn may_switch(&mut self) -> std::result::Result<(), &'static str> {
-        // A nested turn could rewrite a buffer this turn is part way through
-        // changing, so lends wait for `romacs-owner-turns'.
-        let enabled = self.slot("romacs-owner-turns");
-        if self.variable_value(enabled).map_or(true, |value| matches!(value, Value::NIL | Value::UNBOUND)) {
-            return Err("owner-turns-off");
-        }
-        if self.mutator.gc_holds != 0 { return Err("gc-hold"); }
-        if !self.mutator.deferred_writes.is_empty() { return Err("deferred-writes"); }
-        if self.mutator.running_engines != self.mutator_rest.suspended.len() { return Err("running-engine"); }
-        if self.aftermath_held() || self.mutator.quit_unwinding { return Err("cleanup-or-aftermath"); }
-        if !self.reads.idle() { return Err("keyboard-read"); }
-        if self.known_slot_peek(crate::known::Known::ExecutingKbdMacro)
-            .is_some_and(|slot| self.variable_value(slot).is_ok_and(|value| !matches!(value, Value::NIL | Value::UNBOUND)))
-        {
-            return Err("keyboard-macro");
-        }
-        if self.display_state.turn_switch_blocked() { return Err("redisplay"); }
-        if !self.mutator.retrap.is_empty() || self.mutator.rooted_write || self.mutator_rest.site_leaf != (0, 0) {
-            return Err("native-write");
-        }
-        if self.tracking.is_some() || crate::world::arena::routes_save_allocations() { return Err("world-build-or-copy"); }
-        if self.mutator.backtrace.observing() || self.profiler.held != 0 || self.profiler.active || self.profiler.debug_call {
-            return Err("debugger-or-profiler");
-        }
-        if self.deferred_escapes_slot().is_some_and(|slot| !matches!(self.var(slot), Value::NIL | Value::UNBOUND)) {
-            return Err("deferred-escape");
-        }
-        if crate::host::mode() != crate::host::Mode::Off { return Err("host-recording"); }
-        if crate::gap_probe::recording() { return Err("safepoint-gap-probe"); }
-        if crate::regexp::search_armed() { return Err("regexp-search"); }
-        if self.ui_switch_blocked() { return Err("host-ui"); }
-        Ok(())
     }
     /// Set the register stack aside (`Registers::suspend`).
     pub(crate) fn suspend_stack(&mut self) {
@@ -865,7 +816,7 @@ impl Vm {
     pub(crate) fn minor_chosen(&self) -> bool {
         // Owed where it can be paid: only a collection at a request's
         // boundary retires request code and starts the count again.
-        let code = self.mutator.stack.at_rest() && self.owner_turns.parked.is_empty()
+        let code = self.mutator.stack.at_rest() && self.owner_turns.none_parked()
             && self.request_code.since_collection >= self.code_collection_threshold();
         !self.full_due() && !code && (self.minor_due() || (self.gc_stress.shift && self.minor_allowed()))
     }
@@ -1006,9 +957,11 @@ impl Vm {
     }
     /// Snapshot before constructing the result, just as GNU snapshots gcstat.
     /// Object arenas share spare storage: no typed free string/float/buffer pools.
+    /// Text properties are runs in the text's store, no interval objects, so
+    /// GNU's `intervals' row, which memory-report reads, counts none.
     pub(crate) fn garbage_collect_statistics(&mut self) -> Value {
         let Census { strings, string_bytes, vectors, vector_slots, vector_free, floats, buffers } = self.live_census();
-        let rows: [(&str, usize, usize, Option<usize>); 8] = [
+        let rows: [(&str, usize, usize, Option<usize>); 9] = [
             ("conses", size_of::<(Value, Value)>(), self.conses.live(), Some(self.conses.capacity() - self.conses.live())),
             ("symbols", size_of::<Slot>(), self.slots.len() - self.obarray_free_slots.len(), Some(self.obarray_free_slots.len())),
             ("strings", size_of::<data::Object>() + size_of::<data::LispString>(), strings, Some(0)),
@@ -1016,6 +969,7 @@ impl Vm {
             ("vectors", size_of::<data::Object>(), vectors, None),
             ("vector-slots", size_of::<Value>(), vector_slots, Some(vector_free)),
             ("floats", size_of::<data::Object>(), floats, Some(0)),
+            ("intervals", 0, 0, Some(0)),
             ("buffers", size_of::<data::Object>(), buffers, None),
         ];
         let mut result = Value::NIL;
@@ -1184,7 +1138,7 @@ impl Vm {
     pub fn heap_stats(&self) -> HeapStats {
         fn object_storage_bytes(o: &data::Object, capacity: bool, native_nodes: &mut HashSet<usize>) -> usize {
             match o {
-                data::Object::Float(_) | data::Object::Finalizer(_) | data::Object::Thread | data::Object::Backing(_) | data::Object::Free => 0,
+                data::Object::Float(_) | data::Object::Finalizer(_) | data::Object::Backing(_) | data::Object::Free => 0,
                 data::Object::Bignum(n) => size_of::<num_bigint::BigInt>() + n.bits().div_ceil(64) as usize * size_of::<u64>(),
                 data::Object::Window(w) => w.storage_bytes(),
                 data::Object::Frame(f) => f.storage_bytes(),
@@ -1203,7 +1157,6 @@ impl Vm {
                 data::Object::Vector(v) | data::Object::Record(v) => (if capacity { v.capacity() } else { v.len() }) * size_of::<Value>(),
                 data::Object::CharTable(t) => t.storage_bytes_seen(capacity, native_nodes),
                 data::Object::SubCharTable(node) => char_table::CharTableNode::storage_bytes(node, capacity, native_nodes),
-                data::Object::MapKeymapCursor(c) => c.storage_bytes(capacity, native_nodes),
                 data::Object::Buffer(t) => size_of::<annotations::AnnotatedBuffer>() + t.storage_bytes(capacity),
                 data::Object::SyntaxTable(t) => size_of_val(t) + t.len() * size_of::<(u32, romacs_regex::SyntaxClass)>(),
                 data::Object::HashTable(t) => t.storage_bytes(capacity),
@@ -1464,7 +1417,7 @@ impl Vm {
         {
             rewrite(v);
         }
-        for turn in &mut self.owner_turns.parked {
+        for turn in self.owner_turns.all_mut() {
             let tops = threaded::register_tops(&turn.mutator, &turn.rest, &self.functions);
             for (file, top) in turn.mutator.stack.files_mut().zip(tops) {
                 file[..top].iter_mut().for_each(&mut *rewrite);
@@ -1544,7 +1497,7 @@ impl Vm {
             + self.retained_lowered_code();
         // Only a collection with no request running retires live request
         // code; one inside an engine must not postpone the next of those.
-        if self.mutator.stack.at_rest() && self.owner_turns.parked.is_empty() {
+        if self.mutator.stack.at_rest() && self.owner_turns.none_parked() {
             self.reset_code_count();
         }
         // Unmarked regions go now: no surviving value names one, and no weak
@@ -1675,7 +1628,7 @@ impl Vm {
                     data::Object::Frame(f) => f.visit_values(&mut |v| rewrite(v)),
                     data::Object::Terminal(t) => t.visit_values(&mut |v| rewrite(v)),
                     data::Object::WindowConfiguration(c) => c.visit_values(&mut |v| rewrite(v)),
-                    data::Object::Sqlite(_) | data::Object::Thread | data::Object::Backing(_) | data::Object::FileChunks(_) | data::Object::Free => {}
+                    data::Object::Sqlite(_) | data::Object::Backing(_) | data::Object::FileChunks(_) | data::Object::Free => {}
                     data::Object::Treesit(t) => t.visit_values(&mut |v| rewrite(v)),
                     data::Object::Finalizer(function) => rewrite(function),
                     data::Object::Process(p) => p.visit_values(&mut |v| rewrite(v)),
@@ -1687,7 +1640,6 @@ impl Vm {
                     data::Object::Obarray(t) => t.visit_values(&mut |v| rewrite(v)),
                     data::Object::CharTable(t) => t.collector_visit_values(&mut native_nodes, 0, &mut |v| rewrite(v)),
                     data::Object::SubCharTable(node) => char_table::collector_visit_node(node, &mut native_nodes, 0, &mut |v| rewrite(v)),
-                    data::Object::MapKeymapCursor(c) => c.collector_visit_values(&mut native_nodes, 0, &mut |v| rewrite(v)),
                     data::Object::String(_)
                     | data::Object::RawString(_)
                     | data::Object::Float(_)
@@ -1697,6 +1649,9 @@ impl Vm {
                     | data::Object::SyntaxTable(_) => {}
                 }
         });
+        // With the tables' nodes forwarded above, so a subtree a cursor shares
+        // with its table moves once.
+        self.map_cursors.collector_visit_values(&mut native_nodes, 0, &mut |v| rewrite(v));
         // Reclaim dead store handles after dead buffers/strings are dropped above,
         // then forward only live pool values.
         self.store_pool.reclaim_dead(); self.store_pool.rewrite(&mut rewrite);
@@ -1710,7 +1665,7 @@ impl Vm {
         for program in self.programs_mut() {
             program.visit_values(&mut |v| rewrite(v));
         }
-        for engine in self.mutator_rest.suspended.iter_mut().chain(self.owner_turns.parked.iter_mut().flat_map(|turn| &mut turn.rest.suspended)) {
+        for engine in self.mutator_rest.suspended.iter_mut().chain(self.owner_turns.all_mut().flat_map(|turn| &mut turn.rest.suspended)) {
             engine.visit_values(&mut |v| rewrite(v));
         }
         // Stress fillers: unreachable, so the next collection drops them.
@@ -1755,11 +1710,11 @@ impl Vm {
             .into_iter()
             .filter(|&object| self.survives(symbols, regions, object))
             .collect();
-        let mut parked = std::mem::take(&mut self.owner_turns.parked);
-        for turn in &mut parked {
+        let mut turns = std::mem::take(&mut self.owner_turns);
+        for turn in turns.all_mut() {
             turn.mutator.thrown_no_catch.retain(|&object| self.survives(symbols, regions, object));
         }
-        self.owner_turns.parked = parked;
+        self.owner_turns = turns;
         // GNU `sweep_weak_table (h, true)`: drop entries the rule rejects
         // before forwarding, which asserts that every rewritten Value is live.
         for &t in weak_tables {
@@ -2001,7 +1956,7 @@ impl Vm {
         for program in &mut self.mutator_rest.spare_programs {
             program.forget_code();
         }
-        for turn in &mut self.owner_turns.parked {
+        for turn in self.owner_turns.all_mut() {
             turn.mutator.resolved_buffer = None;
             turn.rest.regexp_cache = Default::default();
             for program in &mut turn.rest.spare_programs { program.forget_code(); }
@@ -2045,7 +2000,7 @@ impl Vm {
         let undo_strong = keep_weak || matches!(r#for, MarkFor::Minor);
         let mut state = MarkState { region_marks: vec![false; self.regions.len()], untraced_lists, nodes_since: self.allocation.since, whole: true, undo_strong, ..MarkState::default() };
         state.region_marks[0] = true;
-        if minor_changed.is_some() { self.minor_keeps(&mut state); }
+        self.state_roots(minor_changed.is_some(), &mut state, &mut pending);
         // GNU dooms finalizers once, after the roots and before the weak
         // tables' contents are marked.
         let mut finalizers_doomed = false;
@@ -2114,7 +2069,7 @@ impl Vm {
         if let Some(changed) = minor_changed {
             return changed.to_vec();
         }
-        let active = !self.mutator.stack.at_rest() || !self.owner_turns.parked.is_empty();
+        let active = !self.mutator.stack.at_rest() || !self.owner_turns.none_parked();
         let mut pending: Vec<_> = self.request_code.live.iter().enumerate()
             .filter_map(|(id, &live)| (live && (active || self.request_code.permanent[id])).then_some(id))
             .collect();
@@ -2131,7 +2086,7 @@ impl Vm {
         let mut pending: Vec<Value> = roots.iter().copied().filter(keep).collect();
         pending.extend_from_slice(&self.mutator.external_roots);
         pending.extend(self.mutator.parked_bases.iter().flatten());
-        for engine in self.mutator_rest.suspended.iter_mut().chain(self.owner_turns.parked.iter_mut().flat_map(|turn| &mut turn.rest.suspended)) {
+        for engine in self.mutator_rest.suspended.iter_mut().chain(self.owner_turns.all_mut().flat_map(|turn| &mut turn.rest.suspended)) {
             engine.visit_state_values(&mut |v| if keep(v) { pending.push(*v) });
         }
         self.visit_turn_roots(&mut |v| if keep(v) { pending.push(*v) });
@@ -2204,6 +2159,14 @@ impl Vm {
     /// A minor reclaims no region and no symbol: to its weak rounds every
     /// one is live, as each is to what it drops afterwards. Of char tables
     /// it reads the nodes written since the last collection.
+    /// The roots read into the mark's own state: a minor's keeps, then the
+    /// traversals' cursors, of whose char tables a minor reads the nodes
+    /// written since the last collection, as an object's.
+    fn state_roots(&mut self, minor: bool, state: &mut MarkState, pending: &mut Vec<Value>) {
+        if minor { self.minor_keeps(state); }
+        let since = if state.whole { 0 } else { state.nodes_since };
+        self.map_cursors.collector_visit_values(&mut state.native_nodes, since, &mut |v| pending.push(*v));
+    }
     fn minor_keeps(&self, state: &mut MarkState) {
         state.whole = false;
         // The regions attached since the last collection are the young ones,
@@ -2214,7 +2177,7 @@ impl Vm {
     }
     fn retained_lowered_code(&self) -> usize {
         let engines = self.mutator_rest.suspended.iter()
-            .chain(self.owner_turns.parked.iter().flat_map(|turn| &turn.rest.suspended));
+            .chain(self.owner_turns.all().flat_map(|turn| &turn.rest.suspended));
         self.programs().map(threaded::Program::code_len).sum::<usize>()
             + engines.map(threaded::Suspended::code_len).sum::<usize>()
     }
@@ -2223,7 +2186,7 @@ impl Vm {
     /// minor (CHANGED given) reads lowered code as it reads functions, that
     /// of the changed alone (`Suspended::minor_values`).
     fn lowered_roots(&self, changed: Option<&[usize]>, value: &mut impl FnMut(Value)) {
-        for engine in self.mutator_rest.suspended.iter().chain(self.owner_turns.parked.iter().flat_map(|turn| &turn.rest.suspended)) {
+        for engine in self.mutator_rest.suspended.iter().chain(self.owner_turns.all().flat_map(|turn| &turn.rest.suspended)) {
             match changed {
                 None => engine.code_values(value),
                 Some(changed) => engine.minor_values(changed, value),
@@ -2309,7 +2272,6 @@ impl Vm {
             data::Object::Process(p) => p.visit_values(&mut |v| if keep(v) { pending.push(*v) }),
             data::Object::CharTable(t) => t.collector_visit_values(native_nodes, nodes_since(), &mut |v| if keep(v) { pending.push(*v) }),
             data::Object::SubCharTable(node) => char_table::collector_visit_node(node, native_nodes, nodes_since(), &mut |v| if keep(v) { pending.push(*v) }),
-            data::Object::MapKeymapCursor(c) => c.collector_visit_values(native_nodes, nodes_since(), &mut |v| if keep(v) { pending.push(*v) }),
             data::Object::Buffer(t) => self.mark_serial_buffer(i, t, in_obarray, pending, state),
             data::Object::ByteBuffer(t) => self.mark_serial_byte_buffer(i, t, in_obarray, pending, state),
             data::Object::Marker(m) => m.visit_values(&mut |v| if keep(v) { pending.push(*v) }),
@@ -3229,7 +3191,7 @@ mod tests {
         assert_eq!(actual["vectors"][1], 1, "GC_REAL_VECTORS");
         assert_eq!(actual["vector-slots"][1], 7, "GC_REAL_VECTOR_SLOTS");
         assert_eq!(actual["floats"][1], 1, "GC_REAL_FLOATS");
-        assert!(!actual.contains_key("intervals"), "GC_NO_FABRICATED_INTERVAL_POOL");
+        assert_eq!(actual["intervals"], [0, 0, 0], "GC_NO_FABRICATED_INTERVALS");
     }
 
     #[test]

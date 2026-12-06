@@ -17,7 +17,6 @@ use romacs_display_protocol::frame_glyphs::FrameGlyphBuffer;
 use romacs_renderer_wgpu::{FullFrameTexture, RendererFrameEffects, WgpuGlyphAtlas};
 
 mod child_frames;
-mod media;
 
 /// Glyph composition and rendering state for a frame window.
 pub(crate) struct FrameCompositor {
@@ -28,9 +27,6 @@ pub(crate) struct FrameCompositor {
     pub(in crate::render_thread) text_animations: super::text_animations::TextAnimations,
     /// Owners' pane pictures drawn over the current frame.
     pub(in crate::render_thread) pane_layers: super::pane_layers::PaneLayers,
-    /// Video identities present in the root or any accepted child
-    /// presentation. Rebuilt only when editor presentation data changes, so
-    /// decoder wakeups do not rescan every glyph at video frame rate.
     /// Unique generation of the composed editor scene. Frame replacement and
     /// renderer-owned terminal replacement both advance it, so face
     /// aggregation and retained-static rendering cannot observe stale state.
