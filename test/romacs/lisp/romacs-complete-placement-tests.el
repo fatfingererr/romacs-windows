@@ -88,6 +88,7 @@ whatever the number of candidates."
                 ((symbol-function 'window-pixel-height) (lambda (&rest _) 20))
                 ((symbol-function 'frame-text-width) (lambda (&rest _) frame-width))
                 ((symbol-function 'frame-native-width) (lambda (&rest _) frame-width))
+                ((symbol-function 'frame-native-height) (lambda (&rest _) frame-height))
                 ((symbol-function 'frame-text-height) (lambda (&rest _) frame-height))
                 ((symbol-function 'frame-internal-border-width) (lambda (&rest _) 0))
                 ((symbol-function 'romacs-chrome-top) (lambda (&rest _) 0))
