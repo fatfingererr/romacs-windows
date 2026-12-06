@@ -10,6 +10,7 @@ use std::path::Path;
 
 use freetype::face::LoadFlag;
 
+use crate::bank::{append_matching_templates, sha256_hex};
 use crate::spec::FontSpec;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -94,13 +95,103 @@ pub fn alphabet(extra: impl IntoIterator<Item = char>) -> Vec<char> {
     v
 }
 
-fn face(lib: &freetype::Library, path: &Path, px: u32) -> Result<freetype::Face, String> {
+pub(crate) struct RawGlyph {
+    pub left: i32,
+    pub top: i32,
+    pub w: i32,
+    pub h: i32,
+    pub bitmap: Vec<u8>,
+}
+
+fn round26(v: impl Into<i64>) -> i32 {
+    (v.into() as f64 / 64.0).round() as i32
+}
+
+pub(crate) fn load_face_bytes(
+    lib: &freetype::Library,
+    path: &Path,
+    px: u32,
+) -> Result<(freetype::Face, String), String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let sha256 = sha256_hex(&bytes);
     let f = lib
-        .new_face(path, 0)
+        .new_memory_face(bytes, 0)
         .map_err(|e| format!("{}: {e}", path.display()))?;
     f.set_pixel_sizes(0, px)
         .map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(f)
+    Ok((f, sha256))
+}
+
+pub(crate) fn derived_metrics(regular: &freetype::Face) -> Result<(i32, i32, i32), String> {
+    let m = regular.size_metrics().ok_or("font has no size metrics")?;
+    let ascent = round26(m.ascender);
+    let descent = round26(-m.descender);
+    regular
+        .load_char('0' as usize, LoadFlag::DEFAULT)
+        .map_err(|e| format!("advance of 0: {e}"))?;
+    let cell_w = round26(regular.glyph().advance().x);
+    Ok((ascent, descent, cell_w))
+}
+
+pub(crate) fn render_glyph(
+    f: &freetype::Face,
+    ch: char,
+    hint: Hint,
+) -> Result<Option<RawGlyph>, String> {
+    if f.get_char_index(ch as usize).is_none() {
+        return Ok(None);
+    }
+    f.load_char(ch as usize, LoadFlag::RENDER | hint.flag())
+        .map_err(|e| format!("render {ch:?}: {e}"))?;
+    let g = f.glyph();
+    let bm = g.bitmap();
+    let (w, h, pitch) = (bm.width(), bm.rows(), bm.pitch());
+    if w == 0 || h == 0 {
+        return Ok(None);
+    }
+    let buf = bm.buffer();
+    let stride = usize::try_from(pitch.abs()).map_err(|_| "negative pitch".to_string())?;
+    let w_u = usize::try_from(w).map_err(|_| "negative bitmap width".to_string())?;
+    let h_u = usize::try_from(h).map_err(|_| "negative bitmap height".to_string())?;
+    let mut bitmap = Vec::with_capacity(w_u * h_u);
+    for j in 0..h_u {
+        bitmap.extend_from_slice(&buf[j * stride..j * stride + w_u]);
+    }
+    Ok(Some(RawGlyph {
+        left: g.bitmap_left(),
+        top: g.bitmap_top(),
+        w,
+        h,
+        bitmap,
+    }))
+}
+
+fn render_face_templates(
+    f: &freetype::Face,
+    style: Style,
+    ascent: i32,
+    alphabet: &[char],
+    out: &mut Vec<Template>,
+) -> Result<(), String> {
+    for hint in Hint::ALL {
+        for &ch in alphabet {
+            let Some(raw) = render_glyph(f, ch, hint)? else {
+                continue;
+            };
+            let cov = raw.bitmap.into_iter().map(|b| f32::from(b) / 255.0).collect();
+            out.push(Template {
+                ch,
+                style,
+                hint,
+                x: raw.left,
+                y: ascent - raw.top,
+                w: raw.w,
+                h: raw.h,
+                cov,
+            });
+        }
+    }
+    Ok(())
 }
 
 impl FontModel {
@@ -111,60 +202,33 @@ impl FontModel {
     /// hinted advance of `0`. A spec may override any of the three.
     pub fn load(spec: &FontSpec, alphabet: &[char]) -> Result<FontModel, String> {
         let lib = freetype::Library::init().map_err(|e| format!("freetype: {e}"))?;
-        let regular = face(&lib, &spec.regular, spec.pixel_size)?;
-        let m = regular.size_metrics().ok_or("font has no size metrics")?;
-        fn round26(v: impl Into<i64>) -> i32 {
-            (v.into() as f64 / 64.0).round() as i32
-        }
-        let ascent = spec.ascent.unwrap_or_else(|| round26(m.ascender));
-        let descent = spec.descent.unwrap_or_else(|| round26(-m.descender));
-        regular
-            .load_char('0' as usize, LoadFlag::DEFAULT)
-            .map_err(|e| format!("advance of 0: {e}"))?;
-        let cell_w = spec
-            .cell_width
-            .unwrap_or_else(|| round26(regular.glyph().advance().x));
-        let mut faces = vec![(Style::Regular, regular)];
+        let (regular, regular_sha) = load_face_bytes(&lib, &spec.regular, spec.pixel_size)?;
+        let (def_ascent, def_descent, def_cell_w) = derived_metrics(&regular)?;
+        let ascent = spec.ascent.unwrap_or(def_ascent);
+        let descent = spec.descent.unwrap_or(def_descent);
+        let cell_w = spec.cell_width.unwrap_or(def_cell_w);
+        let mut faces = vec![(Style::Regular, regular, regular_sha)];
         if let Some(p) = &spec.bold {
-            faces.push((Style::Bold, face(&lib, p, spec.pixel_size)?));
+            let (f, sha) = load_face_bytes(&lib, p, spec.pixel_size)?;
+            faces.push((Style::Bold, f, sha));
         }
         if let Some(p) = &spec.italic {
-            faces.push((Style::Italic, face(&lib, p, spec.pixel_size)?));
+            let (f, sha) = load_face_bytes(&lib, p, spec.pixel_size)?;
+            faces.push((Style::Italic, f, sha));
         }
         let mut templates = Vec::new();
-        for (style, f) in &faces {
-            for hint in Hint::ALL {
-                for &ch in alphabet {
-                    if f.get_char_index(ch as usize).is_none() {
-                        continue;
-                    }
-                    f.load_char(ch as usize, LoadFlag::RENDER | hint.flag())
-                        .map_err(|e| format!("render {ch:?}: {e}"))?;
-                    let g = f.glyph();
-                    let bm = g.bitmap();
-                    let (w, h, pitch) = (bm.width(), bm.rows(), bm.pitch());
-                    if w == 0 || h == 0 {
-                        continue;
-                    }
-                    let buf = bm.buffer();
-                    let mut cov = Vec::with_capacity((w * h) as usize);
-                    for j in 0..h {
-                        for i in 0..w {
-                            cov.push(f32::from(buf[(j * pitch.abs() + i) as usize]) / 255.0);
-                        }
-                    }
-                    templates.push(Template {
-                        ch,
-                        style: *style,
-                        hint,
-                        x: g.bitmap_left(),
-                        y: ascent - g.bitmap_top(),
-                        w,
-                        h,
-                        cov,
-                    });
-                }
-            }
+        for (style, f, _) in &faces {
+            render_face_templates(f, *style, ascent, alphabet, &mut templates)?;
+        }
+        for (style, _, sha) in &faces {
+            append_matching_templates(
+                sha,
+                spec.pixel_size,
+                *style,
+                ascent,
+                alphabet,
+                &mut templates,
+            )?;
         }
         Ok(FontModel {
             cell_w,

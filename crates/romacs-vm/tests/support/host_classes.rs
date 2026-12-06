@@ -28,7 +28,7 @@ fn census(rows: &[Row], comments: &[Tag]) -> Vec<(String, Row)> {
         faults.extend(fault.map(|f| (f, row.clone())));
     };
     for row in rows {
-        let boundary = row.path == BOUNDARY;
+        let boundary = row.path == BOUNDARY || row.path.starts_with(BOUNDARY_MODULES);
         let above: Vec<&Tag> = comments.iter().filter(|t| t.path == row.path
             && if boundary { t.item == Some(row.line) } else { t.covers == Some(row.line) }).collect();
         used.extend(above.iter().map(|t| (t.path.clone(), t.line)));
@@ -75,7 +75,7 @@ fn host_classes_hold() {
     assert!(faults.is_empty(), "host classes: {} of {} host accesses need one class, `// HOST(CLASS): REASON` above \
                                 each host.rs function and descriptor operation, and `// HOST(API, ..., CLASS): REASON` at \
                                 an exception site; a class is one of {CLASSES:?}:\n{}",
-            faults.len(), rows.len() + comments.iter().filter(|t| t.path != BOUNDARY
+            faults.len(), rows.len() + comments.iter().filter(|t| t.path != BOUNDARY && !t.path.starts_with(BOUNDARY_MODULES)
                 && t.apis.iter().any(|a| !CLASSES.contains(&a.as_str()) && !fences_state(a))).count(),
             faults.iter().map(|(f, r)| format!("  {f}: {}:{} {}", r.path, r.line, r.what)).collect::<Vec<_>>().join("\n"));
 }
@@ -399,5 +399,26 @@ fn give_up() {
     assert_eq!(census_of("src/lib.rs", source), pairs(&[
         ("unclassed", "process `let _ = child.kill();`"),
         ("unclassed", "process `std::process::exit(1);`"),
+    ]));
+}
+
+#[test]
+fn host_submodules_enforce_classes_on_exported_functions_and_exempt_pub_super() {
+    let source = "\
+pub(super) fn internal_helper() {}
+fn private_helper() {}
+// HOST(pure): reads metadata
+pub fn ok_query() {}
+pub fn unclassed_export() {}
+pub(crate) fn unclassed_crate_export() {}
+// HOST(pure): claims pure while calling gate
+pub fn pure_with_gate() -> io::Result<()> {
+    record::gate(|| \"write\".into())
+}
+";
+    assert_eq!(census_of("crates/romacs-vm/src/host/fs.rs", source), pairs(&[
+        ("unclassed", "fn unclassed_export"),
+        ("unclassed", "fn unclassed_crate_export"),
+        ("pure, but its body calls gate(", "fn pure_with_gate"),
     ]));
 }

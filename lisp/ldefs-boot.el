@@ -368,35 +368,6 @@ indented." t)
 (register-definition-prefixes "align" '("align-"))
 
 
-;;; Generated autoloads from play/animate.el
-
-(autoload 'animate-string "animate"
-"Display STRING animations starting at position VPOS, HPOS.
-The characters start at randomly chosen places,
-and all slide in parallel to their final positions,
-passing through `animate-n-steps' positions before the final ones.
-If HPOS is nil (or omitted), center the string horizontally
-in the current window.
-
-(fn STRING VPOS &optional HPOS)")
-(autoload 'animate-sequence "animate"
-"Display animation strings from LIST-OF-STRING with buffer *Animation*.
-Strings will be separated from each other by SPACE lines.
- When the variable `animation-buffer-name' is non-nil display
-animation in the buffer named by variable's value, creating the
-buffer if one does not exist.
-
-(fn LIST-OF-STRINGS SPACE)")
-(autoload 'animate-birthday-present "animate"
-"Return a birthday present in the buffer *Birthday-Present*.
-When optional arg NAME is non-nil or called-interactively, prompt for
-NAME of birthday present receiver and return a birthday present in
-the buffer *Birthday-Present-for-Name*.
-
-(fn &optional NAME)" t)
-(register-definition-prefixes "animate" '("animat"))
-
-
 ;;; Generated autoloads from ansi-color.el
 
 (push '(ansi-color 3 4 2) package--builtin-versions)
@@ -10116,7 +10087,7 @@ Otherwise, signal a `file-notify-error'.
 
 (fn OBJECT)" t)
 (function-put 'file-notify-handle-event 'completion-predicate #'ignore)
-(register-definition-prefixes "filenotify" '("file-notify-"))
+(register-definition-prefixes "filenotify" '("file-notify-" "romacs--file-watch-event"))
 
 
 ;;; Generated autoloads from files-x.el
@@ -10888,76 +10859,6 @@ REPORT-FN is Flymake's callback.
 
 (push '(flymake-proc 1 0) package--builtin-versions)
 (register-definition-prefixes "flymake-proc" '("flymake-proc-"))
-
-
-;;; Generated autoloads from textmodes/flyspell.el
-
-(autoload 'flyspell-prog-mode "flyspell"
-"Turn on `flyspell-mode' for comments and strings." t)
-(defvar flyspell-mode nil "Non-nil if Flyspell mode is enabled.")
-(autoload 'flyspell-mode "flyspell"
-"Toggle on-the-fly spell checking (Flyspell mode).
-
-Flyspell mode is a buffer-local minor mode.  When enabled, it
-spawns a single Ispell process and checks each word.  The default
-flyspell behavior is to highlight incorrect words.
-
-This mode is geared toward text modes.  In buffers that contain
-code, `flyspell-prog-mode' is usually a better choice.
-
-Bindings:
-\\[ispell-word]: correct words (using Ispell).
-\\[flyspell-auto-correct-word]: automatically correct word.
-\\[flyspell-auto-correct-previous-word]: automatically correct the last misspelled word.
-\\[flyspell-correct-word] (or down-mouse-2): popup correct words.
-
-Hooks:
-This runs `flyspell-mode-hook' after flyspell mode is entered or exit.
-
-Remark:
-`flyspell-mode' uses `ispell-mode'.  Thus all Ispell options are
-valid.  For instance, a different dictionary can be used by
-invoking `ispell-change-dictionary'.
-
-Consider using the `ispell-parser' to check your text.  For instance
-consider adding:
-(add-hook \\='tex-mode-hook (lambda () (setq ispell-parser \\='tex)))
-in your init file.
-
-\\[flyspell-region] checks all words inside a region.
-\\[flyspell-buffer] checks the whole buffer.
-
-This is a minor mode.  If called interactively, toggle the `Flyspell
-mode' mode.  If the prefix argument is positive, enable the mode, and if
-it is zero or negative, disable the mode.
-
-If called from Lisp, toggle the mode if ARG is `toggle'.  Enable the
-mode if ARG is nil, omitted, or is a positive number.  Disable the mode
-if ARG is a negative number.
-
-To check whether the minor mode is enabled in the current buffer,
-evaluate the variable `flyspell-mode'.
-
-The mode's hook is called both when the mode is enabled and when it is
-disabled.
-
-(fn &optional ARG)" t)
-(autoload 'flyspell--mode-off "flyspell"
-"Turn Flyspell mode off.")
-(autoload 'flyspell-region "flyspell"
-"Flyspell text between BEG and END.
-
-Make sure `flyspell-mode' is turned on if you want the highlight
-of a misspelled word removed when you've corrected it.
-
-(fn BEG END)" t)
-(autoload 'flyspell-buffer "flyspell"
-"Flyspell whole buffer." t)
-(define-obsolete-function-alias 'turn-on-flyspell #'flyspell-mode "31.1")
-(autoload 'turn-off-flyspell "flyspell"
-"Unconditionally turn off Flyspell mode.")
-(make-obsolete 'turn-off-flyspell 'flyspell-mode "31.1")
-(register-definition-prefixes "flyspell" '("flyspell-" "mail-mode-flyspell-verify" "make-flyspell-overlay" "sgml-mode-flyspell-verify" "tex"))
 
 
 ;;; Generated autoloads from foldout.el
@@ -15263,224 +15164,6 @@ Optional arg BUFFER is ignored (for use in `format-alist').
 (register-definition-prefixes "iso8601" '("iso8601-"))
 
 
-;;; Generated autoloads from textmodes/ispell.el
-
-(put 'ispell-check-comments 'safe-local-variable (lambda (a) (memq a '(nil t exclusive))))
-(defvar ispell-personal-dictionary nil
-"File name of your personal spelling dictionary, or nil.
-If nil, the default personal dictionary for your spelling checker is used.
-Due to a misfeature of Hunspell, if the value is an absolute file name, the
-file by that name must already exist for Hunspell to be able to use it.")
-(custom-autoload 'ispell-personal-dictionary "ispell" t)
-(put 'ispell-local-dictionary 'safe-local-variable 'string-or-null-p)
-(defconst ispell-menu-map (let ((map (make-sparse-keymap "Spell"))) (define-key map [ispell-change-dictionary] '(menu-item "Change Dictionary..." ispell-change-dictionary :help "Supply explicit dictionary file name")) (define-key map [ispell-kill-ispell] `(menu-item "Kill Process" ,(lambda nil (interactive) (ispell-kill-ispell nil 'clear)) :enable (and (boundp 'ispell-process) ispell-process (eq (ispell-process-status) 'run)) :help "Terminate Ispell subprocess")) (define-key map [ispell-pdict-save] `(menu-item "Save Dictionary" ,(lambda nil (interactive) (ispell-pdict-save t t)) :help "Save personal dictionary")) (define-key map [ispell-customize] `(menu-item "Customize..." ,(lambda nil (interactive) (customize-group 'ispell)) :help "Customize spell checking options")) (define-key map [ispell-help] `(menu-item "Help" ,(lambda nil (interactive) (describe-function 'ispell-help)) :help "Show standard Ispell keybindings and commands")) (define-key map [flyspell-mode] '(menu-item "Automatic spell checking (Flyspell)" flyspell-mode :help "Check spelling while you edit the text" :button (:toggle bound-and-true-p flyspell-mode))) (define-key map [ispell-complete-word] '(menu-item "Complete Word" ispell-complete-word :help "Complete word at cursor using dictionary")) (define-key map [ispell-complete-word-interior-frag] '(menu-item "Complete Word Fragment" ispell-complete-word-interior-frag :help "Complete word fragment at cursor")) (define-key map [ispell-continue] '(menu-item "Continue Spell-Checking" ispell-continue :enable (and (boundp 'ispell-region-end) (marker-position ispell-region-end) (equal (marker-buffer ispell-region-end) (current-buffer))) :help "Continue spell checking last region")) (define-key map [ispell-word] '(menu-item "Spell-Check Word" ispell-word :help "Spell-check word at cursor")) (define-key map [ispell-comments-and-strings] '(menu-item "Spell-Check Comments" ispell-comments-and-strings :help "Spell-check only comments and strings")) (define-key map [ispell-region] '(menu-item "Spell-Check Region" ispell-region :enable mark-active :help "Spell-check text in marked region")) (define-key map [ispell-message] '(menu-item "Spell-Check Message" ispell-message :visible (eq major-mode 'mail-mode) :help "Skip headers and included message text")) (define-key map [ispell-buffer] '(menu-item "Spell-Check Buffer" ispell-buffer :help "Check spelling of selected buffer")) map)
-"Key map for ispell menu.")
-(fset 'ispell-menu-map (symbol-value 'ispell-menu-map))
-(defvar ispell-skip-region-alist '((ispell-words-keyword forward-line) (ispell-dictionary-keyword forward-line) (ispell-pdict-keyword forward-line) (ispell-parsing-keyword forward-line) ("^---*BEGIN PGP [A-Z ]*--*" . "^---*END PGP [A-Z ]*--*") ("^begin [0-9][0-9][0-9] [^ \11]+$" . "\nend\n") ("^%!PS-Adobe-[123].0" . "\n%%EOF\n") ("^---* \\(Start of \\)?[Ff]orwarded [Mm]essage" . "^---* End of [Ff]orwarded [Mm]essage"))
-"Alist expressing beginning and end of regions not to spell check.
-The alist key must be a regular expression.
-Valid forms include:
-  (KEY) - just skip the key.
-  (KEY . REGEXP) - skip to the end of REGEXP.  REGEXP may be string or symbol.
-  (KEY REGEXP) - skip to end of REGEXP.  REGEXP must be a string.
-  (KEY FUNCTION ARGS) - FUNCTION called with ARGS returns end of region.")
-(defvar ispell-tex-skip-alists '((("\\\\addcontentsline" ispell-tex-arg-end 2) ("\\\\add\\(tocontents\\|vspace\\)" ispell-tex-arg-end) ("\\\\\\([aA]lph\\|arabic\\)" ispell-tex-arg-end) ("\\\\cref" ispell-tex-arg-end) ("\\\\bibliographystyle" ispell-tex-arg-end) ("\\\\makebox" ispell-tex-arg-end 0) ("\\\\e?psfig" ispell-tex-arg-end) ("\\\\document\\(class\\|style\\)" . "\\\\begin[ \11\n]*{document}")) (("\\(figure\\|table\\)\\*?" ispell-tex-arg-end 0) ("list" ispell-tex-arg-end 2) ("program" . "\\\\end[ \11]*{program}") ("verbatim\\*?" . "\\\\end[ \11]*{verbatim\\*?}")))
-"Lists of regions to be skipped in TeX mode.
-First list is used raw.
-Second list has key placed inside \\begin{}.
-
-Delete or add any regions you want to be automatically selected
-for skipping in latex mode.")
-(defconst ispell-html-skip-alists '(("<[cC][oO][dD][eE]\\>[^>]*>" "</[cC][oO][dD][eE]*>") ("<[sS][cC][rR][iI][pP][tT]\\>[^>]*>" "</[sS][cC][rR][iI][pP][tT]>") ("<[aA][pP][pP][lL][eE][tT]\\>[^>]*>" "</[aA][pP][pP][lL][eE][tT]>") ("<[vV][eE][rR][bB]\\>[^>]*>" "<[vV][eE][rR][bB]\\>[^>]*>") ("<[tT][tT]/" "/") ("<[^ \11\n>]" ">") ("&[^ \11\n;]" "[; \11\n]"))
-"Lists of start and end keys to skip in HTML buffers.
-Same format as `ispell-skip-region-alist'.
-Note - substrings of other matches must come last
- (e.g. \"<[tT][tT]/\" and \"<[^ \\t\\n>]\").")
-(put 'ispell-local-pdict 'safe-local-variable 'stringp)
- (define-key esc-map "$" 'ispell-word)
-(autoload 'ispell-word "ispell"
-"Check spelling of word under or before the cursor.
-If the word is not found in dictionary, display possible corrections
-in a window allowing you to choose one.
-
-If optional argument FOLLOWING is non-nil or if `ispell-following-word'
-is non-nil when called interactively, then the following word
-(rather than preceding) is checked when the cursor is not over a word.
-When the optional argument QUIETLY is non-nil or `ispell-quietly' is non-nil
-when called interactively, non-corrective messages are suppressed.
-
-With a prefix argument (or if CONTINUE is non-nil),
-resume interrupted spell-checking of a buffer or region.
-
-Interactively, in Transient Mark mode when the mark is active, call
-`ispell-region' to check the active region for spelling errors.
-Non-interactively, this happens if REGION is non-nil.
-
-Word syntax is controlled by the definition of the chosen dictionary,
-which is in `ispell-local-dictionary-alist' or `ispell-dictionary-alist'.
-
-This will check or reload the dictionary.  Use \\[ispell-change-dictionary]
-or \\[ispell-region] to update the Ispell process.
-
-Return values:
-nil           word is correct or spelling is accepted.
-0             word is inserted into buffer-local definitions.
-\"word\"        word corrected from word list.
-(\"word\" arg)  word is hand entered.
-quit          spell session exited.
-
-(fn &optional FOLLOWING QUIETLY CONTINUE REGION)" t)
-(autoload 'ispell-pdict-save "ispell"
-"Check to see if the personal dictionary has been modified.
-If so, ask if it needs to be saved.
-If NO-QUERY is non-nil, save the personal dictionary without asking.
-Interactively, if `ispell-silently-savep' is non-nil, don't ask.
-If FORCE-SAVE is non-nil, suggest to save the personal dictionary even
-if not modified; this always happens interactively.
-
-(fn &optional NO-QUERY FORCE-SAVE)" t)
-(autoload 'ispell-help "ispell"
-"Display a list of the options available when a misspelling is encountered.
-
-Selections are:
-
-\\`0'..\\`9'  Replace the word with a digit offered in the *Choices* buffer.
-\\`SPC' Accept word this time.
-\\`i'   Accept word and insert into personal dictionary.
-\\`a'   Accept word for this session.
-\\`A'   Accept word and place in `buffer-local dictionary'.
-\\`r'   Replace word with typed-in value.  Rechecked.
-\\`R'   Replace word with typed-in value.  Query-replaced in buffer.  Rechecked.
-\\`?'   Show these commands.
-\\`x'   Exit spelling buffer.  Move cursor to original point.
-\\`X'   Exit spelling buffer.  Leaves cursor at the current point, and permits
-         the aborted check to be completed later.
-\\`q'   Quit spelling session (Kills ispell process).
-\\`l'   Look up typed-in replacement in alternate dictionary.  Wildcards okay.
-\\`u'   Like \\`i', but the word is lower-cased first.
-\\`m'   Place typed-in value in personal dictionary, then recheck current word.
-\\`C-l' Redraw screen.
-\\`C-r' Recursive edit.
-\\`C-u' Toggle abbrev saving for an immediately subsequent replacement command.
-\\`C-z' Suspend Emacs or iconify frame.")
-(autoload 'ispell-kill-ispell "ispell"
-"Kill current Ispell process (so that you may start a fresh one).
-With NO-ERROR, just return non-nil if there was no Ispell running.
-With CLEAR, buffer session localwords are cleaned.
-
-(fn &optional NO-ERROR CLEAR)" t)
-(autoload 'ispell-change-dictionary "ispell"
-"Change to dictionary DICT for Ispell.
-If ARG is non-nil (interactively, the prefix arg), set it \"globally\",
-for all buffers.  Otherwise, set it \"locally\", just for this buffer.
-
-By just answering RET you can find out the name of the current dictionary.
-
-(fn DICT &optional ARG)" t)
-(autoload 'ispell-region "ispell"
-"Interactively check region between REG-START and REG-END for spelling errors.
-Leave the mark at the last misspelled word that the user was queried about.
-
-Return nil if spell session was terminated, otherwise returns shift offset
-amount for last line processed.
-
-(fn REG-START REG-END &optional RECHECKP SHIFT)" t)
-(autoload 'ispell-comments-and-strings "ispell"
-"Check comments and strings in the current buffer for spelling errors.
-If called interactively with an active region, check only comments and
-strings in the region.
-When called from Lisp, START and END buffer positions can be provided
-to limit the check.
-
-(fn &optional START END)" t)
-(autoload 'ispell-comment-or-string-at-point "ispell"
-"Check the comment or string containing point for spelling errors." t)
-(autoload 'ispell-buffer "ispell"
-"Check the current buffer for spelling errors interactively.
-Leave the mark at the last misspelled word that the user was queried about." t)
-(autoload 'ispell-buffer-with-debug "ispell"
-"`ispell-buffer' with some output sent to `ispell-debug-buffer'.
-If APPEND is non-nil, don't erase previous debugging output.
-
-(fn &optional APPEND)" t)
-(autoload 'ispell-continue "ispell"
-"Continue a halted spelling session beginning with the current word." t)
-(autoload 'ispell-completion-at-point "ispell"
-"Word completion function for use in `completion-at-point-functions'.")
-(autoload 'ispell-complete-word "ispell"
-"Try to complete the word before or at point.
-If optional INTERIOR-FRAG is non-nil, then the word may be a character
-sequence inside of a word.
-
-Standard ispell choices are then available.
-
-This command uses a word-list file specified
-by `ispell-alternate-dictionary' or by `ispell-complete-word-dict';
-if none of those name an existing word-list file, this command
-signals an error.
-
-(fn &optional INTERIOR-FRAG)" t)
-(autoload 'ispell-complete-word-interior-frag "ispell"
-"Completes word matching character sequence inside a word." t)
-(autoload 'ispell "ispell"
-"Interactively check a region or buffer for spelling errors.
-If `transient-mark-mode' is on, and a region is active, spell-check
-that region.  Otherwise spell-check the buffer.
-
-Ispell dictionaries are not distributed with Emacs.  If you are
-looking for a dictionary, please see the distribution of the GNU ispell
-program, or do an Internet search; there are various dictionaries
-available on the net." t)
-(autoload 'ispell-minor-mode "ispell"
-"Toggle last-word spell checking (Ispell minor mode).
-
-Ispell minor mode is a buffer-local minor mode.  When enabled,
-typing SPC or RET warns you if the previous word is incorrectly
-spelled.
-
-All the buffer-local variables and dictionaries are ignored.  To
-read them into the running Ispell process, type \\[ispell-word]
-SPC.
-
-For spell-checking \"on the fly\", not just after typing SPC or
-RET, use `flyspell-mode'.
-
-This is a minor mode.  If called interactively, toggle the `ISpell minor
-mode' mode.  If the prefix argument is positive, enable the mode, and if
-it is zero or negative, disable the mode.
-
-If called from Lisp, toggle the mode if ARG is `toggle'.  Enable the
-mode if ARG is nil, omitted, or is a positive number.  Disable the mode
-if ARG is a negative number.
-
-To check whether the minor mode is enabled in the current buffer,
-evaluate the variable `ispell-minor-mode'.
-
-The mode's hook is called both when the mode is enabled and when it is
-disabled.
-
-(fn &optional ARG)" t)
-(autoload 'ispell-message "ispell"
-"Check the spelling of a mail message or news post.
-Don't check spelling of message headers except the Subject field.
-Don't check included messages.
-
-To abort spell checking of a message region and send the message anyway,
-use the \\`x' command.  (Any subsequent regions will be checked.)
-The \\`X' command aborts sending the message so that you can edit the buffer.
-
-To spell-check whenever a message is sent, include the appropriate lines
-in your init file:
-   (add-hook \\='message-send-hook #\\='ispell-message)  ;; GNUS 5
-   (add-hook \\='news-inews-hook #\\='ispell-message)    ;; GNUS 4
-   (add-hook \\='mail-send-hook  #\\='ispell-message)
-
-You can bind this to a key in GNUS or mail by adding to
-`news-reply-mode-hook' or `mail-mode-hook' the following lambda expression:
-   (lambda () (local-set-key \"\\C-ci\" \\='ispell-message))" t)
-(register-definition-prefixes "ispell" '("check-ispell-version" "ispell-"))
-
-
 ;;; Generated autoloads from international/ja-dic-cnv.el
 
 (register-definition-prefixes "ja-dic-cnv" '("batch-skkdic-convert" "ja-dic-filename" "skkdic-"))
@@ -17270,15 +16953,6 @@ ARG defaults to 1.  When called interactively, ARG is the prefix
 numeric argument.
 
 (fn &optional ARG)" t)
-(autoload 'butterfly "misc"
-"Use butterflies to flip the desired bit on the drive platter.
-Open hands and let the delicate wings flap once.  The disturbance
-ripples outward, changing the flow of the eddy currents in the
-upper atmosphere.  These cause momentary pockets of higher-pressure
-air to form, which act as lenses that deflect incoming cosmic rays,
-focusing them to strike the drive platter and flip the desired bit.
-You can type \\`M-x butterfly C-M-c' to run it.  This is a permuted
-variation of `C-x M-c M-butterfly' from url `https://xkcd.com/378/'." t)
 (autoload 'list-dynamic-libraries "misc"
 "Display a list of all dynamic libraries known to Emacs.
 (These are the libraries listed in `dynamic-library-alist'.)
@@ -18259,102 +17933,6 @@ closing requests for requests that are used in matched pairs." t)
 
 (push '(ntlm 2 1 0) package--builtin-versions)
 (register-definition-prefixes "ntlm" '("ntlm-"))
-
-
-;;; Generated autoloads from nxml/nxml-enc.el
-
-(register-definition-prefixes "nxml-enc" '("nxml-"))
-
-
-;;; Generated autoloads from nxml/nxml-maint.el
-
-(register-definition-prefixes "nxml-maint" '("nxml-insert-target-repertoire-glyph-set"))
-
-
-;;; Generated autoloads from nxml/nxml-mode.el
-
-(autoload 'nxml-mode "nxml-mode"
-"Major mode for editing XML.
-\\<nxml-mode-map>
-\\[nxml-finish-element] finishes the current element by inserting an end-tag.
-
-C-c C-i closes a start-tag with `>' and then inserts a balancing end-tag
-leaving point between the start-tag and end-tag.
-\\[nxml-balanced-close-start-tag-block] is similar but for block rather than inline elements:
-the start-tag, point, and end-tag are all left on separate lines.
-If `nxml-slash-auto-complete-flag' is non-nil, then inserting a `</'
-automatically inserts the rest of the end-tag.
-
-\\[completion-at-point] performs completion on the symbol preceding point.
-
-\\[nxml-dynamic-markup-word] uses the contents of the current buffer
-to choose a tag to put around the word preceding point.
-
-Sections of the document can be displayed in outline form.  The
-variable `nxml-section-element-name-regexp' controls when an element
-is recognized as a section.  The same key sequences that change
-visibility in outline mode are used except that they start with C-c C-o
-instead of C-c.
-
-Validation is provided by the related minor-mode `rng-validate-mode'.
-This also makes completion schema- and context- sensitive.  Element
-names, attribute names, attribute values and namespace URIs can all be
-completed. By default, `rng-validate-mode' is automatically enabled.
-You can toggle it using \\[rng-validate-mode] or change the default by
-customizing `rng-nxml-auto-validate-flag'.
-
-\\[indent-for-tab-command] indents the current line appropriately.
-This can be customized using the variable `nxml-child-indent'
-and the variable `nxml-attribute-indent'.
-
-\\[nxml-insert-named-char] inserts a character reference using
-the character's name (by default, the Unicode name).
-\\[universal-argument] \\[nxml-insert-named-char] inserts the character directly.
-
-The Emacs commands that normally operate on balanced expressions will
-operate on XML markup items.  Thus \\[forward-sexp] will move forward
-across one markup item; \\[backward-sexp] will move backward across
-one markup item; \\[kill-sexp] will kill the following markup item;
-\\[mark-sexp] will mark the following markup item.  By default, the
-complete element is treated as a single markup item; to make each tag be
-treated as a separate markup item, set the variable `nxml-sexp-element-flag'
-to nil.  For more details, see the function `nxml-forward-balanced-item'.
-
-\\[nxml-backward-up-element] and \\[nxml-down-element] move up and down the element structure.
-
-Many aspects this mode can be customized using
-\\[customize-group] nxml RET.
-
-In addition to any hooks its parent mode `text-mode' might have run,
-this mode runs the hook `nxml-mode-hook', as the final or penultimate
-step during initialization." t)
-(defalias 'xml-mode 'nxml-mode)
-(register-definition-prefixes "nxml-mode" '("nxml-"))
-
-
-;;; Generated autoloads from nxml/nxml-ns.el
-
-(register-definition-prefixes "nxml-ns" '("nxml-ns-"))
-
-
-;;; Generated autoloads from nxml/nxml-outln.el
-
-(register-definition-prefixes "nxml-outln" '("nxml-"))
-
-
-;;; Generated autoloads from nxml/nxml-parse.el
-
-(register-definition-prefixes "nxml-parse" '("nxml-"))
-
-
-;;; Generated autoloads from nxml/nxml-rap.el
-
-(register-definition-prefixes "nxml-rap" '("nxml-"))
-
-
-;;; Generated autoloads from nxml/nxml-util.el
-
-(register-definition-prefixes "nxml-util" '("nxml-"))
 
 
 ;;; Generated autoloads from org/ob-C.el
@@ -22467,106 +22045,14 @@ Intended to be used in `ring-bell-function'.")
 (register-definition-prefixes "ring-bell-fns" '("flash-face-"))
 
 
-;;; Generated autoloads from nxml/rng-cmpct.el
-
-(autoload 'rng-c-load-schema "rng-cmpct"
-"Load a schema in RELAX NG compact syntax from FILENAME.
-Return a pattern.
-
-(fn FILENAME)")
-(register-definition-prefixes "rng-cmpct" '("rng-"))
-
-
 ;;; Generated autoloads from nxml/rng-dt.el
 
 (register-definition-prefixes "rng-dt" '("rng-dt-"))
 
 
-;;; Generated autoloads from nxml/rng-loc.el
-
-(register-definition-prefixes "rng-loc" '("rng-"))
-
-
-;;; Generated autoloads from nxml/rng-maint.el
-
-(register-definition-prefixes "rng-maint" '("rng-"))
-
-
-;;; Generated autoloads from nxml/rng-match.el
-
-(register-definition-prefixes "rng-match" '("rng-"))
-
-
-;;; Generated autoloads from nxml/rng-nxml.el
-
-(autoload 'rng-nxml-mode-init "rng-nxml"
-"Initialize `nxml-mode' to take advantage of `rng-validate-mode'.
-This is typically called from `nxml-mode-hook'.
-Validation will be enabled if `rng-nxml-auto-validate-flag' is non-nil." t)
-(register-definition-prefixes "rng-nxml" '("rng-"))
-
-
-;;; Generated autoloads from nxml/rng-parse.el
-
-(register-definition-prefixes "rng-parse" '("rng-parse-"))
-
-
-;;; Generated autoloads from nxml/rng-pttrn.el
-
-(register-definition-prefixes "rng-pttrn" '("rng-"))
-
-
-;;; Generated autoloads from nxml/rng-uri.el
-
-(register-definition-prefixes "rng-uri" '("rng-"))
-
-
 ;;; Generated autoloads from nxml/rng-util.el
 
 (register-definition-prefixes "rng-util" '("rng-"))
-
-
-;;; Generated autoloads from nxml/rng-valid.el
-
-(autoload 'rng-validate-mode "rng-valid"
-"Minor mode performing continual validation against a RELAX NG schema.
-
-Checks whether the buffer is a well-formed XML 1.0 document,
-conforming to the XML Namespaces Recommendation and valid against a
-RELAX NG schema.  The mode-line indicates whether it is or not.  Any
-parts of the buffer that cause it not to be are considered errors and
-are highlighted with face `rng-error'.  A description of each error is
-available as a tooltip.  \\[rng-next-error] goes to the next error
-after point.  Clicking mouse-1 on the word `Invalid' in the mode-line
-goes to the first error in the buffer.  If the buffer changes, then it
-will be automatically rechecked when Emacs becomes idle; the
-rechecking will be paused whenever there is input pending.
-
-By default, uses a vacuous schema that allows any well-formed XML
-document.  A schema can be specified explicitly using
-\\[rng-set-schema-file-and-validate], or implicitly based on the buffer's
-file name or on the root element name.  In each case the schema must
-be a RELAX NG schema using the compact schema (such schemas
-conventionally have a suffix of `.rnc').  The variable
-`rng-schema-locating-files' specifies files containing rules
-to use for finding the schema.
-
-This is a minor mode.  If called interactively, toggle the `Rng-Validate
-mode' mode.  If the prefix argument is positive, enable the mode, and if
-it is zero or negative, disable the mode.
-
-If called from Lisp, toggle the mode if ARG is `toggle'.  Enable the
-mode if ARG is nil, omitted, or is a positive number.  Disable the mode
-if ARG is a negative number.
-
-To check whether the minor mode is enabled in the current buffer,
-evaluate the variable `rng-validate-mode'.
-
-The mode's hook is called both when the mode is enabled and when it is
-disabled.
-
-(fn &optional ARG)" t)
-(register-definition-prefixes "rng-valid" '("rng-"))
 
 
 ;;; Generated autoloads from nxml/rng-xsd.el
@@ -23624,6 +23110,17 @@ Do \\[describe-key] on the following bindings to discover what they do.
 In addition to any hooks its parent mode `text-mode' might have run,
 this mode runs the hook `sgml-mode-hook', as the final or penultimate
 step during initialization." t)
+(when (eq (symbol-function 'xml-mode) 'nxml-mode) (fmakunbound 'xml-mode))
+(autoload 'xml-mode "sgml-mode"
+"Major mode for editing XML documents.
+SGML mode with `sgml-xml-mode' on, whatever the file's prolog says.
+
+In addition to any hooks its parent mode `sgml-mode' might have run,
+this mode runs the hook `xml-mode-hook', as the final or penultimate
+step during initialization.
+
+\\{xml-mode-map}" t)
+(defalias 'nxml-mode #'xml-mode)
 (autoload 'html-mode "sgml-mode"
 "Major mode based on SGML mode for editing HTML documents.
 This allows inserting skeleton constructs used in hypertext documents with
@@ -30292,6 +29789,44 @@ should be applied to the background or to the foreground.
 (register-definition-prefixes "vc-annotate" '("vc-"))
 
 
+;;; Generated autoloads from vc/vc-blame.el
+
+(autoload 'vc-blame "vc-blame"
+"Show who last changed each line of this buffer's file, in the buffer
+(`vc-blame-mode'); turn it off when it shows.  Where the file's backend
+blames no files, annotate it (`vc-annotate')." t)
+(register-definition-prefixes "vc-blame" '("vc-blame-"))
+
+
+;;; Generated autoloads from vc/vc-change.el
+
+(autoload 'vc-change-show "vc-change"
+"Show the change from BASE to TARGET in the worktree ROOT and return its view.
+BASE and TARGET are each a revision, `:index' or `:worktree'; BASE nil
+is the empty tree.  TITLE names the view.  A view of the same change is
+shown as it is; `vc-change-refresh' lists its files again.
+
+(fn ROOT BASE TARGET &optional TITLE)")
+(autoload 'vc-change-show-revision "vc-change"
+"Show what REVISION changed from its first parent, the view called TITLE
+(by default REVISION and its short id).
+Interactively, the revision at point in a log, else one read.
+
+(fn REVISION &optional TITLE)" t)
+(autoload 'vc-change-show-range "vc-change"
+"Show the change from revision BASE to revision TARGET.
+
+(fn BASE TARGET)" t)
+(autoload 'vc-change-show-worktree "vc-change"
+"Show the working tree's change from the revision it was checked out from." t)
+(register-definition-prefixes "vc-change" '("vc-change-"))
+
+
+;;; Generated autoloads from vc/vc-change-marks.el
+
+(register-definition-prefixes "vc-change-marks" '("vc-change-marks-"))
+
+
 ;;; Generated autoloads from vc/vc-dir.el
 
 (autoload 'vc-dir-root "vc-dir"
@@ -30387,6 +29922,164 @@ This command shares argument histories with \\[rgrep] and \\[grep].
 
 (fn REGEXP &optional FILES DIR)" t)
 (register-definition-prefixes "vc-git" '("vc-"))
+
+
+;;; Generated autoloads from vc/vc-git-bisect.el
+
+(register-definition-prefixes "vc-git-bisect" '("vc-git-"))
+
+
+;;; Generated autoloads from vc/vc-git-blame.el
+
+(register-definition-prefixes "vc-git-blame" '("vc-git-"))
+
+
+;;; Generated autoloads from vc/vc-git-change.el
+
+(register-definition-prefixes "vc-git-change" '("vc-git-"))
+
+
+;;; Generated autoloads from vc/vc-git-log.el
+
+(register-definition-prefixes "vc-git-log" '("vc-git-"))
+
+
+;;; Generated autoloads from vc/vc-git-ops.el
+
+(register-definition-prefixes "vc-git-ops" '("vc-git-"))
+
+
+;;; Generated autoloads from vc/vc-git-rebase.el
+
+(register-definition-prefixes "vc-git-rebase" '("vc-git-"))
+
+
+;;; Generated autoloads from vc/vc-git-reflog.el
+
+(register-definition-prefixes "vc-git-reflog" '("vc-git-reflog"))
+
+
+;;; Generated autoloads from vc/vc-git-review.el
+
+(register-definition-prefixes "vc-git-review" '("vc-git-"))
+
+
+;;; Generated autoloads from vc/vc-git-status.el
+
+(register-definition-prefixes "vc-git-status" '("vc-git-"))
+
+
+;;; Generated autoloads from vc/vc-log-graph.el
+
+(autoload 'vc-log-graph-show "vc-log-graph"
+"Show the log of SCOPE in the worktree ROOT, called TITLE; return its buffer.
+SCOPE is a plist: :revisions, the revisions whose history it lists (by
+default the head), :all non-nil for every ref's, :exclude, revisions
+whose history it leaves out, and :file, a file, relative to ROOT, whose
+history it follows through renames.  A log of the same scope is shown
+as it is; `vc-log-graph-refresh' lists it anew.
+
+(fn ROOT SCOPE &optional TITLE)")
+(autoload 'vc-log-graph-repository "vc-log-graph"
+"Show the log of the current repository's head; with ALL, of every ref.
+A backend without log graphs shows its root log (`vc-print-root-log').
+
+(fn &optional ALL)" t)
+(autoload 'vc-log-graph-file "vc-log-graph"
+"Show the log of the current buffer's file, followed through renames.
+With ASK, out of a file's buffer, or with a backend without log graphs,
+show the log of the current fileset (`vc-print-log'), with its prompts.
+
+(fn &optional ASK)" t)
+(autoload 'vc-log-graph-range "vc-log-graph"
+"Show the log of the commits TARGET has and BASE lacks.
+
+(fn BASE TARGET)" t)
+(register-definition-prefixes "vc-log-graph" '("vc-log-graph-"))
+
+
+;;; Generated autoloads from vc/vc-ops.el
+
+(autoload 'vc-ops-dispatch "vc-ops"
+"Show the popup of the current repository's operations: branches,
+merges, rebases, picks, resets, tags, bisects, stashes and remotes." t)
+
+
+;;; Generated autoloads from vc/vc-ops-bisect.el
+
+(register-definition-prefixes "vc-ops-bisect" '("vc-ops-"))
+
+
+;;; Generated autoloads from vc/vc-ops-branch.el
+
+(register-definition-prefixes "vc-ops-branch" '("vc-ops-"))
+
+
+;;; Generated autoloads from vc/vc-ops-core.el
+
+(register-definition-prefixes "vc-ops-core" '("vc-ops-"))
+
+
+;;; Generated autoloads from vc/vc-ops-history.el
+
+(register-definition-prefixes "vc-ops-history" '("vc-ops-"))
+
+
+;;; Generated autoloads from vc/vc-ops-remote.el
+
+(register-definition-prefixes "vc-ops-remote" '("vc-ops-"))
+
+
+;;; Generated autoloads from vc/vc-ops-stash.el
+
+(register-definition-prefixes "vc-ops-stash" '("vc-ops-"))
+
+
+;;; Generated autoloads from vc/vc-rebase.el
+
+(autoload 'vc-rebase-interactive "vc-rebase"
+"Plan a rewrite of HEAD's commits after BASE in a buffer of its own:
+reorder, reword, edit, squash, fix up or drop each, then rewrite.  With
+TARGET, the newer end of a marked range, refused unless it is HEAD.
+Interactively, the marked range in a log, else the commit at point, else
+one read.
+
+(fn BASE &optional TARGET)" t)
+(register-definition-prefixes "vc-rebase" '("vc-rebase-"))
+
+
+;;; Generated autoloads from vc/vc-reflog.el
+
+(autoload 'vc-reflog "vc-reflog"
+"Show HEAD's reflog in the current worktree: where it has been." t)
+(autoload 'vc-reflog-branch "vc-reflog"
+"Show BRANCH's reflog: where it has pointed.
+
+(fn BRANCH)" t)
+(register-definition-prefixes "vc-reflog" '("vc-reflog-"))
+
+
+;;; Generated autoloads from vc/vc-review.el
+
+(put 'vc-review-trunk 'safe-local-variable #'stringp)
+(autoload 'vc-review "vc-review"
+"List the current repository's work in flight: its worktrees, and its
+branches with commits the trunk (`vc-review-trunk') lacks, for review." t)
+(register-definition-prefixes "vc-review" '("vc-review-"))
+
+
+;;; Generated autoloads from vc/vc-status.el
+
+(autoload 'vc-status "vc-status"
+"Show the status of DIRECTORY's repository, by default `default-directory''s.
+One buffer per repository root; showing it again reads the status again.
+
+(fn &optional DIRECTORY)" t)
+(autoload 'vc-status-or-dir "vc-status"
+"Show the status of `default-directory''s repository where its backend
+reads one (`vc-status'; with a prefix argument, of a directory read),
+else run `vc-dir' as a command." t)
+(register-definition-prefixes "vc-status" '("vc-status-"))
 
 
 ;;; Generated autoloads from vcursor.el
@@ -32243,23 +31936,6 @@ All text between the <!-- ... --> markers will be removed.
 
 (fn BEG END)")
 (register-definition-prefixes "xml" '("xml-"))
-
-
-;;; Generated autoloads from nxml/xmltok.el
-
-(autoload 'xmltok-get-declared-encoding-position "xmltok"
-"Return the position of the encoding in the XML declaration at point.
-If there is a well-formed XML declaration starting at point and it
-contains an encoding declaration, then return (START . END)
-where START and END are the positions of the start and the end
-of the encoding name; if there is no encoding declaration return
-the position where and encoding declaration could be inserted.
-If there is XML that is not well-formed that looks like an XML
-declaration, return nil.  Otherwise, return t.
-If LIMIT is non-nil, then do not consider characters beyond LIMIT.
-
-(fn &optional LIMIT)")
-(register-definition-prefixes "xmltok" '("xmltok-"))
 
 
 ;;; Generated autoloads from progmodes/xref.el

@@ -7,10 +7,11 @@ renderer reports about its own output (ruling D-F3), so the renderer under
 test cannot grade itself.
 
 ```
-romacs-gui-oracle check SPEC.json CAPTURE.png   # spec mode; exit 0 pass, 1 fail, 2 error
-romacs-gui-oracle pair  SPEC.json A.png B.png   # pair mode: GNU capture vs romacs capture
-romacs-gui-oracle read  SPEC.json CAPTURE.png   # the read-back grid, as JSON
-romacs-gui-oracle equiv SPEC.json               # characters the font draws alike
+romacs-gui-oracle check SPEC.json CAPTURE.png              # spec mode; exit 0 pass, 1 fail, 2 error
+romacs-gui-oracle pair  SPEC.json A.png B.png              # pair mode: GNU capture vs romacs capture
+romacs-gui-oracle read  SPEC.json CAPTURE.png              # the read-back grid, as JSON
+romacs-gui-oracle equiv SPEC.json                          # characters the font draws alike
+romacs-gui-oracle record-bank SPEC.json FT_VER OUT.json.gz # record reference templates for a FreeType version
 ```
 
 Captures come from `harness/capture.py`: a private headless labwc, a

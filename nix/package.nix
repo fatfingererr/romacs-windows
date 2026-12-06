@@ -68,9 +68,8 @@ let
       # Keep dependency artifacts stable across commits. Let buildDepsOnly
       # synthesize its dummy source to avoid import-from-derivation.
       version = "0.0.0";
-      # The upstream crates under crates/vendor/ are dependencies, and
-      # registry crates build against them (freetype-rs against
-      # freetype-sys): the dummy source keeps their real files.
+      # The upstream crates under crates/vendor/ are dependencies (mupdf,
+      # tree-sitter, cef): the dummy source keeps their real files.
       extraDummyScript = ''
         rm -rf $out/crates/vendor
         cp -r ${vendorSrc} $out/crates/vendor
@@ -165,8 +164,6 @@ craneLib.buildPackage (
       cp -r etc "$out/share/romacs/"
       mkdir -p "$out/share/romacs/assets"
       cp -r assets/fonts "$out/share/romacs/assets/"
-      # The notices of the FreeType and libpng linked into the executables.
-      sh crates/vendor/freetype-sys/install-notices.sh "$out/share/doc/romacs/licenses"
 
       # GNU Emacs installs this version-independent site-lisp root.
       # Nixpkgs' emacsPackagesFor wrapper composes its generated site-start

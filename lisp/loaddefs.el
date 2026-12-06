@@ -368,35 +368,6 @@ indented." t)
 (register-definition-prefixes "align" '("align-"))
 
 
-;;; Generated autoloads from play/animate.el
-
-(autoload 'animate-string "animate"
-"Display STRING animations starting at position VPOS, HPOS.
-The characters start at randomly chosen places,
-and all slide in parallel to their final positions,
-passing through `animate-n-steps' positions before the final ones.
-If HPOS is nil (or omitted), center the string horizontally
-in the current window.
-
-(fn STRING VPOS &optional HPOS)")
-(autoload 'animate-sequence "animate"
-"Display animation strings from LIST-OF-STRING with buffer *Animation*.
-Strings will be separated from each other by SPACE lines.
- When the variable `animation-buffer-name' is non-nil display
-animation in the buffer named by variable's value, creating the
-buffer if one does not exist.
-
-(fn LIST-OF-STRINGS SPACE)")
-(autoload 'animate-birthday-present "animate"
-"Return a birthday present in the buffer *Birthday-Present*.
-When optional arg NAME is non-nil or called-interactively, prompt for
-NAME of birthday present receiver and return a birthday present in
-the buffer *Birthday-Present-for-Name*.
-
-(fn &optional NAME)" t)
-(register-definition-prefixes "animate" '("animat"))
-
-
 ;;; Generated autoloads from ansi-color.el
 
 (push '(ansi-color 3 4 2) package--builtin-versions)
@@ -16982,15 +16953,6 @@ ARG defaults to 1.  When called interactively, ARG is the prefix
 numeric argument.
 
 (fn &optional ARG)" t)
-(autoload 'butterfly "misc"
-"Use butterflies to flip the desired bit on the drive platter.
-Open hands and let the delicate wings flap once.  The disturbance
-ripples outward, changing the flow of the eddy currents in the
-upper atmosphere.  These cause momentary pockets of higher-pressure
-air to form, which act as lenses that deflect incoming cosmic rays,
-focusing them to strike the drive platter and flip the desired bit.
-You can type \\`M-x butterfly C-M-c' to run it.  This is a permuted
-variation of `C-x M-c M-butterfly' from url `https://xkcd.com/378/'." t)
 (autoload 'list-dynamic-libraries "misc"
 "Display a list of all dynamic libraries known to Emacs.
 (These are the libraries listed in `dynamic-library-alist'.)
@@ -17971,102 +17933,6 @@ closing requests for requests that are used in matched pairs." t)
 
 (push '(ntlm 2 1 0) package--builtin-versions)
 (register-definition-prefixes "ntlm" '("ntlm-"))
-
-
-;;; Generated autoloads from nxml/nxml-enc.el
-
-(register-definition-prefixes "nxml-enc" '("nxml-"))
-
-
-;;; Generated autoloads from nxml/nxml-maint.el
-
-(register-definition-prefixes "nxml-maint" '("nxml-insert-target-repertoire-glyph-set"))
-
-
-;;; Generated autoloads from nxml/nxml-mode.el
-
-(autoload 'nxml-mode "nxml-mode"
-"Major mode for editing XML.
-\\<nxml-mode-map>
-\\[nxml-finish-element] finishes the current element by inserting an end-tag.
-
-C-c C-i closes a start-tag with `>' and then inserts a balancing end-tag
-leaving point between the start-tag and end-tag.
-\\[nxml-balanced-close-start-tag-block] is similar but for block rather than inline elements:
-the start-tag, point, and end-tag are all left on separate lines.
-If `nxml-slash-auto-complete-flag' is non-nil, then inserting a `</'
-automatically inserts the rest of the end-tag.
-
-\\[completion-at-point] performs completion on the symbol preceding point.
-
-\\[nxml-dynamic-markup-word] uses the contents of the current buffer
-to choose a tag to put around the word preceding point.
-
-Sections of the document can be displayed in outline form.  The
-variable `nxml-section-element-name-regexp' controls when an element
-is recognized as a section.  The same key sequences that change
-visibility in outline mode are used except that they start with C-c C-o
-instead of C-c.
-
-Validation is provided by the related minor-mode `rng-validate-mode'.
-This also makes completion schema- and context- sensitive.  Element
-names, attribute names, attribute values and namespace URIs can all be
-completed. By default, `rng-validate-mode' is automatically enabled.
-You can toggle it using \\[rng-validate-mode] or change the default by
-customizing `rng-nxml-auto-validate-flag'.
-
-\\[indent-for-tab-command] indents the current line appropriately.
-This can be customized using the variable `nxml-child-indent'
-and the variable `nxml-attribute-indent'.
-
-\\[nxml-insert-named-char] inserts a character reference using
-the character's name (by default, the Unicode name).
-\\[universal-argument] \\[nxml-insert-named-char] inserts the character directly.
-
-The Emacs commands that normally operate on balanced expressions will
-operate on XML markup items.  Thus \\[forward-sexp] will move forward
-across one markup item; \\[backward-sexp] will move backward across
-one markup item; \\[kill-sexp] will kill the following markup item;
-\\[mark-sexp] will mark the following markup item.  By default, the
-complete element is treated as a single markup item; to make each tag be
-treated as a separate markup item, set the variable `nxml-sexp-element-flag'
-to nil.  For more details, see the function `nxml-forward-balanced-item'.
-
-\\[nxml-backward-up-element] and \\[nxml-down-element] move up and down the element structure.
-
-Many aspects this mode can be customized using
-\\[customize-group] nxml RET.
-
-In addition to any hooks its parent mode `text-mode' might have run,
-this mode runs the hook `nxml-mode-hook', as the final or penultimate
-step during initialization." t)
-(defalias 'xml-mode 'nxml-mode)
-(register-definition-prefixes "nxml-mode" '("nxml-"))
-
-
-;;; Generated autoloads from nxml/nxml-ns.el
-
-(register-definition-prefixes "nxml-ns" '("nxml-ns-"))
-
-
-;;; Generated autoloads from nxml/nxml-outln.el
-
-(register-definition-prefixes "nxml-outln" '("nxml-"))
-
-
-;;; Generated autoloads from nxml/nxml-parse.el
-
-(register-definition-prefixes "nxml-parse" '("nxml-"))
-
-
-;;; Generated autoloads from nxml/nxml-rap.el
-
-(register-definition-prefixes "nxml-rap" '("nxml-"))
-
-
-;;; Generated autoloads from nxml/nxml-util.el
-
-(register-definition-prefixes "nxml-util" '("nxml-"))
 
 
 ;;; Generated autoloads from org/ob-C.el
@@ -22179,106 +22045,14 @@ Intended to be used in `ring-bell-function'.")
 (register-definition-prefixes "ring-bell-fns" '("flash-face-"))
 
 
-;;; Generated autoloads from nxml/rng-cmpct.el
-
-(autoload 'rng-c-load-schema "rng-cmpct"
-"Load a schema in RELAX NG compact syntax from FILENAME.
-Return a pattern.
-
-(fn FILENAME)")
-(register-definition-prefixes "rng-cmpct" '("rng-"))
-
-
 ;;; Generated autoloads from nxml/rng-dt.el
 
 (register-definition-prefixes "rng-dt" '("rng-dt-"))
 
 
-;;; Generated autoloads from nxml/rng-loc.el
-
-(register-definition-prefixes "rng-loc" '("rng-"))
-
-
-;;; Generated autoloads from nxml/rng-maint.el
-
-(register-definition-prefixes "rng-maint" '("rng-"))
-
-
-;;; Generated autoloads from nxml/rng-match.el
-
-(register-definition-prefixes "rng-match" '("rng-"))
-
-
-;;; Generated autoloads from nxml/rng-nxml.el
-
-(autoload 'rng-nxml-mode-init "rng-nxml"
-"Initialize `nxml-mode' to take advantage of `rng-validate-mode'.
-This is typically called from `nxml-mode-hook'.
-Validation will be enabled if `rng-nxml-auto-validate-flag' is non-nil." t)
-(register-definition-prefixes "rng-nxml" '("rng-"))
-
-
-;;; Generated autoloads from nxml/rng-parse.el
-
-(register-definition-prefixes "rng-parse" '("rng-parse-"))
-
-
-;;; Generated autoloads from nxml/rng-pttrn.el
-
-(register-definition-prefixes "rng-pttrn" '("rng-"))
-
-
-;;; Generated autoloads from nxml/rng-uri.el
-
-(register-definition-prefixes "rng-uri" '("rng-"))
-
-
 ;;; Generated autoloads from nxml/rng-util.el
 
 (register-definition-prefixes "rng-util" '("rng-"))
-
-
-;;; Generated autoloads from nxml/rng-valid.el
-
-(autoload 'rng-validate-mode "rng-valid"
-"Minor mode performing continual validation against a RELAX NG schema.
-
-Checks whether the buffer is a well-formed XML 1.0 document,
-conforming to the XML Namespaces Recommendation and valid against a
-RELAX NG schema.  The mode-line indicates whether it is or not.  Any
-parts of the buffer that cause it not to be are considered errors and
-are highlighted with face `rng-error'.  A description of each error is
-available as a tooltip.  \\[rng-next-error] goes to the next error
-after point.  Clicking mouse-1 on the word `Invalid' in the mode-line
-goes to the first error in the buffer.  If the buffer changes, then it
-will be automatically rechecked when Emacs becomes idle; the
-rechecking will be paused whenever there is input pending.
-
-By default, uses a vacuous schema that allows any well-formed XML
-document.  A schema can be specified explicitly using
-\\[rng-set-schema-file-and-validate], or implicitly based on the buffer's
-file name or on the root element name.  In each case the schema must
-be a RELAX NG schema using the compact schema (such schemas
-conventionally have a suffix of `.rnc').  The variable
-`rng-schema-locating-files' specifies files containing rules
-to use for finding the schema.
-
-This is a minor mode.  If called interactively, toggle the `Rng-Validate
-mode' mode.  If the prefix argument is positive, enable the mode, and if
-it is zero or negative, disable the mode.
-
-If called from Lisp, toggle the mode if ARG is `toggle'.  Enable the
-mode if ARG is nil, omitted, or is a positive number.  Disable the mode
-if ARG is a negative number.
-
-To check whether the minor mode is enabled in the current buffer,
-evaluate the variable `rng-validate-mode'.
-
-The mode's hook is called both when the mode is enabled and when it is
-disabled.
-
-(fn &optional ARG)" t)
-(register-definition-prefixes "rng-valid" '("rng-"))
 
 
 ;;; Generated autoloads from nxml/rng-xsd.el
@@ -23336,6 +23110,17 @@ Do \\[describe-key] on the following bindings to discover what they do.
 In addition to any hooks its parent mode `text-mode' might have run,
 this mode runs the hook `sgml-mode-hook', as the final or penultimate
 step during initialization." t)
+(when (eq (symbol-function 'xml-mode) 'nxml-mode) (fmakunbound 'xml-mode))
+(autoload 'xml-mode "sgml-mode"
+"Major mode for editing XML documents.
+SGML mode with `sgml-xml-mode' on, whatever the file's prolog says.
+
+In addition to any hooks its parent mode `sgml-mode' might have run,
+this mode runs the hook `xml-mode-hook', as the final or penultimate
+step during initialization.
+
+\\{xml-mode-map}" t)
+(defalias 'nxml-mode #'xml-mode)
 (autoload 'html-mode "sgml-mode"
 "Major mode based on SGML mode for editing HTML documents.
 This allows inserting skeleton constructs used in hypertext documents with
@@ -32151,23 +31936,6 @@ All text between the <!-- ... --> markers will be removed.
 
 (fn BEG END)")
 (register-definition-prefixes "xml" '("xml-"))
-
-
-;;; Generated autoloads from nxml/xmltok.el
-
-(autoload 'xmltok-get-declared-encoding-position "xmltok"
-"Return the position of the encoding in the XML declaration at point.
-If there is a well-formed XML declaration starting at point and it
-contains an encoding declaration, then return (START . END)
-where START and END are the positions of the start and the end
-of the encoding name; if there is no encoding declaration return
-the position where and encoding declaration could be inserted.
-If there is XML that is not well-formed that looks like an XML
-declaration, return nil.  Otherwise, return t.
-If LIMIT is non-nil, then do not consider characters beyond LIMIT.
-
-(fn &optional LIMIT)")
-(register-definition-prefixes "xmltok" '("xmltok-"))
 
 
 ;;; Generated autoloads from progmodes/xref.el

@@ -72,7 +72,7 @@ MANIFEST = ROOT / 'tools/lib/treesit-fuzz/Cargo.toml'
 VENDORED = ROOT / 'crates/vendor/tree-sitter'
 PUBLISHED = '0.27.0'
 SAMPLES = ROOT / 'tools/lib/treesit-fuzz/corpus'
-CORPUS = ['crates/vendor/freetype-sys/freetype2/src/sfnt/ttsbit.c', 'crates/romacs-vm/src/threaded.rs',
+CORPUS = ['crates/vendor/tree-sitter/src/subtree.c', 'crates/romacs-vm/src/threaded.rs',
           'crates/romacs-vm-gui/harness/agent_live.py', 'test/gnu/test/manual/etags/cp-src/functions.cpp',
           'test/gnu/test/lisp/progmodes/go-ts-mode-resources/font-lock.go', 'tools/lib/treesit-fuzz/corpus/list.js',
           'Cargo.toml', 'crates/romacs-grammars/sources.json', '.github/workflows/release.yml',

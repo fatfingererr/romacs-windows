@@ -54,7 +54,6 @@ unknown-git = "warn"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 allow-git = [
   "https://github.com/eval-exec/cosmic-text",
-  "https://github.com/eval-exec/freetype-sys",
   # Pinned Wayland connection and window-lifetime fixes in Cargo.toml.
   "https://github.com/thanosapollo/winit",
   # Embedded terminal parser, grid and PTY lifecycle.
