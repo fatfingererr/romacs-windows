@@ -369,6 +369,9 @@ pub struct TopFrameChrome {
     pub inner_width: u32,
     pub inner_height: u32,
     pub cell: CellSize,
+    /// Previous canonical line height before this layout, used with
+    /// `mini_reserved` to recover the current mini-window growth (`now`).
+    pub prev_line: u32,
     pub mini_lines: u32,
     pub mini_reserved: u32,
     pub hosted_mini: bool,
@@ -402,7 +405,7 @@ pub fn plan_top_frame_bands(chrome: TopFrameChrome) -> TopFrameBands {
             .saturating_mul(line)
             .min(chrome.inner_height.saturating_sub(line))
     };
-    let now = (i64::from(line) - i64::from(chrome.mini_reserved)).min(0);
+    let now = (i64::from(chrome.prev_line) - i64::from(chrome.mini_reserved)).min(0);
     let wanted = if chrome.hosted_mini {
         0
     } else {
@@ -838,6 +841,7 @@ mod tests {
             inner_width: 800,
             inner_height: 600,
             cell: CELL,
+            prev_line: CELL.line,
             mini_lines: 2,
             mini_reserved: 20,
             hosted_mini: false,
@@ -858,6 +862,7 @@ mod tests {
             inner_width: 800,
             inner_height: 600,
             cell: CELL,
+            prev_line: CELL.line,
             mini_lines: 2,
             mini_reserved: 0,
             hosted_mini: true,
@@ -869,6 +874,82 @@ mod tests {
         assert_eq!(hosted.mini_height, 0);
         assert_eq!(hosted.mini_rect, None);
         assert_eq!(hosted.root_rect, Rect::new(0, 0, 800, 600));
+    }
+
+    #[test]
+    fn cell_height_change_uses_previous_line_for_mini_growth() {
+        // Old line/mini_reserved = 20/20 (ungrown); incoming cell line = 10,
+        // inner_height = 620 -> mini_height = 10, target root height = 610.
+        let new_cell = CellSize { line: 10, column: 10 };
+        let bands = plan_top_frame_bands(TopFrameChrome {
+            inner_width: 800,
+            inner_height: 620,
+            cell: new_cell,
+            prev_line: 20,
+            mini_lines: 1,
+            mini_reserved: 20,
+            hosted_mini: false,
+            tab_bar_lines: 0,
+            status_wanted: false,
+            status_measured: 0,
+            status_top: false,
+        });
+        assert_eq!(bands.root_rect, Rect::new(0, 0, 800, 610));
+        assert_eq!(bands.growth, (0, 0));
+
+        // Vertical split of old root height 600 into 300+300 (non-numeric normal
+        // sizes, where a stale now = -10 would freeze the first child at 300
+        // instead of rescaling proportionally to 305).
+        let split_no_normal = PlanNode {
+            index: 0,
+            width: 800,
+            height: 600,
+            axis: SplitAxis::Vertical,
+            normal_lines: None,
+            children: vec![
+                PlanNode { index: 1, width: 800, height: 300, axis: SplitAxis::Vertical, normal_lines: None, children: vec![] },
+                PlanNode { index: 2, width: 800, height: 300, axis: SplitAxis::Vertical, normal_lines: None, children: vec![] },
+            ],
+        };
+        let mut out = Vec::new();
+        plan_subtree_geometry(&split_no_normal, bands.root_rect, bands.growth, new_cell, &mut out).unwrap();
+        assert_eq!(out[1].rect, Rect::new(0, 0, 800, 305));
+        assert_eq!(out[2].rect, Rect::new(0, 305, 800, 305));
+
+        // Unequal 200+400 split with 0.5/0.5 normal_lines: now = 0 scales to
+        // 203+407 (whereas now = -10 would have shifted 5px to 205+405).
+        let split_unequal = PlanNode {
+            index: 0,
+            width: 800,
+            height: 600,
+            axis: SplitAxis::Vertical,
+            normal_lines: Some(1.0),
+            children: vec![
+                PlanNode { index: 1, width: 800, height: 200, axis: SplitAxis::Vertical, normal_lines: Some(0.5), children: vec![] },
+                PlanNode { index: 2, width: 800, height: 400, axis: SplitAxis::Vertical, normal_lines: Some(0.5), children: vec![] },
+            ],
+        };
+        out.clear();
+        plan_subtree_geometry(&split_unequal, bands.root_rect, bands.growth, new_cell, &mut out).unwrap();
+        assert_eq!(out[1].rect, Rect::new(0, 0, 800, 203));
+        assert_eq!(out[2].rect, Rect::new(0, 203, 800, 407));
+
+        // Reverse direction: old line 10 with 2-line mini_reserved = 20
+        // (now = -10) transitioning to cell line 20 must keep now = -10.
+        let grown = plan_top_frame_bands(TopFrameChrome {
+            inner_width: 800,
+            inner_height: 620,
+            cell: CellSize { line: 20, column: 10 },
+            prev_line: 10,
+            mini_lines: 1,
+            mini_reserved: 20,
+            hosted_mini: false,
+            tab_bar_lines: 0,
+            status_wanted: false,
+            status_measured: 0,
+            status_top: false,
+        });
+        assert_eq!(grown.growth, (-10, 0));
     }
 
     #[test]
