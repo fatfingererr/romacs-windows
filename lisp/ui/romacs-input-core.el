@@ -1,0 +1,362 @@
+;;; romacs-input-core.el --- Pure layout, faces, and helpers for floating inputs  -*- lexical-binding: t; -*-
+;; SPDX-License-Identifier: GPL-3.0-or-later
+;; Maintainer: Thanos Apollo <public@thanosapollo.org>
+
+;;; Commentary:
+;; Foundation layer for window-anchored floating glass inputs (doc/ui.org):
+;; options, theme-derived faces with contrast floors, pure geometry,
+;; bounded line-wrapping, live key hints, header alignment, focus-return
+;; policy, and child-frame parameter builders.
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'subr-x)
+(require 'romacs-chrome)
+(require 'romacs-theme)
+(require 'romacs-layer)
+(require 'romacs-popup)
+(require 'romacs-key-hint)
+(require 'romacs-truncate)
+
+(defgroup romacs-input nil
+  "Window-anchored floating glass inputs."
+  :group 'romacs-layer)
+
+(defcustom romacs-input-floating t
+  "Whether Romacs uses floating glass inputs on graphic displays."
+  :type 'boolean
+  :group 'romacs-input)
+
+(defconst romacs-input--padding 10
+  "Glass padding in pixels around an open floating input.")
+
+(defconst romacs-input--pill-padding 8
+  "Glass padding in pixels around a collapsed 1-line pill.")
+
+(defconst romacs-input--radius 10
+  "Corner radius in pixels of a floating input or pill.")
+
+;;; Faces
+
+(defface romacs-input-surface '((t :inherit romacs-layer-glass))
+  "Elevated glass surface of a floating input card."
+  :group 'romacs-input)
+
+(defface romacs-input-header '((t :inherit (romacs-popup-title romacs-input-surface)))
+  "Seamless 1-line header band inside a floating input."
+  :group 'romacs-input)
+
+(defface romacs-input-key '((t :inherit romacs-popup-key))
+  "Key-hint face floored to >= 4.5:1 against `romacs-input-surface'."
+  :group 'romacs-input)
+
+(defface romacs-input-badge '((t :inherit romacs-input-key))
+  "Active input-method or mode badge in a floating input header."
+  :group 'romacs-input)
+
+(defface romacs-input-hint '((t :inherit romacs-popup-also))
+  "Dimmed hint labels and separators floored to >= 3.0:1 on `romacs-input-surface'."
+  :group 'romacs-input)
+
+(defface romacs-input-placeholder '((t :inherit (shadow italic)))
+  "Dimmed placeholder shown when a floating input buffer is empty."
+  :group 'romacs-input)
+
+(defface romacs-input-pill '((t :inherit (romacs-popup-title italic)))
+  "Primary text of a collapsed 1-line floating pill."
+  :group 'romacs-input)
+
+(defun romacs-input--set-face (face spec)
+  "Apply SPEC as FACE's default spec when it changed."
+  (unless (equal spec (get face 'face-defface-spec))
+    (face-spec-set face spec 'face-defface-spec)))
+
+(defun romacs-input--derive-faces (&rest _)
+  "Derive lifted `romacs-input-surface' and contrast-floored foreground faces."
+  (when-let* ((bg (face-background 'default nil t))
+              (hex (romacs-color-hex bg))
+              (surface (if (> (romacs-color-luminance hex) 0.5)
+                           (romacs-color-mix hex "#ffffff" 0.72)
+                         (romacs-chrome-mix 0.16))))
+    (romacs-input--set-face 'romacs-input-surface `((t :background ,surface)))
+    (let* ((key-fg (or (face-foreground 'romacs-popup-key nil t)
+                       (face-foreground 'romacs-layer-glow nil t)
+                       (face-foreground 'default nil t)))
+           (hint-fg (or (face-foreground 'romacs-popup-dim nil t)
+                        (face-foreground 'shadow nil t)))
+           (key (and key-fg (romacs-color-legible key-fg surface 4.5)))
+           (hint (and hint-fg (romacs-color-legible hint-fg surface 3.0))))
+      (romacs-input--set-face
+       'romacs-input-key
+       `((t :inherit romacs-popup-key :weight bold ,@(and key (list :foreground key)))))
+      (romacs-input--set-face
+       'romacs-input-hint
+       `((t :inherit romacs-popup-also ,@(and hint (list :foreground hint))))))))
+
+(add-hook 'romacs-chrome-faces-functions #'romacs-input--derive-faces)
+(romacs-input--derive-faces)
+
+;;; Pure core: layout, wrapping, formatting, focus policy
+
+(defun romacs-input-active-p (&optional require-glass)
+  "Non-nil when floating inputs are active on the current display.
+When REQUIRE-GLASS is non-nil, also requires `romacs-layer-glass'."
+  (and romacs-input-floating
+       (not noninteractive)
+       (display-graphic-p)
+       (or (not require-glass) romacs-layer-glass)
+       t))
+
+(defun romacs-input--line-rows (text columns &optional limit)
+  "Visual rows TEXT (one line without newlines) occupies wrapped to COLUMNS.
+Stops once LIMIT rows are reached; honours tabs and word-wrap breaks."
+  (let ((cols (max 1 columns)) (len (length text))
+        (tab (if (and (integerp tab-width) (> tab-width 0)) tab-width 8))
+        (i 0) (start 0) (x 0) (carry 0) (rows 1) (blank nil) (wrap nil))
+    (while (and (< i len) (or (not limit) (< rows limit)))
+      (let* ((ch (aref text i))
+             (white (memq ch '(?\s ?\t)))
+             (adv (if (eq ch ?\t) (- tab (% (+ carry x) tab)) (char-width ch))))
+        (when (and blank (not white)) (setq wrap (cons i x)))
+        (setq blank white)
+        (if (and (> i start) (> (+ x adv) cols))
+            (setq carry (+ carry (cond (wrap (cdr wrap)) ((eq ch ?\t) cols) (t x)))
+                  rows (1+ rows) i (if wrap (car wrap) i) start i x 0 blank nil wrap nil)
+          (setq x (+ x adv) i (1+ i)))))
+    rows))
+
+(defun romacs-input--wrapped-lines (text columns &optional limit)
+  "Total visual rows string TEXT occupies wrapped to COLUMNS, capped at LIMIT."
+  (let ((total 0))
+    (cl-loop for line in (split-string (or text "") "\n")
+             while (or (not limit) (< total limit))
+             do (setq total (+ total (romacs-input--line-rows
+                                      line columns (and limit (- limit total))))))
+    (max 1 total)))
+
+(defun romacs-input--buffer-line-step (state ch pos cols tab)
+  "Advance wrap STATE vector [X CARRY ROWS BLANK WRAP-POS WRAP-X START] by CH."
+  (let* ((x (aref state 0)) (carry (aref state 1))
+         (blank (aref state 3))
+         (white (memq ch '(?\s ?\t)))
+         (adv (if (eq ch ?\t) (- tab (% (+ carry x) tab)) (char-width ch))))
+    (when (and blank (not white))
+      (aset state 4 pos)
+      (aset state 5 x))
+    (aset state 3 white)
+    (if (and (> pos (aref state 6)) (> (+ x adv) cols))
+        (let* ((wpos (aref state 4))
+               (next-pos (or wpos pos))
+               (break-x (cond (wpos (aref state 5))
+                              ((eq ch ?\t) cols)
+                              (t x))))
+          (aset state 1 (+ carry break-x))
+          (aset state 2 (1+ (aref state 2)))
+          (aset state 6 next-pos)
+          (aset state 0 0)
+          (aset state 3 nil)
+          (aset state 4 nil)
+          (aset state 5 0)
+          next-pos)
+      (aset state 0 (+ x adv))
+      (1+ pos))))
+
+(defun romacs-input--advance-display (state disp end cols tab limit)
+  "Advance wrap STATE over atomic display string DISP ending at buffer END."
+  (let ((i 0) (len (length disp)))
+    (while (and (< i len) (< (aref state 2) limit))
+      (let* ((ch (aref disp i))
+             (x (aref state 0)) (carry (aref state 1))
+             (adv (if (eq ch ?\t) (- tab (% (+ carry x) tab)) (char-width ch))))
+        (if (and (> x 0) (> (+ x adv) cols))
+            (progn
+              (aset state 1 (+ carry x))
+              (aset state 2 (1+ (aref state 2)))
+              (aset state 0 adv)
+              (aset state 6 end))
+          (aset state 0 (+ x adv)))
+        (aset state 3 (memq ch '(?\s ?\t)))
+        (aset state 4 nil)
+        (aset state 5 0)
+        (setq i (1+ i)))))
+  end)
+
+(defun romacs-input--buffer-line-rows (pos cols limit)
+  "Count visual rows from POS to end of current logical line in COLS up to LIMIT.
+Returns (ROWS . NEXT-POS) without materializing the full logical line."
+  (let* ((tab (if (and (integerp tab-width) (> tab-width 0)) tab-width 8))
+         (state (vector 0 0 1 nil nil 0 pos))
+         (done nil))
+    (while (and (not done) (< pos (point-max)) (< (aref state 2) limit))
+      (pcase-let ((`(,disp . ,ov) (get-char-property-and-overlay pos 'display)))
+        (cond
+         ((stringp disp)
+          (let ((end (if ov (overlay-end ov) (next-single-char-property-change pos 'display))))
+            (setq pos (romacs-input--advance-display state disp end cols tab limit))))
+         ((eq (char-after pos) ?\n)
+          (setq done t))
+         (t
+          (setq pos (romacs-input--buffer-line-step state (char-after pos) pos cols tab))))))
+    (cons (aref state 2) (if (and (< pos (point-max)) (eq (char-after pos) ?\n)) (1+ pos) pos))))
+
+(defun romacs-input--buffer-lines (buffer columns limit &optional extra-lines-fn)
+  "Visual row count of BUFFER wrapped to COLUMNS, stopping at LIMIT."
+  (with-current-buffer buffer
+    (save-restriction
+      (widen)
+      (let ((total (if extra-lines-fn (or (funcall extra-lines-fn buffer columns) 0) 0))
+            (pos (point-min)))
+        (when (zerop (buffer-size))
+          (setq total (max 1 (1+ total))))
+        (while (and (< pos (point-max)) (< total limit))
+          (pcase-let ((`(,rows . ,next)
+                       (romacs-input--buffer-line-rows pos columns (- limit total))))
+            (setq total (+ total rows) pos next)))
+        (when (and (> (buffer-size) 0) (< total limit) (eq (char-before (point-max)) ?\n))
+          (setq total (1+ total)))
+        (max 1 (min total limit))))))
+
+(cl-defun romacs-input-geometry
+    (window-width window-height char-width char-height border text min-lines max-lines
+                  &key min-columns max-columns (side-inset 16) (bottom-inset 22)
+                  (top-inset 12) (header-lines 0) extra-lines-fn)
+  "Compute window-clamped floating input geometry for TEXT in a window.
+Returns a plist (:columns COLS :lines TOTAL :body BODY :header HEADER
+:fits FITS :too-small SMALL).  Fits both width and height inside
+WINDOW-WIDTH x WINDOW-HEIGHT minus insets and BORDER before counting rows."
+  (let* ((cw (max 1 char-width))
+         (ch (max 1 char-height))
+         (avail-w (- window-width (* 2 side-inset) (* 2 border)))
+         (avail-h (- window-height top-inset bottom-inset (* 2 border)))
+         (win-cols (/ avail-w cw))
+         (avail-rows (/ avail-h ch))
+         (hdr (if (>= avail-rows (+ header-lines 1)) header-lines 0))
+         (room-body (max 0 (- avail-rows hdr)))
+         (too-small (or (< room-body 1) (< avail-w (* 8 cw))))
+         (cols (let ((base (if max-columns (min max-columns win-cols) win-cols)))
+                 (max 1 (if min-columns (min (max 1 win-cols) (max min-columns base)) base)))))
+    (if too-small
+        (list :columns cols :lines 1 :body 1 :header 0 :fits nil :too-small t)
+      (let* ((eff-max (max 1 (min max-lines room-body)))
+             (eff-min (min (max 1 min-lines) eff-max))
+             (wrap-cols (max 1 (- cols 3)))
+             (limit (1+ eff-max))
+             (wrapped (if (bufferp text)
+                          (romacs-input--buffer-lines text wrap-cols limit extra-lines-fn)
+                        (romacs-input--wrapped-lines text wrap-cols limit)))
+             (body (max eff-min (min eff-max wrapped))))
+        (list :columns cols :lines (+ hdr body) :body body :header hdr
+              :fits (<= wrapped eff-max) :too-small nil)))))
+
+(defun romacs-input--accent-keys (hint)
+  "Rewrite HINT so key spans use `romacs-input-key' and `<escape>' reads `ESC'."
+  (let* ((s (copy-sequence hint))
+         (esc (key-description [?\e]))
+         (pos 0))
+    (while (setq pos (string-search "<escape>" s pos))
+      (let ((face (get-text-property pos 'face s)))
+        (setq s (concat (substring s 0 pos)
+                        (propertize esc 'face face)
+                        (substring s (+ pos (length "<escape>"))))
+              pos (+ pos (length esc)))))
+    (let ((i 0) (len (length s)))
+      (while (< i len)
+        (let ((next (next-single-property-change i 'face s len))
+              (face (get-text-property i 'face s)))
+          (when (or (eq face 'help-key-binding)
+                    (and (listp face) (memq 'help-key-binding face)))
+            (put-text-property i next 'face 'romacs-input-key s))
+          (setq i next))))
+    s))
+
+(defun romacs-input-format-hints (commands &optional max-cols separator)
+  "Build a live key-hint string for COMMANDS styled for `romacs-input-surface'.
+COMMANDS is a list of commands or (COMMAND . LABEL) pairs.  Keys render in
+`romacs-input-key', labels in `romacs-input-hint', and `<escape>' as `ESC'."
+  (romacs-input--accent-keys
+   (romacs-key-hints commands 'romacs-input-hint max-cols (or separator "  "))))
+
+(defun romacs-input-format-header (left right width)
+  "Format a 1-line header band of WIDTH columns with LEFT and right-aligned RIGHT."
+  (let* ((inner (max 1 (- width 2)))
+         (left (or left ""))
+         (right (or right "")))
+    (if (or (string-empty-p right) (< inner (+ (string-width right) 4)))
+        (concat " " (romacs-truncate left inner) " ")
+      (let ((room (max 1 (- inner (string-width right) 2))))
+        (concat " " (romacs-truncate left room)
+                (propertize " " 'display `(space :align-to (- right ,(1+ (string-width right)))))
+                right " ")))))
+
+(defun romacs-input-should-return-focus-p (return-focus selected-frame input-frame)
+  "Return non-nil when hiding should return focus to the owning window.
+Returns non-nil when RETURN-FOCUS is set or SELECTED-FRAME is INPUT-FRAME."
+  (and (or return-focus (and input-frame (eq selected-frame input-frame))) t))
+
+(defun romacs-input-sync-placeholder (buffer overlay text)
+  "Show TEXT in OVERLAY when BUFFER is empty, else hide it."
+  (when (and (buffer-live-p buffer) (overlayp overlay))
+    (with-current-buffer buffer
+      (overlay-put overlay 'after-string
+                   (when (and text (zerop (buffer-size)))
+                     (propertize (concat " " text) 'face 'romacs-input-placeholder 'cursor t))))))
+
+;;; Frame parameters & helpers
+
+(defun romacs-input--frame-parameters (&optional rim)
+  "Child-frame parameters for an open focusable floating input with RIM."
+  (let ((edge (or rim 'romacs-layer-glow)))
+    `(,@(romacs-layer-glass-parameters romacs-layer-glass 'romacs-input-surface
+                                       romacs-input--padding romacs-input--radius)
+      ,@(when romacs-layer-glass
+          `((romacs-layer-outline-face . ,edge)
+            (romacs-layer-glow-face . ,edge)))
+      (romacs-popup-kind . input)
+      (no-accept-focus . nil)
+      (no-focus-on-map . nil)
+      (cursor-type . bar))))
+
+(defun romacs-input--pill-parameters (&optional rim)
+  "Child-frame parameters for a collapsed 1-line non-focusing pill with RIM."
+  (let ((edge (or rim 'romacs-layer-glow)))
+    `(,@(romacs-layer-glass-parameters romacs-layer-glass 'romacs-input-surface
+                                       romacs-input--pill-padding romacs-input--radius)
+      ,@(when romacs-layer-glass
+          `((romacs-layer-outline-face . ,edge)
+            (romacs-layer-glow-face . ,edge)))
+      (romacs-popup-kind . input)
+      (no-accept-focus . t)
+      (no-focus-on-map . t)
+      (cursor-type . nil))))
+
+(defun romacs-input--hide-frame (frame)
+  "Hide FRAME directly if live and visible, independently of selected frame."
+  (when (and (frame-live-p frame) (frame-visible-p frame))
+    (make-frame-invisible frame)))
+
+(defun romacs-input--show-top (window)
+  "Keep WINDOW showing `point-min' when the whole draft fits."
+  (with-current-buffer (window-buffer window)
+    (unless (= (window-start window) (point-min))
+      (set-window-start window (point-min) t))
+    (unless (zerop (window-vscroll window)) (set-window-vscroll window 0))
+    (unless (zerop (window-hscroll window)) (set-window-hscroll window 0))))
+
+(defun romacs-input--restore-focus (owner window root)
+  "Focus ROOT and select WINDOW if it is still live and displays OWNER."
+  (when (frame-live-p root)
+    (select-frame-set-input-focus root)
+    (when (and (window-live-p window) (buffer-live-p owner)
+               (eq (window-buffer window) owner))
+      (select-window window))))
+
+(defun romacs-input--default-anchor-window ()
+  "Default root-frame window for a floating input."
+  (let ((win (selected-window)))
+    (if (window-minibuffer-p win)
+        (or (minibuffer-selected-window) (get-mru-window (romacs-layer--root-frame) nil t))
+      win)))
+
+(provide 'romacs-input-core)
+;;; romacs-input-core.el ends here
