@@ -35,9 +35,10 @@
 //!   is generic over it, so it can neither keep a capability past its call
 //!   (none is `'static`) nor pair two calls' capabilities.
 use super::{
-    bind_step, cold, direct_generic, fail, float_op, make_closure_at, nconc2_value, next, point_op,
-    poll_resume, quiet_insert, safe_half, sealed_call, sequence_read_value, set_global_now,
-    slot_version_matches, through_op, type_pred, unbind_step, Eng, Handler, Inst, Value,
+    bind_step, cold_dispatch_step, cold_lent, direct_generic, fail, float_op, global_now, lend,
+    make_closure_at, nconc2_value, next, point_op, poll_resume, pop_fast_frame, pop_slow_frame,
+    quiet_insert, ret_needs_slow, ret_slow, safe_half, sequence_read_value, set_global_now,
+    slot_version_matches, through_op, type_pred, unbind_step, Eng, Engine, Handler, Inst, Value,
 };
 use std::marker::PhantomData;
 
@@ -95,6 +96,11 @@ pub(super) enum Closure {}
 /// `Op::Direct` with a specialized kernel: its symbol slot, cell version,
 /// kernel behind `invoke_direct`, and redefinition miss behind `direct_miss`.
 pub(super) enum Direct {}
+/// `Op::Call` (and `Op::MapCall`'s turn): callee register `b`, argument window `c..c+d`.
+pub(super) enum Call {}
+/// Cold ops (`Catch`, `Condition`, `Protect`, `LeaveProtect`, `ResumeExit`,
+/// `PopHandlers`, `Define`, `DefineMacro`) and the slow path of `Vars` ops.
+pub(super) enum Cold {}
 
 /// Proof that an engine step already left an error or escape pending.
 pub(super) struct Stopped(());
@@ -215,6 +221,17 @@ impl Hot<'_, '_, '_> {
     pub(super) fn set_global_now(&mut self, slot: usize, value: Value) -> bool {
         set_global_now(&mut self.e, slot, value)
     }
+    /// Direct global or forwarded variable read; UNBOUND leaves the read to `slow`.
+    #[inline]
+    pub(super) fn global_now(&self, slot: usize) -> Value {
+        global_now(self.e.vm, slot)
+    }
+    /// Whether `Op::Return` must take the slow path (dynamic bindings, controls,
+    /// profiler hooks, or a non-derived caller mark).
+    #[inline]
+    pub(super) fn ret_needs_slow(&self) -> bool {
+        ret_needs_slow(&self.e)
+    }
     /// In-place dynamic bind when no watcher runs.
     #[inline]
     pub(super) fn bind_step(&mut self, slot: usize, value: Value) -> Step {
@@ -311,6 +328,15 @@ impl<'f> Hot<'f, '_, '_> {
     pub(super) fn make_closure(&mut self, r: &Regs<'f>, function: usize, site: usize) -> Value {
         make_closure_at(&mut self.e, r.0 as usize, function, site)
     }
+    /// Run a cold or slow-path instruction step without suspending.
+    #[inline]
+    pub(super) fn cold_step(&mut self, pc: Pc<'f, Cold>) -> Step {
+        match cold_dispatch_step(&mut self.e, pc.into_lend()) {
+            Some(true) => Step::Done,
+            Some(false) => Step::Stop(Stopped(())),
+            None => Step::Slow,
+        }
+    }
 }
 
 impl<'f> Regs<'f> {
@@ -388,6 +414,15 @@ impl<'f, K> Pc<'f, K> {
     #[inline]
     pub(super) fn is_back(self, to: &Next<'f>) -> bool {
         to.0 <= self.0
+    }
+    /// Hand a validated instruction pointer into orchestration's `lend::Pc`,
+    /// bounded by this handler call's brand `'f`.
+    #[inline]
+    fn into_lend(self) -> lend::LendPc<'f> {
+        // UNSAFE(a validated Pc crosses from typed handlers into orchestration's lend::Pc)
+        // SAFETY: I3, I4 and I7: `self.0` points to an instruction of live validated code
+        // for this handler call's brand `'f`.
+        unsafe { lend::LendPc::new(self.0) }
     }
 }
 
@@ -507,6 +542,14 @@ impl Pc<'_, Direct> {
     }
 }
 
+impl<'f> Pc<'f, Call> {
+    /// The callee register validation held inside the frame (`code::install_typed`).
+    #[inline]
+    pub(super) fn callee(self) -> Wide<'f> {
+        Wide(self.inst().b, PhantomData)
+    }
+}
+
 /// HANDLER on the frame R and the instruction AT: every way out of a typed
 /// handler is this one call.
 #[inline]
@@ -537,18 +580,74 @@ pub(super) fn legacy<'f>(hot: Hot<'f, '_, '_>, r: Regs<'f>, pc: Pc<'f, Kernel>) 
 pub(super) fn invoke<'f>(hot: Hot<'f, '_, '_>, r: Regs<'f>, pc: Pc<'f, Map>) -> Value {
     call(pc.inst().kernel, hot, r, pc.0)
 }
-/// Hand PC to the engine's general path (`threaded::cold`), which reads
+/// Hand PC to the engine's general path (`t_cold`), which reads
 /// its op, validated as every op is (I3). Out of line, as `legacy` is.
 #[inline(never)]
 #[cold]
 pub(super) fn slow<'f>(hot: Hot<'f, '_, '_>, r: Regs<'f>, pc: Pc<'f, Vars>) -> Value {
-    call(cold, hot, r, pc.0)
+    call(t_cold, hot, r, pc.0)
 }
-/// Hand PC to the primitive's general call (`threaded::sealed_call`).
+/// Hand PC to the primitive's general call (`t_sealed_call`).
 #[inline(never)]
 #[cold]
 pub(super) fn sealed<'f>(hot: Hot<'f, '_, '_>, r: Regs<'f>, pc: Pc<'f, Prim>) -> Value {
-    call(sealed_call, hot, r, pc.0)
+    call(t_sealed_call, hot, r, pc.0)
+}
+/// Hand a cold op that requires a lend (variable watcher) to orchestration.
+#[inline(never)]
+#[cold]
+pub(super) fn cold_lend<'f>(hot: Hot<'f, '_, '_>, pc: Pc<'f, Cold>) -> Value {
+    cold_lent(hot.e, pc.into_lend())
+}
+/// Hand a return with bindings, controls, profiler, or native mark to `ret_slow`.
+#[inline(never)]
+#[cold]
+pub(super) fn return_slow<'f>(hot: Hot<'f, '_, '_>, pc: Pc<'f, Wides>) -> Value {
+    ret_slow(hot.e, pc.into_lend())
+}
+/// Pop a caller frame with POP (null at the top activation) and dispatch its return PC.
+#[inline]
+fn return_via(mut e: Eng<'_, '_>, value: Value, pop: fn(&mut Engine<'_>, Value) -> *const Inst) -> Value {
+    let next_pc = pop(&mut e, value);
+    if next_pc.is_null() {
+        return value;
+    }
+    let regs = e.regs;
+    // UNSAFE(returning to a caller frame: raw frame and instruction pointers, the threaded calling convention)
+    // SAFETY: POP popped a validated caller `Frame`, stored VALUE in its
+    // destination register, and updated `Engine::regs` to the caller's live frame.
+    unsafe { next(e, regs, next_pc) }
+}
+/// Fast return: pop a derived caller frame, store VALUE, and dispatch its return PC.
+#[inline]
+pub(super) fn return_fast(hot: Hot<'_, '_, '_>, value: Value) -> Value {
+    return_via(hot.e, value, pop_fast_frame)
+}
+/// Slow return: pop a caller frame after `ret_slow` checks, leave its activation, and dispatch.
+#[inline]
+pub(super) fn return_popped(e: Eng<'_, '_>, value: Value) -> Value {
+    return_via(e, value, pop_slow_frame)
+}
+/// Enter `invoke` on a validated call instruction with raw frame and PC pointers.
+#[inline]
+fn dispatch_invoke(hot: Hot<'_, '_, '_>, r: Regs<'_>, pc: *const Inst, target: Value, start: usize, argc: usize) -> Value {
+    let r = r.into_raw();
+    // UNSAFE(a call handler enters `invoke` with raw frame and instruction pointers, the threaded calling convention)
+    // SAFETY: I1, I3, I4, I7: R is the running frame and PC its validated call instruction,
+    // whose argument window `start..start+argc` validation proved lies inside the frame.
+    unsafe { super::invoke(hot.e, r, pc, target, start, argc) }
+}
+/// Dispatch `Op::Call` (or `Op::MapCall`'s turn) to TARGET.
+#[inline]
+pub(super) fn invoke_call<'f>(hot: Hot<'f, '_, '_>, r: Regs<'f>, pc: Pc<'f, Call>, target: Value) -> Value {
+    let i = pc.inst();
+    dispatch_invoke(hot, r, pc.0, target, i.c as usize, i.d)
+}
+/// Dispatch `Op::Sealed`'s general primitive call.
+#[inline]
+pub(super) fn invoke_prim<'f>(hot: Hot<'f, '_, '_>, r: Regs<'f>, pc: Pc<'f, Prim>) -> Value {
+    let i = pc.inst();
+    dispatch_invoke(hot, r, pc.0, i.value, i.d, i.e as usize)
 }
 /// Hand a wide numeric kernel's non-fixnum case to its float handler.
 #[inline(never)]
@@ -567,11 +666,11 @@ pub(super) fn mapped_half<'f>(hot: Hot<'f, '_, '_>, r: Regs<'f>, pc: Pc<'f, Prim
 pub(super) fn invoke_direct<'f>(hot: Hot<'f, '_, '_>, r: Regs<'f>, pc: Pc<'f, Direct>) -> Value {
     call(pc.inst().kernel, hot, r, pc.0)
 }
-/// Hand a invalidated `Op::Direct` call to `threaded::direct_generic`.
+/// Hand an invalidated `Op::Direct` call to `threaded::direct_generic`.
 #[inline(never)]
 #[cold]
-pub(super) fn direct_miss<'f>(hot: Hot<'f, '_, '_>, r: Regs<'f>, pc: Pc<'f, Direct>) -> Value {
-    call(direct_generic, hot, r, pc.0)
+pub(super) fn direct_miss<'f>(hot: Hot<'f, '_, '_>, _r: Regs<'f>, pc: Pc<'f, Direct>) -> Value {
+    direct_generic(hot.e, pc.into_lend())
 }
 /// Stop the run after an engine step left an error or escape pending.
 #[inline]
@@ -645,7 +744,8 @@ handlers!(
     t_divide: Kernel, t_null: Kernel, t_consp: Kernel, t_eq: Kernel,
     t_bind_late: Vars, t_unbind_late: Vars, t_read_late: Vars, t_late_forwarded: Vars, t_write_late: Vars,
     t_read_cell: Vars, t_write_cell: Vars,
-    t_cell: Vars, t_assign_global: Vars, t_bind: Vars, t_unbind: Vars,
+    t_cell: Vars, t_assign_global: Vars, t_bind: Vars, t_unbind: Vars, t_global: Vars,
+    t_return: Wides, t_call: Call, t_sealed_call: Prim, t_cold: Cold,
     t_closure: Closure, t_direct_kernel: Direct,
     t_not_fixnums_add: Prim, t_not_fixnums_sub: Prim, t_not_fixnums_mul: Prim, t_not_fixnums_div: Prim,
     t_not_fixnums_less: Prim, t_not_fixnums_greater: Prim, t_not_fixnums_less_equal: Prim,

@@ -252,7 +252,6 @@ and load nothing when none is."
 ;; (VM2-WINSYS1).
 (provide 'pgtk)
 (load "pgtk-dnd.el" nil t t)
-(load "touch-screen.el" nil t t)
 (load "term/common-win.el" nil t t)
 (load "term/pgtk-win.el" nil t t)
 (load "romacs-pgtk.el" nil t t)

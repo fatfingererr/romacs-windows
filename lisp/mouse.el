@@ -863,12 +863,9 @@ This command must be bound to a mouse click."
   "Return the last mouse position observed for the purposes of `mouse-drag-line'.
 If TTY is non-nil, return the last attested position of the mouse
 relative to the root frame.  Otherwise, return the position of the mouse
-relative to the selected frame, unless the current drag operation was
-produced from a touch screen event, in which event, return the position
-of the active touch-screen tool relative to the same."
+relative to the selected frame."
   (if tty (mouse-position-in-root-frame)
-    (or (touch-screen-last-drag-position)
-        (mouse-absolute-pixel-position))))
+    (mouse-absolute-pixel-position)))
 
 (defun mouse-drag-line (start-event line)
   "Drag a mode, header, tab or vertical line with the mouse.

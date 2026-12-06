@@ -9,8 +9,8 @@ Full UI language and `7+1` surface contract: `doc/ui.org`.
 - Chrome & themes: `lisp/ui/romacs-faces.el`, `lisp/ui/romacs-chrome.el`,
   `lisp/ui/romacs-theme.el`, `lisp/ui/romacs-theme-roles.el`, `lisp/ui/romacs-mode-line.el`.
 - Layers & popups: `lisp/ui/romacs-layer.el` (child-frame placement, glass,
-  toasts) and `lisp/ui/romacs-popup.el` (`romacs-popup-look`, key-taking,
-  hints, prefix cards, drawers).
+  toasts), `lisp/ui/romacs-popup.el` (`romacs-popup-look`, key-taking,
+  hints, prefix cards, drawers), and `lisp/ui/romacs-input.el` (floating inputs).
 - Buffer UI primitives: `lisp/ui/romacs-key-hint.el`, `lisp/ui/romacs-list.el`,
   `lisp/ui/romacs-sections.el`, `lisp/ui/romacs-grid.el`, `lisp/ui/romacs-truncate.el`,
   `lisp/ui/romacs-working.el`, `lisp/ui/romacs-search-floater.el`.
@@ -34,8 +34,8 @@ Full UI language and `7+1` surface contract: `doc/ui.org`.
 
 ## Tests
 
-- Focused ERT: `make check-romacs-popup`, `make check-romacs-key-hint`,
-  `make check-romacs-list`, `make check-romacs-sections`, or `tools/test-ert`.
+- Focused ERT: `make check-romacs-input`, `make check-romacs-popup`,
+  `make check-romacs-key-hint`, `make check-romacs-list`, `make check-romacs-sections`.
 - Lint: `tools/romacs-lint` on every touched file.
 
 ## Traps

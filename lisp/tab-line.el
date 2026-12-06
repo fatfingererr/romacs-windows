@@ -159,34 +159,29 @@ function `tab-line-tab-face-group'."
   "<tab-line> <down-mouse-1>"      #'tab-line-select-tab
   "<tab-line> <mouse-2>"           #'tab-line-close-tab
   "<tab-line> <down-mouse-3>"      #'tab-line-tab-context-menu
-  "<tab-line> <touchscreen-begin>" #'tab-line-select-tab
   "RET" #'tab-line-select-tab)
 
 (defvar-keymap tab-line-add-map
   :doc "Local keymap to add `tab-line-mode' window tabs."
   "<tab-line> <down-mouse-1>"      #'tab-line-new-tab
   "<tab-line> <down-mouse-2>"      #'tab-line-new-tab
-  "<tab-line> <touchscreen-begin>" #'tab-line-new-tab
   "RET" #'tab-line-new-tab)
 
 (defvar-keymap tab-line-tab-close-map
   :doc "Local keymap to close `tab-line-mode' window tabs."
   "<tab-line> <mouse-1>"           #'tab-line-close-tab
-  "<tab-line> <mouse-2>"           #'tab-line-close-tab
-  "<tab-line> <touchscreen-begin>" #'tab-line-close-tab)
+  "<tab-line> <mouse-2>"           #'tab-line-close-tab)
 
 (defvar-keymap tab-line-left-map
   :doc "Local keymap to scroll `tab-line-mode' window tabs to the left."
   "<tab-line> <down-mouse-1>"      #'tab-line-hscroll-left
   "<tab-line> <down-mouse-2>"      #'tab-line-hscroll-left
-  "<tab-line> <touchscreen-begin>" #'tab-line-hscroll-left
   "RET"                            #'tab-line-new-tab)
 
 (defvar-keymap tab-line-right-map
   :doc "Local keymap to scroll `tab-line-mode' window tabs to the right."
   "<tab-line> <down-mouse-1>"      #'tab-line-hscroll-right
   "<tab-line> <down-mouse-2>"      #'tab-line-hscroll-right
-  "<tab-line> <touchscreen-begin>" #'tab-line-hscroll-right
   "RET"                            #'tab-line-new-tab)
 
 
@@ -955,19 +950,17 @@ the selected tab visible."
   "Scroll the tab line ARG positions to the right.
 Interactively, ARG is the prefix numeric argument and defaults to 1."
   (interactive (list current-prefix-arg last-nonmenu-event))
-  (when (tab-line-track-tap event)
-    (let ((window (posn-window (tab-line-event-start event))))
-      (tab-line-hscroll arg window)
-      (force-mode-line-update window))))
+  (let ((window (posn-window (event-start event))))
+    (tab-line-hscroll arg window)
+    (force-mode-line-update window)))
 
 (defun tab-line-hscroll-left (&optional arg event)
   "Scroll the tab line ARG positions to the left.
 Interactively, ARG is the prefix numeric argument and defaults to 1."
   (interactive (list current-prefix-arg last-nonmenu-event))
-  (when (tab-line-track-tap event)
-    (let ((window (posn-window (tab-line-event-start event))))
-      (tab-line-hscroll (- (or arg 1)) window)
-      (force-mode-line-update window))))
+  (let ((window (posn-window (event-start event))))
+    (tab-line-hscroll (- (or arg 1)) window)
+    (force-mode-line-update window)))
 
 
 (defun tab-line-new-tab (&optional event)
@@ -976,16 +969,15 @@ This command is usually invoked by clicking on the plus-shaped button
 on the tab line.  Switching to another buffer also adds a new tab
 corresponding to the new buffer shown in the window."
   (interactive (list last-nonmenu-event))
-  (when (tab-line-track-tap event)
-    (if (functionp tab-line-new-tab-choice)
-        (funcall tab-line-new-tab-choice)
-      (let ((tab-line-tabs-buffer-groups mouse-buffer-menu-mode-groups))
-        (if (and (consp event)
-                 (display-popup-menus-p)
-                 (not tty-menu-open-use-tmm))
-            (mouse-buffer-menu event) ; like (buffer-menu-open)
-          ;; tty menu doesn't support mouse clicks, so use tmm
-          (tmm-prompt (mouse-buffer-menu-keymap)))))))
+  (if (functionp tab-line-new-tab-choice)
+      (funcall tab-line-new-tab-choice)
+    (let ((tab-line-tabs-buffer-groups mouse-buffer-menu-mode-groups))
+      (if (and (consp event)
+               (display-popup-menus-p)
+               (not tty-menu-open-use-tmm))
+          (mouse-buffer-menu event) ; like (buffer-menu-open)
+        ;; tty menu doesn't support mouse clicks, so use tmm
+        (tmm-prompt (mouse-buffer-menu-keymap))))))
 
 (defun tab-line-select-tab (&optional event)
   "Switch to the buffer specified by the tab on which you click.
@@ -993,17 +985,16 @@ This command maintains the original order of prev/next buffers.
 So, for example, switching to a previous tab is equivalent to
 using the `previous-buffer' command."
   (interactive "e")
-  (when (tab-line-track-tap event #'tab-line-tab-context-menu)
-    (let* ((posnp (tab-line-event-start event))
-           (tab (tab-line--get-tab-property 'tab (car (posn-string posnp))))
-           (buffer (if (bufferp tab) tab (cdr (assq 'buffer tab)))))
-      (if buffer
-          (tab-line-select-tab-buffer buffer (posn-window posnp))
-        (let ((select (cdr (assq 'select tab))))
-          (when (functionp select)
-            (with-selected-window (posn-window posnp)
-              (funcall select)
-              (force-mode-line-update))))))))
+  (let* ((posnp (event-start event))
+         (tab (tab-line--get-tab-property 'tab (car (posn-string posnp))))
+         (buffer (if (bufferp tab) tab (cdr (assq 'buffer tab)))))
+    (if buffer
+        (tab-line-select-tab-buffer buffer (posn-window posnp))
+      (let ((select (cdr (assq 'select tab))))
+        (when (functionp select)
+          (with-selected-window (posn-window posnp)
+            (funcall select)
+            (force-mode-line-update)))))))
 
 (defun tab-line-select-tab-buffer (buffer &optional window)
   (if (eq tab-line-tabs-function #'tab-line-tabs-window-buffers)
@@ -1046,7 +1037,7 @@ switches to the previous buffer in the sequence defined by
 is possible when `tab-line-switch-cycling' is non-nil."
   (interactive (list last-nonmenu-event
                      (prefix-numeric-value current-prefix-arg)))
-  (with-selected-window (posn-window (tab-line-event-start event))
+  (with-selected-window (posn-window (event-start event))
     (if (eq tab-line-tabs-function #'tab-line-tabs-window-buffers)
         (previous-buffer arg t)
       (let* ((buffers (seq-keep
@@ -1075,7 +1066,7 @@ switches to the next buffer in the sequence defined by
 is possible when `tab-line-switch-cycling' is non-nil."
   (interactive (list last-nonmenu-event
                      (prefix-numeric-value current-prefix-arg)))
-  (with-selected-window (posn-window (tab-line-event-start event))
+  (with-selected-window (posn-window (event-start event))
     (if (eq tab-line-tabs-function #'tab-line-tabs-window-buffers)
         (next-buffer arg t)
       (let* ((buffers (seq-keep
@@ -1101,7 +1092,7 @@ It can be used only when `tab-line-tabs-function' is
 customized to `tab-line-tabs-fixed-window-buffers'."
   (interactive "e")
   (when (eq tab-line-tabs-function #'tab-line-tabs-fixed-window-buffers)
-    (let* ((posnp1 (tab-line-event-start event))
+    (let* ((posnp1 (event-start event))
            (posnp2 (event-end event))
            (string1 (car (posn-string posnp1)))
            (string2 (car (posn-string posnp2)))
@@ -1186,54 +1177,52 @@ This command is usually invoked by clicking on the close button on the
 right side of the tab.  This command buries the buffer, so it goes out of
 sight of the tab line."
   (interactive (list last-nonmenu-event))
-  (when (tab-line-track-tap event)
-    (let* ((posnp (tab-line-event-start event))
-           (tab (if (consp event)
-                    (tab-line--get-tab-property 'tab (car (posn-string posnp)))
-                  (tab-line--current-tab)))
-           (buffer (if (bufferp tab) tab (cdr (assq 'buffer tab))))
-           (close-function (unless (bufferp tab) (cdr (assq 'close tab)))))
-      (with-selected-window (posn-window posnp)
-        (cond
-         ((functionp close-function)
-          (funcall close-function))
-         ((eq tab-line-close-tab-function 'kill-buffer)
-          (kill-buffer buffer))
-         ((eq tab-line-close-tab-function 'bury-buffer)
-          (if (eq buffer (current-buffer))
-              (bury-buffer)
-            (set-window-prev-buffers nil (assq-delete-all buffer (window-prev-buffers)))
-            (set-window-next-buffers nil (delq buffer (window-next-buffers)))))
-         ((functionp tab-line-close-tab-function)
-          (funcall tab-line-close-tab-function tab)))
-        (force-mode-line-update)))))
+  (let* ((posnp (event-start event))
+         (tab (if (consp event)
+                  (tab-line--get-tab-property 'tab (car (posn-string posnp)))
+                (tab-line--current-tab)))
+         (buffer (if (bufferp tab) tab (cdr (assq 'buffer tab))))
+         (close-function (unless (bufferp tab) (cdr (assq 'close tab)))))
+    (with-selected-window (posn-window posnp)
+      (cond
+       ((functionp close-function)
+        (funcall close-function))
+       ((eq tab-line-close-tab-function 'kill-buffer)
+        (kill-buffer buffer))
+       ((eq tab-line-close-tab-function 'bury-buffer)
+        (if (eq buffer (current-buffer))
+            (bury-buffer)
+          (set-window-prev-buffers nil (assq-delete-all buffer (window-prev-buffers)))
+          (set-window-next-buffers nil (delq buffer (window-next-buffers)))))
+       ((functionp tab-line-close-tab-function)
+        (funcall tab-line-close-tab-function tab)))
+      (force-mode-line-update))))
 
 (defun tab-line-close-other-tabs (&optional event)
   "Close all tabs on the selected window, except the tab on EVENT.
 It preforms the same actions on the closed tabs as in `tab-line-close-tab'."
   (interactive (list last-nonmenu-event))
-  (when (tab-line-track-tap event)
-    (let* ((posnp (tab-line-event-start event))
-           (keep-tab (if (consp event)
-                         (tab-line--get-tab-property 'tab (car (posn-string posnp)))
-                       (tab-line--current-tab))))
-      (with-selected-window (posn-window posnp)
-        (dolist (tab (delete keep-tab (funcall tab-line-tabs-function)))
-          (let ((buffer (if (bufferp tab) tab (cdr (assq 'buffer tab))))
-                (close-function (unless (bufferp tab) (cdr (assq 'close tab)))))
-            (cond
-             ((functionp close-function)
-              (funcall close-function))
-             ((eq tab-line-close-tab-function 'kill-buffer)
-              (kill-buffer buffer))
-             ((eq tab-line-close-tab-function 'bury-buffer)
-              (if (eq buffer (current-buffer))
-                  (bury-buffer)
-                (set-window-prev-buffers nil (assq-delete-all buffer (window-prev-buffers)))
-                (set-window-next-buffers nil (delq buffer (window-next-buffers)))))
-             ((functionp tab-line-close-tab-function)
-              (funcall tab-line-close-tab-function tab)))))
-        (force-mode-line-update)))))
+  (let* ((posnp (event-start event))
+         (keep-tab (if (consp event)
+                       (tab-line--get-tab-property 'tab (car (posn-string posnp)))
+                     (tab-line--current-tab))))
+    (with-selected-window (posn-window posnp)
+      (dolist (tab (delete keep-tab (funcall tab-line-tabs-function)))
+        (let ((buffer (if (bufferp tab) tab (cdr (assq 'buffer tab))))
+              (close-function (unless (bufferp tab) (cdr (assq 'close tab)))))
+          (cond
+           ((functionp close-function)
+            (funcall close-function))
+           ((eq tab-line-close-tab-function 'kill-buffer)
+            (kill-buffer buffer))
+           ((eq tab-line-close-tab-function 'bury-buffer)
+            (if (eq buffer (current-buffer))
+                (bury-buffer)
+              (set-window-prev-buffers nil (assq-delete-all buffer (window-prev-buffers)))
+              (set-window-next-buffers nil (delq buffer (window-next-buffers)))))
+           ((functionp tab-line-close-tab-function)
+            (funcall tab-line-close-tab-function tab)))))
+      (force-mode-line-update))))
 
 (defun tab-line-tab-context-menu (&optional event)
   "Pop up the context menu for a tab-line tab."
@@ -1253,47 +1242,6 @@ It preforms the same actions on the closed tabs as in `tab-line-close-tab'."
     (define-key-after menu [close]
       '(menu-item "New tab" tab-line-new-tab :help "Create a new tab"))
     (popup-menu menu event)))
-
-
-;;; Touch screen support.
-
-(defvar touch-screen-delay)
-
-(defun tab-line-track-tap (event &optional function)
-  "Track a tap starting from EVENT.
-If EVENT is not a `touchscreen-begin' event, return t.
-Otherwise, return t if the tap completes successfully, and nil if
-the tap should be ignored.
-
-If FUNCTION is specified and the tap does not complete within
-`touch-screen-delay' seconds, display the appropriate context
-menu by calling FUNCTION with EVENT, and return nil."
-  (if (not (eq (car-safe event) 'touchscreen-begin))
-      t
-    (let ((result (catch 'context-menu
-                    (let (timer)
-                      (unwind-protect
-                          (progn
-                            (when function
-                              (setq timer
-                                    (run-at-time touch-screen-delay t
-                                                 #'throw 'context-menu
-                                                 'context-menu)))
-                            (touch-screen-track-tap event))
-                        (when timer
-                          (cancel-timer timer)))))))
-      (cond ((eq result 'context-menu)
-             (prog1 nil
-               (funcall function event)))
-            (result t)))))
-
-(defun tab-line-event-start (event)
-  "Like `event-start'.
-However, return the correct mouse position list if EVENT is a
-`touchscreen-begin' event."
-  (or (and (eq (car-safe event) 'touchscreen-begin)
-           (cdadr event))
-      (event-start event)))
 
 
 (defcustom tab-line-define-keys t

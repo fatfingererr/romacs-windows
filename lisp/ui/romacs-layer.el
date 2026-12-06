@@ -93,12 +93,21 @@ buffer's `kill-buffer-hook' deletes its layer and its entry.")
 ;; A major mode change keeps it: the layer is the buffer's until it dies.
 (put 'romacs-layer--forget 'permanent-local-hook t)
 
-(defun romacs-layer--frame-of (buffer)
-  "The live child frame showing BUFFER's layer over the selected frame's
-top-level frame, if it has one there."
-  (let ((frame (gethash buffer romacs-layer--frames)))
-    (and (frame-live-p frame) (eq (romacs-layer--root-of frame) (romacs-layer--root-frame))
-         frame)))
+(defun romacs-layer--position-root (position &optional root)
+  "Top-level root frame for POSITION: explicit ROOT, else a window-bearing
+POSITION's frame, else `romacs-layer--root-frame'."
+  (or (and (frame-live-p root) (romacs-layer--root-of root))
+      (pcase position
+        ((or `(at ,w . ,_) `(window-bottom ,w . ,_) `(window-bottom-center ,w . ,_))
+         (and (window-live-p w) (romacs-layer--root-of (window-frame w)))))
+      (romacs-layer--root-frame)))
+
+(defun romacs-layer--frame-of (buffer &optional root)
+  "The live child frame showing BUFFER's layer over ROOT (default the
+selected frame's top-level frame), if it has one there."
+  (let ((frame (gethash buffer romacs-layer--frames))
+        (root (or root (romacs-layer--root-frame))))
+    (and (frame-live-p frame) (eq (romacs-layer--root-of frame) root) frame)))
 
 (defvar romacs-layer--display-table nil
   "`romacs-layer-display-table', once made.")
@@ -127,32 +136,33 @@ its continued rows unmarked (`romacs-layer-display-table')."
     (setq-local truncate-lines nil word-wrap t
                 buffer-display-table (romacs-layer-display-table))))
 
-(defun romacs-layer--frame (buffer)
-  "A live child frame for BUFFER over the selected frame's top-level
-frame, made once there and kept for reuse.  A buffer shows in one layer:
-the one it had over another top-level frame goes."
-  (or (romacs-layer--frame-of buffer)
-      (let ((old (gethash buffer romacs-layer--frames)))
-        (when (frame-live-p old) (delete-frame old))
-        nil)
-      (let ((frame (let ((after-make-frame-functions nil))
-                     (make-frame `((parent-frame . ,(romacs-layer--root-frame))
-                                   (minibuffer . ,(minibuffer-window))
-                                   (visibility . nil)
-                                   ,@romacs-layer-frame-parameters)))))
-        (puthash buffer frame romacs-layer--frames)
-        (with-current-buffer buffer
-          (add-hook 'kill-buffer-hook #'romacs-layer--forget nil t)
-          ;; A layer has no fringes: its line ends show Romacs's glyphs.
-          (unless buffer-display-table
-            (setq-local buffer-display-table (romacs-layer-display-table))))
-        (let ((window (frame-root-window frame)))
-          (set-window-buffer window buffer)
-          (set-window-dedicated-p window t)
-          ;; Ordinary window cycling skips it (window.el `other-window').
-          (set-window-parameter window 'no-other-window t)
-          (set-window-parameter window 'no-delete-other-windows t))
-        frame)))
+(defun romacs-layer--frame (buffer &optional root)
+  "A live child frame for BUFFER over ROOT (default the selected frame's
+top-level frame), made once there and kept for reuse.  A buffer shows in
+one layer: the one it had over another top-level frame goes."
+  (let ((root (or root (romacs-layer--root-frame))))
+    (or (romacs-layer--frame-of buffer root)
+        (let ((old (gethash buffer romacs-layer--frames)))
+          (when (frame-live-p old) (delete-frame old))
+          nil)
+        (let ((frame (let ((after-make-frame-functions nil))
+                       (make-frame `((parent-frame . ,root)
+                                     (minibuffer . ,(minibuffer-window root))
+                                     (visibility . nil)
+                                     ,@romacs-layer-frame-parameters)))))
+          (puthash buffer frame romacs-layer--frames)
+          (with-current-buffer buffer
+            (add-hook 'kill-buffer-hook #'romacs-layer--forget nil t)
+            ;; A layer has no fringes: its line ends show Romacs's glyphs.
+            (unless buffer-display-table
+              (setq-local buffer-display-table (romacs-layer-display-table))))
+          (let ((window (frame-root-window frame)))
+            (set-window-buffer window buffer)
+            (set-window-dedicated-p window t)
+            ;; Ordinary window cycling skips it (window.el `other-window').
+            (set-window-parameter window 'no-other-window t)
+            (set-window-parameter window 'no-delete-other-windows t))
+          frame))))
 
 (defun romacs-layer--text-size (buffer)
   "BUFFER's text in columns and lines, as (COLUMNS . LINES)."
@@ -183,11 +193,10 @@ minibuffer line, or the layer hosting the minibuffer window
 at least `romacs-layer-margin', so its glow clears the bar."
   (max romacs-layer-margin (frame-char-height root)))
 
-(defun romacs-layer--clamp (left top width height border)
+(defun romacs-layer--clamp (left top width height border &optional root)
   "LEFT TOP WIDTH HEIGHT, a layer's outer position and text size with
-BORDER pixels round it, moved and cut to lie inside the root frame's
-native rect: a layer never leaves the frame."
-  (let* ((root (romacs-layer--root-frame))
+BORDER pixels round it, moved and cut to lie inside ROOT's native rect."
+  (let* ((root (or root (romacs-layer--root-frame)))
          (frame-width (frame-native-width root)) (frame-height (frame-native-height root))
          (width (max 1 (min width (- frame-width (* 2 border)))))
          (height (max 1 (min height (- frame-height (* 2 border))))))
@@ -195,11 +204,11 @@ native rect: a layer never leaves the frame."
           (max 0 (min top (- frame-height height (* 2 border))))
           width height)))
 
-(defun romacs-layer--drawer (side width border)
+(defun romacs-layer--drawer (side width border &optional root)
   "Where a SIDE (`left' or `right') drawer WIDTH text pixels wide with
-BORDER pixels goes on the root frame: full height between the chrome
-bands, flush with the docked side so no underlying text slivers show."
-  (let* ((root (romacs-layer--root-frame))
+BORDER pixels goes on ROOT: full height between the chrome bands, flush
+with the docked side so no underlying text slivers show."
+  (let* ((root (or root (romacs-layer--root-frame)))
          (inset (frame-internal-border-width root))
          (top (max inset (romacs-chrome-top root)))
          (bottom (romacs-layer--bottom root))
@@ -210,6 +219,27 @@ bands, flush with the docked side so no underlying text slivers show."
                    (- (frame-native-width root) inset width (* 2 border))
                  inset)))
     (list left top width height)))
+
+(defun romacs-layer--window-bottom (window width height border insets center cw ch)
+  "Place a WIDTH by HEIGHT text-pixel layer with BORDER inside WINDOW's bottom.
+INSETS is (SIDE [BOTTOM [TOP]]).  When CENTER is non-nil, centre horizontally
+and clamp height inside WINDOW's text rectangle too."
+  (pcase-let* ((`(,left ,top ,right ,bottom) (window-edges window t nil t))
+               (side (or (car insets) 12))
+               (gap (or (cadr insets) (car insets) 12))
+               (top-gap (or (nth 2 insets) 0))
+               (width (max cw (min width (- right left (* 2 side) (* 2 border)))))
+               (height (if center
+                           (max ch (min height (- bottom top top-gap gap (* 2 border))))
+                         height))
+               (outer-height (+ height (* 2 border)))
+               (x (if center
+                      (+ left (/ (- (- right left) (+ width (* 2 border))) 2))
+                    (+ left side)))
+               (y (if center
+                      (max (+ top top-gap) (- bottom gap outer-height))
+                    (- bottom gap outer-height))))
+    (list x y width height)))
 
 (defun romacs-layer--point (width height outer-height frame-width ch)
   "Where a `point' layer goes below (or above) point in the selected window."
@@ -223,14 +253,11 @@ bands, flush with the docked side so no underlying text slivers show."
             y)
           width height)))
 
-(defun romacs-layer--placement (position columns lines border)
-  "Where POSITION puts a layer of COLUMNS by LINES with BORDER pixels:
-\(LEFT TOP WIDTH HEIGHT), its outer position in the root frame and its
-text size, in pixels."
-  (let* ((root (romacs-layer--root-frame))
+(defun romacs-layer--placement (position columns lines border &optional root)
+  "Where POSITION puts a layer of COLUMNS by LINES with BORDER pixels on ROOT:
+\(LEFT TOP WIDTH HEIGHT), outer position and text size in pixels."
+  (let* ((root (romacs-layer--position-root position root))
          (cw (frame-char-width root)) (ch (frame-char-height root))
-         ;; Child frames are placed from the native origin, outside the
-         ;; internal border round the windows.
          (inset (frame-internal-border-width root))
          (frame-width (- (frame-text-width root) (* 2 border)))
          (width (min (* columns cw) frame-width))
@@ -241,9 +268,6 @@ text size, in pixels."
        (let ((top (- (romacs-layer--bottom root) outer-height)))
          (list inset (max inset top) frame-width height)))
       ('float
-       ;; Centred on the frame, floating `romacs-layer-float-gap' above
-       ;; where a bottom layer ends: a key menu's card.
-       ;; Never taller than the room between the top chrome and the gap.
        (let* ((width (min width (- frame-width (* 2 romacs-layer-margin))))
               (bottom (- (romacs-layer--bottom root) (romacs-layer-float-gap root)))
               (height (max ch (min height (- bottom (romacs-chrome-top root) (* 2 border))))))
@@ -253,23 +277,14 @@ text size, in pixels."
       ('center
        (let ((width (min width (- frame-width (* 4 cw)))))
          (list (+ inset (/ (- frame-width width) 2)) (+ inset (/ (- (frame-text-height root) outer-height) 2)) width height)))
-      (`(drawer ,side)
-       (romacs-layer--drawer side width border))
-      (`(at ,window ,pos)
-       (romacs-layer--after window pos width height border))
-      (`(pixel ,left ,top)
-       ;; At LEFT TOP of the root frame, outer: a key-hint card's corner.
-       (list left top width height))
+      (`(drawer ,side) (romacs-layer--drawer side width border root))
+      (`(at ,window ,pos) (romacs-layer--after window pos width height border))
+      (`(pixel ,left ,top) (list left top width height))
       (`(window-bottom ,window . ,insets)
-       ;; At the bottom left of WINDOW's text, a margin inside it (default 12px;
-       ;; optional SIDE and BOTTOM pixel insets).
-       (pcase-let ((`(,left ,_ ,right ,bottom) (window-edges window t nil t))
-                   (side (or (car insets) 12))
-                   (gap (or (cadr insets) (car insets) 12)))
-         (let ((width (min width (- right left (* 2 side) (* 2 border)))))
-           (list (+ left side) (- bottom gap outer-height) (max cw width) height))))
-      ('point
-       (romacs-layer--point width height outer-height frame-width ch))
+       (romacs-layer--window-bottom window width height border insets nil cw ch))
+      (`(window-bottom-center ,window . ,insets)
+       (romacs-layer--window-bottom window width height border insets t cw ch))
+      ('point (romacs-layer--point width height outer-height frame-width ch))
       (_ (error "Unknown layer position %S" position)))))
 
 (defun romacs-layer--after (window pos width height border)
@@ -295,40 +310,45 @@ bottom.  As (LEFT TOP WIDTH HEIGHT), or nil when POS is not shown."
 (defvar romacs-layer-show-functions nil
   "Functions called with a layer's frame as it is shown anew.")
 
-(cl-defun romacs-layer-show (buffer &key position columns lines max-lines)
+(cl-defun romacs-layer-show (buffer &key position columns lines max-lines root parameters)
   "Show BUFFER in a layer over the frame and return the layer's frame.
 POSITION is `bottom', `float' (centred, a margin above the bottom),
-`center', `point', (drawer left|right) or (at WINDOW POS),
+`center', `point', (drawer left|right), (at WINDOW POS),
+\(window-bottom WINDOW ...) or (window-bottom-center WINDOW ...),
 `romacs-layer-position' by default; nil, showing nothing, when POS is
 not shown in WINDOW.  COLUMNS and LINES size it, by default to BUFFER's
-text, at most MAX-LINES lines, by default `romacs-layer-max-lines'; a
-`bottom' layer is as wide as the frame."
+text, at most MAX-LINES lines, by default `romacs-layer-max-lines'.
+ROOT overrides the parent top-level frame; window-bearing positions derive
+it from their window automatically.  PARAMETERS are applied before border
+measurement, placement, sizing, and visibility."
   (let* ((buffer (window-normalize-buffer buffer))
-         (frame (romacs-layer--frame buffer))
-         (text (romacs-layer--text-size buffer))
-         (border (or (frame-parameter frame 'child-frame-border-width) 0)))
-    (pcase (romacs-layer--placement (or position romacs-layer-position)
-                                    (or columns (car text))
-                                    (min (or lines (cdr text)) (or max-lines romacs-layer-max-lines))
-                                    border)
-      ((and `(,_ ,_ ,_ ,_) placed)
-       (pcase-let ((`(,left ,top ,width ,height) (apply #'romacs-layer--clamp (append placed (list border)))))
-         (set-frame-size frame width height t)
-         (set-frame-position frame left top))
-       ;; A layer shown anew starts at its text's top; one re-placed while
-       ;; shown keeps its viewport (a scrolled popup refitting).
-       (let ((anew (not (frame-visible-p frame))))
-         (when anew
-           (set-window-start (frame-root-window frame) (with-current-buffer buffer (point-min))))
-         (make-frame-visible frame)
-         (when anew (run-hook-with-args 'romacs-layer-show-functions frame)))
-       frame)
-      (_ (romacs-layer-hide buffer) nil))))
+         (pos (or position romacs-layer-position))
+         (root (romacs-layer--position-root pos root))
+         (frame (romacs-layer--frame buffer root)))
+    (when parameters (modify-frame-parameters frame parameters))
+    (let* ((text (unless (and columns lines) (romacs-layer--text-size buffer)))
+           (border (or (frame-parameter frame 'child-frame-border-width) 0)))
+      (pcase (romacs-layer--placement pos (or columns (car text))
+                                      (min (or lines (cdr text)) (or max-lines romacs-layer-max-lines))
+                                      border root)
+        ((and `(,_ ,_ ,_ ,_) placed)
+         (pcase-let ((`(,left ,top ,width ,height) (apply #'romacs-layer--clamp (append placed (list border root)))))
+           (set-frame-size frame width height t)
+           (set-frame-position frame left top))
+         (let ((anew (not (frame-visible-p frame))))
+           (when anew
+             (set-window-start (frame-root-window frame) (with-current-buffer buffer (point-min))))
+           (make-frame-visible frame)
+           (when anew (run-hook-with-args 'romacs-layer-show-functions frame)))
+         frame)
+        (_ (romacs-layer-hide buffer) nil)))))
 
 (defun romacs-layer-hide (buffer)
   "Hide the layer showing BUFFER, keeping its frame for the next show."
-  (let ((frame (and (get-buffer buffer) (romacs-layer--frame-of (get-buffer buffer)))))
-    (when (and frame (frame-visible-p frame)) (make-frame-invisible frame))))
+  (let* ((buf (get-buffer buffer))
+         (frame (and buf (gethash buf romacs-layer--frames))))
+    (when (and (frame-live-p frame) (frame-visible-p frame))
+      (make-frame-invisible frame))))
 
 (defun romacs-layers ()
   "The child frames shown over the frame, oldest first: for each, a plist

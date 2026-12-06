@@ -74,9 +74,10 @@ fn seal(
     for (at, inst) in body.iter_mut().enumerate() {
         check(at, &inst.op)?;
         // Validation alone installs a typed handler (in `handler` or `kernel`).
-        if !install_typed(inst) && (audited::is_typed(inst.handler) || audited::is_typed(inst.kernel)) {
+        if audited::is_typed(inst.handler) || audited::is_typed(inst.kernel) {
             return Err(Refusal::Typed { at });
         }
+        install_typed(inst);
         reads_rest |= observes(&inst.op);
         let target = |to: usize| if to < len { Ok(to) } else { Err(Refusal::Target { at, to, len }) };
         inst.branch = match inst.op {
@@ -163,19 +164,31 @@ fn install_typed(inst: &mut Inst) -> bool {
         }
         Op::Jump(_) => inst.handler = audited::t_jump,
         // The cursor's window, which `operands` held inside the frame; a
-        // turn's call is `call`'s, of one argument at START.
+        // turn's call is `t_call`'s, of one argument at START.
         Op::MapCall(a, b, start, _) => {
             (inst.a, inst.b, inst.c, inst.d) = (a, b, narrow(start), 1);
-            inst.kernel = super::call;
+            inst.kernel = audited::t_call;
             inst.handler = audited::t_map_call;
         }
         Op::MapNext(start, _) => {
             inst.c = narrow(start);
             inst.handler = audited::t_map_next;
         }
+        Op::Return(a) => {
+            (inst.a, inst.b, inst.d) = (a, a, a);
+            inst.handler = audited::t_return;
+        }
+        Op::Call(a, b, c, d) => {
+            (inst.a, inst.b, inst.c, inst.d) = (a, b, narrow(c), d);
+            inst.handler = audited::t_call;
+        }
         Op::Closure(dest, function, site) => {
             (inst.a, inst.b, inst.c) = (dest, function, narrow(site));
             inst.handler = audited::t_closure;
+        }
+        Op::Catch(..) | Op::Condition(..) | Op::Protect(..) | Op::LeaveProtect(..)
+        | Op::ResumeExit | Op::PopHandlers(..) | Op::Define(..) | Op::DefineMacro(..) => {
+            inst.handler = audited::t_cold;
         }
         Op::Direct(..) | Op::Sealed(..) => return install_call(inst),
         _ => return install_vars(inst),
@@ -196,6 +209,7 @@ fn install_vars(inst: &mut Inst) -> bool {
         Op::SetGlobal(slot, reg) => vars(inst, audited::t_assign_global, (reg, reg, slot)),
         Op::Bind(slot, reg) => vars(inst, audited::t_bind, (reg, reg, slot)),
         Op::Unbind(n) => vars(inst, audited::t_unbind, (0, 0, n)),
+        Op::Global(a, slot) => vars(inst, audited::t_global, (a, a, slot)),
         _ => return false,
     }
     true
@@ -208,8 +222,7 @@ fn install_call(inst: &mut Inst) -> bool {
             if let Some(typed) = typed_kernel(inst.value, argc) && kernel_bytes(inst, typed) {
                 return true;
             }
-            let Some(k) = kernel(inst.value, argc) else { return false };
-            inst.handler = k;
+            inst.handler = kernel(inst.value, argc).unwrap_or(audited::t_sealed_call);
             true
         }
         Op::Direct(a, b, d, argc) => {
@@ -453,21 +466,26 @@ mod tests {
     }
 
     /// Sol's S3 probe: lowering hands validation a constant whose wide
-    /// operand and handler were forged; what runs is what was checked.
+    /// operand was forged, or a preinstalled typed handler/kernel; validation
+    /// rewrites operands from `op` and refuses any preinstalled typed pointer.
     #[test]
     fn a_typed_handler_runs_only_the_operands_validation_checked() {
         let mut vm = Vm::new();
         let (f, body) = function(&mut vm, "(defun st-plain (x y) (if x (cons x y) y))", "st-plain");
         let mut forged = body.clone();
         forged[0] = lower(&vm, Op::Const(0, Value::NIL));
-        (forged[0].a, forged[0].handler) = (usize::MAX, audited::t_constant_wide);
+        forged[0].a = usize::MAX;
         let code = validate(&f, forged).unwrap();
         let t_constant: Handler = audited::t_constant;
         assert!(std::ptr::fn_addr_eq(code[0].handler, t_constant), "validation chose the handler");
         assert_eq!((code[0].a, code[0].a8), (0, 0), "and the operand it reads");
-        // A typed handler on an operation that has none is refused.
+        // Any preinstalled typed handler or kernel is refused, even on an op with a typed handler.
+        let mut preinstalled = body.clone();
+        preinstalled[0] = lower(&vm, Op::Const(0, Value::NIL));
+        preinstalled[0].handler = audited::t_constant_wide;
+        assert_eq!(validate(&f, preinstalled).err(), Some(Refusal::Typed { at: 0 }));
         let mut stray = body.clone();
-        stray[0] = lower(&vm, Op::Return(0));
+        stray[0] = lower(&vm, Op::Direct(0, 0, 0, 0));
         stray[0].handler = audited::t_constant_wide;
         assert_eq!(validate(&f, stray).err(), Some(Refusal::Typed { at: 0 }));
     }
@@ -479,30 +497,32 @@ mod tests {
     fn a_vars_handler_runs_only_the_operands_validation_checked() {
         let mut vm = Vm::new();
         let (f, body) = function(&mut vm, "(defun st-plain (x y) (if x (cons x y) y))", "st-plain");
-        let typed = |op: Op, forged: Handler| {
+        let typed = |op: Op| {
             let mut changed = body.clone();
             changed[0] = lower(&vm, op);
-            (changed[0].a, changed[0].b, changed[0].c, changed[0].handler) = (usize::MAX, usize::MAX, u32::MAX, forged);
+            (changed[0].a, changed[0].b, changed[0].c) = (usize::MAX, usize::MAX, u32::MAX);
             let code = validate(&f, changed).unwrap();
             (code[0].handler, code[0].a, code[0].b, code[0].c)
         };
         let read_cell: Handler = audited::t_read_cell;
-        let (handler, a, b, c) = typed(Op::ReadCell(0, 1), audited::t_write_cell);
+        let (handler, a, b, c) = typed(Op::ReadCell(0, 1));
         assert!(std::ptr::fn_addr_eq(handler, read_cell), "validation chose the handler");
         assert_eq!((a, b, c), (0, 1, 0));
         let bind_late: Handler = audited::t_bind_late;
-        let (handler, a, b, c) = typed(Op::BindLate(9_999, 1), audited::t_read_late);
+        let (handler, a, b, c) = typed(Op::BindLate(9_999, 1));
         assert!(std::ptr::fn_addr_eq(handler, bind_late));
         assert_eq!((a, b, c), (1, 1, 9_999), "the slot is no register");
         let width = f.regs;
         let mut outside = body.clone();
         outside[0] = lower(&vm, Op::WriteLate(width, 0, 0));
         assert_eq!(validate(&f, outside).err(), Some(Refusal::Register { at: 0, register: width, width }));
-        // A forged typed `kernel` on an unspecialized op is refused too.
-        let mut stray_kernel = body.clone();
-        stray_kernel[0] = lower(&vm, Op::Return(0));
-        stray_kernel[0].kernel = audited::t_cons;
-        assert_eq!(validate(&f, stray_kernel).err(), Some(Refusal::Typed { at: 0 }));
+        // A preinstalled typed `kernel` is refused on both typed and unspecialized ops.
+        for op in [Op::Return(0), Op::Direct(0, 0, 0, 0)] {
+            let mut stray_kernel = body.clone();
+            stray_kernel[0] = lower(&vm, op);
+            stray_kernel[0].kernel = audited::t_cons;
+            assert_eq!(validate(&f, stray_kernel).err(), Some(Refusal::Typed { at: 0 }));
+        }
     }
 
     #[test]

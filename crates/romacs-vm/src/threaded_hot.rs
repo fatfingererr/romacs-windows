@@ -9,8 +9,9 @@
 //! (`tools/check_threading.py` checks).
 #![forbid(unsafe_code)]
 use super::audited::{
-    direct_miss, go, invoke, invoke_direct, legacy, mapped_half, not_fixnums, poll, sealed, slow,
-    stop, Branch, Bytes, Closure, Direct, FloatOp, Hot, Kernel, Map, Pc, PointOp, Prim, Regs, Step,
+    cold_lend, direct_miss, go, invoke, invoke_call, invoke_direct, invoke_prim, legacy,
+    mapped_half, not_fixnums, poll, return_fast, return_slow, sealed, slow, stop, Branch, Bytes,
+    Call, Closure, Cold, Direct, FloatOp, Hot, Kernel, Map, Pc, PointOp, Prim, Regs, Step,
     ThroughOp, TraversalOp, TypePred, Vars, Wides,
 };
 use super::Value;
@@ -299,6 +300,40 @@ pub(super) fn t_unbind<'f>(mut e: Hot<'f, '_, '_>, r: Regs<'f>, pc: Pc<'f, Vars>
     match e.unbind_step(pc.slot()) {
         Step::Done => go(e, r, pc.next()),
         Step::Slow => slow(e, r, pc),
+        Step::Stop(s) => stop(e, s),
+    }
+}
+#[inline]
+pub(super) fn t_global<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f, Vars>) -> Value {
+    let value = e.global_now(pc.slot());
+    if value == Value::UNBOUND {
+        return slow(e, r, pc);
+    }
+    *r.slot(&mut e, pc.wide_a()) = value;
+    go(e, r, pc.next())
+}
+#[inline]
+pub(super) fn t_return<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f, Wides>) -> Value {
+    if e.ret_needs_slow() {
+        return return_slow(e, pc);
+    }
+    let value = *r.slot(&mut e, pc.wide_a());
+    return_fast(e, value)
+}
+#[inline]
+pub(super) fn t_call<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f, Call>) -> Value {
+    let target = *r.slot(&mut e, pc.callee());
+    invoke_call(e, r, pc, target)
+}
+#[inline]
+pub(super) fn t_sealed_call<'f>(e: Hot<'f, '_, '_>, r: Regs<'f>, pc: Pc<'f, Prim>) -> Value {
+    invoke_prim(e, r, pc)
+}
+#[inline]
+pub(super) fn t_cold<'f>(mut e: Hot<'f, '_, '_>, r: Regs<'f>, pc: Pc<'f, Cold>) -> Value {
+    match e.cold_step(pc) {
+        Step::Done => go(e, r, pc.next()),
+        Step::Slow => cold_lend(e, pc),
         Step::Stop(s) => stop(e, s),
     }
 }

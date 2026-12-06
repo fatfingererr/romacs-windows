@@ -499,7 +499,7 @@ fn every_dispatch_is_a_jump() {
         })
         .collect();
     let Reading { dispatching, broken } = read_dispatch(&functions, &slots);
-    for required in ["ret", "global", "audited::t_cons", "audited::t_mov", "audited::t_car"] {
+    for required in ["audited::t_return", "audited::t_global", "audited::t_cons", "audited::t_mov", "audited::t_car"] {
         assert!(dispatching.contains(required), "{required} was not found dispatching: the reading of the binary is broken");
     }
     let named = std::env::var("ROMACS_DISPATCH_PROFILE").ok().filter(|p| ["gate", "release"].contains(&p.as_str()));

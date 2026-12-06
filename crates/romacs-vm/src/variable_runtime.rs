@@ -233,7 +233,7 @@ impl Vm {
             || slot == self.known_slots[K::MostPositiveFixnum as usize]
             || slot == self.known_slots[K::MostNegativeFixnum as usize]
     }
-    fn lazy_automatic_slot(&self, slot: usize) -> bool {
+    pub(super) fn lazy_automatic_slot(&self, slot: usize) -> bool {
         use crate::known::Known as K;
         slot == self.known_slots[K::TruncateLines as usize]
             || slot == self.known_slots[K::CaseSymbolsAsWords as usize]
