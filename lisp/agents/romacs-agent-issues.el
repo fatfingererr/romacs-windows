@@ -20,6 +20,7 @@
 (require 'cl-lib)
 (require 'romacs-mcp)
 (require 'romacs-agent)
+(require 'romacs-agent-wake)
 
 (defcustom romacs-agent-issues-role-shapes
   '(("review" . "^VERDICT: \\(?:APPROVE\\|CHANGES\\)"))
@@ -91,10 +92,6 @@ turn ran, waiting for its end: that turn's result was made before them.")
   "SESSION's parent sent it a message that waits for its running turn."
   (puthash session (1+ (gethash session romacs-agent-issues--told 0)) romacs-agent-issues--told))
 
-(defconst romacs-agent-issues--quiet "[quiet]"
-  "What a task's reply starts with when its parent need not act on it: an
-acknowledgement, not a result to judge.")
-
 (defun romacs-agent-issues--end (session event)
   "The issues of a delegated SESSION's turn end, EVENT a `done'.  No result
 text is kept: only its size."
@@ -113,7 +110,8 @@ text is kept: only its size."
           ;; Only a turn that answers a message is judged.
           ((not asked))
           ((string-empty-p result) (romacs-agent-issues-record 'no-result session :seq seq :how "done"))
-          ((string-prefix-p romacs-agent-issues--quiet result))
+          ;; An acknowledgement, not a result to judge.
+          ((romacs-agent-tools--quiet-p result))
           ((when-let* ((shape (cdr (assoc role romacs-agent-issues-role-shapes))))
              (not (string-match-p shape result)))
            (romacs-agent-issues-record 'result-shape session :seq seq :role role :chars (length result))))))

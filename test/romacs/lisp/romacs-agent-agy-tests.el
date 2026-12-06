@@ -259,6 +259,56 @@ journals what its harness writes."
             (should (= (plist-get done :context-window) 1048576))))
         (should (= (romacs-agent-context-used session) 1200))))))
 
+(defun romacs-agent-agy-tests--turn-done (steps)
+  "The `done' event of a live agy turn of STEPS, each a string (an
+assistant message chunk) or :tool (a tool call run and ended)."
+  (romacs-agent-agy-tests--with (:state 'running :driver-state '(:initialized t :session "s" :prompt "session/prompt:1"))
+    (let ((seen nil) (n 0))
+      (add-hook 'romacs-agent-event-functions (lambda (_s ev) (push ev seen)))
+      (dolist (step steps)
+        (if (stringp step)
+            (update "sessionUpdate" "agent_message_chunk" "content" (romacs-mcp--object "type" "text" "text" step))
+          (let ((id (format "t%d" (cl-incf n))))
+            (update "sessionUpdate" "tool_call" "toolCallId" id "name" "run_command" "status" "in_progress")
+            (update "sessionUpdate" "tool_call_update" "toolCallId" id "name" "run_command" "status" "completed"
+                    "rawOutput" (romacs-mcp--object "output" "ok\n")))))
+      (out "jsonrpc" "2.0" "id" "session/prompt:1" "result" (romacs-mcp--object "stopReason" "end_turn"))
+      (cl-find 'done seen :key (lambda (e) (plist-get e :type))))))
+
+(ert-deftest romacs-agent-agy-turn-reply-is-its-last-message ()
+  ;; A turn of several steps answers with its last message, as Codex's and
+  ;; Claude Code's do: an earlier [quiet] step never swallows the report.
+  (let ((done (romacs-agent-agy-tests--turn-done
+               '("[quiet] Waiting for background tasks..." :tool "[quiet] Continuing..." :tool
+                 "Final " "report"))))
+    (should (equal (plist-get done :text) "Final report"))
+    (should (romacs-agent-tools--wakes-p nil (list 5 (plist-get done :text) nil)
+                                         (romacs-agent-summary--make :wake-rule "end"))))
+  ;; A last step that only runs a tool keeps the message before it.
+  (should (equal (plist-get (romacs-agent-agy-tests--turn-done '("Done" :tool)) :text) "Done"))
+  ;; A message of whitespace alone keeps the one before it.
+  (should (equal (plist-get (romacs-agent-agy-tests--turn-done '("Done" :tool "\n" "\n")) :text) "Done"))
+  ;; Words after a blank first chunk start the message's reply.
+  (should (equal (plist-get (romacs-agent-agy-tests--turn-done '("Done" :tool "\n" "Final")) :text) "Final"))
+  ;; A last message that is quiet still wakes no one.
+  (let ((done (romacs-agent-agy-tests--turn-done '("Working" :tool "[quiet] Still building."))))
+    (should (equal (plist-get done :text) "[quiet] Still building."))
+    (should-not (romacs-agent-tools--wakes-p nil (list 5 (plist-get done :text) nil)
+                                             (romacs-agent-summary--make :wake-rule "end")))))
+
+(ert-deftest romacs-agent-agy-live-load-keeps-the-open-message-s-reply ()
+  ;; Loaded live mid-message, its state has no `:reply-msg' yet: the open
+  ;; message is the reply's, and its next chunk appends to it.
+  (romacs-agent-agy-tests--with (:state 'running :reply "Final report: "
+                                 :driver-state '(:initialized t :session "s" :prompt "session/prompt:1"
+                                                 :msg-open "session/prompt:1:1" :msg-part 1))
+    (let ((seen nil))
+      (add-hook 'romacs-agent-event-functions (lambda (_s ev) (push ev seen)))
+      (update "sessionUpdate" "agent_message_chunk" "content" (romacs-mcp--object "type" "text" "text" "PASS"))
+      (out "jsonrpc" "2.0" "id" "session/prompt:1" "result" (romacs-mcp--object "stopReason" "end_turn"))
+      (should (equal (plist-get (cl-find 'done seen :key (lambda (e) (plist-get e :type))) :text)
+                     "Final report: PASS")))))
+
 (ert-deftest romacs-agent-agy-permissions-and-unsupported-request ()
   (romacs-agent-agy-tests--with ()
     (let ((romacs-agent-approval-policy 'ask)

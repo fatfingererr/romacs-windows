@@ -79,8 +79,7 @@ any non-plan mode under bypass is reported as `bypass'."
         (t mode)))
 
 (defun romacs-agent--agy-argv (session _resume)
-  "`agy acp''s command line for SESSION: whether it resumes a conversation
-is its startup's to say."
+  "`agy acp''s command line for SESSION; its startup says if it resumes."
   (let* ((instance (romacs-agent--instance (romacs-agent-provider session) 'agy))
          (config-dir (romacs-agent-config-dir session))
          (bypass (romacs-agent--agy-bypass-p session))
@@ -512,8 +511,7 @@ VALUES is an alist of (LABEL . WIRE-VALUE)."
     (when parts (string-join parts " · "))))
 
 (defun romacs-agent--agy-subagent-tool (name input)
-  "Return (:title TITLE :type TYPE) when agy tool NAME with INPUT spawns
-a subagent, else nil."
+  "Return (:title TITLE :type TYPE) if tool NAME with INPUT is a subagent."
   (when (equal name "Agent")
     (list :title (and (hash-table-p input) (or (gethash "description" input) "subagent"))
           :type (and (hash-table-p input) (gethash "subagent_type" input)))))
@@ -764,8 +762,7 @@ lists, when available.  RESOLVED-NAME overrides name/title extraction."
       (romacs-agent--agy-decode-input-reply object id state (plist-get context :request))))))
 
 (defun romacs-agent--agy-startup-configs (options current-model current-effort current-mode)
-  "List of (:config CONFIG-ID VALUE) entries needed to align ACP session
-with OPTIONS."
+  "The (:config ID VALUE) entries aligning the ACP session with OPTIONS."
   (let ((want-model (plist-get options :model))
         (want-effort (plist-get options :effort))
         (want-mode (cond ((plist-get options :plan) "plan")
@@ -1192,19 +1189,22 @@ subagent back into `:subagents'."
          (romacs-agent--agy-subagent-ended raw-name id input update shown ended failed state))))))
 
 (defun romacs-agent--agy-message-chunk (context state update)
-  "Decode an `agent_message_chunk' UPDATE."
+  "Decode an `agent_message_chunk' UPDATE.  The turn's reply is its last
+message with words, as Codex's: `:reply-msg', else an open message (live load)."
   (let ((text (romacs-agent--agy-content-text (gethash "content" update))))
     (unless (string-empty-p text)
       (let* ((open (plist-get state :msg-open))
              (part (if open (or (plist-get state :msg-part) 0) (1+ (or (plist-get state :msg-part) 0))))
              (msg-id (or open (format "%s:%d" (or (plist-get state :prompt) "m") part)))
-             (reply (concat (or (plist-get context :reply) "") text))
+             (own (if (plist-get state :reply-msg) (equal msg-id (plist-get state :reply-msg)) open))
+             (words (not (string-blank-p text)))
+             (reply (cond (own (concat (plist-get context :reply) text)) (words text) (t (plist-get context :reply))))
              (notice (romacs-agent--agy-quota-notice text))
              (patch (append (unless open (list :msg-open msg-id :msg-part part))
+                            (when (and words (not (equal msg-id (plist-get state :reply-msg)))) (list :reply-msg msg-id))
                             (when (plist-get state :waiting-bg) '(:waiting-bg nil))
                             (cond (notice (list :limit-notice notice))
-                                  ((and (plist-get state :limit-notice) (not (string-blank-p text)))
-                                   (list :limit-notice nil))))))
+                                  ((and (plist-get state :limit-notice) words) (list :limit-notice nil))))))
         (append (when patch (list (list :type 'handshake :state patch)))
                 (list (list :type 'record-state :state (list :reply reply :streamed msg-id))
                       (list :type 'delta :text text :message msg-id)))))))
