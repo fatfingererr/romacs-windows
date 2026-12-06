@@ -22,9 +22,6 @@ use romacs_browser_proto::{POPUP_BASE, POPUP_LIMIT, PopupDisposition, Push};
 use crate::state::{self, Helper, Page};
 use crate::{client, requests};
 
-/// The most pages opened by pages at once: past it a page opens no more.
-const MAX_POPUPS: usize = 64;
-
 /// What CEF said of a page a page opens, until it is made.
 pub struct Opening {
     pub opener: u64,
@@ -69,7 +66,7 @@ pub struct Asked<'a> {
 
 /// CEF asks whether OPENER may open a popup: 0 lets it, made windowless
 /// with its own client, 1 refuses (the helper ends, the opener closes,
-/// too many are open, or it is no page).
+/// or it is no page).
 pub fn before(asked: Asked<'_>) -> ::std::os::raw::c_int {
     let Asked { opener, popup_id, url, disposition: wanted, window, client, settings } = asked;
     let (Some(disposition), Some(window), Some(client), Some(settings)) = (disposition(wanted), window, client, settings) else { return 1 };
@@ -97,9 +94,8 @@ impl Helper {
     fn reserve_popup(&mut self, opening: Opening, host: &Arc<ArcSwap<String>>, blocked: &Arc<AtomicU64>)
                      -> Option<(u64, bool, Arc<ArcSwap<BlockerState>>)> {
         let opener = self.pages.get(&opening.opener).filter(|entry| !entry.closing && entry.opening.is_none())?;
-        let open = self.pages.keys().filter(|&&page| page >= POPUP_BASE).count();
         // The ids of one base run out before the next base's.
-        if self.ending || open >= MAX_POPUPS || self.last_popup + 1 >= POPUP_BASE { return None }
+        if self.ending || self.last_popup + 1 >= POPUP_BASE { return None }
         let mut entry = Page::new(&opening.url, 1, opener.viewport, true, Arc::clone(host), Arc::clone(blocked));
         entry.opening = Some(opening);
         self.last_popup += 1;

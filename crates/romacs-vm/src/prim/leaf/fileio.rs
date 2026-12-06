@@ -165,23 +165,31 @@ impl Leaf<'_> {
         crate::host::close_file(file)
     }
 
-    /// BYTES written to FILE, a full descriptor waited on in a wait.
+    /// BYTES written to FILE; a stalled nonblocking descriptor (e.g. a FIFO
+    /// with no draining reader) times out after 1 s without progress, while
+    /// writes making progress are unbounded.
     pub fn fileio_write_output(&mut self, file: &mut std::fs::File, mut bytes: &[u8]) -> std::io::Result<()> {
         use std::io::Write as _;
-        let deadline = crate::host::monotonic() + std::time::Duration::from_secs(1);
+        const STALL_LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
+        let mut stalled_since: Option<std::time::Instant> = None;
         while !bytes.is_empty() {
-            if crate::host::monotonic() >= deadline {
-                return Err(std::io::Error::from_raw_os_error(libc::ETIMEDOUT));
-            }
             match file.write(bytes) {
                 Ok(0) => return Err(std::io::Error::from(std::io::ErrorKind::WriteZero)),
-                Ok(n) => bytes = &bytes[n..],
+                Ok(n) => {
+                    bytes = &bytes[n..];
+                    stalled_since = None;
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    let remaining = deadline.saturating_duration_since(crate::host::monotonic());
-                    let timeout = remaining.as_millis().clamp(1, 100) as i32;
+                    let now = crate::host::monotonic();
+                    let since = *stalled_since.get_or_insert(now);
+                    let elapsed = now.saturating_duration_since(since);
+                    if elapsed >= STALL_LIMIT {
+                        return Err(std::io::Error::from_raw_os_error(libc::ETIMEDOUT));
+                    }
+                    let timeout_ms = STALL_LIMIT.saturating_sub(elapsed).as_millis().clamp(1, 100) as i32;
                     let mut fds = [rustix::event::PollFd::new(&*file, rustix::event::PollFlags::OUT)];
-                    let timeout = rustix::event::Timespec { tv_sec: 0, tv_nsec: i64::from(timeout) * 1_000_000 };
+                    let timeout = rustix::event::Timespec { tv_sec: 0, tv_nsec: i64::from(timeout_ms) * 1_000_000 };
                     // HOST(block): waits on a descriptor
                     match rustix::event::poll(&mut fds, Some(&timeout)) {
                         Ok(_) | Err(rustix::io::Errno::INTR) => {}

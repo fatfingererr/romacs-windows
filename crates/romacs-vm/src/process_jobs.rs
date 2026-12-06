@@ -4,10 +4,6 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-const MAX_JOBS: usize = 16;
-const MAX_INPUT: usize = 1024 * 1024;
-const MAX_OUTPUT: usize = 4 * 1024 * 1024;
-const MAX_TIMEOUT: Duration = Duration::from_mins(2);
 /// How often a job's worker looks at its cancellation and its child's exit
 /// when its pipes are quiet. Data or room on a pipe wakes it at once.
 const TICK: Duration = Duration::from_millis(5);
@@ -61,20 +57,11 @@ impl Jobs {
         if !cfg!(target_os = "linux") {
             return Err("asynchronous CLI jobs require Linux process-group supervision".into());
         }
-        if self.jobs.len() >= MAX_JOBS {
-            return Err("too many retained CLI jobs (maximum 16)".into());
-        }
         if request.argv.first().is_none_or(|arg| arg.is_empty()) {
             return Err("CLI job requires a program".into());
         }
         if !request.directory.is_absolute() {
             return Err("CLI job directory must be absolute".into());
-        }
-        if request.input.len() > MAX_INPUT {
-            return Err("CLI job input exceeds 1 MiB".into());
-        }
-        if request.timeout.is_zero() || request.timeout > MAX_TIMEOUT {
-            return Err("CLI job timeout must be nonzero and at most 120 seconds".into());
         }
         let id = self.next_id.checked_add(1).ok_or("CLI job IDs exhausted")?;
         // Made on the submitting thread, whose host mode refuses it in a
@@ -218,13 +205,7 @@ fn run(request: Request, mut command: std::process::Command, cancel: Arc<AtomicB
         loop {
             match reader.read(&mut buffer) {
                 Ok(0) => return Ok(false),
-                Ok(count) => {
-                    let remaining = MAX_OUTPUT - bytes.len();
-                    bytes.extend_from_slice(&buffer[..count.min(remaining)]);
-                    if count > remaining {
-                        return Err("CLI job output exceeds 4 MiB per stream".into());
-                    }
-                }
+                Ok(count) => bytes.extend_from_slice(&buffer[..count]),
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(true),
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(error) => return Err(error.to_string()),
@@ -281,7 +262,7 @@ fn run(request: Request, mut command: std::process::Command, cancel: Arc<AtomicB
             break;
         }
         let elapsed = crate::host::monotonic().saturating_duration_since(started);
-        if elapsed >= request.timeout {
+        if !request.timeout.is_zero() && elapsed >= request.timeout {
             output.error = Some("CLI job timed out".into());
             break;
         }
@@ -320,7 +301,12 @@ fn run(request: Request, mut command: std::process::Command, cancel: Arc<AtomicB
         .into_iter()
         .flatten()
         .collect();
-        if let Err(error) = crate::subprocess::poll(&watched, Some(TICK.min(request.timeout.saturating_sub(elapsed)))) {
+        let wait = if request.timeout.is_zero() {
+            TICK
+        } else {
+            TICK.min(request.timeout.saturating_sub(elapsed))
+        };
+        if let Err(error) = crate::subprocess::poll(&watched, Some(wait)) {
             output.error = Some(error.to_string());
             break;
         }
@@ -356,22 +342,18 @@ mod tests {
     use super::*;
     use std::time::Instant;
 
-    /// A job of SCRIPT with the longest timeout a job may have: a test of
-    /// what a job does must not race its clock on a loaded host (the output
-    /// caps once lost to a 2 s timeout). The timeout's own test sets a short one.
     fn request(script: &str) -> Request {
         Request {
             argv: vec!["/bin/sh".into(), "-c".into(), script.into()],
             input: Vec::new(),
             directory: PathBuf::from("/"),
-            timeout: MAX_TIMEOUT,
+            timeout: Duration::ZERO,
         }
     }
 
-    /// The job's output once it ends. Its worker ends it by its timeout at
-    /// the latest, so the deadline only guards against a worker that hangs.
+    /// The job's output once it ends, guarded against a hung worker.
     fn wait(jobs: &mut Jobs, id: u64) -> Arc<Output> {
-        let deadline = Instant::now() + MAX_TIMEOUT + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_mins(2);
         loop {
             if let Some(output) = jobs.result(id).unwrap() {
                 return output;
@@ -404,7 +386,7 @@ mod tests {
     }
 
     #[test]
-    fn timeout_and_both_output_caps() {
+    fn timeout_and_large_output() {
         let mut jobs = Jobs::default();
         let mut req = request("sleep 30 & wait");
         req.timeout = Duration::from_millis(40);
@@ -416,11 +398,16 @@ mod tests {
                 .unwrap()
                 .contains("timed out")
         );
-        for script in ["yes x", "yes x >&2"] {
-            let id = jobs.start(request(script)).unwrap();
+        let size = 5 * 1024 * 1024;
+        for (script, check_err) in [
+            (format!("head -c {size} /dev/zero"), false),
+            (format!("head -c {size} /dev/zero >&2"), true),
+        ] {
+            let id = jobs.start(request(&script)).unwrap();
             let output = wait(&mut jobs, id);
-            assert!(output.error.as_ref().unwrap().contains("4 MiB"), "{script}: {:?}", output.error);
-            assert!(output.stdout.len() <= MAX_OUTPUT && output.stderr.len() <= MAX_OUTPUT);
+            assert!(output.error.is_none(), "{script}: {:?}", output.error);
+            let stream = if check_err { &output.stderr } else { &output.stdout };
+            assert_eq!(stream.len(), size);
         }
     }
 
@@ -439,18 +426,21 @@ mod tests {
     }
 
     #[test]
-    fn validation_and_retention_bound() {
+    fn validation_and_unbounded_retention() {
         let mut jobs = Jobs::default();
-        let mut req = request("true");
-        req.timeout = Duration::ZERO;
-        assert!(jobs.start(req).is_err());
-        let mut req = request("true");
-        req.input = vec![0; MAX_INPUT + 1];
-        assert!(jobs.start(req).is_err());
-        for _ in 0..MAX_JOBS {
+        let mut bad_prog = request("true");
+        bad_prog.argv = vec![];
+        assert!(jobs.start(bad_prog).is_err());
+        let mut bad_dir = request("true");
+        bad_dir.directory = PathBuf::from("relative");
+        assert!(jobs.start(bad_dir).is_err());
+        let mut large_in = request("wc -c");
+        large_in.input = vec![b'a'; 2 * 1024 * 1024];
+        let id = jobs.start(large_in).unwrap();
+        assert_eq!(String::from_utf8_lossy(&wait(&mut jobs, id).stdout).trim(), "2097152");
+        for _ in 0..20 {
             jobs.start(request("true")).unwrap();
         }
-        assert!(jobs.start(request("true")).is_err());
     }
 
     /// The process group of a test's job, killed however the test ends, so a
@@ -532,18 +522,19 @@ mod tests {
 
     #[test]
     fn full_duplex_and_complete_notification_set() {
+        const CHUNK: usize = 1024 * 1024;
         let mut jobs = Jobs::default();
         let mut req = request("head -c 1048576 /dev/zero; head -c 1048576 /dev/zero >&2; cat");
-        req.input = vec![b'x'; MAX_INPUT];
+        req.input = vec![b'x'; CHUNK];
         let id = jobs.start(req).unwrap();
         let output = wait(&mut jobs, id);
         assert!(output.error.is_none(), "{:?}", output.error);
-        assert_eq!(output.stdout.len(), 2 * MAX_INPUT);
-        assert_eq!(&output.stdout[MAX_INPUT..], vec![b'x'; MAX_INPUT]);
-        assert_eq!(output.stderr.len(), MAX_INPUT);
+        assert_eq!(output.stdout.len(), 2 * CHUNK);
+        assert_eq!(&output.stdout[CHUNK..], vec![b'x'; CHUNK]);
+        assert_eq!(output.stderr.len(), CHUNK);
         jobs.forget(id).unwrap();
         jobs.ready();
-        let ids: Vec<_> = (0..MAX_JOBS)
+        let ids: Vec<_> = (0..20)
             .map(|_| jobs.start(request("true")).unwrap())
             .collect();
         let mut seen = Vec::new();
@@ -559,6 +550,6 @@ mod tests {
         assert_eq!(seen, ids);
         assert!(jobs.ready().is_empty());
         assert!(!jobs.has_ready() || jobs.ready().is_empty());
-        assert_eq!(output.stdout.len(), 2 * MAX_INPUT);
+        assert_eq!(output.stdout.len(), 2 * CHUNK);
     }
 }

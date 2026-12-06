@@ -283,17 +283,6 @@ pub(super) fn open(path: &Path) -> crate::Result<Artifact> {
     decode(read(path).map_err(|e| format!("{}: {e}", path.display()))?)
 }
 
-/// Whether the store's filesystem has room for writing: at least the
-/// smaller of 5% of it and 2 GB free.
-pub(super) fn room(store: &Path) -> bool {
-    let Ok(path) = std::ffi::CString::new(store.as_os_str().as_encoded_bytes()) else { return false };
-    // HOST(via room): reached from the store's entry
-    let Ok(stat) = host::statvfs(&path) else { return false };
-    let free = stat.available * stat.fragment;
-    let size = stat.blocks * stat.fragment;
-    free >= (size / 20).min(2 << 30)
-}
-
 /// STORE's lock, taken as HOW, held until the file is dropped; a `Try`
 /// lock held elsewhere is an error (`WouldBlock`).
 pub(super) fn lock(store: &Path, how: host::Flock) -> std::io::Result<std::fs::File> {
@@ -307,11 +296,8 @@ pub(super) fn lock(store: &Path, how: host::Flock) -> std::io::Result<std::fs::F
 }
 
 /// Publish BYTES as KEY's artifact named by INPUTS: its path, or an error
-/// when the store has no room or cannot be written.
+/// when the store cannot be written.
 pub(super) fn publish(store: &Path, key: &[u8; 32], inputs: &[u8; 32], bytes: &[u8]) -> std::io::Result<PathBuf> {
-    if !room(store) {
-        return Err(std::io::Error::other("no room on the store's filesystem"));
-    }
     let generation = generation(store);
     subdir(store)?;
     let _lock = lock(store, host::Flock::Shared)?;
