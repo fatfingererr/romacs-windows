@@ -1,6 +1,9 @@
 //! Native access to the same annotation substrate as get-char-property.
 use super::*;
 
+mod column_scan;
+use column_scan::ScanEnd;
+
 impl Leaf<'_> {
     /// SANE_TAB_WIDTH of the current buffer.
     pub(crate) fn tab_width(&mut self) -> std::result::Result<usize, Fault> {
@@ -74,61 +77,45 @@ impl Leaf<'_> {
         }
         Value::integer(column as i64).map_err(Fault::Error)
     }
-    /// indent.c scan_for_column toward GOAL on point's line, moving point
-    /// after the character that reaches it (or to the line end). Returns the
-    /// column reached and the absolute byte position and column before the
-    /// last character, with that character.
-    pub fn scan_to_column(&mut self, goal: usize) -> std::result::Result<(usize, usize, usize, Option<char>), Fault> {
-        let rule = self.vm.width_rule().map_err(Fault::Error)?;
-        let (line, _, low, width) = self.line_text()?;
-        let (mut column, mut at) = (0, 0);
-        let (mut prev_at, mut prev_column, mut prev_char) = (0, 0, None);
-        for c in line.chars() {
-            if column >= goal { break; }
-            (prev_at, prev_column, prev_char) = (at, column, Some(c));
-            column += rule.columns(c as u32, column);
-            at += width(c);
-        }
-        self.set_point_byte(low + at)?;
-        Ok((column, low + prev_at, prev_column, prev_char))
-    }
+    /// indent.c `current_column`: a line with hidden or `display` text is
+    /// scanned as `scan_for_column` does; any other is folded in place.
     pub fn native_current_column(&mut self) -> super::super::Out {
+        let (start, plain) = self.column_line(ScanEnd::Point)?;
+        if !plain {
+            let column = self.scan_for_column(ScanEnd::Point, usize::MAX)?.column;
+            return Value::integer(i64::try_from(column).map_err(|_| Fault::Error("column out of range".into()))?).map_err(Fault::Error);
+        }
         let rule = self.vm.width_rule().map_err(Fault::Error)?;
         let stop = self.native_stop();
-        let column = if let Some(column) = self.line_column(&rule, &stop)? {
+        let column = if let Some(column) = self.line_column(start, &rule, &stop)? {
             column
         } else {
             // Stopped for the probe: the poll quits, or, nothing to quit
             // for after all, the line is counted again unpolled.
             self.native_poll()?;
-            self.line_column(&rule, &crate::quit::NativeStop::never())?
+            self.line_column(start, &rule, &crate::quit::NativeStop::never())?
                 .ok_or_else(|| Fault::Error("Column scan stopped without a quit probe".into()))?
         };
         Value::integer(column as i64).map_err(Fault::Error)
     }
-    /// Point's column in its line, its widths folded where the text lies,
-    /// chunk by chunk, STOP asked between chunks: None once it stopped.
+    /// Point's column in its line from byte START, its widths folded where
+    /// the text lies, chunk by chunk, STOP asked between chunks: None once
+    /// it stopped.
     /// Nothing is copied. A raw byte shows as `\NNN`: four columns, like a
     /// C1 control; a unibyte buffer's byte above 127 likewise; another
     /// placeholder as its character (`TextBody::column_code`).
-    fn line_column(&mut self, rule: &crate::width_rule::WidthRule, stop: &crate::quit::NativeStop) -> std::result::Result<Option<usize>, Fault> {
-        use crate::text::Newlines as _;
+    fn line_column(&mut self, start: usize, rule: &crate::width_rule::WidthRule, stop: &crate::quit::NativeStop) -> std::result::Result<Option<usize>, Fault> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
         let mut column = 0;
         match &self.vm.objects[index] {
             crate::data::Object::Buffer(b) => {
-                let (r, point, body) = (b.accessible(), b.point.0, b.body());
-                let start = body.previous_newline(point, r.start.0).map_or(r.start.0, |at| at + 1);
-                let Some(col) = body.column_range(start..point, rule, Some(stop)).map_err(Fault::Error)? else {
+                let Some(col) = b.body().column_range(start..b.point.0, rule, Some(stop)).map_err(Fault::Error)? else {
                     return Ok(None);
                 };
                 column = col;
             }
             crate::data::Object::ByteBuffer(b) => {
-                let (r, point) = (b.restriction.start.0, b.point.0);
-                let text = b.store_text();
-                let start = text.previous_newline(point, r).map_or(r, |at| at + 1);
-                for (slice, _) in text.chunks(start..point).map_err(|_| Fault::Error("index out of range".into()))? {
+                for (slice, _) in b.store_text().chunks(start..b.point.0).map_err(|_| Fault::Error("index out of range".into()))? {
                     let part = match slice {
                         romacs_store::Slice::Utf8(s) => s.as_bytes(),
                         romacs_store::Slice::Raw(raw) | romacs_store::Slice::Verbatim(raw) => raw,

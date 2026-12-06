@@ -63,6 +63,11 @@ impl Leaf<'_> {
                 return Err(Fault::Error("string-width of composed text (the `composition' property) is not implemented".into()));
             }
         }
+        self.uncomposed_width(string, from, to)
+    }
+    /// `string_width` with any `composition` property left unread: the
+    /// characters' own widths, as the display draws composed text.
+    pub(crate) fn uncomposed_width(&mut self, string: Value, from: usize, to: usize) -> super::super::Out {
         let whole = self.vm.str_view(string).expect("string-width takes a string");
         // GNU's `multibyte': fewer characters than bytes, a string holding a
         // character beyond ASCII, the only kind find_automatic_composition reads.
