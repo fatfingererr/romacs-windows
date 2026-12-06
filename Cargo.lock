@@ -3457,7 +3457,6 @@ dependencies = [
  "num_enum",
  "nutype",
  "postcard",
- "proptest",
  "romacs-infra",
  "romacs-logo",
  "romacs-snapshot",
@@ -3474,17 +3473,12 @@ version = "0.1.0"
 dependencies = [
  "arboard",
  "bitflags",
- "bytemuck",
- "cfg-if",
- "cosmic-text",
  "crossbeam-channel",
  "enum-map",
  "enumset",
- "fontdb",
  "image",
  "kurbo",
  "libc",
- "num_enum",
  "png",
  "pollster",
  "raw-window-handle",
@@ -3509,12 +3503,10 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "tracing-subscriber",
- "ttf-parser",
  "wayland-backend",
  "wayland-client",
  "wayland-protocols",
  "wgpu",
- "wgpu-hal",
  "winit",
 ]
 
@@ -3620,7 +3612,6 @@ version = "0.1.0"
 dependencies = [
  "core-foundation",
  "image",
- "libc",
  "pollster",
  "romacs-infra",
  "romacs-renderer-wgpu",
@@ -3630,7 +3621,6 @@ dependencies = [
  "strum",
  "tempfile",
  "wayland-client",
- "wayland-protocols-wlr",
  "wgpu",
  "winit",
  "x11rb",
@@ -3737,7 +3727,6 @@ dependencies = [
  "sha1",
  "tempfile",
  "thiserror 2.0.21",
- "walkdir",
  "webpki-roots 1.0.9",
 ]
 
@@ -3797,7 +3786,6 @@ dependencies = [
  "fontdb",
  "freetype-rs",
  "image",
- "image-extras",
  "jpeg-encoder",
  "kurbo",
  "libc",
@@ -3893,7 +3881,6 @@ dependencies = [
  "libsqlite3-sys",
  "md-5",
  "memchr",
- "memmap2",
  "num-bigint",
  "num-integer",
  "pulldown-cmark",
@@ -3927,7 +3914,6 @@ dependencies = [
  "signal-hook",
  "spellbook",
  "stacker",
- "str_indices",
  "tempfile",
  "tree-sitter",
  "tree-sitter-language",
@@ -3953,7 +3939,6 @@ dependencies = [
  "romacs-display-protocol",
  "romacs-display-runtime",
  "romacs-documents",
- "romacs-face",
  "romacs-font",
  "romacs-grammars",
  "romacs-icon-font",
@@ -4544,12 +4529,6 @@ name = "static_assertions"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
-
-[[package]]
-name = "str_indices"
-version = "0.4.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d08889ec5408683408db66ad89e0e1f93dff55c73a4ccc71c427d5b277ee47e6"
 
 [[package]]
 name = "strict-num"

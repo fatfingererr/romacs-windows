@@ -1,4 +1,2 @@
 platform: MS-Windows build only
 called: lisp/international/mule-cmds.el set-locale-environment
-called: lisp/net/net-utils.el net-utils-run-program
-called: lisp/net/net-utils.el net-utils-run-simple

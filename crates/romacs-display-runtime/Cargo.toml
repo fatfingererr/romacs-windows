@@ -8,19 +8,13 @@ repository.workspace = true
 description = "Rust runtime display engine for Romacs"
 
 [dependencies]
-# Text rendering - Pure Rust stack
-cosmic-text.workspace = true
 rustc-hash.workspace = true
-fontdb.workspace = true
-ttf-parser.workspace = true
 
 # Winit + wgpu backend (always enabled)
 winit.workspace = true
 wgpu.workspace = true
-wgpu-hal.workspace = true
 raw-window-handle.workspace = true
 arboard.workspace = true
-bytemuck.workspace = true
 pollster.workspace = true
 
 # Image decoding (async)
@@ -31,15 +25,12 @@ resvg.workspace = true
 
 # Utilities
 tracing.workspace = true
-tracing-subscriber.workspace = true
 serde_json.workspace = true
 strum.workspace = true
 enumset.workspace = true
 enum-map.workspace = true
-num_enum.workspace = true
 thiserror.workspace = true
 bitflags.workspace = true
-cfg-if.workspace = true
 tempfile.workspace = true
 
 # Thread communication
@@ -63,6 +54,7 @@ browser-testing = ["romacs-renderer-wgpu/test-gpu"]
 romacs-renderer-wgpu = { workspace = true, features = ["test-gpu"] }
 romacs-infra.workspace = true
 png.workspace = true
+tracing-subscriber.workspace = true
 # Pane pictures laid out as an owner lays them out (render_pass/tests/panes_test.rs).
 romacs-layout = { path = "../romacs-layout" }
 romacs-layout-input = { path = "../romacs-layout-input" }
