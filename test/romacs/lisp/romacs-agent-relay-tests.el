@@ -157,7 +157,7 @@
     (should files)
     (should-not (apply #'append (mapcar #'romacs-agent-relay-tests--scan files))))
   (with-temp-buffer
-    (insert-file-contents (locate-library "romacs-agent.el"))
+    (insert-file-contents (locate-library "romacs-agent-relay.el"))
     (goto-char (point-min))
     (should (re-search-forward "^(defun romacs-agent--route-attached\\_>" nil t))
     (goto-char (match-beginning 0))
