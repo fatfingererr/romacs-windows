@@ -275,35 +275,58 @@ Code's notification, another session's message or a task's wakes
         (unless (member output '("" "Compacted"))
           (list (list :type 'status :text output :parent parent))))))
 
+(defconst romacs-agent--claude-task-ends
+  '(("completed" . completed) ("failed" . failed) ("killed" . stopped) ("stopped" . stopped))
+  "The statuses of a Claude Code task's status update that end it, and
+the end each is.")
+
+(defun romacs-agent--claude-task-update (task patch)
+  "The events of task TASK's status update PATCH: moved to the
+background, or ended.  An end is said with :update, for the workers'
+rows: it comes before the task's own notification, which the transcript
+draws with its summary."
+  (when (and task (hash-table-p patch))
+    (let ((end (cdr (assoc (gethash "status" patch) romacs-agent--claude-task-ends))))
+      (delq nil (list (and (eq (gethash "is_backgrounded" patch) t)
+                           (list :type 'task :task task :state 'backgrounded))
+                      (and end (list :type 'task :task task :state end :update t)))))))
+
+(defun romacs-agent--claude-task-says (line)
+  "What LINE, a task's notice, says of it: started (in the background or
+not), what it is doing, or how it ended."
+  (pcase (gethash "subtype" line)
+    ("task_started" (list :state 'started :task (gethash "task_id" line)
+                          :title (romacs-agent--value (gethash "description" line))
+                          :subagent (equal (gethash "task_type" line) "local_agent")
+                          :background (or (eq (gethash "is_backgrounded" line) t)
+                                          (equal (gethash "task_type" line) "local_agent"))))
+    ("task_progress" (append (list :state 'progress
+                                   :activity (or (romacs-agent--value (gethash "last_tool_name" line))
+                                                 (romacs-agent--value (gethash "description" line))))
+                             ;; A subagent's: its live view's, not the transcript's.
+                             (and (romacs-agent--value (gethash "subagent_type" line)) (list :subagent t))))
+    (_ (list :state (pcase (gethash "status" line)
+                      ("completed" 'completed) ("failed" 'failed) (_ 'stopped))
+             :summary (romacs-agent--value (gethash "summary" line))))))
+
 (defun romacs-agent--claude-task (line)
   "LINE, a notice of work the harness runs under a tool call (a subagent,
-or a command), as a `task' event: its tool's :id, then what it says:
-started (in the background or not), what it is doing, moved to the
-background (known by its :task alone), or how it ended.  Work a subagent
-runs is that subagent's: no event."
+or a command), as `task' events: its tool's :id, else its :task, then
+what it says (`romacs-agent--claude-task-says'); a status update moves
+it to the background or ends it (`romacs-agent--claude-task-update').
+A task starts only under a tool.  Work a subagent runs is that
+subagent's: no event."
   (let ((id (romacs-agent--value (gethash "tool_use_id" line)))
-        (patch (gethash "patch" line)))
+        (task (romacs-agent--value (gethash "task_id" line)))
+        (subtype (gethash "subtype" line)))
     (cond
      ((or (romacs-agent--value (gethash "parent_task_id" line))
           (eq (gethash "owned_by_subagent" line) t))
       nil)
-     ((equal (gethash "subtype" line) "task_updated")
-      (when (and (hash-table-p patch) (eq (gethash "is_backgrounded" patch) t))
-        (list (list :type 'task :task (gethash "task_id" line) :state 'backgrounded))))
-     (id
-      (list (append (list :type 'task :id id)
-                  (pcase (gethash "subtype" line)
-                    ("task_started" (list :state 'started :task (gethash "task_id" line)
-                                          :title (romacs-agent--value (gethash "description" line))
-                                          :subagent (equal (gethash "task_type" line) "local_agent")
-                                          :background (or (eq (gethash "is_backgrounded" line) t)
-                                                          (equal (gethash "task_type" line) "local_agent"))))
-                    ("task_progress" (list :state 'progress
-                                           :activity (or (romacs-agent--value (gethash "last_tool_name" line))
-                                                         (romacs-agent--value (gethash "description" line)))))
-                    (_ (list :state (pcase (gethash "status" line)
-                                      ("completed" 'completed) ("failed" 'failed) (_ 'stopped))
-                             :summary (romacs-agent--value (gethash "summary" line)))))))))))
+     ((equal subtype "task_updated") (romacs-agent--claude-task-update task (gethash "patch" line)))
+     ((if (equal subtype "task_started") id (or id task))
+      (list (append (list :type 'task) (if id (list :id id) (list :task task))
+                    (romacs-agent--claude-task-says line)))))))
 
 (defun romacs-agent--claude-mode-refused (state id response)
   "Decode Claude Code's mode refusal RESPONSE for ID and prior driver STATE."

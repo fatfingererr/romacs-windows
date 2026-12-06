@@ -340,10 +340,14 @@ whose row runs it.  A task's event finds its row by it, not by a scan.")
            (plist-put (plist-put row :activity (plist-get event :activity))
                       :time (or (plist-get event :time) (plist-get row :time)))
          row))
+      ;; Ended once: a second notice of its end (its status update, then
+      ;; its notification) leaves it as it ended.
       ((or 'completed 'failed 'stopped)
-       (plist-put (plist-put (plist-put (plist-put row :task nil) :state (romacs-agent-ui--task-state state))
-                            :unseen (eq state 'failed))
-                  :time (or (plist-get event :time) (plist-get row :time))))
+       (if (equal (plist-get row :state) "running")
+           (plist-put (plist-put (plist-put (plist-put row :task nil) :state (romacs-agent-ui--task-state state))
+                                 :unseen (eq state 'failed))
+                      :time (or (plist-get event :time) (plist-get row :time)))
+         row))
       (_ row))))
 
 (defun romacs-agent-ui--track-task (session event)
@@ -385,7 +389,7 @@ When NEXT starts a new turn, discard the rows of finished workers."
     (romacs-agent-ui--children-changed session)))
 
 (defconst romacs-agent-ui--state-statuses
-  '("detached" "attached" "stopped" "supervisor not reachable" "cancelled")
+  '("detached" "attached" "stopped" "asleep" "supervisor not reachable" "cancelled")
   "The `status' events that change what a session's state reads.")
 
 (defun romacs-agent-ui--state-event-p (event)
@@ -417,14 +421,28 @@ row."
     (and (romacs-agent-ui--state-event-p event)
          (progn (romacs-agent-ui--announce session) t))))
 
+(defconst romacs-agent-ui--gone-statuses '("asleep" "stopped")
+  "The `status' events that say this editor stopped a session's harness:
+put to sleep, or ended.  Its supervisor journals no exit then.")
+
+(defun romacs-agent-ui--harness-gone-p (event)
+  "Whether EVENT says its session's harness is gone, and the work it ran
+in the background with it: its exit, a stop here
+\(`romacs-agent-ui--gone-statuses'), or a new run (a resume, a renewal,
+a switch of harness), which the run before it may have left unjournaled."
+  (pcase (plist-get event :type)
+    ((or 'exit 'run) t)
+    ('status (and (member (plist-get event :text) romacs-agent-ui--gone-statuses) t))))
+
 (defun romacs-agent-ui-track-workers (session event)
   "Update SESSION's harness workers from EVENT, for local or remote views."
-  (let ((type (plist-get event :type)))
-    (pcase type
-      ('tool (romacs-agent-ui--track-subagent session event))
-      ('task (romacs-agent-ui--track-task session event))
-      ('input (romacs-agent-ui--end-subagents session t nil nil))
-      ((or 'done 'exit) (romacs-agent-ui--end-subagents session nil (eq type 'exit) (plist-get event :time))))))
+  (pcase (plist-get event :type)
+    ('tool (romacs-agent-ui--track-subagent session event))
+    ('task (romacs-agent-ui--track-task session event))
+    ('input (romacs-agent-ui--end-subagents session t nil nil))
+    ('done (romacs-agent-ui--end-subagents session nil nil (plist-get event :time)))
+    (_ (when (romacs-agent-ui--harness-gone-p event)
+         (romacs-agent-ui--end-subagents session nil t (plist-get event :time))))))
 
 (defun romacs-agent-ui-reset-workers (session)
   "Forget SESSION's worker state before replaying it from a fresh snapshot."
@@ -432,8 +450,19 @@ row."
   (setf (romacs-agent-subagents session) nil)
   (romacs-agent-ui--children-changed session))
 
+(defun romacs-agent-ui--stopped-p (session)
+  "Whether SESSION's harness surely runs no more: nothing attaches it, and
+it ended, never started, or was stopped here (`romacs-agent-stopped')."
+  (and (not (process-live-p (romacs-agent-connection session)))
+       (or (memq (romacs-agent-state session) '(ended unstarted))
+           (romacs-agent-stopped session))))
+
 (defun romacs-agent-ui--restore-workers (session _manifest)
-  "Refresh the worker rows of SESSION, now that its saved state is loaded."
+  "Refresh the worker rows of SESSION, now that its saved state is loaded.
+Its harness gone (`romacs-agent-ui--stopped-p'), what it still ran ended
+with it.  One a supervisor still runs keeps its workers."
+  (when (and (romacs-agent-subagents session) (romacs-agent-ui--stopped-p session))
+    (romacs-agent-ui--end-subagents session nil t nil))
   (romacs-agent-ui--children-changed session)
   (romacs-agent-ui--parent-changed session))
 

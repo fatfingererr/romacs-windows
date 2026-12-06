@@ -1053,6 +1053,24 @@ them inherits."
                             (romacs-agent-log-tests--transcript)))
     (should-not (romacs-agent-log--block "b"))))
 
+(ert-deftest romacs-agent-log-a-task-ends-once-with-its-summary ()
+  ;; Its status update ends its row, not its call: its notification after
+  ;; it, by its task alone, says how it ended, once, with its summary.
+  (romacs-agent-log-tests--with
+    (draw :type 'tool :state 'started :id "b" :name "Bash" :input (romacs-agent-log-tests--input "command" "sleep 60"))
+    (draw :type 'task :id "b" :state 'started :task "t1" :background t)
+    (draw :type 'tool :state 'completed :id "b" :output "Running in the background")
+    (draw :type 'task :task "t1" :state 'completed :update t)
+    (should (romacs-agent-log--block "b"))
+    (draw :type 'task :task "t1" :state 'completed :summary "slept")
+    (let ((transcript (romacs-agent-log-tests--transcript)))
+      (should (string-match-p "Running in the background\n│ · completed: slept\n" transcript))
+      (should (= (how-many "completed" (point-min) romacs-agent-log--end) 1)))
+    (should-not (romacs-agent-log--block "b"))
+    ;; A subagent's progress, known by its task alone, is its live view's.
+    (draw :type 'task :task "a1" :state 'progress :activity "Bash" :subagent t)
+    (should-not (string-search "now: Bash" (romacs-agent-log-tests--transcript)))))
+
 (ert-deftest romacs-agent-log-a-call-shows-its-input-as-it-ended ()
   (romacs-agent-log-tests--with
     (draw :type 'tool :state 'started :id "w" :name "WebSearch" :input (romacs-agent-log-tests--input))

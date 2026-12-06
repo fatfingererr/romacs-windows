@@ -1662,7 +1662,9 @@ on RET."
                       (romacs-agent-log--flush block)
                     (romacs-agent-log--close-stream)))
     ('tool (romacs-agent-log--tool event))
-    ('task (romacs-agent-log--task session event))
+    ;; A task's status update ending it is its row's: its notification,
+    ;; next, draws its end and summary under its call.
+    ('task (unless (plist-get event :update) (romacs-agent-log--task session event)))
     ('tool-output (romacs-agent-log--tool-output event))
     ('approval (romacs-agent-log--ask session event))
     ;; Who answered: said, the block settled once its answer is written.

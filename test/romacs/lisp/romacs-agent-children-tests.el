@@ -33,6 +33,8 @@
                    (puthash (romacs-agent-id session) session romacs-agent--sessions)
                    (romacs-agent--index session)
                    session)))
+       ;; A test of `parent' alone makes no child.
+       (ignore #'child)
        ,@body)))
 
 (defun romacs-agent-children-tests--summary (parent)
@@ -229,15 +231,67 @@
     (should-not (funcall line "{\"type\":\"system\",\"subtype\":\"task_started\",\"task_id\":\"b2\",\"tool_use_id\":\"t5\",\"parent_task_id\":\"a1\",\"owned_by_subagent\":true}"))
     (should (equal (funcall line "{\"type\":\"system\",\"subtype\":\"task_updated\",\"task_id\":\"b3\",\"patch\":{\"is_backgrounded\":true}}")
                    '((:type task :task "b3" :state backgrounded))))
-    (should-not (funcall line "{\"type\":\"system\",\"subtype\":\"task_updated\",\"task_id\":\"b3\",\"patch\":{\"status\":\"completed\"}}"))
+    ;; Its status update ending it ends its row (:update), before its
+    ;; notification; one that says it runs is no end.
+    (dolist (status '(("completed" . completed) ("failed" . failed) ("killed" . stopped) ("stopped" . stopped)))
+      (should (equal (funcall line (format "{\"type\":\"system\",\"subtype\":\"task_updated\",\"task_id\":\"b3\",\"patch\":{\"status\":\"%s\",\"end_time\":1}}" (car status)))
+                     `((:type task :task "b3" :state ,(cdr status) :update t)))))
+    (should-not (funcall line "{\"type\":\"system\",\"subtype\":\"task_updated\",\"task_id\":\"b3\",\"patch\":{\"status\":\"running\"}}"))
     (should (equal (funcall line "{\"type\":\"system\",\"subtype\":\"task_progress\",\"task_id\":\"a1\",\"tool_use_id\":\"t1\",\"description\":\"Reading\",\"last_tool_name\":\"Read\"}")
                    '((:type task :id "t1" :state progress :activity "Read"))))
     (should (equal (funcall line "{\"type\":\"system\",\"subtype\":\"task_notification\",\"task_id\":\"a1\",\"tool_use_id\":\"t1\",\"status\":\"completed\",\"summary\":\"Read it\"}")
                    '((:type task :id "t1" :state completed :summary "Read it"))))
     (should (eq (plist-get (car (funcall line "{\"type\":\"system\",\"subtype\":\"task_notification\",\"tool_use_id\":\"t1\",\"status\":\"killed\"}")) :state)
                 'stopped))
+    ;; Its tool not said: known by its task.
+    (should (equal (funcall line "{\"type\":\"system\",\"subtype\":\"task_notification\",\"task_id\":\"a1\",\"tool_use_id\":null,\"status\":\"stopped\",\"summary\":\"Stopped\"}")
+                   '((:type task :task "a1" :state stopped :summary "Stopped"))))
+    (should (equal (funcall line "{\"type\":\"system\",\"subtype\":\"task_progress\",\"task_id\":\"a1\",\"description\":\"Reading\"}")
+                   '((:type task :task "a1" :state progress :activity "Reading"))))
+    (should (equal (funcall line "{\"type\":\"system\",\"subtype\":\"task_progress\",\"task_id\":\"a1\",\"subagent_type\":\"fork\",\"description\":\"Running\",\"last_tool_name\":\"Bash\"}")
+                   '((:type task :task "a1" :state progress :activity "Bash" :subagent t))))
     ;; No tool to hang it on: nothing.
     (should-not (funcall line "{\"type\":\"system\",\"subtype\":\"task_started\",\"task_id\":\"a1\"}"))))
+
+(defun romacs-agent-children-tests--claude (session &rest lines)
+  "Follow Claude Code's LINES, JSON, in SESSION's workers."
+  (dolist (json lines)
+    (dolist (event (romacs-agent--claude-events session (json-parse-string json)))
+      (romacs-agent-ui-track-workers session event))))
+
+(ert-deftest romacs-agent-children-a-claude-task-ends-once ()
+  ;; Its status update, then its notification, by its tool or by its task
+  ;; alone: the row ends at the first and stays as it ended.
+  (dolist (notification '("{\"type\":\"system\",\"subtype\":\"task_notification\",\"task_id\":\"b1\",\"tool_use_id\":\"t9\",\"status\":\"failed\",\"summary\":\"late\"}"
+                          "{\"type\":\"system\",\"subtype\":\"task_notification\",\"task_id\":\"b1\",\"status\":\"failed\",\"summary\":\"late\"}"))
+    (romacs-agent-children-tests--with
+      (romacs-agent-children-tests--claude
+       parent "{\"type\":\"system\",\"subtype\":\"task_started\",\"task_id\":\"b1\",\"tool_use_id\":\"t9\",\"description\":\"make\",\"task_type\":\"local_bash\"}"
+       "{\"type\":\"system\",\"subtype\":\"task_updated\",\"task_id\":\"b1\",\"patch\":{\"is_backgrounded\":true}}"
+       "{\"type\":\"system\",\"subtype\":\"task_updated\",\"task_id\":\"b1\",\"patch\":{\"status\":\"completed\",\"end_time\":1}}")
+      (let ((ended (romacs-agent-ui-worker parent "t9")))
+        (should (equal (plist-get ended :state) "completed"))
+        (should-not (plist-get ended :task))
+        (romacs-agent-children-tests--claude parent notification)
+        (should (equal (romacs-agent-ui-worker parent "t9") ended)))
+      (when romacs-agent-ui--children-timer (cancel-timer romacs-agent-ui--children-timer)))))
+
+(ert-deftest romacs-agent-children-a-notification-by-its-task-ends-it ()
+  ;; Its notification first, its tool not said: its row ends by its task,
+  ;; and the update after it is none.
+  (romacs-agent-children-tests--with
+    (romacs-agent-children-tests--claude
+     parent "{\"type\":\"system\",\"subtype\":\"task_started\",\"task_id\":\"b1\",\"tool_use_id\":\"t9\",\"description\":\"watch\",\"is_backgrounded\":true}"
+     "{\"type\":\"system\",\"subtype\":\"task_progress\",\"task_id\":\"b1\",\"description\":\"polling\"}")
+    (should (equal (plist-get (romacs-agent-ui-worker parent "t9") :activity) "polling"))
+    (romacs-agent-children-tests--claude
+     parent "{\"type\":\"system\",\"subtype\":\"task_notification\",\"task_id\":\"b1\",\"status\":\"completed\",\"summary\":\"seen\"}")
+    (let ((ended (romacs-agent-ui-worker parent "t9")))
+      (should (equal (plist-get ended :state) "completed"))
+      (romacs-agent-children-tests--claude
+       parent "{\"type\":\"system\",\"subtype\":\"task_updated\",\"task_id\":\"b1\",\"patch\":{\"status\":\"killed\"}}")
+      (should (equal (romacs-agent-ui-worker parent "t9") ended)))
+    (when romacs-agent-ui--children-timer (cancel-timer romacs-agent-ui--children-timer))))
 
 (ert-deftest romacs-agent-children-a-task-ends-with-its-harness ()
   (romacs-agent-children-tests--with
@@ -285,6 +339,89 @@
           (should (zerop (hash-table-count (romacs-agent-streamed parent))))
           (should-not (romacs-agent-ui-worker parent "bg")))
       (when romacs-agent-ui--children-timer (cancel-timer romacs-agent-ui--children-timer)))))
+
+;; A harness this editor stopped, put to sleep or replaced journals no
+;; exit: what it ran in the background ended with it all the same.
+
+(defun romacs-agent-children-tests--background (session)
+  "Start a command in SESSION's background; its rows made, return its key."
+  (romacs-agent-ui-track-workers session '(:type task :id "t9" :state started :task "b1" :title "make" :background t))
+  (romacs-agent-ui--flush-rows (list session))
+  (romacs-agent-ui--state-key session))
+
+(ert-deftest romacs-agent-children-a-stopped-harness-ends-its-work ()
+  (dolist (event '((:type status :text "asleep") (:type status :text "stopped")
+                   (:type run) (:type run :harness agy)))
+    (romacs-agent-children-tests--with
+      (let ((session (child 'idle)))
+        (setf (romacs-agent-state parent) 'idle)
+        (should (eq (romacs-agent-children-tests--background session) 'waiting))
+        (should (gethash parent romacs-agent-ui--children-changed))
+        (romacs-agent-ui--flush-rows (list parent))
+        (should (eq (romacs-agent-ui--state-key parent) 'waiting))
+        (clrhash romacs-agent-ui--children-changed)
+        (should (romacs-agent-ui--track-children session event))
+        (should (equal (plist-get (romacs-agent-ui-worker session "t9") :state) "cancelled"))
+        (clrhash romacs-agent-ui--children-changed)
+        ;; Its rows made again: no longer waiting, and its parent told,
+        ;; whose own rows, made again, wait no more.
+        (romacs-agent-ui--flush-rows (list session))
+        (should (eq (romacs-agent-ui--state-key session) 'idle))
+        (should (gethash parent romacs-agent-ui--children-changed))
+        (romacs-agent-ui--flush-rows (list parent))
+        (should (eq (romacs-agent-ui--state-key parent) 'idle)))
+      (when romacs-agent-ui--children-timer (cancel-timer romacs-agent-ui--children-timer)))))
+
+(ert-deftest romacs-agent-children-a-lost-attachment-keeps-the-work ()
+  ;; Detached, its supervisor may run on: its work goes on with it.
+  (dolist (text '("detached" "supervisor not reachable"))
+    (romacs-agent-children-tests--with
+      (romacs-agent-children-tests--background parent)
+      (romacs-agent-ui--track-children parent (list :type 'status :text text))
+      (should (equal (plist-get (romacs-agent-ui-worker parent "t9") :state) "running"))
+      (when romacs-agent-ui--children-timer (cancel-timer romacs-agent-ui--children-timer)))))
+
+(ert-deftest romacs-agent-children-a-stop-unattached-ends-its-work ()
+  ;; Stopped with nothing attached, no sentinel says so: the stop does,
+  ;; and the work ends.
+  (romacs-agent-children-tests--with
+    (let ((root (make-temp-file "romacs-children-stop-" t))
+          (romacs-agent-event-functions (list #'romacs-agent-ui--on-event)))
+      (unwind-protect
+          (cl-letf (((symbol-function 'call-process) (lambda (&rest _) 0))
+                    ((symbol-function 'romacs-agent-watch-stop) #'ignore))
+            (setf (romacs-agent-state parent) 'detached (romacs-agent-dir parent) root)
+            (romacs-agent-children-tests--background parent)
+            (romacs-agent-stop parent)
+            (should (eq (romacs-agent-state parent) 'ended))
+            (should (equal (plist-get (romacs-agent-ui-worker parent "t9") :state) "cancelled")))
+        (when romacs-agent-ui--children-timer (cancel-timer romacs-agent-ui--children-timer))
+        (delete-directory root t)))))
+
+(ert-deftest romacs-agent-children-a-restore-ends-a-stopped-harness-work ()
+  ;; Loaded with its harness gone, its work is over; one attached, or
+  ;; detached with its supervisor perhaps running, keeps it.
+  (let ((process (make-process :name "romacs-children-attached" :command '("cat") :noquery t)))
+    (unwind-protect
+        (dolist (case `((ended nil nil "cancelled") (unstarted nil nil "cancelled")
+                        (idle reaped nil "cancelled") (idle t nil "cancelled")
+                        (detached nil nil "running") (running nil ,process "running")
+                        (detached t ,process "running")))
+          (romacs-agent-children-tests--with
+            (let ((root (make-temp-file "romacs-children-restore-" t)))
+              (unwind-protect
+                  (pcase-let ((`(,state ,stopped ,connection ,shown) case))
+                    (setf (romacs-agent-state parent) state (romacs-agent-dir parent) root
+                          (romacs-agent-connection parent) connection)
+                    (when stopped (romacs-agent--set-stopped parent stopped))
+                    (romacs-agent-children-tests--background parent)
+                    (romacs-agent-ui--restore-workers parent nil)
+                    (should (equal (plist-get (romacs-agent-ui-worker parent "t9") :state) shown))
+                    (romacs-agent-ui--flush-rows (list parent))
+                    (unless (equal shown "running") (should-not (eq (romacs-agent-ui--state-key parent) 'waiting))))
+                (when romacs-agent-ui--children-timer (cancel-timer romacs-agent-ui--children-timer))
+                (delete-directory root t)))))
+      (delete-process process))))
 
 ;; Past nine workers, and glyphs for states.
 

@@ -188,6 +188,7 @@ raised: each sent field as it held it, the last of them marked :last."
         (list :type 'tool :id "t1" :state 'failed :output "no")
         (list :type 'task :id "k" :task "k1" :state 'progress :background t :activity "reading" :summary "s" :title "T")
         (list :type 'task :id "k" :state 'backgrounded)
+        (list :type 'task :task "k1" :state 'completed :update t)
         (list :type 'done :text "ok" :error t :limit 'model :interrupted t :duration 1.5 :cost 0.25 :reason "cut")
         (list :type 'done :text "ok" :limit t)
         (list :type 'selection :from '(:model "m" :effort nil :provider "claude") :to '(:model nil :effort "high" :provider "codex"))
