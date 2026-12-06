@@ -35,6 +35,7 @@
     (compacted text)
     (usage context-used)
     (plan text)
+    (attachments id (attachments attachments) (compare list))
     (selection (from list) (to list))
     (renewed why from to brief)
     (forked from title seq-from turns after)
@@ -179,11 +180,21 @@ a vector of objects, those of a type not sent left out."
         ((vectorp value) (mapcar #'romacs-agent-wire--lisp value))
         (t value)))
 
+(defun romacs-agent-wire--attachments (value)
+  "Decode a wire attachments array into plists with symbol `:kind'."
+  (mapcar (lambda (item)
+            (let ((plist (romacs-agent-wire--lisp item)))
+              (when (stringp (plist-get plist :kind))
+                (setq plist (plist-put plist :kind (intern (plist-get plist :kind)))))
+              plist))
+          value))
+
 (defun romacs-agent-wire--decoded (value kind)
   "VALUE, a field of KIND (`romacs-agent-wire-events') as JSON parses it
 \(null and false `:null' and `:false'), as the event raised held it."
   (cond ((memq value '(:null :false)) nil)
         ((eq kind 'symbol) (if (stringp value) (intern value) value))
+        ((eq kind 'attachments) (and (vectorp value) (romacs-agent-wire--attachments value)))
         ((eq kind 'list) (romacs-agent-wire--lisp value))
         (t value)))
 

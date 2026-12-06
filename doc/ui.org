@@ -1,0 +1,335 @@
+#+title: Romacs UI/UX Language
+
+Romacs's interface is built around one idea: *calm, legible, keyboard-first
+surfaces over a steady workspace*.  Every pane, menu, toast, and floating input
+speaks the same visual and interaction language across every theme — dark,
+light, low-contrast, or high-contrast — with one mechanism per job.
+
+* Principles
+
+** Workspace-buffer purity
+
+Read-only views — agent transcripts, Gnosis study cards, dashboards, lists
+(=romacs-list-mode=), and foldable section buffers (=romacs-sections-mode=) —
+stay pure.  They do not embed ad-hoc editable prompt regions at the bottom of a
+read-only buffer, nor do they split the user's window layout just to ask a
+question or collect an answer.
+
+Transient interaction (key menus, completion palettes, inline eval chips,
+key-hint strips, side drawers, and window-anchored inputs) lives in child-frame
+layers (=lisp/ui/romacs-layer.el=).  Showing, growing, collapsing, or
+dismissing a layer never splits, resizes, or shifts root-frame windows, and
+never perturbs a terminal PTY's dimensions.
+
+** Native text first
+
+An interface in Romacs is propertized text, real keymaps, and modes — never a
+plain-text dump and never a shadow key registry divorced from the buffer's
+keymap.  Formatting and geometry are pure functions from state to strings or
+rectangles; imperative shells apply buffer writes and child-frame updates at
+batch boundaries.
+
+* The 7+1 floating surface taxonomy
+
+All floating layers share =lisp/ui/romacs-layer.el= for child-frame lifecycle,
+root-frame clamping, glass parameters, and display tables.  Floating surfaces
+are classified into seven non-focusing menu kinds owned by =romacs-popup-look=
+(=lisp/ui/romacs-popup.el=) plus one window-anchored, focusable =input= kind
+owned by =romacs-input= directly over =romacs-layer.el= (so the 1,499-line
+=romacs-popup.el= stays non-focusing and does not grow, while =input= frames
+still carry =(romacs-popup-kind . input)= for uniform introspection):
+
+| Kind    | Role                                             | Placement                     | Radius / Pad | Focus                                |
+|---------+--------------------------------------------------+-------------------------------+--------------+--------------------------------------|
+| =panel=   | Modal key menu (=keymap-popup=, =which-key= pages)   | Centred above status bar      | 8 / 10 px    | No (caller's active keymap)          |
+| =palette= | Centred prompt or picker (=romacs-complete=, ask)  | Centred or explicit pixel top | 8 / 10 px    | No (minibuffer or =take-keys=)         |
+| =cursor=  | Short inline chip after point (=romacs-eval-chip=) | =(at WINDOW POS)=               | 6 / 4 px     | No                                   |
+| =hints=   | Transient-map keys or search matches             | =(window-bottom WINDOW)=        | 6 / 4 px     | No                                   |
+| =card=    | Content-sized anchored card (prefix card, cal)   | Explicit pixel corner/anchor  | 8 / 12 px    | No (optional =take-keys=)              |
+| =viewer=  | Centred media or file preview (=romacs-attach=)    | Centred on root frame         | 10 / 12 px   | No (=take-keys=)                       |
+| =drawer=  | Full-height docked side panel                    | =(drawer left|right)=           | 10 / 12 px   | No (=take-keys=)                       |
+| =input=   | Window-anchored text prompt or composer (+ pill) | =(window-bottom-center WINDOW)= | 10 / 10 (8)  | Yes when open; no when collapsed pill |
+
+Frame-level chrome sits outside the 7+1 table: pane gaps, rounded corners,
+focus edge, and inactive dimming (=lisp/ui/romacs-chrome.el=), the single
+shared status bar (=lisp/ui/romacs-mode-line.el=), and top-right message toasts
+(=romacs-layer-toast=).
+
+* Visual and interaction invariants
+
+Every Romacs UI surface holds to seven invariants:
+
+1. *Theme face roles only — zero raw hex.*  Surfaces inherit semantic faces
+   (=romacs-layer-glass=, =romacs-layer-glow=, =romacs-popup-*=,
+   =romacs-layer-selection=, =help-key-binding=, =shadow=, =success=, =warning=,
+   =error=).  Elevated input cards derive =romacs-input-surface= on
+   =romacs-chrome-faces-functions= (lifted toward foreground on dark themes,
+   toward white on light themes so a floating card never reads as sunken).
+   Foreground faces drawn on =romacs-input-surface= (=romacs-input-key=,
+   =romacs-input-badge=, =romacs-input-hint=) compute their contrast floor
+   against =romacs-input-surface='s realized background via
+   =romacs-color-legible= (4.5:1 for keys and badges, 3.0:1 for dim hints),
+   never assuming =romacs-popup='s darker glass background.
+2. *Live key hints only.*  UI text names commands, never literal keys.
+   Headers, footers, empty states, and pills resolve keys live from the active
+   keymaps via =romacs-key-hints= or =romacs-key-hint= (=lisp/ui/romacs-key-hint.el=),
+   dropping unbound commands gracefully and normalising =<escape>= to =ESC=.
+   Keys on input glass use =romacs-input-key=; labels use =romacs-input-hint=.
+   Mode-only commands declare =(interactive nil MODE)=.
+3. *Zero window-layout jump.*  Opening, resizing while typing, collapsing to a
+   pill, or dismissing a surface never changes =window-edges= of any root-frame
+   window.  Window-anchored inputs clamp *both* width and height to their
+   owning window's text rectangle (minus insets and borders) so a tall draft
+   in a short lower split never bleeds across the split above it.  The sole
+   exception is an already-open single-line prompt whose anchor shrinks to
+   =:too-small=: it drops its header and clamps 1 editable row to the anchor's
+   root frame so in-progress typed text stays visible instead of discarding
+   work mid-answer.
+4. *Consistent dismissal.*  Both =ESC= (=<escape>=) and =C-g= dismiss or cancel
+   every floating surface.  Where hints show the dismiss key, bind =C-g= to a
+   separate delegating command so =romacs-key-hints= displays =ESC= instead of
+   preferring the shorter =C-g=.  Single-line prompts signal =quit= on cancel
+   (matching =read-string=); multi-line composers hide and collapse to a draft
+   pill when non-empty.
+5. *Clean focus return.*  Non-input popups never steal focus.  An =input= layer
+   takes focus on open (=no-accept-focus nil=, =no-focus-on-map nil=,
+   =cursor-type bar=) and restores focus on close *only* when the input frame
+   still owns focus (or the caller explicitly requests return) — never
+   stealing focus if the user already switched elsewhere — and selects the
+   anchor window only if it is still live and still displays the owner buffer.
+6. *Multi-frame window tracking and teardown.*  Window-anchored surfaces
+   derive their parent frame, character metrics, and clamp bounds from the
+   validated anchor window's top-level frame, never =(selected-frame)=, and
+   hide or destroy their stored frame independently of frame selection.  They
+   follow =window-configuration-change-hook= and =window-size-change-functions=,
+   skip no-op resizes when geometry and rim are unchanged, keep global hooks
+   installed while any live session needs tracking (visible input, visible
+   pill, or hidden session with a pending pill to restore when its owner
+   re-enters a window), and tear down cleanly on owner =kill-buffer-hook=.
+7. *Graceful fallback.*  With =romacs-layer-glass= nil, multi-line composers
+   render as GNU's square 1px child frame, while single-line
+   =romacs-input-read-string= falls back directly to GNU =read-string=.  In
+   =--batch= or non-graphic displays, =romacs-input-read-string= falls back to
+   =read-string= (preserving input-method inheritance and history), and
+   multi-line sessions keep their companion buffer alive without creating child
+   frames so ERT suites run headlessly.
+
+* Shared floating input primitive (=romacs-input=)
+
+=lisp/ui/romacs-input.el= is the single owner for window-anchored floating
+inputs.  It builds directly on =lisp/ui/romacs-layer.el= and requires only
+three minimal, general improvements there (and *zero* additions to the
+1,499-line =lisp/ui/romacs-popup.el=):
+
+- *Anchor-root authority:* =romacs-layer-show= accepts optional =:root= and
+  derives it automatically from =WINDOW='s top-level ancestor for every
+  window-bearing placement (=(at WINDOW POS)=, =(window-bottom WINDOW ...)=,
+  and =(window-bottom-center WINDOW ...)=), so frame lookup, creation,
+  metrics, and clamping never depend on =(selected-frame)=;
+  =romacs-layer-hide= hides the buffer's stored frame regardless of selection.
+- *Pre-placement frame parameters:* =romacs-layer-show= accepts optional
+  =:parameters= (applied via =modify-frame-parameters= after obtaining or
+  reusing the frame and *before* reading =child-frame-border-width=, placing,
+  sizing, or calling =make-frame-visible=), so focusable =input= frames
+  (=no-accept-focus nil=, =no-focus-on-map nil=, =cursor-type bar=,
+  =(romacs-popup-kind . input)=, glass padding, and rim/glow) are configured
+  before sizing and first map, including on frame reuse.
+- *Lazy text sizing:* =romacs-layer-show= skips =romacs-layer--text-size= when
+  both =:columns= and =:lines= are supplied, keeping refits bounded even on
+  large drafts.
+- *Window-bottom-center placement:* add =(window-bottom-center WINDOW [SIDE [BOTTOM]])=
+  to =romacs-layer--placement=, centring horizontally inside =WINDOW='s text
+  rectangle, =BOTTOM= pixels above its bottom edge, clamping *both* width and
+  height inside =WINDOW='s text rectangle (and inside the anchor's root frame).
+
+** Faces and options
+
+- =romacs-input-floating= (defcustom, default =t=): master toggle for floating
+  glass inputs on graphic displays.
+- =romacs-input-surface= (face, inherits =romacs-layer-glass=): lifted glass
+  card background, recomputed on =romacs-chrome-faces-functions= for both dark
+  and light themes.
+- =romacs-input-header= (face, inherits =(romacs-popup-title romacs-input-surface)=):
+  seamless 1-line header band inside the floating input.
+- =romacs-input-key= (face, inherits =romacs-popup-key=): key-hint face
+  floored to >= 4.5:1 against =romacs-input-surface='s realized background.
+- =romacs-input-badge= (face, inherits =romacs-input-key=): active input-method
+  or mode badge in the header.
+- =romacs-input-hint= (face, inherits =romacs-popup-also=): dimmed labels and
+  separators floored to >= 3.0:1 against =romacs-input-surface=.
+- =romacs-input-placeholder= (face, inherits =(shadow italic)=): dimmed empty
+  placeholder overlay.
+- =romacs-input-pill= (face, inherits =(romacs-popup-title italic)=): primary
+  text of a collapsed 1-line floating pill.
+
+** Pure core helpers
+
+Layout and formatting helpers are pure (no frame or window mutation) and
+unit-tested in batch; internal line-scanning helpers stay private:
+
+- =(romacs-input-active-p &optional require-glass)= — non-nil when
+  =romacs-input-floating=, =(not noninteractive)=, =(display-graphic-p)=, and
+  (when =REQUIRE-GLASS= is non-nil) =romacs-layer-glass= hold.
+- =(romacs-input-geometry window-width window-height char-width char-height border text min-lines max-lines &key min-columns max-columns side-inset bottom-inset top-inset header-lines extra-lines-fn)= —
+  fits *both* width and height to the owner window's text rectangle first,
+  then counts wrapped rows up to the effective row limit (stopping a logical
+  line scan as soon as the row cutoff is reached, honouring string =display=
+  properties and optional =EXTRA-LINES-FN=, and accounting for margins plus the
+  fringeless continuation column).  Returns a plist
+  =(:columns COLS :lines TOTAL :body BODY :header HEADER :fits FITS :too-small SMALL)=
+  where =:too-small= is non-nil when the window cannot fit even 1 editable row
+  inside its insets (and drops the header when only 1 total row fits).
+- =(romacs-input-format-hints commands &optional max-cols separator)= — builds
+  a live key-hint string via =romacs-key-hints=, painting keys in
+  =romacs-input-key= and normalising =<escape>= to =ESC=.
+- =(romacs-input-format-header left right width)= — joins truncated =LEFT= and
+  right-aligned =RIGHT= (using =(space :align-to (- right ...))=) into a 1-line
+  band of =WIDTH= columns.
+- =(romacs-input-should-return-focus-p return-focus selected-frame input-frame)= —
+  pure predicate deciding whether hiding restores focus to the owner window.
+
+** Mode 1: Single-line prompt (=romacs-input-read-string=)
+
+Synchronous blocking prompt for short answers (Gnosis basic, cloze,
+image-occlusion, model-name, native review, and quick editor prompts):
+
+#+begin_src emacs-lisp
+(cl-defun romacs-input-read-string
+    (prompt &key initial history default inherit-input-method
+            input-method window placeholder title rim hints
+            (min-columns 36) (max-columns 68) (max-lines 3))
+  ...)
+#+end_src
+
+Contract:
+- *Fallback:* When =(not (romacs-input-active-p t))= (i.e. =--batch=,
+  non-graphic, =romacs-input-floating= nil, or =romacs-layer-glass= nil), or
+  when the resolved anchor window is too small (=:too-small= in
+  =romacs-input-geometry=), temporarily activates =INPUT-METHOD= in the
+  invoking buffer if given (restoring via =unwind-protect=) and delegates
+  directly to =(read-string prompt initial history default (or inherit-input-method (and input-method t)))=.
+- *Graphic path & input methods:* Anchors a focusable =input= child frame
+  (carrying =(romacs-popup-kind . input)=, =no-accept-focus nil=,
+  =no-focus-on-map nil=, =cursor-type bar=, and explicit header-inclusive
+  =:max-lines=) at =(window-bottom-center WINDOW 16 22)=.  Inside the child
+  input buffer before reading, activates =INPUT-METHOD= when given, or
+  activates the invoking buffer's =current-input-method= when
+  =INHERIT-INPUT-METHOD= is non-nil (never mutating the invoking buffer's own
+  input method on the graphic path).
+- *Header & live input-method badge:* Shows =TITLE= (default =PROMPT= trimmed
+  of trailing =:=), a live input-method badge (=current-input-method-title= or
+  =current-input-method=) when active, and right-aligned live key hints
+  (=RET submit  ESC cancel= by default, customisable via =HINTS=).  Because
+  =input-method-deactivate-hook= runs *before* =current-input-method= is
+  cleared (=lisp/international/mule-cmds.el=), the deactivation hook passes
+  an explicit inactive state (or refreshes post-command) so the badge clears
+  immediately on =C-\=.
+- *Editing & keys (=romacs-input-mode-map=):*
+  - =RET= (=romacs-input-submit=): exits its own recursive edit, pushes
+    non-empty text to =HISTORY= unless =history-add-new-input= is nil.
+    =:default= accepts =nil=, a string, or a list of strings (matching GNU
+    =read-string=); submitting empty text returns =(car default)= when
+    =default= is a cons, =default= when it is a string, else =""=, identical
+    on both graphic and fallback paths.
+  - =<escape>= (=romacs-input-cancel=) and =C-g= (=romacs-input-quit=): cancel
+    the read and signal =quit=.
+  - =M-p= / =M-n= (=romacs-input-history-previous= / =romacs-input-history-next=):
+    step through =HISTORY= preserving the unsent draft.
+  - =C-\= (=toggle-input-method=): toggles input method and updates the badge.
+- *Ownership, resize, and teardown:* Refits automatically as text wraps up to
+  the window-clamped =MAX-LINES= or as =WINDOW= resizes; if an already-open
+  prompt's anchor window shrinks to =:too-small=, it invokes the single-line
+  emergency exception above (dropping the header and clamping 1 editable row
+  inside the anchor's root frame so typed text stays visible and editable).
+  On owner buffer kill, anchor window deletion, or anchor window switching to
+  another buffer, the read cancels cleanly without unwinding out of an
+  in-flight =kill-buffer= or aborting any unrelated nested prompt, and signals
+  =quit= once control returns to its own command loop.  On every exit (submit,
+  cancel, quit, or error), teardown hides or destroys the stored child frame
+  independently of frame selection, removes read-scoped hooks and timers, and
+  restores focus *only* when the input frame still owns focus (selecting
+  =WINDOW= only if still live and displaying the owner buffer).
+
+** Mode 2: Multi-line collapsible-pill session (=romacs-input-session=)
+
+Reusable handle for persistent companion-buffer composers (agent chat composer,
+long-form Gnosis =agent-eval= responses):
+
+#+begin_src emacs-lisp
+(cl-defun romacs-input-create
+    (&key owner buffer (min-lines 1) (max-lines 10)
+          (align 'center) (side-inset 16) (bottom-inset 22)
+          header-fn rim-fn pill-fn extra-lines-fn
+          placeholder on-pill-click)
+  ...)
+#+end_src
+
+Operations on a =romacs-input-session= struct:
+- =(romacs-input-open session &optional window initial-text)= — fits and shows
+  =SESSION='s companion =BUFFER= over =WINDOW= (or resolved owner window) with
+  focusable =input= parameters and header-inclusive =:max-lines=, hides any
+  active pill, ensures window tracking is active, focuses the child frame, and
+  optionally inserts =INITIAL-TEXT=.
+- =(romacs-input-fit session &optional window force)= — computes window-clamped
+  geometry via =romacs-input-geometry=.  If an open composer's anchor window
+  shrinks to =:too-small=, hides the input frame (returning focus only if it
+  held focus), marks =SESSION= suspended-for-room while preserving the
+  companion buffer and typed text intact, and keeps =SESSION= tracked to
+  restore once room returns (even if =PILL-FN= returns =nil=), then calls
+  =romacs-input-sync-pill=.  Otherwise clears any suspended-for-room state,
+  skips no-op resizes when anchor edges, size, and rim are unchanged (unless
+  =FORCE=), shows the layer with =:parameters= over the anchor window's root
+  frame, refreshes header and rim, and keeps =point-min= visible when =:fits=
+  holds.
+- =(romacs-input-hide session &optional return-focus)= — hides the session's
+  stored input frame regardless of frame selection, returns focus to the anchor
+  window's root frame only when =romacs-input-should-return-focus-p= holds (and
+  selects the anchor window only if still live and displaying =OWNER=), and
+  synchronises the collapsed pill via =romacs-input-sync-pill=.
+- =(romacs-input-sync-pill session &optional window)= — invokes =PILL-FN=
+  (returning =nil=, a label string, or =(LABEL . RIM-FACE)=).  When non-nil and
+  the input is hidden: if =OWNER= is visible in =WINDOW= *and* at least 1 pill
+  row fits inside =WINDOW='s text rectangle, shows a compact 1-line
+  non-focusing glass pill (=padding 8=, =no-accept-focus t=) at the same
+  anchor (clicking runs =ON-PILL-CLICK=, default =romacs-input-open=); if
+  =OWNER= is not currently shown in any window or the anchor window is too
+  small to fit 1 pill row, hides the pill frame while keeping =SESSION=
+  tracked so the pill reappears automatically when geometry permits.  When
+  =PILL-FN= returns =nil=, hides the pill and clears pending-pill tracking
+  (leaving any suspended-for-room tracking intact).
+- =(romacs-input-refresh-header session)= — recomputes =header-line-format= and
+  rim/glow frame parameters without full refit.
+- =(romacs-input-visible-p session)= / =(romacs-input-pill-visible-p session)= —
+  visibility predicates checking the session's stored frame.
+- =(romacs-input-window-for session &optional window)= — resolves the live
+  window showing =OWNER= (explicit =WINDOW=, selected window, last anchor, or
+  any window showing =OWNER=).
+- =(romacs-input-other-window session count)= — focuses the anchor window's
+  root frame, selects the anchor window if live, and delegates =(other-window count)=.
+- =(romacs-input-sync-placeholder buffer overlay text)= — shows or clears a
+  dimmed placeholder overlay when =BUFFER= is empty.
+- =(romacs-input-destroy session)= — hides/deletes input and pill frames
+  independently of selection, kills the internal pill buffer, unregisters
+  tracking, and removes global window hooks only when no tracked sessions
+  remain.  Installed automatically on =OWNER='s =kill-buffer-hook=.
+
+* Consumers
+
+- *Gnosis (=lisp/packages/gnosis/=):* =gnosis--read-string-with-input-method=
+  calls =romacs-input-read-string= with script-detected =:input-method= and a
+  concise prompt/placeholder, while keeping =gnosis--with-bottom-prompt=
+  (=romacs-complete-position 'bottom=) around it so the =read-string= fallback
+  (when =romacs-layer-glass= or =romacs-input-floating= is nil on a graphic
+  display, or in =--batch= tests) still places the completion panel at the
+  bottom instead of over the question.  =gnosis--with-bottom-prompt= likewise
+  remains for =completing-read= and =read-char-choice= prompts.  Long-form
+  =gnosis-agent-eval--read= may attach its disposable response buffer to a
+  =romacs-input-session= on graphic glass displays, keeping the question
+  unsplit above it.
+- *Agent composer (=lisp/agents/romacs-agent-composer.el=):* delegates surface
+  face derivation, child-frame parameters, window-clamped wrapping geometry,
+  header alignment, placeholder overlays, pill lifecycle (including pending
+  draft/action pills across window switches), multi-frame window tracking, and
+  focus return to =romacs-input-session=, keeping only agent-domain concerns
+  (slash commands, permission-mode badges, queue editing, attachments, draft
+  admission).
