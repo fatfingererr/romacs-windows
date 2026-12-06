@@ -244,4 +244,25 @@
       (should (equal (funcall draw "Define subagent" :row def) "⑂ define reviewer · Reviews PRs"))
       (should (equal (funcall draw "Define subagent" :ended def "") "⑂ defined reviewer")))))
 
+(ert-deftest romacs-agent-rows-skill-indicator ()
+  (let ((T #'romacs-agent-rows-tests--table) (draw #'romacs-agent-rows-tests--draw))
+    ;; Claude Skill tool renders with the scroll icon and skill face.
+    (let* ((input (funcall T "skill" "sol-loop"))
+           (styled (funcall (plist-get (romacs-agent-rows-get "Skill") :row) input)))
+      (should (equal (substring-no-properties styled) "📜 sol-loop"))
+      (should (eq (get-text-property 0 'face styled) 'romacs-agent-glyph-skill))
+      (should (eq (get-text-property (string-search "sol-loop" styled) 'face styled) 'romacs-agent-glyph-skill))
+      (should (equal (funcall draw "Skill" :ended input "ok") "📜 sol-loop · loaded")))
+    (should (equal (funcall draw "Skill" :row (funcall T "skill" "omarchy" "args" "theme list"))
+                   "📜 omarchy  theme list"))
+    ;; Reading a SKILL.md file renders as a skill load rather than an ordinary file read.
+    (let ((skill-read (funcall T "file_path" "/home/u/.gemini/config/skills/emacs-ui/SKILL.md")))
+      (should (equal (funcall draw "Read" :row skill-read) "📜 emacs-ui"))
+      (should (equal (funcall draw "Read" :ended skill-read "a\nb\nc") "📜 emacs-ui · 3 lines")))
+    (should (equal (funcall draw "Read" :row (funcall T "file_path" "sol-loop/SKILL.md" "offset" 1 "limit" 50))
+                   "📜 sol-loop:1-50"))
+    ;; Ordinary files and lowercase skill.md still render with the read glyph.
+    (should (string-prefix-p "◧ " (funcall draw "Read" :row (funcall T "file_path" "/tmp/notes/skill.md"))))
+    (should (string-prefix-p "◧ " (funcall draw "Read" :row (funcall T "file_path" "/SKILL.md"))))))
+
 ;;; romacs-agent-rows-tests.el ends here

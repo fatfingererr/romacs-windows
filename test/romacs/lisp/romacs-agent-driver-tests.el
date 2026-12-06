@@ -394,6 +394,23 @@ line's `env' sets only its own configuration variable."
   (should (eq (romacs-agent-driver-mode-kind '(("auto" :kind auto) ("default" :kind ask)) "auto") 'auto))
   (should (equal (romacs-agent-driver-image-mime "/tmp/x.JPEG") "image/jpeg"))
   (should (equal (romacs-agent-driver-image-mime "/tmp/x.png") "image/png"))
+  ;; Image MIME sniffing prefers magic bytes over a misleading file extension,
+  ;; limited to attachment-allowlisted formats (PNG, JPEG, GIF, WebP).
+  (let ((fake-png (make-temp-file "romacs-img-" nil ".png"))
+        (fake-jpg (make-temp-file "romacs-img-" nil ".jpg"))
+        (fake-bmp (make-temp-file "romacs-img-" nil ".png")))
+    (unwind-protect
+        (progn
+          (let ((coding-system-for-write 'no-conversion))
+            (write-region "\xff\xd8\xff\xe0" nil fake-png nil 'silent)
+            (write-region "RIFF\x00\x00\x00\x00WEBP" nil fake-jpg nil 'silent)
+            (write-region "BM\x00\x00\x00\x00" nil fake-bmp nil 'silent))
+          (should (equal (romacs-agent-driver-image-mime fake-png) "image/jpeg"))
+          (should (equal (romacs-agent-driver-image-mime fake-jpg) "image/webp"))
+          (should (equal (romacs-agent-driver-image-mime fake-bmp) "image/png")))
+      (delete-file fake-png)
+      (delete-file fake-jpg)
+      (delete-file fake-bmp)))
   ;; Dynamic driver feature discovery includes all built-in drivers.
   (let ((features (romacs-agent--driver-features)))
     (should (memq 'romacs-agent-claude features))
