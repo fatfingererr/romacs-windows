@@ -1,2 +1,1 @@
 platform: Haiku build only
-called: lisp/erc/erc-desktop-notifications.el erc-notifications-notify

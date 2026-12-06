@@ -510,18 +510,6 @@ corresponding BUG-REGEXP and URL-FORMAT are set."
             (setq-local bug-reference-url-format (nth 3 config))
             (throw 'setup-done t)))))))
 
-(declare-function erc-format-target "erc")
-(declare-function erc-network-name "erc-networks")
-
-(defun bug-reference-try-setup-from-erc ()
-  "Try setting up `bug-reference-mode' based on ERC channel and server.
-Test each configuration in `bug-reference-setup-from-irc-alist'
-and set it if applicable."
-  (when (derived-mode-p 'erc-mode)
-    (bug-reference-maybe-setup-from-irc
-     (erc-format-target)
-     (erc-network-name))))
-
 (defvar bug-reference-auto-setup-functions nil
   "Functions trying to auto-setup `bug-reference-mode'.
 These functions are run after `bug-reference-mode' has been
@@ -558,8 +546,7 @@ have been run, the auto-setup is inhibited.")
 ;;             #'my-pkg--bug-reference-try-setup-from-my-pkg)
 ;;
 ;; before bug-reference.el is loaded.
-(dolist (fn (list #'bug-reference-try-setup-from-vc
-                  #'bug-reference-try-setup-from-erc))
+(dolist (fn (list #'bug-reference-try-setup-from-vc))
   (add-hook 'bug-reference-auto-setup-functions fn))
 
 (defun bug-reference--run-auto-setup ()

@@ -8246,293 +8246,6 @@ a single minimum version string.
 (register-definition-prefixes "epg-config" '("epg-"))
 
 
-;;; Generated autoloads from erc/erc.el
-
-(push '(erc 5 7 -4) package--builtin-versions)
-(dolist (symbol '( erc-sasl erc-spelling ; 29
-                  erc-imenu erc-nicks)) ; 30
- (custom-add-load symbol symbol))
-(autoload 'erc-select-read-args "erc"
-"Prompt for connection parameters and return them in a plist.
-By default, collect `:server', `:port', `:nickname', and
-`:password'.  With a non-nil prefix argument, also prompt for
-`:user' and `:full-name'.  Also return various environmental
-properties needed by entry-point commands, like `erc-tls'.")
-(autoload 'erc-server-select "erc"
-"Interactively connect to a server from `erc-server-alist'." t)
-(make-obsolete 'erc-server-select 'erc-tls "30.1")
-(autoload 'erc "erc"
-"Connect to an Internet Relay Chat SERVER on a non-TLS PORT.
-Use NICK and USER, when non-nil, to inform the IRC commands of
-the same name, possibly factoring in a non-nil FULL-NAME as well.
-When PASSWORD is non-nil, also send an opening server password
-via the \"PASS\" command.  Interactively, prompt for SERVER,
-PORT, NICK, and PASSWORD, along with USER and FULL-NAME when
-given a prefix argument.  Non-interactively, expect the rarely
-needed ID parameter, when non-nil, to be a symbol or a string for
-naming the server buffer and identifying the connection
-unequivocally.  Once connected, return the server buffer.  (See
-Info node `(erc) Connecting' for details about all mentioned
-parameters.)
-
-Together with `erc-tls', this command serves as the main entry
-point for ERC, the powerful, modular, and extensible IRC client.
-Non-interactively, both commands accept the following keyword
-arguments, with their defaults supplied by the indicated
-\"compute\" functions:
-
-  :server    `erc-compute-server'
-  :port      `erc-compute-port'
-  :nick      `erc-compute-nick'
-  :user      `erc-compute-user'
-  :password   N/A
-  :full-name `erc-compute-full-name'
-  :id'        N/A
-
-For example, when called in the following manner
-
-   (erc :server \"irc.libera.chat\" :full-name \"J. Random Hacker\")
-
-ERC assigns SERVER and FULL-NAME the associated keyword values
-and defers to `erc-compute-port', `erc-compute-user', and
-`erc-compute-nick' for those respective parameters.
-
-(fn &key SERVER PORT NICK USER PASSWORD FULL-NAME ID)" t)
-(defalias 'erc-select #'erc)
-(autoload 'erc-tls "erc"
-"Connect to an IRC server over a TLS-encrypted connection.
-Interactively, prompt for SERVER, PORT, NICK, and PASSWORD, along
-with USER and FULL-NAME when given a prefix argument.
-Non-interactively, also accept a CLIENT-CERTIFICATE, which should
-be a list containing the file name of the certificate's key
-followed by that of the certificate itself.  Alternatively,
-accept a value of t instead of a list, to tell ERC to query
-`auth-source' for the certificate's details.
-
-Example client certificate (CertFP) usage:
-
-    (erc-tls :server \"irc.libera.chat\" :port 6697
-             :client-certificate
-             \\='(\"/home/bandali/my-key.pem\"
-               \"/home/bandali/my-cert.pem\"))
-
-See the alternative entry-point command `erc' as well as Info
-node `(erc) Connecting' for a fuller description of the various
-parameters, like ID.
-
-(fn &key SERVER PORT NICK USER PASSWORD FULL-NAME CLIENT-CERTIFICATE ID)" t)
-(autoload 'erc-handle-irc-url "erc"
-"Use ERC to IRC on HOST:PORT in CHANNEL.
-If ERC is already connected to HOST:PORT, simply /join CHANNEL.
-Otherwise, connect to HOST:PORT as NICK and /join CHANNEL.
-
-Beginning with ERC 5.5, new connections require human intervention.
-Customize `erc-url-connect-function' to override this.
-
-(fn HOST PORT CHANNEL NICK PASSWORD &optional SCHEME)")
-(register-definition-prefixes "erc" '("erc-"))
-
-
-;;; Generated autoloads from erc/erc-autoaway.el
-
-(register-definition-prefixes "erc-autoaway" '("erc-auto"))
-
-
-;;; Generated autoloads from erc/erc-backend.el
-
-(register-definition-prefixes "erc-backend" '("erc-"))
-
-
-;;; Generated autoloads from erc/erc-button.el
-
-(register-definition-prefixes "erc-button" '("erc-"))
-
-
-;;; Generated autoloads from erc/erc-capab.el
-
-(register-definition-prefixes "erc-capab" '("erc-capab-identify-"))
-
-
-;;; Generated autoloads from erc/erc-common.el
-
-(register-definition-prefixes "erc-common" '("define-erc-module" "erc-"))
-
-
-;;; Generated autoloads from erc/erc-compat.el
-
-(register-definition-prefixes "erc-compat" '("erc-"))
-
-
-;;; Generated autoloads from erc/erc-dcc.el
-
-(register-definition-prefixes "erc-dcc" '("erc-" "pcomplete/erc-mode/"))
-
-
-;;; Generated autoloads from erc/erc-desktop-notifications.el
-
-(register-definition-prefixes "erc-desktop-notifications" '("erc-"))
-
-
-;;; Generated autoloads from erc/erc-ezbounce.el
-
-(register-definition-prefixes "erc-ezbounce" '("erc-ezb-"))
-
-
-;;; Generated autoloads from erc/erc-fill.el
-
-(register-definition-prefixes "erc-fill" '("erc-"))
-
-
-;;; Generated autoloads from erc/erc-goodies.el
-
-(register-definition-prefixes "erc-goodies" '("erc-"))
-
-
-;;; Generated autoloads from erc/erc-ibuffer.el
-
-(register-definition-prefixes "erc-ibuffer" '("erc-"))
-
-
-;;; Generated autoloads from erc/erc-identd.el
-
-(register-definition-prefixes "erc-identd" '("erc-identd-"))
-
-
-;;; Generated autoloads from erc/erc-imenu.el
-
-(register-definition-prefixes "erc-imenu" '("erc-"))
-
-
-;;; Generated autoloads from erc/erc-join.el
-
-(register-definition-prefixes "erc-join" '("erc-"))
-
-
-;;; Generated autoloads from erc/erc-lang.el
-
-(register-definition-prefixes "erc-lang" '("erc-cmd-LANG" "iso-639-1-languages" "language"))
-
-
-;;; Generated autoloads from erc/erc-list.el
-
-(register-definition-prefixes "erc-list" '("erc-"))
-
-
-;;; Generated autoloads from erc/erc-log.el
-
-(register-definition-prefixes "erc-log" '("erc-"))
-
-
-;;; Generated autoloads from erc/erc-match.el
-
-(register-definition-prefixes "erc-match" '("erc-"))
-
-
-;;; Generated autoloads from erc/erc-menu.el
-
-(register-definition-prefixes "erc-menu" '("erc-menu-"))
-
-
-;;; Generated autoloads from erc/erc-netsplit.el
-
-(register-definition-prefixes "erc-netsplit" '("erc-"))
-
-
-;;; Generated autoloads from erc/erc-networks.el
-
-(autoload 'erc-determine-network "erc-networks"
-"Return the name of the network or \"Unknown\" as a symbol.
-Use the server parameter NETWORK if provided, otherwise parse the
-server name and search for a match in `erc-networks-alist'.")
-(make-obsolete 'erc-determine-network '"maybe see `erc-networks--determine'" "29.1")
-(register-definition-prefixes "erc-networks" '("erc-"))
-
-
-;;; Generated autoloads from erc/erc-nicks.el
-
-(register-definition-prefixes "erc-nicks" '("erc-nicks-"))
-
-
-;;; Generated autoloads from erc/erc-notify.el
-
-(register-definition-prefixes "erc-notify" '("erc-"))
-
-
-;;; Generated autoloads from erc/erc-page.el
-
-(register-definition-prefixes "erc-page" '("erc-"))
-
-
-;;; Generated autoloads from erc/erc-pcomplete.el
-
-(register-definition-prefixes "erc-pcomplete" '("erc-" "pcomplete"))
-
-
-;;; Generated autoloads from erc/erc-replace.el
-
-(register-definition-prefixes "erc-replace" '("erc-replace-"))
-
-
-;;; Generated autoloads from erc/erc-ring.el
-
-(register-definition-prefixes "erc-ring" '("erc-"))
-
-
-;;; Generated autoloads from erc/erc-sasl.el
-
-(register-definition-prefixes "erc-sasl" '("erc-sasl-"))
-
-
-;;; Generated autoloads from erc/erc-services.el
-
-(register-definition-prefixes "erc-services" '("erc-"))
-
-
-;;; Generated autoloads from erc/erc-settings.el
-
-(register-definition-prefixes "erc-settings" '("erc-settings"))
-
-
-;;; Generated autoloads from erc/erc-sound.el
-
-(register-definition-prefixes "erc-sound" '("erc-"))
-
-
-;;; Generated autoloads from erc/erc-speedbar.el
-
-(register-definition-prefixes "erc-speedbar" '("erc-"))
-
-
-;;; Generated autoloads from erc/erc-spelling.el
-
-(register-definition-prefixes "erc-spelling" '("erc-spelling-"))
-
-
-;;; Generated autoloads from erc/erc-stamp.el
-
-(register-definition-prefixes "erc-stamp" '("erc-"))
-
-
-;;; Generated autoloads from erc/erc-status-sidebar.el
-
-(register-definition-prefixes "erc-status-sidebar" '("erc-status-sidebar-"))
-
-
-;;; Generated autoloads from erc/erc-track.el
-
-(register-definition-prefixes "erc-track" '("erc-"))
-
-
-;;; Generated autoloads from erc/erc-truncate.el
-
-(register-definition-prefixes "erc-truncate" '("erc-"))
-
-
-;;; Generated autoloads from erc/erc-xdcc.el
-
-(register-definition-prefixes "erc-xdcc" '("erc-"))
-
-
 ;;; Generated autoloads from emacs-lisp/ert.el
 
 (autoload 'ert-deftest "ert"
@@ -17274,28 +16987,6 @@ step during initialization." t)
 (register-definition-prefixes "modula2" '("m2-" "m3-font-lock-keywords"))
 
 
-;;; Generated autoloads from play/morse.el
-
-(autoload 'morse-region "morse"
-"Convert plain text in region to Morse code.
-See <https://en.wikipedia.org/wiki/Morse_code>.
-
-(fn BEG END)" t)
-(autoload 'unmorse-region "morse"
-"Convert Morse coded text in region to plain text.
-
-(fn BEG END)" t)
-(autoload 'nato-region "morse"
-"Convert plain text in region to NATO spelling alphabet.
-
-(fn BEG END)" t)
-(autoload 'denato-region "morse"
-"Convert NATO spelling alphabet text in region to plain text.
-
-(fn BEG END)" t)
-(register-definition-prefixes "morse" '("morse-code" "nato-alphabet"))
-
-
 ;;; Generated autoloads from mouse-copy.el
 
 (register-definition-prefixes "mouse-copy" '("mouse-"))
@@ -18283,11 +17974,6 @@ startup file, `~/.emacs-octave'.
 ;;; Generated autoloads from org/ol-info.el
 
 (register-definition-prefixes "ol-info" '("org-info-"))
-
-
-;;; Generated autoloads from org/ol-irc.el
-
-(register-definition-prefixes "ol-irc" '("org-irc-"))
 
 
 ;;; Generated autoloads from org/ol-man.el
@@ -22045,41 +21731,6 @@ Intended to be used in `ring-bell-function'.")
 (register-definition-prefixes "ring-bell-fns" '("flash-face-"))
 
 
-;;; Generated autoloads from nxml/rng-dt.el
-
-(register-definition-prefixes "rng-dt" '("rng-dt-"))
-
-
-;;; Generated autoloads from nxml/rng-util.el
-
-(register-definition-prefixes "rng-util" '("rng-"))
-
-
-;;; Generated autoloads from nxml/rng-xsd.el
-
-(put 'http://www.w3.org/2001/XMLSchema-datatypes 'rng-dt-compile #'rng-xsd-compile)
-(autoload 'rng-xsd-compile "rng-xsd"
-"Provide W3C XML Schema as a RELAX NG datatypes library.
-NAME is a symbol giving the local name of the datatype.  PARAMS is a
-list of pairs (PARAM-NAME . PARAM-VALUE) where PARAM-NAME is a symbol
-giving the name of the parameter and PARAM-VALUE is a string giving
-its value.  If NAME or PARAMS are invalid, it calls `rng-dt-error'
-passing it arguments in the same style as format; the value from
-`rng-dt-error' will be returned.  Otherwise, it returns a list.  The
-first member of the list is t if any string is a legal value for the
-datatype and nil otherwise.  The second argument is a symbol; this
-symbol will be called as a function passing it a string followed by
-the remaining members of the list.  The function must return an object
-representing the value of the datatype that was represented by the
-string, or nil if the string is not a representation of any value.
-The object returned can be any convenient non-nil value, provided
-that, if two strings represent the same value, the returned objects
-must be equal.
-
-(fn NAME PARAMS)")
-(register-definition-prefixes "rng-xsd" '("rng-xsd-" "xsd-duration-reference-dates"))
-
-
 ;;; Generated autoloads from international/robin.el
 
 (autoload 'robin-define-package "robin"
@@ -23929,17 +23580,6 @@ disabled.
 
 (fn &optional ARG)" t)
 (register-definition-prefixes "so-long" '("so-long-" "turn-o"))
-
-
-;;; Generated autoloads from net/soap-client.el
-
-(push '(soap-client 3 2 3) package--builtin-versions)
-(register-definition-prefixes "soap-client" '("soap-"))
-
-
-;;; Generated autoloads from net/soap-inspect.el
-
-(register-definition-prefixes "soap-inspect" '("soap-"))
 
 
 ;;; Generated autoloads from net/socks.el
@@ -32107,11 +31747,6 @@ to control which program to use when looking for matches.
 ;;; Generated autoloads from progmodes/xscheme.el
 
 (register-definition-prefixes "xscheme" '("exit-scheme-interaction-mode" "global-set-scheme-interaction-buffer" "local-" "reset-scheme" "run-scheme" "scheme-" "start-scheme" "xscheme-"))
-
-
-;;; Generated autoloads from nxml/xsd-regexp.el
-
-(register-definition-prefixes "xsd-regexp" '("xsdre-"))
 
 
 ;;; Generated autoloads from xwidget.el

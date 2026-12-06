@@ -118,7 +118,7 @@
 		(coding-system chinese-iso-8bit iso-2022-cn chinese-hz)
 		(coding-priority chinese-iso-8bit chinese-gbk chinese-big5
 				 iso-2022-cn)
-		(input-method . "chinese-py-punct")
+		(input-method . "chinese-py")
 		(features china-util)
 		(sample-text . "Chinese (中文,普通话,汉语)	你好")
 		(documentation . "Support for Chinese GB2312 character set.")
@@ -150,7 +150,7 @@
 		  (coding-system chinese-big5 chinese-iso-7bit)
 		  (coding-priority chinese-big5 iso-2022-cn chinese-iso-8bit
 				   chinese-gbk)
-		  (input-method . "chinese-py-punct-b5")
+		  (input-method . "chinese-py")
 		  (ctext-non-standard-encodings "big5-0")
 		  (features china-util)
 		  (sample-text . "Cantonese (粵語,廣東話)	早晨, 你好")
@@ -208,7 +208,7 @@
 		 (coding-priority iso-2022-cn euc-tw chinese-big5
 				  chinese-iso-8bit chinese-gbk)
 		 (features china-util)
-		 (input-method . "chinese-cns-quick")
+		 (input-method . "chinese-py")
 		 ;; Fixme: presumably it won't accept big5 now.
 		 (documentation . "\
 Support for Chinese CNS character sets.  Note that the EUC-TW coding system
@@ -229,7 +229,7 @@ accepts Big5 for input also (which is then converted to CNS)."))
 		    (coding-priority euc-tw chinese-big5 iso-2022-cn
 				     chinese-iso-8bit chinese-gbk)
 		    (features china-util)
-		    (input-method . "chinese-cns-quick")
+		    (input-method . "chinese-py")
 		    (documentation . "\
 Support for Chinese, preferring the EUC-TW character set.  Note that
 the EUC-TW coding system accepts Big5 for input also (which is then
@@ -260,7 +260,7 @@ converted to CNS)."))
 		 (coding-priority gbk iso-2022-cn chinese-big5
 				  chinese-iso-8bit) ; fixme?
 		 (ctext-non-standard-encodings "gbk-0")
-		 (input-method . "chinese-py-punct") ; fixme?
+		 (input-method . "chinese-py") ; fixme?
 		 (sample-text . "Chinese (中文,普通话,汉语) 妳好")
 		 (features china-util)
 		 (documentation . "Support for Chinese GBK character set.")
@@ -286,7 +286,7 @@ converted to CNS)."))
 		     (coding-system chinese-gb18030)
 		     (coding-priority gb18030 gbk iso-2022-cn chinese-big5
 				      chinese-iso-8bit) ; fixme?
-		     (input-method . "chinese-py-punct") ; fixme?
+		     (input-method . "chinese-py") ; fixme?
 		     (sample-text . "Chinese (中文,普通话,汉语) 你好")
 		     (features china-util)
 		     (documentation
