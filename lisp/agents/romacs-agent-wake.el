@@ -719,9 +719,9 @@ a sibling's message, sent to TARGET."
 
 (defun romacs-agent-tools--forget-ask (session request-id)
   "Forget SESSION's notice to its parent about REQUEST-ID."
-  (let ((id (romacs-agent-id session)))
-    (when (eq (romacs-agent-loaded id) session)
-      (remhash (cons id request-id) romacs-agent-tools--asked-parents))))
+  (when-let* ((id (romacs-agent-id session)) ((eq (romacs-agent-loaded id) session)))
+    (remhash (cons id request-id) romacs-agent-tools--asked-parents)))
+(setq romacs-agent--forget-ask-function #'romacs-agent-tools--forget-ask)
 
 (defun romacs-agent-tools--ask-parent (session event)
   "Tell SESSION's parent the request EVENT, live, that waits on SESSION's

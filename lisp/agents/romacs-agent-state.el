@@ -37,7 +37,6 @@
 (declare-function romacs-agent-sign-in-holds "romacs-agent-pools" (instance stamp))
 (declare-function romacs-agent-sign-in-refuse "romacs-agent-pools" (instance stamp reason))
 (declare-function romacs-agent-summary--retime "romacs-agent-summary" (session))
-(declare-function romacs-agent-tools--forget-ask "romacs-agent-wake" (session request-id))
 
 ;;; Upper-layer dispatch seams
 
@@ -56,6 +55,9 @@
 
 (defvar romacs-agent--auto-answer-function nil
   "Function called with (SESSION REQUEST-ID) to answer an unasked approval.")
+
+(defvar romacs-agent--forget-ask-function nil
+  "Function called with (SESSION REQUEST-ID) to forget a parent approval notice.")
 
 ;;; Held-observer release and change notifications
 
@@ -310,9 +312,25 @@ instance and credentials stamp (`romacs-agent--run-note'), else nothing."
               (time (romacs-agent--time-of-text (plist-get event :stamp))))
     (list :credentials-stamp (cons credentials time) :credentials-provider (plist-get event :provider))))
 
+(defun romacs-agent--clear-approvals (session)
+  "Forget and clear SESSION's pending approvals, asks and questions."
+  (when romacs-agent--forget-ask-function
+    (maphash (lambda (id _) (funcall romacs-agent--forget-ask-function session id))
+             (romacs-agent-approvals session)))
+  (clrhash (romacs-agent-approvals session))
+  (romacs-agent--set-asks session nil)
+  (romacs-agent--set-questions session nil))
+
 (defun romacs-agent--apply-run-event (session event)
   "Start SESSION's run from EVENT on the currently defined driver: its
-harness's, the one EVENT names when it does (`romacs-agent-switch-harness')."
+harness's, the one EVENT names when it does (`romacs-agent-switch-harness').
+A new run starting while an earlier turn never finished means the prior
+supervisor died without journaling an `exit' record (e.g. SIGKILL/OOM):
+clear its stale approvals and mark the turn interrupted so resume ends it."
+  (when (and (not (romacs-agent--per-turn-p session))
+             (> (or (romacs-agent-input-seq session) 0) (romacs-agent-completed-seq session)))
+    (romacs-agent--clear-approvals session)
+    (setf (romacs-agent-interrupted session) t))
   (when-let* ((harness (plist-get event :harness))) (setf (romacs-agent-harness session) harness))
   (setf (romacs-agent-driver session) nil
         (romacs-agent-renewing session) nil
@@ -350,8 +368,7 @@ harness's, the one EVENT names when it does (`romacs-agent-switch-harness')."
   "End SESSION's run from EVENT and keep any failed turn for its parent."
   (setf (romacs-agent-driver-state session) (romacs-agent--driver-anew session)
         (romacs-agent-startup-pending session) nil)
-  (maphash (lambda (id _) (romacs-agent-tools--forget-ask session id)) (romacs-agent-approvals session))
-  (clrhash (romacs-agent-approvals session))
+  (romacs-agent--clear-approvals session)
   (let ((transition (romacs-agent--exit-transition event (romacs-agent-state session)
                                                    (romacs-agent-input-seq session)
                                                    (romacs-agent-completed-seq session)

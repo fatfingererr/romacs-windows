@@ -208,6 +208,26 @@ journals what its harness writes."
       (should (eq (romacs-agent-state session) 'idle))
       (should-not (romacs-agent-interrupted session)))))
 
+(ert-deftest romacs-agent-agy-resumes-after-hard-kill-without-exit-record ()
+  ;; Supervisor OOM/SIGKILL leaves no `exit' record: input-seq > completed-seq
+  ;; with `interrupted' still nil.  The next run's `run' note must mark the cut
+  ;; turn interrupted and clear stale asks so `session/resume' returns to idle.
+  (romacs-agent-agy-tests--with (:harness-session "22222222-2222-2222-2222-222222222222"
+                                 :interrupted nil :input-seq 3 :completed-seq 1)
+    (puthash "stale-ask" t (romacs-agent-approvals session))
+    (romacs-agent--set-asks session '("stale-ask"))
+    (romacs-agent--raise session (list :type 'run :harness 'agy :seq 4))
+    (should (romacs-agent-interrupted session))
+    (should-not (romacs-agent-asks session))
+    (should (= (hash-table-count (romacs-agent-approvals session)) 0))
+    (let ((resume (romacs-agent-agy-tests--handshake session #'last-written #'echo #'out)))
+      (echo)
+      (out "jsonrpc" "2.0" "id" (gethash "id" resume)
+           "result" (romacs-agent-agy-tests--session-result "22222222-2222-2222-2222-222222222222"))
+      (should (romacs-agent--ready-p session))
+      (should (eq (romacs-agent-state session) 'idle))
+      (should-not (romacs-agent-interrupted session)))))
+
 (ert-deftest romacs-agent-agy-models-probe-and-efforts ()
   (let* ((res (romacs-agent-agy-tests--session-result "33333333-3333-3333-3333-333333333333"))
          (probed (romacs-agent--agy-probed-models
