@@ -1815,13 +1815,22 @@ activeWorkers still going on), and no advice."
         (puthash "result" (concat (substring result 0 romacs-agent-tools--row-result) "…") task)))
     task))
 
+(defun romacs-agent-tools--list-statuses (status)
+  "romacs_task_list's STATUS argument as the words it keeps, active
+spelled out (running, waiting or watching): nil (no filter) for none
+given or an empty array.  A `user-error' when it is neither a string nor
+an array of strings: the schema's anyOf is the handler's to check."
+  (let ((words (cond ((memq status '(nil :null)) nil)
+                     ((stringp status) (list status))
+                     ((and (vectorp status) (cl-every #'stringp status)) (append status nil))
+                     (t (user-error "status must be a string or an array of strings")))))
+    (mapcan (lambda (word) (if (equal word "active") (list "running" "waiting" "watching") (list word))) words)))
+
 (defun romacs-agent-tools--list-filter (arguments)
   "A predicate on summaries for romacs_task_list's ARGUMENTS: status, a
-status or state key or a list of them (active: running, waiting or
-watching), and titleContains, a part of the title in any case."
-  (let* ((status (gethash "status" arguments))
-         (wanted (mapcan (lambda (word) (if (equal word "active") (list "running" "waiting" "watching") (list word)))
-                         (cond ((stringp status) (list status)) ((vectorp status) (append status nil)))))
+status or state key or a list of them (`romacs-agent-tools--list-statuses'),
+and titleContains, a part of the title in any case."
+  (let* ((wanted (romacs-agent-tools--list-statuses (gethash "status" arguments)))
          (part (let ((part (gethash "titleContains" arguments))) (and (stringp part) (downcase part)))))
     (lambda (summary)
       (and (or (null wanted)
@@ -3000,7 +3009,7 @@ romacs_task_status, its history with romacs_task_read; talk to one with romacs_t
                 "status" (romacs-mcp--object
                           "anyOf" (vector (romacs-mcp--object "type" "string")
                                           (romacs-mcp--object "type" "array" "items" (romacs-mcp--object "type" "string")))
-                          "description" "A status or stateKey, or several; active for running, waiting or watching.")
+                          "description" "A status or stateKey, or several (none: every task); active for running, waiting or watching.")
                 "titleContains" (romacs-mcp--object "type" "string")
                 "limit" (romacs-mcp--object "type" "integer") "offset" (romacs-mcp--object "type" "integer"))
   "additionalProperties" :false)

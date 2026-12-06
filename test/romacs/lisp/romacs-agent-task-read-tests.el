@@ -227,9 +227,9 @@ streaming.")
   "A Claude Code transcript line of FIELDS."
   (concat (json-serialize (apply #'romacs-mcp--object fields)) "\n"))
 
-(defun romacs-agent-task-read-tests--claude-turn (prompt uuid tool reply)
-  "A Claude Code turn: PROMPT (line UUID), a Bash call TOOL (an id) and its
-result, then REPLY."
+(defun romacs-agent-task-read-tests--claude-call (prompt uuid tool)
+  "A Claude Code turn begun: PROMPT (line UUID), then a Bash call TOOL (an
+id) still running."
   (let ((o #'romacs-mcp--object))
     (concat
      (romacs-agent-task-read-tests--claude-line
@@ -239,7 +239,12 @@ result, then REPLY."
       "type" "assistant" "timestamp" "2026-12-06T10:00:01Z"
       "message" (funcall o "id" (concat "m-" tool) "model" "claude-opus-5-5"
                          "content" (vector (funcall o "type" "tool_use" "id" tool "name" "Bash"
-                                                    "input" (funcall o "command" "make check")))))
+                                                    "input" (funcall o "command" "make check"))))))))
+
+(defun romacs-agent-task-read-tests--claude-reply (tool reply)
+  "A Claude Code turn going on: call TOOL's result, then REPLY."
+  (let ((o #'romacs-mcp--object))
+    (concat
      (romacs-agent-task-read-tests--claude-line
       "type" "user" "timestamp" "2026-12-06T10:00:02Z"
       "message" (funcall o "role" "user"
@@ -249,40 +254,185 @@ result, then REPLY."
       "message" (funcall o "id" (concat "r-" tool) "model" "claude-opus-5-5"
                          "content" (vector (funcall o "type" "text" "text" reply)))))))
 
+(defun romacs-agent-task-read-tests--claude-turn (prompt uuid tool reply)
+  "A Claude Code turn: PROMPT (line UUID), a Bash call TOOL (an id) and its
+result, then REPLY."
+  (concat (romacs-agent-task-read-tests--claude-call prompt uuid tool)
+          (romacs-agent-task-read-tests--claude-reply tool reply)))
+
+(defmacro romacs-agent-task-read-tests--claude-session (session segments &rest body)
+  "BODY with SESSION a Claude session over SEGMENTS (a list of ids under a
+private config dir CFG, bound), its log LOG the first's file, and ROOT."
+  (declare (indent 2))
+  `(let* ((root (make-temp-file "romacs-task-read-" t))
+          (cfg (expand-file-name "claude-home" root))
+          (log (expand-file-name (format "projects/-tmp/%s.jsonl" (car ,segments)) cfg))
+          (,session (romacs-agent--make :id "task-read-claude" :harness 'claude :provider "claude"
+                                        :config-dir cfg :harness-session (car (last ,segments))
+                                        :cwd root :state 'ended)))
+     (ignore root cfg log)
+     (unwind-protect
+         (progn
+           (romacs-agent--set-segments
+            ,session (mapcar (lambda (id) (list :harness 'claude :config-dir cfg :id id)) ,segments))
+           (make-directory (file-name-directory log) t)
+           ,@body)
+       (delete-directory root t))))
+
+(defun romacs-agent-task-read-tests--read (session &rest pairs)
+  "The page of SESSION's history PAIRS ask for."
+  (romacs-agent-task-read session (apply #'romacs-agent-task-read-tests--args pairs)))
+
 (ert-deftest romacs-agent-task-read-a-harness-log ()
+  (romacs-agent-task-read-tests--claude-session session '("c1a0de00-0000-4000-8000-000000000001")
+    (write-region (romacs-agent-task-read-tests--claude-turn "Check it" "u1" "tool-1" "It passes.")
+                  nil log nil 'silent)
+    (let* ((page (romacs-agent-task-read-tests--read session "view" "activity"))
+           (items (gethash "items" page)))
+      ;; The log's end is no turn end: the turn shows ended once a record
+      ;; says so.
+      (should (equal (romacs-agent-task-read-tests--field items "type") '("user" "tool" "assistant")))
+      (should (equal (gethash "text" (aref items 0)) "Check it"))
+      (should (equal (gethash "title" (aref items 1)) "Bash make check"))
+      (should (equal (gethash "status" (aref items 1)) "completed"))
+      (should (equal (gethash "text" (aref items 1)) "passed"))
+      (should (equal (gethash "text" (aref items 2)) "It passes."))
+      (should (equal (gethash "status" (aref items 2)) "completed"))
+      (should (eq (gethash "historyCut" page) :false))
+      ;; It goes on: the items read stay where they were, and reading on
+      ;; from the last gives the new ones alone.
+      (write-region (romacs-agent-task-read-tests--claude-turn "Again" "u2" "tool-2" "Still passes.")
+                    nil log t 'silent)
+      (let ((next (romacs-agent-task-read-tests--read session "view" "activity"
+                                                      "after" (gethash "nextPosition" page)))
+            (all (romacs-agent-task-read-tests--read session "view" "activity")))
+        (should (equal (romacs-agent-task-read-tests--field (gethash "items" next) "type")
+                       '("turn" "user" "tool" "assistant")))
+        (should (equal (romacs-agent-task-read-tests--field (gethash "items" next) "text")
+                       '(:null "Again" "passed" "Still passes.")))
+        (should (equal (seq-take (romacs-agent-task-read-tests--field (gethash "items" all) "itemId") 3)
+                       (romacs-agent-task-read-tests--field items "itemId")))))))
+
+;; A turn read mid-call: the log's end is no turn end, so reading on
+;; from where that read stopped gives its reply, and no id moves.
+(ert-deftest romacs-agent-task-read-mid-turn-reads-on ()
+  (romacs-agent-task-read-tests--claude-session session '("c1a0de00-0000-4000-8000-000000000011")
+    (write-region (romacs-agent-task-read-tests--claude-call "Check it" "u1" "tool-1") nil log nil 'silent)
+    (let* ((page (romacs-agent-task-read-tests--read session "view" "activity"))
+           (items (gethash "items" page)))
+      (should (equal (romacs-agent-task-read-tests--field items "type") '("user" "tool")))
+      (should (equal (gethash "status" (aref items 1)) "running"))
+      (write-region (romacs-agent-task-read-tests--claude-reply "tool-1" "It passes.") nil log t 'silent)
+      (let ((next (romacs-agent-task-read-tests--read session "view" "activity"
+                                                      "after" (gethash "nextPosition" page))))
+        (should (equal (romacs-agent-task-read-tests--field (gethash "items" next) "text") '("It passes."))))
+      ;; The next prompt ends the turn: its end comes after what was read.
+      (write-region (romacs-agent-task-read-tests--claude-call "Again" "u2" "tool-2") nil log t 'silent)
+      (let ((all (gethash "items" (romacs-agent-task-read-tests--read session "view" "activity"))))
+        (should (equal (romacs-agent-task-read-tests--field all "type")
+                       '("user" "tool" "assistant" "turn" "user" "tool")))
+        (should (equal (seq-take (romacs-agent-task-read-tests--field all "itemId") 2)
+                       (romacs-agent-task-read-tests--field items "itemId")))
+        (should (equal (gethash "status" (aref all 1)) "completed"))))))
+
+;; The same of a Codex rollout: its reader too ends a turn at its end.
+(ert-deftest romacs-agent-task-read-a-codex-turn-mid-call ()
   (let* ((root (make-temp-file "romacs-task-read-" t))
-         (cfg (expand-file-name "claude-home" root))
-         (id "c1a0de00-0000-4000-8000-000000000001")
-         (log (expand-file-name (format "projects/-tmp/%s.jsonl" id) cfg)))
-    (unwind-protect
-        (let ((session (romacs-agent--make :id "task-read-claude" :harness 'claude :provider "claude"
-                                           :config-dir cfg :harness-session id :cwd root :state 'ended)))
-          (romacs-agent--set-segments session (list (list :harness 'claude :config-dir cfg :id id)))
-          (make-directory (file-name-directory log) t)
-          (write-region (romacs-agent-task-read-tests--claude-turn "Check it" "u1" "tool-1" "It passes.")
-                        nil log nil 'silent)
-          (let* ((page (romacs-agent-task-read session (romacs-agent-task-read-tests--args "view" "activity")))
-                 (items (gethash "items" page)))
-            (should (equal (romacs-agent-task-read-tests--field items "type") '("user" "tool" "assistant" "turn")))
-            (should (equal (gethash "text" (aref items 0)) "Check it"))
-            (should (equal (gethash "title" (aref items 1)) "Bash make check"))
-            (should (equal (gethash "status" (aref items 1)) "completed"))
-            (should (equal (gethash "text" (aref items 1)) "passed"))
-            (should (equal (gethash "text" (aref items 2)) "It passes."))
-            (should (eq (gethash "historyCut" page) :false))
-            ;; It goes on: the items read stay where they were, and
-            ;; reading on from the last gives the new ones alone.
-            (write-region (romacs-agent-task-read-tests--claude-turn "Again" "u2" "tool-2" "Still passes.")
-                          nil log t 'silent)
-            (let* ((next (romacs-agent-task-read
-                          session (romacs-agent-task-read-tests--args "view" "activity"
-                                                                      "after" (gethash "nextPosition" page))))
-                   (all (romacs-agent-task-read session (romacs-agent-task-read-tests--args "view" "activity"))))
-              (should (equal (romacs-agent-task-read-tests--field (gethash "items" next) "text")
-                             '("Again" "passed" "Still passes." :null)))
-              (should (equal (seq-take (romacs-agent-task-read-tests--field (gethash "items" all) "itemId") 4)
-                             (romacs-agent-task-read-tests--field items "itemId"))))))
-      (delete-directory root t))))
+         (cfg (expand-file-name "codex-home" root))
+         (id "01999999-1111-4111-8111-000000000051")
+         (log (expand-file-name (format "sessions/2026/12/06/rollout-2026-%s.jsonl" id) cfg))
+         (session (romacs-agent--make :id "task-read-codex" :harness 'codex :provider "codex" :config-dir cfg
+                                      :harness-session id :cwd root :state 'ended)))
+    (cl-flet ((add (&rest lines)
+                (dolist (line lines) (puthash "timestamp" "2026-12-06T10:00:00Z" line))
+                (write-region (mapconcat (lambda (line) (concat (json-serialize line) "\n")) lines "")
+                              nil log t 'silent))
+              (o (&rest fields) (apply #'romacs-mcp--object fields)))
+      (unwind-protect
+          (progn
+            (romacs-agent--set-segments session (list (list :harness 'codex :config-dir cfg :id id)))
+            (make-directory (file-name-directory log) t)
+            (add (o "type" "session_meta" "payload" (o "id" id))
+                 (o "type" "event_msg" "payload" (o "type" "task_started" "turn_id" "t1"))
+                 (o "type" "event_msg" "payload" (o "type" "user_message" "message" "Check it"))
+                 (o "type" "response_item" "payload" (o "type" "function_call" "name" "exec_command" "call_id" "c1"
+                                                         "arguments" "{\"cmd\":\"make check\"}")))
+            (let* ((page (romacs-agent-task-read-tests--read session "view" "activity"))
+                   (items (gethash "items" page)))
+              (should (equal (romacs-agent-task-read-tests--field items "type") '("user" "tool")))
+              (add (o "type" "response_item" "payload" (o "type" "function_call_output" "call_id" "c1" "output" "passed"))
+                   (o "type" "response_item" "payload" (o "type" "message" "role" "assistant"
+                                                           "content" (vector (o "type" "output_text" "text" "It passes.")))))
+              (let ((next (gethash "items" (romacs-agent-task-read-tests--read
+                                            session "view" "activity" "after" (gethash "nextPosition" page)))))
+                (should (equal (romacs-agent-task-read-tests--field next "text") '("It passes.")))
+                (should (equal (gethash "status" (aref next 0)) "completed")))
+              (add (o "type" "event_msg" "payload" (o "type" "task_complete" "turn_id" "t1"))
+                   (o "type" "event_msg" "payload" (o "type" "task_started" "turn_id" "t2"))
+                   (o "type" "event_msg" "payload" (o "type" "user_message" "message" "Again")))
+              (let ((all (gethash "items" (romacs-agent-task-read-tests--read session "view" "activity"))))
+                (should (equal (romacs-agent-task-read-tests--field all "type") '("user" "tool" "assistant" "turn" "user")))
+                (should (equal (seq-take (romacs-agent-task-read-tests--field all "itemId") 2)
+                               (romacs-agent-task-read-tests--field items "itemId"))))))
+        (delete-directory root t)))))
+
+;; The newest segment is the current conversation: an older log is never
+;; read as it, and the page says history was left out.
+(ert-deftest romacs-agent-task-read-a-missing-renewed-log ()
+  (romacs-agent-task-read-tests--claude-session session
+      '("c1a0de00-0000-4000-8000-000000000021" "c1a0de00-0000-4000-8000-000000000022")
+    (write-region (romacs-agent-task-read-tests--claude-turn "Old" "u1" "tool-1" "Old reply.") nil log nil 'silent)
+    (let ((page (romacs-agent-task-read-tests--read session)))
+      (should (equal (gethash "items" page) []))
+      (should (eq (gethash "historyCut" page) t)))))
+
+(ert-deftest romacs-agent-task-read-a-renewed-log-not-yet-written ()
+  ;; Missing, or another harness's still empty, the newest log gives way
+  ;; to the journal, the rest said to be left out.
+  (dolist (newest '(missing empty))
+    (romacs-agent-task-read-tests--claude-session session
+        '("c1a0de00-0000-4000-8000-000000000041" "c1a0de00-0000-4000-8000-000000000042")
+      (write-region (romacs-agent-task-read-tests--claude-turn "Old" "u1" "tool-1" "Old reply.") nil log nil 'silent)
+      (when (eq newest 'empty)
+        (let ((id "01999999-1111-4111-8111-000000000042"))
+          (romacs-agent--set-segments
+           session (list (car (romacs-agent-segments session)) (list :harness 'codex :config-dir cfg :id id)))
+          (make-directory (expand-file-name "sessions/2026/12/06" cfg) t)
+          (write-region "" nil (expand-file-name (format "sessions/2026/12/06/rollout-2026-%s.jsonl" id) cfg))))
+      (setf (romacs-agent-dir session) (expand-file-name "state" root))
+      (make-directory (romacs-agent-dir session))
+      (romacs-agent-task-read-tests--journal (romacs-agent-dir session))
+      (let ((page (romacs-agent-task-read-tests--read session)))
+        (should (equal (romacs-agent-task-read-tests--field (gethash "items" page) "text") '("Review it" "Done.")))
+        (should (eq (gethash "historyCut" page) t))))))
+
+(ert-deftest romacs-agent-task-read-a-switch-to-agy ()
+  (romacs-agent-task-read-tests--claude-session claude '("c1a0de00-0000-4000-8000-000000000031")
+    (write-region (romacs-agent-task-read-tests--claude-turn "Old" "u1" "tool-1" "Old reply.") nil log nil 'silent)
+    (let ((session (romacs-agent--make :id "task-read-agy" :harness 'agy :provider "agy" :cwd root
+                                       :dir (expand-file-name "agy" root) :state 'ended
+                                       :tools (make-hash-table :test #'equal)
+                                       :streamed (make-hash-table :test #'equal))))
+      (romacs-agent--set-segments session (append (romacs-agent-segments claude)
+                                                  (list (list :harness 'agy :id "agy-conversation"))))
+      (make-directory (romacs-agent-dir session) t)
+      (romacs-agent-task-read-tests--agy-journal (expand-file-name "journal.jsonl" (romacs-agent-dir session)))
+      (let ((page (romacs-agent-task-read-tests--read session)))
+        (should (equal (romacs-agent-task-read-tests--field (gethash "items" page) "text")
+                       '("agy prompt" "agy reply")))
+        (should (eq (gethash "historyCut" page) t))))))
+
+(defun romacs-agent-task-read-tests--agy-journal (path)
+  "Write at PATH an agy journal of one turn: a prompt and its reply."
+  (let ((o #'romacs-mcp--object) (seq 0))
+    (with-temp-file path
+      (dolist (record (list (list "in" (funcall o "id" "p1" "method" "session/prompt" "romacsRequest" 1
+                                                "params" (funcall o "prompt" (vector (funcall o "type" "text" "text" "agy prompt")))))
+                            (list "out" (funcall o "method" "session/update"
+                                                 "params" (funcall o "update" (funcall o "sessionUpdate" "agent_message_chunk"
+                                                                                        "content" (funcall o "type" "text" "text" "agy reply")))))
+                            (list "out" (funcall o "id" "p1" "result" (funcall o "stopReason" "end_turn")))))
+        (insert (json-serialize (funcall o (car record) (cadr record) "seq" (cl-incf seq) "t" 1.0)) "\n")))))
 
 ;; A live ring host: its harness's own log, as far as written, never the
 ;; ring over it, so what was read stays as it was; the ring alone when
@@ -376,6 +526,56 @@ whether its ring was asked."
         (should (equal (romacs-agent-task-read-tests--field (gethash "items" answer) "type") '("user" "assistant"))))
       (should (string-match-p "view must be"
                               (romacs-agent-task-read-tests--refused "romacs_task_read" "taskId" id "view" "everything"))))))
+
+(defun romacs-agent-task-read-tests--more (dir from prompt reply)
+  "Add to DIR's journal a Claude Code turn, PROMPT answered by REPLY, its
+records from seq FROM on."
+  (let ((seq (1- from)) (coding-system-for-write 'utf-8-unix))
+    (cl-flet ((record (key value) (romacs-mcp--object key value "seq" (cl-incf seq) "t" (+ 1794600000.25 seq)))
+              (o (&rest fields) (apply #'romacs-mcp--object fields)))
+      (write-region
+       (mapconcat
+        (lambda (record) (concat (romacs-agent--json record) "\n"))
+        (list (record "in" (o "type" "user" "romacsRequest" from "message" (o "role" "user" "content" prompt)))
+              (record "out" (o "type" "assistant" "parent_tool_use_id" :null
+                                "message" (o "id" (format "m%d" from) "content" (vector (o "type" "text" "text" reply)))))
+              (record "out" (o "type" "result" "result" reply "total_cost_usd" 0.5)))
+        "")
+       nil (expand-file-name "journal.jsonl" dir) t 'silent))))
+
+;; An old chat's records in SQLite and its journal past them read as one
+;; history, whether its import kept the journal or it began anew.
+(ert-deftest romacs-agent-task-read-across-the-sqlite-seam ()
+  (dolist (keep '(t nil))
+    (romacs-agent-task-read-tests--with
+      (let* ((session (romacs-agent-task-read-tests--session
+                       "01dc0000-0000-4000-8000-0000000000cc" :harness 'claude :provider "claude"))
+             (dir (romacs-agent-dir session)))
+        (romacs-agent-task-read-tests--journal dir)
+        (romacs-agent-test-import session keep)
+        (romacs-agent-task-read-tests--more dir 6 "Next" "Done again.")
+        (let ((page (romacs-agent-task-read-tests--read session)))
+          (should (equal (romacs-agent-task-read-tests--field (gethash "items" page) "text")
+                         '("Review it" "Done." "Next" "Done again.")))
+          (should (eq (gethash "historyCut" page) :false)))))))
+
+(ert-deftest romacs-agent-task-read-a-long-journal-past-the-seam ()
+  ;; A kept journal running on long past SQLite is read to its end alone.
+  (romacs-agent-task-read-tests--with
+    (let* ((session (romacs-agent-task-read-tests--session
+                     "01dc0000-0000-4000-8000-0000000000dd" :harness 'claude :provider "claude"))
+           (dir (romacs-agent-dir session))
+           (romacs-agent-task-read--records 60))
+      (romacs-agent-task-read-tests--journal dir)
+      (romacs-agent-test-import session t)
+      (dotimes (n 100)
+        (romacs-agent-task-read-tests--more dir (+ 6 (* 3 n)) (format "Prompt %d" n) (format "Reply %d" n)))
+      (let* ((page (romacs-agent-task-read-tests--read session "limit" 100))
+             (texts (romacs-agent-task-read-tests--field (gethash "items" page) "text")))
+        (should (eq (gethash "historyCut" page) t))
+        (should (equal (last texts 2) '("Prompt 99" "Reply 99")))
+        (should (<= (length texts) 40))
+        (should-not (member "Review it" texts))))))
 
 (ert-deftest romacs-agent-task-read-defaults-to-the-caller ()
   (romacs-agent-task-read-tests--with
@@ -510,7 +710,12 @@ whether its ring was asked."
         (should (equal (ids "titleContains" "BETA") (list (romacs-agent-id beta))))
         ;; A coordinator's own tasks.
         (should (equal (ids "parent" (romacs-agent-id alpha)) (list (romacs-agent-id gamma))))
-        (should (equal (ids "parent" (romacs-agent-id alpha) "status" "completed") nil)))
+        (should (equal (ids "parent" (romacs-agent-id alpha) "status" "completed") nil))
+        ;; No statuses asked for: every task.
+        (should (equal (ids "status" []) (ids)))
+        (dolist (status '(17 :false ["running" 3]))
+          (should (string-match-p "status must be a string or an array of strings"
+                                  (romacs-agent-task-read-tests--refused "romacs_task_list" "status" status)))))
       (let* ((answer (romacs-agent-task-read-tests--call "romacs_task_list" "status" "active"))
              (row (aref (gethash "tasks" answer) 0)))
         (should (= (gethash "total" answer) 1))
