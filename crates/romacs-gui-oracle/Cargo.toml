@@ -11,14 +11,16 @@ publish = false
 # Independence is the point of this crate. It reads a compositor capture and
 # a declared scene, and nothing else: it must never depend on a romacs
 # renderer, layout, font or face crate, or read anything a renderer reports.
-# Glyph templates come from FreeType at the workspace's pinned version
-# (Cargo.toml); romacs draws ordinary text with its own rasteriser.
+# Glyph templates come from host FreeType plus recorded historical FreeType
+# reference banks; romacs draws ordinary text with its own rasteriser.
 
 [dependencies]
+flate2.workspace = true
 freetype-rs.workspace = true
 png.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 
 [lints]
 workspace = true

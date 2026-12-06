@@ -41,10 +41,8 @@ jobs:
             exit 1
           fi
 
-      # The libraries the binary links (fontconfig, which loads the system
-      # FreeType for itself, and zlib; Romacs's own FreeType is built in from
-      # crates/vendor/freetype-sys); every other native library is loaded at
-      # run time. DejaVu gives the smoke
+      # The libraries the binary links (fontconfig, freetype, zlib); every
+      # other native library is loaded at run time. DejaVu gives the smoke
       # test's world build a font.
       - name: Install build packages
         run: |

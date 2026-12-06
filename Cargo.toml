@@ -134,11 +134,9 @@ unicode-general-category = "1.1.0"
 stacker = "0.1"
 tree-sitter-language = "0.1.7"
 fontconfig = "0.11.0"
-# FreeType comes from crates/vendor/freetype-sys (2.13.2), never the host:
-# the metric probe, bitmap and colour glyphs, and the GUI oracle's glyph
-# templates rasterise the same on every machine, and a FreeType upgrade is
-# a deliberate change that re-captures the oracle's fixtures. The host's
-# 2.15 re-hinted Liberation Mono and moved them.
+# Host FreeType via crates.io freetype-sys (pkg-config); romacs-gui-oracle
+# also carries recorded historical reference templates in templates/ so host
+# FreeType re-hinting upgrades do not break frozen corpus checks.
 freetype-rs = "0.38.0"
 yeslogic-fontconfig-sys = "6.0.0"
 core-foundation = "0.10.1"
@@ -367,9 +365,6 @@ winit = { git = "https://github.com/thanosapollo/winit", rev = "6884804b87b93c22
 # Fork branch: patch (based on neomacs-variable-weight-match).
 # Scoped font-cache insertion is maintained in the cosmic-text fork.
 cosmic-text = { git = "https://github.com/eval-exec/cosmic-text", rev = "5951ae9b0a4c794e594c56f596ba04e5f57416a1" }
-# The eval-exec fork's freetype-sys, built from its FreeType and libpng
-# sources with hidden symbols: crates/vendor/freetype-sys/ROMACS.md.
-freetype-sys = { path = "crates/vendor/freetype-sys" }
 # cef-rs's bindings at CEF 151, cut to the API floor the browser helper
 # checks for, and building and linking nothing: crates/vendor/cef/ROMACS.md.
 cef = { path = "crates/vendor/cef" }
