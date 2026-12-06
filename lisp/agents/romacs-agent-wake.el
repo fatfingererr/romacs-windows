@@ -342,23 +342,23 @@ else a `user-error'."
 first, each (CHILD . END): the ends that come while it works, or close
 together, wake it once.")
 
-(defconst romacs-agent-tools--quiet "[quiet]"
-  "What a child's reply starts with when its parent need not act on it:
-the end wakes no one, and romacs_task_status still has it.")
+(defun romacs-agent-tools--quiet-p (result)
+  "Whether a child's RESULT asks nothing of its parent: empty (a resumed
+harness's own turn), or each paragraph starts with [quiet], so a report
+after a quiet note still wakes it.  romacs_task_status still has it."
+  (cl-every (lambda (paragraph) (string-prefix-p "[quiet]" paragraph))
+            (split-string (or result "") "\n[ \t]*\n" t "[ \t\n]+")))
 
 (defun romacs-agent-tools--wakes-p (child end &optional summary)
   "Whether CHILD's turn END, (SEQ RESULT FAILED), wakes its parent: a
 failure, unless its rule, as its SUMMARY says (read when not given), is
-\"none\"; another end by its rule, unless its result is empty (a resumed
-harness's own turn) or quiet (`romacs-agent-tools--quiet').  One whose
-own tasks still work is held (`romacs-agent-tools--hand-on')."
-  (let ((result (string-trim (or (nth 1 end) "")))
-        (summary (or summary (romacs-agent-summary-held child))))
-    (pcase (romacs-agent-summary-wake-rule summary)
-      ("none" nil)
-      ("failure" (nth 2 end))
-      (_ (or (nth 2 end)
-             (not (or (string-empty-p result) (string-prefix-p romacs-agent-tools--quiet result))))))))
+\"none\"; another end by its rule, unless its result is quiet
+\=(`romacs-agent-tools--quiet-p').  One whose own tasks still work is
+held (`romacs-agent-tools--hand-on')."
+  (pcase (romacs-agent-summary-wake-rule (or summary (romacs-agent-summary-held child)))
+    ("none" nil)
+    ("failure" (nth 2 end))
+    (_ (or (nth 2 end) (not (romacs-agent-tools--quiet-p (nth 1 end)))))))
 
 (defun romacs-agent-tools--wake-held-p (limited replaying)
   "Whether a child's ends wait to go to its parent, the one rule: at its

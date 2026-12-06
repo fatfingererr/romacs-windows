@@ -590,7 +590,7 @@ provider defaults to your own session's instance \
        "see romacs_orchestrator_capabilities")
    " (romacs_orchestrator_capabilities has their models and options). mode async (default) answers at once with \
 the taskId and wakes you with the child's result when its turn ends: end your turn then, do not poll. Ends that come \
-together or while you work wake you once; an empty result, or one a child starts with [quiet] (nothing for you to \
+together or while you work wake you once; an empty result, or one whose paragraphs a child all starts with [quiet] (nothing for you to \
 act on: no landing, decision or blocker), wakes no one and stays readable by romacs_task_status. wake: end (default), failure (only a failure wakes you), all (one wake when \
 every task you delegated with all has ended), none (read it with romacs_task_status). mode wait answers when it ends, asks for an \
 approval, or timeoutMs (default 600000) passes, and the child goes on. The same clientRequestId returns the task it \

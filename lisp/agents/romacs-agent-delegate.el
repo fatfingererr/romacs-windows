@@ -180,8 +180,8 @@ with the instances that have room, as a task record says it; or null."
 (defconst romacs-agent-tools--child-note
   "You are a delegated task: your parent sees only your final reply.  Do the work yourself, \
 start no delegated tasks unless your task says to, and end with a self-contained result.  A later \
-turn your parent need not act on (no landing, decision or blocker) may end with a reply starting \
-[quiet]: it wakes no one, and your parent can still read it."
+turn your parent need not act on (no landing, decision or blocker) may end with a one-paragraph \
+reply starting [quiet]: it wakes no one, and your parent can still read it."
   "What a delegated session is told after its task: in its first message,
 not its system prompt, which stays its parent's.")
 

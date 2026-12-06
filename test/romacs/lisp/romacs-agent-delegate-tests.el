@@ -128,6 +128,21 @@ recorded in a private directory; `delivered' collects what wakes it."
       (should delivered)
       (should-not (file-exists-p mark)))))
 
+(ert-deftest romacs-agent-delegate-a-report-after-a-quiet-note-wakes ()
+  ;; Quiet only when each paragraph is: a report after an earlier [quiet]
+  ;; note, as a multi-step reply runs them together, wakes its parent.
+  (should (romacs-agent-tools--quiet-p "[quiet] Waiting for background tasks..."))
+  (should (romacs-agent-tools--quiet-p " [quiet] a\nstill a\n\n  [quiet] b\n"))
+  (should (romacs-agent-tools--quiet-p "  \n"))
+  (should-not (romacs-agent-tools--quiet-p "[quiet] Waiting...\n\nTrack 4a is complete."))
+  (should-not (romacs-agent-tools--quiet-p "Report.\n\n[quiet] nothing more"))
+  (let ((summary (romacs-agent-summary--make :wake-rule "end")))
+    (should (romacs-agent-tools--wakes-p nil '(5 "[quiet] Waiting...\n\nTrack 4a is complete." nil) summary))
+    (should-not (romacs-agent-tools--wakes-p nil '(7 "[quiet] Waiting for background tasks..." nil) summary))
+    (should-not (romacs-agent-tools--wakes-p nil '(9 "" nil) summary))
+    ;; A failure wakes it, quiet or not.
+    (should (romacs-agent-tools--wakes-p nil '(11 "[quiet] gave up" t) summary))))
+
 (ert-deftest romacs-agent-delegate-a-kept-account-move-pays-the-owed-end ()
   (romacs-agent-delegate-tests--family ((a nil))
     (let ((mark (expand-file-name (format "%s.owed" (romacs-agent-id a)) (romacs-agent--marks-dir)))
