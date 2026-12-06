@@ -83,11 +83,11 @@
 (declare-function romacs-agent-events-journal-turn-p "romacs-agent-events" (items))
 (declare-function romacs-agent-events-journal-records "romacs-agent-events" (items))
 (declare-function romacs-agent-events-note-seq "romacs-agent-events" (session type end))
-(declare-function romacs-agent--claude-questions "romacs-agent-claude" (input))
-(declare-function romacs-agent--codex-questions "romacs-agent-codex" (params))
+(declare-function romacs-agent-ui--subagent-meta "romacs-agent-ui" (session event))
 (declare-function romacs-agent-history-events "romacs-agent-history" (harness imported))
 (declare-function romacs-agent-history-paged-p "romacs-agent-history" (harness))
 (declare-function romacs-agent-history-segment-plan "romacs-agent-history" (session &optional include-empty))
+(declare-function romacs-agent-history-unavailable-note "romacs-agent-history" (session))
 (declare-function romacs-agent-history-open-logs "romacs-agent-history" (harness logs &optional budget))
 (declare-function romacs-agent-history-romacs-index "romacs-agent-history" (session))
 (declare-function romacs-agent-history-enrich-page "romacs-agent-history" (events index))
@@ -267,9 +267,17 @@ none is.")
 (defvar-local romacs-agent-log--blocks nil
   "The calls drawn open, a table of `romacs-agent-log-call' by id.")
 
+(defvar-local romacs-agent-log--subagents nil
+  "Open subagent call blocks, a table of call id to normalized subagent metadata.")
+
 (defun romacs-agent-log--block (id)
   "The open call ID, or nil."
   (and id romacs-agent-log--blocks (gethash id romacs-agent-log--blocks)))
+
+(defun romacs-agent-log--block-subagent (block)
+  "Normalized subagent metadata retained for open call BLOCK, or nil."
+  (and block romacs-agent-log--subagents
+       (gethash (romacs-agent-log-call-id block) romacs-agent-log--subagents)))
 
 (defun romacs-agent-log--close-subagent-thinking (block)
   "End BLOCK's open subagent reasoning run and release its start marker."
@@ -282,6 +290,8 @@ none is.")
   (romacs-agent-log--close-subagent-thinking block)
   (set-marker (romacs-agent-log-call-under block) nil)
   (set-marker (romacs-agent-log-call-start block) nil)
+  (when romacs-agent-log--subagents
+    (remhash (romacs-agent-log-call-id block) romacs-agent-log--subagents))
   (remhash (romacs-agent-log-call-id block) romacs-agent-log--blocks))
 (defvar-local romacs-agent-log--current nil
   "The id of the call at the transcript's top level that runs now, or nil.")
@@ -1084,8 +1094,11 @@ of it (`romacs-agent-rows-ended'), after its mark."
     (when ended (romacs-agent-log--replace-tool-row block ended))))
 
 (defun romacs-agent-log--failure (output)
-  "A failed call's OUTPUT as its error says it: the harness's tags gone."
-  (string-trim (replace-regexp-in-string "</?tool_use_error>" "" (or output ""))))
+  "A failed call's OUTPUT as its error says it, normalized by its driver."
+  (let* ((text (or output ""))
+         (cleaner (and romacs-agent-log--session
+                       (romacs-agent--harness-get romacs-agent-log--session :tool-error))))
+    (string-trim (if cleaner (funcall cleaner text) text))))
 
 (defun romacs-agent-log--failed-text (output full)
   "What goes under a call that failed with OUTPUT: why, RET showing FULL.
@@ -1159,6 +1172,10 @@ its call, in place of those shown before."
                                                :start start :under (funcall place)
                                                :indent (1- (length (romacs-agent-log--indent "x" depth))))
                romacs-agent-log--blocks)
+      (when-let* ((subagent (romacs-agent-ui--subagent-meta romacs-agent-log--session event)))
+        (unless romacs-agent-log--subagents
+          (setq romacs-agent-log--subagents (make-hash-table :test #'equal)))
+        (puthash id subagent romacs-agent-log--subagents))
       (when-let* ((early (alist-get id romacs-agent-log--early nil nil #'equal)))
         (setf (alist-get id romacs-agent-log--early nil t #'equal) nil)
         (romacs-agent-log--live (romacs-agent-log--block id) early)))))
@@ -1166,7 +1183,8 @@ its call, in place of those shown before."
 (defun romacs-agent-log--goes-on-p (block)
   "Whether BLOCK's call stays open as it ends: work its harness runs under
 it (a subagent, a command in the background) goes on."
-  (and (or (member (romacs-agent-log-call-name block) '("Agent" "Task")) (romacs-agent-log-call-task block))
+  (and (or (romacs-agent-log--block-subagent block)
+           (romacs-agent-log-call-task block))
        (not (romacs-agent-log-call-task-ended block))))
 
 (defun romacs-agent-log--tool-ended (block event)
@@ -1252,7 +1270,7 @@ over, a call already ended closes; one still running closes as it ends."
   (let* ((block (romacs-agent-log--task-block event))
          (state (plist-get event :state))
          (subagent (or (plist-get event :subagent)
-                       (and block (member (romacs-agent-log-call-name block) '("Agent" "Task")))
+                       (and block (romacs-agent-log--block-subagent block))
                        (plist-get (romacs-agent-ui-worker session (plist-get event :id)) :subagent)))
          (text (romacs-agent-log--task-text event block subagent)))
     (when block
@@ -2378,6 +2396,16 @@ imported session's holds no turn past SQLite's records
               t))
         (unless keep (romacs-agent-history-close handle))))))
 
+(defun romacs-agent-log--fill-unavailable (session)
+  "Draw SESSION's missing-history note when its driver declares one."
+  (when-let* (((not (romacs-agent-events-p session)))
+              ((not (and (romacs-agent-dir session)
+                         (file-exists-p (expand-file-name "journal.jsonl" (romacs-agent-dir session))))))
+              (note (romacs-agent-history-unavailable-note session)))
+    (romacs-agent-log--note '(:journal t) note)
+    (romacs-agent-log--sync-asks session)
+    t))
+
 (cl-defmethod romacs-agent-log-source-fill ((_source romacs-agent-log-local-source) session)
   "Draw SESSION's last turns: from harness logs plus host ring for a live
 ring host, from harness logs for a stored paged session, from `journal.jsonl'
@@ -2392,13 +2420,7 @@ via the Rust tail pager, else from legacy records."
      ((and plan (romacs-agent-log--draw-segment-plan session plan))
       (romacs-agent-log--sync-asks session))
      ((romacs-agent-log--fill-journal session))
-     ((and (not live) (eq (romacs-agent-harness session) 'codex)
-           (not (romacs-agent-events-p session))
-           (not (and (romacs-agent-dir session)
-                     (file-exists-p (expand-file-name "journal.jsonl" (romacs-agent-dir session)))))
-           (romacs-agent-history-segment-plan session t))
-      (romacs-agent-log--note '(:journal t) "Codex history unavailable")
-      (romacs-agent-log--sync-asks session))
+     ((and (not live) (romacs-agent-log--fill-unavailable session)))
      (t
       (let* ((from (romacs-agent-tail-start session romacs-agent-log-turns romacs-agent-log-records)))
         (setq romacs-agent-log--from from)
@@ -3137,6 +3159,7 @@ When MODE is one of those symbols, set it directly."
               romacs-agent-log--end (copy-marker (point-min) t)
               romacs-agent-log--input (copy-marker (point-max) t)
               romacs-agent-log--blocks (make-hash-table :test #'equal)
+              romacs-agent-log--subagents nil
               romacs-agent-log--filled t)
         (let ((from (romacs-agent-tail-start session romacs-agent-log-turns romacs-agent-log-records)))
           (setq romacs-agent-log--from from)

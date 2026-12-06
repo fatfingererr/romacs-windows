@@ -7,10 +7,6 @@ license.workspace = true
 repository.workspace = true
 description = "Shared display protocol types for Romacs layout/render/runtime"
 
-[features]
-default = []
-romacs-term = []
-
 [dependencies]
 rustc-hash.workspace = true
 bitflags.workspace = true

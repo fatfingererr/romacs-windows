@@ -1025,13 +1025,6 @@ impl FreshBands {
         (snapshot.mode_line_face, snapshot.header_line_face) = (self.mode_line_face, self.header_line_face);
         snapshot.faces.extend(self.added);
     }
-    /// Whether SHOWN, the window's last publication, already paints these
-    /// bands: the same text, stretches and faces.
-    fn shown_in(&self, shown: &WindowSnapshot) -> bool {
-        self.added.is_empty()
-            && (&self.mode_line, &self.header_line, &self.band_stretches, self.mode_line_face, self.header_line_face)
-                == (&shown.mode_line, &shown.header_line, &shown.band_stretches, shown.mode_line_face, shown.header_line_face)
-    }
 }
 
 /// The bands redisplay built for a window, before their faces.

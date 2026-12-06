@@ -511,6 +511,13 @@ VALUES is an alist of (LABEL . WIRE-VALUE)."
                                 (and workspace (not (equal workspace "inherit")) workspace)))))
     (when parts (string-join parts " · "))))
 
+(defun romacs-agent--agy-subagent-tool (name input)
+  "Return (:title TITLE :type TYPE) when agy tool NAME with INPUT spawns
+a subagent, else nil."
+  (when (equal name "Agent")
+    (list :title (and (hash-table-p input) (or (gethash "description" input) "subagent"))
+          :type (and (hash-table-p input) (gethash "subagent_type" input)))))
+
 (defun romacs-agent--agy-tool-subagent-input (args)
   "Convert `invoke_subagent' ARGS into an Agent row's input object."
   (let ((input (romacs-mcp--object "description" (romacs-agent--agy-subagent-title args)))
@@ -1171,7 +1178,10 @@ subagent back into `:subagents'."
         (append
          (when patch (list (list :type 'handshake :state patch)))
          (unless shown (romacs-agent--agy-close-message state (plist-get context :reply)))
-         (unless shown (list (list :type 'tool :state 'started :id id :name name :input input)))
+         (unless shown
+           (let ((sub (and (equal raw-name "invoke_subagent") (romacs-agent--agy-subagent-tool name input))))
+             (list (append (list :type 'tool :state 'started :id id :name name :input input)
+                           (when sub (list :subagent sub))))))
          (when (and plan-entries (plist-get context :marks))
            (list (list :type 'status :text (romacs-agent--agy-plan-status plan-entries (plist-get context :marks)))))
          (romacs-agent--agy-subagent-start raw-name id input update shown failed state)
@@ -1430,6 +1440,7 @@ subagent back into `:subagents'."
   :request-event #'romacs-agent--agy-request-event
   :decode #'romacs-agent--agy-decode
   :decode-context #'romacs-agent--agy-decode-context
+  :subagent-tool #'romacs-agent--agy-subagent-tool
   :native-id-p #'romacs-agent--uuid-p)
 
 (defun romacs-agent--agy-caught-up (session)

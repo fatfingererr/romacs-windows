@@ -25,7 +25,7 @@
     (delta message text parent)
     (thinking text parent)
     (message-end message parent)
-    (tool id name (state symbol) input output parent)
+    (tool id name (state symbol) input output parent (subagent list))
     (tool-output id text)
     (task id task (state symbol) background activity summary title subagent)
     (status text parent)
