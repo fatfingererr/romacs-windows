@@ -33,7 +33,6 @@
 	      (nonascii-translation . iso-8859-2)
 	      (input-method . "latin-2-postfix")
 	      (unibyte-display . iso-8859-2)
-	      (tutorial . "TUTORIAL.ro")
 	      (sample-text . "Bună ziua, bine aţi venit!")
 	      (documentation . "Romanian environment using Latin-2 encoding.
 An environment for generic Latin-10 encoding is also available."))

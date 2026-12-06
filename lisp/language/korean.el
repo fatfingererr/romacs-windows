@@ -70,7 +70,6 @@
 	    (exit-function . exit-korean-environment)
             (cjk-locale-symbol . ko_KR)
 	    (iso639-language . ko)
-	    (tutorial . "TUTORIAL.ko")
 	    (charset korean-ksc5601 cp949)
 	    (coding-system iso-2022-kr korean-iso-8bit korean-cp949)
 	    (input-method . "korean-hangul")

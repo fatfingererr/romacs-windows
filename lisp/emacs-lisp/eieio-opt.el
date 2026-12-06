@@ -30,7 +30,6 @@
 
 (require 'eieio)
 (require 'find-func)
-(require 'speedbar)
 
 ;; We require cl-extra here instead of cl-lib because we need the
 ;; internal `cl--describe-class' function.
@@ -260,91 +259,6 @@ are not abstract."
     (princ "% of total primary methods")
     (terpri)
     ))
-
-;;; SPEEDBAR SUPPORT
-;;
-
-(defvar eieio-class-speedbar-key-map nil
-  "Keymap used when working with a project in speedbar.")
-
-(defun eieio-class-speedbar-make-map ()
-  "Make a keymap for EIEIO under speedbar."
-  (setq eieio-class-speedbar-key-map (speedbar-make-specialized-keymap))
-
-  ;; General viewing stuff
-  (define-key eieio-class-speedbar-key-map (kbd "RET") 'speedbar-edit-line)
-  (define-key eieio-class-speedbar-key-map "+" 'speedbar-expand-line)
-  (define-key eieio-class-speedbar-key-map "-" 'speedbar-contract-line)
-  )
-
-(if eieio-class-speedbar-key-map
-    nil
-  (with-eval-after-load 'speedbar
-    (eieio-class-speedbar-make-map)
-    (speedbar-add-expansion-list '("EIEIO"
-				   eieio-class-speedbar-menu
-				   eieio-class-speedbar-key-map
-				   eieio-class-speedbar))))
-
-(defvar eieio-class-speedbar-menu
-  ()
-  "Menu part in easymenu format used in speedbar while in `eieio' mode.")
-
-(defun eieio-class-speedbar (_dir-or-object _depth)
-  "Create buttons in speedbar that represents the current project.
-DIR-OR-OBJECT is the object to expand, or nil, and DEPTH is the
-current expansion depth."
-  (when (eq (point-min) (point-max))
-    ;; This function is only called once, to start the whole deal.
-    ;; Create and expand the default object.
-    (eieio-class-button 'eieio-default-superclass 0)
-    (forward-line -1)
-    (speedbar-expand-line)))
-
-(defun eieio-class-button (class depth)
-  "Draw a speedbar button at the current point for CLASS at DEPTH."
-  (cl-check-type class class)
-  (let ((subclasses (eieio--class-children (cl--find-class class))))
-    (if subclasses
-	(speedbar-make-tag-line 'angle ?+
-				'eieio-sb-expand
-				class
-				(symbol-name class)
-				'eieio-describe-class-sb
-				class
-				'speedbar-directory-face
-				depth)
-      (speedbar-make-tag-line 'angle ?  nil nil
-			      (symbol-name class)
-			      'eieio-describe-class-sb
-			      class
-			      'speedbar-directory-face
-			      depth))))
-
-(defun eieio-sb-expand (text class indent)
-  "For button TEXT, expand CLASS at the current location.
-Argument INDENT is the depth of indentation."
-  (cond ((string-search "+" text)	;we have to expand this file
-	 (speedbar-change-expand-button-char ?-)
-	 (speedbar-with-writable
-	   (save-excursion
-	     (end-of-line) (forward-char 1)
-	     (let ((subclasses (eieio--class-children (cl--find-class class))))
-	       (while subclasses
-		 (eieio-class-button (car subclasses) (1+ indent))
-		 (setq subclasses (cdr subclasses)))))))
-	((string-search "-" text)	;we have to contract this node
-	 (speedbar-change-expand-button-char ?+)
-	 (speedbar-delete-subblock indent))
-	(t (error "Ooops...  not sure what to do")))
-  (speedbar-center-buffer-smartly))
-
-(defun eieio-describe-class-sb (_text token _indent)
-  "Describe the class TEXT in TOKEN.
-INDENT is the current indentation level."
-  (dframe-with-attached-buffer
-   (describe-function token))
-  (dframe-maybee-jump-to-attached-frame))
 
 (provide 'eieio-opt)
 

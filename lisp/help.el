@@ -632,6 +632,8 @@ of the key sequence that ran this command."
   "Display info on recent changes to Emacs.
 With argument, display info only for the selected version."
   (interactive "P")
+  (unless (directory-files data-directory nil "\\`NEWS\\(?:\\.[0-9][-0-9]*\\)?\\'" nil)
+    (user-error "GNU Emacs NEWS files are not bundled in Romacs"))
   (unless version
     (setq version emacs-major-version))
   (when (consp version)

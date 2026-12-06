@@ -121,8 +121,7 @@
 		(input-method . "chinese-py")
 		(features china-util)
 		(sample-text . "Chinese (中文,普通话,汉语)	你好")
-		(documentation . "Support for Chinese GB2312 character set.")
-		(tutorial . "TUTORIAL.cn"))
+		(documentation . "Support for Chinese GB2312 character set."))
  '("Chinese"))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -154,8 +153,7 @@
 		  (ctext-non-standard-encodings "big5-0")
 		  (features china-util)
 		  (sample-text . "Cantonese (粵語,廣東話)	早晨, 你好")
-		  (documentation . "Support for Chinese Big5 character set.")
-		  (tutorial . "TUTORIAL.zh"))
+		  (documentation . "Support for Chinese Big5 character set."))
  '("Chinese"))
 
 (define-coding-system 'chinese-big5-hkscs
@@ -263,8 +261,7 @@ converted to CNS)."))
 		 (input-method . "chinese-py") ; fixme?
 		 (sample-text . "Chinese (中文,普通话,汉语) 妳好")
 		 (features china-util)
-		 (documentation . "Support for Chinese GBK character set.")
-		 (tutorial . "TUTORIAL.cn"))
+		 (documentation . "Support for Chinese GBK character set."))
  '("Chinese"))
 
 ;;; Chinese GB18030
@@ -290,8 +287,7 @@ converted to CNS)."))
 		     (sample-text . "Chinese (中文,普通话,汉语) 你好")
 		     (features china-util)
 		     (documentation
-		      . "Support for Chinese GB18030 character set.")
-		     (tutorial . "TUTORIAL.cn"))
+		      . "Support for Chinese GB18030 character set."))
  '("Chinese"))
 
 ;; Fixme: add HKSCS

@@ -43,8 +43,7 @@
 (define-coding-system-alias 'tis-620 'thai-tis620)
 
 (set-language-info-alist
- "Thai" '((tutorial . "TUTORIAL.th")
-	  (charset thai-tis620)
+ "Thai" '((charset thai-tis620)
 	  (coding-system thai-tis620 iso-8859-11 cp874)
 	  (coding-priority thai-tis620)
 	  (nonascii-translation . tis620-2533)

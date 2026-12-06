@@ -663,7 +663,10 @@ resumed later."
                   ((get-language-info current-language-environment 'tutorial)
                    current-language-environment)
                   (t "English")))
-           (filename (get-language-info lang 'tutorial))
+           (filename (let ((name (get-language-info lang 'tutorial)))
+                       (if (and name (file-exists-p (expand-file-name name tutorial-directory)))
+                           name
+                         "TUTORIAL")))
            (tut-buf-name filename)
            (old-tut-buf (get-buffer tut-buf-name))
            (old-tut-win (when old-tut-buf (get-buffer-window old-tut-buf t)))

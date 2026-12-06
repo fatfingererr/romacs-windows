@@ -35,12 +35,10 @@
 	    (nonascii-translation . iso-8859-2)
 	    (input-method . "slovak")
 	    (unibyte-display . iso-8859-2)
-	    (tutorial . "TUTORIAL.sk")
 	    (sample-text . "Prajeme Vám príjemný deň!")
 	    (documentation . "\
 This language environment is almost the same as Latin-2,
-but sets the default input method to \"slovak\",
-and selects the Slovak tutorial."))
+but sets the default input method to \"slovak\"."))
  '("European"))
 
 (provide 'slovak)
