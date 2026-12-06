@@ -64,7 +64,6 @@ impl Vm {
             return Err(self.source_string(message)?.to_owned());
         }
         if p == DisplayDefineFace { return self.display_define_face(start); }
-        if p == SetWindowVscroll { return self.set_window_vscroll_primitive(start, n); }
         let frame = matches!(p, SelectedFrame | FramePixelWidth | FramePixelHeight);
         let identity = if frame { self.selected_frame_value()? } else { self.selected_window_value()? };
         let argument = if n > 0 && self.mutator.stack[start] != Value::NIL { self.mutator.stack[start] } else { identity };
@@ -79,6 +78,7 @@ impl Vm {
                 let pixels = n > 1 && self.mutator.stack[start + 1] != Value::NIL;
                 self.window_vscroll(window, pixels)
             }
+            SetWindowVscroll => self.set_window_vscroll_primitive(start, n),
             // The top-level frame's is the size it was last displayed at; a child frame's its own.
             FramePixelWidth | FramePixelHeight if self.frame(argument)?.parent == Value::NIL => Value::integer(i64::from(
                 if p == FramePixelWidth { self.display_state.width } else { self.display_state.height })),
