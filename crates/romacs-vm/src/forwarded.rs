@@ -1010,9 +1010,8 @@ pub(crate) fn always_local_indices() -> impl Iterator<Item = usize> {
     ALWAYS_LOCAL.iter().enumerate().filter_map(|(i, &always)| always.then_some(i))
 }
 
-/// The places of `major-mode', `mode-name' and `buffer-invisibility-spec',
-/// local in every buffer, which every `kill-all-local-variables' resets to
-/// their defaults (reset_buffer_local_variables, buffer.c:1148-1163).
+/// The always-local places every `kill-all-local-variables' resets to their
+/// defaults (reset_buffer_local_variables, buffer.c:1148-1163).
 static RESET_PLACES: std::sync::LazyLock<[u16; 3]> = std::sync::LazyLock::new(|| {
     ["major-mode", "mode-name", "buffer-invisibility-spec"].map(|name| match Forwarded::lookup(name) { Some(Fwd::Buffer(i)) => i, _ => unreachable!("per-buffer") })
 });
