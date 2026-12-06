@@ -234,6 +234,14 @@ impl Vm {
     fn window_root(&mut self, name: &str) -> Value {
         self.window_root_peek(name)
     }
+    /// Whether WINDOW shows no `display-line-numbers` labels whatever its
+    /// buffer asks: a mini-window, as in GNU, or a window of a
+    /// floating child frame, Romacs's popup layer (ledger/divergences
+    /// VM2-FLOATER-LNUM).
+    pub(crate) fn window_hides_line_numbers(&self, window: Value) -> Result<bool> {
+        let w = self.window(window)?;
+        Ok(w.mini || self.frame(w.frame)?.parent != Value::NIL)
+    }
     /// Whether a window of a shown frame shows BUFFER or shares its text.
     pub(super) fn buffer_text_is_displayed(&self, buffer: Value) -> Result<bool> {
         let family = self.text_family(buffer.index(0)? - 1);
