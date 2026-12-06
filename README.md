@@ -1,6 +1,8 @@
 <!-- perfbench-lead-begin -->
 # Romacs
 
+![One Romacs frame: an embedded CEF browser beside the GPU-rendered *Romacs* landing screen](assets/readme/romacs-intro.webp)
+
 A Lisp machine in Rust with a Smalltalk-style live image: isolated worker VMs,
 decoupled GPU rendering, direct C FFI, and native agent orchestration.  Ready
 out of the box — tree-sitter, fuzzy completion, embedded terminal, PDF reader,
