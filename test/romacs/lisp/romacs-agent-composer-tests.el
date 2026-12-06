@@ -22,11 +22,14 @@
 
 (ert-deftest romacs-agent-composer-pure-geometry-and-header ()
   ;; Geometry uses 16px symmetric margins (32px total) and clamps to [min, max] + 1 header row.
-  (should (equal (romacs-agent-composer--geometry 800 10 10 "" 1 10) '(74 . 2)))
-  (should (equal (romacs-agent-composer--geometry 800 10 10 "a\nb\nc\nd" 1 10) '(74 . 5)))
-  (should (equal (romacs-agent-composer--geometry 800 10 10 (make-string 300 ?x) 1 10) '(74 . 6)))
+  ;; It says whether the whole draft fits in max-lines rows.
+  (should (equal (romacs-agent-composer--geometry 800 10 10 "" 1 10) '(74 2 . t)))
+  (should (equal (romacs-agent-composer--geometry 800 10 10 "a\nb\nc\nd" 1 10) '(74 5 . t)))
+  (should (equal (romacs-agent-composer--geometry 800 10 10 (make-string 300 ?x) 1 10) '(74 6 . t)))
+  (should (equal (romacs-agent-composer--geometry 800 10 10 (mapconcat #'number-to-string (number-sequence 1 10) "\n") 1 10)
+                 '(74 11 . t)))
   (should (equal (romacs-agent-composer--geometry 800 10 10 (mapconcat #'number-to-string (number-sequence 1 20) "\n") 1 10)
-                 '(74 . 11)))
+                 '(74 11)))
   ;; Draft pill is nil when blank, descriptive with Romacs mark when non-blank.
   (should-not (romacs-agent-composer--draft-pill ""))
   (should-not (romacs-agent-composer--draft-pill "   \n  "))
@@ -56,6 +59,75 @@
       (should-not (string-match-p "ask" h-steer))
       (should (string-match-p "editing queued" h-edit))
       (should (string-match-p "sending" h-send)))))
+
+;; Rows as the display wraps them at words (`row_break',
+;; crates/romacs-layout/src/wrap.rs), where counting characters undercounts.
+(ert-deftest romacs-agent-composer-counts-word-wrapped-rows ()
+  ;; A word that does not fit whole moves to the next row: one word a row.
+  (should (= (romacs-agent-composer--wrapped-lines "aaaaa bbbbb ccccc ddddd eeeee" 10) 5))
+  ;; A word wider than a row breaks at the glyph that does not fit.
+  (should (= (romacs-agent-composer--wrapped-lines (make-string 25 ?x) 10) 3))
+  ;; A line as wide as the row is one row: its cursor shows in the
+  ;; column the window keeps for the continuation glyph.
+  (should (= (romacs-agent-composer--wrapped-lines (make-string 10 ?x) 10) 1))
+  (should (= (romacs-agent-composer--wrapped-lines "aaaaa bbbbb ccccc ddddd eeeee" 10 3) 3))
+  ;; Seven 40-column words at 100 columns: two a row, four rows, 286 characters.
+  (with-temp-buffer
+    (insert (mapconcat (lambda (_) (make-string 40 ?w)) (number-sequence 1 7) " "))
+    (should (= (romacs-agent-composer--buffer-lines (current-buffer) 100 10) 4))))
+
+(ert-deftest romacs-agent-composer-numbers-no-lines ()
+  ;; Global line numbers would take the columns the draft's wrapping counts on.
+  (let ((was global-display-line-numbers-mode))
+    (unwind-protect
+        (progn
+          (global-display-line-numbers-mode 1)
+          (with-temp-buffer
+            (romacs-agent-composer-mode)
+            (should-not display-line-numbers)))
+      (unless was (global-display-line-numbers-mode -1)))))
+
+(ert-deftest romacs-agent-composer-fit-shows-a-fitting-draft-from-its-top ()
+  (let* ((chat (generate-new-buffer " *test-fc-top*"))
+         (comp (generate-new-buffer " *test-fc-top-comp*"))
+         (chat-win (selected-window))
+         (comp-win (split-window chat-win))
+         (frame-root-window (symbol-function 'frame-root-window)))
+    (unwind-protect
+        (cl-letf (((symbol-function 'romacs-agent-composer--window-for) (lambda (&rest _) chat-win))
+                  ((symbol-function 'romacs-agent-composer--busy-p) #'ignore)
+                  ((symbol-function 'romacs-agent-composer-refresh-header) #'ignore)
+                  ((symbol-function 'romacs-layer--frame) (lambda (_) 'comp-frame))
+                  ((symbol-function 'romacs-layer-show) #'ignore)
+                  ((symbol-function 'modify-frame-parameters) #'ignore)
+                  ((symbol-function 'frame-visible-p) (lambda (_) t))
+                  ((symbol-function 'frame-root-window)
+                   (lambda (&optional f) (if (eq f 'comp-frame) comp-win (funcall frame-root-window f)))))
+          (set-window-buffer chat-win chat)
+          (set-window-buffer comp-win comp)
+          (with-current-buffer comp
+            (setq-local romacs-agent-composer--chat chat)
+            (insert "one\ntwo\nthree"))
+          ;; A start scrolled forward while the frame was short comes back.
+          (set-window-start comp-win 5)
+          (romacs-agent-composer-fit comp)
+          (should (= (window-start comp-win) 1))
+          ;; A draft longer than the composer keeps its scrolled view.
+          (with-current-buffer comp
+            (dotimes (i 20) (insert (format "\nline %d" i))))
+          (set-window-start comp-win 5)
+          (romacs-agent-composer-fit comp)
+          (should (= (window-start comp-win) 5))
+          ;; Deleting back to a fitting draft brings its top back.
+          (with-current-buffer comp
+            (delete-region (point-min) (point-max))
+            (insert "one\ntwo"))
+          (set-window-start comp-win 5)
+          (romacs-agent-composer-fit comp)
+          (should (= (window-start comp-win) 1)))
+      (when (window-live-p comp-win) (delete-window comp-win))
+      (kill-buffer chat)
+      (kill-buffer comp))))
 
 (ert-deftest romacs-agent-composer-header-shows-the-chats-chip ()
   ;; What the chat runs on, after the mark and before its state: the chip
