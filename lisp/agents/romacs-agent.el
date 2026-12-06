@@ -3190,6 +3190,10 @@ reader of a session's history replays into one."
                          (plist-get (romacs-agent-driver-state session) :run))))
     scratch))
 
+(defun romacs-agent--clear-message (session)
+  "Clear SESSION's in-flight message slot before replaying records."
+  (setf (romacs-agent-message session) nil))
+
 (defun romacs-agent-replay-record (copy record)
   "Fold RECORD into COPY (`romacs-agent-replay-copy'), as a view's replay
 does: nothing of the live session's is written (its manifest), nor, as

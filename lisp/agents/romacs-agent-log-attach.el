@@ -37,7 +37,7 @@
 (defvar romacs-agent-log-draft-replaced-hook)
 (defvar romacs-agent-composer--chat)
 (defvar romacs-agent-composer--open)
-(declare-function romacs-agent-log--commands-p "romacs-agent-log" ())
+(declare-function romacs-agent-log--commands-p "romacs-agent-log-core" ())
 (declare-function romacs-agent-composer-fit "romacs-agent-composer" (comp &optional window force))
 
 (defun romacs-agent-log-attach--owner ()

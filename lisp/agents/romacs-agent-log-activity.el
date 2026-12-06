@@ -50,7 +50,7 @@
 (defvar romacs-agent-ui--live-keys)
 (defvar romacs-agent-log-activity--ordered (make-hash-table :test #'eq :weakness 'key)
   "Delegated thread groups by the worker row snapshot that produced them.")
-(declare-function romacs-agent-log--key "romacs-agent-log" (command &optional map))
+(declare-function romacs-agent-log--key "romacs-agent-log-core" (command &optional map))
 (declare-function romacs-agent-watch-label "romacs-agent-watch" (unit))
 
 (defun romacs-agent-log-activity--thread (row)
