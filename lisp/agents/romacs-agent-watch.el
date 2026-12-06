@@ -105,14 +105,25 @@ while Romacs was down, comes a little after NOW: not all at once."
   (cond ((gethash "file" w)
          (list :file (gethash "file" w) :section (romacs-agent--value (gethash "section" w))
                :seen (append (gethash "seen" w) nil) :version nil))
-        ((gethash "interval" w)
-         (let ((every (gethash "every" w)) (next (gethash "nextAt" w)))
-           (romacs-agent-watch--interval
-            (gethash "interval" w) every (gethash "prompt" w)
-            (if (< next now) (+ now (min 60 every)) next)
-            (gethash "ticks" w) (romacs-agent--value (gethash "maxTicks" w)))))
+        ((gethash "interval" w) (romacs-agent-watch--decode-interval w now))
         (t (list :unit (gethash "unit" w) :output (romacs-agent--value (gethash "output" w))
                  :invocation (romacs-agent--value (gethash "invocation" w))))))
+
+(defconst romacs-agent-watch--fewest-seconds 60
+  "The shortest period of an interval watch.")
+
+(defun romacs-agent-watch--decode-interval (w now)
+  "The interval watch the JSON object W keeps, or nil when a field is
+malformed: a corrupt record is dropped, the rest restored."
+  (let ((name (gethash "interval" w)) (every (gethash "every" w)) (prompt (gethash "prompt" w))
+        (next (gethash "nextAt" w)) (ticks (gethash "ticks" w))
+        (max (romacs-agent--value (gethash "maxTicks" w))))
+    (when (and (stringp name) (not (string-empty-p name))
+               (integerp every) (>= every romacs-agent-watch--fewest-seconds)
+               (stringp prompt) (not (string-blank-p prompt))
+               (numberp next) (natnump ticks) (or (null max) (and (integerp max) (> max 0))))
+      (romacs-agent-watch--interval name every prompt (if (< next now) (+ now (min 60 every)) next)
+                                    ticks max))))
 
 (defun romacs-agent-watch--interval (name every prompt next-at ticks max-ticks)
   "An interval watch NAME: PROMPT every EVERY seconds, next at NEXT-AT,
@@ -168,7 +179,8 @@ With PERSIST, write the change before publishing and scheduling it."
     (when (vectorp kept)
       (let ((now (float-time)))
         (romacs-agent-watch--set
-         session (mapcar (lambda (w) (romacs-agent-watch--decode w now)) kept))))))
+         session (delq nil (mapcar (lambda (w) (and (hash-table-p w) (romacs-agent-watch--decode w now)))
+                                   kept)))))))
 
 ;;; Reading systemd
 
@@ -328,9 +340,6 @@ The function reads the file once, on demand, and caches each section's entries."
 
 ;;; Interval watches
 
-(defconst romacs-agent-watch--fewest-seconds 60
-  "The shortest period of an interval watch.")
-
 (defun romacs-agent-watch--busy-p (task now)
   "Whether TASK cannot take a tick at NOW: a turn under way or starting,
 an approval awaited, a message already waiting, or a usage limit not yet
@@ -476,7 +485,8 @@ at once; report what changed."
 
 (defun romacs-agent-watch--restore ()
   "After a restart: the watches recorded in every session's directory."
-  (dolist (session (romacs-agent-sessions)) (romacs-agent-watch--load session))
+  (dolist (session (romacs-agent-sessions))
+    (with-demoted-errors "romacs_task_watch: restoring watches: %S" (romacs-agent-watch--load session)))
   (romacs-agent-watch--schedule))
 
 (add-hook 'romacs-agent-restored-hook #'romacs-agent-watch--restore)

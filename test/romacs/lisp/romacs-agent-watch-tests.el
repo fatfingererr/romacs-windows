@@ -543,6 +543,30 @@ systemd reports `state' and `invocation' for each unit."
     (should (equal (mapcar #'romacs-agent-watch--named (gethash "child" romacs-agent-watch--watches))
                    '("check.service")))))
 
+(ert-deftest romacs-agent-watch-interval-restore-drops-malformed-records ()
+  (romacs-agent-watch-tests--with
+    (let ((good (format "{\"interval\":\"ok\",\"every\":600,\"prompt\":\"p\",\"nextAt\":%s,\"ticks\":0,\"maxTicks\":null}"
+                        (+ (float-time) 600)))
+          (unit "{\"unit\":\"check.service\",\"output\":null,\"invocation\":null}"))
+      (with-temp-file (romacs-agent-watch--file child)
+        (insert "[" (string-join
+                     (list "{\"interval\":\"no-next\",\"every\":600,\"prompt\":\"p\",\"ticks\":0}"
+                           "{\"interval\":\"fast\",\"every\":5,\"prompt\":\"p\",\"nextAt\":1.0,\"ticks\":0}"
+                           "{\"interval\":\"\",\"every\":600,\"prompt\":\"p\",\"nextAt\":1.0,\"ticks\":0}"
+                           "{\"interval\":\"t\",\"every\":600,\"prompt\":\" \",\"nextAt\":1.0,\"ticks\":-1}"
+                           "{\"interval\":\"m\",\"every\":600,\"prompt\":\"p\",\"nextAt\":1.0,\"ticks\":0,\"maxTicks\":0}"
+                           "7" unit good)
+                     ",")
+                "]"))
+      ;; The next session restored too: child's directory sorts first.
+      (with-temp-file (romacs-agent-watch--file lead) (insert "[" good "]")))
+    (romacs-agent-watch--restore)
+    (should (equal (mapcar #'romacs-agent-watch--named (gethash "child" romacs-agent-watch--watches))
+                   '("check.service" "interval:ok")))
+    (should (equal (mapcar #'romacs-agent-watch--named (gethash "lead" romacs-agent-watch--watches))
+                   '("interval:ok")))
+    (should romacs-agent-watch--timer)))
+
 (ert-deftest romacs-agent-watch-interval-restore-does-not-stampede ()
   (romacs-agent-watch-tests--with
     (romacs-agent-watch-tests--watch "taskId" "child" "interval" "o" "everySeconds" 3600 "prompt" "p")
