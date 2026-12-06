@@ -725,52 +725,5 @@ impl Face {
     }
 }
 
-/// Face cache for efficient lookup
-#[derive(Debug, Default)]
-pub struct FaceCache {
-    faces: Vec<Face>,
-}
-
-impl FaceCache {
-    pub fn new() -> Self {
-        Self { faces: Vec::new() }
-    }
-
-    /// Get face by ID
-    pub fn get(&self, id: FaceId) -> Option<&Face> {
-        self.faces.iter().find(|f| f.id == id)
-    }
-
-    #[cfg(test)]
-    /// Get or create a face by ID
-    pub(crate) fn get_or_create(&mut self, id: FaceId) -> &Face {
-        // Check if exists
-        if self.get(id).is_some() {
-            return self.get(id).unwrap();
-        }
-        // Create new
-        let face = Face::new(id);
-        self.faces.push(face);
-        self.faces.last().unwrap()
-    }
-
-    /// Add or update a face, returns the face ID
-    pub fn insert(&mut self, face: Face) -> FaceId {
-        let id = face.id;
-        if let Some(existing) = self.faces.iter_mut().find(|f| f.id == face.id) {
-            *existing = face;
-        } else {
-            self.faces.push(face);
-        }
-        id
-    }
-
-    #[cfg(test)]
-    /// Get default face (ID 0)
-    pub(crate) fn default_face(&self) -> Option<&Face> {
-        self.get(FaceId::new(0))
-    }
-}
-
 #[cfg(test)]
 mod tests;
