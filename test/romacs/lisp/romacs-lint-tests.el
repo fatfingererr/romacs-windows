@@ -267,9 +267,9 @@ variables does not."
 
 (ert-deftest romacs-lint-tests-struct-layout ()
   "A struct laid out other than its base is a hint; the same layout is not."
-  (let ((base (car (romacs-lint--read "(cl-defstruct (thing (:copier nil)) \"A thing.\" a (b 1) c)")))
-        (same (car (romacs-lint--read "(cl-defstruct thing a (b 2 :read-only t) c)")))
-        (moved (car (romacs-lint--read "(cl-defstruct thing a new b c)"))))
+  (let ((base (car (romacs-lint-modules-read "(cl-defstruct (thing (:copier nil)) \"A thing.\" a (b 1) c)")))
+        (same (car (romacs-lint-modules-read "(cl-defstruct thing a (b 2 :read-only t) c)")))
+        (moved (car (romacs-lint-modules-read "(cl-defstruct thing a new b c)"))))
     (should-not (romacs-lint--layout-changes base same))
     (should (string-match-p "cl-defstruct `thing' changes layout (was (a b c), now (a new b c))"
                             (nth 2 (car (romacs-lint--layout-changes base moved)))))))
@@ -355,6 +355,203 @@ the tree."
   (should (equal (romacs-lint--arglist-arity '(a &optional b c)) '(1 . 3)))
   (should (equal (romacs-lint--arglist-arity '(&rest all)) '(0 . many)))
   (should (equal (romacs-lint--arglist-arity '(a &key b)) '(1 . many))))
+
+;;;; Module boundaries
+
+(defconst romacs-lint-tests--core
+  '("lisp/agents/romacs-agent-core.el"
+    ";;; romacs-agent-core.el --- x  -*- lexical-binding: t -*-"
+    "(defun romacs-agent--secret () \"Secret.\" 1)"
+    "(defvar romacs-agent--state nil \"State.\")"
+    "(defun romacs-agent-open () \"Open.\" (romacs-agent--secret))"
+    "(provide 'romacs-agent-core)")
+  "An agents file with internals, `--' names, and a public entry point.")
+
+(defconst romacs-lint-tests--panel
+  '("lisp/ui/romacs-panel.el"
+    ";;; romacs-panel.el --- x  -*- lexical-binding: t -*-"
+    "(require 'romacs-agent-core)"
+    "(defun romacs-panel-show () \"Show.\" (romacs-agent--secret) (romacs-agent-open))"
+    "(defun romacs-panel-state () \"State.\" romacs-agent--state)"
+    "(provide 'romacs-panel)")
+  "A ui file that reaches into the agents' internals twice.")
+
+(defun romacs-lint-tests--write-tree (root files)
+  "Write FILES, ((PATH . LINES)...), under ROOT, with a lisp/bundled.json
+whose subsystem directories are agents and ui."
+  (with-temp-file (expand-file-name "Cargo.lock" root))
+  (make-directory (expand-file-name "lisp" root))
+  (with-temp-file (expand-file-name "lisp/bundled.json" root)
+    (insert "{\"directories\": [\"agents\", \"ui\"], \"packages\": \"packages\", \"off_path\": [\"vm\"], \"files\": []}"))
+  (pcase-dolist (`(,path . ,lines) files)
+    (let ((file (expand-file-name path root)))
+      (make-directory (file-name-directory file) t)
+      (with-temp-file file (insert (string-join lines "\n") "\n")))))
+
+(defun romacs-lint-tests--what (finding)
+  "FINDING, (LINE LEVEL TEXT), as \"LINE LEVEL: WHAT\", its fix dropped.
+A finding with no fix fails the test."
+  (let ((parts (split-string (nth 2 finding) "; fix: ")))
+    (should (and (cadr parts) (not (string-empty-p (cadr parts)))))
+    (format "%d %s: %s" (nth 0 finding) (nth 1 finding) (car parts))))
+
+(defun romacs-lint-tests--modules (files &rest paths)
+  "The module findings of each of PATHS in a tree of FILES, ((PATH . LINES)...),
+as ((PATH \"LINE LEVEL: WHAT\"...)...)."
+  (let ((root (file-name-as-directory (make-temp-file "romacs-lint-modules-" t))))
+    (unwind-protect
+        (progn
+          (romacs-lint-tests--write-tree root files)
+          (mapcar (lambda (path)
+                    (let ((file (expand-file-name path root)))
+                      (cons path (mapcar #'romacs-lint-tests--what
+                                         (romacs-lint-modules-findings
+                                          file (car (romacs-lint-modules-read (romacs-lint--file-text file))) root)))))
+                  paths))
+      (delete-directory root t))))
+
+(ert-deftest romacs-lint-tests-modules-foreign-internals ()
+  "A `--' function or variable another subsystem owns is reached across
+its boundary; a public entry point is not, nor a sibling's internals
+reached down the require DAG of one subsystem."
+  (let ((results (romacs-lint-tests--modules
+                  (list romacs-lint-tests--core romacs-lint-tests--panel
+                        '("lisp/agents/romacs-agent-view.el"
+                          ";;; romacs-agent-view.el --- x  -*- lexical-binding: t -*-"
+                          "(require 'romacs-agent-core)"
+                          "(defun romacs-agent-view () \"View.\" (list (romacs-agent--secret) romacs-agent--state))"
+                          "(provide 'romacs-agent-view)"))
+                  "lisp/ui/romacs-panel.el" "lisp/agents/romacs-agent-view.el" "lisp/agents/romacs-agent-core.el")))
+    (should (equal (cdr (assoc "lisp/ui/romacs-panel.el" results))
+                   '("3 warning: in romacs-panel-show: reaches `romacs-agent--secret', internal to lisp/agents/romacs-agent-core.el of subsystem agents"
+                     "4 warning: in romacs-panel-state: reaches `romacs-agent--state', internal to lisp/agents/romacs-agent-core.el of subsystem agents")))
+    (should-not (cdr (assoc "lisp/agents/romacs-agent-view.el" results)))
+    (should-not (cdr (assoc "lisp/agents/romacs-agent-core.el" results)))))
+
+(ert-deftest romacs-lint-tests-modules-cycles ()
+  "A `require' that closes a cycle is an error in each file of it, naming
+the cycle from that file; a compile-time require is an edge, a require
+in a function is not."
+  (let ((file (lambda (path &rest lines)
+                `(,path ,(format ";;; %s --- x  -*- lexical-binding: t -*-" (file-name-nondirectory path))
+                        ,@lines ,(format "(provide '%s)" (file-name-base path))))))
+    (should (equal (romacs-lint-tests--modules
+                    (list (funcall file "lisp/agents/romacs-agent-a.el" "(require 'romacs-agent-b)")
+                          (funcall file "lisp/agents/romacs-agent-b.el" "(require 'romacs-agent-a)")
+                          (funcall file "lisp/ui/romacs-c.el" "(require 'romacs-d)"
+                                   "(defun romacs-c-late () \"Late.\" (require 'romacs-f))")
+                          (funcall file "lisp/ui/romacs-d.el" "(eval-when-compile (require 'romacs-e))")
+                          (funcall file "lisp/ui/romacs-e.el" "(require 'romacs-c)")
+                          (funcall file "lisp/ui/romacs-f.el" "(require 'romacs-c)"))
+                    "lisp/agents/romacs-agent-a.el" "lisp/agents/romacs-agent-b.el"
+                    "lisp/ui/romacs-c.el" "lisp/ui/romacs-d.el" "lisp/ui/romacs-e.el" "lisp/ui/romacs-f.el")
+                   '(("lisp/agents/romacs-agent-a.el" "2 error: requires lisp/agents/romacs-agent-b.el, which closes a require cycle: lisp/agents/romacs-agent-a.el -> lisp/agents/romacs-agent-b.el -> lisp/agents/romacs-agent-a.el")
+                     ("lisp/agents/romacs-agent-b.el" "2 error: requires lisp/agents/romacs-agent-a.el, which closes a require cycle: lisp/agents/romacs-agent-b.el -> lisp/agents/romacs-agent-a.el -> lisp/agents/romacs-agent-b.el")
+                     ("lisp/ui/romacs-c.el" "2 error: requires lisp/ui/romacs-d.el, which closes a require cycle: lisp/ui/romacs-c.el -> lisp/ui/romacs-d.el -> lisp/ui/romacs-e.el -> lisp/ui/romacs-c.el")
+                     ("lisp/ui/romacs-d.el" "2 error: requires lisp/ui/romacs-e.el, which closes a require cycle: lisp/ui/romacs-d.el -> lisp/ui/romacs-e.el -> lisp/ui/romacs-c.el -> lisp/ui/romacs-d.el")
+                     ("lisp/ui/romacs-e.el" "2 error: requires lisp/ui/romacs-c.el, which closes a require cycle: lisp/ui/romacs-e.el -> lisp/ui/romacs-c.el -> lisp/ui/romacs-d.el -> lisp/ui/romacs-e.el")
+                     ("lisp/ui/romacs-f.el"))))))
+
+(ert-deftest romacs-lint-tests-modules-self-require ()
+  "A file that requires the feature it provides is a cycle of one, and
+naming its own definitions is no reach upward."
+  (should (equal (romacs-lint-tests--modules
+                  '(("lisp/ui/romacs-self.el"
+                     ";;; romacs-self.el --- x  -*- lexical-binding: t -*-"
+                     "(require 'romacs-self)"
+                     "(defun romacs-self-run () \"Run.\" (romacs-self--step))"
+                     "(defun romacs-self--step () \"Step.\" 1)"
+                     "(provide 'romacs-self)"))
+                  "lisp/ui/romacs-self.el")
+                 '(("lisp/ui/romacs-self.el" "2 error: requires lisp/ui/romacs-self.el, which closes a require cycle: lisp/ui/romacs-self.el -> lisp/ui/romacs-self.el")))))
+
+(ert-deftest romacs-lint-tests-modules-upward ()
+  "A lower file that names a function, a variable, a keymap or a mode a
+higher one defines, the higher requiring it through a middle one, reaches
+upward: a `declare-function' and a valueless `defvar' too.  The lower file
+is told, and the higher one at the `require' the way down starts with."
+  (let* ((top "lisp/agents/romacs-agent-top.el")
+         (results
+          (romacs-lint-tests--modules
+           `(("lisp/agents/romacs-agent-base.el"
+              ";;; romacs-agent-base.el --- x  -*- lexical-binding: t -*-"
+              "(declare-function romacs-agent-top-run \"romacs-agent-top\" ())"
+              "(defvar romacs-agent-top-map)"
+              "(defun romacs-agent-base-go () \"Go.\" (romacs-agent-top-run) (keymapp romacs-agent-top-map))"
+              "(defun romacs-agent-base-mode-p () \"Mode.\" (derived-mode-p 'romacs-agent-top-mode) romacs-agent-top-mode-map)"
+              "(provide 'romacs-agent-base)")
+             ("lisp/agents/romacs-agent-mid.el"
+              ";;; romacs-agent-mid.el --- x  -*- lexical-binding: t -*-"
+              "(require 'romacs-agent-base)"
+              "(defun romacs-agent-mid-go () \"Go.\" (romacs-agent-base-go))"
+              "(provide 'romacs-agent-mid)")
+             (,top
+              ";;; romacs-agent-top.el --- x  -*- lexical-binding: t -*-"
+              "(require 'romacs-agent-mid)"
+              "(defun romacs-agent-top-run () \"Run.\" (romacs-agent-mid-go))"
+              "(defvar-keymap romacs-agent-top-map :doc \"Keys.\" \"r\" #'romacs-agent-top-run)"
+              "(define-derived-mode romacs-agent-top-mode special-mode \"Top\" \"Top.\")"
+              "(provide 'romacs-agent-top)"))
+           "lisp/agents/romacs-agent-base.el" "lisp/agents/romacs-agent-mid.el" top))
+         (of (concat " of " top ", a higher layer that requires this file"))
+         (below "2 warning: lisp/agents/romacs-agent-base.el, which this file requires, names its "))
+    (should (equal (cdr (assoc "lisp/agents/romacs-agent-base.el" results))
+                   (list (concat "2 warning: names `romacs-agent-top-run'" of)
+                         (concat "3 warning: in romacs-agent-top-map: names `romacs-agent-top-map'" of)
+                         (concat "4 warning: in romacs-agent-base-go: names `romacs-agent-top-run'" of)
+                         (concat "4 warning: in romacs-agent-base-go: names `romacs-agent-top-map'" of)
+                         (concat "5 warning: in romacs-agent-base-mode-p: names `romacs-agent-top-mode'" of)
+                         (concat "5 warning: in romacs-agent-base-mode-p: names `romacs-agent-top-mode-map'" of))))
+    (should-not (cdr (assoc "lisp/agents/romacs-agent-mid.el" results)))
+    (should (equal (cdr (assoc top results))
+                   (list (concat below "`romacs-agent-top-run'")
+                         (concat below "`romacs-agent-top-map' (in romacs-agent-top-map)")
+                         (concat below "`romacs-agent-top-run' (in romacs-agent-base-go)")
+                         (concat below "`romacs-agent-top-map' (in romacs-agent-base-go)")
+                         (concat below "`romacs-agent-top-mode' (in romacs-agent-base-mode-p)")
+                         (concat below "`romacs-agent-top-mode-map' (in romacs-agent-base-mode-p)"))))))
+
+(ert-deftest romacs-lint-tests-modules-tests-exempt ()
+  "A test file is no subsystem: it may reach any internal.  Through the
+lint, a ui file's reach into the agents' internals is reported."
+  (let* ((test-file '("test/romacs/lisp/romacs-agent-core-tests.el"
+                      ";;; romacs-agent-core-tests.el --- x  -*- lexical-binding: t -*-"
+                      "(require 'romacs-agent-core)"
+                      "(defun romacs-agent-core-tests--x () (romacs-agent--secret) romacs-agent--state)"))
+         (results (romacs-lint-tests--modules (list romacs-lint-tests--core romacs-lint-tests--panel test-file)
+                                              (car test-file))))
+    (should (equal results (list (list (car test-file)))))
+    (let ((linted (romacs-lint-tests--tree-lint (list romacs-lint-tests--core romacs-lint-tests--panel test-file))))
+      (should (romacs-lint-tests--some "^3 warning: in romacs-panel-show: reaches `romacs-agent--secret'"
+                                       (cdr (assoc "lisp/ui/romacs-panel.el" linted))))
+      (should-not (romacs-lint-tests--some "reaches `" (cdr (assoc (car test-file) linted)))))))
+
+(ert-deftest romacs-lint-tests-modules-ratchet ()
+  "A module finding the base also gives is the same finding, wherever its
+line moved: the base's copy, linted outside the tree with
+`romacs-lint-root' as tools/romacs-lint lints it, gives the old reach with
+the same text, so only the new one counts."
+  (let ((root (file-name-as-directory (make-temp-file "romacs-lint-modules-" t)))
+        (copy (file-name-as-directory (make-temp-file "romacs-lint-base-" t)))
+        (key (lambda (finding) (car (split-string (nth 2 finding) "; fix: ")))))
+    (unwind-protect
+        (let* ((path "lisp/ui/romacs-panel.el")
+               (base `(,path ,(nth 1 romacs-lint-tests--panel) ";; Older." ,@(nthcdr 2 (butlast romacs-lint-tests--panel 2))
+                             "(provide 'romacs-panel)"))
+               (head (progn (romacs-lint-tests--write-tree root (list romacs-lint-tests--core romacs-lint-tests--panel))
+                            (make-directory (expand-file-name "lisp/ui" copy) t)
+                            (with-temp-file (expand-file-name path copy) (insert (string-join (cdr base) "\n") "\n"))
+                            (cl-remove-if-not (lambda (f) (string-search "reaches `" (nth 2 f)))
+                                              (romacs-lint-file (expand-file-name path root)))))
+               (old (let ((romacs-lint-root root))
+                      (cl-remove-if-not (lambda (f) (string-search "reaches `" (nth 2 f)))
+                                        (romacs-lint-file (expand-file-name path copy))))))
+          (should (equal (mapcar #'car old) '(4)))
+          (should (equal (mapcar #'car head) '(3 4)))
+          (should (equal (cl-set-difference (mapcar key head) (mapcar key old) :test #'equal)
+                         '("in romacs-panel-state: reaches `romacs-agent--state', internal to lisp/agents/romacs-agent-core.el of subsystem agents"))))
+      (delete-directory root t)
+      (delete-directory copy t))))
 
 (provide 'romacs-lint-tests)
 ;;; romacs-lint-tests.el ends here

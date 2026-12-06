@@ -16,7 +16,10 @@
 ;;            function; a missing or nil `lexical-binding' cookie; a
 ;;            docstring line over 80 columns; a string that pins a line
 ;;            of a file of this repository; in Romacs's own Lisp, a
-;;            public definition or a command with no docstring.
+;;            public definition or a command with no docstring; a name
+;;            of another subsystem's `--' internals or of a higher layer
+;;            (`romacs-lint-modules', which also gives as an error a
+;;            `require' cycle among Romacs's own files).
 ;;   hint     what the machine offers instead: a `romacs-lint-hint' the
 ;;            owner of a better path put on the function called, work
 ;;            that reaches no state and so can run in a worker, a
@@ -44,6 +47,9 @@
 ;; loaded before any file the lint loads: a file can leave the machine
 ;; unable to load a library after it, as the loadup bootstrap does.
 (require 'byte-opt nil t)
+;; Beside this file, not on `load-path': an installed host's is its own.
+(let ((sibling (and load-file-name (expand-file-name "romacs-lint-modules.el" (file-name-directory load-file-name)))))
+  (require 'romacs-lint-modules (and sibling (file-exists-p sibling) sibling)))
 
 (defconst romacs-lint--function-binders
   '(defun defmacro defsubst defalias cl-defun cl-defmacro cl-defgeneric
@@ -55,24 +61,6 @@
   "Heads whose second element names what a top-level form defines.")
 
 ;;;; Reading
-
-(defun romacs-lint--read (text)
-  "TEXT's top-level forms as (FORMS . ERROR): each form (LINE . FORM),
-ERROR what stopped the reader short of the end, or nil."
-  (with-temp-buffer
-    (insert text)
-    (goto-char (point-min))
-    (let (forms problem)
-      (condition-case err
-          (while (progn (while (progn (skip-chars-forward " \t\n\f\r") (eq (char-after) ?\;)) (forward-line))
-                        (not (eobp)))
-            (let ((line (line-number-at-pos)))
-              (setq problem (format "the form at line %d: " line))
-              (push (cons line (read (current-buffer))) forms)
-              (setq problem nil)))
-        (end-of-file (setq problem (concat problem "the file ends inside it")))
-        (error (setq problem (concat problem (error-message-string err)))))
-      (cons (nreverse forms) problem))))
 
 (defun romacs-lint--file-text (file)
   "FILE's text."
@@ -478,26 +466,14 @@ starts on; LINE when it is no definition or is not found."
           (line-number-at-pos (match-beginning 0))
         line))))
 
-(defun romacs-lint--own-file-p (file root)
-  "Non-nil when FILE is Romacs's own Lisp, which documents every public
-definition: a file of a subsystem directory or of the VM's halves, or a
-`romacs-' file elsewhere on the load-path, as ROOT's lisp/bundled.json
-lays the tree out (`romacs-bundled-autoloads' reads it so too).  Not a
-bundled package's, nor a file that json names from outside (`files').
-FILE may be a base's copy outside ROOT, at its path under a lisp/."
-  (let ((layout (expand-file-name "lisp/bundled.json" (or root "/nonexistent")))
-        (relative (if (and root (file-in-directory-p file root))
-                      (file-relative-name file root)
-                    (and (string-match "/\\(lisp/.*\\)\\'" file) (match-string 1 file)))))
-    (and relative (string-prefix-p "lisp/" relative) (file-readable-p layout)
-         (let* ((json (with-temp-buffer
-                        (insert-file-contents layout)
-                        (json-parse-buffer :object-type 'alist :array-type 'list)))
-                (top (cadr (split-string relative "/"))))
-           (and (not (member relative (alist-get 'files json)))
-                (not (equal top (alist-get 'packages json)))
-                (or (member top (append (alist-get 'directories json) (alist-get 'off_path json)))
-                    (string-prefix-p "romacs-" (file-name-nondirectory relative))))))))
+(defun romacs-lint--undocumented-findings (forms text)
+  "Warnings for each public definition of FORMS, TEXT's top-level forms
+as (LINE . FORM), that has no docstring."
+  (cl-loop for (line . form) in (romacs-lint--definitions forms text)
+           for name = (romacs-lint--undocumented form)
+           when name
+           collect (list line 'warning
+                         (format "in %s: public definition has no docstring; fix: say what it does, as its body does it" name))))
 
 (defun romacs-lint--wide-docstring-p (doc)
   "Non-nil when a line of DOC that could be wrapped is over 80 columns.
@@ -537,7 +513,7 @@ that spells keys as a hint line does: `KEY word · KEY word'."
                       romacs-lint--hint-key " [[:alpha:]]")))
     (and relative
          (seq-some (lambda (directory) (string-prefix-p directory relative)) romacs-lint--hint-directories)
-         (romacs-lint--own-file-p file root)
+         (romacs-lint-modules-own-file-p file root)
          (with-temp-buffer
            (insert text)
            (with-syntax-table emacs-lisp-mode-syntax-table
@@ -647,7 +623,7 @@ revision its struct layouts are held to."
          (pins (append (romacs-lint--line-pins text root) (romacs-lint--key-hints text file root))))
     (if (not (string-suffix-p ".el" file))
         pins
-      (pcase-let* ((`(,forms . ,unread) (romacs-lint--read text))
+      (pcase-let* ((`(,forms . ,unread) (romacs-lint-modules-read text))
                    (cookie (romacs-lint--cookie text))
                    (special (make-hash-table :test #'eq))
                    (declarations (mapcan (lambda (form) (romacs-lint--declarations (cdr form) (car form))) forms))
@@ -669,13 +645,9 @@ revision its struct layouts are held to."
           (cl-loop for (line function library arglist) in declarations
                    for untrue = (romacs-lint--declaration function library arglist root)
                    when untrue collect (list line 'error untrue))
-          (and base (romacs-lint--layout-changes (car (romacs-lint--read base)) forms))
-          (and (romacs-lint--own-file-p file root)
-               (cl-loop for (line . form) in (romacs-lint--definitions forms text)
-                        for name = (romacs-lint--undocumented form)
-                        when name
-                        collect (list line 'warning
-                                      (format "in %s: public definition has no docstring; fix: say what it does, as its body does it" name))))
+          (and base (romacs-lint--layout-changes (car (romacs-lint-modules-read base)) forms))
+          (and (romacs-lint-modules-own-file-p file root)
+               (append (romacs-lint--undocumented-findings forms text) (romacs-lint-modules-findings file forms root)))
           (and (not (equal cookie "nil"))
                (let ((reports (mapcar (lambda (form)
                                         (cons form (romacs-lint--form-findings (car form) (cdr form) special declared own)))
