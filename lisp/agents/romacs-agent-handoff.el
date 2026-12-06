@@ -95,7 +95,7 @@ format of FROM (default a handoff's)."
     (concat (or (plist-get event :name) "tool")
             (if what (concat " " (truncate-string-to-width (replace-regexp-in-string "[\n\t ]+" " " what) 200)) ""))))
 
-(declare-function romacs-agent-tools--wakes-parse "romacs-agent-tools")
+(declare-function romacs-agent-tools--wakes-parse "romacs-agent-wake")
 
 (defun romacs-agent-handoff-wake-p (text)
   "Whether TEXT is the wake of a delegated task: context, not a request."

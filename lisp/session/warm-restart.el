@@ -52,7 +52,7 @@
 (declare-function romacs--session-image-read "session_image.rs" (file))
 (declare-function romacs--lead-buffer-list "buffer_names.rs" (buffers))
 (declare-function romacs-agent-load-session "romacs-agent" (id))
-(declare-function romacs-agent-tools--deliver "romacs-agent-tools" (session text delivered &optional valid))
+(declare-function romacs-agent-tools--deliver "romacs-agent-wake" (session text delivered &optional valid messages kind))
 (declare-function romacs-agent-tools--restart-wake-file "romacs-agent-tools" (session))
 (declare-function romacs-agent-mark "romacs-agent" (id kind on))
 (declare-function romacs-agent-id "romacs-agent" (session))

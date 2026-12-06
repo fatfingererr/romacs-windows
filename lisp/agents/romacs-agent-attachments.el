@@ -17,7 +17,7 @@
 (require 'romacs-agent)
 (require 'romacs-attach)
 
-(declare-function romacs-agent-tools--caller "romacs-agent-tools")
+(declare-function romacs-agent-tools--caller "romacs-agent-delegate")
 
 (defconst romacs-agent-attachments--limit 16
   "The most files one call attaches.")
