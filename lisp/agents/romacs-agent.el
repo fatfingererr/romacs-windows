@@ -2987,14 +2987,7 @@ The original session acknowledges held notes during catch-up."
   (romacs-agent--held-echoed session record)
   (let ((seq (gethash "seq" record)))
     (when (and (integerp seq) (gethash session romacs-agent--unplaced))
-      (remhash session romacs-agent--unplaced)
-      (let ((harness (romacs-agent--harness-at session seq)))
-        ;; Under another harness than the live one, the live conversation
-        ;; is none of its records'.
-        (unless (eq harness (romacs-agent-harness session))
-          (setf (romacs-agent-harness-session session) nil))
-        (setf (romacs-agent-harness session) harness (romacs-agent-driver session) nil)
-        (romacs-agent--summary-stale (romacs-agent-id session))))
+      (romacs-agent--place session (romacs-agent--harness-at session seq)))
     (when (and (integerp seq) (> seq (romacs-agent-seq session)))
       (setf (romacs-agent-seq session) seq)
       (let ((cursor (romacs-agent--record-cursor record))
@@ -3066,6 +3059,17 @@ has startup steps."
   "Replay copies whose harness is still to be set from their first record
 \(`romacs-agent--harness-at').")
 
+(defun romacs-agent--place (copy harness)
+  "Set replay COPY's harness to HARNESS, the one its next record ran
+under: it is placed (`romacs-agent--unplaced')."
+  (remhash copy romacs-agent--unplaced)
+  ;; Under another harness than the live one, the live conversation is
+  ;; none of its records'.
+  (unless (eq harness (romacs-agent-harness copy))
+    (setf (romacs-agent-harness-session copy) nil))
+  (setf (romacs-agent-harness copy) harness (romacs-agent-driver copy) nil)
+  (romacs-agent--summary-stale (romacs-agent-id copy)))
+
 (defun romacs-agent--harness-at (session seq)
   "The harness SESSION's record SEQ ran under: the one its last run note
 up to SEQ names, else the one its records began in; for a session that
@@ -3128,12 +3132,15 @@ nothing that waits."
 
 (declare-function romacs-agent-events-note-seq "romacs-agent-events" (session type end))
 
-(defun romacs-agent-replay-copy (session from)
+(defun romacs-agent-replay-copy (session from &optional harness)
   "A copy of SESSION to replay its records from place FROM into
 \(`romacs-agent--scratch'), its harness's run as it was at FROM: the
 seq of the last run note before it in the store, else the live
-session's.  Every reader of a session's history replays into one."
+session's.  HARNESS, when given, is the one its first record ran under,
+not looked for in its records (`romacs-agent--harness-at').  Every
+reader of a session's history replays into one."
   (let ((scratch (romacs-agent--scratch session)))
+    (when harness (romacs-agent--place scratch harness))
     (setf (romacs-agent-driver-state scratch)
           (list :run (or (and from (romacs-agent-events-p session) (romacs-agent-events-note-seq session "run" from))
                          (plist-get (romacs-agent-driver-state session) :run))))

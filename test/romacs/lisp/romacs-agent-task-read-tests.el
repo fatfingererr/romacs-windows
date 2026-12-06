@@ -629,6 +629,65 @@ and N messages after it, still going on."
             (should-not (member "Review it" texts))
             (should (eq (gethash "historyCut" page) t))))))))
 
+(defun romacs-agent-task-read-tests--switched (session)
+  "Make old chat SESSION one begun under Codex, switched to Claude Code
+at seq 6 (a run note in SQLite), a turn after it in SQLite (seqs 7-9)."
+  (let ((dir (romacs-agent-dir session)) (o #'romacs-mcp--object))
+    (romacs-agent--write-json (expand-file-name "manifest.json" dir)
+                              (funcall o "id" (romacs-agent-id session) "harness" "claude" "startHarness" "codex"))
+    (romacs-agent-task-read-tests--journal dir)
+    (romacs-agent-test-import session)
+    (cl-loop for (seq key value) in
+             (list (list 6 "note" (funcall o "type" "run" "harness" "claude"))
+                   (list 7 "in" (funcall o "type" "user" "romacsRequest" 7 "message" (funcall o "role" "user" "content" "Mid")))
+                   (list 8 "out" (funcall o "type" "assistant" "parent_tool_use_id" :null
+                                          "message" (funcall o "id" "m7" "content" (vector (funcall o "type" "text" "text" "Mid reply")))))
+                   (list 9 "out" (funcall o "type" "result" "result" "Mid reply")))
+             do (romacs-agent-test-append session (funcall o key value "seq" seq "t" (+ 1794600000.25 seq))))))
+
+;; A session that switched harness: the harness its read's first record
+;; ran under is found without searching its records.
+(ert-deftest romacs-agent-task-read-a-switched-harness ()
+  (dolist (gap '(nil t))
+    (romacs-agent-task-read-tests--with
+      (let* ((session (romacs-agent-task-read-tests--session
+                       "01dc0000-0000-4000-8000-0000000000ff" :harness 'claude :provider "claude"))
+             (dir (romacs-agent-dir session))
+             (romacs-agent-history-view-bytes 8192)
+             (romacs-agent-task-read--records 3))
+        (romacs-agent-task-read-tests--switched session)
+        (if gap (romacs-agent-task-read-tests--long-turn dir 10 2000)
+          (romacs-agent-task-read-tests--more dir 10 "Next" "Done again."))
+        (cl-letf (((symbol-function 'romacs-agent--harness-at) (lambda (&rest _) (error "Searched for a run note")))
+                  ((symbol-function 'romacs-agent-events-seam) (lambda (&rest _) (error "Looked for the seam"))))
+          (let* ((page (romacs-agent-task-read-tests--read session))
+                 (texts (romacs-agent-task-read-tests--field (gethash "items" page) "text")))
+            (if gap
+                (should (equal (car (last texts)) "Step 2000"))
+              ;; From SQLite's run note before them: Claude Code's.
+              (should (equal texts '("Mid" "Mid reply" "Next" "Done again."))))
+            (should (eq (gethash "historyCut" page) t))))))))
+
+;; A page beginning with a record too long to read, past SQLite's end:
+;; no overlap with SQLite, so the records between are unread.
+(ert-deftest romacs-agent-task-read-a-page-from-a-large-record ()
+  (romacs-agent-task-read-tests--with
+    (let ((session (romacs-agent-task-read-tests--session
+                    "01dc0000-0000-4000-8000-0000000000ab" :harness 'claude :provider "claude"))
+          (line (romacs-agent--json
+                 (romacs-mcp--object "in" (romacs-mcp--object "type" "user" "romacsRequest" 20
+                                                              "message" (romacs-mcp--object "role" "user" "content" "Later"))
+                                     "seq" 20 "t" 1794600020.25))))
+      (romacs-agent-task-read-tests--journal (romacs-agent-dir session))
+      (romacs-agent-test-import session)
+      (cl-letf (((symbol-function 'romacs-agent-task-read--journal-page)
+                 (lambda (_) (cons (list (list 'large 0 100 500000) (list 'line 0 500100 line)) t))))
+        (let* ((page (romacs-agent-task-read-tests--read session "view" "activity"))
+               (items (gethash "items" page)))
+          (should (equal (romacs-agent-task-read-tests--field items "type") '("notice" "user")))
+          (should (equal (gethash "text" (aref items 1)) "Later"))
+          (should (eq (gethash "historyCut" page) t)))))))
+
 (ert-deftest romacs-agent-task-read-defaults-to-the-caller ()
   (romacs-agent-task-read-tests--with
     (let ((answer (romacs-agent-task-read-tests--call "romacs_task_read")))

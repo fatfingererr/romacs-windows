@@ -116,11 +116,33 @@ shows nothing yet: an older one is never taken for the current."
     (when (cdr read) (romacs-agent-history-close (cdr read)))
     (and (car read) (cons (car read) (or (and (cdr read) t) (not (eq run (car plan))))))))
 
-(defun romacs-agent-task-read--replayed (session records)
+(defun romacs-agent-task-read--note-harness (note)
+  "The harness run NOTE (a table) names, a symbol, or nil."
+  (let ((name (and (hash-table-p note) (gethash "harness" note))))
+    (and (stringp name) (intern name))))
+
+(defun romacs-agent-task-read--harness (session records gap)
+  "The harness the first of RECORDS, SESSION's, ran under, found without
+searching its records (`romacs-agent--harness-at' may): nil for a
+session that never switched harness.  A run note first names it; with
+GAP, records unread before them, its harness now; else its last run
+note in SQLite before them (indexed), else the one it began in."
+  (when-let* ((start (romacs-agent--switched-from session)))
+    (let* ((first (seq-find #'hash-table-p records))
+           (seq (and first (gethash "seq" first))))
+      (or (and first (romacs-agent--note-p first "run")
+               (romacs-agent-task-read--note-harness (gethash "note" first)))
+          (and gap (romacs-agent-harness session))
+          (and (integerp seq) (romacs-agent-events-p session)
+               (romacs-agent-task-read--note-harness (car (last (romacs-agent-events-notes session "run" seq)))))
+          (intern start)))))
+
+(defun romacs-agent-task-read--replayed (session records &optional gap)
   "RECORDS, SESSION's journal records, replayed on a copy of it
 \(`romacs-agent-replay-copy') as the events they raise; one that is an
-event already (a `large' record's) as it is."
-  (let* ((copy (romacs-agent-replay-copy session nil))
+event already (a `large' record's) as it is.  GAP when records before
+them were left unread (`romacs-agent-task-read--harness')."
+  (let* ((copy (romacs-agent-replay-copy session nil (romacs-agent-task-read--harness session records gap)))
          (events nil)
          (romacs-agent-event-functions (list (lambda (_ event) (push event events)))))
     (setf (romacs-agent-message copy) nil)
@@ -134,9 +156,9 @@ event already (a `large' record's) as it is."
 \(EVENTS . CUT), CUT when the ring's first record is not the first; nil
 for no snapshot."
   (when-let* ((snap (romacs-agent--fetch-ring session)))
-    (let ((records (plist-get snap :records)))
-      (cons (romacs-agent-task-read--replayed session records)
-            (and (hash-table-p (car records)) (> (gethash "seq" (car records) 1) 1))))))
+    (let* ((records (plist-get snap :records))
+           (cut (and (hash-table-p (car records)) (> (gethash "seq" (car records) 1) 1))))
+      (cons (romacs-agent-task-read--replayed session records cut) cut))))
 
 (defun romacs-agent-task-read--journal-page (session)
   "The page at the end of SESSION's journal read within
@@ -158,20 +180,23 @@ MORE), MORE when the journal goes on above them; nil for no journal."
     (nreverse records)))
 
 (defun romacs-agent-task-read--past (records end)
-  "Journal RECORDS from the first whose seq is END or later on: those
-SQLite does not hold, its records ending before seq END."
-  (seq-drop-while (lambda (record)
-                    (not (and (hash-table-p record) (integerp (gethash "seq" record))
-                              (>= (gethash "seq" record) end))))
-                  records))
+  "Journal RECORDS after the last whose seq is before END, SQLite's end:
+those SQLite does not hold.  Only a seq says so: a record with none (a
+`large' one's notice) goes with what follows it."
+  (let ((past records))
+    (cl-loop for tail on records
+             for seq = (and (hash-table-p (car tail)) (gethash "seq" (car tail)))
+             when (and (integerp seq) (< seq end)) do (setq past (cdr tail)))
+    past))
 
 (defun romacs-agent-task-read--kept-events (session)
   "SESSION's events from its journal's last page and, an old chat's, the
-SQLite records before it when that page reaches back to them: (EVENTS .
-CUT), CUT whether earlier records, or the transcript it was imported
-from, were left unread; nil when those show nothing.  Bounded: the page
-is split from SQLite by seq (`romacs-agent-events-end', one indexed
-look), not by looking for their seam in the journal, and no more than
+SQLite records before it when that page reaches back to them (read
+whole, or holding a record SQLite has): (EVENTS . CUT), CUT whether
+earlier records, or the transcript it was imported from, were left
+unread; nil when those show nothing.  Bounded: the page is split from
+SQLite by seq (`romacs-agent-events-end', one indexed look), not by
+looking for their seam in the journal, and no more than
 `romacs-agent-task-read--records' SQLite records are read."
   (pcase-let* ((`(,items . ,more) (romacs-agent-task-read--journal-page session))
                (records (romacs-agent-events-journal-records items))
@@ -179,9 +204,11 @@ look), not by looking for their seam in the journal, and no more than
                (past (if end (romacs-agent-task-read--past records end) records))
                (reach (and end (> end 1) (or (not more) (not (eq past records)))))
                (start (and reach (max 1 (- end romacs-agent-task-read--records))))
+               (cut (if reach (> start 1) more))
                (events (romacs-agent-task-read--replayed
-                        session (append (and reach (romacs-agent-task-read--sqlite-records session start end)) past))))
-    (and events (cons events (and (or (if reach (> start 1) more) (romacs-agent-imported session)) t)))))
+                        session (append (and reach (romacs-agent-task-read--sqlite-records session start end)) past)
+                        cut)))
+    (and events (cons events (and (or cut (romacs-agent-imported session)) t)))))
 
 (defun romacs-agent-task-read-events (session)
   "SESSION's latest history as the events its chat draws, read bounded by
