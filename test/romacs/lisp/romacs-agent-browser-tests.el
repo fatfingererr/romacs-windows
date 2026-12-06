@@ -5,7 +5,8 @@
 
 ;; The tools' checks and shapes as plain data, and one journey through
 ;; them on the system's CEF (skipped without it): open, snapshot, type,
-;; press RET to submit, click a link, choose an option, go back, close.
+;; choose an option, press RET to submit on a hidden page, click a link,
+;; go back, close.
 
 ;;; Code:
 
@@ -13,6 +14,8 @@
 (require 'cl-lib)
 (require 'romacs-agent-browser)
 (require 'romacs-browser-hint)
+
+(declare-function romacs-browser--hidden "prims/browser.rs" (id flag))
 
 ;;;; Checks and shapes
 
@@ -38,6 +41,15 @@
   (should (equal (romacs-agent-browser--keys "a <down>") '(97 down)))
   (should-error (romacs-agent-browser--keys "") :type 'user-error))
 
+(ert-deftest romacs-agent-browser-key-presses-are-the-pages ()
+  (should (equal (romacs-agent-browser--key-press 13) '("Enter" 13 "\r" 0)))
+  (should (equal (romacs-agent-browser--key-press 'down) '("ArrowDown" 40 nil 0)))
+  (should (equal (romacs-agent-browser--key-press ?A) '("A" 65 "A" 8)))
+  (should (equal (romacs-agent-browser--key-press ?\C-a) '("a" 65 nil 2)))
+  (should (equal (romacs-agent-browser--key-press 'C-return) '("Enter" 13 nil 2)))
+  (should (equal (romacs-agent-browser--key-press ?é) '("é" 0 "é" 0)))
+  (should-error (romacs-agent-browser--key-press 'mouse-1) :type 'user-error))
+
 (ert-deftest romacs-agent-browser-element-keeps-what-it-has ()
   (let ((link (romacs-agent-browser--element '(:ref 0 :role "a" :name "Home" :href "https://x/" :rect [0 0 1 1])))
         (box (romacs-agent-browser--element '(:ref 1 :role "input" :name "" :href nil :checked nil)))
@@ -46,17 +58,23 @@
     (should-not (gethash "rect" link))
     (should (eq (gethash "checked" box) :false))
     (should-not (gethash "href" box))
-    (should (<= (length (gethash "name" long)) romacs-agent-browser--name-limit))))
+    (should (<= (length (gethash "name" long)) romacs-agent-browser--name-limit))
+    (should (<= (length (gethash "href" (romacs-agent-browser--element (list :ref 3 :href (make-string 900 ?h)))))
+                romacs-agent-browser--href-limit))))
 
 (ert-deftest romacs-agent-browser-snapshot-pages-its-text ()
-  (let ((shaped (romacs-agent-browser--snapshot-object (romacs-mcp--object) nil '("abc" . 10) 4)))
+  (let ((shaped (romacs-agent-browser--snapshot-object (romacs-mcp--object) nil 0 '("abc" . 10) 4)))
     (should (equal (gethash "text" shaped) "abc"))
-    (should (= (gethash "next" shaped) 7)))
-  (should (eq (gethash "next" (romacs-agent-browser--snapshot-object (romacs-mcp--object) nil '("abc" . 7) 4)) :null))
+    (should (= (gethash "next" shaped) 7))
+    (should (eq (gethash "next_from" shaped) :null)))
+  (should (eq (gethash "next" (romacs-agent-browser--snapshot-object (romacs-mcp--object) nil 0 '("abc" . 7) 4)) :null))
   (let* ((elements (cl-loop for n below (+ romacs-agent-browser--element-limit 5) collect (list :ref n :role "a" :name "")))
-         (shaped (romacs-agent-browser--snapshot-object (romacs-mcp--object) elements '("" . 0) 0)))
-    (should (= (length (gethash "elements" shaped)) romacs-agent-browser--element-limit))
-    (should (= (gethash "more_elements" shaped) 5))))
+         (first (romacs-agent-browser--snapshot-object (romacs-mcp--object) elements 0 '("" . 0) 0))
+         (rest (romacs-agent-browser--snapshot-object (romacs-mcp--object) elements (gethash "next_from" first) '("" . 0) 0)))
+    (should (= (length (gethash "elements" first)) romacs-agent-browser--element-limit))
+    (should (= (gethash "next_from" first) romacs-agent-browser--element-limit))
+    (should (= (length (gethash "elements" rest)) 5))
+    (should (eq (gethash "next_from" rest) :null))))
 
 (ert-deftest romacs-agent-browser-head-prefers-the-document ()
   (let ((head (romacs-agent-browser--head-object 3 '(:url "u" :title "" :loading nil) ["u2" "T"] nil)))
@@ -130,6 +148,8 @@
             (should (equal (gethash "value" (romacs-agent-browser-tests--call #'romacs-agent-browser--eval "page" page
                                                                                "expression" "document.querySelector('#s').value"))
                            "b"))
+            ;; A page the session hides holds the browser's own keys: a press is no such key.
+            (romacs-browser--hidden page t)
             (let ((pressed (romacs-agent-browser-tests--call #'romacs-agent-browser--act "page" page "action" "press"
                                                              "ref" (romacs-agent-browser-tests--ref snapshot "input")
                                                              "text" "RET")))

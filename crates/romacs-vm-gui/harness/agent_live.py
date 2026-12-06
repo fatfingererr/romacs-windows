@@ -3770,7 +3770,7 @@ def real(args, base):
         steps = tour(a.work, {'task': REVIEW, 'target': target})
         plan = '\n'.join(f'{n}. {tool} {json.dumps(arguments)}' for n, (tool, arguments, _) in enumerate(steps, 1))
         sid = a.start('Using only the romacs MCP tools, make these calls in this order, each exactly once, '
-                      'with exactly these arguments (fill a taskId from the delegate call\'s reply); do not stop '
+                      'with exactly these arguments (fill a taskId from the delegate call\'s reply, a page from browser_open\'s); do not stop '
                       'at an error. Then reply DONE.\n' + plan)
 
         def allow():

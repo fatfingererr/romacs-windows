@@ -35,7 +35,6 @@
 (declare-function romacs-browser-call "romacs-browser" (page method &optional params timeout))
 (declare-function romacs-browser-page-state "prims/browser.rs" (id))
 (declare-function romacs-browser--go "prims/browser.rs" (id how))
-(declare-function romacs-browser--key "prims/browser.rs" (id event &optional editing))
 (declare-function romacs-browser--call "prims/browser.rs" (id method params &optional timeout))
 (declare-function romacs-browser-elements "romacs-browser-hint" (page group &optional whole))
 (declare-function romacs-browser-page-text "romacs-browser-hint" (page offset limit))
@@ -58,10 +57,21 @@ it closes."
 (defconst romacs-agent-browser--load-seconds 30 "Seconds a tool waits for a load before it answers anyway.")
 (defconst romacs-agent-browser--grace 0.3 "Seconds an act listens for a navigation it starts late.")
 (defconst romacs-agent-browser--text-limit 6000 "Characters of a page's text one snapshot gives.")
-(defconst romacs-agent-browser--element-limit 300 "Elements one snapshot gives.")
+(defconst romacs-agent-browser--element-limit 200 "Elements one snapshot gives.")
 (defconst romacs-agent-browser--name-limit 100 "Characters of an element's name a snapshot gives.")
+(defconst romacs-agent-browser--href-limit 200 "Characters of a link's URL a snapshot gives.")
 (defconst romacs-agent-browser--actions '("click" "type" "press" "select") "What browser_act does.")
 (defconst romacs-agent-browser--moves '("back" "forward" "reload") "Where browser_navigate goes but a URL.")
+
+(defconst romacs-agent-browser--named-keys
+  '((return "Enter" 13 "\r") (tab "Tab" 9 "\t") (escape "Escape" 27) (backspace "Backspace" 8)
+    (delete "Delete" 46) (up "ArrowUp" 38) (down "ArrowDown" 40) (left "ArrowLeft" 37) (right "ArrowRight" 39)
+    (home "Home" 36) (end "End" 35) (prior "PageUp" 33) (next "PageDown" 34) (insert "Insert" 45))
+  "The keys a press names, by Emacs's name: the page's name of each, its
+Windows key code, and the text it types.")
+
+(defconst romacs-agent-browser--character-keys '((13 . return) (9 . tab) (27 . escape) (127 . backspace))
+  "The characters Emacs writes for named keys: RET, TAB, ESC, DEL.")
 
 (defvar romacs-agent-browser--opened (make-hash-table)
   "The pages agents opened and have not shown: page id to when last used.")
@@ -99,6 +109,25 @@ it closes."
   (let ((keys (condition-case nil (key-parse text) (error nil))))
     (if (and keys (> (length keys) 0)) (append keys nil) (user-error "Not keys as Emacs writes them: %s" text))))
 
+(defun romacs-agent-browser--key-press (event)
+  "EVENT, a key, as a page's key press: (KEY CODE TEXT MODIFIERS), KEY
+the page's name of it, CODE its Windows key code, TEXT what it types or
+nil, MODIFIERS DevTools' bits; or a `user-error' for a key pages lack."
+  (let* ((event (alist-get event romacs-agent-browser--character-keys event))
+         (modifiers (event-modifiers event))
+         (base (or (event-basic-type event)
+                   (intern (replace-regexp-in-string "\\`\\(?:[ACHMSs]-\\)+" "" (symbol-name event)))))
+         (mask (apply #'logior 0 (mapcar (lambda (modifier) (pcase modifier ('meta 1) ('control 2) ('super 4) ('shift 8) (_ 0)))
+                                         modifiers)))
+         (plain (zerop (logand mask 7)))
+         (named (assq base romacs-agent-browser--named-keys)))
+    (cond (named (list (nth 1 named) (nth 2 named) (and plain (nth 3 named)) mask))
+          ((characterp base)
+           (let ((char (if (memq 'shift modifiers) (upcase base) base)))
+             (list (string char) (cond ((<= ?a (downcase char) ?z) (upcase char)) ((<= ?0 char ?9) char) (t 0))
+                   (and plain (string char)) mask)))
+          (t (user-error "Pages have no key %s" (single-key-description event))))))
+
 ;;;; Shaping (pure)
 
 (defun romacs-agent-browser--element (element)
@@ -107,19 +136,23 @@ role and name, and what it has of a link, a value, options, a check."
   (let ((object (romacs-mcp--object "ref" (plist-get element :ref) "role" (plist-get element :role)
                                     "name" (truncate-string-to-width (or (plist-get element :name) "")
                                                                      romacs-agent-browser--name-limit nil nil "…"))))
-    (dolist (key '(:href :value :options))
+    (when-let* ((href (plist-get element :href)))
+      (puthash "href" (truncate-string-to-width href romacs-agent-browser--href-limit nil nil "…") object))
+    (dolist (key '(:value :options))
       (when-let* ((value (plist-get element key)))
         (puthash (substring (symbol-name key) 1) value object)))
     (when (plist-member element :checked)
       (puthash "checked" (if (plist-get element :checked) t :false) object))
     object))
 
-(defun romacs-agent-browser--snapshot-object (head elements text offset)
-  "HEAD with the page's ELEMENTS and its TEXT, (STRING . LENGTH), from OFFSET."
-  (let ((shown (take romacs-agent-browser--element-limit elements))
-        (end (+ offset (length (car text)))))
+(defun romacs-agent-browser--snapshot-object (head elements from text offset)
+  "HEAD with the page's ELEMENTS from the FROMth on, and its TEXT,
+\(STRING . LENGTH), from OFFSET."
+  (let* ((shown (take romacs-agent-browser--element-limit (nthcdr from elements)))
+         (past (+ from (length shown)))
+         (end (+ offset (length (car text)))))
     (puthash "elements" (vconcat (mapcar #'romacs-agent-browser--element shown)) head)
-    (puthash "more_elements" (- (length elements) (length shown)) head)
+    (puthash "next_from" (if (< past (length elements)) past :null) head)
     (puthash "text" (car text) head)
     (puthash "offset" offset head)
     (puthash "next" (if (< end (cdr text)) end :null) head)
@@ -285,11 +318,12 @@ document whose hint world is WORLD ended, or none started."
 (defun romacs-agent-browser--snapshot (arguments)
   "The page ARGUMENTS name: its head, its elements and its text."
   (let* ((page (romacs-agent-browser--page arguments))
-         (offset (max 0 (or (romacs-agent-browser--arg arguments "offset") 0))))
+         (offset (max 0 (or (romacs-agent-browser--arg arguments "offset") 0)))
+         (from (max 0 (or (romacs-agent-browser--arg arguments "from") 0))))
     (with-current-buffer (romacs-agent-browser--buffer page)
       (let ((elements (romacs-browser-elements page 'all t))
             (text (romacs-browser-page-text page offset romacs-agent-browser--text-limit)))
-        (romacs-agent-browser--snapshot-object (romacs-agent-browser--head page) elements text offset)))))
+        (romacs-agent-browser--snapshot-object (romacs-agent-browser--head page) elements from text offset)))))
 
 (defun romacs-agent-browser--element-act (page ref action &optional value)
   "Do ACTION to PAGE's element REF with VALUE, refusing what cannot be done."
@@ -305,10 +339,23 @@ document whose hint world is WORLD ended, or none started."
     ("click" (romacs-agent-browser--element-act page ref 'follow))
     ("type" (romacs-agent-browser--element-act page ref 'fill)
      (romacs-browser-call page "Input.insertText" (list :text text) 5))
-    ("press" (let ((keys (romacs-agent-browser--keys text)))
+    ("press" (let ((presses (mapcar #'romacs-agent-browser--key-press (romacs-agent-browser--keys text))))
                (when ref (romacs-agent-browser--element-act page ref 'focus))
-               (dolist (key keys) (romacs-browser--key page key))))
+               (mapc (lambda (press) (romacs-agent-browser--press page press)) presses)))
     ("select" (romacs-agent-browser--element-act page ref 'select text))))
+
+(defun romacs-agent-browser--press (page press)
+  "Press PRESS, as `romacs-agent-browser--key-press' gives it, on PAGE.
+Through DevTools, as the browser's own keys are not: a page the session
+hides holds those until it paints."
+  (pcase-let ((`(,key ,code ,text ,modifiers) press))
+    (romacs-browser-call page "Input.dispatchKeyEvent"
+                         (append (list :type (if text "keyDown" "rawKeyDown") :key key
+                                       :windowsVirtualKeyCode code :modifiers modifiers)
+                                 (and text (list :text text :unmodifiedText text)))
+                         5)
+    (romacs-browser-call page "Input.dispatchKeyEvent"
+                         (list :type "keyUp" :key key :windowsVirtualKeyCode code :modifiers modifiers) 5)))
 
 (defun romacs-agent-browser--act (arguments)
   "Do the act ARGUMENTS name, and answer once what it loads is in."
@@ -412,10 +459,10 @@ a window shows it and whether it is an agent's hidden page."
 
 (romacs-agent-browser--tool "browser_snapshot"
   (concat "A page as an agent reads it: url, title, the interactive elements of the whole document (links, \
-buttons, fields with their values, lists with their options), each with the ref browser_act takes, and the text \
-it shows, from offset; next is the offset of the rest, null at the end. Refs last until the next snapshot or a \
-new document. " romacs-agent-browser--which)
-  '(("page" . "integer") ("offset" . "integer")) nil romacs-agent-browser--snapshot
+buttons, fields with their values, lists with their options), each with the ref browser_act takes, from the \
+from-th on (next_from: where the rest start), and the text it shows, from offset (next: where the rest starts); \
+null at the end. Refs last until the next snapshot or a new document. " romacs-agent-browser--which)
+  '(("page" . "integer") ("offset" . "integer") ("from" . "integer")) nil romacs-agent-browser--snapshot
   (romacs-mcp--object "readOnlyHint" t))
 
 (romacs-agent-browser--tool "browser_act"
