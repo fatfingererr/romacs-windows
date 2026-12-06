@@ -31,21 +31,6 @@
 (defconst romacs-agent--agy-brain-variants '("antigravity-cli" "antigravity-acp")
   "Profile subdirectories where Antigravity writes conversation brain state.")
 
-(defconst romacs-agent--agy-max-json-bytes 1048576
-  "Maximum byte size for any Antigravity subagent or inbox JSON file read.")
-
-(defconst romacs-agent--agy-max-subagent-files 128
-  "Maximum number of entries read from a session's `subagents/' directory.")
-
-(defconst romacs-agent--agy-max-message-files 256
-  "Maximum number of message files read from a session's `messages/' directory.")
-
-(defconst romacs-agent--agy-max-seen-subagents 256
-  "Maximum number of retired subagent ids retained in driver state.")
-
-(defconst romacs-agent--agy-max-retired-subagents 64
-  "Maximum completed subagents retained for `send_message' revival.")
-
 (defconst romacs-agent--agy-error-step-type 17
   "CORTEX_STEP_TYPE_ERROR_MESSAGE in Antigravity's native trajectory SQLite log.")
 
@@ -61,14 +46,11 @@
       (unless (string-empty-p trimmed) trimmed))))
 
 (defun romacs-agent--agy-keep-seen (seen ids)
-  "Return SEEN with non-nil string IDS added, deduped and bounded."
+  "Return SEEN with non-nil string IDS added and deduped."
   (let ((next seen))
-    (dolist (id ids)
+    (dolist (id ids next)
       (when (and (stringp id) (not (member id next)))
-        (push id next)))
-    (if (> (length next) romacs-agent--agy-max-seen-subagents)
-        (seq-take next romacs-agent--agy-max-seen-subagents)
-      next)))
+        (push id next)))))
 
 (defun romacs-agent--agy-subagent-entry (subagents id)
   "Find SUBAGENTS entry (TOOL-ID CONV-ID TITLE PROMPT-ID) matching ID."
@@ -77,15 +59,12 @@
                 subagents)))
 
 (defun romacs-agent--agy-keep-retired (retired entries)
-  "Return RETIRED with completed ENTRIES added, deduped by id and bounded."
+  "Return RETIRED with completed ENTRIES added and deduped by id."
   (let ((next retired))
-    (dolist (entry entries)
+    (dolist (entry entries next)
       (let ((tid (car entry)) (cid (nth 1 entry)) (title (nth 2 entry)))
         (setq next (cl-remove-if (lambda (r) (or (equal (car r) tid) (and cid (equal (nth 1 r) cid)))) next))
-        (push (list tid cid title) next)))
-    (if (> (length next) romacs-agent--agy-max-retired-subagents)
-        (seq-take next romacs-agent--agy-max-retired-subagents)
-      next)))
+        (push (list tid cid title) next)))))
 
 (defun romacs-agent--agy-merge-retired (retired active entries)
   "Add disk ENTRIES to RETIRED unless already tracked in ACTIVE or RETIRED."
@@ -167,10 +146,7 @@ if unsafe."
        ((file-symlink-p cur) (setq status 'invalid))
        ((not (file-exists-p cur)) (setq status 'absent))
        ((and (null tail) (eq kind 'file))
-        (let ((attrs (and (file-regular-p cur) (file-attributes cur))))
-          (unless (and attrs (numberp (file-attribute-size attrs))
-                       (<= (file-attribute-size attrs) romacs-agent--agy-max-json-bytes))
-            (setq status 'invalid))))
+        (unless (file-regular-p cur) (setq status 'invalid)))
        ((and (null tail) (eq kind 'db))
         (unless (file-regular-p cur) (setq status 'invalid)))
        ((not (file-directory-p cur)) (setq status 'invalid))))
@@ -217,12 +193,10 @@ if unsafe."
 ;;; Subagent and inbox readers
 
 (defun romacs-agent--agy-read-subagents (sys-dir)
-  "Read bounded subagent descriptor records under SYS-DIR, or nil."
+  "Read subagent descriptor records under SYS-DIR, or nil."
   (when-let* ((sub-dir (romacs-agent--agy-safe-path sys-dir '("subagents") 'directory))
               (files (let ((case-fold-search nil))
-                       (ignore-errors (directory-files sub-dir nil "\\.json\\'" t
-                                                       (1+ romacs-agent--agy-max-subagent-files)))))
-              ((<= (length files) romacs-agent--agy-max-subagent-files)))
+                       (ignore-errors (directory-files sub-dir nil "\\.json\\'" t)))))
     (cl-loop for name in files
              for stem = (file-name-sans-extension name)
              for path = (and (romacs-agent--agy-native-id-p stem)
@@ -236,13 +210,10 @@ if unsafe."
              collect (list :id stem :role role :state state))))
 
 (defun romacs-agent--agy-inbox-files (msg-dir)
-  "List bounded JSON message filenames in MSG-DIR, or `error' / `too-many'."
+  "List JSON message filenames in MSG-DIR, or `error'."
   (condition-case nil
-      (let* ((case-fold-search nil)
-             (files (directory-files msg-dir nil "\\.json\\'" t
-                                     (+ 2 romacs-agent--agy-max-message-files)))
-             (msgs (cl-remove "read.json" files :test #'equal)))
-        (if (> (length msgs) romacs-agent--agy-max-message-files) 'too-many msgs))
+      (let ((case-fold-search nil))
+        (cl-remove "read.json" (directory-files msg-dir nil "\\.json\\'" t) :test #'equal))
     (error 'error)))
 
 (defun romacs-agent--agy-parent-replies (sys-dir)
@@ -304,9 +275,7 @@ Returns `(ok . TIME)', `none' if absent or without root messages, or
   (when-let* ((info (romacs-agent--agy-session-brain session sid))
               (sub-dir (romacs-agent--agy-safe-path (cddr info) '("subagents") 'directory))
               (files (let ((case-fold-search nil))
-                       (ignore-errors (directory-files sub-dir nil "\\.json\\'" t
-                                                       (1+ romacs-agent--agy-max-subagent-files)))))
-              ((<= (length files) romacs-agent--agy-max-subagent-files)))
+                       (ignore-errors (directory-files sub-dir nil "\\.json\\'" t)))))
     (cl-loop for name in files
              for stem = (file-name-sans-extension name)
              when (romacs-agent--agy-native-id-p stem) collect stem)))

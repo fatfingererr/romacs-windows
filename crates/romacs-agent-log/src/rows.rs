@@ -16,9 +16,6 @@ use std::hash::BuildHasher;
 use std::io::{self, Read};
 use std::path::Path;
 
-/// Maximum bytes read from a single session metadata JSON file.
-const MAX_JSON_BYTES: u64 = 4 * 1024 * 1024;
-
 /// A nanosecond wall-clock timestamp `(seconds, nanoseconds)`.
 pub type Stamp = (i64, i64);
 
@@ -124,7 +121,7 @@ fn statx_exists(root_fd: &OwnedFd, rel: &str) -> bool {
     rustix::fs::statx(root_fd, rel, rustix::fs::AtFlags::empty(), rustix::fs::StatxFlags::TYPE).is_ok()
 }
 
-/// Read raw bytes of `rel` under `root_fd` into `buf` (bounded), returning true on success.
+/// Read raw bytes of `rel` under `root_fd` into `buf`, returning true on success.
 fn read_bytes_at(root_fd: &OwnedFd, rel: &str, buf: &mut Vec<u8>) -> bool {
     let flags = rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC | rustix::fs::OFlags::NONBLOCK;
     // HOST(rustix::file, acquisition): open session metadata file non-blocking relative to root fd
@@ -132,7 +129,7 @@ fn read_bytes_at(root_fd: &OwnedFd, rel: &str, buf: &mut Vec<u8>) -> bool {
         return false;
     };
     buf.clear();
-    File::from(fd).take(MAX_JSON_BYTES).read_to_end(buf).is_ok()
+    File::from(fd).read_to_end(buf).is_ok()
 }
 
 /// Read `rel` under `root_fd` into `buf` as parsed JSON, or `None` if missing/invalid.
