@@ -83,7 +83,7 @@
 (declare-function romacs-agent-events-journal-turn-p "romacs-agent-events" (items))
 (declare-function romacs-agent-events-journal-records "romacs-agent-events" (items))
 (declare-function romacs-agent-events-note-seq "romacs-agent-events" (session type end))
-(declare-function romacs-agent-ui--subagent-tool-p "romacs-agent-ui" (session name input))
+(declare-function romacs-agent-ui--subagent-meta "romacs-agent-ui" (session event))
 (declare-function romacs-agent-history-events "romacs-agent-history" (harness imported))
 (declare-function romacs-agent-history-paged-p "romacs-agent-history" (harness))
 (declare-function romacs-agent-history-segment-plan "romacs-agent-history" (session &optional include-empty))
@@ -267,9 +267,17 @@ none is.")
 (defvar-local romacs-agent-log--blocks nil
   "The calls drawn open, a table of `romacs-agent-log-call' by id.")
 
+(defvar-local romacs-agent-log--subagents nil
+  "Open subagent call blocks, a table of call id to normalized subagent metadata.")
+
 (defun romacs-agent-log--block (id)
   "The open call ID, or nil."
   (and id romacs-agent-log--blocks (gethash id romacs-agent-log--blocks)))
+
+(defun romacs-agent-log--block-subagent (block)
+  "Normalized subagent metadata retained for open call BLOCK, or nil."
+  (and block romacs-agent-log--subagents
+       (gethash (romacs-agent-log-call-id block) romacs-agent-log--subagents)))
 
 (defun romacs-agent-log--close-subagent-thinking (block)
   "End BLOCK's open subagent reasoning run and release its start marker."
@@ -282,6 +290,8 @@ none is.")
   (romacs-agent-log--close-subagent-thinking block)
   (set-marker (romacs-agent-log-call-under block) nil)
   (set-marker (romacs-agent-log-call-start block) nil)
+  (when romacs-agent-log--subagents
+    (remhash (romacs-agent-log-call-id block) romacs-agent-log--subagents))
   (remhash (romacs-agent-log-call-id block) romacs-agent-log--blocks))
 (defvar-local romacs-agent-log--current nil
   "The id of the call at the transcript's top level that runs now, or nil.")
@@ -1162,6 +1172,10 @@ its call, in place of those shown before."
                                                :start start :under (funcall place)
                                                :indent (1- (length (romacs-agent-log--indent "x" depth))))
                romacs-agent-log--blocks)
+      (when-let* ((subagent (romacs-agent-ui--subagent-meta romacs-agent-log--session event)))
+        (unless romacs-agent-log--subagents
+          (setq romacs-agent-log--subagents (make-hash-table :test #'equal)))
+        (puthash id subagent romacs-agent-log--subagents))
       (when-let* ((early (alist-get id romacs-agent-log--early nil nil #'equal)))
         (setf (alist-get id romacs-agent-log--early nil t #'equal) nil)
         (romacs-agent-log--live (romacs-agent-log--block id) early)))))
@@ -1169,9 +1183,7 @@ its call, in place of those shown before."
 (defun romacs-agent-log--goes-on-p (block)
   "Whether BLOCK's call stays open as it ends: work its harness runs under
 it (a subagent, a command in the background) goes on."
-  (and (or (romacs-agent-ui--subagent-tool-p romacs-agent-log--session
-                                             (romacs-agent-log-call-name block)
-                                             (romacs-agent-log-call-input block))
+  (and (or (romacs-agent-log--block-subagent block)
            (romacs-agent-log-call-task block))
        (not (romacs-agent-log-call-task-ended block))))
 
@@ -1258,9 +1270,7 @@ over, a call already ended closes; one still running closes as it ends."
   (let* ((block (romacs-agent-log--task-block event))
          (state (plist-get event :state))
          (subagent (or (plist-get event :subagent)
-                       (and block (romacs-agent-ui--subagent-tool-p session
-                                                                    (romacs-agent-log-call-name block)
-                                                                    (romacs-agent-log-call-input block)))
+                       (and block (romacs-agent-log--block-subagent block))
                        (plist-get (romacs-agent-ui-worker session (plist-get event :id)) :subagent)))
          (text (romacs-agent-log--task-text event block subagent)))
     (when block
@@ -3149,6 +3159,7 @@ When MODE is one of those symbols, set it directly."
               romacs-agent-log--end (copy-marker (point-min) t)
               romacs-agent-log--input (copy-marker (point-max) t)
               romacs-agent-log--blocks (make-hash-table :test #'equal)
+              romacs-agent-log--subagents nil
               romacs-agent-log--filled t)
         (let ((from (romacs-agent-tail-start session romacs-agent-log-turns romacs-agent-log-records)))
           (setq romacs-agent-log--from from)

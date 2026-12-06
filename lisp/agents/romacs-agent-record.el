@@ -9,20 +9,39 @@
 
 ;;; Code:
 
+(declare-function romacs-agent--driver-sender-fields "romacs-agent" ())
+
+(defconst romacs-agent--legacy-sender-fields '((:claude-session . "claudeSession"))
+  "Legacy external sender identity fields decoded even before drivers load.")
+
 (defun romacs-agent--value (value)
   "VALUE, with JSON null and false as nil."
   (unless (memq value '(:null :false)) value))
+
+(defun romacs-agent--message-sender-of (from)
+  "Decode a journal message's FROM object into a plist.
+Decodes registered drivers' `:sender-fields' when available and always
+preserves legacy `claudeSession' decoding."
+  (when (hash-table-p from)
+    (let ((fields (and (fboundp 'romacs-agent--driver-sender-fields)
+                       (romacs-agent--driver-sender-fields)))
+          (seen nil) (extra nil))
+      (dolist (pair (append fields romacs-agent--legacy-sender-fields))
+        (unless (memq (car pair) seen)
+          (push (car pair) seen)
+          (push (car pair) extra)
+          (push (romacs-agent--value (gethash (cdr pair) from)) extra)))
+      (append (list :session (romacs-agent--value (gethash "session" from))
+                    :name (romacs-agent--value (gethash "name" from))
+                    :address (romacs-agent--value (gethash "address" from)))
+              (nreverse extra)
+              (list :by-user (eq (gethash "byUser" from) t))))))
 
 (defun romacs-agent--message-of (object)
   "The message (`romacs-agent-make-message') a journal record's OBJECT keeps."
   (let ((from (gethash "from" object)) (wake (gethash "wake" object)))
     (append (list :id (gethash "id" object) :kind (gethash "kind" object)
-                  :from (and (hash-table-p from)
-                             (list :session (romacs-agent--value (gethash "session" from))
-                                   :name (romacs-agent--value (gethash "name" from))
-                                   :address (romacs-agent--value (gethash "address" from))
-                                   :claude-session (romacs-agent--value (gethash "claudeSession" from))
-                                   :by-user (eq (gethash "byUser" from) t)))
+                  :from (romacs-agent--message-sender-of from)
                   :in-reply-to (romacs-agent--value (gethash "inReplyTo" object))
                   :text (romacs-agent--value (gethash "text" object))
                   :time (romacs-agent--value (gethash "t" object)))

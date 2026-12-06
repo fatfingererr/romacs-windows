@@ -34,9 +34,9 @@
     ("{\"out\":{\"type\":\"stream_event\",\"parent_tool_use_id\":null,\"api_message_id\":\"msg_A\",\"event\":{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"\"}}},\"seq\":5,\"t\":1795099336.37}"
      . "[]")
     ("{\"out\":{\"type\":\"assistant\",\"parent_tool_use_id\":null,\"message\":{\"id\":\"msg_A\",\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"Bash\",\"input\":{\"command\":\"echo remote-ok\",\"description\":\"Echo remote-ok\"}}],\"usage\":{\"input_tokens\":2,\"cache_creation_input_tokens\":69,\"cache_read_input_tokens\":31065}}},\"seq\":6,\"t\":1795099336.7}"
-     . "[{\"type\":\"usage\",\"seq\":6,\"time\":1795099336.7,\"context_used\":31136},{\"type\":\"tool\",\"seq\":6,\"time\":1795099336.7,\"id\":\"toolu_1\",\"name\":\"Bash\",\"state\":\"started\",\"input\":{\"command\":\"echo remote-ok\",\"description\":\"Echo remote-ok\"},\"output\":null,\"parent\":null}]")
+     . "[{\"type\":\"usage\",\"seq\":6,\"time\":1795099336.7,\"context_used\":31136},{\"type\":\"tool\",\"seq\":6,\"time\":1795099336.7,\"id\":\"toolu_1\",\"name\":\"Bash\",\"state\":\"started\",\"input\":{\"command\":\"echo remote-ok\",\"description\":\"Echo remote-ok\"},\"output\":null,\"parent\":null,\"subagent\":null}]")
     ("{\"out\":{\"type\":\"user\",\"parent_tool_use_id\":null,\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_1\",\"content\":\"remote-ok\",\"is_error\":false}]}},\"seq\":7,\"t\":1795099336.8}"
-     . "[{\"type\":\"tool\",\"seq\":7,\"time\":1795099336.8,\"id\":\"toolu_1\",\"name\":null,\"state\":\"completed\",\"input\":null,\"output\":\"remote-ok\",\"parent\":null}]")
+     . "[{\"type\":\"tool\",\"seq\":7,\"time\":1795099336.8,\"id\":\"toolu_1\",\"name\":null,\"state\":\"completed\",\"input\":null,\"output\":\"remote-ok\",\"parent\":null,\"subagent\":null}]")
     ("{\"out\":{\"type\":\"stream_event\",\"parent_tool_use_id\":null,\"api_message_id\":\"msg_B\",\"event\":{\"type\":\"message_start\",\"message\":{\"id\":\"msg_B\",\"role\":\"assistant\",\"content\":[],\"usage\":{\"input_tokens\":2,\"cache_creation_input_tokens\":115,\"cache_read_input_tokens\":31134,\"cache_creation\":{\"ephemeral_1h_input_tokens\":115,\"ephemeral_5m_input_tokens\":0}}}}},\"seq\":8,\"t\":1795099337.9}"
      . "[]")
     ("{\"out\":{\"type\":\"stream_event\",\"parent_tool_use_id\":null,\"api_message_id\":\"msg_B\",\"event\":{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"The\"}}},\"seq\":9,\"t\":1795099337.99}"
@@ -61,9 +61,9 @@ run's exit: each record with what is sent for it.")
     ("{\"out\":{\"method\":\"turn/started\",\"params\":{\"threadId\":\"th\",\"turn\":{\"id\":\"t1\"}}},\"seq\":3,\"t\":1795100000.2}"
      . "[]")
     ("{\"out\":{\"method\":\"item/started\",\"params\":{\"threadId\":\"th\",\"turnId\":\"t1\",\"item\":{\"type\":\"commandExecution\",\"id\":\"x\",\"command\":\"ls\",\"status\":\"inProgress\",\"aggregatedOutput\":null,\"exitCode\":null}}},\"seq\":4,\"t\":1795100000.3}"
-     . "[{\"type\":\"tool\",\"seq\":4,\"time\":1795100000.3,\"id\":\"x\",\"name\":\"Bash\",\"state\":\"started\",\"input\":{\"command\":\"ls\"},\"output\":null,\"parent\":null}]")
+     . "[{\"type\":\"tool\",\"seq\":4,\"time\":1795100000.3,\"id\":\"x\",\"name\":\"Bash\",\"state\":\"started\",\"input\":{\"command\":\"ls\"},\"output\":null,\"parent\":null,\"subagent\":null}]")
     ("{\"out\":{\"method\":\"item/completed\",\"params\":{\"threadId\":\"th\",\"turnId\":\"t1\",\"item\":{\"type\":\"commandExecution\",\"id\":\"x\",\"command\":\"ls\",\"status\":\"completed\",\"aggregatedOutput\":\"a.txt\\n\",\"exitCode\":0}}},\"seq\":5,\"t\":1795100000.4}"
-     . "[{\"type\":\"tool\",\"seq\":5,\"time\":1795100000.4,\"id\":\"x\",\"name\":null,\"state\":\"completed\",\"input\":{\"command\":\"ls\"},\"output\":\"a.txt\\n\",\"parent\":null}]")
+     . "[{\"type\":\"tool\",\"seq\":5,\"time\":1795100000.4,\"id\":\"x\",\"name\":null,\"state\":\"completed\",\"input\":{\"command\":\"ls\"},\"output\":\"a.txt\\n\",\"parent\":null,\"subagent\":null}]")
     ("{\"out\":{\"method\":\"item/agentMessage/delta\",\"params\":{\"threadId\":\"th\",\"turnId\":\"t1\",\"itemId\":\"m1\",\"delta\":\"One\"}},\"seq\":6,\"t\":1795100000.5}"
      . "[{\"type\":\"delta\",\"seq\":6,\"time\":1795100000.5,\"message\":\"m1\",\"text\":\"One\",\"parent\":null}]")
     ("{\"out\":{\"method\":\"item/agentMessage/delta\",\"params\":{\"threadId\":\"th\",\"turnId\":\"t1\",\"itemId\":\"m1\",\"delta\":\" file.\"}},\"seq\":7,\"t\":1795100000.6}"
@@ -202,6 +202,9 @@ raised: each sent field as it held it, the last of them marked :last."
         (list :type 'incoming :text "two" :prompt "ab12" :messages (list (romacs-agent-make-message "m-2" "sibling" '(:name "sib") "m-1" "hi")))
         (list :type 'tool :id "t1" :name "Bash" :state 'started :input (json-parse-string "{\"command\":\"ls\",\"x\":[1,null,false]}"
                                                                                            :null-object :null :false-object :false))
+        (list :type 'tool :id "a1" :name "Agent" :state 'started
+              :input (json-parse-string "{\"description\":\"audit\"}" :null-object :null :false-object :false)
+              :subagent '(:title "audit" :type "explore"))
         (list :type 'arrival :from "background task" :state "completed" :text "Build done"
               :full "<task-notification>done</task-notification>" :parent nil)
         (list :type 'tool-output :id "t1" :text "a\n")
@@ -260,5 +263,31 @@ raised: each sent field as it held it, the last of them marked :last."
                           (cdr case))))
       (should (equal (romacs-agent-wire-tests--draw (mapcar #'romacs-agent-wire-tests--sent units))
                      (romacs-agent-wire-tests--draw units))))))
+
+(ert-deftest romacs-agent-wire-preserves-subagent-across-harness-switch ()
+  ;; A historical Claude Agent tool event sent over the wire keeps :subagent
+  ;; so a remote session now on Codex still tracks it as a subagent worker.
+  (let* ((claude (romacs-agent--make :id "w" :harness 'claude :state 'running :title "t"))
+         (codex (romacs-agent--make :id "r" :harness 'codex :state 'running :title "t"))
+         (msg (romacs-mcp--object
+               "type" "assistant" "parent_tool_use_id" :null
+               "message" (romacs-mcp--object
+                          "id" "m1"
+                          "content" (vector (romacs-mcp--object
+                                             "type" "tool_use" "id" "a1" "name" "Agent"
+                                             "input" (romacs-mcp--object "description" "audit" "subagent_type" "explore"))))))
+         (raised (romacs-agent--claude-events claude msg))
+         (decoded (romacs-agent-wire-tests--sent raised))
+         (tool (cl-find 'tool decoded :key (lambda (e) (plist-get e :type))))
+         (romacs-agent-ui--children-changed (make-hash-table :test #'eq))
+         (romacs-agent-ui--children-timer nil))
+    (unwind-protect
+        (progn
+          (should (equal (plist-get tool :subagent) '(:title "audit" :type "explore")))
+          (romacs-agent-ui--track-subagent codex tool)
+          (let ((worker (romacs-agent-ui-worker codex "a1")))
+            (should (plist-get worker :subagent))
+            (should (equal (plist-get worker :title) "audit"))))
+      (when romacs-agent-ui--children-timer (cancel-timer romacs-agent-ui--children-timer)))))
 
 ;;; romacs-agent-wire-tests.el ends here
