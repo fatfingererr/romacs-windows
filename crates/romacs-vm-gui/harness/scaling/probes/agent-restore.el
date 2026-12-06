@@ -1,14 +1,10 @@
 ;;; agent-restore.el --- scaling probe  -*- lexical-binding: t -*-
 
-;; A server restoring a session whose journal holds N turns, its state kept
-;; at its last turn's end (romacs-agent.el, "A session's state, kept"): it
-;; reads that state and none of the journal's records, so a turn costs what
-;; it left in the state, never its records.  Held by its slope,
-;; instructions per turn of journal, not by an exponent.  Measured
-;; 2026-11-14: about 24,000 a turn, nearly all the reader's on the tool
-;; and message ids the state keeps (18 bytes a turn, about 600
-;; instructions a byte); the whole journal read again, as before states
-;; were kept, costs about 800,000 a turn.
+;; A server restoring an ended session whose journal holds N turns:
+;; `romacs-agent--load-journal-tail' reads only the last turn through
+;; the Rust journal pager once the file exceeds 256 KiB, so earlier turns
+;; cost nothing.  Held by its slope, instructions per turn of journal,
+;; not by an exponent; reading the whole journal costs about 800,000 a turn.
 
 (defun scaling--agent-restore-journal (n)
   "A recorded Claude Code session of N turns, each a prompt, a streamed
@@ -50,10 +46,9 @@ reply with a tool call, the tool's output and the turn's end."
 (scaling-probe agent-restore :n 200 :slope 32000
   :setup (let ((dir (scaling--agent-restore-journal n)))
            (clrhash romacs-agent--sessions)
-           ;; The first restore reads the journal, and the state is kept
-           ;; once the editor is idle.
+           ;; Warm driver/autoload state on the first load; the body measures
+           ;; a steady-state restore from the journal tail.
            (romacs-agent--load dir)
-           (romacs-agent--keep-pending)
            dir)
   :body (progn (clrhash romacs-agent--sessions)
                (romacs-agent--load it)))

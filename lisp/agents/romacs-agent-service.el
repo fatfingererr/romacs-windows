@@ -323,7 +323,7 @@ rows share few directories.")
 
 (defun romacs-agent-service--text (value)
   "VALUE, a string cut to `romacs-agent-service--text-limit' characters, or null."
-  (if (stringp value) (substring value 0 (min (length value) romacs-agent-service--text-limit)) :null))
+  (if (not (stringp value)) :null (if (> (length value) romacs-agent-service--text-limit) (substring value 0 romacs-agent-service--text-limit) value)))
 
 (defun romacs-agent-service-row (summary)
   "The session SUMMARY says (`romacs-agent-summary') as a row (Protocol v1,
@@ -357,14 +357,14 @@ counted where the rows are kept."
    "workers" (romacs-agent-service--workers summary)
    "children" 0))
 
+(defconst romacs-agent-service--no-workers (romacs-agent-rpc-object "seq" 0 "running" [])
+  "Shared `workers' object for loaded sessions at seq 0 with no running workers.")
 (defun romacs-agent-service--workers (summary)
-  "The work SUMMARY's session's harness runs past its calls, as this
-editor knows it now: `running', the tool ids of those that run once its
-records through `seq' are applied, read together; null for a session not
-loaded here, whose work is not known."
+  "Running harness work for SUMMARY's session (`seq' and `running'), or `:null'."
   (if-let* ((session (gethash (romacs-agent-summary-id summary) romacs-agent--sessions)))
-      (romacs-agent-rpc-object "seq" (romacs-agent-seq session)
-                               "running" (vconcat (romacs-agent-ui-running-workers session)))
+      (let ((seq (romacs-agent-seq session)) (running (romacs-agent-ui-running-workers session)))
+        (if (and (eql seq 0) (null running)) romacs-agent-service--no-workers
+          (romacs-agent-rpc-object "seq" seq "running" (if running (vconcat running) []))))
     :null))
 
 (defun romacs-agent-service--parent (row)

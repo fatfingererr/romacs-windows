@@ -174,10 +174,7 @@ impl Vm {
         }
     }
     pub(super) fn initialize_loader(&mut self) {
-        // fns.c:6827: `features' starts as `(emacs)'.
-        let emacs = self.intern("emacs");
-        let features = self.alloc_cons(emacs, Value::NIL);
-        self.declare_special_raw("features", features);
+        self.declare_special_name("features");
         for name in [
             "load-path",
             "load-prefer-newer",
@@ -273,7 +270,10 @@ impl Vm {
         // Fmemq: stop at the first match, without copying the list; the
         // copy, bounds-checked per element, made each featurep linear in
         // `features' at ~80 instructions an element.
-        let (limit, mut tail) = (self.list_limit(), self.var(self.names["features"]));
+        let Some(&slot) = self.names.get("features") else {
+            return Ok(self.unmade_specials.contains("features") && self.names.get("emacs").is_some_and(|&s| Value::reference(s + 1, 7) == feature));
+        };
+        let (limit, mut tail) = (self.list_limit(), self.var(slot));
         for _ in 0..=limit {
             if tail == Value::NIL {
                 return Ok(false);
