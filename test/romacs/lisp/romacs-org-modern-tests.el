@@ -103,6 +103,18 @@ survive the mode turning on and off; only the buffer it styled is unstyled."
         (kill-buffer manual)
         (kill-buffer owned)))))
 
+(ert-deftest romacs-org-modern-mode-disowns-a-buffer-toggled-by-hand ()
+  "A buffer the mode styled, then toggled off and on by hand, is the
+user's: turning the mode off leaves its `org-modern-mode' on."
+  (romacs-org-modern-tests--with-mode t
+    (romacs-org-modern-tests--in-org
+      (should romacs-org-modern--owned)
+      (org-modern-mode -1)
+      (should-not romacs-org-modern--owned)
+      (org-modern-mode 1)
+      (romacs-org-modern-mode -1)
+      (should (bound-and-true-p org-modern-mode)))))
+
 (ert-deftest romacs-org-modern-styles-an-oversized-progress-cookie ()
   "A progress cookie wider than `org-modern-progress' fontifies, as a bar
 as wide as the cookie, instead of signalling from `make-string'."
@@ -116,31 +128,122 @@ as wide as the cookie, instead of signalling from `make-string'."
       (should (get-text-property (1+ (match-beginning 0)) 'display))
       (should (romacs-org-modern-tests--styled-todo-p "TODO Tasks")))))
 
+;;;; Agendas
+
+(defmacro romacs-org-modern-tests--with-agenda (&rest body)
+  "Run BODY with a one-file TODO agenda's options bound, then clean up.
+`romacs-org-modern-tests--file' names the file; `org-todo-list' builds
+the agenda, in `org-agenda-buffer-name'."
+  (declare (indent 0))
+  `(let* ((romacs-org-modern-tests--file
+           (make-temp-file "romacs-org-modern" nil ".org"
+                           "* TODO [#A] Agenda task :tag:\n* TODO Other task\n"))
+          (org-agenda-files (list romacs-org-modern-tests--file))
+          (org-agenda-buffer-name "*romacs-org-modern-agenda*")
+          (org-agenda-sticky nil)
+          (org-agenda-finalize-hook nil)
+          (org-log-done nil)
+          (org-todo-log-states nil))
+     (unwind-protect (progn ,@body)
+       (when (get-buffer org-agenda-buffer-name) (kill-buffer org-agenda-buffer-name))
+       (when-let* ((visiting (find-buffer-visiting romacs-org-modern-tests--file)))
+         (with-current-buffer visiting (set-buffer-modified-p nil))
+         (kill-buffer visiting))
+       (delete-file romacs-org-modern-tests--file))))
+
+(defvar romacs-org-modern-tests--file)
+
+(defun romacs-org-modern-tests--agenda-state ()
+  "This agenda's text with its properties, its overlays' faces, and the
+buffer state org-modern changes: what unstyling must give back."
+  (list (buffer-string)
+        (mapcar (lambda (ov) (list (overlay-start ov) (overlay-get ov 'face)))
+                (overlays-in (point-min) (point-max)))
+        face-remapping-alist
+        buffer-invisibility-spec
+        (memq #'org-modern--pre-redisplay pre-redisplay-functions)))
+
+(defun romacs-org-modern-tests--same-state-p (a b)
+  "Whether agenda states A and B match, text properties included."
+  (and (equal-including-properties (car a) (car b))
+       (equal (cdr a) (cdr b))))
+
 (ert-deftest romacs-org-modern-mode-styles-and-unstyles-an-agenda ()
-  "An agenda built while the mode is on is styled and owned; turning the
-mode off leaves its redisplay hook and rebuilds it unstyled."
-  (let* ((file (make-temp-file "romacs-org-modern" nil ".org" "* TODO [#A] Agenda task :tag:\n"))
-         (org-agenda-files (list file))
-         (org-agenda-buffer-name "*romacs-org-modern-agenda*")
-         (org-agenda-sticky nil)
-         (org-agenda-finalize-hook nil))
-    (unwind-protect
-        (romacs-org-modern-tests--with-mode t
-          (org-todo-list)
+  "An agenda styled by the mode is owned; turning the mode off gives it
+back exactly as Org built it, and turning it on styles it again."
+  (romacs-org-modern-tests--with-agenda
+    (romacs-org-modern-tests--with-mode nil
+      (org-todo-list)
+      (with-current-buffer org-agenda-buffer-name
+        (let ((plain (romacs-org-modern-tests--agenda-state)))
+          (romacs-org-modern-mode 1)
+          (should romacs-org-modern--owned)
+          (should (memq #'org-modern--pre-redisplay pre-redisplay-functions))
+          (should (romacs-org-modern-tests--styled-todo-p "TODO [#A] Agenda"))
+          (romacs-org-modern-mode -1)
+          (should-not romacs-org-modern--owned)
+          (should (romacs-org-modern-tests--same-state-p
+                   plain (romacs-org-modern-tests--agenda-state)))
+          (romacs-org-modern-mode 1)
+          (should (romacs-org-modern-tests--styled-todo-p "TODO [#A] Agenda")))))))
+
+(ert-deftest romacs-org-modern-mode-keeps-an-owned-agenda-styled-on-refresh ()
+  "An agenda built and refreshed while the mode is on stays styled and owned."
+  (romacs-org-modern-tests--with-agenda
+    (romacs-org-modern-tests--with-mode t
+      (org-todo-list)
+      (with-current-buffer org-agenda-buffer-name
+        (should romacs-org-modern--owned)
+        (org-agenda-redo t)
+        (should romacs-org-modern--owned)
+        (should (romacs-org-modern-tests--styled-todo-p "TODO [#A] Agenda"))))))
+
+(ert-deftest romacs-org-modern-mode-leaves-a-hand-styled-agenda ()
+  "An agenda the user styled with `org-modern-agenda' is not the mode's:
+turning the mode on and off leaves it styled."
+  (romacs-org-modern-tests--with-agenda
+    (romacs-org-modern-tests--with-mode nil
+      (org-todo-list)
+      (with-current-buffer org-agenda-buffer-name
+        (let ((inhibit-read-only t)) (org-modern-agenda))
+        (let ((styled (romacs-org-modern-tests--agenda-state)))
+          (romacs-org-modern-mode 1)
+          (should-not romacs-org-modern--owned)
+          (romacs-org-modern-mode -1)
+          (should (romacs-org-modern-tests--same-state-p
+                   styled (romacs-org-modern-tests--agenda-state))))))))
+
+(ert-deftest romacs-org-modern-mode-off-keeps-agenda-undo ()
+  "Turning the mode off unstyles an owned agenda without losing its
+remote undo: `org-agenda-undo' still takes back a TODO change made there."
+  (romacs-org-modern-tests--with-agenda
+    (let ((org-agenda-allow-remote-undo t))
+      (romacs-org-modern-tests--with-mode t
+        (org-todo-list)
+        (let ((source (find-buffer-visiting romacs-org-modern-tests--file)))
           (with-current-buffer org-agenda-buffer-name
             (should romacs-org-modern--owned)
-            (should (memq #'org-modern--pre-redisplay pre-redisplay-functions))
-            (should (romacs-org-modern-tests--styled-todo-p "TODO [#A] Agenda"))
+            (undo-boundary)
+            (with-current-buffer source (undo-boundary))
+            (goto-char (point-min))
+            (search-forward "Other task")
+            (org-agenda-todo "DONE")
+            (should (with-current-buffer source
+                      (save-excursion (goto-char (point-min))
+                                      (search-forward "* DONE Other task" nil t))))
             (romacs-org-modern-mode -1)
-            (should-not romacs-org-modern--owned)
             (should-not (memq #'org-modern--pre-redisplay pre-redisplay-functions))
             (should-not (romacs-org-modern-tests--styled-todo-p "TODO [#A] Agenda"))
-            (romacs-org-modern-mode 1)
-            (should romacs-org-modern--owned)
-            (should (romacs-org-modern-tests--styled-todo-p "TODO [#A] Agenda"))))
-      (when (get-buffer org-agenda-buffer-name) (kill-buffer org-agenda-buffer-name))
-      (when (find-buffer-visiting file) (kill-buffer (find-buffer-visiting file)))
-      (delete-file file))))
+            (let ((this-command 'org-agenda-undo) (last-command nil))
+              (org-agenda-undo))
+            (should (with-current-buffer source
+                      (save-excursion (goto-char (point-min))
+                                      (search-forward "* TODO Other task" nil t))))
+            ;; The line the undo brought back is plain too.
+            (goto-char (point-min))
+            (search-forward "TODO Other task")
+            (should-not (text-property-not-all (pos-bol) (pos-eol) 'display nil))
+            (should-not (text-property-not-all (pos-bol) (pos-eol) 'romacs-org-modern--before nil))))))))
 
 (ert-deftest romacs-org-modern-loads-without-warnings ()
   "Loading org-modern and styling a buffer logs no warning and signals nothing."
