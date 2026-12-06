@@ -339,7 +339,7 @@ or nil when TERMS is empty."
 (defun romacs-mail-sync ()
   "Ask the daemon to sync every account in the background."
   (interactive)
-  (romacs-mail--notify "Syncing mail…" nil 'mail-inbox 'romacs-working-running)
+  (romacs-mail--notify "Syncing mail..." nil 'mail-inbox 'romacs-working-running)
   (romacs-mail-request
    "sync" (romacs-agent-rpc-object)
    (lambda (_res err)

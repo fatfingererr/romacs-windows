@@ -149,8 +149,8 @@ string, an overlay."
 
 (ert-deftest romacs-agent-header-chip-says-a-model-not-known-yet ()
   (let ((icon (romacs-agent-ui--harness-icon 'codex)))
-    (should (equal (romacs-agent-header-tests--chip 'codex nil nil "low" nil) (concat icon " … · low")))
-    (should (equal (romacs-agent-header-tests--chip 'codex nil nil nil nil) (concat icon " …")))
+    (should (equal (romacs-agent-header-tests--chip 'codex nil nil "low" nil) (concat icon " ... · low")))
+    (should (equal (romacs-agent-header-tests--chip 'codex nil nil nil nil) (concat icon " ...")))
     (should (string-prefix-p "Codex: not reported yet, effort the harness's own"
                              (get-text-property 0 'help-echo (romacs-agent-ui--chip-text 'codex nil nil nil nil))))
     ;; No harness yet, as a chat made before its session starts.

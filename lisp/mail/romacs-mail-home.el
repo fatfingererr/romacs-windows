@@ -76,7 +76,7 @@
               (or (gethash "total" indexing) 0)))
      ((and (integerp threads) (integerp msgs))
       (format "%d threads · %d messages" threads msgs))
-     (t "connecting…"))))
+     (t "connecting..."))))
 
 (defun romacs-mail-home--account-entries (status)
   "Return a list of account status hash tables from STATUS or configured accounts."
@@ -107,7 +107,7 @@
   "Format saved-search COUNT string, using a dim dash while INDEXING-P."
   (let ((txt (cond (indexing-p "–")
                    ((integerp count) (number-to-string count))
-                   (t "…"))))
+                   (t "..."))))
     (propertize (format "%8s" txt) 'face 'romacs-mail-count)))
 
 (defun romacs-mail-home--search-key (entry)
@@ -180,7 +180,7 @@ Each tag is a chip and its count; RET on one searches `tag:TAG'."
             (if romacs-mail--tag-counts
                 (romacs-mail-home--tags-section romacs-mail--tag-counts
                                                 (- (if win (window-body-width win) (frame-width)) 2))
-              (concat "  " (propertize "…" 'face 'romacs-mail-muted) "\n")))
+              (concat "  " (propertize "..." 'face 'romacs-mail-muted) "\n")))
     (put-text-property start (point) 'romacs-mail-home-tags t)))
 
 (defun romacs-mail-home--update-tags ()

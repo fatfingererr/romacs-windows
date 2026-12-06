@@ -296,7 +296,7 @@ Shows SHORT-ERROR in the header line and keeps FULL-ERROR in `help-echo'."
 
 (defun romacs-mail-send--dispatch-spool (spool from draft-text)
   "Send spooled file SPOOL from FROM via daemon, reopening DRAFT-TEXT on failure."
-  (romacs-mail--notify "Sending…")
+  (romacs-mail--notify "Sending...")
   (romacs-mail-request
    "send" (romacs-agent-rpc-object "path" spool "from" from)
    (lambda (_result err)

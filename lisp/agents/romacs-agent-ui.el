@@ -978,9 +978,9 @@ another harness at its turn's end (`romacs-agent-renew-pending-switch')."
   "The chat's chip, (INPUTS . TEXT): the inputs it was last made from.")
 
 (defun romacs-agent-ui--chip-model (harness model)
-  "MODEL short (`romacs-agent-ui--instance'), \"…\" when not known yet."
+  "MODEL short (`romacs-agent-ui--instance'), \"...\" when not known yet."
   (let ((short (and model (romacs-agent-ui--instance nil harness model nil))))
-    (if (or (null short) (string-empty-p short)) "…" short)))
+    (if (or (null short) (string-empty-p short)) "..." short)))
 
 (defun romacs-agent-ui--chip-side (glyph harness provider model effort face &optional whole)
   "One side of a chip: GLYPH, MODEL of HARNESS under PROVIDER when given,

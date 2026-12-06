@@ -814,7 +814,7 @@ and failure offer Retry, Pause, or explicit Continue without adjustment."
              (gnosis-agent-review--commit state (gnosis-agent-review--plan data plan) remaining)
              (setq finished t)))
           (?r
-           (message "Adjusting practice… C-g pauses without losing the accepted answer")
+           (message "Adjusting practice... C-g pauses without losing the accepted answer")
            (pcase-let ((`(,plan ,error-text ,checkpoint) (gnosis-agent-review--adapt-request state validate)))
              ;; Cancellation is callback-capable; retain the exact settled revision.
              (funcall validate checkpoint)

@@ -116,7 +116,7 @@ one pick does not answer it all.  Each choosing row carries
                 ""
               (let ((own (cl-set-difference chosen (plist-get props :options) :test #'equal)))
                 (propertize (concat "   " (apply #'romacs-agent-glyph-padded 'own (romacs-agent-ask--column multi)) " " (if own (propertize (string-join own ", ") 'face 'romacs-agent-ask-picked)
-                                              (propertize "Other…" 'face 'romacs-popup-dim))
+                                              (propertize "Other" 'face 'romacs-popup-dim))
                                     "\n")
                             'romacs-agent-ask (cons index 'other))))))
    (if (romacs-agent-ask--at-once-p questions) ""

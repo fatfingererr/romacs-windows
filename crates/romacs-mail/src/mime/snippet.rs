@@ -66,9 +66,9 @@ fn next_own<'a>(lines: &[&'a str], from: usize) -> Option<&'a str> {
 }
 
 fn clip(line: &str) -> String {
-    let collapsed: String = line.split_whitespace().collect::<Vec<_>>().join(" ").replace("...", "…");
+    let collapsed: String = line.split_whitespace().collect::<Vec<_>>().join(" ");
     match collapsed.char_indices().nth(SNIPPET_CHARS) {
-        Some((at, _)) => format!("{}…", &collapsed[..at]),
+        Some((at, _)) => format!("{}»", &collapsed[..at]),
         None => collapsed,
     }
 }
@@ -81,7 +81,7 @@ mod tests {
     fn skips_quotes_and_attributions() {
         assert_eq!(snippet("Ann Example <ann@example.org> writes:\n\n> old\n> text\n\nNew point here.\n"), "New point here.");
         assert_eq!(snippet("I agree with the plan.\nAnn writes:\n> old text\n"), "I agree with the plan.");
-        assert_eq!(snippet("Well... maybe.\n"), "Well… maybe.");
+        assert_eq!(snippet("Well... maybe.\n"), "Well... maybe.");
         assert_eq!(snippet("On Mon, 1 Dec 2026 at 10:00, Ann Example\n<ann@example.org> wrote:\n> old\nReply."), "Reply.");
         assert_eq!(snippet("Ann said earlier:\n\n> old\n\nAgreed."), "Agreed.");
         assert_eq!(snippet("\n\n  First   line\nsecond"), "First line");

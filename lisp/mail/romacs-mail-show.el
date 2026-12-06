@@ -278,7 +278,7 @@ Normalizes CRLF to LF and returns (:text :sig-status :sig-info)."
 
 (defun romacs-mail-show--build-header-line (msg expanded sig-status sig-info max-w)
   "Build a single-line header strip for MSG fitting inside MAX-W columns.
-Drops tag chips first, then truncates sender with `…' so narrow windows
+Drops tag chips first, then truncates sender with `»' so narrow windows
 never wrap.  A buffer showing one message names its sender in the header
 line already, so the strip keeps the address, and the tree's dates."
   (let* ((one romacs-mail-show--message-id)
@@ -472,7 +472,7 @@ view however far the message scrolls."
          (avail (- max-w 1 (string-width sender)))
          (whole (ceiling (* 1.1 (string-width subject))))
          ;; A subject too long for the hints too gives up its end, with
-         ;; `…', for three fifths of the room at most.
+         ;; `»', for three fifths of the room at most.
          (subject (if (<= (+ whole 3 24) avail)
                       subject
                     (romacs-mail-truncate-width subject (max 8 (floor (* 0.6 avail) 1.1)))))
@@ -549,7 +549,7 @@ render ends."
               (with-silent-modifications
                 (erase-buffer)
                 (if (null romacs-mail-show--messages)
-                    (insert (propertize (if romacs-mail-show--message-id "Loading message…\n" "Loading thread…\n") 'face 'romacs-mail-muted))
+                    (insert (propertize (if romacs-mail-show--message-id "Loading message...\n" "Loading thread...\n") 'face 'romacs-mail-muted))
                   (dolist (msg romacs-mail-show--messages)
                     (romacs-mail-show--insert-message msg max-w))))
               (setq romacs-mail-show--rendered ids)
@@ -896,10 +896,10 @@ message opened from a tree, that message from the tree before its body comes."
   "+" ("Add tags" romacs-mail-add-tag)
   "-" ("Remove tags" romacs-mail-remove-tag)
   "*" ("Tag thread" romacs-mail-tag-all)
-  "k" ("Tag menu…" romacs-mail-tag-jump)
+  "k" ("Tag menu" romacs-mail-tag-jump)
   :group "Message"
   "d" ("Delete" romacs-mail-delete)
-  "c" ("Copy…" :keymap romacs-mail-stash-map)
+  "c" ("Copy" :keymap romacs-mail-stash-map)
   "V" ("Raw message" romacs-mail-view-raw)
   "w" ("Save attachment" romacs-mail-save-attachment)
   "|" ("Pipe message" romacs-mail-pipe-message)

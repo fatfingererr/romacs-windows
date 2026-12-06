@@ -53,7 +53,7 @@
     (dolist (failure '(nil "Missing model asset: private/path"))
       (setq-local gnosis-review--model-context (list :error failure))
       (let* ((header (gnosis-review--model-header))
-             (status (if failure "Unavailable" "Loading…"))
+             (status (if failure "Unavailable" "Loading..."))
              (start (string-match status header)))
         (should (equal (substring-no-properties header)
                        (concat " Model  " status

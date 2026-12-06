@@ -286,7 +286,7 @@ object name of the content it deletes."
      (vc-change--endpoint-label (vc-change-target change) (cdr (assoc (vc-change-target change) vc-change--ids)))
      "\n"
      (cond (vc-change--error (propertize vc-change--error 'face 'error))
-           ((and (null files) (vc-change-busy-p)) (propertize "Listing the files…" 'face 'shadow))
+           ((and (null files) (vc-change-busy-p)) (propertize "Listing the files..." 'face 'shadow))
            ((null files) (propertize "No change" 'face 'shadow))
            (t (concat (format "%d %s  " (length files) (if (cdr files) "files" "file"))
                       (vc-change--counts (car totals) (cdr totals)) "  "

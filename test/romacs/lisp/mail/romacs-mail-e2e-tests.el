@@ -285,7 +285,7 @@ Binds `e2e-toasts' and `e2e-changed-events'."
                 (message-send-and-exit))
               (should (numberp send-it-elapsed))
               (should (< send-it-elapsed 0.05)))
-            (should (cl-some (lambda (x) (equal (car x) "Sending…")) e2e-toasts))
+            (should (cl-some (lambda (x) (equal (car x) "Sending...")) e2e-toasts))
             (should (romacs-mail-e2e--wait
                      (lambda ()
                        (and (cl-some (lambda (x)

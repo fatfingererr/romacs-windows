@@ -212,7 +212,7 @@ impl Loadup {
 
 fn one_line(text: &str, max: usize) -> String {
     let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if flat.chars().count() > max { format!("{}…", flat.chars().take(max).collect::<String>()) } else { flat }
+    if flat.chars().count() > max { format!("{}»", flat.chars().take(max).collect::<String>()) } else { flat }
 }
 
 /// Top-level form spans of `source` and the load sites inside them.

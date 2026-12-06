@@ -133,7 +133,7 @@ leaves out, lines or the ends of lines, RET shows."
                        shown "\n")
             (if (or (not more) (> more 0) (seq-some (lambda (line) (> (string-width line) width)) shown))
                 (concat "\n" bar
-                        (propertize (concat (if (and more (> more 0)) (format "… %d more line%s · " more (if (= more 1) "" "s")) "… ")
+                        (propertize (concat (if (and more (> more 0)) (format "... %d more line%s · " more (if (= more 1) "" "s")) "... ")
                                             (romacs-agent-log--key 'romacs-agent-log-open) " shows all")
                                     'face 'romacs-agent-log-note))
               ""))))

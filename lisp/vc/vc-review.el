@@ -290,7 +290,7 @@ shrink first, the subject keeping `vc-review--subject-room'."
 first; the whole path as its help."
   (let ((name (file-name-nondirectory (directory-file-name (plist-get row :path)))))
     (propertize (if (<= (string-width name) width) name
-                  (concat "…" (substring name (- (length name) (max 0 (1- width))))))
+                  (concat "»" (substring name (- (length name) (max 0 (1- width))))))
                 'face (vc-review--face row 'vc-review-path)
                 'help-echo (abbreviate-file-name (plist-get row :path)))))
 
@@ -438,7 +438,7 @@ nothing is in flight."
   (cond ((plist-get vc-review--work :error)
          (propertize (concat "  " (plist-get vc-review--work :error)) 'face 'error))
         ((or vc-review--loading (null vc-review--work))
-         (propertize "  Reading the work in flight…" 'face 'vc-review-hint))
+         (propertize "  Reading the work in flight..." 'face 'vc-review-hint))
         (t (propertize (format "  Nothing in flight: every branch is in %s." vc-review--trunk) 'face 'vc-review-hint))))
 
 (defun vc-review--hints (width)
@@ -457,7 +457,7 @@ rows hold: worktrees, branches, and those with changes once known."
             (propertize (abbreviate-file-name (or vc-review--root "")) 'face 'vc-review-path)
             (propertize "  against " 'face 'vc-review-hint)
             (vc-review--icon-space 'vc-branch 'vc-review-chip)
-            (propertize (format " %s " (or vc-review--trunk "…")) 'face 'vc-review-chip)
+            (propertize (format " %s " (or vc-review--trunk "...")) 'face 'vc-review-chip)
             (when worktrees
               (propertize (concat (format "  %d worktrees · %d branches" worktrees branches)
                                   (and dirty (format " · %d dirty" dirty)))

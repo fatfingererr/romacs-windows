@@ -26,13 +26,13 @@
                          "Approach  Which way?\n"
                          " 1 ○ Tail  the last turns\n"
                          " 2 ○ Virtual\n"
-                         "   ✎ Other…\n")))
+                         "   ✎ Other\n")))
   ;; Several choices: boxes, the picked ones checked, a Send row.
   (let ((text (substring-no-properties
                (romacs-agent-ask-text "asker" '(("A?" :options ("x" "y") :multi t)) '((0 "y" "own words"))))))
     (should (string-search " 1 ☐ x\n 2 ☑ y\n   ✎ own words\n" text))
     (should (string-suffix-p "   ↵ Send\n" text)))
-  ;; Fixed-choice questions (:no-other t) omit the Other… free-text row.
+  ;; Fixed-choice questions (:no-other t) omit the Other free-text row.
   (let ((text (substring-no-properties
                (romacs-agent-ask-text "asker" '(("Confirm?" :options ("Yes" "No") :no-other t)) nil))))
     (should (string-search " 1 ○ Yes\n 2 ○ No\n" text))

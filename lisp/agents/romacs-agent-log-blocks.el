@@ -320,8 +320,8 @@ left out."
   (when (or (not count) (> count limit))
     (propertize (concat (if count
                             (let ((n (- count limit)))
-                              (format "… %d more line%s" n (if (= n 1) "" "s")))
-                          (format "… %s in all" (romacs-agent-rows-size whole)))
+                              (format "... %d more line%s" n (if (= n 1) "" "s")))
+                          (format "... %s in all" (romacs-agent-rows-size whole)))
                         (format " · %s shows all" (romacs-agent-log--key 'romacs-agent-log-open)))
                 'face 'romacs-agent-log-note)))
 

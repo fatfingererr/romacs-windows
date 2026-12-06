@@ -508,7 +508,7 @@ session takes no commands from here, read a file name with image previews."
       (when (romacs-agent-log--edit-draft
              (lambda () (romacs-agent-log-attach-paste type (point-max) t))
              :show 'open)
-        (message "Attaching the clipboard's image…"))
+        (message "Attaching the clipboard's image..."))
     (let* ((romacs-complete-file-preview t)
            (cwd (and (romacs-agent-log--commands-p) (romacs-agent-cwd romacs-agent-log--session)))
            (dir (file-name-as-directory

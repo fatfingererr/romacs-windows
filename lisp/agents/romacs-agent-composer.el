@@ -262,12 +262,12 @@ Returns (NAME BEG END . SPEC) where BEG..END bounds the `/NAME' token
     (when-let* ((spec (romacs-agent-composer-slash-spec (plist-get fx :name))))
       (concat (or (and (plist-get fx :deferred) (plist-get spec :deferred-status))
                   (plist-get spec :status))
-              "…"))))
+              "..."))))
 
 (defun romacs-agent-composer--status-label (running editing sending &optional fx)
   "Left-hand status label for RUNNING, EDITING, SENDING, FX, or nil when idle."
   (cond (sending
-         (propertize (concat (romacs-agent-glyph 'watching) " sending…")
+         (propertize (concat (romacs-agent-glyph 'watching) " sending...")
                      'face 'romacs-agent-composer-hint))
         (editing
          (propertize (concat (romacs-agent-glyph 'queue-held) " editing queued")
@@ -681,7 +681,7 @@ split in use, and a floater stays where it is when another is selected."
   (when (overlayp romacs-agent-composer--placeholder)
     (overlay-put romacs-agent-composer--placeholder 'after-string
                  (when (zerop (buffer-size))
-                   (propertize " Ask anything…" 'face '(shadow italic) 'cursor t)))))
+                   (propertize " Ask anything..." 'face '(shadow italic) 'cursor t)))))
 
 (defun romacs-agent-composer--sync-slash-overlay (slash)
   "Highlight the recognized leading `/command' SLASH in the current composer."

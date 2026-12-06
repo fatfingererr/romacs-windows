@@ -213,7 +213,7 @@
       (puthash "workerCount" 0 object)
       (puthash "activeWorkers" 0 object)
       (pcase number
-        (5 (puthash "result" (concat "Completed.\n" (make-string 289 ?x) "…") object)
+        (5 (puthash "result" (concat "Completed.\n" (make-string 289 ?x) "»") object)
            (puthash "resultChars" 311 object))
         (6 (puthash "resultChars" 15 object))))
     (romacs-agent-tools-summary-tests--data object)))

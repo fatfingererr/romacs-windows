@@ -50,7 +50,7 @@ popup's no-fast-forward switch is on."
   "u" ("Onto upstream" vc-ops-rebase-upstream)
   "e" ("Onto elsewhere" vc-ops-rebase)
   "f" ("Fold fixups" vc-ops-rebase-autosquash)
-  "i" ("Interactively…" vc-rebase-interactive)
+  "i" ("Interactively" vc-rebase-interactive)
   :group ("In progress" :inapt-if #'vc-ops-idle-p)
   "c" ("Continue" vc-ops-continue)
   "s" ("Skip" vc-ops-skip)

@@ -187,7 +187,7 @@ The width leaves a column for the line's end, which would truncate it."
       (if (and documents--id (not documents--problem))
           (insert (propertize " " 'display `(surface :id ,documents--id :width ,(car documents--size)
                                                      :height ,(cdr documents--size))))
-        (insert (propertize (or documents--problem "Opening…") 'face
+        (insert (propertize (or documents--problem "Opening...") 'face
                             (if documents--problem 'documents-problem 'documents-page))))
       (goto-char (point-min)))))
 
@@ -689,7 +689,7 @@ CENTER shows Y a third of the way down the window rather than at its top."
                         'face 'documents-page)
             "  " (propertize (if documents--pages (documents--title) (file-name-nondirectory buffer-file-name))
                              'face 'documents-title)
-            (when documents--seeking (propertize "  searching…" 'face 'documents-page)))))
+            (when documents--seeking (propertize "  searching..." 'face 'documents-page)))))
 
 (defvar-keymap documents-mode-map
   :doc "Keys of `documents-mode'."

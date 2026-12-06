@@ -254,7 +254,7 @@ the window it filters, none of its rows covered, and no candidate count:
 (defun romacs-mail-find-status (text &optional minibuffer)
   "Show TEXT before MINIBUFFER's prompt (the current buffer's by default):
 what the query typed so far finds, as `romacs-mail-find-count' says it,
-or `…' while that is asked."
+or \"...\" while that is asked."
   (let ((minibuffer (or minibuffer (current-buffer))))
     (when (buffer-live-p minibuffer)
       (with-current-buffer minibuffer
@@ -293,16 +293,16 @@ HIT is a hash table with \"snippet\" and \"spans\" (character offsets)."
 
 (defun romacs-mail-find-excerpt (text width)
   "TEXT in WIDTH columns, around its first word in `romacs-mail-match':
-cut a third of the way before it, `…' where cut, its faces kept."
+cut a third of the way before it, `»' where cut, its faces kept."
   (if (<= (string-width text) width)
       text
     (let* ((at (string-width (substring text 0 (romacs-mail-find--first-match text))))
            (start (max 0 (min (- (string-width text) (1- width)) (- at (/ width 3)))))
            (face (get-text-property 0 'face text)))
       (if (= start 0)
-          (truncate-string-to-width text width nil nil (propertize "…" 'face face))
-        (concat (propertize "…" 'face face)
-                (truncate-string-to-width text (+ start (1- width)) start nil (propertize "…" 'face face)))))))
+          (truncate-string-to-width text width nil nil (propertize "»" 'face face))
+        (concat (propertize "»" 'face face)
+                (truncate-string-to-width text (+ start (1- width)) start nil (propertize "»" 'face face)))))))
 
 (defvar-local romacs-mail-find--marks nil "(LINE . GLYPH) overlays marking the row at point.")
 

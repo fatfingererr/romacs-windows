@@ -69,7 +69,7 @@ MESSAGE names shortened."
 (defun vc-reflog--empty ()
   "What the reflog shows with no entry: why, or that it is still read."
   (cond (vc-reflog--error (propertize (concat "  " vc-reflog--error) 'face 'error))
-        (vc-reflog--stop (propertize "  Reading the reflog…" 'face 'shadow))
+        (vc-reflog--stop (propertize "  Reading the reflog..." 'face 'shadow))
         (t (propertize "  No entries." 'face 'shadow))))
 
 (defun vc-reflog--repository-changed (key)

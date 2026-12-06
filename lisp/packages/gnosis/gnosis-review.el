@@ -1521,7 +1521,7 @@ Do not unwind native hooks; the old input can still be cancelled normally."
          (live (and attached (gnosis-model-backend-get :live)))
          (name (eq (plist-get (plist-get context :fields) :response) 'name))
          (status (cond (failure "Unavailable")
-                       ((not attached) "Loading…")
+                       ((not attached) "Loading...")
                        ((not live) "Unavailable")
                        (t (gnosis-model-backend-get :status))))
          (face (cond ((or failure (and attached (not live))) 'error)

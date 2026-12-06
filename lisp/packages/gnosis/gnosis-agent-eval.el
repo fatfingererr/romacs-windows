@@ -370,7 +370,7 @@ it never exits recursive input, selects a window or invokes a scheduler."
         (setq buffer-read-only t)
         (gnosis-agent-eval--show
          context (substitute-command-keys
-                  "\\<gnosis-agent-eval-mode-map>Evaluating…  \\[gnosis-agent-eval-cancel] to cancel")
+                  "\\<gnosis-agent-eval-mode-map>Evaluating...  \\[gnosis-agent-eval-cancel] to cancel")
          'warning)
         (setf (plist-get context :timer)
               (run-at-time gnosis-agent-eval-timeout nil

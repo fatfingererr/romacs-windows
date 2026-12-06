@@ -649,7 +649,7 @@ activeWorkers still going on), and no advice."
     (when (stringp result)
       (puthash "resultChars" (length result) task)
       (when (> (length result) romacs-agent-tools--row-result)
-        (puthash "result" (concat (substring result 0 romacs-agent-tools--row-result) "…") task)))
+        (puthash "result" (concat (substring result 0 romacs-agent-tools--row-result) "»") task)))
     task))
 
 (defun romacs-agent-tools--list-statuses (status)

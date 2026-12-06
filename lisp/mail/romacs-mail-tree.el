@@ -630,7 +630,7 @@ read as the subject does: a fill does not show on every header line."
          (win (get-buffer-window (current-buffer)))
          (width (if win (window-body-width win) (frame-width)))
          (narrow (romacs-mail-tree--narrow-p width))
-         (subject (or (and (> (length rows) 0) (gethash "subject" (aref rows 0))) "Loading thread…"))
+         (subject (or (and (> (length rows) 0) (gethash "subject" (aref rows 0))) "Loading thread..."))
          (parts (and (> (length rows) 0)
                      (romacs-mail-tree--summary-parts (romacs-mail-tree--thread-summary))))
          (filter (romacs-mail-tree--header-filter))
@@ -1039,10 +1039,10 @@ Its words go to the daemon, the tree following its answer."
   "The minibuffer reading this tree's filter, told how many messages match.")
 
 (defun romacs-mail-tree--tell-reader (&optional asking)
-  "Tell the filter's reader how many messages match, or `…' when ASKING."
+  "Tell the filter's reader how many messages match, or \"...\" when ASKING."
   (when (buffer-live-p romacs-mail-tree--reader)
     (romacs-mail-find-status
-     (cond (asking "…")
+     (cond (asking "...")
            ((not romacs-mail-tree--filter) "")
            (t (romacs-mail-find-count (- (length romacs-mail-tree--visible)
                                          (hash-table-count romacs-mail-tree--context))
@@ -1194,10 +1194,10 @@ and `tag:T', their ancestors dim for context.  Empty TEXT shows all."
   "+" ("Add tags" romacs-mail-add-tag)
   "-" ("Remove tags" romacs-mail-remove-tag)
   "*" ("Tag thread" romacs-mail-tag-all)
-  "k" ("Tag menu…" romacs-mail-tag-jump)
+  "k" ("Tag menu" romacs-mail-tag-jump)
   :group "Message"
   "d" ("Delete" romacs-mail-delete)
-  "c" ("Copy…" :keymap romacs-mail-stash-map)
+  "c" ("Copy" :keymap romacs-mail-stash-map)
   "V" ("Raw message" romacs-mail-view-raw)
   "w" ("Save attachment" romacs-mail-save-attachment)
   "|" ("Pipe message" romacs-mail-pipe-message)
@@ -1234,10 +1234,10 @@ in the minibuffer would leave it on a row point left."
 \\{romacs-mail-tree-mode-map}"
   :interactive nil
   (setq-local romacs-list-rows-columns romacs-mail-tree--columns
-              truncate-string-ellipsis "…"
+              truncate-string-ellipsis "»"
               romacs-mail-target-function #'romacs-mail-tree--target
               header-line-format '(:eval (romacs-mail-tree--header-line))
-              romacs-list-empty-function (lambda () (propertize "Loading thread…" 'face 'romacs-mail-muted))
+              romacs-list-empty-function (lambda () (propertize "Loading thread..." 'face 'romacs-mail-muted))
               revert-buffer-function (lambda (&rest _) (romacs-mail-tree-refresh)))
   (add-hook 'window-size-change-functions #'romacs-mail-tree--resized nil t)
   (add-hook 'post-command-hook #'romacs-mail-find-mark-row nil t)

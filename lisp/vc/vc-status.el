@@ -115,7 +115,7 @@ why there is no status."
                            'face 'vc-status-banner)
                "  " (romacs-key-hints '((vc-status-stop . "stop")) 'shadow) "\n"))
      (cond (vc-status--error (concat (propertize vc-status--error 'face 'error) "\n"))
-           ((null data) (concat (propertize "Reading the status…" 'face 'shadow) "\n"))
+           ((null data) (concat (propertize "Reading the status..." 'face 'shadow) "\n"))
            (t (vc-status--head-line data)))
      (and operation (not (eq operation 'bisect)) (vc-status--banner operation))
      (and bisect (vc-status--banner 'bisect (vc-status--bisect-state bisect (plist-get data :oid))))
@@ -511,7 +511,7 @@ untracked files first, ignored ones left out, and ask with their count."
         (change vc-change--change))
     (cond ((not (string-suffix-p "/" file))
            (when (y-or-n-p (format "Delete %s? " file)) (vc-status--delete status change (list file))))
-          (t (message "Listing the untracked files in %s…" file)
+          (t (message "Listing the untracked files in %s..." file)
              (vc-call-backend (vc-change-backend change) 'untracked-files (vc-status--root) file
                               (lambda (files error)
                                 ;; Asked outside the process's callback.
@@ -599,7 +599,7 @@ the message again; then refresh STATUS, its write over."
     (vc-change-write
      "committed"
      (lambda ()
-       (message "Committing…")
+       (message "Committing...")
        (apply #'vc-call-backend (vc-change-backend vc-change--change) 'commit (vc-status--root) message
               (vc-change-write-callback
                status (lambda (error) (vc-status--committed status message-buffer message error)))
@@ -757,21 +757,21 @@ a revision, gives the message to start from."
   "S" ("Stage all" vc-status-stage-all)
   "U" ("Unstage all" vc-status-unstage-all)
   :group "Commit"
-  "c" ("Commit…" :keymap vc-status-commit-map)
-  "z" ("Stash…" :keymap vc-ops-stash-map)
+  "c" ("Commit" :keymap vc-status-commit-map)
+  "z" ("Stash" :keymap vc-ops-stash-map)
   :group "History"
-  "b" ("Branch…" :keymap vc-ops-branch-map)
-  "m" ("Merge…" :keymap vc-ops-merge-map)
-  "r" ("Rebase…" :keymap vc-ops-rebase-map)
-  "A" ("Cherry-pick…" :keymap vc-ops-cherry-pick-map)
-  "V" ("Revert…" :keymap vc-ops-revert-map)
-  "X" ("Reset…" :keymap vc-ops-reset-map)
-  "t" ("Tag…" :keymap vc-ops-tag-map)
-  "B" ("Bisect…" :keymap vc-ops-bisect-map)
+  "b" ("Branch" :keymap vc-ops-branch-map)
+  "m" ("Merge" :keymap vc-ops-merge-map)
+  "r" ("Rebase" :keymap vc-ops-rebase-map)
+  "A" ("Cherry-pick" :keymap vc-ops-cherry-pick-map)
+  "V" ("Revert" :keymap vc-ops-revert-map)
+  "X" ("Reset" :keymap vc-ops-reset-map)
+  "t" ("Tag" :keymap vc-ops-tag-map)
+  "B" ("Bisect" :keymap vc-ops-bisect-map)
   :group "Remotes"
-  "f" ("Fetch…" :keymap vc-ops-fetch-map)
-  "F" ("Pull…" :keymap vc-ops-pull-map)
-  "P" ("Push…" :keymap vc-ops-push-map)
+  "f" ("Fetch" :keymap vc-ops-fetch-map)
+  "F" ("Pull" :keymap vc-ops-pull-map)
+  "P" ("Push" :keymap vc-ops-push-map)
   :group "View"
   "RET" ("Visit" vc-status-visit)
   "g" ("Refresh" vc-status-refresh)

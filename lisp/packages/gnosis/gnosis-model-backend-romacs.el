@@ -140,7 +140,7 @@ A background click carries no hit and selects nothing."
                       (plist-get (cdr status) :error)
                       (pcase (car status)
                         ('ready (if current "Ready" "Rendering"))
-                        ('loading "Loading…")
+                        ('loading "Loading...")
                         (_ (concat "Unavailable: "
                                    (or (gnosis-model-backend-romacs-unavailable-reason)
                                        "model retired")))))

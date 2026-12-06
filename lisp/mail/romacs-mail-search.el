@@ -142,10 +142,10 @@ column 0 keeps baseline cursor alignment."
     (t " "))))
 
 (defun romacs-mail-search--truncate-px (text max-px)
-  "Truncate TEXT so its pixel width does not exceed MAX-PX, using `…'."
+  "Truncate TEXT so its pixel width does not exceed MAX-PX, using `»'."
   (if (<= (string-pixel-width text) max-px)
       text
-    (let* ((ell-px (string-pixel-width "…"))
+    (let* ((ell-px (string-pixel-width "»"))
            (target (max 0 (- max-px ell-px)))
            (lo 0)
            (hi (length text)))
@@ -154,7 +154,7 @@ column 0 keeps baseline cursor alignment."
           (if (<= (string-pixel-width (substring text 0 mid)) target)
               (setq lo mid)
             (setq hi (1- mid)))))
-      (concat (substring text 0 lo) "…"))))
+      (concat (substring text 0 lo) "»"))))
 
 (defun romacs-mail-search--fit-subject (subject count-str budget char-px)
   "Fit SUBJECT and COUNT-STR within BUDGET columns (using CHAR-PX when graphic)."
@@ -358,7 +358,7 @@ those not asked yet; draw them again when it answers."
          (lead (concat (if (string-empty-p icon) " " (concat " " icon " "))
                        (propertize (or romacs-mail-search--pending romacs-mail-search--query "")
                                    'face 'romacs-mail-header-subject)
-                       (if romacs-mail-search--pending (propertize " …" 'face 'romacs-mail-count) "")
+                       (if romacs-mail-search--pending (propertize " ..." 'face 'romacs-mail-count) "")
                        indicator))
          (win (get-buffer-window (current-buffer)))
          (room (- (if win (window-body-width win) (frame-width)) (string-width lead) 5))
@@ -654,10 +654,10 @@ It persists in the image, as `romacs-option-save' does."
   "+" ("Add tags" romacs-mail-add-tag)
   "-" ("Remove tags" romacs-mail-remove-tag)
   "*" ("Tag all matching" romacs-mail-tag-all)
-  "k" ("Tag menu…" romacs-mail-tag-jump)
+  "k" ("Tag menu" romacs-mail-tag-jump)
   :group "Message"
   "d" ("Delete" romacs-mail-delete)
-  "c" ("Copy…" :keymap romacs-mail-stash-map)
+  "c" ("Copy" :keymap romacs-mail-stash-map)
   :group "Compose"
   "m" ("New message" romacs-mail-compose)
   "r" ("Reply" romacs-mail-search-reply)
@@ -682,7 +682,7 @@ It persists in the image, as `romacs-option-save' does."
 \\{romacs-mail-search-mode-map}"
   :interactive nil
   (setq-local romacs-list-rows-columns romacs-mail-search--columns
-              truncate-string-ellipsis "…"
+              truncate-string-ellipsis "»"
               romacs-mail-target-function #'romacs-mail-search--target
               header-line-format '(:eval (romacs-mail-search--header-line))
               romacs-list-empty-function (lambda () (propertize "No matching threads." 'face 'romacs-mail-muted))
@@ -738,7 +738,7 @@ is typed in the window it was asked from.  The list is left for
                         (with-current-buffer preview (romacs-mail-search-mode)))
                       (unless (eq (window-buffer window) preview)
                         (set-window-buffer window preview))
-                      (romacs-mail-find-status "…" minibuffer)
+                      (romacs-mail-find-status "..." minibuffer)
                       (with-current-buffer preview
                         ;; The list says how many threads it found, in the prompt.
                         (setq romacs-mail-search--on-reply

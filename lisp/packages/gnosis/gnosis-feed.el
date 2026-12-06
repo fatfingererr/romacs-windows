@@ -379,7 +379,7 @@ every NEW-EVERY due IDs, and new IDs fill the burst when due run out."
     (let ((attached (plist-get context :attachment)))
       (cond ((plist-get context :error)
              (propertize "Unavailable · RET details" 'face 'error))
-            ((not attached) (propertize "Loading…" 'face 'gnosis-feed-dim))
+            ((not attached) (propertize "Loading..." 'face 'gnosis-feed-dim))
             ((not (gnosis-model-backend-get :live))
              (propertize "Unavailable" 'face 'error))))))
 

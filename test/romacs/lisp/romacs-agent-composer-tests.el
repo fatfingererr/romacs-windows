@@ -530,10 +530,10 @@
     (should (eq (romacs-agent-composer--fx-rim fx-ok) 'romacs-agent-glyph-ok))
     (should (eq (romacs-agent-composer--fx-rim fx-fail) 'romacs-agent-glyph-fail))
     (should (eq (romacs-agent-composer--fx-rim fx-clr) 'romacs-working-waiting))
-    (should (string-match-p "compacting context…  74%" (romacs-agent-composer--fx-pill fx-run)))
+    (should (string-match-p "compacting context\\.\\.\\.  74%" (romacs-agent-composer--fx-pill fx-run)))
     (should (string-match-p "context compacted · 74% → 18%" (romacs-agent-composer--fx-pill fx-ok)))
     (should (string-match-p "compaction failed" (romacs-agent-composer--fx-pill fx-fail)))
-    (should (string-match-p "clears after this turn…" (romacs-agent-composer--fx-pill fx-clr)))
+    (should (string-match-p "clears after this turn\\.\\.\\." (romacs-agent-composer--fx-pill fx-clr)))
     (should (string-match-p "fresh conversation" (romacs-agent-composer--fx-pill fx-clr-ok)))))
 
 (ert-deftest romacs-agent-composer-slash-overlay-and-event-lifecycle ()
@@ -569,7 +569,7 @@
                 (should-not romacs-agent-composer--slash-overlay)))
             ;; /compact lifecycle: start captures before-pct, divider reports compacting, done settles with after-pct.
             (romacs-agent-composer-slash-start chat "compact")
-            (should (equal (romacs-agent-composer-slash-doing chat) '(working . "compacting context…")))
+            (should (equal (romacs-agent-composer-slash-doing chat) '(working . "compacting context...")))
             (should (= (plist-get romacs-agent-composer--fx :before-pct) 74))
             (setf (romacs-agent-context-used session) 18000)
             (romacs-agent-composer-observe-event chat session '(:type done))
@@ -581,7 +581,7 @@
             (should-not (romacs-agent-composer-slash-doing chat))
             (romacs-agent-composer-observe-event chat session '(:type done))
             (should-not (plist-get romacs-agent-composer--fx :deferred))
-            (should (equal (romacs-agent-composer-slash-doing chat) '(working . "clearing conversation…")))
+            (should (equal (romacs-agent-composer-slash-doing chat) '(working . "clearing conversation...")))
             (romacs-agent-composer-observe-event chat session '(:type renewed :why "clear"))
             (should (eq (plist-get romacs-agent-composer--fx :phase) 'done))
             ;; Killing chat cleans up settle timer and tracking list cleanly.

@@ -360,7 +360,7 @@ blame: quitting it stops the read, and what comes after is dropped."
   (let ((title (concat " " (propertize (concat (string-replace "%" "%%" (or vc-blame--file ""))
                                                (if vc-blame--revision (concat " @ " (vc-change-short vc-blame--revision)) ""))
                                        'face 'vc-change-title)
-                       (cond ((null vc-blame--state) (propertize "  blaming…" 'face 'shadow))
+                       (cond ((null vc-blame--state) (propertize "  blaming..." 'face 'shadow))
                              ((stringp vc-blame--state) (propertize "  failed" 'face 'error))
                              (t ""))
                        "   ")))

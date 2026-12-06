@@ -591,7 +591,7 @@ Each row is a plist of :kind (`thread', `history', `more', or `reading'),
                     (romacs-agent-glyph 'board-history) (plist-get row :count))
             'romacs-popup-also))
     ('reading (propertize
-               (romacs-truncate (concat "  " (romacs-agent-glyph 'board-history) " Reading harness transcripts…")
+               (romacs-truncate (concat "  " (romacs-agent-glyph 'board-history) " Reading harness transcripts...")
                                 (max 1 width))
                'face 'romacs-agent-dim))))
 

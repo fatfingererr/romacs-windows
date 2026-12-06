@@ -171,7 +171,7 @@ failure's whole output shows in a buffer of its own."
       (user-error "Busy %s; try again when it ends" (downcase (car busy))))
     (let ((finish (vc-ops--finisher root key doing done long)))
       (puthash key (cons doing finish) vc-ops--running)
-      (message "%s…" doing)
+      (message "%s..." doing)
       (vc-ops-guard finish (funcall start finish)))))
 
 (defun vc-ops-act (root doing done fn args &optional keys long)

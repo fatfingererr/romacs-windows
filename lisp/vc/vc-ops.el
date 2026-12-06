@@ -25,20 +25,20 @@
 (keymap-popup-define vc-ops-dispatch-map
   "Repository"
   :group "History"
-  "b" ("Branch…" :keymap vc-ops-branch-map)
-  "m" ("Merge…" :keymap vc-ops-merge-map)
-  "r" ("Rebase…" :keymap vc-ops-rebase-map)
-  "A" ("Cherry-pick…" :keymap vc-ops-cherry-pick-map)
-  "V" ("Revert…" :keymap vc-ops-revert-map)
-  "X" ("Reset…" :keymap vc-ops-reset-map)
-  "t" ("Tag…" :keymap vc-ops-tag-map)
-  "B" ("Bisect…" :keymap vc-ops-bisect-map)
+  "b" ("Branch" :keymap vc-ops-branch-map)
+  "m" ("Merge" :keymap vc-ops-merge-map)
+  "r" ("Rebase" :keymap vc-ops-rebase-map)
+  "A" ("Cherry-pick" :keymap vc-ops-cherry-pick-map)
+  "V" ("Revert" :keymap vc-ops-revert-map)
+  "X" ("Reset" :keymap vc-ops-reset-map)
+  "t" ("Tag" :keymap vc-ops-tag-map)
+  "B" ("Bisect" :keymap vc-ops-bisect-map)
   :group "Changes"
-  "z" ("Stash…" :keymap vc-ops-stash-map)
+  "z" ("Stash" :keymap vc-ops-stash-map)
   :group "Remotes"
-  "f" ("Fetch…" :keymap vc-ops-fetch-map)
-  "F" ("Pull…" :keymap vc-ops-pull-map)
-  "P" ("Push…" :keymap vc-ops-push-map)
+  "f" ("Fetch" :keymap vc-ops-fetch-map)
+  "F" ("Pull" :keymap vc-ops-pull-map)
+  "P" ("Push" :keymap vc-ops-push-map)
   :group ("Running" :if #'vc-ops-running-p)
   "k" ("Stop it" vc-ops-cancel))
 

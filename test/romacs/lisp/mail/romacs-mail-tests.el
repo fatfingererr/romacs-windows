@@ -582,7 +582,7 @@ and `fake-toasts'."
                         (insert "SIMULATED-SIGNED-MARKER\n")))
                     0 t)
           (message-send-and-exit))
-        (should (equal (caar fake-toasts) "Sending…"))
+        (should (equal (caar fake-toasts) "Sending..."))
         (should (romacs-mail-tests--wait (lambda () send-replies)))
         (let* ((req (pop send-replies))
                (req-id (car req))
@@ -720,10 +720,10 @@ and `fake-toasts'."
                 (romacs-mail-show--header-line
                  "[PATCH] Emacs hermes chat: open the command menu with /" 78)))))
     (should-not (string-match-p "· r\\'" hdr))
-    ;; U4: a long subject gives up its end, with `…', so hints still show.
-    (should (string-match-p "…   RET open or fold" hdr)))
+    ;; U4: a long subject gives up its end, with `»', so hints still show.
+    (should (string-match-p "»   RET open or fold" hdr)))
   ;; One state glyph after a space, a compact date, authors truncated with
-  ;; …, subject anchored via :align-to.
+  ;; », subject anchored via :align-to.
   (let* ((row (romacs-mail-search--format-row
                '(7 1764900300 "🎉 Huge celebration subject line that is quite long"
                    "TikTok For Business" 3 1 "inbox unread flagged replied work" 1)
@@ -736,7 +736,7 @@ and `fake-toasts'."
     (should (equal (substring state 0 1) " "))
     (should (<= (string-width (aref row 2)) 6))
     (should (<= (string-width authors) 17))
-    (should (string-suffix-p "…" authors))
+    (should (string-suffix-p "»" authors))
     (should (eql (plist-get meta :id) 7))
     (should (string-match-p " work " (substring-no-properties subj)))
     (let ((disp-pos (text-property-not-all 0 (length subj) 'display nil subj)))
@@ -797,7 +797,7 @@ and `fake-toasts'."
             romacs-mail-show--expanded (romacs-mail-show--initial-expanded (list m1 m2)))
       (let ((hdr (romacs-mail-show--build-header-line m1 nil nil nil 50)))
         (should (<= (string-width (string-trim-right hdr "\n")) 50))
-        (should (string-match-p "…" hdr))
+        (should (string-match-p "»" hdr))
         (should-not (string-match-p " 1\\b" hdr)))
       (romacs-mail-show--render)
       (should-not (string-match-p "────" (buffer-string)))
@@ -975,7 +975,7 @@ and `fake-toasts'."
     ;; Narrow: a badge and the first name; state slots stay their width.
     (should (string-match-p "\\` A  Ann\\'" (substring-no-properties (aref narrow 3))))
     (should (= (string-width (aref narrow 1)) 5))
-    ;; The last column fills what is left, so the list cuts it with `…'
+    ;; The last column fills what is left, so the list cuts it with `»'
     ;; where its room ends, never at the window's edge.
     (should (eq (nth 2 (car (last romacs-mail-tree--columns))) 'fill))
     (should (eq (nth 2 (car (last romacs-mail-tree--narrow-columns))) 'fill))
@@ -987,25 +987,25 @@ and `fake-toasts'."
     (should (memq (romacs-mail-author-face "Ann <ann@example.org>") (append romacs-mail-author-faces nil)))))
 
 (ert-deftest romacs-mail-tag-chips-keep-their-order ()
-  "Whole chips while they fit, the next cut with `…', the rest counted:
+  "Whole chips while they fit, the next cut with `»', the rest counted:
 the same order at every width."
   (let ((chips (substring-no-properties
                 (romacs-mail-format-tags-bounded '("a-very-long-list-tag-name" "short") nil 20))))
-    (should (string-match-p "\\` a-very.*… +\\+1 \\'" chips))
+    (should (string-match-p "\\` a-very.*» +\\+1 \\'" chips))
     (should (<= (string-width chips) 20)))
   (let ((chips (substring-no-properties
                 (romacs-mail-format-tags-bounded '("a-long-tag-name" "alpha") nil 16))))
-    (should (string-match-p "\\` a-lo.*… +\\+1 \\'" chips))
+    (should (string-match-p "\\` a-lo.*» +\\+1 \\'" chips))
     (should-not (string-match-p "alpha" chips))
     (should (<= (string-width chips) 16)))
   (let ((chips (substring-no-properties
                 (romacs-mail-format-tags-bounded '("b-long-tag-name" "c-long-tag-name" "alpha") nil 22))))
-    (should (string-match-p "\\` alpha +b-.*… +\\+1 \\'" chips))
+    (should (string-match-p "\\` alpha +b-.*» +\\+1 \\'" chips))
     (should (<= (string-width chips) 22)))
   ;; Wide enough: all of them, in order.
   (let ((chips (substring-no-properties
                 (romacs-mail-format-tags-bounded '("a-very-long-list-tag-name" "short") '("inbox") 40))))
-    (should (string-match-p "a-very-long-li….* short " chips))))
+    (should (string-match-p "a-very-long-lis».* short " chips))))
 
 (ert-deftest romacs-mail-pane-strip-leaves-the-sender-to-the-header-line ()
   "A pane showing one message names the sender once, in its header line;
@@ -1356,7 +1356,7 @@ change, and a message buffer acts on its stepped message before its body comes."
             ;; C3: a step in the viewer retargets at once, before the body comes.
             (should (equal (plist-get (romacs-mail--target) :query) "id:\"m4@example.org\""))
             (romacs-mail-show-next)
-            (should (string-match-p "Loading message…" (buffer-string)))
+            (should (string-match-p "Loading message\\.\\.\\." (buffer-string)))
             (should (equal (plist-get (romacs-mail--target) :query) "id:\"m3@example.org\""))
             (romacs-mail-show-next)
             (should (romacs-mail-tests--wait
@@ -1541,7 +1541,7 @@ page after page, not only those drawn."
          (text (progn (add-face-text-property 55 59 'romacs-mail-match nil text) text))
          (cut (romacs-mail-find-excerpt text 24)))
     (should (= (string-width cut) 24))
-    (should (string-prefix-p "…" cut))
+    (should (string-prefix-p "»" cut))
     (should (string-match-p "dash" cut))
     (should (memq 'romacs-mail-match (ensure-list (get-text-property (string-search "dash" cut) 'face cut))))))
 

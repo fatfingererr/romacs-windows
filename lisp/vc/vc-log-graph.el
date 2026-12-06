@@ -416,9 +416,9 @@ A filter matches the cells a view shows and every ref's name besides."
     (cond ((null feed) "")
           ((vc-log-graph--feed-error feed) (propertize "  failed" 'face 'error))
           ((and vc-log-graph--to-end (not (vc-log-graph--feed-done feed)))
-           (propertize (format "  going to the end, %d lines read…" (vc-log-graph--feed-count feed))
+           (propertize (format "  going to the end, %d lines read..." (vc-log-graph--feed-count feed))
                        'face 'vc-log-graph-hint))
-          ((not (vc-log-graph--feed-done feed)) (propertize "  …" 'face 'vc-log-graph-hint))
+          ((not (vc-log-graph--feed-done feed)) (propertize "  ..." 'face 'vc-log-graph-hint))
           (t ""))))
 
 (defun vc-log-graph--header ()
@@ -435,7 +435,7 @@ A filter matches the cells a view shows and every ref's name besides."
   (let ((feed vc-log-graph--feed))
     (propertize (cond ((and feed (vc-log-graph--feed-error feed)) (concat "  " (vc-log-graph--feed-error feed)))
                       ((and feed (vc-log-graph--feed-done feed)) "  No commits.")
-                      (t "  Reading the log…"))
+                      (t "  Reading the log..."))
                 'face (if (and feed (vc-log-graph--feed-error feed)) 'error 'vc-log-graph-hint))))
 
 (defun vc-log-graph--stop ()
@@ -454,7 +454,7 @@ say as they stop goes nowhere."
 (defun vc-log-graph--ellipsis ()
   "The ellipsis cut text ends in: one that takes one column's pixels, as
 the columns after it count on."
-  (if (and (display-graphic-p) (/= (string-pixel-width "…") (string-pixel-width "x"))) "..." "…"))
+  "»")
 
 (defun vc-log-graph--id-width (feed from)
   "The columns the short id of FEED's first commit from line FROM on

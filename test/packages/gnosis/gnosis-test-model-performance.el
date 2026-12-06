@@ -69,7 +69,7 @@
                                      job (plist-get context :preparation))
                                (should (timerp (plist-get job :timer)))
                                (should (memq (plist-get job :timer) timer-list))
-                               (should (string-match-p "Model  Loading…" (gnosis-review--model-header)))
+                               (should (string-match-p "Model  Loading\\.\\.\\." (gnosis-review--model-header)))
                                (let ((case-fold-search nil))
                                  (should-not (string-match-p "Triangle" (buffer-string))))
                                (should-error (gnosis-review-model-submit) :type 'user-error)

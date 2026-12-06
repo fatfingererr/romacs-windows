@@ -119,8 +119,8 @@ explicitly overridden."
                              (file-exists-p item)))
                    (format "\"%s\"" (file-name-nondirectory item))
                  (format "\"%s\"" (truncate-string-to-width
-                                   item 35 nil nil "…"))))
-             items) " ") 70 nil nil "…"))
+                                   item 35 nil nil "»"))))
+             items) " ") 70 nil nil "»"))
 
 (defun send-to--dired-filenames-in-region ()
   "If in a `dired' buffer, return region files.  nil otherwise."
