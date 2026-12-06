@@ -328,13 +328,14 @@ codegen-units = 1
 # Test gate: release code generation (opt-level 3, no debug assertions) without
 # the link-time work that only shipped binaries need. Fat LTO with one codegen
 # unit made each romacs-core test binary a 30+ minute single-threaded build;
-# here codegen spreads over every job and an edit rebuilds incrementally.
+# here codegen spreads over every job and nonincremental builds let sccache
+# cache workspace crates while giving cost/codegen tests exact codegen in one build.
 # Used by tools/gate; never for shipped artifacts.
 [profile.gate]
 inherits = "release"
 lto = "off"
 codegen-units = 256
-incremental = true
+incremental = false
 
 # Cheap correctness feedback only; tools/dev-loop selects a bounded subset.
 # Compute-heavy parity/ratchet/performance and GUI suites stay on profile.gate.

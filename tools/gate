@@ -12,7 +12,8 @@ Full covers surviving workspace test targets and the declared feature suites.
 Declare a feature-dependent test binary in tools/lib/feature_tests.txt as
 PKG/FEATURE BINARY_ID  # reason, using the exact Nextest binary ID.
 Feature suites keep the run's filter and build in a sibling target directory.
-Declared cost and codegen tests use a separate nonincremental build.
+All gate targets build nonincrementally (`CARGO_INCREMENTAL=0`), so declared
+cost and codegen tests run directly in the default suites without a second build.
 All workspace suites, including VM2 oracle tests, remain included.
 A gate-owned nextest config avoids retired editor filters and setup scripts.
 VM2 and support tests run beside a disjoint display suite. No editor binary,
@@ -83,8 +84,7 @@ DISPLAY_PACKAGES = {
     'romacs-layout', 'romacs-vm-gui',
 }
 GATE_PROFILE = ['--config', 'profile.gate.inherits="release"', '--config', 'profile.gate.lto="off"',
-                '--config', 'profile.gate.codegen-units=256']
-GATE_INCREMENTAL = ['--config', 'profile.gate.incremental=true']
+                '--config', 'profile.gate.codegen-units=256', '--config', 'profile.gate.incremental=false']
 
 
 def sh(*cmd, **kw):
@@ -186,10 +186,10 @@ def env(src=None, names=None):
              SCCACHE_CACHE_SIZE='20G', SCCACHE_CONF='/dev/null')
     e.pop('SCCACHE_ERROR_LOG', None)
     e.pop('SCCACHE_LOG', None)
-    # The slot exports CARGO_INCREMENTAL=0 for sccache, which overrides the
-    # profile. Unset it (sccache refuses =1): workspace crates then build
-    # incrementally while sccache keeps caching dependencies.
-    e.pop('CARGO_INCREMENTAL', None)
+    # Always build nonincrementally in the gate so declared cost and codegen
+    # tests run from the single main build and sccache caches workspace crates.
+    e['CARGO_INCREMENTAL'] = '0'
+    e.pop('ROMACS_GATE_INPUT_FINGERPRINT', None)
     for k in list(e):
         if k.startswith('CARGO_PROFILE_'):
             e.pop(k)
@@ -388,10 +388,9 @@ def group_lease(group):
     return stream
 
 
-def cargo_flags(src, *, nonincremental=False):
+def cargo_flags(src):
     has_profile = '[profile.gate]' in (src / 'Cargo.toml').read_text()
-    fallback = GATE_PROFILE + ([] if nonincremental else GATE_INCREMENTAL)
-    return ['--locked', '--offline'] + ([] if has_profile else fallback)
+    return ['--locked', '--offline'] + ([] if has_profile else GATE_PROFILE)
 
 
 def run_env(root, home):
@@ -597,10 +596,13 @@ def nextest_options(run_dir):
     config.write_text('[profile.default]\n'
                       'slow-timeout = { period = "600s", terminate-after = 1, grace-period = "0s" }\n'
                       '[[profile.default.overrides]]\n'
+                      "filter = 'test(/(^|::)the_compiler_enforces_the_boundaries$/)'\n"
+                      'slow-timeout = { period = "1800s", terminate-after = 1, grace-period = "0s" }\n'
+                      '[[profile.default.overrides]]\n'
                       "filter = 'test(/(^|::)parity_ratchet_census_warm$/)'\n"
                       'slow-timeout = { period = "1200s", terminate-after = 1, grace-period = "0s" }\n'
                       '[[profile.default.overrides]]\n'
-                      "filter = 'test(=batch_probes_scale_within_their_budgets)'\n"
+                      "filter = 'test(/(^|::)batch_probes_scale_within_their_budgets$/)'\n"
                       'slow-timeout = { period = "3600s", terminate-after = 1, grace-period = "0s" }\n'
                       # The Lisp tree's compile and an installer's, four compile
                       # processes, cold for each new build (.config/nextest.toml
@@ -629,6 +631,9 @@ def suite_environment(src, run_dir, home):
     environment['ROMACS_GATE_EVIDENCE'] = str(run_dir / EVIDENCE)
     environment['ROMACS_VACUITY_RECEIPT'] = str(run_dir / 'VACUITY-VERDICT.json')
     environment['ROMACS_MEMBER_EVIDENCE'] = str(run_dir / 'MEMBER-EVIDENCE.json')
+    fp_path = run_dir / 'input-fingerprint.json'
+    if fp_path.is_file():
+        environment['ROMACS_GATE_INPUT_FINGERPRINT'] = fp_path.read_text().strip()
     return environment
 
 
@@ -749,10 +754,6 @@ def nonincremental_tests(src):
     return {tuple(entry) for entry in json.loads(parsed.stdout)}
 
 
-def exact_tests(entries):
-    return ' | '.join(f'(binary_id(={binary}) & test(={name}))' for binary, name in sorted(entries))
-
-
 def validate_nonincremental(entries, binaries, inventory):
     missing = sorted((binary, name) for binary, name in entries
                      if binary not in binaries or name not in inventory.get(binary, {}).get('testcases', {}))
@@ -762,56 +763,15 @@ def validate_nonincremental(entries, binaries, inventory):
                            'fix: update the listed identities. Feature-only tests are unsupported in this list.')
 
 
-def select_nonincremental(src, run_dir, scratch, entries, binaries, nextest, expr):
+def check_nonincremental_entries(src, run_dir, scratch, entries, binaries, nextest):
+    """Verify every listed nonincremental test exists in the default inventory."""
     if not entries:
-        return set()
+        return
     listing = [*nextest, 'list', '--cargo-metadata', str(run_dir / 'cargo-metadata.json'),
                '--binaries-metadata', str(run_dir / 'all-binaries.json'), '--message-format', 'json']
     environment = suite_environment(src, run_dir, scratch / 'n0')
     inventory = list_suite(src, run_dir, 'default-inventory', listing, environment)
     validate_nonincremental(entries, binaries, inventory)
-    # Let Nextest apply the caller's complete filter before building a second target.
-    filtered = [*listing, '-E', f'({expr}) & ({exact_tests(entries)})']
-    return inventory_matches(list_suite(src, run_dir, 'nonincremental-selection', filtered, environment))
-
-
-def build_nonincremental_companions(src, run_dir, flags, environment):
-    # The batch scaling test starts an editor that looks for these next to itself.
-    command = ['cargo', 'build', '--profile', 'gate', *flags,
-               '-p', 'romacs-mcp', '--bin', 'romacs-mcp', '--bin', 'romacs-agent-host',
-               '-p', 'romacs-keeper', '--bin', 'romacs-keeper',
-               '-p', 'romacs-browser', '--bin', 'romacs-browser']
-    with (run_dir / 'nonincremental-build.log').open('w') as log:
-        rc = subprocess.call(command, cwd=src, env=environment, stdout=log, stderr=subprocess.STDOUT)
-    if rc:
-        raise SuiteFailure(f'nonincremental editor companion build failed (exit {rc})')
-
-
-def run_nonincremental_suite(src, run_dir, scratch, entries, target, nextest, threads, suites, repeat, t0):
-    binaries = sorted({binary for binary, _ in entries})
-    packages = sorted({binary.split('::', 1)[0] for binary in binaries})
-    flags = cargo_flags(src, nonincremental=True)
-    environment = suite_environment(src, run_dir, scratch / 'n1')
-    environment.update(CARGO_HOME=env(src)['CARGO_HOME'],
-                       CARGO_INCREMENTAL='0', CARGO_TARGET_DIR=f'{target}-nonincremental')
-    if 'romacs-vm-gui' in packages:
-        build_nonincremental_companions(src, run_dir, flags, environment)
-    options = ['--cargo-profile', 'gate', *flags, *test_binary_args(binaries)]
-    expr = exact_tests(entries)
-    listing = [*nextest, 'list', *options, '-E', expr, '--message-format', 'json']
-    suite = 'nonincremental'
-    inventory = list_suite(src, run_dir, suite, listing, environment)
-    if inventory_matches(inventory) != entries:
-        raise SuiteFailure(f'{suite} build changed the selected test identities')
-    suites[suite] = packages
-    workers = min(threads['display' if package in DISPLAY_PACKAGES else 'vm2'] for package in packages)
-    command = nextest_run_command(nextest, options, expr, workers, repeat, 'fail')
-    process = start_suite(src, run_dir, suite, command, environment)
-    try:
-        return suite_results(run_dir, suite, process, inventory, repeat, t0)
-    finally:
-        process.terminate()
-        process.wait()
 
 
 def build_default_suites(src, run_dir, suites, nextest, flags, metadata, t0, run):
@@ -830,6 +790,13 @@ def build_default_suites(src, run_dir, suites, nextest, flags, metadata, t0, run
     if run:
         sh(sys.executable, '-B', str(subject_tool), 'prepare', '--run-dir', str(run_dir),
            '--source', subject_source, '--command', json.dumps(command), cwd=src, env=env(src))
+        ratchet_tool = src / 'tools/lib/parity_ratchet.py'
+        if ratchet_tool.is_file() and (run_dir / 'VACUITY-VERDICT.json').is_file():
+            fp_env = dict(env(src), ROMACS_VACUITY_RECEIPT=str(run_dir / 'VACUITY-VERDICT.json'),
+                          ROMACS_MEMBER_EVIDENCE=str(run_dir / 'MEMBER-EVIDENCE.json'))
+            fp_json = out(sys.executable, '-B', str(ratchet_tool), 'fingerprint', '--root', str(src),
+                          cwd=src, env=fp_env).decode().strip()
+            (run_dir / 'input-fingerprint.json').write_text(fp_json + '\n')
     built = json.loads(path.read_text())
     binaries = {k: b for k, b in built['rust-binaries'].items()
                 if tuple(b['binary-id'].split('::', 1)) not in folded}
@@ -863,10 +830,10 @@ def run_default_suites(src, run_dir, scratch, suites, nextest, expr, threads, re
 
 
 def build_and_run(src, run_dir, expr, threads, run, t0, suites, repeat=1):
-    """Build and run the default, nonincremental and feature suites."""
+    """Build and run the default (nonincremental) and feature suites."""
     SHORT.mkdir(parents=True, exist_ok=True)
     scratch = pathlib.Path(tempfile.mkdtemp(dir=SHORT))  # short: Unix socket names are <= 108 bytes
-    for name in ('failure-reason.txt', NOTICES, EVIDENCE):
+    for name in ('failure-reason.txt', 'input-fingerprint.json', NOTICES, EVIDENCE):
         (run_dir / name).unlink(missing_ok=True)
     try:
         nextest, flags = nextest_options(run_dir), cargo_flags(src)
@@ -883,19 +850,12 @@ def build_and_run(src, run_dir, expr, threads, run, t0, suites, repeat=1):
         binaries = build_default_suites(src, run_dir, suites, nextest, flags, metadata, t0, run)
         if not run:
             return []
-        selected = select_nonincremental(src, run_dir, scratch, entries, binaries, nextest, expr)
-        incremental_expr = f'({expr}) & not ({exact_tests(selected)})' if selected else expr
-        failed = run_default_suites(src, run_dir, scratch, suites, nextest, incremental_expr, threads, repeat, t0)
+        check_nonincremental_entries(src, run_dir, scratch, entries, binaries, nextest)
+        failed = run_default_suites(src, run_dir, scratch, suites, nextest, expr, threads, repeat, t0)
         if failed is None:
             return incomplete_run(run_dir, 'test execution incomplete (see suite logs)')
-        if selected:
-            cost_failures = run_nonincremental_suite(src, run_dir, scratch, selected, metadata['target_directory'],
-                                                     nextest, threads, suites, repeat, t0)
-            if cost_failures is None:
-                return incomplete_run(run_dir, 'test execution incomplete (see suite logs)')
-            failed += cost_failures
         if plan:
-            features_failed = run_feature_suites(src, run_dir, scratch, plan, incremental_expr,
+            features_failed = run_feature_suites(src, run_dir, scratch, plan, expr,
                                                  metadata['target_directory'], threads, suites, repeat, t0)
             if features_failed is None:
                 return incomplete_run(run_dir, 'test execution incomplete (see suite logs)')
@@ -1116,13 +1076,10 @@ def inner(args):
         failed, reason = None, 'invalid test events'
     complete = failed is not None
     full = args.mode == 'full'
-    # Completed suites account for every match, including cases moved to the sibling build.
     nonempty = any(selected.values())
-    routed_packages = set(suites.get('nonincremental', ()))
     if complete and not nonempty and not build_only:
         reason = 'no tests matched the filter'
-    elif complete and full and any(count == 0 and routed_packages.isdisjoint(suites[suite])
-                                   for suite, count in selected.items()):
+    elif complete and full and any(count == 0 for count in selected.values()):
         reason = 'a workspace suite selected no tests'
     if complete and not set(args.require) <= passed:
         reason = 'required tests did not pass'
@@ -1151,6 +1108,21 @@ def inner(args):
     return 0 if green else 1
 
 
+def default_jobs():
+    cpu = os.cpu_count() or 4
+    return min(cpu, max(8, cpu * 3 // 4))
+
+
+def default_threads():
+    cpu = os.cpu_count() or 4
+    return min(8, max(1, cpu // 4))
+
+
+def default_display_threads():
+    cpu = os.cpu_count() or 4
+    return min(4, max(1, cpu // 8))
+
+
 def gate_main():
     global ORACLE
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -1159,8 +1131,10 @@ def gate_main():
     ap.add_argument('--jobs', type=int)
     ap.add_argument('--staged', action='store_true', help='verify the index snapshot; preserve unstaged and untracked work')
     ap.add_argument('--repeat', type=int, default=1)
-    ap.add_argument('--threads', type=int, default=1, help='VM/support workers (default: 1; GNU tests have inner workers)')
-    ap.add_argument('--display-threads', type=int, default=1, help='display workers (default: 1)')
+    ap.add_argument('--threads', type=int, default=default_threads(),
+                    help='VM/support workers (default: scales with CPU count, up to 8)')
+    ap.add_argument('--display-threads', type=int, default=default_display_threads(),
+                    help='display workers (default: scales with CPU count, up to 4)')
     ap.add_argument('--mem', default='34G', help='the job\'s memory cap (default: 34G)')
     ap.add_argument('--oracle', metavar='PATH')
     ap.add_argument('--require', action='append', default=[], metavar='TEST')
@@ -1238,7 +1212,7 @@ def job_environment(group, args):
     the job's parallelism."""
     threads = args.threads + args.display_threads
     return dict(os.environ, CARGO_TARGET_DIR=str(CACHE / 'lanes' / group / 'target'),
-                CARGO_BUILD_JOBS=str(args.jobs or max(1, (os.cpu_count() or 4) // 4)),
+                CARGO_BUILD_JOBS=str(args.jobs or default_jobs()),
                 NEXTEST_TEST_THREADS=str(threads), RUST_TEST_THREADS=str(threads))
 
 

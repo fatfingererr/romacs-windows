@@ -470,6 +470,8 @@ class BuildAndRun(unittest.TestCase):
             config = pathlib.Path(configs[0]).read_text()
             self.assertNotIn('romacs-core', config)
             self.assertIn('slow-timeout', config)
+            self.assertIn('the_compiler_enforces_the_boundaries', config)
+            self.assertIn('1800s', config)
             self.assertNotIn('--features', calls[0])
 
     def test_combined_build_failure_starts_no_tests(self):
@@ -714,12 +716,13 @@ class GateArguments(unittest.TestCase):
             'reuse ran with ORACLE unset; digest(None) would refuse it as malformed')
         self.assertEqual(captured['oracle'], str(self.oracle))
 
-    def test_default_jobs_are_a_quarter_of_the_cpus(self):
+    def test_default_jobs_scale_with_cpus(self):
         self.slot_command([])
-        self.assertEqual(self.environment['CARGO_BUILD_JOBS'], str(max(1, (os.cpu_count() or 4) // 4)))
+        cpu = os.cpu_count() or 4
+        self.assertEqual(self.environment['CARGO_BUILD_JOBS'], str(min(cpu, max(8, cpu * 3 // 4))))
 
     def test_default_threads_reach_inner_nextest(self):
-        self.assert_nextest_threads(self.slot_command([]), 1, 1)
+        self.assert_nextest_threads(self.slot_command([]), gate.default_threads(), gate.default_display_threads())
 
     def launch_args(self):
         return argparse.Namespace(threads=1, display_threads=1, jobs=None, mem='34G')
@@ -801,8 +804,8 @@ class GateArguments(unittest.TestCase):
                 self.assertEqual(self.environment['CARGO_BUILD_JOBS'], str(jobs))
 
     def test_explicit_threads_reach_inner_nextest_unchanged(self):
-        for options, core, display in ((['--threads', '2'], 2, 1),
-                                       (['--display-threads', '2'], 1, 2),
+        for options, core, display in ((['--threads', '2'], 2, gate.default_display_threads()),
+                                       (['--display-threads', '2'], gate.default_threads(), 2),
                                        (['--jobs', '3', '--threads', '2', '--display-threads', '1'], 2, 1)):
             with self.subTest(options=options):
                 self.assert_nextest_threads(self.slot_command(options), core, display)
@@ -1590,7 +1593,7 @@ fn main() { tool("CUSTOM_TOOL"); }
 
     def test_overridden_controls_match_effective_environment(self):
         self.assertEqual(self.submit(), 0)
-        for name in ('CARGO_PROFILE_GATE_LTO',
+        for name in ('CARGO_PROFILE_GATE_LTO', 'CARGO_INCREMENTAL',
                      'RUSTUP_TOOLCHAIN', 'NEXTEST_EXPERIMENTAL_LIBTEST_JSON',
                      'RUSTC_WRAPPER', 'SCCACHE_DIR', 'SCCACHE_LOG', 'SCCACHE_ERROR_LOG',
                      'SCCACHE_CONF', 'SCCACHE_CLIENT_SIDE', 'SCCACHE_CACHE_SIZE'):

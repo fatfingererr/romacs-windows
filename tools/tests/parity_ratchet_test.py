@@ -30,6 +30,7 @@ _LEDGER_DIR = tempfile.TemporaryDirectory(prefix='prt-ledger-')
 os.environ['PARITY_RATCHET_LEDGER'] = str(pathlib.Path(_LEDGER_DIR.name) / 'suite-ledger.jsonl')
 os.environ.pop('ROMACS_GATE_NOTICES', None)
 os.environ.pop('ROMACS_GATE_EVIDENCE', None)
+os.environ.pop('ROMACS_GATE_INPUT_FINGERPRINT', None)
 
 
 def ratchet(passing=None, warm=('lisp/a.el', 'lisp/b.el'), cold=('lisp/a.el',)):
@@ -452,6 +453,15 @@ class Confirmation(unittest.TestCase):
 
 
 FNS = 'src/fns-tests.el'
+_REAL_RATCHET = None
+_ORIG_INPUT_FINGERPRINT = pr.input_fingerprint
+
+
+def _real_ratchet():
+    global _REAL_RATCHET
+    if _REAL_RATCHET is None:
+        _REAL_RATCHET = pr.load_ratchet(ROOT, evidence=False)
+    return _REAL_RATCHET
 
 
 def fns_members():
@@ -461,7 +471,7 @@ def fns_members():
     2026-10-22 floor restatement dropped fns-tests-nreverse (16 members
     -> 13) and every test naming it failed in its own fixture, not in the
     checker. Derive the names; never spell them."""
-    floor = sorted(pr.load_ratchet(ROOT, evidence=False)['gnu_suite']['passing'][FNS])
+    floor = sorted(_real_ratchet()['gnu_suite']['passing'][FNS])
     assert len(floor) >= 2, floor
     return floor[0], floor[1]
 
@@ -485,8 +495,11 @@ def check_with_runs(runs, unit=f'gnu-files:{FNS}'):
     binary.write_bytes(b'not executed: every measurement is supplied')
     args = type('A', (), {'root': str(ROOT), 'tier': None, 'unit': unit, 'gnu_ert': str(binary),
                           'census_bin': str(binary), 'jobs': 1})()
-    saved = pr.measure_unit, pr.measure_gnu, pr.measure_census
+    saved = pr.measure_unit, pr.measure_gnu, pr.measure_census, pr.load_ratchet, pr.input_fingerprint
     pr.measure_unit = pr.measure_gnu = pr.measure_census = fake
+    pr.load_ratchet = lambda root, evidence=True: copy.deepcopy(_real_ratchet())
+    if pr.input_fingerprint is _ORIG_INPUT_FINGERPRINT:
+        pr.input_fingerprint = lambda root, evidence=True: 'fixture-fingerprint'
     out = io.StringIO()
     try:
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
@@ -496,7 +509,7 @@ def check_with_runs(runs, unit=f'gnu-files:{FNS}'):
                 status = e.status
                 print(f'REFUSED {e}')
     finally:
-        pr.measure_unit, pr.measure_gnu, pr.measure_census = saved
+        pr.measure_unit, pr.measure_gnu, pr.measure_census, pr.load_ratchet, pr.input_fingerprint = saved
         tmp.cleanup()
     return status, out.getvalue(), len(calls) - len(queue)
 
@@ -505,12 +518,12 @@ def fns_floor():
     """How many members src/fns-tests.el records RIGHT NOW. A branch that wins
     more of this file raises it, and a test that hardcoded the old size turned
     a legitimate gain into a red gate (measured: floor 14 -> 16)."""
-    return len(pr.load_ratchet(ROOT)['gnu_suite']['passing'][FNS])
+    return len(_real_ratchet()['gnu_suite']['passing'][FNS])
 
 
 def real_fns_run(missing):
     """A GNU measurement of src/fns-tests.el: the recorded floor minus MISSING."""
-    data = pr.load_ratchet(ROOT)
+    data = _real_ratchet()
     floor = data['gnu_suite']['passing'][FNS]
     # The floor RISES as parity improves, so no expectation may hardcode its
     # size: fns_floor() is the only source for the numbers the verdicts print.
@@ -538,7 +551,7 @@ class AlternatingLoss(unittest.TestCase):
 
 def real_census_run(mode, missing=(), partial=False):
     """A census of the recorded members, MISSING not loading; PARTIAL leaves one file unreported."""
-    c = pr.load_ratchet(ROOT)['census'][mode]
+    c = _real_ratchet()['census'][mode]
     m = census_measurement(mode, sorted(set(c['loaded']) - set(missing)), 1811, population=c['loaded'])
     m['binary_sha256'] = '0' * 64
     if partial:
@@ -694,14 +707,14 @@ class CheckConfirmation(unittest.TestCase):
         self.assertIn('different denominator', out)
 
     def test_a_partial_census_confirmation_clears_nothing(self):
-        loaded = pr.load_ratchet(ROOT)['census']['warm']['loaded']
+        loaded = _real_ratchet()['census']['warm']['loaded']
         partial = real_census_run('warm', partial=True)
         status, out, _ = check_with_runs([real_census_run('warm', [loaded[0]]), partial], unit='census-warm')
         self.assertEqual(status, pr.EXIT_LOWER, out)
         self.assertIn('different denominator', out)
 
     def test_a_census_confirmation_over_another_population_clears_nothing(self):
-        loaded = pr.load_ratchet(ROOT)['census']['warm']['loaded']
+        loaded = _real_ratchet()['census']['warm']['loaded']
         other = real_census_run('warm')
         other['population'] = sorted({*other['population'], 'lisp/elsewhere.el'})
         status, out, _ = check_with_runs([real_census_run('warm', [loaded[0]]), other], unit='census-warm')
@@ -709,11 +722,20 @@ class CheckConfirmation(unittest.TestCase):
         self.assertIn("census population differs from the first run's", out)
 
     def test_a_whole_census_confirmation_clears(self):
-        loaded = pr.load_ratchet(ROOT)['census']['warm']['loaded']
+        loaded = _real_ratchet()['census']['warm']['loaded']
         status, out, _ = check_with_runs([real_census_run('warm', [loaded[0]]), real_census_run('warm')],
                                          unit='census-warm')
         self.assertEqual(status, pr.EXIT_PASS, out)
         self.assertIn('UNCONFIRMED census-warm', out)
+
+    def test_deleted_census_members_skip_confirmation_rerun(self):
+        loaded = _real_ratchet()['census']['warm']['loaded']
+        dropped = loaded[0]
+        gone = real_census_run('warm', [dropped])
+        gone['population'] = [f for f in gone['population'] if f != dropped]
+        status, out, measured = check_with_runs([gone], unit='census-warm')
+        self.assertEqual((status, measured), (pr.EXIT_LOWER, 1), out)
+        self.assertIn('left the census population', out)
 
     def test_inputs_that_changed_between_runs_clear_nothing(self):
         saved = pr.input_fingerprint
@@ -726,13 +748,25 @@ class CheckConfirmation(unittest.TestCase):
         self.assertEqual(status, pr.EXIT_LOWER, out)
         self.assertIn('the measured inputs changed', out)
 
+    def test_precomputed_gate_fingerprint_verifies_live_on_confirmation(self):
+        fp = 'a' * 64
+        payload = json.dumps({'root': str(ROOT.resolve()), 'census': fp, 'gnu': fp})
+        calls = []
+        with patch.dict(os.environ, {'ROMACS_GATE_INPUT_FINGERPRINT': payload}), \
+                patch.object(pr, 'input_fingerprint', side_effect=lambda r, evidence=True: (calls.append(evidence), 'b' * 64)[1]):
+            status, out, _ = check_with_runs([real_fns_run([])])
+            self.assertEqual((status, calls), (pr.EXIT_PASS, []), out)
+            status, out, _ = check_with_runs([real_fns_run([LOST]), real_fns_run([])])
+            self.assertEqual((status, calls), (pr.EXIT_LOWER, [True]), out)
+            self.assertIn('the measured inputs changed', out)
+
     def test_a_confirmation_that_did_not_measure_clears_nothing(self):
         def refuse(*a):
             raise pr.Refusal(pr.EXIT_NOT_MEASURED, 'run.py was killed by signal 9')
-        data, first, saved = pr.load_ratchet(ROOT), real_fns_run([LOST]), pr.measure_gnu
+        data, first, saved = _real_ratchet(), real_fns_run([LOST]), pr.measure_gnu
         pr.measure_gnu = refuse
         try:
-            m = pr.confirm_losses(ROOT, data, first, '/frozen/adapter', None, 1, pr.input_fingerprint(ROOT))
+            m = pr.confirm_losses(ROOT, data, first, '/frozen/adapter', None, 1, 'fixture-fingerprint')
         finally:
             pr.measure_gnu = saved
         status, out = run_report(data, f'gnu-files:{FNS}', m)
@@ -751,14 +785,16 @@ class CheckConfirmation(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         binary = pathlib.Path(tmp.name) / 'adapter'
         binary.write_bytes(b'adapter bytes')
-        saved = pr.measure_unit, pr.measure_gnu
+        saved = pr.measure_unit, pr.measure_gnu, pr.load_ratchet, pr.input_fingerprint
         pr.measure_unit = pr.measure_gnu = fake
+        pr.load_ratchet = lambda root, evidence=True: copy.deepcopy(_real_ratchet())
+        pr.input_fingerprint = lambda root, evidence=True: 'fixture-fingerprint'
         try:
             with contextlib.redirect_stdout(io.StringIO()):
                 pr.cmd_check(type('A', (), {'root': str(ROOT), 'tier': None, 'unit': f'gnu-files:{FNS}',
                                             'gnu_ert': str(binary), 'census_bin': None, 'jobs': 1})())
         finally:
-            pr.measure_unit, pr.measure_gnu = saved
+            pr.measure_unit, pr.measure_gnu, pr.load_ratchet, pr.input_fingerprint = saved
         self.assertEqual(len(seen), 2)
         self.assertEqual(seen[0], seen[1])
         self.assertNotEqual(seen[0], str(binary))
@@ -1380,10 +1416,17 @@ class NothingMeasured(unittest.TestCase):
 class Shards(unittest.TestCase):
     def test_shards_partition_the_suite(self):
         files = pr.suite_files(ROOT)
-        parts = [pr.shard(files, f'{k}/{pr.GATE_SHARDS}') for k in range(1, pr.GATE_SHARDS + 1)]
-        self.assertEqual(sorted(f for p in parts for f in p), sorted(files))
-        self.assertTrue(all(parts))
-        self.assertLessEqual(max(map(len, parts)), 8)
+        weights = _real_ratchet()['gnu_suite']['tests_per_file']
+        for w in (None, weights):
+            parts = [pr.shard(files, f'{k}/{pr.GATE_SHARDS}', w) for k in range(1, pr.GATE_SHARDS + 1)]
+            self.assertEqual(sorted(f for p in parts for f in p), sorted(files))
+            self.assertTrue(all(parts))
+            self.assertLessEqual(max(map(len, parts)), 8)
+        stride_max = max(sum(weights[f] for f in pr.shard(files, f'{k}/{pr.GATE_SHARDS}'))
+                         for k in range(1, pr.GATE_SHARDS + 1))
+        lpt_max = max(sum(weights[f] for f in pr.shard(files, f'{k}/{pr.GATE_SHARDS}', weights))
+                      for k in range(1, pr.GATE_SHARDS + 1))
+        self.assertLess(lpt_max, stride_max)
 
     def test_the_ratchet_covers_exactly_the_suite(self):
         data = pr.load_ratchet(ROOT)
