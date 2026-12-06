@@ -452,6 +452,19 @@ in a function is not."
                      ("lisp/ui/romacs-e.el" "2 error: requires lisp/ui/romacs-c.el, which closes a require cycle: lisp/ui/romacs-e.el -> lisp/ui/romacs-c.el -> lisp/ui/romacs-d.el -> lisp/ui/romacs-e.el")
                      ("lisp/ui/romacs-f.el"))))))
 
+(ert-deftest romacs-lint-tests-modules-self-require ()
+  "A file that requires the feature it provides is a cycle of one, and
+naming its own definitions is no reach upward."
+  (should (equal (romacs-lint-tests--modules
+                  '(("lisp/ui/romacs-self.el"
+                     ";;; romacs-self.el --- x  -*- lexical-binding: t -*-"
+                     "(require 'romacs-self)"
+                     "(defun romacs-self-run () \"Run.\" (romacs-self--step))"
+                     "(defun romacs-self--step () \"Step.\" 1)"
+                     "(provide 'romacs-self)"))
+                  "lisp/ui/romacs-self.el")
+                 '(("lisp/ui/romacs-self.el" "2 error: requires lisp/ui/romacs-self.el, which closes a require cycle: lisp/ui/romacs-self.el -> lisp/ui/romacs-self.el")))))
+
 (ert-deftest romacs-lint-tests-modules-upward ()
   "A lower file that names a function, a variable, a keymap or a mode a
 higher one defines, the higher requiring it through a middle one, reaches

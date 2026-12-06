@@ -247,11 +247,12 @@ LAYOUT, the tree's lisp/bundled.json."
 
 (defun romacs-lint-modules--edges (index path)
   "The (LINE . TARGET) of each own file TARGET that PATH requires as it
-loads, by INDEX: a feature no own file provides is no edge."
+loads, by INDEX: a feature no own file provides is no edge.  PATH itself
+is one when it requires a feature it provides, a cycle of one."
   (cl-loop for (line . feature) in (romacs-lint-modules--node-requires
                                     (gethash path (romacs-lint-modules--index-nodes index)))
            for target = (gethash feature (romacs-lint-modules--index-provides index))
-           when (and target (not (equal target path))) collect (cons line target)))
+           when target collect (cons line target)))
 
 (defun romacs-lint-modules--index (path forms root layout)
   "The own Lisp of the tree at ROOT by LAYOUT, PATH's file read as FORMS."
@@ -310,13 +311,16 @@ require PATH, directly or not, by INDEX."
 
 (defun romacs-lint-modules--cycles (index path)
   "Errors (LINE error TEXT) for each `require' of PATH, by INDEX, that
-closes a cycle back to it, each naming the cycle from PATH."
+closes a cycle back to it, each naming the cycle from PATH: a require
+of PATH's own feature closes one directly."
   (cl-loop for (line . target) in (romacs-lint-modules--edges index path)
            for below = (romacs-lint-modules--below index target)
            when (gethash path below)
            collect (list line 'error
                          (format "requires %s, which closes a require cycle: %s; fix: move what the lower file takes from the higher one down into it or into a file both require, so the graph is a DAG"
-                                 target (string-join (cons path (romacs-lint-modules--way below target path)) " -> ")))))
+                                 target (string-join (cons path (if (equal target path) (list path)
+                                                                  (romacs-lint-modules--way below target path)))
+                                                     " -> ")))))
 
 ;;;; Boundaries
 
