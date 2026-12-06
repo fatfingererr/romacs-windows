@@ -34,8 +34,8 @@
   (should-error (romacs-agent-browser--check-act "type" 1 nil nil nil) :type 'user-error)
   (should-error (romacs-agent-browser--check-act nil nil nil nil nil) :type 'user-error)
   (should-error (romacs-agent-browser--check-act "click" 1 nil nil "maybe") :type 'user-error)
-  (should-not (romacs-agent-browser--check-act nil nil nil (romacs-mcp--object "3" "x") nil))
-  (should-error (romacs-agent-browser--check-act nil nil nil (romacs-mcp--object) nil) :type 'user-error)
+  (should-not (romacs-agent-browser--check-act nil nil nil (vector (vector 3 "x")) nil))
+  (should-error (romacs-agent-browser--check-act nil nil nil (romacs-mcp--object "3" "x") nil) :type 'user-error)
   (should-error (romacs-agent-browser--check-act nil nil nil [] nil) :type 'user-error)
   (should-not (romacs-agent-browser--check-act "click" 0 nil nil "accept"))
   (should-not (romacs-agent-browser--check-act "press" nil "RET" nil nil)))
@@ -55,12 +55,11 @@
   (should-error (romacs-agent-browser--fill-value :null) :type 'user-error))
 
 (ert-deftest romacs-agent-browser-an-act-is-checked-whole-before-it-starts ()
-  (should (equal (romacs-agent-browser--fill-steps (romacs-mcp--object "3" "x" "10" 2 "4" t)) '((3 . "x") (4 . t) (10 . "2"))))
+  (should (equal (romacs-agent-browser--fill-steps (vector (vector 3 "x") (vector 10 2.5))) '((3 . "x") (10 . "2.5"))))
   (should (equal (romacs-agent-browser--fill-steps (vector (vector 10 "a") (vector 2 :false))) '((10 . "a") (2 . :false))))
   (should-error (romacs-agent-browser--fill-steps (vector (vector "x" 1))) :type 'user-error)
   (should-not (romacs-agent-browser--fill-steps nil))
-  (should-error (romacs-agent-browser--fill-steps (romacs-mcp--object "3" "x" "name" "y")) :type 'user-error)
-  (should-error (romacs-agent-browser--fill-steps (romacs-mcp--object "3" "x" "4" (romacs-mcp--object))) :type 'user-error)
+  (should-error (romacs-agent-browser--fill-steps (vector (vector 3 "x") (vector 4 (romacs-mcp--object)))) :type 'user-error)
   (should (equal (romacs-agent-browser--presses "RET") '(("Enter" 13 "\r" 0))))
   (should-error (romacs-agent-browser--presses "s-a") :type 'user-error))
 
@@ -299,8 +298,7 @@ no list of types; the handler still takes an object."
     (should (= (gethash "minItems" pair) 2))
     (should (= (gethash "maxItems" pair) 2))
     (should (equal (mapcar (lambda (one) (gethash "type" one)) (gethash "anyOf" (gethash "items" pair)))
-                   '("integer" "string" "boolean")))
-    (should (equal (romacs-agent-browser--fill-steps (romacs-mcp--object "2" "x")) '((2 . "x"))))))
+                   '("number" "string" "boolean")))))
 
 (ert-deftest romacs-agent-browser-a-download-is-told-once-while-it-runs ()
   "Its id is forgotten once it ends or a page dies: a new browser counts
@@ -485,7 +483,12 @@ document; a fill alone says its fields changed."
                                 "<ul><li>Item 1 <button>Delete</button></li><li>Item 2 <button>Delete</button></li></ul>"
                                 "<a href=\"https://example.org/richard-stallman\">RMS</a> "
                                 "<a href=\"data:text/html," (make-string 1200 ?x) "\">blob</a>"
-                                "<input aria-label=Name></main>")))
+                                "<input aria-label=Name>"
+                                "<table><tr><td>Alice</td><td><input></td></tr>"
+                                "<tr><td>Bob 😀</td><td><input></td></tr></table>"
+                                "<span id=g1>First</span><span id=g2>Second</span><span id=h1>group</span>"
+                                "<div aria-labelledby=\"g1 h1\"><button>Edit</button></div>"
+                                "<div aria-labelledby=\"g2 h1\"><button>Edit</button></div></main>")))
     (let* ((page (gethash "page" (romacs-agent-browser-tests--call #'romacs-agent-browser--open "url" (funcall url "find.html"))))
            (snap (lambda (&rest pairs) (apply #'romacs-agent-browser-tests--call #'romacs-agent-browser--snapshot "page" page pairs)))
            (text (funcall snap "find" "richard stallman" "include" "text"))
@@ -501,7 +504,18 @@ document; a fill alone says its fields changed."
         (should (string-match-p "words occur most" (gethash "note" part))))
       (let ((none (funcall snap "section" "zebra")))
         (should (gethash "outline" none))
-        (should (= (gethash "elementCount" none) 5)))
+        (should (= (gethash "elementCount" none) 9)))
+      (let ((blank (funcall snap "section" "   ")))
+        (should (gethash "outline" blank))
+        (should (string-match-p "No such section" (gethash "note" blank)))
+        (should-not (gethash "section" blank)))
+      (let ((spaces (funcall snap "find" "\u00a0\u2003")))
+        (should (eql (gethash "matchCount" spaces) 0))
+        (should (string-empty-p (or (gethash "elements" spaces) ""))))
+      (should (string-match-p "[0-9]+ text (Alice) = $" lines))
+      (should (string-match-p "[0-9]+ text (Bob 😀) = $" lines))
+      (should (string-match-p "button Edit (First group)" lines))
+      (should (string-match-p "button Edit (Second group)" lines))
       (should (string-match-p "button Delete (Item 1)" lines))
       (should (string-match-p "button Delete (Item 2)" lines))
       (should (string-match-p "link blob -> data:text/html,\u2026(1\\.2 kB)" lines))
@@ -523,13 +537,24 @@ document; a fill alone says its fields changed."
         (should (> (apply #'min (mapcar #'string-to-number
                                         (split-string (gethash "elements" (funcall snap "include" "elements")) "\n" t)))
                    last)))
-      (let ((other (gethash "page" (romacs-agent-browser-tests--call #'romacs-agent-browser--open "url" (funcall url "plain.html")))))
+      (let ((other (gethash "page" (romacs-agent-browser-tests--call #'romacs-agent-browser--open "url" (funcall url "plain.html"))))
+            (mine (current-buffer)))
+        (dolist (wrong (list (romacs-mcp--object "pages" (vector :null))
+                             (romacs-mcp--object "pages" [])
+                             (romacs-mcp--object "pages" (vector "1"))
+                             (romacs-mcp--object "page" page "pages" (vector other))))
+          (should-error (romacs-agent-browser--close wrong) :type 'user-error))
+        (should (eq (current-buffer) mine))
+        (should (romacs-agent-browser--buffer page))
+        (should (romacs-agent-browser--buffer other))
         (should-error (romacs-agent-browser-tests--call #'romacs-agent-browser--close "pages" (vector page 999999))
                       :type 'user-error)
         (should (romacs-agent-browser--buffer page))
         (should (equal (gethash "pages" (romacs-agent-browser-tests--call #'romacs-agent-browser--close
-                                                                          "pages" (vector page other)))
+                                                                          "pages" (vector page other page)))
                        (vector page other)))
+        (should (buffer-live-p mine))
+        (should (eq (current-buffer) mine))
         (should-not (romacs-agent-browser--buffer other))))))
 
 (ert-deftest romacs-agent-browser-journey-on-cef ()
@@ -594,10 +619,10 @@ the test records each that would be asked."
           (should (equal (gethash "section" part) "## Section"))
           (should (equal (gethash "text" part) "## Section\ne"))
           (should (gethash "next" part)))
-        (let ((filled (funcall act "fill" (romacs-mcp--object (number-to-string field) "hello"
-                                                              (number-to-string (romacs-agent-browser-tests--ref lines "time When")) "19:30"
-                                                              (number-to-string (romacs-agent-browser-tests--ref lines "checkbox Box")) t
-                                                              (number-to-string (romacs-agent-browser-tests--ref lines "select Fruit")) "Banana"))))
+        (let ((filled (funcall act "fill" (vector (vector field "hello")
+                                                  (vector (romacs-agent-browser-tests--ref lines "time When") "19:30")
+                                                  (vector (romacs-agent-browser-tests--ref lines "checkbox Box") t)
+                                                  (vector (romacs-agent-browser-tests--ref lines "select Fruit") "Banana")))))
           (should (equal (split-string (gethash "fields" filled) "\n")
                          (list (format "%d text Query = hello [focused]" field)
                                (format "%d time When = 19:30" (romacs-agent-browser-tests--ref lines "time When"))
@@ -609,7 +634,7 @@ the test records each that would be asked."
           (should (equal (split-string (gethash "fields" filled) "\n")
                          (list (format "%d checkbox Box [ ]" (romacs-agent-browser-tests--ref lines "checkbox Box"))
                                (format "%d text Query = again [focused]" field)))))
-        (should-error (funcall act "fill" (romacs-mcp--object (number-to-string field) t)) :type 'user-error)
+        (should-error (funcall act "fill" (vector (vector field t))) :type 'user-error)
         (funcall act "action" "type" "ref" field "text" "")
         (should (equal (romacs-agent-browser-tests--value page "document.forms[0].q.value") ""))
         (funcall act "action" "type" "ref" field "text" "hello")

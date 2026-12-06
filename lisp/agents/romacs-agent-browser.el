@@ -34,6 +34,7 @@
 (declare-function romacs-browser-close-page "romacs-browser" (page))
 (declare-function romacs-browser-navigate "romacs-browser" (page url))
 (declare-function romacs-browser-call "romacs-browser" (page method &optional params timeout))
+(declare-function romacs-browser-json "romacs-browser" (value))
 (declare-function romacs-browser-asking-error-p "romacs-browser" (err))
 (declare-function romacs-browser-answer "romacs-browser" (prompt ok &optional values))
 (declare-function romacs-browser-page-buffer "romacs-browser" (page))
@@ -45,7 +46,6 @@
 (declare-function romacs-browser-read "romacs-browser-read" (page options))
 (declare-function romacs-browser-read-act "romacs-browser-read" (page ref action &optional value))
 (declare-function romacs-browser-read-state "romacs-browser-read" (page ref))
-(declare-function romacs-browser-read-forget "romacs-browser-read" (page))
 (declare-function romacs-browser-url-from-input "romacs-browser-url" (input))
 (declare-function romacs-browser-show-page-in-buffer "romacs-browser-show" (buffer))
 (declare-function romacs-browser-downloads-destination "romacs-browser-downloads" (plist))
@@ -93,13 +93,13 @@ page id to the agent that opened it (`romacs-agent-browser--caller').")
     (unless (eq value :null) value)))
 
 (defun romacs-agent-browser--check-act (action ref text fill question)
-  "Refuse an act ACTION on the element REF with TEXT, after FILL, a hash
-table or nil, answering a question as QUESTION says, that cannot be done;
-FILL's values and the keys to press are checked by
+  "Refuse an act ACTION on the element REF with TEXT, after FILL, a vector
+of [REF VALUE] pairs or nil, answering a question as QUESTION says, that
+cannot be done; FILL's values and the keys to press are checked by
 `romacs-agent-browser--fill-steps' and `romacs-agent-browser--presses'."
-  (when (and fill (not (or (hash-table-p fill) (vectorp fill))))
-    (user-error "fill is an object, each ref to its value, or an array of [ref, value] pairs"))
-  (unless (or action (and fill (> (if (hash-table-p fill) (hash-table-count fill) (length fill)) 0)))
+  (when (and fill (not (vectorp fill)))
+    (user-error "fill is an array of [ref, value] pairs"))
+  (unless (or action (and fill (> (length fill) 0)))
     (user-error "Give an action, or fields to fill"))
   (when (and action (not (member action romacs-agent-browser--actions)))
     (user-error "action is one of %s" (string-join romacs-agent-browser--actions ", ")))
@@ -112,20 +112,12 @@ FILL's values and the keys to press are checked by
     (user-error "dialog is accept or dismiss")))
 
 (defun romacs-agent-browser--fill-steps (fill)
-  "FILL as a list of (REF . VALUE), each VALUE as the page takes it: a
-hash table of refs to values in ref order (a page's document order, as
-an object's keys may come in any), or a vector of [REF VALUE] pairs in
-its order; nil for nil."
-  (cond ((hash-table-p fill)
-         (sort (cl-loop for key being the hash-keys of fill using (hash-values value)
-                        unless (string-match-p "\\`[0-9]+\\'" key) do (user-error "fill's keys are refs: %s" key)
-                        collect (cons (string-to-number key) (romacs-agent-browser--fill-value value)))
-               (lambda (a b) (< (car a) (car b)))))
-        ((vectorp fill)
-         (cl-loop for pair across fill
-                  unless (and (vectorp pair) (= (length pair) 2) (natnump (aref pair 0)))
-                  do (user-error "fill's pairs are [ref, value]: %S" pair)
-                  collect (cons (aref pair 0) (romacs-agent-browser--fill-value (aref pair 1)))))))
+  "FILL, a vector of [REF VALUE] pairs or nil, as a list of (REF . VALUE)
+in its order, each VALUE as the page takes it."
+  (cl-loop for pair across (or fill [])
+           unless (and (vectorp pair) (= (length pair) 2) (natnump (aref pair 0)))
+           do (user-error "fill's pairs are [ref, value]: %S" pair)
+           collect (cons (aref pair 0) (romacs-agent-browser--fill-value (aref pair 1)))))
 
 (defun romacs-agent-browser--presses (text)
   "The key presses TEXT, keys as Emacs writes them, makes."
@@ -257,7 +249,6 @@ buffer's end closes it, and it closes once unused for a while."
 
 (defun romacs-agent-browser--forget (page)
   "Forget the agent's page PAGE, and kill its hidden buffer."
-  (romacs-browser-read-forget page)
   (remhash page romacs-agent-browser--owners)
   (remhash page romacs-agent-browser--late)
   (remhash page romacs-agent-browser--last)
@@ -554,7 +545,7 @@ did is in."
 (defun romacs-agent-browser--call (page method params timeout)
   "Call the DevTools METHOD on PAGE with PARAMS, an object, and return its
 result as one, waiting TIMEOUT seconds at most."
-  (json-parse-string (romacs-browser--call page method (json-serialize params) timeout)
+  (json-parse-string (romacs-browser--call page method (romacs-browser-json params) timeout)
                      :object-type 'hash-table :null-object :null :false-object :false))
 
 (defun romacs-agent-browser--eval (arguments)
@@ -580,15 +571,24 @@ result as one, waiting TIMEOUT seconds at most."
                                 (or (romacs-agent-browser--arg arguments "params") (romacs-mcp--object))
                                 10)))
 
+(defun romacs-agent-browser--close-pages (arguments)
+  "The pages ARGUMENTS name to close, page or pages, each once and there."
+  (let ((one (romacs-agent-browser--arg arguments "page"))
+        (many (romacs-agent-browser--arg arguments "pages")))
+    (cond ((and one many) (user-error "Give page or pages, not both"))
+          (one (list (romacs-agent-browser--page arguments t)))
+          ((not (and (vectorp many) (> (length many) 0) (seq-every-p #'natnump many)))
+           (user-error "Give page, or pages: a list of page numbers"))
+          (t (mapcar (lambda (page) (romacs-agent-browser--page (romacs-mcp--object "page" page) t))
+                     (delete-dups (append many nil)))))))
+
 (defun romacs-agent-browser--close (arguments)
   "Close the page ARGUMENTS name, or the pages, and their buffers: none
 unless all are there."
-  (let* ((many (romacs-agent-browser--arg arguments "pages"))
-         (_ (unless (or many (romacs-agent-browser--arg arguments "page")) (user-error "Give page, or pages")))
-         (pages (mapcar (lambda (page) (romacs-agent-browser--page (romacs-mcp--object "page" page) t))
-                        (if many (append many nil) (list (romacs-agent-browser--page arguments t))))))
+  (let ((many (romacs-agent-browser--arg arguments "pages"))
+        (pages (romacs-agent-browser--close-pages arguments)))
     (dolist (page pages)
-      (kill-buffer (romacs-agent-browser--buffer page))
+      (when-let* ((buffer (romacs-agent-browser--buffer page))) (kill-buffer buffer))
       (romacs-agent-browser--forget page))
     (if many
         (romacs-mcp--object "pages" (vconcat pages) "closed" t)
@@ -611,11 +611,10 @@ type's name or a schema, and REQUIRED, their names."
    "type" "array"
    "items" (romacs-mcp--object
             "type" "array" "minItems" 2 "maxItems" 2
-            "items" (romacs-mcp--object "anyOf" (vector (romacs-mcp--object "type" "integer")
+            "items" (romacs-mcp--object "anyOf" (vector (romacs-mcp--object "type" "number")
                                                         (romacs-mcp--object "type" "string")
                                                         (romacs-mcp--object "type" "boolean")))))
-  "The schema of an act's fill: [ref, value] pairs.  The handler takes an
-object of refs to values too, which some clients cannot send.")
+  "The schema of an act's fill: [ref, value] pairs.")
 
 (defmacro romacs-agent-browser--tool (name description properties required function &rest annotations)
   "Register browser tool NAME, which FUNCTION answers."

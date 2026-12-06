@@ -166,7 +166,7 @@
     const alike = new Map();
     for (const item of out) {
       const key = `${item.role} ${item.name}`;
-      alike.set(key, [...(alike.get(key) || []), item]);
+      if (alike.has(key)) alike.get(key).push(item); else alike.set(key, [item]);
     }
     for (const group of alike.values()) {
       if (group.length < 2) continue;
@@ -181,14 +181,16 @@
   const context = (item) => {
     const box = item.el.parentElement && item.el.parentElement.closest(BOXES);
     if (!box) return '';
-    const by = box.getAttribute('aria-labelledby');
+    const by = squash((box.getAttribute('aria-labelledby') || '').split(/\\s+/)
+                        .map((id) => textOf(document.getElementById(id))).join(' '));
     const legend = box.tagName === 'FIELDSET' && box.querySelector('legend');
-    const label = box.getAttribute('aria-label') || (by && textOf(document.getElementById(by))) ||
-      (legend ? textOf(legend) : textOf(box).slice(0, 300));
-    return clip(squash(squash(label).split(item.name).join(' ')), 40);
+    const label = squash(box.getAttribute('aria-label') || by ||
+                         (legend ? textOf(legend) : textOf(box).slice(0, 300)));
+    return clip(item.name ? squash(label.split(item.name).join(' ')) : label, 40);
   };
   const bytes = (n) => n < 1000 ? `${n} B` : `${(n / 1000).toFixed(1)} kB`;
-  const data = (url) => url.length <= 60 ? url : `${clip(url.slice(0, url.indexOf(',') + 1), 40)}\\u2026(${bytes(url.length)})`;
+  const data = (url) => url.length <= 60 ? url
+        : `${url.slice(0, Math.min(40, url.indexOf(',') < 0 ? 40 : url.indexOf(',') + 1))}\\u2026(${bytes(url.length)})`;
   const short = (href) => {
     if (/^data:/i.test(href)) return data(href);
     try {
@@ -301,7 +303,7 @@
     const text = doc.text, words = tokens(o.find), has = all(words.slice(1).join(' '), o.word);
     const matches = [];
     let count = 0, next = null;
-    for (const m of text.slice(start, end).matchAll(pattern(words[0], o.word, 'giu'))) {
+    for (const m of words.length ? text.slice(start, end).matchAll(pattern(words[0], o.word, 'giu')) : []) {
       const i = start + m.index;
       const a = Math.max(start, i - near), b = Math.min(end, i + m[0].length + near);
       if (!has(text.slice(a, b))) continue;
@@ -315,9 +317,9 @@
     out.next = next;
   };
   const elementMatches = (out, o, list) => {
-    const has = all(o.find, o.word);
-    const named = list.filter((item) => has(item.name));
-    pack(out, named.length ? named : list.filter((item) => item.href && has(`${item.name} ${item.href}`)).slice(0, o.hrefLimit),
+    const has = all(o.find, o.word), pool = tokens(o.find).length ? list : [];
+    const named = pool.filter((item) => has(item.name));
+    pack(out, named.length ? named : pool.filter((item) => item.href && has(`${item.name} ${item.href}`)).slice(0, o.hrefLimit),
          o.from, o.budget);
   };
   const section = (doc, which) => {
@@ -331,6 +333,7 @@
   };
   const likeliest = (doc, which) => {
     const each = tokens(String(which)).map((w) => pattern(w, false, 'giu'));
+    if (!each.length) return null;
     const hs = doc.headings, edges = [0, ...hs.map((h) => h.offset), doc.text.length];
     let best = null, most = 0;
     for (let k = 0; k + 1 < edges.length; k++) {
@@ -436,7 +439,8 @@
       const part = doc && o.section != null ? section(doc, o.section) || likeliest(doc, o.section)
             : (doc && {start: 0, end: doc.text.length});
       if (doc && o.section != null) {
-        if (!part) return {...out, error: 'no-section', outline: outline(doc, 1500), elementCount: items().length};
+        if (!part) return {...out, error: 'no-section', outline: outline(doc, 1500),
+                                elementCount: (o.include !== 'text' ? list : items()).length};
         out.section = part.heading;
         if (part.likeliest) out.sectionBy = 'words';
       }
@@ -501,9 +505,11 @@ from PAGE's last (`romacs-browser--read-refs')."
     (puthash page (max (gethash page romacs-browser--read-refs 0) (plist-get reply :next)) romacs-browser--read-refs)
     (plist-get reply :value)))
 
-(defun romacs-browser-read-forget (page)
-  "Forget PAGE's refs, once it is closed."
-  (remhash page romacs-browser--read-refs))
+(defun romacs-browser--read-forget (page type _plist)
+  "Forget PAGE's refs once its event TYPE says it is closed."
+  (when (eq type 'closed) (remhash page romacs-browser--read-refs)))
+
+(add-hook 'romacs-browser-page-functions #'romacs-browser--read-forget)
 
 (defun romacs-browser-read (page options &optional timeout)
   "PAGE's document as OPTIONS, a plist, ask, as a plist, in TIMEOUT

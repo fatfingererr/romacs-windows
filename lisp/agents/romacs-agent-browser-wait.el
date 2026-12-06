@@ -102,9 +102,9 @@ events update (`romacs-agent-browser--heard').")
   "URL, cut to `romacs-agent-browser--url-limit' characters; a long data:
 URL as its media type and size."
   (cond ((not (stringp url)) url)
-        ((and (string-prefix-p "data:" url) (> (length url) 60))
+        ((and (string-prefix-p "data:" url t) (> (length url) 60))
          (let ((bytes (string-bytes url)))
-           (format "%s\u2026(%s)" (truncate-string-to-width url (min 40 (1+ (or (string-search "," url) 39))))
+           (format "%s\u2026(%s)" (substring url 0 (min 40 (1+ (or (string-search "," url) 39))))
                    (if (< bytes 1000) (format "%d B" bytes) (format "%.1f kB" (/ bytes 1000.0))))))
         ((> (length url) romacs-agent-browser--url-limit)
          (concat (substring url 0 (1- romacs-agent-browser--url-limit)) "\u2026"))
@@ -113,7 +113,7 @@ URL as its media type and size."
 (defun romacs-agent-browser--title (title state)
   "A page's TITLE as its document says it, else as its STATE does, as
 the browser lists it."
-  (if (and title (not (string-empty-p title))) title (plist-get state :title)))
+  (if (string-empty-p (or title "")) (plist-get state :title) title))
 
 (defun romacs-agent-browser--mark-focus (fields focus)
   "FIELDS, lines, with the one of the element FOCUS, a line, marked

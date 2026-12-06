@@ -188,13 +188,17 @@ when the page no longer waits on it."
   "Do ACTION, one of `cancel', `pause' or `resume', to download ID."
   (romacs-browser--download id action))
 
+(defun romacs-browser-json (value)
+  "VALUE as JSON text, a multibyte string as the helper and pages take it."
+  (decode-coding-string (json-serialize value) 'utf-8))
+
 (defun romacs-browser-call (page method &optional params timeout)
   "Call the DevTools METHOD on PAGE with PARAMS and return its result.
 PARAMS is a plist with keyword keys, or nil; the result is one too.
 Waits at most TIMEOUT seconds when non-nil; C-g quits the wait.  Signals
 an error with the browser's message when the call fails."
   (let ((json (romacs-browser--call page method
-                                    (if params (json-serialize params) "{}")
+                                    (if params (romacs-browser-json params) "{}")
                                     timeout)))
     (json-parse-string json :object-type 'plist :null-object nil :false-object nil)))
 
@@ -234,7 +238,7 @@ with the page's message when it throws."
   "The expression that calls GLOBAL's FUNCTION with ARGS, JSON values, in
 the world whose token is TOKEN, and fails in any other."
   (format "(window.%s && %s.token === %s) ? %s.%s(%s) : (() => { throw new Error('No world'); })()"
-          global global (json-serialize token) global function (mapconcat #'json-serialize args ",")))
+          global global (romacs-browser-json token) global function (mapconcat #'romacs-browser-json args ",")))
 
 (defun romacs-browser--world-gone-p (err)
   "Whether ERR, a world call's error, says the world is not the page's."

@@ -262,6 +262,14 @@ never answers; the next call still works."
     (should (< (- (float-time) started) 10))
     (should (equal (plist-get (plist-get (romacs-browser-call page "Runtime.evaluate" '(:expression "1+1") 30) :result) :value) 2))))
 
+(ert-deftest romacs-browser-json-is-text-the-helper-takes ()
+  "Non-ASCII JSON stays characters, so DevTools calls and world calls
+carry it whole."
+  (let ((json (romacs-browser-json (list :find "caf\u00e9\u00a0\U0001F600"))))
+    (should (multibyte-string-p json))
+    (should (equal json "{\"find\":\"caf\u00e9\u00a0\U0001F600\"}"))
+    (should (json-serialize (list :expression json)))))
+
 (ert-deftest romacs-browser-no-cef-says-what-to-do ()
   "With no CEF runtime on the path, opening a page gives it a
 `start-failed' event with the plain message, and `romacs-browser-status'

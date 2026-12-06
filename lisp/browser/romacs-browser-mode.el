@@ -622,7 +622,7 @@ Empty TEXT repeats `romacs-browser--find-text'."
     (setq romacs-browser--find-text text)
     (unless (romacs-browser--eval
              (format "window.find(%s, false, %s, true)"
-                     (json-serialize text) (if backward "true" "false")))
+                     (romacs-browser-json text) (if backward "true" "false")))
       (message "Not found: %s" text))))
 
 (defun romacs-browser-find (text)
