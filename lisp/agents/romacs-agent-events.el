@@ -244,6 +244,20 @@ that is short, or nil."
                 ((integerp seq)))
       seq)))
 
+(defun romacs-agent-events-journal-records (items)
+  "`journal.jsonl' Rust page ITEMS (`romacs--harness-log-fill') as records
+to replay: a line's JSON hash table, a record too long to read its
+`large' event."
+  (delq nil (mapcar (lambda (item)
+                      (pcase item
+                        (`(line ,_ ,_ ,text)
+                         (let ((rec (ignore-errors
+                                      (json-parse-string text :object-type 'hash-table
+                                                         :null-object :null :false-object :false))))
+                           (and (hash-table-p rec) rec)))
+                        (`(large ,seg ,off ,bytes) (list :type 'large :bytes bytes :at (cons seg off)))))
+                    items)))
+
 (defun romacs-agent-events-journal-turn-p (items)
   "Whether journal page ITEMS hold a prompt: an imported session's first
 page read alone shows a turn (`romacs-agent-events-journal-page'), else
@@ -264,6 +278,20 @@ Uses the `events_kind' index, bounded by SESSION's note count."
                                                 " where session = ? and kind = 'note' and seq < ?"
                                                 " and json_extract(record, '$.note.type') = ? order by seq, rowid")
                                      (list (romacs-agent-id session) (or end most-positive-fixnum) type))))))
+
+(defun romacs-agent-events-last-note (session type end)
+  "SESSION's last note of TYPE (a string) before seq END, or nil: one row
+read and parsed, newest first by the `events_kind' index, however many
+come before it."
+  (when-let* ((db (romacs-agent-events--db))
+              (row (car (sqlite-select db (concat "select record from events indexed by events_kind"
+                                                  " where session = ? and kind = 'note' and seq < ?"
+                                                  " and json_extract(record, '$.note.type') = ?"
+                                                  " order by seq desc, rowid desc limit 1")
+                                       (list (romacs-agent-id session) end type))))
+              (record (romacs-agent-events--parse (car row)))
+              ((hash-table-p record)))
+    (gethash "note" record)))
 
 (defun romacs-agent-events-note-seq (session type end)
   "The seq of SESSION's last note of TYPE (a string) before seq END, or nil."

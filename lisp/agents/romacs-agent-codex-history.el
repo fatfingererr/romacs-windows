@@ -106,11 +106,14 @@
   "A Codex rollout's OBJECTS as chat events.
 Each entry is a hash table, `(AT . TABLE)' with transcript coordinate
 `(SEGMENT . OFFSET)', or a prebuilt page event (`large').  ABOVE and
-BELOW indicate unread pages before or after OBJECTS."
+BELOW indicate unread pages before or after OBJECTS.  Without BELOW, a
+turn no task_complete ended ends at their end, :provisional: the rollout
+may go on."
   (let ((events nil) (turn (and above 'above)) (last nil) (model nil) (messages 0))
-    (cl-flet ((close ()
+    (cl-flet ((close (&optional provisional)
                 (when (if (eq turn 'above) events turn)
-                  (push (list :type 'done :duration (and (stringp turn) (romacs-agent-transcript-duration turn last)))
+                  (push (append (list :type 'done :duration (and (stringp turn) (romacs-agent-transcript-duration turn last)))
+                                (and provisional (list :provisional t)))
                         events))
                 (setq turn nil)))
       (dolist (entry objects)
@@ -141,7 +144,7 @@ BELOW indicate unread pages before or after OBJECTS."
                  (when (and (equal type "message") (equal (gethash "role" payload) "assistant")) (cl-incf messages))
                  (dolist (ev (romacs-agent-codex-history--response type payload messages))
                    (push (romacs-agent-codex-history--tag ev at) events)))))))))
-      (unless below (close)))
+      (unless below (close t)))
     (nreverse events)))
 
 (defun romacs-agent-codex-history--page-events (items above below)

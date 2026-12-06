@@ -174,21 +174,22 @@
 
 (defconst romacs-agent-tools-summary-tests--differences
   `((1 "parent" :null "harness" "codex" "provider" "lead-codex" "cwd" "/var/tmp/parent")
-    (3 "state" "running" "status" "running"
+    (3 "state" "running" "status" "running" "stateKey" "working" "activity" "working"
        "next" "It will not wake you: read its result with romacs_task_status when you need it.")
-    (4 "state" "waiting-approval" "status" "waiting" "pendingApproval" t)
+    (4 "state" "waiting-approval" "status" "waiting" "pendingApproval" t "stateKey" "approval" "activity" "waiting")
     (5 "branch" "review" "conversation" "native-thread" "cost" 0.625 "model" "requested-model"
        "result" ,romacs-agent-tools-summary-tests--reply "role" "reviewer" "status" "completed"
-       "turns" 3 "worktree" "/var/tmp/review")
+       "turns" 3 "worktree" "/var/tmp/review" "stateKey" "completed")
     (6 "limit" ,romacs-agent-tools-summary-tests--limit "result" "Provider spent."
-       "status" "failed" "turns" 1)
-    (7 "status" "cancelled" "turns" 1)
+       "status" "failed" "turns" 1 "stateKey" "failed" "activity" "failed")
+    (7 "status" "cancelled" "turns" 1 "stateKey" "ended")
     (8 "parent" ,(romacs-agent-tools-summary-tests--id 2) "status" "running"
        "next" "Only its failure wakes you, so end your turn now: do not wait on it or poll it.")
     (9 "title" "Row only" "model" "stored-model")
     (10 "cost" 1.25 "cwd" "/var/tmp/remote" "harness" "codex" "model" "remote-model"
         "next" "Its end wakes you with its result, so end your turn now: do not wait on it or poll it."
-        "provider" "remote-codex" "state" "running" "status" "running" "title" "Remote task"))
+        "provider" "remote-codex" "state" "running" "status" "running" "title" "Remote task"
+        "stateKey" "working" "activity" "working"))
   "Captured changes from the idle task's fields, by fixture number.")
 
 (defun romacs-agent-tools-summary-tests--gold (number &optional row)
@@ -199,11 +200,18 @@
                   "limit" :null "model" :null "next" :null
                   "parent" (romacs-agent-tools-summary-tests--id 1) "pendingApproval" :false
                   "provider" "claude" "result" :null "role" :null "state" "idle" "status" "idle"
-                  "taskId" id "title" (format "Task %d" number) "turns" 0 "worktree" :null)))
+                  "taskId" id "title" (format "Task %d" number) "turns" 0 "worktree" :null
+                  ;; What it does now, as its summary says.
+                  "stateKey" "idle" "activity" "idle" "activeTool" :null "turnStartedAt" :null
+                  "lastActivityAt" (+ 500.0 number) "watchUnit" :null "contextUsed" :null
+                  "contextWindow" :null "workers" [])))
     (cl-loop for (key value) on (alist-get number romacs-agent-tools-summary-tests--differences)
              by #'cddr do (puthash key value object))
     (when row
-      (remhash "next" object)
+      (dolist (key '("next" "activity" "turnStartedAt" "contextUsed" "contextWindow" "workers"))
+        (remhash key object))
+      (puthash "workerCount" 0 object)
+      (puthash "activeWorkers" 0 object)
       (pcase number
         (5 (puthash "result" (concat "Completed.\n" (make-string 289 ?x) "…") object)
            (puthash "resultChars" 311 object))

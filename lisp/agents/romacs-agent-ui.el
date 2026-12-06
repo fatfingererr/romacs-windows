@@ -173,11 +173,21 @@ window's start does: where what an event draws starts.")
 
 (defalias 'romacs-agent-ui--tool-name #'romacs-agent-rows-name)
 
-(defun romacs-agent-ui--delegation (name input)
-  "A harness's own subagent's (TITLE TYPE), when tool NAME's INPUT starts
-one, else nil: the workers' rows name it."
-  (when (and (hash-table-p input) (member name '("Agent" "Task")))
-    (list (or (gethash "description" input) "task") (gethash "subagent_type" input))))
+(defun romacs-agent-ui--subagent-tool-p (session name input)
+  "Return subagent metadata (:title :type) when tool NAME with INPUT on
+SESSION spawns an internal subagent, via SESSION's driver `:subagent-tool'."
+  (when-let* ((session)
+              (classifier (romacs-agent--harness-get session :subagent-tool)))
+    (funcall classifier name input)))
+
+(defun romacs-agent-ui--subagent-meta (session event)
+  "Return subagent metadata (:title :type) for tool EVENT on SESSION, or nil.
+Uses driver-normalized `:subagent' metadata first, falling back to
+SESSION's driver `:subagent-tool' hook."
+  (let ((meta (plist-get event :subagent)))
+    (cond ((consp meta) meta)
+          (meta (list :title (plist-get event :title)))
+          (t (romacs-agent-ui--subagent-tool-p session (plist-get event :name) (plist-get event :input))))))
 
 (defun romacs-agent-ui--selection-label (selection)
   "SELECTION, a model and effort, for a person: unnamed, the harness's own."
@@ -196,9 +206,6 @@ or nil when either is not known."
 ;; A session's delegated tasks and its harness's own subagents, as rows for
 ;; the actions menu and a line for the header.  Both are made here, once per
 ;; batch of the events that change them: drawing only reads them.
-
-(defconst romacs-agent-ui--subagent-tools '("Agent" "Task")
-  "The tools a harness runs a subagent of its own with: no session of ours.")
 
 (defvar romacs-agent-ui--children-changed (make-hash-table :test #'eq)
   "The sessions whose rows are to be made again.")
@@ -287,10 +294,11 @@ follow, and the parent of one whose state that changed, in the next batch."
       ('started
        (cond ((plist-get (romacs-agent-ui-worker session parent) :subagent)
               (romacs-agent-ui--track-task session (list :id parent :state 'progress :activity name :time time)))
-             ((and (stringp id) (not row) (not parent) (member name romacs-agent-ui--subagent-tools))
-              (romacs-agent-ui--track-task
-               session (list :id id :state 'started :subagent t :time time :seq (plist-get event :seq)
-                             :title (car (romacs-agent-ui--delegation name (plist-get event :input))))))))
+             ((and (stringp id) (not row) (not parent))
+              (when-let* ((meta (romacs-agent-ui--subagent-meta session event)))
+                (romacs-agent-ui--track-task
+                 session (list :id id :state 'started :subagent t :time time :seq (plist-get event :seq)
+                               :title (plist-get meta :title)))))))
       ;; A background task ends by its own notice.
       ((or 'completed 'failed)
        (when (and row (plist-get row :subagent) (not (plist-get row :task)))

@@ -55,12 +55,14 @@ project it was run, or nil."
 table, `(AT . TABLE)' with its transcript coordinate `(SEGMENT . OFFSET)',
 or an event a page made between them, drawn as it is.  ABOVE when the
 transcript goes on before OBJECTS, which may begin inside a turn; BELOW
-when it goes on after them, so their last turn has not ended."
+when it goes on after them, so their last turn has not ended.  Else that
+turn ends at their end, :provisional: the transcript may go on."
   (let ((events nil) (turn (and above 'above)) (last nil) (model nil))
-    (cl-flet ((close ()
+    (cl-flet ((close (&optional provisional)
                 ;; A turn begun above ends here when it showed anything.
                 (when (if (eq turn 'above) events turn)
-                  (push (list :type 'done :duration (and (stringp turn) (romacs-agent-transcript-duration turn last)))
+                  (push (append (list :type 'done :duration (and (stringp turn) (romacs-agent-transcript-duration turn last)))
+                                (and provisional (list :provisional t)))
                         events))
                 (setq turn nil))
               (emit (event at) (push (if at (append event (list :at at)) event) events)))
@@ -92,7 +94,7 @@ when it goes on after them, so their last turn has not ended."
                    (push (list :type 'meta :model name) events))
                  (dolist (event (romacs-agent--claude-message-events message parent nil)) (emit event at)))))
             (setq last (or (gethash "timestamp" line) last))))))
-      (unless below (close)))
+      (unless below (close t)))
     (nreverse events)))
 
 (defun romacs-agent-claude-history--page-events (items above below)

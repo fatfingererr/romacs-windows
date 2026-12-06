@@ -350,6 +350,14 @@ INCLUDE-EMPTY, when any segment exists).  Persists derived legacy
                 (romacs-agent--manifest-put session "segments" (romacs-agent--segments-object segments)))))
           (romacs-agent-history--coalesce-plan (nreverse items)))))))
 
+(defun romacs-agent-history-unavailable-note (session)
+  "Note to show when SESSION's harness history is unavailable, or nil.
+Dispatches through the harness's `:history' `:unavailable-note' entry
+when SESSION has recorded segments but no readable transcript."
+  (when-let* ((note (romacs-agent-history--get (romacs-agent-harness session) :unavailable-note))
+              ((romacs-agent-history-segment-plan session t)))
+    (if (functionp note) (funcall note session) note)))
+
 (defun romacs-agent-history-segment-logs (session)
   "Resolved harness log paths for SESSION's segments, oldest first:
 \(HARNESS . PATHS) when every segment belongs to one paged harness, every

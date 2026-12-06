@@ -346,8 +346,8 @@ impl PanePicture {
     }
 }
 
-/// Whether a pane draws GLYPH: not a surface or terminal,
-/// whose players and views live in the master.
+/// Whether a pane draws GLYPH: not a surface, whose players and views live in
+/// the master.
 fn drawn_in_panes(glyph: &FrameGlyph) -> bool {
     match glyph {
         FrameGlyph::Char { .. }
@@ -358,8 +358,6 @@ fn drawn_in_panes(glyph: &FrameGlyph) -> bool {
         | FrameGlyph::ScrollBar { .. }
         | FrameGlyph::Background { .. } => true,
         FrameGlyph::Surface { .. } => false,
-        #[cfg(feature = "romacs-term")]
-        FrameGlyph::Terminal { .. } => false,
     }
 }
 

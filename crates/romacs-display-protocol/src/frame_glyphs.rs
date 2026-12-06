@@ -360,16 +360,6 @@ pub enum FrameGlyph {
         /// Thumb color
         thumb_color: Color,
     },
-
-    /// Terminal glyph (inline in buffer or window-mode)
-    #[cfg(feature = "romacs-term")]
-    Terminal {
-        terminal_id: u32,
-        x: f32,
-        y: f32,
-        width: f32,
-        height: f32,
-    },
 }
 
 impl FrameGlyph {
@@ -546,13 +536,10 @@ impl FrameGlyph {
             | FrameGlyph::Border { window_id, .. }
             | FrameGlyph::ScrollBar { window_id, .. } => Some(window_id),
             FrameGlyph::Background { .. } => None,
-            #[cfg(feature = "romacs-term")]
-            FrameGlyph::Terminal { .. } => None,
         }
     }
 
-    /// Layout row role used for z-ordering. `None` for the frame background
-    /// and detached terminal glyphs.
+    /// Layout row role used for z-ordering. `None` for the frame background.
     pub fn row_role(&self) -> Option<GlyphRowRole> {
         match self {
             FrameGlyph::Char { row_role, .. }
@@ -646,14 +633,6 @@ impl FrameGlyph {
                 ..
             } => Some(Rect::new(*x, *y, *width, *height)),
             FrameGlyph::Background { bounds, .. } => Some(*bounds),
-            #[cfg(feature = "romacs-term")]
-            FrameGlyph::Terminal {
-                x,
-                y,
-                width,
-                height,
-                ..
-            } => Some(Rect::new(*x, *y, *width, *height)),
         }
     }
 
@@ -2008,25 +1987,6 @@ impl FrameGlyphBuffer {
             thumb_size,
             track_color,
             thumb_color,
-        });
-    }
-
-    /// Add terminal glyph (inline or window mode)
-    #[cfg(feature = "romacs-term")]
-    pub(crate) fn add_terminal(
-        &mut self,
-        terminal_id: u32,
-        x: f32,
-        y: f32,
-        width: f32,
-        height: f32,
-    ) {
-        self.glyphs.push(FrameGlyph::Terminal {
-            terminal_id,
-            x,
-            y,
-            width,
-            height,
         });
     }
 

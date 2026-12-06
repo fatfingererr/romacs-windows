@@ -450,6 +450,25 @@ cache, it reports none) or does not say."
                  ("text_delta" (list (list :type 'delta :text (gethash "text" delta) :parent parent :message id)))
                  ("thinking_delta" (list (list :type 'thinking :text (gethash "thinking" delta) :parent parent))))))))))
 
+(defconst romacs-agent--claude-subagent-tools '("Agent" "Task")
+  "Claude Code tool names that spawn an internal subagent.")
+
+(defun romacs-agent--claude-subagent-tool (name input)
+  "Return (:title TITLE :type TYPE) when Claude tool NAME with INPUT spawns
+a subagent, else nil."
+  (when (member name romacs-agent--claude-subagent-tools)
+    (list :title (and (hash-table-p input) (or (gethash "description" input) "task"))
+          :type (and (hash-table-p input) (gethash "subagent_type" input)))))
+
+(defun romacs-agent--claude-tool-error (output)
+  "Strip Claude Code's `<tool_use_error>' wrapper tags from OUTPUT."
+  (string-trim (replace-regexp-in-string "</?tool_use_error>" "" (or output ""))))
+
+(defun romacs-agent--claude-reply-line (address)
+  "Claude Code's reply instruction for an external peer at ADDRESS."
+  (format "Reply to this message with SendMessage(to=\"%s\", message=...)."
+          (romacs-agent--attribute address)))
+
 (defun romacs-agent--claude-message-events (message parent streamed)
   "Decode a Claude assistant MESSAGE from PARENT, already STREAMED when non-nil."
   (let ((id (gethash "id" message))
@@ -469,9 +488,12 @@ cache, it reports none) or does not say."
               when (and (equal btype "text") (not streamed))
               collect (list :type 'delta :text (gethash "text" block) :parent parent :message id)
               when (equal btype "tool_use")
-              collect (list :type 'tool :state 'started :id (gethash "id" block)
-                            :name (gethash "name" block) :input (gethash "input" block)
-                            :parent parent))
+              collect (let* ((tname (gethash "name" block))
+                             (tinput (gethash "input" block))
+                             (sub (romacs-agent--claude-subagent-tool tname tinput)))
+                        (append (list :type 'tool :state 'started :id (gethash "id" block)
+                                      :name tname :input tinput :parent parent)
+                                (when sub (list :subagent sub)))))
      ;; The message's text is whole: its view may render it once.
      (when text (list (list :type 'message-end :message id :parent parent))))))
 
@@ -512,10 +534,12 @@ line (`romacs-agent--claude-result-events')."
       (cl-loop for block across content
                for btype = (gethash "type" block)
                when (equal btype "tool_result")
-               collect (list :type 'tool :state (if (eq (gethash "is_error" block) t) 'failed 'completed)
-                             :id (gethash "tool_use_id" block)
-                             :output (romacs-agent--text-of (gethash "content" block))
-                             :parent parent)
+               collect (let* ((failed (eq (gethash "is_error" block) t))
+                              (raw (romacs-agent--text-of (gethash "content" block))))
+                         (list :type 'tool :state (if failed 'failed 'completed)
+                               :id (gethash "tool_use_id" block)
+                               :output (if failed (romacs-agent--claude-tool-error raw) raw)
+                               :parent parent))
                when (equal btype "text")
                collect (list :type 'status :text (gethash "text" block) :parent parent))))))
 
@@ -1272,6 +1296,10 @@ name is longer than Claude Code keeps."
   :request-event #'romacs-agent--claude-request-event
   :decode #'romacs-agent--claude-decode
   :decode-context #'romacs-agent--claude-decode-context
+  :tool-error #'romacs-agent--claude-tool-error
+  :subagent-tool #'romacs-agent--claude-subagent-tool
+  :sender-fields '((:claude-session . "claudeSession"))
+  :external-reply-line #'romacs-agent--claude-reply-line
   :usage #'romacs-agent--claude-usage
   :usage-request #'romacs-agent--claude-usage-request
   :credentials-stamp #'romacs-agent--claude-credentials-stamp

@@ -86,7 +86,7 @@ format of FROM (default a handoff's)."
             (mapconcat #'identity (nreverse lines) "\n\n")
             "\n\n---\n\n" next)))
 
-(defun romacs-agent-handoff--tool-line (event)
+(defun romacs-agent-handoff-tool-line (event)
   "A tool call EVENT in a line: its name and what it was given."
   (let* ((input (plist-get event :input))
          (what (and (hash-table-p input)
@@ -97,11 +97,11 @@ format of FROM (default a handoff's)."
 
 (declare-function romacs-agent-tools--wakes-parse "romacs-agent-tools")
 
-(defun romacs-agent-handoff--wake-p (text)
+(defun romacs-agent-handoff-wake-p (text)
   "Whether TEXT is the wake of a delegated task: context, not a request."
   (and (fboundp 'romacs-agent-tools--wakes-parse) (romacs-agent-tools--wakes-parse text)))
 
-(defun romacs-agent-handoff--sender (message)
+(defun romacs-agent-handoff-sender (message)
   "Who sent MESSAGE, another session's, as a brief names it."
   (format "%s (%s)" (plist-get (plist-get message :from) :name) (plist-get message :kind)))
 
@@ -113,11 +113,11 @@ texts kept bounded, or one delivery's results) one item of TEXT naming
 every sender."
   (if (and (cdr messages)
            (equal (mapconcat (lambda (m) (or (plist-get m :text) "")) messages "\n\n") text))
-      (mapcar (lambda (m) (list :role 'tool :text (format "Message from %s: %s" (romacs-agent-handoff--sender m)
+      (mapcar (lambda (m) (list :role 'tool :text (format "Message from %s: %s" (romacs-agent-handoff-sender m)
                                                           (plist-get m :text))))
               messages)
     (list (list :role 'tool :text (format "Message from %s: %s"
-                                          (string-join (delete-dups (mapcar #'romacs-agent-handoff--sender messages)) ", ")
+                                          (string-join (delete-dups (mapcar #'romacs-agent-handoff-sender messages)) ", ")
                                           text)))))
 
 (defun romacs-agent-handoff-items (events)
@@ -138,12 +138,12 @@ streamed (an imported transcript has no turn ends, only messages)."
                     (if-let* ((messages (plist-get event :messages)))
                         (dolist (item (romacs-agent-handoff--message-items messages text))
                           (push item items))
-                      (push (list :role (if (romacs-agent-handoff--wake-p text) 'tool 'user) :text text) items))))
+                      (push (list :role (if (romacs-agent-handoff-wake-p text) 'tool 'user) :text text) items))))
           ('delta (unless (plist-get event :parent) (push (plist-get event :text) streamed)))
           ('message-end (unless (plist-get event :parent)
                           (when streamed (setq reply (apply #'concat (reverse streamed)) streamed nil))))
           ('tool (when (and (eq (plist-get event :state) 'started) (not (plist-get event :parent)))
-                   (push (list :role 'tool :text (romacs-agent-handoff--tool-line event)) items)))
+                   (push (list :role 'tool :text (romacs-agent-handoff-tool-line event)) items)))
           ('done (let ((text (plist-get event :text)))
                    (when (and (stringp text) (not (string-empty-p text))) (setq reply text)))
                  (when streamed (setq reply (or reply (apply #'concat (reverse streamed)))))

@@ -10,7 +10,7 @@
 //!   little-endian format word, then Postcard.
 //! - `PanePicture::decode(bytes: &[u8], slot: u8) -> Result<Self, PictureError>`
 //!   validates font and image IDs in their own ranges. It returns
-//!   `PictureError::UnsupportedGlyph` for Surface or Terminal,
+//!   `PictureError::UnsupportedGlyph` for Surface,
 //!   and `PictureError::MemoryFont` for a memory-backed outline in the font table.
 //! - `FrameGlyph::image_id(&self) -> Option<ImageId>` returns an image glyph's ID.
 use crate::face::Face;
@@ -391,14 +391,6 @@ fn a_surface_glyph_is_refused() {
         window_id: MASTER, row_role: GlyphRowRole::Text, clip_rect: None, slot_id: None,
         surface_id: SurfaceId::new(5), x: 128.0, y: 16.0, width: 32.0, height: 32.0,
         face_id: PLAIN, box_vertical_edges: BoxVerticalEdges::Unboxed,
-    });
-}
-
-#[cfg(feature = "romacs-term")]
-#[test]
-fn a_terminal_glyph_is_refused() {
-    assert_unsupported_glyph(FrameGlyph::Terminal {
-        terminal_id: 1, x: 0.0, y: 0.0, width: 8.0, height: 16.0,
     });
 }
 
