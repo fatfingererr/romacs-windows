@@ -704,6 +704,8 @@ With argument, display info only for the selected version."
 (defun view-emacs-todo (&optional _arg)
   "Display the Emacs TODO list."
   (interactive "P")
+  (unless (file-readable-p (expand-file-name "TODO" data-directory))
+    (user-error "GNU Emacs TODO file is not bundled in Romacs"))
   (view-help-file "TODO"))
 
 (defun view-echo-area-messages ()
@@ -732,11 +734,15 @@ the variable `message-log-max'."
 (defun view-emacs-problems ()
   "Display info on known problems with Emacs and possible workarounds."
   (interactive)
+  (unless (file-readable-p (expand-file-name "PROBLEMS" data-directory))
+    (user-error "GNU Emacs PROBLEMS file is not bundled in Romacs"))
   (view-help-file "PROBLEMS"))
 
 (defun view-emacs-debugging ()
   "Display info on how to debug Emacs problems."
   (interactive)
+  (unless (file-readable-p (expand-file-name "DEBUG" data-directory))
+    (user-error "GNU Emacs DEBUG file is not bundled in Romacs"))
   (view-help-file "DEBUG"))
 
 ;; This used to visit a plain text file etc/MORE.STUFF;

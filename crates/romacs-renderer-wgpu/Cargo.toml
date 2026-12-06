@@ -29,7 +29,6 @@ thiserror.workspace = true
 bytemuck.workspace = true
 pollster.workspace = true
 image.workspace = true
-png.workspace = true
 flate2.workspace = true
 libc.workspace = true
 resvg.workspace = true
@@ -53,7 +52,7 @@ romacs-infra.workspace = true
 romacs-test-fonts.workspace = true
 tracing-test.workspace = true
 jpeg-encoder.workspace = true
-image-extras.workspace = true
+png.workspace = true
 rustix.workspace = true
 
 [lints]

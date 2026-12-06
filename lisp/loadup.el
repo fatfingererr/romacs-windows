@@ -303,12 +303,6 @@
 (if (featurep 'dynamic-setting)
     (load "dynamic-setting"))
 
-(if (featurep 'x)
-    (progn
-      (load "x-dnd")
-      (load "term/common-win")
-      (load "term/x-win")))
-
 (if (featurep 'pgtk)
     (progn
       (load "pgtk-dnd")

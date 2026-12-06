@@ -1,0 +1,5 @@
+## Observable by a package
+
+| # | mechanism | GNU | romacs | why |
+|---|---|---|---|---|
+| LISP-TERM-X-WIN | Xlib/GTK window-system initialization file `lisp/term/x-win.el` | Ships `lisp/term/x-win.el`, loaded by `loadup.el` when `(featurep 'x)` is non-nil, and referenced from `frame.el` (`x-device-class`) and `menu-bar.el` (`x-menu-bar-open`) | `lisp/term/x-win.el` is deleted along with the dead `(featurep 'x)` branch in `lisp/loadup.el` and the dead `(eq ... 'x)` branches and `declare-function` forms in `lisp/frame.el` and `lisp/menu-bar.el`. Romacs runs its GPU window system as `'pgtk` via `lisp/term/pgtk-win.el` and `lisp/ui/romacs-pgtk.el` on both Wayland and X11; `(featurep 'x)` is never non-nil | **User-observable:** none; loading `term/x-win` already signaled an error (`Loading x-win.el but not compiled for X`). **Package-observable:** `(require 'term/x-win)` / `(require 'x-win)` signals `file-missing` instead of the `x-win.el` load-time error, and `x-win.el`'s Xlib-only definitions are absent | <!-- symbols: term/x-win, x-win, x-device-class, x-menu-bar-open -->
