@@ -209,7 +209,7 @@ class GeneratedTest(unittest.TestCase):
             self.assertFalse(smells.says_generated(root, 'vanished.json.pending'))
 
 
-def now(allows=2, todos=1, long_files=1, lint=3, root=('crates', 'tools'), outside=(), legacy=5,
+def now(allows=2, todos=1, long_files=1, long_file_sizes=None, lint=3, root=('crates', 'tools'), outside=(), legacy=5,
         strays=2, generated=('fixture.txt',), sites=4, undocumented=1, declared=0, crate='a', replacements=0,
         functions=()):
     """A measure of a tree, its smells in CRATE."""
@@ -219,7 +219,7 @@ def now(allows=2, todos=1, long_files=1, lint=3, root=('crates', 'tools'), outsi
             'layout': {'root': list(root), 'members_outside_crates': list(outside), 'legacy_primitives': legacy,
                        'primitives_outside_prims': strays, 'generated': list(generated),
                        'vm_replacements': replacements},
-            'strays': {}, 'long': [], 'lints_by_crate': {}, 'unread': [],
+            'strays': {}, 'long': [], 'long_files': dict(long_file_sizes or {}), 'lints_by_crate': {}, 'unread': [],
             'rust': ({}, {'unwraps': 0, 'unsafe_undocumented': 0}),
             'functions': {name: ('lisp/vm/a.el', smells.lisp_functions.Function(name, 'defun', 1, code, code, 0, False))
                           for name, code in functions}}
@@ -237,10 +237,10 @@ class RatchetTest(unittest.TestCase):
         tree['crates']['b'] = Counter(allows=1)
         tree['unsafe']['b'] = Counter(sites=2, undocumented=0, declared=1)
         self.assertEqual(smells.summary(tree), {
-            'totals': {'allows': 3, 'todos': 1, 'long_files': 1, 'unsafe_sites': 4, 'unsafe_undocumented': 1,
+            'totals': {'allows': 3, 'todos': 1, 'unsafe_sites': 4, 'unsafe_undocumented': 1,
                        'legacy_primitives': 5, 'primitives_outside_prims': 2, 'vm_replacements': 0,
                        'lint clippy::doc_markdown': 3},
-            'generated': ['fixture.txt'], 'long_functions': {}, 'lisp_keys': [],
+            'generated': ['fixture.txt'], 'long_files': {}, 'long_functions': {}, 'lisp_keys': [],
             'rust': {'long': {}, 'keys': [], 'floors': {'unwraps': 0, 'unsafe_undocumented': 0}}})
 
     def test_at_the_merge_base(self):
@@ -292,6 +292,82 @@ class RatchetTest(unittest.TestCase):
                          ['generated: tools/new_index.json is new; declare it with `SMELL(generated): reason` in '
                           'its first lines'])
         self.assertEqual(rises(now(), now(generated=())), [])
+
+    def test_long_files_block_new_files_and_growth_of_existing_ones(self):
+        base = now(long_file_sizes={'crates/a/src/big.rs': 900, 'lisp/agents/big.el': 1200})
+        self.assertEqual(rises(base, now(long_file_sizes={'crates/a/src/big.rs': 850, 'lisp/agents/big.el': 1200})), [])
+        self.assertEqual(rises(base, now(long_file_sizes={
+            'crates/a/src/big.rs': 901, 'lisp/agents/big.el': 1200, 'lisp/agents/new.el': 810,
+        })), [
+            'long_files: crates/a/src/big.rs grew to 901 lines from 900; '
+            'fix: split out a cohesive module instead of growing it, or '
+            'declare it with `SMELL(long-file): reason` in a comment of the file',
+            'long_files: lisp/agents/new.el is 810 lines, over 800; '
+            'fix: split it into smaller cohesive modules, or '
+            'declare it with `SMELL(long-file): reason` in a comment of the file',
+        ])
+
+
+class LongFilesTest(unittest.TestCase):
+    def test_rust_non_test_lines_exclude_cfg_test_blocks(self):
+        src = 'fn a() {}\nfn b() {}\n#[cfg(test)]\nmod tests {\n    fn t1() {}\n    fn t2() {}\n}\n'
+        self.assertEqual(smells.long_files.rust_long(src, limit=2), None)
+        self.assertEqual(smells.long_files.rust_long('fn c() {}\n' + src, limit=2), 3)
+
+    def test_lisp_long_declaration_must_be_in_a_comment(self):
+        self.assertEqual(smells.long_files.lisp_long('(a)\n(b)\n(c)\n', limit=3), None)
+        self.assertEqual(smells.long_files.lisp_long('(a)\n(b)\n(c)\n(d)\n', limit=3), 4)
+        self.assertEqual(smells.long_files.lisp_long(';; SMELL(long-file): data table\n(a)\n(b)\n(c)\n', limit=3), None)
+        self.assertEqual(smells.long_files.lisp_long('(setq s ";; SMELL(long-file): nope")\n(a)\n(b)\n(c)\n', limit=3), 4)
+
+    def test_census_excludes_test_rust_and_checks_own_lisp(self):
+        rust = [
+            ('crates/a/src/lib.rs', '#[cfg(test)]\nmod helper;\nfn a() {}\n'),
+            ('crates/a/src/helper.rs', 'fn t() {}\n' * 10),
+            ('crates/a/tests/int.rs', 'fn t() {}\n' * 10),
+            ('crates/a/src/big.rs', 'fn a() {}\n' * 5),
+        ]
+        lisp = [('lisp/agents/big.el', '(defun a () nil)\n' * 5)]
+        self.assertEqual(smells.long_files.census(rust, lisp, limit=3), {
+            'crates/a/src/big.rs': 5,
+            'lisp/agents/big.el': 5,
+        })
+
+    def test_check_functions_enforces_long_files_on_rust_and_own_lisp(self):
+        with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as cache:
+            repo = Path(td)
+            (repo / 'crates/a/src').mkdir(parents=True)
+            (repo / 'lisp/agents').mkdir(parents=True)
+            (repo / 'lisp/packages/ext').mkdir(parents=True)
+            (repo / 'lisp/bundled.json').write_text(json.dumps({
+                'directories': ['agents'], 'off_path': [], 'packages': 'packages',
+            }))
+            big_rs = 'fn f() {}\n' * (smells.LONG_FILE_LINES + 5)
+            big_el = '(defun f () nil)\n' * (smells.LONG_FILE_LINES + 5)
+            (repo / 'crates/a/src/lib.rs').write_text(big_rs)
+            (repo / 'lisp/agents/a.el').write_text(big_el)
+            (repo / 'lisp/packages/ext/p.el').write_text(big_el)
+            git = lambda *a: subprocess.run(
+                ['git', '-c', 'user.name=t', '-c', 'user.email=t@example.org', '-c', 'commit.gpgsign=false', *a],
+                cwd=repo, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            git('init', '-q', '-b', 'trunk')
+            git('add', '-A')
+            git('commit', '-q', '-m', 'base')
+            git('checkout', '-q', '-b', 'branch')
+            with mock.patch.dict(os.environ, {'ROMACS_SMELLS_CACHE': cache}):
+                self.assertEqual(smells.functions_held_to_base(repo, 'trunk'), [])
+                # Adding #[cfg(test)] to big_rs does not count as growth; growing own Lisp and Rust does.
+                (repo / 'crates/a/src/lib.rs').write_text(big_rs + '#[cfg(test)]\nmod t {\n    fn x() {}\n}\n')
+                (repo / 'lisp/packages/ext/p.el').write_text(big_el + '(defun g () nil)\n')
+                self.assertEqual(smells.functions_held_to_base(repo, 'trunk'), [])
+                (repo / 'crates/a/src/lib.rs').write_text(big_rs + 'fn extra() {}\n')
+                (repo / 'lisp/agents/a.el').write_text(big_el + '(defun extra () nil)\n')
+                found = smells.functions_held_to_base(repo, 'trunk')
+                failing, warned = smells.lisp_functions.held(found)
+                self.assertEqual(warned, [])
+                self.assertEqual(len(failing), 2)
+                self.assertIn('crates/a/src/lib.rs grew to', failing[0])
+                self.assertIn('lisp/agents/a.el grew to', failing[1])
 
 
 class RulesTest(unittest.TestCase):
