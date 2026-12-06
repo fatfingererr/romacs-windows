@@ -1,7 +1,7 @@
 //! Zero-copy streaming file read/write and coding helpers for `prim::leaf::fileio`.
 use super::super::*;
 use crate::coordinates::CharOffset;
-use crate::prim::prims::fileio_stream::{EolMode, Utf8StreamScan, encode_eol_slice, encode_internal_slice, scan_ascii_special};
+use crate::prim::prims::fileio_stream::{EolMode, PreparedWrite, Utf8StreamScan, encode_eol_slice, encode_internal_slice, scan_ascii_special};
 
 enum WriteRegionError {
     Io(std::io::Error),
@@ -271,42 +271,70 @@ impl Leaf<'_> {
         self.coding_plain_required(system.attrs)
     }
 
-    /// Encode and stream START..END (or string START) under CODING directly to FILE
-    /// without materializing whole-file Lisp strings or extra full-file copies.
-    pub fn fileio_write_region(
+    /// Validate post-lock bounds and prepare a streaming or fallback write
+    /// payload BEFORE opening or truncating the destination file.
+    pub fn fileio_prepare_write(
         &mut self,
-        file: &mut std::fs::File,
         start: Value,
         end: Value,
         coding: Value,
+    ) -> std::result::Result<PreparedWrite, Fault> {
+        let lcsu = self.intern("last-coding-system-used");
+        self.store_variable(lcsu, coding)?;
+        if let Some(plan) = self.plain_write_plan(start, coding)? {
+            if self.is_string(start) {
+                if self.vm.str_view(start).is_none() {
+                    return Err(Fault::Wrong("stringp", start));
+                }
+                return Ok(PreparedWrite::PlainString { string: start, eol: plan.eol, bom: plan.bom });
+            }
+            let b = start.integer_value().ok_or_else(|| Fault::Wrong("fixnump", start))?;
+            let e = end.integer_value().ok_or_else(|| Fault::Wrong("fixnump", end))?;
+            let text = self.vm.current_text().map_err(Fault::Error)?;
+            if !(1 <= b && b <= e && e <= text.z().map_err(Fault::Error)?) {
+                return Err(Fault::Range(start, end));
+            }
+            let from = text.byte_of_char(CharOffset((b - 1) as usize)).map_err(Fault::Error)?.0;
+            let to = text.byte_of_char(CharOffset((e - 1) as usize)).map_err(Fault::Error)?.0;
+            return Ok(PreparedWrite::PlainBuffer { from, to, eol: plan.eol, bom: plan.bom });
+        }
+        let bytes = self.encode_write_fallback(start, end, coding)?;
+        self.store_variable(lcsu, coding)?;
+        Ok(PreparedWrite::Encoded(bytes))
+    }
+
+    /// Emit a [`PreparedWrite`] payload to an opened output FILE.
+    pub fn fileio_emit_prepared(
+        &mut self,
+        file: &mut std::fs::File,
+        prepared: PreparedWrite,
     ) -> std::result::Result<std::io::Result<()>, Fault> {
-        match self.fileio_write_region_inner(file, start, end, coding) {
+        match self.fileio_emit_prepared_inner(file, prepared) {
             Ok(()) => Ok(Ok(())),
             Err(WriteRegionError::Io(e)) => Ok(Err(e)),
             Err(WriteRegionError::Fault(f)) => Err(f),
         }
     }
 
-    fn fileio_write_region_inner(
+    fn fileio_emit_prepared_inner(
         &mut self,
         file: &mut std::fs::File,
-        start: Value,
-        end: Value,
-        coding: Value,
+        prepared: PreparedWrite,
     ) -> std::result::Result<(), WriteRegionError> {
-        let lcsu = self.intern("last-coding-system-used");
-        self.store_variable(lcsu, coding)?;
-        if let Some(plan) = self.plain_write_plan(start, coding)? {
-            if plan.bom { write_output_bytes(file, &[239, 187, 191])?; }
-            if self.is_string(start) {
-                return self.stream_write_string(file, start, plan);
+        match prepared {
+            PreparedWrite::PlainString { string, eol, bom } => {
+                if bom { write_output_bytes(file, &[239, 187, 191])?; }
+                self.stream_write_string(file, string, PlainWritePlan { eol, bom })
             }
-            return self.stream_write_buffer(file, start, end, plan);
+            PreparedWrite::PlainBuffer { from, to, eol, bom } => {
+                if bom { write_output_bytes(file, &[239, 187, 191])?; }
+                self.stream_write_buffer(file, from, to, PlainWritePlan { eol, bom })
+            }
+            PreparedWrite::Encoded(bytes) => {
+                write_output_bytes(file, &bytes)?;
+                Ok(())
+            }
         }
-        let bytes = self.encode_write_fallback(start, end, coding)?;
-        self.store_variable(lcsu, coding)?;
-        write_output_bytes(file, &bytes)?;
-        Ok(())
     }
 
     fn plain_write_plan(&mut self, start: Value, coding: Value) -> std::result::Result<Option<PlainWritePlan>, Fault> {
@@ -366,21 +394,10 @@ impl Leaf<'_> {
     fn stream_write_buffer(
         &mut self,
         file: &mut std::fs::File,
-        start: Value,
-        end: Value,
+        from: usize,
+        to: usize,
         plan: PlainWritePlan,
     ) -> std::result::Result<(), WriteRegionError> {
-        let b = start.integer_value().ok_or_else(|| Fault::Wrong("fixnump", start))?;
-        let e = end.integer_value().ok_or_else(|| Fault::Wrong("fixnump", end))?;
-        let (from, to) = {
-            let text = self.vm.current_text().map_err(Fault::Error)?;
-            if !(1 <= b && b <= e && e <= text.z().map_err(Fault::Error)?) {
-                return Err(Fault::Range(start, end).into());
-            }
-            let from = text.byte_of_char(CharOffset((b - 1) as usize)).map_err(Fault::Error)?.0;
-            let to = text.byte_of_char(CharOffset((e - 1) as usize)).map_err(Fault::Error)?.0;
-            (from, to)
-        };
         let mut at = from;
         let mut scratch = Vec::new();
         let stop = self.native_stop();

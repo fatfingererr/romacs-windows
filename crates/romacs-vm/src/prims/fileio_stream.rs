@@ -16,6 +16,13 @@ pub(crate) enum EolMode {
     Mac,
 }
 
+/// Validated write-region payload prepared before opening or truncating the output file.
+pub(crate) enum PreparedWrite {
+    PlainString { string: Value, eol: EolMode, bom: bool },
+    PlainBuffer { from: usize, to: usize, eol: EolMode, bom: bool },
+    Encoded(Vec<u8>),
+}
+
 /// Auto-vectorized single-pass scan of `bytes` for NUL, CR, and ISO-2022
 /// escape bytes (`0x1B`, `0x0E`, `0x0F`). Stops early once every bit in
 /// `stop_mask` has been observed.

@@ -192,3 +192,33 @@ fn indirect_buffer_edits_lock_the_base_file_as_pinned_gnu() {
     assert_eq!(eval(&mut vm, &source), gnu);
     assert!(std::fs::symlink_metadata(p.with_file_name(".#target")).is_err());
 }
+
+#[test]
+fn write_region_post_lock_buffer_shrink_preserves_file_and_unlocks() {
+    let root = dir("post-lock-shrink");
+    let file = root.join("target");
+    let q = quoted(&file);
+    std::fs::write(&file, b"original-contents-must-survive").unwrap();
+    let mut vm = Vm::new();
+    let form = format!(
+        "(let ((orig-lock (symbol-function 'lock-file))
+               (orig-unlock (symbol-function 'unlock-file))
+               (locked nil)
+               (unlocked nil))
+           (unwind-protect
+               (progn
+                 (fset 'lock-file (lambda (f) (setq locked (cons f locked)) (erase-buffer)))
+                 (fset 'unlock-file (lambda (f) (setq unlocked (cons f unlocked))))
+                 (with-temp-buffer
+                   (insert \"new-content\")
+                   (let ((err (condition-case e
+                                  (progn (write-region 1 (point-max) {q} nil 'silent) 'ok)
+                                (error e))))
+                     (list (car err) (length locked) (length unlocked) (equal locked unlocked)))))
+             (fset 'lock-file orig-lock)
+             (fset 'unlock-file orig-unlock)))"
+    );
+    assert_eq!(eval(&mut vm, &form), "(args-out-of-range 1 1 t)");
+    assert_eq!(std::fs::read(&file).unwrap(), b"original-contents-must-survive");
+    std::fs::remove_dir_all(root).unwrap();
+}

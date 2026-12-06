@@ -717,8 +717,11 @@ fn write_locked(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     let mut saved = r.to_vec();
     match write_file(cx, r) {
         Ok(modtime) => saved.extend([Value::NIL, modtime]),
-        Err(Fault::Signal(condition, data)) => saved.extend([condition, data]),
-        Err(fault) => return Err(fault),
+        Err(fault @ Fault::Claim(..)) => return Err(fault),
+        Err(fault) => {
+            let (condition, data) = cx.fault_to_signal(fault);
+            saved.extend([condition, data]);
+        }
     }
     if auto_saving(cx)?.is_some() { return write_unlocked(cx, Value::NIL, &saved); }
     Ok(Step::Call { f: cx.intern("unlock-file"), args: vec![r[w::LOCKNAME]], then: write_unlocked, saved })
@@ -789,6 +792,8 @@ fn write_file(cx: &mut Leaf<'_>, r: &[Value]) -> Out {
         options.append(true);
     }
     let auto_save_bits = auto_saving(cx)?;
+    // Validate post-lock bounds and prepare payload before opening/truncating.
+    let prepared = cx.fileio_prepare_write(r[w::START], r[w::END], r[w::VAL])?;
     {
         use std::os::unix::fs::OpenOptionsExt as _;
         options.custom_flags(libc::O_NONBLOCK);
@@ -801,7 +806,7 @@ fn write_file(cx: &mut Leaf<'_>, r: &[Value]) -> Out {
         if let Some(offset) = offset {
             file.seek(SeekFrom::Start(offset)).map_err(|e| file_errno(cx, "Setting file position", name, &e))?;
         }
-        cx.fileio_write_region(&mut file, r[w::START], r[w::END], r[w::VAL])?.map_err(|e| file_errno(cx, "Write error", name, &e))?;
+        cx.fileio_emit_prepared(&mut file, prepared)?.map_err(|e| file_errno(cx, "Write error", name, &e))?;
         // fileio.c:5699: inhibit defaults to t. Retry EINTR; EINVAL means
         // this descriptor does not support fsync (e.g. devices and pipes).
         if auto_save_bits.is_none() && var(cx, "write-region-inhibit-fsync")? == Value::NIL {

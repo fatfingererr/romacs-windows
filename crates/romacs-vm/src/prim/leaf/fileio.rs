@@ -490,6 +490,11 @@ impl Leaf<'_> {
         cleared.map_err(Fault::Error)
     }
 
+    /// Convert a primitive [`Fault`] into its Lisp `(condition, data)` signal pair.
+    pub fn fault_to_signal(&mut self, fault: Fault) -> (Value, Value) {
+        self.vm.fault(fault)
+    }
+
     /// GNU `Ffboundp`: the function cell is not void.
     pub fn fboundp(&self, symbol: Value) -> bool {
         self.symbol_function(symbol).is_ok_and(|f| f != Value::NIL)
