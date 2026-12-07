@@ -1,6 +1,6 @@
 //! pulldown-cmark's events as spans by [`Kind`].
 use super::{FrontMatter, Kind};
-use pulldown_cmark::{BrokenLink, CodeBlockKind, CowStr, Event, HeadingLevel, Options, Parser, Tag};
+use pulldown_cmark::{BrokenLink, CodeBlockKind, CowStr, Event, HeadingLevel, LinkType, Options, Parser, Tag};
 use std::ops::Range;
 
 /// KIND over START..END, DEPTH its element's nesting: where spans
@@ -28,6 +28,10 @@ pub(crate) struct Parsed {
     /// Each link's range and destination (empty when its definition is
     /// outside the text).
     pub links: Vec<(Range<usize>, String)>,
+    /// Ascending, disjoint byte ranges of labelled link syntax (opening `[`
+    /// and closing `](dest)` / `][ref]` / `]`) that descriptive link display
+    /// hides.
+    pub link_hide: Vec<Range<usize>>,
 }
 
 /// A code block's text, and the language its fence names (its info
@@ -56,6 +60,9 @@ enum Frame {
     /// `#`s, `*`s, `[`, `](url)`. A link's or image's trailing part is
     /// its destination.
     Around(Kind),
+    /// A link element, recording whether its syntax uses brackets (`[...]`)
+    /// rather than an autolink (`<...>` / bare URL).
+    Link { bracketed: bool },
     /// A fenced code block: fence lines around its text.
     Fenced,
     /// An indented code block: its text alone.
@@ -115,6 +122,7 @@ pub(crate) fn spans_with(text: &str, document_start: bool, known: &dyn Fn(&str) 
     }
     out.tops.dedup();
     out.labels.sort();
+    normalize_ranges(&mut out.link_hide);
     out
 }
 
@@ -175,15 +183,9 @@ fn start(text: &str, tag: &Tag<'_>, range: &Range<usize>, depth: u32, open: &mut
             Frame::Around(kind)
         }
         Tag::Emphasis | Tag::Strong | Tag::Strikethrough | Tag::Link { .. } | Tag::Image { .. } => {
-            let kind = match tag {
-                Tag::Emphasis => Kind::Emphasis,
-                Tag::Strong => Kind::Strong,
-                Tag::Strikethrough => Kind::Strike,
-                Tag::Link { .. } => Kind::Link,
-                _ => Kind::Image,
-            };
+            let (kind, frame) = inline_frame(tag);
             spans.push(element(kind));
-            Frame::Around(kind)
+            frame
         }
         Tag::CodeBlock(kind) => {
             spans.push(code_block(text, kind, range, depth));
@@ -233,6 +235,20 @@ fn start(text: &str, tag: &Tag<'_>, range: &Range<usize>, depth: u32, open: &mut
     }
 }
 
+/// Kind and frame for an inline wrapping tag (`Emphasis`, `Strong`,
+/// `Strikethrough`, `Link`, or `Image`).
+fn inline_frame(tag: &Tag<'_>) -> (Kind, Frame) {
+    match tag {
+        Tag::Emphasis => (Kind::Emphasis, Frame::Around(Kind::Emphasis)),
+        Tag::Strong => (Kind::Strong, Frame::Around(Kind::Strong)),
+        Tag::Strikethrough => (Kind::Strike, Frame::Around(Kind::Strike)),
+        Tag::Link { link_type, .. } => {
+            (Kind::Link, Frame::Link { bracketed: !matches!(link_type, LinkType::Autolink | LinkType::Email) })
+        }
+        _ => (Kind::Image, Frame::Around(Kind::Image)),
+    }
+}
+
 /// A code block's span: a fenced one's through its closing fence's line
 /// break, so a band that extends to the window's edge (`:extend') reaches
 /// it on that line too.
@@ -258,21 +274,8 @@ fn close(text: &str, element: &Open, out: &mut Parsed) {
     let Range { start, end } = element.range.clone();
     let spans = &mut out.spans;
     match element.frame {
-        Frame::Around(kind) => {
-            let trailing = if matches!(kind, Kind::Link | Kind::Image) { Kind::Url } else { Kind::Markup };
-            match element.children {
-                Some((first, last)) => {
-                    markup(spans, start, first);
-                    if trailing == Kind::Url && end - last > 1 {
-                        spans.push(Span { start: last, end, kind: Kind::Url, depth: MARKUP });
-                    } else {
-                        markup(spans, last, end);
-                    }
-                }
-                None if trailing == Kind::Url => spans.push(Span { start, end, kind: Kind::Url, depth: MARKUP }),
-                None => markup(spans, start, end),
-            }
-        }
+        Frame::Around(kind) => close_around(text, kind, false, start, end, element.children, out),
+        Frame::Link { bracketed } => close_around(text, Kind::Link, bracketed, start, end, element.children, out),
         Frame::Fenced => {
             let first_line = line_end(text, start).min(end);
             let (body_start, body_end) = element.children.unwrap_or((first_line, first_line));
@@ -320,6 +323,55 @@ fn markup(spans: &mut Vec<Span>, start: usize, end: usize) {
     if start < end {
         spans.push(Span { start, end, kind: Kind::Markup, depth: MARKUP });
     }
+}
+
+/// Markup and link-hide spans for an `Around` or `Link` element closing over START..END.
+fn close_around(text: &str, kind: Kind, bracketed: bool, start: usize, end: usize, children: Option<(usize, usize)>, out: &mut Parsed) {
+    let trailing = if matches!(kind, Kind::Link | Kind::Image) { Kind::Url } else { Kind::Markup };
+    match children {
+        Some((first, last)) => {
+            markup(&mut out.spans, start, first);
+            if trailing == Kind::Url && end - last > 1 {
+                out.spans.push(Span { start: last, end, kind: Kind::Url, depth: MARKUP });
+            } else {
+                markup(&mut out.spans, last, end);
+            }
+            if kind == Kind::Link && bracketed {
+                record_link_hide(text, start, first, last, end, &mut out.link_hide);
+            }
+        }
+        None if trailing == Kind::Url => out.spans.push(Span { start, end, kind: Kind::Url, depth: MARKUP }),
+        None => markup(&mut out.spans, start, end),
+    }
+}
+
+/// Record a labelled bracketed link's hideable opening `[` byte and closing
+/// suffix (`](dest)`, `][ref]`, or `]`) when the suffix stays on one line.
+fn record_link_hide(text: &str, start: usize, first: usize, last: usize, end: usize, out: &mut Vec<Range<usize>>) {
+    if first < last
+        && text.get(start..).is_some_and(|rest| rest.starts_with('['))
+        && text.get(last..end).is_some_and(|suffix| suffix.starts_with(']') && !suffix.contains('\n'))
+    {
+        out.push(start..(start + 1));
+        out.push(last..end);
+    }
+}
+
+/// Sort RANGES ascending and merge touching or overlapping entries.
+fn normalize_ranges(ranges: &mut Vec<Range<usize>>) {
+    ranges.retain(|r| r.start < r.end);
+    ranges.sort_by_key(|r| (r.start, r.end));
+    let mut merged: Vec<Range<usize>> = Vec::with_capacity(ranges.len());
+    for range in ranges.drain(..) {
+        if let Some(last) = merged.last_mut()
+            && range.start <= last.end
+        {
+            last.end = last.end.max(range.end);
+        } else {
+            merged.push(range);
+        }
+    }
+    *ranges = merged;
 }
 
 /// The `>` markers of a block quote at RANGE, NESTING quotes deep (itself

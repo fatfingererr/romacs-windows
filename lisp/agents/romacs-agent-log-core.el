@@ -580,7 +580,10 @@ end before TEXT."
       ;; The bar opens what its line does.
       (replace-regexp-in-string "^\\(.\\)"
                                 (lambda (match)
-                                  (concat (propertize bar 'romacs-agent-log-full (get-text-property 0 'romacs-agent-log-full match)) match))
+                                  (let ((prefix (propertize bar 'romacs-agent-log-full (get-text-property 0 'romacs-agent-log-full match))))
+                                    (when-let* ((quote (get-text-property 0 'romacs-agent-log-rounds-quote match)))
+                                      (put-text-property 0 (length prefix) 'romacs-agent-log-rounds-quote quote prefix))
+                                    (concat prefix match)))
                                 text t t))))
 
 (defun romacs-agent-log--where (event)

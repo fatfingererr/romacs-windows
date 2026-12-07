@@ -28,9 +28,10 @@
 
 ;;; Code:
 
-(declare-function romacs-markdown--fontify "markdown.rs" (beg end faces &optional from))
+(declare-function romacs-markdown--fontify "markdown.rs" (beg end faces &optional from hide-links))
+(declare-function romacs-markdown--labels "markdown.rs" (beg end))
 (declare-function romacs-markdown--blocks "markdown.rs" (beg end))
-(declare-function romacs-markdown--table-grid "markdown.rs" (source width faces))
+(declare-function romacs-markdown--table-grid "markdown.rs" (source width faces &optional literal labels))
 (declare-function romacs-treesit-code-language-p "romacs-treesit-code" (language))
 (declare-function romacs-treesit-code-mode "romacs-treesit-code" (language))
 (declare-function romacs-markdown--block-at "markdown.rs" (pos))
@@ -147,6 +148,73 @@ Where elements nest, the inner one's face comes first in the text's
                 :value-type (choice face (const :tag "None" nil)))
   :group 'romacs-markdown)
 
+(defvar-local romacs-markdown--link-display-managed nil
+  "Non-nil in buffers whose link display follows
+`romacs-markdown-link-descriptive'.")
+
+(defvar romacs-markdown-link-display-hook nil
+  "Normal hook run after `romacs-markdown-link-descriptive' is applied
+to the current buffer.")
+
+(defvar romacs-markdown-link-descriptive)
+
+(defun romacs-markdown--apply-link-display ()
+  "Sync `buffer-invisibility-spec' with `romacs-markdown-link-descriptive'."
+  (remove-from-invisibility-spec 'romacs-markdown-link)
+  (when romacs-markdown-link-descriptive
+    (add-to-invisibility-spec 'romacs-markdown-link))
+  (run-hooks 'romacs-markdown-link-display-hook))
+
+(defun romacs-markdown--set-link-display (symbol value &optional local)
+  "Set SYMBOL to VALUE and refresh buffers managed by
+`romacs-markdown-setup-link-display'.  When LOCAL is non-nil, set
+SYMBOL buffer-locally and refresh only the current buffer."
+  (if local
+      (progn
+        (set (make-local-variable symbol) value)
+        (when romacs-markdown--link-display-managed
+          (romacs-markdown--apply-link-display)))
+    (set-default symbol value)
+    (dolist (buffer (buffer-list))
+      (with-current-buffer buffer
+        (when (and romacs-markdown--link-display-managed
+                   (not (local-variable-p symbol)))
+          (romacs-markdown--apply-link-display))))))
+
+(defcustom romacs-markdown-link-descriptive t
+  "When non-nil, show labelled Markdown links as their description alone.
+For `[desc](dest)', `[desc][ref]', and shortcut `[desc]', the brackets
+and destination carry `invisible' value `romacs-markdown-link', hidden
+in buffers configured with `romacs-markdown-setup-link-display'.
+Autolinks, empty-label links, link reference definitions, and images
+stay visible.  Use `romacs-markdown-toggle-link-display' to toggle in
+one buffer."
+  :type 'boolean
+  :safe #'booleanp
+  :set #'romacs-markdown--set-link-display
+  :group 'romacs-markdown)
+
+(defun romacs-markdown-setup-link-display ()
+  "Manage `romacs-markdown-link' invisibility in the current buffer
+according to `romacs-markdown-link-descriptive'."
+  (setq-local romacs-markdown--link-display-managed t)
+  (add-hook 'hack-local-variables-hook #'romacs-markdown--apply-link-display nil t)
+  (romacs-markdown--apply-link-display))
+
+(defun romacs-markdown--link-display-managed-p (_symbol buffer)
+  "Return non-nil when BUFFER manages descriptive Markdown links."
+  (buffer-local-value 'romacs-markdown--link-display-managed buffer))
+
+(defun romacs-markdown-toggle-link-display ()
+  "Toggle descriptive or literal display of Markdown links in this buffer."
+  (interactive)
+  (setq-local romacs-markdown-link-descriptive (not romacs-markdown-link-descriptive))
+  (romacs-markdown--apply-link-display)
+  (message "Markdown links: %s" (if romacs-markdown-link-descriptive "descriptive" "literal")))
+
+(put 'romacs-markdown-toggle-link-display 'completion-predicate
+     #'romacs-markdown--link-display-managed-p)
+
 (defcustom romacs-markdown-code-languages
   '(("rs" . rust) ("py" . python) ("python3" . python) ("sh" . bash) ("shell" . bash)
     ("zsh" . bash) ("console" . bash) ("js" . javascript) ("jsx" . javascript)
@@ -210,18 +278,20 @@ text has changed from since it was last coloured."
 
 (defun romacs-markdown-fontify-region (beg end &optional from hide)
   "Face BEG..END of the current buffer as one Markdown document, in place.
-Only `face' changes, and no undo is recorded.  With FROM, a position or
-a marker, the text before FROM has not changed since the last call on
-this region: the blocks from the one before FROM's are refaced, the
-others are left as they are.  Code blocks are coloured as their
-language.  With HIDE, `romacs-markdown-hide-markup' hides the marks, in
-what FROM or a changed face leaves to hide or show; HIDE a position or
-a marker stands for FROM in that alone.  Return the position the faces
-were rewritten from: the start of a top-level block, from which the
-region may be read again as a document of its own."
+Only `face' changes unless HIDE is non-nil, and no undo is recorded.
+With FROM, a position or a marker, the text before FROM has not changed
+since the last call on this region: the blocks from the one before FROM's
+are refaced, the others are left as they are.  Code blocks are coloured
+as their language.  With HIDE, labelled link syntax is marked with
+`romacs-markdown-link' invisibility and `romacs-markdown-hide-markup'
+hides inline marks in what FROM or a changed face leaves to hide or show;
+HIDE a position or a marker stands for FROM in that alone.  Return the
+position the faces were rewritten from: the start of a top-level block,
+from which the region may be read again as a document of its own."
   (with-silent-modifications
     (pcase-let* ((from (if (markerp from) (marker-position from) from))
-                 (`(,start ,changed . ,codes) (romacs-markdown--fontify beg end romacs-markdown-faces from)))
+                 (`(,start ,changed . ,codes)
+                  (romacs-markdown--fontify beg end romacs-markdown-faces from (and hide t))))
       (romacs-markdown--colour-codes codes)
       ;; What hides a character is its face and itself: those before are as
       ;; they were.  A language's colours are no marks.
@@ -252,6 +322,17 @@ of it; what is as it should be is not written."
       (when (and hidden (< shown end))
         (remove-text-properties shown end '(invisible nil))))))
 
+(defun romacs-markdown-clear-link-invisibility (beg end)
+  "Remove `romacs-markdown-link' invisibility in BEG..END without
+touching other `invisible' values."
+  (with-silent-modifications
+    (let ((at beg))
+      (while (< at end)
+        (let ((next (next-single-property-change at 'invisible nil end)))
+          (when (eq (get-text-property at 'invisible) 'romacs-markdown-link)
+            (remove-text-properties at next '(invisible nil)))
+          (setq at next))))))
+
 (defun romacs-markdown-hide-markup (beg end)
   "Make invisible, as `romacs-markdown-markup', the marks BEG..END is
 written with around inline elements and before headings (`**', `_',
@@ -259,9 +340,11 @@ written with around inline elements and before headings (`**', `_',
 the text reads as it renders.  Only those characters are hidden, never
 a line break or another element's syntax nested in them (a quote's `>',
 a link's brackets); marks of blocks (fences, quotes, tables) stay, as
-structure.  A mark hidden before that is a mark no more shows again;
-text another property makes invisible is left alone.  A buffer hides
-them while its `buffer-invisibility-spec' has `romacs-markdown-markup'."
+structure.  Link brackets and destinations carry their own
+`romacs-markdown-link' invisibility from `romacs-markdown-fontify-region'.
+A mark hidden before that is a mark no more shows again; text another
+property makes invisible is left alone.  A buffer hides them while its
+`buffer-invisibility-spec' has `romacs-markdown-markup'."
   (let ((markup (alist-get 'markup romacs-markdown-faces))
         (hidden (romacs-markdown--hidden-faces)))
     (with-silent-modifications
@@ -278,18 +361,25 @@ them while its `buffer-invisibility-spec' has `romacs-markdown-markup'."
 
 (defun romacs-markdown-plain-string (text)
   "TEXT, a line of Markdown, faced and without the marks
-`romacs-markdown-hide-markup' hides: as it reads rendered."
-  (with-temp-buffer
-    (insert text)
-    (romacs-markdown-fontify-region (point-min) (point-max))
-    (romacs-markdown-hide-markup (point-min) (point-max))
-    (let ((at (point-min)) (parts nil))
-      (while (< at (point-max))
-        (let ((next (next-single-property-change at 'invisible nil (point-max))))
-          (unless (eq (get-text-property at 'invisible) 'romacs-markdown-markup)
-            (push (buffer-substring at next) parts))
-          (setq at next)))
-      (apply #'concat (nreverse parts)))))
+`romacs-markdown-hide-markup' hides (including link destinations when
+`romacs-markdown-link-descriptive' is non-nil): as it reads rendered."
+  (let ((descriptive romacs-markdown-link-descriptive))
+    (with-temp-buffer
+      (insert text)
+      (romacs-markdown-fontify-region (point-min) (point-max) nil t)
+      (unless descriptive
+        (romacs-markdown-clear-link-invisibility (point-min) (point-max)))
+      (let ((at (point-min))
+            (drop (if descriptive
+                      '(romacs-markdown-markup romacs-markdown-link)
+                    '(romacs-markdown-markup)))
+            (parts nil))
+        (while (< at (point-max))
+          (let ((next (next-single-property-change at 'invisible nil (point-max))))
+            (unless (memq (get-text-property at 'invisible) drop)
+              (push (buffer-substring at next) parts))
+            (setq at next)))
+        (apply #'concat (nreverse parts))))))
 
 (defun romacs-markdown-blocks (beg end)
   "The blocks of BEG..END of the current buffer, one Markdown document.
@@ -411,13 +501,21 @@ aliases and autoloads, else `fundamental-mode'."
     (romacs-markdown-fontify-region (point-min) (point-max))
     (buffer-string)))
 
-(defun romacs-markdown-table-grid (source width &optional natural)
+(defun romacs-markdown-labels (beg end)
+  "Return normalized link reference definition labels in BEG..END."
+  (romacs-markdown--labels beg end))
+
+(defun romacs-markdown-table-grid (source width &optional natural labels)
   "SOURCE, a pipe table, as a grid at most WIDTH columns wide, faced.
 Columns share the width by what they hold and cells wrap at spaces; a
 table too wide for its narrowest columns is drawn as panels of columns,
-each with its header.  With NATURAL, return (GRID . NATURAL-WIDTH).
-Nil when SOURCE holds no table."
-  (let ((grid (romacs-markdown--table-grid source width romacs-markdown-faces)))
+each with its header.  Labelled links render descriptively while
+`romacs-markdown-link-descriptive' is non-nil; LABELS lists normalized
+reference labels defined outside SOURCE.  With NATURAL, return
+\(GRID . NATURAL-WIDTH).  Nil when SOURCE holds no table."
+  (let ((grid (romacs-markdown--table-grid source width romacs-markdown-faces
+                                           (not romacs-markdown-link-descriptive)
+                                           labels)))
     (if natural grid (car grid))))
 
 (provide 'romacs-markdown)

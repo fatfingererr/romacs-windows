@@ -33,14 +33,17 @@
 less a margin."
   (max 20 (- (romacs-agent-log-tables--window-width) 2)))
 
-(defun romacs-agent-log-tables--grid (source width)
-  "Draw SOURCE at WIDTH, keeping the source and (NATURAL . SQUEEZED).
+(defun romacs-agent-log-tables--grid (source width &optional labels)
+  "Draw SOURCE at WIDTH with external reference LABELS, keeping the
+source, (NATURAL . SQUEEZED), length, descriptive-link mode, and LABELS.
 SQUEEZED is the drawn width when the grid needs more room."
-  (when-let* ((rendered (romacs-markdown-table-grid source width t))
+  (when-let* ((rendered (romacs-markdown-table-grid source width t labels))
               (grid (car rendered))
               (natural (cdr rendered)))
     (unless (string-suffix-p "\n" source) (setq grid (string-remove-suffix "\n" grid)))
-    (propertize grid 'romacs-agent-log-table (list source (cons natural (and (< width natural) width)) (length grid)))))
+    (propertize grid 'romacs-agent-log-table
+                (list source (cons natural (and (< width natural) width))
+                      (length grid) romacs-markdown-link-descriptive labels))))
 
 (defconst romacs-agent-log-tables--drawn
   '(face invisible display fontified composition romacs-agent-log-table)
@@ -92,11 +95,14 @@ drawn ends, if any."
                                           (and (eq (car block) 'table) (eql (plist-get (nthcdr 3 block) :depth) 0)
                                                (or (not closed) (romacs-agent-log-tables--ended-p (nth 2 block) end))))
                                         (romacs-markdown-blocks start end))))
-    (let ((width (romacs-agent-log-tables--width)) last)
+    (let ((width (romacs-agent-log-tables--width))
+          (labels (and (save-excursion (goto-char start) (search-forward "]:" end t))
+                       (romacs-markdown-labels start end)))
+          last)
       ;; From the last, so the places of those before stay.
       (pcase-dolist (`(,_ ,beg ,stop . ,_) (reverse tables))
         (when-let* (((not (get-text-property beg 'romacs-agent-log-table)))
-                    (grid (romacs-agent-log-tables--grid (buffer-substring-no-properties beg stop) width)))
+                    (grid (romacs-agent-log-tables--grid (buffer-substring-no-properties beg stop) width labels)))
           (let ((length (romacs-agent-log-tables--put beg stop grid)))
             (setq last (or last (+ beg length))))))
       last)))
@@ -112,10 +118,11 @@ drawn ends, if any."
                   at))
            (end (next-single-property-change at 'romacs-agent-log-table nil romacs-agent-log--end))
            (state (nth 1 table))
-           (needs (if (consp state)
-                      (if (cdr state) (/= width (cdr state)) (< width (car state)))
-                    (/= width state))))
-      (if-let* ((needs) (grid (romacs-agent-log-tables--grid (car table) width)))
+           (needs (or (not (eq (nth 3 table) romacs-markdown-link-descriptive))
+                      (if (consp state)
+                          (if (cdr state) (/= width (cdr state)) (< width (car state)))
+                        (/= width state)))))
+      (if-let* ((needs) (grid (romacs-agent-log-tables--grid (car table) width (nth 4 table))))
           (+ beg (romacs-agent-log-tables--put beg end grid))
         end))))
 
@@ -206,13 +213,26 @@ drawn ends, if any."
           (romacs-agent-log-tables--schedule)
           (setq romacs-agent-log-tables--target width))))))
 
+(defun romacs-agent-log-tables-refresh ()
+  "Redraw rendered tables in the current chat after link display changes."
+  (when romacs-agent-log--end
+    (romacs-agent-log-tables--cancel)
+    (setq romacs-agent-log-tables--target nil)
+    (if (get-buffer-window-list nil nil 'visible)
+        (romacs-agent-log-tables-refit)
+      (save-restriction
+        (widen)
+        (romacs-agent-log-tables--refit-range
+         (cons (point-min) romacs-agent-log--end)
+         (romacs-agent-log-tables--width))))))
+
 (defun romacs-agent-log-tables-source (text)
   "Restore complete grids in TEXT to their original Markdown.
 A selection covering only part of a grid keeps the selected characters."
   (let ((at 0) (start 0) pieces)
     (while (setq at (text-property-not-all start (length text) 'romacs-agent-log-table nil text))
       (let ((end (next-single-property-change at 'romacs-agent-log-table text (length text))))
-        (pcase-let ((`(,source ,_ ,length) (get-text-property at 'romacs-agent-log-table text)))
+        (pcase-let ((`(,source ,_ ,length . ,_) (get-text-property at 'romacs-agent-log-table text)))
           (push (substring text start at) pieces)
           (push (if (= (- end at) length) source (substring text at end)) pieces))
         (setq start end)))
@@ -225,7 +245,7 @@ has moved to.  A reply about to be read whole is read as Markdown only."
   (let ((end (copy-marker end t)) (at start))
     (unwind-protect
         (while (and (< at end) (setq at (text-property-not-all at end 'romacs-agent-log-table nil)))
-          (pcase-let* ((`(,source ,_ ,length) (get-text-property at 'romacs-agent-log-table))
+          (pcase-let* ((`(,source ,_ ,length . ,_) (get-text-property at 'romacs-agent-log-table))
                        (stop (next-single-property-change at 'romacs-agent-log-table nil end)))
             (setq at (if (= (- stop at) length) (+ at (romacs-agent-log-tables--put at stop source)) stop))))
       (setq at (marker-position end))

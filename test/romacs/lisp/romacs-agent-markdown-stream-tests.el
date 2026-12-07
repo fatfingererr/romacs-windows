@@ -16,8 +16,7 @@ only until it ends.  Its text is sealed, as the transcript holds it."
     (unwind-protect
         (let ((inhibit-read-only t))
           (insert (romacs-agent-log--sealed text))
-          (romacs-markdown-fontify-region (point-min) (point-max))
-          (romacs-markdown-hide-markup (point-min) (point-max))
+          (romacs-markdown-fontify-region (point-min) (point-max) nil t)
           (unless (romacs-agent-log-faces--defines-p (point-min) (point-max))
             (romacs-agent-log-tables-draw (point-min) (point-max) t))
           (buffer-string))
