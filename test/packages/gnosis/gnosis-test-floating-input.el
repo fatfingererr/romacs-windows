@@ -73,5 +73,44 @@
                          "#d4d4d4")))
       (when saved (face-spec-set 'gnosis-face-header-count saved 'face-defface-spec)))))
 
+(ert-deftest gnosis-test-header-total-clears-contrast-under-inactive-pane-dim ()
+  "Derived `gnosis-face-header-total' clears 4.5:1 on active, dimmed, mid-gray, and customized dim."
+  (let* ((frame-bg "#eff1f5")
+         (act-bg "#e6e9ef")
+         (inact-bg "#dce0e8")
+         (tot (gnosis-review--header-total-color "#9ca0b0" act-bg inact-bg frame-bg 0.12))
+         (eff-fg (gnosis-review--blend-linear tot frame-bg 0.12))
+         (eff-bg (gnosis-review--blend-linear inact-bg frame-bg 0.12)))
+    (should (>= (romacs-color-contrast tot act-bg) 4.5))
+    (should (>= (romacs-color-contrast eff-fg eff-bg) 4.5)))
+  ;; S5: mid-gray #b0b0b0 picks dark endpoint (>= 4.5:1) instead of white (2.02:1).
+  (let* ((mid "#b0b0b0")
+         (tot (gnosis-review--header-total-color "#888888" mid mid mid 0.12))
+         (eff-fg (gnosis-review--blend-linear tot mid 0.12)))
+    (should (>= (romacs-color-contrast tot mid) 4.5))
+    (should (>= (romacs-color-contrast eff-fg mid) 4.5)))
+  ;; S4: customizing `romacs-pane-dim' from 0.12 to 0.15 automatically re-derives header total.
+  (let ((saved-dim romacs-pane-dim)
+        (saved-last romacs-chrome--last-dim)
+        (saved-tot (get 'gnosis-face-header-total 'face-defface-spec))
+        (saved-cnt (get 'gnosis-face-header-count 'face-defface-spec)))
+    (unwind-protect
+        (cl-letf (((symbol-function 'face-foreground)
+                   (lambda (face &rest _) (pcase face ('default "#4c4f69") ('shadow "#9ca0b0"))))
+                  ((symbol-function 'face-background)
+                   (lambda (face &rest _) (pcase face ('default "#eff1f5") (_ "#e6e9ef")))))
+          (customize-set-variable 'romacs-pane-dim 0.12)
+          (let ((at-12 (plist-get (cdar (get 'gnosis-face-header-total 'face-defface-spec)) :foreground)))
+            (customize-set-variable 'romacs-pane-dim 0.15)
+            (let* ((at-15 (plist-get (cdar (get 'gnosis-face-header-total 'face-defface-spec)) :foreground))
+                   (eff-fg (gnosis-review--blend-linear at-15 "#eff1f5" 0.15))
+                   (eff-bg (gnosis-review--blend-linear "#e6e9ef" "#eff1f5" 0.15)))
+              (should-not (equal at-12 at-15))
+              (should (>= (romacs-color-contrast eff-fg eff-bg) 4.5)))))
+      (setq romacs-pane-dim saved-dim
+            romacs-chrome--last-dim saved-last)
+      (when saved-tot (face-spec-set 'gnosis-face-header-total saved-tot 'face-defface-spec))
+      (when saved-cnt (face-spec-set 'gnosis-face-header-count saved-cnt 'face-defface-spec)))))
+
 (provide 'gnosis-test-floating-input)
 ;;; gnosis-test-floating-input.el ends here

@@ -359,18 +359,19 @@ Separate command from `romacs-input-cancel' so key hints show `ESC cancel'."
     (add-hook 'input-method-activate-hook #'romacs-input--read-im-activated nil t)
     (add-hook 'input-method-deactivate-hook #'romacs-input--read-im-deactivated nil t)))
 
-(defun romacs-input--apply-root-cursor (state)
-  "Apply a legible `cursor-color' to STATE's root frame while STATE runs."
-  (romacs-input--claim-root-cursor (romacs-input--read-root state) state))
+(defun romacs-input--read-refresh-cursors (&rest _)
+  "Refresh child-frame `cursor-color' on active floating reads after face changes."
+  (when-let* ((cursor (romacs-input--cursor-color)))
+    (dolist (state romacs-input--active-reads)
+      (let ((frame (romacs-input--read-frame state)))
+        (when (frame-live-p frame)
+          (set-frame-parameter frame 'cursor-color cursor))))))
 
-(defun romacs-input--restore-root-cursor (state)
-  "Restore STATE's root frame `cursor-color' once no owner uses that root."
-  (romacs-input--release-root-cursor (romacs-input--read-root state) state))
+(add-hook 'romacs-chrome-faces-functions #'romacs-input--read-refresh-cursors 10)
 
 (defun romacs-input--read-teardown (state)
   "Clean up STATE's timer, hooks, child frame, buffer, and conditional focus."
   (setq romacs-input--active-reads (delq state romacs-input--active-reads))
-  (romacs-input--restore-root-cursor state)
   (when (timerp (romacs-input--read-cancel-timer state))
     (cancel-timer (romacs-input--read-cancel-timer state))
     (setf (romacs-input--read-cancel-timer state) nil))
@@ -391,14 +392,15 @@ Separate command from `romacs-input-cancel' so key hints show `ESC cancel'."
   (push state romacs-input--active-reads)
   (unwind-protect
       (progn
-        (romacs-input--apply-root-cursor state)
         (romacs-input--read-setup-buffer state initial method)
         (romacs-input--read-hooks t (romacs-input--read-owner state))
         (let ((frame (romacs-input--read-fit state t)))
           (unless frame (user-error "Cannot show floating input"))
           (select-frame-set-input-focus frame)
           (select-window (frame-root-window frame))
-          (recursive-edit)
+          (let ((romacs-status-bar-ignore-recursive-depth
+                 (1+ romacs-status-bar-ignore-recursive-depth)))
+            (recursive-edit))
           (unless (romacs-input--read-submitted state)
             (signal 'quit nil))
           (romacs-input--read-result state)))

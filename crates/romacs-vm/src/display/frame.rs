@@ -367,11 +367,11 @@ impl Vm {
         let selection = self.frame_parameter_of(frame, "romacs-layer-selection")?
             .and_then(|v| v.integer_value()).and_then(|row| u32::try_from(row).ok());
         let shadow = self.frame_parameter_of(frame, "romacs-layer-shadow")?.is_some_and(|v| v != Value::NIL);
-        // A hairline in a face's foreground, glass or not: an error toast's.
         let outline = match self.frame_parameter_of(frame, "romacs-layer-outline-face")?.and_then(|v| self.symbol_name_of(v)) {
             Some(face) if face != "nil" => Some(self.display_face(&face)?.foreground),
             _ => None,
         };
+        let cursor_color = self.frame_colour_parameter(frame, "cursor-color")?;
         let mut windows = self.snapshot_leaves(self.leaf_ids(root)?, false)?;
         // The hosted mini-window is placed in the top-level frame; drawn in this one.
         if hosts {
@@ -392,7 +392,7 @@ impl Vm {
         Ok(Some(romacs_layout_input::ChildFrameSnapshot {
             id, x, y, width, height, border, border_color,
             background, background_alpha, windows,
-            selection, radius, glow, shadow, outline,
+            selection, radius, glow, shadow, outline, cursor_color,
         }))
     }
     /// The exact list returned by the family setter, held in a lazy traced slot.

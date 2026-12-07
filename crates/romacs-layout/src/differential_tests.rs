@@ -192,7 +192,7 @@ fn generated_windows_in_a_glass_layer_lay_out_as_whole() {
         let (width, height) = (window.width + left + right + 20, window.height + 20);
         let layer = romacs_layout_input::ChildFrameSnapshot { id: 3, x: 0, y: 0, width, height, border: 10, border_color: [0; 3], background: [20; 3],
             background_alpha: 1.0, windows: vec![PlacedWindowSnapshot { buffer_id: None, x: 10 + left, y: 10, snapshot: window }],
-            selection: None, radius: 8, glow: None, shadow: false, outline: None };
+            selection: None, radius: 8, glow: None, shadow: false, outline: None, cursor_color: None };
         let mut root = frame(vec![snapshot(&mut rng, 1)]);
         root.children = vec![layer];
         engine.layout_children(&root, seed, None).unwrap();

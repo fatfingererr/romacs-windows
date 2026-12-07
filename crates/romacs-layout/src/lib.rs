@@ -942,8 +942,8 @@ fn layout_child(snapshot: &FrameSnapshot, child: &ChildFrameSnapshot, presentati
         width: child.width, height: child.height, windows: child.windows.clone(), background_alpha: child.background_alpha, children: vec![], tab_bar: None, chrome: Default::default(), status_bar: None,
         no_font: snapshot.no_font.clone(),
     };
-    let cursor = cursor.filter(|(id, _)| child.windows.iter().any(|w| w.snapshot.id == *id));
-    // A glass layer's border is unpainted padding its windows' ink may reach into.
+    let cursor = cursor.filter(|(id, _)| child.windows.iter().any(|w| w.snapshot.id == *id))
+        .map(|(id, root)| (id, child.cursor_color.map(color).unwrap_or(root)));
     let padding = if child.radius > 0 { child.border } else { 0 };
     let ((mut frame, _), ends) = layout_frame_inner(&frame_snapshot, presentation, cursor, padding, store)?;
     frame.background = color(child.background);

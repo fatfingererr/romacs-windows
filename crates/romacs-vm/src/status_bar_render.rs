@@ -227,11 +227,18 @@ impl Vm {
         Ok(())
     }
 
+    #[inline] pub(super) fn effective_recursive_depth(&mut self) -> usize {
+        let raw = self.known_var(Known::RomacsCommandLoopLevel).integer_value().map_or(0, |n| n.max(0) as usize);
+        let ignored = self.names.get("romacs-status-bar-ignore-recursive-depth")
+            .and_then(|&slot| self.var(slot).integer_value()).map_or(0, |n| n.max(0) as usize);
+        raw.saturating_sub(ignored)
+    }
+
     fn bar_facts_fast(&mut self, owner: Value, buf: Value, text_height: u32, need_pos: bool, need_sel: bool) -> Result<Facts> {
         let modified = self.buffer_state(buf)?.modified();
         let (read_only, line_numbers, size) = (self.bar_known_on(Known::BufferReadOnly, buf)?, self.bar_known_on(Known::DisplayLineNumbers, buf)?, self.bar_known_on(Known::SizeIndicationMode, buf)?);
         let (kbd_macro, overwrite) = (self.bar_known_on(Known::DefiningKbdMacro, buf)?, self.bar_known_on(Known::OverwriteMode, buf)?);
-        let recursive = self.known_var(Known::RomacsCommandLoopLevel).integer_value().map_or(0, |n| n.max(0) as usize);
+        let recursive = self.effective_recursive_depth();
         let start_pos = self.marker_position_value(self.window(owner)?.start)?.integer_value().unwrap_or(1) as usize;
         let point_pos = if self.window(owner)?.buffer != buf {
             match self.object(buf)? { Object::Buffer(b) => b.char_of_byte(b.point)?.0 + 1, Object::ByteBuffer(b) => b.point.0 + 1, _ => 1 }
@@ -474,7 +481,7 @@ impl Vm {
                         o.pill = faces.pill(self, ft, "romacs-mode-line-state-pill", Some("romacs-mode-line-state-pill"), None, false);
                         if facts.kbd_macro { o.push_plain(&format!(" {} ", icons[ICON_RECORD]), f); }
                         if facts.overwrite { o.push_plain(&format!(" {} ", icons[ICON_OVERWRITE]), f); }
-                        if facts.recursive > 0 { o.push_plain(&if facts.recursive > 5 { "...".into() } else { format!("{}{}", "[".repeat(facts.recursive), "]".repeat(facts.recursive)) }, f); }
+                        if facts.recursive > 0 { o.push_plain(&if facts.recursive > 5 { " ... ".into() } else { format!(" {}{} ", "[".repeat(facts.recursive), "]".repeat(facts.recursive)) }, f); }
                     }
                     Builtin::Position => {
                         let f = faces.resolve(self, self.face_table(table), "romacs-mode-line-dim");

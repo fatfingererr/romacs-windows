@@ -235,10 +235,10 @@ pub struct ChildFrameSnapshot {
     pub radius: u32,
     pub glow: Option<[u8; 3]>,
     pub shadow: bool,
-    /// A 1px hairline round it in this colour, drawn even on a glowing
-    /// layer: the foreground of the face its `romacs-layer-outline-face'
-    /// parameter names (an error toast's).
+    /// A 1px hairline in the foreground of `romacs-layer-outline-face'.
     pub outline: Option<[u8; 3]>,
+    /// The child frame's own `cursor-color' parameter, or None for root's.
+    pub cursor_color: Option<[u8; 3]>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

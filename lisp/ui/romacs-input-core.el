@@ -338,9 +338,6 @@ Returns non-nil when RETURN-FOCUS is set or SELECTED-FRAME is INPUT-FRAME."
 
 ;;; Frame parameters & helpers
 
-(defvar romacs-input--saved-cursors nil
-  "Alist of (ROOT ORIG APPLIED . CLAIMS) for elevated root `cursor-color'.")
-
 (defun romacs-input--cursor-color ()
   "Return a legible cursor hex color against `romacs-input-surface', or nil."
   (when-let* ((surface (face-background 'romacs-input-surface nil t))
@@ -351,29 +348,6 @@ Returns non-nil when RETURN-FOCUS is set or SELECTED-FRAME is INPUT-FRAME."
           chex
         (or (romacs-color-hex (face-foreground 'romacs-input-badge nil t))
             (romacs-color-hex (face-foreground 'romacs-input-surface nil t)))))))
-
-(defun romacs-input--claim-root-cursor (root owner)
-  "Elevate ROOT's `cursor-color' for OWNER so child-frame carets stay legible."
-  (when (frame-live-p root)
-    (let ((entry (assq root romacs-input--saved-cursors)))
-      (if entry
-          (cl-pushnew owner (cdddr entry) :test #'eq)
-        (let ((cursor (romacs-input--cursor-color))
-              (orig (frame-parameter root 'cursor-color)))
-          (when (and cursor orig (not (equal orig cursor)))
-            (push (cons root (cons orig (cons cursor (list owner))))
-                  romacs-input--saved-cursors)
-            (set-frame-parameter root 'cursor-color cursor)))))))
-
-(defun romacs-input--release-root-cursor (root owner)
-  "Release OWNER's `cursor-color' claim on ROOT, restoring when last leaves."
-  (when-let* ((entry (and root (assq root romacs-input--saved-cursors))))
-    (setf (cdddr entry) (delq owner (cdddr entry)))
-    (unless (cdddr entry)
-      (setq romacs-input--saved-cursors (delq entry romacs-input--saved-cursors))
-      (when (and (frame-live-p root)
-                 (equal (frame-parameter root 'cursor-color) (caddr entry)))
-        (set-frame-parameter root 'cursor-color (cadr entry))))))
 
 (defun romacs-input--frame-parameters (&optional rim)
   "Child-frame parameters for an open focusable floating input with RIM."

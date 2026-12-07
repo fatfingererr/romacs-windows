@@ -495,17 +495,19 @@ mod frame_tests {
         let painted = super::frame(&mut vm, false, 1200, 800).unwrap();
         assert!(super::frames_alike(&painted.snapshot, &painted.snapshot.clone()));
         let changes: [fn(&mut romacs_layout_input::FrameChrome); 5] = [
-            |c| c.cursor = Some([1, 2, 3]),
-            |c| c.radius += 1,
-            |c| c.dim += 0.01,
-            |c| c.style.band_radius += 1.0,
-            |c| c.style.layer_radius += 1.0,
+            |c| c.cursor = Some([1, 2, 3]), |c| c.radius += 1, |c| c.dim += 0.01,
+            |c| c.style.band_radius += 1.0, |c| c.style.layer_radius += 1.0,
         ];
         for change in changes {
             let mut other = (*painted.snapshot).clone();
             change(&mut other.chrome);
             assert!(!super::frames_alike(&painted.snapshot, &other));
         }
+        vm.eval_source("(let ((r (selected-frame))) (setq c (romacs--create-frame `((parent-frame . ,r) (cursor-color . \"#dc8a78\") (width . 30) (height . 2) (left . 10) (top . 10)))) (select-frame c))").unwrap();
+        let before = super::frame(&mut vm, false, 1200, 800).unwrap();
+        vm.eval_source("(modify-frame-parameters c '((cursor-color . \"#8839ef\")))").unwrap();
+        let after = super::frame(&mut vm, false, 1200, 800).unwrap();
+        assert!(!super::frames_alike(&before.snapshot, &after.snapshot));
     }
 
     /// A frame differing only in its status bar (the global mode line) or
@@ -595,7 +597,7 @@ pub(crate) fn frames_alike(a: &romacs_layout_input::FrameSnapshot, b: &romacs_la
         && a.children.len() == b.children.len()
         && a.children.iter().zip(&b.children).all(|(a, b)| (a.id, a.x, a.y, a.width, a.height, a.border, a.border_color, a.background, a.background_alpha, a.radius)
             == (b.id, b.x, b.y, b.width, b.height, b.border, b.border_color, b.background, b.background_alpha, b.radius)
-            && a.selection == b.selection && windows_alike(&a.windows, &b.windows))
+            && a.selection == b.selection && a.cursor_color == b.cursor_color && windows_alike(&a.windows, &b.windows))
 }
 
 fn paints_alike(a: &romacs_layout_input::WindowSnapshot, b: &romacs_layout_input::WindowSnapshot) -> bool {

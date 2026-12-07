@@ -20,7 +20,7 @@ fn name_hash(name: Option<&str>) -> u64 {
 #[derive(Clone, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub(crate) struct BarKey {
     epoch: u64, collections: u64, pub(super) faces: (u64, u64), columns: usize, focused: bool,
-    minibuffer: (u64, u64, u64),
+    minibuffer: (u64, u64, u64), recursive: usize,
     line: LineKey,
 }
 
@@ -38,6 +38,7 @@ impl BarKey {
         self.epoch == other.epoch && self.collections == other.collections
             && self.faces == other.faces && self.columns == other.columns
             && self.focused == other.focused && self.minibuffer == other.minibuffer
+            && self.recursive == other.recursive
             && a.id == b.id && a.buffer == b.buffer && a.name_hash == b.name_hash
             && a.format == b.format && a.modiff == b.modiff && a.modified == b.modified
             && a.mark_active == b.mark_active && a.size == b.size && a.accessible == b.accessible
@@ -193,11 +194,12 @@ impl Vm {
         let table = self.window_faces(owner)?;
         let level = self.known_slot(Known::RomacsMinibufLevel);
         let origin = self.known_slot(Known::RomacsMinibufSelectedWindow);
+        let recursive = self.effective_recursive_depth();
         let key = BarKey {
             epoch: self.display_state.mode_line_epoch, collections: self.gc.stats.collections,
             faces: (self.display_state.face_revision, table.id()), columns, focused,
             minibuffer: (self.variable_value(level)?.0, self.variable_value(origin)?.0, self.selected_window_value()?.0),
-            line,
+            recursive, line,
         };
         Ok((key, table))
     }
