@@ -23,21 +23,18 @@
 (require 'romacs-agent-store)
 
 (defun romacs-agent-events--db ()
-  "The store, opened to read, when it holds imported records; else nil."
-  (when-let* ((db (romacs-agent-store--open))
-              ((sqlite-select db "select 1 from sqlite_master where type = 'table' and name = 'imported'")))
-    db))
-
-(defvar romacs-agent-events--imported (make-hash-table :test #'equal)
-  "Each session id known imported, by this process: once it is, it stays.")
+  "The store, opened to read, when it holds imported records; else nil.
+Whether it does is asked once for each version of its files
+\(`romacs-agent-store--ids-in')."
+  (and (romacs-agent-store--ids-in 'imported) (romacs-agent-store--open)))
 
 (defun romacs-agent-events-p (session)
-  "Whether SESSION's records are read from SQLite: it has been imported."
-  (let ((id (romacs-agent-id session)))
-    (or (gethash id romacs-agent-events--imported)
-        (when-let* ((db (romacs-agent-events--db))
-                    ((sqlite-select db "select 1 from imported where session = ?" (list id))))
-          (puthash id t romacs-agent-events--imported)))))
+  "Whether SESSION's records are read from SQLite: it has been imported.
+The sessions imported are read once for each version of the store's
+files (`romacs-agent-store--ids-in'): one not among them asks no query,
+and a store replaced or gone is asked anew."
+  (when-let* ((ids (romacs-agent-store--ids-in 'imported)))
+    (and (gethash (romacs-agent-id session) ids) t)))
 
 (defun romacs-agent-events--parse (text)
   (ignore-errors (json-parse-string text :object-type 'hash-table :null-object :null :false-object :false)))

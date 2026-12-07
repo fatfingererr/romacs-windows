@@ -33,7 +33,8 @@ Return non-nil when held by this process."
   (romacs--agent-owner-lock (romacs-agent--state-root) 'release))
 
 (defvar romacs-agent-store--db nil
-  "The store opened to read, as (FILE . DB), or nil.")
+  "The store opened to read, as (IDENTITY . DB), or nil: IDENTITY the
+file it is (`romacs-agent-store--identity').")
 
 (defun romacs-agent-store--file ()
   "Path to the shared SQLite file under the agents' state root."
@@ -41,22 +42,75 @@ Return non-nil when held by this process."
 
 (define-error 'romacs-agent-store-unread "The agents' store could not be read")
 
+(defun romacs-agent-store--identity (file)
+  "FILE as the file it is now: the path it resolves to, and that file's
+device and inode, or nil when it is not there.  A file put in its place
+under the same name, or behind the same link, is another."
+  (let ((true (file-truename file)))
+    (when-let* ((attributes (file-attributes true)))
+      (list true (file-attribute-device-number attributes) (file-attribute-inode-number attributes)))))
+
 (defun romacs-agent-store--open ()
   "The store of the current state root, opened to read, or nil when there
 is none or this build has no SQLite; `romacs-agent-store-unread' when it
 is there but cannot be opened: whose records it holds is not known.
-Nothing makes or writes it now."
-  (let ((file (romacs-agent-store--file)))
-    (if (equal (car romacs-agent-store--db) file) (cdr romacs-agent-store--db)
+Nothing makes or writes it now.  One opened is kept while it is the same
+file (`romacs-agent-store--identity'): a file replaced or gone is let go."
+  (let* ((file (romacs-agent-store--file))
+         (identity (romacs-agent-store--identity file)))
+    (if (and identity (equal (car romacs-agent-store--db) identity)) (cdr romacs-agent-store--db)
       (when (cdr romacs-agent-store--db) (ignore-errors (sqlite-close (cdr romacs-agent-store--db))))
       (setq romacs-agent-store--db nil)
-      (when (and (fboundp 'sqlite-available-p) (sqlite-available-p) (file-exists-p file))
+      (when (and (fboundp 'sqlite-available-p) (sqlite-available-p) identity)
         (condition-case err
             (let ((db (or (sqlite-open file t) (error "Cannot open it"))))
               (sqlite-pragma db "busy_timeout = 200")
-              (setq romacs-agent-store--db (cons file db))
+              (setq romacs-agent-store--db (cons identity db))
               db)
           (error (signal 'romacs-agent-store-unread (list file (error-message-string err)))))))))
+
+(defun romacs-agent-store--version ()
+  "What tells the store's files as they are now, or nil when there is
+none: the path it resolves to, its device and inode, and its and its
+write-ahead log's size and time of change.  Nothing writes it now; a
+test's writer changes it."
+  (let ((file (file-truename (romacs-agent-store--file))))
+    (when-let* ((main (file-attributes file)))
+      (list file (file-attribute-device-number main) (file-attribute-inode-number main)
+            (file-attribute-size main) (file-attribute-modification-time main)
+            (when-let* ((wal (file-attributes (concat file "-wal"))))
+              (cons (file-attribute-size wal) (file-attribute-modification-time wal)))))))
+
+(defvar romacs-agent-store--id-sets nil
+  "The sessions each old table of the store has, read once for each
+version of it (`romacs-agent-store--version'): an alist of TABLE to
+\(VERSION . SET), SET a table of ids, or nil when it has no TABLE.")
+
+(defun romacs-agent-store--ids-in (table)
+  "The sessions the store's TABLE (a symbol: `imported', `queued') has
+rows of, as a table of ids, read in one query for each version of its
+files; nil with no store, no SQLite or no TABLE in it.  Signals
+`romacs-agent-store-unread' when it is there but cannot be read."
+  (when-let* ((version (romacs-agent-store--version))
+              ((and (fboundp 'sqlite-available-p) (sqlite-available-p))))
+    (let ((kept (alist-get table romacs-agent-store--id-sets)))
+      (if (equal (car kept) version) (cdr kept)
+        (let ((set (romacs-agent-store--read-ids table)))
+          (setf (alist-get table romacs-agent-store--id-sets) (cons version set))
+          set)))))
+
+(defun romacs-agent-store--read-ids (table)
+  "The sessions the store's TABLE has rows of, as a table, or nil when it
+has no TABLE; `romacs-agent-store-unread' when it cannot be read."
+  (condition-case err
+      (let ((db (or (romacs-agent-store--open) (error "Cannot open it"))))
+        (when (sqlite-select db "select 1 from sqlite_master where type = 'table' and name = ?" (list (symbol-name table)))
+          (let ((set (make-hash-table :test #'equal)))
+            (dolist (row (sqlite-select db (format "select distinct session from %s" table)))
+              (puthash (car row) t set))
+            set)))
+    (romacs-agent-store-unread (signal (car err) (cdr err)))
+    (error (signal 'romacs-agent-store-unread (list (romacs-agent-store--file) (error-message-string err))))))
 
 (defun romacs-agent-store--last-seq (journal &optional end)
   "The seq of JOURNAL's last record, or of its last before byte END, read
@@ -186,9 +240,12 @@ for nothing."
 (defun romacs-agent-store--legacy-queued (id file)
   "Migrate legacy queued rows for session ID from `sessions.sqlite' into FILE
 once, leaving the SQLite table untouched.  Acquires ownership first and
-re-checks FILE under ownership so a stale snapshot never revives deleted rows."
+re-checks FILE under ownership so a stale snapshot never revives deleted rows.
+A session the table has no rows of (`romacs-agent-store--ids-in') has
+none to migrate: nothing more is asked, of SQLite or the lock."
   (condition-case err
-      (when (file-attributes (romacs-agent-store--file))
+      (when (and (file-attributes (romacs-agent-store--file))
+                 (when-let* ((ids (romacs-agent-store--ids-in 'queued))) (gethash id ids)))
         (let ((owned (romacs-agent-store--ensure-owner)))
           (if (file-attributes file)
               (romacs-agent-store--queued-read-file id file)
