@@ -11,7 +11,8 @@
 ;;
 ;; - Elements: the document's interactive elements that show, each a
 ;;   line `REF ROLE NAME' with ` (CONTEXT)' when others share its role
-;;   and name, ` -> HREF', ` [x]', ` = VALUE' and ` {OPTION|...}' as it
+;;   and name: its card's label, heading, first link or text, the card
+;;   the largest box it shares with none of them; ` -> HREF', ` [x]', ` = VALUE' and ` {OPTION|...}' as it
 ;;   has them; a password's value never.  A ref is the element's for as
 ;;   long as the world lives, and never another's while its page lives:
 ;;   a new document's refs go on from the last one's.  Nameless elements, a link
@@ -170,23 +171,36 @@
     }
     for (const group of alike.values()) {
       if (group.length < 2) continue;
-      for (const item of group) item.context = context(item);
+      const cards = cardsOf(group);
+      group.forEach((item, i) => { item.context = context(item, cards[i]); });
       if (new Set(group.map((item) => item.context)).size < 2) for (const item of group) delete item.context;
     }
     const root = main();
     return root === document.body ? out : [...out.filter((item) => root.contains(item.el)),
                                            ...out.filter((item) => !root.contains(item.el))];
   };
-  const BOXES = 'tr, li, [role=row], [role=listitem], article, fieldset, [aria-label], [aria-labelledby]';
-  const context = (item) => {
-    const box = item.el.parentElement && item.el.parentElement.closest(BOXES);
-    if (!box) return '';
-    const by = squash((box.getAttribute('aria-labelledby') || '').split(/\\s+/)
+  const cardsOf = (group) => {
+    const twins = new Map();
+    for (const item of group) {
+      for (let e = item.el.parentElement; e; e = e.parentElement) twins.set(e, (twins.get(e) || 0) + 1);
+    }
+    return group.map((item) => {
+      let card = null;
+      for (let e = item.el.parentElement; e && twins.get(e) === 1; e = e.parentElement) card = e;
+      return card;
+    });
+  };
+  const HEADINGS = 'h1, h2, h3, h4, h5, h6, [role=heading]';
+  const context = (item, card) => {
+    if (!card) return '';
+    const by = squash((card.getAttribute('aria-labelledby') || '').split(/\\s+/)
                         .map((id) => textOf(document.getElementById(id))).join(' '));
-    const legend = box.tagName === 'FIELDSET' && box.querySelector('legend');
-    const label = squash(box.getAttribute('aria-label') || by ||
-                         (legend ? textOf(legend) : textOf(box).slice(0, 300)));
-    return clip(item.name ? squash(label.split(item.name).join(' ')) : label, 40);
+    const legend = card.tagName === 'FIELDSET' && card.querySelector('legend');
+    const link = [...card.querySelectorAll('a[href]')].find((a) => a !== item.el && squash(textOf(a)));
+    const label = squash(card.getAttribute('aria-label') || by || textOf(legend) ||
+                         squash(textOf(card.querySelector(HEADINGS))) || squash(textOf(link)) ||
+                         textOf(card).slice(0, 300));
+    return clip(item.name ? squash(label.split(item.name).join(' ')) : label, 60);
   };
   const bytes = (n) => n < 1000 ? `${n} B` : `${(n / 1000).toFixed(1)} kB`;
   const data = (url) => url.length <= 60 ? url
@@ -318,7 +332,7 @@
   };
   const elementMatches = (out, o, list) => {
     const has = all(o.find, o.word), pool = tokens(o.find).length ? list : [];
-    const named = pool.filter((item) => has(item.name));
+    const named = pool.filter((item) => has(item.context ? `${item.name} ${item.context}` : item.name));
     pack(out, named.length ? named : pool.filter((item) => item.href && has(`${item.name} ${item.href}`)).slice(0, o.hrefLimit),
          o.from, o.budget);
   };

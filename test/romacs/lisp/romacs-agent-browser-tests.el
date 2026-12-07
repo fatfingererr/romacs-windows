@@ -557,6 +557,37 @@ document; a fill alone says its fields changed."
         (should (eq (current-buffer) mine))
         (should-not (romacs-agent-browser--buffer other))))))
 
+(ert-deftest romacs-agent-browser-twins-say-their-card-on-cef ()
+  "Controls that share a name say their card: the largest box they share
+with no twin, by its heading, else its first other link, else its text,
+cut short; one alone says nothing more.  find searches what they say,
+so the right twin is one call away."
+  (romacs-agent-browser-tests--on-cef
+      `(("shop.html" . ,(let ((card (lambda (inside product)
+                                      (format "<div class=card>%s<form><button type=button \
+onclick=\"document.title = 'added %s'\">Add to cart</button></form></div>" inside product))))
+                          (concat "<!doctype html><title>Shop</title><main><div class=grid>"
+                                  (funcall card "<a href=\"wool.html\"><img alt=\"\" src=\"data:,\"></a>\
+<div><h3><a href=\"wool.html\">Wool socks, 3 pairs</a></h3><span>12.99</span></div>" "wool")
+                                  (funcall card "<div><h3>Cotton socks</h3></div>" "cotton")
+                                  (funcall card "<a href=\"silk.html\">Silk socks</a>" "silk")
+                                  (funcall card "<p>Linen socks</p>" "linen")
+                                  (funcall card (format "<h3>%s</h3>" (make-string 80 ?z)) "long")
+                                  "</div><button>Checkout</button></main>"))))
+    (let* ((page (gethash "page" (romacs-agent-browser-tests--call #'romacs-agent-browser--open "url" (funcall url "shop.html"))))
+           (snap (lambda (&rest pairs) (apply #'romacs-agent-browser-tests--call #'romacs-agent-browser--snapshot "page" page pairs)))
+           (lines (gethash "elements" (funcall snap "include" "elements"))))
+      (dolist (product '("Wool socks, 3 pairs" "Cotton socks" "Silk socks" "Linen socks"))
+        (should (string-match-p (format "^[0-9]+ button Add to cart (%s)$" (regexp-quote product)) lines)))
+      (should (string-match-p (format "^[0-9]+ button Add to cart (%s\u2026)$" (make-string 59 ?z)) lines))
+      (should (string-match-p "^[0-9]+ button Checkout$" lines))
+      (should (string-match-p "^[0-9]+ link Wool socks, 3 pairs -> [^(]*$" lines))
+      (let ((cotton (gethash "elements" (funcall snap "find" "cotton cart" "include" "elements"))))
+        (should (string-match-p "\\`[0-9]+ button Add to cart (Cotton socks)\\'" cotton))
+        (should (equal (gethash "title" (romacs-agent-browser-tests--call #'romacs-agent-browser--act "page" page
+                                                                          "action" "click" "ref" (string-to-number cotton)))
+                       "added cotton"))))))
+
 (ert-deftest romacs-agent-browser-journey-on-cef ()
   "An agent's journey on its hidden page; no question of its page reaches
 the user's dialogs, which in batch answer unasked and tell nothing, so
