@@ -102,7 +102,7 @@ fn bytes_read() -> u64 {
 fn render_first(engine: &Engine, path: &Path) -> u32 {
     let info = engine.open(path, None).expect("open");
     let (sender, receiver) = channel();
-    let job = RenderJob { doc: info.id, page: 1, width: 100, invert: false, priority: Priority::Visible };
+    let job = RenderJob { doc: info.id, page: 1, width: 100, rect: None, invert: false, priority: Priority::Visible };
     engine.render(job, Box::new(move |result| sender.send(result.map(|p| p.height)).expect("send")));
     receiver.recv_timeout(WAIT).expect("render calls back").expect("render")
 }
@@ -135,7 +135,7 @@ fn an_open_never_waits_behind_a_busy_worker() {
     let held = engine.open(&write_book("held", 3), None).expect("open").id;
     let (started, has_started) = channel();
     let (release, released) = channel::<()>();
-    let gate = RenderJob { doc: held, page: 1, width: 10, invert: false, priority: Priority::Visible };
+    let gate = RenderJob { doc: held, page: 1, width: 10, rect: None, invert: false, priority: Priority::Visible };
     engine.render(gate, Box::new(move |_| {
         started.send(()).expect("started");
         let _ = released.recv_timeout(WAIT);

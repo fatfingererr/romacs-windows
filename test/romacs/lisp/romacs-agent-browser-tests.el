@@ -194,12 +194,13 @@
     (should-not (romacs-agent-browser--settle-note watch '(:title "Old" :url "https://a/y")))))
 
 (ert-deftest romacs-agent-browser-an-answer-reads-what-it-is-asked-or-a-new-documents-outline ()
-  (should (equal (romacs-agent-browser--inline '(:kind session) nil)
+  (should (equal (romacs-agent-browser--inline '(:kind session) nil nil)
                  (list :include "outline" :budget romacs-agent-browser--outline-budget)))
-  (should (romacs-agent-browser--inline '(:kind act) "url"))
-  (should-not (romacs-agent-browser--inline '(:kind act) "content"))
-  (should-not (romacs-agent-browser--inline '(:kind session :read none) nil))
-  (should (equal (romacs-agent-browser--inline '(:kind act :read (:find "x")) "nothing") '(:find "x")))
+  (should (romacs-agent-browser--inline '(:kind act) "url" nil))
+  (should-not (romacs-agent-browser--inline '(:kind act) "content" nil))
+  (should (equal (plist-get (romacs-agent-browser--inline '(:kind act) "content" t) :include) "elements"))
+  (should-not (romacs-agent-browser--inline '(:kind session :read none) nil nil))
+  (should (equal (romacs-agent-browser--inline '(:kind act :read (:find "x")) "nothing" t) '(:find "x")))
   (let ((answer (romacs-agent-browser--with-read (romacs-mcp--object "page" 1 "note" "n")
                                                  '(:url "u" :token "t" :outline "0 @0 # A" :next nil :error "no-section"))))
     (should (equal (gethash "outline" answer) "0 @0 # A"))
@@ -434,12 +435,13 @@ again, the only one of its name and URL, on the page it was read on."
            (act (lambda (&rest pairs) (apply #'romacs-agent-browser-tests--call #'romacs-agent-browser--act "page" page pairs)))
            (lines (lambda () (gethash "elements" (romacs-agent-browser-tests--call #'romacs-agent-browser--snapshot
                                                                                  "page" page "include" "elements"))))
-           (deletes (lambda (text) (mapcar #'string-to-number (seq-filter (lambda (line) (string-match-p "button Delete$" line))
+           (deletes (lambda (text) (mapcar #'string-to-number (seq-filter (lambda (line) (string-match-p "button Delete\\(?: (\\|$\\)" line))
                                                                            (split-string text "\n")))))
            (first-delete (car (funcall deletes (funcall lines))))
            (save (romacs-agent-browser-tests--ref (funcall lines) "button Save"))
            (remove (romacs-agent-browser-tests--ref (funcall lines) "link Remove"))
            (docs (romacs-agent-browser-tests--ref (funcall lines) "link Docs")))
+      (should (natnump first-delete))
       (ert-info ("Of two buttons alike, the one gone is gone: its twin is not clicked")
         (romacs-agent-browser-tests--value page "document.getElementById('r1').remove()")
         (should-error (funcall act "action" "click" "ref" first-delete) :type 'user-error)
@@ -461,6 +463,7 @@ p.innerHTML = p.innerHTML; return true; })()")
       (romacs-agent-browser-tests--call #'romacs-agent-browser--navigate "page" page "go" "back")
       (let ((docs (romacs-agent-browser-tests--ref (funcall lines) "link Docs"))
             (delete (car (funcall deletes (funcall lines)))))
+        (should (natnump delete))
         (ert-info ("A page a router drew anew has none of the refs before")
           (romacs-agent-browser-tests--value page "(() => { history.pushState({}, '', 'rows.html?other'); \
 document.querySelector('main').innerHTML = '<button onclick=\"document.title = \\'wrong\\'\">Delete</button> \
@@ -480,6 +483,7 @@ document; a fill alone says its fields changed."
                                 "<p>Richard M. Stallman wrote Emacs.</p>"
                                 "<h2>Dialects</h2><p>Scheme is a dialect. Scheme is small.</p>"
                                 "<h2>Other</h2><p>Richard, alone, and a long way after him, as far as can be, Stallman.</p>"
+                                "<p>py " (make-string 52 ?x) " documentation</p>"
                                 "<ul><li>Item 1 <button>Delete</button></li><li>Item 2 <button>Delete</button></li></ul>"
                                 "<a href=\"https://example.org/richard-stallman\">RMS</a> "
                                 "<a href=\"data:text/html," (make-string 1200 ?x) "\">blob</a>"
@@ -499,6 +503,19 @@ document; a fill alone says its fields changed."
       (should-not (gethash "elements" text))
       (should (string-match-p "link RMS" (gethash "elements" elements)))
       (should-not (gethash "matches" elements))
+      (let ((most (funcall snap "find" "stallman zebra" "include" "text")))
+        (should (= (gethash "matchCount" most) 2))
+        (should (string-match-p "\\`@[0-9]+ \\[0 Lisp\\] .*Stallman" (gethash "matches" most)))
+        (should (equal (gethash "note" most) "No place has all 2 words near each other: these have 1 of them")))
+      (let ((both (funcall snap "section" "small scheme" "find" "dialect zebra zebra" "include" "text")))
+        (should (= (gethash "matchCount" both) 1))
+        (should (string-match-p "occur most\\. No place has all 2 words" (gethash "note" both))))
+      (should (equal (gethash "note" (funcall snap "find" "stallman stallman zebra" "include" "text"))
+                     "No place has all 2 words near each other: these have 1 of them"))
+      (let ((far (funcall snap "find" "py documentation" "include" "text")))
+        (should (= (gethash "matchCount" far) 1))
+        (should-not (gethash "note" far)))
+      (should-not (gethash "note" text))
       (let ((part (funcall snap "section" "scheme")))
         (should (equal (gethash "section" part) "## Dialects"))
         (should (string-match-p "words occur most" (gethash "note" part))))
@@ -556,6 +573,134 @@ document; a fill alone says its fields changed."
         (should (buffer-live-p mine))
         (should (eq (current-buffer) mine))
         (should-not (romacs-agent-browser--buffer other))))))
+
+(ert-deftest romacs-agent-browser-twins-say-their-card-on-cef ()
+  "Controls that share a name say their card: the largest box they share
+with no twin, by its heading, else its first other link, else its text,
+cut short; one alone says nothing more.  find searches what they say,
+so the right twin is one call away."
+  (romacs-agent-browser-tests--on-cef
+      `(("shop.html" . ,(let ((card (lambda (inside product)
+                                      (format "<div class=card>%s<form><button type=button \
+onclick=\"document.title = 'added %s'\">Add to cart</button></form></div>" inside product))))
+                          (concat "<!doctype html><title>Shop</title><main><div class=grid>"
+                                  (funcall card "<a href=\"wool.html\"><img alt=\"\" src=\"data:,\"></a>\
+<div><h3><a href=\"wool.html\">Wool socks, 3 pairs</a></h3><span>12.99</span></div>" "wool")
+                                  (funcall card "<div><h3>Cotton socks</h3></div>" "cotton")
+                                  (funcall card "<a href=\"silk.html\">Silk socks</a>" "silk")
+                                  (funcall card "<p>Linen socks</p>" "linen")
+                                  (funcall card (format "<h3>%s</h3>" (make-string 80 ?z)) "long")
+                                  "</div><button>Checkout</button>"
+                                  "<div><div><div aria-label=Shipping><button>Edit</button></div></div>"
+                                  "<div><div aria-label=Billing><button>Edit</button></div></div></div>"
+                                  "<table><tr><td>Ann</td><td><input></td><td><input></td></tr>"
+                                  "<tr><td>Ben</td><td><input></td><td><input></td></tr></table>"
+                                  "<div><h2 style=\"display:none\">Hidden</h2><h2></h2><h3>Merino</h3><button>S</button></div>"
+                                  "<div><p>Small Socks</p><button>S</button></div>"
+                                  "<div><textarea>SECRET</textarea><button aria-label=Copy></button></div>"
+                                  "<div><textarea>TOKEN</textarea><button aria-label=Copy></button></div>"
+                                  "<article><h1>Guide</h1><div><h3>Step 1</h3><pre>foo</pre><button>Run</button></div>"
+                                  "<div><h3>Step 2</h3><pre>bar</pre><button>Run</button></div></article>"
+                                  "<ul><li><h2>Bookmarks</h2><div><a href=\"x.html\">Emacs Manual</a><button>Remove</button></div>"
+                                  "<div><a href=\"y.html\">Org Manual</a><button>Remove</button></div></li></ul>"
+                                  "<ol><li><span>3.16</span> <span>pre-release</span> <a href=\"d16.html\">Download</a> "
+                                  "<a href=\"p826.html\">PEP 826</a></li><li><span>3.15</span> <span>bugfix</span> "
+                                  "<a href=\"d15.html\">Download</a> <a href=\"p790.html\">PEP 790</a></li></ol>"
+                                  "<ul><li><span>Published December 7, 2026 in Engineering and Infrastructure</span> "
+                                  "<a href=\"a.html\">Rust parser</a> <button>Bookmark</button></li>"
+                                  "<li><span>Published December 7, 2026 in Engineering and Infrastructure</span> "
+                                  "<a href=\"b.html\">Zero-copy IO</a> <button>Bookmark</button></li></ul>"
+                                  "<section><h2>Deals</h2><button>Subscribe</button></section></main>"
+                                  "<footer><button>Subscribe</button></footer>"))))
+    (let* ((page (gethash "page" (romacs-agent-browser-tests--call #'romacs-agent-browser--open "url" (funcall url "shop.html"))))
+           (snap (lambda (&rest pairs) (apply #'romacs-agent-browser-tests--call #'romacs-agent-browser--snapshot "page" page pairs)))
+           (lines (gethash "elements" (funcall snap "include" "elements"))))
+      (dolist (product '("Wool socks, 3 pairs" "Cotton socks" "Silk socks" "Linen socks"))
+        (should (string-match-p (format "^[0-9]+ button Add to cart (%s)$" (regexp-quote product)) lines)))
+      (should (string-match-p (format "^[0-9]+ button Add to cart (%s\u2026)$" (make-string 59 ?z)) lines))
+      (should (string-match-p "^[0-9]+ button Checkout$" lines))
+      (should (string-match-p "^[0-9]+ button Edit (Shipping)$" lines))
+      (should (string-match-p "^[0-9]+ button Edit (Billing)$" lines))
+      (should (= (cl-count-if (lambda (line) (string-match-p "text (Ann) = $" line)) (split-string lines "\n")) 2))
+      (should (= (cl-count-if (lambda (line) (string-match-p "text (Ben) = $" line)) (split-string lines "\n")) 2))
+      (should (string-match-p "^[0-9]+ button S (Merino)$" lines))
+      (should (string-match-p "^[0-9]+ button S (Small Socks)$" lines))
+      (should-not (string-match-p "button Copy (" lines))
+      (should (string-match-p "^[0-9]+ button Subscribe (Deals)$" lines))
+      (should (string-match-p "^[0-9]+ link Download (3\\.16 pre-release PEP 826) -> " lines))
+      (should (string-match-p "^[0-9]+ link Download (3\\.15 bugfix PEP 790) -> " lines))
+      (should (string-match-p "^[0-9]+ button Bookmark (Rust parser)$" lines))
+      (should (string-match-p "^[0-9]+ button Bookmark (Zero-copy IO)$" lines))
+      (should (string-match-p "^[0-9]+ button Run (Step 1)$" lines))
+      (should (string-match-p "^[0-9]+ button Run (Step 2)$" lines))
+      (should (string-match-p "^[0-9]+ button Remove (Emacs Manual)$" lines))
+      (should (string-match-p "^[0-9]+ button Remove (Org Manual)$" lines))
+      (should (equal (length (split-string (gethash "elements" (funcall snap "find" "ann" "include" "elements")) "\n" t)) 2))
+      (should (string-match-p "^[0-9]+ link Wool socks, 3 pairs -> [^(]*$" lines))
+      (let ((cotton (gethash "elements" (funcall snap "find" "cotton cart" "include" "elements"))))
+        (should (string-match-p "\\`[0-9]+ button Add to cart (Cotton socks)\\'" cotton))
+        (should (equal (gethash "title" (romacs-agent-browser-tests--call #'romacs-agent-browser--act "page" page
+                                                                          "action" "click" "ref" (string-to-number cotton)))
+                       "added cotton"))))))
+
+(ert-deftest romacs-agent-browser-dialogs-come-first-on-cef ()
+  "An act that opens a dialog says so and lists the dialog's elements
+first; a change of state alone is a change; a button the page draws
+again, in a dialog or known by its card, is found again."
+  (romacs-agent-browser-tests--on-cef
+      `(("shop.html" . ,(concat "<!doctype html><title>Shop</title><main>"
+                                "<div><h3>Wool</h3><button type=button onclick=\"buy(this, 'wool')\">Add</button></div>"
+                                "<div><h3>Silk</h3><button type=button onclick=\"buy(this, 'silk')\">Add</button></div>"
+                                "<button type=button onclick=\"this.classList.toggle('on')\">Mark</button>"
+                                "<button type=button onclick=\"document.getElementById('d').showModal()\">Choose size</button>"
+                                "<button type=button class=x onclick=\"this.className = this.className\">Noop</button>"
+                                "</main><dialog id=d aria-label=Size><button type=button onclick=\"pick()\">M</button>"
+                                "<div id=cart><button type=button onclick=\"add()\">Add to cart</button></div>"
+                                "<button type=button onclick=\"swap()\">Swap</button></dialog>"
+                                "<div role=dialog aria-label=\"Live chat\"><button type=button>Ask support</button></div>"
+                                "<script>let size = '', bought = 0;"
+                                "function add() { document.title = 'added ' + size; }"
+                                "function swap() { const d = document.querySelector('dialog[open]'); d.close(); d.remove();"
+                                " const n = document.createElement('dialog'); n.setAttribute('aria-label', 'Size');"
+                                " n.innerHTML = '<button type=button onclick=\"document.title = 1\">Add to cart</button>"
+                                "<button type=button onclick=\"swap()\">Swap</button>';"
+                                " document.body.append(n); n.showModal(); }"
+                                "function pick() { size = 'M'; const cart = document.getElementById('cart');"
+                                " cart.innerHTML = cart.innerHTML; }"
+                                "function buy(button, what) { const card = button.parentElement;"
+                                " card.innerHTML = card.innerHTML; document.title = what + ' ' + ++bought; }</script>")))
+    (let* ((page (gethash "page" (romacs-agent-browser-tests--call #'romacs-agent-browser--open "url" (funcall url "shop.html"))))
+           (act (lambda (&rest pairs) (apply #'romacs-agent-browser-tests--call #'romacs-agent-browser--act "page" page pairs)))
+           (lines (gethash "elements" (romacs-agent-browser-tests--call #'romacs-agent-browser--snapshot
+                                                                         "page" page "include" "elements")))
+           (wool (romacs-agent-browser-tests--ref lines "button Add (Wool)")))
+      (should (equal (gethash "changed" (funcall act "action" "click" "ref" (romacs-agent-browser-tests--ref lines "button Mark")))
+                     "content"))
+      (should (equal (gethash "changed" (funcall act "action" "click" "ref" (romacs-agent-browser-tests--ref lines "button Noop")))
+                     "nothing"))
+      (should (equal (gethash "title" (funcall act "action" "click" "ref" wool)) "wool 1"))
+      (should (equal (gethash "title" (funcall act "action" "click" "ref" wool)) "wool 2"))
+      (let* ((opened (funcall act "action" "click" "ref" (romacs-agent-browser-tests--ref lines "button Choose size")))
+             (shown (gethash "elements" opened))
+             (add (romacs-agent-browser-tests--ref shown "button Add to cart")))
+        (should (equal (gethash "changed" opened) "content"))
+        (should (equal (gethash "dialog" opened) "Size"))
+        (should (string-match-p "\\`[0-9]+ button M \\[focused\\]\n[0-9]+ button Add to cart\n" shown))
+        (funcall act "action" "click" "ref" (romacs-agent-browser-tests--ref shown "button M"))
+        (should (equal (gethash "title" (funcall act "action" "click" "ref" add)) "added M"))
+        (let ((swapped (funcall act "action" "click" "ref" (romacs-agent-browser-tests--ref shown "button Swap")
+                                "include" "none")))
+          (should (equal (gethash "dialog" swapped) "Size"))
+          (should-not (gethash "elements" swapped))
+          (should-error (funcall act "action" "click" "ref" add) :type 'user-error)
+          (should (equal (romacs-agent-browser-tests--value page "document.title") "added M")))
+        (let* ((swap (romacs-agent-browser-tests--ref
+                      (gethash "elements" (romacs-agent-browser-tests--call #'romacs-agent-browser--snapshot "page" page
+                                                                            "find" "swap" "include" "elements"))
+                      "button Swap"))
+               (again (funcall act "action" "click" "ref" swap)))
+          (should (equal (gethash "dialog" again) "Size"))
+          (should (string-match-p "\\`[0-9]+ button Add to cart" (gethash "elements" again))))))))
 
 (ert-deftest romacs-agent-browser-journey-on-cef ()
   "An agent's journey on its hidden page; no question of its page reaches

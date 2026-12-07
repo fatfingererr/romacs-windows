@@ -286,10 +286,6 @@ the id as :request.  One written as a draft is admitted
 \(`romacs-agent-submit') is told once the draft's answer and state are
 kept, not as the line is written.")
 
-(defun romacs-agent--slot-names (type)
-  "The fields of record TYPE as defined now, or nil when it is none."
-  (ignore-errors (mapcar #'car (cdr (cl-struct-slot-info type)))))
-
 (cl-defstruct (romacs-agent (:constructor romacs-agent--make))
   "One agent session."
   id harness provider config-dir cwd dir host-socket connection (seq 0) (state 'starting)

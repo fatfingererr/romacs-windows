@@ -55,8 +55,6 @@ result."
          (romacs-agent--sessions (make-hash-table :test #'equal))
          (dir (expand-file-name romacs-agent-tail-tests--id (romacs-agent--state-root)))
          (journal (expand-file-name "journal.jsonl" dir)))
-    ;; Its id is every test's: no other's session is taken as moved.
-    (remhash romacs-agent-tail-tests--id romacs-agent-events--imported)
     (unwind-protect
         (progn
           (make-directory dir t)
@@ -73,7 +71,6 @@ result."
           (cl-letf (((symbol-function 'romacs-agent--keep-models) #'ignore))
             (romacs-agent-restore)
             (funcall body (romacs-agent-get romacs-agent-tail-tests--id) journal)))
-      (remhash romacs-agent-tail-tests--id romacs-agent-events--imported)
       (delete-directory root t)
       (delete-directory run t))))
 
@@ -274,13 +271,13 @@ result."
   (romacs-agent-tail-tests--line seq "note" (romacs-mcp--object "type" "run" "harness" harness)))
 
 (ert-deftest romacs-agent-journal-tail-a-stateful-decoder-is-told-each-walk ()
-  ;; A legacy decoder's state, set by an earlier walk, tells a later one.
+  ;; The probe's state, set by an earlier walk, tells a later one.
   (romacs-agent-define-harness
    'tail-stateful
-   :events (lambda (probe _)
-             (let ((seen (romacs-agent-driver-state probe)))
-               (setf (romacs-agent-driver-state probe) '(:seen t))
-               (when seen (list (list :type 'done))))))
+   :decode-context (lambda (probe _direction _object)
+                     (prog1 (romacs-agent-driver-state probe)
+                       (setf (romacs-agent-driver-state probe) '(:seen t))))
+   :decode (lambda (_direction _object seen) (when seen (list (list :type 'done)))))
   (romacs-agent-tail-tests--with-session
    0 0
    (lambda (session journal)
@@ -325,28 +322,6 @@ result."
              (expect (cons (romacs-agent-tail-tests--prompt-byte journal 3) 2)))
          (should (equal result expect)))))))
 
-(ert-deftest romacs-agent-journal-tail-an-older-driver-gets-its-own-record ()
-  ;; An older driver's callback may change the record it is given: a
-  ;; later span's walk must still see the record as written.
-  (romacs-agent-define-harness
-   'tail-mutating
-   :events (lambda (_ object)
-             (let ((payload (gethash "payload" object)))
-               (when (gethash "result" payload)
-                 (remhash "result" payload)
-                 (list (list :type 'done))))))
-  (romacs-agent-tail-tests--with-session
-   0 0
-   (lambda (session journal)
-     (setf (romacs-agent-harness session) 'tail-mutating)
-     (romacs-agent-tail-tests--write
-      journal (romacs-agent-tail-tests--prompt-line 1 1) (romacs-agent-tail-tests--pad-note 2)
-      (romacs-agent-tail-tests--line 3 "out" (romacs-mcp--object "payload" (romacs-mcp--object "result" "done")))
-      (romacs-agent-tail-tests--prompt-line 2 4) (romacs-agent-tail-tests--prompt-line 3 5))
-     (should-not (romacs-agent-events-p session))
-     (should (equal (romacs-agent--journal-tail session 2)
-                    (cons (romacs-agent-tail-tests--prompt-byte journal 2) 2))))))
-
 (ert-deftest romacs-agent-journal-tail-a-missing-harness-skips-its-output ()
   ;; Its output tells nothing; the exit before it still does.
   (romacs-agent-tail-tests--with-session
@@ -366,14 +341,12 @@ result."
               (expected (cons (romacs-agent-tail-tests--prompt-byte journal 2) 2)))
          (should (equal result expected)))))))
 
-(ert-deftest romacs-agent-journal-tail-an-older-driver-gets-its-own-mixed-record ()
+(ert-deftest romacs-agent-journal-tail-decodes-an-out-record-with-a-note-or-input ()
   ;; An out record that also carries a note or an input is still decoded.
   (romacs-agent-define-harness
    'tail-mixed
-   :events (lambda (_ object)
-             (when (gethash "result" object)
-               (remhash "result" object)
-               (list (list :type 'done)))))
+   :decode (lambda (_direction object _context)
+             (when (gethash "result" object) (list (list :type 'done)))))
   (romacs-agent-tail-tests--with-session
    0 0
    (lambda (session journal)
@@ -493,15 +466,5 @@ unless CUT, then its turn's end."
                      nil journal t 'silent))
      (should (equal (romacs-agent--journal-tail session 2)
                     (cons (romacs-agent-tail-tests--byte-of journal "\"question 4\"") 2))))))
-
-;; What comes before a session's first prompt (its fork notes): only that.
-(ert-deftest romacs-agent-journal-head-is-before-the-first-prompt ()
-  (romacs-agent-tail-tests--with-session
-   3 0
-   (lambda (session journal)
-     (should (= (romacs-agent--journal-head session) (romacs-agent-tail-tests--byte-of journal "\"question 1\"")))
-     (delete-file journal)
-     (write-region "{\"note\":{\"type\":\"run\"},\"seq\":1,\"t\":1}\n" nil journal nil 'silent)
-     (should (= (romacs-agent--journal-head session) (file-attribute-size (file-attributes journal)))))))
 
 ;;; romacs-agent-tail-tests.el ends here

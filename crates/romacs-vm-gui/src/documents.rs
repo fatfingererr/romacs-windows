@@ -21,8 +21,10 @@ const SEARCH_POLL: Duration = Duration::from_millis(25);
 const PICTURE_POLL: Duration = Duration::from_millis(25);
 /// Maximum polls before declaring a synchronous page render stuck (~30 s).
 const PICTURE_MAX_POLLS: u32 = 1_200;
+/// The longest edge of a picture, whole page or crop, in pixels.
+const PICTURE_MAX_EDGE: u32 = 8192;
 
-type SearchPageResult = (u32, Result<Vec<PageRect>, romacs_documents::Error>);
+type SearchPageResult = (u32, Result<Vec<Vec<PageRect>>, romacs_documents::Error>);
 type SearchBatchItem = (usize, SearchPageResult);
 
 impl romacs_vm::DocumentHost for Host {
@@ -77,11 +79,21 @@ fn answer(
             let selection = engine.select(id, page, from, to).map_err(text)?;
             DocumentAnswer::Selection { text: selection.text, rects: selection.rects }
         }
-        DocumentQuery::Picture { page, width, file } => {
-            let (width, height) = picture(engine, id, page, width, &file, cancelled)?;
-            DocumentAnswer::Picture { width, height }
+        DocumentQuery::Picture { page, width, file, rect } => {
+            let shot = Shot { page, width, rect };
+            let (width, height, area) = picture(engine, id, shot, &file, cancelled)?;
+            DocumentAnswer::Picture { width, height, area }
         }
+        DocumentQuery::Words { page, rect } => words(engine.words(id, page).map_err(text)?, rect),
     })
+}
+
+/// A page's words centred in RECT, and the same joined into lines.
+fn words(words: Vec<romacs_documents::Word>, rect: Option<PageRect>) -> DocumentAnswer {
+    let words = romacs_documents::within(words, rect);
+    let pairs = |words: Vec<romacs_documents::Word>| words.into_iter().map(|w| (w.text, w.rect)).collect();
+    let lines = romacs_documents::lines(&words);
+    DocumentAnswer::Words { words: pairs(words), lines: pairs(lines) }
 }
 
 pub fn target(target: Target) -> LinkTarget {
@@ -98,7 +110,7 @@ fn search(
     pages: std::ops::RangeInclusive<u32>,
     text: &str,
     cancelled: &dyn Fn() -> bool,
-) -> Result<Vec<(u32, PageRect)>, DocumentHostError> {
+) -> Result<Vec<(u32, Vec<PageRect>)>, DocumentHostError> {
     let pages: Vec<u32> = pages.collect();
     let needle = Arc::<str>::from(text);
     let mut hits = Vec::new();
@@ -115,9 +127,9 @@ fn search(
             });
         }
         drop(tx);
-        for (page, rects) in collect_batch_cancellable(&rx, batch.len(), cancelled, SEARCH_POLL)? {
-            let rects = rects.map_err(|e| DocumentHostError::Failed(e.to_string()))?;
-            hits.extend(rects.into_iter().map(|rect| (page, rect)));
+        for (page, found) in collect_batch_cancellable(&rx, batch.len(), cancelled, SEARCH_POLL)? {
+            let found = found.map_err(|e| DocumentHostError::Failed(e.to_string()))?;
+            hits.extend(found.into_iter().map(|rects| (page, rects)));
         }
     }
     Ok(hits)
@@ -158,27 +170,37 @@ fn collect_batch_cancellable(
         .collect())
 }
 
-/// Render PAGE WIDTH pixels wide into the PNG FILE: its size.
+/// What a picture shows: PAGE, or RECT of it, WIDTH pixels wide.
+#[derive(Clone, Copy)]
+struct Shot {
+    page: u32,
+    width: u32,
+    rect: Option<PageRect>,
+}
+
+/// Render SHOT into the PNG FILE, both edges within `PICTURE_MAX_EDGE`:
+/// its size and the area of the page it shows.
 fn picture(
     engine: &Engine,
     id: DocId,
-    page: u32,
-    width: u32,
+    shot: Shot,
     file: &Path,
     cancelled: &dyn Fn() -> bool,
-) -> Result<(u32, u32), DocumentHostError> {
+) -> Result<(u32, u32, PageRect), DocumentHostError> {
     let (sender, receiver) = std::sync::mpsc::channel();
     let job = romacs_documents::RenderJob {
         doc: id,
-        page,
-        width: width.clamp(16, 8192),
+        page: shot.page,
+        width: shot.width.clamp(16, PICTURE_MAX_EDGE),
+        rect: shot.rect,
         invert: false,
         priority: romacs_documents::Priority::Visible,
     };
-    let handle = engine.render(job, Box::new(move |pixels| { let _ = sender.send(pixels); }));
+    let send = Box::new(move |pixels| { let _ = sender.send(pixels); });
+    let handle = engine.render_with_limit(job, Some(PICTURE_MAX_EDGE), send);
     let pixels = recv_cancellable(&receiver, &|| handle.cancel(), cancelled, PICTURE_POLL, PICTURE_MAX_POLLS)?;
     write_png(&pixels, file).map_err(DocumentHostError::Failed)?;
-    Ok((pixels.width, pixels.height))
+    Ok((pixels.width, pixels.height, pixels.area))
 }
 
 fn recv_cancellable(
@@ -269,7 +291,7 @@ mod tests {
     fn picture_wait_returns_pixels_when_engine_completes() {
         let (tx, rx) = std::sync::mpsc::channel();
         let job_cancelled = AtomicBool::new(false);
-        tx.send(Ok(romacs_documents::Pixels { width: 2, height: 1, rgba: vec![0; 8] })).unwrap();
+        tx.send(Ok(romacs_documents::Pixels { width: 2, height: 1, rgba: vec![0; 8], area: [0.0; 4] })).unwrap();
         let pixels = recv_cancellable(
             &rx,
             &|| job_cancelled.store(true, Ordering::Release),

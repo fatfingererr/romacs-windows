@@ -69,7 +69,7 @@
                       (:resource ,resource :type "name" :target "triangle" :cues ["other"])
                       (:resource ,resource :type "find" :target "triangle" :answer "x")
                       (:resource ,resource :type "find" :target "triangle" :cues ["triangle"])
-                      (:resource ,resource :type "find" :target "triangle" :view [0 0 9])
+                      (:resource ,resource :type "find" :target "triangle" :view [0 0 99])
                       (:resource ,resource :type "find" :target "triangle" :tags ["two words"])
                       (:resource ,resource :type "find" :target "triangle" :unknown 1)))
         (should-error (gnosis-agent-model-card-preview spec)))
@@ -91,8 +91,10 @@
       (should (string-match-p "unavailable"
                               (condition-case err (gnosis-agent-model-show resource)
                                 (user-error (error-message-string err)))))
+      ;; Showing is display only: a review session refuses it no more,
+      ;; so the renderer's absence is what stops it.
       (let ((gnosis-review--running "session"))
-        (should (string-match-p "encounter"
+        (should (string-match-p "unavailable"
                                 (condition-case err (gnosis-agent-model-show resource)
                                   (user-error (error-message-string err))))))
       (should (string-match-p "closed or replaced"

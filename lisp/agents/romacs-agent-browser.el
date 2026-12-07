@@ -636,7 +636,8 @@ type's name or a schema, and REQUIRED, their names."
 \(`romacs-agent-browser--read-options').")
 
 (defconst romacs-agent-browser--inline
-  "The answer reads the page too when include, find or section is given, as browser_snapshot does (include none reads nothing); else an answer about a new document has its outline. Anything a page did after an earlier answer comes as earlier: what it did, after which answer. "
+  "The answer reads the page too when include, find or section is given, as browser_snapshot does (include none reads nothing); else an answer about a new document has its outline, and one about a dialog it opened the elements, the dialog's \
+first; dialog names the dialog open. Anything a page did after an earlier answer comes as earlier: what it did, after which answer. "
   "How a tool's description says its answer reads the page.")
 
 (romacs-agent-browser--tool "browser_open"
@@ -659,14 +660,16 @@ outline (its headings, each `INDEX @OFFSET # HEADING', and how many elements), e
 heading's index or name, for its section's text alone (no heading of that name: the stretch where its words occur \
 most, with a note). limit: characters of text (default 7000). find: words, all of them (whole words when word is \
 true), which gives instead where the text has them near each other (@offset [section index and heading] and the \
-text around; from offset on, next where the rest start, of matchCount) and the elements whose name has them, else \
+text around; from offset on, next where the rest start, of matchCount; where no place has them all, the places \
+with the most of them, with a note of how many) and the elements whose name has them, else \
 whose name and link; include elements or text gives only those. find with include elements is the cheapest way to \
-a link or a field. Elements are \
-lines `REF ROLE NAME', with ` (CONTEXT)' (its row or list item, when others share its role and name), ` -> HREF', \
+a link or a field. Elements are lines `REF ROLE NAME', with ` (CONTEXT)' (when others share its role and name: \
+its card's heading, row text, link or text, which find searches too when the name has one of the words), ` -> HREF', \
 ` [x]'/` [ ]' (checked), ` = VALUE' (a password's never), ` {OPTIONS}' and ` [focused]' as they have them; ROLE is \
-link, button, select, or an input's type (text, checkbox, radio, email, date...). A ref names one element for the \
-life of the page: one from before a new document is gone. Paging: from (next_from: where the rest start, of \
-elementCount) and offset (next: where the rest of the text starts, of textLength); null at the end. Headings in the text are marked # as in Markdown. "
+link, button, select, or an input's type (text, checkbox, radio, email, date...). An open dialog's elements come \
+first. A ref names one element for the life of the page: one from before a new document is gone; a link, or a \
+button in a dialog or with a context, the page drew again is found again when it is the only one alike. Paging: \
+from (next_from: a position in the list, not a ref, where the rest start, of elementCount) and offset (next: where the rest of the text starts, of textLength); null at the end. Headings in the text are marked # as in Markdown. "
           romacs-agent-browser--which)
   (cons '("page" . "integer") romacs-agent-browser--reading)
   nil romacs-agent-browser--snapshot (romacs-mcp--object "readOnlyHint" t))

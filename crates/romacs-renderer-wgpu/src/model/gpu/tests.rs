@@ -1,4 +1,5 @@
 use super::*;
+use romacs_display_protocol::model::{MODEL_BONE_RGB, ModelMeshDisplay, ModelMeshMode};
 use crate::model::obj::parse_obj;
 use crate::model::scene::remaining_limits;
 
@@ -83,6 +84,7 @@ fn draw(view: ModelView, logical: (u32, u32), background: [f32; 4]) -> ModelDraw
         logical,
         background,
         highlight: GpuHighlight::default(),
+        display: Vec::new(),
     }
 }
 
@@ -102,6 +104,7 @@ fn rotation_is_ry_times_rx() {
         yaw: 90.0,
         pitch: 0.0,
         zoom: 1.0,
+        target: [0.0; 3],
     }
     .rotation();
     // Ry(90) maps +x to -z and +z to +x.
@@ -112,6 +115,7 @@ fn rotation_is_ry_times_rx() {
         yaw: 0.0,
         pitch: 90.0,
         zoom: 1.0,
+        target: [0.0; 3],
     }
     .rotation();
     // Rx(90) maps +y to +z.
@@ -325,7 +329,8 @@ fn view_validation_matches_gnosis() {
         ModelView {
             yaw: 0.0,
             pitch: -90.0,
-            zoom: 1.1
+            zoom: 1.1,
+            target: [0.0; 3],
         }
         .validated()
         .is_ok()
@@ -334,7 +339,8 @@ fn view_validation_matches_gnosis() {
         ModelView {
             yaw: f64::NAN,
             pitch: 0.0,
-            zoom: 1.0
+            zoom: 1.0,
+            target: [0.0; 3],
         }
         .validated()
         .is_err()
@@ -343,7 +349,8 @@ fn view_validation_matches_gnosis() {
         ModelView {
             yaw: 0.0,
             pitch: 0.0,
-            zoom: 0.2
+            zoom: 0.05,
+            target: [0.0; 3],
         }
         .validated()
         .is_err()
@@ -352,7 +359,8 @@ fn view_validation_matches_gnosis() {
         ModelView {
             yaw: 2e6,
             pitch: 0.0,
-            zoom: 1.0
+            zoom: 1.0,
+            target: [0.0; 3],
         }
         .validated()
         .is_err()
@@ -478,6 +486,7 @@ fn render_real_scene_png() {
         yaw: 0.0,
         pitch: -90.0,
         zoom: 1.1,
+        target: [0.0; 3],
     };
     gpu.render(
         &device,
@@ -515,6 +524,7 @@ fn combined_yaw_and_pitch_match_canvas_3d() {
         yaw,
         pitch,
         zoom: 1.0,
+        target: [0.0; 3],
     }
     .rotation();
     for i in 0..3 {
@@ -541,7 +551,7 @@ fn byte_accounting_matches_the_design_formula() {
     // Region marks: 4 bits per face, 64 faces in 8 words.
     assert_eq!(
         geometry_bytes(10, 64),
-        160 + 768 + 1024 + 32 + 2 * uniform + 12 + 256
+        160 + 768 + 1024 + 32 + 2 * uniform + 255 * 32 + 12 + 256
     );
     assert_eq!(target_bytes(10, 20), 200 * 36);
 }
@@ -562,6 +572,7 @@ fn pick_intersection_retains_f64_precision_and_camera_fit() {
                 yaw,
                 pitch,
                 zoom: 1.3,
+                target: [0.0; 3],
             },
             logical,
             size_px,
@@ -874,9 +885,9 @@ fn eight_layers_decode_across_mark_words_with_exact_colours() {
     // Independently of the renderer: the strip is flat, so every face has
     // one light factor, read off bone; a layer colour must then show as
     // colour x light (sRGB in, sRGB texture out), midtones included.
-    let light = bone[0][0] as f32 / 255.0 / BONE[0];
+    let light = bone[0][0] as f32 / 255.0 / MODEL_BONE_RGB[0];
     for ch in 0..3 {
-        let modelled = BONE[ch] * light * 255.0;
+        let modelled = MODEL_BONE_RGB[ch] * light * 255.0;
         assert!(
             (bone[0][ch] as f32 - modelled).abs() <= 2.0,
             "bone {:?} light {light}",
@@ -1075,4 +1086,166 @@ fn resize_replaces_the_targets_and_keeps_drawing() {
         (48, 24),
         "failed resize keeps the old targets"
     );
+}
+
+/// Near (mesh 0, z = +1) and far (mesh 1, z = -1) triangles over the
+/// centre, on a blue background.
+fn stacked(device: &wgpu::Device, queue: &wgpu::Queue) -> (ModelScene, ModelGpu) {
+    let near = parse_obj(b"v -1 -1 1\nv 1 -1 1\nv 0 1 1\nf 1 2 3\n", remaining_limits(&[])).unwrap();
+    let far = parse_obj(b"v -1 -1 -1\nv 1 -1 -1\nv 0 1 -1\nf 1 2 3\n", remaining_limits(&[])).unwrap();
+    let scene = ModelScene::new(vec![near, far]).unwrap();
+    let gpu = ModelGpu::new(device, queue, &scene, (64, 64)).unwrap();
+    (scene, gpu)
+}
+
+fn displaying(display: Vec<ModelMeshDisplay>) -> ModelDraw {
+    ModelDraw {
+        display,
+        ..draw(ModelView::default(), (64, 64), [0.0, 0.0, 1.0, 1.0])
+    }
+}
+
+fn shown(mode: ModelMeshMode, pickable: bool, rgb: [f32; 3], alpha: Option<f32>) -> ModelMeshDisplay {
+    ModelMeshDisplay::new(mode, pickable, Some(rgb), alpha)
+}
+
+/// Per-mesh display: a visible mesh in its own colour, a hidden one not
+/// drawn, and a ghost blended over what lies behind it, which shows
+/// through.
+#[test]
+fn mesh_display_colours_hides_and_ghosts() {
+    let Some((device, queue)) = try_device() else {
+        eprintln!("skipping: no headless wgpu adapter");
+        return;
+    };
+    let (_, mut gpu) = stacked(&device, &queue);
+    let mut centre = |display| {
+        gpu.render(&device, &queue, &displaying(display)).unwrap();
+        pixel(&read_rgba(&device, &queue, &gpu), 64, 32, 34)
+    };
+    let bone = centre(Vec::new());
+    assert!((i32::from(bone[0]) - 203).abs() <= 2, "default is bone: {bone:?}");
+    let green = centre(vec![shown(ModelMeshMode::Visible, true, [0.0, 1.0, 0.0], None)]);
+    assert!(green[1] > 200 && green[0] < 10 && green[2] < 10, "near mesh in its colour: {green:?}");
+    let hidden = centre(vec![
+        shown(ModelMeshMode::Hidden, true, [0.0, 1.0, 0.0], None),
+        ModelMeshDisplay::default(),
+    ]);
+    assert_eq!(hidden, bone, "the far bone mesh shows where the near one is hidden");
+    let both_hidden = centre(vec![ModelMeshDisplay::new(ModelMeshMode::Hidden, true, None, None); 2]);
+    assert_eq!(both_hidden, [0, 0, 255, 255], "nothing drawn: background");
+    let ghost = centre(vec![shown(ModelMeshMode::Ghost, false, [0.0, 1.0, 0.0], Some(0.5))]);
+    assert!(ghost[1] > bone[1] && ghost[0] < bone[0] && ghost[0] > 60, "green ghost over the bone: {ghost:?}");
+    // A ghost writes no depth: the far mesh behind it is still drawn
+    // first, so a ghost alone over the background blends with blue.
+    let lone_ghost = centre(vec![
+        shown(ModelMeshMode::Ghost, false, [0.0, 1.0, 0.0], Some(0.5)),
+        ModelMeshDisplay::new(ModelMeshMode::Hidden, true, None, None),
+    ]);
+    assert!(lone_ghost[2] > 100 && lone_ghost[1] > 100, "ghost over the background: {lone_ghost:?}");
+    // Back to the default display: the bone picture exactly.
+    assert_eq!(centre(Vec::new()), bone);
+}
+
+/// The pick pass skips hidden and unpickable meshes, so a click passes
+/// through a click-through ghost (or an unpickable solid) to what lies
+/// behind it.
+#[test]
+fn picks_pass_through_hidden_and_unpickable_meshes() {
+    let Some((device, queue)) = try_device() else {
+        eprintln!("skipping: no headless wgpu adapter");
+        return;
+    };
+    let (scene, mut gpu) = stacked(&device, &queue);
+    let request = PickRequest {
+        view: ModelView::default(),
+        logical: (64, 64),
+        size_px: (64, 64),
+        texel: (32, 36),
+    };
+    let mut mesh_at = |display: Vec<ModelMeshDisplay>| {
+        gpu.render(&device, &queue, &displaying(display)).unwrap();
+        pick_now(&device, &queue, &mut gpu, request)
+            .hit
+            .map(|(face, _)| scene.locate(face).unwrap().0)
+    };
+    let default = ModelMeshDisplay::default();
+    assert_eq!(mesh_at(Vec::new()), Some(0), "the near mesh by default");
+    assert_eq!(mesh_at(vec![shown(ModelMeshMode::Ghost, false, [0.0, 1.0, 0.0], None)]), Some(1));
+    assert_eq!(mesh_at(vec![shown(ModelMeshMode::Ghost, true, [0.0, 1.0, 0.0], None)]), Some(0));
+    assert_eq!(mesh_at(vec![shown(ModelMeshMode::Visible, false, [0.0, 1.0, 0.0], None)]), Some(1));
+    assert_eq!(mesh_at(vec![ModelMeshDisplay::new(ModelMeshMode::Hidden, true, None, None), default]), Some(1));
+    let hidden = ModelMeshDisplay::new(ModelMeshMode::Hidden, true, None, None);
+    assert_eq!(mesh_at(vec![hidden, hidden]), None, "nothing pickable: background");
+}
+
+/// A panned camera draws and picks around its target: the texel over the
+/// target is the target's point, in original coordinates.
+#[test]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the far corner's texel lies inside the 64 px picture"
+)]
+fn a_far_target_keeps_an_orbited_model_inside_the_depth_range() {
+    let Some((device, queue)) = try_device() else {
+        eprintln!("skipping: no headless wgpu adapter");
+        return;
+    };
+    let quad = parse_obj(QUAD, remaining_limits(&[])).unwrap();
+    let scene = ModelScene::new(vec![quad]).unwrap();
+    let mut gpu = ModelGpu::new(&device, &queue, &scene, (64, 64)).unwrap();
+    // Looking along (1, 1, 1) at the corner target: the quad's far corner
+    // lies about 4.2 deep, past the old depth mapping's reach of 4.
+    let view = ModelView {
+        target: [2.0, 2.0, 2.0],
+        ..ModelView::new((-1.0f64 / 3.0f64.sqrt()).asin().to_degrees(), 45.0, 0.5)
+    };
+    let corner = [-0.9 * std::f64::consts::FRAC_1_SQRT_2, -0.9 * std::f64::consts::FRAC_1_SQRT_2, 0.0];
+    let q = view.camera_point(corner);
+    assert!(q[2].abs() > 4.0, "{q:?}");
+    let scale = clip_scale(&view, 64, 64);
+    let ndc = [q[0] * f64::from(scale[0]), q[1] * f64::from(scale[1])];
+    let texel = [(ndc[0] + 1.0) * 32.0, (1.0 - ndc[1]) * 32.0].map(|t| t.floor() as u32);
+    gpu.render(&device, &queue, &draw(view, (64, 64), [0.0, 0.0, 1.0, 1.0])).unwrap();
+    let raw = pick_now(
+        &device,
+        &queue,
+        &mut gpu,
+        PickRequest { view, logical: (64, 64), size_px: (64, 64), texel: (texel[0], texel[1]) },
+    );
+    assert!(raw.hit.is_some(), "the far corner at texel {texel:?} was clipped");
+}
+
+#[test]
+fn a_panned_view_draws_and_picks_around_its_target() {
+    let Some((device, queue)) = try_device() else {
+        eprintln!("skipping: no headless wgpu adapter");
+        return;
+    };
+    let quad = parse_obj(QUAD, remaining_limits(&[])).unwrap();
+    let scene = ModelScene::new(vec![quad]).unwrap();
+    let mut gpu = ModelGpu::new(&device, &queue, &scene, (64, 64)).unwrap();
+    let view = ModelView {
+        target: [0.3, -0.2, 0.0],
+        ..ModelView::new(0.0, 0.0, 4.0)
+    };
+    gpu.render(&device, &queue, &draw(view, (64, 64), [0.0, 0.0, 1.0, 1.0])).unwrap();
+    let raw = pick_now(
+        &device,
+        &queue,
+        &mut gpu,
+        PickRequest { view, logical: (64, 64), size_px: (64, 64), texel: (32, 32) },
+    );
+    let (face, weights) = raw.hit.expect("the target is on the quad");
+    let (mesh, face) = scene.locate(face).unwrap();
+    let point = scene.point_on(mesh, face, weights).unwrap();
+    // Texel centre (32.5, 32.5): NDC (1/64, -1/64), so the normalised point
+    // is the target plus NDC / (0.8 * zoom).
+    let offset = 1.0 / 64.0 / (0.8 * 4.0);
+    let want = [0.3 + offset, -0.2 - offset].map(|n| n * scene.radius());
+    for axis in 0..2 {
+        let got = point[axis] - scene.centre()[axis];
+        assert!((got - want[axis]).abs() < 1e-6, "axis {axis}: {point:?} want {want:?}");
+    }
 }

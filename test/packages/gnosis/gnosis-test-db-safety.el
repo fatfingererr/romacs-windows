@@ -40,16 +40,19 @@
 
 (defun gnosis-test-safety-without-rubric (rows)
   "Project current table ROWS onto their pre-rubric columns, checking NULLs.
-Schema 12's exam plan table must be empty after migration and is omitted."
-  (should (equal '("exams") (assoc "exams" rows)))
-  (mapcar (lambda (entry)
-            (if (not (equal (car entry) "themata")) entry
-              (cons (car entry)
-                    (mapcar (lambda (row)
-                              (should-not (car (last row)))
-                              (butlast row))
-                            (cdr entry)))))
-          (assoc-delete-all "exams" (copy-sequence rows))))
+Tables added in schemas 12–13 must be empty after migration and are omitted."
+  (let ((trimmed (copy-sequence rows)))
+    (dolist (table '("exams" "exam_nodes" "thema_family" "thema_bury"))
+      (should (equal (list table) (assoc table trimmed)))
+      (setq trimmed (assoc-delete-all table trimmed)))
+    (mapcar (lambda (entry)
+              (if (not (equal (car entry) "themata")) entry
+                (cons (car entry)
+                      (mapcar (lambda (row)
+                                (should-not (car (last row)))
+                                (butlast row))
+                              (cdr entry)))))
+            trimmed)))
 
 (defun gnosis-test-safety-snapshot (file)
   "Return schema/version and all table rows of FILE without initialization."
@@ -64,7 +67,8 @@ Schema 12's exam plan table must be empty after migration and is omitted."
 
 (ert-deftest gnosis-db-safety-unsupported-and-malformed-retry ()
   "Reject unknown versions and missing required objects, twice, without writes."
-  (dolist (sql '("PRAGMA user_version = 13" "PRAGMA user_version = 8" "PRAGMA user_version = 7"
+  (dolist (sql `(,(format "PRAGMA user_version = %d" (1+ gnosis-db-version))
+                 "PRAGMA user_version = 8" "PRAGMA user_version = 7"
                  "PRAGMA user_version = 1" "PRAGMA user_version = 0"
                  "DROP TABLE study_history"
                  "ALTER TABLE study_history RENAME COLUMN data TO broken"
@@ -459,7 +463,7 @@ attributed to a historical source commit."
       (cl-letf (((symbol-function 'gnosis--git-cmd)
                  (lambda (_args sentinel) (setq callback sentinel))))
         (gnosis-vc-pull))
-      (sqlite-execute old "PRAGMA user_version = 13")
+      (sqlite-execute old (format "PRAGMA user_version = %d" (1+ gnosis-db-version)))
       (gnosis-test-safety-finish-pull callback)
       (should-not gnosis-db)
       (should-error (sqlite-select old "SELECT 1"))

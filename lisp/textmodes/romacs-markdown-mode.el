@@ -26,12 +26,12 @@
 
 (require 'romacs-markdown)
 (require 'romacs-markdown-code)
+(require 'romacs-markdown-links)
 (require 'outline)
 (require 'seq)
 
 (declare-function romacs-markdown--fontify-buffer "markdown.rs" (beg end faces))
 (declare-function romacs-markdown--block-at "markdown.rs" (pos))
-(declare-function romacs-markdown--links "markdown.rs" (beg end))
 (declare-function romacs-markdown--table-align "markdown.rs" (source))
 
 ;;; Font Lock
@@ -154,31 +154,6 @@ column's widest on the side its delimiter row names."
 
 ;;; Links
 
-(defun romacs-markdown--definition (label)
-  "The destination the buffer defines for reference LABEL, or nil."
-  (save-excursion
-    (goto-char (point-min))
-    (let ((case-fold-search t))
-      (when (re-search-forward (concat "^ \\{0,3\\}\\[" (regexp-quote label) "\\]:[ \t]*<?\\([^ \t\n>]+\\)") nil t)
-        (match-string-no-properties 1)))))
-
-(defun romacs-markdown-follow-link ()
-  "Follow the link at point: a URL in a browser, a file in a buffer."
-  (interactive nil romacs-markdown-mode)
-  (pcase-let* ((`(,beg . ,end) (romacs-markdown--block-at (point)))
-               (link (or (seq-find (pcase-lambda (`(,lbeg ,lend . ,_)) (and (<= lbeg (point)) (< (point) lend)))
-                                   (romacs-markdown--links beg end))
-                         (user-error "No link at point")))
-               (`(,lbeg ,lend . ,dest) link))
-    (when (string-empty-p dest)
-      (let ((text (buffer-substring-no-properties lbeg lend)))
-        (setq dest (or (and (string-match "\\]\\[\\([^]]+\\)\\]\\'" text) (romacs-markdown--definition (match-string 1 text)))
-                       (and (string-match "\\`!?\\[\\([^]]+\\)\\]" text) (romacs-markdown--definition (match-string 1 text)))
-                       (user-error "No definition for this link")))))
-    (cond ((string-match-p "\\`[a-zA-Z][a-zA-Z0-9+.-]*:" dest) (browse-url dest))
-          ((string-prefix-p "#" dest) (user-error "A link within the file: %s" dest))
-          (t (find-file (expand-file-name (car (split-string dest "#")) default-directory))))))
-
 (defun romacs-markdown-ctrl-c-ctrl-c ()
   "Run the fenced code block at point, or align the table at point."
   (interactive "*" romacs-markdown-mode)
@@ -194,6 +169,7 @@ column's widest on the side its delimiter row names."
   :doc "Keys of `romacs-markdown-mode'."
   "M-RET" #'romacs-markdown-insert-item
   "C-c C-c" #'romacs-markdown-ctrl-c-ctrl-c
+  "C-c C-l" #'romacs-markdown-insert-link
   "C-c C-o" #'romacs-markdown-follow-link
   "C-c C-x C-l" #'romacs-markdown-toggle-link-display
   "C-c '" #'romacs-markdown-edit-code
@@ -222,6 +198,7 @@ Markdown faces come from `romacs-markdown-faces'.
   (setq-local comment-end " -->")
   (setq-local comment-start-skip "<!--[ \t]*")
   (setq-local comment-end-skip "[ \t]*-->")
+  (setq-local romacs-markdown-link-at-point-function #'romacs-markdown-link-at)
   (romacs-markdown-setup-link-display))
 
 (defvar-keymap romacs-markdown-view-mode-map

@@ -14,6 +14,7 @@
 (require 'cl-lib)
 (require 'romacs-agent-log)
 (require 'romacs-markdown)
+(require 'romacs-markdown-links)
 
 (defvar-local romacs-agent-log-tables--target nil
   "The chat's last width requested for refitting.")
@@ -33,20 +34,22 @@
 less a margin."
   (max 20 (- (romacs-agent-log-tables--window-width) 2)))
 
-(defun romacs-agent-log-tables--grid (source width &optional labels)
-  "Draw SOURCE at WIDTH with external reference LABELS, keeping the
-source, (NATURAL . SQUEEZED), length, descriptive-link mode, and LABELS.
-SQUEEZED is the drawn width when the grid needs more room."
+(defun romacs-agent-log-tables--grid (source width &optional labels links)
+  "Draw SOURCE at WIDTH with external reference LABELS and resolved LINKS.
+Keeps source, (NATURAL . SQUEEZED), length, descriptive-link mode,
+LABELS, and LINKS on `romacs-agent-log-table'."
   (when-let* ((rendered (romacs-markdown-table-grid source width t labels))
               (grid (car rendered))
               (natural (cdr rendered)))
     (unless (string-suffix-p "\n" source) (setq grid (string-remove-suffix "\n" grid)))
+    (when links
+      (setq grid (romacs-markdown-annotate-table-links grid source links width labels)))
     (propertize grid 'romacs-agent-log-table
                 (list source (cons natural (and (< width natural) width))
-                      (length grid) romacs-markdown-link-descriptive labels))))
+                      (length grid) romacs-markdown-link-descriptive labels links))))
 
 (defconst romacs-agent-log-tables--drawn
-  '(face invisible display fontified composition romacs-agent-log-table)
+  '(face invisible display fontified composition romacs-agent-log-table romacs-markdown-link-target)
   "What a table's text carries of its drawing, not of the transcript.")
 
 (defun romacs-agent-log-tables--put (beg end grid)
@@ -85,6 +88,28 @@ A line still coming may yet become a row."
     (and (search-forward "\n" end t)
          (progn (goto-char stop) (re-search-forward "[^ \t\n]" end t)))))
 
+(defun romacs-agent-log-tables--entry-links (start end)
+  "Return Markdown links in START..END with already-drawn tables masked out."
+  (when (save-excursion (goto-char start) (re-search-forward "[\\[<]" end t))
+    (let ((at start) (parts nil))
+      (while (< at end)
+        (if (get-text-property at 'romacs-agent-log-table)
+            (let ((next (next-single-property-change at 'romacs-agent-log-table nil end)))
+              (push (make-string (- next at) ?\s) parts)
+              (setq at next))
+          (let ((next (or (text-property-not-all at end 'romacs-agent-log-table nil) end)))
+            (push (buffer-substring-no-properties at next) parts)
+            (setq at next))))
+      (romacs-markdown-links-in-string (apply #'concat (nreverse parts))))))
+
+(defun romacs-agent-log-tables--slice-links (links start beg stop)
+  "Return LINKS inside BEG..STOP with offsets relative to BEG (origin START)."
+  (let ((lo (- beg start)) (hi (- stop start)) (out nil))
+    (pcase-dolist (`(,lbeg ,lend ,label ,dest) links)
+      (when (and (<= lo lbeg) (<= lend hi))
+        (push (list (- lbeg lo) (- lend lo) label dest) out)))
+    (nreverse out)))
+
 (defun romacs-agent-log-tables-draw (start end &optional closed)
   "Draw each top-level pipe table of the reply START..END as a grid at
 the chat's width, but for one drawn already; with CLOSED, only those
@@ -98,11 +123,14 @@ drawn ends, if any."
     (let ((width (romacs-agent-log-tables--width))
           (labels (and (save-excursion (goto-char start) (search-forward "]:" end t))
                        (romacs-markdown-labels start end)))
+          (entry-links (romacs-agent-log-tables--entry-links start end))
           last)
       ;; From the last, so the places of those before stay.
       (pcase-dolist (`(,_ ,beg ,stop . ,_) (reverse tables))
         (when-let* (((not (get-text-property beg 'romacs-agent-log-table)))
-                    (grid (romacs-agent-log-tables--grid (buffer-substring-no-properties beg stop) width labels)))
+                    (grid (romacs-agent-log-tables--grid
+                           (buffer-substring-no-properties beg stop) width labels
+                           (and entry-links (romacs-agent-log-tables--slice-links entry-links start beg stop)))))
           (let ((length (romacs-agent-log-tables--put beg stop grid)))
             (setq last (or last (+ beg length))))))
       last)))
@@ -122,7 +150,7 @@ drawn ends, if any."
                       (if (consp state)
                           (if (cdr state) (/= width (cdr state)) (< width (car state)))
                         (/= width state)))))
-      (if-let* ((needs) (grid (romacs-agent-log-tables--grid (car table) width (nth 4 table))))
+      (if-let* ((needs) (grid (romacs-agent-log-tables--grid (car table) width (nth 4 table) (nth 5 table))))
           (+ beg (romacs-agent-log-tables--put beg end grid))
         end))))
 

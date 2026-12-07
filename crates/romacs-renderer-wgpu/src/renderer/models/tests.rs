@@ -37,6 +37,7 @@ fn draw(background: [f32; 4]) -> ModelDraw {
         logical: (64, 32),
         background,
         highlight: GpuHighlight::default(),
+        display: Vec::new(),
     }
 }
 

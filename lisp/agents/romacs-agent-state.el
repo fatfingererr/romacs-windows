@@ -9,8 +9,7 @@
 ;; - Session lookup (`romacs-agent-get', `romacs-agent-requested'), options,
 ;;   seen/settled markers, and activity summary (`romacs-agent-doing').
 ;; - Applying public events and journal records (`romacs-agent--raise',
-;;   `romacs-agent--record') plus synchronous and asynchronous replay
-;;   (`romacs-agent-events', `romacs-agent-events-async').
+;;   `romacs-agent--record') plus replay (`romacs-agent-events').
 
 ;;; Code:
 (require 'cl-lib)
@@ -685,45 +684,6 @@ Records in SQLite are read a page of seqs at a time
         (when (< (max (or from 0) seam) end)
           (romacs-agent--read-journal session fold (max (or from 0) seam) end))))
     (nreverse events)))
-
-(defun romacs-agent-events-async (session then &optional batch fail)
-  "Call THEN with SESSION's journal as the events it raised (as
-`romacs-agent-events' gives them), replayed BATCH records (200 by default)
-at a time between the editor's other work: a long journal never holds it,
-and is read a slice at a time, never whole, as its records are when the
-replay begins.  FAIL, when given, is called with the error's message
-instead should reading or replaying fail in a step; else the error is
-signalled."
-  (let* ((scratch (romacs-agent--scratch session)) (events nil)
-         ;; Its pages as they are now: what it gains meanwhile is not waited for.
-         (pager (romacs-agent--journal-pager session))
-         (offset 0) (lines nil) (step nil))
-    (setq step (lambda ()
-                 (let ((scheduled nil) (failed nil))
-                   ;; Its pages let go of unless another step is to read them:
-                   ;; done, or a quit or an error in this one.
-                   (unwind-protect
-                       (condition-case err
-                           (progn
-                             (let ((romacs-agent-event-functions (list (lambda (_ event) (push event events)))))
-                               (dotimes (_ (or batch 200))
-                                 (when (and (null lines) offset)
-                                   (pcase (funcall (car pager) offset)
-                                     (`(,read . ,next) (setq lines read offset next))
-                                     (_ (setq offset nil))))
-                                 (when lines
-                                   (let ((record (ignore-errors (json-parse-string (pop lines) :object-type 'hash-table
-                                                                                   :null-object :null :false-object :false))))
-                                     (when (hash-table-p record) (romacs-agent--record scratch record))))))
-                             (when (or lines offset)
-                               (run-at-time 0 nil step)
-                               (setq scheduled t)))
-                         (error (if (not fail) (signal (car err) (cdr err))
-                                  (setq failed t)
-                                  (funcall fail (error-message-string err)))))
-                     (unless scheduled (funcall (cdr pager))))
-                   (unless (or scheduled failed) (funcall then (nreverse events))))))
-    (funcall step)))
 
 (provide 'romacs-agent-state)
 ;;; romacs-agent-state.el ends here

@@ -66,11 +66,29 @@
   "Weakness at or above which a node uses `gnosis-weak-severe'."
   :type 'number)
 
+(defcustom gnosis-weak-mastery-stripes t
+  "When non-nil, draw mastery overlays for all topic states in `gnosis-weak-mode'.
+States `unseen', `practised', `due', `weak', and `on-track' are computed
+from the database and shown as overlays without editing Org files."
+  :type 'boolean)
+
 (defface gnosis-weak '((t :inherit warning :weight normal))
   "Indicator for a node with weak themata.")
 
 (defface gnosis-weak-severe '((t :inherit error :weight bold))
   "Indicator for a node whose weakest thema is severely weak.")
+
+(defface gnosis-mastery-unseen '((t :inherit shadow))
+  "Mastery overlay face for a topic with only unseen themata.")
+
+(defface gnosis-mastery-practised '((t :inherit font-lock-type-face))
+  "Mastery overlay face for a topic with practised but unscheduled themata.")
+
+(defface gnosis-mastery-due '((t :inherit completions-common-part :weight normal))
+  "Mastery overlay face for a topic with due scheduled themata.")
+
+(defface gnosis-mastery-on-track '((t :inherit font-lock-string-face))
+  "Mastery overlay face for a topic whose reviewed themata are on track.")
 
 ;;; Scoring (pure)
 
@@ -127,7 +145,7 @@ keys.  ROWS are not modified."
         (elapsed (make-hash-table :test #'eql))
         order)
     (pcase-dolist (`(,node ,thema ,stability ,difficulty ,last-day ,lapses
-                           ,due-day ,keimenon ,title)
+                           ,due-day ,keimenon ,title . ,_rest)
                    rows)
       (let ((entry (or (gethash node nodes)
                        (progn (push node order)
@@ -164,17 +182,121 @@ keys.  ROWS are not modified."
                       :items items)))
             (nreverse order))))
 
+(defun gnosis-weak--mastery-state (weak due reviewed practised)
+  "Return the topic mastery state symbol for WEAK, DUE, REVIEWED, PRACTISED."
+  (cond ((> weak 0) 'weak)
+        ((> due 0) 'due)
+        ((> reviewed 0) 'on-track)
+        ((> practised 0) 'practised)
+        (t 'unseen)))
+
+(defun gnosis-weak--mastery-entry (node title)
+  "Return an empty mutable accumulator plist for topic NODE and TITLE."
+  (list :node node :title title :total 0 :reviewed 0 :unseen 0
+        :practised 0 :due 0 :on-track 0 :ret-sum 0.0 :ret-n 0
+        :min-ret nil :items nil))
+
+(defun gnosis-weak--mastery-step (entry row today threshold elapsed)
+  "Fold one thema ROW into topic mastery accumulator ENTRY for TODAY.
+THRESHOLD is the weakness cutoff and ELAPSED is a day-delta cache."
+  (pcase-let* ((`(,_node ,thema ,stability ,difficulty ,last-day ,lapses
+                         ,due-day ,keimenon ,_title . ,rest)
+                row)
+               (reps (if rest (or (nth 0 rest) 0) (if last-day 1 0)))
+               (practised-p (and (cdr rest) (not (zerop (or (nth 1 rest) 0)))))
+               (score (and last-day
+                           (gnosis-weak-thema-score
+                            stability difficulty
+                            (with-memoization (gethash last-day elapsed)
+                              (gnosis-weak--elapsed-days last-day today))
+                            lapses)))
+               (weak-p (and score (>= (plist-get score :score) threshold)))
+               (due-p (and (> reps 0) due-day (<= due-day today))))
+    (cl-incf (plist-get entry :total))
+    (when score
+      (let ((ret (plist-get score :retrievability)))
+        (cl-incf (plist-get entry :ret-sum) ret)
+        (cl-incf (plist-get entry :ret-n))
+        (when (or (null (plist-get entry :min-ret)) (< ret (plist-get entry :min-ret)))
+          (plist-put entry :min-ret ret))))
+    (cond
+     ((zerop reps)
+      (cl-incf (plist-get entry (if practised-p :practised :unseen))))
+     (t
+      (cl-incf (plist-get entry :reviewed))
+      (when weak-p
+        (plist-put entry :items
+                   (cons (append (list :thema thema
+                                       :keimenon (gnosis-weak--snippet keimenon)
+                                       :due-day due-day)
+                                 score)
+                         (plist-get entry :items))))
+      (when due-p (cl-incf (plist-get entry :due)))
+      (unless (or weak-p due-p) (cl-incf (plist-get entry :on-track)))))
+    entry))
+
+(defun gnosis-weak--mastery-finalize (entry)
+  "Convert mutable topic accumulator ENTRY into a plain mastery plist."
+  (let* ((items (sort (copy-sequence (plist-get entry :items))
+                      (lambda (a b) (> (plist-get a :score) (plist-get b :score)))))
+         (weak (length items))
+         (due (plist-get entry :due))
+         (reviewed (plist-get entry :reviewed))
+         (practised (plist-get entry :practised))
+         (ret-n (plist-get entry :ret-n)))
+    (list :node (plist-get entry :node)
+          :title (plist-get entry :title)
+          :state (gnosis-weak--mastery-state weak due reviewed practised)
+          :total (plist-get entry :total)
+          :reviewed reviewed
+          :unseen (plist-get entry :unseen)
+          :practised practised
+          :due due
+          :weak weak
+          :on-track (plist-get entry :on-track)
+          :score (if items (plist-get (car items) :score) 0.0)
+          :retention (and (> ret-n 0) (/ (plist-get entry :ret-sum) ret-n))
+          :min-retention (plist-get entry :min-ret)
+          :items items)))
+
+(defun gnosis-topic-mastery (rows today &optional threshold)
+  "Compute per-node topic mastery plists from ROWS for TODAY.
+Each row is (NODE THEMA STABILITY DIFFICULTY LAST-REVIEW-DAY LAPSES DUE-DAY
+KEIMENON TITLE REPS PRACTISED-P), as returned by `gnosis-weak--rows'.
+THRESHOLD defaults to `gnosis-weak-threshold'.  Each returned plist has
+`:node', `:title', `:state' (`unseen', `practised', `due', `weak', or
+`on-track'), counts (`:total', `:reviewed', `:unseen', `:practised', `:due',
+`:weak', `:on-track'), `:score', `:retention' (mean predicted FSRS
+retrievability on TODAY), `:min-retention', and `:items'.  Pure function;
+ROWS are not modified."
+  (let ((threshold (or threshold gnosis-weak-threshold))
+        (nodes (make-hash-table :test #'equal))
+        (elapsed (make-hash-table :test #'eql))
+        order)
+    (dolist (row rows)
+      (let* ((node (car row))
+             (entry (or (gethash node nodes)
+                        (progn (push node order)
+                               (puthash node (gnosis-weak--mastery-entry node (nth 8 row))
+                                        nodes)))))
+        (puthash node (gnosis-weak--mastery-step entry row today threshold elapsed) nodes)))
+    (mapcar (lambda (node) (gnosis-weak--mastery-finalize (gethash node nodes)))
+            (nreverse order))))
+
 ;;; Query
 
 (defconst gnosis-weak--select
   "SELECT l.dest, s.thema_id, s.stability, s.difficulty, s.last_review_day,
-          s.lapses, s.due_day, t.keimenon, n.title
+          s.lapses, s.due_day, t.keimenon, n.title, s.reps,
+          EXISTS (SELECT 1 FROM practice_events pe
+                   WHERE pe.thema_id = l.source
+                     AND pe.event_id NOT IN (SELECT event_id FROM practice_voids))
      FROM thema_links l
      CROSS JOIN scheduler_state s ON s.thema_id = l.source
      JOIN themata t ON t.id = l.source
      LEFT JOIN nodes n ON n.id = l.dest
     WHERE s.suspended = 0"
-  "Linked active thema state for weakness scoring.
+  "Linked active thema state and practice signal for weakness and mastery.
 CROSS JOIN keeps `thema_links' as the outer loop.  Otherwise SQLite may
 walk every active scheduler row through the suspended index and probe
 each one against every requested node.")
@@ -205,6 +327,16 @@ This reads the current database and writes nothing."
     (sort (seq-filter (lambda (node) (> (plist-get node :weak) 0)) nodes)
           (lambda (a b) (> (plist-get a :score) (plist-get b :score))))))
 
+;;;###autoload
+(defun gnosis-topic-mastery-nodes (&optional node-ids threshold today)
+  "Return computed topic mastery plists for NODE-IDS, or every linked node.
+THRESHOLD defaults to `gnosis-weak-threshold' and TODAY to the current
+logical day.  Reads the database once and writes nothing."
+  (gnosis-topic-mastery
+   (gnosis-weak--rows (and node-ids (delete-dups (copy-sequence node-ids))))
+   (or today (gnosis--today-int))
+   threshold))
+
 ;;; Buffer indicators
 
 (defcustom gnosis-weak-idle-delay 0.3
@@ -218,6 +350,9 @@ none of them waits for the database."
 
 (defvar-local gnosis-weak--nodes nil
   "Hash table of weak node plists by ID from the last database read.")
+
+(defvar-local gnosis-weak--mastery nil
+  "Hash table of topic mastery plists by ID from the last database read.")
 
 (defvar-local gnosis-weak--timer nil
   "Pending idle timer for this buffer's indicators, or nil.")
@@ -310,6 +445,38 @@ survives themes whose warning and error colors are similar."
                         'help-echo (or help (gnosis-weak--help node))
                         'gnosis-weak-node (plist-get node :node)))))
 
+(defun gnosis-weak--mastery-help (node &optional keys)
+  "Return tooltip text for computed topic mastery NODE.
+KEYS is the key hint, computed when nil."
+  (let ((ret (plist-get node :retention)))
+    (concat
+     (format "Topic %s: %d total (%d reviewed, %d due, %d weak, %d practised, %d unseen)%s"
+             (plist-get node :state)
+             (plist-get node :total) (plist-get node :reviewed)
+             (plist-get node :due) (plist-get node :weak)
+             (plist-get node :practised) (plist-get node :unseen)
+             (if ret (format " · R %.0f%%" (* 100 ret)) ""))
+     (or keys (gnosis-weak--keys-help)))))
+
+(defun gnosis-weak--mastery-indicator (node &optional help)
+  "Return a named-face heading stripe string for non-weak mastery NODE.
+HELP is its tooltip text, computed when nil."
+  (let* ((state (plist-get node :state))
+         (ret (plist-get node :retention))
+         (spec (pcase state
+                 ('due (cons (format "◑ %d due" (plist-get node :due))
+                             'gnosis-mastery-due))
+                 ('on-track (cons (if ret (format "✓ %.0f%%" (* 100 ret)) "✓")
+                                  'gnosis-mastery-on-track))
+                 ('practised (cons (format "◔ %d practised" (plist-get node :practised))
+                                   'gnosis-mastery-practised))
+                 (_ (cons (format "◌ %d unseen" (plist-get node :unseen))
+                          'gnosis-mastery-unseen)))))
+    (concat "  "
+            (propertize (car spec) 'face (cdr spec)
+                        'help-echo (or help (gnosis-weak--mastery-help node))
+                        'gnosis-mastery-node (plist-get node :node)))))
+
 (defun gnosis-weak--overlays (&optional beg end)
   "Return weak-spot overlays between BEG and END, default the whole buffer.
 Ignore narrowing."
@@ -318,36 +485,62 @@ Ignore narrowing."
     (seq-filter (lambda (ov) (overlay-get ov 'gnosis-weak))
                 (overlays-in (or beg (point-min)) (or end (point-max))))))
 
-(defun gnosis-weak--clear ()
-  "Remove every weak-spot overlay from the current buffer, even if narrowed."
+(defun gnosis-weak--all-overlays (&optional beg end)
+  "Return weak and mastery overlays between BEG and END, ignoring narrowing."
   (save-restriction
     (widen)
-    (remove-overlays (point-min) (point-max) 'gnosis-weak t)))
+    (seq-filter (lambda (ov) (or (overlay-get ov 'gnosis-weak)
+                                 (overlay-get ov 'gnosis-mastery)))
+                (overlays-in (or beg (point-min)) (or end (point-max))))))
+
+(defun gnosis-weak--clear ()
+  "Remove every weak-spot and mastery overlay from the current buffer."
+  (save-restriction
+    (widen)
+    (remove-overlays (point-min) (point-max) 'gnosis-weak t)
+    (dolist (ov (gnosis-weak--all-overlays))
+      (delete-overlay ov))))
+
+(defun gnosis-weak--place-one (id anchor keys)
+  "Place one heading overlay for node ID at ANCHOR using cached tables and KEYS."
+  (let ((weak (and gnosis-weak--nodes (gethash id gnosis-weak--nodes)))
+        (mastery (and gnosis-weak-mastery-stripes gnosis-weak--mastery
+                      (gethash id gnosis-weak--mastery))))
+    (when (or weak mastery)
+      (let* ((ov (make-overlay anchor (save-excursion (goto-char anchor)
+                                                      (line-end-position))))
+             (help (if weak (gnosis-weak--help weak keys)
+                     (gnosis-weak--mastery-help mastery keys))))
+        (when weak
+          (overlay-put ov 'gnosis-weak t)
+          (overlay-put ov 'gnosis-weak-node id))
+        (overlay-put ov 'gnosis-mastery (if weak 'weak (plist-get mastery :state)))
+        (overlay-put ov 'gnosis-mastery-node id)
+        (overlay-put ov 'help-echo help)
+        (overlay-put ov 'after-string
+                     (if weak (gnosis-weak--indicator weak help)
+                       (gnosis-weak--mastery-indicator mastery help)))))))
 
 (defun gnosis-weak--place (&optional anchors)
-  "Show indicators for the cached weak nodes at their current anchors.
+  "Show indicators for cached weak and mastery nodes at their current anchors.
 ANCHORS are the buffer's (ID . ANCHOR) pairs when the caller has just
 read them (`gnosis-weak--buffer-nodes').  Replace all existing
 indicators; never read the database."
   (gnosis-weak--clear)
-  ;; With no weak node there is nothing to place, and no reason to walk.
-  (when (and gnosis-weak--nodes (> (hash-table-count gnosis-weak--nodes) 0))
+  (when (or (and gnosis-weak--nodes (> (hash-table-count gnosis-weak--nodes) 0))
+            (and gnosis-weak-mastery-stripes gnosis-weak--mastery
+                 (> (hash-table-count gnosis-weak--mastery) 0)))
     (let ((keys (gnosis-weak--keys-help)))
       (save-restriction
         (widen)
         (pcase-dolist (`(,id . ,anchor) (or anchors (gnosis-weak--buffer-nodes)))
-          (when-let* ((node (gethash id gnosis-weak--nodes)))
-            ;; Span exactly the anchor line so `display-local-help' shows the
-            ;; details from the keyboard.  Neither end advances: text typed
-            ;; at either edge, such as a newline ending the heading, stays
-            ;; outside; `gnosis-weak--after-change' re-spans the line.
-            (let ((ov (make-overlay anchor (save-excursion (goto-char anchor)
-                                                           (line-end-position))))
-                  (help (gnosis-weak--help node keys)))
-              (overlay-put ov 'gnosis-weak t)
-              (overlay-put ov 'gnosis-weak-node id)
-              (overlay-put ov 'help-echo help)
-              (overlay-put ov 'after-string (gnosis-weak--indicator node help)))))))))
+          (gnosis-weak--place-one id anchor keys))))))
+
+(defun gnosis-weak--cache-mastery (nodes)
+  "Return a hash table of topic mastery plists in NODES by ID."
+  (let ((table (make-hash-table :test #'equal)))
+    (dolist (node nodes table)
+      (puthash (plist-get node :node) node table))))
 
 (defun gnosis-weak--cache (nodes)
   "Return a hash table of the weak members of NODES by ID."
@@ -357,7 +550,7 @@ indicators; never read the database."
         (puthash (plist-get node :node) node weak)))))
 
 (defun gnosis-weak-refresh (&optional buffer)
-  "Recompute weak-spot indicators in BUFFER, defaulting to the current one.
+  "Recompute weak-spot and mastery indicators in BUFFER, defaulting to current.
 Read the database once for every node in the buffer, synchronously.
 Mode hooks call this from an idle timer instead; see
 `gnosis-weak-idle-delay'."
@@ -366,14 +559,16 @@ Mode hooks call this from an idle timer instead; see
     (condition-case err
         (let* ((anchors (gnosis-weak--buffer-nodes))
                (ids (delete-dups (mapcar #'car anchors)))
-               (nodes (and ids (gnosis-weak-aggregate
-                                (gnosis-weak--rows ids)
-                                (gnosis--today-int)))))
-          (setq gnosis-weak--nodes (gnosis-weak--cache nodes))
+               (today (gnosis--today-int))
+               (rows (and ids (gnosis-weak--rows ids)))
+               (nodes (and rows (gnosis-weak-aggregate rows today)))
+               (mastery (and rows (gnosis-topic-mastery rows today))))
+          (setq gnosis-weak--nodes (gnosis-weak--cache nodes)
+                gnosis-weak--mastery (gnosis-weak--cache-mastery mastery))
           (gnosis-weak--place anchors)
           (setq gnosis-weak--refreshed-at (float-time))
           nodes)
-      (error (setq gnosis-weak--nodes nil)
+      (error (setq gnosis-weak--nodes nil gnosis-weak--mastery nil)
              (gnosis-weak--clear)
              (message "Gnosis weak spots unavailable: %s" (error-message-string err))
              nil))))
@@ -412,7 +607,7 @@ Re-span each indicator near the change to its whole anchor line, delete
 those whose line no longer anchors their node, and schedule re-placing
 from cached scores when node structure may have changed.  Never read the
 database."
-  (when gnosis-weak--nodes
+  (when (or gnosis-weak--nodes gnosis-weak--mastery)
     (save-match-data
       (save-excursion
         (save-restriction
@@ -427,10 +622,11 @@ database."
                      (structural (progn (goto-char beg)
                                         (beginning-of-line)
                                         (re-search-forward gnosis-weak--structure-re to t))))
-                (dolist (ov (gnosis-weak--overlays from (min (point-max) (1+ to))))
-                  (let ((start (overlay-start ov)))
-                    (if (equal (overlay-get ov 'gnosis-weak-node)
-                               (gnosis-weak--line-node start))
+                (dolist (ov (gnosis-weak--all-overlays from (min (point-max) (1+ to))))
+                  (let ((start (overlay-start ov))
+                        (node (or (overlay-get ov 'gnosis-weak-node)
+                                  (overlay-get ov 'gnosis-mastery-node))))
+                    (if (equal node (gnosis-weak--line-node start))
                         (goto-char start)
                       (setq structural t)
                       (delete-overlay ov))
@@ -463,8 +659,9 @@ Observe edits globally only while some view is enabled."
     (remove-hook 'after-change-functions #'gnosis-weak--after-change)))
 
 (defun gnosis-weak--kill ()
-  "Cancel pending work and retire the killed buffer's view."
+  "Cancel pending work, clear overlays, and retire this buffer's view."
   (gnosis-weak--cancel)
+  (gnosis-weak--clear)
   (gnosis-weak--register nil))
 
 (defun gnosis-weak--forget-clone ()
@@ -596,7 +793,7 @@ re-anchors the indicators.
     (remove-hook 'change-major-mode-hook #'gnosis-weak--kill t)
     (remove-hook 'clone-indirect-buffer-hook #'gnosis-weak--forget-clone t)
     (gnosis-weak--kill)
-    (setq gnosis-weak--refreshed-at nil gnosis-weak--nodes nil)
+    (setq gnosis-weak--refreshed-at nil gnosis-weak--nodes nil gnosis-weak--mastery nil)
     (gnosis-weak--clear)))
 
 ;;;###autoload

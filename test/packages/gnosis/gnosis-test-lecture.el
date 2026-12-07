@@ -95,6 +95,18 @@ tall portrait (200x1200)."
           (gnosis-export--insert-themata (list id))
           (should (equal text (nth 5 (car (gnosis-export-parse-themata)))))))))))
 
+(ert-deftest gnosis-lecture-attaches-a-symlinked-image ()
+  (skip-unless (fboundp 'make-symbolic-link))
+  (gnosis-test-with-db
+   (let ((link (expand-file-name "linked.png" gnosis-dir)))
+     ;; Relative, so the link's own size (its target's name) is not the image's.
+     (make-symbolic-link (file-name-nondirectory (gnosis-test-lecture--png)) link)
+     (gnosis-test-lecture--draft
+      (should (equal (gnosis-lecture--digest link) (gnosis-lecture--digest (file-truename link))))
+      (gnosis-lecture-attach link)
+      (should (= 1 (length (gnosis-image-references (buffer-string)))))
+      (should-not gnosis-lecture--job)))))
+
 (ert-deftest gnosis-lecture-narrowed-draft-and-alias-section ()
   (gnosis-test-with-db
    (let ((file (gnosis-test-lecture--png)))
@@ -470,21 +482,51 @@ tall portrait (200x1200)."
        (when (buffer-live-p buf1) (kill-buffer buf1))
        (when (buffer-live-p buf2) (kill-buffer buf2))))))
 
-(ert-deftest gnosis-lecture-refuses-oversized-source ()
+(ert-deftest gnosis-lecture-attaches-a-source-over-100-mib ()
   (gnosis-test-with-db
-   (let ((pdf (gnosis-test-lecture--pdf "huge.pdf"))
+   (let ((pdf (gnosis-test-lecture--pdf "atlas.pdf"))
          (real-attrs (symbol-function 'file-attributes)))
      (gnosis-test-lecture--draft
-      (let ((before (buffer-string)))
-        (cl-letf (((symbol-function 'file-attributes)
-                   (lambda (file &rest args)
-                     (let ((attrs (copy-sequence (apply real-attrs file args))))
-                       (when (and attrs (equal (expand-file-name file) pdf))
-                         (setf (nth 7 attrs) (1+ (* 100 1024 1024))))
-                       attrs))))
-          (should-error (gnosis-lecture-attach pdf 1) :type 'user-error))
-        (should (equal before (buffer-string)))
-        (should-not gnosis-lecture--job))))))
+      (cl-letf (((symbol-function 'file-attributes)
+                 (lambda (file &rest args)
+                   (let ((attrs (copy-sequence (apply real-attrs file args))))
+                     (when (and attrs (equal (file-truename file) (file-truename pdf)))
+                       (setf (nth 7 attrs) (* 400 1024 1024)))
+                     attrs))))
+        (should (equal (gnosis-lecture--digest pdf t) (documents-store-identity pdf)))
+        (gnosis-lecture-attach pdf 1))
+      (should (= 1 (length (gnosis-image-references (buffer-string)))))
+      (should-not gnosis-lecture--job)))))
+
+(ert-deftest gnosis-lecture-refuses-an-oversized-image-unread ()
+  (gnosis-test-with-db
+   (let ((png (gnosis-test-lecture--png)) (read nil)
+         (real-attributes (symbol-function 'file-attributes))
+         (real-insert (symbol-function 'insert-file-contents-literally)))
+     (cl-letf (((symbol-function 'file-attributes)
+                (lambda (file &rest args)
+                  (let ((attributes (copy-sequence (apply real-attributes file args))))
+                    (when (and attributes (equal (file-truename file) (file-truename png)))
+                      (setf (nth 7 attributes) (1+ gnosis-image-max-bytes)))
+                    attributes)))
+               ((symbol-function 'insert-file-contents-literally)
+                (lambda (file &rest args)
+                  (when (equal (file-truename file) (file-truename png)) (setq read t))
+                  (apply real-insert file args))))
+       (should-error (gnosis-lecture--digest png) :type 'user-error)
+       (should-not read)))))
+
+(ert-deftest gnosis-lecture-digest-reads-only-the-ends ()
+  (skip-unless (executable-find "truncate"))
+  (let* ((directory (make-temp-file "gnosis-lecture-" t))
+         (big (expand-file-name "sparse.pdf" directory)))
+    (unwind-protect
+        (progn
+          (should (= 0 (call-process "truncate" nil nil nil "-s" "300M" big)))
+          (let ((start (float-time)))
+            (should (equal (documents-store-identity big) (gnosis-lecture--digest big t)))
+            (should (< (- (float-time) start) 5))))
+      (delete-directory directory t))))
 
 (ert-deftest gnosis-lecture-exchange-bundles-only-referenced-raster ()
   (gnosis-test-with-db

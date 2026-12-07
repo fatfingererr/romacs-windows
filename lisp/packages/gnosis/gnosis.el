@@ -84,9 +84,17 @@ between two strings to consider them as similar."
   :type 'function)
 
 (defcustom gnosis-new-themata-limit nil
-  "Total new themata limit."
+  "Daily limit on new themata introduced per logical day, or nil for no limit.
+Counts effective new themata already introduced on the current logical day
+across all review sessions."
   :type '(choice (const :tag "None" nil)
 		 (integer :tag "Number")))
+
+(defcustom gnosis-bury-siblings t
+  "When non-nil, include at most one thema per card family on a logical day.
+Applies to multi-card clozes, double cards, batch image-occlusion sets, and
+imported notes sharing a card family."
+  :type 'boolean)
 
 (defcustom gnosis-review-new-first t
   "Review new themata first.
@@ -606,12 +614,15 @@ TAGS: cons (INCLUDE-TAGS . EXCLUDE-TAGS) as returned by
       `gnosis-tags-filter-prompt', or nil for no tag filtering.
 DUE: non-nil to keep only due themata.
 QUERY: search string."
-  (let ((ids (cond (query (gnosis-search-thema query))
-		   (tags  (gnosis-filter-by-tags (car tags) (cdr tags)))
-		   (t     (gnosis-select 'id 'themata nil t)))))
-    (if due
-	(seq-intersection ids (gnosis-review-get-due-themata))
-      ids)))
+  (cond
+   ((and due (not query))
+    (gnosis-review-get-due-themata tags))
+   (due
+    (seq-intersection (gnosis-search-thema query)
+                      (gnosis-review-get-due-themata tags)))
+   (query (gnosis-search-thema query))
+   (tags  (gnosis-filter-by-tags (car tags) (cdr tags)))
+   (t     (gnosis-select 'id 'themata nil t))))
 
 
 (defun gnosis-get-themata-by-reviews (max-reviews &optional thema-ids)
@@ -833,11 +844,14 @@ ACCEPTED-ALIASES applies only to the forward answer when supplied."
   (let ((type "basic")
 	(hypothesis (or hypothesis (list ""))))
     (if (equal id "NEW")
-	(list
-	  (gnosis-add-thema-fields type keimenon hypothesis
-				   answer parathema tags suspend links nil nil accepted-aliases)
-	  (gnosis-add-thema-fields type (car answer) hypothesis
-				   (list keimenon) parathema tags suspend links))
+	(gnosis-sqlite-with-transaction (gnosis--ensure-db)
+	  (let ((ids (list
+		      (gnosis-add-thema-fields type keimenon hypothesis
+					       answer parathema tags suspend links nil nil accepted-aliases)
+		      (gnosis-add-thema-fields type (car answer) hypothesis
+					       (list keimenon) parathema tags suspend links))))
+	    (gnosis-db-set-family ids (gnosis-db-new-family-key "double"))
+	    ids))
       (apply #'gnosis-update-thema id keimenon hypothesis answer
              parathema tags links type (when aliases-p (list accepted-aliases))))))
 
@@ -879,12 +893,16 @@ ACCEPTED-ALIASES must be nil: cloze answers are separate required blanks."
 		   (hints (gnosis-cloze-extract-hints contents)))
               (unless clozes
                 (user-error "Cloze requires an answer or at least one inline blank"))
-	      (cl-loop for cloze in clozes
-		       for hint in hints
-                       do (cl-assert (gnosis-cloze-check keimenon-clean cloze) nil
-                                     "Cloze answers require disjoint occurrences in keimenon.")
-                       collect (gnosis-add-thema-fields type keimenon-clean hint cloze
-						   parathema tags suspend links)))
+              (gnosis-sqlite-with-transaction (gnosis--ensure-db)
+                (let ((ids (cl-loop for cloze in clozes
+                                    for hint in hints
+                                    do (cl-assert (gnosis-cloze-check keimenon-clean cloze) nil
+                                                  "Cloze answers require disjoint occurrences in keimenon.")
+                                    collect (gnosis-add-thema-fields type keimenon-clean hint cloze
+                                                                     parathema tags suspend links))))
+                  (when (cdr ids)
+                    (gnosis-db-set-family ids (gnosis-db-new-family-key "cloze")))
+                  ids)))
 	  (gnosis-add-thema-fields type keimenon-clean (or hypothesis (list ""))
 				   answer parathema tags suspend links))
       (apply #'gnosis-update-thema id keimenon-clean hypothesis

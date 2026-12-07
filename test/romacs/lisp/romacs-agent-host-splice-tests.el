@@ -25,11 +25,10 @@
             (split-string (buffer-string) "\n" t)))
       (delete-directory dir t))))
 
-(defun romacs-agent-host-splice-tests--skip (harness lines)
+(defun romacs-agent-host-splice-tests--skip (lines)
   (with-temp-buffer
     (insert (string-join lines "\n"))
-    (let ((skip (if (eq harness 'claude) (romacs-agent--claude-streamed-skip)
-                  (romacs-agent--codex-index-skip))))
+    (let ((skip (romacs-agent--claude-streamed-skip)))
       (goto-char (point-min))
       (and skip (funcall skip (point) (line-end-position)) t))))
 
@@ -41,17 +40,10 @@
          (expected (list "{\"out\":{\"api_message_id\":\"m\",\"event\":{\"delta\":{\"text\":\"hello\",\"type\":\"text_delta\"},\"index\":0,\"type\":\"content_block_delta\"},\"type\":\"stream_event\"},\"seq\":1,\"t\":1.25}"
                          "{\"out\":{\"message\":{\"content\":[{\"text\":\"hello\",\"type\":\"text\"}],\"id\":\"m\"},\"type\":\"assistant\"},\"seq\":2,\"t\":1.25}"))
          (old-codex (list "{\"out\":{\"method\":\"item/commandExecution/outputDelta\",\"params\":{\"delta\":\"hello\",\"itemId\":\"i\"}},\"seq\":1,\"t\":1.25}")))
-    (should (romacs-agent-host-splice-tests--skip 'claude expected))
-    (should (eq (romacs-agent-host-splice-tests--skip 'claude expected)
-                (romacs-agent-host-splice-tests--skip 'claude (cl-subseq start 0 2))))
-    (should-not (romacs-agent-host-splice-tests--skip 'claude (list (car start))))
-    (should (romacs-agent-host-splice-tests--skip 'codex old-codex))
-    (should (eq (romacs-agent-host-splice-tests--skip 'codex old-codex)
-                (romacs-agent-host-splice-tests--skip 'codex
-                 (romacs-agent-host-splice-tests--journal (list codex)))))
-    (should-not (romacs-agent-host-splice-tests--skip 'codex
-                 (romacs-agent-host-splice-tests--journal
-                  '("{\"method\":\"item/agentMessage/delta\",\"params\":{\"delta\":\"hello\",\"itemId\":\"i\"}}"))))
+    (should (romacs-agent-host-splice-tests--skip expected))
+    (should (eq (romacs-agent-host-splice-tests--skip expected)
+                (romacs-agent-host-splice-tests--skip (cl-subseq start 0 2))))
+    (should-not (romacs-agent-host-splice-tests--skip (list (car start))))
     (dolist (case `((claude ,(replace-regexp-in-string "\"type\":\"stream_event\"" "\"ty\\u0070e\":\"stream_event\"" delta t t) ,whole)
                     (claude ,(replace-regexp-in-string "\"m\"" "\"\\u006d\"" delta t t) ,whole)
                     (codex ,(replace-regexp-in-string "/" "\\/" codex t t))))
@@ -60,8 +52,9 @@
         (should (equal (mapcar (lambda (l) (alist-get 'out (json-parse-string l :object-type 'alist)))
                                (cl-subseq lines 0 (length old)))
                        (mapcar (lambda (l) (alist-get 'out (json-parse-string l :object-type 'alist))) old)))
-        (should (romacs-agent-host-splice-tests--skip (car case) old))
-        (should-not (romacs-agent-host-splice-tests--skip (car case) lines))))))
+        (when (eq (car case) 'claude)
+          (should (romacs-agent-host-splice-tests--skip old))
+          (should-not (romacs-agent-host-splice-tests--skip lines)))))))
 
 (ert-deftest romacs-agent-host-splice-draws-a-cut-emoji-as-text ()
   (let* ((session (romacs-agent--make :id "cut" :harness 'claude :state 'running :title "cut"))

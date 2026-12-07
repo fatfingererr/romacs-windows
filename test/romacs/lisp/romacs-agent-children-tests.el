@@ -224,7 +224,7 @@
 ;; a command left running.
 
 (ert-deftest romacs-agent-children-claude-task-notices ()
-  (let ((line (lambda (json) (romacs-agent--claude-events (romacs-agent--make :harness 'claude) (json-parse-string json)))))
+  (let ((line (lambda (json) (romacs-agent--decode-driver-record (romacs-agent--make :harness 'claude) 'out (json-parse-string json)))))
     (should (equal (funcall line "{\"type\":\"system\",\"subtype\":\"task_started\",\"task_id\":\"a1\",\"tool_use_id\":\"t1\",\"description\":\"Read package.json\",\"task_type\":\"local_agent\"}")
                    '((:type task :id "t1" :state started :task "a1" :title "Read package.json" :subagent t :background t))))
     ;; A subagent's own command is its.
@@ -256,7 +256,7 @@
 (defun romacs-agent-children-tests--claude (session &rest lines)
   "Follow Claude Code's LINES, JSON, in SESSION's workers."
   (dolist (json lines)
-    (dolist (event (romacs-agent--claude-events session (json-parse-string json)))
+    (dolist (event (romacs-agent--decode-driver-record session 'out (json-parse-string json)))
       (romacs-agent-ui-track-workers session event))))
 
 (ert-deftest romacs-agent-children-a-claude-task-ends-once ()

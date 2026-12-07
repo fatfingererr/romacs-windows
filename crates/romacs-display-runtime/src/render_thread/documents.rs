@@ -35,7 +35,7 @@ impl Pending for Job {
 impl PageSource for Source {
     fn render(&self, key: PageKey, ahead: bool, done: Box<dyn FnOnce(Result<Picture, String>) + Send>) -> Box<dyn Pending> {
         let priority = if ahead { Priority::Ahead } else { Priority::Visible };
-        let job = RenderJob { doc: self.doc, page: key.page, width: key.width, invert: key.invert, priority };
+        let job = RenderJob { doc: self.doc, page: key.page, width: key.width, rect: None, invert: key.invert, priority };
         Box::new(Job(self.engine.render_with_limit(job, Some(MAX_PICTURE), Box::new(move |pixels| {
             done(pixels.map(|p| Picture { width: p.width, height: p.height, rgba: p.rgba }).map_err(|e| e.to_string()));
         }))))

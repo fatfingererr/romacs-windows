@@ -11,24 +11,36 @@
 ;;
 ;; - Elements: the document's interactive elements that show, each a
 ;;   line `REF ROLE NAME' with ` (CONTEXT)' when others share its role
-;;   and name, ` -> HREF', ` [x]', ` = VALUE' and ` {OPTION|...}' as it
-;;   has them; a password's value never.  A ref is the element's for as
-;;   long as the world lives, and never another's while its page lives:
-;;   a new document's refs go on from the last one's.  Nameless elements, a link
-;;   to where an earlier one goes (but one to this page, an action's),
-;;   and footnote marks are left out.
+;;   and name: the label of a box between it and its card, else the
+;;   card's first heading, a row's own text, its first link or its
+;;   text that shows; its card is the
+;;   largest box below the main part it shares with none of them, or
+;;   the row or list item around that; ` -> HREF', ` [x]',
+;;   ` = VALUE' and ` {OPTION|...}' as it has them; a password's value
+;;   never.  An open dialog's elements come first, then the main part's.
+;;   A ref is the element's for as long as the world lives, and never
+;;   another's while its page lives: a new document's refs go on from the
+;;   last one's.  A link, or a button in a dialog or with a context, drawn
+;;   again on the same page is found again when it is the only one of its
+;;   role, name, link, context and dialog.  Nameless elements, a link to
+;;   where an earlier one goes (but one to this page, an action's), and
+;;   footnote marks are left out.
 ;; - Text: the text the document shows, its main part's when it marks
 ;;   one, its headings marked `#' as in Markdown, and its outline: each
 ;;   heading with its offset in it; a read-only text area's text (a code
-;;   view's) follows it.  Elements in the main part come first.
-;; - Find: where all the words occur near each other in that text, each
+;;   view's) follows it.
+;; - Find: where all the words occur near each other in that text, else
+;;   where the most of them do, each
 ;;   with the text around it and its section, and the elements whose
-;;   name, else whose name and link, has them all.
+;;   name (with its context, when the name has one of them), else whose
+;;   name and link, has them all.
 ;; - Acts: a click says whether it starts loading another document, opens
 ;;   a page, or has the page's own script go to another URL; a fill sets
 ;;   a field as typing or choosing would and gives its line after.
-;; - Quiet: how long since the document last changed, for an answer
-;;   that waits until a page's own scripts are done with it.
+;; - Quiet: how long since the document last changed (its nodes, text,
+;;   or an element's state: open, hidden, class...), for an answer that
+;;   waits until a page's own scripts are done with it; and the dialog
+;;   open, by its name.
 ;;
 ;; The world (`romacs-browser-world-call') lives as long as the page's
 ;; document; a call after makes a new one.
@@ -51,8 +63,9 @@
   const squash = (s) => (s || '').replace(/\\s+/g, ' ').trim();
   const clip = (s, n) => s.length > n ? s.slice(0, n - 1) + '\\u2026' : s;
   const firstLine = (s) => squash((s || '').trim().split('\\n')[0]);
-  const shown = (el) => el.checkVisibility ? el.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})
-                                            : el.getClientRects().length > 0;
+  const drawn = (el, opacity) => el.checkVisibility ? el.checkVisibility({checkOpacity: opacity, checkVisibilityCSS: true})
+                                                   : el.getClientRects().length > 0;
+  const shown = (el) => drawn(el, true) || (!!el.closest('dialog[open]') && drawn(el, false));
   const buttonLike = (el) => el.tagName === 'INPUT' && /^(button|submit|reset|image)$/.test(el.type);
   const field = (el) => /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) && !buttonLike(el);
   const textField = (el) => el.tagName === 'TEXTAREA' || el.isContentEditable ||
@@ -112,7 +125,7 @@
   const footnote = (el, text) => /^(\\[[^\\]]{1,6}\\]|\\^|\\u2191|[a-z])$/i.test(text) && (el.getAttribute('href') || '').startsWith('#');
   const ids = new WeakMap(), elements = new Map(), keys = new Map();
   let nextId = 0;
-  const keyOf = (item) => JSON.stringify([item.name, item.href]);
+  const keyOf = (item) => JSON.stringify([item.role, item.name, item.href, item.context || '', item.dialog || '']);
   const page = (url) => String(url).split('#')[0];
   const refOf = (el) => {
     if (!ids.has(el)) { ids.set(el, nextId); elements.set(nextId, new WeakRef(el)); nextId++; }
@@ -120,14 +133,16 @@
   };
   const remember = (ref, item) => {
     if (!('unique' in item)) return;
-    if (item.unique) keys.set(ref, {key: keyOf(item), at: page(location.href)});
+    if (item.unique) {
+      keys.set(ref, {key: keyOf(item), at: page(location.href), within: item.box && new WeakRef(item.box)});
+    }
     else keys.delete(ref);
   };
   const elementOf = (ref) => {
     const el = elements.has(ref) && elements.get(ref).deref();
     if (el && el.isConnected) return el;
     const was = keys.get(ref);
-    if (!was || was.at !== page(location.href)) return null;
+    if (!was || was.at !== page(location.href) || (was.within && was.within.deref() !== dialog())) return null;
     const same = items().filter((item) => item.unique && keyOf(item) === was.key);
     if (same.length !== 1 || (ids.has(same[0].el) && ids.get(same[0].el) !== ref)) return null;
     ids.set(same[0].el, ref);
@@ -139,7 +154,7 @@
     const raw = el.href && el.href.baseVal;
     try { return raw ? new URL(raw, document.baseURI).href : ''; } catch (e) { return ''; }
   };
-  const items = () => {
+  const items = (plain) => {
     const out = [], hrefs = new Set();
     for (const el of document.querySelectorAll(SELECTOR)) {
       if (!shown(el)) continue;
@@ -160,33 +175,91 @@
       }
       out.push({el, role: r, name: n, href, here, disabled: disabled(el)});
     }
-    const counts = new Map();
-    for (const item of out) if (item.href) counts.set(keyOf(item), (counts.get(keyOf(item)) || 0) + 1);
-    for (const item of out) item.unique = !!item.href && !item.here && counts.get(keyOf(item)) === 1;
+    const top = dialog(), root = main();
+    const topName = top && dialogName(top);
+    for (const item of out) if (top && top.contains(item.el)) { item.dialog = topName; item.box = top; }
     const alike = new Map();
     for (const item of out) {
       const key = `${item.role} ${item.name}`;
       if (alike.has(key)) alike.get(key).push(item); else alike.set(key, [item]);
     }
-    for (const group of alike.values()) {
+    for (const group of plain ? [] : alike.values()) {
       if (group.length < 2) continue;
-      for (const item of group) item.context = context(item);
-      if (new Set(group.map((item) => item.context)).size < 2) for (const item of group) delete item.context;
+      const cards = cardsOf(group);
+      const apart = (labels, rows) => {
+        const said = group.map((item, i) => context(item, cards[i], labels, rows));
+        return new Set(said).size > 1 ? said : null;
+      };
+      const said = apart(true, true) || apart(false, true) || apart(false, false);
+      if (said) group.forEach((item, i) => { if (said[i]) item.context = said[i]; });
     }
-    const root = main();
-    return root === document.body ? out : [...out.filter((item) => root.contains(item.el)),
-                                           ...out.filter((item) => !root.contains(item.el))];
+    const counts = new Map();
+    for (const item of out) counts.set(keyOf(item), (counts.get(keyOf(item)) || 0) + 1);
+    for (const item of out) {
+      item.unique = counts.get(keyOf(item)) === 1 &&
+        (item.href ? !item.here : item.role === 'button' && !!(item.context || item.dialog));
+    }
+    const rank = (item) => item.dialog ? 0 : root === document.body || root.contains(item.el) ? 1 : 2;
+    return [0, 1, 2].flatMap((r) => out.filter((item) => rank(item) === r));
   };
-  const BOXES = 'tr, li, [role=row], [role=listitem], article, fieldset, [aria-label], [aria-labelledby]';
-  const context = (item) => {
-    const box = item.el.parentElement && item.el.parentElement.closest(BOXES);
-    if (!box) return '';
-    const by = squash((box.getAttribute('aria-labelledby') || '').split(/\\s+/)
-                        .map((id) => textOf(document.getElementById(id))).join(' '));
-    const legend = box.tagName === 'FIELDSET' && box.querySelector('legend');
-    const label = squash(box.getAttribute('aria-label') || by ||
-                         (legend ? textOf(legend) : textOf(box).slice(0, 300)));
-    return clip(item.name ? squash(label.split(item.name).join(' ')) : label, 40);
+  const DIALOGS = 'dialog[open], [aria-modal=true], [role=dialog], [role=alertdialog]';
+  const dialog = () => {
+    const open = [...document.querySelectorAll(DIALOGS)].filter((d) => d.tagName === 'DIALOG' ? d.open && drawn(d, false) : shown(d));
+    const outer = open.filter((d) => !open.some((o) => o !== d && o.contains(d)));
+    const modal = outer.filter((d) => d.tagName === 'DIALOG' || d.getAttribute('aria-modal') === 'true');
+    const pick = modal.length ? modal : outer;
+    return pick.length ? pick[pick.length - 1] : null;
+  };
+  const dialogIds = new WeakMap();
+  let nextDialog = 0;
+  const dialogId = (d) => {
+    if (!dialogIds.has(d)) dialogIds.set(d, nextDialog++);
+    return dialogIds.get(d);
+  };
+  const dialogName = (d) => {
+    return clip(labelOf(d) || firstSeen(d.querySelectorAll(HEADINGS)) || 'dialog', 60);
+  };
+  const LINES = 'tr, li, [role=row], [role=listitem]';
+  const ROWS = `${LINES}, article`;
+  const TOPS = 'main, [role=main], body, html';
+  const cardsOf = (group) => {
+    const twins = new Map();
+    for (const item of group) {
+      for (let e = item.el; e; e = e.parentElement) twins.set(e, (twins.get(e) || 0) + 1);
+    }
+    return group.map((item) => {
+      let card = null;
+      for (let e = item.el.parentElement; e && twins.get(e) === 1 && !e.matches(TOPS); e = e.parentElement) card = e;
+      const row = item.el.parentElement && item.el.parentElement.closest(ROWS);
+      return row && (!card || (row !== card && row.contains(card) && onlyControls(card, item))) ? row : card;
+    });
+  };
+  const onlyControls = (box, item) => !firstSeen(box.querySelectorAll(HEADINGS)) && ![...box.querySelectorAll(SELECTOR)]
+    .filter((el) => el === item.el || el.tagName !== 'A').map((el) => squash(el.innerText)).filter(Boolean)
+    .reduce((text, control) => text.split(control).join(' '), squash(box.innerText)).trim();
+  const HEADINGS = 'h1, h2, h3, h4, h5, h6, [role=heading]';
+  const seen = (el) => el && shown(el) ? squash(el.innerText) : '';
+  const firstSeen = (els) => {
+    for (const el of els) { const text = seen(el); if (text) return text; }
+    return '';
+  };
+  const labelOf = (el) => {
+    const ids = el.getAttribute('aria-labelledby');
+    return squash(el.getAttribute('aria-label') || '') ||
+      (ids ? squash(ids.split(/\\s+/).map((id) => textOf(document.getElementById(id))).join(' ')) : '') ||
+      (el.tagName === 'FIELDSET' ? seen(el.querySelector(':scope > legend')) : '');
+  };
+  const context = (item, card, labels, rows) => {
+    if (!card) return '';
+    for (let e = item.el.parentElement; labels && e; e = e === card ? null : e.parentElement) {
+      const label = labelOf(e);
+      if (label) return clip(label, 60);
+    }
+    const own = () => item.name ? squash(seen(card).replace(pattern(item.name, true, 'giu'), ' ')) : seen(card);
+    const row = rows && card.matches(LINES);
+    const text = firstSeen(card.querySelectorAll(HEADINGS)) || (row && own()) ||
+      firstSeen([...card.querySelectorAll('a[href]')].filter((a) => a !== item.el)) || (row ? '' : own());
+    return clip(text, 60);
   };
   const bytes = (n) => n < 1000 ? `${n} B` : `${(n / 1000).toFixed(1)} kB`;
   const data = (url) => url.length <= 60 ? url
@@ -288,10 +361,9 @@
     const quoted = words.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&');
     return new RegExp(word ? `(?<![\\\\p{L}\\\\p{N}_])${quoted}(?![\\\\p{L}\\\\p{N}_])` : quoted, flags);
   };
-  const tokens = (words) => squash(words).split(' ').filter(Boolean);
-  const all = (words, word) => {
-    const each = tokens(words).map((w) => pattern(w, word, 'iu'));
-    return (s) => each.every((re) => re.test(s));
+  const tokens = (words) => {
+    const seen = new Set();
+    return squash(words).split(' ').filter((w) => w && !seen.has(w.toLowerCase()) && seen.add(w.toLowerCase()));
   };
   const near = 60;
   const sectionOf = (doc, i) => {
@@ -299,26 +371,39 @@
     while (at + 1 < doc.headings.length && doc.headings[at + 1].offset <= i) at++;
     return at < 0 ? '' : ` [${at} ${clip(doc.headings[at].text, 40)}]`;
   };
-  const textMatches = (out, o, doc, start, end) => {
-    const text = doc.text, words = tokens(o.find), has = all(words.slice(1).join(' '), o.word);
-    const matches = [];
-    let count = 0, next = null;
-    for (const m of words.length ? text.slice(start, end).matchAll(pattern(words[0], o.word, 'giu')) : []) {
-      const i = start + m.index;
-      const a = Math.max(start, i - near), b = Math.min(end, i + m[0].length + near);
-      if (!has(text.slice(a, b))) continue;
-      count++;
-      if (i < o.offset) continue;
-      if (matches.length >= o.matchLimit) { if (next === null) next = i; continue; }
-      matches.push(`@${i}${sectionOf(doc, i)} ${a > start ? '\\u2026' : ''}${squash(text.slice(a, b))}${b < end ? '\\u2026' : ''}`);
+  const windows = (text, start, end, re, score) => {
+    const found = [];
+    for (const m of text.slice(start, end).matchAll(re)) {
+      const i = start + m.index, a = Math.max(start, i - near), b = Math.min(end, i + m[0].length + near);
+      const n = score(text.slice(a, b));
+      if (n) found.push({i, a, b, n});
     }
-    out.matches = matches.join('\\n');
-    out.matchCount = count;
-    out.next = next;
+    return found;
+  };
+  const best = (found) => {
+    const most = found.reduce((n, w) => Math.max(n, w.n), 0), kept = [];
+    for (const w of found) if (w.n === most && !(kept.length && w.i < kept[kept.length - 1].b)) kept.push(w);
+    return kept;
+  };
+  const textMatches = (out, o, doc, start, end) => {
+    const text = doc.text, each = tokens(o.find).map((w) => pattern(w, o.word, 'iu'));
+    const score = (s) => each.filter((re) => re.test(s)).length;
+    const full = each.length ? windows(text, start, end, new RegExp(each[0].source, 'giu'), (s) => score(s) === each.length) : [];
+    const some = !full.length && each.length > 1;
+    const found = some ? best(windows(text, start, end, new RegExp(each.map((re) => re.source).join('|'), 'giu'), score)) : full;
+    const shown = found.filter((w) => w.i >= o.offset);
+    out.matches = shown.slice(0, o.matchLimit)
+      .map(({i, a, b}) => `@${i}${sectionOf(doc, i)} ${a > start ? '\\u2026' : ''}${squash(text.slice(a, b))}${b < end ? '\\u2026' : ''}`)
+      .join('\\n');
+    out.matchCount = found.length;
+    out.next = shown.length > o.matchLimit ? shown[o.matchLimit].i : null;
+    if (some && found.length && found[0].n < each.length) out.matchBy = [found[0].n, each.length];
   };
   const elementMatches = (out, o, list) => {
-    const has = all(o.find, o.word), pool = tokens(o.find).length ? list : [];
-    const named = pool.filter((item) => has(item.name));
+    const each = tokens(o.find).map((w) => pattern(w, o.word, 'iu')), pool = each.length ? list : [];
+    const has = (s) => each.every((re) => re.test(s)), some = (s) => each.some((re) => re.test(s));
+    const named = pool.filter((item) => item.context ? (!item.name || some(item.name)) && has(`${item.name} ${item.context}`)
+                                                      : has(item.name));
     pack(out, named.length ? named : pool.filter((item) => item.href && has(`${item.name} ${item.href}`)).slice(0, o.hrefLimit),
          o.from, o.budget);
   };
@@ -356,18 +441,26 @@
     }
     return lines.join('\\n');
   };
+  const STATES = ['open', 'hidden', 'class', 'disabled', 'value', 'aria-hidden', 'aria-expanded', 'aria-pressed',
+                  'aria-checked', 'aria-selected', 'aria-disabled'];
   let mutations = 0, last = performance.now();
   const loaded = performance.getEntriesByType('navigation')[0];
   if (loaded && loaded.loadEventEnd > 0) last = loaded.loadEventEnd;
-  new MutationObserver((records) => { mutations += records.length; last = performance.now(); })
-    .observe(document, {childList: true, subtree: true, characterData: true});
+  const SHOWING = ['open', 'hidden', 'aria-hidden'];
+  new MutationObserver((records) => {
+    const real = records.filter((r) => r.type !== 'attributes' || r.target.getAttribute(r.attributeName) !== r.oldValue);
+    mutations += real.length;
+    if (real.some((r) => r.type !== 'attributes' || SHOWING.includes(r.attributeName))) last = performance.now();
+  }).observe(document, {childList: true, subtree: true, characterData: true, attributeFilter: STATES, attributeOldValue: true});
   const token = Math.random().toString(36).slice(2);
   const focused = () => {
     const el = document.activeElement;
     return el && el !== document.body && el !== document.documentElement ? lineOf(el) : null;
   };
   const head = (focus) => {
+    const top = dialog();
     const out = {url: location.href, title: document.title, mutations, quiet: Math.round(performance.now() - last), token};
+    if (top) { out.dialog = dialogName(top); out.dialogId = dialogId(top); }
     if (focus) out.focus = focused();
     return out;
   };
@@ -434,13 +527,13 @@
     token,
     read(o) {
       const out = head();
-      const list = o.include !== 'text' ? items() : [];
+      const list = o.include !== 'text' ? items(o.include === 'outline' && !o.find) : [];
       const doc = o.include !== 'elements' ? reading() : null;
       const part = doc && o.section != null ? section(doc, o.section) || likeliest(doc, o.section)
             : (doc && {start: 0, end: doc.text.length});
       if (doc && o.section != null) {
         if (!part) return {...out, error: 'no-section', outline: outline(doc, 1500),
-                                elementCount: (o.include !== 'text' ? list : items()).length};
+                                elementCount: (o.include !== 'text' ? list : items(true)).length};
         out.section = part.heading;
         if (part.likeliest) out.sectionBy = 'words';
       }
@@ -528,10 +621,12 @@ where its words occur most, and :sectionBy \"words\"; else :error
 `no-section', with :outline and :elementCount.  With :find, words (whole
 words when :word), unless :include is \"elements\": :matches, a line
 `@OFFSET [INDEX HEADING] TEXT' each of :matchLimit places from :offset
-on where they all occur near each other, :matchCount in all, :next the
-offset of the rest or nil; unless :include is \"text\": the :elements
-whose name has them all, else the first :hrefLimit whose name and link
-have them, paged as above."
+on where they all occur near each other (where none has them all,
+those with the most of them, and :matchBy [MOST ALL]), :matchCount in
+all, :next the offset of the rest or nil; unless :include is \"text\":
+the :elements whose name has them all (with its context, when the name
+has one of them), else the first :hrefLimit whose name and link have
+them, paged as above."
   (romacs-browser--read-call page nil timeout "read" (romacs-browser--read-options options)))
 
 (defun romacs-browser--read-options (options)

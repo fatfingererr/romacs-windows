@@ -378,7 +378,7 @@ Separate command from `romacs-input-cancel' so key hints show `ESC cancel'."
   (romacs-input--read-pop-cancel-map state)
   (romacs-input--read-hooks nil (romacs-input--read-owner state))
   (let* ((frame (romacs-input--read-frame state))
-         (return-p (romacs-input-should-return-focus-p nil (selected-frame) frame))
+         (return-p (romacs-input-should-return-focus-p nil (romacs-floater-focused-frame) frame))
          (buf (romacs-input--read-buffer state)))
     (romacs-input--hide-frame frame)
     (when (buffer-live-p buf) (kill-buffer buf))

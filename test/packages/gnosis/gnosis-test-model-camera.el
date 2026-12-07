@@ -176,7 +176,7 @@ its vertices projects inside the nearer wall triangle."
         (should (<= (abs (- (nth 0 view) yaw)) dyaw))
         (should (<= (abs (- (nth 1 view) pitch)) dpitch))
         (should (<= (abs (- (nth 2 view) zoom)) (* dzoom zoom)))
-        (should (<= 0.25 (nth 2 view) 4))
+        (should (<= 0.1 (nth 2 view) 64))
         (should-not (equal view (car case))))))
   (should (equal (car (gnosis-model-camera-candidates '(10.24 -90.24 1.004) '(25 15 0.1)))
                  '(35.24 -90.24 1.004))))

@@ -71,8 +71,7 @@ its lines their meaning, in Lisp.
     =:decode= turns journaled objects into normalized events:
     =session=, =input=, =delta=, =message-end=, =thinking=, =tool=,
     =approval=, =answered=, =plan=, =status=, =error=, =compacted=,
-    =usage=, =rate-limit=, =done=, =exit=, ...;
-    Older drivers can still use =:events= and =:input-events=.
+    =usage=, =rate-limit=, =done=, =exit=, ....
   - =:input=, =:respond=, =:interrupt= and =:select= compose the lines
     written back.
   - Background journal and transcript readers load the registered driver

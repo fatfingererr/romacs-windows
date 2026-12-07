@@ -716,8 +716,7 @@ error event raised on a session, newest first, and `sent' each line written."
   ;; `romacs-agent-test-with-store' makes one.
   (let* ((store-root (file-name-as-directory (make-temp-file "romacs-store-" t)))
          (process-environment (cons (concat "XDG_STATE_HOME=" store-root) process-environment))
-         (romacs-agent-store--db nil)
-         (romacs-agent-events--imported (make-hash-table :test #'equal)))
+         (romacs-agent-store--db nil))
     (unwind-protect
      (let* ((id "c1c1c1c1-0000-4000-8000-000000000000")
            (dir (expand-file-name id (romacs-agent--state-root)))
@@ -822,7 +821,6 @@ error event raised on a session, newest first, and `sent' each line written."
         (when (eq where 'resumed)
           (write-region (concat (json-serialize (romacs-mcp--object "note" (romacs-mcp--object "type" "run") "seq" 1 "t" 1.0)) "\n")
                         nil (expand-file-name "journal.jsonl" dir) nil 'silent)
-          (remhash id romacs-agent-events--imported)
           (should (romacs-agent-test-import session)))
         (write-region (concat (json-serialize (romacs-mcp--object "seq" (if (eq where 'resumed) 2 1) "t" 1.0 "in" journaled)) "\n")
                       nil (expand-file-name "journal.jsonl" dir) nil 'silent)
@@ -830,7 +828,6 @@ error event raised on a session, newest first, and `sent' each line written."
         (let ((again (romacs-agent-test-attach
                       (romacs-agent--make :id id :harness 'claude :state 'idle :title "once" :dir dir) t)))
           (when (eq where 'store)
-            (remhash id romacs-agent-events--imported)
             (should (romacs-agent-test-import again t)))
           (unless (eq where 'journal) (should (romacs-agent-events-p again)))
           (romacs-agent-queue-tests--writing sent (romacs-agent-store--requeue again nil))

@@ -123,12 +123,12 @@ conversation is in `one'; `told' collects what a task is told."
 (ert-deftest romacs-agent-instance-a-usage-limit ()
   (romacs-agent-instance-tests--with
     ;; Claude Code's own words: its usage after a request, and a turn refused.
-    (let ((limit (romacs-agent--claude-events
-                  session (romacs-mcp--object "type" "rate_limit_event"
+    (let ((limit (romacs-agent--decode-driver-record
+                  session 'out (romacs-mcp--object "type" "rate_limit_event"
                                               "rate_limit_info" (romacs-mcp--object "status" "rejected" "rateLimitType" "seven_day"
                                                                                     "resetsAt" 4102444800 "utilization" 1))))
-          (refused (romacs-agent--claude-events
-                    session (romacs-mcp--object "type" "result" "is_error" t "api_error" "usage_limit_reached"
+          (refused (romacs-agent--decode-driver-record
+                    session 'out (romacs-mcp--object "type" "result" "is_error" t "api_error" "usage_limit_reached"
                                                 "result" "You've hit your weekly limit"))))
       (should (eq (plist-get (car limit) :status) 'rejected))
       (should (plist-get (car refused) :limit))
@@ -160,37 +160,37 @@ conversation is in `one'; `told' collects what a task is told."
                                                                                               "resetsAt" 4102444800 "utilization" 1))
                                     (romacs-mcp--object "type" "system" "subtype" "status" "status" :null
                                                         "compact_result" "failed" "compact_error" "You've hit your weekly limit")))
-                  (dolist (event (romacs-agent--claude-events session line))
+                  (dolist (event (romacs-agent--decode-driver-record session 'out line))
                     (romacs-agent--raise session event)))
-                (car (last (romacs-agent--claude-events
-                            session (romacs-mcp--object "type" "result" "is_error" :false
+                (car (last (romacs-agent--decode-driver-record
+                            session 'out (romacs-mcp--object "type" "result" "is_error" :false
                                                         "result" "Error during compaction: You've hit your weekly limit"))))))
       (let ((done (turn session "seven_day")))
         (should (eq (plist-get done :type) 'done))
         (should (eq (plist-get done :limit) t)))
       ;; Its refusal ends with its turn.
-      (dolist (event (romacs-agent--claude-events
-                      session (romacs-mcp--object "type" "result" "is_error" :false "result" "")))
+      (dolist (event (romacs-agent--decode-driver-record
+                      session 'out (romacs-mcp--object "type" "result" "is_error" :false "result" "")))
         (romacs-agent--raise session event))
-      (should-not (plist-get (car (last (romacs-agent--claude-events
-                                         session (romacs-mcp--object "type" "result" "is_error" :false "result" "")))) :limit))
+      (should-not (plist-get (car (last (romacs-agent--decode-driver-record
+                                         session 'out (romacs-mcp--object "type" "result" "is_error" :false "result" "")))) :limit))
       (should-not (plist-get (turn session "seven_day_overage_included") :limit))
       ;; Another error decides: a refusal is no usage limit then.
       (turn session "seven_day")
-      (should-not (plist-get (car (last (romacs-agent--claude-events
-                                         session (romacs-mcp--object "type" "result" "is_error" t
+      (should-not (plist-get (car (last (romacs-agent--decode-driver-record
+                                         session 'out (romacs-mcp--object "type" "result" "is_error" t
                                                                      "api_error" "authentication_failed" "result" ""))))
                              :limit))
       ;; A refusal reported between turns is not the next turn's.
-      (dolist (event (romacs-agent--claude-events
-                      session (romacs-mcp--object "type" "rate_limit_event"
+      (dolist (event (romacs-agent--decode-driver-record
+                      session 'out (romacs-mcp--object "type" "rate_limit_event"
                                                   "rate_limit_info" (romacs-mcp--object "status" "rejected" "rateLimitType" "seven_day"))))
         (romacs-agent--raise session event))
       (dolist (event (romacs-agent--decode-driver-record
                       session 'in (romacs-mcp--object "type" "user" "message" (romacs-mcp--object "role" "user" "content" "go on"))))
         (romacs-agent--raise session event))
-      (should-not (plist-get (car (last (romacs-agent--claude-events
-                                         session (romacs-mcp--object "type" "result" "is_error" :false "result" "done"))))
+      (should-not (plist-get (car (last (romacs-agent--decode-driver-record
+                                         session 'out (romacs-mcp--object "type" "result" "is_error" :false "result" "done"))))
                              :limit)))))
 
 (ert-deftest romacs-agent-instance-a-model-limit ()
@@ -198,13 +198,13 @@ conversation is in `one'; `told' collects what a task is told."
   ;; window is refused, the instance still runs its other models.
   (romacs-agent-instance-tests--with
     (setf (romacs-agent-model session) "fable")
-    (let ((overage (romacs-agent--claude-events
-                    session (romacs-mcp--object "type" "rate_limit_event"
+    (let ((overage (romacs-agent--decode-driver-record
+                    session 'out (romacs-mcp--object "type" "rate_limit_event"
                                                 "rate_limit_info" (romacs-mcp--object "status" "rejected"
                                                                                       "rateLimitType" "seven_day_overage_included"
                                                                                       "resetsAt" 4102444800))))
-          (refused (romacs-agent--claude-events
-                    session (romacs-mcp--object "type" "result" "is_error" t "api_error" "model_requires_usage_credits"
+          (refused (romacs-agent--decode-driver-record
+                    session 'out (romacs-mcp--object "type" "result" "is_error" t "api_error" "model_requires_usage_credits"
                                                 "result" "This model needs usage credits"))))
       (should (eq (plist-get (car refused) :limit) 'model))
       (romacs-agent--raise session (append (car overage) (list :time 100.0)))

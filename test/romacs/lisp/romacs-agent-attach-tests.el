@@ -124,7 +124,7 @@
       ;; The harness gets the bytes; the journal the words and the file.
       (should (string-match-p (regexp-quote (base64-encode-string "PNGBYTES" t)) (romacs-agent--json wire)))
       (should-not (string-match-p (regexp-quote (base64-encode-string "PNGBYTES" t)) (romacs-agent--json kept)))
-      (let ((event (car (romacs-agent--claude-input-events session kept))))
+      (let ((event (car (romacs-agent--decode-driver-record session 'in kept))))
         (should (equal (plist-get event :text) "see"))
         (should (equal (plist-get event :images) (list image))))
       ;; Without images the journal keeps none: only the turn's request id.
@@ -132,7 +132,7 @@
         (romacs-agent--input session "plain"))
       (should-not (gethash "images" kept))
       (should (integerp (gethash "romacsRequest" kept)))
-      (should-not (plist-get (car (romacs-agent--claude-input-events session wire)) :images)))))
+      (should-not (plist-get (car (romacs-agent--decode-driver-record session 'in wire)) :images)))))
 
 (ert-deftest romacs-agent-the-size-bound-sees-through-a-symlink ()
   (romacs-agent-attach-tests--with-chat session

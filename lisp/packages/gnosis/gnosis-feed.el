@@ -204,18 +204,9 @@ every NEW-EVERY due IDs, and new IDs fill the burst when due run out."
       (nreverse plan))))
 
 (defun gnosis-feed--candidates ()
-  "Return (DUE NEW) thema IDs eligible now, new ones within the limit."
-  (let* ((db (gnosis--ensure-db))
-         (today (gnosis--today-int))
-         (rows (gnosis-sqlite-select
-                db "SELECT thema_id, reps FROM scheduler_state
-                     WHERE suspended = 0 AND due_day <= ?
-                     ORDER BY due_day, thema_id" (list today)))
-         (due (mapcar #'car (seq-filter (lambda (row) (> (cadr row) 0)) rows)))
-         (new (mapcar #'car (seq-filter (lambda (row) (= (cadr row) 0)) rows))))
-    (list due (if gnosis-new-themata-limit
-                  (seq-take new (max 0 gnosis-new-themata-limit))
-                new))))
+  "Return (DUE NEW) eligible thema IDs, with buries, siblings, and daily cap."
+  (pcase-let ((`(,old-rows ,new-rows) (gnosis-review--due-rows)))
+    (list (mapcar #'car old-rows) (mapcar #'car new-rows))))
 
 (defun gnosis-feed--topics (ids)
   "Return an alist of IDS to their first tag."

@@ -903,8 +903,9 @@ When non-nil, call VALIDATE before and after navigation callbacks."
 (defun gnosis-review-is-due-p (thema-id)
   "Check if thema with value of THEMA-ID for id is due for review.
 
-Check suspension and whether it is due today."
+Check suspension, daily bury, and whether it is due today."
   (and (not (gnosis-suspended-p thema-id))
+       (not (gnosis-db-buried-p thema-id))
        (gnosis-review-is-due-today-p thema-id)))
 
 (defun gnosis-review-is-due-today-p (id)
@@ -917,69 +918,183 @@ well."
                              `(= thema-id ,id))))
     (<= due-day (gnosis--today-int))))
 
-(defun gnosis-review-get--due-themata ()
-  "Return due thema IDs & due dates."
-  (let* ((db (gnosis--ensure-db))
-         (today (gnosis--today-int))
-	 (old-themata
-          (gnosis-sqlite-select
-           db "SELECT thema_id, due_day FROM scheduler_state
-                WHERE reps > 0 AND suspended = 0 AND due_day <= ?
-                ORDER BY due_day, thema_id" (list today)))
-	 (new-themata
-          (gnosis-sqlite-select
-           db "SELECT thema_id, due_day FROM scheduler_state
-                WHERE reps = 0 AND suspended = 0 AND due_day <= ?
-                ORDER BY due_day, thema_id" (list today))))
-    (let ((limited-new (if gnosis-new-themata-limit
-			   (cl-subseq new-themata 0 (min gnosis-new-themata-limit
-							 (length new-themata)))
-			 new-themata)))
-      (if gnosis-review-new-first
-	  (append limited-new old-themata)
-	(append old-themata limited-new)))))
+(defun gnosis-review--due-scope-sql (scope tags today)
+  "Return (SQL . PARAMS) restricting `scheduler_state' alias s for SCOPE and TAGS.
+SCOPE is `due', `overdue', or `without-overdue'; TAGS is (INCLUDE . EXCLUDE)."
+  (let* ((include (car tags))
+         (exclude (cdr tags))
+         (marks (lambda (items) (mapconcat (lambda (_) "?") items ",")))
+         (base-sql
+          (pcase scope
+            ('overdue "s.reps > 0 AND s.due_day < ?")
+            ('without-overdue
+             "((s.reps = 0 AND s.due_day <= ?) OR (s.reps > 0 AND s.due_day = ?))")
+            (_ "s.due_day <= ?")))
+         (base-params (if (eq scope 'without-overdue)
+                          (list today today)
+                        (list today)))
+         (tag-sql
+          (concat
+           (when include
+             (format " AND EXISTS (SELECT 1 FROM thema_tag tt
+                       WHERE tt.thema_id = s.thema_id AND tt.tag IN (%s))"
+                     (funcall marks include)))
+           (when exclude
+             (format " AND NOT EXISTS (SELECT 1 FROM thema_tag tt
+                       WHERE tt.thema_id = s.thema_id AND tt.tag IN (%s))"
+                     (funcall marks exclude))))))
+    (cons (concat base-sql tag-sql)
+          (append base-params include exclude))))
 
-(defun gnosis-review-count-due ()
-  "Return the number of due themata, respecting the new-thema limit.
-Count in SQLite rather than materializing the review queue for a badge."
-  (pcase-let ((`((,old ,new))
-               (gnosis-sqlite-select
-                (gnosis--ensure-db)
-                "SELECT COUNT(CASE WHEN reps > 0 THEN 1 END),
-                        COUNT(CASE WHEN reps = 0 THEN 1 END)
-                   FROM scheduler_state
-                  WHERE suspended = 0 AND due_day <= ?"
-                (list (gnosis--today-int)))))
-    ;; Match `cl-subseq' in the queue selector, including negative end indices.
-    (let* ((end (min new (or gnosis-new-themata-limit new)))
-           (limited-new (if (< end 0) (+ new end) end)))
-      (when (< limited-new 0)
+(defun gnosis-review--due-cte (bury-siblings &optional scope tags today)
+  "Return (CTE-SQL . PARAMS) selecting eligible rows for SCOPE, TAGS on TODAY.
+Scope predicates run before card-family ranking so out-of-scope siblings
+never shadow in-scope siblings.  When BURY-SIBLINGS is non-nil, keep at
+most one card per card family (preferring reviewed cards over unseen
+siblings) and exclude families already reviewed on TODAY."
+  (let* ((today (or today (gnosis--today-int)))
+         (scoped (gnosis-review--due-scope-sql (or scope 'due) tags today))
+         (scope-sql (car scoped))
+         (scope-params (cdr scoped)))
+    (if bury-siblings
+        (cons
+         (format
+          "WITH eligible AS (
+             SELECT s.thema_id, s.due_day, s.reps,
+                    ROW_NUMBER() OVER (
+                      PARTITION BY COALESCE(f.family_key, CAST(s.thema_id AS TEXT))
+                      ORDER BY CASE WHEN s.reps > 0 THEN 0 ELSE 1 END, s.due_day, s.thema_id
+                    ) AS rn
+               FROM scheduler_state s
+               LEFT JOIN thema_family f ON f.thema_id = s.thema_id
+              WHERE s.suspended = 0
+                AND %s
+                AND NOT EXISTS (
+                  SELECT 1 FROM thema_bury b
+                   WHERE b.thema_id = s.thema_id AND b.buried_day = ?
+                )
+                AND NOT EXISTS (
+                  SELECT 1 FROM thema_family f2
+                    JOIN review_events e ON e.thema_id = f2.thema_id
+                   WHERE f.family_key IS NOT NULL
+                     AND f2.family_key = f.family_key
+                     AND e.review_day = ?
+                     AND e.event_id NOT IN (SELECT event_id FROM review_voids)
+                )
+           )" scope-sql)
+         (append scope-params (list today today)))
+      (cons
+       (format
+        "WITH eligible AS (
+           SELECT s.thema_id, s.due_day, s.reps, 1 AS rn
+             FROM scheduler_state s
+            WHERE s.suspended = 0
+              AND %s
+              AND NOT EXISTS (
+                SELECT 1 FROM thema_bury b
+                 WHERE b.thema_id = s.thema_id AND b.buried_day = ?
+              )
+         )" scope-sql)
+       (append scope-params (list today))))))
+
+(defun gnosis-review--new-introduced-today (db today)
+  "Return count of effective new themata introduced on TODAY in DB."
+  (or (caar (gnosis-sqlite-select
+             db "SELECT COUNT(*) FROM review_events
+                  WHERE review_day = ? AND new_p = 1
+                    AND event_id NOT IN (SELECT event_id FROM review_voids)"
+             (list today)))
+      0))
+
+(defun gnosis-review--effective-new-count (new-count introduced-today)
+  "Return how many of NEW-COUNT new themata to include today.
+Respect `gnosis-new-themata-limit' minus INTRODUCED-TODAY for nonnegative
+limits; preserve `cl-subseq' bounds for negative limits."
+  (cond
+   ((null gnosis-new-themata-limit) new-count)
+   ((>= gnosis-new-themata-limit 0)
+    (min new-count (max 0 (- gnosis-new-themata-limit introduced-today))))
+   (t
+    (let ((end (+ new-count gnosis-new-themata-limit)))
+      (when (< end 0)
         (error "End index out of bounds: %s" gnosis-new-themata-limit))
-      (+ old limited-new))))
+      end))))
 
-(defun gnosis-review-get-due-themata ()
-  "Return all due thema IDs."
-  (mapcar #'car (gnosis-review-get--due-themata)))
+(defun gnosis-review--due-rows (&optional scope tags db today)
+  "Return (OLD-ROWS NEW-ROWS) of (ID DUE-DAY) for SCOPE and TAGS on TODAY in DB.
+Applies scope predicates before family ranking and applies the daily
+remaining new-card limit across all sessions on TODAY."
+  (let* ((db (or db (gnosis--ensure-db)))
+         (today (or today (gnosis--today-int)))
+         (cte (gnosis-review--due-cte gnosis-bury-siblings scope tags today))
+         (rows (gnosis-sqlite-select
+                db (concat (car cte)
+                           " SELECT thema_id, due_day, reps FROM eligible
+                              WHERE rn = 1 ORDER BY due_day, thema_id")
+                (cdr cte)))
+         old-themata new-themata)
+    (pcase-dolist (`(,id ,due-day ,reps) rows)
+      (if (> reps 0)
+          (push (list id due-day) old-themata)
+        (push (list id due-day) new-themata)))
+    (setq old-themata (nreverse old-themata)
+          new-themata (nreverse new-themata))
+    (if (eq scope 'overdue)
+        (list old-themata nil)
+      (let* ((introduced (if (and gnosis-new-themata-limit
+                                  (>= gnosis-new-themata-limit 0))
+                             (gnosis-review--new-introduced-today db today)
+                           0))
+             (limit (gnosis-review--effective-new-count
+                     (length new-themata) introduced)))
+        (list old-themata (cl-subseq new-themata 0 (max 0 limit)))))))
+
+(defun gnosis-review-get--due-themata (&optional scope tags)
+  "Return due thema IDs & due dates for SCOPE and TAGS.
+Respects daily buries, card-family sibling burying, and the daily new cap."
+  (pcase-let ((`(,old-themata ,limited-new)
+               (gnosis-review--due-rows scope tags)))
+    (if gnosis-review-new-first
+        (append limited-new old-themata)
+      (append old-themata limited-new))))
+
+(defun gnosis-review-count-due (&optional scope tags)
+  "Return the number of due themata for SCOPE and TAGS.
+Count in SQLite rather than materializing the review queue for a badge."
+  (let* ((today (gnosis--today-int))
+         (cte (gnosis-review--due-cte gnosis-bury-siblings scope tags today)))
+    (pcase-let ((`((,old ,new ,introduced))
+                 (gnosis-sqlite-select
+                  (gnosis--ensure-db)
+                  (concat (car cte)
+                          " SELECT COUNT(CASE WHEN reps > 0 THEN 1 END),
+                                   COUNT(CASE WHEN reps = 0 THEN 1 END),
+                                   (SELECT COUNT(*) FROM review_events
+                                     WHERE review_day = ? AND new_p = 1
+                                       AND event_id NOT IN (SELECT event_id FROM review_voids))
+                              FROM eligible WHERE rn = 1")
+                  (append (cdr cte) (list today)))))
+      (if (eq scope 'overdue)
+          old
+        (+ old (gnosis-review--effective-new-count new (or introduced 0)))))))
+
+(defun gnosis-review-get-due-themata (&optional tags)
+  "Return all due thema IDs, optionally filtered by TAGS (INCLUDE . EXCLUDE)."
+  (mapcar #'car (gnosis-review-get--due-themata 'due tags)))
 
 (defun gnosis-review-get-overdue-themata ()
-  "Return IDs of overdue themata (reviewed at least once, due before today)."
-  (let ((today (gnosis--today-int)))
-    (mapcar #'car
-            (gnosis-sqlite-select
-             (gnosis--ensure-db)
-             "SELECT thema_id FROM scheduler_state
-               WHERE reps > 0 AND suspended = 0 AND due_day < ?
-               ORDER BY due_day, thema_id" (list today)))))
+  "Return IDs of overdue themata, respecting buries and sibling policy."
+  (mapcar #'car (car (gnosis-review--due-rows 'overdue))))
 
 (defun gnosis-review-count-overdue ()
-  "Return count of overdue themata."
-  (let ((today (gnosis--today-int)))
-    (or (caar (gnosis-sqlite-select (gnosis--ensure-db)
-				    "SELECT COUNT(*) FROM scheduler_state
-                                      WHERE reps > 0 AND suspended = 0
-                                        AND due_day < ?"
-				    (list today)))
-	0)))
+  "Return count of overdue themata, respecting buries and sibling policy."
+  (let* ((today (gnosis--today-int))
+         (cte (gnosis-review--due-cte gnosis-bury-siblings 'overdue nil today)))
+    (or (caar (gnosis-sqlite-select
+               (gnosis--ensure-db)
+               (concat (car cte) " SELECT COUNT(*) FROM eligible WHERE rn = 1")
+               (cdr cte)))
+        0)))
 
 ;;; Scheduler bridge
 
@@ -1366,8 +1481,10 @@ Read no options, database or clock; leave STATE and its snapshots unchanged."
              (not (eq (gnosis-review-state-database state) (gnosis--ensure-db))))
     (user-error "Study database changed; resume in its original database")))
 
-(defun gnosis-review--skip (state id)
-  "Skip unavailable ID in STATE without overwriting newer durable progress."
+(defun gnosis-review--skip (state id &optional force)
+  "Skip unavailable or explicitly buried ID in STATE without overwriting progress.
+When FORCE is non-nil (for an explicit bury action), skip ID even while still
+eligible."
   (gnosis-review--check-database state)
   (if (not (gnosis-review-state-persistent-p state))
       (gnosis-review--copy-state
@@ -1380,7 +1497,10 @@ Read no options, database or clock; leave STATE and its snapshots unchanged."
                             (equal (gnosis-review--state-data current)
                                    (gnosis-review--state-data state)))
                  (user-error "Study attempt is stale; resume the retained batch"))
-               (when (gnosis-study-eligible-p id)
+               (when (and (not force)
+                          (gnosis-study-eligible-p id)
+                          (or (eq (gnosis-review-state-mode current) 'practice)
+                              (not (gnosis-db-buried-p id))))
                  (user-error "Thema is available again; resume the batch"))
                (let ((next (gnosis-review--advance
                             current id nil nil (gnosis-scheduler-event-id) t)))
@@ -2513,7 +2633,7 @@ Returns (TYPE (SUCCESS . ALGORITHM-RESULT))."
   "Return t if accepted DISPOSITION records an Again rating."
   (let ((rating (and (listp disposition)
                      (plist-get disposition :rating))))
-    (cond ((eq disposition :deleted) nil)
+    (cond ((memq disposition '(:deleted :buried :undone)) nil)
           ((equal rating 1) t)
           ((equal rating 3) nil)
           (t (error "Review action did not settle a binary outcome")))))
@@ -2558,28 +2678,35 @@ This is a helper function for `gnosis-review-session'."
           (jump-to-register :gnosis-pre-image))
         (gnosis-review--session-check accepted)
         (if (gnosis-review-state-persistent-p state)
-            (when (eq disposition :deleted)
-              (gnosis-review--skip state thema))
-          (let* ((rest (cdr remaining))
-               (requeue-p (and failed-p
-                               (not (gnosis-suspended-p thema))
-                               (not (member thema requeued)))))
-          (unless (eq disposition :deleted)
-            (push (cons thema (not failed-p)) (gnosis-review-state-outcomes state))
-            (cl-incf (gnosis-review-state-reviewed state)))
-          (when (eq disposition :deleted)
-            (push thema (gnosis-review-state-skipped state)))
-          (when requeue-p
-            (cl-incf (gnosis-review-state-total state)))
-          (setf (gnosis-review-state-remaining state)
-                (if requeue-p
-                    (gnosis-review--retry-queue rest thema retry-distance)
-                  rest)
-                (gnosis-review-state-requeued state)
-                (if requeue-p (cons thema requeued) requeued)))))
-    (let ((advanced (copy-tree (gnosis-review--state-data state))))
-      (gnosis-review--lookahead-advance checkpoint)
-      (gnosis-review--session-check advanced))
+            (pcase disposition
+              (:deleted (gnosis-review--skip state thema))
+              (:buried (gnosis-review--skip state thema t))
+              (:undone nil))
+          (unless (eq disposition :undone)
+            (let* ((rest (cdr remaining))
+                   (skipped-p (memq disposition '(:deleted :buried)))
+                   (requeue-p (and failed-p
+                                   (not skipped-p)
+                                   (not (gnosis-suspended-p thema))
+                                   (not (member thema requeued)))))
+              (unless skipped-p
+                (push (cons thema (not failed-p)) (gnosis-review-state-outcomes state))
+                (cl-incf (gnosis-review-state-reviewed state)))
+              (when skipped-p
+                (push thema (gnosis-review-state-skipped state)))
+              (when requeue-p
+                (cl-incf (gnosis-review-state-total state)))
+              (setf (gnosis-review-state-remaining state)
+                    (if requeue-p
+                        (gnosis-review--retry-queue rest thema retry-distance)
+                      rest)
+                    (gnosis-review-state-requeued state)
+                    (if requeue-p (cons thema requeued) requeued)))))
+        (let ((advanced (copy-tree (gnosis-review--state-data state))))
+          (if (eq disposition :undone)
+              (gnosis-review--lookahead-cancel)
+            (gnosis-review--lookahead-advance checkpoint))
+          (gnosis-review--session-check advanced)))
     (force-mode-line-update)
     state)))
 
@@ -2599,7 +2726,9 @@ Return STATE after completion."
         (gnosis-review--session-check)
         (let ((id (car (gnosis-review-state-remaining state)))
               (checkpoint (copy-tree (gnosis-review--state-data state))))
-          (if (gnosis-study-eligible-p id)
+          (if (and (gnosis-study-eligible-p id)
+                   (or (eq (gnosis-review-state-mode state) 'practice)
+                       (not (gnosis-db-buried-p id))))
               (progn
                 (gnosis-review--session-check checkpoint)
                 (pop-to-buffer-same-window buffer)
@@ -3035,6 +3164,47 @@ Keep accepted evidence and schedules.  Cancelling the menu changes nothing."
   (when gnosis-review--running (user-error "Finish the active review first"))
   (gnosis-review))
 
+(defun gnosis-review--void-and-restore (db state &optional event-id correction-id)
+  "Void STATE's latest grade on DB and persist its pre-grade checkpoint.
+Optional EVENT-ID and CORRECTION-ID pin an idempotent retry.  Call inside
+an active SQLite transaction on DB.  Return the restored session state."
+  (let* ((slot (gnosis-review-state-undo state))
+         (event (or event-id (plist-get slot :event-id)))
+         (correction (or correction-id (plist-get slot :correction-id))))
+    (when (gnosis-review-state-agent-review state)
+      (user-error "Local accepted answers cannot be undone; override before acceptance"))
+    (unless (and event correction) (user-error "No grade available to undo"))
+    (if (equal (cons event correction) (gnosis-review-state-last-correction state))
+        state
+      (unless (and (equal event (plist-get slot :event-id))
+                   (equal correction (plist-get slot :correction-id)))
+        (user-error "Undo target is stale"))
+      (if (eq (gnosis-review-state-mode state) 'practice)
+          (gnosis-study-void-practice correction event)
+        (gnosis-scheduler-void-review correction event))
+      (let* ((restored (apply #'gnosis-review-state-create :persistent-p t
+                              :database db
+                              (cddr (plist-get slot :before))))
+             (newly-skipped (cl-set-difference (gnosis-review-state-skipped state)
+                                               (gnosis-review-state-skipped restored)))
+             (practice-p (eq (gnosis-review-state-mode restored) 'practice))
+             (head (car (gnosis-review-state-remaining restored)))
+             (tail (cdr (gnosis-review-state-remaining restored)))
+             (dropped (cl-loop for id in tail
+                               when (or (memq id newly-skipped)
+                                        (and (not practice-p)
+                                             (gnosis-db-buried-p id nil db)))
+                               collect id)))
+        (when dropped
+          (setf (gnosis-review-state-remaining restored)
+                (cons head (seq-remove (lambda (id) (memq id dropped)) tail))
+                (gnosis-review-state-skipped restored)
+                (delete-dups (append dropped (gnosis-review-state-skipped restored)))))
+        (setf (gnosis-review-state-event-id restored) (gnosis-scheduler-event-id)
+              (gnosis-review-state-last-correction restored) (cons event correction))
+        (gnosis-review--save-session restored)
+        restored))))
+
 ;;;###autoload
 (defun gnosis-review-undo (&optional event-id correction-id)
   "Undo the last accepted session grade, retaining append-only evidence.
@@ -3049,29 +3219,14 @@ From a summary, require its original database and unchanged checkpoint."
           (gnosis-sqlite-with-transaction (car target)
             (gnosis-review--check-summary-owner owner)
             (gnosis-review--check-action-target target)
-            (let* ((state (or (gnosis-review--read-session) (user-error "No retained session")))
-             (slot (gnosis-review-state-undo state))
-             (event (or event-id (plist-get slot :event-id)))
-             (correction (or correction-id (plist-get slot :correction-id))))
-        (when (gnosis-review-state-agent-review state)
-          (user-error "Local accepted answers cannot be undone; override before acceptance"))
-        (unless (and event correction) (user-error "No grade available to undo"))
-        (if (equal (cons event correction) (gnosis-review-state-last-correction state))
-            state
-          (unless (and (equal event (plist-get slot :event-id))
-                       (equal correction (plist-get slot :correction-id)))
-            (user-error "Undo target is stale"))
-          (if (eq (gnosis-review-state-mode state) 'practice)
-              (gnosis-study-void-practice correction event)
-            (gnosis-scheduler-void-review correction event))
-          (let ((restored (apply #'gnosis-review-state-create :persistent-p t
-                                 :database (car target)
-                                 (cddr (plist-get slot :before)))))
-            (setf (gnosis-review-state-event-id restored) (gnosis-scheduler-event-id)
-                  (gnosis-review-state-last-correction restored) (cons event correction))
-            (gnosis-review--save-session restored)
-            (message "Grade voided; resume to answer again")
-            restored))))))
+            (let* ((state (or (gnosis-review--read-session)
+                              (user-error "No retained session")))
+                   (previous (gnosis-review-state-last-correction state))
+                   (result (gnosis-review--void-and-restore
+                            (car target) state event-id correction-id)))
+              (unless (equal previous (gnosis-review-state-last-correction result))
+                (message "Grade voided; resume to answer again"))
+              result))))
     ;; Refresh only after durable correction and checkpoint commit.  Preserve
     ;; the caller's current buffer so programmatic assignment targets stay put.
     (save-current-buffer (gnosis-review--show-summary restored))
@@ -3390,10 +3545,43 @@ Return unchanged (SUCCESS . RESULT) after source navigation."
   "Return non-nil when feedback belongs to a collection thema."
   (not (plist-get (plist-get gnosis-review--feedback :result) :local-owner)))
 
+(defun gnosis-review--undo-available-p ()
+  "Return non-nil when the active session has an accepted grade to undo."
+  (and (gnosis-review--collection-action-p)
+       gnosis-review--state
+       (gnosis-review-state-persistent-p gnosis-review--state)
+       (plist-get (gnosis-review-state-undo gnosis-review--state) :event-id)
+       t))
+
 (defun gnosis-review--collection-action-check (choice result)
   "Refuse collection CHOICE for session-local RESULT."
-  (when (and (memq choice '(?e ?f ?s ?d)) (plist-get result :local-owner))
+  (when (and (memq choice '(?e ?f ?F ?s ?d ?b ?u)) (plist-get result :local-owner))
     (user-error "Session-local question; pause and explicitly save through the agent")))
+
+(defun gnosis-review-action--undo (id result)
+  "Undo the previous accepted grade in the active session and re-queue it.
+Discard the unaccepted pending RESULT for ID.  Void the prior event through
+`gnosis-review--void-and-restore' and restore the live session state."
+  (gnosis-review--check-result-content id result)
+  (gnosis-review--collection-action-check ?u result)
+  (let ((state gnosis-review--state))
+    (unless (and state (gnosis-review-state-persistent-p state))
+      (user-error "No grade available to undo"))
+    (gnosis-review--check-database state)
+    (let* ((db (gnosis--ensure-db))
+           (restored
+            (gnosis-sqlite-with-transaction db
+              (let ((stored (gnosis-review--read-session)))
+                (unless (and stored
+                             (equal (gnosis-review--state-data stored)
+                                    (gnosis-review--state-data state)))
+                  (user-error "Study session changed; resume the retained batch"))
+                (gnosis-review--void-and-restore db stored)))))
+      (gnosis-review--copy-state state restored)
+      (when gnosis-due-themata-total
+        (setq gnosis-due-themata-total (gnosis-review-count-due)))
+      (message "Undid last grade; re-presenting previous thema")
+      :undone)))
 
 (defun gnosis-review--feedback-select (choice)
   "Select CHOICE and exit only the owned feedback reader."
@@ -3431,6 +3619,21 @@ Return unchanged (SUCCESS . RESULT) after source navigation."
   "Flag the pending thema as needing work."
   (interactive nil gnosis-review-feedback-mode)
   (gnosis-review--feedback-select ?f))
+
+(defun gnosis-review-feedback-color-flag ()
+  "Set or clear a coloured flag tag on the pending thema."
+  (interactive nil gnosis-review-feedback-mode)
+  (gnosis-review--feedback-select ?F))
+
+(defun gnosis-review-feedback-bury ()
+  "Bury the pending thema for today without grading it."
+  (interactive nil gnosis-review-feedback-mode)
+  (gnosis-review--feedback-select ?b))
+
+(defun gnosis-review-feedback-undo ()
+  "Undo the previous accepted grade and re-present that thema."
+  (interactive nil gnosis-review-feedback-mode)
+  (gnosis-review--feedback-select ?u))
 
 (defun gnosis-review-feedback-suspend ()
   "Toggle suspension of the pending thema."
@@ -3483,10 +3686,13 @@ Return unchanged (SUCCESS . RESULT) after source navigation."
   :doc "Keymap for post-answer review input."
   "n" #'gnosis-review-feedback-next
   "o" #'gnosis-review-feedback-override
+  "u" #'gnosis-review-feedback-undo
   "q" #'gnosis-review-feedback-quit
   "e" #'gnosis-review-feedback-edit
   "v" #'gnosis-review-feedback-source
   "f" #'gnosis-review-feedback-flag
+  "F" #'gnosis-review-feedback-color-flag
+  "b" #'gnosis-review-feedback-bury
   "s" #'gnosis-review-feedback-suspend
   "d" #'gnosis-review-feedback-delete
   "w" #'gnosis-leech-request-rework
@@ -3503,6 +3709,7 @@ Return unchanged (SUCCESS . RESULT) after source navigation."
   :group "Review"
   gnosis-review-feedback-next #'gnosis-review--feedback-next-label
   gnosis-review-feedback-override #'gnosis-review--feedback-override-label
+  gnosis-review-feedback-undo ("Undo last grade" :if #'gnosis-review--undo-available-p)
   gnosis-review-feedback-quit "Accept & quit"
   :row
   :group "Content"
@@ -3511,6 +3718,8 @@ Return unchanged (SUCCESS . RESULT) after source navigation."
   gnosis-leech-request-rework ("Ask tutor to rework" :if #'gnosis-leech-feedback-p)
   :group "Manage"
   gnosis-review-feedback-flag ("Flag needs_work" :if #'gnosis-review--collection-action-p)
+  gnosis-review-feedback-color-flag ("Colour flag" :if #'gnosis-review--collection-action-p)
+  gnosis-review-feedback-bury ("Bury for today" :if #'gnosis-review--collection-action-p)
   gnosis-review-feedback-suspend ("Suspend / unsuspend" :if #'gnosis-review--collection-action-p)
   gnosis-review-feedback-delete ("Delete" :if #'gnosis-review--collection-action-p))
 
@@ -3665,6 +3874,19 @@ Customize `gnosis-review-feedback-mode-map' to change feedback bindings."
                                (throw 'done :deleted)))
 			 (?f (gnosis-review--check-result-content id result)
                              (gnosis-study-flag id) nil)
+			 (?F (gnosis-review--check-result-content id result)
+                             (gnosis--with-bottom-prompt
+                               (gnosis-study-prompt-flag
+                                id (lambda ()
+                                     (gnosis-review--check-result-content id result))))
+                             nil)
+			 (?b (gnosis-review--check-result-content id result)
+                             (gnosis-db-bury-thema id (gnosis--today-int))
+                             (when gnosis-due-themata-total
+                               (setq gnosis-due-themata-total (gnosis-review-count-due)))
+                             (message "Buried thema for today")
+                             (throw 'done :buried))
+			 (?u (throw 'done (gnosis-review-action--undo id result)))
 			 (?e (gnosis-review-action--edit success id result))
 			 (?v (gnosis-review-action--view-link success id result))
 			 (?q (gnosis-review-action--quit success id result)))))
@@ -3747,6 +3969,33 @@ opened, and :kind is nil when that connection is unavailable."
 
 ;;; Entry points
 
+(defun gnosis-review--due-tags (&optional db today)
+  "Return unique tags on unburied due themata eligible on TODAY in DB."
+  (let* ((db (or db (gnosis--ensure-db)))
+         (today (or today (gnosis--today-int))))
+    (mapcar #'car
+            (gnosis-sqlite-select
+             db (concat "SELECT DISTINCT tt.tag
+                           FROM thema_tag tt
+                           JOIN scheduler_state s ON s.thema_id = tt.thema_id
+                          WHERE s.suspended = 0 AND s.due_day <= ?
+                            AND NOT EXISTS (
+                              SELECT 1 FROM thema_bury b
+                               WHERE b.thema_id = s.thema_id AND b.buried_day = ?
+                            )"
+                        (when gnosis-bury-siblings
+                          " AND NOT EXISTS (
+                              SELECT 1 FROM thema_family f1
+                                JOIN thema_family f2 ON f2.family_key = f1.family_key
+                                JOIN review_events e ON e.thema_id = f2.thema_id
+                               WHERE f1.thema_id = s.thema_id
+                                 AND e.review_day = ?
+                                 AND e.event_id NOT IN (SELECT event_id FROM review_voids)
+                            )"))
+             (if gnosis-bury-siblings
+                 (list today today today)
+               (list today today))))))
+
 (defun gnosis-review--read-selection (&optional kind)
   "Read filters and return a (KIND . TAGS) selection without starting study.
 KIND is due, due-tags, overdue, without-overdue or tags.  Prompt when nil."
@@ -3760,18 +4009,17 @@ KIND is due, due-tags, overdue, without-overdue or tags.  Prompt when nil."
                     ("All themata of tag(s)" 'tags)))))
     (cons kind
           (pcase kind
-            ('due-tags (gnosis-tags-filter-prompt
-                        (gnosis-get-tags-for-ids (gnosis-review-get-due-themata))))
+            ('due-tags (gnosis-tags-filter-prompt (gnosis-review--due-tags)))
             ('tags (gnosis-tags-filter-prompt))))))
 
 (defun gnosis-review--selection-ids (selection)
   "Return thema IDs for SELECTION without presenting or grading them.
 SELECTION is a (KIND . TAGS) pair from `gnosis-review--read-selection'."
   (pcase-exhaustive (car selection)
-    ((or 'due 'due-tags) (gnosis-collect-thema-ids :due t :tags (cdr selection)))
+    ('due (gnosis-review-get-due-themata))
+    ('due-tags (gnosis-review-get-due-themata (cdr selection)))
     ('overdue (gnosis-review-get-overdue-themata))
-    ('without-overdue (cl-set-difference (gnosis-review-get-due-themata)
-                                       (gnosis-review-get-overdue-themata)))
+    ('without-overdue (mapcar #'car (gnosis-review-get--due-themata 'without-overdue)))
     ('tags (gnosis-collect-thema-ids :tags (cdr selection)))))
 
 (defun gnosis-review-due ()

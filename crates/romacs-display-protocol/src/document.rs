@@ -106,8 +106,10 @@ pub enum DocumentQuery {
     Search { first: u32, last: u32, text: String },
     /// The text between two points of a page.
     Select { page: u32, from: (f32, f32), to: (f32, f32) },
-    /// A PNG of a page, WIDTH pixels wide, written to FILE.
-    Picture { page: u32, width: u32, file: std::path::PathBuf },
+    /// A PNG of a page, or of RECT of it, WIDTH pixels wide, written to FILE.
+    Picture { page: u32, width: u32, file: std::path::PathBuf, rect: Option<PageRect> },
+    /// A page's words with their boxes, those centred in RECT when given.
+    Words { page: u32, rect: Option<PageRect> },
 }
 
 /// A link's destination: a page (and a point down it) or a URI.
@@ -126,8 +128,11 @@ pub enum DocumentAnswer {
     Outline(Vec<(u32, String, Option<u32>)>),
     Text(String),
     Links(Vec<(PageRect, LinkTarget)>),
-    /// (PAGE RECT) each, in page order.
-    Hits(Vec<(u32, PageRect)>),
+    /// Each hit's page and boxes, one per line it covers, in page order.
+    Hits(Vec<(u32, Vec<PageRect>)>),
     Selection { text: String, rects: Vec<PageRect> },
-    Picture { width: u32, height: u32 },
+    /// The PNG's size and the area of the page it shows, in points.
+    Picture { width: u32, height: u32, area: PageRect },
+    /// The words, and the same joined into lines, as labels read: (TEXT RECT) each.
+    Words { words: Vec<(String, PageRect)>, lines: Vec<(String, PageRect)> },
 }

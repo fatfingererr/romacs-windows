@@ -332,7 +332,7 @@ are, unless `romacs-agent-renew-tests--in-journal'."
                                                             (cons name dir)))
                                            '("claude" "codex"))))
        (unless romacs-agent-renew-tests--in-journal
-         (puthash (romacs-agent-id session) t romacs-agent-events--imported))
+         (romacs-agent-test-old-records session nil))
        (romacs-agent-renew-tests--journal
         session (romacs-agent-renew-tests--prompt 5 "build the parser")
         (romacs-agent-renew-tests--reply "u1" "the parser is built")
@@ -1015,9 +1015,7 @@ and the worker's answer is what the editor's own read gave."
       (cl-letf* (((symbol-function 'isolate-spawn) (lambda (function &rest args) (car (push (cons function args) jobs))))
                  ((symbol-function 'isolate-on-done) (lambda (future then) (setcdr (last future) (list then))))
                  (read (symbol-function 'romacs-agent--read-journal))
-                 ((symbol-function 'romacs-agent--read-journal) (lambda (&rest args) (cl-incf reads) (apply read args)))
-                 (pager (symbol-function 'romacs-agent--journal-pager))
-                 ((symbol-function 'romacs-agent--journal-pager) (lambda (&rest args) (cl-incf reads) (apply pager args))))
+                 ((symbol-function 'romacs-agent--read-journal) (lambda (&rest args) (cl-incf reads) (apply read args))))
         (romacs-agent-renew session nil (lambda (result) (setq outcome result)))
         (let ((end (+ (float-time) 5)))
           (while (and (not jobs) (< (float-time) end)) (accept-process-output nil 0.05)))

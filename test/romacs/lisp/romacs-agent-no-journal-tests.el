@@ -43,7 +43,6 @@ in a store of its own."
        (let ((session (romacs-agent--make :id id :harness 'claude :provider "claude" :dir dir :cwd dir :title "nj"
                                           :tools (make-hash-table :test #'equal) :streamed (make-hash-table :test #'equal))))
          (puthash id session romacs-agent--sessions)
-         (remhash id romacs-agent-events--imported)
          ,@body))))
 
 (ert-deftest romacs-agent-no-journal-opens-from-the-store-alone ()
@@ -52,7 +51,6 @@ in a store of its own."
   (romacs-agent-no-journal-tests--with
     (romacs-agent-test-stored session)
     (cl-letf (((symbol-function 'romacs-agent--read-journal-file) (lambda (&rest _) (error "Read the journal")))
-              ((symbol-function 'romacs-agent--journal-file-head) (lambda (&rest _) (error "Read the journal")))
               ((symbol-function 'romacs-agent--journal-file-after) (lambda (&rest _) (error "Read the journal"))))
       (let ((buffer (romacs-agent-log-chat session)))
         (with-current-buffer buffer

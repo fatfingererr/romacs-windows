@@ -313,7 +313,7 @@ BUFFER defaults to the current buffer."
   "Hide SESSION's input frame over WIN because WIN is `:too-small'."
   (let* ((frame (romacs-input-session-frame session))
          (root (romacs-input--session-root session win frame))
-         (return-p (romacs-input-should-return-focus-p nil (selected-frame) frame)))
+         (return-p (romacs-input-should-return-focus-p nil (romacs-floater-focused-frame) frame)))
     (romacs-input--hide-frame frame)
     (setf (romacs-input-session-window session) win
           (romacs-input-session-open-p session) nil
@@ -412,7 +412,7 @@ When INITIAL-TEXT is a character or string, insert it at the end of BUFFER."
     (let* ((frame (romacs-input-session-frame session))
            (win (romacs-input-session-window session))
            (root (romacs-input--session-root session win frame))
-           (return-p (romacs-input-should-return-focus-p return-focus (selected-frame) frame)))
+           (return-p (romacs-input-should-return-focus-p return-focus (romacs-floater-focused-frame) frame)))
       (setf (romacs-input-session-open-p session) nil
             (romacs-input-session-suspended-p session) nil
             (romacs-input-session-last-geom session) nil)
@@ -435,7 +435,7 @@ When INITIAL-TEXT is a character or string, insert it at the end of BUFFER."
     (let* ((frame (romacs-input-session-frame session))
            (win (romacs-input-session-window session))
            (root (romacs-input--session-root session win frame))
-           (return-p (romacs-input-should-return-focus-p nil (selected-frame) frame)))
+           (return-p (romacs-input-should-return-focus-p nil (romacs-floater-focused-frame) frame)))
       (setf (romacs-input-session-destroyed-p session) t
             (romacs-input-session-open-p session) nil
             (romacs-input-session-pill-open-p session) nil

@@ -1194,7 +1194,6 @@ replacement prompt branching from the first."
     (romacs-agent-history-tests--with-stored sid seg-a
       (let* ((m (romacs-agent--read-json manifest))
 
-             (romacs-agent-events--imported (make-hash-table :test #'equal))
              (romacs-agent-history-page '(1 500 1))
              (log (romacs-agent-history-tests--write-log proj seg-a '("long-running turn prompt")))
              (rlog (expand-file-name "romacs.jsonl" dir))
@@ -1417,7 +1416,7 @@ replacement prompt branching from the first."
           (with-temp-buffer
             (call-process (expand-file-name invocation-name invocation-directory) nil t nil "--batch"
                           "-l" "romacs-agent-history"
-                          "--eval" (romacs-agent--driver-batch-form)
+                          "--eval" (prin1-to-string `(romacs-agent--load-driver-sources ',(romacs-agent--driver-sources)))
                           "--eval" "(princ (list (featurep 'romacs-history-test-helper) (featurep 'romacs-history-test-good)))")
             (should (string-search "(t t)" (buffer-string)))))
       (delete-directory root t))))

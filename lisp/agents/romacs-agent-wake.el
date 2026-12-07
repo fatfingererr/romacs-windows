@@ -73,10 +73,13 @@ parent's harness takes them in order."
 
 (defun romacs-agent-tools--owed-paid (session)
   "SESSION's `owed' mark goes once none of its ends is still to be given
-to its parent (`romacs-agent-tools--hand-on'): a newer end answered
-leaves an older one still on its way, or still read back, marked."
-  (unless (or (gethash session romacs-agent-tools--held) (romacs-agent--recovering-ends-p session)
-              (cl-some (lambda (end) (romacs-agent-tools--wanted-p session (car end))) (romacs-agent-ends session)))
+to its parent (`romacs-agent-tools--hand-on'), or it has none to give
+them to (`romacs-agent--takes-ends-p'), or is cancelled: a newer end
+answered leaves an older one still on its way, or not yet known, marked."
+  (unless (and (not (romacs-agent-cancelled session))
+               (romacs-agent--takes-ends-p (plist-get (romacs-agent-options session) :parent))
+               (or (gethash session romacs-agent-tools--held) (romacs-agent--ends-unknown-p session)
+                   (cl-some (lambda (end) (romacs-agent-tools--wanted-p session (car end))) (romacs-agent-ends session))))
     (romacs-agent-mark (romacs-agent-id session) 'owed nil)))
 
 (defconst romacs-agent-tools--wake-limit 16000
@@ -108,12 +111,10 @@ says: where it could go on."
 the same conversation%s%s."
                             (if lossless
                                 (format ", or with provider (%s) on %s"
-                                        (mapconcat (lambda (a) (plist-get a :provider)) lossless ", ") model)
-                              "")
+                                        (mapconcat (lambda (a) (plist-get a :provider)) lossless ", ") model) "")
                             (if handoffs
                                 (format "; %s take a handoff on a brief, on a model of their own"
-                                        (mapconcat (lambda (a) (plist-get a :provider)) handoffs ", "))
-                              "")))
+                                        (mapconcat (lambda (a) (plist-get a :provider)) handoffs ", ")) "")))
               (if alternatives
                   (concat "With room: "
                           (mapconcat (lambda (a) (format "%s (%s)" (plist-get a :provider)
@@ -125,9 +126,8 @@ the same conversation%s%s."
 (defun romacs-agent-tools--wake-result-of (summary end)
   "What the wake of the turn END of the session SUMMARY says, says of its
 result."
-  (romacs-agent-tools--wake-result
-   (romacs-agent-summary-id summary)
-   (concat (or (nth 1 end) "") (and (nth 2 end) (romacs-agent-tools--limit-note summary)))))
+  (romacs-agent-tools--wake-result (romacs-agent-summary-id summary)
+                                   (concat (or (nth 1 end) "") (and (nth 2 end) (romacs-agent-tools--limit-note summary)))))
 
 (defun romacs-agent-tools--end-state (summary end)
   "What a wake says of the turn END, (SEQ RESULT FAILED), of the session
@@ -135,8 +135,7 @@ SUMMARY says, as its status says it: failed; waiting, its last end while
 the plan it offers waits on its user; else completed."
   (cond ((nth 2 end) "failed")
         ((and (romacs-agent-summary-plan-offer-waits summary)
-              (eql (car end) (romacs-agent-summary-done-seq summary)))
-         "waiting")
+              (eql (car end) (romacs-agent-summary-done-seq summary))) "waiting")
         (t "completed")))
 
 (defun romacs-agent-tools--wake-message (summary end)
@@ -443,7 +442,8 @@ CHILD's, when read already."
       (when answered (romacs-agent-tools--drop-answered child handed answered))
       (romacs-agent-tools--wake-soon parent)
       ;; CHILD's end may have been its coordinator's last task's.
-      (romacs-agent-tools--release-held parent))))
+      (romacs-agent-tools--release-held parent))
+    (romacs-agent-tools--owed-paid child)))
 
 (defvar romacs-agent-tools--held (make-hash-table :test #'eq :weakness 'key)
   "A coordinator to its end held while the tasks it delegated worked

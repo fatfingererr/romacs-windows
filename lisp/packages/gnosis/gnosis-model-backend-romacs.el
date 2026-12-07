@@ -135,6 +135,10 @@ A background click carries no hit and selects nothing."
           :ready (and current t) :dirty (not current)
           :frame revision
           :view (and model (romacs-model-view model))
+          :target (and model (romacs-model-target model))
+          :cue-room (if (gnosis-model-backend-romacs--layers-p)
+                        (gnosis-model-backend-romacs--cue-room)
+                      0)
           :size gnosis-model-backend-romacs--size
           :status (or gnosis-model-backend-romacs--status
                       (plist-get (cdr status) :error)
@@ -235,7 +239,7 @@ Return non-nil on retirement; a stale claim never touches a successor."
   (let ((color (gnosis-model-backend-color 'cue)))
     (mapcar (lambda (cue)
               (list :target (gnosis-model-backend-romacs--spec cue)
-                    :color color))
+                    :color (or (alist-get 'color cue) color)))
             gnosis-model-backend-romacs--cues)))
 
 ;; The renderer paints at most `romacs-model-max-highlight-layers'.  A cue
@@ -271,11 +275,21 @@ the caller names them in text instead."
                           (list :mesh gnosis-model-backend-romacs--selected-id))))
         fits))))
 
-(defun gnosis-model-backend-romacs-set-view (view)
-  "Request VIEW, a (YAW PITCH ZOOM) list, on the current attachment."
+(defun gnosis-model-backend-romacs-set-view (view &optional target)
+  "Request VIEW, a (YAW PITCH ZOOM) list, on the current attachment.
+TARGET (X Y Z) is the point looked at; nil keeps the current one."
   (let ((model (gnosis-model-backend-romacs--owned)))
     (setq gnosis-model-backend-romacs--pending-pick nil)
-    (apply #'romacs-model-set-view model view)))
+    (romacs-model-set-view model (nth 0 view) (nth 1 view) (nth 2 view) target)))
+
+(defun gnosis-model-backend-romacs-display (display)
+  "Draw the owned model's meshes as DISPLAY says; nil draws them all solid.
+Return non-nil if the renderer draws per-mesh display, else nil."
+  (let ((model (gnosis-model-backend-romacs--owned)))
+    (when (memq 'display-state (romacs-model-capabilities))
+      (setq gnosis-model-backend-romacs--pending-pick nil)
+      (romacs-model-set-display model display)
+      t)))
 
 (defun gnosis-model-backend-romacs--pick-spec (pick radius)
   "Return a native point spec of RADIUS at surface PICK, or nil.
@@ -394,7 +408,8 @@ Refuse stale, frozen or successor attachments.  Return non-nil if issued."
   (let ((view (romacs-model-view (gnosis-model-backend-romacs--owned))))
     (gnosis-model-backend-romacs-set-view
      (list (+ (nth 0 view) yaw) (+ (nth 1 view) pitch)
-           (max 0.25 (min 4.0 (* (nth 2 view) zoom)))))))
+           (min (cdr romacs-model-zoom-range)
+                (max (car romacs-model-zoom-range) (* (nth 2 view) zoom)))))))
 
 (defun gnosis-model-backend-romacs-forward ()
   "Turn the model right."
@@ -427,14 +442,43 @@ Refuse stale, frozen or successor attachments.  Return non-nil if issued."
   (gnosis-model-backend-romacs--nudge 0 0 (/ 1 1.1)))
 
 (defun gnosis-model-backend-romacs-reset ()
-  "Restore the model's initial camera."
+  "Restore the model's initial camera, centred."
   (interactive nil special-mode)
-  (gnosis-model-backend-romacs-set-view gnosis-model-backend-romacs--initial-view))
+  (gnosis-model-backend-romacs-set-view gnosis-model-backend-romacs--initial-view
+                                        (list 0 0 0)))
+
+(defun gnosis-model-backend-romacs--pan (dx dy)
+  "Pan the owned model by DX, DY pan steps (`romacs-model-pan')."
+  (let ((model (gnosis-model-backend-romacs--owned)))
+    (setq gnosis-model-backend-romacs--pending-pick nil)
+    (romacs-model-pan model dx dy)))
+
+(defun gnosis-model-backend-romacs-pan-left ()
+  "Move the model left."
+  (interactive nil special-mode)
+  (gnosis-model-backend-romacs--pan -1 0))
+
+(defun gnosis-model-backend-romacs-pan-right ()
+  "Move the model right."
+  (interactive nil special-mode)
+  (gnosis-model-backend-romacs--pan 1 0))
+
+(defun gnosis-model-backend-romacs-pan-up ()
+  "Move the model up."
+  (interactive nil special-mode)
+  (gnosis-model-backend-romacs--pan 0 1))
+
+(defun gnosis-model-backend-romacs-pan-down ()
+  "Move the model down."
+  (interactive nil special-mode)
+  (gnosis-model-backend-romacs--pan 0 -1))
 
 (dolist (command '(gnosis-model-backend-romacs-forward gnosis-model-backend-romacs-backward
                    gnosis-model-backend-romacs-next gnosis-model-backend-romacs-previous
                    gnosis-model-backend-romacs-zoom-in gnosis-model-backend-romacs-zoom-out
-                   gnosis-model-backend-romacs-reset))
+                   gnosis-model-backend-romacs-reset gnosis-model-backend-romacs-pan-left
+                   gnosis-model-backend-romacs-pan-right gnosis-model-backend-romacs-pan-up
+                   gnosis-model-backend-romacs-pan-down))
   (put command 'completion-predicate
        (lambda (_symbol buffer) (buffer-local-value 'gnosis-model-backend-romacs--model buffer))))
 
@@ -446,7 +490,9 @@ Refuse stale, frozen or successor attachments.  Return non-nil if issued."
   "<right>" #'gnosis-model-backend-romacs-forward "<left>" #'gnosis-model-backend-romacs-backward
   "<down>" #'gnosis-model-backend-romacs-next "<up>" #'gnosis-model-backend-romacs-previous
   "+" #'gnosis-model-backend-romacs-zoom-in "=" #'gnosis-model-backend-romacs-zoom-in
-  "-" #'gnosis-model-backend-romacs-zoom-out "r" #'gnosis-model-backend-romacs-reset)
+  "-" #'gnosis-model-backend-romacs-zoom-out "r" #'gnosis-model-backend-romacs-reset
+  "S-<left>" #'gnosis-model-backend-romacs-pan-left "S-<right>" #'gnosis-model-backend-romacs-pan-right
+  "S-<up>" #'gnosis-model-backend-romacs-pan-up "S-<down>" #'gnosis-model-backend-romacs-pan-down)
 
 (defconst gnosis-model-backend-romacs
   '(:open gnosis-model-backend-romacs-open
@@ -455,7 +501,8 @@ Refuse stale, frozen or successor attachments.  Return non-nil if issued."
     :highlight gnosis-model-backend-romacs-highlight
     :set-view gnosis-model-backend-romacs-set-view
     :reveal gnosis-model-backend-romacs-reveal
-    :cue gnosis-model-backend-romacs-cue)
+    :cue gnosis-model-backend-romacs-cue
+    :display gnosis-model-backend-romacs-display)
   "Dispatch operations of the native Romacs model backend.")
 
 (defun gnosis-model-backend-romacs--meshes (path)

@@ -87,11 +87,11 @@ collects what it answers; timers run at once."
                (romacs-mcp--object "type" "control_request" "request_id" tool
                                    "request" (romacs-mcp--object "subtype" "can_use_tool" "tool_name" tool
                                                                  "input" (romacs-mcp--object))))))
-    (should-not (plist-get (car (romacs-agent--claude-events session (funcall ask "Bash"))) :user))
-    (should (plist-get (cl-find 'approval (romacs-agent--claude-events session (funcall ask "ExitPlanMode"))
+    (should-not (plist-get (car (romacs-agent--decode-driver-record session 'out (funcall ask "Bash"))) :user))
+    (should (plist-get (cl-find 'approval (romacs-agent--decode-driver-record session 'out (funcall ask "ExitPlanMode"))
                                 :key (lambda (e) (plist-get e :type)))
                        :user))
-    (should (plist-get (car (romacs-agent--claude-events session (funcall ask "AskUserQuestion"))) :user))))
+    (should (plist-get (car (romacs-agent--decode-driver-record session 'out (funcall ask "AskUserQuestion"))) :user))))
 
 (provide 'romacs-agent-policy-tests)
 ;;; romacs-agent-policy-tests.el ends here

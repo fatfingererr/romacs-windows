@@ -422,5 +422,219 @@ for has redisplay draw them again."
       (font-lock-ensure)
       (should (equal (romacs-markdown-mode-tests--shown) ".\n")))))
 
+(ert-deftest romacs-markdown-mode-inspect-and-eldoc-link ()
+  (romacs-markdown-mode-tests--with "See [docs](https://example.org/guide) and plain text.\n"
+    (font-lock-ensure)
+    (goto-char (point-min))
+    (search-forward "docs")
+    (backward-char 1)
+    ;; Inspect echoes destination and copies with prefix argument.
+    (let (kill-ring)
+      (should (equal (romacs-markdown-inspect-link) "https://example.org/guide"))
+      (should-not kill-ring)
+      (should (equal (romacs-markdown-inspect-link t) "https://example.org/guide"))
+      (should (equal (car kill-ring) "https://example.org/guide")))
+    ;; Eldoc reports the destination when on a link, nothing on plain text.
+    (let (reported)
+      (should (romacs-markdown--eldoc-link (lambda (doc &rest props) (setq reported (cons doc props)))))
+      (should (equal (substring-no-properties (car reported)) "https://example.org/guide"))
+      (should (equal (plist-get (cdr reported) :thing) "docs"))
+      (setq reported nil)
+      (search-forward "plain")
+      (backward-char 1)
+      (should-not (romacs-markdown--eldoc-link (lambda (doc &rest props) (setq reported (cons doc props)))))
+      (should-not reported))))
+
+(ert-deftest romacs-markdown-mode-insert-and-edit-link ()
+  ;; C-c C-l edits an existing descriptive link, inserts around a region,
+  ;; inserts an autolink on empty description, and inspects when read-only.
+  (romacs-markdown-mode-tests--with "See [docs](https://old.example) here.\n"
+    (font-lock-ensure)
+    (should (eq (key-binding (kbd "C-c C-l")) #'romacs-markdown-insert-link))
+    (goto-char (point-min))
+    (search-forward "docs")
+    (backward-char 1)
+    (let (prompts
+          (answers '("https://new.example/a b" "Guide")))
+      (cl-letf (((symbol-function 'read-string)
+                 (lambda (prompt &optional init &rest _)
+                   (push (cons prompt init) prompts)
+                   (pop answers))))
+        (romacs-markdown-insert-link))
+      (should (equal (nreverse prompts)
+                     '(("Link: " . "https://old.example")
+                       ("Description: " . "docs"))))
+      (should (equal (buffer-string) "See [Guide](<https://new.example/a b>) here.\n")))
+    ;; Inserting with an empty description produces an autolink.
+    (goto-char (point-max))
+    (let ((answers '("https://bare.example" "")))
+      (cl-letf (((symbol-function 'read-string) (lambda (&rest _) (pop answers))))
+        (romacs-markdown-insert-link)))
+    (should (string-suffix-p "<https://bare.example>" (buffer-string))))
+  ;; Active region becomes the default description.
+  (romacs-markdown-mode-tests--with "Open manual now.\n"
+    (search-forward "manual")
+    (let ((answers '("https://docs.example" "manual")))
+      (set-mark (match-beginning 0))
+      (activate-mark)
+      (cl-letf (((symbol-function 'read-string) (lambda (&rest _) (pop answers))))
+        (romacs-markdown-insert-link)))
+    (should (equal (buffer-string) "Open [manual](https://docs.example) now.\n")))
+  ;; In read-only view mode, C-c C-l inspects (or copies with prefix) instead of editing.
+  (romacs-markdown-mode-tests--with "Read [spec](https://spec.example).\n"
+    (romacs-markdown-view-mode)
+    (font-lock-ensure)
+    (search-forward "spec")
+    (backward-char 1)
+    (let (kill-ring)
+      (should (equal (romacs-markdown-insert-link t) "https://spec.example"))
+      (should (equal (car kill-ring) "https://spec.example"))
+      (should (equal (buffer-string) "Read [spec](https://spec.example).\n")))))
+
+(ert-deftest romacs-markdown-mode-open-file-urls-and-line-anchors ()
+  (let* ((dir (make-temp-file "romacs-md-open-" t))
+         (file (expand-file-name "hello world.txt" dir))
+         (buf nil))
+    (unwind-protect
+        (progn
+          (with-temp-file file
+            (insert "line1\nline2\nline3 abcdef\nline4\n"))
+          (save-window-excursion
+            ;; file:// with percent-encoded space and #L3C5 anchor
+            (romacs-markdown-open-link (concat "file://" (expand-file-name "hello%20world.txt" dir) "#L3C5"))
+            (setq buf (current-buffer))
+            (should (equal (file-truename (buffer-file-name)) (file-truename file)))
+            (should (= (line-number-at-pos) 3))
+            (should (= (current-column) 4))
+            ;; Relative path with :LINE anchor
+            (romacs-markdown-open-link "hello world.txt:2" dir)
+            (should (= (line-number-at-pos) 2))
+            ;; Non-line fragment still opens the file cleanly
+            (romacs-markdown-open-link "hello world.txt#heading" dir)
+            (should (equal (file-truename (buffer-file-name)) (file-truename file)))))
+      (when (buffer-live-p buf) (kill-buffer buf))
+      (delete-directory dir t))))
+
+(ert-deftest romacs-markdown-mode-reference-definition-skips-code-blocks ()
+  (romacs-markdown-mode-tests--with
+      "See [ref][r].\n\n```markdown\n[r]: https://fake.example\n```\n\n[r]: <https://real.example/a b>\n"
+    (font-lock-ensure)
+    (search-forward "ref")
+    (backward-char 1)
+    (let ((link (romacs-markdown-link-at (point))))
+      (should (equal (nth 2 link) "ref"))
+      (should (equal (nth 3 link) "https://real.example/a b")))))
+
+(ert-deftest romacs-markdown-mode-html-block-and-empty-inline-dest ()
+  ;; S3: definitions inside HTML blocks are ignored, and `[foo]()' stays empty.
+  (romacs-markdown-mode-tests--with
+      "See [ref][r] and [foo]().\n\n<div>\n[r]: https://wrong.example\n</div>\n\n[r]: https://right.example\n[foo]: https://unrelated.example\n"
+    (font-lock-ensure)
+    (goto-char (point-min))
+    (search-forward "ref")
+    (backward-char 1)
+    (should (equal (nth 3 (romacs-markdown-link-at (point))) "https://right.example"))
+    (search-forward "foo")
+    (backward-char 1)
+    (should (equal (nth 3 (romacs-markdown-link-at (point))) ""))
+    (should-error (romacs-markdown-follow-link) :type 'user-error)))
+
+(ert-deftest romacs-markdown-mode-insert-link-syntax-edge-cases-and-narrowing ()
+  ;; S5: code spans containing `]' in labels, empty desc for relative files,
+  ;; unmatched `]' in descriptions, and S6: refusing edits across narrowing.
+  (romacs-markdown-mode-tests--with "Read [show `]` here](https://example.test).\n"
+    (font-lock-ensure)
+    (search-forward "show")
+    (cl-letf (((symbol-function 'read-string) (lambda (_prompt &optional init &rest _) init)))
+      (romacs-markdown-insert-link))
+    (should (equal (buffer-string) "Read [show `]` here](https://example.test).\n")))
+  (romacs-markdown-mode-tests--with ""
+    (let ((answers '("new.txt" "")))
+      (cl-letf (((symbol-function 'read-string) (lambda (&rest _) (pop answers))))
+        (romacs-markdown-insert-link)))
+    (should (equal (buffer-string) "[new.txt](new.txt)"))
+    (should (= (length (romacs-markdown-links-in-string (buffer-string))) 1)))
+  (romacs-markdown-mode-tests--with ""
+    (let ((answers '("https://x.test" "a ] b")))
+      (cl-letf (((symbol-function 'read-string) (lambda (&rest _) (pop answers))))
+        (romacs-markdown-insert-link)))
+    (should (equal (buffer-string) "[a \\] b](https://x.test)"))
+    (should (= (length (romacs-markdown-links-in-string (buffer-string))) 1)))
+  ;; S5: HTML attribute containing `]' in label, and HTML entity URL round-trip.
+  (romacs-markdown-mode-tests--with "Read [see <span title=\"]\">text</span>](https://link.test).\n"
+    (font-lock-ensure)
+    (search-forward "see")
+    (let ((link (romacs-markdown-link-at (point))))
+      (should (equal (nth 2 link) "see <span title=\"]\">text</span>"))
+      (should (equal (nth 3 link) "https://link.test")))
+    (cl-letf (((symbol-function 'read-string) (lambda (_prompt &optional init &rest _) init)))
+      (romacs-markdown-insert-link))
+    (should (equal (buffer-string) "Read [see <span title=\"]\">text</span>](https://link.test).\n"))
+    ;; S5 R3: changing only the URL preserves HTML attribute `]' verbatim.
+    (let ((answers '("https://new.test" "see <span title=\"]\">text</span>")))
+      (cl-letf (((symbol-function 'read-string) (lambda (&rest _) (pop answers))))
+        (romacs-markdown-insert-link)))
+    (should (equal (buffer-string) "Read [see <span title=\"]\">text</span>](https://new.test).\n")))
+  (romacs-markdown-mode-tests--with "Go [link](https://example.test/a&amp;amp;b).\n"
+    (font-lock-ensure)
+    (search-forward "link")
+    (backward-char 1)
+    ;; No-op edit preserves exact source and resolved URL.
+    (cl-letf (((symbol-function 'read-string) (lambda (_prompt &optional init &rest _) init)))
+      (romacs-markdown-insert-link))
+    (should (equal (buffer-string) "Go [link](https://example.test/a&amp;amp;b).\n"))
+    ;; Editing only the label keeps the resolved URL identical after re-parse.
+    (let ((answers '("https://example.test/a&amp;b" "Updated")))
+      (cl-letf (((symbol-function 'read-string) (lambda (&rest _) (pop answers))))
+        (romacs-markdown-insert-link)))
+    (font-lock-ensure)
+    (goto-char (point-min))
+    (search-forward "Updated")
+    (backward-char 1)
+    (should (equal (nth 3 (romacs-markdown-link-at (point))) "https://example.test/a&amp;b")))
+  ;; S6: narrowed inside a link must signal user-error instead of nesting a link.
+  (romacs-markdown-mode-tests--with "See [docs](https://example.org) here.\n"
+    (search-forward "docs")
+    (narrow-to-region (match-beginning 0) (match-end 0))
+    (goto-char (point-min))
+    (should-error (romacs-markdown-insert-link) :type 'user-error)
+    (widen)
+    (should (equal (buffer-string) "See [docs](https://example.org) here.\n"))))
+
+(ert-deftest romacs-markdown-mode-colon-line-col-and-file-url-authority-unicode ()
+  ;; S8: FILE:LINE:COL works for bare and `./' paths; S9: non-local file://
+  ;; authority is rejected, and mixed literal + percent-encoded UTF-8 decodes.
+  (let* ((dir (make-temp-file "romacs-md-s89-" t))
+         (readme (expand-file-name "README.md" dir))
+         (uni (expand-file-name "☃é.txt" dir))
+         (bufs nil))
+    (unwind-protect
+        (progn
+          (with-temp-file readme (insert "one\n1234567890\nthree\n"))
+          (with-temp-file uni (insert "hello\nworld\n"))
+          (save-window-excursion
+            (let (browsed)
+              (cl-letf (((symbol-function 'browse-url) (lambda (u &rest _) (setq browsed u))))
+                (romacs-markdown-open-link "README.md:2:5" dir)
+                (push (current-buffer) bufs)
+                (should-not browsed)
+                (should (equal (file-truename (buffer-file-name)) (file-truename readme)))
+                (should (= (line-number-at-pos) 2))
+                (should (= (current-column) 4))
+                (romacs-markdown-open-link "./README.md:2:5" dir)
+                (should (equal (file-truename (buffer-file-name)) (file-truename readme)))
+                (should (= (line-number-at-pos) 2))
+                (should (= (current-column) 4))))
+            ;; S9: remote authority in file:// is rejected.
+            (should-error (romacs-markdown-open-link (concat "file://example.com" readme "#L2C5"))
+                          :type 'user-error)
+            ;; S9: mixed literal Unicode + percent-escaped UTF-8 decodes cleanly.
+            (romacs-markdown-open-link (concat "file://" (expand-file-name "☃%C3%A9.txt" dir) "#L2"))
+            (push (current-buffer) bufs)
+            (should (equal (file-truename (buffer-file-name)) (file-truename uni)))
+            (should (= (line-number-at-pos) 2))))
+      (dolist (b bufs) (when (buffer-live-p b) (kill-buffer b)))
+      (delete-directory dir t))))
+
 (provide 'romacs-markdown-mode-tests)
 ;;; romacs-markdown-mode-tests.el ends here

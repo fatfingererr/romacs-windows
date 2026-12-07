@@ -56,6 +56,7 @@ fn snapshot(rev: u64, yaw: f64) -> romacs_renderer_wgpu::model::store::Snapshot 
             yaw,
             pitch: 0.0,
             zoom: 1.0,
+            target: [0.0; 3],
         },
         logical: (64, 32),
         size_px: (64, 32),

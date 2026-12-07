@@ -416,10 +416,6 @@ message again: its text and record (another session's) the steer's."
                                          '("permissions" "answers")))
                             "allow" "deny"))))
 
-(defun romacs-agent--codex-input-events (session object)
-  "Decode OBJECT written to Codex using SESSION's context."
-  (romacs-agent--codex-decode 'in object (romacs-agent--codex-decode-context session 'in object)))
-
 (defun romacs-agent--codex-decode-input (object context)
   "Decode OBJECT written to Codex, using the prior CONTEXT."
   (let ((method (gethash "method" object))
@@ -863,10 +859,6 @@ not a model's own."
                                (when (and status (not (equal status "complete")))
                                  (cons thread "Codex keeps the unfinished goal on this thread"))))))))
 
-(defun romacs-agent--codex-events (session line)
-  "Decode a Codex output LINE using SESSION's context."
-  (romacs-agent--codex-decode 'out line (romacs-agent--codex-decode-context session 'out line)))
-
 (defun romacs-agent--codex-other-thread-p (own params)
   "Whether PARAMS identifies a thread other than the session's OWN."
   (let ((thread (and (hash-table-p params) (gethash "threadId" params))))
@@ -943,18 +935,6 @@ not a model's own."
                                         (plist-get context :interrupted) id line
                                         (plist-get context :mode))))))
 
-(defconst romacs-agent--codex-output-delta
-  "{\"out\":{\\(?:\"emittedAtMs\":[0-9]+,\\)?\"method\":\"item/\\(?:commandExecution\\|fileChange\\)/outputDelta\",\"params\":{\"delta\":"
-  "How a journal line of a command's or a patch's output, as it streams,
-starts: keys come sorted, so no request id can be among them.")
-
-(defun romacs-agent--codex-index-skip ()
-  "A function of a journal line's start and end saying whether it is a
-call's output streaming: the turn index reads none of it (a call's output
-is its `item/completed' record's).  A chat does, while the call runs."
-  (lambda (start _end)
-    (save-excursion (goto-char start) (looking-at-p romacs-agent--codex-output-delta))))
-
 (defun romacs-agent--codex-conversation-files (home session)
   "The files under HOME, relative to it, that hold SESSION's Codex
 thread: its rollout, wherever its day put it."
@@ -1001,7 +981,6 @@ thread: its rollout, wherever its day put it."
   :request-event #'romacs-agent--codex-request-event
   :decode #'romacs-agent--codex-decode
   :decode-context #'romacs-agent--codex-decode-context
-  :index-skip #'romacs-agent--codex-index-skip
   :native-id-p #'romacs-agent--uuid-p
   :ring t
   :log-path #'romacs-agent--codex-log-path

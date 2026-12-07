@@ -6,20 +6,30 @@
 //! between them, in both directions.
 
 pub mod camera;
+pub mod display;
 pub mod obj;
 pub mod scene;
 pub mod validate;
 
-/// Orbit camera: yaw and pitch in degrees, zoom 0.25..=4.
+pub use display::{MODEL_BONE_RGB, MODEL_GHOST_ALPHA, ModelMeshDisplay, ModelMeshMode};
+
+/// Orbit camera: yaw and pitch in degrees, zoom in [`MODEL_ZOOM_RANGE`],
+/// looking at `target`, a point in the model's normalised frame (the
+/// scene's bounding sphere is the unit sphere), each coordinate within
+/// [`MODEL_MAX_TARGET`]. The default target is the centre, which is what
+/// every view stored before panning existed means.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ModelView {
     pub yaw: f64,
     pub pitch: f64,
     pub zoom: f64,
+    pub target: [f64; 3],
 }
 
 /// Smallest and largest supported camera zoom.
-pub(crate) const MODEL_ZOOM_RANGE: std::ops::RangeInclusive<f64> = 0.25..=4.0;
+pub const MODEL_ZOOM_RANGE: std::ops::RangeInclusive<f64> = 0.1..=64.0;
+/// Largest absolute coordinate of a camera target, in the normalised frame.
+pub const MODEL_MAX_TARGET: f64 = 2.0;
 /// Largest absolute camera angle in degrees.
 pub(crate) const MODEL_MAX_ANGLE: f64 = 1_000_000.0;
 /// Logical edge range of a model glyph (design §2).
@@ -29,22 +39,37 @@ pub const MODEL_MAX_MESHES: usize = 255;
 
 impl Default for ModelView {
     fn default() -> Self {
-        Self {
-            yaw: 0.0,
-            pitch: 0.0,
-            zoom: 1.0,
-        }
+        Self::new(0.0, 0.0, 1.0)
     }
 }
 
 impl ModelView {
-    /// Validate finite camera angles and the supported zoom range.
+    /// A view of the model's centre.
+    #[must_use]
+    pub const fn new(yaw: f64, pitch: f64, zoom: f64) -> Self {
+        Self {
+            yaw,
+            pitch,
+            zoom,
+            target: [0.0; 3],
+        }
+    }
+
+    /// Validate finite camera angles, the supported zoom range and a
+    /// finite target within [`MODEL_MAX_TARGET`].
     pub fn validated(self) -> Result<Self, String> {
         let finite = [self.yaw, self.pitch, self.zoom]
             .iter()
             .all(|v| v.is_finite() && v.abs() <= MODEL_MAX_ANGLE);
+        let target = self
+            .target
+            .iter()
+            .all(|v| v.is_finite() && v.abs() <= MODEL_MAX_TARGET);
         if !finite || !MODEL_ZOOM_RANGE.contains(&self.zoom) {
-            return Err("model view needs finite angles and zoom 0.25..4".to_owned());
+            return Err("model view needs finite angles and zoom 0.1..64".to_owned());
+        }
+        if !target {
+            return Err("model view target needs coordinates within 2".to_owned());
         }
         Ok(self)
     }
@@ -61,6 +86,14 @@ impl ModelView {
         ]
     }
 
+    /// Normalised point `p` in camera space: R * (p - target).
+    #[must_use]
+    pub fn camera_point(&self, p: [f64; 3]) -> [f64; 3] {
+        let d = [0, 1, 2].map(|i| p[i] - self.target[i]);
+        self.rotation()
+            .map(|row| row[0] * d[0] + row[1] * d[1] + row[2] * d[2])
+    }
+
     /// This view orbited by a pointer drag of `dx`, `dy` logical pixels:
     /// 0.5° per pixel, both angles wrapped into [0, 360) like canvas-3d's
     /// `canvas-3d-rotate` (no clamp, so a stored (0 -90 z) never jumps on
@@ -69,8 +102,24 @@ impl ModelView {
         Self {
             yaw: (self.yaw + 0.5 * dx).rem_euclid(360.0),
             pitch: (self.pitch + 0.5 * dy).rem_euclid(360.0),
-            zoom: self.zoom,
+            ..self
         }
+    }
+
+    /// This view panned by a pointer drag of `dx`, `dy` logical pixels on a
+    /// glyph whose shorter edge is `short_edge` pixels: the target moves in
+    /// the screen-aligned camera plane so the model follows the pointer,
+    /// each coordinate clamped to [`MODEL_MAX_TARGET`].
+    #[must_use]
+    pub fn panned(self, dx: f64, dy: f64, short_edge: f64) -> Self {
+        // The unit sphere spans 0.8 * zoom of the shorter edge's half.
+        let k = 2.0 / (short_edge.max(1.0) * 0.8 * self.zoom);
+        let (cx, cy) = (-dx * k, dy * k);
+        let r = self.rotation();
+        let target = [0, 1, 2].map(|i| {
+            (self.target[i] + r[0][i] * cx + r[1][i] * cy).clamp(-MODEL_MAX_TARGET, MODEL_MAX_TARGET)
+        });
+        Self { target, ..self }
     }
 
     /// This view zoomed by `notches` wheel notches (×1.1 each, positive
@@ -194,6 +243,9 @@ pub enum ModelChange {
     /// at most [`MODEL_MAX_HIGHLIGHT_LAYERS`] coloured layers, painted
     /// together; a later layer wins where layers overlap. Empty clears.
     HighlightLayers(Vec<ModelHighlightLayer>),
+    /// Replace every mesh's display: entry `i` is mesh `i`'s, meshes past
+    /// the end take [`ModelMeshDisplay::default`]. Empty restores them all.
+    Display(Vec<ModelMeshDisplay>),
     /// New logical size, in the model edge range.
     Resize {
         width: u32,
@@ -259,11 +311,7 @@ mod tests {
 
     #[test]
     fn orbit_wraps_without_clamping() {
-        let v = ModelView {
-            yaw: 0.0,
-            pitch: -90.0,
-            zoom: 1.1,
-        };
+        let v = ModelView::new(0.0, -90.0, 1.1);
         let o = v.orbited(-2.0, 4.0);
         assert_eq!(o.yaw, 359.0);
         assert_eq!(o.pitch, 272.0);
@@ -275,8 +323,56 @@ mod tests {
         let v = ModelView::default();
         assert!((v.zoomed(1).zoom - 1.1).abs() < 1e-12);
         assert!((v.zoomed(-2).zoom - 1.0 / 1.21).abs() < 1e-12);
-        assert_eq!(v.zoomed(100).zoom, 4.0);
-        assert_eq!(v.zoomed(-100).zoom, 0.25);
+        assert_eq!(v.zoomed(100).zoom, 64.0);
+        assert_eq!(v.zoomed(-100).zoom, 0.1);
+    }
+
+    #[test]
+    fn zoom_range_and_target_validation() {
+        assert!(ModelView::new(0.0, 0.0, 0.1).validated().is_ok());
+        assert!(ModelView::new(0.0, 0.0, 64.0).validated().is_ok());
+        assert!(ModelView::new(0.0, 0.0, 0.09).validated().is_err());
+        assert!(ModelView::new(0.0, 0.0, 64.1).validated().is_err());
+        let aimed = |target| ModelView {
+            target,
+            ..ModelView::default()
+        };
+        assert!(aimed([2.0, -2.0, 0.5]).validated().is_ok());
+        assert!(aimed([2.1, 0.0, 0.0]).validated().is_err());
+        assert!(aimed([f64::NAN, 0.0, 0.0]).validated().is_err());
+        // A view from before panning is a view of the centre.
+        let centre = ModelView {
+            target: [0.0; 3],
+            ..ModelView::new(1.0, 2.0, 3.0)
+        };
+        assert_eq!(ModelView::new(1.0, 2.0, 3.0), centre);
+        assert_eq!(ModelView::default(), ModelView { zoom: 1.0, ..centre }.orbited(-2.0, -4.0));
+    }
+
+    #[test]
+    fn pan_follows_the_pointer_in_the_camera_plane() {
+        // Looking down -z (yaw 0, pitch 0): a drag right moves the target
+        // left, a drag down moves it up, so the model follows the pointer.
+        let v = ModelView::new(0.0, 0.0, 1.0);
+        let p = v.panned(40.0, 20.0, 100.0);
+        let k = 2.0 / (100.0 * 0.8);
+        assert!((p.target[0] + 40.0 * k).abs() < 1e-12, "{:?}", p.target);
+        assert!((p.target[1] - 20.0 * k).abs() < 1e-12, "{:?}", p.target);
+        assert!(p.target[2].abs() < 1e-12);
+        // A point under the pointer stays under it: its camera xy moves by
+        // exactly the drag, in clip units of the unit sphere.
+        let before = v.camera_point([0.3, 0.2, 0.1]);
+        let after = p.camera_point([0.3, 0.2, 0.1]);
+        assert!((after[0] - before[0] - 40.0 * k).abs() < 1e-12);
+        assert!((after[1] - before[1] + 20.0 * k).abs() < 1e-12);
+        // Turned half round, screen right is world -x.
+        let turned = ModelView::new(180.0, 0.0, 1.0).panned(40.0, 0.0, 100.0);
+        assert!((turned.target[0] - 40.0 * k).abs() < 1e-9, "{:?}", turned.target);
+        // Zoomed in, the same drag moves the target less; and it clamps.
+        let close = ModelView::new(0.0, 0.0, 8.0).panned(40.0, 0.0, 100.0);
+        assert!((close.target[0] * 8.0 + 40.0 * k).abs() < 1e-12);
+        let far = v.panned(-1e6, 0.0, 100.0);
+        assert_eq!(far, ModelView { target: [MODEL_MAX_TARGET, 0.0, 0.0], ..v });
     }
 
     #[test]

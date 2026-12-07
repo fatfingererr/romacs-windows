@@ -71,7 +71,7 @@ X and Y lie in -1..1 on the picture; larger DEPTH is nearer."
   "Return varied cameras around VIEW within BOUNDS, a (YAW PITCH ZOOM) list.
 Each candidate moves VIEW by fixed fractions of BOUNDS, never further:
 yaw and pitch by at most their bounds in degrees and zoom by at most its
-bound as a fraction of VIEW's zoom, kept within 0.25..4.  VIEW itself is
+bound as a fraction of VIEW's zoom, kept within 0.1..64.  VIEW itself is
 not listed, so zero bounds give no candidates."
   (pcase-let ((`(,yaw ,pitch ,zoom) view)
               (`(,dyaw ,dpitch ,dzoom) bounds))
@@ -87,7 +87,7 @@ not listed, so zero bounds give no candidates."
       (mapcar (lambda (offset)
                 (list (float (+ yaw (* dyaw (nth 0 offset))))
                       (float (+ pitch (* dpitch (nth 1 offset))))
-                      (float (max 0.25 (min 4 (+ zoom (* zoom dzoom (nth 2 offset))))))))
+                      (float (max 0.1 (min 64 (+ zoom (* zoom dzoom (nth 2 offset))))))))
               gnosis-model-camera--offsets)))))
 
 (defun gnosis-model-camera-choose (views id count)
