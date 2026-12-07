@@ -83,7 +83,7 @@ frame; by default the selected frame): the frame layers show over."
 (defalias 'romacs-layer--root-of #'romacs-layer-root-frame)
 (defalias 'romacs-layer--root-frame #'romacs-layer-root-frame)
 
-(defun romacs-layer--anchored (window root)
+(defun romacs-layer-anchored-window (window root)
   "WINDOW if a live non-minibuffer window of ROOT, else the one its frame's
 chain of `romacs-layer-anchor's leads to, or nil."
   (let (seen)
@@ -97,10 +97,10 @@ chain of `romacs-layer-anchor's leads to, or nil."
 frame's) the user works in: the selected one, else the one a minibuffer or a
 layer (by `romacs-layer-anchor', layer by layer) came from, else the root's."
   (let ((root (romacs-layer-root-frame frame)) (selected (selected-window)))
-    (or (romacs-layer--anchored selected root)
-        (and (window-minibuffer-p selected) (romacs-layer--anchored (minibuffer-selected-window) root))
-        (romacs-layer--anchored (frame-selected-window root) root)
-        (romacs-layer--anchored (get-mru-window root nil t) root) (frame-first-window root))))
+    (or (romacs-layer-anchored-window selected root)
+        (and (window-minibuffer-p selected) (romacs-layer-anchored-window (minibuffer-selected-window) root))
+        (romacs-layer-anchored-window (frame-selected-window root) root)
+        (romacs-layer-anchored-window (get-mru-window root nil t) root) (frame-first-window root))))
 (defalias 'romacs-layer--toast-window #'romacs-layer-workspace-window)
 
 (defun romacs-layer--forget ()

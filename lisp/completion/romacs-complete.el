@@ -1019,9 +1019,9 @@ top-level frame goes, giving that frame its minibuffer window back."
   (unless (frame-live-p romacs-complete--layer)
     (let* ((root (romacs-layer--root-frame))
            (after-make-frame-functions nil)
-           (frame (make-frame `((parent-frame . ,root)
+           (frame (make-frame `((parent-frame . ,root) (romacs-popup-kind . palette)
                                 (minibuffer . ,(minibuffer-window root))
-                                (visibility . nil)
+                                (visibility . nil) (romacs-layer-interaction . focusable)
                                 ,@romacs-layer-frame-parameters)))
            (window (frame-root-window frame)))
       (set-window-buffer window (romacs-complete--candidates-buffer))
@@ -1169,11 +1169,11 @@ turns off."
 
 (defun romacs-complete--mode-line-top (root)
   "The top of the mode line of the window the minibuffer was entered
-from, in ROOT's native pixels, where child frames are placed; or where a
-layer anchored at ROOT's bottom ends when that window is elsewhere
-\(`romacs-chrome-bottom', the panel itself excepted)."
-  (let ((window (minibuffer-selected-window)))
-    (if (and window (eq (window-frame window) root))
+from, or the ROOT window a layer it was in is anchored to, in ROOT's
+native pixels; or where a layer anchored at ROOT's bottom ends without
+one (`romacs-chrome-bottom', the panel itself excepted)."
+  (let ((window (romacs-layer-anchored-window (minibuffer-selected-window) root)))
+    (if window
         (- (nth 3 (window-edges window nil nil t)) (window-mode-line-height window)
            (window-bottom-divider-width window))
       (romacs-chrome-bottom root romacs-complete--layer))))
@@ -1209,12 +1209,12 @@ ROWS at `bottom', where its bottom edge stays put instead."
   (if (eq romacs-complete-position 'bottom) rows (romacs-complete--rows)))
 
 (defun romacs-complete--window-placement (frame rows)
-  "FRAME's (LEFT TOP WIDTH HEIGHT) for `window' with ROWS candidate rows:
-its input over the header line of the window the minibuffer was entered
-from (else that window's top line), its bottom on that line's, as wide
-as the window; the candidates below it.  Nil without that window."
-  (let ((window (minibuffer-selected-window)) (root (frame-parent frame)))
-    (when (and window (eq (window-frame window) root))
+  "FRAME's (LEFT TOP WIDTH HEIGHT) for `window' with ROWS candidate rows, or
+nil: its input over the header line (else top line) of the root window
+the minibuffer was entered from, or a layer it was in is anchored to,
+its bottom on that line's, as wide as the window; the candidates below."
+  (let* ((root (frame-parent frame)) (window (romacs-layer-anchored-window (minibuffer-selected-window) root)))
+    (when window
       (pcase-let* ((border (or (frame-parameter frame 'child-frame-border-width) 0))
                    (`(,left ,top . ,_) (window-edges window nil nil t))
                    (line (max (window-header-line-height window) (frame-char-height root)))
@@ -1288,20 +1288,20 @@ of its parent is not drawn."
       (set-frame-size frame width height t))))
 
 (defun romacs-complete--show (buffer rows &optional selection)
-  "Show the minibuffer's layer with BUFFER's ROWS candidate rows,
-SELECTION the row of the current one, if any."
+  "Show the minibuffer's layer with BUFFER's ROWS candidate rows, SELECTION
+the current one's, running `romacs-floater-show-functions' when shown anew."
   (let* ((frame (romacs-complete--frame))
          (window (frame-root-window frame)))
     (unless (eq (frame-parameter frame 'romacs-layer-selection) selection)
       (set-frame-parameter frame 'romacs-layer-selection selection))
-    (unless (eq (window-buffer window) buffer)
-      (set-window-buffer window buffer))
+    (unless (eq (window-buffer window) buffer) (set-window-buffer window buffer))
     (romacs-complete--place frame rows)
     ;; The input wraps at the panel's width: place it again for the
     ;; minibuffer window's new height, before redisplay draws it.
     (when (romacs--resize-mini-window) (romacs-complete--place frame rows))
     (set-window-start window (with-current-buffer buffer (point-min)))
-    (unless (frame-visible-p frame) (make-frame-visible frame))))
+    (unless (frame-visible-p frame)
+      (make-frame-visible frame) (run-hook-with-args 'romacs-floater-show-functions frame 'palette))))
 
 (defvar romacs-complete--preview-state nil
   "The selection last considered for preview, and where it would fit.")
@@ -1346,7 +1346,7 @@ SELECTION the row of the current one, if any."
     (if image
         (pcase-let ((`(,anchor ,columns ,lines) placement))
           (romacs-popup-show 'card buffer :anchor anchor :columns columns :lines lines))
-      (romacs-layer-hide buffer))))
+      (romacs-popup-hide buffer))))
 
 (defun romacs-complete--preview-clear ()
   "Clear the preview as its minibuffer is left or suspended."
@@ -1426,7 +1426,7 @@ show the enclosing minibuffer's candidates again."
   (when (frame-live-p romacs-complete--layer)
     (if (<= (minibuffer-depth) 1)
         (progn (romacs-complete--prompt-clear-metrics)
-               (make-frame-invisible romacs-complete--layer))
+               (romacs-floater-hide-frame romacs-complete--layer :keep-focus t))
       (let* ((depth (1- (minibuffer-depth)))
              (outer (get-buffer (format " *romacs-complete-%d*" depth)))
              (outer-minibuffer (get-buffer (format " *Minibuf-%d*" depth))))

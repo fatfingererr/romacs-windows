@@ -64,11 +64,23 @@ shared status bar (=lisp/ui/romacs-mode-line.el=), and top-right message toasts
   the user in": the selected window, else the window a minibuffer or a layer
   (through =romacs-layer-anchor=, layer by layer) came from, never a layer's
   or a minibuffer's.  Toasts, hints and cards follow it.
-- =romacs-floater-hide-frame= is the one seam menus hide through: it
-  decides before hiding whether focus goes back (the frame was the focused
-  one, =romacs-floater-focused-frame=), runs =romacs-floater-hide-functions=,
-  and never selects a dead or invisible frame.  =romacs-input= hides its own
-  frames (=romacs-input--hide-frame=) and toasts theirs (=romacs-layer-hide=).
+- =romacs-floater-hide-frame= is the one seam floaters hide through: menus,
+  =romacs-input='s inputs and pills, and =romacs-complete='s minibuffer layer.
+  It decides before hiding whether focus goes back (the frame was the
+  focused one, =romacs-floater-focused-frame=), runs
+  =romacs-floater-hide-functions=, and never selects a dead or invisible
+  frame; =:keep-focus= leaves focus to a caller that hands it back itself,
+  as =romacs-input= does (=romacs-input--restore-focus=, through
+  =romacs-floater-return-focus=).  Toasts hide theirs (=romacs-layer-hide=).
+- Focus is logical: while a menu's command runs, the frame its key was
+  typed in is the focused one (=romacs-floater-focused-frame=), so an input
+  a help command hides through =romacs-input--follow= hands focus back to the
+  workspace window and is never selected again.  An input shown anew runs
+  =romacs-floater-show-functions= with =input=; a read given no window
+  anchors at the workspace window (=romacs-layer-workspace-window=), and
+  the completion layer, a focusable =palette=, places its =bottom= and
+  =window= panel against the root window a layer it was entered from is
+  anchored to.
 - A menu taking keys (=romacs-floater-take-keys=) runs its own commands in
   its window and global help keys in the workspace window with its buffer
   current, so help describes the menu's keys and the root frame stays the
@@ -206,7 +218,8 @@ unit-tested in batch; internal line-scanning helpers stay private:
   right-aligned =RIGHT= (using =(space :align-to (- right ...))=) into a 1-line
   band of =WIDTH= columns.
 - =(romacs-input-should-return-focus-p return-focus selected-frame input-frame)= —
-  pure predicate deciding whether hiding restores focus to the owner window.
+  pure predicate deciding whether hiding restores focus to the owner window;
+  callers pass the logical focused frame (=romacs-floater-focused-frame=).
 
 ** Mode 1: Single-line prompt (=romacs-input-read-string=)
 
@@ -302,8 +315,9 @@ Operations on a =romacs-input-session= struct:
   frame, refreshes header and rim, and keeps =point-min= visible when =:fits=
   holds.
 - =(romacs-input-hide session &optional return-focus)= — hides the session's
-  stored input frame regardless of frame selection, returns focus to the anchor
-  window's root frame only when =romacs-input-should-return-focus-p= holds (and
+  stored input frame regardless of frame selection, through
+  =romacs-floater-hide-frame=, returns focus to the anchor window's root frame
+  only when =romacs-input-should-return-focus-p= holds for the focused frame (and
   selects the anchor window only if still live and displaying =OWNER=), and
   synchronises the collapsed pill via =romacs-input-sync-pill=.
 - =(romacs-input-sync-pill session &optional window)= — invokes =PILL-FN=

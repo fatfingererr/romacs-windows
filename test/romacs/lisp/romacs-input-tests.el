@@ -620,5 +620,168 @@
               (from-str (romacs-input-geometry width 400 10 20 10 rendered 1 10 :header-lines 1)))
           (should (equal from-buf from-str)))))))
 
+;;; A focused input under a menu taking keys (`romacs-floater')
+;;
+;; A batch Romacs has no child frames: the symbol `composer' stands for a
+;; focused input's frame, its root window `input', a window split from
+;; `home', the workspace window it is anchored to (`romacs-layer-anchor'),
+;; the primitives asked of that frame answering for it.
+
+(defmacro romacs-input-tests--as-composer (&rest body)
+  "BODY with the frame `composer' a child of the selected frame, its root
+window `input', anchored to `home' and shown while `visible'; each frame
+focus is handed to is pushed on `focused'."
+  (declare (indent 0))
+  `(let ((live (symbol-function 'frame-live-p)) (shown (symbol-function 'frame-visible-p))
+         (param (symbol-function 'frame-parameter)) (parent (symbol-function 'frame-parent))
+         (frame-of (symbol-function 'window-frame)) (root-window (symbol-function 'frame-root-window)))
+     (cl-letf (((symbol-function 'frame-live-p) (lambda (f) (or (eq f 'composer) (funcall live f))))
+               ((symbol-function 'frame-visible-p) (lambda (f) (if (eq f 'composer) visible (funcall shown f))))
+               ((symbol-function 'make-frame-invisible) (lambda (f &rest _) (when (eq f 'composer) (setq visible nil))))
+               ((symbol-function 'frame-parameter)
+                (lambda (f p) (if (eq f 'composer) (and (eq p 'romacs-layer-anchor) home) (funcall param f p))))
+               ((symbol-function 'frame-parent)
+                (lambda (&optional f) (if (eq f 'composer) (selected-frame) (funcall parent f))))
+               ((symbol-function 'window-frame) (lambda (&optional w) (if (eq w input) 'composer (funcall frame-of w))))
+               ((symbol-function 'frame-root-window)
+                (lambda (&optional f) (if (eq f 'composer) input (funcall root-window f))))
+               ((symbol-function 'select-frame-set-input-focus) (lambda (f &rest _) (push f focused))))
+       ,@body)))
+
+(defmacro romacs-input-tests--composing (rest &rest body)
+  "BODY after typing C-h, then REST, events, from `input', the window of an
+open input session's frame (`romacs-input-tests--as-composer') over `home',
+in `menu', a menu shown in `window' taking keys, its map binding x y.
+`hid' holds each (FRAME BUFFER) `romacs-floater-hide-functions' ran with,
+`hidden' each menu hidden; a buffer shown outside it runs
+`romacs-input--follow'."
+  (declare (indent 1))
+  `(let* ((home (selected-window)) (old (window-buffer home)) (window (split-window home))
+          (input (split-window home nil 'left)) (owner (generate-new-buffer " *ri-owner*"))
+          (comp (generate-new-buffer " *ri-comp*")) (menu (generate-new-buffer " *ri-menu*"))
+          (session (romacs-input-create :owner owner :buffer comp))
+          (visible t) (focused nil) (hid nil) (hidden nil)
+          (romacs-floater-hide-functions (list (lambda (frame buffer) (push (list frame buffer) hid))))
+          (romacs-floater--keys-buffer nil) (romacs-floater--keys-exit nil)
+          (overriding-terminal-local-map overriding-terminal-local-map)
+          (display-fn romacs-floater-outside-display-function)
+          (romacs-floater-outside-display-function
+           (lambda (&rest args) (prog1 (apply display-fn args) (romacs-input--follow))))
+          (unread-command-events ,rest))
+     (set-window-buffer home owner) (set-window-buffer input comp) (set-window-buffer window menu)
+     (with-current-buffer menu
+       (use-local-map (let ((map (make-sparse-keymap))) (define-key map (kbd "x y") #'ignore) map)))
+     (setf (romacs-input-session-frame session) 'composer (romacs-input-session-window session) home
+           (romacs-input-session-open-p session) t)
+     (unwind-protect
+         (romacs-input-tests--as-composer
+           (cl-letf (((symbol-function 'romacs-popup-hide) (lambda (buffer) (push buffer hidden))))
+             (select-window input)
+             (romacs-popup-take-keys menu)
+             (romacs-popup--menu-key (kbd "C-h"))
+             ,@body))
+       (when romacs-floater--keys-exit (funcall romacs-floater--keys-exit))
+       (setf (romacs-input-session-frame session) nil)
+       (romacs-input-destroy session)
+       (select-window home)
+       (delete-window input) (delete-window window) (set-window-buffer home old)
+       (dolist (buffer (list owner comp menu (get-buffer "*Help*"))) (when (buffer-live-p buffer) (kill-buffer buffer))))))
+
+(ert-deftest romacs-input-help-c-in-a-menu-keeps-the-composer-focused ()
+  "C-h c over a focused input describes the menu's key and leaves the
+input open, selected and shown, and the menu taking keys."
+  (romacs-input-tests--composing (list ?c ?x ?y)
+    (should (eq (selected-window) input))
+    (should (romacs-input-session-open-p session))
+    (should (eq visible t))
+    (should-not hid)
+    (should-not focused)
+    (should-not hidden)
+    (should (eq romacs-floater--keys-buffer menu))))
+
+(ert-deftest romacs-input-help-k-in-a-menu-hides-the-composer-through-the-seam ()
+  "C-h k over a focused input shows *Help* in the workspace window: the
+input, the focused frame while the help command runs, hides through
+`romacs-floater-hide-frame', focus goes back to the root once, and the
+input is never selected again."
+  (romacs-input-tests--composing (list ?k ?x ?y)
+    (should (eq (window-buffer home) (get-buffer "*Help*")))
+    (should-not (romacs-input-session-open-p session))
+    (should-not visible)
+    (should (equal hid (list (list 'composer comp))))
+    (should (equal focused (list (selected-frame))))
+    (should (eq (selected-window) home))
+    (should (eq (current-buffer) (get-buffer "*Help*")))
+    (should (equal hidden (list menu)))
+    (should-not romacs-floater--keys-buffer)))
+
+(ert-deftest romacs-input-hide-hands-focus-back-once ()
+  "Hiding the focused input runs `romacs-floater-hide-functions' with its
+frame and buffer and focuses the root once, selecting the owner's window."
+  (let* ((home (selected-window)) (old (window-buffer home)) (input (split-window home nil 'left))
+         (owner (generate-new-buffer " *ri-once-owner*")) (comp (generate-new-buffer " *ri-once-comp*"))
+         (session (romacs-input-create :owner owner :buffer comp))
+         (visible t) (focused nil) (hid nil)
+         (romacs-floater-hide-functions (list (lambda (frame buffer) (push (list frame buffer) hid)))))
+    (set-window-buffer home owner) (set-window-buffer input comp)
+    (setf (romacs-input-session-frame session) 'composer (romacs-input-session-window session) home
+          (romacs-input-session-open-p session) t)
+    (unwind-protect
+        (romacs-input-tests--as-composer
+          (select-window input)
+          (let ((romacs-floater--logical-frame 'composer)) (romacs-input-hide session))
+          (should (equal hid (list (list 'composer comp))))
+          (should (equal focused (list (selected-frame))))
+          (should (eq (selected-window) home)))
+      (setf (romacs-input-session-frame session) nil)
+      (romacs-input-destroy session)
+      (select-window home) (delete-window input) (set-window-buffer home old)
+      (kill-buffer owner) (kill-buffer comp))))
+
+(ert-deftest romacs-input-read-teardown-hides-through-the-seam ()
+  "A floating read's teardown hides its frame through
+`romacs-floater-hide-functions' and focuses its owner's root once."
+  (let* ((home (selected-window)) (input (split-window home nil 'left))
+         (buf (generate-new-buffer " *ri-read*")) (visible t) (focused nil) (hid nil)
+         (romacs-floater-hide-functions (list (lambda (frame buffer) (push (list frame buffer) hid))))
+         (romacs-input--active-reads nil)
+         (state (romacs-input--read-create :owner (window-buffer home) :window home :root (selected-frame)
+                                           :buffer buf :frame 'composer :depth 0)))
+    (set-window-buffer input buf)
+    (unwind-protect
+        (romacs-input-tests--as-composer
+          (select-window input)
+          (let ((romacs-floater--logical-frame 'composer)) (romacs-input--read-teardown state))
+          (should (equal hid (list (list 'composer buf))))
+          (should (equal focused (list (selected-frame))))
+          (should (eq (selected-window) home))
+          (should-not (buffer-live-p buf)))
+      (when (window-live-p input) (select-window home) (delete-window input))
+      (when (buffer-live-p buf) (kill-buffer buf)))))
+
+(ert-deftest romacs-input-shows-run-the-floater-show-functions ()
+  "An input or pill layer shown anew runs `romacs-floater-show-functions'
+with its frame and `input'; another kind's layer does not."
+  (should (memq #'romacs-input--announce (default-value 'romacs-layer-show-functions)))
+  (let* ((ran nil) (kind 'input) (param (symbol-function 'frame-parameter))
+         (romacs-layer-show-functions (list #'romacs-input--announce))
+         (romacs-floater-show-functions (list (lambda (frame kind) (push (list frame kind) ran)))))
+    (cl-letf (((symbol-function 'frame-parameter)
+               (lambda (f p) (if (eq f 'layer) (and (eq p 'romacs-popup-kind) kind) (funcall param f p)))))
+      (run-hook-with-args 'romacs-layer-show-functions 'layer)
+      (setq kind 'palette)
+      (run-hook-with-args 'romacs-layer-show-functions 'layer))
+    (should (equal ran '((layer input))))))
+
+(ert-deftest romacs-input-anchors-at-the-workspace-window ()
+  "A floating input anchors at the window the user works in, the one a
+layer it was asked from is anchored to."
+  (let* ((home (selected-window)) (input (split-window home nil 'left)) (visible t) (focused nil))
+    (unwind-protect
+        (romacs-input-tests--as-composer
+          (select-window input)
+          (should (eq (romacs-input--default-anchor-window) home)))
+      (select-window home) (delete-window input))))
+
 (provide 'romacs-input-tests)
 ;;; romacs-input-tests.el ends here

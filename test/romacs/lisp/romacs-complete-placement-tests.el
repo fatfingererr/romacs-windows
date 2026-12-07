@@ -162,5 +162,49 @@ whatever the number of candidates."
             (should (= new-height 40))
             (should (= (- initial-top new-top) 20))))))))
 
+;; A batch Romacs has no child frames: the minibuffer is entered from
+;; `input', standing for a focused input's window on the frame `composer',
+;; which is anchored to `home' (`romacs-layer-anchor').
+
+(defmacro romacs-complete-placement-tests--from-input (&rest body)
+  "BODY with the minibuffer entered from `input', a window of the frame
+`composer' anchored to `home', and `panel', the layer, over `home''s frame."
+  (declare (indent 0))
+  `(let* ((home (selected-window)) (root (selected-frame)) (input (split-window home nil 'left))
+          (frame-of (symbol-function 'window-frame)) (param (symbol-function 'frame-parameter))
+          (parent (symbol-function 'frame-parent)))
+     (unwind-protect
+         (cl-letf (((symbol-function 'minibuffer-selected-window) (lambda () input))
+                   ((symbol-function 'window-frame) (lambda (&optional w) (if (eq w input) 'composer (funcall frame-of w))))
+                   ((symbol-function 'frame-parameter)
+                    (lambda (f p) (pcase f
+                                    ('composer (and (eq p 'romacs-layer-anchor) home))
+                                    ('panel (and (eq p 'child-frame-border-width) 8))
+                                    (_ (funcall param f p)))))
+                   ((symbol-function 'frame-parent) (lambda (&optional f) (if (eq f 'panel) root (funcall parent f))))
+                   ((symbol-function 'romacs-chrome-bottom) (lambda (&rest _) 'chrome-bottom)))
+           ,@body)
+       (delete-window input))))
+
+(ert-deftest romacs-complete-bottom-and-window-place-at-an-input-s-anchor ()
+  "Entered from a focused input, `bottom' ends at the mode line of the
+root window the input is anchored to, and `window' lies over that window."
+  (romacs-complete-placement-tests--from-input
+    (should (= (romacs-complete--mode-line-top root)
+               (- (nth 3 (window-edges home nil nil t)) (window-mode-line-height home)
+                  (window-bottom-divider-width home))))
+    (pcase-let ((`(,left ,_ ,width ,height) (romacs-complete--window-placement 'panel 3)))
+      (should (= left (car (window-edges home nil nil t))))
+      (should (= width (max (frame-char-width root) (- (window-pixel-width home) 16))))
+      (should (= height (+ (* 3 (frame-char-height root)) (window-pixel-height (minibuffer-window root))))))))
+
+(ert-deftest romacs-complete-placement-without-a-root-window-falls-back ()
+  "With no window the minibuffer came from, `bottom' ends where the
+chrome's bottom layers end and `window' has no placement."
+  (cl-letf (((symbol-function 'minibuffer-selected-window) #'ignore)
+            ((symbol-function 'romacs-chrome-bottom) (lambda (&rest _) 'chrome-bottom)))
+    (should (eq (romacs-complete--mode-line-top (selected-frame)) 'chrome-bottom))
+    (should-not (romacs-complete--window-placement (selected-frame) 3))))
+
 (provide 'romacs-complete-placement-tests)
 ;;; romacs-complete-placement-tests.el ends here

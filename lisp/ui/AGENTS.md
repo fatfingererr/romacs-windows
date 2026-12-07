@@ -22,9 +22,9 @@ Full UI language and `7+1` surface contract: `doc/ui.org`.
 
 - Workspace buffers stay pure read-only views; transient prompts, menus, and
   inputs live in child-frame layers and never split or resize root windows.
-- `7+1` floating surfaces (`doc/ui.org`): 7 non-focusing menu kinds in
-  `lisp/ui/romacs-popup.el` (`no-accept-focus t`), plus 1 focusable `input`
-  surface (`romacs-input`) over `lisp/ui/romacs-layer.el` (tagged `romacs-popup-kind`).
+- `7+1` floating surfaces (`doc/ui.org`): 7 non-focusing menu kinds and 1
+  focusable `input` (`romacs-input`), all tagged `romacs-popup-kind`, share
+  `romacs-floater-hide-frame`, logical focus and `romacs-layer-workspace-window`.
 - Theme face roles only (zero raw hex); derived faces update on
   `romacs-chrome-faces-functions` and floor contrast against their own realized
   background (`romacs-color-legible`, `romacs-theme-roles-floors`).
@@ -45,8 +45,8 @@ Full UI language and `7+1` surface contract: `doc/ui.org`.
   `lisp/ui/romacs-layer.el` is at the limit; new floater mechanism goes in
   `lisp/ui/romacs-floater.el`.
 - Window-anchored layers derive their parent frame, metrics, and clamp rect
-  from the anchor window's root frame (never `(selected-frame)`), and hide or
-  destroy their stored frame regardless of selection.
+  from the anchor window's root frame, decide focus by `romacs-floater-focused-frame`
+  (never `(selected-frame)`), and hide their frame regardless of selection.
 - Fringeless layer windows reserve one trailing column for continuation glyphs
   (`romacs-layer-display-table`); skip no-op resizes and text scans when sizes
   are supplied.
