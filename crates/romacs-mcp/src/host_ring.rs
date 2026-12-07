@@ -13,6 +13,13 @@
 //! all held ring records + unanswered asks, and the host's current `seq`.
 //! Nothing of the ring is written to disk, and no cap or background poll runs.
 
+mod classify;
+
+use classify::{
+    answer_id, ask_id, handshake_model, is_agy_prompt_reply, is_claude_task_event, is_claude_turn_start,
+    is_codex_plan_offer, is_handshake_error, is_handshake_out, is_input_turn_start, is_turn_end, out_needs_parse,
+    parse_field, resolved_ask_id, result_error, rpc_error_message, rpc_id_prefix, settings_of,
+};
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs::File;
@@ -25,6 +32,9 @@ const SEQ_RESERVE: u64 = 4096;
 
 /// Maximum handshake records kept for one run.
 const HANDSHAKE_CAP: usize = 64;
+
+/// Maximum idle task-lifecycle records buffered between turns.
+const PENDING_TASKS_CAP: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HostState {
@@ -70,17 +80,24 @@ impl RingTurn {
     }
 
     fn is_evidenced(&self, next_start: Option<&str>, seen: &HashMap<String, u64>) -> bool {
-        let Some(&start_off) = self.start_uuid.as_deref().and_then(|u| seen.get(u)) else {
-            return false;
-        };
+        if let Some(start_u) = self.start_uuid.as_deref() {
+            let Some(&start_off) = seen.get(start_u) else {
+                return false;
+            };
+            if let Some(&end_off) = self.end_uuid.as_deref().and_then(|u| seen.get(u))
+                && end_off >= start_off
+            {
+                return true;
+            }
+            return next_start.and_then(|u| seen.get(u)).is_some_and(|&next_off| next_off > start_off);
+        }
+        let floor = self.start_log_offset.unwrap_or(0);
         if let Some(&end_off) = self.end_uuid.as_deref().and_then(|u| seen.get(u))
-            && end_off >= start_off
+            && end_off >= floor
         {
             return true;
         }
-        next_start
-            .and_then(|u| seen.get(u))
-            .is_some_and(|&next_off| next_off > start_off)
+        next_start.and_then(|u| seen.get(u)).is_some_and(|&next_off| next_off >= floor)
     }
 }
 
@@ -119,6 +136,7 @@ pub struct StatusTracker {
     done_seq: u64,
     turns: u64,
     in_turn: bool,
+    saw_init: bool,
     active_prompt: Option<String>,
     superseded_prompts: VecDeque<String>,
     plan_offer: Option<u64>,
@@ -144,6 +162,7 @@ impl StatusTracker {
             done_seq: status_field(dir, "doneSeq"),
             turns: status_field(dir, "turns"),
             in_turn: false,
+            saw_init: false,
             active_prompt: None,
             superseded_prompts: VecDeque::new(),
             plan_offer: None,
@@ -262,7 +281,9 @@ impl StatusTracker {
             self.plan_offer = Some(seq);
             dirty = true;
         }
-        if method == Some("turn/started") && !self.in_turn {
+        if !self.in_turn
+            && (method == Some("turn/started") || is_claude_turn_start(&self.harness, kind, payload, self.saw_init))
+        {
             self.begin_turn(seq);
             dirty = true;
         }
@@ -273,15 +294,30 @@ impl StatusTracker {
             self.record_ask(id);
             dirty = true;
         }
-        if is_handshake_out(kind, method, payload, !self.in_turn) {
+        dirty |= self.apply_out_handshake(seq, kind, method, payload);
+        dirty
+    }
+
+    fn apply_out_handshake(&mut self, seq: u64, kind: Option<&str>, method: Option<&str>, payload: &Json) -> bool {
+        let is_init = kind == Some("system") && payload.get("subtype").and_then(Json::as_str) == Some("init");
+        if is_handshake_out(kind, method, payload, !self.in_turn, self.saw_init) {
+            if is_init {
+                self.saw_init = true;
+            }
             if let Some(m) = handshake_model(payload) {
                 self.model = Some(m);
             }
             if self.state == HostState::Starting {
                 self.state = HostState::Idle;
-                dirty = true;
+                return true;
             }
-        } else if !self.in_turn
+            return false;
+        }
+        if is_init && let Some(m) = handshake_model(payload) {
+            self.model = Some(m);
+            return false;
+        }
+        if !self.in_turn
             && is_handshake_error(payload)
             && let Some(msg) = payload.get("error").and_then(rpc_error_message)
         {
@@ -290,9 +326,9 @@ impl StatusTracker {
                 self.state = HostState::Unstarted;
                 self.done_seq = seq;
             }
-            dirty = true;
+            return true;
         }
-        dirty
+        false
     }
 
     fn apply_exit(&mut self, rec: &RingRecord<'_>) -> bool {
@@ -329,6 +365,7 @@ impl StatusTracker {
             self.failed = Some(reason);
         }
         self.in_turn = false;
+        self.saw_init = true;
         self.state = if self.asks.is_empty() { HostState::Idle } else { HostState::Ask };
     }
 
@@ -387,6 +424,7 @@ pub struct RingStore {
     handshake: Vec<RingEntry>,
     turns: VecDeque<RingTurn>,
     last_finished: Option<RingTurn>,
+    pending_tasks: VecDeque<RingEntry>,
     asks: Vec<(String, RingEntry)>,
     settings: [Option<RingEntry>; 2],
 }
@@ -413,6 +451,7 @@ impl RingStore {
             handshake: Vec::new(),
             turns: VecDeque::new(),
             last_finished: None,
+            pending_tasks: VecDeque::new(),
             asks: Vec::new(),
             settings: [None, None],
         }
@@ -566,7 +605,13 @@ impl RingStore {
                 Self::insert_entries(&mut merged, &turn.records, from);
             }
         }
-        for entry in self.asks.iter().map(|(_, entry)| entry).chain(self.settings.iter().flatten()) {
+        for entry in self
+            .asks
+            .iter()
+            .map(|(_, entry)| entry)
+            .chain(self.settings.iter().flatten())
+            .chain(self.pending_tasks.iter())
+        {
             if from == 0 || entry.seq >= from {
                 merged.insert(entry.seq, entry.text.as_str());
             }
@@ -662,10 +707,14 @@ impl RingStore {
 
     fn apply_out_payload(&mut self, rec: &RingRecord<'_>, payload: &Json) -> bool {
         let was_in_turn = self.status.in_turn;
+        let saw_init_before = self.status.saw_init;
         let dirty = self.status.apply_out(rec.seq, payload);
         let kind = payload.get("type").and_then(Json::as_str);
         let method = payload.get("method").and_then(Json::as_str);
-        if was_in_turn && !self.status.in_turn && is_turn_end(kind, method, payload, true) {
+        if !self.status.in_turn && is_turn_end(kind, method, payload, was_in_turn) {
+            if !was_in_turn && self.active_turn().is_none() {
+                self.begin_turn_ring(None);
+            }
             if method == Some("turn/completed")
                 && let Some(tid) = payload.pointer("/params/turn/id").and_then(Json::as_str)
                 && let Some(active) = self.active_turn_mut()
@@ -676,7 +725,7 @@ impl RingStore {
             return dirty;
         }
         self.apply_out_turn_and_asks(rec, kind, method, payload);
-        if is_handshake_out(kind, method, payload, !was_in_turn)
+        if is_handshake_out(kind, method, payload, !was_in_turn, saw_init_before)
             || (!was_in_turn && (is_handshake_error(payload) || rpc_id_prefix(payload, "initialize:")))
         {
             self.push_handshake(rec);
@@ -687,23 +736,28 @@ impl RingStore {
             }
             return dirty;
         }
+        if !self.status.in_turn && is_claude_task_event(kind, payload) {
+            if self.pending_tasks.len() >= PENDING_TASKS_CAP {
+                self.pending_tasks.pop_front();
+            }
+            self.pending_tasks.push_back(RingEntry { seq: rec.seq, text: rec.text.to_owned() });
+            return dirty;
+        }
         self.push_turn(rec);
         dirty
     }
 
     fn apply_out_turn_and_asks(&mut self, rec: &RingRecord<'_>, kind: Option<&str>, method: Option<&str>, payload: &Json) {
-        if method == Some("turn/started") {
-            let codex_start = payload
-                .pointer("/params/turn/id")
-                .and_then(Json::as_str)
-                .map(|tid| format!("codex:start:{tid}"));
-            if let Some(active) = self.active_turn_mut() {
-                if active.start_uuid.is_none() {
-                    active.start_uuid = codex_start;
-                }
-            } else if self.status.in_turn {
-                self.begin_turn_ring(codex_start);
+        let codex_start = (method == Some("turn/started"))
+            .then(|| payload.pointer("/params/turn/id").and_then(Json::as_str))
+            .flatten()
+            .map(|tid| format!("codex:start:{tid}"));
+        if let Some(active) = self.active_turn_mut() {
+            if active.start_uuid.is_none() && codex_start.is_some() {
+                active.start_uuid = codex_start;
             }
+        } else if self.status.in_turn {
+            self.begin_turn_ring(codex_start);
         }
         if let Some(id) = resolved_ask_id(method, payload) {
             self.asks.retain(|(existing, _)| existing != &id);
@@ -728,6 +782,7 @@ impl RingStore {
     fn apply_exit(&mut self, rec: &RingRecord<'_>) -> bool {
         self.turns.clear();
         self.last_finished = None;
+        self.pending_tasks.clear();
         self.seen_uuids.clear();
         self.asks.clear();
         self.status.apply_exit(rec)
@@ -737,7 +792,9 @@ impl RingStore {
         self.sync_log_evidence();
         self.prune_evidenced_turns();
         let start_log_offset = self.log_path.is_some().then_some(self.verified_log_offset);
-        self.turns.push_back(RingTurn::new(start_uuid, start_log_offset));
+        let mut turn = RingTurn::new(start_uuid, start_log_offset);
+        turn.records.extend(self.pending_tasks.drain(..));
+        self.turns.push_back(turn);
     }
 
     fn finish_turn_ring(&mut self, rec: &RingRecord<'_>) {
@@ -875,191 +932,6 @@ pub fn journal_tip(path: &Path) -> (u64, u64) {
         tip.1 = tip.1.max(doc.pointer("/in/romacsRequest").and_then(Json::as_u64).unwrap_or(0));
     }
     tip
-}
-
-/// Which of an agy harness's settings TEXT, an output record, sets: its mode, its
-/// other options (its model); the latest of each is kept, wherever it came.
-fn settings_of(text: &str) -> [bool; 2] {
-    if text.contains("\"sessionUpdate\":\"current_mode_update\"") { return [true, false]; }
-    let options = (text.contains("\"sessionUpdate\":\"config_option_update\"") || text.contains("\"id\":\"session/set_config_option:")).then(|| parse_field(text, "out")).flatten();
-    let ids: Vec<&str> = options.iter().filter_map(|out| out.pointer("/params/update/configOptions").or_else(|| out.pointer("/result/configOptions")))
-        .filter_map(Json::as_array).flatten().filter_map(|option| option.get("id")?.as_str()).collect();
-    [ids.contains(&"mode"), ids.iter().any(|id| *id != "mode")]
-}
-
-fn parse_field(text: &str, field: &str) -> Option<Json> {
-    let mut doc: Json = serde_json::from_str(text).ok()?;
-    doc.as_object_mut()?.remove(field)
-}
-
-fn out_needs_parse(text: &str, idle: bool) -> bool {
-    if idle {
-        return true;
-    }
-    text.contains("\"result\"")
-        || text.contains("\"error\"")
-        || text.contains("\"control_request\"")
-        || text.contains("requestApproval\"")
-        || text.contains("requestUserInput\"")
-        || text.contains("request_permission\"")
-        || text.contains("\"serverRequest/resolved\"")
-        || text.contains("\"turn/completed\"")
-        || text.contains("\"turn/started\"")
-        || text.contains("\"item/completed\"")
-        || text.contains("\"turn.completed\"")
-        || text.contains("\"turn.failed\"")
-        || text.contains("\"stopReason\"")
-        || text.contains("\"system\"")
-        || text.contains("\"assistant\"")
-        || text.contains("\"user\"")
-        || text.contains("\"message_start\"")
-}
-
-fn is_input_turn_start(payload: &Json) -> bool {
-    let kind = payload.get("type").and_then(Json::as_str);
-    let method = payload.get("method").and_then(Json::as_str);
-    kind == Some("user")
-        || matches!(method, Some("turn/start" | "session/prompt"))
-        || payload.get("prompt").is_some()
-}
-
-fn rpc_id_prefix(payload: &Json, prefix: &str) -> bool {
-    payload.get("id").and_then(Json::as_str).is_some_and(|s| s.starts_with(prefix))
-}
-
-fn is_agy_prompt_reply(payload: &Json) -> bool {
-    payload.pointer("/result/stopReason").is_some()
-        || (payload.get("error").is_some() && rpc_id_prefix(payload, "session/prompt:"))
-}
-
-fn is_codex_plan_offer(method: Option<&str>, payload: &Json) -> bool {
-    method == Some("item/completed")
-        && payload.pointer("/params/item/type").and_then(Json::as_str) == Some("plan")
-        && payload.pointer("/params/item/text").and_then(Json::as_str).is_some()
-}
-
-fn is_turn_end(kind: Option<&str>, method: Option<&str>, payload: &Json, in_turn: bool) -> bool {
-    kind == Some("result")
-        || matches!(kind, Some("turn.completed" | "turn.failed"))
-        || method == Some("turn/completed")
-        || (in_turn && payload.pointer("/result/stopReason").is_some())
-        || (in_turn
-            && payload.get("error").is_some()
-            && (rpc_id_prefix(payload, "turn/start:") || rpc_id_prefix(payload, "session/prompt:")))
-}
-
-fn is_handshake_out(kind: Option<&str>, method: Option<&str>, payload: &Json, idle: bool) -> bool {
-    if kind == Some("system") && payload.get("subtype").and_then(Json::as_str) == Some("init") {
-        return true;
-    }
-    if matches!(kind, Some("control_response" | "thread.started")) && idle {
-        return true;
-    }
-    if idle
-        && method.is_none()
-        && payload.get("result").is_some()
-        && let Some(id) = payload.get("id")
-        && !id.as_str().is_some_and(|s| s.starts_with("initialize:"))
-    {
-        return true;
-    }
-    false
-}
-
-fn is_handshake_error(payload: &Json) -> bool {
-    payload.get("error").is_some()
-        && ["initialize:", "thread/start:", "thread/resume:", "thread/fork:", "session/new:", "session/resume:"]
-            .iter()
-            .any(|p| rpc_id_prefix(payload, p))
-}
-
-fn handshake_model(payload: &Json) -> Option<String> {
-    payload
-        .get("model")
-        .or_else(|| payload.pointer("/result/model"))
-        .and_then(Json::as_str)
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned)
-}
-
-fn resolved_ask_id(method: Option<&str>, payload: &Json) -> Option<String> {
-    (method == Some("serverRequest/resolved"))
-        .then(|| payload.pointer("/params/requestId").and_then(json_id_str))
-        .flatten()
-}
-
-fn ask_id(kind: Option<&str>, payload: &Json) -> Option<String> {
-    if kind == Some("control_request") {
-        return payload.get("request_id").and_then(Json::as_str).map(ToOwned::to_owned);
-    }
-    if let Some(method) = payload.get("method").and_then(Json::as_str)
-        && (method.contains("requestApproval")
-            || method.contains("requestUserInput")
-            || method.contains("request_permission"))
-    {
-        return payload.get("id").and_then(json_id_str);
-    }
-    None
-}
-
-fn answer_id(payload: &Json) -> Option<String> {
-    if payload.get("type").and_then(Json::as_str) == Some("control_response") {
-        return payload.pointer("/response/request_id").and_then(Json::as_str).map(ToOwned::to_owned);
-    }
-    if payload.get("result").is_some() || payload.get("error").is_some() {
-        return payload.get("id").and_then(json_id_str);
-    }
-    None
-}
-
-fn json_id_str(val: &Json) -> Option<String> {
-    match val {
-        Json::String(s) => Some(s.clone()),
-        Json::Number(n) => Some(n.to_string()),
-        _ => None,
-    }
-}
-
-fn rpc_error_message(val: &Json) -> Option<String> {
-    if let Some(s) = val.as_str().filter(|s| !s.is_empty()) {
-        return Some(s.to_owned());
-    }
-    val.get("message").and_then(Json::as_str).filter(|s| !s.is_empty()).map(ToOwned::to_owned)
-}
-
-fn result_error(payload: &Json) -> Option<String> {
-    if payload.get("is_error").and_then(Json::as_bool) == Some(true) {
-        if let Some(arr) = payload.get("errors").and_then(Json::as_array) {
-            let joined: Vec<String> = arr
-                .iter()
-                .map(|v| v.as_str().map_or_else(|| v.to_string(), ToOwned::to_owned))
-                .collect();
-            if !joined.is_empty() {
-                return Some(joined.join("; "));
-            }
-        }
-        return payload
-            .get("result")
-            .and_then(Json::as_str)
-            .map(ToOwned::to_owned)
-            .or_else(|| Some("error".to_owned()));
-    }
-    if payload.get("method").and_then(Json::as_str) == Some("turn/completed")
-        && let Some(turn) = payload.pointer("/params/turn")
-        && let Some(st) = turn.get("status").and_then(Json::as_str)
-        && st != "completed"
-    {
-        return turn.get("error").and_then(rpc_error_message).or_else(|| Some(st.to_owned()));
-    }
-    if payload.get("type").and_then(Json::as_str) == Some("turn.failed") {
-        return payload.get("error").and_then(rpc_error_message).or_else(|| Some("turn failed".to_owned()));
-    }
-    if let Some(stop) = payload.pointer("/result/stopReason").and_then(Json::as_str)
-        && matches!(stop, "error" | "refused" | "cancelled")
-    {
-        return Some(if stop == "cancelled" { "Interrupted".to_owned() } else { stop.to_owned() });
-    }
-    payload.get("error").and_then(rpc_error_message)
 }
 
 #[cfg(test)]
@@ -1488,5 +1360,155 @@ mod tests {
         assert!(snap_recs.iter().any(|r| r.contains("auth_required")));
         assert!(replay_vec(&mut unstarted, 0).iter().any(|v| v["seq"] == 2));
         std::fs::remove_dir_all(udir).unwrap();
+    }
+
+    #[test]
+    fn claude_background_task_completion_between_turns_replaces_stale_turn_on_cold_attach() {
+        let dir = temp_dir("claude-bg-between-turns");
+        let log = dir.join("claude.jsonl");
+        let mut store = RingStore::open(&dir, Some(log.clone()), 0, "claude".into(), "run-1".into()).unwrap();
+
+        // Startup + Turn 1 starts a background command and finishes while it is still running.
+        keep_one(&mut store, 1, "note", &json!({"type": "run", "harness": "claude"}));
+        keep_one(&mut store, 2, "out", &json!({"type": "control_response", "response": {"subtype": "success", "request_id": "romacs-init-1"}}));
+        keep_one(&mut store, 3, "in", &json!({"type": "user", "uuid": "u-1", "message": {"role": "user", "content": "review"}}));
+        keep_one(&mut store, 4, "out", &json!({"type": "system", "subtype": "init", "session_id": "s1", "model": "claude-opus-5-5"}));
+        keep_one(&mut store, 5, "out", &json!({"type": "system", "subtype": "task_started", "task_id": "b1", "tool_use_id": "t1", "description": "find", "task_type": "local_bash"}));
+        keep_one(&mut store, 6, "out", &json!({"type": "system", "subtype": "task_updated", "task_id": "b1", "patch": {"is_backgrounded": true}}));
+        keep_one(&mut store, 7, "out", &json!({"type": "assistant", "uuid": "a-1", "message": {"id": "m1"}}));
+        keep_one(&mut store, 8, "out", &json!({"type": "result", "subtype": "success", "result": "Turn 1 reply"}));
+        append_log(&log, &json!({"type": "user", "uuid": "u-1"}));
+        append_log(&log, &json!({"type": "assistant", "uuid": "a-1"}));
+        let (snap1, _) = store.chat_snapshot();
+        assert!(snap1.is_empty());
+
+        // Between turns (idle): background command finishes, then Claude starts unsolicited Turn 2.
+        keep_one(&mut store, 9, "out", &json!({"type": "system", "subtype": "task_updated", "task_id": "b1", "patch": {"status": "completed", "end_time": 1}}));
+        keep_one(&mut store, 10, "out", &json!({"type": "system", "subtype": "task_notification", "task_id": "b1", "tool_use_id": "t1", "status": "completed", "summary": "done"}));
+        keep_one(&mut store, 11, "out", &json!({"type": "system", "subtype": "background_tasks_changed", "tasks": []}));
+        assert_eq!(store.status.state, HostState::Idle);
+
+        keep_one(&mut store, 12, "out", &json!({"type": "system", "subtype": "init", "session_id": "s1", "model": "claude-opus-5-5"}));
+        assert_eq!(store.status.state, HostState::Running);
+        assert_eq!(read_status(&dir)["state"], "running");
+        keep_one(&mut store, 13, "out", &json!({"type": "assistant", "uuid": "a-2", "message": {"id": "m2"}}));
+        let (mid_snap, mid_meta) = store.chat_snapshot();
+        assert_eq!(mid_meta["state"], "running");
+        assert!(mid_snap.iter().any(|r| r.contains("\"a-2\"")));
+
+        keep_one(&mut store, 14, "out", &json!({"type": "result", "subtype": "success", "result": "[quiet] done"}));
+        assert_eq!(store.status.state, HostState::Idle);
+        assert_eq!(store.status.turns, 2);
+        assert_eq!(store.status.done_seq, 14);
+
+        // Once Turn 2 flushes to the harness log, chat_snapshot prunes Turn 2 cleanly.
+        append_log(&log, &json!({"type": "user", "uuid": "u-bg-2"}));
+        append_log(&log, &json!({"type": "assistant", "uuid": "a-2"}));
+        let (snap2, meta2) = store.chat_snapshot();
+        assert!(snap2.is_empty());
+        assert_eq!(meta2["logEnd"], log_size(Some(&log)));
+
+        // Cold attach (from 0) must replay Turn 2 (NOT stale Turn 1 with task_started b1).
+        let cold = replay_vec(&mut store, 0);
+        let cold_seqs: Vec<u64> = cold.iter().filter_map(|v| v["seq"].as_u64()).collect();
+        assert!(!cold_seqs.contains(&5), "stale Turn 1 task_started must not replay: {cold_seqs:?}");
+        assert!(!cold_seqs.contains(&7), "stale Turn 1 assistant must not replay: {cold_seqs:?}");
+        assert!(cold_seqs.contains(&13), "Turn 2 assistant must replay: {cold_seqs:?}");
+        assert_eq!(cold_seqs.last(), Some(&14), "Turn 2 result must be the last replayed record: {cold_seqs:?}");
+
+        // Reconnect from seq 9 replays the completion notices and Turn 2 without gap.
+        let reconnect_seqs: Vec<u64> = replay_vec(&mut store, 9).iter().filter_map(|v| v["seq"].as_u64()).collect();
+        assert_eq!(reconnect_seqs, vec![9, 10, 12, 13, 14]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn claude_idle_task_completion_before_next_turn_is_preserved_on_cold_attach() {
+        let dir = temp_dir("claude-idle-task-end");
+        let log = dir.join("claude.jsonl");
+        let mut store = RingStore::open(&dir, Some(log.clone()), 0, "claude".into(), "run-1".into()).unwrap();
+
+        keep_one(&mut store, 1, "note", &json!({"type": "run", "harness": "claude"}));
+        keep_one(&mut store, 2, "in", &json!({"type": "user", "uuid": "u-1"}));
+        keep_one(&mut store, 3, "out", &json!({"type": "system", "subtype": "init", "session_id": "s1"}));
+        keep_one(&mut store, 4, "out", &json!({"type": "system", "subtype": "task_started", "task_id": "b1", "tool_use_id": "t1", "task_type": "local_bash", "is_backgrounded": true}));
+        keep_one(&mut store, 5, "out", &json!({"type": "assistant", "uuid": "a-1"}));
+        keep_one(&mut store, 6, "out", &json!({"type": "result", "subtype": "success"}));
+        append_log(&log, &json!({"type": "user", "uuid": "u-1"}));
+        append_log(&log, &json!({"type": "assistant", "uuid": "a-1"}));
+        let _ = store.chat_snapshot();
+
+        // Task ends while idle with no follow-up turn yet (e.g., killed or restart mid-gap).
+        keep_one(&mut store, 7, "out", &json!({"type": "system", "subtype": "task_updated", "task_id": "b1", "patch": {"status": "completed", "end_time": 1}}));
+        keep_one(&mut store, 8, "out", &json!({"type": "system", "subtype": "task_notification", "task_id": "b1", "tool_use_id": "t1", "status": "completed"}));
+        assert_eq!(store.status.state, HostState::Idle);
+
+        let cold_seqs: Vec<u64> = replay_vec(&mut store, 0).iter().filter_map(|v| v["seq"].as_u64()).collect();
+        assert!(cold_seqs.contains(&4), "Turn 1 task_started present: {cold_seqs:?}");
+        assert!(cold_seqs.contains(&7) && cold_seqs.contains(&8), "idle task completion notices must replay with Turn 1: {cold_seqs:?}");
+
+        let rec_seqs: Vec<u64> = replay_vec(&mut store, 7).iter().filter_map(|v| v["seq"].as_u64()).collect();
+        assert_eq!(rec_seqs, vec![7, 8]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn claude_unsolicited_turn_followed_by_active_turn_does_not_resurrect_earlier_task() {
+        let dir = temp_dir("claude-unsolicited-then-active");
+        let log = dir.join("claude.jsonl");
+        let mut store = RingStore::open(&dir, Some(log.clone()), 0, "claude".into(), "run-1".into()).unwrap();
+
+        keep_one(&mut store, 1, "note", &json!({"type": "run", "harness": "claude"}));
+        keep_one(&mut store, 2, "in", &json!({"type": "user", "uuid": "u-14"}));
+        keep_one(&mut store, 3, "out", &json!({"type": "system", "subtype": "init", "session_id": "s1"}));
+        keep_one(&mut store, 4, "out", &json!({"type": "system", "subtype": "task_started", "task_id": "b14", "tool_use_id": "t14", "is_backgrounded": true}));
+        keep_one(&mut store, 5, "out", &json!({"type": "assistant", "uuid": "a-14"}));
+        keep_one(&mut store, 6, "out", &json!({"type": "result", "subtype": "success"}));
+        append_log(&log, &json!({"type": "user", "uuid": "u-14"}));
+        append_log(&log, &json!({"type": "assistant", "uuid": "a-14"}));
+
+        // Unsolicited turn completes b14.
+        keep_one(&mut store, 7, "out", &json!({"type": "system", "subtype": "task_updated", "task_id": "b14", "patch": {"status": "completed", "end_time": 1}}));
+        keep_one(&mut store, 8, "out", &json!({"type": "system", "subtype": "task_notification", "task_id": "b14", "tool_use_id": "t14", "status": "completed"}));
+        keep_one(&mut store, 9, "out", &json!({"type": "system", "subtype": "init", "session_id": "s1"}));
+        keep_one(&mut store, 10, "out", &json!({"type": "assistant", "uuid": "a-14b"}));
+        keep_one(&mut store, 11, "out", &json!({"type": "result", "subtype": "success"}));
+        append_log(&log, &json!({"type": "user", "uuid": "u-14b"}));
+        append_log(&log, &json!({"type": "assistant", "uuid": "a-14b"}));
+
+        // Next user turn starts and is still running when Romacs restarts (cold attach).
+        keep_one(&mut store, 12, "in", &json!({"type": "user", "uuid": "u-17"}));
+        keep_one(&mut store, 13, "out", &json!({"type": "assistant", "uuid": "a-17"}));
+
+        let cold_seqs: Vec<u64> = replay_vec(&mut store, 0).iter().filter_map(|v| v["seq"].as_u64()).collect();
+        assert!(!cold_seqs.contains(&4), "Turn 14 task_started must not be resurrected: {cold_seqs:?}");
+        assert!(cold_seqs.contains(&11), "Turn 14b result must be last_finished: {cold_seqs:?}");
+        assert!(cold_seqs.contains(&12) && cold_seqs.contains(&13), "active Turn 17 must replay: {cold_seqs:?}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn claude_resumed_session_keeps_initial_init_in_handshake_and_tracks_later_unsolicited_turn() {
+        let dir = temp_dir("claude-resumed-init");
+        // Prior run completed 2 turns before this host started.
+        std::fs::write(dir.join("status.json"), json!({"seq": 50, "seqReserved": 4096, "doneSeq": 50, "turns": 2}).to_string()).unwrap();
+        let mut store = RingStore::open(&dir, None, 0, "claude".into(), "run-2".into()).unwrap();
+        assert_eq!(store.status.turns, 2);
+
+        // First system/init of the resumed run belongs in handshake and transitions Starting -> Idle.
+        keep_one(&mut store, 4097, "out", &json!({"type": "system", "subtype": "init", "session_id": "s1", "model": "claude-opus-5-5"}));
+        assert_eq!(store.status.state, HostState::Idle);
+        let hs_seqs: Vec<u64> = replay_vec(&mut store, 0).iter().filter_map(|v| v["seq"].as_u64()).collect();
+        assert_eq!(hs_seqs, vec![4097]);
+
+        // Later unsolicited system/init starts a turn and does not duplicate handshake.
+        keep_one(&mut store, 4098, "out", &json!({"type": "system", "subtype": "init", "session_id": "s1", "model": "claude-opus-5-5"}));
+        assert_eq!(store.status.state, HostState::Running);
+        keep_one(&mut store, 4099, "out", &json!({"type": "result", "subtype": "success"}));
+        assert_eq!(store.status.state, HostState::Idle);
+        assert_eq!(store.status.turns, 3);
+        let after_seqs: Vec<u64> = replay_vec(&mut store, 0).iter().filter_map(|v| v["seq"].as_u64()).collect();
+        assert_eq!(after_seqs, vec![4097, 4098, 4099]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
