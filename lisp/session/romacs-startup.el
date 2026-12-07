@@ -28,6 +28,7 @@
 (defvar romacs-gui-visits nil)
 (defvar romacs-gui-preserve-mode-line nil)
 (defvar romacs-term--closing nil)
+(declare-function romacs-checkpoint--clear "romacs-checkpoint-write" ())
 (defun romacs-gui-running-terminal-p ()
   (and (fboundp 'romacs-term-running-p) (romacs-term-running-p)))
 (defun romacs-gui-dirty-p ()
@@ -85,7 +86,7 @@ keep it when ANSWER is non-nil and that buffer is current."
           (with-current-buffer (car (cdr pending))
             (romacs-gui-write-visited-buffer))
         (if (eq (car pending) 'quit)
-          (setq romacs-gui-quit-requested t)
+          (romacs-gui-quit-confirmed)
         (let ((romacs-term--closing t))
           (romacs-gui-kill-confirmed (car (cdr pending)))))))))
 (defun romacs-gui-live-visits ()
@@ -105,6 +106,12 @@ keep it when ANSWER is non-nil and that buffer is current."
         (unless (buffer-live-p buffer)
           (romacs-gui-echo "Buffer killed")))
     (romacs-gui-live-visits)))
+(defun romacs-gui-quit-confirmed ()
+  "End the session at the GUI's next turn, its unsaved text let go: the
+crash checkpoint holding it goes too (romacs-checkpoint-write.el), as
+this end runs no `kill-emacs-hook'."
+  (when (fboundp 'romacs-checkpoint--clear) (romacs-checkpoint--clear))
+  (setq romacs-gui-quit-requested t))
 (defun romacs-gui-quit ()
   "Quit, asking first while a file buffer is modified (any visit, as
 `save-buffers-kill-emacs' asks) or a terminal runs."
@@ -116,7 +123,7 @@ keep it when ANSWER is non-nil and that buffer is current."
       (setq buffers (cdr buffers)))
     (if (or dirty (and (fboundp 'romacs-term-any-running-p) (romacs-term-any-running-p)))
         (romacs-gui-confirm 'quit)
-      (setq romacs-gui-quit-requested t))))
+      (romacs-gui-quit-confirmed))))
 (defun romacs-gui-kill-buffer ()
   (interactive)
   (if (or (and buffer-file-name (romacs-gui-dirty-p)) (romacs-gui-running-terminal-p))

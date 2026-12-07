@@ -10,10 +10,11 @@
 ;; blink, long lines wrapped at words in every buffer but tables and lists,
 ;; buffers that follow their files, relative line numbers in
 ;; programming buffers, tree-sitter modes for the languages whose
-;; grammars Romacs ships, Org buffers styled by org-modern, backups and
-;; auto-saves kept out of the directories being edited and no lock files
-;; written there, VC logs of the whole history, which
-;; C-g stops while they arrive, secrets from the password store, and a
+;; grammars Romacs ships, Org buffers styled by org-modern, backups kept
+;; out of the directories being edited and no lock files written there,
+;; unsaved buffers checkpointed while idle in place of auto-save files
+;; and recovered after a crash (romacs-checkpoint.el), VC logs of the
+;; whole history, which C-g stops while they arrive, secrets from the password store, and a
 ;; notmuch hello refreshed on demand only.
 ;; `romacs-defaults-settings' lists them.  ledger/divergences VM2-OOB-DEFAULTS.
 ;;
@@ -58,6 +59,7 @@
 (require 'use-package-core)
 (require 'display-line-numbers)
 (require 'romacs-ram-files)
+(require 'romacs-checkpoint)
 (require 'romacs-search)
 (require 'romacs-org-modern)
 (require 'treesit)
@@ -158,6 +160,13 @@
     (auto-save-file-name-transforms
      (append (eval (car (car (get 'auto-save-file-name-transforms 'romacs-defaults-gnu))) t)
              (list (list ".*" (expand-file-name "auto-save/" user-emacs-directory) t))))
+    ;; No `#NAME#' auto-save files: an idle session checkpoints its unsaved
+    ;; buffers in one private file instead, deleted once they are saved and
+    ;; recovered after a crash (lisp/session/romacs-checkpoint.el).  A
+    ;; buffer that turns `auto-save-mode' on saves into auto-save/, made
+    ;; then (`romacs-defaults--auto-save-directory').
+    (auto-save-default nil)
+    (romacs-checkpoint-mode t idle)
     (save-interprogram-paste-before-kill t)
     (kill-do-not-save-duplicates t)
     (read-extended-command-predicate #'command-completion-default-include-p)
@@ -286,20 +295,25 @@ setting's, keeps its value."
         (setq romacs-defaults--numbered nil)
         (display-line-numbers-mode -1)))))
 
-(defun romacs-defaults--ensure-directories ()
-  "Make the auto-save directory the setting names; GNU makes backups' itself."
-  (ignore-error file-error
-    (make-directory (expand-file-name "auto-save/" user-emacs-directory) t)))
+(defun romacs-defaults--auto-save-directory ()
+  "On `auto-save-mode-hook': make auto-save/, where the setting puts the
+current buffer's auto-save file, when that is where it goes.  GNU makes
+backups' directory itself."
+  (let ((directory (expand-file-name "auto-save/" user-emacs-directory)))
+    (when (and buffer-auto-save-file-name
+               (string-prefix-p directory (expand-file-name buffer-auto-save-file-name)))
+      (ignore-error file-error (make-directory directory t)))))
 
 (define-minor-mode romacs-defaults-mode
   "Toggle Romacs's interactive defaults, `romacs-defaults-settings'.
 On, each setting is its option's standard value and the option has it.
 Settings for modes the first frame does not need wait for the first idle
 moment or command.  A file visited under a memory-only directory stays
-off the disk (lisp/session/romacs-ram-files.el).  Off, each option has its
-GNU standard value again, unless it was given another value while the mode
-was on.  An interactive session turns this
-on before the user's init, unless started with -Q."
+off the disk (lisp/session/romacs-ram-files.el); a buffer turning
+`auto-save-mode' on gets the auto-save directory made.  Off, each option
+has its GNU standard value again, unless it was given another value while
+the mode was on.  An interactive session turns this on before the user's
+init, unless started with -Q."
   :global t
   :group 'romacs-defaults
   (if romacs-defaults-mode
@@ -309,12 +323,13 @@ on before the user's init, unless started with -Q."
              (add-hook 'prog-mode-hook #'romacs-defaults--line-numbers)
              (add-hook 'find-file-hook #'romacs-ram-files-keep-off-disk)
              (add-hook 'after-change-major-mode-hook #'romacs-ram-files-keep-off-disk)
-             (romacs-defaults--ensure-directories))
+             (add-hook 'auto-save-mode-hook #'romacs-defaults--auto-save-directory))
     (romacs-defaults--line-numbers-off)
     (when (eq (lookup-key ctl-x-map "m") #'romacs-mail)
       (define-key ctl-x-map "m" 'compose-mail))
     (remove-hook 'find-file-hook #'romacs-ram-files-keep-off-disk)
     (remove-hook 'after-change-major-mode-hook #'romacs-ram-files-keep-off-disk)
+    (remove-hook 'auto-save-mode-hook #'romacs-defaults--auto-save-directory)
     (romacs-defaults--restore romacs-defaults-settings)))
 
 (defun romacs-defaults-log-stop ()

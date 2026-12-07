@@ -244,6 +244,13 @@ their buffers' names, or with `wait' once every one is done."
   (cl-remove-if-not (lambda (buffer) (and (buffer-file-name buffer) (buffer-modified-p buffer)))
                     (buffer-list)))
 
+(defvar romacs-checkpoint--exit-confirmed)
+
+(defun romacs-server--end-confirmed ()
+  "End the session as its user asked, letting unsaved text go: its crash
+checkpoint goes with it (`romacs-checkpoint--exit-confirmed')."
+  (let ((romacs-checkpoint--exit-confirmed t)) (kill-emacs)))
+
 (defun romacs-server--stop (_peer params)
   "`romacs/stop': end the session after answering.  SAVE `all' saves every
 modified file buffer and refuses to end while one stays unsaved; `none'
@@ -256,10 +263,10 @@ discards; `ask' shows the window and asks there, as `C-x C-c' would."
          (with-current-buffer buffer (save-buffer)))
        (when-let* ((left (romacs-server--modified)))
          (error "Not stopping: %s not saved" (mapconcat #'buffer-name left ", ")))
-       (run-at-time 0 nil #'kill-emacs)
+       (run-at-time 0 nil #'romacs-server--end-confirmed)
        (romacs-mcp--object "stopping" t))
       ("none"
-       (run-at-time 0 nil #'kill-emacs)
+       (run-at-time 0 nil #'romacs-server--end-confirmed)
        (romacs-mcp--object "stopping" t))
       ("ask"
        ;; GNU's questions (unsaved files, processes, other clients) need a
@@ -383,6 +390,7 @@ beside its build.json), or nil."
 ;;; Lifecycle
 
 (defvar warm-restart-directory)
+(defvar romacs-checkpoint--inhibit-recovery)
 
 (defun romacs-server--pending-restart (name)
   "Where a restart of server NAME names its image (warm-restart.el's
@@ -434,6 +442,8 @@ beside its build.json), or nil."
     ;; Started (by a launcher) while a restart of this server was under
     ;; way: the session it carries is restored here, once.
     (when (file-exists-p (romacs-server--pending-restart name))
+      ;; Not a crash's session: no crash checkpoint is recovered over it.
+      (setq romacs-checkpoint--inhibit-recovery t)
       (run-at-time 0 nil (lambda () (require 'warm-restart) (warm-restart-adopt-pending name))))
     ;; Agent sessions outlive servers: attach to the ones still running,
     ;; from the command loop, so the socket answers and the window paints

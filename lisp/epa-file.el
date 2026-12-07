@@ -101,7 +101,27 @@ encryption is used."
 	(inhibit-file-name-operation operation))
     (apply operation args)))
 
+(defun epa-file--mark-secret (text)
+  "TEXT, a string, marked `romacs-secret' when not empty: what is copied
+out of a decrypted buffer (Romacs)."
+  (when (and (stringp text) (> (length text) 0))
+    (put-text-property 0 (length text) 'romacs-secret t text))
+  text)
+
+(defun epa-file--protect-copies ()
+  "In a buffer EPA decrypted text into, mark each copy taken out of it a
+secret (`epa-file--mark-secret'), so no kill ring or register entry made
+from it reaches a session image (Romacs).  Also on
+`after-change-major-mode-hook', since a mode clears the buffer's locals."
+  (when epa-file--decrypted
+    (add-function :filter-return (local 'filter-buffer-substring-function) #'epa-file--mark-secret)))
+
+(add-hook 'after-change-major-mode-hook #'epa-file--protect-copies)
+
 (defun epa-file-decode-and-insert (string file visit beg end replace)
+  ;; Romacs: the buffer holding the text, an indirect one's base too.
+  (dolist (buffer (list (current-buffer) (buffer-base-buffer)))
+    (when buffer (with-current-buffer buffer (setq-local epa-file--decrypted t) (epa-file--protect-copies))))
   (save-restriction
     (narrow-to-region (point) (point))
     (insert string)
@@ -109,6 +129,10 @@ encryption is used."
      (point-min) (point-max)
      (substring file 0 (string-match epa-file-name-regexp file))
      visit beg end replace)
+    ;; Romacs: direct buffer copies (`copy-to-buffer', `insert-buffer-substring')
+    ;; bypass `filter-buffer-substring-function', so mark the plaintext itself.
+    (let ((inhibit-read-only t) (inhibit-modification-hooks t) (buffer-undo-list t))
+      (put-text-property (point-min) (point-max) 'romacs-secret t))
     (goto-char (point-max))
     (- (point-max) (point-min))))
 

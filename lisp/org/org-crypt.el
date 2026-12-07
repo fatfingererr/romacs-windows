@@ -252,6 +252,12 @@ Assume `epg-context' is set."
 	 nil)))))
 
 (defvar org-outline-regexp-bol)
+(defvar-local org-crypt--decrypted nil
+  "Non-nil once `org-decrypt-entry' decrypted text in this buffer: neither
+it nor the undo that holds it reaches a session image (Romacs,
+lisp/session/warm-restart-kept-out.el).")
+(put 'org-crypt--decrypted 'permanent-local t)
+
 ;;;###autoload
 (defun org-decrypt-entry ()
   "Decrypt the content of the current headline."
@@ -277,6 +283,11 @@ Assume `epg-context' is set."
 	 ;; Delete region starting just before point, because the
 	 ;; outline property starts at the \n of the heading.
 	 (delete-region (1- (point)) end)
+         ;; Romacs: the buffer holding the text, an indirect one's base
+         ;; too, and a copy of it are kept out of session images.
+         (dolist (buffer (list (current-buffer) (buffer-base-buffer)))
+           (when buffer (with-current-buffer buffer (setq-local org-crypt--decrypted t))))
+         (put-text-property 0 (length decrypted-text) 'romacs-secret t decrypted-text)
          (setq origin-marker (point-marker))
          (if (string-match (org-headline-re level) decrypted-text)
              ;; If decrypted text contains other headings with levels
@@ -286,10 +297,12 @@ Assume `epg-context' is set."
                  (setq min-level (min min-level (1- (length (match-string 0 decrypted-text))))
                        start (match-end 0)))
                (insert "\n"
-                       (replace-regexp-in-string
-                        org-outline-regexp-bol
-                        (concat (make-string (1+ (- level min-level)) ?*) "\\&")
-                        decrypted-text)))
+                       (propertize
+                        (replace-regexp-in-string
+                         org-outline-regexp-bol
+                         (concat (make-string (1+ (- level min-level)) ?*) "\\&")
+                         decrypted-text)
+                        'romacs-secret t)))
 	   ;; Store a checksum of the decrypted and the encrypted text
 	   ;; value.  This allows reusing the same encrypted text if the
 	   ;; text does not change, and therefore avoid a re-encryption

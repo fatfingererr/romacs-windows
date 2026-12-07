@@ -6,7 +6,10 @@
 //! with points and starts, kill ring, registers, histories and recentf.
 //! What is not carried is named in the image; a blocked buffer refuses
 //! the image; a damaged image or a buffer that cannot come back keeps the
-//! image and never loses its text.
+//! image and never loses its text. A session's idle checkpoint of its
+//! unsaved buffers (lisp/session/romacs-checkpoint.el) comes back in the
+//! next session after a SIGKILL, never while that session lives, beside a
+//! file changed on disk since, and is gone after a clean exit.
 #[path = "support/installed.rs"]
 mod installed;
 use std::path::{Path, PathBuf};
@@ -255,4 +258,146 @@ fn clones_own_their_ids_and_dired_and_edited_views_come_back() {
     assert_eq!(tagged(&out, "CLONE"), "\"a.txt\"", "the clone is its own indirect buffer, not its base's id");
     assert_eq!(tagged(&out, "DIRED"), "(\"files\")", "dired comes back through its autoloaded handler");
     assert_eq!(tagged(&out, "HELP"), "\"notes typed here\"", "an edited buffer is carried whatever its name");
+}
+
+/// A batch session in DIR's private HOME, as [`batch`], left running: it
+/// runs SOURCE, then waits. Its process, once it printed READY.
+fn running(dir: &Path, source: &str) -> std::process::Child {
+    use std::io::BufRead;
+    let script = dir.join("running.el");
+    std::fs::write(&script, format!("(setq load-path (cons {} load-path))\n(load {} nil t)\n{source}\n\
+                                     (princ \"READY\\n\")\n(sleep-for 600)\n",
+                                    lisp(Path::new(ROMACS_LISP)), lisp(Path::new(FIXTURE)))).unwrap();
+    let mut child = Command::new(installed::romacs())
+        .args(["-Q", "--batch", "-l"]).arg(&script).current_dir(dir)
+        .env("HOME", dir).env("XDG_CONFIG_HOME", dir.join("config")).env("XDG_CACHE_HOME", dir.join("cache"))
+        .env("XDG_DATA_HOME", dir.join("data")).env("XDG_STATE_HOME", dir.join("state"))
+        .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null())
+        .spawn().unwrap();
+    let mut lines = std::io::BufReader::new(child.stdout.take().unwrap()).lines();
+    assert!(lines.any(|line| line.unwrap() == "READY"), "the running session never got ready");
+    child
+}
+
+/// Kill CHILD as a crash does: SIGKILL, no hook runs.
+fn crash(mut child: std::process::Child) {
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+/// The files in DIR's checkpoint directory.
+fn checkpoints(dir: &Path) -> Vec<String> {
+    std::fs::read_dir(dir.join("state/romacs/warm-restart/checkpoints")).map(|entries| {
+        let mut names: Vec<String> = entries.map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        names.sort();
+        names
+    }).unwrap_or_default()
+}
+
+/// Session A edits a file and a buffer of notes, and checkpoints them.
+const EDIT_AND_CHECKPOINT: &str = "(require 'romacs-checkpoint)
+    (setq auto-save-default nil)
+    (with-current-buffer (find-file-noselect \"files/a.txt\") (goto-char (point-max)) (insert \"typed\\n\"))
+    (with-current-buffer (get-buffer-create \"*notes*\") (text-mode) (insert \"notes typed\"))
+    (romacs-checkpoint-now)";
+
+/// Session B recovers what crashed sessions left, and says what it found.
+const RECOVER: &str = "(require 'romacs-checkpoint)
+    (setq default-directory (expand-file-name \"files/\"))
+    (wrt-print \"ACTIONS\" (mapcar (lambda (r) (plist-get r :action))
+                                   (sort (mapcan (lambda (c) (copy-sequence (plist-get c :records))) (romacs-checkpoint-recover))
+                                         (lambda (a b) (string< (plist-get a :buffer) (plist-get b :buffer))))))
+    (wrt-print \"STALE\" (length (romacs-checkpoint-stale)))";
+
+#[test]
+fn a_killed_sessions_unsaved_buffers_come_back_in_the_next_session() {
+    let dir = dir("checkpoint-crash");
+    std::fs::write(dir.join("files/a.txt"), "disk\n").unwrap();
+    crash(running(&dir, EDIT_AND_CHECKPOINT));
+    assert!(!dir.join("files/#a.txt#").exists(), "no auto-save file beside the edited file");
+    let crashed = checkpoints(&dir);
+    assert_eq!(crashed.len(), 1, "the killed session left its checkpoint");
+    let out = batch(&dir, &format!("{RECOVER}
+        (wrt-print \"A\" (with-current-buffer (find-buffer-visiting \"a.txt\") (list (buffer-string) (buffer-modified-p))))
+        (wrt-print \"NOTES\" (with-current-buffer \"*notes*\" (list (buffer-string) (buffer-modified-p))))"));
+    let left = checkpoints(&dir);
+    let disk = std::fs::read_to_string(dir.join("files/a.txt")).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(tagged(&out, "ACTIONS"), "(restore-text restore-file)", "*notes* as text, a.txt into its file's buffer");
+    assert_eq!(tagged(&out, "A"), "(\"disk\\ntyped\\n\" t)");
+    assert_eq!(tagged(&out, "NOTES"), "(\"notes typed\" t)");
+    assert_eq!(tagged(&out, "STALE"), "0");
+    assert_eq!(left.len(), 1, "the recovering session's own checkpoint holds the text");
+    assert_ne!(left, crashed, "the recovered checkpoint is gone");
+    assert_eq!(disk, "disk\n", "recovery writes no file");
+}
+
+#[test]
+fn a_live_sessions_checkpoint_is_never_taken() {
+    let dir = dir("checkpoint-live");
+    std::fs::write(dir.join("files/a.txt"), "disk\n").unwrap();
+    let live = running(&dir, EDIT_AND_CHECKPOINT);
+    let before = checkpoints(&dir);
+    let out = batch(&dir, RECOVER);
+    let after = checkpoints(&dir);
+    crash(live);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(before.len(), 1);
+    assert_eq!(tagged(&out, "ACTIONS"), "nil");
+    assert_eq!(tagged(&out, "STALE"), "0");
+    assert_eq!(after, before, "the live session's checkpoint stays as it was");
+}
+
+#[test]
+fn a_file_changed_on_disk_after_the_crash_comes_back_beside_it() {
+    let dir = dir("checkpoint-newer");
+    std::fs::write(dir.join("files/a.txt"), "disk\n").unwrap();
+    crash(running(&dir, EDIT_AND_CHECKPOINT));
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(dir.join("files/a.txt"), "edited elsewhere\n").unwrap();
+    let out = batch(&dir, &format!("{RECOVER}
+        (wrt-print \"VISITED\" (and (find-buffer-visiting \"a.txt\") t))
+        (wrt-print \"BESIDE\" (with-current-buffer \"a.txt (recovered)\" (list (buffer-string) buffer-file-name (buffer-modified-p))))"));
+    let disk = std::fs::read_to_string(dir.join("files/a.txt")).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(tagged(&out, "ACTIONS"), "(restore-text conflict-beside)");
+    assert_eq!(tagged(&out, "VISITED"), "nil", "the changed file is not visited with stale text");
+    assert_eq!(tagged(&out, "BESIDE"), "(\"disk\\ntyped\\n\" nil t)");
+    assert_eq!(disk, "edited elsewhere\n", "the file on disk is left as it is");
+}
+
+/// An exit the user confirmed (`save-buffers-kill-emacs` asked, and every
+/// answer was yes) deletes the checkpoint.
+#[test]
+fn a_confirmed_exit_leaves_no_checkpoint() {
+    let dir = dir("checkpoint-exit");
+    std::fs::write(dir.join("files/a.txt"), "disk\n").unwrap();
+    let written = batch(&dir, &format!("(require (quote romacs-checkpoint)) (romacs-checkpoint-mode 1) {EDIT_AND_CHECKPOINT}
+        (wrt-print \"WRITTEN\" (length (directory-files (romacs-checkpoint--directory) nil \"\\\\.image\\\\'\")))
+        (cl-letf (((symbol-function 'save-some-buffers) #'ignore) ((symbol-function 'yes-or-no-p) #'always))
+          (save-buffers-kill-emacs))"));
+    let left = checkpoints(&dir);
+    let out = batch(&dir, RECOVER);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(tagged(&written, "WRITTEN"), "1");
+    assert_eq!(left, Vec::<String>::new(), "the exit deleted it");
+    assert_eq!(tagged(&out, "STALE"), "0");
+}
+
+/// An exit nobody confirmed (the GUI ends a SIGTERM or a logout with
+/// `kill-emacs') writes the latest text into the checkpoint and keeps it,
+/// for the next session to recover.
+#[test]
+fn an_unconfirmed_exit_keeps_the_latest_text() {
+    let dir = dir("checkpoint-unconfirmed");
+    std::fs::write(dir.join("files/a.txt"), "disk\n").unwrap();
+    batch(&dir, &format!("(require (quote romacs-checkpoint)) (romacs-checkpoint-mode 1) {EDIT_AND_CHECKPOINT}
+        (with-current-buffer \"*notes*\" (insert \" late\"))"));
+    let left = checkpoints(&dir).len();
+    let out = batch(&dir, &format!("{RECOVER}
+        (wrt-print \"NOTES\" (with-current-buffer \"*notes*\" (buffer-string)))"));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(left, 1, "the exit kept it");
+    assert_eq!(tagged(&out, "NOTES"), "\"notes typed late\"", "with the edit made after the last idle checkpoint");
+    assert_eq!(tagged(&out, "STALE"), "0");
 }
