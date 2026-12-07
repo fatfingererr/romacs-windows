@@ -860,5 +860,86 @@ v12 schema."
             (with-current-buffer buf (set-buffer-modified-p nil))
             (kill-buffer buf)))))))
 
+;;; 9. Review R2 Regression Tests (S1, S2, S4)
+
+(ert-deftest gnosis-test-srs-s1-r2-colon-sibling-and-multi-root-union ()
+  "S1 R2: Sibling `Trunk: Clinical cases' stays out of `Trunk'; multi-root takes union."
+  (gnosis-test-with-db
+    (let* ((gnosis-nodes-dir (expand-file-name "notes" gnosis-test--dir))
+           (syl-file (expand-file-name "MUS-Anatomy-r2.org" gnosis-nodes-dir))
+           (org-id-track-globally nil))
+      (make-directory gnosis-nodes-dir t)
+      (with-temp-file syl-file
+        (insert ":PROPERTIES:\n:ID: syl-root\n:END:\n#+title: MUS Anatomy\n\n"
+                "* Trunk\n:PROPERTIES:\n:ID: syl-trunk\n:END:\n"
+                "** Ribs\n:PROPERTIES:\n:ID: syl-ribs\n:END:\n"
+                "Back-ref to [[id:syl-root][Root]].\n"
+                "* Trunk: Clinical cases\n:PROPERTIES:\n:ID: syl-cases\n:END:\n"
+                "** Case 1\n:PROPERTIES:\n:ID: syl-case1\n:END:\n"
+                "See [[id:syl-trunk][Trunk]].\n"
+                "* Limbs\n:PROPERTIES:\n:ID: syl-limbs\n:END:\n"))
+      (gnosis-nodes-update-file syl-file)
+      ;; Selecting Trunk must NOT match sibling `Trunk: Clinical cases' or its children.
+      (let ((trunk-sub (gnosis-exam-subtree-nodes gnosis-db '("syl-trunk"))))
+        (should (equal '("syl-ribs" "syl-trunk") trunk-sub))
+        (should-not (member "syl-cases" trunk-sub))
+        (should-not (member "syl-case1" trunk-sub))
+        (should-not (member "syl-root" trunk-sub))
+        (should-not (member "syl-limbs" trunk-sub)))
+      ;; Selecting both syllabus root and descendant Ribs takes per-root union: Trunk stays!
+      (let ((union-sub (gnosis-exam-subtree-nodes gnosis-db '("syl-root" "syl-ribs"))))
+        (should (equal '("syl-case1" "syl-cases" "syl-limbs" "syl-ribs" "syl-root" "syl-trunk")
+                       union-sub))))))
+
+(ert-deftest gnosis-test-srs-s2-r2-overdue-ignores-negative-and-zero-new-limit ()
+  "S2 R2: Overdue selection succeeds when `gnosis-new-themata-limit' is -1 or 0."
+  (gnosis-test-with-db
+    (let ((today 20261029)
+          (gnosis-bury-siblings t))
+      (cl-letf (((symbol-function 'gnosis--today-int) (lambda () today)))
+        (let ((over-1 (gnosis-test--add-basic-thema "Over 1" "A" nil nil 41))
+              (over-2 (gnosis-test--add-basic-thema "Over 2" "B" nil nil 42))
+              (_new-1 (gnosis-test--add-basic-thema "New 1" "C" nil nil 43)))
+          (dolist (id (list over-1 over-2))
+            (gnosis-sqlite-execute
+             gnosis-db "UPDATE scheduler_state SET reps = 1, due_day = ? WHERE thema_id = ?"
+             (list 20261020 id)))
+          (dolist (limit '(-1 0))
+            (let ((gnosis-new-themata-limit limit))
+              (should (equal (list over-1 over-2) (gnosis-review-get-overdue-themata)))
+              (should (= 2 (gnosis-review-count-overdue)))
+              (should (= 2 (gnosis-review-count-due 'overdue)))
+              (should (equal (list over-1 over-2)
+                             (gnosis-review--selection-ids '(overdue)))))))))))
+
+(ert-deftest gnosis-test-srs-s4-r2-practice-undo-preserves-previously-buried-card ()
+  "S4 R2: Practice undo restores cards buried earlier in scheduled review, not this batch."
+  (gnosis-test-with-db
+    (let ((today 20261030)
+          (gnosis-review-basic-input 'typed)
+          (gnosis-monkeytype-enable nil)
+          (gnosis-review-summary-function #'ignore)
+          (gnosis-vc-auto-push nil))
+      (cl-letf (((symbol-function 'gnosis--today-int) (lambda () today))
+                ((symbol-function 'gnosis-vc--auto-commit) #'ignore))
+        (let* ((a (gnosis-test--add-basic-thema "Card A" "A" nil nil 51))
+               (b (gnosis-test--add-basic-thema "Card B" "B" nil nil 52))
+               (c (gnosis-test--add-basic-thema "Card C" "C" nil nil 53))
+               ;; 1) A -> accept, 2) B -> undo A, 3) A -> accept, 4) B -> accept, 5) C -> accept.
+               (answers '("A" "B" "A" "B" "C"))
+               (actions '(?n ?u ?n ?n ?n))
+               (presented nil))
+          ;; Bury B earlier in scheduled review before starting practice.
+          (gnosis-db-bury-thema b today)
+          (cl-letf (((symbol-function 'gnosis--read-string-with-input-method)
+                     (lambda (&rest _) (pop answers)))
+                    ((symbol-function 'gnosis-review--read-action)
+                     (lambda (ctx)
+                       (push (plist-get ctx :id) presented)
+                       (pop actions))))
+            (gnosis-review-loop (list a b c) 'practice))
+          (should (equal (list a b a b c) (nreverse presented)))
+          (should (= 1 (caar (sqlite-select gnosis-db "SELECT COUNT(*) FROM practice_voids")))))))))
+
 (provide 'gnosis-test-srs-essentials)
 ;;; gnosis-test-srs-essentials.el ends here

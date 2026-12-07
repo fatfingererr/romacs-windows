@@ -47,6 +47,8 @@
 (require 'gnosis-fsrs)
 (require 'gnosis-sqlite)
 
+(defvar gnosis-nodes-dir)
+(declare-function gnosis-org-get-file-info "gnosis-org" (filename))
 (declare-function gnosis-review-loop "gnosis-review"
                   (collector &optional mode target validate))
 (declare-function gnosis-review--session-target "gnosis-review" ())
@@ -241,82 +243,148 @@ repeats today's work.  Keep at most LIMIT IDs when LIMIT is non-nil."
              db "SELECT node_id FROM exam_nodes WHERE exam_id = ? ORDER BY node_id"
              (list exam-id)))))
 
-(defun gnosis-exam--ancestor-p (cand-file cand-title cand-level file title level)
-  "Return non-nil when candidate node is a structural ancestor of node in FILE."
-  (and file (equal cand-file file)
-       (let ((cl (string-to-number (format "%s" cand-level)))
-             (nl (string-to-number (format "%s" level))))
-         (and (< cl nl)
-              (or (zerop cl)
-                  (and (stringp cand-title) (stringp title)
-                       (string-prefix-p (concat cand-title ":") title)))))))
+(defun gnosis-exam--node-level (level)
+  "Return integer heading LEVEL for a `nodes.level' value."
+  (string-to-number (format "%s" (or level 0))))
 
-(defun gnosis-exam--node-children (db nid)
-  "Return structural descendants and non-ancestor forward links of NID in DB."
+(defun gnosis-exam--file-structure (file cache)
+  "Return cached Org structure plist for FILE in CACHE, or `:none'.
+The plist holds `:parents', `:children', and authored `:links' tables
+parsed directly from FILE so structural hierarchy never guesses from
+heading title prefixes."
+  (or (gethash file cache)
+      (let* ((path (and (stringp file) (not (string-empty-p file))
+                        (boundp 'gnosis-nodes-dir) (stringp gnosis-nodes-dir)
+                        (expand-file-name file gnosis-nodes-dir)))
+             (info (when (and path (file-regular-p path))
+                     (require 'gnosis-org)
+                     (ignore-errors (gnosis-org-get-file-info path))))
+             (val (if (not info)
+                      :none
+                    (let ((parents (make-hash-table :test #'equal))
+                          (children (make-hash-table :test #'equal))
+                          (links (make-hash-table :test #'equal)))
+                      (dolist (item (butlast info 2))
+                        (let ((id (plist-get item :id))
+                              (master (plist-get item :master)))
+                          (when (and (stringp id) (stringp master))
+                            (puthash id master parents)
+                            (push id (gethash master children)))))
+                      (dolist (link (car (last (butlast info))))
+                        (when (and (stringp (car link)) (stringp (cdr link)))
+                          (push (car link) (gethash (cdr link) links))))
+                      (list :parents parents :children children :links links)))))
+        (puthash file val cache))))
+
+(defun gnosis-exam--structural-parent (db nid file level cache)
+  "Return the structural parent ID of NID in FILE using CACHE, or nil.
+Prefer the Org file's parsed `:master' hierarchy; when FILE is absent on
+disk, fall back to same-file `node_links' parent edges or a file root."
+  (let ((struct (gnosis-exam--file-structure file cache)))
+    (if (not (eq struct :none))
+        (gethash nid (plist-get struct :parents))
+      (let ((nl (gnosis-exam--node-level level)))
+        (when (> nl 0)
+          (or (caar (sort
+                     (cl-loop for (pid plevel) in
+                              (gnosis-sqlite-select
+                               db "SELECT n.id, n.level
+                                     FROM node_links l
+                                     JOIN nodes n ON n.id = l.dest
+                                    WHERE l.source = ? AND n.file = ?"
+                               (list nid file))
+                              for pl = (gnosis-exam--node-level plevel)
+                              when (< pl nl)
+                              collect (list pid pl))
+                     (lambda (a b)
+                       (or (> (nth 1 a) (nth 1 b))
+                           (and (= (nth 1 a) (nth 1 b))
+                                (string< (car a) (car b)))))))
+              (cl-loop for (pid plevel) in
+                       (gnosis-sqlite-select
+                        db "SELECT id, level FROM nodes WHERE file = ? ORDER BY id"
+                        (list file))
+                       when (and (not (equal pid nid))
+                                 (zerop (gnosis-exam--node-level plevel)))
+                       return pid)))))))
+
+(defun gnosis-exam--node-ancestors (db nid cache)
+  "Return hash table of structural ancestor IDs of NID in DB using CACHE."
+  (let ((ancestors (make-hash-table :test #'equal))
+        (cur nid))
+    (while cur
+      (let* ((info (car (gnosis-sqlite-select
+                         db "SELECT file, level FROM nodes WHERE id = ?"
+                         (list cur))))
+             (parent (and info
+                          (gnosis-exam--structural-parent
+                           db cur (nth 0 info) (nth 1 info) cache))))
+        (if (and parent (not (gethash parent ancestors)))
+            (progn (puthash parent t ancestors)
+                   (setq cur parent))
+          (setq cur nil))))
+    ancestors))
+
+(defun gnosis-exam--node-children (db nid cache)
+  "Return direct structural children and non-ancestor forward links of NID."
   (let* ((info (car (gnosis-sqlite-select
-                     db "SELECT file, title, level FROM nodes WHERE id = ?"
+                     db "SELECT file, level FROM nodes WHERE id = ?"
                      (list nid))))
-         (file (nth 0 info)) (title (nth 1 info)) (level (nth 2 info))
-         (descendants
-          (when info
-            (let ((file-nodes (gnosis-sqlite-select
-                               db "SELECT id, title FROM nodes WHERE file = ?"
-                               (list file)))
-                  (prefix (and (stringp title) (concat title ":"))))
-              (if (zerop (string-to-number (format "%s" level)))
-                  (mapcar #'car file-nodes)
-                (cl-loop for (cid ctitle) in file-nodes
-                         when (and prefix (stringp ctitle)
-                                   (string-prefix-p prefix ctitle))
-                         collect cid)))))
-         (linked
-          (cl-loop for (dest dfile dtitle dlevel) in
-                   (gnosis-sqlite-select
-                    db "SELECT l.dest, n.file, n.title, n.level
-                          FROM node_links l
-                          LEFT JOIN nodes n ON n.id = l.dest
-                         WHERE l.source = ?"
-                    (list nid))
-                   unless (and dfile
-                               (gnosis-exam--ancestor-p
-                                dfile dtitle dlevel file title level))
-                   collect dest)))
-    (append descendants linked)))
+         (file (nth 0 info))
+         (nl (and info (gnosis-exam--node-level (nth 1 info))))
+         (struct (and file (gnosis-exam--file-structure file cache)))
+         (ancestors (gnosis-exam--node-ancestors db nid cache))
+         (children
+          (cond
+           ((and struct (not (eq struct :none)))
+            (gethash nid (plist-get struct :children)))
+           (info
+            (cl-loop for (cid clevel) in
+                     (gnosis-sqlite-select
+                      db "SELECT id, level FROM nodes WHERE file = ?"
+                      (list file))
+                     when (and (not (equal cid nid))
+                               (> (gnosis-exam--node-level clevel) nl)
+                               (equal nid (gnosis-exam--structural-parent
+                                           db cid file clevel cache)))
+                     collect cid))))
+         (raw-links
+          (if (and struct (not (eq struct :none)))
+              (gethash nid (plist-get struct :links))
+            (mapcar #'car
+                    (gnosis-sqlite-select
+                     db "SELECT dest FROM node_links WHERE source = ?"
+                     (list nid)))))
+         (linked (cl-remove-if (lambda (dest) (gethash dest ancestors))
+                               raw-links)))
+    (append children linked)))
 
-(defun gnosis-exam--root-ancestors (db roots)
-  "Return hash table of structural ancestor IDs of ROOTS in DB."
-  (let ((ancestors (make-hash-table :test #'equal)))
-    (dolist (root roots ancestors)
-      (when-let* ((info (car (gnosis-sqlite-select
-                              db "SELECT file, title, level FROM nodes WHERE id = ?"
-                              (list root)))))
-        (pcase-let ((`(,file ,title ,level) info))
-          (dolist (row (gnosis-sqlite-select
-                        db "SELECT id, title, level FROM nodes WHERE file = ?"
-                        (list file)))
-            (when (gnosis-exam--ancestor-p
-                   file (nth 1 row) (nth 2 row) file title level)
-              (puthash (nth 0 row) t ancestors))))))))
+(defun gnosis-exam--single-subtree (db root cache)
+  "Return list of node IDs in the syllabus subtree rooted at single ROOT."
+  (let ((visited (make-hash-table :test #'equal))
+        (blocked (gnosis-exam--node-ancestors db root cache))
+        (queue (list root)))
+    (puthash root t visited)
+    (while queue
+      (dolist (next (gnosis-exam--node-children db (pop queue) cache))
+        (when (and (stringp next)
+                   (not (gethash next visited))
+                   (not (gethash next blocked)))
+          (puthash next t visited)
+          (push next queue))))
+    (hash-table-keys visited)))
 
 (defun gnosis-exam-subtree-nodes (db root-ids)
-  "Return sorted Org node IDs in the syllabus subtrees rooted at ROOT-IDS in DB.
-Traverse structural Org descendants (all headings under a file root or
-heading prefix in the same file) and forward `node_links' edges transitively,
-ignoring structural child-to-ancestor edges and guarded against cycles."
-  (let ((roots (gnosis-exam--normalize-nodes root-ids)))
+  "Return sorted union of Org node IDs in the subtrees rooted at ROOT-IDS in DB.
+Compute each root's subtree independently before taking their union,
+traversing structural heading children and non-ancestor `node_links' edges."
+  (let ((roots (gnosis-exam--normalize-nodes root-ids))
+        (cache (make-hash-table :test #'equal)))
     (when roots
-      (let ((visited (make-hash-table :test #'equal))
-            (blocked (gnosis-exam--root-ancestors db roots))
-            (queue (copy-sequence roots)))
-        (dolist (id roots) (puthash id t visited))
-        (while queue
-          (dolist (next (gnosis-exam--node-children db (pop queue)))
-            (when (and (stringp next)
-                       (not (gethash next visited))
-                       (not (gethash next blocked)))
-              (puthash next t visited)
-              (push next queue))))
-        (sort (hash-table-keys visited) #'string<)))))
+      (sort (delete-dups
+             (cl-loop for root in roots
+                      append (gnosis-exam--single-subtree db root cache)))
+            #'string<))))
 
 (defun gnosis-exam-list (&optional db)
   "Return exams in DB as plists ordered by date and name."

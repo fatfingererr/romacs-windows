@@ -1039,13 +1039,15 @@ remaining new-card limit across all sessions on TODAY."
         (push (list id due-day) new-themata)))
     (setq old-themata (nreverse old-themata)
           new-themata (nreverse new-themata))
-    (let* ((introduced (if (and gnosis-new-themata-limit
-                                (>= gnosis-new-themata-limit 0))
-                           (gnosis-review--new-introduced-today db today)
-                         0))
-           (limit (gnosis-review--effective-new-count
-                   (length new-themata) introduced)))
-      (list old-themata (cl-subseq new-themata 0 limit)))))
+    (if (eq scope 'overdue)
+        (list old-themata nil)
+      (let* ((introduced (if (and gnosis-new-themata-limit
+                                  (>= gnosis-new-themata-limit 0))
+                             (gnosis-review--new-introduced-today db today)
+                           0))
+             (limit (gnosis-review--effective-new-count
+                     (length new-themata) introduced)))
+        (list old-themata (cl-subseq new-themata 0 (max 0 limit)))))))
 
 (defun gnosis-review-get--due-themata (&optional scope tags)
   "Return due thema IDs & due dates for SCOPE and TAGS.
@@ -1072,7 +1074,9 @@ Count in SQLite rather than materializing the review queue for a badge."
                                        AND event_id NOT IN (SELECT event_id FROM review_voids))
                               FROM eligible WHERE rn = 1")
                   (append (cdr cte) (list today)))))
-      (+ old (gnosis-review--effective-new-count new (or introduced 0))))))
+      (if (eq scope 'overdue)
+          old
+        (+ old (gnosis-review--effective-new-count new (or introduced 0)))))))
 
 (defun gnosis-review-get-due-themata (&optional tags)
   "Return all due thema IDs, optionally filtered by TAGS (INCLUDE . EXCLUDE)."
@@ -3183,11 +3187,13 @@ an active SQLite transaction on DB.  Return the restored session state."
                               (cddr (plist-get slot :before))))
              (newly-skipped (cl-set-difference (gnosis-review-state-skipped state)
                                                (gnosis-review-state-skipped restored)))
+             (practice-p (eq (gnosis-review-state-mode restored) 'practice))
              (head (car (gnosis-review-state-remaining restored)))
              (tail (cdr (gnosis-review-state-remaining restored)))
              (dropped (cl-loop for id in tail
                                when (or (memq id newly-skipped)
-                                        (gnosis-db-buried-p id nil db))
+                                        (and (not practice-p)
+                                             (gnosis-db-buried-p id nil db)))
                                collect id)))
         (when dropped
           (setf (gnosis-review-state-remaining restored)
