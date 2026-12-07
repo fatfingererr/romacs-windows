@@ -14,7 +14,8 @@
 ;; while `documents-study-mode' is on its pages are a set the view steps
 ;; through (`documents-page-set-next').  A source is a document link (file:,
 ;; docview:, pdfview:) or an id: link to a heading that links to one.
-;; documents.el loads it.
+;; In Org, opening a link of the property (a click, or `org-open-at-point')
+;; opens that source at its pages.
 
 ;;; Code:
 
@@ -96,29 +97,57 @@ Forward is the next page of the set after PAGE, back the one before it."
 
 ;;;; Commands
 
-(defun documents-study--choose (sources)
-  "One of SOURCES, asked for when there is more than one."
-  (if (null (cdr sources))
-      (car sources)
-    (let ((choices (cl-loop for source in sources
-                            collect (cons (format "%s  (%d pages)" (nth 1 source) (length (nth 2 source))) source))))
-      (cdr (assoc (completing-read "Source: " choices nil t) choices)))))
+(defun documents-study--choose (sources &optional link)
+  "The one of SOURCES whose link is LINK, else the only one, else one asked for."
+  (cond ((and link (assoc link sources)))
+        ((null (cdr sources)) (car sources))
+        (t (let ((choices (cl-loop for source in sources
+                                   collect (cons (format "%s  (%d pages)" (nth 1 source) (length (nth 2 source)))
+                                                 source))))
+             (cdr (assoc (completing-read "Source: " choices nil t) choices))))))
 
 ;;;###autoload
-(defun documents-open-study-sources ()
+(defun documents-open-study-sources (&optional link)
   "Open the pages the Org heading at point lists as its topic's sources.
-Its `documents-study-sources-property' property names them; with more
-than one source, ask which.  The document opens at the first page, and
-`documents-study-mode' steps through the rest."
+Its `documents-study-sources-property' property names them: the source
+whose link is LINK opens, else the only one, else the one asked for.  The
+document opens at the first page, and `documents-study-mode' steps
+through the rest."
   (interactive)
   (require 'org)
   (let* ((value (or (org-entry-get nil documents-study-sources-property)
                     (user-error "This heading has no %s property" documents-study-sources-property)))
          (source (documents-study--choose (or (documents-study-sources value)
-                                              (user-error "No source links in %s" value))))
+                                              (user-error "No source links in %s" value))
+                                          link))
          (file (or (documents-study-link-file (car source))
                    (user-error "No document found for %s" (nth 1 source)))))
     (documents-study-open (documents-link-file file) (nth 2 source) (nth 1 source))))
+
+(defun documents-study--link-at-point ()
+  "The target of the Org link point is on, on its line, or nil."
+  (save-excursion
+    (let ((here (point)) (target nil))
+      (beginning-of-line)
+      (while (and (not target) (re-search-forward "\\[\\[\\([^]]+\\)\\]\\(?:\\[[^]]*\\]\\)?\\]" (line-end-position) t))
+        (when (<= (match-beginning 0) here (match-end 0))
+          (setq target (match-string-no-properties 1))))
+      target)))
+
+;;;###autoload
+(defun documents-study-open-at-point ()
+  "Open study sources from their property line, for `org-open-at-point-functions'.
+On the line of a heading's `documents-study-sources-property', the source
+whose link is at point opens at its pages, or one asked for off a link;
+anywhere else nil, leaving Org to open what is there."
+  (when (save-excursion
+          (beginning-of-line)
+          (let ((case-fold-search t))
+            (looking-at-p (format "[ \t]*:%s:" (regexp-quote documents-study-sources-property)))))
+    (documents-open-study-sources (documents-study--link-at-point))
+    t))
+
+;;;###autoload (with-eval-after-load 'org (add-hook 'org-open-at-point-functions #'documents-study-open-at-point))
 
 (defun documents-study-open (file pages &optional title)
   "Show document FILE at the first of PAGES, with `documents-study-mode' on.

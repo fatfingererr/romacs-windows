@@ -175,6 +175,22 @@ The second page's text goes on to a second line."
             (should (equal file (documents-study-link-file (concat "docview:" file "::2++40")))))
         (when-let* ((buffer (find-buffer-visiting notes))) (kill-buffer buffer))))))
 
+(ert-deftest documents-study-opens-the-source-clicked-on-its-property-line ()
+  (require 'org)
+  (documents-tests--with-pdf file
+    (let ((opened nil))
+      (cl-letf (((symbol-function 'documents-study-open) (lambda (&rest args) (setq opened args))))
+        (with-temp-buffer
+          (org-mode)
+          (insert "* Femoral triangle\n:PROPERTIES:\n:STUDY_SOURCES: [[file:/nowhere/a.pdf][A]] p. 9; "
+                  (format "[[file:%s][Atlas]] pp. 2, 4-5\n:END:\nBody\n" file))
+          (goto-char (point-min))
+          (search-forward "Atlas")
+          (should (documents-study-open-at-point))
+          (should (equal (list file '(2 4 5) "Atlas") opened))
+          (search-forward "Body")
+          (should-not (documents-study-open-at-point)))))))
+
 (ert-deftest documents-link-finds-a-moved-document ()
   (documents-tests--with-pdf file
     (let ((id (documents-store-identity file)) (moved (concat file "-moved.pdf")))

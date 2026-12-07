@@ -99,12 +99,12 @@ pub(crate) fn to_rgba(samples: &[u8], layout: Layout, invert: bool) -> Result<Ve
     if short {
         return Err(Error::MuPdf("the rendered pixmap is smaller than its size".into()));
     }
-    let mut inverter = invert.then(Inverter::new);
+    let inverter = invert.then(Inverter::new);
     let mut rgba = Vec::with_capacity(layout.width * layout.height * 4);
     for row in samples.chunks(layout.stride).take(layout.height) {
         for pixel in row[..row_bytes].chunks_exact(layout.components) {
             let rgb = [pixel[0], pixel[1], pixel[2]];
-            let [r, g, b] = inverter.as_mut().map_or(rgb, |inverter| inverter.pixel(rgb));
+            let [r, g, b] = inverter.as_ref().map_or(rgb, |inverter| inverter.pixel(rgb));
             rgba.extend([r, g, b, 0xff]);
         }
     }
@@ -114,7 +114,6 @@ pub(crate) fn to_rgba(samples: &[u8], layout: Layout, invert: bool) -> Result<Ve
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::oklab::invert;
 
     #[test]
     fn height_follows_the_aspect() {
@@ -145,7 +144,8 @@ mod tests {
             to_rgba(&samples, layout, false),
             Ok(vec![10, 20, 30, 255, 40, 50, 60, 255])
         );
-        let (first, second) = (invert([10, 20, 30]), invert([40, 50, 60]));
+        let inverter = Inverter::new();
+        let (first, second) = (inverter.pixel([10, 20, 30]), inverter.pixel([40, 50, 60]));
         let expected: Vec<u8> = [first, second].iter().flat_map(|rgb| [rgb[0], rgb[1], rgb[2], 255]).collect();
         assert_eq!(to_rgba(&samples, layout, true), Ok(expected));
         let light = |rgb: [u8; 3]| rgb.iter().map(|&v| u16::from(v)).sum::<u16>() > 450;

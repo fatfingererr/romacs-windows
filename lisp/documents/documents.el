@@ -515,7 +515,8 @@ CENTER shows Y a third of the way down the window rather than at its top."
 once it opens, else where it was left) and :label what the document
 calls it; :pages how many it has; :selection the text selected with the
 pointer, (:page :text :rects), or nil; :problem why it is not shown, or
-nil; :notes how many notes are kept on it.  Nothing changes."
+nil; :notes how many notes are kept on it.  What it lacks, the page
+count or the notes, it reads and keeps; nothing shown changes."
   (let ((page (documents--context-page)))
     (list :file buffer-file-name :title (documents--title) :page page :label (documents-label page)
           :pages (or documents--pages (plist-get (documents-query '(info)) :pages))
