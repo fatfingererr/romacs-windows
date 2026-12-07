@@ -43,7 +43,7 @@
                     (romacs-mcp--object "sessionId" (romacs-agent-harness-session session) "prompt" text)
                     id))
 
-(defun fakerpc--input-events (_session object)
+(defun fakerpc--input-events (object)
   "The events of a request written to the harness."
   (pcase (gethash "method" object)
     ("initialize" (list (list :type 'handshake :state (list :init-id (gethash "id" object)))))
@@ -56,10 +56,9 @@
   "The approval event of a Fake RPC request ID with PARAMS."
   (list :type 'approval :request-id id :tool (gethash "tool" params) :input (gethash "input" params)))
 
-(defun fakerpc--events (session object)
-  "The events of a line the harness wrote."
-  (let ((state (romacs-agent-driver-state session))
-        (id (gethash "id" object)) (method (gethash "method" object)))
+(defun fakerpc--events (object state)
+  "The events of a line the harness wrote, in its driver STATE."
+  (let ((id (gethash "id" object)) (method (gethash "method" object)))
     (cond
      ((and method id)
       ;; A request of its own: a permission to ask.
@@ -118,8 +117,9 @@
                                    "params" (romacs-mcp--object "sessionId" (romacs-agent-harness-session session))))
   :respond #'fakerpc--respond
   :request-event #'fakerpc--request-event
-  :events #'fakerpc--events
-  :input-events #'fakerpc--input-events
+  :decode-context (lambda (session _direction _object) (romacs-agent-driver-state session))
+  :decode (lambda (direction object state)
+            (if (eq direction 'in) (fakerpc--input-events object) (fakerpc--events object state)))
   :native-id-p (lambda (id) (and (stringp id) (string-prefix-p "rpc-" id)))
   :history '(:files fakerpc--files :keep always :describe fakerpc--describe :events fakerpc--history-events))
 

@@ -93,8 +93,7 @@ turns, and its journal's file; a state root of its own."
               (after (romacs-agent-events-tests--seqs session (romacs-agent--journal-after session 20)))
               (notes (length (romacs-agent--journal-notes session "run")))
               (recorded (romacs-agent--recorded-p session))
-              (last (gethash "seq" (romacs-agent--journal-last session '("romacsRequest") #'romacs-agent--record-request)))
-              (head (romacs-agent-events-tests--at session (romacs-agent--journal-head session))))
+              (last (gethash "seq" (romacs-agent--journal-last session '("romacsRequest") #'romacs-agent--record-request))))
          (should (romacs-agent-test-import session))
          (should (romacs-agent-events-p session))
          (should-not (file-exists-p journal))
@@ -108,8 +107,6 @@ turns, and its journal's file; a state root of its own."
          (should (eq (romacs-agent--recorded-p session) recorded))
          ;; Read from their ends as the journal's were.
          (should (= (gethash "seq" (romacs-agent--journal-last session '("romacsRequest") #'romacs-agent--record-request)) last))
-         (should (= (romacs-agent-events-tests--at session (romacs-agent--journal-head session)) head))
-         (should (= (romacs-agent--journal-head session 2) 2))
          ;; Its hosts number on past them, never given the store.
          (let ((floor (list "--seq-floor" (number-to-string (car (last seqs)))))
                (command (romacs-agent--host-command session '("claude") nil nil)))
@@ -335,9 +332,9 @@ turns, and its journal's file; a state root of its own."
            (should (gethash loaded romacs-agent--turns-partial))
            (should (= (romacs-agent-events-turns loaded) 200))))))))
 
-(ert-deftest romacs-agent-events-replay-in-steps-from-sqlite ()
-  ;; A replay between keystrokes reads its pages from one snapshot: a
-  ;; record added meanwhile is not waited for.
+(ert-deftest romacs-agent-events-pager-reads-one-snapshot ()
+  ;; A pager reads its pages from one snapshot: a record added meanwhile
+  ;; is not read.
   (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
   (let ((romacs-agent-store--db nil)
         (romacs-agent-events--page 4))
@@ -345,17 +342,19 @@ turns, and its journal's file; a state root of its own."
      5
      (lambda (session _journal)
        (romacs-agent-test-import session)
-       (let ((result :none) (steps 0))
-         (cl-letf (((symbol-function 'run-at-time)
-                    (lambda (_time _repeat f &rest args)
-                      (when (= (cl-incf steps) 1)
-                        (romacs-agent-test-append session (romacs-mcp--object "seq" 999 "t" 1.0 "note" (romacs-mcp--object "type" "late"))))
-                      (apply f args))))
-           (romacs-agent-events-async session (lambda (events) (setq result events)) 3))
-         (should (listp result))
-         (should (equal (mapcar (lambda (e) (plist-get e :text))
-                                (seq-filter (lambda (e) (eq (plist-get e :type) 'input)) result))
-                        '("question 1" "question 2" "question 3" "question 4" "question 5"))))))))
+       (let ((pager (romacs-agent-events-pager session)) (seqs nil) (at 0))
+         (while at
+           (pcase (funcall (car pager) at)
+             (`(,lines . ,next)
+              (when (eql at 0)
+                (romacs-agent-test-append session (romacs-mcp--object "seq" 999 "t" 1.0 "note" (romacs-mcp--object "type" "late"))))
+              (setq seqs (append seqs (mapcar (lambda (line) (gethash "seq" (json-parse-string line))) lines))
+                    at next))
+             (_ (setq at nil))))
+         (funcall (cdr pager))
+         (should seqs)
+         (should-not (memq 999 seqs))
+         (should (memq 999 (romacs-agent-events-tests--seqs session))))))))
 
 (ert-deftest romacs-agent-events-replay-a-page-of-seqs-at-a-time ()
   ;; A whole replay from SQLite (a renewal's worker's) reads a page of seqs
@@ -429,22 +428,6 @@ turns, and its journal's file; a state root of its own."
       (romacs-agent--raise copy '(:type done :seq 1 :error t :limit t)))
     (should (equal (plist-get (car seen) :type) 'done))
     (should (= (romacs-agent-done-seq copy) 1))))
-
-(ert-deftest romacs-agent-events-a-failed-replay-lets-its-pages-go ()
-  ;; A replay that fails in a step lets go of its snapshot; one that is done
-  ;; lets go of it too, once.
-  (let ((closed 0))
-    (cl-letf (((symbol-function 'romacs-agent--journal-pager)
-               (lambda (_s) (cons (lambda (_from) (cons (list "{\"seq\":1,\"t\":1.0,\"in\":{\"prompt\":\"p\"}}") nil))
-                                  (lambda () (cl-incf closed)))))
-              ((symbol-function 'run-at-time) (lambda (_t _r f &rest args) (apply f args))))
-      (let ((session (romacs-agent--make :id "f" :harness 'claude :tools (make-hash-table :test #'equal)
-                                         :streamed (make-hash-table :test #'equal))))
-        (romacs-agent-events-async session #'ignore)
-        (should (= closed 1))
-        (cl-letf (((symbol-function 'romacs-agent--record) (lambda (&rest _) (error "Broken"))))
-          (should-error (romacs-agent-events-async session #'ignore)))
-        (should (= closed 2))))))
 
 ;;; romacs-agent-events-tests.el ends here
 

@@ -51,7 +51,6 @@ in a store of its own."
   (romacs-agent-no-journal-tests--with
     (romacs-agent-test-stored session)
     (cl-letf (((symbol-function 'romacs-agent--read-journal-file) (lambda (&rest _) (error "Read the journal")))
-              ((symbol-function 'romacs-agent--journal-file-head) (lambda (&rest _) (error "Read the journal")))
               ((symbol-function 'romacs-agent--journal-file-after) (lambda (&rest _) (error "Read the journal"))))
       (let ((buffer (romacs-agent-log-chat session)))
         (with-current-buffer buffer

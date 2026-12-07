@@ -25,7 +25,6 @@
 (declare-function romacs-agent-events-end "romacs-agent-events" (session))
 (declare-function romacs-agent-events-last "romacs-agent-events" (session needles predicate &optional end))
 (declare-function romacs-agent-events-p "romacs-agent-events" (session))
-(declare-function romacs-agent-events-pager "romacs-agent-events" (session &optional from))
 (declare-function romacs-agent-events-read "romacs-agent-events" (session function &optional from end skip))
 (declare-function romacs-agent-events-seam "romacs-agent-events" (session))
 
@@ -366,19 +365,9 @@ which no host reads, so its journal or ring goes on from them."
                   (if (romacs-agent-events-p session) (1- (romacs-agent-events-end session)) 0))))
     (and (> seq 0) (list "--seq-floor" (number-to-string seq)))))
 
-;; The journal reader below (this pager, `romacs-agent--read-journal-file'
-;; and the `romacs-agent--journal-file-*' functions) reads a session's
+;; The journal reader below (`romacs-agent--read-journal-file' and the
+;; `romacs-agent--journal-file-*' functions) reads a session's
 ;; journal.jsonl, as its host writes it.
-
-(defun romacs-agent--journal-pager (session)
-  "SESSION's records a page at a time, as they are now: (FETCH . CLOSE),
-FETCH called with a place giving (LINES . NEXT) as
-`romacs-agent--journal-lines' does, CLOSE when done."
-  (if (romacs-agent-events-p session) (romacs-agent-events-pager session)
-    (let* ((journal (expand-file-name "journal.jsonl" (romacs-agent-dir session)))
-           (end (file-attribute-size (file-attributes journal))))
-      (cons (lambda (offset) (and end (file-readable-p journal) (romacs-agent--journal-lines journal offset end)))
-            #'ignore))))
 
 (defun romacs-agent--journal-records (session)
   "SESSION's journal records, oldest first."

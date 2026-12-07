@@ -51,7 +51,6 @@ more than SCAN bytes of it read (`romacs--harness-log-fill')."
 (declare-function romacs--agent-transcript-describe "crates/romacs-vm/src/prims/agent_log.rs" (path size harness))
 (declare-function romacs--agent-transcripts-scan "crates/romacs-vm/src/prims/agent_log.rs" (places limit cache))
 (declare-function romacs-agent-index-unloaded "romacs-agent-index" (&optional parent))
-(declare-function romacs-mcp--object "romacs-mcp" (&rest pairs))
 
 (defconst romacs-agent-history--heads '(131072 524288 1048576)
   "The heads read, in turn, until one names its transcript: Codex writes

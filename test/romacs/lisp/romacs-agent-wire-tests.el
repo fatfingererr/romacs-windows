@@ -147,7 +147,7 @@ raised: each sent field as it held it, the last of them marked :last."
                    "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t9\",\"content\":\"in the background\"}]}}"
                    "{\"type\":\"system\",\"subtype\":\"task_updated\",\"task_id\":\"b1\",\"patch\":{\"status\":\"completed\",\"end_time\":1}}"
                    "{\"type\":\"system\",\"subtype\":\"task_notification\",\"task_id\":\"b1\",\"tool_use_id\":\"t9\",\"status\":\"completed\",\"summary\":\"built\"}")))
-    (let* ((raised (mapcar (lambda (json) (romacs-agent--claude-events session (json-parse-string json))) records))
+    (let* ((raised (mapcar (lambda (json) (romacs-agent--decode-driver-record session 'out (json-parse-string json))) records))
            (sent (mapcar #'romacs-agent-wire-tests--sent raised))
            (drawn (romacs-agent-wire-tests--draw sent)))
       (should (equal (mapcar (lambda (event) (plist-get event :type)) (nth 4 raised)) '(task-end)))
@@ -280,7 +280,7 @@ raised: each sent field as it held it, the last of them marked :last."
                           "content" (vector (romacs-mcp--object
                                              "type" "tool_use" "id" "a1" "name" "Agent"
                                              "input" (romacs-mcp--object "description" "audit" "subagent_type" "explore"))))))
-         (raised (romacs-agent--claude-events claude msg))
+         (raised (romacs-agent--decode-driver-record claude 'out msg))
          (decoded (romacs-agent-wire-tests--sent raised))
          (tool (cl-find 'tool decoded :key (lambda (e) (plist-get e :type))))
          (romacs-agent-ui--children-changed (make-hash-table :test #'eq))

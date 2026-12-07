@@ -98,8 +98,8 @@ start launched, its manifest written."
       (should (equal (plist-get (cadr events) :harness-session) "01cc"))
       (should (equal (plist-get (cadr events) :model) "fallback"))
       (should (equal (car events) '(:type handshake :state (:thread "01cc")))))
-    (should (equal (romacs-agent--codex-input-events
-                    session (romacs-mcp--object "id" "thread/fork:3" "method" "thread/fork"))
+    (should (equal (romacs-agent--decode-driver-record
+                    session 'in (romacs-mcp--object "id" "thread/fork:3" "method" "thread/fork"))
                    '((:type handshake :state (:sent "thread")))))))
 
 (ert-deftest romacs-agent-fork-refusals ()

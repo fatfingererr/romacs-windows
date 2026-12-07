@@ -123,8 +123,6 @@ instances) is derived again when it changes.")
   :decode-context (SESSION DIRECTION OBJECT)   optional: read the values
       the decoder needs before calling it.  The decoder treats those
       values and the object as read-only and returns a list of events.
-  :events (SESSION OBJECT), :input-events (SESSION OBJECT)
-      callbacks for older drivers without :decode, for out and in;
   Decoder events include:
       `handshake' events (:state PLIST) fold into its startup state.
       `done' ends a turn: :error, :text, :reason, :limit (refused at
@@ -150,14 +148,6 @@ instances) is derived again when it changes.")
       what a whole record among them says again (Claude's `stream_event'
       deltas before their `assistant' record): a chat's replay passes
       over it unparsed (`romacs-agent--read-journal');
-  :index-skip ()   optional: as :streamed-skip, the lines a session's
-      turn index reads nothing of, though a chat may draw them (Codex's
-      output deltas);
-  :result-summary (START END)   optional: in a buffer of journal lines,
-      the calls the line from START to END ends, read from its text
-      unparsed, when it says nothing else: a list of (:id :failed :parent
-      :bytes :seq :time), else nil.  A chat's replay draws such calls'
-      ends from it and parses their outputs only when they are opened;
   :usage (HOME CALLBACK)   optional: ask, asynchronously, the usage of
       the account configured at HOME (its configuration directory,
       absolute), without a turn: CALLBACK is called once with a
@@ -284,10 +274,6 @@ that `require' can locate on `load-path'."
         (unless (member (file-name-sans-extension file) loaded)
           (with-demoted-errors "romacs-agent: loading driver: %S" (load file nil t)))))))
 
-(defun romacs-agent--driver-batch-form ()
-  "Return a batch reader's form for loading this editor's drivers."
-  (prin1-to-string `(romacs-agent--load-driver-sources ',(romacs-agent--driver-sources))))
-
 (defun romacs-agent--driver-of (harness)
   (or (cdr (gethash harness romacs-agent--driver-table))
       (user-error "No harness %s (Romacs runs: %s)" harness
@@ -302,16 +288,14 @@ that `require' can locate on `load-path'."
   (plist-get (romacs-agent--driver session) key))
 
 (defun romacs-agent--decode-driver-record (session direction object &optional driver)
-  "Decode OBJECT in DIRECTION with SESSION's context.
+  "Decode OBJECT in DIRECTION with SESSION's context: its driver's events,
+nil for a driver without :decode.
 DRIVER, when given, is the driver whose records a probe of SESSION reads."
-  (let ((driver (or driver (romacs-agent--driver session))))
-    (if-let* ((decode (plist-get driver :decode)))
-        (funcall decode direction object
-                 (when-let* ((context (plist-get driver :decode-context)))
-                   (funcall context session direction object)))
-      (funcall (if (eq direction 'in) (or (plist-get driver :input-events) #'ignore)
-                 (plist-get driver :events))
-               session object))))
+  (when-let* ((driver (or driver (romacs-agent--driver session)))
+              (decode (plist-get driver :decode)))
+    (funcall decode direction object
+             (when-let* ((context (plist-get driver :decode-context)))
+               (funcall context session direction object)))))
 
 (defun romacs-agent--idle-compact-prompt (session)
   "SESSION's harness prompt for idle compaction, if it has one."
@@ -386,8 +370,9 @@ keeps across runs (`:rolled-back', `:resume-at', `:renew-block', and
 
 (defun romacs-agent--ring-launch-p (session)
   "Launch target for SESSION in `--ring' mode: log path string, t, or nil.
-Returns a log path when the harness names one on disk, t when the harness
-declares `:ring t' (Codex fresh threads and agy), or nil otherwise."
+Returns the log path its harness's `:log-path' names (Claude, a resumed
+Codex thread), t when none exists yet and it declares `:ring t' (a fresh
+Codex thread), or nil otherwise (agy, per-turn harnesses)."
   (unless (romacs-agent--per-turn-p session)
     (let ((log-fn (romacs-agent--harness-get session :log-path)))
       (or (and log-fn (funcall log-fn session))

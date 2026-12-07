@@ -214,7 +214,7 @@
 (defun romacs-agent-summary-readers--trapped-functions ()
   (append '(romacs-agent-get romacs-agent-loaded)
           (mapcar (lambda (slot) (intern (format "romacs-agent-%s" slot)))
-                  (romacs-agent--slot-names 'romacs-agent))))
+                  (mapcar #'car (cdr (cl-struct-slot-info 'romacs-agent))))))
 
 (defun romacs-agent-summary-readers--with-trap (read)
   (let ((registry romacs-agent--sessions)

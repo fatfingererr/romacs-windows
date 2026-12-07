@@ -14,7 +14,9 @@
 ;; Codex's app-server driver is persistent: what a per-turn harness does is
 ;; a test harness's, reading the lines `codex exec' wrote.
 (romacs-agent-define-harness 'perturn :lifetime 'per-turn :config-variable "PERTURN_HOME"
-                             :config-default "~/.perturn" :events #'romacs-agent--codex-events)
+                             :config-default "~/.perturn" :decode-context #'romacs-agent--codex-decode-context
+                             :decode (lambda (direction object context)
+                                       (and (eq direction 'out) (romacs-agent--codex-decode direction object context))))
 
 (defun romacs-agent-attach-race-tests--closed (session)
   "SESSION's connection, closed as a supervisor leaving closes it."

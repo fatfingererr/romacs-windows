@@ -31,7 +31,7 @@
 (ert-deftest romacs-agent-approval-question-is-asked ()
   (let* ((session (romacs-agent-approval-tests--session))
          (line (json-parse-string romacs-agent-approval-tests--ask))
-         (event (car (romacs-agent--claude-events session line)))
+         (event (car (romacs-agent--decode-driver-record session 'out line)))
          (romacs-agent-event-functions
           (list (lambda (_session observed)
                   (should (gethash "q1" (romacs-agent-approvals session)))
@@ -56,7 +56,7 @@
   (let ((session (romacs-agent-approval-tests--session)))
     (romacs-agent--record
      session (romacs-mcp--object "seq" 1 "out" (json-parse-string romacs-agent-approval-tests--bash)))
-    (should-not (plist-get (car (romacs-agent--claude-events session (json-parse-string romacs-agent-approval-tests--bash)))
+    (should-not (plist-get (car (romacs-agent--decode-driver-record session 'out (json-parse-string romacs-agent-approval-tests--bash)))
                            :questions))
     (let* ((response (romacs-agent-approval-tests--response (romacs-agent--claude-respond session "b1" '(:always t) nil)))
            (update (aref (gethash "updatedPermissions" response) 0)))

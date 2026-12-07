@@ -1416,7 +1416,7 @@ replacement prompt branching from the first."
           (with-temp-buffer
             (call-process (expand-file-name invocation-name invocation-directory) nil t nil "--batch"
                           "-l" "romacs-agent-history"
-                          "--eval" (romacs-agent--driver-batch-form)
+                          "--eval" (prin1-to-string `(romacs-agent--load-driver-sources ',(romacs-agent--driver-sources)))
                           "--eval" "(princ (list (featurep 'romacs-history-test-helper) (featurep 'romacs-history-test-good)))")
             (should (string-search "(t t)" (buffer-string)))))
       (delete-directory root t))))

@@ -19,7 +19,7 @@
         (romacs-agent-ui--children-timer 'coalesced))
     (cl-flet ((item (json)
                 (let* ((notification (json-parse-string json))
-                       (events (romacs-agent--codex-events session notification)))
+                       (events (romacs-agent--decode-driver-record session 'out notification)))
                   (dolist (event events) (romacs-agent-ui-track-workers session event))
                   events)))
       (item "{\"method\":\"item/completed\",\"params\":{\"item\":{\"type\":\"collabAgentToolCall\",\"id\":\"spawn\",\"tool\":\"spawnAgent\",\"prompt\":\"Audit changes\",\"agentsStates\":{\"child\":{\"status\":\"running\"}}}}}")
@@ -511,8 +511,8 @@ journals what its harness writes."
          (completed (romacs-mcp--object "method" "item/completed"
                                        "params" (romacs-mcp--object
                                                  "item" (romacs-mcp--object "id" "m" "type" "agentMessage" "text" "new")))))
-    (romacs-agent--codex-events session delta)
-    (romacs-agent--codex-events session completed)
+    (romacs-agent--decode-driver-record session 'out delta)
+    (romacs-agent--decode-driver-record session 'out completed)
     (should-not (gethash "m" (romacs-agent-streamed session)))
     (should (equal (romacs-agent-reply session) "earlier"))
     (romacs-agent--record session (romacs-mcp--object "seq" 1 "out" delta))
@@ -650,48 +650,34 @@ journals what its harness writes."
       (should (equal (gethash "model" params) "b"))
       (should (equal (gethash "effort" params) "high")))))
 
-(ert-deftest romacs-agent-codex-replay-passes-over-output-deltas ()
-  ;; A call's output as it streams is shown only while it runs, its end's
-  ;; whole output in its place: a replay passes over it unparsed.  Its
-  ;; end, a request, and an older line without its time are each still
-  ;; read as they were.
-  (let* ((session (romacs-agent--make :id "c" :harness 'codex))
-         (lines '(("{\"out\":{\"emittedAtMs\":1,\"method\":\"item/commandExecution/outputDelta\",\"params\":{\"delta\":\"a \\\"b\\\"\\n\",\"itemId\":\"exec-1\",\"threadId\":\"t\",\"turnId\":\"u\"}},\"seq\":5,\"t\":1.0}" . t)
-                  ("{\"out\":{\"method\":\"item/fileChange/outputDelta\",\"params\":{\"delta\":\"ok\",\"itemId\":\"p-1\",\"threadId\":\"t\",\"turnId\":\"u\"}},\"seq\":6,\"t\":1.0}" . t)
-                  ("{\"out\":{\"emittedAtMs\":2,\"method\":\"item/completed\",\"params\":{\"item\":{\"aggregatedOutput\":\"a\",\"command\":\"ls\",\"id\":\"exec-1\",\"status\":\"completed\",\"type\":\"commandExecution\"},\"threadId\":\"t\",\"turnId\":\"u\"}},\"seq\":7,\"t\":1.0}" . nil)
-                  ("{\"out\":{\"id\":3,\"method\":\"item/commandExecution/requestApproval\",\"params\":{\"command\":\"ls\",\"itemId\":\"exec-2\",\"threadId\":\"t\",\"turnId\":\"u\"}},\"seq\":8,\"t\":1.0}" . nil)))
-         (skip (with-temp-buffer
-                 (dolist (line lines) (insert (car line) "\n"))
-                 (romacs-agent--codex-index-skip))))
-    (with-temp-buffer
-      (dolist (line lines)
-        (erase-buffer)
-        (insert (car line))
-        (should (eq (and (funcall skip (point-min) (point-max)) t) (cdr line)))
-        ;; What it passes over, read, is at most a running call's output.
-        (when (cdr line)
-          (let ((record (json-parse-string (car line) :object-type 'hash-table)))
-            (should (cl-every (lambda (event) (eq (plist-get event :type) 'tool-output))
-                              (romacs-agent--codex-events session (gethash "out" record))))))))))
+(ert-deftest romacs-agent-codex-output-deltas-decode-to-tool-output ()
+  ;; A call's output as it streams is shown only while it runs: read, it
+  ;; is at most a running call's output.
+  (let ((session (romacs-agent--make :id "c" :harness 'codex)))
+    (dolist (line '("{\"out\":{\"emittedAtMs\":1,\"method\":\"item/commandExecution/outputDelta\",\"params\":{\"delta\":\"a \\\"b\\\"\\n\",\"itemId\":\"exec-1\",\"threadId\":\"t\",\"turnId\":\"u\"}},\"seq\":5,\"t\":1.0}"
+                    "{\"out\":{\"method\":\"item/fileChange/outputDelta\",\"params\":{\"delta\":\"ok\",\"itemId\":\"p-1\",\"threadId\":\"t\",\"turnId\":\"u\"}},\"seq\":6,\"t\":1.0}"))
+      (should (cl-every (lambda (event) (eq (plist-get event :type) 'tool-output))
+                        (romacs-agent--decode-driver-record
+                         session 'out (gethash "out" (json-parse-string line :object-type 'hash-table))))))))
 
 (ert-deftest romacs-agent-codex-thread-title-notifications ()
   (let ((session (romacs-agent--make :id "cx-title" :harness 'codex :title "proj cx" :title-auto 'prompt)))
-    (should (equal (romacs-agent--codex-events
-                    session (romacs-mcp--object "method" "thread/name/updated"
+    (should (equal (romacs-agent--decode-driver-record
+                    session 'out (romacs-mcp--object "method" "thread/name/updated"
                                                 "params" (romacs-mcp--object "threadId" "t1" "threadName" "Fix Parser")))
                    '((:type title :title "Fix Parser"))))
-    (should-not (romacs-agent--codex-events
-                 session (romacs-mcp--object "method" "thread/name/updated"
+    (should-not (romacs-agent--decode-driver-record
+                 session 'out (romacs-mcp--object "method" "thread/name/updated"
                                              "params" (romacs-mcp--object "threadId" "t1" "threadName" :null))))
-    (should (equal (romacs-agent--codex-events
-                    session (romacs-mcp--object "method" "thread/started"
+    (should (equal (romacs-agent--decode-driver-record
+                    session 'out (romacs-mcp--object "method" "thread/started"
                                                 "params" (romacs-mcp--object "thread" (romacs-mcp--object "id" "t1" "name" "Started Name"))))
                    '((:type title :title "Started Name"))))
-    (should-not (romacs-agent--codex-events
-                 session (romacs-mcp--object "method" "thread/started"
+    (should-not (romacs-agent--decode-driver-record
+                 session 'out (romacs-mcp--object "method" "thread/started"
                                              "params" (romacs-mcp--object "thread" (romacs-mcp--object "id" "t1" "name" :null)))))
-    (let ((events (romacs-agent--codex-events
-                   session (romacs-mcp--object "id" "thread/resume:1"
+    (let ((events (romacs-agent--decode-driver-record
+                   session 'out (romacs-mcp--object "id" "thread/resume:1"
                                                "result" (romacs-mcp--object "thread" (romacs-mcp--object "id" "t1" "name" "Resumed Name")
                                                                             "model" "gpt-5")))))
       (should (member '(:type title :title "Resumed Name") events)))))

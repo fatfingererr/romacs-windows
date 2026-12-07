@@ -490,18 +490,18 @@ line's `env' sets only its own configuration variable."
          (codex (romacs-agent--make :id "x" :harness 'codex :state 'running
                                     :tools (make-hash-table :test #'equal)
                                     :streamed (make-hash-table :test #'equal)))
-         (start-events (romacs-agent--claude-events
-                        claude
+         (start-events (romacs-agent--decode-driver-record
+                        claude 'out
                         (json-parse-string
                          "{\"type\":\"assistant\",\"message\":{\"id\":\"m1\",\"content\":[{\"type\":\"tool_use\",\"id\":\"a1\",\"name\":\"Agent\",\"input\":{\"description\":\"audit\"}}]}}"
                          :null-object :null :false-object :false)))
-         (end-events (romacs-agent--claude-events
-                      claude
+         (end-events (romacs-agent--decode-driver-record
+                      claude 'out
                       (json-parse-string
                        "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"a1\",\"content\":\"report body\",\"is_error\":false}]}}"
                        :null-object :null :false-object :false)))
-         (task-events (romacs-agent--claude-events
-                       claude
+         (task-events (romacs-agent--decode-driver-record
+                       claude 'out
                        (json-parse-string
                         "{\"type\":\"system\",\"subtype\":\"task_notification\",\"task_id\":\"tk1\",\"tool_use_id\":\"a1\",\"status\":\"completed\",\"summary\":\"done\"}"
                         :null-object :null :false-object :false))))
@@ -527,11 +527,11 @@ line's `env' sets only its own configuration variable."
 
 (ert-deftest romacs-agent-claude-title-events ()
   (let ((session (romacs-agent--make :id "cl-title" :harness 'claude :title "proj cl" :title-auto 'prompt)))
-    (should (equal (romacs-agent--claude-events session (romacs-mcp--object "type" "custom-title" "customTitle" "Custom Name"))
+    (should (equal (romacs-agent--decode-driver-record session 'out (romacs-mcp--object "type" "custom-title" "customTitle" "Custom Name"))
                    '((:type title :title "Custom Name"))))
-    (should (equal (romacs-agent--claude-events session (romacs-mcp--object "type" "ai-title" "aiTitle" "Generated Name"))
+    (should (equal (romacs-agent--decode-driver-record session 'out (romacs-mcp--object "type" "ai-title" "aiTitle" "Generated Name"))
                    '((:type title :title "Generated Name"))))
-    (should (equal (romacs-agent--claude-events session (romacs-mcp--object "type" "summary" "summary" "Summary Name"))
+    (should (equal (romacs-agent--decode-driver-record session 'out (romacs-mcp--object "type" "summary" "summary" "Summary Name"))
                    '((:type title :title "Summary Name"))))
     (cl-letf (((symbol-function 'romacs-agent--update-manifest) #'ignore))
       (romacs-agent--apply-event session '(:type title :title "Generated Name"))

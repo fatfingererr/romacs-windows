@@ -140,7 +140,7 @@
       (should-not (romacs-agent-picker--record-output session (funcall response "other" answer)))
       (should-not (file-exists-p (romacs-agent--models-file "claude")))
       ;; Decoding alone leaves the cache unchanged.
-      (romacs-agent--claude-events session (funcall response "romacs-init-1" answer))
+      (romacs-agent--decode-driver-record session 'out (funcall response "romacs-init-1" answer))
       (should-not (file-exists-p (romacs-agent--models-file "claude")))
       ;; The run's own: its models kept, and the run is initialized.
       (should (equal (romacs-agent-picker--record-output session (funcall response "romacs-init-1" answer))

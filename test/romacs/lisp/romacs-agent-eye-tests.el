@@ -404,8 +404,8 @@ them inherits."
 
 (ert-deftest romacs-agent-eye-claude-command-lifecycle-is-no-line ()
   (let ((session (romacs-agent--make :harness 'claude)))
-    (should-not (romacs-agent--claude-events
-                 session (json-parse-string "{\"type\":\"command_lifecycle\",\"state\":\"completed\",\"command_uuid\":\"c\"}")))))
+    (should-not (romacs-agent--decode-driver-record
+                 session 'out (json-parse-string "{\"type\":\"command_lifecycle\",\"state\":\"completed\",\"command_uuid\":\"c\"}")))))
 
 (ert-deftest romacs-agent-eye-a-turn-s-cost-is-ret-away ()
   (romacs-agent-eye-tests--chat
