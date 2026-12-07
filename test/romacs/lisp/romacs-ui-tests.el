@@ -172,13 +172,25 @@
     (dolist (tone romacs-ui-tones)
       (funcall check (romacs-ui-faces--tone-face 'pill tone) (list surface) 4.5)
       (funcall check (romacs-ui-faces--tone-face 'chip tone) (list bg glass) 4.5))
-    (cl-loop for face across romacs-ui-hue-faces do (funcall check face (list bg) 5.5))
+    ;; A light theme's gamut-starved hue (teal) reads lighter, at 4.5:1.
+    (cl-loop for face across romacs-ui-hue-faces
+             do (funcall check face (list bg) (if (romacs-ui-faces--light-p bg) 4.5 5.5)))
     (dolist (tone romacs-ui-callout-tones)
       (let ((tint (romacs-ui-tests--attr specs (romacs-ui-faces--tone-face 'callout tone) :background)))
         (funcall check (romacs-ui-faces--tone-face 'callout-rail tone) (list tint) 4.5)
         ;; Text keeps 7:1 on a band, or most of a low-contrast theme's own.
         (should (>= (+ 0.01 (romacs-color-contrast (plist-get colours :fg) tint))
                     (min 7.0 (* 0.85 (romacs-color-contrast (plist-get colours :fg) bg)))))))))
+
+(ert-deftest romacs-ui-faces-part-a-light-themes-teal-and-warning ()
+  ;; Catppuccin Latte: teal, starved of chroma, stands off green and blue
+  ;; by lightness; an orange amber warning moves to a yellow ochre.
+  (let* ((specs (romacs-ui-faces-derive '(:bg "#eff1f5" :fg "#4c4f69" :glass "#dddfe3" :accent "#1e66f5"
+                                          :success "#40a02b" :warning "#9b610c" :error "#d20f39")))
+         (lightness (lambda (face) (car (romacs-color-oklab (romacs-ui-tests--attr specs face :foreground))))))
+    (should (> (funcall lightness 'romacs-ui-hue-4)
+               (+ 0.02 (max (funcall lightness 'romacs-ui-hue-3) (funcall lightness 'romacs-ui-hue-5)))))
+    (should (<= 72 (romacs-ui-faces--hue (romacs-ui-tests--attr specs 'romacs-ui-warning :foreground)) 100))))
 
 (ert-deftest romacs-ui-faces-floor-contrast-on-every-theme ()
   (pcase-dolist (`(,name . ,colours) romacs-ui-tests--themes)

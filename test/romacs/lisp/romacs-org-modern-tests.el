@@ -145,6 +145,24 @@ each goes when the mode lets the buffer go."
       (romacs-org-modern-mode -1)
       (should-not (cdr (assq 'org-document-title face-remapping-alist))))))
 
+(ert-deftest romacs-org-modern-level-one-leads-level-two ()
+  ;; A theme drawing level 1 in the text's colour and level 2 in amber
+  ;; (Catppuccin Latte) gives a styled buffer's level 1 the accent.
+  (let ((spec (get 'romacs-org-modern-level-1 'face-defface-spec)))
+    (unwind-protect
+        (progn
+          (cl-letf (((symbol-function 'face-foreground)
+                     (lambda (face &rest _) (if (eq face 'org-level-2) "#996125" "#4c4f69"))))
+            (romacs-org-modern--lead))
+          (should (equal (get 'romacs-org-modern-level-1 'face-defface-spec)
+                         '((t :inherit romacs-ui-accent :weight bold))))
+          (romacs-org-modern-tests--with-mode t
+            (romacs-org-modern-tests--in-org
+              (should (memq 'romacs-org-modern-level-1 (assq 'org-level-1 face-remapping-alist)))
+              (romacs-org-modern-mode -1)
+              (should-not (cdr (assq 'org-level-1 face-remapping-alist))))))
+      (face-spec-set 'romacs-org-modern-level-1 spec 'face-defface-spec))))
+
 (ert-deftest romacs-org-modern-mode-off-leaves-org-plain ()
   "Off, a new Org buffer has no `org-modern-mode', and an open one it styled loses it."
   (romacs-org-modern-tests--with-mode nil

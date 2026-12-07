@@ -35,19 +35,19 @@
 (defface vc-status-clean '((t :inherit romacs-ui-success))
   "The indicator that the working tree has no uncommitted changes.")
 
-(defface vc-status-pill-head '((t :inherit (bold font-lock-constant-face romacs-layer-glass)))
+(defface vc-status-pill-head '((t :inherit (bold font-lock-constant-face romacs-ui-pill)))
   "The header pill of the checked-out branch.")
 
-(defface vc-status-pill-remote '((t :inherit (font-lock-type-face romacs-layer-glass)))
+(defface vc-status-pill-remote '((t :inherit (font-lock-type-face romacs-ui-pill)))
   "The header pill of the upstream branch.")
 
-(defface vc-status-pill-tag '((t :inherit (font-lock-string-face romacs-layer-glass)))
+(defface vc-status-pill-tag '((t :inherit (font-lock-string-face romacs-ui-pill)))
   "The header pill of the nearest tag.")
 
-(defface vc-status-pill-detached '((t :inherit (bold warning romacs-layer-glass)))
+(defface vc-status-pill-detached '((t :inherit (bold warning romacs-ui-pill)))
   "The header pill of a detached HEAD.")
 
-(defface vc-status-pill-ref '((t :inherit (shadow romacs-layer-glass)))
+(defface vc-status-pill-ref '((t :inherit (shadow romacs-ui-pill)))
   "A muted header pill.")
 
 (defface vc-status-chip-head '((t :inherit (bold font-lock-constant-face) :box (:line-width (-1 . -1))))

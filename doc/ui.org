@@ -418,18 +418,24 @@ again at the first of its candidate hues that clears them all (else the
 farthest): an amber accent moves warning to a brighter yellow gold (about
 100°), a frost-cyan one (Nord) moves info to cobalt (about 250°).  The mark
 takes the accent unless it lies within 35° of error, then gold: never error
+red.  On a light background warning keeps to 72 to 100° (derived at about
+82°, 4.5:1), since the floor darkens an orange amber toward error's brown
 red.
 
 - Text: =romacs-ui-{accent,info,success,warning,error,muted}= (4.5:1;
   muted 3.5:1), for state words and indicators outside a pill.
 - Rules: =romacs-ui-rule= (1.6:1), =romacs-ui-rule-accent= (3:1),
   =romacs-ui-rule-label= (4.5:1).
-- Pills: =romacs-ui-pill= (a band off the background, text 7:1) and
-  =romacs-ui-pill-{accent,info,success,warning,error,muted}= (4.5:1 on it).
+- Pills: =romacs-ui-pill= (a band off the background, text 7:1, inset a
+  pixel all round in the background so pills on adjacent lines stand
+  apart) and =romacs-ui-pill-{accent,info,success,warning,error,muted}=
+  (4.5:1 on it).
 - Chips: =romacs-ui-chip= and =romacs-ui-chip-{accent,info,...}=: tone text
   at 4.5:1, a box of the tone mixed into the background at 2:1.
 - Hues: =romacs-ui-hue-faces=, 8 Oklch hues 45° apart (20° to 335°) at
-  5.5:1: they tell keys apart and mean nothing.
+  5.5:1: they tell keys apart and mean nothing.  On a light background a
+  hue the gamut leaves under chroma 0.1 at 5.5:1 (teal) reads at 4.5:1,
+  lighter, so lightness keeps it from its neighbours.
 - Structure: =romacs-ui-kv-label=, =romacs-ui-section-heading=,
   =romacs-ui-callout-rail=, =romacs-ui-callout-{info,warning,note,error}=
   and their rails.  A band is one fixed Oklch lightness step off the
@@ -487,9 +493,12 @@ which keeps a =romacs-ui-section-heading= chevron true.
 
 - *Gnosis:* =gnosis-insert-separator= is a =romacs-ui-rule= in
   =gnosis-face-separator= (inheriting =romacs-ui-rule=), still marked
-  =gnosis-display-layout= =independent=.  Gnosis loads the kit only under
-  Romacs (=(featurep 'romacs)=); in GNU Emacs it keeps its struck-through
-  space.
+  =gnosis-display-layout= =independent=; a review's explanation starts
+  under a labelled rule, =Parathema= in =gnosis-face-parathema-label=
+  (=gnosis-romacs-parathema=), or the label alone under a separator.
+  Gnosis loads the kit only under Romacs (=(featurep 'romacs)=, through
+  =gnosis-romacs=); in GNU Emacs it keeps its struck-through space and
+  classic text.
 - *Org-modern:* a horizontal rule is =(space :width text :rule hairline)= in
   =org-modern-horizontal-rule=, which =romacs-org-modern= makes inherit
   =romacs-ui-rule=; =org-modern-tag= inherits =romacs-ui-chip=, at body
@@ -497,9 +506,12 @@ which keeps a =romacs-ui-section-heading= chevron true.
   it.  In buffers it styles, a checked box takes =romacs-ui-success=, an
   open one the text's own colour, every level folds behind one filled
   triangle, and =#+title:= hides (=org-hidden-keywords=) before a title
-  remapped above level 1 (=romacs-org-modern-title-height=), each option
-  while it keeps its standard value.
-- *VC status:* ref chips and pills through =romacs-ui-chip=,
+  remapped above level 1 (=romacs-org-modern-title-height=, 1.45), each
+  option while it keeps its standard value.  Where a theme draws level 1
+  in the text's colour and level 2 in a colour, level 1 takes
+  =romacs-ui-accent=, bold (=romacs-org-modern-level-1=, a buffer-local
+  remap), so it leads.
+- *VC status:* header pills inherit =romacs-ui-pill=; ref chips through =romacs-ui-chip=,
   =romacs-ui-fit-chips=, a hairline between the header block and the
   sections, and =romacs-ui-section-heading= headings; clean, ahead and
   behind take the success and warning states, authors the muted text.

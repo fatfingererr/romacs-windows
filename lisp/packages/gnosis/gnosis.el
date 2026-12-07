@@ -66,7 +66,7 @@
 (require 'gnosis-cloze)
 (require 'gnosis-nodes)
 (require 'gnosis-journal)
-(when (featurep 'romacs) (require 'romacs-ui))
+(when (featurep 'romacs) (require 'gnosis-romacs))
 
 (declare-function romacs-ui-rule "romacs-ui" (&rest args))
 

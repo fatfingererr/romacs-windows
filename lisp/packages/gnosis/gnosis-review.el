@@ -464,14 +464,13 @@ picture, are centered even though they hold media."
   (or (text-property-any start end 'gnosis-display-layout 'centered)
       (not (gnosis-review--independent-layout-p start end))))
 
-(defun gnosis-review--padding (window padding)
-  "Return a blank stretch to PADDING pixels for WINDOW's centered lines.
+(defun gnosis-review--padding (_window padding)
+  "Return a blank stretch to PADDING pixels for a window's centered lines.
 Its explicit face keeps the line's first text face, such as an underlined
 label or a background, out of the padding on displays that merge it."
   (propertize " " 'display `(space :align-to (,padding))
-              'face (list :underline nil :overline nil :strike-through nil
-                          :box nil :inverse-video nil
-                          :background (face-background 'default (window-frame window) t))))
+              'face '(:inherit default :underline nil :overline nil :strike-through nil
+                      :box nil :inverse-video nil)))
 
 (defun gnosis-review--refresh-layout (&rest _ignored)
   "Update review line padding for each displaying window.
@@ -714,7 +713,8 @@ leaves reference prose uncolored."
   (when (and parathema (not (string-empty-p parathema)))
     (let* ((validate (gnosis-review--display-validator))
            (text (gnosis-review--format-string (gnosis-org-format-string parathema)))
-           (before (gnosis-review--verdict (list :part 'parathema))))
+           (before (or (gnosis-review--verdict (list :part 'parathema))
+                       (and (fboundp 'gnosis-romacs-parathema) (gnosis-romacs-parathema)))))
       (when before (gnosis-review--append-section before validate ""))
       (gnosis-review--append-section text validate "\n" "\n"))))
 

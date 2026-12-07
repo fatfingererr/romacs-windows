@@ -99,7 +99,7 @@ the settled ones are still dots."
   "Insert the Rules section's body: every style, labelled, then an inset one."
   (pcase-dolist (`(,style . ,meta) '((hairline . "1px") (accent . "accent") (double . "2 × 1px") (dashed . "dashes")))
     (insert (romacs-ui-rule :label (capitalize (symbol-name style)) :meta meta :style style) "\n"))
-  (insert "\n    " (romacs-ui-rule :label "Inset" :meta "40 columns" :width 40) "\n"))
+  (insert "    " (romacs-ui-rule :label "Inset" :meta "40 columns" :width 40) "\n"))
 
 (defun romacs-ui-showcase--badges ()
   "Insert the Pills and chips section's body, the hue wheel and an overflow."

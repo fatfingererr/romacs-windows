@@ -201,12 +201,23 @@ the hues it is derived at, best first, when the theme's colour for it
 falls outside the band or near another state's or the accent: an amber
 accent moves warning to a yellow gold, a cyan one info to cobalt.")
 
-(defun romacs-ui-faces--hue (colour)
-  "COLOUR's Oklch hue in degrees; nil for a grey, which has none."
+(defconst romacs-ui-faces--light-states
+  '((warning (72 . 100) 82 75 95))
+  "States whose band and hues differ on a light background, as in
+`romacs-ui-faces--states': there the contrast floor darkens an orange
+amber toward an error's brown red, so warning keeps to a yellow ochre.")
+
+(defun romacs-ui-faces--hue (colour &optional chroma)
+  "COLOUR's Oklch hue in degrees; nil for a grey, which has none, or for a
+colour of no more than CHROMA (0.035 by default)."
   (when colour
     (pcase-let ((`(,_ ,a ,b) (romacs-color-oklab colour)))
-      (and (> (sqrt (+ (* a a) (* b b))) 0.035)
+      (and (> (sqrt (+ (* a a) (* b b))) (or chroma 0.035))
            (mod (* (atan b a) (/ 180 float-pi)) 360)))))
+
+(defun romacs-ui-faces--light-p (bg)
+  "Whether BG, #rrggbb, is a light background: Oklch lightness over a half."
+  (> (car (romacs-color-oklab bg)) 0.5))
 
 (defun romacs-ui-faces--apart-p (hue others &optional degrees)
   "Whether HUE is DEGREES (30 by default) or more round the wheel from
@@ -233,14 +244,19 @@ farthest from the nearest of them."
   "STATE's colour from COLOURS: the theme's when its hue is in STATE's
 band and apart from the hues AVOID, else one derived at the first of its
 hues apart from them (`romacs-ui-faces--farthest'), floored for the
-background; a derived warning a little brighter, to stand off an amber."
-  (pcase-let* ((`(,band . ,hues) (alist-get state romacs-ui-faces--states))
+background.  A light background takes `romacs-ui-faces--light-states'
+first; on a dark one a derived warning is a little brighter, to stand
+off an amber."
+  (pcase-let* ((bg (plist-get colours :bg))
+               (light (romacs-ui-faces--light-p bg))
+               (`(,band . ,hues) (or (and light (alist-get state romacs-ui-faces--light-states))
+                                     (alist-get state romacs-ui-faces--states)))
                (theme (plist-get colours (intern (format ":%s" state))))
                (hue (romacs-ui-faces--hue theme)))
     (if (and hue (romacs-ui-faces--in-band-p hue band) (romacs-ui-faces--apart-p hue avoid))
         theme
-      (romacs-ui-hue-colour (romacs-ui-faces--farthest hues avoid)
-                            (plist-get colours :bg) (plist-get colours :fg) (if (eq state 'warning) 7.0 4.5)))))
+      (romacs-ui-hue-colour (romacs-ui-faces--farthest hues avoid) bg (plist-get colours :fg)
+                            (if (and (eq state 'warning) (not light)) 7.0 4.5)))))
 
 (defun romacs-ui-faces--mark (colours error)
   "The mark's colour from COLOURS: the accent while 35 degrees or more
@@ -281,10 +297,13 @@ success green, each 30 degrees or more from the others and the accent
       (romacs-ui-rule-label :foreground ,(romacs-ui-faces--on (romacs-color-mix fg bg 0.4) (list bg glass) 4.5)))))
 
 (defun romacs-ui-faces--pills (colours)
-  "The pill faces' attributes from COLOURS: tone text on a lifted surface."
+  "The pill faces' attributes from COLOURS: tone text on a lifted surface,
+inset a pixel all round in the background, so pills on lines one under
+another stand apart instead of fusing into one column."
   (let* ((bg (plist-get colours :bg)) (fg (plist-get colours :fg))
          (surface (romacs-ui-faces--surface bg fg)))
-    (cons `(romacs-ui-pill :background ,surface :foreground ,(romacs-ui-faces--on fg (list surface) 7.0))
+    (cons `(romacs-ui-pill :background ,surface :foreground ,(romacs-ui-faces--on fg (list surface) 7.0)
+                           :box (:line-width (-1 . -1) :color ,bg))
           (mapcar (lambda (tone)
                     (list (romacs-ui-faces--tone-face 'pill tone) :inherit 'romacs-ui-pill
                           :foreground (romacs-ui-faces--on (romacs-ui-faces--tone colours tone) (list surface) 4.5)
@@ -306,11 +325,21 @@ success green, each 30 degrees or more from the others and the accent
         (mapcar (lambda (tone) (cons (romacs-ui-faces--tone-face 'chip tone) (romacs-ui-faces--chip colours tone)))
                 romacs-ui-tones)))
 
+(defconst romacs-ui-faces--starved-chroma 0.1
+  "The Oklch chroma under which a light theme's hue reads lighter, at
+4.5:1 (`romacs-ui-faces--hues').")
+
 (defun romacs-ui-faces--hues (colours)
-  "The hue wheel's attributes from COLOURS."
-  (let ((bg (plist-get colours :bg)) (fg (plist-get colours :fg)) (i -1))
+  "The hue wheel's attributes from COLOURS.  On a light background a hue
+the gamut starves of chroma at 5.5:1 (`romacs-ui-faces--starved-chroma':
+teal) reads at 4.5:1, lighter, so lightness keeps it from its neighbours."
+  (let* ((bg (plist-get colours :bg)) (fg (plist-get colours :fg))
+         (light (romacs-ui-faces--light-p bg)) (i -1))
     (mapcar (lambda (hue)
-              (list (aref romacs-ui-hue-faces (setq i (1+ i))) :foreground (romacs-ui-hue-colour hue bg fg)))
+              (let ((colour (romacs-ui-hue-colour hue bg fg)))
+                (when (and light (not (romacs-ui-faces--hue colour romacs-ui-faces--starved-chroma)))
+                  (setq colour (romacs-ui-hue-colour hue bg fg 4.5)))
+                (list (aref romacs-ui-hue-faces (setq i (1+ i))) :foreground colour)))
             romacs-ui-hues)))
 
 (defun romacs-ui-faces--callouts (colours)
