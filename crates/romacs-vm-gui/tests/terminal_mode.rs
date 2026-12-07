@@ -557,12 +557,13 @@ fn status_bar_shows_only_the_selected_window() {
     open(&mut vm);
     // Wide enough that nothing is dropped to fit.
     let bar = |vm: &mut Vm| vm.frame_snapshot(3000, 700).unwrap().status_bar.expect("a status bar").text.utf8;
+    assert_eq!(printed(&mut vm, "(local-variable-p 'mode-line-format)"), "nil", "TERMINAL_USES_NATIVE_ROMACS_MODE_LINE");
     let term = bar(&mut vm);
-    assert!(term.contains("*romacs-term*") && term.contains("input"), "THE_SELECTED_TERMINAL_IS_THE_BAR: {term:?}");
+    assert!(term.contains("*romacs-term*") && term.contains("Term:input"), "THE_SELECTED_TERMINAL_IS_THE_BAR: {term:?}");
     vm.eval_source("(setq term-window (selected-window)) (select-window (split-window-right)) (switch-to-buffer (get-buffer-create \"notes\"))").unwrap();
     let notes = bar(&mut vm);
     assert!(notes.contains("notes"), "{notes:?}");
-    for text in ["*romacs-term*", "input", "interrupt"] {
+    for text in ["*romacs-term*", ":input", "Term:"] {
         assert!(!notes.contains(text), "AN_UNSELECTED_TERMINAL_STAYS_OUT_OF_THE_BAR: {notes:?}");
     }
     // Output in the unselected terminal leaves the bar as it was.
@@ -572,7 +573,7 @@ fn status_bar_shows_only_the_selected_window() {
     assert_eq!(bar(&mut vm), notes, "OUTPUT_ELSEWHERE_DOES_NOT_REACH_THE_BAR");
     vm.eval_source("(select-window term-window)").unwrap();
     let selected = bar(&mut vm);
-    assert!(selected.contains("*romacs-term*") && selected.contains("input") && !selected.contains("notes"), "SELECTED_AGAIN_IT_IS_THE_BAR: {selected:?}");
+    assert!(selected.contains("*romacs-term*") && selected.contains("Term:input") && !selected.contains("notes"), "SELECTED_AGAIN_IT_IS_THE_BAR: {selected:?}");
 }
 
 #[test]

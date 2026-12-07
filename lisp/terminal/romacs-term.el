@@ -327,10 +327,23 @@ User bindings in `romacs-term-mode-map' and `romacs-term-alternate-map' stay."
   "Whether this terminal has shown the free-mode hint once.")
 (make-variable-buffer-local 'romacs-term--motion-hinted)
 
+(defvar romacs-term--last-input-mode 'unset
+  "Last `romacs-term-input-mode' reflected in the mode-line.")
+(make-variable-buffer-local 'romacs-term--last-input-mode)
+
+(defun romacs-term--sync-mode-line ()
+  "Refresh the mode-line when this terminal's input mode changes."
+  (when romacs-term-session
+    (let ((mode (romacs-term-input-mode)))
+      (unless (eq mode romacs-term--last-input-mode)
+        (setq romacs-term--last-input-mode mode)
+        (when (fboundp 'force-mode-line-update)
+          (force-mode-line-update))))))
+
 (defun romacs-term--track ()
   "Mark terminal windows moved off the cursor as free and show the one-time hint."
   (condition-case nil
-      (progn (romacs--term-track) (romacs-term--motion-hint))
+      (progn (romacs--term-track) (romacs-term--motion-hint) (romacs-term--sync-mode-line))
     (error nil)))
 
 (defun romacs-term--away-keys ()
@@ -571,6 +584,7 @@ User bindings in `romacs-term-mode-map' and `romacs-term-alternate-map' stay."
                          (eql (nth 3 origin) (plist-get state :screen-gen)))))
       (signal 'user-error '("The terminal view changed while reading input")))
     (romacs--term-follow session t)
+    (romacs-term--sync-mode-line)
     session))
 
 (defun romacs-term-leave ()
@@ -582,6 +596,7 @@ User bindings in `romacs-term-mode-map' and `romacs-term-alternate-map' stay."
           ((not (plist-get state :following)) (romacs-term--snap))
           (t (romacs--term-follow session nil)
              (setq romacs-term--motion-hinted t)
+             (romacs-term--sync-mode-line)
              (message "Free mode: %s" (romacs-term--away-keys))))))
 
 (defun romacs-term-send-key ()
@@ -655,16 +670,15 @@ User bindings in `romacs-term-mode-map' and `romacs-term-alternate-map' stay."
                         (romacs-term-leave . "free")))
                     'romacs-term-dim nil "  "))
 
-(defconst romacs-term--mode-line
-  (let ((separator (propertize "  |  " 'face 'romacs-term-dim))
-        (input (propertize "input" 'face 'romacs-term-running))
-        (free (propertize "free" 'face 'romacs-term-free))
-        (exited (propertize "exited" 'face 'romacs-term-exited)))
-    `("  " (:propertize "%b" face mode-line-buffer-id) ,separator mode-name "  "
-      (:eval (let ((mode (romacs-term-input-mode)))
-               (list (cond ((eq mode 'input) ,input) ((eq mode 'free) ,free) (t ,exited))
-                     ,separator (romacs-term--hint mode))))))
-  "Mode-line format for terminal buffers.")
+(defconst romacs-term--state-labels
+  (list (cons 'input (propertize ":input" 'face 'romacs-term-running))
+        (cons 'free (propertize ":free" 'face 'romacs-term-free))
+        (cons nil (propertize ":exited" 'face 'romacs-term-exited)))
+  "Propertized `mode-line-process' indicators for terminal states.")
+
+(defun romacs-term--mode-line-process ()
+  "Return the styled `mode-line-process' indicator for the current terminal."
+  (cdr (assq (romacs-term-input-mode) romacs-term--state-labels)))
 
 (defun romacs-term--buffer-name (arg)
   "Choose a terminal buffer name for prefix ARG (matching `eshell')."
@@ -695,7 +709,8 @@ User bindings in `romacs-term-mode-map' and `romacs-term-alternate-map' stay."
         buffer-file-name nil
         buffer-read-only t
         truncate-lines t)
-  (use-local-map romacs-term-mode-map))
+  (use-local-map romacs-term-mode-map)
+  (run-hooks 'after-change-major-mode-hook))
 
 (put 'romacs-term-mode 'mode-class 'special)
 (put 'romacs-term-mode 'derived-mode-parent 'special-mode)
@@ -728,7 +743,7 @@ create a new terminal buffer.  An exited terminal starts afresh."
   (make-local-variable 'romacs-term-session)
   (make-local-variable 'romacs-term-title)
   (make-local-variable 'default-directory)
-  (make-local-variable 'mode-line-format)
+  (make-local-variable 'mode-line-process)
   (make-local-variable 'kill-buffer-hook)
   (make-local-variable 'kill-buffer-query-functions)
   (setq default-directory directory
@@ -740,7 +755,8 @@ create a new terminal buffer.  An exited terminal starts afresh."
   (romacs-term--ensure-keymaps)
   (setq kill-buffer-hook '(romacs-term--close)
         kill-buffer-query-functions '(romacs-term--kill-query)
-        mode-line-format romacs-term--mode-line)
+        mode-line-process '(:eval (romacs-term--mode-line-process)))
+  (romacs-term--sync-mode-line)
   (run-hooks 'romacs-term-mode-hook))
 
 (defun romacs-term--start (name shell directory)
