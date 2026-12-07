@@ -228,11 +228,11 @@
       let card = null;
       for (let e = item.el.parentElement; e && twins.get(e) === 1 && !e.matches(TOPS); e = e.parentElement) card = e;
       const row = item.el.parentElement && item.el.parentElement.closest(ROWS);
-      return row && (!card || (row !== card && row.contains(card) && onlyControls(card))) ? row : card;
+      return row && (!card || (row !== card && row.contains(card) && onlyControls(card, item))) ? row : card;
     });
   };
-  const onlyControls = (box) => ![...box.querySelectorAll(SELECTOR)]
-    .map((el) => squash(el.innerText)).filter(Boolean)
+  const onlyControls = (box, item) => !firstSeen(box.querySelectorAll(HEADINGS)) && ![...box.querySelectorAll(SELECTOR)]
+    .filter((el) => el === item.el || el.tagName !== 'A').map((el) => squash(el.innerText)).filter(Boolean)
     .reduce((text, control) => text.split(control).join(' '), squash(box.innerText)).trim();
   const HEADINGS = 'h1, h2, h3, h4, h5, h6, [role=heading]';
   const seen = (el) => el && shown(el) ? squash(el.innerText) : '';

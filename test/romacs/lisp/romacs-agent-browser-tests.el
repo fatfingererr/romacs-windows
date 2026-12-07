@@ -587,6 +587,8 @@ onclick=\"document.title = 'added %s'\">Add to cart</button></form></div>" insid
                                   "<div><textarea>TOKEN</textarea><button aria-label=Copy></button></div>"
                                   "<article><h1>Guide</h1><div><h3>Step 1</h3><pre>foo</pre><button>Run</button></div>"
                                   "<div><h3>Step 2</h3><pre>bar</pre><button>Run</button></div></article>"
+                                  "<ul><li><h2>Bookmarks</h2><div><a href=\"x.html\">Emacs Manual</a><button>Remove</button></div>"
+                                  "<div><a href=\"y.html\">Org Manual</a><button>Remove</button></div></li></ul>"
                                   "<section><h2>Deals</h2><button>Subscribe</button></section></main>"
                                   "<footer><button>Subscribe</button></footer>"))))
     (let* ((page (gethash "page" (romacs-agent-browser-tests--call #'romacs-agent-browser--open "url" (funcall url "shop.html"))))
@@ -606,6 +608,8 @@ onclick=\"document.title = 'added %s'\">Add to cart</button></form></div>" insid
       (should (string-match-p "^[0-9]+ button Subscribe (Deals)$" lines))
       (should (string-match-p "^[0-9]+ button Run (Step 1)$" lines))
       (should (string-match-p "^[0-9]+ button Run (Step 2)$" lines))
+      (should (string-match-p "^[0-9]+ button Remove (Emacs Manual)$" lines))
+      (should (string-match-p "^[0-9]+ button Remove (Org Manual)$" lines))
       (should (equal (length (split-string (gethash "elements" (funcall snap "find" "ann" "include" "elements")) "\n" t)) 2))
       (should (string-match-p "^[0-9]+ link Wool socks, 3 pairs -> [^(]*$" lines))
       (let ((cotton (gethash "elements" (funcall snap "find" "cotton cart" "include" "elements"))))
