@@ -25,8 +25,11 @@
     "CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, document TEXT NOT NULL REFERENCES documents(id),
        page INTEGER NOT NULL, label TEXT, quote TEXT, note TEXT, areas TEXT, author TEXT, created REAL NOT NULL)"
     "CREATE INDEX IF NOT EXISTS notes_document ON notes (document, page)"
-    "CREATE TABLE IF NOT EXISTS paths (file TEXT PRIMARY KEY, document TEXT NOT NULL REFERENCES documents(id))")
-  "The database's tables.")
+    "CREATE TABLE IF NOT EXISTS paths (file TEXT PRIMARY KEY, document TEXT NOT NULL REFERENCES documents(id))"
+    "INSERT OR IGNORE INTO paths (file, document) SELECT file, id FROM documents")
+  "The database's tables, and each document's file among its paths.
+A database made before paths were kept had only the file each document
+was last seen at; it becomes a path before a visit elsewhere replaces it.")
 
 (defvar documents-store--connection nil "The open database: (FILE . CONNECTION), or nil.")
 
@@ -42,8 +45,10 @@
   (cdr documents-store--connection))
 
 (defun documents-store-identity (file)
-  "What FILE is wherever it lies: a digest of its size and its two ends."
-  (let* ((size (file-attribute-size (file-attributes file)))
+  "What FILE is wherever it lies: a digest of its size and its two ends.
+A symbolic link is what it points to."
+  (let* ((file (file-truename file))
+         (size (file-attribute-size (file-attributes file)))
          (end 65536))
     (with-temp-buffer
       (set-buffer-multibyte nil)
@@ -76,14 +81,17 @@ A document known already keeps the page it was left at."
 
 (defun documents-store-locate (file)
   "Where the document once seen at FILE is now, or nil.
-The file its identity was last recorded at, when it still exists and is
-not FILE: the document was moved or renamed and opened there since."
-  (let* ((file (expand-file-name file))
-         (now (caar (sqlite-select (documents-store--database)
-                                   "SELECT d.file FROM documents d JOIN paths p ON p.document = d.id
-                                    WHERE p.file = ?"
-                                   (list file)))))
-    (and now (not (equal now file)) (file-exists-p now) now)))
+The file its identity was last recorded at, when it is not FILE and
+still holds that document: it was moved or renamed and opened there
+since, and not replaced by another edition after."
+  (pcase-let* ((file (expand-file-name file))
+               (`(,now ,id) (car (sqlite-select (documents-store--database)
+                                                "SELECT d.file, d.id FROM documents d
+                                                 JOIN paths p ON p.document = d.id WHERE p.file = ?"
+                                                (list file)))))
+    (and now (not (equal now file)) (file-readable-p now)
+         (equal (documents-store-identity now) id)
+         now)))
 
 (cl-defun documents-store-add-note (id page &key label quote note areas author)
   "Keep a note on PAGE, labelled LABEL, of document ID: its id.

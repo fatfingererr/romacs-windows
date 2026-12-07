@@ -185,6 +185,7 @@ pub(crate) fn words(page: &Page) -> Result<Vec<Word>, Error> {
         .map(|word| Word {
             text: word.text,
             rect: from_rect(word.bounds),
+            line: (word.block, word.line),
         })
         .collect())
 }

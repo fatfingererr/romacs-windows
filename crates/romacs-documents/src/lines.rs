@@ -19,17 +19,19 @@ pub fn within(words: Vec<Word>, area: Option<Rect>) -> Vec<Word> {
 }
 
 /// `words`, in reading order, joined into lines: a word joins the one
-/// before it when they share most of a line's height and the gap between
-/// them is under a line's height.
+/// before it when `MuPDF` read them on one line, which holds a label
+/// however it is turned, or when they share most of a line's height and
+/// the gap between them is under a line's height.
 #[must_use]
 pub fn lines(words: &[Word]) -> Vec<Word> {
     let mut lines: Vec<Word> = Vec::new();
     for word in words {
         match lines.last_mut() {
-            Some(line) if continues(line.rect, word.rect) => {
+            Some(line) if line.line == word.line || continues(line.rect, word.rect) => {
                 line.text.push(' ');
                 line.text.push_str(&word.text);
                 line.rect = union(line.rect, word.rect);
+                line.line = word.line;
             }
             _ => lines.push(word.clone()),
         }
@@ -49,9 +51,10 @@ fn continues(line: Rect, next: Rect) -> bool {
 mod tests {
     use super::*;
 
-    /// A word 60 points wide and 10 high at (`x`, `y`).
+    /// A word 60 points wide and 10 high at (`x`, `y`), on a line of its own.
     fn word(text: &str, x: f32, y: f32) -> Word {
-        Word { text: text.to_owned(), rect: [x, y, x + 60.0, y + 10.0] }
+        let line = (0, usize::from(text.as_bytes()[0]));
+        Word { text: text.to_owned(), rect: [x, y, x + 60.0, y + 10.0], line }
     }
 
     #[test]

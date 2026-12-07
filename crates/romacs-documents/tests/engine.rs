@@ -16,7 +16,9 @@ const WAIT: Duration = Duration::from_secs(30);
 /// Page 1's text: two lines of 24-point Helvetica at baselines 700 and 660.
 const PAGE_ONE: &str = "BT /F1 24 Tf 72 700 Td (Hello World) Tj 0 -40 Td (Second line here) Tj ET";
 const PAGE_TWO: &str = "BT /F1 24 Tf 72 700 Td (Target page) Tj ET";
-const PAGE_THREE: &str = "BT /F1 12 Tf 20 300 Td (Small page) Tj ET";
+/// Page 3's: a line, and a label turned a quarter, reading upwards.
+const PAGE_THREE: &str =
+    "BT /F1 12 Tf 20 300 Td (Small page) Tj ET BT /F1 10 Tf 0 1 -1 0 250 100 Tm (Deep palmar arch) Tj ET";
 
 fn objects() -> Vec<String> {
     let page = |contents: u32, media: &str, extra: &str| {
@@ -193,6 +195,19 @@ fn words_are_boxed_and_join_into_lines() {
     assert_eq!(texts, ["Hello World", "Second line here"]);
     let first = romacs_documents::within(words, Some(lines[0].rect));
     assert_eq!(first.len(), 2, "a line's box holds its words");
+}
+
+#[test]
+fn a_turned_label_stays_one_line() {
+    let engine = Engine::with_workers(2);
+    let doc = open(&engine, &fixture("turned"));
+    let words = engine.words(doc, 3).expect("words");
+    let label: Vec<_> = words.iter().filter(|word| word.rect[0] > 200.0).collect();
+    assert_eq!(label.len(), 3, "{words:?}");
+    assert!(label.iter().all(|word| word.rect[3] - word.rect[1] > word.rect[2] - word.rect[0]), "{label:?}");
+    let lines = romacs_documents::lines(&romacs_documents::within(words, Some([200.0, 0.0, 300.0, 400.0])));
+    let texts: Vec<&str> = lines.iter().map(|line| line.text.as_str()).collect();
+    assert_eq!(texts, ["Deep palmar arch"]);
 }
 
 #[test]

@@ -32,7 +32,8 @@
 
 (defconst documents-study--most-pages 1000 "The most pages one source of a topic lists.")
 
-(defvar-local documents-study--pages nil "The topic's pages in this document, in order.")
+(defvar-local documents-study--pages nil "The topic's pages in this document, in its sources' order.")
+(defvar-local documents-study--place 0 "Where in `documents-study--pages' the view last stepped to.")
 (defvar-local documents-study--title nil "The topic's source, as its link describes it.")
 
 ;;;; Pure parts
@@ -59,13 +60,11 @@ Sources are separated by semicolons, each an Org link and its pages."
                          (or (match-string 2 part) (match-string 1 part))
                          (documents-study-pages (substring part (match-end 0))))))
 
-(defun documents-study-step (pages page count)
-  "The page COUNT steps from PAGE through the set PAGES, or nil past its end.
-Forward is the next page of the set after PAGE, back the one before it."
-  (let ((sorted (sort (copy-sequence pages) #'<)))
-    (if (> count 0)
-        (nth (1- count) (cl-remove-if-not (lambda (p) (> p page)) sorted))
-      (nth (1- (- count)) (reverse (cl-remove-if-not (lambda (p) (< p page)) sorted))))))
+(defun documents-study-step (pages place count)
+  "The place COUNT steps from PLACE in PAGES, or nil past either end.
+PAGES keep the order their source lists them in, as do the steps."
+  (let ((next (+ place count)))
+    (and (<= 0 next) (< next (length pages)) next)))
 
 ;;;; Sources
 
@@ -88,12 +87,19 @@ Forward is the next page of the set after PAGE, back the one before it."
            (let ((default-directory (file-name-directory file)))
              (documents-study--linked-document (save-excursion (org-end-of-subtree t t))))))))))
 
+(defun documents-study-link-place (link)
+  "Where the Org link target LINK leads: (FILE PAGE Y), or nil.
+PAGE and Y are the link's own, as docview:FILE::PAGE++Y names them, or nil."
+  (cond ((string-match "\\`id:\\(.+\\)\\'" link)
+         (when-let* ((file (documents-study--id-file (match-string 1 link)))) (list file nil nil)))
+        ((string-match "\\`\\(?:file\\|docview\\|pdfview\\):\\(.+\\)\\'" link)
+         (pcase-let ((`(,file ,page ,y) (documents-link-target (match-string 1 link))))
+           (list (expand-file-name file) page y)))
+        ((file-name-absolute-p link) (documents-link-target link))))
+
 (defun documents-study-link-file (link)
   "The document file the Org link target LINK leads to, or nil."
-  (cond ((string-match "\\`id:\\(.+\\)\\'" link) (documents-study--id-file (match-string 1 link)))
-        ((string-match "\\`\\(?:file\\|docview\\|pdfview\\):\\(.+\\)\\'" link)
-         (expand-file-name (car (documents-link-target (match-string 1 link)))))
-        ((file-name-absolute-p link) (car (documents-link-target link)))))
+  (car (documents-study-link-place link)))
 
 ;;;; Commands
 
@@ -111,8 +117,9 @@ Forward is the next page of the set after PAGE, back the one before it."
   "Open the pages the Org heading at point lists as its topic's sources.
 Its `documents-study-sources-property' property names them: the source
 whose link is LINK opens, else the only one, else the one asked for.  The
-document opens at the first page, and `documents-study-mode' steps
-through the rest."
+document opens at the first page it lists, and `documents-study-mode'
+steps through the rest; a source that lists none opens where its link
+points."
   (interactive)
   (require 'org)
   (let* ((value (or (org-entry-get nil documents-study-sources-property)
@@ -120,9 +127,10 @@ through the rest."
          (source (documents-study--choose (or (documents-study-sources value)
                                               (user-error "No source links in %s" value))
                                           link))
-         (file (or (documents-study-link-file (car source))
-                   (user-error "No document found for %s" (nth 1 source)))))
-    (documents-study-open (documents-link-file file) (nth 2 source) (nth 1 source))))
+         (place (or (documents-study-link-place (car source))
+                    (user-error "No document found for %s" (nth 1 source)))))
+    (documents-study-open (documents-link-file (car place)) (nth 2 source) (nth 1 source)
+                          (nth 1 place) (nth 2 place))))
 
 (defun documents-study--link-at-point ()
   "The target of the Org link point is on, on its line, or nil."
@@ -149,15 +157,18 @@ anywhere else nil, leaving Org to open what is there."
 
 ;;;###autoload (with-eval-after-load 'org (add-hook 'org-open-at-point-functions #'documents-study-open-at-point))
 
-(defun documents-study-open (file pages &optional title)
+(defun documents-study-open (file pages &optional title page y)
   "Show document FILE at the first of PAGES, with `documents-study-mode' on.
-TITLE names the set, by default FILE's name."
+TITLE names the set, by default FILE's name.  With no PAGES, show PAGE,
+Y points down it, when given, and leave the mode off."
   (unless (documents-viewable-p file) (user-error "Not a document Romacs views: %s" file))
   (pop-to-buffer (find-file-noselect file))
   (unless (derived-mode-p 'documents-mode) (user-error "%s is not viewed as a document" file))
   (setq documents-study--pages pages
-        documents-study--title (or title (file-name-nondirectory file)))
+        documents-study--title (or title (file-name-nondirectory file))
+        documents-study--place 0)
   (documents-study-mode (if pages 1 -1))
+  (when (and page (not pages)) (documents-goto-page page y))
   (when pages
     (documents-goto-page (car pages))
     (message "%s: %d pages; %s" documents-study--title (length pages)
@@ -165,11 +176,15 @@ TITLE names the set, by default FILE's name."
 and \\[documents-page-set-previous] step through them"))))
 
 (defun documents-page-set-next (&optional count)
-  "Go to the topic's COUNT-th page after the one shown."
+  "Go to the topic's COUNT-th page after the one shown, in its sources' order.
+Off the topic's pages, step from the one last stepped to."
   (interactive "p" documents-mode)
-  (let ((page (documents-study-step documents-study--pages (documents-current-page) (or count 1))))
-    (if page
-        (progn (documents-goto-page page) (force-mode-line-update))
+  (let* ((place (or (cl-position (documents-current-page) documents-study--pages) documents-study--place))
+         (next (documents-study-step documents-study--pages place (or count 1))))
+    (if next
+        (progn (setq documents-study--place next)
+               (documents-goto-page (nth next documents-study--pages))
+               (force-mode-line-update))
       (message "No more pages of %s %s" documents-study--title (if (> (or count 1) 0) "after this" "before this")))))
 
 (defun documents-page-set-previous (&optional count)

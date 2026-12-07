@@ -155,10 +155,49 @@ The second page's text goes on to a second line."
   (should-not (documents-study-pages "no pages"))
   (should (equal '(("id:abc" "L006" (4 7)) ("file:/x/atlas.pdf" "Atlas" (412 413)))
                  (documents-study-sources "[[id:abc][L006]] PDF pp. 4, 7; [[file:/x/atlas.pdf][Atlas]] p. 412-413")))
-  (should (equal 13 (documents-study-step '(4 7 13 14) 7 1)))
-  (should (equal 14 (documents-study-step '(4 7 13 14) 9 2)))
-  (should (equal 4 (documents-study-step '(4 7 13 14) 7 -1)))
-  (should-not (documents-study-step '(4 7 13 14) 14 1)))
+  (should (equal '(12 4 7) (documents-study-pages "pp. 12, 4, 7")))
+  (should (equal 1 (documents-study-step '(12 4 7) 0 1)))
+  (should (equal 2 (documents-study-step '(12 4 7) 0 2)))
+  (should (equal 0 (documents-study-step '(12 4 7) 1 -1)))
+  (should-not (documents-study-step '(12 4 7) 2 1))
+  (should-not (documents-study-step '(12 4 7) 0 -1)))
+
+(ert-deftest documents-study-steps-in-the-order-its-source-lists ()
+  (documents-tests--with-pdf file
+    (let ((buffer nil))
+      (unwind-protect
+          (progn
+            (documents-study-open file (documents-study-pages "pp. 3, 1, 2") "Atlas")
+            (setq buffer (current-buffer))
+            (should (equal '(3 . 0) documents--pending))
+            (documents-page-set-next)
+            (should (= 1 (documents-current-page)))
+            (should (equal " Topic 2/3" (documents-study--lighter)))
+            (documents-page-set-next)
+            (should (= 2 (documents-current-page)))
+            (documents-page-set-previous 2)
+            (should (= 3 (documents-current-page))))
+        (when buffer (kill-buffer buffer))))))
+
+(ert-deftest documents-study-opens-a-source-without-pages-where-its-link-points ()
+  (require 'org)
+  (documents-tests--with-pdf file
+    (let ((opened nil))
+      (cl-letf (((symbol-function 'documents-study-open) (lambda (&rest args) (setq opened args))))
+        (with-temp-buffer
+          (org-mode)
+          (insert (format "* Hand\n:PROPERTIES:\n:STUDY_SOURCES: [[docview:%s::2++80][Atlas]]\n:END:\n" file))
+          (goto-char (point-min))
+          (documents-open-study-sources)
+          (should (equal (list file nil "Atlas" 2 80) opened)))))
+    (let ((buffer nil))
+      (unwind-protect
+          (progn
+            (documents-study-open file nil "Atlas" 2 80)
+            (setq buffer (current-buffer))
+            (should (equal '(2 . 80) documents--pending))
+            (should-not documents-study-mode))
+        (when buffer (kill-buffer buffer))))))
 
 (ert-deftest documents-study-finds-a-source-through-its-heading ()
   (require 'org-id)
@@ -188,7 +227,7 @@ The second page's text goes on to a second line."
           (search-forward "Atlas")
           (let ((org-open-at-point-functions '(documents-study-open-at-point)))
             (org-open-at-point))
-          (should (equal (list file '(2 4 5) "Atlas") opened))
+          (should (equal (list file '(2 4 5) "Atlas" nil nil) opened))
           (search-forward "Body")
           (should-not (documents-study-open-at-point)))))))
 
@@ -200,7 +239,30 @@ The second page's text goes on to a second line."
       (should-error (documents-link-file file) :type 'user-error)
       (documents-store-visit id moved "Book" 2)
       (should (equal moved (documents-link-file file)))
-      (should (equal moved (documents-link-file moved))))))
+      (should (equal moved (documents-link-file moved)))
+      ;; Another edition put where the book was moved is not the book.
+      (with-temp-file moved (insert "%PDF-1.4 another edition"))
+      (should-error (documents-link-file file) :type 'user-error))))
+
+(ert-deftest documents-link-finds-a-document-moved-before-paths-were-kept ()
+  (documents-tests--with-pdf file
+    (let ((id (documents-store-identity file)) (moved (concat file "-moved.pdf")))
+      ;; A database from before the paths table: the documents table alone.
+      (let ((database (sqlite-open documents-database)))
+        (sqlite-execute database "CREATE TABLE documents (id TEXT PRIMARY KEY, file TEXT NOT NULL, title TEXT,
+                                    page INTEGER NOT NULL DEFAULT 1, opened REAL NOT NULL)")
+        (sqlite-execute database "INSERT INTO documents VALUES (?, ?, 'Book', 1, 0)" (list id file))
+        (sqlite-close database))
+      (rename-file file moved)
+      (documents-store-visit id moved "Book" 2)
+      (should (equal moved (documents-link-file file))))))
+
+(ert-deftest documents-identity-of-a-link-is-its-target-s ()
+  (skip-unless (fboundp 'make-symbolic-link))
+  (documents-tests--with-pdf file
+    (let ((link (concat file "-link.pdf")))
+      (make-symbolic-link file link)
+      (should (equal (documents-store-identity file) (documents-store-identity link))))))
 
 (ert-deftest documents-citation-points-down-the-page ()
   (documents-tests--with-pdf file
@@ -288,6 +350,21 @@ The second page's text goes on to a second line."
       (puthash "text" "kidney" arguments)
       (should (= 2 (gethash "page" (aref (gethash "hits" (romacs-agent-documents--search arguments)) 0))))
       (kill-buffer (find-buffer-visiting file)))))
+
+(ert-deftest documents-agent-context-reports-the-document-shown ()
+  (require 'romacs-agent-context)
+  (documents-tests--with-pdf file
+    (let ((buffer (find-file-noselect file)))
+      (unwind-protect
+          (save-window-excursion
+            (switch-to-buffer (get-buffer-create " *no document*"))
+            (should-not (romacs-agent-context-collect "documents"))
+            (switch-to-buffer buffer)
+            (setq documents--pending '(2 . 0))
+            (let ((context (cdr (assoc "documents" (romacs-agent-context-collect "documents")))))
+              (should (equal file (plist-get context :file)))
+              (should (= 2 (plist-get context :page)))))
+        (kill-buffer buffer)))))
 
 (ert-deftest documents-context-says-what-a-buffer-shows ()
   (documents-tests--with-pdf file

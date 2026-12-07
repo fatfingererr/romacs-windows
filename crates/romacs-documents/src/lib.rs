@@ -75,6 +75,8 @@ pub struct Heading {
 pub struct Word {
     pub text: String,
     pub rect: Rect,
+    /// Which of `MuPDF`'s lines it is on: its block and its line in it.
+    pub line: (usize, usize),
 }
 
 /// The text between two points and one box per line it covers.

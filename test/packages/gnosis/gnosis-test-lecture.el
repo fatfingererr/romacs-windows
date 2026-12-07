@@ -95,6 +95,18 @@ tall portrait (200x1200)."
           (gnosis-export--insert-themata (list id))
           (should (equal text (nth 5 (car (gnosis-export-parse-themata)))))))))))
 
+(ert-deftest gnosis-lecture-attaches-a-symlinked-image ()
+  (skip-unless (fboundp 'make-symbolic-link))
+  (gnosis-test-with-db
+   (let ((link (expand-file-name "linked.png" gnosis-dir)))
+     ;; Relative, so the link's own size (its target's name) is not the image's.
+     (make-symbolic-link (file-name-nondirectory (gnosis-test-lecture--png)) link)
+     (gnosis-test-lecture--draft
+      (should (equal (gnosis-lecture--digest link) (gnosis-lecture--digest (file-truename link))))
+      (gnosis-lecture-attach link)
+      (should (= 1 (length (gnosis-image-references (buffer-string)))))
+      (should-not gnosis-lecture--job)))))
+
 (ert-deftest gnosis-lecture-narrowed-draft-and-alias-section ()
   (gnosis-test-with-db
    (let ((file (gnosis-test-lecture--png)))
@@ -478,10 +490,10 @@ tall portrait (200x1200)."
       (cl-letf (((symbol-function 'file-attributes)
                  (lambda (file &rest args)
                    (let ((attrs (copy-sequence (apply real-attrs file args))))
-                     (when (and attrs (equal (expand-file-name file) pdf))
+                     (when (and attrs (equal (file-truename file) (file-truename pdf)))
                        (setf (nth 7 attrs) (* 400 1024 1024)))
                      attrs))))
-        (should (equal (gnosis-lecture--digest pdf) (documents-store-identity pdf)))
+        (should (equal (gnosis-lecture--digest pdf t) (documents-store-identity pdf)))
         (gnosis-lecture-attach pdf 1))
       (should (= 1 (length (gnosis-image-references (buffer-string)))))
       (should-not gnosis-lecture--job)))))
@@ -494,7 +506,7 @@ tall portrait (200x1200)."
         (progn
           (should (= 0 (call-process "truncate" nil nil nil "-s" "300M" big)))
           (let ((start (float-time)))
-            (should (equal (documents-store-identity big) (gnosis-lecture--digest big)))
+            (should (equal (documents-store-identity big) (gnosis-lecture--digest big t)))
             (should (< (- (float-time) start) 5))))
       (delete-directory directory t))))
 

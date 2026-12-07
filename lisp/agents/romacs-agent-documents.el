@@ -32,6 +32,7 @@
 (declare-function documents-parse-pages "documents" (text pages))
 (declare-function documents-context "documents" ())
 (declare-function documents-kept-notes "documents" ())
+(declare-function romacs-agent-register-context-provider "romacs-agent-context" (name fn))
 
 (defcustom documents-ocr-language "eng"
   "The languages tesseract reads a page in, as its -l takes them."
@@ -75,6 +76,16 @@
 (defun romacs-agent-documents--context (buffer)
   "What BUFFER's document shows (`documents-context')."
   (with-current-buffer buffer (documents-context)))
+
+(defun romacs-agent-documents--live-context ()
+  "The document the user looks at, for `romacs_context', or nil.
+Nil without loading documents.el when no document was ever opened."
+  (when-let* (((featurep 'documents))
+              (buffer (car (romacs-agent-documents--seen))))
+    (romacs-agent-documents--context buffer)))
+
+(with-eval-after-load 'romacs-agent-context
+  (romacs-agent-register-context-provider 'documents #'romacs-agent-documents--live-context))
 
 (defun romacs-agent-documents--page (buffer arguments)
   "The page ARGUMENTS name in BUFFER, the one shown if none."

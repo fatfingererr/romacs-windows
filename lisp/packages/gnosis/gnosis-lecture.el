@@ -43,11 +43,18 @@
       (user-error "Lecture source unavailable: %s" file))
     file))
 
-(defun gnosis-lecture--digest (file)
-  "Return the identity of local FILE, whatever its size.
-It is `documents-store-identity': a digest of FILE's size and its first
-and last 64 KiB, so an atlas of hundreds of MiB is never read whole."
-  (documents-store-identity (gnosis-lecture--file file)))
+(defun gnosis-lecture--digest (file &optional document)
+  "Return the identity of local FILE: a DOCUMENT's or an image's.
+A document's is `documents-store-identity', a digest of its size and its
+first and last 64 KiB, so an atlas of hundreds of MiB is never read
+whole; an image's the SHA256 of all its bytes."
+  (let ((file (gnosis-lecture--file file)))
+    (if document
+        (documents-store-identity file)
+      (with-temp-buffer
+        (set-buffer-multibyte nil)
+        (insert-file-contents-literally file)
+        (secure-hash 'sha256 (current-buffer))))))
 
 (defun gnosis-lecture--path (file &optional page)
   "Return canonical lecture link path for local FILE and optional PAGE."
@@ -276,7 +283,7 @@ Recognize `gnosis-lecture:', `docview:', and `pdfview:' Org links."
   "Publish IMAGE and append it to JOB's original Parathema."
   (gnosis-lecture--check job)
   (unless (equal (plist-get job :digest)
-                 (gnosis-lecture--digest (plist-get job :file)))
+                 (gnosis-lecture--digest (plist-get job :file) (plist-get job :document)))
     (user-error "Lecture source changed; attach again"))
   (let* ((citation (gnosis-lecture--citation (plist-get job :file) (plist-get job :page)))
          (reference (gnosis-image-import image nil citation)))
@@ -329,7 +336,7 @@ Return (FILE PAGE DOCUMENT-P)."
                    :database (gnosis--ensure-db)
                    :tick (buffer-chars-modified-tick)
                    :position (gnosis-lecture--draft-position)
-                   :directory nil :file nil :page nil :digest nil)))
+                   :directory nil :file nil :page nil :document nil :digest nil)))
     (setq gnosis-lecture--job job)
     (add-hook 'kill-buffer-hook #'gnosis-lecture-cancel nil t)
     (add-hook 'change-major-mode-hook #'gnosis-lecture-cancel nil t)
@@ -354,7 +361,8 @@ content export, never the original document."
             (user-error "Physical page must be a positive integer"))
           (setf (plist-get job :file) resolved
                 (plist-get job :page) resolved-page
-                (plist-get job :digest) (gnosis-lecture--digest resolved)
+                (plist-get job :document) document
+                (plist-get job :digest) (gnosis-lecture--digest resolved document)
                 (plist-get job :directory) (make-temp-file "gnosis-lecture-" t))
           (let ((image (if document
                            (gnosis-lecture--render-page resolved resolved-page
