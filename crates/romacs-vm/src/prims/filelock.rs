@@ -1,5 +1,4 @@
 //! Native GNU interlocking protocol (src/filelock.c), with traced T2 callbacks.
-//! See evidence/filelock-save/REPORT.md for platform/representation boundaries.
 use super::*;
 use crate::forwarded::VisitedModtime;
 use std::io::Write;

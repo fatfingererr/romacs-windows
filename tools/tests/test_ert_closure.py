@@ -28,7 +28,7 @@ class ClosureControls(unittest.TestCase):
             with self.subTest(mode=mode):
                 result = run("-l", ROOT / "tools/lib/ert-require-closure.el", SOURCE / "lisp", mode)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                expected = json.loads((ROOT / f"crates/romacs-vm/evidence/ert-closure/require-{mode}.json").read_text())
+                expected = json.loads((Path(__file__).parent / f"fixtures/ert-closure/require-{mode}.json").read_text())
                 self.assertEqual(normalize_graph(json.loads(result.stdout)), expected)
 
     def test_missing_require_is_fatal(self):

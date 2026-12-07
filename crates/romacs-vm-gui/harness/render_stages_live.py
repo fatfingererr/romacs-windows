@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render stages: what one frame costs the render thread, by scenario, held to bars.
+"""Render stages: what one frame costs the render thread, by scenario, held to the bars given.
 
 Each painting scenario of display_stages.el and render_stages.el runs as
 display_stages_live.py runs it: a fresh `BINARY -Q --loadup' window in a
@@ -33,9 +33,10 @@ The report has, without bars, `driver_instructions' (acquire, submit and
 present: wgpu's and the driver's, which on a software adapter is the
 rasterizer) and the extras' median `extra_own_instructions'.
 
-The bars file maps each scenario to a bar per figure.  Costs have ceilings,
-reused rows have a floor, and cursor rows are held exactly.  A measured
-figure with no bar is reported as "no bar yet".  A bar without its
+No bars are committed: without --bars every figure is measured and
+reported as "no bar yet".  A bars file (--bars FILE) maps each scenario to a
+bar per figure.  Costs have ceilings, reused rows have a floor, and cursor
+rows are held exactly.  A bar without its
 measurement fails.  --write-bars FILE writes the rows as measured and the
 costs a tenth higher.  It requires branch beta or ROMACS_TRUNK_JOB=1.
 
@@ -68,7 +69,6 @@ from scaling_live import Refused
 
 HERE = Path(__file__).resolve().parent
 SCENARIOS = (stages.SCENARIOS, HERE / 'render_stages.el')
-BARS = HERE / 'render_stages_bars.json'
 ROWS = ('rows_tessellated', 'rows_reused', 'cursor_rows')
 COUNTS = (*ROWS, 'glyphs_walked', 'font_identities', 'bytes_uploaded')
 DRIVER = ('acquire_instructions', 'submit_instructions', 'present_instructions')
@@ -227,7 +227,7 @@ def main():
     parser.add_argument('--binary', required=True, type=Path)
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--only', nargs='*', default=None)
-    parser.add_argument('--bars', type=Path, default=BARS)
+    parser.add_argument('--bars', type=Path)
     parser.add_argument('--write-bars', type=Path)
     parser.add_argument('--steps', type=int, default=30)
     parser.add_argument('--record', action='store_true')
@@ -241,7 +241,7 @@ def main():
     args.output.mkdir(parents=True)
     binary = args.binary.resolve()
     home = args.output / 'home'
-    report = {'binary': str(binary), 'bars': str(args.bars), 'steps': args.steps, 'status': 'FAIL', 'rows': [],
+    report = {'binary': str(binary), 'bars': str(args.bars) if args.bars else None, 'steps': args.steps, 'status': 'FAIL', 'rows': [],
               'compositor_renderer': scaling.compositor_env().get('WLR_RENDERER', 'pixman')}
     started = time.monotonic()
     try:

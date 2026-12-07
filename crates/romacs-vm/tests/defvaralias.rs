@@ -1,4 +1,4 @@
-//! `defvaralias` semantics beyond the primh sweep: the alias redirect must be
+//! `defvaralias` semantics: the alias redirect must be
 //! honoured by every reader and writer VM2 has, and it must survive a moving
 //! collection (it holds a slot ID, so the VALUE moves inside the base slot).
 use romacs_vm::Vm;
@@ -60,7 +60,7 @@ fn let_binding_an_alias_of_a_buffer_local_shadows_its_default() {
     // GNU let_shadows_buffer_binding_p: a `let` of the default value makes a
     // setq inside it assign that binding instead of creating a buffer-local
     // value. Binding through the ALIAS must carry the base's localization
-    // (tools/primh/logs/defvaralias/bind-oracle.log: both rows (9 1)).
+    // (GNU answers (9 1) for both rows).
     let mut vm = Vm::new();
     assert_eq!(show(&mut vm, "(progn (defvar va-bb 1) (make-variable-buffer-local 'va-bb) (defvaralias 'va-ba 'va-bb))"), "(ok va-bb)");
     assert_eq!(show(&mut vm, "(with-temp-buffer (list (let ((va-bb 8)) (setq va-bb 9) va-bb) va-bb))"), "(ok (9 1))");

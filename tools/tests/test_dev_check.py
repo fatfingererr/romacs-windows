@@ -251,14 +251,9 @@ class Tests(unittest.TestCase):
         self.assertIn('no_remote_references', runs['romacs-vm'][1])
         self.assertEqual(runs['romacs-vm'][0][:4], ['--lib', '--bins', '--test', 'all'])
 
-    def test_no_run_takes_the_tests_that_need_the_gates_evidence(self):
-        for _, _, rule in check.plan(answer(packages=['romacs-vm', 'romacs-gnu-tests']), ROOT):
-            self.assertTrue(rule.endswith(f') & not {check.impact.GATE_ONLY}'), rule)
-        self.assertIn('parity_ratchet_', check.impact.GATE_ONLY)
-
     def test_a_reached_package_runs_whole_but_for_the_slow_rules(self):
         runs = {package: rule for package, _, rule in check.plan(answer(packages=['romacs-vm']), ROOT)}
-        self.assertTrue(runs['romacs-vm'].startswith('((package(romacs-vm)) & not ('), runs['romacs-vm'])
+        self.assertTrue(runs['romacs-vm'].startswith('(package(romacs-vm)) & not ('), runs['romacs-vm'])
         self.assertIn('compile_boundaries', runs['romacs-vm'])
         self.assertIn('primitive_gc_boundary', runs['romacs-vm'])
 
@@ -297,8 +292,8 @@ class Tests(unittest.TestCase):
 
     def test_the_summary_names_what_the_gate_runs(self):
         self.assertEqual(check.gate_runs(answer(harnesses=['popup', 'agent'])),
-                         'the gate runs compile_boundaries, primitive_gc_boundary, the parity ratchets and the harnesses agent, popup')
-        self.assertEqual(check.gate_runs(answer()), 'the gate runs compile_boundaries, primitive_gc_boundary, the parity ratchets')
+                         'the gate runs compile_boundaries, primitive_gc_boundary and the harnesses agent, popup')
+        self.assertEqual(check.gate_runs(answer()), 'the gate runs compile_boundaries, primitive_gc_boundary')
 
     def test_a_build_that_failed_says_its_errors_and_where(self):
         log = '\n'.join([

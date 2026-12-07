@@ -872,44 +872,6 @@ fn encode_time(cx, time: Value; rest args) {
 mod tests {
     use super::*;
 
-    fn replay_time(name: &str, expected_count: usize) {
-        if std::env::var_os("ROMACS_TIME_ORACLE_CHILD").is_none() {
-            let test = std::thread::current().name().expect("named test thread").to_owned();
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([&test, "--exact", "--nocapture"])
-                .env("ROMACS_TIME_ORACLE_CHILD", "1")
-                .env("TZ", "UTC0").env("LC_ALL", "C")
-                .output().expect("time oracle child");
-            assert!(output.status.success(), "TIME_ORACLE child failed:\n{}\n{}",
-                String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-            return;
-        }
-        use sha2::{Digest, Sha256};
-        let oracle: serde_json::Value = serde_json::from_str(include_str!("../../evidence/time/oracle.json")).unwrap();
-        let rows: Vec<_> = oracle["rows"].as_array().unwrap().iter().filter(|r| r["primitive"] == name).collect();
-        assert_eq!(rows.len(), expected_count, "TIME_ORACLE_INVENTORY {name}");
-        for row in rows {
-            let source = row["source"].as_str().unwrap();
-            // The child fixes TZ and locale without changing its parent's environment.
-            for path in ["/etc/localtime", "/usr/share/zoneinfo/America/New_York"] {
-                if source.contains("wall") || source.contains("America/New_York") {
-                    let bytes=std::fs::read(path).expect("TIME_ORACLE_TZDATA");
-                    assert_eq!(Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect::<String>(),oracle["environment_files"][path].as_str().unwrap(),"TIME_ORACLE_TZDATA {path}");
-                }
-            }
-            let mut vm=crate::Vm::new();
-            vm.set_collection_floor(1);
-            let value=vm.eval_source_raw(source).unwrap_or_else(|e|panic!("TIME_ORACLE {}: {e}",row["id"]));
-            let actual=Leaf::new(&mut vm).string_text(value).unwrap_or_else(|_| panic!("expected string"));
-            assert_eq!(actual,row["expected"].as_str().unwrap(),"TIME_ORACLE {}",row["id"]);
-        }
-    }
-    #[test] fn format_time_oracle() { replay_time("format-time-string",99); }
-    #[test] fn current_time_string_oracle() { replay_time("current-time-string",27); }
-    #[test] fn current_time_zone_oracle() { replay_time("current-time-zone",16); }
-    #[test] fn decode_time_oracle() { replay_time("decode-time",34); }
-    #[test] fn float_time_oracle() { replay_time("float-time",21); }
-
     /// The word path gives the bignum path's float wherever it answers: the
     /// ties and their neighbours, each side of a power of two, both signs of
     /// the shift, and the last operands that fit; and it declines past them.

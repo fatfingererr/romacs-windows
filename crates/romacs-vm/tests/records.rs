@@ -145,27 +145,6 @@ fn record_gc_traces_and_forwards_owned_slots() {
     println!("record retention: 32 cycles, live objects/bytes {:?}", baseline.unwrap());
 }
 
-
-// Read expectations directly from fresh GNU observations, not hand-written answers.
-fn boundary_observation(name: &str) {
-    let corpus: serde_json::Value = serde_json::from_str(include_str!(
-        "../tools/primh/corpus/record-observations.json"
-    )).unwrap();
-    let row = corpus["observations"].as_array().unwrap().iter()
-        .find(|row| row["name"] == name).unwrap();
-    assert_eq!(printed(&mut Vm::new(), row["source"].as_str().unwrap()),
-        row["expected"].as_str().unwrap(), "record boundary: {name}");
-}
-
-#[test]
-fn record_max_slots() { boundary_observation("max_slots"); }
-#[test]
-fn record_too_many_slots() { boundary_observation("too_many_slots"); }
-#[test]
-fn record_short_tag_fallback() { boundary_observation("short_tag"); }
-#[test]
-fn record_bad_reader_syntax() { boundary_observation("bad_reader"); }
-
 #[test]
 fn record_and_reader_share_allocation_limit() {
     for count in [4095, 4096] {

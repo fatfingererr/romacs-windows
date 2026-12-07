@@ -157,8 +157,6 @@ fn geq(cx, first: Value; rest rest) {
     driver(cx, first, rest, GT | EQ)
 }}
 
-// Named `/=`, which primh cannot use as a file name; recorded through
-// tools/primh/primh_filenames.py, which maps it to `%2F=`.
 defsubr! { name = "/=", gnu = "data.c:2916", effect = Pure,
 fn neq(cx, num1: Value, num2: Value) {
     Ok(if arithcompare(cx, num1, num2)? & EQ != 0 { Value::NIL } else { Value::TRUE })

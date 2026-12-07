@@ -1,4 +1,4 @@
-//! GNU filelock.c contracts; live oracle and scope in evidence/filelock-save.
+//! GNU filelock.c contracts against the live pinned oracle.
 
 include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/pinned_gnu.rs"));
 

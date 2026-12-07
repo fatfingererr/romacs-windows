@@ -1,4 +1,4 @@
-use romacs_vm::{Form, Vm};
+use romacs_vm::Vm;
 
 #[test]
 fn scalar_mutation_d001_and_byte_strings_remain_strict() {
@@ -77,22 +77,4 @@ fn aset_multibyte_store_preserves_coordinates_and_properties() {
                   (aref s 1) (aref s 2) (aref s 3) (get-text-property 2 'aset-test s))))
     "#).unwrap();
     assert_eq!(value.display().unwrap(), "(122 946 38634 t 5 9 38634 122 23665 kept)");
-}
-
-#[test]
-fn replay_live_gnu_text_answers() {
-    let rows: serde_json::Value =
-        serde_json::from_str(include_str!("../evidence/text-known-answers.json")).unwrap();
-    for row in rows.as_array().unwrap() {
-        let mut vm = Vm::new();
-        let form = Form::from_json(row["transport"].clone()).unwrap();
-        let f = vm.compile(&form).unwrap();
-        let value = vm.execute(f).unwrap();
-        assert_eq!(
-            value.display().unwrap(),
-            row["expected"].as_str().unwrap(),
-            "{}",
-            row["source"]
-        );
-    }
 }

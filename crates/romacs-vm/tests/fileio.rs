@@ -1,10 +1,9 @@
-//! `insert-file-contents' and `write-region' (prims/fileio.rs) beyond the
-//! recorded corpus (tools/primh/fileio-specs): what needs a real file
-//! checked byte for byte from Rust, the VM's own collector, or a refusal
-//! that must leave the buffer untouched.
+//! `insert-file-contents' and `write-region' (prims/fileio.rs): what needs a
+//! real file checked byte for byte from Rust, the VM's own collector, or a
+//! refusal that must leave the buffer untouched.
 //!
 //! Every expected value was taken from the pinned GNU oracle
-//! (45b0f7699df, tools/primh/logs/fileio/tests-gnu.el and .out) with
+//! (45b0f7699df) with
 //! `format-decode' and `after-insert-file-set-coding' unbound, as in VM2.
 //! Strings holding a newline are compared with `equal' inside Lisp: VM2's
 //! printer escapes the newline where GNU prints it raw, a printer difference
@@ -72,7 +71,7 @@ fn reviewed_must_report_target_close_failure_before_visit_success() {
         let target = d.join("target");
         let status = std::process::Command::new("cc")
             .args(["-shared", "-fPIC", "-o"]).arg(&so)
-            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/evidence/fileio-primitives/close-fault.c"))
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fileio/close-fault.c"))
             .arg("-ldl").status().unwrap();
         assert!(status.success(), "REVIEWED_CLOSE_SHIM_COMPILES");
         let child = std::process::Command::new(std::env::current_exe().unwrap())
@@ -259,7 +258,7 @@ fn write_region_fsync_default_and_explicit_nil_use_real_syscall() {
         let d = dir("fsync-shim");
         let so = d.join("fsync.so");
         let status = std::process::Command::new("cc").args(["-shared", "-fPIC", "-o"]).arg(&so)
-            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/evidence/fileio-primitives/fsync-fault.c")).status().unwrap();
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fileio/fsync-fault.c")).status().unwrap();
         assert!(status.success(), "compile syscall fault shim");
         for mode in ["eio", "eintr", "einval"] {
             let out = std::process::Command::new(std::env::current_exe().unwrap())

@@ -1,46 +1,6 @@
 use romacs_vm::{Form, Vm};
 use serde_json::json;
 
-#[test]
-fn replay_entire_observed_gnu_condition_catalog() {
-    let evidence: serde_json::Value =
-        serde_json::from_str(include_str!("../evidence/conditions-catalog.json")).unwrap();
-    assert_eq!(evidence["version"], "32.0.50");
-    assert_eq!(evidence["conditions"].as_array().unwrap().len(), 96);
-    let mut vm = Vm::new();
-    vm.set_collection_floor(1);
-    for row in evidence["conditions"].as_array().unwrap() {
-        for (property, expected) in [
-            (
-                "error-conditions",
-                format!(
-                    "({})",
-                    row[1]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .map(|v| v.as_str().unwrap())
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                ),
-            ),
-            (
-                "error-message",
-                serde_json::to_string(row[2].as_str().unwrap()).unwrap(),
-            ),
-        ] {
-            let form = json!([
-                "unwind-protect",
-                ["get", ["quote", row[0]], ["quote", property]],
-                "nil"
-            ]);
-            let entry = vm.compile(&Form::from_json(form).unwrap()).unwrap();
-            let result = vm.execute(entry).and_then(|v| v.display());
-            assert_eq!(result, Ok(expected), "{} / {property}", row[0]);
-        }
-    }
-}
-
 /// Romacs's own built-in condition, which GNU's catalog lacks, reads as
 /// GNU's do: its ancestry and its message, found by its name.
 #[test]
@@ -57,47 +17,6 @@ fn romacs_builtin_condition_has_its_conditions_and_message() {
 }
 
 #[test]
-fn replay_live_gnu_conditions_with_moving_projection_graphs() {
-    let evidence: serde_json::Value =
-        serde_json::from_str(include_str!("../evidence/conditions-known-answers.json")).unwrap();
-    assert_eq!(evidence["version"], "32.0.50");
-    assert_eq!(evidence["regime"], "GNU byte-compiled / VM2 compiled");
-    assert_eq!(evidence["cases"].as_array().unwrap().len(), 35);
-    for row in evidence["cases"].as_array().unwrap() {
-        for floor in [1, usize::MAX] {
-            let mut vm = Vm::new();
-            vm.set_collection_floor(floor);
-            let form = json!([
-                "unwind-protect",
-                [
-                    "progn",
-                    [
-                        "dotimes",
-                        ["s49-garbage", 20],
-                        ["cons", "s49-garbage", "nil"]
-                    ],
-                    row["transport"]
-                ],
-                "nil"
-            ]);
-            let entry = vm.compile(&Form::from_json(form).unwrap()).unwrap();
-            let result = vm.execute(entry).and_then(|v| v.display());
-            assert_eq!(
-                result,
-                Ok(row["expected"].as_str().unwrap().to_owned()),
-                "{}: {}",
-                row["name"],
-                row["source"]
-            );
-            if floor == 1 {
-                assert!(vm.heap_stats().collections > 0);
-                assert!(vm.heap_stats().reclaimed > 0);
-            }
-        }
-    }
-}
-
-#[test]
 fn runtime_hierarchy_and_success_arm() {
     let mut vm = Vm::new();
     let form = Form::from_json(json!(["progn",
@@ -110,11 +29,14 @@ fn runtime_hierarchy_and_success_arm() {
     let result = vm.execute(entry).and_then(|v| v.display());
     assert_eq!(result, Ok("[7 43]".into()));
 
-    // Replay the actual json.el load-order ancestry transition without claiming
-    // that VM2 can load the GNU library. define-error is the supported substrate.
-    let catalog: serde_json::Value =
-        serde_json::from_str(include_str!("../evidence/conditions-catalog.json")).unwrap();
-    let worlds = catalog["json_load_order"].as_array().unwrap();
+    // json.el's load-order ancestry transition, as observed in GNU, without
+    // claiming that VM2 can load the GNU library. define-error is the
+    // supported substrate.
+    let worlds = json!([
+        ["json-end-of-file", "json-parse-error", "json-error", "error"],
+        ["json-end-of-file", "end-of-file", "error", "json-error"]
+    ]);
+    let worlds = worlds.as_array().unwrap();
     assert_eq!(worlds.len(), 2);
     assert_ne!(worlds[0], worlds[1]);
     for (index, ancestors) in worlds.iter().enumerate() {

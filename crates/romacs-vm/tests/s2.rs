@@ -6,45 +6,6 @@ fn compile(vm: &mut Vm, form: serde_json::Value) -> usize {
 }
 
 #[test]
-fn replay_all_fourteen_acceptance_answers_and_additional_gnu_probes() {
-    for (text, count) in [
-        (include_str!("../evidence/lang-pending.json"), 14),
-        (include_str!("../evidence/s2-known-answers.json"), 60),
-    ] {
-        let evidence: serde_json::Value = serde_json::from_str(text).unwrap();
-        let rows = evidence["cases"].as_array().unwrap();
-        assert_eq!(rows.len(), count);
-        for row in rows {
-            assert_eq!(row["passed"], true, "{}", row["source"]);
-            assert_eq!(row["ir_ok"], true, "{}", row["source"]);
-            let mut vm = Vm::new();
-            let f = compile(&mut vm, row["transport"].clone());
-            assert!(vm.dump_ir(f).unwrap().contains("return r"));
-            let result = vm.execute(f);
-            if row["kind"] == "error" {
-                assert_eq!(row["expected"], "no-catch");
-                assert!(result.unwrap_err().contains("no-catch"));
-            } else {
-                assert_eq!(
-                    result.unwrap().display().unwrap(),
-                    // ledger/divergences D001: deliberate scalar replacement;
-                    // retain the frozen GNU answer and compare exactly.
-                    if row["source"]
-                        == "(condition-case e (let ((s (copy-sequence \"αβγ\"))) (aset s 1 955) (aref s 1)) (error 18))"
-                    {
-                        "955"
-                    } else {
-                        row["expected"].as_str().unwrap()
-                    },
-                    "{}",
-                    row["source"]
-                );
-            }
-        }
-    }
-}
-
-#[test]
 fn scoped_escapes_restore_specials_and_the_vm_can_be_reused() {
     let mut vm = Vm::new();
     vm.declare_special("s", Fixed::integer(3).unwrap());

@@ -109,6 +109,12 @@ class Bars(unittest.TestCase):
         self.assertEqual((row['status'], row['unbarred']), ('PASS', [('font_identities', 6000)]))
         self.assertIn('typed · font_identities 6000, no bar yet', r.table([row]))
 
+    def test_without_a_bars_file_every_figure_is_reported(self):
+        self.assertEqual(r.stages.read_bars(None, False), {})
+        row = r.verdict(TYPED, self.text, 2, r.stages.read_bars(None, False))
+        self.assertEqual((row['status'], row['off']), ('PASS', []))
+        self.assertEqual({name for name, _ in row['unbarred']}, set(row['figures']))
+
     def test_a_refused_measurement_fails_and_has_no_figures(self):
         row = r.verdict(TYPED, stderr(frame()), 2, {'typed': self.bars})
         self.assertEqual((row['status'], row['reason'], 'figures' in row), ('FAIL', '1 scene frames for 2 steps', False))

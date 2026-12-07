@@ -1,5 +1,4 @@
-//! GNU list-walking and signal-data semantics for the bulk-verified core
-//! primitives (`tools/primh/bulk/core.corpus.json`, `tests/bulk_core.rs`).
+//! GNU list-walking and signal-data semantics for the core primitives.
 //!
 //! The legacy primitives return text errors and `data.rs` maps those to a
 //! condition on the cold path by re-deriving GNU's data from the arguments

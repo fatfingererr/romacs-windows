@@ -116,8 +116,8 @@ romacs-grammars = { path = "../romacs-grammars" }
 trybuild = "1.0"
 # The derive the compile-fail proofs of the snapshot contract use, which names this crate.
 romacs-snapshot = { path = "../romacs-snapshot" }
-# Test sources made when the tests build: the `all` target's module list
-# (tests/all/main.rs) and the primh and varh replay harnesses.
+# Test sources made when the tests build: the module lists of the `all`
+# (tests/all/main.rs) and `gnu` targets.
 romacs-vm-test-build = { path = "../romacs-vm-test-build" }
 tempfile.workspace = true
 

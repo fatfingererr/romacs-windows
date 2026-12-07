@@ -162,11 +162,8 @@ class StressProtocol(unittest.TestCase):
 class BuildAndRun(unittest.TestCase):
     def setUp(self):
         def source(*args, **kwargs):
-            if args[-2:] == ('tools/lib/test_modules.py', 'modules'):
-                return self.modules
-            self.assertEqual(args[-1], 'source')
-            self.assertTrue(args[-2].endswith('/test/gnu/tools/gate_vacuity.py'))
-            return b'{}'
+            self.assertEqual(args[-2:], ('tools/lib/test_modules.py', 'modules'))
+            return self.modules
         self.modules = b''
         self.enterContext(mock.patch.object(gate, 'out', side_effect=source))
 
@@ -326,28 +323,6 @@ class BuildAndRun(unittest.TestCase):
             with self.subTest(rc=rc, log=log):
                 result, _ = self.run_protocol(records, rc=rc, log=log)
                 self.assertIsNone(result)
-
-    def test_tests_are_told_where_to_leave_notices_and_evidence_and_stale_ones_are_dropped(self):
-        root = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
-        (root / gate.NOTICES).write_text('left over from an earlier run\n')
-        (root / gate.EVIDENCE).write_text('parity-ratchet: PASS from an earlier run\n')
-        envs = []
-        def popen(argv, **kw):
-            envs.append(kw['env'])
-            kw['stdout'].write(json.dumps(dict(type='test', event='ok', name='pkg::bin$probe')) + '\n')
-            kw['stderr'].write('Summary [fixture] complete\n')
-            return mock.Mock(wait=mock.Mock(return_value=0))
-        with mock.patch.multiple(gate, SHORT=root / 'ng', sh=metadata_command, cargo_flags=lambda s: []), \
-             mock.patch.object(gate.subprocess, 'call', listed_binaries), \
-             mock.patch.object(gate.subprocess, 'Popen', popen), contextlib.redirect_stdout(io.StringIO()):
-            gate.build_and_run(root, root, 'all()', {'vm2': 1, 'display': 1}, True, time.monotonic(), {})
-        self.assertTrue(envs)
-        self.assertEqual({e.get('ROMACS_GATE_NOTICES') for e in envs}, {str(root / gate.NOTICES)})
-        self.assertEqual({e.get('ROMACS_GATE_EVIDENCE') for e in envs}, {str(root / gate.EVIDENCE)})
-        self.assertEqual({e.get('ROMACS_VACUITY_RECEIPT') for e in envs}, {str(root / 'VACUITY-VERDICT.json')})
-        self.assertEqual({e.get('ROMACS_MEMBER_EVIDENCE') for e in envs}, {str(root / 'MEMBER-EVIDENCE.json')})
-        self.assertFalse((root / gate.NOTICES).exists())
-        self.assertFalse((root / gate.EVIDENCE).exists())
 
     def test_failed_and_timeout_outcomes_are_complete_but_not_green(self):
         for event in ('failed', 'timeout'):
@@ -885,8 +860,6 @@ class Receipts(unittest.TestCase):
             self.assertEqual(repeat, getattr(self, "repeat", 1))
             suites.update(FIXTURE_SUITES)
             self.captured.append((src / 'f.rs').read_text())
-            if getattr(self, 'notice', None):
-                (run_dir / gate.NOTICES).write_text(self.notice)
             failed = []
             if run:
                 for suite, events in self.events.items():
@@ -1092,18 +1065,6 @@ sys.exit(g['main']())
             self.assertEqual(self.submit('focused', 'test(absent)', '--repeat', '2'), 1)
         self.assertIn('no tests matched the filter', output.getvalue())
         self.assertNotIn('a suite did not finish', output.getvalue())
-
-    def test_a_notice_from_a_passing_test_is_printed_on_green_and_red(self):
-        for events, rc, word in ((['ok'], 0, 'GREEN'), (['failed'], 1, 'RED')):
-            with self.subTest(word=word):
-                self.events = {'vm2': events, 'display': ['ok']}
-                self.notice = 'parity-ratchet: UNCONFIRMED gnu:x: 1 floor member(s) lost; counted\n\n'
-                output = io.StringIO()
-                with contextlib.redirect_stdout(output):
-                    self.assertEqual(self.submit(), rc)
-                self.assertIn(f'gate: {word}', output.getvalue())
-                self.assertEqual([l for l in output.getvalue().splitlines() if 'NOTICE' in l],
-                                 ['gate: NOTICE parity-ratchet: UNCONFIRMED gnu:x: 1 floor member(s) lost; counted'])
 
     def test_failed_body_receipt_is_complete_red_and_never_reusable(self):
         self.events = {'vm2': ['failed'], 'display': ['ok']}

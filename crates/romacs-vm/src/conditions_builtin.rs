@@ -1,5 +1,4 @@
 //! Native GNU 32.0.50 -Q catalog, before loading json.el.
-//! See evidence/conditions-catalog.json and tools/control_oracle.py.
 pub(super) const BUILTINS: &[(&str, &[&str], &str)] = &[
     (
         "args-out-of-range",

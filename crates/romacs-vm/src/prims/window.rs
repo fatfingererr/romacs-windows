@@ -1,6 +1,6 @@
 //! The window primitives GNU's own `window.el` reaches when it drives the
 //! window journey (C-x 2, C-x 3, C-x o, C-x 1, C-x 0), measured by advising
-//! every C DEFUN on the pinned GNU (`tools/primh/window-specs/MEASURED.md`).
+//! every C DEFUN on the pinned GNU.
 //! Each is a `DEFUN` at the pin, `gnu-emacs-ref` 45b0f7699df: window.c, frame.c,
 //! and minibuf.c `active-minibuffer-window`.
 //!

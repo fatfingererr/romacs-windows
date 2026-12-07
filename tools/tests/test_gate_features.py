@@ -159,7 +159,6 @@ class GateFixture(unittest.TestCase):
         self.write('vm/tests/default.rs', '#[test] fn default_test() {}\n')
         self.write('vm/tests/sibling.rs', '#[test] fn unwanted_binary() { panic!("sibling ran"); }\n')
         self.write('tools/lib/test_modules.py', 'print("romacs-vm folded")\n')
-        self.write('test/gnu/tools/gate_vacuity.py', 'print("{}")\n')
         self.write('tools/lib/feature_tests.txt',
                    'romacs-vm/l1 romacs-vm::substrate # feature-only cases\n'
                    'romacs-vm/l1 romacs-vm::sibling # sibling target\n')

@@ -357,7 +357,6 @@ class NativeCatchAudit(unittest.TestCase):
                 patch.object(run, 'ScratchTree', return_value=contextlib.nullcontext()), \
                 patch.object(run, 'extract', return_value={'forms': []}), \
                 patch.object(run, 'load_ledger', return_value={}), \
-                patch.object(run, 'load_member_evidence', return_value={}), \
                 patch.object(run, 'run_romacs', return_value=self.vm_run):
             with self.assertRaisesRegex(run.Refusal, 'incomplete pinned GNU catch audit'):
                 run.cmd_run(args)
@@ -766,17 +765,6 @@ class EndToEnd(unittest.TestCase):
             with contextlib.redirect_stderr(said):
                 status = run.main(['run', 'src/fns-tests.el', '--bin', BIN, '--out', tmp, '--jobs', '1'])
             sys.stderr.write(said.getvalue())
-            if not (os.environ.get('ROMACS_VACUITY_RECEIPT') or os.environ.get('ROMACS_MEMBER_EVIDENCE')):
-                # Only tools/gate makes the run-local subject evidence a run
-                # measures against (SUBJECT-VACUITY.md).  Without it the run
-                # must refuse for that reason alone and measure nothing.
-                self.assertEqual(status, 3, 'a run without subject evidence was not refused')
-                self.assertIn('subject evidence refused: run-local evidence required', said.getvalue(),
-                              'the run refused for another reason than the missing evidence')
-                self.assertFalse((pathlib.Path(tmp) / 'summary.json').exists(), 'a refused run wrote a summary')
-                print('REFUSED (environment): no run-local subject evidence; tools/gate supplies it, '
-                      'and the end-to-end measurement runs there', file=sys.stderr)
-                return
             if json.loads(run.baseline_path('src/fns-tests.el').read_text())['gnu']['sha256'] != PIN_SHA:
                 # Every committed baseline is distro-recorded until a pinned
                 # re-record: nothing may be measured against it.

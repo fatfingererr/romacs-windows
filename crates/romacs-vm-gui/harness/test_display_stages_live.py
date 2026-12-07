@@ -1,4 +1,5 @@
 """display_stages_live.py's pure parts: steps, figures, refusals, bars and the table."""
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -212,6 +213,32 @@ class Bars(unittest.TestCase):
         text = d.table([d.verdict(PAINTS, self.result, 2, {'typed': self.bars}), d.verdict(IDLE, {'readings': []}, 2, {})])
         self.assertIn('| typed | 0.00M | 0.00M | 0.00M | 7 | 1 | 2 | 0 | 1 | 1 | 1 | PASS |', text)
         self.assertIn('| idle | - | - | - | - | - | - | - | - | - | - | FAIL — 0 readings for 2 steps |', text)
+
+
+class ReadBars(unittest.TestCase):
+    def test_no_bars_file_holds_nothing(self):
+        self.assertEqual(d.read_bars(None, False), {})
+        self.assertEqual(d.read_bars(None, True), {})
+
+    def test_a_given_bars_file_is_held(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'bars.json'
+            self.assertEqual(d.read_bars(path, True), {}, 'a writer starts a new file')
+            with self.assertRaises(FileNotFoundError):
+                d.read_bars(path, False)
+            path.write_text('{"typed": {"layouts": 1}}\n')
+            self.assertEqual(d.read_bars(path, False), {'typed': {'layouts': 1}})
+
+    def test_both_clis_run_without_committed_bars(self):
+        for filename in ('display_stages_live.py', 'render_stages_live.py'):
+            with self.subTest(script=filename), tempfile.TemporaryDirectory() as temp:
+                output = Path(temp) / 'output'
+                subprocess.run([sys.executable, '-B', str(d.HERE / filename), '--binary', str(Path(temp) / 'missing'),
+                                '--output', str(output), '--timeout', '5'],
+                               cwd=d.HERE, env={**os.environ, 'PYTHONPATH': str(d.HERE)}, capture_output=True, text=True)
+                report = json.loads((output / 'report.json').read_text())
+                self.assertIsNone(report['bars'])
+                self.assertNotIn('bars', report.get('error', ''))
 
 
 class BarWriters(unittest.TestCase):

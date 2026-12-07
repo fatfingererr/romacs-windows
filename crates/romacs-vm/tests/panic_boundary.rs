@@ -30,18 +30,13 @@ const SITES: &[(&str, usize, &str)] = &[
     ("crates/romacs-vm/src/twin.rs", 1,
      "a mark twin's forked child: its VM is a copy no other process uses, and it sends the panic as its report and ends (`exit_at_once`)"),
     ("crates/romacs-vm/tests/buffer_lifecycle.rs", 1, "a VM made in the closure, which the unwinding drops"),
-    ("crates/romacs-vm/tests/bulk_core.rs", 1, "validates a corpus, with no VM"),
     ("crates/romacs-vm/tests/gnu_reader.rs", 1, "a test that asserts no panic came"),
     ("crates/romacs-vm/tests/gnutls.rs", 1, "the VM is on the thread the bound gave up on"),
-    ("crates/romacs-vm/tests/support/bulk.rs", 1, "a VM made in the closure, which the unwinding drops"),
     ("crates/romacs-vm/tests/support/owner_lifecycle_table.rs", 2,
      "its import, and a table walk's scene, whose VM is made in the closure, which the unwinding drops"),
     ("crates/romacs-gnu-tests/src/main.rs", 7,
      "its import, and six that each report the panic and exit (`panic_exit`); what goes on after one uses `catching`"),
 ];
-
-/// The primh tests' one form, repeated in each: a declaration, with no VM.
-const VM_FREE: &str = "catch_unwind(|| validate_declaration(";
 
 /// Packages a session's code lives in.
 const SESSION: &[&str] = &["crates/romacs-vm-gui", "crates/romacs-layout"];
@@ -126,7 +121,7 @@ fn sources(root: &Path, packages: &[PathBuf]) -> Vec<(String, String)> {
 fn every_catch_is_named() {
     let root = root();
     let found: BTreeMap<String, usize> = sources(&root, &reaching_packages(&root)).into_iter()
-        .map(|(path, code)| (path, code.replace(VM_FREE, "").matches("catch_unwind").count()))
+        .map(|(path, code)| (path, code.matches("catch_unwind").count()))
         .filter(|&(_, n)| n > 0)
         .collect();
     let listed: BTreeMap<String, usize> = SITES.iter().map(|&(path, n, _)| (path.to_owned(), n)).collect();

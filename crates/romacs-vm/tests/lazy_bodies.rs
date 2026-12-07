@@ -6,8 +6,7 @@
 //! loaded during bootstrap -- forms go through `eval_sub', which leaves an
 //! interpreted closure's body unexpanded and expands each form only when
 //! evaluation reaches it. Every expected value below was produced by GNU
-//! Emacs 32.0.50 (`/usr/bin/emacs -Q --batch`); the transcripts are in
-//! crates/romacs-vm/evidence/lazy-bodies-oracle.txt.
+//! Emacs 32.0.50 (`/usr/bin/emacs -Q --batch`).
 use romacs_vm::Vm;
 use std::path::PathBuf;
 

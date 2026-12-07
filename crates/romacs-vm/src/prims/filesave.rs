@@ -1,6 +1,5 @@
 //! GNU fileio.c save-side filesystem primitives. Native syscalls live behind
 //! Leaf; Lisp handlers return Step::Call so no evaluator runs inside a leaf.
-//! See evidence/filesave/README.md for the supported filename boundary.
 use super::*;
 use crate::host;
 use std::os::unix::fs::MetadataExt;

@@ -361,8 +361,7 @@ The other commands:
 
 `PACKAGE`, `TARGET`, `TEST_NAME`, `NAME`, `BINARY`, `OUTPUT`, `FILE`, and `EXPR` are placeholders.
 Inspect the current commands and relevant tests rather than inventing another
-runner. Census checks require gate-owned subject evidence and can correctly refuse
-standalone Cargo execution without it.
+runner.
 
 ## Test cost and evidence
 
@@ -371,7 +370,7 @@ standalone Cargo execution without it.
   make cold startup slower and trigger timeouts.
 - Keep display tests serial unless another configuration has been qualified.
 - Before launching a broad check, know its selection and approximate cost. The GNU
-  ratchet currently creates fresh VMs and repeats source bootstrap for each file;
+  suite run creates fresh VMs and repeats source bootstrap for each file;
   the full corpus is an acceptance check, not an edit loop.
 - Investigate unexpectedly slow checks by separating build, bootstrap, and body
   execution. Measure before increasing deadlines or adding caching or worker

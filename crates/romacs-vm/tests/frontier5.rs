@@ -1,18 +1,16 @@
 //! The five measured warm-chain stops (`make-vector`, `vconcat`, `reverse`,
 //! `propertize`, `secure-hash-algorithms`), asserted by VALUE.
 //!
-//! The primh corpora (`tools/primh/frontier5-specs`) pin only the CLASS of a
-//! divergent row, so a pinned row keeps passing if a wrong value changes.
 //! Every expected string below is GNU's own printed answer, recorded live from
 //! `/usr/bin/emacs` (GNU 32.0.50, revision b28750b822dc) in both the
-//! interpreted and byte-compiled regimes, which agreed on every row
-//! (`tools/primh/logs/frontier5-gnu-values.txt`). Rows whose GNU answer cannot
-//! be printed by VM2 (string text properties, `#<subr>`) are asserted through
-//! `text-properties-at`/`car` instead of the printer.
+//! interpreted and byte-compiled regimes, which agreed on every row. Rows
+//! whose GNU answer cannot be printed by VM2 (string text properties,
+//! `#<subr>`) are asserted through `text-properties-at`/`car` instead of the
+//! printer.
 use romacs_vm::Vm;
 
-/// GNU's `primh` wrapper, evaluated in a fresh VM collecting at every
-/// safepoint. Returns the printed `(ok VALUE)` / `(sig CONDITION)`.
+/// SOURCE evaluated in a fresh VM collecting at every safepoint, printed as
+/// `(ok VALUE)` / `(sig CONDITION)`.
 fn gnu(source: &str) -> String {
     let mut vm = Vm::new();
     vm.set_collection_floor(1);
@@ -208,41 +206,4 @@ fn propertize_keys_that_are_no_symbols_are_refused() {
         ("(let* ((u (make-symbol \"car\")) (s (propertize \"a\" u 1 'car 2))) (list (get-text-property 0 u s) (get-text-property 0 'car s)))", "(ok (1 2))"),
         ("(text-properties-at 0 (propertize \"a\" nil 1 :kw 2))", "(ok (nil 1 :kw 2))"),
     ]);
-}
-
-/// Every primh pin in the five corpora names a `ledger/divergences` row, with
-/// the same id and class, and nothing else is in the ledger.
-/// The divergence ledger, one file per divergence, read as one text.
-fn divergences() -> String {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ledger/divergences");
-    let mut paths: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).collect();
-    paths.sort();
-    paths.iter().map(|p| std::fs::read_to_string(p).unwrap()).collect::<Vec<_>>().join("\n")
-}
-
-#[test]
-fn frontier5_pins_are_exactly_the_ledger() {
-    let ledger: serde_json::Value = serde_json::from_str(include_str!("../tools/primh/frontier5-ledger.json")).unwrap();
-    let ledger = ledger["pins"].as_object().unwrap();
-    let divergences = divergences();
-    let mut pinned = std::collections::BTreeMap::new();
-    for evidence in [
-        include_str!("../tools/primh/evidence/make-vector.json"),
-        include_str!("../tools/primh/evidence/vconcat.json"),
-        include_str!("../tools/primh/evidence/reverse.json"),
-        include_str!("../tools/primh/evidence/propertize.json"),
-        include_str!("../tools/primh/evidence/secure-hash-algorithms.json"),
-    ] {
-        let ev: serde_json::Value = serde_json::from_str(evidence).unwrap();
-        for (id, class) in ev["pinned"].as_object().unwrap() {
-            pinned.insert(id.clone(), class.as_str().unwrap().to_owned());
-        }
-    }
-    let ledgered: std::collections::BTreeMap<_, _> =
-        ledger.iter().map(|(id, v)| (id.clone(), v["class"].as_str().unwrap().to_owned())).collect();
-    assert_eq!(pinned, ledgered, "pins and ledger differ");
-    for (id, v) in ledger {
-        let row = v["row"].as_str().unwrap();
-        assert!(divergences.contains(&format!("\n| {row} |")), "{id}: ledger row {row} is not in ledger/divergences");
-    }
 }

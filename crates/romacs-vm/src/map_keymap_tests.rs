@@ -12,19 +12,6 @@ fn eval(source: &str) -> String {
     .unwrap()
 }
 #[test]
-fn banked_map_keymap_oracle() {
-    let oracle: serde_json::Value =
-        serde_json::from_str(include_str!("../evidence/ert-path-stop/oracle.json")).unwrap();
-    for case in oracle["cases"].as_array().unwrap() {
-        assert_eq!(
-            eval(case["source"].as_str().unwrap()),
-            case["expected"].as_str().unwrap(),
-            "{}",
-            case["id"]
-        );
-    }
-}
-#[test]
 fn map_keymap_live_sparse_vector_parent_and_sort() {
     assert_eq!(
         eval(

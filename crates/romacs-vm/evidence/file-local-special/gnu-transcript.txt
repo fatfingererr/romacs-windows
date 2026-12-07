@@ -1,3 +1,0 @@
-;; GNU Emacs 32.0.50 sha256 20a94ee7abc04960e3296deead030a37866d1d1e1522f3efd818838af7fffbe4
-Loading <recording-home>/.hermes/cache/scratch/romacs/fdv/crates/romacs-vm2/evidence/file-local-special/fln.el (source)...
-((unbound 2 3 4 5 nil) (unbound 7 unbound) unbound 8)

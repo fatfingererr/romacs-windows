@@ -56,7 +56,7 @@ CASES = {
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--binary", default=str(ROOT / "target/debug/romacs-vm"))
-    parser.add_argument("--evidence", default=str(ROOT / "evidence/lang-known-answers.json"))
+    parser.add_argument("--evidence", help="also write the cases to this JSON file")
     args = parser.parse_args()
     version = subprocess.check_output([GNU, "-Q", "--batch", "--eval", "(princ emacs-version)"], text=True)
     if version != "32.0.50":
@@ -78,7 +78,8 @@ def main():
                 actual=got, error=result.stderr.decode(), passed=passed,
                 ir_ok=ir.returncode == 0, ir=ir.stdout.decode()))
     out = {"gnu": GNU, "version": version, "cases": rows}
-    Path(args.evidence).write_text(json.dumps(out, indent=2) + "\n")
+    if args.evidence:
+        Path(args.evidence).write_text(json.dumps(out, indent=2) + "\n")
     failures = [r for r in rows if not r["passed"] or not r["ir_ok"]]
     for r in failures:
         print(json.dumps(r))

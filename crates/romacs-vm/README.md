@@ -144,19 +144,11 @@ concurrent mutator heap. The lexical-only language policy remains in effect.
 
 ## Oracle fixture portability
 
-`evidence/` contains maintained test inputs and GNU observations, not a directory
-of current performance claims. Store new run logs and timing reports under
-`target/evidence/`. Do not put disposable reports beside fixture files.
+`tests/fixtures/` contains maintained test inputs and GNU observations, not a
+directory of current performance claims. Store new run logs and timing reports
+under `target/evidence/`. Do not put disposable reports beside fixture files.
 
 Recording executable paths and diagnostic home prefixes are redacted as
 `<recording-path-redacted>` and `<recording-home>`; executable hashes, GNU
-revisions, forms, outputs, conditions and divergence pins remain authoritative.
-These placeholders are descriptive metadata, not executable paths.
-
-`evidence/locate-file-gnu.json` uses `<fixture-root>` for the test-owned root in
-`tests/locate_file.rs`: directories `first`, `second`, `first/directory.el`;
-files `first/library.el`, `first/library.elc`, `second/library.elc`, `first/plain`;
-`default-directory` is the absolute root plus `/first/`. Expand the marker to a
-fresh temporary root when reproducing the forms. All nine GNU cases were checked
-again against that layout before normalizing only the common root. The explicit
-`first/./plain` spelling and suffix/search-order outcomes are preserved.
+revisions, forms, outputs and conditions remain authoritative. These
+placeholders are descriptive metadata, not executable paths.

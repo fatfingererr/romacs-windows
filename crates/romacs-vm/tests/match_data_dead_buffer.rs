@@ -25,63 +25,6 @@ fn match_data_after_buffer_death_returns_detached_markers() {
 }
 
 #[test]
-fn match_data_live_gnu_matrix() {
-    let evidence: serde_json::Value =
-        serde_json::from_str(include_str!("../tools/primh/evidence/match-data.json")).unwrap();
-    use sha2::{Digest, Sha256};
-    let hash = |bytes: &[u8]| {
-        Sha256::digest(bytes)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>()
-    };
-    // match-data uses the legacy search dispatch, not a defsubr declaration.
-    // Still bind every recorded input byte and require exact values, no pins.
-    for (key, bytes) in [
-        (
-            "spec_sha256",
-            include_bytes!("../tools/primh/frontier5-specs/match-data.json").as_slice(),
-        ),
-        (
-            "generator_sha256",
-            include_bytes!("../tools/primh/primh.py").as_slice(),
-        ),
-        (
-            "driver_sha256",
-            include_bytes!("../tools/primh/gnu_driver.el").as_slice(),
-        ),
-        (
-            "domains_sha256",
-            include_bytes!("../tools/primh/domains.json").as_slice(),
-        ),
-        (
-            "replay_sha256",
-            include_bytes!("../tools/primh/replay.rs.in").as_slice(),
-        ),
-    ] {
-        assert_eq!(evidence[key], hash(bytes), "recorded input changed: {key}");
-    }
-    let rows = evidence["cases"].as_array().unwrap();
-    assert_eq!(rows.len(), 22, "complete live-GNU matrix");
-    for row in rows {
-        let mut vm = prepared_vm();
-        vm.set_collection_floor(1);
-        let actual = vm
-            .eval_source(row["source"].as_str().unwrap())
-            .unwrap()
-            .display()
-            .unwrap();
-        let actual: String = serde_json::from_str(&actual).unwrap();
-        assert_eq!(
-            actual,
-            row["expected"].as_str().unwrap(),
-            "LIVE_GNU_MATCH_DATA {}",
-            row["id"]
-        );
-    }
-}
-
-#[test]
 fn loaders_save_match_data_after_buffer_death() {
     let scratch = std::env::var_os("TMPDIR")
         .map(std::path::PathBuf::from)

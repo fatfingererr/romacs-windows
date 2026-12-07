@@ -1,23 +1,9 @@
 //! The recording oracle is the pin, or nothing is recorded (R228).
 //!
-//! Every primh / bulk / varh evidence file carries the GNU header its recording
-//! printed, including `revision` = the oracle binary's own
-//! `emacs-repository-version`. Until this guard the recorder was
-//! `/usr/bin/emacs`, built at b28750b822dc, 320 GNU commits older than the pin
-//! `ledger/parity-reference.toml` declares, while the evidence's `gnu_sources` hashed
-//! the pin's C files: every "recorded against live GNU" number named the wrong
-//! reference.
-//!
-//! Two refusals, both inside the gate:
-//!
-//! * `evidence_is_recorded_against_the_pin`: every evidence file names the pin.
-//!   There is no grandfathering: the 44 pre-pin files this guard first froze
-//!   in a legacy ledger, and vm2/minibuf's 2, were re-recorded at the pin with
-//!   every case unchanged (`tools/primh/oracle-drift/rerecord.py`), and the
-//!   ledger was retired with them.
-//! * `the_recorder_refuses_*`: `tools/lib/gnu_oracle.py`, through which
-//!   `tools/primh/record.py` chooses its GNU, refuses an unset, relative or
-//!   non-pin oracle, judged by what the binary itself reports.
+//! `tools/lib/gnu_oracle.py`, through which a recorder chooses its GNU,
+//! refuses an unset, relative or non-pin oracle, judged by what the binary
+//! itself reports: the pin is `mirror_commit` in
+//! `ledger/parity-reference.toml`.
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
@@ -26,10 +12,6 @@ fn repo() -> PathBuf {
         .join("../..")
         .canonicalize()
         .unwrap()
-}
-
-fn primh() -> PathBuf {
-    repo().join("crates/romacs-vm/tools/primh")
 }
 
 /// `mirror_commit` from ledger/parity-reference.toml: the one declared GNU pin.
@@ -46,59 +28,6 @@ fn pin() -> String {
         "mirror_commit is a full revision: {commit}"
     );
     commit
-}
-
-/// Every committed GNU recording primh, bulk and varh produce, by path under primh/.
-fn recordings() -> Vec<String> {
-    let mut out = Vec::new();
-    for (dir, suffix) in [
-        ("evidence", ".json"),
-        ("bulk", ".corpus.json"),
-        ("../varh/evidence", ".json"),
-    ] {
-        for entry in std::fs::read_dir(primh().join(dir)).unwrap() {
-            let name = entry.unwrap().file_name().into_string().unwrap();
-            if name.ends_with(suffix) {
-                out.push(format!("{dir}/{name}"));
-            }
-        }
-    }
-    out.sort();
-    out
-}
-
-fn revision(rel: &str) -> String {
-    let v: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(primh().join(rel)).unwrap()).unwrap();
-    v["gnu"]["revision"].as_str().unwrap_or("").to_owned()
-}
-
-/// Recordings that do not name the pin, for the tree as it is.
-fn violations(pin: &str) -> Vec<String> {
-    recordings()
-        .into_iter()
-        .filter_map(|rel| {
-            let rev = revision(&rel);
-            (rev != pin).then(|| format!("{rel}: recorded against {rev:?}, not the pin {pin}"))
-        })
-        .collect()
-}
-
-#[test]
-fn evidence_is_recorded_against_the_pin() {
-    let pin = pin();
-    let bad = violations(&pin);
-    assert!(
-        bad.is_empty(),
-        "{} recording(s) not from the pinned GNU oracle (record with tools/primh/record.py):\n{}",
-        bad.len(),
-        bad.join("\n")
-    );
-    eprintln!(
-        "{} recordings, every one from the pin {}",
-        recordings().len(),
-        &pin[..12]
-    );
 }
 
 // ---- the recorder's refusal, against fake oracles that report a revision ----

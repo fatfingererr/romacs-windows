@@ -84,7 +84,7 @@ python3 -B test/gnu/run.py run --harness real --bootstrap ert \
 1. GNU's reader splits the file into top-level forms (`tools/extract-forms.el`).
 2. The adapter (`crates/romacs-gnu-tests/`, binary `romacs-gnu-ert`) starts ONE fresh VM2 per
    file, installs VM2's prelude, loads the loadup bootstrap chain as far as it
-   reaches (the WARM census chain), loads the harness, evaluates every form
+   reaches, loads the harness, evaluates every form
    with `Vm::eval_source` (one failing form does not hide the rest), then runs
    each registered test and streams one JSON line per event.
 3. `run.py` compares against GNU's verdicts recorded with real ERT
@@ -93,7 +93,7 @@ python3 -B test/gnu/run.py run --harness real --bootstrap ert \
 
 ## The harness is REDUCED, and says so
 
-The default run and the parity ratchet use the reduced harness.
+The default run uses the reduced harness.
 `harness/romacs-mini-ert.el` is a small stand-in for the part of ERT a test
 file touches (`ert-deftest`, `should`, `should-not`, `should-error`,
 `skip-unless`, `skip-when`, `ert-skip`, `ert-fail`, `ert-info`). Every summary
@@ -126,66 +126,21 @@ test now passes refuses it too. There is no skip flag.
 and `tests/mutants.py`, which removes each protection in turn and requires the
 targeted test to fail.
 
-## The parity ratchet
+## Which passes count
 
-The suite's passes are floors (`ledger/parity-ratchet.json` at the repo root,
-`tools/lib/parity_ratchet.py`): per file, the exact deftests that pass. The gate
-runs the whole suite in shards (`crates/romacs-gnu-tests/tests/parity_ratchet.rs`), and
-the WARM and COLD Lisp census beside it (`crates/romacs-vm/tests/
-parity_ratchet.rs`). A lost floor member fails and names the test. Gains pass
-on lanes. The trunk recorder requires gains to pass every run in their
-harness. It keeps a recorded pass if any run confirms it or the file aborts.
-More than five unstable reduced-harness passes, incomparable runs or disagreeing
-censuses prevent publication. The recorder saves proof of unstable tests and
-each file abort under `~/.cache/romacs/parity-proofs/`, including on refusal.
-Use `--proof PATH` to choose a separate path outside the checkout. A run that measured nothing is red. The recorder refuses
-losses from a protected floor unless given `--lower UNIT --because`.
-`tools/check-derived` checks the recorded floors for losses.
-Quick local check: `python3 tools/lib/parity_ratchet.py check --tier fast`.
-
-## The honest ratchet (schema 2)
-
-A reduced-harness pass is not evidence until something shows it can fail.
-`record` therefore stores, per passing member, a CLASS derived from
-the run-local `MEMBER-EVIDENCE.json` and from what the measurement saw.
-`tools/import-vacuity-evidence.py` generates it beside `VACUITY-VERDICT.json`
-outside the source tree; `tools/gate` provides both paths to tests. Standalone
-measurements set `ROMACS_VACUITY_RECEIPT` to the receipt, with the member file as
-its sibling. Neither output is tracked. `member-evidence-policy.json` retains
-the historical member names, classes and methods only; it contains no run
-observations or provenance. The one sealed subject is regenerated from the
-source-bound receipt.
-`load_ratchet` and runtime `verify` re-derive every class and refuse a hand edit.
-Static `verify --candidate` checks floor policy without replaying runtime evidence.
-
-| Class | Protected (loss FAILS) | Counted | In the vacuous budget |
-|---|---|---|---|
-| GENUINE | yes | only if its file loaded with no failed top-level form | no |
-| UNPROBEABLE (no or stale evidence) | yes | never | no |
-| VACUOUS, WRONG-ERROR, WRONG-ERROR-DATA, HARNESS-SELF | no | never | yes |
-
-- The **vacuous budget** may only decrease. A budget member that stops
-  passing is `PROGRESS` (exit 3: record it), never a floor loss. A member
-  enters the budget only through a deliberate `--lower` that moves it out of the
-  protected floor in the same step.
-- **Vacuous-pass rule** (run.py): the adapter loads
+- **Vacuous-pass rule**: the adapter loads
   `harness/romacs-mini-ert-audit.el` and reports each `should-error`
   satisfied by `void-function`, `void-variable` or `invalid-function` that the
   test did not ask for. Unless pinned GNU caught the same condition, the row
   is `failed`, category `vacuous-pass`. A pass with no audit is
   `unaudited-pass`, also not counted.
-- **Pinned baselines only** (run.py, fail-closed): a baseline whose
+- **Pinned baselines only** (fail-closed): a baseline whose
   `gnu.sha256` is not `ledger/parity-reference.toml` `executable_sha256` is refused,
   naming the file and both hashes. Every baseline committed before this
   check was recorded by `/usr/bin/emacs-32.0.50`; re-recording them is a
   separate, deliberate act:
   `ROMACS_GNU_ORACLE=<pinned emacs> python3 test/gnu/run.py baseline --all --force`.
-- **Two labelled numbers**: `gnu_suite.passed` (REDUCED harness,
-  `reduced_harness` says so) and `gnu_suite.real_ert` (GNU `ert.el`,
-  unmodified). `gnu_suite.honest.counted` is the headline candidate for the
-  reduced harness.
-- Proof: `tools/tests/honest_ratchet_test.py` and `tests/test_run.py` (`Honesty`,
-  end to end).
+- Proof: `tests/test_run.py` (`Honesty`, end to end).
 
 ## Public baseline diagnostics
 

@@ -1,5 +1,4 @@
 //! Live GNU 32.0.50 find-file-name-handler regressions.
-//! Sources/results: evidence/file-name-handler/{oracle.el,recorded-cases.json}.
 //! Wire from lib.rs using #[cfg(test)] mod file_name_handler_tests;
 use super::*;
 

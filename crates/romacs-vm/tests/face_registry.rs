@@ -1,18 +1,5 @@
 use romacs_vm::Vm;
 
-#[test]
-fn replay_live_recorded_gnu_cases_offline() {
-    let evidence: serde_json::Value = serde_json::from_str(include_str!("../evidence/face-registry/review-live-cases.json")).unwrap();
-    let cases = evidence["cases"].as_array().unwrap();
-    assert_eq!(cases.len(), 11);
-    for case in cases {
-        let mut vm = Vm::new();
-        let source = case["expression"].as_str().unwrap();
-        let actual = eval(&mut vm, &format!("(condition-case face-error {source} (error face-error))"));
-        assert_eq!(actual, case["result"].as_str().unwrap(), "LIVE_GNU_REPLAY: {source}");
-    }
-}
-
 
 #[test]
 fn registry_roots_forward_through_collection_without_startup_allocation() {

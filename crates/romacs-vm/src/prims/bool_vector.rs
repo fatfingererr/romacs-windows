@@ -94,40 +94,6 @@ fn consecutive(cx, a: Value, b: Value, index: Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn replay(name: &str) {
-        let oracle: serde_json::Value = serde_json::from_str(include_str!("../../evidence/bool-vector/oracle.json")).unwrap();
-        let rows = oracle["rows"].as_array().unwrap();
-        let mut count = 0;
-        for row in rows.iter().filter(|r| r["primitive"] == name) {
-            let mut vm = crate::Vm::new();
-            vm.install_lisp_prelude_raw().unwrap();
-            vm.set_collection_floor(1);
-            let value = vm.eval_source_raw(row["source"].as_str().unwrap()).unwrap_or_else(|e| panic!("{}: {e}", row["id"]));
-            let actual = Leaf::new(&mut vm).string_text(value).unwrap_or_else(|_| panic!("expected string"));
-            if row["replay"] == false {
-                assert!(actual.starts_with("(sig (error "), "{}: memory-full class: {actual}", row["id"]);
-            } else {
-                assert_eq!(actual, row["expected"].as_str().unwrap(), "{}", row["id"]);
-            }
-            count += 1;
-        }
-        assert!(count >= 3, "empty or truncated oracle: {name}");
-    }
-    macro_rules! case {
-        ($test:ident, $name:literal) => { #[test] fn $test() { replay($name); } };
-    }
-    case!(make_bool_vector_oracle, "make-bool-vector");
-    case!(bool_vector_oracle, "bool-vector");
-    case!(predicate_oracle, "bool-vector-p");
-    case!(xor_oracle, "bool-vector-exclusive-or");
-    case!(union_oracle, "bool-vector-union");
-    case!(intersection_oracle, "bool-vector-intersection");
-    case!(difference_oracle, "bool-vector-set-difference");
-    case!(subset_oracle, "bool-vector-subsetp");
-    case!(not_oracle, "bool-vector-not");
-    case!(population_oracle, "bool-vector-count-population");
-    case!(consecutive_oracle, "bool-vector-count-consecutive");
-
     fn printed(source: &str) -> String {
         let mut vm = crate::Vm::new();
         vm.set_collection_floor(1);

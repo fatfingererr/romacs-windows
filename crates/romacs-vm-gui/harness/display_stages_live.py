@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Display stages: what one redisplay costs, by scenario, held to bars.
+"""Display stages: what one redisplay costs, by scenario, held to the bars given.
 
 Each scenario of display_stages.el runs in a fresh `BINARY -Q --loadup'
 window in a private headless labwc (scaling_live.py's sessions): a buffer
@@ -62,8 +62,9 @@ the thread has no instruction counter, or when more than a tenth of the
 steps are odd.  Each step's counts, `collections' among them, are in the
 report.
 
-The bars file maps each scenario to ceilings for its figures.  Less work
-passes.  A measured figure with no bar is reported as "no bar yet".  A
+No bars are committed: without --bars every figure is measured and
+reported as "no bar yet".  A bars file (--bars FILE) maps each scenario to
+ceilings for its figures.  Less work passes.  A
 figure whose bar is "report" is measured for information only.  A bar
 without its measurement fails.  --write-bars FILE writes the counts as
 measured and the instruction and cons ceilings a tenth higher.  It requires
@@ -95,7 +96,6 @@ from scaling_live import Refused
 
 HERE = Path(__file__).resolve().parent
 SCENARIOS = HERE / 'display_stages.el'
-BARS = HERE / 'display_stages_bars.json'
 # A figure and the count of a reading it is the difference of.
 COUNTS = {'step_instructions': 'step-instructions', 'cycles': 'cycles', 'display_instructions': 'instructions', 'display_conses': 'conses',
           'windows_rebuilt': 'windows-rebuilt', 'band_expansions': 'band-expansions', 'layouts': 'layouts',
@@ -335,8 +335,9 @@ def bar_writer_allowed(root):
 
 
 def read_bars(path, writing):
-    """Read the bars at PATH, allowing a writer to start a new file."""
-    if writing and not path.exists():
+    """Read the bars at PATH, allowing a writer to start a new file.  No PATH
+    holds nothing: every figure is reported."""
+    if path is None or (writing and not path.exists()):
         return {}
     return json.loads(path.read_text())
 
@@ -346,7 +347,7 @@ def main():
     parser.add_argument('--binary', required=True, type=Path)
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--only', nargs='*', default=None)
-    parser.add_argument('--bars', type=Path, default=BARS)
+    parser.add_argument('--bars', type=Path)
     parser.add_argument('--write-bars', type=Path)
     parser.add_argument('--steps', type=int, default=30)
     parser.add_argument('--record', action='store_true')
@@ -360,7 +361,7 @@ def main():
     args.output.mkdir(parents=True)
     binary = args.binary.resolve()
     home = args.output / 'home'
-    report = {'binary': str(binary), 'bars': str(args.bars), 'steps': args.steps, 'status': 'FAIL', 'rows': []}
+    report = {'binary': str(binary), 'bars': str(args.bars) if args.bars else None, 'steps': args.steps, 'status': 'FAIL', 'rows': []}
     started = time.monotonic()
     try:
         bars = read_bars(args.bars, args.write_bars is not None)

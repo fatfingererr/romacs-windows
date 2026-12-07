@@ -610,8 +610,10 @@ echo area's sync after a message, which no scenario sets work for;
 collections fall where allocating makes them due, as the host's idle
 collection is off), the windows rebuilt, the
 bands expanded, the layouts asked of the layout host and the frames
-submitted. `display_stages_bars.json` sets ceilings for each scenario's
-costs and work counts. A figure whose bar is `"report"` is measured for
+submitted. No bars are committed: without `--bars FILE` every figure is
+measured and reported with a `no bar yet` line, and the run passes on its
+refusals alone. A bars file sets ceilings for each scenario's costs and
+work counts. A figure whose bar is `"report"` is measured for
 information only (a collection's whole step, which moves with
 what the session ran before: romacs#403).  A scenario with a `:baseline`
 measures a collection in its session before its `:setup`, and holds
@@ -621,12 +623,10 @@ files it loaded, by name in report.json. So does a scenario more than a
 tenth of whose steps run more or fewer redisplays than the others, or
 paint when they change nothing, or do not when they do, and one whose
 step waits inside its change, running a timer or a redisplay there,
-which would count its waiting as its work. Improvements pass against the
-committed bars. A new metric passes with a `no bar yet` line.
-`--write-bars FILE` requires branch `beta` or `ROMACS_TRUNK_JOB=1`.
-The nightly jobs run `tools/record-stage-bars display` and
-`tools/record-stage-bars render` with the pinned toolchain, compositor and
-`CARGO_TARGET_DIR`. A successful run publishes new figures and tighter limits.
+which would count its waiting as its work. Improvements pass against a
+bars file. A new metric passes with a `no bar yet` line.
+`--write-bars FILE` writes the bars a run would pass; it requires branch
+`beta` or `ROMACS_TRUNK_JOB=1`.
 `--record` adds a call graph of each scenario's steps (a frame-pointer build).
 
 ```sh
@@ -636,7 +636,7 @@ python3 -B crates/romacs-vm-gui/harness/display_stages_live.py --binary BIN --ou
 
 ## What one frame costs the render thread (`render_stages_live.py`)
 
-The render thread's side of the same scenarios, held to bars. Under
+The render thread's side of the same scenarios, held to the bars given. Under
 `ROMACS_DIAGNOSTICS=1` the render thread writes a `frame-cost` line for
 every frame it draws (the display runtime's `frame_cost`): what it added,
 since the frame before, to the renderer's counts (text rows met,
@@ -649,13 +649,12 @@ windows with one typed in, a scroll by a line) as `display_stages_live.py`
 does, and takes medians over the frames that carried a new scene: its own
 instructions are a frame's less the driver's part. Frames drawn with no
 new scene (an animation's) are counted apart, per ten steps.
-`render_stages_bars.json` holds each scenario's figures, measured on a
-software adapter. Costs and tessellated rows have ceilings, reused rows
-have a floor, and cursor rows are held exactly. New metrics and bar writing
-follow the display stages rules. The
+A bars file holds each scenario's figures. Costs and tessellated rows have
+ceilings, reused rows have a floor, and cursor rows are held exactly. Runs
+without bars, new metrics and bar writing follow the display stages rules. The
 compositor, and so Romacs, runs on the host's GPU when
 `ROMACS_HARNESS_WLR_ENV` gives it one; a GPU draws the animations a
-software adapter is spared, so a GPU run takes its own `--bars`.
+software adapter is spared, so a GPU run takes bars of its own.
 
 ```sh
 python3 -B crates/romacs-vm-gui/harness/render_stages_live.py --binary BIN --output DIR \

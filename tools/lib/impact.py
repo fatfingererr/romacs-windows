@@ -76,11 +76,6 @@ STRUCTURAL = ('romacs-vm::reentry_sites', 'romacs-vm::compile_boundaries', 'roma
 # is built. tools/dev-check leaves them to tools/gate.
 SLOW_RULES = ('romacs-vm::compile_boundaries', 'romacs-vm::primitive_gc_boundary')
 
-# The tests that refuse to pass without the gate's run-local evidence
-# (ROMACS_GATE_EVIDENCE, prepared by tools/gate for its own run): the parity
-# ratchets. Only the gate runs them; a check of its own leaves them out.
-GATE_ONLY = 'test(/(^|::)parity_ratchet_/)'
-
 NONINCREMENTAL_TESTS = 'tools/lib/nonincremental_tests.txt'
 
 

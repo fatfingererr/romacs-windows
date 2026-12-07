@@ -1,7 +1,6 @@
 //! VM2-AUTOLOAD1: an autoload loads its file (GNU eval.c `Fautoload_do_load`,
 //! `load_with_autoload_queue`, `un_autoload`). Every expected value below is
-//! GNU 32.0.50's, recorded by `evidence/autoload-load/oracle.sh` into
-//! `evidence/autoload-load/gnu-transcript.txt`.
+//! GNU 32.0.50's.
 use romacs_vm::Vm;
 use std::path::PathBuf;
 

@@ -1,7 +1,5 @@
 #!/usr/bin/env python3
 """Additional live GNU oracle probes; all expected answers come from GNU."""
-import sys
-from pathlib import Path
 import check_lang
 
 check_lang.CASES = {
@@ -79,6 +77,4 @@ check_lang.CASES = {
     ],
 }
 if __name__ == '__main__':
-    if '--evidence' not in sys.argv:
-        sys.argv.extend(['--evidence', str(Path(__file__).resolve().parents[1] / 'evidence/s2-known-answers.json')])
     check_lang.main()

@@ -1,8 +1,7 @@
 //! The five measured warm-chain stops, following GNU at the pin
 //! (`gnu-emacs-ref` 45b0f7699df): alloc.c `make-vector`, fns.c `vconcat`,
 //! `reverse` and `secure-hash-algorithms`, editfns.c `propertize`.
-//! Verified by primh (`tools/primh/frontier5-specs`) and by value in
-//! `tests/frontier5.rs`. Every body is a T1 leaf: it reads its arguments into
+//! Verified by value in `tests/frontier5.rs`. Every body is a T1 leaf: it reads its arguments into
 //! owned Rust data and allocates its one result; nothing collects in between.
 use super::*;
 use crate::lstring::char_string;

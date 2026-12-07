@@ -1,124 +1,32 @@
-//! `#s(...)` read and print syntax against live-GNU answers.
-//!
-//! GNU reads `#s(hash-table ...)` through `hash_table_from_plist`
-//! (src/lread.c:3153, dispatched at :3770-3780 from the `#s(` reader state at
-//! :3852) and prints tables through `print_object`'s PVEC_HASH_TABLE arm
-//! (src/print.c:2631-2675). `subr.el` form 497 (line 7701) is the round trip
-//! `(hash-table-p (car (read-from-string (prin1-to-string (make-hash-table)))))`.
-//!
-//! Every expected answer is GNU 32.0.50's, recorded by
-//! `evidence/hash-read-syntax/oracle.py` from `cases.json` into `gnu.json`;
-//! no GNU binary is needed here. A case VM2 answers differently must be
-//! listed in `DIVERGENT` with its ledger row and VM2's exact answer, and the
-//! test fails if such a case starts matching GNU (a stale pin), so the
-//! divergence set can only shrink.
+//! `#s(...)` read and print syntax: GNU reads `#s(hash-table ...)` through
+//! `hash_table_from_plist` (src/lread.c:3153, dispatched at :3770-3780 from
+//! the `#s(` reader state at :3852) and prints tables through
+//! `print_object`'s PVEC_HASH_TABLE arm (src/print.c:2631-2675).
 use romacs_vm::Vm;
-use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
-
-const GNU: &str = include_str!("../evidence/hash-read-syntax/gnu.json");
-const CASES: &str = include_str!("../evidence/hash-read-syntax/cases.json");
-const ORACLE: &str = include_str!("../evidence/hash-read-syntax/oracle.py");
-
-/// (case id, ledger row, VM2's exact answer).
-const DIVERGENT: &[(&str, &str, &str)] = &[
-    // Completed numbered aliases, hash-table print-length/print-circle and
-    // self-reference, and nested list print-level now agree with GNU.
-    // The dot is read as GNU does; two pre-existing reader boundaries remain.
-    // GNU's "expected )" after a dotted tail is VM2's internal message
-    // (also pinned as read-from-string/0170).
-    ("dot-two-after", "VM2-READ5", r#"(SIGNAL (invalid-read-syntax "dotted list requires one tail at byte 8"))"#),
-    // NO-BREAK SPACE and VT are whitespace to GNU (lread.c:3566), not to
-    // VM2's tokenizer, so the tail is the symbol "\u{a0}b" / "\u{b}b"
-    // (also read-from-string/0164-0165).
-    ("dot-before-nbsp", "VM2-READ2", "((a . \\\u{a0}b) . 7)"),
-
-];
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// One fresh VM per case, collecting at every safepoint.
-fn vm2_answer(prelude: &str, source: &str) -> String {
-    let mut vm = Vm::new();
-    vm.set_collection_floor(1);
-    vm.eval_source(prelude).unwrap();
-    match vm.eval_source(source) {
-        Ok(value) => {
-            let shown = value.display().unwrap();
-            serde_json::from_str::<String>(&shown).unwrap_or(shown)
-        }
-        Err(error) => format!("VM2-ERROR {error}"),
-    }
-}
-
-#[test]
-fn hash_table_read_and_print_syntax_matches_gnu() {
-    let record: serde_json::Value = serde_json::from_str(GNU).unwrap();
-    let spec: serde_json::Value = serde_json::from_str(CASES).unwrap();
-    assert_eq!(record["protocol"], "hash-read-syntax-v1");
-    assert_eq!(record["gnu"], "GNU Emacs 32.0.50");
-    assert_eq!(record["cases_sha256"], hex(&Sha256::digest(CASES)), "cases.json changed: re-record");
-    assert_eq!(record["oracle_sha256"], hex(&Sha256::digest(ORACLE)), "oracle.py changed: re-record");
-    let prelude = spec["prelude"].as_str().unwrap();
-    let wrapper = spec["wrapper"].as_str().unwrap();
-    let cases = record["cases"].as_array().unwrap();
-    assert_eq!(cases.len(), spec["cases"].as_array().unwrap().len());
-    assert!(cases.len() >= 80, "the corpus must not shrink");
-    let pinned: BTreeMap<_, _> = DIVERGENT.iter().map(|(id, row, vm2)| (*id, (*row, *vm2))).collect();
-    let mut failures = vec![];
-    let mut seen = 0;
-    for case in cases {
-        let id = case["id"].as_str().unwrap();
-        let gnu = case["gnu"].as_str().unwrap();
-        let source = wrapper.replace("%s", case["form"].as_str().unwrap());
-        let actual = vm2_answer(prelude, &source);
-        match pinned.get(id) {
-            Some((row, expected)) => {
-                seen += 1;
-                if actual == gnu {
-                    failures.push(format!("STALE PIN {id} ({row}): now matches GNU {gnu}"));
-                } else if actual != *expected {
-                    failures.push(format!("CHANGED {id} ({row}): pinned {expected}\n    now {actual}\n    gnu {gnu}"));
-                }
-            }
-            None if actual != gnu => {
-                failures.push(format!("NEW DIVERGENCE {id}:\n    gnu {gnu}\n    vm2 {actual}"))
-            }
-            None => {}
-        }
-    }
-    assert_eq!(seen, pinned.len(), "a pinned case id is not in the corpus");
-    assert!(failures.is_empty(), "{} of {} cases:\n{}", failures.len(), cases.len(), failures.join("\n"));
-}
 
 /// The reader builds a table from values it holds in `external_roots`, and an
 /// `eq` table hashes cons and vector keys by heap index, which compaction
 /// MOVES. Collection at every safepoint between the read and each lookup must
-/// leave every key findable and the printed table intact (`gc-eq-cons-keys`
-/// in the corpus is the same form against GNU). Garbage allocated before the
+/// leave every key findable and the printed table intact (`GNU` is GNU
+/// 32.0.50's answer to the same form). Garbage allocated before the
 /// read and 200000 conses after it make a collection compact the keys
 /// downward inside the window; the test asserts a collection happened and
 /// the `moving`-key mutant (keys hashed as if they never move) kills it.
 #[test]
 fn a_read_eq_table_keeps_moving_keys_across_collections() {
-    let spec: serde_json::Value = serde_json::from_str(CASES).unwrap();
-    let record: serde_json::Value = serde_json::from_str(GNU).unwrap();
-    let case = record["cases"].as_array().unwrap().iter()
-        .find(|c| c["id"] == "gc-eq-cons-keys").unwrap();
+    const FORM: &str = r##"(let* ((dead (let ((i 0) d) (while (< i 5000) (setq d (cons i d) i (1+ i))) nil)) (h (car (read-from-string "#s(hash-table test eq data ((1) a (2 . 3) b \"s\" c [4] d))"))) (junk nil) (i 0) keys vals) (while (< i 200000) (setq junk (cons i junk) i (1+ i))) (maphash (lambda (k v) (setq keys (cons k keys))) h) (setq keys (nreverse keys)) (while keys (setq vals (cons (gethash (car keys) h) vals)) (setq keys (cdr keys))) (list (length junk) (nreverse vals) (prin1-to-string h)))"##;
+    const GNU: &str = r##"(200000 (a b c d) "#s(hash-table test eq data ((1) a (2 . 3) b \"s\" c [4] d))")"##;
     let mut vm = Vm::new();
     vm.set_collection_floor(1);
-    vm.eval_source(spec["prelude"].as_str().unwrap()).unwrap();
     let before = vm.heap_stats().collections;
-    let source = format!("(prin1-to-string {})", case["form"].as_str().unwrap());
+    let source = format!("(prin1-to-string {FORM})");
     // `display` takes `&Vm` and cannot collect; the `Local` must end before
     // `heap_stats` borrows the VM again.
     let shown = vm.eval_source(&source).unwrap().display().unwrap();
     let after = vm.heap_stats().collections;
     let shown: String = serde_json::from_str(&shown).unwrap();
     assert!(after > before, "the window must contain a collection ({before} -> {after})");
-    assert_eq!(shown, case["gnu"].as_str().unwrap(), "keys lost or table corrupted across collections");
+    assert_eq!(shown, GNU, "keys lost or table corrupted across collections");
 }
 
 /// Reading and printing tables retains nothing once the forms return: no

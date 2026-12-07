@@ -548,16 +548,6 @@ def record_baseline(files: list[str], jobs: int, timeout: int, force: bool = Fal
     return 0
 
 
-def load_member_evidence(path: pathlib.Path | None = None) -> dict:
-    """file::test -> verified run-local probe evidence."""
-    sys.path.insert(0, str(HERE / 'tools'))
-    from member_evidence import load
-    try:
-        return load(ROOT, path)
-    except (ValueError, OSError, KeyError, subprocess.CalledProcessError) as error:
-        raise Refusal(3, f'subject evidence refused: {error}') from error
-
-
 _SOURCE_LOCK = threading.Lock()
 
 
@@ -1288,7 +1278,6 @@ def cmd_run(args) -> int:
     for rel in files:
         plans[rel] = extract(rel, scratch)
     ledger = load_ledger(LEDGER, plans)
-    evidence = load_member_evidence()
 
     def one(rel):
         home = scratch / ('home-' + rel.replace('/', '__'))
@@ -1314,7 +1303,7 @@ def cmd_run(args) -> int:
     verify_pin()  # the run cannot have touched the import
     rows, extras = [], []
     for rel in files:
-        r, e = classify_file(rel, baselines[rel], plans[rel], runs[rel], ledger, evidence)
+        r, e = classify_file(rel, baselines[rel], plans[rel], runs[rel], ledger)
         rows += r
         extras += e
     chain = next((e['entries'] for run in runs.values() for e in run['events'] if e.get('event') == 'chain'), None)

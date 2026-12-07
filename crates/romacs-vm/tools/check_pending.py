@@ -4,7 +4,6 @@ This is intentionally NOT a passing-support claim or a replacement for check_lan
 """
 import json
 import subprocess
-from pathlib import Path
 from bench import GNU, ROOT
 
 CASES = {
@@ -48,7 +47,6 @@ def main():
         rows.append(dict(category=category, source=source, transport=json.loads(data), expected=expected,
             actual=result.stdout.strip(), error=result.stderr.strip(), ir=ir.stdout, ir_ok=ir.returncode == 0,
             passed=result.returncode == 0 and result.stdout.strip() == expected and ir.returncode == 0))
-    (ROOT / "evidence/lang-pending.json").write_text(json.dumps(dict(gnu=GNU, version=version, cases=rows), indent=2) + "\n")
     for row in rows:
         print(f"{row['category']}: {'PASS' if row['passed'] else 'UNIMPLEMENTED'} GNU={row['expected']} {row['error']}")
     raise SystemExit(any(not row["passed"] for row in rows))

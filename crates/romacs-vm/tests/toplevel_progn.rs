@@ -18,7 +18,7 @@ fn eager_vm() -> Vm {
 #[test]
 fn toplevel_progn_installs_macro_before_expanding_sibling() {
     let mut vm = eager_vm();
-    let path = source_file("macro.el", include_str!("../evidence/toplevel-progn/macro.el"));
+    let path = source_file("macro.el", include_str!("fixtures/toplevel-progn/macro.el"));
     let result = vm.load_file(&path);
     assert!(result.is_ok(), "TOPLEVEL_MACRO_SEQUENCE: {result:?}");
     assert_eq!(vm.eval_source("tp-result").unwrap().display().unwrap(), "42", "TOPLEVEL_MACRO_VALUE");
@@ -32,7 +32,7 @@ fn macro_generated_progn_installs_function_before_compile_time_sibling() {
     vm.load_file(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../lisp/emacs-lisp/byte-run.el")).unwrap();
     vm.eval_source("(defalias 'internal-macroexpand-for-load (lambda (form _full) form))").unwrap();
     vm.eval_source("(defmacro tp-generated () '(progn (defun tp-constructor () 42) (eval-and-compile (tp-constructor))))").unwrap();
-    let path = source_file("generated.el", include_str!("../evidence/toplevel-progn/generated.el"));
+    let path = source_file("generated.el", include_str!("fixtures/toplevel-progn/generated.el"));
     let result = vm.load_file(&path);
     assert!(result.is_ok(), "TOPLEVEL_GENERATED_SEQUENCE: {result:?}");
     assert_eq!(result.unwrap().display().unwrap(), "42", "TOPLEVEL_GENERATED_VALUE");
@@ -41,10 +41,10 @@ fn macro_generated_progn_installs_function_before_compile_time_sibling() {
 #[test]
 fn eager_prog1_and_prog2_preserve_gnu_expansion_boundaries() {
     for (name, source, expected) in [
-        ("prog1", include_str!("../evidence/toplevel-progn/prog1.el"), "1"),
-        ("prog2-first", include_str!("../evidence/toplevel-progn/prog2-first.el"), "2"),
-        ("prog2-second", include_str!("../evidence/toplevel-progn/prog2-second.el"), "1"),
-        ("lexical", include_str!("../evidence/toplevel-progn/lexical.el"), "19"),
+        ("prog1", include_str!("fixtures/toplevel-progn/prog1.el"), "1"),
+        ("prog2-first", include_str!("fixtures/toplevel-progn/prog2-first.el"), "2"),
+        ("prog2-second", include_str!("fixtures/toplevel-progn/prog2-second.el"), "1"),
+        ("lexical", include_str!("fixtures/toplevel-progn/lexical.el"), "19"),
     ] {
         let mut vm = eager_vm();
         vm.eval_source("(defmacro tp-m () 1)").unwrap();

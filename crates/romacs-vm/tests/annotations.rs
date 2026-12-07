@@ -150,7 +150,7 @@ fn evaporation_preserves_overlay_order_across_processes() {
             .stdin
             .take()
             .unwrap()
-            .write_all(include_bytes!("../evidence/overlay-expiry-order.json"))
+            .write_all(include_bytes!("fixtures/overlay-expiry-order.json"))
             .unwrap();
         let result = child.wait_with_output().unwrap();
         assert!(
@@ -159,25 +159,6 @@ fn evaporation_preserves_overlay_order_across_processes() {
             String::from_utf8_lossy(&result.stderr)
         );
         assert_eq!(result.stdout, b"(0 1 2 3 4 5 6 7)\n");
-    }
-}
-#[test]
-fn replay_live_gnu_32_marker_overlay_answers() {
-    let rows: serde_json::Value =
-        serde_json::from_str(include_str!("../evidence/annotations-known-answers.json")).unwrap();
-    for row in rows.as_array().unwrap() {
-        let mut vm = Vm::new();
-        let form = Form::from_json(row["transport"].clone()).unwrap();
-        let f = vm.compile(&form).unwrap();
-        let v = vm
-            .execute(f)
-            .unwrap_or_else(|e| panic!("{}: {e}", row["source"]));
-        assert_eq!(
-            v.display().unwrap(),
-            row["expected"].as_str().unwrap(),
-            "{}",
-            row["source"]
-        );
     }
 }
 

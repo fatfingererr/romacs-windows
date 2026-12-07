@@ -1,7 +1,6 @@
-//! read-from-minibuffer / read-string (prims/minibuf.rs) beyond the recorded
-//! corpus (tools/primh/minibuf-specs): what the corpus cannot state because it
-//! needs the VM's own collector, or the GNU-recorded facts that must keep
-//! holding under a collection forced in the middle of the prompt.
+//! read-from-minibuffer / read-string (prims/minibuf.rs): what needs the VM's
+//! own collector, or the GNU-recorded facts that must keep holding under a
+//! collection forced in the middle of the prompt.
 //!
 //! Every expected value here was taken from live GNU 32.0.50 in batch with
 //! `executing-kbd-macro' t (ert-x.el `ert-simulate-keys'); the same sources

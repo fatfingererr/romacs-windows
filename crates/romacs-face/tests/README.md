@@ -50,36 +50,4 @@ E0308 error; an unreviewed compile error is not red evidence.
 The old guards cover private theme/attribute storage and generation minting.
 `raw_defface.rs` and `raw_remap.rs` prove that an unchecked Datum cannot be
 passed to those APIs. Other public face-data inputs likewise require the
-checked type, and `FaceRef` is opaque. Mutation replay relaxes each tested
-raw-input signature independently and requires the **test runner** to fail
-with “Expected test case to fail to compile, but it succeeded.”
-
-## Reproducible mutation evidence
-
-`mutants.json` contains exact file preimages/replacements, target tests and
-expected assertion markers. `mutants.py` applies one at a time, demands an
-executed assertion-red (never a crate compile error), restores byte-for-byte
-source snapshots in `finally`, then demands restored-green. Core dumps are
-disabled for the two isolated stack-overflow mutants. Run only in an owned
-worktree with the prepared project environment:
-
-```sh
-python3 crates/romacs-face/tests/mutants.py --apply --logs "${TMPDIR:-/tmp}/face-mutants"
-```
-
-Use `--only M19-default-underline` for one mutant; `--results PATH` writes
-machine-readable results outside the source checkout. Historical replay receipts
-are not versioned; `mutants.json` retains the executable mutation definitions.
-The list includes the review's surviving underline-reset and undefined-parent
-faults, plus quote/raw stack overflow, expanded bytes, aliases, C height
-order, user preferences, font/function/dashed-family policy and type guards.
-Some entries target the same budget fault through different public paths;
-the count is surgical probes, not a count of independent semantic facts.
-
-The initial readiness red run compiled and failed the nine newly defective
-behaviours at their intended assertions. Existing-correct underline, undefined
-parent and font-policy behaviours were additionally forced red by the
-committed mutants, then restored green. User-preference loading and alias-key
-composition also have separately recorded initial failing assertion runs in
-the private lane report. No gate or performance comparison is implied by
-these tests.
+checked type, and `FaceRef` is opaque.

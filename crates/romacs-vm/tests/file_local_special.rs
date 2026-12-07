@@ -5,8 +5,7 @@
 //! the declaration, and other files, are unaffected. cl-macs.el depends on
 //! this: `(defvar cl--loop-args)` at line 939, then `cl-loop`'s
 //! `(let ((cl--loop-args ...)) ...)` must bind dynamically for
-//! `cl--parse-loop-clause` to read it. Every expected value is GNU 32.0.50's
-//! (`evidence/file-local-special/gnu-transcript.txt`).
+//! `cl--parse-loop-clause` to read it. Every expected value is GNU 32.0.50's.
 use romacs_vm::Vm;
 use std::path::PathBuf;
 

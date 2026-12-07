@@ -2,8 +2,7 @@
 //! (`struct Lisp_Symbol` `u.s.plist`, src/lisp.h; `Fget`/`Fput`
 //! src/fns.c:2653,2734; `Fsymbol_plist`/`Fsetplist` src/data.c:818,1029).
 //!
-//! Every expected value below is GNU Emacs 32.0.50's own answer, recorded by
-//! `evidence/plist/plist-oracle.el` into `evidence/plist/gnu-transcript.txt`
+//! Every expected value below is GNU Emacs 32.0.50's own answer
 //! (/usr/bin/emacs, sha256 20a94ee7...). Each case runs in a fresh VM.
 use romacs_vm::Vm;
 

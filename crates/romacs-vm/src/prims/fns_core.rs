@@ -1,7 +1,5 @@
 //! Core sequence primitives moved off the legacy enum path, following GNU
-//! src/fns.c. Verified by primh (`tools/primh/fns-core-specs`) and by the bulk
-//! `core` corpus (`tools/primh/bulk/core.corpus.json`). `nreverse` cannot live
-//! here: see the header of `src/tails.rs`.
+//! src/fns.c. `nreverse` cannot live here: see the header of `src/tails.rs`.
 use super::*;
 
 defsubr! { name = "substring", gnu = "fns.c:1579", effect = Pure,

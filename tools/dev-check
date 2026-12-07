@@ -314,20 +314,16 @@ def loaddefs(root, names):
 # The tests a change can reach.
 
 def plan(answer, root, structural=None):
-    """IMPACT's runs for ANSWER, one a package, less what only the gate runs:
-    the rules that run the compiler, and the tests that need the gate's own
-    evidence. None when the change reaches everything."""
-    runs = impact.runs(answer, root, leave=impact.SLOW_RULES, structural=structural)
-    if runs is None:
-        return None
-    return [(package, flags, f'({rule}) & not {impact.GATE_ONLY}') for package, flags, rule in runs]
+    """IMPACT's runs for ANSWER, one a package, less the rules that run the
+    compiler, which only the gate runs. None when the change reaches everything."""
+    return impact.runs(answer, root, leave=impact.SLOW_RULES, structural=structural)
 
 
 def gate_runs(answer):
     """What tools/gate runs of ANSWER that this check does not, as text."""
     slow = ', '.join(name.split('::')[1] for name in impact.SLOW_RULES)
     harnesses = ', '.join(sorted(answer['harnesses']))
-    return f'the gate runs {slow}, the parity ratchets' + (f' and the harnesses {harnesses}' if harnesses else '')
+    return f'the gate runs {slow}' + (f' and the harnesses {harnesses}' if harnesses else '')
 
 
 def toolchain_path(env):
