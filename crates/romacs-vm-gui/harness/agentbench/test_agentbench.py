@@ -126,6 +126,8 @@ class Scoring(unittest.TestCase):
         self.assertEqual(self.classify(problem='offered more'), 'harness-error')
         self.assertEqual(self.classify(timed_out=True), 'timeout')
         self.assertEqual(self.classify(is_error=True, result_text='Claude AI usage limit reached'), 'harness-error')
+        self.assertEqual(self.classify(is_error=True, result_text="Claude Code can't use your Claude subscription, "
+                                       'usually because a payment is past due'), 'harness-error')
         self.assertEqual(self.classify(turns=None, calls=0, answer=None, ended=False), 'harness-error')
         self.assertEqual(self.classify(answer={'a': 2}), 'wrong')
         self.assertEqual(self.classify(answer=None), 'no-answer')

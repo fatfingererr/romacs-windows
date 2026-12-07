@@ -15,7 +15,7 @@ import re
 import tasks_lib
 
 HARNESS_TEXT = re.compile(r'usage limit|rate limit|rate_limit|api error|overloaded|authenticat|/login|log in|'
-                          r'credit balance|invalid api key|oauth', re.I)
+                          r'credit balance|invalid api key|oauth|subscription|payment|billing', re.I)
 ARM_STATUSES = ('ok', 'wrong', 'no-answer', 'timeout', 'error')
 
 
