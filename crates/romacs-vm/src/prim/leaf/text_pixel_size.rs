@@ -217,7 +217,7 @@ impl Leaf<'_> {
 
     /// The elements WINDOW shows of its buffer from FROM, a line start,
     /// through TO, in the pixels of a window-system frame (VM2-WTPS1).
-    pub(crate) fn window_shown_elements(&mut self, window: Value, from: i64, to: i64) -> std::result::Result<(Vec<super::display_hosted::Shown>, Vec<romacs_layout_input::InlineImage>), Fault> {
+    pub(crate) fn window_shown_elements(&mut self, window: Value, from: i64, to: i64) -> std::result::Result<super::display_hosted::Elements, Fault> {
         let mut area = self.windows().text_area(window, "redisplay")?;
         area.hosted = true;
         let buffer = area.buffer;

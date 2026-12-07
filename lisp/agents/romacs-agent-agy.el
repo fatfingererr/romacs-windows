@@ -496,7 +496,7 @@ VALUES is an alist of (LABEL . WIRE-VALUE)."
   "Display title for an `invoke_subagent' call from ARGS."
   (or (romacs-agent--agy-non-blank (romacs-agent--value (gethash "Role" args)))
       (when-let* ((line (romacs-agent--agy-first-line (romacs-agent--value (gethash "Prompt" args)))))
-        (truncate-string-to-width line 60 nil nil "»"))
+        (truncate-string-to-width line 60 nil nil "…"))
       (romacs-agent--agy-non-blank (romacs-agent--value (gethash "TypeName" args)))
       "subagent"))
 

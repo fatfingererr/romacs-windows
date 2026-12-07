@@ -14,7 +14,7 @@
 //!   and `PictureError::MemoryFont` for a memory-backed outline in the font table.
 //! - `FrameGlyph::image_id(&self) -> Option<ImageId>` returns an image glyph's ID.
 use crate::face::Face;
-use crate::frame_glyphs::Glyphs;
+use crate::frame_glyphs::{Glyphs, TreeConnector};
 use crate::font::{
     CharFontTable, FontBackendKind, FontCatalogGeneration, FontFileAsset, FontMemoryAsset,
     FontOutlineAsset, FontReplay,
@@ -134,6 +134,7 @@ fn frame(window: DisplayWindowId) -> FrameGlyphBuffer {
             window_id: window, row_role: role, clip_rect: clip, slot_id: slot(window, 0, 3),
             bidi_level: 0, x: 24.0, y: 0.0, width: 296.0, height: 16.0, bg: colour,
             face_id: PLAIN, box_vertical_edges: edges,
+            tree: Some(Box::new(TreeConnector { step_px: 12, lane: 1, parent: Some(0), cont: true, rails: 1, ..TreeConnector::default() })),
         },
         image_glyph(window, IMAGE),
         FrameGlyph::FringeBitmap {
@@ -277,13 +278,16 @@ fn an_unknown_format_word_is_refused() {
 }
 
 #[test]
-fn a_version_1_picture_with_a_cursor_is_refused() {
-    // Version 1's cursor carried a slot and an ascent, and no character cell.
+fn an_older_picture_is_refused() {
+    // Version 1's cursor carried a slot and an ascent, and no character
+    // cell; version 2's stretches no tree connector.
     let mut bytes = picture().encode().unwrap();
-    assert_eq!(PANE_PICTURE_FORMAT, 2);
-    bytes[..2].copy_from_slice(&1_u16.to_le_bytes());
-    let result = PanePicture::decode(&bytes, SLOT);
-    assert!(matches!(result, Err(PictureError::UnknownFormat(1))), "{result:?}");
+    assert_eq!(PANE_PICTURE_FORMAT, 3);
+    for old in [1_u16, 2] {
+        bytes[..2].copy_from_slice(&old.to_le_bytes());
+        let result = PanePicture::decode(&bytes, SLOT);
+        assert!(matches!(result, Err(PictureError::UnknownFormat(word)) if word == old), "{result:?}");
+    }
 }
 
 #[test]

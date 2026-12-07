@@ -308,7 +308,7 @@ fn wrapped(text: &str, width: usize, rows: usize) -> Vec<String> {
     let mut kept: Vec<String> = all.by_ref().take(rows).collect();
     if all.next().is_some() && let Some(last) = kept.last_mut() {
         if last.chars().count() >= width { last.pop(); }
-        last.push('»');
+        last.push('…');
     }
     kept
 }
@@ -658,8 +658,8 @@ mod tests {
     #[test]
     fn an_error_wraps_to_the_screen_and_stops_at_its_rows() {
         assert_eq!(wrapped("abcdef\n\nxyz", 4, 8), ["abcd", "ef", "", "xyz"]);
-        assert_eq!(wrapped(&"x".repeat(25), 10, 2), ["x".repeat(10), format!("{}»", "x".repeat(9))]);
-        assert_eq!(wrapped("ab\ncd\nef", 4, 2), ["ab", "cd»"]);
+        assert_eq!(wrapped(&"x".repeat(25), 10, 2), ["x".repeat(10), format!("{}…", "x".repeat(9))]);
+        assert_eq!(wrapped("ab\ncd\nef", 4, 2), ["ab", "cd…"]);
         assert_eq!(wrapped("abc", 0, 8), ["a", "b", "c"]);
     }
 }

@@ -290,7 +290,7 @@ shrink first, the subject keeping `vc-review--subject-room'."
 first; the whole path as its help."
   (let ((name (file-name-nondirectory (directory-file-name (plist-get row :path)))))
     (propertize (if (<= (string-width name) width) name
-                  (concat "»" (substring name (- (length name) (max 0 (1- width))))))
+                  (concat "…" (substring name (- (length name) (max 0 (1- width))))))
                 'face (vc-review--face row 'vc-review-path)
                 'help-echo (abbreviate-file-name (plist-get row :path)))))
 

@@ -23,8 +23,8 @@ Mail UI for the `romacs-mail` daemon (NDJSON, `doc/mail-protocol.org`); thread l
 - `lisp/mail/romacs-mail-show.el`: viewer (flat, or one message opened from a tree),
   quote folding, `part` fetching, `mm-decode`/EPG crypto; `romacs-mail-thread-view` picks.
 - `lisp/mail/romacs-mail-tree.el`: `tree` rows in a `romacs-rows-sequence` list, reply
-  graph drawn from row depths; a filter (the daemon's `filter`, or a search's
-  `matches`) dims the rest; `RET` opens the message in the thread's viewer buffer and marks read.
+  graph (`lisp/mail/romacs-mail-tree-format.el`); a filter (the daemon's `filter`, or a
+  search's `matches`) dims unmatched snippets; `RET` opens the message and marks read.
 - `lisp/mail/romacs-mail-send.el`: `romacs-mail-user-agent`, compose, reply/forward
   account matching, non-blocking outbox spool sending.
 

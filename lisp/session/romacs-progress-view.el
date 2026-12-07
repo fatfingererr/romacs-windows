@@ -78,7 +78,7 @@ ellipsis (the error is whole in *Messages*)."
          (words (romacs-progress-view--words step state))
          ;; The glyph and the gap after the words.
          (room (max 0 (- width 4)))
-         (cut (lambda (text columns) (truncate-string-to-width text (max 0 columns) nil nil "»"))))
+         (cut (lambda (text columns) (truncate-string-to-width text (max 0 columns) nil nil "…"))))
     (if (eq status 'failed)
         (let* ((error (format "%s" (or (plist-get state :error) "failed")))
                (words-room (min (string-width words) (max (/ room 2) (- room (string-width error)))))

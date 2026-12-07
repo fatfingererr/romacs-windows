@@ -2356,7 +2356,7 @@ mod leaf {
     mod coding_mule;
     mod display_elements;
     mod display_hosted;
-    pub(crate) use display_hosted::{FaceKey, Shown, ShownKind};
+    pub(crate) use display_hosted::{Elements, FaceKey, Shown, ShownKind};
     #[cfg(test)]
     pub(crate) use display_hosted::{NO_RUNS, RUN_CHARS};
     mod text_pixel_size;
@@ -2379,7 +2379,7 @@ thread_local! {
 pub(crate) fn name_lookups() -> usize {
     NAME_LOOKUPS.with(std::cell::Cell::get)
 }
-pub(crate) use leaf::{Leaf, Kind, NearParen, SyntaxOp, SyntaxOutcome, CallOutput, Target, strerror, TextSizeArgs, FaceKey, FaceKeys, FaceProps, Shown, ShownKind, LineLabels};
+pub(crate) use leaf::{Leaf, Kind, NearParen, SyntaxOp, SyntaxOutcome, CallOutput, Target, strerror, TextSizeArgs, Elements, FaceKey, FaceKeys, FaceProps, Shown, ShownKind, LineLabels};
 #[cfg(test)]
 pub(crate) use leaf::{NO_RUNS, RUN_CHARS};
 
@@ -2391,7 +2391,7 @@ pub(crate) fn band_stretches(vm: &mut Vm, window: Value, specs: Value) -> std::r
 
 /// The display elements WINDOW shows of its buffer from FROM, a line
 /// start, to TO, as a host paints them (Leaf::window_shown_elements).
-pub(crate) fn window_shown_elements(vm: &mut Vm, window: Value, from: i64, to: i64) -> std::result::Result<(Vec<Shown>, Vec<romacs_layout_input::InlineImage>), Fault> {
+pub(crate) fn window_shown_elements(vm: &mut Vm, window: Value, from: i64, to: i64) -> std::result::Result<Elements, Fault> {
     Leaf::new(vm).window_shown_elements(window, from, to)
 }
 

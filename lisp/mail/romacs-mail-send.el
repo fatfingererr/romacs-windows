@@ -10,14 +10,22 @@
 
 (require 'cl-lib)
 (require 'subr-x)
+(require 'face-remap)
+(require 'keymap-popup)
 (require 'mail-extr)
 (require 'mail-parse)
 (require 'mail-utils)
 (require 'rfc2047)
 (require 'sendmail)
 (require 'message)
+(require 'romacs-key-hint)
 (require 'romacs-mail)
+(require 'romacs-mail-find)
 (require 'romacs-mail-show)
+
+(declare-function mml-attach-file "mml" (file &optional type description disposition))
+(declare-function mml-secure-message-sign-pgpmime "mml-sec" ())
+(declare-function mml-secure-message-encrypt-pgpmime "mml-sec" (&optional dontsign))
 
 (defvar gnus-message-archive-group)
 
@@ -26,6 +34,51 @@
 
 (defvar romacs-mail-send--last-failed nil
   "Plist (:spool PATH :from ADDR :draft TEXT) of the last failed send.")
+
+(defvar-local romacs-mail-send--kind 'compose
+  "Composition kind: `compose', `reply', `reply-all', or `forward'.")
+
+(defvar-local romacs-mail-send--sep-overlay nil
+  "Overlay styling `mail-header-separator' as a subtle horizontal divider.")
+
+(defvar-local romacs-mail-send--folded-headers nil
+  "Overlay folding threading headers (`In-Reply-To', `References'), or nil.")
+
+(defvar-local romacs-mail-send--headers-expanded nil
+  "Non-nil when folded threading headers are expanded in this compose buffer.")
+
+(defvar-local romacs-mail-send--folded-quotes nil
+  "Overlays folding nested (`>>') quote blocks in this compose buffer.")
+
+(defvar-local romacs-mail-send--quotes-expanded nil
+  "Non-nil when folded nested quotes are expanded in this compose buffer.")
+
+(declare-function flyspell-mode "flyspell" (&optional arg))
+(defvar flyspell-exclude-faces)
+
+(defconst romacs-mail-send--header-hints
+  '(message-send-and-exit mml-attach-file message-kill-buffer romacs-mail-send-help)
+  "Commands the compose header line names as space permits, in order.")
+
+(defconst romacs-mail-send--face-remaps
+  '((message-header-name . romacs-mail-header-label)
+    (message-header-to . romacs-mail-header-value)
+    (message-header-cc . romacs-mail-header-value)
+    (message-header-subject . (romacs-mail-subject-unread romacs-mail-subject))
+    (message-header-other . romacs-mail-muted)
+    (message-header-xheader . romacs-mail-muted)
+    (message-separator . romacs-mail-rail)
+    (message-cited-text-1 . romacs-mail-quoted)
+    (message-cited-text-2 . romacs-mail-quoted-deep)
+    (message-cited-text-3 . romacs-mail-quoted)
+    (message-cited-text-4 . romacs-mail-quoted-deep)
+    (gnus-signature . romacs-mail-context))
+  "Face remappings aligning `message-mode' buffers with `romacs-mail-show'.")
+
+(defconst romacs-mail-send--body-keywords
+  '(("^\\([ \t]*\\(?:>[ \t]*\\)+\\)" 1 'romacs-mail-rail t)
+    ("^[^>\n].*\\(?:writes\\|wrote\\):[ \t]*$" 0 'romacs-mail-muted t))
+  "Font-lock rules matching `romacs-mail-show' quote markers and attributions.")
 
 ;;;###autoload
 (define-mail-user-agent 'romacs-mail-user-agent
@@ -101,7 +154,7 @@ Prompts when PROMPT-P is non-nil and more than one account is configured."
          (body (romacs-mail-show-resolve-body msg))
          (buf (generate-new-buffer " *romacs-mail-orig*")))
     (with-current-buffer buf
-      (if (and (stringp path) (file-readable-p path))
+      (if (and (stringp path) (not (string-empty-p path)) (file-regular-p path) (file-readable-p path))
           (progn
             (insert-file-contents path)
             (goto-char (point-min))
@@ -132,6 +185,247 @@ Prompts when PROMPT-P is non-nil and more than one account is configured."
        romacs-mail-accounts
        (list (mail-fetch-field "from"))))))
 
+;;; Compose UI coherence
+
+(defun romacs-mail-send--kind-info (kind)
+  "Return (ICON LABEL MODE-NAME) for compose KIND."
+  (pcase kind
+    ('reply (list 'mail-replied "Reply" "Mail-Reply"))
+    ('reply-all (list 'mail-replied "Reply all" "Mail-Reply"))
+    ('forward (list 'mail-sent "Forward" "Mail-Forward"))
+    (_ (list 'mail-draft "Compose" "Mail-Compose"))))
+
+(defun romacs-mail-send--live-subject ()
+  "Return the current buffer's `Subject' header value, or nil."
+  (save-excursion
+    (save-restriction
+      (widen)
+      (goto-char (point-min))
+      (let ((sep (save-excursion
+                   (if (search-forward (concat "\n" mail-header-separator) nil t)
+                       (match-beginning 0)
+                     (point-max)))))
+        (when (re-search-forward "^Subject:[ \t]*\\(.*\\)$" sep t)
+          (let ((val (string-trim (match-string-no-properties 1))))
+            (and (not (string-empty-p val)) val)))))))
+
+(defun romacs-mail-send--header-line ()
+  "Build a Romacs Mail header line for the current compose buffer."
+  (pcase-let* ((`(,icon-role ,label ,_) (romacs-mail-send--kind-info romacs-mail-send--kind))
+               (win (get-buffer-window (current-buffer)))
+               (width (if win (window-body-width win) (frame-width)))
+               (icon (romacs-mail-icon icon-role 'romacs-mail-section))
+               (prefix (concat " " (if (string-empty-p icon) "" (concat icon " "))
+                               (propertize label 'face 'romacs-mail-muted)
+                               (propertize " · " 'face 'romacs-mail-muted)))
+               (subject (or (romacs-mail-send--live-subject) "(no subject)"))
+               (subj-room (max 10 (min 56 (- width (string-width prefix) 26))))
+               (subj-fit (romacs-mail-truncate-width subject subj-room))
+               (subj-str (if (equal subject "(no subject)")
+                             (propertize subj-fit 'face 'romacs-mail-muted)
+                           (romacs-mail-show--subject-heading subj-fit)))
+               (lead (concat prefix subj-str))
+               (room (- width (string-width lead) 4))
+               (hints (if (> room 6)
+                          (romacs-key-hints romacs-mail-send--header-hints 'romacs-mail-muted room)
+                        "")))
+    (romacs-mail-find-escape-header (if (string-empty-p hints) lead (concat lead "   " hints)))))
+
+(defun romacs-mail-send--divider-width ()
+  "Return full window column width for the compose header-body divider."
+  (let ((win (get-buffer-window (current-buffer))))
+    (max 16 (1- (if win (window-body-width win) (frame-width))))))
+
+(defun romacs-mail-send--decorate-separator (&rest _)
+  "Style `mail-header-separator' visually as a subtle horizontal hairline."
+  (save-excursion
+    (save-restriction
+      (widen)
+      (goto-char (point-min))
+      (when (re-search-forward (concat "^" (regexp-quote mail-header-separator) "$") nil t)
+        (let ((beg (match-beginning 0))
+              (end (match-end 0))
+              (rule (propertize (make-string (romacs-mail-send--divider-width) ?─)
+                                'face 'romacs-mail-rail)))
+          (if (and (overlayp romacs-mail-send--sep-overlay)
+                   (overlay-buffer romacs-mail-send--sep-overlay))
+              (move-overlay romacs-mail-send--sep-overlay beg end)
+            (setq romacs-mail-send--sep-overlay (make-overlay beg end nil t nil))
+            (overlay-put romacs-mail-send--sep-overlay 'evaporate t))
+          (overlay-put romacs-mail-send--sep-overlay 'display rule))))))
+
+(defun romacs-mail-send--on-resize (_frame)
+  "Refit compose separator hairlines when windows resize."
+  (dolist (buf (buffer-list))
+    (when (buffer-live-p buf)
+      (with-current-buffer buf
+        (when (bound-and-true-p romacs-mail-compose-minor-mode)
+          (romacs-mail-send--decorate-separator))))))
+
+(add-hook 'window-size-change-functions #'romacs-mail-send--on-resize)
+
+(defun romacs-mail-send--fold-threading-headers ()
+  "Fold `In-Reply-To' and `References' headers behind a compact summary."
+  (when (overlayp romacs-mail-send--folded-headers)
+    (delete-overlay romacs-mail-send--folded-headers)
+    (setq romacs-mail-send--folded-headers nil))
+  (unless romacs-mail-send--headers-expanded
+    (save-excursion
+      (save-restriction
+        (widen)
+        (goto-char (point-min))
+        (let* ((sep (if (re-search-forward (concat "^" (regexp-quote mail-header-separator) "$") nil t)
+                        (match-beginning 0) (point-max)))
+               (beg nil) (end nil) (count 0))
+          (goto-char (point-min))
+          (while (re-search-forward "^\\(?:In-Reply-To\\|References\\):.*\\(?:\n[ \t]+.*\\)*" sep t)
+            (setq beg (or beg (match-beginning 0))
+                  end (match-end 0)
+                  count (1+ count)))
+          (when (and beg (> count 0))
+            (let* ((label (format "%s %d threading header%s"
+                                  (romacs-mail-glyph 'closed 'romacs-mail-muted)
+                                  count (if (= count 1) "" "s")))
+                   (ov (make-overlay beg end nil t nil)))
+              (overlay-put ov 'display (propertize label 'face 'romacs-mail-muted))
+              (overlay-put ov 'help-echo (romacs-key-hint "\\[romacs-mail-send-toggle-headers]: show threading headers"))
+              (overlay-put ov 'evaporate t)
+              (setq romacs-mail-send--folded-headers ov))))))))
+
+(defun romacs-mail-send-toggle-headers ()
+  "Toggle folding of technical threading headers (`In-Reply-To', `References')."
+  (interactive nil romacs-mail-compose-minor-mode)
+  (setq romacs-mail-send--headers-expanded (not romacs-mail-send--headers-expanded))
+  (romacs-mail-send--fold-threading-headers))
+
+(defun romacs-mail-send--fold-nested-quotes ()
+  "Fold contiguous `>>'-or-deeper quote blocks in the compose body."
+  (mapc #'delete-overlay romacs-mail-send--folded-quotes)
+  (setq romacs-mail-send--folded-quotes nil)
+  (unless romacs-mail-send--quotes-expanded
+    (save-excursion
+      (save-restriction
+        (widen)
+        (goto-char (point-min))
+        (when (re-search-forward (concat "^" (regexp-quote mail-header-separator) "$") nil t)
+          (forward-line 1)
+          (while (not (eobp))
+            (if (not (looking-at-p "[ \t]*>[ \t]*>"))
+                (forward-line 1)
+              (let ((beg (point)) (count 0))
+                (while (and (not (eobp)) (looking-at-p "[ \t]*>[ \t]*>"))
+                  (setq count (1+ count))
+                  (forward-line 1))
+                (when (> count romacs-mail-show-fold-lines)
+                  (let* ((end (max beg (1- (point))))
+                         (label (concat (propertize "> " 'face 'romacs-mail-rail)
+                                        (romacs-mail-glyph 'closed 'romacs-mail-muted)
+                                        (propertize (format " %d nested quoted lines" count)
+                                                    'face 'romacs-mail-muted)))
+                         (ov (make-overlay beg end nil t nil)))
+                    (overlay-put ov 'display label)
+                    (overlay-put ov 'help-echo
+                                 (romacs-key-hint "\\[romacs-mail-send-toggle-quotes]: show nested quote"))
+                    (overlay-put ov 'evaporate t)
+                    (push ov romacs-mail-send--folded-quotes)))))))))))
+
+(defun romacs-mail-send-toggle-quotes ()
+  "Toggle folding of nested (`>>') quoted blocks in the compose body."
+  (interactive nil romacs-mail-compose-minor-mode)
+  (setq romacs-mail-send--quotes-expanded (not romacs-mail-send--quotes-expanded))
+  (romacs-mail-send--fold-nested-quotes))
+
+(defun romacs-mail-send--normalize-addresses ()
+  "Collapse double spaces after commas in `To' and `Cc' headers in place."
+  (save-excursion
+    (save-restriction
+      (message-narrow-to-headers)
+      (goto-char (point-min))
+      (while (re-search-forward "^\\(?:To\\|Cc\\):" nil t)
+        (let ((end (save-excursion
+                     (forward-line 1)
+                     (while (looking-at-p "[ \t]") (forward-line 1))
+                     (point))))
+          (while (re-search-forward ",[ \t]\\{2,\\}" end t)
+            (replace-match ", " t t)))))))
+
+(defun romacs-mail-send--style-buffer (kind)
+  "Apply Romacs Mail typography, face remaps, header line, and divider for KIND."
+  (pcase-let ((`(,_ ,_ ,mname) (romacs-mail-send--kind-info kind)))
+    (setq-local romacs-mail-send--kind kind
+                mode-name mname
+                word-wrap t
+                truncate-lines nil
+                header-line-format '(:eval (romacs-mail-send--header-line)))
+    (pcase-dolist (`(,from . ,to) romacs-mail-send--face-remaps)
+      (face-remap-set-base from to))
+    (font-lock-add-keywords nil romacs-mail-send--body-keywords 'append)
+    (romacs-mail-compose-minor-mode 1)
+    (when (bound-and-true-p font-lock-mode) (font-lock-flush) (font-lock-ensure))
+    (when (bound-and-true-p flyspell-mode) (flyspell-mode 1))
+    (romacs-mail-send--decorate-separator)
+    (romacs-mail-send--fold-threading-headers)
+    (romacs-mail-send--fold-nested-quotes)))
+
+(defun romacs-mail-send-switch-account ()
+  "Pick a configured `romacs-mail-accounts' identity for the `From' header."
+  (interactive nil romacs-mail-compose-minor-mode)
+  (unless romacs-mail-accounts
+    (user-error "No mail accounts configured"))
+  (let* ((choices (mapcar #'romacs-mail-account-from romacs-mail-accounts))
+         (from (completing-read "From: " choices nil t)))
+    (save-excursion (message-replace-header "From" from))
+    (message "From set to %s" from)))
+
+(keymap-popup-define romacs-mail-compose-minor-mode-map
+  "Mail Compose"
+  :group "Send"
+  "C-c C-c" ("Send" message-send-and-exit)
+  "C-c C-s" ("Send keep open" message-send)
+  "C-c C-d" ("Postpone" message-dont-send)
+  "C-c C-k" ("Discard" message-kill-buffer)
+  :group "Message"
+  "C-c C-a" ("Attach" mml-attach-file)
+  "C-c C-f f" ("Switch account" romacs-mail-send-switch-account)
+  "C-c C-f h" ("Toggle headers" romacs-mail-send-toggle-headers)
+  "C-c C-f q" ("Toggle quotes" romacs-mail-send-toggle-quotes)
+  "C-c ?" ("Help" romacs-mail-send-help)
+  :group "Security"
+  "C-c RET s p" ("Sign PGP" mml-secure-message-sign-pgpmime)
+  "C-c RET c p" ("Encrypt PGP" mml-secure-message-encrypt-pgpmime))
+
+(defun romacs-mail-send-help ()
+  "Open the floating glass command menu for mail composition."
+  (interactive nil romacs-mail-compose-minor-mode)
+  (keymap-popup romacs-mail-compose-minor-mode-map))
+
+(define-minor-mode romacs-mail-compose-minor-mode
+  "Minor mode giving `message-mode' buffers Romacs Mail keys and chrome."
+  :lighter nil
+  :keymap romacs-mail-compose-minor-mode-map)
+
+(with-eval-after-load 'flyspell
+  (add-to-list 'flyspell-exclude-faces
+               '(romacs-mail-compose-minor-mode
+                 romacs-mail-muted romacs-mail-quoted romacs-mail-quoted-deep romacs-mail-rail)))
+
+(defun romacs-mail-send--pad-reply-body ()
+  "Ensure breathing room after the divider and place point on a blank reply line."
+  (message-goto-body)
+  (unless (or (eobp) (looking-at-p "\n"))
+    (insert "\n"))
+  (let ((sig (save-excursion
+               (when (re-search-forward "^-- $" nil t)
+                 (match-beginning 0)))))
+    (goto-char (or sig (point-max)))
+    (skip-chars-backward "\n")
+    (let ((pos (point)))
+      (delete-region pos (or sig (point-max)))
+      (insert "\n\n")
+      (let ((reply-pt (point)))
+        (when sig (insert "\n"))
+        (goto-char reply-pt)))))
+
 ;;; Compose buffer setup and commands
 
 (defun romacs-mail-send--capture-draft ()
@@ -139,8 +433,9 @@ Prompts when PROMPT-P is non-nil and more than one account is configured."
   (setq romacs-mail-send--pending-draft
         (buffer-substring-no-properties (point-min) (point-max))))
 
-(defun romacs-mail-send--setup-buffer ()
-  "Configure the current `message-mode' buffer to send through `romacs-mail'."
+(defun romacs-mail-send--setup-buffer (&optional kind)
+  "Configure the current `message-mode' buffer to send through `romacs-mail'.
+KIND is `compose', `reply', `reply-all', or `forward'."
   (setq-local message-send-mail-function #'romacs-mail-send-it
               message-fcc-handler-function #'ignore
               gnus-message-archive-group nil)
@@ -148,7 +443,8 @@ Prompts when PROMPT-P is non-nil and more than one account is configured."
   (save-excursion
     (save-restriction
       (message-narrow-to-headers)
-      (message-remove-header "Fcc"))))
+      (message-remove-header "Fcc")))
+  (romacs-mail-send--style-buffer (or kind 'compose)))
 
 ;;;###autoload
 (defun romacs-mail-compose (&optional to subject other-headers continue
@@ -164,7 +460,8 @@ YANK-ACTION, SEND-ACTIONS and RETURN-ACTION follow `compose-mail'."
         (push (cons "From" from) headers)))
     (message-mail to subject headers continue switch-function
                   yank-action send-actions return-action)
-    (romacs-mail-send--setup-buffer)))
+    (romacs-mail-send--setup-buffer 'compose)
+    (set-buffer-modified-p nil)))
 
 (defun romacs-mail-send--set-from (acc)
   "Set the compose buffer's `From' header from account entry ACC."
@@ -190,8 +487,11 @@ When ALL is non-nil, compose a wide reply."
           (when (buffer-live-p reply-buf)
             (set-buffer reply-buf)
             (romacs-mail-send--set-from acc)
-            (message-yank-original)
-            (romacs-mail-send--setup-buffer)))
+            (romacs-mail-send--normalize-addresses)
+            (let ((inhibit-message t)) (message-yank-original))
+            (romacs-mail-send--pad-reply-body)
+            (romacs-mail-send--setup-buffer (if all 'reply-all 'reply))
+            (set-buffer-modified-p nil)))
       (when (buffer-live-p orig) (kill-buffer orig)))))
 
 ;;;###autoload
@@ -212,7 +512,8 @@ When ALL is non-nil, compose a wide reply."
           (when (buffer-live-p fwd-buf)
             (set-buffer fwd-buf)
             (romacs-mail-send--set-from acc)
-            (romacs-mail-send--setup-buffer)))
+            (romacs-mail-send--setup-buffer 'forward)
+            (set-buffer-modified-p nil)))
       (when (buffer-live-p orig) (kill-buffer orig)))))
 
 ;;; Async spool delivery and retry
@@ -284,12 +585,15 @@ Shows SHORT-ERROR in the header line and keeps FULL-ERROR in `help-echo'."
         (message-mode)
         (romacs-mail-send--setup-buffer)
         (when (and (stringp short-error) (not (string-empty-p short-error)))
-          (let ((icon (romacs-mail-icon 'error 'error)))
+          (let* ((icon (romacs-mail-icon 'error 'error))
+                 (hints (romacs-key-hints '(message-send-and-exit message-kill-buffer) 'romacs-mail-muted)))
             (setq-local header-line-format
-                        (concat " " (if (string-empty-p icon) "✗" icon) " "
-                                (propertize short-error
-                                            'face 'error
-                                            'help-echo (or full-error short-error))))))
+                        (romacs-mail-find-escape-header
+                         (concat " " (if (string-empty-p icon) "✗" icon) " "
+                                 (propertize short-error
+                                             'face 'error
+                                             'help-echo (or full-error short-error))
+                                 (if (string-empty-p hints) "" (concat "   " hints)))))))
         (set-buffer-modified-p t))
       (pop-to-buffer buf)
       buf)))

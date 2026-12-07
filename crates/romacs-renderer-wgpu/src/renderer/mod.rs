@@ -3,7 +3,6 @@
 use self::deferred_resource::DeferredResource;
 use std::sync::Arc;
 mod deferred_resource;
-
 use romacs_display_protocol::face::BoxVerticalEdges;
 use romacs_display_protocol::frame_glyphs::{FringeBitmapData, StipplePattern};
 use romacs_display_protocol::types::Color;
@@ -54,6 +53,7 @@ mod snapshot_pool;
 pub(crate) use snapshot_pool::{SnapshotPool, SnapshotResources};
 pub use snapshot_pool::{SnapshotLease, SnapshotSize, texture_bytes};
 mod stats;
+mod tree_connector;
 mod ui_overlays;
 
 pub use frame_effects::RendererFrameEffects;

@@ -10,13 +10,17 @@ use crate::glyphless::{self, Glyphless};
 use crate::{Metrics, color, font_request, is_icon, px, underline_placement, warn_once};
 use romacs_display_protocol::font::{ResolvedCharGlyph, ResolvedFont, ResolvedFontId, ResolvedGlyphId};
 use romacs_display_protocol::{Color, FaceId, FrameGlyphBuffer};
-use romacs_font::{FontRequest, FontResolver};
+use romacs_font::{CharResolution, FontRequest, FontResolver};
 use romacs_layout_input::cluster::is_composition_joiner;
 use romacs_layout_input::{Columns, Face, NoFont, UnderlineRules};
 use rustc_hash::FxHashMap;
 use std::cell::{OnceCell, RefCell};
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
+
+#[cfg(test)]
+#[path = "ellipsis_tests.rs"]
+mod ellipsis_tests;
 
 /// What one layout realises faces in: the fonts a resolver finds, or a
 /// batch session's character cells LINE tall and COL wide, a character
@@ -91,6 +95,46 @@ impl std::fmt::Debug for Realized {
 fn rise_of(font: &ResolvedFont) -> (f32, f32) {
     let ascent = font.ascent_px.round();
     (ascent, ascent + font.descent_px.round())
+}
+
+/// The ellipsis, which a font may paint wider than the one column
+/// `string-width` counts for it.
+pub(crate) const ELLIPSIS: char = '\u{2026}';
+
+/// Whether CH is bound apart from its face's text (`publish_face_text`):
+/// an icon, from the resolver's one answer for it, or the ellipsis, which
+/// `narrow` may show in another font than the one that has it.
+pub(crate) fn bound_apart(ch: char) -> bool { is_icon(ch) || ch == ELLIPSIS }
+
+/// What CH, which REQUEST's font shows as FOUND, shows as in a face whose
+/// column is CELL wide: the ellipsis in Romacs Icons' one-column ellipsis
+/// where a font that sets ASCII in columns paints its own wider (Iosevka:
+/// two), so paint takes the column `string-width` counts; FOUND otherwise,
+/// in a proportional font, and where Romacs Icons is not to be had.
+pub(crate) fn narrow(ch: char, found: CharResolution, request: &FontRequest, cell: f32, resolver: &mut FontResolver) -> CharResolution {
+    if ch != ELLIPSIS || found.glyph.advance_px <= cell * 1.1 || !columnar(request, cell, resolver) { return found; }
+    match crate::resolve_icon(resolver, request, romacs_icon_font::ELLIPSIS) {
+        Ok(own) if own.font.family == romacs_icon_font::FAMILY => {
+            CharResolution { glyph: ResolvedCharGlyph { advance_px: cell, ..own.glyph }, ..own.clone() }
+        }
+        _ => found,
+    }
+}
+
+/// Whether REQUEST's font sets ASCII in columns CELL wide: a narrow and a
+/// wide letter take one each.
+fn columnar(request: &FontRequest, cell: f32, resolver: &mut FontResolver) -> bool {
+    ['i', 'M'].into_iter().all(|ch| resolver.resolve_char(request, ch).is_ok_and(|found| (found.glyph.advance_px - cell).abs() < 0.5))
+}
+
+/// Bind the ellipsis in face ID of FRAME as `narrow` shows it in REQUEST's
+/// font with columns CELL wide; false when no font has it.
+pub(crate) fn bind_ellipsis(frame: &mut FrameGlyphBuffer, id: FaceId, request: &FontRequest, cell: f32, resolver: &mut FontResolver) -> bool {
+    let Ok(found) = resolver.resolve_char(request, ELLIPSIS) else { return false };
+    let shown = narrow(ELLIPSIS, found, request, cell, resolver);
+    frame.fonts.entry(shown.font.id).or_insert(shown.font);
+    frame.char_fonts.entry(id).or_default().insert(ELLIPSIS, shown.glyph);
+    true
 }
 
 /// FACE's and DEFAULT's parts that decide what `realize` makes, hashed.
@@ -257,10 +301,18 @@ impl Realized {
         if !ch.is_ascii() && !icon && is_composition_joiner(ch) { return Bound::Cell; }
         // Icons are bound from the resolver's one answer for them.
         let request = &self.font().request;
-        let answer = if icon { crate::resolve_icon(resolver, request, ch).cloned() } else { resolver.resolve_char(request, ch) };
+        let answer = if icon { crate::resolve_icon(resolver, request, ch).cloned() }
+            else { resolver.resolve_char(request, ch).map(|found| narrow(ch, found, request, self.metrics.2, resolver)) };
         match answer {
             Ok(resolution) => {
-                let rise = rise_of(&resolution.font);
+                // Romacs Icons glyphs sit inside the host face's 1-column cell, so
+                // their vertical rise matches the face and never punches notches
+                // into highlight bands.
+                let rise = if resolution.font.family == romacs_icon_font::FAMILY {
+                    (self.metrics.0, self.metrics.1)
+                } else {
+                    rise_of(&resolution.font)
+                };
                 faces.fonts.entry(resolution.font.id).or_insert(resolution.font);
                 Bound::Font(resolution.glyph, rise)
             }

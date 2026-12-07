@@ -124,7 +124,7 @@ fn face_paint_keeps_the_text_area() {
     face.decor = Decor { boxed: Some(BoxLine { vertical: -8, horizontal: -1, color: None, style: 1 }), ..Decor::default() };
     boxed.faces.push(face);
     boxed.text.face_runs = vec![FaceRun { bytes: 0..1, face: FaceHandle(1) }];
-    boxed.stretches = vec![Stretch { byte: 0, width: StretchWidth::Width { width: 1, zero_ok: false } }];
+    boxed.stretches = vec![Stretch { byte: 0, width: StretchWidth::Width { width: 1, zero_ok: false }, tree: None }];
     let frame = engine.layout_frame(&root(116, vec![placed(8, boxed)], vec![]), 1, None).unwrap().0;
     let area = Some(Rect::new(8.0, 0.0, 100.0, 60.0));
     let text: Vec<_> = frame.glyphs.iter().filter(|g| g.row_role() == Some(GlyphRowRole::Text) && g.window_id().is_some_and(|w| w.get() == 1)
