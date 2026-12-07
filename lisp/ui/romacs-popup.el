@@ -1325,16 +1325,16 @@ less the one a fringe-less window keeps for its continuation glyph."
                              modifiers (aref plain 0))))))
 
 (defun romacs-popup--menu-command (keys map)
-  "The binding of KEYS in a menu whose buffer's local map is MAP: a
-command or prefix keymap in MAP, or a remapped global command, for a
-function key the binding of what it reads as; else nil."
-  (let ((own (and map (lookup-key map keys))))
+  "The binding of KEYS in MAP, a global remap, a help prefix, or function key."
+  (let ((own (and map (lookup-key map keys)))
+        (global (and map (lookup-key (current-global-map) keys))))
     (cond ((or (commandp own) (keymapp own)) own)
           ((not map) nil)
-          ;; The global command MAP remaps, not one the user's buffer
-          ;; binds the key to (a chat's own letters).
-          ((let ((global (lookup-key (current-global-map) keys)))
-             (and (symbolp global) global (command-remapping global nil (list map)))))
+          ((and (symbolp global) global (command-remapping global nil (list map))))
+          ((and (or (commandp global) (keymapp global)) (> (length keys) 0)
+                (or (eql (aref keys 0) help-char)
+                    (eq (lookup-key (current-global-map) (vector (aref keys 0))) 'help-command)))
+           global)
           ((when-let* ((plain (romacs-popup--function-key keys)))
              (romacs-popup--menu-command plain map))))))
 
