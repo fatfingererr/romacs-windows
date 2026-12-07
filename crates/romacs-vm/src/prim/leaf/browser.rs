@@ -112,7 +112,7 @@ impl Leaf<'_> {
     /// none for a key that stays Romacs's. When EDITING is set, Emacs
     /// editing chords carry their Chromium commands.
     fn browser_event_key(&mut self, event: Value, editing: bool) -> R<Option<BrowserKey>> {
-        use crate::terminal_keys::{character_event, symbol_event};
+        use crate::terminal::keys::{character_event, symbol_event};
         if let Ok(code) = event.as_integer() {
             let key = character_event(code).ok_or_else(|| Fault::Error("Invalid character event".into()))?;
             return crate::browser_keys::page_key(key, editing).map_err(Fault::Error);

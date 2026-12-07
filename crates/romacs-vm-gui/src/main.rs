@@ -27,7 +27,7 @@ fn diagnostic_line(value: &serde_json::Value) {
     romacs_vm_gui::stderr::line(&value.to_string());
 }
 
-use romacs_vm_gui::{browser_service, command, echo, fonts, grammars, live_image, loading, loadup, measure, native, presentation, quit, startup, terminal_service, terminal_wait};
+use romacs_vm_gui::{browser_service, command, echo, fonts, grammars, host_wait, live_image, loading, loadup, measure, native, presentation, quit, startup, terminal};
 mod latency;
 mod title;
 mod selected_window;
@@ -137,7 +137,7 @@ mod native_wake_tests {
             self.0.recv_timeout(Duration::from_secs(10)).expect("background command completed");
             vec![]
         }
-        fn snapshot(&mut self, _: u64) -> Result<romacs_vm::TerminalSnapshot, String> { Err("no terminals".into()) }
+        fn publication(&mut self, _: u64) -> Result<romacs_vm::TerminalPublication, String> { Ok(romacs_vm::TerminalPublication::Pending) }
         fn close(&mut self, _: u64) -> Result<(), String> { Err("no terminals".into()) }
     }
 
@@ -953,12 +953,12 @@ fn run() -> Result<Option<exit::Exit>, String> {
             // The versions of terminal helper this build's sessions read: what
             // a session about to restart into this build asks first.
             "--terminal-versions" => {
-                let versions = romacs_vm_gui::terminal_proto::VERSIONS;
+                let versions = romacs_vm_gui::terminal::proto::VERSIONS;
                 println!("{} {}", versions.start(), versions.end());
                 return Ok(None);
             }
-            // A terminal's helper process (terminal_helper.rs): no VM, no display.
-            "--terminal-helper" => return Ok(romacs_vm_gui::terminal_helper::run(&args.next().unwrap_or_default()).err()
+            // A terminal's helper process (terminal/helper.rs): no VM, no display.
+            "--terminal-helper" => return Ok(romacs_vm_gui::terminal::helper::run(&args.next().unwrap_or_default()).err()
                                               .map(|error| exit::Exit::new("terminal-helper-error", error, 1))),
             "--isolate" => return Ok(isolate_worker::run(std::iter::once(arg).chain(args).collect()).err()
                                      .map(|error| exit::Exit::new("isolate-error", error, 1))),
@@ -1295,10 +1295,10 @@ fn made(ready: &crossbeam_channel::Receiver<Result<(), String>>) -> bool {
 fn hold_failed_startup(screen: loading::Loading, sender: &PaintSender, host: &std::cell::RefCell<prompt::Shared>) {
     let mut closed = { let shared = host.borrow(); shared.closed || shared.pending.iter().any(prompt::closes) };
     while !closed && romacs_vm::host::termination_signal(true).is_none() {
-        closed = match terminal_wait::wait(sender.input(), &crossbeam_channel::never(), Some(FAILED_SIGNAL_LOOK), &[]) {
-            terminal_wait::Wake::Input(event) => prompt::closes(&event),
-            terminal_wait::Wake::Closed => true,
-            terminal_wait::Wake::Terminal | terminal_wait::Wake::Process | terminal_wait::Wake::Timeout => false,
+        closed = match host_wait::wait(sender.input(), &crossbeam_channel::never(), Some(FAILED_SIGNAL_LOOK), &[]) {
+            host_wait::Wake::Input(event) => prompt::closes(&event),
+            host_wait::Wake::Closed => true,
+            host_wait::Wake::Native | host_wait::Wake::Process | host_wait::Wake::Timeout => false,
         };
     }
     drop(screen);
@@ -1771,21 +1771,14 @@ fn evaluate(
     // its children, as shut_down_emacs does) and exits with the status.
     if live { vm.set_session_host(Some(Box::new(|code| std::panic::resume_unwind(Box::new(SessionEnd(code)))))); }
     let images = residency::Shared::default();
-    let terminal_service = terminal_service::Service::new();
-    let terminal_ready = terminal_service.ready();
-    // A paint rendered wakes the wait, which then retires it: nothing polls.
-    if live { sender.on_render(terminal_service.waker()); }
-    // An image decoded off the VM wakes the same wait as a terminal.
-    install_display_host(&mut vm, display, sender, images.clone(), terminal_service.waker())?;
-    // A completed background command wakes the same wait as a terminal.
-    if live { vm.set_background_wake(terminal_service.waker()); }
-    // SIGTERM and SIGHUP end the session through `kill-emacs' (terminate):
-    // the signal wakes the same wait.
-    if live { romacs_vm::host::catch_termination_signals(terminal_service.waker()).map_err(|e| e.to_string())?; }
-    // Pages' events wake the same wait as a terminal; their helper starts at the first page, painting for the window.
-    if live { vm.set_browser_host(Some(Box::new(browser_service::Service::new(terminal_service.waker()).with_frames(sender.clone())))); vm.set_terminal_host(Some(Box::new(terminal_service)))?; }
-    // The window shows an echo area: printing to `t' goes there, as on GNU's terminal.
-    if live { vm.set_echo_area_host(true); }
+    let (native_ready, waker) = { let w = host_wait::HostWake::default(); (w.ready(), w.waker()) };
+    install_display_host(&mut vm, display, sender, images.clone(), waker.clone())?;
+    if live {
+        sender.on_render(waker.clone()); vm.set_background_wake(waker.clone()); vm.set_echo_area_host(true);
+        romacs_vm::host::catch_termination_signals(waker.clone()).map_err(|e| e.to_string())?;
+        vm.set_browser_host(Some(Box::new(browser_service::Service::new(waker.clone()).with_frames(sender.clone()))));
+        vm.set_terminal_host(Some(Box::new(terminal::service::Service::with_wake(waker))))?;
+    }
     if let Some(floor) = floor {
         vm.set_collection_floor(floor);
     }
@@ -1924,7 +1917,7 @@ fn evaluate(
     let host = shared.clone();
     let last_presentation = || host.borrow().presentation;
     if live {
-        vm.set_host_input(Some(Box::new(prompt::GuiHost { shared: host.clone(), sender: sender.clone(), engine: engine.clone(), images: images.clone(), terminal_ready: terminal_ready.clone(), processes: vec![] })));
+        vm.set_host_input(Some(Box::new(prompt::GuiHost { shared: host.clone(), sender: sender.clone(), engine: engine.clone(), images: images.clone(), native_ready: native_ready.clone(), processes: vec![] })));
     }
     // A server listens before its first window, which a client asks for
     // (lisp/session/romacs-server.el); one that cannot listen ends here.
@@ -2284,11 +2277,11 @@ fn evaluate(
                 vm.take_debug_event();
                 if vm.take_quit_key() { queue(&host).push_back(quit::quit_key(romacs_display_runtime::paint_host::INITIAL_FRAME)); continue; }
                 // A live image's pass steps here first, while nothing else is due.
-                match live_image::wait(&mut vm, sender.input(), &terminal_ready, timers::sooner(timers::sooner(live_presentation.wait(presentation::render_stall()), idle.delay),
+                match live_image::wait(&mut vm, sender.input(), &native_ready, timers::sooner(timers::sooner(live_presentation.wait(presentation::render_stall()), idle.delay),
                     turn_waits.deadline().map(|deadline| deadline.saturating_duration_since(Instant::now()))), &processes) {
-                    terminal_wait::Wake::Input(event) => if !sender.input_discarded(&event) { queue(&host).push_back(event); },
-                    terminal_wait::Wake::Closed => return Ok(exit::Exit::new("host-input-closed", "", 1)),
-                    terminal_wait::Wake::Terminal | terminal_wait::Wake::Process | terminal_wait::Wake::Timeout => {},
+                    host_wait::Wake::Input(event) => if !sender.input_discarded(&event) { queue(&host).push_back(event); },
+                    host_wait::Wake::Closed => return Ok(exit::Exit::new("host-input-closed", "", 1)),
+                    host_wait::Wake::Native | host_wait::Wake::Process | host_wait::Wake::Timeout => {},
                 }
             } else if unread_budget == 0 && vm.unread_pending() {
                 // An unread batch spent its budget: service ready process
@@ -2450,6 +2443,10 @@ struct Native {
 /// here.
 fn service_native(vm: &mut Vm) -> Result<Native, String> {
     let mut native = Native { shown: vm.poll_terminal_output()?, ran: false };
+    if vm.has_terminal_events() {
+        native.ran = true;
+        if let Err(error) = vm.eval_source("(when (fboundp 'romacs-term--on-events) (romacs-term--on-events))") { echo::show(vm, &format!("Terminal event: {error}"))?; native.shown = true; }
+    }
     if vm.background_processes_ready() {
         native.ran = true;
         vm.enter_non_command_busy();

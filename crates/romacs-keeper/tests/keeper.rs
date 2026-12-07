@@ -416,16 +416,16 @@ fn a_socket_deeper_than_an_address_serves_like_any_other() {
 #[test]
 fn a_newer_session_uses_the_classes_both_know() {
     let keeper = Fixture::start(60_000);
-    let newer = vec![ClassRange::new(proto::CLASS, proto::NAME, 1..=2), ClassRange::new(9, "future", 1..=1)];
+    let newer = vec![ClassRange::new(proto::CLASS, proto::NAME, 1..=3), ClassRange::new(9, "future", 1..=1)];
     let mut client = Client::connect(&keeper.socket, newer).unwrap();
-    assert_eq!(client.version(proto::CLASS), Ok(1));
+    assert_eq!(client.version(proto::CLASS), Ok(2));
     assert_eq!(client.version(9), Err("the peer has no class \"future\"".into()));
     assert!(client.list().unwrap().is_empty());
     let unknown = client.request(999, &[], &[]).unwrap_err();
     assert_eq!(unknown, "this keeper has no request 999", "a kind the keeper lacks is refused, and the connection lives");
     assert!(client.list().is_ok());
-    let apart = Client::connect(&keeper.socket, vec![ClassRange::new(proto::CLASS, proto::NAME, 2..=3)]).err().unwrap();
-    assert_eq!(apart, "class \"keeper\" has no version in common: ours 2-3, the peer's 1-1");
+    let apart = Client::connect(&keeper.socket, vec![ClassRange::new(proto::CLASS, proto::NAME, 3..=4)]).err().unwrap();
+    assert_eq!(apart, "class \"keeper\" has no version in common: ours 3-4, the peer's 1-2");
 }
 
 #[test]
@@ -614,4 +614,44 @@ fn an_exit_during_the_exec_is_reported_once() {
         assert!(seen.get(&child.handle).copied().unwrap_or(0) <= 1, "handle {} reported {:?} times", child.handle, seen.get(&child.handle));
     }
     assert_eq!(row(&mut client, late.handle).unwrap().status, Status::Exited(4));
+}
+
+/// Releasing a handle clears its owner without closing the handle, so another
+/// live session (or a retry) can claim it without superseding the caller.
+#[test]
+fn release_clears_owner_so_another_session_can_claim_without_supersedes() {
+    let keeper = Fixture::start(60_000);
+    let mut first = keeper.client();
+    let mut other = keeper.session();
+    let (spawned, _) = first.spawn("terminal", 3, b"retry", true, &shell("sleep 30")).unwrap();
+    assert_eq!(row(&mut first, spawned.handle).unwrap().owner, std::process::id());
+    assert_eq!(
+        other.ask(&format!("claim {}", spawned.handle)),
+        format!("error handle {} is owned by session {}, which is alive", spawned.handle, std::process::id())
+    );
+    first.release(spawned.handle).unwrap();
+    let released = row(&mut first, spawned.handle).unwrap();
+    assert_eq!(released.owner, 0, "release must clear owner");
+    assert!(!released.owner_alive, "released handle has no live owner");
+    assert_eq!(other.ask(&format!("claim {}", spawned.handle)), "Running");
+    let claimed = row(&mut first, spawned.handle).unwrap();
+    assert_eq!(claimed.owner, other.pid);
+    assert!(claimed.owner_alive);
+    first.close(spawned.handle, libc::SIGKILL).unwrap();
+}
+
+/// A client that negotiated keeper protocol version 1 reports no release support
+/// and refuses release locally instead of sending an unsupported request.
+#[test]
+fn version_1_client_refuses_release_without_sending() {
+    let keeper = Fixture::start(60_000);
+    let v1 = vec![ClassRange::new(proto::CLASS, proto::NAME, 1..=1)];
+    let mut client = Client::connect(&keeper.socket, v1).unwrap();
+    assert_eq!(client.version(proto::CLASS), Ok(1));
+    assert!(!client.supports_release());
+    let (spawned, _) = client.spawn("terminal", 3, b"v1", true, &shell("sleep 30")).unwrap();
+    let err = client.release(spawned.handle).unwrap_err();
+    assert!(err.contains("protocol version 1"), "unexpected error: {err}");
+    assert_eq!(row(&mut client, spawned.handle).unwrap().owner, std::process::id());
+    client.close(spawned.handle, libc::SIGKILL).unwrap();
 }

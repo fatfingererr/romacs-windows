@@ -73,10 +73,8 @@ mod layout_view;
 mod display_host;
 mod session_host;
 mod ui;
-mod terminal_edits;
-mod terminal_host;
+mod terminal;
 mod browser_host;
-mod terminal_keys;
 mod browser_keys;
 mod process_jobs;
 mod subprocess;
@@ -106,12 +104,11 @@ pub use display_host::{DECODE_QUIT, DisplayHost, DocumentCreate, FaceFont, FontE
 pub use graphics::{ImageFacts, ImageQuery, ImageSource};
 pub use session_host::SessionHost;
 pub use romacs_layout_input::WindowEnd;
-pub use terminal_edits::{TerminalBatch, TerminalDelta, TerminalEdit, TerminalPublication};
 pub use browser_host::{
     BrowserButton, BrowserDownloadAction, BrowserEvent, BrowserEventKind, BrowserField, BrowserGo, BrowserHost, BrowserKey, BrowserMouse, BrowserOpen, BrowserPageState, BrowserPointer,
     BrowserStatus, BrowserTicket,
 };
-pub use terminal_host::{DEFAULT_ANSI, TerminalColor, TerminalFallback, TerminalHost, TerminalInputState, TerminalPalette, TerminalSnapshot, TerminalStyle, TerminalStyleRun};
+pub use terminal::{DEFAULT_ANSI, KITTY_DISAMBIGUATE, KITTY_REPORT_ALL_KEYS, KITTY_REPORT_ALTERNATE, KITTY_REPORT_EVENTS, KITTY_REPORT_TEXT, MOUSE_DRAG, MOUSE_MOTION, MOUSE_REPORT_CLICK, MOUSE_SGR, TerminalAttachStatus, TerminalBatch, TerminalColor, TerminalCursorShape, TerminalDelta, TerminalEdit, TerminalFallback, TerminalHost, TerminalInputState, TerminalKeyMode, TerminalPalette, TerminalPublication, TerminalStyle, TerminalStyleRun, TerminalUnderline, dim as terminal_dim};
 // Maps keyed by slots and ids the VM allocates use FxHash. Maps keyed by
 // names, which Lisp, files and the network supply, use foldhash with a random
 // seed per map, so a precomputed set of colliding names cannot make their
@@ -934,11 +931,11 @@ pub struct Vm {
     #[snapshot(fresh)]
     // GC_CLASS(Free)
     doc_file: Option<(std::path::PathBuf, std::time::SystemTime, std::sync::Arc<prim::prims::doc::DocFile>)>,
-    /// The terminals' hosts this process runs (`terminal_host.rs`): none in
+    /// The terminals' hosts this process runs (`terminal/`): none in
     /// a copy, whose process has its own.
     #[snapshot(fresh)]
     // GC_CLASS(Root)
-    terminal_bindings: Vec<terminal_host::TerminalBinding>,
+    terminal_bindings: terminal::binding::TerminalRegistry,
     /// The buffer list's order (buffer_order.rs): roots for collection.
     // The buffer list's order: read at every mark and rewritten when objects
     // move. Its buffers' name slots are symbols Lisp can set, so the order

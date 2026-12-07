@@ -300,6 +300,7 @@ impl Vm {
         if let Object::Buffer(base) = self.objects.entry_mut(arena(base)?) {
             base.indirect.retain(|&v| v != value);
         }
+        self.detach_killed_terminal_indirect(value)?;
         let mut overlays = Vec::new();
         let mut markers = Vec::new();
         for i in self.buffer_referrers(index) {

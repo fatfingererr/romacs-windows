@@ -99,7 +99,7 @@ pub struct GuiHost {
     pub sender: Arc<PaintSender>,
     pub engine: Rc<RefCell<romacs_layout::LayoutEngine>>,
     pub images: crate::fonts::residency::Shared,
-    pub terminal_ready: crossbeam_channel::Receiver<()>,
+    pub native_ready: crossbeam_channel::Receiver<()>,
     /// The process descriptors the next wait also watches.
     pub processes: Vec<(std::os::fd::RawFd, i16)>,
 }
@@ -182,7 +182,7 @@ fn note(shared: &mut Shared, event: &HostEvent) {
 /// brings, a terminal's or a process's readiness, or the timeout.  Events a
 /// prompt ignores (releases, lone modifiers) go on waiting, on PROCESSES too.
 fn next_event(shared: &std::cell::RefCell<Shared>, input: &crossbeam_channel::Receiver<InputEvent>,
-              cutoff: Option<&InputCutoff>, terminal: &crossbeam_channel::Receiver<()>, timeout: Option<Duration>,
+              cutoff: Option<&InputCutoff>, native: &crossbeam_channel::Receiver<()>, timeout: Option<Duration>,
               processes: &[(std::os::fd::RawFd, i16)]) -> Result<HostEvent, String> {
     let deadline = timeout.map(|timeout| std::time::Instant::now() + timeout);
     loop {
@@ -197,21 +197,21 @@ fn next_event(shared: &std::cell::RefCell<Shared>, input: &crossbeam_channel::Re
             }
             Next::Wait => {
                 let left = deadline.map(|end| end.saturating_duration_since(std::time::Instant::now()));
-                match crate::terminal_wait::wait(input, terminal, left, processes) {
-                    crate::terminal_wait::Wake::Input(event) => {
+                match crate::host_wait::wait(input, native, left, processes) {
+                    crate::host_wait::Wake::Input(event) => {
                         if cutoff.is_some_and(|c| c.is_discarded(&event)) { continue; }
                         event
                     }
                     // A termination signal ends the prompt as a closed frame
                     // does; the loop then runs `kill-emacs' (main.rs terminate).
-                    crate::terminal_wait::Wake::Terminal if romacs_vm::host::termination_signal(true).is_some() => {
+                    crate::host_wait::Wake::Native if romacs_vm::host::termination_signal(true).is_some() => {
                         shared.borrow_mut().closed = true;
                         return Ok(HostEvent::Closed);
                     }
-                    crate::terminal_wait::Wake::Terminal => return Ok(HostEvent::Background),
-                    crate::terminal_wait::Wake::Process => return Ok(HostEvent::Process),
-                    crate::terminal_wait::Wake::Closed => return Err("input closed while reading".into()),
-                    crate::terminal_wait::Wake::Timeout => return Ok(HostEvent::Timeout),
+                    crate::host_wait::Wake::Native => return Ok(HostEvent::Background),
+                    crate::host_wait::Wake::Process => return Ok(HostEvent::Process),
+                    crate::host_wait::Wake::Closed => return Err("input closed while reading".into()),
+                    crate::host_wait::Wake::Timeout => return Ok(HostEvent::Timeout),
                 }
             },
         };
@@ -440,7 +440,7 @@ impl HostInput for GuiHost {
         // work (`PaintSender::on_render'): each read settles it, so nothing
         // polls for it.
         self.settle_drawn();
-        next_event(&self.shared, self.sender.input(), Some(self.sender.input_cutoff()), &self.terminal_ready, timeout, &processes)
+        next_event(&self.shared, self.sender.input(), Some(self.sender.input_cutoff()), &self.native_ready, timeout, &processes)
     }
 
     /// A prompt's keys are recorded as they settle, not when it ends.

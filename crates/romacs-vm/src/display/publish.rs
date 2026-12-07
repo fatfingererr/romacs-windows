@@ -446,8 +446,8 @@ impl Vm {
             Some(marker) => self.marker_position_value(marker)?,
             None => Value::NIL,
         };
-        let terminal = self.terminal_bindings.iter().find(|binding| binding.contains_buffer(buffer))
-            .map(|binding| (binding.session, binding.revision));
+        let terminal = self.terminal_binding_for_buffer(buffer).map(|b| (b.session, b.revision));
+        if terminal.is_some() { self.warm_terminal_ansi(); }
         let slots = self.display_variable_slots();
         let saved = self.buffer_cell();
         self.set_buffer_cell(buffer);

@@ -195,9 +195,7 @@ impl Vm {
     }
 
     fn reference_buffer_roots(&self, values: &mut Vec<Value>) {
-        for binding in &self.terminal_bindings {
-            values.extend(binding.values());
-        }
+        values.extend(self.terminal_bindings.values());
         values.extend(self.buffer_order.iter());
     }
 

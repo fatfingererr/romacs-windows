@@ -945,7 +945,7 @@ fn collect_unibyte_bytes(text: &romacs_store::Text) -> (Vec<u8>, Vec<usize>) {
 pub struct Text {
     // CELL(Held): Text shared by indirect buffers (`treesit` holds Lisp Values; properties live in `StorePool`).
     // methods.
-    body: Shared<TextBody>,
+    pub(crate) body: Shared<TextBody>,
     restriction: Range<ByteOffset>,
     pub(crate) state: crate::bytes::BufferState,
     pub(crate) point: ByteOffset,

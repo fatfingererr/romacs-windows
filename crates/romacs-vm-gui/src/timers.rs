@@ -567,8 +567,8 @@ mod tests {
             if idle(&mut vm, true).unwrap().ran { continue; }
             if printed(&mut vm, "got") != "nil" { break; }
             let processes = vm.process_wait_fds();
-            woke.push(matches!(crate::terminal_wait::wait(&input, &terminal, Some(Duration::from_secs(5)), &processes),
-                               crate::terminal_wait::Wake::Process));
+            woke.push(matches!(crate::host_wait::wait(&input, &terminal, Some(Duration::from_secs(5)), &processes),
+                               crate::host_wait::Wake::Process));
         }
         assert_eq!(printed(&mut vm, "(list (reverse states) got)"), "((\"open\") (\"hi\"))");
         assert!(!woke.is_empty() && woke.iter().all(|&process| process), "the wait woke for the process: {woke:?}");
@@ -627,8 +627,8 @@ mod tests {
             let (_keys, input) = crossbeam_channel::bounded::<InputEvent>(1);
             let (_terminals, terminal) = crossbeam_channel::bounded::<()>(1);
             let wait = timeout.map_or(left, |timeout| timeout.min(left));
-            Ok(match crate::terminal_wait::wait(&input, &terminal, Some(wait), &std::mem::take(&mut self.1)) {
-                crate::terminal_wait::Wake::Process => romacs_vm::HostEvent::Process,
+            Ok(match crate::host_wait::wait(&input, &terminal, Some(wait), &std::mem::take(&mut self.1)) {
+                crate::host_wait::Wake::Process => romacs_vm::HostEvent::Process,
                 _ => romacs_vm::HostEvent::Timeout,
             })
         }
@@ -645,8 +645,8 @@ mod tests {
         fn next_event(&mut self, timeout: Option<Duration>) -> Result<romacs_vm::HostEvent, String> {
             let (_keys, input) = crossbeam_channel::bounded::<InputEvent>(1);
             let (_terminals, terminal) = crossbeam_channel::bounded::<()>(1);
-            Ok(match crate::terminal_wait::wait(&input, &terminal, timeout, &std::mem::take(&mut self.0)) {
-                crate::terminal_wait::Wake::Process => romacs_vm::HostEvent::Process,
+            Ok(match crate::host_wait::wait(&input, &terminal, timeout, &std::mem::take(&mut self.0)) {
+                crate::host_wait::Wake::Process => romacs_vm::HostEvent::Process,
                 _ => romacs_vm::HostEvent::Timeout,
             })
         }

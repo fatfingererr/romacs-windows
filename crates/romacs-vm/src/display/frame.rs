@@ -249,10 +249,17 @@ impl Vm {
             return Ok(CursorKinds { selected: CursorKind::None, unselected: CursorKind::None });
         }
         let selected = if own == Value::TRUE {
-            let frame = self.window(window)?.frame;
-            match self.frame_parameter_of(frame, "cursor-type")? {
-                Some(value) => self.specified_cursor(value),
-                None => CursorKind::Box,
+            if let Some(binding) = self.terminal_binding_for_buffer(buffer)
+                && binding.revision.is_some()
+                && !binding.away.contains(&window)
+            {
+                binding.cursor_shape.to_layout_kind()
+            } else {
+                let frame = self.window(window)?.frame;
+                match self.frame_parameter_of(frame, "cursor-type")? {
+                    Some(value) => self.specified_cursor(value),
+                    None => CursorKind::Box,
+                }
             }
         } else {
             self.specified_cursor(own)
@@ -558,12 +565,22 @@ impl Vm {
     }
     /// The terminal's sixteen base colours: the `ansi-color-*' faces'
     /// foregrounds, Alacritty's where the theme holds no such face.
+    /// Cached per `face_revision` on `DisplayState`.
     pub(super) fn terminal_ansi(&self) -> [[u8; 3]; 16] {
         const NAMES: [&str; 8] = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"];
+        if let Some(cached) = self.display_state.terminal_ansi_colors {
+            return cached;
+        }
         std::array::from_fn(|i| {
             let name = format!("ansi-color-{}{}", if i < 8 { "" } else { "bright-" }, NAMES[i % 8]);
-            self.snapshot_face(&name).map_or(crate::terminal_host::DEFAULT_ANSI[i], |face| face.foreground)
+            self.snapshot_face(&name).map_or(crate::terminal::DEFAULT_ANSI[i], |face| face.foreground)
         })
+    }
+
+    pub(super) fn warm_terminal_ansi(&mut self) {
+        if self.display_state.terminal_ansi_colors.is_none() {
+            self.display_state.terminal_ansi_colors = Some(self.terminal_ansi());
+        }
     }
     /// The face NAME as painting realizes it: one that is no face paints
     /// in the default face (`painted_face').

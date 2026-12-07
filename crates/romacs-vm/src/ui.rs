@@ -15,7 +15,7 @@ use crate::host_input::{HostInput, HostWait};
 use crate::layout_host::LayoutHost;
 use crate::owner::display::OwnerUi;
 use crate::session_host::SessionHost;
-use crate::terminal_host::TerminalHost;
+use crate::terminal::TerminalHost;
 use std::cell::RefCell;
 use rustc_hash::{FxBuildHasher, FxHashMap};
 use std::rc::Rc;

@@ -69,6 +69,9 @@ pub(super) struct DisplayState {
     /// Comment ink and glass background, cached until the theme faces change.
     #[snapshot(fresh)]
     busy_badge_colors: Option<[[u8; 3]; 2]>,
+    /// Terminal 16 base ANSI colours (`ansi-color-*'), cached until faces change.
+    #[snapshot(fresh)]
+    terminal_ansi_colors: Option<[[u8; 3]; 16]>,
     /// Face tables realized through a buffer's `face-remapping-alist', the
     /// latest first: the face revision, the alist's value, the values of
     /// the window parameters its `:filtered' faces test, and the table.
@@ -199,6 +202,7 @@ impl DisplayState {
     /// A face changed: what faces realize may differ.
     pub(super) fn faces_changed(&mut self) {
         self.busy_badge_colors = None;
+        self.terminal_ansi_colors = None;
         let caches: Vec<TableRef> = self.face_table.take().into_iter()
             .chain(self.remapped.drain(..).map(|(.., table)| table))
             .chain(self.terminal_tables.drain().map(|(_, table)| table))
@@ -384,7 +388,7 @@ impl DisplayState {
             tables: Default::default(),
             retired: vec![],
             face_table: None,
-            busy_badge_colors: None,
+            busy_badge_colors: None, terminal_ansi_colors: None,
             remapped: vec![],
             terminal_tables: Default::default(),
             table_ids: 0,

@@ -1,6 +1,6 @@
 //! The main VM's one-second rule, watched.  The evaluator says when it
 //! leaves its wait for input and when it goes back to it
-//! (`terminal_wait::wait` calls [`working`] and [`waiting`]), and where its
+//! (`host_wait::wait` calls [`working`] and [`waiting`]), and where its
 //! loop takes input between passes without waiting ([`input_taken`]):
 //! whatever it runs in between (a command, a timer, process output, a server's
 //! request, startup itself) is one span of work.  A span past the

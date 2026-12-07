@@ -239,7 +239,12 @@ impl Vm {
             if syms.into_iter().filter_map(Key::of).any(|k| b.store().has_prop_key(crate::store_val::store_key(k))) { return Ok(false); }
         }
         if !self.overlays_only_face(buffer) { return Ok(false); }
-        if self.terminal_bindings.iter().any(|tb| tb.contains_buffer(buffer)) { return Ok(false); }
+        if let Some(tb) = self.terminal_binding_for_buffer(buffer) {
+            let has_overlays = self.overlay_store(buffer).is_some_and(|s| !s.overlay_values.is_empty());
+            if tb.styles.has_layout_change() || (!tb.styles.is_empty() && (!props_empty || has_overlays)) {
+                return Ok(false);
+            }
+        }
         let (aliases, defaults) = self.textget_variables();
         if aliases != Value::NIL || defaults != Value::NIL { return Ok(false); }
         for k in [Known::DisplayLineNumbers, Known::SelectiveDisplay, Known::BufferDisplayTable, Known::StandardDisplayTable] {
@@ -428,5 +433,29 @@ mod tests {
         let mut raw_out = Vec::new();
         raw_view.slices(3..raw_text.len_bytes(), &mut raw_out);
         assert_eq!(raw_out, vec![Slice::Raw(&[0xFF, b'x'])]);
+    }
+
+    #[test]
+    fn color_only_terminal_with_overlay_falls_back_from_plain_view() {
+        use crate::terminal::binding::TerminalBinding;
+        use crate::terminal::{TerminalColor, TerminalStyle, TerminalStyleRun};
+        let mut vm = Vm::new();
+        vm.set_frame_geometry(800, 600, 20, 10).unwrap();
+        vm.eval_source("(insert \"hello world\")").unwrap();
+        let win = vm.selected_window_value().unwrap();
+        let buf = vm.window(win).unwrap().buffer;
+        let mut binding = TerminalBinding::new(buf, 1, 80, 24);
+        binding.styles.replace(
+            0..0,
+            vec![TerminalStyleRun {
+                bytes: 0..5,
+                style: TerminalStyle { foreground: TerminalColor::Ansi(1), ..Default::default() },
+            }],
+        );
+        vm.terminal_bindings.push(binding);
+        vm.buffer_state_mut(buf).unwrap().terminal = Some(1);
+        assert!(vm.is_plain_for_query(win, buf).unwrap(), "plain color terminal stays zero-copy");
+        vm.eval_source("(let ((ov (make-overlay 1 6))) (overlay-put ov 'face 'bold))").unwrap();
+        assert!(!vm.is_plain_for_query(win, buf).unwrap(), "overlay over colored terminal falls back");
     }
 }

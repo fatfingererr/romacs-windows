@@ -115,20 +115,47 @@ impl Vm {
     /// detach the marker. Returns the buffer, or nil when it was killed.
     pub(crate) fn restore_excursion_data(&mut self, data: Value) -> Result<Value> {
         let m = self.marker(data)?;
-        let (buffer, anchor) = (m.buffer, m.anchor);
-        if buffer == Value::NIL { return Ok(Value::NIL); }
-        self.require_live_buffer(buffer)?;
-        self.set_buffer_cell(buffer);
+        let (marker_buf, anchor) = (m.buffer, m.anchor);
+        if marker_buf == Value::NIL { return Ok(Value::NIL); }
+        let logical_buf = self
+            .terminal_bindings
+            .logical_buffer_for_marker(data, marker_buf)
+            .unwrap_or(marker_buf);
+        if !self.live_buffer_value(logical_buf) {
+            if let Object::Marker(target) = self.object_mut(data)? {
+                target.buffer = Value::NIL;
+                target.anchor = None;
+            }
+            return Ok(Value::NIL);
+        }
+        self.require_live_buffer(logical_buf)?;
+        self.set_buffer_cell(logical_buf);
         let anchor = anchor.ok_or("invalid marker anchor")?;
-        let mut text = self.text_mut(buffer)?;
-        let pos = text.remove_marker(anchor).ok_or("invalid marker anchor")?;
-        text.set_point_clipped(ByteOffset(pos));
+        if self.live_buffer_value(marker_buf) {
+            let mut text = self.text_mut(marker_buf)?;
+            let pos = text.remove_marker(anchor).ok_or("invalid marker anchor")?;
+            if marker_buf == logical_buf {
+                text.set_point_clipped(ByteOffset(pos));
+            } else if let Some((pt_m, begv_m, zv_m)) =
+                self.terminal_bindings.dormant_indirect_markers(data, marker_buf)
+            {
+                let begv = self.marker_byte(self.marker(begv_m)?)?.unwrap_or(0);
+                let zv = self.marker_byte(self.marker(zv_m)?)?.unwrap_or(pos);
+                let clamped = pos.clamp(begv, zv);
+                if let Some(pt_anchor) = self.marker(pt_m)?.anchor {
+                    self.set_buffer_marker(marker_buf, pt_anchor, clamped, Bias::Left)?;
+                }
+            } else {
+                let mut text = self.text_mut(marker_buf)?;
+                text.set_point_clipped(ByteOffset(pos));
+            }
+        }
         if let Object::Marker(target) = self.object_mut(data)? {
             target.buffer = Value::NIL;
             target.anchor = None;
         }
         self.display_state.version += 1;
-        Ok(buffer)
+        Ok(logical_buf)
     }
 
     /// GNU editfns.c Fsave_restriction: save the restriction, run BODY, and

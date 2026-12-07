@@ -32,6 +32,9 @@ pub enum Msg {
     /// Data that should be written to the PTY.
     Input(Cow<'static, [u8]>),
 
+    /// Data that should be written to the PTY only while `Term::screen_gen()` matches.
+    InputIfScreenGen(u64, Cow<'static, [u8]>),
+
     /// Indicates that the `EventLoop` should shut down, as Alacritty is shutting down.
     Shutdown,
 
@@ -91,7 +94,15 @@ where
     fn drain_recv_channel(&mut self, state: &mut State) -> bool {
         while let Some(msg) = self.rx.recv() {
             match msg {
-                Msg::Input(input) => state.write_list.push_back(input),
+                Msg::Input(input) => {
+                    state.write_list.push_back(QueuedWrite { source: input, screen_gen: None });
+                },
+                Msg::InputIfScreenGen(expected, input) => {
+                    state.write_list.push_back(QueuedWrite {
+                        source: input,
+                        screen_gen: Some(expected),
+                    });
+                },
                 Msg::Resize(window_size) => self.pty.on_resize(window_size),
                 Msg::Shutdown => return false,
             }
@@ -175,6 +186,14 @@ where
         state.ensure_next();
 
         'write_many: while let Some(mut current) = state.take_current() {
+            if current.written == 0 {
+                if let Some(expected) = current.screen_gen {
+                    if self.terminal.lock().screen_gen() != expected {
+                        state.goto_next();
+                        continue 'write_many;
+                    }
+                }
+            }
             'write_one: loop {
                 match self.pty.writer().write(current.remaining_bytes()) {
                     Ok(0) => {
@@ -324,10 +343,16 @@ where
     }
 }
 
+struct QueuedWrite {
+    source: Cow<'static, [u8]>,
+    screen_gen: Option<u64>,
+}
+
 /// Helper type which tracks how much of a buffer has been written.
 struct Writing {
     source: Cow<'static, [u8]>,
     written: usize,
+    screen_gen: Option<u64>,
 }
 
 pub struct Notifier(pub EventLoopSender);
@@ -399,7 +424,7 @@ impl EventLoopSender {
 /// would otherwise be mutated on the `EventLoop` goes here.
 #[derive(Default)]
 pub struct State {
-    write_list: VecDeque<Cow<'static, [u8]>>,
+    write_list: VecDeque<QueuedWrite>,
     writing: Option<Writing>,
     parser: ansi::Processor,
 }
@@ -435,8 +460,8 @@ impl State {
 
 impl Writing {
     #[inline]
-    fn new(c: Cow<'static, [u8]>) -> Writing {
-        Writing { source: c, written: 0 }
+    fn new(queued: QueuedWrite) -> Writing {
+        Writing { source: queued.source, written: 0, screen_gen: queued.screen_gen }
     }
 
     #[inline]

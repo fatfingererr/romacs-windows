@@ -20,7 +20,7 @@
 //! the wrappers to the traits: a method they do not forward would run the
 //! trait's default instead of the embedder's.
 use crate::{DisplayHost, FaceFont, FontEntity, FontQuery, GlyphMetrics, HostEvent, HostFrame, HostInput, ImageFacts, ImageQuery,
-            LayoutHost, ModelCreate, NativeWindow, OpenedFont, TerminalHost, TerminalInputState, TerminalSnapshot, WindowEnd};
+            LayoutHost, ModelCreate, NativeWindow, OpenedFont, TerminalHost, TerminalInputState, WindowEnd};
 use romacs_layout_input::{FontsetState, FrameSnapshot, MeasureInput, Measured, OpenedDefFont};
 use std::time::Duration;
 
@@ -75,13 +75,13 @@ const SIDES: &[(&str, Side)] = &[
     // the keys' latency records, a diagnostic written only under
     // --trace-latency.
     ("input.watch_processes", Own), ("input.images_behind", Own), ("input.typing_settled", Own),
-    // terminal_service.rs: each session's mirror is locked against the
+    // terminal/service.rs: each session's mirror is locked against the
     // thread that reads its helper's pushes, and the mailbox against every
     // session's.
     ("terminal.create", Cross), ("terminal.adopt", Cross), ("terminal.send", Cross), ("terminal.send_on_screen", Cross), ("terminal.resize", Cross),
-    ("terminal.input_state", Cross), ("terminal.changed_sessions", Cross), ("terminal.snapshot", Cross),
+    ("terminal.input_state", Cross), ("terminal.changed_sessions", Cross),
     ("terminal.close", Cross), ("terminal.transport_counts", Cross), ("terminal.helper_version", Cross),
-    ("terminal.publication", Cross), ("terminal.published", Cross),
+    ("terminal.attach_error", Cross), ("terminal.publication", Cross), ("terminal.published", Cross),
     // browser_service.rs: the pages' mirror is locked against the thread
     // that reads the helper's pushes, and requests go down its socket.
     ("browser.open", Cross), ("browser.navigate", Cross), ("browser.go", Cross), ("browser.resize", Cross),
@@ -245,16 +245,16 @@ impl TerminalHost for Counted<Box<dyn TerminalHost>> {
         fn create(&mut self, shell: &str, directory: &str, columns: u16, rows: u16) -> Result<u64, String>;
         fn adopt(&mut self, control: std::os::fd::OwnedFd, pty: Option<std::os::fd::OwnedFd>, columns: u16, rows: u16) -> Result<u64, String>;
         fn send(&mut self, session: u64, bytes: &[u8]) -> Result<(), String>;
-        fn send_on_screen(&mut self, session: u64, alternate: bool, bytes: &[u8]) -> Result<bool, String>;
+        fn send_on_screen(&mut self, session: u64, alternate: bool, screen_gen: u64, bytes: &[u8]) -> Result<bool, String>;
         fn resize(&mut self, session: u64, columns: u16, rows: u16) -> Result<(), String>;
         fn input_state(&mut self, session: u64) -> Result<TerminalInputState, String>;
         fn changed_sessions(&mut self) -> Vec<u64>;
-        fn snapshot(&mut self, session: u64) -> Result<TerminalSnapshot, String>;
         fn publication(&mut self, session: u64) -> Result<crate::TerminalPublication, String>;
         fn published(&mut self, session: u64, revision: u64, applied: bool) -> Result<(), String>;
         fn close(&mut self, session: u64) -> Result<(), String>;
         fn transport_counts(&mut self, session: u64) -> Option<(u64, u64)>;
         fn helper_version(&mut self, session: u64) -> Option<u16>;
+        fn attach_error(&mut self, session: u64) -> Option<String>;
     }
 }
 
@@ -301,7 +301,7 @@ mod tests {
     #[test]
     fn every_trait_method_is_counted() {
         let traits = [("LayoutHost", "layout", include_str!("layout_host.rs")), ("DisplayHost", "display", include_str!("display_host.rs")),
-                      ("HostInput", "input", include_str!("host_input.rs")), ("TerminalHost", "terminal", include_str!("terminal_host.rs")),
+                      ("HostInput", "input", include_str!("host_input.rs")), ("TerminalHost", "terminal", include_str!("terminal/mod.rs")),
                       ("BrowserHost", "browser", include_str!("browser_host.rs"))];
         let wrappers = include_str!("host_calls.rs");
         for (name, prefix, source) in traits {
@@ -323,7 +323,7 @@ mod tests {
             fn resize(&mut self, _: u64, _: u16, _: u16) -> Result<(), String> { Err("none".into()) }
             fn input_state(&mut self, _: u64) -> Result<TerminalInputState, String> { Err("none".into()) }
             fn changed_sessions(&mut self) -> Vec<u64> { vec![7] }
-            fn snapshot(&mut self, _: u64) -> Result<TerminalSnapshot, String> { Err("none".into()) }
+            fn publication(&mut self, _: u64) -> Result<crate::TerminalPublication, String> { Ok(crate::TerminalPublication::Pending) }
             fn close(&mut self, _: u64) -> Result<(), String> { Err("none".into()) }
         }
         let counted = |name| counts().into_iter().find(|row| row.0 == name).map_or(0, |row| row.2);

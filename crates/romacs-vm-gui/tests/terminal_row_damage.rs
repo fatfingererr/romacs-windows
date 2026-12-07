@@ -2,7 +2,7 @@ use alacritty_terminal::grid::Grid;
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::cell::Cell;
 
-#[path = "../src/terminal_rows.rs"]
+#[path = "../src/terminal/rows.rs"]
 mod terminal_rows;
 use terminal_rows::KnownRows;
 

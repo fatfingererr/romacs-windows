@@ -1,7 +1,7 @@
 //! romacs-term over GNU's Lisp (`--loadup'): the keys a terminal routes
 //! through the command loop, with GNU's minibuffer, keymaps and commands.
 use romacs_vm_gui::startup;
-use romacs_vm::{CommandEvent, TerminalHost, TerminalSnapshot, Vm};
+use romacs_vm::{CommandEvent, TerminalBatch, TerminalCursorShape, TerminalDelta, TerminalEdit, TerminalHost, TerminalInputState, TerminalPublication, Vm};
 use std::{cell::RefCell, rc::Rc, time::{Duration, Instant}};
 #[path = "support/home.rs"]
 mod home;
@@ -15,15 +15,21 @@ impl TerminalHost for Host {
     fn send(&mut self, _: u64, bytes: &[u8]) -> Result<(), String> { self.0.borrow_mut().sent.push(bytes.to_vec()); Ok(()) }
     fn resize(&mut self, _: u64, _: u16, _: u16) -> Result<(), String> { Ok(()) }
     fn close(&mut self, _: u64) -> Result<(), String> { Ok(()) }
-    fn input_state(&mut self, _: u64) -> Result<romacs_vm::TerminalInputState, String> {
+    fn input_state(&mut self, _: u64) -> Result<TerminalInputState, String> {
         let s = self.0.borrow();
-        Ok(romacs_vm::TerminalInputState { running: true, application_cursor: false, bracketed_paste: s.bracketed, alternate_screen: s.alternate, shell_foreground: true })
+        Ok(TerminalInputState { running: true, application_cursor: false, bracketed_paste: s.bracketed, alternate_screen: s.alternate, shell_foreground: true, ..Default::default() })
     }
     fn changed_sessions(&mut self) -> Vec<u64> { vec![] }
-    fn snapshot(&mut self, _: u64) -> Result<TerminalSnapshot, String> {
+    fn publication(&mut self, _: u64) -> Result<TerminalPublication, String> {
         let s = self.0.borrow();
-        Ok(TerminalSnapshot { revision: 1, text: "$ ".into(), styles: std::sync::Arc::from([]), default_colors: [None; 2], cursor_byte: 2,
-            screen_start_byte: 0, columns: 80, rows: 24, alternate_screen: s.alternate, running: true, application_cursor: false, bracketed_paste: s.bracketed })
+        Ok(TerminalPublication::Delta(TerminalBatch {
+            base: 0, revision: 1, alternate_screen: s.alternate, screen_gen: 0, cursor_shape: TerminalCursorShape::Block,
+            default_colors: [None; 2], palette: std::sync::Arc::from([]), title: None, cwd: None, bell: 0, clipboard: None,
+            grids: vec![TerminalDelta {
+                edits: vec![TerminalEdit { bytes: 0..0, text: "$ ".into() }],
+                keep_styles: 0..0, styles: Vec::new(), cursor_byte: 2, screen_start_byte: 0, alternate_screen: s.alternate,
+            }],
+        }))
     }
 }
 struct Keyboard(std::collections::VecDeque<CommandEvent>);
@@ -132,7 +138,7 @@ fn a_terminal_over_gnu_lisp_routes_keys_and_keeps_the_minibuffer_s() {
 fn real_terminal() -> Vm {
     let mut vm = Vm::new();
     vm.set_frame_geometry(1200, 800, 20, 10).unwrap();
-    vm.set_terminal_host(Some(Box::new(romacs_vm_gui::terminal_service::Service::new()))).unwrap();
+    vm.set_terminal_host(Some(Box::new(romacs_vm_gui::terminal::service::Service::new()))).unwrap();
     let home = home::private_home(&mut vm, "terminal-publication");
     startup::initialize_files(&mut vm, &[]).unwrap();
     let directory = serde_json::to_string(&format!("{}/", home.display())).unwrap();
@@ -160,21 +166,14 @@ fn wait_for_terminal(vm: &mut Vm, buffer: &str, text: &str) -> bool {
 }
 
 #[test]
-fn keys_in_a_dormant_terminal_view_stay_in_the_editor() {
+fn alternate_screen_preserves_buffer_identity_and_routes_keys() {
     let mut vm = real_terminal();
     send(&mut vm, br#"stty raw -echo; printf '\033[?1049h\033[HALT_%s\r\n' LIVE; key=$(dd bs=1 count=1 2>/dev/null); printf 'KEY_%s\r\n' "$key"; read done
 "#);
     let active = "(window-buffer (selected-window))";
     wait_for_terminal(&mut vm, active, "ALT_LIVE");
-    vm.eval_source("(set-window-buffer (selected-window) terminal) (set-buffer terminal)").unwrap();
-    assert!(!terminal_has(&mut vm, active, "ALT_LIVE"));
-    let dormant = type_keys(&mut vm, chars("g"), 1);
-    assert_eq!(printed(&mut vm, "(romacs-term-input-mode)"), "free");
-    assert!(dormant[0].as_ref().is_some_and(|signal| signal.starts_with("buffer-read-only")), "{dormant:?}");
-    let ignored = type_keys(&mut vm, vec![CommandEvent::Character(3), CommandEvent::Character(3)], 1);
-    assert!(ignored[0].as_ref().is_some_and(|signal| signal.starts_with("user-error")), "{ignored:?}");
-    assert_eq!(printed(&mut vm, "(eq (romacs-term) terminal)"), "nil");
-    assert!(terminal_has(&mut vm, active, "ALT_LIVE"));
+    assert_eq!(printed(&mut vm, "(eq (window-buffer (selected-window)) terminal)"), "t");
+    assert_eq!(printed(&mut vm, "(eq (romacs-term) terminal)"), "t");
     assert_eq!(type_keys(&mut vm, chars("h"), 1), vec![None]);
     wait_for_terminal(&mut vm, active, "KEY_h");
 }
@@ -268,17 +267,12 @@ fn alternate_refresh_keeps_the_dormant_primary_places() {
     send(&mut vm, b"go\n");
     let active = "(window-buffer (selected-window))";
     wait_for_terminal(&mut vm, active, "ALT_SHOW");
-    assert_eq!(printed(&mut vm, "(with-current-buffer terminal (get-text-property (marker-position retained) 'help-echo))"), "\"kept\"");
+    assert_eq!(printed(&mut vm, "(eq (window-buffer (selected-window)) terminal)"), "t");
     vm.eval_source("(let ((inhibit-read-only t)) (goto-char (point-min)) (insert \"x\"))").unwrap();
     send(&mut vm, b"go\n");
     wait_for_terminal(&mut vm, active, "ALT_REFRESH");
     send(&mut vm, b"go\n");
-    let deadline = Instant::now() + Duration::from_secs(8);
-    while printed(&mut vm, "(eq (current-buffer) terminal)") == "nil" {
-        vm.poll_terminal_output().unwrap();
-        assert!(Instant::now() < deadline, "PTY did not return to the primary screen");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait_for_terminal(&mut vm, "terminal", "ROW_0250");
     assert_eq!(printed(&mut vm, r#"
         (list (= (window-start) (marker-position retained))
               (get-text-property (marker-position retained) 'help-echo)
@@ -344,12 +338,12 @@ fn returning_from_alternate_screen_restores_horizontal_scroll() {
 }
 
 #[test]
-fn an_alternate_view_does_not_inherit_the_primarys_redisplay_callback() {
+fn alternate_screen_keeps_buffer_locals_intact() {
     let mut vm = real_terminal();
     vm.eval_source("(set (make-local-variable 'pre-redisplay-functions) '(ignore))").unwrap();
     send(&mut vm, br#"stty -echo; printf '\033[?1049h\033[HALT_%s\n' READY; read first
 "#);
     wait_for_terminal(&mut vm, "(window-buffer (selected-window))", "ALT_READY");
-    assert_eq!(printed(&mut vm, "(local-variable-p 'pre-redisplay-functions)"), "nil");
+    assert_eq!(printed(&mut vm, "(eq (window-buffer (selected-window)) terminal)"), "t");
     assert_eq!(printed(&mut vm, "(buffer-local-value 'pre-redisplay-functions terminal)"), "(ignore)");
 }

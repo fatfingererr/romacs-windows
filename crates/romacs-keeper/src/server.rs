@@ -412,21 +412,7 @@ impl Keeper {
                 spawn::signal(&child.pidfd, (group && child.leader).then_some(child.pid), signal).map_err(|e| e.to_string())?;
                 done()
             }
-            kind::SET => {
-                let handle = self.handle(r)?;
-                let what = r.u8().map_err(bad)?;
-                let entry = self.table.handles.get_mut(&handle).expect("checked");
-                match what {
-                    0 => entry.metadata = r.bytes().map_err(bad)?.to_vec(),
-                    1 => entry.kept = r.u8().map_err(bad)? != 0,
-                    _ => {
-                        self.table.timers.remove(&(entry.deadline, handle));
-                        entry.deadline = r.u64().map_err(bad)?;
-                        if entry.deadline != 0 { self.table.timers.insert((entry.deadline, handle)); }
-                    }
-                }
-                done()
-            }
+            kind::SET => self.set_field(r),
             kind::CONFIGURE => {
                 self.table.idle_ms = r.u64().map_err(bad)?.max(1);
                 done()
@@ -450,8 +436,32 @@ impl Keeper {
             }
             kind::INFO => Ok((Writer::default().u32(std::process::id()).u64(self.exe_hash).u64(self.table.idle_ms)
                               .u64(self.table.handles.len() as u64), Vec::new())),
+            kind::RELEASE => {
+                let handle = self.handle(r)?;
+                if self.table.handles[&handle].owner == me {
+                    self.table.set_owner(handle, 0);
+                }
+                done()
+            }
             other => Err(format!("this keeper has no request {other}")),
         }
+    }
+
+    fn set_field(&mut self, r: &mut Reader<'_>) -> Result<(Writer, Vec<OwnedFd>), String> {
+        let bad = |e: romacs_record::Error| e.to_string();
+        let handle = self.handle(r)?;
+        let what = r.u8().map_err(bad)?;
+        let entry = self.table.handles.get_mut(&handle).expect("checked");
+        match what {
+            0 => entry.metadata = r.bytes().map_err(bad)?.to_vec(),
+            1 => entry.kept = r.u8().map_err(bad)? != 0,
+            _ => {
+                self.table.timers.remove(&(entry.deadline, handle));
+                entry.deadline = r.u64().map_err(bad)?;
+                if entry.deadline != 0 { self.table.timers.insert((entry.deadline, handle)); }
+            }
+        }
+        Ok((Writer::default(), Vec::new()))
     }
 
     fn owned_where(&self, keep: impl Fn(&Entry) -> bool) -> Vec<Handle> {

@@ -226,6 +226,23 @@ impl Client {
         self.handed(kind::CLAIM, &Writer::default().u64(handle.raw()).u32(supersedes).finish(), &[])
     }
 
+    /// Whether the connected keeper negotiated support for [`Self::release`].
+    #[must_use]
+    pub fn supports_release(&self) -> bool {
+        self.version(proto::CLASS).is_ok_and(|v| v >= proto::RELEASE_VERSION)
+    }
+
+    /// Relinquish this session's ownership of HANDLE without closing it.
+    ///
+    /// # Errors
+    /// The keeper speaks protocol version 1 without release support, or as [`Self::request`].
+    pub fn release(&mut self, handle: Handle) -> Result<(), String> {
+        if !self.supports_release() {
+            return Err("this keeper speaks protocol version 1 and does not support release; upgrade it first".into());
+        }
+        self.plain(kind::RELEASE, Writer::default().u64(handle.raw())).map(drop)
+    }
+
     fn plain(&mut self, kind: u16, payload: Writer) -> Result<Vec<u8>, String> { Ok(self.request(kind, &payload.finish(), &[])?.0) }
 
     /// # Errors

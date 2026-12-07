@@ -161,7 +161,7 @@ HARNESS_RULES = (
     # the display's key events, the GUI keys' fallbacks and terminal bytes.
     (re.compile(r'^(?:crates/romacs-vm-gui/src/native\.rs'
                 r'|crates/romacs-display-runtime/src/render_thread/(?:input|window_events)\.rs'
-                r'|crates/romacs-vm/src/terminal_keys\.rs|lisp/romacs-editing\.el'
+                r'|crates/romacs-vm/src/terminal/keys\.rs|lisp/romacs-editing\.el'
                 r'|crates/romacs-vm-gui/harness/gui_keys_live\.py)'), 'gui_keys'),
     # The working thread: drawn by the render thread while the main VM is busy.
     (re.compile(r'^(?:lisp/ui/romacs-(?:working|animate)\.el|crates/romacs-logo/src/working\.rs'

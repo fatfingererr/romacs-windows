@@ -11,7 +11,9 @@ use crate::spawn::Status;
 
 pub const CLASS: u16 = 1;
 pub const NAME: &str = "keeper";
-pub const VERSIONS: std::ops::RangeInclusive<u16> = 1..=1;
+pub const VERSIONS: std::ops::RangeInclusive<u16> = 1..=2;
+/// Minimum keeper protocol version supporting [`kind::RELEASE`].
+pub const RELEASE_VERSION: u16 = 2;
 
 /// A count as records carry it.
 pub(crate) fn count(items: usize) -> u32 { u32::try_from(items).expect("fewer than 2^32 items") }
@@ -55,6 +57,9 @@ pub mod kind {
     pub const SHUTDOWN: u16 = 13;
     /// Reply: pid u32, executable hash u64, idle exit u64, handles u64.
     pub const INFO: u16 = 14;
+    /// handle u64: relinquish ownership if this session owns it, leaving the
+    /// handle open for another session or a retry to claim.
+    pub const RELEASE: u16 = 15;
     /// in reply to u64, status u8, then the body or a message str.
     pub const REPLY: u16 = 100;
     /// what u8: 0 a row whose child changed state; 1 the keeper is about to

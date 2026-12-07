@@ -8,8 +8,8 @@ mod installed;
 #[path = "../../romacs-vm/tests/support/own_test.rs"]
 mod own_test;
 
-use romacs_vm::TerminalHost;
-use romacs_vm_gui::terminal_service::Service;
+use romacs_vm::{TerminalHost, TerminalPublication};
+use romacs_vm_gui::terminal::service::Service;
 use std::time::{Duration, Instant};
 
 /// Markers that change nothing in a `--batch` session that builds no world,
@@ -83,13 +83,16 @@ fn the_terminal_shell_inherits_no_launch_marker() {
     let id = service.create("/bin/sh", "/", 200, 60).unwrap();
     service.send(id, b"stty -echo; env | grep ^ROMACS_; exit\n").unwrap();
     let deadline = Instant::now() + Duration::from_secs(8);
-    let snapshot = loop {
-        let snapshot = service.snapshot(id).unwrap();
-        if !snapshot.running {
-            break snapshot;
+    let text = loop {
+        let _ = service.ready().recv_timeout(Duration::from_millis(20));
+        service.changed_sessions();
+        if let TerminalPublication::Delta(batch) = service.publication(id).unwrap() {
+            service.published(id, batch.revision, true).unwrap();
         }
-        assert!(Instant::now() < deadline, "PTY timeout: {snapshot:?}");
-        std::thread::sleep(Duration::from_millis(10));
+        if !service.input_state(id).unwrap().running {
+            break service.projected_text(id).unwrap();
+        }
+        assert!(Instant::now() < deadline, "PTY timeout: {}", service.projected_text(id).unwrap());
     };
-    clean("the terminal's shell", &snapshot.text);
+    clean("the terminal's shell", &text);
 }

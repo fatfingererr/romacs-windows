@@ -71,7 +71,7 @@ impl Vm {
             environment_snapshot: Some(environment::snapshot()),
             trapped: HashSet::default(),
             doc_file: None,
-            terminal_bindings: Vec::new(),
+            terminal_bindings: crate::terminal::binding::TerminalRegistry::default(),
             buffer_order: buffer_order::BufferOrder::default(),
             window_change_seen: Vec::new(),
             macro_record: macro_record::MacroRecord::default(),

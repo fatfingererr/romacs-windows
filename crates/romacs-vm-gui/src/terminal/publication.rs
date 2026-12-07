@@ -6,8 +6,8 @@ use alacritty_terminal::grid::{Dimensions, Grid, ReflowedRow, SourceSpan};
 use alacritty_terminal::term::ResizeLineage;
 use alacritty_terminal::term::cell::Cell;
 
-use crate::terminal_proto::{Push, Row, damage::{Damage, GridDamage}};
-use crate::terminal_rows::KnownRows;
+use super::proto::{Damage, GridDamage, Row, State};
+use super::rows::KnownRows;
 
 #[derive(Default)]
 struct Screen {
@@ -16,14 +16,13 @@ struct Screen {
     reflow: Vec<ReflowedRow>,
 }
 
-/// The rows last sent to one session. A resize between two publications
-/// is accumulated against those rows.
+/// The rows last sent to one session; resizes between publications accumulate.
 #[derive(Default)]
 pub(crate) struct Publisher {
     primary: Screen,
     alternate: Screen,
     sent: u64,
-    metadata: Option<Push>,
+    metadata: Option<State>,
 }
 
 fn remap(source: &SourceSpan, prior: &SourceSpan) -> Option<SourceSpan> {
@@ -64,38 +63,52 @@ fn append_column_moves(reflow: &mut Vec<ReflowedRow>, mut moves: Vec<ReflowedRow
 fn compose_moves(before: &[ReflowedRow], next: &mut [ReflowedRow]) {
     let prior: HashMap<_, _> = before.iter().map(|row| (row.id, row)).collect();
     for row in next {
-        row.hard_break = row.hard_break.and_then(|id| prior.get(&id).map_or(Some(id), |row| row.hard_break));
-        row.sources = row.sources.iter().flat_map(|source| {
-            if let Some(row) = prior.get(&source.old_row) {
-                row.sources.iter().filter_map(|origin| remap(source, origin)).collect()
-            } else {
-                vec![source.clone()]
-            }
-        }).collect();
+        row.hard_break = row.hard_break.and_then(|id| prior.get(&id).map_or(Some(id), |r| r.hard_break));
+        row.sources = row
+            .sources
+            .iter()
+            .flat_map(|source| {
+                if let Some(row) = prior.get(&source.old_row) {
+                    row.sources.iter().filter_map(|origin| remap(source, origin)).collect()
+                } else {
+                    vec![source.clone()]
+                }
+            })
+            .collect();
     }
 }
 
 impl Screen {
-    fn capture(&mut self, grid: &mut Grid<Cell>, alternate: bool, history: bool,
-               read_row: impl Fn(&alacritty_terminal::grid::Row<Cell>, usize) -> Row)
-        -> Option<GridDamage>
-    {
+    fn capture(
+        &mut self,
+        grid: &mut Grid<Cell>,
+        alternate: bool,
+        history: bool,
+        read_row: impl Fn(&alacritty_terminal::grid::Row<Cell>, usize) -> Row,
+    ) -> Option<GridDamage> {
         let changes = self.known.capture(grid, history);
-        let changed = !self.published || changes.cleared || changes.drop_history != 0
-            || !changes.rows.is_empty() || !self.reflow.is_empty();
+        let changed = !self.published
+            || changes.cleared
+            || changes.drop_history != 0
+            || !changes.rows.is_empty()
+            || !self.reflow.is_empty();
         if !changed {
             return None;
         }
         self.published = true;
         let mut moves = Vec::new();
         let columns = grid.columns();
-        let rows = changes.rows.iter().map(|row| {
-            let cells = read_row(&grid[row.line], columns);
-            if let Some(sources) = grid[row.line].take_column_sources() {
-                moves.push(ReflowedRow { id: row.id, sources, hard_break: Some(row.id) });
-            }
-            (row.id, cells)
-        }).collect();
+        let rows = changes
+            .rows
+            .iter()
+            .map(|row| {
+                let cells = read_row(&grid[row.line], columns);
+                if let Some(sources) = grid[row.line].take_column_sources() {
+                    moves.push(ReflowedRow { id: row.id, sources, hard_break: Some(row.id) });
+                }
+                (row.id, cells)
+            })
+            .collect();
         let mut reflow = std::mem::take(&mut self.reflow);
         append_column_moves(&mut reflow, moves);
         Some(GridDamage {
@@ -127,26 +140,35 @@ impl Publisher {
         self.sent
     }
 
-    pub(crate) fn capture(&mut self, primary: &mut Grid<Cell>, alternate: &mut Grid<Cell>, active_alt: bool,
-                          history: bool, mut state: Push, revision: u64,
-                          read_row: impl Copy + Fn(&alacritty_terminal::grid::Row<Cell>, usize) -> Row)
-        -> Option<Damage>
-    {
+    pub(crate) fn capture(
+        &mut self,
+        primary: &mut Grid<Cell>,
+        alternate: &mut Grid<Cell>,
+        active_alt: bool,
+        history: bool,
+        mut state: State,
+        revision: u64,
+        read_row: impl Copy + Fn(&alacritty_terminal::grid::Row<Cell>, usize) -> Row,
+    ) -> Option<Damage> {
         let mut grids = Vec::with_capacity(2);
-        if (!active_alt || self.primary.published) &&
-            let Some(damage) = self.primary.capture(primary, false, history, read_row)
+        if (!active_alt || self.primary.published)
+            && let Some(damage) = self.primary.capture(primary, false, history, read_row)
         {
             grids.push(damage);
         }
-        if (active_alt || self.alternate.published) &&
-            let Some(damage) = self.alternate.capture(alternate, true, history, read_row)
+        if (active_alt || self.alternate.published)
+            && let Some(damage) = self.alternate.capture(alternate, true, history, read_row)
         {
             grids.push(damage);
         }
-        if grids.is_empty() && self.metadata.as_ref() == Some(&state) {
+        let has_clipboard = state.clipboard.is_some();
+        let meta_changed = has_clipboard || self.metadata.as_ref() != Some(&state);
+        if grids.is_empty() && !meta_changed {
             return None;
         }
-        self.metadata = Some(state.clone());
+        let mut saved = state.clone();
+        saved.clipboard = None;
+        self.metadata = Some(saved);
         state.revision = revision;
         let base = std::mem::replace(&mut self.sent, revision);
         Some(Damage { base, state, grids })

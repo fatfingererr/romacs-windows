@@ -110,6 +110,18 @@ impl From<KeyboardModes> for TermMode {
     }
 }
 
+impl From<TermMode> for KeyboardModes {
+    fn from(value: TermMode) -> Self {
+        let mut mode = Self::NO_MODE;
+        mode.set(KeyboardModes::DISAMBIGUATE_ESC_CODES, value.contains(TermMode::DISAMBIGUATE_ESC_CODES));
+        mode.set(KeyboardModes::REPORT_EVENT_TYPES, value.contains(TermMode::REPORT_EVENT_TYPES));
+        mode.set(KeyboardModes::REPORT_ALTERNATE_KEYS, value.contains(TermMode::REPORT_ALTERNATE_KEYS));
+        mode.set(KeyboardModes::REPORT_ALL_KEYS_AS_ESC, value.contains(TermMode::REPORT_ALL_KEYS_AS_ESC));
+        mode.set(KeyboardModes::REPORT_ASSOCIATED_TEXT, value.contains(TermMode::REPORT_ASSOCIATED_TEXT));
+        mode
+    }
+}
+
 impl Default for TermMode {
     fn default() -> TermMode {
         TermMode::SHOW_CURSOR
@@ -334,6 +346,9 @@ pub struct Term<T> {
 
     /// Config directly for the terminal.
     config: Config,
+
+    /// Monotonic counter incremented on every primary/alternate screen transition.
+    screen_gen: u64,
 }
 
 /// Configuration options for the [`Term`].
@@ -356,6 +371,9 @@ pub struct Config {
     /// Whether to enable kitty keyboard protocol.
     pub kitty_keyboard: bool,
 
+    /// Supported kitty keyboard protocol flags that negotiation may activate.
+    pub kitty_keyboard_mask: KeyboardModes,
+
     /// OSC52 support mode.
     pub osc52: Osc52,
 }
@@ -368,6 +386,7 @@ impl Default for Config {
             default_cursor_style: Default::default(),
             vi_mode_cursor_style: Default::default(),
             kitty_keyboard: Default::default(),
+            kitty_keyboard_mask: KeyboardModes::all(),
             osc52: Default::default(),
         }
     }
@@ -448,6 +467,7 @@ impl<T> Term<T> {
             selection: Default::default(),
             title: Default::default(),
             mode: Default::default(),
+            screen_gen: 0,
         }
     }
 
@@ -745,6 +765,12 @@ impl<T> Term<T> {
         &self.mode
     }
 
+    /// Monotonic counter incremented on every primary/alternate screen switch.
+    #[inline]
+    pub fn screen_gen(&self) -> u64 {
+        self.screen_gen
+    }
+
     /// Swap primary and alternate screen buffer.
     pub fn swap_alt(&mut self) {
         if !self.mode.contains(TermMode::ALT_SCREEN) {
@@ -765,6 +791,7 @@ impl<T> Term<T> {
 
         mem::swap(&mut self.grid, &mut self.inactive_grid);
         self.mode ^= TermMode::ALT_SCREEN;
+        self.screen_gen = self.screen_gen.saturating_add(1);
         self.selection = None;
         self.mark_fully_damaged();
     }
@@ -1062,13 +1089,14 @@ impl<T> Term<T> {
 
     #[inline]
     fn set_keyboard_mode(&mut self, mode: TermMode, apply: KeyboardModesApplyBehavior) {
+        let mask: TermMode = self.config.kitty_keyboard_mask.into();
         let active_mode = self.mode & TermMode::KITTY_KEYBOARD_PROTOCOL;
         self.mode &= !TermMode::KITTY_KEYBOARD_PROTOCOL;
         let new_mode = match apply {
             KeyboardModesApplyBehavior::Replace => mode,
             KeyboardModesApplyBehavior::Union => active_mode.union(mode),
             KeyboardModesApplyBehavior::Difference => active_mode.difference(mode),
-        };
+        } & mask;
         trace!("Setting keyboard mode to {new_mode:?}");
         self.mode |= new_mode;
     }
@@ -1317,8 +1345,7 @@ impl<T: EventListener> Handler for Term<T> {
         }
 
         trace!("Reporting active keyboard mode");
-        let current_mode =
-            self.keyboard_mode_stack.last().unwrap_or(&KeyboardModes::NO_MODE).bits();
+        let current_mode = KeyboardModes::from(self.mode).bits();
         let text = format!("\x1b[?{current_mode}u");
         self.event_proxy.send_event(Event::PtyWrite(text));
     }
@@ -1329,10 +1356,11 @@ impl<T: EventListener> Handler for Term<T> {
             return;
         }
 
+        let mode = mode & self.config.kitty_keyboard_mask;
         trace!("Pushing `{mode:?}` keyboard mode into the stack");
 
         if self.keyboard_mode_stack.len() >= KEYBOARD_MODE_STACK_MAX_DEPTH {
-            let removed = self.title_stack.remove(0);
+            let removed = self.keyboard_mode_stack.remove(0);
             trace!(
                 "Removing '{removed:?}' from bottom of keyboard mode stack that exceeds its \
                  maximum depth"
@@ -1364,6 +1392,7 @@ impl<T: EventListener> Handler for Term<T> {
             return;
         }
 
+        let mode = mode & self.config.kitty_keyboard_mask;
         self.set_keyboard_mode(mode.into(), apply);
     }
 
@@ -1878,6 +1907,7 @@ impl<T: EventListener> Handler for Term<T> {
     fn reset_state(&mut self) {
         if self.mode.contains(TermMode::ALT_SCREEN) {
             mem::swap(&mut self.grid, &mut self.inactive_grid);
+            self.screen_gen = self.screen_gen.saturating_add(1);
         }
         self.active_charset = Default::default();
         self.cursor_style = None;

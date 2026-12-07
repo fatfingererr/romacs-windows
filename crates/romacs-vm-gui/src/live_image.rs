@@ -6,7 +6,7 @@
 //! Input, a terminal, a process or a timer that comes meanwhile wakes the
 //! loop at once, which runs Lisp: the pass is abandoned, and is due again
 //! at the next idle. Nothing stays asked between two waits.
-use crate::terminal_wait::{self, Wake};
+use crate::host_wait::{self, Wake};
 use crossbeam_channel::{Receiver, TryRecvError};
 use romacs_display_runtime::thread_comm::InputEvent;
 use romacs_vm::Vm;
@@ -22,30 +22,30 @@ const STEP: Duration = Duration::from_micros(600);
 /// How long nothing must wake the loop before a pass begins.
 const QUIET: Duration = Duration::from_millis(500);
 
-/// read_char's wait for at most TIMEOUT, as `terminal_wait::wait`, with the
+/// read_char's wait for at most TIMEOUT, as `host_wait::wait`, with the
 /// live image's pass begun at a quiet moment and stepped until it is
 /// copied or something wakes the loop.
-pub fn wait(vm: &mut Vm, input: &Receiver<InputEvent>, terminal: &Receiver<()>,
+pub fn wait(vm: &mut Vm, input: &Receiver<InputEvent>, native: &Receiver<()>,
             timeout: Option<Duration>, processes: &[(RawFd, i16)]) -> Wake {
     let copying = vm.live_image_copying();
     let due = !copying && vm.live_image_due().is_some_and(|left| left.is_zero());
     if !(copying || due) || timeout.is_some_and(|timeout| timeout < QUIET) {
-        return terminal_wait::wait(input, terminal, timeout, processes);
+        return host_wait::wait(input, native, timeout, processes);
     }
     let timeout = if copying { timeout } else {
-        match terminal_wait::wait(input, terminal, Some(QUIET), processes) {
+        match host_wait::wait(input, native, Some(QUIET), processes) {
             Wake::Timeout => {}
             wake => return wake,
         }
         let timeout = timeout.map(|timeout| timeout.saturating_sub(QUIET));
         if !begin(vm) {
-            return terminal_wait::wait(input, terminal, timeout, processes);
+            return host_wait::wait(input, native, timeout, processes);
         }
         timeout
     };
     let start = Instant::now();
     loop {
-        if let Some(wake) = ready(input, terminal, processes, timeout.is_some_and(|timeout| start.elapsed() >= timeout)) {
+        if let Some(wake) = ready(input, native, processes, timeout.is_some_and(|timeout| start.elapsed() >= timeout)) {
             vm.live_image_abandon(woke(&wake));
             return wake;
         }
@@ -53,7 +53,7 @@ pub fn wait(vm: &mut Vm, input: &Receiver<InputEvent>, terminal: &Receiver<()>,
             break;
         }
     }
-    terminal_wait::wait(input, terminal, timeout.map(|timeout| timeout.saturating_sub(start.elapsed())), processes)
+    host_wait::wait(input, native, timeout.map(|timeout| timeout.saturating_sub(start.elapsed())), processes)
 }
 
 /// Ask Lisp where the image goes, then begin its pass on VM: whether one
@@ -76,16 +76,16 @@ fn begin(vm: &mut Vm) -> bool {
     }
 }
 
-/// What wakes the loop now, without waiting: input first, then a terminal,
-/// a process, or the wait's time when DUE.
-fn ready(input: &Receiver<InputEvent>, terminal: &Receiver<()>, processes: &[(RawFd, i16)], due: bool) -> Option<Wake> {
+/// What wakes the loop now, without waiting: input first, then a native
+/// wake, a process, or the wait's time when DUE.
+fn ready(input: &Receiver<InputEvent>, native: &Receiver<()>, processes: &[(RawFd, i16)], due: bool) -> Option<Wake> {
     match input.try_recv() {
         Ok(event) => return Some(Wake::Input(event)),
         Err(TryRecvError::Disconnected) => return Some(Wake::Closed),
         Err(TryRecvError::Empty) => {}
     }
-    match terminal.try_recv() {
-        Ok(()) => return Some(Wake::Terminal),
+    match native.try_recv() {
+        Ok(()) => return Some(Wake::Native),
         Err(TryRecvError::Disconnected) => return Some(Wake::Closed),
         Err(TryRecvError::Empty) => {}
     }
@@ -99,7 +99,7 @@ fn ready(input: &Receiver<InputEvent>, terminal: &Receiver<()>, processes: &[(Ra
 fn woke(wake: &Wake) -> &'static str {
     match wake {
         Wake::Input(_) | Wake::Closed => "input arrived",
-        Wake::Terminal => "a terminal had output",
+        Wake::Native => "a native source had work",
         Wake::Process => "a process had output",
         Wake::Timeout => "a timer came due",
     }

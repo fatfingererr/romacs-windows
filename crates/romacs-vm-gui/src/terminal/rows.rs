@@ -43,8 +43,6 @@ pub(crate) struct KnownRows {
 }
 
 impl KnownRows {
-    /// The history window of GRID which still belongs to this publication.
-    /// Height growth can move a suffix of known history back to the screen.
     fn overlap(&self, grid: &Grid<Cell>, history: usize, cleared: bool) -> (usize, usize) {
         if history != 0 && !cleared && self.width_revision == grid.width_revision() {
             let oldest = grid[Line(-(history as i32))].row_stamp().0;
@@ -58,12 +56,13 @@ impl KnownRows {
         (self.history.len(), 0)
     }
 
-    /// A subsequent shrink can return a now editable row to history.
     pub(crate) fn note_resize(&mut self, grid: &Grid<Cell>) {
-        if self.width_revision != grid.width_revision() { return; }
-        let first_exposed = (0..grid.screen_lines()).filter_map(|row| {
-            self.ranks.get(&grid[Line(row as i32)].row_stamp().0).copied()
-        }).min();
+        if self.width_revision != grid.width_revision() {
+            return;
+        }
+        let first_exposed = (0..grid.screen_lines())
+            .filter_map(|row| self.ranks.get(&grid[Line(row as i32)].row_stamp().0).copied())
+            .min();
         if let Some(first) = first_exposed {
             self.exposed_history = Some(self.exposed_history.map_or(first, |earlier| first.min(earlier)));
         }
@@ -88,11 +87,7 @@ impl KnownRows {
             let (id, revision) = grid[line].row_stamp();
             let cursor = (grid.cursor.point.line == line)
                 .then_some((grid.cursor.point.column.0, grid.cursor.input_needs_wrap));
-            let state = ScreenRow {
-                revision,
-                cursor,
-                bottom: row + 1 == grid.screen_lines(),
-            };
+            let state = ScreenRow { revision, cursor, bottom: row + 1 == grid.screen_lines() };
             if resized || previous.get(&id) != Some(&state) {
                 damage.rows.push(ChangedRow { id, line });
             }
@@ -101,8 +96,6 @@ impl KnownRows {
         }
     }
 
-    /// Capture positions for a publication. Their cells must be read under
-    /// the same grid observation.
     pub(crate) fn capture(&mut self, grid: &Grid<Cell>, with_history: bool) -> GridDamage {
         let history = if with_history { grid.history_size() } else { 0 };
         let cleared = self.cleared_at != grid.history_clear_revision();

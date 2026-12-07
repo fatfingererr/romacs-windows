@@ -1,5 +1,5 @@
 use romacs_vm_gui::{command, fonts, startup};
-use romacs_vm::{CommandEvent, TerminalHost, TerminalSnapshot, Vm};
+use romacs_vm::{CommandEvent, MOUSE_REPORT_CLICK, MOUSE_SGR, TerminalBatch, TerminalCursorShape, TerminalDelta, TerminalEdit, TerminalHost, TerminalInputState, TerminalPublication, TerminalStyle, TerminalStyleRun, Vm};
 use std::{cell::RefCell, rc::Rc};
 #[path = "support/home.rs"]
 mod home;
@@ -9,7 +9,7 @@ thread_local! {
     static FOREGROUND: std::cell::Cell<romacs_vm::TerminalColor> = const { std::cell::Cell::new(romacs_vm::TerminalColor::Rgb([200,30,20])) };
 }
 /// The fake terminal: what it shows and the bytes it was sent.
-struct State { created: u64, text: String, cursor: usize, screen: usize, revision: u64, alternate: bool, bracketed: bool, pending: bool, exited: bool, child: bool, sent: Vec<Vec<u8>> }
+struct State { created: u64, text: String, cursor: usize, screen: usize, revision: u64, alternate: bool, screen_gen: u64, mouse_mode: u8, bracketed: bool, pending: bool, exited: bool, child: bool, title: Option<String>, bell: u64, clipboard: Option<String>, sent: Vec<Vec<u8>>, sent_by_session: Vec<(u64, Vec<u8>)> }
 type Shared = Rc<RefCell<State>>;
 impl State {
     /// Show TEXT with the cursor at its end, from SCREEN, as a publication.
@@ -19,18 +19,27 @@ impl State {
 struct Host(Shared);
 impl TerminalHost for Host {
     fn create(&mut self, _: &str, _: &str, _: u16, _: u16) -> Result<u64,String> { let mut s = self.0.borrow_mut(); s.created += 1; Ok(s.created) }
-    fn send(&mut self, _: u64, bytes: &[u8]) -> Result<(),String> { self.0.borrow_mut().sent.push(bytes.to_vec()); Ok(()) }
+    fn send(&mut self, id: u64, bytes: &[u8]) -> Result<(),String> { let mut s = self.0.borrow_mut(); s.sent.push(bytes.to_vec()); s.sent_by_session.push((id, bytes.to_vec())); Ok(()) }
     fn resize(&mut self, _: u64, _: u16, _: u16) -> Result<(),String> { Ok(()) }
     fn close(&mut self, _: u64) -> Result<(),String> { Ok(()) }
-    fn input_state(&mut self, _: u64) -> Result<romacs_vm::TerminalInputState,String> {
+    fn input_state(&mut self, _: u64) -> Result<TerminalInputState,String> {
         let s = self.0.borrow();
-        Ok(romacs_vm::TerminalInputState { running:!s.exited, application_cursor:false, bracketed_paste:s.bracketed, alternate_screen:s.alternate, shell_foreground:!s.child })
+        Ok(TerminalInputState { running:!s.exited, application_cursor:false, bracketed_paste:s.bracketed, alternate_screen:s.alternate, screen_gen:s.screen_gen, mouse_mode:s.mouse_mode, shell_foreground:!s.child, ..Default::default() })
     }
-    fn changed_sessions(&mut self) -> Vec<u64> { if std::mem::take(&mut self.0.borrow_mut().pending) { vec![1] } else { vec![] } }
-    fn snapshot(&mut self, _: u64) -> Result<TerminalSnapshot,String> {
-        let s = self.0.borrow();
-        Ok(TerminalSnapshot { revision:s.revision, text:s.text.as_str().into(), styles:std::sync::Arc::from([romacs_vm::TerminalStyleRun { bytes:0..1, style:romacs_vm::TerminalStyle { foreground:FOREGROUND.get(), ..Default::default() } }]),
-            default_colors:[None;2], cursor_byte:s.cursor, screen_start_byte:s.screen, columns:80, rows:24, alternate_screen:s.alternate, running:!s.exited, application_cursor:false, bracketed_paste:s.bracketed })
+    fn changed_sessions(&mut self) -> Vec<u64> { let mut s = self.0.borrow_mut(); if std::mem::take(&mut s.pending) { (1..=s.created).collect() } else { vec![] } }
+    fn publication(&mut self, _: u64) -> Result<TerminalPublication,String> {
+        let mut s = self.0.borrow_mut();
+        let style = TerminalStyle { foreground:FOREGROUND.get(), ..Default::default() };
+        let styles = if s.text.is_empty() { vec![] } else { vec![TerminalStyleRun { bytes:0..1, style }] };
+        let clipboard = s.clipboard.take();
+        Ok(TerminalPublication::Delta(TerminalBatch {
+            base: 0, revision: s.revision, alternate_screen: s.alternate, screen_gen: s.screen_gen, cursor_shape: TerminalCursorShape::Block,
+            default_colors: [None; 2], palette: std::sync::Arc::from([]), title: s.title.clone(), cwd: None, bell: s.bell, clipboard,
+            grids: vec![TerminalDelta {
+                edits: vec![TerminalEdit { bytes: 0..0, text: s.text.clone() }],
+                keep_styles: 0..0, styles, cursor_byte: s.cursor, screen_start_byte: s.screen, alternate_screen: s.alternate,
+            }],
+        }))
     }
 }
 /// A host keyboard: each key, and what the terminal does while the key is
@@ -47,7 +56,7 @@ impl romacs_vm::HostInput for Keyboard {
     }
 }
 fn setup() -> (Vm,Shared) {
-    let state=Rc::new(RefCell::new(State { created:0, text:"$ ".into(), cursor:2, screen:0, revision:1, alternate:false, bracketed:false, pending:false, exited:false, child:false, sent:vec![] }));
+    let state=Rc::new(RefCell::new(State { created:0, text:"$ ".into(), cursor:2, screen:0, revision:1, alternate:false, screen_gen:0, mouse_mode:0, bracketed:false, pending:false, exited:false, child:false, title:None, bell:0, clipboard:None, sent:vec![], sent_by_session:vec![] }));
     let mut vm=Vm::new();
     vm.set_collection_floor(1); vm.set_frame_geometry(1000,700,20,10).unwrap();
     vm.set_terminal_host(Some(Box::new(Host(state.clone())))).unwrap();
@@ -519,7 +528,7 @@ fn terminal_commands_declare_their_mode_and_its_hints_show_real_keys() {
     assert_eq!(printed(&mut vm,"(equal (substring-no-properties (romacs-term--hint)) \"C-c C-c interrupt  C-q quote  C-c C-j free\")"),"t");
     assert_eq!(printed(&mut vm,"(substring-no-properties (romacs-term--hint 'free))"),"\"C-c C-j input\"","FREE_MODE_NAMES_ITS_WAY_BACK");
     assert_eq!(printed(&mut vm,"(let ((text (romacs-term--hint))) (list (get-text-property 0 'face text) (get-text-property 8 'face text)))"),
-               "((help-key-binding romacs-term-dim) romacs-term-dim)","KEYS_IN_THEIR_FACE_OVER_THE_DIM_TEXT");
+               "(help-key-binding romacs-term-dim)","KEYS_IN_THEIR_FACE_OVER_THE_DIM_TEXT");
     assert_eq!(printed(&mut vm,"(let ((first (romacs-term--hint))) (eq first (romacs-term--hint)))"),"t","NO_LOOKUP_PER_REDISPLAY");
     vm.eval_source("(define-key romacs-term-mode-map [3 3] nil) (define-key romacs-term-mode-map [3 11] nil)
                     (define-key romacs-term-mode-map [3 105] 'romacs-term-interrupt)").unwrap();
@@ -538,7 +547,7 @@ fn the_status_bar_shows_a_terminal_only_while_it_is_selected() {
 }
 /// The `--loadup' GUI session, its chrome and status bar, with the fake terminal.
 fn status_bar_shows_only_the_selected_window() {
-    let state=Rc::new(RefCell::new(State { created:0, text:"$ ".into(), cursor:2, screen:0, revision:1, alternate:false, bracketed:false, pending:false, exited:false, child:false, sent:vec![] }));
+    let state=Rc::new(RefCell::new(State { created:0, text:"$ ".into(), cursor:2, screen:0, revision:1, alternate:false, screen_gen:0, mouse_mode:0, bracketed:false, pending:false, exited:false, child:false, title:None, bell:0, clipboard:None, sent:vec![], sent_by_session:vec![] }));
     let mut vm=Vm::new();
     vm.set_frame_geometry(1000,700,20,10).unwrap();
     vm.set_display_host(Some(Box::new(fonts::Display::new().unwrap())));
@@ -564,4 +573,102 @@ fn status_bar_shows_only_the_selected_window() {
     vm.eval_source("(select-window term-window)").unwrap();
     let selected = bar(&mut vm);
     assert!(selected.contains("*romacs-term*") && selected.contains("input") && !selected.contains("notes"), "SELECTED_AGAIN_IT_IS_THE_BAR: {selected:?}");
+}
+
+#[test]
+fn screen_generation_guards_prompted_input_and_mouse_routes_follow_negotiated_mode() {
+    let (mut vm, state) = setup();
+    open(&mut vm);
+    // B3: a screen generation change during a prompt refuses delivery.
+    vm.eval_source("(setq saved-origin (romacs-term--input-origin))").unwrap();
+    {
+        let mut s = state.borrow_mut();
+        s.screen_gen = 2;
+        s.show("$ ", 0);
+    }
+    vm.poll_terminal_output().unwrap();
+    assert_eq!(
+        printed(&mut vm, "(condition-case err (progn (romacs-term--snap saved-origin) 'ok) (user-error (car (cdr err))))"),
+        "\"The terminal view changed while reading input\"",
+        "PROMPT_ORIGIN_REJECTS_CHANGED_SCREEN_GENERATION"
+    );
+    // B8: SGR bit alone never activates mouse routing; tracking bits do, and pixel coordinates convert identically.
+    assert_eq!(printed(&mut vm, "(romacs-term--route)"), "passthrough");
+    state.borrow_mut().mouse_mode = MOUSE_SGR;
+    assert_eq!(printed(&mut vm, "(romacs-term--route)"), "passthrough", "SGR_ONLY_MUST_NOT_CONSUME_CLICKS");
+    vm.eval_source("(romacs-term--sequence-start)").unwrap();
+    assert_eq!(printed(&mut vm, "(key-binding [down-mouse-1])"), "nil", "SGR_ONLY_MUST_NOT_BIND_MOUSE_MAP");
+    vm.eval_source("(romacs-term--sequence-end)").unwrap();
+
+    state.borrow_mut().mouse_mode = MOUSE_REPORT_CLICK | MOUSE_SGR;
+    assert_eq!(printed(&mut vm, "(romacs-term--route)"), "passthrough-mouse");
+    vm.eval_source("(romacs-term--sequence-start)").unwrap();
+    assert_eq!(printed(&mut vm, "(list (key-binding [down-mouse-1]) (key-binding [mouse-1]))"),
+        "(romacs-term-mouse-down romacs-term-mouse-up)");
+    // Frame geometry is 10px wide x 20px tall cells: pixel (45, 42) -> 0-based (4, 2) -> 1-based (5, 3).
+    vm.eval_source("(funcall (key-binding [down-mouse-1]) (list 'down-mouse-1 (list (selected-window) 1 '(45 . 42))))").unwrap();
+    vm.eval_source("(funcall (key-binding [mouse-1]) (list 'mouse-1 (list (selected-window) 1 '(45 . 42))))").unwrap();
+    vm.eval_source("(romacs-term--sequence-end)").unwrap();
+    assert_eq!(sent(&state), vec![b"\x1b[<0;5;3M".to_vec(), b"\x1b[<0;5;3m".to_vec()]);
+    state.borrow_mut().mouse_mode = MOUSE_REPORT_CLICK;
+    vm.eval_source("(romacs-term-mouse-down (list 'down-mouse-1 (list (selected-window) 1 '(45 . 42))))").unwrap();
+    assert_eq!(sent(&state), vec![vec![0x1b, b'[', b'M', 32, 37, 35]]);
+    // Clear recorded press before testing cross-pane drag.
+    vm.eval_source("(romacs-term-mouse-up (list 'mouse-1 (list (selected-window) 1 '(45 . 42))))").unwrap();
+    sent(&state);
+    state.borrow_mut().sent_by_session.clear();
+    // Cross-pane drag: press in terminal A (session 1), release in terminal B (session 2).
+    // Release must go to terminal A, never terminal B.
+    state.borrow_mut().mouse_mode = MOUSE_REPORT_CLICK | MOUSE_SGR;
+    vm.eval_source(r#"
+        (setq win-a (selected-window))
+        (set-window-new-pixel win-a (- (window-pixel-height win-a) 300))
+        (setq win-b (split-window-internal win-a 300 nil 0.5))
+        (select-window win-b)
+        (romacs-term "/bin/sh" 2)
+        (select-window win-a)
+    "#).unwrap();
+    state.borrow_mut().show("$ ", 0);
+    vm.poll_terminal_output().unwrap();
+    vm.eval_source("(romacs-term-mouse-down (list 'down-mouse-1 (list win-a 1 '(45 . 42))))").unwrap();
+    vm.eval_source("(romacs-term-mouse-up (list 'drag-mouse-1 (list win-a 1 '(45 . 42)) (list win-b 1 '(15 . 22))))").unwrap();
+    assert_eq!(
+        std::mem::take(&mut state.borrow_mut().sent_by_session),
+        vec![(1, b"\x1b[<0;5;3M".to_vec()), (1, b"\x1b[<0;5;3m".to_vec())],
+        "CROSS_PANE_DRAG_RELEASE_MUST_GO_TO_PRESS_SESSION_NOT_RELEASE_PANE"
+    );
+    // Screen generation change between press and release drops the stale release.
+    vm.eval_source("(romacs-term-mouse-down (list 'down-mouse-1 (list win-a 1 '(45 . 42))))").unwrap();
+    {
+        let mut s = state.borrow_mut();
+        s.screen_gen = 5;
+        s.show("$ ", 0);
+    }
+    vm.poll_terminal_output().unwrap();
+    vm.eval_source("(romacs-term-mouse-up (list 'mouse-1 (list win-a 1 '(45 . 42))))").unwrap();
+    assert_eq!(
+        std::mem::take(&mut state.borrow_mut().sent_by_session),
+        vec![(1, b"\x1b[<0;5;3M".to_vec())],
+        "SCREEN_GEN_CHANGE_MUST_DROP_STALE_MOUSE_RELEASE"
+    );
+    // Orphan release with no recorded press sends nothing.
+    vm.eval_source("(romacs-term-mouse-up (list 'drag-mouse-1 (list win-a 1 '(45 . 42)) (list win-b 1 '(15 . 22))))").unwrap();
+    assert!(state.borrow().sent_by_session.is_empty(), "ORPHAN_RELEASE_MUST_NOT_SEND");
+}
+
+#[test]
+fn metadata_event_callback_errors_do_not_drop_other_effects() {
+    let (mut vm, state) = setup();
+    open(&mut vm);
+    vm.eval_source("(setq bell-seen nil romacs-term-title-functions (list (lambda (_t) (error \"boom\"))) romacs-term-bell-function (lambda () (setq bell-seen t)))").unwrap();
+    {
+        let mut s = state.borrow_mut();
+        s.title = Some("broken".into());
+        s.bell = 1;
+        s.clipboard = Some("copied".into());
+        s.show("$ ", 0);
+    }
+    vm.poll_terminal_output().unwrap();
+    vm.eval_source("(romacs-term--on-events)").unwrap();
+    assert_eq!(printed(&mut vm, "(list romacs-term-title bell-seen (current-kill 0 t))"), "(\"broken\" t \"copied\")");
 }

@@ -61,6 +61,20 @@
       (should (equal (substring-no-properties (romacs-key-hints '((romacs-key-hint-tests-search . "search"))))
                      "/ search")))))
 
+(ert-deftest romacs-key-hints-accept-list-advertised-binding ()
+  (let ((map (make-sparse-keymap)))
+    (keymap-set map "a" #'romacs-key-hint-tests-search)
+    (keymap-set map "b" #'romacs-key-hint-tests-search)
+    (let ((prev (get 'romacs-key-hint-tests-search :advertised-binding)))
+      (unwind-protect
+          (progn
+            (put 'romacs-key-hint-tests-search :advertised-binding (list [?z] [?b]))
+            (romacs-key-hint-tests--in map
+              (should (equal (substring-no-properties
+                              (romacs-key-hints '((romacs-key-hint-tests-search . "search"))))
+                             "b search"))))
+        (put 'romacs-key-hint-tests-search :advertised-binding prev)))))
+
 (ert-deftest romacs-key-hints-drop-an-unbound-command ()
   (romacs-key-hint-tests--in (romacs-key-hint-tests--map)
     (should (equal (substring-no-properties

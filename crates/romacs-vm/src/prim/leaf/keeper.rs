@@ -194,6 +194,7 @@ impl Leaf<'_> {
                 let handed = self.link()?.client.claim(handle(arg(0))?, supersedes);
                 self.keeper_handed(handed)
             }
+            "release" => self.keeper_release(arg(0)),
             "read" => {
                 let timeout = self.keeper_seconds(arg(3))?;
                 match self.link()?.read(natural(arg(0))?, small(arg(1))?, small(arg(2))?, timeout).map_err(failed)? {
@@ -215,13 +216,7 @@ impl Leaf<'_> {
                 link.drop_slot(kept.raw(), small(arg(1))?);
                 Ok(Value::NIL)
             }
-            "close" => {
-                let (kept, signal) = (handle(arg(0))?, if arg(1) == Value::NIL { 0 } else { small(arg(1))? });
-                let link = self.link()?;
-                link.client.close(kept, signal).map_err(failed)?;
-                link.forget(kept.raw());
-                Ok(Value::NIL)
-            }
+            "close" => self.keeper_close(arg(0), arg(1)),
             "signal" => done(self.link()?.client.signal(handle(arg(0))?, small(arg(1))?, arg(2) != Value::NIL)),
             "set-kept" => done(self.link()?.client.set_kept(handle(arg(0))?, arg(1) != Value::NIL)),
             "set-metadata" => { let metadata = self.string_bytes(arg(1))?; done(self.link()?.client.set_metadata(handle(arg(0))?, &metadata)) }
@@ -236,8 +231,29 @@ impl Leaf<'_> {
         })()).filter(|out| !matches!(out, Err(Fault::Wrong("", _))))
     }
 
+    fn keeper_release(&mut self, raw: Value) -> Out {
+        let kept = handle(raw)?;
+        let link = self.link()?;
+        link.client.release(kept).map_err(failed)?;
+        link.forget(kept.raw());
+        Ok(Value::NIL)
+    }
+
+    fn keeper_close(&mut self, raw: Value, sig: Value) -> Out {
+        let (kept, signal) = (handle(raw)?, if sig == Value::NIL { 0 } else { small(sig)? });
+        let link = self.link()?;
+        link.client.close(kept, signal).map_err(failed)?;
+        link.forget(kept.raw());
+        Ok(Value::NIL)
+    }
+
     pub(crate) fn keeper_call(&mut self, op: Value, args: &[Value]) -> Out {
         let name = self.symbol_name(op)?;
+        if name == "protocol-version" {
+            return Ok(self.vm.keeper.as_ref()
+                .and_then(|link| link.client.version(romacs_keeper::proto::CLASS).ok())
+                .map_or(Value::NIL, integer));
+        }
         self.keeper_session_op(&name, args).or_else(|| self.keeper_handle_op(&name, args))
             .unwrap_or_else(|| Err(Fault::Wrong("romacs-keeper-operation-p", op)))
     }

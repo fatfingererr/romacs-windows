@@ -70,6 +70,10 @@ The session's handles then stay for its successor.")
   "The pid of the keeper this session is attached to, or nil."
   (romacs--keeper-call 'attached))
 
+(defun romacs-keeper-protocol-version ()
+  "Return the negotiated keeper protocol version, or nil when not attached."
+  (romacs--keeper-call 'protocol-version))
+
 (defun romacs-session-pid ()
   "The pid that names this session across restarts.
 The keeper's when the session has one, else `emacs-pid'.  A child told
@@ -194,6 +198,11 @@ survive a quit."
 A handle another live session owns is refused, naming that session's
 pid, unless SUPERSEDES is that pid: the keeper then kills it first."
   (romacs--keeper-call 'claim handle supersedes))
+
+(defun romacs-keeper-release (handle)
+  "Relinquish this session's ownership of HANDLE without closing it.
+The handle stays open in the keeper for another session or a retry to claim."
+  (romacs--keeper-call 'release handle))
 
 (defun romacs-keeper-read (handle slot max &optional seconds)
   "Read up to MAX bytes from HANDLE's descriptor SLOT, a unibyte string.

@@ -1,10 +1,10 @@
 //! A Lisp input event as a key press on a web page
 //! (`romacs-browser--key`): the Windows key code Chromium reads, the
 //! modifiers, and the text it types. The event is read as romacs-term
-//! reads it (`terminal_keys`); a US layout names each character's key.
+//! reads it (`terminal::keys`); a US layout names each character's key.
 
 use crate::BrowserKey;
-use crate::terminal_keys::{Base, KeyEvent};
+use crate::terminal::keys::{Base, KeyEvent};
 
 /// Chromium editing commands for Emacs chords in a focused text field
 /// (`third_party/blink/renderer/core/editing/commands/editor_command_names.h`):
@@ -134,7 +134,7 @@ pub(crate) fn page_key(event: KeyEvent<'_>, editing: bool) -> Result<Option<Brow
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::terminal_keys::{character_event, symbol_event};
+    use crate::terminal::keys::{character_event, symbol_event};
 
     /// CODE pressed with MODS (`S`, `C`, `M` for Shift, Control, Alt) typing TEXT.
     fn key(code: u16, mods: &str, text: &str) -> BrowserKey {

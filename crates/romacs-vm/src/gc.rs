@@ -1413,7 +1413,7 @@ impl Vm {
             .chain(registers.flat_map(|(file, top)| file[..top].iter_mut()))
             .chain(self.mutator.external_roots.iter_mut())
             .chain(self.mutator.parked_bases.iter_mut().flatten())
-            .chain(self.terminal_bindings.iter_mut().flat_map(crate::terminal_host::TerminalBinding::visit_values))
+            .chain(self.terminal_bindings.visit_values())
         {
             rewrite(v);
         }
@@ -2093,7 +2093,7 @@ impl Vm {
         pending.extend(self.doomed_finalizers.iter().copied());
         // The slots' names are read with the slots; nil's and t's have none.
         pending.extend(self.constant_names.iter().copied().filter(|v| keep(v)));
-        pending.extend(self.terminal_bindings.iter().flat_map(crate::terminal_host::TerminalBinding::values));
+        pending.extend(self.terminal_bindings.values());
         // The order holds its buffers itself: a name slot is a symbol Lisp
         // can set, so it is no root to rely on.
         self.buffer_order.visit_values(&mut |v| pending.push(*v));
