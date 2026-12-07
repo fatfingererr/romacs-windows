@@ -8,10 +8,12 @@
 ;; kind and how it interacts are plain data, `romacs-floater-kinds' and
 ;; `romacs-floater-interactions', kept on its frame's parameters
 ;; (`romacs-popup-kind', `romacs-layer-interaction', and the window it is
-;; anchored to, `romacs-layer-anchor').  Menus hide through one seam,
-;; `romacs-floater-hide-frame', which hands focus back to the window the
-;; user works in (`romacs-layer-workspace-window') and runs
-;; `romacs-floater-hide-functions'; `romacs-input' hides its own frames.
+;; anchored to, `romacs-layer-anchor').  Menus, inputs (`romacs-input')
+;; and the completion layer hide through one seam,
+;; `romacs-floater-hide-frame', which runs `romacs-floater-hide-functions'
+;; and hands focus back to the window the user works in
+;; (`romacs-layer-workspace-window') when the frame was the focused one
+;; (`romacs-floater-focused-frame').
 ;;
 ;; A menu takes no focus, so the keys of its buffer reach it through a
 ;; transient map while it shows (`romacs-floater-take-keys'): a key its
@@ -139,14 +141,15 @@ or invisible frame is never selected."
 
 ;;;; Hiding
 
-(cl-defun romacs-floater-hide-frame (frame &key return-focus anchor owner)
-  "Hide FRAME, a floater's: the one seam menus hide through.
-Whether focus goes back is decided first: when RETURN-FOCUS is non-nil
-or FRAME is the focused frame (`romacs-floater-should-return-focus-p'),
+(cl-defun romacs-floater-hide-frame (frame &key return-focus anchor owner keep-focus)
+  "Hide FRAME, a floater's: the one seam floaters hide through.
+Whether focus goes back is decided first: unless KEEP-FOCUS (the caller
+hands it back itself), when RETURN-FOCUS is non-nil or FRAME is the
+focused frame (`romacs-floater-should-return-focus-p'),
 `romacs-floater-return-focus' runs with ANCHOR and OWNER once it is
 hidden.  A visible FRAME runs `romacs-floater-hide-functions' with its
 buffer.  Return non-nil when FRAME was visible."
-  (let ((return-p (romacs-floater-should-return-focus-p return-focus frame))
+  (let ((return-p (and (not keep-focus) (romacs-floater-should-return-focus-p return-focus frame)))
         (shown (and (frame-live-p frame) (frame-visible-p frame) t)))
     (when shown
       (make-frame-invisible frame)

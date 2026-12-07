@@ -6,7 +6,8 @@
 ;; Foundation layer for window-anchored floating glass inputs (doc/ui.org):
 ;; options, theme-derived faces with contrast floors, pure geometry,
 ;; bounded line-wrapping, live key hints, header alignment, focus-return
-;; policy, and child-frame parameter builders.
+;; policy, and child-frame parameter builders.  Input frames hide, hand
+;; focus back and announce their shows through `romacs-floater'.
 
 ;;; Code:
 
@@ -16,6 +17,7 @@
 (require 'romacs-theme)
 (require 'romacs-layer)
 (require 'romacs-popup)
+(require 'romacs-floater)
 (require 'romacs-key-hint)
 (require 'romacs-truncate)
 
@@ -380,9 +382,18 @@ Returns non-nil when RETURN-FOCUS is set or SELECTED-FRAME is INPUT-FRAME."
       (cursor-type . nil))))
 
 (defun romacs-input--hide-frame (frame)
-  "Hide FRAME directly if live and visible, independently of selected frame."
-  (when (and (frame-live-p frame) (frame-visible-p frame))
-    (make-frame-invisible frame)))
+  "Hide FRAME through `romacs-floater-hide-frame', which runs
+`romacs-floater-hide-functions' when it was visible; the caller hands
+focus back (`romacs-input--restore-focus')."
+  (romacs-floater-hide-frame frame :keep-focus t))
+
+(defun romacs-input--announce (frame)
+  "Run `romacs-floater-show-functions' with FRAME and `input' when FRAME,
+a layer shown anew (`romacs-layer-show-functions'), is an input's or pill's."
+  (when (eq (frame-parameter frame 'romacs-popup-kind) 'input)
+    (run-hook-with-args 'romacs-floater-show-functions frame 'input)))
+
+(add-hook 'romacs-layer-show-functions #'romacs-input--announce)
 
 (defun romacs-input--show-top (window)
   "Keep WINDOW showing `point-min' when the whole draft fits."
@@ -393,19 +404,15 @@ Returns non-nil when RETURN-FOCUS is set or SELECTED-FRAME is INPUT-FRAME."
     (unless (zerop (window-hscroll window)) (set-window-hscroll window 0))))
 
 (defun romacs-input--restore-focus (owner window root)
-  "Focus ROOT and select WINDOW if it is still live and displays OWNER."
-  (when (frame-live-p root)
-    (select-frame-set-input-focus root)
-    (when (and (window-live-p window) (buffer-live-p owner)
-               (eq (window-buffer window) owner))
-      (select-window window))))
+  "Focus WINDOW's root frame, else ROOT, when shown, and select WINDOW when
+it is shown and displays OWNER (`romacs-floater-return-focus'): a dead
+or invisible frame is never selected."
+  (romacs-floater-return-focus root window owner))
 
 (defun romacs-input--default-anchor-window ()
-  "Default root-frame window for a floating input."
-  (let ((win (selected-window)))
-    (if (window-minibuffer-p win)
-        (or (minibuffer-selected-window) (get-mru-window (romacs-layer--root-frame) nil t))
-      win)))
+  "Default root-frame window for a floating input: the window the user
+works in (`romacs-layer-workspace-window'), never a layer's or a minibuffer's."
+  (romacs-layer-workspace-window))
 
 (provide 'romacs-input-core)
 ;;; romacs-input-core.el ends here
