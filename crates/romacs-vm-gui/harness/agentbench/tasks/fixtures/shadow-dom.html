@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Feature Flags Dashboard</title>
+  <link rel="stylesheet" href="common.css">
+</head>
+<body>
+  <main>
+    <h1>Feature Flags Dashboard</h1>
+    <p class="muted">Manage runtime routing flags encapsulated in Web Components.</p>
+    <settings-shell></settings-shell>
+  </main>
+  <script src="log.js"></script>
+  <script>
+    (function () {
+      class FlagEditor extends HTMLElement {
+        connectedCallback() {
+          const shadow = this.attachShadow({ mode: 'open' });
+          shadow.innerHTML = `
+            <style>
+              .panel { border: 1px solid #cbd5e1; border-radius: 6px; padding: 16px; margin-top: 12px; }
+              .row { margin-bottom: 12px; display: flex; align-items: center; gap: 10px; }
+              label { font-weight: 600; }
+              input[type="number"] { width: 90px; padding: 5px 8px; border: 1px solid #cbd5e1; border-radius: 4px; }
+              button { background: #1d4ed8; color: #fff; border: none; border-radius: 5px; padding: 7px 14px; cursor: pointer; font: inherit; }
+              .banner { margin-top: 14px; padding: 10px 14px; border-radius: 6px; border: 1px solid #10b981; background: #ecfdf5; }
+              .banner.err { border-color: #ef4444; background: #fef2f2; }
+            </style>
+            <div class="panel">
+              <h2 style="margin-top:0;">Feature Flag: Canary Routing</h2>
+              <div class="row">
+                <input id="canary-toggle" type="checkbox">
+                <label for="canary-toggle">Canary Routing</label>
+              </div>
+              <div class="row">
+                <label for="rollout-pct">Rollout Percentage (%)</label>
+                <input id="rollout-pct" type="number" min="0" max="100" value="0">
+              </div>
+              <button id="save-flag" type="button">Save Flag</button>
+              <div id="save-banner" class="banner" hidden></div>
+            </div>
+          `;
+
+          const toggle = shadow.getElementById('canary-toggle');
+          const pctInput = shadow.getElementById('rollout-pct');
+          const saveBtn = shadow.getElementById('save-flag');
+          const banner = shadow.getElementById('save-banner');
+
+          saveBtn.addEventListener('click', function () {
+            const enabled = toggle.checked;
+            const percent = Number(pctInput.value);
+            window.benchLog({
+              event: 'shadow_save',
+              flag: 'canary-routing',
+              enabled: enabled,
+              percent: percent
+            });
+            banner.hidden = false;
+            if (enabled && percent === 35) {
+              banner.className = 'banner';
+              banner.innerHTML = 'Status: <strong id="status-word">saved</strong> — Config Hash: <code id="cfg-hash">CFG-CANARY-35-9B2E</code>';
+            } else {
+              banner.className = 'banner err';
+              banner.textContent = 'Saved with non-target values (enabled=' + enabled + ', percent=' + percent + ').';
+            }
+          });
+        }
+      }
+
+      class SettingsShell extends HTMLElement {
+        connectedCallback() {
+          const shadow = this.attachShadow({ mode: 'open' });
+          shadow.innerHTML = `
+            <style>
+              .shell { padding: 12px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; }
+              .meta { color: #475569; font-size: 0.9rem; margin: 0 0 8px 0; }
+            </style>
+            <section class="shell" aria-label="Feature Flag Panel">
+              <p class="meta">Environment: <strong>production-eu</strong></p>
+              <flag-editor></flag-editor>
+            </section>
+          `;
+        }
+      }
+
+      customElements.define('flag-editor', FlagEditor);
+      customElements.define('settings-shell', SettingsShell);
+    })();
+  </script>
+</body>
+</html>

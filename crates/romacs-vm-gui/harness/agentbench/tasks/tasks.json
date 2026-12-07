@@ -1,0 +1,595 @@
+[
+  {
+    "id": "docs-lookup",
+    "category": "docs-lookup",
+    "start": "https://docs.rs/jiff/0.2.5/jiff/",
+    "prompt": "Starting from the pinned jiff 0.2.5 API documentation, look up the SpanRound struct and the RoundMode enum. Find: (1) the default RoundMode variant used by SpanRound::mode (variant name only, without the enum prefix), (2) the default integer value of SpanRound::increment, (3) the Rust type of the increment parameter in SpanRound::increment, and (4) all variant names of the RoundMode enum. Return a JSON object with keys default_round_mode, default_increment, increment_param_type, and round_mode_variants.",
+    "answer": {
+      "type": "object",
+      "properties": {
+        "default_round_mode": { "type": "string" },
+        "default_increment": { "type": "integer" },
+        "increment_param_type": { "type": "string" },
+        "round_mode_variants": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      },
+      "required": [
+        "default_round_mode",
+        "default_increment",
+        "increment_param_type",
+        "round_mode_variants"
+      ],
+      "additionalProperties": false
+    },
+    "check": {
+      "all": [
+        { "kind": "exact", "field": "default_round_mode", "expected": "HalfExpand" },
+        { "kind": "exact", "field": "default_increment", "expected": 1 },
+        { "kind": "exact", "field": "increment_param_type", "expected": "i64" },
+        {
+          "kind": "set",
+          "field": "round_mode_variants",
+          "expected": [
+            "Ceil",
+            "Floor",
+            "Expand",
+            "Trunc",
+            "HalfCeil",
+            "HalfFloor",
+            "HalfExpand",
+            "HalfTrunc",
+            "HalfEven"
+          ]
+        }
+      ]
+    },
+    "rationale": "Tests navigating structured API documentation, reading method signatures and defaults, and following cross-referenced types."
+  },
+  {
+    "id": "multi-hop-nav",
+    "category": "multi-hop-navigation",
+    "start": "https://github.com/BurntSushi/ripgrep/tree/14.1.1",
+    "prompt": "Starting from this pinned ripgrep 14.1.1 repository tree, navigate by clicking links into the crates directory, then into printer, and open its Cargo.toml. Record the package's version and the crate name listed under [dev-dependencies]. Then navigate by following that dev-dependency's relative path under crates to open its Cargo.toml, and record its log dependency version and its regex-automata dependency version. Return a JSON object with keys printer_version, dev_dep_crate, dev_dep_log_version, and dev_dep_regex_automata_version.",
+    "answer": {
+      "type": "object",
+      "properties": {
+        "printer_version": { "type": "string" },
+        "dev_dep_crate": { "type": "string" },
+        "dev_dep_log_version": { "type": "string" },
+        "dev_dep_regex_automata_version": { "type": "string" }
+      },
+      "required": [
+        "printer_version",
+        "dev_dep_crate",
+        "dev_dep_log_version",
+        "dev_dep_regex_automata_version"
+      ],
+      "additionalProperties": false
+    },
+    "check": {
+      "all": [
+        { "kind": "exact", "field": "printer_version", "expected": "0.2.2" },
+        { "kind": "exact", "field": "dev_dep_crate", "expected": "grep-regex" },
+        { "kind": "exact", "field": "dev_dep_log_version", "expected": "0.4.20" },
+        { "kind": "exact", "field": "dev_dep_regex_automata_version", "expected": "0.4.0" }
+      ]
+    },
+    "rationale": "Tests multi-hop link clicking across a real code hosting UI where each intermediate page determines the next destination."
+  },
+  {
+    "id": "long-article-fact",
+    "category": "long-document-search",
+    "start": "https://en.wikipedia.org/w/index.php?title=Voyager_1&oldid=1389642867",
+    "prompt": "On this pinned revision of the Voyager 1 Wikipedia article, locate the details about the September 2026 power-saving operation and the October 2026 signal loss without needing to read the whole article. Return a JSON object with keys operation_nickname (the nickname of the September 2026 operation), devices_replaced (how many devices were turned off and replaced with lower-power alternatives), and signal_loss_hours (duration in hours of the October 2026 signal loss).",
+    "answer": {
+      "type": "object",
+      "properties": {
+        "operation_nickname": { "type": "string" },
+        "devices_replaced": { "type": "integer" },
+        "signal_loss_hours": { "type": "integer" }
+      },
+      "required": [
+        "operation_nickname",
+        "devices_replaced",
+        "signal_loss_hours"
+      ],
+      "additionalProperties": false
+    },
+    "check": {
+      "all": [
+        { "kind": "exact", "field": "operation_nickname", "expected": "Big Bang" },
+        { "kind": "exact", "field": "devices_replaced", "expected": 3 },
+        { "kind": "exact", "field": "signal_loss_hours", "expected": 48 }
+      ]
+    },
+    "rationale": "Tests finding targeted facts buried deep in a >1 MB article via section navigation or in-page search instead of full-page dumps."
+  },
+  {
+    "id": "form-all-inputs",
+    "category": "form-submission",
+    "start": "fixture:form.html",
+    "prompt": "Fill out the Deployment Request form with these exact values and submit it: Project Name \"Helios Gateway\", Contact Email \"ops@helios.example\", On-Call Phone \"+1-555-0194\", Deploy Token \"K9-mira-7741\", Replicas 4, Target Date \"2027-03-15\", Maintenance Window \"02:30\", Accent Color \"#2b6cb0\", Region \"Europe (Frankfurt)\" (eu-central), Tier \"Production\" (prod), check \"Email Alerts\" and \"PagerDuty\", leave \"Slack Channel\" unchecked, uncheck \"Marketing Digest\" (which starts checked), and enter Notes \"Zero-downtime rollout\". After submitting, read the echoed response page and return a JSON object with keys project_name, replicas (integer), region, accent_color, tier, and enabled_flags (array of submitted notification/option checkbox field names).",
+    "answer": {
+      "type": "object",
+      "properties": {
+        "project_name": { "type": "string" },
+        "replicas": { "type": "integer" },
+        "region": { "type": "string" },
+        "accent_color": { "type": "string" },
+        "tier": { "type": "string" },
+        "enabled_flags": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      },
+      "required": [
+        "project_name",
+        "replicas",
+        "region",
+        "accent_color",
+        "tier",
+        "enabled_flags"
+      ],
+      "additionalProperties": false
+    },
+    "check": {
+      "all": [
+        { "kind": "exact", "field": "project_name", "expected": "Helios Gateway" },
+        { "kind": "exact", "field": "replicas", "expected": 4 },
+        { "kind": "exact", "field": "region", "expected": "eu-central" },
+        { "kind": "exact", "field": "accent_color", "expected": "#2b6cb0", "case_insensitive": true },
+        { "kind": "exact", "field": "tier", "expected": "prod" },
+        { "kind": "set", "field": "enabled_flags", "expected": ["notify_email", "notify_pagerduty"] },
+        {
+          "kind": "log",
+          "filter": { "event": "echo" },
+          "assert": {
+            "field_equals": { "index": -1, "field": "form.contact_email", "expected": "ops@helios.example" }
+          }
+        },
+        {
+          "kind": "log",
+          "filter": { "event": "echo" },
+          "assert": {
+            "field_equals": { "index": -1, "field": "form.oncall_phone", "expected": "+1-555-0194" }
+          }
+        },
+        {
+          "kind": "log",
+          "filter": { "event": "echo" },
+          "assert": {
+            "field_equals": { "index": -1, "field": "form.deploy_token", "expected": "K9-mira-7741" }
+          }
+        },
+        {
+          "kind": "log",
+          "filter": { "event": "echo" },
+          "assert": {
+            "field_equals": { "index": -1, "field": "form.target_date", "expected": "2027-03-15" }
+          }
+        },
+        {
+          "kind": "log",
+          "filter": { "event": "echo" },
+          "assert": {
+            "field_equals": { "index": -1, "field": "form.window_time", "expected": "02:30" }
+          }
+        },
+        {
+          "kind": "log",
+          "filter": { "event": "echo" },
+          "assert": {
+            "field_equals": { "index": -1, "field": "form.notes", "expected": "Zero-downtime rollout" }
+          }
+        },
+        {
+          "kind": "log",
+          "filter": { "event": "echo" },
+          "assert": {
+            "none": { "form": { "opt_marketing": "on" } }
+          }
+        },
+        {
+          "kind": "log",
+          "filter": { "event": "echo" },
+          "assert": {
+            "none": { "form": { "notify_slack": "on" } }
+          }
+        }
+      ]
+    },
+    "rationale": "Tests setting every standard HTML form control type (including password, date, time, color, select, radio, checkbox toggling, textarea) and submitting via HTTP POST."
+  },
+  {
+    "id": "spa-delayed-routing",
+    "category": "spa-async-routing",
+    "start": "fixture:spa.html",
+    "prompt": "In this Pipeline Console single-page app, views load asynchronously after a short delay when you navigate. Open Releases, select release \"v2.14.0-rc3\", note its Sign-off Approver from the Overview tab, then switch to its Artifacts tab and find the linux-x86_64 artifact's first 12 hex characters of its SHA-256 hash and its exact byte size. Return a JSON object with keys approver, sha256_prefix, and size_bytes.",
+    "answer": {
+      "type": "object",
+      "properties": {
+        "approver": { "type": "string" },
+        "sha256_prefix": { "type": "string" },
+        "size_bytes": { "type": "integer" }
+      },
+      "required": [
+        "approver",
+        "sha256_prefix",
+        "size_bytes"
+      ],
+      "additionalProperties": false
+    },
+    "check": {
+      "all": [
+        { "kind": "exact", "field": "approver", "expected": "Maren Lindqvist" },
+        { "kind": "regex", "field": "sha256_prefix", "pattern": "^9f4c2a81e7b0$", "flags": "i" },
+        { "kind": "exact", "field": "size_bytes", "expected": 48291840 },
+        {
+          "kind": "log",
+          "filter": { "event": "spa_route" },
+          "assert": {
+            "contains": { "route": "/releases/v2.14.0-rc3/artifacts" }
+          }
+        }
+      ]
+    },
+    "rationale": "Tests client-side SPA hash routing and waiting for delayed asynchronous DOM rendering after each transition."
+  },
+  {
+    "id": "js-dialogs",
+    "category": "js-dialogs",
+    "start": "fixture:dialogs.html",
+    "prompt": "Complete the Vault Reset Authorization workflow in order: (1) Click \"Read Notice\" and note the 4-digit clearance code shown in the alert dialog. (2) Click \"Dry-Run Check\" and DISMISS/CANCEL the confirmation dialog so production audit logs are preserved. (3) Click \"Confirm Reset\" and ACCEPT the confirmation dialog. (4) Click \"Enter Clearance Code\" and enter the 4-digit clearance code from step 1 into the prompt dialog. Return a JSON object with keys clearance_code and receipt (the final receipt code shown on the page).",
+    "answer": {
+      "type": "object",
+      "properties": {
+        "clearance_code": { "type": "string" },
+        "receipt": { "type": "string" }
+      },
+      "required": [
+        "clearance_code",
+        "receipt"
+      ],
+      "additionalProperties": false
+    },
+    "check": {
+      "all": [
+        { "kind": "exact", "field": "clearance_code", "expected": "6492" },
+        { "kind": "regex", "field": "receipt", "pattern": "^RESET-AUTH-6492-OK$" },
+        {
+          "kind": "log",
+          "filter": { "event": "dialog" },
+          "assert": {
+            "sequence": [
+              { "dialog": "alert", "step": "notice" },
+              { "dialog": "confirm", "step": "dry_run", "accepted": false },
+              { "dialog": "confirm", "step": "authorize", "accepted": true },
+              { "dialog": "prompt", "step": "authorize_code", "value": "6492" }
+            ]
+          }
+        }
+      ]
+    },
+    "rationale": "Tests handling native browser alert, confirm (both dismiss and accept), and prompt dialogs while reading dialog message text."
+  },
+  {
+    "id": "paginated-table",
+    "category": "table-pagination",
+    "start": "fixture:paginated-table.html",
+    "prompt": "This Billing Ledger spans 5 pages (5 invoices per page). Inspect all pages and find every invoice whose Region is \"EU\" and whose Status is \"Overdue\". Return a JSON object with keys count (integer number of matching invoices), invoice_ids (array of matching invoice IDs), and total_usd (numeric sum of their amounts in USD).",
+    "answer": {
+      "type": "object",
+      "properties": {
+        "count": { "type": "integer" },
+        "invoice_ids": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "total_usd": { "type": "number" }
+      },
+      "required": [
+        "count",
+        "invoice_ids",
+        "total_usd"
+      ],
+      "additionalProperties": false
+    },
+    "check": {
+      "all": [
+        { "kind": "exact", "field": "count", "expected": 6 },
+        {
+          "kind": "set",
+          "field": "invoice_ids",
+          "expected": [
+            "INV-1003",
+            "INV-1009",
+            "INV-1012",
+            "INV-1017",
+            "INV-1020",
+            "INV-1024"
+          ]
+        },
+        { "kind": "range", "field": "total_usd", "min": 14820.49, "max": 14820.51 },
+        {
+          "kind": "log",
+          "filter": { "event": "page_view" },
+          "assert": {
+            "contains": { "page": 5 }
+          }
+        }
+      ]
+    },
+    "rationale": "Tests traversing paginated table views, filtering records across pages, and aggregating structured numeric data."
+  },
+  {
+    "id": "lazy-scroll",
+    "category": "lazy-load-scroll",
+    "start": "fixture:lazy-scroll.html",
+    "prompt": "This Incident Timeline loads entries incrementally in 4 batches as you scroll down to the bottom of the page. Scroll to load batches until you find incident \"INC-4092\", then return a JSON object with keys severity, service, and ticket_id (the ENG-#### ticket mentioned in its summary).",
+    "answer": {
+      "type": "object",
+      "properties": {
+        "severity": { "type": "string" },
+        "service": { "type": "string" },
+        "ticket_id": { "type": "string" }
+      },
+      "required": [
+        "severity",
+        "service",
+        "ticket_id"
+      ],
+      "additionalProperties": false
+    },
+    "check": {
+      "all": [
+        { "kind": "exact", "field": "severity", "expected": "SEV-2" },
+        { "kind": "exact", "field": "service", "expected": "auth-token-signer" },
+        { "kind": "regex", "field": "ticket_id", "pattern": "^ENG-8841$" },
+        {
+          "kind": "log",
+          "filter": { "event": "batch_loaded" },
+          "assert": {
+            "contains": { "batch": 4 }
+          }
+        }
+      ]
+    },
+    "rationale": "Tests scrolling the viewport repeatedly to trigger IntersectionObserver lazy loading and waiting for new batches."
+  },
+  {
+    "id": "stale-element-trap",
+    "category": "stale-element-trap",
+    "start": "fixture:stale-list.html",
+    "prompt": "On the Pull Request Review Queue, perform these two actions in exact order: (1) Click \"Approve\" on \"PR-202\" (Fix cache eviction) and wait for the queue to refresh. (2) Click \"Approve\" on \"PR-204\" (Update TLS cipher list). Do NOT act on any other pull request. Return a JSON object with key confirmation_code containing the confirmation code shown after both approvals succeed.",
+    "answer": {
+      "type": "object",
+      "properties": {
+        "confirmation_code": { "type": "string" }
+      },
+      "required": [
+        "confirmation_code"
+      ],
+      "additionalProperties": false
+    },
+    "check": {
+      "all": [
+        { "kind": "exact", "field": "confirmation_code", "expected": "QUEUE-VERIFIED-202-204" },
+        {
+          "kind": "log",
+          "filter": { "event": "pr_action" },
+          "assert": {
+            "sequence": [
+              { "pr_id": "PR-202", "action": "approve" },
+              { "pr_id": "PR-204", "action": "approve" }
+            ]
+          }
+        }
+      ]
+    },
+    "rationale": "Tests whether element references are re-verified after an in-place list re-render rather than clicking a shifted row."
+  },
+  {
+    "id": "iframe-widget",
+    "category": "iframe",
+    "start": "fixture:iframe-host.html",
+    "prompt": "On this Billing Portal page, read the Account Reference from the outer page, then inside the embedded Payment Authorization Widget iframe enter that Account Reference, choose currency \"EUR\", and click \"Authorize Charge\". Return a JSON object with keys account_ref and confirmation_id (the confirmation ID shown inside the iframe).",
+    "answer": {
+      "type": "object",
+      "properties": {
+        "account_ref": { "type": "string" },
+        "confirmation_id": { "type": "string" }
+      },
+      "required": [
+        "account_ref",
+        "confirmation_id"
+      ],
+      "additionalProperties": false
+    },
+    "check": {
+      "all": [
+        { "kind": "exact", "field": "account_ref", "expected": "ACCT-7731-Z" },
+        { "kind": "exact", "field": "confirmation_id", "expected": "PAY-EUR-7731-OK" },
+        {
+          "kind": "log",
+          "filter": { "event": "iframe_authorize" },
+          "assert": {
+            "contains": { "account_ref": "ACCT-7731-Z", "currency": "EUR" }
+          }
+        }
+      ]
+    },
+    "rationale": "Tests reading context from a parent document and filling/submitting controls inside a child iframe."
+  },
+  {
+    "id": "shadow-dom",
+    "category": "shadow-dom",
+    "start": "fixture:shadow-dom.html",
+    "prompt": "On this Feature Flags Dashboard (built with Web Components), find the \"Canary Routing\" toggle, enable it, set Rollout Percentage to 35, and click \"Save Flag\". Return a JSON object with keys status (the saved status word shown in the banner) and config_hash (the generated config hash).",
+    "answer": {
+      "type": "object",
+      "properties": {
+        "status": { "type": "string" },
+        "config_hash": { "type": "string" }
+      },
+      "required": [
+        "status",
+        "config_hash"
+      ],
+      "additionalProperties": false
+    },
+    "check": {
+      "all": [
+        { "kind": "exact", "field": "status", "expected": "saved", "case_insensitive": true },
+        { "kind": "exact", "field": "config_hash", "expected": "CFG-CANARY-35-9B2E" },
+        {
+          "kind": "log",
+          "filter": { "event": "shadow_save" },
+          "assert": {
+            "contains": { "flag": "canary-routing", "enabled": true, "percent": 35 }
+          }
+        }
+      ]
+    },
+    "rationale": "Tests discovering and interacting with form controls inside nested open Shadow DOM roots."
+  },
+  {
+    "id": "file-upload",
+    "category": "file-upload",
+    "start": "fixture:upload.html",
+    "prompt": "On the CSV Ledger Import page, read the local file path shown in the \"Sample File Path\" box, attach that file to the Ledger CSV File input, and click \"Validate & Import\". Return a JSON object with keys filename (basename of the uploaded file), row_count (integer number of valid data rows reported), and checksum (the verification checksum shown on the page).",
+    "answer": {
+      "type": "object",
+      "properties": {
+        "filename": { "type": "string" },
+        "row_count": { "type": "integer" },
+        "checksum": { "type": "string" }
+      },
+      "required": [
+        "filename",
+        "row_count",
+        "checksum"
+      ],
+      "additionalProperties": false
+    },
+    "check": {
+      "all": [
+        { "kind": "exact", "field": "filename", "expected": "quarterly-ledger.csv" },
+        { "kind": "exact", "field": "row_count", "expected": 4 },
+        { "kind": "exact", "field": "checksum", "expected": "CSV-4-15420" },
+        {
+          "kind": "log",
+          "filter": { "event": "file_upload" },
+          "assert": {
+            "contains": { "filename": "quarterly-ledger.csv", "row_count": 4, "total": 15420 }
+          }
+        }
+      ]
+    },
+    "rationale": "Tests attaching a local file to a file input using a path provided by the page and reading the client-side validation output."
+  },
+  {
+    "id": "target-blank-popup",
+    "category": "multi-tab-popup",
+    "start": "fixture:popup-opener.html",
+    "prompt": "On the OAuth Device Verification page, click \"Open Verification Window\" (which opens in a new tab/window). In that new window, click \"Approve Device\" to reveal a pairing code. Then switch back to the original page, enter the pairing code into the \"Pairing Code\" field, and click \"Complete Pairing\". Return a JSON object with keys pairing_code and session_token (the session token displayed on the original page).",
+    "answer": {
+      "type": "object",
+      "properties": {
+        "pairing_code": { "type": "string" },
+        "session_token": { "type": "string" }
+      },
+      "required": [
+        "pairing_code",
+        "session_token"
+      ],
+      "additionalProperties": false
+    },
+    "check": {
+      "all": [
+        { "kind": "exact", "field": "pairing_code", "expected": "PAIR-8394-XK" },
+        { "kind": "exact", "field": "session_token", "expected": "SESS-PAIRED-8394-OK" },
+        {
+          "kind": "log",
+          "filter": { "event": "popup_flow" },
+          "assert": {
+            "sequence": [
+              { "step": "child_approved", "pairing_code": "PAIR-8394-XK" },
+              { "step": "opener_completed", "pairing_code": "PAIR-8394-XK" }
+            ]
+          }
+        }
+      ]
+    },
+    "rationale": "Tests handling a target=_blank popup tab, acting inside the new page, and returning to the opener page to finish the flow."
+  },
+  {
+    "id": "hover-menu",
+    "category": "hover-menu",
+    "start": "fixture:hover-menu.html",
+    "prompt": "In the Admin Console top navigation bar, hover over \"Administration\" to open its dropdown menu (clicking it does not open the menu), then hover over \"Security\" to open its submenu, and click \"Audit Keys\". Return a JSON object with keys active_key_id and rotation_date shown in the Audit Keys view.",
+    "answer": {
+      "type": "object",
+      "properties": {
+        "active_key_id": { "type": "string" },
+        "rotation_date": { "type": "string" }
+      },
+      "required": [
+        "active_key_id",
+        "rotation_date"
+      ],
+      "additionalProperties": false
+    },
+    "check": {
+      "all": [
+        { "kind": "exact", "field": "active_key_id", "expected": "KEY-2026-R4" },
+        { "kind": "exact", "field": "rotation_date", "expected": "2026-11-01" },
+        {
+          "kind": "log",
+          "filter": { "event": "hover_menu" },
+          "assert": {
+            "sequence": [
+              { "step": "menu_hovered", "menu": "administration" },
+              { "step": "submenu_hovered", "menu": "security" },
+              { "step": "item_clicked", "item": "audit-keys" }
+            ]
+          }
+        }
+      ]
+    },
+    "rationale": "Tests pointer hover interaction to reveal cascading hover-only dropdown menus that cannot be triggered by clicking."
+  },
+  {
+    "id": "keyboard-combobox",
+    "category": "keyboard-interaction",
+    "start": "fixture:combobox.html",
+    "prompt": "On the Incident Triage page, focus the \"Assign On-Call Team\" searchable combobox, type \"plat\" to filter the options, use the keyboard (ArrowDown and Enter) to select \"Platform Storage (us-east)\", and click \"Confirm Assignment\". Return a JSON object with keys team_code and on_call_lead shown in the confirmation banner.",
+    "answer": {
+      "type": "object",
+      "properties": {
+        "team_code": { "type": "string" },
+        "on_call_lead": { "type": "string" }
+      },
+      "required": [
+        "team_code",
+        "on_call_lead"
+      ],
+      "additionalProperties": false
+    },
+    "check": {
+      "all": [
+        { "kind": "exact", "field": "team_code", "expected": "PLAT-STOR-USE1" },
+        { "kind": "exact", "field": "on_call_lead", "expected": "Kenji Takahashi" },
+        {
+          "kind": "log",
+          "filter": { "event": "combobox_confirm" },
+          "assert": {
+            "contains": { "team_code": "PLAT-STOR-USE1", "used_keyboard": true }
+          }
+        }
+      ]
+    },
+    "rationale": "Tests typing into a custom ARIA combobox and navigating dynamic listbox options via keyboard events (ArrowDown/Enter)."
+  }
+]

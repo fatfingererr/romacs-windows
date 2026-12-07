@@ -1,0 +1,5 @@
+entry_id,department,quarter,amount_usd
+Q1-01,Infrastructure,2026-Q1,4200
+Q1-02,Security,2026-Q1,3150
+Q1-03,Observability,2026-Q1,5870
+Q1-04,Release,2026-Q1,2200

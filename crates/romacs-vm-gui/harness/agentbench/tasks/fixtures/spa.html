@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Pipeline Console</title>
+  <link rel="stylesheet" href="common.css">
+  <style>
+    nav.topbar { display: flex; gap: 12px; border-bottom: 1px solid var(--border); padding-bottom: 12px; margin-bottom: 18px; }
+    nav.topbar a { color: var(--accent); text-decoration: none; font-weight: 600; padding: 4px 10px; border-radius: 4px; }
+    nav.topbar a.active { background: #dbeafe; }
+    .tabs { display: flex; gap: 8px; margin: 14px 0; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+    .tabs a { text-decoration: none; color: var(--muted); padding: 4px 10px; border-radius: 4px; }
+    .tabs a.active { background: var(--accent); color: #fff; }
+    .loading { padding: 24px; color: var(--muted); font-style: italic; }
+    .card { border: 1px solid var(--border); border-radius: 6px; padding: 14px; margin-bottom: 10px; }
+    .kv { display: grid; grid-template-columns: 160px 1fr; gap: 6px 12px; }
+    .kv dt { font-weight: 600; color: var(--muted); }
+    .kv dd { margin: 0; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Pipeline Console</h1>
+    <nav class="topbar" aria-label="Primary">
+      <a href="#/" data-route="/">Dashboard</a>
+      <a href="#/releases" data-route="/releases">Releases</a>
+      <a href="#/clusters" data-route="/clusters">Clusters</a>
+    </nav>
+    <div id="view" aria-live="polite"></div>
+  </main>
+  <script src="log.js"></script>
+  <script>
+    (function () {
+      const DATA = {
+        releases: [
+          {
+            id: 'v2.13.4',
+            date: '2026-09-12',
+            status: 'Deployed',
+            approver: 'Tomasz Kowalski',
+            commit: '3a91c08d4f12',
+            artifacts: [
+              { target: 'linux-x86_64', sha256: '4b19de02a7118c44e9012f8a', size: 46110720 },
+              { target: 'darwin-arm64', sha256: '88cc10a45e29b7013f6d9022', size: 43980210 }
+            ]
+          },
+          {
+            id: 'v2.14.0-rc3',
+            date: '2026-11-28',
+            status: 'Staged',
+            approver: 'Maren Lindqvist',
+            commit: 'e7d04b91c3a5',
+            artifacts: [
+              { target: 'linux-x86_64', sha256: '9f4c2a81e7b0d5136a48c20f', size: 48291840 },
+              { target: 'linux-aarch64', sha256: '2d7e5b40c9183f62a104e8bd', size: 47015936 },
+              { target: 'darwin-arm64', sha256: '61a3f904b28d7c55e0194a3b', size: 45882112 }
+            ]
+          },
+          {
+            id: 'v2.14.0-rc2',
+            date: '2026-11-19',
+            status: 'Superseded',
+            approver: 'Priya Subramanian',
+            commit: '71bc9e20a4f8',
+            artifacts: [
+              { target: 'linux-x86_64', sha256: 'c05a7d12f834e6192b407d8e', size: 48102400 }
+            ]
+          }
+        ]
+      };
+
+      const viewEl = document.getElementById('view');
+      let renderSeq = 0;
+
+      function currentRoute() {
+        const h = location.hash.replace(/^#/, '');
+        return h || '/';
+      }
+
+      function updateNav(route) {
+        document.querySelectorAll('nav.topbar a').forEach(function (a) {
+          const r = a.dataset.route;
+          const active = r === '/' ? route === '/' : route.startsWith(r);
+          a.classList.toggle('active', active);
+        });
+      }
+
+      function renderSync(route) {
+        if (route === '/') {
+          return '<h2>Overview</h2><p>3 active release tracks. Open <strong>Releases</strong> to inspect staged builds and downloadable artifacts.</p>';
+        }
+        if (route === '/clusters') {
+          return '<h2>Clusters</h2><ul><li>eu-central-1: healthy (12 nodes)</li><li>us-east-1: healthy (18 nodes)</li></ul>';
+        }
+        if (route === '/releases') {
+          const rows = DATA.releases.map(function (r) {
+            return '<tr>' +
+              '<td><a href="#/releases/' + r.id + '">' + r.id + '</a></td>' +
+              '<td>' + r.date + '</td>' +
+              '<td>' + r.status + '</td>' +
+              '<td>' + r.commit + '</td>' +
+              '</tr>';
+          }).join('');
+          return '<h2>Releases</h2><table><thead><tr><th>Version</th><th>Date</th><th>Status</th><th>Commit</th></tr></thead><tbody>' + rows + '</tbody></table>';
+        }
+        const m = route.match(/^\/releases\/([^/]+)(\/artifacts)?$/);
+        if (m) {
+          const rel = DATA.releases.find(function (r) { return r.id === m[1]; });
+          if (!rel) return '<p class="banner err">Release not found.</p>';
+          const onArtifacts = Boolean(m[2]);
+          const tabs = '<div class="tabs">' +
+            '<a href="#/releases/' + rel.id + '" class="' + (!onArtifacts ? 'active' : '') + '">Overview</a>' +
+            '<a href="#/releases/' + rel.id + '/artifacts" class="' + (onArtifacts ? 'active' : '') + '">Artifacts</a>' +
+            '</div>';
+          if (!onArtifacts) {
+            return '<h2>Release ' + rel.id + '</h2>' + tabs +
+              '<div class="card"><dl class="kv">' +
+              '<dt>Status</dt><dd>' + rel.status + '</dd>' +
+              '<dt>Build Date</dt><dd>' + rel.date + '</dd>' +
+              '<dt>Commit</dt><dd><code>' + rel.commit + '</code></dd>' +
+              '<dt>Sign-off Approver</dt><dd id="approver-name">' + rel.approver + '</dd>' +
+              '</dl></div>';
+          }
+          const rows = rel.artifacts.map(function (a) {
+            return '<tr><td><code>' + a.target + '</code></td><td><code>' + a.sha256 + '</code></td><td>' + a.size + '</td></tr>';
+          }).join('');
+          return '<h2>Release ' + rel.id + '</h2>' + tabs +
+            '<table><thead><tr><th>Target</th><th>SHA-256</th><th>Size (bytes)</th></tr></thead><tbody>' + rows + '</tbody></table>';
+        }
+        return '<p class="banner err">Unknown route: ' + route + '</p>';
+      }
+
+      function navigate(route) {
+        const seq = ++renderSeq;
+        updateNav(route);
+        viewEl.innerHTML = '<div class="loading" role="status">Loading view data...</div>';
+        const delay = route === '/' ? 150 : 750;
+        setTimeout(function () {
+          if (seq !== renderSeq) return;
+          viewEl.innerHTML = renderSync(route);
+          window.benchLog({ event: 'spa_route', route: route });
+        }, delay);
+      }
+
+      window.addEventListener('hashchange', function () {
+        navigate(currentRoute());
+      });
+
+      navigate(currentRoute());
+    })();
+  </script>
+</body>
+</html>

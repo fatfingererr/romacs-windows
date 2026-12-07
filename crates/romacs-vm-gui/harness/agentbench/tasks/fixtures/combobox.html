@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Incident Triage</title>
+  <link rel="stylesheet" href="common.css">
+  <style>
+    .combo-wrap { position: relative; max-width: 420px; margin-bottom: 14px; }
+    .combo-wrap label { display: block; font-weight: 600; margin-bottom: 4px; }
+    .combo-wrap input { width: 100%; }
+    ul[role="listbox"] {
+      list-style: none; margin: 4px 0 0; padding: 4px 0;
+      border: 1px solid var(--border); border-radius: 6px;
+      background: #fff; box-shadow: 0 6px 16px rgba(15, 23, 42, 0.12);
+      position: absolute; left: 0; right: 0; z-index: 10;
+    }
+    ul[role="listbox"][hidden] { display: none; }
+    li[role="option"] { padding: 8px 12px; cursor: pointer; }
+    li[role="option"].active, li[role="option"]:hover { background: #dbeafe; color: #1e3a8a; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Incident Triage</h1>
+    <p class="muted">Filter and assign the responsible on-call team using the keyboard-accessible combobox.</p>
+
+    <div class="combo-wrap">
+      <label for="team-input">Assign On-Call Team</label>
+      <input
+        id="team-input"
+        type="text"
+        role="combobox"
+        aria-autocomplete="list"
+        aria-expanded="false"
+        aria-controls="team-listbox"
+        placeholder="Type to filter teams..."
+        autocomplete="off"
+      >
+      <ul id="team-listbox" role="listbox" hidden></ul>
+    </div>
+
+    <button id="confirm-btn" type="button">Confirm Assignment</button>
+    <div id="triage-result" class="banner" hidden></div>
+  </main>
+  <script src="log.js"></script>
+  <script>
+    (function () {
+      const TEAMS = [
+        { name: 'Data Pipeline (us-east)',       code: 'DATA-PIPE-USE1', lead: 'Elena Petrova' },
+        { name: 'Frontend Core (eu-west)',       code: 'FE-CORE-EUW1',   lead: 'Liam O\'Connor' },
+        { name: 'Platform Networking (eu-west)', code: 'PLAT-NET-EUW1',  lead: 'Soraia Mendes' },
+        { name: 'Platform Storage (us-east)',    code: 'PLAT-STOR-USE1', lead: 'Kenji Takahashi' },
+        { name: 'Platform Identity (us-west)',   code: 'PLAT-ID-USW2',   lead: 'Amara Okafor' },
+        { name: 'Payments Clearing (eu-central)',code: 'PAY-CLR-EUC1',   lead: 'Lukas Weber' }
+      ];
+
+      const input = document.getElementById('team-input');
+      const listbox = document.getElementById('team-listbox');
+      const confirmBtn = document.getElementById('confirm-btn');
+      const resultEl = document.getElementById('triage-result');
+
+      let filtered = TEAMS.slice();
+      let activeIndex = -1;
+      let selectedTeam = null;
+      let usedKeyboard = false;
+
+      function renderOptions() {
+        listbox.innerHTML = '';
+        if (filtered.length === 0) {
+          closeList();
+          return;
+        }
+        filtered.forEach(function (team, idx) {
+          const li = document.createElement('li');
+          li.id = 'team-opt-' + idx;
+          li.setAttribute('role', 'option');
+          li.setAttribute('aria-selected', idx === activeIndex ? 'true' : 'false');
+          li.className = idx === activeIndex ? 'active' : '';
+          li.textContent = team.name;
+          li.addEventListener('mousedown', function (ev) {
+            ev.preventDefault();
+            chooseTeam(team, false);
+          });
+          listbox.appendChild(li);
+        });
+        listbox.hidden = false;
+        input.setAttribute('aria-expanded', 'true');
+        if (activeIndex >= 0 && activeIndex < filtered.length) {
+          input.setAttribute('aria-activedescendant', 'team-opt-' + activeIndex);
+        } else {
+          input.removeAttribute('aria-activedescendant');
+        }
+      }
+
+      function closeList() {
+        listbox.hidden = true;
+        input.setAttribute('aria-expanded', 'false');
+        input.removeAttribute('aria-activedescendant');
+        activeIndex = -1;
+      }
+
+      function chooseTeam(team, viaKeyboard) {
+        selectedTeam = team;
+        usedKeyboard = viaKeyboard;
+        input.value = team.name;
+        closeList();
+      }
+
+      function applyFilter() {
+        const q = input.value.trim().toLowerCase();
+        selectedTeam = null;
+        filtered = TEAMS.filter(function (t) {
+          return t.name.toLowerCase().includes(q);
+        });
+        activeIndex = -1;
+        renderOptions();
+      }
+
+      input.addEventListener('focus', function () {
+        if (listbox.hidden) applyFilter();
+      });
+
+      input.addEventListener('input', applyFilter);
+
+      input.addEventListener('keydown', function (ev) {
+        if (ev.key === 'ArrowDown') {
+          ev.preventDefault();
+          if (listbox.hidden) {
+            applyFilter();
+          }
+          if (filtered.length > 0) {
+            activeIndex = (activeIndex + 1) % filtered.length;
+            renderOptions();
+          }
+        } else if (ev.key === 'ArrowUp') {
+          ev.preventDefault();
+          if (filtered.length > 0) {
+            activeIndex = activeIndex <= 0 ? filtered.length - 1 : activeIndex - 1;
+            renderOptions();
+          }
+        } else if (ev.key === 'Enter') {
+          if (!listbox.hidden && activeIndex >= 0 && activeIndex < filtered.length) {
+            ev.preventDefault();
+            chooseTeam(filtered[activeIndex], true);
+          }
+        } else if (ev.key === 'Escape') {
+          ev.preventDefault();
+          closeList();
+        }
+      });
+
+      confirmBtn.addEventListener('click', function () {
+        resultEl.hidden = false;
+        if (!selectedTeam) {
+          resultEl.className = 'banner err';
+          resultEl.textContent = 'Please select a team from the combobox first.';
+          return;
+        }
+        window.benchLog({
+          event: 'combobox_confirm',
+          team_code: selectedTeam.code,
+          used_keyboard: usedKeyboard
+        });
+        resultEl.className = 'banner ok';
+        resultEl.innerHTML =
+          'Assigned to <strong>' + selectedTeam.name + '</strong>. ' +
+          'Team Code: <code id="team-code">' + selectedTeam.code + '</code> — ' +
+          'On-Call Lead: <strong id="oncall-lead">' + selectedTeam.lead + '</strong>';
+      });
+    })();
+  </script>
+</body>
+</html>

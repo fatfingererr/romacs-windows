@@ -727,11 +727,16 @@ that runs past `--timeout` (300 s) is a failure.
 Both use the system Chromium (`/usr/bin/chromium`), and are installed at
 their pinned versions under `~/.cache/romacs-agentbench/npm` on first use.
 
-A task set is a directory with `tasks.json` and `fixtures/` (see
-`agentbench/tasks_lib.py` for the format).  A local server on 127.0.0.1
-serves the fixtures and logs every POST, which log checks read.
-`tasks/pilot` holds seven development tasks, the ones the Romacs tools were
-tuned on.  Held-out tasks go in `tasks/`, the default.
+A task set is a directory with `tasks.json` and `fixtures/`;
+`agentbench/tasks/README.md` states the format and the fixture server's
+routes.  `tasks/` is the held-out set, 15 tasks written without sight of
+any arm's tools: three on pinned public pages, twelve on local fixtures,
+which a server on 127.0.0.1 at a free port serves and whose events
+(`POST /log`, `POST /echo`) log checks read.  Each session runs in a new
+directory under the system's temporary one, holding a copy of the
+fixtures, so every arm may read the file the upload task attaches.
+`tasks/pilot` holds the pilot's seven development tasks, the ones the
+Romacs tools were tuned on.
 
 Per task and arm: success n/N, and medians over the successful sessions of
 tool calls, model turns, wall time, input tokens (cache reads and writes
@@ -746,8 +751,8 @@ and each session's transcript go to
 
 ```sh
 python3 -B crates/romacs-vm-gui/harness/agentbench/agentbench.py   # 3 arms, Opus, 3 runs
-python3 -B crates/romacs-vm-gui/harness/agentbench/agentbench.py \
-  --tasks crates/romacs-vm-gui/harness/agentbench/tasks/pilot --only dialogs,form-submit --runs 1
+python3 -B crates/romacs-vm-gui/harness/agentbench/agentbench.py --only js-dialogs,file-upload --runs 1
+python3 -B crates/romacs-vm-gui/harness/agentbench/agentbench.py --tasks crates/romacs-vm-gui/harness/agentbench/tasks/pilot
 python3 -B crates/romacs-vm-gui/harness/agentbench/agentbench.py --models claude-opus-5-5,claude-sonnet-5-5
 python3 -B crates/romacs-vm-gui/harness/agentbench/readme.py [RUN] [--wins | --full]
 python3 -B -m unittest crates/romacs-vm-gui/harness/agentbench/test_agentbench.py
@@ -759,7 +764,8 @@ Known biases:
   other arms start their server and browser inside the session's wall
   time.  Every arm's browser starts cold in each session.
 * The Romacs endpoint's instructions name tools the session is denied.
-* Romacs has no file upload tool; a task that needs one fails there.
+* Romacs has no file upload tool: an agent uploads through `browser_cdp`
+  (`DOM.setFileInputFiles`), which counts as escape calls.
 * One harness (Claude Code) and its tool-use style; other harnesses may
   rank the arms differently.
 * Tasks on the live web change under the benchmark; fixtures do not.

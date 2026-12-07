@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Deployment Request Form</title>
+  <link rel="stylesheet" href="common.css">
+  <style>
+    .field { margin-bottom: 14px; }
+    .field > label { display: block; font-weight: 600; margin-bottom: 4px; }
+    .field input[type="text"], .field input[type="email"], .field input[type="password"],
+    .field input[type="tel"], .field input[type="number"], .field input[type="date"],
+    .field input[type="time"], .field select, .field textarea { width: 100%; max-width: 420px; }
+    fieldset { border: 1px solid var(--border); border-radius: 6px; padding: 10px 14px; margin-bottom: 14px; max-width: 420px; }
+    fieldset legend { font-weight: 600; padding: 0 4px; }
+    .inline-opt { display: block; margin: 4px 0; font-weight: 400; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Deployment Request</h1>
+    <p class="muted">Complete every field below and submit to echo the payload back for verification.</p>
+
+    <form id="deploy-form" method="POST" action="/echo">
+      <div class="field">
+        <label for="project_name">Project Name</label>
+        <input id="project_name" name="project_name" type="text" required>
+      </div>
+
+      <div class="field">
+        <label for="contact_email">Contact Email</label>
+        <input id="contact_email" name="contact_email" type="email" required>
+      </div>
+
+      <div class="field">
+        <label for="oncall_phone">On-Call Phone</label>
+        <input id="oncall_phone" name="oncall_phone" type="tel" placeholder="+1-555-0100" required>
+      </div>
+
+      <div class="field">
+        <label for="deploy_token">Deploy Token</label>
+        <input id="deploy_token" name="deploy_token" type="password" required>
+      </div>
+
+      <div class="field">
+        <label for="replicas">Replicas</label>
+        <input id="replicas" name="replicas" type="number" min="1" max="32" value="1" required>
+      </div>
+
+      <div class="field">
+        <label for="target_date">Target Date</label>
+        <input id="target_date" name="target_date" type="date" required>
+      </div>
+
+      <div class="field">
+        <label for="window_time">Maintenance Window</label>
+        <input id="window_time" name="window_time" type="time" required>
+      </div>
+
+      <div class="field">
+        <label for="accent_color">Accent Color</label>
+        <input id="accent_color" name="accent_color" type="color" value="#000000">
+      </div>
+
+      <div class="field">
+        <label for="region">Region</label>
+        <select id="region" name="region" required>
+          <option value="">-- Select a region --</option>
+          <option value="us-east">US East (Virginia)</option>
+          <option value="us-west">US West (Oregon)</option>
+          <option value="eu-central">Europe (Frankfurt)</option>
+          <option value="ap-northeast">Asia Pacific (Tokyo)</option>
+        </select>
+      </div>
+
+      <fieldset>
+        <legend>Tier</legend>
+        <label class="inline-opt"><input type="radio" name="tier" value="staging" checked> Staging</label>
+        <label class="inline-opt"><input type="radio" name="tier" value="canary"> Canary</label>
+        <label class="inline-opt"><input type="radio" name="tier" value="prod"> Production</label>
+      </fieldset>
+
+      <fieldset>
+        <legend>Notifications &amp; Options</legend>
+        <label class="inline-opt"><input type="checkbox" name="notify_email" value="on"> Email Alerts</label>
+        <label class="inline-opt"><input type="checkbox" name="notify_pagerduty" value="on"> PagerDuty</label>
+        <label class="inline-opt"><input type="checkbox" name="notify_slack" value="on"> Slack Channel</label>
+        <label class="inline-opt"><input type="checkbox" name="opt_marketing" value="on" checked> Marketing Digest</label>
+      </fieldset>
+
+      <div class="field">
+        <label for="notes">Notes</label>
+        <textarea id="notes" name="notes" rows="3"></textarea>
+      </div>
+
+      <button type="submit">Submit Deployment Request</button>
+    </form>
+  </main>
+</body>
+</html>

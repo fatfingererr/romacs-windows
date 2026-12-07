@@ -86,9 +86,20 @@ def claude_argv(model, config, schema, arm):
     return argv
 
 
-def session(arm, model, task, server, timeout, directory, stream):
-    """One claude -p session of TASK on ARM: its record."""
-    directory.mkdir(parents=True)
+def session(arm, model, task, server, fixtures, timeout, stream):
+    """One claude -p session of TASK on ARM: its record.  It runs in a new
+    directory under the system's temporary one, which every arm may read
+    files from, holding a copy of the FIXTURES (a file to upload)."""
+    directory = Path(tempfile.mkdtemp(prefix='agentbench-'))
+    try:
+        shutil.copytree(fixtures, directory / 'fixtures')
+        server.meta_dir = str(directory / 'fixtures')
+        return run_session(arm, model, task, server, timeout, directory, stream)
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
+
+
+def run_session(arm, model, task, server, timeout, directory, stream):
     config = directory / 'mcp.json'
     config.write_text(json.dumps(arm.session(directory)))
     env = arms_lib.headless_env()
@@ -113,8 +124,8 @@ def session(arm, model, task, server, timeout, directory, stream):
         process.wait()
     wall = time.time() - started
     figures = transcript.parse(stream.read_text(errors='replace').splitlines())
-    log = server.take()
-    passed, why = tasks_lib.grade(task, figures['answer'], log)
+    events = server.take()
+    passed, why = tasks_lib.grade(task, figures['answer'], events)
     if timed_out:
         status, why = 'timeout', f'over {timeout}s'
     elif passed:
@@ -128,7 +139,7 @@ def session(arm, model, task, server, timeout, directory, stream):
     problem = arm.offered_problem(figures.pop('offered'))
     return {'arm': arm.name, 'model': model, 'task': task['id'], 'category': task.get('category'),
             'status': status, 'why': why, 'wall': round(wall, 2), 'load': round(peak.stop(), 2),
-            'posts': len(log), 'tools_problem': problem, **figures}
+            'events': len(events), 'tools_problem': problem, **figures}
 
 
 def parse_args(argv=None):
@@ -159,10 +170,11 @@ def main(argv=None):
     if not tasks:
         raise SystemExit('agentbench: no tasks')
     models = args.models.split(',')
-    wait_for_load(args.max_load, 0)
+    wait_for_load(args.max_load)
     WORK.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix='ab-', dir=WORK))
-    server = FixtureServer(Path(args.tasks) / 'fixtures')
+    fixtures = Path(args.tasks).resolve() / 'fixtures'
+    server = FixtureServer(fixtures)
     arms = arms_lib.make(args.arms.split(','), args.romacs, args.lisp)
     try:
         for arm in arms:
@@ -188,7 +200,7 @@ def main(argv=None):
                         wait_for_load(args.max_load)
                         arm.reset()
                         name = f'{run}-{task["id"]}-{model}-{arm.name}'
-                        record = session(arm, model, task, server, args.timeout, work / 'sessions' / name,
+                        record = session(arm, model, task, server, fixtures, args.timeout,
                                          run_dir / 'transcripts' / f'{name}.jsonl')
                         record['run'] = run
                         sessions.append(record)

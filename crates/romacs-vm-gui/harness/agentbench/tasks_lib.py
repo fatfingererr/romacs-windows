@@ -1,27 +1,30 @@
 """Tasks, their prompts and their grading: pure functions, no processes.
 
-A task set is a directory holding tasks.json (a list of tasks, or an object
-with a "tasks" list) and fixtures/.  Each task has:
+A task set is a directory holding tasks.json (a list of tasks) and
+fixtures/; tasks/README.md states the contract.  Each task has an id, a
+category, a prompt, a rationale, and:
 
-  id, category, prompt, rationale
-  start   a URL, or `fixture:NAME.html' (served by the fixture server)
+  start   a URL, or `fixture:NAME' (served by the fixture server)
   answer  the JSON schema of the answer object the agent ends with
-  check   one check or a list of them, all of which must pass:
-            {"kind": "exact", "field": F, "value": V}
-            {"kind": "regex", "field": F, "pattern": P}
-            {"kind": "range", "field": F, "min": A, "max": B}
-            {"kind": "set",   "field": F, "value": [...]}   (unordered)
-            {"kind": "log",   "path": "/log", "fields": {...}}
-          F is a dotted path into the answer; `type' is read as `kind'.
-          Strings compare stripped and case-folded.  A log check passes
-          when one POST the fixture server logged during the session has
-          every given field (a list value: the same values in any order).
+  check   {"all": [assertion...]}: the task passes when the answer
+          validates against `answer' and every assertion passes:
+            exact  answer[field] == expected (strict; "case_insensitive")
+            regex  answer[field] matches pattern (flags, e.g. "i")
+            range  min <= answer[field] <= max
+            set    answer[field] has expected's elements, in any order,
+                   and its length
+            log    the session's fixture-server events, those matching
+                   `filter' (a partial object), against `assert':
+                   sequence (exactly these, in order), contains (one
+                   matches), none (none matches) or field_equals
+                   ({index, field, expected})
 """
 import json
 from pathlib import Path
 import re
 
 FIXTURE = 'fixture:'
+KINDS = ('exact', 'regex', 'range', 'set', 'log')
 
 
 def load(directory):
@@ -36,8 +39,9 @@ def load(directory):
         if task['id'] in seen:
             raise ValueError(f'task {task["id"]}: duplicate id')
         seen.add(task['id'])
-        for check in checks(task):
-            kind_of(check)
+        for assertion in task['check']['all']:
+            if assertion.get('kind') not in KINDS:
+                raise ValueError(f'task {task["id"]}: unknown check kind {assertion.get("kind")!r}')
     return tasks
 
 
@@ -53,93 +57,120 @@ def prompt(task, base):
     return f'{text}\n\nStart at: {url(task["start"], base)}\n'
 
 
-def checks(task):
-    check = task['check']
-    return check if isinstance(check, list) else [check]
+def equal(got, want, fold=False):
+    """Strict JSON equality: true is not 1."""
+    if isinstance(got, bool) != isinstance(want, bool):
+        return False
+    if fold and isinstance(got, str) and isinstance(want, str):
+        return got.casefold() == want.casefold()
+    return type(got) is type(want) and got == want if isinstance(want, (list, dict)) else got == want
 
 
-KINDS = ('exact', 'regex', 'range', 'set', 'log')
+def partial(value, pattern):
+    """Whether VALUE has PATTERN's keys, recursively, with equal values."""
+    if isinstance(pattern, dict):
+        return isinstance(value, dict) and all(k in value and partial(value[k], v) for k, v in pattern.items())
+    return equal(value, pattern)
 
 
-def kind_of(check):
-    kind = check.get('kind', check.get('type'))
-    if kind in ('server_log', 'server log'):
-        kind = 'log'
-    if kind not in KINDS:
-        raise ValueError(f'unknown check kind {kind!r}: {json.dumps(check)}')
-    return kind
-
-
-def field(answer, path):
-    value = answer
-    for part in str(path).split('.') if path not in (None, '') else []:
+def dig(value, path):
+    for part in str(path).split('.'):
         if isinstance(value, dict) and part in value:
             value = value[part]
-        elif isinstance(value, list) and part.isdigit() and int(part) < len(value):
+        elif isinstance(value, list) and part.lstrip('-').isdigit() and -len(value) <= int(part) < len(value):
             value = value[int(part)]
         else:
             raise KeyError(path)
     return value
 
 
-def norm(value):
-    return value.strip().casefold() if isinstance(value, str) else value
+FLAGS = {'i': re.I, 'm': re.M, 's': re.S, 'x': re.X}
 
 
-def same(got, want):
-    if isinstance(want, list):
-        return isinstance(got, list) and sorted(map(json.dumps, map(norm, got))) == sorted(map(json.dumps, map(norm, want)))
-    if isinstance(want, (int, float)) and not isinstance(want, bool) and isinstance(got, str):
+def log_assertion(assertion, events):
+    chosen = [e for e in events if partial(e, assertion.get('filter', {}))]
+    (how, want), = assertion['assert'].items()
+    if how == 'sequence':
+        ok = len(chosen) == len(want) and all(partial(e, w) for e, w in zip(chosen, want))
+    elif how == 'contains':
+        ok = any(partial(e, want) for e in chosen)
+    elif how == 'none':
+        ok = not any(partial(e, want) for e in chosen)
+    elif how == 'field_equals':
         try:
-            return float(got) == want
-        except ValueError:
-            return False
-    return norm(got) == norm(want)
+            ok = equal(dig(chosen[want['index']], want['field']), want['expected'])
+        except (IndexError, KeyError):
+            ok = False
+    else:
+        raise ValueError(f'unknown log assert {how!r}')
+    return ok, f'log {how} {json.dumps(want)[:120]} over {len(chosen)} of {len(events)} events'
 
 
-def logged_same(got, want):
-    """A logged field GOT (a value, or a list when posted more than once)
-    against WANT: a list matches the same values in any order."""
-    if isinstance(want, list):
-        return same(got if isinstance(got, list) else [got], want)
-    return same(got[0] if isinstance(got, list) and len(got) == 1 else got, want)
-
-
-def check_one(check, answer, log):
-    """(passed, why) of one CHECK on ANSWER and the session's server LOG."""
-    kind = kind_of(check)
+def assertion_passes(assertion, answer, events):
+    """(passed, why) of one ASSERTION on ANSWER and the session's EVENTS."""
+    kind = assertion['kind']
     if kind == 'log':
-        want = check.get('fields', {})
-        path = check.get('path')
-        for entry in log:
-            if path and entry.get('path') != path:
-                continue
-            got = entry.get('fields', {})
-            if all(k in got and logged_same(got[k], v) for k, v in want.items()):
-                return True, 'logged'
-        return False, f'no logged POST{" to " + path if path else ""} with {json.dumps(want)} (got {len(log)})'
-    if not isinstance(answer, (dict, list)):
-        return False, 'no answer'
+        return log_assertion(assertion, events)
     try:
-        got = field(answer, check.get('field'))
+        got = dig(answer, assertion['field'])
     except KeyError:
-        return False, f'answer has no {check.get("field")}'
+        return False, f'no {assertion["field"]} in the answer'
+    shown = f'{assertion["field"]}={json.dumps(got)[:80]}'
     if kind == 'exact':
-        return same(got, check['value']), f'{got!r} vs {check["value"]!r}'
-    if kind == 'set':
-        return same(got if isinstance(got, list) else [got], check['value']), f'{got!r} vs {check["value"]!r}'
+        return equal(got, assertion['expected'], assertion.get('case_insensitive', False)), shown
     if kind == 'regex':
-        return bool(re.search(check['pattern'], str(got))), f'{got!r} vs /{check["pattern"]}/'
-    try:
-        number = float(got)
-    except (TypeError, ValueError):
-        return False, f'{got!r} is not a number'
-    low, high = check.get('min', float('-inf')), check.get('max', float('inf'))
-    return low <= number <= high, f'{number} vs [{low}, {high}]'
+        flags = sum(FLAGS[f] for f in assertion.get('flags', ''))
+        return isinstance(got, str) and bool(re.search(assertion['pattern'], got, flags)), shown
+    if kind == 'range':
+        number = isinstance(got, (int, float)) and not isinstance(got, bool)
+        return number and assertion.get('min', got) <= got <= assertion.get('max', got), shown
+    want = assertion['expected']
+    keys = [json.dumps(x, sort_keys=True) for x in got] if isinstance(got, list) else None
+    return keys is not None and len(got) == len(want) and set(keys) == {json.dumps(x, sort_keys=True) for x in want}, shown
 
 
-def grade(task, answer, log):
-    """(passed, why) of all TASK's checks."""
-    results = [check_one(c, answer, log) for c in checks(task)]
-    failed = [why for ok, why in results if not ok]
-    return not failed, '; '.join(failed) if failed else 'ok'
+TYPES = {'object': dict, 'array': list, 'string': str, 'boolean': bool, 'null': type(None)}
+
+
+def schema_errors(value, schema, at='answer'):
+    """Where VALUE breaks SCHEMA: type, properties, required,
+    additionalProperties false, items and enum; the rest is not checked."""
+    kinds = schema.get('type')
+    kinds = [kinds] if isinstance(kinds, str) else kinds
+    if kinds and not any(of_type(value, k) for k in kinds):
+        return [f'{at} is not {"/".join(kinds)}']
+    if 'enum' in schema and not any(equal(value, e) for e in schema['enum']):
+        return [f'{at} is not one of {schema["enum"]}']
+    errors = []
+    if isinstance(value, dict):
+        properties = schema.get('properties', {})
+        errors += [f'{at} has no {k}' for k in schema.get('required', []) if k not in value]
+        if schema.get('additionalProperties') is False:
+            errors += [f'{at} has {k}, not in the schema' for k in value if k not in properties]
+        for k, sub in properties.items():
+            if k in value:
+                errors += schema_errors(value[k], sub, f'{at}.{k}')
+    if isinstance(value, list) and isinstance(schema.get('items'), dict):
+        for i, item in enumerate(value):
+            errors += schema_errors(item, schema['items'], f'{at}[{i}]')
+    return errors
+
+
+def of_type(value, kind):
+    if kind == 'integer':
+        return isinstance(value, int) and not isinstance(value, bool)
+    if kind == 'number':
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    return isinstance(value, TYPES.get(kind, object))
+
+
+def grade(task, answer, events):
+    """(passed, why) of TASK on ANSWER and the session's server EVENTS."""
+    if answer is None:
+        return False, 'no answer'
+    problems = schema_errors(answer, task['answer'])
+    for assertion in task['check']['all']:
+        ok, why = assertion_passes(assertion, answer, events)
+        if not ok:
+            problems.append(why)
+    return not problems, '; '.join(problems) if problems else 'ok'

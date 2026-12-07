@@ -18,39 +18,60 @@ import tasks_lib  # noqa: E402
 import transcript  # noqa: E402
 
 
-def task(check, start='fixture:a.html'):
-    return {'id': 't', 'prompt': 'Do it at fixture:b.html.', 'start': start, 'answer': {}, 'check': check}
+def task(assertions, start='fixture:a.html', answer=None):
+    return {'id': 't', 'prompt': 'Do it at fixture:b.html.', 'start': start, 'answer': answer or {},
+            'check': {'all': assertions}}
 
 
 class Grading(unittest.TestCase):
     def test_kinds(self):
-        answer = {'v': ' 1.2.3 ', 'n': '42', 'xs': ['B', 'a'], 'deep': {'t': 'Ada'}}
-        cases = [({'kind': 'exact', 'field': 'deep.t', 'value': 'ada'}, True),
-                 ({'kind': 'exact', 'field': 'n', 'value': 42}, True),
-                 ({'type': 'regex', 'field': 'v', 'pattern': r'^\s*\d+\.\d+\.\d+'}, True),
+        answer = {'v': '1.2.3', 'n': 42, 'xs': ['b', 'a'], 'deep': {'t': 'Ada'}, 'flag': True}
+        cases = [({'kind': 'exact', 'field': 'deep.t', 'expected': 'Ada'}, True),
+                 ({'kind': 'exact', 'field': 'deep.t', 'expected': 'ada'}, False),
+                 ({'kind': 'exact', 'field': 'deep.t', 'expected': 'ada', 'case_insensitive': True}, True),
+                 ({'kind': 'exact', 'field': 'n', 'expected': '42'}, False),
+                 ({'kind': 'exact', 'field': 'flag', 'expected': 1}, False),
+                 ({'kind': 'regex', 'field': 'v', 'pattern': '^\\d+\\.\\d+\\.\\d+$'}, True),
+                 ({'kind': 'regex', 'field': 'deep.t', 'pattern': '^ADA$', 'flags': 'i'}, True),
                  ({'kind': 'range', 'field': 'n', 'min': 40, 'max': 41}, False),
-                 ({'kind': 'set', 'field': 'xs', 'value': ['a', 'b']}, True),
-                 ({'kind': 'set', 'field': 'xs', 'value': ['a']}, False),
-                 ({'kind': 'exact', 'field': 'missing', 'value': 1}, False)]
+                 ({'kind': 'range', 'field': 'n', 'min': 42, 'max': 42}, True),
+                 ({'kind': 'set', 'field': 'xs', 'expected': ['a', 'b']}, True),
+                 ({'kind': 'set', 'field': 'xs', 'expected': ['a']}, False),
+                 ({'kind': 'exact', 'field': 'missing', 'expected': 1}, False)]
         for check, want in cases:
-            self.assertEqual(tasks_lib.grade(task(check), answer, [])[0], want, check)
+            self.assertEqual(tasks_lib.grade(task([check]), answer, [])[0], want, check)
 
-    def test_all_checks_must_pass(self):
-        checks = [{'kind': 'exact', 'field': 'a', 'value': 1}, {'kind': 'exact', 'field': 'b', 'value': 2}]
+    def test_all_must_pass(self):
+        checks = [{'kind': 'exact', 'field': 'a', 'expected': 1}, {'kind': 'exact', 'field': 'b', 'expected': 2}]
         self.assertFalse(tasks_lib.grade(task(checks), {'a': 1, 'b': 3}, [])[0])
         self.assertTrue(tasks_lib.grade(task(checks), {'a': 1, 'b': 2}, [])[0])
+        self.assertEqual(tasks_lib.grade(task(checks), None, []), (False, 'no answer'))
+
+    def test_schema(self):
+        schema = {'type': 'object', 'properties': {'n': {'type': 'integer'}, 'xs': {'type': 'array', 'items': {'type': 'string'}}},
+                  'required': ['n'], 'additionalProperties': False}
+        self.assertTrue(tasks_lib.grade(task([], answer=schema), {'n': 1, 'xs': ['a']}, [])[0])
+        for bad in ({'n': 1.5}, {'n': True}, {}, {'n': 1, 'other': 2}, {'n': 1, 'xs': [3]}):
+            self.assertFalse(tasks_lib.grade(task([], answer=schema), bad, [])[0], bad)
 
     def test_log(self):
-        log = [{'path': '/log', 'fields': {'name': 'Ada', 'topping': ['cheese', 'bacon']}}]
-        ok = {'kind': 'log', 'path': '/log', 'fields': {'name': 'ada', 'topping': ['bacon', 'cheese']}}
-        self.assertTrue(tasks_lib.grade(task(ok), None, log)[0])
-        self.assertFalse(tasks_lib.grade(task({**ok, 'fields': {'topping': ['bacon']}}), None, log)[0])
-        self.assertFalse(tasks_lib.grade(task({**ok, 'path': '/other'}), None, log)[0])
-        self.assertFalse(tasks_lib.grade(task(ok), None, [])[0])
+        events = [{'event': 'dialog', 'step': 'a', 'accepted': False}, {'event': 'other'},
+                  {'event': 'dialog', 'step': 'b', 'value': {'x': 1, 'y': 2}}]
+        def log(how, want):
+            return tasks_lib.grade(task([{'kind': 'log', 'filter': {'event': 'dialog'}, 'assert': {how: want}}]), {}, events)[0]
+        self.assertTrue(log('sequence', [{'step': 'a'}, {'step': 'b', 'value': {'x': 1}}]))
+        self.assertFalse(log('sequence', [{'step': 'a'}]))  # exact length
+        self.assertFalse(log('sequence', [{'step': 'b'}, {'step': 'a'}]))
+        self.assertTrue(log('contains', {'accepted': False}))
+        self.assertFalse(log('contains', {'accepted': 0}))
+        self.assertTrue(log('none', {'step': 'c'}))
+        self.assertFalse(log('none', {'step': 'a'}))
+        self.assertTrue(log('field_equals', {'index': -1, 'field': 'value.y', 'expected': 2}))
+        self.assertFalse(log('field_equals', {'index': 5, 'field': 'step', 'expected': 'a'}))
 
-    def test_unknown_kind_refused(self):
+    def test_unknown_kind_refused(self, ):
         with self.assertRaises(ValueError):
-            tasks_lib.grade(task({'kind': 'fuzzy'}), {}, [])
+            tasks_lib.grade(task([{'kind': 'log', 'assert': {'fuzzy': 1}}]), {}, [])
 
     def test_prompt_resolves_fixtures(self):
         text = tasks_lib.prompt(task([]), 'http://127.0.0.1:9')
@@ -58,12 +79,13 @@ class Grading(unittest.TestCase):
         self.assertIn('Start at: http://127.0.0.1:9/a.html', text)
         self.assertIn('Start at: https://x.org/', tasks_lib.prompt(task([], 'https://x.org/'), 'b'))
 
-    def test_pilot_set_loads(self):
-        tasks = tasks_lib.load(HERE / 'tasks/pilot')
-        self.assertEqual(len(tasks), 7)
-        for t in tasks:
-            if t['start'].startswith('fixture:'):
-                self.assertTrue((HERE / 'tasks/pilot/fixtures' / t['start'][8:]).exists(), t['id'])
+    def test_sets_load(self):
+        for directory, count in (('tasks', 15), ('tasks/pilot', 7)):
+            tasks = tasks_lib.load(HERE / directory)
+            self.assertEqual(len(tasks), count)
+            for t in tasks:
+                if t['start'].startswith('fixture:'):
+                    self.assertTrue((HERE / directory / 'fixtures' / t['start'][8:]).exists(), t['id'])
 
 
 class Transcript(unittest.TestCase):
@@ -131,20 +153,21 @@ class Tables(unittest.TestCase):
 
 
 class Server(unittest.TestCase):
-    def test_post_is_logged_and_echoed(self):
-        server = FixtureServer(HERE / 'tasks/pilot/fixtures')
+    def test_contract(self):
+        server = FixtureServer(HERE / 'tasks/fixtures')
+        server.meta_dir = '/tmp/x'
         try:
-            page = urllib.request.urlopen(server.base + '/dialogs.html').read().decode()
-            self.assertIn('Prompt', page)
-            body = urllib.parse.urlencode([('name', 'Ada'), ('t', 'a'), ('t', 'b')]).encode()
-            echoed = urllib.request.urlopen(server.base + '/log', body).read().decode()
-            self.assertIn('Ada', echoed)
-            request = urllib.request.Request(server.base + '/api', json.dumps({'k': 1}).encode(),
+            self.assertIn('benchLog', urllib.request.urlopen(server.base + '/log.js').read().decode())
+            self.assertEqual(json.load(urllib.request.urlopen(server.base + '/meta')), {'fixtureDir': '/tmp/x'})
+            request = urllib.request.Request(server.base + '/log', json.dumps({'event': 'e', 'k': 1}).encode(),
                                              {'Content-Type': 'application/json'})
-            urllib.request.urlopen(request).read()
-            log = server.take()
-            self.assertEqual([(e['path'], e['fields']) for e in log],
-                             [('/log', {'name': 'Ada', 't': ['a', 'b']}), ('/api', {'k': 1})])
+            self.assertEqual(json.load(urllib.request.urlopen(request)), {'ok': True})
+            body = urllib.parse.urlencode([('name', 'Ada'), ('t', 'a'), ('t', 'b')]).encode()
+            echoed = urllib.request.urlopen(server.base + '/echo', body).read().decode()
+            self.assertIn('<pre id="echo-json">', echoed)
+            self.assertIn('&quot;received&quot;', echoed)
+            self.assertEqual(server.take(), [{'event': 'e', 'k': 1},
+                                             {'event': 'echo', 'form': {'name': 'Ada', 't': ['a', 'b']}}])
             self.assertEqual(server.take(), [])
         finally:
             server.close()

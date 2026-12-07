@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>CSV Ledger Import</title>
+  <link rel="stylesheet" href="common.css">
+  <style>
+    .path-box { background: #f1f5f9; border: 1px solid var(--border); border-radius: 6px; padding: 10px 14px; margin-bottom: 16px; }
+    .field { margin-bottom: 14px; }
+    .field label { display: block; font-weight: 600; margin-bottom: 6px; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>CSV Ledger Import</h1>
+    <p class="muted">Select the sample CSV file below, then validate and import it.</p>
+
+    <div class="path-box">
+      <strong>Sample File Path:</strong><br>
+      <code id="sample-file-path">quarterly-ledger.csv</code>
+    </div>
+
+    <form id="upload-form">
+      <div class="field">
+        <label for="csv-file">Ledger CSV File</label>
+        <input id="csv-file" name="csv_file" type="file" accept=".csv,text/csv" required>
+      </div>
+      <button id="import-btn" type="submit">Validate &amp; Import</button>
+    </form>
+
+    <div id="import-result" class="banner" hidden></div>
+  </main>
+  <script src="log.js"></script>
+  <script>
+    (function () {
+      const pathEl = document.getElementById('sample-file-path');
+      const form = document.getElementById('upload-form');
+      const fileInput = document.getElementById('csv-file');
+      const resultEl = document.getElementById('import-result');
+
+      // Allow the fixture server to advertise its actual fixtures directory if relocated.
+      fetch('/meta')
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (meta) {
+          if (meta && meta.fixtureDir) {
+            const base = meta.fixtureDir.replace(/\/+$/, '');
+            pathEl.textContent = base + '/quarterly-ledger.csv';
+          }
+        })
+        .catch(function () {});
+
+      form.addEventListener('submit', function (ev) {
+        ev.preventDefault();
+        const file = fileInput.files && fileInput.files[0];
+        if (!file) {
+          resultEl.hidden = false;
+          resultEl.className = 'banner err';
+          resultEl.textContent = 'No file selected.';
+          return;
+        }
+
+        const reader = new FileReader();
+        reader.onload = function () {
+          const text = String(reader.result || '').trim();
+          const lines = text.split(/\r?\n/).filter(Boolean);
+          const header = lines[0] || '';
+          if (!header.includes('entry_id') || !header.includes('amount_usd')) {
+            resultEl.hidden = false;
+            resultEl.className = 'banner err';
+            resultEl.textContent = 'Invalid CSV header.';
+            return;
+          }
+          let total = 0;
+          let rows = 0;
+          for (let i = 1; i < lines.length; i++) {
+            const cols = lines[i].split(',');
+            const amt = Number(cols[3]);
+            if (Number.isFinite(amt)) {
+              total += amt;
+              rows += 1;
+            }
+          }
+          const checksum = 'CSV-' + rows + '-' + total;
+          window.benchLog({
+            event: 'file_upload',
+            filename: file.name,
+            row_count: rows,
+            total: total,
+            checksum: checksum
+          });
+          resultEl.hidden = false;
+          resultEl.className = 'banner ok';
+          resultEl.innerHTML =
+            'Imported <strong>' + file.name + '</strong>: ' +
+            '<span id="row-count">' + rows + '</span> valid data rows, ' +
+            'total USD <strong>' + total + '</strong>. ' +
+            'Verification checksum: <code id="checksum">' + checksum + '</code>';
+        };
+        reader.readAsText(file);
+      });
+    })();
+  </script>
+</body>
+</html>

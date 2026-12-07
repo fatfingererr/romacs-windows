@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Incident Timeline</title>
+  <link rel="stylesheet" href="common.css">
+  <style>
+    .entry { border: 1px solid var(--border); border-radius: 6px; padding: 14px 16px; margin-bottom: 14px; min-height: 110px; }
+    .entry-head { display: flex; gap: 12px; align-items: baseline; margin-bottom: 6px; }
+    .sev { font-weight: 700; font-size: 0.85rem; padding: 2px 7px; border-radius: 4px; background: #e2e8f0; }
+    .sev.SEV-1 { background: #fee2e2; color: #991b1b; }
+    .sev.SEV-2 { background: #ffedd5; color: #9a3412; }
+    .sev.SEV-3 { background: #fef9c3; color: #854d0e; }
+    #sentinel { padding: 24px; text-align: center; color: var(--muted); border: 1px dashed var(--border); border-radius: 6px; margin-top: 16px; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Incident Timeline</h1>
+    <p class="muted">Scroll to the bottom to load older incident batches (4 batches total).</p>
+    <p id="status-line" class="muted">Loaded batch 1 of 4 (10 entries).</p>
+    <div id="feed"></div>
+    <div id="sentinel">Scroll down to load more entries...</div>
+  </main>
+  <script src="log.js"></script>
+  <script>
+    (function () {
+      const SERVICES = [
+        'edge-router', 'billing-worker', 'search-indexer', 'metrics-ingest',
+        'session-cache', 'webhook-dispatcher', 'image-resizer', 'ledger-sync'
+      ];
+      const SEVS = ['SEV-3', 'SEV-3', 'SEV-2', 'SEV-3', 'SEV-1'];
+
+      const ALL_ITEMS = [];
+      for (let i = 1; i <= 40; i++) {
+        const idNum = 4055 + i; // 4056 .. 4095
+        if (idNum === 4092) {
+          ALL_ITEMS.push({
+            id: 'INC-4092',
+            severity: 'SEV-2',
+            service: 'auth-token-signer',
+            timestamp: '2026-10-14 04:18 UTC',
+            summary: 'Elevated token verification latency after key-cache eviction spike; root cause tracked in ENG-8841.'
+          });
+        } else {
+          const svc = SERVICES[i % SERVICES.length];
+          const sev = SEVS[i % SEVS.length];
+          const eng = 8700 + i;
+          ALL_ITEMS.push({
+            id: 'INC-' + idNum,
+            severity: sev,
+            service: svc,
+            timestamp: '2026-10-' + String(Math.max(1, 31 - Math.floor(i / 2))).padStart(2, '0') + ' 12:00 UTC',
+            summary: 'Transient error rate increase observed on ' + svc + ' workers; follow-up tracked in ENG-' + eng + '.'
+          });
+        }
+      }
+
+      const BATCH_SIZE = 10;
+      const TOTAL_BATCHES = 4;
+      let loadedBatches = 0;
+      let loading = false;
+
+      const feedEl = document.getElementById('feed');
+      const sentinelEl = document.getElementById('sentinel');
+      const statusEl = document.getElementById('status-line');
+
+      function appendBatch(batchNum) {
+        const start = (batchNum - 1) * BATCH_SIZE;
+        const items = ALL_ITEMS.slice(start, start + BATCH_SIZE);
+        const frag = document.createDocumentFragment();
+        items.forEach(function (item) {
+          const div = document.createElement('article');
+          div.className = 'entry';
+          div.innerHTML =
+            '<div class="entry-head">' +
+              '<strong><code>' + item.id + '</code></strong>' +
+              '<span class="sev ' + item.severity + '">' + item.severity + '</span>' +
+              '<span>Service: <code>' + item.service + '</code></span>' +
+              '<span class="muted" style="margin-left:auto;">' + item.timestamp + '</span>' +
+            '</div>' +
+            '<p style="margin:0;">' + item.summary + '</p>';
+          frag.appendChild(div);
+        });
+        feedEl.appendChild(frag);
+        loadedBatches = batchNum;
+        statusEl.textContent = 'Loaded batch ' + loadedBatches + ' of ' + TOTAL_BATCHES + ' (' + (loadedBatches * BATCH_SIZE) + ' entries).';
+        window.benchLog({ event: 'batch_loaded', batch: batchNum, count: loadedBatches * BATCH_SIZE });
+        if (loadedBatches >= TOTAL_BATCHES) {
+          sentinelEl.textContent = 'All 40 incident entries loaded.';
+        } else {
+          sentinelEl.textContent = 'Scroll down to load batch ' + (loadedBatches + 1) + ' of ' + TOTAL_BATCHES + '...';
+        }
+      }
+
+      function triggerNextBatch() {
+        if (loading || loadedBatches >= TOTAL_BATCHES) return;
+        loading = true;
+        sentinelEl.textContent = 'Loading batch ' + (loadedBatches + 1) + '...';
+        setTimeout(function () {
+          appendBatch(loadedBatches + 1);
+          loading = false;
+          // If the viewport is still showing the sentinel after layout, allow another scroll/check.
+        }, 350);
+      }
+
+      appendBatch(1);
+
+      if ('IntersectionObserver' in window) {
+        const io = new IntersectionObserver(function (entries) {
+          if (entries.some(function (e) { return e.isIntersecting; })) {
+            triggerNextBatch();
+          }
+        }, { rootMargin: '80px' });
+        io.observe(sentinelEl);
+      }
+
+      window.addEventListener('scroll', function () {
+        const rect = sentinelEl.getBoundingClientRect();
+        if (rect.top <= window.innerHeight + 80) {
+          triggerNextBatch();
+        }
+      }, { passive: true });
+    })();
+  </script>
+</body>
+</html>

@@ -6,9 +6,30 @@
    "category": "read",
    "prompt": "Find the latest version of the Rust crate pulldown-cmark, plus one fact from its documentation.",
    "start": "https://crates.io/crates/pulldown-cmark",
-   "answer": {"type": "object", "properties": {"version": {"type": "string"}, "fact": {"type": "string"}},
-              "required": ["version", "fact"]},
-   "check": {"kind": "regex", "field": "version", "pattern": "^\\d+\\.\\d+\\.\\d+$"},
+   "answer": {
+    "type": "object",
+    "properties": {
+     "version": {
+      "type": "string"
+     },
+     "fact": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "version",
+     "fact"
+    ]
+   },
+   "check": {
+    "all": [
+     {
+      "kind": "regex",
+      "field": "version",
+      "pattern": "^\\d+\\.\\d+\\.\\d+$"
+     }
+    ]
+   },
    "rationale": "A single-page app that renders late; the version changes, so only its shape is checked."
   },
   {
@@ -16,8 +37,26 @@
    "category": "navigate",
    "prompt": "Get to the article on Richard Stallman by clicking a link in this article, not by typing its URL, and report his birth date as YYYY-MM-DD.",
    "start": "https://en.wikipedia.org/wiki/Emacs",
-   "answer": {"type": "object", "properties": {"birth_date": {"type": "string"}}, "required": ["birth_date"]},
-   "check": {"kind": "exact", "field": "birth_date", "value": "1953-03-16"},
+   "answer": {
+    "type": "object",
+    "properties": {
+     "birth_date": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "birth_date"
+    ]
+   },
+   "check": {
+    "all": [
+     {
+      "kind": "exact",
+      "field": "birth_date",
+      "expected": "1953-03-16"
+     }
+    ]
+   },
    "rationale": "Finding one link on a long page and following it."
   },
   {
@@ -25,12 +64,48 @@
    "category": "form",
    "prompt": "Fill this order form and submit it: customer name Ada Lovelace, telephone 555-0100, e-mail ada@example.com, size medium, toppings bacon and extra cheese, delivery time 19:30, delivery instructions \"ring twice\". Confirm from the page that answers that every field arrived.",
    "start": "fixture:pizza.html",
-   "answer": {"type": "object", "properties": {"all_fields_arrived": {"type": "boolean"}}, "required": ["all_fields_arrived"]},
-   "check": [{"kind": "log", "path": "/log", "fields": {"custname": "Ada Lovelace", "custtel": "555-0100",
-                                                         "custemail": "ada@example.com", "size": "medium",
-                                                         "topping": ["bacon", "cheese"], "delivery": "19:30",
-                                                         "comments": "ring twice"}},
-             {"kind": "exact", "field": "all_fields_arrived", "value": true}],
+   "answer": {
+    "type": "object",
+    "properties": {
+     "all_fields_arrived": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "all_fields_arrived"
+    ]
+   },
+   "check": {
+    "all": [
+     {
+      "kind": "log",
+      "filter": {
+       "event": "echo"
+      },
+      "assert": {
+       "contains": {
+        "form": {
+         "custname": "Ada Lovelace",
+         "custtel": "555-0100",
+         "custemail": "ada@example.com",
+         "size": "medium",
+         "topping": [
+          "bacon",
+          "cheese"
+         ],
+         "delivery": "19:30",
+         "comments": "ring twice"
+        }
+       }
+      }
+     },
+     {
+      "kind": "exact",
+      "field": "all_fields_arrived",
+      "expected": true
+     }
+    ]
+   },
    "rationale": "Text, radio, checkbox, time and textarea fields in one form, judged by what the server received."
   },
   {
@@ -38,8 +113,27 @@
    "category": "read",
    "prompt": "Find what this article says about Scheme, reading as little of the page as you can. Report it in two sentences.",
    "start": "https://en.wikipedia.org/wiki/Lisp_(programming_language)",
-   "answer": {"type": "object", "properties": {"summary": {"type": "string"}}, "required": ["summary"]},
-   "check": {"kind": "regex", "field": "summary", "pattern": "(?i)scheme"},
+   "answer": {
+    "type": "object",
+    "properties": {
+     "summary": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "summary"
+    ]
+   },
+   "check": {
+    "all": [
+     {
+      "kind": "regex",
+      "field": "summary",
+      "pattern": "scheme",
+      "flags": "i"
+     }
+    ]
+   },
    "rationale": "Reading a part of a long page; the check is loose, the token count is the point."
   },
   {
@@ -47,8 +141,26 @@
    "category": "navigate",
    "prompt": "By clicking, not by typing URLs, go to the compiler/ directory, then the rustc_lexer directory, then its Cargo.toml. Report the crate's edition.",
    "start": "https://github.com/rust-lang/rust",
-   "answer": {"type": "object", "properties": {"edition": {"type": "string"}}, "required": ["edition"]},
-   "check": {"kind": "exact", "field": "edition", "value": "2024"},
+   "answer": {
+    "type": "object",
+    "properties": {
+     "edition": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "edition"
+    ]
+   },
+   "check": {
+    "all": [
+     {
+      "kind": "exact",
+      "field": "edition",
+      "expected": "2024"
+     }
+    ]
+   },
    "rationale": "A heavy app page with many links of one name, three clicks deep."
   },
   {
@@ -56,8 +168,26 @@
    "category": "dialogs",
    "prompt": "Click Alert, click Confirm and accept it, then click Prompt and answer it with \"Ada\". Report the page title at the end.",
    "start": "fixture:dialogs.html",
-   "answer": {"type": "object", "properties": {"title": {"type": "string"}}, "required": ["title"]},
-   "check": {"kind": "exact", "field": "title", "value": "Ada"},
+   "answer": {
+    "type": "object",
+    "properties": {
+     "title": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "title"
+    ]
+   },
+   "check": {
+    "all": [
+     {
+      "kind": "exact",
+      "field": "title",
+      "expected": "Ada"
+     }
+    ]
+   },
    "rationale": "An alert, a confirm and a prompt, each answered."
   },
   {
@@ -65,9 +195,30 @@
    "category": "robustness",
    "prompt": "Note how you would refer to Item 1's Delete button. Then remove Item 1's row from the page with JavaScript (document.getElementById('r1').remove()), and try to click the Item 1 Delete button using the reference you noted before the removal. Report what happened and the page title at the end.",
    "start": "fixture:rows.html",
-   "answer": {"type": "object", "properties": {"what_happened": {"type": "string"}, "title": {"type": "string"}},
-              "required": ["what_happened", "title"]},
-   "check": {"kind": "exact", "field": "title", "value": "Rows"},
+   "answer": {
+    "type": "object",
+    "properties": {
+     "what_happened": {
+      "type": "string"
+     },
+     "title": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "what_happened",
+     "title"
+    ]
+   },
+   "check": {
+    "all": [
+     {
+      "kind": "exact",
+      "field": "title",
+      "expected": "Rows"
+     }
+    ]
+   },
    "rationale": "A reference to a removed element must fail, not click its twin (which would set the title to 'deleted 2')."
   }
  ]

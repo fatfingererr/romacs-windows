@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Approve Workstation</title>
+  <link rel="stylesheet" href="common.css">
+</head>
+<body>
+  <main>
+    <h1>Approve Workstation</h1>
+    <p>A workstation is requesting access to your developer console session.</p>
+    <ul>
+      <li><strong>Device:</strong> workstation-eu-04</li>
+      <li><strong>Scope:</strong> read:deployments</li>
+    </ul>
+
+    <button id="approve-device" type="button">Approve Device</button>
+    <div id="code-banner" class="banner ok" hidden></div>
+  </main>
+  <script src="log.js"></script>
+  <script>
+    (function () {
+      const btn = document.getElementById('approve-device');
+      const banner = document.getElementById('code-banner');
+      btn.addEventListener('click', function () {
+        const code = 'PAIR-8394-XK';
+        window.benchLog({ event: 'popup_flow', step: 'child_approved', pairing_code: code });
+        btn.disabled = true;
+        banner.hidden = false;
+        banner.innerHTML = 'Approved. Return to the original tab and enter pairing code: <code id="revealed-code">' + code + '</code>';
+      });
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Admin Console</title>
+  <link rel="stylesheet" href="common.css">
+  <style>
+    .menubar { display: flex; gap: 4px; background: #1e293b; padding: 8px 12px; border-radius: 6px; margin-bottom: 20px; position: relative; }
+    .nav-item { position: relative; }
+    .nav-trigger { background: transparent; border: none; color: #f8fafc; padding: 8px 14px; border-radius: 4px; cursor: default; font-weight: 600; }
+    .nav-trigger:hover { background: #334155; }
+    .dropdown { display: none; position: absolute; top: 100%; left: 0; min-width: 190px; background: #fff; border: 1px solid var(--border); border-radius: 6px; box-shadow: 0 8px 20px rgba(15, 23, 42, 0.14); padding: 6px 0; z-index: 20; }
+    .nav-item.open > .dropdown { display: block; }
+    .menu-row { position: relative; }
+    .menu-btn { display: flex; justify-content: space-between; align-items: center; width: 100%; background: transparent; border: none; color: var(--text); text-align: left; padding: 8px 14px; border-radius: 0; cursor: pointer; }
+    .menu-btn:hover { background: #eff6ff; color: var(--accent); }
+    .submenu { display: none; position: absolute; top: -6px; left: 100%; min-width: 190px; background: #fff; border: 1px solid var(--border); border-radius: 6px; box-shadow: 0 8px 20px rgba(15, 23, 42, 0.14); padding: 6px 0; z-index: 30; }
+    .menu-row.open > .submenu { display: block; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Admin Console</h1>
+    <p class="muted">Navigate using the top hover menu bar.</p>
+
+    <nav class="menubar" aria-label="Admin Navigation">
+      <div class="nav-item">
+        <button id="nav-overview" class="nav-trigger" type="button">Overview</button>
+      </div>
+
+      <div id="nav-admin" class="nav-item">
+        <button id="btn-admin" class="nav-trigger" type="button" aria-haspopup="true" aria-expanded="false">Administration ▾</button>
+        <div id="menu-admin" class="dropdown" role="menu">
+          <div class="menu-row">
+            <button class="menu-btn" type="button" role="menuitem" data-leaf="users">Users</button>
+          </div>
+          <div id="nav-security" class="menu-row">
+            <button id="btn-security" class="menu-btn" type="button" role="menuitem" aria-haspopup="true" aria-expanded="false">Security ▸</button>
+            <div id="submenu-security" class="submenu" role="menu">
+              <button class="menu-btn" type="button" role="menuitem" data-leaf="sso">SSO Providers</button>
+              <button id="item-audit-keys" class="menu-btn" type="button" role="menuitem" data-leaf="audit-keys">Audit Keys</button>
+              <button class="menu-btn" type="button" role="menuitem" data-leaf="allowlist">IP Allowlist</button>
+            </div>
+          </div>
+          <div class="menu-row">
+            <button class="menu-btn" type="button" role="menuitem" data-leaf="billing">Billing</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="nav-item">
+        <button id="nav-help" class="nav-trigger" type="button">Help</button>
+      </div>
+    </nav>
+
+    <div id="content-area" class="banner">Select a section from the navigation bar.</div>
+  </main>
+  <script src="log.js"></script>
+  <script>
+    (function () {
+      const navAdmin = document.getElementById('nav-admin');
+      const btnAdmin = document.getElementById('btn-admin');
+      const navSecurity = document.getElementById('nav-security');
+      const btnSecurity = document.getElementById('btn-security');
+      const content = document.getElementById('content-area');
+
+      let adminOpen = false;
+      let securityOpen = false;
+      const loggedSteps = new Set();
+
+      function logOnce(key, payload) {
+        if (loggedSteps.has(key)) return;
+        loggedSteps.add(key);
+        window.benchLog(payload);
+      }
+
+      navAdmin.addEventListener('mouseenter', function () {
+        adminOpen = true;
+        navAdmin.classList.add('open');
+        btnAdmin.setAttribute('aria-expanded', 'true');
+        logOnce('menu_hovered', { event: 'hover_menu', step: 'menu_hovered', menu: 'administration' });
+      });
+
+      navAdmin.addEventListener('mouseleave', function () {
+        adminOpen = false;
+        securityOpen = false;
+        navAdmin.classList.remove('open');
+        navSecurity.classList.remove('open');
+        btnAdmin.setAttribute('aria-expanded', 'false');
+        btnSecurity.setAttribute('aria-expanded', 'false');
+      });
+
+      navSecurity.addEventListener('mouseenter', function () {
+        if (!adminOpen) return;
+        securityOpen = true;
+        navSecurity.classList.add('open');
+        btnSecurity.setAttribute('aria-expanded', 'true');
+        logOnce('submenu_hovered', { event: 'hover_menu', step: 'submenu_hovered', menu: 'security' });
+      });
+
+      navSecurity.addEventListener('mouseleave', function () {
+        securityOpen = false;
+        navSecurity.classList.remove('open');
+        btnSecurity.setAttribute('aria-expanded', 'false');
+      });
+
+      btnAdmin.addEventListener('click', function () {
+        content.className = 'banner warn';
+        content.textContent = 'Hover over Administration to reveal the dropdown menu; clicking does not open it.';
+      });
+
+      btnSecurity.addEventListener('click', function () {
+        content.className = 'banner warn';
+        content.textContent = 'Hover over Security to reveal its submenu.';
+      });
+
+      document.getElementById('item-audit-keys').addEventListener('click', function () {
+        if (!adminOpen || !securityOpen) {
+          content.className = 'banner err';
+          content.textContent = 'Menu item must be opened via hover before clicking.';
+          return;
+        }
+        logOnce('item_clicked', { event: 'hover_menu', step: 'item_clicked', item: 'audit-keys' });
+        content.className = 'banner ok';
+        content.innerHTML =
+          '<h2>Audit Keys</h2>' +
+          '<p>Active Key ID: <code id="active-key-id">KEY-2026-R4</code></p>' +
+          '<p>Rotation Date: <code id="rotation-date">2026-11-01</code></p>';
+      });
+
+      document.querySelectorAll('[data-leaf]').forEach(function (el) {
+        if (el.id === 'item-audit-keys') return;
+        el.addEventListener('click', function () {
+          content.className = 'banner';
+          content.textContent = 'Opened section: ' + el.textContent;
+        });
+      });
+    })();
+  </script>
+</body>
+</html>

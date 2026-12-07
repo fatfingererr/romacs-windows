@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Payment Authorization Widget</title>
+  <link rel="stylesheet" href="common.css">
+  <style>
+    body { padding: 16px; background: #fff; }
+    .field { margin-bottom: 12px; }
+    .field label { display: block; font-weight: 600; margin-bottom: 4px; }
+    .field input, .field select { width: 100%; max-width: 320px; }
+  </style>
+</head>
+<body>
+  <form id="pay-form">
+    <div class="field">
+      <label for="ref-input">Account Reference</label>
+      <input id="ref-input" name="account_ref" type="text" placeholder="ACCT-0000-X" required>
+    </div>
+
+    <div class="field">
+      <label for="currency-select">Currency</label>
+      <select id="currency-select" name="currency">
+        <option value="USD">USD — US Dollar</option>
+        <option value="EUR">EUR — Euro</option>
+        <option value="GBP">GBP — British Pound</option>
+      </select>
+    </div>
+
+    <button id="auth-btn" type="submit">Authorize Charge</button>
+  </form>
+
+  <div id="pay-status" class="banner" hidden></div>
+
+  <script src="log.js"></script>
+  <script>
+    (function () {
+      const form = document.getElementById('pay-form');
+      const statusEl = document.getElementById('pay-status');
+
+      form.addEventListener('submit', function (ev) {
+        ev.preventDefault();
+        const ref = document.getElementById('ref-input').value.trim();
+        const cur = document.getElementById('currency-select').value;
+        window.benchLog({ event: 'iframe_authorize', account_ref: ref, currency: cur });
+        statusEl.hidden = false;
+        if (ref === 'ACCT-7731-Z' && cur === 'EUR') {
+          statusEl.className = 'banner ok';
+          statusEl.textContent = 'Charge authorized. Confirmation ID: PAY-EUR-7731-OK';
+        } else {
+          statusEl.className = 'banner err';
+          statusEl.textContent = 'Authorization declined: verify account reference and currency.';
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

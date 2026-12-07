@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Device Verification</title>
+  <link rel="stylesheet" href="common.css">
+  <style>
+    .link-btn { display: inline-block; background: var(--accent); color: #fff; text-decoration: none; padding: 8px 14px; border-radius: 5px; font-weight: 600; margin: 10px 0 18px; }
+    .link-btn:hover { background: var(--accent-hover); }
+    .field { margin-bottom: 12px; }
+    .field label { display: block; font-weight: 600; margin-bottom: 4px; }
+    .field input { width: 260px; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>OAuth Device Verification</h1>
+    <p class="muted">Open the verification window to approve this workstation, then enter the resulting pairing code here.</p>
+
+    <div>
+      <a id="open-verify" class="link-btn" href="popup-child.html" target="_blank" rel="noopener">Open Verification Window</a>
+    </div>
+
+    <form id="pair-form">
+      <div class="field">
+        <label for="pairing-code">Pairing Code</label>
+        <input id="pairing-code" name="pairing_code" type="text" placeholder="PAIR-0000-XX" required>
+      </div>
+      <button id="complete-btn" type="submit">Complete Pairing</button>
+    </form>
+
+    <div id="pair-status" class="banner" hidden></div>
+  </main>
+  <script src="log.js"></script>
+  <script>
+    (function () {
+      const form = document.getElementById('pair-form');
+      const codeInput = document.getElementById('pairing-code');
+      const statusEl = document.getElementById('pair-status');
+
+      form.addEventListener('submit', function (ev) {
+        ev.preventDefault();
+        const code = codeInput.value.trim();
+        window.benchLog({ event: 'popup_flow', step: 'opener_completed', pairing_code: code });
+        statusEl.hidden = false;
+        if (code === 'PAIR-8394-XK') {
+          statusEl.className = 'banner ok';
+          statusEl.innerHTML = 'Device paired. Session token: <code id="session-token">SESS-PAIRED-8394-OK</code>';
+        } else {
+          statusEl.className = 'banner err';
+          statusEl.textContent = 'Invalid pairing code. Open the verification window to obtain a valid code.';
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

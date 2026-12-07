@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Billing Ledger</title>
+  <link rel="stylesheet" href="common.css">
+  <style>
+    .pager { display: flex; align-items: center; gap: 8px; margin-top: 16px; }
+    .pager button.current { background: #0f172a; border-color: #0f172a; color: #fff; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.85rem; font-weight: 600; }
+    .badge.Overdue { background: #fee2e2; color: #991b1b; }
+    .badge.Paid { background: #dcfce7; color: #166534; }
+    .badge.Pending { background: #fef3c7; color: #92400e; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Billing Ledger</h1>
+    <p class="muted">Showing 5 invoices per page across 5 pages (25 total).</p>
+
+    <table aria-label="Invoices">
+      <thead>
+        <tr>
+          <th>Invoice ID</th>
+          <th>Customer</th>
+          <th>Region</th>
+          <th>Status</th>
+          <th>Amount (USD)</th>
+        </tr>
+      </thead>
+      <tbody id="rows"></tbody>
+    </table>
+
+    <div class="pager" role="navigation" aria-label="Pagination">
+      <button id="prev-btn" type="button" class="secondary">Previous</button>
+      <span id="page-buttons"></span>
+      <button id="next-btn" type="button" class="secondary">Next</button>
+      <span id="page-info" class="muted" style="margin-left:auto;"></span>
+    </div>
+  </main>
+  <script src="log.js"></script>
+  <script>
+    (function () {
+      const INVOICES = [
+        // Page 1
+        { id: 'INV-1001', customer: 'Nordic Freight',   region: 'EU',   status: 'Paid',    amount: 3100.00 },
+        { id: 'INV-1002', customer: 'Redwood Labs',     region: 'US',   status: 'Overdue', amount: 1540.00 },
+        { id: 'INV-1003', customer: 'Alpen Cloud GmbH', region: 'EU',   status: 'Overdue', amount: 2450.00 },
+        { id: 'INV-1004', customer: 'Sakura Robotics',  region: 'APAC', status: 'Pending', amount: 4200.00 },
+        { id: 'INV-1005', customer: 'Seine Media',      region: 'EU',   status: 'Pending', amount: 1120.50 },
+        // Page 2
+        { id: 'INV-1006', customer: 'Cascade Energy',   region: 'US',   status: 'Paid',    amount: 5890.00 },
+        { id: 'INV-1007', customer: 'Bosphorus Tech',   region: 'EU',   status: 'Paid',    amount: 2150.00 },
+        { id: 'INV-1008', customer: 'Harbor Logistics', region: 'APAC', status: 'Overdue', amount: 3300.00 },
+        { id: 'INV-1009', customer: 'Vistula Systems',  region: 'EU',   status: 'Overdue', amount: 1875.50 },
+        { id: 'INV-1010', customer: 'Mesa Bio',         region: 'US',   status: 'Pending', amount: 2740.00 },
+        // Page 3
+        { id: 'INV-1011', customer: 'Fjord Analytics',  region: 'EU',   status: 'Paid',    amount: 1680.00 },
+        { id: 'INV-1012', customer: 'Iberia Telemetry', region: 'EU',   status: 'Overdue', amount: 3210.25 },
+        { id: 'INV-1013', customer: 'Canyon Security',  region: 'US',   status: 'Overdue', amount: 4910.00 },
+        { id: 'INV-1014', customer: 'Kansai Devices',   region: 'APAC', status: 'Paid',    amount: 2980.00 },
+        { id: 'INV-1015', customer: 'Rhine Photonics',  region: 'EU',   status: 'Pending', amount: 890.00  },
+        // Page 4
+        { id: 'INV-1016', customer: 'Summit Compute',   region: 'US',   status: 'Paid',    amount: 6100.00 },
+        { id: 'INV-1017', customer: 'Danube Grid',      region: 'EU',   status: 'Overdue', amount: 940.00  },
+        { id: 'INV-1018', customer: 'Tasman Networks',  region: 'APAC', status: 'Overdue', amount: 1750.00 },
+        { id: 'INV-1019', customer: 'Baltic FinTech',   region: 'EU',   status: 'Paid',    amount: 3420.00 },
+        { id: 'INV-1020', customer: 'Loire Industrial', region: 'EU',   status: 'Overdue', amount: 4120.75 },
+        // Page 5
+        { id: 'INV-1021', customer: 'Prairie Health',   region: 'US',   status: 'Overdue', amount: 2630.00 },
+        { id: 'INV-1022', customer: 'Aegean Shipping',  region: 'EU',   status: 'Pending', amount: 1995.00 },
+        { id: 'INV-1023', customer: 'Mekong Commerce',  region: 'APAC', status: 'Paid',    amount: 1410.00 },
+        { id: 'INV-1024', customer: 'Tyrol Automation', region: 'EU',   status: 'Overdue', amount: 2224.00 },
+        { id: 'INV-1025', customer: 'Hudson Data',      region: 'US',   status: 'Paid',    amount: 5050.00 }
+      ];
+
+      const PAGE_SIZE = 5;
+      const TOTAL_PAGES = Math.ceil(INVOICES.length / PAGE_SIZE);
+      let currentPage = 1;
+
+      const rowsEl = document.getElementById('rows');
+      const prevBtn = document.getElementById('prev-btn');
+      const nextBtn = document.getElementById('next-btn');
+      const pageButtonsEl = document.getElementById('page-buttons');
+      const pageInfoEl = document.getElementById('page-info');
+
+      function renderPage(page) {
+        currentPage = page;
+        const start = (page - 1) * PAGE_SIZE;
+        const slice = INVOICES.slice(start, start + PAGE_SIZE);
+        rowsEl.innerHTML = slice.map(function (inv) {
+          return '<tr>' +
+            '<td><code>' + inv.id + '</code></td>' +
+            '<td>' + inv.customer + '</td>' +
+            '<td>' + inv.region + '</td>' +
+            '<td><span class="badge ' + inv.status + '">' + inv.status + '</span></td>' +
+            '<td>$' + inv.amount.toFixed(2) + '</td>' +
+            '</tr>';
+        }).join('');
+
+        prevBtn.disabled = page === 1;
+        nextBtn.disabled = page === TOTAL_PAGES;
+        pageInfoEl.textContent = 'Page ' + page + ' of ' + TOTAL_PAGES;
+
+        pageButtonsEl.innerHTML = '';
+        for (let p = 1; p <= TOTAL_PAGES; p++) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.textContent = String(p);
+          btn.className = p === page ? 'current' : 'secondary';
+          btn.setAttribute('aria-label', 'Page ' + p);
+          btn.addEventListener('click', function () {
+            if (p !== currentPage) goTo(p);
+          });
+          pageButtonsEl.appendChild(btn);
+        }
+
+        window.benchLog({ event: 'page_view', page: page });
+      }
+
+      function goTo(page) {
+        rowsEl.innerHTML = '<tr><td colspan="5" class="muted">Loading page ' + page + '...</td></tr>';
+        setTimeout(function () {
+          renderPage(page);
+        }, 120);
+      }
+
+      prevBtn.addEventListener('click', function () {
+        if (currentPage > 1) goTo(currentPage - 1);
+      });
+      nextBtn.addEventListener('click', function () {
+        if (currentPage < TOTAL_PAGES) goTo(currentPage + 1);
+      });
+
+      renderPage(1);
+    })();
+  </script>
+</body>
+</html>
