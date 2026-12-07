@@ -435,12 +435,13 @@ again, the only one of its name and URL, on the page it was read on."
            (act (lambda (&rest pairs) (apply #'romacs-agent-browser-tests--call #'romacs-agent-browser--act "page" page pairs)))
            (lines (lambda () (gethash "elements" (romacs-agent-browser-tests--call #'romacs-agent-browser--snapshot
                                                                                  "page" page "include" "elements"))))
-           (deletes (lambda (text) (mapcar #'string-to-number (seq-filter (lambda (line) (string-match-p "button Delete$" line))
+           (deletes (lambda (text) (mapcar #'string-to-number (seq-filter (lambda (line) (string-match-p "button Delete\\(?: (\\|$\\)" line))
                                                                            (split-string text "\n")))))
            (first-delete (car (funcall deletes (funcall lines))))
            (save (romacs-agent-browser-tests--ref (funcall lines) "button Save"))
            (remove (romacs-agent-browser-tests--ref (funcall lines) "link Remove"))
            (docs (romacs-agent-browser-tests--ref (funcall lines) "link Docs")))
+      (should (natnump first-delete))
       (ert-info ("Of two buttons alike, the one gone is gone: its twin is not clicked")
         (romacs-agent-browser-tests--value page "document.getElementById('r1').remove()")
         (should-error (funcall act "action" "click" "ref" first-delete) :type 'user-error)
@@ -462,6 +463,7 @@ p.innerHTML = p.innerHTML; return true; })()")
       (romacs-agent-browser-tests--call #'romacs-agent-browser--navigate "page" page "go" "back")
       (let ((docs (romacs-agent-browser-tests--ref (funcall lines) "link Docs"))
             (delete (car (funcall deletes (funcall lines)))))
+        (should (natnump delete))
         (ert-info ("A page a router drew anew has none of the refs before")
           (romacs-agent-browser-tests--value page "(() => { history.pushState({}, '', 'rows.html?other'); \
 document.querySelector('main').innerHTML = '<button onclick=\"document.title = \\'wrong\\'\">Delete</button> \
@@ -574,7 +576,17 @@ onclick=\"document.title = 'added %s'\">Add to cart</button></form></div>" insid
                                   (funcall card "<a href=\"silk.html\">Silk socks</a>" "silk")
                                   (funcall card "<p>Linen socks</p>" "linen")
                                   (funcall card (format "<h3>%s</h3>" (make-string 80 ?z)) "long")
-                                  "</div><button>Checkout</button></main>"))))
+                                  "</div><button>Checkout</button>"
+                                  "<div><div><div aria-label=Shipping><button>Edit</button></div></div>"
+                                  "<div><div aria-label=Billing><button>Edit</button></div></div></div>"
+                                  "<table><tr><td>Ann</td><td><input></td><td><input></td></tr>"
+                                  "<tr><td>Ben</td><td><input></td><td><input></td></tr></table>"
+                                  "<div><h2 style=\"display:none\">Hidden</h2><h2></h2><h3>Merino</h3><button>S</button></div>"
+                                  "<div><p>Small Socks</p><button>S</button></div>"
+                                  "<div><textarea>SECRET</textarea><button aria-label=Copy></button></div>"
+                                  "<div><textarea>TOKEN</textarea><button aria-label=Copy></button></div>"
+                                  "<section><h2>Deals</h2><button>Subscribe</button></section></main>"
+                                  "<footer><button>Subscribe</button></footer>"))))
     (let* ((page (gethash "page" (romacs-agent-browser-tests--call #'romacs-agent-browser--open "url" (funcall url "shop.html"))))
            (snap (lambda (&rest pairs) (apply #'romacs-agent-browser-tests--call #'romacs-agent-browser--snapshot "page" page pairs)))
            (lines (gethash "elements" (funcall snap "include" "elements"))))
@@ -582,6 +594,14 @@ onclick=\"document.title = 'added %s'\">Add to cart</button></form></div>" insid
         (should (string-match-p (format "^[0-9]+ button Add to cart (%s)$" (regexp-quote product)) lines)))
       (should (string-match-p (format "^[0-9]+ button Add to cart (%s\u2026)$" (make-string 59 ?z)) lines))
       (should (string-match-p "^[0-9]+ button Checkout$" lines))
+      (should (string-match-p "^[0-9]+ button Edit (Shipping)$" lines))
+      (should (string-match-p "^[0-9]+ button Edit (Billing)$" lines))
+      (should (= (cl-count-if (lambda (line) (string-match-p "text (Ann) = $" line)) (split-string lines "\n")) 2))
+      (should (= (cl-count-if (lambda (line) (string-match-p "text (Ben) = $" line)) (split-string lines "\n")) 2))
+      (should (string-match-p "^[0-9]+ button S (Merino)$" lines))
+      (should (string-match-p "^[0-9]+ button S (Small Socks)$" lines))
+      (should-not (string-match-p "button Copy (" lines))
+      (should (string-match-p "^[0-9]+ button Subscribe (Deals)$" lines))
       (should (string-match-p "^[0-9]+ link Wool socks, 3 pairs -> [^(]*$" lines))
       (let ((cotton (gethash "elements" (funcall snap "find" "cotton cart" "include" "elements"))))
         (should (string-match-p "\\`[0-9]+ button Add to cart (Cotton socks)\\'" cotton))

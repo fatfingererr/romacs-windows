@@ -11,8 +11,10 @@
 ;;
 ;; - Elements: the document's interactive elements that show, each a
 ;;   line `REF ROLE NAME' with ` (CONTEXT)' when others share its role
-;;   and name: its card's label, heading, first link or text, the card
-;;   the largest box it shares with none of them; ` -> HREF', ` [x]',
+;;   and name: the label of a box between it and its card, else the
+;;   card's first heading, link or text that shows; its card is the
+;;   largest box below the main part it shares with none of them, or
+;;   the row or list item around that; ` -> HREF', ` [x]',
 ;;   ` = VALUE' and ` {OPTION|...}' as it has them; a password's value
 ;;   never.  An open dialog's elements come first, then the main part's.
 ;;   A ref is the element's for as long as the world lives, and never
@@ -28,7 +30,8 @@
 ;;   view's) follows it.
 ;; - Find: where all the words occur near each other in that text, each
 ;;   with the text around it and its section, and the elements whose
-;;   name, else whose name and link, has them all.
+;;   name (with its context, when the name has one of them), else whose
+;;   name and link, has them all.
 ;; - Acts: a click says whether it starts loading another document, opens
 ;;   a page, or has the page's own script go to another URL; a fill sets
 ;;   a field as typing or choosing would and gives its line after.
@@ -147,7 +150,7 @@
     const raw = el.href && el.href.baseVal;
     try { return raw ? new URL(raw, document.baseURI).href : ''; } catch (e) { return ''; }
   };
-  const items = () => {
+  const items = (plain) => {
     const out = [], hrefs = new Set();
     for (const el of document.querySelectorAll(SELECTOR)) {
       if (!shown(el)) continue;
@@ -176,11 +179,15 @@
       const key = `${item.role} ${item.name}`;
       if (alike.has(key)) alike.get(key).push(item); else alike.set(key, [item]);
     }
-    for (const group of alike.values()) {
+    for (const group of plain ? [] : alike.values()) {
       if (group.length < 2) continue;
       const cards = cardsOf(group);
-      group.forEach((item, i) => { item.context = context(item, cards[i]); });
-      if (new Set(group.map((item) => item.context)).size < 2) for (const item of group) delete item.context;
+      const apart = (labels) => {
+        const said = group.map((item, i) => context(item, cards[i], labels));
+        return new Set(said).size > 1 ? said : null;
+      };
+      const said = apart(true) || apart(false);
+      if (said) group.forEach((item, i) => { if (said[i]) item.context = said[i]; });
     }
     const counts = new Map();
     for (const item of out) counts.set(keyOf(item), (counts.get(keyOf(item)) || 0) + 1);
@@ -200,30 +207,44 @@
   const dialogName = (d) => {
     const by = squash((d.getAttribute('aria-labelledby') || '').split(/\\s+/)
                         .map((id) => textOf(document.getElementById(id))).join(' '));
-    return clip(squash(d.getAttribute('aria-label') || by || textOf(d.querySelector(HEADINGS))) || 'dialog', 60);
+    return clip(squash(d.getAttribute('aria-label') || by || firstSeen(d.querySelectorAll(HEADINGS))) || 'dialog', 60);
   };
+  const ROWS = 'tr, li, [role=row], [role=listitem], article';
+  const TOPS = 'main, [role=main], body, html';
   const cardsOf = (group) => {
     const twins = new Map();
     for (const item of group) {
-      for (let e = item.el.parentElement; e; e = e.parentElement) twins.set(e, (twins.get(e) || 0) + 1);
+      for (let e = item.el; e; e = e.parentElement) twins.set(e, (twins.get(e) || 0) + 1);
     }
     return group.map((item) => {
       let card = null;
-      for (let e = item.el.parentElement; e && twins.get(e) === 1; e = e.parentElement) card = e;
-      return card;
+      for (let e = item.el.parentElement; e && twins.get(e) === 1 && !e.matches(TOPS); e = e.parentElement) card = e;
+      const row = item.el.parentElement && item.el.parentElement.closest(ROWS);
+      return row && (!card || (row !== card && row.contains(card))) ? row : card;
     });
   };
   const HEADINGS = 'h1, h2, h3, h4, h5, h6, [role=heading]';
-  const context = (item, card) => {
+  const seen = (el) => el && shown(el) ? squash(el.innerText) : '';
+  const firstSeen = (els) => {
+    for (const el of els) { const text = seen(el); if (text) return text; }
+    return '';
+  };
+  const labelOf = (el) => {
+    const ids = el.getAttribute('aria-labelledby');
+    return squash(el.getAttribute('aria-label') || '') ||
+      (ids ? squash(ids.split(/\\s+/).map((id) => textOf(document.getElementById(id))).join(' ')) : '') ||
+      (el.tagName === 'FIELDSET' ? seen(el.querySelector(':scope > legend')) : '');
+  };
+  const context = (item, card, labels) => {
     if (!card) return '';
-    const by = squash((card.getAttribute('aria-labelledby') || '').split(/\\s+/)
-                        .map((id) => textOf(document.getElementById(id))).join(' '));
-    const legend = card.tagName === 'FIELDSET' && card.querySelector('legend');
-    const link = [...card.querySelectorAll('a[href]')].find((a) => a !== item.el && squash(textOf(a)));
-    const label = squash(card.getAttribute('aria-label') || by || textOf(legend) ||
-                         squash(textOf(card.querySelector(HEADINGS))) || squash(textOf(link)) ||
-                         textOf(card).slice(0, 300));
-    return clip(item.name ? squash(label.split(item.name).join(' ')) : label, 60);
+    for (let e = item.el.parentElement; labels && e; e = e === card ? null : e.parentElement) {
+      const label = labelOf(e);
+      if (label) return clip(label, 60);
+    }
+    const text = firstSeen(card.querySelectorAll(HEADINGS)) ||
+      firstSeen([...card.querySelectorAll('a[href]')].filter((a) => a !== item.el)) ||
+      (item.name ? squash(seen(card).replace(pattern(item.name, true, 'giu'), ' ')) : seen(card));
+    return clip(text, 60);
   };
   const bytes = (n) => n < 1000 ? `${n} B` : `${(n / 1000).toFixed(1)} kB`;
   const data = (url) => url.length <= 60 ? url
@@ -477,13 +498,13 @@
     token,
     read(o) {
       const out = head();
-      const list = o.include !== 'text' ? items() : [];
+      const list = o.include !== 'text' ? items(o.include === 'outline' && !o.find) : [];
       const doc = o.include !== 'elements' ? reading() : null;
       const part = doc && o.section != null ? section(doc, o.section) || likeliest(doc, o.section)
             : (doc && {start: 0, end: doc.text.length});
       if (doc && o.section != null) {
         if (!part) return {...out, error: 'no-section', outline: outline(doc, 1500),
-                                elementCount: (o.include !== 'text' ? list : items()).length};
+                                elementCount: (o.include !== 'text' ? list : items(true)).length};
         out.section = part.heading;
         if (part.likeliest) out.sectionBy = 'words';
       }
@@ -573,8 +594,9 @@ words when :word), unless :include is \"elements\": :matches, a line
 `@OFFSET [INDEX HEADING] TEXT' each of :matchLimit places from :offset
 on where they all occur near each other, :matchCount in all, :next the
 offset of the rest or nil; unless :include is \"text\": the :elements
-whose name has them all, else the first :hrefLimit whose name and link
-have them, paged as above."
+whose name has them all (with its context, when the name has one of
+them), else the first :hrefLimit whose name and link have them, paged
+as above."
   (romacs-browser--read-call page nil timeout "read" (romacs-browser--read-options options)))
 
 (defun romacs-browser--read-options (options)
