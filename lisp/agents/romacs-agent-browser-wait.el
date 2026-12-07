@@ -81,6 +81,9 @@ meanwhile.")
 (defconst romacs-agent-browser--outline-budget 1500
   "Bytes of outline an answer about a new document gives at most.")
 
+(defconst romacs-agent-browser--dialog-budget 2000
+  "Bytes of elements an answer about a dialog it opened gives at most.")
+
 (defconst romacs-agent-browser--url-limit 200 "Characters of a URL an answer gives at most.")
 
 (defconst romacs-agent-browser--late-limit 20 "Lines of what came late one page keeps at most.")
@@ -142,9 +145,11 @@ content, and a fill alone changes fields), and the act's FIELDS, lines."
                                ((not (equal (plist-get head :url) (plist-get before :url))) "url")
                                ((not (equal (plist-get head :token) (plist-get before :token))) "content")
                                ((/= (plist-get head :mutations) (plist-get before :mutations)) "content")
+                               ((not (equal (plist-get head :dialog) (plist-get before :dialog))) "content")
                                (fields "fields")
                                (t "nothing"))
                answer))
+    (when (plist-get head :dialog) (puthash "dialog" (plist-get head :dialog) answer))
     (when fields (puthash "fields" (string-join fields "\n") answer))
     (when (plist-get told :questions) (puthash "dialogs" (string-join (plist-get told :questions) "\n") answer))
     (when (plist-get told :opened) (puthash "opened" (vconcat (plist-get told :opened)) answer))
@@ -153,18 +158,19 @@ content, and a fill alone changes fields), and the act's FIELDS, lines."
     (when note (puthash "note" note answer))
     answer))
 
-(defun romacs-agent-browser--inline (watch changed)
+(defun romacs-agent-browser--inline (watch changed dialog)
   "What the answer to WATCH reads of its page, `romacs-browser-read'
 options, or nil: what its tool asked for (WATCH's :read), else, when it
 is about a new document (a load the session asked for that did not
 become a download, or an act whose answer says CHANGED \"url\"), its
-outline."
+outline, and when it opened a DIALOG, the elements, the dialog's first."
   (let ((read (plist-get watch :read)))
     (cond ((eq read 'none) nil)
           (read read)
           ((plist-get watch :downloaded) nil)
           ((or (eq (plist-get watch :kind) 'session) (equal changed "url"))
-           (list :include "outline" :budget romacs-agent-browser--outline-budget)))))
+           (list :include "outline" :budget romacs-agent-browser--outline-budget))
+          (dialog (list :include "elements" :from 0 :budget romacs-agent-browser--dialog-budget)))))
 
 (defun romacs-agent-browser--with-read (answer read)
   "ANSWER, an object, with what READ (`romacs-browser-read''s) has but
@@ -363,7 +369,10 @@ read is in: a quit meanwhile leaves it for the next answer."
                         :focus (and (plist-get w :press) (plist-get head :focus)))
                   (plist-get w :before) (romacs-agent-browser--mark-focus (plist-get w :fields) (plist-get head :focus))))
          (read (and head (not (plist-get w :gone)) (not (plist-get w :asked))
-                    (romacs-agent-browser--inline w (gethash "changed" answer))))
+                    (romacs-agent-browser--inline
+                     w (gethash "changed" answer)
+                     (and (plist-get head :dialog)
+                          (not (equal (plist-get head :dialog) (plist-get (plist-get w :before) :dialog)))))))
          (answer (if (not read)
                      answer
                    (romacs-agent-browser--with-read

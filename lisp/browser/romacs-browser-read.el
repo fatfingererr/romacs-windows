@@ -12,24 +12,30 @@
 ;; - Elements: the document's interactive elements that show, each a
 ;;   line `REF ROLE NAME' with ` (CONTEXT)' when others share its role
 ;;   and name: its card's label, heading, first link or text, the card
-;;   the largest box it shares with none of them; ` -> HREF', ` [x]', ` = VALUE' and ` {OPTION|...}' as it
-;;   has them; a password's value never.  A ref is the element's for as
-;;   long as the world lives, and never another's while its page lives:
-;;   a new document's refs go on from the last one's.  Nameless elements, a link
-;;   to where an earlier one goes (but one to this page, an action's),
-;;   and footnote marks are left out.
+;;   the largest box it shares with none of them; ` -> HREF', ` [x]',
+;;   ` = VALUE' and ` {OPTION|...}' as it has them; a password's value
+;;   never.  An open dialog's elements come first, then the main part's.
+;;   A ref is the element's for as long as the world lives, and never
+;;   another's while its page lives: a new document's refs go on from the
+;;   last one's.  A link, or a button in a dialog or with a context, drawn
+;;   again on the same page is found again when it is the only one of its
+;;   role, name, link, context and dialog.  Nameless elements, a link to
+;;   where an earlier one goes (but one to this page, an action's), and
+;;   footnote marks are left out.
 ;; - Text: the text the document shows, its main part's when it marks
 ;;   one, its headings marked `#' as in Markdown, and its outline: each
 ;;   heading with its offset in it; a read-only text area's text (a code
-;;   view's) follows it.  Elements in the main part come first.
+;;   view's) follows it.
 ;; - Find: where all the words occur near each other in that text, each
 ;;   with the text around it and its section, and the elements whose
 ;;   name, else whose name and link, has them all.
 ;; - Acts: a click says whether it starts loading another document, opens
 ;;   a page, or has the page's own script go to another URL; a fill sets
 ;;   a field as typing or choosing would and gives its line after.
-;; - Quiet: how long since the document last changed, for an answer
-;;   that waits until a page's own scripts are done with it.
+;; - Quiet: how long since the document last changed (its nodes, text,
+;;   or an element's state: open, hidden, class...), for an answer that
+;;   waits until a page's own scripts are done with it; and the dialog
+;;   open, by its name.
 ;;
 ;; The world (`romacs-browser-world-call') lives as long as the page's
 ;; document; a call after makes a new one.
@@ -52,8 +58,9 @@
   const squash = (s) => (s || '').replace(/\\s+/g, ' ').trim();
   const clip = (s, n) => s.length > n ? s.slice(0, n - 1) + '\\u2026' : s;
   const firstLine = (s) => squash((s || '').trim().split('\\n')[0]);
-  const shown = (el) => el.checkVisibility ? el.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})
-                                            : el.getClientRects().length > 0;
+  const drawn = (el, opacity) => el.checkVisibility ? el.checkVisibility({checkOpacity: opacity, checkVisibilityCSS: true})
+                                                   : el.getClientRects().length > 0;
+  const shown = (el) => drawn(el, true) || (!!el.closest('dialog[open]') && drawn(el, false));
   const buttonLike = (el) => el.tagName === 'INPUT' && /^(button|submit|reset|image)$/.test(el.type);
   const field = (el) => /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) && !buttonLike(el);
   const textField = (el) => el.tagName === 'TEXTAREA' || el.isContentEditable ||
@@ -113,7 +120,7 @@
   const footnote = (el, text) => /^(\\[[^\\]]{1,6}\\]|\\^|\\u2191|[a-z])$/i.test(text) && (el.getAttribute('href') || '').startsWith('#');
   const ids = new WeakMap(), elements = new Map(), keys = new Map();
   let nextId = 0;
-  const keyOf = (item) => JSON.stringify([item.name, item.href]);
+  const keyOf = (item) => JSON.stringify([item.role, item.name, item.href, item.context || '', item.dialog || '']);
   const page = (url) => String(url).split('#')[0];
   const refOf = (el) => {
     if (!ids.has(el)) { ids.set(el, nextId); elements.set(nextId, new WeakRef(el)); nextId++; }
@@ -161,9 +168,9 @@
       }
       out.push({el, role: r, name: n, href, here, disabled: disabled(el)});
     }
-    const counts = new Map();
-    for (const item of out) if (item.href) counts.set(keyOf(item), (counts.get(keyOf(item)) || 0) + 1);
-    for (const item of out) item.unique = !!item.href && !item.here && counts.get(keyOf(item)) === 1;
+    const top = dialog(), root = main();
+    const topName = top && dialogName(top);
+    for (const item of out) if (top && top.contains(item.el)) item.dialog = topName;
     const alike = new Map();
     for (const item of out) {
       const key = `${item.role} ${item.name}`;
@@ -175,9 +182,25 @@
       group.forEach((item, i) => { item.context = context(item, cards[i]); });
       if (new Set(group.map((item) => item.context)).size < 2) for (const item of group) delete item.context;
     }
-    const root = main();
-    return root === document.body ? out : [...out.filter((item) => root.contains(item.el)),
-                                           ...out.filter((item) => !root.contains(item.el))];
+    const counts = new Map();
+    for (const item of out) counts.set(keyOf(item), (counts.get(keyOf(item)) || 0) + 1);
+    for (const item of out) {
+      item.unique = counts.get(keyOf(item)) === 1 &&
+        (item.href ? !item.here : item.role === 'button' && !!(item.context || item.dialog));
+    }
+    const rank = (item) => item.dialog ? 0 : root === document.body || root.contains(item.el) ? 1 : 2;
+    return [0, 1, 2].flatMap((r) => out.filter((item) => rank(item) === r));
+  };
+  const DIALOGS = 'dialog[open], [aria-modal=true], [role=dialog], [role=alertdialog]';
+  const dialog = () => {
+    const open = [...document.querySelectorAll(DIALOGS)].filter((d) => d.tagName === 'DIALOG' ? d.open && drawn(d, false) : shown(d));
+    const outer = open.filter((d) => !open.some((o) => o !== d && o.contains(d)));
+    return outer.length ? outer[outer.length - 1] : null;
+  };
+  const dialogName = (d) => {
+    const by = squash((d.getAttribute('aria-labelledby') || '').split(/\\s+/)
+                        .map((id) => textOf(document.getElementById(id))).join(' '));
+    return clip(squash(d.getAttribute('aria-label') || by || textOf(d.querySelector(HEADINGS))) || 'dialog', 60);
   };
   const cardsOf = (group) => {
     const twins = new Map();
@@ -331,8 +354,10 @@
     out.next = next;
   };
   const elementMatches = (out, o, list) => {
-    const has = all(o.find, o.word), pool = tokens(o.find).length ? list : [];
-    const named = pool.filter((item) => has(item.context ? `${item.name} ${item.context}` : item.name));
+    const words = tokens(o.find), has = all(o.find, o.word), pool = words.length ? list : [];
+    const some = (s) => words.some((w) => pattern(w, o.word, 'iu').test(s));
+    const named = pool.filter((item) => item.context ? some(item.name) && has(`${item.name} ${item.context}`)
+                                                      : has(item.name));
     pack(out, named.length ? named : pool.filter((item) => item.href && has(`${item.name} ${item.href}`)).slice(0, o.hrefLimit),
          o.from, o.budget);
   };
@@ -370,18 +395,22 @@
     }
     return lines.join('\\n');
   };
+  const STATES = ['open', 'hidden', 'class', 'disabled', 'value', 'aria-hidden', 'aria-expanded', 'aria-pressed',
+                  'aria-checked', 'aria-selected', 'aria-disabled'];
   let mutations = 0, last = performance.now();
   const loaded = performance.getEntriesByType('navigation')[0];
   if (loaded && loaded.loadEventEnd > 0) last = loaded.loadEventEnd;
   new MutationObserver((records) => { mutations += records.length; last = performance.now(); })
-    .observe(document, {childList: true, subtree: true, characterData: true});
+    .observe(document, {childList: true, subtree: true, characterData: true, attributeFilter: STATES});
   const token = Math.random().toString(36).slice(2);
   const focused = () => {
     const el = document.activeElement;
     return el && el !== document.body && el !== document.documentElement ? lineOf(el) : null;
   };
   const head = (focus) => {
+    const top = dialog();
     const out = {url: location.href, title: document.title, mutations, quiet: Math.round(performance.now() - last), token};
+    if (top) out.dialog = dialogName(top);
     if (focus) out.focus = focused();
     return out;
   };

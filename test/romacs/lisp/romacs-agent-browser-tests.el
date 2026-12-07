@@ -194,12 +194,13 @@
     (should-not (romacs-agent-browser--settle-note watch '(:title "Old" :url "https://a/y")))))
 
 (ert-deftest romacs-agent-browser-an-answer-reads-what-it-is-asked-or-a-new-documents-outline ()
-  (should (equal (romacs-agent-browser--inline '(:kind session) nil)
+  (should (equal (romacs-agent-browser--inline '(:kind session) nil nil)
                  (list :include "outline" :budget romacs-agent-browser--outline-budget)))
-  (should (romacs-agent-browser--inline '(:kind act) "url"))
-  (should-not (romacs-agent-browser--inline '(:kind act) "content"))
-  (should-not (romacs-agent-browser--inline '(:kind session :read none) nil))
-  (should (equal (romacs-agent-browser--inline '(:kind act :read (:find "x")) "nothing") '(:find "x")))
+  (should (romacs-agent-browser--inline '(:kind act) "url" nil))
+  (should-not (romacs-agent-browser--inline '(:kind act) "content" nil))
+  (should (equal (plist-get (romacs-agent-browser--inline '(:kind act) "content" t) :include) "elements"))
+  (should-not (romacs-agent-browser--inline '(:kind session :read none) nil nil))
+  (should (equal (romacs-agent-browser--inline '(:kind act :read (:find "x")) "nothing" t) '(:find "x")))
   (let ((answer (romacs-agent-browser--with-read (romacs-mcp--object "page" 1 "note" "n")
                                                  '(:url "u" :token "t" :outline "0 @0 # A" :next nil :error "no-section"))))
     (should (equal (gethash "outline" answer) "0 @0 # A"))
@@ -587,6 +588,42 @@ onclick=\"document.title = 'added %s'\">Add to cart</button></form></div>" insid
         (should (equal (gethash "title" (romacs-agent-browser-tests--call #'romacs-agent-browser--act "page" page
                                                                           "action" "click" "ref" (string-to-number cotton)))
                        "added cotton"))))))
+
+(ert-deftest romacs-agent-browser-dialogs-come-first-on-cef ()
+  "An act that opens a dialog says so and lists the dialog's elements
+first; a change of state alone is a change; a button the page draws
+again, in a dialog or known by its card, is found again."
+  (romacs-agent-browser-tests--on-cef
+      `(("shop.html" . ,(concat "<!doctype html><title>Shop</title><main>"
+                                "<div><h3>Wool</h3><button type=button onclick=\"buy(this, 'wool')\">Add</button></div>"
+                                "<div><h3>Silk</h3><button type=button onclick=\"buy(this, 'silk')\">Add</button></div>"
+                                "<button type=button onclick=\"this.classList.toggle('on')\">Mark</button>"
+                                "<button type=button onclick=\"document.getElementById('d').showModal()\">Choose size</button>"
+                                "</main><dialog id=d aria-label=Size><button type=button onclick=\"pick()\">M</button>"
+                                "<div id=cart><button type=button onclick=\"add()\">Add to cart</button></div></dialog>"
+                                "<script>let size = '', bought = 0;"
+                                "function add() { document.title = 'added ' + size; }"
+                                "function pick() { size = 'M'; const cart = document.getElementById('cart');"
+                                " cart.innerHTML = cart.innerHTML; }"
+                                "function buy(button, what) { const card = button.parentElement;"
+                                " card.innerHTML = card.innerHTML; document.title = what + ' ' + ++bought; }</script>")))
+    (let* ((page (gethash "page" (romacs-agent-browser-tests--call #'romacs-agent-browser--open "url" (funcall url "shop.html"))))
+           (act (lambda (&rest pairs) (apply #'romacs-agent-browser-tests--call #'romacs-agent-browser--act "page" page pairs)))
+           (lines (gethash "elements" (romacs-agent-browser-tests--call #'romacs-agent-browser--snapshot
+                                                                         "page" page "include" "elements")))
+           (wool (romacs-agent-browser-tests--ref lines "button Add (Wool)")))
+      (should (equal (gethash "changed" (funcall act "action" "click" "ref" (romacs-agent-browser-tests--ref lines "button Mark")))
+                     "content"))
+      (should (equal (gethash "title" (funcall act "action" "click" "ref" wool)) "wool 1"))
+      (should (equal (gethash "title" (funcall act "action" "click" "ref" wool)) "wool 2"))
+      (let* ((opened (funcall act "action" "click" "ref" (romacs-agent-browser-tests--ref lines "button Choose size")))
+             (shown (gethash "elements" opened))
+             (add (romacs-agent-browser-tests--ref shown "button Add to cart")))
+        (should (equal (gethash "changed" opened) "content"))
+        (should (equal (gethash "dialog" opened) "Size"))
+        (should (string-match-p "\\`[0-9]+ button M \\[focused\\]\n[0-9]+ button Add to cart\n" shown))
+        (funcall act "action" "click" "ref" (romacs-agent-browser-tests--ref shown "button M"))
+        (should (equal (gethash "title" (funcall act "action" "click" "ref" add)) "added M"))))))
 
 (ert-deftest romacs-agent-browser-journey-on-cef ()
   "An agent's journey on its hidden page; no question of its page reaches
