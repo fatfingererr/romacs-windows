@@ -1,4 +1,5 @@
-//! Memory-only whole-turn ring and atomic `status.json` for `romacs-agent-host --ring`.
+//! Memory-only whole-turn ring and atomic `status.json` for `romacs-agent-host --ring`,
+//! and a journal host's hot tail: what a cold attach (`from` 0) replays of it.
 //!
 //! Keeps only what the harness log has not proven yet: the run's handshake,
 //! whole turns not yet evidenced in the log (oldest first), and unanswered
@@ -125,10 +126,13 @@ pub struct StatusTracker {
     failed: Option<String>,
     exit_code: Option<i32>,
     model: Option<String>,
+    last_request: u64,
 }
 
 impl StatusTracker {
-    pub fn new_unwritten(dir: &Path, base_seq: u64, harness: String, host_run: String) -> Self {
+    /// The last prompt's request id is above `request_floor` and the last one
+    /// a `status.json` there kept, so a new run's never reuses one.
+    pub fn new_unwritten(dir: &Path, base_seq: u64, request_floor: u64, harness: String, host_run: String) -> Self {
         Self {
             dir: dir.to_path_buf(),
             harness,
@@ -137,8 +141,8 @@ impl StatusTracker {
             seq: base_seq,
             seq_reserved: base_seq.saturating_add(SEQ_RESERVE),
             last_turn_seq: None,
-            done_seq: 0,
-            turns: initial_turns(dir),
+            done_seq: status_field(dir, "doneSeq"),
+            turns: status_field(dir, "turns"),
             in_turn: false,
             active_prompt: None,
             superseded_prompts: VecDeque::new(),
@@ -147,15 +151,18 @@ impl StatusTracker {
             failed: None,
             exit_code: None,
             model: None,
+            last_request: status_field(dir, "lastRequest").max(request_floor),
         }
     }
 
+    #[cfg(test)]
     pub fn open(dir: &Path, base_seq: u64, harness: String, host_run: String) -> Result<Self, String> {
-        let tracker = Self::new_unwritten(dir, base_seq, harness, host_run);
+        let tracker = Self::new_unwritten(dir, base_seq, 0, harness, host_run);
         tracker.write_status(0)?;
         Ok(tracker)
     }
 
+    #[cfg(test)]
     pub fn keep(&mut self, records: &[RingRecord<'_>]) -> Result<(), String> {
         let mut dirty = false;
         for rec in records {
@@ -195,7 +202,9 @@ impl StatusTracker {
     }
 
     fn apply_in(&mut self, seq: u64, payload: &Json) -> bool {
-        let mut dirty = false;
+        let request = payload.get("romacsRequest").and_then(Json::as_u64).unwrap_or(0);
+        let mut dirty = request > self.last_request;
+        self.last_request = self.last_request.max(request);
         if let Some(id) = answer_id(payload) {
             dirty |= self.resolve_ask(&id);
         }
@@ -356,6 +365,7 @@ impl StatusTracker {
             "failed": self.failed,
             "planOffer": self.plan_offer,
             "exitCode": self.exit_code,
+            "lastRequest": self.last_request,
             "updated": now_secs(),
         });
         if let Some(model) = &self.model {
@@ -378,6 +388,7 @@ pub struct RingStore {
     turns: VecDeque<RingTurn>,
     last_finished: Option<RingTurn>,
     asks: Vec<(String, RingEntry)>,
+    settings: [Option<RingEntry>; 2],
 }
 
 /// Pure view of a record passed into `RingStore::keep` or `StatusTracker::keep`.
@@ -388,16 +399,12 @@ pub struct RingRecord<'a> {
 }
 
 impl RingStore {
-    pub fn open_unwritten(
-        dir: &Path,
-        log_path: Option<PathBuf>,
-        seq_floor: u64,
-        harness: String,
-        host_run: String,
-    ) -> Self {
-        let base = initial_seq(dir, seq_floor);
+    /// A ring numbering on from BASE, exactly: `initial_seq` for a `--ring`
+    /// host, the journal's last seq for a journal's hot tail; its prompts'
+    /// request ids above `request_floor`, the journal's last.
+    pub fn open_unwritten(dir: &Path, log_path: Option<PathBuf>, base: u64, request_floor: u64, harness: String, host_run: String) -> Self {
         let verified_log_offset = log_size(log_path.as_deref());
-        let status = StatusTracker::new_unwritten(dir, base, harness, host_run);
+        let status = StatusTracker::new_unwritten(dir, base, request_floor, harness, host_run);
         Self {
             status,
             log_path,
@@ -407,6 +414,7 @@ impl RingStore {
             turns: VecDeque::new(),
             last_finished: None,
             asks: Vec::new(),
+            settings: [None, None],
         }
     }
 
@@ -418,7 +426,7 @@ impl RingStore {
         harness: String,
         host_run: String,
     ) -> Result<Self, String> {
-        let store = Self::open_unwritten(dir, log_path, seq_floor, harness, host_run);
+        let store = Self::open_unwritten(dir, log_path, initial_seq(dir, seq_floor), 0, harness, host_run);
         store.publish_status()?;
         Ok(store)
     }
@@ -459,15 +467,18 @@ impl RingStore {
         self.active_turn().and_then(|t| t.records.first()).map(|e| e.seq)
     }
 
-    pub fn ack_json(&self, id: u64, harness: bool) -> Json {
+    /// The attachment ID's acknowledgement, the host's status in it: KIND
+    /// (`ring`, or `coldSummary` for a journal's hot tail) says what was replayed.
+    pub fn ack_json(&self, id: u64, harness: bool, kind: &str) -> Json {
         let mut ack = json!({
             "attached": id,
-            "ring": true,
+            kind: true,
             "state": self.status.state.as_str(),
             "seq": self.status.seq,
             "turnSeq": self.active_turn_seq(),
             "doneSeq": self.status.done_seq,
             "turns": self.status.turns,
+            "lastRequest": self.status.last_request,
         });
         if !harness {
             ack["notesOnly"] = json!(true);
@@ -555,7 +566,7 @@ impl RingStore {
                 Self::insert_entries(&mut merged, &turn.records, from);
             }
         }
-        for (_, entry) in &self.asks {
+        for entry in self.asks.iter().map(|(_, entry)| entry).chain(self.settings.iter().flatten()) {
             if from == 0 || entry.seq >= from {
                 merged.insert(entry.seq, entry.text.as_str());
             }
@@ -635,6 +646,9 @@ impl RingStore {
     }
 
     fn apply_out(&mut self, rec: &RingRecord<'_>) -> bool {
+        for (slot, set) in self.settings.iter_mut().zip(settings_of(rec.text)) {
+            if set { *slot = Some(RingEntry { seq: rec.seq, text: rec.text.to_owned() }); }
+        }
         if !out_needs_parse(rec.text, !self.status.in_turn) {
             self.push_turn(rec);
             return false;
@@ -663,7 +677,7 @@ impl RingStore {
         }
         self.apply_out_turn_and_asks(rec, kind, method, payload);
         if is_handshake_out(kind, method, payload, !was_in_turn)
-            || (!was_in_turn && is_handshake_error(payload))
+            || (!was_in_turn && (is_handshake_error(payload) || rpc_id_prefix(payload, "initialize:")))
         {
             self.push_handshake(rec);
             if let Some(path) = payload.pointer("/result/thread/path").and_then(Json::as_str)
@@ -829,15 +843,16 @@ fn log_size(path: Option<&Path>) -> u64 {
     path.and_then(|p| std::fs::metadata(p).ok()).map_or(0, |m| m.len())
 }
 
-fn initial_turns(dir: &Path) -> u64 {
+/// FIELD of DIR's `status.json`, a count, or 0.
+fn status_field(dir: &Path, field: &str) -> u64 {
     std::fs::read_to_string(dir.join("status.json"))
         .ok()
         .and_then(|text| serde_json::from_str::<Json>(&text).ok())
-        .and_then(|doc| doc.get("turns").and_then(Json::as_u64))
+        .and_then(|doc| doc.get(field).and_then(Json::as_u64))
         .unwrap_or(0)
 }
 
-fn initial_seq(dir: &Path, seq_floor: u64) -> u64 {
+pub fn initial_seq(dir: &Path, seq_floor: u64) -> u64 {
     let from_status = std::fs::read_to_string(dir.join("status.json"))
         .ok()
         .and_then(|text| serde_json::from_str::<Json>(&text).ok())
@@ -846,23 +861,30 @@ fn initial_seq(dir: &Path, seq_floor: u64) -> u64 {
             let r = doc.get("seqReserved").and_then(Json::as_u64).unwrap_or(0);
             s.max(r)
         });
-    let from_journal = journal_last_seq(&dir.join("journal.jsonl"));
+    let (from_journal, _) = journal_tip(&dir.join("journal.jsonl"));
     seq_floor.max(from_status).max(from_journal)
 }
 
-fn journal_last_seq(path: &Path) -> u64 {
-    let Ok(file) = File::open(path) else {
-        return 0;
-    };
-    let mut seq = 0u64;
-    for line in BufReader::new(file).lines().map_while(Result::ok) {
-        if let Ok(doc) = serde_json::from_str::<Json>(&line)
-            && let Some(n) = doc.get("seq").and_then(Json::as_u64)
-        {
-            seq = seq.max(n);
-        }
+/// The last seq of the journal at PATH and its prompts' last request id,
+/// 0 for none, in one read: a resumed host numbers on above both.
+pub fn journal_tip(path: &Path) -> (u64, u64) {
+    let Ok(file) = File::open(path) else { return (0, 0) };
+    let mut tip = (0, 0);
+    for doc in BufReader::new(file).lines().map_while(Result::ok).filter_map(|line| serde_json::from_str::<Json>(&line).ok()) {
+        tip.0 = tip.0.max(doc.get("seq").and_then(Json::as_u64).unwrap_or(0));
+        tip.1 = tip.1.max(doc.pointer("/in/romacsRequest").and_then(Json::as_u64).unwrap_or(0));
     }
-    seq
+    tip
+}
+
+/// Which of an agy harness's settings TEXT, an output record, sets: its mode, its
+/// other options (its model); the latest of each is kept, wherever it came.
+fn settings_of(text: &str) -> [bool; 2] {
+    if text.contains("\"sessionUpdate\":\"current_mode_update\"") { return [true, false]; }
+    let options = (text.contains("\"sessionUpdate\":\"config_option_update\"") || text.contains("\"id\":\"session/set_config_option:")).then(|| parse_field(text, "out")).flatten();
+    let ids: Vec<&str> = options.iter().filter_map(|out| out.pointer("/params/update/configOptions").or_else(|| out.pointer("/result/configOptions")))
+        .filter_map(Json::as_array).flatten().filter_map(|option| option.get("id")?.as_str()).collect();
+    [ids.contains(&"mode"), ids.iter().any(|id| *id != "mode")]
 }
 
 fn parse_field(text: &str, field: &str) -> Option<Json> {
@@ -1211,6 +1233,20 @@ mod tests {
         assert_eq!(snap2.len(), 1);
         assert_eq!(meta2["logEnd"], u2_off);
         assert_eq!(meta2["boundaryUuid"], "u-2");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_initialize_answer_is_kept_in_the_handshake_while_starting() {
+        let dir = temp_dir("initialize");
+        let mut agy = RingStore::open(&dir, None, 0, "agy".into(), "run-i".into()).unwrap();
+        keep_one(&mut agy, 1, "out", &json!({"jsonrpc": "2.0", "id": "initialize:1", "result": {}}));
+        assert_eq!(agy.status.state, HostState::Starting);
+        let seqs = |agy: &mut RingStore| replay_vec(agy, 0).iter().filter_map(|v| v["seq"].as_u64()).collect::<Vec<_>>();
+        assert_eq!(seqs(&mut agy), [1]);
+        keep_one(&mut agy, 2, "out", &json!({"jsonrpc": "2.0", "id": "session/new:2", "result": {"sessionId": "s1"}}));
+        assert_eq!(agy.status.state, HostState::Idle);
+        assert_eq!(seqs(&mut agy), [1, 2]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -239,7 +239,12 @@ the lines after it waiting."
   ;; Ended before it acknowledged, the supervisor launched for it is
   ;; no longer awaited; what follows may launch the next.
   (remhash (romacs-agent-id session) romacs-agent--launched)
-  (setf (romacs-agent-connection session) nil)
+  (let ((aborted (not (romacs-agent-caught-up session))))
+    (setf (romacs-agent-connection session) nil)
+    ;; What fails there never keeps it attached nor from attaching again.
+    (when aborted
+      (with-demoted-errors "romacs-agent: after a replay cut short: %S"
+        (romacs-agent--run-hook 'romacs-agent-replay-aborted-functions session))))
   (romacs-agent-relay-detached (romacs-agent-id session))
   ;; A run so short its supervisor left before answering the
   ;; attachment: its journal has what was not sent.

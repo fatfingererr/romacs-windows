@@ -96,6 +96,42 @@ is no input to read."
   (unless (or executing-kbd-macro (romacs--host-input-p))
     (signal 'end-of-file '("Error reading from stdin"))))
 
+(defun romacs--minibuf-shown-p (window)
+  "Whether WINDOW is live on a frame shown with all its ancestors."
+  (let* ((frame (and (window-live-p window) (window-frame window)))
+         (shown (and frame t)))
+    (while (and frame shown)
+      (setq shown (eq (frame-visible-p frame) t)
+            frame (frame-parent frame)))
+    shown))
+
+(defun romacs--minibuf-mru-window (frame)
+  "FRAME's most recently used window other than a minibuffer window."
+  (let ((best (frame-first-window frame)))
+    (dolist (window (window-list-1 best 'nomini frame))
+      (when (> (window-use-time window) (window-use-time best))
+        (setq best window)))
+    best))
+
+(defun romacs--minibuf-return-window (calling-window mini)
+  "The window read_minibuf_unwind reselects: CALLING-WINDOW while it is
+shown (MINI itself for a recursive read), else the most recently used
+window of MINI's frame while that shows. A hidden MINI frame has passed
+the selection on (`make-frame-invisible'): a shown window selected
+stays, else the first visible top-level frame's, else MINI's frame's."
+  (let ((root (window-frame mini))
+        (selected (selected-window))
+        (frames (visible-frame-list))
+        (other nil))
+    (while (and frames (not other))
+      (unless (frame-parent (car frames)) (setq other (car frames)))
+      (setq frames (cdr frames)))
+    (cond ((romacs--minibuf-shown-p calling-window) calling-window)
+          ((eq (frame-visible-p root) t) (romacs--minibuf-mru-window root))
+          ((and (romacs--minibuf-shown-p selected) (not (window-minibuffer-p selected)))
+           selected)
+          (t (romacs--minibuf-mru-window (or other root))))))
+
 (defun romacs--read-minibuf (prompt keymap initial pos histvar default inherit)
   "minibuf.c read_minibuf (minibuf.c:573) after its argument checks.
 INHERIT is INHERIT-INPUT-METHOD."
@@ -222,9 +258,9 @@ INHERIT is INHERIT-INPUT-METHOD."
       ;; restored FIRST and unconditionally: if a later step signalled, a
       ;; stale level would refuse every future prompt as recursive. Then
       ;; empty this level's buffer, give the window back its idle buffer and
-      ;; reselect the caller when it is still live (a command at the prompt
-      ;; may have deleted it; GNU's record_unwind_current_buffer likewise
-      ;; restores the buffer only if it is live).
+      ;; reselect the caller while it is live and shown (a command at the
+      ;; prompt may have deleted or hidden it; GNU's
+      ;; record_unwind_current_buffer restores the buffer only if live).
       (romacs--set-command-keys outer-keys)
       (setq current-prefix-arg outer-prefix prefix-arg nil
             minibuffer-default outer-default romacs--minibuf-level outer-level
@@ -250,8 +286,7 @@ INHERIT is INHERIT-INPUT-METHOD."
       ;; reads next grows from one line.
       (when (= romacs--minibuf-level 0)
         (romacs--resize-mini-window))
-      (when (window-live-p calling-window)
-        (select-window calling-window))
+      (select-window (romacs--minibuf-return-window calling-window mini))
       (condition-case nil (set-buffer calling-buffer) (error nil)))
     ;; minibuf.c:1077-1096: history, through GNU's own subr.el function.
     (let ((histstring (cond ((> (length val) 0) val)

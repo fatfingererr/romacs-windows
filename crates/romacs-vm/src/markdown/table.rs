@@ -17,10 +17,12 @@ pub(crate) struct Grid {
     pub natural_width: usize,
 }
 
-/// One cell: its text (tabs as spaces) and its runs, relative to it.
+/// One cell: its text (tabs as spaces), its runs, and its hideable link
+/// syntax ranges, relative to it.
 struct Cell {
     text: String,
     runs: Vec<Run>,
+    link_hide: Vec<Range<usize>>,
 }
 
 /// Borders above every element, and cells' own kinds above the row's.
@@ -29,11 +31,16 @@ const HEADER: u32 = 1;
 const INLINE: u32 = 16;
 
 /// SOURCE, a pipe table, as a grid at most WIDTH columns wide (at least
-/// 6), each character as many columns as COLUMNS says. None when SOURCE
-/// holds no table.
-pub(crate) fn grid(source: &str, width: usize, columns: &dyn Fn(char) -> usize) -> Option<Grid> {
+/// 6), each character as many columns as COLUMNS says. When
+/// DESCRIPTIVE_LINKS is true, labelled links show their label alone; KNOWN
+/// tells whether a reference label is defined outside SOURCE.
+/// None when SOURCE holds no table.
+pub(crate) fn grid(source: &str, width: usize, descriptive_links: bool, known: &dyn Fn(&str) -> bool, columns: &dyn Fn(char) -> usize) -> Option<Grid> {
     let source = &source[super::FrontMatter::read(source).end()..];
-    let rows: Vec<Vec<Cell>> = rows(source).into_iter().map(|row| row.into_iter().map(shown).collect()).collect();
+    let rows: Vec<Vec<Cell>> = rows(source, known)
+        .into_iter()
+        .map(|row| row.into_iter().map(|cell| shown(cell, descriptive_links)).collect())
+        .collect();
     if rows.is_empty() {
         return None;
     }
@@ -72,7 +79,7 @@ impl Out {
 fn draw(out: &mut Out, rows: &[Vec<Cell>], first: usize, widths: &[usize], columns: &dyn Fn(char) -> usize) {
     let cols = first..first + widths.len();
     let text_width = |s: &str| s.chars().map(columns).sum::<usize>();
-    let blank = Cell { text: String::new(), runs: Vec::new() };
+    let blank = Cell { text: String::new(), runs: Vec::new(), link_hide: Vec::new() };
     let rule = format!("+-{}-+\n", widths.iter().map(|&w| "-".repeat(w)).collect::<Vec<_>>().join("-+-"));
     out.border(&rule);
     for (r, row) in rows.iter().enumerate() {
@@ -102,17 +109,18 @@ fn draw(out: &mut Out, rows: &[Vec<Cell>], first: usize, widths: &[usize], colum
 }
 
 /// CELL as it reads rendered, its width what it shows: the marks around
-/// its inline elements (emphasis, strike, code, links) left out, as
-/// `romacs-markdown-hide-markup' hides them, and a link with a label
-/// read as that label, its destination left out.
-fn shown(cell: Cell) -> Cell {
-    let labelled = cell.runs.iter().any(|r| r.kinds.contains(&Kind::Link) && !r.kinds.iter().any(|k| matches!(k, Kind::Markup | Kind::Url)));
+/// its inline elements (emphasis, strike, code) left out, as
+/// `romacs-markdown-hide-markup' hides them, and when DESCRIPTIVE_LINKS
+/// is true, each labelled link's parser-owned syntax ranges left out.
+fn shown(cell: Cell, descriptive_links: bool) -> Cell {
     let hidden = |r: &Run| {
-        (labelled && r.kinds.contains(&Kind::Url))
-            || (r.kinds.first() == Some(&Kind::Markup)
-                && r.kinds[1..].iter().any(|k| matches!(k, Kind::Emphasis | Kind::Strong | Kind::Strike | Kind::Code | Kind::Link | Kind::Image)))
+        r.kinds.first() == Some(&Kind::Markup)
+            && matches!(r.kinds.get(1), Some(Kind::Emphasis | Kind::Strong | Kind::Strike | Kind::Code))
     };
-    let drops: Vec<Range<usize>> = cell.runs.iter().filter(|r| hidden(r)).map(|r| r.start..r.end).collect();
+    let mut drops: Vec<Range<usize>> = cell.runs.iter().filter(|r| hidden(r)).map(|r| r.start..r.end).collect();
+    if descriptive_links {
+        drops.extend(cell.link_hide.iter().cloned());
+    }
     if drops.is_empty() {
         return cell;
     }
@@ -129,7 +137,7 @@ fn shown(cell: Cell) -> Cell {
     let runs = cell.runs.into_iter().filter(|r| !hidden(r))
         .filter_map(|r| (moved[r.start] < moved[r.end]).then(|| Run { start: moved[r.start], end: moved[r.end], kinds: r.kinds }))
         .collect();
-    Cell { text, runs }
+    Cell { text, runs, link_hide: Vec::new() }
 }
 
 /// ROW's cell I, or BLANK past its end (a ragged row).
@@ -200,7 +208,7 @@ fn carry(spans: &mut Vec<Span>, runs: &[Run], piece: Range<usize>, at: usize) {
 /// no table. The source's other lines (around the table) are left out.
 pub(crate) fn align(source: &str, columns: &dyn Fn(char) -> usize) -> Option<String> {
     let source = &source[super::FrontMatter::read(source).end()..];
-    let rows = rows(source);
+    let rows = rows(source, &|_| false);
     let aligns = alignments(source)?;
     let count = rows.iter().map(Vec::len).max()?.max(aligns.len());
     let width = |s: &str| s.chars().map(columns).sum::<usize>();
@@ -248,8 +256,9 @@ fn alignments(source: &str) -> Option<Vec<pulldown_cmark::Alignment>> {
 }
 
 /// SOURCE's table rows, header first: each cell's text and inline runs.
-fn rows(source: &str) -> Vec<Vec<Cell>> {
-    let all = runs(&spans_with(source, false, &|_| false).spans);
+fn rows(source: &str, known: &dyn Fn(&str) -> bool) -> Vec<Vec<Cell>> {
+    let parsed = spans_with(source, false, known);
+    let all = runs(&parsed.spans);
     let mut rows: Vec<Vec<Cell>> = Vec::new();
     let mut in_table = false;
     for (event, range) in Parser::new_ext(source, super::spans::options()).into_offset_iter() {
@@ -259,7 +268,7 @@ fn rows(source: &str) -> Vec<Vec<Cell>> {
             Event::Start(Tag::TableHead | Tag::TableRow) if in_table => rows.push(Vec::new()),
             Event::Start(Tag::TableCell) if in_table => {
                 if let Some(row) = rows.last_mut() {
-                    row.push(cell(source, range, &all));
+                    row.push(cell(source, range, &all, &parsed.link_hide));
                 }
             }
             _ => {}
@@ -269,8 +278,8 @@ fn rows(source: &str) -> Vec<Vec<Cell>> {
 }
 
 /// The cell at RANGE of SOURCE, trimmed, with the inline kinds of ALL
-/// (the source's runs) over it.
-fn cell(source: &str, range: Range<usize>, all: &[Run]) -> Cell {
+/// (the source's runs) and link-hide spans over it.
+fn cell(source: &str, range: Range<usize>, all: &[Run], link_hide: &[Range<usize>]) -> Cell {
     let raw = &source[range.clone()];
     let lead = raw.len() - raw.trim_start().len();
     let body = (range.start + lead)..(range.start + lead + raw.trim().len());
@@ -279,5 +288,10 @@ fn cell(source: &str, range: Range<usize>, all: &[Run]) -> Cell {
         let kinds: Vec<Kind> = r.kinds.iter().copied().filter(|k| !matches!(k, Kind::Table | Kind::TableHeader)).collect();
         (!kinds.is_empty()).then(|| Run { start: r.start.max(body.start) - body.start, end: r.end.min(body.end) - body.start, kinds })
     }).collect();
-    Cell { text, runs }
+    let link_hide = link_hide
+        .iter()
+        .filter(|r| r.start < body.end && r.end > body.start)
+        .map(|r| (r.start.max(body.start) - body.start)..(r.end.min(body.end) - body.start))
+        .collect();
+    Cell { text, runs, link_hide }
 }

@@ -3,6 +3,10 @@
 //! written as `face` properties, blocks, links and code returned as Lisp
 //! values. Positions here are the buffer's; the module's are byte offsets
 //! into the region's text.
+#[path = "markdown_links.rs"]
+mod markdown_links;
+
+use markdown_links::{clipped_ranges, min_opt};
 use super::{Fault, Leaf};
 use crate::buffer::PropertyEdit;
 use crate::data;
@@ -10,14 +14,14 @@ use crate::markdown::{self, BlockKind, Kind};
 use crate::Value;
 use std::collections::HashMap;
 
-type R<T> = std::result::Result<T, Fault>;
+pub(super) type R<T> = std::result::Result<T, Fault>;
 
 /// A run of text, from one byte to another, and the kinds over it.
 type KindRun<'a> = (usize, usize, &'a [Kind]);
 
 impl Leaf<'_> {
     /// The current buffer's text from character position BEG to END.
-    fn markdown_text(&mut self, beg: i64, end: i64) -> R<String> {
+    pub(super) fn markdown_text(&mut self, beg: i64, end: i64) -> R<String> {
         let buffer = self.current_buffer()?;
         let char_offset = |p: i64| usize::try_from(p - 1).map(crate::coordinates::CharOffset).map_err(|_| Fault::Error("position out of range".into()));
         match self.vm.object_if(buffer) {
@@ -36,14 +40,12 @@ impl Leaf<'_> {
     /// `face` properties become its runs' faces, each kind's from FACES (an
     /// alist of kind symbols to faces; a kind absent or nil gets none).
     /// With FROM, the text before it is unchanged since the last call, and
-    /// only the blocks from the one before FROM's are written again. The
-    /// writes record no undo and run no hooks: the caller binds them off
-    /// (`with-silent-modifications`), else this signals. Returns (START
-    /// CHANGED . CODES): where the blocks written start, the first position
-    /// there that had another face, nil for none, and those blocks' code,
-    /// each (LANGUAGE BODY-START BODY-END GROWN-FROM), LANGUAGE a string or
-    /// nil.
-    pub(crate) fn markdown_fontify(&mut self, beg: Value, end: Value, faces: Value, from: Value) -> R<Value> {
+    /// only the blocks from the one before FROM's are written again. When
+    /// HIDE_LINKS is non-nil, also sync `invisible' `romacs-markdown-link'
+    /// on parser-owned labelled link syntax. The writes record no undo and
+    /// run no hooks: the caller binds them off (`with-silent-modifications`),
+    /// else this signals. Returns (START CHANGED . CODES).
+    pub(crate) fn markdown_fontify(&mut self, beg: Value, end: Value, faces: Value, from: Value, hide_links: Value) -> R<Value> {
         let (beg, end) = self.validate_region(beg, end)?;
         let buffer = self.markdown_silent_buffer()?;
         let text = self.markdown_text(beg, end)?;
@@ -53,7 +55,7 @@ impl Leaf<'_> {
             _ => None,
         };
         let restart = if parsed.body_start.is_none() { 0 } else { markdown::restart(&text, &parsed.tops, kept.unwrap_or(0)) };
-        let write = Write { range: restart..text.len(), kept };
+        let write = Write { range: restart..text.len(), kept, mark_links: hide_links != Value::NIL };
         let Written { start, changed, codes } = self.markdown_write_runs(&text, &parsed, write, beg, faces, buffer)?;
         let tail = self.cons(changed, codes);
         Ok(self.cons(start, tail))
@@ -84,7 +86,7 @@ impl Leaf<'_> {
         // Narrowed, only the accessible text is written.
         let write_from = byte_of_char(&text, usize::try_from((shape.begv - lo).max(0)).unwrap_or(0));
         let write_to = byte_of_char(&text, usize::try_from((shape.zv.min(hi) - lo).max(0)).unwrap_or(0));
-        let write = Write { range: write_from..write_to.max(write_from), kept: None };
+        let write = Write { range: write_from..write_to.max(write_from), kept: None, mark_links: true };
         let recoloured = recoloured_before(&parsed, &write, byte_of_char(&text, usize::try_from(beg - lo).unwrap_or(0)));
         let Written { start, changed, codes } = self.markdown_write_runs(&text, &parsed, write, lo, faces, buffer)?;
         let start = bounds_start(beg, start, changed, recoloured)?;
@@ -188,7 +190,7 @@ impl Leaf<'_> {
 
     /// The current buffer, once faces may be written to it silently: its
     /// modification hooks inhibited and its undo off, else an error.
-    fn markdown_silent_buffer(&mut self) -> R<Value> {
+    pub(super) fn markdown_silent_buffer(&mut self) -> R<Value> {
         let buffer = self.current_buffer()?;
         let inhibit = self.intern("inhibit-modification-hooks");
         if self.variable_value(inhibit)?.is_none_or(|v| v == Value::NIL) || self.vm.keeps_undo(buffer)? {
@@ -201,7 +203,7 @@ impl Leaf<'_> {
     /// bytes, where the `face` there differs, but in the part of a fence's
     /// body that is as it was (`markdown_grown`).
     fn markdown_write_runs(&mut self, text: &str, parsed: &markdown::Parsed, write: Write, base: i64, faces: Value, buffer: Value) -> R<Written> {
-        let Write { range: write, kept } = write;
+        let Write { range: write, kept, mark_links } = write;
         let runs = markdown::runs(&parsed.spans);
         let runs: Vec<KindRun<'_>> = runs
             .iter()
@@ -215,9 +217,11 @@ impl Leaf<'_> {
             .filter(|c| c.body.end > write.start && c.body.start < write.end)
             .map(|c| markdown::Code { body: c.body.start.max(write.start)..c.body.end.min(write.end), ..c.clone() })
             .collect();
+        let link_hide = if mark_links { clipped_ranges(&parsed.link_hide, &write) } else { Vec::new() };
         let mut offsets: Vec<usize> = vec![write.start, write.end];
         offsets.extend(runs.iter().flat_map(|r| [r.0, r.1]));
         offsets.extend(codes.iter().flat_map(|c| [c.body.start, c.body.end]));
+        offsets.extend(link_hide.iter().flat_map(|r| [r.start, r.end]));
         // The line the text changed from, and whether within it.
         let line = kept.map(|from| {
             let line = text[..from].rfind('\n').map_or(0, |newline| newline + 1);
@@ -238,8 +242,13 @@ impl Leaf<'_> {
         // What stays as it is, ascending and disjoint, as code bodies are.
         let held: Vec<std::ops::Range<usize>> = codes.iter().zip(&grown)
             .filter_map(|(code, grown)| grown.map(|at| code.body.start..at)).collect();
-        let changed = self.markdown_put_runs(&runs, write, &held, &table, &positions, buffer)?;
-        let changed = changed.map_or(Ok(Value::NIL), Value::integer).map_err(Fault::Error)?;
+        let face_changed = self.markdown_put_runs(&runs, write.clone(), &held, &table, &positions, buffer)?;
+        let link_changed = if mark_links {
+            self.markdown_put_link_invisibility(&link_hide, write, &positions, buffer)?
+        } else {
+            None
+        };
+        let changed = min_opt(face_changed, link_changed).map_or(Ok(Value::NIL), Value::integer).map_err(Fault::Error)?;
         Ok(Written { start, changed, codes: self.markdown_code_list(&codes, &grown, &positions)? })
     }
 
@@ -389,7 +398,7 @@ impl Leaf<'_> {
     }
 
     /// One property write that must run no Lisp: the caller inhibited it.
-    fn markdown_write(&mut self, edit: &PropertyEdit, start: Value, end: Value, buffer: Value) -> R<()> {
+    pub(super) fn markdown_write(&mut self, edit: &PropertyEdit, start: Value, end: Value, buffer: Value) -> R<()> {
         match self.property_begin(edit, start, end, buffer)? {
             super::text_properties::PropertyBegin::Done(_) => Ok(()),
             super::text_properties::PropertyBegin::Hooks { .. } => {
@@ -429,14 +438,19 @@ impl Leaf<'_> {
     /// SOURCE, a pipe table, as a grid at most WIDTH columns wide, its
     /// kinds' faces from FACES as `markdown_fontify` takes them, and
     /// characters as wide as `string-width` counts them; nil when SOURCE
-    /// holds no table. Return the grid with its natural width.
-    pub(crate) fn markdown_table_grid(&mut self, source: Value, width: Value, faces: Value) -> R<Value> {
+    /// holds no table. When LITERAL is nil, labelled links render as their
+    /// label alone. LABELS is a list of normalized reference labels defined
+    /// outside SOURCE. Return the grid with its natural width.
+    pub(crate) fn markdown_table_grid(&mut self, source: Value, width: Value, faces: Value, literal: Value, labels: Value) -> R<Value> {
         let view = self.string_view(source).map_err(|_| Fault::Wrong("stringp", source))?;
         let text: String = view.chars().filter_map(char::from_u32).collect();
         let width = width.integer_value().ok_or_else(|| Fault::Wrong("fixnump", width))?;
+        let label_set = self.markdown_label_set(labels)?;
         let rule = self.vm.width_rule().map_err(Fault::Error)?;
         let columns = |c: char| rule.width(u32::from(c));
-        let Some(grid) = markdown::grid(&text, usize::try_from(width).unwrap_or(0), &columns) else {
+        let descriptive_links = literal == Value::NIL;
+        let known = |label: &str| label_set.contains(label);
+        let Some(grid) = markdown::grid(&text, usize::try_from(width).unwrap_or(0), descriptive_links, &known, &columns) else {
             return Ok(Value::NIL);
         };
         let offsets: Vec<usize> = grid.runs.iter().flat_map(|r| [r.start, r.end]).collect();
@@ -538,6 +552,7 @@ impl Leaf<'_> {
 struct Write {
     range: std::ops::Range<usize>,
     kept: Option<usize>,
+    mark_links: bool,
 }
 
 /// What `markdown_write_runs' wrote: the position it starts at, the first
@@ -609,21 +624,21 @@ fn outside(held: &[std::ops::Range<usize>], range: std::ops::Range<usize>) -> Ve
 
 /// Byte offsets of a text, each as the position it is at: the text begins
 /// at BASE.
-struct Positions {
+pub(super) struct Positions {
     offsets: Vec<usize>,
     chars: Vec<usize>,
     base: i64,
 }
 
 impl Positions {
-    fn new(text: &str, mut offsets: Vec<usize>, base: i64) -> Positions {
+    pub(super) fn new(text: &str, mut offsets: Vec<usize>, base: i64) -> Positions {
         offsets.sort_unstable();
         offsets.dedup();
         let chars = char_offsets(text, &offsets);
         Positions { offsets, chars, base }
     }
 
-    fn number(&self, offset: usize) -> R<i64> {
+    pub(super) fn number(&self, offset: usize) -> R<i64> {
         self.at(offset)?.integer_value().ok_or_else(|| Fault::Error("romacs-markdown: lost offset".into()))
     }
 

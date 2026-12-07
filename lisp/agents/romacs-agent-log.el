@@ -31,6 +31,7 @@
 (require 'romacs-agent-log-activity)
 (require 'romacs-agent-log-attach)
 (require 'romacs-agent-composer)
+(require 'romacs-markdown)
 (require 'romacs-markdown-code)
 
 (defvar romacs-agent-ui-changed-hook)
@@ -40,20 +41,25 @@
 (declare-function romacs-agent-menu--session "romacs-agent-menu" ())
 (declare-function romacs-agent-log-source-queue "romacs-agent-log-queue" (source session))
 (declare-function romacs-agent-log-tables-refit "romacs-agent-log-tables" (&rest _))
+(declare-function romacs-agent-log-tables-refresh "romacs-agent-log-tables" ())
 (declare-function romacs-agent-log-tables--cancel "romacs-agent-log-tables" ())
+(declare-function romacs-agent-log-rounds-refresh "romacs-agent-log-rounds" ())
 
 ;;; Events
 
 (defun romacs-agent-log--on-event (session event)
   "Draw SESSION's EVENT in its chat, once: a record drawn already is not.
-Its header says what SESSION says after it, drawn or not."
+Its header says what SESSION says after it, drawn or not, but in a chat
+not filled yet while SESSION replays (`romacs-agent--replaying-p')."
   (when-let* ((buffer (gethash (romacs-agent-id session) romacs-agent-log--chats))
               ((buffer-live-p buffer)))
     (with-current-buffer buffer
       (cond (romacs-agent-log--filled (romacs-agent-log--draw-live session event))
             ;; Not drawn yet: its fill will draw this.  A copy a journal
-            ;; is replayed into names the same chat, and says nothing here.
-            ((eq romacs-agent-log--session session) (romacs-agent-log--header-show))))))
+            ;; is replayed into names the same chat, and says nothing here;
+            ;; nor a replay, whose end's batch draws headers once.
+            ((and (eq romacs-agent-log--session session) (not (romacs-agent--replaying-p session)))
+             (romacs-agent-log--header-show))))))
 
 (defun romacs-agent-log--draw-live (session event)
   "Draw SESSION's live EVENT in the current chat, once: a record drawn
@@ -683,6 +689,9 @@ On the transcript's text:
   (when romacs-agent-log--floating (setq-local buffer-read-only t))
   ;; A reply's Markdown marks read as their faces (romacs-agent-log-faces.el).
   (add-to-invisibility-spec 'romacs-markdown-markup)
+  (romacs-markdown-setup-link-display)
+  (add-hook 'romacs-markdown-link-display-hook #'romacs-agent-log-tables-refresh nil t)
+  (add-hook 'romacs-markdown-link-display-hook #'romacs-agent-log-rounds-refresh nil t)
   (setq-local romacs-agent-log--thinking-display romacs-agent-log-thinking-display
               romacs-agent-log--thinking-applied nil)
   (setq-local scroll-conservatively 101)

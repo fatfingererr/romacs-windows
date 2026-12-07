@@ -50,7 +50,6 @@
 (declare-function romacs-agent-switch "romacs-agent-switch" (&optional all))
 (declare-function romacs-agent-switch-all "romacs-agent-switch" ())
 (declare-function romacs-agent-resume-time "romacs-agent-reap" (session))
-(declare-function romacs-agent-tools--cancel-resume "romacs-agent-reap" (session &optional why))
 (declare-function romacs-agent-watch-unit "romacs-agent-watch" (session))
 (declare-function romacs-agent-watch-label "romacs-agent-watch" (unit))
 (declare-function romacs-agent-index-unloaded-sessions "romacs-agent-index" (&optional parent))
@@ -129,38 +128,6 @@ user.")
   "A session whose last turn ended since its chat was shown.")
 
 (defvar-local romacs-agent-ui--session nil)
-(defvar-local romacs-agent-ui--asks nil
-  "The chat's approval events by request id: what each asked.")
-
-(defun romacs-agent-ui--asks ()
-  "This chat's `romacs-agent-ui--asks', made when first wanted."
-  (or romacs-agent-ui--asks (setq romacs-agent-ui--asks (make-hash-table :test #'equal))))
-(defvar-local romacs-agent-ui--end nil
-  "Marker at the transcript's end; the composer follows it.")
-(defvar-local romacs-agent-ui--draft-images nil
-  "The image files of the message being written, in order.")
-(defvar-local romacs-agent-ui--messages nil
-  "An open message's id to (START . LENGTH): where its text starts and how
-much of it its deltas wrote.")
-(defvar-local romacs-agent-ui--faced nil
-  "An open message's id to how much of its text is faced as Markdown.")
-
-(defun romacs-agent-ui--faced ()
-  "This chat's `romacs-agent-ui--faced', made when first wanted."
-  (or romacs-agent-ui--faced (setq romacs-agent-ui--faced (make-hash-table :test #'equal))))
-(defvar-local romacs-agent-ui--shown 0
-  "The last journal record this buffer shows whole.")
-(defvar-local romacs-agent-ui--open nil
-  "The kind of block the transcript ends in: `text' (prose), a run's
-`thinking' or `sub' (a subagent's words), or nil.")
-(defvar-local romacs-agent-ui--history nil)
-(defvar-local romacs-agent-ui--composer nil
-  "The overlay at the composer's start: the live rule and the empty hint.")
-(defvar-local romacs-agent-ui--fitted nil
-  "The width the rules' fills last fitted.")
-(defvar-local romacs-agent-ui--staying nil
-  "Markers that stay before text the transcript's end takes, as a
-window's start does: where what an event draws starts.")
 
 ;;; What the board and the header share
 
@@ -225,9 +192,12 @@ The agent board and chat headers follow.")
     (setq romacs-agent-ui--children-timer (run-at-time 0 nil #'romacs-agent-ui--children-flush))))
 
 (defun romacs-agent-ui--children-changed (session)
-  "Make SESSION's rows again at the end of this batch of events."
-  (puthash session t romacs-agent-ui--children-changed)
-  (romacs-agent-ui--batch))
+  "Make SESSION's rows again at the end of this batch of events: not while
+it replays (`romacs-agent--replaying-p'), drawn once it catches up
+\(`romacs-agent-ui--caught-up')."
+  (unless (romacs-agent--replaying-p session)
+    (puthash session t romacs-agent-ui--children-changed)
+    (romacs-agent-ui--batch)))
 
 (defun romacs-agent-ui--children-flush ()
   (setq romacs-agent-ui--children-timer nil)
@@ -238,7 +208,6 @@ The agent board and chat headers follow.")
     ;; end runs (`romacs-agent-restored-hook'): not a turn of its loading
     ;; at a time, each redrawing every row.
     (unless romacs-agent--restoring (romacs-agent--run-hook 'romacs-agent-ui-changed-hook))))
-
 
 (defun romacs-agent-ui--flush-rows (sessions)
   "Make SESSIONS' rows again; their headers and an open actions menu
@@ -257,8 +226,10 @@ follow, and the parent of one whose state that changed, in the next batch."
         (keymap-popup--refresh keymap-popup--buffer)))))
 
 (defun romacs-agent-ui--parent-changed (session)
-  "Queue SESSION's parent, including a parent known only to the store."
-  (when-let* ((id (plist-get (romacs-agent-options session) :parent))
+  "Queue SESSION's parent, including a parent known only to the store: not
+while SESSION replays, as its catching up does (`romacs-agent-ui--caught-up')."
+  (when-let* (((not (romacs-agent--replaying-p session)))
+              (id (plist-get (romacs-agent-options session) :parent))
               (parent (romacs-agent-get id t)))
     (romacs-agent-ui--children-changed parent)))
 
@@ -629,12 +600,27 @@ whole turn, and is seen now, as opening the task's chat sees it."
 (defun romacs-agent-ui--on-event (session event)
   "Follow SESSION's EVENT in what runs under it and above it, and the
 views a changed state moves (the chat draws it, and its header, itself:
-`romacs-agent-log--on-event')."
+`romacs-agent-log--on-event').  While SESSION replays, only its workers
+are kept: its views and its parent's follow once it catches up
+\(`romacs-agent-ui--caught-up')."
   (romacs-agent-ui--see-failed-children session event)
-  (when (romacs-agent-ui--track-children session event)
-    (romacs-agent-ui--batch)))
+  (if (romacs-agent--replaying-p session)
+      (romacs-agent-ui-track-workers session event)
+    (when (romacs-agent-ui--track-children session event)
+      (romacs-agent-ui--batch))))
 
 (add-hook 'romacs-agent-event-functions #'romacs-agent-ui--on-event)
+
+(defun romacs-agent-ui--caught-up (session)
+  "SESSION's replay is over: its state is announced, its rows and its
+parent's made again, and its views drawn, once, in one batch."
+  (romacs-agent-ui--announce session)
+  (romacs-agent-ui--children-changed session)
+  (romacs-agent-ui--parent-changed session)
+  (romacs-agent-ui--batch))
+
+(add-hook 'romacs-agent-caught-up-functions #'romacs-agent-ui--caught-up)
+(add-hook 'romacs-agent-replay-aborted-functions #'romacs-agent-ui--caught-up)
 
 (defun romacs-agent-ui--reparented (session event)
   "SESSION went under another parent (EVENT, `reparented', :from the one

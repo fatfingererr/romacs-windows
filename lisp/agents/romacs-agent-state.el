@@ -286,12 +286,50 @@ through, a refusal of that login is kept no more
           (romacs-agent-harness-session session) native
           (romacs-agent-state session) 'running)
     (when (and native (not (equal native before)))
-      (condition-case err
-          (romacs-agent--put-harness-session session native)
-        (file-error (message "Could not keep the harness session for %s: %s"
-                             (romacs-agent-id session) (error-message-string err))))))
+      ;; Replayed, its segments are kept now and its manifest once caught up.
+      (if (romacs-agent--manifest-later session)
+          (romacs-agent--note-segment session native)
+        (romacs-agent--keep-harness-session session))))
   (when-let* ((mode (plist-get event :permission-mode)))
     (romacs-agent--mode-seen session mode)))
+
+(defun romacs-agent--keep-harness-session (session)
+  "Write SESSION's harness conversation and segments to its manifest; a
+failed write is said, not signalled.  Non-nil unless it failed."
+  (condition-case err
+      (progn (when-let* ((native (romacs-agent-harness-session session)))
+               (romacs-agent--put-harness-session session native))
+             t)
+    (file-error (message "Could not keep the harness session for %s: %s"
+                         (romacs-agent-id session) (error-message-string err))
+                nil)))
+
+(defvar romacs-agent--manifest-owed (make-hash-table :test #'eq :weakness 'key)
+  "The sessions whose replay put off a manifest write
+\(`romacs-agent--manifest-later').")
+
+(defun romacs-agent--manifest-later (session)
+  "Whether SESSION replays (`romacs-agent--replaying-p'): its manifest is
+then written once, as it is when its replay ends
+\(`romacs-agent--manifest-caught-up'), not a record at a time."
+  (when (romacs-agent--replaying-p session)
+    (puthash session t romacs-agent--manifest-owed)))
+
+(defun romacs-agent--manifest-caught-up (session)
+  "Write what SESSION's replay put off of its manifest, its harness
+conversation, segments and title as the replay left them; each field
+only when it changed (`romacs-agent--manifest-put').  A failed write is
+said, and owed still: written at its next catching up."
+  (when (gethash session romacs-agent--manifest-owed)
+    (let ((kept (romacs-agent--keep-harness-session session))
+          (titled (condition-case err (progn (romacs-agent--update-manifest session) t)
+                    (file-error (message "Could not update the manifest for %s: %s"
+                                         (romacs-agent-id session) (error-message-string err))
+                                nil))))
+      (when (and kept titled) (remhash session romacs-agent--manifest-owed)))))
+
+(add-hook 'romacs-agent-caught-up-functions #'romacs-agent--manifest-caught-up)
+(add-hook 'romacs-agent-replay-aborted-functions #'romacs-agent--manifest-caught-up)
 
 (defun romacs-agent--apply-selection-event (session event)
   "Apply the selection in EVENT to SESSION: another account leaves its limit."
@@ -465,7 +503,7 @@ stream's increment (`romacs-agent--increments'), which only retimes it."
     (unless (string-empty-p line)
       (setf (romacs-agent-title session) (truncate-string-to-width line 60 nil nil t)
             (romacs-agent-title-auto session) 'prompt)
-      (romacs-agent--update-manifest session))))
+      (unless (romacs-agent--manifest-later session) (romacs-agent--update-manifest session)))))
 
 (defun romacs-agent--apply-title-event (session event)
   "Apply a harness-supplied title in EVENT when SESSION's title is automatic."
@@ -478,7 +516,7 @@ stream's increment (`romacs-agent--increments'), which only retimes it."
                        (eq (romacs-agent-title-auto session) 'harness))
             (setf (romacs-agent-title session) title
                   (romacs-agent-title-auto session) 'harness)
-            (romacs-agent--update-manifest session)))))))
+            (unless (romacs-agent--manifest-later session) (romacs-agent--update-manifest session))))))))
 
 (defun romacs-agent-mark-seen (session)
   "SESSION's last turn end has been shown, in its manifest too."

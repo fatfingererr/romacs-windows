@@ -443,5 +443,163 @@ changes none need not; the text's own tick never moves."
       (should (<= tick (buffer-modified-tick)))
       (should (= (buffer-chars-modified-tick) chars)))))
 
+(defun romacs-markdown-tests--visible (beg end &optional hidden)
+  "Text of BEG..END omitting ranges whose `invisible' is in HIDDEN
+\(default `(romacs-markdown-markup romacs-markdown-link)')."
+  (let ((at beg)
+        (drop (or hidden '(romacs-markdown-markup romacs-markdown-link)))
+        (out ""))
+    (while (< at end)
+      (let ((next (next-single-property-change at 'invisible nil end)))
+        (unless (memq (get-text-property at 'invisible) drop)
+          (setq out (concat out (buffer-substring-no-properties at next))))
+        (setq at next)))
+    out))
+
+(ert-deftest romacs-markdown-link-hiding-hides-labelled-link-syntax ()
+  (romacs-markdown-tests--with
+      "See [desc](https://example.org \"title\"), [full][r], [\\*](https://esc), and [r].\n\n[r]: https://example.org\n"
+    ;; S7: face-only `romacs-markdown-fontify-region' and `romacs-markdown-string'
+    ;; do not mark `invisible' properties.
+    (should-not (text-property-not-all (point-min) (point-max) 'invisible nil))
+    (let ((s (romacs-markdown-string "[a](x)")))
+      (should-not (text-property-not-all 0 (length s) 'invisible nil s)))
+    (romacs-markdown-fontify-region (point-min) (point-max) nil t)
+    (should (equal (romacs-markdown-tests--visible (point-min) (point-max) '(romacs-markdown-link))
+                   "See desc, full, \\*, and r.\n\n[r]: https://example.org\n"))
+    (should (eq (get-text-property (save-excursion (goto-char (point-min)) (search-forward "[desc") (match-beginning 0)) 'invisible)
+                'romacs-markdown-link))
+    (should (eq (get-text-property (save-excursion (goto-char (point-min)) (search-forward "](https") (match-beginning 0)) 'invisible)
+                'romacs-markdown-link))
+    ;; Reference definition stays visible.
+    (should-not (get-text-property (save-excursion (goto-char (point-min)) (search-forward "[r]:") (match-beginning 0)) 'invisible))))
+
+(ert-deftest romacs-markdown-link-hiding-keeps-autolinks-empty-links-and-images ()
+  (romacs-markdown-tests--with
+      "Auto <https://example.org>, bare https://example.org, empty [](https://example.org), img ![alt](a.png).\n"
+    (romacs-markdown-fontify-region (point-min) (point-max) nil t)
+    (should-not (text-property-not-all (point-min) (point-max) 'invisible nil))))
+
+(ert-deftest romacs-markdown-link-hiding-keeps-adjacent-boundaries-and-custom-faces ()
+  ;; S1: `[a](x)[](y)' keeps empty link visible, both whole and streamed.
+  (with-temp-buffer
+    (insert "[a](x)[](y)")
+    (romacs-markdown-fontify-region (point-min) (point-max) nil t)
+    (should (equal (romacs-markdown-tests--visible (point-min) (point-max) '(romacs-markdown-link))
+                   "a[](y)")))
+  (with-temp-buffer
+    (let ((text "[a](x)[](y)"))
+      (dotimes (i (length text))
+        (goto-char (point-max))
+        (let ((from (point)))
+          (insert (substring text i (1+ i)))
+          (romacs-markdown-fontify-region (point-min) (point-max) (and (> i 0) from) t)))
+      (should (equal (romacs-markdown-tests--visible (point-min) (point-max)) "a[](y)"))))
+  ;; S1: custom or omitted faces do not alter parser-owned link hiding.
+  (let ((romacs-markdown-faces '((link . romacs-markdown-link) (image . romacs-markdown-link) (url . nil) (markup . nil))))
+    (with-temp-buffer
+      (insert "[a](x) ![alt](a.png) [](y)")
+      (romacs-markdown-fontify-region (point-min) (point-max) nil t)
+      (should (equal (romacs-markdown-tests--visible (point-min) (point-max) '(romacs-markdown-link))
+                     "a ![alt](a.png) [](y)")))))
+
+(ert-deftest romacs-markdown-link-hiding-overwrites-explicit-nil-invisibility ()
+  ;; S9: explicit `invisible nil' counts as visible, not foreign.
+  (with-temp-buffer
+    (insert "[a](x)")
+    (put-text-property 1 2 'invisible nil)
+    (romacs-markdown-fontify-region (point-min) (point-max) nil t)
+    (should (equal (romacs-markdown-tests--visible (point-min) (point-max)) "a"))))
+
+(ert-deftest romacs-markdown-hide-markup-clipped-ranges-keep-code-and-links ()
+  ;; S10: partial `romacs-markdown-hide-markup' never reparses a clipped slice
+  ;; as a standalone document (neither hiding fenced code nor revealing links).
+  (with-temp-buffer
+    (insert "```\n[a](x)\n```\n")
+    (romacs-markdown-fontify-region (point-min) (point-max) nil t)
+    (goto-char (point-min))
+    (search-forward "[a](x)")
+    (romacs-markdown-hide-markup (match-beginning 0) (match-end 0))
+    (should (equal (romacs-markdown-tests--visible (match-beginning 0) (match-end 0)) "[a](x)")))
+  (with-temp-buffer
+    (insert "See [a](x).")
+    (romacs-markdown-fontify-region (point-min) (point-max) nil t)
+    (goto-char (point-min))
+    (search-forward "](x)")
+    (romacs-markdown-hide-markup (match-beginning 0) (match-end 0))
+    (should (equal (romacs-markdown-tests--visible (point-min) (point-max)) "See a."))))
+
+(ert-deftest romacs-markdown-hide-markup-separates-link-and-inline-marks ()
+  (with-temp-buffer
+    (insert "# [head](https://h)\n\n**[`code`](https://c)** and [![alt](a.png)](https://i)\n\n> [a\n> b](https://q)\n")
+    (romacs-markdown-fontify-region (point-min) (point-max) nil t)
+    (cl-flet ((inv-at (needle &optional offset)
+                (save-excursion
+                  (goto-char (point-min))
+                  (search-forward needle)
+                  (get-text-property (+ (match-beginning 0) (or offset 0)) 'invisible))))
+      (should (eq (inv-at "# ") 'romacs-markdown-markup))
+      (should (eq (inv-at "[head") 'romacs-markdown-link))
+      (should-not (inv-at "head"))
+      (should (eq (inv-at "](https://h)") 'romacs-markdown-link))
+      (should (eq (inv-at "**[") 'romacs-markdown-markup))
+      (should (eq (inv-at "[`code") 'romacs-markdown-link))
+      (should (eq (inv-at "`code") 'romacs-markdown-markup))
+      (should-not (inv-at "code`"))
+      (should (eq (inv-at "](https://c)") 'romacs-markdown-link))
+      (should (eq (inv-at "[![alt") 'romacs-markdown-link))
+      (should-not (inv-at "![alt"))
+      (should-not (inv-at "](a.png)"))
+      (should (eq (inv-at "](https://i)") 'romacs-markdown-link))
+      (should-not (inv-at "> b"))
+      (should (eq (inv-at "](https://q)") 'romacs-markdown-link)))))
+
+(ert-deftest romacs-markdown-link-hiding-clears-after-edit-and-preserves-foreign ()
+  (with-temp-buffer
+    (insert "**[desc](https://example.org)**")
+    (romacs-markdown-fontify-region (point-min) (point-max) nil t)
+    (put-text-property 3 4 'invisible 'fold)
+    ;; Repeating fontify with hide preserves foreign invisibility and `romacs-markdown-markup'.
+    (let ((tick (buffer-modified-tick)))
+      (romacs-markdown-fontify-region (point-min) (point-max) nil t)
+      (should (= tick (buffer-modified-tick))))
+    (should (eq (get-text-property 1 'invisible) 'romacs-markdown-markup))
+    (should (eq (get-text-property 3 'invisible) 'fold))
+    (should (eq (get-text-property 8 'invisible) 'romacs-markdown-link))
+    ;; Deleting the label turns it into `[](https://example.org)': URL must show again.
+    (delete-region 4 8)
+    (romacs-markdown-fontify-region (point-min) (point-max) nil t)
+    (should-not (get-text-property 4 'invisible))
+    (should-not (get-text-property 5 'invisible))
+    (should (eq (get-text-property 3 'invisible) 'fold))))
+
+(ert-deftest romacs-markdown-link-hiding-preserves-multiline-destination-structure ()
+  ;; S2: multiline destinations keep both ends and internal newlines/quote prefixes.
+  (with-temp-buffer
+    (insert "[a](\n url)\n")
+    (romacs-markdown-fontify-region (point-min) (point-max) nil t)
+    (should (equal (romacs-markdown-tests--visible (point-min) (point-max)) "[a](\n url)\n")))
+  (with-temp-buffer
+    (insert "> [a](\n> url)\n")
+    (romacs-markdown-fontify-region (point-min) (point-max) nil t)
+    (should (equal (romacs-markdown-tests--visible (point-min) (point-max)) "> [a](\n> url)\n")))
+  (with-temp-buffer
+    (insert "> [a\n> b](url)\n")
+    (romacs-markdown-fontify-region (point-min) (point-max) nil t)
+    (should (equal (romacs-markdown-tests--visible (point-min) (point-max)) "> a\n> b\n"))))
+
+(ert-deftest romacs-markdown-plain-string-follows-buffer-local-link-descriptive ()
+  ;; S6: honours caller's buffer-local value and strips `romacs-markdown-link'
+  ;; in literal mode so inserting into a managed buffer stays visible.
+  (with-temp-buffer
+    (setq-local romacs-markdown-link-descriptive t)
+    (should (equal (substring-no-properties (romacs-markdown-plain-string "See **bold** [docs](https://example.org)."))
+                   "See bold docs.")))
+  (with-temp-buffer
+    (setq-local romacs-markdown-link-descriptive nil)
+    (let ((rendered (romacs-markdown-plain-string "See **bold** [docs](https://example.org).")))
+      (should (equal (substring-no-properties rendered) "See bold [docs](https://example.org)."))
+      (should-not (text-property-not-all 0 (length rendered) 'invisible nil rendered)))))
+
 (provide 'romacs-markdown-tests)
 ;;; romacs-markdown-tests.el ends here
