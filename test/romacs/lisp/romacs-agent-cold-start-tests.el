@@ -321,6 +321,10 @@ than a slice by the time its first end is."
       (unwind-protect
           (let ((romacs-agent--drain-turn 0))
             (setq session (funcall reload))
+            ;; A restore hands its tasks on at once, their replay not
+            ;; over: what it owes is not known yet, so its mark stays.
+            (romacs-agent-tools--wake-missed)
+            (should (romacs-agent--owed-p session))
             (romacs-agent-cold-tests--wait (lambda () (equal (romacs-agent-cold-tests--pending) owed)) 10 "handed on"))
         (remove-hook 'romacs-agent-caught-up-functions seen))
       ;; Attached before they were read: never all at once.
@@ -384,6 +388,8 @@ them when none is wanted; ends read at once, one wanted, keep it."
                                       :options (list :parent romacs-agent-cold-tests--parent-id)))
          (slices 0) (woken 0))
     (cl-letf (((symbol-function 'romacs-agent--marks-dir) (lambda () (expand-file-name "marks" root)))
+              ;; Its parent recorded: its ends have somewhere to go.
+              ((symbol-function 'romacs-agent--takes-ends-p) #'always)
               ((symbol-function 'romacs-agent--fold-slices)
                (lambda (&rest _) (if (= (cl-incf slices) 1) 100 (error "Journal gone"))))
               ((symbol-function 'romacs-agent-tools--wake-replayed) (lambda (_) (cl-incf woken))))

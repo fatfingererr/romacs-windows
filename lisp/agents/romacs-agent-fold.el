@@ -71,13 +71,88 @@ The code that makes or ends one updates its mark (`romacs-agent-mark').")
 
 (defun romacs-agent--marked ()
   "The ids of the sessions something waits on, as a table, from one
-listing of the marks directory."
+listing of the marks directory: each id to the kinds it is marked for."
   (let ((dir (romacs-agent--marks-dir))
         (table (make-hash-table :test #'equal)))
     (when (file-directory-p dir)
       (dolist (file (romacs-agent--mark-files dir))
-        (puthash (file-name-sans-extension file) t table)))
+        (push (intern (or (file-name-extension file) "")) (gethash (file-name-sans-extension file) table))))
     table))
+
+(defun romacs-agent--unmark (id kinds)
+  "Take the marks of KINDS off the session ID names."
+  (dolist (kind kinds) (romacs-agent-mark id kind nil)))
+
+(defun romacs-agent--prune-orphan-marks (marked)
+  "Take every mark of MARKED (`romacs-agent--marked') off the sessions
+no longer recorded, their directory or its manifest gone: none is ever
+loaded for them.  MARKED is left with the others."
+  (dolist (id (hash-table-keys marked))
+    (unless (file-readable-p (expand-file-name "manifest.json" (expand-file-name id (romacs-agent--state-root))))
+      (romacs-agent--unmark id (gethash id marked))
+      (remhash id marked))))
+
+(defun romacs-agent--kind-waits-p (kind dir manifest)
+  "Whether KIND still waits on the session recorded in DIR with MANIFEST,
+as its entry in `romacs-agent-mark-kinds' says; a kind none says of, or
+whose saying fails, waits."
+  (let ((waiting (cdr (assq kind romacs-agent-mark-kinds))))
+    (or (not waiting) (condition-case nil (funcall waiting dir manifest) (error t)))))
+
+(defun romacs-agent--heal-marks (marked dirs)
+  "MARKED (`romacs-agent--marked'), its marks on the sessions of DIRS that
+nothing waits on any more taken off, on disk too: a session left with
+none is no longer marked.  Only DIRS' marked sessions are read."
+  (dolist (dir dirs marked)
+    (let* ((id (file-name-nondirectory dir)) (kinds (gethash id marked))
+           (manifest (and kinds (romacs-agent--read-json (expand-file-name "manifest.json" dir))))
+           (stale (and (hash-table-p manifest)
+                       (cl-remove-if (lambda (kind) (romacs-agent--kind-waits-p kind dir manifest)) kinds))))
+      (when stale
+        (romacs-agent--unmark id stale)
+        (if (cl-subsetp kinds stale) (remhash id marked) (puthash id (cl-set-difference kinds stale) marked))))))
+
+(defun romacs-agent--ends-unknown-p (session)
+  "Whether SESSION's turn ends are not all known yet: still replayed
+\(`romacs-agent--replaying-p'), folded from its journal's end alone till
+its replay ends (`romacs-agent--ends-partial'), or older ones still read
+back (`romacs-agent--recovering-ends-p'): what it owes is not known."
+  (or (romacs-agent--replaying-p session) (gethash session romacs-agent--ends-partial)
+      (romacs-agent--recovering-ends-p session)))
+
+(defun romacs-agent--takes-ends-p (parent)
+  "Whether the session PARENT, an id or nil, can still be given its
+tasks' ends: recorded, and not cancelled."
+  (and parent
+       (if-let* ((loaded (gethash parent romacs-agent--sessions)))
+           (not (romacs-agent-cancelled loaded))
+         (let ((dir (expand-file-name parent (romacs-agent--state-root))))
+           (and (file-directory-p dir) (not (file-exists-p (expand-file-name "cancelled" dir))))))))
+
+(declare-function romacs-agent-store--last-seq "romacs-agent-store" (journal &optional end))
+
+(defun romacs-agent--dir-activity (dir manifest)
+  "The seq of the last activity of the session recorded in DIR, with
+MANIFEST, its own files tell: the last its `status.json' says (its turn,
+its end, its last record), else its journal's last record, and no older
+than the last its chat showed (`seenSeq'); nil when none tells."
+  (let* ((seen (gethash "seenSeq" manifest))
+         (status (romacs-agent--dir-status dir))
+         (last (if status
+                   (apply #'max (mapcar (lambda (key) (let ((seq (gethash key status))) (if (integerp seq) seq 0)))
+                                        '("turnSeq" "doneSeq" "seq")))
+                 (romacs-agent-store--last-seq (expand-file-name "journal.jsonl" dir)))))
+    (and last (max last (if (integerp seen) seen 0)))))
+
+(defun romacs-agent--dir-settled-p (dir manifest)
+  "Whether the session recorded in DIR, with MANIFEST, is settled: until
+brought back, or through its last activity (`romacs-agent--dir-activity');
+an activity none of its files tells is never taken as settled."
+  (let ((settled (gethash "settledSeq" manifest)))
+    (or (eql settled romacs-agent--inactive-settlement)
+        (and (integerp settled)
+             (when-let* ((activity (romacs-agent--dir-activity dir manifest)))
+               (>= settled activity))))))
 
 (defun romacs-agent--waits-on (dir)
   "The kinds of what waits on the session recorded in DIR, from its own
@@ -160,18 +235,20 @@ once, for `romacs-agent--to-load' to know."
 on and those whose supervisor's socket is there: every other recorded
 session stays unloaded on disk until asked for.  Else every session
 recorded (`romacs-agent--new-session-dirs').  QUICK is
-`romacs-agent--start-quick''s answer."
-  (if-let* ((since quick)
-            (marked (romacs-agent--marked)))
+`romacs-agent--start-quick''s answer.  Either way the marks of sessions
+no longer recorded are taken off first (`romacs-agent--prune-orphan-marks')."
+  (let ((marked (romacs-agent--marked)))
+    (romacs-agent--prune-orphan-marks marked)
+    (if (not quick)
+        (romacs-agent--new-session-dirs)
       (let ((dirs nil))
         ;; Every session recorded by now chosen among: a view's later look
         ;; asks only of those whose rows were written since.
-        (setq romacs-agent--rows-seen (cons romacs-agent--sessions (cdr since)))
+        (setq romacs-agent--rows-seen (cons romacs-agent--sessions (cdr quick)))
         (dolist (id (delete-dups (append (hash-table-keys marked) (romacs-agent--live-at-start))) dirs)
           (let ((dir (expand-file-name id (romacs-agent--state-root))))
             (unless (or (gethash id romacs-agent--sessions) (not (file-directory-p dir)))
-              (push dir dirs)))))
-    (romacs-agent--new-session-dirs)))
+              (push dir dirs))))))))
 
 (defun romacs-agent--recorded-since ()
   "(DIRS . FEW): the directories of the sessions recorded since this
@@ -211,13 +288,19 @@ parent) and nothing came since its state was kept, the place its records
 were found to end at, or `settled' when explicitly settled; else nil.
 Nil: none is.")
 
+(defvar romacs-agent--settled-live (make-hash-table :test #'equal)
+  "The settled sessions left unloaded whose supervisor ran when last seen,
+id to t: their harness is stopped to sleep once idle
+\(`romacs-agent-tools--reap-sweep'), never loaded for it.")
+
 (defun romacs-agent--unloaded-p (dir &optional listed marked live)
   "Whether the session recorded in DIR is left unloaded at a start: listed,
 nothing waiting on it (`romacs-agent-mark-kinds'), and either no
 supervisor's socket or its row quiet (`romacs-agent-quiet-p').  A quiet
 session whose supervisor runs attaches when first asked for or when its
 supervisor writes more (`romacs-agent--quiet-watch').  An explicitly
-settled session is left until asked for unless it has work marked.
+settled session is left until asked for unless it has work marked, a
+supervisor of its kept to be stopped once idle (`romacs-agent--settled-live').
 LISTED, MARKED and LIVE, tables of ids, answer for every session at once
 \(`romacs-agent--to-load'); without them DIR's own files are asked."
   (let* ((id (file-name-nondirectory dir))
@@ -228,7 +311,8 @@ LISTED, MARKED and LIVE, tables of ids, answer for every session at once
          (not (if marked (gethash id marked) (romacs-agent--waiting-p dir)))
          (or (not live)
              (when (and romacs-agent-quiet-p (setq quiet (funcall romacs-agent-quiet-p dir)))
-               (unless (eq quiet 'settled)
+               (if (eq quiet 'settled)
+                   (puthash id t romacs-agent--settled-live)
                  (romacs-agent--quiet-watch dir quiet))
                t)))))
 
@@ -240,7 +324,7 @@ loads, not those recorded.  FEW: DIRS are a quick start's, their rows
 asked of one at a time, never every row."
   (let* (;; Every row asked at once for many; a row each for few.
          (listed (and romacs-agent-listed-ids (not few) (> (length dirs) 64) (funcall romacs-agent-listed-ids)))
-         (marked (romacs-agent--marked))
+         (marked (romacs-agent--heal-marks (romacs-agent--marked) dirs))
          (live (romacs-agent--live-ids (mapcar #'file-name-nondirectory dirs)))
          (load (seq-remove (lambda (dir) (romacs-agent--unloaded-p dir listed marked live)) dirs)))
     load))

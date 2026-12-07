@@ -20,7 +20,7 @@ no session's records or turns seen before it are taken for its own."
   (declare (indent 0))
   `(let* ((store-root (file-name-as-directory (make-temp-file "romacs-store-" t)))
           (process-environment (cons (concat "XDG_STATE_HOME=" store-root) process-environment))
-          (romacs-agent-store--db nil) (romacs-agent-events--imported (make-hash-table :test #'equal)))
+          (romacs-agent-store--db nil) (romacs-agent-store--id-sets nil))
      (unwind-protect (progn ,@body)
        (when (cdr romacs-agent-store--db) (ignore-errors (sqlite-close (cdr romacs-agent-store--db))))
        (delete-directory store-root t))))
@@ -79,8 +79,7 @@ imported, as an earlier build left an old chat."
                      ((integerp (gethash "seq" record))))
            (romacs-agent-test--insert db id line record)))
        (sqlite-execute db "insert or replace into imported values (?, ?)" (list id (float-time)))
-       (sqlite-commit db)))
-    (remhash id romacs-agent-events--imported)))
+       (sqlite-commit db)))))
 
 (defun romacs-agent-test-import (session &optional keep)
   "Move SESSION's journal's records to the store, as an earlier build's

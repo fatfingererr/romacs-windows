@@ -55,8 +55,6 @@ result."
          (romacs-agent--sessions (make-hash-table :test #'equal))
          (dir (expand-file-name romacs-agent-tail-tests--id (romacs-agent--state-root)))
          (journal (expand-file-name "journal.jsonl" dir)))
-    ;; Its id is every test's: no other's session is taken as moved.
-    (remhash romacs-agent-tail-tests--id romacs-agent-events--imported)
     (unwind-protect
         (progn
           (make-directory dir t)
@@ -73,7 +71,6 @@ result."
           (cl-letf (((symbol-function 'romacs-agent--keep-models) #'ignore))
             (romacs-agent-restore)
             (funcall body (romacs-agent-get romacs-agent-tail-tests--id) journal)))
-      (remhash romacs-agent-tail-tests--id romacs-agent-events--imported)
       (delete-directory root t)
       (delete-directory run t))))
 

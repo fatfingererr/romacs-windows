@@ -321,12 +321,6 @@ while True:
                                         :harness 'agy :provider "agy" :cwd "/tmp/proj"
                                         :dir root :seq 9
                                         :host-socket (expand-file-name "a.sock" root)))
-
-               (romacs-agent-events--imported (let ((ht (make-hash-table :test #'equal)))
-                                                (puthash (romacs-agent-id claude) t ht)
-                                                (puthash (romacs-agent-id codex) t ht)
-                                                (puthash (romacs-agent-id agy) t ht)
-                                                ht))
                (claude-cmd (romacs-agent--host-command claude '("claude") nil nil))
                (codex-cmd (romacs-agent--host-command codex '("codex") nil nil))
                (agy-cmd (romacs-agent--host-command agy '("agy") nil nil))
@@ -587,7 +581,6 @@ while True:
    nil
    (lambda (ctx)
      (let (
-           (romacs-agent-events--imported (make-hash-table :test #'equal))
            (romacs-agent--quiet (make-hash-table :test #'equal))
            (romacs-agent--quiet-timer nil)
            (session (plist-get ctx :session))
