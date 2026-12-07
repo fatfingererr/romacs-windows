@@ -50,7 +50,7 @@ Initialized lazily by `gnosis--ensure-db' on first use.")
 (defvar gnosis-testing nil
   "Change this to non-nil when running manual tests.")
 
-(defconst gnosis-db-version 12
+(defconst gnosis-db-version 13
   "Gnosis database version.")
 
 (defvar gnosis--id-cache nil
@@ -453,7 +453,21 @@ Uses `gnosis--id-cache' for O(1) collision checking when bound."
        (tags text :not-null)]
       (:unique [name])
       (:check "exam_day > 0")
-      (:check "target_retention > 0 AND target_retention < 1")))))
+      (:check "target_retention > 0 AND target_retention < 1")))
+    (exam-nodes
+     ([(exam-id integer :not-null)
+       (node-id text :not-null)]
+      (:foreign-key [exam-id] :references exams [id] :on-delete :cascade)
+      (:unique [exam-id node-id])))
+    (thema-family
+     ([(thema-id integer :primary-key :not-null)
+       (family-key text :not-null)]
+      (:foreign-key [thema-id] :references themata [id] :on-delete :cascade)))
+    (thema-bury
+     ([(thema-id integer :primary-key :not-null)
+       (buried-day integer :not-null)]
+      (:foreign-key [thema-id] :references themata [id] :on-delete :cascade)
+      (:check "buried_day > 0")))))
 
 ;;; Table creation
 
@@ -626,7 +640,16 @@ Used for fresh databases only."
   ;; source_guid index: created by v8 migration for existing DBs,
   ;; or here for fresh DBs where the column already exists
   (gnosis-sqlite-execute db
-                         "CREATE INDEX IF NOT EXISTS idx_themata_source_guid ON themata(source_guid)"))
+                         "CREATE INDEX IF NOT EXISTS idx_themata_source_guid ON themata(source_guid)")
+  (when (gnosis-table-exists-p 'thema-family)
+    (gnosis-sqlite-execute
+     db "CREATE INDEX IF NOT EXISTS idx_thema_family_key ON thema_family(family_key)"))
+  (when (gnosis-table-exists-p 'thema-bury)
+    (gnosis-sqlite-execute
+     db "CREATE INDEX IF NOT EXISTS idx_thema_bury_day ON thema_bury(buried_day)"))
+  (when (gnosis-table-exists-p 'exam-nodes)
+    (gnosis-sqlite-execute
+     db "CREATE INDEX IF NOT EXISTS idx_exam_nodes_node ON exam_nodes(node_id)")))
 
 (defun gnosis--db-has-tables-p ()
   "Return non-nil if the database has user tables."
@@ -767,17 +790,54 @@ Existing content, schedules and study evidence are unchanged."
        db (format "CREATE TABLE exams (%s)" (gnosis-sqlite--compile-schema schema)))
       (gnosis--db-set-version 12))))
 
+(defun gnosis-db--backfill-families (db)
+  "Backfill `thema_family' in DB for unambiguous multi-card `source_guid' groups."
+  (let* ((rows (sqlite-select
+                db "SELECT id, source_guid FROM themata
+                     WHERE source_guid IS NOT NULL AND source_guid != '' AND source_guid != '\"\"'
+                       AND source_guid IN (
+                         SELECT source_guid FROM themata
+                          WHERE source_guid IS NOT NULL AND source_guid != '' AND source_guid != '\"\"'
+                          GROUP BY source_guid HAVING COUNT(*) > 1)
+                     ORDER BY id"))
+         (batch-size (max 1 (/ (gnosis-sqlite--max-variable-number db) 2))))
+    (dolist (chunk (seq-partition rows batch-size))
+      (gnosis-sqlite-execute
+       db (concat "INSERT OR IGNORE INTO thema_family (thema_id, family_key) VALUES "
+                  (mapconcat (lambda (_) "(?, ?)") chunk ", "))
+       (cl-loop for (id guid) in chunk
+                append (list id (concat "guid:" guid)))))))
+
+(defun gnosis-db--migrate-v13 ()
+  "Upgrade validated schema 12 with card families, daily buries, and exam nodes.
+Preserves all existing tables, triggers, schedules and study evidence."
+  (unless (= 12 (gnosis--db-version)) (error "Expected released schema 12"))
+  (let ((db (gnosis--ensure-db)))
+    (gnosis-db--check-schema db 12)
+    (gnosis-sqlite-with-transaction db
+      (dolist (table '(exam-nodes thema-family thema-bury))
+        (let ((schema (cadr (assq table gnosis-db--schemata))))
+          (gnosis-sqlite-execute
+           db (format "CREATE TABLE %s (%s)"
+                      (gnosis-sqlite--ident table)
+                      (gnosis-sqlite--compile-schema schema)))))
+      (gnosis--db-create-indexes db)
+      (gnosis-db--backfill-families db)
+      (gnosis--db-set-version 13))))
+
 (defun gnosis--db-run-migrations (current-version &optional no-commit)
   "Upgrade released CURRENT-VERSION to `gnosis-db-version'.
 Commit afterwards unless NO-COMMIT defers that until outer validation."
   (gnosis-sqlite-with-transaction (gnosis--ensure-db)
     (pcase current-version
       (8 (gnosis-db--migrate-v9) (gnosis-db--migrate-v10) (gnosis-db--migrate-v11)
-         (gnosis-db--migrate-v12))
-      (9 (gnosis-db--migrate-v10) (gnosis-db--migrate-v11) (gnosis-db--migrate-v12))
-      (10 (gnosis-db--migrate-v11) (gnosis-db--migrate-v12))
-      (11 (gnosis-db--migrate-v12))
-      (12 nil)
+         (gnosis-db--migrate-v12) (gnosis-db--migrate-v13))
+      (9 (gnosis-db--migrate-v10) (gnosis-db--migrate-v11)
+         (gnosis-db--migrate-v12) (gnosis-db--migrate-v13))
+      (10 (gnosis-db--migrate-v11) (gnosis-db--migrate-v12) (gnosis-db--migrate-v13))
+      (11 (gnosis-db--migrate-v12) (gnosis-db--migrate-v13))
+      (12 (gnosis-db--migrate-v13))
+      (13 nil)
       (_ (error "Unsupported Gnosis migration source %s" current-version))))
   (when (and (not no-commit) (< current-version gnosis-db-version))
     (gnosis--commit-migration current-version gnosis-db-version)))
@@ -791,7 +851,7 @@ its absence or failure does not invalidate the database upgrade."
 
 (defconst gnosis-db-min-version 8
   "Oldest supported schema: released Gnosis 0.10.6.
-Released schema 8 upgrades through schemas 9, 10 and 11 to schema 12.
+Released schema 8 upgrades through schemas 9, 10, 11 and 12 to schema 13.
 Private development schemas require a separate, verified conversion.")
 
 (defconst gnosis-db--legacy-schemata
@@ -828,11 +888,18 @@ Private development schemas require a separate, verified conversion.")
                   (memq (car entry) '(themata extras thema-tag thema-links nodes
                                      journal node-tag node-links)))
                 gnosis-db--schemata)))
-    (9 (seq-remove (lambda (entry) (memq (car entry) '(practice-encounters exams)))
+    (9 (seq-remove (lambda (entry)
+                     (memq (car entry) '(practice-encounters exams exam-nodes
+                                         thema-family thema-bury)))
                    gnosis-db--schemata))
-    ((or 10 11) (seq-remove (lambda (entry) (eq (car entry) 'exams))
+    ((or 10 11) (seq-remove (lambda (entry)
+                              (memq (car entry) '(exams exam-nodes
+                                                  thema-family thema-bury)))
                             gnosis-db--schemata))
-    (12 gnosis-db--schemata)
+    (12 (seq-remove (lambda (entry)
+                      (memq (car entry) '(exam-nodes thema-family thema-bury)))
+                    gnosis-db--schemata))
+    (13 gnosis-db--schemata)
     (_ (error "Unsupported Gnosis schema %s" version))))
 
 (defun gnosis-db--compatible-columns-p (table schema actual &optional version)
@@ -958,7 +1025,11 @@ not a general SQL equivalence test: unknown guard definitions are refused."
                    ("practice_events" "themata" "thema_id" "id")
                    ("practice_voids" "practice_events" "event_id" "event_id"))
                  (when (>= version 10)
-                   '(("practice_encounters" "practice_events" "event_id" "event_id")))))
+                   '(("practice_encounters" "practice_events" "event_id" "event_id")))
+                 (when (>= version 13)
+                   '(("thema_family" "themata" "thema_id" "id")
+                     ("thema_bury" "themata" "thema_id" "id")
+                     ("exam_nodes" "exams" "exam_id" "id")))))
       (let ((expected
              (cons (list 0 parent column parent-column "NO ACTION" "CASCADE" "NONE")
                    (when (member table '("scheduler_state" "review_events"))
@@ -1047,6 +1118,75 @@ Reject unknown versions and incomplete required schemas without migrating."
               (gnosis-db--check-integrity db))
             (gnosis--commit-migration version gnosis-db-version))
         (gnosis-db--ensure-practice-indexes db)))))
+
+;;; Card families and daily buries
+
+(defun gnosis-db-new-family-key (&optional prefix)
+  "Return a unique card-family key string with optional PREFIX."
+  (format "%s:%s" (or prefix "family")
+          (secure-hash 'sha256
+                       (gnosis-sqlite--serialize
+                        (list (current-time) (emacs-pid) (random) (user-uid))))))
+
+(defun gnosis-db-set-family (ids &optional family-key db)
+  "Associate integer thema IDS with FAMILY-KEY in DB.
+Generates a fresh key when FAMILY-KEY is nil.  Return FAMILY-KEY."
+  (when ids
+    (let ((db (or db (gnosis--ensure-db)))
+          (key (or family-key (gnosis-db-new-family-key))))
+      (unless (and (stringp key) (not (string-empty-p key)))
+        (error "Family key must be a nonempty string"))
+      (gnosis-sqlite-with-transaction db
+        (dolist (id ids)
+          (gnosis-sqlite-execute
+           db "INSERT OR REPLACE INTO thema_family (thema_id, family_key) VALUES (?, ?)"
+           (list id key))))
+      key)))
+
+(defun gnosis-db-thema-family (thema-id &optional db)
+  "Return the card-family key string for THEMA-ID in DB, or nil."
+  (caar (gnosis-sqlite-select
+         (or db (gnosis--ensure-db))
+         "SELECT family_key FROM thema_family WHERE thema_id = ?"
+         (list thema-id))))
+
+(defun gnosis-db-family-siblings (thema-id &optional db)
+  "Return sibling thema IDs sharing THEMA-ID's family key in DB."
+  (mapcar #'car
+          (gnosis-sqlite-select
+           (or db (gnosis--ensure-db))
+           "SELECT f2.thema_id FROM thema_family AS f1
+              JOIN thema_family AS f2 ON f2.family_key = f1.family_key
+             WHERE f1.thema_id = ? AND f2.thema_id != ?
+             ORDER BY f2.thema_id"
+           (list thema-id thema-id))))
+
+(defun gnosis-db-bury-thema (thema-id &optional day db)
+  "Bury THEMA-ID for logical DAY (default today) in DB.
+Non-evidence: never alters `scheduler_state' or `review_events'."
+  (let ((db (or db (gnosis--ensure-db)))
+        (day (or day (gnosis--today-int))))
+    (unless (and (integerp day) (> day 0))
+      (error "Buried day must be a positive YYYYMMDD integer"))
+    (gnosis-sqlite-execute
+     db "INSERT OR REPLACE INTO thema_bury (thema_id, buried_day) VALUES (?, ?)"
+     (list thema-id day))
+    day))
+
+(defun gnosis-db-unbury-thema (thema-id &optional db)
+  "Remove any bury record for THEMA-ID in DB."
+  (gnosis-sqlite-execute
+   (or db (gnosis--ensure-db))
+   "DELETE FROM thema_bury WHERE thema_id = ?" (list thema-id)))
+
+(defun gnosis-db-buried-p (thema-id &optional day db)
+  "Return non-nil when THEMA-ID is buried for logical DAY (default today) in DB."
+  (let ((day (or day (gnosis--today-int))))
+    (and (gnosis-sqlite-select
+          (or db (gnosis--ensure-db))
+          "SELECT 1 FROM thema_bury WHERE thema_id = ? AND buried_day = ?"
+          (list thema-id day))
+         t)))
 
 (provide 'gnosis-db)
 ;;; gnosis-db.el ends here

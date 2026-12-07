@@ -89,34 +89,71 @@ Do not filter eligibility, expand the graph, shuffle or limit membership."
      (gnosis-select 'source 'thema-links `(in dest ,(vconcat nodes)) t))))
 
 (defun gnosis-study--eligible-ids (ids rows today)
-  "Filter IDS in order using (ID SUSPENDED DUE-DAY) ROWS.
-When TODAY is non-nil, exclude rows due after that logical day."
-  (let ((eligible (make-hash-table :test #'eql)))
-    (pcase-dolist (`(,id ,suspended ,due-day) rows)
-      (when (and (equal suspended 0) (or (not today) (<= due-day today)))
-        (puthash id t eligible)))
-    (seq-filter (lambda (id) (gethash id eligible)) ids)))
+  "Filter IDS in order using scheduler/bury/family ROWS.
+Each row is (ID SUSPENDED DUE-DAY &optional BURIED-P FAMILY REVIEWED-TODAY-P).
+When TODAY is non-nil, exclude not-due items, buried items, and duplicate
+card-family siblings when `gnosis-bury-siblings' is non-nil."
+  (let ((eligible (make-hash-table :test #'eql))
+        (seen-families (make-hash-table :test #'equal)))
+    (pcase-dolist (`(,id ,suspended ,due-day . ,rest) rows)
+      (let ((buried-p (and rest (not (zerop (or (nth 0 rest) 0)))))
+            (family (nth 1 rest))
+            (fam-done (and (cddr rest) (not (zerop (or (nth 2 rest) 0))))))
+        (when (and (equal suspended 0)
+                   (or (not today)
+                       (and (<= due-day today)
+                            (not buried-p)
+                            (or (not gnosis-bury-siblings) (null family)
+                                (not fam-done)))))
+          (puthash id (or family t) eligible))))
+    (cl-loop for id in ids
+             for tag = (gethash id eligible)
+             when tag
+             unless (and today gnosis-bury-siblings (stringp tag)
+                         (gethash tag seen-families))
+             do (when (and today gnosis-bury-siblings (stringp tag))
+                  (puthash tag t seen-families))
+             and collect id)))
 
 (defun gnosis-study-topic-ids (nodes &optional due fwd back)
   "Return unique eligible themata linked to NODES.
-When DUE is non-nil, exclude not-due items.  FWD and BACK are explicit
-bounded graph depths, both defaulting to zero.  Ignore the daily new limit."
+When DUE is non-nil, exclude not-due items, cards buried for today, and
+duplicate family siblings when `gnosis-bury-siblings' is non-nil.  FWD and
+BACK are explicit bounded graph depths, both defaulting to zero.  Ignore
+the daily new limit."
   (unless (and (natnump (or fwd 0)) (natnump (or back 0)))
     (user-error "Graph depths must be nonnegative integers"))
-  (let* ((nodes (delete-dups
+  (let* ((today (and due (gnosis--today-int)))
+         (nodes (delete-dups
                  (apply #'append
                         (mapcar (lambda (id)
                                   (gnosis-collect-nodes-at-depth id fwd back))
                                 nodes))))
          (ids (gnosis-study--topic-linked-ids nodes))
+         (sql (if today
+                  (progn
+                    (cl-assert (integerp today))
+                    (format "SELECT t.id, s.suspended, s.due_day,
+                                    EXISTS (SELECT 1 FROM thema_bury b
+                                             WHERE b.thema_id = t.id AND b.buried_day = %d),
+                                    f.family_key,
+                                    EXISTS (SELECT 1 FROM thema_family f2
+                                              JOIN review_events e ON e.thema_id = f2.thema_id
+                                             WHERE f.family_key IS NOT NULL
+                                               AND f2.family_key = f.family_key
+                                               AND e.review_day = %d
+                                               AND e.event_id NOT IN (SELECT event_id FROM review_voids))
+                               FROM themata t
+                               JOIN scheduler_state s ON s.thema_id = t.id
+                               LEFT JOIN thema_family f ON f.thema_id = t.id
+                              WHERE t.id IN (%%s)"
+                            today today))
+                "SELECT t.id, s.suspended, s.due_day FROM themata t
+                  JOIN scheduler_state s ON s.thema_id = t.id
+                 WHERE t.id IN (%s)"))
          (rows (when ids
-                 (gnosis-sqlite-select-batch
-                  (gnosis--ensure-db)
-                  "SELECT t.id, s.suspended, s.due_day FROM themata t
-                    JOIN scheduler_state s ON s.thema_id = t.id
-                   WHERE t.id IN (%s)"
-                  ids))))
-    (gnosis-study--eligible-ids ids rows (and due (gnosis--today-int)))))
+                 (gnosis-sqlite-select-batch (gnosis--ensure-db) sql ids))))
+    (gnosis-study--eligible-ids ids rows today)))
 
 (defun gnosis-study-composition (ids)
   "Return counts for unique IDS as a plist.
@@ -383,6 +420,75 @@ version.  Back up Org source files and media separately."
         (sqlite-close db)))
     (message "Full database backup: %s" file)))
 
+(defface gnosis-flag-red '((t :inherit error :weight bold))
+  "Face for the red card flag badge."
+  :group 'gnosis)
+
+(defface gnosis-flag-orange '((t :inherit warning :weight bold))
+  "Face for the orange card flag badge."
+  :group 'gnosis)
+
+(defface gnosis-flag-green '((t :inherit success :weight bold))
+  "Face for the green card flag badge."
+  :group 'gnosis)
+
+(defface gnosis-flag-blue '((t :inherit link :weight bold))
+  "Face for the blue card flag badge."
+  :group 'gnosis)
+
+(defconst gnosis-study-flag-alist
+  '((red    :tag "flag_red"    :label "Red"    :face gnosis-flag-red)
+    (orange :tag "flag_orange" :label "Orange" :face gnosis-flag-orange)
+    (green  :tag "flag_green"  :label "Green"  :face gnosis-flag-green)
+    (blue   :tag "flag_blue"   :label "Blue"   :face gnosis-flag-blue))
+  "Coloured flags stored as ordinary Org-safe tags in `thema_tag'.")
+
+(defun gnosis-study-flag-tags ()
+  "Return the list of reserved tag strings used for coloured flags."
+  (mapcar (lambda (entry) (plist-get (cdr entry) :tag))
+          gnosis-study-flag-alist))
+
+(defun gnosis-study-thema-flag (id)
+  "Return the coloured flag symbol for thema ID, or nil."
+  (let ((tags (gnosis-get-tags-for-ids (list id))))
+    (car (seq-find (lambda (entry)
+                     (member (plist-get (cdr entry) :tag) tags))
+                   gnosis-study-flag-alist))))
+
+(defun gnosis-study-set-flag (id color)
+  "Set coloured flag COLOR on thema ID using reserved tags in `thema_tag'.
+COLOR is one of `red', `orange', `green', `blue', or nil to clear any
+coloured flag.  Tags remain the single storage mechanism.  Return COLOR."
+  (let* ((entry (and color (assq color gnosis-study-flag-alist)))
+         (tag (and entry (plist-get (cdr entry) :tag)))
+         (all-tags (gnosis-study-flag-tags)))
+    (when (and color (null entry))
+      (user-error "Unknown flag colour: %s" color))
+    (gnosis-modify-thema-tags (list id)
+                              (when tag (list tag))
+                              (if tag (remove tag all-tags) all-tags))
+    color))
+
+(defun gnosis-study-flag-badge (id)
+  "Return a faced badge string for thema ID's coloured flag, or empty string."
+  (if-let* ((color (gnosis-study-thema-flag id))
+            (spec (cdr (assq color gnosis-study-flag-alist))))
+      (propertize (plist-get spec :label) 'face (plist-get spec :face))
+    ""))
+
+(defun gnosis-study-prompt-flag (id)
+  "Prompt for a coloured flag on thema ID and store it as a tag."
+  (let* ((choices (append
+                   (mapcar (lambda (entry)
+                             (cons (plist-get (cdr entry) :label) (car entry)))
+                           gnosis-study-flag-alist)
+                   '(("Clear" . nil))))
+         (choice (completing-read "Flag colour: " choices nil t))
+         (color (cdr (assoc choice choices))))
+    (gnosis-study-set-flag id color)
+    (message "%s" (if color (format "Flagged %s" choice) "Cleared colour flag"))
+    color))
+
 (defun gnosis-study-flag (id &optional clear)
   "Flag thema ID with the ordinary needs_work tag, or CLEAR that flag."
   (gnosis-modify-thema-tags (list id) (unless clear '("needs_work"))
@@ -443,8 +549,13 @@ This explicitly adopts the current database for subsequent row commands."
              (let ((row (assoc id evidence)))
                (list id (vector
                          (gnosis-get 'keimenon 'themata `(= id ,id))
-                         (if (member "needs_work" (gnosis-get-tags-for-ids (list id)))
-                             (propertize "needs_work" 'face 'warning) "")
+                         (let* ((tags (gnosis-get-tags-for-ids (list id)))
+                                (parts (delq nil
+                                             (list (when (member "needs_work" tags)
+                                                     (propertize "needs_work" 'face 'warning))
+                                                   (let ((badge (gnosis-study-flag-badge id)))
+                                                     (unless (string-empty-p badge) badge))))))
+                           (string-join parts " "))
                          (cond ((not (gnosis-study-eligible-p id)) "Suspended")
                                ((zerop (gnosis-get 'reps 'scheduler-state `(= thema-id ,id))) "New")
                                ((<= (gnosis-get 'due-day 'scheduler-state `(= thema-id ,id))
@@ -535,6 +646,15 @@ With IF-AVAILABLE non-nil, do nothing when no indexed source exists."
     (gnosis-study-flag id (member "needs_work" (gnosis-get-tags-for-ids (list id))))
     (gnosis-study-refresh)))
 
+(defun gnosis-study-set-color-flag ()
+  "Set or clear a coloured flag tag for the thema at point."
+  (interactive)
+  (let* ((owner (gnosis-study--check-owner))
+         (id (or (tabulated-list-get-id) (user-error "No thema at point"))))
+    (gnosis-study-prompt-flag id)
+    (gnosis-study--check-owner owner)
+    (gnosis-study-refresh)))
+
 (defun gnosis-study-suspend ()
   "Explicitly toggle suspension of the thema at point."
   (interactive)
@@ -560,6 +680,7 @@ With IF-AVAILABLE non-nil, do nothing when no indexed source exists."
   "v" ("Visit source" gnosis-study-source)
   :group "Repair"
   "f" ("Toggle needs_work" gnosis-study-toggle-flag)
+  "F" ("Set colour flag" gnosis-study-set-color-flag)
   "s" ("Toggle suspension" gnosis-study-suspend)
   :group "Session"
   "R" ("Resume batch" gnosis-review-resume)
@@ -669,7 +790,7 @@ Do not fit parameters or claim personalized calibration from these counts."
                 "same-day policy, changed questions and prior practice; use held-out future\n"
                 "events for calibration/log loss and workload at matched retention.\n"
                 "Keep candidate predictions in shadow; no fitted parameters are promoted here.\n"
-                "There is no automatic sibling burying: source links do not identify variants.\n")
+                "Sibling burying uses explicit card families (`thema_family'), never source links.\n")
         (special-mode))
       (pop-to-buffer (current-buffer)))
     counts))
