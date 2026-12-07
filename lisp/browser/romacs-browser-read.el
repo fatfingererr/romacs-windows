@@ -186,11 +186,11 @@
     for (const group of plain ? [] : alike.values()) {
       if (group.length < 2) continue;
       const cards = cardsOf(group);
-      const apart = (labels) => {
-        const said = group.map((item, i) => context(item, cards[i], labels));
+      const apart = (labels, rows) => {
+        const said = group.map((item, i) => context(item, cards[i], labels, rows));
         return new Set(said).size > 1 ? said : null;
       };
-      const said = apart(true) || apart(false);
+      const said = apart(true, true) || apart(false, true) || apart(false, false);
       if (said) group.forEach((item, i) => { if (said[i]) item.context = said[i]; });
     }
     const counts = new Map();
@@ -249,15 +249,16 @@
       (ids ? squash(ids.split(/\\s+/).map((id) => textOf(document.getElementById(id))).join(' ')) : '') ||
       (el.tagName === 'FIELDSET' ? seen(el.querySelector(':scope > legend')) : '');
   };
-  const context = (item, card, labels) => {
+  const context = (item, card, labels, rows) => {
     if (!card) return '';
     for (let e = item.el.parentElement; labels && e; e = e === card ? null : e.parentElement) {
       const label = labelOf(e);
       if (label) return clip(label, 60);
     }
     const own = () => item.name ? squash(seen(card).replace(pattern(item.name, true, 'giu'), ' ')) : seen(card);
-    const text = firstSeen(card.querySelectorAll(HEADINGS)) || (card.matches(LINES) && own()) ||
-      firstSeen([...card.querySelectorAll('a[href]')].filter((a) => a !== item.el)) || own();
+    const row = rows && card.matches(LINES);
+    const text = firstSeen(card.querySelectorAll(HEADINGS)) || (row && own()) ||
+      firstSeen([...card.querySelectorAll('a[href]')].filter((a) => a !== item.el)) || (row ? '' : own());
     return clip(text, 60);
   };
   const bytes = (n) => n < 1000 ? `${n} B` : `${(n / 1000).toFixed(1)} kB`;
@@ -360,7 +361,10 @@
     const quoted = words.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&');
     return new RegExp(word ? `(?<![\\\\p{L}\\\\p{N}_])${quoted}(?![\\\\p{L}\\\\p{N}_])` : quoted, flags);
   };
-  const tokens = (words) => squash(words).split(' ').filter(Boolean);
+  const tokens = (words) => {
+    const seen = new Set();
+    return squash(words).split(' ').filter((w) => w && !seen.has(w.toLowerCase()) && seen.add(w.toLowerCase()));
+  };
   const near = 60;
   const sectionOf = (doc, i) => {
     let at = -1;
@@ -393,7 +397,7 @@
       .join('\\n');
     out.matchCount = found.length;
     out.next = shown.length > o.matchLimit ? shown[o.matchLimit].i : null;
-    if (some && found.length) out.matchBy = 'some';
+    if (some && found.length && found[0].n < each.length) out.matchBy = [found[0].n, each.length];
   };
   const elementMatches = (out, o, list) => {
     const each = tokens(o.find).map((w) => pattern(w, o.word, 'iu')), pool = each.length ? list : [];
@@ -618,7 +622,7 @@ where its words occur most, and :sectionBy \"words\"; else :error
 words when :word), unless :include is \"elements\": :matches, a line
 `@OFFSET [INDEX HEADING] TEXT' each of :matchLimit places from :offset
 on where they all occur near each other (where none has them all,
-those with the most of them, and :matchBy \"some\"), :matchCount in
+those with the most of them, and :matchBy [MOST ALL]), :matchCount in
 all, :next the offset of the rest or nil; unless :include is \"text\":
 the :elements whose name has them all (with its context, when the name
 has one of them), else the first :hrefLimit whose name and link have

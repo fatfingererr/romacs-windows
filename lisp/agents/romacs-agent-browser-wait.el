@@ -174,19 +174,22 @@ outline, and when it opened a DIALOG, the elements, the dialog's first."
 
 (defun romacs-agent-browser--with-read (answer read)
   "ANSWER, an object, with what READ (`romacs-browser-read''s) has but
-the head, and a note of READ's error (no section, or no read) or of a
-section it took by its words."
+the head, and notes of READ's error (no section, or no read), of a
+section it took by its words and of matches with only some of them."
   (cl-loop for (key value) on read by #'cddr
            unless (memq key '(:url :title :mutations :quiet :token :focus :dialogId :error :sectionBy :matchBy))
            do (puthash (substring (symbol-name key) 1) (if (null value) :null value) answer))
-  (when-let* ((note (cond ((equal (plist-get read :error) "no-section")
-                           "No such section, nor one with its words: the outline lists them")
-                          ((plist-get read :error))
-                          ((plist-get read :sectionBy)
-                           "No heading has that name: this is the stretch where its words occur most")
-                          ((plist-get read :matchBy)
-                           "No place has all the words near each other: these have the most of them"))))
-    (puthash "note" (string-join (delq nil (list (gethash "note" answer) note)) ". ") answer))
+  (let* ((error (plist-get read :error))
+         (most (plist-get read :matchBy))
+         (notes (delq nil (list (gethash "note" answer)
+                                (if (equal error "no-section")
+                                    "No such section, nor one with its words: the outline lists them"
+                                  error)
+                                (and (plist-get read :sectionBy)
+                                     "No heading has that name: this is the stretch where its words occur most")
+                                (and most (format "No place has all %d words near each other: these have %d of them"
+                                                  (elt most 1) (elt most 0)))))))
+    (when notes (puthash "note" (string-join notes ". ") answer)))
   answer)
 
 (defun romacs-agent-browser--late-line (label line)

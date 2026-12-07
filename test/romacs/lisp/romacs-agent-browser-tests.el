@@ -483,6 +483,7 @@ document; a fill alone says its fields changed."
                                 "<p>Richard M. Stallman wrote Emacs.</p>"
                                 "<h2>Dialects</h2><p>Scheme is a dialect. Scheme is small.</p>"
                                 "<h2>Other</h2><p>Richard, alone, and a long way after him, as far as can be, Stallman.</p>"
+                                "<p>py " (make-string 52 ?x) " documentation</p>"
                                 "<ul><li>Item 1 <button>Delete</button></li><li>Item 2 <button>Delete</button></li></ul>"
                                 "<a href=\"https://example.org/richard-stallman\">RMS</a> "
                                 "<a href=\"data:text/html," (make-string 1200 ?x) "\">blob</a>"
@@ -505,7 +506,15 @@ document; a fill alone says its fields changed."
       (let ((most (funcall snap "find" "stallman zebra" "include" "text")))
         (should (= (gethash "matchCount" most) 2))
         (should (string-match-p "\\`@[0-9]+ \\[0 Lisp\\] .*Stallman" (gethash "matches" most)))
-        (should (string-match-p "these have the most of them" (gethash "note" most))))
+        (should (equal (gethash "note" most) "No place has all 2 words near each other: these have 1 of them")))
+      (let ((both (funcall snap "section" "small scheme" "find" "dialect zebra zebra" "include" "text")))
+        (should (= (gethash "matchCount" both) 1))
+        (should (string-match-p "occur most\\. No place has all 2 words" (gethash "note" both))))
+      (should (equal (gethash "note" (funcall snap "find" "stallman stallman zebra" "include" "text"))
+                     "No place has all 2 words near each other: these have 1 of them"))
+      (let ((far (funcall snap "find" "py documentation" "include" "text")))
+        (should (= (gethash "matchCount" far) 1))
+        (should-not (gethash "note" far)))
       (should-not (gethash "note" text))
       (let ((part (funcall snap "section" "scheme")))
         (should (equal (gethash "section" part) "## Dialects"))
@@ -597,6 +606,10 @@ onclick=\"document.title = 'added %s'\">Add to cart</button></form></div>" insid
                                   "<ol><li><span>3.16</span> <span>pre-release</span> <a href=\"d16.html\">Download</a> "
                                   "<a href=\"p826.html\">PEP 826</a></li><li><span>3.15</span> <span>bugfix</span> "
                                   "<a href=\"d15.html\">Download</a> <a href=\"p790.html\">PEP 790</a></li></ol>"
+                                  "<ul><li><span>Published December 7, 2026 in Engineering and Infrastructure</span> "
+                                  "<a href=\"a.html\">Rust parser</a> <button>Bookmark</button></li>"
+                                  "<li><span>Published December 7, 2026 in Engineering and Infrastructure</span> "
+                                  "<a href=\"b.html\">Zero-copy IO</a> <button>Bookmark</button></li></ul>"
                                   "<section><h2>Deals</h2><button>Subscribe</button></section></main>"
                                   "<footer><button>Subscribe</button></footer>"))))
     (let* ((page (gethash "page" (romacs-agent-browser-tests--call #'romacs-agent-browser--open "url" (funcall url "shop.html"))))
@@ -616,6 +629,8 @@ onclick=\"document.title = 'added %s'\">Add to cart</button></form></div>" insid
       (should (string-match-p "^[0-9]+ button Subscribe (Deals)$" lines))
       (should (string-match-p "^[0-9]+ link Download (3\\.16 pre-release PEP 826) -> " lines))
       (should (string-match-p "^[0-9]+ link Download (3\\.15 bugfix PEP 790) -> " lines))
+      (should (string-match-p "^[0-9]+ button Bookmark (Rust parser)$" lines))
+      (should (string-match-p "^[0-9]+ button Bookmark (Zero-copy IO)$" lines))
       (should (string-match-p "^[0-9]+ button Run (Step 1)$" lines))
       (should (string-match-p "^[0-9]+ button Run (Step 2)$" lines))
       (should (string-match-p "^[0-9]+ button Remove (Emacs Manual)$" lines))

@@ -661,7 +661,7 @@ heading's index or name, for its section's text alone (no heading of that name: 
 most, with a note). limit: characters of text (default 7000). find: words, all of them (whole words when word is \
 true), which gives instead where the text has them near each other (@offset [section index and heading] and the \
 text around; from offset on, next where the rest start, of matchCount; where no place has them all, the places \
-with the most of them, with a note) and the elements whose name has them, else \
+with the most of them, with a note of how many) and the elements whose name has them, else \
 whose name and link; include elements or text gives only those. find with include elements is the cheapest way to \
 a link or a field. Elements are lines `REF ROLE NAME', with ` (CONTEXT)' (when others share its role and name: \
 its card's heading, row text, link or text, which find searches too when the name has one of the words), ` -> HREF', \
