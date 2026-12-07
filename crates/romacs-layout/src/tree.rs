@@ -1,7 +1,18 @@
 //! A `(tree ...)` stretch's connector as a frame carries it on its
-//! `FrameGlyph::Stretch`: the snapshot's, its colours resolved.
-use romacs_display_protocol::frame_glyphs::{TreeConnector, TreeNodeKind};
-use romacs_layout_input::{TreeConnector as Snapshot, TreeNodeKind as SnapshotNode};
+//! `FrameGlyph::Stretch`: the snapshot's, its colours resolved; and a
+//! `(space ... :rule STYLE)`'s rule.
+use romacs_display_protocol::frame_glyphs::{RuleStyle, TreeConnector, TreeNodeKind};
+use romacs_layout_input::{RuleStyle as SnapshotRule, TreeConnector as Snapshot, TreeNodeKind as SnapshotNode};
+
+/// `rule` as the frame's glyph carries it.
+pub(crate) fn rule(rule: SnapshotRule) -> RuleStyle {
+    match rule {
+        SnapshotRule::Hairline => RuleStyle::Hairline,
+        SnapshotRule::Accent => RuleStyle::Accent,
+        SnapshotRule::Double => RuleStyle::Double,
+        SnapshotRule::Dashed => RuleStyle::Dashed,
+    }
+}
 
 /// `tree` as the frame's glyph carries it.
 pub(crate) fn connector(tree: &Snapshot) -> TreeConnector {

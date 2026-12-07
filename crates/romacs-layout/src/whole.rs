@@ -243,7 +243,7 @@ pub(super) fn append_window(snapshot: &WindowSnapshot, frame: &mut FrameGlyphBuf
             continue;
         }
         while stretches.next_if(|s| s.byte < byte).is_some() {}
-        let (stretch, tree) = stretches.next_if(|s| s.byte == byte).map_or((None, None), |s| (Some(s.width), s.tree));
+        let (stretch, tree, ruled) = stretches.next_if(|s| s.byte == byte).map_or((None, None, None), |s| (Some(s.width), s.tree, s.rule));
         while images.next_if(|i| i.byte < byte).is_some() {}
         let image = images.next_if(|i| i.byte == byte).copied();
         // Past the truncation, only point's x on its line still counts.
@@ -364,7 +364,7 @@ pub(super) fn append_window(snapshot: &WindowSnapshot, frame: &mut FrameGlyphBuf
             Shown::Stretch(_) => {
                 if visible && advance_px > 0.0 {
                     frame.add_stretch(ox + x, oy + y, advance_px, height, color(snapshot.faces[index].background), id, false);
-                    if let Some(romacs_display_protocol::FrameGlyph::Stretch { tree: to, .. }) = frame.glyphs.last_mut() { *to = tree.as_ref().map(|t| Box::new(crate::tree::connector(t))); } stretch_edges(frame);
+                    if let Some(romacs_display_protocol::FrameGlyph::Stretch { tree: to, rule, .. }) = frame.glyphs.last_mut() { (*to, *rule) = (tree.as_ref().map(|t| Box::new(crate::tree::connector(t))), ruled.map(crate::tree::rule)); } stretch_edges(frame);
                 }
                 advance_px.clamp(0.0, metrics[0].2)
             }

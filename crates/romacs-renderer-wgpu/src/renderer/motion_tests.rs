@@ -1,0 +1,87 @@
+use super::*;
+use romacs_display_protocol::text_animation::{MarkStyle, SWEEP};
+
+fn overlay(kind: TextAnimationKind, moved: f64, still: bool) -> MotionOverlay {
+    MotionOverlay { kind, rect: Rect::new(10.0, 20.0, 40.0, 16.0), clip: None, cell: (8.0, 16.0), moved, still }
+}
+
+const C: [u8; 3] = [200, 100, 50];
+const A: [u8; 3] = [50, 100, 200];
+
+#[test]
+fn a_fitted_mark_keeps_its_aspect_centred_on_whole_pixels() {
+    let block = Rect::new(10.0, 20.0, 80.0, 30.0);
+    let mark = fit_mark(block, 1.5).unwrap();
+    assert_eq!(mark, Rect::new(28.0, 20.0, 45.0, 30.0), "centred: (80 - 45) / 2 past 10, rounded");
+    let narrow = fit_mark(Rect::new(0.0, 0.0, 15.0, 30.0), 1.5).unwrap();
+    assert_eq!(narrow, Rect::new(0.0, 10.0, 15.0, 10.0));
+    let edge = f32::from(MAX_TEXTURE_EDGE);
+    assert!(fit_mark(Rect::new(0.0, 0.0, 1000.0, 1000.0), 1.0).unwrap().height <= edge);
+    let wide = fit_mark(Rect::new(0.0, 0.0, 2000.0, 1000.0), 3.0).unwrap();
+    assert!(wide.width <= edge && wide.height <= edge, "a wide mark fits a mask too: {wide:?}");
+    assert!(fit_mark(Rect::new(0.0, 0.0, 0.0, 30.0), 1.0).is_none());
+}
+
+#[test]
+fn device_rects_land_on_whole_pixels_at_any_scale() {
+    let r = device_rect(Rect::new(10.3, 20.6, 40.0, 16.0), (1.0, 2.0), 1.5);
+    for v in [r.x, r.y, r.width, r.height] {
+        assert!((v - v.round()).abs() < 1e-6, "{v}");
+    }
+}
+
+#[test]
+fn a_spinning_mark_narrows_but_never_vanishes() {
+    let kind = |style| TextAnimationKind::Mark { style, epoch: 1, colour: C, accent: A };
+    let edge_on = romacs_display_protocol::text_animation::MARK_PERIOD / 4.0;
+    let width = |paint: &OverlayPaint| {
+        let xs: Vec<f32> = paint.mark.iter().map(|v| v.position[0]).collect();
+        xs.iter().copied().fold(f32::MIN, f32::max) - xs.iter().copied().fold(f32::MAX, f32::min)
+    };
+    let face = overlay_paint(&overlay(kind(MarkStyle::Spin), 0.0, false), (0.0, 0.0), 1.0);
+    let turned = overlay_paint(&overlay(kind(MarkStyle::Spin), edge_on, false), (0.0, 0.0), 1.0);
+    if face.mask.is_none() {
+        return; // no compiled-in outline
+    }
+    assert!(width(&turned) < width(&face) / 4.0);
+    assert!(width(&turned) >= 1.0);
+    assert_eq!(face.mask, turned.mask, "the same mask, foreshortened");
+    let still = overlay_paint(&overlay(kind(MarkStyle::Glitch), 3.0, true), (0.0, 0.0), 1.0);
+    assert_eq!(still.mark.len(), 6, "a still mark is one plain tile");
+}
+
+#[test]
+fn a_sweep_lights_its_rule_then_settles_to_the_rule_alone() {
+    let kind = TextAnimationKind::RuleSweep { epoch: 1, colour: C, accent: A, looping: false };
+    let moving = overlay_paint(&overlay(kind.clone(), SWEEP / 2.0, false), (0.0, 0.0), 1.0);
+    let settled = overlay_paint(&overlay(kind.clone(), SWEEP + 0.1, false), (0.0, 0.0), 1.0);
+    let still = overlay_paint(&overlay(kind, SWEEP / 2.0, true), (0.0, 0.0), 1.0);
+    assert!(moving.rects.len() > 1);
+    assert_eq!(settled.rects.len(), 1);
+    assert_eq!(settled.rects, still.rects);
+    let (rule, _) = settled.rects[0];
+    assert_eq!(rule, Rect::new(10.0, 28.0, 40.0, 1.0), "a hairline on the first row's middle");
+    assert!(moving.rects.iter().all(|(r, _)| r.x >= 10.0 && r.right() <= 50.0));
+}
+
+#[test]
+fn a_flash_fades_to_nothing_and_a_still_beacon_is_one_dot() {
+    let flash = TextAnimationKind::Flash { epoch: 1, colour: C, duration_ms: 240 };
+    let start = overlay_paint(&overlay(flash.clone(), 0.0, false), (0.0, 0.0), 1.0);
+    assert!((start.boxes[0].2.a - 0.30).abs() < 1e-6);
+    assert!(overlay_paint(&overlay(flash, 0.3, false), (0.0, 0.0), 1.0).is_empty());
+    let beacon = TextAnimationKind::Beacon { epoch: 1, colour: C };
+    let still = overlay_paint(&overlay(beacon.clone(), 1.1, true), (0.0, 0.0), 1.0);
+    let breathing = overlay_paint(&overlay(beacon, 1.1, false), (0.0, 0.0), 1.0);
+    assert_eq!(still.boxes.len(), 1);
+    assert_eq!(breathing.boxes.len(), 2);
+    assert!(breathing.boxes[0].0.width > breathing.boxes[1].0.width, "the halo is past the dot");
+}
+
+#[test]
+fn overlay_scissors_cut_to_both_clips_or_drop_an_empty_one() {
+    assert_eq!(overlay_cut(None, None, 1.0, (100, 100)), Cut::Whole);
+    let a = Rect::new(0.0, 0.0, 50.0, 50.0);
+    assert!(matches!(overlay_cut(Some(a), Some(Rect::new(10.0, 10.0, 100.0, 10.0)), 2.0, (200, 200)), Cut::To(_)));
+    assert_eq!(overlay_cut(Some(a), Some(Rect::new(60.0, 0.0, 10.0, 10.0)), 1.0, (100, 100)), Cut::Away);
+}

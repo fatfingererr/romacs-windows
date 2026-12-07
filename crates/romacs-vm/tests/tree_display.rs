@@ -2,7 +2,8 @@
 //! on a window-system frame its text is one placeholder stretch carrying
 //! the connector, its faces' foregrounds resolved in the window, an
 //! overlay's spec over the text's; with no window system the text shows.
-use romacs_layout_input::{Stretch, StretchWidth, TreeConnector, TreeNodeKind};
+//! A `(space ... :rule STYLE)` is a stretch of its own width carrying its rule.
+use romacs_layout_input::{RuleStyle, Stretch, StretchWidth, TreeConnector, TreeNodeKind};
 use romacs_vm::Vm;
 
 struct Display;
@@ -48,7 +49,7 @@ fn a_tree_spec_is_a_stretch_carrying_its_connector() {
     let default = stretches[0].tree.map(|t| t.active_color);
     assert_eq!(stretches, vec![Stretch { byte: 0, width: StretchWidth::Width { width: 30, zero_ok: false }, tree: Some(TreeConnector {
         step_px: 12, lane: 1, parent: Some(0), cont: true, child: false, rails: 0b101, active_rails: 0, active_branch: false,
-        node: TreeNodeKind::Ring, rail_color: [0x10, 0x20, 0x30], active_color: default.unwrap_or_default(), node_color: [0xa0, 0xb0, 0xc0] }) }]);
+        node: TreeNodeKind::Ring, rail_color: [0x10, 0x20, 0x30], active_color: default.unwrap_or_default(), node_color: [0xa0, 0xb0, 0xc0] }), rule: None }]);
 }
 
 #[test]
@@ -72,4 +73,30 @@ fn without_a_window_system_the_text_shows() {
     let snapshot = vm.display_snapshot(640, 480).unwrap();
     assert!(snapshot.text.utf8.starts_with("├─○x"), "{:?}", snapshot.text.utf8);
     assert!(snapshot.stretches.is_empty());
+}
+
+#[test]
+fn a_ruled_space_is_a_stretch_carrying_its_rule() {
+    let mut vm = gui();
+    vm.eval_source(r#"(with-current-buffer (window-buffer (selected-window))
+      (insert (propertize " " 'display '(space :width 4 :rule hairline)) "a"
+              (propertize " " 'display '(space :align-to 30 :rule double)) "b"
+              (propertize " " 'display '(space :width 2 :rule t)) "c"
+              (propertize " " 'display '(space :width 2 :rule dashed))
+              (propertize " " 'display '(space :width 2 :rule accent))
+              (propertize " " 'display '(space :width 2 :rule bogus))
+              (propertize " " 'display '(space :width 2)) "\n"))"#).unwrap();
+    let (_, stretches) = stretches(&mut vm);
+    let rules: Vec<_> = stretches.iter().map(|s| (s.width, s.rule)).collect();
+    let cols = |n: i64| StretchWidth::Width { width: n * 10, zero_ok: true };
+    assert_eq!(rules, vec![
+        (cols(4), Some(RuleStyle::Hairline)),
+        (StretchWidth::AlignTo(300), Some(RuleStyle::Double)),
+        (cols(2), Some(RuleStyle::Hairline)),
+        (cols(2), Some(RuleStyle::Dashed)),
+        (cols(2), Some(RuleStyle::Accent)),
+        (cols(2), None),
+        (cols(2), None),
+    ]);
+    assert!(stretches.iter().all(|s| s.tree.is_none()));
 }

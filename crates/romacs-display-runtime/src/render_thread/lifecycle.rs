@@ -383,7 +383,7 @@ impl RenderApp {
         // while work is pending so decoded image metadata and pixels become visible.
         self.process_pending_images();
 
-        self.update_busy_toast(now);
+        self.update_overlay_motion(now);
         self.frame_windows.mark_active_top_level_visuals_dirty();
 
         // Stage 2 of the frame scheduling plan: legacy activity latches are

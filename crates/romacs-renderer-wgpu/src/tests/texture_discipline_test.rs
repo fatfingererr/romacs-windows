@@ -72,9 +72,10 @@ fn allowlist() -> BTreeMap<&'static str, &'static str> {
              accounting and the cache's own LRU.",
         ),
         (
-            "src/renderer/busy_logo.rs",
-            "Renderer-owned busy masks at their device-pixel size, bounded \
-             by MASK_SLOTS and MAX_TEXTURE_EDGE, independent of document images.",
+            "src/renderer/svg_mask.rs",
+            "Renderer-owned mark masks (the busy mark's and the text \
+             animations') at their device-pixel size, bounded by MASK_SLOTS \
+             and MAX_TEXTURE_EDGE, independent of document images.",
         ),
         (
             "src/video_cache.rs",

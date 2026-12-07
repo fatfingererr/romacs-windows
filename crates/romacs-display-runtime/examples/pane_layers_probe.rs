@@ -108,7 +108,7 @@ fn working(frame: &FrameGlyphBuffer, still: bool) -> TextAnimation {
         _ => None,
     }).fold(f32::INFINITY, f32::min);
     let kind = TextAnimationKind::Working { work: romacs_logo::working::Work::Running, beats: 0, epoch: 1, colour: [0x7a, 0xa2, 0xf7], bead: [0xff; 3] };
-    TextAnimation { window: OWN, top: 0, cols: COLS, rows: 1, anchor: None, rise: Some((top, frame.char_height)), fps: 30, moving: !still, still: false, kind }
+    TextAnimation { window: OWN, top: 0, cols: COLS, rows: 1, anchor: None, rise: Some((top, frame.char_height)), row_byte: None, fps: 30, moving: !still, still: false, kind }
 }
 
 /// One window, the pane's box, showing TEXT with point at its start.

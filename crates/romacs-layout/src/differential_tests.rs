@@ -133,7 +133,7 @@ fn snapshot(rng: &mut Rng, id: u64) -> WindowSnapshot {
     for &byte in &spaces {
         match rng.below(12) {
             0 => stretches.push(Stretch { byte, width: *rng.pick(&[StretchWidth::Width { width: 30, zero_ok: false }, StretchWidth::Width { width: 0, zero_ok: true },
-                StretchWidth::AlignTo(200), StretchWidth::AlignTo(10), StretchWidth::Width { width: 900, zero_ok: true }]), tree: rng.chance(50).then(|| tree(rng)) }),
+                StretchWidth::AlignTo(200), StretchWidth::AlignTo(10), StretchWidth::Width { width: 900, zero_ok: true }]), tree: rng.chance(50).then(|| tree(rng)), rule: None }),
             1 => images.push(InlineImage { byte, image: 1 + small(rng.below(2)), surface: 0, width: 40, ascent: *rng.pick(&[10, 30, 50]), descent: 4, body_x: 1, body_y: 1,
                 source: (0, 0, 38, 30), full: (38, 30), relief: *rng.pick(&[0, 0, 2, -1]), relief_background: None }),
             _ => {}
@@ -603,7 +603,7 @@ fn a_changed_tree_alone_paints_the_new_connector() {
             romacs_display_protocol::FrameGlyph::Stretch { tree: Some(tree), .. } => Some(**tree), _ => None }).collect()
     };
     for lit in [0, 0b1, 0] {
-        window.stretches = vec![Stretch { byte: 0, width, tree: Some(row(lit)) }, Stretch { byte: 5, width, tree: Some(row(0)) }];
+        window.stretches = vec![Stretch { byte: 0, width, tree: Some(row(lit)), rule: None }, Stretch { byte: 5, width, tree: Some(row(0)), rule: None }];
         both(&mut engine, &frame(vec![window.clone()]), 1);
         let trees = drawn(&mut engine, &window);
         assert_eq!(trees.len(), 2, "{trees:?}");
@@ -640,7 +640,7 @@ fn a_tree_connector_survives_vscroll_on_a_tall_row() {
         step_px: 12, lane: 1, parent: Some(0), cont: true, child: true, rails: 1, active_rails: 0,
         active_branch: false, node: TreeNodeKind::Ring, rail_color: [90; 3], active_color: [20, 90, 200], node_color: [90; 3],
     };
-    window.stretches = vec![Stretch { byte: 0, width: StretchWidth::Width { width: 30, zero_ok: false }, tree: Some(tree) }];
+    window.stretches = vec![Stretch { byte: 0, width: StretchWidth::Width { width: 30, zero_ok: false }, tree: Some(tree), rule: None }];
     // Unscrolled: connector spans full tall row up to row 2.
     window.vscroll_px = 0;
     both(&mut engine, &frame(vec![window.clone()]), 1);

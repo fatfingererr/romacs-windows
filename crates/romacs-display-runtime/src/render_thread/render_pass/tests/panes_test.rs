@@ -253,7 +253,7 @@ fn tearing_the_panes_down_gives_back_their_animation_scenes() {
     let root = root(false);
     let mut picture = picture(false);
     let kind = TextAnimationKind::Logo { cell_aspect: 0.5, epoch: 1, colours: LogoColours::default() };
-    picture.animations = vec![((1 << 32) | WINDOW, TextAnimation { window: WINDOW, top: 0, cols: 4, rows: 2, anchor: None, rise: None, fps: 25, moving: true, still: false, kind })];
+    picture.animations = vec![((1 << 32) | WINDOW, TextAnimation { window: WINDOW, top: 0, cols: 4, rows: 2, anchor: None, rise: None, row_byte: None, fps: 25, moving: true, still: false, kind })];
     shown(&mut render, &root, picture);
     for shown in render.compositor.pane_layers.shown_all_mut() {
         shown.animations.prepare_scenes(&shown.frame, true, &mut renderer);

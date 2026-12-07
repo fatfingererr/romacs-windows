@@ -456,10 +456,10 @@ fn emit(frame: &mut FrameGlyphBuffer, ops: &[Op], (ex, ey): (f32, f32), slots: &
                     if *dy != 0.0 { *y += dy; *baseline += dy; }
                 }
             }
-            Op::Stretch { x, y, dy, width, height, fill: colour, ink, edges, tree: drawn } => {
+            Op::Stretch { x, y, dy, width, height, fill: colour, ink, edges, tree: drawn, rule: ruled } => {
                 frame.add_stretch(ex + x, ey + y, *width, *height, fill(*colour), ids.of(*ink, slots), false);
-                if let Some(FrameGlyph::Stretch { y, box_vertical_edges, tree, .. }) = frame.glyphs.last_mut() {
-                    (*box_vertical_edges, *tree) = (*edges, drawn.clone());
+                if let Some(FrameGlyph::Stretch { y, box_vertical_edges, tree, rule, .. }) = frame.glyphs.last_mut() {
+                    (*box_vertical_edges, *tree, *rule) = (*edges, drawn.clone(), *ruled);
                     if *dy != 0.0 { *y += dy; }
                 }
             }

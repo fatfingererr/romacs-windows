@@ -3,9 +3,12 @@
 //! Manages child frames (posframe, which-key-posframe, etc.) as floating
 //! overlays composited on top of the parent frame within a single winit window.
 //!
-//! A child frame is drawn whole, in place and opaque from the frame it
-//! arrives on, and is gone on the frame after its removal; a layer's glow
-//! too shows whole on its first frame.
+//! A child frame is drawn whole and in place from the frame it arrives on,
+//! easing in from transparent and a few pixels below where motion is
+//! allowed (`reveal`), and is gone on the frame after its removal; a
+//! layer's glow too shows whole on its first frame.
+
+mod reveal;
 
 use std::collections::HashMap;
 
@@ -30,6 +33,8 @@ pub(crate) struct ChildFrameEntry {
     /// Unique per-install stamp; the face aggregation signature uses it to
     /// detect that this entry's frame payload was replaced.
     pub ingest_seq: u64,
+    /// How far its first appearance has eased in.
+    pub reveal: reveal::Reveal,
 }
 
 /// Manages all child frames for the render thread.
@@ -40,6 +45,8 @@ pub(crate) struct ChildFrameManager {
     /// Monotonic counter incremented once per render-loop wake
     frame_counter: u64,
     root: Option<PresentedFramePlacement>,
+    /// Whether a frame appearing anew reveals (`reveal`).
+    motion: bool,
 }
 
 impl ChildFrameManager {
@@ -49,6 +56,7 @@ impl ChildFrameManager {
             render_order: Vec::new(),
             frame_counter: 0,
             root: None,
+            motion: false,
         }
     }
 
@@ -124,10 +132,7 @@ impl ChildFrameManager {
             "child_frame_lifecycle: render_thread_child_buffer"
         );
 
-        let applied_frame_alpha = self
-            .frames
-            .get(&frame_id.get())
-            .map_or(1.0, |entry| entry.applied_frame_alpha);
+        let (applied_frame_alpha, reveal) = self.carried(frame_id.get());
         self.frames.insert(
             frame_id.get(),
             ChildFrameEntry {
@@ -140,6 +145,7 @@ impl ChildFrameManager {
                 z_path: placed.z_path().to_vec(),
                 last_updated: self.frame_counter,
                 ingest_seq: super::frame_state::next_scene_generation(),
+                reveal,
             },
         );
 

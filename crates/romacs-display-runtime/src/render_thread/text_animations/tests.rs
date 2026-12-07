@@ -2,7 +2,7 @@ use super::*;
 use romacs_display_protocol::text_animation::TextAnimationKind;
 
 fn logo(moving: bool, epoch: u64) -> TextAnimation {
-    TextAnimation { window: 1, top: 0, cols: 10, rows: 4, anchor: None, rise: None, fps: 25, moving, still: false,
+    TextAnimation { window: 1, top: 0, cols: 10, rows: 4, anchor: None, rise: None, row_byte: None, fps: 25, moving, still: false,
                     kind: TextAnimationKind::Logo { cell_aspect: 0.5, epoch, colours: Default::default() } }
 }
 
@@ -57,7 +57,7 @@ fn an_animated_frame_promises_no_layout_identity() {
 }
 
 fn thread(work: romacs_logo::working::Work, epoch: u64) -> TextAnimation {
-    TextAnimation { window: 1, top: 0, cols: 12, rows: 1, anchor: Some(0), rise: None, fps: 30, moving: true, still: false,
+    TextAnimation { window: 1, top: 0, cols: 12, rows: 1, anchor: Some(0), rise: None, row_byte: None, fps: 30, moving: true, still: false,
                     kind: TextAnimationKind::Working { work, beats: 0, epoch, colour: [0xd4, 0x8a, 0x20], bead: [0xff; 3] } }
 }
 
@@ -124,4 +124,107 @@ fn a_thread_is_placed_on_its_laid_row_and_never_over_other_text() {
     // Motion off: the still frame shows alone.
     let still = TextAnimation { still: true, ..placed };
     assert_eq!(located(&frame, &still), None);
+}
+
+fn overlaid(window: u64, kind: TextAnimationKind) -> TextAnimation {
+    TextAnimation { window, top: 0, cols: 2, rows: 1, anchor: Some(3), rise: Some((100.0, 16.0)), row_byte: Some(3), fps: 30,
+                    moving: true, still: false, kind }
+}
+
+/// Window WINDOW's text "ab R cd" on a row at Y 100, its bytes from its row's start.
+fn window_text(window: u64) -> FrameGlyphBuffer {
+    use romacs_display_protocol::face::BoxVerticalEdges;
+    use romacs_display_protocol::frame_glyphs::GlyphRowRole;
+    use romacs_display_protocol::types::{DisplayWindowId, FaceId};
+    let mut frame = FrameGlyphBuffer::new();
+    frame.char_width = 8.0;
+    frame.set_draw_context(DisplayWindowId::new(window.try_into().unwrap()), GlyphRowRole::Text, None);
+    for (c, ch) in (0u16..).zip("ab R cd".chars()) {
+        frame.add_char_on_row(ch, (f32::from(c) * 8.0, 100.0, 3), (8.0, 16.0, 12.0), FaceId::new(0), BoxVerticalEdges::Both);
+        if let Some(FrameGlyph::Char { byte, .. }) = frame.glyphs.last_mut() { *byte = Some(u32::from(c)); }
+    }
+    frame
+}
+
+fn chars(frame: &FrameGlyphBuffer) -> String {
+    frame.glyphs.iter().filter_map(|g| match g { FrameGlyph::Char { char, .. } => Some(*char), _ => None }).collect()
+}
+
+#[test]
+fn a_settled_one_shot_stops_asking_for_frames() {
+    let mut animations = TextAnimations::default();
+    let start = Instant::now();
+    let flash = TextAnimationKind::Flash { epoch: 1, colour: [255; 3], duration_ms: 100 };
+    animations.replace(vec![(1, overlaid(1, flash))]);
+    animations.tick(start);
+    let mut now = start;
+    for _ in 0..20 {
+        now += Duration::from_millis(17);
+        animations.tick(now);
+    }
+    assert!(animations.running[&1].moved >= 0.1);
+    assert_eq!(animations.deadline(now), None, "settled: no more frames");
+    assert!(!animations.tick(now + Duration::from_secs(1)));
+}
+
+#[test]
+fn a_glitching_mark_sleeps_through_its_hold() {
+    use romacs_display_protocol::text_animation::MarkStyle;
+    let mut animations = TextAnimations::default();
+    let start = Instant::now();
+    let mark = TextAnimationKind::Mark { style: MarkStyle::Glitch, epoch: 1, colour: [255; 3], accent: [0; 3] };
+    animations.replace(vec![(1, overlaid(1, mark))]);
+    animations.tick(start);
+    let next = animations.deadline(start).unwrap();
+    assert!(next - start > Duration::from_millis(100), "a calm hold is one wait, not a frame each 16 ms");
+}
+
+#[test]
+fn an_overlay_is_painted_over_its_anchor_and_covers_its_block() {
+    use romacs_display_protocol::text_animation::MarkStyle;
+    let mut animations = TextAnimations::default();
+    let mark = TextAnimationKind::Mark { style: MarkStyle::Fade, epoch: 1, colour: [255; 3], accent: [0; 3] };
+    animations.replace(vec![(1, overlaid(1, mark))]);
+    let mut frame = window_text(1);
+    animations.paint(&mut frame);
+    assert!(frame.motion_overlays.is_empty(), "no GPU: its text shows");
+    assert_eq!(chars(&frame), "ab R cd");
+    animations.dynamic = true;
+    animations.paint(&mut frame);
+    assert_eq!(frame.motion_overlays.len(), 1);
+    let rect = frame.motion_overlays[0].rect;
+    assert_eq!((rect.x, rect.y, rect.width, rect.height), (24.0, 100.0, 16.0, 16.0));
+    assert!(!chars(&frame).contains('R'), "the block's text is taken out under the mark");
+    assert_eq!(animations.drawn(1), Some(Drawn::Overlay(kurbo::Rect::new(24.0, 100.0, 40.0, 116.0))));
+}
+
+#[test]
+fn a_child_frame_is_painted_on_a_copy_and_the_root_skips_its_window() {
+    let mut animations = TextAnimations { dynamic: true, ..Default::default() };
+    animations.replace(vec![(1, overlaid(2, TextAnimationKind::Beacon { epoch: 1, colour: [255; 3] }))]);
+    let mut root = window_text(1);
+    animations.paint(&mut root);
+    assert!(root.motion_overlays.is_empty(), "the root does not show window 2");
+    assert_eq!(animations.painted_child(&root), None);
+    let child = window_text(2);
+    let painted = animations.painted_child(&child).expect("the child shows window 2");
+    assert_eq!(painted.motion_overlays.len(), 1);
+    assert!(child.motion_overlays.is_empty(), "the retained child is untouched");
+}
+
+#[test]
+fn a_halted_overlay_shows_its_still_form() {
+    let mut animations = TextAnimations { dynamic: true, ..Default::default() };
+    let flash = TextAnimationKind::Flash { epoch: 1, colour: [255; 3], duration_ms: 240 };
+    animations.replace(vec![(1, overlaid(1, flash))]);
+    let start = Instant::now();
+    animations.tick(start);
+    animations.tick(start + Duration::from_millis(50));
+    let mut frame = window_text(1);
+    animations.paint(&mut frame);
+    assert!(!frame.motion_overlays[0].still, "mid-flash, moving");
+    animations.focus(false);
+    let mut frame = window_text(1);
+    animations.paint(&mut frame);
+    assert!(frame.motion_overlays[0].still, "unfocused: its still form, not a frozen wash");
 }
