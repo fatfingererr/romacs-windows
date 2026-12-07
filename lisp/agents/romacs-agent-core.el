@@ -490,6 +490,22 @@ harness's own).  A plan presented or a question is the user's to answer."
 its replay over.  A copy drawn again, or a replay, answers nothing."
   (and (eq (romacs-agent-loaded (romacs-agent-id session)) session) (romacs-agent-caught-up session)))
 
+(defun romacs-agent--replaying-p (session)
+  "Whether SESSION's supervisor is still replaying it records already
+journaled: attached, its replay not yet acknowledged.  What answers only
+live records (a redraw, a parent's wake, a manifest write) waits for its
+end, `romacs-agent-caught-up-functions', and is done once then."
+  (and (process-live-p (romacs-agent-connection session)) (not (romacs-agent-caught-up session))))
+
+(defvar romacs-agent--recovering-ends (make-hash-table :test #'eq :weakness 'key)
+  "Sessions whose older turn ends owed their parent are still being read
+back from their journal (`romacs-agent--recover-owed-ends').")
+
+(defun romacs-agent--recovering-ends-p (session)
+  "Whether SESSION's older owed turn ends are still being read back: its
+ends wait to go to its parent till they are all there, in order."
+  (and (gethash session romacs-agent--recovering-ends) t))
+
 ;;;###autoload
 (progn
   (defun romacs-agent--state-root ()
@@ -699,6 +715,11 @@ launch itself."
 (defvar romacs-agent-caught-up-functions nil
   "Functions of a session whose journal's replay is over: what its records
 say is all there, what comes now is live.")
+
+(defvar romacs-agent-replay-aborted-functions nil
+  "Functions of a session whose attachment ended before its replay was
+over: what its replay put off for its catching up is done now, with what
+it folded, as no catching up may come.")
 
 (provide 'romacs-agent-core)
 ;;; romacs-agent-core.el ends here

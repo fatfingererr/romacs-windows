@@ -74,8 +74,8 @@ parent's harness takes them in order."
 (defun romacs-agent-tools--owed-paid (session)
   "SESSION's `owed' mark goes once none of its ends is still to be given
 to its parent (`romacs-agent-tools--hand-on'): a newer end answered
-leaves an older one still on its way marked."
-  (unless (or (gethash session romacs-agent-tools--held)
+leaves an older one still on its way, or still read back, marked."
+  (unless (or (gethash session romacs-agent-tools--held) (romacs-agent--recovering-ends-p session)
               (cl-some (lambda (end) (romacs-agent-tools--wanted-p session (car end))) (romacs-agent-ends session)))
     (romacs-agent-mark (romacs-agent-id session) 'owed nil)))
 
@@ -372,10 +372,10 @@ it catches up or its attachment goes: `romacs-agent-tools--on-event')."
   "Hand CHILD's new turn ends to its parent's next wake, as CHILD's wake
 rule says; an end no rule lets wake it is done with.  Each end is handed
 on once; none while CHILD may move on at its usage limit
-\=(`romacs-agent-tools--wake-held-p')."
-  (unless (romacs-agent-tools--wake-held-p
-           (romacs-agent-limited child)
-           (and (process-live-p (romacs-agent-connection child)) (not (romacs-agent-caught-up child))))
+\=(`romacs-agent-tools--wake-held-p'), nor while its older ends are read back."
+  (unless (or (romacs-agent--recovering-ends-p child)
+              (romacs-agent-tools--wake-held-p (romacs-agent-limited child)
+                                               (and (process-live-p (romacs-agent-connection child)) (not (romacs-agent-caught-up child)))))
     (romacs-agent-tools--hand-on child)))
 
 (defvar romacs-agent-tools--handed (make-hash-table :test #'eq :weakness 'key)
@@ -590,7 +590,7 @@ its queue (`romacs-agent-tools--pending')."
   (when (and (memq (plist-get event :type) '(done settled))
              (gethash (romacs-agent-id session) romacs-agent-tools--pending))
     (romacs-agent-tools--wake-soon session))
-  (when (and (plist-get (romacs-agent-options session) :parent)
+  (when (and (plist-get (romacs-agent-options session) :parent) (not (romacs-agent--replaying-p session))
              (or (memq (plist-get event :type) '(done unstarted))
                  (and (eq (plist-get event :type) 'exit) (romacs-agent-failed session)
                       (= (romacs-agent-done-seq session) (or (plist-get event :seq) -1)))
@@ -598,8 +598,8 @@ its queue (`romacs-agent-tools--pending')."
                  ;; while it replayed (`romacs-agent-tools--wake-held-p') go now.
                  (and (eq (plist-get event :type) 'status) (romacs-agent-limited session)
                       (romacs-agent-tools--unhanded session))))
-    ;; A moment later: a `wait' answering with this end (its poll runs
-    ;; every 0.05 s) marks it answered first; an abandoned one does not.
+    ;; A moment later, never mid-replay (`romacs-agent-tools--limit-caught-up' then): a `wait'
+    ;; answering with this end (its poll runs every 0.05 s) marks it answered first.
     ;; One timer per child: the ends that come meanwhile go with it.
     (unless (gethash (romacs-agent-id session) romacs-agent-tools--scheduled)
       (puthash (romacs-agent-id session) t romacs-agent-tools--scheduled)

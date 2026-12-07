@@ -27,9 +27,10 @@
 (declare-function romacs-agent-events-notes "romacs-agent-events" (session type &optional end))
 (declare-function romacs-agent-events-tail "romacs-agent-events" (session turns &optional end))
 (declare-function romacs-agent-index-session "romacs-agent-index" (id))
-(declare-function romacs--harness-log-open "crates/romacs-vm/src/prims/agent_log.rs" (logs &optional harness))
-(declare-function romacs--harness-log-fill "crates/romacs-vm/src/prims/agent_log.rs" (handle direction lines bytes scan))
-(declare-function romacs--harness-log-close "crates/romacs-vm/src/prims/agent_log.rs" (handle))
+(declare-function romacs-agent-tools--woken "romacs-agent-wake" (session))
+(declare-function romacs-agent-tools--wake-replayed "romacs-agent-reap" (session))
+(declare-function romacs-agent-tools--owed-paid "romacs-agent-wake" (session))
+(defvar romacs-agent--drain-turn)
 
 (defun romacs-agent--record-line-end (seq)
   "In the current buffer, bytes of a journal, the end of record SEQ's line
@@ -416,13 +417,223 @@ folded yet."
     session))
 
 (defun romacs-agent--load-ring (session manifest)
-  "Fast-load SESSION when a live ring supervisor listens."
+  "Fast-load SESSION when its supervisor listens and is not replayed the
+whole journal: one with a cold summary (`romacs-agent--cold-attach-host-p')
+has its status read and is attached from seq 0, its seq left to the
+summary; a legacy journal host's long journal is folded near its end
+first (`romacs-agent--prefold-legacy'), and attached from there.  Either
+way its turn ends are partial (`romacs-agent--ends-partial').  Non-nil
+when loaded."
   (when (and (romacs-agent--supervisor-listens-p session)
-             (romacs-agent--ring-host-p session))
-    (when-let* ((status (romacs-agent--read-status session)))
-      (romacs-agent--apply-status session status t))
+             (if (romacs-agent--cold-attach-host-p session)
+                 (progn (when-let* ((status (romacs-agent--read-status session)))
+                          (romacs-agent--apply-status session status t))
+                        t)
+               (romacs-agent--prefold-legacy session manifest)))
+    (puthash session t romacs-agent--ends-partial)
     (romacs-agent--load-rest session manifest)
     t))
+
+(defconst romacs-agent--handshake-records 64
+  "The most records after a run's note `romacs-agent--handshake' folds,
+as many as a host's hot tail keeps of a run's handshake.")
+
+(defconst romacs-agent--run-reach '(524288 . 65536)
+  "How many bytes from a long journal's end, then from its start, are
+looked into for its host's `run' note (`romacs-agent--handshake'): it is
+never looked for further.")
+
+(defun romacs-agent--run-note-at (journal start end started)
+  "Where in JOURNAL, a file, between bytes START and END, the last `run'
+note begins that its host STARTED (a time, within a minute), or nil."
+  (with-temp-buffer
+    (set-buffer-multibyte nil)
+    (insert-file-contents-literally journal nil start end)
+    (goto-char (point-max))
+    (let ((found nil))
+      (while (and (not found) (search-backward "\"type\":\"run\"" nil t))
+        (let* ((line (line-beginning-position))
+               ;; Begun before START: no record's start.
+               (record (and (or (= start 0) (> line (point-min)))
+                            (romacs-agent--parse-line
+                             (decode-coding-string (buffer-substring line (line-end-position)) 'utf-8))))
+               (time (and (hash-table-p record) (gethash "t" record))))
+          (when (and (romacs-agent--note-p record "run") (numberp time) (<= (abs (- time started)) 60))
+            (setq found (+ start line -1)))
+          (goto-char line)))
+      found)))
+
+(defun romacs-agent--handshake (session journal size)
+  "SESSION's live host's startup in JOURNAL, its file of SIZE bytes: its
+`run' note and the records after it, up to its first prompt and at most
+`romacs-agent--handshake-records' of them; nil when that note is not
+near the journal's end or start (`romacs-agent--run-reach')."
+  (when-let* ((meta (romacs-agent--read-json (expand-file-name "host.json" (romacs-agent-dir session))))
+              (started (gethash "started" meta))
+              ((numberp started))
+              (at (or (romacs-agent--run-note-at journal (max 0 (- size (car romacs-agent--run-reach))) size started)
+                      (romacs-agent--run-note-at journal 0 (min size (cdr romacs-agent--run-reach)) started)))
+              (lines (car (romacs-agent--journal-lines journal at (min size (+ at 262144))))))
+    (let ((records nil) (count 0))
+      (while (and lines (< count romacs-agent--handshake-records))
+        (let ((record (romacs-agent--parse-line (pop lines))))
+          (cond ((not (hash-table-p record)))
+                ((romacs-agent--record-request record) (setq lines nil))
+                (t (cl-incf count) (push record records)))))
+      (nreverse records))))
+
+(defun romacs-agent--tail-whole-p (records status)
+  "Whether RECORDS, a long journal's last, hold its last turn whole and
+done: STATUS says it is idle, they hold a prompt, and none after the last
+turn's end (`doneSeq')."
+  (let ((done (gethash "doneSeq" status)))
+    (and (equal (gethash "state" status) "idle") (integerp done)
+         (cl-some #'romacs-agent--record-request records)
+         (not (cl-some (lambda (record) (and (romacs-agent--record-request record)
+                                             (> (or (gethash "seq" record) 0) done)))
+                       records)))))
+
+(defun romacs-agent--records-before (journal at bytes)
+  "JOURNAL's whole records in the BYTES before its byte AT, the latest first."
+  (let* ((start (max 0 (- at bytes)))
+         (lines (let ((romacs-agent--journal-slice bytes)) (car (romacs-agent--journal-lines journal start at)))))
+    ;; Begun inside a record: its part is none.
+    (nreverse (seq-filter #'hash-table-p (mapcar #'romacs-agent--parse-line (if (> start 0) (cdr lines) lines))))))
+
+(defun romacs-agent--tail-opens-turn-p (session records handshake)
+  "Whether the first prompt in RECORDS, a long journal's last, opens a
+turn: none under way before it, as those before it tell, the journal's
+64 KiB before RECORDS among them (`romacs-agent--records-before'), or
+none but HANDSHAKE's before them; so no steer's superseded prompt is
+left out.  RECORDS' place is looked for in the journal's last 2 MiB alone."
+  (let* ((probe (romacs-agent--scratch session))
+         (journal (expand-file-name "journal.jsonl" (romacs-agent-dir session)))
+         (first (or (gethash "seq" (car records)) 0))
+         (whole (<= first (1+ (or (gethash "seq" (car (last handshake))) 0))))
+         (at (and (not whole) (romacs-agent--journal-file-after session first (* 2 1024 1024) t)))
+         (before (and (integerp at) (romacs-agent--records-before journal at 65536))))
+    (cl-loop for record in records
+             if (romacs-agent--record-request record)
+             return (romacs-agent--turn-free-records-p session probe before whole)
+             else do (push record before))))
+
+(defun romacs-agent--prefold-legacy (session manifest)
+  "Fold SESSION's long journal (over 256 KiB) near its end before its
+legacy journal supervisor, which has no cold summary, is attached: its
+host's startup (`romacs-agent--handshake'), then its last turns, then
+its `status.json'.  The attach then replays from there, not from seq 1.
+All is read before anything is folded, and nothing is when its startup
+is not found or its last turn is not whole and done in what was read
+\(`romacs-agent--tail-whole-p', `romacs-agent--tail-opens-turn-p'): a
+host at work replays from the start, whatever its turn holds, as does a
+session that switched harness.  Non-nil when folded."
+  (when-let* (((not (romacs-agent-events-p session)))
+              (status (romacs-agent--read-status session))
+              (journal (expand-file-name "journal.jsonl" (romacs-agent-dir session)))
+              (size (file-attribute-size (file-attributes journal)))
+              ((> size 262144))
+              (handshake (romacs-agent--handshake session journal size))
+              (tail (romacs-agent--page-records (plist-get (romacs-agent--journal-page journal t) :items)))
+              ((romacs-agent--tail-whole-p tail status))
+              ((not (romacs-agent--switched-from session)))
+              ((romacs-agent--tail-opens-turn-p session tail handshake)))
+    (puthash session t romacs-agent--turns-partial)
+    (when (stringp (gethash "harness" manifest))
+      (setf (romacs-agent-harness session) (intern (gethash "harness" manifest))))
+    (let ((romacs-agent-event-functions nil))
+      (dolist (record (append handshake tail)) (romacs-agent--record session record)))
+    (romacs-agent--apply-status session status)
+    t))
+
+(defvar romacs-agent--ends-partial (make-hash-table :test #'eq :weakness 'key)
+  "Sessions whose turn ends were folded from their journal's end alone (a
+cold summary, a long journal's last turns): an end they owe their parent
+may be older (`romacs-agent--recover-owed-ends').")
+
+(defun romacs-agent--owed-p (session)
+  "Whether SESSION's `owed' mark says it has a turn end to give its parent."
+  (file-exists-p (expand-file-name (format "%s.owed" (romacs-agent-id session)) (romacs-agent--marks-dir))))
+
+(defun romacs-agent--recover-owed-ends (session)
+  "SESSION, its ends partial (`romacs-agent--ends-partial'), takes back
+the turn ends it owes its parent from before those it folded, its last
+run's or an earlier one's: from its last delivered
+\(`romacs-agent-tools--woken') on, read from its journal a slice at a
+time (`romacs-agent--read-owed-ends').  Run at its replay's end, before
+its ends go on, or when it was cut."
+  (when (gethash session romacs-agent--ends-partial)
+    (remhash session romacs-agent--ends-partial)
+    (when (and (plist-get (romacs-agent-options session) :parent)
+               (not (romacs-agent-events-p session)) (romacs-agent--owed-p session))
+      (let* ((woken (romacs-agent-tools--woken session))
+             (ends (romacs-agent-ends session))
+             ;; Older than the oldest folded, else than all it has.
+             (stop (if ends (caar (last ends))
+                     (1+ (max (romacs-agent-done-seq session) (romacs-agent-seq session))))))
+        (when (< (1+ woken) stop)
+          (romacs-agent--read-owed-ends session woken stop))))))
+
+(add-hook 'romacs-agent-caught-up-functions #'romacs-agent--recover-owed-ends -10)
+(add-hook 'romacs-agent-replay-aborted-functions #'romacs-agent--recover-owed-ends -10)
+
+(defun romacs-agent--read-owed-ends (session woken stop)
+  "Read SESSION's turn ends after its record WOKEN and before STOP back
+from its journal into a copy, `romacs-agent--drain-turn' at a time on a
+timer: its ends and `owed' mark wait (`romacs-agent--recovering-ends-p').
+Read, or failed, they join its own, and go on when not read at once.
+The copy's harness is its start's, its run notes telling each switch."
+  (let* ((probe (romacs-agent--scratch session))
+         (journal (expand-file-name "journal.jsonl" (romacs-agent-dir session)))
+         (switched (romacs-agent--switched-from session))
+         ;; Its place looked for near the end alone; else read from the start.
+         (after (and (> woken 0) (not switched) (romacs-agent--journal-file-after session woken (* 2 1024 1024))))
+         (at (if (integerp after) after 0))
+         (late nil) (step nil))
+    (setf (romacs-agent-ends probe) nil)
+    (romacs-agent--place probe (if switched (intern switched) (romacs-agent-harness session)))
+    (setq step (lambda ()
+                 (condition-case err
+                     (when (setq at (romacs-agent--fold-slices probe journal at stop))
+                       (puthash session t romacs-agent--recovering-ends)
+                       (run-at-time 0 nil step))
+                   (error (setq at nil)
+                          (message "romacs-agent: reading back %s's owed ends failed: %s"
+                                   (romacs-agent-id session) (error-message-string err))))
+                 (unless at
+                   (remhash session romacs-agent--recovering-ends)
+                   (romacs-agent--merge-ends session woken (romacs-agent-ends probe))
+                   (when late (romacs-agent-tools--wake-replayed session))
+                   (romacs-agent-tools--owed-paid session))))
+    (funcall step)
+    (setq late t)))
+
+(defun romacs-agent--fold-slices (probe journal at stop)
+  "Fold JOURNAL's records from byte AT into PROBE, up to its record STOP,
+a slice at a time for `romacs-agent--drain-turn', one at least: the byte
+to go on from, or nil once done."
+  (let ((deadline (+ (float-time) romacs-agent--drain-turn))
+        (romacs-agent--journal-slice 65536)
+        (romacs-agent-event-functions nil))
+    (while (and (setq at (romacs-agent--fold-slice probe journal at stop)) (< (float-time) deadline)))
+    at))
+
+(defun romacs-agent--fold-slice (probe journal at stop)
+  "Fold a slice of JOURNAL's records from byte AT into PROBE, up to its
+record STOP: the byte after it, or nil once done."
+  (when-let* ((page (romacs-agent--journal-lines journal at)))
+    (catch 'stop
+      (dolist (line (car page) (cdr page))
+        (when-let* ((record (romacs-agent--parse-line line)) ((hash-table-p record)))
+          (when (>= (or (gethash "seq" record) 0) stop) (throw 'stop nil))
+          (romacs-agent--record probe record))))))
+
+(defun romacs-agent--merge-ends (session woken found)
+  "Join FOUND, turn ends, to SESSION's own: those after WOKEN it has not,
+newest first, as its own are (ends that came meanwhile among them)."
+  (let ((ends (romacs-agent-ends session)))
+    (setf (romacs-agent-ends session)
+          (sort (append ends (cl-remove-if (lambda (end) (or (<= (car end) woken) (assoc (car end) ends))) found))
+                (lambda (a b) (> (car a) (car b)))))))
 
 (defun romacs-agent--load (dir)
   "Load the session recorded in DIR, attaching when its supervisor runs."
@@ -505,30 +716,19 @@ Signals on an unreadable journal; returns non-nil when handled."
               ((file-exists-p journal)))
     (let* ((attrs (file-attributes journal))
            (large (and attrs (integerp (file-attribute-size attrs)) (> (file-attribute-size attrs) 262144)))
-           (handle (romacs--harness-log-open (list journal) 'journal))
+           (page (romacs-agent--journal-page journal large))
            (romacs-agent-event-functions nil))
-      (if (not handle) t
-        (unwind-protect
-            (let* ((page (if large
-                             (romacs--harness-log-fill handle 'up 2 262144 1048576)
-                           (romacs--harness-log-fill handle 'up 100000 524288 1048576)))
-                   (journal (romacs-agent-events-journal-page session (plist-get page :items) (plist-get page :hole)))
-                   (records (delq nil (mapcar (lambda (item)
-                                                (when (eq (car-safe item) 'line)
-                                                  (let ((rec (ignore-errors
-                                                               (json-parse-string (nth 3 item) :object-type 'hash-table
-                                                                                  :null-object :null :false-object :false))))
-                                                    (and (hash-table-p rec) rec))))
-                                              (if journal (cdr journal) (plist-get page :items))))))
-              (unless (and (car journal) (not (romacs-agent-events-journal-turn-p (cdr journal))))
-                ;; Its turns before this page, or in SQLite, are counted when asked.
-                (when (or large journal)
-                  (puthash session t romacs-agent--turns-partial))
-                (when (and large (hash-table-p manifest) (stringp (gethash "harness" manifest)))
-                  (setf (romacs-agent-harness session) (intern (gethash "harness" manifest))))
-                (dolist (rec records) (romacs-agent--record session rec))
-                t))
-          (romacs--harness-log-close handle))))))
+      (if (not page) t
+        (let* ((journal (romacs-agent-events-journal-page session (plist-get page :items) (plist-get page :hole)))
+               (records (romacs-agent--page-records (if journal (cdr journal) (plist-get page :items)))))
+          (unless (and (car journal) (not (romacs-agent-events-journal-turn-p (cdr journal))))
+            ;; Its turns before this page, or in SQLite, are counted when asked.
+            (when (or large journal)
+              (puthash session t romacs-agent--turns-partial))
+            (when (and large (hash-table-p manifest) (stringp (gethash "harness" manifest)))
+              (setf (romacs-agent-harness session) (intern (gethash "harness" manifest))))
+            (dolist (rec records) (romacs-agent--record session rec))
+            t))))))
 
 (defconst romacs-agent--events-tail-seqs 500
   "Records past which an ended SQLite-backed session loads from its last

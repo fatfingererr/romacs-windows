@@ -296,7 +296,7 @@ limit of unknown time (kept by an older Romacs) knows only its reset."
 (defun romacs-agent-tools--limit-caught-up (session)
   "SESSION's replay is over: still at its usage limit as a restart left it,
 it waits there (`romacs-agent-tools--at-limit'); else the ends it held
-from its parent while it replayed go on (`romacs-agent-tools--wake')."
+from its parent while it replayed go on (`romacs-agent-tools--wake-replayed')."
   (when (and (romacs-agent--live-p session)
              (eq romacs-agent-switch-on-limit 'lossless) (not (romacs-agent-settled-p session))
              (romacs-agent-tools--moves-again-p
@@ -305,10 +305,17 @@ from its parent while it replayed go on (`romacs-agent-tools--wake')."
               (romacs-agent-tools--room-back-p (plist-get (romacs-agent-limited session) :provider)
                                                (plist-get (romacs-agent-limited session) :time))))
     (romacs-agent-tools--at-limit session))
+  (romacs-agent-tools--wake-replayed session))
+
+(add-hook 'romacs-agent-caught-up-functions #'romacs-agent-tools--limit-caught-up)
+
+(defun romacs-agent-tools--wake-replayed (session)
+  "The turn ends SESSION, a delegated task, held from its parent while it
+replayed go on (`romacs-agent-tools--wake'): its replay over, or cut."
   (when (and (plist-get (romacs-agent-options session) :parent) (romacs-agent-tools--unhanded session))
     (romacs-agent-tools--wake session)))
 
-(add-hook 'romacs-agent-caught-up-functions #'romacs-agent-tools--limit-caught-up)
+(add-hook 'romacs-agent-replay-aborted-functions #'romacs-agent-tools--wake-replayed)
 
 (defun romacs-agent-tools--limit-loaded (session _manifest)
   "SESSION, loaded at its usage limit with a move to another account still
