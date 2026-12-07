@@ -160,9 +160,10 @@ class NpmArm(Arm):
             self.viewport = self.measure(client, base_url)
         if self.viewport != list(VIEWPORT):
             raise RuntimeError(f'{self.name}: viewport {self.viewport}, not {list(VIEWPORT)}')
+        chromium = chromium_version(env)
         shutil.rmtree(probe, ignore_errors=True)
         lock = prefix / 'package-lock.json'
-        self.version = {'package': self.package, 'version': installed, 'chromium': chromium_version(env),
+        self.version = {'package': self.package, 'version': installed, 'chromium': chromium,
                         'lockfile_sha256': hashlib.sha256(lock.read_bytes()).hexdigest() if lock.exists() else None,
                         'packages': installed_packages(prefix)}
 

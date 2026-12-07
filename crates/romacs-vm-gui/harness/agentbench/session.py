@@ -107,7 +107,9 @@ class Watch:
         for pid in marked(self.marker):
             if pid == self.harness_pid:
                 continue
-            env = environ(pid) or {}
+            env = environ(pid)
+            if env is None:  # gone since it was found
+                continue
             self.seen.add(comm(pid))
             private = (env.get('HOME', '').startswith(self.directory) and env.get('TMPDIR', '').startswith(self.directory)
                        and env.get('DBUS_SESSION_BUS_ADDRESS') == 'unix:path=/nonexistent')
