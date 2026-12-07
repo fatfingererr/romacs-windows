@@ -85,13 +85,6 @@ def agents(home):
             ' :arguments nil)))\n')
 
 
-JABBER = """(progn
-  (require 'jabber)
-  (advice-add 'jabber-connection-bare-jid :override (lambda (_jc) "me@example.com"))
-  (advice-add 'jabber-db-get-chat-encryption :override (lambda (&rest _) nil))
-  (switch-to-buffer (jabber-chat-create-buffer 'compat-offline "friend@example.com"))
-  t)"""
-
 # notmuch-hello's shape (crates/romacs-vm/tests/parked_turns.rs): a command
 # erases a buffer and redraws it around a process wait, and the next key
 # redraws the same buffer during that wait.
@@ -135,7 +128,6 @@ JOURNEYS = [
     j('notmuch-reply', ['M-x', '"notmuch-search"', 'RET', '"tag:unread"', 'RET', {'until': SEARCH_DONE},
                         'M-<', 'n', 'r', {'until': '(derived-mode-p (quote message-mode))'}], 'notmuch', prepare=mail),
     j('notmuch-hello-refresh', [{'raw': '<f8> <f10>'}, {'sleep': 1}], 'notmuch', setup=HELLO_REFRESH),
-    j('jabber-chat', ['"hello there"', 'C-a', 'M-f', 'C-e', 'M-<', 'M->'], 'jabber', setup=JABBER),
     j('gnosis-review', ['M-x', '"gnosis-review"', 'RET', {'raw': 'd'}, {'sleep': 1}, '"four"', 'RET', {'sleep': 1},
                         'n', {'sleep': 1}, '"athens"', 'RET', {'sleep': 1}], 'gnosis', prepare=gnosis),
     j('agent-composer', [{'until': AGENT_IDLE}, '"say typed in the composer"', 'DEL DEL', 'C-a', 'C-e'],

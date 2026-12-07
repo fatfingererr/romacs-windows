@@ -2282,11 +2282,11 @@ mod tests {
         let path = runtime_load_path(&dir).unwrap();
         let mut vm = Vm::new();
         vm.set_load_path(&path).unwrap();
-        // fsm: jabber's dependency, bundled as a package of its own.
-        let directory = dir.join("packages/fsm");
-        assert!(path.contains(&directory), "BUNDLED_DEPENDENCY_NOT_LOADABLE: fsm");
-        assert_eq!(printed(&mut vm, "(locate-file-internal \"fsm\" load-path '(\".el\"))"),
-            lisp_string(&directory.join("fsm.el").to_string_lossy()));
+        // org-modern: bundled package of its own.
+        let directory = dir.join("packages/org-modern");
+        assert!(path.contains(&directory), "BUNDLED_DEPENDENCY_NOT_LOADABLE: org-modern");
+        assert_eq!(printed(&mut vm, "(locate-file-internal \"org-modern\" load-path '(\".el\"))"),
+            lisp_string(&directory.join("org-modern.el").to_string_lossy()));
         // markdown-mode is Romacs's compatibility library (ledger/divergences/MD1.md).
         assert_eq!(printed(&mut vm, "(locate-file-internal \"markdown-mode\" load-path '(\".el\"))"),
             lisp_string(&dir.join("textmodes/markdown-mode.el").to_string_lossy()));
@@ -2303,7 +2303,7 @@ mod tests {
         let gnu = root.join("lisp/obsolete/package-x.el");
         assert!(gnu.is_file());
         assert_eq!(locate(&mut vm, "package-x"), lisp_string(&gnu.to_string_lossy()));
-        for (name, file) in [("jabber", "jabber/jabber.el"), ("gnosis", "gnosis/gnosis.el"),
+        for (name, file) in [("gnosis", "gnosis/gnosis.el"), ("org-modern", "org-modern/org-modern.el"),
                              ("keymap-popup", "keymap-popup/keymap-popup.el")] {
             assert_eq!(locate(&mut vm, name), lisp_string(&root.join("lisp/packages").join(file).to_string_lossy()), "{name}");
         }
@@ -2322,7 +2322,7 @@ mod tests {
         let packages = bundled.iter().position(|p| p.parent() == Some(dir.join("packages").as_path())).expect("packages");
         assert!(bundled[..packages].iter().all(|p| p.parent() == Some(dir.as_path())), "subsystems before packages: {bundled:?}");
         assert!(dir.join("agents/romacs-mcp-companion.el").is_file());
-        for (directory, file) in [("agents", "romacs-agent.el"), ("packages/jabber", "jabber.el"), ("packages/fsm", "fsm.el")] {
+        for (directory, file) in [("agents", "romacs-agent.el"), ("packages/gnosis", "gnosis.el"), ("packages/org-modern", "org-modern.el")] {
             let entry = dir.join(directory);
             assert!(path.contains(&entry) && entry.join(file).is_file(), "{} not loadable from {path:?}", entry.join(file).display());
         }
@@ -2377,12 +2377,12 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         std::os::unix::fs::symlink(&real, root.join("lisp")).unwrap();
         let link = root.join("lisp");
-        let jabber = real.join("packages/jabber");
+        let gnosis = real.join("packages/gnosis");
         let found = on_evaluator(move || {
             let mut vm = Vm::new();
             vm.set_frame_geometry(1200, 800, 20, 10).unwrap();
             initialize_loadup_from(&mut vm, Launch::GnuOnly, None, &link).unwrap();
-            let v = vm.eval_source(&format!("(and (member {} load-path) t)", lisp_string(&jabber.to_string_lossy()))).unwrap();
+            let v = vm.eval_source(&format!("(and (member {} load-path) t)", lisp_string(&gnosis.to_string_lossy()))).unwrap();
             v.display().unwrap()
         });
         std::fs::remove_dir_all(&root).unwrap();
@@ -2408,7 +2408,7 @@ mod tests {
             let started = resume_loadup(&mut vm, Launch::Loadup, loadup).unwrap();
             finish_loadup(&mut vm, &started).unwrap();
             let loadup = [("gnosis-dashboard", "gnosis-dashboard", "gnosis/gnosis-dashboard.el"),
-                          ("jabber-customize", "jabber", "jabber/jabber.el")].map(|(name, library, file)| {
+                          ("org-modern-mode", "org-modern", "org-modern/org-modern.el")].map(|(name, library, file)| {
                 let file = lisp_string(&owned.join("lisp/packages").join(file).to_string_lossy());
                 query(&mut vm, &format!("(list (nth 1 (symbol-function '{name})) (commandp '{name}) (featurep '{library})
                                                (equal (locate-file-internal \"{library}\" load-path '(\".el\")) {file})
@@ -2417,7 +2417,7 @@ mod tests {
             (gnu_only, loadup)
         });
         assert_eq!(gnu_only, "(nil nil)", "--gnu-lisp activates no bundled package");
-        assert_eq!(loadup, [r#"("gnosis-dashboard" t nil t nil)"#, r#"("jabber" t nil t nil)"#],
+        assert_eq!(loadup, [r#"("gnosis-dashboard" t nil t nil)"#, r#"("org-modern" t nil t nil)"#],
             "interactive autoloads of the bundled files, not yet loaded");
     }
 
@@ -2973,8 +2973,8 @@ mod tests {
                 Ok(v) => v.display().unwrap(),
                 Err(error) => format!("ERR {error}"),
             };
-            let jabber = lisp_dir().canonicalize().unwrap().join("packages/jabber");
-            let bundled = ask(&mut vm, &format!("(and (member {} load-path) t)", lisp_string(&jabber.to_string_lossy())));
+            let gnosis = lisp_dir().canonicalize().unwrap().join("packages/gnosis");
+            let bundled = ask(&mut vm, &format!("(and (member {} load-path) t)", lisp_string(&gnosis.to_string_lossy())));
             let mut live = vec![ask(&mut vm, SELECTED_TAIL)];
             let (mut commands, mut presentation) = (crate::command::Commands::default(), crate::presentation::Presentation::new());
             let mut press = |vm: &mut Vm, keys: &[i64]| -> Vec<String> {
@@ -3004,7 +3004,7 @@ mod tests {
         // The startup screen's one window; C-x 2, C-x 3 split, C-x o moves,
         // C-x 1 leaves one; C-x C-e evaluates; all with GNU's window.el loaded.
         // romacs' bundled Lisp follows GNU's installed load-path.
-        assert_eq!(bundled, "t", "lisp/packages/jabber not on load-path after loadup");
+        assert_eq!(bundled, "t", "lisp/packages/gnosis not on load-path after loadup");
         assert_eq!(live, ["1", "2", "3", "3", "1", r#""3 (#o3, #x3, ?\\C-c)""#, "1"], "{ran:?}");
         assert!(ran.iter().all(|r| !r.contains("SIGNAL")), "{ran:?}");
         assert!(ran.contains(&"eval-last-sexp".to_owned()), "{ran:?}");

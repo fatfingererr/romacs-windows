@@ -303,12 +303,10 @@ commands say at once that gpg is at work."
 
 ;;;; auth-source
 
-(ert-deftest romacs-pass-answers-jabber ()
-  "jabber's own password lookup finds its account's entry by
-auth-source-pass's naming, with no configuration but the store."
-  (require 'jabber-util)
+(ert-deftest romacs-pass-answers-auth-source ()
+  "auth-source-pass finds entries by its standard naming, with no
+configuration but the store."
   (romacs-pass-tests--with-store romacs-pass-tests--entries
-    (should (equal (jabber-read-password "thanos@chat.example.org") "jabber-secret"))
     (should (equal (auth-source-pass-get 'secret "email/work") "hunter2"))
     (should (equal (auth-source-pass-get "user" "email/work") "me@example.org"))
     ;; auth-source keeps what it finds: a one-time code's seed is not part of it.

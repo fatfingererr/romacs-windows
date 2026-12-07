@@ -379,40 +379,6 @@ comment and string syntax, its summaries made by one parse to the end."
   (beginning-of-visual-line)
   (window-text-pixel-size nil (line-beginning-position) (point)))
 
-;;;; Jabber: the archive catch-up's collections (lisp/packages/jabber/jabber-mam.el,
-;;;; jabber-mam-sync.el).  A connection here is an FSM symbol with state
-;;;; data and no transport: the probes count bookkeeping, not traffic.
-
-(defvar jabber-connections)
-(defvar jabber-buffer-connection)
-(defvar jabber-group)
-(defvar jabber-mam--dirty-peers)
-(defvar jabber-mam--room-nicks)
-(defvar jabber-mam-sync--accounts)
-(defvar jabber-mam-sync--stored)
-(defvar jabber-mam-sync--merge-queue)
-(defvar jabber-mam-sync--merge-tail)
-(defvar jabber-mam-sync--merge-queued)
-(defvar jabber-mam-sync--live-jobs)
-
-(defun scaling--jabber ()
-  "Jabber loaded, and a connection for romeo@montague.net, made current."
-  (require 'jabber)
-  (let ((jc (make-symbol "scaling-jc")))
-    (put jc :state :session-established)
-    (put jc :state-data (list :username "romeo" :server "montague.net" :resource "scaling"
-                              :password "pw" :connection-type 'network))
-    (setq jabber-connections (list jc))
-    jc))
-
-;; N distinct nicknames rendered on one background, each twice: the
-;; colour cache (jabber-muc.el) computes each once.  kN stays under its
-;; bound (`jabber-muc-nick-colors-limit', 4096), past which it starts over.
-(defvar jabber-muc--nick-colors)
-;; N archived results marking N/2 peers dirty, twice each, and their page's redraw.
-(defvar jabber-mam--redraw-peers)
-(defvar jabber-mam--redraw-timer)
-
 ;;;; Fontsets (fontsets.rs, romacs_layout_input::fontset)
 
 ;; Each edit publishes, so a snapshot holds what the next edit touches, as

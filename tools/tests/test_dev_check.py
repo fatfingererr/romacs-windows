@@ -120,7 +120,7 @@ class Forecast(unittest.TestCase):
 class Lint(unittest.TestCase):
     def test_runtime_lisp_that_is_still_there_is_linted(self):
         names = {'lisp/emacs-lisp/romacs-lint.el', 'lisp/session/romacs-deleted-by-the-change.el', 'lisp/simple.el',
-                 'lisp/session/README', 'crates/romacs-vm/src/gc.rs', 'lisp/packages/jabber/jabber.el'}
+                 'lisp/session/README', 'crates/romacs-vm/src/gc.rs', 'lisp/packages/gnosis/gnosis.el'}
         self.assertEqual(check.lisp_files(names, ROOT), ['lisp/emacs-lisp/romacs-lint.el', 'lisp/simple.el'])
 
     def test_a_file_moved_with_its_text_unchanged_is_not_linted(self):

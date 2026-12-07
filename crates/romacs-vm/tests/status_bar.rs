@@ -962,26 +962,17 @@ fn s4_flymake_foreign_diagnostics_refresh_header_buffer() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// S5: `jabber-mode-line-presence-update' requests a global mode-line update
-/// so `global-mode-string' refreshes when presence changes.
+/// S5: Calling `force-mode-line-update' globally invalidates cached
+/// `global-mode-string' `:eval` segments when external state changes.
 #[test]
-fn s5_jabber_presence_update_invalidates_bar() {
+fn s5_global_mode_string_presence_update_invalidates_bar() {
     let mut vm = romacs_lines();
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    eval(&mut vm, &format!("(add-to-list 'load-path {:?})", root.join("lisp/packages/jabber").to_str().unwrap()));
     eval(&mut vm, "(progn
-        (defvar jabber-connections '(conn))
-        (defvar jabber-disconnecting nil)
-        (defvar jabber-current-show \"\")
-        (defvar jabber-presence-strings '((\"\" . \"Online\") (\"away\" . \"Away\")))
-        (defvar jabber-activity-mode-string \"\")
-        (defvar jabber-modeline-mode t)
-        (require 'jabber-modeline)
-        (setq jabber-modeline-sections '(presence))
-        (setq global-mode-string (list jabber-modeline--eval-form))
-        (jabber-mode-line-presence-update))");
+        (defvar s5-presence \"Online\")
+        (setq global-mode-string (list '(:eval (concat \" [\" s5-presence \"]\"))))
+        (force-mode-line-update t))");
     assert!(bar(&mut vm).text.utf8.contains("Online"));
-    eval(&mut vm, "(progn (setq jabber-current-show \"away\") (jabber-mode-line-presence-update))");
+    eval(&mut vm, "(progn (setq s5-presence \"Away\") (force-mode-line-update t))");
     let after = bar(&mut vm).text.utf8;
     assert!(after.contains("Away"), "presence change must invalidate global-mode cache: {after:?}");
 }
