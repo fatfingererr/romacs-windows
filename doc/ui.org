@@ -367,3 +367,106 @@ Operations on a =romacs-input-session= struct:
   focus return to =romacs-input-session=, keeping only agent-domain concerns
   (slash commands, permission-mode badges, queue editing, attachments, draft
   admission).
+
+* In-buffer UI kit (=romacs-ui=)
+
+=lisp/ui/romacs-ui.el= holds the pure formatters every view shares; each
+returns a propertized string in theme-derived faces
+(=lisp/ui/romacs-ui-faces.el=) and never requires a domain package.
+
+| Formatter                   | Draws                                                                |
+|-----------------------------+----------------------------------------------------------------------|
+| =romacs-ui-rule=            | A crisp 1px GPU rule, plain, labelled (=── Label ─── meta=), trailing |
+| =romacs-ui-pill=            | Text on a lifted glass surface, with an optional icon                |
+| =romacs-ui-chip=            | Compact text in a 1px inset hairline box                             |
+| =romacs-ui-fit-chips=       | Chips fitted to a width, the overflow as =+N=                        |
+| =romacs-ui-hue-face=        | A stable hue of the 8-hue Oklch wheel for a key (authors, tags)      |
+| =romacs-ui-kv-block=        | Aligned key-value header lines (VC's header block)                   |
+| =romacs-ui-section-heading= | =▾=/=▸= chevron, icon, title, count pill, meta, trailing hairline       |
+| =romacs-ui-callout=         | A =▌= rail in the tone's colour over a tinted band                    |
+| =romacs-ui-state-slots=     | Fixed two-column state glyphs (Mail's row marks)                     |
+
+** Rules
+
+A rule is a =(space ... :rule STYLE)= stretch: the GPU draws a
+pixel-snapped midline across it in its face's foreground, in root panes
+and child frames alike.  =STYLE= is =hairline=, =accent=, =double= or
+=dashed=.  A rule to an edge is =(space :width text :rule STYLE)= from
+column 0, or =(space :align-to right :rule STYLE)= after text; its text is
+one space.  A rule of a fixed width covers as many box-drawing characters
+(=─=, =━=, =═=, =╌=), which copying the buffer shows.  A rule face carries a
+foreground only: an underline or strike-through would draw a second line.
+
+** Faces
+
+Every face inherits a semantic face (=shadow=, =success=, =romacs-layer-glow=,
+...), so batch and colourless themes draw.  On =romacs-chrome-faces-functions=
+=romacs-ui-faces-refresh= gives them the theme's colours through the pure
+=romacs-ui-faces-derive=, flooring each foreground against what it is drawn
+on, the buffer and the floating glass:
+
+- Rules: =romacs-ui-rule= (1.6:1), =romacs-ui-rule-accent= (3:1),
+  =romacs-ui-rule-label= (4.5:1).
+- Pills: =romacs-ui-pill= (a band off the background, text 7:1) and
+  =romacs-ui-pill-{accent,info,success,warning,error,muted}= (4.5:1 on it).
+- Chips: =romacs-ui-chip= and =romacs-ui-chip-{accent,info,...}=: tone text
+  at 4.5:1, a box of the tone mixed into the background at 2:1.
+- Hues: =romacs-ui-hue-faces=, 8 Oklch hues at 5.5:1, none an error's red.
+- Structure: =romacs-ui-kv-label=, =romacs-ui-section-heading=,
+  =romacs-ui-callout-rail=, =romacs-ui-callout-{info,warning,note,error}=
+  (a tint the text keeps 7:1 on) and their rails.
+- Motion: =romacs-ui-mark=, =romacs-ui-mark-accent=, =romacs-ui-beacon=,
+  =romacs-ui-flash=.
+
+* Reusable GPU motion (=romacs-ui-motion=)
+
+=lisp/ui/romacs-ui-motion.el= registers lisp/ui/romacs-animate.el's overlaid
+kinds over text it inserts; the render thread moves them, no Lisp runs per
+frame, and they draw in root windows and visible child frames alike.
+
+| Call                          | Inserts (the still frame)    | Kind                                    |
+|-------------------------------+------------------------------+-----------------------------------------|
+| =romacs-ui-mark-insert=       | =COLS= x =ROWS= cells, an =R=    | =(mark STYLE EPOCH FACE ACCENT-FACE)=     |
+| =romacs-ui-rule-sweep-insert= | =COLS= =─=                       | =(rule-sweep EPOCH FACE ACCENT LOOPING)=  |
+| =romacs-ui-beacon-insert=     | =●=                            | =(beacon EPOCH FACE)=                     |
+| =romacs-ui-flash=             | nothing: over existing text  | =(flash EPOCH FACE DURATION-MS)=          |
+
+- A block anchors on a character it inserted, never on a stretch: the GPU
+  finds the block by that character's glyph.  The mark's filler cells are
+  blank braille (U+2800), which draw as glyphs where a space may not.
+- The block carries the text property =romacs-ui-motion= (its ID); a
+  buffer redrawn from scratch loses it and the animation draws nothing
+  until the block is inserted again under the same ID.  An animation
+  stops with its buffer.
+- =romacs-ui-rule-sweep-trigger= starts a one-shot sweep over (a new epoch).
+- A buffer has one flash: a new one replaces the last, and a timer stops
+  it once it settled, unless a later flash took its place.
+- =romacs-ui-floating-badge= shows a compact =card= layer at the workspace
+  window's top right: a 2 x 1 mark, a title, a rule and muted text.  It
+  eases in as every new layer does (120 ms), and its mark moves on the GPU
+  inside the child frame.
+
+=romacs-ui-showcase= opens =*Romacs UI Showcase*=, every component in
+foldable sections: judge a change to the kit there, across themes.
+
+* Kit consumers
+
+- *Gnosis:* =gnosis-insert-separator= is a =romacs-ui-rule= in
+  =gnosis-face-separator= (inheriting =romacs-ui-rule=), still marked
+  =gnosis-display-layout= =independent=.  Gnosis loads the kit only under
+  Romacs (=(featurep 'romacs)=); in GNU Emacs it keeps its struck-through
+  space.
+- *Org-modern:* a horizontal rule is =(space :width text :rule hairline)= in
+  =org-modern-horizontal-rule=, which =romacs-org-modern= makes inherit
+  =romacs-ui-rule=.
+- *VC status:* ref chips and pills through =romacs-ui-chip=,
+  =romacs-ui-fit-chips=, and a hairline between the header block and the
+  sections.
+- *Mail:* hairlines after the home's section names and between a message's
+  headers and its body; =romacs-ui-hue-colour= and =romacs-ui-state-slots=.
+  Indexing keeps =romacs-working= as its one busy indication.
+- *Lists and agents:* =romacs-list='s group rules are GPU rules over their
+  =─= text; =romacs-list-rule= and =romacs-agent-rule= inherit =romacs-ui-rule=.
+  =romacs-list-empty-mark=, an animation ID, puts a compact Romacs mark before
+  a list's empty text: the agents board's "All settled!" carries it.  Live
+  session state keeps =romacs-working='s spinners, its one indication.

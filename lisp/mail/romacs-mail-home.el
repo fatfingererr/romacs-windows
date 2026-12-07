@@ -16,6 +16,7 @@
 (require 'romacs-mail)
 (require 'romacs-mail-commands)
 (require 'romacs-working)
+(require 'romacs-ui)
 
 (declare-function romacs-mail-search "romacs-mail-search" (query))
 (declare-function romacs-mail-compose "romacs-mail-send" (&optional to subject other-headers continue switch-function yank-action send-actions return-action))
@@ -172,11 +173,15 @@ Each tag is a chip and its count; RET on one searches `tag:TAG'."
     (when line (push (apply #'concat (nreverse line)) lines))
     (mapconcat (lambda (l) (concat l "\n")) (nreverse lines) "")))
 
+(defun romacs-mail-home--section (title)
+  "TITLE as a section heading line: its name, then a hairline to the edge."
+  (concat (propertize title 'face 'romacs-mail-section) " " (romacs-ui-rule :align-to 'right) "\n"))
+
 (defun romacs-mail-home--insert-tags ()
   "Insert the Tags section, marked so it is redrawn in place."
   (let ((start (point))
         (win (get-buffer-window (current-buffer))))
-    (insert (propertize "Tags" 'face 'romacs-mail-section) "\n"
+    (insert (romacs-mail-home--section "Tags")
             (if romacs-mail--tag-counts
                 (romacs-mail-home--tags-section romacs-mail--tag-counts
                                                 (- (if win (window-body-width win) (frame-width)) 2))
@@ -289,7 +294,7 @@ Preserves point on KEEP-QUERY when given, else starts on the first search."
     (with-silent-modifications
       (erase-buffer)
       (romacs-mail-home--insert-header indexing-p)
-      (insert (propertize "Saved searches" 'face 'romacs-mail-section) "\n")
+      (insert (romacs-mail-home--section "Saved searches"))
       (dolist (entry romacs-mail-saved-searches)
         (romacs-mail-home--insert-search-row
          entry
@@ -298,7 +303,7 @@ Preserves point on KEEP-QUERY when given, else starts on the first search."
          indexing-p))
       (insert "\n")
       (romacs-mail-home--insert-tags)
-      (insert "\n" (propertize "Accounts" 'face 'romacs-mail-section) "\n")
+      (insert "\n" (romacs-mail-home--section "Accounts"))
       (if accounts
           (dolist (acc accounts) (romacs-mail-home--insert-account-row acc))
         (insert "  " (propertize "No accounts configured (use `romacs-mail-account')"

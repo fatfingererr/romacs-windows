@@ -81,6 +81,15 @@ level, that colour's alone."
     ;; Shown anew: point on the first row.
     (should (eq (romacs-list-tests--at) 'red))))
 
+(ert-deftest romacs-list-empty-mark-goes-before-the-empty-text ()
+  (let ((romacs-animate--animations nil) (romacs-animate--elements nil))
+    (romacs-list-tests--with nil
+      (setq-local romacs-list-empty-mark 'romacs-list-tests-mark)
+      (funcall romacs-list-redraw-function)
+      (should (equal (cadr (romacs-list-tests--lines)) " R⠀No fruit."))
+      (should (eq (romacs-animate-buffer 'romacs-list-tests-mark) (current-buffer)))
+      (romacs-animate-stop 'romacs-list-tests-mark))))
+
 (ert-deftest romacs-list-says-so-with-no-rows-and-shows-no-banner-when-told ()
   (romacs-list-tests--with nil
     (should (equal (cdr (romacs-list-tests--lines)) '("No fruit." "n next  p previous  ")))

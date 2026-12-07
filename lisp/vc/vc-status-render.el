@@ -7,7 +7,8 @@
 ;; the persistent header line (no key hints), the aligned Magit-style
 ;; header block with ref chips, section headings with diffstat totals,
 ;; log-style commit and stash rows, and worktree rows.  Faces inherit
-;; theme faces and icons flow through `romacs-icon' on the `vc' surface.
+;; theme faces and icons flow through `romacs-icon' on the `vc' surface;
+;; chips, their fitting and the rule under the header are lisp/ui/romacs-ui.el's.
 
 ;;; Code:
 
@@ -15,6 +16,7 @@
 (require 'subr-x)
 (require 'romacs-icons)
 (require 'romacs-truncate)
+(require 'romacs-ui)
 (require 'vc-change)
 
 (defgroup vc-status nil
@@ -139,11 +141,8 @@
     (if (eq align 'right) (concat gap cut) (concat cut gap))))
 
 (defun vc-status-render--chip (name face &optional role)
-  "Format NAME as a boxed ref chip in FACE with optional ROLE icon."
-  (let* ((icon (vc-status-render--icon role))
-         (body (concat " " (and icon (concat icon " ")) name " ")))
-    (add-face-text-property 0 (length body) face t body)
-    body))
+  "Format NAME as a ref chip or pill in FACE with optional ROLE icon."
+  (romacs-ui-chip name :face face :icon (vc-status-render--icon role)))
 
 (defun vc-status-render--chips (refs &optional exclude)
   "Format REFS, each (KIND . NAME), as a list of chips skipping EXCLUDE."
@@ -155,17 +154,6 @@
                         (list (concat (vc-status-render--chip (cdr ref) face role) " "))))
                     refs))
           vc-status-render--chip-specs))
-
-(defun vc-status-render--fit-chips (chips room)
-  "Join CHIPS within ROOM columns, collapsing overflow into `+N '."
-  (if (or (null chips) (null room) (<= (apply #'+ (mapcar #'string-width chips)) room))
-      (apply #'concat chips)
-    (let ((kept nil) (used 0) (limit (- room 4)))
-      (while (and chips (<= (+ used (string-width (car chips))) limit))
-        (setq used (+ used (string-width (car chips))))
-        (push (pop chips) kept))
-      (concat (apply #'concat (nreverse kept))
-              (if chips (propertize (format "+%d " (length chips)) 'face 'vc-status-age) "")))))
 
 (defun vc-status-render--ab (ahead behind)
   "Format AHEAD and BEHIND counts as colored arrow badges, or empty string."
@@ -306,7 +294,7 @@ worktree summary plist, and BUSY-P non-nil while reading."
          (used (+ hash-col (if short (+ (string-width short) 2) 0)))
          (age-w (if (string-empty-p age) 0 6))
          (body-w (max 16 (- width used age-w)))
-         (chips-text (vc-status-render--fit-chips extra (max 0 (- body-w (min (string-width subject) 24)))))
+         (chips-text (romacs-ui-fit-chips extra (max 0 (- body-w (min (string-width subject) 24)))))
          (body (if oid
                    (vc-status-render--pad
                     (concat chips-text (vc-status-render--truncate subject (max 12 (- body-w (string-width chips-text)))))
@@ -418,7 +406,7 @@ in ROOT, NOW is unix time and WIDTH is window width in columns."
      (when (and data (not err) (null (plist-get data :files)))
        (concat "\n" (vc-status-render--icon-space 'check 'vc-status-clean)
                (propertize "Working tree clean" 'face 'vc-status-clean) "\n"))
-     "\n")))
+     (romacs-ui-rule) "\n")))
 
 ;;;; Section headings
 
@@ -450,7 +438,7 @@ in ROOT, NOW is unix time and WIDTH is window width in columns."
          (id-w (max 7 (string-width short)))
          (body-w (max 16 (- width 2 id-w 2 tail-w)))
          (chips (vc-status-render--chips (plist-get commit :refs)))
-         (chips-text (vc-status-render--fit-chips chips (max 0 (- body-w (min (string-width subject) 24)))))
+         (chips-text (romacs-ui-fit-chips chips (max 0 (- body-w (min (string-width subject) 24)))))
          (subj-w (max 8 (- body-w (string-width chips-text)))))
     (concat "  "
             (propertize (vc-status-render--pad short id-w) 'face 'vc-change-id)

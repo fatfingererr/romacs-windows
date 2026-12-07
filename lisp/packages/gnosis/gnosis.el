@@ -66,6 +66,9 @@
 (require 'gnosis-cloze)
 (require 'gnosis-nodes)
 (require 'gnosis-journal)
+(when (featurep 'romacs) (require 'romacs-ui))
+
+(declare-function romacs-ui-rule "romacs-ui" (&rest args))
 
 (defgroup gnosis nil
   "Knowledege Management System For Note Taking & Self Testing."
@@ -141,8 +144,11 @@ This is set automatically based on buffer type:
 ;;; Faces
 
 (defface gnosis-face-separator
-  '((t :inherit shadow :strike-through t))
-  "Face for section separator: a dim rule in the theme's `shadow' colour.")
+  (if (featurep 'romacs)
+      '((t :inherit romacs-ui-rule))
+    '((t :inherit shadow :strike-through t)))
+  "Face for section separator: a crisp hairline in the theme's rule
+colour under Romacs, elsewhere a dim struck-through line.")
 
 (defface gnosis-face-directions
   '((t :inherit bold))
@@ -331,10 +337,12 @@ See `gnosis--call-with-bottom-prompt'."
   `(gnosis--call-with-bottom-prompt (lambda () ,@body)))
 
 (defun gnosis-insert-separator ()
-  "Insert a line separator."
-  (insert "\n" (propertize " " 'display '(space :width text)
-                           'gnosis-display-layout 'independent
-                           'face 'gnosis-face-separator)))
+  "Insert a line separator across the text area: under Romacs a crisp
+1px rule (`romacs-ui-rule'), elsewhere a struck-through space."
+  (insert "\n" (propertize (if (featurep 'romacs)
+                               (romacs-ui-rule :face 'gnosis-face-separator)
+                             (propertize " " 'display '(space :width text) 'face 'gnosis-face-separator))
+                           'gnosis-display-layout 'independent)))
 
 (defun gnosis-center-current-line ()
   "Center the current text line, ignoring leading spaces.

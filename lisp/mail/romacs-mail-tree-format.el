@@ -205,7 +205,7 @@ Wide uses two invariant slots (5 cols); NARROW uses one slot (3 cols)."
                      (romacs-mail-glyph 'unread 'romacs-mail-unread-mark)))
         (mark (romacs-mail-tree--secondary-mark tags))
         (hit-glyph (and (eq hit 'match) (romacs-mail-glyph 'hit 'romacs-mail-hit-mark))))
-    (romacs-mail-state-slots
+    (romacs-ui-state-slots
      (if narrow
          (list (or hit-glyph unread mark))
        (list (or unread mark) hit-glyph)))))

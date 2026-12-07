@@ -152,7 +152,10 @@ Set to nil to disable styling checkboxes."
 (defcustom org-modern-horizontal-rule t
   "Prettify horizontal rulers.
 The value can either be a boolean to enable/disable style or display
-replacement expression, e.g., a string."
+replacement expression, e.g., a string.  t draws a crisp 1px rule
+across the text area, `(space :width text :rule hairline)', in
+`org-modern-horizontal-rule''s foreground; another `space' spec draws
+that one instead."
   :type '(choice boolean sexp))
 
 (defcustom org-modern-todo t
@@ -372,9 +375,8 @@ the font.")
   "Face used for inactive time labels.")
 
 (defface org-modern-horizontal-rule
-  '((((background light)) :underline "gray70" :extend t)
-    (t :underline "gray30" :extend t))
-  "Face used for horizontal ruler.")
+  '((t :inherit shadow :extend t))
+  "Face used for horizontal ruler: its foreground is the rule's colour.")
 
 (defvar-local org-modern--font-lock-keywords nil)
 (defvar-local org-modern--folded-star-cache nil)
@@ -752,8 +754,10 @@ whole buffer; otherwise, for the line at point."
      `(("\\(^[ \t]*-\\{5,\\}\\)\r?\n"
         ,@(if (stringp org-modern-horizontal-rule)
               `(1 '(face nil display ,org-modern-horizontal-rule))
-            '((1 '(face nil display " "))
-              (0 '(face org-modern-horizontal-rule)))))))
+            ;; A crisp 1px midline the GPU draws in the face's foreground.
+            `((1 '(face org-modern-horizontal-rule
+                   display ,(if (consp org-modern-horizontal-rule) org-modern-horizontal-rule
+                              '(space :width text :rule hairline)))))))))
    (when org-modern-table
      '(("^[ \t]*\\(|.*|\\)[ \t]*$" (0 (org-modern--table)))))
    (when org-modern-footnote

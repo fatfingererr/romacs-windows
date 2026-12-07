@@ -21,6 +21,9 @@
 ;; undo pending or its Columns view on: a rebuild (`org-agenda-redo') would
 ;; lose those, so that agenda keeps its styling until its next rebuild.
 ;;
+;; org-modern's horizontal rules are crisp GPU hairlines in
+;; `romacs-ui-rule''s colour (lisp/ui/romacs-ui-faces.el).
+;;
 ;; `romacs-defaults-mode' turns it on (`romacs-defaults-settings');
 ;; `(romacs-org-modern-mode -1)' in the init, or Customize, turns it off.
 
@@ -38,9 +41,19 @@
 (defvar org-agenda-pending-undo-list)
 (defvar org-agenda-columns-active)
 (declare-function org-agenda-redo "org-agenda" (&optional all))
+(require 'romacs-ui-faces)
 
 (defvar-local romacs-org-modern--owned nil
   "Non-nil when `romacs-org-modern-mode' started this buffer's org-modern styling.")
+
+;;;; The rule
+
+(defun romacs-org-modern--rule-face ()
+  "Draw org-modern's horizontal rules in the kit's rule colour
+\=(`romacs-ui-rule'), which follows every theme."
+  (face-spec-set 'org-modern-horizontal-rule '((t :inherit romacs-ui-rule :extend t)) 'face-defface-spec))
+
+(with-eval-after-load 'org-modern (romacs-org-modern--rule-face))
 
 ;;;; Org buffers
 

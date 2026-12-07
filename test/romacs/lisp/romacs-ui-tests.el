@@ -1,0 +1,216 @@
+;;; romacs-ui-tests.el --- The shared in-buffer UI kit  -*- lexical-binding: t; -*-
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
+;;; Commentary:
+
+;; lisp/ui/romacs-ui.el's formatters and lisp/ui/romacs-ui-faces.el's
+;; theme derivation: GPU rule specs, pills, chips, fitting, key-value
+;; blocks, headings, callouts, and contrast floors across themes.
+
+;;; Code:
+
+(require 'ert)
+(require 'cl-lib)
+(require 'romacs-ui)
+
+(defun romacs-ui-tests--display (string &optional pos)
+  "The `display' property of STRING at POS (default 0)."
+  (get-text-property (or pos 0) 'display string))
+
+(defun romacs-ui-tests--runs (string prop)
+  "The values of PROP over STRING's runs, in order, nil runs left out."
+  (let ((pos 0) (values nil))
+    (while (< pos (length string))
+      (let ((value (get-text-property pos prop string)))
+        (when value (push value values)))
+      (setq pos (next-single-property-change pos prop string (length string))))
+    (nreverse values)))
+
+;;;; Rules
+
+(ert-deftest romacs-ui-rule-plain-spans-the-text-area ()
+  (let ((rule (romacs-ui-rule)))
+    (should (equal (substring-no-properties rule) " "))
+    (should (equal (romacs-ui-tests--display rule) '(space :width text :rule hairline)))
+    (should (eq (get-text-property 0 'face rule) 'romacs-ui-rule))))
+
+(ert-deftest romacs-ui-rule-of-a-width-keeps-its-characters ()
+  (let ((rule (romacs-ui-rule :width 12 :face 'shadow)))
+    (should (equal (substring-no-properties rule) (make-string 12 ?─)))
+    (should (equal (romacs-ui-tests--display rule) '(space :width 12 :rule hairline)))
+    (should (eq (get-text-property 11 'face rule) 'shadow))))
+
+(ert-deftest romacs-ui-rule-styles-pick-character-and-face ()
+  (pcase-dolist (`(,style ,char ,face) '((hairline ?─ romacs-ui-rule) (accent ?━ romacs-ui-rule-accent)
+                                         (double ?═ romacs-ui-rule) (dashed ?╌ romacs-ui-rule)))
+    (let ((rule (romacs-ui-rule :style style :width 3)))
+      (should (equal (substring-no-properties rule) (make-string 3 char)))
+      (should (eq (plist-get (cdr (romacs-ui-tests--display rule)) :rule) style))
+      (should (eq (get-text-property 0 'face rule) face)))))
+
+(ert-deftest romacs-ui-rule-labelled-with-meta ()
+  (let* ((rule (romacs-ui-rule :label "Rules" :meta "4 styles"))
+         (displays (romacs-ui-tests--runs rule 'display)))
+    (should (equal (substring-no-properties rule) "── Rules   4 styles"))
+    (should (equal displays '((space :width 2 :rule hairline)
+                              (space :align-to (- right 9) :rule hairline))))
+    (should (memq 'romacs-ui-rule-label (ensure-list (get-text-property 3 'face rule))))
+    (should (memq 'romacs-ui-rule-label (ensure-list (get-text-property (1- (length rule)) 'face rule))))))
+
+(ert-deftest romacs-ui-rule-trailing-aligns-to-an-edge ()
+  (should (equal (romacs-ui-tests--display (romacs-ui-rule :align-to 'right))
+                 '(space :align-to right :rule hairline)))
+  (should (equal (romacs-ui-tests--runs (romacs-ui-rule :label "L" :meta "m" :width 30) 'display)
+                 '((space :width 2 :rule hairline) (space :align-to 28 :rule hairline))))
+  (should (equal (romacs-ui-tests--display (romacs-ui-rule :align-to 40 :meta "ab"))
+                 '(space :align-to (- 40 3) :rule hairline))))
+
+;;;; Pills and chips
+
+(ert-deftest romacs-ui-pill-and-chip-pad-and-face ()
+  (let ((pill (romacs-ui-pill "main" :tone 'accent :icon "⎇"))
+        (chip (romacs-ui-chip "v1")))
+    (should (equal (substring-no-properties pill) " ⎇ main "))
+    (should (eq (get-text-property 0 'face pill) 'romacs-ui-pill-accent))
+    (should (equal (substring-no-properties chip) " v1 "))
+    (should (eq (get-text-property 1 'face chip) 'romacs-ui-chip))
+    (should (eq (get-text-property 1 'face (romacs-ui-chip "x" :tone 'error)) 'romacs-ui-chip-error))))
+
+(ert-deftest romacs-ui-pill-keeps-the-text-s-own-face-first ()
+  (let ((pill (romacs-ui-pill (propertize "b" 'face 'bold) :face 'romacs-ui-pill-info)))
+    (should (equal (get-text-property 1 'face pill) '(bold romacs-ui-pill-info)))))
+
+(ert-deftest romacs-ui-icon-role-without-a-glyph-drops-out ()
+  (should (equal (substring-no-properties (romacs-ui-chip "x" :icon 'romacs-ui-tests-no-such-role)) " x ")))
+
+(ert-deftest romacs-ui-fit-chips-collapses-overflow ()
+  (let ((chips (list "aaaa " "bbbb " "cccc " "dddd ")))
+    (should (equal (romacs-ui-fit-chips chips nil) "aaaa bbbb cccc dddd "))
+    (should (equal (romacs-ui-fit-chips chips 20) "aaaa bbbb cccc dddd "))
+    (should (equal (substring-no-properties (romacs-ui-fit-chips chips 14)) "aaaa bbbb +2 "))
+    (should (equal (romacs-ui-fit-chips nil 3) ""))))
+
+(ert-deftest romacs-ui-hue-face-is-stable-per-key ()
+  (should (eq (romacs-ui-hue-face "ada") (romacs-ui-hue-face "ada")))
+  (should (seq-contains-p romacs-ui-hue-faces (romacs-ui-hue-face 'anything)))
+  (should (= (length romacs-ui-hue-faces) 8))
+  (should (cl-every #'facep romacs-ui-hue-faces)))
+
+;;;; Structure
+
+(ert-deftest romacs-ui-kv-block-aligns-and-drops-empty-rows ()
+  (let ((block (romacs-ui-kv-block '(("Head" . "main") ("Upstream" . "") ("Tag" . "v1") ("Gone")))))
+    (should (equal (substring-no-properties block) "Head  main\nTag   v1\n"))
+    (should (eq (get-text-property 0 'face block) 'romacs-ui-kv-label))
+    (should (equal (substring-no-properties (romacs-ui-kv-block '(("A" . "x")) :label-width 4)) "A   x\n"))))
+
+(ert-deftest romacs-ui-section-heading-parts ()
+  (let ((open (romacs-ui-section-heading "Files" :count 3 :open t :rule t))
+        (closed (romacs-ui-section-heading "Files" :icon "◆" :meta "+2")))
+    (should (string-prefix-p "▾ Files  3  " (substring-no-properties open)))
+    (should (equal (substring-no-properties closed) "▸ ◆ Files  +2"))
+    (should (member '(space :align-to right :rule hairline) (romacs-ui-tests--runs open 'display)))
+    (should-not (string-search "\n" open))))
+
+(ert-deftest romacs-ui-callout-rails-each-line-on-a-band ()
+  (let ((callout (romacs-ui-callout "one\ntwo" :tone 'warning :title "Heads up")))
+    (should (equal (substring-no-properties callout) "▌ Heads up\n▌ one\n▌ two\n"))
+    (should (equal (get-text-property 0 'face callout) '(romacs-ui-callout-rail-warning romacs-ui-callout-warning)))
+    (should (memq 'romacs-ui-callout-warning (ensure-list (get-text-property (string-search "one" callout) 'face callout))))
+    (should (memq 'romacs-ui-callout-warning (ensure-list (get-text-property (1- (length callout)) 'face callout))))))
+
+(ert-deftest romacs-ui-state-slots-fill-two-columns ()
+  (let ((slots (romacs-ui-state-slots (list "●" nil "!"))))
+    (should (equal (substring-no-properties slots) " ●   ! "))
+    (should (equal (get-text-property 2 'display slots) '(space :align-to 3)))))
+
+;;;; Faces
+
+(defconst romacs-ui-tests--themes
+  '((dark :bg "#1e1e2e" :fg "#cdd6f4" :glass "#2a2a3c" :accent "#89b4fa" :success "#a6e3a1"
+          :warning "#f9e2af" :error "#f38ba8" :muted "#6c7086" :mark "#ff5f59")
+    (light :bg "#ffffff" :fg "#1f1f1f" :glass "#ededed" :accent "#3548cf" :success "#006800"
+           :warning "#a0522d" :error "#a60000" :muted "#7f7f7f" :mark "#ff5f59")
+    (low-contrast :bg "#3a3a3a" :fg "#8f8f8f" :glass "#444444" :accent "#7f8fa6" :success "#7f9f7f"
+                  :warning "#a6977f" :error "#a67f7f" :muted "#5f5f5f" :mark "#ff5f59")
+    (high-contrast :bg "#000000" :fg "#ffffff" :glass "#101010" :accent "#00d3d0" :success "#44df44"
+                   :warning "#fec43f" :error "#ff5f59" :muted "#989898" :mark "#ff5f59"))
+  "Palettes the derivation is held to: dark, light, low and high contrast.")
+
+(defun romacs-ui-tests--attr (specs face key)
+  "FACE's KEY in derived SPECS."
+  (plist-get (alist-get face specs) key))
+
+(defun romacs-ui-tests--floors (name colours)
+  "Check the contrast floors of the faces derived from COLOURS, theme NAME."
+  (let* ((specs (romacs-ui-faces-derive colours))
+         (bg (plist-get colours :bg)) (glass (plist-get colours :glass))
+         (surface (romacs-ui-tests--attr specs 'romacs-ui-pill :background))
+         (check (lambda (face on minimum)
+                  (let ((fg (romacs-ui-tests--attr specs face :foreground)))
+                    (should (stringp fg))
+                    (dolist (back on)
+                      (ert-info ((format "%s %s on %s" name face back))
+                        (should (>= (+ 0.01 (romacs-color-contrast fg back)) minimum))))))))
+    (funcall check 'romacs-ui-rule (list bg glass) 1.6)
+    (funcall check 'romacs-ui-rule-label (list bg glass) 4.5)
+    (funcall check 'romacs-ui-kv-label (list bg glass) 4.5)
+    (funcall check 'romacs-ui-section-heading (list bg glass) 7.0)
+    (funcall check 'romacs-ui-mark (list bg glass) 3.0)
+    (funcall check 'romacs-ui-beacon (list bg glass) 3.0)
+    (dolist (tone romacs-ui-tones)
+      (funcall check (romacs-ui-faces--tone-face 'pill tone) (list surface) 4.5)
+      (funcall check (romacs-ui-faces--tone-face 'chip tone) (list bg glass) 4.5))
+    (cl-loop for face across romacs-ui-hue-faces do (funcall check face (list bg) 5.5))
+    (dolist (tone romacs-ui-callout-tones)
+      (let ((tint (romacs-ui-tests--attr specs (romacs-ui-faces--tone-face 'callout tone) :background)))
+        (funcall check (romacs-ui-faces--tone-face 'callout-rail tone) (list tint) 4.5)
+        ;; Text keeps 7:1 on a band, or most of a low-contrast theme's own.
+        (should (>= (romacs-color-contrast (plist-get colours :fg) tint)
+                    (min 7.0 (* 0.9 (romacs-color-contrast (plist-get colours :fg) bg)))))))))
+
+(ert-deftest romacs-ui-faces-floor-contrast-on-every-theme ()
+  (pcase-dolist (`(,name . ,colours) romacs-ui-tests--themes)
+    (romacs-ui-tests--floors name colours)))
+
+(ert-deftest romacs-ui-faces-cover-every-face-and-tint-callouts ()
+  (let ((specs (romacs-ui-faces-derive (cdr (assq 'dark romacs-ui-tests--themes)))))
+    (dolist (spec specs) (should (facep (car spec))))
+    (should (= (length specs) (length (delete-dups (mapcar #'car specs)))))
+    (should (assq 'romacs-ui-flash specs))
+    (should (plist-get (alist-get 'romacs-ui-chip-accent specs) :box))
+    (should-not (equal (romacs-ui-tests--attr specs 'romacs-ui-callout-info :background)
+                       (romacs-ui-tests--attr specs 'romacs-ui-callout-error :background)))))
+
+(ert-deftest romacs-ui-faces-without-colours-keep-their-defaults ()
+  (should-not (romacs-ui-faces-derive '(:bg nil :fg nil)))
+  (should-not (romacs-ui-faces-derive '(:bg "#000000"))))
+
+(ert-deftest romacs-ui-faces-refresh-sets-specs-once ()
+  (let ((saved (get 'romacs-ui-rule 'face-defface-spec)) (sets 0))
+    (unwind-protect
+        (cl-letf (((symbol-function 'romacs-ui-faces-colours)
+                   (lambda () (cdr (assq 'light romacs-ui-tests--themes))))
+                  ((symbol-function 'face-spec-set)
+                   (let ((orig (symbol-function 'face-spec-set)))
+                     (lambda (face spec &rest args)
+                       (when (eq face 'romacs-ui-rule) (cl-incf sets))
+                       (apply orig face spec args)))))
+          (romacs-ui-faces-refresh)
+          (should (stringp (plist-get (cdar (get 'romacs-ui-rule 'face-defface-spec)) :foreground)))
+          (romacs-ui-faces-refresh)
+          (should (<= sets 1)))
+      (face-spec-set 'romacs-ui-rule saved 'face-defface-spec))))
+
+(ert-deftest romacs-ui-faces-follow-the-chrome ()
+  (should (memq #'romacs-ui-faces-refresh romacs-chrome-faces-functions)))
+
+(ert-deftest romacs-ui-kit-files-carry-no-raw-colours ()
+  (dolist (file '("romacs-ui.el" "romacs-ui-faces.el" "romacs-ui-motion.el" "romacs-ui-showcase.el"))
+    (with-temp-buffer
+      (insert-file-contents (locate-library file t))
+      (goto-char (point-min))
+      (should-not (re-search-forward "\"#[[:xdigit:]]\\{3,6\\}\"\\|\"gr[ae]y[0-9]+\"" nil t)))))
+
+(provide 'romacs-ui-tests)
+;;; romacs-ui-tests.el ends here

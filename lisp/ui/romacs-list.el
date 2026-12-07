@@ -22,6 +22,7 @@
 ;;   `romacs-list-group-kind'       the :kind of a group's row: a rule
 ;;                                  before each group but the first
 ;;   `romacs-list-empty-function'   the text shown with no rows
+;;   `romacs-list-empty-mark'       an animation ID: a Romacs mark before it
 ;;   `romacs-list-hint-function'    the last line, WIDTH wide
 ;;   `romacs-list-banner'           whether it has a banner
 ;;   `romacs-list-live-function'    whether ROWS have something live: the
@@ -41,11 +42,13 @@
 
 (require 'cl-lib)
 (require 'subr-x)
+(require 'romacs-ui)
 
 (declare-function romacs-truncate "romacs-truncate" (string width &optional padding))
 (declare-function romacs-working-still "romacs-working" (cols work &optional running-face))
 (declare-function romacs-working-show "romacs-working" (id buffer start cols &optional work running-face))
 (declare-function romacs-working-stop "romacs-working" (id))
+(declare-function romacs-ui-mark-insert "romacs-ui-motion" (id &rest args))
 (declare-function hl-line-highlight "hl-line" ())
 
 (defgroup romacs-list nil
@@ -56,7 +59,7 @@
   "A list's row at point: the theme's current line, its background alone,
 so each column keeps its own face.")
 
-(defface romacs-list-rule '((t :inherit shadow))
+(defface romacs-list-rule '((t :inherit romacs-ui-rule))
   "The rule before a list's group.")
 
 ;;; What a mode sets
@@ -77,6 +80,10 @@ first.  Nil: no groups.")
 
 (defvar-local romacs-list-empty-function (lambda () "")
   "The text shown when there is no row.")
+
+(defvar-local romacs-list-empty-mark nil
+  "An animation ID, or nil: with one, the text shown when there is no row
+follows a compact Romacs mark animated under that ID.")
 
 (defvar-local romacs-list-hint-function nil
   "The list's last line, a function of its width giving it, or nil for none.")
@@ -271,6 +278,15 @@ cell could not keep its width."
   "Prepend a 1-cell gutter space to every line of TEXT."
   (concat " " (string-replace "\n" "\n " text)))
 
+(defun romacs-list--insert-empty ()
+  "Insert the text shown when there is no row, after the list's mark
+when it has one (`romacs-list-empty-mark')."
+  (when romacs-list-empty-mark
+    (require 'romacs-ui-motion)
+    (insert " ")
+    (romacs-ui-mark-insert romacs-list-empty-mark :cols 2 :rows 1))
+  (insert (funcall romacs-list-empty-function) "\n"))
+
 (defun romacs-list--insert-rows (rows width)
   "Insert ROWS as lines WIDTH wide (including any selection-bar gutter),
 a rule before each group but the first."
@@ -278,7 +294,7 @@ a rule before each group but the first."
         (content-w (max 1 (- width (if romacs-list-selection-bar 1 0)))))
     (dolist (row rows)
       (when (and romacs-list-group-kind (eq (plist-get row :kind) romacs-list-group-kind) (not first))
-        (insert (propertize (make-string width ?─) 'face romacs-list-rule-face) "\n"))
+        (insert (romacs-ui-rule :width width :face romacs-list-rule-face) "\n"))
       (setq first nil)
       (let* ((raw (funcall romacs-list-line-function row content-w))
              (text (if romacs-list-selection-bar (romacs-list--with-gutter raw) raw)))
@@ -300,7 +316,7 @@ row, in a level past its heading."
     (when romacs-list-banner (insert (romacs-list--banner rows width) "\n"))
     (if rows
         (romacs-list--insert-rows rows width)
-      (insert (funcall romacs-list-empty-function) "\n"))
+      (romacs-list--insert-empty))
     (when romacs-list-hint-function (insert (funcall romacs-list-hint-function width)))
     (if romacs-list-banner
         (romacs-working-show (romacs-list--banner-id) (current-buffer) (point-min) width

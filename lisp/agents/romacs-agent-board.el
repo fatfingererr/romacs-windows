@@ -1045,7 +1045,7 @@ A parent:ID term matches threads directly delegated by session ID."
               romacs-list-line-function #'romacs-agent-board--line
               romacs-list-rule-face 'romacs-agent-rule
               romacs-list-empty-function #'romacs-agent-board--empty
-              romacs-list-hint-function nil
+              romacs-list-empty-mark 'romacs-agent-board-mark
               romacs-list-banner t
               romacs-list-live-function #'romacs-agent-board--live-p
               romacs-list-fresh-function #'romacs-agent-board--fresh)
