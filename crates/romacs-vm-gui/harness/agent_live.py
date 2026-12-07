@@ -1126,6 +1126,7 @@ def tour(work, delegate_target):
         ('document_notes', {'file': str(work / 'tour.pdf')}, lambda t: 'toured' in t),
         ('document_mark', {'file': str(work / 'tour.pdf')}, lambda t: '"page"' in t),
         ('romacs_observe', {'maxRows': 5}, lambda t: len(t) > 2),
+        ('romacs_context', {}, lambda t: '"context"' in t and '"domains"' in t),
         ('romacs_send_keys', {'keys': 'C-f'}, lambda t: True),
         ('romacs_wait_idle', {'timeout': 5}, lambda t: True),
         ('romacs_call_outcome', {'id': 1}, lambda t: '"outcome"' in t),
@@ -2672,7 +2673,7 @@ def mcp_tour(args, base):
             book = a.work / 'tour.pdf'
             book.write_bytes(tour_pdf())
             plan = {
-                'romacs_identity': {}, 'romacs_help': {}, 'romacs_observe': {},
+                'romacs_identity': {}, 'romacs_help': {}, 'romacs_observe': {}, 'romacs_context': {},
                 'romacs_eval': {'code': '(+ 1 2)'},
                 'romacs_buffer_list': {'offset': 0, 'limit': 8}, 'romacs_buffer_read': {'name': '*tour*', 'start': 1, 'maxChars': 10},
                 'romacs_buffer_edit': {'name': '*tour*', 'expectedTick': tick, 'edits': [{'start': 1, 'end': 2, 'text': 'X'}]},

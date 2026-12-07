@@ -20,9 +20,16 @@
 (require 'url-parse)
 (require 'url-util)
 
+(defvar org-link-frame-setup)
 (declare-function romacs-markdown--block-at "markdown.rs" (pos))
 (declare-function romacs-markdown--fontify-buffer "markdown.rs" (beg end faces))
 (declare-function romacs-markdown--links "markdown.rs" (beg end))
+(declare-function documents-open-link "documents" (path &optional argument))
+(declare-function gnosis-nodes-select "gnosis-nodes" (value table &optional restrictions flatten))
+(declare-function gnosis-nodes-goto-id "gnosis-nodes" (&optional id))
+(declare-function gnosis-lecture-open "gnosis-lecture" (path &optional argument validate))
+(declare-function gnosis-model-explore-open "gnosis-model-explore" (resource &key view labels highlight))
+(declare-function org-id-open "org-id" (link arg))
 
 ;;; Parser-owned label bounds
 
@@ -313,6 +320,18 @@ LABELS match the render so link positions come from the parser."
 
 ;;; Opening links
 
+(defvar romacs-markdown-link-handlers nil
+  "Alist mapping lowercase URI schemes to link handlers.
+Each entry is (SCHEME . HANDLER), where SCHEME is a lowercase scheme
+string without a trailing colon (for example \"id\" or \"gnosis-model\")
+and HANDLER is called with (REST OTHER-WINDOW) where REST is the part
+after \"SCHEME:\".")
+
+(defun romacs-markdown-register-link-handler (scheme handler)
+  "Register HANDLER for Markdown URI SCHEME in `romacs-markdown-link-handlers'."
+  (let ((key (downcase scheme)))
+    (setf (alist-get key romacs-markdown-link-handlers nil nil #'equal) handler)))
+
 (defun romacs-markdown--parse-line-fragment (fragment)
   "Parse GitHub/editor line anchor FRAGMENT (e.g. `L10', `L10-L20', `L10C4').
 Return (LINE . COL) with integers or nil."
@@ -320,6 +339,80 @@ Return (LINE . COL) with integers or nil."
              (string-match "\\`L\\([0-9]+\\)\\(?:C\\([0-9]+\\)\\)?\\(?:-L?[0-9]+\\(?:C[0-9]+\\)?\\)?\\'" fragment))
     (cons (string-to-number (match-string 1 fragment))
           (and (match-string 2 fragment) (string-to-number (match-string 2 fragment))))))
+
+(defun romacs-markdown--parse-page-fragment (fragment)
+  "Parse page anchor FRAGMENT (e.g. `page=13') as a positive integer, or nil."
+  (let ((case-fold-search t))
+    (when (and fragment (string-match "\\`page=\\([1-9][0-9]*\\)\\(?:&.*\\)?\\'" fragment))
+      (string-to-number (match-string 1 fragment)))))
+
+(defun romacs-markdown--in-target-window (other-window fn)
+  "Call FN, selecting another window first when OTHER-WINDOW is non-nil.
+Binds `org-link-frame-setup' to open files in the selected window so Org
+link openers never switch windows a second time."
+  (when other-window
+    (select-window (or (and (not (one-window-p t)) (next-window nil 'no-minibuf))
+                       (split-window-sensibly)
+                       (selected-window))))
+  (let ((org-link-frame-setup
+         (cons '(file . find-file)
+               (and (boundp 'org-link-frame-setup) org-link-frame-setup))))
+    (funcall fn)))
+
+(defun romacs-markdown--open-document (path page other-window)
+  "Open document PATH at physical PAGE via `documents-open-link'.
+Select another window first when OTHER-WINDOW is non-nil."
+  (require 'documents)
+  (romacs-markdown--in-target-window
+   other-window
+   (lambda () (documents-open-link (format "%s::%d" path page)))))
+
+(defun romacs-markdown--open-id-link (id other-window)
+  "Open Org or Gnosis node ID, in another window when OTHER-WINDOW is non-nil."
+  (when (string-empty-p id) (user-error "Empty id link"))
+  (romacs-markdown--in-target-window
+   other-window
+   (lambda ()
+     (if (and (require 'gnosis-nodes nil t)
+              (ignore-errors
+                (or (gnosis-nodes-select 'file 'nodes `(= id ,id))
+                    (gnosis-nodes-select 'file 'journal `(= id ,id)))))
+         (gnosis-nodes-goto-id id)
+       (require 'org-id)
+       (org-id-open id nil)))))
+
+(defun romacs-markdown--open-gnosis-lecture-link (rest other-window)
+  "Open `gnosis-lecture:' link payload REST, in another window when OTHER-WINDOW."
+  (require 'gnosis-lecture)
+  (romacs-markdown--in-target-window other-window (lambda () (gnosis-lecture-open rest))))
+
+(defun romacs-markdown--open-gnosis-model-link (rest other-window)
+  "Open `gnosis-model:' link payload REST (RESOURCE or RESOURCE#TARGET).
+Select another window first when OTHER-WINDOW is non-nil."
+  (let* ((parts (split-string rest "#"))
+         (resource (car parts))
+         (target (or (and (cadr parts) (not (string-empty-p (cadr parts))) (cadr parts))
+                     (when (string-match "\\`\\([^?]+\\)\\?target=\\([^&]+\\)" resource)
+                       (prog1 (match-string 2 resource)
+                         (setq resource (match-string 1 resource)))))))
+    (when (string-empty-p resource) (user-error "Invalid gnosis-model link"))
+    (require 'gnosis-model-explore)
+    (romacs-markdown--in-target-window
+     other-window
+     (lambda ()
+       (gnosis-model-explore-open resource :highlight (and target (list target)))))))
+
+(romacs-markdown-register-link-handler "id" #'romacs-markdown--open-id-link)
+(romacs-markdown-register-link-handler "gnosis-lecture" #'romacs-markdown--open-gnosis-lecture-link)
+(romacs-markdown-register-link-handler "gnosis-model" #'romacs-markdown--open-gnosis-model-link)
+
+(defun romacs-markdown--open-scheme (dest other-window)
+  "Dispatch DEST through `romacs-markdown-link-handlers' if its scheme matches."
+  (when (string-match "\\`\\([a-zA-Z][a-zA-Z0-9+.-]*\\):\\(.*\\)\\'" dest)
+    (when-let* ((handler (alist-get (downcase (match-string 1 dest))
+                                    romacs-markdown-link-handlers nil nil #'equal)))
+      (funcall handler (match-string 2 dest) other-window)
+      t)))
 
 (defun romacs-markdown--split-file-line-col (raw base-dir)
   "Resolve RAW against BASE-DIR as an existing file with optional `:LINE[:COL]'.
@@ -343,19 +436,22 @@ Return (PATH LINE . COL) when an existing file matches, or nil."
   (decode-coding-string (url-unhex-string (encode-coding-string raw 'utf-8)) 'utf-8))
 
 (defun romacs-markdown--file-url-parts (dest)
-  "Decode a local `file://' URL DEST into (PATH LINE . COL)."
+  "Decode a local `file://' URL DEST into (PATH LINE . COL) or (:page PATH . PAGE)."
   (let* ((parsed (url-generic-parse-url dest))
          (host (url-host parsed))
          (raw-path (romacs-markdown--decode-url-path (or (url-filename parsed) "")))
-         (target (romacs-markdown--parse-line-fragment (url-target parsed))))
+         (frag (url-target parsed))
+         (page (romacs-markdown--parse-page-fragment frag))
+         (target (romacs-markdown--parse-line-fragment frag)))
     (when (and host (not (string-empty-p host)) (not (string-equal-ignore-case host "localhost")))
       (user-error "Non-local file link: %s" dest))
     (when (string-empty-p raw-path)
       (user-error "Invalid file link: %s" dest))
-    (if target
-        (cons raw-path target)
-      (or (romacs-markdown--split-file-line-col raw-path "/")
-          (cons raw-path nil)))))
+    (cond
+     (page (cons :page (cons raw-path page)))
+     (target (cons raw-path target))
+     (t (or (romacs-markdown--split-file-line-col raw-path "/")
+            (cons raw-path nil))))))
 
 (defun romacs-markdown--open-file (path line col other-window)
   "Open PATH in OTHER-WINDOW when non-nil, jumping to LINE and COL if given."
@@ -370,22 +466,27 @@ Return (PATH LINE . COL) when an existing file matches, or nil."
   "Open Markdown link destination DEST.
 Runs `romacs-markdown-follow-link-functions' first.  Opens `file://'
 URLs and local paths (resolved against BASE-DIR or `default-directory')
-in Emacs, jumping to `#L<N>' / `:LINE[:COL]' anchors; opens other URI
-schemes with `browse-url'.  Uses another window when OTHER-WINDOW is
-non-nil."
+in Emacs, jumping to `#page=N' via `documents-open-link' or `#L<N>' /
+`:LINE[:COL]' anchors; dispatches registered URI schemes through
+`romacs-markdown-link-handlers' (`id:', `gnosis-lecture:',
+`gnosis-model:'); opens other URI schemes with `browse-url'.  Uses
+another window when OTHER-WINDOW is non-nil."
   (when (string-empty-p dest)
     (user-error "No definition for this link"))
   (unless (run-hook-with-args-until-success 'romacs-markdown-follow-link-functions dest)
     (cond
      ((string-prefix-p "file:" dest t)
-      (pcase-let ((`(,path ,line . ,col) (romacs-markdown--file-url-parts dest)))
-        (romacs-markdown--open-file path line col other-window)))
+      (let ((parts (romacs-markdown--file-url-parts dest)))
+        (if (eq (car parts) :page)
+            (romacs-markdown--open-document (cadr parts) (cddr parts) other-window)
+          (romacs-markdown--open-file (car parts) (cadr parts) (cddr parts) other-window))))
      ((string-match-p "\\`[a-zA-Z][a-zA-Z0-9+.-]*://" dest)
-      (browse-url dest))
+      (or (romacs-markdown--open-scheme dest other-window)
+          (browse-url dest)))
      ((when-let* ((colon (romacs-markdown--split-file-line-col dest base-dir)))
-        (pcase-let ((`(,path ,line . ,col) colon))
-          (romacs-markdown--open-file path line col other-window))
+        (romacs-markdown--open-file (car colon) (cadr colon) (cddr colon) other-window)
         t))
+     ((romacs-markdown--open-scheme dest other-window))
      ((string-match-p "\\`[a-zA-Z][a-zA-Z0-9+.-]*:" dest)
       (browse-url dest))
      ((string-prefix-p "#" dest)
@@ -393,12 +494,14 @@ non-nil."
      (t
       (let* ((parts (split-string dest "#"))
              (raw-path (expand-file-name (car parts) (or base-dir default-directory)))
-             (frag-pos (romacs-markdown--parse-line-fragment (cadr parts)))
-             (resolved (if frag-pos (cons raw-path frag-pos)
-                         (or (romacs-markdown--split-file-line-col raw-path base-dir)
-                             (cons raw-path nil)))))
-        (pcase-let ((`(,path ,line . ,col) resolved))
-          (romacs-markdown--open-file path line col other-window)))))))
+             (page (romacs-markdown--parse-page-fragment (cadr parts))))
+        (if page
+            (romacs-markdown--open-document raw-path page other-window)
+          (let* ((frag-pos (romacs-markdown--parse-line-fragment (cadr parts)))
+                 (resolved (if frag-pos (cons raw-path frag-pos)
+                             (or (romacs-markdown--split-file-line-col raw-path base-dir)
+                                 (cons raw-path nil)))))
+            (romacs-markdown--open-file (car resolved) (cadr resolved) (cddr resolved) other-window))))))))
 
 (defun romacs-markdown-follow-link ()
   "Follow the link at point: a URL in a browser, a file in a buffer."
