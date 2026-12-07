@@ -758,8 +758,20 @@ python3 -B crates/romacs-vm-gui/harness/agentbench/readme.py [RUN] [--wins | --f
 python3 -B -m unittest crates/romacs-vm-gui/harness/agentbench/test_agentbench.py
 ```
 
+A run waits up to 10 minutes for the load before each session, then stops;
+it does not resume.  A session that fails for the harness's own reasons (a
+usage limit, an expired login) is scored `error`, an arm's loss: read the
+failed sessions before using the figures.
+
 Known biases:
 
+* The Romacs arm runs the launcher's binary on the Lisp tree given, which
+  may be newer than the build: the results name both commits, and their
+  directory the Lisp one.
+* Each arm offers its default tool set, whose definitions every turn
+  resends: input tokens measure their size as well as the pages read.
+* Cost is Claude Code's estimate at API prices and depends on the prompt
+  cache's state; input tokens are the steadier figure.
 * The Romacs editor is up before a session starts, as it is in use; the
   other arms start their server and browser inside the session's wall
   time.  Every arm's browser starts cold in each session.

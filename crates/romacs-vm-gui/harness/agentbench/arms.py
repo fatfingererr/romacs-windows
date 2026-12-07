@@ -72,7 +72,10 @@ class Arm:
         return {**self.version, 'tools': self.exposed(), 'escape_tools': transcript.escapes(self.exposed())}
 
     def reset(self):
-        pass
+        """Before a session: a fresh browser profile."""
+
+    def end(self):
+        """After a session: no browser of it left running."""
 
     def close(self):
         pass
@@ -184,10 +187,18 @@ class Romacs(Arm):
         return {'mcpServers': {'romacs': {'command': str(self.relay), 'args': ['--socket', str(self.socket)]}}}
 
     def reset(self):
+        self.end()
         profile = Path(tempfile.mkdtemp(prefix='p-', dir=self.profiles))
-        self.instance.eval('(progn (romacs-browser-shutdown) '
-                           '(dolist (b (buffer-list)) (when (buffer-local-value (quote romacs-browser-page) b) (kill-buffer b))) '
-                           f'(setq romacs-browser-profile-directory {parity_live.lisp_string(str(profile) + "/")}) t)')
+        self.instance.eval(f'(setq romacs-browser-profile-directory {parity_live.lisp_string(str(profile) + "/")})')
+
+    def end(self):
+        """The browser ended with its pages and their buffers, as the other
+        arms' end with their session's process group."""
+        pages = self.instance.eval('(progn (romacs-browser-shutdown) '
+                                   '(dolist (b (buffer-list)) (when (buffer-local-value (quote romacs-browser-page) b) '
+                                   '(kill-buffer b))) (plist-get (romacs-browser-status) :pages))')
+        if pages not in ('0', 'nil'):
+            raise RuntimeError(f'the Romacs browser kept {pages} pages after its shutdown')
 
     def close(self):
         if self.instance:

@@ -200,8 +200,11 @@ def main(argv=None):
                         wait_for_load(args.max_load)
                         arm.reset()
                         name = f'{run}-{task["id"]}-{model}-{arm.name}'
-                        record = session(arm, model, task, server, fixtures, args.timeout,
-                                         run_dir / 'transcripts' / f'{name}.jsonl')
+                        try:
+                            record = session(arm, model, task, server, fixtures, args.timeout,
+                                             run_dir / 'transcripts' / f'{name}.jsonl')
+                        finally:
+                            arm.end()
                         record['run'] = run
                         sessions.append(record)
                         print(f'  {name}: {record["status"]} {record["calls"]} calls {record["wall"]:.0f}s'
