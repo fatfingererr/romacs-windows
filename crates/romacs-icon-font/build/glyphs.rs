@@ -1,5 +1,5 @@
 //! The glyphs of Romacs Icons: Symbols Nerd Font Mono's, each placed in one
-//! cell, and the R drawn in assets/icons/romacs.svg.
+//! cell, the R drawn in assets/icons/romacs.svg, and the ellipsis.
 //!
 //! An upstream glyph is scaled whole to at most `WIDTH` wide and `HEIGHT`
 //! tall and centred on the cell's middle, `MIDDLE` above the baseline, so
@@ -30,6 +30,8 @@ const MIDDLE: f64 = 315.0;
 /// The SVG's baseline, y down from its top.
 const SVG_BASELINE: f64 = 800.0;
 const GROWTH: f64 = 1.5;
+/// The diameter of each of the ellipsis's dots.
+const DOT: f64 = 100.0;
 
 /// A glyph's contours, as (point, on curve) runs.
 pub type Contours = Vec<Vec<(Point, bool)>>;
@@ -159,6 +161,27 @@ pub fn drawing(svg: &str) -> Result<Contours, String> {
     // A lone move, or a path back to where it began, draws nothing.
     contours.retain(|contour| contour.len() > 1);
     Ok(contours)
+}
+
+/// The ellipsis: three round dots standing on the baseline, evenly across
+/// the cell, a sixth, a half and five sixths of the way.
+pub fn ellipsis() -> Contours {
+    (0..3).map(|i| dot(ADVANCE * f64::from(2 * i + 1) / 6.0, DOT / 2.0)).collect()
+}
+
+/// A round dot `DOT` across, centred at (X, Y): eight quadratic arcs,
+/// clockwise from the top, each on-curve point between two controls.
+fn dot(x: f64, y: f64) -> Vec<(Point, bool)> {
+    use std::f64::consts::{FRAC_PI_2, PI};
+    let radius = DOT / 2.0;
+    // An arc's control stands where the tangents at its ends meet.
+    let control = radius / (PI / 8.0).cos();
+    (0..16_u8).map(|step| {
+        let angle = FRAC_PI_2 - f64::from(step) * PI / 8.0;
+        let on = step % 2 == 0;
+        let reach = if on { radius } else { control };
+        (Point(round(x + reach * angle.cos()), round(y + reach * angle.sin())), on)
+    }).collect()
 }
 
 /// The SVG path data D as one path, in the SVG's coordinates.

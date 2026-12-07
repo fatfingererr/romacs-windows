@@ -3,8 +3,9 @@
 //!
 //! The glyphs are every glyph of Symbols Nerd Font Mono 3.4.0
 //! (`assets/icons/SymbolsNerdFontMono-Regular.ttf`, as Nerd Fonts released
-//! it) at its own codepoint in the Private Use Areas, and the R of Romacs's
-//! mark (`assets/icons/romacs.svg`) at `ROMACS`. The font is 1000 units per
+//! it) at its own codepoint in the Private Use Areas, the R of Romacs's
+//! mark (`assets/icons/romacs.svg`) at `ROMACS`, and a one-column ellipsis
+//! (three dots on the baseline) at `ELLIPSIS`. The font is 1000 units per
 //! em, every advance 500, ascent 800 and descent 200: an icon is one column,
 //! its ink a little wider. Each upstream glyph is scaled whole and centred
 //! in its cell (build/glyphs.rs); the R keeps its size. `assets/icons/glyphnames.json`,
@@ -40,6 +41,7 @@ fn build(icons: &Path) -> Result<(Vec<u8>, String), String> {
     let mut found = glyphs::upstream(&upstream("SymbolsNerdFontMono-Regular.ttf")?)?;
     let svg = std::fs::read_to_string(icons.join("romacs.svg")).map_err(|e| format!("assets/icons/romacs.svg: {e}"))?;
     found.push((vec![ROMACS], glyphs::drawing(&svg)?));
+    found.push((vec![u32::from(ELLIPSIS)], glyphs::ellipsis()));
     let font = sfnt::font(found, FAMILY)?;
     let names = String::from_utf8(upstream("glyphnames.json")?).map_err(|e| e.to_string())?;
     Ok((font, names_table(&names)?))

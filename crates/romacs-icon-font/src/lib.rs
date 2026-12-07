@@ -1,6 +1,7 @@
 //! Romacs Icons, Romacs's icon font, as build.rs builds it: every glyph of
 //! Symbols Nerd Font Mono 3.4.0 at Nerd Fonts' own codepoints, one text
-//! column wide, and the R of Romacs's mark at `ROMACS`; and the glyphs'
+//! column wide, the R of Romacs's mark at `ROMACS` and a one-column
+//! ellipsis at `ELLIPSIS`; and the glyphs'
 //! Nerd Fonts names (`glyph`).
 
 use std::path::{Path, PathBuf};

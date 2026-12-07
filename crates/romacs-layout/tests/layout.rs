@@ -602,3 +602,22 @@ fn an_escape_rises_as_its_face_whatever_else_the_window_shows() {
     assert_eq!(alone.len(), 4, "the escape is four glyphs");
     assert_eq!(escape_heights("\u{e9}\n\u{e9}", 3), alone, "with the character itself on the line above");
 }
+
+/// Where Romacs Icons is not to be had (nothing in this process registers
+/// it), an ellipsis its font paints wider than a column is that font's
+/// own, measured as wide as it paints.
+#[test]
+fn a_wide_ellipsis_without_romacs_icons_is_its_font_s_own() {
+    use romacs_layout_input::{FontDef, Fontset, FontsetMode, FontsetState, FontsetTarget, MeasureInput, OneColumn};
+    use std::sync::Arc;
+    let mut rules = Fontset::new("default");
+    rules.add(FontsetTarget::Range(0x2026, 0x2026), Some(Arc::new(FontDef::family("Liberation Sans"))), FontsetMode::Prepend);
+    let mut frame = Fontset::new("startup");
+    frame.add(FontsetTarget::Fallback, Some(Arc::new(FontDef { registry: Some("iso10646-1".into()), ..FontDef::default() })), FontsetMode::Overwrite);
+    let fontsets = Arc::new(FontsetState::new(rules.into(), frame.into(), Default::default(), 0, 1));
+    let face = scene().faces[0].clone();
+    let input = MeasureInput { font_selection: Default::default(), font_alternatives: Default::default(), fontsets, no_font: Default::default(),
+        faces: vec![face], text: TextSlice { utf8: "a\u{2026}b".into(), raw: vec![], extends: vec![], face_runs: vec![] } };
+    let glyphs = romacs_layout::LayoutEngine::new().unwrap().measure(&input, &OneColumn).unwrap().glyphs;
+    assert!(f64::from(glyphs[1].0) > 1.1 * f64::from(glyphs[0].0), "its own, wide: {glyphs:?}");
+}
