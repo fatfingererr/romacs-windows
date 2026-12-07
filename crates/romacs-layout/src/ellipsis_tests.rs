@@ -101,17 +101,30 @@ fn an_ellipsis_its_font_paints_in_a_column_or_in_proportional_text_is_its_own() 
 }
 
 /// Iosevka, where the trouble was seen: its ellipsis two columns, a column
-/// 0.5 em. Where the host has no Iosevka, nothing to show.
+/// 0.5 em, here 11 pixels. Romacs bundles it, as the GUI host registers it.
 #[test]
-fn iosevka_s_ellipsis_takes_one_column() {
+fn iosevka_s_ellipsis_takes_one_column_and_no_taller_row() {
     register_icons();
-    let snapshot = frame("a\u{2026}b", "Iosevka", Arc::default());
+    assert!(romacs_font::register_font_file(&std::path::Path::new(env!("CARGO_WORKSPACE_DIR")).join("assets/fonts/Iosevka-Regular.ttf")));
+    let iosevka = |utf8: &str| {
+        let mut snapshot = frame(utf8, "Iosevka", Arc::default());
+        snapshot.windows[0].snapshot.faces[0].pixel_size = 22.0;
+        snapshot
+    };
     let mut engine = LayoutEngine::new().unwrap();
-    let (painted, _) = engine.layout_frame(&snapshot, 1, None).unwrap();
-    let primary = painted.faces.values().find_map(|face| face.default_resolved_font_id).map(|id| painted.fonts[&id].family.clone());
-    if primary.as_deref() != Some("Iosevka") { return eprintln!("no Iosevka here: {primary:?}"); }
+    let (painted, _) = engine.layout_frame(&iosevka("a\u{2026}b"), 1, None).unwrap();
     assert_eq!(ellipsis_family(&painted), romacs_icon_font::FAMILY);
     let row = drawn(&painted, GlyphRowRole::Text);
     assert_eq!(row[1].2, row[0].2, "one column: {row:?}");
-    assert_eq!(measure(&mut engine, &snapshot)[1].0, row[0].2.round() as u32);
+    assert_eq!(row[2].1, row[0].1 + 2.0 * row[0].2, "b in the third column: {row:?}");
+    let measured = measure(&mut engine, &iosevka("a\u{2026}b"));
+    assert_eq!(measured[1].0, row[0].2.round() as u32);
+    assert!(measured[1].1 <= measured[0].1, "no taller than the face: {measured:?}");
+    // The row is as tall, and its baseline where, as without the ellipsis.
+    let (plain, _) = LayoutEngine::new().unwrap().layout_frame(&iosevka("ab"), 1, None).unwrap();
+    let rows = |frame: &FrameGlyphBuffer| frame.glyphs.iter().find_map(|glyph| match glyph {
+        FrameGlyph::Char { row_role: GlyphRowRole::Text, char: 'a', y, height, ascent, .. } => Some((*y, *height, *ascent)),
+        _ => None,
+    });
+    assert_eq!(rows(&painted), rows(&plain));
 }
