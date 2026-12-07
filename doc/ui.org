@@ -403,8 +403,16 @@ Every face inherits a semantic face (=shadow=, =success=, =romacs-layer-glow=,
 ...), so batch and colourless themes draw.  On =romacs-chrome-faces-functions=
 =romacs-ui-faces-refresh= gives them the theme's colours through the pure
 =romacs-ui-faces-derive=, flooring each foreground against what it is drawn
-on, the buffer and the floating glass:
+on, the buffer and the floating glass.  The theme's tone colours first
+pass through semantic states kept apart in Oklch hue: error stays red,
+warning amber (50 to 95°), info cyan (195 to 235°, 30° off the accent),
+success green (115 to 175°, off the accent, warning and info).  A tone
+outside its band, or too close to another, is derived again at its band's
+hue.  The mark takes the accent unless it lies within 35° of error, then
+gold: never error red.
 
+- Text: =romacs-ui-{accent,info,success,warning,error,muted}= (4.5:1;
+  muted 3.5:1), for state words and indicators outside a pill.
 - Rules: =romacs-ui-rule= (1.6:1), =romacs-ui-rule-accent= (3:1),
   =romacs-ui-rule-label= (4.5:1).
 - Pills: =romacs-ui-pill= (a band off the background, text 7:1) and
@@ -449,6 +457,10 @@ frame, and they draw in root windows and visible child frames alike.
 =romacs-ui-showcase= opens =*Romacs UI Showcase*=, every component in
 foldable sections: judge a change to the kit there, across themes.
 
+A =romacs-sections-insert= heading may be a function of whether its section
+is open: it draws the line again each time the section folds or unfolds,
+which keeps a =romacs-ui-section-heading= chevron true.
+
 * Kit consumers
 
 - *Gnosis:* =gnosis-insert-separator= is a =romacs-ui-rule= in
@@ -458,15 +470,17 @@ foldable sections: judge a change to the kit there, across themes.
   space.
 - *Org-modern:* a horizontal rule is =(space :width text :rule hairline)= in
   =org-modern-horizontal-rule=, which =romacs-org-modern= makes inherit
-  =romacs-ui-rule=.
+  =romacs-ui-rule=; =org-modern-tag= inherits =romacs-ui-chip=, at body
+  height; a checkbox stands in for the unordered bullet before it.
 - *VC status:* ref chips and pills through =romacs-ui-chip=,
-  =romacs-ui-fit-chips=, and a hairline between the header block and the
-  sections.
+  =romacs-ui-fit-chips=, a hairline between the header block and the
+  sections, and =romacs-ui-section-heading= headings; clean, ahead and
+  behind take the success and warning states, authors the muted text.
 - *Mail:* hairlines after the home's section names and between a message's
   headers and its body; =romacs-ui-hue-colour= and =romacs-ui-state-slots=.
   Indexing keeps =romacs-working= as its one busy indication.
 - *Lists and agents:* =romacs-list='s group rules are GPU rules over their
   =─= text; =romacs-list-rule= and =romacs-agent-rule= inherit =romacs-ui-rule=.
   =romacs-list-empty-mark=, an animation ID, puts a compact Romacs mark before
-  a list's empty text: the agents board's "All settled!" carries it.  Live
+  a list's empty text: the agents board's "All settled" carries it.  Live
   session state keeps =romacs-working='s spinners, its one indication.

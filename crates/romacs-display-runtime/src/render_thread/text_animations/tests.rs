@@ -228,3 +228,30 @@ fn a_halted_overlay_shows_its_still_form() {
     animations.paint(&mut frame);
     assert!(frame.motion_overlays[0].still, "unfocused: its still form, not a frozen wash");
 }
+
+/// Its anchor laid out of a horizontally scrolled or clipped row: it is
+/// hidden and asks for no frames, its motion kept, until a frame shows it.
+#[test]
+fn a_clipped_overlay_stops_asking_for_frames_until_it_shows_again() {
+    let mut animations = TextAnimations { dynamic: true, ..Default::default() };
+    animations.replace(vec![(1, overlaid(1, TextAnimationKind::Beacon { epoch: 1, colour: [255; 3] }))]);
+    let start = Instant::now();
+    animations.tick(start);
+    animations.tick(start + Duration::from_millis(40));
+    let moved = animations.running[&1].moved;
+    // Its row placed, but its anchor's glyph cut off the window's side.
+    let mut clipped = window_text(1);
+    clipped.glyphs.retain(|g| !matches!(g, FrameGlyph::Char { byte: Some(3), .. }));
+    animations.paint(&mut clipped);
+    assert_eq!(animations.drawn(1), Some(Drawn::Hidden));
+    let later = start + Duration::from_secs(2);
+    assert_eq!(animations.deadline(later), None, "hidden: no redraws");
+    assert!(!animations.tick(later));
+    assert!((animations.running[&1].moved - moved).abs() < 1e-9, "its motion held");
+    // Scrolled back: a still first frame, then on.
+    let mut frame = window_text(1);
+    animations.paint(&mut frame);
+    assert_eq!(animations.deadline(later), Some(later));
+    assert!(animations.tick(later));
+    assert!((animations.running[&1].moved - moved).abs() < 1e-9, "never caught up");
+}

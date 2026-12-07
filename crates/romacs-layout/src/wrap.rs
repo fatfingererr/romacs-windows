@@ -567,7 +567,7 @@ impl Walk<'_> {
             let opening = !s.box_open;
             s.box_open = step.open;
             let (lead, trail) = (step.lead, step.trail);
-            let mut advance_px = self.shown_advance(&shown, slot, space, (s.x, s.x + s.continued, x0)) + lead + trail;
+            let mut advance_px = crate::tree::rule_fit(self.shown_advance(&shown, slot, space, (s.x, s.x + s.continued, x0)) + lead + trail, s.x, (truncate && line.stretch_at(byte).is_some_and(|st| st.rule.is_some())).then_some(last_x + shift));
             if measuring { s.x += advance_px; continue; }
             // A word-wrapped row breaks where the look-ahead finds;
             // another, at the glyph that would pass the text area. No row

@@ -105,8 +105,6 @@ fn draw_picture(
         0.0,
         0.0,
     );
-    let clip = romacs_display_protocol::Rect::new(rect.x(), rect.y(), rect.width(), rect.height());
-    renderer.render_motion_overlays(view, (size.width(), size.height()), &pane.motion_overlays, ((rect.x(), rect.y()), Some(clip), 1.0));
     Ok(Some(shown.head))
 }
 

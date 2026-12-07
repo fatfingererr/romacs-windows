@@ -26,16 +26,13 @@
 
 ;;;; Faces
 
-(defface vc-status-heading '((t :inherit bold))
-  "A status section's heading.")
-
 (defface vc-status-label '((t :inherit shadow))
   "A header block label such as Head, Upstream, Tag or Worktree.")
 
 (defface vc-status-banner '((t :inherit (bold warning)))
   "The operation in progress, under the header block.")
 
-(defface vc-status-clean '((t :inherit success))
+(defface vc-status-clean '((t :inherit romacs-ui-success))
   "The indicator that the working tree has no uncommitted changes.")
 
 (defface vc-status-pill-head '((t :inherit (bold font-lock-constant-face romacs-layer-glass)))
@@ -71,13 +68,13 @@
 (defface vc-status-chip-detached '((t :inherit (bold warning) :box (:line-width (-1 . -1))))
   "The chip of a detached HEAD in commit rows.")
 
-(defface vc-status-ahead '((t :inherit success))
+(defface vc-status-ahead '((t :inherit romacs-ui-success))
   "Commits ahead of upstream or trunk.")
 
-(defface vc-status-behind '((t :inherit warning))
+(defface vc-status-behind '((t :inherit romacs-ui-warning))
   "Commits behind upstream or trunk.")
 
-(defface vc-status-author '((t :inherit font-lock-variable-name-face))
+(defface vc-status-author '((t :inherit romacs-ui-muted))
   "A commit author in a status commit row.")
 
 (defface vc-status-age '((t :inherit shadow))
@@ -261,16 +258,12 @@ worktree summary plist, and BUSY-P non-nil while reading."
                       (vc-status-render--chip "detached" 'vc-status-pill-detached 'commit)))
          (up (plist-get data :upstream))
          (up-pill (and up (vc-status-render--chip up 'vc-status-pill-remote 'vc-branch)))
-         (tag-pill (and (vc-status-render--tag-visible-p data)
-                        (vc-status-render--chip (plist-get (plist-get data :tag) :name)
-                                                'vc-status-pill-tag 'tag)))
+         (tag-pill (and (vc-status-render--tag-visible-p data) (vc-status-render--tag-pill data)))
          (linked (and (vc-status-render--linked-main root data)
                       (vc-status-render--chip "linked" 'vc-status-pill-ref 'worktree)))
-         (ab (and up (vc-status-render--ab (plist-get data :ahead) (plist-get data :behind))))
-         (dist (and tag-pill (> (or (plist-get (plist-get data :tag) :distance) 0) 0)
-                    (format "+%d" (plist-get (plist-get data :tag) :distance)))))
+         (ab (and up (vc-status-render--ab (plist-get data :ahead) (plist-get data :behind)))))
     (list :pill (+ 1 (apply #'max 0 (mapcar #'string-width (delq nil (list head-pill up-pill tag-pill linked)))))
-          :dist (apply #'max 0 (mapcar #'string-width (delq nil (list ab dist)))))))
+          :dist (if ab (string-width ab) 0))))
 
 (defun vc-status-render--head-row (data cols now width)
   "Render the Head row of DATA aligned to COLS at NOW within WIDTH columns."
@@ -328,19 +321,17 @@ worktree summary plist, and BUSY-P non-nil while reading."
               (if subject (vc-status-render--truncate subject (max 16 (- width used))) "")
               "\n"))))
 
-(defun vc-status-render--tag-row (data cols)
-  "Render the Tag row of DATA aligned to COLS when a reachable tag exists."
+(defun vc-status-render--tag-pill (data)
+  "DATA's nearest tag as a pill, then its distance `+N' when HEAD is past it."
+  (let* ((tag (plist-get data :tag))
+         (distance (or (plist-get tag :distance) 0)))
+    (concat (vc-status-render--chip (plist-get tag :name) 'vc-status-pill-tag 'tag)
+            (if (> distance 0) (propertize (format " +%d" distance) 'face 'vc-status-age) ""))))
+
+(defun vc-status-render--tag-row (data)
+  "Render the Tag row of DATA when a reachable tag exists."
   (when (vc-status-render--tag-visible-p data)
-    (let* ((tag (plist-get data :tag))
-           (name (plist-get tag :name))
-           (distance (or (plist-get tag :distance) 0))
-           (dist-col (+ vc-status-render--label-width (plist-get cols :pill) 2)))
-      (concat (vc-status-render--label "Tag")
-              (vc-status-render--chip name 'vc-status-pill-tag 'tag)
-              (when (> distance 0)
-                (concat (vc-status-render--align dist-col)
-                        (propertize (format "+%d" distance) 'face 'vc-status-age)))
-              "\n"))))
+    (concat (vc-status-render--label "Tag") (vc-status-render--tag-pill data) "\n")))
 
 (defun vc-status-render--linked-row (root data cols owner)
   "Render the Worktree row when ROOT is a linked worktree of DATA's main root."
@@ -399,7 +390,7 @@ in ROOT, NOW is unix time and WIDTH is window width in columns."
            (t (let ((cols (vc-status-render--header-cols root data)))
                 (concat (vc-status-render--head-row data cols now width)
                         (or (vc-status-render--upstream-row data cols width) "")
-                        (or (vc-status-render--tag-row data cols) "")
+                        (or (vc-status-render--tag-row data) "")
                         (or (vc-status-render--linked-row root data cols owner) "")))))
      (and operation (not (eq operation 'bisect)) (vc-status-render--banner operation))
      (and bisect (vc-status-render--banner 'bisect (vc-status-render--bisect-state bisect (plist-get data :oid))))
@@ -411,11 +402,13 @@ in ROOT, NOW is unix time and WIDTH is window width in columns."
 ;;;; Section headings
 
 (defun vc-status-render-heading (title icon count &optional extra)
-  "Render a section heading with TITLE, ICON, COUNT and optional EXTRA text."
-  (concat (vc-status-render--icon-space icon 'vc-status-heading)
-          (propertize title 'face 'vc-status-heading)
-          (propertize (format " %d" count) 'face 'vc-status-label)
-          (if (and extra (not (string-empty-p extra))) (concat "  " extra) "")))
+  "A section heading with TITLE, ICON, COUNT and optional EXTRA text after
+it, ruled to the edge: a function of whether the section is open, for
+`romacs-sections-insert'."
+  (let ((icon (vc-status-render--icon icon 'romacs-ui-section-heading))
+        (meta (and extra (not (string-empty-p extra)) extra)))
+    (lambda (open)
+      (romacs-ui-section-heading title :icon icon :count count :open open :meta meta :rule t))))
 
 (defun vc-status-render-file-totals (files)
   "Return `+N −M' for FILES when any line counts are known, else nil."

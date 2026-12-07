@@ -282,7 +282,7 @@ pub(super) fn append_window(snapshot: &WindowSnapshot, frame: &mut FrameGlyphBuf
         let opening = !box_open;
         box_open = step.open;
         let (lead, trail) = (step.lead, step.trail);
-        let mut advance_px = width(frame, x, x + continued, x0) + lead + trail;
+        let mut advance_px = crate::tree::rule_fit(width(frame, x, x + continued, x0) + lead + trail, x, (truncate && ruled.is_some()).then_some(last_x + shift));
         if measuring { x += advance_px; continue; }
         // A word-wrapped row breaks where `WordBreaks' finds; another, at
         // the glyph that would pass the text area.

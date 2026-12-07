@@ -621,13 +621,12 @@ Returns nil below `romacs-agent-board--context-threshold' percent."
 ;;; Drawing
 
 (defun romacs-agent-board--empty ()
-  "What the board says with no row."
-  (concat " "
-          (romacs-key-hint
-           (if romacs-agent-board--settled
-               "Nothing is settled."
-             "All settled!  \\[romacs-agent-board-new] starts a session, \\[romacs-agent-board-toggle-settled] shows settled ones.")
-           'romacs-agent-dim)))
+  "What the board says with no row: a calm line, then the commands that
+start or show sessions, fitted to the board."
+  (concat (propertize (if romacs-agent-board--settled "Nothing is settled" "All settled") 'face 'romacs-agent-board-settled)
+          "\n" (romacs-key-hints `((romacs-agent-board-new . "new")
+                                  (romacs-agent-board-toggle-settled . ,(if romacs-agent-board--settled "inbox" "settled")))
+                               'romacs-agent-dim (max 8 (- (romacs-list-columns (current-buffer)) 5)))))
 
 (defvar-local romacs-agent-board--listing nil
   "The board's prepared listing as (SOURCE LOADED-LIMIT . DATA).")

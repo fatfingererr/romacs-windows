@@ -38,8 +38,9 @@ pub const FLASH_ALPHA: f32 = 0.30;
 /// The beacon's breath, the mark's fade and spin periods, in seconds.
 pub const BEACON_PERIOD: f64 = 2.2;
 pub const MARK_PERIOD: f64 = 2.4;
-/// The narrowest a spinning mark gets, as a share of its width.
-pub const SPIN_FLOOR: f32 = 0.08;
+/// The narrowest a spinning mark gets, as a share of its width: edge on
+/// it still reads as a turned letter, never a one-pixel sliver.
+pub const SPIN_FLOOR: f32 = 0.30;
 
 /// T (0 to 1) eased in and out.
 fn ease_in_out(t: f64) -> f64 {
@@ -64,7 +65,8 @@ pub struct MarkSample {
     pub tint: f32,
     /// Its width as a share of its full width (a spin's foreshortening).
     pub width: f32,
-    /// A specular glint's strength (0 to 1), near face-on in a spin.
+    /// A specular glint's strength (0 to 1): near face-on in a spin, and a
+    /// fainter shimmer as it passes edge on.
     pub glint: f32,
 }
 
@@ -86,7 +88,8 @@ impl MarkSample {
             }
             MarkStyle::Spin => {
                 let face = (TAU * moved / MARK_PERIOD).cos().abs() as f32;
-                Self { width: face.max(SPIN_FLOOR), glint: 0.6 * face.powi(16), ..Self::STILL }
+                let edge = (1.0 - face).powi(6);
+                Self { width: face.max(SPIN_FLOOR), alpha: 1.0 - 0.2 * edge, glint: 0.6 * face.powi(16) + 0.25 * edge, ..Self::STILL }
             }
         }
     }
@@ -174,33 +177,52 @@ pub struct MotionOverlay {
     pub kind: TextAnimationKind,
     pub rect: Rect,
     pub clip: Option<Rect>,
-    /// The cell the block is laid out in, for a kind that fits one.
-    pub cell: (f32, f32),
+    /// The height of the row the block is laid out on, for a kind drawn
+    /// along its first row.
+    pub row_height: f32,
     pub moved: f64,
     pub still: bool,
 }
 
 impl TextAnimation {
     /// Its block in FRAME, placed where its anchor's character is laid
-    /// (`row_byte` on the row its RISE names), with the clip of that
-    /// character's glyph and its cell's size; None where FRAME does not
-    /// show it.
+    /// (`row_byte` on the row its RISE names), as wide as its columns are
+    /// laid out in its own window (`Self::laid_width`), with the clip of
+    /// that character's glyph and its row's height; None where FRAME does
+    /// not show it.
     #[must_use]
-    #[expect(clippy::cast_precision_loss, reason = "a block is a few cells across")]
-    pub fn anchored_block(&self, frame: &FrameGlyphBuffer) -> Option<(Rect, Option<Rect>, (f32, f32))> {
+    #[expect(clippy::cast_precision_loss, reason = "a block is a few rows tall")]
+    pub fn anchored_block(&self, frame: &FrameGlyphBuffer) -> Option<(Rect, Option<Rect>, f32)> {
         let (top, height) = self.rise?;
         let byte = self.row_byte?;
-        frame.glyphs.iter().find_map(|glyph| match glyph {
-            FrameGlyph::Char { slot_id, row_role, x, y, clip_rect, byte: Some(b), .. }
+        let (x, y, width, clip) = frame.glyphs.iter().find_map(|glyph| match glyph {
+            FrameGlyph::Char { slot_id, row_role, x, y, width, clip_rect, byte: Some(b), .. }
                 if *b == byte && row_role.is_text_row() && slot_id.window_id.get().cast_unsigned() == self.window
-                    && *y > top - 0.5 && *y < top + height.max(1.0) =>
-            {
-                let cell = (frame.char_width, height);
-                let rect = Rect::new(*x, top, cell.0 * self.cols as f32, height * self.rows.max(1) as f32);
-                Some((rect, *clip_rect, cell))
-            }
+                    && *y > top - 0.5 && *y < top + height.max(1.0) => Some((*x, *y, *width, *clip_rect)),
             _ => None,
-        })
+        })?;
+        let rect = Rect::new(x, top, self.laid_width(frame, (x, y), width), height * self.rows.max(1) as f32);
+        Some((rect, clip, height))
+    }
+
+    /// The width its COLS columns take in its window's row of FRAME from
+    /// the anchor glyph at (X, Y), CELL wide: up to the right edge of the
+    /// row's COLS-th glyph from it, each column past the row's last glyph
+    /// a CELL more.  A window's text scale, not the frame's first window,
+    /// sizes its columns.
+    #[expect(clippy::cast_precision_loss, reason = "a block is a few cells across")]
+    fn laid_width(&self, frame: &FrameGlyphBuffer, (x, y): (f32, f32), cell: f32) -> f32 {
+        let mut row: Vec<(f32, f32)> = frame.glyphs.iter().filter_map(|glyph| match glyph {
+            FrameGlyph::Char { slot_id, row_role, x: gx, y: gy, width, .. }
+                if row_role.is_text_row() && slot_id.window_id.get().cast_unsigned() == self.window
+                    && (gy - y).abs() < 0.5 && *gx >= x => Some((*gx, gx + width)),
+            _ => None,
+        }).collect();
+        row.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let cols = self.cols.max(1) as usize;
+        let shown = row.len().min(cols);
+        let right = row.get(shown.saturating_sub(1)).map_or(x + cell, |r| r.1);
+        right - x + cell * (cols - shown) as f32
     }
 
     /// Its overlay in FRAME after MOVED seconds, still where STILL; None
@@ -210,8 +232,8 @@ impl TextAnimation {
         if !self.kind.overlaid() {
             return None;
         }
-        let (rect, clip, cell) = self.anchored_block(frame)?;
-        Some(MotionOverlay { kind: self.kind.clone(), rect, clip, cell, moved, still })
+        let (rect, clip, row_height) = self.anchored_block(frame)?;
+        Some(MotionOverlay { kind: self.kind.clone(), rect, clip, row_height, moved, still })
     }
 }
 

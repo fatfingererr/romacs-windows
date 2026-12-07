@@ -89,7 +89,9 @@ fn the_mark_glitches_breathes_and_spins_within_its_bounds() {
         assert!((0.0..=0.6 + 1e-4).contains(&spin.glint));
     }
     assert!((MarkSample::at(MarkStyle::Spin, 0.0).width - 1.0).abs() < 1e-6, "face on at its start");
-    assert!(MarkSample::at(MarkStyle::Spin, MARK_PERIOD / 4.0).width < 0.1, "edge on a quarter turn later");
+    let edge_on = MarkSample::at(MarkStyle::Spin, MARK_PERIOD / 4.0);
+    assert!((edge_on.width - SPIN_FLOOR).abs() < 1e-6 && SPIN_FLOOR >= 0.3, "edge on a quarter turn later, never a sliver");
+    assert!(edge_on.alpha < 1.0 && edge_on.glint > 0.0, "a shimmer as it passes edge on");
 }
 
 #[test]
@@ -111,9 +113,9 @@ fn an_overlay_starts_at_its_anchors_column_on_its_placed_row() {
     assert_eq!((placed.rise, placed.row_byte), (Some((100.0, 16.0)), Some(0)));
     let mut anchored = placed.clone();
     anchored.row_byte = Some(3);
-    let (rect, clip, cell) = anchored.anchored_block(&frame).unwrap();
+    let (rect, clip, row_height) = anchored.anchored_block(&frame).unwrap();
     assert_eq!(rect, Rect::new(24.0, 100.0, 16.0, 16.0));
-    assert_eq!((clip, cell), (Some(Rect::new(0.0, 0.0, 400.0, 300.0)), (8.0, 16.0)));
+    assert_eq!((clip, row_height), (Some(Rect::new(0.0, 0.0, 400.0, 300.0)), 16.0));
     let overlay = anchored.overlay(&frame, 0.25, false).unwrap();
     assert_eq!((overlay.rect, overlay.moved, overlay.still), (rect, 0.25, false));
     // Another window's frame, a row elsewhere, or a kind drawn as cells: none.
@@ -121,6 +123,23 @@ fn an_overlay_starts_at_its_anchors_column_on_its_placed_row() {
     assert_eq!(TextAnimation { rise: Some((140.0, 16.0)), ..anchored.clone() }.anchored_block(&frame), None);
     let working = TextAnimationKind::Working { work: romacs_logo::working::Work::Running, beats: 0, epoch: 0, colour: INK, bead: INK };
     assert_eq!(TextAnimation { kind: working, ..anchored }.overlay(&frame, 0.0, false), None);
+}
+
+/// A window whose buffer is text-scaled lays its columns wider than the
+/// frame's first window: its block spans its own laid cells.
+#[test]
+fn a_block_is_as_wide_as_its_own_windows_cells() {
+    let mut frame = frame();
+    frame.set_draw_context(DisplayWindowId::new(2), GlyphRowRole::Text, None);
+    for (c, ch) in (0u16..).zip("xyR z".chars()) {
+        frame.add_char_on_row(ch, (200.0 + f32::from(c) * 12.0, 100.0, 3), (12.0, 16.0, 12.0), FaceId::new(0), BoxVerticalEdges::Both);
+        if let Some(FrameGlyph::Char { byte, .. }) = frame.glyphs.last_mut() { *byte = Some(u32::from(c)); }
+    }
+    let at = |window: u64, cols: u32, byte: u32| TextAnimation { window, rise: Some((100.0, 16.0)), row_byte: Some(byte), ..animation(flash(240), cols, 1) };
+    assert_eq!(at(1, 2, 3).anchored_block(&frame).map(|b| b.0), Some(Rect::new(24.0, 100.0, 16.0, 16.0)), "window 1: 8 px cells");
+    assert_eq!(at(2, 2, 2).anchored_block(&frame).map(|b| b.0), Some(Rect::new(224.0, 100.0, 24.0, 16.0)), "window 2: 12 px cells");
+    // Past its row's last glyph, a column is one of its anchor's cells.
+    assert_eq!(at(2, 4, 3).anchored_block(&frame).map(|b| b.0.width), Some(48.0));
 }
 
 #[test]

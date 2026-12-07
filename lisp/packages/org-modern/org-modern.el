@@ -389,12 +389,12 @@ the font.")
                                  (space :width (org-modern--table-sp-width))))
 
 (defun org-modern--checkbox ()
-  "Prettify checkboxes according to `org-modern-checkbox'."
-  (let ((beg (match-beginning 3))
-        (end (match-end 3)))
-    (put-text-property
-     beg end 'display
-     (cdr (assq (char-after (1+ beg)) org-modern--checkbox-cache)))))
+  "Prettify checkboxes according to `org-modern-checkbox'; one stands in
+for the bullet before it, a headline's star excepted."
+  (let ((beg (match-beginning 3)) (end (match-end 3)) (bullet (match-beginning 1)))
+    (when (if (eq (char-after bullet) ?*) (> bullet (pos-bol)) (memq (char-after bullet) '(?- ?+)))
+      (put-text-property bullet beg 'display ""))
+    (put-text-property beg end 'display (cdr (assq (char-after (1+ beg)) org-modern--checkbox-cache)))))
 
 (defun org-modern--keyword ()
   "Prettify keywords according to `org-modern-keyword'."

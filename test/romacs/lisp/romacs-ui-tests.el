@@ -173,6 +173,38 @@
   (pcase-dolist (`(,name . ,colours) romacs-ui-tests--themes)
     (romacs-ui-tests--floors name colours)))
 
+(defconst romacs-ui-tests--collapsing-themes
+  '((matte-black :bg "#121212" :fg "#bebebe" :glass "#1e1e1e" :accent "#e68e0d" :success "#e68e0d"
+                 :warning "#d35f5f" :error "#d35f5f" :muted "#333333")
+    (latte :bg "#eff1f5" :fg "#4c4f69" :glass "#e6e9ef" :accent "#1e66f5" :success "#1e66f5"
+           :warning "#df8e1d" :error "#d20f39" :muted "#acb0be"))
+  "Palettes whose own states collapse: success in the accent, warning red.")
+
+(defun romacs-ui-tests--hue-of (specs face)
+  "The Oklch hue of FACE's derived foreground in SPECS."
+  (romacs-ui-faces--hue (romacs-ui-tests--attr specs face :foreground)))
+
+(ert-deftest romacs-ui-faces-keep-states-apart-in-hue ()
+  (pcase-dolist (`(,name . ,colours) (append romacs-ui-tests--themes romacs-ui-tests--collapsing-themes))
+    (ert-info ((format "%s" name))
+      (let* ((specs (romacs-ui-faces-derive colours))
+             (hue (lambda (tone) (romacs-ui-tests--hue-of specs (intern (format "romacs-ui-%s" tone)))))
+             (success (funcall hue 'success)) (warning (funcall hue 'warning))
+             (error (funcall hue 'error)) (info (funcall hue 'info))
+             (accent (romacs-ui-faces--hue (plist-get colours :accent))))
+        (should (<= 100 success 190))
+        (should (<= 40 warning 105))
+        (should (romacs-ui-faces--in-band-p error '(330 . 50)))
+        (should (romacs-ui-faces--apart-p success (list warning info error accent) 25))
+        (should (romacs-ui-faces--apart-p warning (list error) 25))
+        (should (romacs-ui-faces--apart-p info (list accent success) 25))
+        ;; The mark is never an alarm's red.
+        (should (romacs-ui-faces--apart-p (romacs-ui-tests--hue-of specs 'romacs-ui-mark) (list error) 30))
+        (romacs-ui-tests--floors name colours)
+        (should (>= (+ 0.01 (romacs-color-contrast (romacs-ui-tests--attr specs 'romacs-ui-muted :foreground)
+                                                   (plist-get colours :bg)))
+                    3.5))))))
+
 (ert-deftest romacs-ui-faces-cover-every-face-and-tint-callouts ()
   (let ((specs (romacs-ui-faces-derive (cdr (assq 'dark romacs-ui-tests--themes)))))
     (dolist (spec specs) (should (facep (car spec))))

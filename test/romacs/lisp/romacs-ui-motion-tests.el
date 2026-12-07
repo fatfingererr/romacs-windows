@@ -123,28 +123,62 @@
 (ert-deftest romacs-ui-flash-covers-its-text-and-settles-without-leaking ()
   (romacs-ui-motion-tests--with buffer
     (insert "first line\nsecond, longer line\nend")
-    (let ((id (romacs-ui-flash 1 (+ 1 (length "first line\nsecond")))))
+    (let* ((id (romacs-ui-flash 1 (+ 1 (length "first line\nsecond"))))
+           (first (romacs-ui-motion-epoch id)))
       (should (equal (romacs-ui-motion-tests--element id)
-                     '(:start 1 :cols 10 :rows 2 :kind (flash 1 romacs-ui-flash 240))))
+                     `(:start 1 :cols 10 :rows 2 :kind (flash ,first romacs-ui-flash 240))))
       ;; A second flash replaces the first: one registration, a new epoch.
       (should (equal (romacs-ui-flash 12 18 :duration-ms 100) id))
       (should (= (length romacs-animate--animations) 1))
-      (should (equal (romacs-ui-motion-tests--element id)
-                     '(:start 12 :cols 6 :rows 1 :kind (flash 2 romacs-ui-flash 100))))
-      ;; The first flash's settling leaves the second alone; its own ends it.
-      (romacs-ui-motion--settle id buffer 1)
-      (should (romacs-animate-buffer id))
-      (romacs-ui-motion--settle id buffer 2)
-      (should-not (romacs-animate-buffer id))
-      (should-not romacs-animate--animations)
-      (should-not romacs-ui-motion--epochs)
-      (should (equal (buffer-string) "first line\nsecond, longer line\nend")))))
+      (let ((second (romacs-ui-motion-epoch id)))
+        (should (> second first))
+        (should (equal (romacs-ui-motion-tests--element id)
+                       `(:start 12 :cols 6 :rows 1 :kind (flash ,second romacs-ui-flash 100))))
+        ;; The first flash's settling leaves the second alone; its own ends it.
+        (romacs-ui-motion--settle id buffer first)
+        (should (romacs-animate-buffer id))
+        (romacs-ui-motion--settle id buffer second)
+        (should-not (romacs-animate-buffer id))
+        (should-not romacs-animate--animations)
+        (should-not romacs-ui-motion--epochs)
+        (should (equal (buffer-string) "first line\nsecond, longer line\nend"))))))
+
+(defun romacs-ui-motion-tests--settle-timers ()
+  "The pending flash cleanups."
+  (cl-remove-if-not (lambda (timer) (eq (timer--function timer) #'romacs-ui-motion--settle)) timer-list))
+
+(defun romacs-ui-motion-tests--fire (timer)
+  "Run TIMER as the timer loop does: taken off the list, then called."
+  (cancel-timer timer)
+  (apply (timer--function timer) (timer--args timer)))
 
 (ert-deftest romacs-ui-flash-schedules-its-own-cleanup ()
   (romacs-ui-motion-tests--with buffer
     (insert "text")
     (romacs-ui-flash 1 5 :duration-ms 100)
-    (should (cl-some (lambda (timer) (eq (timer--function timer) #'romacs-ui-motion--settle)) timer-list))))
+    (should (= (length (romacs-ui-motion-tests--settle-timers)) 1))))
+
+(ert-deftest romacs-ui-flash-long-short-long-keeps-the-last-flash ()
+  "A short flash settling between two long ones never ends the newest."
+  (romacs-ui-motion-tests--with buffer
+    (insert "some text here")
+    (let* ((id (romacs-ui-flash 1 5 :duration-ms 1000))
+           (long (romacs-ui-motion-epoch id)))
+      (romacs-ui-flash 1 5 :duration-ms 50)
+      (let ((short (romacs-ui-motion-epoch id)))
+        ;; One cleanup: the long flash's went with it.
+        (should (= (length (romacs-ui-motion-tests--settle-timers)) 1))
+        (romacs-ui-motion-tests--fire (car (romacs-ui-motion-tests--settle-timers)))
+        (should-not (romacs-animate-buffer id))
+        (romacs-ui-flash 1 5 :duration-ms 1000)
+        (let ((last (romacs-ui-motion-epoch id)))
+          (should (> last short long))
+          ;; The first long flash's cleanup, had it fired, matches nothing.
+          (romacs-ui-motion--settle id buffer long)
+          (should (romacs-animate-buffer id))
+          (should (= (length (romacs-ui-motion-tests--settle-timers)) 1))
+          (romacs-ui-motion--settle id buffer last)
+          (should-not (romacs-animate-buffer id)))))))
 
 ;;;; Badge and showcase
 
@@ -172,10 +206,10 @@
                            thereis (equal (get-text-property pos 'display) '(space :width text :rule hairline))))
           ;; Folding turns the section's chevron.
           (goto-char (point-min))
-          (search-forward "▾ Rules")
-          (romacs-ui-showcase-toggle)
+          (search-forward "Rules  4 styles")
+          (romacs-sections-toggle)
           (should (string-prefix-p "▸" (buffer-substring (line-beginning-position) (line-end-position))))
-          (romacs-ui-showcase-toggle)
+          (romacs-sections-toggle)
           (should (string-prefix-p "▾" (buffer-substring (line-beginning-position) (line-end-position)))))
       (kill-buffer romacs-ui-showcase-buffer))))
 
@@ -184,6 +218,7 @@
     (romacs-ui-showcase-mode)
     (let ((hints (romacs-ui-showcase--hints)))
       (should (string-search "flash line" hints))
+      (should (string-search "fold" hints))
       (should (eq (get-text-property 0 'face hints) 'help-key-binding)))))
 
 (provide 'romacs-ui-motion-tests)

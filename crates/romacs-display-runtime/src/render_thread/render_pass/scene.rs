@@ -164,7 +164,7 @@ pub(super) fn render_frame_content_overlays(
             }
             draw_child(
                 renderer,
-                (surface_view, content_size),
+                surface_view,
                 prepared,
                 (child_entry, child_frame, (render.emacs_frame_id, child_id)),
                 (dy, clip_in_root, alpha),
@@ -185,12 +185,12 @@ pub(super) fn render_frame_content_overlays(
     Ok(())
 }
 
-/// Draw PREPARED, ENTRY's frame (CHILD, frame ID of PARENT), and its
-/// animations' overlays: risen DY, cut to CLIP, at ALPHA.
+/// Draw PREPARED, ENTRY's frame (CHILD, frame ID of PARENT), its
+/// animations' overlays inside it: risen DY, cut to CLIP, at ALPHA.
 #[allow(clippy::too_many_arguments)]
 fn draw_child(
     renderer: &mut WgpuRenderer,
-    (surface_view, content_size): (&wgpu::TextureView, (u32, u32)),
+    surface_view: &wgpu::TextureView,
     prepared: romacs_renderer_wgpu::renderer::PreparedChildFrame<'_>,
     (entry, child, (parent, id)): (&ChildFrameEntry, &romacs_display_protocol::frame_glyphs::FrameGlyphBuffer, (u64, u64)),
     (dy, clip, alpha): (f32, romacs_display_protocol::RootSurfaceRect, f32),
@@ -222,7 +222,5 @@ fn draw_child(
         style.shadow_offset,
         style.shadow_opacity,
     );
-    let cut = romacs_display_protocol::Rect::new(clip.x(), clip.y(), clip.width(), clip.height());
-    renderer.render_motion_overlays(surface_view, content_size, &child.motion_overlays, ((entry.abs_x, entry.abs_y + dy), Some(cut), alpha));
     tracing::debug!(parent_frame_id = parent, frame_id = id, "child_frame_lifecycle: render_child_frame_done");
 }

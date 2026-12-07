@@ -667,3 +667,25 @@ fn a_tree_connector_survives_vscroll_on_a_tall_row() {
     let (gone, _) = engine.layout_frame(&frame(vec![window.clone()]), 3, None).unwrap();
     assert!(gone.glyphs.iter().all(|g| !matches!(g, romacs_display_protocol::FrameGlyph::Stretch { tree: Some(_), .. })));
 }
+
+/// A `(space :align-to right :rule hairline)` in a truncating window with
+/// no right fringe ends at the truncation glyph's column rather than being
+/// truncated whole: both layouts keep the rule, and no `$' shows for it.
+#[test]
+fn an_edge_aligned_rule_survives_a_truncating_window_without_a_fringe() {
+    use romacs_layout_input::RuleStyle;
+    let mut engine = LayoutEngine::new().unwrap();
+    let mut window = snapshot(&mut Rng(13), 1);
+    (window.faces, window.width, window.wrap, window.chrome) = (vec![face("Liberation Mono", 20.0)], 120, LineWrap::Truncate, WindowChrome::default());
+    (window.text, window.start_byte, window.point_byte) = (TextSlice { utf8: "ab \ncd".into(), face_runs: vec![], raw: vec![], extends: vec![] }, 0, 0);
+    (window.images, window.wrap_flips, window.line_numbers, window.mode_line, window.header_line) = (vec![], vec![], None, None, None);
+    window.stretches = vec![Stretch { byte: 2, width: StretchWidth::AlignTo(120), tree: None, rule: Some(RuleStyle::Hairline) }];
+    both(&mut engine, &frame(vec![window.clone()]), 1);
+    let (painted, _) = engine.layout_frame(&frame(vec![window]), 1, None).unwrap();
+    let rule = painted.glyphs.iter().find_map(|g| match g {
+        romacs_display_protocol::FrameGlyph::Stretch { x, width, rule: Some(_), .. } => Some((*x, *width)), _ => None,
+    });
+    // Liberation Mono at 20px: 12px columns; the `$' column starts at 108.
+    assert_eq!(rule, Some((24.0, 84.0)), "the rule ends at the truncation glyph's column");
+    assert!(!painted.glyphs.iter().any(|g| matches!(g, romacs_display_protocol::FrameGlyph::Char { char: '$', .. })));
+}

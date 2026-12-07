@@ -24,10 +24,10 @@ const SWEEP_SPAN: f32 = 0.28;
 const SWEEP_SLICES: u16 = 24;
 /// A flash's corner radius, in logical pixels.
 const FLASH_RADIUS: f32 = 4.0;
-/// The beacon's dot as a share of its block's shorter side, and how far its
-/// halo grows past the dot at the top of a breath.
-const BEACON_DOT: f32 = 0.38;
-const BEACON_REACH: f32 = 1.4;
+/// The beacon's dot, in logical pixels (no wider than its block), and its
+/// halo's widest, as a multiple of the dot, at the top of a breath.
+const BEACON_DOT: f32 = 7.0;
+const BEACON_REACH: f32 = 2.0;
 
 /// What one overlay paints, in device pixels: rounded boxes (rect, radius,
 /// colour), plain rects, and the mark's quads over a mask of its extent.
@@ -131,18 +131,18 @@ fn flash_paint(block: Rect, scale: f32, colour: [u8; 3], alpha: f32) -> OverlayP
     OverlayPaint { boxes: vec![(block, radius, linear(colour, alpha))], ..Default::default() }
 }
 
-/// A dot in COLOUR at BLOCK's centre and, PULSE into a breath, a halo
-/// around it.
-fn beacon_paint(block: Rect, colour: [u8; 3], pulse: f32) -> OverlayPaint {
-    let dot = (block.width.min(block.height) * BEACON_DOT).round().max(2.0);
+/// A dot in COLOUR at BLOCK's centre and, PULSE into a breath, a soft
+/// halo around it growing to twice its width, at SCALE.
+fn beacon_paint(block: Rect, scale: f32, colour: [u8; 3], pulse: f32) -> OverlayPaint {
+    let dot = (BEACON_DOT * scale).min(block.width.min(block.height)).round().max(2.0);
     let (cx, cy) = (block.x + block.width / 2.0, block.y + block.height / 2.0);
     let circle = |d: f32| Rect::new((cx - d / 2.0).round(), (cy - d / 2.0).round(), d, d);
     let mut boxes = Vec::with_capacity(2);
     if pulse > 0.0 {
-        let halo = (dot * (1.0 + BEACON_REACH * pulse)).round();
-        boxes.push((circle(halo), halo / 2.0, linear(colour, 0.28 * pulse)));
+        let halo = (dot * (1.0 + (BEACON_REACH - 1.0) * pulse)).round();
+        boxes.push((circle(halo), halo / 2.0, linear(colour, 0.34 * pulse)));
     }
-    boxes.push((circle(dot), dot / 2.0, linear(colour, 0.8 + 0.2 * pulse)));
+    boxes.push((circle(dot), dot / 2.0, linear(colour, 0.85 + 0.15 * pulse)));
     OverlayPaint { boxes, ..Default::default() }
 }
 
@@ -158,12 +158,12 @@ pub(super) fn overlay_paint(overlay: &MotionOverlay, offset: (f32, f32), scale: 
         }
         TextAnimationKind::RuleSweep { colour, accent, looping, .. } => {
             let head = (!still).then(|| sweep_head(moved, looping)).flatten();
-            sweep_paint(block, overlay.cell.1 * scale, scale, (colour, accent), head)
+            sweep_paint(block, overlay.row_height * scale, scale, (colour, accent), head)
         }
         TextAnimationKind::Flash { colour, duration_ms, .. } => {
             flash_paint(block, scale, colour, if still { 0.0 } else { flash_alpha(moved, duration_ms) })
         }
-        TextAnimationKind::Beacon { colour, .. } => beacon_paint(block, colour, if still { 0.0 } else { beacon_pulse(moved) }),
+        TextAnimationKind::Beacon { colour, .. } => beacon_paint(block, scale, colour, if still { 0.0 } else { beacon_pulse(moved) }),
         _ => OverlayPaint::default(),
     }
 }
@@ -234,6 +234,22 @@ impl WgpuRenderer {
             let layers = self.mask_layers(paint);
             self.draw_mask_layers(view, (screen, alpha), &layers, mask.as_ref(), scissor);
         }
+    }
+
+    /// Draw CHILD's overlays into VIEW (SIZE device pixels), its own
+    /// picture or, drawn opaque, the target itself: at its origin OFFSET
+    /// (logical), cut to CLIP, at full strength.  A child faded in is
+    /// composited after them, so they fade in step with its text.
+    pub(super) fn render_child_motion_overlays(
+        &mut self,
+        view: &wgpu::TextureView,
+        size: (u32, u32),
+        child: &romacs_display_protocol::FrameGlyphBuffer,
+        offset: (f32, f32),
+        clip: romacs_display_protocol::RootSurfaceRect,
+    ) {
+        let cut = Rect::new(clip.x(), clip.y(), clip.width(), clip.height());
+        self.render_motion_overlays(view, size, &child.motion_overlays, (offset, Some(cut), 1.0));
     }
 
     fn mask_layers(&self, paint: OverlayPaint) -> MaskLayers {

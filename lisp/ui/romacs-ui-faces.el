@@ -8,8 +8,10 @@
 ;; and a theme without colours still draw; on a graphic display
 ;; `romacs-ui-faces-derive' computes their colours from the theme's own
 ;; (default, glow, glass, `success', `warning', `error', `shadow') and the
-;; Oklch hue wheel, every foreground floored for contrast against what it
-;; is drawn over: the buffer, and the floating glass a badge shows on.
+;; Oklch hue wheel, its states kept apart in hue (error red, warning
+;; amber, info cyan, success green; the mark in the accent), every
+;; foreground floored for contrast against what it is drawn over: the
+;; buffer, and the floating glass a badge shows on.
 ;; They follow every theme switch on `romacs-chrome-faces-functions'.
 ;;
 ;; Derivation is pure: `romacs-ui-faces-derive' maps a plist of colours to
@@ -23,7 +25,6 @@
 (require 'romacs-faces)
 
 (defvar romacs-chrome-faces-functions)
-(defvar romacs-chrome-mark-red)
 (declare-function romacs-chrome--chromatic "romacs-chrome" (color))
 (declare-function romacs-color-from-oklab "crates/romacs-vm/src/prims/colour.rs" (lab))
 (declare-function romacs-color--oklch "crates/romacs-vm/src/prims/colour.rs" (l chroma hue))
@@ -71,6 +72,8 @@ them the red an error is shown in (about 30).")
 
 (dolist (tone romacs-ui-tones)
   (let ((base (alist-get tone romacs-ui-faces--fallbacks)))
+    (custom-declare-face (intern (format "romacs-ui-%s" tone)) `((t :inherit ,base))
+                         (format "Text in the %s tone, legible on the background." tone) :group 'romacs-ui)
     (custom-declare-face (romacs-ui-faces--tone-face 'pill tone)
                          `((t :inherit (,base romacs-ui-pill)))
                          (format "A glass pill in the %s tone." tone) :group 'romacs-ui)
@@ -108,11 +111,12 @@ them the red an error is shown in (about 30).")
                          `((t :inherit (,base romacs-ui-callout-rail)))
                          (format "A %s callout's rail and title." tone) :group 'romacs-ui)))
 
-(defface romacs-ui-mark '((t :inherit error :weight bold))
-  "The Romacs mark's R: the brand red, legible on the background.")
+(defface romacs-ui-mark '((t :inherit romacs-layer-glow :weight bold))
+  "The Romacs mark's R: the theme's accent, never an error's red, legible
+on the background.")
 
 (defface romacs-ui-mark-accent '((t :inherit romacs-layer-glow))
-  "The Romacs mark's accent (its crescent and glints).")
+  "The Romacs mark's luminous companion (its glints), near its R's colour.")
 
 (defface romacs-ui-beacon '((t :inherit success))
   "A status beacon's dot.")
@@ -161,6 +165,71 @@ colours, not near-black.  Nil when the theme has no colours."
 (defun romacs-ui-faces--surface (bg fg)
   "The pills' lifted surface: BG banded toward FG, as `romacs-color-band'."
   (or (romacs-color-band bg fg 1.15) (romacs-color-mix bg fg 0.12)))
+
+;;;; Semantic states
+
+(defconst romacs-ui-faces--states
+  '((error (340 . 45) 25 15 35)
+    (warning (50 . 95) 75 85 65)
+    (info (195 . 235) 215 200 235)
+    (success (115 . 175) 145 130 160))
+  "Each state's hue band, (FROM . TO) in Oklch degrees round the wheel, and
+the hues it is derived at, best first, when the theme's colour for it
+falls outside the band or near another state's.")
+
+(defun romacs-ui-faces--hue (colour)
+  "COLOUR's Oklch hue in degrees; nil for a grey, which has none."
+  (when colour
+    (pcase-let ((`(,_ ,a ,b) (romacs-color-oklab colour)))
+      (and (> (sqrt (+ (* a a) (* b b))) 0.035)
+           (mod (* (atan b a) (/ 180 float-pi)) 360)))))
+
+(defun romacs-ui-faces--apart-p (hue others &optional degrees)
+  "Whether HUE is DEGREES (30 by default) or more round the wheel from
+each hue of OTHERS (nil ones ignored)."
+  (cl-every (lambda (other)
+              (or (null other)
+                  (let ((d (mod (abs (- hue other)) 360))) (>= (min d (- 360 d)) (or degrees 30)))))
+            others))
+
+(defun romacs-ui-faces--in-band-p (hue band)
+  "Whether HUE lies in BAND, (FROM . TO) round the wheel."
+  (if (<= (car band) (cdr band)) (<= (car band) hue (cdr band))
+    (or (>= hue (car band)) (<= hue (cdr band)))))
+
+(defun romacs-ui-faces--state (colours state avoid)
+  "STATE's colour from COLOURS: the theme's when its hue is in STATE's
+band and apart from the hues AVOID, else one derived at the first of its
+hues apart from them, floored for the background."
+  (pcase-let* ((`(,band . ,hues) (alist-get state romacs-ui-faces--states))
+               (theme (plist-get colours (intern (format ":%s" state))))
+               (hue (romacs-ui-faces--hue theme)))
+    (if (and hue (romacs-ui-faces--in-band-p hue band) (romacs-ui-faces--apart-p hue avoid))
+        theme
+      (romacs-ui-hue-colour (or (cl-find-if (lambda (h) (romacs-ui-faces--apart-p h avoid)) hues) (car hues))
+                            (plist-get colours :bg) (plist-get colours :fg) 4.5))))
+
+(defun romacs-ui-faces--mark (colours error)
+  "The mark's colour from COLOURS: the accent while 35 degrees or more
+from ERROR's hue, else a derived gold, so the R never reads as an alarm."
+  (let* ((accent (plist-get colours :accent)) (hue (romacs-ui-faces--hue accent)))
+    (if (and hue (romacs-ui-faces--apart-p hue (list (romacs-ui-faces--hue error)) 35))
+        accent
+      (romacs-ui-hue-colour 75 (plist-get colours :bg) (plist-get colours :fg) 4.5))))
+
+(defun romacs-ui-faces--semantic (colours)
+  "COLOURS with distinct states: error red, warning amber, info cyan and
+success green, each 30 degrees or more from the others and the accent
+\(`romacs-ui-faces--state'), and the mark in the accent."
+  (let* ((hue #'romacs-ui-faces--hue)
+         (accent (funcall hue (plist-get colours :accent)))
+         (red (romacs-ui-faces--state colours 'error nil))
+         (warning (romacs-ui-faces--state colours 'warning (list (funcall hue red))))
+         (info (romacs-ui-faces--state colours 'info (list accent)))
+         (success (romacs-ui-faces--state colours 'success (list accent (funcall hue warning) (funcall hue info)))))
+    (append (list :error red :warning warning :info info :success success
+                  :mark (romacs-ui-faces--mark colours red))
+            colours)))
 
 ;;;; Derivation
 
@@ -224,13 +293,16 @@ colours, not near-black.  Nil when the theme has no colours."
                   romacs-ui-callout-tones))))
 
 (defun romacs-ui-faces--structure (colours)
-  "The key-value, heading and motion faces' attributes from COLOURS."
+  "The tone text, key-value, heading and motion faces' attributes from COLOURS."
   (let* ((bg (plist-get colours :bg)) (fg (plist-get colours :fg)) (glass (plist-get colours :glass))
          (on (list bg glass)))
-    `((romacs-ui-kv-label :foreground ,(romacs-ui-faces--on (romacs-color-mix fg bg 0.42) on 4.5))
+    `(,@(mapcar (lambda (tone) (list (intern (format "romacs-ui-%s" tone))
+                                     :foreground (romacs-ui-faces--on (romacs-ui-faces--tone colours tone) on 4.5)))
+                romacs-ui-tones)
+      (romacs-ui-kv-label :foreground ,(romacs-ui-faces--on (romacs-color-mix fg bg 0.42) on 4.5))
       (romacs-ui-section-heading :weight bold :foreground ,(romacs-ui-faces--on fg on 7.0))
       (romacs-ui-mark :weight bold :foreground ,(romacs-ui-faces--on (plist-get colours :mark) on 3.0))
-      (romacs-ui-mark-accent :foreground ,(romacs-ui-faces--on (plist-get colours :accent) on 3.0))
+      (romacs-ui-mark-accent :foreground ,(romacs-ui-faces--on (romacs-color-mix (plist-get colours :mark) fg 0.35) on 3.0))
       (romacs-ui-beacon :foreground ,(romacs-ui-faces--on (plist-get colours :success) on 3.0))
       (romacs-ui-flash :foreground ,(plist-get colours :accent)))))
 
@@ -238,11 +310,13 @@ colours, not near-black.  Nil when the theme has no colours."
   "The kit's faces as ((FACE . ATTRIBUTES) ...) for COLOURS, a plist of
 #rrggbb colours: :bg and :fg (required, else nil), :glass (the floating
 layers' background), :accent, :info, :note, :success, :warning, :error,
-:muted and :mark (the Romacs R's red).  Pure: every foreground is floored for
+:muted.  The states are kept apart and the mark takes the accent
+\(`romacs-ui-faces--semantic').  Pure: every foreground is floored for
 contrast against the backgrounds it is drawn on."
   (when (and (plist-get colours :bg) (plist-get colours :fg))
-    (let ((colours (if (plist-get colours :accent) colours
-                     (plist-put (copy-sequence colours) :accent (plist-get colours :fg)))))
+    (let ((colours (romacs-ui-faces--semantic
+                    (if (plist-get colours :accent) colours
+                      (plist-put (copy-sequence colours) :accent (plist-get colours :fg))))))
       (append (romacs-ui-faces--rules colours) (romacs-ui-faces--pills colours)
               (romacs-ui-faces--chips colours) (romacs-ui-faces--hues colours)
               (romacs-ui-faces--callouts colours) (romacs-ui-faces--structure colours)))))
@@ -268,12 +342,9 @@ nil for a face not defined."
     (list :bg bg :fg fg
           :glass (romacs-ui-faces--hex 'romacs-layer-glass t)
           :accent (romacs-ui-faces--accent)
-          :info (and bg fg (romacs-ui-hue-colour 245 bg fg))
           :note (and bg fg (romacs-ui-hue-colour 295 bg fg))
           :success (romacs-ui-faces--hex 'success) :warning (romacs-ui-faces--hex 'warning)
-          :error (romacs-ui-faces--hex 'error) :muted (romacs-ui-faces--hex 'shadow)
-          :mark (or (and (boundp 'romacs-chrome-mark-red) romacs-chrome-mark-red)
-                    (romacs-ui-faces--hex 'error)))))
+          :error (romacs-ui-faces--hex 'error) :muted (romacs-ui-faces--hex 'shadow))))
 
 (defun romacs-ui-faces--set (face attributes)
   "Make ATTRIBUTES, those with a value, FACE's default spec, when it changed."

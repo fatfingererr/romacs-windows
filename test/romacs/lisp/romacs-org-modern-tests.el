@@ -69,6 +69,29 @@ its fontification puts org-modern's display properties on the text."
       (search-forward "#+title")
       (should (eq (get-text-property (match-beginning 0) 'invisible) 'org-modern)))))
 
+(ert-deftest romacs-org-modern-draws-the-kits-chips-boxes-and-rules ()
+  "Tags are the kit's chips, a checkbox stands in for its bullet, and a
+rule is the kit's hairline."
+  (should (eq (face-attribute 'org-modern-tag :inherit) 'romacs-ui-chip))
+  (should (eq (face-attribute 'org-modern-horizontal-rule :inherit) 'romacs-ui-rule))
+  (romacs-org-modern-tests--with-mode t
+    (romacs-org-modern-tests--in-org
+      (goto-char (point-max))
+      (insert "- plain\n-----\n* [ ] headline box\n")
+      (font-lock-ensure)
+      (goto-char (point-min))
+      (search-forward "- [ ] open")
+      (should (equal (get-text-property (match-beginning 0) 'display) ""))
+      (should (eq (get-text-property (match-beginning 0) 'display)
+                  (get-text-property (1+ (match-beginning 0)) 'display)))
+      (should (equal (get-text-property (+ (match-beginning 0) 2) 'display) "□"))
+      (search-forward "- plain")
+      (should (equal (get-text-property (match-beginning 0) 'display) "–"))
+      (search-forward "-----")
+      (should (equal (get-text-property (match-beginning 0) 'display) '(space :width text :rule hairline)))
+      (search-forward "* [ ] headline")
+      (should-not (equal (get-text-property (match-beginning 0) 'display) "")))))
+
 (ert-deftest romacs-org-modern-mode-off-leaves-org-plain ()
   "Off, a new Org buffer has no `org-modern-mode', and an open one it styled loses it."
   (romacs-org-modern-tests--with-mode nil

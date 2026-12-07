@@ -148,6 +148,13 @@ LOOPING.  `romacs-ui-rule-sweep-trigger' runs a one-shot one again.  Return ID."
 
 ;;;; Flash
 
+(defvar romacs-ui-motion--flash-count 0
+  "Flashes started so far in any buffer: each flash's epoch, never reused,
+so a cleanup bound to one flash never matches a later one.")
+
+(defvar-local romacs-ui-motion--flash-timer nil
+  "The timer that forgets this buffer's flash once it settles.")
+
 (defun romacs-ui-motion--extent (start end)
   "The (COLS . ROWS) block from START over the text up to END."
   (save-excursion
@@ -160,25 +167,35 @@ LOOPING.  `romacs-ui-rule-sweep-trigger' runs a one-shot one again.  Return ID."
       (cons cols rows))))
 
 (defun romacs-ui-motion--settle (id buffer epoch)
-  "Stop flash ID in BUFFER unless another flash started since EPOCH."
+  "Stop flash ID in BUFFER when it is still the flash of EPOCH."
   (when (and (buffer-live-p buffer) (eq (romacs-animate-buffer id) buffer)
              (= epoch (with-current-buffer buffer (romacs-ui-motion-epoch id))))
+    (with-current-buffer buffer (setq romacs-ui-motion--flash-timer nil))
     (romacs-ui-motion-stop id)))
+
+(defun romacs-ui-motion--schedule-settle (id epoch seconds)
+  "Forget flash ID of EPOCH in the current buffer after SECONDS, in place
+of the cleanup of the flash it replaced."
+  (when (timerp romacs-ui-motion--flash-timer)
+    (cancel-timer romacs-ui-motion--flash-timer))
+  (setq romacs-ui-motion--flash-timer
+        (run-at-time seconds nil #'romacs-ui-motion--settle id (current-buffer) epoch)))
 
 (cl-defun romacs-ui-flash (start end &key face (duration-ms 240))
   "Wash the text from START to END in FACE (`romacs-ui-flash') once, over
 DURATION-MS milliseconds, drawn by the GPU over the text where it is.
-A buffer has one flash: a new one replaces the last, and each is
-forgotten once it settles.  Return the flash's animation ID."
+A buffer has one flash and one cleanup: a new flash replaces the last
+and its cleanup, and is forgotten once it settles.  Return the flash's
+animation ID."
   (let* ((id (list 'romacs-ui-flash (current-buffer)))
          (face (romacs-ui-motion--face face 'romacs-ui-flash))
          (extent (romacs-ui-motion--extent start (max start end)))
-         (epoch (1+ (alist-get id romacs-ui-motion--epochs 0 nil #'equal))))
+         (epoch (cl-incf romacs-ui-motion--flash-count)))
     (setf (alist-get id romacs-ui-motion--epochs nil nil #'equal) epoch)
     (romacs-ui-motion-start id (copy-marker start) (car extent) (cdr extent)
                             (lambda (e) (list 'flash e face duration-ms))
                             (lambda (marker) (marker-buffer marker)))
-    (run-at-time (+ 0.25 (/ duration-ms 1000.0)) nil #'romacs-ui-motion--settle id (current-buffer) epoch)
+    (romacs-ui-motion--schedule-settle id epoch (+ 0.25 (/ duration-ms 1000.0)))
     id))
 
 ;;;; Floating badge
@@ -210,16 +227,23 @@ window's top right."
 (cl-defun romacs-ui-floating-badge (title &key body (style 'glitch) (width 28))
   "Show TITLE in a compact glass card at the workspace window's top
 right: the Romacs mark animated in STYLE (`glitch', `fade' or `spin')
-before it, a crisp rule WIDTH columns wide below, then BODY, muted.  The
-card eases in as a floating layer.  On a display without frames (batch)
+before it, a crisp rule WIDTH columns wide below, then BODY, muted, on
+lifted glass (`romacs-ui-motion--badge-face').  The card eases in as a
+floating layer.  On a display without frames (batch)
 only its buffer is filled.  Return the buffer."
   (let ((buffer (get-buffer-create romacs-ui-badge-buffer))
         (lines (if body (+ 2 (length (split-string body "\n"))) 2)))
     (with-current-buffer buffer (romacs-ui-motion--badge-fill title body style width))
     (when (and (display-graphic-p) (not noninteractive) (require 'romacs-popup nil t))
       (romacs-popup-show 'card buffer :anchor (romacs-ui-motion--badge-anchor (1+ width))
-                         :columns (1+ width) :lines lines))
+                         :columns (1+ width) :lines lines :face (romacs-ui-motion--badge-face)))
     buffer))
+
+(defun romacs-ui-motion--badge-face ()
+  "The badge card's surface: the floating inputs' lifted glass, lighter
+than a light theme's background and lifted from a dark one's, else the
+popups' own."
+  (if (or (facep 'romacs-input-surface) (require 'romacs-input-core nil t)) 'romacs-input-surface 'romacs-popup))
 
 (defun romacs-ui-floating-badge-hide ()
   "Hide the floating badge, if it shows."

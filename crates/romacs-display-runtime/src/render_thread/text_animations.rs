@@ -76,9 +76,27 @@ impl Running {
         self.animation.kind.next_frame(self.moved, fps).map(Duration::from_secs_f64)
     }
 
-    /// Whether it moves now, HALTED or not: Lisp lets it, and it has not settled.
-    fn moves(&self, halted: bool) -> bool {
+    /// Whether it would move now, HALTED or not: Lisp lets it, and it has
+    /// not settled.
+    fn runs(&self, halted: bool) -> bool {
         self.animation.moving && !halted && self.wait().is_some()
+    }
+
+    /// Whether the last painted frame drew it so a tick shows: not out of
+    /// view, nor an overlaid kind left to its text.  Before any frame was
+    /// painted, it may.
+    fn drawable(&self) -> bool {
+        match self.drawn {
+            Some(Drawn::Hidden) => false,
+            Some(Drawn::Cells) => !self.animation.kind.overlaid(),
+            _ => true,
+        }
+    }
+
+    /// Whether it moves now: it runs (`Self::runs`) and is drawn.  One out
+    /// of view asks for no frames until a frame shows it again.
+    fn moves(&self, halted: bool) -> bool {
+        self.drawable() && self.runs(halted)
     }
 }
 
@@ -279,7 +297,7 @@ impl Running {
             self.report(Drawn::Cells);
             return false;
         }
-        let still = animation.still || !self.moves(halted);
+        let still = animation.still || !self.runs(halted);
         let Some(overlay) = animation.overlay(frame, self.moved, still) else {
             self.report(Drawn::Hidden);
             return false;
@@ -291,10 +309,13 @@ impl Running {
         true
     }
 
-    /// Keep how this frame draws it; say so when that changed.
+    /// Keep how this frame draws it; say so when that changed.  Once it is
+    /// no longer drawn its clock stops: it keeps its motion and starts
+    /// again with a still first frame when a frame shows it again.
     fn report(&mut self, drawn: Drawn) {
         if self.drawn == Some(drawn) { return; }
         self.drawn = Some(drawn);
+        if !self.drawable() { self.last = None; }
         if !super::diagnostics() { return; }
         let window = self.animation.window;
         match drawn {

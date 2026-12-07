@@ -79,7 +79,8 @@ first.  Nil: no groups.")
 (defvar-local romacs-list-rule-face 'romacs-list-rule "The face of the rule before a group.")
 
 (defvar-local romacs-list-empty-function (lambda () "")
-  "The text shown when there is no row.")
+  "The text shown when there is no row; lines after its first are
+indented to it.")
 
 (defvar-local romacs-list-empty-mark nil
   "An animation ID, or nil: with one, the text shown when there is no row
@@ -259,9 +260,13 @@ cell could not keep its width."
   (if (funcall romacs-list-live-function rows) 'running 'idle))
 
 (defun romacs-list--banner (rows width)
-  "WIDTH columns of the banner at rest, for ROWS."
+  "WIDTH columns of the banner at rest, for ROWS: while they have nothing
+live, a crisp rule in the list's rule face, like those between groups;
+else the working thread."
   (require 'romacs-working)
-  (romacs-working-still width (romacs-list--banner-work rows)))
+  (let ((work (romacs-list--banner-work rows)))
+    (if (eq work 'idle) (romacs-ui-rule :width width :face romacs-list-rule-face)
+      (romacs-working-still width work))))
 
 ;;; Drawing
 
@@ -280,12 +285,15 @@ cell could not keep its width."
 
 (defun romacs-list--insert-empty ()
   "Insert the text shown when there is no row, after the list's mark
-when it has one (`romacs-list-empty-mark')."
+when it has one (`romacs-list-empty-mark'); its lines after the first
+start where the first's text does."
   (when romacs-list-empty-mark
     (require 'romacs-ui-motion)
     (insert " ")
-    (romacs-ui-mark-insert romacs-list-empty-mark :cols 2 :rows 1))
-  (insert (funcall romacs-list-empty-function) "\n"))
+    (romacs-ui-mark-insert romacs-list-empty-mark :cols 2 :rows 1)
+    (insert " "))
+  (let ((indent (concat "\n" (make-string (current-column) ?\s))))
+    (insert (string-replace "\n" indent (funcall romacs-list-empty-function)) "\n")))
 
 (defun romacs-list--insert-rows (rows width)
   "Insert ROWS as lines WIDTH wide (including any selection-bar gutter),

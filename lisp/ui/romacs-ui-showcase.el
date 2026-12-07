@@ -44,7 +44,7 @@
   (romacs-key-hints '((romacs-ui-showcase-flash . "flash line")
                       (romacs-ui-showcase-sweep . "sweep")
                       (romacs-ui-showcase-badge . "badge")
-                      (romacs-ui-showcase-toggle . "fold")
+                      (romacs-sections-toggle . "fold")
                       (revert-buffer . "refresh"))
                     'romacs-ui-rule-label))
 
@@ -77,8 +77,8 @@
 (defun romacs-ui-showcase--beacons ()
   "Insert a line of status beacons, one per state."
   (insert "    ")
-  (pcase-dolist (`(,label . ,face) '(("Running" . romacs-ui-beacon) ("Waiting" . romacs-ui-callout-rail-warning)
-                                      ("Failed" . romacs-ui-callout-rail-error) ("Idle" . romacs-ui-rule)))
+  (pcase-dolist (`(,label . ,face) '(("Running" . romacs-ui-beacon) ("Waiting" . romacs-ui-warning)
+                                      ("Failed" . romacs-ui-error) ("Idle" . romacs-ui-muted)))
     (romacs-ui-beacon-insert (list 'romacs-ui-showcase-beacon label) :face face)
     (insert " " label "    "))
   (insert "\n"))
@@ -88,19 +88,18 @@
   (romacs-ui-showcase--marks)
   (insert "\n")
   (romacs-ui-showcase--beacons)
-  (insert "\n    " (romacs-ui-showcase--muted "Loading "))
+  (insert "    " (romacs-ui-showcase--muted "Loading "))
   (romacs-ui-rule-sweep-insert 'romacs-ui-showcase-loading :looping t :cols 40)
   (insert "\n    " (romacs-ui-showcase--muted "Refresh "))
   (romacs-ui-rule-sweep-insert 'romacs-ui-showcase-sweep :cols 40)
-  (insert "\n\n    " (romacs-key-hint "Flash: \\[romacs-ui-showcase-flash] washes the line at point once."
-                                     'romacs-ui-rule-label)
+  (insert "   " (romacs-key-hint "\\[romacs-ui-showcase-flash] flashes the line at point once" 'romacs-ui-rule-label)
           "\n"))
 
 (defun romacs-ui-showcase--rules ()
   "Insert the Rules section's body: every style, labelled, and plain."
   (pcase-dolist (`(,style . ,meta) '((hairline . "1px") (accent . "accent") (double . "2 × 1px") (dashed . "dashes")))
     (insert (romacs-ui-rule :label (capitalize (symbol-name style)) :meta meta :style style) "\n"))
-  (insert (romacs-ui-rule) "\n"
+  (insert (romacs-ui-rule) "\n\n"
           "    " (romacs-ui-showcase--muted "Inset ") (romacs-ui-rule :width 32) "\n"))
 
 (defun romacs-ui-showcase--badges ()
@@ -110,9 +109,9 @@
     (insert "    " (mapconcat (lambda (tone) (romacs-ui-pill (symbol-name tone) :tone tone
                                                            :icon (alist-get tone icons)))
                               romacs-ui-tones " ")
-            "\n\n    " (mapconcat (lambda (tone) (romacs-ui-chip (symbol-name tone) :tone tone))
+            "\n    " (mapconcat (lambda (tone) (romacs-ui-chip (symbol-name tone) :tone tone))
                                   romacs-ui-tones " ")
-            "\n\n    " (mapconcat (lambda (name) (propertize (concat "● " name) 'face (romacs-ui-hue-face name)))
+            "\n    " (mapconcat (lambda (name) (propertize (concat "● " name) 'face (romacs-ui-hue-face name)))
                                   '("ada" "grace" "alan" "barbara" "dennis" "edsger" "margaret" "ken") "  ")
             "\n\n    " (romacs-ui-showcase--muted "Fitted to 36 columns  ")
             (romacs-ui-fit-chips (mapcar (lambda (ref) (concat (romacs-ui-chip ref :tone 'accent :icon 'vc-branch) " "))
@@ -145,39 +144,32 @@
 
 (defconst romacs-ui-showcase--sections
   '(("Motion" vc-agent romacs-ui-showcase--motion "mark · beacon · sweep · flash")
-    ("Rules" nil romacs-ui-showcase--rules "4 styles")
+    ("Rules" narrow romacs-ui-showcase--rules "4 styles")
     ("Pills and chips" tag romacs-ui-showcase--badges "6 tones · 8 hues")
     ("Key-value" commit romacs-ui-showcase--kv nil)
     ("Callouts" note romacs-ui-showcase--callouts "4 tones"))
   "The showcase's sections: (TITLE ICON BODY-FUNCTION META).")
 
-(defun romacs-ui-showcase--heading (section open)
-  "SECTION's heading, an entry of `romacs-ui-showcase--sections', OPEN or not."
+(defun romacs-ui-showcase--heading (section)
+  "SECTION's heading, an entry of `romacs-ui-showcase--sections', as a
+function of whether it is open."
   (pcase-let ((`(,title ,icon ,_ ,meta) section))
-    (romacs-ui-section-heading title :icon icon :open open :meta meta :rule t)))
+    (lambda (open) (romacs-ui-section-heading title :icon icon :open open :meta meta :rule t))))
 
 (defun romacs-ui-showcase--render ()
   "Draw the whole showcase in the current buffer."
   (let ((inhibit-read-only t))
     (erase-buffer)
     (romacs-sections-reset)
+    (insert "\n")
     (romacs-ui-showcase--header)
     (dolist (section romacs-ui-showcase--sections)
-      (romacs-sections-insert (romacs-ui-showcase--heading section t)
-                              :data section
-                              :body (lambda () (insert "\n") (funcall (nth 2 section)) (insert "\n"))))
+      (romacs-sections-insert (romacs-ui-showcase--heading section)
+                              :body (lambda () (funcall (nth 2 section)) (insert "\n"))))
     (insert (romacs-ui-rule) "\n")
     (goto-char (point-min))))
 
 ;;;; Commands
-
-(defun romacs-ui-showcase-toggle ()
-  "Fold or unfold the section at point, turning its chevron."
-  (interactive nil romacs-ui-showcase-mode)
-  (let ((section (or (romacs-sections-at) (user-error "No section here"))))
-    (romacs-sections-toggle)
-    (romacs-sections-set-heading
-     section (romacs-ui-showcase--heading (romacs-section-data section) (not (romacs-section-hidden section))))))
 
 (defun romacs-ui-showcase-flash ()
   "Wash the line at point once (`romacs-ui-flash')."
@@ -203,7 +195,6 @@
 (defvar-keymap romacs-ui-showcase-mode-map
   :doc "Keys of `romacs-ui-showcase-mode'."
   :parent romacs-sections-mode-map
-  "TAB" #'romacs-ui-showcase-toggle
   "f" #'romacs-ui-showcase-flash
   "s" #'romacs-ui-showcase-sweep
   "b" #'romacs-ui-showcase-badge)

@@ -114,8 +114,10 @@ pub(super) fn mark_vertices(mark: Rect, ink: Color, glitch: Option<u64>) -> Vec<
     vertices
 }
 
-/// What one mask pass draws, in device pixels: rounded boxes, then plain
-/// rects, then the mask's quads.
+/// What one mask pass draws, in device pixels: rounded fills (no border),
+/// then plain rects, then the mask's quads.  The fills' shader puts out
+/// premultiplied colour, so they blend premultiplied (`rounded_fill`):
+/// their alpha applies once.
 #[derive(Default)]
 pub(super) struct MaskLayers {
     pub(super) rounded: Vec<RoundedRectVertex>,
@@ -204,7 +206,7 @@ impl WgpuRenderer {
             }
             pass.set_bind_group(0, draw.binding(), &[]);
             if let Some(upload) = self.arenas.rounded.upload(&self.device, &self.queue, &layers.rounded) {
-                pass.set_pipeline(&self.pipelines.rounded_rect);
+                pass.set_pipeline(&self.pipelines.rounded_fill);
                 pass.set_vertex_buffer(0, upload.buffer_slice());
                 pass.draw(0..layers.rounded.len() as u32, 0..1);
             }

@@ -2,7 +2,7 @@ use super::*;
 use romacs_display_protocol::text_animation::{MarkStyle, SWEEP};
 
 fn overlay(kind: TextAnimationKind, moved: f64, still: bool) -> MotionOverlay {
-    MotionOverlay { kind, rect: Rect::new(10.0, 20.0, 40.0, 16.0), clip: None, cell: (8.0, 16.0), moved, still }
+    MotionOverlay { kind, rect: Rect::new(10.0, 20.0, 40.0, 16.0), clip: None, row_height: 16.0, moved, still }
 }
 
 const C: [u8; 3] = [200, 100, 50];
@@ -43,8 +43,9 @@ fn a_spinning_mark_narrows_but_never_vanishes() {
     if face.mask.is_none() {
         return; // no compiled-in outline
     }
-    assert!(width(&turned) < width(&face) / 4.0);
-    assert!(width(&turned) >= 1.0);
+    let floor = romacs_display_protocol::text_animation::SPIN_FLOOR;
+    assert!(width(&turned) < width(&face) / 2.0, "edge on, it narrows");
+    assert!(width(&turned) >= (width(&face) * floor).floor(), "never below its floor: a letter, not a sliver");
     assert_eq!(face.mask, turned.mask, "the same mask, foreshortened");
     let still = overlay_paint(&overlay(kind(MarkStyle::Glitch), 3.0, true), (0.0, 0.0), 1.0);
     assert_eq!(still.mark.len(), 6, "a still mark is one plain tile");
@@ -85,3 +86,21 @@ fn overlay_scissors_cut_to_both_clips_or_drop_an_empty_one() {
     assert!(matches!(overlay_cut(Some(a), Some(Rect::new(10.0, 10.0, 100.0, 10.0)), 2.0, (200, 200)), Cut::To(_)));
     assert_eq!(overlay_cut(Some(a), Some(Rect::new(60.0, 0.0, 10.0, 10.0)), 1.0, (100, 100)), Cut::Away);
 }
+
+/// A beacon's dot is a legible ~7 px core at any cell, its halo twice as
+/// wide at the top of a breath.
+#[test]
+fn a_beacon_has_a_legible_core_and_a_halo_twice_its_width() {
+    let beacon = TextAnimationKind::Beacon { epoch: 1, colour: C };
+    let peak = romacs_display_protocol::text_animation::BEACON_PERIOD / 2.0;
+    let paint = overlay_paint(&overlay(beacon.clone(), peak, false), (0.0, 0.0), 1.0);
+    let (halo, dot) = (paint.boxes[0].0, paint.boxes[1].0);
+    assert!((6.5..=7.5).contains(&dot.width), "{dot:?}");
+    assert!((halo.width - 2.0 * dot.width).abs() <= 1.0, "{halo:?}");
+    let hidpi = overlay_paint(&overlay(beacon, peak, true), (0.0, 0.0), 2.0);
+    assert!((13.0..=15.0).contains(&hidpi.boxes[0].0.width), "scaled with the display");
+}
+
+#[cfg(test)]
+#[path = "motion_blend_test.rs"]
+mod blend;

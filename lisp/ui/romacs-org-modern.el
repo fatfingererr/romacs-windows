@@ -22,7 +22,8 @@
 ;; lose those, so that agenda keeps its styling until its next rebuild.
 ;;
 ;; org-modern's horizontal rules are crisp GPU hairlines in
-;; `romacs-ui-rule''s colour (lisp/ui/romacs-ui-faces.el).
+;; `romacs-ui-rule''s colour, and its tags are the kit's chips at body
+;; height (lisp/ui/romacs-ui-faces.el).
 ;;
 ;; `romacs-defaults-mode' turns it on (`romacs-defaults-settings');
 ;; `(romacs-org-modern-mode -1)' in the init, or Customize, turns it off.
@@ -46,14 +47,16 @@
 (defvar-local romacs-org-modern--owned nil
   "Non-nil when `romacs-org-modern-mode' started this buffer's org-modern styling.")
 
-;;;; The rule
+;;;; The kit's faces
 
-(defun romacs-org-modern--rule-face ()
+(defun romacs-org-modern--faces ()
   "Draw org-modern's horizontal rules in the kit's rule colour
-\=(`romacs-ui-rule'), which follows every theme."
-  (face-spec-set 'org-modern-horizontal-rule '((t :inherit romacs-ui-rule :extend t)) 'face-defface-spec))
+\=(`romacs-ui-rule') and its tags as the kit's chips (`romacs-ui-chip'),
+both following every theme."
+  (face-spec-set 'org-modern-horizontal-rule '((t :inherit romacs-ui-rule :extend t)) 'face-defface-spec)
+  (face-spec-set 'org-modern-tag '((t :inherit romacs-ui-chip)) 'face-defface-spec))
 
-(with-eval-after-load 'org-modern (romacs-org-modern--rule-face))
+(with-eval-after-load 'org-modern (romacs-org-modern--faces))
 
 ;;;; Org buffers
 
