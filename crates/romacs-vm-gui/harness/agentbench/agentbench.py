@@ -78,6 +78,8 @@ def parse_args(argv=None):
     p.add_argument('--runs', type=int, default=3)
     p.add_argument('--timeout', type=int, default=300, help='seconds per session')
     p.add_argument('--max-load', type=float, default=8.0)
+    p.add_argument('--load-wait', type=int, default=600,
+                   help='seconds to wait for the load before a session before stopping the run')
     p.add_argument('--romacs', default=os.path.expanduser('~/.local/state/romacs/current/bin/romacs'),
                    help='the Romacs launcher (its build.json beside bin/)')
     p.add_argument('--lisp', default=str(REPO / 'lisp'), help='the Lisp tree the Romacs arm loads')
@@ -128,7 +130,8 @@ def build_meta(args, tasks, arms):
             'tasks_dirty': bool(arms_lib.git(directory, 'status', '--porcelain', '--', '.')),
             'tasks': [t['id'] for t in tasks], 'only': args.only, 'limit': args.limit,
             'arm_names': [a.name for a in arms], 'models': args.models.split(','), 'effort': args.effort,
-            'runs': args.runs, 'timeout': args.timeout, 'max_load': args.max_load, 'system_prompt': SYSTEM,
+            'runs': args.runs, 'timeout': args.timeout, 'max_load': args.max_load,
+            'load_wait': args.load_wait, 'system_prompt': SYSTEM,
             'claude': subprocess.run(['claude', '--version'], capture_output=True, text=True).stdout.strip(),
             'host': host(), 'arms': {a.name: a.meta() for a in arms}, 'started': now()}
 
@@ -148,7 +151,7 @@ def run_sessions(args, tasks, arms, server, fixtures, run_dir, meta, sessions):
     settings = {'effort': args.effort, 'timeout': args.timeout, 'system': SYSTEM}
     in_a_row = 0
     for run, task, model, arm in schedule_runs(args, tasks, arms):
-        wait_for_load(args.max_load)
+        wait_for_load(args.max_load, args.load_wait)
         arm.reset()
         name = f'{run}-{task["id"]}-{model}-{arm.name}'
         try:
@@ -170,7 +173,7 @@ def run_sessions(args, tasks, arms, server, fixtures, run_dir, meta, sessions):
 
 def run_benchmark(args):
     tasks = select_tasks(args)
-    wait_for_load(args.max_load)
+    wait_for_load(args.max_load, args.load_wait)
     before = session.snapshot()
     WORK.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix='ab-', dir=WORK))

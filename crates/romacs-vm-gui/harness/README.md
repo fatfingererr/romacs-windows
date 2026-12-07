@@ -802,8 +802,9 @@ and `<!-- agentbench-wins-end -->` and the full table between the
 (`--only`, `--limit`, fewer than three arms or 3 runs), not on the held-out
 set, from a dirty task or Lisp tree, from a Romacs binary built from
 another commit than its Lisp (the table header shows the mismatch), stopped, or with a harness error, an
-isolation violation, a process left or a leak.  A run waits up to 10
-minutes for the load before each session, then stops; it does not resume.
+isolation violation, a process left or a leak.  A run waits up to
+`--load-wait` seconds (600) for the load before each session, then stops;
+it does not resume.
 
 Known biases:
 
