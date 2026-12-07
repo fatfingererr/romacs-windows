@@ -86,7 +86,7 @@
           (cl-letf (((symbol-function 'documents-mode)
                      (lambda () (setq major-mode 'documents-mode)))
                     ((symbol-function 'documents-goto-page)
-                     (lambda (p) (setq jumped p))))
+                     (lambda (p &optional _y) (setq jumped p))))
             (save-window-excursion
               (delete-other-windows)
               (let* ((win1 (selected-window))
