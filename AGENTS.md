@@ -424,3 +424,10 @@ standalone Cargo execution without it.
 - To land, with signed commits: merge `beta` into the branch, run the dev-check,
   fix what fails, then move `beta` forward to the branch with `git update-ref`
   (giving `beta`'s old commit, so a moved `beta` refuses).
+- Work is tracked as issues in the tracker's `romacs` repository. A commit
+  that finishes issue N, or the merge that lands it, carries a line holding
+  only `Closes romacs#N` (`Fixes` and `Resolves` also work, and one line may
+  name several issues); the push of `beta` closes the issue and records that
+  commit. A slice that leaves the issue open names it in prose, "part of
+  romacs#N", which closes nothing. Close by hand only what no commit finishes:
+  not planned, a duplicate, or no longer reproducible, with the reason.
