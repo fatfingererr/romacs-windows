@@ -10,8 +10,7 @@
 ;; last reply are always kept, the rest newest first while the budget
 ;; lasts, and the history is marked as context, not as a new request.
 ;; What does not cross: the harness's own reasoning and native tool state.
-;; A thread is read in steps between keystrokes (`romacs-agent-events-async');
-;; an imported transcript's part is read at once, bounded by
+;; An imported transcript's part is read bounded by
 ;; `romacs-agent-history-view-bytes'.
 
 ;;; Code:

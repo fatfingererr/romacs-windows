@@ -23,7 +23,6 @@
 (declare-function romacs-agent-events-seam "romacs-agent-events" (session))
 (declare-function romacs-agent-events-end "romacs-agent-events" (session))
 (declare-function romacs-agent-events-after "romacs-agent-events" (session seq &optional limit))
-(declare-function romacs-agent-events-head "romacs-agent-events" (session &optional end))
 (declare-function romacs-agent-events-notes "romacs-agent-events" (session type &optional end))
 (declare-function romacs-agent-events-tail "romacs-agent-events" (session turns &optional end))
 (declare-function romacs-agent-index-session "romacs-agent-index" (id))
@@ -132,40 +131,36 @@ starts at: point's position byte less one, plus BASE, the byte the
 buffer starts at.  A record is parsed once per scan, however many
 prompts after it are looked at.  Each walk tells it again, in the
 walk's order, since what the harness makes of it depends on what PROBE
-was told before; a driver with only the older callbacks is given it
-parsed anew (`romacs-agent--record-tell').  The walk back ends at the
-first record that tells."
+was told before (`romacs-agent--record-tell').  The walk back ends at
+the first record that tells."
   (let ((memo (or memo (make-hash-table :test #'eql))) (base (or base 0))
         (verdict nil) (driver nil) (looked 0))
     (cl-flet ((driver-at (seq) (or driver (setq driver (romacs-agent--probe-driver session probe seq)))))
       (save-excursion
         (while (and (not verdict) (not (bobp)) (< looked romacs-agent--turn-free-reach))
-          (romacs-agent--scan-due)
           (forward-line -1)
           (setq looked (1+ looked))
-          (cl-flet ((parse ()
-                      (ignore-errors
-                        (json-parse-string
-                         (let ((line (buffer-substring (point) (line-end-position))))
-                           (if enable-multibyte-characters line (decode-coding-string line 'utf-8)))
-                         :object-type 'hash-table :null-object :null :false-object :false))))
-            (let* ((at (+ base (1- (position-bytes (point)))))
-                   (record (gethash at memo :unread)))
-              (when (eq record :unread)
-                (setq record (puthash at (parse) memo)))
-              (setq verdict (romacs-agent--record-tell probe record #'driver-at #'parse)))))
+          (let* ((at (+ base (1- (position-bytes (point)))))
+                 (record (gethash at memo :unread)))
+            (when (eq record :unread)
+              (setq record (puthash at (ignore-errors
+                                         (json-parse-string
+                                          (let ((line (buffer-substring (point) (line-end-position))))
+                                            (if enable-multibyte-characters line (decode-coding-string line 'utf-8)))
+                                          :object-type 'hash-table :null-object :null :false-object :false))
+                                    memo)))
+            (setq verdict (romacs-agent--record-tell probe record #'driver-at))))
         (eq (or verdict (if (and (bobp) from-start) 'free 'busy)) 'free)))))
 
-(defun romacs-agent--record-tell (probe record driver-at &optional fresh)
+(defun romacs-agent--record-tell (probe record driver-at)
   "What RECORD, one before a prompt, tells of a turn under way: `free'
 when it ends a turn or its harness, `busy' when it is another prompt or
 part of a turn, nil when it tells neither.  PROBE, a scratch copy of the
 session (`romacs-agent--scratch'), is what the harness parses it in, by
 the driver DRIVER-AT gives for a seq: the run's, the same for every
 record after the last renewal, since a walk back stops at that renewal.
-FRESH, when given, parses RECORD's line again: a driver's :decode reads
-a record and never changes it, but a driver with only the older
-callbacks may, so it is given a record of its own when RECORD is shared."
+A driver's :decode reads RECORD and never changes it, so RECORD may be
+shared."
   (when (hash-table-p record)
     (let ((out (gethash "out" record)) (in (gethash "in" record)))
       (cond ((gethash "exit" record) 'free)
@@ -176,13 +171,8 @@ callbacks may, so it is given a record of its own when RECORD is shared."
             ((hash-table-p out)
              (let ((types (mapcar (lambda (event) (plist-get event :type))
                                   (ignore-errors
-                                    (let ((driver (funcall driver-at (gethash "seq" record))))
-                                      (romacs-agent--decode-driver-record
-                                       probe 'out
-                                       (if (and fresh (not (plist-get driver :decode)))
-                                           (gethash "out" (funcall fresh))
-                                         out)
-                                       driver))))))
+                                    (romacs-agent--decode-driver-record
+                                     probe 'out out (funcall driver-at (gethash "seq" record)))))))
                (cond ((memq 'done types) 'free)
                      ((seq-intersection types '(delta thinking tool message-end approval)) 'busy))))))))
 
@@ -262,16 +252,6 @@ history the agents service reads for one."
         (- end records)
       from)))
 
-(defvar romacs-agent--scan-deadline nil
-  "A `float-time' a scan of a journal for its last turns must end by, or
-nil: past it the scan throws `romacs-agent--past-deadline'.  Bound by a
-view that must not wait (a chat's preview).")
-
-(defun romacs-agent--scan-due ()
-  "Throw `romacs-agent--past-deadline' when past `romacs-agent--scan-deadline'."
-  (when (and romacs-agent--scan-deadline (> (float-time) romacs-agent--scan-deadline))
-    (throw 'romacs-agent--past-deadline nil)))
-
 (defun romacs-agent--journal-file-tail (session turns &optional end begin budget)
   "Where to replay SESSION's journal from to draw its last TURNS prompts
 between bytes BEGIN and END (its start and end by default): (FROM .
@@ -310,7 +290,6 @@ go."
             ;; before it.  With no prompt before it, it is no cut.
             (let ((prompts (romacs-agent--prompt-lines)))
               (while (and prompts (not (and cut (> seen cut))))
-                (romacs-agent--scan-due)
                 (goto-char (pop prompts))
                 (setq seen (1+ seen))
                 (when (and (not cut) (>= seen turns) (romacs-agent--turn-free-p session probe (= start begin) memo start))
@@ -325,31 +304,6 @@ go."
                               (last (or earliest (cons nil seen)))))
             (setq span (* 4 span))))
         found))))
-
-(defun romacs-agent--journal-head (session &optional end)
-  "The place at which SESSION's first prompt starts, or END (its end by
-default) when it has none before: what comes before a session's first
-turn, from SQLite (a seq) or its journal (a byte)."
-  (if (romacs-agent-events-p session) (romacs-agent-events-head session end)
-    (romacs-agent--journal-file-head session end)))
-
-(defun romacs-agent--journal-file-head (session &optional end)
-  "The byte at which SESSION's journal's first prompt starts, or END (its
-end by default) when it has none before: what comes before a session's
-first turn, read from its start in growing spans."
-  (let* ((journal (expand-file-name "journal.jsonl" (romacs-agent-dir session)))
-         (end (or end (file-attribute-size (file-attributes journal)) 0))
-         (span 65536) (found nil))
-    (if (not (file-readable-p journal)) end
-      (with-temp-buffer
-        (while (not found)
-          (let ((to (min end span)))
-            (romacs-agent--journal-span journal 0 to)
-            (setq found (or (car (last (romacs-agent--prompt-lines)))
-                            (and (>= to end) 'none))
-                  span (* 4 span))
-            (when (integerp found) (setq found (1- (position-bytes found))))))
-        (if (integerp found) found end)))))
 
 (defun romacs-agent--journal-notes (session type &optional end)
   "SESSION's notes of TYPE (a string) before place END, oldest first."

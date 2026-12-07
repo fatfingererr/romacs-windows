@@ -27,7 +27,7 @@ drivers, the MCP bridge, and the chat/board UI.
 ## Contracts
 
 - Drivers decode records purely via `:decode` and `:decode-context`
-  (`romacs-agent--decode-driver-record`); `:input-events` is retired.
+  (`romacs-agent--decode-driver-record`); every driver has `:decode`.
 - Workers discover registered driver features dynamically via
   `romacs-agent--driver-features`; adding a new harness requires only its
   driver file, a glyph in `lisp/agents/romacs-agent-glyphs.el`, and a

@@ -46,8 +46,8 @@
     (should-not (plist-get (romacs-agent-options session) :plan))
     (should (equal (gethash "mode" (gethash "request" (car written))) "bypassPermissions"))
     ;; Its status says the mode.
-    (should (equal (car (romacs-agent--claude-events
-                         session (romacs-mcp--object "type" "system" "subtype" "status" "status" :null
+    (should (equal (car (romacs-agent--decode-driver-record
+                         session 'out (romacs-mcp--object "type" "system" "subtype" "status" "status" :null
                                                      "permissionMode" "plan")))
                    '(:type mode :permission-mode "plan")))))
 
@@ -60,7 +60,7 @@
           (romacs-agent-permission-mode session) nil)
     (let ((line (romacs-agent--claude-next session)))
       (should (equal (gethash "mode" (gethash "request" line)) "plan"))
-      (dolist (event (romacs-agent--claude-input-events session line)) (romacs-agent--raise session event)))
+      (dolist (event (romacs-agent--decode-driver-record session 'in line)) (romacs-agent--raise session event)))
     (should (eq (romacs-agent--claude-next session) :ready))))
 
 (ert-deftest romacs-agent-plan-the-mode-to-go-back-to ()
@@ -103,8 +103,8 @@
 (ert-deftest romacs-agent-plan-a-refused-switch-falls-back ()
   (romacs-agent-plan-tests--with 'claude
     (setf (romacs-agent-driver-state session) (list :initialized t :mode-asked "bypassPermissions"))
-    (let ((events (romacs-agent--claude-events
-                   session (romacs-mcp--object "type" "control_response"
+    (let ((events (romacs-agent--decode-driver-record
+                   session 'out (romacs-mcp--object "type" "control_response"
                                                "response" (romacs-mcp--object "subtype" "error" "request_id" "romacs-mode-4"
                                                                               "error" "not allowed")))))
       (should (eq (plist-get (car events) :type) 'error))
@@ -114,8 +114,8 @@
   (romacs-agent-plan-tests--with 'claude
     (setf (romacs-agent-options session) '(:plan t :plan-from "bypassPermissions")
           (romacs-agent-driver-state session) (list :initialized t :mode-asked "plan"))
-    (dolist (event (romacs-agent--claude-events
-                    session (romacs-mcp--object "type" "control_response"
+    (dolist (event (romacs-agent--decode-driver-record
+                    session 'out (romacs-mcp--object "type" "control_response"
                                                 "response" (romacs-mcp--object "subtype" "error" "request_id" "romacs-mode-5"
                                                                                "error" "no"))))
       (romacs-agent--raise session event))
@@ -157,8 +157,8 @@
 
 (ert-deftest romacs-agent-plan-claude-s-plan-is-asked ()
   (romacs-agent-plan-tests--with 'claude
-    (let ((events (romacs-agent--claude-events
-                   session (romacs-mcp--object
+    (let ((events (romacs-agent--decode-driver-record
+                   session 'out (romacs-mcp--object
                             "type" "control_request" "request_id" "x1"
                             "request" (romacs-mcp--object "subtype" "can_use_tool" "tool_name" "ExitPlanMode"
                                                           "input" (romacs-mcp--object "plan" "1. Do it."))))))
@@ -175,8 +175,8 @@
       ;; A Codex not told of the experimental API (started before) refuses
       ;; the turn that says it: none said.
       (should-not (funcall mode))
-      (dolist (event (romacs-agent--codex-input-events
-                      session (romacs-mcp--object "method" "initialize" "id" 0
+      (dolist (event (romacs-agent--decode-driver-record
+                      session 'in (romacs-mcp--object "method" "initialize" "id" 0
                                                   "params" (romacs-mcp--object "capabilities" (romacs-mcp--object "experimentalApi" t)))))
         (romacs-agent--raise session event))
       (should (equal (gethash "mode" (funcall mode)) "default"))

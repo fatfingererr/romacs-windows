@@ -49,12 +49,13 @@ read nests."
 (defconst romacs-agent-events--page 500 "The records a page of `romacs-agent-events-pager' holds.")
 
 (defun romacs-agent-events-pager (session &optional from)
-  "Imported SESSION's records a page at a time, as `romacs-agent--journal-pager'
-says, (FETCH . CLOSE), FETCH's place 0 for the first page: SQLite's
-before its seam (`romacs-agent-events-seam'), all from one snapshot,
-then its journal's from there; a reader from seq FROM on is let skip
-the journal's records before it.  The snapshot is a read transaction on
-a connection of its own; CLOSE ends it."
+  "Imported SESSION's records a page at a time: (FETCH . CLOSE), FETCH
+called with a place, 0 for the first page, giving (LINES . NEXT) as
+`romacs-agent--journal-lines' does: SQLite's before its seam
+\(`romacs-agent-events-seam'), all from one snapshot, then its journal's
+from there; a reader from seq FROM on is let skip the journal's records
+before it.  The snapshot is a read transaction on a connection of its
+own; CLOSE ends it."
   (pcase-let* ((`(,end . ,at) (romacs-agent-events-seam session))
                (journal (expand-file-name "journal.jsonl" (romacs-agent-dir session)))
                (size (file-attribute-size (file-attributes journal)))
@@ -361,16 +362,6 @@ parsed."
                   (when (and (hash-table-p record) (funcall predicate record)) (setq found record)))))
           (sqlite-finalize rows))
         found))))
-
-(defun romacs-agent-events-head (session &optional end)
-  "As `romacs-agent--journal-head', in seqs: the seq of SESSION's first
-prompt before END, or END (its end by default) when it has none."
-  (let ((end (or end (romacs-agent-events-end session))))
-    (or (when-let* ((db (romacs-agent-events--db)))
-          (caar (sqlite-select db (concat "select min(seq) from events where session = ? and kind = 'in' and seq < ?"
-                                          " and json_extract(record, '$.in.romacsRequest') is not null")
-                               (list (romacs-agent-id session) end))))
-        end)))
 
 (defun romacs-agent-events-ends (ids)
   "How far the records of the sessions IDS names go, in one read: each

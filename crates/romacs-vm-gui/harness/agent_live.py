@@ -483,7 +483,7 @@ def renew(args, base):
         # that read, while the brief is made (a resume's catch-up reads on
         # only from the last record seen).
         a.eval("(progn (defvar rn-reads 0) (defvar rn-workers 0) "
-               "(dolist (f '(romacs-agent-events romacs-agent--journal-pager romacs-agent-events-async)) "
+               "(dolist (f '(romacs-agent-events)) "
                "(advice-add f :before (lambda (&rest _) (setq rn-reads (1+ rn-reads))) '((name . rn)))) "
                "(advice-add 'isolate-spawn :before (lambda (f &rest _) (when (eq f 'romacs-agent-renew--thread) "
                "(setq rn-workers (1+ rn-workers)))) '((name . rn))) t)")
@@ -496,7 +496,7 @@ def renew(args, base):
         # Its worker of its own let go once it answered: no more live
         # workers than before the renewal.
         until(lambda: int(a.eval('(length (isolate-list))')) <= isolates, 15, 'the renewal worker let go')
-        a.eval("(progn (dolist (f '(romacs-agent-events romacs-agent--journal-pager romacs-agent-events-async isolate-spawn)) "
+        a.eval("(progn (dolist (f '(romacs-agent-events isolate-spawn)) "
                "(advice-remove f 'rn)) t)")
         a.until(sid, lambda: len(runs()) > before, 60, 'a run after the renewal')
         native = a.eval(f'(romacs-agent--native-id {a.s(sid)})').strip('"')

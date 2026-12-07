@@ -69,18 +69,18 @@
       (let ((init (romacs-agent--claude-next session)))
         (should (equal (gethash "subtype" (gethash "request" init)) "initialize"))
         (should (gethash "PreToolUse" (gethash "hooks" (gethash "request" init))))
-        (dolist (event (romacs-agent--claude-input-events session init))
+        (dolist (event (romacs-agent--decode-driver-record session 'in init))
           (romacs-agent--raise session event))
         (should-not (romacs-agent--claude-next session))
-        (dolist (event (romacs-agent--claude-events
-                        session (romacs-mcp--object "type" "control_response"
+        (dolist (event (romacs-agent--decode-driver-record
+                        session 'out (romacs-mcp--object "type" "control_response"
                                                     "response" (romacs-mcp--object "subtype" "success"
                                                                                    "request_id" (gethash "request_id" init)))))
           (romacs-agent--raise session event))
         (should (eq (romacs-agent--claude-next session) :ready)))
       ;; A breaking edit: owed, judged as its reply is written; the
       ;; model is told as context, never refused, and the note is shown.
-      (let ((events (romacs-agent--claude-events session (funcall callback "h1" "(a)" "(a"))))
+      (let ((events (romacs-agent--decode-driver-record session 'out (funcall callback "h1" "(a)" "(a"))))
         (should-not (cl-find 'status events :key (lambda (e) (plist-get e :type))))
         (dolist (event events) (romacs-agent--raise session event)))
       (let* ((reply (romacs-agent--claude-next session))
@@ -90,13 +90,13 @@
         (should (string-match-p "unreadable as Emacs Lisp" (gethash "additionalContext" answer)))
         ;; Its echo is known by its request id, not taken for another line's.
         (should (equal (romacs-agent--step-id reply) "h1"))
-        (let ((paid (romacs-agent--claude-input-events session reply)))
+        (let ((paid (romacs-agent--decode-driver-record session 'in reply)))
           (should (string-match-p "Romacs lets it go on" (plist-get (cl-find 'status paid :key (lambda (e) (plist-get e :type))) :text)))
           (should-not (cl-find 'answered paid :key (lambda (e) (plist-get e :type))))
           (dolist (event paid) (romacs-agent--raise session event))))
       (should (eq (romacs-agent--claude-next session) :ready))
       ;; A sound edit: nothing to say.
-      (dolist (event (romacs-agent--claude-events session (funcall callback "h2" "(a)" "(b)")))
+      (dolist (event (romacs-agent--decode-driver-record session 'out (funcall callback "h2" "(a)" "(b)")))
         (romacs-agent--raise session event))
       (should (equal (hash-table-count (gethash "response" (gethash "response" (romacs-agent--claude-next session)))) 0)))))
 
@@ -107,8 +107,8 @@
     (let ((session (romacs-agent--make :id "r" :harness 'claude :tools (make-hash-table :test #'equal)
                                        :streamed (make-hash-table :test #'equal)
                                        :driver-state (list :initialized t :ready t))))
-      (dolist (event (romacs-agent--claude-events
-                      session (romacs-mcp--object
+      (dolist (event (romacs-agent--decode-driver-record
+                      session 'out (romacs-mcp--object
                                "type" "control_request" "request_id" "late"
                                "request" (romacs-mcp--object
                                           "subtype" "hook_callback"
@@ -124,8 +124,8 @@
   ;; A run that spoke before any initialize (started by older code) is not
   ;; initialized in the middle of its conversation.
   (let ((session (romacs-agent--make :id "o" :harness 'claude :driver-state (list :run 1))))
-    (dolist (event (romacs-agent--claude-input-events
-                    session (romacs-mcp--object "type" "user" "message" (romacs-mcp--object "role" "user" "content" "hi"))))
+    (dolist (event (romacs-agent--decode-driver-record
+                    session 'in (romacs-mcp--object "type" "user" "message" (romacs-mcp--object "role" "user" "content" "hi"))))
       (romacs-agent--raise session event))
     (should (eq (romacs-agent--claude-next session) :ready))
     ;; A new run takes the driver as defined now.

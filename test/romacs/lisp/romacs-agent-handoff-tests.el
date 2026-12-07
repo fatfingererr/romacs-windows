@@ -94,27 +94,6 @@
                              (romacs-agent-handoff-thread session '((:type input :text "after"))))
                      '("before" "after"))))))
 
-(ert-deftest romacs-agent-handoff-the-journal-replays-in-steps ()
-  (require 'romacs-agent)
-  (let* ((dir (make-temp-file "romacs-handoff-" t))
-         (session (romacs-agent--make :id "j" :harness 'claude :dir dir :tools (make-hash-table :test #'equal)
-                                      :streamed (make-hash-table :test #'equal)))
-         (result :none) (ticks 0))
-    (unwind-protect
-        (progn
-          (with-temp-file (expand-file-name "journal.jsonl" dir)
-            (dotimes (i 5)
-              (insert (json-serialize (romacs-mcp--object "seq" (1+ i) "in" (romacs-mcp--object "prompt" (format "p%d" i))))
-                      "\n")))
-          (cl-letf (((symbol-function 'run-at-time)
-                     (lambda (_time _repeat f &rest args) (cl-incf ticks) (apply f args))))
-            (romacs-agent-events-async session (lambda (events) (setq result events)) 2))
-          ;; Two at a time: three steps, the last calling back.
-          (should (= ticks 2))
-          (should (equal (mapcar (lambda (e) (plist-get e :text)) (seq-filter (lambda (e) (eq (plist-get e :type) 'input)) result))
-                         '("p0" "p1" "p2" "p3" "p4"))))
-      (delete-directory dir t))))
-
 (ert-deftest romacs-agent-handoff-streamed-replies ()
   ;; An imported transcript's reply comes as deltas, its end with no text.
   (should (equal (romacs-agent-handoff-items

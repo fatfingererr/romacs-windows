@@ -37,7 +37,7 @@ root, their limits in a fresh table; `kept' counts writes to disk."
 
 (defun romacs-agent-limits-tests--line (text)
   "TEXT, a line Claude Code wrote, decoded as its sessions' are."
-  (romacs-agent--claude-events (romacs-agent--make :id "x" :harness 'claude)
+  (romacs-agent--decode-driver-record (romacs-agent--make :id "x" :harness 'claude) 'out
                                (json-parse-string text :object-type 'hash-table)))
 
 ;; Captured from Claude Code 2.1 sessions: a turn's report of its weekly
@@ -138,7 +138,7 @@ root, their limits in a fresh table; `kept' counts writes to disk."
                                        :paused)))))
 
 (ert-deftest romacs-agent-limits-codex-decodes-into-the-same-shape ()
-  (let ((event (car (romacs-agent--codex-events (romacs-agent--make :id "c" :harness 'codex)
+  (let ((event (car (romacs-agent--decode-driver-record (romacs-agent--make :id "c" :harness 'codex) 'out
                                                 (json-parse-string romacs-agent-limits-tests--codex :object-type 'hash-table)))))
     (should (equal (romacs-agent-limits-tests--ids event) '(("seven_day" 0.41))))
     (should (equal (plist-get event :plan) "prolite"))
