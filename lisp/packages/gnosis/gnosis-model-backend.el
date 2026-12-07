@@ -19,7 +19,8 @@
 ;; TARGET is a Gnosis target alist; it describes display geometry, not grading.
 ;; Snapshot keys: :owner, :attachment (opaque identities), :live, :ready,
 ;; :dirty (pick delivery is outdated), :frame, :view, :target (the camera
-;; target, (0 0 0) when centred), :status, :selection,
+;; target, (0 0 0) when centred), :cue-room (how many cue targets :cue
+;; paints, 0 or absent for none), :status, :selection,
 ;; :selected-id, :question-target, :keymap, and optionally :size (the
 ;; square picture side in pixels).  Selection carries :owner and
 ;; :frame plus :mesh, :face and original-coordinate :point.  Picks never

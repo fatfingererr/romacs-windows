@@ -155,31 +155,48 @@ A click shows which targets contain it; it is never an answer.
     (when (eq (gethash id gnosis-model-explore--viewers) (current-buffer))
       (remhash id gnosis-model-explore--viewers))))
 
+(defconst gnosis-model-explore--beside-width 0.4
+  "Fraction of the frame's width a viewer shown beside takes.")
+
 (defconst gnosis-model-explore--beside
-  '((display-buffer-reuse-window display-buffer-use-some-window display-buffer-pop-up-window)
+  `((display-buffer-reuse-window display-buffer-in-side-window)
+    (side . right) (slot . 0) (window-width . ,gnosis-model-explore--beside-width)
     (inhibit-same-window . t))
-  "Display action of a viewer shown beside the selected window.")
+  "Display action of a viewer shown beside the learner's windows.
+A side window of its own: no window the learner has, such as a review
+beside a chat, is ever covered or replaced.")
+
+(defun gnosis-model-explore--beside-size ()
+  "Return a canvas size fitting a viewer shown beside, in pixels."
+  (let ((size (min 768 (floor (* gnosis-model-explore--beside-width (frame-pixel-width)))
+                   (- (frame-pixel-height) (* 4 (frame-char-height))))))
+    (when (< size 128) (user-error "Enlarge the frame to display a model canvas"))
+    size))
 
 (defun gnosis-model-explore--show (path view beside)
   "Open scene PATH at VIEW in a new viewer buffer and return it.
-BESIDE shows it in another window and keeps the selected one, so it
-never takes the learner's focus; otherwise it replaces this window."
-  (let ((display-buffer-overriding-action
-         (if beside gnosis-model-explore--beside '(display-buffer-same-window))))
-    (if beside
-        (save-selected-window (gnosis-model-open path view (gnosis-model--canvas-size)))
+BESIDE shows it in a side window and keeps the selected one, so it
+never takes the learner's focus or windows; otherwise it replaces the
+selected window's buffer."
+  (if beside
+      (let ((display-buffer-overriding-action gnosis-model-explore--beside))
+        (save-selected-window
+          (gnosis-model-open path view (gnosis-model-explore--beside-size))))
+    (let ((display-buffer-overriding-action '(display-buffer-same-window)))
       (gnosis-model-open path view (gnosis-model--canvas-size)))))
 
 (cl-defun gnosis-model-explore-open (resource &key view (labels t) highlight beside)
   "Open an explorer of managed scene RESOURCE; return its viewer id.
 VIEW is (YAW PITCH ZOOM), default the scene's; LABELS nil hides the
 picked structures' names (for unaided probes); HIGHLIGHT lists target
-IDs painted as cues.  BESIDE shows the viewer in another window without
-selecting it, as an agent's viewer opens beside the learner's work.
-Signal if the native renderer is unavailable."
+IDs painted as cues, refused when more than the viewer paints.  BESIDE
+shows the viewer in a side window without selecting it, as an agent's
+viewer opens beside the learner's work.  Signal if the native renderer
+is unavailable."
   (pcase-let* ((`(,path ,initial ,scene ,points) (gnosis-model-explore--verified resource))
                (view (gnosis-model--view (or view initial)))
-               (highlight (mapcar (lambda (id) (gnosis-model-target scene id)) highlight))
+               (highlight (gnosis-model-explore--check-cues
+                           (mapcar (lambda (id) (gnosis-model-target scene id)) highlight)))
                (buffer (gnosis-model-explore--show path view beside))
                (id (format "model-viewer-%d" (setq gnosis-model-explore--count
                                                    (1+ gnosis-model-explore--count)))))
@@ -323,11 +340,14 @@ non-nil if the renderer drew it."
       dissection (gnosis-model-explore--meshes (plist-get state :scene))))))
 
 (defun gnosis-model-explore--mesh (scene id)
-  "Return the mesh of target ID of SCENE, else ID when a mesh, or signal."
-  (or (alist-get 'mesh (seq-find (lambda (target) (equal id (alist-get 'id target)))
+  "Return ID when it names a mesh of SCENE, else its target ID's mesh.
+A mesh ID wins over a target of the same ID, so a dissection read from
+a viewer's observation means the same meshes when sent back.  Signal
+if ID names neither."
+  (or (car (member id (gnosis-model-explore--meshes scene)))
+      (alist-get 'mesh (seq-find (lambda (target) (equal id (alist-get 'id target)))
                                  (gnosis-model--targets scene)))
-      (car (member id (gnosis-model-explore--meshes scene)))
-      (user-error "Unknown target or mesh: %s" id)))
+      (user-error "Unknown mesh or target: %s" id)))
 
 (defun gnosis-model-explore--color (color)
   "Return COLOR, a colour name or #RRGGBB spec, or signal if unknown."
@@ -361,28 +381,41 @@ LAYERS is ((TARGET-ID . COLOR) ...); each of its targets carries a
                           (gnosis-model-target scene (car layer))))
                   layers)))
 
+(defun gnosis-model-explore--check-cues (cues)
+  "Return CUES, or signal unless the attachment paints every one of them.
+The backend observation's :cue-room says how many it paints."
+  (let ((room (or (gnosis-model-backend-get :cue-room) 0)))
+    (when (> (length cues) room)
+      (user-error "This viewer paints at most %d highlighted targets, not %d"
+                  room (length cues)))
+    cues))
+
 (defun gnosis-model-explore-aim (id &rest aim)
   "Re-aim open viewer ID in place by the plist AIM; return its observation.
 Keys: :view (YAW PITCH ZOOM), looked at from the centre; :labels;
 :highlight, target IDs painted as cues; :layers ((TARGET-ID . COLOR)
-...), targets painted in their own colours (with :highlight these
-replace the cues); :display, a dissection (:hidden IDS :ghost IDS
-:colors ((ID . COLOR) ...)) whose IDs name targets or meshes.  Keys left
-out keep their state.  Everything is checked before anything changes."
+...), targets painted in their own colours beside the highlights;
+:display, a dissection (:hidden IDS :ghost IDS :colors ((ID . COLOR)
+...)) whose IDs name meshes, or targets standing for their meshes.
+Keys left out keep their state.  Everything is checked before anything
+changes, including that the highlights and layers fit the viewer."
   (with-current-buffer (gnosis-model-explore--buffer id)
     (let* ((state gnosis-model-explore--state)
            (scene (plist-get state :scene))
            (view (and (plist-get aim :view) (gnosis-model--view (plist-get aim :view))))
            (cues-p (or (plist-member aim :highlight) (plist-member aim :layers)))
-           (cues (gnosis-model-explore--cues scene (plist-get aim :highlight) (plist-get aim :layers)))
+           (highlight (plist-get (if (plist-member aim :highlight) aim state) :highlight))
+           (layers (plist-get (if (plist-member aim :layers) aim state) :layers))
+           (cues (and cues-p (gnosis-model-explore--cues scene highlight layers)))
            (display (and (plist-member aim :display)
                          (gnosis-model-explore--resolve scene (plist-get aim :display)))))
+      (when cues-p (gnosis-model-explore--check-cues cues))
       (when view (gnosis-model-backend-set-view view (list 0 0 0)))
       (when (plist-member aim :labels)
         (setf (plist-get state :labels) (and (plist-get aim :labels) t)))
       (when cues-p
-        (setf (plist-get state :highlight) (plist-get aim :highlight)
-              (plist-get state :layers) (plist-get aim :layers))
+        (setf (plist-get state :highlight) highlight
+              (plist-get state :layers) layers)
         (gnosis-model-backend-cue cues))
       (when display (gnosis-model-explore--apply display))
       (force-mode-line-update)))

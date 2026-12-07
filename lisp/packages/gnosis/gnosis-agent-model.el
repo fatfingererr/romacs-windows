@@ -181,21 +181,24 @@ AIM is a plist; keys left out keep their state:
   :view       [YAW PITCH ZOOM], looked at from the scene's centre;
   :highlight  target IDs painted as cues;
   :layers     [(:target ID :color COLOR) ...], targets in their own
-              colours (with :highlight, these replace the cues);
+              colours, painted beside the highlights;
   :labels     t, or :false to hide picked names;
   :display    the dissection, as `gnosis-agent-model-display' takes it.
-Nothing changes unless every key is valid.  Display only: no answer is
-submitted or graded, so a review session may be running."
+Nothing changes unless every key is valid and the highlights and layers
+together fit the viewer.  Display only: no answer is submitted or
+graded, so a review session may be running."
   (gnosis-agent-model--observation
    (apply #'gnosis-model-explore-aim viewer (gnosis-agent-model--aim aim))))
 
 (defun gnosis-agent-model-display (viewer display)
   "Set how VIEWER draws its structures to DISPLAY; return what it shows.
 DISPLAY is (:hidden IDS :ghost IDS :colors [(:id ID :color COLOR) ...]),
-each ID a target or mesh ID: hidden structures are not drawn, ghosts
-are translucent and clicks pass through them, and coloured ones replace
-the bone colour.  Unnamed structures are drawn solid.  The learner can
-undo it in the viewer."
+each ID a mesh ID, or else a target ID standing for its mesh; the
+:display of `gnosis-agent-model-observe' names meshes, so it can be
+sent back as is.  Hidden structures are not drawn, ghosts are
+translucent and clicks pass through them, and coloured ones replace the
+bone colour.  Unnamed structures are drawn solid.  The learner can undo
+it in the viewer."
   (gnosis-agent-model-aim viewer :display display))
 
 (defun gnosis-agent-model-observe (viewer)

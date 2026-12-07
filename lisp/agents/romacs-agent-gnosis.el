@@ -64,6 +64,8 @@
 (declare-function gnosis-agent-model-describe "gnosis-agent-model" (resource))
 (declare-function gnosis-agent-model-show "gnosis-agent-model" (resource &key view labels highlight))
 (declare-function gnosis-agent-model-observe "gnosis-agent-model" (viewer))
+(declare-function gnosis-agent-model-aim "gnosis-agent-model" (viewer &rest aim))
+(declare-function gnosis-agent-model-display "gnosis-agent-model" (viewer display))
 (declare-function gnosis-agent-model-close "gnosis-agent-model" (viewer))
 (declare-function gnosis-agent-model-card-preview "gnosis-agent-model" (spec))
 (declare-function gnosis-agent-model-card-save "gnosis-agent-model" (plan))
@@ -581,6 +583,14 @@ inbox (inspect pending/recent proposals: optional state pending|applied|rejected
          (plan (gnosis-agent-model-card-preview spec)))
     (romacs-agent-gnosis--json (append plan (list :plan-token (romacs-agent-gnosis--token plan))))))
 
+(defun romacs-agent-gnosis--model-aim (arguments)
+  "Re-aim the viewer ARGUMENTS name by the aim fields they give."
+  (apply #'gnosis-agent-model-aim (romacs-agent-gnosis--req-string arguments "viewer")
+         (cl-loop for key in '("view" "labels" "highlight" "layers" "display")
+                  for value = (gethash key arguments :absent)
+                  unless (eq value :absent)
+                  append (list (intern (concat ":" key)) (romacs-agent-gnosis--data value)))))
+
 (defun romacs-agent-gnosis--model (action arguments)
   "Dispatch `gnosis_model' ACTION with JSON ARGUMENTS."
   (require 'gnosis-agent-model)
@@ -592,6 +602,9 @@ inbox (inspect pending/recent proposals: optional state pending|applied|rejected
                                      :view (romacs-agent-gnosis--arg arguments "view") :labels (gethash "labels" arguments t)
                                      :highlight (romacs-agent-gnosis--arg arguments "highlight")))
     ("observe" (gnosis-agent-model-observe (romacs-agent-gnosis--req-string arguments "viewer")))
+    ("aim" (romacs-agent-gnosis--model-aim arguments))
+    ("display" (gnosis-agent-model-display (romacs-agent-gnosis--req-string arguments "viewer")
+                                           (romacs-agent-gnosis--data (romacs-agent-gnosis--arg arguments "display"))))
     ("close" (gnosis-agent-model-close (romacs-agent-gnosis--req-string arguments "viewer")))
     ("card_preview" (romacs-agent-gnosis--model-card-preview arguments))
     ("card_save" (gnosis-agent-model-card-save (romacs-agent-gnosis--value-of (romacs-agent-gnosis--req-string arguments "plan-token"))))
@@ -602,16 +615,20 @@ inbox (inspect pending/recent proposals: optional state pending|applied|rejected
  "Inspect 3D Gnosis model scenes, drive native viewers, and author model cards (never grades). \
 Actions: status (renderer availability and open viewers), scenes (managed scenes list), describe \
 (validate resource HEX64/scene.json and list targets), show (open viewer for resource; optional view \
-[yaw,pitch,zoom], labels bool, highlight target ids), observe (viewer state, camera and latest click \
-observation), close (close viewer and free resources), card_preview (preview find|name model card on \
-resource+target; optional question, answer, view, cues, alternates, tags, parathema -> plan + \
+[yaw,pitch,zoom], labels bool, highlight target ids; opens beside the learner's windows), aim (re-aim \
+an open viewer in place; any of view, labels, highlight, layers [{target,color}], display; omitted \
+fields keep their state), display (set viewer's dissection: {hidden: ids, ghost: ids, colors: \
+[{id,color}]}, ids are mesh ids or target ids; ghosts are click-through), observe (viewer state, \
+camera, display and latest click observation), close (close viewer and free resources), \
+card_preview (preview find|name model card on resource+target; optional question, answer, view, cues, alternates, tags, parathema -> plan + \
 plan-token), card_save (save plan-token idempotently)."
  '(("status") ("scenes") ("describe" "resource") ("show" "resource" "view" "labels" "highlight")
+   ("aim" "viewer" "view" "labels" "highlight" "layers" "display") ("display" "viewer" "display")
    ("observe" "viewer") ("close" "viewer")
    ("card_preview" "resource" "type" "target" "question" "answer" "view" "cues" "alternates" "tags" "parathema")
    ("card_save" "plan-token"))
  '(("resource" . "string") ("viewer" . "string") ("view" . "array") ("labels" . "boolean")
-   ("highlight" . "array") ("type" . "string") ("target" . "string") ("question" . "string")
+   ("highlight" . "array") ("layers" . "array") ("display" . "object") ("type" . "string") ("target" . "string") ("question" . "string")
    ("answer" . "string") ("cues" . "array") ("alternates" . "array") ("tags" . "array")
    ("parathema" . "string") ("plan-token" . "string"))
  #'romacs-agent-gnosis--model)

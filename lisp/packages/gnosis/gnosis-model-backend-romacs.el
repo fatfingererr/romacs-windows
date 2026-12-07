@@ -136,6 +136,9 @@ A background click carries no hit and selects nothing."
           :frame revision
           :view (and model (romacs-model-view model))
           :target (and model (romacs-model-target model))
+          :cue-room (if (gnosis-model-backend-romacs--layers-p)
+                        (gnosis-model-backend-romacs--cue-room)
+                      0)
           :size gnosis-model-backend-romacs--size
           :status (or gnosis-model-backend-romacs--status
                       (plist-get (cdr status) :error)

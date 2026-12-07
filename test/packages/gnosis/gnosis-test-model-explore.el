@@ -77,26 +77,71 @@
                        (:mesh "c" :mode hidden :color "#111111") (:mesh "d" :mode visible :color "#222222"))))
       (should (equal (gnosis-model-explore--palette coloured all) (plist-put (copy-sequence hidden) :palette 0))))))
 
-(defmacro gnosis-test-model-explore--viewer (bindings &rest body)
-  "Run BODY with BINDINGS around a stand-in viewer of the target fixture scene.
-`viewer' is its id and `drawn' the display requests, latest first."
-  (declare (indent 1))
+(defconst gnosis-test-model-explore--cue-room 7
+  "Cue targets the stand-in viewers paint, as the native renderer does.")
+
+(defmacro gnosis-test-model-explore--stubbed (&rest body)
+  "Run BODY in a disposable database with a stand-in renderer.
+Viewers open on the stand-in canvas and paint
+`gnosis-test-model-explore--cue-room' cues; `drawn' and `cued' hold
+the display and cue requests, latest first."
+  (declare (indent 0))
   `(gnosis-test-with-db
-     (let* ((resource (gnosis-model-import (gnosis-test-model-targets--fixture)))
-            (drawn nil) (cued nil)
-            ,@bindings)
+     (let ((drawn nil) (cued nil)
+           (snapshot (symbol-function 'gnosis-model-backend-snapshot)))
        (cl-letf (((symbol-function 'gnosis-model-open) #'gnosis-test-model--canvas)
                  ((symbol-function 'gnosis-model--canvas-size) (lambda () 512))
+                 ((symbol-function 'gnosis-model-explore--beside-size) (lambda () 512))
+                 ((symbol-function 'gnosis-agent-model--status) (lambda () '(:available t :reason nil)))
+                 ((symbol-function 'gnosis-model-backend-snapshot)
+                  (lambda () (append (list :cue-room gnosis-test-model-explore--cue-room)
+                                     (funcall snapshot))))
                  ((symbol-function 'gnosis-model-backend-display)
                   (lambda (display) (push display drawn) t))
                  ((symbol-function 'gnosis-model-backend-cue)
                   (lambda (targets) (push targets cued) t)))
-         (let ((viewer (gnosis-model-explore-open resource)))
-           (unwind-protect (with-current-buffer (gnosis-model-explore--buffer viewer) ,@body)
-             (ignore-errors (gnosis-model-explore-close viewer))))))))
+         ,@body))))
+
+(defmacro gnosis-test-model-explore--viewer (scene &rest body)
+  "Run BODY in a stand-in viewer of SCENE, a scene file form, or the
+target fixture when nil.  `viewer' is its id, `resource' its scene and
+`drawn' and `cued' as in `gnosis-test-model-explore--stubbed'."
+  (declare (indent 1))
+  `(gnosis-test-model-explore--stubbed
+     (let* ((resource (gnosis-model-import (or ,scene (gnosis-test-model-targets--fixture))))
+            (viewer (gnosis-model-explore-open resource)))
+       (unwind-protect (with-current-buffer (gnosis-model-explore--buffer viewer) ,@body)
+         (ignore-errors (gnosis-model-explore-close viewer))))))
+
+(defun gnosis-test-model-explore--shared-ids ()
+  "Write a scene whose authored target `c' sits on mesh b, not mesh c.
+Return its file.  Target `tip-a' is a point on mesh a."
+  (let ((dir (expand-file-name "shared-ids" gnosis-dir)))
+    (make-directory dir t)
+    (with-temp-file (expand-file-name "tri.obj" dir)
+      (insert "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"))
+    (with-temp-file (expand-file-name "scene.json" dir)
+      (insert "{\"version\":2,\"objects\":["
+              "{\"id\":\"a\",\"label\":\"A\",\"path\":\"tri.obj\"},"
+              "{\"id\":\"b\",\"label\":\"B\",\"path\":\"tri.obj\"},"
+              "{\"id\":\"c\",\"label\":\"C\",\"path\":\"tri.obj\"}],"
+              "\"targets\":[{\"id\":\"c\",\"label\":\"On B\",\"mesh\":\"b\",\"kind\":\"object\"},"
+              "{\"id\":\"tip-a\",\"label\":\"Tip\",\"mesh\":\"a\",\"kind\":\"point\","
+              "\"face\":0,\"barycentric\":[0.2,0.4,0.4],\"tolerance\":0.1}],"
+              "\"initial_view\":[0,0,1],\"license\":\"CC0\",\"source\":\"Original test fixture\"}"))
+    (expand-file-name "scene.json" dir)))
+
+(defun gnosis-test-model-explore--mcp (&rest pairs)
+  "Call the `gnosis_model' MCP tool with argument PAIRS; return its result."
+  (require 'romacs-agent-gnosis)
+  (let ((tool (alist-get "gnosis_model" romacs-mcp-tools nil nil #'equal))
+        (arguments (apply #'romacs-mcp--object pairs)))
+    (romacs-mcp--arguments (plist-get tool :schema) arguments)
+    (json-parse-string (funcall (plist-get tool :handler) arguments)
+                       :object-type 'plist :false-object :false :null-object nil)))
 
 (ert-deftest gnosis-model-explore-commands-dissect-the-pick-and-undo ()
-  (gnosis-test-model-explore--viewer ()
+  (gnosis-test-model-explore--viewer nil
     (should-error (gnosis-model-explore-hide) :type 'user-error)
     (setf (plist-get gnosis-model-explore--state :pick) '(:mesh "mesh"))
     (gnosis-model-explore-fade)
@@ -114,7 +159,7 @@
     (should (equal (plist-get (gnosis-model-explore-observe viewer) :display) gnosis-model-explore--whole))))
 
 (ert-deftest gnosis-model-explore-panned-views-never-save-a-card ()
-  (gnosis-test-model-explore--viewer ()
+  (gnosis-test-model-explore--viewer nil
     (setf (plist-get gnosis-model-explore--state :pick)
           '(:mesh "mesh" :targets ((:id "whole" :label "Whole" :kind "object"))))
     (let ((snapshot (symbol-function 'gnosis-model-backend-snapshot)))
@@ -136,7 +181,7 @@
       (should-error (gnosis-model--card-view) :type 'user-error))))
 
 (ert-deftest gnosis-agent-model-aim-re-aims-an-open-viewer-in-place ()
-  (gnosis-test-model-explore--viewer ()
+  (gnosis-test-model-explore--viewer nil
     (let* ((viewers (gnosis-model-explore-viewers))
            (seen (gnosis-agent-model-aim
                   viewer :view [30 -60 2] :labels :false :highlight ["tip"]
@@ -164,20 +209,95 @@
       (should (equal (plist-get (gnosis-agent-model-observe viewer) :display)
                      '(:hidden ["mesh"] :ghost [] :colors [(:id "mesh" :color "#0000ff")]))))))
 
-(ert-deftest gnosis-model-explore-beside-keeps-the-selected-window ()
-  (gnosis-test-with-db
+(ert-deftest gnosis-agent-model-show-keeps-the-learner-s-two-windows ()
+  (gnosis-test-model-explore--stubbed
     (let ((resource (gnosis-model-import (gnosis-test-model-targets--fixture)))
-          (window (selected-window)))
-      (cl-letf (((symbol-function 'gnosis-model-open) #'gnosis-test-model--canvas)
-                ((symbol-function 'gnosis-model--canvas-size) (lambda () 512)))
-        (let* ((viewer (gnosis-model-explore-open resource :beside t))
-               (buffer (gnosis-model-explore--buffer viewer)))
-          (unwind-protect
-              (progn
-                (should (eq (selected-window) window))
-                (should-not (eq (window-buffer window) buffer))
-                (should (get-buffer-window buffer)))
-            (gnosis-model-explore-close viewer)))))))
+          (chat (get-buffer-create " *test chat*"))
+          (review (get-buffer-create " *test review*")))
+      (save-window-excursion
+        (delete-other-windows)
+        (set-window-buffer (selected-window) chat)
+        (let* ((chat-window (selected-window))
+               (review-window (split-window-right)))
+          (set-window-buffer review-window review)
+          (let* ((viewer (plist-get (gnosis-agent-model-show resource) :viewer))
+                 (shown (get-buffer-window (gnosis-model-explore--buffer viewer))))
+            (unwind-protect
+                (progn
+                  (should (eq (selected-window) chat-window))
+                  (should (eq (window-buffer chat-window) chat))
+                  (should (window-live-p review-window))
+                  (should (eq (window-buffer review-window) review))
+                  (should (and shown (not (memq shown (list chat-window review-window))))))
+              (gnosis-model-explore-close viewer)
+              (kill-buffer chat)
+              (kill-buffer review))))))))
+
+(ert-deftest gnosis-agent-model-aim-keeps-omitted-cues ()
+  (gnosis-test-model-explore--viewer nil
+    (gnosis-agent-model-aim viewer :highlight ["tip"])
+    (let ((seen (gnosis-agent-model-aim viewer :layers [(:target "patch" :color "#00ff00")])))
+      (should (equal (plist-get seen :highlight) ["tip"]))
+      (should (equal (plist-get seen :layers) [(:target "patch" :color "#00ff00")])))
+    (should (equal (mapcar (lambda (target) (alist-get 'id target)) (car cued)) '("tip" "patch")))
+    (let ((seen (gnosis-agent-model-aim viewer :highlight ["whole"])))
+      (should (equal (plist-get seen :highlight) ["whole"]))
+      (should (equal (plist-get seen :layers) [(:target "patch" :color "#00ff00")])))
+    (should (equal (mapcar (lambda (target) (alist-get 'id target)) (car cued)) '("whole" "patch")))))
+
+(ert-deftest gnosis-agent-model-aim-refuses-more-cues-than-fit-changing-nothing ()
+  (gnosis-test-model-explore--viewer nil
+    (let ((before (gnosis-agent-model-aim viewer :highlight ["tip"]))
+          (requests (length cued)))
+      (should (string-match-p
+               "at most 7"
+               (condition-case err
+                   (gnosis-agent-model-aim viewer :view [45 10 3] :labels :false
+                                           :highlight ["tip" "patch" "whole" "tip"]
+                                           :layers [(:target "patch" :color "#00ff00")
+                                                    (:target "whole" :color "#0000ff")
+                                                    (:target "tip" :color "#ff0000")
+                                                    (:target "patch" :color "#ffff00")])
+                 (user-error (error-message-string err)))))
+      (should (= (length cued) requests))
+      (should (equal (gnosis-agent-model-observe viewer) before))
+      ;; Seven fit: one more than the room is the line.
+      (gnosis-agent-model-aim viewer :highlight ["tip" "patch" "whole" "tip" "patch" "whole" "tip"])
+      (should (= (length (car cued)) 7)))))
+
+(ert-deftest gnosis-agent-model-display-ids-name-meshes-first ()
+  (gnosis-test-model-explore--viewer (gnosis-test-model-explore--shared-ids)
+    (let ((seen (gnosis-agent-model-display viewer '(:hidden ["c"] :ghost ["tip-a"]))))
+      ;; Mesh c, not mesh b under target c; target tip-a stands for mesh a.
+      (should (equal (car drawn) '((:mesh "a" :mode ghost) (:mesh "c" :mode hidden))))
+      (should (equal (plist-get seen :display) '(:hidden ["c"] :ghost ["a"] :colors [])))
+      ;; What observe says, sent back, draws the same.
+      (gnosis-agent-model-display viewer (plist-get seen :display))
+      (should (equal (car drawn) '((:mesh "a" :mode ghost) (:mesh "c" :mode hidden))))
+      (should (equal (plist-get (gnosis-agent-model-observe viewer) :display) (plist-get seen :display))))))
+
+(ert-deftest gnosis-model-mcp-tool-shows-aims-and-displays-a-viewer ()
+  (gnosis-test-model-explore--stubbed
+    (let* ((resource (gnosis-model-import (gnosis-test-model-targets--fixture)))
+           (shown (gnosis-test-model-explore--mcp "action" "show" "resource" resource
+                                                  "highlight" ["tip"]))
+           (viewer (plist-get shown :viewer)))
+      (unwind-protect
+          (let ((aimed (gnosis-test-model-explore--mcp
+                        "action" "aim" "viewer" viewer "view" [30 -60 2] "labels" :false
+                        "layers" (vector (romacs-mcp--object "target" "patch" "color" "#00ff00")))))
+            (should (equal (plist-get shown :highlight) ["tip"]))
+            (should (equal (plist-get aimed :view) [30 -60 2]))
+            (should (eq (plist-get aimed :labels) :false))
+            (should (equal (plist-get aimed :highlight) ["tip"]))
+            (should (equal (plist-get aimed :layers) [(:target "patch" :color "#00ff00")]))
+            (let ((displayed (gnosis-test-model-explore--mcp
+                              "action" "display" "viewer" viewer
+                              "display" (romacs-mcp--object "ghost" ["mesh"]))))
+              (should (equal (plist-get displayed :display) '(:hidden [] :ghost ["mesh"] :colors [])))
+              (should (equal (car drawn) '((:mesh "mesh" :mode ghost)))))
+            (should-error (gnosis-test-model-explore--mcp "action" "aim" "viewer" viewer "resource" resource)))
+        (gnosis-model-explore-close viewer)))))
 
 (provide 'gnosis-test-model-explore)
 ;;; gnosis-test-model-explore.el ends here
