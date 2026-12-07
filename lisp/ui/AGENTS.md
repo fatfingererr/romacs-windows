@@ -9,8 +9,9 @@ Full UI language and `7+1` surface contract: `doc/ui.org`.
 - Chrome & themes: `lisp/ui/romacs-faces.el`, `lisp/ui/romacs-chrome.el`,
   `lisp/ui/romacs-theme.el`, `lisp/ui/romacs-theme-roles.el`, `lisp/ui/romacs-mode-line.el`.
 - Layers & popups: `lisp/ui/romacs-layer.el` (child-frame placement, glass,
-  toasts), `lisp/ui/romacs-popup.el` (`romacs-popup-look`, key-taking,
-  hints, prefix cards, drawers), and `lisp/ui/romacs-input.el` (floating inputs).
+  toasts, workspace window), `lisp/ui/romacs-floater.el` (kinds, focus, the
+  hide seam, key-taking), `lisp/ui/romacs-popup.el` (menus, hints, prefix
+  cards, drawers), and `lisp/ui/romacs-input.el` (floating inputs).
 - Buffer UI primitives: `lisp/ui/romacs-key-hint.el`, `lisp/ui/romacs-list.el`,
   `lisp/ui/romacs-sections.el`, `lisp/ui/romacs-grid.el`, `lisp/ui/romacs-truncate.el`,
   `lisp/ui/romacs-working.el`, `lisp/ui/romacs-search-floater.el`.
@@ -40,8 +41,9 @@ Full UI language and `7+1` surface contract: `doc/ui.org`.
 
 ## Traps
 
-- `lisp/ui/romacs-popup.el` exceeds 800 lines and must not grow; `romacs-input`
-  lives in its own file over `lisp/ui/romacs-layer.el` without expanding it.
+- `lisp/ui/romacs-popup.el` exceeds 800 lines and must not grow, and
+  `lisp/ui/romacs-layer.el` is at the limit; new floater mechanism goes in
+  `lisp/ui/romacs-floater.el`.
 - Window-anchored layers derive their parent frame, metrics, and clamp rect
   from the anchor window's root frame (never `(selected-frame)`), and hide or
   destroy their stored frame regardless of selection.

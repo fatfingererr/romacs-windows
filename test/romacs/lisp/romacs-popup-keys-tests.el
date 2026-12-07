@@ -294,5 +294,207 @@ taking keys, and `home', the window the user was in."
             (should-not romacs-popup--keys-buffer))
         (kill-buffer help-buf)))))
 
+;;;; Help keys, run for real
+;;
+;; A global help key's command runs with the workspace window selected,
+;; so the root frame, and the menu's buffer current: it reads and
+;; describes the menu's keys, and its help shows in the workspace window.
+;; A batch Romacs has no child frames: `input' below, a split window,
+;; stands for a focused input layer anchored to `home'.
+
+(defun romacs-popup-keys-tests--two ()
+  (interactive)
+  (push 'two romacs-popup-keys-tests--ran))
+
+(defun romacs-popup-keys-tests--open ()
+  (interactive)
+  (display-buffer (get-buffer-create " *opened*")))
+
+(defmacro romacs-popup-keys-tests--typed (spec &rest body)
+  "BODY after typing in the menu of `romacs-popup-keys-tests--with', in
+text mode, its map binding `x y' and RET too.  SPEC is (FIRST REST
+INPUT): FIRST, a key vector, is typed and REST, events, read after it.
+With INPUT, it is typed from `input', a window standing for a focused
+input layer anchored to `home', hidden once `gone' holds it, as a
+window change after a buffer shows outside the menu makes it.  `said'
+holds each message with the window selected and the buffer current;
+`old' is home's buffer, restored after."
+  (declare (indent 1))
+  (pcase-let ((`(,first ,rest ,input) spec))
+    `(romacs-popup-keys-tests--with
+       (with-current-buffer menu
+         (text-mode)
+         (use-local-map (let ((map (make-sparse-keymap)))
+                          (set-keymap-parent map romacs-popup-keys-tests-map)
+                          (define-key map (kbd "x y") #'romacs-popup-keys-tests--two)
+                          (define-key map (kbd "RET") #'romacs-popup-keys-tests--open)
+                          map)))
+       (let* ((said nil) (gone nil) (old (window-buffer home))
+              (input (and ,input (split-window home nil 'left)))
+              (message-fn (symbol-function 'message))
+              (display-fn romacs-floater-outside-display-function)
+              (unread-command-events ,rest))
+         (ignore gone)
+         (unwind-protect
+             (cl-letf* (((symbol-function 'message)
+                         (lambda (format &rest args)
+                           (when format
+                             (push (list (apply #'format-message format args) (selected-window) (current-buffer)) said))
+                           (apply message-fn format args))))
+               (when input
+                 (select-window input)
+                 (cl-letf* (((symbol-function 'romacs-layer-workspace-window) (lambda (&optional _) home))
+                            ((symbol-function 'romacs-floater-window-shown-p)
+                             (lambda (w) (and (window-live-p w) (not (memq w gone)))))
+                            (window-configuration-change-hook (list (lambda () (push input gone))))
+                            (romacs-floater-outside-display-function
+                             (lambda (&rest args)
+                               (prog1 (apply display-fn args) (run-hooks 'window-configuration-change-hook)))))
+                   (romacs-popup--menu-key ,first)
+                   ,@body))
+               (unless input
+                 (romacs-popup--menu-key ,first)
+                 ,@body))
+           (when (window-live-p input) (select-window home) (delete-window input))
+           (set-window-buffer home old)
+           (dolist (name '("*Help*" " *opened*" " *Metahelp*"))
+             (when (get-buffer name) (kill-buffer name))))))))
+
+(defun romacs-popup-keys-tests--told (said)
+  "The message of SAID telling what a key runs."
+  (seq-find (lambda (m) (string-match-p "runs the command" (car m))) said))
+
+(defun romacs-popup-keys-tests--help-text ()
+  "The *Help* buffer's text."
+  (with-current-buffer "*Help*" (buffer-substring-no-properties (point-min) (point-max))))
+
+(ert-deftest romacs-popup-keys-help-c-reads-the-menu-s-keys ()
+  (romacs-popup-keys-tests--typed ((kbd "C-h") (list ?c ?x ?y))
+    (let ((told (romacs-popup-keys-tests--told said)))
+      (should (string-match-p "x y runs the command romacs-popup-keys-tests--two" (car told)))
+      ;; Asked from the workspace window, never the menu's.
+      (should (eq (nth 1 told) home))
+      (should (eq (nth 2 told) menu)))
+    (should-not hidden)
+    (should (eq romacs-popup--keys-buffer menu))
+    (should (eq (selected-window) home))
+    (should (memq romacs-popup--keys-map (cdr overriding-terminal-local-map)))))
+
+(ert-deftest romacs-popup-keys-help-k-describes-the-menu-s-key-in-home ()
+  (romacs-popup-keys-tests--typed ((kbd "C-h") (list ?k ?x ?y))
+    (should (eq (window-buffer home) (get-buffer "*Help*")))
+    (should (string-match-p "x y runs the command romacs-popup-keys-tests--two"
+                            (romacs-popup-keys-tests--help-text)))
+    (should (eq (window-buffer window) menu))
+    (should (equal hidden (list menu)))
+    (should-not romacs-popup--keys-buffer)))
+
+(ert-deftest romacs-popup-keys-help-m-and-b-describe-the-menu ()
+  (romacs-popup-keys-tests--typed ((kbd "C-h") (list ?m))
+    (should (eq (window-buffer home) (get-buffer "*Help*")))
+    (should (string-match-p "Major mode text-mode" (romacs-popup-keys-tests--help-text)))
+    (should (equal hidden (list menu))))
+  (romacs-popup-keys-tests--typed ((kbd "C-h") (list ?b))
+    (should (eq (window-buffer home) (get-buffer "*Help*")))
+    (should (string-match-p "romacs-popup-keys-tests--two" (romacs-popup-keys-tests--help-text)))
+    (should (equal hidden (list menu)))))
+
+(ert-deftest romacs-popup-keys-help-for-help-stays-in-the-root ()
+  ;; `help--help-screen' compares the frame it pops its screen in with the
+  ;; one selected when it started, iconifying a new one: both the root's.
+  (dolist (rest (list (list ?? ?\C-z) (list help-char ?\C-z)))
+    (let ((iconified nil) (popped nil) (pop (symbol-function 'pop-to-buffer)))
+      (cl-letf (((symbol-function 'iconify-frame) (lambda (&rest args) (push args iconified)))
+                ((symbol-function 'pop-to-buffer)
+                 (lambda (&rest args)
+                   (push (list (selected-window) (selected-frame)) popped)
+                   (prog1 (apply pop args) (push (window-frame) popped)))))
+        (romacs-popup-keys-tests--typed ((kbd "C-h") rest)
+          (should (= (length popped) 2))
+          (should (eq (car (nth 1 popped)) home))
+          (should (eq (cadr (nth 1 popped)) (car popped)))
+          (should-not iconified)
+          (should (eq (frame-visible-p (window-frame home)) t))
+          ;; Its screen showed in home, which has its buffer back.
+          (should (eq (window-buffer home) old))
+          (should (equal hidden (list menu))))))))
+
+(ert-deftest romacs-popup-keys-help-f-and-v-show-in-home ()
+  (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "car")))
+    (romacs-popup-keys-tests--typed ((kbd "C-h") (list ?f))
+      (should (eq (window-buffer home) (get-buffer "*Help*")))
+      (should (string-match-p "\\bcar\\b" (romacs-popup-keys-tests--help-text)))
+      (should (equal hidden (list menu)))
+      (should-not romacs-popup--keys-buffer)))
+  (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "fill-column")))
+    (romacs-popup-keys-tests--typed ((kbd "C-h") (list ?v))
+      (should (eq (window-buffer home) (get-buffer "*Help*")))
+      (should (string-match-p "fill-column" (romacs-popup-keys-tests--help-text)))
+      (should (equal hidden (list menu))))))
+
+(ert-deftest romacs-popup-keys-help-c-from-an-input-keeps-its-focus ()
+  (romacs-popup-keys-tests--typed ((kbd "C-h") (list ?c ?x ?y) t)
+    (let ((told (romacs-popup-keys-tests--told said)))
+      (should (string-match-p "romacs-popup-keys-tests--two" (car told)))
+      (should (eq (nth 1 told) home)))
+    (should (eq (selected-window) input))
+    (should-not gone)
+    (should-not hidden)
+    (should (eq romacs-popup--keys-buffer menu))))
+
+(ert-deftest romacs-popup-keys-help-k-from-an-input-never-reselects-it ()
+  (romacs-popup-keys-tests--typed ((kbd "C-h") (list ?k ?x ?y) t)
+    (should (eq (window-buffer home) (get-buffer "*Help*")))
+    (should-not (eq (window-buffer input) (get-buffer "*Help*")))
+    (should (equal gone (list input)))
+    (should (eq (selected-window) home))
+    ;; Its buffer current, never the hidden input's.
+    (should (eq (current-buffer) (window-buffer home)))
+    (should (equal hidden (list menu)))))
+
+(ert-deftest romacs-popup-keys-a-menu-command-from-an-input-opens-in-home ()
+  (romacs-popup-keys-tests--typed ((kbd "RET") nil t)
+    (should (eq (window-buffer home) (get-buffer " *opened*")))
+    (should-not (eq (window-buffer input) (get-buffer " *opened*")))
+    (should (eq (window-buffer window) menu))
+    (should (equal gone (list input)))
+    ;; The menu's window was selected for the command: the workspace now.
+    (should (eq (selected-window) home))
+    (should (equal hidden (list menu)))
+    (should-not romacs-popup--keys-buffer)))
+
+(ert-deftest romacs-popup-keys-help-screen-keys-describe-the-menu ()
+  ;; A help key of `help-for-help''s screen runs for the menu too.
+  (dolist (rest (list (list ?? ?k ?x ?y) (list help-char ?k ?x ?y)))
+    (romacs-popup-keys-tests--typed ((kbd "C-h") rest)
+      (should (eq (window-buffer home) (get-buffer "*Help*")))
+      (should (string-match-p "x y runs the command romacs-popup-keys-tests--two"
+                              (romacs-popup-keys-tests--help-text)))
+      (should (equal hidden (list menu)))
+      ;; `call-interactively' is advised only while the help command runs.
+      (should-not (advice-member-p #'romacs-floater--help-advice 'call-interactively))))
+  (romacs-popup-keys-tests--typed ((kbd "C-h") (list ?? ?m))
+    (should (string-match-p "Major mode text-mode" (romacs-popup-keys-tests--help-text))))
+  (romacs-popup-keys-tests--typed ((kbd "C-h") (list ?? ?b))
+    (should (string-match-p "romacs-popup-keys-tests--two" (romacs-popup-keys-tests--help-text)))))
+
+(ert-deftest romacs-popup-keys-a-command-that-closes-the-menu-keeps-its-selection ()
+  ;; A menu command dismisses the menu and opens a window of its own (a
+  ;; picked date's input): that window stays selected, its buffer current.
+  (romacs-popup-keys-tests--with
+    (let* ((other (split-window home nil 'left)) (buffer (generate-new-buffer " *picked*")))
+      (set-window-buffer other buffer)
+      (unwind-protect
+          (cl-letf (((symbol-function 'romacs-popup-keys-tests--down)
+                     (lambda () (interactive) (romacs-popup-dismiss menu) (select-window other))))
+            (romacs-popup--menu-key (kbd "n"))
+            (should (eq (selected-window) other))
+            (should (eq (current-buffer) buffer))
+            (should (equal hidden (list menu)))
+            (should-not romacs-popup--keys-buffer))
+        (select-window home)
+        (delete-window other)
+        (kill-buffer buffer)))))
+
 (provide 'romacs-popup-keys-tests)
 ;;; romacs-popup-keys-tests.el ends here
