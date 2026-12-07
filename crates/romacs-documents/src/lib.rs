@@ -15,7 +15,9 @@
 mod engine;
 mod error;
 mod geometry;
+mod lines;
 mod mupdf_doc;
+mod oklab;
 mod queue;
 mod registry;
 mod render;
@@ -24,6 +26,7 @@ mod worker;
 
 pub use engine::{Engine, JobHandle};
 pub use error::Error;
+pub use lines::{lines, within};
 
 /// One open document, as long as it stays open; ids are never reused.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -81,12 +84,14 @@ pub struct Selection {
     pub rects: Vec<Rect>,
 }
 
-/// An opaque RGBA8 image, row-major, with no padding between rows.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// An opaque RGBA8 image, row-major, with no padding between rows, and
+/// the area of the page it shows, in points.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Pixels {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+    pub area: Rect,
 }
 
 /// The order pending renders run in: `Visible` first, then `Ahead`, then
@@ -99,11 +104,15 @@ pub enum Priority {
 }
 
 /// One page to render `width` pixels wide, its height by the page's aspect.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// `rect`, in points, crops it: only that area of the page is drawn, scaled
+/// to `width`, so a small area renders sharper than the whole page could.
+/// `invert` shows it dark, its colours' lightness inverted and hues kept.
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub struct RenderJob {
     pub doc: DocId,
     pub page: u32,
     pub width: u32,
+    pub rect: Option<Rect>,
     pub invert: bool,
     pub priority: Priority,
 }

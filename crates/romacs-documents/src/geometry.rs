@@ -17,6 +17,15 @@ pub(crate) fn union(a: Rect, b: Rect) -> Rect {
     [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
 }
 
+/// The part of `rect` inside `bounds`, or None when nothing of it is.
+pub(crate) fn clip(rect: Rect, bounds: Rect) -> Option<Rect> {
+    if !rect.iter().chain(&bounds).all(|n| n.is_finite()) {
+        return None;
+    }
+    let clipped = [rect[0].max(bounds[0]), rect[1].max(bounds[1]), rect[2].min(bounds[2]), rect[3].min(bounds[3])];
+    (clipped[0] < clipped[2] && clipped[1] < clipped[3]).then_some(clipped)
+}
+
 /// How far `point` lies outside `rect` on each axis: 0 inside.
 pub(crate) fn distance(rect: Rect, (x, y): (f32, f32)) -> (f32, f32) {
     let dx = (rect[0] - x).max(x - rect[2]).max(0.0);
@@ -42,6 +51,15 @@ mod tests {
         assert_eq!(distance(rect, (15.0, 15.0)), (0.0, 0.0));
         assert_eq!(distance(rect, (5.0, 25.0)), (5.0, 5.0));
         assert_eq!(distance(rect, (30.0, 12.0)), (10.0, 0.0));
+    }
+
+    #[test]
+    fn clip_keeps_the_part_inside_or_nothing() {
+        let page = [0.0, 0.0, 612.0, 792.0];
+        assert_eq!(clip([100.0, -5.0, 700.0, 50.0], page), Some([100.0, 0.0, 612.0, 50.0]));
+        assert_eq!(clip([700.0, 0.0, 800.0, 10.0], page), None);
+        assert_eq!(clip([10.0, 10.0, 10.0, 20.0], page), None);
+        assert_eq!(clip([f32::NAN, 0.0, 10.0, 10.0], page), None);
     }
 
     #[test]

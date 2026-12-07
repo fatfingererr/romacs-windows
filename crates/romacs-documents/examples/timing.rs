@@ -75,6 +75,7 @@ fn time_serial(engine: &Engine, doc: DocId, pages: &[u32]) -> Result<(), Error> 
             doc,
             page,
             width: WIDTH,
+            rect: None,
             invert: false,
             priority: Priority::Visible,
         };
@@ -104,6 +105,7 @@ fn time_renders(
             doc,
             page,
             width: WIDTH,
+            rect: None,
             invert: false,
             priority: Priority::Visible,
         };

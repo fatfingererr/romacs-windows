@@ -470,21 +470,33 @@ tall portrait (200x1200)."
        (when (buffer-live-p buf1) (kill-buffer buf1))
        (when (buffer-live-p buf2) (kill-buffer buf2))))))
 
-(ert-deftest gnosis-lecture-refuses-oversized-source ()
+(ert-deftest gnosis-lecture-attaches-a-source-over-100-mib ()
   (gnosis-test-with-db
-   (let ((pdf (gnosis-test-lecture--pdf "huge.pdf"))
+   (let ((pdf (gnosis-test-lecture--pdf "atlas.pdf"))
          (real-attrs (symbol-function 'file-attributes)))
      (gnosis-test-lecture--draft
-      (let ((before (buffer-string)))
-        (cl-letf (((symbol-function 'file-attributes)
-                   (lambda (file &rest args)
-                     (let ((attrs (copy-sequence (apply real-attrs file args))))
-                       (when (and attrs (equal (expand-file-name file) pdf))
-                         (setf (nth 7 attrs) (1+ (* 100 1024 1024))))
-                       attrs))))
-          (should-error (gnosis-lecture-attach pdf 1) :type 'user-error))
-        (should (equal before (buffer-string)))
-        (should-not gnosis-lecture--job))))))
+      (cl-letf (((symbol-function 'file-attributes)
+                 (lambda (file &rest args)
+                   (let ((attrs (copy-sequence (apply real-attrs file args))))
+                     (when (and attrs (equal (expand-file-name file) pdf))
+                       (setf (nth 7 attrs) (* 400 1024 1024)))
+                     attrs))))
+        (should (equal (gnosis-lecture--digest pdf) (documents-store-identity pdf)))
+        (gnosis-lecture-attach pdf 1))
+      (should (= 1 (length (gnosis-image-references (buffer-string)))))
+      (should-not gnosis-lecture--job)))))
+
+(ert-deftest gnosis-lecture-digest-reads-only-the-ends ()
+  (skip-unless (executable-find "truncate"))
+  (let* ((directory (make-temp-file "gnosis-lecture-" t))
+         (big (expand-file-name "sparse.pdf" directory)))
+    (unwind-protect
+        (progn
+          (should (= 0 (call-process "truncate" nil nil nil "-s" "300M" big)))
+          (let ((start (float-time)))
+            (should (equal (documents-store-identity big) (gnosis-lecture--digest big)))
+            (should (< (- (float-time) start) 5))))
+      (delete-directory directory t))))
 
 (ert-deftest gnosis-lecture-exchange-bundles-only-referenced-raster ()
   (gnosis-test-with-db

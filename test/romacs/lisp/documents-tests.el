@@ -4,19 +4,27 @@
 (require 'ert)
 (require 'documents)
 (require 'romacs-agent-documents)
+(require 'documents-study)
+(defvar org-id-locations-file)
+(defvar org-id-track-globally)
+(defvar org-id-locations)
+(defvar org-id-files)
 
 ;;;; A PDF of our own
 
 (defun documents-tests--objects ()
-  "The objects of a PDF of three pages, each saying which, with an outline."
-  (let ((page (lambda (text) (let ((content (format "BT /F1 24 Tf 72 700 Td (%s) Tj ET" text)))
-                               (format "<< /Length %d >>\nstream\n%s\nendstream" (length content) content)))))
+  "The objects of a PDF of three pages, each saying which, with an outline.
+The second page's text goes on to a second line."
+  (let ((page (lambda (text &optional more)
+                (let ((content (format "BT /F1 24 Tf 72 700 Td (%s) Tj %sET" text
+                                       (if more (format "0 -30 Td (%s) Tj " more) ""))))
+                  (format "<< /Length %d >>\nstream\n%s\nendstream" (length content) content)))))
     (list "<< /Type /Catalog /Pages 2 0 R /Outlines 9 0 R /PageLabels << /Nums [0 << /S /r >> 1 << /S /D /St 1 >>] >> >>"
           "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>"
           "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 6 0 R /Resources << /Font << /F1 11 0 R >> >> /Annots [<< /Type /Annot /Subtype /Link /Rect [72 690 300 730] /Dest [5 0 R /Fit] >>] >>"
           "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 7 0 R /Resources << /Font << /F1 11 0 R >> >> >>"
           "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 8 0 R /Resources << /Font << /F1 11 0 R >> >> >>"
-          (funcall page "First page") (funcall page "Second kidney page") (funcall page "Third page")
+          (funcall page "First page") (funcall page "Second kidney page" "renal artery here") (funcall page "Third page")
           "<< /Type /Outlines /First 10 0 R /Last 10 0 R /Count 1 >>"
           "<< /Title (Renal) /Parent 9 0 R /Dest [4 0 R /Fit] >>"
           "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")))
@@ -86,7 +94,7 @@
 
 (ert-deftest documents-engine-places-text-and-links-from-the-top ()
   (documents-tests--with-pdf file
-    (pcase-let ((`((2 (,x1 ,y1 ,x2 ,y2))) (documents-tests--query file '(search 1 3 "KIDNEY"))))
+    (pcase-let ((`((2 (,x1 ,y1 ,x2 ,y2) 0)) (documents-tests--query file '(search 1 3 "KIDNEY"))))
       (should (< 72 x1 x2 600))
       (should (< 70 y1 y2 120))
       (should (string-search "kidney" (plist-get (documents-tests--query file (list 'select 2 x1 (+ y1 2) x2 (- y2 2))) :text))))
@@ -97,13 +105,98 @@
 (ert-deftest documents-engine-makes-a-picture ()
   (documents-tests--with-pdf file
     (let ((png (concat file ".png")))
-      (should (equal '(:width 300 :height 400) (documents-tests--query file (list 'picture 1 300 png))))
+      (should (equal '(:width 300 :height 400 :area (0.0 0.0 600.0 800.0))
+                     (documents-tests--query file (list 'picture 1 300 png))))
       (should (equal "\x89PNG" (with-temp-buffer (set-buffer-multibyte nil) (insert-file-contents-literally png nil 0 4) (buffer-string)))))))
 
 (ert-deftest documents-engine-tells-a-bad-file ()
   (documents-tests--with-pdf file
     (write-region "not a pdf" nil file nil 'silent)
     (should-error (documents-tests--query file '(info)) :type 'document-error)))
+
+(ert-deftest documents-engine-crops-a-picture-to-an-area ()
+  (documents-tests--with-pdf file
+    (let ((png (concat file ".png")))
+      (should (equal '(:width 1000 :height 500 :area (100.0 50.0 300.0 150.0))
+                     (documents-tests--query file (list 'picture 1 1000 png '(100 50 300 150)))))
+      (should-error (documents-tests--query file (list 'picture 1 1000 png '(700 0 800 10))) :type 'document-error))))
+
+(ert-deftest documents-engine-boxes-words-and-lines ()
+  (documents-tests--with-pdf file
+    (let ((answer (documents-tests--query file '(words 2))))
+      (should (equal '("Second" "kidney" "page" "renal" "artery" "here") (mapcar #'car (plist-get answer :words))))
+      (should (equal '("Second kidney page" "renal artery here") (mapcar #'car (plist-get answer :lines))))
+      (let ((second (cadr (nth 1 (plist-get answer :lines)))))
+        (should (equal '("renal artery here")
+                       (mapcar #'car (plist-get (documents-tests--query file (list 'words 2 second)) :lines))))))))
+
+(ert-deftest documents-engine-search-keeps-a-hit-across-lines-whole ()
+  (documents-tests--with-pdf file
+    (let ((hits (documents-tests--query file '(search 2 2 "page renal"))))
+      (should (equal '(0 0) (mapcar (lambda (hit) (nth 2 hit)) hits)))
+      (should (< (nth 1 (nth 1 (car hits))) (nth 1 (nth 1 (cadr hits))))))
+    (should (equal '((r1) (r2))
+                   (list (romacs-agent-documents--first-hit '((2 r1 0)))
+                         (romacs-agent-documents--first-hit '((2 r2 3) (2 r9 4))))))
+    (should (equal '(a b) (romacs-agent-documents--first-hit '((1 a 0) (1 b 0) (1 c 1)))))))
+
+;;;; Links and topics
+
+(ert-deftest documents-link-target-reads-file-page-and-y ()
+  (should (equal '("/a/b.pdf" nil nil) (documents-link-target "/a/b.pdf")))
+  (should (equal '("/a/b.pdf" 12 nil) (documents-link-target "/a/b.pdf::12")))
+  (should (equal '("/a/b.pdf" 12 340) (documents-link-target "/a/b.pdf::12++340")))
+  (should (equal '("~/b.pdf" 3 0.5) (documents-link-target "~/b.pdf::3++0.50")))
+  (should (equal '("/a/b.pdf" 3 nil) (documents-link-target "/a/b.pdf::3++junk"))))
+
+(ert-deftest documents-study-reads-sources-and-pages ()
+  (should (equal '(4 7 11 13 14 15 16) (documents-study-pages "PDF pp. 4, 7, 11, 13\u201316")))
+  (should (equal '(2 3) (documents-study-pages "p. 2 - 3, 3")))
+  (should-not (documents-study-pages "no pages"))
+  (should (equal '(("id:abc" "L006" (4 7)) ("file:/x/atlas.pdf" "Atlas" (412 413)))
+                 (documents-study-sources "[[id:abc][L006]] PDF pp. 4, 7; [[file:/x/atlas.pdf][Atlas]] p. 412-413")))
+  (should (equal 13 (documents-study-step '(4 7 13 14) 7 1)))
+  (should (equal 14 (documents-study-step '(4 7 13 14) 9 2)))
+  (should (equal 4 (documents-study-step '(4 7 13 14) 7 -1)))
+  (should-not (documents-study-step '(4 7 13 14) 14 1)))
+
+(ert-deftest documents-study-finds-a-source-through-its-heading ()
+  (require 'org-id)
+  (documents-tests--with-pdf file
+    (let* ((notes (expand-file-name "sources.org" (file-name-directory file)))
+           (org-id-locations-file (expand-file-name "ids" (file-name-directory file)))
+           (org-id-track-globally t) (org-id-locations nil) (org-id-files nil))
+      (with-temp-file notes
+        (insert "* L1 -- a lecture\n:PROPERTIES:\n:ID: tests-source-1\n:END:\n- [[file:book.pdf][Open PDF]]\n"))
+      (org-id-update-id-locations (list notes) t)
+      (unwind-protect
+          (progn
+            (should (equal file (documents-study-link-file "id:tests-source-1")))
+            (should (equal file (documents-study-link-file (concat "docview:" file "::2++40")))))
+        (when-let* ((buffer (find-buffer-visiting notes))) (kill-buffer buffer))))))
+
+(ert-deftest documents-link-finds-a-moved-document ()
+  (documents-tests--with-pdf file
+    (let ((id (documents-store-identity file)) (moved (concat file "-moved.pdf")))
+      (documents-store-visit id file "Book" 1)
+      (rename-file file moved)
+      (should-error (documents-link-file file) :type 'user-error)
+      (documents-store-visit id moved "Book" 2)
+      (should (equal moved (documents-link-file file)))
+      (should (equal moved (documents-link-file moved))))))
+
+(ert-deftest documents-citation-points-down-the-page ()
+  (documents-tests--with-pdf file
+    (let ((buffer (find-file-noselect file)))
+      (unwind-protect
+          (with-current-buffer buffer
+            (setq documents--page 2 documents--top 0 documents--pending nil
+                  documents--selection '(:page 2 :text "kidney" :rects ((80.5 120.25 200 140))))
+            (should (string-suffix-p "::2++120" (car (documents-citation))))
+            (setq documents--selection nil documents--top 333.3)
+            (should (string-suffix-p "::2++333" (car (documents-citation))))
+            (should (string-suffix-p "::3" (car (documents-citation 3)))))
+        (kill-buffer buffer)))))
 
 ;;;; Places and notes
 
@@ -178,6 +271,59 @@
       (puthash "text" "kidney" arguments)
       (should (= 2 (gethash "page" (aref (gethash "hits" (romacs-agent-documents--search arguments)) 0))))
       (kill-buffer (find-buffer-visiting file)))))
+
+(ert-deftest documents-context-says-what-a-buffer-shows ()
+  (documents-tests--with-pdf file
+    (let ((buffer (find-file-noselect file)))
+      (unwind-protect
+          (with-current-buffer buffer
+            (setq documents--pending '(2 . 0))
+            (let ((context (documents-context)))
+              (should (equal file (plist-get context :file)))
+              (should (= 2 (plist-get context :page)))
+              (should (equal "1" (plist-get context :label)))
+              (should (= 3 (plist-get context :pages)))
+              (should (= 0 (plist-get context :notes)))
+              (should-not (plist-get context :selection))))
+        (kill-buffer buffer)))))
+
+(ert-deftest documents-agent-notes-a-quote-across-lines-and-crops-pictures ()
+  (documents-tests--with-pdf file
+    (let ((arguments (make-hash-table :test #'equal)))
+      (puthash "file" file arguments)
+      (puthash "page" 2 arguments)
+      (puthash "quote" "kidney page renal artery" arguments)
+      (puthash "note" "Both lines" arguments)
+      (should (eq t (gethash "found" (romacs-agent-documents--note arguments))))
+      (let ((areas (with-current-buffer (find-buffer-visiting file)
+                     (plist-get (car (documents-kept-notes)) :areas))))
+        (should (= 2 (length areas))))
+      (puthash "rect" [72 90 400 160] arguments)
+      (puthash "words" t arguments)
+      (let ((answer (romacs-agent-documents--page-image arguments)))
+        (unwind-protect
+            (progn
+              (should (equal [72.0 90.0 400.0 160.0] (gethash "area" answer)))
+              (should (member "renal artery here"
+                              (mapcar (lambda (line) (gethash "text" line)) (gethash "lines" answer)))))
+          (delete-file (gethash "path" answer))))
+      (puthash "rect" [1 2 3] arguments)
+      (should-error (romacs-agent-documents--page-image arguments) :type 'user-error)
+      (kill-buffer (find-buffer-visiting file)))))
+
+(ert-deftest documents-agent-rows-say-what-a-call-does ()
+  (require 'romacs-agent-documents-rows)
+  (let ((input (make-hash-table :test #'equal))
+        (renderer (romacs-agent-rows-get "document_page_image")))
+    (puthash "file" "/books/atlas.pdf" input)
+    (puthash "page" 412 input)
+    (puthash "rect" [10 20 30 40] input)
+    (should (equal "picture an area of p. 412 of atlas.pdf" (funcall (plist-get renderer :row) input)))
+    (should (equal "1000x500 picture, 2 lines"
+                   (funcall (plist-get renderer :ended) input
+                            "{\"width\":1000,\"height\":500,\"lines\":[{\"text\":\"a\"},{\"text\":\"b\"}]}")))
+    (should (equal "note kept on its quote"
+                   (funcall (plist-get (romacs-agent-rows-get "document_note") :ended) input "{\"found\":true}")))))
 
 (ert-deftest documents-query-file-reuses-open-buffer-password ()
   (documents-tests--with-pdf file

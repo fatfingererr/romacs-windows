@@ -44,14 +44,10 @@
     file))
 
 (defun gnosis-lecture--digest (file)
-  "Return literal SHA256 of local FILE, bounded to 100 MiB."
-  (let ((file (gnosis-lecture--file file)))
-    (when (> (file-attribute-size (file-attributes file)) (* 100 1024 1024))
-      (user-error "Lecture source exceeds 100 MiB"))
-    (with-temp-buffer
-      (set-buffer-multibyte nil)
-      (insert-file-contents-literally file)
-      (secure-hash 'sha256 (current-buffer)))))
+  "Return the identity of local FILE, whatever its size.
+It is `documents-store-identity': a digest of FILE's size and its first
+and last 64 KiB, so an atlas of hundreds of MiB is never read whole."
+  (documents-store-identity (gnosis-lecture--file file)))
 
 (defun gnosis-lecture--path (file &optional page)
   "Return canonical lecture link path for local FILE and optional PAGE."

@@ -10,7 +10,9 @@
 ;; document the user is looking at.  `page' is a page's number in the file,
 ;; `label' what the file calls it; every answer gives both.  Questions go
 ;; to the document engine (`romacs-document-query'), which answers on its
-;; own threads in milliseconds.
+;; own threads in milliseconds.  What a document's buffer shows is
+;; `documents-context'.  How a chat draws the tools' calls is
+;; romacs-agent-documents-rows.el's.
 
 ;;; Code:
 
@@ -28,14 +30,8 @@
 (declare-function documents-outline "documents" ())
 (declare-function documents-query "documents" (query))
 (declare-function documents-parse-pages "documents" (text pages))
-(declare-function documents--title "documents" ())
-(declare-function documents--identify "documents" ())
-(declare-function romacs-document-query "prims/document.rs" (path password query))
-(defvar documents--pages)
-(defvar documents--page)
-(defvar documents--selection)
-(defvar documents--notes)
-(defvar documents--problem)
+(declare-function documents-context "documents" ())
+(declare-function documents-kept-notes "documents" ())
 
 (defcustom documents-ocr-language "eng"
   "The languages tesseract reads a page in, as its -l takes them."
@@ -76,38 +72,35 @@
     (or (car (romacs-agent-documents--seen))
         (user-error "The user is looking at no document; give a file"))))
 
-(defun romacs-agent-documents--pages (buffer)
-  "BUFFER's document's page count, asked of the engine if its view is not open yet."
-  (with-current-buffer buffer
-    (or documents--pages (plist-get (documents-query '(info)) :pages))))
+(defun romacs-agent-documents--context (buffer)
+  "What BUFFER's document shows (`documents-context')."
+  (with-current-buffer buffer (documents-context)))
 
 (defun romacs-agent-documents--page (buffer arguments)
   "The page ARGUMENTS name in BUFFER, the one shown if none."
-  (with-current-buffer buffer
-    (let ((page (romacs-agent-documents--arg arguments "page"))
-          (label (romacs-agent-documents--arg arguments "label"))
-          (pages (romacs-agent-documents--pages buffer)))
-      (cond ((integerp page)
-             (unless (<= 1 page pages) (user-error "It has pages 1 to %d" pages))
-             page)
-            (label (or (documents-label-page label (documents-labels)) (user-error "No page is labelled %s" label)))
-            (documents--pages documents--page)
-            ((integerp (car documents--pending)) (car documents--pending))
-            (t (or (documents-store-page (documents-store-identity buffer-file-name)) 1))))))
+  (let ((page (romacs-agent-documents--arg arguments "page"))
+        (label (romacs-agent-documents--arg arguments "label"))
+        (context (romacs-agent-documents--context buffer)))
+    (cond ((integerp page)
+           (unless (<= 1 page (plist-get context :pages)) (user-error "It has pages 1 to %d" (plist-get context :pages)))
+           page)
+          (label (with-current-buffer buffer
+                   (or (documents-label-page label (documents-labels)) (user-error "No page is labelled %s" label))))
+          (t (plist-get context :page)))))
 
 ;;;; Results
 
 (defun romacs-agent-documents--state (buffer &optional page)
   "What BUFFER's document is, at PAGE or the page it shows."
-  (with-current-buffer buffer
-    (let ((page (or page documents--page)))
-      (romacs-mcp--object
-       "file" buffer-file-name "title" (documents--title)
-       "page" page "label" (or (documents-label page) :null)
-       "pages" (romacs-agent-documents--pages buffer)
-       "problem" (or documents--problem :null)
-       "selection" (or (plist-get documents--selection :text) :null)
-       "notes" (length documents--notes)))))
+  (let* ((context (romacs-agent-documents--context buffer))
+         (page (or page (plist-get context :page))))
+    (romacs-mcp--object
+     "file" (plist-get context :file) "title" (plist-get context :title)
+     "page" page "label" (or (with-current-buffer buffer (documents-label page)) :null)
+     "pages" (plist-get context :pages)
+     "problem" (or (plist-get context :problem) :null)
+     "selection" (or (plist-get (plist-get context :selection) :text) :null)
+     "notes" (plist-get context :notes))))
 
 (defun romacs-agent-documents--text (buffer page text)
   "TEXT of PAGE of BUFFER's document as an object."
@@ -155,15 +148,16 @@ Answer how often TEXT is there."
   (let ((states (mapcar #'romacs-agent-documents--state (romacs-agent-documents--seen))))
     (when states
       (with-current-buffer (car (romacs-agent-documents--seen))
-        (puthash "text" (documents-query (list 'text documents--page)) (car states))))
+        (puthash "text" (documents-query (list 'text (gethash "page" (car states)))) (car states))))
     (romacs-mcp--object "documents" (vconcat states))))
 
 (defun romacs-agent-documents--read (arguments)
   "The text of the pages ARGUMENTS name."
   (let* ((buffer (romacs-agent-documents--buffer arguments))
-         (pages (romacs-agent-documents--pages buffer))
+         (context (romacs-agent-documents--context buffer))
+         (pages (plist-get context :pages))
          (range (documents-parse-pages (or (romacs-agent-documents--arg arguments "pages")
-                                           (number-to-string (buffer-local-value 'documents--page buffer)))
+                                           (number-to-string (plist-get context :page)))
                                        pages)))
     (if (eq (romacs-agent-documents--arg arguments "ocr") t)
         (romacs-agent-documents--ocr buffer (car range))
@@ -173,19 +167,40 @@ Answer how often TEXT is there."
                                           buffer page (with-current-buffer buffer (documents-query (list 'text page))))))
        "of" pages))))
 
-(defun romacs-agent-documents--picture (buffer page width)
-  "A PNG of PAGE of BUFFER's document, WIDTH pixels wide: its file and size."
+(defun romacs-agent-documents--picture (buffer page width &optional rect)
+  "A PNG of PAGE of BUFFER's document, or of RECT of it, WIDTH pixels wide:
+its file and (:width :height :area)."
   (let ((file (make-temp-file "romacs-page-" nil ".png")))
     (condition-case err
-        (cons file (with-current-buffer buffer (documents-query (list 'picture page width file))))
+        (cons file (with-current-buffer buffer (documents-query (list 'picture page width file rect))))
       (error (delete-file file) (signal (car err) (cdr err))))))
 
+(defun romacs-agent-documents--rect (arguments)
+  "The area ARGUMENTS' rect names, (X0 Y0 X1 Y1) in points, or nil."
+  (when-let* ((rect (romacs-agent-documents--arg arguments "rect")))
+    (unless (and (vectorp rect) (= (length rect) 4) (cl-every #'numberp rect) (< (aref rect 0) (aref rect 2))
+                 (< (aref rect 1) (aref rect 3)))
+      (user-error "A rect is [x0, y0, x1, y1], points from the page's top left, x0 < x1 and y0 < y1"))
+    (append rect nil)))
+
+(defun romacs-agent-documents--lines (buffer page rect)
+  "The text on PAGE of BUFFER's document in RECT (all of it when nil) as
+lines of words, each its text and box."
+  (vconcat (cl-loop for (text box) in (plist-get (with-current-buffer buffer (documents-query (list 'words page rect))) :lines)
+                    collect (romacs-mcp--object "text" text "rect" (vconcat box)))))
+
 (defun romacs-agent-documents--page-image (arguments)
-  "The path of a picture of the page ARGUMENTS name."
+  "The path of a picture of the page, or the area of it, ARGUMENTS name."
   (let* ((buffer (romacs-agent-documents--buffer arguments))
          (page (romacs-agent-documents--page buffer arguments))
-         (made (romacs-agent-documents--picture buffer page (max 100 (or (romacs-agent-documents--arg arguments "width") 1400)))))
-    (romacs-mcp--object "page" page "path" (car made) "width" (plist-get (cdr made) :width) "height" (plist-get (cdr made) :height))))
+         (rect (romacs-agent-documents--rect arguments))
+         (width (max 100 (or (romacs-agent-documents--arg arguments "width") 1400)))
+         (made (romacs-agent-documents--picture buffer page width rect))
+         (answer (romacs-mcp--object "page" page "path" (car made) "width" (plist-get (cdr made) :width)
+                                     "height" (plist-get (cdr made) :height) "area" (vconcat (plist-get (cdr made) :area)))))
+    (when (eq (romacs-agent-documents--arg arguments "words") t)
+      (puthash "lines" (romacs-agent-documents--lines buffer page rect) answer))
+    answer))
 
 (defun romacs-agent-documents--ocr (buffer page)
   "Read PAGE of BUFFER's document with tesseract: a deferred result."
@@ -218,7 +233,7 @@ Answer how often TEXT is there."
   "The pages with the text ARGUMENTS name, from a page on, for a while."
   (let* ((buffer (romacs-agent-documents--buffer arguments))
          (text (romacs-agent-documents--arg arguments "text"))
-         (pages (romacs-agent-documents--pages buffer))
+         (pages (plist-get (romacs-agent-documents--context buffer) :pages))
          (limit (max 1 (or (romacs-agent-documents--arg arguments "limit") 20)))
          (until (+ (float-time) romacs-agent-documents--search-time))
          (page (max 1 (or (romacs-agent-documents--arg arguments "from") 1)))
@@ -261,13 +276,18 @@ Answer how often TEXT is there."
         (puthash "marked" marked state)
         state))))
 
+(defun romacs-agent-documents--first-hit (hits)
+  "The boxes of the first of HITS, each (PAGE RECT HIT): one per line it covers."
+  (cl-loop with first = (nth 2 (car hits))
+           for (_page rect hit) in hits while (eql hit first) collect rect))
+
 (defun romacs-agent-documents--note (arguments)
   "Keep the note ARGUMENTS hold."
   (let* ((buffer (romacs-agent-documents--buffer arguments))
          (page (romacs-agent-documents--page buffer arguments))
          (quoted (romacs-agent-documents--arg arguments "quote")))
     (with-current-buffer buffer
-      (let ((areas (and quoted (take 1 (mapcar #'cadr (documents-query (list 'search page page quoted)))))))
+      (let ((areas (and quoted (romacs-agent-documents--first-hit (documents-query (list 'search page page quoted))))))
         (romacs-mcp--object
          "id" (documents-keep-note page :quote quoted :areas areas :author "agent"
                                    :note (romacs-agent-documents--arg arguments "note"))
@@ -277,9 +297,8 @@ Answer how often TEXT is there."
   "The notes of the document ARGUMENTS name."
   (let ((buffer (romacs-agent-documents--buffer arguments)))
     (with-current-buffer buffer
-      (documents--identify)
       (romacs-mcp--object
-       "notes" (vconcat (cl-loop for note in documents--notes
+       "notes" (vconcat (cl-loop for note in (documents-kept-notes)
                                  collect (romacs-mcp--object
                                           "id" (plist-get note :id) "page" (plist-get note :page)
                                           "quote" (or (plist-get note :quote) :null) "note" (or (plist-get note :note) :null)
@@ -319,8 +338,12 @@ tesseract, or look at document_page_image."
 
 (romacs-agent-documents--tool "document_page_image"
   "Make a PNG of a page and answer its path, for you to look at: figures, atlases, scans. width in pixels \
-(default 1400)."
-  (append romacs-agent-documents--place '(("width" . "integer"))) nil romacs-agent-documents--page-image)
+(default 1400). rect [x0, y0, x1, y1], points from the page's top left, crops it to that area, drawn width \
+pixels wide: far sharper than the whole page, to read a plate's small labels. area answers the part of the page \
+shown, in points, to map the picture's pixels back. words true adds lines: the text in the picture, words joined \
+into lines as labels read, each with its rect in points."
+  (append romacs-agent-documents--place '(("width" . "integer") ("rect" . "array") ("words" . "boolean")))
+  nil romacs-agent-documents--page-image)
 
 (romacs-agent-documents--tool "document_search"
   "Pages of one document that have text, whatever its case, with the words around it, from page from (default 1), \

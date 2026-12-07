@@ -7,7 +7,9 @@
 
 ;; One SQLite database holds each document's place and its notes.  A
 ;; document is known by what is in it (`documents-store-identity'), so one
-;; moved or renamed keeps them.  The document's own file is never written.
+;; moved or renamed keeps them, and every file it was seen at is kept, so a
+;; link to where it was finds where it is (`documents-store-locate').  The
+;; document's own file is never written.
 
 ;;; Code:
 
@@ -22,7 +24,8 @@
        page INTEGER NOT NULL DEFAULT 1, opened REAL NOT NULL)"
     "CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, document TEXT NOT NULL REFERENCES documents(id),
        page INTEGER NOT NULL, label TEXT, quote TEXT, note TEXT, areas TEXT, author TEXT, created REAL NOT NULL)"
-    "CREATE INDEX IF NOT EXISTS notes_document ON notes (document, page)")
+    "CREATE INDEX IF NOT EXISTS notes_document ON notes (document, page)"
+    "CREATE TABLE IF NOT EXISTS paths (file TEXT PRIMARY KEY, document TEXT NOT NULL REFERENCES documents(id))")
   "The database's tables.")
 
 (defvar documents-store--connection nil "The open database: (FILE . CONNECTION), or nil.")
@@ -55,16 +58,36 @@
   "The page document ID was last left at, or nil."
   (caar (sqlite-select (documents-store--database) "SELECT page FROM documents WHERE id = ?" (list id))))
 
+(defun documents-store-know (id file title)
+  "Record document ID, TITLE, as in FILE, and that it was seen there.
+A document known already keeps the page it was left at."
+  (let ((database (documents-store--database)) (file (expand-file-name file)))
+    (sqlite-execute database
+                    "INSERT INTO documents (id, file, title, page, opened) VALUES (?, ?, ?, 1, ?)
+                     ON CONFLICT (id) DO UPDATE SET file = excluded.file, title = excluded.title"
+                    (list id file title (float-time)))
+    (sqlite-execute database "INSERT OR REPLACE INTO paths (file, document) VALUES (?, ?)" (list file id))))
+
 (defun documents-store-visit (id file title page)
-  "Record that document ID, TITLE in FILE, is at PAGE."
-  (sqlite-execute (documents-store--database)
-                  "INSERT INTO documents (id, file, title, page, opened) VALUES (?, ?, ?, ?, ?)
-                   ON CONFLICT (id) DO UPDATE SET file = excluded.file, title = excluded.title,
-                     page = excluded.page, opened = excluded.opened"
-                  (list id file title page (float-time))))
+  "Record that document ID, TITLE in FILE, is at PAGE, and was seen at FILE."
+  (documents-store-know id file title)
+  (sqlite-execute (documents-store--database) "UPDATE documents SET page = ?, opened = ? WHERE id = ?"
+                  (list page (float-time) id)))
+
+(defun documents-store-locate (file)
+  "Where the document once seen at FILE is now, or nil.
+The file its identity was last recorded at, when it still exists and is
+not FILE: the document was moved or renamed and opened there since."
+  (let* ((file (expand-file-name file))
+         (now (caar (sqlite-select (documents-store--database)
+                                   "SELECT d.file FROM documents d JOIN paths p ON p.document = d.id
+                                    WHERE p.file = ?"
+                                   (list file)))))
+    (and now (not (equal now file)) (file-exists-p now) now)))
 
 (cl-defun documents-store-add-note (id page &key label quote note areas author)
   "Keep a note on PAGE, labelled LABEL, of document ID: its id.
+ID must be known (`documents-store-know').
 QUOTE is the text it is about, over AREAS; NOTE what it says; AUTHOR who
 wrote it, nil the user."
   (caar (sqlite-select (documents-store--database)

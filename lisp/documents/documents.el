@@ -36,6 +36,17 @@
 (declare-function romacs-document--unselect "prims/document.rs" (id))
 (declare-function romacs-document-query "prims/document.rs" (path password query))
 (declare-function romacs-surface-destroy "prims/model.rs" (id))
+;; Commands of its parts, autoloaded: they run in its buffers.
+(declare-function documents-search "documents-search" (text))
+(declare-function documents-search-again "documents-search" ())
+(declare-function documents-search-back "documents-search" ())
+(declare-function documents-copy "documents-notes" ())
+(declare-function documents-page-text "documents-notes" ())
+(declare-function documents-follow-link "documents-notes" ())
+(declare-function documents-add-note "documents-notes" (note))
+(declare-function documents-goto-note "documents-notes" ())
+(declare-function documents-point-to-register "documents-places" (register))
+(declare-function documents-bookmark-record "documents-places" ())
 
 (define-error 'document-error "Document error")
 
@@ -57,7 +68,7 @@
   :type '(choice (const width) (const page) (number :tag "Logical pixels per point")))
 
 (defcustom documents-invert nil
-  "Whether pages are shown with their colours inverted."
+  "Whether pages are shown dark: each colour's lightness inverted, its hue kept."
   :type 'boolean)
 
 (defface documents-mark '((t :background "#ffd75f"))
@@ -330,9 +341,16 @@ The width leaves a column for the line's end, which would truncate it."
 (defun documents-keep-note (page &rest note)
   "Keep NOTE on PAGE, `documents-store-add-note''s keywords: its id."
   (documents--identify)
+  (documents-store-know documents--identity buffer-file-name (documents--title))
   (prog1 (apply #'documents-store-add-note documents--identity page :label (documents-label page) note)
     (setq documents--notes (documents-store-notes documents--identity))
     (documents--paint-marks)))
+
+(defun documents-kept-notes ()
+  "The document's notes, read once.
+Each is (:id :page :label :quote :note :areas :author)."
+  (documents--identify)
+  documents--notes)
 
 ;;;; Going about
 
@@ -427,54 +445,11 @@ CENTER shows Y a third of the way down the window rather than at its top."
 (defvar-local documents--inverted nil "Whether pages are shown inverted.")
 
 (defun documents-toggle-invert ()
-  "Show pages with their colours inverted, or not."
+  "Show pages dark, their colours' lightness inverted and hues kept, or not."
   (interactive nil documents-mode)
   (romacs-document--invert (documents--live) (setq documents--inverted (not documents--inverted))))
 
-;;;; Searching
-
-(defconst documents--search-step 64 "Pages a search reads between two looks at the keyboard.")
-
-(defun documents-search (text)
-  "Go to the next page with TEXT; empty searches again for the last."
-  (interactive (list (read-string (format-prompt "Search" documents--sought))) documents-mode)
-  (documents--search (if (string-empty-p text) (or documents--sought (user-error "Nothing to search for")) text) 1))
-
-(defun documents-search-again ()
-  "Go to the next page with the text last searched for."
-  (interactive nil documents-mode)
-  (documents--search (or documents--sought (user-error "Nothing to search for")) 1))
-
-(defun documents-search-back ()
-  "Go to the previous page with the text last searched for."
-  (interactive nil documents-mode)
-  (documents--search (or documents--sought (user-error "Nothing to search for")) -1))
-
-(defun documents--search (text step)
-  "Find TEXT from the page after the current one, STEP 1 or -1 pages at a time."
-  (documents--live)
-  (let ((again (equal text documents--sought)) (seeking (list text)))
-    (setq documents--sought text documents--seeking seeking)
-    (documents--seek (current-buffer) seeking text (+ documents--page (if again step 0)) step)))
-
-(defun documents--seek (buffer seeking text page step)
-  "Look for TEXT from PAGE in BUFFER while SEEKING is its search; then on."
-  (when (buffer-live-p buffer)
-    (with-current-buffer buffer
-      (when (eq seeking documents--seeking)
-        (let* ((first (if (> step 0) page (max 1 (- page documents--search-step -1))))
-               (last (if (> step 0) (min documents--pages (+ page documents--search-step -1)) page))
-               (hits (and (<= 1 first last documents--pages) (documents-query (list 'search first last text))))
-               (hits (if (> step 0) hits (let ((on (car (last hits)))) (and on (cl-remove-if-not (lambda (h) (= (car h) (car on))) hits))))))
-          (cond (hits (setq documents--seeking nil)
-                      (documents-mark (cl-remove-if-not (lambda (h) (= (car h) (caar hits))) hits))
-                      (message "%s: page %d" text (caar hits)))
-                ((not (<= 1 first last documents--pages))
-                 (setq documents--seeking nil)
-                 (message "No more %s" text))
-                (t (force-mode-line-update)
-                   (run-with-timer 0 nil #'documents--seek buffer seeking text
-                                   (if (> step 0) (1+ last) (1- first)) step))))))))
+;;;; Dropping marks and the selection
 
 (defun documents-cancel ()
   "Stop the search, and drop the marks and the selection."
@@ -488,56 +463,7 @@ CENTER shows Y a third of the way down the window rather than at its top."
   (interactive nil documents-mode)
   (if (or documents--seeking documents--marks documents--selection) (documents-cancel) (keyboard-quit)))
 
-;;;; Text, links and notes
-
-(defun documents-copy ()
-  "Copy the text selected with the pointer, else the page's text."
-  (interactive nil documents-mode)
-  (kill-new (or (plist-get documents--selection :text) (documents-query (list 'text documents--page))))
-  (message (if documents--selection "Copied the selection" "Copied the page's text")))
-
-(defun documents-page-text ()
-  "Show the page's text in a buffer of its own, to read or copy from."
-  (interactive nil documents-mode)
-  (let ((text (documents-query (list 'text documents--page))) (page documents--page) (origin (current-buffer)))
-    (with-current-buffer (get-buffer-create "*Document text*")
-      (let ((inhibit-read-only t))
-        (erase-buffer)
-        (insert (if (string-blank-p text) "The page has no text: it is a scan." text)))
-      (special-mode)
-      (setq header-line-format (format " %s, page %d" (buffer-name origin) page))
-      (goto-char (point-min))
-      (pop-to-buffer (current-buffer)))))
-
-(defun documents-follow-link ()
-  "Choose a link of the page and follow it."
-  (interactive nil documents-mode)
-  (let* ((links (cl-loop for (_rect . target) in (documents-query (list 'links documents--page))
-                         collect (cons (or (plist-get target :uri) (format "Page %d" (plist-get target :page))) target)))
-         (chosen (completing-read "Link: " (or links (user-error "The page has no links")) nil t)))
-    (documents--follow (cdr (assoc chosen links)))))
-
-(defun documents-add-note (note)
-  "Keep NOTE on the text selected with the pointer, or on the page."
-  (interactive "sNote: " documents-mode)
-  (let ((selection documents--selection))
-    (documents-keep-note (or (plist-get selection :page) documents--page)
-                         :quote (plist-get selection :text) :areas (plist-get selection :rects)
-                         :note (unless (string-empty-p note) note))
-    (documents-cancel)))
-
-(defun documents-goto-note ()
-  "Choose one of the document's notes and go to it."
-  (interactive nil documents-mode)
-  (let* ((notes (cl-loop for note in documents--notes
-                         collect (cons (format "%d  %s  %s" (plist-get note :page) (or (plist-get note :note) "")
-                                               (truncate-string-to-width
-                                                (string-replace "\n" " " (or (plist-get note :quote) "")) 60 nil nil t))
-                                       note)))
-         (note (cdr (assoc (completing-read "Note: " (or notes (user-error "It has no notes")) nil t) notes))))
-    (documents-goto-page (plist-get note :page) (nth 1 (car (plist-get note :areas))) t)))
-
-;;;; Imenu, registers and bookmarks
+;;;; Imenu
 
 (defun documents-imenu-index (outline)
   "OUTLINE's headings with pages as an imenu index, nested by level."
@@ -565,48 +491,6 @@ CENTER shows Y a third of the way down the window rather than at its top."
   "Go to PAGE, imenu's position."
   (documents-goto-page page))
 
-(cl-defstruct (documents-register (:constructor documents--make-register))
-  "A place in a document a register holds."
-  file page top)
-
-(declare-function register-read-with-preview "register" (prompt &optional pred))
-
-(defun documents-point-to-register (register)
-  "Keep the place shown in REGISTER, for \\[jump-to-register]."
-  (interactive (list (register-read-with-preview "Place to register: ")) documents-mode)
-  (set-register register (documents--make-register :file buffer-file-name :page documents--page :top documents--top)))
-
-(defun documents-visit-place (file page top)
-  "Show FILE with PAGE's point TOP at the window's top."
-  (switch-to-buffer (find-file-noselect file))
-  (unless (derived-mode-p 'documents-mode) (user-error "%s is not viewed as a document" file))
-  (if documents--pages
-      (romacs-document--goto documents--id page (and top (> top 0) top) nil)
-    (setq documents--pending (cons page (or top 0)))))
-
-(with-eval-after-load 'register
-  (cl-defmethod register-val-jump-to ((value documents-register) _arg)
-    (documents-visit-place (documents-register-file value) (documents-register-page value)
-                           (documents-register-top value)))
-  (cl-defmethod register-val-describe ((value documents-register) _verbose)
-    (princ (format "%s, page %d" (file-name-nondirectory (documents-register-file value))
-                   (documents-register-page value)))))
-
-(defun documents-bookmark-record ()
-  "A bookmark of the place shown."
-  `(,(format "%s, p. %d" (documents--title) documents--page)
-    (filename . ,buffer-file-name) (page . ,documents--page) (top . ,documents--top)
-    (handler . documents-bookmark-jump)))
-
-(declare-function bookmark-get-filename "bookmark" (bookmark-name-or-record))
-(declare-function bookmark-prop-get "bookmark" (bookmark-name-or-record prop))
-
-;;;###autoload
-(defun documents-bookmark-jump (bookmark)
-  "Show the place BOOKMARK holds."
-  (documents-visit-place (bookmark-get-filename bookmark) (or (bookmark-prop-get bookmark 'page) 1)
-                         (bookmark-prop-get bookmark 'top)))
-
 ;;;; Citing and Org links
 
 (defun documents--title ()
@@ -619,10 +503,59 @@ CENTER shows Y a third of the way down the window rather than at its top."
   "Return the 1-based physical page shown in this document buffer."
   (or (car-safe documents--pending) documents--page 1))
 
+(defun documents--context-page ()
+  "The page this document shows, will show once open, or was left at."
+  (cond (documents--pages documents--page)
+        ((integerp (car documents--pending)) (car documents--pending))
+        (t (or (documents-store-page (documents-store-identity buffer-file-name)) 1))))
+
+(defun documents-context ()
+  "What this document's buffer shows, as a plist.
+:file its file and :title its title; :page the page shown (to be shown
+once it opens, else where it was left) and :label what the document
+calls it; :pages how many it has; :selection the text selected with the
+pointer, (:page :text :rects), or nil; :problem why it is not shown, or
+nil; :notes how many notes are kept on it.  Nothing changes."
+  (let ((page (documents--context-page)))
+    (list :file buffer-file-name :title (documents--title) :page page :label (documents-label page)
+          :pages (or documents--pages (plist-get (documents-query '(info)) :pages))
+          :selection documents--selection :problem documents--problem
+          :notes (length (documents-kept-notes)))))
+
+(defun documents-link-target (path)
+  "What a docview or pdfview link's PATH names: (FILE PAGE Y).
+PATH is FILE, FILE::PAGE or FILE::PAGE++Y; PAGE and Y are nil when it
+names none, Y points down the page.  A Y of 0 or that is no number is nil."
+  (string-match "\\`\\(.*?\\)\\(?:::\\([0-9]+\\)\\(?:\\+\\+\\(.*\\)\\)?\\)?\\'" path)
+  (let ((page (match-string 2 path)) (y (match-string 3 path)))
+    (list (match-string 1 path)
+          (and page (string-to-number page))
+          (and y (let ((y (string-to-number y))) (and (> y 0) y))))))
+
+(defun documents-link-file (file)
+  "FILE, or where the document once there is now: a user error if neither."
+  (if (file-exists-p file)
+      (expand-file-name file)
+    (let ((moved (or (documents-store-locate file) (user-error "No such file: %s" file))))
+      (message "%s moved to %s" (abbreviate-file-name file) (abbreviate-file-name moved))
+      moved)))
+
+(defun documents-cited-y (page)
+  "Where on PAGE a citation of it points, in points, or nil for its top.
+The text selected on PAGE, else the view's top when it shows PAGE."
+  (let ((rect (and (eql (plist-get documents--selection :page) page)
+                   (car (plist-get documents--selection :rects)))))
+    (cond (rect (nth 1 rect))
+          ((and (eql page documents--page) (numberp documents--top) (> documents--top 0)) documents--top))))
+
 (defun documents-citation (&optional page)
-  "A link to PAGE, the one shown if nil: (LINK . DESCRIPTION)."
-  (let ((page (or page (documents-current-page))))
-    (cons (format "docview:%s::%d" (abbreviate-file-name buffer-file-name) page)
+  "A link to PAGE, the one shown if nil: (LINK . DESCRIPTION).
+The link points down the page at the selection on it, or at the view's
+top (`documents-cited-y'): docview:FILE::PAGE++Y."
+  (let* ((page (or page (documents-current-page)))
+         (y (documents-cited-y page)))
+    (cons (format "docview:%s::%d%s" (abbreviate-file-name buffer-file-name) page
+                  (if y (format "++%d" (round y)) ""))
           (format "%s, p. %d" (documents--title) page))))
 
 (declare-function org-link-store-props "ol" (&rest plist))
@@ -639,44 +572,27 @@ CENTER shows Y a third of the way down the window rather than at its top."
 
 ;;;###autoload
 (defun documents-open-link (path &optional _argument)
-  "Open PATH: FILE, FILE::PAGE or FILE::PAGE++HEIGHT."
-  (string-match "\\`\\(.*?\\)\\(?:::\\([0-9]+\\)\\(?:\\+\\+.*\\)?\\)?\\'" path)
-  (let ((file (match-string 1 path)) (page (match-string 2 path)))
-    (unless (file-exists-p file) (user-error "No such file: %s" file))
-    (org-open-file file 1)
-    (when (and page (derived-mode-p 'documents-mode)) (documents-goto-page (string-to-number page)))))
+  "Open PATH: FILE, FILE::PAGE or FILE::PAGE++Y, Y points down the page.
+A document no longer at FILE opens where it was opened since
+\(`documents-link-file')."
+  (pcase-let ((`(,file ,page ,y) (documents-link-target path)))
+    (org-open-file (documents-link-file file) 1)
+    (when (and page (derived-mode-p 'documents-mode)) (documents-goto-page page y))))
 
 ;;;###autoload
 (with-eval-after-load 'ol
   (org-link-set-parameters "pdfview" :follow #'documents-open-link))
 
-
-;;;; Saved sessions
-
-(defvar desktop-save-buffer)
-(defvar desktop-buffer-mode-handlers)
-(defvar imenu-create-index-function)
-(defvar imenu-default-goto-function)
-(defvar bookmark-make-record-function)
+;;;; The mode
 
 (defun documents--desktop-data (_directory)
   "What a saved session keeps of this buffer."
   (list :page documents--page :top documents--top))
 
-;;;###autoload
-(defun documents-restore (file _name data)
-  "The buffer of FILE, a document a saved session had at DATA's place."
-  (let ((buffer (find-file-noselect file t)))
-    (with-current-buffer buffer
-      (when (derived-mode-p 'documents-mode)
-        (setq documents--pending (cons (or (plist-get data :page) 1) (or (plist-get data :top) 0)))))
-    buffer))
-
-;;;###autoload
-(with-eval-after-load 'desktop
-  (add-to-list 'desktop-buffer-mode-handlers '(documents-mode . documents-restore)))
-
-;;;; The mode
+(defvar desktop-save-buffer)
+(defvar imenu-create-index-function)
+(defvar imenu-default-goto-function)
+(defvar bookmark-make-record-function)
 
 (defun documents--header ()
   "The header line: the page, the document and what goes on."
