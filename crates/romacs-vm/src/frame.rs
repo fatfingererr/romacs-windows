@@ -721,7 +721,7 @@ impl crate::window::Windows<'_> {
             (f.visible, f.iconified) = (visible, iconified);
             self.vm.display_state.invalidate();
         }
-        Ok(())
+        if visible { Ok(()) } else { self.leave_hidden_top_frame(frame) }
     }
     /// Whether top-level FRAME is iconified.
     pub(crate) fn frame_iconified(&mut self, frame: Value) -> std::result::Result<bool, Fault> {
@@ -818,16 +818,16 @@ impl crate::window::Windows<'_> {
         let frame = self.decode_live_frame(frame)?;
         Ok(self.vm.frame(frame).map_err(internal)?.visible)
     }
-    /// Show or hide child FRAME; the top-level frame stays visible (VM2-FRAME-VIS).
+    /// Show or hide child FRAME, a hidden one keeping no selection
+    /// (`leave_hidden_frame`); the top-level frame stays visible (VM2-FRAME-VIS).
     pub(crate) fn set_frame_visible(&mut self, frame: Value, visible: bool) -> std::result::Result<(), Fault> {
-        if let Some(frame) = self.child(frame)? {
-            let f = self.vm.frame_mut(frame).map_err(internal)?;
-            if f.visible != visible {
-                f.visible = visible;
-                self.vm.display_state.invalidate();
-            }
+        let Some(frame) = self.child(frame)? else { return Ok(()) };
+        let f = self.vm.frame_mut(frame).map_err(internal)?;
+        if f.visible != visible {
+            f.visible = visible;
+            self.vm.display_state.invalidate();
         }
-        Ok(())
+        if visible { Ok(()) } else { self.leave_hidden_frame(frame) }
     }
     /// frame.c:3652: the visible frames, oldest first.
     pub(crate) fn visible_frames(&mut self) -> Out {
