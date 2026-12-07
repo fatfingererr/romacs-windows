@@ -255,3 +255,28 @@ fn a_clipped_overlay_stops_asking_for_frames_until_it_shows_again() {
     assert!(animations.tick(later));
     assert!((animations.running[&1].moved - moved).abs() < 1e-9, "never caught up");
 }
+
+/// A child frame moved wholly off its parent is skipped before painting:
+/// its spinning mark is out of view and asks for no frames until a frame
+/// draws the child again.
+#[test]
+fn a_skipped_child_frame_stops_its_overlays_until_it_is_drawn_again() {
+    use romacs_display_protocol::text_animation::MarkStyle;
+    let mut animations = TextAnimations { dynamic: true, ..Default::default() };
+    let mark = TextAnimationKind::Mark { style: MarkStyle::Spin, epoch: 1, colour: [255; 3], accent: [0; 3] };
+    animations.replace(vec![(1, overlaid(2, mark))]);
+    let child = window_text(2);
+    let start = Instant::now();
+    animations.painted_child(&child).expect("the child shows window 2");
+    animations.tick(start);
+    assert!(animations.deadline(start).is_some(), "drawn: it spins");
+    animations.hide_child(&window_text(1));
+    assert!(animations.deadline(start).is_some(), "another window's child leaves it be");
+    animations.hide_child(&child);
+    assert_eq!(animations.drawn(1), Some(Drawn::Hidden));
+    let later = start + Duration::from_secs(1);
+    assert_eq!(animations.deadline(later), None, "offscreen: no 60 Hz frames");
+    assert!(!animations.tick(later));
+    animations.painted_child(&child).expect("drawn again");
+    assert_eq!(animations.deadline(later), Some(later), "back in view: a still first frame, then on");
+}

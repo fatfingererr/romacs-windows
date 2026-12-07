@@ -40,9 +40,11 @@
 (defconst romacs-ui-callout-tones '(info warning note error)
   "The tones a callout comes in.")
 
-(defconst romacs-ui-hues '(70 110 150 185 220 255 290 325)
-  "Oklch hues, in degrees, of `romacs-ui-hue-faces': evenly apart, none of
-them the red an error is shown in (about 30).")
+(defconst romacs-ui-hues '(20 65 110 155 200 245 290 335)
+  "Oklch hues, in degrees, of `romacs-ui-hue-faces': eight, 45 degrees
+apart round the whole wheel, so no two keys' colours are near.  They tell
+keys apart and mean nothing: the first is a red as near an error's as
+any, which only the states (`romacs-ui-faces--states') keep apart.")
 
 (defconst romacs-ui-faces--fallbacks
   '((accent . romacs-layer-glow) (info . font-lock-type-face) (success . success)
@@ -153,13 +155,34 @@ colours, not near-black.  Nil when the theme has no colours."
   "COLOUR floored at MINIMUM on every one of BACKGROUNDS, or nil."
   (and colour (romacs-color-floor-on colour (delq nil backgrounds) minimum)))
 
+(defconst romacs-ui-faces--tint-step '(0.045 . -0.035)
+  "How far, in Oklch lightness, a callout's band stands off the
+background: (DARK . LIGHT), lighter on a dark theme, darker on a light one.")
+
+(defconst romacs-ui-faces--tint-floor 0.2
+  "The least Oklch lightness of a dark theme's callout band: near black a
+step of `romacs-ui-faces--tint-step' would still be black.")
+
+(defconst romacs-ui-faces--tint-chroma 0.03
+  "The low Oklch chroma of a callout's band, in its tone's hue.")
+
 (defun romacs-ui-faces--tint (bg tone fg)
-  "BG tinted toward TONE, at most 20%, as far as FG still reads on it at
-7:1, or a low-contrast theme's text at nine tenths of its own contrast."
-  (let ((floor (min 7.0 (* 0.92 (romacs-color-contrast fg bg)))) (amount 0.2) tint)
-    (while (progn (setq tint (romacs-color-mix bg tone amount))
-                  (and (< (romacs-color-contrast fg tint) floor) (> amount 0.02)))
-      (setq amount (- amount 0.02)))
+  "BG's callout band in TONE's hue: one fixed Oklch lightness step off BG
+\=(`romacs-ui-faces--tint-step', at least `romacs-ui-faces--tint-floor'
+on a dark theme) at one low chroma, so every theme's callouts weigh the
+same.  The step shrinks only as far as FG must still read on it at 7:1,
+or at 85% of a low-contrast theme's own contrast."
+  (pcase-let* ((`(,l . ,_) (romacs-color-oklab bg))
+               (step (if (< l 0.5) (max (car romacs-ui-faces--tint-step) (- romacs-ui-faces--tint-floor l))
+                       (cdr romacs-ui-faces--tint-step)))
+               (hue (romacs-ui-faces--hue tone))
+               (floor (min 7.0 (* 0.85 (romacs-color-contrast fg bg))))
+               (tint nil))
+    (while (progn (setq tint (romacs-color-from-oklab
+                              (romacs-color--oklch (+ l step) (if hue romacs-ui-faces--tint-chroma 0)
+                                                   (* (or hue 0) (/ float-pi 180)))))
+                  (and (< (romacs-color-contrast fg tint) floor) (> (abs step) 0.006)))
+      (setq step (* step 0.8)))
     tint))
 
 (defun romacs-ui-faces--surface (bg fg)
@@ -170,12 +193,13 @@ colours, not near-black.  Nil when the theme has no colours."
 
 (defconst romacs-ui-faces--states
   '((error (340 . 45) 25 15 35)
-    (warning (50 . 95) 75 85 65)
-    (info (195 . 235) 215 200 235)
-    (success (115 . 175) 145 130 160))
+    (warning (50 . 95) 75 85 100 65)
+    (info (195 . 235) 215 195 250 185 260)
+    (success (115 . 175) 145 130 160 120 170))
   "Each state's hue band, (FROM . TO) in Oklch degrees round the wheel, and
 the hues it is derived at, best first, when the theme's colour for it
-falls outside the band or near another state's.")
+falls outside the band or near another state's or the accent: an amber
+accent moves warning to a yellow gold, a cyan one info to cobalt.")
 
 (defun romacs-ui-faces--hue (colour)
   "COLOUR's Oklch hue in degrees; nil for a grey, which has none."
@@ -197,17 +221,26 @@ each hue of OTHERS (nil ones ignored)."
   (if (<= (car band) (cdr band)) (<= (car band) hue (cdr band))
     (or (>= hue (car band)) (<= hue (cdr band)))))
 
+(defun romacs-ui-faces--farthest (hues avoid)
+  "The first of HUES 30 degrees or more from each of AVOID, else the one
+farthest from the nearest of them."
+  (let ((gap (lambda (h) (apply #'min 360 (mapcar (lambda (o) (let ((d (mod (abs (- h o)) 360))) (min d (- 360 d))))
+                                                  (delq nil (copy-sequence avoid)))))))
+    (or (cl-find-if (lambda (h) (romacs-ui-faces--apart-p h avoid)) hues)
+        (car (sort (copy-sequence hues) (lambda (a b) (> (funcall gap a) (funcall gap b))))))))
+
 (defun romacs-ui-faces--state (colours state avoid)
   "STATE's colour from COLOURS: the theme's when its hue is in STATE's
 band and apart from the hues AVOID, else one derived at the first of its
-hues apart from them, floored for the background."
+hues apart from them (`romacs-ui-faces--farthest'), floored for the
+background; a derived warning a little brighter, to stand off an amber."
   (pcase-let* ((`(,band . ,hues) (alist-get state romacs-ui-faces--states))
                (theme (plist-get colours (intern (format ":%s" state))))
                (hue (romacs-ui-faces--hue theme)))
     (if (and hue (romacs-ui-faces--in-band-p hue band) (romacs-ui-faces--apart-p hue avoid))
         theme
-      (romacs-ui-hue-colour (or (cl-find-if (lambda (h) (romacs-ui-faces--apart-p h avoid)) hues) (car hues))
-                            (plist-get colours :bg) (plist-get colours :fg) 4.5))))
+      (romacs-ui-hue-colour (romacs-ui-faces--farthest hues avoid)
+                            (plist-get colours :bg) (plist-get colours :fg) (if (eq state 'warning) 7.0 4.5)))))
 
 (defun romacs-ui-faces--mark (colours error)
   "The mark's colour from COLOURS: the accent while 35 degrees or more
@@ -224,8 +257,8 @@ success green, each 30 degrees or more from the others and the accent
   (let* ((hue #'romacs-ui-faces--hue)
          (accent (funcall hue (plist-get colours :accent)))
          (red (romacs-ui-faces--state colours 'error nil))
-         (warning (romacs-ui-faces--state colours 'warning (list (funcall hue red))))
-         (info (romacs-ui-faces--state colours 'info (list accent)))
+         (warning (romacs-ui-faces--state colours 'warning (list (funcall hue red) accent)))
+         (info (romacs-ui-faces--state colours 'info (list accent (funcall hue red) (funcall hue warning))))
          (success (romacs-ui-faces--state colours 'success (list accent (funcall hue warning) (funcall hue info)))))
     (append (list :error red :warning warning :info info :success success
                   :mark (romacs-ui-faces--mark colours red))

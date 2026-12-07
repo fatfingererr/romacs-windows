@@ -180,6 +180,28 @@
           (romacs-ui-motion--settle id buffer last)
           (should-not (romacs-animate-buffer id)))))))
 
+(ert-deftest romacs-ui-flash-goes-with-a-major-mode-change ()
+  "A new major mode clears the flash's locals: its cleanup and its
+registration go with them, never left running unowned."
+  (romacs-ui-motion-tests--with buffer
+    (insert "text")
+    (let ((id (romacs-ui-flash 1 5 :duration-ms 1000)))
+      (should (romacs-animate-buffer id))
+      (should (= (length (romacs-ui-motion-tests--settle-timers)) 1))
+      (fundamental-mode)
+      (should-not (romacs-animate-buffer id))
+      (should-not (romacs-ui-motion-tests--settle-timers))
+      (should-not romacs-ui-motion--flash-timer))))
+
+(ert-deftest romacs-ui-beacon-still-is-the-same-dot-at-rest ()
+  (romacs-ui-motion-tests--with buffer
+    (romacs-ui-beacon-insert 'live)
+    (romacs-ui-beacon-insert 'idle :face 'romacs-ui-muted :still t)
+    (should (equal (buffer-string) "●●"))
+    (should-not (romacs-animate-paused-p 'live))
+    (should (romacs-animate-paused-p 'idle))
+    (should (equal (plist-get (romacs-ui-motion-tests--element 'idle) :kind) '(beacon 1 romacs-ui-muted)))))
+
 ;;;; Badge and showcase
 
 (ert-deftest romacs-ui-floating-badge-fills-its-buffer-in-batch ()
@@ -199,14 +221,20 @@
         (with-current-buffer (save-window-excursion (romacs-ui-showcase))
           (let ((text (buffer-string)))
             (dolist (part '("Romacs UI Kit" "Motion" "Rules" "Pills and chips" "Key-value" "Callouts"
-                            "── Hairline" "━━ Accent" "══ Double" "╌╌ Dashed" "▌ Warning" "+4 " "● Running"))
+                            "── Hairline" "━━ Accent" "══ Double" "╌╌ Dashed" "── Inset" "▌ Warning" "+4 " "● Running"
+                            "● hue 7"))
               (should (string-search part text))))
           (should (>= (length romacs-animate--animations) 10))
           (should (cl-loop for pos from (point-min) below (point-max)
-                           thereis (equal (get-text-property pos 'display) '(space :width text :rule hairline))))
+                           thereis (equal (get-text-property pos 'display) '(space :width text :rule accent))))
+          ;; Five labelled rules, no stray plain one; the settled beacons rest.
+          (should-not (cl-loop for pos from (point-min) below (point-max)
+                               thereis (equal (get-text-property pos 'display) '(space :width text :rule hairline))))
+          (should (romacs-animate-paused-p '(romacs-ui-showcase-beacon "Idle")))
+          (should-not (romacs-animate-paused-p '(romacs-ui-showcase-beacon "Running")))
           ;; Folding turns the section's chevron.
           (goto-char (point-min))
-          (search-forward "Rules  4 styles")
+          (search-forward "Rules  5 styles")
           (romacs-sections-toggle)
           (should (string-prefix-p "▸" (buffer-substring (line-beginning-position) (line-end-position))))
           (romacs-sections-toggle)

@@ -383,7 +383,7 @@ returns a propertized string in theme-derived faces
 | =romacs-ui-hue-face=        | A stable hue of the 8-hue Oklch wheel for a key (authors, tags)      |
 | =romacs-ui-kv-block=        | Aligned key-value header lines (VC's header block)                   |
 | =romacs-ui-section-heading= | =▾=/=▸= chevron, icon, title, count pill, meta, trailing hairline       |
-| =romacs-ui-callout=         | A =▌= rail in the tone's colour over a tinted band                    |
+| =romacs-ui-callout=         | A continuous GPU rail in the tone's colour over a tinted band        |
 | =romacs-ui-state-slots=     | Fixed two-column state glyphs (Mail's row marks)                     |
 
 ** Rules
@@ -397,6 +397,12 @@ one space.  A rule of a fixed width covers as many box-drawing characters
 (=─=, =━=, =═=, =╌=), which copying the buffer shows.  A rule face carries a
 foreground only: an underline or strike-through would draw a second line.
 
+=STYLE= =rail= is vertical: a crisp 3px bar down the stretch's left edge,
+the row's full height, its top and bottom snapped to device pixels each on
+its own, so the rails of lines one under another meet with no notch.  A
+callout's rail is =(space :width 1 :rule rail)= over =▌= on a graphic
+display; batch keeps the =▌=.
+
 ** Faces
 
 Every face inherits a semantic face (=shadow=, =success=, =romacs-layer-glow=,
@@ -407,9 +413,12 @@ on, the buffer and the floating glass.  The theme's tone colours first
 pass through semantic states kept apart in Oklch hue: error stays red,
 warning amber (50 to 95°), info cyan (195 to 235°, 30° off the accent),
 success green (115 to 175°, off the accent, warning and info).  A tone
-outside its band, or too close to another, is derived again at its band's
-hue.  The mark takes the accent unless it lies within 35° of error, then
-gold: never error red.
+outside its band, or within 30° of another or of the accent, is derived
+again at the first of its candidate hues that clears them all (else the
+farthest): an amber accent moves warning to a brighter yellow gold (about
+100°), a frost-cyan one (Nord) moves info to cobalt (about 250°).  The mark
+takes the accent unless it lies within 35° of error, then gold: never error
+red.
 
 - Text: =romacs-ui-{accent,info,success,warning,error,muted}= (4.5:1;
   muted 3.5:1), for state words and indicators outside a pill.
@@ -419,10 +428,15 @@ gold: never error red.
   =romacs-ui-pill-{accent,info,success,warning,error,muted}= (4.5:1 on it).
 - Chips: =romacs-ui-chip= and =romacs-ui-chip-{accent,info,...}=: tone text
   at 4.5:1, a box of the tone mixed into the background at 2:1.
-- Hues: =romacs-ui-hue-faces=, 8 Oklch hues at 5.5:1, none an error's red.
+- Hues: =romacs-ui-hue-faces=, 8 Oklch hues 45° apart (20° to 335°) at
+  5.5:1: they tell keys apart and mean nothing.
 - Structure: =romacs-ui-kv-label=, =romacs-ui-section-heading=,
   =romacs-ui-callout-rail=, =romacs-ui-callout-{info,warning,note,error}=
-  (a tint the text keeps 7:1 on) and their rails.
+  and their rails.  A band is one fixed Oklch lightness step off the
+  background (+0.045 on a dark theme, at least to L 0.2 near black; -0.035
+  on a light one) at chroma 0.03 in its tone's hue, so callouts weigh the
+  same on every theme; the step shrinks only where the text would fall
+  under 7:1 (or 85% of a low-contrast theme's own).
 - Motion: =romacs-ui-mark=, =romacs-ui-mark-accent=, =romacs-ui-beacon=,
   =romacs-ui-flash=.
 
@@ -447,8 +461,16 @@ frame, and they draw in root windows and visible child frames alike.
   until the block is inserted again under the same ID.  An animation
   stops with its buffer.
 - =romacs-ui-rule-sweep-trigger= starts a one-shot sweep over (a new epoch).
+  A looping sweep is a comet, a bright head with a long tail, crossing its
+  track at one pace every 1.3 s with no rest: work going on.
+- A beacon pulses for a live state; =:still t= pauses it at once, the same
+  7px GPU dot at rest, asking for no frames, for a settled or idle one.
+- A child frame the render pass skips (moved off its parent, faded out)
+  takes its overlays out of view: they ask for no frames until it shows.
 - A buffer has one flash: a new one replaces the last, and a timer stops
-  it once it settled, unless a later flash took its place.
+  it once it settled, unless a later flash took its place; a new major
+  mode stops it and its timer.  A flash over a tab ends where its text
+  does: a stretch counts the columns its width holds.
 - =romacs-ui-floating-badge= shows a compact =card= layer at the workspace
   window's top right: a 2 x 1 mark, a title, a rule and muted text.  It
   eases in as every new layer does (120 ms), and its mark moves on the GPU
@@ -471,7 +493,12 @@ which keeps a =romacs-ui-section-heading= chevron true.
 - *Org-modern:* a horizontal rule is =(space :width text :rule hairline)= in
   =org-modern-horizontal-rule=, which =romacs-org-modern= makes inherit
   =romacs-ui-rule=; =org-modern-tag= inherits =romacs-ui-chip=, at body
-  height; a checkbox stands in for the unordered bullet before it.
+  height; a checkbox it styles stands in for the unordered bullet before
+  it.  In buffers it styles, a checked box takes =romacs-ui-success=, an
+  open one the text's own colour, every level folds behind one filled
+  triangle, and =#+title:= hides (=org-hidden-keywords=) before a title
+  remapped above level 1 (=romacs-org-modern-title-height=), each option
+  while it keeps its standard value.
 - *VC status:* ref chips and pills through =romacs-ui-chip=,
   =romacs-ui-fit-chips=, a hairline between the header block and the
   sections, and =romacs-ui-section-heading= headings; clean, ahead and

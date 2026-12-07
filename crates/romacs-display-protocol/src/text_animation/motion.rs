@@ -29,10 +29,10 @@ pub enum MarkStyle {
     Spin,
 }
 
-/// A one-shot rule sweep's length, and a looping one's sweep and cycle.
+/// A one-shot rule sweep's length, and a looping one's cycle: its light
+/// crosses the track again and again at one steady pace, with no rest.
 pub const SWEEP: f64 = 0.65;
-pub const LOOP_SWEEP: f64 = 1.2;
-pub const LOOP_CYCLE: f64 = 1.8;
+pub const LOOP_CYCLE: f64 = 1.3;
 /// A flash's opacity at its start.
 pub const FLASH_ALPHA: f32 = 0.30;
 /// The beacon's breath, the mark's fade and spin periods, in seconds.
@@ -101,12 +101,16 @@ fn seconds(moved: f64) -> Duration {
 
 /// Where a rule sweep's light is after MOVED seconds: its centre as a share
 /// of the rule's length (it enters and leaves past either end), or None
-/// between sweeps and once a one-shot sweep is over.
+/// once a one-shot sweep is over.  A one-shot sweep eases in and out; a
+/// looping one moves at one pace, entering as it leaves, so it reads as
+/// work going on.
 #[must_use]
 #[expect(clippy::cast_possible_truncation, reason = "a share of a rule's length")]
 pub fn sweep_head(moved: f64, looping: bool) -> Option<f32> {
-    let (t, span) = if looping { (moved.rem_euclid(LOOP_CYCLE), LOOP_SWEEP) } else { (moved, SWEEP) };
-    (t >= 0.0 && t < span).then(|| (-0.2 + 1.4 * ease_in_out(t / span)) as f32)
+    if looping {
+        return Some((-0.2 + 1.4 * moved.rem_euclid(LOOP_CYCLE) / LOOP_CYCLE) as f32);
+    }
+    (0.0..SWEEP).contains(&moved).then(|| (-0.2 + 1.4 * ease_in_out(moved / SWEEP)) as f32)
 }
 
 /// A flash's opacity after MOVED seconds of its DURATION (milliseconds):
@@ -206,23 +210,31 @@ impl TextAnimation {
     }
 
     /// The width its COLS columns take in its window's row of FRAME from
-    /// the anchor glyph at (X, Y), CELL wide: up to the right edge of the
-    /// row's COLS-th glyph from it, each column past the row's last glyph
-    /// a CELL more.  A window's text scale, not the frame's first window,
-    /// sizes its columns.
+    /// the anchor glyph at (X, Y), CELL wide: up to the right edge of its
+    /// COLS-th column from it, each column past the row's last glyph a CELL
+    /// more.  A character is a column; a stretch (a tab, a space of a set
+    /// width) as many as its width holds CELLs, so a block over a tab ends
+    /// where its last character does.  A window's text scale, not the
+    /// frame's first window, sizes its columns.
     #[expect(clippy::cast_precision_loss, reason = "a block is a few cells across")]
     fn laid_width(&self, frame: &FrameGlyphBuffer, (x, y): (f32, f32), cell: f32) -> f32 {
-        let mut row: Vec<(f32, f32)> = frame.glyphs.iter().filter_map(|glyph| match glyph {
+        let mut row: Vec<(f32, f32, bool)> = frame.glyphs.iter().filter_map(|glyph| match glyph {
             FrameGlyph::Char { slot_id, row_role, x: gx, y: gy, width, .. }
+            | FrameGlyph::Stretch { slot_id, row_role, x: gx, y: gy, width, .. }
                 if row_role.is_text_row() && slot_id.window_id.get().cast_unsigned() == self.window
-                    && (gy - y).abs() < 0.5 && *gx >= x => Some((*gx, gx + width)),
+                    && (gy - y).abs() < 0.5 && *gx >= x => Some((*gx, gx + width, matches!(glyph, FrameGlyph::Stretch { .. }))),
             _ => None,
         }).collect();
         row.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let cols = self.cols.max(1) as usize;
-        let shown = row.len().min(cols);
-        let right = row.get(shown.saturating_sub(1)).map_or(x + cell, |r| r.1);
-        right - x + cell * (cols - shown) as f32
+        let mut left = self.cols.max(1) as f32;
+        let mut right = x;
+        for (gx, end, stretch) in row {
+            if left <= 0.0 { break; }
+            let columns = if stretch { ((end - gx) / cell.max(1.0)).round().max(1.0) } else { 1.0 };
+            right = if columns > left { gx + left * cell } else { end };
+            left -= columns;
+        }
+        right - x + cell * left.max(0.0)
     }
 
     /// Its overlay in FRAME after MOVED seconds, still where STILL; None

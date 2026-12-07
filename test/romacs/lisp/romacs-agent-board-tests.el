@@ -557,17 +557,23 @@ Record each chat shown in `shown' as (SESSION ACTION)."
         (should (string-search "Beta" span))
         (should (string-search "two" span))))))
 
-(ert-deftest romacs-agent-board-empty-is-two-calm-lines-with-live-hints ()
+(ert-deftest romacs-agent-board-empty-is-two-calm-lines-under-a-blank-one ()
+  ;; Room under the rule, the state in the text's own colour, one quiet
+  ;; line under it; the commands are the footer's alone.
   (romacs-agent-board-tests--with
     (ignore #'mk)
     (cl-letf (((symbol-function 'romacs-list-columns) (lambda (_) 36)))
       (romacs-agent-board-tests--board
         (let ((lines (split-string (buffer-substring-no-properties (point-min) (point-max)) "\n")))
-          (should (equal (nth 1 lines) " R⠀ All settled"))
-          (should (string-prefix-p "    " (nth 2 lines)))
-          (should (string-search "new" (nth 2 lines)))
-          (should (string-search "settled" (nth 2 lines)))
-          (should (<= (string-width (nth 2 lines)) 36)))
+          (should (equal (seq-take (cdr lines) 3) '("" " R⠀ All settled" "    No active sessions")))
+          (goto-char (point-min))
+          (search-forward "All settled")
+          (should (eq (get-text-property (match-beginning 0) 'face) 'bold))
+          (search-forward "No active")
+          (should (eq (get-text-property (match-beginning 0) 'face) 'romacs-agent-dim))
+          (should-not (cl-some (lambda (line) (string-search "new" line)) (cdr lines))))
+        (let ((footer (substring-no-properties (romacs-agent-board--footer))))
+          (should (string-search "q close" footer)))
         (romacs-animate-stop 'romacs-agent-board-mark)))))
 
 (ert-deftest romacs-agent-board-starts-with-header-and-banner ()

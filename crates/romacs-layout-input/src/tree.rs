@@ -49,9 +49,11 @@ impl TreeConnector {
 
 /// The rule a `(space ... :rule STYLE)` stretch draws along its middle:
 /// `t` or `hairline` one pixel, `accent` two, `double` two hairlines
-/// three pixels apart, `dashed` a dashed hairline.
+/// three pixels apart, `dashed` a dashed hairline; `rail` instead a 3px
+/// vertical bar at its left edge, the row's full height, so rails on
+/// lines one under another meet as one (a callout's).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, romacs_snapshot::Snapshot)]
-pub enum RuleStyle { Hairline, Accent, Double, Dashed }
+pub enum RuleStyle { Hairline, Accent, Double, Dashed, Rail }
 
 impl RuleStyle {
     /// The style a `:rule` value's symbol NAME asks for; None for nil or
@@ -63,6 +65,7 @@ impl RuleStyle {
             "accent" => Some(Self::Accent),
             "double" => Some(Self::Double),
             "dashed" => Some(Self::Dashed),
+            "rail" => Some(Self::Rail),
             _ => None,
         }
     }

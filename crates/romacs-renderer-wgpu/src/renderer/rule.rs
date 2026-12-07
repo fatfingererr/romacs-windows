@@ -4,7 +4,9 @@
 //! hairline lights whole device rows at any scale.
 //!
 //! A dash pattern counts from the frame's left edge, so rules in stretches
-//! side by side meet as one.
+//! side by side meet as one.  A rail is instead a vertical bar at the
+//! stretch's left edge, the cell's full height with each edge rounded on
+//! its own, so rails on rows one under another meet as one.
 
 use super::super::vertex::{RectVertex, RoundedRectVertex};
 use super::WgpuRenderer;
@@ -19,6 +21,8 @@ const ACCENT: f32 = 2.0;
 const DOUBLE_GAP: f32 = 3.0;
 const DASH: f32 = 4.0;
 const DASH_GAP: f32 = 3.0;
+/// A rail's width, in logical pixels.
+const RAIL: f32 = 3.0;
 
 /// V logical pixels as whole physical ones at SCALE, at least one.
 fn device(v: f32, scale: f32) -> f32 {
@@ -34,11 +38,14 @@ pub(super) fn rule_rects(style: RuleStyle, cell: Rect, clip: Option<Rect>, scale
     if right <= left {
         return vec![];
     }
+    if style == RuleStyle::Rail {
+        return rail_rect(cell, clip, scale).into_iter().collect();
+    }
     let mid = ((cell.y + cell.height * 0.5) * scale).floor();
     let line = |thick: f32| device(thick, scale);
     // Each line as (top row, rows), in physical pixels.
     let lines: Vec<(f32, f32)> = match style {
-        RuleStyle::Hairline | RuleStyle::Dashed => vec![(mid, line(HAIRLINE))],
+        RuleStyle::Hairline | RuleStyle::Dashed | RuleStyle::Rail => vec![(mid, line(HAIRLINE))],
         RuleStyle::Accent => {
             let t = line(ACCENT);
             vec![(mid - (t / 2.0).floor(), t)]
@@ -60,6 +67,19 @@ pub(super) fn rule_rects(style: RuleStyle, cell: Rect, clip: Option<Rect>, scale
         }
     }
     out
+}
+
+/// A rail down CELL's left edge, RAIL wide but no wider than CELL, its
+/// top and bottom on the device rows nearest the cell's, cut to CLIP.
+fn rail_rect(cell: Rect, clip: Option<Rect>, scale: f32) -> Option<Rect> {
+    let left = (cell.x * scale).round();
+    let right = (left + device(RAIL, scale)).min((cell.right() * scale).round().max(left + 1.0));
+    let (top, bottom) = ((cell.y * scale).round(), (cell.bottom() * scale).round());
+    if bottom <= top {
+        return None;
+    }
+    let r = Rect::new(left / scale, top / scale, (right - left) / scale, (bottom - top) / scale);
+    clip_geometry(r.x, r.y, r.width, r.height, clip.as_ref()).map(|(x, y, w, h)| Rect::new(x, y, w, h))
 }
 
 /// The dashes from LEFT to RIGHT (physical pixels), the pattern counted

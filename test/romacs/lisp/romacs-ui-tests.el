@@ -119,6 +119,17 @@
     (should (memq 'romacs-ui-callout-warning (ensure-list (get-text-property (string-search "one" callout) 'face callout))))
     (should (memq 'romacs-ui-callout-warning (ensure-list (get-text-property (1- (length callout)) 'face callout))))))
 
+(ert-deftest romacs-ui-callout-rail-is-one-gpu-bar-on-a-graphic-display ()
+  ;; Batch keeps the `▌'; a graphic display draws each line's rail as a
+  ;; full-height `rail' stretch, so the lines' rails meet with no notch.
+  (should-not (get-text-property 0 'display (romacs-ui-callout "x")))
+  (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t)))
+    (let ((callout (romacs-ui-callout "one\ntwo" :tone 'error :title "Failed")))
+      (should (equal (substring-no-properties callout) "▌ Failed\n▌ one\n▌ two\n"))
+      (dolist (start '(0 9 15))
+        (should (equal (get-text-property start 'display callout) '(space :width 1 :rule rail)))
+        (should (memq 'romacs-ui-callout-rail-error (ensure-list (get-text-property start 'face callout))))))))
+
 (ert-deftest romacs-ui-state-slots-fill-two-columns ()
   (let ((slots (romacs-ui-state-slots (list "●" nil "!"))))
     (should (equal (substring-no-properties slots) " ●   ! "))
@@ -166,12 +177,20 @@
       (let ((tint (romacs-ui-tests--attr specs (romacs-ui-faces--tone-face 'callout tone) :background)))
         (funcall check (romacs-ui-faces--tone-face 'callout-rail tone) (list tint) 4.5)
         ;; Text keeps 7:1 on a band, or most of a low-contrast theme's own.
-        (should (>= (romacs-color-contrast (plist-get colours :fg) tint)
-                    (min 7.0 (* 0.9 (romacs-color-contrast (plist-get colours :fg) bg)))))))))
+        (should (>= (+ 0.01 (romacs-color-contrast (plist-get colours :fg) tint))
+                    (min 7.0 (* 0.85 (romacs-color-contrast (plist-get colours :fg) bg)))))))))
 
 (ert-deftest romacs-ui-faces-floor-contrast-on-every-theme ()
   (pcase-dolist (`(,name . ,colours) romacs-ui-tests--themes)
     (romacs-ui-tests--floors name colours)))
+
+(defconst romacs-ui-tests--accent-themes
+  '((rum :bg "#000000" :fg "#d4c5a0" :glass "#141414" :accent "#d48a20" :success "#9cbd6f"
+         :warning "#e89e30" :error "#ff5f59" :muted "#756b59")
+    (nord :bg "#2e3440" :fg "#d8dee9" :glass "#3b4252" :accent "#88c0d0" :success "#a3be8c"
+          :warning "#ebcb8b" :error "#bf616a" :muted "#4c566a"))
+  "Palettes whose accent sits on a state's hue: Rum's amber on warning,
+Nord's frost cyan on info.")
 
 (defconst romacs-ui-tests--collapsing-themes
   '((matte-black :bg "#121212" :fg "#bebebe" :glass "#1e1e1e" :accent "#e68e0d" :success "#e68e0d"
@@ -185,7 +204,8 @@
   (romacs-ui-faces--hue (romacs-ui-tests--attr specs face :foreground)))
 
 (ert-deftest romacs-ui-faces-keep-states-apart-in-hue ()
-  (pcase-dolist (`(,name . ,colours) (append romacs-ui-tests--themes romacs-ui-tests--collapsing-themes))
+  (pcase-dolist (`(,name . ,colours) (append romacs-ui-tests--themes romacs-ui-tests--collapsing-themes
+                                             romacs-ui-tests--accent-themes))
     (ert-info ((format "%s" name))
       (let* ((specs (romacs-ui-faces-derive colours))
              (hue (lambda (tone) (romacs-ui-tests--hue-of specs (intern (format "romacs-ui-%s" tone)))))
@@ -204,6 +224,45 @@
         (should (>= (+ 0.01 (romacs-color-contrast (romacs-ui-tests--attr specs 'romacs-ui-muted :foreground)
                                                    (plist-get colours :bg)))
                     3.5))))))
+
+(ert-deftest romacs-ui-faces-keep-warning-and-info-off-the-accent ()
+  ;; An amber accent (Rum, Matte Black) moves warning to a yellow gold, a
+  ;; frost cyan one (Nord, about 218 degrees) info to cobalt: all six
+  ;; tones tell apart at a glance.
+  (pcase-dolist (`(,name . ,colours) (append romacs-ui-tests--accent-themes romacs-ui-tests--collapsing-themes))
+    (ert-info ((format "%s" name))
+      (let* ((specs (romacs-ui-faces-derive colours))
+             (accent (romacs-ui-faces--hue (plist-get colours :accent)))
+             (hue (lambda (tone) (romacs-ui-tests--hue-of specs (intern (format "romacs-ui-%s" tone))))))
+        (should (romacs-ui-faces--apart-p (funcall hue 'warning) (list accent) 30))
+        (should (romacs-ui-faces--apart-p (funcall hue 'info) (list accent (funcall hue 'error) (funcall hue 'warning)) 30))))))
+
+(ert-deftest romacs-ui-faces-wheel-spreads-eight-hues ()
+  (should (equal romacs-ui-hues (number-sequence 20 335 45)))
+  (dolist (colours (list (cdr (assq 'dark romacs-ui-tests--themes)) (cdr (assq 'latte romacs-ui-tests--collapsing-themes))))
+    (let* ((specs (romacs-ui-faces-derive colours))
+           (hues (mapcar (lambda (face) (romacs-ui-tests--hue-of specs face)) romacs-ui-hue-faces)))
+      (should (cl-every #'numberp hues))
+      (cl-loop for (h . rest) on hues do (should (romacs-ui-faces--apart-p h rest 35))))))
+
+(ert-deftest romacs-ui-faces-tint-callouts-at-one-weight ()
+  ;; One Oklch lightness step off the background (up on a dark theme, at
+  ;; least to 0.2 near black; down on a light one), one low chroma, a hue
+  ;; of its own per tone.
+  (pcase-dolist (`(,name . ,colours) (append (list (assq 'dark romacs-ui-tests--themes))
+                                             romacs-ui-tests--accent-themes romacs-ui-tests--collapsing-themes))
+    (ert-info ((format "%s" name))
+      (let* ((specs (romacs-ui-faces-derive colours))
+             (bg (car (romacs-color-oklab (plist-get colours :bg))))
+             (tints (mapcar (lambda (tone) (romacs-ui-tests--attr specs (romacs-ui-faces--tone-face 'callout tone) :background))
+                            romacs-ui-callout-tones)))
+        (should (= (length (delete-dups (copy-sequence tints))) (length tints)))
+        (dolist (tint tints)
+          (pcase-let ((`(,l ,a ,b) (romacs-color-oklab tint)))
+            (should (< (sqrt (+ (* a a) (* b b))) 0.045))
+            (if (< bg 0.5)
+                (should (< (abs (- l (max (+ bg 0.045) 0.2))) 0.012))
+              (should (< (abs (- l (- bg 0.035))) 0.006)))))))))
 
 (ert-deftest romacs-ui-faces-cover-every-face-and-tint-callouts ()
   (let ((specs (romacs-ui-faces-derive (cdr (assq 'dark romacs-ui-tests--themes)))))

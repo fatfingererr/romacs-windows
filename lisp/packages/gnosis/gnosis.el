@@ -155,8 +155,11 @@ colour under Romacs, elsewhere a dim struck-through line.")
   "Face for gnosis directions.")
 
 (defface gnosis-face-correct
-  '((t :inherit (success bold)))
-  "Face for user choice.")
+  (if (featurep 'romacs)
+      '((t :inherit (romacs-ui-success bold)))
+    '((t :inherit (success bold))))
+  "Face for a correct answer: the theme's success green, kept apart from
+its accent and warning under Romacs (`romacs-ui-success').")
 
 (defface gnosis-face-cloze
   '((t :inherit (highlight italic)))
@@ -171,8 +174,11 @@ colour under Romacs, elsewhere a dim struck-through line.")
   "Face for unanswered clozes.")
 
 (defface gnosis-face-hint
-  '((t :inherit italic))
-  "Face for study hints (neutral italic, never colliding with `error').")
+  (if (featurep 'romacs)
+      '((t :inherit (romacs-ui-muted italic)))
+    '((t :inherit italic)))
+  "Face for study hints (neutral italic, never colliding with `error'):
+under Romacs the kit's muted text, legible at 4.5:1 (`romacs-ui-muted').")
 
 (defface gnosis-face-cloze-unanswered
   '((t :inherit underline))

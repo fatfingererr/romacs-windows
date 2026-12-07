@@ -127,21 +127,9 @@ pub(super) fn render_frame_content_overlays(
             let Some(child_entry) = render.compositor.child_frames.frames.get(&child_id) else {
                 continue;
             };
-            if child_entry.frame.font_catalog_generation != frame.font_catalog_generation {
-                tracing::debug!(
-                    frame_id = child_id,
-                    child_generation = child_entry.frame.font_catalog_generation.get(),
-                    root_generation = frame.font_catalog_generation.get(),
-                    "skipping retained child frame from a stale font catalog generation"
-                );
-                continue;
-            }
-            let (alpha, dy) = child_entry.drawn(sample);
-            if alpha <= 0.0 {
-                continue;
-            }
-            // A revealing frame rises into place with its clip.
-            let Some(clip_in_root) = child_entry.risen_clip(dy) else {
+            let Some((alpha, dy, clip_in_root)) = shown_child(child_entry, frame, sample) else {
+                // Out of view: its animations stop asking for frames.
+                render.compositor.text_animations.hide_child(&child_entry.frame);
                 continue;
             };
             // Its animations painted over a copy, never over the retained frame.
@@ -183,6 +171,28 @@ pub(super) fn render_frame_content_overlays(
         render.mark_dirty();
     }
     Ok(())
+}
+
+/// How ENTRY's frame is drawn over FRAME at SAMPLE: its alpha, its rise and
+/// its clip in the root; None when it is not drawn at all (from a stale font
+/// catalog generation, faded out, or clipped away).
+fn shown_child(
+    entry: &ChildFrameEntry,
+    frame: &romacs_display_protocol::frame_glyphs::FrameGlyphBuffer,
+    sample: romacs_display_protocol::frame_time::FrameSample,
+) -> Option<(f32, f32, romacs_display_protocol::RootSurfaceRect)> {
+    if entry.frame.font_catalog_generation != frame.font_catalog_generation {
+        tracing::debug!(
+            child_generation = entry.frame.font_catalog_generation.get(),
+            root_generation = frame.font_catalog_generation.get(),
+            "skipping retained child frame from a stale font catalog generation"
+        );
+        return None;
+    }
+    let (alpha, dy) = entry.drawn(sample);
+    // A revealing frame rises into place with its clip.
+    let clip = (alpha > 0.0).then(|| entry.risen_clip(dy)).flatten()?;
+    Some((alpha, dy, clip))
 }
 
 /// Draw PREPARED, ENTRY's frame (CHILD, frame ID of PARENT), its

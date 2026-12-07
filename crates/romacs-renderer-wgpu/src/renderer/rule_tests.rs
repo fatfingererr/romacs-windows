@@ -62,3 +62,27 @@ fn rules_stay_inside_their_clip_and_skip_empty_cells() {
     assert!(rule_rects(RuleStyle::Hairline, Rect::new(0.0, 0.0, 0.2, 20.0), None, 1.0).is_empty());
     assert!(rule_rects(RuleStyle::Hairline, Rect::new(0.0, 0.0, 40.0, 20.0), Some(Rect::new(0.0, 0.0, 40.0, 5.0)), 1.0).is_empty());
 }
+
+/// A rail is a crisp 3px bar down its cell's left edge, the cell's full
+/// height: rails in cells one under another meet with no notch between,
+/// at any scale, and stay inside their clip.
+#[test]
+fn rails_fill_their_rows_and_meet_across_lines() {
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        let rows: Vec<Rect> = [0.0, 1.0, 2.0].map(|k: f32| Rect::new(10.3, 100.4 + 19.3 * k, 8.0, 19.3)).to_vec();
+        let rails: Vec<Rect> = rows.iter().flat_map(|cell| rule_rects(RuleStyle::Rail, *cell, None, scale)).collect();
+        assert_eq!(rails.len(), 3, "scale {scale}");
+        assert!(crisp(&rails, scale), "scale {scale}: {rails:?}");
+        for (rail, cell) in rails.iter().zip(&rows) {
+            assert!((rail.width * scale - (3.0 * scale).round()).abs() < 1e-3, "3 logical px wide at {scale}");
+            assert!((rail.x - cell.x).abs() <= 0.5 / scale, "on the left edge at {scale}");
+        }
+        for pair in rails.windows(2) {
+            assert!((pair[0].bottom() - pair[1].y).abs() < 1e-3, "no notch at {scale}: {pair:?}");
+        }
+    }
+    let clip = Rect::new(0.0, 5.0, 40.0, 10.0);
+    let cut = rule_rects(RuleStyle::Rail, Rect::new(0.0, 0.0, 8.0, 20.0), Some(clip), 1.0);
+    assert_eq!(cut, vec![Rect::new(0.0, 5.0, 3.0, 10.0)]);
+    assert_eq!(rule_rects(RuleStyle::Rail, Rect::new(0.0, 0.0, 1.0, 20.0), None, 1.0), vec![Rect::new(0.0, 0.0, 1.0, 20.0)], "no wider than its cell");
+}

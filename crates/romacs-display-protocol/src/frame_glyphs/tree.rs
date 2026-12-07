@@ -59,4 +59,7 @@ pub enum RuleStyle {
     Accent,
     Double,
     Dashed,
+    /// A 3px vertical bar along the stretch's left edge, the row's full
+    /// height: rails on adjacent rows meet without a gap.
+    Rail,
 }

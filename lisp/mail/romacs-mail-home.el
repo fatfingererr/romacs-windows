@@ -105,11 +105,15 @@
                      'face 'romacs-mail-muted)))))
 
 (defun romacs-mail-home--format-count (count indexing-p)
-  "Format saved-search COUNT string, using a dim dash while INDEXING-P."
+  "Format saved-search COUNT string, using a dim dash while INDEXING-P.
+A count of mail waiting is in `romacs-mail-count'; nothing waiting (zero,
+a dash, a count still coming) is quiet, in `romacs-ui-muted'."
   (let ((txt (cond (indexing-p "–")
                    ((integerp count) (number-to-string count))
                    (t "..."))))
-    (propertize (format "%8s" txt) 'face 'romacs-mail-count)))
+    (propertize (format "%8s" txt) 'face (if (and (integerp count) (> count 0) (not indexing-p))
+                                            'romacs-mail-count
+                                          'romacs-ui-muted))))
 
 (defun romacs-mail-home--search-key (entry)
   "The keys that open saved search ENTRY here: the jump's, then its own."
@@ -178,14 +182,16 @@ Each tag is a chip and its count; RET on one searches `tag:TAG'."
   (concat (propertize title 'face 'romacs-mail-section) " " (romacs-ui-rule :align-to 'right) "\n"))
 
 (defun romacs-mail-home--insert-tags ()
-  "Insert the Tags section, marked so it is redrawn in place."
-  (let ((start (point))
-        (win (get-buffer-window (current-buffer))))
+  "Insert the Tags section, marked so it is redrawn in place: `...' while
+the index is built, a quiet `No tags' when none has a thread."
+  (let* ((start (point))
+         (win (get-buffer-window (current-buffer)))
+         (tags (romacs-mail-home--tags-section romacs-mail--tag-counts
+                                               (- (if win (window-body-width win) (frame-width)) 2))))
     (insert (romacs-mail-home--section "Tags")
-            (if romacs-mail--tag-counts
-                (romacs-mail-home--tags-section romacs-mail--tag-counts
-                                                (- (if win (window-body-width win) (frame-width)) 2))
-              (concat "  " (propertize "..." 'face 'romacs-mail-muted) "\n")))
+            (if (string-empty-p tags)
+                (concat "  " (propertize (if romacs-mail-home--indexing "..." "No tags") 'face 'romacs-ui-muted) "\n")
+              tags))
     (put-text-property start (point) 'romacs-mail-home-tags t)))
 
 (defun romacs-mail-home--update-tags ()
@@ -306,9 +312,8 @@ Preserves point on KEEP-QUERY when given, else starts on the first search."
       (insert "\n" (romacs-mail-home--section "Accounts"))
       (if accounts
           (dolist (acc accounts) (romacs-mail-home--insert-account-row acc))
-        (insert "  " (propertize "No accounts configured (use `romacs-mail-account')"
-                                 'face 'romacs-mail-muted)
-                "\n"))
+        (insert "  " (propertize "No accounts configured: add one with" 'face 'romacs-mail-muted)
+                " " (romacs-ui-chip "romacs-mail-account" :tone 'muted) "\n"))
       (insert "\n"
               (romacs-key-hints romacs-mail-home--hints 'romacs-mail-muted)
               "\n"))

@@ -9,7 +9,7 @@
 ;;
 ;;   `romacs-ui-mark-insert'        the Romacs R, glitching, fading or spinning
 ;;   `romacs-ui-rule-sweep-insert'  a rule a band of light runs along
-;;   `romacs-ui-beacon-insert'      a pulsing status dot
+;;   `romacs-ui-beacon-insert'      a status dot, pulsing while live, else still
 ;;   `romacs-ui-flash'              a one-shot wash over existing text
 ;;   `romacs-ui-floating-badge'     a glass card with a mark, a rule and text
 ;;
@@ -138,12 +138,15 @@ LOOPING.  `romacs-ui-rule-sweep-trigger' runs a one-shot one again.  Return ID."
   "Run sweep ID's band of light along its rule again, from the start."
   (romacs-ui-motion--bump id))
 
-(cl-defun romacs-ui-beacon-insert (id &key face)
+(cl-defun romacs-ui-beacon-insert (id &key face still)
   "Insert a `●' at point as animation ID, a dot pulsing in FACE
-\(`romacs-ui-beacon' by default).  Return ID."
+\(`romacs-ui-beacon' by default): a live state's.  STILL makes it the
+same GPU dot at rest, never pulsing, for a settled or idle state; it asks
+for no frames.  Return ID."
   (let ((face (romacs-ui-motion--face face 'romacs-ui-beacon)))
     (romacs-ui-motion-start id (romacs-ui-motion--insert-block id (propertize "●" 'face face)) 1 1
                             (lambda (epoch) (list 'beacon epoch face)))
+    (when still (romacs-animate-pause id))
     id))
 
 ;;;; Flash
@@ -175,11 +178,22 @@ so a cleanup bound to one flash never matches a later one.")
 
 (defun romacs-ui-motion--schedule-settle (id epoch seconds)
   "Forget flash ID of EPOCH in the current buffer after SECONDS, in place
-of the cleanup of the flash it replaced."
+of the cleanup of the flash it replaced; or when the buffer's major mode
+changes, which clears the timer and epoch this buffer keeps."
   (when (timerp romacs-ui-motion--flash-timer)
     (cancel-timer romacs-ui-motion--flash-timer))
+  (add-hook 'change-major-mode-hook #'romacs-ui-motion--forget-flash nil t)
   (setq romacs-ui-motion--flash-timer
         (run-at-time seconds nil #'romacs-ui-motion--settle id (current-buffer) epoch)))
+
+(defun romacs-ui-motion--forget-flash ()
+  "Cancel this buffer's flash cleanup and stop its flash, before a new
+major mode clears the locals that track them."
+  (when (timerp romacs-ui-motion--flash-timer)
+    (cancel-timer romacs-ui-motion--flash-timer))
+  (setq romacs-ui-motion--flash-timer nil)
+  (let ((id (list 'romacs-ui-flash (current-buffer))))
+    (when (romacs-animate-buffer id) (romacs-ui-motion-stop id))))
 
 (cl-defun romacs-ui-flash (start end &key face (duration-ms 240))
   "Wash the text from START to END in FACE (`romacs-ui-flash') once, over

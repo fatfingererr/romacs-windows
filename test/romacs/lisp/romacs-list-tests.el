@@ -87,11 +87,12 @@ level, that colour's alone."
     (romacs-list-tests--with nil
       (setq-local romacs-list-empty-mark 'romacs-list-tests-mark)
       (funcall romacs-list-redraw-function)
-      (should (equal (cadr (romacs-list-tests--lines)) " R⠀ No fruit."))
+      ;; A blank line of room under the banner, then the mark and the text.
+      (should (equal (seq-take (cdr (romacs-list-tests--lines)) 2) '("" " R⠀ No fruit.")))
       ;; A second line of empty text starts where the first's text does.
       (setq-local romacs-list-empty-function (lambda () "No fruit.\nPick some."))
       (funcall romacs-list-redraw-function)
-      (should (equal (seq-take (cdr (romacs-list-tests--lines)) 2) '(" R⠀ No fruit." "    Pick some.")))
+      (should (equal (seq-take (cddr (romacs-list-tests--lines)) 2) '(" R⠀ No fruit." "    Pick some.")))
       (should (eq (romacs-animate-buffer 'romacs-list-tests-mark) (current-buffer)))
       (romacs-animate-stop 'romacs-list-tests-mark))))
 

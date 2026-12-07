@@ -92,6 +92,59 @@ rule is the kit's hairline."
       (search-forward "* [ ] headline")
       (should-not (equal (get-text-property (match-beginning 0) 'display) "")))))
 
+(ert-deftest romacs-org-modern-colours-boxes-folds-alike-and-hides-the-title-keyword ()
+  "A checked box is in the kit's success colour, an open one in the
+text's own; one filled triangle folds every level; `#+title:' hides; and
+each goes when the mode lets the buffer go."
+  (romacs-org-modern-tests--with-mode t
+    (romacs-org-modern-tests--in-org
+      (font-lock-ensure)
+      (let ((face-at (lambda (text)
+                       (goto-char (point-min))
+                       (search-forward text)
+                       (ensure-list (get-text-property 0 'face (get-text-property (match-beginning 0) 'display))))))
+        (should (memq 'romacs-org-modern-checkbox-done (funcall face-at "[X]")))
+        (should (memq 'romacs-org-modern-checkbox (funcall face-at "[ ]"))))
+      (should (equal org-modern-fold-stars '(("▶" . "▼"))))
+      (should (equal org-hidden-keywords '(title)))
+      (goto-char (point-min))
+      (search-forward "title:")
+      (should (get-text-property (match-beginning 0) 'invisible))
+      (should (get-text-property (1- (point)) 'invisible))
+      (romacs-org-modern-mode -1)
+      (should-not (local-variable-p 'org-modern-fold-stars))
+      (should-not (local-variable-p 'org-hidden-keywords)))))
+
+(ert-deftest romacs-org-modern-leaves-a-box-it-does-not-style-and-its-bullet ()
+  "Styling only checked boxes, an open box keeps its bullet (S8)."
+  (romacs-org-modern-tests--with-mode t
+    (let ((org-modern-checkbox '((?X . "☑"))))
+      (romacs-org-modern-tests--in-org
+        (font-lock-ensure)
+        (goto-char (point-min))
+        (search-forward "- [X] done")
+        (should (equal (get-text-property (match-beginning 0) 'display) ""))
+        (search-forward "- [ ] open")
+        (should (equal (get-text-property (match-beginning 0) 'display) "–"))
+        (should-not (get-text-property (+ 2 (match-beginning 0)) 'display))))))
+
+(ert-deftest romacs-org-modern-keeps-a-users-own-option ()
+  (romacs-org-modern-tests--with-mode t
+    (let ((org-modern-fold-stars '(("+" . "-"))))
+      (romacs-org-modern-tests--in-org
+        (should-not (local-variable-p 'org-modern-fold-stars))))))
+
+(ert-deftest romacs-org-modern-title-is-sized-above-level-one ()
+  ;; The typography draws the title (heading 0) at 1.15 and level 1 at
+  ;; 1.35; a styled buffer lifts its title past that, and lets it go.
+  (should (> (* 1.15 romacs-org-modern-title-height) 1.35))
+  (romacs-org-modern-tests--with-mode t
+    (romacs-org-modern-tests--in-org
+      (should (member (list :height romacs-org-modern-title-height)
+                      (cdr (assq 'org-document-title face-remapping-alist))))
+      (romacs-org-modern-mode -1)
+      (should-not (cdr (assq 'org-document-title face-remapping-alist))))))
+
 (ert-deftest romacs-org-modern-mode-off-leaves-org-plain ()
   "Off, a new Org buffer has no `org-modern-mode', and an open one it styled loses it."
   (romacs-org-modern-tests--with-mode nil

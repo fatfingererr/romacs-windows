@@ -284,12 +284,12 @@ else the working thread."
   (concat " " (string-replace "\n" "\n " text)))
 
 (defun romacs-list--insert-empty ()
-  "Insert the text shown when there is no row, after the list's mark
-when it has one (`romacs-list-empty-mark'); its lines after the first
-start where the first's text does."
+  "Insert the text shown when there is no row, after a blank line and the
+list's mark when it has one (`romacs-list-empty-mark'); its lines after
+the first start where the first's text does."
   (when romacs-list-empty-mark
     (require 'romacs-ui-motion)
-    (insert " ")
+    (insert "\n ")
     (romacs-ui-mark-insert romacs-list-empty-mark :cols 2 :rows 1)
     (insert " "))
   (let ((indent (concat "\n" (make-string (current-column) ?\s))))

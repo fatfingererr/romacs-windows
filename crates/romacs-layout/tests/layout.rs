@@ -668,6 +668,29 @@ fn tree_connector_spans_full_settled_row_height() {
     assert_eq!((sy, sh), (-24.0, row2_y));
 }
 
+/// A callout's rail, a `(space :width 1 :rule rail)` on each of its lines,
+/// is a stretch the row's full height: one line's rail ends where the
+/// next one's starts, so the GPU draws one bar with no notch between.
+#[test]
+fn rails_on_adjacent_lines_meet_without_a_gap() {
+    use romacs_display_protocol::frame_glyphs::RuleStyle as Drawn;
+    use romacs_layout_input::{RuleStyle, Stretch, StretchWidth};
+    let mut s = scene();
+    s.text = TextSlice { utf8: " a\n b\n c\n".into(), face_runs: vec![FaceRun { bytes: 0..9, face: FaceHandle(0) }], extends: vec![], raw: vec![] };
+    let rail = |byte| Stretch { byte, width: StretchWidth::Width { width: 1, zero_ok: false }, tree: None, rule: Some(RuleStyle::Rail) };
+    s.stretches = vec![rail(0), rail(3), rail(6)];
+    let frame = romacs_layout::layout(&s, 1).unwrap();
+    let rails: Vec<(f32, f32, f32)> = frame.glyphs.iter().filter_map(|g| match g {
+        FrameGlyph::Stretch { x, y, height, rule: Some(Drawn::Rail), .. } => Some((*x, *y, *height)),
+        _ => None,
+    }).collect();
+    assert_eq!(rails.len(), 3, "{rails:?}");
+    for pair in rails.windows(2) {
+        assert_eq!(pair[0].0, pair[1].0, "one column: {rails:?}");
+        assert!((pair[0].1 + pair[0].2 - pair[1].1).abs() < 1e-3, "no gap between rows: {rails:?}");
+    }
+}
+
 /// A ruled `(space ...)`'s stretch carries its rule onto the frame's
 /// glyph, laid out as wide as any other stretch.
 #[test]

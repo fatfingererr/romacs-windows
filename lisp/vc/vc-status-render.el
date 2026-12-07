@@ -26,7 +26,7 @@
 
 ;;;; Faces
 
-(defface vc-status-label '((t :inherit shadow))
+(defface vc-status-label '((t :inherit romacs-ui-kv-label))
   "A header block label such as Head, Upstream, Tag or Worktree.")
 
 (defface vc-status-banner '((t :inherit (bold warning)))
@@ -77,7 +77,7 @@
 (defface vc-status-author '((t :inherit romacs-ui-muted))
   "A commit author in a status commit row.")
 
-(defface vc-status-age '((t :inherit shadow))
+(defface vc-status-age '((t :inherit romacs-ui-muted))
   "A commit or stash age in a status row.")
 
 (defface vc-status-stash '((t :inherit font-lock-type-face))

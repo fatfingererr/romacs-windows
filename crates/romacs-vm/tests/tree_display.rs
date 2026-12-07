@@ -84,6 +84,7 @@ fn a_ruled_space_is_a_stretch_carrying_its_rule() {
               (propertize " " 'display '(space :width 2 :rule t)) "c"
               (propertize " " 'display '(space :width 2 :rule dashed))
               (propertize " " 'display '(space :width 2 :rule accent))
+              (propertize " " 'display '(space :width 1 :rule rail))
               (propertize " " 'display '(space :width 2 :rule bogus))
               (propertize " " 'display '(space :width 2)) "\n"))"#).unwrap();
     let (_, stretches) = stretches(&mut vm);
@@ -95,6 +96,7 @@ fn a_ruled_space_is_a_stretch_carrying_its_rule() {
         (cols(2), Some(RuleStyle::Hairline)),
         (cols(2), Some(RuleStyle::Dashed)),
         (cols(2), Some(RuleStyle::Accent)),
+        (cols(1), Some(RuleStyle::Rail)),
         (cols(2), None),
         (cols(2), None),
     ]);

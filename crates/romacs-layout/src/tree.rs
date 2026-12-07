@@ -19,6 +19,7 @@ pub(crate) fn rule(rule: SnapshotRule) -> RuleStyle {
         SnapshotRule::Accent => RuleStyle::Accent,
         SnapshotRule::Double => RuleStyle::Double,
         SnapshotRule::Dashed => RuleStyle::Dashed,
+        SnapshotRule::Rail => RuleStyle::Rail,
     }
 }
 

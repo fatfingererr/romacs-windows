@@ -65,6 +65,28 @@ fn a_sweep_lights_its_rule_then_settles_to_the_rule_alone() {
     assert!(moving.rects.iter().all(|(r, _)| r.x >= 10.0 && r.right() <= 50.0));
 }
 
+/// A looping sweep (`Loading`) is a comet always on its track: lit at every
+/// moment of its cycle, its brightest light ahead of its middle, a tail
+/// fading behind it.
+#[test]
+fn a_looping_sweep_is_a_comet_that_never_rests() {
+    use romacs_display_protocol::text_animation::LOOP_CYCLE;
+    let kind = TextAnimationKind::RuleSweep { epoch: 1, colour: C, accent: A, looping: true };
+    let wide = |moved| MotionOverlay { rect: Rect::new(0.0, 0.0, 400.0, 16.0), ..overlay(kind.clone(), moved, false) };
+    for k in 1..13 {
+        let paint = overlay_paint(&wide(f64::from(k) * LOOP_CYCLE / 13.0), (0.0, 0.0), 1.0);
+        assert!(paint.rects.len() > 1, "lit at step {k}");
+    }
+    let mid = overlay_paint(&wide(LOOP_CYCLE / 2.0), (0.0, 0.0), 1.0);
+    let light = &mid.rects[1..];
+    let (brightest, _) = light.iter().max_by(|a, b| a.1.a.total_cmp(&b.1.a)).unwrap();
+    let centre = f32::midpoint(light[0].0.x, light[light.len() - 1].0.right());
+    assert!(brightest.x > centre, "a head ahead of its middle: {brightest:?} past {centre}");
+    let behind: f32 = light.iter().filter(|(r, _)| r.x < brightest.x).map(|(_, c)| c.a).sum();
+    let ahead: f32 = light.iter().filter(|(r, _)| r.x > brightest.x).map(|(_, c)| c.a).sum();
+    assert!(behind > 2.0 * ahead, "a long tail behind it, a crisp front: {behind} / {ahead}");
+}
+
 #[test]
 fn a_flash_fades_to_nothing_and_a_still_beacon_is_one_dot() {
     let flash = TextAnimationKind::Flash { epoch: 1, colour: C, duration_ms: 240 };

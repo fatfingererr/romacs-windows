@@ -23,7 +23,12 @@
 ;;
 ;; org-modern's horizontal rules are crisp GPU hairlines in
 ;; `romacs-ui-rule''s colour, and its tags are the kit's chips at body
-;; height (lisp/ui/romacs-ui-faces.el).
+;; height (lisp/ui/romacs-ui-faces.el).  In a buffer it styles, a checked
+;; box is in the kit's success colour and an open one in the text's own,
+;; never its heading's; every level folds behind one filled triangle; and
+;; `#+title:' hides, leaving the title, sized above level 1 there
+;; (`romacs-org-modern-title-height').  Each option only while the user
+;; keeps its standard value (`romacs-org-modern--option-values').
 ;;
 ;; `romacs-defaults-mode' turns it on (`romacs-defaults-settings');
 ;; `(romacs-org-modern-mode -1)' in the init, or Customize, turns it off.
@@ -42,7 +47,18 @@
 (defvar org-agenda-pending-undo-list)
 (defvar org-agenda-columns-active)
 (declare-function org-agenda-redo "org-agenda" (&optional all))
+(defvar org-modern--checkbox-cache)
 (require 'romacs-ui-faces)
+(require 'face-remap)
+
+(defcustom romacs-org-modern-title-height 1.4
+  "How much larger than its theme makes it a styled buffer's title is
+drawn (`org-document-title'): above the first heading level."
+  :type 'number
+  :group 'org-modern)
+
+(defvar-local romacs-org-modern--title-remap nil
+  "The remap that sizes this buffer's title, while the mode styles it.")
 
 (defvar-local romacs-org-modern--owned nil
   "Non-nil when `romacs-org-modern-mode' started this buffer's org-modern styling.")
@@ -58,18 +74,62 @@ both following every theme."
 
 (with-eval-after-load 'org-modern (romacs-org-modern--faces))
 
+(defface romacs-org-modern-checkbox '((t :inherit romacs-ui-section-heading :weight normal))
+  "An open or partly checked box: the text's own colour, not its heading's.")
+
+(defface romacs-org-modern-checkbox-done '((t :inherit romacs-ui-success))
+  "A checked box, in the kit's success colour.")
+
 ;;;; Org buffers
+
+(defconst romacs-org-modern--option-values
+  '((org-modern-fold-stars . (("▶" . "▼")))
+    (org-hidden-keywords . (title)))
+  "What the mode gives a buffer it styles, (OPTION . VALUE), each only
+while the user keeps OPTION's standard value: one filled fold triangle at
+every level, its heading's colour and size telling levels apart, and
+`#+title:' hidden before the title.")
+
+(defun romacs-org-modern--options (on)
+  "Give this buffer `romacs-org-modern--option-values' and its title's size
+\=(`romacs-org-modern-title-height') when ON, else take them back."
+  (when romacs-org-modern--title-remap
+    (face-remap-remove-relative (prog1 romacs-org-modern--title-remap (setq romacs-org-modern--title-remap nil))))
+  (when on
+    (require 'org-modern)
+    (setq romacs-org-modern--title-remap
+          (face-remap-add-relative 'org-document-title :height romacs-org-modern-title-height)))
+  (pcase-dolist (`(,option . ,value) romacs-org-modern--option-values)
+    (cond ((not on) (kill-local-variable option))
+          ((and (boundp option) (get option 'standard-value)
+                (equal (default-value option) (eval (car (get option 'standard-value)) t)))
+           (set (make-local-variable option) value)))))
+
+(defun romacs-org-modern--checkbox-faces ()
+  "Colour this buffer's styled boxes: checked in `romacs-org-modern-checkbox-done',
+others in `romacs-org-modern-checkbox', over their own faces."
+  (setq-local org-modern--checkbox-cache
+              (mapcar (pcase-lambda (`(,char . ,box))
+                        (let ((box (copy-sequence box)))
+                          (add-face-text-property 0 (length box) (if (eq char ?X) 'romacs-org-modern-checkbox-done
+                                                                   'romacs-org-modern-checkbox)
+                                                  nil box)
+                          (cons char box)))
+                      org-modern--checkbox-cache)))
 
 (defun romacs-org-modern--maybe-enable ()
   "Turn `org-modern-mode' on in this Org buffer, as owned, unless it is on."
   (unless (bound-and-true-p org-modern-mode)
+    (romacs-org-modern--options t)
     (org-modern-mode 1)
+    (romacs-org-modern--checkbox-faces)
     (setq romacs-org-modern--owned t)))
 
 (defun romacs-org-modern--disown ()
   "Give up this buffer once `org-modern-mode' is off in it.
 Turned on again, by hand, it is the user's."
   (unless org-modern-mode
+    (when romacs-org-modern--owned (romacs-org-modern--options nil))
     (setq romacs-org-modern--owned nil)))
 
 ;;;; Agendas
@@ -112,6 +172,7 @@ asked for it.  One that cannot be rebuilt (its files gone, say) only warns."
       (cond (on (romacs-org-modern--maybe-enable))
             (romacs-org-modern--owned
              (setq romacs-org-modern--owned nil)
+             (romacs-org-modern--options nil)
              (org-modern-mode -1)))))
   (dolist (buffer (romacs-org-modern--buffers 'org-agenda-mode))
     (with-current-buffer buffer

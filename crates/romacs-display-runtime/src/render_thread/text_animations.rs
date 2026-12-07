@@ -226,6 +226,17 @@ impl TextAnimations {
         Some(painted)
     }
 
+    /// CHILD, a child frame, is not drawn this frame (clipped away, faded
+    /// out or stale): the overlaid animations of the windows it shows are
+    /// out of view, and ask for no frames until a frame shows them again.
+    pub(crate) fn hide_child(&mut self, child: &FrameGlyphBuffer) {
+        for running in self.running.values_mut() {
+            if running.animation.kind.overlaid() && shows_window(child, running.animation.window) {
+                running.report(Drawn::Hidden);
+            }
+        }
+    }
+
     fn paint_over(&mut self, frame: &mut FrameGlyphBuffer, root: bool) {
         let (dynamic, halted) = (self.dynamic, self.halted());
         let mut changed = false;

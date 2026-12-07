@@ -22,6 +22,8 @@ use romacs_display_protocol::{Color, Rect};
 /// it is drawn in.
 const SWEEP_SPAN: f32 = 0.28;
 const SWEEP_SLICES: u16 = 24;
+/// Where a comet's head is along its light, from -0.5 to 0.5.
+const COMET_HEAD: f32 = 0.3;
 /// A flash's corner radius, in logical pixels.
 const FLASH_RADIUS: f32 = 4.0;
 /// The beacon's dot, in logical pixels (no wider than its block), and its
@@ -96,26 +98,35 @@ fn mark_paint(block: Rect, sample: MarkSample, colour: [u8; 3], accent: [u8; 3])
     OverlayPaint { mark: vertices, mask: Some((mark.width as u32, mark.height as u32)), ..Default::default() }
 }
 
+/// The light's strength at slice K of the sweep: a soft glow about its
+/// centre, or, for a COMET (a looping sweep), a bright head with a long
+/// tail fading behind it.
+fn glow(k: u16, comet: bool) -> f32 {
+    let x = (f32::from(k) + 0.5) / f32::from(SWEEP_SLICES) - 0.5;
+    let spread = match (comet, x > COMET_HEAD) {
+        (false, _) => 4.0 * x,
+        (true, true) => 14.0 * (x - COMET_HEAD),
+        (true, false) => 3.0 * (x - COMET_HEAD),
+    };
+    (-0.5 * spread * spread).exp()
+}
+
 /// A hairline along the first row of BLOCK (each row ROW device pixels
 /// tall) in COLOUR, with a light in ACCENT whose centre is HEAD of the way
-/// along it.
-fn sweep_paint(block: Rect, row: f32, scale: f32, (colour, accent): ([u8; 3], [u8; 3]), head: Option<f32>) -> OverlayPaint {
+/// along it, a comet's for a looping sweep (LOOPING).
+fn sweep_paint(block: Rect, row: f32, scale: f32, (colour, accent): ([u8; 3], [u8; 3]), (head, looping): (Option<f32>, bool)) -> OverlayPaint {
     let thick = scale.round().max(1.0);
     let y = (block.y + row.min(block.height) / 2.0).floor();
     let mut rects = vec![(Rect::new(block.x, y, block.width, thick), linear(colour, 1.0))];
     if let Some(head) = head {
         let span = (block.width * SWEEP_SPAN).max(1.0);
-        let slices = f32::from(SWEEP_SLICES);
-        let slice = span / slices;
+        let slice = span / f32::from(SWEEP_SLICES);
         let centre = block.x + head * block.width;
         for k in 0..SWEEP_SLICES {
-            let x0 = (centre - span / 2.0 + f32::from(k) * slice).round();
-            let x1 = (centre - span / 2.0 + f32::from(k + 1) * slice).round();
-            let (x0, x1) = (x0.max(block.x), x1.min(block.right()));
-            let from_centre = ((f32::from(k) + 0.5) / slices - 0.5) * 4.0;
-            let strength = (-0.5 * from_centre * from_centre).exp();
+            let x0 = (centre - span / 2.0 + f32::from(k) * slice).round().max(block.x);
+            let x1 = (centre - span / 2.0 + f32::from(k + 1) * slice).round().min(block.right());
             if x1 > x0 {
-                rects.push((Rect::new(x0, y - thick, x1 - x0, 3.0 * thick), linear(accent, strength)));
+                rects.push((Rect::new(x0, y - thick, x1 - x0, 3.0 * thick), linear(accent, glow(k, looping))));
             }
         }
     }
@@ -158,7 +169,7 @@ pub(super) fn overlay_paint(overlay: &MotionOverlay, offset: (f32, f32), scale: 
         }
         TextAnimationKind::RuleSweep { colour, accent, looping, .. } => {
             let head = (!still).then(|| sweep_head(moved, looping)).flatten();
-            sweep_paint(block, overlay.row_height * scale, scale, (colour, accent), head)
+            sweep_paint(block, overlay.row_height * scale, scale, (colour, accent), (head, looping))
         }
         TextAnimationKind::Flash { colour, duration_ms, .. } => {
             flash_paint(block, scale, colour, if still { 0.0 } else { flash_alpha(moved, duration_ms) })

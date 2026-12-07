@@ -75,11 +75,12 @@
                    (concat "  " (romacs-ui-showcase--muted use)))))))
 
 (defun romacs-ui-showcase--beacons ()
-  "Insert a line of status beacons, one per state."
+  "Insert a line of status beacons, one per state: the live ones pulse,
+the settled ones are still dots."
   (insert "    ")
-  (pcase-dolist (`(,label . ,face) '(("Running" . romacs-ui-beacon) ("Waiting" . romacs-ui-warning)
-                                      ("Failed" . romacs-ui-error) ("Idle" . romacs-ui-muted)))
-    (romacs-ui-beacon-insert (list 'romacs-ui-showcase-beacon label) :face face)
+  (pcase-dolist (`(,label ,face ,still) '(("Running" romacs-ui-beacon) ("Waiting" romacs-ui-warning)
+                                           ("Failed" romacs-ui-error t) ("Idle" romacs-ui-muted t)))
+    (romacs-ui-beacon-insert (list 'romacs-ui-showcase-beacon label) :face face :still still)
     (insert " " label "    "))
   (insert "\n"))
 
@@ -88,19 +89,17 @@
   (romacs-ui-showcase--marks)
   (insert "\n")
   (romacs-ui-showcase--beacons)
-  (insert "    " (romacs-ui-showcase--muted "Loading "))
+  (insert "\n    " (romacs-ui-showcase--muted "Loading "))
   (romacs-ui-rule-sweep-insert 'romacs-ui-showcase-loading :looping t :cols 40)
   (insert "\n    " (romacs-ui-showcase--muted "Refresh "))
   (romacs-ui-rule-sweep-insert 'romacs-ui-showcase-sweep :cols 40)
-  (insert "   " (romacs-key-hint "\\[romacs-ui-showcase-flash] flashes the line at point once" 'romacs-ui-rule-label)
-          "\n"))
+  (insert "\n"))
 
 (defun romacs-ui-showcase--rules ()
-  "Insert the Rules section's body: every style, labelled, and plain."
+  "Insert the Rules section's body: every style, labelled, then an inset one."
   (pcase-dolist (`(,style . ,meta) '((hairline . "1px") (accent . "accent") (double . "2 × 1px") (dashed . "dashes")))
     (insert (romacs-ui-rule :label (capitalize (symbol-name style)) :meta meta :style style) "\n"))
-  (insert (romacs-ui-rule) "\n\n"
-          "    " (romacs-ui-showcase--muted "Inset ") (romacs-ui-rule :width 32) "\n"))
+  (insert "\n    " (romacs-ui-rule :label "Inset" :meta "40 columns" :width 40) "\n"))
 
 (defun romacs-ui-showcase--badges ()
   "Insert the Pills and chips section's body, the hue wheel and an overflow."
@@ -111,8 +110,8 @@
                               romacs-ui-tones " ")
             "\n    " (mapconcat (lambda (tone) (romacs-ui-chip (symbol-name tone) :tone tone))
                                   romacs-ui-tones " ")
-            "\n    " (mapconcat (lambda (name) (propertize (concat "● " name) 'face (romacs-ui-hue-face name)))
-                                  '("ada" "grace" "alan" "barbara" "dennis" "edsger" "margaret" "ken") "  ")
+            "\n\n    " (mapconcat (lambda (i) (propertize (format "● hue %d" i) 'face (aref romacs-ui-hue-faces i)))
+                                  (number-sequence 0 (1- (length romacs-ui-hue-faces))) "  ")
             "\n\n    " (romacs-ui-showcase--muted "Fitted to 36 columns  ")
             (romacs-ui-fit-chips (mapcar (lambda (ref) (concat (romacs-ui-chip ref :tone 'accent :icon 'vc-branch) " "))
                                          '("main" "beta" "feat/ui-kit" "v0.1.1" "origin/main" "review"))
@@ -129,7 +128,7 @@
                                        "  Shared romacs-ui kit"))
                   (cons "Upstream" (concat (romacs-ui-pill "origin/beta" :tone 'info) "  "
                                            (romacs-ui-showcase--muted "↑2 ↓0")))
-                  (cons "Tag" (romacs-ui-chip "v0.1.1" :tone 'muted :icon 'tag))
+                  (cons "Tag" (romacs-ui-pill "v0.1.1" :tone 'muted :icon 'tag))
                   (cons "Review" (romacs-ui-pill "approved" :tone 'success :icon 'check))))
             "\n" t)
            "")))
@@ -144,7 +143,7 @@
 
 (defconst romacs-ui-showcase--sections
   '(("Motion" vc-agent romacs-ui-showcase--motion "mark · beacon · sweep · flash")
-    ("Rules" narrow romacs-ui-showcase--rules "4 styles")
+    ("Rules" narrow romacs-ui-showcase--rules "5 styles")
     ("Pills and chips" tag romacs-ui-showcase--badges "6 tones · 8 hues")
     ("Key-value" commit romacs-ui-showcase--kv nil)
     ("Callouts" note romacs-ui-showcase--callouts "4 tones"))
@@ -166,7 +165,6 @@ function of whether it is open."
     (dolist (section romacs-ui-showcase--sections)
       (romacs-sections-insert (romacs-ui-showcase--heading section)
                               :body (lambda () (funcall (nth 2 section)) (insert "\n"))))
-    (insert (romacs-ui-rule) "\n")
     (goto-char (point-min))))
 
 ;;;; Commands

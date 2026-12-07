@@ -60,15 +60,21 @@ fn one_shot_kinds_settle_and_ask_for_no_more_frames() {
 }
 
 #[test]
-fn a_sweep_crosses_the_rule_left_to_right_and_loops_calmly() {
+fn a_sweep_crosses_the_rule_left_to_right_and_loops_without_rest() {
     let heads: Vec<f32> = (0..13).filter_map(|k| sweep_head(f64::from(k) * 0.05, false)).collect();
     assert!(heads.len() >= 12);
     assert!(heads.windows(2).all(|w| w[1] >= w[0]), "left to right: {heads:?}");
     assert!(heads[0] < 0.0 && *heads.last().unwrap() > 0.9);
-    // A loop's sweep, then a rest, then the next.
-    assert!(sweep_head(0.6, true).is_some());
-    assert_eq!(sweep_head(1.5, true), None);
-    assert_eq!(sweep_head(LOOP_CYCLE + 0.6, true), sweep_head(0.6, true));
+    // A loop never rests: its light is always on the track, at one pace,
+    // and enters again as it leaves.
+    let step = |t: f64| sweep_head(t + 0.05, true).unwrap() - sweep_head(t, true).unwrap();
+    for k in 0..24 {
+        let t = f64::from(k) * 0.05;
+        assert!(sweep_head(t, true).is_some(), "lit at {t}");
+        if t + 0.05 < LOOP_CYCLE { assert!((step(t) - step(0.0)).abs() < 1e-4, "steady at {t}"); }
+    }
+    assert!((sweep_head(LOOP_CYCLE - 1e-6, true).unwrap() - 1.2).abs() < 1e-3);
+    assert!((sweep_head(LOOP_CYCLE, true).unwrap() + 0.2).abs() < 1e-6);
 }
 
 #[test]
@@ -140,6 +146,29 @@ fn a_block_is_as_wide_as_its_own_windows_cells() {
     assert_eq!(at(2, 2, 2).anchored_block(&frame).map(|b| b.0), Some(Rect::new(224.0, 100.0, 24.0, 16.0)), "window 2: 12 px cells");
     // Past its row's last glyph, a column is one of its anchor's cells.
     assert_eq!(at(2, 4, 3).anchored_block(&frame).map(|b| b.0.width), Some(48.0));
+}
+
+/// A flash over `a\tbcdefgh`: Lisp counts the tab as the columns it
+/// spans (to column 8), the row lays it as one stretch, and the block ends
+/// at `h`'s right edge, not 6 cells past it.
+#[test]
+fn a_block_over_a_tab_ends_where_its_last_character_does() {
+    let mut frame = FrameGlyphBuffer::new();
+    frame.char_width = 8.0;
+    frame.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::Text, None);
+    frame.add_char_on_row('a', (0.0, 100.0, 3), (8.0, 16.0, 12.0), FaceId::new(0), BoxVerticalEdges::Both);
+    if let Some(FrameGlyph::Char { byte, .. }) = frame.glyphs.last_mut() { *byte = Some(0); }
+    frame.add_stretch(8.0, 100.0, 56.0, 16.0, crate::Color::new(0.0, 0.0, 0.0, 1.0), FaceId::new(0), false);
+    for (c, ch) in (0u16..).zip("bcdefgh".chars()) {
+        frame.add_char_on_row(ch, (64.0 + f32::from(c) * 8.0, 100.0, 3), (8.0, 16.0, 12.0), FaceId::new(0), BoxVerticalEdges::Both);
+    }
+    let at = |cols: u32| TextAnimation { rise: Some((100.0, 16.0)), row_byte: Some(0), ..animation(flash(240), cols, 1) };
+    // `a', the tab's 7 columns, `bcdefgh': 15 columns, 120 px.
+    assert_eq!(at(15).anchored_block(&frame).map(|b| b.0), Some(Rect::new(0.0, 100.0, 120.0, 16.0)));
+    // A block ending inside the tab ends inside its stretch.
+    assert_eq!(at(4).anchored_block(&frame).map(|b| b.0.width), Some(32.0));
+    // Past the row's end, a column is a cell more.
+    assert_eq!(at(17).anchored_block(&frame).map(|b| b.0.width), Some(136.0));
 }
 
 #[test]
