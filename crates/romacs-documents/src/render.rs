@@ -1,21 +1,27 @@
-//! Rendering a page to opaque RGBA at a requested width.
+//! Rendering a page, or an area of it, to opaque RGBA at a requested width.
 
 use mupdf::{Colorspace, Device, Matrix, Page, Pixmap};
 
-use crate::{Error, Pixels};
+use crate::geometry::{clip, from_rect};
+use crate::oklab::Inverter;
+use crate::{Error, Pixels, Rect};
 
-/// Renders on white at the requested width, fitting both edges to the limit when given.
-pub(crate) fn render(page: &Page, width: u32, max_edge: Option<u32>, invert: bool) -> Result<Pixels, Error> {
-    let bounds = page.bounds()?;
-    let (width, height) = pixel_size(width, max_edge, bounds.width(), bounds.height())?;
-    let (w, h) = (to_i32(width)?, to_i32(height)?);
-    let mut pixmap = Pixmap::new_with_w_h(&Colorspace::device_rgb(), w, h, false)?;
+/// Renders `crop` of the page (all of it when None) on white at the
+/// requested width, fitting both edges to the limit when given.
+pub(crate) fn render(
+    page: &Page,
+    crop: Option<Rect>,
+    width: u32,
+    max_edge: Option<u32>,
+    invert: bool,
+) -> Result<Pixels, Error> {
+    let area = drawn_area(from_rect(page.bounds()?), crop)?;
+    let (area_width, area_height) = (area[2] - area[0], area[3] - area[1]);
+    let (width, height) = pixel_size(width, max_edge, area_width, area_height)?;
+    let mut pixmap = Pixmap::new_with_w_h(&Colorspace::device_rgb(), to_i32(width)?, to_i32(height)?, false)?;
     pixmap.clear_with(255)?;
-    let mut ctm = Matrix::new_translate(-bounds.x0, -bounds.y0);
-    ctm.concat(Matrix::new_scale(
-        scale(width, bounds.width()),
-        scale(height, bounds.height()),
-    ));
+    let mut ctm = Matrix::new_translate(-area[0], -area[1]);
+    ctm.concat(Matrix::new_scale(scale(width, area_width), scale(height, area_height)));
     draw(page, &pixmap, &ctm)?;
     let layout = Layout {
         width: width as usize,
@@ -23,11 +29,15 @@ pub(crate) fn render(page: &Page, width: u32, max_edge: Option<u32>, invert: boo
         stride: usize::try_from(pixmap.stride()).unwrap_or(0),
         components: usize::from(pixmap.n()),
     };
-    Ok(Pixels {
-        width,
-        height,
-        rgba: to_rgba(pixmap.samples(), layout, invert)?,
-    })
+    Ok(Pixels { width, height, rgba: to_rgba(pixmap.samples(), layout, invert)?, area })
+}
+
+/// The area of a page with `bounds` a render draws: `crop` within it, or all.
+fn drawn_area(bounds: Rect, crop: Option<Rect>) -> Result<Rect, Error> {
+    match crop {
+        None => Ok(bounds),
+        Some(rect) => clip(rect, bounds).ok_or(Error::EmptyRender),
+    }
 }
 
 /// Runs the page into `pixmap`; the device closes when it drops, here.
@@ -79,7 +89,8 @@ pub(crate) struct Layout {
     pub(crate) components: usize,
 }
 
-/// Packs RGB(A) samples, rows `stride` bytes apart, into opaque RGBA8.
+/// Packs RGB(A) samples, rows `stride` bytes apart, into opaque RGBA8,
+/// inverting each pixel's lightness when `invert`.
 pub(crate) fn to_rgba(samples: &[u8], layout: Layout, invert: bool) -> Result<Vec<u8>, Error> {
     let row_bytes = layout.width * layout.components;
     let short = layout.components < 3
@@ -88,11 +99,13 @@ pub(crate) fn to_rgba(samples: &[u8], layout: Layout, invert: bool) -> Result<Ve
     if short {
         return Err(Error::MuPdf("the rendered pixmap is smaller than its size".into()));
     }
-    let flip = if invert { 0xff } else { 0 };
+    let inverter = invert.then(Inverter::new);
     let mut rgba = Vec::with_capacity(layout.width * layout.height * 4);
     for row in samples.chunks(layout.stride).take(layout.height) {
         for pixel in row[..row_bytes].chunks_exact(layout.components) {
-            rgba.extend([pixel[0] ^ flip, pixel[1] ^ flip, pixel[2] ^ flip, 0xff]);
+            let rgb = [pixel[0], pixel[1], pixel[2]];
+            let [r, g, b] = inverter.as_ref().map_or(rgb, |inverter| inverter.pixel(rgb));
+            rgba.extend([r, g, b, 0xff]);
         }
     }
     Ok(rgba)
@@ -131,10 +144,22 @@ mod tests {
             to_rgba(&samples, layout, false),
             Ok(vec![10, 20, 30, 255, 40, 50, 60, 255])
         );
-        assert_eq!(
-            to_rgba(&samples, layout, true),
-            Ok(vec![245, 235, 225, 255, 215, 205, 195, 255])
-        );
+        let inverter = Inverter::new();
+        let (first, second) = (inverter.pixel([10, 20, 30]), inverter.pixel([40, 50, 60]));
+        let expected: Vec<u8> = [first, second].iter().flat_map(|rgb| [rgb[0], rgb[1], rgb[2], 255]).collect();
+        assert_eq!(to_rgba(&samples, layout, true), Ok(expected));
+        let light = |rgb: [u8; 3]| rgb.iter().map(|&v| u16::from(v)).sum::<u16>() > 450;
+        assert!(light(first) && light(second), "dark pixels turn light: {first:?}, {second:?}");
+    }
+
+    #[test]
+    fn a_crop_draws_only_its_part_of_the_page() {
+        let page = [0.0, 0.0, 612.0, 792.0];
+        assert_eq!(drawn_area(page, None), Ok(page));
+        assert_eq!(drawn_area(page, Some([100.0, 700.0, 300.0, 900.0])), Ok([100.0, 700.0, 300.0, 792.0]));
+        assert_eq!(drawn_area(page, Some([700.0, 0.0, 800.0, 10.0])), Err(Error::EmptyRender));
+        // A 200x92 point area at 1000 pixels: far finer than the page at the edge limit.
+        assert_eq!(pixel_size(1000, Some(8192), 200.0, 92.0), Ok((1000, 460)));
     }
 
     #[test]

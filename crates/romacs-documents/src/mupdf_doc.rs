@@ -2,7 +2,7 @@
 //! on the worker thread that owns the document handle.
 
 use mupdf::pdf::{PdfDocument, PdfObject};
-use mupdf::text_page::TextBlockContent;
+use mupdf::text_page::{SearchHitResponse, TextBlockContent};
 use mupdf::{Document, DestinationKind, MetadataName, Outline, Page, TextPage, TextPageFlags};
 
 use crate::geometry::{from_quad, from_rect};
@@ -185,17 +185,22 @@ pub(crate) fn words(page: &Page) -> Result<Vec<Word>, Error> {
         .map(|word| Word {
             text: word.text,
             rect: from_rect(word.bounds),
+            line: (word.block, word.line),
         })
         .collect())
 }
 
-/// Every hit of `needle`, ignoring case: one box per line a hit covers.
-pub(crate) fn search(page: &Page, needle: &str) -> Result<Vec<Rect>, Error> {
+/// Every hit of `needle`, ignoring case: each its boxes, one per line it covers.
+pub(crate) fn search(page: &Page, needle: &str) -> Result<Vec<Vec<Rect>>, Error> {
+    let mut hits = Vec::new();
     if needle.is_empty() {
-        return Ok(Vec::new());
+        return Ok(hits);
     }
-    let quads = text_page(page)?.search(needle)?;
-    Ok(quads.iter().map(from_quad).collect())
+    text_page(page)?.search_cb(needle, &mut hits, |hits: &mut Vec<Vec<Rect>>, quads| {
+        hits.push(quads.iter().map(from_quad).collect());
+        SearchHitResponse::ContinueSearch
+    })?;
+    Ok(hits)
 }
 
 /// The page's characters in reading order, each tagged with its line.

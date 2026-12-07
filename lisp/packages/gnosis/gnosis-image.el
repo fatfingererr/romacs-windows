@@ -68,18 +68,22 @@ Reject malformed managed links rather than silently displaying missing media."
            for value = (aref bytes i) then (+ (* value 256) (aref bytes i))
            finally return value))
 
+(defconst gnosis-image-max-bytes (* 32 1024 1024)
+  "The largest raster image Gnosis takes, in bytes.")
+
 (defun gnosis-image--source-bytes (file)
   "Return bounded bytes of local regular raster FILE, allowing any basename."
   (let ((file (gnosis-assets--local-path file)))
     (gnosis-assets--local-path (file-name-directory file))
     (unless (and (file-regular-p file) (file-readable-p file))
       (user-error "Image file unavailable: %s" file))
-    (when (> (file-attribute-size (file-attributes file)) (* 32 1024 1024))
-      (user-error "Image exceeds 32 MiB"))
+    (when (> (file-attribute-size (file-attributes file)) gnosis-image-max-bytes)
+      (user-error "Image exceeds %d MiB" (/ gnosis-image-max-bytes 1048576)))
     (with-temp-buffer
       (set-buffer-multibyte nil)
       (insert-file-contents-literally file)
-      (when (> (buffer-size) (* 32 1024 1024)) (user-error "Image exceeds 32 MiB"))
+      (when (> (buffer-size) gnosis-image-max-bytes)
+        (user-error "Image exceeds %d MiB" (/ gnosis-image-max-bytes 1048576)))
       (buffer-string))))
 
 (defun gnosis-image--dimensions (file)
