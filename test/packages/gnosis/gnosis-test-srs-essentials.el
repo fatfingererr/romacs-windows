@@ -24,6 +24,8 @@
 (require 'gnosis-scheduler)
 (require 'gnosis-weak)
 (require 'gnosis-exam)
+(require 'gnosis-feed)
+(require 'gnosis-anki)
 (require 'gnosis-test-helpers)
 (require 'gnosis-test-schema-v8)
 (require 'gnosis-fixture-schema-v9)
@@ -544,6 +546,319 @@ v12 schema."
         ;; Deleting exam cascades exam_nodes cleanly.
         (gnosis-exam-delete exam-id)
         (should-not (sqlite-select gnosis-db "SELECT * FROM exam_nodes"))))))
+
+;;; 8. Review R1 Regression Tests (S1-S8)
+
+(ert-deftest gnosis-test-srs-s1-exam-subtree-never-escapes-to-parent-or-siblings ()
+  "S1: Indexing real Org headings with child->parent links never pulls siblings into scope."
+  (gnosis-test-with-db
+    (let* ((gnosis-nodes-dir (expand-file-name "notes" gnosis-test--dir))
+           (syl-file (expand-file-name "MUS-Anatomy-syllabus.org" gnosis-nodes-dir))
+           (trunk-file (expand-file-name "Trunk.org" gnosis-nodes-dir))
+           (org-id-track-globally nil))
+      (make-directory gnosis-nodes-dir t)
+      (with-temp-file syl-file
+        (insert ":PROPERTIES:\n:ID: syl-root\n:END:\n#+title: MUS Anatomy\n\n"
+                "* Trunk\n:PROPERTIES:\n:ID: syl-trunk\n:END:\n"
+                "See [[id:trunk-doc][Trunk]].\n"
+                "* Limbs\n:PROPERTIES:\n:ID: syl-limbs\n:END:\n"
+                "Upper and lower limbs.\n"))
+      (with-temp-file trunk-file
+        (insert ":PROPERTIES:\n:ID: trunk-doc\n:END:\n#+title: Trunk\n\n"
+                "Back to [[id:syl-root][Syllabus]].\n"
+                "* Thoracic wall\n:PROPERTIES:\n:ID: trunk-wall\n:END:\n"))
+      (gnosis-nodes-update-file syl-file)
+      (gnosis-nodes-update-file trunk-file)
+      ;; Verify gnosis-nodes really wrote the child->parent :master edge.
+      (should (member "syl-root"
+                      (gnosis-select 'dest 'node-links '(= source "syl-trunk") t)))
+      (let ((c-trunk (gnosis-test--add-basic-thema "Ribs?" "12" '("anat") nil 501))
+            (c-limbs (gnosis-test--add-basic-thema "Humerus?" "Arm" '("anat") nil 502)))
+        (gnosis--insert-into 'thema-links `([,c-trunk "trunk-wall"] [,c-limbs "syl-limbs"]))
+        (let ((subtree (gnosis-exam-subtree-nodes gnosis-db '("syl-trunk"))))
+          (should (member "syl-trunk" subtree))
+          (should (member "trunk-doc" subtree))
+          (should (member "trunk-wall" subtree))
+          (should-not (member "syl-root" subtree))
+          (should-not (member "syl-limbs" subtree)))
+        (gnosis-exam-save "Trunk Midterm" 20261120 '(nil) 0.95 gnosis-db '("syl-trunk"))
+        (let ((rows (gnosis-exam-scope-rows '(nil) gnosis-db '("syl-trunk"))))
+          (should (equal (list c-trunk) (mapcar #'car rows))))
+        ;; Retention ramp applies to Trunk card, NEVER to sibling Limbs card.
+        (should (gnosis-exam-review-retention gnosis-db c-trunk 20261105 0.9 10.0))
+        (should-not (gnosis-exam-review-retention gnosis-db c-limbs 20261105 0.9 10.0))))))
+
+(ert-deftest gnosis-test-srs-s2-feed-and-overdue-respect-cap-bury-siblings ()
+  "S2: `gnosis-feed' bursts and Overdue respect daily new cap, buries, and sibling burying."
+  (gnosis-test-with-db
+    (let ((today 20261025)
+          (gnosis-new-themata-limit 2)
+          (gnosis-bury-siblings t))
+      (cl-letf (((symbol-function 'gnosis--today-int) (lambda () today)))
+        ;; Two siblings in one new family + two standalone new cards + two overdue siblings + one buried overdue.
+        (let ((n-sib1 (gnosis-test--add-basic-thema "NS1" "A" nil nil 1))
+              (n-sib2 (gnosis-test--add-basic-thema "NS2" "A" nil nil 2))
+              (n-solo1 (gnosis-test--add-basic-thema "N3" "A" nil nil 3))
+              (n-solo2 (gnosis-test--add-basic-thema "N4" "A" nil nil 4))
+              (o-sib1 (gnosis-test--add-basic-thema "OS1" "A" nil nil 5))
+              (o-sib2 (gnosis-test--add-basic-thema "OS2" "A" nil nil 6))
+              (o-buried (gnosis-test--add-basic-thema "OB" "A" nil nil 7)))
+          (gnosis-db-set-family (list n-sib1 n-sib2) "fam-new")
+          (gnosis-db-set-family (list o-sib1 o-sib2) "fam-old")
+          (dolist (id (list o-sib1 o-sib2 o-buried))
+            (gnosis-sqlite-execute
+             gnosis-db "UPDATE scheduler_state SET reps = 1, due_day = ? WHERE thema_id = ?"
+             (list 20261020 id)))
+          (gnosis-db-bury-thema o-buried today)
+          ;; Overdue skips buried card and yields at most 1 of the overdue siblings.
+          (let ((overdue (gnosis-review-get-overdue-themata)))
+            (should (= 1 (length overdue)))
+            (should (= 1 (gnosis-review-count-overdue)))
+            (should (memq (car overdue) (list o-sib1 o-sib2)))
+            (should-not (memq o-buried overdue)))
+          ;; Feed burst 1: at most 1 overdue sibling, at most 2 new cards, never both new siblings.
+          (pcase-let ((`(,due1 ,new1) (gnosis-feed--candidates)))
+            (should (= 1 (length due1)))
+            (should (= 2 (length new1)))
+            (should-not (and (memq n-sib1 new1) (memq n-sib2 new1)))
+            ;; Accept n-sib1 (1 new card introduced today) and bury n-solo1.
+            (gnosis-test-srs--accept n-sib1 today 'success 30000001)
+            (gnosis-db-bury-thema n-solo1 today))
+          ;; Feed burst 2: remaining daily new budget is 1, n-sib2 suppressed, n-solo1 buried -> only n-solo2!
+          (pcase-let ((`(,_due2 ,new2) (gnosis-feed--candidates)))
+            (should (equal (list n-solo2) new2))))))))
+
+(ert-deftest gnosis-test-srs-s3-scoped-due-filters-before-sibling-ranking ()
+  "S3: Scoped due filters (without-overdue, due-tags) filter before family ranking."
+  (gnosis-test-with-db
+    (let ((today 20261026)
+          (gnosis-new-themata-limit nil)
+          (gnosis-bury-siblings t))
+      (cl-letf (((symbol-function 'gnosis--today-int) (lambda () today)))
+        ;; Family 1: sib-over is overdue, sib-today is due today -> without-overdue must return sib-today.
+        (let ((sib-over (gnosis-test--add-basic-thema "Over" "A" '("bio") nil 11))
+              (sib-today (gnosis-test--add-basic-thema "Today" "A" '("anat") nil 12)))
+          (gnosis-db-set-family (list sib-over sib-today) "fam-scope")
+          (gnosis-sqlite-execute
+           gnosis-db "UPDATE scheduler_state SET reps = 2, due_day = ? WHERE thema_id = ?"
+           (list 20261020 sib-over))
+          (gnosis-sqlite-execute
+           gnosis-db "UPDATE scheduler_state SET reps = 1, due_day = ? WHERE thema_id = ?"
+           (list today sib-today))
+          ;; Global due picks the earlier-due sibling (sib-over).
+          (should (equal (list sib-over) (gnosis-review-get-due-themata)))
+          ;; Without-overdue filters out sib-over BEFORE family ranking, returning sib-today!
+          (should (equal (list sib-today)
+                         (gnosis-review--selection-ids '(without-overdue))))
+          ;; Due-by-tag for "anat" filters BEFORE family ranking, returning sib-today!
+          (should (member "anat" (gnosis-review--due-tags)))
+          (should (equal (list sib-today)
+                         (gnosis-review--selection-ids '(due-tags . (("anat"))))))
+          (should (equal (list sib-today)
+                         (gnosis-collect-thema-ids :due t :tags '(("anat"))))))))))
+
+(ert-deftest gnosis-test-srs-s4-undo-does-not-resurrect-buried-practice-card ()
+  "S4: In topic practice, A->accept, B->bury, C->undo A must never resurrect B."
+  (gnosis-test-with-db
+    (let ((today 20261027)
+          (gnosis-review-basic-input 'typed)
+          (gnosis-monkeytype-enable nil)
+          (gnosis-review-summary-function #'ignore)
+          (gnosis-vc-auto-push nil))
+      (cl-letf (((symbol-function 'gnosis--today-int) (lambda () today))
+                ((symbol-function 'gnosis-vc--auto-commit) #'ignore))
+        (let* ((a (gnosis-test--add-basic-thema "Card A" "A" nil nil 21))
+               (b (gnosis-test--add-basic-thema "Card B" "B" nil nil 22))
+               (c (gnosis-test--add-basic-thema "Card C" "C" nil nil 23))
+               ;; 1) A -> accept, 2) B -> bury, 3) C -> undo A, 4) A -> accept, 5) C -> accept.
+               (answers '("A" "B" "C" "A" "C"))
+               (actions '(?n ?b ?u ?n ?n))
+               (presented nil))
+          (cl-letf (((symbol-function 'gnosis--read-string-with-input-method)
+                     (lambda (&rest _) (pop answers)))
+                    ((symbol-function 'gnosis-review--read-action)
+                     (lambda (ctx)
+                       (push (plist-get ctx :id) presented)
+                       (pop actions))))
+            (gnosis-review-loop (list a b c) 'practice))
+          (should (equal (list a b c a c) (nreverse presented)))
+          (should (= 1 (caar (sqlite-select gnosis-db "SELECT COUNT(*) FROM practice_voids"))))
+          (should (gnosis-db-buried-p b today)))))))
+
+(ert-deftest gnosis-test-srs-s5-image-author-occlusion-cold-load ()
+  "S5: `gnosis-image-author-occlusion' loads authoring dependencies on a cold Emacs."
+  (let* ((bin (expand-file-name invocation-name invocation-directory))
+         (gnosis-dir-path (file-name-directory (locate-library "gnosis-image")))
+         (compat-dir (file-name-directory (locate-library "compat")))
+         (popup-dir (file-name-directory (locate-library "keymap-popup")))
+         (tmp (make-temp-file "gnosis-cold-" t))
+         (img (expand-file-name "pixel.png" tmp)))
+    (unwind-protect
+        (progn
+          (let ((coding-system-for-write 'no-conversion))
+            (write-region
+             (base64-decode-string
+              "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAGCAIAAABxZ0isAAAADElEQVR4nGNgGIwAAACWAAGzNRKNAAAAAElFTkSuQmCC")
+             nil img nil 'silent))
+          (with-temp-buffer
+            (let ((status
+                   (call-process
+                    bin nil t nil "--batch"
+                    "-L" gnosis-dir-path "-L" compat-dir "-L" popup-dir
+                    "--eval"
+                    (prin1-to-string
+                     `(progn
+                        (require 'gnosis-image)
+                        (let ((gnosis-dir ,tmp) (gnosis-db nil) (gnosis-testing t))
+                          (cl-letf (((symbol-function 'read-file-name) (lambda (&rest _) ,img))
+                                    ((symbol-function 'gnosis-image-edit-regions)
+                                     (lambda (_) '(((id . "r1") (label . "Aorta")
+                                                    (rects . ((0.1 0.1 0.2 0.1)))))))
+                                    ((symbol-function 'completing-read) (lambda (&rest _) "hide-target"))
+                                    ((symbol-function 'completing-read-multiple) (lambda (&rest _) '("anat")))
+                                    ((symbol-function 'read-string)
+                                     (lambda (p &optional i &rest _)
+                                       (if (string-prefix-p "Question" p) (or i "Q") ""))))
+                            (let ((ids (gnosis-image-author-occlusion)))
+                              (unless (= 1 (length ids)) (error "Expected 1 card"))))
+                          (when gnosis-db (sqlite-close gnosis-db))))))))
+              (should (= 0 status)))))
+      (delete-directory tmp t))))
+
+(ert-deftest gnosis-test-srs-s6-color-flag-revalidates-db-after-prompt ()
+  "S6: Swapping `gnosis-db' during colour-flag prompt refuses write in study and review."
+  ;; Part A: `gnosis-study-set-color-flag' in `gnosis-study-mode'.
+  (gnosis-test-with-db
+    (let ((db-a gnosis-db)
+          (id-a (gnosis-test--add-basic-thema "Topic Q" "A" nil nil 61)))
+      (gnosis--insert-into 'nodes '(["t1" "t.org" "Topic" "0" nil nil nil]))
+      (gnosis--insert-into 'thema-links `([,id-a "t1"]))
+      (gnosis-test-with-db
+        (let ((db-b gnosis-db))
+          (gnosis-test--add-basic-thema "Other Q" "B" nil nil 61)
+          (unwind-protect
+              (progn
+                (setq gnosis-db db-a)
+                (save-window-excursion
+                  (gnosis-study-topic "t1")
+                  (let ((buf (current-buffer)))
+                    (unwind-protect
+                        (progn
+                          (goto-char (point-min))
+                          (cl-letf (((symbol-function 'completing-read)
+                                     (lambda (&rest _)
+                                       (setq gnosis-db db-b)
+                                       "Red")))
+                            (should-error (gnosis-study-set-color-flag) :type 'user-error)))
+                      (kill-buffer buf))))
+                (setq gnosis-db db-a)
+                (should-not (gnosis-study-thema-flag 61))
+                (setq gnosis-db db-b)
+                (should-not (gnosis-study-thema-flag 61)))
+            (setq gnosis-db db-b))))))
+  ;; Part B: Review feedback `?F' action.
+  (gnosis-test-with-db
+    (let ((db-a gnosis-db)
+          (id-a (gnosis-test--add-basic-thema "Rev Q" "A" nil nil 62))
+          (gnosis-review-basic-input 'typed)
+          (gnosis-monkeytype-enable nil)
+          (gnosis-review-summary-function #'ignore))
+      (gnosis-test-with-db
+        (let ((db-b gnosis-db))
+          (gnosis-test--add-basic-thema "Other Q" "B" nil nil 62)
+          (unwind-protect
+              (progn
+                (setq gnosis-db db-a)
+                (let ((answers '("A")) (actions '(?F ?n)))
+                  (cl-letf (((symbol-function 'gnosis--read-string-with-input-method)
+                             (lambda (&rest _) (pop answers)))
+                            ((symbol-function 'gnosis-review--read-action)
+                             (lambda (&rest _) (pop actions)))
+                            ((symbol-function 'completing-read)
+                             (lambda (&rest _)
+                               (setq gnosis-db db-b)
+                               "Red"))
+                            ((symbol-function 'gnosis-vc--auto-commit) #'ignore))
+                    (should-error (gnosis-review-loop (list id-a) 'due) :type 'user-error)))
+                (setq gnosis-db db-a)
+                (should-not (gnosis-study-thema-flag 62))
+                (setq gnosis-db db-b)
+                (should-not (gnosis-study-thema-flag 62)))
+            (setq gnosis-db db-b)))))))
+
+(ert-deftest gnosis-test-srs-s7-backfill-skips-inbox-and-anki-populates-families ()
+  "S7: v13 backfill skips `inbox:'/`agent:' receipts; fresh Anki imports populate families."
+  ;; Part A: v12 -> v13 backfill excludes inbox:key: and agent:key: receipts.
+  (gnosis-test-with-old-db
+    (gnosis-test-srs--create-v12)
+    (sqlite-execute
+     gnosis-db
+     "INSERT INTO themata (id, type, keimenon, hypothesis, answer, source_guid)
+      VALUES (201, '\"basic\"', '\"Split 1\"', '(\"\")', '(\"a\")', 'inbox:key:split-1'),
+             (202, '\"basic\"', '\"Split 2\"', '(\"\")', '(\"b\")', 'inbox:key:split-1'),
+             (203, '\"basic\"', '\"Agent 1\"', '(\"\")', '(\"c\")', 'agent:key:batch-1'),
+             (204, '\"basic\"', '\"Agent 2\"', '(\"\")', '(\"d\")', 'agent:key:batch-1'),
+             (205, '\"cloze\"', '\"Anki\"',    '(\"\")', '(\"e\")', 'AnkiNoteGuid1'),
+             (206, '\"cloze\"', '\"Anki\"',    '(\"\")', '(\"f\")', 'AnkiNoteGuid1')")
+    (dolist (id '(201 202 203 204 205 206))
+      (gnosis-scheduler-initialize-thema id 20261001 0))
+    (gnosis-db-init)
+    (should (= 13 (gnosis--db-version)))
+    (should-not (gnosis-db-thema-family 201))
+    (should-not (gnosis-db-thema-family 202))
+    (should-not (gnosis-db-thema-family 203))
+    (should-not (gnosis-db-thema-family 204))
+    (should (equal "guid:AnkiNoteGuid1" (gnosis-db-thema-family 205)))
+    (should (equal "guid:AnkiNoteGuid1" (gnosis-db-thema-family 206))))
+  ;; Part B: Fresh Anki multi-card note import populates `thema_family' immediately.
+  (gnosis-test-with-db
+    (let ((items '((:type "cloze" :keimenon "A and B" :hypothesis ("") :answer ("A")
+                    :parathema "" :guid "FreshNote1" :tags ("anki"))
+                   (:type "cloze" :keimenon "A and B" :hypothesis ("") :answer ("B")
+                    :parathema "" :guid "FreshNote1" :tags ("anki"))
+                   (:type "basic" :keimenon "Solo" :hypothesis ("") :answer ("S")
+                    :parathema "" :guid "FreshSolo" :tags ("anki")))))
+      (gnosis-anki--insert-pending-chunk gnosis-db items '(301 302 303) 20261028 nil 0)
+      (should (equal "guid:FreshNote1" (gnosis-db-thema-family 301)))
+      (should (equal "guid:FreshNote1" (gnosis-db-thema-family 302)))
+      (should (equal '(302) (gnosis-db-family-siblings 301)))
+      (should-not (gnosis-db-thema-family 303)))))
+
+(ert-deftest gnosis-test-srs-s8-mastery-overlays-cleared-on-major-mode-change ()
+  "S8: Switching a buffer with mastery stripes to `text-mode' removes all overlays."
+  (gnosis-test-with-db
+    (let* ((gnosis-nodes-dir (expand-file-name "notes" gnosis-test--dir))
+           (file (expand-file-name "mode-change.org" gnosis-nodes-dir))
+           (org-id-track-globally nil)
+           buf)
+      (make-directory gnosis-nodes-dir t)
+      (with-temp-file file
+        (insert ":PROPERTIES:\n:ID: mc-root\n:END:\n#+title: Mode Change\n\n"
+                "* Unseen\n:PROPERTIES:\n:ID: mc-unseen\n:END:\n"
+                "* Weak\n:PROPERTIES:\n:ID: mc-weak\n:END:\n"))
+      (gnosis-nodes-update-file file)
+      (let ((c-unseen (gnosis-test--add-basic-thema "U" "U"))
+            (c-weak (gnosis-test--add-basic-thema "W" "W")))
+        (gnosis--insert-into 'thema-links `([,c-unseen "mc-unseen"] [,c-weak "mc-weak"]))
+        (gnosis-test-srs--accept c-weak (gnosis--date-to-int (gnosis-date -40)) 'failure 4000001)
+        (gnosis-test-srs--accept c-weak (gnosis--date-to-int (gnosis-date -30)) 'failure 4000002)
+        (gnosis-test-srs--accept c-weak (gnosis--date-to-int (gnosis-date -20)) 'failure 4000003)
+        (unwind-protect
+            (progn
+              (setq buf (find-file-noselect file))
+              (with-current-buffer buf
+                (gnosis-weak-refresh)
+                (should (= 2 (length (gnosis-weak--all-overlays))))
+                (text-mode)
+                (should-not gnosis-weak-mode)
+                (should-not (gnosis-weak--all-overlays))
+                (should-not (seq-filter (lambda (ov)
+                                          (or (overlay-get ov 'gnosis-weak)
+                                              (overlay-get ov 'gnosis-mastery)))
+                                        (overlays-in (point-min) (point-max))))))
+          (when (buffer-live-p buf)
+            (with-current-buffer buf (set-buffer-modified-p nil))
+            (kill-buffer buf)))))))
 
 (provide 'gnosis-test-srs-essentials)
 ;;; gnosis-test-srs-essentials.el ends here

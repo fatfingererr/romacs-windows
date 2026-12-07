@@ -476,15 +476,21 @@ coloured flag.  Tags remain the single storage mechanism.  Return COLOR."
       (propertize (plist-get spec :label) 'face (plist-get spec :face))
     ""))
 
-(defun gnosis-study-prompt-flag (id)
-  "Prompt for a coloured flag on thema ID and store it as a tag."
+(defun gnosis-study--read-flag ()
+  "Prompt for a coloured flag choice and return (LABEL . COLOR) without writes."
   (let* ((choices (append
                    (mapcar (lambda (entry)
                              (cons (plist-get (cdr entry) :label) (car entry)))
                            gnosis-study-flag-alist)
                    '(("Clear" . nil))))
-         (choice (completing-read "Flag colour: " choices nil t))
-         (color (cdr (assoc choice choices))))
+         (choice (completing-read "Flag colour: " choices nil t)))
+    (cons choice (cdr (assoc choice choices)))))
+
+(defun gnosis-study-prompt-flag (id &optional validate)
+  "Prompt for a coloured flag on thema ID and store it as a tag.
+Optional VALIDATE is called after prompting and before any database write."
+  (pcase-let ((`(,choice . ,color) (gnosis-study--read-flag)))
+    (when validate (funcall validate))
     (gnosis-study-set-flag id color)
     (message "%s" (if color (format "Flagged %s" choice) "Cleared colour flag"))
     color))
@@ -651,7 +657,7 @@ With IF-AVAILABLE non-nil, do nothing when no indexed source exists."
   (interactive)
   (let* ((owner (gnosis-study--check-owner))
          (id (or (tabulated-list-get-id) (user-error "No thema at point"))))
-    (gnosis-study-prompt-flag id)
+    (gnosis-study-prompt-flag id (lambda () (gnosis-study--check-owner owner)))
     (gnosis-study--check-owner owner)
     (gnosis-study-refresh)))
 

@@ -614,12 +614,15 @@ TAGS: cons (INCLUDE-TAGS . EXCLUDE-TAGS) as returned by
       `gnosis-tags-filter-prompt', or nil for no tag filtering.
 DUE: non-nil to keep only due themata.
 QUERY: search string."
-  (let ((ids (cond (query (gnosis-search-thema query))
-		   (tags  (gnosis-filter-by-tags (car tags) (cdr tags)))
-		   (t     (gnosis-select 'id 'themata nil t)))))
-    (if due
-	(seq-intersection ids (gnosis-review-get-due-themata))
-      ids)))
+  (cond
+   ((and due (not query))
+    (gnosis-review-get-due-themata tags))
+   (due
+    (seq-intersection (gnosis-search-thema query)
+                      (gnosis-review-get-due-themata tags)))
+   (query (gnosis-search-thema query))
+   (tags  (gnosis-filter-by-tags (car tags) (cdr tags)))
+   (t     (gnosis-select 'id 'themata nil t))))
 
 
 (defun gnosis-get-themata-by-reviews (max-reviews &optional thema-ids)

@@ -659,8 +659,9 @@ Observe edits globally only while some view is enabled."
     (remove-hook 'after-change-functions #'gnosis-weak--after-change)))
 
 (defun gnosis-weak--kill ()
-  "Cancel pending work and retire the killed buffer's view."
+  "Cancel pending work, clear overlays, and retire this buffer's view."
   (gnosis-weak--cancel)
+  (gnosis-weak--clear)
   (gnosis-weak--register nil))
 
 (defun gnosis-weak--forget-clone ()

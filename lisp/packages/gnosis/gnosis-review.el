@@ -918,45 +918,84 @@ well."
                              `(= thema-id ,id))))
     (<= due-day (gnosis--today-int))))
 
-(defun gnosis-review--due-cte (bury-siblings)
-  "Return the SQL CTE selecting eligible due rows for today.
-When BURY-SIBLINGS is non-nil, keep at most one card per card family
-\(preferring reviewed cards over unseen siblings) and exclude families
-that already have an effective scheduled review today."
-  (if bury-siblings
-      "WITH eligible AS (
-         SELECT s.thema_id, s.due_day, s.reps,
-                ROW_NUMBER() OVER (
-                  PARTITION BY COALESCE(f.family_key, CAST(s.thema_id AS TEXT))
-                  ORDER BY CASE WHEN s.reps > 0 THEN 0 ELSE 1 END, s.due_day, s.thema_id
-                ) AS rn
-           FROM scheduler_state s
-           LEFT JOIN thema_family f ON f.thema_id = s.thema_id
-          WHERE s.suspended = 0
-            AND s.due_day <= ?
-            AND NOT EXISTS (
-              SELECT 1 FROM thema_bury b
-               WHERE b.thema_id = s.thema_id AND b.buried_day = ?
-            )
-            AND NOT EXISTS (
-              SELECT 1 FROM thema_family f2
-                JOIN review_events e ON e.thema_id = f2.thema_id
-               WHERE f.family_key IS NOT NULL
-                 AND f2.family_key = f.family_key
-                 AND e.review_day = ?
-                 AND e.event_id NOT IN (SELECT event_id FROM review_voids)
-            )
-       )"
-    "WITH eligible AS (
-       SELECT s.thema_id, s.due_day, s.reps, 1 AS rn
-         FROM scheduler_state s
-        WHERE s.suspended = 0
-          AND s.due_day <= ?
-          AND NOT EXISTS (
-            SELECT 1 FROM thema_bury b
-             WHERE b.thema_id = s.thema_id AND b.buried_day = ?
-          )
-     )"))
+(defun gnosis-review--due-scope-sql (scope tags today)
+  "Return (SQL . PARAMS) restricting `scheduler_state' alias s for SCOPE and TAGS.
+SCOPE is `due', `overdue', or `without-overdue'; TAGS is (INCLUDE . EXCLUDE)."
+  (let* ((include (car tags))
+         (exclude (cdr tags))
+         (marks (lambda (items) (mapconcat (lambda (_) "?") items ",")))
+         (base-sql
+          (pcase scope
+            ('overdue "s.reps > 0 AND s.due_day < ?")
+            ('without-overdue
+             "((s.reps = 0 AND s.due_day <= ?) OR (s.reps > 0 AND s.due_day = ?))")
+            (_ "s.due_day <= ?")))
+         (base-params (if (eq scope 'without-overdue)
+                          (list today today)
+                        (list today)))
+         (tag-sql
+          (concat
+           (when include
+             (format " AND EXISTS (SELECT 1 FROM thema_tag tt
+                       WHERE tt.thema_id = s.thema_id AND tt.tag IN (%s))"
+                     (funcall marks include)))
+           (when exclude
+             (format " AND NOT EXISTS (SELECT 1 FROM thema_tag tt
+                       WHERE tt.thema_id = s.thema_id AND tt.tag IN (%s))"
+                     (funcall marks exclude))))))
+    (cons (concat base-sql tag-sql)
+          (append base-params include exclude))))
+
+(defun gnosis-review--due-cte (bury-siblings &optional scope tags today)
+  "Return (CTE-SQL . PARAMS) selecting eligible rows for SCOPE, TAGS on TODAY.
+Scope predicates run before card-family ranking so out-of-scope siblings
+never shadow in-scope siblings.  When BURY-SIBLINGS is non-nil, keep at
+most one card per card family (preferring reviewed cards over unseen
+siblings) and exclude families already reviewed on TODAY."
+  (let* ((today (or today (gnosis--today-int)))
+         (scoped (gnosis-review--due-scope-sql (or scope 'due) tags today))
+         (scope-sql (car scoped))
+         (scope-params (cdr scoped)))
+    (if bury-siblings
+        (cons
+         (format
+          "WITH eligible AS (
+             SELECT s.thema_id, s.due_day, s.reps,
+                    ROW_NUMBER() OVER (
+                      PARTITION BY COALESCE(f.family_key, CAST(s.thema_id AS TEXT))
+                      ORDER BY CASE WHEN s.reps > 0 THEN 0 ELSE 1 END, s.due_day, s.thema_id
+                    ) AS rn
+               FROM scheduler_state s
+               LEFT JOIN thema_family f ON f.thema_id = s.thema_id
+              WHERE s.suspended = 0
+                AND %s
+                AND NOT EXISTS (
+                  SELECT 1 FROM thema_bury b
+                   WHERE b.thema_id = s.thema_id AND b.buried_day = ?
+                )
+                AND NOT EXISTS (
+                  SELECT 1 FROM thema_family f2
+                    JOIN review_events e ON e.thema_id = f2.thema_id
+                   WHERE f.family_key IS NOT NULL
+                     AND f2.family_key = f.family_key
+                     AND e.review_day = ?
+                     AND e.event_id NOT IN (SELECT event_id FROM review_voids)
+                )
+           )" scope-sql)
+         (append scope-params (list today today)))
+      (cons
+       (format
+        "WITH eligible AS (
+           SELECT s.thema_id, s.due_day, s.reps, 1 AS rn
+             FROM scheduler_state s
+            WHERE s.suspended = 0
+              AND %s
+              AND NOT EXISTS (
+                SELECT 1 FROM thema_bury b
+                 WHERE b.thema_id = s.thema_id AND b.buried_day = ?
+              )
+         )" scope-sql)
+       (append scope-params (list today))))))
 
 (defun gnosis-review--new-introduced-today (db today)
   "Return count of effective new themata introduced on TODAY in DB."
@@ -981,16 +1020,18 @@ limits; preserve `cl-subseq' bounds for negative limits."
         (error "End index out of bounds: %s" gnosis-new-themata-limit))
       end))))
 
-(defun gnosis-review-get--due-themata ()
-  "Return due thema IDs & due dates, respecting buries, siblings, and daily cap."
-  (let* ((db (gnosis--ensure-db))
-         (today (gnosis--today-int))
-         (params (if gnosis-bury-siblings (list today today today) (list today today)))
+(defun gnosis-review--due-rows (&optional scope tags db today)
+  "Return (OLD-ROWS NEW-ROWS) of (ID DUE-DAY) for SCOPE and TAGS on TODAY in DB.
+Applies scope predicates before family ranking and applies the daily
+remaining new-card limit across all sessions on TODAY."
+  (let* ((db (or db (gnosis--ensure-db)))
+         (today (or today (gnosis--today-int)))
+         (cte (gnosis-review--due-cte gnosis-bury-siblings scope tags today))
          (rows (gnosis-sqlite-select
-                db (concat (gnosis-review--due-cte gnosis-bury-siblings)
+                db (concat (car cte)
                            " SELECT thema_id, due_day, reps FROM eligible
                               WHERE rn = 1 ORDER BY due_day, thema_id")
-                params))
+                (cdr cte)))
          old-themata new-themata)
     (pcase-dolist (`(,id ,due-day ,reps) rows)
       (if (> reps 0)
@@ -998,66 +1039,57 @@ limits; preserve `cl-subseq' bounds for negative limits."
         (push (list id due-day) new-themata)))
     (setq old-themata (nreverse old-themata)
           new-themata (nreverse new-themata))
-    (let* ((introduced (if (and gnosis-new-themata-limit (>= gnosis-new-themata-limit 0))
+    (let* ((introduced (if (and gnosis-new-themata-limit
+                                (>= gnosis-new-themata-limit 0))
                            (gnosis-review--new-introduced-today db today)
                          0))
-           (limit (gnosis-review--effective-new-count (length new-themata) introduced))
-           (limited-new (cl-subseq new-themata 0 limit)))
-      (if gnosis-review-new-first
-          (append limited-new old-themata)
-        (append old-themata limited-new)))))
+           (limit (gnosis-review--effective-new-count
+                   (length new-themata) introduced)))
+      (list old-themata (cl-subseq new-themata 0 limit)))))
 
-(defun gnosis-review-count-due ()
-  "Return the number of due themata, respecting buries, siblings, and daily cap.
+(defun gnosis-review-get--due-themata (&optional scope tags)
+  "Return due thema IDs & due dates for SCOPE and TAGS.
+Respects daily buries, card-family sibling burying, and the daily new cap."
+  (pcase-let ((`(,old-themata ,limited-new)
+               (gnosis-review--due-rows scope tags)))
+    (if gnosis-review-new-first
+        (append limited-new old-themata)
+      (append old-themata limited-new))))
+
+(defun gnosis-review-count-due (&optional scope tags)
+  "Return the number of due themata for SCOPE and TAGS.
 Count in SQLite rather than materializing the review queue for a badge."
   (let* ((today (gnosis--today-int))
-         (params (if gnosis-bury-siblings
-                     (list today today today today)
-                   (list today today today))))
+         (cte (gnosis-review--due-cte gnosis-bury-siblings scope tags today)))
     (pcase-let ((`((,old ,new ,introduced))
                  (gnosis-sqlite-select
                   (gnosis--ensure-db)
-                  (concat (gnosis-review--due-cte gnosis-bury-siblings)
+                  (concat (car cte)
                           " SELECT COUNT(CASE WHEN reps > 0 THEN 1 END),
                                    COUNT(CASE WHEN reps = 0 THEN 1 END),
                                    (SELECT COUNT(*) FROM review_events
                                      WHERE review_day = ? AND new_p = 1
                                        AND event_id NOT IN (SELECT event_id FROM review_voids))
                               FROM eligible WHERE rn = 1")
-                  params)))
+                  (append (cdr cte) (list today)))))
       (+ old (gnosis-review--effective-new-count new (or introduced 0))))))
 
-(defun gnosis-review-get-due-themata ()
-  "Return all due thema IDs."
-  (mapcar #'car (gnosis-review-get--due-themata)))
+(defun gnosis-review-get-due-themata (&optional tags)
+  "Return all due thema IDs, optionally filtered by TAGS (INCLUDE . EXCLUDE)."
+  (mapcar #'car (gnosis-review-get--due-themata 'due tags)))
 
 (defun gnosis-review-get-overdue-themata ()
-  "Return IDs of overdue themata (reviewed at least once, due before today)."
-  (let ((today (gnosis--today-int)))
-    (mapcar #'car
-            (gnosis-sqlite-select
-             (gnosis--ensure-db)
-             "SELECT s.thema_id FROM scheduler_state s
-               WHERE s.reps > 0 AND s.suspended = 0 AND s.due_day < ?
-                 AND NOT EXISTS (
-                   SELECT 1 FROM thema_bury b
-                    WHERE b.thema_id = s.thema_id AND b.buried_day = ?
-                 )
-               ORDER BY s.due_day, s.thema_id"
-             (list today today)))))
+  "Return IDs of overdue themata, respecting buries and sibling policy."
+  (mapcar #'car (car (gnosis-review--due-rows 'overdue))))
 
 (defun gnosis-review-count-overdue ()
-  "Return count of overdue themata."
-  (let ((today (gnosis--today-int)))
+  "Return count of overdue themata, respecting buries and sibling policy."
+  (let* ((today (gnosis--today-int))
+         (cte (gnosis-review--due-cte gnosis-bury-siblings 'overdue nil today)))
     (or (caar (gnosis-sqlite-select
                (gnosis--ensure-db)
-               "SELECT COUNT(*) FROM scheduler_state s
-                 WHERE s.reps > 0 AND s.suspended = 0 AND s.due_day < ?
-                   AND NOT EXISTS (
-                     SELECT 1 FROM thema_bury b
-                      WHERE b.thema_id = s.thema_id AND b.buried_day = ?
-                   )"
-               (list today today)))
+               (concat (car cte) " SELECT COUNT(*) FROM eligible WHERE rn = 1")
+               (cdr cte)))
         0)))
 
 ;;; Scheduler bridge
@@ -3146,9 +3178,22 @@ an active SQLite transaction on DB.  Return the restored session state."
       (if (eq (gnosis-review-state-mode state) 'practice)
           (gnosis-study-void-practice correction event)
         (gnosis-scheduler-void-review correction event))
-      (let ((restored (apply #'gnosis-review-state-create :persistent-p t
-                             :database db
-                             (cddr (plist-get slot :before)))))
+      (let* ((restored (apply #'gnosis-review-state-create :persistent-p t
+                              :database db
+                              (cddr (plist-get slot :before))))
+             (newly-skipped (cl-set-difference (gnosis-review-state-skipped state)
+                                               (gnosis-review-state-skipped restored)))
+             (head (car (gnosis-review-state-remaining restored)))
+             (tail (cdr (gnosis-review-state-remaining restored)))
+             (dropped (cl-loop for id in tail
+                               when (or (memq id newly-skipped)
+                                        (gnosis-db-buried-p id nil db))
+                               collect id)))
+        (when dropped
+          (setf (gnosis-review-state-remaining restored)
+                (cons head (seq-remove (lambda (id) (memq id dropped)) tail))
+                (gnosis-review-state-skipped restored)
+                (delete-dups (append dropped (gnosis-review-state-skipped restored)))))
         (setf (gnosis-review-state-event-id restored) (gnosis-scheduler-event-id)
               (gnosis-review-state-last-correction restored) (cons event correction))
         (gnosis-review--save-session restored)
@@ -3825,7 +3870,9 @@ Customize `gnosis-review-feedback-mode-map' to change feedback bindings."
                              (gnosis-study-flag id) nil)
 			 (?F (gnosis-review--check-result-content id result)
                              (gnosis--with-bottom-prompt
-                               (gnosis-study-prompt-flag id))
+                               (gnosis-study-prompt-flag
+                                id (lambda ()
+                                     (gnosis-review--check-result-content id result))))
                              nil)
 			 (?b (gnosis-review--check-result-content id result)
                              (gnosis-db-bury-thema id (gnosis--today-int))
@@ -3916,6 +3963,33 @@ opened, and :kind is nil when that connection is unavailable."
 
 ;;; Entry points
 
+(defun gnosis-review--due-tags (&optional db today)
+  "Return unique tags on unburied due themata eligible on TODAY in DB."
+  (let* ((db (or db (gnosis--ensure-db)))
+         (today (or today (gnosis--today-int))))
+    (mapcar #'car
+            (gnosis-sqlite-select
+             db (concat "SELECT DISTINCT tt.tag
+                           FROM thema_tag tt
+                           JOIN scheduler_state s ON s.thema_id = tt.thema_id
+                          WHERE s.suspended = 0 AND s.due_day <= ?
+                            AND NOT EXISTS (
+                              SELECT 1 FROM thema_bury b
+                               WHERE b.thema_id = s.thema_id AND b.buried_day = ?
+                            )"
+                        (when gnosis-bury-siblings
+                          " AND NOT EXISTS (
+                              SELECT 1 FROM thema_family f1
+                                JOIN thema_family f2 ON f2.family_key = f1.family_key
+                                JOIN review_events e ON e.thema_id = f2.thema_id
+                               WHERE f1.thema_id = s.thema_id
+                                 AND e.review_day = ?
+                                 AND e.event_id NOT IN (SELECT event_id FROM review_voids)
+                            )"))
+             (if gnosis-bury-siblings
+                 (list today today today)
+               (list today today))))))
+
 (defun gnosis-review--read-selection (&optional kind)
   "Read filters and return a (KIND . TAGS) selection without starting study.
 KIND is due, due-tags, overdue, without-overdue or tags.  Prompt when nil."
@@ -3929,18 +4003,17 @@ KIND is due, due-tags, overdue, without-overdue or tags.  Prompt when nil."
                     ("All themata of tag(s)" 'tags)))))
     (cons kind
           (pcase kind
-            ('due-tags (gnosis-tags-filter-prompt
-                        (gnosis-get-tags-for-ids (gnosis-review-get-due-themata))))
+            ('due-tags (gnosis-tags-filter-prompt (gnosis-review--due-tags)))
             ('tags (gnosis-tags-filter-prompt))))))
 
 (defun gnosis-review--selection-ids (selection)
   "Return thema IDs for SELECTION without presenting or grading them.
 SELECTION is a (KIND . TAGS) pair from `gnosis-review--read-selection'."
   (pcase-exhaustive (car selection)
-    ((or 'due 'due-tags) (gnosis-collect-thema-ids :due t :tags (cdr selection)))
+    ('due (gnosis-review-get-due-themata))
+    ('due-tags (gnosis-review-get-due-themata (cdr selection)))
     ('overdue (gnosis-review-get-overdue-themata))
-    ('without-overdue (cl-set-difference (gnosis-review-get-due-themata)
-                                       (gnosis-review-get-overdue-themata)))
+    ('without-overdue (mapcar #'car (gnosis-review-get--due-themata 'without-overdue)))
     ('tags (gnosis-collect-thema-ids :tags (cdr selection)))))
 
 (defun gnosis-review-due ()

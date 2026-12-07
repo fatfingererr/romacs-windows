@@ -948,12 +948,20 @@ all-targets option that returns `(batch REFERENCE)'."
                (list (alist-get 'label (gnosis-image-target (gnosis-image-resolve reference) target)))))
           (list (list reference) (list target)))))))
 
+(defun gnosis-image--require-authoring ()
+  "Load Gnosis authoring, database, tag and link libraries on demand."
+  (require 'gnosis)
+  (require 'gnosis-db)
+  (require 'gnosis-tags)
+  (require 'gnosis-links))
+
 (defun gnosis-image-create-occlusion-batch
     (reference &optional policy tags parathema keimenon links)
   "Create one `image-occlusion' thema per target in managed REFERENCE.
 All created themata share REFERENCE, POLICY (\"hide-target\" or \"hide-all\"),
 TAGS, PARATHEMA, LINKS (merged with Org ID links in KEIMENON and PARATHEMA),
 and one shared card-family key.  Return the list of created integer IDs."
+  (gnosis-image--require-authoring)
   (let* ((database (gnosis--ensure-db))
          (scene (gnosis-image-resolve reference))
          (regions (alist-get 'regions scene))
@@ -992,6 +1000,7 @@ and one shared card-family key.  Return the list of created integer IDs."
 
 (defun gnosis-image--read-batch-options (&optional policy)
   "Read shared batch occlusion options, defaulting visibility to POLICY."
+  (gnosis-image--require-authoring)
   (let* ((policy (completing-read "Label visibility: "
                                   '(("hide-target") ("hide-all")) nil t nil nil
                                   (or policy "hide-target")))
@@ -1010,6 +1019,7 @@ targets in `gnosis-image-edit-regions', then save N cards sharing the same
 immutable image revision, visibility policy, tags, parathema/links, and
 card family.  Return the list of created thema IDs."
   (interactive)
+  (gnosis-image--require-authoring)
   (let* ((database (gnosis--ensure-db))
          (pinned (gnosis-image--read-resource reference t))
          (regions (alist-get 'regions (gnosis-image-resolve pinned))))
@@ -1030,6 +1040,7 @@ TYPE is image-region or image-occlusion; interactively choose between them.
 For `image-occlusion' with multiple targets, choosing all targets saves one
 card per target in a single pass sharing a card family."
   (interactive)
+  (gnosis-image--require-authoring)
   (let ((type (or type (completing-read "Image type: " '("image-region" "image-occlusion") nil t))))
     (unless (member type '("image-region" "image-occlusion")) (user-error "Invalid image type"))
     (when (get-buffer "*Gnosis NEW*") (user-error "Finish the existing draft first"))

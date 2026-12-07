@@ -791,13 +791,24 @@ Existing content, schedules and study evidence are unchanged."
       (gnosis--db-set-version 12))))
 
 (defun gnosis-db--backfill-families (db)
-  "Backfill `thema_family' in DB for unambiguous multi-card `source_guid' groups."
+  "Backfill `thema_family' in DB for multi-card Anki note `source_guid' groups.
+Exclude non-sibling idempotency receipts (`inbox:...' and `agent:...')."
   (let* ((rows (sqlite-select
                 db "SELECT id, source_guid FROM themata
-                     WHERE source_guid IS NOT NULL AND source_guid != '' AND source_guid != '\"\"'
+                     WHERE source_guid IS NOT NULL
+                       AND source_guid != '' AND source_guid != '\"\"'
+                       AND source_guid NOT LIKE 'inbox:%'
+                       AND source_guid NOT LIKE '\"inbox:%'
+                       AND source_guid NOT LIKE 'agent:%'
+                       AND source_guid NOT LIKE '\"agent:%'
                        AND source_guid IN (
                          SELECT source_guid FROM themata
-                          WHERE source_guid IS NOT NULL AND source_guid != '' AND source_guid != '\"\"'
+                          WHERE source_guid IS NOT NULL
+                            AND source_guid != '' AND source_guid != '\"\"'
+                            AND source_guid NOT LIKE 'inbox:%'
+                            AND source_guid NOT LIKE '\"inbox:%'
+                            AND source_guid NOT LIKE 'agent:%'
+                            AND source_guid NOT LIKE '\"agent:%'
                           GROUP BY source_guid HAVING COUNT(*) > 1)
                      ORDER BY id"))
          (batch-size (max 1 (/ (gnosis-sqlite--max-variable-number db) 2))))
