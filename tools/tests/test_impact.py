@@ -229,6 +229,10 @@ class Select(unittest.TestCase):
         self.assertIn('live_update', self.select('lisp/session/romacs-live.el')['harnesses'])
         self.assertIn('live_update', self.select('crates/romacs-vm-gui/harness/live_update_live.py')['harnesses'])
         self.assertIn('agent', self.select('lisp/ui/romacs-list.el')['harnesses'])
+        headless = self.select('tools/lib/headless.py')
+        self.assertFalse(headless['everything'])
+        self.assertIn('agent', headless['harnesses'])
+        self.assertEqual(headless['packages'], {})
 
     def test_documentation_and_standalone_benchmarks_reach_no_rust_tests(self):
         for paths in ((), ('doc/x.org', 'AGENTS.md', 'README.md', 'tools/tests/test_x.py',
@@ -236,6 +240,7 @@ class Select(unittest.TestCase):
                            'crates/romacs-vm-gui/harness/bench/bench.py',
                            'crates/romacs-vm-gui/harness/keypath/measure.py',
                            'tools/compat', 'tools/lib/compat_ert.py',
+                           'tools/romacs-headless', 'tools/lib/headless_mcp.py',
                            'crates/romacs-vm-gui/harness/compat/journeys_live.py'),
                       ('tools/cef/build-cef.sh', 'tools/cef/package-cef.sh', 'tools/cef/widevine.py')):
             for landing in (False, True):

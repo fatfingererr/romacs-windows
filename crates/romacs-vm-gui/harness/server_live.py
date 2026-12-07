@@ -72,6 +72,9 @@ import time
 import parity_live
 from parity_live import prepare_world, private_tree, wait
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'tools/lib'))
+import headless as _headless  # noqa: E402
+
 INIT = ''';; -*- lexical-binding: t -*-
 (setq inhibit-startup-screen t initial-scratch-message nil)
 '''
@@ -92,27 +95,17 @@ class Server:
         (self.home / '.config/romacs/init.el').write_text(init)
         self.env.update(ROMACS_GUI_FONT='Iosevka', ROMACS_GUI_FONT_SIZE='14', **(env_extra or {}))
         # The real GPU, when asked for: the compositor stays private.
-        wlr = dict(pair.split('=', 1) for pair in os.environ.get('ROMACS_HARNESS_WLR_ENV', '').split())
+        wlr = dict(_headless.parse_wlr_env(os.environ.get('ROMACS_HARNESS_WLR_ENV')))
         if wlr:
             self.env.update(wlr)
             self.env.pop('WGPU_BACKEND', None)
         for key in ('ROMACS_GNU_SOURCE', 'ROMACS_RUNTIME_ROOT', 'ROMACS_LISP_DIR'):
             if os.environ.get(key):
                 self.env[key] = os.environ[key]
-        (self.root / 'labwc').mkdir()
-        (self.root / 'labwc/rc.xml').write_text(parity_live.RC_XML)
-        log = (self.root / 'compositor.log').open('w')
-        self.compositor = subprocess.Popen([f'{args.tools}/labwc', '-C', str(self.root / 'labwc')],
-                                           env=self.env, stdout=log, stderr=log)
-        display = wait(lambda: next((p for p in self.runtime.glob('wayland-*') if p.is_socket()), None),
-                      15, 'compositor', self.compositor)
-        self.env['WAYLAND_DISPLAY'] = display.name
-        subprocess.run([f'{args.tools}/wlr-randr', '--output', 'HEADLESS-1', '--custom-mode', '1280x900'],
-                       env=self.env, check=True, timeout=15, capture_output=True)
-        # A virtual keyboard held open, as parity_live's engines do, so later
-        # wtype keys reach the focused window.
-        self.keyboard = subprocess.Popen([f'{args.tools}/wtype', '-s', '86400000', '-k', 'Shift_L'],
-                                         env=self.env, stdout=log, stderr=log)
+        self.compositor, self.keyboard, display = _headless.start_compositor(
+            self.root / 'labwc', self.runtime, Path(args.tools), self.env, self.root / 'compositor.log',
+        )
+        self.env['WAYLAND_DISPLAY'] = display
         self.world_seconds = prepare_world(args.romacs, self.env, self.root / 'work')
         self.pid = None
         self.unit = None
