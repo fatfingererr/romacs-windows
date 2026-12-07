@@ -43,7 +43,6 @@ in a store of its own."
        (let ((session (romacs-agent--make :id id :harness 'claude :provider "claude" :dir dir :cwd dir :title "nj"
                                           :tools (make-hash-table :test #'equal) :streamed (make-hash-table :test #'equal))))
          (puthash id session romacs-agent--sessions)
-         (remhash id romacs-agent-events--imported)
          ,@body))))
 
 (ert-deftest romacs-agent-no-journal-opens-from-the-store-alone ()

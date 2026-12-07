@@ -69,10 +69,15 @@ in memory.  TIME is a `float-time' the next tick is due; MAX may be nil.")
 (defvar romacs-agent-watch--reporting nil
   "Unit watches whose notification is under way.")
 
-(defun romacs-agent-watch--stopped-p (session)
+(defun romacs-agent-watch--ended-p (session)
   "Whether SESSION has been cancelled or explicitly stopped."
   (or (romacs-agent-cancelled session)
       (and (romacs-agent-stopped session) (not (romacs-agent-reaped-p session)))))
+
+(defun romacs-agent-watch--stopped-p (session)
+  "Whether SESSION's watches are over: it has been cancelled, explicitly
+stopped or settled (`romacs-agent-settled-p')."
+  (or (romacs-agent-watch--ended-p session) (romacs-agent-settled-p session)))
 
 (defun romacs-agent-watch-unit (session)
   "Return SESSION's oldest watched unit, or nil if no unit is watched."
@@ -351,10 +356,11 @@ reset."
 
 (defun romacs-agent-watch--orphan-p (task)
   "Whether TASK's parent was stopped or cancelled.  A parent no longer
-recorded anywhere orphans nothing: a root task's watches go on."
+recorded anywhere orphans nothing: a root task's watches go on, and so do
+those of a settled parent's tasks, whose results wait for it."
   (when-let* ((parent (plist-get (romacs-agent-options task) :parent))
               (session (romacs-agent-get parent)))
-    (romacs-agent-watch--stopped-p session)))
+    (romacs-agent-watch--ended-p session)))
 
 (defun romacs-agent-watch--tick-interval (id watch now)
   "Send task ID WATCH's prompt when due at NOW, unless it is busy: then
@@ -490,9 +496,28 @@ at once; report what changed."
   (romacs-agent-watch--schedule))
 
 (add-hook 'romacs-agent-restored-hook #'romacs-agent-watch--restore)
+
+(defun romacs-agent-watch--settled (session event)
+  "SESSION was settled (EVENT): its watches end, as a stop's do.  One not
+loaded (`romacs-agent-settle-recorded') has its kept watches and their
+mark removed from its directory, never loaded for that."
+  (when (and (eq (plist-get event :type) 'settled) (romacs-agent-settled-p session) (romacs-agent-dir session))
+    (if (eq (gethash (romacs-agent-id session) romacs-agent--sessions) session)
+        (romacs-agent-watch-stop session)
+      (romacs-agent-watch--write session nil))))
+
+(add-hook 'romacs-agent-event-functions #'romacs-agent-watch--settled)
+
+(defun romacs-agent-watch--kept-p (dir manifest)
+  "Whether watches kept in DIR wait on its session: its watch file there,
+and it neither cancelled, stopped by its user, nor settled (MANIFEST)."
+  (and (file-exists-p (expand-file-name "watches.json" dir))
+       (not (file-exists-p (expand-file-name "cancelled" dir)))
+       (not (eq (romacs-agent--stopped-state dir) 'ended))
+       (not (romacs-agent--dir-settled-p dir manifest))))
+
 ;; A session with watches kept is loaded as a restore runs, so they go on.
-(add-to-list 'romacs-agent-mark-kinds
-             (cons 'watches (lambda (dir _manifest) (file-exists-p (expand-file-name "watches.json" dir)))))
+(add-to-list 'romacs-agent-mark-kinds (cons 'watches #'romacs-agent-watch--kept-p))
 
 ;;; The tool
 

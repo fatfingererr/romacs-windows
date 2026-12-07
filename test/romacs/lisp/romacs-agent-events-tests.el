@@ -83,8 +83,7 @@ turns, and its journal's file; a state root of its own."
   ;; notes and places, read from SQLite; a host run for it, a harness's
   ;; or one for notes alone, numbers on past them and writes none there.
   (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
-  (let ((romacs-agent-store--db nil)
-        (romacs-agent-events--imported (make-hash-table :test #'equal)))
+  (let ((romacs-agent-store--db nil))
     (romacs-agent-events-tests--with-session
      12
      (lambda (session journal)
@@ -138,7 +137,6 @@ turns, and its journal's file; a state root of its own."
   (require 'romacs-agent-log)
   (dolist (kept '(nil t))
     (let ((romacs-agent-store--db nil)
-          (romacs-agent-events--imported (make-hash-table :test #'equal))
           (romacs-agent-log--chats (make-hash-table :test #'equal)))
       (romacs-agent-events-tests--with-session
        3
@@ -177,7 +175,6 @@ turns, and its journal's file; a state root of its own."
   (require 'romacs-agent-log)
   (dolist (in-sqlite '(nil (4 5)))
     (let ((romacs-agent-store--db nil)
-          (romacs-agent-events--imported (make-hash-table :test #'equal))
           (romacs-agent-log--chats (make-hash-table :test #'equal)))
       (romacs-agent-events-tests--with-session
        3
@@ -208,8 +205,7 @@ turns, and its journal's file; a state root of its own."
   ;; and its journal's past them.
   (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
   (require 'romacs-agent-tools)
-  (let ((romacs-agent-store--db nil)
-        (romacs-agent-events--imported (make-hash-table :test #'equal)))
+  (let ((romacs-agent-store--db nil))
     (romacs-agent-events-tests--with-session
      3
      (lambda (session journal)
@@ -228,8 +224,7 @@ turns, and its journal's file; a state root of its own."
 (ert-deftest romacs-agent-events-tail-and-after-read-both-parts ()
   (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
   (dolist (kept '(nil t))
-    (let ((romacs-agent-store--db nil)
-          (romacs-agent-events--imported (make-hash-table :test #'equal)))
+    (let ((romacs-agent-store--db nil))
       (romacs-agent-events-tests--with-session
        3
        (lambda (session journal)
@@ -258,7 +253,6 @@ turns, and its journal's file; a state root of its own."
   (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
   (dolist (kept '(nil t))
     (let ((romacs-agent-store--db nil)
-          (romacs-agent-events--imported (make-hash-table :test #'equal))
           (romacs-agent-journal-tail-bytes 4096))
       (romacs-agent-events-tests--with-session
        3
@@ -302,15 +296,14 @@ turns, and its journal's file; a state root of its own."
   ;; Its store there but not readable: an old chat's load and its host's
   ;; numbering say so, never an empty session numbered from 1.
   (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
-  (let ((romacs-agent-store--db nil)
-        (romacs-agent-events--imported (make-hash-table :test #'equal)))
+  (let ((romacs-agent-store--db nil) (romacs-agent-store--id-sets nil))
     (romacs-agent-events-tests--with-session
      3
      (lambda (session _journal)
        (should (romacs-agent-test-import session))
        (when (cdr romacs-agent-store--db) (sqlite-close (cdr romacs-agent-store--db)))
        (setq romacs-agent-store--db nil)
-       (clrhash romacs-agent-events--imported)
+       (setq romacs-agent-store--id-sets nil)
        (clrhash romacs-agent--sessions)
        (let ((file (romacs-agent-store--file)))
          (unwind-protect
@@ -324,8 +317,7 @@ turns, and its journal's file; a state root of its own."
   ;; An ended session SQLite holds is read from its last prompt on, not
   ;; from its first record; its turns are counted when asked.
   (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
-  (let ((romacs-agent-store--db nil)
-        (romacs-agent-events--imported (make-hash-table :test #'equal)))
+  (let ((romacs-agent-store--db nil))
     (romacs-agent-events-tests--with-session
      200
      (lambda (session _journal)
@@ -348,7 +340,6 @@ turns, and its journal's file; a state root of its own."
   ;; record added meanwhile is not waited for.
   (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
   (let ((romacs-agent-store--db nil)
-        (romacs-agent-events--imported (make-hash-table :test #'equal))
         (romacs-agent-events--page 4))
     (romacs-agent-events-tests--with-session
      5
@@ -370,8 +361,7 @@ turns, and its journal's file; a state root of its own."
   ;; A whole replay from SQLite (a renewal's worker's) reads a page of seqs
   ;; at a time, each a short read, and gives what its journal gave.
   (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
-  (let ((romacs-agent-store--db nil)
-        (romacs-agent-events--imported (make-hash-table :test #'equal)))
+  (let ((romacs-agent-store--db nil))
     (romacs-agent-events-tests--with-session
      5
      (lambda (session _journal)
@@ -390,7 +380,6 @@ turns, and its journal's file; a state root of its own."
   ;; end never between them.
   (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
   (let ((romacs-agent-store--db nil)
-        (romacs-agent-events--imported (make-hash-table :test #'equal))
         (romacs-agent-events--page 2))
     (romacs-agent-events-tests--with-session
      1

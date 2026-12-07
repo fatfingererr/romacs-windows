@@ -71,7 +71,7 @@ failed, Grep (whose row counts what it found)."
           (cl-letf (((symbol-function 'romacs-agent--keep-models) #'ignore))
             (romacs-agent-restore)
             (let* ((session (romacs-agent-get romacs-agent-lazy-tests--id))
-                   (buffer (progn (remhash romacs-agent-lazy-tests--id romacs-agent-events--imported)
+                   (buffer (progn
                                   ;; As a chat finds it: in SQLite, kept as drawn.
                                   (romacs-agent-test-stored session)
                                   (romacs-agent-ui--make-chat session))))

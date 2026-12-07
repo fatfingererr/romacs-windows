@@ -214,7 +214,6 @@
   (let* ((root (make-temp-file "fill-skip-" t))
          (process-environment (cons (concat "XDG_STATE_HOME=" root "/state") process-environment))
          (romacs-agent-store--db nil)
-         (romacs-agent-events--imported (make-hash-table :test #'equal))
          (romacs-agent--sessions (make-hash-table :test #'equal))
          (id "f1110000-2222-4333-8444-555566667777")
          (dir (expand-file-name id (romacs-agent--state-root)))

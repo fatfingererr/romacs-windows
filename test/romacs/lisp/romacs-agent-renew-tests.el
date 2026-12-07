@@ -332,7 +332,7 @@ are, unless `romacs-agent-renew-tests--in-journal'."
                                                             (cons name dir)))
                                            '("claude" "codex"))))
        (unless romacs-agent-renew-tests--in-journal
-         (puthash (romacs-agent-id session) t romacs-agent-events--imported))
+         (romacs-agent-test-old-records session nil))
        (romacs-agent-renew-tests--journal
         session (romacs-agent-renew-tests--prompt 5 "build the parser")
         (romacs-agent-renew-tests--reply "u1" "the parser is built")

@@ -1194,7 +1194,6 @@ replacement prompt branching from the first."
     (romacs-agent-history-tests--with-stored sid seg-a
       (let* ((m (romacs-agent--read-json manifest))
 
-             (romacs-agent-events--imported (make-hash-table :test #'equal))
              (romacs-agent-history-page '(1 500 1))
              (log (romacs-agent-history-tests--write-log proj seg-a '("long-running turn prompt")))
              (rlog (expand-file-name "romacs.jsonl" dir))
