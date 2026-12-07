@@ -318,5 +318,109 @@ for has redisplay draw them again."
     (pcase-let ((`(,_ ,faces ,fresh . ,_) (romacs-markdown-mode-tests--edit (car case) (cdr case))))
       (should (equal (list (car case) faces) (list (car case) fresh))))))
 
+(defun romacs-markdown-mode-tests--shown ()
+  "Current buffer's text with invisible ranges omitted."
+  (let ((at (point-min)) (end (point-max)) (out ""))
+    (while (< at end)
+      (let ((next (next-single-property-change at 'invisible nil end)))
+        (unless (invisible-p at)
+          (setq out (concat out (buffer-substring-no-properties at next))))
+        (setq at next)))
+    out))
+
+(ert-deftest romacs-markdown-mode-hides-link-destinations-by-default ()
+  (romacs-markdown-mode-tests--with "See **bold** [docs](notes/a.md) and <https://example.org>.\n"
+    (font-lock-ensure)
+    (should romacs-markdown-link-descriptive)
+    (should (equal (romacs-markdown-mode-tests--shown) "See **bold** docs and <https://example.org>.\n"))
+    ;; Toggling reveals the literal link immediately without refontifying.
+    (romacs-markdown-toggle-link-display)
+    (should (equal (romacs-markdown-mode-tests--shown) "See **bold** [docs](notes/a.md) and <https://example.org>.\n"))
+    (romacs-markdown-toggle-link-display)
+    (should (equal (romacs-markdown-mode-tests--shown) "See **bold** docs and <https://example.org>.\n"))
+    ;; Following a descriptive link still resolves its destination.
+    (let (opened)
+      (cl-letf (((symbol-function 'find-file) (lambda (file) (setq opened file))))
+        (goto-char (point-min))
+        (search-forward "docs")
+        (backward-char 1)
+        (romacs-markdown-follow-link)
+        (should (equal opened (expand-file-name "notes/a.md" default-directory)))))
+    ;; Breaking the link reveals its syntax again.
+    (goto-char (point-min))
+    (search-forward "a.md)")
+    (delete-char -1)
+    (font-lock-ensure)
+    (should (equal (romacs-markdown-mode-tests--shown) "See **bold** [docs](notes/a.md and <https://example.org>.\n"))))
+
+(ert-deftest romacs-markdown-view-mode-hides-link-destinations-by-default ()
+  (romacs-markdown-mode-tests--with "Read [guide](https://example.org).\n"
+    (romacs-markdown-view-mode)
+    (font-lock-ensure)
+    (should (equal (romacs-markdown-mode-tests--shown) "Read guide.\n"))))
+
+(ert-deftest romacs-markdown-mode-link-display-option-updates-open-buffers ()
+  (let ((saved (default-value 'romacs-markdown-link-descriptive))
+        (b1 (generate-new-buffer "romacs-md-opt-1.md"))
+        (b2 (generate-new-buffer "romacs-md-opt-2.md")))
+    (unwind-protect
+        (progn
+          (dolist (b (list b1 b2))
+            (with-current-buffer b
+              (insert "See [a](https://example.org).\n")
+              (romacs-markdown-mode)
+              (font-lock-ensure)))
+          ;; Toggle b2 locally so it opts out of global changes.
+          (with-current-buffer b2 (romacs-markdown-toggle-link-display))
+          (setopt romacs-markdown-link-descriptive nil)
+          (with-current-buffer b1 (should (equal (romacs-markdown-mode-tests--shown) "See [a](https://example.org).\n")))
+          (with-current-buffer b2 (should (equal (romacs-markdown-mode-tests--shown) "See [a](https://example.org).\n")))
+          (setopt romacs-markdown-link-descriptive t)
+          (with-current-buffer b1 (should (equal (romacs-markdown-mode-tests--shown) "See a.\n")))
+          (with-current-buffer b2 (should (equal (romacs-markdown-mode-tests--shown) "See [a](https://example.org).\n"))))
+      (setopt romacs-markdown-link-descriptive saved)
+      (kill-buffer b1)
+      (kill-buffer b2))))
+
+(ert-deftest romacs-markdown-mode-local-option-and-file-local-display ()
+  ;; S3: file-local setting applies after mode init, and `setopt-local'
+  ;; updates this buffer without warning or touching the default.
+  (romacs-markdown-mode-tests--with "<!-- -*- romacs-markdown-link-descriptive: nil; -*- -->\nSee [a](https://example.org).\n"
+    (let ((enable-local-variables :safe))
+      (hack-local-variables))
+    (font-lock-ensure)
+    (should-not romacs-markdown-link-descriptive)
+    (should (string-search "See [a](https://example.org)." (romacs-markdown-mode-tests--shown)))
+    (let (warnings)
+      (cl-letf (((symbol-function 'warn) (lambda (fmt &rest args) (push (apply #'format fmt args) warnings))))
+        (setopt-local romacs-markdown-link-descriptive t))
+      (should-not warnings)
+      (should romacs-markdown-link-descriptive)
+      (should (default-value 'romacs-markdown-link-descriptive))
+      (should (string-search "See a." (romacs-markdown-mode-tests--shown))))))
+
+(ert-deftest romacs-markdown-mode-unfontify-clears-link-invisibility ()
+  ;; S4: disabling Font Lock clears `romacs-markdown-link' (so later edits
+  ;; cannot leave broken links hidden) while preserving foreign invisibility.
+  (romacs-markdown-mode-tests--with-jit "Keep [a](x).\n"
+    (add-to-invisibility-spec 'fold)
+    (put-text-property 1 5 'invisible 'fold)
+    (should (equal (romacs-markdown-mode-tests--shown) " a.\n"))
+    (let ((noninteractive nil)) (font-lock-mode -1))
+    (should (eq (get-text-property 1 'invisible) 'fold))
+    (search-forward "x)")
+    (delete-char -1)
+    (should (equal (romacs-markdown-mode-tests--shown) " [a](x.\n"))))
+
+(ert-deftest romacs-markdown-mode-narrowed-fontify-hides-clipped-destination ()
+  ;; S4: a cold narrowed JIT pass with `font-lock-dont-widen' hides the
+  ;; accessible slice of a link destination even when `[` lies before point-min.
+  (romacs-markdown-mode-tests--with "See [a](https://example.org).\n"
+    (let ((font-lock-dont-widen t)
+          (cut (progn (search-forward "(https") (match-beginning 0))))
+      (narrow-to-region cut (point-max))
+      (font-lock-ensure)
+      (should (equal (romacs-markdown-mode-tests--shown) ".\n")))))
+
 (provide 'romacs-markdown-mode-tests)
 ;;; romacs-markdown-mode-tests.el ends here

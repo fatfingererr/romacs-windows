@@ -26,7 +26,7 @@ mod table;
 pub(crate) use blocks::{blocks, Block, BlockKind};
 pub(crate) use runs::runs;
 pub(crate) use index::Index;
-pub(crate) use spans::{spans, spans_with, Code, Parsed, Span};
+pub(crate) use spans::{label_key, spans, spans_with, Code, Parsed, Span};
 pub(crate) use table::{align, grid};
 
 /// YAML front matter belongs to the start of a document. An unmatched

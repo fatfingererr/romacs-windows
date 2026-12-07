@@ -43,6 +43,11 @@
       (romacs-markdown--colour-codes codes)
       `(jit-lock-bounds ,start . ,stop))))
 
+(defun romacs-markdown--unfontify-region (beg end)
+  "Font Lock's unfontify function: clear faces and Markdown link invisibility."
+  (font-lock-default-unfontify-region beg end)
+  (romacs-markdown-clear-link-invisibility beg end))
+
 ;;; Outline
 
 (defconst romacs-markdown--heading-regexp "^#\\{1,6\\}[ \t]"
@@ -190,6 +195,7 @@ column's widest on the side its delimiter row names."
   "M-RET" #'romacs-markdown-insert-item
   "C-c C-c" #'romacs-markdown-ctrl-c-ctrl-c
   "C-c C-o" #'romacs-markdown-follow-link
+  "C-c C-x C-l" #'romacs-markdown-toggle-link-display
   "C-c '" #'romacs-markdown-edit-code
   "<remap> <indent-for-tab-command>" #'romacs-markdown-indent
   "C-c C-n" #'outline-next-visible-heading
@@ -207,6 +213,7 @@ Markdown faces come from `romacs-markdown-faces'.
 \\{romacs-markdown-mode-map}"
   (setq-local font-lock-defaults '(nil t))
   (setq-local font-lock-fontify-region-function #'romacs-markdown--font-lock-region)
+  (setq-local font-lock-unfontify-region-function #'romacs-markdown--unfontify-region)
   (setq-local outline-regexp "#\\{1,6\\}[ \t]")
   (setq-local outline-search-function #'romacs-markdown--outline-search)
   (setq-local outline-level #'romacs-markdown--outline-level)
@@ -214,7 +221,8 @@ Markdown faces come from `romacs-markdown-faces'.
   (setq-local comment-start "<!-- ")
   (setq-local comment-end " -->")
   (setq-local comment-start-skip "<!--[ \t]*")
-  (setq-local comment-end-skip "[ \t]*-->"))
+  (setq-local comment-end-skip "[ \t]*-->")
+  (romacs-markdown-setup-link-display))
 
 (defvar-keymap romacs-markdown-view-mode-map
   :doc "Keys of `romacs-markdown-view-mode'."

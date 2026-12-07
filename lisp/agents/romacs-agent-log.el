@@ -31,6 +31,7 @@
 (require 'romacs-agent-log-activity)
 (require 'romacs-agent-log-attach)
 (require 'romacs-agent-composer)
+(require 'romacs-markdown)
 (require 'romacs-markdown-code)
 
 (defvar romacs-agent-ui-changed-hook)
@@ -40,7 +41,9 @@
 (declare-function romacs-agent-menu--session "romacs-agent-menu" ())
 (declare-function romacs-agent-log-source-queue "romacs-agent-log-queue" (source session))
 (declare-function romacs-agent-log-tables-refit "romacs-agent-log-tables" (&rest _))
+(declare-function romacs-agent-log-tables-refresh "romacs-agent-log-tables" ())
 (declare-function romacs-agent-log-tables--cancel "romacs-agent-log-tables" ())
+(declare-function romacs-agent-log-rounds-refresh "romacs-agent-log-rounds" ())
 
 ;;; Events
 
@@ -683,6 +686,9 @@ On the transcript's text:
   (when romacs-agent-log--floating (setq-local buffer-read-only t))
   ;; A reply's Markdown marks read as their faces (romacs-agent-log-faces.el).
   (add-to-invisibility-spec 'romacs-markdown-markup)
+  (romacs-markdown-setup-link-display)
+  (add-hook 'romacs-markdown-link-display-hook #'romacs-agent-log-tables-refresh nil t)
+  (add-hook 'romacs-markdown-link-display-hook #'romacs-agent-log-rounds-refresh nil t)
   (setq-local romacs-agent-log--thinking-display romacs-agent-log-thinking-display
               romacs-agent-log--thinking-applied nil)
   (setq-local scroll-conservatively 101)

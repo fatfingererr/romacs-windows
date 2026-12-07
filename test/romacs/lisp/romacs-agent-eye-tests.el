@@ -132,17 +132,45 @@ them inherits."
   "TEXT, Markdown, as it shows with its marks hidden."
   (with-temp-buffer
     (insert text)
-    (romacs-markdown-fontify-region (point-min) (point-max))
-    (romacs-markdown-hide-markup (point-min) (point-max))
+    (romacs-markdown-fontify-region (point-min) (point-max) nil t)
     (romacs-agent-eye-tests--shown (point-min) (point-max))))
 
 (ert-deftest romacs-agent-eye-hidden-marks-keep-lines-and-nested-syntax ()
-  ;; A heading's line break stays; a quote's and a link's syntax inside
-  ;; bold stays; only the bold's own marks go.
+  ;; A heading's line break and a quote's `>' stay; link syntax carries its
+  ;; own `romacs-markdown-link' invisibility rather than `romacs-markdown-markup'.
   (should (equal (romacs-agent-eye-tests--rendered "## Title\nNext") "Title\nNext"))
   (should (string-search "Title\n" (romacs-agent-eye-tests--rendered "Title\n===\n\nNext")))
   (should (equal (romacs-agent-eye-tests--rendered "> **first\n> second**") "> first\n> second"))
-  (should (string-search "[word](https://example.com)" (romacs-agent-eye-tests--rendered "**[word](https://example.com)**"))))
+  (should (equal (romacs-agent-eye-tests--rendered "**[word](https://example.com)**") "word"))
+  (with-temp-buffer
+    (setq buffer-invisibility-spec '(romacs-markdown-markup))
+    (insert "**[word](https://example.com)**")
+    (romacs-markdown-fontify-region (point-min) (point-max) nil t)
+    (should (equal (romacs-agent-eye-tests--shown (point-min) (point-max))
+                   "[word](https://example.com)"))))
+
+(ert-deftest romacs-agent-eye-a-reply-hides-link-destinations-by-default ()
+  (let ((session (romacs-agent--make :id "E" :harness 'claude :state 'running
+                                     :tools (make-hash-table :test #'equal)
+                                     :streamed (make-hash-table :test #'equal))))
+    (with-temp-buffer
+      (romacs-agent-log-mode)
+      (setq romacs-agent-log--session session
+            romacs-agent-log--end (point-min-marker)
+            romacs-agent-log--input (point-min-marker))
+      (set-marker-insertion-type romacs-agent-log--end t)
+      (romacs-agent-log-draw session '(:type delta :text "See [romacs-markdown.el](file:///tmp/romacs-markdown.el) and <https://example.org>."))
+      (romacs-agent-log-draw session '(:type message-end))
+      (let ((shown (romacs-agent-eye-tests--shown (point-min) romacs-agent-log--end)))
+        (should (string-search "See romacs-markdown.el and <https://example.org>." shown))
+        (should-not (string-search "file:///tmp/romacs-markdown.el" shown)))
+      ;; Underlying buffer text stays intact for copying.
+      (should (string-search "[romacs-markdown.el](file:///tmp/romacs-markdown.el)"
+                             (buffer-substring-no-properties (point-min) romacs-agent-log--end)))
+      ;; Toggling link display reveals destinations without unhiding inline markup.
+      (romacs-markdown-toggle-link-display)
+      (should (string-search "[romacs-markdown.el](file:///tmp/romacs-markdown.el)"
+                             (romacs-agent-eye-tests--shown (point-min) romacs-agent-log--end))))))
 
 (defmacro romacs-agent-eye-tests--chat (&rest body)
   (declare (indent 0))
@@ -157,6 +185,87 @@ them inherits."
        (set-marker-insertion-type romacs-agent-log--end t)
        (cl-flet ((draw (&rest event) (romacs-agent-log-draw session event)))
          ,@body))))
+
+(ert-deftest romacs-agent-eye-chat-table-follows-link-display-toggle ()
+  ;; S5: rendered chat tables preserve empty links/autolinks/images (including
+  ;; inside emphasis/strong), resolve reference links defined outside the table,
+  ;; and redraw cleanly when descriptive link display is toggled.
+  (romacs-agent-eye-tests--chat
+    (draw :type 'delta
+          :text (concat "| Col |\n|---|\n"
+                        "| [a](x) [](y) <https://e.org> ![i](p) |\n"
+                        "| **[b](y)** **<https://ex.org>** **![alt](img)** |\n"
+                        "| [cell][r] |\n\n"
+                        "[r]: https://example.org/r\n"))
+    (draw :type 'message-end)
+    (let ((shown (romacs-agent-eye-tests--shown (point-min) romacs-agent-log--end)))
+      (should (string-search "| a [](y) <https://e.org> ![i](p)" shown))
+      (should (string-search "| b <https://ex.org> ![alt](img)" shown))
+      (should (string-search "| cell " shown)))
+    (romacs-markdown-toggle-link-display)
+    (let ((shown (romacs-agent-eye-tests--shown (point-min) romacs-agent-log--end)))
+      (should (string-search "| [a](x) [](y) <https://e.org> ![i](p)" shown))
+      (should (string-search "| [b](y) <https://ex.org> ![alt](img)" shown))
+      (should (string-search "| [cell][r] " shown)))
+    (romacs-markdown-toggle-link-display)
+    (let ((shown (romacs-agent-eye-tests--shown (point-min) romacs-agent-log--end)))
+      (should (string-search "| a [](y) <https://e.org> ![i](p)" shown))
+      (should (string-search "| cell " shown)))
+    ;; Copying/restoring source still recovers original Markdown table.
+    (let ((restored (romacs-agent-log-tables-source (buffer-substring (point-min) romacs-agent-log--end))))
+      (should (string-search "| [cell][r] |" restored)))))
+
+(ert-deftest romacs-agent-eye-incoming-preview-follows-link-display-toggle ()
+  ;; S8: existing incoming-message previews (including multiline previews under
+  ;; subagent calls) re-render cleanly without duplicating or losing indentation
+  ;; and preserve point/markers inside surviving text.
+  (romacs-agent-eye-tests--chat
+    (draw :type 'input
+          :text (concat "<romacs-message id=\"m-2\" kind=\"child\" from=\"lane y\">\n"
+                        "Please read [docs](https://example.org/docs).\n</romacs-message>\n"
+                        "Reply to this message with romacs_task_reply(messageId=\"m-2\", text=...)."))
+    (draw :type 'tool :id "sub-1" :name "Agent" :state 'started :input '((description . "dig")))
+    (draw :type 'arrival :parent "sub-1" :from "worker" :state "done"
+          :at 50 :seq 7 :request 2
+          :text "one [site](https://example.org)\ntwo")
+    (let* ((shown (romacs-agent-eye-tests--shown (point-min) romacs-agent-log--end))
+           (indent (concat (romacs-agent-glyph 'subagent) " " (romacs-agent-glyph 'other-bar) " "))
+           (mark-top (save-excursion (goto-char (point-min)) (search-forward "read") (copy-marker (match-beginning 0))))
+           (mark-sub (save-excursion (goto-char (point-min)) (search-forward "two") (copy-marker (match-beginning 0)))))
+      ;; Simulate rollback dimming on the subagent preview.
+      (romacs-agent-log--writing
+        (romacs-agent-log-turns--dim (save-excursion (goto-char mark-sub) (forward-line -1) (line-beginning-position))
+                                     (save-excursion (goto-char mark-sub) (line-end-position))))
+      (should (string-search "Please read docs." shown))
+      (should (string-search (concat indent "one site\n" indent "two") shown))
+      (goto-char mark-top)
+      (romacs-markdown-toggle-link-display)
+      (let ((lit (romacs-agent-eye-tests--shown (point-min) romacs-agent-log--end)))
+        (should (string-search "Please read [docs](https://example.org/docs)." lit))
+        (should (string-search (concat indent "one [site](https://example.org)\n" indent "two") lit))
+        ;; No duplication of the multiline subagent preview.
+        (should (= 1 (let ((at 0) (n 0))
+                       (while (setq at (string-search "two" lit at))
+                         (setq n (1+ n) at (+ at 3)))
+                       n)))
+        ;; Point and markers remain on their surviving words.
+        (should (looking-at "read"))
+        (should (save-excursion (goto-char mark-top) (looking-at "read")))
+        (should (save-excursion (goto-char mark-sub) (looking-at "two")))
+        ;; S11: journal metadata and rollback dimming survive refresh.
+        (should (eql (get-text-property mark-sub 'romacs-agent-log-at) 50))
+        (should (eql (get-text-property mark-sub 'romacs-agent-log-seq) 7))
+        (should (eql (get-text-property mark-sub 'romacs-agent-log-turn) 2))
+        (should (get-text-property mark-sub 'romacs-agent-log-dimmed))
+        (should (memq 'romacs-agent-log-note (ensure-list (get-text-property mark-sub 'face)))))
+      (romacs-markdown-toggle-link-display)
+      (let ((desc (romacs-agent-eye-tests--shown (point-min) romacs-agent-log--end)))
+        (should (string-search "Please read docs." desc))
+        (should (string-search (concat indent "one site\n" indent "two") desc))
+        (should (looking-at "read"))
+        (should (save-excursion (goto-char mark-sub) (looking-at "two")))
+        (should (eql (get-text-property mark-sub 'romacs-agent-log-at) 50))
+        (should (memq 'romacs-agent-log-note (ensure-list (get-text-property mark-sub 'face))))))))
 
 (ert-deftest romacs-agent-eye-a-blank-line-keeps-the-bar ()
   (romacs-agent-eye-tests--chat

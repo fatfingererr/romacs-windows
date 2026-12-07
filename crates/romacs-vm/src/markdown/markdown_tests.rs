@@ -240,9 +240,13 @@ fn narrow(_: char) -> usize {
     1
 }
 
+fn no_refs(_: &str) -> bool {
+    false
+}
+
 #[test]
 fn grid_draws_a_table() {
-    let drawn = grid("| a | bb |\n|---|---|\n| ccc | d |\n", 40, &narrow).expect("a table");
+    let drawn = grid("| a | bb |\n|---|---|\n| ccc | d |\n", 40, true, &no_refs, &narrow).expect("a table");
     assert_eq!(drawn.text, "+-----+----+\n| a   | bb |\n+-----+----+\n| ccc | d  |\n+-----+----+\n");
     let kinds_at = |needle: &str| {
         let at = drawn.text.find(needle).unwrap();
@@ -251,12 +255,12 @@ fn grid_draws_a_table() {
     assert_eq!(kinds_at("+-"), [Kind::Markup, Kind::Table]);
     assert_eq!(kinds_at("a "), [Kind::TableHeader, Kind::Table]);
     assert_eq!(kinds_at("ccc"), [Kind::Table]);
-    assert!(grid("no table", 40, &narrow).is_none());
+    assert!(grid("no table", 40, true, &no_refs, &narrow).is_none());
 }
 
 #[test]
 fn grid_wraps_cells_and_keeps_their_kinds() {
-    let drawn = grid("| k | v |\n|---|---|\n| x | one `two` three |\n", 16, &narrow).expect("a table");
+    let drawn = grid("| k | v |\n|---|---|\n| x | one `two` three |\n", 16, true, &no_refs, &narrow).expect("a table");
     for line in drawn.text.lines() {
         assert!(line.chars().count() <= 16, "{line:?} in\n{}", drawn.text);
     }
@@ -269,7 +273,7 @@ fn grid_wraps_cells_and_keeps_their_kinds() {
 #[test]
 fn grid_splits_wide_tables_into_panels() {
     let source = "| a | b | c | d | e | f |\n|---|---|---|---|---|---|\n| 1 | 2 | 3 | 4 | 5 | 6 |\n";
-    let drawn = grid(source, 20, &narrow).expect("a table");
+    let drawn = grid(source, 20, true, &no_refs, &narrow).expect("a table");
     // Each panel repeats the header row of its columns.
     assert!(drawn.text.contains("| a  |") && drawn.text.contains("| d  |"), "{}", drawn.text);
     assert!(drawn.text.lines().all(|l| l.chars().count() <= 20), "{}", drawn.text);
@@ -279,7 +283,7 @@ fn grid_splits_wide_tables_into_panels() {
 #[test]
 fn grid_wraps_wide_characters_within_the_width() {
     let wide = |c: char| if c == '中' { 2 } else { 1 };
-    let drawn = grid("| a | b | c |\n|---|---|---|\n| x | y | abcdef abcde中 |\n", 20, &wide).expect("a table");
+    let drawn = grid("| a | b | c |\n|---|---|---|\n| x | y | abcdef abcde中 |\n", 20, true, &no_refs, &wide).expect("a table");
     for line in drawn.text.lines() {
         assert!(line.chars().map(wide).sum::<usize>() <= 20, "{line:?} in\n{}", drawn.text);
     }
@@ -288,7 +292,7 @@ fn grid_wraps_wide_characters_within_the_width() {
 #[test]
 fn grid_cells_read_as_rendered() {
     let source = "| a | b |\n|---|---|\n| **bold** `code` | [label](file:///a/very/long/path/results.json) |\n";
-    let drawn = grid(source, 80, &narrow).expect("a table");
+    let drawn = grid(source, 80, true, &no_refs, &narrow).expect("a table");
     assert!(drawn.text.contains("| bold code | label |"), "{}", drawn.text);
     assert_eq!(drawn.natural_width, "| bold code | label |".len());
     let kinds_at = |needle: &str| {
@@ -298,14 +302,46 @@ fn grid_cells_read_as_rendered() {
     assert_eq!(kinds_at("bold"), [Kind::Strong, Kind::Table]);
     assert_eq!(kinds_at("code"), [Kind::Code, Kind::Table]);
     assert!(kinds_at("label").contains(&Kind::Link));
-    // An autolink has no label: what it shows is its address.
-    let auto = grid("| a |\n|---|\n| <https://x.org> |\n", 80, &narrow).expect("a table");
-    assert!(auto.text.contains("https://x.org"), "{}", auto.text);
+    // Mixed cell preserves empty links, autolinks, and images in descriptive mode
+    // and keeps labelled links intact in literal mode, including inside strong/emphasis.
+    let mixed = "| a |\n|---|\n| [a](x) [](y) <https://e.org> ![i](p) |\n";
+    let desc = grid(mixed, 80, true, &no_refs, &narrow).expect("a table");
+    assert!(desc.text.contains("| a [](y) <https://e.org> ![i](p) |"), "{}", desc.text);
+    let lit = grid(mixed, 80, false, &no_refs, &narrow).expect("a table");
+    assert!(lit.text.contains("| [a](x) [](y) <https://e.org> ![i](p) |"), "{}", lit.text);
+    let strong = "| a |\n|---|\n| **[a](x)** **<https://ex.org>** **![alt](img)** |\n";
+    let strong_lit = grid(strong, 80, false, &no_refs, &narrow).expect("a table");
+    assert!(strong_lit.text.contains("| [a](x) <https://ex.org> ![alt](img) |"), "{}", strong_lit.text);
+    let strong_desc = grid(strong, 80, true, &no_refs, &narrow).expect("a table");
+    assert!(strong_desc.text.contains("| a <https://ex.org> ![alt](img) |"), "{}", strong_desc.text);
+    // Reference link defined outside the table resolves via KNOWN.
+    let ref_table = "| a |\n|---|\n| [cell][r] |\n";
+    let ref_desc = grid(ref_table, 80, true, &|label| label == "r", &narrow).expect("a table");
+    assert!(ref_desc.text.contains("| cell |"), "{}", ref_desc.text);
+    let ref_lit = grid(ref_table, 80, false, &|label| label == "r", &narrow).expect("a table");
+    assert!(ref_lit.text.contains("| [cell][r] |"), "{}", ref_lit.text);
+}
+
+#[test]
+fn link_hide_preserves_boundaries_and_multiline_destinations() {
+    let adjacent = "[a](x)[](y)";
+    let hidden: Vec<&str> = spans(adjacent).link_hide.into_iter().map(|r| &adjacent[r]).collect();
+    assert_eq!(hidden, ["[", "](x)"]);
+    let escaped = r"[\*](url)";
+    let hidden_escaped: Vec<&str> = spans(escaped).link_hide.into_iter().map(|r| &escaped[r]).collect();
+    assert_eq!(hidden_escaped, ["[", "](url)"]);
+    let multiline = "[a](\n url)\n";
+    assert!(spans(multiline).link_hide.is_empty());
+    let quoted_multiline = "> [a](\n> url)\n";
+    assert!(spans(quoted_multiline).link_hide.is_empty());
+    let quoted_label = "> [a\n> b](url)\n";
+    let hidden_quoted: Vec<&str> = spans(quoted_label).link_hide.into_iter().map(|r| &quoted_label[r]).collect();
+    assert_eq!(hidden_quoted, ["[", "](url)"]);
 }
 
 #[test]
 fn grid_fills_ragged_rows() {
-    let drawn = grid("| a | b |\n|---|---|\n| only |\n", 40, &narrow).expect("a table");
+    let drawn = grid("| a | b |\n|---|---|\n| only |\n", 40, true, &no_refs, &narrow).expect("a table");
     assert!(drawn.text.contains("| only |    |"), "{}", drawn.text);
 }
 
