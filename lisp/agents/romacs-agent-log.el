@@ -97,6 +97,12 @@ or ended, a line of its output, a message ended."
       (remhash id chats)
       (romacs-agent-log-source-close romacs-agent-log--source id))))
 
+(defun romacs-agent-log-close-chat (id &optional source)
+  "Kill the open chat buffer for session ID on SOURCE (default local), if any."
+  (let ((buffer (gethash id (romacs-agent-log-source-chats (or source romacs-agent-log-local)))))
+    (when (buffer-live-p buffer)
+      (kill-buffer buffer))))
+
 (defun romacs-agent-log-chat (session &optional later source)
   "SESSION's chat buffer, made when it has none, and drawn from its
 records now, or with LATER when a window first shows it.  SOURCE is

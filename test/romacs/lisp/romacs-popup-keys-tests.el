@@ -259,5 +259,40 @@ taking keys, and `home', the window the user was in."
       (should (equal hidden (list menu)))
       (should-not (memq romacs-popup--keys-map (cdr overriding-terminal-local-map))))))
 
+(ert-deftest romacs-popup-keys-help-prefix-describes-menu-bindings ()
+  (romacs-popup-keys-tests--with
+    (should (eq (romacs-popup--menu-command (kbd "C-h") romacs-popup-keys-tests-map) 'help-command))
+    (should (eq (romacs-popup--menu-command (kbd "C-h k") romacs-popup-keys-tests-map) #'describe-key))
+    (should (eq (romacs-popup--menu-command [f1 ?m] romacs-popup-keys-tests-map) #'describe-mode))
+    (let ((seen-buf nil) (seen-binding nil) (help-buf (generate-new-buffer " *help-test*")))
+      (unwind-protect
+          (progn
+            ;; C-h c keeps the menu open and reads the menu buffer's own binding.
+            (cl-letf (((symbol-function 'read-event) (lambda (&rest _) ?c))
+                      ((symbol-function 'describe-key-briefly)
+                       (lambda () (interactive)
+                         (setq seen-buf (current-buffer)
+                               seen-binding (key-binding (kbd "n"))))))
+              (romacs-popup--menu-key (kbd "C-h")))
+            (should (eq seen-buf menu))
+            (should (eq seen-binding #'romacs-popup-keys-tests--down))
+            (should-not hidden)
+            (should (eq romacs-popup--keys-buffer menu))
+            ;; C-h k displaying a help buffer puts it in the user's window and dismisses the menu.
+            (setq seen-buf nil seen-binding nil)
+            (cl-letf (((symbol-function 'read-event) (lambda (&rest _) ?k))
+                      ((symbol-function 'describe-key)
+                       (lambda () (interactive)
+                         (setq seen-buf (current-buffer)
+                               seen-binding (key-binding (kbd "n")))
+                         (display-buffer help-buf))))
+              (romacs-popup--menu-key (kbd "C-h")))
+            (should (eq seen-buf menu))
+            (should (eq seen-binding #'romacs-popup-keys-tests--down))
+            (should (eq (window-buffer home) help-buf))
+            (should (equal hidden (list menu)))
+            (should-not romacs-popup--keys-buffer))
+        (kill-buffer help-buf)))))
+
 (provide 'romacs-popup-keys-tests)
 ;;; romacs-popup-keys-tests.el ends here
