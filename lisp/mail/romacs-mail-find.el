@@ -352,11 +352,15 @@ or \"...\" while that is asked."
      (only (romacs-mail-find--only-badge only budget))
      (query
       (let* ((lead (concat "  " (romacs-mail-icon 'search 'romacs-mail-header-subject) " "))
-             (q-room (min 30 (- budget (string-width lead)))))
+             (q-room (min 30 (- budget (string-width lead))))
+             (marked (and matches
+                          (propertize (format " · %d marked" matches) 'face 'romacs-mail-count))))
         (if (>= q-room 1)
-            (funcall add-count
-                     (concat lead (propertize (romacs-mail-truncate-width query q-room)
-                                              'face 'romacs-mail-header-subject)))
+            (let ((base (concat lead (propertize (romacs-mail-truncate-width query q-room)
+                                                 'face 'romacs-mail-header-subject))))
+              (if (and marked (<= (+ (string-width base) (string-width marked)) budget))
+                  (concat base marked)
+                base))
           "")))
      (t ""))))
 
@@ -408,11 +412,17 @@ HIT is a hash table with \"snippet\" and \"spans\" (character offsets)."
 
 (defun romacs-mail-find-excerpt (text width)
   "TEXT in WIDTH columns, around its first word in `romacs-mail-match':
-cut a third of the way before it, `»' where cut, its faces kept."
+keeps the start when the match fits within WIDTH, else cuts a third of
+the way before it with `»' where cut, its faces kept."
   (if (<= (string-width text) width)
       text
-    (let* ((at (string-width (substring text 0 (romacs-mail-find--first-match text))))
-           (start (max 0 (min (- (string-width text) (1- width)) (- at (/ width 3)))))
+    (let* ((first (romacs-mail-find--first-match text))
+           (match-end (next-single-property-change first 'face text (length text)))
+           (at (string-width (substring text 0 first)))
+           (end-col (string-width (substring text 0 match-end)))
+           (start (if (<= end-col (max 1 (- width 2)))
+                      0
+                    (max 0 (min (- (string-width text) (1- width)) (- at (/ width 3))))))
            (face (get-text-property 0 'face text)))
       (if (= start 0)
           (truncate-string-to-width text width nil nil (propertize "»" 'face face))

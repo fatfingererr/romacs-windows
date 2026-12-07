@@ -143,14 +143,6 @@ grey of an unselected window's header line."
   "Face for clickable attachment lines."
   :group 'romacs-mail)
 
-(defface romacs-mail-quoted '((t :inherit romacs-mail-snippet))
-  "Face for quoted reply lines in message bodies."
-  :group 'romacs-mail)
-
-(defface romacs-mail-unread-mark '((t :inherit romacs-icons-blue))
-  "Face for the unread indicator icon."
-  :group 'romacs-mail)
-
 (defface romacs-mail-flag-mark '((t :inherit warning))
   "Face for the flagged indicator icon."
   :group 'romacs-mail)
@@ -483,12 +475,14 @@ cannot show, unless there are none."
               ((= whole 0) (if (string-empty-p line) "" line)))))))
 
 (defun romacs-mail-truncate-width (text max-cols)
-  "Truncate TEXT to at most MAX-COLS display columns using `»'."
+  "Truncate TEXT to at most MAX-COLS display columns using `»'.
+Trims trailing comma, hyphen, or whitespace before `»'."
   (let ((s (or text "")))
     (cond
      ((<= (string-width s) max-cols) s)
      ((< max-cols 1) "")
-     (t (concat (truncate-string-to-width s (1- max-cols)) "»")))))
+     (t (let ((cut (string-trim-right (truncate-string-to-width s (1- max-cols)) "[,;: \t-]+")))
+          (concat (if (string-empty-p cut) (truncate-string-to-width s (1- max-cols)) cut) "»"))))))
 
 (defun romacs-mail-relative-ago (unix-seconds &optional now)
   "Format elapsed time since UNIX-SECONDS relative to NOW as e.g. `2m' or `1h'."

@@ -170,7 +170,7 @@ Unread messages and the last message start expanded; others start collapsed."
 (defun romacs-mail-show--decode-crypto (path)
   "Decode an encrypted or signed RFC 5322 message at PATH via mm-decode/EPG.
 Normalizes CRLF to LF and returns (:text :sig-status :sig-info)."
-  (when (and (stringp path) (file-readable-p path))
+  (when (and (stringp path) (not (string-empty-p path)) (file-regular-p path) (file-readable-p path))
     (require 'mm-decode)
     (condition-case nil
         (with-temp-buffer
@@ -276,43 +276,49 @@ Normalizes CRLF to LF and returns (:text :sig-status :sig-info)."
   (let ((win (get-buffer-window (current-buffer))))
     (max 20 (- (if win (window-body-width win) (frame-width)) 4))))
 
+(defun romacs-mail-show--split-from (from)
+  "Split FROM into (NAME . ADDR); either may be nil."
+  (let ((from (string-trim (or from ""))))
+    (if (string-match "\\`\"?\\([^\"<]*?\\)\"?[ \t]*<\\([^>]+\\)>" from)
+        (let ((name (string-trim (match-string 1 from)))
+              (addr (string-trim (match-string 2 from))))
+          (cons (unless (string-empty-p name) name) addr))
+      (cons from nil))))
+
 (defun romacs-mail-show--build-header-line (msg expanded sig-status sig-info max-w)
   "Build a single-line header strip for MSG fitting inside MAX-W columns.
-Drops tag chips first, then truncates sender with `»' so narrow windows
-never wrap.  A buffer showing one message names its sender in the header
-line already, so the strip keeps the address, and the tree's dates."
-  (let* ((one romacs-mail-show--message-id)
-         (from (or (gethash "from" msg) ""))
-         (date (if one
-                   (romacs-mail-compact-date (gethash "date" msg))
-                 (romacs-mail-relative-date (gethash "date" msg))))
-         (tags (romacs-mail-show--msg-tags msg))
-         (atts (gethash "attachments" msg))
-         (att-count (if (vectorp atts) (length atts) 0))
-         ;; One bar marks the selected message: the tree's, on its row.
-         (disclosure (concat " "
-                             (romacs-mail-glyph (if expanded 'open 'closed) 'romacs-mail-count)
-                             " "))
-         (prefix (if one disclosure (concat disclosure (romacs-mail-sender-chip from) " ")))
-         (from (if (and one (string-match "<\\([^>]+\\)>" from)) (match-string 1 from) from))
-         (meta (concat "  "
-                       (propertize date 'face 'romacs-mail-date)
-                       (romacs-mail-show--crypto-badges msg sig-status sig-info)
-                       (romacs-mail-show--attach-badge att-count)))
-         (fixed-w (+ (string-width prefix) (string-width meta)))
-         (room (max 4 (- max-w fixed-w)))
-         (from-w (string-width from))
-         (chips-budget (- room from-w 2))
-         (chips (if (and tags (>= chips-budget 4))
-                    (romacs-mail-format-tags-bounded tags nil chips-budget)
-                  ""))
-         (chips-tail (if (string-empty-p chips) "" (concat "  " chips)))
-         (from-budget (max 4 (- room (string-width chips-tail))))
-         (from-fit (romacs-mail-truncate-width from from-budget))
-         (from-face (if (or expanded (member "unread" tags))
-                        'romacs-mail-subject-unread
-                      'romacs-mail-author)))
-    (concat prefix (propertize from-fit 'face from-face) meta chips-tail "\n")))
+Shows bold sender name with muted address, date, crypto/attachment badges,
+and tag chips when collapsed."
+  (pcase-let* ((one romacs-mail-show--message-id)
+               (from (or (gethash "from" msg) ""))
+               (`(,name . ,addr) (romacs-mail-show--split-from from))
+               (date (if one
+                         (romacs-mail-compact-date (gethash "date" msg))
+                       (romacs-mail-relative-date (gethash "date" msg))))
+               (tags (romacs-mail-show--msg-tags msg))
+               (atts (gethash "attachments" msg))
+               (att-count (if (vectorp atts) (length atts) 0))
+               (prefix (concat " " (romacs-mail-glyph (if expanded 'open 'closed) 'romacs-mail-count) " "))
+               (meta (concat "  "
+                             (propertize date 'face 'romacs-mail-date)
+                             (romacs-mail-show--crypto-badges msg sig-status sig-info)
+                             (romacs-mail-show--attach-badge att-count)))
+               (room (max 4 (- max-w (string-width prefix) (string-width meta))))
+               (primary (or name addr from))
+               (chips-budget (- room (string-width primary) 2))
+               (chips (if (and (not expanded) tags (>= chips-budget 4))
+                          (romacs-mail-format-tags-bounded tags nil chips-budget)
+                        ""))
+               (chips-tail (if (string-empty-p chips) "" (concat "  " chips)))
+               (sender-room (max 4 (- room (string-width chips-tail))))
+               (addr-str (if (and name addr (<= (+ (string-width name) 2 (string-width addr)) sender-room))
+                             (concat "  " (propertize addr 'face 'romacs-mail-muted))
+                           ""))
+               (name-fit (romacs-mail-truncate-width primary (max 4 (- sender-room (string-width addr-str)))))
+               (name-face (if (or expanded (member "unread" tags))
+                              (list 'bold (romacs-mail-author-face from))
+                            (romacs-mail-author-face from))))
+    (concat prefix (propertize name-fit 'face name-face) addr-str meta chips-tail "\n")))
 
 (defun romacs-mail-show--insert-header (msg expanded sig-status sig-info max-w)
   "Insert the single-line summary header strip for MSG sized to MAX-W columns."
@@ -394,23 +400,25 @@ CRLF line ends count as LF."
                             "\\[romacs-mail-show-open-or-toggle]: show the quote"))))
 
 (defun romacs-mail-show--insert-body (text &optional msg-id)
-  "Insert message body TEXT of MSG-ID, quotes dimmed, long ones folded."
-  (let ((index 0))
+  "Insert message body TEXT of MSG-ID with dimmed quotes and muted signature."
+  (let ((index 0) (in-sig nil))
     (dolist (block (romacs-mail-show--body-blocks text))
       (pcase block
-        (`(text . ,line) (insert line "\n"))
+        (`(text . ,line)
+         (when (member line '("-- " "--")) (setq in-sig t))
+         (insert (cond (in-sig (propertize line 'face 'romacs-mail-context))
+                       ((romacs-mail-attribution-p line) (propertize line 'face 'romacs-mail-muted))
+                       (t line))
+                 "\n"))
         (`(quote . ,lines)
          (let ((key (cons msg-id index)))
            (setq index (1+ index))
            (if (<= (length lines) romacs-mail-show-fold-lines)
-               (dolist (line lines)
-                 (insert (propertize line 'face 'romacs-mail-quoted) "\n"))
-             (let ((open (and romacs-mail-show--open-folds
-                              (gethash key romacs-mail-show--open-folds))))
+               (dolist (line lines) (insert (romacs-mail-propertize-quote line)))
+             (let ((open (and romacs-mail-show--open-folds (gethash key romacs-mail-show--open-folds))))
                (insert (romacs-mail-show--fold-line key (length lines) open))
                (when open
-                 (dolist (line lines)
-                   (insert (propertize line 'face 'romacs-mail-quoted 'romacs-mail-fold key) "\n")))))))))))
+                 (dolist (line lines) (insert (romacs-mail-propertize-quote line key))))))))))))
 
 (defun romacs-mail-show--insert-message (msg max-w)
   "Insert MSG into the thread buffer according to its expanded state."
@@ -456,34 +464,21 @@ CRLF line ends count as LF."
     romacs-mail-show-reply-all romacs-mail-show-archive-then-next romacs-mail-show-forward)
   "Commands the thread header line names as space permits, in order.")
 
-(defun romacs-mail-show--header-line (subject max-w &optional from)
-  "Build thread header line for SUBJECT with whole key hints fitting MAX-W.
-FROM, for a buffer showing one message, leads it: the sender stays in
-view however far the message scrolls."
-  (let* ((sender (if from
-                     (let ((name (romacs-mail-truncate-width
-                                  (string-trim (car (split-string from " <")) "[\" ]+" "[\" ]+")
-                                  (max 8 (/ max-w 3)))))
-                       (concat (romacs-mail-sender-chip from) " "
-                               (propertize name 'face (romacs-mail-author-face from))
-                               (propertize " · " 'face 'romacs-mail-muted)))
-                   ""))
-         ;; Subject uses :height 1.1; its columns count that much more.
-         (avail (- max-w 1 (string-width sender)))
+(defun romacs-mail-show--header-line (subject max-w &optional _from)
+  "Build thread header line for SUBJECT with whole key hints fitting MAX-W."
+  (let* ((icon (romacs-mail-icon 'mail 'romacs-mail-section))
+         (prefix (if (string-empty-p icon) " " (concat " " icon " ")))
+         (avail (- max-w (string-width prefix)))
          (whole (ceiling (* 1.1 (string-width subject))))
-         ;; A subject too long for the hints too gives up its end, with
-         ;; `»', for three fifths of the room at most.
          (subject (if (<= (+ whole 3 24) avail)
                       subject
                     (romacs-mail-truncate-width subject (max 8 (floor (* 0.6 avail) 1.1)))))
-         (subj-str (concat sender (romacs-mail-show--subject-heading subject)))
+         (subj-str (concat prefix (romacs-mail-show--subject-heading subject)))
          (room (- avail (ceiling (* 1.1 (string-width subject))) 3))
          (hints (if (> room 6)
                     (romacs-key-hints romacs-mail-show--header-hints 'romacs-mail-muted room)
                   "")))
-    (if (string-empty-p hints)
-        (concat " " subj-str)
-      (concat " " subj-str "   " hints))))
+    (if (string-empty-p hints) subj-str (concat subj-str "   " hints))))
 
 (defun romacs-mail-show--subject-heading (subject)
   "SUBJECT for a header line: its text plain, a `Re:' or `Fwd:' before it muted."

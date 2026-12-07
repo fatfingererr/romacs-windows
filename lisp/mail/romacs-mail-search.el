@@ -37,16 +37,16 @@
   "Thread columns selected from the daemon's SQL relation (doc/mail-protocol.org).")
 
 (defconst romacs-mail-search--columns
-  '(("State" 1 2)
-    ("Date" 2 6)
+  '(("State" 1 5)
+    ("Date" 2 6 :align right)
     ("Thread" 4 nil))
-  "Display columns of `romacs-mail-search-mode': one state glyph and a
-compact date lead every row, nothing blank before them.")
+  "Display columns of `romacs-mail-search-mode': invariant state slots
+(unread in col 1, flag/attach/replied in col 3) matching `romacs-mail-tree'.")
 
-(defconst romacs-mail-search--lead 10 "Columns the State and Date take, with their gaps.")
-(defconst romacs-mail-search--subject-col 29 "Column where a wide row's subject starts.")
+(defconst romacs-mail-search--lead 13 "Columns the State and Date take, with their gaps.")
+(defconst romacs-mail-search--subject-col 32 "Column where a wide row's subject starts.")
 (defconst romacs-mail-search--narrow-width 88 "Columns under which a search list is narrow.")
-(defconst romacs-mail-search--narrow-subject-col 17 "Column where a narrow row's subject starts.")
+(defconst romacs-mail-search--narrow-subject-col 20 "Column where a narrow row's subject starts.")
 (defconst romacs-mail-search--header-hints
   '(romacs-mail-search-show-thread romacs-mail-search-filter romacs-mail-search-help
     romacs-mail-archive romacs-mail-search)
@@ -104,19 +104,16 @@ once it is answered.")
   (append romacs-mail-search--state-tags (romacs-mail-search--query-tags query)))
 
 (defun romacs-mail-search--state-glyph (unread-p tags attach)
-  "A row's one state glyph: unread, else spam or a flag, replied, an
-attachment; a space for none.  Starts with a default-face space so
-column 0 keeps baseline cursor alignment."
-  (concat
-   " "
-   (cond
-    (unread-p (romacs-mail-icon 'mail-unread 'romacs-mail-unread-mark))
-    ((member "spam" tags) (romacs-mail-icon 'mail-spam 'romacs-mail-spam-mark))
-    ((member "flagged" tags) (romacs-mail-icon 'mail-flag 'romacs-mail-flag-mark))
-    ((member "replied" tags) (romacs-mail-icon 'mail-replied 'romacs-mail-replied-mark))
-    ((or (and (integerp attach) (> attach 0)) (member "attachment" tags))
-     (romacs-mail-icon 'mail-attach 'romacs-mail-attach-mark))
-    (t " "))))
+  "Return fixed-column state glyphs for UNREAD-P, TAGS and ATTACH.
+Slot 1 (col 1): unread; slot 2 (col 3): spam, flag, attachment, or replied.
+Matches `romacs-mail-tree' slot coordinates so glyphs never shift across views."
+  (romacs-mail-state-slots
+   (list (and unread-p (romacs-mail-glyph 'unread 'romacs-mail-unread-mark))
+         (cond ((member "spam" tags) (romacs-mail-icon 'mail-spam 'romacs-mail-spam-mark))
+               ((member "flagged" tags) (romacs-mail-icon 'mail-flag 'romacs-mail-flag-mark))
+               ((or (and (integerp attach) (> attach 0)) (member "attachment" tags))
+                (romacs-mail-icon 'mail-attach 'romacs-mail-attach-mark))
+               ((member "replied" tags) (romacs-mail-glyph 'replied 'romacs-mail-replied-mark))))))
 
 (defun romacs-mail-search--fit-subject (subject count-str budget char-px)
   "Fit SUBJECT and COUNT-STR within BUDGET columns (using CHAR-PX when graphic)."

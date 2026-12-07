@@ -61,6 +61,18 @@ month and day this year (`Nov 24'), else the year."
 
 ;;; Faces
 
+(defface romacs-mail-quoted '((t :inherit romacs-mail-snippet))
+  "Face for quoted reply lines in message bodies."
+  :group 'romacs-mail)
+
+(defface romacs-mail-quoted-deep '((t :inherit shadow))
+  "Nested quoted reply lines (depth 2+): quieter than level-1 quotes."
+  :group 'romacs-mail)
+
+(defface romacs-mail-unread-mark '((t :inherit romacs-icons-blue))
+  "Face for the unread indicator icon."
+  :group 'romacs-mail)
+
 (defface romacs-mail-snippet '((t :inherit shadow))
   "A message's snippet: quieter than its text, still easy to read."
   :group 'romacs-mail)
@@ -246,8 +258,28 @@ its hue kept, away from the text.  Nil without colours."
         (let ((text (romacs-color-legible best fill 7.0)))
           (list (or (romacs-color-legible fill text 5.5) fill) text))))))
 
+(defun romacs-mail--derive-neutral-faces ()
+  "Derive theme-matched quote, snippet, rail, match, and selection faces."
+  (romacs-mail--set-spec 'romacs-mail-quoted (list :foreground (romacs-mail--blend 0.25 5.5))
+                         '(:inherit romacs-mail-snippet))
+  (romacs-mail--set-spec 'romacs-mail-quoted-deep
+                         (list :foreground (romacs-mail--blend 0.56 3.5) :slant 'italic)
+                         '(:inherit romacs-mail-context :slant italic))
+  (romacs-mail--set-spec 'romacs-mail-snippet (list :foreground (romacs-mail--blend 0.3)) '(:inherit shadow))
+  (romacs-mail--set-spec 'romacs-mail-rail (list :foreground (romacs-mail--blend 0.6 3.0)) '(:inherit shadow))
+  (romacs-mail--set-spec 'romacs-mail-context (list :foreground (romacs-mail--blend 0.5)) '(:inherit shadow))
+  (pcase-let ((`(,fill ,text) (romacs-mail--match-colours))
+              (bg (romacs-color-hex (face-background 'default nil t))))
+    (romacs-mail--set-spec 'romacs-mail-match (list :background fill :foreground text :weight 'bold)
+                           '(:inherit isearch))
+    (romacs-mail--set-spec 'romacs-mail-hit-mark (list :foreground (and fill bg (romacs-color-legible fill bg 3.0)))
+                           '(:inherit isearch)))
+  (romacs-mail--set-spec 'romacs-mail-selected-away
+                         (list :background (romacs-mail--half-selection) :extend t)
+                         '(:inherit romacs-list-row)))
+
 (defun romacs-mail--derive-faces (&rest _)
-  "Give the author, snippet, rail and selection faces the theme's colours."
+  "Give the author, snippet, rail, quote and selection faces the theme's colours."
   (when (display-graphic-p)
     (cl-loop for hue in romacs-mail--author-hues
              for i from 0
@@ -259,43 +291,56 @@ its hue kept, away from the text.  Nil without colours."
              do (romacs-mail--set-spec (intern (format "romacs-mail-tag-%d" i))
                                        (list :foreground (romacs-mail--hue-colour hue) :inherit 'romacs-mail-tag)
                                        '(:inherit romacs-mail-tag)))
-    ;; A theme's blue can be its accent, red on some: unread is a hue.
-    (romacs-mail--set-spec 'romacs-mail-tag-unread
-                           (list :foreground (romacs-mail--hue-colour romacs-mail--unread-hue)
-                                 :weight 'bold :inherit 'romacs-mail-tag)
-                           '(:inherit (romacs-icons-blue romacs-mail-tag) :weight bold))
+    (let ((unread (romacs-mail--hue-colour romacs-mail--unread-hue)))
+      (romacs-mail--set-spec 'romacs-mail-unread-mark (list :foreground unread) '(:inherit romacs-icons-blue))
+      (romacs-mail--set-spec 'romacs-mail-tag-unread
+                             (list :foreground unread :weight 'bold :inherit 'romacs-mail-tag)
+                             '(:inherit (romacs-icons-blue romacs-mail-tag) :weight bold)))
     (let ((amber (romacs-mail--hue-colour romacs-mail--amber-hue)))
       (romacs-mail--set-spec 'romacs-mail-flag-mark (list :foreground amber) '(:inherit warning))
       (romacs-mail--set-spec 'romacs-mail-tag-flagged (list :foreground amber :inherit 'romacs-mail-tag)
                              '(:inherit (warning romacs-mail-tag))))
-    ;; Quotes are read, not skimmed: nearer the text than a snippet.
-    (romacs-mail--set-spec 'romacs-mail-quoted (list :foreground (romacs-mail--blend 0.2 5.5))
-                           '(:inherit romacs-mail-snippet))
-    (romacs-mail--set-spec 'romacs-mail-snippet (list :foreground (romacs-mail--blend 0.3)) '(:inherit shadow))
-    ;; Counts and read senders: secondary, never faint.
     (romacs-mail--set-spec 'romacs-mail-muted (list :foreground (romacs-mail--blend 0.3)) '(:inherit font-lock-doc-face))
-    (romacs-mail--set-spec 'romacs-mail-rail (list :foreground (romacs-mail--blend 0.6 3.0)) '(:inherit shadow))
-    ;; A row kept for its place: quieter than a match, still read at 4.5:1.
-    (romacs-mail--set-spec 'romacs-mail-context (list :foreground (romacs-mail--blend 0.5)) '(:inherit shadow))
-    (pcase-let ((`(,fill ,text) (romacs-mail--match-colours))
-                (bg (romacs-color-hex (face-background 'default nil t))))
-      (romacs-mail--set-spec 'romacs-mail-match (list :background fill :foreground text :weight 'bold)
-                             '(:inherit isearch))
-      (romacs-mail--set-spec 'romacs-mail-hit-mark (list :foreground (and fill bg (romacs-color-legible fill bg 3.0)))
-                             '(:inherit isearch)))
-    ;; A subject is the line's text: the theme's, but never as grey as the
-    ;; dates and names beside it, as a dim theme's text can be.
     (let ((fg (romacs-color-hex (face-foreground 'default nil t)))
           (bg (romacs-color-hex (face-background 'default nil t))))
       (romacs-mail--set-spec 'romacs-mail-subject (list :foreground (and fg bg (romacs-color-legible fg bg 7.0)))
                              '(:inherit default)))
-    (romacs-mail--set-spec 'romacs-mail-selected-away
-                           (list :background (romacs-mail--half-selection) :extend t)
-                           '(:inherit romacs-list-row))))
+    (romacs-mail--derive-neutral-faces)))
 
 (add-hook 'enable-theme-functions #'romacs-mail--derive-faces)
 (add-hook 'disable-theme-functions #'romacs-mail--derive-faces)
 (romacs-mail--derive-faces)
+
+(defun romacs-mail-state-slots (glyphs)
+  "Lay GLYPHS (strings or nil) in fixed two-column slots from column 1.
+An empty slot uses two plain spaces so unmarked rows stay on the native
+fast path."
+  (let ((col 1) (out (list " ")))
+    (dolist (glyph glyphs)
+      (setq col (+ col 2))
+      (push (if glyph
+                (concat glyph (propertize " " 'display `(space :align-to ,col)))
+              "  ")
+            out))
+    (apply #'concat (nreverse out))))
+
+(defun romacs-mail-attribution-p (line)
+  "Return non-nil when LINE looks like a reply attribution (`... writes:')."
+  (string-match-p "\\(?:writes\\|wrote\\):[ \t]*\\'" line))
+
+(defun romacs-mail-propertize-quote (line &optional key)
+  "Propertize quoted LINE with rail markers and depth-appropriate quote face.
+When KEY is non-nil, attach `romacs-mail-fold' KEY."
+  (let* ((trimmed (string-trim-left line))
+         (markers (if (string-match "\\`\\(?:>[ \t]*\\)+" trimmed) (match-end 0) 1))
+         (prefix-end (+ (- (length line) (length trimmed)) markers))
+         (depth (cl-count ?> (substring line 0 prefix-end)))
+         (body-face (if (>= depth 2) 'romacs-mail-quoted-deep 'romacs-mail-quoted))
+         (res (concat (propertize (substring line 0 prefix-end) 'face 'romacs-mail-rail)
+                      (propertize (substring line prefix-end) 'face body-face)
+                      "\n")))
+    (when key (put-text-property 0 (length res) 'romacs-mail-fold key res))
+    res))
 
 (provide 'romacs-mail-look)
 ;;; romacs-mail-look.el ends here
