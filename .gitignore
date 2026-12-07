@@ -31,4 +31,9 @@
 *.profdata
 /result
 /result-*
+# Editor autosave, lock, backup, and crash files.
+\#*\#
+.#*
+*~
+erl_crash.dump
 

@@ -106,7 +106,7 @@
     (let* ((resolved (romacs-theme-resolve palette)) (faces (romacs-theme-faces resolved))
            (slot (lambda (name) (cdr (assq name resolved)))))
       ;; Completion matches on the panel and on its selected row.
-      (dolist (bg (list (funcall slot 'glass) (funcall slot 'selection)))
+      (dolist (bg (list (funcall slot 'glass) (funcall slot 'glass-selection)))
         (romacs-should (>= (romacs-color-contrast (romacs-theme-test--fg faces 'romacs-complete-match) bg) 4.5)))
       (romacs-should (>= (romacs-color-contrast (romacs-theme-test--fg faces 'completions-common-part) (funcall slot 'selection)) 4.5))
       ;; Keys: bold, fixed-pitch, no background or box, readable in help
@@ -207,7 +207,8 @@
       (romacs-should (eq (romacs-theme-test--attribute faces 'romacs-markdown-code-block :inherit) 'fixed-pitch)))))
 
 (defconst romacs-theme-test-dim
-  '(shadow line-number mode-line-inactive font-lock-comment-face romacs-comment completions-annotations org-done)
+  '(shadow line-number mode-line-inactive font-lock-comment-face romacs-comment completions-annotations org-done
+    romacs-icons-dim)
   "Faces whose text is de-emphasised: floored at 3:1, not 4.5:1.")
 
 (romacs-deftest romacs-theme-text-reads-on-its-background ()
