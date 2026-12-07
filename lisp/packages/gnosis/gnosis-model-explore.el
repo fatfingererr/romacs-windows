@@ -159,12 +159,13 @@ A click shows which targets contain it; it is never an answer.
   "Fraction of the frame's width a viewer shown beside takes.")
 
 (defconst gnosis-model-explore--beside
-  `((display-buffer-reuse-window display-buffer-in-side-window)
-    (side . right) (slot . 0) (window-width . ,gnosis-model-explore--beside-width)
-    (inhibit-same-window . t))
+  `((display-buffer-reuse-window display-buffer-in-side-window display-buffer-no-window)
+    (side . right) (slot . 1) (window-width . ,gnosis-model-explore--beside-width)
+    (inhibit-same-window . t) (allow-no-window . t))
   "Display action of a viewer shown beside the learner's windows.
-A side window of its own: no window the learner has, such as a review
-beside a chat, is ever covered or replaced.")
+A right side window in a slot of its own, else none at all: display
+never falls through to the learner's windows, such as a review beside
+a chat, so none is ever covered or replaced.")
 
 (defun gnosis-model-explore--beside-size ()
   "Return a canvas size fitting a viewer shown beside, in pixels."
@@ -179,9 +180,13 @@ BESIDE shows it in a side window and keeps the selected one, so it
 never takes the learner's focus or windows; otherwise it replaces the
 selected window's buffer."
   (if beside
-      (let ((display-buffer-overriding-action gnosis-model-explore--beside))
-        (save-selected-window
-          (gnosis-model-open path view (gnosis-model-explore--beside-size))))
+      (let* ((display-buffer-overriding-action gnosis-model-explore--beside)
+             (buffer (save-selected-window
+                       (gnosis-model-open path view (gnosis-model-explore--beside-size)))))
+        (unless (get-buffer-window buffer)
+          (kill-buffer buffer)
+          (user-error "No room for a model viewer beside these windows"))
+        buffer)
     (let ((display-buffer-overriding-action '(display-buffer-same-window)))
       (gnosis-model-open path view (gnosis-model--canvas-size)))))
 

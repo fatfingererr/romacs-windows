@@ -123,20 +123,28 @@ are read for labels only; describe a scene to validate it."
         :colors (vconcat (mapcar (lambda (pair) (list :id (car pair) :color (cdr pair)))
                                  (plist-get dissection :colors)))))
 
+(defun gnosis-agent-model--fields (plist keys what)
+  "Signal unless PLIST is a plist of KEYS only; WHAT names it in errors."
+  (unless (and (listp plist) (cl-evenp (length plist)))
+    (user-error "%s must be an object" what))
+  (let ((unknown (cl-loop for key in plist by #'cddr unless (memq key keys) collect key)))
+    (when unknown (user-error "Unknown %s fields: %S" what unknown))))
+
 (defun gnosis-agent-model--colors (value what key)
   "Return VALUE, a vector of (KEY ID :color COLOR) plists, as an alist.
 WHAT names VALUE in errors."
-  (unless (and (vectorp value)
-               (seq-every-p (lambda (item) (and (stringp (plist-get item key))
-                                                (stringp (plist-get item :color))))
-                            value))
+  (unless (vectorp value)
+    (user-error "%s must be an array of {%s, color}" what (substring (symbol-name key) 1)))
+  (seq-do (lambda (item) (gnosis-agent-model--fields item (list key :color) what)) value)
+  (unless (seq-every-p (lambda (item) (and (stringp (plist-get item key))
+                                           (stringp (plist-get item :color))))
+                       value)
     (user-error "%s must be an array of {%s, color}" what (substring (symbol-name key) 1)))
   (mapcar (lambda (item) (cons (plist-get item key) (plist-get item :color))) value))
 
 (defun gnosis-agent-model--dissection (display)
   "Return API DISPLAY, (:hidden IDS :ghost IDS :colors COLORS), as Lisp data."
-  (unless (and (listp display) (cl-evenp (length display)))
-    (user-error "display must be an object of hidden, ghost and colors"))
+  (gnosis-agent-model--fields display '(:hidden :ghost :colors) "display")
   (list :hidden (gnosis-agent-model--ids (plist-get display :hidden) "display hidden")
         :ghost (gnosis-agent-model--ids (plist-get display :ghost) "display ghost")
         :colors (gnosis-agent-model--colors (or (plist-get display :colors) [])
@@ -144,10 +152,7 @@ WHAT names VALUE in errors."
 
 (defun gnosis-agent-model--aim (aim)
   "Return API AIM plist as `gnosis-model-explore-aim' arguments."
-  (let ((unknown (cl-loop for key in aim by #'cddr
-                          unless (memq key '(:view :labels :highlight :layers :display)) collect key)))
-    (when (or unknown (cl-oddp (length aim)))
-      (user-error "Unknown aim fields: %S" unknown)))
+  (gnosis-agent-model--fields aim '(:view :labels :highlight :layers :display) "aim")
   (append
    (and (plist-member aim :view) (list :view (append (plist-get aim :view) nil)))
    (and (plist-member aim :labels) (list :labels (not (memq (plist-get aim :labels) '(nil :false)))))

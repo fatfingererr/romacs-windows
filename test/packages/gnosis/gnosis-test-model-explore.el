@@ -233,6 +233,49 @@ Return its file.  Target `tip-a' is a point on mesh a."
               (kill-buffer chat)
               (kill-buffer review))))))))
 
+(ert-deftest gnosis-agent-model-show-refuses-rather-than-cover-a-window ()
+  (gnosis-test-model-explore--stubbed
+    (let ((resource (gnosis-model-import (gnosis-test-model-targets--fixture)))
+          (chat (get-buffer-create " *test chat*"))
+          (review (get-buffer-create " *test review*"))
+          (buffers (buffer-list)))
+      (save-window-excursion
+        (delete-other-windows)
+        (set-window-buffer (selected-window) chat)
+        (let* ((chat-window (selected-window))
+               (review-window (split-window-right)))
+          (set-window-buffer review-window review)
+          ;; No side window can be made: nothing else may take its place.
+          (cl-letf (((symbol-function 'display-buffer-in-side-window) #'ignore))
+            (should (string-match-p "No room"
+                                    (condition-case err (gnosis-agent-model-show resource)
+                                      (user-error (error-message-string err))))))
+          (should (eq (selected-window) chat-window))
+          (should (equal (mapcar #'window-buffer (window-list)) (list chat review)))
+          (should-not (gnosis-model-explore-viewers))
+          (should (equal (seq-filter #'buffer-live-p buffers) (buffer-list)))
+          (kill-buffer chat)
+          (kill-buffer review))))))
+
+(ert-deftest gnosis-agent-model-aim-refuses-unknown-nested-fields-changing-nothing ()
+  (gnosis-test-model-explore--viewer nil
+    (let ((before (gnosis-agent-model-aim viewer :display '(:ghost ["mesh"])))
+          (requests (length drawn)))
+      (dolist (bad '((:display (:hide ["mesh"]))
+                     (:display (:colors [(:id "mesh" :colour "#ff0000")]))
+                     (:layers [(:target "tip" :color "#ff0000" :alpha 0.5)])))
+        (should (string-match-p "Unknown"
+                                (condition-case err
+                                    (apply #'gnosis-agent-model-aim viewer
+                                           :view [45 10 3] :labels :false bad)
+                                  (user-error (error-message-string err))))))
+      (should (string-match-p "Unknown display fields"
+                              (condition-case err
+                                  (gnosis-agent-model-display viewer '(:hidden [] :palette 2))
+                                (user-error (error-message-string err)))))
+      (should (= (length drawn) requests))
+      (should (equal (gnosis-agent-model-observe viewer) before)))))
+
 (ert-deftest gnosis-agent-model-aim-keeps-omitted-cues ()
   (gnosis-test-model-explore--viewer nil
     (gnosis-agent-model-aim viewer :highlight ["tip"])
