@@ -557,6 +557,25 @@ Record each chat shown in `shown' as (SESSION ACTION)."
         (should (string-search "Beta" span))
         (should (string-search "two" span))))))
 
+(ert-deftest romacs-agent-board-empty-is-two-calm-lines-under-a-blank-one ()
+  ;; Room under the rule, the state in the text's own colour, one quiet
+  ;; line under it; the commands are the footer's alone.
+  (romacs-agent-board-tests--with
+    (ignore #'mk)
+    (cl-letf (((symbol-function 'romacs-list-columns) (lambda (_) 36)))
+      (romacs-agent-board-tests--board
+        (let ((lines (split-string (buffer-substring-no-properties (point-min) (point-max)) "\n")))
+          (should (equal (seq-take (cdr lines) 3) '("" " R⠀ All settled" "    No active sessions")))
+          (goto-char (point-min))
+          (search-forward "All settled")
+          (should (eq (get-text-property (match-beginning 0) 'face) 'bold))
+          (search-forward "No active")
+          (should (eq (get-text-property (match-beginning 0) 'face) 'romacs-agent-dim))
+          (should-not (cl-some (lambda (line) (string-search "new" line)) (cdr lines))))
+        (let ((footer (substring-no-properties (romacs-agent-board--footer))))
+          (should (string-search "q close" footer)))
+        (romacs-animate-stop 'romacs-agent-board-mark)))))
+
 (ert-deftest romacs-agent-board-starts-with-header-and-banner ()
   (romacs-agent-board-tests--with
     (let ((session (mk "a" "a" 'idle 10)))
@@ -571,9 +590,11 @@ Record each chat shown in `shown' as (SESSION ACTION)."
             (should (string-search "1" header)))
           (goto-char (point-min))
           (should-not (romacs-list-row))
-          (should (equal-including-properties
-                   (buffer-substring (point) (line-end-position))
-                   (romacs-working-still 100 state))))
+          (if (eq state 'idle)
+              (should (equal (get-text-property (point) 'display) '(space :width 100 :rule hairline)))
+            (should (equal-including-properties
+                     (buffer-substring (point) (line-end-position))
+                     (romacs-working-still 100 state)))))
         (setq romacs-agent-board--words '("a"))
         (romacs-agent-board--redraw)
         (should (string-search "/ a" (substring-no-properties header-line-format)))

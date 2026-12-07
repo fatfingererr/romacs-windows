@@ -13,8 +13,8 @@ use super::display_elements::{Elem, Glyphless, Method, Shape, Source, View, R};
 use romacs_layout_input::{InlineImage, Stretch, StretchWidth};
 
 /// What a window shows, as `Leaf::shown_elements' delivers it: the
-/// elements, and beside them the images (`ShownKind::Image') and the trees'
-/// stretches (`ShownKind::Tree'), each at byte 0.
+/// elements, and beside them the images (`ShownKind::Image') and the
+/// decorated stretches, trees' and ruled spaces' (`ShownKind::Tree'), each at byte 0.
 pub(crate) type Elements = (Vec<Shown>, Vec<InlineImage>, Vec<Stretch>);
 
 /// The face a display element shows in: the buffer's at a position (GNU
@@ -50,7 +50,8 @@ pub(crate) enum ShownKind {
     Relative { factor: f64, c: char },
     /// An image a placeholder space stands for: the elements' image AT.
     Image(u32),
-    /// A `(tree ...)' a placeholder space stands for: the elements' tree stretch AT.
+    /// A `(tree ...)' or a ruled `(space ...)' a placeholder space stands
+    /// for: the elements' decorated stretch AT.
     Tree(u32),
     /// LEN of the buffer's characters from CHARPOS, at BYTE, each shown as
     /// itself in the buffer's face (`Source::plain_run'): printable ASCII,
@@ -87,12 +88,20 @@ fn face_key(e: &Elem) -> FaceKey {
     }
 }
 
-fn stretch_width(shape: Shape) -> Option<StretchWidth> {
+/// SHAPE's stretch as the host lays it out, with the rule it draws.
+fn stretch_width(shape: Shape) -> Option<(StretchWidth, Option<romacs_layout_input::RuleStyle>)> {
     match shape {
-        Shape::Stretch { width, zero_ok } => Some(StretchWidth::Width { width, zero_ok }),
-        Shape::Align { target } => Some(StretchWidth::AlignTo(target)),
+        Shape::Stretch { width, zero_ok, rule } => Some((StretchWidth::Width { width, zero_ok }, rule)),
+        Shape::Align { target, rule } => Some((StretchWidth::AlignTo(target), rule)),
         _ => None,
     }
+}
+
+/// STRETCH put in the decorated stretches' side table, TREES: the kind
+/// that names it there.
+fn side(trees: &mut Vec<Stretch>, stretch: Stretch) -> ShownKind {
+    trees.push(stretch);
+    ShownKind::Tree(trees.len() as u32 - 1)
 }
 
 /// produce_glyphless_glyph: the pixels E, a glyphless character, takes
@@ -151,14 +160,16 @@ impl<'a> Leaf<'a> {
             let Some(Some(c)) = host_char(&mut source, &e)? else { continue };
             // A space replaces when the buffer's display made it, not a string's.
             let (kind, replaces) = match stretch_width(e.shape) {
-                Some(width) => (ShownKind::Stretch(width), e.object == Value::NIL),
+                Some((width, None)) => (ShownKind::Stretch(width), e.object == Value::NIL),
+                // A ruled stretch travels as a tree's does, the rule on it.
+                Some((width, rule)) => (side(&mut trees, Stretch { byte: 0, width, tree: None, rule }), e.object == Value::NIL),
                 None if let Shape::Image { at, .. } = e.shape => {
                     images.push(source.image(at).0);
                     (ShownKind::Image(images.len() as u32 - 1), e.object == Value::NIL)
                 }
                 None if let Shape::Tree { width, at } = e.shape => {
-                    trees.push(Stretch { byte: 0, width: StretchWidth::Width { width, zero_ok: false }, tree: Some(source.tree(at)) });
-                    (ShownKind::Tree(trees.len() as u32 - 1), e.object == Value::NIL)
+                    let tree = Stretch { byte: 0, width: StretchWidth::Width { width, zero_ok: false }, tree: Some(source.tree(at)), rule: None };
+                    (side(&mut trees, tree), e.object == Value::NIL)
                 }
                 None if let Shape::Glyphless { .. } = e.shape => {
                     let width = glyphless_pixels(&mut source, &e)?;

@@ -1,6 +1,8 @@
 //! One row's piece of a reply tree as the renderer draws it in its
 //! stretch (`FrameGlyph::Stretch`'s `tree`): `romacs_layout_input`'s
-//! connector with its colours resolved.
+//! connector with its colours resolved; and the midline rule a
+//! `(space ... :rule STYLE)` draws in its stretch (`FrameGlyph::Stretch`'s
+//! `rule`), in its face's foreground.
 
 use crate::types::Color;
 
@@ -47,4 +49,17 @@ impl TreeConnector {
     pub fn lit(bits: u64, lane: u16) -> bool {
         lane < 64 && bits & (1 << lane) != 0
     }
+}
+
+/// The rule a stretch draws along its middle, in its face's foreground:
+/// one pixel, two, two hairlines three pixels apart, or a dashed hairline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum RuleStyle {
+    Hairline,
+    Accent,
+    Double,
+    Dashed,
+    /// A 3px vertical bar along the stretch's left edge, the row's full
+    /// height: rails on adjacent rows meet without a gap.
+    Rail,
 }

@@ -16,6 +16,7 @@
 
 ;;; Code:
 (require 'romacs-truncate)
+(require 'romacs-ui-faces)
 (require 'cl-lib)
 (require 'romacs-agent)
 (require 'romacs-agent-summary)
@@ -62,10 +63,8 @@ said stands apart from what agents and sessions said.")
 (defface romacs-agent-note '((t :inherit romacs-agent-dim :slant italic))
   "A note of what happened to the session (a compaction, a model switch, a
 fork), said by no one: the quietest row.")
-(defface romacs-agent-rule
-  '((((background light)) :foreground "gray70")
-    (t :foreground "gray30"))
-  "The rule closing a turn and above the composer.")
+(defface romacs-agent-rule '((t :inherit romacs-ui-rule))
+  "The rule closing a turn and above the composer: the kit's rule colour.")
 (defface romacs-agent-running '((t :inherit romacs-working-running))
   "What is running: a tool's mark, the live rule.  The working thread's
 colour, which no theme's syntax faces can make read as an error.")

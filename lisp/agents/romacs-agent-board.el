@@ -621,13 +621,10 @@ Returns nil below `romacs-agent-board--context-threshold' percent."
 ;;; Drawing
 
 (defun romacs-agent-board--empty ()
-  "What the board says with no row."
-  (concat " "
-          (romacs-key-hint
-           (if romacs-agent-board--settled
-               "Nothing is settled."
-             "All settled!  \\[romacs-agent-board-new] starts a session, \\[romacs-agent-board-toggle-settled] shows settled ones.")
-           'romacs-agent-dim)))
+  "What the board says with no row: a calm line in the text's own colour,
+then a quiet one; the footer names the commands."
+  (concat (propertize (if romacs-agent-board--settled "Nothing is settled" "All settled") 'face 'bold) "\n"
+          (propertize (if romacs-agent-board--settled "No settled sessions" "No active sessions") 'face 'romacs-agent-dim)))
 
 (defvar-local romacs-agent-board--listing nil
   "The board's prepared listing as (SOURCE LOADED-LIMIT . DATA).")
@@ -1045,7 +1042,7 @@ A parent:ID term matches threads directly delegated by session ID."
               romacs-list-line-function #'romacs-agent-board--line
               romacs-list-rule-face 'romacs-agent-rule
               romacs-list-empty-function #'romacs-agent-board--empty
-              romacs-list-hint-function nil
+              romacs-list-empty-mark 'romacs-agent-board-mark
               romacs-list-banner t
               romacs-list-live-function #'romacs-agent-board--live-p
               romacs-list-fresh-function #'romacs-agent-board--fresh)

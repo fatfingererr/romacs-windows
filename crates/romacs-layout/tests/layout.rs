@@ -163,9 +163,9 @@ fn stretches_paint_as_gnus_window_system_stretches() {
     let mut snapshot = scene();
     snapshot.text = TextSlice { extends: vec![], utf8: "a b\nc d\n \nz".into(), face_runs: vec![], raw: vec![] };
     snapshot.stretches = vec![
-        Stretch { byte: 1, width: StretchWidth::Width { width: 30, zero_ok: true }, tree: None },
-        Stretch { byte: 5, width: StretchWidth::AlignTo(200), tree: None },
-        Stretch { byte: 8, width: StretchWidth::AlignTo(10_000), tree: None },
+        Stretch { byte: 1, width: StretchWidth::Width { width: 30, zero_ok: true }, tree: None, rule: None },
+        Stretch { byte: 5, width: StretchWidth::AlignTo(200), tree: None, rule: None },
+        Stretch { byte: 8, width: StretchWidth::AlignTo(10_000), tree: None, rule: None },
     ];
     let frame = romacs_layout::layout(&snapshot, 1).unwrap();
     let stretches: Vec<_> = frame.glyphs.iter().filter_map(|g| match g {
@@ -187,7 +187,7 @@ fn stretches_paint_as_gnus_window_system_stretches() {
     assert_eq!((z.0, z.1, z.2 > stretches[2].1), ('z', 0.0, true));
     assert_eq!(chars.len(), 5, "no continuation glyph: {chars:?}");
     // Not on its placeholder, or out of order: refused.
-    snapshot.stretches = vec![Stretch { byte: 0, width: StretchWidth::AlignTo(10), tree: None }];
+    snapshot.stretches = vec![Stretch { byte: 0, width: StretchWidth::AlignTo(10), tree: None, rule: None }];
     assert!(romacs_layout::layout(&snapshot, 1).is_err());
 }
 
@@ -400,7 +400,7 @@ fn a_band_stretch_in_a_boxed_mode_line_stays_in_its_run() {
     snapshot.faces.push(Face { decor: Decor { boxed: Some(BoxLine { vertical: -1, horizontal: -1, color: None, style: 1 }), ..Default::default() }, ..snapshot.faces[0].clone() });
     snapshot.mode_line = Some(TextSlice { utf8: "a b".into(), face_runs: vec![], raw: vec![], extends: vec![] });
     snapshot.mode_line_face = FaceHandle(2);
-    snapshot.band_stretches = BandStretches { header_line: vec![], mode_line: vec![Stretch { byte: 1, width: StretchWidth::Width { width: 30, zero_ok: false }, tree: None }] };
+    snapshot.band_stretches = BandStretches { header_line: vec![], mode_line: vec![Stretch { byte: 1, width: StretchWidth::Width { width: 30, zero_ok: false }, tree: None, rule: None }] };
     let frame = romacs_layout::layout(&snapshot, 1).unwrap();
     let band: Vec<_> = frame.glyphs.iter().filter(|g| g.row_role() == Some(romacs_display_protocol::frame_glyphs::GlyphRowRole::ModeLine))
         .filter_map(|g| Some((g.box_vertical_edges()?, matches!(g, FrameGlyph::Stretch { .. })))).collect();
@@ -413,7 +413,7 @@ fn a_band_stretch_in_a_boxed_mode_line_stays_in_its_run() {
     // and keeps its width: no side spacer pads it.
     snapshot.faces[2].decor.boxed = Some(BoxLine { vertical: 2, horizontal: -1, color: None, style: 1 });
     snapshot.mode_line = Some(TextSlice { utf8: " b".into(), face_runs: vec![], raw: vec![], extends: vec![] });
-    snapshot.band_stretches.mode_line = vec![Stretch { byte: 0, width: StretchWidth::Width { width: 30, zero_ok: false }, tree: None }];
+    snapshot.band_stretches.mode_line = vec![Stretch { byte: 0, width: StretchWidth::Width { width: 30, zero_ok: false }, tree: None, rule: None }];
     let frame = romacs_layout::layout(&snapshot, 1).unwrap();
     let mode_line = Some(romacs_display_protocol::frame_glyphs::GlyphRowRole::ModeLine);
     let (x, width, edge) = frame.glyphs.iter().filter(|g| g.row_role() == mode_line).find_map(|g| match g {
@@ -455,7 +455,7 @@ fn tabs_and_bands_keep_their_box_runs_whole() {
         use romacs_layout_input::{Stretch, StretchWidth};
         let mut zero = snapshot.clone();
         zero.text = TextSlice { utf8: "a b".into(), raw: vec![], extends: vec![], face_runs: vec![FaceRun { bytes: 0..3, face: FaceHandle(1) }] };
-        zero.stretches = vec![Stretch { byte: 1, width: StretchWidth::Width { width: 0, zero_ok: true }, tree: None }];
+        zero.stretches = vec![Stretch { byte: 1, width: StretchWidth::Width { width: 0, zero_ok: true }, tree: None, rule: None }];
         let frame = romacs_layout::layout(&zero, 1).unwrap();
         assert!(!frame.glyphs.iter().any(|g| matches!(g, FrameGlyph::Stretch { width, .. } if *width > 0.0 && *width < 2.0)));
         let a = frame.glyphs.iter().find_map(|g| match g { FrameGlyph::Char { char: 'a', x, width, .. } => Some(*x + *width), _ => None }).unwrap();
@@ -646,7 +646,7 @@ fn tree_connector_spans_full_settled_row_height() {
         rails: 1, active_rails: 0, active_branch: false,
         node: TreeNodeKind::Ring, rail_color: [100, 100, 100], active_color: [200, 150, 50], node_color: [100, 100, 100],
     };
-    s.stretches = vec![Stretch { byte: 1, width: StretchWidth::Width { width: 30, zero_ok: false }, tree: Some(tree) }];
+    s.stretches = vec![Stretch { byte: 1, width: StretchWidth::Width { width: 30, zero_ok: false }, tree: Some(tree), rule: None }];
     let frame = romacs_layout::layout(&s, 1).unwrap();
     let row2_y = frame.glyphs.iter().find_map(|g| match g {
         FrameGlyph::Char { char: 'b', y, .. } => Some(*y),
@@ -666,4 +666,49 @@ fn tree_connector_spans_full_settled_row_height() {
         _ => None,
     }).unwrap();
     assert_eq!((sy, sh), (-24.0, row2_y));
+}
+
+/// A callout's rail, a `(space :width 1 :rule rail)` on each of its lines,
+/// is a stretch the row's full height: one line's rail ends where the
+/// next one's starts, so the GPU draws one bar with no notch between.
+#[test]
+fn rails_on_adjacent_lines_meet_without_a_gap() {
+    use romacs_display_protocol::frame_glyphs::RuleStyle as Drawn;
+    use romacs_layout_input::{RuleStyle, Stretch, StretchWidth};
+    let mut s = scene();
+    s.text = TextSlice { utf8: " a\n b\n c\n".into(), face_runs: vec![FaceRun { bytes: 0..9, face: FaceHandle(0) }], extends: vec![], raw: vec![] };
+    let rail = |byte| Stretch { byte, width: StretchWidth::Width { width: 1, zero_ok: false }, tree: None, rule: Some(RuleStyle::Rail) };
+    s.stretches = vec![rail(0), rail(3), rail(6)];
+    let frame = romacs_layout::layout(&s, 1).unwrap();
+    let rails: Vec<(f32, f32, f32)> = frame.glyphs.iter().filter_map(|g| match g {
+        FrameGlyph::Stretch { x, y, height, rule: Some(Drawn::Rail), .. } => Some((*x, *y, *height)),
+        _ => None,
+    }).collect();
+    assert_eq!(rails.len(), 3, "{rails:?}");
+    for pair in rails.windows(2) {
+        assert_eq!(pair[0].0, pair[1].0, "one column: {rails:?}");
+        assert!((pair[0].1 + pair[0].2 - pair[1].1).abs() < 1e-3, "no gap between rows: {rails:?}");
+    }
+}
+
+/// A ruled `(space ...)`'s stretch carries its rule onto the frame's
+/// glyph, laid out as wide as any other stretch.
+#[test]
+fn a_ruled_stretch_carries_its_rule_into_the_frame() {
+    use romacs_display_protocol::frame_glyphs::RuleStyle as Drawn;
+    use romacs_layout_input::{RuleStyle, Stretch, StretchWidth};
+    let mut s = scene();
+    s.text = TextSlice { utf8: "a b c\n".into(), face_runs: vec![FaceRun { bytes: 0..6, face: FaceHandle(0) }], extends: vec![], raw: vec![] };
+    s.stretches = vec![
+        Stretch { byte: 1, width: StretchWidth::Width { width: 30, zero_ok: false }, tree: None, rule: Some(RuleStyle::Double) },
+        Stretch { byte: 3, width: StretchWidth::AlignTo(200), tree: None, rule: Some(RuleStyle::Dashed) },
+    ];
+    let frame = romacs_layout::layout(&s, 1).unwrap();
+    let rules: Vec<_> = frame.glyphs.iter().filter_map(|g| match g {
+        FrameGlyph::Stretch { width, rule, .. } => Some((*width, *rule)),
+        _ => None,
+    }).collect();
+    assert_eq!(rules.iter().filter(|(_, r)| r.is_some()).count(), 2, "{rules:?}");
+    assert!(rules.contains(&(30.0, Some(Drawn::Double))), "{rules:?}");
+    assert!(rules.iter().any(|&(w, r)| r == Some(Drawn::Dashed) && w > 30.0), "{rules:?}");
 }

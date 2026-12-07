@@ -8,9 +8,13 @@ use crate::face::Face;
 use crate::frame_glyphs::{DisplaySlotId, FrameGlyph, FrameGlyphBuffer};
 use crate::types::{Color, FaceId};
 
+mod motion;
+pub use motion::{BEACON_PERIOD, LOOP_CYCLE, MARK_PERIOD, SPIN_FLOOR, MarkSample, MarkStyle, MotionOverlay, SWEEP, beacon_pulse, clear_within, flash_alpha, sweep_head};
+
 /// One animation over window WINDOW's text: its ROWS by COLS cells,
 /// whose first row is the window's visual row TOP (negative when scrolled
-/// above it), starting at column 0.
+/// above it), starting at column 0; an overlaid kind's at its anchor's
+/// character (`motion`).
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TextAnimation {
     /// The window, as its glyphs name it.
@@ -26,6 +30,10 @@ pub struct TextAnimation {
     /// host placed it: rows of other heights or blank ones before it make
     /// its row in the glyph grid no count of laid rows.
     pub rise: Option<(f32, f32)>,
+    /// Its anchor's byte from the start of that laid row, once placed: the
+    /// column an overlaid kind starts at (`Self::anchored_block`).
+    #[serde(default)]
+    pub row_byte: Option<u32>,
     pub fps: u32,
     /// Whether it moves; else it shows the frame it reached.
     pub moving: bool,
@@ -57,6 +65,19 @@ pub enum TextAnimationKind {
         /// The bead's: the text's own colour.
         bead: [u8; 3],
     },
+    /// The Romacs mark (`romacs_logo::status_icon_path`) fitted to the
+    /// block, in COLOUR, moving in STYLE with touches of ACCENT.  A new
+    /// EPOCH starts the motion over.
+    Mark { style: MarkStyle, epoch: u64, colour: [u8; 3], accent: [u8; 3] },
+    /// A hairline along the block's first row in COLOUR that a light in
+    /// ACCENT sweeps left to right: once per EPOCH, then still, or over and
+    /// over while LOOPING.
+    RuleSweep { epoch: u64, colour: [u8; 3], accent: [u8; 3], looping: bool },
+    /// A wash of COLOUR over the block fading out over `duration_ms`, once
+    /// per EPOCH.
+    Flash { epoch: u64, colour: [u8; 3], duration_ms: u32 },
+    /// A dot in COLOUR at the block's centre, breathing a soft halo.
+    Beacon { epoch: u64, colour: [u8; 3] },
 }
 
 /// The colours the logo takes from the theme: the mark's light (the
@@ -81,9 +102,19 @@ impl Default for LogoColours {
 
 impl TextAnimationKind {
     /// Whether the display draws it as a page scene on a GPU: the logo
-    /// alone; any other kind is its cells.
+    /// alone; an overlaid kind is drawn over its block (`Self::overlaid`),
+    /// a working thread as its cells.
     pub fn scened(&self) -> bool {
         matches!(self, Self::Logo { .. })
+    }
+
+    /// Its EPOCH: a new one starts its motion over.
+    #[must_use]
+    pub fn epoch(&self) -> u64 {
+        match *self {
+            Self::Logo { epoch, .. } | Self::Working { epoch, .. } | Self::Mark { epoch, .. }
+            | Self::RuleSweep { epoch, .. } | Self::Flash { epoch, .. } | Self::Beacon { epoch, .. } => epoch,
+        }
     }
 }
 
@@ -98,22 +129,14 @@ impl TextAnimation {
         if anchor >= end && Some(anchor) != rows.last().map(|r| r.0) { return None; }
         let row = rows.iter().rposition(|&(start, ..)| start <= anchor)?;
         let (_, y, height) = rows[row];
-        Some(Self { top: i32::try_from(row).ok()?, rise: Some((origin_y + y, height)), ..self.clone() })
+        let row_byte = u32::try_from(anchor.saturating_sub(rows[row].0)).ok();
+        Some(Self { top: i32::try_from(row).ok()?, rise: Some((origin_y + y, height)), row_byte, ..self.clone() })
     }
 
-    /// Whether NEXT continues this one's motion rather than restarting it.
+    /// Whether NEXT continues this one's motion rather than restarting it:
+    /// the same kind in the same epoch.
     pub fn continues(&self, next: &Self) -> bool {
-        match (&self.kind, &next.kind) {
-            (
-                TextAnimationKind::Logo { epoch: a, .. },
-                TextAnimationKind::Logo { epoch: b, .. },
-            )
-            | (
-                TextAnimationKind::Working { epoch: a, .. },
-                TextAnimationKind::Working { epoch: b, .. },
-            ) => a == b,
-            _ => false,
-        }
+        std::mem::discriminant(&self.kind) == std::mem::discriminant(&next.kind) && self.kind.epoch() == next.kind.epoch()
     }
 
     /// The cells after MOVED seconds of motion, each a character and its
@@ -136,6 +159,9 @@ impl TextAnimation {
             TextAnimationKind::Working { work, beats, colour, bead, .. } => {
                 romacs_logo::working::thread(self.cols as usize, work, beats, rgb(colour), rgb(bead), moved)
             }
+            // Drawn over the block, never as cells (`Self::overlay`).
+            TextAnimationKind::Mark { .. } | TextAnimationKind::RuleSweep { .. }
+            | TextAnimationKind::Flash { .. } | TextAnimationKind::Beacon { .. } => vec![],
         }
     }
 }
@@ -337,16 +363,9 @@ fn cell_of(animation: &TextAnimation, (first_row, first_col): (u32, u16), slot: 
 /// block's other glyphs alone where its faces are plain, not a glyph for
 /// every one of its cells.
 pub fn clear(frame: &mut FrameGlyphBuffer, animation: &TextAnimation) {
-    use crate::face::FaceAttributes;
     let Some(origin) = origin(frame, animation) else { return };
-    let decorated = FaceAttributes::UNDERLINE | FaceAttributes::OVERLINE | FaceAttributes::STRIKE_THROUGH
-        | FaceAttributes::INVERSE | FaceAttributes::BOX;
     let in_block = |glyph: &FrameGlyph| text_slot(glyph, animation).and_then(|slot| cell_of(animation, origin, &slot)).is_some();
-    let background = frame.background;
-    let plain: std::collections::HashSet<FaceId> = frame.faces.iter()
-        .filter(|(_, face)| face.background == background && !face.attributes.intersects(decorated)
-                && face.stipple.is_none() && face.background_gradient.is_none())
-        .map(|(id, _)| *id).collect();
+    let plain = motion::plain_faces(frame);
     frame.retain_glyphs(|glyph| !(in_block(glyph) && face_of(glyph).is_some_and(|id| plain.contains(&id))));
     for glyph in &mut frame.glyphs {
         if in_block(glyph) && let FrameGlyph::Char { char, .. } = glyph { *char = ' '; }

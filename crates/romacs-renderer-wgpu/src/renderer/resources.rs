@@ -114,7 +114,7 @@ impl StencilTargets {
 pub(crate) struct RenderCaches {
     pub(crate) image: ImageCache,
     pub(crate) surface: ShaderSurfaceCache,
-    pub(super) busy_logo: std::collections::VecDeque<super::busy_logo::BusyLogoTexture>,
+    pub(super) mark_masks: std::collections::VecDeque<super::svg_mask::MarkMask>,
 }
 
 /// Per-frame reusable vertex upload arenas.

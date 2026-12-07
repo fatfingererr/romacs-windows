@@ -279,44 +279,19 @@ impl WgpuRenderer {
         } = prepared;
         let surface_width = size.width();
         let surface_height = size.height();
-        if let ChildComposition::Picture { picture } = composition {
+        // Backgrounds replace one another inside the child's own picture;
+        // text is source-over coverage. Apply lifecycle opacity only once,
+        // to the completed premultiplied picture, not overlapping fills.
+        let picture = match composition {
+            ChildComposition::Picture { picture } => Some(picture),
+            ChildComposition::Direct => None,
+        };
+        if let Some(picture) = picture {
             self.clear_child_picture(picture.view());
-            // Backgrounds replace one another inside the child's own picture;
-            // text is source-over coverage. Apply lifecycle opacity only once,
-            // to the completed premultiplied picture, not overlapping fills.
-            self.render_child_frame_picture(
-                picture.view(),
-                child,
-                offset_x,
-                offset_y,
-                clip_in_root,
-                glyph_atlas,
-                surface_width,
-                surface_height,
-                cursor_visible,
-                corner_radius,
-                shadow_enabled,
-                shadow_layers,
-                shadow_offset,
-                shadow_opacity,
-                1.0,
-            );
-            self.draw_child_crossfade_quad(
-                view,
-                picture.bind_group(),
-                0.0,
-                0.0,
-                surface_width as f32 / self.scale_factor,
-                surface_height as f32 / self.scale_factor,
-                surface_width,
-                surface_height,
-                alpha,
-                None,
-            );
-            return;
         }
+        let target = picture.map_or(view, |picture| picture.view());
         self.render_child_frame_picture(
-            view,
+            target,
             child,
             offset_x,
             offset_y,
@@ -330,8 +305,24 @@ impl WgpuRenderer {
             shadow_layers,
             shadow_offset,
             shadow_opacity,
-            alpha,
+            if picture.is_some() { 1.0 } else { alpha },
         );
+        // Its overlays go into the picture, so they fade with its text.
+        self.render_child_motion_overlays(target, (surface_width, surface_height), child, (offset_x, offset_y), clip_in_root);
+        if let Some(picture) = picture {
+            self.draw_child_crossfade_quad(
+                view,
+                picture.bind_group(),
+                0.0,
+                0.0,
+                surface_width as f32 / self.scale_factor,
+                surface_height as f32 / self.scale_factor,
+                surface_width,
+                surface_height,
+                alpha,
+                None,
+            );
+        }
     }
 
     fn clear_child_picture(&self, view: &wgpu::TextureView) {

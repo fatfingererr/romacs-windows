@@ -236,6 +236,9 @@ pub enum FrameGlyph {
         /// The reply tree connector a `(tree ...)' display draws in it.
         #[serde(default)]
         tree: Option<Box<super::TreeConnector>>,
+        /// The rule a `(space ... :rule STYLE)` draws along its middle.
+        #[serde(default)]
+        rule: Option<super::RuleStyle>,
     },
 
     /// Image glyph

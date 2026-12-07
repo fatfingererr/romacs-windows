@@ -438,7 +438,7 @@ CRLF line ends count as LF."
       (romacs-mail-show--insert-field "Cc" (gethash "cc" msg))
       (romacs-mail-show--insert-tags msg)
       (romacs-mail-show--insert-attachments msg)
-      (insert "\n")
+      (insert (romacs-ui-rule) "\n")
       (romacs-mail-show--insert-body (or (plist-get data :text) "") id)
       (insert "\n"))
     (put-text-property start (point) 'romacs-mail-message msg)

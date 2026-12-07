@@ -46,7 +46,7 @@ pub(super) fn shown_band<T>(text: &str, runs: Vec<(std::ops::Range<usize>, T)>, 
         while spaces.peek().is_some_and(|(bytes, _)| bytes.end <= at) { spaces.next(); }
         if let Some((bytes, width)) = spaces.peek().filter(|(bytes, _)| bytes.contains(&at)) {
             if at == bytes.start {
-                stretches.push(Stretch { byte: shown.len(), width: *width, tree: None });
+                stretches.push(Stretch { byte: shown.len(), width: *width, tree: None, rule: None });
                 shown.push(' ');
             }
             continue;

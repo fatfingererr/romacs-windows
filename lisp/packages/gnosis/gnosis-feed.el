@@ -318,7 +318,7 @@ every NEW-EVERY due IDs, and new IDs fill the burst when due run out."
        (gnosis-feed--card-put :response (plist-get plist :response))
        (gnosis-feed--slot 2))
       ('parathema
-       (unless (text-property-any (point-min) (point-max) 'gnosis-review-status-slot t)
+       (if (text-property-any (point-min) (point-max) 'gnosis-review-status-slot t) ""
          (gnosis-feed--slot 1)))
       ('schedule (gnosis-feed--schedule-line plist)))))
 

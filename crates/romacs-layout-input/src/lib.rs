@@ -6,7 +6,7 @@ pub mod tree;
 pub mod view;
 pub use fontset::{Alternative, Alternatives, FontDef, Fontset, FontsetMode, FontsetState, FontsetTarget, OpenedDefFont, OtfSpec};
 pub use view::{MotionRows, PlacedPos, Query, Reply, Slice, SliceView, SpanRows, TextView, Visibility, WindowCtx};
-pub use tree::{TreeConnector, TreeNodeKind};
+pub use tree::{RuleStyle, TreeConnector, TreeNodeKind};
 
 /// GNU font-sort attributes. Height scoring remains deferred (ledger/divergences).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
@@ -739,9 +739,9 @@ pub struct LineNumbers {
 
 /// A `(space ...)' display specification the host lays out in place of
 /// the character of a window's text at BYTE (a placeholder space in the
-/// stretch's face, which gives its height and background; TREE the tree's).
+/// stretch's face, which gives its height and background; TREE the tree's, RULE its midline rule's).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
-pub struct Stretch { pub byte: usize, pub width: StretchWidth, pub tree: Option<TreeConnector> }
+pub struct Stretch { pub byte: usize, pub width: StretchWidth, pub tree: Option<TreeConnector>, pub rule: Option<RuleStyle> }
 
 /// An `(image ...)' display specification the host lays out in place of
 /// the character of a window's text at BYTE (a placeholder space in the

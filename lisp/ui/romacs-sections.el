@@ -21,8 +21,10 @@
 (cl-defstruct (romacs-section (:constructor romacs-section--make) (:copier nil))
   "A heading line and its body: START and END markers, the heading the line
 at START.  DATA is the owner's; PARENT and CHILDREN, oldest first, nest it;
-HIDDEN folds the body; FILL, until it runs, makes the body."
-  data parent children hidden fill start end)
+HIDDEN folds the body; FILL, until it runs, makes the body.  HEADING, when
+a function of whether the body shows, draws the heading line again each
+time it folds or unfolds."
+  data parent children hidden fill start end heading)
 
 (defvar-local romacs-sections--roots nil
   "This buffer's top-level sections, oldest first.")
@@ -84,7 +86,9 @@ run yet, in buffer order, before it expands them; their FILL never runs.")
 
 (cl-defun romacs-sections-insert (heading &key data hidden fill body)
   "Insert a section at point, heading line HEADING, and return it.
-DATA is kept in the section.  BODY, a function, inserts the body now, its
+HEADING is a string, or a function of whether the body shows that
+returns one, called again whenever the section folds or unfolds.  DATA
+is kept in the section.  BODY, a function, inserts the body now, its
 sections nested in this one; FILL, a function of the section, makes the
 body when the section first expands (`romacs-sections-fill').  HIDDEN
 folds it, as a section with FILL always starts."
@@ -92,8 +96,9 @@ folds it, as a section with FILL always starts."
          (parent romacs-sections--parent)
          (begin (point))
          (section (romacs-section--make :data data :parent parent :fill fill
-                                        :hidden (or hidden (and fill t)))))
-    (insert heading "\n")
+                                        :hidden (or hidden (and fill t))
+                                        :heading (and (functionp heading) heading))))
+    (insert (if (functionp heading) (funcall heading (not (romacs-section-hidden section))) heading) "\n")
     ;; A start advances past text inserted there: the end of the section
     ;; before it, which `romacs-sections-fill' may grow.
     (setf (romacs-section-start section) (copy-marker begin t))
@@ -135,16 +140,26 @@ buffer was erased or killed since is left alone."
               (put-text-property old new 'invisible 'romacs-section))))))))
 
 (defun romacs-sections-set-heading (section heading)
-  "Make HEADING SECTION's heading line in place, keeping its body."
-  (let ((inhibit-read-only t)
-        (start (romacs-section-start section)))
+  "Make HEADING SECTION's heading line in place, keeping its body.
+Point on the old line keeps its column there, as far as HEADING reaches."
+  (let* ((inhibit-read-only t)
+         (start (romacs-section-start section))
+         (column (and (romacs-sections-heading-p section) (- (point) start)))
+         (invisible (get-text-property start 'invisible)))
     (save-excursion
       (goto-char start)
       (let ((end (line-end-position)))
         (goto-char end)
         (insert heading)
         (delete-region start end)
-        (put-text-property start (+ start (length heading)) 'romacs-section section)))))
+        (add-text-properties start (+ start (length heading))
+                             `(romacs-section ,section ,@(and invisible `(invisible ,invisible))))))
+    (when column (goto-char (+ start (min column (length heading)))))))
+
+(defun romacs-sections--redraw (section)
+  "Draw SECTION's heading again for its fold state, when it has a function."
+  (when-let* ((heading (romacs-section-heading section)))
+    (romacs-sections-set-heading section (funcall heading (not (romacs-section-hidden section))))))
 
 ;;;; Folding
 
@@ -175,12 +190,14 @@ buffer was erased or killed since is left alone."
   "Show SECTION's body, making it first if it has a FILL not run yet."
   (setf (romacs-section-hidden section) nil)
   (romacs-sections--paint section)
+  (romacs-sections--redraw section)
   (romacs-sections--run-fill section))
 
 (defun romacs-sections-collapse (section)
   "Fold SECTION's body, moving point to its heading if it was inside."
   (setf (romacs-section-hidden section) t)
   (romacs-sections--paint section)
+  (romacs-sections--redraw section)
   (when (and (>= (point) (romacs-section-body section)) (< (point) (romacs-section-end section)))
     (goto-char (romacs-section-start section))))
 

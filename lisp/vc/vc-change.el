@@ -38,6 +38,7 @@
 (require 'vc)
 (require 'diff-mode)
 (require 'romacs-sections)
+(require 'romacs-ui-faces)
 (require 'romacs-icons)
 (require 'romacs-key-hint)
 (require 'vc-change-marks)
@@ -79,7 +80,7 @@
 (defface vc-change-ref '((t :inherit font-lock-constant-face))
   "A revision's name in a change view's header.")
 
-(defface vc-change-id '((t :inherit shadow))
+(defface vc-change-id '((t :inherit romacs-ui-muted))
   "A revision's short object name in a change view.")
 
 (defface vc-change-reviewed '((t :inherit shadow))

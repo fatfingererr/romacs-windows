@@ -217,7 +217,7 @@ the caller's binding of `inhibit-quit', for it to note what came."
   (let ((rows (plist-get romacs-list-rows--ends :rows))
         (past (or (plist-get romacs-list-rows--ends :more) (plist-get romacs-list-rows--ends :less))))
     (cond ((and (= rows 0) (not past) (= (buffer-size) 0))
-           (romacs-list-rows--drawing (insert (funcall romacs-list-empty-function) "\n")))
+           (romacs-list-rows--drawing (romacs-list--insert-empty)))
           ((and past (> rows 0) (>= rows romacs-list-rows-limit))
            (save-excursion
              (goto-char (point-max))

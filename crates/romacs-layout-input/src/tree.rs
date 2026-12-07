@@ -6,6 +6,9 @@
 //! lane is the same lane for a single reply (a straight spine) or a lower
 //! one for one of several (a fork). `rails` are the lanes whose rails pass
 //! through the whole row; the parent's lane is never among them.
+//!
+//! A `(space ... :rule STYLE)` stretch instead carries a `RuleStyle`: a
+//! horizontal rule along its middle.
 
 /// The mark at a row's node.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, romacs_snapshot::Snapshot)]
@@ -42,4 +45,28 @@ impl TreeConnector {
     /// Whether lane LANE is among BITS (false past bit 63).
     #[must_use]
     pub fn lit(bits: u64, lane: u16) -> bool { lane < 64 && bits & (1 << lane) != 0 }
+}
+
+/// The rule a `(space ... :rule STYLE)` stretch draws along its middle:
+/// `t` or `hairline` one pixel, `accent` two, `double` two hairlines
+/// three pixels apart, `dashed` a dashed hairline; `rail` instead a 3px
+/// vertical bar at its left edge, the row's full height, so rails on
+/// lines one under another meet as one (a callout's).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, romacs_snapshot::Snapshot)]
+pub enum RuleStyle { Hairline, Accent, Double, Dashed, Rail }
+
+impl RuleStyle {
+    /// The style a `:rule` value's symbol NAME asks for; None for nil or
+    /// anything else, which draws no rule.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "t" | "hairline" => Some(Self::Hairline),
+            "accent" => Some(Self::Accent),
+            "double" => Some(Self::Double),
+            "dashed" => Some(Self::Dashed),
+            "rail" => Some(Self::Rail),
+            _ => None,
+        }
+    }
 }

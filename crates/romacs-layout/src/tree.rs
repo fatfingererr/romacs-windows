@@ -1,7 +1,27 @@
 //! A `(tree ...)` stretch's connector as a frame carries it on its
-//! `FrameGlyph::Stretch`: the snapshot's, its colours resolved.
-use romacs_display_protocol::frame_glyphs::{TreeConnector, TreeNodeKind};
-use romacs_layout_input::{TreeConnector as Snapshot, TreeNodeKind as SnapshotNode};
+//! `FrameGlyph::Stretch`: the snapshot's, its colours resolved; and a
+//! `(space ... :rule STYLE)`'s rule.
+use romacs_display_protocol::frame_glyphs::{RuleStyle, TreeConnector, TreeNodeKind};
+use romacs_layout_input::{RuleStyle as SnapshotRule, TreeConnector as Snapshot, TreeNodeKind as SnapshotNode};
+
+/// ADVANCE at X, cut to end at EDGE when given: a ruled stretch's on a
+/// truncating row whose glyphs end there, so a rule aligned to the
+/// window's edge stops short of the truncation glyph's column rather than
+/// being truncated whole.
+pub(crate) fn rule_fit(advance: f32, x: f32, edge: Option<f32>) -> f32 {
+    edge.map_or(advance, |edge| advance.min((edge - x).max(0.0)))
+}
+
+/// `rule` as the frame's glyph carries it.
+pub(crate) fn rule(rule: SnapshotRule) -> RuleStyle {
+    match rule {
+        SnapshotRule::Hairline => RuleStyle::Hairline,
+        SnapshotRule::Accent => RuleStyle::Accent,
+        SnapshotRule::Double => RuleStyle::Double,
+        SnapshotRule::Dashed => RuleStyle::Dashed,
+        SnapshotRule::Rail => RuleStyle::Rail,
+    }
+}
 
 /// `tree` as the frame's glyph carries it.
 pub(crate) fn connector(tree: &Snapshot) -> TreeConnector {

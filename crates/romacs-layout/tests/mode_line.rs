@@ -322,7 +322,7 @@ fn a_band_stretch_aligns_from_the_text_area_and_keeps_its_lines() {
     s.width = 300;
     s.chrome.left_fringe = 8;
     s.mode_line = Some(TextSlice { extends: vec![], utf8: "a b".into(), face_runs: vec![], raw: vec![] });
-    s.band_stretches = BandStretches { header_line: vec![], mode_line: vec![Stretch { byte: 1, width: StretchWidth::AlignTo(100), tree: None }] };
+    s.band_stretches = BandStretches { header_line: vec![], mode_line: vec![Stretch { byte: 1, width: StretchWidth::AlignTo(100), tree: None, rule: None }] };
     s.faces[1].decor = Decor { underline: Some(Line { style: 1, color: None, position: None }), overline: None, strike: None, boxed: None };
     let frame = romacs_layout::layout(&s, 1).unwrap();
     let band: Vec<_> = frame.glyphs.iter().filter_map(|g| match g {
