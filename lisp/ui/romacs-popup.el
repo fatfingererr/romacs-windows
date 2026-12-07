@@ -29,6 +29,7 @@
 (require 'seq)
 (require 'subr-x)
 (require 'romacs-layer)
+(require 'romacs-floater)
 (require 'romacs-grid)
 (require 'romacs-theme)
 
@@ -117,14 +118,7 @@ one) gives its keys its link colour, else the text's.  Run from
 ;; Whenever the chrome has derived the glow and the glass.
 (add-hook 'romacs-chrome-faces-functions #'romacs-popup--key-spec)
 
-(defconst romacs-popup-look
-  '((panel :radius 8 :padding 10)
-    (palette :radius 8 :padding 10)
-    (cursor :radius 6 :padding 4)
-    (hints :radius 6 :padding 4)
-    (card :radius 8 :padding 12)
-    (viewer :radius 10 :padding 12)
-    (drawer :radius 10 :padding 12))
+(defvaralias 'romacs-popup-look 'romacs-floater-kinds
   "Each menu kind's look: corner radius and padding in pixels.")
 
 (defvar romacs-popup--panels (make-hash-table :test 'eq)
@@ -135,12 +129,14 @@ hints do.  A panel's hiding or its buffer's death removes it.")
   "Functions called with no argument after a `panel' menu shows or hides,
 so what depends on one being shown (transient-map hints) can follow.")
 
-(defun romacs-popup--parameters (kind face)
+(defun romacs-popup--parameters (kind face &optional buffer)
   "The frame parameters of a KIND menu in FACE: its glass, or GNU's square
-child frame while `romacs-layer-glass' is nil."
+child frame while `romacs-layer-glass' is nil, and its interaction
+\(`romacs-floater-interaction-parameters', BUFFER's while it takes keys)."
   (let ((look (alist-get kind romacs-popup-look)))
     `(,@(romacs-layer-glass-parameters romacs-layer-glass face
                                        (plist-get look :padding) (plist-get look :radius))
+      ,@(romacs-floater-interaction-parameters kind buffer)
       (romacs-popup-kind . ,kind))))
 
 (cl-defun romacs-popup-show (kind buffer &key anchor columns lines max-lines (face 'romacs-popup))
@@ -149,39 +145,42 @@ frame, or nil when it cannot show.  ANCHOR is a `cursor' menu's
 \(WINDOW . POSITION), a `hints' menu's window (the selected one), a
 `card''s top-left (LEFT . TOP) in pixels, a `palette''s when not centred.
 COLUMNS and LINES size it, by default to BUFFER's text, at most
-MAX-LINES lines (by default the kind's); FACE paints its background."
+MAX-LINES lines (by default the kind's); FACE paints its background.
+Run `romacs-floater-show-functions' once shown."
   (let* ((buffer (window-normalize-buffer buffer))
          (frame (romacs-layer--frame buffer)))
-    (modify-frame-parameters frame (romacs-popup--parameters kind face))
+    (modify-frame-parameters frame (romacs-popup--parameters kind face buffer))
     (set-window-hscroll (frame-root-window frame) 0)
-    (prog1 (romacs-layer-show buffer
-                              :position (pcase kind
-                                          ('panel 'float)
-                                          ('palette (if anchor `(pixel ,(car anchor) ,(cdr anchor)) 'center))
-                                          ('viewer 'center)
-                                          ('cursor `(at ,(car anchor) ,(cdr anchor)))
-                                          ('hints `(window-bottom ,(or anchor (selected-window))))
-                                          ('card `(pixel ,(car anchor) ,(cdr anchor)))
-                                          ('drawer `(drawer ,(or anchor 'left)))
-                                          (_ (error "Unknown menu kind %S" kind)))
-                              :columns columns :lines lines
-                              ;; A key menu is modal and may be taller than a
-                              ;; list: the frame less a few lines of its windows;
-                              ;; a card is laid out to fit already.
-                              :max-lines (cond (max-lines)
-                                               ((memq kind '(card viewer)) lines)
-                                               ((eq kind 'drawer)
-                                                (max romacs-layer-max-lines
-                                                     (frame-text-lines (romacs-layer--root-frame))))
-                                               ((and lines (eq kind 'panel)) lines)
-                                               ((eq kind 'panel)
-                                                (max romacs-layer-max-lines
-                                                     (- (frame-text-lines (romacs-layer--root-frame)) 4)))))
+    (when-let* ((shown (romacs-layer-show buffer
+                                          :position (pcase kind
+                                                      ('panel 'float)
+                                                      ('palette (if anchor `(pixel ,(car anchor) ,(cdr anchor)) 'center))
+                                                      ('viewer 'center)
+                                                      ('cursor `(at ,(car anchor) ,(cdr anchor)))
+                                                      ('hints `(window-bottom ,(or anchor (selected-window))))
+                                                      ('card `(pixel ,(car anchor) ,(cdr anchor)))
+                                                      ('drawer `(drawer ,(or anchor 'left)))
+                                                      (_ (error "Unknown menu kind %S" kind)))
+                                          :columns columns :lines lines
+                                          ;; A key menu is modal and may be taller than a
+                                          ;; list: the frame less a few lines of its windows;
+                                          ;; a card is laid out to fit already.
+                                          :max-lines (cond (max-lines)
+                                                           ((memq kind '(card viewer)) lines)
+                                                           ((eq kind 'drawer)
+                                                            (max romacs-layer-max-lines
+                                                                 (frame-text-lines (romacs-layer--root-frame))))
+                                                           ((and lines (eq kind 'panel)) lines)
+                                                           ((eq kind 'panel)
+                                                            (max romacs-layer-max-lines
+                                                                 (- (frame-text-lines (romacs-layer--root-frame)) 4)))))))
       (when (eq kind 'panel)
         (unless (gethash buffer romacs-popup--panels)
           (puthash buffer t romacs-popup--panels)
           (with-current-buffer buffer (add-hook 'kill-buffer-hook #'romacs-popup--panel-killed nil t)))
-        (run-hooks 'romacs-popup-panel-functions)))))
+        (run-hooks 'romacs-popup-panel-functions))
+      (run-hook-with-args 'romacs-floater-show-functions shown kind)
+      shown)))
 
 (defun romacs-popup--panel-killed ()
   "Forget the current buffer's panel, as the buffer is killed, and tell
@@ -192,11 +191,11 @@ MAX-LINES lines (by default the kind's); FACE paints its background."
 (put 'romacs-popup--panel-killed 'permanent-local-hook t)
 
 (defun romacs-popup-hide (buffer)
-  "Hide the menu showing BUFFER; its frame is kept."
+  "Hide the menu showing BUFFER through `romacs-floater-hide'; its frame is kept."
   (let* ((buf (get-buffer buffer))
          (panel (and buf (romacs-popup-panel-p buf)))
          (drawer (and buf (romacs-popup-drawer-p buf))))
-    (romacs-layer-hide buffer)
+    (romacs-floater-hide buffer)
     (when drawer (romacs-popup--unstyle-drawer-bands buf))
     (when panel
       (remhash buf romacs-popup--panels)
@@ -224,8 +223,7 @@ walk over the registered ones."
 (defun romacs-popup-dismiss (&optional buffer)
   "Dismiss BUFFER's popup, ending key-taking when it owns the keys.
 When BUFFER is nil, dismiss the popup currently taking keys."
-  (when-let* ((buf (if buffer (get-buffer buffer) romacs-popup--keys-buffer)))
-    (if (eq buf romacs-popup--keys-buffer) (romacs-popup--keys-done) (romacs-popup-hide buf))))
+  (romacs-floater-dismiss buffer #'romacs-popup-hide))
 
 ;;;; Hints: the keys of an active transient map
 
@@ -240,9 +238,6 @@ When BUFFER is nil, dismiss the popup currently taking keys."
 (defcustom romacs-popup-hints-strip '("windmove-" "text-scale-" "romacs-attach-edit-")
   "Prefixes dropped from a command's name in a hint."
   :type '(repeat string))
-
-(defvar romacs-popup-hints-inhibit nil
-  "Non-nil around a `set-transient-map' whose keys another menu shows.")
 
 (defvar romacs-popup--hint-maps (make-hash-table :test 'eq :weakness 'key)
   "MAP -> its `set-transient-map' MESSAGE text, for every map activated.")
@@ -1285,142 +1280,31 @@ less the one a fringe-less window keeps for its continuation glyph."
   "The most which-key's panel shows, as (LINES . COLUMNS)."
   (cons romacs-layer-max-lines (romacs-popup-panel-columns)))
 
-;;;; Menus that take keys
+;;;; Menus that take keys (romacs-floater.el)
 ;;
-;; A menu takes no focus, so the keys of its buffer reach it through a
-;; transient map while it shows: a key its buffer's local map binds runs
-;; there, the menu's window selected, so point moves in the menu as in a
-;; window of its own, and its buffer's own `post-command-hook' runs
-;; after (`hl-line-mode' follows point).  `quit-window' hides the menu, and
-;; a buffer one of its commands shows goes to the window the user was in,
-;; the menu hidden.  Any other key hides the menu and runs as if it had never shown.
-;; One menu takes keys at a time.  `romacs-popup-display-buffer' shows any buffer so.
+;; `romacs-popup-display-buffer' shows any buffer as a menu that takes keys.
 
-(defvar romacs-popup--keys-buffer nil "The buffer whose menu takes keys.")
-(defvar romacs-popup--keys-exit nil "What ends its transient map.")
-
-(defvar romacs-popup--keys-map
-  (let ((map (make-sparse-keymap))) (define-key map [t] #'romacs-popup-menu-key) map)
-  "Every key, while a menu takes keys.")
-
-(defun romacs-popup--keys-window ()
-  "The window of the menu taking keys, while it shows."
-  (when-let* ((buffer romacs-popup--keys-buffer) ((buffer-live-p buffer)) (window (get-buffer-window buffer t))
-              ((frame-visible-p (window-frame window))))
-    window))
-
-(defun romacs-popup--function-key (keys)
-  "KEYS, one function key event, as the command loop reads it through
-`local-function-key-map' (<return> is RET, M-<return> M-RET), or nil."
-  (let* ((event (and (= (length keys) 1) (aref keys 0)))
-         ;; Its modifiers first: they parse a symbol `event-basic-type' reads.
-         (modifiers (and (symbolp event) (event-modifiers event)))
-         (plain (and (symbolp event) (lookup-key local-function-key-map (vector (event-basic-type event))))))
-    (and (vectorp plain) (= (length plain) 1) (integerp (aref plain 0))
-         (vector (seq-reduce (lambda (char modifier)
-                               (if-let* ((shift (alist-get modifier '((meta . 27) (control . 26) (shift . 25)
-                                                                      (hyper . 24) (super . 23) (alt . 22)))))
-                                   (event-apply-modifier char modifier shift "")
-                                 char))
-                             modifiers (aref plain 0))))))
-
-(defun romacs-popup--menu-command (keys map)
-  "The binding of KEYS in MAP, a global remap, a help prefix, or function key."
-  (let ((own (and map (lookup-key map keys)))
-        (global (and map (lookup-key (current-global-map) keys))))
-    (cond ((or (commandp own) (keymapp own)) own)
-          ((not map) nil)
-          ((and (symbolp global) global (command-remapping global nil (list map))))
-          ((and (or (commandp global) (keymapp global)) (> (length keys) 0)
-                (or (eql (aref keys 0) help-char)
-                    (eq (lookup-key (current-global-map) (vector (aref keys 0))) 'help-command)))
-           global)
-          ((when-let* ((plain (romacs-popup--function-key keys)))
-             (romacs-popup--menu-command plain map))))))
+(defvaralias 'romacs-popup--keys-buffer 'romacs-floater--keys-buffer)
+(defvaralias 'romacs-popup--keys-exit 'romacs-floater--keys-exit)
+(defvaralias 'romacs-popup--keys-map 'romacs-floater--keys-map)
+(defalias 'romacs-popup--keys-window #'romacs-floater--keys-window)
+(defalias 'romacs-popup--keys-done #'romacs-floater--keys-done)
+(defalias 'romacs-popup--keys-restore #'romacs-floater--keys-restore)
+(defalias 'romacs-popup--menu-command #'romacs-floater--menu-command)
+(defalias 'romacs-popup--outside-mouse-p #'romacs-floater--outside-mouse-p)
+(defalias 'romacs-popup--menu-key #'romacs-floater--menu-key)
 
 (defun romacs-popup-take-keys (buffer &optional on-exit)
-  "Make the menu showing BUFFER take the keys its local map binds, until
-it hides or another key is typed, then call ON-EXIT, if given (the menu's
-own layers hide with it); a minibuffer is the menu's only while one of its
-commands reads it (its map set aside): one opened over the menu ends it."
-  (unless (and (eq buffer romacs-popup--keys-buffer) (romacs-popup--keys-window))
-    (when romacs-popup--keys-exit (funcall romacs-popup--keys-exit))
-    (setq romacs-popup--keys-buffer buffer)
-    (let ((depth (minibuffer-depth)) (romacs-popup-hints-inhibit t))
-      (setq romacs-popup--keys-exit
-            (set-transient-map romacs-popup--keys-map
-                               ;; On, its [t] takes any key no map above it binds.
-                               (lambda () (if (memq romacs-popup--keys-map overriding-terminal-local-map)
-                                              (and (<= (minibuffer-depth) depth) (romacs-popup--keys-window))
-                                            (> (minibuffer-depth) depth)))
-                               (lambda ()
-                                 (when (eq romacs-popup--keys-buffer buffer)
-                                   (setq romacs-popup--keys-buffer nil romacs-popup--keys-exit nil)
-                                   (romacs-popup-hide buffer)
-                                   (when on-exit (funcall on-exit)))))))))
+  "Make the menu showing BUFFER take the keys its local map binds
+\(`romacs-floater-take-keys'), hidden by `romacs-popup-hide' on its
+exit, then ON-EXIT, if given."
+  (romacs-floater-take-keys buffer on-exit #'romacs-popup-hide))
 
 (defun romacs-popup-menu-key ()
   "Run the key just typed in the menu taking keys, or hide it and replay it."
   (declare (completion ignore))
   (interactive)
-  (romacs-popup--menu-key (this-command-keys-vector)))
-
-(defun romacs-popup--keys-done ()
-  "End the menu taking keys, keeping a successor's map, or pop a map left over."
-  (if romacs-popup--keys-exit (funcall romacs-popup--keys-exit)
-    (internal-pop-keymap romacs-popup--keys-map 'overriding-terminal-local-map)))
-
-(defun romacs-popup--keys-restore (below)
-  "Put the menu's map back above BELOW, the map it lay on: a map its command
-pushed takes keys first and suspends it (`set-transient-map'); else on top."
-  (let ((cell overriding-terminal-local-map))
-    (while (and (consp (cdr cell)) (not (memq (cadr cell) (list below 'add-keymap-witness)))) (pop cell))
-    (cond ((memq romacs-popup--keys-map overriding-terminal-local-map))
-          ((consp (cdr cell)) (setcdr cell (cons romacs-popup--keys-map (cdr cell))))
-          (t (internal-push-keymap romacs-popup--keys-map 'overriding-terminal-local-map)))))
-
-(defun romacs-popup--outside (user menu leave)
-  "A `display-buffer' action for the commands of MENU, the window of the
-menu taking keys: a buffer of its own stays, any other goes to USER, the
-window the user was in, and LEAVE is called: the menu is to hide."
-  (lambda (buffer alist)
-    (unless (eq buffer (window-buffer menu))
-      (funcall leave)
-      (window--display-buffer buffer user 'reuse alist))))
-
-(defun romacs-popup--outside-mouse-p (keys window)
-  "Whether KEYS is a pointer or wheel event targeting a window other than WINDOW."
-  (let* ((ev (and (= (length keys) 1) (aref keys 0)))
-         (target (and (consp ev) (posnp (event-start ev)) (posn-window (event-start ev)))))
-    (and (windowp target) (not (eq target window)))))
-
-(defun romacs-popup--menu-key (keys)
-  "Run KEYS in the menu taking keys, or hide it and requeue them unrecorded."
-  (let* ((window (romacs-popup--keys-window))
-         (outside (and window (romacs-popup--outside-mouse-p keys window)))
-         (map (and window (not outside) (with-current-buffer (window-buffer window) (current-local-map))))
-         (command (and map (romacs-popup--menu-command keys map)))
-         (below (cadr (memq romacs-popup--keys-map overriding-terminal-local-map)))
-         (leave nil))
-    (while (keymapp command)
-      (setq keys (vconcat keys (vector (read-event (concat (key-description keys) "-"))))
-            command (romacs-popup--menu-command keys map)))
-    (cond ((not command)
-           (romacs-popup--keys-done)
-           (setq unread-command-events (nconc (mapcar (lambda (ev) (cons 'no-record ev)) (listify-key-sequence keys)) unread-command-events)))
-          ((eq command #'quit-window) (romacs-popup--keys-done))
-          (t
-           ;; Popped, not let-bound: a dismissal or a map COMMAND pushes outlives it.
-           (internal-pop-keymap romacs-popup--keys-map 'overriding-terminal-local-map)
-           (unwind-protect
-               (let ((display-buffer-overriding-action
-                      (list (romacs-popup--outside (selected-window) window (lambda () (setq leave t))))))
-                 (with-selected-window window
-                   (setq this-command command)
-                   (call-interactively command)
-                   (when (and (eq (window-buffer) (current-buffer)) (local-variable-p 'post-command-hook))
-                     (dolist (hook (remq t post-command-hook)) (funcall hook)))))
-             (if (or leave (not (romacs-popup--keys-window))) (romacs-popup--keys-done) (romacs-popup--keys-restore below)))))))
+  (romacs-floater--menu-key (this-command-keys-vector)))
 
 ;;;###autoload
 (defun romacs-popup-display-buffer (buffer alist)

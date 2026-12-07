@@ -55,14 +55,11 @@ them GNU's square child-frame border."
   :type 'boolean)
 
 (defun romacs-layer-glass-parameters (glass &optional face padding radius)
-  "Frame parameters that make a layer glass when GLASS is non-nil, else
-the ones that make it GNU's square child frame again.  The host rounds a
-glass layer's corners (`romacs-layer-radius', RADIUS pixels, default t,
-the style's `:radius-layer' whichever is in force),
-lights it (`romacs-layer-shadow'), leaves its border, there PADDING
-pixels (default 10), unpainted, and paints it in faces: its background
-FACE's (default `romacs-layer-glass'), its glow `romacs-layer-glow''s
-foreground."
+  "Frame parameters that make a layer glass when GLASS is non-nil, else GNU's
+square child frame: corners rounded (`romacs-layer-radius', RADIUS pixels,
+default t: the style's `:radius-layer'), lit (`romacs-layer-shadow'), its
+border PADDING pixels (default 10) unpainted, painted in FACE (default
+`romacs-layer-glass') and glowing in `romacs-layer-glow''s foreground."
   (if glass
       `((romacs-layer-radius . ,(or radius t))
         (romacs-layer-shadow . t)
@@ -75,14 +72,36 @@ foreground."
   "BUFFER -> FRAME: the child frame showing each layer's buffer.  A
 buffer's `kill-buffer-hook' deletes its layer and its entry.")
 
-(defun romacs-layer--root-of (frame)
-  "FRAME's top-level ancestor, or FRAME when it is top-level."
-  (while (frame-parent frame) (setq frame (frame-parent frame)))
-  frame)
+(defun romacs-layer-root-frame (&optional frame-or-window)
+  "The top-level ancestor of FRAME-OR-WINDOW (a live window's frame or a
+frame; by default the selected frame): the frame layers show over."
+  (let ((frame (cond ((window-live-p frame-or-window) (window-frame frame-or-window))
+                     ((framep frame-or-window) frame-or-window) (t (selected-frame)))))
+    (while (frame-parent frame) (setq frame (frame-parent frame)))
+    frame))
 
-(defun romacs-layer--root-frame ()
-  "The frame layers are shown over: the selected frame's top-level ancestor."
-  (romacs-layer--root-of (selected-frame)))
+(defalias 'romacs-layer--root-of #'romacs-layer-root-frame)
+(defalias 'romacs-layer--root-frame #'romacs-layer-root-frame)
+
+(defun romacs-layer--anchored (window root)
+  "WINDOW if a live non-minibuffer window of ROOT, else the one its frame's
+chain of `romacs-layer-anchor's leads to, or nil."
+  (let (seen)
+    (while (and (window-live-p window) (not (memq window seen))
+                (or (window-minibuffer-p window) (not (eq (window-frame window) root))))
+      (setq window (frame-parameter (window-frame (car (push window seen))) 'romacs-layer-anchor)))
+    (and (window-live-p window) (not (memq window seen)) window)))
+
+(defun romacs-layer-workspace-window (&optional frame)
+  "The live, non-minibuffer window of FRAME's root frame (default the selected
+frame's) the user works in: the selected one, else the one a minibuffer or a
+layer (by `romacs-layer-anchor', layer by layer) came from, else the root's."
+  (let ((root (romacs-layer-root-frame frame)) (selected (selected-window)))
+    (or (romacs-layer--anchored selected root)
+        (and (window-minibuffer-p selected) (romacs-layer--anchored (minibuffer-selected-window) root))
+        (romacs-layer--anchored (frame-selected-window root) root)
+        (romacs-layer--anchored (get-mru-window root nil t) root) (frame-first-window root))))
+(defalias 'romacs-layer--toast-window #'romacs-layer-workspace-window)
 
 (defun romacs-layer--forget ()
   "Delete the current buffer's layer, as the buffer is killed."
@@ -93,13 +112,16 @@ buffer's `kill-buffer-hook' deletes its layer and its entry.")
 ;; A major mode change keeps it: the layer is the buffer's until it dies.
 (put 'romacs-layer--forget 'permanent-local-hook t)
 
+(defun romacs-layer--position-window (position)
+  "The window a window-bearing POSITION is in, or nil."
+  (pcase position ((or `(at ,w . ,_) `(window-bottom ,w . ,_) `(window-bottom-center ,w . ,_)) w)))
+
 (defun romacs-layer--position-root (position &optional root)
   "Top-level root frame for POSITION: explicit ROOT, else a window-bearing
 POSITION's frame, else `romacs-layer--root-frame'."
   (or (and (frame-live-p root) (romacs-layer--root-of root))
-      (pcase position
-        ((or `(at ,w . ,_) `(window-bottom ,w . ,_) `(window-bottom-center ,w . ,_))
-         (and (window-live-p w) (romacs-layer--root-of (window-frame w)))))
+      (let ((w (romacs-layer--position-window position)))
+        (and (window-live-p w) (romacs-layer--root-of (window-frame w))))
       (romacs-layer--root-frame)))
 
 (defun romacs-layer--frame-of (buffer &optional root)
@@ -176,14 +198,9 @@ one layer: the one it had over another top-level frame goes."
           (forward-line 1))
         (cons (max columns 1) (max lines 1))))))
 
-(declare-function romacs-chrome-bottom "romacs-chrome" (&optional frame except))
-(declare-function romacs-chrome-top "romacs-chrome" (&optional frame))
-
-(defun romacs-layer--bottom (root)
+(defalias 'romacs-layer--bottom #'romacs-chrome-bottom
   "Where a `bottom' layer of ROOT ends: above the status bar and the
-minibuffer line, or the layer hosting the minibuffer window
-\(`romacs-chrome-bottom')."
-  (romacs-chrome-bottom root))
+minibuffer line, or the layer hosting the minibuffer window.")
 
 (defconst romacs-layer-margin 12
   "Pixels a floating layer keeps from the frame's edges and chrome.")
@@ -320,12 +337,13 @@ not shown in WINDOW.  COLUMNS and LINES size it, by default to BUFFER's
 text, at most MAX-LINES lines, by default `romacs-layer-max-lines'.
 ROOT overrides the parent top-level frame; window-bearing positions derive
 it from their window automatically.  PARAMETERS are applied before border
-measurement, placement, sizing, and visibility."
+measurement, placement, sizing, and visibility; unless they set it, the
+window of a window-bearing POSITION is the frame's `romacs-layer-anchor'."
   (let* ((buffer (window-normalize-buffer buffer))
          (pos (or position romacs-layer-position))
          (root (romacs-layer--position-root pos root))
          (frame (romacs-layer--frame buffer root)))
-    (when parameters (modify-frame-parameters frame parameters))
+    (modify-frame-parameters frame `(,@parameters (romacs-layer-anchor . ,(romacs-layer--position-window pos))))
     (let* ((text (unless (and columns lines) (romacs-layer--text-size buffer)))
            (border (or (frame-parameter frame 'child-frame-border-width) 0)))
       (pcase (romacs-layer--placement pos (or columns (car text))
@@ -352,12 +370,14 @@ measurement, placement, sizing, and visibility."
 
 (defun romacs-layers ()
   "The child frames shown over the frame, oldest first: for each, a plist
-of its buffer, its outer position in its parent, and its text size in
-columns and lines."
+of its buffer, kind, interaction (`passive' by default), anchor window,
+outer position in its parent, and text size in columns and lines."
   (cl-loop for frame in (visible-frame-list)
            when (frame-parent frame)
            collect (list :frame frame
                          :buffer (window-buffer (frame-root-window frame))
+                         :kind (frame-parameter frame 'romacs-popup-kind) :anchor (frame-parameter frame 'romacs-layer-anchor)
+                         :interaction (or (frame-parameter frame 'romacs-layer-interaction) 'passive)
                          :position (frame-position frame)
                          :size (cons (frame-text-cols frame) (frame-text-lines frame))
                          :minibuffer (eq frame (romacs--minibuffer-host)))))
@@ -585,14 +605,6 @@ without a host's layout to measure, its lines in rows of COLUMNS."
                  (error (apply #'+ (mapcar (lambda (line) (max 1 (ceiling (string-width line) (float columns))))
                                            (split-string text "\n")))))))
     (max 1 (min (max 1 romacs-layer-toast-lines) rows))))
-
-(defun romacs-layer--toast-window ()
-  "The window toasts show in: the root frame's selected window, or the
-window a prompt was entered from while the minibuffer is selected."
-  (let ((window (frame-selected-window (romacs-layer--root-frame))))
-    (if (window-minibuffer-p window)
-        (or (minibuffer-selected-window) (get-mru-window (romacs-layer--root-frame) nil t))
-      window)))
 
 (defcustom romacs-layer-toast-min-columns 16
   "Fewest text columns a toast in the selected window has; a narrower

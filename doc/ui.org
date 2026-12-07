@@ -33,11 +33,14 @@ batch boundaries.
 
 All floating layers share =lisp/ui/romacs-layer.el= for child-frame lifecycle,
 root-frame clamping, glass parameters, and display tables.  Floating surfaces
-are classified into seven non-focusing menu kinds owned by =romacs-popup-look=
-(=lisp/ui/romacs-popup.el=) plus one window-anchored, focusable =input= kind
-owned by =romacs-input= directly over =romacs-layer.el= (so the 1,499-line
-=romacs-popup.el= stays non-focusing and does not grow, while =input= frames
-still carry =(romacs-popup-kind . input)= for uniform introspection):
+are classified into seven non-focusing menu kinds plus one window-anchored,
+focusable =input= kind owned by =romacs-input= directly over =romacs-layer.el=.
+All eight are data in =romacs-floater-kinds= (=lisp/ui/romacs-floater.el=,
+aliased as =romacs-popup-look=), each with an interaction from
+=romacs-floater-interactions= (=passive=, =transient= while a menu takes keys,
+=focusable=).  Every layer frame carries =romacs-popup-kind=,
+=romacs-layer-interaction= and its anchor window (=romacs-layer-anchor=) for
+uniform introspection (=romacs-layers=, =romacs-floater-info=):
 
 | Kind    | Role                                             | Placement                     | Radius / Pad | Focus                                |
 |---------+--------------------------------------------------+-------------------------------+--------------+--------------------------------------|
@@ -54,6 +57,23 @@ Frame-level chrome sits outside the 7+1 table: pane gaps, rounded corners,
 focus edge, and inactive dimming (=lisp/ui/romacs-chrome.el=), the single
 shared status bar (=lisp/ui/romacs-mode-line.el=), and top-right message toasts
 (=romacs-layer-toast=).
+
+** Workspace window, focus and hiding
+
+- =romacs-layer-workspace-window= is the one answer to "which root window is
+  the user in": the selected window, else the window a minibuffer or a layer
+  (through =romacs-layer-anchor=, layer by layer) came from, never a layer's
+  or a minibuffer's.  Toasts, hints and cards follow it.
+- =romacs-floater-hide-frame= is the one seam menus hide through: it
+  decides before hiding whether focus goes back (the frame was the focused
+  one, =romacs-floater-focused-frame=), runs =romacs-floater-hide-functions=,
+  and never selects a dead or invisible frame.  =romacs-input= hides its own
+  frames (=romacs-input--hide-frame=) and toasts theirs (=romacs-layer-hide=).
+- A menu taking keys (=romacs-floater-take-keys=) runs its own commands in
+  its window and global help keys in the workspace window with its buffer
+  current, so help describes the menu's keys and the root frame stays the
+  selected one; a buffer either shows goes to the workspace window
+  (=romacs-floater-outside-display-function=) and the menu hides.
 
 * Visual and interaction invariants
 
@@ -118,8 +138,8 @@ Every Romacs UI surface holds to seven invariants:
 
 =lisp/ui/romacs-input.el= is the single owner for window-anchored floating
 inputs.  It builds directly on =lisp/ui/romacs-layer.el= and requires only
-three minimal, general improvements there (and *zero* additions to the
-1,499-line =lisp/ui/romacs-popup.el=):
+three minimal, general improvements there (and *zero* additions to
+=lisp/ui/romacs-popup.el=):
 
 - *Anchor-root authority:* =romacs-layer-show= accepts optional =:root= and
   derives it automatically from =WINDOW='s top-level ancestor for every
