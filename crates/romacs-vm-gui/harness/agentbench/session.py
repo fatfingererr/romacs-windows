@@ -24,7 +24,7 @@ import scoring
 import tasks_lib
 import transcript
 
-SESSIONS = Path(os.environ.get('ROMACS_AGENTBENCH_SESSIONS', '~/.cache/romacs-agentbench/s')).expanduser()
+SESSIONS = arms_lib.SESSIONS
 GRACE = 5
 
 

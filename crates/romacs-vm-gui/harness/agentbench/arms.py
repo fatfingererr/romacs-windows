@@ -23,6 +23,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -48,6 +49,9 @@ NOT_AUTOMATION = frozenset({
     'browser_resize', 'get_console_message', 'list_console_messages', 'get_css_styles', 'lighthouse_audit',
     'screencast_start', 'screencast_stop', 'set_logpoints'})
 MARKER = 'AGENTBENCH_SESSION'
+# Where sessions and start-time probes run: short, as Chromium's socket
+# paths under TMPDIR must fit 108 bytes.
+SESSIONS = Path(os.environ.get('ROMACS_AGENTBENCH_SESSIONS', '~/.cache/romacs-agentbench/s')).expanduser()
 VIEWPORT_JS = '() => [innerWidth, innerHeight]'
 
 
@@ -147,7 +151,8 @@ class NpmArm(Arm):
         installed = json.loads((prefix / 'node_modules' / self.package / 'package.json').read_text())['version']
         if installed != self.pin:
             raise RuntimeError(f'{self.package}: {installed} installed, {self.pin} pinned')
-        probe = Path(tempfile.mkdtemp(prefix='l-', dir=work))
+        SESSIONS.mkdir(parents=True, exist_ok=True)
+        probe = Path(tempfile.mkdtemp(prefix='l', dir=SESSIONS))
         (probe / 'home').mkdir()
         env = {**headless_env(), **session_env(probe, 'listing')}
         self.definitions, self.instructions = listing([self.program, *self.arguments(probe)], env)
@@ -155,6 +160,7 @@ class NpmArm(Arm):
             self.viewport = self.measure(client, base_url)
         if self.viewport != list(VIEWPORT):
             raise RuntimeError(f'{self.name}: viewport {self.viewport}, not {list(VIEWPORT)}')
+        shutil.rmtree(probe, ignore_errors=True)
         lock = prefix / 'package-lock.json'
         self.version = {'package': self.package, 'version': installed, 'chromium': chromium_version(env),
                         'lockfile_sha256': hashlib.sha256(lock.read_bytes()).hexdigest() if lock.exists() else None,
