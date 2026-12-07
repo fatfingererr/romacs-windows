@@ -24,6 +24,7 @@
 (require 'romacs-agent-log-render)
 (require 'romacs-agent-log-source)
 (require 'romacs-agent-log-draft)
+(require 'romacs-agent-log-links)
 (require 'romacs-agent)
 (require 'romacs-agent-rows)
 (require 'romacs-agent-store)
@@ -511,7 +512,7 @@ When MODE is one of those symbols, set it directly."
     buffer))
 
 (defun romacs-agent-log-open ()
-  "Open the thread, earlier turns, journal view, reasoning, or tool at point."
+  "Open the thread, earlier turns, journal view, reasoning, tool, or link at point."
   (interactive nil romacs-agent-log-mode)
   (cond ((get-text-property (point) 'romacs-agent-log-delegated-thread)
          (romacs-agent-log--open-delegated-thread (get-text-property (point) 'romacs-agent-log-delegated-thread)))
@@ -519,6 +520,7 @@ When MODE is one of those symbols, set it directly."
         ((get-text-property (point) 'romacs-agent-log-journal)
          (romacs-agent-log-open-journal romacs-agent-log--session))
         ((get-text-property (point) 'romacs-agent-log-thinking) (romacs-agent-log--toggle-thinking-here))
+        ((romacs-agent-log-links-open-at (point)))
         ((get-text-property (point) 'romacs-agent-log-full)
          (let ((full (get-text-property (point) 'romacs-agent-log-full))
                (tool (get-text-property (point) 'romacs-agent-log-tool))
@@ -536,16 +538,17 @@ When MODE is one of those symbols, set it directly."
              (romacs-agent-display (current-buffer)))))
         (t (user-error "Nothing to open here"))))
 
-(defun romacs-agent-log--entry-at (pos)
-  "The transcript entry holding POS, as (START . END)."
-  (let* ((start (if (get-text-property pos 'romacs-agent-log-entry) pos
-                  ;; The change is after the entry's marked first character.
-                  (let ((after (previous-single-property-change pos 'romacs-agent-log-entry)))
-                    (cond ((null after) (point-min))
-                          ((and (> after (point-min)) (get-text-property (1- after) 'romacs-agent-log-entry)) (1- after))
-                          (t after)))))
-         (end (or (next-single-property-change (1+ start) 'romacs-agent-log-entry) romacs-agent-log--end)))
-    (cons start (min end romacs-agent-log--end))))
+(defun romacs-agent-log--follow-conversation (dest)
+  "Open a `conversation://ID' link inside Romacs if ID names a known session."
+  (when (string-prefix-p "conversation://" dest)
+    (let* ((id (substring dest (length "conversation://")))
+           (session (or (romacs-agent-get id)
+                        (user-error "Unknown conversation: %s" id))))
+      (romacs-agent-show session)
+      t)))
+
+(setq romacs-agent-log-links--open-command 'romacs-agent-log-open)
+(add-hook 'romacs-markdown-follow-link-functions #'romacs-agent-log--follow-conversation)
 
 (defun romacs-agent-log--code-at (pos)
   "The fenced code block of the entry at POS that holds POS, as
@@ -631,6 +634,8 @@ it out."
            ("C-c C-u" . romacs-agent-log-copy-job-unit)
            ("w" . romacs-agent-log-copy)
            ("C-c '" . romacs-agent-log-open-code)
+           ("l" . romacs-agent-log-link)
+           ("L" . romacs-markdown-toggle-link-display)
            ("T" . romacs-agent-log-toggle-thinking)
            ("e" . romacs-agent-log-earlier)
            ("u" . romacs-agent-chat-rollback)
@@ -668,6 +673,7 @@ it out."
            ("C-c C-e" . romacs-agent-chat-effort)
            ("C-c C-m" . romacs-agent-chat-switch)
            ("C-c C-j" . romacs-agent-log-composer)
+           ("C-c C-l" . romacs-agent-log-link)
            ("C-c C-b" . romacs-agents)
            ("C-c C-t" . romacs-agents)
            ("C-c C-o" . romacs-agent-menu-map-popup)
@@ -689,6 +695,7 @@ On the transcript's text:
   (when romacs-agent-log--floating (setq-local buffer-read-only t))
   ;; A reply's Markdown marks read as their faces (romacs-agent-log-faces.el).
   (add-to-invisibility-spec 'romacs-markdown-markup)
+  (setq-local romacs-markdown-link-at-point-function #'romacs-agent-log-links-at)
   (romacs-markdown-setup-link-display)
   (add-hook 'romacs-markdown-link-display-hook #'romacs-agent-log-tables-refresh nil t)
   (add-hook 'romacs-markdown-link-display-hook #'romacs-agent-log-rounds-refresh nil t)

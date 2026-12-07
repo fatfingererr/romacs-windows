@@ -14,6 +14,7 @@
 (require 'subr-x)
 (require 'romacs-agent-glyphs)
 (require 'romacs-agent-log-core)
+(require 'romacs-markdown-links)
 
 (declare-function romacs-agent--harness-get "romacs-agent-drivers" (session key))
 (declare-function romacs-agent-rows-glimpse "romacs-agent-rows" (text limit &optional width blanks))
@@ -203,16 +204,102 @@ coordinate AT when given."
         (when (eq kind 'text) (romacs-agent-log-faces-soon))
         (setf (romacs-agent-log-stream-held stream) trail)))))
 
+(defun romacs-agent-log--subagent-state (block)
+  "Return or create the current text-message state for subagent BLOCK."
+  (unless romacs-agent-log--subagent-msgs
+    (setq romacs-agent-log--subagent-msgs (make-hash-table :test #'eq)))
+  (or (gethash block romacs-agent-log--subagent-msgs)
+      (puthash block (list nil 0 0 nil nil nil) romacs-agent-log--subagent-msgs)))
+
+(defun romacs-agent-log--subagent-record (state text raw-base insert-pos rendered depth)
+  "Record (RAW-BEG RAW-END BUF-BEG BUF-END) spans for RENDERED from TEXT."
+  (let ((bar-len (if (zerop depth) 0 (+ (* 2 (1- depth)) (length (romacs-agent-glyph 'subagent)) 1)))
+        (raw-lines nil) (buf-lines nil) (pos 0))
+    (dolist (line (split-string text "\n"))
+      (unless (string-blank-p line)
+        (push (cons (+ raw-base pos) (+ raw-base pos (length line))) raw-lines))
+      (setq pos (+ pos (length line) 1)))
+    (setq raw-lines (nreverse raw-lines) pos 0)
+    (dolist (line (split-string rendered "\n"))
+      (when (> (length line) bar-len)
+        (unless (string-blank-p (substring line bar-len))
+          (push (cons (+ insert-pos pos bar-len) (+ insert-pos pos (length line))) buf-lines)))
+      (setq pos (+ pos (length line) 1)))
+    (setq buf-lines (nreverse buf-lines))
+    (let ((spans (nth 3 state)))
+      (while (and raw-lines buf-lines)
+        (pcase-let* ((`(,rb . ,re) (pop raw-lines))
+                     (`(,bb . ,be) (pop buf-lines))
+                     (len (min (- re rb) (- be bb))))
+          (when (> len 0)
+            (push (list rb (+ rb len) (copy-marker bb) (copy-marker (+ bb len))) spans))))
+      (setf (nth 3 state) spans
+            (nth 4 state) t))))
+
+(defun romacs-agent-log--subagent-annotate (state)
+  "Sync `romacs-markdown-link-target' across STATE's spans in linear time."
+  (pcase-let ((`(,chunks ,_ ,_ ,spans ,dirty ,has-link) state))
+    (when (and dirty spans has-link)
+      (let ((raw (apply #'concat (reverse chunks)))
+            (ordered (reverse spans)))
+        (save-restriction
+          (widen)
+          (romacs-agent-log--writing
+            (pcase-dolist (`(,_ ,_ ,mb ,me) ordered)
+              (let ((b (marker-position mb)) (e (marker-position me)))
+                (when (and b e (< b e))
+                  (remove-text-properties b e '(romacs-markdown-link-target nil)))))
+            (let ((tail ordered))
+              (pcase-dolist (`(,lbeg ,lend ,label ,dest) (romacs-markdown-links-in-string raw))
+                (unless (string-empty-p dest)
+                  (while (and tail (<= (nth 1 (car tail)) lbeg))
+                    (setq tail (cdr tail)))
+                  (let ((target (cons label dest))
+                        (cur tail))
+                    (while (and cur (< (nth 0 (car cur)) lend))
+                      (pcase-let* ((`(,rb ,re ,mb ,_me) (car cur))
+                                   (b (marker-position mb))
+                                   (s (and b (+ b (max 0 (- lbeg rb)))))
+                                   (e (and b (+ b (- (min lend re) rb)))))
+                        (when (and s e (< s e))
+                          (put-text-property s e 'romacs-markdown-link-target target)))
+                      (setq cur (cdr cur))))))))))
+      (setf (nth 4 state) nil))))
+
+(defun romacs-agent-log--subagent-sync (&optional beg end)
+  "Sync dirty in-progress subagent messages overlapping BEG..END (or all if nil)."
+  (when romacs-agent-log--subagent-msgs
+    (maphash (lambda (block state)
+               (when (nth 4 state)
+                 (let ((bstart (marker-position (romacs-agent-log-call-start block)))
+                       (bunder (marker-position (romacs-agent-log-call-under block))))
+                   (when (or (not (and beg end))
+                             (and bstart bunder (< bstart end) (> bunder beg)))
+                     (romacs-agent-log--subagent-annotate state)))))
+             romacs-agent-log--subagent-msgs)))
+
+(setq romacs-agent-log--subagent-sync-function #'romacs-agent-log--subagent-sync)
+
 (defun romacs-agent-log--stream-under (block kind text depth)
   "Stream TEXT of KIND under BLOCK's call, DEPTH deep, in whole lines,
 the rest held for what follows."
   (let ((same (eq (romacs-agent-log-call-kind block) kind)))
     (unless same (romacs-agent-log--flush block))
-    (pcase-let ((`(,lines . ,rest) (romacs-agent-log--whole-lines
-                                    (concat (if same (romacs-agent-log-call-held block) "") text))))
-      (setf (romacs-agent-log-call-kind block) kind
-            (romacs-agent-log-call-held block) rest)
-      (when lines (romacs-agent-log--under block kind lines depth)))))
+    (let* ((state (and (eq kind 'text) (romacs-agent-log--subagent-state block)))
+           (raw-base (and state (nth 2 state))))
+      (when state
+        (push text (nth 0 state))
+        (setf (nth 1 state) (+ (nth 1 state) (length text))
+              (nth 4 state) t)
+        (when (and (not (nth 5 state)) (or (string-search "[" text) (string-search "<" text)))
+          (setf (nth 5 state) t)))
+      (pcase-let ((`(,lines . ,rest) (romacs-agent-log--whole-lines
+                                      (concat (if same (romacs-agent-log-call-held block) "") text))))
+        (setf (romacs-agent-log-call-kind block) kind
+              (romacs-agent-log-call-held block) rest)
+        (when lines
+          (when state (setf (nth 2 state) (- (nth 1 state) (length rest))))
+          (romacs-agent-log--under block kind lines depth state raw-base))))))
 
 (defun romacs-agent-log--stream (event kind text)
   "Stream TEXT, KIND `text' or `thinking', at the end, or under EVENT's
@@ -260,24 +347,33 @@ parent call."
                                        'invisible romacs-agent-log--thinking-tail-invis)))
           (setf (romacs-agent-log-call-thinking-folded block) t))))))
 
-(defun romacs-agent-log--under (block kind text depth)
+(defun romacs-agent-log--under (block kind text depth &optional state raw-base)
   "Put TEXT, whole lines of KIND, under BLOCK, DEPTH deep."
   (unless (string-blank-p text)
-    (let ((rendered (romacs-agent-log--indent
+    (let ((insert-pos (marker-position (romacs-agent-log-call-under block)))
+          (rendered (romacs-agent-log--indent
                      (concat (propertize (replace-regexp-in-string "\n\n\n+" "\n\n" (string-trim text "\n+" "[ \t\n]+"))
                                          'face (and (eq kind 'thinking) 'romacs-agent-log-thinking))
                              "\n")
                      depth)))
       (if (eq kind 'thinking)
           (romacs-agent-log--put-subagent-thinking block rendered)
-        (romacs-agent-log--put rendered block)))))
+        (romacs-agent-log--put rendered block)
+        (when (and state raw-base)
+          (romacs-agent-log--subagent-record state text raw-base insert-pos rendered depth))))))
 
 (defun romacs-agent-log--flush (block)
   "Put what BLOCK holds of a subagent's text under it."
-  (let ((held (romacs-agent-log-call-held block)))
+  (let* ((held (romacs-agent-log-call-held block))
+         (state (and romacs-agent-log--subagent-msgs (gethash block romacs-agent-log--subagent-msgs)))
+         (raw-base (and state (nth 2 state))))
     (unless (string-empty-p held)
       (setf (romacs-agent-log-call-held block) "")
-      (romacs-agent-log--under block (romacs-agent-log-call-kind block) held (1+ (romacs-agent-log-call-depth block)))))
+      (when state (setf (nth 2 state) (nth 1 state)))
+      (romacs-agent-log--under block (romacs-agent-log-call-kind block) held
+                               (1+ (romacs-agent-log-call-depth block)) state raw-base))
+    (when state (romacs-agent-log--subagent-annotate state)))
+  (romacs-agent-log--close-subagent-msg block)
   (romacs-agent-log--close-subagent-thinking block))
 
 (defun romacs-agent-log--line (event kind text &optional face)

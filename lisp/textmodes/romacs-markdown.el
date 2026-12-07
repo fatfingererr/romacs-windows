@@ -156,6 +156,14 @@ Where elements nest, the inner one's face comes first in the text's
   "Normal hook run after `romacs-markdown-link-descriptive' is applied
 to the current buffer.")
 
+(defvar-local romacs-markdown-link-at-point-function nil
+  "Function called with POS to return (START END LABEL DEST) for the
+Markdown link at POS, or nil.  Set by Markdown and chat modes.")
+
+(defvar romacs-markdown-follow-link-functions nil
+  "Abnormal hook run by `romacs-markdown-open-link' with DEST.
+The first function returning non-nil handles opening DEST.")
+
 (defvar romacs-markdown-link-descriptive)
 
 (defun romacs-markdown--apply-link-display ()
@@ -194,11 +202,28 @@ one buffer."
   :set #'romacs-markdown--set-link-display
   :group 'romacs-markdown)
 
+(defun romacs-markdown--eldoc-link (callback &rest _)
+  "Report the destination of the Markdown link at point to Eldoc CALLBACK."
+  (when (and romacs-markdown-link-at-point-function (< (point) (point-max)))
+    (let ((link-face (alist-get 'link romacs-markdown-faces)))
+      (when (or (get-text-property (point) 'romacs-markdown-link-target)
+                (null link-face)
+                (memq link-face (ensure-list (get-text-property (point) 'face))))
+        (when-let* ((link (funcall romacs-markdown-link-at-point-function (point)))
+                    (label (nth 2 link))
+                    (dest (nth 3 link))
+                    ((not (string-empty-p dest)))
+                    ((not (equal label dest))))
+          (funcall callback (propertize dest 'face 'romacs-markdown-url)
+                   :thing label :face 'romacs-markdown-link)
+          t)))))
+
 (defun romacs-markdown-setup-link-display ()
-  "Manage `romacs-markdown-link' invisibility in the current buffer
-according to `romacs-markdown-link-descriptive'."
+  "Manage `romacs-markdown-link' invisibility and link Eldoc in the
+current buffer according to `romacs-markdown-link-descriptive'."
   (setq-local romacs-markdown--link-display-managed t)
   (add-hook 'hack-local-variables-hook #'romacs-markdown--apply-link-display nil t)
+  (add-hook 'eldoc-documentation-functions #'romacs-markdown--eldoc-link nil t)
   (romacs-markdown--apply-link-display))
 
 (defun romacs-markdown--link-display-managed-p (_symbol buffer)
