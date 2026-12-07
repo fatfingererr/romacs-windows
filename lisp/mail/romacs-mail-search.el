@@ -695,7 +695,7 @@ It persists in the image, as `romacs-option-save' does."
   :interactive nil
   (setq-local romacs-list-rows-columns romacs-mail-search--columns
               romacs-list-rows-filter-command #'romacs-mail-search-filter
-              truncate-string-ellipsis "»"
+              truncate-string-ellipsis "…"
               romacs-mail-target-function #'romacs-mail-search--target
               header-line-format '(:eval (romacs-mail-search--header-line))
               romacs-list-empty-function (lambda () (propertize "No matching threads." 'face 'romacs-mail-muted))

@@ -411,7 +411,7 @@ PLIST accepts :address, :name (display name), :imap \"host[:port]\",
             (mod (sxhash-equal tag) (length romacs-mail--palette-faces)))))
 
 (defconst romacs-mail-tag-chip-cols 18
-  "Widest a tag chip is: a longer tag's name ends in `»'.")
+  "Widest a tag chip is: a longer tag's name ends in `…'.")
 
 (defun romacs-mail-format-tag (tag &optional cols)
   "Format TAG as a coloured chip string, at most COLS wide (by default
@@ -435,12 +435,12 @@ PLIST accepts :address, :name (display name), :imap \"host[:port]\",
     (sort kept #'string<)))
 
 (defconst romacs-mail--chip-least 5
-  "Fewest columns a cut chip takes: a space, two letters, `»', a space.")
+  "Fewest columns a cut chip takes: a space, two letters, `…', a space.")
 
 (defun romacs-mail-format-tags-bounded (tags hidden max-cols)
   "Format visible TAGS (excluding HIDDEN), sorted, within MAX-COLS columns.
 Chips keep their order at every width: whole ones while they fit, then
-the next takes the room left, cut with `»', and a `+N' chip counts any
+the next takes the room left, cut with `…', and a `+N' chip counts any
 more.  A whole chip gives way when what follows it could not show."
   (let* ((tags (romacs-mail-visible-tags tags hidden))
          (chips (mapcar #'romacs-mail-format-tag tags))
@@ -475,14 +475,14 @@ cannot show, unless there are none."
               ((= whole 0) (if (string-empty-p line) "" line)))))))
 
 (defun romacs-mail-truncate-width (text max-cols)
-  "Truncate TEXT to at most MAX-COLS display columns using `»'.
-Trims trailing comma, hyphen, or whitespace before `»'."
+  "Truncate TEXT to at most MAX-COLS display columns using `…'.
+Trims trailing comma, hyphen, or whitespace before `…'."
   (let ((s (or text "")))
     (cond
      ((<= (string-width s) max-cols) s)
      ((< max-cols 1) "")
      (t (let ((cut (string-trim-right (truncate-string-to-width s (1- max-cols)) "[,;: \t-]+")))
-          (concat (if (string-empty-p cut) (truncate-string-to-width s (1- max-cols)) cut) "»"))))))
+          (concat (if (string-empty-p cut) (truncate-string-to-width s (1- max-cols)) cut) "…"))))))
 
 (defun romacs-mail-relative-ago (unix-seconds &optional now)
   "Format elapsed time since UNIX-SECONDS relative to NOW as e.g. `2m' or `1h'."

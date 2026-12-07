@@ -119,7 +119,7 @@ state and its title, name or id, else how many fields it has."
   (let ((state (or (romacs-agent-rows--field record "status") (romacs-agent-rows--field record "state")))
         (what (seq-some (lambda (key) (romacs-agent-rows--field record key)) '("title" "name" "id"))))
     (if (or state what)
-        (string-join (delq nil (list state (and what (truncate-string-to-width (romacs-agent-rows--line what) 48 nil nil "»"))))
+        (string-join (delq nil (list state (and what (truncate-string-to-width (romacs-agent-rows--line what) 48 nil nil "…"))))
                      " · ")
       (romacs-agent-rows--plural (hash-table-count record) "field"))))
 
@@ -130,7 +130,7 @@ tool's own name the row says already; else how many lines."
     (if (/= count 1) (romacs-agent-rows--plural count "line")
       (let ((line (romacs-agent-rows--line output)))
         (truncate-string-to-width (string-trim (car (split-string (substring line 0 (min (length line) 200)) " *[(;]")))
-                                  48 nil nil "»")))))
+                                  48 nil nil "…")))))
 
 (defun romacs-agent-rows-outcome (output)
   "What OUTPUT, a call's answer, came to as a row says it after the call,
@@ -325,7 +325,7 @@ and its usage after it).  RET still shows all of it."
            (concat base (romacs-agent-rows--dim " · started")))
           ((and (stringp line) (not (string-empty-p line)))
            (concat base (romacs-agent-rows--dim " · ")
-                   (truncate-string-to-width line 60 nil nil "»")))
+                   (truncate-string-to-width line 60 nil nil "…")))
           (t base))))
 
 (dolist (name '("Agent" "Task"))
@@ -347,7 +347,7 @@ and its usage after it).  RET still shows all of it."
                   ((not (string-empty-p id))))
         (if (string-match-p "\\`[0-9a-fA-F]\\{8\\}-[0-9a-fA-F]\\{4\\}-" id)
             (substring id 0 8)
-          (truncate-string-to-width (romacs-agent-rows--line id) 36 nil nil "»")))
+          (truncate-string-to-width (romacs-agent-rows--line id) 36 nil nil "…")))
       "subagent"))
 
 (romacs-agent-rows-define
@@ -393,7 +393,7 @@ and its usage after it).  RET still shows all of it."
                   (propertize name 'face 'romacs-agent-delegate)
                   (if (and desc (not (string-empty-p (string-trim desc))))
                       (romacs-agent-rows--dim
-                       (concat " · " (truncate-string-to-width (romacs-agent-rows--line desc) 48 nil nil "»")))
+                       (concat " · " (truncate-string-to-width (romacs-agent-rows--line desc) 48 nil nil "…")))
                     ""))))
  :ended (lambda (input output)
           (let ((name (or (romacs-agent-rows--field input "name") "subagent")))
@@ -483,9 +483,9 @@ and its usage after it).  RET still shows all of it."
  :ended (lambda (input output)
           (let ((code (replace-regexp-in-string "[ \t\n]+" " " (string-trim (or (romacs-agent-rows--field input "code") "")))))
             (romacs-agent-rows--romacs
-             (concat (romacs-agent-glyph-styled 'eval) " " (romacs-agent-rows-lisp (truncate-string-to-width code 60 nil nil "»"))
+             (concat (romacs-agent-glyph-styled 'eval) " " (romacs-agent-rows-lisp (truncate-string-to-width code 60 nil nil "…"))
                      (romacs-agent-rows--dim (concat " " (romacs-agent-glyph 'result) " "))
-                     (truncate-string-to-width (romacs-agent-rows--line output) 60 nil nil "»")))))
+                     (truncate-string-to-width (romacs-agent-rows--line output) 60 nil nil "…")))))
  :body (lambda (input _output) (romacs-agent-rows-lisp (string-trim (or (romacs-agent-rows--field input "code") "")))))
 
 ;;; Tables
@@ -755,7 +755,7 @@ of three, (COMMAND OUTPUT FORMAT), says FORMAT alone, its mark in it."
                    (romacs-agent-rows--field input "name")))
          (args (romacs-agent-rows--field input "args"))
          (tail (and (stringp args) (not (string-blank-p args))
-                    (concat "  " (truncate-string-to-width (romacs-agent-rows--line args) 48 nil nil "»")))))
+                    (concat "  " (truncate-string-to-width (romacs-agent-rows--line args) 48 nil nil "…")))))
     (romacs-agent-rows--skill name tail)))
 
 (romacs-agent-rows-define

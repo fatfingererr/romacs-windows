@@ -365,17 +365,17 @@ or \"...\" while that is asked."
      (t ""))))
 
 (defun romacs-mail-find-truncate-px (text max-px)
-  "Truncate TEXT so its pixel width does not exceed MAX-PX, using `»'."
+  "Truncate TEXT so its pixel width does not exceed MAX-PX, using `…'."
   (if (<= (string-pixel-width text) max-px)
       text
-    (let* ((target (max 0 (- max-px (string-pixel-width "»"))))
+    (let* ((target (max 0 (- max-px (string-pixel-width "…"))))
            (lo 0) (hi (length text)))
       (while (< lo hi)
         (let ((mid (/ (+ lo hi 1) 2)))
           (if (<= (string-pixel-width (substring text 0 mid)) target)
               (setq lo mid)
             (setq hi (1- mid)))))
-      (concat (substring text 0 lo) "»"))))
+      (concat (substring text 0 lo) "…"))))
 
 (defun romacs-mail-find-sender-name (from)
   "The name of FROM (`Name <address>'), else its address."
@@ -413,7 +413,7 @@ HIT is a hash table with \"snippet\" and \"spans\" (character offsets)."
 (defun romacs-mail-find-excerpt (text width)
   "TEXT in WIDTH columns, around its first word in `romacs-mail-match':
 keeps the start when the match fits within WIDTH, else cuts a third of
-the way before it with `»' where cut, its faces kept."
+the way before it with `…' where cut, its faces kept."
   (if (<= (string-width text) width)
       text
     (let* ((first (romacs-mail-find--first-match text))
@@ -425,9 +425,9 @@ the way before it with `»' where cut, its faces kept."
                     (max 0 (min (- (string-width text) (1- width)) (- at (/ width 3))))))
            (face (get-text-property 0 'face text)))
       (if (= start 0)
-          (truncate-string-to-width text width nil nil (propertize "»" 'face face))
-        (concat (propertize "»" 'face face)
-                (truncate-string-to-width text (+ start (1- width)) start nil (propertize "»" 'face face)))))))
+          (truncate-string-to-width text width nil nil (propertize "…" 'face face))
+        (concat (propertize "…" 'face face)
+                (truncate-string-to-width text (+ start (1- width)) start nil (propertize "…" 'face face)))))))
 
 (defvar-local romacs-mail-find--marks nil "(LINE . GLYPH) overlays marking the row at point.")
 

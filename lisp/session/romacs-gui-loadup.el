@@ -17,9 +17,10 @@
 ;; took (`romacs-batch-startup'): a VM restored from a world takes these
 ;; instead (`romacs-startup-function', `romacs-world-restart').
 (defun romacs-gui--startup-ellipsis ()
-  "Truncate with `»': one cell wide in monospace fonts, where Iosevka
-paints U+2026 two cells wide and shifts every column after it."
-  (setq truncate-string-ellipsis "»"))
+  "Truncate with `…', one column wide as `string-width' counts it: the
+layout shows it in Romacs Icons' one-column ellipsis where a monospace
+font such as Iosevka paints its own two columns wide."
+  (setq truncate-string-ellipsis "…"))
 
 (require 'romacs-init-load)
 

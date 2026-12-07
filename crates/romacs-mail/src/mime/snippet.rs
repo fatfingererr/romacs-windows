@@ -68,7 +68,7 @@ fn next_own<'a>(lines: &[&'a str], from: usize) -> Option<&'a str> {
 fn clip(line: &str) -> String {
     let collapsed: String = line.split_whitespace().collect::<Vec<_>>().join(" ");
     match collapsed.char_indices().nth(SNIPPET_CHARS) {
-        Some((at, _)) => format!("{}»", &collapsed[..at]),
+        Some((at, _)) => format!("{}…", &collapsed[..at]),
         None => collapsed,
     }
 }
