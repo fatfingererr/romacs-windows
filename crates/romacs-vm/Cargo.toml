@@ -1,6 +1,6 @@
 [package]
 name = "romacs-vm"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "Lexical Elisp reader, register compiler and runtime for romacs"
