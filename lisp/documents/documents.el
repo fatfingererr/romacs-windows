@@ -297,8 +297,9 @@ The width leaves a column for the line's end, which would truncate it."
 (defun documents--identify ()
   "Know the document by its identity, and read its notes."
   (unless documents--identity
-    (setq documents--identity (documents-store-identity buffer-file-name)
-          documents--notes (documents-store-notes documents--identity))))
+    (setq documents--identity (documents-store-identity buffer-file-name))
+    (documents-store-adopt buffer-file-name documents--identity)
+    (setq documents--notes (documents-store-notes documents--identity))))
 
 (defun documents--leave ()
   "Record the page this document is at."
@@ -516,12 +517,29 @@ once it opens, else where it was left) and :label what the document
 calls it; :pages how many it has; :selection the text selected with the
 pointer, (:page :text :rects), or nil; :problem why it is not shown, or
 nil; :notes how many notes are kept on it.  What it lacks, the page
-count or the notes, it reads and keeps; nothing shown changes."
-  (let ((page (documents--context-page)))
-    (list :file buffer-file-name :title (documents--title) :page page :label (documents-label page)
-          :pages (or documents--pages (plist-get (documents-query '(info)) :pages))
-          :selection documents--selection :problem documents--problem
-          :notes (length (documents-kept-notes)))))
+count or the notes, it reads and keeps; nothing shown changes.
+`documents-shown' reads nothing."
+  (let ((context (documents-shown)) (page (documents--context-page)))
+    (plist-put context :page page)
+    (plist-put context :label (documents-label page))
+    (plist-put context :title (documents--title))
+    (plist-put context :pages (or documents--pages (plist-get (documents-query '(info)) :pages)))
+    (plist-put context :notes (length (documents-kept-notes)))))
+
+(defun documents-shown ()
+  "What this document's buffer holds now, as `documents-context' says it.
+It reads nothing, from the document or the notes' database: what the
+buffer has not read yet is nil, the page before the document opens with
+none pending, the page count, the labels and the notes."
+  (let ((page (cond (documents--pages documents--page)
+                    ((integerp (car-safe documents--pending)) (car documents--pending)))))
+    (list :file buffer-file-name
+          :title (if (and documents--title (not (string-blank-p documents--title)))
+                     documents--title
+                   (file-name-base (or buffer-file-name (buffer-name))))
+          :page page :label (and page (listp documents--labels) (nth (1- page) documents--labels))
+          :pages documents--pages :selection documents--selection :problem documents--problem
+          :notes (and documents--identity (length documents--notes)))))
 
 (defun documents-link-target (path)
   "What a docview or pdfview link's PATH names: (FILE PAGE Y).

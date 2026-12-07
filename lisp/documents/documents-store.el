@@ -14,6 +14,7 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'sqlite)
 
 (defcustom documents-database (locate-user-emacs-file "documents.sqlite")
   "The database of documents' places and notes."
@@ -47,9 +48,12 @@ was last seen at; it becomes a path before a visit elsewhere replaces it.")
 (defun documents-store-identity (file)
   "What FILE is wherever it lies: a digest of its size and its two ends.
 A symbolic link is what it points to."
-  (let* ((file (file-truename file))
-         (size (file-attribute-size (file-attributes file)))
-         (end 65536))
+  (let ((file (file-truename file)))
+    (documents-store--digest file (file-attribute-size (file-attributes file)))))
+
+(defun documents-store--digest (file size)
+  "A digest of SIZE and FILE's first and last 64 KiB, as if it were SIZE bytes."
+  (let ((end 65536))
     (with-temp-buffer
       (set-buffer-multibyte nil)
       (insert (number-to-string size) "\n")
@@ -58,6 +62,26 @@ A symbolic link is what it points to."
       (when (> size end)
         (insert-file-contents-literally file nil (max end (- size end)) size))
       (secure-hash 'sha256 (current-buffer)))))
+
+(defun documents-store-adopt (file id)
+  "Keep under ID what was kept under FILE's identity before links were followed.
+Then a FILE that is a symbolic link was known by the link's own size, so
+its place, notes and paths move to ID, joining what ID has."
+  (when (file-symlink-p file)
+    (let ((old (documents-store--digest file (file-attribute-size (file-attributes file)))))
+      (unless (equal old id) (documents-store--move old id)))))
+
+(defun documents-store--move (old id)
+  "Move what document OLD has to document ID; ID's own place wins."
+  (let ((database (documents-store--database)))
+    (when (sqlite-select database "SELECT 1 FROM documents WHERE id = ?" (list old))
+      (with-sqlite-transaction database
+        (sqlite-execute database "INSERT OR IGNORE INTO documents (id, file, title, page, opened)
+                                  SELECT ?, file, title, page, opened FROM documents WHERE id = ?"
+                        (list id old))
+        (sqlite-execute database "UPDATE notes SET document = ? WHERE document = ?" (list id old))
+        (sqlite-execute database "UPDATE paths SET document = ? WHERE document = ?" (list id old))
+        (sqlite-execute database "DELETE FROM documents WHERE id = ?" (list old))))))
 
 (defun documents-store-page (id)
   "The page document ID was last left at, or nil."

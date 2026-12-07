@@ -31,6 +31,7 @@
 (declare-function documents-query "documents" (query))
 (declare-function documents-parse-pages "documents" (text pages))
 (declare-function documents-context "documents" ())
+(declare-function documents-shown "documents" ())
 (declare-function documents-kept-notes "documents" ())
 (declare-function romacs-agent-register-context-provider "romacs-agent-context" (name fn))
 
@@ -79,10 +80,11 @@
 
 (defun romacs-agent-documents--live-context ()
   "The document the user looks at, for `romacs_context', or nil.
-Nil without loading documents.el when no document was ever opened."
+Only what its buffer holds (`documents-shown'): nothing is opened or
+read, and nil without loading documents.el when no document was opened."
   (when-let* (((featurep 'documents))
               (buffer (car (romacs-agent-documents--seen))))
-    (romacs-agent-documents--context buffer)))
+    (with-current-buffer buffer (documents-shown))))
 
 (with-eval-after-load 'romacs-agent-context
   (romacs-agent-register-context-provider 'documents #'romacs-agent-documents--live-context))

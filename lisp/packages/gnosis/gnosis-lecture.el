@@ -47,10 +47,13 @@
   "Return the identity of local FILE: a DOCUMENT's or an image's.
 A document's is `documents-store-identity', a digest of its size and its
 first and last 64 KiB, so an atlas of hundreds of MiB is never read
-whole; an image's the SHA256 of all its bytes."
+whole; an image's the SHA256 of all its bytes, refused unread past
+`gnosis-image-max-bytes'."
   (let ((file (gnosis-lecture--file file)))
     (if document
         (documents-store-identity file)
+      (when (> (file-attribute-size (file-attributes (file-truename file))) gnosis-image-max-bytes)
+        (user-error "Lecture image exceeds %d MiB" (/ gnosis-image-max-bytes 1048576)))
       (with-temp-buffer
         (set-buffer-multibyte nil)
         (insert-file-contents-literally file)

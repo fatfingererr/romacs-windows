@@ -366,6 +366,40 @@ The second page's text goes on to a second line."
               (should (= 2 (plist-get context :page)))))
         (kill-buffer buffer)))))
 
+(ert-deftest documents-agent-context-reads-nothing ()
+  (require 'romacs-agent-context)
+  (documents-tests--with-pdf file
+    (let ((buffer (find-file-noselect file)) (documents-store--connection nil) (read nil))
+      (unwind-protect
+          (save-window-excursion
+            (switch-to-buffer buffer)
+            (should-not (file-exists-p documents-database))
+            (cl-letf (((symbol-function 'documents-query) (lambda (&rest _) (setq read t) (error "No engine")))
+                      ((symbol-function 'documents-store--database) (lambda () (setq read t) (error "No database"))))
+              (let ((context (cdr (assoc "documents" (romacs-agent-context-collect "documents")))))
+                (should (equal file (plist-get context :file)))
+                (should-not (plist-get context :notes))))
+            (should-not read)
+            (should-not (file-exists-p documents-database)))
+        (kill-buffer buffer)))))
+
+(ert-deftest documents-adopts-what-a-link-was-kept-under-before ()
+  (skip-unless (fboundp 'make-symbolic-link))
+  (documents-tests--with-pdf file
+    (let* ((link (expand-file-name "linked.pdf" (file-name-directory file)))
+           (old (progn (make-symbolic-link (file-name-nondirectory file) link)
+                       (documents-store--digest link (file-attribute-size (file-attributes link)))))
+           (buffer nil))
+      (should-not (equal old (documents-store-identity link)))
+      (documents-store-visit old link "Book" 3)
+      (documents-store-add-note old 2 :note "kept")
+      (unwind-protect
+          (with-current-buffer (setq buffer (find-file-noselect link))
+            (should (equal '("kept") (mapcar (lambda (note) (plist-get note :note)) (documents-kept-notes))))
+            (should (= 3 (documents-store-page (documents-store-identity link))))
+            (should-not (documents-store-page old)))
+        (when buffer (kill-buffer buffer))))))
+
 (ert-deftest documents-context-says-what-a-buffer-shows ()
   (documents-tests--with-pdf file
     (let ((buffer (find-file-noselect file)))
