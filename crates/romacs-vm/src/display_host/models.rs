@@ -67,8 +67,7 @@ impl Vm {
                 self.push(&mut items, ":error", error);
             }
             ModelEvent::View { view, rev } => {
-                let view = self.view_value(view);
-                self.push(&mut items, ":view", view);
+                self.push_view(&mut items, view);
                 self.push(&mut items, ":rev", integer(*rev));
             }
             ModelEvent::Readiness { current, rev, req } => {
@@ -79,8 +78,7 @@ impl Vm {
             ModelEvent::Pick { hit, view, rev, req } => {
                 let hit = hit.as_ref().map_or(Value::NIL, |hit| self.hit_value(hit));
                 self.push(&mut items, ":hit", hit);
-                let view = self.view_value(view);
-                self.push(&mut items, ":view", view);
+                self.push_view(&mut items, view);
                 self.push(&mut items, ":rev", integer(*rev));
                 self.push(&mut items, ":req", integer(*req));
             }
@@ -101,9 +99,17 @@ impl Vm {
         values.iter().map(|&n| self.allocate_object(data::Object::Float(n))).collect()
     }
 
-    fn view_value(&mut self, view: &ModelView) -> Value {
+    /// `:view (YAW PITCH ZOOM)`, then `:target (X Y Z)` when the camera
+    /// looks anywhere but the centre (a view from before panning has none).
+    fn push_view(&mut self, items: &mut Vec<Value>, view: &ModelView) {
         let values = self.floats(&[view.yaw, view.pitch, view.zoom]);
-        self.list_value(&values)
+        let value = self.list_value(&values);
+        self.push(items, ":view", value);
+        if view.target.iter().any(|&t| t != 0.0) {
+            let target = self.floats(&view.target);
+            let target = self.list_value(&target);
+            self.push(items, ":target", target);
+        }
     }
 
     /// `(:mesh INDEX :face N :barycentric [A B C] :point [X Y Z])`.

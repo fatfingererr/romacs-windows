@@ -20,6 +20,7 @@
 (require 'cl-lib)
 (require 'romacs-mcp)
 (require 'romacs-agent-context)
+(require 'romacs-agent-gnosis-rows)
 
 (defvar gnosis-review--running)
 (defvar gnosis-nodes-dir)
@@ -33,10 +34,6 @@
 (declare-function gnosis-org-get-data--topic "gnosis-org" (&optional parsed-data))
 (declare-function gnosis-model-explore-viewers "gnosis-model-explore" ())
 (declare-function gnosis-model-explore-observe "gnosis-model-explore" (id))
-(declare-function romacs-agent-rows-define "romacs-agent-rows" (name &rest renderer))
-(declare-function romacs-agent-rows--json "romacs-agent-rows" (output))
-(declare-function romacs-agent-rows--dim "romacs-agent-rows" (text))
-(declare-function romacs-agent-rows--field "romacs-agent-rows" (table key))
 (declare-function gnosis-agent-start-practice "gnosis-agent" (&key thema-ids topic-ids limit policy))
 (declare-function gnosis-agent-start-practice-groups "gnosis-agent" (&key tags thema-groups limit policy))
 (declare-function gnosis-agent-start-review-groups "gnosis-agent" (&key tags thema-groups limit))
@@ -67,6 +64,8 @@
 (declare-function gnosis-agent-model-describe "gnosis-agent-model" (resource))
 (declare-function gnosis-agent-model-show "gnosis-agent-model" (resource &key view labels highlight))
 (declare-function gnosis-agent-model-observe "gnosis-agent-model" (viewer))
+(declare-function gnosis-agent-model-aim "gnosis-agent-model" (viewer &rest aim))
+(declare-function gnosis-agent-model-display "gnosis-agent-model" (viewer display))
 (declare-function gnosis-agent-model-close "gnosis-agent-model" (viewer))
 (declare-function gnosis-agent-model-card-preview "gnosis-agent-model" (spec))
 (declare-function gnosis-agent-model-card-save "gnosis-agent-model" (plan))
@@ -584,6 +583,14 @@ inbox (inspect pending/recent proposals: optional state pending|applied|rejected
          (plan (gnosis-agent-model-card-preview spec)))
     (romacs-agent-gnosis--json (append plan (list :plan-token (romacs-agent-gnosis--token plan))))))
 
+(defun romacs-agent-gnosis--model-aim (arguments)
+  "Re-aim the viewer ARGUMENTS name by the aim fields they give."
+  (apply #'gnosis-agent-model-aim (romacs-agent-gnosis--req-string arguments "viewer")
+         (cl-loop for key in '("view" "labels" "highlight" "layers" "display")
+                  for value = (gethash key arguments :absent)
+                  unless (eq value :absent)
+                  append (list (intern (concat ":" key)) (romacs-agent-gnosis--data value)))))
+
 (defun romacs-agent-gnosis--model (action arguments)
   "Dispatch `gnosis_model' ACTION with JSON ARGUMENTS."
   (require 'gnosis-agent-model)
@@ -595,6 +602,9 @@ inbox (inspect pending/recent proposals: optional state pending|applied|rejected
                                      :view (romacs-agent-gnosis--arg arguments "view") :labels (gethash "labels" arguments t)
                                      :highlight (romacs-agent-gnosis--arg arguments "highlight")))
     ("observe" (gnosis-agent-model-observe (romacs-agent-gnosis--req-string arguments "viewer")))
+    ("aim" (romacs-agent-gnosis--model-aim arguments))
+    ("display" (gnosis-agent-model-display (romacs-agent-gnosis--req-string arguments "viewer")
+                                           (romacs-agent-gnosis--data (romacs-agent-gnosis--arg arguments "display"))))
     ("close" (gnosis-agent-model-close (romacs-agent-gnosis--req-string arguments "viewer")))
     ("card_preview" (romacs-agent-gnosis--model-card-preview arguments))
     ("card_save" (gnosis-agent-model-card-save (romacs-agent-gnosis--value-of (romacs-agent-gnosis--req-string arguments "plan-token"))))
@@ -605,16 +615,20 @@ inbox (inspect pending/recent proposals: optional state pending|applied|rejected
  "Inspect 3D Gnosis model scenes, drive native viewers, and author model cards (never grades). \
 Actions: status (renderer availability and open viewers), scenes (managed scenes list), describe \
 (validate resource HEX64/scene.json and list targets), show (open viewer for resource; optional view \
-[yaw,pitch,zoom], labels bool, highlight target ids), observe (viewer state, camera and latest click \
-observation), close (close viewer and free resources), card_preview (preview find|name model card on \
-resource+target; optional question, answer, view, cues, alternates, tags, parathema -> plan + \
+[yaw,pitch,zoom], labels bool, highlight target ids; opens beside the learner's windows), aim (re-aim \
+an open viewer in place; any of view, labels, highlight, layers [{target,color}], display; omitted \
+fields keep their state), display (set viewer's dissection: {hidden: ids, ghost: ids, colors: \
+[{id,color}]}, ids are mesh ids or target ids; ghosts are click-through), observe (viewer state, \
+camera, display and latest click observation), close (close viewer and free resources), \
+card_preview (preview find|name model card on resource+target; optional question, answer, view, cues, alternates, tags, parathema -> plan + \
 plan-token), card_save (save plan-token idempotently)."
  '(("status") ("scenes") ("describe" "resource") ("show" "resource" "view" "labels" "highlight")
+   ("aim" "viewer" "view" "labels" "highlight" "layers" "display") ("display" "viewer" "display")
    ("observe" "viewer") ("close" "viewer")
    ("card_preview" "resource" "type" "target" "question" "answer" "view" "cues" "alternates" "tags" "parathema")
    ("card_save" "plan-token"))
  '(("resource" . "string") ("viewer" . "string") ("view" . "array") ("labels" . "boolean")
-   ("highlight" . "array") ("type" . "string") ("target" . "string") ("question" . "string")
+   ("highlight" . "array") ("layers" . "array") ("display" . "object") ("type" . "string") ("target" . "string") ("question" . "string")
    ("answer" . "string") ("cues" . "array") ("alternates" . "array") ("tags" . "array")
    ("parathema" . "string") ("plan-token" . "string"))
  #'romacs-agent-gnosis--model)
@@ -685,113 +699,6 @@ loads Gnosis runtime libraries."
 
 ;;;###autoload
 (add-hook 'romacs-agent-directory-functions #'romacs-agent-gnosis-directory-extras)
-
-;;; Text-only chat row renderers
-
-(defun romacs-agent-gnosis--row-head (domain input &optional detail)
-  "Format one-line text-only row for Gnosis DOMAIN, INPUT, and optional DETAIL."
-  (let ((act (or (romacs-agent-rows--field input "action") "")))
-    (concat "gnosis " domain
-            (unless (string-empty-p act) (romacs-agent-rows--dim (concat " · " act)))
-            (if (and detail (not (string-empty-p detail))) (romacs-agent-rows--dim (concat " · " detail)) ""))))
-
-(defun romacs-agent-gnosis--row-tally (items key)
-  "Summarize counts of KEY string values across JSON vector ITEMS."
-  (let (counts)
-    (when (vectorp items)
-      (cl-loop for it across items for v = (romacs-agent-rows--field it key)
-               when v do (cl-incf (alist-get v counts 0 nil #'equal))))
-    (mapconcat (pcase-lambda (`(,k . ,n)) (format "%d %s" n k)) (nreverse counts) ", ")))
-
-(defun romacs-agent-gnosis--row-cards (input &optional output)
-  "Render `gnosis_cards' row for INPUT and optional OUTPUT."
-  (let* ((act (romacs-agent-rows--field input "action"))
-         (rec (and output (romacs-agent-rows--json output)))
-         (vec (or (and (hash-table-p input) (or (gethash "drafts" input) (gethash "cards" input))) []))
-         (detail (cond
-                  ((and rec (member act '("propose" "check"))) (romacs-agent-gnosis--row-tally (gethash "results" rec) "status"))
-                  ((and rec (equal act "create")) (romacs-agent-gnosis--row-tally (gethash "cards" rec) "status"))
-                  ((and rec (equal act "inbox"))
-                   (when-let* ((c (gethash "counts" rec)) ((hash-table-p c))) (format "%d pending" (or (gethash "pending" c) 0))))
-                  ((> (length vec) 0) (format "%d %s" (length vec) (if (equal act "create") "cards" "drafts"))))))
-    (romacs-agent-gnosis--row-head "cards" input detail)))
-
-(defun romacs-agent-gnosis--row-cards-body (input output)
-  "Render plain-text `:body' for `gnosis_cards' INPUT and OUTPUT."
-  (let* ((rec (romacs-agent-rows--json output))
-         (in (or (and (hash-table-p input) (or (gethash "drafts" input) (gethash "cards" input))) []))
-         (out (and rec (or (gethash "results" rec) (gethash "cards" rec) (gethash "items" rec)))))
-    (when (vectorp out)
-      (mapconcat
-       #'identity
-       (cl-loop for i from 0 below (length out) for res = (aref out i)
-                for src = (and (< i (length in)) (aref in i))
-                for st = (or (romacs-agent-rows--field res "status") (romacs-agent-rows--field res "state") "")
-                for q = (or (and src (or (romacs-agent-rows--field src "question") (romacs-agent-rows--field src "keimenon")))
-                            (romacs-agent-rows--field res "question") (romacs-agent-rows--field res "key") "")
-                collect (format "[%s] %s" st (truncate-string-to-width q 80 nil nil "…")))
-       "\n"))))
-
-(defun romacs-agent-gnosis--row-study-body (_input output)
-  "Render plain-text `:body' for `gnosis_study' OUTPUT."
-  (when-let* ((rec (romacs-agent-rows--json output)))
-    (cond
-     ((vectorp (gethash "nodes" rec))
-      (mapconcat (lambda (n) (format "%.2f  %s (%d weak)" (or (gethash "score" n) 0.0)
-                                     (or (romacs-agent-rows--field n "title") (romacs-agent-rows--field n "node") "?")
-                                     (or (gethash "weak" n) 0)))
-                 (gethash "nodes" rec) "\n"))
-     ((vectorp (gethash "items" rec))
-      (mapconcat (lambda (it)
-                   (if (gethash "lapses" it)
-                       (format "#%s  %d lapses  %s" (gethash "id" it) (gethash "lapses" it)
-                               (truncate-string-to-width (or (romacs-agent-rows--field it "keimenon") "") 72 nil nil "…"))
-                     (format "%s  %s" (or (romacs-agent-rows--field it "session-id") (romacs-agent-rows--field it "id") "")
-                             (or (romacs-agent-rows--field it "status") ""))))
-                 (gethash "items" rec) "\n")))))
-
-(defun romacs-agent-gnosis--row-list-body (output keys)
-  "Render plain-text lines from OUTPUT JSON array under the first key in KEYS."
-  (when-let* ((rec (romacs-agent-rows--json output))
-              (vec (cl-some (lambda (k) (let ((v (gethash k rec))) (and (vectorp v) v))) keys)))
-    (mapconcat (lambda (it)
-                 (if (hash-table-p it)
-                     (truncate-string-to-width
-                      (or (cl-some (lambda (k) (romacs-agent-rows--field it k))
-                                   '("question" "label" "title" "resource" "id")) "")
-                      80 nil nil "…")
-                   (format "%s" it)))
-               vec "\n")))
-
-(defun romacs-agent-gnosis--row-ended (domain input output)
-  "Render ended row for Gnosis DOMAIN with INPUT and OUTPUT."
-  (let* ((rec (romacs-agent-rows--json output))
-         (detail (and rec (or (cl-some (lambda (k) (let ((v (gethash k rec))) (and (vectorp v) (format "%d %s" (length v) k))))
-                                       '("nodes" "items" "scenes" "targets"))
-                              (romacs-agent-rows--field rec "status")
-                              (and (eq (gethash "busy" rec) t) "busy")
-                              (and (eq (gethash "available" rec) t) "available")))))
-    (romacs-agent-gnosis--row-head domain input detail)))
-
-(defun romacs-agent-gnosis--register-rows ()
-  "Register text-only chat row renderers for all five `gnosis_*' MCP tools."
-  (romacs-agent-rows-define "gnosis_cards" :row #'romacs-agent-gnosis--row-cards
-                            :ended #'romacs-agent-gnosis--row-cards :body #'romacs-agent-gnosis--row-cards-body)
-  (dolist (spec `(("gnosis_study" "study" nil ,#'romacs-agent-gnosis--row-study-body)
-                  ("gnosis_tutor" "tutor" "goal"
-                   ,(lambda (in out)
-                      (or (romacs-agent-gnosis--row-list-body out '("items" "questions"))
-                          (when-let* ((qs (and (hash-table-p in) (gethash "questions" in))) ((vectorp qs)))
-                            (mapconcat (lambda (q) (or (romacs-agent-rows--field q "question") "")) qs "\n")))))
-                  ("gnosis_content" "content" "text" ,(lambda (_ out) (romacs-agent-gnosis--row-list-body out '("items"))))
-                  ("gnosis_model" "model" "target" ,(lambda (_ out) (romacs-agent-gnosis--row-list-body out '("scenes" "targets" "viewers"))))))
-    (pcase-let ((`(,tool ,dom ,fld ,body) spec))
-      (romacs-agent-rows-define tool
-                                :row (lambda (in) (romacs-agent-gnosis--row-head dom in (and fld (romacs-agent-rows--field in fld))))
-                                :ended (lambda (in out) (romacs-agent-gnosis--row-ended dom in out))
-                                :body body))))
-
-(with-eval-after-load 'romacs-agent-rows (romacs-agent-gnosis--register-rows))
 
 (provide 'romacs-agent-gnosis)
 ;;; romacs-agent-gnosis.el ends here

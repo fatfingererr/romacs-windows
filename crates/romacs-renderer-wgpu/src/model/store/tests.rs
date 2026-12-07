@@ -3,8 +3,10 @@
 //! fallback, resize refusal, freeze, interaction and picks.
 
 use super::*;
+use crate::model::gpu::{GpuHighlight, GpuLayer, GpuPaint, RawPick};
 use crate::model::obj::parse_obj;
 use crate::model::scene::remaining_limits;
+use romacs_display_protocol::model::ModelMeshMode;
 
 #[derive(Default)]
 struct FakeHost {
@@ -105,6 +107,7 @@ fn loading_entry(token: u64) -> Entry {
         selected: None,
         layers: Vec::new(),
         unvalidated_highlight: None,
+        display: Vec::new(),
         background: [0.0, 0.0, 0.0, 1.0],
         logical: (64, 32),
         size_px: (0, 0),
@@ -196,6 +199,7 @@ fn requests_while_loading_are_kept_and_the_latest_applies() {
         yaw,
         pitch: 0.0,
         zoom: 1.0,
+        target: [0.0; 3],
     };
     store.update(5, 1, ModelChange::View(view(10.0)), None);
     store.update(5, 2, ModelChange::View(view(20.0)), None);
@@ -556,6 +560,7 @@ fn a_presentation_reports_the_snapshot_its_pixels_came_from() {
             yaw: 40.0,
             pitch: 0.0,
             zoom: 1.0,
+            target: [0.0; 3],
         }),
         h(&mut host),
     );
@@ -1114,7 +1119,8 @@ fn wheel_input_without_a_zoom_change_keeps_a_burst_but_starts_none() {
         ModelChange::View(ModelView {
             yaw: 0.0,
             pitch: 0.0,
-            zoom: 4.0,
+            zoom: 64.0,
+            target: [0.0; 3],
         }),
         h(&mut host),
     );
@@ -1206,3 +1212,72 @@ fn failing_mid_orbit_settles_the_interaction_with_a_view() {
     assert!(!store.motion(W, (20.0, 0.0)), "the capture ended");
 }
 
+
+// ----------------------------------------------------------------------
+// Per-mesh display and panning.
+
+/// A display request is a request like any other: applied (the next draw
+/// carries it) and settled, or refused whole with `Error{req}`, leaving
+/// the display it had; an unchanged display draws nothing new.
+#[test]
+fn display_requests_apply_or_refuse_whole() {
+    let mut host = FakeHost::default();
+    let mut store = loaded_store(&mut host);
+    shown(&mut store, &mut host);
+    store.take_events();
+    let ghost = ModelMeshDisplay::new(ModelMeshMode::Ghost, false, Some([0.0, 1.0, 0.0]), None);
+    store.update(5, 1, ModelChange::Display(vec![ghost]), h(&mut host));
+    assert_eq!(kinds(&store.take_events()), ["R{false,2,1}"]);
+    shown(&mut store, &mut host);
+    assert_eq!(host.draws.last().unwrap().display, vec![ghost]);
+    store.take_events();
+
+    let mut bad = ghost;
+    bad.rgba[3] = f32::NAN;
+    store.update(5, 2, ModelChange::Display(vec![ModelMeshDisplay::default(), bad]), h(&mut host));
+    let too_many = vec![ModelMeshDisplay::default(); MODEL_MAX_MESHES + 1];
+    store.update(5, 3, ModelChange::Display(too_many), h(&mut host));
+    store.update(5, 4, ModelChange::Display(vec![ghost]), h(&mut host));
+    assert_eq!(
+        kinds(&store.take_events()),
+        ["Error{Some(2)}", "R{true,2,2}", "Error{Some(3)}", "R{true,2,3}", "R{true,2,4}"],
+        "refusals and an unchanged display keep the picture current"
+    );
+    assert!(!store.has_dirty());
+    store.update(5, 5, ModelChange::Display(Vec::new()), h(&mut host));
+    shown(&mut store, &mut host);
+    assert!(host.draws.last().unwrap().display.is_empty(), "empty restores the default");
+}
+
+#[test]
+fn shift_presses_pan_and_others_orbit_or_pass() {
+    let shift = romacs_display_protocol::TransportModifierBit::Shift.mask();
+    let ctrl = romacs_display_protocol::TransportModifierBit::Ctrl.mask();
+    assert_eq!(ModelDrag::for_modifiers(0), Some(ModelDrag::Orbit));
+    assert_eq!(ModelDrag::for_modifiers(shift), Some(ModelDrag::Pan));
+    assert_eq!(ModelDrag::for_modifiers(ctrl), None);
+    assert_eq!(ModelDrag::for_modifiers(shift | ctrl), None);
+}
+
+/// A pan drag moves the camera target, not the angles, and settles like
+/// an orbit with one `View`; a press without travel still picks.
+#[test]
+fn a_pan_drag_moves_the_target_and_settles_with_a_view() {
+    let mut host = FakeHost::default();
+    let mut store = loaded_store(&mut host);
+    shown(&mut store, &mut host);
+    store.take_events();
+    let hit = GlyphHit { id: 5, u: 0.5, v: 0.5 };
+    assert!(store.press_as(W, hit, (100.0, 100.0), ModelDrag::Pan));
+    assert!(store.motion(W, (102.0, 100.0)), "consumed below threshold");
+    assert!(store.motion(W, (116.0, 100.0)));
+    assert_eq!(kinds(&store.take_events()), ["R{false,2,0}"]);
+    let view = store.view(5).unwrap();
+    assert_eq!((view.yaw, view.pitch, view.zoom), (0.0, 0.0, 1.0), "angles untouched");
+    // 16 px right on a 64x32 glyph: the shorter edge is 32 px.
+    assert_eq!(view, ModelView::default().panned(16.0, 0.0, 32.0));
+    assert!(view.target[0] < 0.0, "the target moves against the drag");
+    store.release(W, Some(hit), Instant::now(), &mut host);
+    assert_eq!(kinds(&store.take_events()), ["View{2}"]);
+    assert!(host.picks.is_empty(), "a pan does not pick");
+}

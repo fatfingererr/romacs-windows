@@ -7,6 +7,7 @@ use crate::thread_comm::{
     InputEvent, PointerAction, PointerPosition, PointerTarget, PositionedPointerInput,
 };
 use romacs_display_protocol::TransportModifierBit;
+use romacs_renderer_wgpu::model::store::ModelDrag;
 
 use winit::dpi::PhysicalPosition;
 use winit::event::{DeviceId, ElementState, MouseButton, MouseScrollDelta, TouchPhase};
@@ -285,7 +286,8 @@ impl RenderApp {
     }
 
     /// Left button over a model glyph (design §5.1): an unmodified press
-    /// on a ready, unfrozen model starts a capture; the release ends it,
+    /// on a ready, unfrozen model starts an orbit capture, a Shift press a
+    /// pan capture; the release ends it,
     /// picking when there was no orbit. Both still reach Lisp afterwards.
     fn route_model_button(&mut self, window_id: WindowId, state: ElementState) {
         if self.models.is_empty() {
@@ -303,10 +305,10 @@ impl RenderApp {
                 .map(|(id, u, v)| romacs_renderer_wgpu::model::GlyphHit { id, u, v });
         match state {
             ElementState::Pressed => {
-                if self.modifiers == 0
+                if let Some(drag) = ModelDrag::for_modifiers(self.modifiers)
                     && let Some(hit) = hit
                 {
-                    self.models.press(key, hit, (f64::from(x), f64::from(y)));
+                    self.models.press_as(key, hit, (f64::from(x), f64::from(y)), drag);
                 }
             }
             ElementState::Released => match self.renderer.as_mut() {

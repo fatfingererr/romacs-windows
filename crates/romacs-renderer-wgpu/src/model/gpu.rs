@@ -13,15 +13,18 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
+use romacs_display_protocol::model::{MODEL_MAX_MESHES, ModelMeshDisplay, ModelMeshMode};
+
+use super::pipeline::{ModelBuffers, ModelPipelines};
 use super::scene::{ModelScene, face_normal};
 
 /// Format of the resolved texture the composite samples.
 pub(crate) const MODEL_TEXTURE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// Largest physical edge of a model texture (design §4.4).
 pub(crate) const MAX_MODEL_EDGE_PX: u32 = 2048;
-const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-const PICK_IDS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Uint;
-const SAMPLES: u32 = 4;
+pub(super) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+pub(super) const PICK_IDS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Uint;
+pub(super) const SAMPLES: u32 = 4;
 /// One identity texel copy at a 256-byte aligned row.
 const PICK_STAGING_BYTES: u64 = 256;
 
@@ -43,8 +46,7 @@ pub(crate) fn unsupported(limits: &wgpu::Limits, downlevel: wgpu::DownlevelFlags
     }
 }
 
-/// canvas-3d colours (`render.py`).
-const BONE: [f32; 3] = [0.92, 0.77, 0.59];
+/// canvas-3d's highlight colour (`render.py`).
 const HIGHLIGHT: [f32; 3] = [1.0, 0.82, 0.2];
 
 pub use romacs_display_protocol::model::ModelView;
@@ -85,16 +87,22 @@ const MARKS_PER_WORD: usize = 8;
 // region mark holds a layer number + 1.
 const _: () = assert!(MAX_GPU_LAYERS == 8 && MAX_GPU_LAYERS < 16);
 
+/// Mesh display records in the shader's display uniform: one per mesh a
+/// model may have (`model.wgsl`'s `MAX_MESHES`).
+pub(crate) const DISPLAY_SLOTS: usize = MODEL_MAX_MESHES;
+const DISPLAY_BYTES: u64 = (DISPLAY_SLOTS * std::mem::size_of::<MeshDisplayUniform>()) as u64;
+
 /// GPU bytes of a model's geometry and fixed resources (design §4.4):
 /// positions 16 B·V, indices 12 B·T, face records 16 B·T, region marks
-/// ⌈T/8⌉·4 B (4 bits per face), the two camera uniforms, the 1x1 pick
-/// targets and staging.
+/// ⌈T/8⌉·4 B (4 bits per face), the two camera uniforms, the mesh display
+/// uniform, the 1x1 pick targets and staging.
 pub(crate) fn geometry_bytes(vertices: u64, triangles: u64) -> u64 {
     16 * vertices
         + 12 * triangles
         + 16 * triangles
         + triangles.div_ceil(MARKS_PER_WORD as u64).max(1) * 4
         + 2 * std::mem::size_of::<CameraUniform>() as u64
+        + DISPLAY_BYTES
         + (8 + 4)
         + PICK_STAGING_BYTES
 }
@@ -191,6 +199,9 @@ pub struct ModelDraw {
     /// An Emacs (sRGB) colour, like a face colour.
     pub background: [f32; 4],
     pub highlight: GpuHighlight,
+    /// Mesh `i`'s display is entry `i`; meshes past the end are drawn
+    /// with [`ModelMeshDisplay::default`].
+    pub display: Vec<ModelMeshDisplay>,
 }
 
 /// One pick request: the camera and size of the picture the user clicked,
@@ -238,7 +249,9 @@ struct CameraUniform {
     r2: [f32; 4],
     scale: [f32; 4],
     pick: [f32; 4],
-    base: [f32; 4],
+    /// The camera target in the normalised frame (`focus` in the
+    /// shader: `target` is a WGSL keyword); w unused.
+    focus: [f32; 4],
     /// x: number of layers in use.
     count: [f32; 4],
     layers: [LayerUniform; MAX_GPU_LAYERS],
@@ -255,11 +268,44 @@ impl CameraUniform {
             r2: row(2),
             scale: [scale[0], scale[1], 0.0, 0.0],
             pick: [0.0, 0.0, 1.0, 1.0],
-            base: [BONE[0], BONE[1], BONE[2], 1.0],
+            focus: narrow(view.target),
             count: [0.0; 4],
             layers: [LayerUniform::default(); MAX_GPU_LAYERS],
         }
     }
+}
+
+/// One mesh's display as `model.wgsl`'s `MeshDisplay` reads it.
+#[repr(C)]
+#[derive(Clone, Copy, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+struct MeshDisplayUniform {
+    colour: [f32; 4],
+    /// x: mode (0 visible, 1 ghost, 2 hidden); y: 1 when pickable.
+    flags: [u32; 4],
+}
+
+/// The display uniform's records for `display`, every slot filled.
+fn display_records(display: &[ModelMeshDisplay]) -> Vec<MeshDisplayUniform> {
+    (0..DISPLAY_SLOTS)
+        .map(|i| {
+            let d = display.get(i).copied().unwrap_or_default();
+            let mode = match d.mode {
+                ModelMeshMode::Visible => 0,
+                ModelMeshMode::Ghost => 1,
+                ModelMeshMode::Hidden => 2,
+            };
+            MeshDisplayUniform {
+                colour: d.rgba,
+                flags: [mode, u32::from(d.pickable), 0, 0],
+            }
+        })
+        .collect()
+}
+
+/// A normalised-frame point as the shader's `vec4<f32>` (w 0).
+#[expect(clippy::cast_possible_truncation, reason = "a target within MODEL_MAX_TARGET keeps its value as f32")]
+fn narrow(point: [f64; 3]) -> [f32; 4] {
+    [point[0] as f32, point[1] as f32, point[2] as f32, 0.0]
 }
 
 /// Colour, MSAA and depth targets at one physical size.
@@ -299,10 +345,7 @@ impl StagedTargets {
 
 /// One uploaded model with its render and pick targets.
 pub(crate) struct ModelGpu {
-    pipeline: wgpu::RenderPipeline,
-    pick_pipeline: wgpu::RenderPipeline,
-    bind_group: wgpu::BindGroup,
-    pick_bind_group: wgpu::BindGroup,
+    pipelines: ModelPipelines,
     camera: wgpu::Buffer,
     pick_camera: wgpu::Buffer,
     marks: wgpu::Buffer,
@@ -310,6 +353,10 @@ pub(crate) struct ModelGpu {
     /// Region layers currently in `marks`, as (layer number, global
     /// faces), so unchanged regions are not rewritten on every draw.
     marks_written: Option<Vec<(u32, Vec<u32>)>>,
+    display: wgpu::Buffer,
+    /// The mesh displays the display uniform holds, so an unchanged one is
+    /// not rewritten on every draw.
+    display_written: Option<Vec<ModelMeshDisplay>>,
     vertex_count: u32,
     /// Original f64 geometry in the normalised frame, in global face order.
     /// CPU-owned (72 bytes per triangle), not part of GPU byte accounting.
@@ -441,6 +488,71 @@ impl PickTargets {
     }
 }
 
+/// A scene's geometry as the shader reads it, plus the f64 triangles
+/// picks resolve against.
+struct Flat {
+    positions: Vec<[f32; 4]>,
+    indices: Vec<u32>,
+    faces: Vec<[f32; 4]>,
+    /// Original f64 geometry in the normalised frame, in global face order.
+    pick_triangles: Vec<[[f64; 3]; 3]>,
+}
+
+fn flatten(scene: &ModelScene) -> Result<Flat, String> {
+    let mut flat = Flat {
+        positions: Vec::new(),
+        indices: Vec::new(),
+        faces: Vec::new(),
+        pick_triangles: Vec::new(),
+    };
+    for (mesh_index, mesh) in scene.meshes().iter().enumerate() {
+        let base = u32::try_from(flat.positions.len()).map_err(|_| "model too large")?;
+        flat.positions.extend(mesh.vertices.iter().map(|v| {
+            let p = scene.normalise(*v);
+            [p[0], p[1], p[2], 1.0]
+        }));
+        for tri in &mesh.triangles {
+            flat.indices.extend(tri.iter().map(|i| base + i));
+            flat.pick_triangles.push(tri.map(|i| {
+                let v = mesh.vertices[i as usize];
+                [0, 1, 2].map(|axis| (v[axis] - scene.centre()[axis]) / scene.radius())
+            }));
+            let n = face_normal(tri.map(|i| mesh.vertices[i as usize])).ok_or("degenerate triangle")?;
+            flat.faces.push([n[0] as f32, n[1] as f32, n[2] as f32, mesh_index as f32]);
+        }
+    }
+    Ok(flat)
+}
+
+fn check_buffer_limits(device: &wgpu::Device, flat: &Flat, marks_words: usize) -> Result<(), String> {
+    let limits = device.limits();
+    for (name, bytes) in [
+        ("positions", flat.positions.len() * 16),
+        ("indices", flat.indices.len() * 4),
+        ("faces", flat.faces.len() * 16),
+        ("marks", marks_words * 4),
+    ] {
+        if bytes as u64 > limits.max_storage_buffer_binding_size || bytes as u64 > limits.max_buffer_size {
+            return Err(format!("model {name} buffer exceeds device limits"));
+        }
+    }
+    Ok(())
+}
+
+/// A new `usage` buffer holding `contents`. Not `create_buffer_init`: it
+/// maps the new buffer with an infallible `expect`, which unwinds when the
+/// allocation failed; a queue write of an invalid buffer is a scoped error.
+fn upload(device: &wgpu::Device, queue: &wgpu::Queue, label: &str, contents: &[u8], usage: wgpu::BufferUsages) -> wgpu::Buffer {
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size: contents.len().max(4) as u64,
+        usage: usage | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    queue.write_buffer(&buffer, 0, contents);
+    buffer
+}
+
 impl ModelGpu {
     /// Upload `scene` and create `size_px` render targets plus the pick
     /// resources.
@@ -455,215 +567,44 @@ impl ModelGpu {
         if let Some(lacking) = unsupported(&device.limits(), wgpu::DownlevelFlags::VERTEX_STORAGE) {
             return Err(format!("off on this GPU: {lacking}"));
         }
-        let mut positions: Vec<[f32; 4]> = Vec::new();
-        let mut indices: Vec<u32> = Vec::new();
-        let mut faces: Vec<[f32; 4]> = Vec::new();
-        let mut pick_triangles = Vec::new();
-        for (mesh_index, mesh) in scene.meshes().iter().enumerate() {
-            let base = u32::try_from(positions.len()).map_err(|_| "model too large")?;
-            positions.extend(mesh.vertices.iter().map(|v| {
-                let p = scene.normalise(*v);
-                [p[0], p[1], p[2], 1.0]
-            }));
-            for tri in &mesh.triangles {
-                indices.extend(tri.iter().map(|i| base + i));
-                pick_triangles.push(tri.map(|i| {
-                    let v = mesh.vertices[i as usize];
-                    [0, 1, 2].map(|axis| (v[axis] - scene.centre()[axis]) / scene.radius())
-                }));
-                let n = face_normal(tri.map(|i| mesh.vertices[i as usize]))
-                    .ok_or("degenerate triangle")?;
-                faces.push([n[0] as f32, n[1] as f32, n[2] as f32, mesh_index as f32]);
-            }
-        }
-        let marks_words = faces.len().div_ceil(MARKS_PER_WORD).max(1);
-        let limits = device.limits();
-        for (name, bytes) in [
-            ("positions", positions.len() * 16),
-            ("indices", indices.len() * 4),
-            ("faces", faces.len() * 16),
-            ("marks", marks_words * 4),
-        ] {
-            if bytes as u64 > limits.max_storage_buffer_binding_size
-                || bytes as u64 > limits.max_buffer_size
-            {
-                return Err(format!("model {name} buffer exceeds device limits"));
-            }
-        }
+        let flat = flatten(scene)?;
+        let marks_words = flat.faces.len().div_ceil(MARKS_PER_WORD).max(1);
+        check_buffer_limits(device, &flat, marks_words)?;
         check_target_size(device, size_px)?;
-        let vertex_count = u32::try_from(indices.len()).map_err(|_| "model too large")?;
+        let vertex_count = u32::try_from(flat.indices.len()).map_err(|_| "model too large")?;
         // Everything below is checked by wgpu against the adapter (vertex
         // storage buffers need DownlevelFlags::VERTEX_STORAGE, MSAA needs
         // format support); capture rejections as an error instead of the
         // fatal uncaptured-error handler, as surface pipelines do.
         scoped(device, "model GPU resources rejected", || {
-            // Not `create_buffer_init`: it maps the new buffer with an
-            // infallible `expect`, which unwinds when the allocation failed.
-            // A queue write of an invalid buffer is a scoped error instead.
-            let storage = |label, contents: &[u8]| {
-                let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some(label),
-                    size: contents.len().max(4) as u64,
-                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                });
-                queue.write_buffer(&buffer, 0, contents);
-                buffer
-            };
-            let positions_buf = storage("model positions", bytemuck::cast_slice(&positions));
-            let indices_buf = storage("model indices", bytemuck::cast_slice(&indices));
-            let faces_buf = storage("model faces", bytemuck::cast_slice(&faces));
+            let storage = |label, contents: &[u8]| upload(device, queue, label, contents, wgpu::BufferUsages::STORAGE);
+            let uniform = |label, contents: &[u8]| upload(device, queue, label, contents, wgpu::BufferUsages::UNIFORM);
+            let camera_bytes = [0u8; std::mem::size_of::<CameraUniform>()];
+            let (camera, pick_camera) = (uniform("model camera", &camera_bytes), uniform("model pick camera", &camera_bytes));
+            let display = uniform("model display", bytemuck::cast_slice(&display_records(&[])));
+            let (positions, indices) = (
+                storage("model positions", bytemuck::cast_slice(&flat.positions)),
+                storage("model indices", bytemuck::cast_slice(&flat.indices)),
+            );
+            let faces = storage("model faces", bytemuck::cast_slice(&flat.faces));
             let marks = storage("model marks", &vec![0u8; marks_words * 4]);
-            let uniform = |label| {
-                device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some(label),
-                    size: std::mem::size_of::<CameraUniform>() as u64,
-                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                })
-            };
-            let camera = uniform("model camera");
-            let pick_camera = uniform("model pick camera");
-
-            let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
-                binding,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty,
-                count: None,
-            };
-            let read_only = wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Storage { read_only: true },
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            };
-            let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("model bind group layout"),
-                entries: &[
-                    entry(
-                        0,
-                        wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Uniform,
-                            has_dynamic_offset: false,
-                            min_binding_size: None,
-                        },
-                    ),
-                    entry(1, read_only),
-                    entry(2, read_only),
-                    entry(3, read_only),
-                    entry(4, read_only),
-                ],
-            });
-            let bind = |label, camera: &wgpu::Buffer| {
-                device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some(label),
-                    layout: &layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: camera.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: positions_buf.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: indices_buf.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 3,
-                            resource: faces_buf.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 4,
-                            resource: marks.as_entire_binding(),
-                        },
-                    ],
-                })
-            };
-            let bind_group = bind("model bind group", &camera);
-            let pick_bind_group = bind("model pick bind group", &pick_camera);
-            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("model shader"),
-                source: wgpu::ShaderSource::Wgsl(include_str!("model.wgsl").into()),
-            });
-            let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("model pipeline layout"),
-                bind_group_layouts: &[Some(&layout)],
-                immediate_size: 0,
-            });
-            let pipeline =
-                |label, fragment, targets: &[Option<wgpu::ColorTargetState>], samples| {
-                    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                        label: Some(label),
-                        layout: Some(&pipeline_layout),
-                        vertex: wgpu::VertexState {
-                            module: &shader,
-                            entry_point: Some("vs_main"),
-                            compilation_options: Default::default(),
-                            buffers: &[],
-                        },
-                        fragment: Some(wgpu::FragmentState {
-                            module: &shader,
-                            entry_point: Some(fragment),
-                            compilation_options: Default::default(),
-                            targets,
-                        }),
-                        primitive: wgpu::PrimitiveState {
-                            cull_mode: None,
-                            ..Default::default()
-                        },
-                        depth_stencil: Some(wgpu::DepthStencilState {
-                            format: DEPTH_FORMAT,
-                            depth_write_enabled: Some(true),
-                            depth_compare: Some(wgpu::CompareFunction::Less),
-                            stencil: Default::default(),
-                            bias: Default::default(),
-                        }),
-                        multisample: wgpu::MultisampleState {
-                            count: samples,
-                            ..Default::default()
-                        },
-                        multiview_mask: None,
-                        cache: None,
-                    })
-                };
-            let colour = |format| {
-                Some(wgpu::ColorTargetState {
-                    format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })
-            };
-            let main = pipeline(
-                "model pipeline",
-                "fs_main",
-                &[colour(MODEL_TEXTURE_FORMAT)],
-                SAMPLES,
-            );
-            let pick_pipeline = pipeline(
-                "model pick pipeline",
-                "fs_pick",
-                &[colour(PICK_IDS_FORMAT)],
-                1,
-            );
+            let buffers = ModelBuffers { positions: &positions, indices: &indices, faces: &faces, marks: &marks, display: &display };
             Self {
-                pipeline: main,
-                pick_pipeline,
-                bind_group,
-                pick_bind_group,
+                pipelines: ModelPipelines::new(device, &buffers, &camera, &pick_camera),
                 camera,
                 pick_camera,
                 marks,
                 marks_words,
                 marks_written: None,
+                display,
+                display_written: Some(Vec::new()),
                 vertex_count,
-                pick_triangles,
+                #[cfg(test)]
+                geometry_bytes: geometry_bytes(flat.positions.len() as u64, flat.faces.len() as u64),
+                pick_triangles: flat.pick_triangles,
                 pick_request: None,
                 targets: Targets::new(device, size_px),
                 pick: PickTargets::new(device),
-                #[cfg(test)]
-                geometry_bytes: geometry_bytes(positions.len() as u64, faces.len() as u64),
             }
         })
     }
@@ -705,7 +646,7 @@ impl ModelGpu {
         self.targets = staged.0;
     }
 
-    /// Draw the scene into the colour texture.
+    /// Draw the scene into the colour texture: visible meshes, then ghosts.
     pub fn render(
         &mut self,
         device: &wgpu::Device,
@@ -713,105 +654,80 @@ impl ModelGpu {
         draw: &ModelDraw,
     ) -> Result<(), String> {
         let background = clear_color(draw.background);
-        let mut uniform = CameraUniform::new(&draw.view, draw.logical);
-        let paints = draw.highlight.paints();
-        uniform.count[0] = paints.len() as f32;
-        // Region layers, as (layer number, faces): each face's mark is the
-        // number + 1 of the last region layer listing it, so the shader,
-        // trying layers last first, finds the one that wins.
-        let mut regions: Vec<(u32, &[u32])> = Vec::new();
-        for (slot, (number, (color, paint))) in
-            uniform.layers.iter_mut().zip(paints.iter().enumerate())
-        {
-            slot.colour = [color[0], color[1], color[2], 1.0];
-            match *paint {
-                PaintRef::Mesh(mesh) => slot.paint[0] = mesh as f32 + 1.0,
-                PaintRef::Point(point) => {
-                    slot.paint[1] = point.mesh as f32 + 1.0;
-                    slot.point = [
-                        point.centre[0],
-                        point.centre[1],
-                        point.centre[2],
-                        point.radius,
-                    ];
-                }
-                PaintRef::Faces(faces) => {
-                    slot.paint[2] = 1.0;
-                    regions.push((number as u32, faces));
-                }
-            }
-        }
+        let (uniform, regions) = draw_uniform(draw);
         let unchanged = self.marks_written.as_ref().is_some_and(|written| {
             written.len() == regions.len()
-                && written
-                    .iter()
-                    .zip(&regions)
-                    .all(|((n, f), (m, g))| n == m && f.as_slice() == *g)
+                && written.iter().zip(&regions).all(|((n, f), (m, g))| n == m && f.as_slice() == *g)
         });
         let marks = (!regions.is_empty() && !unchanged).then_some(&regions);
-        // Both writes allocate staging memory: scope them with the pass.
-        // The marks count as written only once the scope reports success.
+        let display = (self.display_written.as_deref() != Some(draw.display.as_slice()))
+            .then(|| display_records(&draw.display));
+        let ghosts = draw.display.iter().any(|d| d.mode == ModelMeshMode::Ghost);
+        // The writes allocate staging memory: scope them with the pass.
+        // What they hold counts as written only once the scope succeeds.
         let rendered = scoped(device, "model render rejected", || {
             if let Some(regions) = marks {
-                let mut words = vec![0u32; self.marks_words];
-                for (number, faces) in regions {
-                    for &face in *faces {
-                        let shift = (face as usize % MARKS_PER_WORD) * 4;
-                        if let Some(word) = words.get_mut(face as usize / MARKS_PER_WORD) {
-                            *word = (*word & !(0xf << shift)) | ((number + 1) << shift);
-                        }
-                    }
-                }
-                queue.write_buffer(&self.marks, 0, bytemuck::cast_slice(&words));
+                queue.write_buffer(&self.marks, 0, bytemuck::cast_slice(&mark_words(regions, self.marks_words)));
+            }
+            if let Some(records) = &display {
+                queue.write_buffer(&self.display, 0, bytemuck::cast_slice(records));
             }
             queue.write_buffer(&self.camera, 0, bytemuck::bytes_of(&uniform));
-            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("model render"),
-            });
-            {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("model pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &self.targets.msaa,
-                        depth_slice: None,
-                        resolve_target: Some(&self.targets.view),
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(background),
-                            store: wgpu::StoreOp::Discard,
-                        },
-                    })],
-                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: &self.targets.depth,
-                        depth_ops: Some(wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(1.0),
-                            store: wgpu::StoreOp::Discard,
-                        }),
-                        stencil_ops: None,
-                    }),
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                pass.set_pipeline(&self.pipeline);
-                pass.set_bind_group(0, &self.bind_group, &[]);
-                pass.draw(0..self.vertex_count, 0..1);
-            }
-            queue.submit(Some(encoder.finish()));
+            queue.submit(Some(self.encode_render(device, background, ghosts)));
         });
-        match rendered {
-            Ok(()) => {
-                if let Some(regions) = marks {
-                    self.marks_written = Some(
-                        regions
-                            .iter()
-                            .map(|(number, faces)| (*number, faces.to_vec()))
-                            .collect(),
-                    );
-                }
+        if rendered.is_ok() {
+            if let Some(regions) = marks {
+                self.marks_written = Some(regions.iter().map(|(n, faces)| (*n, faces.to_vec())).collect());
             }
-            Err(_) => self.marks_written = None,
+            if display.is_some() {
+                self.display_written = Some(draw.display.clone());
+            }
+        } else {
+            self.marks_written = None;
+            self.display_written = None;
         }
         rendered
+    }
+
+    /// The commands of one colour pass: the opaque pipeline, then the ghost
+    /// pipeline over its depth when `ghosts`.
+    fn encode_render(&self, device: &wgpu::Device, background: wgpu::Color, ghosts: bool) -> wgpu::CommandBuffer {
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("model render"),
+        });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("model pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.targets.msaa,
+                    depth_slice: None,
+                    resolve_target: Some(&self.targets.view),
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(background),
+                        store: wgpu::StoreOp::Discard,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.targets.depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(0, &self.pipelines.bind_group, &[]);
+            pass.set_pipeline(&self.pipelines.opaque);
+            pass.draw(0..self.vertex_count, 0..1);
+            if ghosts {
+                pass.set_pipeline(&self.pipelines.ghost);
+                pass.draw(0..self.vertex_count, 0..1);
+            }
+        }
+        encoder.finish()
     }
 
     /// Start a pick of `request`'s texel. One pick at a time: the staging
@@ -868,8 +784,8 @@ impl ModelGpu {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
-                pass.set_pipeline(&self.pick_pipeline);
-                pass.set_bind_group(0, &self.pick_bind_group, &[]);
+                pass.set_pipeline(&self.pipelines.pick);
+                pass.set_bind_group(0, &self.pipelines.pick_bind_group, &[]);
                 pass.draw(0..self.vertex_count, 0..1);
             }
             {
@@ -970,15 +886,52 @@ impl ModelGpu {
     }
 }
 
+/// The camera uniform of `draw`, its highlight paints in its layers, and
+/// its region layers as (layer number, global faces): each face's mark is
+/// the number + 1 of the last region layer listing it, so the shader,
+/// trying layers last first, finds the one that wins.
+fn draw_uniform(draw: &ModelDraw) -> (CameraUniform, Vec<(u32, &[u32])>) {
+    let mut uniform = CameraUniform::new(&draw.view, draw.logical);
+    let paints = draw.highlight.paints();
+    uniform.count[0] = paints.len() as f32;
+    let mut regions = Vec::new();
+    for (slot, (number, (color, paint))) in uniform.layers.iter_mut().zip(paints.into_iter().enumerate()) {
+        slot.colour = [color[0], color[1], color[2], 1.0];
+        match paint {
+            PaintRef::Mesh(mesh) => slot.paint[0] = mesh as f32 + 1.0,
+            PaintRef::Point(point) => {
+                slot.paint[1] = point.mesh as f32 + 1.0;
+                slot.point = [point.centre[0], point.centre[1], point.centre[2], point.radius];
+            }
+            PaintRef::Faces(faces) => {
+                slot.paint[2] = 1.0;
+                regions.push((number as u32, faces));
+            }
+        }
+    }
+    (uniform, regions)
+}
+
+/// The region-mark words of `regions` over `words` words: 4 bits per face.
+fn mark_words(regions: &[(u32, &[u32])], words: usize) -> Vec<u32> {
+    let mut out = vec![0u32; words];
+    for (number, faces) in regions {
+        for &face in *faces {
+            let shift = (face as usize % MARKS_PER_WORD) * 4;
+            if let Some(word) = out.get_mut(face as usize / MARKS_PER_WORD) {
+                *word = (*word & !(0xf << shift)) | ((number + 1) << shift);
+            }
+        }
+    }
+    out
+}
+
 /// Intersect the orthographic texel-centre ray with the GPU-selected face.
 /// GPU depth/tie/coverage decides identity; original f64 geometry decides
 /// coordinates. Solving in camera XY is the ray/triangle intersection for
 /// this orthographic camera, without an artificial ray-origin distance.
 fn pick_weights(triangle: [[f64; 3]; 3], request: &PickRequest) -> Option<[f64; 3]> {
-    let rotation = request.view.rotation();
-    let q = triangle.map(|p| {
-        [0, 1].map(|i| rotation[i][0] * p[0] + rotation[i][1] * p[1] + rotation[i][2] * p[2])
-    });
+    let q = triangle.map(|p| request.view.camera_point(p));
     let (w, h) = (request.size_px.0.max(1), request.size_px.1.max(1));
     let (x, y) = (request.texel.0.min(w - 1), request.texel.1.min(h - 1));
     let (lw, lh) = (

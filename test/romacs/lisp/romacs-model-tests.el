@@ -29,6 +29,8 @@
                 (lambda (&rest args) (push (cons 'view args) romacs-model-tests--sent)))
                ((symbol-function 'romacs-model--set-highlight)
                 (lambda (&rest args) (push (cons 'highlight args) romacs-model-tests--sent)))
+               ((symbol-function 'romacs-model--set-display)
+                (lambda (&rest args) (push (cons 'display args) romacs-model-tests--sent)))
                ((symbol-function 'romacs-surface-destroy)
                 (lambda (id) (push (list 'destroy id) romacs-model-tests--sent))))
        ,@body)))
@@ -71,6 +73,50 @@
       (romacs-model-tests--event model 'pick :hit '(:mesh 0 :face 1) :rev 2 :req 0)
       (should (= (length picks) 1))
       (should (equal (car romacs-model-tests--sent) (list 'view (romacs-model--id model) 1 10 0 1))))))
+
+(ert-deftest romacs-model-display-sends-mesh-indices-modes-and-colours ()
+  (romacs-model-tests--with-renderer
+    (let ((model (romacs-model-create :meshes '(("a" "/m/a.obj") ("b" "/m/b.obj") ("c" "/m/c.obj")))))
+      (should (memq 'display-state (romacs-model-capabilities)))
+      (romacs-model-set-display model '((:mesh "b" :mode ghost)
+                                        (:mesh "c" :mode hidden)
+                                        (:mesh "a" :color "#ff0000" :pickable nil)
+                                        (:mesh "b" :mode ghost :alpha 0.5 :pickable t)))
+      (should (equal (cdr (car romacs-model-tests--sent))
+                     (list (romacs-model--id model) 1
+                           '((1 ghost nil) (2 hidden t) (0 visible nil 1.0 0.0 0.0)
+                             (1 ghost t 0.92 0.77 0.59 0.5)))))
+      (should-error (romacs-model-set-display model '((:mesh "z"))))
+      (should-error (romacs-model-set-display model '((:mesh "a" :mode solid))))
+      (should-error (romacs-model-set-display model '((:mesh "a" :color "no-such-colour-xyz")))))))
+
+(ert-deftest romacs-model-targets-travel-only-off-centre-and-follow-view-events ()
+  (romacs-model-tests--with-renderer
+    (let ((model (romacs-model-create :meshes '(("a" "/m/a.obj")))))
+      (romacs-model-set-view model 10 20 2)
+      (should (equal (cdr (car romacs-model-tests--sent)) (list (romacs-model--id model) 1 10 20 2)))
+      (romacs-model-set-view model 10 20 2 '(0.5 0 -1))
+      (should (equal (cdr (car romacs-model-tests--sent))
+                     (list (romacs-model--id model) 2 10 20 2 '(0.5 0 -1))))
+      ;; nil keeps the target; the latest request is what Lisp knows.
+      (romacs-model-set-view model 30 20 2)
+      (should (equal (last (car romacs-model-tests--sent)) '((0.5 0 -1))))
+      (should (equal (romacs-model-target model) '(0.5 0 -1)))
+      (romacs-model-tests--event model 'readiness :current t :rev 1 :req 3)
+      (romacs-model-tests--event model 'view :view '(40 20 2))
+      (should (equal (romacs-model-view model) '(40 20 2)))
+      (should (equal (romacs-model-target model) '(0 0 0)))
+      (romacs-model-tests--event model 'view :view '(40 20 2) :target '(0.25 0 0))
+      (should (equal (romacs-model-target model) '(0.25 0 0))))))
+
+(ert-deftest romacs-model-pans-in-the-screen-plane-within-bounds ()
+  (cl-flet ((near (a b) (cl-every (lambda (x y) (< (abs (- x y)) 1e-9)) a b)))
+    ;; Facing the model, the model follows: right moves the target left.
+    (should (near (romacs-model--panned '(0 0 1) '(0 0 0) 0.4 0) '(-1.0 0 0)))
+    (should (near (romacs-model--panned '(0 0 2) '(0 0 0) 0 0.4) '(0 -0.5 0)))
+    ;; Turned a quarter, screen right is the model's depth axis.
+    (should (near (romacs-model--panned '(90 0 1) '(0 0 0) 0.4 0) '(0 0 -1.0)))
+    (should (near (romacs-model--panned '(0 0 0.1) '(1.5 0 0) -1 0) '(2.0 0 0)))))
 
 (ert-deftest romacs-model-destroyed-models-run-nothing-and-free-once ()
   (romacs-model-tests--with-renderer

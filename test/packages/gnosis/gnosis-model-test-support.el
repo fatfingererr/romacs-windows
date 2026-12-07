@@ -70,8 +70,8 @@
   (setq canvas-3d-selected-id selected-id)
   (when (fboundp 'canvas-3d--request) (canvas-3d--request)))
 
-(defun gnosis-test-model--mock-set-view (view)
-  "Request camera VIEW on the stand-in test backend."
+(defun gnosis-test-model--mock-set-view (view &optional _target)
+  "Request camera VIEW on the stand-in test backend, which never pans."
   (setq canvas-3d--yaw (nth 0 view) canvas-3d--pitch (nth 1 view)
         canvas-3d--zoom (nth 2 view))
   (when (fboundp 'canvas-3d--request) (canvas-3d--request)))

@@ -1,13 +1,13 @@
 //! Pure 9-view camera visibility geometry for Gnosis model review.
 //!
-//! A view is `[yaw, pitch, zoom]` in degrees (zoom `0.25..=4.0`). A normalized
+//! A view is `[yaw, pitch, zoom]` in degrees (zoom in `MODEL_ZOOM_RANGE`). A normalized
 //! point `P = (world - centre) / radius` rotates by `Ry(yaw) * Rx(pitch)` into
 //! `Q` and projects to clip coordinates `(Q.x, Q.y) * zoom * 0.8` with larger
 //! `Q.z` nearer to the viewer.
 
 use std::f64::consts::FRAC_PI_2;
 
-use super::ModelView;
+use super::{MODEL_ZOOM_RANGE, ModelView};
 use super::obj::ObjMesh;
 
 /// Fraction of authored visibility a varied camera must retain.
@@ -80,12 +80,7 @@ fn clean_zero(v: f64) -> f64 {
 }
 
 fn view_rotation(view: [f64; 3]) -> [[f64; 3]; 3] {
-    ModelView {
-        yaw: view[0],
-        pitch: view[1],
-        zoom: view[2],
-    }
-    .rotation()
+    ModelView::new(view[0], view[1], view[2]).rotation()
 }
 
 fn view_direction(view: [f64; 3]) -> [f64; 3] {
@@ -113,7 +108,7 @@ pub fn camera_candidates(view: [f64; 3], bounds: [f64; 3]) -> Vec<[f64; 3]> {
         let candidate = [
             clean_zero(yaw + dyaw * ox),
             clean_zero(pitch + dpitch * oy),
-            (zoom + zoom * dzoom * oz).clamp(0.25, 4.0),
+            (zoom + zoom * dzoom * oz).clamp(*MODEL_ZOOM_RANGE.start(), *MODEL_ZOOM_RANGE.end()),
         ];
         let same = candidate[0].to_bits() == yaw.to_bits()
             && candidate[1].to_bits() == pitch.to_bits()
