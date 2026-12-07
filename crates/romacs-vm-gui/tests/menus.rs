@@ -30,9 +30,15 @@ fn keys(vm: &mut Vm, engine: &Engine, codes: &[i64]) {
     paint(vm, engine);
 }
 
+fn register_fonts() {
+    static FONTS: std::sync::Once = std::sync::Once::new();
+    FONTS.call_once(|| assert_eq!(fonts::register_bundled_fonts(), Vec::<String>::new()));
+}
+
 #[test]
 fn menus_share_one_look_and_motion() {
     let report = std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
+        register_fonts();
         let mut vm = Vm::new();
         vm.set_frame_geometry(1280, 800, 20, 10).unwrap();
         vm.set_display_host(Some(Box::new(fonts::Display::new().unwrap())));
@@ -251,7 +257,7 @@ fn menus_share_one_look_and_motion() {
                 (push (frame-visible-p f) chip-hint-hidden))))"));
         report.push(printed(&mut vm, "chip-hint-hidden"));
         // Hints too many for the window fill `romacs-popup-hints-max-lines'
-        // lines, the last cut where the font paints the `...', and the frame
+        // lines, the last cut where the font paints the `…', and the frame
         // holds the widest painted row plus the reserved column.
         report.push(printed(&mut vm, "(let* ((map (make-sparse-keymap)))
             (dotimes (i 40) (define-key map (string (+ ?a i)) (intern (format \"chip-hint-%d\" i))))
@@ -260,10 +266,10 @@ fn menus_share_one_look_and_motion() {
                    (text (with-current-buffer buf (buffer-string)))
                    (lines (split-string text \"\\n\"))
                    (painted (apply #'max (mapcar #'romacs-layer--toast-width lines))))
-              (prog1 (list (string-suffix-p \"...\" text)
+              (prog1 (list (string-suffix-p \"…\" text)
                            (<= painted (- (window-body-width (selected-window)) 4))
                            (>= (window-body-width (frame-root-window f)) (1+ painted))
-                           (length lines) (romacs-layer--toast-width \"...\"))
+                           (length lines) (romacs-layer--toast-width \"…\"))
                 (romacs-popup--hints-hide))))"));
         report.push(printed(&mut vm, "(let ((map (define-keymap \"o\" #'other-window \"O\" #'ignore)) r)
             (let ((romacs-popup-hints-mode nil)) (romacs-popup-repeat-echo map)
@@ -372,7 +378,7 @@ fn menus_share_one_look_and_motion() {
         "((\"x\" . \"Do the thing.\") (\"p\" . \"+...\") (\"w\" . \"left\") (\"a..b/d..e\" . \"self-insert-command\"))",
         "(hints t \"<left> indent-rigidly-left   <right> indent-rigidly-right\" t t nil t)",
         "(nil)",
-        "(t t t 2 3)",
+        "(t t t 2 1)",
         // The status bar's repeat segment: the keys without hints, nothing with them.
         "(\"\" nil)",
         "(((\"a..e\" . \"backward-char\") (\"f..h\" . \"ignore\")) ((\"d\" . \"forward-char\") (\"<f1>/<f2>\" . \"ignore\") (\"b\" . \"backward-char\") (\"a/c\" . \"undo\")))",
@@ -401,6 +407,7 @@ impl romacs_vm::HostInput for HostKeys {
 #[test]
 fn key_hint_cards() {
     let report = std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
+        register_fonts();
         let mut vm = Vm::new();
         vm.set_frame_geometry(1280, 800, 20, 10).unwrap();
         vm.set_display_host(Some(Box::new(fonts::Display::new().unwrap())));
