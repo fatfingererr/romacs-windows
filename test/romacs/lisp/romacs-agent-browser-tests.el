@@ -585,6 +585,8 @@ onclick=\"document.title = 'added %s'\">Add to cart</button></form></div>" insid
                                   "<div><p>Small Socks</p><button>S</button></div>"
                                   "<div><textarea>SECRET</textarea><button aria-label=Copy></button></div>"
                                   "<div><textarea>TOKEN</textarea><button aria-label=Copy></button></div>"
+                                  "<article><h1>Guide</h1><div><h3>Step 1</h3><pre>foo</pre><button>Run</button></div>"
+                                  "<div><h3>Step 2</h3><pre>bar</pre><button>Run</button></div></article>"
                                   "<section><h2>Deals</h2><button>Subscribe</button></section></main>"
                                   "<footer><button>Subscribe</button></footer>"))))
     (let* ((page (gethash "page" (romacs-agent-browser-tests--call #'romacs-agent-browser--open "url" (funcall url "shop.html"))))
@@ -602,6 +604,9 @@ onclick=\"document.title = 'added %s'\">Add to cart</button></form></div>" insid
       (should (string-match-p "^[0-9]+ button S (Small Socks)$" lines))
       (should-not (string-match-p "button Copy (" lines))
       (should (string-match-p "^[0-9]+ button Subscribe (Deals)$" lines))
+      (should (string-match-p "^[0-9]+ button Run (Step 1)$" lines))
+      (should (string-match-p "^[0-9]+ button Run (Step 2)$" lines))
+      (should (equal (length (split-string (gethash "elements" (funcall snap "find" "ann" "include" "elements")) "\n" t)) 2))
       (should (string-match-p "^[0-9]+ link Wool socks, 3 pairs -> [^(]*$" lines))
       (let ((cotton (gethash "elements" (funcall snap "find" "cotton cart" "include" "elements"))))
         (should (string-match-p "\\`[0-9]+ button Add to cart (Cotton socks)\\'" cotton))
@@ -619,10 +624,18 @@ again, in a dialog or known by its card, is found again."
                                 "<div><h3>Silk</h3><button type=button onclick=\"buy(this, 'silk')\">Add</button></div>"
                                 "<button type=button onclick=\"this.classList.toggle('on')\">Mark</button>"
                                 "<button type=button onclick=\"document.getElementById('d').showModal()\">Choose size</button>"
+                                "<button type=button class=x onclick=\"this.className = this.className\">Noop</button>"
                                 "</main><dialog id=d aria-label=Size><button type=button onclick=\"pick()\">M</button>"
-                                "<div id=cart><button type=button onclick=\"add()\">Add to cart</button></div></dialog>"
+                                "<div id=cart><button type=button onclick=\"add()\">Add to cart</button></div>"
+                                "<button type=button onclick=\"swap()\">Swap</button></dialog>"
+                                "<div role=dialog aria-label=\"Live chat\"><button type=button>Ask support</button></div>"
                                 "<script>let size = '', bought = 0;"
                                 "function add() { document.title = 'added ' + size; }"
+                                "function swap() { const d = document.querySelector('dialog[open]'); d.close(); d.remove();"
+                                " const n = document.createElement('dialog'); n.setAttribute('aria-label', 'Size');"
+                                " n.innerHTML = '<button type=button onclick=\"document.title = 1\">Add to cart</button>"
+                                "<button type=button onclick=\"swap()\">Swap</button>';"
+                                " document.body.append(n); n.showModal(); }"
                                 "function pick() { size = 'M'; const cart = document.getElementById('cart');"
                                 " cart.innerHTML = cart.innerHTML; }"
                                 "function buy(button, what) { const card = button.parentElement;"
@@ -634,6 +647,8 @@ again, in a dialog or known by its card, is found again."
            (wool (romacs-agent-browser-tests--ref lines "button Add (Wool)")))
       (should (equal (gethash "changed" (funcall act "action" "click" "ref" (romacs-agent-browser-tests--ref lines "button Mark")))
                      "content"))
+      (should (equal (gethash "changed" (funcall act "action" "click" "ref" (romacs-agent-browser-tests--ref lines "button Noop")))
+                     "nothing"))
       (should (equal (gethash "title" (funcall act "action" "click" "ref" wool)) "wool 1"))
       (should (equal (gethash "title" (funcall act "action" "click" "ref" wool)) "wool 2"))
       (let* ((opened (funcall act "action" "click" "ref" (romacs-agent-browser-tests--ref lines "button Choose size")))
@@ -643,7 +658,20 @@ again, in a dialog or known by its card, is found again."
         (should (equal (gethash "dialog" opened) "Size"))
         (should (string-match-p "\\`[0-9]+ button M \\[focused\\]\n[0-9]+ button Add to cart\n" shown))
         (funcall act "action" "click" "ref" (romacs-agent-browser-tests--ref shown "button M"))
-        (should (equal (gethash "title" (funcall act "action" "click" "ref" add)) "added M"))))))
+        (should (equal (gethash "title" (funcall act "action" "click" "ref" add)) "added M"))
+        (let ((swapped (funcall act "action" "click" "ref" (romacs-agent-browser-tests--ref shown "button Swap")
+                                "include" "none")))
+          (should (equal (gethash "dialog" swapped) "Size"))
+          (should-not (gethash "elements" swapped))
+          (should-error (funcall act "action" "click" "ref" add) :type 'user-error)
+          (should (equal (romacs-agent-browser-tests--value page "document.title") "added M")))
+        (let* ((swap (romacs-agent-browser-tests--ref
+                      (gethash "elements" (romacs-agent-browser-tests--call #'romacs-agent-browser--snapshot "page" page
+                                                                            "find" "swap" "include" "elements"))
+                      "button Swap"))
+               (again (funcall act "action" "click" "ref" swap)))
+          (should (equal (gethash "dialog" again) "Size"))
+          (should (string-match-p "\\`[0-9]+ button Add to cart" (gethash "elements" again))))))))
 
 (ert-deftest romacs-agent-browser-journey-on-cef ()
   "An agent's journey on its hidden page; no question of its page reaches

@@ -131,14 +131,16 @@
   };
   const remember = (ref, item) => {
     if (!('unique' in item)) return;
-    if (item.unique) keys.set(ref, {key: keyOf(item), at: page(location.href)});
+    if (item.unique) {
+      keys.set(ref, {key: keyOf(item), at: page(location.href), within: item.box && new WeakRef(item.box)});
+    }
     else keys.delete(ref);
   };
   const elementOf = (ref) => {
     const el = elements.has(ref) && elements.get(ref).deref();
     if (el && el.isConnected) return el;
     const was = keys.get(ref);
-    if (!was || was.at !== page(location.href)) return null;
+    if (!was || was.at !== page(location.href) || (was.within && was.within.deref() !== dialog())) return null;
     const same = items().filter((item) => item.unique && keyOf(item) === was.key);
     if (same.length !== 1 || (ids.has(same[0].el) && ids.get(same[0].el) !== ref)) return null;
     ids.set(same[0].el, ref);
@@ -173,7 +175,7 @@
     }
     const top = dialog(), root = main();
     const topName = top && dialogName(top);
-    for (const item of out) if (top && top.contains(item.el)) item.dialog = topName;
+    for (const item of out) if (top && top.contains(item.el)) { item.dialog = topName; item.box = top; }
     const alike = new Map();
     for (const item of out) {
       const key = `${item.role} ${item.name}`;
@@ -202,12 +204,18 @@
   const dialog = () => {
     const open = [...document.querySelectorAll(DIALOGS)].filter((d) => d.tagName === 'DIALOG' ? d.open && drawn(d, false) : shown(d));
     const outer = open.filter((d) => !open.some((o) => o !== d && o.contains(d)));
-    return outer.length ? outer[outer.length - 1] : null;
+    const modal = outer.filter((d) => d.tagName === 'DIALOG' || d.getAttribute('aria-modal') === 'true');
+    const pick = modal.length ? modal : outer;
+    return pick.length ? pick[pick.length - 1] : null;
+  };
+  const dialogIds = new WeakMap();
+  let nextDialog = 0;
+  const dialogId = (d) => {
+    if (!dialogIds.has(d)) dialogIds.set(d, nextDialog++);
+    return dialogIds.get(d);
   };
   const dialogName = (d) => {
-    const by = squash((d.getAttribute('aria-labelledby') || '').split(/\\s+/)
-                        .map((id) => textOf(document.getElementById(id))).join(' '));
-    return clip(squash(d.getAttribute('aria-label') || by || firstSeen(d.querySelectorAll(HEADINGS))) || 'dialog', 60);
+    return clip(labelOf(d) || firstSeen(d.querySelectorAll(HEADINGS)) || 'dialog', 60);
   };
   const ROWS = 'tr, li, [role=row], [role=listitem], article';
   const TOPS = 'main, [role=main], body, html';
@@ -220,9 +228,12 @@
       let card = null;
       for (let e = item.el.parentElement; e && twins.get(e) === 1 && !e.matches(TOPS); e = e.parentElement) card = e;
       const row = item.el.parentElement && item.el.parentElement.closest(ROWS);
-      return row && (!card || (row !== card && row.contains(card))) ? row : card;
+      return row && (!card || (row !== card && row.contains(card) && onlyControls(card))) ? row : card;
     });
   };
+  const onlyControls = (box) => ![...box.querySelectorAll(SELECTOR)]
+    .map((el) => squash(el.innerText)).filter(Boolean)
+    .reduce((text, control) => text.split(control).join(' '), squash(box.innerText)).trim();
   const HEADINGS = 'h1, h2, h3, h4, h5, h6, [role=heading]';
   const seen = (el) => el && shown(el) ? squash(el.innerText) : '';
   const firstSeen = (els) => {
@@ -375,9 +386,9 @@
     out.next = next;
   };
   const elementMatches = (out, o, list) => {
-    const words = tokens(o.find), has = all(o.find, o.word), pool = words.length ? list : [];
-    const some = (s) => words.some((w) => pattern(w, o.word, 'iu').test(s));
-    const named = pool.filter((item) => item.context ? some(item.name) && has(`${item.name} ${item.context}`)
+    const each = tokens(o.find).map((w) => pattern(w, o.word, 'iu')), pool = each.length ? list : [];
+    const has = (s) => each.every((re) => re.test(s)), some = (s) => each.some((re) => re.test(s));
+    const named = pool.filter((item) => item.context ? (!item.name || some(item.name)) && has(`${item.name} ${item.context}`)
                                                       : has(item.name));
     pack(out, named.length ? named : pool.filter((item) => item.href && has(`${item.name} ${item.href}`)).slice(0, o.hrefLimit),
          o.from, o.budget);
@@ -421,8 +432,12 @@
   let mutations = 0, last = performance.now();
   const loaded = performance.getEntriesByType('navigation')[0];
   if (loaded && loaded.loadEventEnd > 0) last = loaded.loadEventEnd;
-  new MutationObserver((records) => { mutations += records.length; last = performance.now(); })
-    .observe(document, {childList: true, subtree: true, characterData: true, attributeFilter: STATES});
+  const SHOWING = ['open', 'hidden', 'aria-hidden'];
+  new MutationObserver((records) => {
+    const real = records.filter((r) => r.type !== 'attributes' || r.target.getAttribute(r.attributeName) !== r.oldValue);
+    mutations += real.length;
+    if (real.some((r) => r.type !== 'attributes' || SHOWING.includes(r.attributeName))) last = performance.now();
+  }).observe(document, {childList: true, subtree: true, characterData: true, attributeFilter: STATES, attributeOldValue: true});
   const token = Math.random().toString(36).slice(2);
   const focused = () => {
     const el = document.activeElement;
@@ -431,7 +446,7 @@
   const head = (focus) => {
     const top = dialog();
     const out = {url: location.href, title: document.title, mutations, quiet: Math.round(performance.now() - last), token};
-    if (top) out.dialog = dialogName(top);
+    if (top) { out.dialog = dialogName(top); out.dialogId = dialogId(top); }
     if (focus) out.focus = focused();
     return out;
   };

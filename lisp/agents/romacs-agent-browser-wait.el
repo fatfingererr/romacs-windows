@@ -145,7 +145,7 @@ content, and a fill alone changes fields), and the act's FIELDS, lines."
                                ((not (equal (plist-get head :url) (plist-get before :url))) "url")
                                ((not (equal (plist-get head :token) (plist-get before :token))) "content")
                                ((/= (plist-get head :mutations) (plist-get before :mutations)) "content")
-                               ((not (equal (plist-get head :dialog) (plist-get before :dialog))) "content")
+                               ((not (equal (plist-get head :dialogId) (plist-get before :dialogId))) "content")
                                (fields "fields")
                                (t "nothing"))
                answer))
@@ -177,7 +177,7 @@ outline, and when it opened a DIALOG, the elements, the dialog's first."
 the head, and a note of READ's error (no section, or no read) or of a
 section it took by its words."
   (cl-loop for (key value) on read by #'cddr
-           unless (memq key '(:url :title :mutations :quiet :token :focus :error :sectionBy))
+           unless (memq key '(:url :title :mutations :quiet :token :focus :dialogId :error :sectionBy))
            do (puthash (substring (symbol-name key) 1) (if (null value) :null value) answer))
   (when-let* ((note (cond ((equal (plist-get read :error) "no-section")
                            "No such section, nor one with its words: the outline lists them")
@@ -371,8 +371,8 @@ read is in: a quit meanwhile leaves it for the next answer."
          (read (and head (not (plist-get w :gone)) (not (plist-get w :asked))
                     (romacs-agent-browser--inline
                      w (gethash "changed" answer)
-                     (and (plist-get head :dialog)
-                          (not (equal (plist-get head :dialog) (plist-get (plist-get w :before) :dialog)))))))
+                     (and (plist-get head :dialogId)
+                          (not (equal (plist-get head :dialogId) (plist-get (plist-get w :before) :dialogId)))))))
          (answer (if (not read)
                      answer
                    (romacs-agent-browser--with-read
