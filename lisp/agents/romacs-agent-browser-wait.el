@@ -177,13 +177,15 @@ outline, and when it opened a DIALOG, the elements, the dialog's first."
 the head, and a note of READ's error (no section, or no read) or of a
 section it took by its words."
   (cl-loop for (key value) on read by #'cddr
-           unless (memq key '(:url :title :mutations :quiet :token :focus :dialogId :error :sectionBy))
+           unless (memq key '(:url :title :mutations :quiet :token :focus :dialogId :error :sectionBy :matchBy))
            do (puthash (substring (symbol-name key) 1) (if (null value) :null value) answer))
   (when-let* ((note (cond ((equal (plist-get read :error) "no-section")
                            "No such section, nor one with its words: the outline lists them")
                           ((plist-get read :error))
                           ((plist-get read :sectionBy)
-                           "No heading has that name: this is the stretch where its words occur most"))))
+                           "No heading has that name: this is the stretch where its words occur most")
+                          ((plist-get read :matchBy)
+                           "No place has all the words near each other: these have the most of them"))))
     (puthash "note" (string-join (delq nil (list (gethash "note" answer) note)) ". ") answer))
   answer)
 

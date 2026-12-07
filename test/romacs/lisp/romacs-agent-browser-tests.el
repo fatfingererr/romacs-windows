@@ -502,6 +502,11 @@ document; a fill alone says its fields changed."
       (should-not (gethash "elements" text))
       (should (string-match-p "link RMS" (gethash "elements" elements)))
       (should-not (gethash "matches" elements))
+      (let ((most (funcall snap "find" "stallman zebra" "include" "text")))
+        (should (= (gethash "matchCount" most) 2))
+        (should (string-match-p "\\`@[0-9]+ \\[0 Lisp\\] .*Stallman" (gethash "matches" most)))
+        (should (string-match-p "these have the most of them" (gethash "note" most))))
+      (should-not (gethash "note" text))
       (let ((part (funcall snap "section" "scheme")))
         (should (equal (gethash "section" part) "## Dialects"))
         (should (string-match-p "words occur most" (gethash "note" part))))
@@ -589,6 +594,9 @@ onclick=\"document.title = 'added %s'\">Add to cart</button></form></div>" insid
                                   "<div><h3>Step 2</h3><pre>bar</pre><button>Run</button></div></article>"
                                   "<ul><li><h2>Bookmarks</h2><div><a href=\"x.html\">Emacs Manual</a><button>Remove</button></div>"
                                   "<div><a href=\"y.html\">Org Manual</a><button>Remove</button></div></li></ul>"
+                                  "<ol><li><span>3.16</span> <span>pre-release</span> <a href=\"d16.html\">Download</a> "
+                                  "<a href=\"p826.html\">PEP 826</a></li><li><span>3.15</span> <span>bugfix</span> "
+                                  "<a href=\"d15.html\">Download</a> <a href=\"p790.html\">PEP 790</a></li></ol>"
                                   "<section><h2>Deals</h2><button>Subscribe</button></section></main>"
                                   "<footer><button>Subscribe</button></footer>"))))
     (let* ((page (gethash "page" (romacs-agent-browser-tests--call #'romacs-agent-browser--open "url" (funcall url "shop.html"))))
@@ -606,6 +614,8 @@ onclick=\"document.title = 'added %s'\">Add to cart</button></form></div>" insid
       (should (string-match-p "^[0-9]+ button S (Small Socks)$" lines))
       (should-not (string-match-p "button Copy (" lines))
       (should (string-match-p "^[0-9]+ button Subscribe (Deals)$" lines))
+      (should (string-match-p "^[0-9]+ link Download (3\\.16 pre-release PEP 826) -> " lines))
+      (should (string-match-p "^[0-9]+ link Download (3\\.15 bugfix PEP 790) -> " lines))
       (should (string-match-p "^[0-9]+ button Run (Step 1)$" lines))
       (should (string-match-p "^[0-9]+ button Run (Step 2)$" lines))
       (should (string-match-p "^[0-9]+ button Remove (Emacs Manual)$" lines))
