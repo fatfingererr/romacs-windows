@@ -1059,5 +1059,34 @@ Record each chat shown in `shown' as (SESSION ACTION)."
         (should (equal (romacs-agent-board-tests--thread-states menu) '(("failed" failed))))
         (should (equal line "✗ Build  Failed  failed"))))))
 
+(ert-deftest romacs-agent-board-settle-closes-open-chats ()
+  (romacs-agent-board-tests--with-store
+    (let ((romacs-agent-log--chats (make-hash-table :test #'equal))
+          (a (mk "a" "First" 'idle 2 :dir (expand-file-name "a" root)))
+          (b (mk "b" "Second" 'idle 1 :dir (expand-file-name "b" root)))
+          (c (mk "c" "Working" 'running 3 :dir (expand-file-name "c" root))))
+      (let ((chat-a (romacs-agent-log-chat a))
+            (chat-b (romacs-agent-log-chat b))
+            (chat-c (romacs-agent-log-chat c)))
+        (unwind-protect
+            (with-temp-buffer
+              (romacs-agent-board-mode)
+              (romacs-agent-board--render (current-buffer))
+              (romacs-list-goto "a")
+              (romacs-agent-board-settle)
+              (should (romacs-agent-settled-p a))
+              (should-not (buffer-live-p chat-a))
+              (should-not (gethash "a" romacs-agent-log--chats))
+              (should (buffer-live-p chat-b))
+              (should (buffer-live-p chat-c))
+              (cl-letf (((symbol-function 'y-or-n-p) #'always))
+                (romacs-agent-board-settle-finished))
+              (should (romacs-agent-settled-p b))
+              (should-not (buffer-live-p chat-b))
+              (should-not (gethash "b" romacs-agent-log--chats))
+              (should (buffer-live-p chat-c)))
+          (dolist (buf (list chat-a chat-b chat-c))
+            (when (buffer-live-p buf) (kill-buffer buf))))))))
+
 (provide 'romacs-agent-board-tests)
 ;;; romacs-agent-board-tests.el ends here
