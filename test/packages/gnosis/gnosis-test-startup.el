@@ -109,8 +109,9 @@
           (if (eq completion 'failure)
               (should (= 1 (length commands)))
             (should (equal (car commands)
-                           '("commit" "--only" "-m" "Migrate database v9 -> v12"
-                             "--" "gnosis.db")))
+                           (list "commit" "--only" "-m"
+                                 (format "Migrate database v9 -> v%d" gnosis-db-version)
+                                 "--" "gnosis.db")))
             (when (eq completion 'success)
               (funcall callback nil "finished\n")))
           (should-not pushed)

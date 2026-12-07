@@ -22,11 +22,18 @@
 (require 'subr-x)
 
 (declare-function gnosis-add-thema "gnosis")
+(declare-function gnosis-add-thema-fields "gnosis")
 (declare-function gnosis-model-attach "gnosis-model")
 (declare-function gnosis-add-thema--assert-common "gnosis")
 (declare-function gnosis-add-thema--dispatch "gnosis")
+(declare-function gnosis-db-new-family-key "gnosis-db")
+(declare-function gnosis-db-set-family "gnosis-db")
+(declare-function gnosis-extract-id-links "gnosis-links")
+(declare-function gnosis-get-tags--unique "gnosis-tags")
+(declare-function gnosis-tags--check-org "gnosis-tags")
 (declare-function gnosis-export-parse-themata "gnosis-export-import")
 (declare-function gnosis-export--insert-thema "gnosis-export-import")
+(defvar gnosis-save-hook)
 
 (defconst gnosis-image--link-regexp
   "\\[\\[gnosis-image:\\([^]\n]+\\)\\]\\(?:\\[[^]\n]*\\]\\)?\\]"
@@ -908,37 +915,148 @@ Return immutable managed reference.  Prompts never assign guessed provenance."
     (gnosis-image-resolve pinned)
     (if regions-p (gnosis-image--publish pinned regions source attribution) pinned)))
 
-(defun gnosis-image--read-fields (&optional reference occlusion policy)
-  "Read graphical fields, reusing REFERENCE, with text for OCCLUSION and POLICY."
+(defun gnosis-image--read-fields (&optional reference occlusion policy allow-batch)
+  "Read graphical fields, reusing REFERENCE, with text for OCCLUSION and POLICY.
+When ALLOW-BATCH and OCCLUSION are non-nil with multiple targets, offer an
+all-targets option that returns `(batch REFERENCE)'."
   (let* ((database (gnosis--ensure-db))
          (reference (gnosis-image--read-resource reference t))
          (regions (alist-get 'regions (gnosis-image-resolve reference)))
-         (choices (gnosis-image--target-choices regions)))
+         (choices (gnosis-image--target-choices regions))
+         (choices (if (and allow-batch occlusion (> (length regions) 1))
+                      (append choices
+                              (list (cons (format "All %d targets (one card each)"
+                                                  (length regions))
+                                          'all)))
+                    choices)))
     (unless choices (user-error "Draw at least one labelled region"))
     (let ((target (cdr (assoc (completing-read "Expected region: " choices nil t) choices))))
       (unless target (user-error "Choose an expected region"))
       (gnosis-assets-root database)
-      (gnosis-image-resolve reference target)
-      (if occlusion
-          (let ((policy (completing-read "Label visibility: "
-                                          '(("hide-target") ("hide-all")) nil t nil nil
-                                          (or policy "hide-target"))))
-            (gnosis-assets-root database)
-            (gnosis-image-occlusion-fields
-             (list reference target policy)
-             (list (alist-get 'label (gnosis-image-target (gnosis-image-resolve reference) target)))))
-        (list (list reference) (list target))))))
+      (if (eq target 'all)
+          (progn
+            (gnosis-image-resolve reference)
+            (list 'batch reference))
+        (gnosis-image-resolve reference target)
+        (if occlusion
+            (let ((policy (completing-read "Label visibility: "
+                                           '(("hide-target") ("hide-all")) nil t nil nil
+                                           (or policy "hide-target"))))
+              (gnosis-assets-root database)
+              (gnosis-image-occlusion-fields
+               (list reference target policy)
+               (list (alist-get 'label (gnosis-image-target (gnosis-image-resolve reference) target)))))
+          (list (list reference) (list target)))))))
+
+(defun gnosis-image--require-authoring ()
+  "Load Gnosis authoring, database, tag and link libraries on demand."
+  (require 'gnosis)
+  (require 'gnosis-db)
+  (require 'gnosis-tags)
+  (require 'gnosis-links))
+
+(defun gnosis-image-create-occlusion-batch
+    (reference &optional policy tags parathema keimenon links)
+  "Create one `image-occlusion' thema per target in managed REFERENCE.
+All created themata share REFERENCE, POLICY (\"hide-target\" or \"hide-all\"),
+TAGS, PARATHEMA, LINKS (merged with Org ID links in KEIMENON and PARATHEMA),
+and one shared card-family key.  Return the list of created integer IDs."
+  (gnosis-image--require-authoring)
+  (let* ((database (gnosis--ensure-db))
+         (scene (gnosis-image-resolve reference))
+         (regions (alist-get 'regions scene))
+         (policy (gnosis-image-occlusion-policy (list reference "target" (or policy "hide-target"))))
+         (keimenon (if (and (stringp keimenon) (not (string-blank-p keimenon)))
+                       keimenon
+                     "Name the occluded structure"))
+         (parathema (or parathema ""))
+         (tags (delete-dups (copy-sequence (or tags nil))))
+         (all-links (delete-dups
+                     (append links
+                             (gnosis-extract-id-links keimenon)
+                             (gnosis-extract-id-links parathema)))))
+    (unless regions (user-error "Draw at least one labelled region"))
+    (gnosis-tags--check-org tags)
+    (gnosis-add-thema--assert-common keimenon tags 0 all-links)
+    (let* ((family-key (gnosis-db-new-family-key "image-occlusion"))
+           (ids (gnosis-sqlite-with-transaction database
+                  (let ((created
+                         (mapcar
+                          (lambda (region)
+                            (pcase-let ((`(,hypothesis ,answer)
+                                         (gnosis-image-occlusion-fields
+                                          (list reference (alist-get 'id region) policy)
+                                          (list (alist-get 'label region)))))
+                              (gnosis-add-thema-fields
+                               "image-occlusion" keimenon hypothesis answer
+                               parathema tags 0 all-links)))
+                          regions)))
+                    (gnosis-db-set-family created family-key database)
+                    created))))
+      (when (boundp 'gnosis-save-hook)
+        (dolist (id ids)
+          (run-hook-with-args 'gnosis-save-hook id)))
+      ids)))
+
+(defun gnosis-image--read-batch-options (&optional policy)
+  "Read shared batch occlusion options, defaulting visibility to POLICY."
+  (gnosis-image--require-authoring)
+  (let* ((policy (completing-read "Label visibility: "
+                                  '(("hide-target") ("hide-all")) nil t nil nil
+                                  (or policy "hide-target")))
+         (tags (delete-dups (completing-read-multiple "Tags (separated by ,): "
+                                                      (gnosis-get-tags--unique))))
+         (keimenon (read-string "Question prompt: " "Name the occluded structure"))
+         (parathema (read-string "Parathema / links (optional): ")))
+    (gnosis-tags--check-org tags)
+    (list policy tags keimenon parathema)))
+
+;;;###autoload
+(defun gnosis-image-author-occlusion (&optional reference)
+  "Author one `image-occlusion' card per target on an image in a single pass.
+Reuse optional managed REFERENCE or import a new image, edit all labelled
+targets in `gnosis-image-edit-regions', then save N cards sharing the same
+immutable image revision, visibility policy, tags, parathema/links, and
+card family.  Return the list of created thema IDs."
+  (interactive)
+  (gnosis-image--require-authoring)
+  (let* ((database (gnosis--ensure-db))
+         (pinned (gnosis-image--read-resource reference t))
+         (regions (alist-get 'regions (gnosis-image-resolve pinned))))
+    (unless regions (user-error "Draw at least one labelled region"))
+    (pcase-let ((`(,policy ,tags ,keimenon ,parathema) (gnosis-image--read-batch-options)))
+      (gnosis-assets-root database)
+      (gnosis-image-resolve pinned)
+      (let ((ids (gnosis-image-create-occlusion-batch
+                  pinned policy tags parathema keimenon)))
+        (message "Saved %d image-occlusion %s (%s)"
+                 (length ids) (if (= (length ids) 1) "thema" "themata") policy)
+        ids))))
 
 ;;;###autoload
 (defun gnosis-add-image-thema (&optional type)
   "Draw regions and open a normal image thema draft of TYPE.
-TYPE is image-region or image-occlusion; interactively choose between them."
+TYPE is image-region or image-occlusion; interactively choose between them.
+For `image-occlusion' with multiple targets, choosing all targets saves one
+card per target in a single pass sharing a card family."
   (interactive)
+  (gnosis-image--require-authoring)
   (let ((type (or type (completing-read "Image type: " '("image-region" "image-occlusion") nil t))))
     (unless (member type '("image-region" "image-occlusion")) (user-error "Invalid image type"))
     (when (get-buffer "*Gnosis NEW*") (user-error "Finish the existing draft first"))
-    (pcase-let ((`(,hypothesis ,answer) (gnosis-image--read-fields nil (equal type "image-occlusion"))))
-      (gnosis-add-thema type nil (mapconcat #'identity hypothesis "\n- ") (car answer)))))
+    (let* ((occlusion (equal type "image-occlusion"))
+           (result (gnosis-image--read-fields nil occlusion nil occlusion)))
+      (if (eq (car result) 'batch)
+          (pcase-let* ((reference (cadr result))
+                       (`(,policy ,tags ,keimenon ,parathema)
+                        (gnosis-image--read-batch-options))
+                       (ids (gnosis-image-create-occlusion-batch
+                             reference policy tags parathema keimenon)))
+            (message "Saved %d image-occlusion %s (%s)"
+                     (length ids) (if (= (length ids) 1) "thema" "themata") policy)
+            ids)
+        (pcase-let ((`(,hypothesis ,answer) result))
+          (gnosis-add-thema type nil (mapconcat #'identity hypothesis "\n- ") (car answer)))))))
 
 (defun gnosis-image-attach ()
   "Attach a managed image at point, or edit a single media thema resource.
