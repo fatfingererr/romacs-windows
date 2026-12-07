@@ -115,7 +115,7 @@ left empty, so that no row reaches the window's edge.")
 
 (defun calendar-floater--fit (string)
   "STRING cut or padded to the month view's width less its margins."
-  (truncate-string-to-width string (- calendar-floater--width 2) nil ?\s "»"))
+  (truncate-string-to-width string (- calendar-floater--width 2) nil ?\s "…"))
 
 (defun calendar-floater--cells (month year)
   "The 42 cells of MONTH in YEAR from `calendar-week-start-day': the day

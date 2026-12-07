@@ -11,6 +11,7 @@ use crate::coordinates::{ByteOffset, CharOffset};
 use crate::data::Object;
 use romacs_regex::emacs_char::{cat_eq, UnicodeCategory as Category};
 use crate::overlay_order::{display_order, OverlayEntry};
+mod stretch;
 
 pub(super) type R<T> = std::result::Result<T, Fault>;
 
@@ -42,6 +43,8 @@ pub(super) enum Shape {
     /// and descent; what the host paints in it and its spec are the
     /// source's image AT (Source::image), so elements stay small.
     Image { width: i64, ascent: i64, descent: i64, at: u32 },
+    /// A `(tree ...)' connector's stretch WIDTH pixels wide, drawing the source's tree AT.
+    Tree { width: i64, at: u32 },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -126,7 +129,7 @@ pub(super) struct Source<'l, 'a> {
     /// How many columns a character takes (width_rule.rs), read once.
     rule: crate::width_rule::WidthRule,
     /// The images the elements show (Shape::Image's AT), with their specs.
-    images: Vec<(romacs_layout_input::InlineImage, Value)>,
+    images: Vec<(romacs_layout_input::InlineImage, Value)>, trees: Vec<romacs_layout_input::TreeConnector>,
     /// Steps taken, for `poll'.
     polls: u32,
     /// Which ASCII characters show as themselves (`plain_run'), once asked.
@@ -137,7 +140,7 @@ pub(super) struct Source<'l, 'a> {
 struct Syms {
     display: Value, invisible: Value, before: Value, after: Value, priority: Value,
     space: Value, when: Value, disable_eval: Value, margin: Value,
-    left_margin: Value, right_margin: Value, left_fringe: Value, right_fringe: Value, image: Value, surface: Value,
+    left_margin: Value, right_margin: Value, left_fringe: Value, right_fringe: Value, image: Value, surface: Value, tree: Value,
     slice: Value, space_width: Value, height: Value, raise: Value, min_width: Value, width: Value,
     relative_width: Value, align_to: Value, text: Value, left: Value, right: Value, center: Value,
     scroll_bar: Value, plus: Value, minus: Value, zero_width: Value, thin_space: Value, empty_box: Value,
@@ -150,7 +153,7 @@ fn unsupported(what: &str) -> Fault { Fault::Error(format!("VM2 window-text-pixe
 /// A replacing display specification (handle_single_display_spec).
 /// A margin's string or space shows outside the text area.
 #[derive(Clone, Copy)]
-enum Replacement { String(Value, bool), Space(Value, bool), Nothing,
+enum Replacement { String(Value, bool), Space(Value, bool), Nothing, Tree(Value, bool),
     /// An image spec on a window-system frame, with the `(slice ...)' plist
     /// tail beside it (else nil).
     Image(Value, bool, Value) }
@@ -166,7 +169,7 @@ impl<'l, 'a> Source<'l, 'a> {
         let byte = leaf.buffer_byte(view.buffer, start)?;
         let rule = leaf.vm.width_rule().map_err(Fault::Error)?;
         Ok(Source { leaf, view, look, syms, slots: vec![], next: start, byte, run_end: start, stop_due: true,
-            pre: None, ended: false, lnum_added: false, rule, images: vec![], polls: 0, plain: None })
+            pre: None, ended: false, lnum_added: false, rule, images: vec![], trees: vec![], polls: 0, plain: None })
     }
 
     /// Between steps of generating elements, which can walk far inside one
@@ -712,7 +715,7 @@ impl<'l, 'a> Source<'l, 'a> {
             spec = self.leaf.pair(tail).map_or(Value::NIL, |(first, _)| first);
         }
         let simple = |leaf: &Leaf<'_>, head: Value| {
-            head != Value::NIL && ![s.image, s.surface, s.space, s.when, s.slice, s.space_width, s.height, s.raise, s.left_fringe, s.right_fringe, s.min_width]
+            head != Value::NIL && ![s.image, s.surface, s.tree, s.space, s.when, s.slice, s.space_width, s.height, s.raise, s.left_fringe, s.right_fringe, s.min_width]
                 .contains(&head) && !leaf.pair(head).is_some_and(|(h, _)| h == s.margin)
         };
         let items: Vec<Value> = match self.leaf.pair(spec) {
@@ -779,12 +782,14 @@ impl<'l, 'a> Source<'l, 'a> {
                     Some((h, _)) if h == s.surface => self.leaf.surface_glyph(value).is_some(),
                     _ => false,
                 } { Some(Replacement::Image(value, text_area, Value::NIL)) }
+            else if self.leaf.vm.window_system_open() && self.leaf.pair(value).is_some_and(|(h, _)| h == s.tree) { Some(Replacement::Tree(value, text_area)) }
             else { None })
     }
 
     fn replacement(&mut self, replacement: Replacement, origin: Origin) -> R<()> {
         match replacement {
             Replacement::Nothing => Ok(()),
+            Replacement::Tree(spec, text_area) => self.tree_replacement(spec, text_area, origin),
             Replacement::String(string, text_area) => {
                 if self.leaf.vm.str_view(string).is_some_and(|v| v.chars == 0) { return Ok(()); }
                 self.string(string, Origin { string, strpos: None, from_display: true, text_area, ..origin })
@@ -814,65 +819,6 @@ impl<'l, 'a> Source<'l, 'a> {
                 Ok(())
             }
         }
-    }
-
-    /// SPEC's stretch in a header or mode line (`Leaf::band_stretches'): a
-    /// `(space ...)' as the text's stretch is, but that it reads no buffer
-    /// character: a `:relative-width' counts a column, the band's space;
-    /// None for another display.
-    pub(super) fn band_stretch(&mut self, spec: Value) -> Option<romacs_layout_input::StretchWidth> {
-        use romacs_layout_input::StretchWidth;
-        let s = self.syms;
-        if self.leaf.pair(spec).is_none_or(|(car, _)| car != s.space) { return None; }
-        let plist = self.leaf.pair(spec).map_or(Value::NIL, |(_, p)| p);
-        let column = self.view.column;
-        if self.plist_get(plist, s.width) == Value::NIL
-            && let Some(factor) = self.leaf.number_value(self.plist_get(plist, s.relative_width)).filter(|&f| f > 0.0) {
-            return Some(StretchWidth::Width { width: (factor * column as f64) as i64, zero_ok: false });
-        }
-        let origin = Origin { charpos: self.view.begv, string: Value::NIL, strpos: None, from_display: true, text_area: true, whitespace_under: false };
-        Some(match self.stretch_shape(spec, origin) {
-            Ok(Shape::Stretch { width, zero_ok }) => StretchWidth::Width { width, zero_ok },
-            Ok(Shape::Align { target }) => StretchWidth::AlignTo(target),
-            // What the text's stretches refuse (a height of its own, physical
-            // units) shows as one column, as GNU's default width is.
-            Ok(_) | Err(_) => StretchWidth::Width { width: column, zero_ok: false },
-        })
-    }
-
-    /// produce_stretch_glyph's width, before it depends on the x position.
-    /// In pixels, a height other than the face's is refused: the host
-    /// makes a stretch as tall as its face.
-    fn stretch_shape(&mut self, spec: Value, origin: Origin) -> R<Shape> {
-        let s = self.syms;
-        let plist = self.leaf.pair(spec).map_or(Value::NIL, |(_, p)| p);
-        for key in [":height", ":relative-height", ":ascent"] {
-            let key = self.leaf.intern(key);
-            if self.plist_get(plist, key) != Value::NIL { return Err(unsupported("of a space with its own height in a displayed window")); }
-        }
-        let width = self.plist_get(plist, s.width);
-        if width != Value::NIL && let Some(tem) = self.pixels(width, None)? {
-            return Ok(Shape::Stretch { width: tem as i64, zero_ok: true });
-        }
-        let relative = self.plist_get(plist, s.relative_width);
-        if let Some(factor) = self.leaf.number_value(relative).filter(|&f| f > 0.0) {
-            let c = if origin.string == Value::NIL { self.char_at(self.leaf.buffer_byte(self.view.buffer, origin.charpos)?) }
-                else { self.leaf.vm.str_view_from(origin.string, origin.strpos.unwrap_or(0)).and_then(|v| v.chars().next()).unwrap_or(0x20) };
-            // FACTOR times the host's glyph of C (Org's table separators); a TAB's would depend on x.
-            if c == 0x09 || c == 0x0a { return Err(unsupported("of a space of relative width in a displayed window")); }
-            return Ok(Shape::RelativeStretch { factor, c });
-        }
-        let align = self.plist_get(plist, s.align_to);
-        if align != Value::NIL {
-            let mut anchor = -1;
-            self.lnum_added = false;
-            if let Some(tem) = self.pixels(align, Some(&mut anchor))? {
-                let base = if anchor < 0 { 0 } else { anchor - self.view.left_margin };
-                return Ok(Shape::Align { target: tem as i64 + base });
-            }
-        }
-        // FRAME_COLUMN_WIDTH: one column.
-        Ok(Shape::Stretch { width: self.view.column, zero_ok: false })
     }
 
     fn plist_get(&self, mut plist: Value, key: Value) -> Value {
@@ -1056,7 +1002,7 @@ impl Syms {
             display: i("display"), invisible: i("invisible"), before: i("before-string"),
             after: i("after-string"), priority: i("priority"),
             space: i("space"), when: i("when"), disable_eval: i("disable-eval"), margin: i("margin"), left_margin: i("left-margin"),
-            right_margin: i("right-margin"), left_fringe: i("left-fringe"), right_fringe: i("right-fringe"), image: i("image"), surface: i("surface"),
+            right_margin: i("right-margin"), left_fringe: i("left-fringe"), right_fringe: i("right-fringe"), image: i("image"), surface: i("surface"), tree: i("tree"),
             slice: i("slice"), space_width: i("space-width"), height: i("height"), raise: i("raise"), min_width: i("min-width"),
             width: i(":width"), relative_width: i(":relative-width"), align_to: i(":align-to"), text: i("text"), left: i("left"),
             right: i("right"), center: i("center"), scroll_bar: i("scroll-bar"), plus: i("+"), minus: i("-"),

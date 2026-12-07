@@ -39,7 +39,7 @@ with a result this regexp does not find is an issue (`result-shape')."
 
 (defun romacs-agent-issues--value (value)
   "VALUE fit for an issue's details: text cut short, a symbol its name."
-  (cond ((stringp value) (truncate-string-to-width value romacs-agent-issues--text-limit nil nil "»"))
+  (cond ((stringp value) (truncate-string-to-width value romacs-agent-issues--text-limit nil nil "…"))
         ((and value (symbolp value) (not (eq value t))) (symbol-name value))
         ((null value) :null)
         (t value)))

@@ -312,7 +312,7 @@ impl Vm {
             faces = input.faces;
             let width = romacs_layout_input::StretchWidth::Width { width: (factor * f64::from(advance)) as i64, zero_ok: false };
             let at = stretches.partition_point(|s: &romacs_layout_input::Stretch| s.byte < byte);
-            stretches.insert(at, romacs_layout_input::Stretch { byte, width });
+            stretches.insert(at, romacs_layout_input::Stretch { byte, width, tree: None });
         }
         Ok(())
     }

@@ -24,6 +24,7 @@ mod ink;
 mod line;
 mod query;
 mod rows;
+mod tree;
 mod whole;
 mod window;
 mod wrap;
@@ -32,9 +33,8 @@ mod differential_tests;
 pub use rows::Counts;
 use glyphless::Glyphless;
 use fringe::RowMarks;
-use romacs_display_protocol::frame_glyphs::GlyphRowRole;
 use romacs_display_protocol::{
-    CharCell, Color, DisplayFrameId, DisplayWindowId, FaceId, FrameGlyphBuffer, ParentFrameRect,
+    frame_glyphs::GlyphRowRole, CharCell, Color, DisplayFrameId, DisplayWindowId, FaceId, FrameGlyphBuffer, ParentFrameRect,
     PresentationId, PresentedFramePlacement, Rect,
 };
 use romacs_font::{FontRequest, FontResolver, publish_face_text};
@@ -1243,23 +1243,23 @@ fn add_cursor(frame: &mut FrameGlyphBuffer, snapshot: &WindowSnapshot, (ox, oy, 
 }
 
 /// Settle the row at TOP, HEIGHT tall, whose glyphs start at FROM, on one
-/// baseline, as produce_glyphs's row ascent is the largest of its glyphs'
+/// baseline, as `produce_glyphs`'s row ascent is the largest of its glyphs'
 /// (a boxed glyph's grown by its box's top): each character and each
 /// stretch shorter than the row moves down by that ascent less its own
-/// (the ascent METRICS[face - FACE_BASE] gives a stretch); the row's new height.  Only a
+/// (the ascent `metrics[face - face_base]` gives a stretch); the row's new height.  Only a
 /// row with a box or characters of another font's metrics (BOXED) is settled.
 #[allow(clippy::too_many_arguments, reason = "one row's settling inputs; the callers pass them straight from the row loop")]
 fn settle_row(frame: &mut FrameGlyphBuffer, from: usize, top: f32, height: f32, boxed: bool, images: &[(usize, f32)],
               metrics: &[FaceMetrics], face_base: u32, (cursor, row_y): (&mut Option<CursorRect>, f32)) -> f32 {
     use romacs_display_protocol::FrameGlyph;
-    if !boxed && images.is_empty() { return height; }
+    if !boxed && images.is_empty() { tree::extend_stretches(frame, from, top, height, row_y + height > 0.0); return height; }
     // An image's slot and the image in it rise to its own ascent.
     // IMAGES are in glyph order.
     let ascent_of = |at: usize, glyph: &FrameGlyph| match images.binary_search_by_key(&at, |&(i, _)| i) {
         Ok(k) => Some(images[k].1),
         Err(_) => match glyph {
             FrameGlyph::Char { ascent, .. } => Some(*ascent),
-            FrameGlyph::Stretch { height: h, face_id, .. } if *h < height =>
+            FrameGlyph::Stretch { height: h, face_id, tree: None, .. } if *h < height =>
                 metrics.get((face_id.get() as usize).wrapping_sub(face_base as usize)).map(|m| m.0),
             _ => None,
         },
@@ -1290,7 +1290,7 @@ fn settle_row(frame: &mut FrameGlyphBuffer, from: usize, top: f32, height: f32, 
         cursor.1 += shift;
         cursor.3 = cursor.3.min(bottom - shift);
     }
-    bottom
+    tree::extend_stretches(frame, from, top, bottom, row_y + bottom > 0.0); bottom
 }
 
 /// pgtk_draw_image_relief's strips around IMAGE's slice, its slot at X,

@@ -10,12 +10,10 @@
 use crate::faces::{Bound, Faces};
 use crate::line::LineText;
 use crate::{Shown, px, relief_strips, shown};
-use romacs_display_protocol::BoxVerticalEdges as Edges;
-use romacs_display_protocol::CharCell;
+use romacs_display_protocol::{BoxVerticalEdges as Edges, CharCell, frame_glyphs::TreeConnector};
 use crate::faces::Fonts;
 use romacs_font::cluster::representative_char_for_cluster;
-use romacs_layout_input::cluster::cluster_end;
-use romacs_layout_input::{InlineImage, PointPlace, stretch_advance, tab_advance};
+use romacs_layout_input::{cluster::cluster_end, InlineImage, PointPlace, stretch_advance, tab_advance};
 use std::rc::Rc;
 
 /// How a line wider than its window shows: GNU's `it->line_wrap`, a
@@ -183,7 +181,8 @@ pub(crate) enum Op {
     Char { ch: char, x: f32, y: f32, dy: f32, width: f32, height: f32, ascent: f32, ink: Ink, edges: Edges, byte: Option<u32> },
     /// A composed sequence's glyph.
     Composed { text: Box<str>, ch: char, x: f32, dy: f32, width: f32, height: f32, ascent: f32, slot: u16, edges: Edges, byte: Option<u32> },
-    Stretch { x: f32, y: f32, dy: f32, width: f32, height: f32, fill: Fill, ink: Ink, edges: Edges },
+    /// TREE the connector a `(tree ...)' stretch draws in it.
+    Stretch { x: f32, y: f32, dy: f32, width: f32, height: f32, fill: Fill, ink: Ink, edges: Edges, tree: Option<Box<TreeConnector>> },
     /// An image in its slot; SLOT is the slot's x, y, width and height.
     Image { image: u32, x: f32, y: f32, dy: f32, width: f32, height: f32, source: [f32; 4], slot: [f32; 4], face: u16 },
     Surface { surface: u32, x: f32, y: f32, dy: f32, width: f32, height: f32, face: u16 },
@@ -341,7 +340,7 @@ impl Walk<'_> {
     /// of nominal advance CELL.
     fn shown_at(&mut self, byte: usize, ch: char, slot: u16, cell: f32, inside: &mut usize) -> Shown {
         let line = self.line;
-        if let Some(width) = line.stretch_at(byte) { return Shown::Stretch(width); }
+        if let Some(stretch) = line.stretch_at(byte) { return Shown::Stretch(stretch.width); }
         let raw = line.is_raw(byte);
         // No sequence starts at, or holds, an ASCII character; a simple
         // line has none.
@@ -616,7 +615,7 @@ impl Walk<'_> {
             }) { (s.at, s.x0) = (byte, x0); return Walked::At(s); }
             s.row_height = s.row_height.max(height);
             s.mixed |= own_mixed;
-            let visible = drawing && seen(height) && s.x - shift < context.width;
+            let visible = drawing && (seen(height) || (matches!(shown, Shown::Stretch(_)) && line.stretch_at(byte).is_some_and(|st| st.tree.is_some()) && clip.is_none_or(|c| c.body > 0.0 && c.y < c.body))) && s.x - shift < context.width;
             if truncate && s.x + advance_px > last_x + shift && !matches!(shown, Shown::Inside) {
                 if drawing && ask.goal.is_some() { (s.at, s.x0) = (byte, x0); return Walked::At(s); }
                 if visible && context.glyphs_mark && let Some(ops) = ask.ops.as_deref_mut() { ops.push(self.glyph(context.special, s.x)); }
@@ -721,18 +720,16 @@ impl Walk<'_> {
             if let Some(slot) = line.extend && !s.hidden && shows {
                 let (from, to) = ((s.x - shift).max(x0), context.width);
                 if to > from && let Some(ops) = ask.ops.as_deref_mut() {
-                    ops.push(Op::Stretch { x: from + shift, y: 0.0, dy: 0.0, width: to - from, height: s.row_height, fill: Fill::Background(slot), ink: Ink::Face(slot), edges: Edges::Both });
+                    ops.push(Op::Stretch { x: from + shift, y: 0.0, dy: 0.0, width: to - from, height: s.row_height, fill: Fill::Background(slot), ink: Ink::Face(slot), edges: Edges::Both, tree: None });
                 }
             }
         }
         let unsettled = s.box_top > 0.0 || s.mixed || has_image;
         let raw_height = s.row_height;
         let (height, settled) = match ask.ops.as_deref_mut() {
-            Some(ops) if unsettled => {
-                let (bottom, ascent) = settle(ops, raw_height, &images, line);
-                (bottom, Some(ascent))
-            }
-            _ => (raw_height, None),
+            Some(ops) if unsettled => { let (b, a) = settle(ops, raw_height, &images, line); crate::tree::extend_ops(ops, b, clip.is_none_or(|c| c.y + b > 0.0)); (b, Some(a)) }
+            Some(ops) => { crate::tree::extend_ops(ops, raw_height, clip.is_none_or(|c| c.y + raw_height > 0.0)); (raw_height, None) }
+            None => (raw_height, None),
         };
         let row = Row { restart, end, horizon, raw_height, height, settled, continued, truncated: s.hidden, mixed: s.mixed, pen: s.x, x0, ops: None };
         let point = point.zip(rect).map(|(place, rect)| Pointed { rect, cell: on, place });
@@ -759,7 +756,7 @@ impl Walk<'_> {
         match shown {
             Shown::Tab => {
                 if visible && let Some(ops) = ops.as_deref_mut() {
-                    ops.push(Op::Stretch { x, y: 0.0, dy: 0.0, width: advance_px, height, fill: background, ink: face, edges: stretch_edges });
+                    ops.push(Op::Stretch { x, y: 0.0, dy: 0.0, width: advance_px, height, fill: background, ink: face, edges: stretch_edges, tree: None });
                 }
                 // GNU's cursor on a stretch is no wider than a column
                 // (`x-stretch-cursor` nil).
@@ -768,7 +765,7 @@ impl Walk<'_> {
             // A stretch that is not positive is no glyph (nglyphs 0).
             Shown::Stretch(_) => {
                 if visible && advance_px > 0.0 && let Some(ops) = ops.as_deref_mut() {
-                    ops.push(Op::Stretch { x, y: 0.0, dy: 0.0, width: advance_px, height, fill: background, ink: face, edges: stretch_edges });
+                    ops.push(Op::Stretch { x, y: 0.0, dy: 0.0, width: advance_px, height, fill: background, ink: face, edges: stretch_edges, tree: line.stretch_at(byte).and_then(|s| s.tree).map(|tree| Box::new(crate::tree::connector(&tree))) });
                 }
                 advance_px.clamp(0.0, default.2)
             }
@@ -801,7 +798,7 @@ impl Walk<'_> {
                 // A side outside the text: the left a spacer before it,
                 // the right the last glyph's own (its cell, the cursor's width).
                 if visible && lead > 0.0 && let Some(ops) = ops.as_deref_mut() {
-                    ops.push(Op::Stretch { x, y: 0.0, dy: 0.0, width: lead, height, fill: background, ink: face, edges: Edges::Left });
+                    ops.push(Op::Stretch { x, y: 0.0, dy: 0.0, width: lead, height, fill: background, ink: face, edges: Edges::Left, tree: None });
                 }
                 let (mut at, mut first) = (x + lead, None);
                 let count = glyphs.chars().count();
@@ -829,7 +826,7 @@ impl Walk<'_> {
                 if visible && x - context.shift < context.width {
                     if let Some(ops) = ops {
                         if lead > 0.0 {
-                            ops.push(Op::Stretch { x, y: 0.0, dy: 0.0, width: lead, height, fill: background, ink: face, edges: Edges::Left });
+                            ops.push(Op::Stretch { x, y: 0.0, dy: 0.0, width: lead, height, fill: background, ink: face, edges: Edges::Left, tree: None });
                         }
                         let owned = if step.boxed { edges(step.side == 0.0 && opening, step.ends) } else { Edges::Both };
                         ops.push(Op::Composed { text: line.text[byte..*end].into(), ch, x: x + lead, dy: 0.0, width: *advance + trail, height, ascent, slot, edges: owned, byte: None });
@@ -864,7 +861,7 @@ impl Walk<'_> {
     fn image(&mut self, image: &InlineImage, drawn: &Drawn, ops: &mut Vec<Op>, images: &mut Vec<(usize, f32)>) {
         let Drawn { slot, x, advance: advance_px, ascent, height, .. } = *drawn;
         let face = Ink::Face(slot);
-        ops.push(Op::Stretch { x, y: 0.0, dy: 0.0, width: advance_px, height, fill: Fill::Background(slot), ink: face, edges: Edges::Both });
+        ops.push(Op::Stretch { x, y: 0.0, dy: 0.0, width: advance_px, height, fill: Fill::Background(slot), ink: face, edges: Edges::Both, tree: None });
         // The body: where the image, a surface, or a failed image's outline goes.
         let (_, _, sw, sh) = image.source;
         let (bx, by, bw, bh) = (x + px::signed(image.body_x), px::signed(image.body_y), px::signed(sw), px::signed(sh));
@@ -886,13 +883,13 @@ impl Walk<'_> {
         // face's foreground (x_draw_image_foreground).
         if !shown {
             for (sx, sy, w, h) in [(bx, by, bw, 1.0), (bx, by + bh - 1.0, bw, 1.0), (bx, by, 1.0, bh), (bx + bw - 1.0, by, 1.0, bh)] {
-                ops.push(Op::Stretch { x: sx, y: sy, dy: 0.0, width: w, height: h, fill: Fill::Foreground(slot), ink: face, edges: Edges::Both });
+                ops.push(Op::Stretch { x: sx, y: sy, dy: 0.0, width: w, height: h, fill: Fill::Foreground(slot), ink: face, edges: Edges::Both, tree: None });
                 images.push((ops.len() - 1, ascent));
             }
         }
         let base = image.relief_background.unwrap_or_else(|| self.line.faces[slot as usize].background_pixel());
         for (sx, sy, sw, sh, pixel) in relief_strips(image, x, 0.0, base) {
-            ops.push(Op::Stretch { x: sx, y: sy, dy: 0.0, width: sw, height: sh, fill: Fill::Pixel(pixel), ink: face, edges: Edges::Both });
+            ops.push(Op::Stretch { x: sx, y: sy, dy: 0.0, width: sw, height: sh, fill: Fill::Pixel(pixel), ink: face, edges: Edges::Both, tree: None });
             images.push((ops.len() - 1, ascent));
         }
     }
@@ -904,7 +901,7 @@ impl Walk<'_> {
     /// of a box run it ends, is the glyph's cell in that run: its index.
     fn glyphless(&mut self, ops: &mut Vec<Op>, slot: u16, glyph: &crate::glyphless::Glyph, x: f32, (ascent, height): (f32, f32), trail: f32) -> usize {
         let width = px::signed(i64::from(glyph.width));
-        let stretch = |x: f32, y: f32, width: f32, height: f32, fill: Fill, ink: Ink| Op::Stretch { x, y, dy: 0.0, width, height, fill, ink, edges: Edges::Both };
+        let stretch = |x: f32, y: f32, width: f32, height: f32, fill: Fill, ink: Ink| Op::Stretch { x, y, dy: 0.0, width, height, fill, ink, edges: Edges::Both, tree: None };
         ops.push(stretch(x, 0.0, width + trail, height, Fill::Background(slot), Ink::Face(slot)));
         let cell = ops.len() - 1;
         // The text's cells stay inside the bars, which their backgrounds
@@ -968,7 +965,7 @@ fn settle(ops: &mut [Op], height: f32, images: &[(usize, f32)], line: &LineText)
         Ok(k) => Some(images[k].1),
         Err(_) => match op {
             Op::Char { ascent, .. } | Op::Composed { ascent, .. } => Some(*ascent),
-            Op::Stretch { height: h, ink: Ink::Face(slot), .. } if *h < height => Some(line.faces[*slot as usize].metrics.0),
+            Op::Stretch { height: h, ink: Ink::Face(slot), tree: None, .. } if *h < height => Some(line.faces[*slot as usize].metrics.0),
             _ => None,
         },
     };

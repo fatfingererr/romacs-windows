@@ -339,7 +339,7 @@ impl Vm {
 
     /// BUFFER's bytes SHOWN in TABLE's faces from SOURCES: as ELEMENTS,
     /// else as its characters.
-    fn rows_in(&self, buffer: Value, table: &TableRef, shown: std::ops::Range<usize>, elements: Option<(Vec<crate::prim::Shown>, Vec<InlineImage>)>,
+    fn rows_in(&self, buffer: Value, table: &TableRef, shown: std::ops::Range<usize>, elements: Option<crate::prim::Elements>,
                region: Option<&std::ops::Range<usize>>, mut sources: ElementFaces) -> Result<Walk> {
         let ft = self.face_table(table);
         let faces = window_faces(self, ft, buffer);
@@ -354,7 +354,7 @@ impl Vm {
             escape: self.named(ft, "escape-glyph"), terminal_faces: Default::default(), region_faces: Default::default(), faces };
         let mut walk = match elements {
             None => rows.characters(shown, region.is_none() && styles.is_empty(), &mut sources)?,
-            Some((elements, images)) => rows.elements(shown, &elements, &images, &mut sources)?,
+            Some((elements, images, trees)) => rows.elements(shown, &elements, (&images, &trees), &mut sources)?,
         };
         walk.faces = sources.merged.keys().copied().chain(sources.layered.keys().flatten().copied()).collect();
         walk.merged = sources.merged.into_iter().collect();
@@ -559,10 +559,10 @@ impl Rows<'_> {
     }
 
     /// ELEMENTS, the display elements of the buffer's bytes SHOWN with the
-    /// IMAGES they show, each in its face: each element's character, its
+    /// images and trees PLACED shows, each in its face: each element's character, its
     /// face, and the buffer byte it shows, its own for the buffer's
     /// character, its position's for the rest; and its relative spaces.
-    fn elements(&mut self, shown: std::ops::Range<usize>, elements: &[crate::prim::Shown], images: &[InlineImage], sources: &mut ElementFaces) -> Result<Walk> {
+    fn elements(&mut self, shown: std::ops::Range<usize>, elements: &[crate::prim::Shown], placed: (&[InlineImage], &[Stretch]), sources: &mut ElementFaces) -> Result<Walk> {
         let mut walk = Walk { key: None, table: self.table.clone(), elements: true, from: shown.start, to: shown.end, open: false,
             text: TextSlice { utf8: String::new(), face_runs: vec![], raw: vec![], extends: vec![] },
             segments: vec![], stretches: vec![], images: vec![], wrap_flips: vec![], relative: vec![], marks: vec![], rows: vec![], starts: vec![], merged: vec![], faces: vec![] };
@@ -577,7 +577,7 @@ impl Rows<'_> {
             let at = self.b.byte_of_char(crate::coordinates::CharOffset((e.charpos - 1).max(0) as usize))?.0;
             if let Some(display) = pending.take() { walk.starts.push((display, at)); }
             let own = e.kind == crate::prim::ShownKind::Buffer;
-            self.element(&mut walk, e, at, images, sources)?;
+            self.element(&mut walk, e, at, placed, sources)?;
             if own && e.c == '\n' {
                 pending = Some(walk.text.utf8.len());
                 walk.rows.push((walk.text.utf8.len(), at + 1));
@@ -620,7 +620,7 @@ impl Rows<'_> {
     }
 
     /// Add element E, at buffer byte AT, to WALK.
-    fn element(&mut self, walk: &mut Walk, e: &crate::prim::Shown, at: usize, images: &[InlineImage], sources: &mut ElementFaces) -> Result<()> {
+    fn element(&mut self, walk: &mut Walk, e: &crate::prim::Shown, at: usize, (images, trees): (&[InlineImage], &[Stretch]), sources: &mut ElementFaces) -> Result<()> {
         let display = walk.text.utf8.len();
         let own = e.kind == crate::prim::ShownKind::Buffer;
         let face = if own {
@@ -636,7 +636,8 @@ impl Rows<'_> {
             }
             if e.c.is_control() && e.c != '\n' && e.c != '\t' && let Some(escape) = self.escape { escape } else { face }
         };
-        if let crate::prim::ShownKind::Stretch(width) = e.kind { walk.stretches.push(Stretch { byte: display, width }); }
+        if let crate::prim::ShownKind::Stretch(width) = e.kind { walk.stretches.push(Stretch { byte: display, width, tree: None }); }
+        if let crate::prim::ShownKind::Tree(k) = e.kind { walk.stretches.push(Stretch { byte: display, ..trees[k as usize] }); }
         if let crate::prim::ShownKind::Image(k) = e.kind { walk.images.push(InlineImage { byte: display, ..images[k as usize] }); }
         // A relative space's width waits for the host's glyph of C.
         let shown = if let crate::prim::ShownKind::Relative { factor, c } = e.kind {

@@ -771,9 +771,9 @@ A task on a public page answered with no tool call is wrong: it was
 answered from memory.
 
 Per task and arm: success n/N, and medians over the successful sessions of
-tool calls, escape-hatch calls (tools that run JavaScript or protocol
-methods), model turns, wall time, input tokens (input, cache reads and
-cache writes, each also saved apart), output tokens and cost.  The wins
+wall time, tool calls, escape-hatch calls (tools that run JavaScript or
+protocol methods) and model turns.  Tokens and cost stay in `results.json`
+only.  The wins
 table sums each arm's per-task medians over the tasks every arm solved,
 each figure over those of them where every arm has it.  Arms take turns,
 rotated per task and run; each session waits for the 1-minute load to be

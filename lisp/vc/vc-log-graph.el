@@ -454,7 +454,7 @@ say as they stop goes nowhere."
 (defun vc-log-graph--ellipsis ()
   "The ellipsis cut text ends in: one that takes one column's pixels, as
 the columns after it count on."
-  "»")
+  "…")
 
 (defun vc-log-graph--id-width (feed from)
   "The columns the short id of FEED's first commit from line FROM on

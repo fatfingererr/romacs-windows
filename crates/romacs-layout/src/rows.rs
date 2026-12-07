@@ -114,7 +114,7 @@ fn first_difference(a: &LineText, b: &LineText) -> usize {
     }
     at.min(first_listed(&a.raw, &b.raw, |&byte| byte)).min(first_listed(&a.flips, &b.flips, |&byte| byte))
         .min(first_listed(&a.labels, &b.labels, |label| label.0))
-        .min(first_listed(&a.stretches, &b.stretches, |s| s.0)).min(first_listed(&a.images, &b.images, |i| i.byte))
+        .min(first_listed(&a.stretches, &b.stretches, |s| s.byte)).min(first_listed(&a.images, &b.images, |i| i.byte))
 }
 
 /// The byte of the first entry where lists A and B, by byte, differ.
@@ -148,7 +148,7 @@ fn common_end(old: &LineText, new: &LineText, from: usize) -> Option<usize> {
     let same = tail(&old.raw, old_start, |&b| b).iter().map(|&b| shift.at(b)).eq(tail(&new.raw, start, |&b| b).iter().copied())
         && tail(&old.flips, old_start, |&b| b).iter().map(|&b| shift.at(b)).eq(tail(&new.flips, start, |&b| b).iter().copied())
         && tail(&old.labels, old_start, |l| l.0).iter().map(|l| (shift.at(l.0), l.1)).eq(tail(&new.labels, start, |l| l.0).iter().copied())
-        && tail(&old.stretches, old_start, |s| s.0).iter().map(|s| (shift.at(s.0), s.1)).eq(tail(&new.stretches, start, |s| s.0).iter().copied())
+        && tail(&old.stretches, old_start, |s| s.byte).iter().map(|s| romacs_layout_input::Stretch { byte: shift.at(s.byte), ..*s }).eq(tail(&new.stretches, start, |s| s.byte).iter().copied())
         && tail(&old.images, old_start, |i| i.byte).iter().map(|i| romacs_layout_input::InlineImage { byte: shift.at(i.byte), ..*i })
             .eq(tail(&new.images, start, |i| i.byte).iter().copied());
     // Each character's face: the runs reaching past START, cut there.

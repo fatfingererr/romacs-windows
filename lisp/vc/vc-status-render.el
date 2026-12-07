@@ -129,7 +129,7 @@
 (defun vc-status-render--truncate (text width)
   "Truncate TEXT to at most WIDTH display columns with a 1-cell ellipsis."
   (if (<= width 0) ""
-    (let ((truncate-string-ellipsis "»"))
+    (let ((truncate-string-ellipsis "…"))
       (romacs-truncate text width))))
 
 (defun vc-status-render--pad (text width &optional align)

@@ -368,13 +368,13 @@ READ returns (BLOB . BYTES) for a path, or nil if absent."
   "Candidates from explicit FILES as (LABEL NAMES EPOCHS READ)."
   (let (paths epochs)
     (dolist (file files)
-      (let* ((file (expand-file-name file))
-             (tree (romacs-live--tree-of file)))
-        (when tree
-          (push (romacs-live--tree-epoch tree) epochs))
-        (push (cons (if tree (file-relative-name file tree) file) file) paths)))
-    (list (if (cdr files) (format "%d files" (length files)) (file-name-nondirectory (car files)))
-          (mapcar #'car (nreverse paths)) epochs
+      (let* ((file (expand-file-name file)) (tree (romacs-live--tree-of file))
+             (key (if tree (file-relative-name file tree) file)))
+        (when tree (push (romacs-live--tree-epoch tree) epochs))
+        (unless (assoc key paths) (push (cons key file) paths))))
+    (setq paths (nreverse paths))
+    (list (if (cdr paths) (format "%d files" (length paths)) (file-name-nondirectory (cdar paths)))
+          (mapcar #'car paths) epochs
           (lambda (path) (romacs-live--read-file (cdr (assoc path paths)))))))
 
 (defun romacs-live--text (bytes)
@@ -1417,10 +1417,10 @@ The report is in the *romacs-live* buffer (`romacs-live-ledger')."
 (defun romacs-live-mcp-update (arguments)
   "The `romacs_live_update' tool: ARGUMENTS name the source."
   (romacs-mcp--instance arguments)
-  (let* ((files (gethash "files" arguments))
-         (text (gethash "source" arguments))
-         (source (cond ((and files (> (length files) 0)) (list :kind 'files :files (append files nil)))
-                       (text (romacs-live-source text (gethash "repository" arguments)))
+  (let* ((files (gethash "files" arguments)) (text (gethash "source" arguments)) (repo (gethash "repository" arguments))
+         (source (cond ((and files (> (length files) 0))
+                        (list :kind 'files :files (mapcar (lambda (f) (expand-file-name f repo)) (append files nil))))
+                       (text (romacs-live-source text repo))
                        (t (user-error "Give source or files"))))
          (done nil))
     (romacs-live-start source (lambda (report) (setq done (list (romacs-live--json (append (list :summary (romacs-live-summary report)) report)))))

@@ -13,22 +13,17 @@ from collections import defaultdict
 import re
 import statistics
 
-METRICS = (('calls', 'tool calls', '{:.0f}'), ('escape_calls', 'escape calls', '{:.0f}'),
-           ('turns', 'model turns', '{:.0f}'), ('wall', 'wall s', '{:.0f}'), ('in_tok', 'input tokens', None),
-           ('out_tok', 'output tokens', None), ('cost', 'cost $', '{:.3f}'))
+METRICS = (('wall', 'wall s', '{:.0f}'), ('calls', 'tool calls', '{:.0f}'),
+           ('escape_calls', 'escape calls', '{:.0f}'), ('turns', 'model turns', '{:.0f}'))
 NAMES = {'romacs': 'Romacs', 'playwright': 'Playwright MCP', 'chrome-devtools': 'Chrome DevTools MCP'}
 ARM_STATUSES = ('ok', 'wrong', 'no-answer', 'timeout', 'error')
-
-
-def tokens(value):
-    return f'{value / 1000:.1f}k' if value >= 1000 else f'{value:.0f}'
 
 
 def show(metric, value):
     if value is None:
         return '-'
     form = dict((m, f) for m, _, f in METRICS)[metric]
-    return tokens(value) if form is None else form.format(value)
+    return form.format(value)
 
 
 def median(values):

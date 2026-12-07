@@ -243,7 +243,7 @@ pub(super) fn append_window(snapshot: &WindowSnapshot, frame: &mut FrameGlyphBuf
             continue;
         }
         while stretches.next_if(|s| s.byte < byte).is_some() {}
-        let stretch = stretches.next_if(|s| s.byte == byte).map(|s| s.width);
+        let (stretch, tree) = stretches.next_if(|s| s.byte == byte).map_or((None, None), |s| (Some(s.width), s.tree));
         while images.next_if(|i| i.byte < byte).is_some() {}
         let image = images.next_if(|i| i.byte == byte).copied();
         // Past the truncation, only point's x on its line still counts.
@@ -324,7 +324,7 @@ pub(super) fn append_window(snapshot: &WindowSnapshot, frame: &mut FrameGlyphBuf
         }
         row_height = row_height.max(height);
         row_mixed |= own_mixed;
-        let visible = drawing && body_height > 0.0 && y < body_height && y + height > 0.0 && x - shift < snapshot.width as f32;
+        let visible = drawing && body_height > 0.0 && y < body_height && (y + height > 0.0 || tree.is_some()) && x - shift < snapshot.width as f32;
         if truncate && x + advance_px > last_x + shift && !matches!(shown, Shown::Inside) {
             if visible && glyphs_mark { glyph(frame, special, ox + x - shift, oy + y, metrics[0], default_id)?; }
             (hidden, cut) = (true, x);
@@ -364,7 +364,7 @@ pub(super) fn append_window(snapshot: &WindowSnapshot, frame: &mut FrameGlyphBuf
             Shown::Stretch(_) => {
                 if visible && advance_px > 0.0 {
                     frame.add_stretch(ox + x, oy + y, advance_px, height, color(snapshot.faces[index].background), id, false);
-                    stretch_edges(frame);
+                    if let Some(romacs_display_protocol::FrameGlyph::Stretch { tree: to, .. }) = frame.glyphs.last_mut() { *to = tree.as_ref().map(|t| Box::new(crate::tree::connector(t))); } stretch_edges(frame);
                 }
                 advance_px.clamp(0.0, metrics[0].2)
             }
@@ -819,9 +819,9 @@ fn realize_face(face: &Face, default: Option<&Face>, id: FaceId, text: &str, fra
     let line = |line: Option<romacs_layout_input::Line>| line.map_or((0, None), |l| (l.style, l.color.map(color)));
     let ((underline, underline_color), (strike, strike_color), (overline, overline_color)) =
         (line(face.decor.underline), line(face.decor.strike), line(face.decor.overline));
-    // Icons are bound from the resolver's one answer for them, not
-    // resolved through the face's fallback on every layout.
-    let plain: std::borrow::Cow<str> = if text.chars().any(is_icon) { text.chars().filter(|&c| !is_icon(c)).collect::<String>().into() } else { text.into() };
+    // Icons and the ellipsis are bound apart (`faces::bound_apart`).
+    let apart = crate::faces::bound_apart;
+    let plain: std::borrow::Cow<str> = if text.chars().any(apart) { text.chars().filter(|&c| !apart(c)).collect::<String>().into() } else { text.into() };
     let mut failure = None;
     let (request, published) = 'found: {
         let mut tried: Vec<&str> = vec![];
@@ -864,11 +864,9 @@ fn realize_face(face: &Face, default: Option<&Face>, id: FaceId, text: &str, fra
         (published.font_ascent, published.font_descent) = (ascent_px.round() as i32, descent_px.round() as i32);
     }
     let font = &frame.fonts[&published.primary];
-    let height = (font.ascent_px + font.descent_px).ceil();
-    let space = font.space_advance_px;
-    let per_glyph = font.glyph_advance.cell_advance_px().is_none();
+    let (ascent, height) = (font.ascent_px, (font.ascent_px + font.descent_px).ceil());
+    let (space, per_glyph) = (font.space_advance_px, font.glyph_advance.cell_advance_px().is_none());
     let mut cell = font.glyph_advance.cell_advance_px().unwrap_or(space);
-    let ascent = font.ascent_px;
     if !cell.is_finite() || cell <= 0.0 {
         warn_once(format!("font {:?} has no positive nominal advance", font.family));
         cell = if space.is_finite() && space > 0.0 { space } else { (pixel_size / 2.0).round().max(1.0) };
@@ -891,6 +889,7 @@ fn realize_face(face: &Face, default: Option<&Face>, id: FaceId, text: &str, fra
             }
         }
     }
+    if text.contains(crate::faces::ELLIPSIS) && !crate::faces::bind_ellipsis(frame, id, &request, cell, resolver) { unresolved.push(crate::faces::ELLIPSIS); }
     // A box's edges outside the text grow the face's row by their width
     // above and below (produce_glyphs: `it->ascent += thick').
     let thick = face.decor.boxed.map_or(0.0, |b| f32::from(b.horizontal.max(0)));
@@ -910,7 +909,7 @@ fn realize_face(face: &Face, default: Option<&Face>, id: FaceId, text: &str, fra
 fn font_rise(frame: &FrameGlyphBuffer, id: FaceId, ch: char, face: (f32, f32)) -> (f32, f32) {
     if ch.is_ascii() { return face; }
     let font = frame.char_fonts.get(&id).and_then(|chars| chars.get(&ch)).and_then(|glyph| frame.fonts.get(&glyph.resolved_font_id));
-    font.map_or(face, |font| { let ascent = font.ascent_px.round(); (ascent, ascent + font.descent_px.round()) })
+    font.filter(|f| f.family != romacs_icon_font::FAMILY).map_or(face, |font| { let ascent = font.ascent_px.round(); (ascent, ascent + font.descent_px.round()) })
 }
 
 /// The ascent and height a character adds to its row, shown as SHOWN at

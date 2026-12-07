@@ -42,7 +42,7 @@ counts stay whole."
     (dolist (width '(24 50 80))
       (let ((line (romacs-progress-view--line 'restore (list :status 'failed :name name :error name) width)))
         (should (<= (string-width line) width))
-        (should (string-match-p "»  x" line))))))
+        (should (string-match-p "…  x" line))))))
 
 (ert-deftest romacs-progress-view-follows-the-progress-state ()
   "A running step the launch screen shows moves to the card once the

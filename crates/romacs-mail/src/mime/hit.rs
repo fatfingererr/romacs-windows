@@ -193,7 +193,7 @@ pub fn quoted(line: &str) -> bool {
     line.starts_with('>') || line.starts_with('|')
 }
 
-/// `line` cut to `SNIPPET_CHARS` around its first span, `»` where cut.
+/// `line` cut to `SNIPPET_CHARS` around its first span, `…` where cut.
 fn clip(line: &str, spans: &[(usize, usize)]) -> Hit {
     let chars: Vec<char> = line.chars().collect();
     if chars.len() <= SNIPPET_CHARS {
@@ -207,10 +207,10 @@ fn clip(line: &str, spans: &[(usize, usize)]) -> Hit {
     }
     let end = (start + SNIPPET_CHARS).min(chars.len());
     let pre = usize::from(start > 0);
-    let mut snippet: String = if start > 0 { "»".into() } else { String::new() };
+    let mut snippet: String = if start > 0 { "…".into() } else { String::new() };
     snippet.extend(&chars[start..end]);
     if end < chars.len() {
-        snippet.push('»');
+        snippet.push('…');
     }
     let spans = spans
         .iter()
@@ -299,7 +299,7 @@ mod tests {
     fn long_lines_clip_around_the_hit() {
         let line = format!("{} needle {}", "word ".repeat(60), "tail ".repeat(60));
         let hit = find(&line, &Needles::new(&["needle"], Mode::Words)).unwrap();
-        assert!(hit.snippet.starts_with('»') && hit.snippet.ends_with('»'));
+        assert!(hit.snippet.starts_with('…') && hit.snippet.ends_with('…'));
         let (s, e) = hit.spans[0];
         let chars: Vec<char> = hit.snippet.chars().collect();
         assert_eq!(chars[s..e].iter().collect::<String>(), "needle");

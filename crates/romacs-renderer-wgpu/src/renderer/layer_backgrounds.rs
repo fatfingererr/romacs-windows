@@ -6,13 +6,117 @@
 // Option typing, so the literal-unwrap lint is allowed module-wide.
 #![allow(clippy::unnecessary_literal_unwrap)]
 
+use std::collections::HashMap;
+
 use romacs_display_protocol::FrameFaceMap;
-use romacs_display_protocol::frame_glyphs::{FrameGlyph, MaterializedFaceData};
-use romacs_display_protocol::types::{Color, FaceId};
+use romacs_display_protocol::frame_glyphs::{FrameGlyph, FrameGlyphBuffer, MaterializedFaceData};
+use romacs_display_protocol::types::{Color, DisplayWindowId, FaceId, Rect};
 
 use super::super::vertex::{RectVertex, RoundedRectVertex};
 use super::WgpuRenderer;
 use super::frame_pass::{BoxSpan, BoxSpanSet, FrameParams, FramePassCtx, collect_frame_box_spans};
+
+/// True when `face_id` draws a visible box (sharp or rounded), whose background
+/// must stay tight to its border rather than flattening to the row's band.
+fn face_is_boxed(faces: &FrameFaceMap, face_id: FaceId) -> bool {
+    faces.get(&face_id).is_some_and(|face| {
+        !matches!(face.box_type, romacs_display_protocol::face::BoxType::None)
+            && (face.box_line_width.is_visible()
+                || face.box_vertical_line_width.is_some_and(romacs_display_protocol::BoxLineWidth::is_visible))
+    })
+}
+
+type BgKey = (i64, [u32; 4]);
+type CharBandKey = (i64, u32, [u32; 4]);
+type RowBandEntry = (u32, f32, f32, bool);
+
+/// Vertical background bands `(top, bottom)` for non-chrome, non-boxed rows
+/// whose glyphs share a background color across different font heights (e.g.
+/// CJK fallback + ASCII on a selected row), keeping highlight bands flush.
+pub(super) struct RowBgBands {
+    chars: HashMap<CharBandKey, (f32, f32)>,
+    stretches: HashMap<BgKey, Vec<(f32, f32)>>,
+}
+
+impl RowBgBands {
+    fn color_key(bg: Color) -> [u32; 4] {
+        [bg.r.to_bits(), bg.g.to_bits(), bg.b.to_bits(), bg.a.to_bits()]
+    }
+
+    pub(super) fn collect(frame: &FrameGlyphBuffer, faces: &FrameFaceMap) -> Self {
+        let mut by_bg: HashMap<BgKey, Vec<RowBandEntry>> = HashMap::new();
+        for glyph in &frame.glyphs {
+            let FrameGlyph::Char { window_id, y, height, baseline, face_id, row_role, .. } = glyph else { continue };
+            if row_role.is_chrome() || face_is_boxed(faces, *face_id) { continue; }
+            let bg = frame.resolved_face(*face_id).bg;
+            if bg.a <= f32::EPSILON { continue; }
+            let (base, bottom) = (baseline.to_bits(), *y + *height);
+            let rows = by_bg.entry((window_id.get(), Self::color_key(bg))).or_default();
+            if let Some((_, top, bot, mixed)) = rows.iter_mut().find(|r| r.0 == base) {
+                if (*y - *top).abs() > 0.25 || (bottom - *bot).abs() > 0.25 { *mixed = true; }
+                (*top, *bot) = (top.min(*y), bot.max(bottom));
+            } else {
+                rows.push((base, *y, bottom, false));
+            }
+        }
+        for glyph in &frame.glyphs {
+            let FrameGlyph::Stretch { window_id, y, height, face_id, row_role, .. } = glyph else { continue };
+            if row_role.is_chrome() || face_is_boxed(faces, *face_id) { continue; }
+            let bg = frame.resolved_face(*face_id).bg;
+            if bg.a <= f32::EPSILON { continue; }
+            let bottom = *y + *height;
+            if let Some(rows) = by_bg.get_mut(&(window_id.get(), Self::color_key(bg)))
+                && let Some((_, top, bot, mixed)) = rows.iter_mut().find(|r| r.1 < bottom && *y < r.2)
+                && ((*y - *top).abs() > 0.25 || (bottom - *bot).abs() > 0.25)
+            {
+                *mixed = true;
+                (*top, *bot) = (top.min(*y), bot.max(bottom));
+            }
+        }
+        let mut chars = HashMap::new();
+        let mut stretches: HashMap<BgKey, Vec<(f32, f32)>> = HashMap::new();
+        for ((wid, bg), rows) in by_bg {
+            for (base, top, bot, mixed) in rows {
+                if mixed {
+                    chars.insert((wid, base, bg), (top, bot));
+                    stretches.entry((wid, bg)).or_default().push((top, bot));
+                }
+            }
+        }
+        Self { chars, stretches }
+    }
+
+    pub(super) fn char_span(
+        &self,
+        window_id: DisplayWindowId,
+        face_id: FaceId,
+        faces: &FrameFaceMap,
+        baseline: f32,
+        bg: Color,
+        y: f32,
+        height: f32,
+    ) -> (f32, f32) {
+        if self.chars.is_empty() || face_is_boxed(faces, face_id) { return (y, height); }
+        self.chars.get(&(window_id.get(), baseline.to_bits(), Self::color_key(bg)))
+            .map_or((y, height), |&(top, bot)| (top, bot - top))
+    }
+
+    pub(super) fn stretch_span(
+        &self,
+        window_id: DisplayWindowId,
+        face_id: FaceId,
+        faces: &FrameFaceMap,
+        bg: Color,
+        y: f32,
+        height: f32,
+    ) -> (f32, f32) {
+        if self.stretches.is_empty() || face_is_boxed(faces, face_id) { return (y, height); }
+        let bottom = y + height;
+        self.stretches.get(&(window_id.get(), Self::color_key(bg)))
+            .and_then(|bands| bands.iter().find(|&&(top, bot)| top <= y + 0.5 && bottom <= bot + 0.5 && bot - top > height))
+            .map_or((y, height), |&(top, bot)| (top, bot - top))
+    }
+}
 
 impl WgpuRenderer {
     /// Merge adjacent boxed glyphs into spans.
@@ -33,6 +137,7 @@ impl WgpuRenderer {
         let frame_glyphs = params.frame_glyphs;
         let faces = params.faces;
         let box_spans = &spans.spans;
+        let row_bands = RowBgBands::collect(frame_glyphs, faces);
         // --- Collect non-overlay backgrounds ---
         let mut non_overlay_rect_vertices: Vec<RectVertex> = Vec::new();
         let mut foreground_rect_vertices: Vec<RectVertex> = Vec::new();
@@ -52,24 +157,9 @@ impl WgpuRenderer {
         }
         // Non-overlay stretches (skip those inside a box span)
         for glyph in &frame_glyphs.glyphs {
-            if let FrameGlyph::Stretch {
-                x,
-                y,
-                width,
-                height,
-                bg,
-                face_id,
-                row_role,
-                clip_rect,
-                ..
-            } = glyph
-                && !row_role.is_chrome()
-            {
-                let paint = super::clip::FacePaint::new(
-                    *face_id,
-                    romacs_display_protocol::Rect::new(*x, *y, *width, *height),
-                    *clip_rect,
-                );
+            if let FrameGlyph::Stretch { window_id, x, y, width, height, bg, face_id, row_role, clip_rect, .. } = glyph && !row_role.is_chrome() {
+                let (by, bh) = row_bands.stretch_span(*window_id, *face_id, faces, *bg, *y, *height);
+                let paint = super::clip::FacePaint::new(*face_id, Rect::new(*x, by, *width, bh), *clip_rect);
                 let face_id = paint.face_id();
                 let effective_clip = paint.clip();
                 if Self::paint_has_rounded_box_span(
@@ -116,36 +206,15 @@ impl WgpuRenderer {
         // Non-overlay char backgrounds (skip boxed chars — they get rounded bg instead)
         let mut bg_face_cache: Option<(FaceId, MaterializedFaceData)> = None;
         for glyph in &frame_glyphs.glyphs {
-            if let FrameGlyph::Char {
-                x,
-                y,
-                width,
-                height,
-                face_id,
-                row_role,
-                clip_rect,
-                ..
-            } = glyph
-                && !row_role.is_chrome()
-            {
-                let paint = super::clip::FacePaint::new(
-                    *face_id,
-                    romacs_display_protocol::Rect::new(*x, *y, *width, *height),
-                    *clip_rect,
-                );
+            if let FrameGlyph::Char { window_id, x, y, baseline, width, height, face_id, row_role, clip_rect, .. } = glyph && !row_role.is_chrome() {
+                let rf = match bg_face_cache {
+                    Some((id, ref data)) if id == *face_id => *data,
+                    _ => { let data = frame_glyphs.resolved_face(*face_id); bg_face_cache = Some((*face_id, data)); data }
+                };
+                let (by, bh) = row_bands.char_span(*window_id, *face_id, faces, *baseline, rf.bg, *y, *height);
+                let paint = super::clip::FacePaint::new(*face_id, Rect::new(*x, by, *width, bh), *clip_rect);
                 let face_id = paint.face_id();
                 let effective_clip = paint.clip();
-                // The per-glyph background used to be inlined as
-                // `Some(face.background)` by materialization, so resolving
-                // it from the face reproduces that value exactly.
-                let rf = match bg_face_cache {
-                    Some((id, ref data)) if id == face_id => *data,
-                    _ => {
-                        let data = frame_glyphs.resolved_face(face_id);
-                        bg_face_cache = Some((face_id, data));
-                        data
-                    }
-                };
                 let bg: Option<Color> = Some(rf.bg);
                 let face = faces.get(&face_id);
                 let has_gradient = face
@@ -481,7 +550,7 @@ impl WgpuRenderer {
             });
             pass.set_pipeline(&self.pipelines.background_rect);
             pass.set_vertex_buffer(0, upload.buffer_slice());
-            pass.draw(0..vertices.len() as u32, 0..1);
+            pass.draw(0..u32::try_from(vertices.len()).unwrap_or(u32::MAX), 0..1);
         }
     }
 
@@ -514,7 +583,7 @@ impl WgpuRenderer {
                 &self.pipelines.background_rounded_rect
             });
             pass.set_vertex_buffer(0, upload.buffer_slice());
-            pass.draw(0..vertices.len() as u32, 0..1);
+            pass.draw(0..u32::try_from(vertices.len()).unwrap_or(u32::MAX), 0..1);
         }
     }
 
@@ -599,5 +668,59 @@ impl WgpuRenderer {
             }
             self.draw_background_rounded_rects(render_pass, &overlay_box_fill, opacity);
         }
+    }
+}
+
+#[cfg(test)]
+mod row_bg_band_tests {
+    use super::*;
+    use romacs_display_protocol::frame_glyphs::GlyphRowRole;
+
+    #[test]
+    fn mixed_height_row_flattens_shared_highlight_band_only() {
+        let mut frame = FrameGlyphBuffer::new();
+        let hl = Color::rgb(0.2, 0.15, 0.05);
+        let match_bg = Color::rgb(0.5, 0.35, 0.1);
+        frame.set_face_with_font(FaceId::new(1), Color::WHITE, Some(hl), "Iosevka", 400, false, 22.0, 0, None, 0, None, 0, None, false);
+        frame.set_face_with_font(FaceId::new(2), Color::WHITE, Some(match_bg), "Iosevka", 400, false, 22.0, 0, None, 0, None, 0, None, false);
+        let wid = DisplayWindowId::new(1);
+        frame.set_draw_context(wid, GlyphRowRole::Text, None);
+        let edges = romacs_display_protocol::BoxVerticalEdges::Both;
+        // Short ASCII char (25px) and tall CJK char (28px) on baseline 21.0 sharing hl bg, plus different match bg.
+        frame.add_char_on_row('a', (0.0, 3.0, 0), (10.0, 25.0, 18.0), FaceId::new(1), edges);
+        frame.add_char_on_row('田', (10.0, 0.0, 0), (20.0, 28.0, 21.0), FaceId::new(1), edges);
+        frame.add_char_on_row('b', (30.0, 3.0, 0), (10.0, 25.0, 18.0), FaceId::new(2), edges);
+        let bands = RowBgBands::collect(&frame, &frame.faces);
+        assert_eq!(bands.char_span(wid, FaceId::new(1), &frame.faces, 21.0, hl, 3.0, 25.0), (0.0, 28.0));
+        assert_eq!(bands.stretch_span(wid, FaceId::new(1), &frame.faces, hl, 3.0, 25.0), (0.0, 28.0));
+        assert_eq!(bands.char_span(wid, FaceId::new(2), &frame.faces, 21.0, match_bg, 3.0, 25.0), (3.0, 25.0));
+
+        // A highlighted tab stretch followed by a single taller CJK glyph flattens too,
+        // while a square-boxed tab stretch stays tight to its box bounds.
+        let mut tab_frame = FrameGlyphBuffer::new();
+        tab_frame.set_face_with_font(FaceId::new(1), Color::WHITE, Some(hl), "Iosevka", 400, false, 22.0, 0, None, 0, None, 0, None, false);
+        tab_frame.set_face_with_font(FaceId::new(3), Color::WHITE, Some(hl), "Iosevka", 400, false, 22.0, 0, None, 0, None, 0, None, false);
+        let boxed = tab_frame.faces.get_mut(&FaceId::new(3)).expect("face 3");
+        boxed.box_type = romacs_display_protocol::face::BoxType::Line;
+        boxed.box_line_width = 1.into();
+        tab_frame.set_draw_context(wid, GlyphRowRole::Text, None);
+        tab_frame.add_stretch(0.0, 3.0, 40.0, 25.0, hl, FaceId::new(1), false);
+        tab_frame.add_stretch(40.0, 3.0, 40.0, 25.0, hl, FaceId::new(3), false);
+        tab_frame.add_char_on_row('田', (80.0, 0.0, 0), (20.0, 28.0, 21.0), FaceId::new(1), edges);
+        let tab_bands = RowBgBands::collect(&tab_frame, &tab_frame.faces);
+        assert_eq!(tab_bands.stretch_span(wid, FaceId::new(1), &tab_frame.faces, hl, 3.0, 25.0), (0.0, 28.0));
+        assert_eq!(tab_bands.stretch_span(wid, FaceId::new(3), &tab_frame.faces, hl, 3.0, 25.0), (3.0, 25.0));
+        // Even if only a square-boxed stretch accompanies a taller char, it does not trigger mixing.
+        let mut box_only = FrameGlyphBuffer::new();
+        box_only.set_face_with_font(FaceId::new(1), Color::WHITE, Some(hl), "Iosevka", 400, false, 22.0, 0, None, 0, None, 0, None, false);
+        box_only.set_face_with_font(FaceId::new(3), Color::WHITE, Some(hl), "Iosevka", 400, false, 22.0, 0, None, 0, None, 0, None, false);
+        let boxed = box_only.faces.get_mut(&FaceId::new(3)).expect("face 3");
+        boxed.box_type = romacs_display_protocol::face::BoxType::Line;
+        boxed.box_line_width = 1.into();
+        box_only.set_draw_context(wid, GlyphRowRole::Text, None);
+        box_only.add_stretch(0.0, 3.0, 40.0, 25.0, hl, FaceId::new(3), false);
+        box_only.add_char_on_row('田', (40.0, 0.0, 0), (20.0, 28.0, 21.0), FaceId::new(1), edges);
+        let box_bands = RowBgBands::collect(&box_only, &box_only.faces);
+        assert_eq!(box_bands.stretch_span(wid, FaceId::new(3), &box_only.faces, hl, 3.0, 25.0), (3.0, 25.0));
     }
 }

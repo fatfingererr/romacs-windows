@@ -254,7 +254,7 @@ pub(crate) mod tests {
         let shown = crate::prim::window_shown_elements(&mut vm, window, 1, 20001);
         // Each character delivered, plain ones in runs.
         let characters = |elements: Vec<crate::prim::Shown>| elements.iter().map(|e| match e.kind { crate::prim::ShownKind::Run { len, .. } => len, _ => 1 }).sum::<usize>();
-        assert_eq!(shown.map(|(elements, _)| characters(elements)).ok(), Some(20000));
+        assert_eq!(shown.map(|(elements, ..)| characters(elements)).ok(), Some(20000));
         assert!(vm.mutator.quit.due(), "redisplay took the quit");
         assert!(!crate::host::inspect_pending(), "redisplay left the inspection unanswered");
         vm.mutator.native_quit = true;

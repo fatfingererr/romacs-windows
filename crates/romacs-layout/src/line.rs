@@ -7,7 +7,7 @@
 use crate::faces::{Faces, Realized, Shows, Table};
 use crate::faces::Fonts;
 use romacs_layout_input::cluster::{cluster_end, is_composition_joiner};
-use romacs_layout_input::{FaceRun, InlineImage, LineNumbers, Slice, Stretch, StretchWidth, TextView, WindowSnapshot};
+use romacs_layout_input::{FaceRun, InlineImage, LineNumbers, Slice, Stretch, TextView, WindowSnapshot};
 use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
@@ -31,7 +31,7 @@ pub(crate) struct LineText {
     pub(crate) faces: Box<[Rc<Realized>]>,
     /// The bytes of raw-byte characters.
     pub(crate) raw: Box<[usize]>,
-    pub(crate) stretches: Box<[(usize, StretchWidth)]>,
+    pub(crate) stretches: Box<[Stretch]>,
     /// Each with its byte counted from the line's start.
     pub(crate) images: Box<[InlineImage]>,
     pub(crate) flips: Box<[usize]>,
@@ -80,9 +80,9 @@ impl LineText {
         !self.raw.is_empty() && self.raw.binary_search(&byte).is_ok()
     }
 
-    pub(crate) fn stretch_at(&self, byte: usize) -> Option<StretchWidth> {
+    pub(crate) fn stretch_at(&self, byte: usize) -> Option<Stretch> {
         if self.stretches.is_empty() { return None; }
-        self.stretches.binary_search_by_key(&byte, |s| s.0).ok().map(|i| self.stretches[i].1)
+        self.stretches.binary_search_by_key(&byte, |s| s.byte).ok().map(|i| self.stretches[i])
     }
 
     pub(crate) fn image_at(&self, byte: usize) -> Option<InlineImage> {
@@ -102,7 +102,7 @@ impl LineText {
             + self.faces.len() * (std::mem::size_of::<usize>() + std::mem::size_of::<Shows>())
             + self.shows.iter().map(|shows| shows.wide.len() * 4).sum::<usize>()
             + (self.raw.len() + self.flips.len()) * std::mem::size_of::<usize>()
-            + self.stretches.len() * std::mem::size_of::<(usize, StretchWidth)>() + self.images.len() * std::mem::size_of::<InlineImage>()
+            + self.stretches.len() * std::mem::size_of::<Stretch>() + self.images.len() * std::mem::size_of::<InlineImage>()
     }
 }
 
@@ -119,7 +119,7 @@ pub(crate) struct LineView {
     /// Each table index's slot plus one, 0 for none: `indexes` inverted.
     slot_of: Vec<u16>,
     pub(crate) raw: Vec<usize>,
-    pub(crate) stretches: Vec<(usize, StretchWidth)>,
+    pub(crate) stretches: Vec<Stretch>,
     pub(crate) images: Vec<InlineImage>,
     pub(crate) flips: Vec<usize>,
     pub(crate) labels: Vec<(usize, u16)>,
@@ -202,7 +202,7 @@ impl LineView {
         for run in &scratch.runs { self.push_run(run, reach, has_newline, table, kept.faces, kept.fonts)?; }
         scratch.stretches.clear();
         text_view.stretches(start..end, &mut scratch.stretches);
-        self.stretches.extend(scratch.stretches.iter().map(|s| (s.byte - start, s.width)));
+        self.stretches.extend(scratch.stretches.iter().map(|s| Stretch { byte: s.byte - start, ..*s }));
         scratch.images.clear();
         text_view.images(start..end, &mut scratch.images);
         self.images.extend(scratch.images.iter().map(|i| InlineImage { byte: i.byte - start, ..*i }));
@@ -240,7 +240,7 @@ impl LineView {
         for face in &self.faces { hasher.write_usize(Rc::as_ptr(face) as usize); }
         (self.extend, self.newline, self.raw.len(), self.stretches.len(), self.images.len(), self.flips.len()).hash(&mut hasher);
         for byte in self.raw.iter().chain(&self.flips) { hasher.write_usize(*byte); }
-        for (byte, _) in &self.stretches { hasher.write_usize(*byte); }
+        for stretch in &self.stretches { hasher.write_usize(stretch.byte); }
         self.labels.hash(&mut hasher);
         for image in &self.images { hasher.write_usize(image.byte); }
         hasher.finish()
@@ -396,7 +396,7 @@ impl<'a> Lines<'a> {
         }
         let relative = |byte: usize| byte - start;
         while let Some(&byte) = text.raw.get(self.raw).filter(|&&byte| (byte as usize) < end) { view.raw.push(relative(byte as usize)); self.raw += 1; }
-        while let Some(stretch) = snapshot.stretches.get(self.stretch).filter(|s| s.byte < end) { view.stretches.push((relative(stretch.byte), stretch.width)); self.stretch += 1; }
+        while let Some(stretch) = snapshot.stretches.get(self.stretch).filter(|s| s.byte < end) { view.stretches.push(Stretch { byte: relative(stretch.byte), ..*stretch }); self.stretch += 1; }
         while let Some(image) = snapshot.images.get(self.image).filter(|i| i.byte < end) { view.images.push(InlineImage { byte: image.byte - start, ..*image }); self.image += 1; }
         while let Some(&byte) = snapshot.wrap_flips.get(self.flip).filter(|&&byte| (byte as usize) < end) { view.flips.push(relative(byte as usize)); self.flip += 1; }
         // xdisp.c extend_face_to_end_of_line: the newline's entry; the row
