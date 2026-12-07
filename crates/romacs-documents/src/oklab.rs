@@ -40,13 +40,16 @@ impl Inverter {
             return [grey[usize::from(r)]; 3];
         }
         let ((r, tr), (g, tg), (b, tb)) = (place[usize::from(r)], place[usize::from(g)], place[usize::from(b)]);
-        let row = |i: usize, j: usize| {
-            let at = ((r + i) * LATTICE + g + j) * LATTICE + b;
-            let point = |n: usize| lattice[n].map(|v| u32::from(v) << 8);
-            mix(point(at), point(at + 1), tb)
-        };
-        let plane = |i| mix(row(i, 0), row(i, 1), tg);
-        mix(plane(0), plane(1), tr).map(|v| u8::try_from((v + 128) >> 8).unwrap_or(u8::MAX))
+        let at = (r * LATTICE + g) * LATTICE + b;
+        let corners = [0, LATTICE, LATTICE * LATTICE, LATTICE * LATTICE + LATTICE]
+            .map(|offset| [lattice[at + offset], lattice[at + offset + 1]]);
+        std::array::from_fn(|c| {
+            let along_b = corners.map(|[low, high]| u32::from(low[c]) * (256 - tb) + u32::from(high[c]) * tb);
+            let along_g = [(along_b[0], along_b[1]), (along_b[2], along_b[3])]
+                .map(|(low, high)| (low * (256 - tg) + high * tg) >> 8);
+            let value = (along_g[0] * (256 - tr) + along_g[1] * tr) >> 8;
+            u8::try_from((value + 128) >> 8).unwrap_or(u8::MAX)
+        })
     }
 }
 
@@ -86,11 +89,6 @@ fn place(points: &[u8; LATTICE], v: u32) -> (usize, u32) {
     let cell = points[1..LATTICE - 1].iter().take_while(|&&p| u32::from(p) <= v).count();
     let (low, high) = (u32::from(points[cell]), u32::from(points[cell + 1]));
     (cell, (v - low) * 256 / (high - low))
-}
-
-/// `a` to `b` by `t` 256ths, each channel in 256ths of a byte level.
-fn mix(a: [u32; 3], b: [u32; 3], t: u32) -> [u32; 3] {
-    std::array::from_fn(|c| (a[c] * (256 - t) + b[c] * t) >> 8)
 }
 
 /// `rgb` with its `OKLab` lightness inverted, its hue kept.
