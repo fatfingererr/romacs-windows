@@ -81,41 +81,54 @@ class Watch:
     processes: the descendants of its harness, kept by pid and start time
     (Chromium leaves its session and rewrites its environment, so neither
     its group nor its marker finds it), and the marked ones whose HOME,
-    TMPDIR or D-Bus is not the session's."""
+    TMPDIR or D-Bus is not the session's.  A pid counts as the session's
+    only while its start time is the one it was seen with, so a reused pid
+    is never signalled; `scan' and `alive' hold a lock, as the sampler
+    runs beside them."""
 
     def __init__(self, marker, directory, harness_pid):
         self.marker, self.directory, self.harness_pid = marker, str(directory), harness_pid
+        self.harness_started = (stat(harness_pid) or (None, None))[1]
         self.peak, self.seen, self.violations, self.tree = load(), set(), set(), {}
+        self.lock = threading.Lock()
         self.done = threading.Event()
         self.thread = threading.Thread(target=self.sample, daemon=True)
         self.thread.start()
 
+    def mine(self, live):
+        """The pids in LIVE that are the session's: tracked ones with the
+        start time they were seen with, and the harness while it is the
+        process it was."""
+        pids = {pid for pid, started in self.tree.items() if live.get(pid, (None, None))[1] == started}
+        if live.get(self.harness_pid, (None, None))[1] == self.harness_started:
+            pids.add(self.harness_pid)
+        return pids
+
     def scan(self):
-        self.peak = max(self.peak, load())
-        live = processes()
-        roots = {self.harness_pid, *self.tree, *marked(self.marker)}
-        for pid, (parent, started) in live.items():
-            if pid in roots or parent in roots or parent in self.tree:
-                if pid != self.harness_pid:
-                    self.tree.setdefault(pid, started)
-        changed = True
-        while changed:  # grandchildren found in this pass
-            changed = False
-            for pid, (parent, started) in live.items():
-                if parent in self.tree and pid not in self.tree:
-                    self.tree[pid], changed = started, True
-        for pid in marked(self.marker):
-            if pid == self.harness_pid:
-                continue
-            env = environ(pid)
-            if env is None:  # gone since it was found
-                continue
-            self.seen.add(comm(pid))
-            private = (env.get('HOME', '').startswith(self.directory) and env.get('TMPDIR', '').startswith(self.directory)
-                       and env.get('DBUS_SESSION_BUS_ADDRESS') == 'unix:path=/nonexistent')
-            if not private:
-                self.violations.add(f'{comm(pid)} HOME={env.get("HOME")} TMPDIR={env.get("TMPDIR")}')
-        self.seen |= {comm(pid) for pid in self.tree if stat(pid)}
+        with self.lock:
+            self.peak = max(self.peak, load())
+            live = processes()
+            for pid in marked(self.marker):
+                if pid in live and pid != self.harness_pid:
+                    self.tree[pid] = live[pid][1]
+            roots = self.mine(live)
+            changed = True
+            while changed:  # children, grandchildren...
+                changed = False
+                for pid, (parent, started) in live.items():
+                    if parent in roots and pid not in roots:
+                        self.tree[pid] = started
+                        roots.add(pid)
+                        changed = True
+            for pid in marked(self.marker):
+                if pid == self.harness_pid or (env := environ(pid)) is None:  # gone since it was found
+                    continue
+                private = (env.get('HOME', '').startswith(self.directory)
+                           and env.get('TMPDIR', '').startswith(self.directory)
+                           and env.get('DBUS_SESSION_BUS_ADDRESS') == 'unix:path=/nonexistent')
+                if not private:
+                    self.violations.add(f'{comm(pid)} HOME={env.get("HOME")} TMPDIR={env.get("TMPDIR")}')
+            self.seen |= {comm(pid) for pid in self.mine(live) - {self.harness_pid}}
 
     def sample(self):
         while True:
@@ -124,10 +137,9 @@ class Watch:
                 return
 
     def alive(self):
-        """The session's processes still running: marked, or descendants
-        with the start time they were seen with."""
-        tree = [pid for pid, started in self.tree.items() if (known := stat(pid)) and known[1] == started]
-        return sorted(set(tree) | set(marked(self.marker)) - {self.harness_pid})
+        """The session's processes still running, the harness aside."""
+        with self.lock:
+            return sorted(self.mine(processes()) - {self.harness_pid})
 
     def stop(self):
         self.done.set()
@@ -136,15 +148,18 @@ class Watch:
 
 
 def end_group(process, watch):
-    """End the session's processes: TERM its group and every process of
-    it, give them GRACE seconds to close their browsers, then KILL what
-    is left wherever it moved.  The pids still alive after that."""
-    watch.scan()
+    """End the session's processes: TERM its group (while its leader is
+    not reaped, so its pid is still its own) and every process of it, give
+    them GRACE seconds to close their browsers, then KILL what is left
+    wherever it moved, scanning again first for what each step's wait let
+    start.  The pids still alive after that."""
     for sig, wait in ((signal.SIGTERM, GRACE), (signal.SIGKILL, 2)):
-        try:
-            os.killpg(process.pid, sig)
-        except ProcessLookupError:
-            pass
+        watch.scan()
+        if process.poll() is None:
+            try:
+                os.killpg(process.pid, sig)
+            except ProcessLookupError:
+                pass
         for pid in watch.alive():
             try:
                 os.kill(pid, sig)
@@ -196,9 +211,9 @@ def run(arm, model, task, server, fixtures, settings, stream):
                 except subprocess.TimeoutExpired:
                     timed_out = True
                 wall = time.time() - started
-                leftovers = end_group(process, watch)
             finally:
                 peak = watch.stop()
+                leftovers = end_group(process, watch)
         figures = transcript.parse(stream.read_text(errors='replace').splitlines())
         events = server.take()
         problem = arm.offered_problem(figures.pop('offered'))
@@ -214,7 +229,8 @@ def run(arm, model, task, server, fixtures, settings, stream):
 
 # Names of what a browser or its MCP server leaves behind when not ended
 # cleanly: in /tmp, in ~/.cache and as downloads.
-LEAK_PATTERNS = ('chrom', 'playwright', 'puppeteer', 'devtools', 'agentbench', 'scoped_dir', 'cef')
+LEAK_PATTERNS = ('chrom', 'playwright', 'puppeteer', 'devtools', 'agentbench', 'scoped_dir', 'cef',
+                 'url_fetcher')
 
 
 def snapshot():

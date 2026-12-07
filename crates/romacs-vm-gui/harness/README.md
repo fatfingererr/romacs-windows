@@ -729,7 +729,9 @@ them.  Every page has a 1280x800 viewport, measured once at start.
   else).  Its `browser_*` tools; every other tool the endpoint lists is
   denied.  Each session starts on a new browser profile (checked once at
   start: a stored value must not survive), and the browser ends after it.
-* playwright: `@playwright/mcp` 0.0.86, `--headless --isolated`.
+* playwright: `@playwright/mcp` 0.0.86, `--headless --isolated --codegen
+  none` (by default each action's answer carries the TypeScript code that
+  repeats it, tokens the other arms do not spend).
 * chrome-devtools: `chrome-devtools-mcp` 1.15.0, `--headless --isolated`,
   its memory, performance, network and emulation categories off, usage
   statistics and CrUX lookups off.
@@ -742,13 +744,16 @@ Isolation: each session runs in a new directory under
 `~/.cache/romacs-agentbench/s/`, holding a copy of the fixtures, and its
 MCP server runs with HOME, XDG and TMPDIR there and no D-Bus.  Every
 process a session starts carries a marker in its environment; a sampler
-records any whose HOME is not the session's, and after the session its
-process group gets TERM, then five seconds later KILL, as does every
-marked process left wherever it moved.  A violation, a process left, or a
+records any whose HOME is not the session's and every descendant of the
+session (by pid and start time: Chromium leaves the session's group and
+rewrites its environment).  After the session, its process group (while
+its leader is not reaped) and each of those processes get TERM, then five
+seconds later KILL; a pid whose start time changed was reused and is left
+alone.  A violation, a process left, or a
 new Chromium, Playwright or download entry in /tmp, ~/.cache or
 ~/Downloads stops or fails the run.  The private Romacs gets a TMPDIR
 there too, short enough that its browser helper keeps it (Romacs gives the
-helper `/tmp` for one too long for Chromium's socket).  Claude itself keeps
+helper `/tmp` for one longer than 62 bytes; the arm refuses to start then).  Claude itself keeps
 the user's environment, for its login.
 
 A task set is a directory with `tasks.json` and `fixtures/`;
@@ -789,7 +794,8 @@ python3 -B -m unittest crates/romacs-vm-gui/harness/agentbench/test_agentbench.p
 and `<!-- agentbench-wins-end -->` and the full table between the
 `agentbench-full` markers below, and refuses a run that is partial
 (`--only`, `--limit`, fewer than three arms or 3 runs), not on the held-out
-set, from a dirty task or Lisp tree, stopped, or with a harness error, an
+set, from a dirty task or Lisp tree, from a Romacs binary built from
+another commit than its Lisp (the table header shows the mismatch), stopped, or with a harness error, an
 isolation violation, a process left or a leak.  A run waits up to 10
 minutes for the load before each session, then stops; it does not resume.
 
@@ -797,7 +803,7 @@ Known biases:
 
 * The Romacs arm runs the launcher's binary on the Lisp tree given, which
   may be newer than the build: the results name both commits, and their
-  directory the Lisp one.
+  directory the Lisp one.  Only a run where they match is published.
 * Tool schemas are resent every turn: input tokens measure their size as
   well as the pages read (the tables show each arm's).
 * Cost is Claude Code's estimate at API prices and depends on the prompt

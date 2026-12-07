@@ -95,6 +95,10 @@ def header(data):
         lines.append(f'* {NAMES.get(arm, arm)}: {what}; {info.get("tool_count")} tools, '
                      f'{info.get("schema_bytes")} bytes of tool schemas, viewport {info.get("viewport")}; '
                      f'escape hatches {", ".join(info.get("escape_tools", [])) or "none"}')
+    romacs = meta['arms'].get('romacs')
+    if romacs and romacs.get('binary_commit') != romacs.get('lisp_commit'):
+        lines += ['', f'**Mismatch: the Romacs binary is {str(romacs.get("binary_commit"))[:12]}, its Lisp '
+                      f'{str(romacs.get("lisp_commit"))[:12]}.**']
     if meta.get('aborted'):
         lines += ['', f'Stopped: {meta["aborted"]}']
     return lines

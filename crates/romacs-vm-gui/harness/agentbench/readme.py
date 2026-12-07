@@ -8,8 +8,9 @@ README by default).  A block no file has is printed instead.
 
 It refuses a run that is not whole and clean: --only or --limit, fewer
 than the three arms or than 3 runs, another task set than the held-out
-one, a dirty task or Lisp tree, a stopped run, a harness error, a process
-outside its session's HOME, one left after its session, or a leak.
+one, a dirty task or Lisp tree, a Romacs binary built from another commit
+than its Lisp, a stopped run, a harness error, a process outside its
+session's HOME, one left after its session, or a leak.
 
 usage: readme.py RUN [FILE...]   RUN: a results.json or its directory
        readme.py RUN --print     both tables on standard output, what
@@ -46,8 +47,11 @@ def refusals(data):
         found.append(f'task set {meta.get("task_set")}, not the held-out one')
     if meta.get('tasks_dirty'):
         found.append('the task tree had uncommitted changes')
-    if meta['arms'].get('romacs', {}).get('lisp_dirty'):
+    romacs = meta['arms'].get('romacs', {})
+    if romacs.get('lisp_dirty'):
         found.append('the Lisp tree had uncommitted changes')
+    if romacs and romacs.get('binary_commit') != romacs.get('lisp_commit'):
+        found.append(f'the Romacs binary {romacs.get("binary_commit")} is not the Lisp commit {romacs.get("lisp_commit")}')
     if meta.get('aborted') or not meta.get('finished'):
         found.append(f'the run stopped: {meta.get("aborted", "unfinished")}')
     if meta.get('leaks'):

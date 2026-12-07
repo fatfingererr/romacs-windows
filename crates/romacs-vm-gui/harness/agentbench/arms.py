@@ -51,6 +51,8 @@ NOT_AUTOMATION = frozenset({
 MARKER = 'AGENTBENCH_SESSION'
 # Where sessions and start-time probes run: short, as Chromium's socket
 # paths under TMPDIR must fit 108 bytes.
+# The longest TMPDIR Romacs gives its browser helper (browser_start.rs).
+TMPDIR_MAX = 62
 SESSIONS = Path(os.environ.get('ROMACS_AGENTBENCH_SESSIONS', '~/.cache/romacs-agentbench/s')).expanduser()
 VIEWPORT_JS = '() => [innerWidth, innerHeight]'
 
@@ -153,15 +155,17 @@ class NpmArm(Arm):
             raise RuntimeError(f'{self.package}: {installed} installed, {self.pin} pinned')
         SESSIONS.mkdir(parents=True, exist_ok=True)
         probe = Path(tempfile.mkdtemp(prefix='l', dir=SESSIONS))
-        (probe / 'home').mkdir()
-        env = {**headless_env(), **session_env(probe, 'listing')}
-        self.definitions, self.instructions = listing([self.program, *self.arguments(probe)], env)
-        with RomacsMcp([str(self.program), *self.arguments(probe)], env=env) as client:
-            self.viewport = self.measure(client, base_url)
+        try:
+            (probe / 'home').mkdir()
+            env = {**headless_env(), **session_env(probe, 'listing')}
+            self.definitions, self.instructions = listing([self.program, *self.arguments(probe)], env)
+            with RomacsMcp([str(self.program), *self.arguments(probe)], env=env) as client:
+                self.viewport = self.measure(client, base_url)
+            chromium = chromium_version(env)
+        finally:
+            shutil.rmtree(probe, ignore_errors=True)
         if self.viewport != list(VIEWPORT):
             raise RuntimeError(f'{self.name}: viewport {self.viewport}, not {list(VIEWPORT)}')
-        chromium = chromium_version(env)
-        shutil.rmtree(probe, ignore_errors=True)
         lock = prefix / 'package-lock.json'
         self.version = {'package': self.package, 'version': installed, 'chromium': chromium,
                         'lockfile_sha256': hashlib.sha256(lock.read_bytes()).hexdigest() if lock.exists() else None,
@@ -193,8 +197,9 @@ class Playwright(NpmArm):
         config = Path(directory) / 'playwright.json'
         config.write_text(json.dumps({'browser': {'contextOptions': {
             'viewport': {'width': VIEWPORT[0], 'height': VIEWPORT[1]}}}}))
+        # --codegen none: no Playwright code for each action in its answers.
         return ['--headless', '--isolated', '--executable-path', CHROMIUM, '--config', str(config),
-                '--output-dir', str(directory)]
+                '--output-dir', str(directory), '--codegen', 'none']
 
     def measure(self, client, base_url):
         client.tool('browser_navigate', {'url': base_url + '/'})
@@ -236,10 +241,14 @@ class Romacs(Arm):
         # (a longer one, too long for Chromium's socket, becomes /tmp).
         SESSIONS.mkdir(parents=True, exist_ok=True)
         self.tmp = Path(tempfile.mkdtemp(prefix='r', dir=SESSIONS))
+        if len(str(self.tmp)) > TMPDIR_MAX:
+            raise RuntimeError(f'romacs: TMPDIR {self.tmp} is longer than {TMPDIR_MAX} bytes: '
+                               'Romacs would give its browser /tmp')
         self.instance = agent_live.Agents(args, work, 'ab', env_extra={'ROMACS_LISP_DIR': str(self.lisp),
                                                                        'TMPDIR': str(self.tmp)})
         a = self.instance
         a.client('-n')
+        a.pid = int(a.eval('(emacs-pid)'))
         a.eval("(progn (require 'romacs-agent) (require 'romacs-browser) t)")
         self.check_lisp()
         self.socket = Path(a.env['XDG_RUNTIME_DIR']) / 'romacs' / a.name / 'server.sock'
@@ -309,9 +318,12 @@ class Romacs(Arm):
             raise RuntimeError(f'the Romacs browser kept {pages} pages after its shutdown')
 
     def close(self):
-        if self.instance:
-            self.instance.close()
-            shutil.rmtree(self.tmp, ignore_errors=True)
+        try:
+            if self.instance:
+                self.instance.close()
+        finally:
+            if self.tmp:
+                shutil.rmtree(self.tmp, ignore_errors=True)
 
 
 def make(names, launcher, lisp):

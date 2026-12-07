@@ -155,6 +155,35 @@ class Processes(unittest.TestCase):
             watch.stop()
             session_lib.GRACE = grace
 
+    def test_reused_pids_are_not_the_session(self):
+        import subprocess
+        # An outsider, with a child, under a pid the session once had.
+        outsider = subprocess.Popen(['bash', '-c', 'sleep 60 & wait'], start_new_session=True)
+        harness = subprocess.Popen(['true'])
+        harness.wait()
+        watch = session_lib.Watch('test-reuse', '/nonexistent', harness.pid)
+        try:
+            watch.stop()
+            watch.tree[outsider.pid] = 'another start time'
+            watch.harness_pid, watch.harness_started = outsider.pid, 'another start time'
+            watch.scan()
+            self.assertEqual(watch.alive(), [])
+            self.assertEqual(watch.seen, set())
+        finally:
+            outsider.kill()
+            outsider.wait()
+
+    def test_no_group_signal_after_the_leader_is_reaped(self):
+        import subprocess
+        from unittest import mock
+        process = subprocess.Popen(['true'], start_new_session=True)
+        process.wait()
+        watch = session_lib.Watch('test-reaped', '/nonexistent', process.pid)
+        watch.stop()
+        with mock.patch.object(session_lib.os, 'killpg') as killpg:
+            self.assertEqual(session_lib.end_group(process, watch), [])
+        killpg.assert_not_called()
+
 
 class Transcript(unittest.TestCase):
     def test_parse(self):
@@ -256,6 +285,12 @@ class Readme(unittest.TestCase):
                                     ({}, clean + [session('romacs', 'a', 'harness-error')], 'harness'),
                                     ({}, clean + [session('romacs', 'a', violations=['x'])], 'violations')):
             self.assertTrue(any(why in r for r in readme.refusals(whole(sessions, **meta))), why)
+
+    def test_binary_from_another_commit(self):
+        data = whole([session(a, 'a') for a in ('romacs', 'playwright', 'chrome-devtools')])
+        data['meta']['arms']['romacs'] = {'binary_commit': 'b' * 40, 'lisp_commit': 'l' * 40}
+        self.assertTrue(any('not the Lisp commit' in r for r in readme.refusals(data)))
+        self.assertIn('**Mismatch: the Romacs binary is bbbbbbbbbbbb, its Lisp llllllllllll.**', report.header(data))
 
     def test_markers_replaced(self):
         begin, end = readme.BLOCKS['wins']
