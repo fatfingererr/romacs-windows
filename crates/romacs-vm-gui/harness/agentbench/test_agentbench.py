@@ -13,7 +13,10 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 from fixture_server import FixtureServer  # noqa: E402
+import readme  # noqa: E402
 import report  # noqa: E402
+import scoring  # noqa: E402
+import session as session_lib  # noqa: E402
 import tasks_lib  # noqa: E402
 import transcript  # noqa: E402
 
@@ -68,10 +71,33 @@ class Grading(unittest.TestCase):
         self.assertFalse(log('none', {'step': 'a'}))
         self.assertTrue(log('field_equals', {'index': -1, 'field': 'value.y', 'expected': 2}))
         self.assertFalse(log('field_equals', {'index': 5, 'field': 'step', 'expected': 'a'}))
+        self.assertTrue(log('field_absent', {'index': -1, 'field': 'accepted'}))
+        self.assertFalse(log('field_absent', {'index': 0, 'field': 'accepted'}))
+        self.assertFalse(log('field_absent', {'index': 9, 'field': 'accepted'}))
 
-    def test_unknown_kind_refused(self, ):
-        with self.assertRaises(ValueError):
-            tasks_lib.grade(task([{'kind': 'log', 'assert': {'fuzzy': 1}}]), {}, [])
+    def test_strict_equality_all_the_way_down(self):
+        self.assertFalse(tasks_lib.equal([1], [True]))
+        self.assertFalse(tasks_lib.equal({'a': [1]}, {'a': [True]}))
+        self.assertFalse(tasks_lib.equal([1, 2], [1]))
+        self.assertTrue(tasks_lib.equal({'a': ['X']}, {'a': ['x']}, fold=True))
+
+    def test_retry_judged_by_the_last_submission(self):
+        form = next(t for t in tasks_lib.load(HERE / 'tasks') if t['id'] == 'form-all-inputs')
+        good = {'contact_email': 'ops@helios.example', 'oncall_phone': '+1-555-0194', 'deploy_token': 'K9-mira-7741',
+                'target_date': '2027-03-15', 'window_time': '02:30', 'notes': 'Zero-downtime rollout',
+                'project_name': 'Helios Gateway', 'replicas': '4', 'region': 'eu-central', 'accent_color': '#2b6cb0',
+                'tier': 'prod', 'notify_email': 'on', 'notify_pagerduty': 'on'}
+        answer = {'project_name': 'Helios Gateway', 'replicas': 4, 'region': 'eu-central', 'accent_color': '#2B6CB0',
+                  'tier': 'prod', 'enabled_flags': ['notify_email', 'notify_pagerduty']}
+        mistake = {'event': 'echo', 'form': {**good, 'opt_marketing': 'on', 'region': 'us-east'}}
+        self.assertTrue(tasks_lib.grade(form, answer, [mistake, {'event': 'echo', 'form': good}])[0])
+        self.assertFalse(tasks_lib.grade(form, answer, [{'event': 'echo', 'form': good}, mistake])[0])
+        self.assertFalse(tasks_lib.grade(form, answer, [{'event': 'echo', 'form': {**good, 'tier': 'canary'}}])[0])
+
+    def test_unknown_kind_refused(self):
+        for assertion in ({'kind': 'log', 'assert': {'fuzzy': 1}}, {'kind': 'fuzzy', 'field': 'a', 'expected': 1}):
+            with self.assertRaises(ValueError):
+                tasks_lib.grade(task([assertion]), {'a': 1}, [])
 
     def test_prompt_resolves_fixtures(self):
         text = tasks_lib.prompt(task([]), 'http://127.0.0.1:9')
@@ -79,13 +105,50 @@ class Grading(unittest.TestCase):
         self.assertIn('Start at: http://127.0.0.1:9/a.html', text)
         self.assertIn('Start at: https://x.org/', tasks_lib.prompt(task([], 'https://x.org/'), 'b'))
 
-    def test_sets_load(self):
-        for directory, count in (('tasks', 15), ('tasks/pilot', 7)):
-            tasks = tasks_lib.load(HERE / directory)
-            self.assertEqual(len(tasks), count)
-            for t in tasks:
-                if t['start'].startswith('fixture:'):
-                    self.assertTrue((HERE / directory / 'fixtures' / t['start'][8:]).exists(), t['id'])
+    def test_held_out_set_loads(self):
+        tasks = tasks_lib.load(HERE / 'tasks')
+        self.assertEqual(len(tasks), 15)
+        for t in tasks:
+            if t['start'].startswith('fixture:'):
+                self.assertTrue((HERE / 'tasks/fixtures' / t['start'][8:]).exists(), t['id'])
+
+
+class Scoring(unittest.TestCase):
+    def classify(self, start='fixture:a.html', problem=None, timed_out=False, **figures):
+        base = {'ended': True, 'is_error': False, 'turns': 3, 'calls': 2, 'answer': {'a': 1}, 'result_text': ''}
+        checks = task([{'kind': 'exact', 'field': 'a', 'expected': 1}], start)
+        return scoring.classify(checks, {**base, **figures}, [], timed_out, 300, problem, 0)[0]
+
+    def test_statuses(self):
+        self.assertEqual(self.classify(), 'ok')
+        self.assertEqual(self.classify(is_error=True), 'error')  # a right answer does not hide a crash
+        self.assertEqual(self.classify(ended=False), 'error')
+        self.assertEqual(self.classify(problem='offered more'), 'harness-error')
+        self.assertEqual(self.classify(timed_out=True), 'timeout')
+        self.assertEqual(self.classify(is_error=True, result_text='Claude AI usage limit reached'), 'harness-error')
+        self.assertEqual(self.classify(turns=None, calls=0, answer=None, ended=False), 'harness-error')
+        self.assertEqual(self.classify(answer={'a': 2}), 'wrong')
+        self.assertEqual(self.classify(answer=None), 'no-answer')
+        self.assertEqual(self.classify(start='https://x.org/', calls=0), 'wrong')  # from memory
+        self.assertEqual(self.classify(start='https://x.org/'), 'ok')
+
+
+class Processes(unittest.TestCase):
+    def test_end_group_reaches_escaped_processes(self):
+        import subprocess
+        marker = 'test-' + str(id(self))
+        env = {'PATH': '/usr/bin:/bin', session_lib.arms_lib.MARKER: marker}
+        process = subprocess.Popen(['bash', '-c', 'setsid sleep 60 & sleep 60'], env=env, start_new_session=True)
+        session_lib.GRACE, grace = 1, session_lib.GRACE
+        try:
+            import time
+            deadline = time.time() + 5
+            while len(session_lib.marked(marker)) < 3 and time.time() < deadline:
+                time.sleep(.1)
+            self.assertGreaterEqual(len(session_lib.marked(marker)), 2)
+            self.assertEqual(session_lib.end_group(process, marker), [])
+        finally:
+            session_lib.GRACE = grace
 
 
 class Transcript(unittest.TestCase):
@@ -123,11 +186,19 @@ def session(arm, task, status='ok', **figures):
     return {**base, **figures}
 
 
+def whole(sessions, **meta):
+    arms = {a: {'tool_count': 10, 'schema_bytes': 100} for a in ('romacs', 'playwright', 'chrome-devtools')}
+    base = {'commit': 'c' * 40, 'tasks': ['a', 'b'], 'models': ['m'], 'runs': 3, 'max_load': 8, 'arms': arms,
+            'arm_names': list(arms), 'task_set': 'held-out', 'finished': 'now', 'started': '2026-12-07'}
+    return {'meta': {**base, **meta}, 'sessions': sessions}
+
+
 class Tables(unittest.TestCase):
     def data(self):
-        sessions = [session('romacs', 'a', calls=2), session('romacs', 'a', calls=4),
+        sessions = [session('romacs', 'a', calls=2), session('romacs', 'a', calls=4, escape_calls=2),
                     session('playwright', 'a', calls=5), session('playwright', 'a', 'wrong', calls=1),
-                    session('romacs', 'b', 'timeout'), session('playwright', 'b', wall=99, load=20)]
+                    session('romacs', 'b', 'timeout'), session('playwright', 'b', wall=99, load=20),
+                    session('playwright', 'b', 'harness-error')]
         meta = {'commit': 'c' * 40, 'tasks': ['a', 'b'], 'models': ['m'], 'runs': 2, 'max_load': 8,
                 'arms': {'romacs': {}, 'playwright': {}}}
         return {'meta': meta, 'sessions': sessions}
@@ -135,21 +206,56 @@ class Tables(unittest.TestCase):
     def test_medians_over_successes(self):
         table = report.cells(self.data())
         self.assertEqual(table[('m', 'a', 'romacs')]['calls'], 3)
+        self.assertEqual(table[('m', 'a', 'romacs')]['escape_calls'], 1)
         self.assertEqual(table[('m', 'a', 'playwright')]['calls'], 5)  # the wrong fast run left out
         self.assertEqual((table[('m', 'a', 'playwright')]['ok'], table[('m', 'a', 'playwright')]['n']), (1, 2))
         self.assertIsNone(table[('m', 'b', 'playwright')]['wall'])  # over max load
+        self.assertEqual(table[('m', 'b', 'playwright')]['n'], 1)  # the harness error left out
 
     def test_wins_on_common_tasks(self):
-        sums, common = report.suite(self.data(), 'm')
+        sums, common, counted = report.suite(self.data(), 'm')
         self.assertEqual(common, ['a'])
         self.assertEqual((sums['romacs']['calls'], sums['playwright']['calls']), (3, 5))
+        self.assertEqual((sums['romacs']['escape_calls'], sums['playwright']['escape_calls']), (1, 0))
         self.assertIn('**3**', report.wins(self.data()))
 
+    def test_sums_only_where_every_arm_has_the_figure(self):
+        data = self.data()
+        data['sessions'] += [session('romacs', 'b'), session('playwright', 'a', wall=None)]
+        data['sessions'] = [s for s in data['sessions'] if not (s['arm'] == 'playwright' and s['task'] == 'a'
+                                                              and s['status'] == 'ok' and s['wall'] == 10)]
+        sums, common, counted = report.suite(data, 'm')
+        self.assertEqual(common, ['a', 'b'])
+        self.assertEqual(counted['wall'], [])  # a: Playwright's wall is None; b: over the load
+        self.assertIsNone(sums['romacs']['wall'])
+        self.assertIn('wall s (0 tasks)', report.wins(data))
+
     def test_full_lists_losses_and_failures(self):
-        text = report.full(self.data())
-        self.assertIn('* b: solved 0/1, Playwright MCP 1/1', text)
+        data = self.data()
+        data['sessions'].append(session('romacs', 'b', 'error', why='line one\nline | two'))
+        text = report.full(data)
+        self.assertIn('* b: solved 0/2, Playwright MCP 1/1', text)
         self.assertIn('| None | m | a | Playwright MCP | wrong |', text)
         self.assertIn('| None | m | b | Romacs | timeout |', text)
+        self.assertIn('| error | line one line / two |', text)
+
+
+class Readme(unittest.TestCase):
+    def test_refusals(self):
+        clean = [session(a, t) for a in ('romacs', 'playwright', 'chrome-devtools') for t in 'ab']
+        self.assertEqual(readme.refusals(whole(clean)), [])
+        for meta, sessions, why in (({'only': 'a'}, clean, 'partial'), ({'runs': 1}, clean, 'fewer than 3'),
+                                    ({'task_set': '/x'}, clean, 'held-out'), ({'tasks_dirty': True}, clean, 'task tree'),
+                                    ({'aborted': 'load'}, clean, 'stopped'), ({'leaks': ['/tmp/x']}, clean, 'leaks'),
+                                    ({'arm_names': ['romacs']}, clean, 'all three'),
+                                    ({}, clean + [session('romacs', 'a', 'harness-error')], 'harness'),
+                                    ({}, clean + [session('romacs', 'a', violations=['x'])], 'violations')):
+            self.assertTrue(any(why in r for r in readme.refusals(whole(sessions, **meta))), why)
+
+    def test_markers_replaced(self):
+        begin, end = readme.BLOCKS['wins']
+        text = f'a\n{begin}\nold\n{end}\nb\n'
+        self.assertEqual(readme.replace(text, 'wins', 'new'), f'a\n{begin}\nnew\n{end}\nb\n')
 
 
 class Server(unittest.TestCase):

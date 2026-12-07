@@ -17,7 +17,8 @@ category, a prompt, a rationale, and:
                    `filter' (a partial object), against `assert':
                    sequence (exactly these, in order), contains (one
                    matches), none (none matches) or field_equals
-                   ({index, field, expected})
+                   ({index, field, expected}) or field_absent
+                   ({index, field}: that event lacks the field)
 """
 import json
 from pathlib import Path
@@ -58,12 +59,16 @@ def prompt(task, base):
 
 
 def equal(got, want, fold=False):
-    """Strict JSON equality: true is not 1."""
+    """Strict JSON equality, all the way down: true is not 1."""
     if isinstance(got, bool) != isinstance(want, bool):
         return False
+    if isinstance(want, dict):
+        return isinstance(got, dict) and got.keys() == want.keys() and all(equal(got[k], want[k], fold) for k in want)
+    if isinstance(want, list):
+        return isinstance(got, list) and len(got) == len(want) and all(equal(g, w, fold) for g, w in zip(got, want))
     if fold and isinstance(got, str) and isinstance(want, str):
         return got.casefold() == want.casefold()
-    return type(got) is type(want) and got == want if isinstance(want, (list, dict)) else got == want
+    return got == want
 
 
 def partial(value, pattern):
@@ -101,6 +106,14 @@ def log_assertion(assertion, events):
             ok = equal(dig(chosen[want['index']], want['field']), want['expected'])
         except (IndexError, KeyError):
             ok = False
+    elif how == 'field_absent':
+        try:
+            dig(chosen[want['index']], want['field'])
+            ok = False
+        except KeyError:
+            ok = True
+        except IndexError:
+            ok = False
     else:
         raise ValueError(f'unknown log assert {how!r}')
     return ok, f'log {how} {json.dumps(want)[:120]} over {len(chosen)} of {len(events)} events'
@@ -124,6 +137,8 @@ def assertion_passes(assertion, answer, events):
     if kind == 'range':
         number = isinstance(got, (int, float)) and not isinstance(got, bool)
         return number and assertion.get('min', got) <= got <= assertion.get('max', got), shown
+    if kind != 'set':
+        raise ValueError(f'unknown check kind {kind!r}')
     want = assertion['expected']
     keys = [json.dumps(x, sort_keys=True) for x in got] if isinstance(got, list) else None
     return keys is not None and len(got) == len(want) and set(keys) == {json.dumps(x, sort_keys=True) for x in want}, shown

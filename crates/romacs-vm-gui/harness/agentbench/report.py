@@ -1,17 +1,23 @@
 """agentbench's tables from results.json: pure.
 
 Figures are medians over a task's successful sessions, so a fast failure
-never looks like a win; success is n/N beside them.  A wall time measured
-above the run's --max-load is left out of the wall medians.  The wins
-table sums each arm's per-task medians over the tasks every arm solved at
-least once, the one set on which the arms did the same work.
+never looks like a win; success is n/N beside them, N without the
+sessions the harness failed (scoring.py).  A wall time measured above the
+run's --max-load is left out of the wall medians.  The wins table sums
+each arm's per-task medians over the tasks every arm solved at least once,
+the one set on which the arms did the same work, and, for each figure,
+over those of them where every arm has the figure (the count is shown
+when fewer).
 """
 from collections import defaultdict
+import re
 import statistics
 
-METRICS = (('calls', 'tool calls', '{:.0f}'), ('turns', 'model turns', '{:.0f}'), ('wall', 'wall s', '{:.0f}'),
-           ('in_tok', 'input tokens', None), ('out_tok', 'output tokens', None), ('cost', 'cost $', '{:.3f}'))
+METRICS = (('calls', 'tool calls', '{:.0f}'), ('escape_calls', 'escape calls', '{:.0f}'),
+           ('turns', 'model turns', '{:.0f}'), ('wall', 'wall s', '{:.0f}'), ('in_tok', 'input tokens', None),
+           ('out_tok', 'output tokens', None), ('cost', 'cost $', '{:.3f}'))
 NAMES = {'romacs': 'Romacs', 'playwright': 'Playwright MCP', 'chrome-devtools': 'Chrome DevTools MCP'}
+ARM_STATUSES = ('ok', 'wrong', 'no-answer', 'timeout', 'error')
 
 
 def tokens(value):
@@ -38,13 +44,14 @@ def figure(sessions, metric, max_load):
 
 
 def cells(data):
-    """{(model, task, arm): {'ok', 'n', metric: median..., 'escape'}}."""
+    """{(model, task, arm): {'ok', 'n', metric: median...}}, the harness's
+    failures left out."""
     grouped = defaultdict(list)
     for s in data['sessions']:
-        grouped[(s['model'], s['task'], s['arm'])].append(s)
+        if s['status'] in ARM_STATUSES:
+            grouped[(s['model'], s['task'], s['arm'])].append(s)
     max_load = data['meta'].get('max_load', 8.0)
     return {key: {'ok': sum(s['status'] == 'ok' for s in group), 'n': len(group),
-                  'escape': sum(s.get('escape_calls') or 0 for s in group),
                   **{m: figure(group, m, max_load) for m, _, _ in METRICS}}
             for key, group in grouped.items()}
 
@@ -57,35 +64,39 @@ def order(data):
 
 
 def suite(data, model, table=None):
-    """Each arm's sums of per-task medians over the tasks every arm solved,
-    its sessions solved and escape calls: ({arm: {...}}, common tasks)."""
+    """({arm: {ok, n, metric: sum}}, common tasks, {metric: tasks summed})."""
     table = table or cells(data)
     _, tasks, arms = order(data)
     common = [t for t in tasks if all(table.get((model, t, a), {}).get('ok') for a in arms)]
+    counted = {m: [t for t in common if all(table[(model, t, a)][m] is not None for a in arms)] for m, _, _ in METRICS}
     out = {}
     for arm in arms:
         mine = [table[(model, t, arm)] for t in tasks if (model, t, arm) in table]
-        sums = {}
-        for metric, _, _ in METRICS:
-            values = [table[(model, t, arm)][metric] for t in common]
-            sums[metric] = sum(values) if values and None not in values else None
         out[arm] = {'ok': sum(c['ok'] for c in mine), 'n': sum(c['n'] for c in mine),
-                    'escape': sum(c['escape'] for c in mine), **sums}
-    return out, common
+                    **{m: sum(table[(model, t, arm)][m] for t in counted[m]) if counted[m] else None
+                       for m, _, _ in METRICS}}
+    return out, common, counted
 
 
 def header(data):
     meta = data['meta']
-    lines = [f'agentbench {meta["commit"][:12]}, {meta.get("started", "")}: {len(meta["tasks"])} tasks, '
-             f'{meta["runs"]} runs, {meta.get("claude", "")}', '']
+    host = meta.get('host', {})
+    lines = [f'agentbench {meta["commit"][:12]}, {meta.get("started", "")}: {meta.get("task_set")} set '
+             f'{str(meta.get("tasks_sha256"))[:12]}{" (dirty)" if meta.get("tasks_dirty") else ""}, '
+             f'{len(meta["tasks"])} tasks, {meta["runs"]} runs, timeout {meta.get("timeout")} s, max load '
+             f'{meta.get("max_load")}; {", ".join(meta.get("resolved_models") or meta["models"])} at effort '
+             f'{meta.get("effort")}; {meta.get("claude", "")}; {host.get("cpu", "?")}, {host.get("os", "?")}', '']
     for arm, info in meta['arms'].items():
         if arm == 'romacs':
             what = (f'binary {str(info.get("binary_commit"))[:12]}, Lisp {str(info.get("lisp_commit"))[:12]}'
                     f'{" (dirty)" if info.get("lisp_dirty") else ""}, CEF {info.get("cef")}')
         else:
             what = f'{info.get("package")} {info.get("version")}, {info.get("chromium")}'
-        lines.append(f'* {NAMES.get(arm, arm)}: {what}; {len(info.get("tools", []))} tools, '
+        lines.append(f'* {NAMES.get(arm, arm)}: {what}; {info.get("tool_count")} tools, '
+                     f'{info.get("schema_bytes")} bytes of tool schemas, viewport {info.get("viewport")}; '
                      f'escape hatches {", ".join(info.get("escape_tools", [])) or "none"}')
+    if meta.get('aborted'):
+        lines += ['', f'Stopped: {meta["aborted"]}']
     return lines
 
 
@@ -94,48 +105,56 @@ def row(values):
 
 
 def wins(data):
-    """The short table: per model, each arm's solved sessions and its sums
-    over the tasks every arm solved, the best of each marked."""
+    """The short table: per model, each arm's tools, solved sessions and
+    sums over the tasks every arm solved, the best of each in bold."""
     models, _, arms = order(data)
+    info = data['meta']['arms']
     lines = []
     for model in models:
-        sums, common = suite(data, model)
+        sums, common, counted = suite(data, model)
         lines += [f'{model}, {len(common)} tasks every arm solved:', '',
                   row(['', *(NAMES.get(a, a) for a in arms)]), row(['---'] * (len(arms) + 1)),
+                  row(['tools offered', *(str(info[a].get('tool_count')) for a in arms)]),
+                  row(['tool schema bytes (each turn)', *(str(info[a].get('schema_bytes')) for a in arms)]),
                   row(['solved', *(f'{sums[a]["ok"]}/{sums[a]["n"]}' for a in arms)])]
         for metric, label, _ in METRICS:
             values = {a: sums[a][metric] for a in arms}
             best = min((v for v in values.values() if v is not None), default=None)
-            lines.append(row([label, *(('**' + show(metric, values[a]) + '**') if values[a] is not None
+            shown = label if len(counted[metric]) == len(common) else f'{label} ({len(counted[metric])} tasks)'
+            lines.append(row([shown, *(('**' + show(metric, values[a]) + '**') if values[a] is not None
                                        and values[a] == best and len(arms) > 1 else show(metric, values[a])
                                        for a in arms)]))
         lines.append('')
     return '\n'.join(lines)
 
 
+def cell_text(text):
+    return re.sub(r'\s+', ' ', str(text)).replace('|', '/')[:200]
+
+
 def full(data):
-    """Every arm and task, then the Romacs arm's losses and every failed
-    session."""
+    """Every arm and task, then the Romacs arm's losses and every session
+    that did not succeed."""
     models, tasks, arms = order(data)
     table = cells(data)
     lines = header(data) + ['', '## Wins', '', wins(data)]
     for model in models:
         lines += [f'## {model} by task', '',
-                  row(['task', 'arm', 'solved', *(label for _, label, _ in METRICS), 'escapes']),
-                  row(['---'] * (len(METRICS) + 4))]
+                  row(['task', 'arm', 'solved', *(label for _, label, _ in METRICS)]),
+                  row(['---'] * (len(METRICS) + 3))]
         for task in tasks:
             for arm in arms:
                 c = table.get((model, task, arm))
                 if c:
                     lines.append(row([task, NAMES.get(arm, arm), f'{c["ok"]}/{c["n"]}',
-                                      *(show(m, c[m]) for m, _, _ in METRICS), str(c['escape'])]))
+                                      *(show(m, c[m]) for m, _, _ in METRICS)]))
         lines += ['', *losses(model, tasks, arms, table), '']
-    failed = [s for s in data['sessions'] if s['status'] != 'ok' or s.get('tools_problem')]
+    failed = [s for s in data['sessions'] if s['status'] != 'ok']
     if failed:
-        lines += ['## Failed sessions', '', row(['run', 'model', 'task', 'arm', 'status', 'why']), row(['---'] * 6)]
+        lines += ['## Sessions that did not succeed', '', row(['run', 'model', 'task', 'arm', 'status', 'why']),
+                  row(['---'] * 6)]
         lines += [row([str(s.get('run')), s['model'], s['task'], NAMES.get(s['arm'], s['arm']), s['status'],
-                       (s['why'] + (f'; tools: {s["tools_problem"]}' if s.get('tools_problem') else ''))
-                       .replace('|', '/')[:200]]) for s in failed]
+                       cell_text(s['why'])]) for s in failed]
     return '\n'.join(lines) + '\n'
 
 

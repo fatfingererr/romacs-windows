@@ -188,14 +188,63 @@
           "kind": "log",
           "filter": { "event": "echo" },
           "assert": {
-            "none": { "form": { "opt_marketing": "on" } }
+            "field_equals": { "index": -1, "field": "form.project_name", "expected": "Helios Gateway" }
           }
         },
         {
           "kind": "log",
           "filter": { "event": "echo" },
           "assert": {
-            "none": { "form": { "notify_slack": "on" } }
+            "field_equals": { "index": -1, "field": "form.replicas", "expected": "4" }
+          }
+        },
+        {
+          "kind": "log",
+          "filter": { "event": "echo" },
+          "assert": {
+            "field_equals": { "index": -1, "field": "form.region", "expected": "eu-central" }
+          }
+        },
+        {
+          "kind": "log",
+          "filter": { "event": "echo" },
+          "assert": {
+            "field_equals": { "index": -1, "field": "form.accent_color", "expected": "#2b6cb0" }
+          }
+        },
+        {
+          "kind": "log",
+          "filter": { "event": "echo" },
+          "assert": {
+            "field_equals": { "index": -1, "field": "form.tier", "expected": "prod" }
+          }
+        },
+        {
+          "kind": "log",
+          "filter": { "event": "echo" },
+          "assert": {
+            "field_equals": { "index": -1, "field": "form.notify_email", "expected": "on" }
+          }
+        },
+        {
+          "kind": "log",
+          "filter": { "event": "echo" },
+          "assert": {
+            "field_equals": { "index": -1, "field": "form.notify_pagerduty", "expected": "on" }
+          }
+        },
+        {
+          "kind": "log",
+          "filter": { "event": "echo" },
+          "assert": {
+            "field_absent": { "index": -1, "field": "form.opt_marketing" }
+          }
+        },
+        {
+          "kind": "log",
+          "filter": { "event": "echo" },
+          "assert": {
+            "field_absent": { "index": -1, "field": "form.notify_slack" }
           }
         }
       ]

@@ -709,80 +709,116 @@ and compares what an agent spends to solve each task: the Romacs
 `browser_*` tools (lisp/agents/romacs-agent-browser.el), Playwright MCP
 and Chrome DevTools MCP.  Each task runs as its own `claude -p` session
 per arm, model and run: built-in tools off, `--strict-mcp-config` with that
-arm's server alone, no settings or CLAUDE.md, one system prompt that names
-no tool, and the task's answer schema as structured output.  A session
-that runs past `--timeout` (300 s) is a failure.
+arm's server alone, no settings or CLAUDE.md, `--effort high` (recorded),
+one system prompt that names no tool, and the task's answer schema as
+structured output.  A session that runs past `--timeout` (300 s) is a
+failure.
+
+Every arm offers its browser automation tools alone (navigating, reading,
+acting, dialogs, pages, waits, screenshots, JavaScript); inspection and
+emulation tools (console, network, CSS, emulation, resizing, performance,
+memory, Lighthouse, screencasts, logpoints) are kept from every arm's
+context (`arms.NOT_AUTOMATION`).  The results record each arm's tool count
+and the bytes of the tool schemas every turn resends, and the tables show
+them.  Every page has a 1280x800 viewport, measured once at start.
 
 * romacs: a private Romacs (its own HOME, runtime directory, server socket
   and headless labwc) running the Romacs launcher given (`--romacs`, the
   installed build by default) on the Lisp tree given (`--lisp`, this
-  checkout's by default).  The session sees its `browser_*` tools alone:
-  every other tool the endpoint lists is denied.  Each session starts on a
-  new browser profile, checked once at start (a stored value must not
-  survive a reset).
+  checkout's by default; the run fails when the tools load from anywhere
+  else).  Its `browser_*` tools; every other tool the endpoint lists is
+  denied.  Each session starts on a new browser profile (checked once at
+  start: a stored value must not survive), and the browser ends after it.
 * playwright: `@playwright/mcp` 0.0.86, `--headless --isolated`.
 * chrome-devtools: `chrome-devtools-mcp` 1.15.0, `--headless --isolated`,
-  usage statistics and CrUX lookups off.
+  its memory, performance, network and emulation categories off, usage
+  statistics and CrUX lookups off.
 
 Both use the system Chromium (`/usr/bin/chromium`), and are installed at
-their pinned versions under `~/.cache/romacs-agentbench/npm` on first use.
+their pinned versions under `~/.cache/romacs-agentbench/npm` on first use;
+the results record every installed package's version.
+
+Isolation: each session runs in a new directory under
+`~/.cache/romacs-agentbench/s/`, holding a copy of the fixtures, and its
+MCP server runs with HOME, XDG and TMPDIR there and no D-Bus.  Every
+process a session starts carries a marker in its environment; a sampler
+records any whose HOME is not the session's, and after the session its
+process group gets TERM, then five seconds later KILL, as does every
+marked process left wherever it moved.  A violation, a process left, or a
+new Chromium, Playwright or download entry in /tmp, ~/.cache or
+~/Downloads stops or fails the run.  Claude itself keeps the user's
+environment, for its login.
 
 A task set is a directory with `tasks.json` and `fixtures/`;
-`agentbench/tasks/README.md` states the format and the fixture server's
-routes.  `tasks/` is the held-out set, 15 tasks written without sight of
-any arm's tools: three on pinned public pages, twelve on local fixtures,
-which a server on 127.0.0.1 at a free port serves and whose events
-(`POST /log`, `POST /echo`) log checks read.  Each session runs in a new
-directory under the system's temporary one, holding a copy of the
-fixtures, so every arm may read the file the upload task attaches.
-`tasks/pilot` holds the pilot's seven development tasks, the ones the
-Romacs tools were tuned on.
+`agentbench/tasks/README.md` states the format, the fixture server's
+routes and one grading-contract fix.  `tasks/` is the held-out set, 15
+tasks written without sight of any arm's tools: three on pinned public
+pages, twelve on local fixtures, which a server on 127.0.0.1 at a free
+port serves and whose events (`POST /log`, `POST /echo`) log checks read.
+A task on a public page answered with no tool call is wrong: it was
+answered from memory.
 
 Per task and arm: success n/N, and medians over the successful sessions of
-tool calls, model turns, wall time, input tokens (cache reads and writes
-included), output tokens and cost; and the calls to escape hatches (tools
-that run JavaScript or protocol methods).  The wins table sums each arm's
-per-task medians over the tasks every arm solved.  Arms take turns, rotated
-per task and run; each session waits for the 1-minute load to be at most
-`--max-load` (8), and a wall time measured above it is left out.  Results
-and each session's transcript go to
+tool calls, escape-hatch calls (tools that run JavaScript or protocol
+methods), model turns, wall time, input tokens (input, cache reads and
+cache writes, each also saved apart), output tokens and cost.  The wins
+table sums each arm's per-task medians over the tasks every arm solved,
+each figure over those of them where every arm has it.  Arms take turns,
+rotated per task and run; each session waits for the 1-minute load to be
+at most `--max-load` (8), and a wall time measured above it is left out.
+A harness error (tools other than the arm's, a session that never started,
+a usage limit, an API or login error) is no arm's loss: it is left out of
+the counts, and the run stops at two in a row or at a wrong tool set.
+Results and each session's transcript go to
 `~/.cache/claude-scratch/agentbench/<lisp commit>/<UTC time>/`
-(`$ROMACS_AGENTBENCH_OUT`).
+(`$ROMACS_AGENTBENCH_OUT`), with the resolved model and its usage, the
+task tree's SHA-256 and state, the host and the arms' versions.
 
 ```sh
 python3 -B crates/romacs-vm-gui/harness/agentbench/agentbench.py   # 3 arms, Opus, 3 runs
 python3 -B crates/romacs-vm-gui/harness/agentbench/agentbench.py --only js-dialogs,file-upload --runs 1
-python3 -B crates/romacs-vm-gui/harness/agentbench/agentbench.py --tasks crates/romacs-vm-gui/harness/agentbench/tasks/pilot
 python3 -B crates/romacs-vm-gui/harness/agentbench/agentbench.py --models claude-opus-5-5,claude-sonnet-5-5
-python3 -B crates/romacs-vm-gui/harness/agentbench/readme.py [RUN] [--wins | --full]
+python3 -B crates/romacs-vm-gui/harness/agentbench/readme.py OUT/COMMIT/TIME            # the README blocks
+python3 -B crates/romacs-vm-gui/harness/agentbench/readme.py OUT/COMMIT/TIME --print    # a preview
 python3 -B -m unittest crates/romacs-vm-gui/harness/agentbench/test_agentbench.py
 ```
 
-A run waits up to 10 minutes for the load before each session, then stops;
-it does not resume.  A session that fails for the harness's own reasons (a
-usage limit, an expired login) is scored `error`, an arm's loss: read the
-failed sessions before using the figures.
+`readme.py` writes the wins table between `<!-- agentbench-wins-begin -->`
+and `<!-- agentbench-wins-end -->` and the full table between the
+`agentbench-full` markers below, and refuses a run that is partial
+(`--only`, `--limit`, fewer than three arms or 3 runs), not on the held-out
+set, from a dirty task or Lisp tree, stopped, or with a harness error, an
+isolation violation, a process left or a leak.  A run waits up to 10
+minutes for the load before each session, then stops; it does not resume.
 
 Known biases:
 
 * The Romacs arm runs the launcher's binary on the Lisp tree given, which
   may be newer than the build: the results name both commits, and their
   directory the Lisp one.
-* Each arm offers its default tool set, whose definitions every turn
-  resends: input tokens measure their size as well as the pages read.
+* Tool schemas are resent every turn: input tokens measure their size as
+  well as the pages read (the tables show each arm's).
 * Cost is Claude Code's estimate at API prices and depends on the prompt
   cache's state; input tokens are the steadier figure.
 * The Romacs editor is up before a session starts, as it is in use; the
-  other arms start their server and browser inside the session's wall
-  time.  Every arm's browser starts cold in each session.
+  other arms start their server and browser inside the session's wall time
+  (about half a second).  Every arm's browser starts cold in each session.
+* Romacs's browser is CEF (Chromium 158.0.8127.89); the others run the
+  system Chromium (158.0.8127.107).
 * The Romacs endpoint's instructions name tools the session is denied.
-* Romacs has no file upload tool: an agent uploads through `browser_cdp`
-  (`DOM.setFileInputFiles`), which counts as escape calls.
+* Romacs has no file upload or hover action: `file-upload` goes through
+  `browser_cdp` (`DOM.setFileInputFiles`) and `hover-menu` through
+  JavaScript or CDP, both counted as escape calls, or fail.
+* `browser_screenshot` answers a file path, which an agent with no file
+  tools cannot read; the other arms return the image.
 * One harness (Claude Code) and its tool-use style; other harnesses may
   rank the arms differently.
-* Tasks on the live web change under the benchmark; fixtures do not.
-* `tasks/pilot` came from the trials the Romacs tools were tuned on, so it
-  favours them; only a held-out set is a fair comparison.
+* The public pages are pinned versions, but a model may know them; a
+  task there answered with no tool call fails.
+
+<!-- agentbench-full-begin -->
+No run yet.
+<!-- agentbench-full-end -->
 
 # Driving Romacs through its MCP tools (`romacs_mcp_client.py`)
 

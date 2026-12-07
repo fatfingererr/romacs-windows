@@ -21,14 +21,14 @@ def short(name):
 def parse(lines):
     """What the session's stream says: its offered tools, its calls by
     tool, its answer and its final result's usage."""
-    calls, offered, final, answer = Counter(), None, {}, None
+    calls, offered, model, final, answer = Counter(), None, None, {}, None
     for line in lines:
         try:
             event = json.loads(line)
         except ValueError:
             continue
         if event.get('type') == 'system' and event.get('subtype') == 'init':
-            offered = event.get('tools')
+            offered, model = event.get('tools'), event.get('model')
         message = event.get('message') if isinstance(event.get('message'), dict) else {}
         content = message.get('content') if isinstance(message.get('content'), list) else []
         for block in content:
@@ -44,19 +44,23 @@ def parse(lines):
     if answer is None:
         answer = last_json(final.get('result') or '')
     usage = final.get('usage') or {}
+    parts = {'input': usage.get('input_tokens'), 'cache_read': usage.get('cache_read_input_tokens'),
+             'cache_creation': usage.get('cache_creation_input_tokens')}
     return {
         'offered': offered,
+        'resolved_model': model,
+        'model_usage': final.get('modelUsage'),
         'by_tool': dict(calls),
         'calls': sum(calls.values()),
         'escape_calls': sum(n for name, n in calls.items() if ESCAPE.search(name)),
         'turns': final.get('num_turns'),
-        'in_tok': (usage.get('input_tokens', 0) + usage.get('cache_read_input_tokens', 0)
-                   + usage.get('cache_creation_input_tokens', 0)) if usage else None,
+        'in_tok': sum(v or 0 for v in parts.values()) if usage else None,
+        'in_parts': parts if usage else None,
         'out_tok': usage.get('output_tokens') if usage else None,
         'cost': final.get('total_cost_usd'),
-        'api_ms': final.get('duration_ms'),
         'ended': bool(final),
         'is_error': final.get('is_error'),
+        'result_text': (final.get('result') or '')[-500:],
         'answer': answer,
     }
 

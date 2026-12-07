@@ -3,27 +3,29 @@
 against Playwright MCP and Chrome DevTools MCP, on one task set.
 
 Each task runs as its own `claude -p' session per arm, model and run,
-with built-in tools off, only that arm's MCP server, one generic system
-prompt that names no tool, and the task's answer schema as structured
-output (`--json-schema').  The answer is graded by the task's checks.
-Arms take turns (round robin, rotated per task and run); each session
-waits for the load to be at most --max-load, and a wall time measured
-above it is refused.  Results go to OUT/<lisp commit>/<UTC time>/ as
+with built-in tools off, only that arm's MCP server and its browser
+automation tools, a fixed effort, one generic system prompt that names no
+tool, and the task's answer schema as structured output (`--json-schema').
+The answer is graded by the task's checks (scoring.py).  Arms take turns
+(round robin, rotated per task and run); each session waits for the load
+to be at most --max-load, and a wall time measured above it is refused.
+A harness error (tools other than the arm's, a usage limit, a login)
+stops the run.  Results go to OUT/<lisp commit>/<UTC time>/ as
 results.json and table.md, with each session's transcript.
 
 usage: agentbench.py [--tasks DIR] [--arms romacs,playwright,chrome-devtools]
                      [--models claude-opus-5-5,...] [--runs 3] [--only ID,...]
 """
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 
 HERE = Path(__file__).resolve().parent
@@ -34,121 +36,45 @@ REPO = HERE.parents[3]
 import arms as arms_lib  # noqa: E402
 from fixture_server import FixtureServer  # noqa: E402
 import report  # noqa: E402
+import session  # noqa: E402
 import tasks_lib  # noqa: E402
-import transcript  # noqa: E402
 
 SYSTEM = ('You are an agent doing one web task with the browser tools you have; they are your only tools. '
           'Stay read-only on the web except where the task asks otherwise: no logging in, no posting. '
           'Use as few tool calls as you need. When you are done, give your answer as the structured output; '
           'if you could not do the task, say so in the answer rather than guessing.')
 ARMS = ('romacs', 'playwright', 'chrome-devtools')
+HELD_OUT = HERE / 'tasks'
 WORK = Path(os.environ.get('ROMACS_AGENTBENCH_WORK', '~/.cache/romacs-agentbench/work')).expanduser()
+HARNESS_ERRORS_IN_A_ROW = 2
 
 
-def load():
-    return float(Path('/proc/loadavg').read_text().split()[0])
+class Abort(Exception):
+    """The run cannot go on: its reason."""
+
+
+def now():
+    return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
 
 
 def wait_for_load(max_load, seconds=600):
-    """Wait until the load is at most MAX_LOAD: the load then."""
+    """Wait until the load is at most MAX_LOAD."""
     deadline = time.time() + seconds
-    while (now := load()) > max_load:
+    while (load := session.load()) > max_load:
         if time.time() > deadline:
-            raise SystemExit(f'agentbench: load {now:.1f} stayed above {max_load} for {seconds}s; refused')
-        print(f'  load {now:.1f} > {max_load}, waiting', flush=True)
+            raise Abort(f'load {load:.1f} stayed above {max_load} for {seconds}s')
+        print(f'  load {load:.1f} > {max_load}, waiting', flush=True)
         time.sleep(15)
-    return now
-
-
-class Peak:
-    """The highest load over a session, sampled every 2 s."""
-
-    def __init__(self):
-        self.peak, self.done = load(), threading.Event()
-        threading.Thread(target=self.sample, daemon=True).start()
-
-    def sample(self):
-        while not self.done.wait(2):
-            self.peak = max(self.peak, load())
-
-    def stop(self):
-        self.done.set()
-        return max(self.peak, load())
-
-
-def claude_argv(model, config, schema, arm):
-    argv = ['claude', '-p', '--model', model, '--output-format', 'stream-json', '--verbose',
-            '--tools', '', '--strict-mcp-config', '--mcp-config', str(config), '--setting-sources', '',
-            '--no-session-persistence', '--system-prompt', SYSTEM, '--json-schema', json.dumps(schema),
-            '--allowedTools', *arm.allowed()]
-    if arm.denied():
-        argv += ['--disallowedTools', *arm.denied()]
-    return argv
-
-
-def session(arm, model, task, server, fixtures, timeout, stream):
-    """One claude -p session of TASK on ARM: its record.  It runs in a new
-    directory under the system's temporary one, which every arm may read
-    files from, holding a copy of the FIXTURES (a file to upload)."""
-    directory = Path(tempfile.mkdtemp(prefix='agentbench-'))
-    try:
-        shutil.copytree(fixtures, directory / 'fixtures')
-        server.meta_dir = str(directory / 'fixtures')
-        return run_session(arm, model, task, server, timeout, directory, stream)
-    finally:
-        shutil.rmtree(directory, ignore_errors=True)
-
-
-def run_session(arm, model, task, server, timeout, directory, stream):
-    config = directory / 'mcp.json'
-    config.write_text(json.dumps(arm.session(directory)))
-    env = arms_lib.headless_env()
-    server.take()
-    peak = Peak()
-    started = time.time()
-    with stream.open('w') as out:
-        process = subprocess.Popen(claude_argv(model, config, task['answer'], arm), cwd=directory, env=env,
-                                   stdin=subprocess.PIPE, stdout=out, stderr=subprocess.STDOUT,
-                                   text=True, start_new_session=True)
-        process.stdin.write(tasks_lib.prompt(task, server.base))
-        process.stdin.close()
-        try:
-            process.wait(timeout)
-            timed_out = False
-        except subprocess.TimeoutExpired:
-            timed_out = True
-        try:
-            os.killpg(process.pid, signal.SIGKILL)  # its MCP server and browser too
-        except ProcessLookupError:
-            pass
-        process.wait()
-    wall = time.time() - started
-    figures = transcript.parse(stream.read_text(errors='replace').splitlines())
-    events = server.take()
-    passed, why = tasks_lib.grade(task, figures['answer'], events)
-    if timed_out:
-        status, why = 'timeout', f'over {timeout}s'
-    elif passed:
-        status = 'ok'
-    elif not figures['ended'] or figures['is_error']:
-        status, why = 'error', f'exit {process.returncode}; {why}'
-    elif figures['answer'] is None:
-        status = 'no-answer'
-    else:
-        status = 'wrong'
-    problem = arm.offered_problem(figures.pop('offered'))
-    return {'arm': arm.name, 'model': model, 'task': task['id'], 'category': task.get('category'),
-            'status': status, 'why': why, 'wall': round(wall, 2), 'load': round(peak.stop(), 2),
-            'events': len(events), 'tools_problem': problem, **figures}
 
 
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('--tasks', default=str(HERE / 'tasks'), help='task set directory (tasks.json, fixtures/)')
+    p.add_argument('--tasks', default=str(HELD_OUT), help='task set directory (tasks.json, fixtures/)')
     p.add_argument('--only', help='task ids, comma separated')
     p.add_argument('--limit', type=int, help='the first N tasks')
     p.add_argument('--arms', default=','.join(ARMS))
     p.add_argument('--models', default='claude-opus-5-5')
+    p.add_argument('--effort', default='high', choices=('low', 'medium', 'high', 'xhigh', 'max'))
     p.add_argument('--runs', type=int, default=3)
     p.add_argument('--timeout', type=int, default=300, help='seconds per session')
     p.add_argument('--max-load', type=float, default=8.0)
@@ -159,71 +85,125 @@ def parse_args(argv=None):
     return p.parse_args(argv)
 
 
-def main(argv=None):
-    args = parse_args(argv)
+def select_tasks(args):
     tasks = tasks_lib.load(args.tasks)
     if args.only:
         wanted = args.only.split(',')
+        unknown = set(wanted) - {t['id'] for t in tasks}
+        if unknown:
+            raise SystemExit(f'agentbench: no tasks {sorted(unknown)}')
         tasks = [t for t in tasks if t['id'] in wanted]
     if args.limit:
         tasks = tasks[:args.limit]
     if not tasks:
         raise SystemExit('agentbench: no tasks')
-    models = args.models.split(',')
+    return tasks
+
+
+def tree_sha256(directory):
+    """One SHA-256 over tasks.json and every fixture, names and bytes."""
+    digest = hashlib.sha256()
+    for path in sorted([directory / 'tasks.json', *(directory / 'fixtures').rglob('*')]):
+        if path.is_file():
+            digest.update(str(path.relative_to(directory)).encode() + b'\0' + path.read_bytes() + b'\0')
+    return digest.hexdigest()
+
+
+def host():
+    cpu = next((line.split(':', 1)[1].strip() for line in Path('/proc/cpuinfo').read_text().splitlines()
+                if line.startswith('model name')), platform.processor())
+    release = dict(line.split('=', 1) for line in Path('/etc/os-release').read_text().splitlines() if '=' in line)
+    return {'cpu': cpu, 'threads': os.cpu_count(), 'os': release.get('PRETTY_NAME', '').strip('"'),
+            'kernel': platform.release(),
+            'memory_gb': round(os.sysconf('SC_PAGE_SIZE') * os.sysconf('SC_PHYS_PAGES') / 2**30)}
+
+
+def build_meta(args, tasks, arms):
+    directory = Path(args.tasks).resolve()
+    romacs = next((a for a in arms if a.name == 'romacs'), None)
+    commit = romacs.version['lisp_commit'] if romacs else arms_lib.git(REPO, 'rev-parse', 'HEAD')
+    return {'commit': commit, 'task_set': 'held-out' if directory == HELD_OUT else str(directory),
+            'tasks_dir': str(directory), 'tasks_sha256': tree_sha256(directory),
+            'tasks_commit': arms_lib.git(directory, 'log', '-1', '--format=%H', '--', '.') or None,
+            'tasks_dirty': bool(arms_lib.git(directory, 'status', '--porcelain', '--', '.')),
+            'tasks': [t['id'] for t in tasks], 'only': args.only, 'limit': args.limit,
+            'arm_names': [a.name for a in arms], 'models': args.models.split(','), 'effort': args.effort,
+            'runs': args.runs, 'timeout': args.timeout, 'max_load': args.max_load, 'system_prompt': SYSTEM,
+            'claude': subprocess.run(['claude', '--version'], capture_output=True, text=True).stdout.strip(),
+            'host': host(), 'arms': {a.name: a.meta() for a in arms}, 'started': now()}
+
+
+def schedule_runs(args, tasks, arms):
+    """Every (run, task, model, arm) in turn: arms round robin, rotated
+    per task and run."""
+    for run in range(args.runs):
+        for index, task in enumerate(tasks):
+            for model in args.models.split(','):
+                turn = (run + index) % len(arms)
+                for arm in arms[turn:] + arms[:turn]:
+                    yield run, task, model, arm
+
+
+def run_sessions(args, tasks, arms, server, fixtures, run_dir, meta, sessions):
+    settings = {'effort': args.effort, 'timeout': args.timeout, 'system': SYSTEM}
+    in_a_row = 0
+    for run, task, model, arm in schedule_runs(args, tasks, arms):
+        wait_for_load(args.max_load)
+        arm.reset()
+        name = f'{run}-{task["id"]}-{model}-{arm.name}'
+        try:
+            record = session.run(arm, model, task, server, fixtures, settings, run_dir / 'transcripts' / f'{name}.jsonl')
+        finally:
+            arm.end()
+        record['run'] = run
+        sessions.append(record)
+        write(run_dir, meta, sessions)
+        print(f'  {name}: {record["status"]} {record["calls"]} calls {record["wall"]:.0f}s'
+              f'{"" if record["status"] == "ok" else " - " + record["why"][:160]}', flush=True)
+        for problem in ('violations', 'leftovers'):
+            if record[problem]:
+                raise Abort(f'{name}: {problem}: {record[problem]}')
+        in_a_row = in_a_row + 1 if record['status'] == 'harness-error' else 0
+        if record['tools_problem'] or in_a_row >= HARNESS_ERRORS_IN_A_ROW:
+            raise Abort(f'{name}: harness error: {record["why"]}')
+
+
+def run_benchmark(args):
+    tasks = select_tasks(args)
     wait_for_load(args.max_load)
+    before = session.snapshot()
     WORK.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix='ab-', dir=WORK))
     fixtures = Path(args.tasks).resolve() / 'fixtures'
     server = FixtureServer(fixtures)
     arms = arms_lib.make(args.arms.split(','), args.romacs, args.lisp)
+    sessions, failed = [], None
     try:
         for arm in arms:
             print(f'agentbench: starting {arm.name}', flush=True)
             arm.start(server.base, work)
-        romacs = next((a for a in arms if a.name == 'romacs'), None)
-        commit = romacs.version['lisp_commit'] if romacs else arms_lib.git(REPO, 'rev-parse', 'HEAD')
-        run_dir = Path(args.out).expanduser() / commit[:12] / time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())
+        meta = build_meta(args, tasks, arms)
+        run_dir = Path(args.out).expanduser() / meta['commit'][:12] / time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())
         (run_dir / 'transcripts').mkdir(parents=True)
-        meta = {'commit': commit, 'tasks_dir': str(Path(args.tasks).resolve()),
-                'tasks_sha': arms_lib.git(args.tasks, 'log', '-1', '--format=%H', '--', '.') or None,
-                'tasks': [t['id'] for t in tasks], 'models': models, 'runs': args.runs, 'timeout': args.timeout,
-                'max_load': args.max_load, 'system_prompt': SYSTEM, 'claude': claude_version(),
-                'arms': {a.name: a.meta() for a in arms}, 'started': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}
-        print(f'agentbench {commit[:12]}: {len(tasks)} tasks x {len(arms)} arms x {len(models)} models x {args.runs} '
-              f'runs -> {run_dir}', flush=True)
-        sessions = []
-        for run in range(args.runs):
-            for index, task in enumerate(tasks):
-                for model in models:
-                    turn = (run + index) % len(arms)
-                    for arm in arms[turn:] + arms[:turn]:
-                        wait_for_load(args.max_load)
-                        arm.reset()
-                        name = f'{run}-{task["id"]}-{model}-{arm.name}'
-                        try:
-                            record = session(arm, model, task, server, fixtures, args.timeout,
-                                             run_dir / 'transcripts' / f'{name}.jsonl')
-                        finally:
-                            arm.end()
-                        record['run'] = run
-                        sessions.append(record)
-                        print(f'  {name}: {record["status"]} {record["calls"]} calls {record["wall"]:.0f}s'
-                              f'{"" if record["status"] == "ok" else " - " + record["why"][:160]}'
-                              f'{" TOOLS: " + record["tools_problem"] if record["tools_problem"] else ""}', flush=True)
-                        write(run_dir, meta, sessions)
-        meta['finished'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
-        write(run_dir, meta, sessions)
-        print(report.full(json.loads((run_dir / 'results.json').read_text())))
-        print(f'agentbench: {run_dir}')
+        print(f'agentbench {meta["commit"][:12]}: {len(tasks)} tasks x {len(arms)} arms x {len(meta["models"])} '
+              f'models x {args.runs} runs -> {run_dir}', flush=True)
+        try:
+            run_sessions(args, tasks, arms, server, fixtures, run_dir, meta, sessions)
+        except Abort as error:
+            meta['aborted'] = failed = str(error)
     finally:
         for arm in arms:
             arm.close()
         server.close()
         shutil.rmtree(work, ignore_errors=True)
-
-
-def claude_version():
-    return subprocess.run(['claude', '--version'], capture_output=True, text=True).stdout.strip()
+    meta['finished'] = now()
+    meta['leaks'] = session.leaks(before)
+    meta['resolved_models'] = sorted({s['resolved_model'] for s in sessions if s.get('resolved_model')})
+    write(run_dir, meta, sessions)
+    print(report.full(json.loads((run_dir / 'results.json').read_text())))
+    print(f'agentbench: {run_dir}{"; stopped: " + failed if failed else ""}'
+          f'{"; leaks: " + ", ".join(meta["leaks"]) if meta["leaks"] else ""}')
+    return 1 if failed or meta['leaks'] else 0
 
 
 def write(run_dir, meta, sessions):
@@ -232,5 +212,9 @@ def write(run_dir, meta, sessions):
     (run_dir / 'table.md').write_text(report.full(data))
 
 
+def main(argv=None):
+    return run_benchmark(parse_args(argv))
+
+
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

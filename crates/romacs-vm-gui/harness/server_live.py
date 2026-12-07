@@ -97,7 +97,7 @@ class Server:
             self.env.update(wlr)
             self.env.pop('WGPU_BACKEND', None)
         for key in ('ROMACS_GNU_SOURCE', 'ROMACS_RUNTIME_ROOT', 'ROMACS_LISP_DIR'):
-            if os.environ.get(key):
+            if os.environ.get(key) and key not in (env_extra or {}):
                 self.env[key] = os.environ[key]
         (self.root / 'labwc').mkdir()
         (self.root / 'labwc/rc.xml').write_text(parity_live.RC_XML)

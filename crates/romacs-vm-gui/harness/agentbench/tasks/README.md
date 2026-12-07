@@ -52,3 +52,10 @@ Supported assertion `kind` values:
     - `contains`: partial object that at least one filtered event must match.
     - `none`: partial object that **no** filtered event may match.
     - `field_equals`: `{ "index": N, "field": "dot.path", "expected": value }` checking a dotted field path on the `N`th filtered event (negative indices count from the end, e.g. `-1` for the last matching event).
+    - `field_absent`: `{ "index": N, "field": "dot.path" }` passing when the `N`th filtered event lacks the field (an unchecked checkbox is not submitted).
+
+Equality is strict JSON equality at every depth: `true` is not `1`, and `[1]` is not `[true]`.
+
+## Grading-contract fix
+
+`form-all-inputs` first checked only some of the submitted fields in the `/echo` log, and checked the unchecked boxes (`opt_marketing`, `notify_slack`) with `none` across every submission, which failed an agent that corrected a mistake and submitted again. Its checks now read the last submission alone: every field the task sets, with `field_equals`, and the two boxes that must be unchecked, with `field_absent`. The task's prompt, fixture and answer are unchanged; this fixes what the grader accepts, not what any tool can do.
