@@ -8692,6 +8692,8 @@ prompt the user before killing them."
   :group 'convenience
   :version "26.1")
 
+(defvar romacs-checkpoint--exit-confirmed)
+
 (defun save-buffers-kill-emacs (&optional arg restart)
   "Offer to save each buffer, then kill this Emacs process.
 With prefix ARG, silently save all file-visiting buffers without asking.
@@ -8761,7 +8763,10 @@ If RESTART, restart Emacs after killing the current Emacs process."
      (or (null confirm)
          (funcall confirm (format "Really %s Emacs? "
                                   (if restart "restart" "exit"))))
-     (kill-emacs nil restart))))
+     ;; Romacs: every question answered, the unsaved text is let go,
+     ;; and so is the crash checkpoint holding it (romacs-checkpoint-write.el).
+     (let ((romacs-checkpoint--exit-confirmed t))
+       (kill-emacs nil restart)))))
 
 (defun save-buffers-kill-terminal (&optional arg)
   "Offer to save each buffer, then kill the current connection.

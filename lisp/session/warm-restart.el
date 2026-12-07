@@ -28,7 +28,8 @@
 ;; - `warm-restart-regenerable' (buffer-local) marks a view its package
 ;;   rebuilds, which is listed and not carried.
 ;; - `warm-restart-left-out' (buffer-local) keeps a buffer out of every
-;;   image, unsaved edits and all; the restored session names it.
+;;   image, unsaved edits and all; the restored session names it.  So
+;;   are decrypted and memory-only files (warm-restart-kept-out.el).
 ;; - desktop.el's `desktop-save-buffer' and `desktop-buffer-mode-handlers'
 ;;   carry a buffer as its package's own data instead of its text.
 ;; - A handler that would attach live resources checks
@@ -45,6 +46,7 @@
 (require 'cl-lib)
 (require 'subr-x)
 (require 'desktop)
+(require 'warm-restart-kept-out)
 
 (declare-function romacs--isolate-pump "isolate" (timeout))
 (declare-function romacs--timer-check "timer.rs" ())
@@ -130,11 +132,6 @@ buffer-locally.")
   "Non-nil when this buffer is a view its package rebuilds.
 A string is the reason listed.  A writable buffer with unsaved edits is
 carried anyway.")
-
-(defvar-local warm-restart-left-out nil
-  "A reason string when this buffer never goes into a session image,
-unsaved edits and all: a restart goes ahead without it, and the restored
-session names it if its text was unsaved (romacs-ram-files.el).")
 
 (defvar-local warm-restart-buffer-id nil
   "This buffer's identity in session images, made at its first image:
@@ -357,14 +354,14 @@ STRATEGY is `blocked', `file', `text', `indirect', `handler' or `dropped'."
   (let ((blocker (warm-restart--blocker))
         (process (get-buffer-process (current-buffer)))
         (base (buffer-base-buffer))
-        regenerable)
+        regenerable left-out)
     (cond
      (blocker (cons 'blocked blocker))
-     ((stringp warm-restart-left-out) (cons 'dropped warm-restart-left-out))
+     ((setq left-out (warm-restart-kept-out-reason)) (cons 'dropped left-out))
      ((string-prefix-p " " (buffer-name)) nil)
      (base (cond ((memq (car (with-current-buffer base (warm-restart--classify))) '(file text))
                   (cons 'indirect (format "indirect buffer of %s" (buffer-name base))))
-                 ((and (not (stringp (buffer-local-value 'warm-restart-left-out base))) (warm-restart--text-at-risk-p))
+                 ((and (not (with-current-buffer base (warm-restart-kept-out-reason))) (warm-restart--text-at-risk-p))
                   (cons 'text (format "indirect buffer of %s, which is not carried: its text is carried apart" (buffer-name base))))
                  (t (cons 'dropped (format "indirect buffer of %s, which is not carried" (buffer-name base))))))
      ;; A view of a file, whose text is not the file's.

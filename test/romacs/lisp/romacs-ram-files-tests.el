@@ -28,7 +28,8 @@ whose true name is outside /dev/shm."
   `(let ((temporary-file-directory
           (seq-find #'romacs-ram-files-tests--fixture-root-p
                     (list temporary-file-directory "/tmp/" "/var/tmp/" (expand-file-name "~/"))))
-         (process-environment (copy-sequence process-environment)))
+         (process-environment (copy-sequence process-environment))
+         (backup-enable-predicate #'always))
      (should temporary-file-directory)
      ,@body))
 
@@ -106,8 +107,9 @@ whose true name is outside /dev/shm."
 
 ;; The memory-only directories are named by $XDG_RUNTIME_DIR and /dev/shm,
 ;; and a file under either, through links or not, stays off the disk.  Each
-;; case asserts what only the hook sets (`warm-restart-left-out'): in batch,
-;; backups and auto-saves are off whether or not it acts.
+;; case asserts what only the hook sets, a local `backup-inhibited' (GNU's
+;; predicate inhibiting backups under /tmp is bound off), and that no
+;; session image takes it.
 (ert-deftest romacs-ram-files-tests-a-symlinked-runtime-directory-holds-its-files ()
   (romacs-ram-files-tests--isolated
    (let* ((real (make-temp-file "romacs-ram-files-real-" t))
@@ -120,10 +122,7 @@ whose true name is outside /dev/shm."
          (dolist (name (list (expand-file-name "entry.txt" link) (expand-file-name "other.txt" real)))
            (let ((buffer (find-file-noselect name)))
              (with-current-buffer buffer
-               ;; What only the hook sets: batch leaves backups and
-               ;; auto-saves off whatever it does.
-               (should (local-variable-p 'warm-restart-left-out))
-               (should backup-inhibited)
+               (should (and (local-variable-p 'backup-inhibited) (warm-restart-kept-out-reason)))
                (should-not buffer-auto-save-file-name)
                (should (romacs-ram-files-p name)))
              (kill-buffer buffer)))
@@ -138,7 +137,7 @@ whose true name is outside /dev/shm."
           (after-change-major-mode-hook (list #'romacs-ram-files-keep-off-disk))
           (kept (lambda (directory name)
                   (let ((buffer (find-file-noselect (expand-file-name name directory))))
-                    (prog1 (buffer-local-value 'warm-restart-left-out buffer)
+                    (prog1 (and (local-variable-p 'backup-inhibited buffer) (with-current-buffer buffer (warm-restart-kept-out-reason)))
                       (kill-buffer buffer))))))
      (unwind-protect
          (progn
@@ -173,7 +172,7 @@ kept off the disk."
            (make-directory runtime)
            (let ((secret (find-file-noselect (expand-file-name "secret.txt" runtime))))
              (with-current-buffer secret
-               (should (local-variable-p 'warm-restart-left-out))
+               (should (and (local-variable-p 'backup-inhibited) (warm-restart-kept-out-reason)))
                (should (romacs-ram-files-p buffer-file-name)))
              (kill-buffer secret)))
        (delete-directory parent t)
@@ -196,12 +195,12 @@ takes the true name again, and the buffer is kept off the disk."
      (unwind-protect
          (let ((buffer (find-file-noselect (expand-file-name "secret.txt" link))))
            (with-current-buffer buffer
-             (should-not (local-variable-p 'warm-restart-left-out))
+             (should-not (or (local-variable-p 'backup-inhibited) (warm-restart-kept-out-reason)))
              (delete-file link)
              (make-symbolic-link runtime link)
              (revert-buffer t t)
              (should (equal (buffer-string) runtime))
-             (should (local-variable-p 'warm-restart-left-out))
+             (should (and (local-variable-p 'backup-inhibited) (warm-restart-kept-out-reason)))
              (should-not buffer-auto-save-file-name))
            (kill-buffer buffer))
        (delete-file link)
@@ -228,7 +227,7 @@ takes the true name again, and the buffer is kept off the disk."
            (make-symbolic-link second link)
            (let ((secret (find-file-noselect (expand-file-name "secret.txt" second))))
              (with-current-buffer secret
-               (should (local-variable-p 'warm-restart-left-out)))
+               (should (and (local-variable-p 'backup-inhibited) (warm-restart-kept-out-reason))))
              (kill-buffer secret))
            (should-not (romacs-ram-files-p (expand-file-name "x" first))))
        (delete-directory parent t)))))
@@ -251,10 +250,10 @@ takes the true name again, and the buffer is kept off the disk."
                 (secret (find-file-noselect (expand-file-name "secret.txt" runtime))))
            (with-current-buffer secret
              (should (string-prefix-p alias (expand-file-name buffer-file-truename)))
-             (should (local-variable-p 'warm-restart-left-out))
+             (should (and (local-variable-p 'backup-inhibited) (warm-restart-kept-out-reason)))
              (setq directory-abbrev-alist nil)
              (normal-mode)
-             (should (local-variable-p 'warm-restart-left-out)))
+             (should (and (local-variable-p 'backup-inhibited) (warm-restart-kept-out-reason))))
            (kill-buffer secret))
        (delete-directory home t)
        (delete-directory runtime t)))))
@@ -280,7 +279,7 @@ at its new name: a file under the new name is kept off the disk."
            (make-symbolic-link second link)
            (let ((secret (find-file-noselect (expand-file-name "secret.txt" second))))
              (with-current-buffer secret
-               (should (local-variable-p 'warm-restart-left-out)))
+               (should (and (local-variable-p 'backup-inhibited) (warm-restart-kept-out-reason))))
              (kill-buffer secret)))
        (delete-directory parent t)))))
 
@@ -304,7 +303,7 @@ at its new name: a file under the new name is kept off the disk."
            (make-symbolic-link second first)
            (let ((secret (find-file-noselect (expand-file-name "secret.txt" second))))
              (with-current-buffer secret
-               (should (local-variable-p 'warm-restart-left-out)))
+               (should (and (local-variable-p 'backup-inhibited) (warm-restart-kept-out-reason))))
              (kill-buffer secret)))
        (delete-directory parent t)))))
 

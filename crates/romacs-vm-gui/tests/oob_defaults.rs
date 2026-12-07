@@ -6,7 +6,10 @@
 //! pairs delimiters, and C-x o o inserts o as in GNU (repeat-mode stays
 //! off); `romacs-defaults-mode' off
 //! gives every option GNU's standard value back but one the init set
-//! itself; -Q never turns them on.
+//! itself; -Q never turns them on. Unsaved buffers are checkpointed when
+//! idle instead of auto-saved (lisp/session/romacs-checkpoint.el): no
+//! `#NAME#` file and no auto-save directory, until a buffer turns
+//! `auto-save-mode' on.
 use romacs_vm_gui::{command, fonts, grammars, presentation, startup};
 use romacs_vm::{CommandEvent, HostEvent, HostFrame, HostInput, Vm};
 use std::collections::VecDeque;
@@ -76,6 +79,11 @@ const SEEN: &str = "(list electric-pair-mode savehist-mode save-place-mode recen
   save-interprogram-paste-before-kill kill-do-not-save-duplicates read-extended-command-predicate
   imenu-auto-rescan imenu-flatten blink-cursor-mode)";
 
+/// Whether buffers are auto-saved, whether they are checkpointed, and
+/// whether a session's end settles its checkpoint.
+const CHECKPOINTS: &str = "(list auto-save-default (bound-and-true-p romacs-checkpoint-mode)
+  (and (memq 'romacs-checkpoint--at-exit kill-emacs-hook) t))";
+
 fn pair(vm: &mut Vm, name: &str) -> String {
     vm.eval_source(&format!("(switch-to-buffer (get-buffer-create {}))", quoted(name))).unwrap();
     typed(vm, "(a");
@@ -121,6 +129,7 @@ fn an_interactive_session_turns_the_defaults_on_and_the_switch_turns_them_off() 
         report.push(printed(&mut vm, &format!("(list (bound-and-true-p oob-history-ran) savehist-mode romacs-defaults--pending
             (and (member (recentf-expand-file-name {}) recentf-list) t))", quoted(&visited.display().to_string()))));
         report.push(printed(&mut vm, SEEN));
+        report.push(printed(&mut vm, CHECKPOINTS));
         // Every setting is its option's standard value, and set, but the
         // mode the init turned off.
         report.push(printed(&mut vm, &format!("(delq nil (mapcar (lambda (s) (unless (and (nth 1 s) (nth 2 s)) (car s))) {SETTINGS}))")));
@@ -136,6 +145,7 @@ fn an_interactive_session_turns_the_defaults_on_and_the_switch_turns_them_off() 
         // option keeps its value, every other has GNU's standard value.
         vm.eval_source("(setq kill-do-not-save-duplicates 'mine) (romacs-defaults-mode -1)").unwrap();
         report.push(printed(&mut vm, SEEN));
+        report.push(printed(&mut vm, CHECKPOINTS));
         report.push(printed(&mut vm, NOT_STANDARD));
         report.push(pair(&mut vm, "off"));
         report.push(repeat(&mut vm, "repeat-off"));
@@ -143,14 +153,16 @@ fn an_interactive_session_turns_the_defaults_on_and_the_switch_turns_them_off() 
     }).unwrap().join().unwrap();
     assert_eq!(report, [
         "(pgtk t t)",
-        "(nil t nil nil t (savehist-mode global-auto-revert-mode omarchy-mode))",
+        "(nil t nil nil t (savehist-mode global-auto-revert-mode omarchy-mode romacs-checkpoint-mode))",
         "(t t nil t)",
         "(t t t t nil nil t t custom t t command-completion-default-include-p t prefix nil)",
+        "(nil t t)",
         "(global-auto-revert-mode)",
-        "(t t t t t t)",
+        "(t t t t t nil)",
         "(\"(a)\" 3)",
         "(nil \"o\" nil)",
         "(nil nil nil nil nil nil nil nil side-window nil mine nil nil nil t)",
+        "(t nil nil)",
         "((kill-do-not-save-duplicates . mine))",
         "(\"(a\" 3)",
         "(nil \"o\" nil)",
@@ -182,6 +194,7 @@ fn a_quick_session_keeps_gnus_values() {
         vec![
             printed(&mut vm, "(list init-file-user romacs-defaults-mode)"),
             printed(&mut vm, SEEN),
+            printed(&mut vm, CHECKPOINTS),
             printed(&mut vm, NOT_STANDARD),
             printed(&mut vm, &format!("(file-exists-p {})", quoted(&home.join("config/romacs/auto-save").display().to_string()))),
             // The libraries' per-user files are this session's, -Q or not.
@@ -197,6 +210,7 @@ fn a_quick_session_keeps_gnus_values() {
     assert_eq!(report, [
         "(nil nil)",
         "(nil nil nil nil nil nil nil nil side-window nil nil nil nil nil t)",
+        "(t nil nil)",
         "nil",
         "nil",
         "t",
@@ -439,4 +453,30 @@ fn an_edited_file_gets_no_lock_file_beside_it() {
         "nil",
         "(\"someone\" nil \"someone@elsewhere.1:0\" (\".#c.txt\"))",
     ]);
+}
+
+/// A visited, edited file gets no `#NAME#` file and no auto-save directory
+/// is made; a buffer that turns `auto-save-mode' on auto-saves into
+/// auto-save/, made then. The switch gives GNU's `auto-save-default' back.
+#[test]
+fn an_edited_file_is_checkpointed_not_auto_saved() {
+    let report = std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
+        let (mut vm, home) = session("auto-save", false);
+        let file = home.join("edited.txt");
+        std::fs::write(&file, "text\n").unwrap();
+        let auto_save = quoted(&format!("{}/", home.join("config/romacs/auto-save").display()));
+        vm.eval_source(&format!("(progn (setq oob-buffer (find-file-noselect {}))
+            (with-current-buffer oob-buffer (goto-char (point-max)) (insert \"typed\")) (do-auto-save t))",
+            quoted(&file.display().to_string()))).unwrap();
+        let mut report = vec![printed(&mut vm, &format!("(list (with-current-buffer oob-buffer buffer-auto-save-file-name)
+            (file-exists-p {}) (file-exists-p {}))", quoted(&home.join("#edited.txt#").display().to_string()), auto_save))];
+        report.push(printed(&mut vm, &format!("(with-current-buffer oob-buffer
+            (auto-save-mode 1)
+            (list (file-directory-p {auto_save}) (string-prefix-p {auto_save} buffer-auto-save-file-name)
+                  (progn (do-auto-save t) (file-exists-p buffer-auto-save-file-name))))")));
+        vm.eval_source("(romacs-defaults-mode -1)").unwrap();
+        report.push(printed(&mut vm, "auto-save-default"));
+        report
+    }).unwrap().join().unwrap();
+    assert_eq!(report, ["(nil nil nil)", "(t t t)", "t"]);
 }

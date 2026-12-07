@@ -74,6 +74,43 @@ those harnesses:
   buffers, windows, open PDFs, live Lisp eval, live ERT runs, and supervised
   restarts.
 
+<!-- agentbench-chatgpt-begin -->
+### ChatGPT desktop
+
+With the same model on both sides (GPT-6.2 Sol, high reasoning), an agent
+using Romacs's browser finishes everyday web tasks such as shopping,
+comparing prices and looking up opening hours, flights and trains about
+**15% faster** than the ChatGPT desktop app's built-in browser, and reads
+about half as much page text to do it.
+
+| | ChatGPT desktop | Romacs |
+| --- | ---: | ---: |
+| Everyday tasks solved | 7/7 | 7/7 |
+| Total time | 176 s | **147 s** |
+| Time spent in browser tools | 70 s | **41 s** |
+<!-- agentbench-chatgpt-end -->
+
+<!-- agentbench-wins-begin -->
+### Playwright MCP and Chrome DevTools MCP
+
+Against the common browser tools for agents (Claude Opus 5.5), Romacs
+solves the same tasks with about **30% fewer tool calls** and slightly
+faster, while offering half as many tools.
+
+Romacs also browses with no visible window and doesn't get blocked: libcef
+renders its pages off-screen, so sites see an ordinary Chrome.  Run headless
+to stay out of the way, Playwright and Chrome DevTools get turned away by
+shops that block headless Chrome.
+
+| | Romacs | Playwright MCP | Chrome DevTools MCP |
+| --- | ---: | ---: | ---: |
+| Tasks solved | 45/45 | 45/45 | 45/45 |
+| Total time | **204 s** | 229 s | 231 s |
+| Tool calls | **77** | 108 | 114 |
+
+Method, per-task results and losses: [crates/romacs-vm-gui/harness/README.md](crates/romacs-vm-gui/harness/README.md).
+<!-- agentbench-wins-end -->
+
 ## Install
 
 ```sh
