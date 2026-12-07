@@ -1,0 +1,580 @@
+#!/usr/bin/env python3
+"""Launch and drive an isolated headless Romacs GUI frame.
+
+Each session runs a private headless labwc compositor and stock Romacs inside a
+systemd --user unit (romacs-headless-<id>.service) with isolated HOME, XDG dirs
+and TMPDIR.  Stdout is always valid JSON; diagnostics go to stderr.
+
+Examples:
+  tools/romacs-headless start --id ui1 --theme rum --gpu
+  tools/romacs-headless start --id wt1 --worktree /path/to/wt --size 1600x1000
+  tools/romacs-headless eval --id ui1 '(buffer-name)'
+  tools/romacs-headless call --id ui1 romacs_observe '{"faces": false}'
+  tools/romacs-headless keys --id ui1 --keys "M-x" --wait 2
+  tools/romacs-headless shot --id ui1 --out /tmp/frame.png
+  tools/romacs-headless shot --id ui1 --themes default,rum,omarchy-catppuccin-latte --out-dir /tmp/shots --prefix idle
+  tools/romacs-headless shot --id ui1 --strip 8 --interval 0.15 --out-dir /tmp/anim --prefix spin
+  tools/romacs-headless stop --id ui1
+"""
+import argparse
+from contextlib import contextmanager
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / 'tools/lib'))
+import headless as hl  # noqa: E402
+from headless_mcp import McpError, UnixMcpClient, count_paints, wait_for_paint  # noqa: E402
+
+
+def state_base() -> Path:
+    return hl.host_cache_root(dict(os.environ)) / 'romacs-headless'
+
+
+def runtime_base() -> Path:
+    return hl.host_runtime_root(dict(os.environ))
+
+
+def emit(payload: dict) -> int:
+    sys.stdout.write(json.dumps(payload, ensure_ascii=False, indent=2) + '\n')
+    return 0
+
+
+def unit_state(unit: str) -> str:
+    """Return 'active', 'inactive', or raise RuntimeError on systemd user-bus failure."""
+    result = subprocess.run(
+        ['systemctl', '--user', 'show', '-p', 'ActiveState', '--value', unit],
+        capture_output=True, text=True, check=False,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f'systemctl --user query failed ({result.returncode}): {result.stderr.strip()}')
+    state = result.stdout.strip()
+    return 'active' if state in ('active', 'activating', 'reloading', 'deactivating') else 'inactive'
+
+
+def unit_active(unit: str) -> bool:
+    return unit_state(unit) == 'active'
+
+
+@contextmanager
+def session_lock(session_id: str, *, nonblocking: bool = False):
+    # Key locks under XDG_RUNTIME_DIR outside the `rh-<id>` namespace so no valid
+    # session id (such as `locks`) can collide with the lock directory.
+    locks = runtime_base() / 'romacs-headless-locks'
+    locks.mkdir(parents=True, exist_ok=True)
+    locks.chmod(0o700)
+    with (locks / f'{session_id}.lock').open('w') as handle:
+        flags = fcntl.LOCK_EX | (fcntl.LOCK_NB if nonblocking else 0)
+        try:
+            fcntl.flock(handle.fileno(), flags)
+        except BlockingIOError as err:
+            raise RuntimeError(f'session {session_id!r} is currently starting or stopping') from err
+        try:
+            yield
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+def read_meta(session_id: str) -> dict:
+    hl.validate_session_id(session_id)
+    meta_file = state_base() / session_id / 'meta.json'
+    if not meta_file.is_file():
+        raise RuntimeError(f'unknown session {session_id!r} (no {meta_file})')
+    return json.loads(meta_file.read_text(encoding='utf-8'))
+
+
+def require_session_id(args) -> str:
+    session_id = getattr(args, 'id', None) or os.environ.get('ROMACS_HEADLESS_ID')
+    if not session_id:
+        raise ValueError('session id required: pass --id ID or set ROMACS_HEADLESS_ID')
+    return hl.validate_session_id(session_id)
+
+
+def require_live_session(args) -> dict:
+    meta = read_meta(require_session_id(args))
+    if not unit_active(meta['unit']):
+        raise RuntimeError(f"session {meta['id']!r} is not active (unit {meta['unit']}); see {meta['editorLog']}")
+    return meta
+
+
+def cleanup_dirs(meta: dict, *, keep: bool) -> None:
+    shutil.rmtree(meta['runtimeDir'], ignore_errors=True)
+    if not keep:
+        shutil.rmtree(meta['stateDir'], ignore_errors=True)
+
+
+def stop_unit(unit: str, timeout: float = 10.0) -> None:
+    if not unit_active(unit):
+        return
+    result = subprocess.run(['systemctl', '--user', 'stop', unit], capture_output=True, text=True, check=False)
+    if result.returncode != 0 and unit_active(unit):
+        raise RuntimeError(f'systemctl --user stop {unit} failed ({result.returncode}): {result.stderr.strip()}')
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline and unit_active(unit):
+        time.sleep(0.05)
+    if unit_active(unit):
+        raise RuntimeError(f'unit {unit} did not stop within {timeout:g}s')
+
+
+def make_spec(args) -> tuple[hl.HeadlessSpec, tuple[str, ...]]:
+    env = dict(os.environ)
+    session_id = hl.validate_session_id(args.id or secrets.token_hex(3))
+    size = hl.parse_size(args.size)
+    if args.scale <= 0 or args.scale > 4:
+        raise ValueError(f'scale {args.scale} out of bounds (0 < scale <= 4)')
+    if args.ttl < 30 or args.ttl > 86400:
+        raise ValueError(f'ttl {args.ttl} out of bounds (30..86400 seconds)')
+    tools_dir = hl.resolve_tools(args.tools, env)
+    binary, binary_commit = hl.resolve_binary(args.binary, env, ROOT)
+    worktree = Path(args.worktree).expanduser().resolve() if args.worktree else None
+    runtime_root, warnings = hl.resolve_runtime_root(binary, worktree)
+    world_store = Path(args.world_store).expanduser().resolve() if args.world_store else (state_base() / 'worlds')
+    wlr_env = hl.parse_wlr_env(env.get('ROMACS_HARNESS_WLR_ENV'))
+    spec = hl.HeadlessSpec(
+        session_id=session_id, binary=binary, binary_commit=binary_commit,
+        runtime_root=runtime_root, worktree=worktree, world_store=world_store,
+        tools_dir=tools_dir, size=size, scale=args.scale, gpu=bool(args.gpu),
+        wlr_env=wlr_env, host_fonts=bool(args.host_fonts),
+        init_file=Path(args.init).expanduser().resolve() if args.init else None,
+        theme=hl.validate_theme(args.theme) if args.theme else None, eval_form=args.eval,
+        visit_file=Path(args.file).expanduser().resolve() if args.file else None,
+        cwd=Path(args.cwd).expanduser().resolve() if args.cwd else None,
+        ttl=args.ttl, owner=args.owner or env.get('ROMACS_HEADLESS_OWNER'),
+        keep=bool(args.keep), no_world=bool(args.no_world), blink=bool(args.blink),
+    )
+    return spec, warnings
+
+
+def wait_session_ready(unit: str, paths: hl.SessionPaths, timeout: float) -> dict:
+    def check_socket():
+        if not unit_active(unit):
+            tail = _tail_text(paths.editor_log, 30) or _tail_text(paths.compositor_log, 30)
+            raise RuntimeError(f'unit {unit} exited before MCP socket opened:\n{tail}')
+        return paths.socket_path.is_socket()
+
+    hl.wait_until(check_socket, timeout, f'MCP socket {paths.socket_path}')
+    with UnixMcpClient(paths.socket_path, timeout=min(timeout, 30.0)) as mcp:
+        ident = mcp.call('romacs_identity', {}, timeout=30.0)
+        raw_errors = mcp.call(
+            'romacs_eval', {'code': '(json-serialize (vconcat (nreverse romacs-headless-init-errors)))'}, timeout=30.0
+        )
+        # romacs_eval returns the printed Lisp string (quoted JSON), so decode once if needed.
+        decoded = json.loads(raw_errors)
+        init_errors = json.loads(decoded) if isinstance(decoded, str) else decoded
+        mcp.call('romacs_wait_idle', {'timeout': 30, 'settle': 0.15}, timeout=40.0)
+    wait_for_paint(paths.editor_log, 0, timeout=15.0)
+    return {'instance': ident.get('instance'), 'initErrors': init_errors}
+
+
+def _session_meta(spec: hl.HeadlessSpec, paths: hl.SessionPaths, unit: str, env: dict[str, str],
+                  ready: dict, elapsed: float, warnings: tuple[str, ...]) -> dict:
+    return {
+        'id': spec.session_id, 'unit': unit, 'owner': spec.owner,
+        'runtimeDir': str(paths.runtime_dir), 'stateDir': str(paths.state_dir),
+        'socket': str(paths.socket_path), 'toolsDir': str(spec.tools_dir),
+        'editorLog': str(paths.editor_log), 'compositorLog': str(paths.compositor_log),
+        'shotsDir': str(paths.shots_dir), 'binary': str(spec.binary),
+        'binaryCommit': spec.binary_commit,
+        'runtimeRoot': str(spec.runtime_root) if spec.runtime_root else None,
+        'worktree': str(spec.worktree) if spec.worktree else None,
+        'renderer': env['WLR_RENDERER'], 'size': f'{spec.size[0]}x{spec.size[1]}',
+        'scale': spec.scale, 'ttl': spec.ttl, 'keep': spec.keep,
+        'startedAt': round(time.time(), 3), 'readySeconds': round(elapsed, 3),
+        'instance': ready['instance'], 'initErrors': ready['initErrors'], 'warnings': list(warnings),
+    }
+
+
+def _dry_run_payload(spec: hl.HeadlessSpec, paths: hl.SessionPaths, unit: str, env: dict[str, str],
+                     systemd_argv: list[str], warnings: tuple[str, ...]) -> dict:
+    return {
+        'dryRun': True, 'id': spec.session_id, 'unit': unit, 'socket': str(paths.socket_path),
+        'runtimeDir': str(paths.runtime_dir), 'stateDir': str(paths.state_dir),
+        'binary': str(spec.binary), 'binaryCommit': spec.binary_commit,
+        'runtimeRoot': str(spec.runtime_root) if spec.runtime_root else None,
+        'worktree': str(spec.worktree) if spec.worktree else None,
+        'renderer': env['WLR_RENDERER'], 'size': f'{spec.size[0]}x{spec.size[1]}', 'scale': spec.scale,
+        'warnings': list(warnings), 'command': systemd_argv,
+    }
+
+
+def cmd_start(args) -> int:
+    spec, warnings = make_spec(args)
+    paths = hl.build_paths(spec.session_id, runtime_base(), state_base())
+    unit = hl.session_unit(spec.session_id)
+    nix_mesa = hl.resolve_nix_mesa(spec.tools_dir, dict(os.environ)) if spec.gpu else None
+    env = hl.build_base_env(
+        paths.home_dir, paths.runtime_dir, paths.tmp_dir, spec.tools_dir,
+        gpu=spec.gpu, wlr_env=spec.wlr_env, host_fonts=spec.host_fonts,
+        runtime_root=spec.runtime_root, no_world=spec.no_world, nix_mesa=nix_mesa,
+    )
+    systemd_argv = hl.build_systemd_argv(unit, paths, spec.tools_dir, env, spec.ttl)
+    if args.dry_run:
+        return emit(_dry_run_payload(spec, paths, unit, env, systemd_argv, warnings))
+    with session_lock(spec.session_id, nonblocking=True):
+        if unit_active(unit):
+            raise RuntimeError(f'session {spec.session_id!r} is already running (unit {unit})')
+        cleanup_dirs({'runtimeDir': str(paths.runtime_dir), 'stateDir': str(paths.state_dir)}, keep=False)
+        spec.world_store.mkdir(parents=True, exist_ok=True)
+        hl.create_session_dirs(paths, hl.build_init_elisp(spec), hl.build_launch_script(paths, spec))
+        started = time.monotonic()
+        launch = subprocess.run(systemd_argv, capture_output=True, text=True, check=False)
+        if launch.returncode != 0:
+            cleanup_dirs({'runtimeDir': str(paths.runtime_dir), 'stateDir': str(paths.state_dir)}, keep=spec.keep)
+            raise RuntimeError(f'systemd-run failed ({launch.returncode}): {launch.stderr.strip()}')
+        try:
+            ready = wait_session_ready(unit, paths, args.timeout)
+        except BaseException:
+            stopped = False
+            try:
+                stop_unit(unit)
+                stopped = True
+            except RuntimeError:
+                pass
+            if stopped:
+                cleanup_dirs({'runtimeDir': str(paths.runtime_dir), 'stateDir': str(paths.state_dir)}, keep=True)
+            raise
+        meta = _session_meta(spec, paths, unit, env, ready, time.monotonic() - started, warnings)
+        hl.write_json_atomic(paths.meta_file, meta)
+    return emit(meta)
+
+
+def cmd_call(args) -> int:
+    meta = require_live_session(args)
+    arguments = json.loads(args.arguments) if args.arguments else {}
+    if not isinstance(arguments, dict):
+        raise ValueError('tool arguments must be a JSON object')
+    with UnixMcpClient(Path(meta['socket']), timeout=args.timeout) as mcp:
+        result = mcp.call(args.tool, arguments, timeout=args.timeout)
+    return emit({'id': meta['id'], 'tool': args.tool, 'result': result})
+
+
+def cmd_eval(args) -> int:
+    meta = require_live_session(args)
+    code = sys.stdin.read() if args.stdin else args.form
+    if not code:
+        raise ValueError('pass a Lisp form or --stdin')
+    with UnixMcpClient(Path(meta['socket']), timeout=args.timeout) as mcp:
+        result = mcp.call('romacs_eval', {'code': code}, timeout=args.timeout)
+    return emit({'id': meta['id'], 'result': result})
+
+
+def cmd_keys(args) -> int:
+    meta = require_live_session(args)
+    if bool(args.keys) == bool(args.text):
+        raise ValueError('pass exactly one of --keys or --text')
+    if args.wtype:
+        groups = hl.wtype_groups(args.keys) if args.keys else [['--', args.text]]
+        hl.send_wtype(Path(meta['toolsDir']), Path(meta['runtimeDir']), groups)
+        sent = {'via': 'wtype', 'groups': len(groups)}
+    else:
+        payload = {'keys': args.keys} if args.keys else {'text': args.text}
+        if args.burst:
+            payload['burst'] = True
+        with UnixMcpClient(Path(meta['socket']), timeout=args.timeout) as mcp:
+            sent = {'via': 'events', 'result': mcp.call('romacs_send_keys', payload, timeout=args.timeout)}
+    if args.wait is not None:
+        with UnixMcpClient(Path(meta['socket']), timeout=args.wait + 15.0) as mcp:
+            sent['idle'] = mcp.call('romacs_wait_idle', {'timeout': args.wait}, timeout=args.wait + 10.0)
+    return emit({'id': meta['id'], **sent})
+
+
+def cmd_resize(args) -> int:
+    meta = require_live_session(args)
+    size = hl.parse_size(args.size)
+    scale = args.scale if args.scale is not None else float(meta['scale'])
+    if scale <= 0 or scale > 4:
+        raise ValueError(f'scale {scale} out of bounds (0 < scale <= 4)')
+    new_size = f'{size[0]}x{size[1]}'
+    before = count_paints(Path(meta['editorLog']))
+    changed = hl.resize_output(Path(meta['toolsDir']), Path(meta['runtimeDir']), size, scale)
+    if changed:
+        wait_for_paint(Path(meta['editorLog']), before, timeout=5.0)
+    meta['size'] = new_size
+    meta['scale'] = scale
+    hl.write_json_atomic(Path(meta['stateDir']) / 'meta.json', meta)
+    return emit({'id': meta['id'], 'size': meta['size'], 'scale': scale})
+
+
+def _safe_slug(text: str) -> str:
+    return re.sub(r'[^A-Za-z0-9_.-]+', '-', text).strip('-') or 'shot'
+
+
+def _capture_theme_shot(mcp: UnixMcpClient, meta: dict, theme: str, out_dir: Path, prefix: str, settle: float) -> dict:
+    editor_log = Path(meta['editorLog'])
+    sym = hl.validate_theme(theme)
+    before = count_paints(editor_log)
+    mcp.call('romacs_eval', {
+        'code': (f"(progn (mapc #'disable-theme custom-enabled-themes) "
+                 f"(if (custom-theme-p '{sym}) (enable-theme '{sym}) (load-theme '{sym} t)) (redisplay t) t)")
+    }, timeout=60.0)
+    mcp.call('romacs_wait_idle', {'timeout': 10, 'settle': 0.1}, timeout=20.0)
+    wait_for_paint(editor_log, before, timeout=5.0)
+    if settle > 0:
+        time.sleep(settle)
+    dest = out_dir / f'{_safe_slug(sym)}-{prefix}.png'
+    hl.capture_screenshot(Path(meta['toolsDir']), Path(meta['runtimeDir']), dest)
+    return {'theme': sym, 'path': str(dest)}
+
+
+def _shot_themes(meta: dict, args) -> int:
+    themes = [hl.validate_theme(t) for t in args.themes.split(',') if t.strip()]
+    if not themes:
+        raise ValueError('--themes must name at least one theme')
+    out_dir = Path(args.out_dir).expanduser().resolve() if args.out_dir else Path(meta['shotsDir'])
+    prefix = _safe_slug(args.prefix or 'state')
+    shots: list[dict] = []
+    with UnixMcpClient(Path(meta['socket']), timeout=60.0) as mcp:
+        original = mcp.call('romacs_eval', {'code': 'custom-enabled-themes'}, timeout=30.0)
+        was_stock = mcp.call('romacs_eval', {'code': "(and (boundp 'romacs-theme--stock) romacs-theme--stock)"},
+                             timeout=30.0)
+        try:
+            for theme in themes:
+                shots.append(_capture_theme_shot(mcp, meta, theme, out_dir, prefix, args.settle))
+        finally:
+            restore_stock = 't' if was_stock != 'nil' else 'nil'
+            mcp.call('romacs_eval', {
+                'code': (f"(progn (mapc #'disable-theme custom-enabled-themes) "
+                         f"(dolist (th (reverse (car (read-from-string {hl.lisp_string(original)})))) "
+                         f"(enable-theme th)) "
+                         f"(when (boundp 'romacs-theme--stock) (setq romacs-theme--stock {restore_stock})) "
+                         f"(redisplay t) t)")
+            }, timeout=60.0)
+    payload: dict = {'id': meta['id'], 'shots': shots}
+    if args.sheet:
+        sheet = hl.stack_contact_sheet(
+            Path(meta['toolsDir']), [Path(s['path']) for s in shots], Path(args.sheet).expanduser().resolve()
+        )
+        payload['sheet'] = str(sheet)
+    return emit(payload)
+
+
+def _shot_strip(meta: dict, args) -> int:
+    if args.strip < 2 or args.strip > 60:
+        raise ValueError('--strip must be between 2 and 60 frames')
+    out_dir = Path(args.out_dir).expanduser().resolve() if args.out_dir else Path(meta['shotsDir'])
+    prefix = _safe_slug(args.prefix or 'strip')
+    frames: list[dict] = []
+    started = time.monotonic()
+    for index in range(args.strip):
+        target = started + index * args.interval
+        remaining = target - time.monotonic()
+        if remaining > 0:
+            time.sleep(remaining)
+        dest = out_dir / f'{prefix}-{index + 1:02d}.png'
+        captured_at = round(time.monotonic() - started, 3)
+        hl.capture_screenshot(Path(meta['toolsDir']), Path(meta['runtimeDir']), dest)
+        frames.append({'index': index + 1, 't': captured_at, 'path': str(dest)})
+    payload: dict = {'id': meta['id'], 'frames': frames}
+    if args.sheet:
+        sheet = hl.stack_contact_sheet(
+            Path(meta['toolsDir']), [Path(f['path']) for f in frames],
+            Path(args.sheet).expanduser().resolve(), horizontal=True,
+        )
+        payload['sheet'] = str(sheet)
+    return emit(payload)
+
+
+def cmd_shot(args) -> int:
+    meta = require_live_session(args)
+    if args.themes and args.strip:
+        raise ValueError('pass either --themes or --strip, not both')
+    if args.themes:
+        return _shot_themes(meta, args)
+    if args.strip:
+        return _shot_strip(meta, args)
+    with UnixMcpClient(Path(meta['socket']), timeout=30.0) as mcp:
+        mcp.call('romacs_wait_idle', {'timeout': 10, 'settle': 0.1}, timeout=20.0)
+    if args.settle > 0:
+        time.sleep(args.settle)
+    out = Path(args.out).expanduser().resolve() if args.out else (
+        Path(meta['shotsDir']) / f'shot-{int(time.time() * 1000)}.png'
+    )
+    hl.capture_screenshot(Path(meta['toolsDir']), Path(meta['runtimeDir']), out)
+    return emit({'id': meta['id'], 'path': str(out)})
+
+
+def _tail_text(path: Path, lines: int) -> str:
+    if not path.is_file():
+        return ''
+    return '\n'.join(path.read_text(errors='replace').splitlines()[-lines:])
+
+
+def cmd_logs(args) -> int:
+    meta = read_meta(require_session_id(args))
+    payload: dict = {'id': meta['id'], 'editorLog': meta['editorLog'], 'compositorLog': meta['compositorLog']}
+    if args.tail:
+        if args.which in ('editor', 'both'):
+            payload['editorTail'] = _tail_text(Path(meta['editorLog']), args.tail)
+        if args.which in ('compositor', 'both'):
+            payload['compositorTail'] = _tail_text(Path(meta['compositorLog']), args.tail)
+    return emit(payload)
+
+
+def discover_sessions(owner: str | None = None) -> list[dict]:
+    """Read-only discovery of active headless sessions; never deletes files."""
+    base = state_base()
+    if not base.is_dir():
+        return []
+    active: list[dict] = []
+    for meta_file in sorted(base.glob('*/meta.json')):
+        try:
+            meta = json.loads(meta_file.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            continue
+        if not unit_active(meta.get('unit', '')):
+            continue
+        if owner is not None and meta.get('owner') != owner:
+            continue
+        active.append(meta)
+    return active
+
+
+def cmd_list(args) -> int:
+    sessions = discover_sessions(owner=args.owner)
+    return emit({'sessions': sessions})
+
+
+def _stop_one(session_id: str, *, keep: bool) -> dict:
+    with session_lock(session_id):
+        meta_file = state_base() / session_id / 'meta.json'
+        unit = hl.session_unit(session_id)
+        active = unit_active(unit)
+        if not meta_file.is_file() and not active:
+            return {'id': session_id, 'stopped': False, 'alreadyStopped': True}
+        meta = json.loads(meta_file.read_text(encoding='utf-8')) if meta_file.is_file() else {
+            'id': session_id, 'unit': unit,
+            'runtimeDir': str(runtime_base() / f'rh-{session_id}'),
+            'stateDir': str(state_base() / session_id), 'keep': False,
+        }
+        stop_unit(meta['unit'])
+        cleanup_dirs(meta, keep=bool(keep or meta.get('keep')))
+        return {'id': session_id, 'stopped': True, 'alreadyStopped': False}
+
+
+def cmd_stop(args) -> int:
+    if args.all:
+        owner = args.owner or os.environ.get('ROMACS_HEADLESS_OWNER')
+        if not owner and not args.force:
+            raise ValueError('--all requires --owner TAG (or ROMACS_HEADLESS_OWNER), or --force')
+        targets = discover_sessions(owner=None if args.force else owner)
+        stopped = []
+        for meta in targets:
+            _stop_one(meta['id'], keep=bool(args.keep))
+            stopped.append(meta['id'])
+        return emit({'stopped': stopped})
+    return emit(_stop_one(require_session_id(args), keep=bool(args.keep)))
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest='command', required=True)
+
+    p_start = sub.add_parser('start', help='Start a private headless Romacs session')
+    p_start.add_argument('--id', help='Session id (default: random 6 hex chars)')
+    p_start.add_argument('--binary', help='Path to romacs-vm-gui (default: installed current build)')
+    p_start.add_argument('--worktree', help='Romacs checkout whose lisp/ and etc/ to run')
+    p_start.add_argument('--theme', help='Theme to enable on startup')
+    p_start.add_argument('--size', default=f'{hl.DEFAULT_SIZE[0]}x{hl.DEFAULT_SIZE[1]}', help='Output WxH (default 1400x900)')
+    p_start.add_argument('--scale', type=float, default=1.0, help='HiDPI output scale (default 1)')
+    p_start.add_argument('--gpu', action='store_true', help='Use gles2/GPU compositor instead of pixman')
+    p_start.add_argument('--init', help='Extra Elisp init file to load')
+    p_start.add_argument('--eval', help='Elisp form to evaluate after init')
+    p_start.add_argument('--file', help='File to visit on startup')
+    p_start.add_argument('--cwd', help='Working directory for Romacs')
+    p_start.add_argument('--ttl', type=int, default=hl.DEFAULT_TTL, help='Hard systemd RuntimeMaxSec (default 1800)')
+    p_start.add_argument('--timeout', type=float, default=600.0, help='Startup readiness timeout seconds (default 600)')
+    p_start.add_argument('--world-store', help='World cache directory')
+    p_start.add_argument('--tools', help='Directory containing labwc, wlr-randr, wtype, grim')
+    p_start.add_argument('--owner', help='Owner tag for scoped `list`/`stop --all`')
+    p_start.add_argument('--host-fonts', action='store_true', help='Use host fontconfig instead of ROMACS_GATE_FONTCONFIG')
+    p_start.add_argument('--no-world', action='store_true', help='Boot from source (ROMACS_WORLD=off)')
+    p_start.add_argument('--blink', action='store_true', help='Keep cursor blinking enabled')
+    p_start.add_argument('--keep', action='store_true', help='Keep state/logs after stop')
+    p_start.add_argument('--dry-run', action='store_true', help='Print resolved plan without starting anything')
+    p_start.set_defaults(func=cmd_start)
+
+    p_call = sub.add_parser('call', help='Invoke any Romacs MCP tool (romacs_observe, romacs_wait_idle, ...)')
+    p_call.add_argument('--id', help='Session id (or ROMACS_HEADLESS_ID)')
+    p_call.add_argument('tool', help='MCP tool name')
+    p_call.add_argument('arguments', nargs='?', help='JSON object of tool arguments')
+    p_call.add_argument('--timeout', type=float, default=120.0)
+    p_call.set_defaults(func=cmd_call)
+
+    p_eval = sub.add_parser('eval', help='Evaluate an Elisp form in the headless session')
+    p_eval.add_argument('--id', help='Session id (or ROMACS_HEADLESS_ID)')
+    p_eval.add_argument('form', nargs='?', help='Elisp form')
+    p_eval.add_argument('--stdin', action='store_true', help='Read Elisp form from stdin')
+    p_eval.add_argument('--timeout', type=float, default=120.0)
+    p_eval.set_defaults(func=cmd_eval)
+
+    p_keys = sub.add_parser('keys', help='Send keys (kbd notation) or text via events or --wtype')
+    p_keys.add_argument('--id', help='Session id (or ROMACS_HEADLESS_ID)')
+    p_keys.add_argument('--keys', help='Emacs kbd sequence (e.g. "C-x C-f")')
+    p_keys.add_argument('--text', help='Literal text to type')
+    p_keys.add_argument('--wtype', action='store_true', help='Inject through headless Wayland compositor via wtype')
+    p_keys.add_argument('--burst', action='store_true', help='Send all events at once (events mode)')
+    p_keys.add_argument('--wait', type=float, help='Wait up to N seconds for idle afterwards')
+    p_keys.add_argument('--timeout', type=float, default=60.0)
+    p_keys.set_defaults(func=cmd_keys)
+
+    p_resize = sub.add_parser('resize', help='Resize the headless compositor output')
+    p_resize.add_argument('--id', help='Session id (or ROMACS_HEADLESS_ID)')
+    p_resize.add_argument('size', help='WIDTHxHEIGHT (e.g. 1600x1000)')
+    p_resize.add_argument('--scale', type=float, help='Optional output scale')
+    p_resize.set_defaults(func=cmd_resize)
+
+    p_shot = sub.add_parser('shot', help='Capture a screenshot, multi-theme set, or animation frame strip')
+    p_shot.add_argument('--id', help='Session id (or ROMACS_HEADLESS_ID)')
+    p_shot.add_argument('--out', help='Output PNG path (single shot)')
+    p_shot.add_argument('--out-dir', help='Output directory for --themes or --strip')
+    p_shot.add_argument('--prefix', help='Filename prefix for --themes or --strip')
+    p_shot.add_argument('--themes', help='Comma-separated theme list (captures <theme>-<prefix>.png)')
+    p_shot.add_argument('--strip', type=int, help='Capture N animation frames')
+    p_shot.add_argument('--interval', type=float, default=0.15, help='Seconds between --strip frames (default 0.15)')
+    p_shot.add_argument('--sheet', help='Optional combined contact sheet PNG (via magick)')
+    p_shot.add_argument('--settle', type=float, default=0.1, help='Extra compositor settle seconds before grim')
+    p_shot.set_defaults(func=cmd_shot)
+
+    p_logs = sub.add_parser('logs', help='Show log file paths (and optional tail lines)')
+    p_logs.add_argument('--id', help='Session id (or ROMACS_HEADLESS_ID)')
+    p_logs.add_argument('--tail', type=int, help='Include last N lines')
+    p_logs.add_argument('--which', choices=('editor', 'compositor', 'both'), default='both')
+    p_logs.set_defaults(func=cmd_logs)
+
+    p_list = sub.add_parser('list', help='List active headless sessions')
+    p_list.add_argument('--owner', help='Filter by owner tag')
+    p_list.set_defaults(func=cmd_list)
+
+    p_stop = sub.add_parser('stop', help='Stop a headless session and clean up its temp dirs')
+    p_stop.add_argument('--id', help='Session id (or ROMACS_HEADLESS_ID)')
+    p_stop.add_argument('--all', action='store_true', help='Stop all sessions for --owner (or all with --force)')
+    p_stop.add_argument('--owner', help='Owner tag for --all')
+    p_stop.add_argument('--force', action='store_true', help='Allow --all without --owner')
+    p_stop.add_argument('--keep', action='store_true', help='Keep state directory and logs')
+    p_stop.set_defaults(func=cmd_stop)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        return args.func(args)
+    except ValueError as err:
+        sys.stderr.write(f'romacs-headless: {err}\n')
+        return 2
+    except (FileNotFoundError, McpError, OSError, RuntimeError, TimeoutError, subprocess.SubprocessError) as err:
+        sys.stderr.write(f'romacs-headless: {err}\n')
+        return 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

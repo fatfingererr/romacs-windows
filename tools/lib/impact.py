@@ -156,9 +156,9 @@ HARNESSES = ('world', 'autoloads', 'completion', 'fontify', 'timers', 'popup', '
 # More harnesses, each for the paths only it drives end to end.
 HARNESS_RULES = (
     # The agent client end to end (sessions, selections and restarts, relays, tools),
-    # its board a list (romacs-list.el).
+    # its board a list (romacs-list.el), and its private compositor core (tools/lib/headless.py).
     (re.compile(r'^(?:lisp/agents/romacs-(?:agent|mcp)[^/]*\.el|lisp/ui/romacs-list\.el|crates/romacs-mcp/'
-                r'|crates/romacs-vm-gui/harness/(?:agent_live|fake_[a-z]+)\.py)'), 'agent'),
+                r'|crates/romacs-vm-gui/harness/(?:agent_live|fake_[a-z]+)\.py|tools/lib/headless\.py$)'), 'agent'),
     # A startup that fails holds its screen until the window is closed: the evaluator's end
     # (main.rs, exit.rs), the screen (loading.rs) and the Lisp errors it shows (startup.rs).
     (re.compile(r'^crates/romacs-vm-gui/src/(?:main|exit|loading|startup)\.rs$'), 'startup_failed'),
@@ -190,7 +190,8 @@ RUNTIME = ('lisp', 'etc')
 # (tools/tests/test_cef_packaging.py).
 QUIET = re.compile(
     r'^(?:doc/|tools/tests/|tools/cef/|crates/romacs-vm-gui/harness/(?:perfbench|bench|keypath|compat)/'
-    r'|tools/compat$|tools/lib/compat_[a-z_]+\.py$)|\.md$|^(?!ledger/).*\.org$')
+    r'|tools/compat$|tools/lib/compat_[a-z_]+\.py$|tools/romacs-headless$|tools/lib/headless_mcp\.py$)'
+    r'|\.md$|^(?!ledger/).*\.org$')
 
 
 def workspace(metadata):
@@ -299,9 +300,11 @@ def select(paths, root, metadata, landing=False):
     for path in paths:
         if QUIET.search(path):
             continue
+        matched_rule = False
         for rx, name in HARNESS_RULES:
             if rx.match(path):
                 harnesses.setdefault(name, path)
+                matched_rule = True
         package, pdir = owner(path)
         top = path.split('/', 1)[0]
         if package:
@@ -343,6 +346,8 @@ def select(paths, root, metadata, landing=False):
                 whole(reader, f'reads {top}/ ({path})')
             if top in RUNTIME:
                 packages.setdefault(EDITOR, f'its sessions read {top}/ ({path})')
+        elif matched_rule and path.startswith('tools/'):
+            continue
         else:
             reasons.append(path)
     if reasons:
