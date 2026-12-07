@@ -41,10 +41,11 @@ pub struct Shared {
     /// Under --trace-latency, the keys' records, which both loops write
     /// as keys settle (latency.rs).
     pub trace: Option<crate::latency::Trace>,
-    /// The frame either loop last painted, its selected window,
-    /// presentation, window ends and text animations: an unchanged
-    /// redisplay answers these again (`Shared::unchanged`).
-    pub painted: Option<(Rc<romacs_layout_input::FrameSnapshot>, u64, u64, Vec<romacs_vm::WindowEnd>, Vec<(u64, romacs_display_protocol::text_animation::TextAnimation)>)>,
+    /// The frame either loop last painted, its selected window (none when
+    /// no window it shows is selected), presentation, window ends and text
+    /// animations: an unchanged redisplay answers these again
+    /// (`Shared::unchanged`), and pointer input is routed over the frame.
+    pub painted: Option<(Rc<romacs_layout_input::FrameSnapshot>, Option<u64>, u64, Vec<romacs_vm::WindowEnd>, Vec<(u64, romacs_display_protocol::text_animation::TextAnimation)>)>,
     /// A server session's window (`romacs--native-window'), None in a
     /// session that is its window.
     pub server: Option<ServerWindow>,
@@ -79,7 +80,7 @@ impl Shared {
                      animations: &[(u64, romacs_display_protocol::text_animation::TextAnimation)]) -> Option<Vec<romacs_vm::WindowEnd>> {
         let (painted, shown, presentation, ends, drawn_over) = self.painted.as_ref()?;
         (*presentation == self.presentation && self.in_flight.is_none_or(|(p, _)| p == *presentation)
-            && *shown == selected && crate::frames_alike(painted, frame) && drawn_over == animations).then(|| ends.clone())
+            && *shown == Some(selected) && crate::frames_alike(painted, frame) && drawn_over == animations).then(|| ends.clone())
     }
 
     /// The frame either loop last painted, if it is still on screen.
@@ -412,7 +413,7 @@ impl HostInput for GuiHost {
             let drawn = self.sender.wait_for_render(romacs_display_runtime::paint_host::INITIAL_FRAME, presentation, Duration::ZERO).is_ok();
             shared.in_flight = (!drawn).then_some((presentation, since));
             if drawn { shared.settled = Some(presentation); }
-            shared.painted = Some((Rc::new(frame.frame.clone()), frame.selected, presentation, ends.clone(), frame.text_animations.clone()));
+            shared.painted = Some((Rc::new(frame.frame.clone()), Some(frame.selected), presentation, ends.clone(), frame.text_animations.clone()));
             drawn
         };
         if crate::diagnostics() { crate::diagnostic_line(&serde_json::json!({"diagnostic":"prompt-paint","presentation":presentation,
@@ -602,6 +603,23 @@ mod tests {
         assert_eq!(shared.unchanged(&changed.snapshot, selected, &changed.animations), None, "a changed frame");
         shared.presentation = 8;
         assert_eq!(shared.unchanged(&again.snapshot, selected, &again.animations), None, "a presentation since");
+    }
+
+    /// A paint showing no window selected (Lisp selected one on a hidden
+    /// frame) still records the frame on screen, so clicks over it reach a
+    /// read; no prompt redisplay takes it for unchanged.
+    #[test]
+    fn a_paint_with_none_selected_stays_on_screen() {
+        let mut vm = romacs_vm::Vm::new();
+        vm.set_frame_geometry(1200, 800, 20, 10).unwrap();
+        crate::startup::initialize(&mut vm).unwrap();
+        let mut painted = crate::frame(&mut vm, false, 1200, 800).unwrap();
+        let selected = painted.selected.take().unwrap();
+        let again = crate::frame(&mut vm, false, 1200, 800).unwrap();
+        let mut shared = Shared { presentation: 7, in_flight: Some((7, std::time::Instant::now())), ..Shared::default() };
+        crate::record_painted(&mut shared, crate::Shown { frame: painted, ends: vec![], presentation: 7, tab_bar: vec![], status_bar: Default::default() });
+        assert!(shared.on_screen().is_some_and(|frame| crate::frames_alike(frame, &again.snapshot)));
+        assert_eq!(shared.unchanged(&again.snapshot, selected, &again.animations), None);
     }
 
     /// A native model's event during a Lisp read reaches the read, which

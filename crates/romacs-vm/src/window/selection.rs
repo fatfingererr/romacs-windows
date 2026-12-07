@@ -351,7 +351,7 @@ impl Windows<'_> {
         Ok(result)
     }
 
-    fn minibuf_level(&mut self) -> i64 {
+    pub(super) fn minibuf_level(&mut self) -> i64 {
         let slot = self.vm.slot("romacs--minibuf-level");
         self.vm.variable_value(slot).ok().and_then(|v| v.integer_value()).unwrap_or(0)
     }

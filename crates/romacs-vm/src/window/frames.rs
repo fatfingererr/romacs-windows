@@ -77,6 +77,58 @@ impl Windows<'_> {
         Ok(frame)
     }
 
+    /// Child FRAME, just hidden, keeps no selection (frame.c `delete_frame`'s
+    /// handoff; GNU's for a text terminal's child frame): one on it or a
+    /// descendant passes to its nearest shown ancestor, else its top-level
+    /// frame. An idle selection then leaves the minibuffer window if the
+    /// frame hosting it is now hidden, FRAME or a descendant of it
+    /// (`leave_hidden_minibuffer`).
+    pub(crate) fn leave_hidden_frame(&mut self, frame: Value) -> std::result::Result<(), Fault> {
+        let hides = |vm: &crate::Vm, f: Value| f == frame || vm.frame_ancestors(f).contains(&frame);
+        let root = self.vm.top_frame(frame);
+        let host = self.vm.minibuffer_host(root).is_some_and(|h| hides(self.vm, h));
+        if hides(self.vm, self.vm.frame_value_peek()) {
+            let target = self.vm.frame_ancestors(frame).into_iter().find(|&a| self.vm.frame_shown(a));
+            let target = target.unwrap_or_else(|| self.vm.top_frame(frame));
+            self.vm.select_frame_value(target, false).map_err(internal)?;
+            self.vm.display_state.invalidate();
+            return self.leave_hidden_minibuffer(root);
+        }
+        if host { self.leave_hidden_minibuffer(root) } else { Ok(()) }
+    }
+
+    /// With no minibuffer active, the selection leaves top-level frame
+    /// ROOT's minibuffer window while the child frame hosting it is hidden,
+    /// for ROOT's most recently used window. Inside a minibuffer it stays:
+    /// `minibuffer-exit-hook` still sees it, and the read's unwind
+    /// reselects its caller (lisp/vm/minibuf.el).
+    fn leave_hidden_minibuffer(&mut self, root: Value) -> std::result::Result<(), Fault> {
+        let f = self.vm.frame(root).map_err(internal)?;
+        let (mini, windows) = (f.minibuffer, f.root);
+        let hidden = self.vm.minibuffer_host(root).is_some_and(|host| !self.vm.frame_shown(host));
+        if !hidden || self.vm.selected_window_peek() != mini || self.minibuf_level() > 0 { return Ok(()); }
+        let mut leaves = vec![];
+        self.vm.window_leaves(windows, &mut leaves).map_err(internal)?;
+        let Some(window) = leaves.into_iter().max_by_key(|&w| self.vm.window(w).map_or(0, |w| w.use_time)) else { return Ok(()) };
+        self.vm.select_window_value(window, false).map_err(internal)?;
+        self.vm.display_state.invalidate();
+        Ok(())
+    }
+
+    /// Top-level FRAME, just hidden or iconified, passes a selection on it
+    /// or its descendants to the most recently used other visible
+    /// top-level frame, if there is one.
+    pub(crate) fn leave_hidden_top_frame(&mut self, frame: Value) -> std::result::Result<(), Fault> {
+        if self.vm.selected_top_frame() != frame { return Ok(()); }
+        let vm = &*self.vm;
+        let next = vm.top_frames().into_iter().filter(|&f| f != frame && vm.frame(f).is_ok_and(|x| x.visible))
+            .max_by_key(|&f| vm.frame_use_time(f));
+        let Some(next) = next else { return Ok(()) };
+        self.vm.select_frame_value(next, false).map_err(internal)?;
+        self.vm.display_state.invalidate();
+        Ok(())
+    }
+
     /// frame.c:326: a live frame's type (`framep`), else nil.
     pub(crate) fn frame_live_p(&mut self, object: Value) -> Value {
         if matches!(self.vm.object_if(object), Some(Object::Frame(f)) if f.live) { self.vm.frame_type() } else { Value::NIL }

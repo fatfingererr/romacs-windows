@@ -358,3 +358,106 @@ fn child_frames_and_the_mini_window_show_no_line_numbers() {
     assert_eq!(vm.eval_source(&format!("(let ((old (selected-window))) (select-window (frame-root-window c) t) (prog1 {width} (select-window old t)))")).unwrap().display().unwrap(), "(0 0.0)");
     assert_eq!(vm.eval_source(&format!("(let ((old (selected-window))) (select-window (minibuffer-window) t) (prog1 {width} (select-window old t)))")).unwrap().display().unwrap(), "(0 0.0)");
 }
+
+/// A prelude VM with an 800x600 frame showing *scratch*.
+fn hand_off_session() -> Vm {
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    vm.eval_source("(set-buffer \"*scratch*\")").unwrap();
+    vm.set_frame_geometry(800, 600, 20, 10).unwrap();
+    vm
+}
+
+fn printed(vm: &mut Vm, source: &str) -> String {
+    match vm.eval_source(source) {
+        Ok(value) => value.display().unwrap(),
+        Err(e) => format!("VM-ERROR {e}"),
+    }
+}
+
+/// Hiding the selected child frame, by `make-frame-invisible` or a
+/// `visibility` parameter, passes the selection to its parent, as deleting
+/// it does: no selection is left on a frame nothing shows.
+#[test]
+fn hiding_a_selected_child_frame_selects_its_parent() {
+    let mut vm = hand_off_session();
+    for hide in ["(make-frame-invisible c)", "(modify-frame-parameters c '((visibility . nil)))"] {
+        vm.eval_source("(setq f (selected-frame) w (selected-window) \
+                        c (romacs--create-frame `((parent-frame . ,f) (width . 10) (height . 3))))").unwrap();
+        vm.eval_source("(select-frame c)").unwrap();
+        assert_eq!(printed(&mut vm, "(eq (selected-frame) c)"), "t");
+        vm.eval_source(hide).unwrap();
+        assert_eq!(printed(&mut vm, "(list (frame-visible-p c) (eq (selected-frame) f) (eq (selected-window) w))"), "(nil t t)", "{hide}");
+        vm.eval_source("(delete-frame c)").unwrap();
+    }
+}
+
+/// A selection on a descendant of a hidden child frame passes to the
+/// nearest ancestor still shown.
+#[test]
+fn hiding_a_child_frame_moves_a_descendants_selection_to_the_nearest_shown_ancestor() {
+    let mut vm = hand_off_session();
+    vm.eval_source("(setq f (selected-frame) w (selected-window) \
+                    c (romacs--create-frame `((parent-frame . ,f) (width . 20) (height . 6))) \
+                    d (romacs--create-frame `((parent-frame . ,c) (width . 5) (height . 2))))").unwrap();
+    vm.eval_source("(select-frame d) (make-frame-invisible d)").unwrap();
+    assert_eq!(printed(&mut vm, "(list (eq (selected-frame) c) (eq (selected-window) (frame-root-window c)))"), "(t t)");
+    vm.eval_source("(make-frame-visible d) (select-frame d) (make-frame-invisible c)").unwrap();
+    assert_eq!(printed(&mut vm, "(list (frame-visible-p d) (eq (selected-frame) f) (eq (selected-window) w))"), "(t t t)");
+    // Nothing selected on it: hiding leaves the selection alone.
+    vm.eval_source("(make-frame-visible c) (make-frame-invisible d)").unwrap();
+    assert_eq!(printed(&mut vm, "(eq (selected-window) w)"), "t");
+}
+
+/// Hiding the child frame hosting the minibuffer window with no
+/// minibuffer active moves a selection on that window to a window of the
+/// root frame; inside a minibuffer (its `minibuffer-exit-hook`) the
+/// selection stays for the read's unwind to give back.
+#[test]
+fn hiding_a_minibuffer_host_moves_an_idle_minibuffer_selection() {
+    let mut vm = hand_off_session();
+    vm.eval_source("(setq f (selected-frame) w (selected-window) \
+                    h (romacs--create-frame `((parent-frame . ,f) (minibuffer . ,(minibuffer-window)) (width . 40) (height . 4))))").unwrap();
+    vm.eval_source("(romacs--host-minibuffer h) (select-window (minibuffer-window)) (make-frame-invisible h)").unwrap();
+    assert_eq!(printed(&mut vm, "(list romacs--minibuf-level (eq (selected-window) w) (window-minibuffer-p (selected-window)))"), "(0 t nil)");
+    // Hiding another frame, or making one hidden, leaves a selection Lisp
+    // put on the minibuffer window alone.
+    vm.eval_source("(setq o (romacs--create-frame `((parent-frame . ,f) (width . 5) (height . 2)))) (select-window (minibuffer-window)) \
+                    (romacs--create-frame `((parent-frame . ,f) (width . 5) (height . 2) (visibility . nil))) (make-frame-invisible o)").unwrap();
+    assert_eq!(printed(&mut vm, "(window-minibuffer-p (selected-window))"), "t");
+    vm.eval_source("(select-window w)").unwrap();
+    // A host nested in a child frame hides with its parent.
+    vm.eval_source("(setq p (romacs--create-frame `((parent-frame . ,f) (width . 50) (height . 8))) \
+                    n (romacs--create-frame `((parent-frame . ,p) (minibuffer . ,(minibuffer-window)) (width . 40) (height . 4)))) \
+                    (romacs--host-minibuffer n) (select-window (minibuffer-window)) (make-frame-invisible p)").unwrap();
+    assert_eq!(printed(&mut vm, "(list (frame-visible-p n) (eq (selected-window) w) (window-minibuffer-p (selected-window)))"), "(t t nil)");
+    vm.eval_source("(romacs--host-minibuffer h)").unwrap();
+    let read = "(progn (make-frame-visible h) (setq seen nil) \
+                (let ((minibuffer-exit-hook (list (lambda () (make-frame-invisible h) \
+                                                    (push (list romacs--minibuf-level (window-minibuffer-p (selected-window))) seen)))) \
+                      (executing-kbd-macro t) (unread-command-events (list 13))) \
+                  (read-from-minibuffer \"P: \")) \
+                (list seen (eq (selected-window) w)))";
+    assert_eq!(printed(&mut vm, read), "(((1 t)) t)");
+}
+
+/// Leaving a minibuffer whose calling window was deleted, or whose calling
+/// child frame was hidden, selects a live window of the root frame: never
+/// the minibuffer window, nor a window on a frame nothing shows.
+#[test]
+fn leaving_a_minibuffer_without_its_shown_caller_selects_a_root_window() {
+    let mut vm = hand_off_session();
+    vm.eval_source("(progn (setq a (selected-window)) (set-window-new-pixel a 290) \
+                    (setq b (split-window-internal a 290 nil 0.5)) \
+                    (set-window-new-pixel (window-parent a) 580) (set-window-new-pixel b 580) \
+                    (defun probe-del-caller () (interactive) (delete-window-internal a)) \
+                    (defun probe-hide-caller () (interactive) (make-frame-invisible c)) \
+                    (setq m (make-sparse-keymap)) (set-keymap-parent m minibuffer-local-map) \
+                    (define-key m [f8] 'probe-del-caller) (define-key m [f9] 'probe-hide-caller))").unwrap();
+    let read = |key: &str| format!("(let ((executing-kbd-macro t) (unread-command-events '({key} 13))) (read-from-minibuffer \"P: \" nil m))");
+    vm.eval_source(&read("f8")).unwrap();
+    assert_eq!(printed(&mut vm, "(list (window-live-p a) (eq (selected-window) b) (window-minibuffer-p (selected-window)))"), "(nil t nil)");
+    vm.eval_source("(setq c (romacs--create-frame `((parent-frame . ,(selected-frame)) (width . 10) (height . 3)))) (select-frame c)").unwrap();
+    vm.eval_source(&read("f9")).unwrap();
+    assert_eq!(printed(&mut vm, "(list (frame-visible-p c) (eq (selected-window) b) (window-minibuffer-p (selected-window)))"), "(nil t nil)");
+}

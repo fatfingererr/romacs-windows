@@ -209,3 +209,24 @@ fn a_key_behind_its_switch_frame_is_pending() {
     assert_eq!(eval(&mut vm, "(let* ((e (read-event)) (p (input-pending-p)) (k (read-event))) (list (car-safe e) p k (input-pending-p)))"),
                "(switch-frame t 97 nil)");
 }
+
+/// Hiding or iconifying the selected top-level frame passes the selection
+/// to another visible one, and leaving a minibuffer whose frame an exit
+/// hook hid keeps that handoff rather than selecting a window of the
+/// hidden frame.
+#[test]
+fn hiding_the_selected_top_level_frame_selects_another() {
+    let mut vm = session(true);
+    vm.eval_source("(setq F (selected-frame) G (romacs--create-frame '((width . 30) (height . 8))))").unwrap();
+    assert_eq!(eval(&mut vm, "(eq (selected-frame) F)"), "t");
+    vm.eval_source("(make-frame-invisible F)").unwrap();
+    assert_eq!(eval(&mut vm, "(list (frame-visible-p F) (eq (selected-frame) G))"), "(nil t)");
+    vm.eval_source("(make-frame-visible F) (select-frame F) (iconify-frame F)").unwrap();
+    assert_eq!(eval(&mut vm, "(list (frame-visible-p F) (eq (selected-frame) G))"), "(icon t)");
+    vm.eval_source("(make-frame-visible F) (select-frame F)").unwrap();
+    let read = "(let ((minibuffer-exit-hook (list (lambda () (make-frame-invisible F)))) \
+                      (executing-kbd-macro t) (unread-command-events (list 13))) \
+                  (read-from-minibuffer \"P: \") \
+                  (list (frame-visible-p F) (eq (selected-frame) G) (eq (selected-window) (frame-root-window G))))";
+    assert_eq!(eval(&mut vm, read), "(nil t t)");
+}

@@ -30,6 +30,7 @@ fn diagnostic_line(value: &serde_json::Value) {
 use romacs_vm_gui::{browser_service, command, echo, fonts, grammars, live_image, loading, loadup, measure, native, presentation, quit, startup, terminal_service, terminal_wait};
 mod latency;
 mod title;
+mod selected_window;
 mod trigger;
 mod prompt;
 mod batch;
@@ -406,6 +407,30 @@ mod frame_tests {
         assert!(translucent != child, "a child's new `alpha-background' must repaint");
     }
 
+    /// Lisp may select a window no paint shows: one on a hidden child
+    /// frame, or the minibuffer window while the child frame hosting it is
+    /// hidden. The frame then shows none selected, never failing the
+    /// redisplay, and shows the selection again once a shown window has it.
+    #[test]
+    fn a_selected_window_no_paint_shows_is_painted_unselected() {
+        let mut vm = romacs_vm::Vm::new();
+        vm.set_frame_geometry(1200, 800, 20, 10).unwrap();
+        crate::startup::initialize(&mut vm).unwrap();
+        let selected = |vm: &mut romacs_vm::Vm| super::frame(vm, false, 1200, 800).map(|f| f.selected);
+        let root = selected(&mut vm).unwrap();
+        assert!(root.is_some());
+        vm.eval_source("(setq probe-root (selected-window) \
+                        probe-child (romacs--create-frame `((parent-frame . ,(selected-frame)) (width . 20) (height . 3) (visibility . nil))))").unwrap();
+        vm.eval_source("(select-frame probe-child)").unwrap();
+        assert_eq!(selected(&mut vm), Ok(None), "a window on a hidden child frame");
+        vm.eval_source("(select-window probe-root)").unwrap();
+        assert_eq!(selected(&mut vm), Ok(root));
+        vm.eval_source("(romacs--host-minibuffer probe-child) (select-window (minibuffer-window))").unwrap();
+        assert_eq!(selected(&mut vm), Ok(None), "a minibuffer hosted by a hidden child frame");
+        vm.eval_source("(select-window probe-root)").unwrap();
+        assert_eq!(selected(&mut vm), Ok(root));
+    }
+
     /// A prompt read mid-command presents over the last paint; finishing it
     /// without changing the editor (switching to the shown buffer) must still
     /// repaint, or the prompt stays on screen.
@@ -729,18 +754,9 @@ fn live_frame(vm: &mut Vm, waits: &mut romacs_vm_gui::turn_waits::TurnWaits, g1:
 fn frame(vm: &mut Vm, g1: bool, width: u32, height: u32) -> Result<Frame, String> {
     let snapshot = snapshot(vm, g1, width, height)?;
     snapshot_dump::dump(&snapshot);
-    let selected = selected_window(vm, &snapshot)?;
+    let selected = selected_window::id(vm, &snapshot)?;
     let animations = if g1 { vec![] } else { vm.text_animations()? };
     Ok(Frame { snapshot: std::rc::Rc::new(snapshot), selected, animations })
-}
-
-/// The selected window's id, once the GUI's own Lisp lays out windows: a
-/// window of the root frame or of a child frame shown over it.
-fn selected_window(vm: &mut Vm, snapshot: &romacs_layout_input::FrameSnapshot) -> Result<Option<u64>, String> {
-    if vm.variable_non_nil("romacs-gui-quit-requested").is_none() { return Ok(None); }
-    let id = vm.selected_window_id()?;
-    let shown = snapshot.windows.iter().chain(snapshot.children.iter().flat_map(|c| &c.windows)).any(|w| w.snapshot.id == id);
-    if shown { Ok(Some(id)) } else { Err("selected window not in frame".into()) }
 }
 
 fn snapshot(vm: &mut Vm, g1: bool, width: u32, height: u32) -> Result<romacs_layout_input::FrameSnapshot, String> {
@@ -1484,7 +1500,7 @@ fn paint(
 /// redisplay finds on screen (`prompt::Shared::unchanged`).
 fn record_painted(shared: &mut prompt::Shared, shown: Shown) -> Shown {
     let frame = &shown.frame;
-    shared.painted = frame.selected.map(|selected| (std::rc::Rc::clone(&frame.snapshot), selected, shown.presentation, shown.ends.clone(), frame.animations.clone()));
+    shared.painted = Some((std::rc::Rc::clone(&frame.snapshot), frame.selected, shown.presentation, shown.ends.clone(), frame.animations.clone()));
     shown
 }
 
