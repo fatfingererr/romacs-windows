@@ -46,9 +46,17 @@
   "Validate and return camera VIEW as three finite numbers."
   (unless (and (proper-list-p view) (= (length view) 3)
                (seq-every-p (lambda (n) (and (numberp n) (<= (abs n) 1000000))) view)
-               (<= 0.25 (nth 2 view) 4))
-    (user-error "Camera requires finite yaw, pitch and zoom 0.25..4"))
+               (<= 0.1 (nth 2 view) 64))
+    (user-error "Camera requires finite yaw, pitch and zoom 0.1..64"))
   view)
+
+(defun gnosis-model--card-view ()
+  "Return the current attachment's camera (YAW PITCH ZOOM) for a card.
+A card's camera looks at the scene's centre, so refuse a panned view
+rather than save a different picture."
+  (when (seq-some (lambda (n) (/= n 0)) (gnosis-model-backend-get :target))
+    (user-error "A card's camera cannot pan; reset the view first"))
+  (gnosis-model-backend-get :view))
 
 (defun gnosis-model--scene (file &optional license source details-p)
   "Read and validate scene FILE, optionally supplying LICENSE and SOURCE.
@@ -372,7 +380,7 @@ Publish a changed private scene first and continue from its revision."
                  (gnosis-model-backend-get :ready))
       (user-error "Select a target and wait for the view to be ready"))
     (let* ((view (gnosis-model--view
-                  (gnosis-model-camera-unwrap (gnosis-model-backend-get :view)
+                  (gnosis-model-camera-unwrap (gnosis-model--card-view)
                                               (plist-get context :view))))
            (reference (if (plist-get context :changed)
                           (gnosis-model--publish-scene (plist-get context :scene)
@@ -706,12 +714,35 @@ VERIFIED retains prepared topology; recheck bytes without reparsing geometry."
                                          (gnosis-model--scene path)) question-target))))
     (gnosis-model-backend-open path view size inline target)))
 
-(defun gnosis-model--targets (scene)
-  "Return targets from SCENE, projecting legacy objects without mutation."
+(defun gnosis-model--object-target (object)
+  "Return the whole-object target of scene OBJECT, named like it."
+  `((id . ,(alist-get 'id object)) (label . ,(alist-get 'label object))
+    (mesh . ,(alist-get 'id object)) (kind . "object")))
+
+(defun gnosis-model--authored-targets (scene)
+  "Return the targets SCENE itself holds, projecting legacy objects.
+These are what validation checks and authoring writes back."
   (if (equal (alist-get 'version scene) 2) (alist-get 'targets scene)
-    (mapcar (lambda (o) `((id . ,(alist-get 'id o)) (label . ,(alist-get 'label o))
-                          (mesh . ,(alist-get 'id o)) (kind . "object")))
-            (alist-get 'objects scene))))
+    (mapcar #'gnosis-model--object-target (alist-get 'objects scene))))
+
+(defun gnosis-model--targets (scene)
+  "Return every target of SCENE without mutation.
+A version 2 scene's authored targets come first, then an object target
+for each mesh that no authored whole-object target covers and whose ID
+no authored target holds, so every structure stays nameable."
+  (let ((authored (gnosis-model--authored-targets scene)))
+    (append authored
+            (and (equal (alist-get 'version scene) 2)
+                 (mapcar #'gnosis-model--object-target
+                         (seq-remove
+                          (lambda (o)
+                            (let ((id (alist-get 'id o)))
+                              (seq-some (lambda (target)
+                                          (or (equal id (alist-get 'id target))
+                                              (and (equal id (alist-get 'mesh target))
+                                                   (equal "object" (alist-get 'kind target)))))
+                                        authored)))
+                          (alist-get 'objects scene)))))))
 
 (defun gnosis-model-target (scene id)
   "Return target ID from validated SCENE or signal an error."
@@ -766,7 +797,7 @@ the (MESH-ID . FACE-COUNT) alist."
                                      (romacs-model-obj-triangle
                                       (gnosis-assets-file directory (alist-get 'path o)))))
                              (alist-get 'objects scene))))
-         (targets (gnosis-model--targets scene)))
+         (targets (gnosis-model--authored-targets scene)))
     (when (> (apply #'+ (mapcar #'cdr counts)) 2000000)
       (user-error "Scene exceeds two million triangles"))
     (unless (and (proper-list-p targets) (<= 1 (length targets) 4096)
@@ -1055,7 +1086,7 @@ Return nil for background; reject stale or in-flight renderer state."
   (let* ((context gnosis-model--author-context)
          (scene (copy-tree (plist-get context :scene)))
          (targets (seq-remove (lambda (item) (equal (alist-get 'id item) (alist-get 'id target)))
-                              (gnosis-model--targets scene))))
+                              (gnosis-model--authored-targets scene))))
     (setf (alist-get 'version scene) 2
           (alist-get 'target_serial scene) (or (plist-get context :serial) 0)
           (alist-get 'targets scene) (if remove targets (append targets (list target))))

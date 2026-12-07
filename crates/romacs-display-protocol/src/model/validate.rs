@@ -259,7 +259,7 @@ fn has_obj_extension(path: &str) -> bool {
 }
 
 fn parse_view_array(value: Option<&OrderedJson>) -> Result<[f64; 3], String> {
-    let err = || "Camera requires finite yaw, pitch and zoom 0.25..4".to_owned();
+    let err = || "Camera requires finite yaw, pitch and zoom 0.1..64".to_owned();
     let arr = value.and_then(OrderedJson::as_array).ok_or_else(err)?;
     if arr.len() != 3 {
         return Err(err());
@@ -267,7 +267,7 @@ fn parse_view_array(value: Option<&OrderedJson>) -> Result<[f64; 3], String> {
     let yaw = arr[0].as_finite_f64().ok_or_else(err)?;
     let pitch = arr[1].as_finite_f64().ok_or_else(err)?;
     let zoom = arr[2].as_finite_f64().ok_or_else(err)?;
-    ModelView { yaw, pitch, zoom }.validated().map_err(|_| err())?;
+    ModelView::new(yaw, pitch, zoom).validated().map_err(|_| err())?;
     Ok([yaw, pitch, zoom])
 }
 
@@ -481,21 +481,39 @@ fn parse_v2_target(
     })
 }
 
+fn object_target(object: &SceneObject) -> SceneTarget {
+    SceneTarget {
+        id: object.id.clone(),
+        label: object.label.clone(),
+        mesh: object.id.clone(),
+        kind: SceneTargetKind::Object,
+    }
+}
+
+/// The object targets a version 2 scene's `authored` targets leave out,
+/// as `gnosis-model--targets` projects them: one per mesh with no authored
+/// whole-object target, named and labelled like its object, unless an
+/// authored target already holds that id. They make every structure
+/// nameable; they never count against the authored target limit.
+fn fallback_targets(objects: &[SceneObject], authored: &[SceneTarget]) -> Vec<SceneTarget> {
+    let whole = |o: &SceneObject| {
+        authored
+            .iter()
+            .any(|t| t.id == o.id || (t.mesh == o.id && t.kind == SceneTargetKind::Object))
+    };
+    objects
+        .iter()
+        .filter(|o| !whole(o))
+        .map(object_target)
+        .collect()
+}
+
 fn parse_targets(
     manifest: &ParsedManifest,
     mesh_counts: &BTreeMap<&str, usize>,
 ) -> Result<Vec<SceneTarget>, String> {
     if manifest.version != Some(2) {
-        return Ok(manifest
-            .objects
-            .iter()
-            .map(|o| SceneTarget {
-                id: o.id.clone(),
-                label: o.label.clone(),
-                mesh: o.id.clone(),
-                kind: SceneTargetKind::Object,
-            })
-            .collect());
+        return Ok(manifest.objects.iter().map(object_target).collect());
     }
     let arr = obj_get(&manifest.entries, "targets")
         .and_then(OrderedJson::as_array)
@@ -512,6 +530,8 @@ fn parse_targets(
         }
         targets.push(target);
     }
+    let fallback = fallback_targets(&manifest.objects, &targets);
+    targets.extend(fallback);
     Ok(targets)
 }
 

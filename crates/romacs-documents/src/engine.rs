@@ -208,8 +208,9 @@ impl Engine {
         self.doc_query(id, mupdf_doc::outline)
     }
 
-    /// Each hit of `needle` on the page, ignoring case: one box per line.
-    pub fn search(&self, id: DocId, page: u32, needle: &str) -> Result<Vec<Rect>, Error> {
+    /// Each hit of `needle` on the page, ignoring case: its boxes, one per
+    /// line it covers.
+    pub fn search(&self, id: DocId, page: u32, needle: &str) -> Result<Vec<Vec<Rect>>, Error> {
         let needle = needle.to_owned();
         self.page_query(id, page, move |page| mupdf_doc::search(page, &needle))
     }
@@ -269,7 +270,7 @@ impl Engine {
 fn render_page(handles: &mut Handles, job: RenderJob, max_edge: Option<u32>) -> Result<Pixels, Error> {
     let doc = handles.document(job.doc)?;
     let page = mupdf_doc::load_page(doc, job.page)?;
-    render::render(&page, job.width, max_edge, job.invert)
+    render::render(&page, job.rect, job.width, max_edge, job.invert)
 }
 
 fn catch_panic<T>(f: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {

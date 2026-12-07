@@ -358,6 +358,14 @@ Return an idempotent cancellation function.  No grade is recorded."
    (gnosis-agent-romacs--review-prompt request)
    #'gnosis-agent-romacs--parse-review resolve reject "gnosis tutor"))
 
+(defun gnosis-agent-romacs--notes-dir ()
+  "Return the configured existing `gnosis-nodes-dir' path, or nil."
+  (let ((notes (if (boundp 'gnosis-nodes-dir)
+                   gnosis-nodes-dir
+                 (expand-file-name "Notes" "~"))))
+    (when (and (stringp notes) (file-directory-p notes))
+      (file-name-as-directory (expand-file-name notes)))))
+
 ;;; Direct Gnosis -> romacs-agent workflow commands
 
 (defun gnosis-agent-romacs--start-workflow (cwd prompt title)
@@ -452,11 +460,18 @@ proposes drafts into `inbox.org' via `gnosis_cards' (`action: \"propose\"')."
            file page)
    "and concise `agent` and `reason` provenance on every draft."))
 
+(defun gnosis-agent-romacs--document-cwd (file)
+  "Return launch CWD for document FILE.
+Uses `gnosis-nodes-dir' when available, else FILE's directory."
+  (or (gnosis-agent-romacs--notes-dir)
+      (file-name-as-directory (file-name-directory (expand-file-name file)))))
+
 ;;;###autoload
 (defun gnosis-agent-draft-from-document ()
   "Start a Romacs agent session to draft flashcards from the open document.
-Must be called in a `documents-mode' buffer; briefs the agent with the
-document path and `documents-current-page' so it proposes drafts via
+Must be called in a `documents-mode' buffer; launches in `gnosis-nodes-dir'
+when configured and existing (passing the document by absolute path) and
+briefs the agent with `documents-current-page' so it proposes drafts via
 `gnosis_cards' (`action: \"propose\"') into `inbox.org'."
   (interactive nil documents-mode)
   (unless (and (derived-mode-p 'documents-mode) buffer-file-name)
@@ -464,7 +479,7 @@ document path and `documents-current-page' so it proposes drafts via
   (let* ((file (expand-file-name buffer-file-name))
          (page (documents-current-page)))
     (gnosis-agent-romacs--start-workflow
-     (file-name-directory file)
+     (gnosis-agent-romacs--document-cwd file)
      (gnosis-agent-romacs--document-prompt file page)
      (format "gnosis draft: %s p.%d" (file-name-nondirectory file) page))))
 

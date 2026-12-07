@@ -170,6 +170,7 @@ fn yaw(yaw: f64) -> ModelChange {
         yaw,
         pitch: 0.0,
         zoom: 1.0,
+        target: [0.0; 3],
     })
 }
 

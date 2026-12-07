@@ -35,10 +35,19 @@ fn romacs_model_create(cx, meshes: Value, view: Value, background: Value, width:
     cx.model_create(meshes, view, background, width, height)
 }}
 
-// Request REQ: camera YAW PITCH ZOOM for model ID.
+// Request REQ: camera YAW PITCH ZOOM for model ID, looking at TARGET (X Y
+// Z) in the model's normalised frame, or at its centre when nil.
 defsubr! { name = "romacs-model--set-view", gnu = "romacs:display", effect = Global,
-fn romacs_model_set_view(cx, id: Value, req: Value, yaw: Value, pitch: Value, zoom: Value) {
-    cx.model_set_view(id, req, yaw, pitch, zoom)
+fn romacs_model_set_view(cx, id: Value, req: Value, yaw: Value, pitch: Value, zoom: Value; optional target: Value) {
+    cx.model_set_view(id, req, yaw, pitch, zoom, target)
+}}
+
+// Request REQ: model ID's per-mesh DISPLAYS, each (INDEX MODE PICKABLE [R
+// G B [A]]) with MODE `visible', `ghost' or `hidden'; meshes not listed
+// are drawn solid, pickable and bone-coloured.
+defsubr! { name = "romacs-model--set-display", gnu = "romacs:display", effect = Global,
+fn romacs_model_set_display(cx, id: Value, req: Value, displays: Value) {
+    cx.model_set_display(id, req, displays)
 }}
 
 // Request REQ: model ID's highlight TARGET (a plist naming a mesh index) or
@@ -211,14 +220,10 @@ fn parse_camera_args(
     }
     let target_id = require_string(cx, target)?;
     let v = read_vec3(cx, view)
-        .map_err(|_| user_error(cx, "Camera requires finite yaw, pitch and zoom 0.25..4"))?;
-    ModelView {
-        yaw: v[0],
-        pitch: v[1],
-        zoom: v[2],
-    }
-    .validated()
-    .map_err(|_| user_error(cx, "Camera requires finite yaw, pitch and zoom 0.25..4"))?;
+        .map_err(|_| user_error(cx, "Camera requires finite yaw, pitch and zoom 0.1..64"))?;
+    ModelView::new(v[0], v[1], v[2])
+        .validated()
+        .map_err(|_| user_error(cx, "Camera requires finite yaw, pitch and zoom 0.1..64"))?;
     let bounds = read_vec3(cx, camera)
         .map_err(|_| user_error(cx, "Invalid camera variation bounds"))?;
     if !bounds.iter().all(|b| b.is_finite() && *b >= 0.0) {

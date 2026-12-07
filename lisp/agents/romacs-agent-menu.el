@@ -20,6 +20,7 @@
 (require 'romacs-agent-log)
 (require 'romacs-agent-summary)
 (require 'romacs-attach)
+(require 'romacs-markdown)
 
 (defvar romacs-complete-file-preview)
 
@@ -30,6 +31,7 @@
 (declare-function romacs-agent-ui--selection-label "romacs-agent-ui" (selection))
 (declare-function romacs-agent-ui--instance "romacs-agent-ui" (provider harness model default))
 (declare-function romacs-agent-log-attach-paste "romacs-agent-log-attach" (type at &optional spaced))
+(declare-function romacs-agent-log-link "romacs-agent-log-links" (&optional copy))
 
 (defun romacs-agent-menu--title ()
   "The actions menu's title: whose chat it is, its name first to read."
@@ -515,6 +517,10 @@ session takes no commands from here, read a file name with image previews."
                  (if (and cwd (not (file-remote-p cwd)) (file-directory-p cwd)) cwd default-directory))))
       (romacs-agent-menu--link (expand-file-name (read-file-name "Attach file: " dir nil t) dir)))))
 
+(defun romacs-agent-menu--links-label ()
+  "The view menu entry for Markdown link display."
+  (concat "Links: " (propertize (if romacs-markdown-link-descriptive "descriptive" "literal") 'face 'bold)))
+
 (keymap-popup-define romacs-agent-menu-map
   "Actions of an agent chat: what waits on you, the turn, what it runs on,
 the session, the view."
@@ -575,6 +581,8 @@ the session, the view."
   "s" ("Settle and close" romacs-agent-chat-settle)
   :group "View"
   "T" (#'romacs-agent-menu--thinking-label romacs-agent-log-toggle-thinking)
+  "L" (#'romacs-agent-menu--links-label romacs-markdown-toggle-link-display)
+  "l" ("Inspect or open link" romacs-agent-log-link :c-u "copy link destination")
   "e" ("Earlier turns" romacs-agent-log-earlier)
   "w" ("Copy the code block or entry at point" romacs-agent-log-copy))
 

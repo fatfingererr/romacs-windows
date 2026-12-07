@@ -12,7 +12,8 @@
 ;; - Elements: the document's interactive elements that show, each a
 ;;   line `REF ROLE NAME' with ` (CONTEXT)' when others share its role
 ;;   and name: the label of a box between it and its card, else the
-;;   card's first heading, link or text that shows; its card is the
+;;   card's first heading, a row's own text, its first link or its
+;;   text that shows; its card is the
 ;;   largest box below the main part it shares with none of them, or
 ;;   the row or list item around that; ` -> HREF', ` [x]',
 ;;   ` = VALUE' and ` {OPTION|...}' as it has them; a password's value
@@ -28,7 +29,8 @@
 ;;   one, its headings marked `#' as in Markdown, and its outline: each
 ;;   heading with its offset in it; a read-only text area's text (a code
 ;;   view's) follows it.
-;; - Find: where all the words occur near each other in that text, each
+;; - Find: where all the words occur near each other in that text, else
+;;   where the most of them do, each
 ;;   with the text around it and its section, and the elements whose
 ;;   name (with its context, when the name has one of them), else whose
 ;;   name and link, has them all.
@@ -184,11 +186,11 @@
     for (const group of plain ? [] : alike.values()) {
       if (group.length < 2) continue;
       const cards = cardsOf(group);
-      const apart = (labels) => {
-        const said = group.map((item, i) => context(item, cards[i], labels));
+      const apart = (labels, rows) => {
+        const said = group.map((item, i) => context(item, cards[i], labels, rows));
         return new Set(said).size > 1 ? said : null;
       };
-      const said = apart(true) || apart(false);
+      const said = apart(true, true) || apart(false, true) || apart(false, false);
       if (said) group.forEach((item, i) => { if (said[i]) item.context = said[i]; });
     }
     const counts = new Map();
@@ -217,7 +219,8 @@
   const dialogName = (d) => {
     return clip(labelOf(d) || firstSeen(d.querySelectorAll(HEADINGS)) || 'dialog', 60);
   };
-  const ROWS = 'tr, li, [role=row], [role=listitem], article';
+  const LINES = 'tr, li, [role=row], [role=listitem]';
+  const ROWS = `${LINES}, article`;
   const TOPS = 'main, [role=main], body, html';
   const cardsOf = (group) => {
     const twins = new Map();
@@ -246,15 +249,16 @@
       (ids ? squash(ids.split(/\\s+/).map((id) => textOf(document.getElementById(id))).join(' ')) : '') ||
       (el.tagName === 'FIELDSET' ? seen(el.querySelector(':scope > legend')) : '');
   };
-  const context = (item, card, labels) => {
+  const context = (item, card, labels, rows) => {
     if (!card) return '';
     for (let e = item.el.parentElement; labels && e; e = e === card ? null : e.parentElement) {
       const label = labelOf(e);
       if (label) return clip(label, 60);
     }
-    const text = firstSeen(card.querySelectorAll(HEADINGS)) ||
-      firstSeen([...card.querySelectorAll('a[href]')].filter((a) => a !== item.el)) ||
-      (item.name ? squash(seen(card).replace(pattern(item.name, true, 'giu'), ' ')) : seen(card));
+    const own = () => item.name ? squash(seen(card).replace(pattern(item.name, true, 'giu'), ' ')) : seen(card);
+    const row = rows && card.matches(LINES);
+    const text = firstSeen(card.querySelectorAll(HEADINGS)) || (row && own()) ||
+      firstSeen([...card.querySelectorAll('a[href]')].filter((a) => a !== item.el)) || (row ? '' : own());
     return clip(text, 60);
   };
   const bytes = (n) => n < 1000 ? `${n} B` : `${(n / 1000).toFixed(1)} kB`;
@@ -357,10 +361,9 @@
     const quoted = words.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&');
     return new RegExp(word ? `(?<![\\\\p{L}\\\\p{N}_])${quoted}(?![\\\\p{L}\\\\p{N}_])` : quoted, flags);
   };
-  const tokens = (words) => squash(words).split(' ').filter(Boolean);
-  const all = (words, word) => {
-    const each = tokens(words).map((w) => pattern(w, word, 'iu'));
-    return (s) => each.every((re) => re.test(s));
+  const tokens = (words) => {
+    const seen = new Set();
+    return squash(words).split(' ').filter((w) => w && !seen.has(w.toLowerCase()) && seen.add(w.toLowerCase()));
   };
   const near = 60;
   const sectionOf = (doc, i) => {
@@ -368,22 +371,33 @@
     while (at + 1 < doc.headings.length && doc.headings[at + 1].offset <= i) at++;
     return at < 0 ? '' : ` [${at} ${clip(doc.headings[at].text, 40)}]`;
   };
-  const textMatches = (out, o, doc, start, end) => {
-    const text = doc.text, words = tokens(o.find), has = all(words.slice(1).join(' '), o.word);
-    const matches = [];
-    let count = 0, next = null;
-    for (const m of words.length ? text.slice(start, end).matchAll(pattern(words[0], o.word, 'giu')) : []) {
-      const i = start + m.index;
-      const a = Math.max(start, i - near), b = Math.min(end, i + m[0].length + near);
-      if (!has(text.slice(a, b))) continue;
-      count++;
-      if (i < o.offset) continue;
-      if (matches.length >= o.matchLimit) { if (next === null) next = i; continue; }
-      matches.push(`@${i}${sectionOf(doc, i)} ${a > start ? '\\u2026' : ''}${squash(text.slice(a, b))}${b < end ? '\\u2026' : ''}`);
+  const windows = (text, start, end, re, score) => {
+    const found = [];
+    for (const m of text.slice(start, end).matchAll(re)) {
+      const i = start + m.index, a = Math.max(start, i - near), b = Math.min(end, i + m[0].length + near);
+      const n = score(text.slice(a, b));
+      if (n) found.push({i, a, b, n});
     }
-    out.matches = matches.join('\\n');
-    out.matchCount = count;
-    out.next = next;
+    return found;
+  };
+  const best = (found) => {
+    const most = found.reduce((n, w) => Math.max(n, w.n), 0), kept = [];
+    for (const w of found) if (w.n === most && !(kept.length && w.i < kept[kept.length - 1].b)) kept.push(w);
+    return kept;
+  };
+  const textMatches = (out, o, doc, start, end) => {
+    const text = doc.text, each = tokens(o.find).map((w) => pattern(w, o.word, 'iu'));
+    const score = (s) => each.filter((re) => re.test(s)).length;
+    const full = each.length ? windows(text, start, end, new RegExp(each[0].source, 'giu'), (s) => score(s) === each.length) : [];
+    const some = !full.length && each.length > 1;
+    const found = some ? best(windows(text, start, end, new RegExp(each.map((re) => re.source).join('|'), 'giu'), score)) : full;
+    const shown = found.filter((w) => w.i >= o.offset);
+    out.matches = shown.slice(0, o.matchLimit)
+      .map(({i, a, b}) => `@${i}${sectionOf(doc, i)} ${a > start ? '\\u2026' : ''}${squash(text.slice(a, b))}${b < end ? '\\u2026' : ''}`)
+      .join('\\n');
+    out.matchCount = found.length;
+    out.next = shown.length > o.matchLimit ? shown[o.matchLimit].i : null;
+    if (some && found.length && found[0].n < each.length) out.matchBy = [found[0].n, each.length];
   };
   const elementMatches = (out, o, list) => {
     const each = tokens(o.find).map((w) => pattern(w, o.word, 'iu')), pool = each.length ? list : [];
@@ -607,11 +621,12 @@ where its words occur most, and :sectionBy \"words\"; else :error
 `no-section', with :outline and :elementCount.  With :find, words (whole
 words when :word), unless :include is \"elements\": :matches, a line
 `@OFFSET [INDEX HEADING] TEXT' each of :matchLimit places from :offset
-on where they all occur near each other, :matchCount in all, :next the
-offset of the rest or nil; unless :include is \"text\": the :elements
-whose name has them all (with its context, when the name has one of
-them), else the first :hrefLimit whose name and link have them, paged
-as above."
+on where they all occur near each other (where none has them all,
+those with the most of them, and :matchBy [MOST ALL]), :matchCount in
+all, :next the offset of the rest or nil; unless :include is \"text\":
+the :elements whose name has them all (with its context, when the name
+has one of them), else the first :hrefLimit whose name and link have
+them, paged as above."
   (romacs-browser--read-call page nil timeout "read" (romacs-browser--read-options options)))
 
 (defun romacs-browser--read-options (options)

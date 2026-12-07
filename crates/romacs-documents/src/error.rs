@@ -32,7 +32,7 @@ impl fmt::Display for Error {
             Error::PageOutOfRange { page, pages } => {
                 write!(f, "page {page} is not in 1..={pages}")
             }
-            Error::EmptyRender => f.write_str("nothing to render: zero width or an empty page"),
+            Error::EmptyRender => f.write_str("nothing to render: zero width, an empty page or an area off it"),
             Error::Dropped => f.write_str("the job was dropped: its document closed"),
             Error::Panicked(message) => write!(f, "the document engine panicked: {message}"),
         }

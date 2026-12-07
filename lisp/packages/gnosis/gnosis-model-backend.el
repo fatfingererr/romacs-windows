@@ -5,18 +5,22 @@
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
 ;;; Commentary:
-;; A backend is a plist of five functions plus optional :reveal and :cue,
-;; not a class or a registry.
+;; A backend is a plist of five functions plus optional :reveal, :cue and
+;; :display, not a class or a registry.
 ;; :open takes (PATH VIEW SIZE INLINE TARGET) and returns the display buffer;
 ;; :snapshot takes no arguments and returns the current buffer's observation;
 ;; :detach takes (OWNER ATTACHMENT &optional KEEP-PICTURE) and refuses a successor;
 ;; :highlight takes (TARGET SELECTED-ID); :set-view takes VIEW,
-;; a (YAW PITCH ZOOM) list.  The optional :reveal takes (OWNER ATTACHMENT
-;; REVEAL); see `gnosis-model-backend-reveal'.  The optional :cue takes a
-;; list of cue TARGETS; see `gnosis-model-backend-cue'.
+;; a (YAW PITCH ZOOM) list, and an optional (X Y Z) camera target.  The
+;; optional :reveal takes (OWNER ATTACHMENT REVEAL); see
+;; `gnosis-model-backend-reveal'.  The optional :cue takes a list of cue
+;; TARGETS; see `gnosis-model-backend-cue'.  The optional :display takes
+;; per-mesh DISPLAY; see `gnosis-model-backend-display'.
 ;; TARGET is a Gnosis target alist; it describes display geometry, not grading.
 ;; Snapshot keys: :owner, :attachment (opaque identities), :live, :ready,
-;; :dirty (pick delivery is outdated), :frame, :view, :status, :selection,
+;; :dirty (pick delivery is outdated), :frame, :view, :target (the camera
+;; target, (0 0 0) when centred), :cue-room (how many cue targets :cue
+;; paints, 0 or absent for none), :status, :selection,
 ;; :selected-id, :question-target, :keymap, and optionally :size (the
 ;; square picture side in pixels).  Selection carries :owner and
 ;; :frame plus :mesh, :face and original-coordinate :point.  Picks never
@@ -79,16 +83,30 @@ KEEP-PICTURE retains the final displayed picture for feedback."
 
 (defun gnosis-model-backend-cue (targets)
   "Show cue TARGETS in `gnosis-model-cue-color' beneath later picks.
-TARGETS is a list of Gnosis target alists, or nil to remove cues.  Cues
+TARGETS is a list of Gnosis target alists, or nil to remove cues; one
+with a `color' entry paints in that colour.  Cues
 are display only: unlike a question target they never stop picks from
 painting.  Return non-nil if the backend painted them; a backend without
 the optional :cue operation, or without colored layers, returns nil."
   (when-let* ((cue (plist-get (gnosis-model-backend--active) :cue)))
     (funcall cue targets)))
 
-(defun gnosis-model-backend-set-view (view)
-  "Request camera VIEW on the current attachment."
-  (funcall (plist-get (gnosis-model-backend--active) :set-view) view))
+(defun gnosis-model-backend-set-view (view &optional target)
+  "Request camera VIEW on the current attachment.
+TARGET (X Y Z) is the point the camera looks at; nil keeps it."
+  (if target
+      (funcall (plist-get (gnosis-model-backend--active) :set-view) view target)
+    (funcall (plist-get (gnosis-model-backend--active) :set-view) view)))
+
+(defun gnosis-model-backend-display (display)
+  "Draw the current attachment's meshes as DISPLAY says.
+DISPLAY lists plists (:mesh ID [:mode MODE] [:color COLOR] [:alpha A]
+[:pickable FLAG]) as `romacs-model-set-display' takes them; nil draws
+every mesh solid.  Display only: it never changes what a pick grades.
+Return non-nil if the backend drew it; one without the optional
+:display operation returns nil."
+  (when-let* ((display-function (plist-get (gnosis-model-backend--active) :display)))
+    (funcall display-function display)))
 
 (defcustom gnosis-model-correct-color nil
   "Color of the correct target revealed on a model after answering.

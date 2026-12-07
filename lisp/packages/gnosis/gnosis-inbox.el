@@ -61,6 +61,8 @@
 
 (declare-function gnosis-leech-state "gnosis-leech")
 (declare-function gnosis-leech-recent-wrong "gnosis-leech")
+(declare-function gnosis-image-occlusion-fields "gnosis-image" (hypothesis answer))
+(declare-function gnosis-image-import "gnosis-image" (file &optional regions source attribution))
 (declare-function romacs-file-replace-if-unchanged "filelock.rs" (file temp expected-sha256 &optional lock))
 
 (defgroup gnosis-inbox nil
@@ -72,8 +74,16 @@
   :type 'string)
 
 (defcustom gnosis-inbox-max-per-source 30
-  "Maximum number of pending drafts from one source file."
+  "Maximum number of pending drafts per source (or per page bucket).
+For paged lecture drafts, the cap is partitioned into buckets of
+`gnosis-inbox-page-bucket-size' pages so long textbooks and atlases can
+be ingested chapter by chapter."
   :type 'natnum)
+
+(defcustom gnosis-inbox-page-bucket-size 25
+  "Number of pages per cap bucket for paged lecture sources.
+When nil or 0, `gnosis-inbox-max-per-source' applies to the whole source."
+  :type '(choice (const :tag "Whole source" nil) natnum))
 
 (defcustom gnosis-inbox-max-pending 300
   "Maximum number of pending drafts in the inbox."
@@ -85,8 +95,9 @@
 Rework kinds carry GNOSIS_TARGET.  Accepting a replace or split suspends
 the target; accepting an annotation appends to its explanation instead.")
 
-(defconst gnosis-inbox-thema-types '("basic" "cloze" "mcq" "mc-cloze" "agent-eval")
-  "Thema types agents may draft.  Media types need native attachment.")
+(defconst gnosis-inbox-thema-types
+  '("basic" "cloze" "mcq" "mc-cloze" "agent-eval" "image-occlusion")
+  "Thema types agents may draft.")
 
 (defconst gnosis-inbox--properties
   '((:kind . "GNOSIS_PROPOSAL") (:source . "GNOSIS_SOURCE")
@@ -276,10 +287,96 @@ Must run inside `gnosis-inbox--with-scratch-db'."
   (let ((result (gnosis-save-thema thema t)))
     (and (stringp result) result)))
 
-(defun gnosis-inbox-validate (draft)
-  "Validate DRAFT plist; return its native Org text or signal `user-error'.
-Check provenance, the native codec round trip and the native writer.
-Run the writer only against a scratch database."
+(defun gnosis-inbox--parse-region (region)
+  "Convert REGION plist/alist into a `gnosis-image-import' region alist."
+  (let* ((as-plist (and (consp region) (keywordp (car region))))
+         (get (lambda (k)
+                (if as-plist (plist-get region (intern (concat ":" (symbol-name k))))
+                  (alist-get k region))))
+         (id (funcall get 'id))
+         (label (funcall get 'label))
+         (rect (funcall get 'rect))
+         (rects (funcall get 'rects)))
+    (unless (and (stringp id) (stringp label) (or rect rects) (not (and rect rects)))
+      (user-error "Each image region needs id, label, and either rect or rects"))
+    (if rects
+        `((id . ,id) (label . ,label)
+          (rects . ,(mapcar (lambda (r) (append r nil)) (append rects nil))))
+      `((id . ,id) (label . ,label) (rect . ,(append rect nil))))))
+
+(defun gnosis-inbox--parse-regions (regions)
+  "Convert REGIONS vector or list into a `gnosis-image-import' region list."
+  (unless (and (or (vectorp regions) (proper-list-p regions)) (> (length regions) 0))
+    (user-error "image-occlusion with image requires a nonempty regions array"))
+  (mapcar #'gnosis-inbox--parse-region (append regions nil)))
+
+(defun gnosis-inbox--occlusion-image (draft)
+  "Import `:image' and `:regions' from occlusion DRAFT into active `gnosis-dir'.
+Return (RESOURCE TARGET).  Call inside `gnosis-inbox--with-scratch-db' for
+side-effect-free validation, or against the learner DB when publishing."
+  (let* ((image (plist-get draft :image))
+         (parsed (gnosis-inbox--parse-regions (plist-get draft :regions)))
+         (chosen (or (plist-get draft :region)
+                     (and (= (length parsed) 1) (alist-get 'id (car parsed)))
+                     (user-error "image-occlusion requires region target id"))))
+    (list (gnosis-image-import image parsed
+                               (or (plist-get draft :source) "")
+                               (or (plist-get draft :attribution) ""))
+          chosen)))
+
+(defun gnosis-inbox--prepare-occlusion (draft)
+  "Canonicalize an `image-occlusion' DRAFT plist against the active `gnosis-dir'.
+Idempotent: resolved image inputs are normalized into `:hypothesis' and
+`:answer', leaving non-occlusion drafts unchanged."
+  (if (not (equal (plist-get draft :type) "image-occlusion"))
+      draft
+    (require 'gnosis-image)
+    (let* ((draft (copy-sequence draft))
+           (image (plist-get draft :image))
+           (resource (plist-get draft :resource))
+           (region (plist-get draft :region))
+           (policy (plist-get draft :policy))
+           (hyp (plist-get draft :hypothesis)))
+      (when (and image resource)
+        (user-error "Supply image or resource for image-occlusion, not both"))
+      (when image
+        (pcase-let ((`(,res ,chosen) (gnosis-inbox--occlusion-image draft)))
+          (setq resource res region chosen)))
+      (let* ((raw-hyp (cond (resource
+                             (list resource
+                                   (or region (cadr hyp)
+                                       (user-error "image-occlusion requires region target id"))
+                                   (or policy (nth 2 hyp) "hide-target")))
+                            (hyp hyp)
+                            (t (user-error "image-occlusion requires image, resource, or hypothesis"))))
+             (fields (gnosis-image-occlusion-fields raw-hyp (plist-get draft :answer))))
+        (dolist (key '(:image :regions :resource :region :policy :attribution))
+          (setq draft (plist-put draft key nil)))
+        (setq draft (plist-put draft :hypothesis (car fields))
+              draft (plist-put draft :answer (cadr fields)))
+        draft))))
+
+(defun gnosis-inbox--stage-scratch-asset (thema source-assets)
+  "Copy THEMA's managed image dir from SOURCE-ASSETS into scratch `gnosis-dir'."
+  (when (equal (downcase (nth 1 thema)) "image-occlusion")
+    (let ((ref (car (nth 3 thema))))
+      (when (and (stringp ref)
+                 (string-match "\\`\\([0-9a-f]\\{64\\}\\)/image\\.json\\'" ref))
+        (let* ((rev (match-string 1 ref))
+               (src (expand-file-name rev source-assets))
+               (dst-root (expand-file-name "assets" gnosis-dir))
+               (dst (expand-file-name rev dst-root)))
+          (when (and (not (file-directory-p dst))
+                     (file-directory-p src) (not (file-symlink-p src)))
+            (make-directory dst-root t)
+            (copy-directory src dst nil t nil)))))))
+
+(defun gnosis-inbox--validate-in-scratch (draft source-assets)
+  "Validate DRAFT completely inside a disposable scratch DB.
+SOURCE-ASSETS is the learner `assets' directory used to resolve pre-existing
+managed image references.  Unimported `:image' files are imported only into
+the disposable scratch directory, never touching learner `assets' or DB.
+Return (:text TEXT :thema THEMA :draft PREPARED) or signal `user-error'."
   (gnosis-inbox--check-provenance draft)
   (when (and (equal (plist-get draft :kind) "lecture")
              (not (and (file-regular-p (plist-get draft :source))
@@ -288,14 +385,22 @@ Run the writer only against a scratch database."
   (unless (member (plist-get draft :type) gnosis-inbox-thema-types)
     (user-error "Draft type must be one of: %s"
                 (mapconcat #'identity gnosis-inbox-thema-types ", ")))
-  (let* ((text (gnosis-inbox--draft-text draft))
-         (thema (gnosis-inbox--parse-thema text)))
-    (unless (gnosis-inbox--same-fields-p draft thema)
-      (user-error "Draft does not survive the native Org codec unchanged"))
-    (when-let* ((error (gnosis-inbox--with-scratch-db
-                         (gnosis-inbox--native-check thema))))
-      (user-error "%s" error))
-    text))
+  (gnosis-inbox--with-scratch-db
+    (let* ((prepared (gnosis-inbox--prepare-occlusion draft))
+           (text (gnosis-inbox--draft-text prepared))
+           (thema (gnosis-inbox--parse-thema text)))
+      (unless (gnosis-inbox--same-fields-p prepared thema)
+        (user-error "Draft does not survive the native Org codec unchanged"))
+      (gnosis-inbox--stage-scratch-asset thema source-assets)
+      (when-let* ((error (gnosis-inbox--native-check thema)))
+        (user-error "%s" error))
+      (list :text text :thema thema :draft prepared))))
+
+(defun gnosis-inbox-validate (draft)
+  "Validate DRAFT plist; return its native Org text or signal `user-error'.
+Check provenance, the native codec round trip and the native writer.
+Run the writer only against a scratch database; never writes learner assets."
+  (plist-get (gnosis-inbox--validate-in-scratch draft (expand-file-name "assets" gnosis-dir)) :text))
 
 ;;; Reading and writing the file
 
@@ -448,6 +553,19 @@ IDS are saved thema IDs.  EXTRA is a plist of additional properties."
 
 ;;; Producer API
 
+(defun gnosis-inbox--cap-key (entry)
+  "Return the per-source cap key for inbox ENTRY or draft.
+Paged entries partition by `(SOURCE . BUCKET)' using
+`gnosis-inbox-page-bucket-size' so chapters of a textbook or atlas do
+not exhaust one shared cap."
+  (let ((source (plist-get entry :source))
+        (page (plist-get entry :page)))
+    (if (and (integerp gnosis-inbox-page-bucket-size)
+             (> gnosis-inbox-page-bucket-size 0)
+             (integerp page) (> page 0))
+        (cons source (/ (1- page) gnosis-inbox-page-bucket-size))
+      source)))
+
 (defun gnosis-inbox-add (drafts)
   "Append DRAFTS to the inbox; return one result plist per draft.
 DRAFTS is a list of plists with thema fields :type :keimenon :hypothesis
@@ -457,7 +575,7 @@ native writer takes lists) and provenance :kind :source :page :span
 Each result is (:key KEY :status STATUS :error MESSAGE) where STATUS is
 `added', `duplicate' (same key already pending or closed), `invalid' or
 `capped'.  Valid drafts are written in one atomic file replacement.
-Never opens the learner database."
+Never opens the learner database except when importing an `:image' file."
   (let* ((file (gnosis-inbox-file))
          (text (gnosis-inbox--read file))
          (hash (gnosis-inbox--hash text))
@@ -466,11 +584,13 @@ Never opens the learner database."
          (pending (seq-filter (lambda (e) (eq (plist-get e :state) 'pending)) entries))
          (count (length pending))
          (per-source (make-hash-table :test 'equal))
+         (source-assets (expand-file-name "assets" gnosis-dir))
          added results)
     (dolist (entry pending)
-      (cl-incf (gethash (plist-get entry :source) per-source 0)))
+      (cl-incf (gethash (gnosis-inbox--cap-key entry) per-source 0)))
     (dolist (draft drafts)
       (let* ((draft (copy-sequence draft))
+             (cap-key (gnosis-inbox--cap-key draft))
              (key (gnosis-inbox--draft-key draft)))
         (setq draft (plist-put draft :key key))
         (unless (plist-get draft :created)
@@ -479,16 +599,19 @@ Never opens the learner database."
          (cond
           ((member key known) (list :key key :status 'duplicate))
           ((or (>= count gnosis-inbox-max-pending)
-               (>= (gethash (plist-get draft :source) per-source 0)
-                   gnosis-inbox-max-per-source))
+               (>= (gethash cap-key per-source 0) gnosis-inbox-max-per-source))
            (list :key key :status 'capped))
           (t
            (condition-case err
-               (let ((entry-text (gnosis-inbox-validate draft)))
+               (let* ((validated (gnosis-inbox--validate-in-scratch draft source-assets))
+                      (entry-text (if (and (equal (plist-get draft :type) "image-occlusion")
+                                           (plist-get draft :image))
+                                      (gnosis-inbox--draft-text (gnosis-inbox--prepare-occlusion draft))
+                                    (plist-get validated :text))))
                  (push entry-text added)
                  (push key known)
                  (cl-incf count)
-                 (cl-incf (gethash (plist-get draft :source) per-source 0))
+                 (cl-incf (gethash cap-key per-source 0))
                  (list :key key :status 'added))
              (error (list :key key :status 'invalid
                           :error (error-message-string err))))))
@@ -500,6 +623,63 @@ Never opens the learner database."
                  (concat (string-trim-right text) "\n"))
                "\n" (mapconcat #'identity (nreverse added) "\n\n") "\n")))
     (nreverse results)))
+
+(defun gnosis-inbox--open-matching-db-p ()
+  "Return non-nil when `gnosis-db' is already open and matches `gnosis-dir'.
+Never opens, creates, or migrates a database."
+  (when (and (bound-and-true-p gnosis-db) (sqlitep gnosis-db))
+    (let ((actual (ignore-errors (gnosis-inbox--db-file gnosis-db)))
+          (expected (gnosis-inbox--canonical-db-path)))
+      (and actual expected (equal actual expected)))))
+
+(defun gnosis-inbox--check-one (draft inbox-keys batch-keys db-open source-assets)
+  "Check one DRAFT without writing inbox, assets, or opening the database.
+INBOX-KEYS maps existing inbox keys to states; BATCH-KEYS tracks keys
+already checked in this call; DB-OPEN enables DB duplicate lookup against
+the already-open matching database; SOURCE-ASSETS locates existing media."
+  (let ((key (ignore-errors (gnosis-inbox--draft-key draft))))
+    (condition-case err
+        (let* ((validated (gnosis-inbox--validate-in-scratch draft source-assets))
+               (thema (plist-get validated :thema))
+               (prepared (plist-get validated :draft)))
+          (cond
+           ((gethash key inbox-keys)
+            (list :key key :status 'in-inbox :inbox-state (gethash key inbox-keys)))
+           ((gethash key batch-keys)
+            (list :key key :status 'in-inbox :inbox-state 'batch))
+           (db-open
+            (let* ((effective (gnosis-inbox--effective-thema
+                               (append (list :thema thema) prepared)))
+                   (candidates (gnosis-inbox--candidates effective))
+                   (exact (seq-find (lambda (id) (gnosis-inbox--stores-p id effective))
+                                    candidates)))
+              (puthash key t batch-keys)
+              (cond (exact (list :key key :status 'exact-duplicate :matches (list exact)))
+                    (candidates (list :key key :status 'similar :matches candidates))
+                    (t (list :key key :status 'valid)))))
+           (t
+            (puthash key t batch-keys)
+            (list :key key :status 'valid))))
+      (error (list :key key :status 'invalid :error (error-message-string err))))))
+
+;;;###autoload
+(defun gnosis-inbox-check (drafts)
+  "Validate DRAFTS and check inbox and open-DB duplicates without writing.
+Never writes `inbox.org', never writes learner `assets/', and never opens
+or initializes `gnosis.db'.  Return `(:db-checked BOOL :results LIST)',
+where each result has :key and :status (`valid', `invalid', `in-inbox',
+`exact-duplicate', or `similar')."
+  (let* ((entries (gnosis-inbox-parse (gnosis-inbox--read (gnosis-inbox-file))))
+         (inbox-keys (make-hash-table :test 'equal))
+         (batch-keys (make-hash-table :test 'equal))
+         (db-open (gnosis-inbox--open-matching-db-p))
+         (source-assets (expand-file-name "assets" gnosis-dir)))
+    (dolist (entry entries)
+      (puthash (plist-get entry :key) (plist-get entry :state) inbox-keys))
+    (list :db-checked (and db-open t)
+          :results (mapcar (lambda (draft)
+                             (gnosis-inbox--check-one draft inbox-keys batch-keys db-open source-assets))
+                           drafts))))
 
 (defun gnosis-inbox-add-file (file)
   "Append the native drafts in Org FILE to the inbox.
@@ -871,6 +1051,12 @@ File or mode reassociation clears it for good.")
 (defvar-local gnosis-inbox--retired nil
   "Non-nil once this buffer stopped being an inbox view.")
 
+(defvar-local gnosis-inbox--filter-keys nil
+  "Optional list of proposal keys restricting this inbox view to one batch.")
+
+(defvar-local gnosis-inbox--batch-label nil
+  "Optional short title shown when this inbox view is filtered to a batch.")
+
 (defun gnosis-inbox--retire ()
   "Retire this inbox view; detaching or re-entering the mode never revives it."
   (setq gnosis-inbox--occurrence nil
@@ -893,8 +1079,12 @@ With OCCURRENCE, it must also be that opening of the view."
     (user-error "This buffer is no longer an inbox view; open M-x gnosis-inbox")))
 
 (defun gnosis-inbox--pending ()
-  "Return pending entries in file order."
-  (seq-filter (lambda (e) (eq (plist-get e :state) 'pending)) gnosis-inbox--entries))
+  "Return pending entries in file order, respecting `gnosis-inbox--filter-keys'."
+  (seq-filter (lambda (e)
+                (and (eq (plist-get e :state) 'pending)
+                     (or (null gnosis-inbox--filter-keys)
+                         (member (plist-get e :key) gnosis-inbox--filter-keys))))
+              gnosis-inbox--entries))
 
 (defun gnosis-inbox--entry ()
   "Return the current pending entry, or nil."
@@ -1263,6 +1453,22 @@ draft text, the entry and the database are unchanged."
                 (gnosis-inbox--fill (car answers) width 'gnosis-inbox-answer)
                 "\n\n" (funcall label "rubric") "\n"
                 (gnosis-inbox--fill (nth 9 thema) width 'gnosis-inbox-dim)))
+       ("image-occlusion"
+        (concat (funcall label "answer")
+                (propertize (car answers) 'face 'gnosis-inbox-answer)
+                (if (cadr hints)
+                    (concat "\n" (funcall label "region")
+                            (propertize (cadr hints) 'face 'gnosis-inbox-dim))
+                  "")
+                (if (nth 2 hints)
+                    (concat "\n" (funcall label "policy")
+                            (propertize (nth 2 hints) 'face 'gnosis-inbox-dim))
+                  "")
+                (if (car hints)
+                    (concat "\n" (funcall label "image")
+                            (propertize (truncate-string-to-width (car hints) 24 nil nil t)
+                                        'face 'gnosis-inbox-dim))
+                  "")))
        (_
         (concat (funcall label "answer")
                 (propertize (car answers) 'face 'gnosis-inbox-answer)
@@ -1318,7 +1524,11 @@ Fill to WIDTH columns."
          (i (cl-position gnosis-inbox--current pending
                          :key (lambda (e) (plist-get e :key)) :test #'equal)))
     (concat " "
-            (propertize "Inbox" 'face 'bold)
+            (propertize (cond (gnosis-inbox--batch-label
+                               (format "Inbox · %s" gnosis-inbox--batch-label))
+                              (gnosis-inbox--filter-keys "Inbox (batch)")
+                              (t "Inbox"))
+                        'face 'bold)
             (if pending (format "  %d/%d" (1+ (or i 0)) (length pending)) "  empty")
             "    "
             (mapconcat (lambda (pair) (gnosis-inbox--key-hint (car pair) (cdr pair)))
@@ -1330,7 +1540,9 @@ Fill to WIDTH columns."
 
 (defun gnosis-inbox--render-empty ()
   "Insert the empty-inbox notice and session tally."
-  (insert (propertize "Inbox empty" 'face 'bold) "\n\n"
+  (insert (propertize (if gnosis-inbox--filter-keys "Inbox batch empty" "Inbox empty")
+                      'face 'bold)
+          "\n\n"
           (propertize
            (if gnosis-inbox--tally
                (mapconcat (lambda (state)
@@ -1338,7 +1550,10 @@ Fill to WIDTH columns."
                           (seq-filter (lambda (state) (alist-get state gnosis-inbox--tally))
                                       '(applied duplicate rejected))
                           "  ·  ")
-             "No drafts waiting.  Agents add drafts with gnosis-inbox-add.")
+             (if gnosis-inbox--filter-keys
+                 (substitute-command-keys
+                  "No pending drafts left in this batch.  Run \\[gnosis-inbox] for the full inbox.")
+               "No drafts waiting.  Agents add drafts with gnosis-inbox-add."))
            'face 'gnosis-inbox-dim)
           "\n"))
 
@@ -1538,10 +1753,8 @@ Signal `user-error' if the open database handle belongs to another directory."
     (setq buffer-read-only t)
     (goto-char (point-min))))
 
-;;;###autoload
-(defun gnosis-inbox ()
-  "Review agent drafts waiting in the inbox."
-  (interactive)
+(defun gnosis-inbox--open (&optional filter-keys batch-label)
+  "Open the inbox buffer, optionally restricted to FILTER-KEYS with BATCH-LABEL."
   (let ((db (gnosis-inbox--require-matching-db))
         (db-path (gnosis-inbox--canonical-db-path))
         (file (gnosis-inbox-file))
@@ -1555,10 +1768,33 @@ Signal `user-error' if the open database handle belongs to another directory."
           gnosis-inbox--db-path db-path
           gnosis-inbox--occurrence (list 'gnosis-inbox)
           gnosis-inbox--file file
+          gnosis-inbox--filter-keys filter-keys
+          gnosis-inbox--batch-label batch-label
           gnosis-inbox--tally nil
           gnosis-inbox--last nil)
     (gnosis-inbox--load)
-    (gnosis-inbox--render)))
+    (gnosis-inbox--render)
+    buffer))
+
+;;;###autoload
+(defun gnosis-inbox ()
+  "Review agent drafts waiting in the inbox."
+  (interactive)
+  (gnosis-inbox--open))
+
+;;;###autoload
+(defun gnosis-inbox-open-batch (keys &optional label)
+  "Review only the pending inbox drafts matching proposal KEYS.
+KEYS is a nonempty list or vector of `GNOSIS_KEY' strings (such as the
+keys returned by a `gnosis_cards' propose batch).  Optional LABEL names
+the batch in the header line."
+  (let ((key-list (cond ((vectorp keys) (append keys nil))
+                        ((proper-list-p keys) (copy-sequence keys))
+                        (t nil))))
+    (unless (and key-list (seq-every-p (lambda (k) (and (stringp k) (not (string-empty-p k))))
+                                       key-list))
+      (user-error "Batch keys must be a nonempty list or vector of strings"))
+    (gnosis-inbox--open (delete-dups key-list) label)))
 
 (defun gnosis-inbox--restore-buffer (buffer &optional file current db-path)
   "Passively restore a Gnosis inbox view in BUFFER without stealing focus.

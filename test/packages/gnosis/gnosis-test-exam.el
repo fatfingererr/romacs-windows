@@ -318,11 +318,13 @@ named, under today's implementation and the raised retention."
     (let ((before (nth 2 (gnosis-test-exam--snapshot gnosis-test--db-file))))
       (dotimes (_ 2)
         (gnosis-db-init)
-        (should (= 12 (gnosis--db-version)))
-        (gnosis-db--check-schema gnosis-db 12)
+        (should (= gnosis-db-version (gnosis--db-version)))
+        (gnosis-db--check-schema gnosis-db gnosis-db-version)
         (let ((after (nth 2 (gnosis-test-exam--snapshot gnosis-test--db-file))))
-          (should (equal '("exams") (assoc "exams" after)))
-          (should (equal before (assoc-delete-all "exams" (copy-sequence after))))))
+          (dolist (table '("exams" "exam_nodes" "thema_family" "thema_bury"))
+            (should (equal (list table) (assoc table after)))
+            (setq after (assoc-delete-all table (copy-sequence after))))
+          (should (equal before after))))
       (gnosis-exam-save "Anatomy" 20261030 '(("test")))
       (should (= 1 (length (gnosis-exam-list)))))))
 
@@ -340,7 +342,7 @@ named, under today's implementation and the raised retention."
                               (error (car err)) (quit 'quit)))))
         (should (equal before (gnosis-test-exam--snapshot gnosis-test--db-file)))
         (gnosis-db-init)
-        (should (= 12 (gnosis--db-version)))))))
+        (should (= gnosis-db-version (gnosis--db-version)))))))
 
 (ert-deftest gnosis-test-exam-migration-refuses-v11-with-exams-table ()
   "A schema 11 database that already has an exams table is not migrated."

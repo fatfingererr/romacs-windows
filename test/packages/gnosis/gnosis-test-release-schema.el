@@ -3,6 +3,7 @@
 ;; Copyright (C) 2026 Free Software Foundation, Inc.
 
 (require 'ert)
+(require 'gnosis-db)
 (require 'gnosis-test-schema-v8)
 (require 'gnosis-fixture-schema-v9)
 (require 'gnosis-test-db-safety)
@@ -131,7 +132,7 @@
     (gnosis-db--check-schema gnosis-db gnosis-db-version)))
 
 (ert-deftest gnosis-release-schema-private-versions-are-refused ()
-  (dolist (version '(13 14 15))
+  (dolist (version (list (1+ gnosis-db-version) (+ 2 gnosis-db-version) (+ 3 gnosis-db-version)))
     (gnosis-test-with-old-db
       (gnosis-db-init)
       (gnosis--db-set-version version)

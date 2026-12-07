@@ -5,8 +5,8 @@
 use super::{Fault, Leaf, Value, data};
 use crate::prim::Out;
 use romacs_display_protocol::model::{
-    MODEL_EDGE_RANGE, MODEL_MAX_HIGHLIGHT_LAYERS, MODEL_MAX_MESHES, ModelChange, ModelHighlightLayer, ModelMeshSpec,
-    ModelTarget, ModelView,
+    MODEL_EDGE_RANGE, MODEL_MAX_HIGHLIGHT_LAYERS, MODEL_MAX_MESHES, ModelChange, ModelHighlightLayer, ModelMeshDisplay,
+    ModelMeshMode, ModelMeshSpec, ModelTarget, ModelView,
 };
 
 /// The most elements a target plist has: :mesh :kind :face :barycentric
@@ -82,8 +82,19 @@ impl Leaf<'_> {
     }
 
     fn model_view(&self, yaw: Value, pitch: Value, zoom: Value) -> std::result::Result<ModelView, Fault> {
-        ModelView { yaw: self.model_number(yaw, "yaw")?, pitch: self.model_number(pitch, "pitch")?, zoom: self.model_number(zoom, "zoom")? }
+        ModelView::new(self.model_number(yaw, "yaw")?, self.model_number(pitch, "pitch")?, self.model_number(zoom, "zoom")?)
             .validated().map_err(error)
+    }
+
+    /// Three numbers, (X Y Z): a camera target, or nil for the centre.
+    fn model_point(&self, value: Value) -> std::result::Result<[f64; 3], Fault> {
+        let coordinates = self.model_items(value, "target", 3)?.iter().map(|&n| self.model_number(n, "target"))
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        match coordinates[..] {
+            [] => Ok([0.0; 3]),
+            [x, y, z] => Ok([x, y, z]),
+            _ => Err(error("Model target must be (X Y Z)")),
+        }
     }
 
 
@@ -155,8 +166,51 @@ impl Leaf<'_> {
         Ok(Value::NIL)
     }
 
-    pub(crate) fn model_set_view(&mut self, id: Value, req: Value, yaw: Value, pitch: Value, zoom: Value) -> Out {
-        self.model_update(id, req, |cx, _| Ok(ModelChange::View(cx.model_view(yaw, pitch, zoom)?)))
+    /// `romacs-model--set-view` ID REQ YAW PITCH ZOOM TARGET: TARGET (X Y
+    /// Z) in the normalised frame, nil for the centre.
+    pub(crate) fn model_set_view(&mut self, id: Value, req: Value, yaw: Value, pitch: Value, zoom: Value, target: Value) -> Out {
+        self.model_update(id, req, |cx, _| {
+            let view = ModelView { target: cx.model_point(target)?, ..cx.model_view(yaw, pitch, zoom)? };
+            Ok(ModelChange::View(view.validated().map_err(error)?))
+        })
+    }
+
+    /// One mesh's display, (INDEX MODE PICKABLE [R G B [A]]): MODE is
+    /// `visible`, `ghost` or `hidden`; a missing colour is the default bone,
+    /// a missing alpha the mode's default.
+    fn model_mesh_display(&self, value: Value, meshes: usize) -> std::result::Result<(u16, ModelMeshDisplay), Fault> {
+        let parts = self.model_items(value, "mesh display", 7)?;
+        let [index, mode, pickable, colour @ ..] = &parts[..] else { return Err(error("Model mesh display needs (INDEX MODE PICKABLE)")) };
+        let mode = match self.symbol_name(*mode)?.as_str() {
+            "visible" => ModelMeshMode::Visible,
+            "ghost" => ModelMeshMode::Ghost,
+            "hidden" => ModelMeshMode::Hidden,
+            other => return Err(error(format!("Unknown model mesh mode {other}"))),
+        };
+        let colour = colour.iter().map(|&c| self.model_number(c, "colour").map(component)).collect::<std::result::Result<Vec<_>, _>>()?;
+        let (rgb, alpha) = match colour[..] {
+            [] => (None, None),
+            [r, g, b] => (Some([r, g, b]), None),
+            [r, g, b, a] => (Some([r, g, b]), Some(a)),
+            _ => return Err(error("Model mesh colour needs three or four components")),
+        };
+        let display = ModelMeshDisplay::new(mode, *pickable != Value::NIL, rgb, alpha).validated().map_err(error)?;
+        Ok((mesh_index(*index, meshes)?, display))
+    }
+
+    /// `romacs-model--set-display` ID REQ DISPLAYS: each mesh's display,
+    /// as `model_mesh_display` entries; meshes not named are the default.
+    pub(crate) fn model_set_display(&mut self, id: Value, req: Value, displays: Value) -> Out {
+        self.model_update(id, req, |cx, meshes| {
+            let mut out = Vec::new();
+            for entry in cx.model_items(displays, "displays", MODEL_MAX_MESHES)? {
+                let (index, display) = cx.model_mesh_display(entry, meshes)?;
+                let index = usize::from(index);
+                if out.len() <= index { out.resize(index + 1, ModelMeshDisplay::default()); }
+                out[index] = display;
+            }
+            Ok(ModelChange::Display(out))
+        })
     }
 
 

@@ -34,6 +34,10 @@
 (require 'json)
 (require 'org-element)
 
+(declare-function gnosis-image-occlusion-fields "gnosis-image" (hypothesis answer))
+(declare-function gnosis-image-import "gnosis-image" (file &optional regions source attribution))
+(declare-function gnosis-assets-root "gnosis-assets" (&optional database))
+
 (defvar gnosis-agent-content--owners (make-hash-table :test 'eq :weakness 'key)
   "Process-local identities of exact SQLite connections, not filenames.")
 
@@ -511,8 +515,12 @@ service; callers decide whether the shown plan is approved."
   '(:key :type :question :answer :choices :hints :parathema :rubric :aliases :tags)
   "Fields of a card record for `gnosis-agent-content-create'.")
 
+(defconst gnosis-agent-content--occlusion-keys
+  '(:image :regions :resource :region :target :policy :attribution :source :page :span)
+  "Additional fields allowed on `image-occlusion' card records.")
+
 (defconst gnosis-agent-content--card-types
-  '("basic" "double" "mcq" "cloze" "mc-cloze" "agent-eval")
+  '("basic" "double" "mcq" "cloze" "mc-cloze" "agent-eval" "image-occlusion")
   "Types `gnosis-agent-content-create' makes.
 Model cards have their own agent tools, which check the model first.")
 
@@ -534,20 +542,89 @@ Nil means none.  With NONEMPTY, require at least one nonempty string."
   ;; Outer whitespace is not content: the editor trims it on reading.
   (mapcar #'string-trim value))
 
-(defun gnosis-agent-content--card (card)
-  "Return CARD as `gnosis-save-thema' takes it, or signal what is wrong.
+(defun gnosis-agent-content--occlusion-regions (regions)
+  "Convert REGIONS vector of region plists to `gnosis-image-import' alists."
+  (unless (and (vectorp regions) (> (length regions) 0))
+    (user-error "regions must be a nonempty array"))
+  (mapcar (lambda (region)
+            (let ((id (plist-get region :id))
+                  (label (plist-get region :label))
+                  (rect (plist-get region :rect))
+                  (rects (plist-get region :rects)))
+              (unless (and (stringp id) (stringp label) (or rect rects) (not (and rect rects)))
+                (user-error "Each region needs id, label, and rect or rects"))
+              (if rects
+                  `((id . ,id) (label . ,label)
+                    (rects . ,(mapcar (lambda (r) (append r nil)) (append rects nil))))
+                `((id . ,id) (label . ,label) (rect . ,(append rect nil))))))
+          (append regions nil)))
+
+(defun gnosis-agent-content--stage-image (stage-dir image parsed prov attribution)
+  "Import IMAGE with PARSED regions into disposable STAGE-DIR; return resource."
+  (let* ((gnosis-dir (file-name-as-directory stage-dir))
+         (gnosis-db nil)
+         (gnosis--id-cache nil)
+         (gnosis-save-hook nil))
+    (unwind-protect
+        (progn
+          (setq gnosis-db (gnosis-db--open gnosis-dir))
+          (gnosis-image-import image parsed prov attribution))
+      (when gnosis-db (gnosis-sqlite-close gnosis-db)))))
+
+(defun gnosis-agent-content--occlusion-fields (card hints answer &optional stage-dir)
+  "Resolve canonical `image-occlusion' (HYPOTHESIS ANSWER PENDING) for CARD.
+When STAGE-DIR is non-nil and CARD carries `:image', stage the asset only
+inside STAGE-DIR and return PENDING metadata for deferred publication."
+  (require 'gnosis-image)
+  (let* ((image (plist-get card :image))
+         (resource (plist-get card :resource))
+         (region (or (plist-get card :region) (plist-get card :target)))
+         (policy (plist-get card :policy))
+         (source (or (plist-get card :source) ""))
+         (page (plist-get card :page))
+         (span (plist-get card :span))
+         (attribution (or (plist-get card :attribution) ""))
+         (prov (if (and (not (string-empty-p source)) (integerp page))
+                   (format "%s#page=%d%s" source page (if span (concat ":" span) ""))
+                 source))
+         pending)
+    (when (and image resource)
+      (user-error "Supply image or resource for image-occlusion, not both"))
+    (when image
+      (let ((parsed (gnosis-agent-content--occlusion-regions (plist-get card :regions))))
+        (setq resource (if stage-dir
+                           (gnosis-agent-content--stage-image stage-dir image parsed prov attribution)
+                         (gnosis-image-import image parsed prov attribution))
+              region (or region (and (= (length parsed) 1) (alist-get 'id (car parsed))))
+              pending (and stage-dir (list image parsed prov attribution resource)))))
+    (let* ((raw-hyp (cond (resource
+                           (list resource
+                                 (or region (cadr hints)
+                                     (user-error "image-occlusion requires region target id"))
+                                 (or policy (nth 2 hints) "hide-target")))
+                          (hints hints)
+                          (t (user-error "image-occlusion requires image, resource, or hints"))))
+           (fields (gnosis-image-occlusion-fields raw-hyp answer)))
+      (list (car fields) (cadr fields) pending))))
+
+(defun gnosis-agent-content--card (card &optional stage-dir)
+  "Return (THEMA . PENDING-IMPORT) for CARD, or signal what is wrong.
 CARD is a plist of `gnosis-agent-content--card-keys'."
   (unless card (user-error "Card is empty"))
   (unless (and (consp card) (plistp card))
     (user-error "Each card must be an object"))
-  (let ((unknown (cl-loop for (key _) on card by #'cddr
-                          unless (memq key gnosis-agent-content--card-keys) collect key)))
-    (when unknown (user-error "Unknown fields: %s" (mapconcat #'symbol-name unknown " "))))
-  (let ((type (plist-get card :type)))
-    (unless (and (stringp type) (member (downcase type) gnosis-agent-content--card-types))
+  (let* ((raw-type (plist-get card :type))
+         (occlusion (and (stringp raw-type) (equal (downcase raw-type) "image-occlusion")))
+         (allowed (if occlusion
+                      (append gnosis-agent-content--card-keys gnosis-agent-content--occlusion-keys)
+                    gnosis-agent-content--card-keys))
+         (unknown (cl-loop for (key _) on card by #'cddr
+                           unless (memq key allowed) collect key)))
+    (when unknown (user-error "Unknown fields: %s" (mapconcat #'symbol-name unknown " ")))
+    (unless (and (stringp raw-type) (member (downcase raw-type) gnosis-agent-content--card-types))
       (user-error "type must be one of: %s (model cards: gnosis_model_card_preview)"
                   (mapconcat #'identity gnosis-agent-content--card-types ", ")))
-    (let* ((type (downcase type))
+    (let* ((type (downcase raw-type))
            (choice (member type gnosis-agent-content--choice-types))
            (choices (gnosis-agent-content--texts (plist-get card :choices) "choices"))
            (hints (gnosis-agent-content--texts (plist-get card :hints) "hints"))
@@ -571,9 +648,14 @@ CARD is a plist of `gnosis-agent-content--card-keys'."
         (when choices (user-error "%s takes hints, not choices" type)))
       ;; Org tags, so the editor can open the card again.
       (gnosis-tags--check-org tags)
-      (list "NEW" type (string-trim (plist-get card :question)) (if choice choices hints)
-            answer (string-trim (or (plist-get card :parathema) "")) tags nil aliases
-            (and (plist-get card :rubric) (string-trim (plist-get card :rubric)))))))
+      (pcase-let ((`(,hyp ,ans ,pending)
+                   (if occlusion
+                       (gnosis-agent-content--occlusion-fields card hints answer stage-dir)
+                     (list (if choice choices hints) answer nil))))
+        (cons (list "NEW" type (string-trim (plist-get card :question)) hyp
+                    ans (string-trim (or (plist-get card :parathema) "")) tags nil aliases
+                    (and (plist-get card :rubric) (string-trim (plist-get card :rubric))))
+              pending)))))
 
 (defun gnosis-agent-content--card-guid (card thema)
   "Return the stored source identity of CARD, saved as THEMA.
@@ -602,26 +684,95 @@ only retags it finds it."
     (maphash (lambda (guid ids) (puthash guid (nreverse ids) found)) found)
     found))
 
-(defun gnosis-agent-content--prepare (cards)
-  "Return (INDEX GUID THEMA ERROR) for each of CARDS, checked.
-A card repeating an earlier card's identity is an error."
-  (let ((seen (make-hash-table :test #'equal)))
-    (cl-loop
-     for card across cards for index from 0
-     collect
-     (condition-case err
-         (let* ((thema (gnosis-agent-content--card card))
-                (guid (gnosis-agent-content--card-guid card thema))
-                (earlier (gethash guid seen)))
-           (if earlier
-               (list index guid nil (format "%s repeats card %d of this call"
-                                            (if (plist-get card :key) "key" "content")
-                                            earlier))
-             (puthash guid index seen)
-             (list index guid thema nil)))
-       (error (list index (and (consp card) (plistp card) (stringp (plist-get card :key))
-                               (concat "agent:key:" (plist-get card :key)))
-                    nil (error-message-string err)))))))
+(defun gnosis-agent-content--prepare (cards &optional stage-dir)
+  "Return (ENTRIES . PENDING) for CARDS, checked.
+Each entry is (INDEX GUID THEMA ERROR); PENDING maps INDEX to deferred
+image import specs staged under STAGE-DIR."
+  (let ((seen (make-hash-table :test #'equal))
+        pending)
+    (cons
+     (cl-loop
+      for card across cards for index from 0
+      collect
+      (condition-case err
+          (pcase-let* ((`(,thema . ,imp) (gnosis-agent-content--card card stage-dir))
+                       (guid (gnosis-agent-content--card-guid card thema))
+                       (earlier (gethash guid seen)))
+            (if earlier
+                (list index guid nil (format "%s repeats card %d of this call"
+                                             (if (plist-get card :key) "key" "content")
+                                             earlier))
+              (puthash guid index seen)
+              (when imp (push (cons index imp) pending))
+              (list index guid thema nil)))
+        (error (list index (and (consp card) (plistp card) (stringp (plist-get card :key))
+                                (concat "agent:key:" (plist-get card :key)))
+                     nil (error-message-string err)))))
+     (nreverse pending))))
+
+(defun gnosis-agent-content--collect-asset-revs (value)
+  "Collect unique 64-hex managed asset revision IDs referenced in VALUE."
+  (let ((revs nil))
+    (cl-labels ((walk (x)
+                  (cond
+                   ((stringp x)
+                    (let ((pos 0))
+                      (while (string-match "\\([0-9a-f]\\{64\\}\\)/[[:alnum:]_.-]+" x pos)
+                        (push (match-string 1 x) revs)
+                        (setq pos (match-end 0)))))
+                   ((consp x) (walk (car x)) (walk (cdr x)))
+                   ((vectorp x) (mapc #'walk x)))))
+      (walk value))
+    (delete-dups revs)))
+
+(defun gnosis-agent-content--copy-existing-assets (prepared stage-assets real-assets)
+  "Copy pre-existing managed assets referenced in PREPARED into STAGE-ASSETS."
+  (when (file-directory-p real-assets)
+    (dolist (rev (gnosis-agent-content--collect-asset-revs
+                  (mapcar (lambda (entry) (nth 2 entry)) prepared)))
+      (let ((src (expand-file-name rev real-assets))
+            (dst (expand-file-name rev stage-assets)))
+        (when (and (not (file-directory-p dst))
+                   (file-directory-p src)
+                   (not (file-symlink-p src)))
+          (make-directory stage-assets t)
+          (copy-directory src dst nil t nil))))))
+
+(defun gnosis-agent-content--cleanup-dirs (dirs)
+  "Delete each real non-symlink asset directory in DIRS, ignoring errors."
+  (dolist (dir dirs)
+    (when (and (stringp dir) (file-directory-p dir) (not (file-symlink-p dir)))
+      (ignore-errors (delete-directory dir t)))))
+
+(defun gnosis-agent-content--publish-assets (pending results)
+  "Publish deferred image imports in PENDING for created cards in RESULTS.
+Return the list of newly created revision directories under
+`gnosis-assets-root'.  Clean up newly written directories on failure."
+  (when pending
+    (require 'gnosis-image)
+    (let* ((root (gnosis-assets-root))
+           (created-indices (let ((ht (make-hash-table :test #'eql)))
+                              (dolist (r results)
+                                (when (equal (plist-get r :status) "created")
+                                  (puthash (plist-get r :index) t ht)))
+                              ht))
+           (new-dirs nil)
+           (ok nil))
+      (unwind-protect
+          (progn
+            (pcase-dolist (`(,idx ,image ,parsed ,prov ,attribution ,expected) pending)
+              (when (gethash idx created-indices)
+                (let* ((rev (substring expected 0 64))
+                       (dest (expand-file-name rev root))
+                       (existed (file-exists-p dest)))
+                  (let ((actual (gnosis-image-import image parsed prov attribution)))
+                    (unless existed (push dest new-dirs))
+                    (unless (equal actual expected)
+                      (user-error "Image source changed before commit"))))))
+            (setq ok t)
+            new-dirs)
+        (unless ok
+          (gnosis-agent-content--cleanup-dirs new-dirs))))))
 
 (defconst gnosis-agent-content--org-line-trigger-re
   (rx (or (seq bos (any "*#|:+-"))
@@ -808,6 +959,34 @@ ENTRY is (INDEX GUID THEMA ERROR); DRY-RUN names what a save is."
           (append card (list :status (if dry-run "would-create" "created")
                              :ids (vconcat (mapcar #'number-to-string (sort saved #'<))))))))))))
 
+(defun gnosis-agent-content--validate-batch (db prepared existing dry-run stage-assets)
+  "Validate PREPARED against EXISTING in DB, checking Org editor round-trip.
+When STAGE-ASSETS is non-nil, resolve image assets from STAGE-ASSETS."
+  (let* ((run (lambda ()
+                (let* ((results (mapcar (lambda (entry)
+                                          (gnosis-agent-content--result db entry existing dry-run))
+                                        prepared))
+                       (losses (gnosis-agent-content--editor-losses
+                                (mapcan (lambda (r)
+                                          (and (member (plist-get r :status) '("created" "would-create"))
+                                               (mapcar #'string-to-number (plist-get r :ids))))
+                                        results))))
+                  (if (not losses)
+                      results
+                    (mapcar (lambda (r)
+                              (if-let* ((why (seq-some (lambda (id)
+                                                         (alist-get (string-to-number id) losses))
+                                                       (plist-get r :ids))))
+                                  (list :index (plist-get r :index) :key (plist-get r :key)
+                                        :status "invalid" :error (concat "Its text cannot be kept: " why))
+                                r))
+                            results))))))
+    (if (not stage-assets)
+        (funcall run)
+      (require 'gnosis-assets)
+      (cl-letf (((symbol-function 'gnosis-assets-root) (lambda (&optional _db) stage-assets)))
+        (funcall run)))))
+
 (cl-defun gnosis-agent-content-create (cards &key dry-run)
   "Create themata from CARDS, a vector of card records, all or none.
 Each record is a plist of `gnosis-agent-content--card-keys': `:type' (one
@@ -834,41 +1013,44 @@ Return (:dry-run BOOL :written BOOL :cards [RESULT...]), each RESULT
 written.  KEY is the card's own key, or nil."
   (unless (and (vectorp cards) (< 0 (length cards) (1+ gnosis-agent-content--create-limit)))
     (user-error "cards must be an array of 1 to %d records" gnosis-agent-content--create-limit))
-  (let ((db (gnosis--ensure-db))
-        (prepared (gnosis-agent-content--prepare cards))
-        results written)
+  (let* ((db (gnosis--ensure-db))
+         (needs-stage (seq-some (lambda (c) (and (consp c) (plistp c) (plist-get c :image))) cards))
+         (stage-dir (and needs-stage (make-temp-file "gnosis-create-stage-" t)))
+         results written)
     (when (memq db gnosis-sqlite--transaction-dbs)
+      (when stage-dir (delete-directory stage-dir t))
       (error "Creating cards needs a transaction of its own"))
-    (catch 'gnosis-agent-content--undo
-      (gnosis-sqlite-with-transaction db
-        ;; Read stored identities under the write lock, so a retry racing
-        ;; this one cannot make the cards twice.
-        (let ((existing (gnosis-agent-content--existing
-                         db (delq nil (mapcar (lambda (entry) (and (nth 2 entry) (nth 1 entry)))
-                                              prepared)))))
-          (setq results (mapcar (lambda (entry)
-                                  (gnosis-agent-content--result db entry existing dry-run))
-                                prepared))
-          ;; Every new thema must open and save again in the editor.
-          (let ((losses (gnosis-agent-content--editor-losses
-                         (mapcan (lambda (r)
-                                      (and (member (plist-get r :status) '("created" "would-create"))
-                                           (mapcar #'string-to-number (plist-get r :ids))))
-                                    results))))
-            (when losses
-              (setq results
-                    (mapcar (lambda (r)
-                              (if-let* ((why (seq-some (lambda (id)
-                                                         (alist-get (string-to-number id) losses))
-                                                       (plist-get r :ids))))
-                                  (list :index (plist-get r :index) :key (plist-get r :key)
-                                        :status "invalid" :error (concat "Its text cannot be kept: " why))
-                                r))
-                            results)))))
-        (when (or dry-run
-                  (seq-some (lambda (r) (equal (plist-get r :status) "invalid")) results))
-          (throw 'gnosis-agent-content--undo nil))
-        (setq written (seq-some (lambda (r) (equal (plist-get r :status) "created")) results))))
+    (unwind-protect
+        (pcase-let* ((`(,prepared . ,pending) (gnosis-agent-content--prepare cards stage-dir))
+                     (stage-assets (and stage-dir (expand-file-name "assets" stage-dir))))
+          (when stage-assets
+            (gnosis-agent-content--copy-existing-assets
+             prepared stage-assets (expand-file-name "assets" gnosis-dir)))
+          (let ((published-dirs nil)
+                (committed nil))
+            (unwind-protect
+                (progn
+                  (catch 'gnosis-agent-content--undo
+                    (gnosis-sqlite-with-transaction db
+                      ;; Read stored identities under the write lock, so a retry racing
+                      ;; this one cannot make the cards twice.
+                      (let ((existing (gnosis-agent-content--existing
+                                       db (delq nil (mapcar (lambda (entry) (and (nth 2 entry) (nth 1 entry)))
+                                                            prepared)))))
+                        (setq results (gnosis-agent-content--validate-batch
+                                       db prepared existing dry-run stage-assets)))
+                      (when (or dry-run
+                                (seq-some (lambda (r) (equal (plist-get r :status) "invalid")) results))
+                        (throw 'gnosis-agent-content--undo nil))
+                      ;; Publish deferred image assets only after full validation passes on a real commit.
+                      (setq published-dirs (gnosis-agent-content--publish-assets pending results))
+                      (setq written (seq-some (lambda (r) (equal (plist-get r :status) "created")) results))))
+                  (setq committed t))
+              (unless committed
+                (setq written nil)
+                (gnosis-agent-content--cleanup-dirs published-dirs)))))
+      (when (and stage-dir (file-directory-p stage-dir))
+        (delete-directory stage-dir t)))
     (when written
       (dolist (result results)
         (when (equal (plist-get result :status) "created")

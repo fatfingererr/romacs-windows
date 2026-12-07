@@ -158,9 +158,21 @@ impl Leaf<'_> {
                 from: (self.doc_number(n(2)?)?, self.doc_number(n(3)?)?),
                 to: (self.doc_number(n(4)?)?, self.doc_number(n(5)?)?),
             },
-            "picture" => DocumentQuery::Picture { page: parse_natural(n(1)?)?, width: parse_natural(n(2)?)?, file: self.string_text(n(3)?)?.into() },
-            _ => return Err(error("A document query is (info), (labels), (outline), (text PAGE), (links PAGE), (search FIRST LAST TEXT), (select PAGE X0 Y0 X1 Y1) or (picture PAGE WIDTH FILE)")),
+            "picture" => DocumentQuery::Picture {
+                page: parse_natural(n(1)?)?, width: parse_natural(n(2)?)?, file: self.string_text(n(3)?)?.into(), rect: self.doc_area(items.get(4))?,
+            },
+            "words" => DocumentQuery::Words { page: parse_natural(n(1)?)?, rect: self.doc_area(items.get(2))? },
+            _ => return Err(error("A document query is (info), (labels), (outline), (text PAGE), (links PAGE), (search FIRST LAST TEXT), (select PAGE X0 Y0 X1 Y1), (picture PAGE WIDTH FILE [RECT]) or (words PAGE [RECT])")),
         })
+    }
+
+    /// An optional area of a page: absent or nil for none, else (X0 Y0 X1 Y1).
+    fn doc_area(&self, value: Option<&Value>) -> R<Option<PageRect>> {
+        match value {
+            None => Ok(None),
+            Some(&v) if v == Value::NIL => Ok(None),
+            Some(&v) => self.doc_numbers(v).map(Some),
+        }
     }
 
     fn doc_string(&mut self, text: &str) -> Value {
@@ -208,18 +220,43 @@ impl Leaf<'_> {
                 let links: Vec<Value> = links.iter().map(|(rect, target)| self.doc_link(rect, target)).collect();
                 self.doc_list(&links)
             }
-            DocumentAnswer::Hits(hits) => {
-                let hits: Vec<Value> = hits.iter().map(|(page, rect)| { let rect = self.doc_rect(rect); self.doc_list(&[natural(*page), rect]) }).collect();
-                self.doc_list(&hits)
-            }
+            DocumentAnswer::Hits(hits) => self.doc_hits(&hits),
             DocumentAnswer::Selection { text, rects } => {
                 let text = self.doc_string(&text);
                 let rects: Vec<Value> = rects.iter().map(|r| self.doc_rect(r)).collect();
                 let rects = self.doc_list(&rects);
                 self.doc_plist(vec![(":text", text), (":rects", rects)])
             }
-            DocumentAnswer::Picture { width, height } => self.doc_plist(vec![(":width", natural(width)), (":height", natural(height))]),
+            DocumentAnswer::Picture { width, height, area } => {
+                let area = self.doc_rect(&area);
+                self.doc_plist(vec![(":width", natural(width)), (":height", natural(height)), (":area", area)])
+            }
+            DocumentAnswer::Words { words, lines } => {
+                let (words, lines) = (self.doc_texts(&words), self.doc_texts(&lines));
+                self.doc_plist(vec![(":words", words), (":lines", lines)])
+            }
         }
+    }
+
+    /// HITS as (PAGE RECT HIT) per box, HIT counting the answer's hits from 0.
+    fn doc_hits(&mut self, hits: &[(u32, Vec<PageRect>)]) -> Value {
+        let mut boxes = Vec::new();
+        for (hit, (page, rects)) in (0u32..).zip(hits) {
+            for rect in rects {
+                let rect = self.doc_rect(rect);
+                boxes.push(self.doc_list(&[doc_natural(*page), rect, doc_natural(hit)]));
+            }
+        }
+        self.doc_list(&boxes)
+    }
+
+    /// TEXTS as (TEXT RECT) each.
+    fn doc_texts(&mut self, texts: &[(String, PageRect)]) -> Value {
+        let texts: Vec<Value> = texts.iter().map(|(text, rect)| {
+            let (text, rect) = (self.doc_string(text), self.doc_rect(rect));
+            self.doc_list(&[text, rect])
+        }).collect();
+        self.doc_list(&texts)
     }
 
     fn doc_link(&mut self, rect: &PageRect, target: &LinkTarget) -> Value {

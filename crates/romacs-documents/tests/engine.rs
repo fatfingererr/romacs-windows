@@ -16,7 +16,9 @@ const WAIT: Duration = Duration::from_secs(30);
 /// Page 1's text: two lines of 24-point Helvetica at baselines 700 and 660.
 const PAGE_ONE: &str = "BT /F1 24 Tf 72 700 Td (Hello World) Tj 0 -40 Td (Second line here) Tj ET";
 const PAGE_TWO: &str = "BT /F1 24 Tf 72 700 Td (Target page) Tj ET";
-const PAGE_THREE: &str = "BT /F1 12 Tf 20 300 Td (Small page) Tj ET";
+/// Page 3's: a line, and a label turned a quarter, reading upwards.
+const PAGE_THREE: &str =
+    "BT /F1 12 Tf 20 300 Td (Small page) Tj ET BT /F1 10 Tf 0 1 -1 0 250 100 Tm (Deep palmar arch) Tj ET";
 
 fn objects() -> Vec<String> {
     let page = |contents: u32, media: &str, extra: &str| {
@@ -106,6 +108,7 @@ fn job(doc: DocId, page: u32, width: u32, priority: Priority) -> RenderJob {
         doc,
         page,
         width,
+        rect: None,
         invert: false,
         priority,
     }
@@ -164,10 +167,72 @@ fn search_ignores_case_and_boxes_each_hit() {
     let doc = open(&engine, &fixture("search"));
     let hits = engine.search(doc, 1, "WORLD").expect("search");
     assert_eq!(hits.len(), 1);
-    let [x0, y0, x1, y1] = hits[0];
+    let [x0, y0, x1, y1] = hits[0][0];
     assert!(x0 > 72.0 && x1 > x0 && y0 > 60.0 && y1 < 100.0, "{:?}", hits[0]);
     assert!(engine.search(doc, 1, "absent").expect("search").is_empty());
     assert!(engine.search(doc, 1, "").expect("search").is_empty());
+}
+
+#[test]
+fn a_hit_across_lines_keeps_all_its_boxes() {
+    let engine = Engine::with_workers(2);
+    let doc = open(&engine, &fixture("search-lines"));
+    let hits = engine.search(doc, 1, "world second").expect("search");
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!(hits[0].len(), 2, "one box per line: {hits:?}");
+    assert!(hits[0][0][1] < hits[0][1][1]);
+}
+
+#[test]
+fn words_are_boxed_and_join_into_lines() {
+    let engine = Engine::with_workers(2);
+    let doc = open(&engine, &fixture("words"));
+    let words = engine.words(doc, 1).expect("words");
+    let texts: Vec<&str> = words.iter().map(|word| word.text.as_str()).collect();
+    assert_eq!(texts, ["Hello", "World", "Second", "line", "here"]);
+    let lines = romacs_documents::lines(&words);
+    let texts: Vec<&str> = lines.iter().map(|line| line.text.as_str()).collect();
+    assert_eq!(texts, ["Hello World", "Second line here"]);
+    let first = romacs_documents::within(words, Some(lines[0].rect));
+    assert_eq!(first.len(), 2, "a line's box holds its words");
+}
+
+#[test]
+fn a_turned_label_stays_one_line() {
+    let engine = Engine::with_workers(2);
+    let doc = open(&engine, &fixture("turned"));
+    let words = engine.words(doc, 3).expect("words");
+    let label: Vec<_> = words.iter().filter(|word| word.rect[0] > 200.0).collect();
+    assert_eq!(label.len(), 3, "{words:?}");
+    assert!(label.iter().all(|word| word.rect[3] - word.rect[1] > word.rect[2] - word.rect[0]), "{label:?}");
+    let lines = romacs_documents::lines(&romacs_documents::within(words, Some([200.0, 0.0, 300.0, 400.0])));
+    let texts: Vec<&str> = lines.iter().map(|line| line.text.as_str()).collect();
+    assert_eq!(texts, ["Deep palmar arch"]);
+}
+
+#[test]
+#[expect(clippy::float_cmp, reason = "the area is the rect asked for, copied")]
+fn a_crop_renders_its_area_at_the_width_asked() {
+    let engine = Engine::with_workers(2);
+    let doc = open(&engine, &fixture("crop"));
+    let line = romacs_documents::lines(&engine.words(doc, 1).expect("words"))[0].rect;
+    let mut crop = job(doc, 1, 1000, Priority::Visible);
+    crop.rect = Some(line);
+    let pixels = render_now(&engine, crop).expect("render");
+    assert_eq!(pixels.width, 1000);
+    assert_eq!(pixels.area, line);
+    let aspect = f64::from((line[3] - line[1]) / (line[2] - line[0]));
+    assert!((f64::from(pixels.height) / 1000.0 - aspect).abs() < 0.01, "{} for {line:?}", pixels.height);
+    assert!(count(&pixels, |p| p[0] < 100) > 1000, "the line's ink fills the crop");
+    // 60 points at 4000 pixels: the whole page at that scale would be some
+    // 40000 pixels wide, yet the limit holds the image drawn, not the page.
+    crop.width = 4000;
+    crop.rect = Some([line[0], line[1], line[0] + 60.0, line[3]]);
+    let (sender, receiver) = channel();
+    let _ = engine.render_with_limit(crop, Some(8192), Box::new(move |result| sender.send(result).expect("send")));
+    assert_eq!(receiver.recv_timeout(WAIT).expect("render calls back").expect("render").width, 4000);
+    crop.rect = Some([700.0, 0.0, 800.0, 10.0]);
+    assert_eq!(render_now(&engine, crop), Err(Error::EmptyRender));
 }
 
 #[test]
@@ -267,12 +332,15 @@ fn invert_reverses_the_colours() {
     inverted_job.invert = true;
     let inverted = render_now(&engine, inverted_job).expect("render");
     assert_eq!(pixel(&inverted, 0, 0), [0, 0, 0, 255]);
-    let flipped = plain
-        .rgba
-        .chunks_exact(4)
-        .zip(inverted.rgba.chunks_exact(4))
-        .all(|(a, b)| a[0] == 255 - b[0] && a[1] == 255 - b[1] && a[2] == 255 - b[2] && b[3] == 255);
-    assert!(flipped);
+    // Black text on white: each grey turns one grey, darker ones lighter.
+    let mut turned = std::collections::BTreeMap::new();
+    for (a, b) in plain.rgba.chunks_exact(4).zip(inverted.rgba.chunks_exact(4)) {
+        assert!(a[0] == a[1] && a[1] == a[2] && b[0] == b[1] && b[1] == b[2] && b[3] == 255);
+        assert_eq!(*turned.entry(a[0]).or_insert(b[0]), b[0]);
+    }
+    let order: Vec<u8> = turned.values().copied().collect();
+    assert!(order.windows(2).all(|pair| pair[0] >= pair[1]), "{turned:?}");
+    assert_eq!(turned.get(&255), Some(&0));
 }
 
 #[test]

@@ -54,9 +54,13 @@ fn romacs_document_unselect(cx, id: Value) { cx.document_update(id, DocumentChan
 // (:pages N :title TITLE); (labels) every page's label; (outline) the
 // headings, each (:level N :title TITLE :page PAGE); (text PAGE) its text;
 // (links PAGE) each ((X0 Y0 X1 Y1) :page N :y Y) or (RECT :uri URI);
-// (search FIRST LAST TEXT) each (PAGE RECT) where TEXT is, any case;
-// (select PAGE X0 Y0 X1 Y1) (:text TEXT :rects RECTS); (picture PAGE WIDTH
-// FILE) writes a PNG, (:width W :height H).  Points from the page's top
-// left; pages from 1.  Signals `document-error'.
+// (search FIRST LAST TEXT) each (PAGE RECT HIT) where TEXT is, any case,
+// one per line a hit covers, HIT counting hits from 0; (select PAGE X0 Y0
+// X1 Y1) (:text TEXT :rects RECTS); (picture PAGE WIDTH FILE [RECT])
+// writes a PNG of the page or of RECT of it, (:width W :height H :area
+// RECT); (words PAGE [RECT]) (:words WORDS :lines LINES), each (TEXT RECT),
+// the words centred in RECT and the same joined into lines.  A RECT is
+// (X0 Y0 X1 Y1), points from the page's top left; pages from 1.  Signals
+// `document-error'.
 defsubr! { name = "romacs-document-query", gnu = "romacs:documents", effect = Global,
 fn romacs_document_query(cx, path: Value, password: Value, query: Value) { cx.document_query(path, password, query) }}

@@ -517,7 +517,20 @@ SUSPEND, when non-nil, imports themata as suspended."
 		      (concat "INSERT INTO extras VALUES "
 			      (mapconcat (lambda (_) "(?,?,?)") items ", "))
 		      extras-params)
-      (gnosis-anki--insert-tags db tag-params))))
+      (gnosis-anki--insert-tags db tag-params)
+      (gnosis-anki--insert-families db (cl-mapcar #'cons items ids)))))
+
+(defun gnosis-anki--insert-families (db pairs)
+  "Populate `thema_family' in DB for multi-card Anki note PAIRS (ITEM . ID)."
+  (let ((by-guid (make-hash-table :test #'equal)))
+    (pcase-dolist (`(,item . ,id) pairs)
+      (when-let* ((guid (plist-get item :guid))
+                  ((and (stringp guid) (not (string-empty-p guid)))))
+        (push id (gethash guid by-guid))))
+    (maphash (lambda (guid group-ids)
+               (when (cdr group-ids)
+                 (gnosis-db-set-family (nreverse group-ids) (concat "guid:" guid) db)))
+             by-guid)))
 
 (defun gnosis-anki--build-model-info-from-col (anki-db model-info)
   "Build MODEL-INFO from ANKI-DB using col.models JSON.
@@ -714,6 +727,7 @@ Return the number of themata committed."
         (dolist (batch (seq-partition pending gnosis-anki--chunk-size))
           (gnosis-anki--bulk-insert-chunk
            db (mapcar #'car batch) (mapcar #'cdr batch) today extra-tag suspend))
+        (gnosis-anki--insert-families db pending)
         (length pending)))))
 
 (defun gnosis-anki--chunk-insert (db item-chunks id-chunks total skipped
