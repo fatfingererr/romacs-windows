@@ -200,6 +200,21 @@ Each entry holds an undo list cell, the old composer start and the delta.")
   (and block romacs-agent-log--subagents
        (gethash (romacs-agent-log-call-id block) romacs-agent-log--subagents)))
 
+(defvar-local romacs-agent-log--subagent-msgs nil
+  "Map from open subagent call to (CHUNKS TOTAL EMITTED SPANS DIRTY HAS-LINK).")
+
+(defvar romacs-agent-log--subagent-sync-function nil
+  "Function called with (BEG END) to sync dirty subagent links in BEG..END.")
+
+(defun romacs-agent-log--close-subagent-msg (block)
+  "Release BLOCK's open subagent message markers and registry entry."
+  (when-let* ((tbl romacs-agent-log--subagent-msgs)
+              (state (gethash block tbl)))
+    (pcase-dolist (`(,_ ,_ ,mb ,me) (nth 3 state))
+      (set-marker mb nil)
+      (set-marker me nil))
+    (remhash block tbl)))
+
 (defun romacs-agent-log--close-subagent-thinking (block)
   "End BLOCK's open subagent reasoning run and release its start marker."
   (when-let* ((start (romacs-agent-log-call-thinking-start block)))
@@ -209,6 +224,7 @@ Each entry holds an undo list cell, the old composer start and the delta.")
 
 (defun romacs-agent-log--close-block (block)
   "Close open call BLOCK, releasing its markers and registry entries."
+  (romacs-agent-log--close-subagent-msg block)
   (romacs-agent-log--close-subagent-thinking block)
   (set-marker (romacs-agent-log-call-under block) nil)
   (set-marker (romacs-agent-log-call-start block) nil)
@@ -621,6 +637,22 @@ known to n and p."
     (when-let* ((at (and (not (eq (plist-get event :type) 'seam)) (plist-get event :at))))
       (put-text-property 0 (length text) 'romacs-agent-log-at at text))
     text))
+
+(defun romacs-agent-log--entry-at (pos)
+  "The transcript entry holding POS, as (START . END)."
+  (let* ((start (if (get-text-property pos 'romacs-agent-log-entry) pos
+                  ;; The change is after the entry's marked first character.
+                  (let ((after (previous-single-property-change pos 'romacs-agent-log-entry)))
+                    (cond ((null after) (point-min))
+                          ((and (> after (point-min)) (get-text-property (1- after) 'romacs-agent-log-entry)) (1- after))
+                          (t after)))))
+         (end (or (next-single-property-change (1+ start) 'romacs-agent-log-entry) romacs-agent-log--end)))
+    (cons start (min end romacs-agent-log--end))))
+
+(defun romacs-agent-log--buffer-p (_symbol buffer)
+  "Return non-nil when BUFFER is an agent chat buffer."
+  (with-current-buffer buffer
+    (not (null romacs-agent-log--end))))
 
 (defun romacs-agent-log--key (command &optional map)
   "COMMAND's key in MAP (the transcript's), as `substitute-command-keys' says it."

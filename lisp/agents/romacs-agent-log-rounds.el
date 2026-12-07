@@ -29,6 +29,7 @@
 (require 'romacs-agent-log)
 (require 'romacs-agent-glyphs)
 (require 'romacs-markdown)
+(require 'romacs-markdown-links)
 
 (defface romacs-agent-log-you-bar '((t :inherit romacs-working-waiting))
   "The bar the user's messages stand behind: the colour that means the
@@ -120,9 +121,14 @@ leaves out, lines or the ends of lines, RET shows.  DEPTH is the
 subagent nesting depth (default 0) recorded for live refreshes."
   (let* ((bar (romacs-agent-log-rounds--other-bar))
          (body (string-trim (or (plist-get incoming :text) "")))
+         (has-links (and (or (string-search "[" body) (string-search "<" body))
+                         (romacs-markdown-links-in-string body)))
          ;; Read as one document (a span or a fence across its lines),
-         ;; its first part only: the preview shows a few lines.
-         (lines (split-string (romacs-markdown-plain-string (substring body 0 (min (length body) 4096))) "\n" t "[ \t]*"))
+         ;; rendering its first part while resolving definitions across all of BODY.
+         (plain (if has-links
+                    (romacs-markdown-plain-string-with-links body 4096)
+                  (romacs-markdown-plain-string (substring body 0 (min (length body) 4096)))))
+         (lines (split-string plain "\n" t "[ \t]*"))
          (shown (seq-take lines romacs-agent-log-rounds-other-lines))
          ;; How many lines it leaves out, when all of it was read.
          (more (and (<= (length body) 4096) (- (length lines) (length shown)))))
@@ -140,14 +146,15 @@ subagent nesting depth (default 0) recorded for live refreshes."
                                                    (romacs-agent-log--key 'romacs-agent-log-open) " shows all")
                                            'face 'romacs-agent-log-note))
                      ""))))
-      (if (string-search "[" body)
+      (if has-links
           (propertize rendered 'romacs-agent-log-rounds-quote
                       (list body width romacs-markdown-link-descriptive (or depth 0)))
         rendered))))
 
 (defconst romacs-agent-log-rounds--quote-owned
   '(face invisible display fontified composition romacs-agent-decor
-         romacs-agent-log-rounds-quote romacs-agent-log-entry romacs-agent-log-round
+         romacs-agent-log-rounds-quote romacs-markdown-link-target
+         romacs-agent-log-entry romacs-agent-log-round
          read-only front-sticky rear-nonsticky keymap)
   "Properties owned by a rendered incoming-message preview quote.")
 
