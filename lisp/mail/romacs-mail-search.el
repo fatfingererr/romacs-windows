@@ -44,7 +44,7 @@
 (unread in col 1, flag/attach/replied in col 3) matching `romacs-mail-tree'.")
 
 (defconst romacs-mail-search--lead 13 "Columns the State and Date take, with their gaps.")
-(defconst romacs-mail-search--subject-col 32 "Column where a wide row's subject starts.")
+(defconst romacs-mail-search--subject-col 38 "Column where a wide row's subject starts.")
 (defconst romacs-mail-search--narrow-width 88 "Columns under which a search list is narrow.")
 (defconst romacs-mail-search--narrow-subject-col 20 "Column where a narrow row's subject starts.")
 (defconst romacs-mail-search--header-hints

@@ -305,7 +305,14 @@ impl Realized {
             else { resolver.resolve_char(request, ch).map(|found| narrow(ch, found, request, self.metrics.2, resolver)) };
         match answer {
             Ok(resolution) => {
-                let rise = rise_of(&resolution.font);
+                // Romacs Icons glyphs sit inside the host face's 1-column cell, so
+                // their vertical rise matches the face and never punches notches
+                // into highlight bands.
+                let rise = if resolution.font.family == romacs_icon_font::FAMILY {
+                    (self.metrics.0, self.metrics.1)
+                } else {
+                    rise_of(&resolution.font)
+                };
                 faces.fonts.entry(resolution.font.id).or_insert(resolution.font);
                 Bound::Font(resolution.glyph, rise)
             }

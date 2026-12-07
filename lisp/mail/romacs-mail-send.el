@@ -318,9 +318,10 @@ Prompts when PROMPT-P is non-nil and more than one account is configured."
                   (forward-line 1))
                 (when (> count romacs-mail-show-fold-lines)
                   (let* ((end (max beg (1- (point))))
-                         (label (concat (romacs-mail-glyph 'closed 'romacs-mail-quoted-deep)
+                         (label (concat (propertize "> " 'face 'romacs-mail-rail)
+                                        (romacs-mail-glyph 'closed 'romacs-mail-muted)
                                         (propertize (format " %d nested quoted lines" count)
-                                                    'face 'romacs-mail-quoted-deep)))
+                                                    'face 'romacs-mail-muted)))
                          (ov (make-overlay beg end nil t nil)))
                     (overlay-put ov 'display label)
                     (overlay-put ov 'help-echo

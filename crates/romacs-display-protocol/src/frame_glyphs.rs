@@ -13,9 +13,11 @@ mod builder;
 mod elements;
 mod glyph;
 mod shared;
+mod tree;
 pub use elements::*;
 pub use glyph::*;
 pub use shared::Glyphs;
+pub use tree::{TreeConnector, TreeNodeKind};
 
 /// Buffer collecting glyphs for current frame.
 ///

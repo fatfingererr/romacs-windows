@@ -10,7 +10,12 @@
 //! (produce_glyphless_glyph), painted blank where GNU draws its box.
 use super::*;
 use super::display_elements::{Elem, Glyphless, Method, Shape, Source, View, R};
-use romacs_layout_input::StretchWidth;
+use romacs_layout_input::{InlineImage, Stretch, StretchWidth};
+
+/// What a window shows, as `Leaf::shown_elements' delivers it: the
+/// elements, and beside them the images (`ShownKind::Image') and the trees'
+/// stretches (`ShownKind::Tree'), each at byte 0.
+pub(crate) type Elements = (Vec<Shown>, Vec<InlineImage>, Vec<Stretch>);
 
 /// The face a display element shows in: the buffer's at a position (GNU
 /// face_at_buffer_position), or a string's own at STRPOS over that
@@ -45,6 +50,8 @@ pub(crate) enum ShownKind {
     Relative { factor: f64, c: char },
     /// An image a placeholder space stands for: the elements' image AT.
     Image(u32),
+    /// A `(tree ...)' a placeholder space stands for: the elements' tree stretch AT.
+    Tree(u32),
     /// LEN of the buffer's characters from CHARPOS, at BYTE, each shown as
     /// itself in the buffer's face (`Source::plain_run'): printable ASCII,
     /// TABs and newlines.
@@ -62,7 +69,7 @@ fn host_char(source: &mut Source<'_, '_>, e: &Elem) -> R<Option<Option<char>>> {
         (Shape::Glyph { c, .. }, Method::Buffer | Method::String | Method::Vector { .. }) => char::from_u32(c),
         (Shape::Tab, Method::Buffer | Method::String | Method::Vector { .. }) => Some('\t'),
         // A glyphless character's box: a stretch of its width.
-        (Shape::Stretch { .. } | Shape::Align { .. } | Shape::Glyphless { .. } | Shape::Image { .. }, _) => Some(' '),
+        (Shape::Stretch { .. } | Shape::Align { .. } | Shape::Glyphless { .. } | Shape::Image { .. } | Shape::Tree { .. }, _) => Some(' '),
         // Measured as the glyph it is relative to.
         (Shape::RelativeStretch { c, .. }, _) => char::from_u32(c),
         _ => None,
@@ -125,12 +132,11 @@ impl<'a> Leaf<'a> {
     /// The elements VIEW's window shows from FROM, a line start, through
     /// the last before TO (and the strings at TO, when it is ZV), as a
     /// snapshot publishes them for the host to paint.
-    /// The images the elements show are beside them, by ShownKind::Image's index.
-    pub(super) fn shown_elements(&mut self, view: View, from: i64, to: i64) -> R<(Vec<Shown>, Vec<romacs_layout_input::InlineImage>)> {
+    pub(super) fn shown_elements(&mut self, view: View, from: i64, to: i64) -> R<Elements> {
         let zv = view.zv;
         let cursor = self.intern("cursor");
         let mut source = Source::new(self, view, from)?;
-        let (mut out, mut images) = (vec![], vec![]);
+        let (mut out, mut images, mut trees) = (vec![], vec![], vec![]);
         let mut index = 0;
         loop {
             if runs_allowed() && let Some((charpos, byte, len)) = source.plain_run(index, to)? {
@@ -150,6 +156,10 @@ impl<'a> Leaf<'a> {
                     images.push(source.image(at).0);
                     (ShownKind::Image(images.len() as u32 - 1), e.object == Value::NIL)
                 }
+                None if let Shape::Tree { width, at } = e.shape => {
+                    trees.push(Stretch { byte: 0, width: StretchWidth::Width { width, zero_ok: false }, tree: Some(source.tree(at)) });
+                    (ShownKind::Tree(trees.len() as u32 - 1), e.object == Value::NIL)
+                }
                 None if let Shape::Glyphless { .. } = e.shape => {
                     let width = glyphless_pixels(&mut source, &e)?;
                     (ShownKind::Stretch(StretchWidth::Width { width, zero_ok: false }), e.object == Value::NIL)
@@ -167,7 +177,7 @@ impl<'a> Leaf<'a> {
             };
             out.push(Shown { c, face: face_key(&e), charpos: e.charpos, kind, replaces, whitespace: e.whitespace });
         }
-        Ok((out, images))
+        Ok((out, images, trees))
     }
 }
 

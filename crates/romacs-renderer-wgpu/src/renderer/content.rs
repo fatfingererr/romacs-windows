@@ -267,6 +267,7 @@ impl WgpuRenderer {
         let mut scroll_bar_thumbs: Vec<(f32, f32, f32, f32, f32, Color)> = Vec::new();
 
         // --- Step 1: Collect backgrounds ---
+        let row_bands = super::layer_backgrounds::RowBgBands::collect(frame, faces);
         for glyph in &frame.glyphs {
             match glyph {
                 FrameGlyph::Background { bounds, color } => {
@@ -279,24 +280,11 @@ impl WgpuRenderer {
                         color,
                     );
                 }
-                FrameGlyph::Stretch {
-                    x,
-                    y,
-                    width,
-                    height,
-                    bg: _,
-                    face_id,
-                    row_role,
-                    clip_rect,
-                    ..
-                } => {
-                    let paint = super::clip::FacePaint::new(
-                        *face_id,
-                        Rect::new(*x, *y, *width, *height),
-                        *clip_rect,
-                    );
+                FrameGlyph::Stretch { window_id, x, y, width, height, bg: _, face_id, row_role, clip_rect, .. } => {
+                    let bg = frame.resolved_face(*face_id).bg;
+                    let (by, bh) = if row_role.is_chrome() { (*y, *height) } else { row_bands.stretch_span(*window_id, *face_id, faces, bg, *y, *height) };
+                    let paint = super::clip::FacePaint::new(*face_id, Rect::new(*x, by, *width, bh), *clip_rect);
                     let face_id = paint.face_id();
-                    let bg = frame.resolved_face(face_id).bg;
                     let effective_clip = paint.clip();
                     if Self::paint_has_rounded_box_span(
                         *x,
@@ -338,25 +326,11 @@ impl WgpuRenderer {
                         );
                     }
                 }
-                FrameGlyph::Char {
-                    x,
-                    y,
-                    width,
-                    height,
-                    face_id,
-                    row_role,
-                    clip_rect,
-                    ..
-                } => {
-                    // Per-glyph background was inlined as `Some(face.background)`;
-                    // resolve it from the face table for the same value.
-                    let paint = super::clip::FacePaint::new(
-                        *face_id,
-                        Rect::new(*x, *y, *width, *height),
-                        *clip_rect,
-                    );
+                FrameGlyph::Char { window_id, x, y, baseline, width, height, face_id, row_role, clip_rect, .. } => {
+                    let bg_color = frame.resolved_face(*face_id).bg;
+                    let (by, bh) = if row_role.is_chrome() { (*y, *height) } else { row_bands.char_span(*window_id, *face_id, faces, *baseline, bg_color, *y, *height) };
+                    let paint = super::clip::FacePaint::new(*face_id, Rect::new(*x, by, *width, bh), *clip_rect);
                     let face_id = paint.face_id();
-                    let bg_color = frame.resolved_face(face_id).bg;
                     let effective_clip = paint.clip();
                     if Self::paint_has_rounded_box_span(
                         *x,
@@ -1052,12 +1026,7 @@ impl WgpuRenderer {
 
         for span in box_spans {
             if let Some(face) = faces.get(&span.face_id) {
-                self.append_required_box_background_fill_geometry(
-                    &mut bg_vertices,
-                    &span,
-                    offset_x,
-                    offset_y,
-                );
+                self.append_required_box_background_fill_geometry(&mut bg_vertices, &span, offset_x, offset_y);
                 self.append_rounded_box_fill_geometry(
                     &mut rounded_fill_vertices,
                     &span,
@@ -1076,7 +1045,7 @@ impl WgpuRenderer {
                 );
             }
         }
-
+        self.append_tree_connectors(&mut rounded_border_vertices, frame, false, (offset_x, offset_y));
         let timestamp_writes = None;
 
         // === GPU submission: single encoder, single submit ===

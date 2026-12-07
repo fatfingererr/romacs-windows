@@ -495,6 +495,7 @@ impl FrameGlyphBuffer {
             bg,
             face_id,
             box_vertical_edges,
+            tree: None,
         };
         self.glyphs.push(glyph);
     }

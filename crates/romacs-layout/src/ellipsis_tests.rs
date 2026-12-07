@@ -4,8 +4,9 @@
 //! whole and the two must agree (`Store::check`).
 use crate::LayoutEngine;
 use romacs_display_protocol::{FrameGlyph, FrameGlyphBuffer, frame_glyphs::GlyphRowRole};
-use romacs_layout_input::{BandMarks, Face, FaceHandle, FontDef, Fontset, FontsetMode, FontsetState, FontsetTarget, FrameSnapshot,
-    MeasureInput, OneColumn, PlacedWindowSnapshot, StatusBarSnapshot, TextSlice, WindowSnapshot};
+use romacs_layout_input::{BandMarks, BandStretches, CursorKinds, Decor, Face, FaceHandle, FontAlternativeState, FontDef, FontSelectionState,
+    Fontset, FontsetMode, FontsetState, FontsetTarget, FrameChrome, FrameSnapshot, Hscroll, LineWrap, MeasureInput, NoFont, OneColumn,
+    PlacedWindowSnapshot, StatusBarSnapshot, TextSlice, UnderlineRules, WindowChrome, WindowSnapshot};
 use std::sync::Arc;
 
 fn register_icons() {
@@ -15,35 +16,35 @@ fn register_icons() {
 }
 
 fn face(family: &str) -> Face {
-    Face { decor: Default::default(), foreground: [220; 3], background: [10; 3], family: family.into(), pixel_size: 16.0, weight: 400, italic: false, width: 5 }
+    Face { decor: Decor::default(), foreground: [220; 3], background: [10; 3], family: family.into(), pixel_size: 16.0, weight: 400, italic: false, width: 5 }
 }
 
 fn text(utf8: &str) -> TextSlice {
     TextSlice { extends: vec![], utf8: utf8.into(), face_runs: vec![], raw: vec![] }
 }
 
-/// `(set-fontset-font t #x2026 FAMILY)`: the ellipsis from FAMILY whatever
-/// the face's font, in a frame whose own fontset is GNU's fontset_from_font.
+/// `(set-fontset-font t #x2026 FAMILY)`: the ellipsis from `family` whatever
+/// the face's font, in a frame whose own fontset is GNU's `fontset_from_font`.
 fn ellipsis_from(family: &str) -> Arc<FontsetState> {
     let mut rules = Fontset::new("default");
     rules.add(FontsetTarget::Range(0x2026, 0x2026), Some(Arc::new(FontDef::family(family))), FontsetMode::Prepend);
     let mut frame = Fontset::new("startup");
     let any = FontDef { registry: Some("iso10646-1".into()), ..FontDef::default() };
     frame.add(FontsetTarget::Fallback, Some(Arc::new(any)), FontsetMode::Overwrite);
-    Arc::new(FontsetState::new(rules.into(), frame.into(), Default::default(), 0, 1))
+    Arc::new(FontsetState::new(rules.into(), frame.into(), Arc::default(), 0, 1))
 }
 
 fn frame(utf8: &str, family: &str, fontsets: Arc<FontsetState>) -> FrameSnapshot {
-    let snapshot = WindowSnapshot { underline_rules: Default::default(), band_stretches: Default::default(),
+    let snapshot = WindowSnapshot { underline_rules: UnderlineRules::default(), band_stretches: BandStretches::default(),
         id: 1, width: 300, height: 100, start_byte: 0, point_byte: 0, buffer_version: 1, text: text(utf8),
         mode_line: None, mode_line_face: FaceHandle(0), header_line: None, header_line_face: FaceHandle(0),
-        vscroll_px: 0, hscroll: Default::default(), tab_width: 8, wrap: Default::default(), cursor_off: false, cursor: Default::default(),
-        stretches: vec![], images: vec![], wrap_flips: vec![], line_numbers: None, chrome: Default::default(), faces: vec![face(family)] };
+        vscroll_px: 0, hscroll: Hscroll::default(), tab_width: 8, wrap: LineWrap::default(), cursor_off: false, cursor: CursorKinds::default(),
+        stretches: vec![], images: vec![], wrap_flips: vec![], line_numbers: None, chrome: WindowChrome::default(), faces: vec![face(family)] };
     let bar = StatusBarSnapshot { x: 0, y: 100, width: 300, height: 20, text: text(utf8), face: FaceHandle(0), faces: vec![face(family)],
         window: 1, focused: true, marks: BandMarks::default() };
-    FrameSnapshot { font_selection: Default::default(), font_alternatives: Default::default(), fontsets, no_font: Default::default(),
+    FrameSnapshot { font_selection: FontSelectionState::default(), font_alternatives: FontAlternativeState::default(), fontsets, no_font: NoFont::default(),
         width: 300, height: 120, windows: vec![PlacedWindowSnapshot { buffer_id: None, x: 0, y: 0, snapshot }],
-        background_alpha: 1.0, children: vec![], tab_bar: None, chrome: Default::default(), status_bar: Some(bar) }
+        background_alpha: 1.0, children: vec![], tab_bar: None, chrome: FrameChrome::default(), status_bar: Some(bar) }
 }
 
 /// Each character ROLE's row draws, with its x and advance.
@@ -63,8 +64,8 @@ fn ellipsis_family(frame: &FrameGlyphBuffer) -> String {
 /// The text's advances and heights as `string-pixel-width` measures them.
 fn measure(engine: &mut LayoutEngine, snapshot: &FrameSnapshot) -> Vec<(u32, u32)> {
     let window = &snapshot.windows[0].snapshot;
-    let input = MeasureInput { font_selection: Default::default(), font_alternatives: Default::default(), fontsets: snapshot.fontsets.clone(),
-        no_font: Default::default(), faces: window.faces.clone(), text: window.text.clone() };
+    let input = MeasureInput { font_selection: FontSelectionState::default(), font_alternatives: FontAlternativeState::default(),
+        fontsets: snapshot.fontsets.clone(), no_font: NoFont::default(), faces: window.faces.clone(), text: window.text.clone() };
     engine.measure(&input, &OneColumn).unwrap().glyphs
 }
 
@@ -79,12 +80,12 @@ fn an_ellipsis_painted_wider_than_its_column_takes_one() {
     for role in [GlyphRowRole::Text, GlyphRowRole::StatusBar] {
         let row = drawn(&painted, role);
         assert_eq!(row.iter().map(|c| c.0).collect::<String>(), "a\u{2026}b", "{role:?}");
-        assert_eq!(row[1].2, row[0].2, "{role:?}: one column {row:?}");
-        assert_eq!(row[2].1, row[0].1 + 2.0 * row[0].2, "{role:?}: b in the third column {row:?}");
+        assert!((row[1].2 - row[0].2).abs() < 1e-3, "{role:?}: one column {row:?}");
+        assert!((row[2].1 - (row[0].1 + 2.0 * row[0].2)).abs() < 1e-3, "{role:?}: b in the third column {row:?}");
     }
     let measured = measure(&mut engine, &snapshot);
     let row = drawn(&painted, GlyphRowRole::Text);
-    assert_eq!(measured.iter().map(|g| g.0).collect::<Vec<_>>(), row.iter().map(|c| c.2.round() as u32).collect::<Vec<_>>());
+    assert!(measured.iter().zip(&row).all(|(m, c)| (f64::from(m.0) - f64::from(c.2.round())).abs() < 1e-3), "{measured:?} vs {row:?}");
     assert!(measured[1].1 <= measured[0].1, "no taller row: {measured:?}");
 }
 
@@ -115,16 +116,18 @@ fn iosevka_s_ellipsis_takes_one_column_and_no_taller_row() {
     let (painted, _) = engine.layout_frame(&iosevka("a\u{2026}b"), 1, None).unwrap();
     assert_eq!(ellipsis_family(&painted), romacs_icon_font::FAMILY);
     let row = drawn(&painted, GlyphRowRole::Text);
-    assert_eq!(row[1].2, row[0].2, "one column: {row:?}");
-    assert_eq!(row[2].1, row[0].1 + 2.0 * row[0].2, "b in the third column: {row:?}");
+    assert!((row[1].2 - row[0].2).abs() < 1e-3, "one column: {row:?}");
+    assert!((row[2].1 - (row[0].1 + 2.0 * row[0].2)).abs() < 1e-3, "b in the third column: {row:?}");
     let measured = measure(&mut engine, &iosevka("a\u{2026}b"));
-    assert_eq!(measured[1].0, row[0].2.round() as u32);
+    assert!((f64::from(measured[1].0) - f64::from(row[0].2.round())).abs() < 1e-3);
     assert!(measured[1].1 <= measured[0].1, "no taller than the face: {measured:?}");
-    // The row is as tall, and its baseline where, as without the ellipsis.
+    // The row is as tall, and its baseline where, as without the ellipsis,
+    // and the ellipsis cell itself fills the full face height (no highlight notch).
     let (plain, _) = LayoutEngine::new().unwrap().layout_frame(&iosevka("ab"), 1, None).unwrap();
-    let rows = |frame: &FrameGlyphBuffer| frame.glyphs.iter().find_map(|glyph| match glyph {
-        FrameGlyph::Char { row_role: GlyphRowRole::Text, char: 'a', y, height, ascent, .. } => Some((*y, *height, *ascent)),
+    let glyph_box = |frame: &FrameGlyphBuffer, target: char| frame.glyphs.iter().find_map(|glyph| match glyph {
+        FrameGlyph::Char { row_role: GlyphRowRole::Text, char: ch, y, height, ascent, .. } if *ch == target => Some((*y, *height, *ascent)),
         _ => None,
     });
-    assert_eq!(rows(&painted), rows(&plain));
+    assert_eq!(glyph_box(&painted, 'a'), glyph_box(&plain, 'a'));
+    assert_eq!(glyph_box(&painted, '\u{2026}'), glyph_box(&painted, 'a'));
 }

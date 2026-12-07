@@ -233,6 +233,9 @@ pub enum FrameGlyph {
         face_id: FaceId,
         /// Vertical sides of this glyph's box run that GNU layout owns.
         box_vertical_edges: BoxVerticalEdges,
+        /// The reply tree connector a `(tree ...)' display draws in it.
+        #[serde(default)]
+        tree: Option<Box<super::TreeConnector>>,
     },
 
     /// Image glyph

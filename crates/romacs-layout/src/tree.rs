@@ -1,0 +1,54 @@
+//! A `(tree ...)` stretch's connector as a frame carries it on its
+//! `FrameGlyph::Stretch`: the snapshot's, its colours resolved.
+use romacs_display_protocol::frame_glyphs::{TreeConnector, TreeNodeKind};
+use romacs_layout_input::{TreeConnector as Snapshot, TreeNodeKind as SnapshotNode};
+
+/// `tree` as the frame's glyph carries it.
+pub(crate) fn connector(tree: &Snapshot) -> TreeConnector {
+    let node = match tree.node {
+        SnapshotNode::None => TreeNodeKind::None,
+        SnapshotNode::Filled => TreeNodeKind::Filled,
+        SnapshotNode::Ring => TreeNodeKind::Ring,
+        SnapshotNode::Match => TreeNodeKind::Match,
+    };
+    TreeConnector {
+        step_px: tree.step_px, lane: tree.lane, parent: tree.parent, cont: tree.cont, child: tree.child,
+        rails: tree.rails, active_rails: tree.active_rails, active_branch: tree.active_branch, node,
+        rail_color: crate::color(tree.rail_color), active_color: crate::color(tree.active_color),
+        node_color: crate::color(tree.node_color),
+    }
+}
+
+/// Stretch every tree connector in the row FROM.. to span the full settled
+/// row [TOP, TOP + HEIGHT] when VISIBLE, or drop ones whose settled row
+/// stayed scrolled above the viewport.
+pub(crate) fn extend_stretches(frame: &mut romacs_display_protocol::FrameGlyphBuffer, from: usize, top: f32, height: f32, visible: bool) {
+    if !visible {
+        for k in (from..frame.glyphs.len()).rev() {
+            if matches!(frame.glyphs[k], romacs_display_protocol::FrameGlyph::Stretch { tree: Some(_), .. }) {
+                frame.glyphs.remove(k);
+            }
+        }
+        return;
+    }
+    for k in from..frame.glyphs.len() {
+        if let romacs_display_protocol::FrameGlyph::Stretch { y, height: h, tree: Some(_), .. } = &mut frame.glyphs[k] {
+            (*y, *h) = (top, height);
+        }
+    }
+}
+
+/// Stretch every tree connector in OPS to span the row's full HEIGHT from
+/// its top when VISIBLE, or drop ones whose settled row stayed above the
+/// viewport, matching `extend_stretches`.
+pub(crate) fn extend_ops(ops: &mut Vec<crate::wrap::Op>, height: f32, visible: bool) {
+    if !visible {
+        ops.retain(|op| !matches!(op, crate::wrap::Op::Stretch { tree: Some(_), .. }));
+        return;
+    }
+    for op in ops {
+        if let crate::wrap::Op::Stretch { y, dy, height: h, tree: Some(_), .. } = op {
+            (*y, *dy, *h) = (0.0, 0.0, height);
+        }
+    }
+}

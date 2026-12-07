@@ -163,9 +163,9 @@ fn stretches_paint_as_gnus_window_system_stretches() {
     let mut snapshot = scene();
     snapshot.text = TextSlice { extends: vec![], utf8: "a b\nc d\n \nz".into(), face_runs: vec![], raw: vec![] };
     snapshot.stretches = vec![
-        Stretch { byte: 1, width: StretchWidth::Width { width: 30, zero_ok: true } },
-        Stretch { byte: 5, width: StretchWidth::AlignTo(200) },
-        Stretch { byte: 8, width: StretchWidth::AlignTo(10_000) },
+        Stretch { byte: 1, width: StretchWidth::Width { width: 30, zero_ok: true }, tree: None },
+        Stretch { byte: 5, width: StretchWidth::AlignTo(200), tree: None },
+        Stretch { byte: 8, width: StretchWidth::AlignTo(10_000), tree: None },
     ];
     let frame = romacs_layout::layout(&snapshot, 1).unwrap();
     let stretches: Vec<_> = frame.glyphs.iter().filter_map(|g| match g {
@@ -187,7 +187,7 @@ fn stretches_paint_as_gnus_window_system_stretches() {
     assert_eq!((z.0, z.1, z.2 > stretches[2].1), ('z', 0.0, true));
     assert_eq!(chars.len(), 5, "no continuation glyph: {chars:?}");
     // Not on its placeholder, or out of order: refused.
-    snapshot.stretches = vec![Stretch { byte: 0, width: StretchWidth::AlignTo(10) }];
+    snapshot.stretches = vec![Stretch { byte: 0, width: StretchWidth::AlignTo(10), tree: None }];
     assert!(romacs_layout::layout(&snapshot, 1).is_err());
 }
 
@@ -400,7 +400,7 @@ fn a_band_stretch_in_a_boxed_mode_line_stays_in_its_run() {
     snapshot.faces.push(Face { decor: Decor { boxed: Some(BoxLine { vertical: -1, horizontal: -1, color: None, style: 1 }), ..Default::default() }, ..snapshot.faces[0].clone() });
     snapshot.mode_line = Some(TextSlice { utf8: "a b".into(), face_runs: vec![], raw: vec![], extends: vec![] });
     snapshot.mode_line_face = FaceHandle(2);
-    snapshot.band_stretches = BandStretches { header_line: vec![], mode_line: vec![Stretch { byte: 1, width: StretchWidth::Width { width: 30, zero_ok: false } }] };
+    snapshot.band_stretches = BandStretches { header_line: vec![], mode_line: vec![Stretch { byte: 1, width: StretchWidth::Width { width: 30, zero_ok: false }, tree: None }] };
     let frame = romacs_layout::layout(&snapshot, 1).unwrap();
     let band: Vec<_> = frame.glyphs.iter().filter(|g| g.row_role() == Some(romacs_display_protocol::frame_glyphs::GlyphRowRole::ModeLine))
         .filter_map(|g| Some((g.box_vertical_edges()?, matches!(g, FrameGlyph::Stretch { .. })))).collect();
@@ -413,7 +413,7 @@ fn a_band_stretch_in_a_boxed_mode_line_stays_in_its_run() {
     // and keeps its width: no side spacer pads it.
     snapshot.faces[2].decor.boxed = Some(BoxLine { vertical: 2, horizontal: -1, color: None, style: 1 });
     snapshot.mode_line = Some(TextSlice { utf8: " b".into(), face_runs: vec![], raw: vec![], extends: vec![] });
-    snapshot.band_stretches.mode_line = vec![Stretch { byte: 0, width: StretchWidth::Width { width: 30, zero_ok: false } }];
+    snapshot.band_stretches.mode_line = vec![Stretch { byte: 0, width: StretchWidth::Width { width: 30, zero_ok: false }, tree: None }];
     let frame = romacs_layout::layout(&snapshot, 1).unwrap();
     let mode_line = Some(romacs_display_protocol::frame_glyphs::GlyphRowRole::ModeLine);
     let (x, width, edge) = frame.glyphs.iter().filter(|g| g.row_role() == mode_line).find_map(|g| match g {
@@ -455,7 +455,7 @@ fn tabs_and_bands_keep_their_box_runs_whole() {
         use romacs_layout_input::{Stretch, StretchWidth};
         let mut zero = snapshot.clone();
         zero.text = TextSlice { utf8: "a b".into(), raw: vec![], extends: vec![], face_runs: vec![FaceRun { bytes: 0..3, face: FaceHandle(1) }] };
-        zero.stretches = vec![Stretch { byte: 1, width: StretchWidth::Width { width: 0, zero_ok: true } }];
+        zero.stretches = vec![Stretch { byte: 1, width: StretchWidth::Width { width: 0, zero_ok: true }, tree: None }];
         let frame = romacs_layout::layout(&zero, 1).unwrap();
         assert!(!frame.glyphs.iter().any(|g| matches!(g, FrameGlyph::Stretch { width, .. } if *width > 0.0 && *width < 2.0)));
         let a = frame.glyphs.iter().find_map(|g| match g { FrameGlyph::Char { char: 'a', x, width, .. } => Some(*x + *width), _ => None }).unwrap();
@@ -608,16 +608,62 @@ fn an_escape_rises_as_its_face_whatever_else_the_window_shows() {
 /// own, measured as wide as it paints.
 #[test]
 fn a_wide_ellipsis_without_romacs_icons_is_its_font_s_own() {
-    use romacs_layout_input::{FontDef, Fontset, FontsetMode, FontsetState, FontsetTarget, MeasureInput, OneColumn};
+    use romacs_layout_input::{FontAlternativeState, FontDef, FontSelectionState, Fontset, FontsetMode, FontsetState, FontsetTarget, MeasureInput, NoFont, OneColumn};
     use std::sync::Arc;
     let mut rules = Fontset::new("default");
     rules.add(FontsetTarget::Range(0x2026, 0x2026), Some(Arc::new(FontDef::family("Liberation Sans"))), FontsetMode::Prepend);
     let mut frame = Fontset::new("startup");
     frame.add(FontsetTarget::Fallback, Some(Arc::new(FontDef { registry: Some("iso10646-1".into()), ..FontDef::default() })), FontsetMode::Overwrite);
-    let fontsets = Arc::new(FontsetState::new(rules.into(), frame.into(), Default::default(), 0, 1));
+    let fontsets = Arc::new(FontsetState::new(rules.into(), frame.into(), Arc::default(), 0, 1));
     let face = scene().faces[0].clone();
-    let input = MeasureInput { font_selection: Default::default(), font_alternatives: Default::default(), fontsets, no_font: Default::default(),
+    let input = MeasureInput { font_selection: FontSelectionState::default(), font_alternatives: FontAlternativeState::default(), fontsets, no_font: NoFont::default(),
         faces: vec![face], text: TextSlice { utf8: "a\u{2026}b".into(), raw: vec![], extends: vec![], face_runs: vec![] } };
     let glyphs = romacs_layout::LayoutEngine::new().unwrap().measure(&input, &OneColumn).unwrap().glyphs;
     assert!(f64::from(glyphs[1].0) > 1.1 * f64::from(glyphs[0].0), "its own, wide: {glyphs:?}");
+}
+
+/// A tree connector stretch spans the full settled row height from the
+/// row's top, even when another glyph on the row makes the row taller,
+/// and both layout paths agree.
+#[test]
+fn tree_connector_spans_full_settled_row_height() {
+    use romacs_layout_input::{Face, FaceHandle, FaceRun, Stretch, StretchWidth, TreeConnector, TreeNodeKind};
+    let mut s = scene();
+    let tall = Face { pixel_size: 36.0, ..s.faces[0].clone() };
+    s.faces[1] = tall;
+    // Byte 0: tall char 'X'; Byte 1: placeholder space carrying a tree connector in face 0; Byte 2: 'a'.
+    s.text = TextSlice {
+        utf8: "X a\nb".into(),
+        face_runs: vec![
+            FaceRun { bytes: 0..1, face: FaceHandle(1) },
+            FaceRun { bytes: 1..5, face: FaceHandle(0) },
+        ],
+        extends: vec![],
+        raw: vec![],
+    };
+    let tree = TreeConnector {
+        step_px: 12, lane: 1, parent: Some(0), cont: true, child: true,
+        rails: 1, active_rails: 0, active_branch: false,
+        node: TreeNodeKind::Ring, rail_color: [100, 100, 100], active_color: [200, 150, 50], node_color: [100, 100, 100],
+    };
+    s.stretches = vec![Stretch { byte: 1, width: StretchWidth::Width { width: 30, zero_ok: false }, tree: Some(tree) }];
+    let frame = romacs_layout::layout(&s, 1).unwrap();
+    let row2_y = frame.glyphs.iter().find_map(|g| match g {
+        FrameGlyph::Char { char: 'b', y, .. } => Some(*y),
+        _ => None,
+    }).unwrap();
+    let (ty, th) = frame.glyphs.iter().find_map(|g| match g {
+        FrameGlyph::Stretch { y, height, tree: Some(_), .. } => Some((*y, *height)),
+        _ => None,
+    }).unwrap();
+    assert!((ty - 0.0).abs() < 1e-3, "tree connector must start at row top");
+    assert!((th - row2_y).abs() < 1e-3, "tree connector must span full settled row height up to next row");
+    // Partially scrolled past face 0's height while the tall row stays visible.
+    s.vscroll_px = 24;
+    let scrolled = romacs_layout::layout(&s, 2).unwrap();
+    let (sy, sh) = scrolled.glyphs.iter().find_map(|g| match g {
+        FrameGlyph::Stretch { y, height, tree: Some(_), .. } => Some((*y, *height)),
+        _ => None,
+    }).unwrap();
+    assert_eq!((sy, sh), (-24.0, row2_y));
 }

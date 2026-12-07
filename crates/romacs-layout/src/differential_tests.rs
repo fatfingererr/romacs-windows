@@ -9,7 +9,7 @@ use crate::LayoutEngine;
 use romacs_display_protocol::Color;
 use romacs_layout_input::{BandStretches, BoxLine, CursorKinds, Decor, Extend, Face, FaceHandle, FaceRun, FontAlternativeState, FontSelectionState,
     FrameChrome, FrameSnapshot, Hscroll, InlineImage, LineNumbers, LineWrap, NoFont, PlacedWindowSnapshot, Stretch, StretchWidth, TextSlice,
-    UnderlineRules, WindowChrome, WindowSnapshot};
+    TreeConnector, TreeNodeKind, UnderlineRules, WindowChrome, WindowSnapshot};
 
 /// N, a test's small count or byte, as `u32`.
 fn small(n: usize) -> u32 { u32::try_from(n).expect("a test's numbers are small") }
@@ -111,6 +111,15 @@ fn runs(rng: &mut Rng, text: &str, faces: usize) -> Vec<FaceRun> {
 }
 
 /// A window snapshot of generated text and the rest of its inputs.
+/// A reply tree's row, its path now and then lit.
+fn tree(rng: &mut Rng) -> TreeConnector {
+    let lane = 1 + u16::try_from(rng.below(4)).unwrap_or(0);
+    TreeConnector { step_px: *rng.pick(&[6, 12]), lane, parent: rng.chance(80).then(|| lane - u16::from(rng.chance(50))), cont: rng.chance(50),
+        child: rng.chance(50), rails: rng.next() & 0b1, active_rails: rng.next() & 0b11, active_branch: rng.chance(30),
+        node: *rng.pick(&[TreeNodeKind::None, TreeNodeKind::Filled, TreeNodeKind::Ring, TreeNodeKind::Match]),
+        rail_color: [90; 3], active_color: [20, 90, 200], node_color: [200, 40, 40] }
+}
+
 fn snapshot(rng: &mut Rng, id: u64) -> WindowSnapshot {
     let faces = faces(rng);
     let lines = rng.below(30) + 1;
@@ -124,7 +133,7 @@ fn snapshot(rng: &mut Rng, id: u64) -> WindowSnapshot {
     for &byte in &spaces {
         match rng.below(12) {
             0 => stretches.push(Stretch { byte, width: *rng.pick(&[StretchWidth::Width { width: 30, zero_ok: false }, StretchWidth::Width { width: 0, zero_ok: true },
-                StretchWidth::AlignTo(200), StretchWidth::AlignTo(10), StretchWidth::Width { width: 900, zero_ok: true }]) }),
+                StretchWidth::AlignTo(200), StretchWidth::AlignTo(10), StretchWidth::Width { width: 900, zero_ok: true }]), tree: rng.chance(50).then(|| tree(rng)) }),
             1 => images.push(InlineImage { byte, image: 1 + small(rng.below(2)), surface: 0, width: 40, ascent: *rng.pick(&[10, 30, 50]), descent: 4, body_x: 1, body_y: 1,
                 source: (0, 0, 38, 30), full: (38, 30), relief: *rng.pick(&[0, 0, 2, -1]), relief_background: None }),
             _ => {}
@@ -574,4 +583,87 @@ fn status_bar_icon_survives_max_faces_clear() {
     let (returned, _) = engine.layout_frame(&make(3, " 1:13 *", [9, 8, 7], true), 4, cursor).unwrap();
     check_fonts(&returned, true);
     assert_eq!(engine.store.mismatches, 0);
+}
+
+/// A row whose tree alone changes, as when the selected row moves and
+/// lights another path: its stretch carries the new connector, its text
+/// and faces the same.
+#[test]
+fn a_changed_tree_alone_paints_the_new_connector() {
+    let mut engine = LayoutEngine::new().unwrap();
+    let mut window = snapshot(&mut Rng(9), 1);
+    (window.text, window.start_byte, window.point_byte) = (TextSlice { utf8: "  ab\n  cd\n".into(), face_runs: vec![], raw: vec![], extends: vec![] }, 0, 0);
+    (window.images, window.wrap_flips, window.line_numbers) = (vec![], vec![], None);
+    let row = |lit: u64| TreeConnector { step_px: 12, lane: 1, parent: Some(0), cont: true, child: true, rails: 0, active_rails: lit,
+        active_branch: lit != 0, node: TreeNodeKind::Ring, rail_color: [90; 3], active_color: [20, 90, 200], node_color: [200, 40, 40] };
+    let width = StretchWidth::Width { width: 30, zero_ok: false };
+    let drawn = |engine: &mut LayoutEngine, window: &WindowSnapshot| -> Vec<romacs_display_protocol::TreeConnector> {
+        let (painted, _) = engine.layout_frame(&frame(vec![window.clone()]), 1, None).unwrap();
+        painted.glyphs.iter().filter_map(|glyph| match glyph {
+            romacs_display_protocol::FrameGlyph::Stretch { tree: Some(tree), .. } => Some(**tree), _ => None }).collect()
+    };
+    for lit in [0, 0b1, 0] {
+        window.stretches = vec![Stretch { byte: 0, width, tree: Some(row(lit)) }, Stretch { byte: 5, width, tree: Some(row(0)) }];
+        both(&mut engine, &frame(vec![window.clone()]), 1);
+        let trees = drawn(&mut engine, &window);
+        assert_eq!(trees.len(), 2, "{trees:?}");
+        assert_eq!((trees[0].active_rails, trees[0].active_branch, trees[1].active_rails), (lit, lit != 0, 0));
+        assert_eq!(trees[0].node, romacs_display_protocol::TreeNodeKind::Ring);
+        assert_eq!(trees[0].active_color, crate::color([20, 90, 200]));
+    }
+}
+
+/// A tree connector on a tall row spans the full settled row height and
+/// survives vertical pixel scrolling while the tall row stays visible,
+/// dropping cleanly once the settled row scrolls completely above the viewport.
+#[test]
+fn a_tree_connector_survives_vscroll_on_a_tall_row() {
+    let mut engine = LayoutEngine::new().unwrap();
+    let mut window = snapshot(&mut Rng(11), 1);
+    let base = face("Liberation Mono", 14.0);
+    let tall = face("Liberation Mono", 34.0);
+    window.faces = vec![base, tall];
+    window.text = TextSlice {
+        utf8: " X\nab\n".into(),
+        face_runs: vec![
+            FaceRun { bytes: 0..1, face: FaceHandle(0) },
+            FaceRun { bytes: 1..2, face: FaceHandle(1) },
+            FaceRun { bytes: 2..6, face: FaceHandle(0) },
+        ],
+        raw: vec![],
+        extends: vec![],
+    };
+    window.start_byte = 0;
+    window.point_byte = 0;
+    (window.images, window.wrap_flips, window.line_numbers, window.mode_line, window.header_line) = (vec![], vec![], None, None, None);
+    let tree = TreeConnector {
+        step_px: 12, lane: 1, parent: Some(0), cont: true, child: true, rails: 1, active_rails: 0,
+        active_branch: false, node: TreeNodeKind::Ring, rail_color: [90; 3], active_color: [20, 90, 200], node_color: [90; 3],
+    };
+    window.stretches = vec![Stretch { byte: 0, width: StretchWidth::Width { width: 30, zero_ok: false }, tree: Some(tree) }];
+    // Unscrolled: connector spans full tall row up to row 2.
+    window.vscroll_px = 0;
+    both(&mut engine, &frame(vec![window.clone()]), 1);
+    let (painted, _) = engine.layout_frame(&frame(vec![window.clone()]), 1, None).unwrap();
+    let row2_y = painted.glyphs.iter().find_map(|g| match g {
+        romacs_display_protocol::FrameGlyph::Char { char: 'a', y, .. } => Some(*y), _ => None,
+    }).unwrap();
+    let (ty, th) = painted.glyphs.iter().find_map(|g| match g {
+        romacs_display_protocol::FrameGlyph::Stretch { y, height, tree: Some(_), .. } => Some((*y, *height)), _ => None,
+    }).unwrap();
+    assert_eq!((ty, th), (0.0, row2_y));
+    // Partially scrolled past face 0's height (~17px) while tall row (~40px) is still visible.
+    window.vscroll_px = 24;
+    both(&mut engine, &frame(vec![window.clone()]), 2);
+    let (scrolled, _) = engine.layout_frame(&frame(vec![window.clone()]), 2, None).unwrap();
+    let (sy, sh) = scrolled.glyphs.iter().find_map(|g| match g {
+        romacs_display_protocol::FrameGlyph::Stretch { y, height, tree: Some(_), .. } => Some((*y, *height)), _ => None,
+    }).unwrap();
+    assert_eq!((sy, sh), (-24.0, row2_y));
+    // Scrolled completely past the tall row: connector is dropped in both paths.
+    window.vscroll_px = 64;
+    assert!(f64::from(window.vscroll_px) > f64::from(row2_y));
+    both(&mut engine, &frame(vec![window.clone()]), 3);
+    let (gone, _) = engine.layout_frame(&frame(vec![window.clone()]), 3, None).unwrap();
+    assert!(gone.glyphs.iter().all(|g| !matches!(g, romacs_display_protocol::FrameGlyph::Stretch { tree: Some(_), .. })));
 }

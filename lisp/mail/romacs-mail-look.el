@@ -41,6 +41,33 @@ marks a message a search or filter matched."
 
 ;;; Dates
 
+(defun romacs-mail-rename-for-subject (placeholder label subject)
+  "Rename the current buffer from PLACEHOLDER or `*LABEL: ...*' to
+`*LABEL: SUBJECT*' (or `(no subject)' when SUBJECT is blank),
+truncated to 40 columns."
+  (let ((name (buffer-name))
+        (prefix (format "*%s: " label)))
+    (when (or (string-prefix-p placeholder name) (string-prefix-p prefix name))
+      (let* ((trimmed (if (stringp subject) (string-trim subject) ""))
+             (title (if (string-empty-p trimmed) "(no subject)"
+                      (truncate-string-to-width trimmed 40 nil nil "…")))
+             (target (format "%s%s*" prefix title)))
+        (unless (equal name target)
+          (rename-buffer target t))))))
+
+(defun romacs-mail-full-date (unix-seconds &optional now)
+  "Format UNIX-SECONDS with time of day for open message headers, e.g.
+`Nov 27, 14:32' in the same year as NOW or `Nov 27, 2025 14:32' earlier."
+  (if (not (numberp unix-seconds))
+      ""
+    (let* ((now-y (nth 5 (decode-time (or now (float-time)))))
+           (msg-t (seconds-to-time unix-seconds))
+           (msg-y (nth 5 (decode-time msg-t)))
+           (day (string-trim (format-time-string "%e" msg-t))))
+      (if (eql now-y msg-y)
+          (format "%s %s, %s" (format-time-string "%b" msg-t) day (format-time-string "%H:%M" msg-t))
+        (format "%s %s, %d %s" (format-time-string "%b" msg-t) day msg-y (format-time-string "%H:%M" msg-t))))))
+
 (defun romacs-mail-compact-date (unix-seconds &optional now)
   "Format UNIX-SECONDS in at most six columns, relative to NOW.
 Minutes, hours or days ago under a week (`12m', `3h', `2d'), else the
@@ -106,6 +133,11 @@ as strong as `romacs-mail-selected'."
 (defface romacs-mail-selected-mark '((t :inherit minibuffer-prompt :weight normal))
   "The `selected' glyph at the row or message being read: the theme's
 accent, as its prompt has it."
+  :group 'romacs-mail)
+
+(defface romacs-mail-tree-active '((t :inherit warning :weight normal))
+  "The selected message's ancestor chain in the reply tree: a warm accent
+distinct from the cobalt blue unread nodes on every theme."
   :group 'romacs-mail)
 
 (defconst romacs-mail--author-hues '(70 110 150 185 220 255 290 325)
@@ -267,7 +299,7 @@ its hue kept, away from the text.  Nil without colours."
                          '(:inherit romacs-mail-context :slant italic))
   (romacs-mail--set-spec 'romacs-mail-snippet (list :foreground (romacs-mail--blend 0.3)) '(:inherit shadow))
   (romacs-mail--set-spec 'romacs-mail-rail (list :foreground (romacs-mail--blend 0.6 3.0)) '(:inherit shadow))
-  (romacs-mail--set-spec 'romacs-mail-context (list :foreground (romacs-mail--blend 0.5)) '(:inherit shadow))
+  (romacs-mail--set-spec 'romacs-mail-context (list :foreground (romacs-mail--blend 0.65 3.0)) '(:inherit shadow))
   (pcase-let ((`(,fill ,text) (romacs-mail--match-colours))
               (bg (romacs-color-hex (face-background 'default nil t))))
     (romacs-mail--set-spec 'romacs-mail-match (list :background fill :foreground text :weight 'bold)
@@ -296,10 +328,12 @@ its hue kept, away from the text.  Nil without colours."
       (romacs-mail--set-spec 'romacs-mail-tag-unread
                              (list :foreground unread :weight 'bold :inherit 'romacs-mail-tag)
                              '(:inherit (romacs-icons-blue romacs-mail-tag) :weight bold)))
-    (let ((amber (romacs-mail--hue-colour romacs-mail--amber-hue)))
+    (let ((amber (romacs-mail--hue-colour romacs-mail--amber-hue))
+          (chain (romacs-mail--hue-colour 38)))
       (romacs-mail--set-spec 'romacs-mail-flag-mark (list :foreground amber) '(:inherit warning))
       (romacs-mail--set-spec 'romacs-mail-tag-flagged (list :foreground amber :inherit 'romacs-mail-tag)
-                             '(:inherit (warning romacs-mail-tag))))
+                             '(:inherit (warning romacs-mail-tag)))
+      (romacs-mail--set-spec 'romacs-mail-tree-active (list :foreground chain) '(:inherit warning)))
     (romacs-mail--set-spec 'romacs-mail-muted (list :foreground (romacs-mail--blend 0.3)) '(:inherit font-lock-doc-face))
     (let ((fg (romacs-color-hex (face-foreground 'default nil t)))
           (bg (romacs-color-hex (face-background 'default nil t))))

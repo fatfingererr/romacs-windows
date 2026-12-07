@@ -252,13 +252,19 @@ Normalizes CRLF to LF and returns (:text :sig-status :sig-info)."
                           (propertize label 'face face))
                   'help-echo tip))))
 
-(defun romacs-mail-show--crypto-badges (msg sig-status sig-info)
-  "Return compact encrypted and signed badges for MSG."
-  (concat
-   (if (eq (gethash "encrypted" msg) t)
-       (concat " " (romacs-mail-icon 'mail-encrypted 'romacs-working-waiting))
-     "")
-   (romacs-mail-show--sig-badge msg sig-status sig-info)))
+(defun romacs-mail-show--fit-meta (msg sig-status sig-info date att-count budget)
+  "Fit date, encryption, signature, and attachment badges into BUDGET cols;
+a bad-signature warning gets priority."
+  (let* ((parts `((date . ,(concat "  " (propertize date 'face 'romacs-mail-date)))
+                  (enc . ,(if (eq (gethash "encrypted" msg) t)
+                              (concat " " (romacs-mail-icon 'mail-encrypted 'romacs-working-waiting)) ""))
+                  (sig . ,(romacs-mail-show--sig-badge msg sig-status sig-info))
+                  (att . ,(romacs-mail-show--attach-badge att-count))))
+         (used 0) (kept nil))
+    (dolist (k (if (eq sig-status 'bad) '(sig enc date att) '(date enc sig att)))
+      (let ((w (string-width (alist-get k parts))))
+        (when (and (> w 0) (<= (+ used w) budget)) (setq used (+ used w)) (push k kept))))
+    (mapconcat (lambda (k) (if (memq k kept) (alist-get k parts) "")) '(date enc sig att) "")))
 
 (defun romacs-mail-show--attach-badge (att-count)
   "Return compact attachment badge for ATT-COUNT (omitting count when 1)."
@@ -292,17 +298,15 @@ and tag chips when collapsed."
   (pcase-let* ((one romacs-mail-show--message-id)
                (from (or (gethash "from" msg) ""))
                (`(,name . ,addr) (romacs-mail-show--split-from from))
-               (date (if one
-                         (romacs-mail-compact-date (gethash "date" msg))
-                       (romacs-mail-relative-date (gethash "date" msg))))
+               (date (cond ((and (or one expanded) (>= max-w 44))
+                            (romacs-mail-full-date (gethash "date" msg)))
+                           ((< max-w 44) (romacs-mail-compact-date (gethash "date" msg)))
+                           (t (romacs-mail-relative-date (gethash "date" msg)))))
                (tags (romacs-mail-show--msg-tags msg))
                (atts (gethash "attachments" msg))
                (att-count (if (vectorp atts) (length atts) 0))
                (prefix (concat " " (romacs-mail-glyph (if expanded 'open 'closed) 'romacs-mail-count) " "))
-               (meta (concat "  "
-                             (propertize date 'face 'romacs-mail-date)
-                             (romacs-mail-show--crypto-badges msg sig-status sig-info)
-                             (romacs-mail-show--attach-badge att-count)))
+               (meta (romacs-mail-show--fit-meta msg sig-status sig-info date att-count (max 0 (- max-w (string-width prefix) 4))))
                (room (max 4 (- max-w (string-width prefix) (string-width meta))))
                (primary (or name addr from))
                (chips-budget (- room (string-width primary) 2))
@@ -598,6 +602,7 @@ When MARK-READ is non-nil, remove `unread' if any message shown is unread."
                          romacs-mail-show--expanded
                          (or romacs-mail-show--expanded
                              (romacs-mail-show--initial-expanded msgs)))
+                   (when msgs (romacs-mail-rename-for-subject "*romacs-mail-message:" "Message" (gethash "subject" (car msgs))))
                    (romacs-mail-show--render)
                    (when (and mark-read (romacs-mail-show--any-unread-p msgs))
                      (if one
@@ -884,7 +889,7 @@ message opened from a tree, that message from the tree before its body comes."
   "T" ("Tree / flat view" romacs-mail-show-toggle-view)
   "$" ("Signature details" romacs-mail-show-signature)
   :group "Tag"
-  "a" ("Archive, next" romacs-mail-show-archive-then-next)
+  "a" ("Archive & next" romacs-mail-show-archive-then-next)
   "x" ("Archive, next or quit" romacs-mail-show-archive-then-next-or-exit)
   "A" ("Archive thread" romacs-mail-show-archive-thread)
   "X" ("Archive thread, quit" romacs-mail-show-archive-thread-then-exit)

@@ -196,8 +196,8 @@ Binds `e2e-toasts' and `e2e-changed-events'."
                                5.0))
                       (should-not (get-buffer (format "*romacs-mail-message: %s*" alpha-id)))
                       (with-current-buffer tree-buf
-                        (should (equal (append (romacs-mail-tree--graphs romacs-mail-tree--visible 12) nil)
-                                       '("" "╰─")))
+                        (should (equal (mapcar #'romacs-mail-tree-place-parent romacs-mail-tree--places)
+                                       '(nil 0)))
                         ;; Snippets follow the rows; the list draws again when idle.
                         (should (romacs-mail-e2e--wait
                                  (lambda ()
@@ -208,8 +208,9 @@ Binds `e2e-toasts' and `e2e-changed-events'."
                         (romacs-mail-tree-show-message))
                       (should (romacs-mail-e2e--wait
                                (lambda ()
-                                 (with-current-buffer (get-buffer (format "*romacs-mail-message: %s*" alpha-id))
-                                   (= (length romacs-mail-show--messages) 1)))
+                                 (when-let* ((v (buffer-local-value 'romacs-mail-tree--viewer tree-buf)))
+                                   (with-current-buffer v
+                                     (= (length romacs-mail-show--messages) 1))))
                                5.0))
                       (romacs-mail-show-quit)
                       (should (eq (current-buffer) tree-buf))
