@@ -51,15 +51,15 @@ beside the file."
 (ert-deftest romacs-help-completion-typing-loads-no-file ()
   "Completing a prefix `definition-prefixes' names loads no file, where
 GNU's table loaded the library of the prefix."
-  (should-not (featurep '5x5))
-  (should (gethash "5x5-" definition-prefixes))
+  (should-not (featurep 'battery))
+  (should (gethash "battery-" definition-prefixes))
   (let ((history (length load-history)))
-    (dolist (input '("5" "5x5-" "5x5-new"))
+    (dolist (input '("b" "battery-" "battery-echo"))
       (all-completions input #'help--symbol-completion-table romacs-help-completion-tests--function-p)
       (try-completion input #'help--symbol-completion-table romacs-help-completion-tests--function-p)
       (test-completion input #'help--symbol-completion-table romacs-help-completion-tests--function-p))
     (should (= (length load-history) history))
-    (should-not (featurep '5x5))))
+    (should-not (featurep 'battery))))
 
 (ert-deftest romacs-help-completion-lists-once-a-prompt ()
   "A prompt runs its predicate over the obarray once, not on every key,

@@ -40,18 +40,18 @@ as a worker makes it, kept in a fresh cache file bound to `cache'."
 (ert-deftest romacs-help-index-reads-definitions-by-kind ()
   "The index has each definition by kind, commands apart, and making it
 loads none of the libraries."
-  (romacs-help-index-tests--with-index '("5x5" "mpuz" "imenu" "python")
-    (should (equal (gethash "5x5-grid-size" romacs-help-index) '((variable . "5x5"))))
-    (should (assq 'command (gethash "5x5" romacs-help-index)))
-    (should (assq 'function (gethash "5x5" romacs-help-index)))
-    (should-not (assq 'command (gethash "5x5-draw-grid" romacs-help-index)))
+  (romacs-help-index-tests--with-index '("battery" "apropos" "imenu" "python")
+    (should (equal (gethash "battery-echo-area-format" romacs-help-index) '((variable . "battery"))))
+    (should (assq 'command (gethash "battery" romacs-help-index)))
+    (should (assq 'function (gethash "battery" romacs-help-index)))
+    (should-not (assq 'command (gethash "battery--files" romacs-help-index)))
     ;; A lambda in its body is interactive, the function is not.
     (should (gethash "imenu--create-keymap" romacs-help-index))
     (should-not (assq 'command (gethash "imenu--create-keymap" romacs-help-index)))
     (should (equal (gethash "imenu-sort-function" romacs-help-index) '((variable . "imenu"))))
     (should (assq 'variable (gethash "python-base-mode-map" romacs-help-index)))
-    (should (equal (gethash "mpuz-unsolved" romacs-help-index) '((face . "mpuz"))))
-    (should-not (featurep '5x5))))
+    (should (equal (gethash "apropos-keybinding" romacs-help-index) '((face . "apropos"))))
+    (should-not (featurep 'battery))))
 
 (ert-deftest romacs-help-index-reads-shorthands ()
   "The index has a definition by the name `read-symbol-shorthands' make."
@@ -95,28 +95,28 @@ from the sources again once one did."
 (ert-deftest romacs-help-index-offers-unloaded-definitions-by-kind ()
   "Help lists an unloaded library's definitions of the kinds its prompt
 accepts, C-h x its commands alone, and loads no file."
-  (romacs-help-index-tests--with-index '("5x5" "mpuz")
+  (romacs-help-index-tests--with-index '("battery" "apropos")
     (let ((history (length load-history))
           (complete (lambda (input pred) (all-completions input #'help--symbol-completion-table pred))))
-      (should (member "5x5-draw-grid" (funcall complete "5x5-" romacs-help-index-tests--function-p)))
-      (should-not (member "5x5-grid-size" (funcall complete "5x5-" romacs-help-index-tests--function-p)))
-      (should (member "5x5-grid-size" (funcall complete "5x5-" romacs-help-index-tests--variable-p)))
-      (should (member "5x5" (funcall complete "5x5" romacs-help-index-tests--command-p)))
-      (should-not (member "5x5-draw-grid" (funcall complete "5x5-" romacs-help-index-tests--command-p)))
-      (should (member "mpuz-unsolved" (funcall complete "mpuz-" romacs-help-index-tests--symbol-p)))
-      (should-not (member "mpuz-unsolved" (funcall complete "mpuz-" romacs-help-index-tests--function-p)))
-      (should (test-completion "5x5-draw-grid" #'help--symbol-completion-table
+      (should (member "battery--files" (funcall complete "battery-" romacs-help-index-tests--function-p)))
+      (should-not (member "battery-echo-area-format" (funcall complete "battery-" romacs-help-index-tests--function-p)))
+      (should (member "battery-echo-area-format" (funcall complete "battery-" romacs-help-index-tests--variable-p)))
+      (should (member "battery" (funcall complete "battery" romacs-help-index-tests--command-p)))
+      (should-not (member "battery--files" (funcall complete "battery-" romacs-help-index-tests--command-p)))
+      (should (member "apropos-keybinding" (funcall complete "apropos-" romacs-help-index-tests--symbol-p)))
+      (should-not (member "apropos-keybinding" (funcall complete "apropos-" romacs-help-index-tests--function-p)))
+      (should (test-completion "battery--files" #'help--symbol-completion-table
                                romacs-help-index-tests--function-p))
       (should (= (length load-history) history))
-      (should-not (featurep '5x5)))))
+      (should-not (featurep 'battery)))))
 
 (ert-deftest romacs-help-index-loads-what-a-prompt-returns ()
   "A help prompt returning a name only the index knows loads its library,
 though nothing has interned the name yet; one that quits loads none; C-h v
 on an indexed variable whose name is a function too loads its library."
-  (romacs-help-index-tests--with-index '("zone" "life")
+  (romacs-help-index-tests--with-index '("align" "two-column")
     ;; Made here, so the reader interns no symbol of these names.
-    (let ((name (concat "zone-when" "-idle")))
+    (let ((name (concat "align-adjust-col" "-for-rule")))
       (should-not (intern-soft name))
       (let ((completing-read-function (lambda (&rest _) (signal 'quit nil))))
         (should (eq (condition-case nil
@@ -124,16 +124,16 @@ on an indexed variable whose name is a function too loads its library."
                                          romacs-help-index-tests--function-p t)
                       (quit 'quit))
                     'quit)))
-      (should-not (featurep 'zone))
+      (should-not (featurep 'align))
       (should (equal (romacs-help-index-tests--read name romacs-help-index-tests--function-p) name))
-      (should (featurep 'zone))
+      (should (featurep 'align))
       (should (fboundp (intern name))))
-    (let* ((name (concat "life-step" "-time")) (symbol (intern name)))
+    (let* ((name (concat "2C-beyond-fill" "-column")) (symbol (intern name)))
       (defalias symbol #'ignore)
       (unwind-protect
           (progn
             (romacs-help-index-tests--read name romacs-help-index-tests--variable-p)
-            (should (featurep 'life))
+            (should (featurep 'two-column))
             (should (boundp symbol)))
         (fmakunbound symbol)))))
 
@@ -149,14 +149,14 @@ the index arrives when the job does."
     (cl-letf (((symbol-function 'romacs-help-index--cache-file) (lambda () cache)))
       (unwind-protect
           (progn
-            (puthash "5x5-" '("5x5") definition-prefixes)
-            (all-completions "5x5-" #'help--symbol-completion-table romacs-help-index-tests--function-p)
+            (puthash "battery-" '("battery") definition-prefixes)
+            (all-completions "battery-" #'help--symbol-completion-table romacs-help-index-tests--function-p)
             (should romacs-help-index--future)
             (should-not romacs-help-index)
             (isolate-await romacs-help-index--future 120)
             (should-not romacs-help-index-last-error)
-            (should (gethash "5x5-draw-grid" romacs-help-index))
-            (should-not (featurep '5x5)))
+            (should (gethash "battery--files" romacs-help-index))
+            (should-not (featurep 'battery)))
         (delete-file cache)))))
 
 ;;; romacs-help-index-tests.el ends here
