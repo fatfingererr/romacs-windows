@@ -751,7 +751,13 @@ its leader is not reaped) and each of those processes get TERM, then five
 seconds later KILL; a pid whose start time changed was reused and is left
 alone.  A violation, a process left, or a
 new Chromium, Playwright or download entry in /tmp, ~/.cache or
-~/Downloads stops or fails the run.  The private Romacs gets a TMPDIR
+~/Downloads stops or fails the run, except Chromium's temporary files
+(`/tmp/.org.chromium.Chromium.*`): the user's own Chromium-family browser
+writes those to /tmp (notification thumbnails and icons), so there they
+cannot be told from a leak.  A session's Chromium gets its private TMPDIR
+(a log of each launch's environment showed it), and each session records
+the ones its private directory held; Chromium's other /tmp entries (socket
+directories, profiles) still count.  The private Romacs gets a TMPDIR
 there too, short enough that its browser helper keeps it (Romacs gives the
 helper `/tmp` for one longer than 62 bytes; the arm refuses to start then).  Claude itself keeps
 the user's environment, for its login.

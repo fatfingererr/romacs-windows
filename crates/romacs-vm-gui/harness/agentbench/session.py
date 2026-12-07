@@ -219,16 +219,25 @@ def run(arm, model, task, server, fixtures, settings, stream):
         problem = arm.offered_problem(figures.pop('offered'))
         status, why = scoring.classify(task, figures, events, timed_out, settings['timeout'], problem,
                                        process.returncode)
+        kept = sorted(str(f.relative_to(directory)) for f in directory.rglob(BROWSER_TEMP + '*'))
         return {'arm': arm.name, 'model': model, 'task': task['id'], 'status': status, 'why': why,
                 'wall': round(wall, 2), 'load': round(peak, 2), 'events': len(events), 'tools_problem': problem,
                 'processes': sorted(watch.seen), 'violations': sorted(watch.violations),
-                'leftovers': [f'{pid} {comm(pid)}' for pid in leftovers], **figures}
+                'leftovers': [f'{pid} {comm(pid)}' for pid in leftovers], 'browser_temp_files': kept, **figures}
     finally:
         shutil.rmtree(directory, ignore_errors=True)
 
 
 # Names of what a browser or its MCP server leaves behind when not ended
 # cleanly: in /tmp, in ~/.cache and as downloads.
+# Chromium's temporary files (base::CreateTemporaryFile) are named
+# BROWSER_TEMP*.  The user's own Chromium-family browser writes them to /tmp
+# (notification thumbnails and icons), so in /tmp they cannot be told from
+# a leak and are not counted; a session's Chromium writes them to its
+# private TMPDIR, where each session lists them (`browser_temp_files').
+# Chromium's other /tmp entries (its org.chromium.Chromium.* socket
+# directories, profiles) still count: they show a browser outside its TMPDIR.
+BROWSER_TEMP = '.org.chromium.Chromium.'
 LEAK_PATTERNS = ('chrom', 'playwright', 'puppeteer', 'devtools', 'agentbench', 'scoped_dir', 'cef',
                  'url_fetcher')
 
@@ -242,7 +251,8 @@ def snapshot():
             names = os.listdir(base)
         except OSError:
             continue
-        entries |= {str(base / n) for n in names if every or any(p in n.lower() for p in LEAK_PATTERNS)}
+        entries |= {str(base / n) for n in names if every or (any(p in n.lower() for p in LEAK_PATTERNS)
+                                                             and not n.startswith(BROWSER_TEMP))}
     return entries
 
 
