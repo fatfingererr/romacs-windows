@@ -9,9 +9,9 @@
 //! (`tools/check_threading.py` checks).
 #![forbid(unsafe_code)]
 use super::audited::{
-    cold_lend, direct_miss, go, invoke, invoke_call, invoke_direct, invoke_prim, legacy,
-    mapped_half, not_fixnums, poll, return_fast, return_slow, sealed, slow, stop, Branch, Bytes,
-    Call, Closure, Cold, Direct, FloatOp, Hot, Kernel, Map, Pc, PointOp, Prim, Regs, Step,
+    cold_lend, direct_call, direct_miss, go, invoke, invoke_call, invoke_direct, invoke_prim,
+    legacy, mapped_half, not_fixnums, poll, return_fast, return_slow, sealed, slow, stop, Branch,
+    Bytes, Call, Closure, Cold, Direct, FloatOp, Hot, Kernel, Map, Pc, PointOp, Prim, Regs, Step,
     ThroughOp, TraversalOp, TypePred, Vars, Wides,
 };
 use super::Value;
@@ -342,6 +342,11 @@ pub(super) fn t_closure<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f, 
     let value = e.make_closure(&r, pc.function(), pc.site());
     *r.slot(&mut e, pc.dest()) = value;
     go(e, r, pc.next())
+}
+/// A named call without a specialized kernel, dispatched via its site cache.
+#[inline]
+pub(super) fn t_direct<'f>(e: Hot<'f, '_, '_>, _r: Regs<'f>, pc: Pc<'f, Direct>) -> Value {
+    direct_call(e, pc)
 }
 /// A named call specialized to a kernel while its symbol slot's version holds.
 #[inline]

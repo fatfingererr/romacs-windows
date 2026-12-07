@@ -226,10 +226,13 @@ fn install_call(inst: &mut Inst) -> bool {
             true
         }
         Op::Direct(a, b, d, argc) => {
-            let Some(k) = kernel(inst.value, argc) else { return false };
             (inst.a, inst.b, inst.d, inst.e) = (a, b, d, narrow(argc));
-            inst.kernel = k;
-            inst.handler = audited::t_direct_kernel;
+            if let Some(k) = kernel(inst.value, argc) {
+                inst.kernel = k;
+                inst.handler = audited::t_direct_kernel;
+            } else {
+                inst.handler = audited::t_direct;
+            }
             true
         }
         _ => false,
