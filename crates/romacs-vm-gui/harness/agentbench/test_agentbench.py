@@ -136,18 +136,23 @@ class Scoring(unittest.TestCase):
 class Processes(unittest.TestCase):
     def test_end_group_reaches_escaped_processes(self):
         import subprocess
+        import time
         marker = 'test-' + str(id(self))
         env = {'PATH': '/usr/bin:/bin', session_lib.arms_lib.MARKER: marker}
-        process = subprocess.Popen(['bash', '-c', 'setsid sleep 60 & sleep 60'], env=env, start_new_session=True)
+        # One child escapes the group (setsid), one escapes the marker too.
+        process = subprocess.Popen(['bash', '-c', 'setsid sleep 60 & env -i setsid sleep 61 & sleep 60'], env=env,
+                                   start_new_session=True)
         session_lib.GRACE, grace = 1, session_lib.GRACE
+        watch = session_lib.Watch(marker, '/nonexistent', process.pid)
         try:
-            import time
             deadline = time.time() + 5
-            while len(session_lib.marked(marker)) < 3 and time.time() < deadline:
+            while len(watch.alive()) < 3 and time.time() < deadline:
+                watch.scan()
                 time.sleep(.1)
-            self.assertGreaterEqual(len(session_lib.marked(marker)), 2)
-            self.assertEqual(session_lib.end_group(process, marker), [])
+            self.assertEqual(len(watch.alive()), 3)
+            self.assertEqual(session_lib.end_group(process, watch), [])
         finally:
+            watch.stop()
             session_lib.GRACE = grace
 
 

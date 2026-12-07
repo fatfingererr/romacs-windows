@@ -58,32 +58,74 @@ def comm(pid):
         return '?'
 
 
+def stat(pid):
+    """(parent pid, start time) of PID, or None once it is gone."""
+    try:
+        fields = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()
+    except (OSError, IndexError):
+        return None
+    return int(fields[1]), fields[19]
+
+
+def processes():
+    """{pid: (parent pid, start time)} of every live process."""
+    found = {}
+    for entry in Path('/proc').iterdir():
+        if entry.name.isdigit() and (known := stat(entry.name)):
+            found[int(entry.name)] = known
+    return found
+
+
 class Watch:
-    """Samples, every 2 s while a session runs, the load and the marked
-    processes: which ran, and which had a HOME, TMPDIR or D-Bus other
-    than the session's."""
+    """Samples, every 2 s while a session runs, the load and the session's
+    processes: the descendants of its harness, kept by pid and start time
+    (Chromium leaves its session and rewrites its environment, so neither
+    its group nor its marker finds it), and the marked ones whose HOME,
+    TMPDIR or D-Bus is not the session's."""
 
     def __init__(self, marker, directory, harness_pid):
         self.marker, self.directory, self.harness_pid = marker, str(directory), harness_pid
-        self.peak, self.seen, self.violations = load(), set(), set()
+        self.peak, self.seen, self.violations, self.tree = load(), set(), set(), {}
         self.done = threading.Event()
         self.thread = threading.Thread(target=self.sample, daemon=True)
         self.thread.start()
 
+    def scan(self):
+        self.peak = max(self.peak, load())
+        live = processes()
+        roots = {self.harness_pid, *self.tree, *marked(self.marker)}
+        for pid, (parent, started) in live.items():
+            if pid in roots or parent in roots or parent in self.tree:
+                if pid != self.harness_pid:
+                    self.tree.setdefault(pid, started)
+        changed = True
+        while changed:  # grandchildren found in this pass
+            changed = False
+            for pid, (parent, started) in live.items():
+                if parent in self.tree and pid not in self.tree:
+                    self.tree[pid], changed = started, True
+        for pid in marked(self.marker):
+            if pid == self.harness_pid:
+                continue
+            env = environ(pid) or {}
+            self.seen.add(comm(pid))
+            private = (env.get('HOME', '').startswith(self.directory) and env.get('TMPDIR', '').startswith(self.directory)
+                       and env.get('DBUS_SESSION_BUS_ADDRESS') == 'unix:path=/nonexistent')
+            if not private:
+                self.violations.add(f'{comm(pid)} HOME={env.get("HOME")} TMPDIR={env.get("TMPDIR")}')
+        self.seen |= {comm(pid) for pid in self.tree if stat(pid)}
+
     def sample(self):
         while True:
-            self.peak = max(self.peak, load())
-            for pid in marked(self.marker):
-                if pid == self.harness_pid:
-                    continue
-                env = environ(pid) or {}
-                self.seen.add(comm(pid))
-                private = (env.get('HOME', '').startswith(self.directory) and env.get('TMPDIR', '').startswith(self.directory)
-                           and env.get('DBUS_SESSION_BUS_ADDRESS') == 'unix:path=/nonexistent')
-                if not private:
-                    self.violations.add(f'{comm(pid)} HOME={env.get("HOME")} TMPDIR={env.get("TMPDIR")}')
+            self.scan()
             if self.done.wait(2):
                 return
+
+    def alive(self):
+        """The session's processes still running: marked, or descendants
+        with the start time they were seen with."""
+        tree = [pid for pid, started in self.tree.items() if (known := stat(pid)) and known[1] == started]
+        return sorted(set(tree) | set(marked(self.marker)) - {self.harness_pid})
 
     def stop(self):
         self.done.set()
@@ -91,26 +133,26 @@ class Watch:
         return max(self.peak, load())
 
 
-def end_group(process, marker):
-    """End the session's processes: TERM its group, give them GRACE seconds
-    to close their browsers, then KILL the group and every marked process
-    left.  The pids still alive after that."""
+def end_group(process, watch):
+    """End the session's processes: TERM its group and every process of
+    it, give them GRACE seconds to close their browsers, then KILL what
+    is left wherever it moved.  The pids still alive after that."""
+    watch.scan()
     for sig, wait in ((signal.SIGTERM, GRACE), (signal.SIGKILL, 2)):
         try:
             os.killpg(process.pid, sig)
         except ProcessLookupError:
             pass
-        if sig == signal.SIGKILL:
-            for pid in marked(marker):
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+        for pid in watch.alive():
+            try:
+                os.kill(pid, sig)
+            except ProcessLookupError:
+                pass
         deadline = time.time() + wait
-        while time.time() < deadline and (process.poll() is None or marked(marker)):
+        while time.time() < deadline and (process.poll() is None or watch.alive()):
             time.sleep(.5)
     process.wait()
-    return marked(marker)
+    return watch.alive()
 
 
 def claude_argv(model, effort, config, schema, arm, system):
@@ -152,7 +194,7 @@ def run(arm, model, task, server, fixtures, settings, stream):
                 except subprocess.TimeoutExpired:
                     timed_out = True
                 wall = time.time() - started
-                leftovers = end_group(process, marker)
+                leftovers = end_group(process, watch)
             finally:
                 peak = watch.stop()
         figures = transcript.parse(stream.read_text(errors='replace').splitlines())

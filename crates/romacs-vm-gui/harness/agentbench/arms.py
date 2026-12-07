@@ -148,12 +148,15 @@ class NpmArm(Arm):
         if installed != self.pin:
             raise RuntimeError(f'{self.package}: {installed} installed, {self.pin} pinned')
         probe = Path(tempfile.mkdtemp(prefix='l-', dir=work))
+        (probe / 'home').mkdir()
         env = {**headless_env(), **session_env(probe, 'listing')}
         self.definitions, self.instructions = listing([self.program, *self.arguments(probe)], env)
         with RomacsMcp([str(self.program), *self.arguments(probe)], env=env) as client:
             self.viewport = self.measure(client, base_url)
+        if self.viewport != list(VIEWPORT):
+            raise RuntimeError(f'{self.name}: viewport {self.viewport}, not {list(VIEWPORT)}')
         lock = prefix / 'package-lock.json'
-        self.version = {'package': self.package, 'version': installed, 'chromium': chromium_version(),
+        self.version = {'package': self.package, 'version': installed, 'chromium': chromium_version(env),
                         'lockfile_sha256': hashlib.sha256(lock.read_bytes()).hexdigest() if lock.exists() else None,
                         'packages': installed_packages(prefix)}
 
@@ -206,8 +209,10 @@ class DevTools(NpmArm):
         return pair(client.tool('evaluate_script', {'function': VIEWPORT_JS, 'pageId': int(page[0]) if page else 1})[1])
 
 
-def chromium_version():
-    return subprocess.run([CHROMIUM, '--version'], capture_output=True, text=True).stdout.strip()
+def chromium_version(env):
+    """The system Chromium's version, asked in ENV (a private TMPDIR: the
+    question alone leaves directories in the temporary one)."""
+    return subprocess.run([CHROMIUM, '--version'], capture_output=True, text=True, env=env).stdout.strip()
 
 
 class Romacs(Arm):
@@ -259,6 +264,8 @@ class Romacs(Arm):
         page = client.call('browser_open', url=base_url + '/')['page']
         kept = client.call('browser_eval', page=page, expression="localStorage.getItem('agentbench')")
         self.viewport = client.call('browser_eval', page=page, expression='[innerWidth, innerHeight]').get('value')
+        if self.viewport != list(VIEWPORT):
+            raise RuntimeError(f'romacs: viewport {self.viewport}, not {list(VIEWPORT)}')
         self.cef = self.instance.eval('(plist-get (romacs-browser-status) :cef-version)').strip('"')
         self.end()
         if kept.get('value') is not None:
