@@ -874,5 +874,39 @@ reader; the report."
     (should (= (plist-get diff :others) 2))
     (should (romacs-live-forms-macro-change-p (list :changed '((macro d)))))))
 
+(ert-deftest romacs-live-explicit-files-source-loads-multiple-files ()
+  ;; Explicit `:kind files' must keep all files readable after ordering,
+  ;; deduplicate repeated entries, and resolve repo-relative MCP paths.
+  (romacs-live-tests--with fx
+      `(("lisp/rlt-mf-a.el" . ,(romacs-live-tests--file "rlt-mf-a" "(defun rlt-mf-a () 1)"))
+        ("lisp/rlt-mf-b.el" . ,(romacs-live-tests--file "rlt-mf-b" "(require 'rlt-mf-a)" "(defun rlt-mf-b () (+ (rlt-mf-a) 10))")))
+    (require 'rlt-mf-b)
+    (should (= (funcall 'rlt-mf-b) 11))
+    (romacs-live-tests--edit fx "lisp/rlt-mf-a.el" (romacs-live-tests--file "rlt-mf-a" "(defun rlt-mf-a () 2)"))
+    (romacs-live-tests--edit fx "lisp/rlt-mf-b.el" (romacs-live-tests--file "rlt-mf-b" "(require 'rlt-mf-a)" "(defun rlt-mf-b () (+ (rlt-mf-a) 20))"))
+    (let* ((src (plist-get fx :src))
+           (fa (expand-file-name "lisp/rlt-mf-a.el" src))
+           (fb (expand-file-name "lisp/rlt-mf-b.el" src))
+           (report nil))
+      (romacs-live-start (list :kind 'files :files (list fb fa fb))
+                         (lambda (r) (setq report r)))
+      (while (null report) (accept-process-output nil 0.01))
+      (should-not (plist-get report :refusals))
+      (should (= (length (plist-get report :rows)) 2))
+      (should (= (funcall 'rlt-mf-a) 2))
+      (should (= (funcall 'rlt-mf-b) 22)))))
+
+(ert-deftest romacs-live-mcp-files-resolves-relative-to-repository ()
+  (let* ((captured nil)
+         (args (make-hash-table :test #'equal)))
+    (puthash "files" ["lisp/a.el" "/tmp/abs.el"] args)
+    (puthash "repository" "/tmp/repo" args)
+    (cl-letf (((symbol-function 'romacs-mcp--instance) #'ignore)
+              ((symbol-function 'romacs-mcp-defer) #'ignore)
+              ((symbol-function 'romacs-live-start)
+               (lambda (source &rest _) (setq captured source))))
+      (romacs-live-mcp-update args)
+      (should (equal captured '(:kind files :files ("/tmp/repo/lisp/a.el" "/tmp/abs.el")))))))
+
 (provide 'romacs-live-tests)
 ;;; romacs-live-tests.el ends here
