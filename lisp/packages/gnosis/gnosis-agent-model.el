@@ -7,8 +7,11 @@
 ;;; Commentary:
 ;; Optional companion to `gnosis-agent-content' for 3D model scenes.
 ;; Agents list managed scenes, read a scene's targets, show a scene to
-;; the learner in a native viewer and observe where the learner clicked,
+;; the learner in a native viewer beside their work, re-aim it (camera,
+;; highlights, labels, dissection) and observe where the learner clicked,
 ;; and propose permanent Find or Name themata on existing targets.
+;; Showing and aiming a viewer is display only, so it may run during a
+;; native review session; grading stays with the review itself.
 ;; A click is an observation of where the learner pointed, never a
 ;; submitted answer.  A preview writes
 ;; nothing; saving takes the exact preview back and recomputes it in the
@@ -98,8 +101,12 @@ are read for labels only; describe a scene to validate it."
           :ready (if (plist-get observation :ready) t :false)
           :status (plist-get observation :status)
           :view (vconcat (plist-get observation :view))
+          :target (vconcat (plist-get observation :target))
           :labels (if (plist-get observation :labels) t :false)
           :highlight (vconcat (plist-get observation :highlight))
+          :layers (vconcat (mapcar (lambda (layer) (list :target (car layer) :color (cdr layer)))
+                                   (plist-get observation :layers)))
+          :display (gnosis-agent-model--display-record (plist-get observation :display))
           :picks (plist-get observation :picks)
           :pick (and pick
                      (list :serial (plist-get pick :serial)
@@ -109,21 +116,87 @@ are read for labels only; describe a scene to validate it."
                            :targets (vconcat (plist-get pick :targets))
                            :kind "observation")))))
 
+(defun gnosis-agent-model--display-record (dissection)
+  "Return viewer DISSECTION as API data."
+  (list :hidden (vconcat (plist-get dissection :hidden))
+        :ghost (vconcat (plist-get dissection :ghost))
+        :colors (vconcat (mapcar (lambda (pair) (list :id (car pair) :color (cdr pair)))
+                                 (plist-get dissection :colors)))))
+
+(defun gnosis-agent-model--colors (value what key)
+  "Return VALUE, a vector of (KEY ID :color COLOR) plists, as an alist.
+WHAT names VALUE in errors."
+  (unless (and (vectorp value)
+               (seq-every-p (lambda (item) (and (stringp (plist-get item key))
+                                                (stringp (plist-get item :color))))
+                            value))
+    (user-error "%s must be an array of {%s, color}" what (substring (symbol-name key) 1)))
+  (mapcar (lambda (item) (cons (plist-get item key) (plist-get item :color))) value))
+
+(defun gnosis-agent-model--dissection (display)
+  "Return API DISPLAY, (:hidden IDS :ghost IDS :colors COLORS), as Lisp data."
+  (unless (and (listp display) (cl-evenp (length display)))
+    (user-error "display must be an object of hidden, ghost and colors"))
+  (list :hidden (gnosis-agent-model--ids (plist-get display :hidden) "display hidden")
+        :ghost (gnosis-agent-model--ids (plist-get display :ghost) "display ghost")
+        :colors (gnosis-agent-model--colors (or (plist-get display :colors) [])
+                                            "display colors" :id)))
+
+(defun gnosis-agent-model--aim (aim)
+  "Return API AIM plist as `gnosis-model-explore-aim' arguments."
+  (let ((unknown (cl-loop for key in aim by #'cddr
+                          unless (memq key '(:view :labels :highlight :layers :display)) collect key)))
+    (when (or unknown (cl-oddp (length aim)))
+      (user-error "Unknown aim fields: %S" unknown)))
+  (append
+   (and (plist-member aim :view) (list :view (append (plist-get aim :view) nil)))
+   (and (plist-member aim :labels) (list :labels (not (memq (plist-get aim :labels) '(nil :false)))))
+   (and (plist-member aim :highlight)
+        (list :highlight (gnosis-agent-model--ids (plist-get aim :highlight) "highlight")))
+   (and (plist-member aim :layers)
+        (list :layers (gnosis-agent-model--colors (or (plist-get aim :layers) []) "layers" :target)))
+   (and (plist-member aim :display)
+        (list :display (gnosis-agent-model--dissection (plist-get aim :display))))))
+
 (cl-defun gnosis-agent-model-show (resource &key view (labels t) highlight)
   "Show scene RESOURCE to the learner in a native viewer; return its state.
 VIEW is [YAW PITCH ZOOM]; LABELS :false hides picked names (an unaided
 probe); HIGHLIGHT is a vector of target IDs painted as cues.  The viewer
-replaces nothing else; close it with `gnosis-agent-model-close'."
+opens beside the selected window without taking focus, also during a
+review session, and replaces nothing else; re-aim it with
+`gnosis-agent-model-aim' and close it with `gnosis-agent-model-close'."
   (gnosis-agent-model--resource resource)
-  (when gnosis-review--running
-    (user-error "Native encounter active; show the model after it"))
   (let ((reason (plist-get (gnosis-agent-model--status) :reason)))
     (when reason (user-error "Native model renderer unavailable: %s" reason)))
   (gnosis-agent-model--observation
    (gnosis-model-explore-observe
     (gnosis-model-explore-open resource :view (and view (append view nil))
                                :labels (not (memq labels '(nil :false)))
-                               :highlight (gnosis-agent-model--ids highlight "highlight")))))
+                               :highlight (gnosis-agent-model--ids highlight "highlight")
+                               :beside t))))
+
+(defun gnosis-agent-model-aim (viewer &rest aim)
+  "Re-aim open VIEWER in place and return what it shows.
+AIM is a plist; keys left out keep their state:
+  :view       [YAW PITCH ZOOM], looked at from the scene's centre;
+  :highlight  target IDs painted as cues;
+  :layers     [(:target ID :color COLOR) ...], targets in their own
+              colours (with :highlight, these replace the cues);
+  :labels     t, or :false to hide picked names;
+  :display    the dissection, as `gnosis-agent-model-display' takes it.
+Nothing changes unless every key is valid.  Display only: no answer is
+submitted or graded, so a review session may be running."
+  (gnosis-agent-model--observation
+   (apply #'gnosis-model-explore-aim viewer (gnosis-agent-model--aim aim))))
+
+(defun gnosis-agent-model-display (viewer display)
+  "Set how VIEWER draws its structures to DISPLAY; return what it shows.
+DISPLAY is (:hidden IDS :ghost IDS :colors [(:id ID :color COLOR) ...]),
+each ID a target or mesh ID: hidden structures are not drawn, ghosts
+are translucent and clicks pass through them, and coloured ones replace
+the bone colour.  Unnamed structures are drawn solid.  The learner can
+undo it in the viewer."
+  (gnosis-agent-model-aim viewer :display display))
 
 (defun gnosis-agent-model-observe (viewer)
   "Return what VIEWER shows: renderer state, camera and the learner's

@@ -3,7 +3,9 @@
 //! a `(surface :id ...)` display spec lays out as a surface glyph only while
 //! its surface lives, and the renderer's events reach Lisp as the special
 //! event `(romacs-model ID TYPE PLIST)`, between commands and inside a read.
-use romacs_display_protocol::model::{ModelChange, ModelEvent, ModelHit, ModelTarget, ModelView};
+use romacs_display_protocol::model::{
+    ModelChange, ModelEvent, ModelHit, ModelMeshDisplay, ModelMeshMode, ModelTarget, ModelView,
+};
 use romacs_vm::{CommandEvent, HostEvent, HostFrame, HostInput, Vm};
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -68,7 +70,7 @@ fn create_and_requests_send_the_protocol_values() {
         assert_eq!(*id, 1);
         assert_eq!(model.meshes.len(), 2);
         assert_eq!(model.meshes[1].path, std::path::PathBuf::from("/m/b.obj"));
-        assert_eq!(model.view, ModelView { yaw: 10.0, pitch: -20.0, zoom: 1.5 });
+        assert_eq!(model.view, ModelView::new(10.0, -20.0, 1.5));
         assert_eq!(model.background.map(f32::to_bits), [0.0f32, 0.5, 1.0, 1.0].map(f32::to_bits));
         assert_eq!(model.size, (64, 48));
     }
@@ -79,7 +81,7 @@ fn create_and_requests_send_the_protocol_values() {
     eval(&mut vm, "(romacs-model--resize 1 5 128 128)");
     eval(&mut vm, "(romacs-model--freeze 1 6)");
     let updates = &log.borrow().updates;
-    assert_eq!(updates[0], (1, 1, ModelChange::View(ModelView { yaw: 30.0, pitch: 0.0, zoom: 2.0 })));
+    assert_eq!(updates[0], (1, 1, ModelChange::View(ModelView::new(30.0, 0.0, 2.0))));
     assert_eq!(updates[1].2, ModelChange::Highlight {
         target: Some(ModelTarget::Point { mesh: 1, face: 3, barycentric: [0.2, 0.3, 0.5], tolerance: 0.1 }),
         selected: None,
@@ -97,7 +99,7 @@ fn bad_arguments_and_freed_models_are_refused_and_send_nothing() {
     for (form, error) in [
         (r#"(romacs-model--create '(("rel.obj" nil)) '(0 0 1) '(0 0 0) 64 64)"#, "absolute"),
         (r#"(romacs-model--create '(("/a.obj" "XYZ")) '(0 0 1) '(0 0 0) 64 64)"#, "64 lowercase hex"),
-        (r#"(romacs-model--create '(("/a.obj" nil)) '(0 0 9) '(0 0 0) 64 64)"#, "zoom 0.25..4"),
+        (r#"(romacs-model--create '(("/a.obj" nil)) '(0 0 65) '(0 0 0) 64 64)"#, "zoom 0.1..64"),
         (r#"(romacs-model--create '(("/a.obj" nil)) '(0 0 1) '(0 0 0) 8 64)"#, "32..2048"),
         (r"(romacs-model--create nil '(0 0 1) '(0 0 0) 64 64)", "1..255 meshes"),
         // Fixed arities and limits refuse before converting anything, a
@@ -115,6 +117,12 @@ fn bad_arguments_and_freed_models_are_refused_and_send_nothing() {
         ("(romacs-model--set-highlight 1 1 '(:mesh 2 :kind object) nil)", "mesh index out of range"),
         ("(romacs-model--set-highlight 1 1 '(:mesh 0 :kind point :face 0 :barycentric [1 1 1] :tolerance 1) nil)", "summing to 1"),
         ("(romacs-model--set-view 9 1 0 0 1)", "Model is destroyed"),
+        ("(romacs-model--set-view 1 1 0 0 1 '(3 0 0))", "target needs coordinates within 2"),
+        ("(romacs-model--set-view 1 1 0 0 1 '(0 0))", "target must be (X Y Z)"),
+        ("(romacs-model--set-display 1 1 '((2 visible t)))", "mesh index out of range"),
+        ("(romacs-model--set-display 1 1 '((0 glass t)))", "Unknown model mesh mode glass"),
+        ("(romacs-model--set-display 1 1 '((0 ghost nil 2 0 0)))", "four components in 0..1"),
+        ("(romacs-model--set-display 1 1 '((0 ghost nil 1 0)))", "three or four components"),
         // Its length is checked before any weight is read: the symbols
         // after the first three would otherwise fail as weights.
         ("(romacs-model--set-highlight 1 1 (list :mesh 0 :kind 'point :face 0 :barycentric (vconcat [1 0 0] (make-vector 100000 'x)) :tolerance 1) nil)",
@@ -193,7 +201,7 @@ const BINDING: &str = r#"(progn (setq seen nil) (current-global-map)
 fn pick() -> ModelEvent {
     ModelEvent::Pick {
         hit: Some(ModelHit { mesh: 1, face: 7, barycentric: [0.25, 0.25, 0.5], point: [1.0, -2.0, 0.5] }),
-        view: ModelView { yaw: 0.0, pitch: 90.0, zoom: 1.0 },
+        view: ModelView::new(0.0, 90.0, 1.0),
         rev: 3,
         req: 2,
     }
@@ -246,4 +254,40 @@ fn a_read_answers_an_event_as_its_special_event() {
     ])))));
     assert_eq!(eval(&mut vm, "(list (romacs--read-host-event) (romacs--read-host-event))"),
                "((romacs-model 2 ready (:triangles (12 4))) 120)");
+}
+
+/// Panning and per-mesh display reach the display as protocol values: a
+/// target beside the view, and a display per mesh index, default-filled
+/// below the highest index named.
+#[test]
+fn targets_and_mesh_displays_send_the_protocol_values() {
+    let (mut vm, log) = session(true);
+    assert_eq!(eval(&mut vm, CREATE), "1");
+    eval(&mut vm, "(romacs-model--set-view 1 1 30 0 20 '(0.5 -0.25 1))");
+    eval(&mut vm, "(romacs-model--set-view 1 2 30 0 20 nil)");
+    eval(&mut vm, "(romacs-model--set-display 1 3 '((1 ghost nil) (1 hidden t 1 0 0)))");
+    eval(&mut vm, "(romacs-model--set-display 1 4 '((0 ghost t 0 1 0 0.5)))");
+    eval(&mut vm, "(romacs-model--set-display 1 5 nil)");
+    let updates = &log.borrow().updates;
+    let panned = ModelView { target: [0.5, -0.25, 1.0], ..ModelView::new(30.0, 0.0, 20.0) };
+    assert_eq!(updates[0].2, ModelChange::View(panned));
+    assert_eq!(updates[1].2, ModelChange::View(ModelView::new(30.0, 0.0, 20.0)));
+    let hidden = ModelMeshDisplay::new(ModelMeshMode::Hidden, true, Some([1.0, 0.0, 0.0]), None);
+    assert_eq!(updates[2].2, ModelChange::Display(vec![ModelMeshDisplay::default(), hidden]), "the later entry wins");
+    let ghost = ModelMeshDisplay::new(ModelMeshMode::Ghost, true, Some([0.0, 1.0, 0.0]), Some(0.5));
+    assert_eq!(updates[3].2, ModelChange::Display(vec![ghost]));
+    assert_eq!(updates[4].2, ModelChange::Display(vec![]));
+}
+
+/// A view event names its target only when the camera looks off centre.
+#[test]
+fn view_events_carry_a_target_only_off_centre() {
+    let (mut vm, _) = session(true);
+    eval(&mut vm, BINDING);
+    let view = |target| ModelEvent::View { view: ModelView { target, ..ModelView::new(0.0, 0.0, 2.0) }, rev: 1 };
+    vm.run_model_event(4, &view([0.0; 3])).unwrap();
+    vm.run_model_event(4, &view([0.5, 0.0, -0.25])).unwrap();
+    assert_eq!(eval(&mut vm, "(reverse seen)"),
+               "((romacs-model 4 view (:view (0.0 0.0 2.0) :rev 1)) \
+(romacs-model 4 view (:view (0.0 0.0 2.0) :target (0.5 0.0 -0.25) :rev 1)))");
 }

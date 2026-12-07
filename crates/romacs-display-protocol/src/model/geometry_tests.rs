@@ -315,3 +315,47 @@ fn camera_visibility_and_scene_validation_abort_promptly_inside_camera_scan() {
     assert_eq!(err, SceneValidationError::Cancelled);
     assert_eq!(polls.load(Ordering::Relaxed), 13);
 }
+
+/// A version 2 scene names every mesh: each mesh without an authored
+/// whole-object target gains its object as a fallback target (cameras
+/// find it), unless an authored target already holds that id.
+#[test]
+fn v2_scenes_project_fallback_object_targets_for_untargeted_meshes() {
+    let json = br#"{
+        "version": 2,
+        "objects": [
+            {"id": "skull", "label": "Skull", "path": "skull.obj"},
+            {"id": "jaw", "label": "Mandible", "path": "jaw.obj"},
+            {"id": "hyoid", "label": "Hyoid", "path": "hyoid.obj"}
+        ],
+        "targets": [
+            {"id": "tip", "label": "Tip", "mesh": "skull", "kind": "point", "face": 0, "barycentric": [0.2, 0.4, 0.4], "tolerance": 1},
+            {"id": "hyoid", "label": "Angle", "mesh": "jaw", "kind": "region", "faces": [1]}
+        ],
+        "initial_view": [0, 0, 1],
+        "license": "CC0",
+        "source": "Unit test"
+    }"#;
+    let quad = mesh("v 0 0 0\nv 10 0 0\nv 10 10 0\nv 0 10 0\nf -4 -3 -2 -1\n");
+    let views_of = |target_id| {
+        validate_scene_geometry(
+            parse_manifest(json, None, None).unwrap(),
+            &[&quad, &quad, &quad],
+            Some(CameraRequest {
+                target_id,
+                view: [0.0, 0.0, 1.0],
+                bounds: [25.0, 15.0, 0.1],
+            }),
+        )
+    };
+    // The point-only skull and the region-only jaw are whole targets too.
+    assert!(!views_of("skull").unwrap().views.is_empty());
+    assert!(!views_of("jaw").unwrap().views.is_empty());
+    // The hyoid mesh's id belongs to an authored target: no fallback
+    // replaces it, and its views are the authored region's.
+    assert!(views_of("hyoid").is_ok());
+    assert_eq!(
+        views_of("nothing").err().as_deref(),
+        Some("Model target is absent from its pinned scene")
+    );
+}

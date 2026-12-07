@@ -16,18 +16,19 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use romacs_display_protocol::model::{
-    MODEL_MAX_HIGHLIGHT_LAYERS, ModelChange, ModelEvent, ModelHighlightLayer, ModelHit,
-    ModelMeshSpec, ModelTarget, ModelView,
+    MODEL_MAX_HIGHLIGHT_LAYERS, MODEL_MAX_MESHES, ModelChange, ModelEvent, ModelHighlightLayer,
+    ModelMeshDisplay, ModelMeshSpec, ModelTarget, ModelView,
 };
+use romacs_display_protocol::TransportModifierBit;
 
-use super::gpu::{
-    GpuHighlight, GpuLayer, GpuPaint, GpuPoint, ModelDraw, PickPoll, PickRequest, RawPick,
-};
+use super::gpu::{ModelDraw, PickPoll, PickRequest};
 use super::loader::{LoadRequest, LoadResult, ModelLoader};
 use super::readiness::{Readiness, WindowKey};
+pub(crate) use super::resolve::{gpu_highlight, gpu_layers, resolve_pick};
+use super::resolve::target_error;
 use super::scene::ModelScene;
 
-/// Pointer travel (logical px) before a press becomes an orbit.
+/// Pointer travel (logical px) before a press becomes a drag.
 pub(crate) const ORBIT_THRESHOLD: f64 = 4.0;
 /// Quiet time after the last wheel input of a burst before its `View` is
 /// reported.
@@ -102,6 +103,8 @@ struct Entry {
     layers: Vec<ModelHighlightLayer>,
     /// A highlight request made while loading, validated at upload.
     unvalidated_highlight: Option<u64>,
+    /// Each mesh's display, by mesh index; missing ones are the default.
+    display: Vec<ModelMeshDisplay>,
     background: [f32; 4],
     logical: (u32, u32),
     size_px: (u32, u32),
@@ -117,6 +120,27 @@ struct Entry {
     wheel_deadline: Option<Instant>,
 }
 
+/// What a drag on a model glyph does to its camera.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelDrag {
+    /// Turn the model (an unmodified press).
+    Orbit,
+    /// Move the camera target in the screen plane (a Shift press).
+    Pan,
+}
+
+impl ModelDrag {
+    /// The drag a press with transport modifier `bits` starts, if any.
+    #[must_use]
+    pub fn for_modifiers(bits: u32) -> Option<Self> {
+        match bits {
+            0 => Some(Self::Orbit),
+            bits if bits == TransportModifierBit::Shift.mask() => Some(Self::Pan),
+            _ => None,
+        }
+    }
+}
+
 /// A left-button press on a model glyph, until release.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Capture {
@@ -124,6 +148,8 @@ struct Capture {
     window: WindowKey,
     start: (f64, f64),
     last: (f64, f64),
+    drag: ModelDrag,
+    /// Past the threshold: the press drags and will not pick.
     orbiting: bool,
 }
 
@@ -260,6 +286,7 @@ impl ModelStore {
                 selected: None,
                 layers: Vec::new(),
                 unvalidated_highlight: None,
+                display: Vec::new(),
                 background,
                 logical,
                 size_px: (0, 0),
@@ -522,146 +549,33 @@ impl ModelStore {
             self.evaluate(id);
             return;
         }
-        let ready = entry.status == ModelStatus::Ready;
         match change {
-            ModelChange::View(view) => match view.validated() {
-                Ok(view) => {
-                    entry.view = view;
-                    if ready {
-                        entry.dirty = true;
-                        entry.readiness.bump();
-                    }
-                }
-                Err(error) => self.emit(
-                    id,
-                    ModelEvent::Error {
-                        req: Some(req),
-                        error,
-                    },
-                ),
-            },
+            ModelChange::View(view) => self.update_view(id, req, view),
             ModelChange::Highlight { target, selected } => {
-                let (target, selected) = match target.map(ModelTarget::validated).transpose() {
-                    Ok(target) => (target, selected),
+                let highlight = match target.map(ModelTarget::validated).transpose() {
+                    Ok(target) => (target, selected, Vec::new()),
                     Err(error) => {
                         // Malformed beyond topology: the same applied
                         // fallback as an out-of-range face (no highlight),
                         // reported by one `Error` for the request.
-                        self.emit(
-                            id,
-                            ModelEvent::Error {
-                                req: Some(req),
-                                error,
-                            },
-                        );
-                        (None, None)
+                        self.reject(id, req, error);
+                        (None, None, Vec::new())
                     }
                 };
-                let entry = self.entries.get_mut(&id).expect("live");
-                let changed = entry.target != target
-                    || entry.selected != selected
-                    || !entry.layers.is_empty();
-                entry.target = target;
-                entry.selected = selected;
-                entry.layers.clear();
-                if ready {
-                    if changed {
-                        entry.dirty = true;
-                        entry.readiness.bump();
-                    }
-                    self.validate_highlight(id, Some(req));
-                } else {
-                    entry.unvalidated_highlight = Some(req);
-                }
+                self.apply_highlight(id, req, highlight);
             }
             ModelChange::HighlightLayers(layers) => {
-                let layers = if layers.len() > MODEL_MAX_HIGHLIGHT_LAYERS {
-                    Err(format!(
-                        "at most {MODEL_MAX_HIGHLIGHT_LAYERS} highlight layers, got {}",
-                        layers.len()
-                    ))
-                } else {
-                    layers
-                        .into_iter()
-                        .map(ModelHighlightLayer::validated)
-                        .collect::<Result<Vec<_>, _>>()
-                };
-                let layers = layers.unwrap_or_else(|error| {
-                    // The same applied fallback as a malformed target:
-                    // no highlight, one `Error` for the request.
-                    self.emit(
-                        id,
-                        ModelEvent::Error {
-                            req: Some(req),
-                            error,
-                        },
-                    );
+                let layers = validated_layers(layers).unwrap_or_else(|error| {
+                    // The same applied fallback as a malformed target: no
+                    // highlight, one `Error` for the request.
+                    self.reject(id, req, error);
                     Vec::new()
                 });
-                let entry = self.entries.get_mut(&id).expect("live");
-                let changed =
-                    entry.target.is_some() || entry.selected.is_some() || entry.layers != layers;
-                entry.target = None;
-                entry.selected = None;
-                entry.layers = layers;
-                if ready {
-                    if changed {
-                        entry.dirty = true;
-                        entry.readiness.bump();
-                    }
-                    self.validate_highlight(id, Some(req));
-                } else {
-                    entry.unvalidated_highlight = Some(req);
-                }
+                self.apply_highlight(id, req, (None, None, layers));
             }
-            ModelChange::Resize { width, height } => {
-                let logical = (width, height);
-                let range = romacs_display_protocol::model::MODEL_EDGE_RANGE;
-                if !range.contains(&width) || !range.contains(&height) {
-                    self.emit(
-                        id,
-                        ModelEvent::Error {
-                            req: Some(req),
-                            error: format!("model size {width}x{height} outside 32..2048"),
-                        },
-                    );
-                } else if ready && entry.uploaded {
-                    match host.map(|h| h.model_resize(id, logical, self.scale)) {
-                        Some(Ok(size_px)) => {
-                            let entry = self.entries.get_mut(&id).expect("live");
-                            entry.logical = logical;
-                            entry.size_px = size_px;
-                            entry.dirty = true;
-                            entry.readiness.bump();
-                        }
-                        // A refused resize keeps the old texture.
-                        Some(Err(error)) => self.emit(
-                            id,
-                            ModelEvent::Error {
-                                req: Some(req),
-                                error,
-                            },
-                        ),
-                        None => self.entries.get_mut(&id).expect("live").logical = logical,
-                    }
-                } else {
-                    entry.logical = logical;
-                }
-            }
-            ModelChange::Freeze => {
-                entry.frozen = true;
-                entry.queued_pick = None;
-                entry.wheel_deadline = None;
-                if self.capture.is_some_and(|c| c.id == id) {
-                    self.end_capture(id);
-                }
-                let entry = self.entries.get_mut(&id).expect("live");
-                if entry.readiness.interacting() {
-                    let (view, rev) = (entry.view, entry.readiness.rev());
-                    entry.readiness.set_interacting(false);
-                    self.emit(id, ModelEvent::View { view, rev });
-                }
-            }
+            ModelChange::Display(display) => self.update_display(id, req, display),
+            ModelChange::Resize { width, height } => self.update_resize(id, req, (width, height), host),
+            ModelChange::Freeze => self.update_freeze(id),
         }
         self.entries
             .get_mut(&id)
@@ -669,6 +583,112 @@ impl ModelStore {
             .readiness
             .settle(req);
         self.evaluate(id);
+    }
+
+    /// Settle request `req` of `id` with an `Error`.
+    fn reject(&mut self, id: u32, req: u64, error: String) {
+        self.emit(id, ModelEvent::Error { req: Some(req), error });
+    }
+
+    /// `id` changed what it shows: draw it again once it is ready.
+    fn changed(&mut self, id: u32) {
+        if let Some(entry) = self.entries.get_mut(&id)
+            && entry.status == ModelStatus::Ready
+        {
+            entry.dirty = true;
+            entry.readiness.bump();
+        }
+    }
+
+    fn update_view(&mut self, id: u32, req: u64, view: ModelView) {
+        match (view.validated(), self.entries.get_mut(&id)) {
+            (Ok(view), Some(entry)) => {
+                entry.view = view;
+                self.changed(id);
+            }
+            (Ok(_), None) => {}
+            (Err(error), _) => self.reject(id, req, error),
+        }
+    }
+
+    /// Replace the highlight by `(target, selected, layers)`, checked
+    /// against the topology now when loaded, else at upload.
+    fn apply_highlight(&mut self, id: u32, req: u64, highlight: Highlight) {
+        let (target, selected, layers) = highlight;
+        let Some(entry) = self.entries.get_mut(&id) else {
+            return;
+        };
+        let changed = entry.target != target || entry.selected != selected || entry.layers != layers;
+        entry.target = target;
+        entry.selected = selected;
+        entry.layers = layers;
+        if entry.status != ModelStatus::Ready {
+            entry.unvalidated_highlight = Some(req);
+            return;
+        }
+        if changed {
+            self.changed(id);
+        }
+        self.validate_highlight(id, Some(req));
+    }
+
+    /// Replace every mesh's display; a malformed request changes nothing.
+    fn update_display(&mut self, id: u32, req: u64, display: Vec<ModelMeshDisplay>) {
+        let display = if display.len() > MODEL_MAX_MESHES {
+            Err(format!("at most {MODEL_MAX_MESHES} mesh displays, got {}", display.len()))
+        } else {
+            display.into_iter().map(ModelMeshDisplay::validated).collect()
+        };
+        match (display, self.entries.get_mut(&id)) {
+            (Ok(display), Some(entry)) if entry.display != display => {
+                entry.display = display;
+                self.changed(id);
+            }
+            (Ok(_), _) => {}
+            (Err(error), _) => self.reject(id, req, error),
+        }
+    }
+
+    fn update_resize(&mut self, id: u32, req: u64, logical: (u32, u32), host: Option<&mut dyn ModelGpuHost>) {
+        let range = romacs_display_protocol::model::MODEL_EDGE_RANGE;
+        if !range.contains(&logical.0) || !range.contains(&logical.1) {
+            let (width, height) = logical;
+            return self.reject(id, req, format!("model size {width}x{height} outside 32..2048"));
+        }
+        let scale = self.scale;
+        let Some(entry) = self.entries.get_mut(&id) else {
+            return;
+        };
+        let live = entry.status == ModelStatus::Ready && entry.uploaded;
+        match host.filter(|_| live).map(|h| h.model_resize(id, logical, scale)) {
+            Some(Ok(size_px)) => {
+                entry.logical = logical;
+                entry.size_px = size_px;
+                self.changed(id);
+            }
+            // A refused resize keeps the old texture.
+            Some(Err(error)) => self.reject(id, req, error),
+            None => entry.logical = logical,
+        }
+    }
+
+    fn update_freeze(&mut self, id: u32) {
+        if let Some(entry) = self.entries.get_mut(&id) {
+            entry.frozen = true;
+            entry.queued_pick = None;
+            entry.wheel_deadline = None;
+        }
+        if self.capture.is_some_and(|c| c.id == id) {
+            self.end_capture(id);
+        }
+        let Some(entry) = self.entries.get_mut(&id) else {
+            return;
+        };
+        if entry.readiness.interacting() {
+            let (view, rev) = (entry.view, entry.readiness.rev());
+            entry.readiness.set_interacting(false);
+            self.emit(id, ModelEvent::View { view, rev });
+        }
     }
 
     // ------------------------------------------------------------------
@@ -701,6 +721,7 @@ impl ModelStore {
                 } else {
                     gpu_layers(&scene, &entry.layers)
                 },
+                display: entry.display.clone(),
             };
             match host.model_render(id, &draw) {
                 Ok(()) => {
@@ -806,9 +827,15 @@ impl ModelStore {
     }
 
     /// An unmodified left press on `hit` in `window` at frame position
-    /// `pos`: starts a capture. Answers whether it did (the press still
-    /// reaches Lisp either way).
+    /// `pos`: starts an orbit capture (see [`Self::press_as`]).
     pub fn press(&mut self, window: WindowKey, hit: GlyphHit, pos: (f64, f64)) -> bool {
+        self.press_as(window, hit, pos, ModelDrag::Orbit)
+    }
+
+    /// A left press on `hit` in `window` at frame position `pos` whose drag
+    /// does `drag`: starts a capture. Answers whether it did (the press
+    /// still reaches Lisp either way).
+    pub fn press_as(&mut self, window: WindowKey, hit: GlyphHit, pos: (f64, f64), drag: ModelDrag) -> bool {
         if !self.is_interactive(hit.id) {
             return false;
         }
@@ -820,6 +847,7 @@ impl ModelStore {
             window,
             start: pos,
             last: pos,
+            drag,
             orbiting: false,
         });
         true
@@ -850,7 +878,13 @@ impl ModelStore {
             self.capture = None;
             return true;
         };
-        entry.view = entry.view.orbited(dx, dy);
+        entry.view = match capture.drag {
+            ModelDrag::Orbit => entry.view.orbited(dx, dy),
+            ModelDrag::Pan => {
+                let short = entry.logical.0.min(entry.logical.1);
+                entry.view.panned(dx, dy, f64::from(short))
+            }
+        };
         entry.dirty = true;
         entry.readiness.set_interacting(true);
         entry.readiness.bump();
@@ -1098,112 +1132,18 @@ impl ModelStore {
     }
 }
 
-/// Map a GPU pick to the Lisp-facing hit: per-mesh face and the point in
-/// original coordinates.
-pub(crate) fn resolve_pick(scene: &ModelScene, raw: RawPick) -> Option<ModelHit> {
-    let (global, barycentric) = raw.hit?;
-    let (mesh, face) = scene.locate(global)?;
-    let point = scene.point_on(mesh, face, barycentric)?;
-    Some(ModelHit {
-        mesh,
-        face,
-        barycentric,
-        point,
-    })
-}
+/// A highlight: target, selection and coloured layers.
+type Highlight = (Option<ModelTarget>, Option<u16>, Vec<ModelHighlightLayer>);
 
-/// Why `target` does not fit `scene`'s topology, if it does not.
-fn target_error(scene: &ModelScene, target: &ModelTarget) -> Option<String> {
-    let mesh = target.mesh();
-    let Some(m) = scene.meshes().get(mesh as usize) else {
-        return Some(format!("highlight mesh {mesh} out of range"));
-    };
-    let faces = m.triangles.len() as u64;
-    match target {
-        ModelTarget::Object { .. } => None,
-        ModelTarget::Point { face, .. } => {
-            (u64::from(*face) >= faces).then(|| format!("highlight face {face} out of range"))
-        }
-        ModelTarget::Region { faces: list, .. } => list
-            .iter()
-            .find(|f| u64::from(**f) >= faces)
-            .map(|f| format!("highlight face {f} out of range")),
+/// `layers` checked: at most [`MODEL_MAX_HIGHLIGHT_LAYERS`], each valid.
+fn validated_layers(layers: Vec<ModelHighlightLayer>) -> Result<Vec<ModelHighlightLayer>, String> {
+    if layers.len() > MODEL_MAX_HIGHLIGHT_LAYERS {
+        return Err(format!(
+            "at most {MODEL_MAX_HIGHLIGHT_LAYERS} highlight layers, got {}",
+            layers.len()
+        ));
     }
-}
-
-/// Resolve a (validated) highlight into what the GPU paints. A target
-/// suppresses the selection entirely (canvas-3d `render.py:155`).
-pub(crate) fn gpu_highlight(
-    scene: &ModelScene,
-    target: Option<&ModelTarget>,
-    selected: Option<u16>,
-) -> GpuHighlight {
-    let mut out = GpuHighlight::default();
-    match target {
-        None => out.mesh = selected,
-        Some(ModelTarget::Object { mesh }) => out.mesh = Some(*mesh),
-        Some(ModelTarget::Point {
-            mesh,
-            face,
-            barycentric,
-            tolerance,
-        }) => {
-            if let Some(centre) = scene.point_on(*mesh, *face, *barycentric) {
-                out.point = Some(GpuPoint {
-                    mesh: *mesh,
-                    centre: scene.normalise(centre),
-                    radius: (tolerance / scene.radius()) as f32,
-                });
-            }
-        }
-        Some(ModelTarget::Region { mesh, faces }) => {
-            out.faces = Some(
-                faces
-                    .iter()
-                    .filter_map(|f| scene.global_face(*mesh, *f))
-                    .collect(),
-            );
-        }
-    }
-    out
-}
-
-/// Resolve (validated) coloured layers into what the GPU paints, in
-/// order: a later layer wins where layers overlap. A point whose face
-/// has no position paints nothing, as with a single target.
-pub(crate) fn gpu_layers(scene: &ModelScene, layers: &[ModelHighlightLayer]) -> GpuHighlight {
-    let layers = layers
-        .iter()
-        .filter_map(|layer| {
-            let paint = match &layer.target {
-                ModelTarget::Object { mesh } => GpuPaint::Mesh(*mesh),
-                ModelTarget::Point {
-                    mesh,
-                    face,
-                    barycentric,
-                    tolerance,
-                } => GpuPaint::Point(GpuPoint {
-                    mesh: *mesh,
-                    centre: scene.normalise(scene.point_on(*mesh, *face, *barycentric)?),
-                    radius: (tolerance / scene.radius()) as f32,
-                }),
-                ModelTarget::Region { mesh, faces } => GpuPaint::Faces(
-                    faces
-                        .iter()
-                        .filter_map(|f| scene.global_face(*mesh, *f))
-                        .collect(),
-                ),
-            };
-            Some(GpuLayer {
-                color: layer.color,
-                paint,
-            })
-        })
-        .collect();
-    GpuHighlight {
-        layers,
-        ..GpuHighlight::default()
-    }
+    layers.into_iter().map(ModelHighlightLayer::validated).collect()
 }
 
 #[cfg(test)]
