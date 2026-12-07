@@ -8,36 +8,41 @@ use std::sync::OnceLock;
 
 /// How many chroma halvings find the most chroma sRGB shows.
 const GAMUT_STEPS: u32 = 12;
-/// Cells along each axis of the lattice colours are interpolated in.
-const CELLS: u32 = 32;
-/// Points along each axis of the lattice: one more than its cells.
+/// Points along each axis of the lattice colours are interpolated in.
 const LATTICE: usize = 33;
+/// How much denser the lattice is near 0, where lightness turns fastest:
+/// point `i` sits near `255 * (i / 32) ^ SPACING`.
+const SPACING: f32 = 1.5;
 
 /// Inverts pixels: greys exactly, colours by trilinear interpolation in a
 /// lattice of exact inversions made once a process, so a page of
 /// continuous tone costs table lookups rather than colour science.
-pub(crate) struct Inverter {
-    grey: &'static [u8; 256],
-    lattice: &'static [[u8; 3]],
+pub(crate) struct Inverter(&'static Tables);
+
+struct Tables {
+    grey: [u8; 256],
+    /// Each byte's cell along an axis and how far into it, in 256ths.
+    place: [(usize, u32); 256],
+    /// The inversions of the lattice's points, r outermost, b innermost.
+    lattice: Vec<[u8; 3]>,
 }
 
 impl Inverter {
     pub(crate) fn new() -> Self {
-        static GREY: OnceLock<[u8; 256]> = OnceLock::new();
-        static COLOURS: OnceLock<Vec<[u8; 3]>> = OnceLock::new();
-        let grey = GREY.get_or_init(|| std::array::from_fn(|v| invert([u8::try_from(v).unwrap_or(u8::MAX); 3])[0]));
-        Self { grey, lattice: COLOURS.get_or_init(lattice) }
+        static TABLES: OnceLock<Tables> = OnceLock::new();
+        Self(TABLES.get_or_init(Tables::new))
     }
 
     /// `rgb` with its lightness inverted.
     pub(crate) fn pixel(&self, [r, g, b]: [u8; 3]) -> [u8; 3] {
+        let Tables { grey, place, lattice } = self.0;
         if r == g && g == b {
-            return [self.grey[usize::from(r)]; 3];
+            return [grey[usize::from(r)]; 3];
         }
-        let ((r, tr), (g, tg), (b, tb)) = (place(r), place(g), place(b));
+        let ((r, tr), (g, tg), (b, tb)) = (place[usize::from(r)], place[usize::from(g)], place[usize::from(b)]);
         let row = |i: usize, j: usize| {
             let at = ((r + i) * LATTICE + g + j) * LATTICE + b;
-            let point = |n: usize| self.lattice[n].map(|v| u32::from(v) << 8);
+            let point = |n: usize| lattice[n].map(|v| u32::from(v) << 8);
             mix(point(at), point(at + 1), tb)
         };
         let plane = |i| mix(row(i, 0), row(i, 1), tg);
@@ -45,25 +50,47 @@ impl Inverter {
     }
 }
 
+impl Tables {
+    fn new() -> Self {
+        let points = points();
+        Self {
+            grey: std::array::from_fn(|v| invert([u8::try_from(v).unwrap_or(u8::MAX); 3])[0]),
+            place: std::array::from_fn(|v| place(&points, u32::try_from(v).unwrap_or(u32::MAX))),
+            lattice: (0..LATTICE.pow(3))
+                .map(|n| invert([points[n / (LATTICE * LATTICE)], points[n / LATTICE % LATTICE], points[n % LATTICE]]))
+                .collect(),
+        }
+    }
+}
+
+/// The bytes the lattice's points sit at along each axis, from 0 to 255,
+/// each at least one above the last.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    reason = "small counts, and a share of 255 rounded"
+)]
+fn points() -> [u8; LATTICE] {
+    let mut points = [0_u8; LATTICE];
+    for i in 1..LATTICE {
+        let share = (i as f32 / (LATTICE - 1) as f32).powf(SPACING);
+        points[i] = ((255.0 * share).round() as u8).max(points[i - 1].saturating_add(1));
+    }
+    points
+}
+
+/// Where byte `v` falls among `points`: the cell below it and how far into
+/// the cell, in 256ths; the last point's cell is the one below it.
+fn place(points: &[u8; LATTICE], v: u32) -> (usize, u32) {
+    let cell = points[1..LATTICE - 1].iter().take_while(|&&p| u32::from(p) <= v).count();
+    let (low, high) = (u32::from(points[cell]), u32::from(points[cell + 1]));
+    (cell, (v - low) * 256 / (high - low))
+}
+
 /// `a` to `b` by `t` 256ths, each channel in 256ths of a byte level.
 fn mix(a: [u32; 3], b: [u32; 3], t: u32) -> [u32; 3] {
     std::array::from_fn(|c| (a[c] * (256 - t) + b[c] * t) >> 8)
-}
-
-/// Where byte `v` falls in the lattice: the cell below it and how far
-/// into the cell, in 256ths; the last point's cell is the one below it.
-fn place(v: u8) -> (usize, u32) {
-    let scaled = u32::from(v) * CELLS * 256 / 255;
-    let cell = (scaled >> 8).min(CELLS - 1);
-    (cell as usize, scaled - (cell << 8))
-}
-
-/// The inversions of the lattice's colours, r outermost, b innermost.
-fn lattice() -> Vec<[u8; 3]> {
-    let point = |i: usize| u8::try_from((i * 255 + (LATTICE - 1) / 2) / (LATTICE - 1)).unwrap_or(u8::MAX);
-    (0..LATTICE.pow(3))
-        .map(|n| invert([point(n / (LATTICE * LATTICE)), point(n / LATTICE % LATTICE), point(n % LATTICE)]))
-        .collect()
 }
 
 /// `rgb` with its `OKLab` lightness inverted, its hue kept.
@@ -180,24 +207,45 @@ mod tests {
         assert!(r > g && r > b, "got {r} {g} {b}");
     }
 
+    /// The most any channel of `inverter.pixel` strays from `invert` over `colours`.
+    fn worst(inverter: &Inverter, colours: impl Iterator<Item = [u8; 3]>) -> u8 {
+        colours
+            .map(|rgb| {
+                let (near, exact) = (inverter.pixel(rgb), invert(rgb));
+                (0..3).map(|c| near[c].abs_diff(exact[c])).max().unwrap_or(0)
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
     #[test]
     fn the_inverter_is_exact_on_greys_and_close_on_colours() {
         let inverter = Inverter::new();
         for value in 0..=255 {
             assert_eq!(inverter.pixel([value; 3]), invert([value; 3]));
         }
-        let mut worst = 0;
-        for r in (0..=255).step_by(5) {
-            for g in (0..=255).step_by(7) {
-                for b in (0..=255).step_by(11) {
-                    let (near, exact) = (inverter.pixel([r, g, b]), invert([r, g, b]));
-                    worst = (0..3).map(|c| near[c].abs_diff(exact[c])).fold(worst, u8::max);
-                }
-            }
-        }
+        let grid = (0..=255).step_by(5).flat_map(|r| {
+            (0..=255).step_by(7).flat_map(move |g| (0..=255).step_by(11).map(move |b| [r, g, b]))
+        });
+        // Near black, where lightness turns fastest; and near-greys, as
+        // scanned ink is, all along the grey axis.
+        let dark = (0..=16).flat_map(|r| (0..=16).flat_map(move |g| (0..=16).map(move |b| [r, g, b])));
+        let near_grey = (0..=255_u8).flat_map(|v| {
+            (0..=2).flat_map(move |dr| (0..=2).map(move |dg| [v.saturating_add(dr), v.saturating_add(dg), v]))
+        });
         // The worst strays sit where a channel clips at 0 inside a cell: a
         // dark channel of a saturated colour a few levels too light.
-        assert!(worst <= 10, "a colour strays {worst} from its exact inversion");
-        assert_eq!(inverter.pixel([255, 0, 0]), invert([255, 0, 0]), "lattice points are exact");
+        let strays = [worst(&inverter, grid), worst(&inverter, dark), worst(&inverter, near_grey)];
+        assert!(strays[0] <= 10 && strays[1] <= 4 && strays[2] <= 4, "strays (all, near black, near grey): {strays:?}");
+    }
+
+    #[test]
+    fn rendered_anatomy_colours_keep_their_hue() {
+        let inverter = Inverter::new();
+        for colour in [[200, 30, 40], [40, 70, 200], [235, 210, 40], [220, 120, 120], [220, 20, 30]] {
+            let dark = inverter.pixel(colour);
+            let turn = (hue(dark) - hue(colour) + 540.0).rem_euclid(360.0) - 180.0;
+            assert!(turn.abs() < 6.0, "{colour:?} -> {dark:?} turned {turn} degrees");
+        }
     }
 }

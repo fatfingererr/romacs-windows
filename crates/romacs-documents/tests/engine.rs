@@ -209,6 +209,13 @@ fn a_crop_renders_its_area_at_the_width_asked() {
     let aspect = f64::from((line[3] - line[1]) / (line[2] - line[0]));
     assert!((f64::from(pixels.height) / 1000.0 - aspect).abs() < 0.01, "{} for {line:?}", pixels.height);
     assert!(count(&pixels, |p| p[0] < 100) > 1000, "the line's ink fills the crop");
+    // 60 points at 4000 pixels: the whole page at that scale would be some
+    // 40000 pixels wide, yet the limit holds the image drawn, not the page.
+    crop.width = 4000;
+    crop.rect = Some([line[0], line[1], line[0] + 60.0, line[3]]);
+    let (sender, receiver) = channel();
+    let _ = engine.render_with_limit(crop, Some(8192), Box::new(move |result| sender.send(result).expect("send")));
+    assert_eq!(receiver.recv_timeout(WAIT).expect("render calls back").expect("render").width, 4000);
     crop.rect = Some([700.0, 0.0, 800.0, 10.0]);
     assert_eq!(render_now(&engine, crop), Err(Error::EmptyRender));
 }
