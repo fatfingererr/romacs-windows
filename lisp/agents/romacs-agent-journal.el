@@ -19,6 +19,10 @@
 (require 'romacs-agent-drivers)
 (require 'romacs-agent-transport)
 
+(declare-function romacs--harness-log-open "crates/romacs-vm/src/prims/agent_log.rs" (logs &optional harness))
+(declare-function romacs--harness-log-fill "crates/romacs-vm/src/prims/agent_log.rs" (handle direction lines bytes scan))
+(declare-function romacs--harness-log-close "crates/romacs-vm/src/prims/agent_log.rs" (handle))
+
 (defconst romacs-agent--increments '(delta thinking tool-output)
   "The events of a stream's increments, as they come: a reply's text, its
 reasoning's, a running tool's output.  Applying one changes no fact of its
@@ -143,6 +147,11 @@ THEN, when given, is called once written."
 (defun romacs-agent--record-echo (session input)
   "Remember that the supervisor journaled INPUT for SESSION."
   (cl-incf (romacs-agent-inputs session))
+  ;; A cold summary replays its last turns alone: request ids go on past
+  ;; the prompts it skipped, which this one's id is above.
+  (let ((request (and (hash-table-p input) (gethash "romacsRequest" input))))
+    (when (integerp request)
+      (setf (romacs-agent-inputs session) (max (romacs-agent-inputs session) request))))
   (when (and (hash-table-p input) (eq (gethash "romacsBrief" input) t))
     (setf (romacs-agent-brief session) nil))
   ;; An interrupt written before a startup line is echoed does not clear it.
@@ -331,6 +340,28 @@ each line is decoded, so offsets are the file's own."
                         (split-string (buffer-substring-no-properties (point-min) found) "\n" t))
                 (and (< (+ offset found) size) (+ offset found))))))))
 
+(defun romacs-agent--parse-line (line)
+  "LINE, a journal's, as its record, or nil."
+  (ignore-errors (json-parse-string line :object-type 'hash-table :null-object :null :false-object :false)))
+
+(defun romacs-agent--journal-page (journal large)
+  "JOURNAL's last turns as the Rust journal pager reads them, all of it
+when not LARGE: its page (:items :hole), or nil when it cannot be read."
+  (when-let* ((handle (romacs--harness-log-open (list journal) 'journal)))
+    (unwind-protect
+        (if large
+            (romacs--harness-log-fill handle 'up 2 262144 1048576)
+          (romacs--harness-log-fill handle 'up 100000 524288 1048576))
+      (romacs--harness-log-close handle))))
+
+(defun romacs-agent--page-records (items)
+  "The journal records a page's ITEMS hold, in order."
+  (delq nil (mapcar (lambda (item)
+                      (when (eq (car-safe item) 'line)
+                        (let ((record (romacs-agent--parse-line (nth 3 item))))
+                          (and (hash-table-p record) record))))
+                    items)))
+
 (defun romacs-agent--journal-file-last (session needles predicate &optional from)
   "The last record of SESSION's journal that PREDICATE holds for, or nil.
 Only a line holding one of NEEDLES, strings, is parsed: the journal is
@@ -407,6 +438,14 @@ but for those SKIP passes over (`romacs-agent--read-journal')."
               (meta (romacs-agent--read-json (expand-file-name "host.json" dir))))
     (eq (gethash "ring" meta) t)))
 
+(defun romacs-agent--cold-attach-host-p (session)
+  "Whether SESSION's supervisor replays a cold summary to an attachment
+from seq 0: its `host.json' declares a ring, or a journal's hot tail
+\(`coldAttach')."
+  (when-let* ((dir (romacs-agent-dir session))
+              (meta (romacs-agent--read-json (expand-file-name "host.json" dir))))
+    (or (eq (gethash "ring" meta) t) (eq (gethash "coldAttach" meta) t))))
+
 (defun romacs-agent--dir-status (dir)
   "Read host-written `status.json' in DIR as a hash table, or nil."
   (when dir
@@ -435,9 +474,12 @@ but for those SKIP passes over (`romacs-agent--read-journal')."
 
 (defun romacs-agent--apply-status (session status &optional keep-seq)
   "Apply host STATUS fields to SESSION and return its mapped state symbol.
-When KEEP-SEQ is non-nil, leave `romacs-agent-seq' unchanged for cold attach."
+When KEEP-SEQ is non-nil, leave `romacs-agent-seq' unchanged for cold attach.
+Its request ids go on above the last its host saw (`lastRequest'), whose
+prompt a cold summary may not hold."
   (when (hash-table-p status)
     (let ((seq (gethash "seq" status))
+          (request (gethash "lastRequest" status))
           (done (gethash "doneSeq" status))
           (turns (gethash "turns" status))
           (failed (romacs-agent--value (gethash "failed" status)))
@@ -449,6 +491,8 @@ When KEEP-SEQ is non-nil, leave `romacs-agent-seq' unchanged for cold attach."
               (romacs-agent-done-seq session) done))
       (when (and (not keep-seq) (integerp turns) (> turns (romacs-agent-turns session)))
         (setf (romacs-agent-turns session) turns))
+      (when (integerp request)
+        (setf (romacs-agent-inputs session) (max (romacs-agent-inputs session) request)))
       (when (stringp failed) (setf (romacs-agent-failed session) failed))
       state)))
 
@@ -509,16 +553,20 @@ INPUT-SEQ and COMPLETED-SEQ say whether the last turn is still underway."
         (t 'idle)))
 
 (defun romacs-agent--apply-ring-attached (session process record)
-  "Apply ring-host metadata from attached RECORD to SESSION and PROCESS.
-Returns `(STATE . REATTACH-EVENT)' for ring hosts, or nil."
-  (when (and (hash-table-p record) (eq (gethash "ring" record) t))
-    (process-put process 'ring-host t)
-    (let ((ring-state (romacs-agent--apply-status session record)))
-      (cons ring-state (list :type 'ring-reattach :host-seq (or (gethash "seq" record) 0))))))
+  "Apply the host status attached RECORD carries to SESSION: a ring's, or
+a journal host's cold summary's (`coldSummary').  Return `(STATE .
+REATTACH-EVENT)' for either, or nil.  Only a ring marks PROCESS and has a
+`ring-reattach' event: a summary's chat pages its journal as before."
+  (let ((ring (and (hash-table-p record) (eq (gethash "ring" record) t))))
+    (when (or ring (and (hash-table-p record) (eq (gethash "coldSummary" record) t)))
+      (when ring (process-put process 'ring-host t))
+      (cons (romacs-agent--apply-status session record)
+            (and ring (list :type 'ring-reattach :host-seq (or (gethash "seq" record) 0)))))))
 
 (defun romacs-agent--attach-from (session)
-  "Initial attach `from' seq for SESSION (0 on cold attach to a ring host)."
-  (if (and (zerop (romacs-agent-seq session)) (romacs-agent--ring-host-p session))
+  "Initial attach `from' seq for SESSION: 0, its cold summary, on a first
+attach to a supervisor that has one (`romacs-agent--cold-attach-host-p')."
+  (if (and (zerop (romacs-agent-seq session)) (romacs-agent--cold-attach-host-p session))
       0
     (max 1 (romacs-agent-seq session))))
 

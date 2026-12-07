@@ -527,7 +527,7 @@
               ((symbol-function 'run-at-time) (lambda (_time _repeat f &rest args) (apply f args))))
       (let ((romacs-agent-ui-changed-hook (list (lambda () (cl-incf told)))))
         (let ((romacs-agent--restoring t))
-          (dotimes (i 3) (romacs-agent-ui--children-changed (intern (format "s%d" i)))))
+          (dotimes (i 3) (romacs-agent-ui--children-changed (romacs-agent--make :id (format "s%d" i)))))
         (should (= rows 3))
         (should (= told 0))
         ;; Its end: the restored hook's batch.

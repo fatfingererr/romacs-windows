@@ -49,14 +49,17 @@
 
 (defun romacs-agent-log--on-event (session event)
   "Draw SESSION's EVENT in its chat, once: a record drawn already is not.
-Its header says what SESSION says after it, drawn or not."
+Its header says what SESSION says after it, drawn or not, but in a chat
+not filled yet while SESSION replays (`romacs-agent--replaying-p')."
   (when-let* ((buffer (gethash (romacs-agent-id session) romacs-agent-log--chats))
               ((buffer-live-p buffer)))
     (with-current-buffer buffer
       (cond (romacs-agent-log--filled (romacs-agent-log--draw-live session event))
             ;; Not drawn yet: its fill will draw this.  A copy a journal
-            ;; is replayed into names the same chat, and says nothing here.
-            ((eq romacs-agent-log--session session) (romacs-agent-log--header-show))))))
+            ;; is replayed into names the same chat, and says nothing here;
+            ;; nor a replay, whose end's batch draws headers once.
+            ((and (eq romacs-agent-log--session session) (not (romacs-agent--replaying-p session)))
+             (romacs-agent-log--header-show))))))
 
 (defun romacs-agent-log--draw-live (session event)
   "Draw SESSION's live EVENT in the current chat, once: a record drawn

@@ -334,13 +334,18 @@ lost its conversation on rehome, or has a `renew' note with a null id."
         (when-let* ((derived (romacs-agent--derive-legacy-segments session)))
           (romacs-agent--set-segments session derived))))))
 
-(defun romacs-agent--put-harness-session (session native &rest extra)
-  "Write NATIVE as SESSION's `harnessSession' (and any EXTRA manifest fields),
-seeding exact legacy segments and recording NATIVE in `segments'."
+(defun romacs-agent--note-segment (session native)
+  "Record NATIVE, SESSION's harness conversation now, in its segments in
+memory, under its harness now, seeding its exact legacy segments first."
   (romacs-agent--seed-segments session)
   (when (and native (not (romacs-agent--legacy-incomplete-p session)))
     (romacs-agent--record-segment session (romacs-agent-harness session)
-                                  (romacs-agent-config-dir session) native))
+                                  (romacs-agent-config-dir session) native)))
+
+(defun romacs-agent--put-harness-session (session native &rest extra)
+  "Write NATIVE as SESSION's `harnessSession' (and any EXTRA manifest fields),
+seeding exact legacy segments and recording NATIVE in `segments'."
+  (romacs-agent--note-segment session native)
   (apply #'romacs-agent--manifest-put session
          "harnessSession" (or native :null)
          (append (when (romacs-agent-segments session)
