@@ -228,11 +228,16 @@ class Romacs(Arm):
     def __init__(self, launcher, lisp, tools=parity_live.TOOLS):
         super().__init__()
         self.launcher, self.lisp, self.headless_tools = Path(launcher).resolve(), Path(lisp).resolve(), tools
-        self.instance = None
+        self.instance = self.tmp = None
 
     def start(self, base_url, work):
         args = types.SimpleNamespace(romacs=str(self.launcher), tools=self.headless_tools, emacsclient='emacsclient')
-        self.instance = agent_live.Agents(args, work, 'ab', env_extra={'ROMACS_LISP_DIR': str(self.lisp)})
+        # A TMPDIR short enough that Romacs gives it to the browser helper
+        # (a longer one, too long for Chromium's socket, becomes /tmp).
+        SESSIONS.mkdir(parents=True, exist_ok=True)
+        self.tmp = Path(tempfile.mkdtemp(prefix='r', dir=SESSIONS))
+        self.instance = agent_live.Agents(args, work, 'ab', env_extra={'ROMACS_LISP_DIR': str(self.lisp),
+                                                                       'TMPDIR': str(self.tmp)})
         a = self.instance
         a.client('-n')
         a.eval("(progn (require 'romacs-agent) (require 'romacs-browser) t)")
@@ -306,6 +311,7 @@ class Romacs(Arm):
     def close(self):
         if self.instance:
             self.instance.close()
+            shutil.rmtree(self.tmp, ignore_errors=True)
 
 
 def make(names, launcher, lisp):

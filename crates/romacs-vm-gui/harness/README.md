@@ -746,8 +746,10 @@ records any whose HOME is not the session's, and after the session its
 process group gets TERM, then five seconds later KILL, as does every
 marked process left wherever it moved.  A violation, a process left, or a
 new Chromium, Playwright or download entry in /tmp, ~/.cache or
-~/Downloads stops or fails the run.  Claude itself keeps the user's
-environment, for its login.
+~/Downloads stops or fails the run.  The private Romacs gets a TMPDIR
+there too, short enough that its browser helper keeps it (Romacs gives the
+helper `/tmp` for one too long for Chromium's socket).  Claude itself keeps
+the user's environment, for its login.
 
 A task set is a directory with `tasks.json` and `fixtures/`;
 `agentbench/tasks/README.md` states the format, the fixture server's
