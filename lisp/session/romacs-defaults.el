@@ -145,6 +145,9 @@
              ;; Unmodified keys first, then C-, M-, C-M-: each group whole.
              (which-key-sort-order #'romacs-popup-key-order)))
     (which-key-mode t)
+    ;; Universal mode menu (`C-c ?') and grouped prefix menus replacing
+    ;; which-key's flat key list (lisp/ui/romacs-mode-menu.el).
+    (romacs-mode-menu-mode t)
     ;; Follow the desktop's theme, where the desktop is Omarchy.
     (omarchy-mode (omarchy-detected-p) idle)
     (backup-directory-alist

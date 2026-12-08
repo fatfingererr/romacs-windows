@@ -1131,47 +1131,46 @@ else the frame's above the status bar."
                (pages (funcall fit frame-bounds (frame-text-lines root))))
           (and pages (list pages window frame-bounds)))))))
 
+(defvar romacs-popup-prefix-renderer nil "Optional `(PREFIX PAGE)' override for pending prefix hints.")
+
+(defun romacs-popup-show-prefix (kind prefix page pages text &rest show-args)
+  "Show TEXT as PREFIX's PAGE of PAGES in a KIND popup, hooking auto-hide."
+  (let ((window (romacs-layer--toast-window))
+        (buffer (if (and (boundp 'which-key--buffer) (buffer-live-p which-key--buffer)) which-key--buffer
+                  (setq which-key--buffer (get-buffer-create " *which-key*")))))
+    (with-current-buffer buffer
+      (let ((inhibit-read-only t))
+        (setq-local mode-line-format nil header-line-format nil cursor-type nil truncate-lines t)
+        (erase-buffer) (insert text) (goto-char (point-min))))
+    (setq romacs-popup--card (list (vconcat prefix) page pages)
+          romacs-popup--card-place (list window (window-edges window t nil t)))
+    (apply #'romacs-popup-show kind buffer show-args)
+    (romacs-popup--card-hooks t) t))
+
 (defun romacs-popup--card-render (prefix page)
-  "Show PREFIX's card at PAGE (wrapping), its title the prefix; nil when
-no card fits.  Records the card's state and which-key's prefix."
-  (when-let* ((layout (romacs-popup--card-layout prefix)))
-    (pcase-let* ((`(,pages ,window ,bounds) layout)
-                 (page (mod page (length pages)))
-                 ;; The title is the prefix's keys, in the key face.
-                 (title (propertize (key-description prefix) 'face 'romacs-popup-key))
-                 (text (concat title "\n\n" (nth page pages)))
-                 ;; Every page in the card the largest needs, so paging
-                 ;; moves nothing.
-                 (all (cons title (mapcan (lambda (p) (split-string p "\n")) (copy-sequence pages))))
-                 (root (romacs-layer--root-frame))
-                 (cw (frame-char-width root)) (ch (frame-char-height root))
-                 (padding (plist-get (alist-get 'card romacs-popup-look) :padding))
-                 (lines (+ 2 (seq-reduce (lambda (n p) (max n (length (split-string p "\n")))) pages 1)))
-                 ;; One column more than the widest row of any page as
-                 ;; painted: a window's last holds its truncation glyph.
-                 (columns (1+ (seq-reduce (lambda (w l) (max w (romacs-layer--toast-width l))) all 1)))
-                 (`(,x . ,y) (romacs-popup--card-place window bounds (+ (* columns cw) (* 2 padding)) (+ (* lines ch) (* 2 padding))))
-                 ;; which-key's buffer, made as its own display would make it,
-                 ;; so `which-key--popup-showing-p' sees the card.
-                 (buffer (if (and (boundp 'which-key--buffer) (buffer-live-p which-key--buffer)) which-key--buffer
-                           (setq which-key--buffer (get-buffer-create " *which-key*")))))
-      (with-current-buffer buffer
-        (let ((inhibit-read-only t))
-          (setq-local mode-line-format nil header-line-format nil cursor-type nil truncate-lines t)
-          (erase-buffer) (insert text) (goto-char (point-min))))
-      (setq romacs-popup--card (list (vconcat prefix) page pages))
-      (romacs-popup-show 'card buffer :anchor (cons x y) :columns columns :lines lines)
-      (setq romacs-popup--card-place (list window (window-edges window t nil t)))
-      (romacs-popup--card-hooks t)
-      t)))
+  "Show PREFIX's card at PAGE (wrapping); nil when no card fits."
+  (if romacs-popup-prefix-renderer (funcall romacs-popup-prefix-renderer prefix page)
+    (when-let* ((layout (romacs-popup--card-layout prefix)))
+      (pcase-let* ((`(,pages ,window ,bounds) layout)
+                   (page (mod page (length pages)))
+                   (title (propertize (key-description prefix) 'face 'romacs-popup-key))
+                   (text (concat title "\n\n" (nth page pages)))
+                   (all (cons title (mapcan (lambda (p) (split-string p "\n")) (copy-sequence pages))))
+                   (root (romacs-layer--root-frame))
+                   (cw (frame-char-width root)) (ch (frame-char-height root))
+                   (padding (plist-get (alist-get 'card romacs-popup-look) :padding))
+                   (lines (+ 2 (seq-reduce (lambda (n p) (max n (length (split-string p "\n")))) pages 1)))
+                   (columns (1+ (seq-reduce (lambda (w l) (max w (romacs-layer--toast-width l))) all 1)))
+                   (`(,x . ,y) (romacs-popup--card-place window bounds (+ (* columns cw) (* 2 padding)) (+ (* lines ch) (* 2 padding)))))
+        (romacs-popup-show-prefix 'card prefix page pages text :anchor (cons x y) :columns columns :lines lines)))))
 
 (defun romacs-popup--card-hide (&rest _)
-  "Hide the card, keeping its state (paging goes on from it)."
+  "Hide the card or grouped prefix panel, keeping its state."
   (romacs-popup--card-hooks nil)
   (when-let* ((buffer (and (boundp 'which-key--buffer) which-key--buffer))
               ((buffer-live-p buffer))
               (frame (romacs-layer--frame-of buffer))
-              ((eq (frame-parameter frame 'romacs-popup-kind) 'card)))
+              ((memq (frame-parameter frame 'romacs-popup-kind) '(card panel))))
     (romacs-popup-hide buffer)))
 
 (defun romacs-popup--card-follow (frame)
