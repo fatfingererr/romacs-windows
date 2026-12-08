@@ -22,21 +22,48 @@ fn current_idle_time(cx) {
     }
 }}
 
-/// `keyboard.c` `decode_timer`: when TIMER, a `timer.el` vector, fires, in
-/// nanoseconds since the epoch; None for anything else, or one triggered.
-/// Read in place, in machine words: the scan runs over every timer on
-/// every key.
-fn decode_timer(cx: &Leaf<'_>, timer: Value) -> Option<i64> {
+/// When TIMER, a `timer.el` vector, fires, in picoseconds since the epoch:
+/// its (HIGH LOW USEC PSEC) exactly, as `timer--time-less-p` compares
+/// them, its triggered flag aside. None for anything but a timer of
+/// fixnum fields. Read in place, in machine words.
+fn timer_picos(cx: &Leaf<'_>, timer: Value) -> Option<i128> {
     let fields = cx.vector_slots(timer)?;
-    if fields.len() != 10 || fields[0] != Value::NIL {
+    if fields.len() != 10 {
         return None;
     }
-    // list4_to_timespec: (HIGH LOW USEC PSEC), the picoseconds floored to ns.
-    let seconds = fields[1].integer_value()?.checked_mul(65536)?.checked_add(fields[2].integer_value()?)?;
-    seconds.checked_mul(1_000_000_000)?
-        .checked_add(fields[3].integer_value()?.checked_mul(1000)?)?
-        .checked_add(fields[8].integer_value()?.div_euclid(1000))
+    let field = |k: usize| fields[k].integer_value().map(i128::from);
+    let seconds = field(1)?.checked_mul(65536)?.checked_add(field(2)?)?;
+    seconds.checked_mul(1_000_000)?.checked_add(field(3)?)?.checked_mul(1_000_000)?.checked_add(field(8)?)
 }
+
+/// `keyboard.c` `decode_timer`: when TIMER, a `timer.el` vector, fires, in
+/// nanoseconds since the epoch, the picoseconds floored (`list4_to_timespec`);
+/// None for anything else, or one triggered. The scan runs over every
+/// timer on every key.
+fn decode_timer(cx: &Leaf<'_>, timer: Value) -> Option<i64> {
+    if *cx.vector_slots(timer)?.first()? != Value::NIL {
+        return None;
+    }
+    i64::try_from(timer_picos(cx, timer)?.div_euclid(1000)).ok()
+}
+
+defsubr! { name = "romacs--timer-before", gnu = "timer.el:183", effect = Reads,
+fn timer_before(cx, timer: Value, timers: Value) {
+    // `timer--activate''s walk of TIMERS, a sorted timer list: the last
+    // cell whose timer fires before TIMER, which goes after it; nil when
+    // TIMER goes first. A member that is no timer is refused, as GNU's
+    // `timer--time-less-p' refuses it.
+    let time = timer_picos(cx, timer).ok_or(Fault::Wrong("timerp", timer))?;
+    let (mut last, mut tail, mut tortoise, mut steps) = (Value::NIL, timers, timers, 0);
+    while let Some((head, _)) = cx.pair(tail) {
+        if timer_picos(cx, head).ok_or(Fault::Wrong("timerp", head))? >= time {
+            break;
+        }
+        last = tail;
+        (tail, tortoise, steps) = super::fns_equal::for_each_tail_step(cx, tail, tortoise, steps)?;
+    }
+    Ok(last)
+}}
 
 /// Nanoseconds of DURATION, saturated.
 fn nanos_of(duration: std::time::Duration) -> i64 {
@@ -437,6 +464,22 @@ mod tests {
         assert_eq!(printed(&mut vm, "(aref (romacs--timer-next (list (at -1 'ordinary)) (list (vector nil 0 0 0 nil 'idle nil t 0 nil))) 5)"), "ordinary");
         assert_eq!(printed(&mut vm, "(romacs--timer-time (at 0 'x 1000.5))"), "1000.5");
         assert_eq!(printed(&mut vm, "(romacs--timer-time [t 0 1 0 nil x nil nil 0 nil])"), "nil");
+    }
+
+    /// `timer--activate''s walk: a new timer goes before the first timer
+    /// not earlier than it (so before its equals), triggered timers keep
+    /// their place, picoseconds count, and a member that is no timer is
+    /// refused.
+    #[test]
+    fn timer_before_walks_as_timer_activate() {
+        let mut vm = Vm::new();
+        vm.eval_source_raw("(defun at (low ps &optional triggered) (vector triggered 0 low 0 nil 'f nil nil ps nil))
+            (defun before (timer timers) (let ((cell (romacs--timer-before timer timers))) (and cell (aref (car cell) 2))))").unwrap();
+        assert_eq!(printed(&mut vm, "(list (romacs--timer-before (at 5 0) nil) (before (at 1 0) (list (at 2 0))) (before (at 9 0) (list (at 2 0) (at 4 0))))"), "(nil nil 4)");
+        assert_eq!(printed(&mut vm, "(before (at 4 0) (list (at 2 0) (at 4 0) (at 4 0)))"), "2");
+        assert_eq!(printed(&mut vm, "(before (at 5 0) (list (at 2 0 t) (at 4 0 t) (at 6 0)))"), "4");
+        assert_eq!(printed(&mut vm, "(list (before (at 4 2) (list (at 4 1) (at 4 3))) (before (at 4 1) (list (at 4 1))))"), "(4 nil)");
+        assert_eq!(printed(&mut vm, "(condition-case err (romacs--timer-before (at 5 0) (list (at 2 0) 'junk)) (wrong-type-argument (cdr err)))"), "(timerp junk)");
     }
 
     /// Without timer.el, or with nothing ripe, a pass runs nothing and

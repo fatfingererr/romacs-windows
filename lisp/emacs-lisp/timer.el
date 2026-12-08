@@ -179,10 +179,9 @@ SECS may be a fraction."
      ((memq timer timers)
       (error "Timer already activated"))
      (t
-      ;; Skip all timers to trigger before the new one.
-      (while (and timers (timer--time-less-p (car timers) timer))
-	(setq last timers
-	      timers (cdr timers)))
+      ;; Skip all timers to trigger before the new one, natively.
+      (setq last (romacs--timer-before timer timers)
+            timers (if last (cdr last) timers))
       (if reuse-cell
 	  (progn
 	    (setcar reuse-cell timer)

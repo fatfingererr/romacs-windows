@@ -958,20 +958,12 @@ See `custom-known-themes' for a list of known themes."
      ;; Remove a setting:
      ((eq mode 'reset)
       (when setting
-	(let (res)
-	  (dolist (theme-setting theme-settings)
-	    (if (and (eq (car  theme-setting) prop)
-		     (eq (cadr theme-setting) symbol))
-		(setq res theme-setting)))
-	  (put theme 'theme-settings (delq res theme-settings)))
+	(put theme 'theme-settings
+	     (delq (romacs--theme-setting theme-settings prop symbol) theme-settings))
 	(put symbol prop (delq setting old))))
      ;; Alter an existing setting:
      (setting
-      (let (res)
-	(dolist (theme-setting theme-settings)
-	  (if (and (eq (car  theme-setting) prop)
-		   (eq (cadr theme-setting) symbol))
-	      (setq res theme-setting)))
+      (let ((res (romacs--theme-setting theme-settings prop symbol)))
 	(put theme 'theme-settings
 	     (cons (list prop symbol theme value)
 		   (delq res theme-settings)))
