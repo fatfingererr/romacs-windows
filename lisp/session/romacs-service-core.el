@@ -72,8 +72,8 @@ PHASE is one of `stopped', `starting', `connecting', `handshaking',
   (unless (and (symbolp name) (not (keywordp name)) (not (null name)))
     (error "Service name must be a non-nil symbol: %S" name))
   (let ((supervise (or (plist-get plist :supervise) 'external)))
-    (unless (memq supervise '(external child))
-      (error "Invalid :supervise mode %S for service %s (expected `external' or `child')"
+    (unless (memq supervise '(external child keeper))
+      (error "Invalid :supervise mode %S for service %s (expected `external', `child' or `keeper')"
              supervise name))
     (romacs-service-spec--make
      :name name

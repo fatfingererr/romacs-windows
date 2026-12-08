@@ -162,14 +162,15 @@ without, they stay for a successor."
   (when (romacs-keeper-attached-p)
     (romacs--keeper-call 'detach quit)))
 
-(defun romacs-keeper-handles ()
+(defun romacs-keeper-handles (&optional timeout)
   "The keeper's handles, each a plist.
 :handle, :kind and :version name the resource; :metadata is its owner's
 note; :pid and :status (`running', (exited CODE), (signaled SIGNAL),
 (stopped SIGNAL) or `continued', each in a list) describe its child;
 :owner and :owner-alive say which session has it; :kept and :deadline say
-what happens to it unclaimed; :open lists its descriptor slots."
-  (romacs--keeper-call 'list))
+what happens to it unclaimed; :open lists its descriptor slots.
+With TIMEOUT, seconds, an answer not in by then is an error."
+  (romacs--keeper-call 'list timeout))
 
 (defun romacs-keeper-spawn (kind version argv &rest options)
   "Have the keeper spawn ARGV as a handle of KIND at VERSION; its plist.

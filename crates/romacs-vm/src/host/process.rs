@@ -627,14 +627,24 @@ pub fn connect_nonblocking(addr: SocketAddr) -> io::Result<OwnedFd> {
 // The keeper (crate romacs-keeper): the process that holds this session's
 // kept descriptors and is its kept children's parent (`keeper.rs`).
 
-/// Attach to the keeper listening at PATH.
+/// Attach to the keeper listening at PATH, its handshake's waits ended by STOP.
 ///
 /// # Errors
-/// An effect a build did not perform, or the keeper's own refusal, in words.
+/// An effect a build did not perform, the keeper's own refusal, in words, or STOP.
 // HOST(acquisition): a connection to the keeper
-pub fn keeper_attach(path: &Path) -> Result<romacs_keeper::Client, String> {
+pub fn keeper_attach(path: &Path, stop: &mut dyn FnMut() -> bool) -> Result<romacs_keeper::Client, romacs_keeper::client::WaitError> {
     gate(|| format!("keeper {}", bytes(path))).map_err(|e| e.to_string())?;
-    romacs_keeper::Client::attach(path)
+    romacs_keeper::Client::connect_with(path, vec![romacs_keeper::proto::class()], stop)
+}
+
+/// Link CLIENT to its keeper again, one try, after a wait broke the link.
+///
+/// # Errors
+/// An effect a build did not perform, or no keeper of the same epoch there, in words.
+// HOST(acquisition): a new connection to the keeper
+pub fn keeper_heal(client: &mut romacs_keeper::Client) -> Result<(), String> {
+    gate(|| format!("keeper {}", bytes(client.path()))).map_err(|e| e.to_string())?;
+    client.heal()
 }
 
 /// Find CLIENT's keeper again where it listens, after its exec in place.

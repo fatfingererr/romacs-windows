@@ -39,7 +39,7 @@
 (declare-function romacs-keeper-release "romacs-keeper" (handle))
 (declare-function romacs-keeper-set-kept "romacs-keeper" (handle kept))
 (declare-function romacs-keeper-close "romacs-keeper" (handle &optional signal))
-(declare-function romacs-keeper-handles "romacs-keeper" ())
+(declare-function romacs-keeper-handles "romacs-keeper" (&optional timeout))
 (declare-function romacs-keeper-events "romacs-keeper" ())
 (declare-function romacs-keeper-socket "romacs-keeper" (&optional name))
 (declare-function romacs-restart--command "warm-restart" ())

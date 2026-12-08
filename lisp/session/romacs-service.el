@@ -8,7 +8,7 @@
 ;; external service boundary: verified private AF_UNIX socket directory
 ;; (`0700'), non-blocking line-framed NDJSON / JSON-RPC 2.0 transport,
 ;; `hello' handshake with deadline and optional async `:on-hello' gate,
-;; non-blocking session-child supervision, bounded enqueue-time request
+;; non-blocking session-child or keeper supervision, bounded enqueue-time request
 ;; deadlines, bounded exponential reconnect, and live registry/activity hooks.
 
 ;;; Code:
@@ -16,16 +16,11 @@
 (require 'cl-lib)
 (require 'subr-x)
 (require 'romacs-service-core)
+(require 'romacs-service-socket)
 
 (defgroup romacs-service nil
   "External Romacs services over private Unix domain sockets."
   :group 'processes)
-
-(defcustom romacs-service-socket-directory nil
-  "Override directory for private Romacs service sockets, or nil for default.
-When nil, defaults to `$XDG_RUNTIME_DIR/romacs/services' (falling back to
-`/tmp/romacs-UID/services')."
-  :type '(choice (const :tag "Default runtime directory" nil) directory))
 
 (defcustom romacs-service-spawn-retry-delay 0.15
   "Seconds to wait after spawning a supervised service before connecting."
@@ -44,6 +39,12 @@ Each function is called with `(ACTION SERVICE)' where ACTION is
   "Hook run when a service's pending or queued request count changes.
 Each function is called with `(SERVICE)'.")
 
+(defvar romacs-service-supervisors nil
+  "How each supervision mode starts and stops a daemon: (MODE . OPS).
+OPS is a plist of functions of the service: :live-p, :start (given the
+argv too), :stop and, optionally, :restart.  A mode's library adds it;
+`romacs-service-keeper' adds `keeper'.")
+
 (defvar romacs-service--registry (make-hash-table :test #'eq)
   "Registered external services, mapping symbol name to `romacs-service' struct.")
 
@@ -60,81 +61,16 @@ Each function is called with `(SERVICE)'.")
   pending
   queue
   reconnect-timer
-  handshake-timer)
+  handshake-timer
+  keeper-handle
+  keeper-retired
+  keeper-stopping)
 
-;;; Helpers, private directory verification, and introspection
+;;; Helpers and introspection
 
 (defun romacs-service-object (&rest pairs)
   "Build a JSON object hash table from alternating key-value PAIRS."
   (apply #'romacs-service-core-object pairs))
-
-(defun romacs-service-socket-dir ()
-  "Return the resolved directory where private service sockets live."
-  (if (and (stringp romacs-service-socket-directory)
-           (not (string-empty-p romacs-service-socket-directory)))
-      (expand-file-name romacs-service-socket-directory)
-    (romacs-service-core-socket-dir (getenv "XDG_RUNTIME_DIR") (user-uid))))
-
-(defun romacs-service--mkdir-0700 (path parents)
-  "Create directory PATH (with PARENTS if non-nil) under a 0700 umask."
-  (let ((saved (default-file-modes)))
-    (unwind-protect
-        (progn
-          (set-default-file-modes #o700)
-          (make-directory path parents))
-      (set-default-file-modes saved))))
-
-(defun romacs-service--verify-no-symlinks (dir)
-  "Signal an error if DIR or any of its existing ancestor components is a symlink."
-  (let ((cur (directory-file-name (expand-file-name dir))))
-    (while (and cur (not (equal cur "/")))
-      (when (file-exists-p cur)
-        (let ((attrs (file-attributes cur 'integer)))
-          (unless (and attrs (eq (file-attribute-type attrs) t))
-            (error "Service socket ancestor %s is not a real directory" cur))))
-      (let ((parent (directory-file-name (file-name-directory cur))))
-        (setq cur (if (equal parent cur) nil parent))))))
-
-(defun romacs-service--ensure-private-dir (dir)
-  "Create DIR privately if absent and verify it is a user-owned 0700 directory."
-  (let ((path (directory-file-name (expand-file-name dir))))
-    (romacs-service--verify-no-symlinks path)
-    (unless (file-exists-p path)
-      (romacs-service--mkdir-0700 path nil))
-    (let ((attrs (file-attributes path 'integer)))
-      (unless (and attrs (eq (file-attribute-type attrs) t))
-        (error "Service socket path %s is not a real directory" path))
-      (unless (eql (file-attribute-user-id attrs) (user-uid))
-        (error "Service socket directory %s is not owned by uid %d" path (user-uid)))
-      (set-file-modes path #o700)
-      (let ((mode (logand (or (file-modes path) 0) #o777)))
-        (unless (= mode #o700)
-          (error "Service socket directory %s has unsafe mode %04o" path mode))))
-    path))
-
-(defun romacs-service--missing-ancestors (dir)
-  "Return ordered list of non-existent directories needed to create DIR."
-  (let ((cur (directory-file-name (expand-file-name dir)))
-        (missing nil))
-    (while (and cur (not (equal cur "/")) (not (file-exists-p cur)))
-      (push cur missing)
-      (let ((parent (directory-file-name (file-name-directory cur))))
-        (setq cur (if (equal parent cur) nil parent))))
-    missing))
-
-(defun romacs-service-ensure-socket-dir ()
-  "Create and verify the private mode-0700 service socket directory and return it."
-  (if (and (stringp romacs-service-socket-directory)
-           (not (string-empty-p romacs-service-socket-directory)))
-      (let ((dir (directory-file-name (expand-file-name romacs-service-socket-directory))))
-        (romacs-service--verify-no-symlinks dir)
-        (dolist (part (romacs-service--missing-ancestors dir))
-          (romacs-service--ensure-private-dir part))
-        (romacs-service--ensure-private-dir dir))
-    (let ((ancestors (romacs-service-core-private-ancestors (getenv "XDG_RUNTIME_DIR") (user-uid))))
-      (dolist (dir ancestors)
-        (romacs-service--ensure-private-dir dir))
-      (car (last ancestors)))))
 
 (defun romacs-service--resolve (name-or-svc)
   "Return the `romacs-service' instance for NAME-OR-SVC, or signal an error."
@@ -198,10 +134,13 @@ Return the `romacs-service' handle.  Ownership in the registry updates
 before closing any replaced instance."
   (let* ((existing (gethash name romacs-service--registry))
          (spec (romacs-service-core-make-spec name plist))
+         (mode (romacs-service-spec-supervise spec))
          (svc (romacs-service--make
                :spec spec
                :state (romacs-service-state-make)
                :pending (make-hash-table :test #'eql))))
+    (unless (or (eq mode 'external) (assq mode romacs-service-supervisors))
+      (error "Supervision mode `%s' needs its library: require `romacs-service-%s' first" mode mode))
     (puthash name svc romacs-service--registry)
     (when existing (romacs-service-close existing))
     (romacs-service--notify-registry 'register svc)
@@ -427,41 +366,62 @@ transport effects via `step-seq'."
       (error
        (funcall done nil (error-message-string err))))))
 
-;;; Transport and non-blocking session-child supervision
+;;; Transport and non-blocking supervision (`romacs-service-supervisors')
+
+(defun romacs-service--supervisor (svc op)
+  "The OP function of SVC's supervision mode, or nil."
+  (plist-get (alist-get (romacs-service-spec-supervise (romacs-service-spec svc)) romacs-service-supervisors) op))
+
+(defun romacs-service--supervised-live-p (svc)
+  "Return non-nil when SVC's supervised daemon runs."
+  (when-let* ((live-p (romacs-service--supervisor svc :live-p))) (funcall live-p svc)))
+
+(defun romacs-service--stop-supervised (svc)
+  "Terminate SVC's supervised daemon."
+  (when-let* ((stop (romacs-service--supervisor svc :stop))) (funcall stop svc)))
 
 (defun romacs-service--child-live-p (svc)
-  "Return non-nil when SVC has a live supervised child process."
+  "Return non-nil when SVC's child process runs; forget a dead one."
   (let ((child (romacs-service-child-process svc)))
     (cond ((and (processp child) (process-live-p child)) t)
-          (child (setf (romacs-service-child-process svc) nil) nil)
-          (t nil))))
+          (child (setf (romacs-service-child-process svc) nil) nil))))
+
+(defun romacs-service--child-start (svc argv)
+  "Start ARGV as SVC's child process, ended with this editor."
+  (setf (romacs-service-child-process svc)
+        (make-process
+         :name (format "romacs-service-%s-proc" (romacs-service-spec-name (romacs-service-spec svc)))
+         :command argv :connection-type 'pipe :noquery t
+         :sentinel (lambda (p event) (romacs-service--on-child-sentinel svc p event)))))
+
+(defun romacs-service--child-stop (svc)
+  "Terminate SVC's child process."
+  (when-let* ((child (romacs-service-child-process svc)))
+    (setf (romacs-service-child-process svc) nil)
+    (when (process-live-p child) (delete-process child))))
+
+(setf (alist-get 'child romacs-service-supervisors)
+      (list :live-p #'romacs-service--child-live-p :start #'romacs-service--child-start
+            :stop #'romacs-service--child-stop))
 
 (defun romacs-service--spawn (svc)
-  "Launch SVC's program as a session-owned child process, then schedule connect."
+  "Launch SVC's program under its supervision mode, then connect."
   (let* ((spec (romacs-service-spec svc))
          (socket (romacs-service-state-socket (romacs-service-state svc)))
          (program (romacs-service-find-program svc)))
     (cond
-     ((romacs-service--child-live-p svc)
+     ((romacs-service--supervised-live-p svc)
       (romacs-service--schedule-post-spawn svc))
      ((null program)
       (romacs-service--step
        svc (cons 'fail (cons 'missing-program (romacs-service-core-missing-message spec socket)))))
      (t
       (condition-case err
-          (let* ((argv (cons program (romacs-service-core-argv spec socket)))
-                 (name (format "romacs-service-%s-proc" (romacs-service-spec-name spec)))
-                 (proc (make-process
-                        :name name
-                        :command argv
-                        :connection-type 'pipe
-                        :noquery t
-                        :sentinel (lambda (p event) (romacs-service--on-child-sentinel svc p event)))))
-            (setf (romacs-service-child-process svc) proc
-                  (romacs-service-spawn-attempted svc) t)
+          (progn
+            (funcall (romacs-service--supervisor svc :start) svc (cons program (romacs-service-core-argv spec socket)))
+            (setf (romacs-service-spawn-attempted svc) t)
             (romacs-service--schedule-post-spawn svc))
-        (error (romacs-service--step
-                svc (cons 'fail (cons 'spawn-failed (error-message-string err))))))))))
+        (error (romacs-service--step svc (cons 'fail (cons 'spawn-failed (error-message-string err))))))))))
 
 (defun romacs-service--on-child-sentinel (svc proc event)
   "Handle exit EVENT from supervised child PROC on SVC."
@@ -519,8 +479,8 @@ transport effects via `step-seq'."
                 (not (file-exists-p socket)))
            (romacs-service--step
             svc (cons 'fail (cons 'not-running (romacs-service-core-missing-message spec socket)))))
-          ((and (eq supervise 'child)
-                (not (romacs-service--child-live-p svc))
+          ((and (memq supervise '(child keeper))
+                (not (romacs-service--supervised-live-p svc))
                 (not (romacs-service-spawn-attempted svc)))
            (romacs-service--step svc (cons 'spawn socket)))
           (t (romacs-service--step svc (cons 'disconnect message))))))
@@ -688,38 +648,44 @@ transport effects via `step-seq'."
 ;;; Public lifecycle and RPC commands
 
 (defun romacs-service-connect (name-or-svc)
-  "Connect NAME-OR-SVC, spawning it first when configured and not listening."
+  "Connect NAME-OR-SVC, spawning it first when configured and not listening.
+While a restart waits for the stopped daemon's exit, the wait connects."
   (let* ((svc (romacs-service--resolve name-or-svc))
          (spec (romacs-service-spec svc))
          (phase (romacs-service-state-phase (romacs-service-state svc))))
-    (if (memq phase '(starting connecting handshaking configuring ready))
+    (if (or (memq phase '(starting connecting handshaking configuring ready))
+            (and (eq phase 'stopped) (romacs-service-keeper-stopping svc)
+                 (romacs-service-reconnect-timer svc)))
         (romacs-service-state svc)
       (let ((socket (romacs-service-socket-path svc)))
         (when (string-prefix-p (file-name-as-directory (romacs-service-socket-dir)) socket)
           (romacs-service-ensure-socket-dir))
         (cond ((or (file-exists-p socket)
                    (eq (romacs-service-spec-supervise spec) 'external)
-                   (romacs-service--child-live-p svc))
+                   (romacs-service--supervised-live-p svc))
                (romacs-service--step svc (cons 'connect socket)))
               (t (romacs-service--step svc (cons 'spawn socket))))))))
 
 (defun romacs-service-close (name-or-svc &optional stop-process)
   "Close NAME-OR-SVC's socket, fail pending calls, and stop reconnecting.
-With non-nil STOP-PROCESS, also terminate a supervised child process."
+With non-nil STOP-PROCESS, also terminate a supervised daemon; without
+it a keeper daemon outlives the editor's restart."
   (let ((svc (romacs-service--resolve name-or-svc)))
     (setf (romacs-service-spawn-attempted svc) nil)
     (romacs-service--step svc '(close))
     (when stop-process
-      (when-let* ((child (romacs-service-child-process svc)))
-        (setf (romacs-service-child-process svc) nil)
-        (when (process-live-p child) (delete-process child))))
+      (romacs-service--stop-supervised svc))
     (romacs-service-state svc)))
 
 (defun romacs-service-restart (name-or-svc)
-  "Close NAME-OR-SVC (stopping any supervised process) and connect anew."
+  "Close NAME-OR-SVC (stopping any supervised process) and connect anew.
+A mode's own :restart (`romacs-service-supervisors') may connect later."
   (let ((svc (romacs-service--resolve name-or-svc)))
-    (romacs-service-close svc t)
-    (romacs-service-connect svc)))
+    (romacs-service-close svc nil)
+    (if-let* ((restart (romacs-service--supervisor svc :restart)))
+        (funcall restart svc)
+      (romacs-service--stop-supervised svc)
+      (romacs-service-connect svc))))
 
 (defun romacs-service-request (name-or-svc method params on-ok &optional on-err timeout)
   "Send JSON-RPC 2.0 request METHOD with PARAMS to NAME-OR-SVC.
@@ -760,7 +726,7 @@ Return non-nil when written to a live `ready' socket."
           (romacs-service--write-line svc (cdr encoded)))))))
 
 (defun romacs-service--on-kill-emacs ()
-  "Close all active client sockets on exit without stopping external daemons."
+  "Close all client sockets on exit; external and keeper daemons run on."
   (maphash (lambda (_name svc)
              (ignore-errors (romacs-service-close svc nil)))
            romacs-service--registry))
