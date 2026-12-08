@@ -21,6 +21,9 @@ mod fixnum_tag_tests;
 #[path = "hash_walk.rs"]
 mod walk;
 use walk::{WALK_CHUNK, Walk};
+#[path = "hash_kinds.rs"]
+mod kinds;
+pub(super) use kinds::{Native, Test, Weakness};
 
 #[cfg(feature = "test-hooks")]
 thread_local! {
@@ -58,65 +61,6 @@ fn symbol_identity_key(key: Value) -> bool {
     key.0 & 7 == 7 || key == Value::NIL || key == Value::TRUE
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
-pub(super) enum Test {
-    Eq,
-    Eql,
-    Equal,
-    /// A `define-hash-table-test' NAME whose predicate VM2 has natively
-    /// (`native_test'): that predicate, with a hash that agrees with it.
-    User(Value, Native),
-}
-/// The predicates a user-defined test may name.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
-pub(super) enum Native {
-    /// profiler.el's `profiler-function-equal': closures by their code.
-    FunctionEqual,
-    /// tab-bar.el's `equal-including-properties' test, hashed as `equal'
-    /// hashes, which agrees with it.
-    EqualIncludingProperties,
-}
-impl Test {
-    /// The test as one byte, for content hashes.
-    pub(super) fn code(self) -> u8 {
-        match self {
-            Test::Eq => 0,
-            Test::Eql => 1,
-            Test::Equal => 2,
-            Test::User(_, Native::EqualIncludingProperties) => 3,
-            Test::User(_, Native::FunctionEqual) => 4,
-        }
-    }
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
-pub(super) enum Weakness {
-    None,
-    Key,
-    Value,
-    KeyOrValue,
-    KeyAndValue,
-}
-impl Weakness {
-    /// GNU `keep_entry_p`.
-    pub(super) fn keep(self, key: bool, value: bool) -> bool {
-        match self {
-            Self::None => true,
-            Self::Key => key,
-            Self::Value => value,
-            Self::KeyOrValue => key || value,
-            Self::KeyAndValue => key && value,
-        }
-    }
-    fn name(self) -> &'static str {
-        match self {
-            Self::None => "nil",
-            Self::Key => "key",
-            Self::Value => "value",
-            Self::KeyOrValue => "key-or-value",
-            Self::KeyAndValue => "key-and-value",
-        }
-    }
-}
 
 #[derive(Clone, romacs_snapshot::Snapshot)]
 // GC_PUBLIC: hash table accessors

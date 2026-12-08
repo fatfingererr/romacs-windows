@@ -2,6 +2,9 @@
 //! Values live only inside this synchronous call; returned graphs use the
 //! existing traced cons/object arenas and the caller's register roots.
 use super::*;
+#[path = "print_options.rs"]
+mod print_options;
+use print_options::PrintOption;
 
 impl Vm {
     pub(super) fn eval_data_primitive(
@@ -807,48 +810,6 @@ pub(crate) const PRINT_STOPPED: &str = "print stopped for a quit poll";
 /// Objects printed between two looks at the quit probe; GNU's
 /// `print_object` looks at each (`maybe_quit` at `print_obj`).
 const PRINT_POLL: u32 = 4096;
-/// A print setting a variable or an override sets (print.c's
-/// print_bind_overrides keys).
-#[derive(Clone, Copy)]
-enum PrintOption { Length, Level, Quoted, Newlines, Nonascii, Multibyte, Controls, Circle, Gensym }
-impl PrintOption {
-    /// Each setting with the variable that holds it.
-    const VARIABLES: [(PrintOption, Known); 9] = [(Self::Length, Known::PrintLength), (Self::Level, Known::PrintLevel),
-        (Self::Quoted, Known::PrintQuoted), (Self::Newlines, Known::PrintEscapeNewlines),
-        (Self::Nonascii, Known::PrintEscapeNonascii), (Self::Multibyte, Known::PrintEscapeMultibyte),
-        (Self::Controls, Known::PrintEscapeControlCharacters), (Self::Circle, Known::PrintCircle), (Self::Gensym, Known::PrintGensym)];
-    /// The setting an override's KEY names.
-    fn named(key: &str) -> Option<Self> {
-        Some(match key {
-            "length" => Self::Length,
-            "level" => Self::Level,
-            "quoted" => Self::Quoted,
-            "escape-newlines" => Self::Newlines,
-            "escape-nonascii" => Self::Nonascii,
-            "escape-multibyte" => Self::Multibyte,
-            "escape-control-characters" => Self::Controls,
-            "circle" => Self::Circle,
-            "gensym" => Self::Gensym,
-            _ => return None,
-        })
-    }
-}
-impl PrintOptions {
-    fn set(&mut self, option: PrintOption, value: Value) {
-        let on = value != Value::NIL;
-        match option {
-            PrintOption::Length => self.length = value.integer_value().and_then(|n| usize::try_from(n).ok()),
-            PrintOption::Level => self.level = value.integer_value(),
-            PrintOption::Quoted => self.quoted = on,
-            PrintOption::Newlines => self.newlines = on,
-            PrintOption::Nonascii => self.nonascii = on,
-            PrintOption::Multibyte => self.multibyte = on,
-            PrintOption::Controls => self.controls = on,
-            PrintOption::Circle => self.circle = on,
-            PrintOption::Gensym => self.gensym = on,
-        }
-    }
-}
 
 impl Vm {
     /// A process's name, for printing.
