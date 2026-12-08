@@ -54,6 +54,7 @@ frozen snapshots.
 | The mode line's icon font, the logo | `crates/romacs-icon-font`, `crates/romacs-logo` |
 | Agents (MCP relay, sessions) | `crates/romacs-mcp`, `lisp/agents/`; over a tailnet `crates/romacs-relay`; attachments' outgoing copies `crates/romacs-attach`; harness logs read as transcript pages `crates/romacs-vm/src/agent_log/` |
 | Built-in mail: the index, search, sync and send daemon, and its UI | `crates/romacs-mail`, `lisp/mail/` |
+| Remote machines: multiplexed binary RPC agent, Tailscale direct transport, push-invalidated cache, and UI | `crates/romacs-remote-proto`, `crates/romacs-remote`, `lisp/remote/` |
 | The Lisp | `lisp/` by subsystem, ours (GNU's files at GNU's paths; GNU's later changes: `tools/lisp-upstream`); Romacs's own directories and `lisp/packages/` in `lisp/bundled.json` |
 | What a session loads, in order | `lisp/session/romacs-loadup-bootstrap.el` |
 | Runtime data Lisp reads (`data-directory`) | `etc/` |

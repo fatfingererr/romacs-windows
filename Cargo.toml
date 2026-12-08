@@ -39,6 +39,8 @@ members = [
     "crates/romacs-store",
     "crates/romacs-core",
     "crates/romacs-mail",
+    "crates/romacs-remote-proto",
+    "crates/romacs-remote",
 ]
 default-members = [
     "crates/romacs-vm",

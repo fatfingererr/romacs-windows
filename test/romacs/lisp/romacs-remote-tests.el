@@ -1,0 +1,118 @@
+;;; romacs-remote-tests.el --- ERT tests for native `romacs-remote' -*- lexical-binding: t -*-
+
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
+;;; Code:
+
+(require 'ert)
+(require 'romacs-remote)
+(require 'romacs-remote-ui)
+(require 'tramp)
+
+(ert-deftest romacs-remote-test-path-syntax-and-tramp-compat ()
+  "Remote path parsing, `file-remote-p', `file-local-name', and TRAMP shim."
+  (should (equal (file-remote-p "/ssh:thanos@theodora#2222:/etc/hosts")
+                 "/ssh:thanos@theodora#2222:"))
+  (should (equal (file-remote-p "/ssh:thanos@theodora#2222:/etc/hosts" 'method) "ssh"))
+  (should (equal (file-remote-p "/ssh:thanos@theodora#2222:/etc/hosts" 'user) "thanos"))
+  (should (equal (file-remote-p "/ssh:thanos@theodora#2222:/etc/hosts" 'host) "theodora"))
+  (should (equal (file-remote-p "/ssh:thanos@theodora#2222:/etc/hosts" 'localname) "/etc/hosts"))
+  (should (equal (file-remote-p "/tailscale:racknerd:/var/log" 'method) "tailscale"))
+  (should (equal (file-local-name "/tailscale:racknerd:/var/log") "/var/log"))
+  (should-not (file-remote-p "/etc/hosts"))
+  (should-not (file-remote-p "/:/ssh:quoted:/tmp"))
+  (let ((vec (tramp-dissect-file-name "/ssh:alice@box#2200:/srv/app")))
+    (should (tramp-file-name-p vec))
+    (should (equal (tramp-file-name-method vec) "ssh"))
+    (should (equal (tramp-file-name-user vec) "alice"))
+    (should (equal (tramp-file-name-host vec) "box"))
+    (should (equal (tramp-file-name-port vec) "2200"))
+    (should (equal (tramp-file-name-localname vec) "/srv/app"))
+    (should (equal (tramp-make-tramp-file-name vec) "/ssh:alice@box#2200:/srv/app"))))
+
+(ert-deftest romacs-remote-test-mock-file-io-dir-and-vc ()
+  "End-to-end file I/O, directory listing, Dired, and VC probe over `/mock:'."
+  (let* ((tmp (make-temp-file "romacs-remote-ert-" t))
+         (rdir (concat "/mock:local:" tmp "/"))
+         (rfile (concat rdir "notes.txt")))
+    (unwind-protect
+        (progn
+          (make-directory (concat rdir ".git") t)
+          (with-temp-buffer
+            (insert "line one\nline two\n")
+            (write-region (point-min) (point-max) rfile nil 'silent))
+          (should (file-exists-p rfile))
+          (should (file-regular-p rfile))
+          (should (file-directory-p rdir))
+          (should (file-readable-p rfile))
+          (should (file-writable-p rfile))
+          (with-temp-buffer
+            (insert-file-contents rfile t)
+            (should (equal (buffer-string) "line one\nline two\n"))
+            (should (equal buffer-file-name rfile))
+            (should (verify-visited-file-modtime (current-buffer))))
+          (let ((entries (directory-files-and-attributes rdir)))
+            (should (assoc "notes.txt" entries)))
+          (with-temp-buffer
+            (insert-directory rdir "-al" nil t)
+            (should (string-match-p "notes\\.txt" (buffer-string))))
+          ;; Copy, rename, symlink, delete
+          (let ((copy-path (concat rdir "copy.txt"))
+                (moved-path (concat rdir "moved.txt"))
+                (link-path (concat rdir "link.txt")))
+            (copy-file rfile copy-path t)
+            (should (file-exists-p copy-path))
+            (rename-file copy-path moved-path t)
+            (should-not (file-exists-p copy-path))
+            (should (file-exists-p moved-path))
+            (make-symbolic-link "moved.txt" link-path t)
+            (should (equal (file-symlink-p link-path) "moved.txt"))
+            (delete-file link-path)
+            (delete-file moved-path)
+            (should-not (file-exists-p moved-path)))
+          ;; Compound open-probe detects Git root in 1 RTT
+          (let ((probe (romacs--remote-open-probe rfile t)))
+            (should (eq (plist-get probe :vc-kind) 'Git))
+            (should (plist-get probe :readable))))
+      (ignore-errors (delete-directory tmp t)))))
+
+(ert-deftest romacs-remote-test-mock-process-file-and-async-process ()
+  "Synchronous `process-file' and multiplexed async `make-process' over `/mock:'."
+  (let* ((tmp (make-temp-file "romacs-remote-proc-" t))
+         (default-directory (concat "/mock:local:" tmp "/")))
+    (unwind-protect
+        (progn
+          (with-temp-buffer
+            (should (eql 0 (process-file "echo" nil t nil "hello-sync")))
+            (should (equal (buffer-string) "hello-sync\n")))
+          (let* ((collected "")
+                 (done nil)
+                 (proc (make-process
+                        :name "mock-async"
+                        :command '("cat")
+                        :connection-type 'pipe
+                        :file-handler t
+                        :filter (lambda (_p chunk) (setq collected (concat collected chunk)))
+                        :sentinel (lambda (p _ev)
+                                    (when (memq (process-status p) '(exit signal))
+                                      (setq done (process-exit-status p)))))))
+            (process-send-string proc "streamed-over-mux\n")
+            (process-send-eof proc)
+            (let ((deadline (+ (float-time) 3.0)))
+              (while (and (null done) (< (float-time) deadline))
+                (accept-process-output proc 0.05)))
+            (should (equal collected "streamed-over-mux\n"))
+            (should (eql done 0))))
+      (ignore-errors (delete-directory tmp t)))))
+
+(ert-deftest romacs-remote-test-dashboard-renders ()
+  "Interactive `romacs-remote' dashboard renders without error."
+  (save-window-excursion
+    (romacs-remote)
+    (with-current-buffer "*romacs-remote*"
+      (should (derived-mode-p 'romacs-remote-mode))
+      (should (string-match-p "Active Connections" (buffer-string))))
+    (kill-buffer "*romacs-remote*")))
+
+(provide 'romacs-remote-tests)
+;;; romacs-remote-tests.el ends here

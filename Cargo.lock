@@ -3776,6 +3776,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "romacs-remote"
+version = "0.1.1"
+dependencies = [
+ "crossbeam-channel",
+ "flate2",
+ "getrandom 0.4.3",
+ "romacs-keeper",
+ "romacs-remote-proto",
+ "rustc-hash 2.1.3",
+ "rustix",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
+name = "romacs-remote-proto"
+version = "0.1.1"
+dependencies = [
+ "base64 0.22.1",
+ "flate2",
+ "postcard",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "romacs-renderer-wgpu"
 version = "0.1.1"
 dependencies = [
@@ -3899,6 +3929,8 @@ dependencies = [
  "romacs-logo",
  "romacs-record",
  "romacs-regex",
+ "romacs-remote",
+ "romacs-remote-proto",
  "romacs-snapshot",
  "romacs-store",
  "romacs-vm",
