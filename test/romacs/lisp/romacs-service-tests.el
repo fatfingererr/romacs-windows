@@ -83,6 +83,12 @@
                     (romacs-service-core-object "jsonrpc" "2.0" "id" 5 "result" "a"
                                                 "error" (romacs-service-core-object "code" -1))))
               'unknown))
+  (should (eq (car (romacs-service-core-classify
+                    (romacs-service-core-object "jsonrpc" "2.0" "id" 5 "result" "a" "error" :null)))
+              'unknown))
+  (should (eq (car (romacs-service-core-classify
+                    (romacs-service-core-object "jsonrpc" "2.0" "id" 5 "error" :null)))
+              'unknown))
   (let ((params (romacs-service-core-object "room" "a")))
     (should (equal (romacs-service-core-classify
                     (romacs-service-core-object "jsonrpc" "2.0" "method" "msg.new" "params" params))
@@ -525,6 +531,8 @@ When HELLO-LINE is `:none', sends no greeting on accept."
             (romacs-service-connect svc)
             (should (eq (plist-get (romacs-service-status svc) :phase) 'starting))
             (should (romacs-service-test--wait (lambda () (file-exists-p marker))))
+            ;; Direct spawn (no setsid wrapper): tracked child stays live!
+            (should (process-live-p (romacs-service-child-process svc)))
             ;; Second connect while starting must NOT spawn a second child.
             (let ((first-child (romacs-service-child-process svc)))
               (romacs-service-connect svc)
@@ -568,8 +576,62 @@ When HELLO-LINE is `:none', sends no greeting on accept."
           (make-directory target)
           (make-symbolic-link target link)
           (let ((romacs-service-socket-directory link))
+            (should-error (romacs-service-ensure-socket-dir)))
+          ;; Symlinked ancestor directory (`alias/services') must also be refused.
+          (let ((romacs-service-socket-directory (expand-file-name "services" link)))
             (should-error (romacs-service-ensure-socket-dir))))
       (ignore-errors (delete-directory tmp t)))))
+
+(ert-deftest romacs-service-reentrant-on-state-and-activity-hook-safety ()
+  "Reconnect inside `:on-state' settles old pending once; activity hook cannot redirect writes."
+  (let* ((tmp (romacs-service-test--make-temp-socket))
+         (dir (car tmp))
+         (sock (cdr tmp))
+         (server nil)
+         (clients nil)
+         (server-methods nil)
+         (old-errs nil)
+         (reconnected nil)
+         (hook-fired nil))
+    (unwind-protect
+        (progn
+          (setq server
+                (romacs-service-test--start-server
+                 sock "ep-re"
+                 (lambda (_c msg) (push (gethash "method" msg) server-methods))
+                 (lambda (c) (push c clients))))
+          (romacs-service-register
+           'test-re-state
+           :socket-option (lambda () sock)
+           :reconnect nil
+           :on-state (lambda (svc _old new)
+                       (when (and (eq new 'failed) (not reconnected))
+                         (setq reconnected t)
+                         (romacs-service-connect svc))))
+          (romacs-service-connect 'test-re-state)
+          (should (romacs-service-test--wait (lambda () (romacs-service-connected-p 'test-re-state))))
+          ;; Pending request on first connection must settle even though :on-state reconnects.
+          (romacs-service-request 'test-re-state "first" nil #'ignore
+                                  (lambda (e) (push (plist-get e :kind) old-errs)))
+          (delete-process (car clients))
+          (should (romacs-service-test--wait
+                   (lambda () (and reconnected (romacs-service-connected-p 'test-re-state)))))
+          (should (equal old-errs '(disconnected)))
+          (should (eql (plist-get (romacs-service-status 'test-re-state) :pending-count) 0))
+          ;; Activity hook closing+reconnecting during send must not leak RPC to new socket.
+          (let ((romacs-service-activity-hook
+                 (list (lambda (svc)
+                         (when (and (eq svc (romacs-service-get 'test-re-state)) (not hook-fired))
+                           (setq hook-fired t)
+                           (romacs-service-close svc)
+                           (romacs-service-connect svc))))))
+            (romacs-service-request 'test-re-state "second" nil #'ignore #'ignore))
+          (should (romacs-service-test--wait (lambda () (romacs-service-connected-p 'test-re-state))))
+          (should (eql (plist-get (romacs-service-status 'test-re-state) :pending-count) 0)))
+      (ignore-errors (romacs-service-unregister 'test-re-state))
+      (dolist (c clients) (when (process-live-p c) (delete-process c)))
+      (when (and server (process-live-p server)) (delete-process server))
+      (ignore-errors (delete-directory dir t)))))
 
 (ert-deftest romacs-services-ui-live-registry-and-counts ()
   "The `romacs-services' buffer updates on registry changes and active requests."

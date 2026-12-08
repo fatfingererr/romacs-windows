@@ -84,9 +84,21 @@ Each function is called with `(SERVICE)'.")
           (make-directory path parents))
       (set-default-file-modes saved))))
 
+(defun romacs-service--verify-no-symlinks (dir)
+  "Signal an error if DIR or any of its existing ancestor components is a symlink."
+  (let ((cur (directory-file-name (expand-file-name dir))))
+    (while (and cur (not (equal cur "/")))
+      (when (file-exists-p cur)
+        (let ((attrs (file-attributes cur 'integer)))
+          (unless (and attrs (eq (file-attribute-type attrs) t))
+            (error "Service socket ancestor %s is not a real directory" cur))))
+      (let ((parent (directory-file-name (file-name-directory cur))))
+        (setq cur (if (equal parent cur) nil parent))))))
+
 (defun romacs-service--ensure-private-dir (dir)
   "Create DIR privately if absent and verify it is a user-owned 0700 directory."
   (let ((path (directory-file-name (expand-file-name dir))))
+    (romacs-service--verify-no-symlinks path)
     (unless (file-exists-p path)
       (romacs-service--mkdir-0700 path nil))
     (let ((attrs (file-attributes path 'integer)))
@@ -100,14 +112,24 @@ Each function is called with `(SERVICE)'.")
           (error "Service socket directory %s has unsafe mode %04o" path mode))))
     path))
 
+(defun romacs-service--missing-ancestors (dir)
+  "Return ordered list of non-existent directories needed to create DIR."
+  (let ((cur (directory-file-name (expand-file-name dir)))
+        (missing nil))
+    (while (and cur (not (equal cur "/")) (not (file-exists-p cur)))
+      (push cur missing)
+      (let ((parent (directory-file-name (file-name-directory cur))))
+        (setq cur (if (equal parent cur) nil parent))))
+    missing))
+
 (defun romacs-service-ensure-socket-dir ()
   "Create and verify the private mode-0700 service socket directory and return it."
   (if (and (stringp romacs-service-socket-directory)
            (not (string-empty-p romacs-service-socket-directory)))
-      (let ((dir (expand-file-name romacs-service-socket-directory)))
-        (let ((parent (file-name-directory (directory-file-name dir))))
-          (when (and parent (not (file-directory-p parent)))
-            (romacs-service--mkdir-0700 parent t)))
+      (let ((dir (directory-file-name (expand-file-name romacs-service-socket-directory))))
+        (romacs-service--verify-no-symlinks dir)
+        (dolist (part (romacs-service--missing-ancestors dir))
+          (romacs-service--ensure-private-dir part))
         (romacs-service--ensure-private-dir dir))
     (let ((ancestors (romacs-service-core-private-ancestors (getenv "XDG_RUNTIME_DIR") (user-uid))))
       (dolist (dir ancestors)
@@ -291,18 +313,39 @@ before closing any replaced instance."
         (cancel-timer timer))
       (romacs-service--safe-call (plist-get entry :on-err) err))))
 
-(defun romacs-service--drain-pending (svc kind message include-queue)
-  "Remove and fail pending (and optionally queued) requests on SVC."
+(defun romacs-service--detach-entries (svc include-queue)
+  "Detach pending (and optionally queued) requests from SVC and cancel timers."
   (let ((items nil)
         (table (romacs-service-pending svc)))
     (maphash (lambda (_id entry) (push entry items)) table)
     (clrhash table)
+    (setq items (nreverse items))
     (when include-queue
-      (setq items (append (nreverse items) (romacs-service-queue svc)))
+      (setq items (append items (romacs-service-queue svc)))
       (setf (romacs-service-queue svc) nil))
-    (when items
-      (romacs-service--notify-activity svc)
-      (romacs-service--fail-entries items kind message))))
+    (dolist (entry items)
+      (when-let* ((timer (plist-get entry :timer)))
+        (cancel-timer timer)
+        (plist-put entry :timer nil)))
+    items))
+
+(defun romacs-service--detach-effect-failures (svc effects)
+  "Detach and cancel any entries targeted by `fail-pending'/`fail-all' in EFFECTS.
+Returns `(REMAINING-EFFECTS . DETACHED-SETTLEMENTS)' so state cleanup happens
+before `notify-state' and detached entries still settle even if a callback
+reconnects."
+  (let ((kept nil)
+        (detached nil))
+    (dolist (effect effects)
+      (pcase effect
+        (`(fail-pending ,kind ,msg)
+         (let ((items (romacs-service--detach-entries svc nil)))
+           (when items (push (list kind msg items) detached))))
+        (`(fail-all ,kind ,msg)
+         (let ((items (romacs-service--detach-entries svc t)))
+           (when items (push (list kind msg items) detached))))
+        (_ (push effect kept))))
+    (cons (nreverse kept) (nreverse detached))))
 
 (defun romacs-service--apply-effect (svc effect)
   "Execute one pure state-machine EFFECT on SVC."
@@ -314,19 +357,21 @@ before closing any replaced instance."
     (`(spawn-service) (romacs-service--spawn svc))
     (`(run-on-hello ,hello) (romacs-service--run-on-hello svc hello))
     (`(flush-queue) (romacs-service--flush-queue svc))
-    (`(fail-pending ,kind ,msg) (romacs-service--drain-pending svc kind msg nil))
-    (`(fail-all ,kind ,msg) (romacs-service--drain-pending svc kind msg t))
     (`(schedule-reconnect ,delay) (romacs-service--schedule-reconnect svc delay))
     (`(notify-state ,old ,new) (romacs-service--notify-state svc old new))))
 
 (defun romacs-service--step (svc event)
   "Feed EVENT into SVC's pure state machine and execute resulting effects.
-Stops running remaining effects if a re-entrant callback advances SVC."
+Detaches failing requests before notifying observers, settles detached
+entries once even across re-entrant reconnects, and stops superseded
+transport effects via `step-seq'."
   (let* ((seq (cl-incf (romacs-service-step-seq svc)))
          (result (romacs-service-core-transition
                   (romacs-service-state svc) event (romacs-service-spec svc) (float-time)))
          (next-state (car result))
-         (effects (cdr result)))
+         (split (romacs-service--detach-effect-failures svc (cdr result)))
+         (effects (car split))
+         (settlements (cdr split)))
     (setf (romacs-service-state svc) next-state)
     (when (eq (romacs-service-state-phase next-state) 'ready)
       (setf (romacs-service-spawn-attempted svc) nil))
@@ -335,6 +380,10 @@ Stops running remaining effects if a re-entrant callback advances SVC."
         (unless (eql seq (romacs-service-step-seq svc))
           (throw 'superseded nil))
         (romacs-service--apply-effect svc effect)))
+    (when settlements
+      (romacs-service--notify-activity svc)
+      (dolist (batch settlements)
+        (romacs-service--fail-entries (nth 2 batch) (nth 0 batch) (nth 1 batch))))
     next-state))
 
 (defun romacs-service--notify-state (svc old new)
@@ -401,10 +450,9 @@ Stops running remaining effects if a re-entrant callback advances SVC."
       (condition-case err
           (let* ((argv (cons program (romacs-service-core-argv spec socket)))
                  (name (format "romacs-service-%s-proc" (romacs-service-spec-name spec)))
-                 (cmd (if (executable-find "setsid") (cons "setsid" argv) argv))
                  (proc (make-process
                         :name name
-                        :command cmd
+                        :command argv
                         :connection-type 'pipe
                         :noquery t
                         :sentinel (lambda (p event) (romacs-service--on-child-sentinel svc p event)))))
@@ -569,8 +617,8 @@ Stops running remaining effects if a re-entrant callback advances SVC."
                       (run-at-time timeout nil #'romacs-service--timeout-request svc id timeout)))
              (entry (list :id id :on-ok on-ok :on-err on-err :timer timer)))
         (puthash id entry (romacs-service-pending svc))
-        (romacs-service--notify-activity svc)
-        (unless (romacs-service--write-line svc (cdr encoded))
+        (if (romacs-service--write-line svc (cdr encoded))
+            (romacs-service--notify-activity svc)
           (when (gethash id (romacs-service-pending svc))
             (remhash id (romacs-service-pending svc))
             (when timer (cancel-timer timer))
@@ -613,33 +661,23 @@ Stops running remaining effects if a re-entrant callback advances SVC."
         (romacs-service--notify-activity svc)))))
 
 (defun romacs-service--flush-queue (svc)
-  "Transmit queued requests on SVC, preserving remaining deadlines."
-  (let ((queued (romacs-service-queue svc))
-        (rest nil))
-    (setf (romacs-service-queue svc) nil)
-    (when queued (romacs-service--notify-activity svc))
-    (while queued
-      (let ((item (pop queued)))
-        (if (romacs-service-connected-p svc)
-            (let* ((deadline (plist-get item :deadline))
-                   (remaining (and deadline (- deadline (float-time)))))
-              (when-let* ((timer (plist-get item :timer)))
-                (cancel-timer timer)
-                (plist-put item :timer nil))
-              (if (and remaining (<= remaining 0))
-                  (romacs-service--safe-call
-                   (plist-get item :on-err)
-                   (list :kind 'timeout :message "Queued service request expired before transmission"))
-                (romacs-service--send-request-now
-                 svc (plist-get item :method) (plist-get item :params)
-                 (plist-get item :on-ok) (plist-get item :on-err) remaining)))
-          (setq rest (cons item queued) queued nil))))
-    (when rest
-      (if (eq (romacs-service-state-phase (romacs-service-state svc)) 'reconnecting)
+  "Transmit queued requests on SVC one at a time, keeping unsent items live."
+  (while (and (romacs-service-queue svc) (romacs-service-connected-p svc))
+    (let* ((item (pop (romacs-service-queue svc)))
+           (deadline (plist-get item :deadline))
+           (remaining (and deadline (- deadline (float-time)))))
+      (when-let* ((timer (plist-get item :timer)))
+        (cancel-timer timer)
+        (plist-put item :timer nil))
+      (if (and remaining (<= remaining 0))
           (progn
-            (setf (romacs-service-queue svc) (append rest (romacs-service-queue svc)))
-            (romacs-service--notify-activity svc))
-        (romacs-service--fail-entries rest 'disconnected "Service disconnected while flushing queue")))))
+            (romacs-service--notify-activity svc)
+            (romacs-service--safe-call
+             (plist-get item :on-err)
+             (list :kind 'timeout :message "Queued service request expired before transmission")))
+        (romacs-service--send-request-now
+         svc (plist-get item :method) (plist-get item :params)
+         (plist-get item :on-ok) (plist-get item :on-err) remaining)))))
 
 ;;; Public lifecycle and RPC commands
 

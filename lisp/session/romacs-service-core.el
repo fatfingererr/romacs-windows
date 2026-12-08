@@ -210,9 +210,9 @@ Return `(ok . LINE)' or `(error . REASON)'."
         (err (gethash "error" message :missing)))
     (when (and (equal ver "2.0")
                (or (integerp id) (stringp id)))
-      (let ((has-err (and (not (eq err :missing)) (not (eq err :null))))
+      (let ((has-err (not (eq err :missing)))
             (has-res (not (eq res :missing))))
-        (cond ((and has-err (not has-res)) (list 'reply id nil err))
+        (cond ((and has-err (not has-res) (hash-table-p err)) (list 'reply id nil err))
               ((and has-res (not has-err)) (list 'reply id t res))
               (t nil))))))
 
