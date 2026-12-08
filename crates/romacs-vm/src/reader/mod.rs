@@ -138,11 +138,8 @@ impl Vm {
         if depth > 256 && !crate::eval_depth::native_stack_room() {
             return Err("source nesting limit exceeded".into());
         }
-        if value == Value::NIL {
-            return Ok(Form::Sym("nil".into()));
-        }
-        if value == Value::TRUE {
-            return Ok(Form::Sym("t".into()));
+        if value == Value::NIL || value == Value::TRUE {
+            return Ok(Form::Sym(if value == Value::NIL { "nil" } else { "t" }.into()));
         }
         match value.tag() {
             1 => Ok(Form::Int(value.as_integer()?)),
@@ -176,6 +173,8 @@ impl Vm {
                     String::from_utf8(self.string_bytes(value)?).map_err(|e| e.to_string())?,
                 )),
                 Object::RawString(_) => Ok(Form::Object(crate::handle::FormObject::new(self, value))),
+                // Self-evaluating, `eval' returns the vector itself, positions kept.
+                Object::Vector(_) if mode == Datum::Eval(0) && !self.spellable(value, depth, &mut std::collections::HashSet::new()) => Ok(Form::Object(crate::handle::FormObject::new(self, value))),
                 Object::Vector(a) => Ok(Form::Vector(
                     a.iter()
                         .map(|v| self.datum_form(*v, depth + 1, mode))
@@ -186,7 +185,7 @@ impl Vm {
             },
             3 => {
                 let symbol_is = |name: &str, v: Value| self.names.get(name).is_some_and(|&slot| v == Value::reference(slot + 1, 7));
-                let head = self.cons_pair(value).map(|(head, _)| head).unwrap_or(Value::NIL);
+                let head = self.cons_pair(value).map(|(head, _)| self.sympos_bare(head)).unwrap_or(Value::NIL);
                 if mode == Datum::Eval(0)
                     && symbol_is("quote", head)
                     && let Ok((_, rest)) = self.cons_pair(value)
@@ -196,9 +195,9 @@ impl Vm {
                     return Ok(self.eval_quoted_form(quoted));
                 }
                 // `(quote X)' returns X itself (eval.c Fquote): an X with no
-                // tree spelling, one that contains itself (`#1=(a . #1#)'),
-                // is carried as that object.
-                if let Ok((head, rest)) = self.cons_pair(value)
+                // tree spelling, one that contains itself (`#1=(a . #1#)') or
+                // a symbol with position, is carried as that object.
+                if let Ok((_, rest)) = self.cons_pair(value)
                     && let Some(slot) = head.index_if(7).and_then(|s| s.checked_sub(1))
                     && self.symbol_names[slot] == "quote"
                     && !self.generated_slots.contains_key(&slot)
@@ -251,7 +250,7 @@ impl Vm {
     /// vector within it contains itself, and nesting stays in its limit.
     /// OPEN holds the conses and vectors enclosing VALUE.
     fn spellable(&self, value: Value, depth: usize, open: &mut std::collections::HashSet<u64>) -> bool {
-        if depth > 256 {
+        if depth > 256 || self.symbol_with_pos(value).is_some() {
             return false;
         }
         let mut entered = vec![];

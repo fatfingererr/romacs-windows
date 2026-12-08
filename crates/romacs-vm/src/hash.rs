@@ -555,7 +555,7 @@ impl Vm {
                         self.sxhash_mode::<POLL>(t.default(), depth + 1, moving, public)?),
                 t.extras().len() as u64),
             // Its symbol's, coherent with `equal' with the flag on or off.
-            Shape::Positioned(symbol, _) => self.sxhash_mode::<POLL>(symbol, depth + 1, moving, public)?,
+            Shape::Positioned(symbol, _) => self.sxhash_mode::<POLL>(symbol, depth, moving, public)?,
             Shape::Opaque => {
                 *moving |= Self::moving_reference(v);
                 if public { 0 } else { v.0 }
@@ -724,7 +724,8 @@ impl Vm {
                     depth += 1;
                     continue;
                 }
-                (0, 0) | (4, 4) => {}
+                (0, 0) if a != Value::NIL && b != Value::NIL => {}
+                (4, 4) => {}
                 _ => return Ok(self.lisp_eq(a, b)),
             }
             if let (Some(data::Object::String(x) | data::Object::RawString(x)), Some(data::Object::String(y) | data::Object::RawString(y)))
@@ -1094,8 +1095,8 @@ impl Vm {
     }
     #[inline(never)]
     fn hash_put_general(&mut self, table: Value, key: Value, value: Value) -> Hashed<Value> {
-        // Stored bare while the flag is set, so `eq` and `eql` tables find it by its symbol.
-        let key = self.sympos_bare(key);
+        // Bare in `eq` and `eql` tables while the flag is set, found by its symbol; an `equal` table keeps it, weak keys stay collectable.
+        let key = if matches!(self.table(table)?.test, Test::Eq | Test::Eql) { self.sympos_bare(key) } else { key };
         if symbol_identity_key(key)
             && let Some(index) = table.index_if(0)
             && self.objects.put_hash_immediate_key::<false>(index.wrapping_sub(1), key, value)

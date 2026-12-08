@@ -8,7 +8,7 @@
 //! up. With it nil, the common case, one is an ordinary object, and the hot
 //! paths pay nothing for it: `eq` still compares bits, and only a miss with
 //! an object on one side reads the flag (`may_be_positioned`).
-use crate::{Primitive, Value, Vm, data::Object};
+use crate::{Form, Primitive, Value, Vm, data::Object, known::Known, repr::VariableRedirect, variable_runtime::LocalEntry};
 use crate::forwarded::{C_VARIABLES, Fwd, Kind};
 
 const NAME: &str = "symbols-with-pos-enabled";
@@ -58,10 +58,24 @@ pub(crate) fn may_be_positioned(x: Value, y: Value) -> bool {
 }
 
 impl Vm {
-    /// The value of `symbols-with-pos-enabled`.
+    /// The value of `symbols-with-pos-enabled` in the current buffer: the
+    /// C storage, unless some buffer made the variable local.
     #[inline]
     pub(crate) fn symbols_with_pos_enabled(&self) -> bool {
-        self.forwarded.stored(Fwd::Bool(ENABLED)) == Some(Value::TRUE)
+        let global = self.forwarded.stored(Fwd::Bool(ENABLED)) == Some(Value::TRUE);
+        let slot = self.known_captured(Known::SymbolsWithPosEnabled);
+        if let Some(Some(VariableRedirect::LocalizedForwarded(_))) = self.variable_redirects.get(slot) {
+            return self.local_flag(slot).unwrap_or(global);
+        }
+        global
+    }
+    /// The current buffer's local value of the flag at SLOT, if it has one.
+    #[cold]
+    #[inline(never)]
+    fn local_flag(&self, slot: usize) -> Option<bool> {
+        let buffer = self.buffer_cell().object_index_if()?;
+        let at = self.local_at(buffer, slot)?.ok()?;
+        Some(self.local_value(LocalEntry { buffer, at }) != Value::NIL)
     }
     /// V's bare symbol and position when V is a symbol with position,
     /// whatever the flag.
@@ -104,6 +118,15 @@ impl Vm {
     #[inline]
     pub(crate) fn lisp_eq(&self, x: Value, y: Value) -> bool {
         x == y || (may_be_positioned(x, y) && self.sympos_eq(x, y))
+    }
+    /// VALUE as code when it is a symbol with position the reader's
+    /// conversion kept an object, the flag being off then: eval.c eval_sub
+    /// asks SYMBOLP as it runs, so `(if symbols-with-pos-enabled SYMBOL 'VALUE)`,
+    /// for a `let' of the flag inside the form.
+    pub(crate) fn positioned_form(&self, value: Value) -> crate::Result<Option<Form>> {
+        let Some((symbol, _)) = self.symbol_with_pos(value) else { return Ok(None) };
+        let parts = [Form::Sym("if".into()), Form::Sym(NAME.into()), self.expansion_form(symbol, 0)?, self.eval_quoted_form(value)];
+        Ok(Some(Form::List(parts.into())))
     }
     /// alloc.c `build_symbol_with_pos`: a new symbol with position, SYMBOL
     /// bare and POS a fixnum.

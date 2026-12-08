@@ -543,6 +543,7 @@ known! {
     CurrentBuffer = "#:vm2-current-buffer",
     ChangeHold = crate::change_hold::HOLD,
     EnableMultibyteCharacters = "enable-multibyte-characters",
+    SymbolsWithPosEnabled = "symbols-with-pos-enabled",
     MostPositiveFixnum = "most-positive-fixnum",
     MostNegativeFixnum = "most-negative-fixnum",
     CharPropertyAliasAlist = "char-property-alias-alist",

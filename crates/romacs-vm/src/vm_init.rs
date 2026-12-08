@@ -258,7 +258,7 @@ impl Vm {
         self.face_keys = crate::prim::FaceKeys::new(self);
         use known::Known as K;
         for k in [
-            K::CurrentBuffer, K::ChangeHold, K::EnableMultibyteCharacters,
+            K::CurrentBuffer, K::ChangeHold, K::EnableMultibyteCharacters, K::SymbolsWithPosEnabled,
             K::MostPositiveFixnum, K::MostNegativeFixnum, K::CharPropertyAliasAlist,
             K::DefaultTextProperties, K::CaseSymbolsAsWords, K::TruncateLines,
             K::PermanentLocal, K::PermanentLocalHook, K::ChangeMajorModeHook,

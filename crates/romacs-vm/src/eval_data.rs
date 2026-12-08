@@ -714,11 +714,11 @@ impl Vm {
     /// Whether print.c prints VALUE through print_vectorlike_unreadable:
     /// a pseudovector other than a vector, record, closure, char-table,
     /// hash table, bignum or bool-vector, so a buffer, marker, window,
-    /// frame, process, overlay, obarray or primitive.
+    /// frame, process, overlay, obarray, symbol with position or primitive.
     fn print_unreadable(&self, value: Value) -> bool {
         use data::Object::*;
         prim::name(value).is_some() || matches!(self.object_if(value), Some(Buffer(_) | ByteBuffer(_) | Marker(_) | Window(_) | Frame(_)
-            | Terminal(_) | WindowConfiguration(_) | Process(_) | Overlay(_) | Obarray(_) | Sqlite(_) | Treesit(_)))
+            | Terminal(_) | WindowConfiguration(_) | Process(_) | Overlay(_) | Obarray(_) | Sqlite(_) | Treesit(_) | SymbolWithPos(..)))
     }
 
     /// print.c PVEC_MARKER: `#<marker [(moves after insertion) ]at N in

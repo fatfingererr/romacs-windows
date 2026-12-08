@@ -218,3 +218,39 @@ fn positioned_symbol_chain_frontier() {
         println!("{name}: completed={completed}, attempted={}, form={ordinal} {head}, next=(void-function define-minor-mode)", steps.len());
     }
 }
+
+/// Each form's printed value as GNU 30 gives it.
+#[test]
+fn flag_aware_tables_eval_aliases_and_printing() {
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    vm.eval_source("(defvar sympos-var 42)").unwrap();
+    for (source, gnu) in [
+        // An `equal' table keeps the key it was given, a weak one collectable.
+        ("(let ((h (make-hash-table :test 'equal :weakness 'key)) keys)
+            (let ((symbols-with-pos-enabled t)) (puthash (position-symbol (make-symbol \"w\") 3) 1 h))
+            (maphash (lambda (k _) (push (symbol-with-pos-p k) keys)) h) keys)", "(t)"),
+        ("(let ((symbols-with-pos-enabled t))
+            (= (sxhash-equal (vector (vector (vector (position-symbol 'foo 1))))) (sxhash-equal [[[foo]]])))", "t"),
+        // `eval' returns quoted and self-evaluating data itself.
+        ("(let ((symbols-with-pos-enabled t)) (eval (list (position-symbol 'quote 1) (position-symbol 'foo 7))))", "#<symbol foo at 7>"),
+        ("(let ((symbols-with-pos-enabled t)) (eval (list 'identity (vector (position-symbol 'foo 11)))))", "[#<symbol foo at 11>]"),
+        ("(eval (list 'let '((symbols-with-pos-enabled t)) (position-symbol 'sympos-var 1)))", "42"),
+        ("(progn (fset 'sympos-alias (position-symbol 'car 9))
+            (let ((symbols-with-pos-enabled t))
+              (list (functionp 'sympos-alias) (funcall 'sympos-alias '(1)) (apply 'sympos-alias '((2))))))", "(t 1 2)"),
+        ("(let ((symbols-with-pos-enabled t))
+            (list (symbol-name (position-symbol t 0)) (equal (position-symbol nil 1) nil) (equal (position-symbol t 1) t)))", "(\"t\" t t)"),
+        ("(progn (set-buffer (get-buffer-create \"sympos\"))
+            (set (make-local-variable 'symbols-with-pos-enabled) t)
+            (prog1 (list (eq (position-symbol 'a 1) 'a) (symbolp (position-symbol 'a 1)))
+              (set-buffer (get-buffer-create \"other\"))))", "(t t)"),
+        ("(eq (position-symbol 'a 1) 'a)", "nil"),
+        // `readablep': an unreadable object, under `print-symbols-bare' too.
+        ("(list (catch 'u (let ((print-unreadable-function (lambda (_o _e) (throw 'u nil))))
+                             (prin1-to-string (position-symbol 'a 1))))
+                (prin1-to-string (position-symbol 'a 1)))", "(nil \"#<symbol a at 1>\")"),
+    ] {
+        assert_eq!(printed(&mut vm, &format!("(car (list {source}))")).as_str(), gnu, "{source}");
+    }
+}

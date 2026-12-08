@@ -1342,8 +1342,8 @@ mod leaf {
             self.symbol_index(v).ok_or_else(|| Fault::Wrong("symbolp", v))
         }
         pub(crate) fn symbol_name_ref(&self, v: Value) -> std::result::Result<&str, Fault> {
-            if v == Value::NIL { return Ok("nil"); }
-            if v == Value::TRUE { return Ok("t"); }
+            let v = self.vm.sympos_bare(v);
+            if v == Value::NIL || v == Value::TRUE { return Ok(if v == Value::NIL { "nil" } else { "t" }); }
             Ok(&self.vm.symbol_names[self.symbol_slot(v)?])
         }
         pub fn symbol_name(&self, v: Value) -> std::result::Result<String, Fault> {
@@ -1683,13 +1683,13 @@ mod leaf {
             } else {
                 (value, false)
             };
-            let mut target = definition;
+            let mut target = self.vm.sympos_bare(definition);
             let mut seen = HashSet::default();
             while !is_macro && target != Value::NIL && self.kind(target) == Kind::Symbol {
-                if target == v || !seen.insert(target.0) {
+                if target == self.vm.sympos_bare(v) || !seen.insert(target.0) {
                     return Err(Fault::CyclicFunctionIndirection(v));
                 }
-                target = self.symbol_function(target)?;
+                target = self.vm.sympos_bare(self.symbol_function(target)?);
             }
             // Keep compiler/dispatch cache invalidation identical to defalias.
             self.vm

@@ -4675,7 +4675,7 @@ fn t2_resolve(e: &mut Engine<'_>, target: Value) -> Option<Value> {
             fail(e, &format!("invalid function: macro {} is not callable", e.vm.symbol_names[slot]));
             return None;
         }
-        target = entry.function;
+        target = e.vm.sympos_bare(entry.function);
         aliases += 1;
         if aliases > e.vm.slots.len() {
             fail(e, "cyclic function indirection");
