@@ -162,9 +162,12 @@ must be present on every install, or needs to read Lisp state directly.
   `romacs-service-register`, `romacs-service-connect`,
   `romacs-service-request`, `romacs-service-handshake-request` (for async
   `:on-hello` gates), `romacs-service-notify`, `romacs-service-close`,
-  `romacs-service-restart`, `romacs-service-status`, mode `0700` socket
-  directory setup, non-blocking `AF_UNIX` line framing, and optional
-  `romacs-keeper` or detached supervision.
+  `romacs-service-restart`, `romacs-service-status`, verified mode `0700`
+  socket directory setup, non-blocking `AF_UNIX` line framing, handshake
+  and enqueue-time request deadlines, and user-managed (`external`) or
+  non-blocking `detached` supervision (`romacs-keeper` supervision plugs
+  in once `crates/romacs-keeper/src/client.rs` exposes an interruptible
+  non-blocking wait).
 - **Status view** (`lisp/session/romacs-services-ui.el`): `M-x romacs-services`
   on `romacs-list-mode` showing live phase, version/epoch, pending/queued
   counts, and connect/close/restart commands.

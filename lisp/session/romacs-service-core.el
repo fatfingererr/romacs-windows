@@ -19,6 +19,9 @@
 (defconst romacs-service-default-queue-limit (* 4 1024 1024)
   "Default maximum unsent bytes buffered before closing a stalled peer.")
 
+(defconst romacs-service-default-max-queue 256
+  "Default maximum number of outbound requests buffered before `ready'.")
+
 (cl-defstruct (romacs-service-spec (:constructor romacs-service-spec--make) (:copier nil))
   "Immutable configuration for a registered external Romacs service."
   name
@@ -34,9 +37,11 @@
   (protocol-max 1)
   (message-limit romacs-service-default-message-limit)
   (queue-limit romacs-service-default-queue-limit)
+  (max-queue romacs-service-default-max-queue)
   (reconnect t)
   (backoff-min 0.5)
   (backoff-max 30.0)
+  (handshake-timeout 10.0)
   (request-timeout 30.0)
   on-hello
   on-event
@@ -51,6 +56,7 @@ PHASE is one of `stopped', `starting', `connecting', `handshaking',
   socket
   epoch
   protocol
+  protocol-name
   version
   capabilities
   hello
@@ -66,8 +72,9 @@ PHASE is one of `stopped', `starting', `connecting', `handshaking',
   (unless (and (symbolp name) (not (keywordp name)) (not (null name)))
     (error "Service name must be a non-nil symbol: %S" name))
   (let ((supervise (or (plist-get plist :supervise) 'external)))
-    (unless (memq supervise '(external keeper detached))
-      (error "Invalid :supervise mode %S for service %s" supervise name))
+    (unless (memq supervise '(external detached))
+      (error "Invalid :supervise mode %S for service %s (expected `external' or `detached')"
+             supervise name))
     (romacs-service-spec--make
      :name name
      :description (plist-get plist :description)
@@ -82,10 +89,14 @@ PHASE is one of `stopped', `starting', `connecting', `handshaking',
      :protocol-max (or (plist-get plist :protocol-max) 1)
      :message-limit (or (plist-get plist :message-limit) romacs-service-default-message-limit)
      :queue-limit (or (plist-get plist :queue-limit) romacs-service-default-queue-limit)
+     :max-queue (or (plist-get plist :max-queue) romacs-service-default-max-queue)
      :reconnect (if (plist-member plist :reconnect) (plist-get plist :reconnect) t)
      :backoff-min (or (plist-get plist :backoff-min) 0.5)
      :backoff-max (or (plist-get plist :backoff-max) 30.0)
-     :request-timeout (if (plist-member plist :request-timeout) (plist-get plist :request-timeout) 30.0)
+     :handshake-timeout (if (plist-member plist :handshake-timeout)
+                            (plist-get plist :handshake-timeout) 10.0)
+     :request-timeout (if (plist-member plist :request-timeout)
+                          (plist-get plist :request-timeout) 30.0)
      :on-hello (plist-get plist :on-hello)
      :on-event (plist-get plist :on-event)
      :on-state (plist-get plist :on-state)
@@ -95,10 +106,17 @@ PHASE is one of `stopped', `starting', `connecting', `handshaking',
 
 (defun romacs-service-core-socket-dir (runtime-dir uid)
   "Return the private services socket directory for RUNTIME-DIR and UID."
-  (let ((base (if (and (stringp runtime-dir) (not (string-empty-p runtime-dir)))
-                  runtime-dir
-                (format "/tmp/romacs-%d" uid))))
-    (expand-file-name "romacs/services" base)))
+  (if (and (stringp runtime-dir) (not (string-empty-p runtime-dir)))
+      (expand-file-name "romacs/services" runtime-dir)
+    (expand-file-name "services" (format "/tmp/romacs-%d" uid))))
+
+(defun romacs-service-core-private-ancestors (runtime-dir uid)
+  "Return ordered directories that must be user-owned 0700 for RUNTIME-DIR/UID."
+  (if (and (stringp runtime-dir) (not (string-empty-p runtime-dir)))
+      (list (expand-file-name "romacs" runtime-dir)
+            (expand-file-name "romacs/services" runtime-dir))
+    (let ((root (format "/tmp/romacs-%d" uid)))
+      (list root (expand-file-name "services" root)))))
 
 (defun romacs-service-core-socket-path (spec runtime-dir uid &optional option-val env-val)
   "Resolve SPEC's Unix socket path from OPTION-VAL, ENV-VAL, or default dir.
@@ -177,53 +195,110 @@ Return `(ok . LINE)' or `(error . REASON)'."
                       :null-object :null :false-object :false))))
       (and (hash-table-p decoded) decoded))))
 
+(defun romacs-service-core--hello-frame-p (message)
+  "Return non-nil when JSON hash table MESSAGE is a service greeting."
+  (let ((marker (gethash "hello" message)))
+    (or (eq marker t)
+        (and (stringp marker) (not (string-empty-p marker)))
+        (equal (gethash "method" message) "hello"))))
+
+(defun romacs-service-core--classify-reply (message)
+  "Classify MESSAGE as a strict JSON-RPC 2.0 reply, or nil if invalid."
+  (let ((id (gethash "id" message :missing))
+        (ver (gethash "jsonrpc" message))
+        (res (gethash "result" message :missing))
+        (err (gethash "error" message :missing)))
+    (when (and (equal ver "2.0")
+               (or (integerp id) (stringp id)))
+      (let ((has-err (and (not (eq err :missing)) (not (eq err :null))))
+            (has-res (not (eq res :missing))))
+        (cond ((and has-err (not has-res)) (list 'reply id nil err))
+              ((and has-res (not has-err)) (list 'reply id t res))
+              (t nil))))))
+
 (defun romacs-service-core-classify (message)
   "Classify decoded JSON hash table MESSAGE into a tagged tuple.
 Returns `(hello . MSG)', `(reply ID OK PAYLOAD)', `(event METHOD PARAMS)',
 or `(unknown . MSG)'."
-  (cond ((or (eq (gethash "hello" message) t)
-             (equal (gethash "method" message) "hello"))
+  (cond ((romacs-service-core--hello-frame-p message)
          (cons 'hello message))
         ((not (eq (gethash "id" message :missing) :missing))
-         (let ((id (gethash "id" message))
-               (err (gethash "error" message :missing)))
-           (if (and (not (eq err :missing)) (not (eq err :null)))
-               (list 'reply id nil err)
-             (list 'reply id t (gethash "result" message)))))
-        ((stringp (gethash "method" message))
+         (or (romacs-service-core--classify-reply message)
+             (cons 'unknown message)))
+        ((and (stringp (gethash "method" message))
+              (not (string-empty-p (gethash "method" message)))
+              (let ((ver (gethash "jsonrpc" message :missing)))
+                (or (eq ver :missing) (equal ver "2.0"))))
          (list 'event (gethash "method" message) (gethash "params" message)))
         (t (cons 'unknown message))))
 
-(defun romacs-service-core--hello-range (message)
-  "Extract `(MIN . MAX)' protocol range from hello MESSAGE, or nil."
-  (let ((proto (gethash "protocol" message))
-        (pmin (gethash "protocol_min" message))
-        (pmax (gethash "protocol_max" message)))
+(defun romacs-service-core--hello-range (params)
+  "Extract `(MIN . MAX)' integer protocol range from hello PARAMS, or nil.
+Supports `protocol_min'/`protocol_max', integer `protocol', or `[MAJOR MINOR]'
+`version' array as emitted by `romacs-jabber'."
+  (let ((proto (gethash "protocol" params))
+        (pmin (gethash "protocol_min" params))
+        (pmax (gethash "protocol_max" params))
+        (ver (gethash "version" params)))
     (cond ((and (integerp pmin) (integerp pmax) (<= pmin pmax)) (cons pmin pmax))
           ((integerp proto) (cons proto proto))
+          ((and (listp ver) (= (length ver) 2)
+                (integerp (car ver)) (integerp (cadr ver)))
+           (cons (car ver) (car ver)))
           (t nil))))
+
+(defun romacs-service-core--hello-version-string (params)
+  "Format the version field of hello PARAMS as a string, or nil."
+  (let ((ver (gethash "version" params)))
+    (cond ((stringp ver) ver)
+          ((and (listp ver) (= (length ver) 2)
+                (integerp (car ver)) (integerp (cadr ver)))
+           (format "%d.%d" (car ver) (cadr ver)))
+          (t nil))))
+
+(defun romacs-service-core--hello-max-line (params)
+  "Validate optional `max_line'/`max_line_bytes' in hello PARAMS.
+Return `(ok . INT-OR-NIL)' or `(error . REASON)'."
+  (let ((present (cond ((not (eq (gethash "max_line" params :missing) :missing))
+                        (cons t (gethash "max_line" params)))
+                       ((not (eq (gethash "max_line_bytes" params :missing) :missing))
+                        (cons t (gethash "max_line_bytes" params)))
+                       (t (cons nil nil)))))
+    (if (not (car present))
+        (cons 'ok nil)
+      (let ((val (cdr present)))
+        (if (and (integerp val) (> val 0))
+            (cons 'ok val)
+          (cons 'error (format "Service hello has invalid max_line: %S" val)))))))
 
 (defun romacs-service-core-validate-hello (message min-ver max-ver)
   "Validate hello MESSAGE against supported protocol range MIN-VER..MAX-VER.
 Return `(ok . PLIST)' or `(error . REASON)'."
   (let* ((params (let ((p (gethash "params" message)))
                    (if (hash-table-p p) p message)))
-         (range (romacs-service-core--hello-range params)))
-    (if (null range)
-        (cons 'error "Service hello missing integer protocol version")
+         (range (romacs-service-core--hello-range params))
+         (max-line (romacs-service-core--hello-max-line params))
+         (caps (gethash "capabilities" params :missing)))
+    (cond
+     ((null range)
+      (cons 'error "Service hello missing integer protocol version"))
+     ((eq (car max-line) 'error) max-line)
+     ((and (not (eq caps :missing)) (not (eq caps :null)) (not (listp caps)))
+      (cons 'error "Service hello capabilities must be a list"))
+     (t
       (let ((hi (min max-ver (cdr range)))
             (lo (max min-ver (car range))))
         (if (> lo hi)
             (cons 'error (format "Incompatible service protocol %d..%d (client supports %d..%d)"
                                  (car range) (cdr range) min-ver max-ver))
-          (let ((caps (gethash "capabilities" params))
-                (max-line (or (gethash "max_line" params) (gethash "max_line_bytes" params))))
-            (cons 'ok (list :protocol hi
-                            :version (let ((v (gethash "version" params))) (and (stringp v) v))
-                            :epoch (let ((e (gethash "epoch" params))) (and (stringp e) e))
-                            :capabilities (if (listp caps) caps nil)
-                            :max-line (and (integerp max-line) (> max-line 0) max-line)
-                            :hello params))))))))
+          (cons 'ok (list :protocol hi
+                          :protocol-name (let ((m (gethash "hello" message)))
+                                           (and (stringp m) m))
+                          :version (romacs-service-core--hello-version-string params)
+                          :epoch (let ((e (gethash "epoch" params))) (and (stringp e) e))
+                          :capabilities (if (listp caps) caps nil)
+                          :max-line (cdr max-line)
+                          :hello params))))))))
 
 ;;; Backoff and diagnostics
 
@@ -256,6 +331,7 @@ Return `(ok . PLIST)' or `(error . REASON)'."
                (:socket (setf (romacs-service-state-socket next) val))
                (:epoch (setf (romacs-service-state-epoch next) val))
                (:protocol (setf (romacs-service-state-protocol next) val))
+               (:protocol-name (setf (romacs-service-state-protocol-name next) val))
                (:version (setf (romacs-service-state-version next) val))
                (:capabilities (setf (romacs-service-state-capabilities next) val))
                (:hello (setf (romacs-service-state-hello next) val))
@@ -265,11 +341,12 @@ Return `(ok . PLIST)' or `(error . REASON)'."
                (:connected-at (setf (romacs-service-state-connected-at next) val))))
     next))
 
-(defun romacs-service-core--state-effects (old-phase new-phase effects)
-  "Prepend `notify-state' when OLD-PHASE differs from NEW-PHASE, keeping EFFECTS."
-  (if (eq old-phase new-phase)
-      effects
-    (append effects (list (list 'notify-state old-phase new-phase)))))
+(defun romacs-service-core--ordered-effects (old-phase new-phase pre post)
+  "Assemble effects so PRE runs, then `notify-state', then POST callbacks."
+  (append pre
+          (unless (eq old-phase new-phase)
+            (list (list 'notify-state old-phase new-phase)))
+          post))
 
 (defun romacs-service-core--on-hello (state info spec now)
   "Transition STATE on valid hello INFO under SPEC at timestamp NOW."
@@ -282,6 +359,7 @@ Return `(ok . PLIST)' or `(error . REASON)'."
                     state
                     :phase next-phase
                     :protocol (plist-get info :protocol)
+                    :protocol-name (plist-get info :protocol-name)
                     :version (plist-get info :version)
                     :epoch (plist-get info :epoch)
                     :capabilities (plist-get info :capabilities)
@@ -290,10 +368,11 @@ Return `(ok . PLIST)' or `(error . REASON)'."
                     :attempt (if gated (romacs-service-state-attempt state) 0)
                     :last-error nil
                     :connected-at (if gated (romacs-service-state-connected-at state) now)))
-             (effects (if gated
-                          (list (list 'run-on-hello (plist-get info :hello)))
-                        (list '(flush-queue)))))
-        (cons next (romacs-service-core--state-effects old next-phase effects))))))
+             (pre (if gated '((start-handshake-timer)) '((cancel-timers))))
+             (post (if gated
+                       (list (list 'run-on-hello (plist-get info :hello)))
+                     '((flush-queue)))))
+        (cons next (romacs-service-core--ordered-effects old next-phase pre post))))))
 
 (defun romacs-service-core--on-disconnect (state reason spec now)
   "Transition STATE on unexpected disconnect REASON under SPEC at NOW."
@@ -309,16 +388,15 @@ Return `(ok . PLIST)' or `(error . REASON)'."
                          (romacs-service-spec-backoff-max spec)))
                  (next (romacs-service-core--with
                         state :phase 'reconnecting :attempt (1+ attempt) :last-error err)))
-            (cons next (romacs-service-core--state-effects
+            (cons next (romacs-service-core--ordered-effects
                         old 'reconnecting
-                        (list '(cancel-timers) '(close-socket)
-                              (list 'fail-pending 'disconnected (plist-get err :message))
-                              (list 'schedule-reconnect delay)))))
+                        (list '(cancel-timers) '(close-socket) (list 'schedule-reconnect delay))
+                        (list (list 'fail-pending 'disconnected (plist-get err :message))))))
         (let ((next (romacs-service-core--with state :phase 'failed :last-error err)))
-          (cons next (romacs-service-core--state-effects
+          (cons next (romacs-service-core--ordered-effects
                       old 'failed
-                      (list '(cancel-timers) '(close-socket)
-                            (list 'fail-all 'disconnected (plist-get err :message))))))))))
+                      '((cancel-timers) (close-socket))
+                      (list (list 'fail-all 'disconnected (plist-get err :message))))))))))
 
 (defun romacs-service-core--on-fail (state payload now)
   "Transition STATE into `failed' with PAYLOAD at timestamp NOW."
@@ -327,9 +405,10 @@ Return `(ok . PLIST)' or `(error . REASON)'."
          (msg (or (cdr-safe payload) (and (stringp payload) payload) "Service error"))
          (next (romacs-service-core--with
                 state :phase 'failed :last-error (list :kind kind :message msg :at now))))
-    (cons next (romacs-service-core--state-effects
+    (cons next (romacs-service-core--ordered-effects
                 old 'failed
-                (list '(cancel-timers) '(close-socket) (list 'fail-all kind msg))))))
+                '((cancel-timers) (close-socket))
+                (list (list 'fail-all kind msg))))))
 
 (defun romacs-service-core-transition (state event spec now)
   "Advance pure service STATE by EVENT under SPEC at timestamp NOW.
@@ -340,28 +419,33 @@ Return `(NEXT-STATE . EFFECTS)'."
     (pcase tag
       ('connect
        (let ((next (romacs-service-core--with state :phase 'connecting :socket payload :last-error nil)))
-         (cons next (romacs-service-core--state-effects old 'connecting '((cancel-timers) (start-socket))))))
+         (cons next (romacs-service-core--ordered-effects
+                     old 'connecting '((cancel-timers)) '((start-socket))))))
       ('spawn
        (let ((next (romacs-service-core--with state :phase 'starting :socket payload :last-error nil)))
-         (cons next (romacs-service-core--state-effects old 'starting '((cancel-timers) (spawn-service))))))
+         (cons next (romacs-service-core--ordered-effects
+                     old 'starting '((cancel-timers)) '((spawn-service))))))
       ('connected
        (if (not (eq old 'connecting))
            (cons state nil)
          (let ((next (romacs-service-core--with state :phase 'handshaking)))
-           (cons next (romacs-service-core--state-effects old 'handshaking nil)))))
+           (cons next (romacs-service-core--ordered-effects
+                       old 'handshaking '((start-handshake-timer)) nil)))))
       ('hello (romacs-service-core--on-hello state payload spec now))
       ('configured
        (if (not (eq old 'configuring))
            (cons state nil)
          (let ((next (romacs-service-core--with state :phase 'ready :attempt 0 :last-error nil :connected-at now)))
-           (cons next (romacs-service-core--state-effects old 'ready '((flush-queue)))))))
+           (cons next (romacs-service-core--ordered-effects
+                       old 'ready '((cancel-timers)) '((flush-queue)))))))
       ('fail (romacs-service-core--on-fail state payload now))
       ('disconnect (romacs-service-core--on-disconnect state payload spec now))
       ('close
        (let ((next (romacs-service-core--with state :phase 'stopped :attempt 0)))
-         (cons next (romacs-service-core--state-effects
+         (cons next (romacs-service-core--ordered-effects
                      old 'stopped
-                     '((cancel-timers) (close-socket) (fail-all closed "Service closed"))))))
+                     '((cancel-timers) (close-socket))
+                     '((fail-all closed "Service closed"))))))
       (_ (cons state nil)))))
 
 (provide 'romacs-service-core)

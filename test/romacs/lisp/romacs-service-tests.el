@@ -24,7 +24,9 @@
     (should (equal (romacs-service-core-socket-dir "/run/user/1000" 1000)
                    "/run/user/1000/romacs/services"))
     (should (equal (romacs-service-core-socket-dir "" 1000)
-                   "/tmp/romacs-1000/romacs/services"))
+                   "/tmp/romacs-1000/services"))
+    (should (equal (romacs-service-core-private-ancestors "" 1000)
+                   '("/tmp/romacs-1000" "/tmp/romacs-1000/services")))
     (should (equal (romacs-service-core-socket-path spec "/run/user/1000" 1000 nil nil)
                    "/run/user/1000/romacs/services/jabber.sock"))
     (should (equal (romacs-service-core-socket-path spec "/run/user/1000" 1000 nil "/tmp/env.sock")
@@ -44,7 +46,7 @@
                          "/usr/share/romacs/services/romacs-jabber-server")))))
 
 (ert-deftest romacs-service-core-wire-encode-parse-and-classify ()
-  "Wire encoding enforces limits and classification distinguishes message kinds."
+  "Wire encoding enforces limits; classification rejects malformed replies."
   (let ((req (romacs-service-core-encode-request 7 "ping" (romacs-service-core-object "x" 1) 1024)))
     (should (eq (car req) 'ok))
     (should (string-suffix-p "\n" (cdr req)))
@@ -56,9 +58,12 @@
   (let ((big (romacs-service-core-encode-notification
               "big" (romacs-service-core-object "s" (make-string 200 ?a)) 64)))
     (should (eq (car big) 'error)))
-  ;; Classification of hello, reply, error reply, and event.
+  ;; Classification of boolean/string hello, valid reply, error reply, and event.
   (should (eq (car (romacs-service-core-classify
                     (romacs-service-core-object "hello" t "protocol" 1)))
+              'hello))
+  (should (eq (car (romacs-service-core-classify
+                    (romacs-service-core-object "hello" "romacs-jabber" "version" '(1 0))))
               'hello))
   (should (equal (romacs-service-core-classify
                   (romacs-service-core-object "jsonrpc" "2.0" "id" 3 "result" "ok"))
@@ -67,31 +72,53 @@
     (should (equal (romacs-service-core-classify
                     (romacs-service-core-object "jsonrpc" "2.0" "id" 4 "error" err-obj))
                    (list 'reply 4 nil err-obj))))
+  ;; Malformed envelopes with `id' must NOT classify as `reply'.
+  (should (eq (car (romacs-service-core-classify
+                    (romacs-service-core-object "jsonrpc" "2.0" "id" 5)))
+              'unknown))
+  (should (eq (car (romacs-service-core-classify
+                    (romacs-service-core-object "id" 5 "result" "missing-version")))
+              'unknown))
+  (should (eq (car (romacs-service-core-classify
+                    (romacs-service-core-object "jsonrpc" "2.0" "id" 5 "result" "a"
+                                                "error" (romacs-service-core-object "code" -1))))
+              'unknown))
   (let ((params (romacs-service-core-object "room" "a")))
     (should (equal (romacs-service-core-classify
                     (romacs-service-core-object "jsonrpc" "2.0" "method" "msg.new" "params" params))
                    (list 'event "msg.new" params)))))
 
 (ert-deftest romacs-service-core-hello-negotiation ()
-  "Hello validation supports exact protocol, protocol ranges, and rejects mismatches."
-  (let* ((h1 (romacs-service-core-object "hello" t "protocol" 1 "version" "0.2.0"
-                                         "epoch" "e1" "capabilities" '("muc" "mam")
-                                         "max_line" 65536))
-         (res1 (romacs-service-core-validate-hello h1 1 2)))
-    (should (eq (car res1) 'ok))
-    (should (eql (plist-get (cdr res1) :protocol) 1))
-    (should (equal (plist-get (cdr res1) :epoch) "e1"))
-    (should (equal (plist-get (cdr res1) :capabilities) '("muc" "mam")))
-    (should (eql (plist-get (cdr res1) :max-line) 65536)))
+  "Hello validation supports Jabber greeting, ranges, and rejects invalid max_line."
+  ;; Exact shape emitted by RomacsJabber.Protocol.encode_hello/2.
+  (let* ((jabber-line "{\"hello\":\"romacs-jabber\",\"version\":[1,0],\"capabilities\":[\"accounts.configure\",\"muc.join\"],\"max_line\":1048576,\"db\":\"/tmp/j.db\",\"epoch\":\"ep-j\"}")
+         (msg (romacs-service-core-parse-line jabber-line))
+         (classified (romacs-service-core-classify msg))
+         (res (romacs-service-core-validate-hello (cdr classified) 1 1)))
+    (should (eq (car classified) 'hello))
+    (should (eq (car res) 'ok))
+    (should (eql (plist-get (cdr res) :protocol) 1))
+    (should (equal (plist-get (cdr res) :protocol-name) "romacs-jabber"))
+    (should (equal (plist-get (cdr res) :version) "1.0"))
+    (should (equal (plist-get (cdr res) :epoch) "ep-j"))
+    (should (eql (plist-get (cdr res) :max-line) 1048576)))
+  ;; Protocol range form.
   (let* ((h2 (romacs-service-core-object "method" "hello"
                                          "params" (romacs-service-core-object
                                                    "protocol_min" 1 "protocol_max" 3 "epoch" "e2")))
          (res2 (romacs-service-core-validate-hello h2 1 2)))
     (should (eq (car res2) 'ok))
     (should (eql (plist-get (cdr res2) :protocol) 2)))
-  (let* ((bad (romacs-service-core-object "hello" t "protocol" 5))
-         (res (romacs-service-core-validate-hello bad 1 2)))
-    (should (eq (car res) 'error))))
+  ;; Protocol mismatch and invalid max_line are rejected.
+  (should (eq (car (romacs-service-core-validate-hello
+                    (romacs-service-core-object "hello" t "protocol" 5) 1 2))
+              'error))
+  (should (eq (car (romacs-service-core-validate-hello
+                    (romacs-service-core-object "hello" "romacs-jabber" "version" '(1 0) "max_line" 0) 1 1))
+              'error))
+  (should (eq (car (romacs-service-core-validate-hello
+                    (romacs-service-core-object "hello" "romacs-jabber" "version" '(1 0) "max_line" "big") 1 1))
+              'error)))
 
 (ert-deftest romacs-service-core-backoff-and-missing-message ()
   "Backoff grows exponentially up to max; missing message names hint and socket."
@@ -107,7 +134,7 @@
     (should (string-match-p "Run mix release" msg))))
 
 (ert-deftest romacs-service-core-state-machine-transitions ()
-  "Pure transitions drive gated ready, reconnect backoff, and clean close."
+  "Pure transitions order pre-effects, notify-state, then post callbacks."
   (let* ((spec (romacs-service-core-make-spec
                 'demo (list :on-hello (lambda (_s _h _d) nil) :reconnect t :backoff-min 1.0 :backoff-max 8.0)))
          (s0 (romacs-service-state-make))
@@ -122,8 +149,11 @@
          (r6 (romacs-service-core-transition (car r5) '(close) spec 12.0)))
     (should (eq (romacs-service-state-phase (car r1)) 'connecting))
     (should (eq (romacs-service-state-phase (car r2)) 'handshaking))
+    (should (member '(start-handshake-timer) (cdr r2)))
     (should (eq (romacs-service-state-phase (car r3)) 'configuring))
-    (should (cl-some (lambda (e) (eq (car e) 'run-on-hello)) (cdr r3)))
+    ;; notify-state must precede run-on-hello so synchronous done publishes in order.
+    (should (< (cl-position '(notify-state handshaking configuring) (cdr r3) :test #'equal)
+               (cl-position-if (lambda (e) (eq (car e) 'run-on-hello)) (cdr r3))))
     (should (eq (romacs-service-state-phase (car r4)) 'ready))
     (should (member '(flush-queue) (cdr r4)))
     (should (eq (romacs-service-state-phase (car r5)) 'reconnecting))
@@ -148,35 +178,37 @@
          (sock (expand-file-name "svc.sock" dir)))
     (cons dir sock)))
 
-(defun romacs-service-test--start-server (sock epoch on-request &optional on-accept)
-  "Start an in-process AF_UNIX JSON-RPC test server at SOCK with EPOCH."
-  (let ((clients nil))
-    (make-network-process
-     :name (format "romacs-svc-test-server-%s" epoch)
-     :server t
-     :family 'local
-     :service sock
-     :coding 'binary
-     :noquery t
-     :log (lambda (_server client _msg)
-            (push client clients)
-            (set-process-framing client 'lines (* 1024 1024))
+(defun romacs-service-test--start-server (sock epoch on-request &optional on-accept hello-line)
+  "Start an in-process AF_UNIX JSON-RPC test server at SOCK with EPOCH.
+When HELLO-LINE is `:none', sends no greeting on accept."
+  (make-network-process
+   :name (format "romacs-svc-test-server-%s" epoch)
+   :server t
+   :family 'local
+   :service sock
+   :coding 'binary
+   :noquery t
+   :log (lambda (_server client _msg)
+          (set-process-framing client 'lines (* 1024 1024))
+          (unless (eq hello-line :none)
             (process-send-string
              client
-             (concat (json-serialize
-                      (romacs-service-object "hello" t "protocol" 1 "version" "0.1"
-                                             "epoch" epoch "capabilities" ["echo"]))
-                     "\n"))
-            (when on-accept (funcall on-accept client)))
-     :filter (lambda (client frames)
-               (dolist (line frames)
-                 (when-let* ((msg (romacs-service-core-parse-line line)))
-                   (funcall on-request client msg)))))))
+             (or hello-line
+                 (concat (json-serialize
+                          (romacs-service-object "hello" "romacs-jabber" "version" [1 0]
+                                                 "epoch" epoch "max_line" 1048576
+                                                 "capabilities" ["echo"]))
+                         "\n"))))
+          (when on-accept (funcall on-accept client)))
+   :filter (lambda (client frames)
+             (dolist (line frames)
+               (when-let* ((msg (romacs-service-core-parse-line line)))
+                 (funcall on-request client msg))))))
 
 ;;; Real AF_UNIX integration tests
 
-(ert-deftest romacs-service-af-unix-gated-handshake-rpc-and-events ()
-  "Queued requests wait for `:on-hello' gate, then receive replies and events."
+(ert-deftest romacs-service-af-unix-jabber-greeting-gate-rpc-and-events ()
+  "Real Jabber greeting reaches ready; queued RPC waits for `:on-hello' gate."
   (let* ((tmp (romacs-service-test--make-temp-socket))
          (dir (car tmp))
          (sock (cdr tmp))
@@ -227,7 +259,6 @@
                         (lambda (e) (funcall done nil (format "%S" e)))))
            :on-event (lambda (_svc method params)
                        (push (cons method (gethash "n" params)) events)))
-          ;; Queue a request BEFORE connecting: must trigger connect and run AFTER configure.
           (romacs-service-request
            'test-gated "echo" (romacs-service-object "v" 42)
            (lambda (res) (setq echo-result (gethash "v" res))))
@@ -235,13 +266,12 @@
           (should (equal (nreverse order) '("configure" "echo")))
           (should (romacs-service-connected-p 'test-gated))
           (should (equal (romacs-service-epoch 'test-gated) "ep-1"))
+          (should (equal (plist-get (romacs-service-status 'test-gated) :protocol-name) "romacs-jabber"))
           (should (equal (romacs-service-capabilities 'test-gated) '("echo")))
-          ;; Error reply reaches on-err.
           (romacs-service-request
            'test-gated "fail" nil #'ignore
            (lambda (e) (setq err-result (gethash "message" e))))
           (should (romacs-service-test--wait (lambda () (equal err-result "denied"))))
-          ;; Server push notification reaches on-event.
           (process-send-string
            server-client
            (concat (json-serialize (romacs-service-object "jsonrpc" "2.0" "method" "tick"
@@ -250,6 +280,95 @@
           (should (romacs-service-test--wait (lambda () (equal events '(("tick" . 9)))))))
       (ignore-errors (romacs-service-unregister 'test-gated))
       (when (and server-client (process-live-p server-client)) (delete-process server-client))
+      (when (and server (process-live-p server)) (delete-process server))
+      (ignore-errors (delete-directory dir t)))))
+
+(ert-deftest romacs-service-af-unix-sync-gate-ordering-and-unregister-reentrancy ()
+  "Sync `:on-hello' publishes `configuring' before `ready'; unregister keeps replacement."
+  (let* ((tmp (romacs-service-test--make-temp-socket))
+         (dir (car tmp))
+         (sock (cdr tmp))
+         (phases nil)
+         (server nil)
+         (server-client nil)
+         (replacement nil))
+    (unwind-protect
+        (progn
+          (setq server
+                (romacs-service-test--start-server
+                 sock "ep-sync" (lambda (_c _m) nil)
+                 (lambda (c) (setq server-client c))))
+          (romacs-service-register
+           'test-reent
+           :socket-option (lambda () sock)
+           :reconnect nil
+           :on-state (lambda (_s _old new) (push new phases))
+           :on-hello (lambda (_svc _hello done) (funcall done t)))
+          (romacs-service-connect 'test-reent)
+          (should (romacs-service-test--wait (lambda () (romacs-service-connected-p 'test-reent))))
+          (let ((seq (nreverse phases)))
+            (should (< (cl-position 'configuring seq) (cl-position 'ready seq))))
+          ;; Pending callback re-registers same name during unregister; replacement survives.
+          (romacs-service-request
+           'test-reent "hang" nil #'ignore
+           (lambda (_err)
+             (setq replacement (romacs-service-register 'test-reent :description "Replacement"))))
+          (romacs-service-unregister 'test-reent)
+          (should (eq (romacs-service-get 'test-reent) replacement)))
+      (ignore-errors (romacs-service-unregister 'test-reent))
+      (when (and server-client (process-live-p server-client)) (delete-process server-client))
+      (when (and server (process-live-p server)) (delete-process server))
+      (ignore-errors (delete-directory dir t)))))
+
+(ert-deftest romacs-service-af-unix-deadlines-signalling-gate-and-queue-bound ()
+  "Silent peer hits handshake deadline; signalling gate fails; queue bounds and expires."
+  (let* ((tmp (romacs-service-test--make-temp-socket))
+         (dir (car tmp))
+         (sock (cdr tmp))
+         (server nil)
+         (client1 nil)
+         (q-err nil)
+         (overflow-err nil))
+    (unwind-protect
+        (progn
+          ;; 1. Silent server never sends hello: handshake timer fires and queued call expires.
+          (setq server
+                (romacs-service-test--start-server
+                 sock "ep-silent" (lambda (_c _m) nil)
+                 (lambda (c) (setq client1 c)) :none))
+          (romacs-service-register
+           'test-silent
+           :socket-option (lambda () sock)
+           :handshake-timeout 0.08
+           :max-queue 1
+           :reconnect nil)
+          (romacs-service-request 'test-silent "q1" nil #'ignore
+                                  (lambda (e) (setq q-err (plist-get e :kind))) 0.04)
+          (romacs-service-request 'test-silent "q2" nil #'ignore
+                                  (lambda (e) (setq overflow-err (plist-get e :kind))) 1.0)
+          (should (eq overflow-err 'queue-full))
+          (should (romacs-service-test--wait (lambda () (eq q-err 'timeout))))
+          (should (romacs-service-test--wait
+                   (lambda () (eq (plist-get (romacs-service-status 'test-silent) :phase) 'failed))))
+          (romacs-service-unregister 'test-silent)
+          (when (and client1 (process-live-p client1)) (delete-process client1))
+          (delete-process server)
+          (delete-file sock)
+          ;; 2. Signalling :on-hello fails immediately instead of hanging in configuring.
+          (setq server (romacs-service-test--start-server sock "ep-boom" (lambda (_c _m) nil)))
+          (romacs-service-register
+           'test-sig-gate
+           :socket-option (lambda () sock)
+           :reconnect nil
+           :on-hello (lambda (_s _h _d) (error "gate exploded")))
+          (romacs-service-connect 'test-sig-gate)
+          (should (romacs-service-test--wait
+                   (lambda () (eq (plist-get (romacs-service-status 'test-sig-gate) :phase) 'failed))))
+          (should (eq (plist-get (plist-get (romacs-service-status 'test-sig-gate) :last-error) :kind)
+                      'configure-failed)))
+      (ignore-errors (romacs-service-unregister 'test-silent))
+      (ignore-errors (romacs-service-unregister 'test-sig-gate))
+      (when (and client1 (process-live-p client1)) (delete-process client1))
       (when (and server (process-live-p server)) (delete-process server))
       (ignore-errors (delete-directory dir t)))))
 
@@ -279,10 +398,8 @@
           (romacs-service-connect 'test-reconn)
           (should (romacs-service-test--wait (lambda () (romacs-service-connected-p 'test-reconn))))
           (should (equal (romacs-service-epoch 'test-reconn) "ep-old"))
-          ;; Send a request that never gets answered before disconnect.
           (romacs-service-request 'test-reconn "slow" nil #'ignore
                                   (lambda (e) (setq inflight-err (plist-get e :kind))))
-          ;; Drop first server and start replacement with new epoch on same socket.
           (delete-process client1)
           (delete-process server1)
           (delete-file sock)
@@ -295,6 +412,125 @@
       (when (and client1 (process-live-p client1)) (delete-process client1))
       (when (and server1 (process-live-p server1)) (delete-process server1))
       (when (and server2 (process-live-p server2)) (delete-process server2))
+      (ignore-errors (delete-directory dir t)))))
+
+(ert-deftest romacs-service-af-unix-reply-before-oversize-frame-survives ()
+  "A valid reply ahead of an oversized frame settles before `frame-too-large'."
+  (let* ((tmp (romacs-service-test--make-temp-socket))
+         (dir (car tmp))
+         (sock (cdr tmp))
+         (reply-val nil)
+         (client1 nil)
+         (server nil))
+    (unwind-protect
+        (progn
+          (setq server
+                (romacs-service-test--start-server
+                 sock "ep-lim"
+                 (lambda (client msg)
+                   (let ((id (gethash "id" msg)))
+                     ;; Send valid reply AND oversized event in one write.
+                     (process-send-string
+                      client
+                      (concat
+                       (json-serialize (romacs-service-object "jsonrpc" "2.0" "id" id "result" "done"))
+                       "\n"
+                       (json-serialize (romacs-service-object "jsonrpc" "2.0" "method" "big"
+                                                              "params" (romacs-service-object "s" (make-string 256 ?x))))
+                       "\n"))))
+                 (lambda (c) (setq client1 c))))
+          (romacs-service-register
+           'test-oversize
+           :socket-option (lambda () sock)
+           :supervise 'external
+           :message-limit 128
+           :reconnect nil)
+          (romacs-service-connect 'test-oversize)
+          (should (romacs-service-test--wait (lambda () (romacs-service-connected-p 'test-oversize))))
+          (romacs-service-request 'test-oversize "work" nil (lambda (v) (setq reply-val v)))
+          (should (romacs-service-test--wait
+                   (lambda () (eq (plist-get (romacs-service-status 'test-oversize) :phase) 'failed))))
+          (should (equal reply-val "done"))
+          (should (eq (plist-get (plist-get (romacs-service-status 'test-oversize) :last-error) :kind)
+                      'frame-too-large)))
+      (ignore-errors (romacs-service-unregister 'test-oversize))
+      (when (and client1 (process-live-p client1)) (delete-process client1))
+      (when (and server (process-live-p server)) (delete-process server))
+      (ignore-errors (delete-directory dir t)))))
+
+(ert-deftest romacs-service-af-unix-protocol-mismatch-and-timeout ()
+  "Incompatible hello fails without reconnecting; unanswered call times out."
+  (let* ((tmp (romacs-service-test--make-temp-socket))
+         (dir (car tmp))
+         (sock (cdr tmp))
+         (server nil)
+         (client1 nil)
+         (timed-out nil))
+    (unwind-protect
+        (progn
+          (setq server
+                (romacs-service-test--start-server
+                 sock "ep-v1" (lambda (_c _m) nil)
+                 (lambda (c) (setq client1 c))))
+          (romacs-service-register
+           'test-mismatch
+           :socket-option (lambda () sock)
+           :protocol-min 2 :protocol-max 3
+           :reconnect t)
+          (romacs-service-connect 'test-mismatch)
+          (should (romacs-service-test--wait
+                   (lambda () (eq (plist-get (romacs-service-status 'test-mismatch) :phase) 'failed))))
+          (should (eq (plist-get (plist-get (romacs-service-status 'test-mismatch) :last-error) :kind)
+                      'incompatible-protocol))
+          (romacs-service-register
+           'test-timeout
+           :socket-option (lambda () sock)
+           :reconnect nil)
+          (romacs-service-connect 'test-timeout)
+          (should (romacs-service-test--wait (lambda () (romacs-service-connected-p 'test-timeout))))
+          (romacs-service-request 'test-timeout "hang" nil #'ignore
+                                  (lambda (e) (setq timed-out (plist-get e :kind))) 0.05)
+          (should (romacs-service-test--wait (lambda () (eq timed-out 'timeout)))))
+      (ignore-errors (romacs-service-unregister 'test-mismatch))
+      (ignore-errors (romacs-service-unregister 'test-timeout))
+      (when (and client1 (process-live-p client1)) (delete-process client1))
+      (when (and server (process-live-p server)) (delete-process server))
+      (ignore-errors (delete-directory dir t)))))
+
+(ert-deftest romacs-service-detached-stale-socket-spawns-once ()
+  "Detached supervision respawns over a stale socket when previous child died."
+  (let* ((tmp (romacs-service-test--make-temp-socket))
+         (dir (car tmp))
+         (sock (cdr tmp))
+         (marker (expand-file-name "spawned" dir))
+         (script (expand-file-name "fake-daemon.sh" dir)))
+    (unwind-protect
+        (progn
+          (with-temp-file sock (insert ""))
+          (with-temp-file script
+            (insert (format "#!/bin/sh\necho spawned >> %s\nsleep 5\n" (shell-quote-argument marker))))
+          (set-file-modes script #o755)
+          (romacs-service-register
+           'test-detached
+           :socket-option (lambda () sock)
+           :program-option (lambda () script)
+           :supervise 'detached
+           :reconnect nil)
+          (let ((svc (romacs-service-get 'test-detached))
+                (romacs-service-spawn-retry-delay 5.0))
+            ;; Simulate dead previous child process alongside stale socket file.
+            (let ((dead (make-process :name "dead-child" :command '("true") :noquery t)))
+              (romacs-service-test--wait (lambda () (not (process-live-p dead))))
+              (setf (romacs-service-child-process svc) dead))
+            (romacs-service-connect svc)
+            (should (eq (plist-get (romacs-service-status svc) :phase) 'starting))
+            (should (romacs-service-test--wait (lambda () (file-exists-p marker))))
+            ;; Second connect while starting must NOT spawn a second child.
+            (let ((first-child (romacs-service-child-process svc)))
+              (romacs-service-connect svc)
+              (should (eq (romacs-service-child-process svc) first-child)))))
+      (ignore-errors (romacs-service-close 'test-detached t))
+      (ignore-errors (romacs-service-unregister 'test-detached))
       (ignore-errors (delete-directory dir t)))))
 
 (ert-deftest romacs-service-missing-external-fails-cleanly ()
@@ -318,110 +554,54 @@
       (ignore-errors (romacs-service-unregister 'test-missing))
       (ignore-errors (delete-directory dir t)))))
 
-(ert-deftest romacs-service-af-unix-oversize-frame-fails-cleanly ()
-  "An incoming frame exceeding `:message-limit' closes the connection cleanly."
-  (let* ((tmp (romacs-service-test--make-temp-socket))
-         (dir (car tmp))
-         (sock (cdr tmp))
-         (client1 nil)
-         (server nil))
+(ert-deftest romacs-service-ensure-socket-dir-mode-0700-and-rejects-symlink ()
+  "Private socket directory is created 0700 and refuses symlinked paths."
+  (let* ((tmp (make-temp-file "romacs-svc-dir-" t))
+         (target (expand-file-name "real" tmp))
+         (link (expand-file-name "link" tmp)))
     (unwind-protect
         (progn
-          (setq server
-                (romacs-service-test--start-server
-                 sock "ep-lim" (lambda (_c _m) nil)
-                 (lambda (c) (setq client1 c))))
-          (romacs-service-register
-           'test-oversize
-           :socket-option (lambda () sock)
-           :supervise 'external
-           :message-limit 128
-           :reconnect nil)
-          (romacs-service-connect 'test-oversize)
-          (should (romacs-service-test--wait (lambda () (romacs-service-connected-p 'test-oversize))))
-          (process-send-string
-           client1
-           (concat (json-serialize (romacs-service-object "jsonrpc" "2.0" "method" "big"
-                                                          "params" (romacs-service-object "s" (make-string 256 ?x))))
-                   "\n"))
-          (should (romacs-service-test--wait
-                   (lambda () (eq (plist-get (romacs-service-status 'test-oversize) :phase) 'failed))))
-          (should (eq (plist-get (plist-get (romacs-service-status 'test-oversize) :last-error) :kind)
-                      'frame-too-large)))
-      (ignore-errors (romacs-service-unregister 'test-oversize))
-      (when (and client1 (process-live-p client1)) (delete-process client1))
-      (when (and server (process-live-p server)) (delete-process server))
-      (ignore-errors (delete-directory dir t)))))
+          (let ((romacs-service-socket-directory (expand-file-name "nested/services" tmp)))
+            (let ((dir (romacs-service-ensure-socket-dir)))
+              (should (file-directory-p dir))
+              (should (= (logand (file-modes dir) #o777) #o700))))
+          (make-directory target)
+          (make-symbolic-link target link)
+          (let ((romacs-service-socket-directory link))
+            (should-error (romacs-service-ensure-socket-dir))))
+      (ignore-errors (delete-directory tmp t)))))
 
-(ert-deftest romacs-service-af-unix-protocol-mismatch-and-timeout ()
-  "Incompatible hello fails without reconnecting; unanswered call times out."
+(ert-deftest romacs-services-ui-live-registry-and-counts ()
+  "The `romacs-services' buffer updates on registry changes and active requests."
   (let* ((tmp (romacs-service-test--make-temp-socket))
          (dir (car tmp))
          (sock (cdr tmp))
          (server nil)
-         (client1 nil)
-         (timed-out nil))
+         (buf nil))
     (unwind-protect
         (progn
-          ;; Server advertises protocol 1; client requires 2..3.
-          (setq server
-                (romacs-service-test--start-server
-                 sock "ep-v1" (lambda (_c _m) nil)
-                 (lambda (c) (setq client1 c))))
-          (romacs-service-register
-           'test-mismatch
-           :socket-option (lambda () sock)
-           :protocol-min 2 :protocol-max 3
-           :reconnect t)
-          (romacs-service-connect 'test-mismatch)
-          (should (romacs-service-test--wait
-                   (lambda () (eq (plist-get (romacs-service-status 'test-mismatch) :phase) 'failed))))
-          (should (eq (plist-get (plist-get (romacs-service-status 'test-mismatch) :last-error) :kind)
-                      'incompatible-protocol))
-          ;; Now connect with matching protocol and test per-request timeout.
-          (romacs-service-register
-           'test-timeout
-           :socket-option (lambda () sock)
-           :reconnect nil)
-          (romacs-service-connect 'test-timeout)
-          (should (romacs-service-test--wait (lambda () (romacs-service-connected-p 'test-timeout))))
-          (romacs-service-request 'test-timeout "hang" nil #'ignore
-                                  (lambda (e) (setq timed-out (plist-get e :kind))) 0.05)
-          (should (romacs-service-test--wait (lambda () (eq timed-out 'timeout)))))
-      (ignore-errors (romacs-service-unregister 'test-mismatch))
-      (ignore-errors (romacs-service-unregister 'test-timeout))
-      (when (and client1 (process-live-p client1)) (delete-process client1))
-      (when (and server (process-live-p server)) (delete-process server))
-      (ignore-errors (delete-directory dir t)))))
-
-(ert-deftest romacs-service-ensure-socket-dir-mode-0700 ()
-  "Private socket directory is created with 0700 permissions."
-  (let* ((tmp (make-temp-file "romacs-svc-dir-" t))
-         (romacs-service-socket-directory (expand-file-name "nested/services" tmp)))
-    (unwind-protect
-        (let ((dir (romacs-service-ensure-socket-dir)))
-          (should (file-directory-p dir))
-          (should (= (logand (file-modes dir) #o777) #o700)))
-      (ignore-errors (delete-directory tmp t)))))
-
-(ert-deftest romacs-services-ui-renders-registered-services ()
-  "The `romacs-services' buffer lists registered services with faces and hints."
-  (let ((buf nil))
-    (unwind-protect
-        (progn
-          (romacs-service-register 'test-ui-svc :description "Example service")
+          (setq server (romacs-service-test--start-server sock "ep-ui" (lambda (_c _m) nil)))
           (save-window-excursion
             (setq buf (romacs-services))
+            ;; Registering while buffer is open updates it immediately.
+            (romacs-service-register 'test-ui-svc :socket-option (lambda () sock)
+                                     :description "Example service" :reconnect nil)
             (with-current-buffer buf
               (should (derived-mode-p 'romacs-services-mode))
-              (let ((text (buffer-string)))
-                (should (string-match-p "test-ui-svc" text))
-                (should (string-match-p "stopped" text))
-                (should (string-match-p "Example service" text))
-                (should (string-match-p "connect" text))
-                (should (string-match-p "restart" text))))))
+              (should (string-match-p "test-ui-svc" (buffer-string)))
+              (should (string-match-p "Example service" (buffer-string)))
+              (should (string-match-p "connect" (buffer-string)))
+              (should (string-match-p "restart" (buffer-string))))
+            ;; Sending a request updates displayed pending count from 0/0 to 1/0.
+            (romacs-service-connect 'test-ui-svc)
+            (should (romacs-service-test--wait (lambda () (romacs-service-connected-p 'test-ui-svc))))
+            (romacs-service-request 'test-ui-svc "hang" nil #'ignore #'ignore 5.0)
+            (with-current-buffer buf
+              (should (string-match-p "1/0" (buffer-string))))))
       (ignore-errors (romacs-service-unregister 'test-ui-svc))
-      (when (buffer-live-p buf) (kill-buffer buf)))))
+      (when (and server (process-live-p server)) (delete-process server))
+      (when (buffer-live-p buf) (kill-buffer buf))
+      (ignore-errors (delete-directory dir t)))))
 
 (provide 'romacs-service-tests)
 ;;; romacs-service-tests.el ends here

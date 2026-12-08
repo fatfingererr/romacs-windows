@@ -91,6 +91,8 @@
          (queued (plist-get st :queued-count)))
     (propertize (format "%d/%d" pending queued) 'face 'romacs-services-detail)))
 
+(put 'romacs-services--cell-counts 'romacs-list-live t)
+
 (defun romacs-services--cell-detail (row)
   "Format error message, description, or socket path for ROW."
   (let* ((st (plist-get row :status))
@@ -112,11 +114,20 @@
    row width "  "))
 
 (defun romacs-services--live-p (rows)
-  "Return non-nil if any row in ROWS is actively connecting or reconnecting."
+  "Return non-nil if any row in ROWS is connecting or has active requests."
   (cl-some (lambda (row)
-             (memq (plist-get (plist-get row :status) :phase)
-                   '(starting connecting handshaking configuring reconnecting)))
+             (let ((st (plist-get row :status)))
+               (or (memq (plist-get st :phase)
+                         '(starting connecting handshaking configuring reconnecting))
+                   (> (or (plist-get st :pending-count) 0) 0)
+                   (> (or (plist-get st :queued-count) 0) 0))))
            rows))
+
+(defun romacs-services--fresh-row (row)
+  "Recompute live status ROW for `romacs-list-fresh-function'."
+  (if-let* ((svc (romacs-service-get (plist-get row :id))))
+      (romacs-services--make-row svc)
+    row))
 
 (defun romacs-services--empty ()
   "Return empty-state message when no external services are registered."
@@ -138,8 +149,8 @@
   (let ((rows (mapcar #'romacs-services--make-row (romacs-service-list))))
     (romacs-list-render (current-buffer) rows)))
 
-(defun romacs-services--on-change (_svc _old _new)
-  "Redraw the services buffer when a registered service changes phase."
+(defun romacs-services--redraw-if-open (&rest _)
+  "Redraw `*Romacs Services*' when it exists and uses `romacs-services-mode'."
   (when-let* ((buf (get-buffer romacs-services-buffer-name)))
     (when (buffer-live-p buf)
       (with-current-buffer buf
@@ -191,6 +202,7 @@
               romacs-list-empty-function #'romacs-services--empty
               romacs-list-hint-function #'romacs-services--hints
               romacs-list-live-function #'romacs-services--live-p
+              romacs-list-fresh-function #'romacs-services--fresh-row
               romacs-list-banner t))
 
 ;;;###autoload
@@ -204,7 +216,9 @@
       (romacs-services--redraw))
     (pop-to-buffer buf)))
 
-(add-hook 'romacs-service-change-hook #'romacs-services--on-change)
+(add-hook 'romacs-service-change-hook #'romacs-services--redraw-if-open)
+(add-hook 'romacs-service-registry-hook #'romacs-services--redraw-if-open)
+(add-hook 'romacs-service-activity-hook #'romacs-services--redraw-if-open)
 
 (provide 'romacs-services-ui)
 ;;; romacs-services-ui.el ends here
