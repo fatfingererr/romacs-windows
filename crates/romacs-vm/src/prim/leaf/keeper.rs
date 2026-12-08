@@ -276,7 +276,7 @@ impl Leaf<'_> {
     fn keeper_release(&mut self, raw: Value) -> Out {
         let kept = handle(raw)?;
         self.keeper(|client| client.release(kept))?;
-        self.link()?.forget(kept.raw());
+        self.link()?.release(kept.raw());
         Ok(Value::NIL)
     }
 

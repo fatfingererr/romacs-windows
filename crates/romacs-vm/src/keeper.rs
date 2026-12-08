@@ -34,6 +34,11 @@ impl Link {
         self.fds.insert(row.handle.raw(), slots.collect());
     }
 
+    /// Let go of HANDLE's duplicates. What Lisp was told of it stays: a
+    /// released handle is still the keeper's, and may be claimed again.
+    pub(crate) fn release(&mut self, handle: u64) { self.fds.remove(&handle); }
+
+    /// Forget HANDLE, which is gone.
     pub(crate) fn forget(&mut self, handle: u64) {
         self.fds.remove(&handle);
         self.ended.remove(&handle);
@@ -132,8 +137,9 @@ pub(crate) fn interruptible<T>(link: &mut Link, probe: crate::quit::NativeStop, 
 /// the keeper closed (a close, release or slot close whose reply never
 /// came), are let go; the end of each child of ME's is queued in EVENTS,
 /// since its notice may have been lost, unless one is queued or Lisp was
-/// told of it (ENDED).
-fn reconcile(fds: &mut HashMap<u64, Vec<Option<OwnedFd>>>, ended: &HashSet<u64>, events: &mut VecDeque<Event>, rows: &[Row], me: u32) {
+/// told of it (ENDED), which forgets the handles no longer listed.
+fn reconcile(fds: &mut HashMap<u64, Vec<Option<OwnedFd>>>, ended: &mut HashSet<u64>, events: &mut VecDeque<Event>, rows: &[Row], me: u32) {
+    ended.retain(|handle| rows.iter().any(|row| row.handle.raw() == *handle));
     let mine: HashMap<u64, &Row> = rows.iter().filter(|row| row.owner == me).map(|row| (row.handle.raw(), row)).collect();
     fds.retain(|handle, slots| {
         let Some(row) = mine.get(handle) else { return false };

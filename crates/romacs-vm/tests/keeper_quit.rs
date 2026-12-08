@@ -249,3 +249,36 @@ fn an_end_is_told_once_across_a_failed_reconnect_and_heals() {
     drop(keeper.join().unwrap());
     let _ = std::fs::remove_file(&path);
 }
+
+/// A released handle claimed again is the same handle: its end, told
+/// once, is not told again by a later heal.
+#[test]
+fn a_released_and_reclaimed_end_is_not_told_again() {
+    let (path, listener) = socket("reclaim");
+    let me = std::process::id();
+    let keeper = std::thread::spawn(move || {
+        let ours = UnixStream::pair().unwrap();
+        let mut first = Scripted::accept(&listener);
+        first.answer(kind::CLAIM, &row(5, me, 0b1, Status::Running), &[ours.0.as_fd()]);
+        first.tell(&[vec![0], row(5, me, 0b1, Status::Exited(3)).finish()].concat());
+        first.answer(kind::RELEASE, &Writer::default(), &[]);
+        first.answer(kind::CLAIM, &row(5, me, 0b1, Status::Exited(3)), &[ours.0.as_fd()]);
+        first.drain();
+        let mut healed = Scripted::accept(&listener);
+        healed.answer(kind::LIST, &rows(vec![row(5, me, 0b1, Status::Exited(3))]), &[]);
+        healed.drain();
+        ours
+    });
+    let (mut vm, signal) = busy_vm();
+    eval(&mut vm, &format!("(romacs--keeper-call 'attach {:?})", path.display().to_string()));
+    assert!(eval(&mut vm, "(romacs--keeper-call 'claim 5 nil)").contains(":handle 5"));
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(eval(&mut vm, "(romacs--keeper-call 'events)").contains("(exited 3)"));
+    assert_eq!(eval(&mut vm, "(romacs--keeper-call 'release 5)"), "nil");
+    assert!(eval(&mut vm, "(romacs--keeper-call 'claim 5 nil)").contains(":handle 5"));
+    assert_eq!(quit_into(&mut vm, &signal, "(condition-case nil (romacs--keeper-call 'info) (quit 'quit))"), "quit");
+    assert_eq!(eval(&mut vm, "(romacs--keeper-call 'events)"), "nil", "the heal tells no end again");
+    drop(vm);
+    drop(keeper.join().unwrap());
+    let _ = std::fs::remove_file(&path);
+}

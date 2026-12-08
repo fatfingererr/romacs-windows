@@ -777,6 +777,55 @@ is evaluated once both exist."
         (should timeouts)
         (should (cl-every (lambda (timeout) (and (numberp timeout) (<= 0 timeout 0.3))) timeouts))))))
 
+(ert-deftest romacs-service-keeper-restart-fails-when-the-keeper-detaches ()
+  "A session detached while it waits sees no exit, and fails rather than connect."
+  (romacs-service-test--with-keeper (list (romacs-service-test--keeper-row 7 (romacs-service-test--note sock)))
+    (romacs-service-test--stopping svc)
+    (cl-letf (((symbol-function 'romacs-keeper-attached-p) #'ignore))
+      (should (romacs-service-test--wait (lambda () (eq (romacs-service-test--phase svc) 'failed)))))
+    (should (eq (romacs-service-test--last-error-kind svc) 'stop-failed))
+    (should (null romacs-service-test--keeper-spawns))
+    (should (equal (romacs-service-keeper-stopping svc) '("i2" . 7)))))
+
+(defun romacs-service-test--echo-server (sock accepts)
+  "A server on SOCK answering `echo', counting its connections in ACCEPTS, a cons."
+  (romacs-service-test--start-server
+   sock "ep-echo"
+   (lambda (client msg)
+     (when (equal (gethash "method" msg) "echo")
+       (process-send-string
+        client (concat (json-serialize (romacs-service-object "jsonrpc" "2.0" "id" (gethash "id" msg)
+                                                              "result" (gethash "params" msg)))
+                       "\n"))))
+   (lambda (_client) (cl-incf (car accepts)))))
+
+(ert-deftest romacs-service-keeper-request-during-the-exit-wait-waits-for-it ()
+  "A request while a restart waits stays queued: no poll cancelled, no old socket opened."
+  (romacs-service-test--with-keeper (list (romacs-service-test--keeper-row 7 (romacs-service-test--note sock)))
+    (let* ((accepts (list 0))
+           (server (romacs-service-test--echo-server sock accepts))
+           (answer nil))
+      (unwind-protect
+          (progn
+            (romacs-service-connect svc)
+            (should (romacs-service-test--wait (lambda () (romacs-service-connected-p svc))))
+            (romacs-service-restart svc)
+            (should (equal (romacs-service-keeper-stopping svc) '("i2" . 7)))
+            (let ((timer (romacs-service-reconnect-timer svc)))
+              (setcar accepts 0)
+              (romacs-service-request svc "echo" (romacs-service-object "text" "hi") (lambda (result) (setq answer result)))
+              (accept-process-output nil 0.15)
+              (should (eq (romacs-service-reconnect-timer svc) timer))
+              (should (memq timer timer-list))
+              (should (= (car accepts) 0))
+              (should (= (length (romacs-service-queue svc)) 1)))
+            (setq romacs-service-test--keeper-rows nil)
+            (should (romacs-service-test--wait (lambda () answer)))
+            (should (equal (gethash "text" answer) "hi"))
+            (should (= (car accepts) 1))
+            (should (null (romacs-service-keeper-stopping svc))))
+        (delete-process server)))))
+
 (ert-deftest romacs-service-keeper-quits-outside-the-keeper-are-not-its ()
   "A quit resolving the socket is the caller's; one attaching or polling is the keeper's."
   (romacs-service-test--with-keeper (list (romacs-service-test--keeper-row 7 (romacs-service-test--note sock)))

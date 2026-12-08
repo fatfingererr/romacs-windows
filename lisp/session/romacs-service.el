@@ -648,11 +648,13 @@ transport effects via `step-seq'."
 ;;; Public lifecycle and RPC commands
 
 (defun romacs-service-connect (name-or-svc)
-  "Connect NAME-OR-SVC, spawning it first when configured and not listening."
+  "Connect NAME-OR-SVC, spawning it first when configured and not listening.
+While a restart waits for the stopped daemon's exit, the wait connects."
   (let* ((svc (romacs-service--resolve name-or-svc))
          (spec (romacs-service-spec svc))
          (phase (romacs-service-state-phase (romacs-service-state svc))))
-    (if (memq phase '(starting connecting handshaking configuring ready))
+    (if (or (memq phase '(starting connecting handshaking configuring ready))
+            (and (romacs-service-keeper-stopping svc) (romacs-service-reconnect-timer svc)))
         (romacs-service-state svc)
       (let ((socket (romacs-service-socket-path svc)))
         (when (string-prefix-p (file-name-as-directory (romacs-service-socket-dir)) socket)

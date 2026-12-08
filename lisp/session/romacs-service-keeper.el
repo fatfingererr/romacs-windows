@@ -172,10 +172,14 @@ the handle stays tracked."
   "Whether the daemon of KEY, which SVC stopped, is gone, as of now.
 `gone' once the keeper no longer lists it running, or is another
 incarnation; `running' while it does and DEADLINE, a `float-time', is
-ahead; else (KIND . MESSAGE), the failure.  Each ask of the keeper is
-bounded by what is left of DEADLINE."
-  (let ((left (- deadline (float-time))))
-    (cond ((not (equal (car key) (romacs-service-keeper--incarnation))) 'gone)
+ahead; else (KIND . MESSAGE), the failure, a detached session's
+included: no keeper then vouches for the exit.  Each ask of the keeper
+is bounded by what is left of DEADLINE."
+  (let ((left (- deadline (float-time)))
+        (incarnation (romacs-service-keeper--incarnation)))
+    (cond ((null incarnation)
+           (cons 'stop-failed "The keeper detached before the stopped daemon's exit was seen"))
+          ((not (equal (car key) incarnation)) 'gone)
           ((<= left 0)
            (cons 'stop-timeout (format "Service %s still runs %ss after its stop"
                                        (romacs-service-spec-name (romacs-service-spec svc))

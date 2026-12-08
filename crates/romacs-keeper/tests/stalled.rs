@@ -134,7 +134,7 @@ fn a_reconnect_after_an_exec_keeps_the_calls_budget_and_breaks_the_link() {
         (conn, listener)
     });
     let mut client = Client::attach(&path).unwrap();
-    let _held = keeper.join().unwrap();
+    let held = keeper.join().unwrap();
     std::thread::sleep(Duration::from_millis(20));
     let started = Instant::now();
     let drained = client.interruptible(Box::new(|| false), Duration::from_millis(25), |client| {
@@ -145,5 +145,8 @@ fn a_reconnect_after_an_exec_keeps_the_calls_budget_and_breaks_the_link() {
     assert!(matches!(drained, Err(WaitError::Failed(_))), "{drained:?}");
     assert!(started.elapsed() < Duration::from_millis(100), "a 25 ms budget took {:?}", started.elapsed());
     assert!(client.broken().is_some(), "a keeper not found again leaves the link broken");
+    let (_, listener) = &held;
+    listener.set_nonblocking(true).unwrap();
+    assert_eq!(std::iter::from_fn(|| listener.accept().ok()).count(), 1, "one try, none past the budget");
     let _ = std::fs::remove_file(&path);
 }

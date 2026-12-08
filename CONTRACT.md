@@ -188,8 +188,10 @@ must be present on every install, or needs to read Lisp state directly.
   A restart connects once the keeper confirms the old daemon's exit, or
   answers as another incarnation; each poll waits no longer than what is
   left of `romacs-service-keeper-exit-wait`, and a daemon still running
-  then, or a keeper that cannot list, fails the service (`stop-timeout`,
-  `stop-failed`) instead. A second restart waits on the same daemon. Every wait
+  then, a keeper that cannot list, or a session detached from its keeper
+  fails the service (`stop-timeout`, `stop-failed`) instead. A second
+  restart waits on the same daemon, and requests made meanwhile stay
+  queued for the connection the wait makes. Every wait
   on the keeper is bounded (ten seconds) and `C-g` ends it, a second one
   under `inhibit-quit` (`crates/romacs-keeper/src/client.rs`). A quit
   while the keeper is asked about a service leaves it `failed` with

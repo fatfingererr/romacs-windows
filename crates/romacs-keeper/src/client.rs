@@ -139,6 +139,8 @@ fn pause(deadline: Instant, stop: &mut dyn FnMut() -> bool, failure: WaitError) 
     let left = deadline.saturating_duration_since(Instant::now());
     if left.is_zero() { return Err(failure); }
     std::thread::sleep(RETRY.min(left));
+    // No try starts once the deadline is past.
+    if Instant::now() >= deadline { return Err(failure); }
     Ok(())
 }
 
