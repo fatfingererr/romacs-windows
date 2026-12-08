@@ -51,6 +51,23 @@ Lisp, with no module gatekeeping deciding what software you are allowed to run.
 Full results, losses included: [doc/benchmarks.md](doc/benchmarks.md).
 <!-- perfbench-lead-end -->
 
+#### TRAMP
+
+Romacs replaces GNU TRAMP's shell-scraping Elisp with a multiplexed binary RPC
+daemon (`romacs-remote`) over direct Tailscale WireGuard TCP, SSH, or
+containers, with `inotify`-invalidated caching and a zero-setup Python 3
+fallback.  Measured against GNU TRAMP on a 1 ms LAN Tailscale host and a 121 ms
+WAN host:
+
+| | Romacs | GNU TRAMP | |
+| --- | ---: | ---: | ---: |
+| Cold connect (LAN direct Tailscale) | **5.2 ms** | 1.11 s | **213×** |
+| Cold connect (121 ms WAN, SSH) | **497 ms** | 6.44 s | **13×** |
+| List `/etc` with attrs, LAN (uncached / cached) | **1.3 ms** / **170 µs** | 167 ms | **126×** / **982×** |
+| Open 562 KB file, LAN (uncached / cached) | **13.2 ms** / **379 µs** | 318 ms | **24×** / **839×** |
+| Open file or list `/etc`, 121 ms WAN (1 RTT / cached) | **122 ms** / **62 µs** | 1.28 s | **10×** / **20,600×** |
+| 20× `file-attributes` (LAN / 121 ms WAN) | **140 µs** / **190 µs** | 33 ms / 151 ms | **235×** / **795×** |
+
 ### T3Code
 
 Romacs's built-in agent orchestration module is heavily inspired by
