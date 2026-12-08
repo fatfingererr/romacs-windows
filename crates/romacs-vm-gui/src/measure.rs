@@ -36,6 +36,7 @@ mod tests {
     use romacs_vm::Vm;
 
     mod line_move;
+    mod long_line;
 
     struct Hosted { vm: Vm, engine: Rc<RefCell<romacs_layout::LayoutEngine>>, width: u32, height: u32 }
 

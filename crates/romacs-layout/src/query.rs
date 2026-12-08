@@ -17,6 +17,7 @@ use romacs_layout_input::{
     TextView, Visibility, WindowCtx,
 };
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::ops::ControlFlow;
 use std::rc::Rc;
 
@@ -216,11 +217,11 @@ impl<'a, 'v> Env<'a, 'v> {
             let text = self.line_view.read_from_view(view, span, &mut self.scratch, &mut self.slices, &mut self.table, kept)?;
             let line = Rc::new(self.line_view.own(&text));
             let rise = (self.metrics0.0, self.metrics0.1);
-            let (row, _, _) = wrap_loose(&line, &context, &Restart::start(rise), None, None, kept);
+            let (row, next, _) = wrap_loose(&line, &context, &Restart::start(rise), None, None, kept);
             if row.truncated {
                 return Ok(LineHandle {
                     start, end: probe, has_newline: false, cut_short: true,
-                    kind: LineKind::Direct { line, context, first: Some(row) },
+                    kind: LineKind::Direct { line, context, rows: RefCell::new(vec![(row, next)]) },
                 });
             }
             budget = budget.saturating_mul(2);
@@ -287,7 +288,7 @@ impl<'a, 'v> Env<'a, 'v> {
             let layout = kept.cache.layout(key, &context);
             LineKind::Cached { key, layout, context }
         } else {
-            LineKind::Direct { line: Rc::new(self.line_view.own(&text)), context, first: None }
+            LineKind::Direct { line: Rc::new(self.line_view.own(&text)), context, rows: RefCell::default() }
         };
         Ok(LineHandle { start: span.start, end: span.end, has_newline: span.has_newline, cut_short: false, kind })
     }
@@ -295,7 +296,9 @@ impl<'a, 'v> Env<'a, 'v> {
 
 enum LineKind {
     Cached { key: u64, layout: usize, context: Context },
-    Direct { line: Rc<LineText>, context: Context, first: Option<Wrapped> },
+    /// A line read short of its end, not cached: the rows wrapped so far,
+    /// each with the restart of the row after it.
+    Direct { line: Rc<LineText>, context: Context, rows: RefCell<Vec<(Wrapped, Option<Restart>)>> },
     Fast { row: Wrapped, context: Context },
 }
 
@@ -332,12 +335,25 @@ impl LineHandle {
     fn row(&self, index: usize, kept: &mut Kept<'_, '_>) -> Option<Wrapped> {
         match &self.kind {
             LineKind::Cached { key, layout, .. } => kept.cache.row(*key, *layout, index, false, kept.faces, kept.fonts),
-            LineKind::Direct { line, context, first } => {
-                if index == 0 && let Some(row) = first { return Some(row.clone()); }
-                direct_row(line, context, index, kept)
-            }
+            LineKind::Direct { line, context, rows } => direct_row(line, context, index, &mut rows.borrow_mut(), kept),
             LineKind::Fast { row, .. } => (index == 0).then(|| row.clone()),
         }
+    }
+
+    /// The index of its row that holds byte AT of it, the last to start at
+    /// or before it: a cached line's found by a search of its rows, not a
+    /// walk to it.
+    fn row_holding(&self, at: usize, kept: &mut Kept<'_, '_>) -> usize {
+        if let LineKind::Cached { key, layout, .. } = &self.kind { return kept.cache.locate(*key, *layout, at, kept.faces, kept.fonts); }
+        let mut index = 0;
+        while self.row(index + 1, kept).is_some_and(|row| row.restart.at <= at) { index += 1; }
+        index
+    }
+
+    /// The index of its row that starts at byte AT of it, when one does.
+    fn row_starting(&self, at: usize, kept: &mut Kept<'_, '_>) -> Option<usize> {
+        let index = self.row_holding(at, kept);
+        self.row(index, kept).filter(|row| row.restart.at == at).map(|_| index)
     }
 
     fn all_rows(&self, kept: &mut Kept<'_, '_>) -> Vec<Wrapped> {
@@ -371,15 +387,18 @@ impl LineHandle {
     }
 }
 
-fn direct_row(line: &LineText, context: &Context, target: usize, kept: &mut Kept<'_, '_>) -> Option<Wrapped> {
-    let rise = (line.faces[0].metrics.0, line.faces[0].metrics.1);
-    let mut restart = Restart::start(rise);
-    for i in 0..=target {
+/// Row TARGET of a direct line, wrapped on from the last of ROWS (those
+/// wrapped so far, which it extends): a walk down the line wraps each once.
+fn direct_row(line: &LineText, context: &Context, target: usize, rows: &mut Vec<(Wrapped, Option<Restart>)>, kept: &mut Kept<'_, '_>) -> Option<Wrapped> {
+    while rows.len() <= target {
+        let restart = match rows.last() {
+            None => Restart::start((line.faces[0].metrics.0, line.faces[0].metrics.1)),
+            Some((_, next)) => (*next)?,
+        };
         let (row, next, _) = wrap_loose(line, context, &restart, None, None, kept);
-        if i == target { return Some(row); }
-        restart = next?;
+        rows.push((row, next));
     }
-    None
+    rows.get(target).map(|(row, _)| row.clone())
 }
 
 fn wrap_loose(
@@ -455,17 +474,15 @@ fn rows_up<'v>(
     let bounds = view.bounds();
     let want = usize::try_from(n.unsigned_abs()).unwrap_or(usize::MAX);
     if anchor > line {
-        let rows = line_rows_through(env, view, kept, anchor, from)?;
-        let at = rows.iter().rposition(|r| r.0 <= from).unwrap_or(0);
-        if at >= want { let (pos, height) = rows[at - want]; return Ok(MotionRows { pos, moved: n, height, next: None }); }
+        let (at, (pos, height)) = row_above(env, view, kept, anchor, from, want)?;
+        if at >= want { return Ok(MotionRows { pos, moved: n, height, next: None }); }
     }
     let (mut left, mut taken, mut top) = if from == line && line > bounds.start {
         (want, 0usize, (line, env.metrics0.1))
     } else {
-        let cur_rows = line_rows_through(env, view, kept, line, from)?;
-        let at = cur_rows.iter().rposition(|r| r.0 <= from).unwrap_or(0);
-        if at >= want { let (pos, height) = cur_rows[at - want]; return Ok(MotionRows { pos, moved: n, height, next: None }); }
-        (want - at, at, cur_rows[0])
+        let (at, row) = row_above(env, view, kept, line, from, want)?;
+        if at >= want { return Ok(MotionRows { pos: row.0, moved: n, height: row.1, next: None }); }
+        (want - at, at, row)
     };
     let mut cur_line = line;
     while left > 0 && cur_line > bounds.start {
@@ -488,25 +505,16 @@ fn rows_up<'v>(
     Ok(MotionRows { pos: top.0, moved: -i64::try_from(taken).unwrap_or(i64::MAX), height: top.1, next: None })
 }
 
-fn handle_rows_through(handle: &LineHandle, kept: &mut Kept<'_, '_>, from: usize, default_h: f32) -> Vec<(usize, f32)> {
-    let mut out = Vec::new();
-    let mut i = 0;
-    while let Some(row) = handle.row(i, kept) {
-        let rstart = handle.start + row.restart.at;
-        if !out.is_empty() && rstart > from { break; }
-        out.push((rstart, row.height));
-        if !row.continued { break; }
-        i += 1;
-    }
-    if out.is_empty() { out.push((handle.start, default_h)); }
-    out
-}
-
-fn line_rows_through<'v>(
-    env: &mut Env<'_, 'v>, view: &'v dyn TextView, kept: &mut Kept<'_, '_>, start: usize, from: usize,
-) -> Result<Vec<(usize, f32)>, String> {
+/// In the line read from START, the index of the row holding FROM and
+/// the start and height of the row WANT rows above it, or of its first
+/// row when it has fewer: both found by a search of its rows.
+fn row_above<'v>(
+    env: &mut Env<'_, 'v>, view: &'v dyn TextView, kept: &mut Kept<'_, '_>, start: usize, from: usize, want: usize,
+) -> Result<(usize, (usize, f32)), String> {
     let handle = env.read_line(view, kept, start, view.bounds().end, false, None)?;
-    Ok(handle_rows_through(&handle, kept, from, env.metrics0.1))
+    let at = handle.row_holding(from.saturating_sub(handle.start), kept);
+    let row = handle.row(at.saturating_sub(want), kept);
+    Ok((at, row.map_or((handle.start, env.metrics0.1), |row| (handle.start + row.restart.at, row.height))))
 }
 
 fn rows_between<'v>(
@@ -605,15 +613,7 @@ fn first_line_rows<'v>(
         return Ok((env.read_line(view, kept, start, zv, false, None)?, 0));
     }
     let handle = env.read_line(view, kept, line, zv, false, None)?;
-    let at = start - line;
-    let mut i = 0;
-    while let Some(row) = handle.row(i, kept) {
-        if !row.continued || row.end > at {
-            if row.restart.at == at { return Ok((handle, i)); }
-            break;
-        }
-        i += 1;
-    }
+    if let Some(i) = handle.row_starting(start - line, kept) { return Ok((handle, i)); }
     Ok((env.read_line(view, kept, start, zv, false, None)?, 0))
 }
 
@@ -763,13 +763,13 @@ fn rows_above_while<'v>(
     let (mut top, p_h, mut above, mut count) = if let LineKind::Fast { ref row, .. } = handle.kind {
         (handle.start, row.height, 0.0f32, 0usize)
     } else {
-        let cur_rows = handle_rows_through(&handle, kept, pos, env.metrics0.1);
-        let at = cur_rows.iter().rposition(|r| r.0 <= pos).unwrap_or(0);
-        let (mut top, p_h) = cur_rows[at];
+        // POS's row, and the rows above it read back from it while they fit.
+        let at = handle.row_holding(pos.saturating_sub(handle.start), kept);
+        let (mut top, p_h) = handle.row(at, kept).map_or((handle.start, env.metrics0.1), |row| (handle.start + row.restart.at, row.height));
         let (mut above, mut count) = (0.0f32, 0usize);
-        for &(r_start, r_h) in cur_rows[..at].iter().rev() {
-            if !can_add(above, r_h, count, p_h) { return Ok((top, p_h)); }
-            (top, above, count) = (r_start, above + r_h, count + 1);
+        for row in (0..at).rev().filter_map(|i| handle.row(i, kept)) {
+            if !can_add(above, row.height, count, p_h) { return Ok((top, p_h)); }
+            (top, above, count) = (handle.start + row.restart.at, above + row.height, count + 1);
         }
         (top, p_h, above, count)
     };
@@ -1213,5 +1213,35 @@ mod tests {
         assert_eq!(eng.just_visible(&view, &vctx, &OneColumn, line(10), line(10), 0.0, false, false).unwrap(), v(line(10), line(10), true));
         let tiny = hold.ctx(100, 6.0, LineWrap::Window, Hscroll::default());
         assert_eq!(eng.just_visible(&view, &tiny, &OneColumn, line(10), line(10), 0.0, false, false).unwrap(), v(line(10), line(10), false));
+    }
+
+    /// Deep in one long word-wrapped line, the questions that find a row
+    /// by searching the line's kept rows answer what a walk from the
+    /// line's start finds: upward motion lands on the row N above, a
+    /// window starting on a continuation row counts its rows from there,
+    /// and scrolling to a far point puts its row on the window's last.
+    #[test]
+    fn rows_found_deep_in_a_long_line_agree_with_the_walk() {
+        let (mut eng, hold) = (LayoutEngine::cells(10, 10), CtxHold::new());
+        let words = (0..600).map(|i| format!("word{i} ")).collect::<Vec<_>>().concat();
+        let slice = plain_slice(&format!("{words}\nend"));
+        let (view, ctx) = (SliceView::new(&slice), hold.ctx(130, 100.0, LineWrap::Word, Hscroll::default()));
+        let starts: Vec<usize> = q_span(&mut eng, &view, &ctx, 0, words.len()).rows.iter().map(|r| r.start).collect();
+        assert!(starts.len() > 400, "{} rows", starts.len());
+        // Rows to the middle of the line, read short of its end and wrapped
+        // on from each other, are the cached whole line's.
+        let whole: Vec<usize> = q_span(&mut eng, &view, &ctx, 0, words.len() + 1).rows.iter().map(|r| r.start).collect();
+        assert_eq!(whole[..starts.len()], starts[..]);
+        let half: Vec<usize> = q_span(&mut eng, &view, &ctx, 0, starts[201] - 1).rows.iter().map(|r| r.start).collect();
+        assert_eq!(half[..], starts[..=200]);
+        // From row K up N rows: to row WANT, MOVED rows.
+        for (k, n, want, moved) in [(400, 1, 399, -1), (400, 7, 393, -7), (250, 120, 130, -120), (3, 3, 0, -3), (3, 10, 0, -3)] {
+            let r = q_rows(&mut eng, &view, &ctx, starts[k] + 2, -n);
+            assert_eq!((r.pos, r.moved), (starts[want], moved), "row {k} up {n}");
+        }
+        let placed = q_vis(&mut eng, &view, &ctx, starts[300], Some(starts[303] + 1)).unwrap();
+        assert_eq!((placed.vpos, placed.row_start), (3, starts[303]));
+        let vis = eng.just_visible(&view, &ctx, &OneColumn, starts[300], starts[340] + 1, 0.0, false, true).unwrap();
+        assert_eq!((vis.start, vis.point), (starts[331], starts[340] + 1));
     }
 }

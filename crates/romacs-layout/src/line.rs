@@ -80,6 +80,7 @@ impl LineText {
         !self.raw.is_empty() && self.raw.binary_search(&byte).is_ok()
     }
 
+
     pub(crate) fn stretch_at(&self, byte: usize) -> Option<Stretch> {
         if self.stretches.is_empty() { return None; }
         self.stretches.binary_search_by_key(&byte, |s| s.byte).ok().map(|i| self.stretches[i])
@@ -276,17 +277,6 @@ impl LineView {
 fn shows(line: &LineText) -> (Box<[Shows]>, bool) {
     let mut shows = vec![Shows::default(); line.faces.len()];
     let mut simple = true;
-    let text = &*line.text;
-    let escape = |shows: &mut Shows, ch: char, raw: bool| {
-        match ch {
-            '\t' => shows.add_char(' '),
-            '\u{0}'..='\u{1f}' | '\u{7f}' if !raw => { shows.add_char('^'); shows.add_char(char::from((ch as u8) ^ 0x40)); }
-            _ => {
-                shows.add_char('\\');
-                for shift in [6, 3, 0] { shows.add_char(char::from_digit((ch as u32 >> shift) & 7, 8).unwrap_or('0')); }
-            }
-        }
-    };
     // Runs in order, with the default face between them.
     let mut at = 0;
     let mut inside = 0usize;
@@ -301,33 +291,17 @@ fn shows(line: &LineText) -> (Box<[Shows]>, bool) {
         if end <= at { continue; }
         let (from, to) = (at, end);
         at = end;
-        let slice = &text.as_bytes()[from..to];
+        let slice = &line.text.as_bytes()[from..to];
         let target = &mut shows[slot as usize];
         // Plain ASCII of a face whose font has one advance draws nothing
         // that is bound: it only uses the face.
-        let plain = slice.is_ascii() && line.raw.is_empty();
-        if plain && !line.faces[slot as usize].binds_ascii() {
+        let ascii = slice.is_ascii();
+        if ascii && line.raw.is_empty() && !line.faces[slot as usize].binds_ascii() {
             target.used = true;
-            continue;
-        }
-        for (offset, ch) in text[from..to].char_indices() {
-            let byte = from + offset;
-            if byte < inside { continue; }
-            let raw = line.is_raw(byte);
-            if ch.is_ascii() {
-                if raw || ch.is_ascii_control() { escape(target, ch, raw); } else { target.add_char(ch); }
-                continue;
-            }
-            simple &= !complex(ch);
-            if !raw && let Some(cluster) = cluster_end(text, byte) {
-                target.add_text(&text[byte..cluster]);
-                inside = cluster;
-                simple = false;
-            } else if raw || ch.is_control() {
-                escape(target, ch, true);
-            } else {
-                target.add_char(ch);
-            }
+        } else if ascii && inside <= from && !has_raw(&line.raw, from..to) {
+            ascii_shows(target, slice);
+        } else {
+            simple &= chars_shows(&line.text, &line.raw, from..to, target, &mut inside);
         }
     }
     if let Some(slot) = line.newline { escape(&mut shows[slot as usize], '\n', false); }
@@ -336,6 +310,67 @@ fn shows(line: &LineText) -> (Box<[Shows]>, bool) {
         shows.wide.dedup();
     }
     (shows.into(), simple)
+}
+
+/// CH as its escape shows it, added to SHOWS: a TAB as the space it
+/// stretches, a control character as `^' and its letter unless RAW, any
+/// other as `\' and its octal code.
+fn escape(shows: &mut Shows, ch: char, raw: bool) {
+    match ch {
+        '\t' => shows.add_char(' '),
+        '\u{0}'..='\u{1f}' | '\u{7f}' if !raw => { shows.add_char('^'); shows.add_char(char::from((ch as u8) ^ 0x40)); }
+        _ => {
+            shows.add_char('\\');
+            for shift in [6, 3, 0] { shows.add_char(char::from_digit((ch as u32 >> shift) & 7, 8).unwrap_or('0')); }
+        }
+    }
+}
+
+/// Whether one of RAW, sorted bytes, lies in BYTES.
+fn has_raw(raw: &[usize], bytes: std::ops::Range<usize>) -> bool {
+    raw.get(raw.partition_point(|&byte| byte < bytes.start)).is_some_and(|&byte| byte < bytes.end)
+}
+
+/// The ASCII characters of BYTES, none of them raw, added to SHOWS as
+/// `chars_shows` adds them: each distinct one once, since what a slot
+/// shows is a set, whatever the order and the repeats. A pass over the
+/// bytes and one per character found, not one per character.
+fn ascii_shows(shows: &mut Shows, bytes: &[u8]) {
+    let mut seen = [false; 128];
+    for &byte in bytes { seen[usize::from(byte & 0x7f)] = true; }
+    for byte in (0u8..128).filter(|&byte| seen[usize::from(byte)]) {
+        let ch = char::from(byte);
+        if ch.is_ascii_control() { escape(shows, ch, false); } else { shows.add_char(ch); }
+    }
+}
+
+/// The characters of TEXT at BYTES, added one by one to SHOWS: a raw byte
+/// (one of RAW, sorted) or a control character as its escape, a composed
+/// sequence's characters whole. INSIDE is the end of the last sequence
+/// added, whose characters past BYTES' start are not added again. Whether
+/// they are all simple.
+fn chars_shows(text: &str, raw: &[usize], bytes: std::ops::Range<usize>, shows: &mut Shows, inside: &mut usize) -> bool {
+    let mut simple = true;
+    for (offset, ch) in text[bytes.clone()].char_indices() {
+        let byte = bytes.start + offset;
+        if byte < *inside { continue; }
+        let raw = raw.binary_search(&byte).is_ok();
+        if ch.is_ascii() {
+            if raw || ch.is_ascii_control() { escape(shows, ch, raw); } else { shows.add_char(ch); }
+            continue;
+        }
+        simple &= !complex(ch);
+        if !raw && let Some(cluster) = cluster_end(text, byte) {
+            shows.add_text(&text[byte..cluster]);
+            *inside = cluster;
+            simple = false;
+        } else if raw || ch.is_control() {
+            escape(shows, ch, true);
+        } else {
+            shows.add_char(ch);
+        }
+    }
+    simple
 }
 
 /// A window's published text cut into lines, each read with what the
@@ -443,5 +478,37 @@ pub(crate) fn slice_shows(slice: &romacs_layout_input::TextSlice, default: usize
         } else {
             shown[face].add_char(ch);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The set pass over ASCII shows what the character walk shows, for
+    /// every ASCII character, controls, TAB and DEL among them, repeated
+    /// and in any order.
+    #[test]
+    fn ascii_set_shows_what_the_character_walk_does() {
+        let every: String = (0u8..128).map(char::from).collect();
+        for text in ["plain words, plain words", "tabs\tand\u{1}controls\u{7f}~{}|\u{1b}[0m", every.as_str()] {
+            let (mut walked, mut set) = (Shows::default(), Shows::default());
+            assert!(chars_shows(text, &[], 0..text.len(), &mut walked, &mut 0));
+            ascii_shows(&mut set, text.as_bytes());
+            assert_eq!(walked, set, "{text:?}");
+        }
+    }
+
+    /// A raw byte inside an ASCII span shows as its escape: the span is
+    /// walked, not taken as a set of plain characters.
+    #[test]
+    fn a_raw_byte_keeps_its_span_on_the_walk() {
+        let raw = [3];
+        assert!(has_raw(&raw, 0..4) && !has_raw(&raw, 0..3) && !has_raw(&raw, 4..8));
+        let (mut walked, mut set) = (Shows::default(), Shows::default());
+        chars_shows("abcd", &raw, 0..4, &mut walked, &mut 0);
+        ascii_shows(&mut set, b"abcd");
+        assert_ne!(walked, set, "the raw `d' shows as an octal escape");
+        assert!(walked.ascii & (1 << u32::from(b'\\')) != 0);
     }
 }
