@@ -42,7 +42,8 @@ Each function is called with `(SERVICE)'.")
 (defvar romacs-service-supervisors nil
   "How each supervision mode starts and stops a daemon: (MODE . OPS).
 OPS is a plist of functions of the service: :live-p, :start (given the
-argv too), :stop and, optionally, :restart.  A mode's library adds it;
+argv too), :stop and, optionally, :restart and :leave (stop its daemon as
+the service leaves the mode, instead of :stop).  A mode's library adds it;
 `romacs-service-keeper' adds `keeper'.")
 
 (defvar romacs-service--registry (make-hash-table :test #'eq)
@@ -659,14 +660,19 @@ transport effects via `step-seq'."
 
 (defun romacs-service-connect (name-or-svc)
   "Connect NAME-OR-SVC, spawning it first when configured and not listening.
-While a restart waits for the stopped daemon's exit, the wait connects."
+While a stopped keeper daemon's exit is unconfirmed (a restart, or a
+`romacs-service-set-supervise' leaving `keeper'), the wait connects."
   (let* ((svc (romacs-service--resolve name-or-svc))
          (spec (romacs-service-spec svc))
          (phase (romacs-service-state-phase (romacs-service-state svc))))
-    (if (or (memq phase '(starting connecting handshaking configuring ready))
-            (and (eq phase 'stopped) (romacs-service-keeper-stopping svc)
-                 (romacs-service-reconnect-timer svc)))
-        (romacs-service-state svc)
+    (cond
+     ((memq phase '(starting connecting handshaking configuring ready))
+      (romacs-service-state svc))
+     ((and (eq phase 'stopped) (romacs-service-keeper-stopping svc))
+      (unless (romacs-service-reconnect-timer svc)
+        (funcall (plist-get (alist-get 'keeper romacs-service-supervisors) :restart) svc))
+      (romacs-service-state svc))
+     (t
       (let ((socket (romacs-service-socket-path svc)))
         (when (string-prefix-p (file-name-as-directory (romacs-service-socket-dir)) socket)
           (romacs-service-ensure-socket-dir))
@@ -674,7 +680,7 @@ While a restart waits for the stopped daemon's exit, the wait connects."
                    (eq (romacs-service-spec-supervise spec) 'external)
                    (romacs-service--supervised-live-p svc))
                (romacs-service--step svc (cons 'connect socket)))
-              (t (romacs-service--step svc (cons 'spawn socket))))))))
+              (t (romacs-service--step svc (cons 'spawn socket)))))))))
 
 (defun romacs-service-close (name-or-svc &optional stop-process)
   "Close NAME-OR-SVC's socket, fail pending calls, and stop reconnecting.
@@ -714,8 +720,10 @@ or closes the service, and runs `romacs-service-registry-hook' with
           ((or (not (memq (romacs-service-state-phase (romacs-service-state svc)) '(stopped failed)))
                (romacs-service-reconnect-timer svc))
            nil)
-          (t (when (romacs-service--supervised-live-p svc)
-               (romacs-service--stop-supervised svc))
+          (t (if-let* ((leave (romacs-service--supervisor svc :leave)))
+                 (funcall leave svc)
+               (when (romacs-service--supervised-live-p svc)
+                 (romacs-service--stop-supervised svc)))
              (setf (romacs-service-spec-supervise spec) mode
                    (romacs-service-spawn-attempted svc) nil)
              (romacs-service--notify-registry 'supervise svc)

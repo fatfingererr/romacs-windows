@@ -1682,19 +1682,23 @@ assistant message chunk) or :tool (a tool call run and ended)."
     (should-not (cl-set-difference (buffer-list) before))))
 
 (ert-deftest romacs-agent-agy-usage-env-never-opens-a-browser ()
-  "The usage check's environment drops the display and any inherited
-browser, for either profile home, so a sign-in miss cannot open a page."
+  "The usage check's environment unsets the display and desktop and any
+inherited browser, for either profile home, so a sign-in miss cannot open
+a page through `xdg-open' or `gio open'."
   (let ((process-environment (append '("BROWSER=firefox" "NO_BROWSER=0" "DISPLAY=:0"
-                                       "WAYLAND_DISPLAY=wayland-1" "PATH=/usr/bin")
+                                       "WAYLAND_DISPLAY=wayland-1" "XDG_CURRENT_DESKTOP=GNOME"
+                                       "DESKTOP_SESSION=gnome" "KDE_FULL_SESSION=true" "PATH=/usr/bin")
                                      process-environment)))
     (dolist (env (list (romacs-agent--agy-usage-env nil)
                        (romacs-agent--agy-usage-env "/tmp/agy-other" "/tmp/agy-usage-home")))
       (should (equal (cl-remove-if-not (lambda (e) (string-match-p "\\`\\(BROWSER\\|NO_BROWSER\\)=" e)) env)
                      '("BROWSER=false" "NO_BROWSER=1")))
       (should (member "AGY_CLI_DISABLE_AUTO_UPDATE=true" env))
-      (should-not (cl-find-if (lambda (e) (string-match-p "\\`\\(DISPLAY\\|WAYLAND_DISPLAY\\)=" e)) env))
       ;; Bare names unset them in the child; a removed DISPLAY would return.
-      (should (and (member "DISPLAY" env) (member "WAYLAND_DISPLAY" env)))
+      (dolist (var '("DISPLAY" "WAYLAND_DISPLAY" "XDG_CURRENT_DESKTOP" "DESKTOP_SESSION"
+                     "GNOME_DESKTOP_SESSION_ID" "KDE_FULL_SESSION"))
+        (should (member var env))
+        (should-not (cl-find-if (lambda (e) (string-prefix-p (concat var "=") e)) env)))
       (should (member "PATH=/usr/bin" env)))))
 
 (ert-deftest romacs-agent-agy-usage-sign-in-prompt-reports-not-signed-in ()

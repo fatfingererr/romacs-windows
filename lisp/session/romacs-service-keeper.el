@@ -222,9 +222,17 @@ waited for again: never stopped twice, never connected to."
       (romacs-service-keeper--await-exit svc)
     (romacs-service-connect svc)))
 
+(defun romacs-service-keeper-leave (svc)
+  "Stop SVC's daemon as SVC leaves `keeper', tracked or found by its note.
+Its exit is then unconfirmed, so a connect under the new mode waits for
+it (`romacs-service-keeper-restart') instead of reaching its socket."
+  (unless (romacs-service-keeper-stopping svc)
+    (setf (romacs-service-keeper-stopping svc) (romacs-service-keeper-stop svc))))
+
 (setf (alist-get 'keeper romacs-service-supervisors)
       (list :live-p #'romacs-service-keeper-live-p :start #'romacs-service-keeper-start
-            :stop #'romacs-service-keeper-stop :restart #'romacs-service-keeper-restart))
+            :stop #'romacs-service-keeper-stop :restart #'romacs-service-keeper-restart
+            :leave #'romacs-service-keeper-leave))
 
 (provide 'romacs-service-keeper)
 ;;; romacs-service-keeper.el ends here

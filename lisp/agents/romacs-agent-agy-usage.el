@@ -316,21 +316,28 @@ When both CLI and ACP token files exist, uses the most recently modified."
       (make-symbolic-link token dst)
       tmp)))
 
+(defconst romacs-agent--agy-usage-desktop
+  '("DISPLAY" "WAYLAND_DISPLAY" "XDG_CURRENT_DESKTOP" "DESKTOP_SESSION" "DESKTOP"
+    "GNOME_DESKTOP_SESSION_ID" "KDE_FULL_SESSION" "MATE_DESKTOP_SESSION_ID" "LXQT_SESSION_CONFIG")
+  "Variables by which `xdg-open' finds a display or desktop to open a page on.")
+
 (defconst romacs-agent--agy-usage-headless
-  '("AGY_CLI_DISABLE_AUTO_UPDATE=true" "BROWSER=false" "NO_BROWSER=1" "DISPLAY" "WAYLAND_DISPLAY")
+  (append '("AGY_CLI_DISABLE_AUTO_UPDATE=true" "BROWSER=false" "NO_BROWSER=1")
+          romacs-agent--agy-usage-desktop)
   "Environment that keeps a background `agy usage' from opening a browser.
-The bare names unset `DISPLAY' and `WAYLAND_DISPLAY' in the child (a
+The bare names unset `romacs-agent--agy-usage-desktop' in the child (a
 removed `DISPLAY' would come back from the session's own), so the
-`xdg-open' agy opens a page with finds no desktop handler and falls back
-to `BROWSER', which fails.  `NO_BROWSER' asks the same of other tools.")
+`xdg-open' agy opens a page with finds no display or desktop opener such
+as `gio open' and falls back to `BROWSER', which fails.  `NO_BROWSER'
+asks the same of other tools.")
 
 (defun romacs-agent--agy-usage-env (home &optional usage-home)
   "Environment list for running `agy usage --json' for config dir HOME.
 No display and no working browser: `romacs-agent--agy-usage-headless'.
 When USAGE-HOME is non-nil, point `HOME' there and force file token storage."
   (let* ((driver (romacs-agent--driver-of 'agy))
-         (scrub (append '("GEMINI_HOME" "AGY_CLI_DISABLE_AUTO_UPDATE" "BROWSER" "NO_BROWSER"
-                          "DISPLAY" "WAYLAND_DISPLAY")
+         (scrub (append '("GEMINI_HOME" "AGY_CLI_DISABLE_AUTO_UPDATE" "BROWSER" "NO_BROWSER")
+                        romacs-agent--agy-usage-desktop
                         (when usage-home '("HOME" "SSH_CONNECTION" "AGY_ACP_FORCE_FILE_STORAGE"))
                         (plist-get driver :scrub)))
          (clean (cl-remove-if (lambda (entry)

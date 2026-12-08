@@ -1203,6 +1203,34 @@ a closed connection alone keeps it."
     (should (member '("i2" . 100) (romacs-service-keeper-retired svc)))
     (should (eq (plist-get (romacs-service-status svc) :supervise) 'child))))
 
+(ert-deftest romacs-service-set-supervise-leaving-keeper-waits-for-a-found-daemon ()
+  "A daemon a predecessor left, reached by its socket and never tracked, is
+found and stopped on leaving `keeper'; a connect under the new mode waits
+for its exit instead of reaching its socket."
+  (romacs-service-test--with-keeper (list (romacs-service-test--keeper-row 7 (romacs-service-test--note sock)))
+    (let* ((accepts (list 0))
+           (server (romacs-service-test--echo-server sock accepts)))
+      (unwind-protect
+          (progn
+            (romacs-service-connect svc)
+            (should (romacs-service-test--wait (lambda () (romacs-service-connected-p svc))))
+            (should-not (romacs-service-keeper-handle svc))
+            (romacs-service-close svc)
+            (should (romacs-service-set-supervise svc 'child))
+            (should (equal romacs-service-test--keeper-closes '((7 15))))
+            (should (equal (romacs-service-keeper-stopping svc) '("i2" . 7)))
+            (romacs-service-connect svc)
+            (accept-process-output nil 0.2)
+            (should (eq (romacs-service-test--phase svc) 'stopped))
+            (should (= (car accepts) 1))
+            (setq romacs-service-test--keeper-rows
+                  (list (romacs-service-test--keeper-row 7 (romacs-service-test--note sock) '(exited 0))))
+            (should (romacs-service-test--wait (lambda () (romacs-service-connected-p svc))))
+            (should (= (car accepts) 2))
+            (should-not (romacs-service-keeper-stopping svc))
+            (should (eq (plist-get (romacs-service-status svc) :supervise) 'child)))
+        (delete-process server)))))
+
 ;;; Built-in daemons in the services list
 
 (ert-deftest romacs-services-ui-built-in-daemons-are-read-only-rows ()
