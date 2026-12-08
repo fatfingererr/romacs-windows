@@ -40,6 +40,13 @@ pub(crate) struct ChildFrameEntry {
     pub ingest_seq: u64,
     /// How far its first appearance has eased in.
     pub reveal: reveal::Reveal,
+    /// The look (opacity factor, offset) the render pass last drew it
+    /// with; None when its last pass did not draw it.  A ghost starts
+    /// from it, and a frame shown again resumes from its ghost's.
+    pub last_drawn: Option<reveal::Look>,
+    /// Its last drawn picture where its animations painted over a copy of
+    /// its frame (`TextAnimations::painted_child`): a ghost keeps it.
+    pub painted: Option<FrameGlyphBuffer>,
 }
 
 /// Manages all child frames for the render thread.
@@ -55,8 +62,6 @@ pub(crate) struct ChildFrameManager {
     motion: bool,
     /// Ghosts of removed frames fading out, by frame ID: drawn only.
     exiting: HashMap<u64, exit::ExitingChildFrame>,
-    /// The loop's last pass (`advance_reveals`).
-    clock: Option<romacs_display_protocol::frame_time::EventTime>,
 }
 
 impl ChildFrameManager {
@@ -68,7 +73,6 @@ impl ChildFrameManager {
             root: None,
             motion: false,
             exiting: HashMap::new(),
-            clock: None,
         }
     }
 
@@ -144,25 +148,31 @@ impl ChildFrameManager {
             "child_frame_lifecycle: render_thread_child_buffer"
         );
 
-        let (applied_frame_alpha, reveal) = self.carried(frame_id.get());
-        self.frames.insert(
-            frame_id.get(),
-            ChildFrameEntry {
-                frame_id: frame_id.get(),
-                frame: buf,
-                applied_frame_alpha,
-                abs_x: placed.root_relative().x(),
-                abs_y: placed.root_relative().y(),
-                clip_in_root: placed.clip_in_root(),
-                z_path: placed.z_path().to_vec(),
-                last_updated: self.frame_counter,
-                ingest_seq: super::frame_state::next_scene_generation(),
-                reveal,
-            },
-        );
-
+        self.install(buf, &placed);
         self.apply_presented_scene(&scene);
         true
+    }
+
+    /// Put BUF in as its frame's entry, PLACED in the root, keeping what
+    /// its old entry or its ghost carries (`carried`).
+    fn install(&mut self, buf: FrameGlyphBuffer, placed: &romacs_display_protocol::PlacedFrame) {
+        let id = buf.frame_placement.frame().get();
+        let carried = self.carried(id);
+        let entry = ChildFrameEntry {
+            frame_id: id,
+            frame: buf,
+            applied_frame_alpha: carried.applied_frame_alpha,
+            abs_x: placed.root_relative().x(),
+            abs_y: placed.root_relative().y(),
+            clip_in_root: placed.clip_in_root(),
+            z_path: placed.z_path().to_vec(),
+            last_updated: self.frame_counter,
+            ingest_seq: super::frame_state::next_scene_generation(),
+            reveal: carried.reveal,
+            last_drawn: carried.last_drawn,
+            painted: carried.painted,
+        };
+        self.frames.insert(id, entry);
     }
 
     /// Remove a child frame by ID and its descendants, leaving their ghosts
@@ -170,8 +180,7 @@ impl ChildFrameManager {
     pub fn remove_frame(&mut self, frame_id: u64) -> bool {
         if self.frames.contains_key(&frame_id) {
             let removed = self.subtree_frame_ids(frame_id);
-            let gone = removed.iter().filter_map(|id| self.frames.remove(id)).collect();
-            self.dismiss(gone);
+            self.dismiss(&removed);
             self.rebuild_presented_scene();
             tracing::info!(
                 frame_id,

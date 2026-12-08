@@ -77,15 +77,6 @@ impl EventTime {
         EventTime(self.0 + after)
     }
 
-    /// The moment `before` earlier than this one, or this one where the
-    /// platform clock reaches no further back.
-    ///
-    /// Used to resume a finite effect part-way: a start placed in the past.
-    #[must_use]
-    pub fn minus(self, before: Duration) -> EventTime {
-        EventTime(self.0.checked_sub(before).unwrap_or(self.0))
-    }
-
     /// Unwrap to a raw [`Instant`](std::time::Instant).
     ///
     /// ADAPTER BOUNDARY ONLY. This exists for the handful of places that must

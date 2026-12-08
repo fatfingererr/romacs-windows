@@ -3,7 +3,9 @@
 //! below to where it is, a cubic ease-out.  Only a new appearance reveals:
 //! an update of a frame already shown (a resize, typing, new content) keeps
 //! the state it had.  Where motion is off (a software renderer, reduced
-//! motion) a frame shows at once.
+//! motion) a frame shows at once.  A frame shown again while its ghost
+//! fades (`exit`) eases in the same way from the look its ghost was last
+//! drawn with.
 //!
 //! The loop pass stamps a pending reveal's start and settles one past its
 //! end (`RenderApp::reconcile_child_reveals`), asking for frames
@@ -26,15 +28,25 @@ pub(crate) const REVEAL: Duration = Duration::from_millis(120);
 /// How far below its place a revealing frame starts, in logical pixels.
 const RISE: f32 = 4.0;
 
+/// How a child frame is drawn: an opacity factor (0 to 1) and a downward
+/// offset in logical pixels.
+pub(crate) type Look = (f32, f32);
+
+/// A frame shown whole and in place.
+const WHOLE: Look = (1.0, 0.0);
+
+/// The look a frame appearing anew reveals from: transparent, `RISE` below.
+const HIDDEN: Look = (0.0, RISE);
+
 /// Where a child frame's reveal is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Reveal {
     /// Shown as it is.
     Settled,
-    /// New, its reveal not started: not yet shown.
-    Pending,
-    /// Revealing since this moment.
-    Since(EventTime),
+    /// Its reveal not started: shown at FROM, `HIDDEN` for a frame new.
+    Pending { from: Look },
+    /// Revealing since START from FROM.
+    Since { start: EventTime, from: Look },
 }
 
 /// T (0 to 1) eased out: fast first, settling softly.
@@ -47,53 +59,40 @@ impl Reveal {
     /// The reveal of a frame appearing anew: pending where MOTION is
     /// allowed, else none.
     pub(crate) fn appearing(motion: bool) -> Self {
-        if motion { Self::Pending } else { Self::Settled }
+        if motion { Self::Pending { from: HIDDEN } } else { Self::Settled }
+    }
+
+    /// The reveal of a frame shown again whose ghost was last drawn at
+    /// FROM: from there to whole, none when it already was.
+    pub(crate) fn resuming(from: Look) -> Self {
+        if from == WHOLE { Self::Settled } else { Self::Pending { from } }
     }
 
     /// This reveal at NOW: a pending one started, one past its end settled.
     #[must_use]
     pub(crate) fn at(self, now: EventTime) -> Self {
         match self {
-            Self::Pending => Self::Since(now),
-            Self::Since(start) if now.saturating_since(start) >= REVEAL => Self::Settled,
+            Self::Pending { from } => Self::Since { start: now, from },
+            Self::Since { start, .. } if now.saturating_since(start) >= REVEAL => Self::Settled,
             other => other,
         }
-    }
-
-    /// A reveal at NOW already PROGRESS (0 to 1) of the way in: a frame
-    /// shown again picks up where its fading ghost is.
-    pub(crate) fn resumed(progress: f32, now: EventTime) -> Self {
-        if progress >= 1.0 {
-            return Self::Settled;
-        }
-        if progress <= 0.0 {
-            return Self::Pending;
-        }
-        // The inverse of `ease_out_cubic`.
-        let t = 1.0 - (1.0 - progress).cbrt();
-        Self::Since(now.minus(REVEAL.mul_f32(t)))
     }
 
     pub(crate) fn running(self) -> bool {
         self != Self::Settled
     }
 
-    /// How far it has eased in (0 to 1) as SAMPLE's frame is presented.
-    pub(crate) fn progress(self, sample: FrameSample) -> f32 {
+    /// Its opacity factor and downward offset as SAMPLE's frame is
+    /// presented: FROM eased toward `WHOLE`.
+    pub(crate) fn look(self, sample: FrameSample) -> Look {
         match self {
-            Self::Settled => 1.0,
-            Self::Pending => 0.0,
-            Self::Since(start) => {
-                ease_out_cubic(sample.since_at_presentation(start).as_secs_f32() / REVEAL.as_secs_f32())
+            Self::Settled => WHOLE,
+            Self::Pending { from } => from,
+            Self::Since { start, from: (alpha, dy) } => {
+                let p = ease_out_cubic(sample.since_at_presentation(start).as_secs_f32() / REVEAL.as_secs_f32());
+                (alpha + (1.0 - alpha) * p, dy * (1.0 - p))
             }
         }
-    }
-
-    /// Its opacity factor and downward offset in pixels as SAMPLE's frame
-    /// is presented.
-    pub(crate) fn look(self, sample: FrameSample) -> (f32, f32) {
-        let p = self.progress(sample);
-        (p, RISE * (1.0 - p))
     }
 }
 
@@ -113,7 +112,6 @@ impl super::ChildFrameManager {
     /// Bring every reveal and ghost to NOW (`Reveal::at`, `exit`); whether
     /// one still runs.
     pub(crate) fn advance_reveals(&mut self, now: EventTime) -> bool {
-        self.clock = Some(now);
         let mut running = false;
         for entry in self.frames.values_mut() {
             entry.reveal = entry.reveal.at(now);
@@ -128,21 +126,32 @@ impl super::ChildFrameManager {
         self.fading() || self.frames.values().any(|entry| entry.reveal.running())
     }
 
-    /// What frame ID's new payload keeps of its entry: its applied opacity
-    /// and its reveal; a frame appearing anew is opaque and reveals, or
-    /// resumes its ghost's.
-    pub(super) fn carried(&mut self, id: u64) -> (f32, Reveal) {
-        if let Some(entry) = self.frames.get(&id) {
-            return (entry.applied_frame_alpha, entry.reveal);
+    /// What frame ID's new payload keeps of its entry: its applied opacity,
+    /// its reveal and what it last painted; a frame appearing anew is
+    /// opaque and reveals, from where its ghost was last drawn if it has one.
+    pub(super) fn carried(&mut self, id: u64) -> Carried {
+        if let Some(entry) = self.frames.get_mut(&id) {
+            let (last_drawn, painted) = (entry.last_drawn, entry.painted.take());
+            return Carried { applied_frame_alpha: entry.applied_frame_alpha, reveal: entry.reveal, last_drawn, painted };
         }
-        (1.0, self.take_ghost_reveal(id).unwrap_or(Reveal::appearing(self.motion)))
+        let last_drawn = self.take_ghost(id).and_then(|ghost| ghost.last_drawn);
+        let reveal = last_drawn.map_or(Reveal::appearing(self.motion), Reveal::resuming);
+        Carried { applied_frame_alpha: 1.0, reveal, last_drawn, painted: None }
     }
+}
+
+/// What a child frame's new payload keeps of its entry (`carried`).
+pub(super) struct Carried {
+    pub applied_frame_alpha: f32,
+    pub reveal: Reveal,
+    pub last_drawn: Option<Look>,
+    pub painted: Option<romacs_display_protocol::frame_glyphs::FrameGlyphBuffer>,
 }
 
 impl super::ChildFrameEntry {
     /// Its opacity and downward offset as SAMPLE's frame is presented: its
     /// own opacity times its reveal's.
-    pub(crate) fn drawn(&self, sample: FrameSample) -> (f32, f32) {
+    pub(crate) fn drawn(&self, sample: FrameSample) -> Look {
         let (alpha, dy) = self.reveal.look(sample);
         (self.applied_frame_alpha * alpha, dy)
     }

@@ -1,6 +1,6 @@
 use super::{REVEAL, Reveal, ease_out_cubic, reveal_demand};
 use crate::render_thread::frame_sched::{DemandReason, FrameCoordinator, LoopWake, NativeWindowId, PacingAction};
-use crate::render_thread::child_frames::ChildFrameManager;
+use crate::render_thread::child_frames::{ChildDraw, ChildFrameManager};
 use romacs_display_protocol::frame_glyphs::FrameGlyphBuffer;
 use romacs_display_protocol::frame_time::{EventTime, FrameSample, observe_platform_now};
 use std::time::Duration;
@@ -38,8 +38,8 @@ fn manager() -> ChildFrameManager {
 #[test]
 fn a_reveal_eases_out_from_transparent_and_below_to_in_place() {
     let start = observe_platform_now();
-    let reveal = Reveal::Pending.at(start);
-    assert_eq!(reveal, Reveal::Since(start));
+    let reveal = Reveal::appearing(true).at(start);
+    assert_eq!(reveal, Reveal::Since { start, from: (0.0, 4.0) });
     assert_eq!(reveal.look(sample(start)), (0.0, 4.0));
     let (mid_alpha, mid_dy) = reveal.look(sample(start.plus(ms(60))));
     assert!((mid_alpha - ease_out_cubic(0.5)).abs() < 1e-4 && mid_alpha > 0.85, "eased out: {mid_alpha}");
@@ -61,12 +61,12 @@ fn only_a_new_appearance_reveals_and_updates_keep_the_reveal() {
     let mut frames = manager();
     frames.set_motion(true);
     assert!(frames.update_frame(child(7, 100.0)));
-    assert_eq!(frames.frames[&7].reveal, Reveal::Pending);
+    assert_eq!(frames.frames[&7].reveal, Reveal::appearing(true));
     let start = observe_platform_now();
     assert!(frames.advance_reveals(start));
     // A resize or new content mid-reveal neither restarts nor settles it.
     assert!(frames.update_frame(child(7, 140.0)));
-    assert_eq!(frames.frames[&7].reveal, Reveal::Since(start));
+    assert_eq!(frames.frames[&7].reveal, Reveal::Since { start, from: (0.0, 4.0) });
     assert!(!frames.advance_reveals(start.plus(REVEAL)));
     assert_eq!(frames.frames[&7].reveal, Reveal::Settled);
     // Updates of a frame already shown never reveal it again.
@@ -74,12 +74,13 @@ fn only_a_new_appearance_reveals_and_updates_keep_the_reveal() {
     assert_eq!(frames.frames[&7].reveal, Reveal::Settled);
     assert!(!frames.animating());
     // Removed, faded out and shown again, it is new.
+    frames.note_drawn(ChildDraw::Live(7), sample(start.plus(REVEAL)), None);
     frames.remove_frame(7);
     let dismissed = start.plus(REVEAL.mul_f32(2.0));
     assert!(frames.advance_reveals(dismissed), "its ghost fades");
     assert!(!frames.advance_reveals(dismissed.plus(super::super::exit::EXIT)));
     frames.update_frame(child(7, 90.0));
-    assert_eq!(frames.frames[&7].reveal, Reveal::Pending);
+    assert_eq!(frames.frames[&7].reveal, Reveal::appearing(true));
 }
 
 #[test]

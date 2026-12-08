@@ -220,6 +220,8 @@ fn a_fading_ghost_keeps_the_frame_off_the_retained_scene_until_it_ends() {
     render.compositor.child_frames.advance_reveals(start);
     let shown = start.plus(Duration::from_millis(200));
     render.compositor.child_frames.advance_reveals(shown);
+    let drawn = romacs_display_protocol::frame_time::FrameSample::new(shown, Duration::ZERO);
+    render.compositor.child_frames.note_drawn(crate::render_thread::child_frames::ChildDraw::Live(43), drawn, None);
     assert!(super::is_eligible(true, &render));
     let generation = render.compositor.current_scene_generation;
     assert!(render.remove_child_frame(43));

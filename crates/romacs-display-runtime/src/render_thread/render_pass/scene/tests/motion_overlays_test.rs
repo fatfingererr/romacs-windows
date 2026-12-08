@@ -78,7 +78,7 @@ fn a_faded_childs_overlays_fade_with_it_once() {
 /// ends nothing of it is drawn.
 #[test]
 fn a_dismissed_childs_ghost_fades_with_its_overlays_then_draws_nothing() {
-    use romacs_display_protocol::frame_time::{FrameSample, observe_platform_now};
+    use romacs_display_protocol::frame_time::observe_platform_now;
     use std::time::Duration;
     let mut renderer = romacs_renderer_wgpu::gpu_policy::test_gpu::renderer(W, H).expect("GPU required for overlays");
     let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0, false);
@@ -93,19 +93,10 @@ fn a_dismissed_childs_ghost_fades_with_its_overlays_then_draws_nothing() {
     render.compositor.child_frames.advance_reveals(start);
     let dismissed = start.plus(Duration::from_millis(200));
     assert!(!render.compositor.child_frames.advance_reveals(dismissed), "shown whole");
+    let draw_at = drawer(root);
+    draw_at(&mut renderer, &mut render, dismissed);
     assert!(render.remove_child_frame(43));
     assert!(render.compositor.child_frames.advance_reveals(dismissed), "its ghost fades");
-    let style = ChildFrameStyle { corner_radius: 0.0, shadow_enabled: false, shadow_layers: 0, shadow_offset: 0.0, shadow_opacity: 0.0 };
-    let size = romacs_renderer_wgpu::SnapshotSize::new(W, H).unwrap();
-    let draw_at = |renderer: &mut WgpuRenderer, render: &mut GuiFrameRenderState, at| {
-        renderer.set_frame_sample(FrameSample::new(at, Duration::ZERO));
-        render.child_opacity_src = super::super::super::composition_targets::prepare_child_targets(renderer, render, size).unwrap();
-        let target = target(renderer);
-        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
-        draw_root(renderer, render, &view, &root);
-        render_frame_content_overlays(renderer, (W, H), render, &view, &root, false, &style).unwrap();
-        pixels(renderer, &target)
-    };
     let data = draw_at(&mut renderer, &mut render, dismissed.plus(Duration::from_millis(10)));
     assert!(render.child_opacity_src.is_some(), "a ghost composites through the opacity picture");
     let blue = (0..H).map(|y| px(&data, 48, y)[2]).max().unwrap_or(0);
@@ -114,4 +105,78 @@ fn a_dismissed_childs_ghost_fades_with_its_overlays_then_draws_nothing() {
     assert!(!render.compositor.child_frames.advance_reveals(ended));
     let data = draw_at(&mut renderer, &mut render, ended);
     assert!((0..H).all(|y| (0..W).all(|x| px(&data, x, y)[..3] == [0, 0, 0])), "nothing of it is left");
+}
+
+/// A pass drawing ROOT and its child frames at a given moment, presented
+/// at once, through the opacity picture where one is needed; its pixels.
+fn drawer(root: FrameGlyphBuffer) -> impl Fn(&mut WgpuRenderer, &mut GuiFrameRenderState, romacs_display_protocol::frame_time::EventTime) -> Vec<u8> {
+    use romacs_display_protocol::frame_time::FrameSample;
+    let style = ChildFrameStyle { corner_radius: 0.0, shadow_enabled: false, shadow_layers: 0, shadow_offset: 0.0, shadow_opacity: 0.0 };
+    let size = romacs_renderer_wgpu::SnapshotSize::new(W, H).unwrap();
+    move |renderer: &mut WgpuRenderer, render: &mut GuiFrameRenderState, at| {
+        renderer.set_frame_sample(FrameSample::new(at, std::time::Duration::ZERO));
+        render.child_opacity_src = super::super::super::composition_targets::prepare_child_targets(renderer, render, size).unwrap();
+        let target = target(renderer);
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        draw_root(renderer, render, &view, &root);
+        render_frame_content_overlays(renderer, (W, H), render, &view, &root, false, &style).unwrap();
+        pixels(renderer, &target)
+    }
+}
+
+/// S4: a dismissed child's ghost keeps the mark its text animation last
+/// painted over it, frozen, its text still taken out under it, though the
+/// animation stopped with the child: it fades with the card, never
+/// dropping back to the glyph beneath.
+#[test]
+fn a_dismissed_childs_ghost_keeps_its_animations_frozen_mark() {
+    use crate::render_thread::child_frames::ChildDraw;
+    use romacs_display_protocol::FrameGlyph;
+    use romacs_display_protocol::face::BoxVerticalEdges;
+    use romacs_display_protocol::frame_time::{FrameSample, observe_platform_now};
+    use romacs_display_protocol::text_animation::{MarkStyle, TextAnimation};
+    use std::time::Duration;
+    let mut renderer = romacs_renderer_wgpu::gpu_policy::test_gpu::renderer(W, H).expect("GPU required for overlays");
+    let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0, false);
+    let mut root = FrameGlyphBuffer::with_size(96.0, 64.0);
+    root.set_frame_identity(DisplayFrameId::new(42), DisplayFrameId::new(0), 0.0, 0.0, 0, false, 0.0, Color::BLACK, false, 1.0);
+    render.set_current_frame(Some(root.clone()));
+    // The card: window 7's text "ab R cd" on a row at Y 16.
+    let mut card = picture(43, 42, 64.0);
+    card.char_width = 8.0;
+    card.set_draw_context(DisplayWindowId::new(7), GlyphRowRole::Text, None);
+    for (c, ch) in (0u16..).zip("ab R cd".chars()) {
+        card.add_char_on_row(ch, (f32::from(c) * 8.0, 16.0, 3), (8.0, 16.0, 12.0), FaceId::new(0), BoxVerticalEdges::Both);
+        if let Some(FrameGlyph::Char { byte, .. }) = card.glyphs.last_mut() { *byte = Some(u32::from(c)); }
+    }
+    let chars = |frame: &FrameGlyphBuffer| -> String {
+        frame.glyphs.iter().filter_map(|g| match g { FrameGlyph::Char { char, .. } => Some(*char), _ => None }).collect()
+    };
+    let mark = TextAnimationKind::Mark { style: MarkStyle::Spin, epoch: 1, colour: [255; 3], accent: [0; 3] };
+    let badge = TextAnimation { window: 7, top: 0, cols: 2, rows: 1, anchor: Some(3), rise: Some((16.0, 16.0)), row_byte: Some(3),
+                                fps: 30, moving: true, still: false, kind: mark };
+    render.compositor.text_animations.replace(vec![(1, badge)]);
+    render.compositor.text_animations.prepare_scenes(&root, true, &mut renderer);
+    render.compositor.child_frames.set_motion(true);
+    assert!(render.update_child_frame(card));
+    let start = observe_platform_now();
+    render.compositor.child_frames.advance_reveals(start);
+    let dismissed = start.plus(Duration::from_millis(200));
+    render.compositor.child_frames.advance_reveals(dismissed);
+    let draw_at = drawer(root);
+    draw_at(&mut renderer, &mut render, dismissed);
+    let live = render.compositor.child_frames.frames[&43].painted.clone().expect("its mark painted over a copy");
+    assert_eq!(live.motion_overlays.len(), 1);
+    // Hiding the badge stops its animation and dismisses its card.
+    render.compositor.text_animations.replace(Vec::new());
+    assert!(render.remove_child_frame(43));
+    assert!(render.compositor.child_frames.advance_reveals(dismissed));
+    let fading = dismissed.plus(Duration::from_millis(10));
+    draw_at(&mut renderer, &mut render, fading);
+    let sample = FrameSample::new(fading, Duration::ZERO);
+    let (ghost, (alpha, _)) = render.compositor.child_frames.drawn(ChildDraw::Exiting(43), sample).expect("its ghost");
+    assert!(alpha > 0.0 && alpha < 1.0, "fading: {alpha}");
+    assert_eq!(ghost.frame.motion_overlays, live.motion_overlays, "its mark frozen as last drawn");
+    assert!(!chars(&ghost.frame).contains('R'), "its text still taken out under the mark");
+    assert_eq!(ghost.last_drawn.map(|(a, _)| a), Some(alpha), "the ghost drew");
 }

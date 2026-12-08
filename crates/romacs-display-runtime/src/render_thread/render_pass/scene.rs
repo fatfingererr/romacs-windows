@@ -127,22 +127,12 @@ pub(super) fn render_frame_content_overlays(
             let Some((child_entry, _)) = render.compositor.child_frames.drawn(item, sample) else { continue };
             let child_id = item.id();
             // Its animations painted over a copy, never over the retained
-            // frame; a ghost shows its last picture, with no cursor.
+            // frame; a ghost shows the picture it was last drawn with, with
+            // no cursor.
             let ghost = matches!(item, ChildDraw::Exiting(_));
             let painted = (!ghost).then(|| render.compositor.text_animations.painted_child(&child_entry.frame)).flatten();
             let child_frame = painted.as_ref().unwrap_or(&child_entry.frame);
-            let size = romacs_renderer_wgpu::SnapshotSize::new(content_size.0, content_size.1)
-                .ok_or(super::surface::FrameRenderFailure::WindowNotReady)?;
-            let prepared = romacs_renderer_wgpu::renderer::PreparedChildFrame::new(
-                child_frame,
-                alpha,
-                size,
-                render.child_opacity_src.as_ref(),
-            )
-            .map_err(|error| {
-                tracing::error!(?error, child_id, "child preparation rejected; retrying without present");
-                super::surface::FrameRenderFailure::WindowNotReady
-            })?;
+            let prepared = prepare_child(child_frame, alpha, content_size, render.child_opacity_src.as_ref(), child_id)?;
             if let Some(atlas) = render.compositor.glyph_atlas.as_mut() {
                 atlas.set_current_frame_fonts(child_frame.font_bindings());
             }
@@ -155,6 +145,7 @@ pub(super) fn render_frame_content_overlays(
                 render.compositor.glyph_atlas.as_mut().unwrap(),
                 (cursor_visible && !ghost, child_frame_style),
             );
+            render.compositor.child_frames.note_drawn(item, sample, painted);
         }
         Ok(())
     });
@@ -169,10 +160,27 @@ pub(super) fn render_frame_content_overlays(
     Ok(())
 }
 
+/// CHILD (frame ID) prepared at ALPHA for a window of its content size,
+/// composited through its opacity picture.
+fn prepare_child<'a>(
+    child: &'a romacs_display_protocol::frame_glyphs::FrameGlyphBuffer,
+    alpha: f32,
+    content_size: (u32, u32),
+    opacity_src: Option<&'a romacs_renderer_wgpu::SnapshotLease>,
+    id: u64,
+) -> Result<romacs_renderer_wgpu::renderer::PreparedChildFrame<'a>, super::surface::FrameRenderFailure> {
+    let size = romacs_renderer_wgpu::SnapshotSize::new(content_size.0, content_size.1)
+        .ok_or(super::surface::FrameRenderFailure::WindowNotReady)?;
+    romacs_renderer_wgpu::renderer::PreparedChildFrame::new(child, alpha, size, opacity_src).map_err(|error| {
+        tracing::error!(?error, child_id = id, "child preparation rejected; retrying without present");
+        super::surface::FrameRenderFailure::WindowNotReady
+    })
+}
+
 /// The child frames and ghosts drawn over FRAME at SAMPLE, back-most first,
-/// each with its alpha, offset and clip (`shown_child`).  A live frame not
-/// drawn is out of view: its animations stop asking for frames.  A ghost
-/// has none.
+/// each with its alpha, offset and clip (`shown_child`).  One not drawn
+/// shows nothing to fade or resume from (`note_unseen`), and a live one's
+/// animations, out of view, stop asking for frames.
 fn shown_children(
     render: &mut GuiFrameRenderState,
     frame: &romacs_display_protocol::frame_glyphs::FrameGlyphBuffer,
@@ -182,11 +190,14 @@ fn shown_children(
     let mut shown = Vec::new();
     for item in compositor.child_frames.drawing_order() {
         let Some((entry, look)) = compositor.child_frames.drawn(item, sample) else { continue };
-        match shown_child(entry, look, frame) {
-            Some(drawn) => shown.push((item, drawn)),
-            None if matches!(item, ChildDraw::Live(_)) => compositor.text_animations.hide_child(&entry.frame),
-            None => {}
+        if let Some(drawn) = shown_child(entry, look, frame) {
+            shown.push((item, drawn));
+            continue;
         }
+        if matches!(item, ChildDraw::Live(_)) {
+            compositor.text_animations.hide_child(&entry.frame);
+        }
+        compositor.child_frames.note_unseen(item);
     }
     shown
 }
