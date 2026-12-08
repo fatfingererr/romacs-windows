@@ -71,7 +71,7 @@
   :group "Navigate & Headings"
   org-next-visible-heading "Next heading"
   org-previous-visible-heading "Previous heading"
-  outline-up-heading "Parent heading"
+  org-up-heading "Parent heading"
   :group "Blocks & Tables"
   org-edit-special "Edit block"
   org-ctrl-c-ctrl-c "Run or refresh"
@@ -127,7 +127,9 @@
   "c" ("Byte-compile file" byte-compile-file)
   :group "Edit"
   "=" ("Reindent sexp" indent-pp-sexp)
-  ";" ("Toggle comment" comment-dwim))
+  ";" ("Toggle comment" comment-dwim)
+  "M" ("Mark defun" mark-defun)
+  "I" ("Indent region" indent-region))
 
 (keymap-popup-define romacs-menus-markdown-map
   "Menu for navigating, editing and previewing Markdown."

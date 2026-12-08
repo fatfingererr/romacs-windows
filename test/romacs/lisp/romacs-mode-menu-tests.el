@@ -152,6 +152,51 @@
     (should-not (string-search "C-h next" text))
     (should (string-search "Dismiss" text))))
 
+(ert-deftest romacs-mode-menu-restores-raw-global-menu-item-filter ()
+  (let ((was-on romacs-mode-menu-mode)
+        (orig-key romacs-mode-menu-key)
+        (raw-item '(menu-item "" forward-char
+                              :filter (lambda (cmd)
+                                        (if (derived-mode-p 'text-mode)
+                                            #'backward-char cmd)))))
+    (unwind-protect
+        (progn
+          (romacs-mode-menu-mode -1)
+          (define-key global-map (kbd "C-c ?") raw-item)
+          (romacs-mode-menu-mode 1)
+          (should (eq (keymap-lookup global-map "C-c ?") #'romacs-mode-menu))
+          (romacs-mode-menu-mode -1)
+          (with-temp-buffer
+            (should (eq (key-binding (kbd "C-c ?")) #'forward-char)))
+          (with-temp-buffer
+            (text-mode)
+            (should (eq (key-binding (kbd "C-c ?")) #'backward-char))))
+      (define-key global-map (kbd "C-c ?") nil)
+      (setopt romacs-mode-menu-key orig-key)
+      (romacs-mode-menu-mode (if was-on 1 -1)))))
+
+(ert-deftest romacs-mode-menu-multi-key-and-stripped-overrides-show-under-mode ()
+  (with-temp-buffer
+    (let ((local (make-sparse-keymap)))
+      (keymap-set local "M-s h r" #'bury-buffer)
+      (use-local-map local)
+      (let* ((res (romacs-mode-menu--prefix-pages (kbd "M-s") 24 100))
+             (page1 (string-join (cadr res) "\n")))
+        (should (string-search "Mode" page1))
+        (should (string-search "Bury buffer" page1))
+        (should-not (string-search "Highlight regexp" page1)))))
+  (require 'org)
+  (with-temp-buffer
+    (org-mode)
+    (let ((local (copy-keymap org-mode-map)))
+      (keymap-set local "C-c C-s" #'bury-buffer)
+      (use-local-map local)
+      (let* ((res (romacs-mode-menu--prefix-pages (kbd "C-c") 24 100))
+             (page1 (string-join (cadr res) "\n")))
+        (should (string-search "Mode" page1))
+        (should (string-search "Bury buffer" page1))
+        (should-not (string-search "Schedule task" page1))))))
+
 (ert-deftest romacs-mode-menu-omits-keymap-popup-metadata-row ()
   (let* ((res (romacs-mode-menu--prefix-pages (kbd "C-x") 24 100))
          (all (mapconcat (lambda (p) (string-join p "\n")) (cdr res) "\n")))

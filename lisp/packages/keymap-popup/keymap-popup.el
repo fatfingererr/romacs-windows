@@ -1496,11 +1496,11 @@ shadows."
          (substring-no-properties exit))))
 
 (defun keymap-popup--exit-hint (buf)
-  "BUF's exit key and what it does, `KEY  Dismiss menu' (`Back' in a
-submenu), or nil when it has none."
+  "BUF's exit key and what it does, `KEY  Dismiss' (`Back' in a submenu)."
   (when-let* ((exit (keymap-popup--exit-key buf)))
     (concat (propertize exit 'face 'keymap-popup-key) "  "
-            (if (keymap-popup--session-get buf :stack) "Back" "Dismiss menu"))))
+            (propertize (if (keymap-popup--session-get buf :stack) "Back" "Dismiss")
+                        'face (if (facep 'romacs-popup-also) 'romacs-popup-also 'shadow)))))
 
 (defun keymap-popup--footer (buf page pages columns &optional exit-shown)
   "BUF's footer line: its exit key and what it does, unless EXIT-SHOWN
@@ -1596,7 +1596,12 @@ page's size, (COLUMNS . LINES), as the session's `:pages' and `:size'."
             (insert "  " (propertize (make-string (max 1 (- width (string-width title) (string-width hint) 2)) ?\s)
                                      'display `(space :align-to (- right ,(1+ (string-width hint)))))
                     hint))
-          (insert "\n\n"))
+          (insert "\n"
+                  (if (display-graphic-p)
+                      (propertize " " 'display '(space :align-to right :rule hairline)
+                                  'face (if (facep 'romacs-popup-dim) 'romacs-popup-dim 'shadow))
+                    "")
+                  "\n"))
         ;; Every page as tall as the tallest, so the footer stays put.
         (insert (string-join (nth page pages) "\n") "\n"
                 (make-string (- (apply #'max (mapcar #'length pages)) (length (nth page pages))) ?\n))

@@ -60,12 +60,25 @@
 (defvar romacs-mode-menu--saved-global nil
   "Prior `global-map' binding replaced by `romacs-mode-menu-mode': (KEY . DEF).")
 
+(defun romacs-mode-menu--raw-global-binding (key)
+  "Return the raw binding for KEY in `global-map' without running filters."
+  (let* ((vec (key-parse key))
+         (n (length vec))
+         (parent (if (> n 1) (lookup-key global-map (substring vec 0 (1- n)) t) global-map))
+         (last (and (> n 0) (aref vec (1- n)))))
+    (when (keymapp parent)
+      (catch 'found
+        (map-keymap-internal
+         (lambda (ev def) (when (equal ev last) (throw 'found def)))
+         parent)
+        nil))))
+
 (defun romacs-mode-menu--restore-global-key ()
-  "Restore the previous `global-map' binding for `romacs-mode-menu'."
+  "Restore the previous raw `global-map' binding for `romacs-mode-menu'."
   (when romacs-mode-menu--saved-global
     (pcase-let ((`(,key . ,prev) romacs-mode-menu--saved-global))
-      (when (eq (keymap-lookup global-map key) #'romacs-mode-menu)
-        (keymap-set global-map key prev)))
+      (when (eq (romacs-mode-menu--raw-global-binding key) #'romacs-mode-menu)
+        (define-key global-map (key-parse key) prev)))
     (setq romacs-mode-menu--saved-global nil)))
 
 (defun romacs-mode-menu--install-global-key ()
@@ -76,10 +89,10 @@ Using `global-map' preserves modes that bind `C-c' as a direct command
   (when (and (bound-and-true-p romacs-mode-menu-mode)
              (stringp romacs-mode-menu-key)
              (key-valid-p romacs-mode-menu-key))
-    (let ((prev (keymap-lookup global-map romacs-mode-menu-key)))
+    (let ((prev (romacs-mode-menu--raw-global-binding romacs-mode-menu-key)))
       (unless (eq prev #'romacs-mode-menu)
         (setq romacs-mode-menu--saved-global (cons romacs-mode-menu-key prev)))
-      (keymap-set global-map romacs-mode-menu-key #'romacs-mode-menu))))
+      (define-key global-map (key-parse romacs-mode-menu-key) #'romacs-mode-menu))))
 
 (defun romacs-mode-menu--set-key (option value)
   "Set OPTION to VALUE and update the global binding when active."
@@ -451,25 +464,34 @@ is enabled."
         (setq rest (nthcdr max-per-block rest) idx (1+ idx))))
     (nreverse blocks)))
 
-(defun romacs-mode-menu--entry-matches-live-p (entry prefix)
-  "Return non-nil when curated ENTRY matches the live binding under PREFIX."
-  (when-let* ((key (plist-get entry :key))
-              (full (vconcat prefix (key-parse key)))
-              (live (key-binding full t)))
-    (if (eq (plist-get entry :type) 'keymap)
-        (keymapp live)
-      (eq (plist-get entry :command) live))))
-
 (defun romacs-mode-menu--filter-live-rows (rows prefix)
-  "Drop curated entries from ROWS shadowed by a different live binding."
-  (keymap-popup--dedupe-descriptions
-   (keymap-popup--map-groups
-    rows
-    (lambda (group)
-      (plist-put (copy-sequence group) :entries
-                 (seq-filter (lambda (e)
-                               (romacs-mode-menu--entry-matches-live-p e prefix))
-                             (plist-get group :entries)))))))
+  "Filter curated ROWS against live bindings under PREFIX.
+Return (FILTERED-ROWS . OVERRIDE-WINNERS), where OVERRIDE-WINNERS lists
+live replacements for any curated entry shadowed by a different command."
+  (let (overrides)
+    (cons
+     (keymap-popup--dedupe-descriptions
+      (keymap-popup--map-groups
+       rows
+       (lambda (group)
+         (plist-put
+          (copy-sequence group) :entries
+          (seq-filter
+           (lambda (e)
+             (let* ((key (plist-get e :key))
+                    (full (and key (vconcat prefix (key-parse key))))
+                    (live (and full (key-binding full t))))
+               (cond
+                ((null live) nil)
+                ((eq (plist-get e :type) 'keymap) (keymapp live))
+                ((eq (plist-get e :command) live) t)
+                ((and (commandp live) (not (memq live romacs-mode-menu--ignored-commands)))
+                 (push (list key (romacs-mode-menu--binding-label live major-mode)
+                             nil 'mode 0 live nil nil)
+                       overrides)
+                 nil))))
+           (plist-get group :entries))))))
+     (nreverse overrides))))
 
 (defun romacs-mode-menu--entry-covered-p (winner shown)
   "Return non-nil when WINNER's key or merged alias is in SHOWN."
@@ -481,6 +503,20 @@ is enabled."
   (seq-remove (lambda (e) (equal (car e) "<keymap-popup>"))
               (romacs-popup--card-entries (romacs-mode-menu--normalize-prefix prefix))))
 
+(defun romacs-mode-menu--merge-mode-extras (overrides unshown strip-prefix)
+  "Combine OVERRIDES with non-duplicated mode entries from UNSHOWN."
+  (let ((seen (make-hash-table :test 'equal)) out)
+    (dolist (e overrides)
+      (unless (gethash (car e) seen)
+        (puthash (car e) t seen)
+        (push e out)))
+    (unless strip-prefix
+      (dolist (e unshown)
+        (when (and (eq (nth 3 e) 'mode) (not (gethash (car e) seen)))
+          (puthash (car e) t seen)
+          (push e out))))
+    (nreverse out)))
+
 (defun romacs-mode-menu--curated-layout (prefix map strip-prefix)
   "Build (TITLE PRIMARY-BLOCKS EXTRA-BLOCKS ROW-COUNTS) from curated MAP."
   (let* ((raw (keymap-popup--resolve-descriptions
@@ -489,18 +525,19 @@ is enabled."
          (stripped (if strip-prefix
                        (romacs-mode-menu--strip-prefix-rows raw strip-prefix)
                      raw))
-         (rows (romacs-mode-menu--filter-live-rows stripped prefix))
+         (filtered (romacs-mode-menu--filter-live-rows stripped prefix))
+         (rows (car filtered))
+         (overrides (cdr filtered))
          (rendered-rows (keymap-popup--rows-to-columns rows nil))
          (primary (apply #'append rendered-rows))
          (shown (romacs-mode-menu--rows-keys rows))
          (unshown (seq-remove (lambda (e)
                                 (romacs-mode-menu--entry-covered-p e shown))
                               winners))
-         (mode-extra (and (not strip-prefix)
-                          (seq-filter (lambda (e) (eq (nth 3 e) 'mode)) unshown)))
-         (tail-extra (if mode-extra
-                         (seq-remove (lambda (e) (eq (nth 3 e) 'mode)) unshown)
-                       unshown))
+         (mode-extra (romacs-mode-menu--merge-mode-extras overrides unshown strip-prefix))
+         (mode-keys (let ((h (make-hash-table :test 'equal)))
+                      (dolist (e mode-extra h) (puthash (car e) t h))))
+         (tail-extra (seq-remove (lambda (e) (gethash (car e) mode-keys)) unshown))
          (mode-blocks (and mode-extra
                            (list (romacs-mode-menu--render-winner-block
                                   "Mode" (seq-take mode-extra 14)))))
@@ -580,7 +617,7 @@ is enabled."
                            (propertize (key-description (vector help-char)) 'face 'keymap-popup-key)
                            (propertize (if (< (1+ index) count) " more bindings" " curated")
                                        'face 'romacs-popup-also)))))
-    (concat header "\n\n" (string-join page "\n")
+    (concat header (if (display-graphic-p) "\n" "\n\n") (string-join page "\n")
             (if footer (concat "\n\n" footer) ""))))
 
 (defun romacs-mode-menu--render-prefix-panel (prefix page)
@@ -606,8 +643,9 @@ is enabled."
 (defvar org-mode-map)
 
 (defun romacs-mode-menu--org-help-filter (cmd)
-  "Use `romacs-mode-menu' outside Org tables, keeping CMD inside tables."
+  "Use `romacs-mode-menu' outside Org tables while bound to `C-c ?'."
   (if (and (bound-and-true-p romacs-mode-menu-mode)
+           (equal romacs-mode-menu-key "C-c ?")
            (not (org-at-table-p)))
       #'romacs-mode-menu
     cmd))
