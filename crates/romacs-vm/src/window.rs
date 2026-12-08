@@ -90,9 +90,6 @@ pub(super) struct Window {
     pub end_valid: bool,
     /// How many times the window's buffer changed.
     pub(crate) shows: u64,
-    /// For a window showing a stand-in, its view's picture revisions,
-    /// shared with the ownership receiver and the render thread.
-    pub(crate) pane_revisions: Option<std::sync::Arc<romacs_display_protocol::pane_revisions::PaneRevisions>>,
     pub force_start: bool,
 }
 
@@ -149,7 +146,6 @@ impl Window {
             end_distance: 0,
             end_valid: false,
             shows: 0,
-            pane_revisions: None,
             force_start: false,
         }
     }

@@ -1,10 +1,12 @@
 #+title: Latency and worker VMs
 
 How to keep Romacs responsive: what runs on the main VM, what moves to
-worker VMs, and how to measure the difference. AGENTS.md sets the rules;
-this file collects the practices that made them hold in real subsystems.
-Jabber (network, parsing, a database, large rooms and a live stream into
-open buffers) is the main proving ground, so its numbers appear as
+external services or Rust engines, what runs in worker VMs, and how to
+measure the difference. AGENTS.md sets the rules; this file collects the
+practices that made them hold in real subsystems. Chat (network, XML
+parsing, a database, large rooms and a live stream into open buffers —
+now implemented as the out-of-process Elixir/BEAM service =romacs-jabber=
+under =CONTRACT.md=) is a main proving ground, so its patterns appear as
 examples.
 
 * The target
@@ -63,16 +65,34 @@ laziness, then parallelism. In practice:
 
 * What runs where
 
-- *Main VM:* input, commands, redisplay, and applying ready results to
-  buffers at batch boundaries. Nothing here waits on the network, the
-  disk or a subprocess.
-- *Worker VMs:* network sessions, parsing, decoding, database work, large
-  scans and searches, library preparation. Workers adopt the shared world
-  image; they should load compiled Lisp from the session's store rather
-  than source, so preparing one costs milliseconds, not seconds.
-- Values cross between VMs as messages (=isolate-send=,
-  =isolate-receive=) and buffers cross as snapshots. A worker never edits
-  a live buffer; it hands the main VM something ready to insert.
+- *Main VM:* input, commands, frame layout, UI and applying ready results
+  to buffers at batch boundaries. Commands, ripe timers and window-change
+  runs execute as host-parked turns under per-buffer write claims
+  (=crates/romacs-vm/src/park.rs=, =crates/romacs-core/src/claims.rs=), so
+  blocking I/O waits park off the native stack without stalling other
+  buffers.
+- *Display / render thread (=crates/romacs-display-runtime=,
+  =crates/romacs-renderer-wgpu=):* uploads glyph atlases, tessellates and
+  composites immutable frame snapshots off the VM thread so GPU work does
+  not block evaluation.
+- *Native Rust engines (=CONTRACT.md=):* always-present local engines
+  (mail, documents, spell) run on Rust threads behind thin Lisp
+  primitives, never touching VM memory directly; Lisp applies updates at
+  clean boundaries.
+- *External services and helpers (=CONTRACT.md=):* stateful network
+  protocols, crash-prone runtimes, PTY/terminal emulation and foreign
+  ecosystems (CEF browser, terminal helper, agent host, keeper, and
+  services like =romacs-jabber= on Elixir/BEAM) run out of process over
+  private =AF_UNIX= sockets; Lisp drives them asynchronously and applies
+  updates at batch boundaries.
+- *Worker VMs (=isolate-spawn=):* pure-Elisp CPU batch work —
+  fontification, large transcript styling, scans, searches and library
+  preparation. Workers adopt the shared world and live session image and
+  load compiled Lisp from the session's store, so starting one costs
+  milliseconds. Values cross between VMs as messages (=isolate-send=,
+  =isolate-receive=) and buffers cross as immutable snapshots. A worker
+  never edits a live buffer; it hands the main VM something ready to
+  insert.
 
 * Handing results to the main VM
 
@@ -114,8 +134,9 @@ laziness, then parallelism. In practice:
   zygote with a spare forked ahead): job start in a few milliseconds and
   a few MB of private memory, instead of a fresh process per job.
 - A pooled job worker runs one job and exits, so no state leaks between
-  jobs. Long-lived workers are for sessions (a chat connection, a
-  fontification stream).
+  jobs. Long-lived protocol sessions belong in an external service
+  (=CONTRACT.md=) or a native Rust subsystem; =isolate-create= remains
+  available when an Elisp worker needs to stay warm across calls.
 - Start subprocesses with =posix_spawn=, not =fork=: forking a VM with a
   large heap copies its page tables, so =call-process= gets slower as the
   heap grows. Only terminal (pty) children keep fork.

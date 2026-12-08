@@ -939,7 +939,7 @@ buffer for the turn it runs in, and go through (`romacs--read-process-output',
 
 (defvar romacs--process-dispatches nil
   "How many filter and sentinel calls the waits may still make, or nil
-for no bound.  An owner's loop binds it (`romacs--isolate-run-between'),
+for no bound.  A worker's loop binds it (`romacs--isolate-run-between'),
 so a burst of output leaves its calls their turn; a call binds it nil
 again, so a wait inside a filter or a sentinel is bounded by nothing.
 Not in GNU.")

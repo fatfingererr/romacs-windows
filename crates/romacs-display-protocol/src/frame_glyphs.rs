@@ -83,8 +83,6 @@ pub struct FrameGlyphBuffer {
     pub busy_caption: Option<(Color, FaceId)>,
     /// The floating echo area's opaque backing ink and radius.
     pub busy_plate: Option<(Color, f32)>,
-    /// The windows owners lay out, drawn over the glyphs as pane pictures.
-    pub foreign_panes: Vec<crate::foreign_pane::ForeignPaneEntry>,
     /// The text animations the render thread drew into this copy to show
     /// over its glyphs (`crate::text_animation::MotionOverlay`).
     pub motion_overlays: Vec<crate::text_animation::MotionOverlay>,
@@ -194,8 +192,8 @@ impl FrameGlyphBuffer {
             scroll_input_policy: _,
             status_bar_places: _,
             // Read only by passes that are not a frame's own glyph pass
-            // (child-frame placement and decoration, window effects, panes).
-            foreign_panes: _, busy_logo_text_area: _, busy_logo_foreground: _, busy_caption: _,
+            // (child-frame placement and decoration, window effects).
+            busy_logo_text_area: _, busy_logo_foreground: _, busy_caption: _,
             busy_logo_owner_areas: _, busy_plate: _,
             // Drawn over the frame after its glyph pass.
             motion_overlays: _,

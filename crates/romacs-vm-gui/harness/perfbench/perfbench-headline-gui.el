@@ -1,6 +1,6 @@
 ;;; perfbench-headline-gui.el --- typing during a corpus filter  -*- lexical-binding: t -*-
 
-(defvar perfbench-headline-gui--owner nil)
+(defvar perfbench-headline-gui--worker nil)
 (defvar perfbench-headline-gui--buffer nil)
 (defvar perfbench-headline-gui--done nil)
 (defvar perfbench-headline-gui--start nil)
@@ -41,8 +41,8 @@
     (setq perfbench-session-worst-gap 0.0))
   (setq perfbench-headline-gui--start (float-time)))
 
-(defun perfbench-headline-gui--owner-result (future)
-  "Finish with the result of the owner's completed FUTURE."
+(defun perfbench-headline-gui--worker-result (future)
+  "Finish with the result of the worker's completed FUTURE."
   (condition-case err
       (perfbench-headline-gui--finish (isolate-await future) nil)
     (error (perfbench-headline-gui--finish nil (error-message-string err)))))
@@ -52,13 +52,13 @@
   (interactive)
   (perfbench-headline-gui--begin)
   (condition-case err
-      (if perfbench-headline-gui--owner
+      (if perfbench-headline-gui--worker
           (isolate-on-done
-           (owner-call perfbench-headline-gui--owner
-                       '(lambda ()
-                          (with-current-buffer " *perfbench-headline*"
-                            (perfbench-headline--edit "keep-lines"))))
-           #'perfbench-headline-gui--owner-result)
+           (isolate-spawn '(lambda ()
+                             (with-current-buffer " *perfbench-headline*"
+                               (perfbench-headline--edit "keep-lines")))
+                          :isolate perfbench-headline-gui--worker)
+           #'perfbench-headline-gui--worker-result)
         (perfbench-headline-gui--finish
          (with-current-buffer perfbench-headline-gui--buffer
            (perfbench-headline--edit "keep-lines"))
@@ -93,26 +93,25 @@
   t)
 
 (defun perfbench-headline-gui-start (romacs driver)
-  "Prepare the Romacs owner, returning its PID for the counter."
+  "Prepare the Romacs worker isolate, returning its PID for the counter."
   (when romacs
-    (unless (and (require 'isolate nil t) (require 'owner nil t) (fboundp 'owner--spawn))
-      (error "This build has no owner-isolate API for background keep-lines"))
-    (setq perfbench-headline-gui--owner (owner--spawn '(replace)))
+    (unless (and (require 'isolate nil t) (fboundp 'isolate-create))
+      (error "This build has no isolate API for background keep-lines"))
+    (setq perfbench-headline-gui--worker (isolate-create :name "perfbench-headline" :require '(replace)))
     (isolate-await
-     (owner-call perfbench-headline-gui--owner '(lambda (file) (load file nil t t) t) driver) 60)
-    (or (plist-get (owner-describe perfbench-headline-gui--owner) :pid)
-        (error "The background keep-lines owner has no live PID"))))
+     (isolate-spawn '(lambda (file) (load file nil t t) t) driver :isolate perfbench-headline-gui--worker) 60)
+    (or (isolate-await (isolate-spawn #'emacs-pid :isolate perfbench-headline-gui--worker) 60)
+        (error "The background keep-lines worker has no live PID"))))
 
 (defun perfbench-headline-gui-arm (file done)
   "Read FILE outside measurement and publish the next job's result at DONE."
-  (if perfbench-headline-gui--owner
+  (if perfbench-headline-gui--worker
       (isolate-await
-       (owner-call perfbench-headline-gui--owner
-                   '(lambda (path)
-                      (when (get-buffer " *perfbench-headline*") (kill-buffer " *perfbench-headline*"))
-                      (perfbench-headline--buffer path)
-                      t)
-                   file) 60)
+       (isolate-spawn '(lambda (path)
+                         (when (get-buffer " *perfbench-headline*") (kill-buffer " *perfbench-headline*"))
+                         (perfbench-headline--buffer path)
+                         t)
+                      file :isolate perfbench-headline-gui--worker) 60)
     (when (buffer-live-p perfbench-headline-gui--buffer)
       (kill-buffer perfbench-headline-gui--buffer))
     (setq perfbench-headline-gui--buffer (perfbench-headline--buffer file)))

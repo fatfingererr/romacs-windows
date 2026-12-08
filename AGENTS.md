@@ -24,32 +24,43 @@ possible; say so where you do.
 
 ## Ownership and sequential semantics
 
-- Elisp's sequential semantics is the machine's guarantee, and its parallelism is
-  built on it. Any mechanism that runs Lisp in parallel keeps it: what runs in
-  parallel is indistinguishable from some sequential order a Lisp programmer could
-  have written, and Lisp never observes a data race. A new such mechanism must also
-  give the guarantee's debugging, which today's worker VMs predate: its runs can be
-  replayed, the order things ran in can be asked for, and a conflict or an abort is
-  reported in Lisp terms (this buffer, this variable, this form). Weakening the
-  guarantee is a change to this rule, never a trade one design makes on its own,
-  and only for a design that wins by a wide margin on everything else.
-- The direction is ownership: state has one owner at a time. A buffer, with its
-  text, point, properties, locals, markers and processes, belongs to one owner.
-  A turn (a command, a filter or sentinel call, a timer, a fontify chunk) runs on the
-  owner of the state it writes; code, options, faces and keymaps are the world
-  every owner reads. Today every live editor buffer belongs to the main VM; a
-  worker VM owns only the local buffers it rebuilds from snapshots, and hands
-  results back (`doc/performance.org`). New work moves toward owners, not away
-  from them.
-- An owner's turn can interleave with other owners' turns at a reduction point
-  or a wait, including a blocking host call (`HOST(block)`). GNU threads yield
-  in `accept-process-output` (process.c:5567 and 5830), and `call-process` can
-  run redisplay Lisp while it waits (callproc.c:902). Guard a shared global
-  when a real interleaving breaks it.
-- A stuck owner never takes the rest of Romacs with it, and a stall is a defect: a
-  block of the main VM past a second, a Rust loop that quit cannot reach
-  (`native_poll`), a pause whose cost grows with the session's history. Measure a
-  stall in instructions and CPU time under load, not in wall time alone.
+- Elisp's sequential semantics is the machine's guarantee, and its concurrency is
+  built on it. Any mechanism that runs Lisp concurrently keeps it: what runs is
+  indistinguishable from some sequential order a Lisp programmer could have
+  written, and Lisp never observes a data race. Weakening the guarantee is a
+  change to this rule, never a trade one design makes on its own, and only for a
+  design that wins by a wide margin on everything else.
+- Every live editor buffer belongs to the main VM (`crates/romacs-store` holds
+  its versioned text, markers, properties and overlays). Concurrency is split
+  across four layers rather than splitting live buffers across forked Elisp VMs:
+  1. **Main VM — parked turns and per-buffer write claims**
+     (`crates/romacs-vm/src/park.rs`, `crates/romacs-core/src/claims.rs`,
+     `crates/romacs-vm/src/turn_claims.rs`): commands, ripe timers and
+     window-change runs park off the native stack at I/O waits, holding write
+     claims on the buffers they mutate; other turns writing the same buffer wait
+     in FIFO order, while unrelated buffers stay responsive.
+  2. **Display / render thread** (`crates/romacs-display-runtime`,
+     `crates/romacs-renderer-wgpu`): uploads glyphs and composites immutable
+     frame snapshots off the VM thread after the evaluator lays them out.
+  3. **Pooled worker VMs (`isolate-spawn`)** (`crates/romacs-vm/src/isolate.rs`,
+     `lisp/vm/isolate.el`): pure-Elisp CPU batch work over immutable buffer
+     snapshots (`doc/performance.org`), returning results for the main VM to
+     apply at batch boundaries.
+  4. **Native Rust engines and out-of-process services** (`CONTRACT.md`):
+     always-present local engines live in Rust (mail, documents, spell), while
+     stateful protocols, PTY/terminal emulation, crash-prone runtimes and
+     foreign ecosystems (browser/CEF, terminal helper, agent host, keeper,
+     Elixir/BEAM services) run out of process over private `AF_UNIX` sockets.
+- A turn can interleave with other turns at a wait, including a blocking host
+  call (`HOST(block)`). GNU threads yield in `accept-process-output`
+  (process.c:5567 and 5830), and `call-process` can run redisplay Lisp while it
+  waits (callproc.c:902). Guard a shared global when a real interleaving breaks
+  it.
+- A slow or crashing service or worker never takes the rest of Romacs with it,
+  and a stall is a defect: a block of the main VM past a second, a Rust loop
+  that quit cannot reach (`native_poll`), a pause whose cost grows with the
+  session's history. Measure a stall in instructions and CPU time under load,
+  not in wall time alone.
 
 ## Where a rule goes
 

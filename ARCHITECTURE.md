@@ -8,13 +8,20 @@ runs on it and carries commands and policy. It is a GPU GUI program plus
 
 ## Bird's eye view
 
-A key event reaches the binary (`crates/romacs-vm-gui`), which hands it to
-the VM's command loop. The VM runs Lisp, edits buffers and windows, and at
-the end of the command publishes a frame snapshot. The binary's paint step
-lays the snapshot out with `romacs-layout` and hands the scene to
-`romacs-display-runtime`, whose thread draws it with `romacs-renderer-wgpu`.
-Lisp work that can leave the main VM runs in worker VMs (isolates) over
-frozen snapshots.
+A key event reaches the binary (`crates/romacs-vm-gui`), which runs it in the
+main VM as a host-parked turn (`crates/romacs-vm/src/park.rs`). Commands, ripe
+timers and window-change hooks edit buffers in `romacs-store` under per-buffer
+write claims (`crates/romacs-core/src/claims.rs`) and park off the native stack
+at I/O waits so unrelated buffers stay responsive. At the end of a turn the VM
+publishes an immutable frame snapshot; the binary lays it out with
+`romacs-layout` and hands the scene to `romacs-display-runtime`, whose render
+thread draws it with `romacs-renderer-wgpu`.
+
+CPU-bound pure-Elisp batch work runs in pooled worker VMs (`isolate-spawn`)
+over frozen snapshots. Always-present local engines (mail, documents, terminal,
+spell) run in Rust, and stateful protocols, crash-prone runtimes or foreign
+ecosystems (CEF browser, agent host, keeper, BEAM services) run out of process
+over `AF_UNIX` sockets (`CONTRACT.md`).
 
 ## Where things are
 
@@ -121,4 +128,5 @@ not.
   as an optional external service over a unix socket, or as a short C call
   through libffi (`crates/romacs-vm/src/foreign/`); Lisp stays the glue.
   `CONTRACT.md` is the contract such a service meets; the browser helper,
-  the agent host and the keeper are its working precedents.
+  the agent host, the keeper and `romacs-jabber` (Elixir/BEAM) are its working
+  precedents.

@@ -10,7 +10,6 @@
 //! - `retained_static`, `full_render` — the two composition strategies: the
 //!   compositor-only fast path, and the one that runs the glyph pipeline.
 //! - `scene` — the editor's own picture: glyphs, child frames, content overlays.
-//! - `panes` — owners' pane pictures over the root's glyphs.
 //! - `chrome` — the window-level overlays drawn over it.
 //! - `present` — handing the result to the platform and publishing what it
 //!   says about the screen.
@@ -28,7 +27,6 @@
 pub(in crate::render_thread) mod chrome;
 mod composition_targets;
 mod full_render;
-mod panes;
 mod present;
 pub(in crate::render_thread) mod retained_static;
 mod scene;
@@ -80,15 +78,13 @@ fn render_frame_window_contents(
         inputs.present_mapping,
         cursor_visible,
     );
-    // Owners' panes, over the root and under its children and overlays.
-    let panes_animating = panes::render_pane_layers(renderer, render, surface_view, frame, native.content_size())?;
     let _non_root = romacs_renderer_wgpu::diagnostics::Span::new(
         romacs_display_protocol::present_trace::Stage::NonRootStart,
         romacs_display_protocol::present_trace::Stage::NonRootEnd,
         render.emacs_frame_id,
         frame.presentation_id,
     );
-    let still_active = render.compositor.renderer_effects.needs_redraw() || panes_animating;
+    let still_active = render.compositor.renderer_effects.needs_redraw();
 
     chrome::render_frame_window_overlays(
         renderer,

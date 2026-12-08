@@ -256,10 +256,6 @@ impl TextAnimations {
     #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool { self.running.is_empty() }
 
-    /// The keys of the animations it draws.
-    #[cfg(test)]
-    pub(crate) fn keys(&self) -> Vec<u64> { self.running.keys().copied().collect() }
-
     /// How the last painted frame drew animation ID.
     #[cfg(test)]
     pub(crate) fn drawn(&self, id: u64) -> Option<Drawn> { self.running.get(&id).and_then(|r| r.drawn) }
@@ -345,19 +341,15 @@ fn shows_window(frame: &FrameGlyphBuffer, window: u64) -> bool {
 }
 
 impl super::state::RenderApp {
-    /// Advance the primary window's due animations, its panes' too, and
-    /// redraw it if one moved; when the next frame is due.
+    /// Advance the primary window's due animations and redraw it if one
+    /// moved; when the next frame is due.
     pub(super) fn service_text_animations(&mut self, now: Instant) -> Option<Instant> {
         let window = self.frame_windows.primary_window_mut()?;
         let compositor = &mut window.render.compositor;
         let root = compositor.text_animations.tick(now);
-        let (panes, pane_due) = compositor.pane_layers.tick(now);
         let due = compositor.text_animations.deadline(now);
-        if root || panes { redraw(window); }
-        match (due, pane_due) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+        if root { redraw(window); }
+        due
     }
 }
 

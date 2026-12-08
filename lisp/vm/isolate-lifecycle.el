@@ -5,9 +5,8 @@
 
 ;;; Commentary:
 
-;; Every change to a worker isolate's life, an owner's and a zygote's
-;; included (lisp/vm/isolate.el, lisp/vm/owner.el), is one pure
-;; transition, `romacs--isolate-transition': from what is known of the
+;; Every change to a worker isolate's life, a zygote's included
+;; (lisp/vm/isolate.el), is one pure transition, `romacs--isolate-transition': from what is known of the
 ;; isolate now and what happened, its next phase and the effects to carry
 ;; out.  One edge, `romacs--isolate-run', carries them out: every
 ;; signal, ending mark, frame, settlement and follow-up of a whole batch
@@ -17,7 +16,7 @@
 ;; cut one short.  Two pure siblings plan what runs inside a worker: its
 ;; loop's rounds (`romacs--isolate-round-plan') and a status pass's
 ;; recovery (`romacs--process-status-row').  The table they implement is
-;; the ownership lane's O1a-2-lifecycle.md.  Not in GNU.
+;; Pure isolate lifecycle transition table and effect interpreter.  Not in GNU.
 
 ;;; Code:
 
@@ -41,7 +40,6 @@ the order the edge (`romacs--isolate-run') carries them out."
           ((eq name 'memory)
            (and (eq (plist-get state :role) 'job) `(retired (end nil) (settle error ,(nth 1 event)))))
           ((eq name 'orphaned) (romacs--isolate-on-orphaned (nth 1 event)))
-          ((eq name 'refused) `(nil (settle error ,(nth 1 event))))
           ((eq name 'refuse) (romacs--isolate-on-refuse state (nth 1 event) (nth 2 event)))
           ((memq name '(hello-refused world-refused)) (romacs--isolate-on-hello-refused state event))
           ;; A death is delivered once: a dead one hears no other.
@@ -51,14 +49,9 @@ the order the edge (`romacs--isolate-run') carries them out."
           ((eq name 'shutdown) (romacs--isolate-on-shutdown state)))))
 
 (defun romacs--isolate-kills-later-p (state)
-  "Whether STATE's isolate is killed without waiting for it: an owner,
-or a job child its zygote has not reported (it has nothing to signal yet)."
-  (or (eq (plist-get state :role) 'owner)
-      (and (eq (plist-get state :role) 'job) (not (plist-get state :forked)))))
-
-(defun romacs--isolate-killed-condition (state)
-  "The condition STATE's isolate's calls settle with when it is killed."
-  (if (eq (plist-get state :role) 'owner) 'owner-killed 'isolate-killed))
+  "Whether STATE's isolate is killed without waiting for it: a job child
+its zygote has not reported (it has nothing to signal yet)."
+  (and (eq (plist-get state :role) 'job) (not (plist-get state :forked))))
 
 (defun romacs--isolate-on-kill (state &optional cause)
   "`kill': a live isolate that is killed later gets SIGTERM, SIGKILL at
@@ -66,8 +59,7 @@ its deadline, and its calls settled now; any other is killed and waited
 for (`kill-wait'), its death carrying CAUSE (`shutdown', or nil)."
   (cond ((not (eq (plist-get state :phase) 'live)) nil)
         ((romacs--isolate-kills-later-p state)
-         (let ((condition (romacs--isolate-killed-condition state)))
-           `(retired (signal 15) (end 15) (settle ,condition nil) (hook ,condition nil nil))))
+         '(retired (signal 15) (end 15) (settle isolate-killed nil) (hook isolate-killed nil nil)))
         (t `(killed (kill-wait ,cause)))))
 
 (defun romacs--isolate-on-retire (state)
@@ -90,12 +82,12 @@ A zygote lingering for its children has no deadline: it ends after them."
   "`answered' with REPLY, (KIND GENERATION VALUE), a worker's result or
 error for a call: a job child marked ending (its zygote told), a worker
 whose features changed tainted, the call resolved, or queued again
-elsewhere when a worker that is no owner retired before running it, and
+elsewhere when a worker retired before running it, and
 a one-job worker checked for its end, all before any callback runs."
   (let* ((kind (nth 0 reply)) (value (nth 2 reply))
          (role (plist-get state :role))
          (live-job (and (eq role 'job) (eq (plist-get state :phase) 'live)))
-         (requeue (and (eq kind 'error) (eq (car-safe (car value)) 'isolate-retired) (not (eq role 'owner)))))
+         (requeue (and (eq kind 'error) (eq (car-safe (car value)) 'isolate-retired))))
     (cons (and live-job 'retired)
           (append (and live-job '((end nil) (zygote-gone)))
                   (and (nth 1 value) '((taint)))
@@ -178,30 +170,27 @@ job: once none is left it lingers for, its end is due
     '(nil (end nil))))
 
 (defun romacs--isolate-on-shutdown (state)
-  "`shutdown': every retired isolate, and every live owner, zygote or job
-child its zygote has not reported, gets SIGKILL now and is not waited
-for, its subprocess groups SIGHUP, its role forgotten, and a live one's
-calls settled; any other live worker is killed as `kill' does, its death
+  "`shutdown': every retired isolate, and every live zygote or job child
+its zygote has not reported, gets SIGKILL now and is not waited for, its
+subprocess groups SIGHUP, its role forgotten, and a live one's calls
+settled; any other live worker is killed as `kill' does, its death
 carrying the cause.  A shutdown ends job children before their zygotes
 \(`romacs--isolate-shutdown-order'), so none runs elsewhere."
   (let ((phase (plist-get state :phase)))
     (cond ((eq phase 'retired) '(nil (forget-role) (signal 9) (end 9) (hup)))
           ((not (eq phase 'live)) nil)
           ((or (romacs--isolate-kills-later-p state) (eq (plist-get state :role) 'zygote))
-           (let ((condition (romacs--isolate-killed-condition state)))
-             `(retired (forget-role) (signal 9) (end 9) (hup) (settle ,condition nil) (hook ,condition nil nil))))
+           '(retired (forget-role) (signal 9) (end 9) (hup) (settle isolate-killed nil) (hook isolate-killed nil nil)))
           (t (romacs--isolate-on-kill state 'shutdown)))))
 
 ;;;; Admission: pure
 
-(defun romacs--isolate-admission (kind count need limit ending room)
-  "Whether NEED more worker processes of KIND may begin, COUNT running of
+(defun romacs--isolate-admission (kind count limit ending room)
+  "Whether one more worker process of KIND may begin, COUNT running of
 LIMIT, ENDING whether one is on its way out, ROOM whether the pool's
-memory fits: `admit', `wait' (the room comes at an end), `evict' (end an
-idle worker for it) or `refuse'.  An owner, which cannot wait, ends no
-worker for room: it is admitted or refused, its zygote counted in NEED."
-  (cond ((and (or (null limit) (<= (+ count need) limit)) (or (not (eq kind 'start)) (not ending) room)) 'admit)
-        ((eq kind 'owner) 'refuse)
+memory fits: `admit', `wait' (the room comes at an end) or `evict' (end
+an idle worker for it)."
+  (cond ((and (or (null limit) (<= (1+ count) limit)) (or (not (eq kind 'start)) (not ending) room)) 'admit)
         (ending 'wait)
         (t 'evict)))
 
@@ -249,25 +238,24 @@ exit does what GNU's does: nothing, losing them (lifecycle §8)."
 ;;;; What is known of an isolate
 
 (defun romacs--isolate-lingering-p (zygote)
-  "Whether ZYGOTE (an isolate) lingers: it has owners not yet reaped, or
-children running a job.  Neither dies before it does, so it waits for
-them; an idle child (a spare) is no reason to."
-  (> (+ (romacs--isolate-owners zygote) (romacs--isolate-busy-children zygote)) 0))
+  "Whether ZYGOTE (an isolate) lingers: it has children running a job.
+None dies before it does, so it waits for them; an idle child (a spare)
+is no reason to."
+  (> (romacs--isolate-busy-children zygote) 0))
 
 (defun romacs--isolate-facts (isolate)
   "What `romacs--isolate-transition' knows of ISOLATE now, a plist: :role,
 :phase, :signal (the last sent since it began ending), :forked (its pid
 is known), :pending (it has calls), :spent (a job changed its features,
-or it took its one job), :lingering (a zygote with owners or busy
-children, `romacs--isolate-lingering-p') and :child (a job child or an
-owner)."
+or it took its one job), :lingering (a zygote with busy children,
+`romacs--isolate-lingering-p') and :child (a job child)."
   (let ((role (aref isolate 10)))
     (list :role role :phase (aref isolate 3) :signal (cdr (aref isolate 13))
           :forked (and (romacs--isolate-pid (romacs--isolate-id isolate)) t)
           :pending (and (aref isolate 5) t)
           :spent (and (aref isolate 6) t)
           :lingering (and (eq role 'zygote) (romacs--isolate-lingering-p isolate))
-          :child (and (memq role '(job owner)) (aref isolate 11) t))))
+          :child (and (eq role 'job) (aref isolate 11) t))))
 
 ;;;; The edge
 
@@ -441,7 +429,7 @@ the deadlines look again `isolate-kill-timeout' later, unless SIGNAL is
     (romacs--isolate-wake-at (+ (float-time) isolate-kill-timeout))))
 
 (defun romacs--isolate-kill-wait (isolate cause out)
-  "Kill ISOLATE, a worker that is no owner, and wait for its end: SIGTERM,
+  "Kill ISOLATE and wait for its end: SIGTERM,
 then SIGKILL after `isolate-kill-timeout'.  Its death, with CAUSE,
 follows in OUT, with the children it reported signalled; they are OUT's
 value too."

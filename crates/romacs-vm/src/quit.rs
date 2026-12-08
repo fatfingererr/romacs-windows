@@ -986,7 +986,6 @@ impl Vm {
     /// at once with the events as they are, for the caller to quit
     /// (`worker_quit') or dispatch them; a press or debug event returns no
     /// events, for the caller's next look at the quit. It never signals.
-    /// In an owner the wait answers its spawner's pings (`poll_answering`).
     /// Under a host that parks turns a wait that can block is a fallback,
     /// counted by its site (`Vm::turn_blocks`).
     pub(crate) fn block(&mut self, wait: &WaitRecord) -> std::io::Result<Vec<i16>> {
@@ -1014,8 +1013,8 @@ impl Vm {
             || crate::host::user_signal_waiting(debug) || crate::host::interrupt_pending();
         // FDS's events and whether the wake pipe woke it (drained, so an
         // interrupt `inhibit-quit' holds does not wake the next wait).
-        let mut poll = |vm: &mut Self, timeout| -> std::io::Result<(Vec<i16>, bool)> {
-            let mut revents = vm.poll_answering(&set, timeout, &mut stop)?;
+        let mut poll = |_vm: &mut Self, timeout| -> std::io::Result<(Vec<i16>, bool)> {
+            let mut revents = crate::subprocess::poll_retrying(&set, timeout, &mut stop)?;
             let woken = wake.is_some() && revents.pop().is_some_and(|r| r != 0);
             if woken { crate::host::drain_isolate_wake(); }
             Ok((revents, woken))
@@ -1033,28 +1032,6 @@ impl Vm {
             if woken || revents.iter().any(|&r| r != 0) || left.is_some_and(|left| left <= QUIT_SLICE) {
                 return Ok(revents);
             }
-        }
-    }
-
-    /// `subprocess::poll_retrying` of SET for at most TIMEOUT. In an owner it
-    /// watches its spawner's socket too: pings there are answered and the wait
-    /// goes on; any other frame stays queued for its turn (ownership design O1
-    /// §2.7), so a turn blocked in a wait is never wedged.
-    fn poll_answering(&mut self, set: &[(std::os::fd::RawFd, i16)], timeout: Option<Duration>, mut stop: impl FnMut() -> bool) -> std::io::Result<Vec<i16>> {
-        let Some(control) = self.owner_control_fd() else { return crate::subprocess::poll_retrying(set, timeout, stop) };
-        let deadline = timeout.map(|timeout| crate::host::monotonic() + timeout);
-        let watched: Vec<_> = set.iter().copied().chain([(control, libc::POLLIN)]).collect();
-        loop {
-            let left = deadline.map(|end| end.saturating_duration_since(crate::host::monotonic()));
-            let mut revents = crate::subprocess::poll_retrying(&watched, left, &mut stop)?;
-            let control_ready = revents.pop().is_some_and(|r| r != 0);
-            if !control_ready || revents.iter().any(|&r| r != 0) || left.is_some_and(|left| left.is_zero()) || stop() {
-                if control_ready { self.owner_answer_pings(); }
-                return Ok(revents);
-            }
-            self.owner_answer_pings();
-            // The spawner gone: its end is the loop's to see.
-            if self.owner_control_fd().is_none() { return Ok(revents); }
         }
     }
 

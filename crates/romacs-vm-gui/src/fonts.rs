@@ -210,12 +210,11 @@ impl Display {
         use romacs_display_protocol::image_diagnostic::{ImageDiagnosticSubject, ImageFormatName, ImageLoadIdentity};
         use romacs_display_protocol::{EncodedBytes, ImageAnimationPolicy, ImageSequenceId};
         use romacs_imaging::decode::{SemanticImageRequest, SemanticImageSource};
-        // The master's image ids are its own space of the renderer's 32-bit
-        // ids, apart from the renderer's reserved range and the owners' slots.
-        let id = romacs_display_protocol::pane_picture::ImageIdSpace::Master.id(self.next_image)
-            .ok_or("too many images loaded")?;
+        // The renderer's image ids are 32 bits; the VM's take the upper half,
+        // apart from those the renderer allocates for itself (its toolbar).
+        if self.next_image >= u32::MAX >> 1 { return Err("too many images loaded".into()); }
         self.next_image += 1;
-        let id = u64::from(id.get());
+        let id = u64::from((1u32 << 31) + self.next_image);
         let (source, subject) = match query.source {
             romacs_vm::ImageSource::File(path) => {
                 let path = path.to_string_lossy().into_owned();

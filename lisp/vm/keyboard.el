@@ -674,5 +674,13 @@ current command's keys, and drop requeued input."
         (run-hooks 'kbd-macro-termination-hook))))
   nil)
 
+;; The command loop's turn hooks (`crates/romacs-vm/src/command_loop/turn.rs`):
+;; no-ops by default (`turn.rs` skips calling a hook that is still `ignore`;
+;; replacing or advising them enables turn tracing).
+(defalias 'owner--turn-start #'ignore
+  "Called with KIND and OBJECT as a command turn opens.")
+(defalias 'romacs-turn-end #'ignore
+  "Called with KIND and OUTCOME as a command turn closes.")
+
 (provide 'romacs-keyboard)
 )

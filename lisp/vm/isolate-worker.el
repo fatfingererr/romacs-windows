@@ -8,8 +8,8 @@
 ;; The worker's side of isolates (lisp/vm/isolate.el, the spawner's): its
 ;; loop, which takes its parent's jobs and messages and answers each job
 ;; with a frozen result, and between jobs runs its processes' output and
-;; its timers, an owner's as any worker's (lisp/vm/owner.el); a zygote's
-;; forking and its preparation.  Not in GNU (ledger/divergences VM2-ISOLATE).
+;; its timers; a zygote's forking and its preparation.  Not in GNU
+;; (ledger/divergences VM2-ISOLATE).
 
 ;;; Code:
 
@@ -103,10 +103,9 @@ error's reply carries the backtrace where it was signalled."
     (romacs--take-deferred-escape nil)
     ;; The preparation loads the worker's baseline features; a later job
     ;; that loads more retires the worker: the spawner reuses it no more and
-    ;; the jobs queued behind go back to run elsewhere.  An owner serves on:
-    ;; its calls may load what they need.
+    ;; the jobs queued behind go back to run elsewhere.
     (let ((changed (and (not (eq function 'romacs--isolate-prepare)) (/= before (length features)))))
-      (when (and changed (not romacs--isolate-owner)) (setq romacs--isolate-retired t))
+      (when changed (setq romacs--isolate-retired t))
       (when outcome (romacs--isolate-reply generation outcome changed)))
     ;; A child forked for one job ends after it.
     (when romacs--isolate-job-worker
@@ -145,8 +144,8 @@ onto the queue."
 (defun romacs--isolate-run-queued ()
   "Run the jobs queued now in order, reading what arrived before each: a
 cancellation sent behind a job cancels it before it runs.  Jobs that
-arrive meanwhile wait for the next round, so a stream of calls holds an
-owner's process output back at most one round."
+arrive meanwhile wait for the next round, so a stream of calls holds a
+worker's process output back at most one round."
   (romacs--isolate-wait 0)
   (romacs--isolate-note-control-frames)
   (let ((left (length romacs--isolate-deferred)))
@@ -178,14 +177,13 @@ with `isolate-frame-error'; the job itself never runs."
     (romacs--isolate-run-queued)))
 
 (defun romacs--isolate-serve ()
-  "The worker's loop, an owner's too (ownership design O1 §2.4), until bye
-or termination.  Each round is `romacs--isolate-round-plan''s: it takes
-its calls once, at its head, then at most `owner-output-batch'
-dispatches of process output and the due timers; then, unless calls are
-queued, it waits on the parent, the processes and the next timer, and
-only notes what arrived, for the next round's head.  So a stream of
-output never holds a queued call back more than one round, nor a call a
-batch of ready output."
+  "The worker's loop, until bye or termination.  Each round is
+`romacs--isolate-round-plan''s: it takes its calls once, at its head,
+then at most 16 dispatches of process output and the due timers; then,
+unless calls are queued, it waits on the parent, the processes and the
+next timer, and only notes what arrived, for the next round's head.  So
+a stream of output never holds a queued call back more than one round,
+nor a call a batch of ready output."
   (setq romacs--isolate-serving t)
   ;; A zygote told to end forks first the children asked for before it
   ;; was: its spawner waits for them.
@@ -239,9 +237,9 @@ error shown, never the loop.  Then 0: the loop looks again at once."
 
 (defun romacs--isolate-run-between ()
   "What the loop runs between jobs: process output and sentinels, at most
-`owner-output-batch' calls of them (`romacs--process-dispatches'), then
-the due timers; no job starts inside them.  The seconds the loop may
-wait: 0 while output may be left, else until the next timer, or nil."
+16 calls of them (`romacs--process-dispatches'), then the due timers; no
+job starts inside them.  The seconds the loop may wait: 0 while output
+may be left, else until the next timer, or nil."
   (let* ((romacs--isolate-nested (1+ romacs--isolate-nested))
          (more (romacs--isolate-run-output)))
     ;; A timer may start the next timer: the wait counts from the lists
@@ -250,15 +248,15 @@ wait: 0 while output may be left, else until the next timer, or nil."
     (if more 0 (and (boundp 'timer-list) (romacs--timer-delay)))))
 
 (defun romacs--isolate-run-output ()
-  "Run process output and sentinels, at most `owner-output-batch' calls of
-them: non-nil if more may be left, output or status work a spent batch
-left (a reaped process's sentinel has no descriptor to wake the wait).
-With no process left, a status change pending is no work: it is
-acknowledged, and nothing is left."
+  "Run process output and sentinels, at most 16 calls of them: non-nil if
+more may be left, output or status work a spent batch left (a reaped
+process's sentinel has no descriptor to wake the wait).  With no process
+left, a status change pending is no work: it is acknowledged, and
+nothing is left."
   (unless (process-list) (romacs--proc-ticks-acknowledge))
-  (let ((romacs--process-dispatches (romacs--owner-output-batch))
+  (let ((romacs--process-dispatches 16)
         (count 0) (more t))
-    (while (and more (< count (romacs--owner-output-batch)) (not (romacs--process-spent-p))
+    (while (and more (< count 16) (not (romacs--process-spent-p))
                 (process-list) (not (romacs--isolate-terminated-p)))
       (setq more (romacs--process-idle) count (1+ count)))
     (or (romacs--process-spent-p) (romacs--proc-ticks-pending) (and more (> count 0)))))

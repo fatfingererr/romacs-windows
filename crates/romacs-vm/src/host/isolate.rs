@@ -39,18 +39,7 @@ pub fn send_packet(socket: BorrowedFd<'_>, bytes: &[u8], fd: Option<BorrowedFd<'
     sendmsg_packet(socket, bytes, fd)
 }
 
-/// BYTES as one packet on SOCKET, the owner's channel to its master: a
-/// ping or a pong, gated as `send_packet` is.
-///
-/// # Errors
-/// As `send_packet`'s.
-// HOST(escape, internal): the owner's channel to its master
-pub fn send_control(socket: BorrowedFd<'_>, bytes: &[u8]) -> io::Result<()> {
-    gate(|| "sendmsg".into())?;
-    sendmsg_packet(socket, bytes, None)
-}
-
-/// `send_packet`'s and `send_control`'s sendmsg, which each gates as its class needs.
+/// `send_packet`'s sendmsg.
 fn sendmsg_packet(socket: BorrowedFd<'_>, bytes: &[u8], fd: Option<BorrowedFd<'_>>) -> io::Result<()> {
     use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
     let fds = fd.as_slice();

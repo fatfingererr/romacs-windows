@@ -129,7 +129,6 @@ impl FrameGlyphBuffer {
             busy_logo_foreground: None,
             busy_caption: None,
             busy_plate: None,
-            foreign_panes: Vec::new(),
             motion_overlays: Vec::new(),
             status_bar: None,
             status_bar_places: Vec::new(),

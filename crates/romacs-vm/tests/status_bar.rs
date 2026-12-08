@@ -786,7 +786,7 @@ fn a_mode_line_update_for_a_hidden_buffer_leaves_the_frame_current() {
     eval(&mut vm, "(setq mode-line-format '(\"line \" (:eval (or bar-word \"one\")))) (defvar bar-word nil)");
     let publish = |vm: &mut Vm| {
         let shown = snapshot(vm);
-        let accepted = vm.display_acceptance(Some(&shown)).unwrap();
+        let accepted = vm.display_acceptance().unwrap();
         (shown, accepted)
     };
     let stale = |vm: &mut Vm, form: &str, shown: &romacs_layout_input::FrameSnapshot, accepted: &romacs_vm::DisplayAcceptance| {
