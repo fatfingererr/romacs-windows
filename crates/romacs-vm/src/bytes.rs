@@ -32,10 +32,14 @@ pub(crate) struct BufferState {
     pub(crate) defun_start: Option<(u64, crate::syntax_scan::DefunStart)>,
     /// The terminal session this buffer shows, where it shows one.
     pub(crate) terminal: Option<u64>,
+    /// GNU's `bset_update_mode_line`: advanced by `force-mode-line-update`
+    /// without ALL and `set-buffer-modified-p` in this buffer, so only the
+    /// headers of the windows showing it are expanded again.
+    pub(crate) mode_line_tick: u64,
 }
 impl Default for BufferState {
     fn default() -> Self {
-        Self { name: None, name_slot: None, display_id: 0, live: true, inhibit_buffer_hooks: false, window_named: false, order_node: None, modification: Default::default(), defun_start: None, terminal: None }
+        Self { name: None, name_slot: None, display_id: 0, live: true, inhibit_buffer_hooks: false, window_named: false, order_node: None, modification: Default::default(), defun_start: None, terminal: None, mode_line_tick: 0 }
     }
 }
 impl BufferState {

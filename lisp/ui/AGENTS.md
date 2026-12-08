@@ -6,8 +6,8 @@ the in-buffer UI kit.  Full UI language and `7+1` surface contract: `doc/ui.org`
 
 ## Boundary
 
-- Chrome & themes: `lisp/ui/romacs-faces.el`, `lisp/ui/romacs-chrome.el`,
-  `lisp/ui/romacs-theme.el`, `lisp/ui/romacs-theme-roles.el`, `lisp/ui/romacs-mode-line.el`.
+- Chrome & themes: `lisp/ui/romacs-faces.el`, `lisp/ui/romacs-chrome.el`, `lisp/ui/romacs-theme.el`,
+  `lisp/ui/romacs-theme-roles.el`, `lisp/ui/romacs-pane-header.el` (windows' tab lines, no mode lines).
 - Layers & popups: `lisp/ui/romacs-layer.el` (placement, glass, toasts,
   workspace window), `lisp/ui/romacs-floater.el` (kinds, focus, the hide
   seam, key-taking), `lisp/ui/romacs-popup.el` (menus, hints, cards,

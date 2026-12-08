@@ -375,20 +375,20 @@ line's end; return it."
            (setq-local header-line-format '(:eval display-stages--label))
            (current-buffer))
   :body (setq display-stages--label (format "step %d" i)))
-;; The same in a window's own mode line, on a frame without the status bar
-;; (which owns every window's mode line, and like GNU's mode line expands
-;; again only when what it depends on moved: `force-mode-line-update').
+;; The same in a window's own mode line, on a frame without pane headers
+;; (which own every window's mode line, and like GNU's mode line expand
+;; again only when what they depend on moved: `force-mode-line-update').
 (display-stages-scenario mode-line-eval :paints t
   :setup (with-current-buffer (display-stages--show (scaling--lines-buffer "stages" 2000))
-           (modify-frame-parameters nil '((romacs-status-bar-lines . 0)))
+           (modify-frame-parameters nil '((romacs-pane-header . nil)))
            (setq-local mode-line-format '(:eval display-stages--label))
            (current-buffer))
   :body (setq display-stages--label (format "step %d" i)))
 ;; A window's mode line hidden and shown again by its `mode-line-format'
-;; parameter, without the status bar: the band the frame painted goes.
+;; parameter, without pane headers: the band the frame painted goes.
 (display-stages-scenario mode-line-hidden :paints t
   :setup (with-current-buffer (display-stages--show (scaling--lines-buffer "stages" 2000))
-           (modify-frame-parameters nil '((romacs-status-bar-lines . 0)))
+           (modify-frame-parameters nil '((romacs-pane-header . nil)))
            (setq-local mode-line-format "KEPT MODE LINE")
            (current-buffer))
   :body (set-window-parameter nil 'mode-line-format (and (cl-evenp i) 'none)))

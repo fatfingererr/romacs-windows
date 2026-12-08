@@ -844,16 +844,13 @@ pub struct Vm {
     // (gc.rs `weak_round`), so what it holds survives through it.
     // GC_CLASS(Root)
     lambda_lists: std::collections::HashMap<u64, source_cache::LambdaList>,
-    /// The status bar's plan and its parts as last drawn (`Vm::bar_drawn'),
-    /// which a click reads (`Vm::status_bar_target').
+    /// Each pane header's parts as last drawn, by its window's id, which a
+    /// click reads.
     #[snapshot(at_rest)]
-    // Its plan's forms and its parts' bands hold object constants as
-    // `Rooted` handles, and their `rule`s keep a `CharTableView` no root list
-    // reads. Inert: those Values reach only `== NIL` and `integer_value()`
-    // (width_rule.rs). Read sets and the plan's source hold value bits only
-    // to compare, under keys that every collection changes.
+    // Its parts' bands hold object constants as `Rooted` handles, their `rule`s a `CharTableView` no root list
+    // reads. Inert: those Values reach only `== NIL` and `integer_value()` (width_rule.rs); read sets and keys hold value bits only to compare, under keys every collection changes.
     // GC_CLASS(Cache)
-    status_bar_parts: Option<display::BarParts>,
+    pane_headers: display::HeaderParts,
     // GC_CLASS(Free)
     loader: loader::Loader,
     // GC_CLASS(Free)

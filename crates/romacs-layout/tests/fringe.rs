@@ -2,7 +2,7 @@
 //! xdisp.c display_tab_bar), on a 10-pixel cell.
 use romacs_display_protocol::{FrameGlyph, frame_glyphs::{FringeSide, GlyphRowRole}};
 use romacs_layout_input::{BitmapAlign, Face, FaceHandle, FaceRun, FrameSnapshot, FringeBitmap, Indicators, LineWrap,
-    PlacedWindowSnapshot, BandMarks, Pill, Segment, StatusBarSnapshot, TabBarSnapshot, TextSlice, WindowChrome, WindowSnapshot};
+    PlacedWindowSnapshot, BandMarks, PaneHeaderSnapshot, PaneHeaders, Pill, Segment, TabBarSnapshot, TextSlice, WindowChrome, WindowSnapshot};
 
 fn face(foreground: [u8; 3], background: [u8; 3]) -> Face {
     Face { decor: Default::default(), foreground, background, family: "Liberation Mono".into(), pixel_size: 16.0, weight: 400, italic: false, width: 5 }
@@ -34,8 +34,44 @@ fn frame(snapshot: WindowSnapshot, tab_bar: Option<TabBarSnapshot>) -> FrameSnap
     let y = tab_bar.as_ref().map_or(0, |t| t.height);
     FrameSnapshot {
         font_selection: Default::default(), font_alternatives: Default::default(), fontsets: Default::default(), no_font: Default::default(), width: 116, height: 200 + y,
-        windows: vec![PlacedWindowSnapshot { buffer_id: None, x: 8, y, snapshot }], background_alpha: 1.0, children: vec![], tab_bar, chrome: Default::default(), status_bar: None,
+        windows: vec![PlacedWindowSnapshot { buffer_id: None, x: 8, y, snapshot }], background_alpha: 1.0, children: vec![], tab_bar, chrome: Default::default(), pane_headers: None,
     }
+}
+
+/// A marked band as a test writes one: a pane header's box, TEXT in
+/// FACES (FACE its ground) and MARKS.
+#[derive(Clone)]
+struct Band { x: u32, y: u32, width: u32, height: u32, text: TextSlice, face: FaceHandle, faces: Vec<Face>, marks: BandMarks }
+
+/// BAND as window 1's pane header, its pills inset as a `pill' header's,
+/// with an accent at its left edge as the focused one's strip has.
+fn header(band: Band) -> PaneHeaderSnapshot {
+    PaneHeaderSnapshot { window: 1, x: band.x, y: band.y, width: band.width, height: band.height, text: band.text,
+                         face: band.face, marks: band.marks, shape: romacs_layout_input::HeaderShape::Pill, rule: None, accent: Some([0xd4, 0x8a, 0x20]) }
+}
+
+/// SNAPSHOT showing BAND as its one pane header.
+fn set_header(snapshot: &mut FrameSnapshot, band: Band) {
+    let faces = band.faces.clone();
+    snapshot.pane_headers = Some(PaneHeaders { faces, headers: vec![header(band)] });
+}
+
+/// Where each of BAND's characters goes in PAINTED, the header's
+/// `places` on the painted cell, after checking every painted character
+/// is where its place says; and the markers' indices.
+fn extents(painted: &romacs_display_protocol::FrameGlyphBuffer, band: &Band) -> (Vec<Option<(f32, f32)>>, Vec<usize>) {
+    let shown: Vec<(f32, f32)> = painted.glyphs.iter().filter_map(|g| match g {
+        FrameGlyph::Char { row_role: GlyphRowRole::TabLine, x, width, .. } => Some((*x, *width)),
+        _ => None,
+    }).collect();
+    let header = header(band.clone());
+    let places = header.places(&vec![shown[0].1; header.text.utf8.chars().count()]);
+    let [_, centre, _, right, _] = header.marks.zones(&header.text);
+    let markers: Vec<usize> = centre.chain(right).collect();
+    let places: Vec<_> = places.into_iter().map(|p| p.map(|(x, w)| (band.x as f32 + x, w))).collect();
+    let drawn: Vec<(f32, f32)> = places.iter().enumerate().filter(|(i, _)| !markers.contains(i)).filter_map(|(_, p)| *p).collect();
+    assert_eq!(shown.iter().map(|g| g.0).collect::<Vec<_>>(), drawn.iter().map(|g| g.0).collect::<Vec<_>>(), "painted where placed");
+    (places, markers)
 }
 
 fn lay_out(snapshot: FrameSnapshot) -> romacs_display_protocol::FrameGlyphBuffer {
@@ -143,30 +179,33 @@ fn the_tab_bar_paints_its_row_above_the_windows() {
     assert!(extents.windows(2).all(|w| w[0].0 + w[0].1 == w[1].0));
 }
 
-/// The status bar (VM2-STATUS-BAR): its band where the snapshot puts it,
+/// A pane header (VM2-PANE-HEADER): its band where the snapshot puts it,
 /// every character on its face's background, those past its width
 /// clipped; its extents are the painted characters in text order.
 #[test]
-fn the_status_bar_paints_its_band_and_clips_its_text() {
+fn a_header_paints_its_band_and_clips_its_text() {
     let mut snapshot = frame(window("x", LineWrap::Window), None);
-    snapshot.status_bar = Some(StatusBarSnapshot {
+    let band = Band {
         x: 4, y: 150, width: 116 - 8, height: 20,
         text: TextSlice { extends: vec![], utf8: "abcdefghijklmnop".into(), face_runs: vec![FaceRun { bytes: 0..2, face: FaceHandle(1) }], raw: vec![] },
-        face: FaceHandle(0), faces: vec![face([0; 3], [30, 40, 50]), face([9; 3], [200, 0, 0])], window: 1, focused: true,
+        face: FaceHandle(0), faces: vec![face([0; 3], [30, 40, 50]), face([9; 3], [200, 0, 0])],
         marks: Default::default(),
-    });
-    let painted = lay_out(snapshot.clone());
-    let (extents, marker) = romacs_layout::status_bar_extents(&painted, snapshot.status_bar.as_ref().unwrap());
-    let shown = chars(&painted, GlyphRowRole::StatusBar);
+    };
+    set_header(&mut snapshot, band.clone());
+    let painted = lay_out(snapshot);
+    let (extents, marker) = extents(&painted, &band);
+    let shown = chars(&painted, GlyphRowRole::TabLine);
     assert!(shown.len() < 16 && "abcdefghijklmnop".starts_with(&shown), "{shown}");
     assert_eq!((extents.len(), marker), (16, vec![]));
     assert_eq!(extents[0].unwrap().0, 4.0 + 12.0, "inside the padding");
     assert!(extents[shown.len() - 1].is_some_and(|(x, w)| x + w <= 4.0 + 108.0 - 12.0));
     assert!(extents[shown.len()..].iter().all(Option::is_none));
-    assert_eq!(painted.status_bar.map(|r| (r.x, r.y, r.width, r.height)), Some((4.0, 150.0, 108.0, 20.0)));
-    // A run's face keeps the bar's background, as a window's band does.
+    let ground = painted.glyphs.iter().any(|g| matches!(g, FrameGlyph::Background { bounds, .. }
+        if (bounds.x, bounds.y, bounds.width, bounds.height) == (4.0, 150.0, 108.0, 20.0)));
+    assert!(ground, "its ground across its box");
+    // A run's face keeps the header's background, as a window's band does.
     let face = painted.glyphs.iter().find_map(|g| match g {
-        FrameGlyph::Char { row_role: GlyphRowRole::StatusBar, face_id, .. } => Some(*face_id),
+        FrameGlyph::Char { row_role: GlyphRowRole::TabLine, face_id, .. } => Some(*face_id),
         _ => None,
     }).unwrap();
     assert_eq!(painted.faces[&face].background, romacs_display_protocol::Color::from_pixel(0x1e2832));
@@ -175,15 +214,15 @@ fn the_status_bar_paints_its_band_and_clips_its_text() {
 /// A band's own overline is a rule across it, in the line's colour, not only
 /// over its text; a band without one has none.
 #[test]
-fn the_status_bar_s_overline_runs_across_it() {
+fn a_header_s_overline_runs_across_it() {
     let bar = |line: Option<romacs_layout_input::Line>| {
         let mut bar_face = face([0; 3], [30, 40, 50]);
         bar_face.decor.overline = line;
         let mut snapshot = frame(window("x", LineWrap::Window), None);
-        snapshot.status_bar = Some(StatusBarSnapshot {
+        set_header(&mut snapshot, Band {
             x: 4, y: 150, width: 108, height: 20,
             text: TextSlice { extends: vec![], utf8: "ab".into(), face_runs: vec![], raw: vec![] },
-            face: FaceHandle(0), faces: vec![bar_face], window: 1, focused: true, marks: Default::default(),
+            face: FaceHandle(0), faces: vec![bar_face], marks: Default::default(),
         });
         lay_out(snapshot).glyphs.iter().filter_map(|g| match g {
             FrameGlyph::Background { bounds, color } if bounds.height == 1.0 => Some((bounds.x, bounds.y, bounds.width, *color)),
@@ -203,77 +242,84 @@ fn an_icon_keeps_its_colour_on_a_pill_where_it_reads() {
     let (own, faint, under, pill, text) = ([0xff; 3], [0x0a, 0x6d, 0xaa], [0x76, 0x05, 0x4e], [0x26, 0x8b, 0xd2], [1, 2, 3]);
     let run = |bytes: std::ops::Range<usize>, face: u32| romacs_layout_input::FaceRun { bytes, face: FaceHandle(face) };
     let mut snapshot = frame(window("x", LineWrap::Window), None);
-    snapshot.status_bar = Some(StatusBarSnapshot {
+    set_header(&mut snapshot, Band {
         x: 4, y: 150, width: 108, height: 20,
         text: TextSlice { extends: vec![], utf8: "\u{F0CFB}\u{F0818}\u{F033E}\u{F01E7}a".into(),
                           face_runs: vec![run(0..4, 1), run(4..8, 2), run(8..12, 3), run(16..17, 1)], raw: vec![] },
         face: FaceHandle(0), faces: vec![face([9; 3], [30, 40, 50]), face(own, [30, 40, 50]), face(faint, [30, 40, 50]), face(under, [30, 40, 50])],
-        window: 1, focused: true,
         marks: BandMarks { segments: vec![Segment { bytes: 0..17, name: "buffer".into(),
                                                     pill: Some(Pill { background: pill, radius: 6, foreground: Some(text) }) }],
                            icons: vec![] },
     });
     let painted = lay_out(snapshot);
     let colours: Vec<_> = painted.glyphs.iter().filter_map(|g| match g {
-        FrameGlyph::Char { row_role: GlyphRowRole::StatusBar, face_id, .. } => Some(painted.faces[face_id].foreground),
+        FrameGlyph::Char { row_role: GlyphRowRole::TabLine, face_id, .. } => Some(painted.faces[face_id].foreground),
         _ => None,
     }).collect();
     let pixel = |[r, g, b]: [u8; 3]| romacs_display_protocol::Color::from_pixel(u32::from_be_bytes([0, r, g, b]));
     assert_eq!(colours, [pixel(own), pixel(text), pixel(text), pixel(text), pixel(text)]);
 }
 
-/// The status bar's marks (VM2-STATUS-BAR): the part after the
-/// `right-align' marker flush with the right edge and whole, the part
-/// before it clipped where that starts, the marker spanning the room; a
-/// pill's characters in a boxed face on its background, rounded; an icon
-/// drawn as its icon, one column wide; the accent block at the left edge.
-#[test]
-fn the_status_bar_splits_at_its_marker_and_draws_pills_and_icons() {
-    // The GUI host registers Romacs Icons at startup (vm-gui fonts.rs).
-    assert!(romacs_font::register_font_file(&romacs_icon_font::file_in(&std::env::temp_dir().join("romacs-layout-icons")).unwrap()));
-    let band = [30, 40, 50];
-    let bar = |text: &str, marks: BandMarks| StatusBarSnapshot {
+/// A 116-pixel header at y 150 showing TEXT with MARKS in one face.
+fn marked_band(text: &str, marks: BandMarks) -> Band {
+    Band {
         x: 0, y: 150, width: 116, height: 20,
         text: TextSlice { extends: vec![], utf8: text.into(), face_runs: vec![], raw: vec![] },
-        face: FaceHandle(0), faces: vec![face([200; 3], band)], window: 1, focused: true, marks,
-    };
+        face: FaceHandle(0), faces: vec![face([200; 3], [30, 40, 50])], marks,
+    }
+}
+
+/// A header's marks (VM2-PANE-HEADER): the part after the
+/// `right-align' marker flush with the right edge and whole where both
+/// fit, the marker spanning the room; where they do not, the part before
+/// it (the buffer's tab) first, never covered.
+#[test]
+fn a_header_splits_at_its_marker() {
     let marker = |at: usize| Segment { bytes: at..at + 1, name: "right-align".into(), pill: None };
     let mut snapshot = frame(window("x", LineWrap::Window), None);
     // 4 + marker + 3 characters fit: the right side flush right.
-    snapshot.status_bar = Some(bar("abcd xyz", BandMarks { segments: vec![marker(4)], icons: vec![] }));
+    let band = marked_band("abcd xyz", BandMarks { segments: vec![marker(4)], icons: vec![] });
+    set_header(&mut snapshot, band.clone());
     let painted = lay_out(snapshot.clone());
-    let (extents, index) = romacs_layout::status_bar_extents(&painted, snapshot.status_bar.as_ref().unwrap());
-    assert_eq!(chars(&painted, GlyphRowRole::StatusBar), "abcdxyz");
+    let (extents, index) = extents(&painted, &band);
+    assert_eq!(chars(&painted, GlyphRowRole::TabLine), "abcdxyz");
     assert_eq!(index, vec![4]);
     let (right_x, right_w) = extents[7].unwrap();
     assert!((right_x + right_w - (116.0 - 12.0)).abs() < 0.01, "{extents:?}");
     assert_eq!(extents[0].unwrap().0, 12.0, "inside the padding");
     let (gap_x, gap_w) = extents[4].unwrap();
     assert!((gap_x + gap_w - extents[5].unwrap().0).abs() < 0.01);
-    // A left side too long for the room is clipped where the right starts.
+    // A left side too long for the room: a prefix of it, no right side over it.
     let long = format!("{} xyz", "l".repeat(40));
-    snapshot.status_bar = Some(bar(&long, BandMarks { segments: vec![marker(40)], icons: vec![] }));
-    let painted = lay_out(snapshot.clone());
-    let (extents, _) = romacs_layout::status_bar_extents(&painted, snapshot.status_bar.as_ref().unwrap());
-    assert!(chars(&painted, GlyphRowRole::StatusBar).ends_with("xyz"));
-    assert!(extents[39].is_none() && extents[41..].iter().all(Option::is_some));
-    assert!(extents[..40].iter().flatten().all(|(x, w)| x + w <= extents[41].unwrap().0 + 0.01));
-    // A pill and an icon.
+    let band = marked_band(&long, BandMarks { segments: vec![marker(40)], icons: vec![] });
+    set_header(&mut snapshot, band.clone());
+    let painted = lay_out(snapshot);
+    let (extents, _) = self::extents(&painted, &band);
+    assert!(!chars(&painted, GlyphRowRole::TabLine).contains("xyz"));
+    assert!(extents[0].is_some() && extents[39].is_none() && extents[41..].iter().all(Option::is_none));
+    assert!(extents[..40].iter().flatten().all(|(x, w)| x + w <= 116.0 - 12.0 + 0.01));
+}
+
+/// A header's pill: its characters in a boxed face on its background,
+/// rounded; an icon drawn as its icon, one column wide; the accent block at
+/// the left edge.
+#[test]
+fn a_header_draws_pills_and_icons() {
+    // The GUI host registers Romacs Icons at startup (vm-gui fonts.rs).
+    assert!(romacs_font::register_font_file(&romacs_icon_font::file_in(&std::env::temp_dir().join("romacs-layout-icons")).unwrap()));
+    let mut snapshot = frame(window("x", LineWrap::Window), None);
     let pill = Pill { background: [90, 20, 20], radius: 6, foreground: Some([1, 2, 3]) };
-    snapshot.status_bar = Some(bar(" ab*", BandMarks {
+    set_header(&mut snapshot, marked_band(" ab*", BandMarks {
         segments: vec![Segment { bytes: 1..3, name: "buffer".into(), pill: Some(pill) }], icons: vec![(3, '\u{F0CFB}')] }));
     let painted = lay_out(snapshot);
     let glyphs: Vec<_> = painted.glyphs.iter().filter_map(|g| match g {
-        FrameGlyph::Char { row_role: GlyphRowRole::StatusBar, char, face_id, width, .. } => Some((*char, *face_id, *width)),
+        FrameGlyph::Char { row_role: GlyphRowRole::TabLine, char, face_id, width, x, .. } => Some((*char, *face_id, *width, *x)),
         _ => None,
     }).collect();
     let fill = painted.rounded_fills[0];
     assert_eq!((fill.radius, fill.color), (6.0, romacs_display_protocol::Color::from_pixel(0x5a1414)));
-    let (_, a) = (glyphs[1], glyphs[1]);
-    let first = painted.glyphs.iter().filter_map(|g| match g {
-        FrameGlyph::Char { row_role: GlyphRowRole::StatusBar, x, .. } => Some(*x), _ => None }).collect::<Vec<_>>();
-    assert_eq!(fill.bounds.x, first[1], "{a:?}");
-    assert!((fill.bounds.x + fill.bounds.width - (first[2] + glyphs[2].2)).abs() < 0.01);
+    assert_eq!(fill.bounds.x, glyphs[1].3, "{:?}", glyphs[1]);
+    assert!((fill.bounds.x + fill.bounds.width - (glyphs[2].3 + glyphs[2].2)).abs() < 0.01);
     assert!(fill.bounds.y > 150.0 && fill.bounds.y + fill.bounds.height < 170.0);
     // The pill's text in its own foreground; outside it, the face's.
     assert_eq!(painted.faces[&glyphs[1].1].foreground, romacs_display_protocol::Color::from_pixel(0x010203));
@@ -281,27 +327,26 @@ fn the_status_bar_splits_at_its_marker_and_draws_pills_and_icons() {
     assert_eq!(glyphs[3].0, '\u{F0CFB}');
     assert_eq!(glyphs[3].2, glyphs[0].2, "an icon is one column");
     // The accent block: the second background, 3 pixels at the left edge.
-    let accent = painted.glyphs.iter().filter_map(|g| match g { FrameGlyph::Background { bounds, .. } => Some(*bounds), _ => None })
-        .find(|b| b.y == 150.0 && b.width == 3.0);
-    assert!(accent.is_some());
+    assert!(painted.glyphs.iter().any(|g| matches!(g, FrameGlyph::Background { bounds, .. } if bounds.y == 150.0 && bounds.width == 3.0)));
 }
 
-/// The status bar's centred zone (modeline.md §14): the characters after
-/// the `centre-align' marker centred on the bar, its marker's and the
+/// A header's centred zone (modeline.md §14): the characters after
+/// the `centre-align' marker centred on the header, its marker's and the
 /// `right-align' marker's room no click, each zone's glyphs in text order.
 #[test]
-fn the_status_bar_centres_its_middle_zone() {
+fn a_header_centres_its_middle_zone() {
     let marker = |at: usize, name: &str| Segment { bytes: at..at + 1, name: name.into(), pill: None };
     let mut snapshot = frame(window("x", LineWrap::Window), None);
-    snapshot.status_bar = Some(StatusBarSnapshot {
+    let band = Band {
         x: 0, y: 150, width: 116, height: 20,
         text: TextSlice { extends: vec![], utf8: "a m z".into(), face_runs: vec![], raw: vec![] },
-        face: FaceHandle(0), faces: vec![face([200; 3], [30, 40, 50])], window: 1, focused: true,
+        face: FaceHandle(0), faces: vec![face([200; 3], [30, 40, 50])],
         marks: BandMarks { segments: vec![marker(1, "centre-align"), marker(3, "right-align")], icons: vec![] },
-    });
-    let painted = lay_out(snapshot.clone());
-    let (extents, markers) = romacs_layout::status_bar_extents(&painted, snapshot.status_bar.as_ref().unwrap());
-    assert_eq!(chars(&painted, GlyphRowRole::StatusBar), "amz");
+    };
+    set_header(&mut snapshot, band.clone());
+    let painted = lay_out(snapshot);
+    let (extents, markers) = extents(&painted, &band);
+    assert_eq!(chars(&painted, GlyphRowRole::TabLine), "amz");
     assert_eq!(markers, vec![1, 3]);
     let (mx, mw) = extents[2].unwrap();
     assert!((mx + mw / 2.0 - 58.0).abs() < 0.51, "centred on the bar: {extents:?}");
@@ -387,21 +432,21 @@ fn a_bar_s_box_is_one_run_and_a_segment_s_its_own() {
     use romacs_layout_input::{BoxLine, Decor};
     let line = |color, width| Decor { boxed: Some(BoxLine { vertical: width, horizontal: width, color: Some(color), style: 1 }), ..Default::default() };
     let boxed = |decor| Face { decor, ..face([200; 3], [30, 40, 50]) };
-    let bar = |text: &str, runs, faces, marks| StatusBarSnapshot {
+    let bar = |text: &str, runs, faces, marks| Band {
         x: 0, y: 150, width: 116, height: 22,
         text: TextSlice { extends: vec![], utf8: text.into(), raw: vec![], face_runs: runs },
-        face: FaceHandle(0), faces, window: 1, focused: true, marks,
+        face: FaceHandle(0), faces, marks,
     };
     // What the bar paints, in x order: a character or `_' for a stretch,
     // its edges, its top and bottom, and a character's baseline.
     let cells = |bar| {
         let mut snapshot = frame(window("x", LineWrap::Window), None);
-        snapshot.status_bar = Some(bar);
+        set_header(&mut snapshot, bar);
         let painted = lay_out(snapshot);
         let mut cells: Vec<(f32, char, BoxVerticalEdges, f32, f32, Option<f32>)> = painted.glyphs.iter().filter_map(|g| match g {
-            FrameGlyph::Char { char, x, y, height, baseline, box_vertical_edges, row_role: GlyphRowRole::StatusBar, .. } =>
+            FrameGlyph::Char { char, x, y, height, baseline, box_vertical_edges, row_role: GlyphRowRole::TabLine, .. } =>
                 Some((*x, *char, *box_vertical_edges, *y, *y + *height, Some(*baseline))),
-            FrameGlyph::Stretch { x, y, height, box_vertical_edges, row_role: GlyphRowRole::StatusBar, .. } =>
+            FrameGlyph::Stretch { x, y, height, box_vertical_edges, row_role: GlyphRowRole::TabLine, .. } =>
                 Some((*x, '_', *box_vertical_edges, *y, *y + *height, None)),
             _ => None,
         }).collect();
@@ -444,22 +489,21 @@ fn a_bar_s_box_is_one_run_and_a_segment_s_its_own() {
     assert_eq!(shown.last().map(|c| c.2), Some(Right), "{shown:?}");
 }
 
-/// Changing only the status bar's text across paints keeps the frame's face
+/// Changing only a header's text across paints keeps the frame's face
 /// table unchanged (same ids, same entries, no growth) while repainting the
 /// new text and pill glyphs.
 #[test]
-fn status_bar_text_change_keeps_face_table_unchanged() {
+fn header_text_change_keeps_face_table_unchanged() {
     let mut engine = romacs_layout::LayoutEngine::new().unwrap();
     let pill = Pill { background: [90, 20, 20], radius: 6, foreground: Some([1, 2, 3]) };
     let make = |text: &str, point: usize| {
         let mut w = window("abcde", LineWrap::Window);
         w.point_byte = point;
         let mut s = frame(w, None);
-        s.status_bar = Some(StatusBarSnapshot {
+        set_header(&mut s, Band {
             x: 0, y: 150, width: 116, height: 20,
             text: TextSlice { extends: vec![], utf8: text.into(), face_runs: vec![FaceRun { bytes: 1..5, face: FaceHandle(1) }], raw: vec![] },
             face: FaceHandle(0), faces: vec![face([200; 3], [30, 40, 50]), face([180; 3], [10, 20, 30])],
-            window: 1, focused: true,
             marks: BandMarks { segments: vec![Segment { bytes: 1..5, name: "pos".into(), pill: Some(pill) }], icons: vec![(6, '\u{F0CFB}')] },
         });
         s
@@ -470,34 +514,34 @@ fn status_bar_text_change_keeps_face_table_unchanged() {
     let (third, _) = engine.layout_frame(&make(" 2:99 *", 2), 3, cursor).unwrap();
     assert_eq!(second.faces, first.faces, "face table changed on text-only bar update");
     assert_eq!(third.faces, first.faces, "face table grew or shifted on second text-only update");
-    assert_eq!(chars(&second, GlyphRowRole::StatusBar), " 1:11 \u{F0CFB}");
-    assert_eq!(chars(&third, GlyphRowRole::StatusBar), " 2:99 \u{F0CFB}");
+    assert_eq!(chars(&second, GlyphRowRole::TabLine), " 1:11 \u{F0CFB}");
+    assert_eq!(chars(&third, GlyphRowRole::TabLine), " 2:99 \u{F0CFB}");
     let pill_fg = third.glyphs.iter().find_map(|g| match g {
-        FrameGlyph::Char { row_role: GlyphRowRole::StatusBar, char: '9', face_id, .. } => Some(third.faces[face_id].foreground),
+        FrameGlyph::Char { row_role: GlyphRowRole::TabLine, char: '9', face_id, .. } => Some(third.faces[face_id].foreground),
         _ => None,
     });
     assert_eq!(pill_fg, Some(romacs_display_protocol::Color::from_pixel(0x01_0203)));
 }
 
-/// Changing the status bar's faces (theme switch) or a pill's foreground
+/// Changing a header's faces (theme switch) or a pill's foreground
 /// re-realizes the band's faces without leaking old entries.
 #[test]
-fn status_bar_face_or_pill_change_rerealizes() {
+fn header_face_or_pill_change_rerealizes() {
     let mut engine = romacs_layout::LayoutEngine::new().unwrap();
     let make = |fg: [u8; 3], bg: [u8; 3], pill_fg: [u8; 3]| {
         let mut s = frame(window("x", LineWrap::Window), None);
         let pill = Pill { background: [90, 20, 20], radius: 6, foreground: Some(pill_fg) };
-        s.status_bar = Some(StatusBarSnapshot {
+        set_header(&mut s, Band {
             x: 0, y: 150, width: 116, height: 20,
             text: TextSlice { extends: vec![], utf8: " ab ".into(), face_runs: vec![], raw: vec![] },
-            face: FaceHandle(0), faces: vec![face(fg, bg)], window: 1, focused: true,
+            face: FaceHandle(0), faces: vec![face(fg, bg)],
             marks: BandMarks { segments: vec![Segment { bytes: 1..3, name: "buf".into(), pill: Some(pill) }], icons: vec![] },
         });
         s
     };
     let face_of = |f: &romacs_display_protocol::FrameGlyphBuffer, ch: char| {
         let id = f.glyphs.iter().find_map(|g| match g {
-            FrameGlyph::Char { row_role: GlyphRowRole::StatusBar, char, face_id, .. } if *char == ch => Some(*face_id),
+            FrameGlyph::Char { row_role: GlyphRowRole::TabLine, char, face_id, .. } if *char == ch => Some(*face_id),
             _ => None,
         }).unwrap();
         f.faces[&id].clone()

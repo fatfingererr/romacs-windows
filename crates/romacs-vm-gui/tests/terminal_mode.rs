@@ -537,16 +537,15 @@ fn terminal_commands_declare_their_mode_and_its_hints_show_real_keys() {
     assert_eq!(printed(&mut vm,"(get-text-property 8 'face (romacs-term--away-keys))"),"help-key-binding");
 }
 
-/// The status bar (VM2-STATUS-BAR) describes the selected window's buffer
-/// only: a terminal's own `mode-line-format' in an unselected window,
-/// even while its output arrives, shows nothing there; selected, its line
-/// is the bar.
+/// Each pane's header (VM2-PANE-HEADER) describes its own buffer: a
+/// terminal's shows its name and state in its own pane only, and output
+/// arriving there leaves the other pane's header as it was.
 #[test]
-fn the_status_bar_shows_a_terminal_only_while_it_is_selected() {
-    std::thread::Builder::new().stack_size(64 << 20).spawn(status_bar_shows_only_the_selected_window).unwrap().join().unwrap();
+fn a_terminal_shows_in_its_own_pane_s_header() {
+    std::thread::Builder::new().stack_size(64 << 20).spawn(terminal_header_is_its_pane_s).unwrap().join().unwrap();
 }
-/// The `--loadup' GUI session, its chrome and status bar, with the fake terminal.
-fn status_bar_shows_only_the_selected_window() {
+/// The `--loadup' GUI session, its chrome and pane headers, with the fake terminal.
+fn terminal_header_is_its_pane_s() {
     let state=Rc::new(RefCell::new(State { created:0, text:"$ ".into(), cursor:2, screen:0, revision:1, alternate:false, screen_gen:0, mouse_mode:0, bracketed:false, pending:false, exited:false, child:false, title:None, bell:0, clipboard:None, sent:vec![], sent_by_session:vec![] }));
     let mut vm=Vm::new();
     vm.set_frame_geometry(1000,700,20,10).unwrap();
@@ -555,25 +554,32 @@ fn status_bar_shows_only_the_selected_window() {
     home::private_home(&mut vm, "terminal-mode");
     startup::initialize_loadup(&mut vm, startup::Launch::Loadup, None).unwrap();
     open(&mut vm);
-    // Wide enough that nothing is dropped to fit.
-    let bar = |vm: &mut Vm| vm.frame_snapshot(3000, 700).unwrap().status_bar.expect("a status bar").text.utf8;
+    // Every header's text, the frame wide enough that nothing is dropped to fit.
+    let headers = |vm: &mut Vm| -> Vec<String> {
+        vm.frame_snapshot(3000, 700).unwrap().pane_headers.expect("pane headers").headers.into_iter().map(|h| h.text.utf8).collect()
+    };
+    let one = |texts: Vec<String>, needle: &str| texts.into_iter().find(|t| t.contains(needle)).unwrap_or_else(|| panic!("no header shows {needle}"));
     assert_eq!(printed(&mut vm, "(local-variable-p 'mode-line-format)"), "nil", "TERMINAL_USES_NATIVE_ROMACS_MODE_LINE");
-    let term = bar(&mut vm);
-    assert!(term.contains("*romacs-term*") && term.contains("Term:input"), "THE_SELECTED_TERMINAL_IS_THE_BAR: {term:?}");
+    // The mode's name and its process state, each its own piece.
+    let terminal = |text: &str| text.contains(" Term ") && text.contains(":input");
+    let term = one(headers(&mut vm), "*romacs-term*");
+    assert!(terminal(&term), "THE_TERMINAL_S_HEADER: {term:?}");
     vm.eval_source("(setq term-window (selected-window)) (select-window (split-window-right)) (switch-to-buffer (get-buffer-create \"notes\"))").unwrap();
-    let notes = bar(&mut vm);
-    assert!(notes.contains("notes"), "{notes:?}");
-    for text in ["*romacs-term*", ":input", "Term:"] {
-        assert!(!notes.contains(text), "AN_UNSELECTED_TERMINAL_STAYS_OUT_OF_THE_BAR: {notes:?}");
+    let texts = headers(&mut vm);
+    assert_eq!(texts.len(), 2, "{texts:?}");
+    let notes = one(texts.clone(), "notes");
+    for text in ["*romacs-term*", ":input", " Term "] {
+        assert!(!notes.contains(text), "THE_TERMINAL_STAYS_OUT_OF_ANOTHER_PANE_S_HEADER: {notes:?}");
     }
-    // Output in the unselected terminal leaves the bar as it was.
+    assert!(terminal(&one(texts, "*romacs-term*")), "AN_UNSELECTED_TERMINAL_KEEPS_ITS_HEADER");
+    // Output in the unselected terminal leaves the other header as it was.
     state.borrow_mut().show("$ ls\nfile\n$ ", 0);
     vm.poll_terminal_output().unwrap();
     assert_eq!(printed(&mut vm, "(with-current-buffer \"*romacs-term*\" (equal (buffer-string) \"$ ls\nfile\n$ \"))"), "t", "THE_OUTPUT_ARRIVED");
-    assert_eq!(bar(&mut vm), notes, "OUTPUT_ELSEWHERE_DOES_NOT_REACH_THE_BAR");
+    assert_eq!(one(headers(&mut vm), "notes"), notes, "OUTPUT_ELSEWHERE_DOES_NOT_REACH_ANOTHER_HEADER");
     vm.eval_source("(select-window term-window)").unwrap();
-    let selected = bar(&mut vm);
-    assert!(selected.contains("*romacs-term*") && selected.contains("Term:input") && !selected.contains("notes"), "SELECTED_AGAIN_IT_IS_THE_BAR: {selected:?}");
+    let selected = one(headers(&mut vm), "*romacs-term*");
+    assert!(terminal(&selected) && !selected.contains("notes"), "SELECTED_AGAIN: {selected:?}");
 }
 
 #[test]

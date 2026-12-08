@@ -3,16 +3,30 @@ use crate::{data::Object, *};
 use std::path::{Path, PathBuf};
 
 impl Vm {
-    /// GNU's update_mode_lines with ALL, else the current buffer's
-    /// (bset_update_mode_line): the bar is expanded again at the next
-    /// redisplay (`BarKey'), from freshly converted forms. A buffer no
-    /// window shows has no mode line to update (eldoc's documentation
-    /// buffer, from its idle timer).
+    /// GNU's `update_mode_lines` with ALL, else the current buffer's
+    /// (`bset_update_mode_line`): the bar, and with ALL every pane header,
+    /// else only those of the buffer's windows, is expanded again at the
+    /// next redisplay (`BarKey`, `HeaderKey`), from freshly converted
+    /// forms. A buffer no window shows has no mode line to update (eldoc's
+    /// documentation buffer, from its idle timer).
     fn force_mode_line_update(&mut self, all: bool) {
         let current = self.buffer_cell();
-        if all || self.displayed_windows().into_iter().any(|w| self.window(w).is_ok_and(|w| w.buffer == current)) {
+        if all {
             self.display_state.mode_line_epoch = self.display_state.mode_line_epoch.wrapping_add(1);
+        } else if self.displayed_windows().into_iter().any(|w| self.window(w).is_ok_and(|w| w.buffer == current)) {
+            self.bump_mode_line_tick(current);
         }
+    }
+    /// BUFFER's mode line is to be updated (`bset_update_mode_line`).
+    pub(crate) fn bump_mode_line_tick(&mut self, buffer: Value) {
+        if let Ok(Object::Buffer(b)) = self.object_mut(buffer) { b.state.mode_line_tick = b.state.mode_line_tick.wrapping_add(1); }
+        else if let Ok(Object::ByteBuffer(b)) = self.object_mut(buffer) { b.state.mode_line_tick = b.state.mode_line_tick.wrapping_add(1); }
+    }
+    /// What BUFFER's mode line was last asked to update by: the frame-wide
+    /// epoch and its own tick, both only ever advancing.
+    pub(crate) fn mode_line_stamp(&self, buffer: Value) -> u64 {
+        let tick = self.buffer_state(buffer).map_or(0, |b| b.mode_line_tick);
+        self.display_state.mode_line_epoch.wrapping_add(tick)
     }
     pub(super) fn eval_buffer_primitive(
         &mut self,

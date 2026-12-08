@@ -88,11 +88,11 @@ opens a floating glass child frame anchored at the chat window's bottom."
   "Saved-draft indicator in the floating pill when the composer is hidden."
   :group 'romacs-agent)
 
-(defface romacs-agent-composer-mark '((t :inherit (romacs-mode-line-mark bold)))
+(defface romacs-agent-composer-mark '((t :inherit (romacs-pane-header-mark bold)))
   "Romacs R mark in the floating composer header."
   :group 'romacs-agent)
 
-(defface romacs-agent-composer-pill-mark '((t :inherit (romacs-mode-line-mark bold)))
+(defface romacs-agent-composer-pill-mark '((t :inherit (romacs-pane-header-mark bold)))
   "Romacs R mark in the floating action/draft pill."
   :group 'romacs-agent)
 

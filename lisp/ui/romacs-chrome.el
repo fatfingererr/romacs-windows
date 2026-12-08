@@ -16,17 +16,16 @@
 ;; sizes reach the display as frame parameters of the root frame; the
 ;; colours are faces, which the display reads as it paints.
 ;;
-;; The status bar between the windows and the minibuffer line is the
-;; mode line: the mode line of the window the selected one is
-;; (`romacs-status-bar-window'), and only that window's: another window's
-;; own format shows nowhere.  No window draws a band of its own.  It
-;; is at the bottom, or under the tab bar (`romacs-status-bar-position');
-;; layers and toasts keep clear of it (`romacs-chrome-bottom',
-;; `romacs-chrome-top').
+;; Each pane shows a header in its tab-line slot, in the look
+;; `romacs-pane-header-style' gives (romacs-pane-header.el): the frame
+;; parameter `romacs-pane-header' this file sets.  While the panes show
+;; headers no window draws a mode line.  Layers anchored at the top keep
+;; clear of the top row's headers (`romacs-chrome-top').
 ;;
-;; `romacs-classic-chrome' sets every pane value to 0: GNU's look, with
-;; the geometry of a GNU frame without dividers or border, and the bar.
-;; ledger/divergences VM2-PANE-CHROME and VM2-STATUS-BAR.
+;; `romacs-classic-chrome' sets every pane value to 0 and turns the
+;; headers off: GNU's look, with the geometry of a GNU frame without
+;; dividers or border, and its mode lines.
+;; ledger/divergences VM2-PANE-CHROME and VM2-PANE-HEADER.
 
 ;;; Code:
 
@@ -55,17 +54,6 @@ and `internal-border-width'."
   :type 'natnum
   :initialize #'custom-initialize-default
   :set #'romacs-chrome--set)
-
-(defcustom romacs-status-bar-position 'bottom
-  "Where the status bar, the mode line, is: `bottom', between the windows
-and the minibuffer line, or `top', under the tab bar and above the
-windows.  Setting it moves the bar at once."
-  :type '(choice (const bottom) (const top))
-  :initialize #'custom-initialize-default
-  :set #'romacs-chrome--set)
-
-(defvar romacs-status-bar-ignore-recursive-depth 0
-  "Number of active internal recursive edits omitted from the `state' segment.")
 
 (defcustom romacs-pane-dim 0.12
   "How far the panes other than the selected one are blended toward the
@@ -241,23 +229,23 @@ derived is left out."
        (romacs-pane-border :foreground ,(romacs-chrome-mix 0.15))
        (romacs-layer-glass :background ,(romacs-chrome-mix 0.08))
        (romacs-complete-current :background ,(romacs-chrome-mix 0.2) :extend t)
-       (romacs-mode-line-mark :foreground ,(romacs-chrome--mark-color))))))
+       (romacs-pane-header-mark :foreground ,(romacs-chrome--mark-color))))))
 
 (defconst romacs-chrome-mark-red "#ff5f59"
   "The Romacs mark's red (assets/branding.md: Modus Vivendi's red).")
 
 (defun romacs-chrome--mark-color ()
-  "The colour Romacs's R draws in on the status bar: the mark's red where
-it reaches the 3:1 contrast WCAG asks of graphics on the bar's background,
-else the bar's foreground."
-  (let* ((bg (face-background 'mode-line-active nil t))
+  "The colour Romacs's R draws in on the pane headers: the mark's red where
+it reaches the 3:1 contrast WCAG asks of graphics on the frame's
+background, which the headers are drawn on, else the default foreground."
+  (let* ((bg (face-background 'default nil t))
          ;; A named colour (tango's "grey75") as #rrggbb, which the contrast takes.
          (hex (and (stringp bg) (color-defined-p bg)
                    (apply #'format "#%02x%02x%02x" (mapcar (lambda (c) (/ c 256)) (color-values bg))))))
     (if (and hex (fboundp 'romacs-color-contrast)
              (>= (romacs-color-contrast romacs-chrome-mark-red hex) 3.0))
         romacs-chrome-mark-red
-      (face-foreground 'mode-line-active nil t))))
+      (face-foreground 'default nil t))))
 
 (defvar romacs-chrome-faces-functions nil
   "Functions called with no argument once the chrome's derived faces are
@@ -291,6 +279,7 @@ theme's or user's tokens change."
       (romacs-style . ,(romacs-style--wire style)))))
 
 (defvar romacs-classic-chrome)
+(defvar romacs-pane-header-style)
 (defvar romacs-chrome--last-dim nil
   "Last effective `romacs-pane-dim' published by `romacs-chrome-apply'.")
 
@@ -303,11 +292,11 @@ window system only."
          (params (romacs-chrome--parameters classic))
          (next-dim (cdr (assq 'romacs-pane-dim params))))
     (when (window-system frame)
-      ;; The bar is the mode line, in every look (VM2-STATUS-BAR).
-      (modify-frame-parameters frame `((romacs-status-bar-lines . 1)
-                                       (romacs-status-bar-position . ,romacs-status-bar-position)
+      ;; The panes' headers, while `romacs-pane-header-mode' shows them (VM2-PANE-HEADER).
+      (modify-frame-parameters frame `((romacs-pane-header . ,(and (not classic) (bound-and-true-p romacs-pane-header-mode)
+                                                                   romacs-pane-header-style))
                                        ,@params))
-      ;; Toasts shown keep clear of where the bar is now.
+      ;; Toasts shown keep clear of where the headers are now.
       (when (and (bound-and-true-p romacs-layer--toasts) (fboundp 'romacs-layer--toast-stack))
         (romacs-layer--toast-stack)))
     (unless (equal romacs-chrome--last-dim next-dim)
@@ -329,31 +318,34 @@ follows the faces an init sets."
 
 (define-minor-mode romacs-classic-chrome
   "Draw the root frame's windows as GNU does: no gaps, corners, hairlines,
-focus edge or dimming, and `window-divider-mode' off; the status bar
-stays the mode line.  Off, the `romacs-pane-' options apply again."
+focus edge, dimming or pane headers, and `window-divider-mode' off.  Off,
+the `romacs-pane-' options and `romacs-pane-header-style' apply again."
   :global t
   :group 'romacs-chrome
   (when (and romacs-classic-chrome (bound-and-true-p window-divider-mode))
     (window-divider-mode -1))
   (romacs-chrome-apply))
 
-(defun romacs-status-bar-string (&optional _frame)
-  "The text the status bar shows, nil while it shows none."
-  (romacs--status-bar-text))
-
 (defun romacs-chrome-top (&optional frame)
   "Where a layer of FRAME (default the root frame) anchored at its top
 starts, in the native pixels child frames are placed in: below the tab
-bar and a status bar at the top, inside the internal border."
-  (let ((root (or frame (romacs-chrome--root-frame))))
-    (nth 1 (window-edges (frame-root-window root) nil nil t))))
+bar and the headers of the panes at the top, inside the internal border."
+  (let* ((root (or frame (romacs-chrome--root-frame)))
+         (top (nth 1 (window-edges (frame-root-window root) nil nil t)))
+         (header 0))
+    (dolist (window (window-list root 'never))
+      (when (= (nth 1 (window-edges window nil nil t)) top)
+        (setq header (max header (window-tab-line-height window)))))
+    (+ top header)))
 
 (defun romacs-chrome-bottom (&optional frame except)
   "Where a layer of FRAME (default the root frame) anchored at its bottom
-ends, in the native pixels child frames are placed in: the top of the
-status bar, else of the minibuffer line, else the frame's bottom inside
-its internal border; or the top of the layer hosting the minibuffer,
-unless it is EXCEPT, where that layer reaches below it."
+ends, in the native pixels child frames are placed in: the bottom of the
+root window, the top of the minibuffer line or, with no line, the frame's
+bottom inside its internal border; or the top of the layer hosting the
+minibuffer, unless it is EXCEPT, where that layer reaches below it.  That
+layer is a child frame (`romacs--minibuffer-host'), which the root
+window's edges know nothing of."
   (let* ((root (or frame (romacs-chrome--root-frame)))
          (bottom (nth 3 (window-edges (frame-root-window root) nil nil t)))
          (host (romacs--minibuffer-host)))
@@ -362,37 +354,6 @@ unless it is EXCEPT, where that layer reaches below it."
         (when (> (+ top (frame-pixel-height host)) bottom)
           (setq bottom (min bottom top)))))
     bottom))
-
-(defun romacs--mode-line-click (window string column type)
-  "Run the binding of WINDOW's mode line for a mouse event of TYPE at
-COLUMN of STRING, the text the status bar shows with the properties a
-click reads: the `local-map' or `keymap' there, else the global map's,
-under `mode-line'.  The event's position is the `mode-line' area of
-WINDOW with STRING and COLUMN as its object, as GNU's are."
-  (let* ((map (and (< column (length string))
-                   (or (get-text-property column 'local-map string)
-                       (get-text-property column 'keymap string))))
-         (key (vector 'mode-line type))
-         (command (or (and (keymapp map) (lookup-key map key))
-                      (key-binding key t)))
-         (event (list type (list window 'mode-line (cons (* column (frame-char-width)) 0)
-                                 0 (cons string column) nil (cons column 0) nil (cons 0 0)
-                                 (cons (frame-char-width) (frame-char-height))))))
-    (when (and (window-live-p window) (commandp command))
-      (setq last-input-event event
-            last-nonmenu-event event
-            last-command-event event
-            this-command command)
-      (call-interactively command nil (vector 'mode-line event))
-      (setq last-command command))))
-
-(defun romacs--status-bar-click (column type)
-  "Run the binding of the status bar's mode line for a mouse event of
-TYPE at the bar's shown character COLUMN: `romacs--mode-line-click' of
-the window whose line it is, at that column of the bar's text
-\(`romacs--status-bar-target'); past the line nothing runs."
-  (when-let* ((target (romacs--status-bar-target column)))
-    (romacs--mode-line-click (nth 0 target) (nth 1 target) (nth 2 target) type)))
 
 (defun romacs-chrome-state (&optional frame)
   "The chrome FRAME (default the root frame) shows, as a plist."
@@ -406,9 +367,7 @@ the window whose line it is, at that column of the bar's text
           :pane-dim (or (frame-parameter frame 'romacs-pane-dim) 0.0)
           :focus (and (frame-parameter frame 'romacs-pane-chrome) (face-foreground 'romacs-pane-focus frame t))
           :border (and (frame-parameter frame 'romacs-pane-chrome) (face-foreground 'romacs-pane-border frame t))
-          :status-bar (or (frame-parameter frame 'romacs-status-bar-lines) 0)
-          :status-bar-height (romacs-status-bar-height)
-          :status-bar-position (if (eq (frame-parameter frame 'romacs-status-bar-position) 'top) 'top 'bottom))))
+          :pane-header (frame-parameter frame 'romacs-pane-header))))
 
 (add-hook 'enable-theme-functions #'romacs-chrome--set-faces)
 (add-hook 'disable-theme-functions #'romacs-chrome--set-faces)

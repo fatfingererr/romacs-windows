@@ -515,15 +515,9 @@ derived by `romacs-theme-rules'."
     (orderless-match-face-1 :foreground (text accent-alt))
     (orderless-match-face-2 :foreground (text magenta))
     (orderless-match-face-3 :foreground (text cyan))
-    ;; The mode line's own faces, on its band.
-    ;; Their own specs' inheritance stays: a theme sets colours.
-    (romacs-mode-line-dim :inherit shadow :foreground (text fg-dim* bg-mode-line))
-    (romacs-mode-line-bright :inherit mode-line-buffer-id :foreground (text fg-bright bg-mode-line))
-    (romacs-mode-line-state :inherit (romacs-pane-focus bold) :foreground (text accent bg-mode-line))
-    (romacs-mode-line-error :inherit error :foreground (text error bg-mode-line))
-    (romacs-mode-line-warning :inherit warning :foreground (text warning bg-mode-line))
-    (romacs-mode-line-modified :inherit warning :foreground (text warning bg-mode-line))
-    (romacs-mode-line-ok :inherit success :foreground (text success bg-mode-line))
+    ;; The pane headers' faces are not here: romacs-pane-header.el derives
+    ;; their grounds, hairline and text from the frame's colours and the
+    ;; pane dim, so every theme's read alike, dimmed too.
     ;; Headings: Rum's weights (its Modus `headings': 1 ultrabold, 2
     ;; semibold, the rest Modus's bold), on outline and Org headings alike;
     ;; their sizes are the typography's, not a theme's.

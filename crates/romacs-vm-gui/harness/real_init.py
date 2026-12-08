@@ -118,7 +118,7 @@ def gnu_settings():
 
 
 GNU_COMPLETION_UI = GNU_COMPLETION_STYLES + '''(romacs-complete-mode -1)
-(when (fboundp 'romacs-mode-line-mode) (romacs-mode-line-mode -1))
+(when (fboundp 'romacs-pane-header-mode) (romacs-pane-header-mode -1))
 (fido-vertical-mode 1)
 '''
 

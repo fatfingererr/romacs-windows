@@ -71,14 +71,12 @@ fn wheel(x: f32, y: f32) -> Option<Action> {
 }
 
 /// Whether EVENT is a pointer's on the windows of PAINTED, the top-level
-/// frame on screen: the tab bar's and the status bar's clicks are the
-/// loop's own, and nothing is on screen before its first paint.
+/// frame on screen, their pane headers included: the tab bar's clicks are
+/// the loop's own, and nothing is on screen before its first paint.
 pub fn on_window(event: &InputEvent, painted: Option<&romacs_layout_input::FrameSnapshot>) -> bool {
     let (InputEvent::PositionedPointer(input), Some(frame)) = (event, painted) else { return false };
-    let y = input.position.y;
-    let tab_bar = frame.tab_bar.as_ref().is_some_and(|bar| y < bar.height as f32);
-    let status_bar = frame.status_bar.as_ref().is_some_and(|bar| (bar.y as f32..(bar.y + bar.height) as f32).contains(&y));
-    input.position.target_frame_id == INITIAL_FRAME && !tab_bar && !status_bar
+    let tab_bar = frame.tab_bar.as_ref().is_some_and(|bar| input.position.y < bar.height as f32);
+    input.position.target_frame_id == INITIAL_FRAME && !tab_bar
 }
 
 /// Whether EVENT is a pointer's a read takes: one on the windows, and a

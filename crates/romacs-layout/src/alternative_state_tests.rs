@@ -12,7 +12,7 @@ fn alternative_snapshot_skipped_round_trip_reaches_retained_resolver() {
         background_alpha: 1.0,
         width: 400,
         height: 300,
-        children: vec![], tab_bar: None, chrome: Default::default(), status_bar: None, windows: vec![PlacedWindowSnapshot {
+        children: vec![], tab_bar: None, chrome: Default::default(), pane_headers: None, windows: vec![PlacedWindowSnapshot {
             buffer_id: None,
             x: 0,
             y: 0,

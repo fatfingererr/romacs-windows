@@ -173,7 +173,7 @@ fn menus_share_one_look_and_motion() {
         keys(&mut vm, &engine, &[3, 'k' as i64]);
         // Shown, its kind, its page and whether there are more, and whether
         // its card lies inside the frame's text area, below the top chrome
-        // and above the status bar.
+        // and above the minibuffer line.
         let popup = "(let* ((buf (keymap-popup--popup-buffer)) (f (and buf (romacs-layer--frame-of buf))))
             (list (and f (frame-visible-p f) t) (and f (frame-parameter f 'romacs-popup-kind))
                   (and buf (keymap-popup--session-get buf :page))
@@ -273,8 +273,8 @@ fn menus_share_one_look_and_motion() {
                 (romacs-popup--hints-hide))))"));
         report.push(printed(&mut vm, "(let ((map (define-keymap \"o\" #'other-window \"O\" #'ignore)) r)
             (let ((romacs-popup-hints-mode nil)) (romacs-popup-repeat-echo map)
-              (push (and romacs-mode-line-repeat (string-match-p \"o O\" romacs-mode-line-repeat) \"\") r))
-            (romacs-popup-repeat-echo nil) (romacs-popup-repeat-echo map) (push romacs-mode-line-repeat r)
+              (push (and romacs-pane-header-repeat (string-match-p \"o O\" romacs-pane-header-repeat) \"\") r))
+            (romacs-popup-repeat-echo nil) (romacs-popup-repeat-echo map) (push romacs-pane-header-repeat r)
             (nreverse r))"));
         // A range binds what the first map in the traversal binds it to:
         // a child's range over its parent's key, overlapping inherited
@@ -379,7 +379,7 @@ fn menus_share_one_look_and_motion() {
         "(hints t \"<left> indent-rigidly-left   <right> indent-rigidly-right\" t t nil t)",
         "(nil)",
         "(t t t 2 1)",
-        // The status bar's repeat segment: the keys without hints, nothing with them.
+        // The pane header's repeat segment: the keys without hints, nothing with them.
         "(\"\" nil)",
         "(((\"a..e\" . \"backward-char\") (\"f..h\" . \"ignore\")) ((\"d\" . \"forward-char\") (\"<f1>/<f2>\" . \"ignore\") (\"b\" . \"backward-char\") (\"a/c\" . \"undo\")))",
         "(t (nil nil nil nil) t t nil t (t nil) (t t t) (nil nil))",

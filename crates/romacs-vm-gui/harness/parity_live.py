@@ -47,7 +47,7 @@ GNU_COMPLETION = ("(setq completion-styles '(basic partial-completion emacs22)\n
                   ";; GNU sees romacs-complete-mode through the bundled autoloads, but\n"
                   ";; only Romacs can host a minibuffer in a layer.\n"
                   "(when (fboundp 'romacs--host-minibuffer) (romacs-complete-mode -1) (fido-vertical-mode 1))\n"
-                  "(when (fboundp 'romacs-mode-line-mode) (romacs-mode-line-mode -1))\n"
+                  "(when (fboundp 'romacs-pane-header-mode) (romacs-pane-header-mode -1))\n"
                   + ROMACS_DEFAULTS_OFF)
 RC_XML = '''<?xml version="1.0"?>
 <labwc_config><core><gap>0</gap></core>

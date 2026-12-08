@@ -24,7 +24,7 @@ fn window(id: u64, text: &str, fringes: u32) -> WindowSnapshot {
 fn root(width: u32, windows: Vec<PlacedWindowSnapshot>, children: Vec<ChildFrameSnapshot>) -> FrameSnapshot {
     FrameSnapshot {
         font_selection: FontSelectionState::default(), font_alternatives: FontAlternativeState::default(), fontsets: std::sync::Arc::default(), no_font: NoFont::default(),
-        width, height: 60, windows, background_alpha: 1.0, children, tab_bar: None, chrome: FrameChrome::default(), status_bar: None,
+        width, height: 60, windows, background_alpha: 1.0, children, tab_bar: None, chrome: FrameChrome::default(), pane_headers: None,
     }
 }
 

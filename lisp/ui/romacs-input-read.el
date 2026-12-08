@@ -16,6 +16,7 @@
 (require 'romacs-layer)
 (require 'romacs-popup)
 (require 'romacs-input-core)
+(require 'romacs-pane-header)
 
 (cl-defstruct (romacs-input--read (:constructor romacs-input--read-create))
   "Active state for one synchronous `romacs-input-read-string' invocation."
@@ -398,8 +399,8 @@ Separate command from `romacs-input-cancel' so key hints show `ESC cancel'."
           (unless frame (user-error "Cannot show floating input"))
           (select-frame-set-input-focus frame)
           (select-window (frame-root-window frame))
-          (let ((romacs-status-bar-ignore-recursive-depth
-                 (1+ romacs-status-bar-ignore-recursive-depth)))
+          (let ((romacs-pane-header-ignore-recursive-depth
+                 (1+ romacs-pane-header-ignore-recursive-depth)))
             (recursive-edit))
           (unless (romacs-input--read-submitted state)
             (signal 'quit nil))

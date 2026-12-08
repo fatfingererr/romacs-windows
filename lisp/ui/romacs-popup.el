@@ -626,17 +626,17 @@ map whose hints show."
   (and romacs-popup--hints-shown
        (equal (gethash romacs-popup--hints-shown romacs-popup--hint-maps) (substring-no-properties text))))
 
-(defvar romacs-mode-line-repeat)
-(declare-function romacs-mode-line-repeat-text "romacs-mode-line" (map))
+(defvar romacs-pane-header-repeat)
+(declare-function romacs-pane-header-repeat-text "romacs-pane-header" (map))
 
 (defun romacs-popup-repeat-echo (map)
   "`repeat-echo-function': the repeat map MAP's keys show once, as hints
-while `romacs-popup-hints-mode' is on, else in the status bar's repeat
+while `romacs-popup-hints-mode' is on, else in the pane header's repeat
 segment; MAP nil, the repeat over, clears that."
-  (let ((text (and map (not (bound-and-true-p romacs-popup-hints-mode)) (fboundp 'romacs-mode-line-repeat-text)
-                   (romacs-mode-line-repeat-text map))))
-    (unless (equal text (bound-and-true-p romacs-mode-line-repeat))
-      (setq romacs-mode-line-repeat text)
+  (let ((text (and map (not (bound-and-true-p romacs-popup-hints-mode)) (fboundp 'romacs-pane-header-repeat-text)
+                   (romacs-pane-header-repeat-text map))))
+    (unless (equal text (bound-and-true-p romacs-pane-header-repeat))
+      (setq romacs-pane-header-repeat text)
       (force-mode-line-update t))))
 
 (defvar repeat-mode)
@@ -1104,7 +1104,7 @@ in WINDOW nor a shown minibuffer layer; bottom right when all are."
 (defun romacs-popup--card-layout (prefix)
   "PREFIX's card: (PAGES WINDOW BOUNDS), or nil when no card fits: the
 selected pane's bounds, at most half its lines and 70% of its columns,
-else the frame's above the status bar."
+else the frame's above the minibuffer line."
   (let* ((root (romacs-layer--root-frame))
          (window (romacs-layer--toast-window))
          (cw (frame-char-width root)) (ch (frame-char-height root))

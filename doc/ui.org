@@ -44,7 +44,7 @@ uniform introspection (=romacs-layers=, =romacs-floater-info=):
 
 | Kind    | Role                                             | Placement                     | Radius / Pad | Focus                                |
 |---------+--------------------------------------------------+-------------------------------+--------------+--------------------------------------|
-| =panel=   | Modal key menu (=keymap-popup=, =which-key= pages)   | Centred above status bar      | 8 / 10 px    | No (caller's active keymap)          |
+| =panel=   | Modal key menu (=keymap-popup=, =which-key= pages)   | Centred above the minibuffer  | 8 / 10 px    | No (caller's active keymap)          |
 | =palette= | Centred prompt or picker (=romacs-complete=, ask)  | Centred or explicit pixel top | 8 / 10 px    | No (minibuffer or =take-keys=)         |
 | =cursor=  | Short inline chip after point (=romacs-eval-chip=) | =(at WINDOW POS)=               | 6 / 4 px     | No                                   |
 | =hints=   | Transient-map keys or search matches             | =(window-bottom WINDOW)=        | 6 / 4 px     | No                                   |
@@ -54,8 +54,8 @@ uniform introspection (=romacs-layers=, =romacs-floater-info=):
 | =input=   | Window-anchored text prompt or composer (+ pill) | =(window-bottom-center WINDOW)= | 10 / 10 (8)  | Yes when open; no when collapsed pill |
 
 Frame-level chrome sits outside the 7+1 table: pane gaps, rounded corners,
-focus edge, and inactive dimming (=lisp/ui/romacs-chrome.el=), the single
-shared status bar (=lisp/ui/romacs-mode-line.el=), and top-right message toasts
+focus edge, and inactive dimming (=lisp/ui/romacs-chrome.el=), each pane's
+header (=lisp/ui/romacs-pane-header.el=), and top-right message toasts
 (=romacs-layer-toast=).
 
 ** Workspace window, focus and hiding

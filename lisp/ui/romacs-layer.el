@@ -199,15 +199,15 @@ one layer: the one it had over another top-level frame goes."
         (cons (max columns 1) (max lines 1))))))
 
 (defalias 'romacs-layer--bottom #'romacs-chrome-bottom
-  "Where a `bottom' layer of ROOT ends: above the status bar and the
-minibuffer line, or the layer hosting the minibuffer window.")
+  "Where a `bottom' layer of ROOT ends: above the minibuffer line, or the
+layer hosting the minibuffer window.")
 
 (defconst romacs-layer-margin 12
   "Pixels a floating layer keeps from the frame's edges and chrome.")
 
 (defun romacs-layer-float-gap (root)
-  "Pixels a `float' layer of ROOT keeps above the status bar: a line, and
-at least `romacs-layer-margin', so its glow clears the bar."
+  "Pixels a `float' layer of ROOT keeps above where it ends: a line, and
+at least `romacs-layer-margin', so its glow clears the minibuffer line."
   (max romacs-layer-margin (frame-char-height root)))
 
 (defun romacs-layer--clamp (left top width height border &optional root)
@@ -384,7 +384,7 @@ outer position in its parent, and text size in columns and lines."
 
 ;; Messages as toasts: a stack from the top-right corner of the selected
 ;; window's text (or the frame's, `romacs-layer-toast-position'), which
-;; covers no status bar and no minibuffer.  The echo area's semantics are
+;; covers no pane header and no minibuffer.  The echo area's semantics are
 ;; GNU's (`message', `current-message', *Messages*); only where a message
 ;; shows is ours (ledger/divergences VM2-ECHO-LAYER).
 

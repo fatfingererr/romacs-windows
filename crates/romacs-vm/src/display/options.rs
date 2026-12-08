@@ -433,7 +433,7 @@ impl Vm {
             font_selection: self.display_state.font_selection_order,
             font_alternatives: self.display_state.font_alternatives.clone(),
             fontsets: self.fontset_state(), width, height, background_alpha: 1.0,
-            children: vec![], tab_bar: None, chrome: Default::default(), status_bar: None,
+            children: vec![], tab_bar: None, chrome: Default::default(), pane_headers: None,
             windows: vec![romacs_layout_input::PlacedWindowSnapshot { buffer_id: None, x: 0, y: 0, snapshot }],
             no_font: self.no_font_display(),
         };
@@ -577,13 +577,14 @@ impl Vm {
     /// WINDOW's text width less its margins, fringes and right divider,
     /// and its height less its bottom divider, as a frame's snapshot gives
     /// them (`snapshot_leaves').
-    pub(crate) fn window_text_width(&self, window: Value) -> Result<u32> {
+    pub(crate) fn window_text_width(&mut self, window: Value) -> Result<u32> {
         Ok(self.window_body_size(window)?.0)
     }
-    pub(crate) fn window_body_size(&self, window: Value) -> Result<(u32, u32)> {
+    pub(crate) fn window_body_size(&mut self, window: Value) -> Result<(u32, u32)> {
         let [left, right] = self.window_text_insets(window)?;
         let [_, below] = self.window_dividers(window)?;
+        let tab = self.window_tab_line_height(window)?;
         let w = self.window(window)?;
-        Ok((w.width.saturating_sub(left + right), w.height.saturating_sub(below)))
+        Ok((w.width.saturating_sub(left + right), w.height.saturating_sub(below + tab)))
     }
 }

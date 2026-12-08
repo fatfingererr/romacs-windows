@@ -142,7 +142,7 @@ impl Glyphless {
     /// with its baseline ASCENT below Y, over the background of FACE: the
     /// background, the box in the face's foreground, and inside it the
     /// box's text in the digit face on that background. In a band whose
-    /// clicks find characters by their glyphs (the tab and status bars,
+    /// clicks find characters by their glyphs (the tab bar and the pane headers,
     /// ONE_GLYPH), the box is empty and a blank character glyph inside it
     /// stands for CH. The background, TRAIL wider for the side of a box
     /// run it ends, is the glyph's cell in that run: its index is returned.

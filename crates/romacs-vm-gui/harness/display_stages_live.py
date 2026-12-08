@@ -32,7 +32,7 @@ anything, so a step's figures are differences of two readings:
                         compared, and laid out and submitted if it changed)
   display_conses        conses made inside redisplay
   windows_rebuilt       windows redisplay built in full
-  band_expansions       mode lines, header lines and status bars expanded
+  band_expansions       mode lines, header lines and pane headers expanded
   layouts               layouts asked of the layout host besides a paint's
                         own: redisplay's, and any the step's own Lisp asked
   frames_submitted      frames sent to the renderer

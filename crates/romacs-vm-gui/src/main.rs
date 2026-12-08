@@ -287,7 +287,7 @@ mod lent_tests {
         crate::startup::initialize(&mut vm).unwrap();
         let host = std::rc::Rc::new(std::cell::RefCell::new(prompt::Shared::default()));
         host.borrow_mut().presentation = 3;
-        let shown = Shown { frame: frame(&mut vm, false, 1200, 800).unwrap(), ends: vec![], presentation: 3, tab_bar: vec![], status_bar: Default::default() };
+        let shown = Shown { frame: frame(&mut vm, false, 1200, 800).unwrap(), ends: vec![], presentation: 3, tab_bar: vec![] };
         let mut live = presentation::Presentation::new();
         let (mut width, mut height) = (10, 20);
         let lent = Lent { live: &mut live, width: &mut width, height: &mut height };
@@ -439,7 +439,7 @@ mod frame_tests {
         let mut vm = romacs_vm::Vm::new();
         vm.set_frame_geometry(1200, 800, 20, 10).unwrap();
         crate::startup::initialize(&mut vm).unwrap();
-        let shown = super::Shown { frame: super::frame(&mut vm, false, 1200, 800).unwrap(), ends: vec![], presentation: 4, tab_bar: vec![], status_bar: Default::default() };
+        let shown = super::Shown { frame: super::frame(&mut vm, false, 1200, 800).unwrap(), ends: vec![], presentation: 4, tab_bar: vec![] };
         let same = super::frame(&mut vm, false, 1200, 800).unwrap();
         assert!(super::changed_frame(&mut vm, &shown, same, 4, false).unwrap().is_none(), "an unchanged frame still on screen repaints");
         let same = super::frame(&mut vm, false, 1200, 800).unwrap();
@@ -458,7 +458,7 @@ mod frame_tests {
         let mut painted = super::frame(&mut vm, false, 1200, 800).unwrap();
         std::rc::Rc::make_mut(&mut painted.snapshot).tab_bar = Some(romacs_layout_input::TabBarSnapshot { height: 20, face: Default::default(), faces: vec![],
             text: romacs_layout_input::TextSlice { extends: vec![], utf8: "ab".into(), face_runs: vec![], raw: vec![] } });
-        let shown = super::Shown { frame: painted, ends: vec![], presentation: 1, tab_bar: vec![(0.0, 10.0), (10.0, 12.0)], status_bar: Default::default() };
+        let shown = super::Shown { frame: painted, ends: vec![], presentation: 1, tab_bar: vec![(0.0, 10.0), (10.0, 12.0)] };
         let click = |x, y, button, pressed| super::tab_bar_click(&shown, &InputEvent::PositionedPointer(PositionedPointerInput {
             position: PointerPosition { x, y, target_frame_id: 1 }, target: PointerTarget::Unpresented,
             action: PointerAction::Button { button, pressed, modifiers: 0 } }));
@@ -466,32 +466,6 @@ mod frame_tests {
         assert_eq!(click(3.0, 5.0, 2, false).as_deref(), Some("(romacs--tab-bar-click 0 'mouse-2)"));
         assert_eq!(click(500.0, 5.0, 1, false).as_deref(), Some("(romacs--tab-bar-click 2 'mouse-1)"));
         assert_eq!(click(15.0, 25.0, 1, true), None, "below the tab bar");
-    }
-
-    /// A button over a painted status-bar character runs the shown mode
-    /// line's binding with its index; between or past them, and above the
-    /// band, it is no click.
-    #[test]
-    fn a_click_over_the_status_bar_names_its_character() {
-        use romacs_display_runtime::thread_comm::{InputEvent, PointerAction, PointerPosition, PointerTarget, PositionedPointerInput};
-        let mut vm = romacs_vm::Vm::new();
-        vm.set_frame_geometry(1200, 800, 20, 10).unwrap();
-        crate::startup::initialize(&mut vm).unwrap();
-        let mut painted = super::frame(&mut vm, false, 1200, 800).unwrap();
-        std::rc::Rc::make_mut(&mut painted.snapshot).status_bar = Some(romacs_layout_input::StatusBarSnapshot { x: 6, y: 760, width: 1188, height: 20,
-            text: romacs_layout_input::TextSlice { extends: vec![], utf8: "ab".into(), face_runs: vec![], raw: vec![] },
-            face: Default::default(), faces: vec![], window: 1, focused: true, marks: Default::default() });
-        let shown = super::Shown { frame: painted, ends: vec![], presentation: 1, tab_bar: vec![],
-                                   status_bar: (vec![Some((6.0, 10.0)), Some((16.0, 10.0)), Some((26.0, 100.0)), Some((126.0, 10.0)), None], vec![2]) };
-        let click = |x, y, button, pressed| super::status_bar_click(&shown, &InputEvent::PositionedPointer(PositionedPointerInput {
-            position: PointerPosition { x, y, target_frame_id: 1 }, target: PointerTarget::Unpresented,
-            action: PointerAction::Button { button, pressed, modifiers: 0 } }));
-        assert_eq!(click(17.0, 765.0, 1, false).as_deref(), Some("(romacs--status-bar-click 1 'mouse-1)"));
-        assert_eq!(click(6.0, 779.0, 3, true).as_deref(), Some("nil"), "a press is consumed and runs nothing");
-        assert_eq!(click(500.0, 765.0, 1, false), None, "past the text");
-        assert_eq!(click(60.0, 765.0, 1, false), None, "the marker's room");
-        assert_eq!(click(130.0, 765.0, 1, false).as_deref(), Some("(romacs--status-bar-click 3 'mouse-1)"));
-        assert_eq!(click(17.0, 759.0, 1, false), None, "above the band");
     }
 
     /// The stock theme's own faces reach a launch without Custom, the bare
@@ -505,7 +479,7 @@ mod frame_tests {
             vm.eval_source(&format!("(internal-get-lisp-face-attribute '{face} {key})")).unwrap().display().unwrap()
         };
         assert_eq!(attribute(&mut vm, "mode-line-active", ":overline"), "\"#2e2922\"");
-        assert_eq!(attribute(&mut vm, "romacs-mode-line-pill", ":background"), "\"#50269a\"");
+        assert_eq!(attribute(&mut vm, "romacs-pane-header-strip", ":background"), "\"#1b1814\"");
         assert_eq!(attribute(&mut vm, "font-lock-variable-use-face", ":foreground"), "\"#d4c5a0\"");
     }
 
@@ -535,24 +509,24 @@ mod frame_tests {
         assert!(!super::frames_alike(&before.snapshot, &after.snapshot));
     }
 
-    /// A frame differing only in its status bar (the global mode line) or
-    /// its tab bar paints differently: a bar's text or face alone repaints.
+    /// A frame differing only in a pane header or its tab bar paints
+    /// differently: a band's text alone repaints.
     #[test]
     fn a_frame_band_alone_repaints() {
-        use romacs_layout_input::{StatusBarSnapshot, TabBarSnapshot, TextSlice};
+        use romacs_layout_input::{PaneHeaderSnapshot, PaneHeaders, TabBarSnapshot, TextSlice};
         let mut vm = romacs_vm::Vm::new();
         vm.set_frame_geometry(1200, 800, 20, 10).unwrap();
         crate::startup::initialize(&mut vm).unwrap();
         let painted = super::frame(&mut vm, false, 1200, 800).unwrap();
         let text = |utf8: &str| TextSlice { extends: vec![], utf8: utf8.into(), face_runs: vec![], raw: vec![] };
-        let bar = |utf8: &str| Some(StatusBarSnapshot { x: 0, y: 760, width: 1200, height: 20, text: text(utf8),
-            face: Default::default(), faces: vec![], window: 1, focused: true, marks: Default::default() });
+        let bar = |utf8: &str| Some(PaneHeaders { faces: vec![], headers: vec![PaneHeaderSnapshot { window: 1, x: 0, y: 0, width: 1200, height: 20,
+            text: text(utf8), face: Default::default(), marks: Default::default(), shape: romacs_layout_input::HeaderShape::Pill, rule: None, accent: None }] });
         let tabs = |utf8: &str| Some(TabBarSnapshot { height: 20, text: text(utf8), face: Default::default(), faces: vec![] });
         let mut base = (*painted.snapshot).clone();
-        (base.status_bar, base.tab_bar) = (bar(" main.rs  L1"), tabs("*scratch*"));
+        (base.pane_headers, base.tab_bar) = (bar(" main.rs  L1"), tabs("*scratch*"));
         let changes: [fn(&mut romacs_layout_input::FrameSnapshot); 4] = [
-            |f| f.status_bar.as_mut().unwrap().text.utf8 = " main.rs  L2".into(),
-            |f| f.status_bar = None,
+            |f| f.pane_headers.as_mut().unwrap().headers[0].text.utf8 = " main.rs  L2".into(),
+            |f| f.pane_headers = None,
             |f| f.tab_bar.as_mut().unwrap().text.utf8 = "*Messages*".into(),
             |f| f.tab_bar = None,
         ];
@@ -578,7 +552,7 @@ mod frame_tests {
         vm.display_apply_layout(&ends).unwrap();
         let end = vm.eval_source("(window-end)").unwrap().display().unwrap();
         assert_ne!(end, vm.eval_source("(point-max)").unwrap().display().unwrap(), "the window shows part of the buffer");
-        let shown = super::Shown { frame: painted, ends, presentation: 1, tab_bar: vec![], status_bar: Default::default() };
+        let shown = super::Shown { frame: painted, ends, presentation: 1, tab_bar: vec![] };
         vm.eval_source("(romacs-select-buffer (current-buffer))").unwrap();
         let next = super::frame(&mut vm, false, 1200, 800).unwrap();
         assert!(super::changed_frame(&mut vm, &shown, next, 1, false).unwrap().is_none(), "the frame did not change");
@@ -616,8 +590,8 @@ pub(crate) fn frames_alike(a: &romacs_layout_input::FrameSnapshot, b: &romacs_la
         && a.font_alternatives == b.font_alternatives && a.fontsets == b.fontsets && (a.width, a.height, a.background_alpha) == (b.width, b.height, b.background_alpha)
         && a.no_font == b.no_font
         && a.chrome == b.chrome
-        // The frame's own bands: the global mode line and the tab bar.
-        && a.status_bar == b.status_bar && a.tab_bar == b.tab_bar
+        // The frame's own bands: the pane headers and the tab bar.
+        && a.pane_headers == b.pane_headers && a.tab_bar == b.tab_bar
         && windows_alike(&a.windows, &b.windows)
         && a.children.len() == b.children.len()
         && a.children.iter().zip(&b.children).all(|(a, b)| (a.id, a.x, a.y, a.width, a.height, a.border, a.border_color, a.background, a.background_alpha, a.radius)
@@ -637,9 +611,6 @@ struct Shown {
     presentation: u64,
     /// The painted tab bar's characters: each one's left edge and width.
     tab_bar: Vec<(f32, f32)>,
-    /// The painted status bar's characters, each one's left edge and width
-    /// or None where clipped, and its markers' indices.
-    status_bar: (Vec<Option<(f32, f32)>>, Vec<usize>),
 }
 
 /// The frame to paint after a batch, or None when the paint on screen still
@@ -765,7 +736,7 @@ fn snapshot(vm: &mut Vm, g1: bool, width: u32, height: u32) -> Result<romacs_lay
         Ok(romacs_layout_input::FrameSnapshot { font_selection: vm.font_selection_state(),
             font_alternatives: vm.font_alternative_state()?, fontsets: vm.fontset_state(), no_font: Default::default(),
             width: 400, height: 300,
-            background_alpha: 1.0, children: vec![], tab_bar: None, chrome: Default::default(), status_bar: None, windows: vec![romacs_layout_input::PlacedWindowSnapshot {
+            background_alpha: 1.0, children: vec![], tab_bar: None, chrome: Default::default(), pane_headers: None, windows: vec![romacs_layout_input::PlacedWindowSnapshot {
                 buffer_id: None,
                 x: 0, y: 0, snapshot: vm.display_snapshot(400, 300)?,
             }],
@@ -1445,7 +1416,6 @@ fn paint(
     }).collect();
     let diagnostics_prepare_ns = diagnostic_start.elapsed().as_nanos();
     let tab_bar = romacs_layout::tab_bar_extents(&frame);
-    let status_bar = shown.snapshot.status_bar.as_ref().map(|bar| romacs_layout::status_bar_extents(&frame, bar)).unwrap_or_default();
     let submit_start = Instant::now();
     images.borrow_mut().publish(sender, std::iter::once(&frame).chain(&children))?;
     vm.typing_submitted(&submit_scene_receipt(sender, (vm.typing_picture(snapshot).as_ref(), vm.typing_awaits_frame()), &ends, (frame, children), &shown.animations, presentation)?);
@@ -1493,7 +1463,7 @@ fn paint(
             diagnostic_ns: diagnostics_prepare_ns + diagnostics_write_ns + mode_line_start.unwrap().elapsed().as_nanos(),
             submit_ns, layout_apply_ns });
     }
-    Ok(record_painted(&mut host.borrow_mut(), Shown { frame: shown, ends, presentation, tab_bar, status_bar }))
+    Ok(record_painted(&mut host.borrow_mut(), Shown { frame: shown, ends, presentation, tab_bar }))
 }
 
 /// SHOWN, which the loop just painted, recorded as what a prompt's
@@ -1532,27 +1502,6 @@ fn tab_bar_click(shown: &Shown, event: &InputEvent) -> Option<String> {
     let column = shown.tab_bar.iter().position(|&(x, width)| position.x >= x && position.x < x + width).unwrap_or(shown.tab_bar.len());
     let kind = if *pressed { "down-mouse" } else { "mouse" };
     Some(format!("(romacs--tab-bar-click {column} '{kind}-{button})"))
-}
-
-/// A mouse button event over the root frame's status bar as the Lisp that
-/// runs the binding of the mode line it shows (`romacs--status-bar-click'):
-/// the index of the painted character under the pointer. Between or past
-/// the characters, and on a marker's room, it is no click.
-fn status_bar_click(shown: &Shown, event: &InputEvent) -> Option<String> {
-    let InputEvent::PositionedPointer(romacs_display_runtime::thread_comm::PositionedPointerInput {
-        position, action: romacs_display_runtime::thread_comm::PointerAction::Button { button, pressed, .. }, ..
-    }) = event else { return None };
-    let bar = shown.frame.snapshot.status_bar.as_ref()?;
-    let (top, bottom) = (bar.y as f32, (bar.y + bar.height) as f32);
-    if position.target_frame_id != 1 || position.y < top || position.y >= bottom || !(1..=3).contains(button) { return None; }
-    let (extents, markers) = &shown.status_bar;
-    let column = extents.iter().position(|e| e.is_some_and(|(x, width)| position.x >= x && position.x < x + width))?;
-    if markers.contains(&column) { return None; }
-    // A press is the bar's and runs nothing: its release is the click, so
-    // `[mode-line down-mouse-1] mouse-drag-mode-line' never starts a drag of
-    // an edge the bar does not have (VM2-STATUS-BAR).
-    if *pressed { return Some("nil".into()); }
-    Some(format!("(romacs--status-bar-click {column} 'mouse-{button})"))
 }
 
 /// Lay out and submit a frame for a prompt waiting inside a command
@@ -1945,7 +1894,7 @@ fn evaluate(
     // The session's first paint takes the window from the launch screen.
     host.borrow_mut().end_loading();
     let mut previous = if serve.is_some() && !host.borrow().window_shown() {
-        Shown { frame: initial, ends: Vec::new(), presentation: last_presentation(), tab_bar: Vec::new(), status_bar: Default::default() }
+        Shown { frame: initial, ends: Vec::new(), presentation: last_presentation(), tab_bar: Vec::new() }
     } else {
         paint(&mut engine.borrow_mut(), &mut vm, sender, &images, last_presentation(), force_gc, floor, initial, &host,
               if live { Wait::Bounded } else { Wait::Rendered }, &mut paint_timings)?
@@ -2053,10 +2002,10 @@ fn evaluate(
                     }
                     continue;
                 }
-                // A click on the tab bar or the status bar runs its binding
-                // there and then; a window's press ends in its release.
+                // A click on the tab bar runs its binding there and then; a
+                // window's press, a pane header's among them, ends in its release.
                 let held = host.borrow().pressed && native::releases(&event);
-                if live && !held && let Some(click) = tab_bar_click(&previous, &event).or_else(|| status_bar_click(&previous, &event)) {
+                if live && !held && let Some(click) = tab_bar_click(&previous, &event) {
                     if let Err(error) = vm.eval_source(&click) { echo::show(&mut vm, &error)?; }
                     live_presentation.changed();
                     continue;

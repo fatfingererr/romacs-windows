@@ -193,13 +193,13 @@ impl Vm {
         self.prepare_redisplay()?;
         let font_alternatives = self.font_alternative_state()?;
         let mut windows = self.frame_window_snapshots(frame, width, height)?;
-        // The bar is laid out around once more when its row's height changed.
-        let mut status_bar = self.status_bar_snapshot(frame)?;
-        if self.refit_status_bar(self.frame_of_id(frame)?, status_bar.as_ref())? {
+        // The windows are laid out once more when the pane headers' row
+        // took another height than the last.
+        let mut pane_headers = self.pane_headers_snapshot(frame, &windows)?;
+        if self.refit_pane_headers(self.frame_of_id(frame)?, pane_headers.as_ref())? {
             windows = self.frame_window_snapshots(frame, width, height)?;
-            status_bar = self.status_bar_snapshot(frame)?;
+            pane_headers = self.pane_headers_snapshot(frame, &windows)?;
         }
-        let status_bar = self.status_bar_shown(self.frame_of_id(frame)?, status_bar);
         let mut echo_plate = None;
         let children = self.child_frame_snapshots(frame, &mut echo_plate);
         // Child windows measured with their own sizes; the frame's stand.
@@ -212,7 +212,7 @@ impl Vm {
         chrome.busy_caption = Some(caption);
         chrome.busy_plate = echo_plate.or(Some((glass, chrome.style.layer_radius)));
         let no_font = self.no_font_display();
-        Ok(romacs_layout_input::FrameSnapshot { font_selection: self.display_state.font_selection_order, font_alternatives, fontsets: self.fontset_state(), width, height, windows, background_alpha, children: children?, tab_bar, chrome, status_bar, no_font })
+        Ok(romacs_layout_input::FrameSnapshot { font_selection: self.display_state.font_selection_order, font_alternatives, fontsets: self.fontset_state(), width, height, windows, background_alpha, children: children?, tab_bar, chrome, pane_headers, no_font })
     }
     /// The Lisp a redisplay runs before it reads the windows, in
     /// redisplay_internal's order: prepare_menu_bars, then the window
@@ -230,10 +230,10 @@ impl Vm {
     /// `romacs-pane-dim' and `romacs-pane-chrome' parameters
     /// (lisp/ui/romacs-chrome.el) and the `romacs-pane-focus' and
     /// `romacs-pane-border' faces' foregrounds: the window with the focus edge
-    /// is the one the status bar shows (`status_bar_owner'), whether or
-    /// not the frame shows one (VM2-PANE-CHROME), while the frame's panes
-    /// hold the input focus (`panes_focused'); otherwise none has it (0, no
-    /// window's id), and the focus colour stays for the bar and the logo.
+    /// is the active pane's (`active_pane_window'), whether or not the frame
+    /// shows pane headers (VM2-PANE-CHROME), while the frame's panes hold
+    /// the input focus (`panes_focused'); otherwise none has it (0, no
+    /// window's id), and the focus colour stays for the headers and the logo.
     pub(crate) fn pane_chrome(&mut self, frame: Value) -> Result<romacs_layout_input::FrameChrome> {
         let radius = self.frame_parameter_of(frame, "romacs-pane-radius")?
             .and_then(|v| v.integer_value()).and_then(|r| u32::try_from(r).ok()).unwrap_or(0);
@@ -259,9 +259,9 @@ impl Vm {
     /// The window of top-level frame FRAME holding the input focus, None when
     /// the focus is elsewhere: in another frame, a child frame (an agent
     /// composer) or the minibuffer a child frame hosts. A passive layer (a
-    /// toast) leaves it on the status bar's window.
-    fn panes_focused(&mut self, frame: Value) -> Result<Option<Value>> {
-        let (owner, focused) = self.status_bar_owner(frame)?;
+    /// toast) leaves it on the active pane's window.
+    pub(super) fn panes_focused(&mut self, frame: Value) -> Result<Option<Value>> {
+        let (owner, focused) = self.active_pane_window(frame)?;
         let selected = self.selected_window_value()?;
         let hosted = self.window(selected)?.mini && self.minibuffer_host(frame).is_some_and(|host| self.frame_shown(host));
         Ok((focused && !hosted).then_some(owner))

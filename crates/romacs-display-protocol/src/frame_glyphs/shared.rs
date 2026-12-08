@@ -4,8 +4,8 @@
 //! engine keeps the frame it sends to the renderer, for a blink or a moved
 //! cursor; neither copy pays for the thousands of glyphs it shares.
 //!
-//! The glyphs are the windows' and then the bars' (the tab and status
-//! bars), each in its own share: a moved cursor paints the bars again and
+//! The glyphs are the windows' and then the bars' (the tab bar and the
+//! pane headers), each in its own share: a moved cursor paints the bars again and
 //! leaves the windows' glyphs shared. Read, they are one sequence.
 use super::FrameGlyph;
 use std::sync::Arc;
@@ -15,7 +15,7 @@ pub type Iter<'a> = std::iter::Chain<std::slice::Iter<'a, FrameGlyph>, std::slic
 /// Some glyphs in order (`Glyphs::range`).
 pub type Range<'a> = std::iter::Take<std::iter::Skip<Iter<'a>>>;
 
-/// Room for a tab bar's and a status bar's glyphs, so painting them
+/// Room for a tab bar's and a few pane headers' glyphs, so painting them
 /// grows no vector.
 const BARS_ROOM: usize = 512;
 

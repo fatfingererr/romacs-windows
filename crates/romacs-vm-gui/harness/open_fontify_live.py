@@ -469,7 +469,7 @@ ZED_SETTINGS = {
 
 
 # Rows cut from the top and bottom of the output: what is not the text
-# area (Zed's title and tab bars and status bar; Romacs's status bar and
+# area (Zed's title and tab bars and status bar; Romacs's pane header and
 # echo area).
 ZED_AREA = (112, 34)
 ROMACS_AREA = (0, 40)

@@ -155,31 +155,35 @@ fn propertized_strings_expand_as_their_text() {
 #[path = "support/gui_probe.rs"]
 mod gui_probe;
 
-/// Romacs's Rust status bar (V21R) runs zero `:eval' forms per redisplay over
-/// a file buffer, with `vc-mode', with an active region, and in `flymake-mode'
+/// Lisp files a session with Romacs's pane headers loads, in order.
+const PANE_HEADER_LISP: [&str; 5] = ["lisp/ui/romacs-layer.el", "lisp/ui/romacs-chrome.el", "lisp/ui/romacs-icons.el",
+                                     "lisp/ui/romacs-theme.el", "lisp/ui/romacs-pane-header.el"];
+
+/// Romacs's pane header runs zero `:eval' forms per redisplay over a file
+/// buffer, with `vc-mode', with an active region, and in `flymake-mode'
 /// with three diagnostics.
 #[test]
-fn romacs_mode_line_enters_the_evaluator_only_where_due() {
+fn romacs_pane_header_enters_the_evaluator_only_where_due() {
     let mut vm = gui_probe::gnu_session();
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    for file in ["lisp/ui/romacs-layer.el", "lisp/ui/romacs-chrome.el", "lisp/ui/romacs-icons.el", "lisp/ui/romacs-mode-line.el"] {
+    for file in PANE_HEADER_LISP {
         vm.load_file(&root.join(file)).unwrap();
     }
     let eval = |vm: &mut Vm, form: &str| vm.eval_source(form).unwrap_or_else(|e| panic!("{form}: {e}")).display().unwrap();
-    let dir = std::env::temp_dir().join(format!("romacs-mode-line-evals-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("romacs-pane-header-evals-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("a.el");
     std::fs::write(&file, ";;; a.el -*- lexical-binding: t -*-\n(defun a () 1)\n(defun b () 2)\n").unwrap();
-    eval(&mut vm, "(progn (modify-frame-parameters nil '((romacs-status-bar-lines . 1))) (setq noninteractive nil) (romacs-mode-line-mode 1))");
+    eval(&mut vm, "(progn (setq noninteractive nil) (romacs-pane-header-mode 1) (modify-frame-parameters nil '((romacs-pane-header . pill))))");
     eval(&mut vm, &format!("(switch-to-buffer (find-file-noselect {:?}))", file.to_str().unwrap()));
-    // Prime the bar once (major-mode `mode-name' list caches on first draw).
+    // Prime the header once (major-mode `mode-name' list caches on first draw).
     vm.frame_snapshot(1216, 876).unwrap();
     let bar_evals = |vm: &mut Vm| {
         let before = vm.mode_line_evals();
-        let bar = vm.frame_snapshot(1216, 876).unwrap().status_bar.expect("a status bar");
-        (vm.mode_line_evals() - before, bar.text.utf8)
+        let headers = vm.frame_snapshot(1216, 876).unwrap().pane_headers.expect("pane headers");
+        (vm.mode_line_evals() - before, headers.headers[0].text.utf8.clone())
     };
-    assert_eq!(eval(&mut vm, "(eq mode-line-format romacs-mode-line-format)"), "t");
+    assert_eq!(eval(&mut vm, "(eq mode-line-format romacs-pane-header-mode-line-format)"), "t");
     eval(&mut vm, "(forward-char 1)");
     assert_eq!(bar_evals(&mut vm).0, 0, "a file buffer");
     eval(&mut vm, "(setq vc-mode \" Git-main\")");
@@ -189,7 +193,7 @@ fn romacs_mode_line_enters_the_evaluator_only_where_due() {
     eval(&mut vm, "(progn (transient-mark-mode 1) (goto-char 1) (push-mark (point) t t) (forward-line 2))");
     let (e, text) = bar_evals(&mut vm);
     assert_eq!(e, 0, "with a region");
-    assert!(text.contains('×'), "{text:?}");
+    assert!(text.contains("2L 51c"), "{text:?}");
     eval(&mut vm, "(deactivate-mark)");
     eval(&mut vm, "(progn (require 'flymake) (setq trusted-content :all)
         (defun mle-backend (report &rest _)
@@ -201,20 +205,24 @@ fn romacs_mode_line_enters_the_evaluator_only_where_due() {
     let (e, line) = bar_evals(&mut vm);
     assert_eq!(e, 0, "flymake's counts, refreshed on report");
     assert!(line.matches('1').count() >= 3, "{line}");
+    // A zero count shows nowhere: the note gone, two remain.
+    eval(&mut vm, "(progn (defun mle-backend (report &rest _) (funcall report (list (flymake-make-diagnostic (current-buffer) 1 3 :error \"e\")
+                                                                               (flymake-make-diagnostic (current-buffer) 4 6 :warning \"w\")))) (flymake-start))");
+    let (_, line) = bar_evals(&mut vm);
+    assert!(!line.contains('0'), "{line}");
     eval(&mut vm, "(progn (flymake-mode -1) (set-buffer-modified-p nil) (kill-buffer))");
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// lisp/ui/romacs-mode-line.el's own tests (tests/romacs-mode-line-test.el):
+/// lisp/ui/romacs-pane-header.el's own tests (tests/romacs-pane-header-test.el):
 /// segments refreshed by their hooks, the installed format's components,
 /// and the ownership of `mode-line-format', in a session with GNU's Lisp.
 #[test]
-fn romacs_mode_line_lisp_tests_pass() {
+fn romacs_pane_header_lisp_tests_pass() {
     let mut vm = gui_probe::gnu_session();
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     vm.eval_source(&format!("(setq load-path (cons {:?} load-path))", root.join("lisp/ui").to_str().unwrap())).unwrap();
-    for file in ["lisp/emacs-lisp/romacs-test.el", "lisp/ui/romacs-layer.el", "lisp/ui/romacs-chrome.el", "lisp/ui/romacs-icons.el",
-                 "lisp/ui/romacs-mode-line.el", "crates/romacs-vm/tests/romacs-mode-line-test.el"] {
+    for file in ["lisp/emacs-lisp/romacs-test.el"].into_iter().chain(PANE_HEADER_LISP).chain(["crates/romacs-vm/tests/romacs-pane-header-test.el"]) {
         vm.load_file(&root.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
     }
     let summary = vm.eval_source("(let ((s (romacs-test-run t))) (format \"%S\" s))").unwrap().display().unwrap();

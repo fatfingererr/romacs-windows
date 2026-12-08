@@ -348,7 +348,7 @@ fn a_boxed_run_shares_its_row_s_baseline_and_carries_over_rows() {
     let placed = romacs_layout_input::FrameSnapshot {
         font_selection: Default::default(), font_alternatives: Default::default(), fontsets: Default::default(), width: 400, height: 300,
         windows: vec![romacs_layout_input::PlacedWindowSnapshot { buffer_id: None, x: 0, y: 0, snapshot: snapshot.clone() }], background_alpha: 1.0,
-        children: vec![], tab_bar: None, chrome: Default::default(), status_bar: None, no_font: Default::default(),
+        children: vec![], tab_bar: None, chrome: Default::default(), pane_headers: None, no_font: Default::default(),
     };
     let (frame, _) = romacs_layout::layout_frame_with_cursors(&placed, 1, snapshot.id, Color::from_pixel(0xffffff)).unwrap();
     let cursor = frame.active_cursor().unwrap();

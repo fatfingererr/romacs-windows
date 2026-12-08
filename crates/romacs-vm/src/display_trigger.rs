@@ -13,26 +13,24 @@
 //! picture) and compares it with the window now, as reuse does
 //! (`Vm::reuse_shown`): scalars and ids, no text, no glyphs. The trigger
 //! expands no band: a window that wants one of its own (a mode line, a
-//! header line) is stale and cycles, as before K2; with the
-//! status bar, which holds the mode line, an ordinary window has none. A
+//! header line) is stale and cycles, as before K2; with pane headers,
+//! which hold the mode line, an ordinary window has none. A
 //! window that wants none is current only while its last publication
 //! painted none either. The frame's own state (its explicit
 //! invalidations, which `force-window-update` and font changes advance, the
 //! frame parameters' and faces' revisions, its windows and child frames,
-//! its status and tab bars) is compared with the frame accepted
+//! its pane headers and tab bar) is compared with the frame accepted
 //! (`DisplayAcceptance`) and the frame itself. Anything the walk cannot
 //! vouch for reads as stale: the trigger only ever asks for a cycle.
-use super::status_bar::{BarKey, BarPlan};
 use crate::*;
 use romacs_layout_input::FrameSnapshot;
 
 /// What a published frame stood for beyond its windows' own records,
 /// taken when the host accepts it (`Vm::display_acceptance`): its frame's
-/// stamps, and the key the status bar it painted was expanded under.
+/// stamps.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DisplayAcceptance {
     stamps: FrameStamps,
-    bar: Option<BarKey>,
 }
 
 /// The top-level frame shown, the explicit invalidations so far
@@ -76,7 +74,7 @@ impl Vm {
     /// What the frame the host just accepted (painted, or found equal to
     /// the one painted) stood for, for `display_stale` to compare.
     pub fn display_acceptance(&mut self) -> Result<DisplayAcceptance> {
-        Ok(DisplayAcceptance { stamps: self.frame_stamps()?, bar: self.status_bar_expanded() })
+        Ok(DisplayAcceptance { stamps: self.frame_stamps()? })
     }
     fn frame_stamps(&mut self) -> Result<FrameStamps> {
         // An in-place edit of the alternative families' alist bypasses its
@@ -215,30 +213,19 @@ impl Vm {
     /// Whether WINDOW wants a band of its own, a header line or a mode line,
     /// as the window functions decide them. They intern the formats' names,
     /// as every redisplay already does reading them for the record key
-    /// (`DISPLAY_VARIABLES`), so the check adds no observable effect. Romacs
-    /// paints no tab line, so a wanted one changes no picture; whoever
-    /// paints tab lines adds them here.
+    /// (`DISPLAY_VARIABLES`), so the check adds no observable effect. A tab
+    /// line is a pane header, which `stale_bars` checks.
     fn window_wants_band(&mut self, window: Value) -> Result<bool> {
         let mode_line = self.window_wants_mode_line(window)?;
         let header = crate::window::Windows::new(self).header_line_format_beside(window, mode_line).map_err(crate::forwarded::fault_text)?;
         Ok(header != Value::NIL || mode_line)
     }
-    /// Whether the frame's status bar or tab bar would paint differently
-    /// from SHOWN's. The bar is expanded again only when what its line
-    /// depends on moved (`Vm::bar_key`): it stands while that key is the
-    /// one ACCEPTED's bar was expanded under, in the same place. The tab
-    /// bar's Lisp runs each time, as each redisplay runs it.
+    /// Whether the frame's pane headers or tab bar would paint differently
+    /// from SHOWN's: a pane header stands while its window's key is the one
+    /// it was expanded under, in the same place (`Vm::pane_headers_current`).
+    /// The tab bar's Lisp runs each time, as each redisplay runs it.
     fn stale_bars(&mut self, accepted: &DisplayAcceptance, root: Value, shown: &FrameSnapshot) -> Result<Option<&'static str>> {
-        // As `status_bar_shown' keeps it: only while its row has room.
-        let room = self.top_geometry(root).is_ok_and(|g| g.status_reserved > 0);
-        let plan = if room { self.status_bar_plan(accepted.stamps.frame)? } else { None };
-        let placed = |plan: &BarPlan, bar: &romacs_layout_input::StatusBarSnapshot| plan.place == (bar.x, bar.y, bar.width, bar.height);
-        let current = match (&plan, &shown.status_bar) {
-            (None, None) => true,
-            (Some(plan), Some(bar)) => accepted.bar.as_ref() == Some(&plan.key) && placed(plan, bar),
-            _ => false,
-        };
-        if !current { return Ok(Some("status bar")); }
+        if !self.pane_headers_current(root, &shown.windows, shown.pane_headers.as_ref())? { return Ok(Some("pane headers")); }
         Ok((self.tab_bar_snapshot(accepted.stamps.frame)? != shown.tab_bar).then_some("tab bar"))
     }
 }
@@ -304,8 +291,8 @@ mod tests {
         vm.display_stale(shown, accepted).unwrap()
     }
 
-    /// Text in a window that paints no band: the bare VM has no status bar
-    /// to hold its mode line.
+    /// Text in a window that paints no band: the bare VM shows no pane
+    /// header to hold its mode line.
     const TEXT: &str = "(insert \"(defun f ()\\n  (list 1 2))\\n\") (goto-char 3) (setq mode-line-format nil)";
 
     #[test]

@@ -15,30 +15,10 @@ pub(crate) const UNREAD_SWITCH_FRAME: &str = "#:vm2-unread-switch-frame";
 pub(crate) const DEFAULT_FRINGE: u32 = 8;
 /// Live frames, newest first: GNU's `Vframe_list' (frame.c:1438).
 const FRAME_LIST: &str = "#:vm2-frame-list";
-/// A top-level frame's native geometry, as its window and its last
-/// layout left it. Unused on a child frame, whose size is its own.
-#[derive(Clone, Copy, romacs_snapshot::Snapshot)]
-pub(super) struct TopGeometry {
-    pub width: u32,
-    pub height: u32,
-    /// The mini-window's height in lines (xdisp.c resize_mini_window).
-    pub mini_lines: u32,
-    /// The pixels the last layout left below the root windows for the
-    /// mini-window: none while a child frame hosts it.
-    pub mini_reserved: u32,
-    /// The text area at the last layout, tab bar included.
-    pub text_area: [u32; 2],
-    /// The status bar's height as the host measured its row (0 before
-    /// one did: a canonical line), and the pixels the last layout left
-    /// for it between the root window and the mini-window (VM2-STATUS-BAR).
-    pub status_height: u32,
-    pub status_reserved: u32,
-}
-impl Default for TopGeometry {
-    fn default() -> Self {
-        Self { width: 640, height: 480, mini_lines: 1, mini_reserved: 0, text_area: [640, 480], status_height: 0, status_reserved: 0 }
-    }
-}
+#[path = "frame_geometry.rs"]
+mod geometry;
+pub(super) use geometry::TopGeometry;
+pub(crate) use geometry::PaneHeaderStyle;
 #[derive(Clone, romacs_snapshot::Snapshot)]
 // GC_PUBLIC: frame accessors
 pub(super) struct Frame {
@@ -88,14 +68,9 @@ pub(super) struct Frame {
     /// the pixels `right-divider-width' and `bottom-divider-width' give
     /// the dividers between its windows (frame.c gui_set_right_divider_width).
     pub dividers: [u32; 2],
-    /// The lines of the status bar between the root window and the
-    /// mini-window, as `romacs-status-bar-lines' set them (0 or 1), like
-    /// the tab bar's (VM2-STATUS-BAR).
-    pub status_bar_lines: u32,
-    /// Whether the status bar is at the top, under the tab bar, as
-    /// `romacs-status-bar-position' `top' puts it; else above the
-    /// mini-window (VM2-STATUS-BAR).
-    pub status_bar_top: bool,
+    /// How its panes show pane headers (`romacs-pane-header`,
+    /// VM2-PANE-HEADER).
+    pub pane_header: PaneHeaderStyle,
     /// A top-level frame's native geometry.
     pub native: TopGeometry,
 }
@@ -222,7 +197,7 @@ impl Vm {
             root, selected: root, minibuffer, terminal,
             parameters: vec![name], live: true, id: 1, parent: Value::NIL,
             left: 0, top: 0, width: 0, height: 0, border: 0, visible: true, z: 0, focus: Value::NIL,
-            alpha_background: 1.0, hosts_minibuffer: false, fringes: [DEFAULT_FRINGE; 2], tab_bar_lines: 0, dividers: [0; 2], status_bar_lines: 0, status_bar_top: false,
+            alpha_background: 1.0, hosts_minibuffer: false, fringes: [DEFAULT_FRINGE; 2], tab_bar_lines: 0, dividers: [0; 2], pane_header: PaneHeaderStyle::None,
             native: TopGeometry::default(), iconified: false,
         })));
         let Object::Terminal(t) = self.object_mut(terminal)? else { unreachable!() };
@@ -250,7 +225,7 @@ impl Vm {
         let frame = self.allocate_object(Object::Frame(Box::new(Frame {
             root, selected: root, minibuffer, terminal, parameters, live: true, id, parent,
             left: 0, top: 0, width: 0, height: 0, border: 0, visible: false, z: id as i64, focus: Value::NIL, alpha_background: 1.0,
-            hosts_minibuffer: false, fringes: [DEFAULT_FRINGE; 2], tab_bar_lines: 0, dividers: [0; 2], status_bar_lines: 0, status_bar_top: false,
+            hosts_minibuffer: false, fringes: [DEFAULT_FRINGE; 2], tab_bar_lines: 0, dividers: [0; 2], pane_header: PaneHeaderStyle::None,
             native: TopGeometry::default(), iconified: false,
         })));
         self.window_mut(root)?.frame = frame;
@@ -288,7 +263,7 @@ impl Vm {
         let frame = self.allocate_object(Object::Frame(Box::new(Frame {
             root, selected: root, minibuffer, terminal, parameters, live: true, id, parent: Value::NIL,
             left: 0, top: 0, width: 0, height: 0, border: 0, visible: true, z: id as i64, focus: Value::NIL, alpha_background: 1.0,
-            hosts_minibuffer: false, fringes: [DEFAULT_FRINGE; 2], tab_bar_lines: 0, dividers: [0; 2], status_bar_lines: 0, status_bar_top: false,
+            hosts_minibuffer: false, fringes: [DEFAULT_FRINGE; 2], tab_bar_lines: 0, dividers: [0; 2], pane_header: PaneHeaderStyle::None,
             native: TopGeometry::default(), iconified: false,
         })));
         self.window_mut(root)?.frame = frame;

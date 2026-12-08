@@ -28,14 +28,14 @@ use crate::{Result, Value, Vm};
 const NAMES: [&str; COUNTS] = ["cycles", "instructions", "conses", "windows-visited", "windows-reused", "windows-rebuilt",
     "band-expansions", "band-evals", "check-mismatches", "window-texts", "window-text-bytes",
     "trigger-checks", "trigger-stale", "trigger-instructions", "trigger-empty-instructions", "trigger-misses",
-    "band-pieces-reused",
+    "band-pieces-reused", "pane-headers-built",
     "layouts", "measures", "frames-submitted",
     "lines-laid", "lines-served", "rows-wrapped", "rows-reused"];
-const COUNTS: usize = 24;
+const COUNTS: usize = 25;
 const INSTRUCTIONS: usize = 1;
 /// The trigger's instruction counts: host results, as INSTRUCTIONS is.
 const TRIGGER_INSTRUCTIONS: [usize; 2] = [13, 14];
-const HOST: usize = 17;
+const HOST: usize = 18;
 const HOST_CALLS: [&str; COUNTS - HOST] = ["layout.query", "layout.measure", "sender.submit_scene",
     "layout.lines-laid", "layout.lines-served", "layout.rows-wrapped", "layout.rows-reused"];
 
@@ -58,7 +58,7 @@ pub(crate) struct DisplayStats {
     /// Windows a snapshot set out to build in full: one whose build fails
     /// counts.
     pub(crate) rebuilt: u64,
-    /// Mode lines, header lines and status bars expanded
+    /// Mode lines and header lines expanded
     /// (`Vm::mode_line_band`): twice for a window whose reuse the bands'
     /// own Lisp undid, since its full build expands them again.
     pub(crate) bands: u64,
@@ -82,9 +82,12 @@ pub(crate) struct DisplayStats {
     /// Checks found current whose frame, built anyway under
     /// `romacs-display-check`, still changed (`Vm::trigger_missed`).
     pub(crate) trigger_misses: u64,
-    /// Pieces of the status bar's line spliced in unexpanded
-    /// (`Vm::bar_drawn').
+    /// Pane header segments whose mode-line construct was reused unexpanded
+    /// (`Vm::cached_band').
     pub(crate) pieces_reused: u64,
+    /// Pane headers expanded (`Vm::pane_headers_snapshot`): a header whose
+    /// window's key held is not.
+    pub(crate) headers_built: u64,
     /// The thread's instruction counter and the conses made, at the begin
     /// of the cycle under way.
     open: Option<(Option<u64>, u64)>,
@@ -157,7 +160,7 @@ impl Vm {
         let own: [u64; HOST] = [stats.cycles, stats.instructions, stats.conses, stats.reused + stats.rebuilt, stats.reused, stats.rebuilt,
                                 stats.bands, self.display_state.mode_line_evals, stats.mismatches, stats.texts, stats.text_bytes,
                                 stats.trigger_checks, stats.trigger_stale, stats.trigger_instructions, stats.trigger_empty, stats.trigger_misses,
-                                stats.pieces_reused];
+                                stats.pieces_reused, stats.headers_built];
         std::array::from_fn(|i| if i < HOST { own[i] } else { romacs_display_protocol::call_count::of(HOST_CALLS[i - HOST]) })
     }
     /// `romacs--display-stats`: ((NAME . COUNT)...) since the last reset,

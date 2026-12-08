@@ -151,8 +151,8 @@ pub struct Pane {
     pub dim: f32,
 }
 
-/// A rounded background behind a chrome row's text (the status bar's
-/// pills, VM2-STATUS-BAR): BOUNDS filled in COLOR with corners of RADIUS,
+/// A rounded background behind a chrome row's text (a pane header's
+/// pills, VM2-PANE-HEADER): BOUNDS filled in COLOR with corners of RADIUS,
 /// over the row's own backgrounds and under its glyphs.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RoundedFill {

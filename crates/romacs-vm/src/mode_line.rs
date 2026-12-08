@@ -1,6 +1,7 @@
 //! Mode-line / header-line / frame-title evaluator (Step 2 of V21R): expands
 //! the real-world Elisp subset of `mode-line-format' (`header-line-format',
-//! `frame-title-format', `format-mode-line', and custom status-bar formats).
+//! `frame-title-format', `format-mode-line'), a pane header's segments
+//! spliced in where a format names `romacs--pane-header-text'.
 //! Unsupported `%`-constructs render as `""` and log once via `display_diagnostic'.
 use crate::{data::Object, width_rule::WidthRule, *};
 use std::{ops::Range, sync::Arc};
@@ -176,8 +177,10 @@ impl Vm {
         Ok((v != Value::UNBOUND).then_some(v))
     }
 
-    fn is_status_bar_marker_eval(&self, expr: &Form) -> Result<bool> {
-        let call = |f: &Form| matches!(f, Form::List(xs) if xs.len() == 1 && matches!(&xs[0], Form::Sym(s) if s == "romacs--status-bar-text"));
+    /// Whether EXPR, an `:eval' form, is the pane header's marker:
+    /// `(romacs--pane-header-text)', alone or as `(or ... "")'.
+    fn is_pane_header_marker_eval(&self, expr: &Form) -> Result<bool> {
+        let call = |f: &Form| matches!(f, Form::List(xs) if xs.len() == 1 && matches!(&xs[0], Form::Sym(s) if s == "romacs--pane-header-text"));
         Ok(call(expr) || matches!(expr, Form::List(xs) if xs.len() == 3 && matches!(&xs[0], Form::Sym(s) if s == "or")
             && call(&xs[1]) && self.ml_string(&xs[2])?.is_some_and(|s| s.is_empty())))
     }
@@ -297,7 +300,7 @@ impl Vm {
             Form::Sym(s) if s == ":eval" => {
                 if risky { return Ok(Step::Done(0)); }
                 let Some((expr, _)) = split(cdr) else { return Ok(Step::Done(0)) };
-                if self.is_status_bar_marker_eval(&expr)? { return Ok(Step::Done(self.splice_native_bar(band, state, precision, props.as_deref())?)); }
+                if self.is_pane_header_marker_eval(&expr)? { return Ok(Step::Done(self.splice_native_bar(band, state, precision, props.as_deref())?)); }
                 self.display_state.mode_line_evals += 1;
                 // REENTRY(eval_datum_raw, rooted): forms hold rooted objects; window and buffer are #: slots (display.rs)
                 let spec = match self.eval_datum_raw(&expr) {

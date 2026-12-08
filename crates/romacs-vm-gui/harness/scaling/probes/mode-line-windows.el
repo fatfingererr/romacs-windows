@@ -1,11 +1,11 @@
 ;;; mode-line-windows.el --- scaling probe  -*- lexical-binding: t -*-
 
-;; N windows, each showing its own buffer, a key typed in one: the
-;; status bar expands the selected window's line alone (VM2-STATUS-BAR).
+;; N windows, each showing its own buffer, a key typed in one: only the
+;; typed-in pane's header expands again (VM2-PANE-HEADER).
 (scaling-probe mode-line-windows :gui t :n 2 :steps 20
   :setup (progn
-           (require 'romacs-mode-line)
-           (romacs-mode-line-mode 1)
+           (require 'romacs-pane-header)
+           (romacs-pane-header-mode 1)
            (delete-other-windows)
            (let ((main (scaling--lines-buffer "scaling-windows" 20)))
              (switch-to-buffer main)

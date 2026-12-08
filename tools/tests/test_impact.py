@@ -26,7 +26,7 @@ def workspace(root):
         'crates/romacs-vm/src/gc.rs': '',
         'crates/romacs-vm/tests/all/standalone.txt': 'plain: runs in a child process\n',
         'crates/romacs-vm/tests/quit_async.rs': '',
-        'crates/romacs-vm/tests/status_bar.rs': '#[path = "support/gui_probe.rs"]\nmod gui_probe;\n',
+        'crates/romacs-vm/tests/pane_header.rs': '#[path = "support/gui_probe.rs"]\nmod gui_probe;\n',
         'crates/romacs-vm/tests/support/gui_probe.rs': '#[path = "gnu_lisp.rs"]\nmod gnu_lisp;\n',
         'crates/romacs-vm/tests/support/gnu_lisp.rs': 'fn f() { root.join("lisp/session/x.el"); }\n',
         'crates/romacs-vm/tests/plain.rs': '',
@@ -136,7 +136,7 @@ class Select(unittest.TestCase):
 
     def test_a_support_file_reaches_the_tests_that_include_it_through_another(self):
         found = self.select('crates/romacs-vm/tests/support/gnu_lisp.rs')
-        self.assertEqual(set(found['files']), {'romacs-vm::status_bar'})
+        self.assertEqual(set(found['files']), {'romacs-vm::pane_header'})
 
     def test_a_support_file_included_by_include_reaches_its_includers(self):
         self.assertEqual(set(self.select('crates/romacs-vm/tests/support/pinned_gnu.rs')['files']), {'romacs-vm::filelock'})

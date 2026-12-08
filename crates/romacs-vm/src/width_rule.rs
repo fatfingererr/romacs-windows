@@ -1,7 +1,7 @@
 //! CHARACTER_WIDTH (buffer.h, character.h): the one rule Romacs counts a
 //! character's columns by, wherever it counts them: `char-width',
 //! `string-width', `current-column', `format''s precision, the mode line,
-//! the status bar, the mini-window and the display's glyphs.  A non-ASCII
+//! the pane headers, the mini-window and the display's glyphs.  A non-ASCII
 //! character takes its `char-width-table' entry (international/
 //! characters.el builds the table), a control character two columns under
 //! `ctl-arrow' and four without, a tab `tab-width' columns or the next tab

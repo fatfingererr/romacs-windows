@@ -82,7 +82,7 @@ fn window_header_line_height(cx; optional window: Value) {
 
 defsubr! { name = "window-tab-line-height", gnu = "window.c:1233", effect = Reads,
 fn window_tab_line_height(cx; optional window: Value) {
-    cx.windows().live_zero(window)
+    cx.windows().window_tab_line_height(window)
 }}
 
 defsubr! { name = "window-right-divider-width", gnu = "window.c:1242", effect = Reads,

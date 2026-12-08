@@ -1186,7 +1186,7 @@ CH-pixel lines."
     (pcase romacs-complete-position
       ('center (+ inset (/ (- height tallest) 2)))
       ('bottom (- (romacs-complete--mode-line-top root) ch tallest))
-      ;; Below a status bar at the top (`romacs-chrome-top') by a line.
+      ;; Below the top row's pane headers (`romacs-chrome-top') by a line.
       (_ (max (+ (romacs-chrome-top root) ch) (+ inset (max (* 2 ch) (round (* 0.11 height)))))))))
 
 (defun romacs-complete--rows ()

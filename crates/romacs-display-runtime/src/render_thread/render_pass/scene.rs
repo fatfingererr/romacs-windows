@@ -35,7 +35,6 @@ pub(super) fn render_frame_root_glyphs(
     cursor_visible: bool,
 ) {
     frame_stats::count(&frame_stats::ROOT_GLYPH_PASSES);
-    if frame.status_bar.is_some() { frame_stats::count(&frame_stats::CHROME_BAR_BANDS); }
     let hovered_scroll_bar = render.hovered_scroll_bar(frame);
     if let Some(atlas) = render.compositor.glyph_atlas.as_mut() {
         atlas.set_current_frame_fonts(frame.font_bindings());

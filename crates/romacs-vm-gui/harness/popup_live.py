@@ -205,7 +205,7 @@ REPEAT_INIT = live.WRITE_WHOLE + '''(repeat-mode 1)
                                        :window (format "%S" (selected-window))
                                        :repeat (and repeat-in-progress (symbol-name repeat-in-progress))
                                        :hints (and (bound-and-true-p romacs-popup--hints-shown) t)
-                                       :bar-repeat (bound-and-true-p romacs-mode-line-repeat)
+                                       :bar-repeat (bound-and-true-p romacs-pane-header-repeat)
                                        :hint-window (and (bound-and-true-p romacs-popup--hints-place)
                                                          (format "%S" (car romacs-popup--hints-place)))))
                 {state}))
@@ -284,12 +284,12 @@ INDICATORS_INIT = live.WRITE_WHOLE + '''(run-at-time 1 nil (lambda ()
   ;; From the source buffer, which stays selected; *compilation* shows
   ;; in another window.
   (let ((default-directory (expand-file-name "~/"))) (compile "sleep 120"))
-  ;; F9: a name too long for the bar, cut in its middle; the pill yields.
+  ;; F9: a name too long for the header, cut in its middle.
   (global-set-key [f9] (lambda () (interactive)
-                         (rename-buffer "a-buffer-name-long-enough-that-the-status-bar-cuts-it-in-its-middle.el")))
+                         (rename-buffer "a-buffer-name-long-enough-that-the-pane-header-cuts-it-in-its-middle.el")))
   (run-at-time 1 nil (lambda ()
     (live-write-whole (prin1-to-string (list :time (substring-no-properties (string-trim display-time-string)) :selected (buffer-name (window-buffer))
-                                         :width (frame-pixel-width) :border (frame-internal-border-width)))
+                                         :edges (window-pixel-edges) :header (window-tab-line-height)))
                   {state})))))
 '''
 
@@ -365,7 +365,7 @@ WHICH_KEY_INIT = live.WRITE_WHOLE + '''(require 'which-key)
 
 def check_repeat(args, output, report, env, process, state, keys, glyphs):
     """C-x o in a split frame: repeat-mode's map shows as hints of its keys
-    in a layer (and not also in the status bar); a bare o repeats
+    in a layer (and not also in the pane header); a bare o repeats
     other-window with the hints still shown; another key ends the repeat
     and the hints go."""
     def hint_rows():
@@ -383,7 +383,7 @@ def check_repeat(args, output, report, env, process, state, keys, glyphs):
     shown = read()
     report['captures'].append({'name': 'hints', 'rows': hint_rows(), 'state': shown})
     if shown.get('bar-repeat'):
-        raise AssertionError(f"the status bar shows the repeat too: {shown['bar-repeat']!r}")
+        raise AssertionError(f"the pane header shows the repeat too: {shown['bar-repeat']!r}")
     state.unlink()
     keys('o')
     fio.wait(lambda: read().get('command') == 'other-window', args.timeout, 'o repeats other-window', process)
@@ -580,38 +580,40 @@ def check_toasts(args, output, report, env, process, state, keys, glyphs):
 
 def check_indicators(args, output, report, env, process, state, keys, glyphs):
     """What packages and GNU features show through the standard places
-    reaches the status bar of the selected window: display-time's time and
-    which-function's name (`mode-line-misc-info'), compile's `[Compiling]'
-    (`mode-line-modes') from the source buffer, the narrowing glyph; with
-    the compilation buffer selected, its process state
-    (`mode-line-process').  Minor-mode lighters stay out.  The bar's three
-    zones (modeline.md §14): the buffer's name centred on the frame where
-    the sides leave room, Elisp's mode named without `/l', the right zone
-    flush inside the padding; a name too long for the bar cut in its
-    middle, and no glyph over another."""
-    def bar():
-        return ' '.join(text for _, text, _ in rows(glyphs(), 'StatusBar'))
+    reaches the selected pane's header (VM2-PANE-HEADER): display-time's
+    time and which-function's name (`mode-line-misc-info'), compile's
+    `[Compiling]' (`mode-line-modes') from the source buffer, the narrowing
+    glyph; with the compilation buffer selected, its process state
+    (`mode-line-process').  Minor-mode lighters stay out.  The header's
+    zones: the buffer's name in the tab at the pane's left, Elisp's mode
+    named without `/l', the right zone flush with the pane's right; a name
+    too long for the header cut in its middle, and no glyph over another."""
+    def selected():
+        """The selected pane's header glyphs, in the order drawn (text order)."""
+        setup = read_plist(state.read_text())
+        left, top, right, _ = setup['edges']
+        return [(g['x'], g['char']) for g in glyphs()
+                if g['role'] == 'TabLine' and top <= g['y'] < top + setup['header'] and left <= g['x'] < right]
 
-    def bar_glyphs():
-        """The bar's glyphs in the order the painter drew them (text order)."""
-        return [(g['x'], g['char']) for g in glyphs() if g['role'] == 'StatusBar']
+    def bar():
+        return ''.join(c for _, c in sorted(selected()))
 
     def zones(name, setup):
-        """Check the bar's glyphs run left to right and the left zone starts
-        inside the padding; NAME's first and last x, the bar's last x, the
-        left zone's first x, the right zone's first x (after the widest
-        gap past NAME) and the right padding's edge."""
-        drawn = bar_glyphs()
+        """Check the header's glyphs run left to right inside the pane and
+        NAME sits in the tab, left of the right zone; NAME's first and last
+        x, the header's last x, the pane's left, the right zone's first x
+        (after the widest gap past NAME) and the pane's right."""
+        drawn = selected()
         xs = [x for x, _ in drawn]
         if any(b <= a for a, b in zip(xs, xs[1:])):
-            raise AssertionError(f'bar glyphs overlap or run backwards: {drawn}')
+            raise AssertionError(f'header glyphs overlap or run backwards: {drawn}')
         text = ''.join(c for _, c in drawn)
         at = text.find(name)
         if at < 0:
-            raise AssertionError(f'{name!r} not in the bar {text!r}')
-        left_edge, right_edge = setup['border'] + 12, setup['width'] - setup['border'] - 12
-        if abs(xs[0] - left_edge) > 1.5:
-            raise AssertionError(f'the left zone starts at {xs[0]}, want {left_edge}')
+            raise AssertionError(f'{name!r} not in the header {text!r}')
+        left_edge, _, right_edge, _ = setup['edges']
+        if not left_edge <= xs[0] <= left_edge + 40:
+            raise AssertionError(f'the header starts at {xs[0]}, want within the pane from {left_edge}')
         last = at + len(name) - 1
         gaps = [(xs[i + 1] - xs[i], i + 1) for i in range(last, len(xs) - 1)]
         right_start = xs[max(gaps)[1]] if gaps else right_edge
@@ -634,15 +636,12 @@ def check_indicators(args, output, report, env, process, state, keys, glyphs):
     if 'Elisp' not in source:
         raise AssertionError(f'the bar does not name the mode: {source!r}')
     first, last, end, left_edge, right_start, right_edge = zones('w.el', setup)
-    middle = (first + last) / 2
-    # Centred, or pushed left by the right zone with the gap kept (§14.2).
-    pushed = middle < setup['width'] / 2 and right_start - last >= 24
-    if abs(middle - setup['width'] / 2) > 40 and not pushed:
-        raise AssertionError(f'w.el at {first}..{last}, not centred on {setup["width"] / 2} nor pushed (right zone at {right_start})')
-    if end > right_edge or end < right_edge - 30:
-        raise AssertionError(f'the right zone ends at {end}, want flush with {right_edge}')
-    report['checks'].append({'centred': [first, last, setup['width'] / 2], 'right_start': right_start, 'pushed': pushed})
-    # A name too long for the bar: cut in its middle, nothing overlapping.
+    if first > left_edge + 80 or last >= right_start:
+        raise AssertionError(f'w.el at {first}..{last}, not in the tab at the pane left {left_edge} (right zone at {right_start})')
+    if end > right_edge or end < right_edge - 40:
+        raise AssertionError(f'the right zone ends at {end}, want flush with the pane right {right_edge}')
+    report['checks'].append({'name': [first, last, left_edge], 'right_start': right_start})
+    # A name too long for the header: cut in its middle, nothing overlapping.
     keys('-k', 'F9')
     fio.wait(lambda: '...' in bar() and 'middle.el' in bar(), args.timeout, 'long name cut in its middle', process)
     time.sleep(.5)
@@ -651,16 +650,18 @@ def check_indicators(args, output, report, env, process, state, keys, glyphs):
     report['captures'].append({'name': 'long-name', 'bar': bar()})
     # The compilation buffer selected: its process state.
     keys('-M', 'ctrl', 'x', '-m', 'ctrl', 'o')
-    fio.wait(lambda: ':run' in bar(), args.timeout, 'process state with *compilation* selected', process)
+    # Its own pane's header, which the source pane's edges do not cover.
+    every = lambda: ' '.join(text for _, text, _ in rows(glyphs(), 'TabLine'))
+    fio.wait(lambda: ':run' in every(), args.timeout, 'process state with *compilation* selected', process)
     time.sleep(.5)
     fio.shot(output / 'process.png', env, report)
-    report['captures'].append({'name': 'process', 'bar': bar()})
+    report['captures'].append({'name': 'process', 'bar': every()})
     report['checks'].append({'source_bar': source, 'process_bar': report['captures'][-1]['bar']})
 
 
 def check_which_key(args, output, report, env, process, state, keys, glyphs):
     """which-key's automatic hint is the key-hint card: after C-x, at the
-    selected pane's bottom right 12 px in and above the status bar, titled
+    selected pane's bottom right 12 px in, titled
     by the prefix, in which-key-sort-order's order; C-h pages it in place and the command
     still runs; a sub-prefix key hides it at once and a card for the longer
     prefix follows; C-g ends it.  Then C-c in org, C-h as a prefix, a narrow
@@ -925,8 +926,8 @@ def check_child_frame(args, output, report, env, process, state, keys, glyphs, l
     fio.wait(lambda: any(text.strip() for _, text, _ in popup_rows()), args.timeout, 'popup painted', process)
     time.sleep(1.5)
     fio.shot(output / 'popup.png', env, report)
-    # The root frame's mode line: its status bar (VM2-STATUS-BAR).
-    shown = {'root_mode_lines': [(y, t) for y, t, _ in root('StatusBar') + root('ModeLine')], 'popup_rows': [(y, t) for y, t, _ in popup_rows()]}
+    # The root frame's bands: its panes' headers (VM2-PANE-HEADER).
+    shown = {'root_mode_lines': [(y, t) for y, t, _ in root('TabLine') + root('ModeLine')], 'popup_rows': [(y, t) for y, t, _ in popup_rows()]}
     report['captures'].append({'name': 'popup', **shown})
     lines = [line.rstrip() for line in probe['lines'] if line.strip()]
     # A line as wide as the window continues on the next row, as GNU
@@ -962,9 +963,9 @@ def check_child_frame(args, output, report, env, process, state, keys, glyphs, l
         raise AssertionError(f'last popup row {ys[-1]} below the frame bottom {top + height}')
     if args.layer:
         # Romacs's panel: a card centred on the frame, floating
-        # `romacs-layer-float-gap' above the status bar, its title (the
+        # `romacs-layer-float-gap' above the chrome's bottom, its title (the
         # menu's description) its first row, no mode line of its own, and
-        # no context segment in the status bar.
+        # no context segment in a pane header.
         if probe['kind'] != 'panel' or probe['mode-line']:
             raise AssertionError(f"panel kind {probe['kind']}, mode line {probe['mode-line']}")
         centre = probe['inset'] + probe['parent-text-width'] / 2
@@ -975,14 +976,14 @@ def check_child_frame(args, output, report, env, process, state, keys, glyphs, l
             raise AssertionError(f'title row {lines[:1]}, description {probe["description"]!r} then the exit hint')
         bar = ' '.join(t for _, t in shown['root_mode_lines'])
         if 'Dismiss' in bar or probe['description'] in bar:
-            raise AssertionError(f'status bar shows the popup: {bar!r}')
+            raise AssertionError(f'a pane header shows the popup: {bar!r}')
         report['checks'].append({'panel_title': lines[0], 'panel_rows': len(lines)})
     # The root frame's windows are as they were with the popup gone.
     keys('q')
     fio.wait(lambda: not popup_rows(), args.timeout, 'popup gone', process)
     time.sleep(1)
     fio.shot(output / 'gone.png', env, report)
-    gone = [(y, t) for y, t, _ in root('StatusBar') + root('ModeLine')]
+    gone = [(y, t) for y, t, _ in root('TabLine') + root('ModeLine')]
     report['captures'].append({'name': 'gone', 'root_mode_lines': gone})
     if [y for y, _ in gone] != [y for y, _ in shown['root_mode_lines']]:
         raise AssertionError(f"root mode lines at {[y for y, _ in gone]} after, {[y for y, _ in shown['root_mode_lines']]} while the popup showed")
@@ -1002,7 +1003,7 @@ def main():
     parser.add_argument('--layer', action='store_true', help="keymap-popup's Romacs panel backend")
     parser.add_argument('--width', type=int, default=1280, help='the output width: a narrow one reflows the menu')
     parser.add_argument('--repeat', action='store_true', help="repeat-mode's map as hints after C-x o")
-    parser.add_argument('--indicators', action='store_true', help="packages' indicators in the status bar")
+    parser.add_argument('--indicators', action='store_true', help="packages' indicators in the pane header")
     parser.add_argument('--toasts', action='store_true', help='messages as toasts')
     parser.add_argument('--prompts', action='store_true', help='read-from-minibuffer menus in the minibuffer layer')
     parser.add_argument('--theme', help='a theme loaded first (catppuccin-latte: a light one)')
@@ -1079,9 +1080,9 @@ def run(args):
                     return [text for _, text, _ in rows(glyphs(), 'Text')]
 
                 def mode_lines():
-                    # The status bar is the mode line (VM2-STATUS-BAR): the
-                    # selected window's alone.
-                    return [text for _, text, _ in rows(glyphs(), 'StatusBar') + rows(glyphs(), 'ModeLine')]
+                    # Each pane's header, its mode line's segments
+                    # (VM2-PANE-HEADER); a GNU band where a window has one.
+                    return [text for _, text, _ in rows(glyphs(), 'TabLine') + rows(glyphs(), 'ModeLine')]
 
                 fio.wait(lambda: text_rows(), args.timeout, 'first frame', process)
                 if args.prompts:
@@ -1137,13 +1138,13 @@ def run(args):
                     raise AssertionError(f"fit-window-to-buffer: expected fitted, got {probe['outcome']}")
                 # The popup is the bottom window: its text is the rows between
                 # its top and its body's bottom edge.  A GUI window has no
-                # mode-line row (the status bar is its mode line), so the
+                # mode-line row (its pane header owns it), so the
                 # edge comes from the window's geometry, not a painted band.
                 text = rows(painted, 'Text')
                 line = probe['frame-char-height']
                 top = probe['window-pixel-top']
                 # The text-size counts the window's mode line (none under
-                # the status bar); the body excludes it and the divider.
+                # pane headers); the body excludes it and the divider.
                 band = probe['mode-line-height']
                 edge = top + probe['window-body-pixel-height']
                 popup_rows = [r for r in text if top <= r[0] < edge]

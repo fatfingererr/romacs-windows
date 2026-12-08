@@ -143,9 +143,9 @@ the font there and wanted; with SURFACE, in that place of
 ;;;; Roles
 
 (defvar romacs-icons-alist nil
-  "Each role's icon as the status bar reads it: (NAME CODEPOINT TEXT ASCII),
+  "Each role's icon as the pane headers read it: (NAME CODEPOINT TEXT ASCII),
 `romacs-icons-roles' with each glyph as its codepoint
-\(crates/romacs-vm/src/status_bar.rs).")
+\(crates/romacs-vm/src/pane_header/).")
 
 (defun romacs-icons--codepoint (glyph)
   "GLYPH's codepoint: GLYPH a character, or a glyph's Nerd Fonts name; nil

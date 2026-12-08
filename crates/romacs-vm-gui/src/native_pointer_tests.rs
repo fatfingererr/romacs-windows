@@ -343,8 +343,8 @@ fn pointer_lisp_binding_receives_both_positions_and_counts() {
 fn pointer_lisp_area_prefixes_match_gnu() {
     with_display(|vm, host| {
         let click = [button(1, true), button(1, false)];
-        // Bands of their own: the status bar's clicks are the loop's.
-        vm.eval_source("(modify-frame-parameters nil '((romacs-status-bar-lines . 0)))").unwrap();
+        // GNU's mode lines: no pane header owns them.
+        vm.eval_source("(modify-frame-parameters nil '((romacs-pane-header . nil)))").unwrap();
         check_logged(
             vm,
             host,
@@ -360,18 +360,19 @@ fn pointer_lisp_area_prefixes_match_gnu() {
 #[test]
 fn pointer_bars_and_child_frames_are_not_windows() {
     with_display(|vm, _| {
-        vm.eval_source("(modify-frame-parameters nil '((romacs-status-bar-lines . 1) (tab-bar-lines . 1)))").unwrap();
+        vm.eval_source("(modify-frame-parameters nil '((romacs-pane-header . pill) (tab-bar-lines . 1)))").unwrap();
         let frame = vm.frame_snapshot(960, 800).unwrap();
         let on = |x, y, action, frame_id| {
             let InputEvent::PositionedPointer(mut input) = at(x, y, action) else { unreachable!() };
             input.position.target_frame_id = frame_id;
             super::on_window(&InputEvent::PositionedPointer(input), Some(&frame))
         };
-        let status = frame.status_bar.as_ref().expect("a status bar");
+        // A pane header is its window's tab line: Lisp's, as GNU's is.
+        let header = &frame.pane_headers.as_ref().expect("pane headers").headers[0];
         let tab = frame.tab_bar.as_ref().expect("a tab bar");
         for action in [button(1, true), button(1, false), wheel(-1.0, 0)] {
             assert!(on(100.0, 300.0, action, 1), "text: {action:?}");
-            assert!(!on(100.0, (status.y + status.height / 2) as f32, action, 1), "status bar: {action:?}");
+            assert!(on(100.0, (header.y + header.height / 2) as f32, action, 1), "pane header: {action:?}");
             assert!(!on(100.0, tab.height as f32 / 2.0, action, 1), "tab bar: {action:?}");
             assert!(!on(100.0, 300.0, action, 2), "a child frame: {action:?}");
         }
@@ -415,7 +416,7 @@ fn pointer_unbound_repeat_click_events_match_gnu() {
 #[test]
 fn pointer_mode_line_string_and_local_map_match_gnu() {
     with_display(|vm, host| {
-        vm.eval_source("(modify-frame-parameters nil '((romacs-status-bar-lines . 0)))").unwrap();
+        vm.eval_source("(modify-frame-parameters nil '((romacs-pane-header . nil)))").unwrap();
         setup(vm, host, "single");
         vm.eval_source("(with-current-buffer (window-buffer) (setq mode-line-format '(\" \" \"rest\")) (force-mode-line-update t))").unwrap();
         paint(vm, host);
@@ -431,7 +432,7 @@ fn pointer_mode_line_string_and_local_map_match_gnu() {
             send(vm, site, &[button(1, true), button(1, false)]);
         }
         // GNU's own line starts with a space; the string is the whole line,
-        // as the status bar's clicks give it.
+        // as GNU's clicks give it.
         let actual = printed(vm, "(mapcar (lambda (slot) (and slot (cons (substring (car slot) (cdr slot) (1+ (cdr slot))) (cdr slot)))) (reverse wheel-fixture-events))");
         setup(vm, host, "single");
         vm.eval_source("(progn
@@ -523,33 +524,66 @@ fn pointer_click_counts_use_ingress_instead_of_read_time() {
     });
 }
 
+/// Frame pixels over WINDOW's pane header: the first on PIECE, a
+/// segment's or the tab's name, or with PIECE nil one on no text.
+const HEADER_AT: &str = "(defun header-test-at (window piece)
+  (let* ((edges (window-pixel-edges window))
+         (x (cl-loop for x from 0 below (window-pixel-width window)
+                     for hit = (romacs--pane-header-string-at window x)
+                     when (if piece (and hit (eq (get-text-property (cdr hit) 'romacs-pane-header-piece (car hit)) piece)) (null hit))
+                     return x)))
+    (and x (list (+ (nth 0 edges) x 1) (+ (nth 1 edges) (/ (window-tab-line-height window) 2))))))";
+
+/// Press and release mouse-1 at the frame pixels FORM gives, through the
+/// command loop as the host delivers them, then paint.
+fn click_header(vm: &mut Vm, host: &crate::measure::Host, form: &str) {
+    let place = printed(vm, form);
+    let pixels: Vec<f32> = place.trim_matches(['(', ')']).split_whitespace()
+        .map(|part| part.parse().unwrap_or_else(|_| panic!("{form}: {place}"))).collect();
+    let events: VecDeque<_> = [button(1, true), button(1, false)].into_iter()
+        .filter_map(|action| translate(at(pixels[0], pixels[1], action))).collect();
+    let count = events.len();
+    vm.set_host_input(Some(Box::new(PointerInput(events))));
+    for _ in 0..count {
+        if vm.eval_source("(input-pending-p)").unwrap().is_nil() { break; }
+        let outcome = vm.host_command().unwrap();
+        assert!(outcome.signal.is_none(), "{form}: {outcome:?}");
+    }
+    vm.set_host_input(None);
+    paint(vm, host);
+}
+
+/// A click on a pane header (its window's tab line) selects its pane and
+/// acts on the piece under it: on a blank stretch, only the selection; on
+/// the buffer's name, its action once the pane was focused; on the
+/// diagnostics count, theirs from any pane.
 #[test]
-fn pointer_status_bar_release_disarms_text_press() {
+fn pointer_tab_line_clicks_select_and_act() {
     with_display(|vm, host| {
-        vm.eval_source("(modify-frame-parameters nil '((romacs-status-bar-lines . 1)))").unwrap();
-        setup(vm, host, "single");
-        vm.eval_source("(wheel-fixture-bind-log)").unwrap();
-        let frame = vm.frame_snapshot(960, 800).unwrap();
-        let bar = frame.status_bar.as_ref().unwrap();
-        let y = (bar.y + bar.height / 2) as f32;
-        let events = [
-            at(40.0, 25.0, button(1, true)),
-            at(40.0, y, button(1, false)),
-            at(40.0, y, button(1, true)),
-            at(40.0, 25.0, button(1, false)),
-        ];
-        // The window predicate used by main.rs::command_input.
-        let mut input: VecDeque<_> = events.into_iter()
-            .filter(|event| super::reaches_reader(event, Some(&frame), true))
-            .filter_map(translate)
-            .collect();
-        input.push_back(CommandEvent::Character(7));
-        vm.set_host_input(Some(Box::new(PointerInput(input))));
-        for _ in 0..2 {
-            let _ = vm.host_command().unwrap();
-        }
-        let actual = printed(vm, "(mapcar #'car (reverse wheel-fixture-events))");
-        assert_eq!(actual, "(down-mouse-1)", "GNU logs only the text press; Romacs logged {actual}");
+        setup(vm, host, "right");
+        vm.eval_source("(progn (romacs-pane-header-mode 1) (modify-frame-parameters nil '((romacs-pane-header . pill)))
+            (setq header-test-ran nil header-test-diagnostics \" E1\"
+                  romacs-pane-header-segments '(tab right-align (diagnostics :var header-test-diagnostics))
+                  romacs-pane-header-inactive-segments romacs-pane-header-segments
+                  romacs-pane-header-click-actions '((buffer-name header-test-name focused) (diagnostics header-test-diagnostics)))
+            (defun header-test-name () (interactive) (push (list 'name (buffer-name)) header-test-ran))
+            (defun header-test-diagnostics () (interactive) (push (list 'diagnostics (buffer-name)) header-test-ran)))").unwrap();
+        vm.eval_source(HEADER_AT).unwrap();
+        paint(vm, host);
+        assert_eq!(printed(vm, "(eq (selected-window) wheel-fixture-origin)"), "t");
+        let state = |vm: &mut Vm| printed(vm, "(list (eq (selected-window) wheel-fixture-target) (reverse header-test-ran))");
+        // A blank stretch of the other pane's header: that pane, nothing more.
+        click_header(vm, host, "(header-test-at wheel-fixture-target nil)");
+        assert_eq!(state(vm), "(t nil)", "a blank header selects its pane");
+        // Its buffer's name, the pane focused now: the name's action, there.
+        click_header(vm, host, "(header-test-at wheel-fixture-target 'buffer-name)");
+        assert_eq!(state(vm), "(t ((name \"wheel-target\")))");
+        // The other pane's name while it is not focused: the selection only.
+        click_header(vm, host, "(header-test-at wheel-fixture-origin 'buffer-name)");
+        assert_eq!(state(vm), "(nil ((name \"wheel-target\")))");
+        // The diagnostics of an unfocused pane: it, and their action there.
+        click_header(vm, host, "(header-test-at wheel-fixture-target 'diagnostics)");
+        assert_eq!(state(vm), "(t ((name \"wheel-target\") (diagnostics \"wheel-target\")))");
     });
 }
 

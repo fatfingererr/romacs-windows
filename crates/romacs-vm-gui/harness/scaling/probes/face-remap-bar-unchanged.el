@@ -1,13 +1,13 @@
 ;;; face-remap-bar-unchanged.el --- scaling probe  -*- lexical-binding: t -*-
 
-;; The same remapping in the selected window, the bar's owner, while the
-;; keys go to a buffer in the other: the bar's line is unchanged, so each
+;; The same remapping in the selected window while the keys go to a
+;; buffer in the other: the selected pane's header is unchanged, so each
 ;; request finds its last expansion by its key, which reads the remapping
-;; again (`bar_key').
+;; again (`HeaderKey').
 (scaling-probe face-remap-bar-unchanged :gui t :n 256 :steps 20
   :setup (progn
-           (require 'romacs-mode-line)
-           (romacs-mode-line-mode 1)
+           (require 'romacs-pane-header)
+           (romacs-pane-header-mode 1)
            (let ((other (scaling--lines-buffer "scaling-remap-other" 50)))
              (switch-to-buffer (scaling--lines-buffer "scaling-remap-still" 50))
              (setq-local face-remapping-alist

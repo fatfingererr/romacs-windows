@@ -397,12 +397,12 @@ impl Leaf<'_> {
         if p.left_hidden && charpos != self.vm.window_point_value(w).map_err(Fault::Error)?.as_integer().map_err(Fault::Error)? {
             return Ok(Value::NIL);
         }
-        let header = self.windows().text_area(w, caller)?.header_line;
+        let header = self.windows().text_area(w, caller).map(|area| area.tab_line + area.header_line)?;
         let (top, bottom) = (p.row.0, p.row.0 + p.row.1);
         let (rtop, rbot) = ((-top).max(0), (bottom - p.body).max(0));
         let fully = rtop == 0 && rbot == 0;
         if partially == Value::NIL { return Ok(if fully { Value::TRUE } else { Value::NIL }); }
-        // Y counts from the window's top, above its header line.
+        // Y counts from the window's top, above its tab and header lines.
         let mut items = vec![p.rect[0], header + p.rect[1]];
         if !fully { items.extend([rtop, rbot, bottom.min(p.body) - top.max(0), p.vpos]); }
         let items = items.into_iter().map(|n| Value::integer(n).map_err(Fault::Error)).collect::<std::result::Result<Vec<_>, _>>()?;
@@ -568,7 +568,7 @@ impl Leaf<'_> {
         let area = self.windows().text_area(w, caller)?;
         let [left_fringe, _] = self.vm.window_fringe_widths(w).map_err(Fault::Error)?.map(i64::from);
         let text_x = place.x - left_fringe - area.left_margin * area.column;
-        let y = place.y - area.header_line;
+        let y = place.y - area.tab_line - area.header_line; // GNU's text area: below both lines.
         let part = place.part.name();
         // The column of the text a fringe sits beside.
         let x = match place.part {
@@ -862,10 +862,10 @@ impl Leaf<'_> {
     /// The tab, header and mode lines MODE-LINES asks for. VM2 draws no
     /// tab line (ledger/divergences VM2-WIN3).
     fn mode_line_heights(&mut self, area: &TextArea, mode_lines: Value) -> std::result::Result<i64, Fault> {
-        let (mode_line, header_line) = (self.intern("mode-line"), self.intern("header-line"));
-        let all = mode_lines == Value::TRUE;
-        Ok(if all || mode_lines == mode_line { area.mode_line } else { 0 }
-            + if all || mode_lines == header_line { area.header_line } else { 0 })
+        let names = [self.intern("mode-line"), self.intern("tab-line"), self.intern("header-line")];
+        let shown = |name: Value| mode_lines == Value::TRUE || mode_lines == name;
+        let heights = [area.mode_line, area.tab_line, area.header_line];
+        Ok(heights.into_iter().zip(names).map(|(height, name)| if shown(name) { height } else { 0 }).sum())
     }
 }
 

@@ -222,24 +222,13 @@ impl Windows<'_> {
         self.vm.frame_changed(frame).map_err(internal)
     }
 
-    /// The top-level frame's status bar becomes LINES (0 or 1) lines.
-    pub(crate) fn set_frame_status_bar_lines(&mut self, frame: Value, lines: u32) -> std::result::Result<(), Fault> {
+    /// The top-level frame's panes show pane headers in STYLE.
+    pub(crate) fn set_frame_pane_header(&mut self, frame: Value, style: crate::frame::PaneHeaderStyle) -> std::result::Result<(), Fault> {
         let frame = self.decode_live_frame(frame)?;
         if self.is_child_frame(frame)? { return Ok(()); }
         let f = self.vm.frame_mut(frame).map_err(internal)?;
-        if f.status_bar_lines == lines { return Ok(()); }
-        f.status_bar_lines = lines;
-        self.vm.frame_changed(frame).map_err(internal)
-    }
-
-    /// The top-level frame's status bar goes to its top when TOP, else above
-    /// its mini-window.
-    pub(crate) fn set_frame_status_bar_top(&mut self, frame: Value, top: bool) -> std::result::Result<(), Fault> {
-        let frame = self.decode_live_frame(frame)?;
-        if self.is_child_frame(frame)? { return Ok(()); }
-        let f = self.vm.frame_mut(frame).map_err(internal)?;
-        if f.status_bar_top == top { return Ok(()); }
-        f.status_bar_top = top;
+        if f.pane_header == style { return Ok(()); }
+        f.pane_header = style;
         self.vm.frame_changed(frame).map_err(internal)
     }
 

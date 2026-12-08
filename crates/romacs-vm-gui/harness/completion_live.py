@@ -60,13 +60,12 @@ INIT = live.WRITE_WHOLE + '''(live-write-whole
   (interactive)
   (live-write-whole "ran" {probe}))
 '''
-# Appended unless --fido: the root window's height against the frame's
-# less the status bar's (VM2-STATUS-BAR), recorded at init and in each
-# prompt.
+# Appended unless --fido: the root window's height against the frame's,
+# recorded at init and in each prompt.
 LAYER_INIT = '''(defun romacs-live-root-height (where)
   (let ((frame (window-frame (minibuffer-selected-window))))
     (write-region (format "%S\n" (list where (window-pixel-height (frame-root-window frame))
-                                        (- (frame-text-height frame) (romacs-status-bar-height))
+                                        (frame-text-height frame)
                                         (frame-visible-p (romacs--minibuffer-host))))
                   nil {heights} t 'quiet)))
 (romacs-live-root-height 'init)
@@ -350,8 +349,8 @@ def main():
             scene = fio.last_scene(log_path.read_text(errors='replace'))
             by_y = {}
             for glyph in (scene or {}).get('glyphs', []):
-                # The status bar is the mode line (VM2-STATUS-BAR).
-                if glyph['role'] in ('ModeLine', 'StatusBar'):
+                # A pane's header, else its mode line (VM2-PANE-HEADER).
+                if glyph['role'] in ('ModeLine', 'TabLine'):
                     by_y.setdefault(glyph['y'], []).append((glyph['x'], glyph['char']))
             return [''.join(c for _, c in sorted(row)) for _, row in sorted(by_y.items())]
 

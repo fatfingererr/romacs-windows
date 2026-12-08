@@ -1813,7 +1813,7 @@ Frame parameters are taken from `keymap-popup-child-frame-parameters'."
         :hide #'keymap-popup--hide-child-frame))
 
 ;; Romacs's `panel' menu (lisp/ui/romacs-popup.el): a card floating over
-;; the frame, centred above the status bar, sized to the page it shows, in
+;; the frame, centred above the minibuffer, sized to the page it shows, in
 ;; Romacs's menu look.  Its room is the frame's, so a menu pages rather
 ;; than clips; the layer's window has no mode line, so the title is its
 ;; first row.

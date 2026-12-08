@@ -273,7 +273,7 @@
      (should (romacs-icons-tests--is (romacs-icons-for-mode (car pair)) (cdr pair))))
    (should-not (assq 'eww-mode romacs-icons-modes))))
 
-;; One face sizes every icon, coloured or not: a mode line or status bar
+;; One face sizes every icon, coloured or not: a mode line or pane header
 ;; that reads only an icon's first face takes it from either, so no
 ;; buffer's band stands taller than another's.  The font makes icons
 ;; large, so the face leaves their height to the text.  A theme's spec

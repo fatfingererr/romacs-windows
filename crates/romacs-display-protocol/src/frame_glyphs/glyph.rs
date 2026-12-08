@@ -24,8 +24,6 @@ pub enum GlyphRowRole {
     Minibuffer,
     /// Frame-level tab-bar row.
     TabBar,
-    /// Frame-level status bar row (VM2-STATUS-BAR).
-    StatusBar,
     /// A text row's line-number gutter: drawn with the text, but no
     /// character of the buffer.
     LineNumber,
@@ -36,7 +34,7 @@ impl GlyphRowRole {
     pub fn is_chrome(self) -> bool {
         matches!(
             self,
-            Self::TabLine | Self::HeaderLine | Self::ModeLine | Self::TabBar | Self::StatusBar
+            Self::TabLine | Self::HeaderLine | Self::ModeLine | Self::TabBar
         )
     }
 

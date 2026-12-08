@@ -280,6 +280,13 @@ success green, each 30 degrees or more from the others and the accent
                   :mark (romacs-ui-faces--mark colours red))
             colours)))
 
+(defun romacs-ui-faces-states (colours)
+  "COLOURS, a plist as `romacs-ui-faces-derive' takes, with its :error,
+:warning, :info and :success kept apart in hue (`romacs-ui-faces--semantic'):
+a warning amber on every theme, never an error's red nor a grey."
+  (romacs-ui-faces--semantic
+   (if (plist-get colours :accent) colours (plist-put (copy-sequence colours) :accent (plist-get colours :fg)))))
+
 ;;;; Derivation
 
 (defun romacs-ui-faces--tone (colours tone)

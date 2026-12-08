@@ -51,7 +51,7 @@ impl Vm {
             payload_settled: 0,
             images: Default::default(),
             lambda_lists: Default::default(),
-            status_bar_parts: None,
+            pane_headers: crate::display::HeaderParts::default(),
             loader: loader::Loader::default(),
             source_cache: source_cache::SourceCache::default(),
             macros_inhibited: false,

@@ -1,5 +1,5 @@
 //! Window layout publication, frame geometry planning, mini-window resizing,
-//! and VM-level fringe/divider/mode-line/status-bar queries.
+//! and VM-level fringe/divider/mode-line/pane-header queries.
 use romacs_core::window_geometry::{self, CellSize, PlanNode, Rect, SplitAxis, TopFrameChrome};
 
 use super::ROOT;
@@ -212,9 +212,11 @@ impl Vm {
         if self.window(v)?.height == 0 { return Ok(None); }
         let insets = self.window_text_insets(v)?;
         let [_, below] = self.window_dividers(v)?;
+        // Its pane header is painted over the top of its box, apart.
+        let tab = self.window_tab_line_height(v)?;
         let w = self.window(v)?;
         let rect = window_geometry::text_area_rect(Rect::new(w.x, w.y, w.width, w.height), insets, below);
-        Ok(Some((v, (rect.x, rect.y, rect.width, rect.height))))
+        Ok(Some((v, (rect.x, rect.y + tab, rect.width, rect.height.saturating_sub(tab)))))
     }
 
     /// The ids of the windows top-level frame ROOT's snapshot shows of its
@@ -263,7 +265,7 @@ impl Vm {
     /// WINDOW's text body in `(columns, rows)` with a one-line mini-window,
     /// or none while a child frame hosts it: the size it has whenever the
     /// mini-window is not grown, planned without changing any window.
-    pub(crate) fn stable_window_body(&self, window: Value) -> Result<Option<(u16, u16)>> {
+    pub(crate) fn stable_window_body(&mut self, window: Value) -> Result<Option<(u16, u16)>> {
         let cell = CellSize { line: self.window_state.line, column: self.window_state.column };
         let frame = self.top_frame(self.window(window)?.frame);
         let native = self.top_geometry(frame)?;
@@ -278,9 +280,6 @@ impl Vm {
             mini_reserved: native.mini_reserved,
             hosted_mini: self.minibuffer_host(frame).is_some(),
             tab_bar_lines: self.tab_bar_lines(frame),
-            status_wanted: self.status_bar_wanted(frame),
-            status_measured: native.status_height,
-            status_top: self.status_bar_top(frame),
         });
         let mut geometry = vec![];
         let root = self.frame(frame)?.root;
@@ -291,7 +290,8 @@ impl Vm {
         let Some(&(_, _, _, width, height)) = geometry.iter().find(|g| g.0 == window) else { return Ok(None) };
         let insets = self.window_text_insets(window)?;
         let [_, below] = self.window_dividers(window)?;
-        Ok(Some(window_geometry::stable_body_cells(width, height, insets, below, !self.bar_owns_mode_line(window), cell)))
+        let height = height.saturating_sub(self.window_tab_line_height(window)?);
+        Ok(Some(window_geometry::stable_body_cells(width, height, insets, below, !self.headers_own_mode_line(window), cell)))
     }
 
     /// GNU `window-normal-size` of V along an axis, when it is a number.
@@ -342,25 +342,60 @@ impl Vm {
         self.frame(root).map_or(0, |f| f.tab_bar_lines)
     }
 
-    /// Whether top-level frame ROOT's status bar is at its top.
-    pub(crate) fn status_bar_top(&self, root: Value) -> bool {
-        self.frame(root).is_ok_and(|f| f.status_bar_top)
-    }
-
-    /// Whether top-level frame ROOT shows a status bar where it fits.
-    pub(crate) fn status_bar_wanted(&self, root: Value) -> bool {
-        self.window_system_open() && self.frame(root).is_ok_and(|f| f.status_bar_lines > 0)
-    }
-
-    /// Whether the status bar is WINDOW's mode line (VM2-STATUS-BAR).
-    pub(crate) fn bar_owns_mode_line(&self, window: Value) -> bool {
+    /// Whether the pane headers own WINDOW's mode line (VM2-PANE-HEADER):
+    /// a root-frame window draws none of its own while its frame shows pane
+    /// headers, even where its header yields to a header line.
+    pub(crate) fn headers_own_mode_line(&self, window: Value) -> bool {
         let Ok(w) = self.window(window) else { return false };
-        !w.mini && self.frame(w.frame).is_ok_and(|f| f.parent == Value::NIL && f.status_bar_lines > 0)
+        !w.mini && self.frame(w.frame).is_ok_and(|f| f.parent == Value::NIL && f.pane_header != crate::frame::PaneHeaderStyle::None)
+    }
+
+    /// The height of WINDOW's pane header, GNU's tab line (window.c
+    /// `window_wants_tab_line`): a live root-frame window on a window system
+    /// whose frame shows pane headers and whose buffer's `romacs-pane-header`
+    /// allows one (`t` always, nil never, else unless it shows a header
+    /// line), while it keeps a body line under it and its header line.
+    pub(crate) fn window_tab_line_height(&mut self, window: Value) -> Result<u32> {
+        if !self.window_system_open() { return Ok(0); }
+        let Ok(w) = self.window(window) else { return Ok(0) };
+        let (frame, height, buffer) = (w.frame, w.height, w.buffer);
+        if w.mini || !w.live() || !self.frame(frame).is_ok_and(|f| f.parent == Value::NIL && f.pane_header != crate::frame::PaneHeaderStyle::None) {
+            return Ok(0);
+        }
+        let header = self.raw_header_line_format(window)? != Value::NIL;
+        let slot = self.slot("romacs-pane-header");
+        let wanted = self.value_in_buffer(slot, buffer).unwrap_or(Value::UNBOUND);
+        let shown = wanted == Value::TRUE || (wanted != Value::NIL && !header);
+        let (tab, line, [_, below]) = (self.pane_header_height(frame)?, self.window_state.line, self.window_dividers(window)?);
+        Ok(if shown && height >= tab + line * (1 + u32::from(header)) + below { tab } else { 0 })
+    }
+
+    /// The height of every pane header of FRAME's top-level frame: the row
+    /// the host measured, a canonical line before it did, and its room
+    /// above and below (`HeaderShape::room`).
+    pub(crate) fn pane_header_height(&self, frame: Value) -> Result<u32> {
+        let top = self.top_frame(frame);
+        let measured = self.top_geometry(top)?.header_height;
+        Ok(if measured == 0 { self.window_state.line + self.frame(top)?.pane_header.shape().room() } else { measured })
+    }
+
+    /// The header line format WINDOW's parameter or its buffer gives it,
+    /// before `window_wants_header_line`'s height check: nil for the
+    /// mini-window and a `none` parameter.
+    pub(crate) fn raw_header_line_format(&mut self, window: Value) -> Result<Value> {
+        let slot = self.known_slot(Known::HeaderLineFormat);
+        let (key, none) = (Value::reference(slot + 1, 7), self.known_symbol(Known::None));
+        let w = self.window(window)?;
+        let (mini, buffer) = (w.mini, w.buffer);
+        let parameter = w.parameters.iter().find(|(k, _)| *k == key).map_or(Value::NIL, |(_, v)| *v);
+        if mini || parameter == none { return Ok(Value::NIL); }
+        let format = if parameter != Value::NIL { parameter } else { self.value_in_buffer(slot, buffer)? };
+        Ok(if format == Value::UNBOUND { Value::NIL } else { format })
     }
 
     /// GNU `window_wants_mode_line` (window.c:6037).
     pub(crate) fn window_wants_mode_line(&mut self, window: Value) -> Result<bool> {
-        if self.bar_owns_mode_line(window) { return Ok(false); }
+        if self.headers_own_mode_line(window) { return Ok(false); }
         Ok(self.window_mode_line_format(window)?.is_some_and(|_| self.window(window).is_ok_and(|w| w.height > self.window_state.line)))
     }
 
@@ -447,9 +482,6 @@ impl Vm {
             mini_reserved: native.mini_reserved,
             hosted_mini: self.minibuffer_host(root_frame).is_some() || !self.owns_minibuffer(root_frame)?,
             tab_bar_lines: self.tab_bar_lines(root_frame),
-            status_wanted: self.status_bar_wanted(root_frame),
-            status_measured: native.status_height,
-            status_top: self.status_bar_top(root_frame),
         })
     }
 
@@ -463,7 +495,7 @@ impl Vm {
             // A mini-window the root windows cannot make room for keeps one
             // line (window.c grow_mini_window, bug#69140).
             self.top_geometry_mut(root_frame)?.mini_lines = 1;
-            let fallback_height = chrome.inner_height - chrome.cell.line - bands.status_height - bands.tab_bar_height;
+            let fallback_height = chrome.inner_height - chrome.cell.line - bands.tab_bar_height;
             geometry.clear();
             self.plan_window_geometry(root, 0, bands.root_rect.y, chrome.inner_width, fallback_height, (bands.growth.0, 0), chrome.cell.line, chrome.cell.column, &mut geometry)?;
             bands.mini_height = chrome.cell.line;
@@ -489,7 +521,6 @@ impl Vm {
         {
             let native = self.top_geometry_mut(root_frame)?;
             native.mini_reserved = layout.bands.mini_height;
-            native.status_reserved = layout.bands.status_height;
         }
         for (v, x, y, w, h) in layout.geometry {
             let window = self.window_mut(v)?;

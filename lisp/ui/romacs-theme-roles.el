@@ -200,6 +200,11 @@ their floors.  Common overrides are PALETTE's rows too, ahead of its own."
 (defconst romacs-theme-roles--dim-slots '(fg-dim fg-dim* fg-muted muted comment fg-mode-line-inactive)
   "The slots whose colour is de-emphasised wherever it shows.")
 
+(defconst romacs-theme-roles--labels '(header-line-inactive)
+  "Faces whose text labels a view, read at 5.5:1 even in a de-emphasised
+slot's colour: an unfocused pane's header line still names its columns
+\(Modus gives it `fg-dim').")
+
 (defconst romacs-theme-roles--exempt
   '(cursor fringe scroll-bar vertical-border window-divider window-divider-first-pixel window-divider-last-pixel
     show-paren-mismatch romacs-pane-focus romacs-pane-border romacs-layer-glow romacs-landing-mark romacs-landing-word)
@@ -237,7 +242,9 @@ once."
 
 (defun romacs-theme-roles--minimum (face fg dim-colours)
   "The contrast FACE's foreground FG must reach."
-  (if (or (memq face romacs-theme-roles--dim) (member fg dim-colours)) 3.0 4.5))
+  (cond ((memq face romacs-theme-roles--labels) 5.5)
+        ((or (memq face romacs-theme-roles--dim) (member fg dim-colours)) 3.0)
+        (t 4.5)))
 
 (defun romacs-theme-roles--checked-p (face attributes)
   "Whether FACE, with ATTRIBUTES of its own, is text a floor applies to."

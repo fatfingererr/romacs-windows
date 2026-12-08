@@ -3,7 +3,7 @@
 //! and never stops layout.
 use romacs_display_protocol::{FrameGlyph, FrameGlyphBuffer};
 use romacs_layout::LayoutEngine;
-use romacs_layout_input::{BandMarks, Face, FaceHandle, FaceRun, FrameSnapshot, MeasureInput, NoFont, PlacedWindowSnapshot, Segment, StatusBarSnapshot, TabBarSnapshot, TextSlice, WindowSnapshot};
+use romacs_layout_input::{BandMarks, Face, FaceHandle, FaceRun, FrameSnapshot, MeasureInput, NoFont, PaneHeaderSnapshot, PaneHeaders, PlacedWindowSnapshot, Segment, TabBarSnapshot, TextSlice, WindowSnapshot};
 
 /// An unassigned code point: no font has a glyph for it.
 const NONE: char = '\u{0378}';
@@ -26,7 +26,7 @@ fn window(text: &str, faces: Vec<Face>) -> WindowSnapshot {
 fn frame(text: &str, no_font: NoFont) -> FrameSnapshot {
     FrameSnapshot { font_selection: Default::default(), font_alternatives: Default::default(), fontsets: Default::default(), width: 400, height: 100,
         windows: vec![PlacedWindowSnapshot { buffer_id: None, x: 0, y: 0, snapshot: window(text, vec![face("Liberation Mono")]) }], background_alpha: 1.0,
-        children: vec![], tab_bar: None, chrome: Default::default(), status_bar: None, no_font }
+        children: vec![], tab_bar: None, chrome: Default::default(), pane_headers: None, no_font }
 }
 
 fn lay_out(text: &str, no_font: NoFont) -> FrameGlyphBuffer {
@@ -121,16 +121,20 @@ fn the_bars_clicks_find_one_glyph_per_character() {
     let mut snapshot = frame("x", NoFont::HexCode);
     snapshot.tab_bar = Some(TabBarSnapshot { height: 20, text: slice(&text), face: FaceHandle(0), faces: vec![face("Liberation Mono")] });
     let marks = BandMarks { segments: vec![Segment { bytes: 4..5, name: "right-align".into(), pill: None }], icons: vec![] };
-    let bar = StatusBarSnapshot { x: 0, y: 60, width: 400, height: 20, text: slice(&text), face: FaceHandle(0),
-        faces: vec![face("Liberation Mono")], window: 1, focused: true, marks };
-    snapshot.status_bar = Some(bar.clone());
+    let header = PaneHeaderSnapshot { window: 1, x: 0, y: 60, width: 400, height: 20, text: slice(&text), face: FaceHandle(0),
+        marks, shape: romacs_layout_input::HeaderShape::Pill, rule: None, accent: None };
+    snapshot.pane_headers = Some(PaneHeaders { faces: vec![face("Liberation Mono")], headers: vec![header.clone()] });
     let painted = LayoutEngine::new().unwrap().layout_frame(&snapshot, 1, None).unwrap().0;
     let tabs = romacs_layout::tab_bar_extents(&painted);
     assert_eq!(tabs.len(), text.chars().count(), "{tabs:?}");
     assert!(tabs[1].1 > tabs[0].1 && tabs[2].0 >= tabs[1].0 + tabs[1].1, "the box's extent lies between its neighbours': {tabs:?}");
-    let (extents, marker) = romacs_layout::status_bar_extents(&painted, &bar);
-    assert_eq!((extents.len(), marker), (text.chars().count(), vec![3]));
-    assert!(extents.iter().all(Option::is_some), "{extents:?}");
+    // A header's characters, the hex box one glyph, each where its place is.
+    let shown: Vec<(f32, f32)> = painted.glyphs.iter().filter_map(|g| match g {
+        romacs_display_protocol::FrameGlyph::Char { row_role: romacs_display_protocol::GlyphRowRole::TabLine, x, width, .. } => Some((*x, *width)),
+        _ => None,
+    }).collect();
+    assert_eq!(shown.len(), text.chars().count() - 1, "the marker draws nothing: {shown:?}");
+    assert!(shown[1].1 > shown[0].1 && shown[2].0 >= shown[1].0 + shown[1].1, "{shown:?}");
 }
 
 #[test]

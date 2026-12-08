@@ -111,10 +111,10 @@ follows; `romacs-gui-loadup-after-init' ends initialization."
           ;; x-win.el and pgtk-win.el's window-system initialization, and
           ;; fontset_from_font for the frame's font.
           (romacs--setup-fontsets))
-        ;; The root frame's windows are drawn as panes, with a status bar,
-        ;; on a window system, in the chrome colours of the faces this
-        ;; display shows (romacs-chrome.el, ledger/divergences VM2-PANE-CHROME
-        ;; and VM2-STATUS-BAR).
+        ;; The root frame's windows are drawn as panes, each with its
+        ;; header, on a window system, in the chrome colours of the faces
+        ;; this display shows (romacs-chrome.el, ledger/divergences
+        ;; VM2-PANE-CHROME and VM2-PANE-HEADER).
         (when (fboundp 'romacs-chrome-refresh) (romacs-chrome-refresh)))
     (romacs--startup-phase nil)))
 (setq romacs-startup-function #'romacs-gui-startup)

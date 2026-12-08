@@ -19,15 +19,28 @@
   "The colour a raised layer glows in, the theme's accent: the focus edge,
 a layer's glow, completion matches.")
 
-(defface romacs-mode-line-mark '((t))
-  "Romacs's R in the status bar: the mark's red where it shows on the
-bar (`romacs-chrome-derived-faces'), else the bar's own foreground.")
+(defface romacs-pane-header-mark '((t))
+  "Romacs's R in a pane header: the mark's red where it shows on the
+frame's background (`romacs-chrome-derived-faces'), else the default
+foreground.")
 
 (defface romacs-pane-focus '((t :inherit romacs-layer-glow))
   "The selected pane's edge: its foreground.")
 
 (defface romacs-pane-border '((t))
   "The hairline round every other pane: its foreground.")
+
+;; The pane headers' grounds and hairline, which
+;; lisp/ui/romacs-pane-header.el derives with their text faces.
+(defface romacs-pane-header-rule '((t :inherit romacs-pane-border))
+  "The hairline across a `pill' pane header's room, and along a `strip'
+one's bottom edge: its foreground.")
+
+(defface romacs-pane-header-strip '((t :inherit mode-line-active))
+  "The focused pane's header in the `strip' style.")
+
+(defface romacs-pane-header-strip-inactive '((t :inherit mode-line-inactive))
+  "Another pane's header in the `strip' style.")
 
 (defface romacs-layer-glass '((t))
   "A glass layer's background.")

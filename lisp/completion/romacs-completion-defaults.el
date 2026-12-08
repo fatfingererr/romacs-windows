@@ -53,8 +53,8 @@
            '((romacs-eval-chip-mode t)))
     ;; The keys of an active transient map (repeat-mode's) as hints.
     ,@(and window-system (fboundp 'romacs-popup-hints-mode) '((romacs-popup-hints-mode t)))
-    ;; Romacs's mode line (romacs-mode-line.el, ledger/divergences VM2-MODE-LINE).
-    ,@(and window-system (fboundp 'romacs-mode-line-mode) '((romacs-mode-line-mode t))))
+    ;; Each pane's header (romacs-pane-header.el, ledger/divergences VM2-PANE-HEADER).
+    ,@(and window-system (fboundp 'romacs-pane-header-mode) '((romacs-pane-header-mode t))))
   "Romacs's standard value for each completion option, in the order set.")
 
 (defun romacs-completion-defaults-apply (defaults)

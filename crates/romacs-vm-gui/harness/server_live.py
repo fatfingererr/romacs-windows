@@ -369,7 +369,7 @@ def first_frame(args, base):
     show = ('--trace-scene', '-n')
 
     def bar(name):
-        """A screenshot's status bar, where a buffer's name is, as a file."""
+        """A screenshot's pane header, where a buffer's name is, as a file."""
         path = s.root / f'{name}.png'
         subprocess.run([f'{args.tools}/grim', str(path)], env=s.env, check=True, timeout=15)
         subprocess.run(['magick', str(path), '-gravity', 'South', '-crop', '400x40+0+0', '+repage', str(path)], check=True, timeout=15)

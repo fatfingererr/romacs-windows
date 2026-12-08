@@ -6,7 +6,7 @@ The source is the red R of crates/romacs-display-runtime/assets/window-icon.svg
 icon font's baseline at the cap height of the text it sits beside
 (Iosevka's, 735 of 1000 units), centred on the 500-unit advance, and is
 made heavier by STROKE units (its outline united with a stroke of it), so
-its hairlines survive a status bar's size as the mark's do at its own.
+its hairlines survive a pane header's size as the mark's do at its own.
 
 Needs fontTools' companion skia-pathops (the build's Nix inputs:
 nix build --inputs-from . nixpkgs#python3Packages.skia-pathops).

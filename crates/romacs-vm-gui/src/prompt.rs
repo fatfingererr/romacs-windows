@@ -470,7 +470,7 @@ mod tests {
     }
 
     /// Looking for input leaves every event queued, in order: a click on
-    /// the status bar is the loop's though no read returns it, and a key
+    /// a pane header is the loop's though no read returns it, and a key
     /// release stays ahead of the key after it. Only what a read returns
     /// is input. The look used to drop every event a prompt ignores.
     #[test]
@@ -594,7 +594,7 @@ mod tests {
         let painted = crate::frame(&mut vm, false, 1200, 800).unwrap();
         let selected = painted.selected.unwrap();
         let mut shared = Shared { presentation: 7, in_flight: Some((7, std::time::Instant::now())), ..Shared::default() };
-        crate::record_painted(&mut shared, crate::Shown { frame: painted, ends: vec![], presentation: 7, tab_bar: vec![], status_bar: Default::default() });
+        crate::record_painted(&mut shared, crate::Shown { frame: painted, ends: vec![], presentation: 7, tab_bar: vec![] });
         let again = crate::frame(&mut vm, false, 1200, 800).unwrap();
         assert_eq!(shared.unchanged(&again.snapshot, selected, &again.animations), Some(vec![]));
         assert_eq!(shared.unchanged(&again.snapshot, selected + 1, &again.animations), None, "another selected window");
@@ -617,7 +617,7 @@ mod tests {
         let selected = painted.selected.take().unwrap();
         let again = crate::frame(&mut vm, false, 1200, 800).unwrap();
         let mut shared = Shared { presentation: 7, in_flight: Some((7, std::time::Instant::now())), ..Shared::default() };
-        crate::record_painted(&mut shared, crate::Shown { frame: painted, ends: vec![], presentation: 7, tab_bar: vec![], status_bar: Default::default() });
+        crate::record_painted(&mut shared, crate::Shown { frame: painted, ends: vec![], presentation: 7, tab_bar: vec![] });
         assert!(shared.on_screen().is_some_and(|frame| crate::frames_alike(frame, &again.snapshot)));
         assert_eq!(shared.unchanged(&again.snapshot, selected, &again.animations), None);
     }

@@ -93,7 +93,7 @@ impl Vm {
             let w = self.window(v)?;
             if !w.live() || w.mini || w.height == 0 { continue; }
             let [_, below] = self.window_dividers(v)?;
-            let height = self.window(v)?.height.saturating_sub(below);
+            let height = self.window(v)?.height.saturating_sub(below + self.window_tab_line_height(v)?);
             // As redisplay_window_inner: less the mode and header lines.
             let format = self.window_band_format(v)?;
             let header = crate::window::Windows::new(self).header_line_format(v).map_err(crate::forwarded::fault_text)?;

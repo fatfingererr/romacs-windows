@@ -7,14 +7,14 @@
 ;; harness/theme_preview_live.py.
 
 (require 'romacs-theme)
-(require 'romacs-mode-line)
+(require 'romacs-pane-header)
 
 (defun romacs-preview-test--state ()
   "What a preview must leave as it found."
   (list custom-enabled-themes romacs-theme--stock
         (frame-parameter nil 'background-mode)
         (mapcar (lambda (face) (list face (face-attribute face :foreground) (face-attribute face :background)))
-                '(default mode-line cursor region font-lock-keyword-face romacs-mode-line-mark))
+                '(default mode-line cursor region font-lock-keyword-face romacs-pane-header-mark))
         (mapcar (lambda (face) (mapcar #'car (get face 'theme-face))) '(default mode-line))))
 
 (defun romacs-preview-test--file (directory name body)
@@ -89,19 +89,19 @@ enabled now back after it."
   ;; what the enable hooks derive must still come back.
   (romacs-preview-test--themes (directory)
     (mapc #'disable-theme custom-enabled-themes)
-    (let* ((state (lambda () (list (face-background 'romacs-mode-line-pill)
-                                   (get 'romacs-mode-line-pill 'face-defface-spec)
-                                   (get 'romacs-mode-line-pill 'face-modified))))
-           (pills (funcall state)))
+    (let* ((state (lambda () (list (face-background 'romacs-pane-header-tab)
+                                   (get 'romacs-pane-header-tab 'face-defface-spec)
+                                   (get 'romacs-pane-header-tab 'face-modified))))
+           (tabs (funcall state)))
       (romacs-theme-preview--session (romacs-theme-preview--show 'catppuccin-latte))
-      (romacs-should (equal (funcall state) pills)))))
+      (romacs-should (equal (funcall state) tabs)))))
 
 (romacs-deftest romacs-theme-preview-gives-back-specs-however-its-hooks-end ()
-  ;; A hook that fails ahead of the pill's stops the list, so the spec a
-  ;; candidate's colours gave the pill faces is not derived again.
+  ;; A hook that fails ahead of the header's stops the list, so the spec a
+  ;; candidate's colours gave the header faces is not derived again.
   (romacs-preview-test--themes (directory)
     (mapc #'disable-theme custom-enabled-themes)
-    (let* ((faces '(romacs-mode-line-pill romacs-mode-line-state romacs-mode-line-state-pill))
+    (let* ((faces '(romacs-pane-header-tab romacs-pane-header-state romacs-pane-header-state-pill))
            (state (lambda ()
                     (mapcar (lambda (face)
                               (list (get face 'face-defface-spec) (get face 'face-modified)

@@ -58,35 +58,6 @@ def fence(engine, pointer):
     parity_live.wait(lambda: engine.ask("wheel-live-fenced"), 5, "native keyboard fence")
 
 
-def status_bar_release(engine):
-    engine.ask("""(progn
-      (modify-frame-parameters nil '((romacs-status-bar-lines . 1)
-                                     (romacs-status-bar-position . bottom)))
-      (wheel-fixture-setup 'single)
-      (global-set-key [down-mouse-1] #'wheel-fixture-log)
-      (global-set-key [mouse-1] #'wheel-fixture-log)
-      (setq wheel-live-fenced nil))""")
-    pointer = Pointer(engine.env)
-    pointer.sock.settimeout(5)
-    try:
-        text_xy = put_pointer(engine, pointer)
-        x, y = pointer_position(engine)
-        bar_y = engine.ask("(+ (nth 3 (window-pixel-edges)) 2)")
-        bar_xy = (text_xy[0], text_xy[1] + bar_y - y)
-        pointer.button(True)
-        pointer.move(*bar_xy)
-        parity_live.wait(lambda: pointer_position(engine) == (x, bar_y), 5, "pointer reaches status bar")
-        pointer.button(False)
-        pointer.button(True)
-        pointer.move(*text_xy)
-        parity_live.wait(lambda: pointer_position(engine) == (x, y), 5, "pointer returns to text")
-        pointer.button(False)
-        fence(engine, pointer)
-    finally:
-        pointer.sock.close()
-    return engine.ask("(prin1-to-string (mapcar #'car (reverse wheel-fixture-events)))")
-
-
 def chat_wheel(engine):
     # The chat has no GNU counterpart: one notch scrolls one screen line,
     # as it does in the fixture's plain buffer.
@@ -130,7 +101,6 @@ def run(engine):
         case = f"{layout}/{action}"
         actual = engine.ask("(prin1-to-string (wheel-fixture-result))")
         results[case] = {"gnu": expected[case], "romacs": actual}
-    results["status-bar-release"] = {"gnu": "(down-mouse-1)", "romacs": status_bar_release(engine)}
     results["chat/wheel-down"] = chat_wheel(engine)
     return results
 

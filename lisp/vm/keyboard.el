@@ -259,9 +259,18 @@ within `double-click-fuzz' pixels, else 1; now the last."
     name))
 
 (defun romacs--band-string-at (position)
-  "The (STRING . INDEX) of POSITION, a place in a window's mode line or
-header line, as its `posn-string': the formatted line and the character
-under X, the position's X, or nil past it."
+  "The (STRING . INDEX) of POSITION, a place in a window's pane header,
+mode line or header line, as its `posn-string': the line's text and the
+character under X, the position's X, or nil past it.  A pane header is
+the window's tab line; Rust keeps its text as painted
+\(`romacs--pane-header-string-at')."
+  (if (eq (nth 1 position) 'tab-line)
+      (romacs--pane-header-string-at (nth 0 position) (car (nth 2 position)))
+    (romacs--line-string-at position)))
+
+(defun romacs--line-string-at (position)
+  "The (STRING . INDEX) of POSITION in a window's mode line or header
+line (`romacs--band-string-at')."
   (let* ((window (nth 0 position)) (x (car (nth 2 position)))
          (format (window-parameter window (if (eq (nth 1 position) 'mode-line) 'mode-line-format 'header-line-format)))
          (string (format-mode-line (or format (buffer-local-value (if (eq (nth 1 position) 'mode-line) 'mode-line-format 'header-line-format)
@@ -291,7 +300,7 @@ wheel counts its turns in the same time as clicks."
     (when (nth 1 position)
       (setcar (nthcdr 3 position) time)
       ;; A wheel over a band has no use for its string.
-      (when (and (memq (nth 1 position) '(mode-line header-line)) (not (string-prefix-p "wheel-" text)))
+      (when (and (memq (nth 1 position) '(tab-line mode-line header-line)) (not (string-prefix-p "wheel-" text)))
         (setcar (nthcdr 4 position) (condition-case nil (romacs--band-string-at position) (error nil))))
       (cond
        ((string-prefix-p "down-" text)

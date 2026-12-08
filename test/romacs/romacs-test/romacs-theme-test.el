@@ -115,11 +115,7 @@
       (dolist (attribute '(:background :box))
         (romacs-should (not (plist-member (cdr (car (car (cdr (assq 'help-key-binding faces))))) attribute))))
       (dolist (bg (list (funcall slot 'bg) (funcall slot 'bg-alt) (funcall slot 'glass)))
-        (romacs-should (>= (romacs-color-contrast (romacs-theme-test--fg faces 'help-key-binding) bg) 4.5)))
-      ;; The mode line's states on its band.
-      (dolist (face '(romacs-mode-line-error romacs-mode-line-warning romacs-mode-line-ok romacs-mode-line-state
-                      romacs-mode-line-dim romacs-mode-line-bright))
-        (romacs-should (>= (romacs-color-contrast (romacs-theme-test--fg faces face) (funcall slot 'bg-mode-line)) 4.5))))))
+        (romacs-should (>= (romacs-color-contrast (romacs-theme-test--fg faces 'help-key-binding) bg) 4.5))))))
 
 (romacs-deftest romacs-theme-face-table-values-read-the-palette ()
   (let ((palette '((bg . "#000000") (fg . "#101010") (glass . "#ffffff") (error . "#ff0000"))))
@@ -186,7 +182,7 @@
     romacs-pane-focus romacs-pane-border romacs-layer-glow romacs-layer-glass romacs-layer-toast
     romacs-layer-selection romacs-landing-mark romacs-landing-word romacs-complete-current
     romacs-complete-match romacs-complete-prompt romacs-comment romacs-code romacs-result
-    romacs-mode-line-dim romacs-mode-line-error ansi-color-black ansi-color-bright-white diff-added diff-removed
+    ansi-color-black ansi-color-bright-white diff-added diff-removed
     dired-directory org-block org-level-1 org-level-8 outline-1)
   "Faces every theme sets.")
 
@@ -220,8 +216,8 @@
                (on (or (plist-get attributes :background) bg)))
           (when (and (romacs-theme-test--hex-p fg) (not (equal (substring (symbol-name (car row)) 0 (min 11 (length (symbol-name (car row))))) "ansi-color-"))
                      (not (memq (car row) '(fringe window-divider window-divider-first-pixel window-divider-last-pixel
-                                           show-paren-mismatch romacs-pane-focus romacs-pane-border romacs-layer-glow
-                                           romacs-landing-mark romacs-landing-word vertical-border))))
+                                           show-paren-mismatch romacs-pane-focus romacs-pane-border romacs-pane-header-rule
+                                           romacs-layer-glow romacs-landing-mark romacs-landing-word vertical-border))))
             (romacs-should (>= (romacs-color-contrast fg on) (if (memq (car row) romacs-theme-test-dim) 3.0 4.5)))))))))
 
 ;;; romacs-theme-test.el ends here

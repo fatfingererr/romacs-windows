@@ -313,7 +313,7 @@ impl Vm {
     /// frame, and each frame with its selected window and its windows'
     /// buffers, pixel boxes and what their body sizes also depend on (their
     /// parameters and fringes, whether their buffers show a mode or header
-    /// line, the frame's divider widths and status bar, whether a window
+    /// line, the frame's divider widths and pane header style, whether a window
     /// system is open, the faces' revision and the frame's line and
     /// column). The numbers, then the objects, compared by `eq': a
     /// collection that moves them leaves the signature as it was.
@@ -321,10 +321,10 @@ impl Vm {
         let mut numbers = vec![self.display_state.face_revision, u64::from(self.window_state.line), u64::from(self.window_state.column),
                                u64::from(self.window_system_open())];
         let mut objects = vec![self.frame_value_peek()];
-        let lines = [self.known_slot(crate::known::Known::ModeLineFormat), self.known_slot(crate::known::Known::HeaderLineFormat)];
+        let lines = [self.known_slot(crate::known::Known::ModeLineFormat), self.known_slot(crate::known::Known::HeaderLineFormat), self.slot("romacs-pane-header")];
         for frame in self.frames() {
             let Ok(f) = self.frame(frame) else { continue };
-            numbers.extend([u64::from(f.dividers[0]), u64::from(f.dividers[1]), u64::from(f.status_bar_lines)]);
+            numbers.extend([u64::from(f.dividers[0]), u64::from(f.dividers[1]), f.pane_header as u64]);
             objects.extend([frame, f.selected]);
             let mut pending = vec![f.root, f.minibuffer];
             while let Some(window) = pending.pop() {
@@ -339,7 +339,7 @@ impl Vm {
                 if buffer != Value::NIL {
                     for slot in lines {
                         let format = self.value_in_buffer(slot, buffer)?;
-                        numbers.push(u64::from(format != Value::NIL && format != Value::UNBOUND));
+                        numbers.push(if format == Value::TRUE { 2 } else { u64::from(format != Value::NIL && format != Value::UNBOUND) });
                     }
                 }
             }

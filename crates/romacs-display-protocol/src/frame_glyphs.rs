@@ -87,15 +87,6 @@ pub struct FrameGlyphBuffer {
     /// over its glyphs (`crate::text_animation::MotionOverlay`).
     pub motion_overlays: Vec<crate::text_animation::MotionOverlay>,
 
-    /// The status bar's band, while the frame shows one (VM2-STATUS-BAR).
-    pub status_bar: Option<Rect>,
-
-    /// Where the painter put each character of the status bar's text, in
-    /// its order: its left edge in the frame and its width, or None where
-    /// the bar clipped it; a marker's characters span its room. A click
-    /// reads it (`romacs_layout::status_bar_extents`).
-    pub status_bar_places: Vec<Option<(f32, f32)>>,
-
     /// Rounded backgrounds behind chrome rows' text (`RoundedFill`).
     pub rounded_fills: Vec<RoundedFill>,
 
@@ -171,7 +162,6 @@ impl FrameGlyphBuffer {
             background,
             background_alpha,
             panes,
-            status_bar,
             rounded_fills,
             fringe_bitmaps,
             font_catalog_generation,
@@ -190,7 +180,6 @@ impl FrameGlyphBuffer {
             frame_placement: _,
             layout_identity: _,
             scroll_input_policy: _,
-            status_bar_places: _,
             // Read only by passes that are not a frame's own glyph pass
             // (child-frame placement and decoration, window effects).
             busy_logo_text_area: _, busy_logo_foreground: _, busy_caption: _,
@@ -222,7 +211,6 @@ impl FrameGlyphBuffer {
             && *background == other.background
             && background_alpha.to_bits() == other.background_alpha.to_bits()
             && *panes == other.panes
-            && *status_bar == other.status_bar
             && *rounded_fills == other.rounded_fills
             && *fringe_bitmaps == other.fringe_bitmaps
             && *font_catalog_generation == other.font_catalog_generation
@@ -244,7 +232,6 @@ impl FrameGlyphBuffer {
             background: self.background,
             background_alpha: self.background_alpha,
             panes: self.panes.clone(),
-            status_bar: self.status_bar,
             rounded_fills: self.rounded_fills.clone(),
             fringe_bitmaps: self.fringe_bitmaps.clone(),
             font_catalog_generation: self.font_catalog_generation,

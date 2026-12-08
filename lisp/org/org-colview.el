@@ -518,6 +518,30 @@ for the duration of the command.")
 
 (defvar header-line-format)
 (defvar org-columns-previous-hscroll 0)
+(defvar romacs-pane-header)
+(defvar-local org-columns--previous-pane-header nil
+  "The buffer's own `romacs-pane-header' before column view, in a list;
+nil when it had none of its own.")
+
+(defun org-columns--show-pane-header ()
+  "Show the pane header with column view's header line, which would hide
+it (Romacs, romacs-pane-header.el), unless the buffer chose t or nil
+itself; `org-columns--restore-pane-header' undoes that."
+  (when (and (boundp 'romacs-pane-header) (not (memq romacs-pane-header '(t nil)))
+             (not (local-variable-p 'org-columns--previous-pane-header)))
+    (setq org-columns--previous-pane-header
+          (and (local-variable-p 'romacs-pane-header) (list romacs-pane-header)))
+    (setq-local romacs-pane-header t)))
+
+(defun org-columns--restore-pane-header ()
+  "Give the buffer back the `romacs-pane-header' it had before column view."
+  (when (local-variable-p 'org-columns--previous-pane-header)
+    ;; A choice made while column view showed stands.
+    (when (eq romacs-pane-header t)
+      (if org-columns--previous-pane-header
+          (setq-local romacs-pane-header (car org-columns--previous-pane-header))
+        (kill-local-variable 'romacs-pane-header)))
+    (kill-local-variable 'org-columns--previous-pane-header)))
 
 (defun org-columns--display-here-title ()
   "Overlay the newline before the current line with the table title."
@@ -533,6 +557,7 @@ for the duration of the command.")
 	   (setq title (concat title (format fmt (or name property)))))))
       (cl-incf i))
     (setq-local org-previous-header-line-format header-line-format)
+    (org-columns--show-pane-header)
     (setq org-columns-full-header-line-format
 	  (concat
 	   (org-add-props " " nil 'display `(space :align-to ,linum-offset))
@@ -567,6 +592,7 @@ for the duration of the command.")
     (when (local-variable-p 'org-previous-header-line-format)
       (setq header-line-format org-previous-header-line-format)
       (kill-local-variable 'org-previous-header-line-format)
+      (org-columns--restore-pane-header)
       (remove-hook 'post-command-hook #'org-columns-hscroll-title 'local))
     (when (markerp org-columns-begin-marker)
       (set-marker org-columns-begin-marker nil))

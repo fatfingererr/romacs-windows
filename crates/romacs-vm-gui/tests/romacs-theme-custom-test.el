@@ -68,15 +68,17 @@
 
 (romacs-deftest romacs-theme-the-stock-theme-text-reads ()
   (let* ((resolved (romacs-theme-palette 'default)) (bg (cdr (assq 'bg resolved)))
-         (dim '(shadow line-number mode-line-inactive font-lock-comment-face romacs-comment completions-annotations org-done)))
+         (dim '(shadow line-number mode-line-inactive font-lock-comment-face romacs-comment completions-annotations org-done
+               romacs-icons-dim)))
     (dolist (row (romacs-theme-faces resolved))
       (let* ((attributes (cdr (car (car (cdr row)))))
              (fg (plist-get attributes :foreground)) (on (or (plist-get attributes :background) bg)))
         (when (and (stringp fg) (not (string-prefix-p "ansi-color-" (symbol-name (car row))))
                    (not (memq (car row) '(fringe window-divider window-divider-first-pixel window-divider-last-pixel
-                                         show-paren-mismatch romacs-pane-focus romacs-pane-border romacs-layer-glow
+                                         show-paren-mismatch romacs-pane-focus romacs-pane-border romacs-pane-header-rule romacs-layer-glow
                                          romacs-landing-mark romacs-landing-word vertical-border))))
-          (romacs-should (>= (romacs-color-contrast fg on) (if (memq (car row) dim) 3.0 4.5))))))))
+          (romacs-should (equal (list (car row) (>= (romacs-color-contrast fg on) (if (memq (car row) dim) 3.0 4.5)))
+                                (list (car row) t))))))))
 
 (defun romacs-theme-test--look ()
   (mapcar (lambda (face) (list face (face-attribute face :foreground nil t) (face-attribute face :background nil t)))
@@ -182,8 +184,8 @@
          (slot (lambda (name) (cdr (assq name resolved)))))
     (dolist (bg (list (funcall slot 'glass) (funcall slot 'selection)))
       (romacs-should (>= (romacs-color-contrast (funcall fg 'romacs-complete-match) bg) 4.5)))
-    (dolist (face '(romacs-mode-line-error romacs-mode-line-warning romacs-mode-line-ok romacs-mode-line-state))
-      (romacs-should (>= (romacs-color-contrast (funcall fg face) (funcall slot 'bg-mode-line)) 4.5)))
+    ;; The pane headers' faces are derived (romacs-pane-header.el), no theme's rows.
+    (romacs-should (null (assq 'romacs-pane-header-strip faces)))
     ;; Headings are recorded without a size: the typography gives it.
     (romacs-should (null (plist-get (cdr (car (car (cdr (assq 'org-level-1 faces))))) :height)))
     (romacs-should (assq 'default (get 'org-level-1 'theme-face)))))
@@ -262,132 +264,96 @@
     (romacs-should (>= (romacs-color-contrast (funcall face 'default 'font-lock-comment-face :foreground) "#000000") 7.0))
     (romacs-should (< (romacs-color-contrast (funcall face 'default 'line-number :foreground) "#000000")
                       (romacs-color-contrast (funcall face 'default 'font-lock-comment-face :foreground) "#000000")))
-    ;; The bar is quiet, its dim segments read, purple is the pill's alone.
+    ;; The bar is quiet.
     (let ((bar (funcall face 'default 'mode-line :background)))
       (romacs-should (equal bar "#1b1814"))
       (romacs-should (stringp (funcall face 'default 'mode-line-active :overline)))
       ;; On the active line alone: `header-line' and others inherit `mode-line'.
-      (romacs-should (null (funcall face 'default 'mode-line :overline)))
-      (romacs-should (>= (romacs-color-contrast (funcall face 'default 'romacs-mode-line-dim :foreground) bar) 4.5)))
-    (romacs-should (equal (funcall face 'default 'romacs-mode-line-pill :background) "#50269a"))
+      (romacs-should (null (funcall face 'default 'mode-line :overline))))
     ;; Rum keeps its bar and its code colours.
     (romacs-should (equal (funcall face 'rum 'mode-line :background) "#50269a"))
     (romacs-should (equal (funcall face 'rum 'font-lock-variable-name-face :foreground) "#00a6a6"))
     (romacs-should (null (plist-get (romacs-theme-rows 'rum) :floors)))))
 
-(defun romacs-theme-test--pill-contrast ()
-  "The status bar pill's text against its background, as shown."
-  (romacs-color-contrast (romacs-chrome--hex (face-foreground 'romacs-mode-line-pill nil t))
-                         (romacs-chrome--hex (face-background 'romacs-mode-line-pill nil t))))
+;; The pane header's tab: its pill and text are derived from the theme
+;; (romacs-pane-header.el), a theme's or the user's own spec over them.
 
-(romacs-deftest romacs-theme-the-pill-reads-in-every-shipped-theme ()
-  (require 'romacs-mode-line)
-  (let ((enabled custom-enabled-themes) (romacs-theme--stock nil))
-    (unwind-protect
-        (dolist (entry romacs-theme-bundled)
-          (mapc #'disable-theme (copy-sequence custom-enabled-themes))
-          (load-theme (car entry) t)
-          (romacs-should (equal (list (car entry) (>= (romacs-theme-test--pill-contrast) 3.0)) (list (car entry) t))))
+(defun romacs-theme-test--tab-contrast ()
+  "The pane header tab's text against its pill, as shown."
+  (romacs-color-contrast (romacs-chrome--hex (face-foreground 'romacs-pane-header-tab nil t))
+                         (romacs-chrome--hex (face-background 'romacs-pane-header-tab nil t))))
+
+(defmacro romacs-theme-test--with-headers (&rest body)
+  "Run BODY with `romacs-pane-header-mode' on and no theme enabled, then
+put the themes and the mode back."
+  (declare (indent 0))
+  `(let ((enabled custom-enabled-themes) (romacs-theme--stock nil)
+         (was (bound-and-true-p romacs-pane-header-mode)))
+     (require 'romacs-pane-header)
+     (unwind-protect
+         (progn (romacs-pane-header-mode 1)
+                (mapc #'disable-theme (copy-sequence custom-enabled-themes))
+                ,@body)
+       (mapc #'disable-theme (copy-sequence custom-enabled-themes))
+       (dolist (theme (reverse enabled)) (enable-theme theme))
+       (romacs-pane-header-mode (if was 1 -1)))))
+
+(romacs-deftest romacs-theme-the-tab-reads-in-every-shipped-theme ()
+  (romacs-theme-test--with-headers
+    (dolist (entry romacs-theme-bundled)
       (mapc #'disable-theme (copy-sequence custom-enabled-themes))
-      (dolist (theme (reverse enabled)) (enable-theme theme)))))
+      (load-theme (car entry) t)
+      (romacs-should (equal (list (car entry) (>= (romacs-theme-test--tab-contrast) 4.5)) (list (car entry) t))))))
 
-(romacs-deftest romacs-theme-a-pill-and-its-text-come-from-one-theme ()
-  ;; A theme that sets only the bar, over the theme that set the pill.
-  (require 'romacs-mode-line)
-  (let ((enabled custom-enabled-themes) (romacs-theme--stock nil))
+(romacs-deftest romacs-theme-the-tab-follows-the-frame-not-the-bar ()
+  ;; A theme that sets only the bar, over the stock one: the tab stays the
+  ;; frame's band and reads.
+  (romacs-theme-test--with-headers
+    (load-theme 'default t)
+    (let ((tab (face-background 'romacs-pane-header-tab nil t)))
+      (deftheme romacs-tab-test)
+      (custom-theme-set-faces 'romacs-tab-test
+                              '(mode-line ((t :background "#e8e8e8" :foreground "#202020")))
+                              '(mode-line-active ((t :background "#e8e8e8" :foreground "#202020"))))
+      (enable-theme 'romacs-tab-test)
+      (romacs-should (equal (face-background 'romacs-pane-header-tab nil t) tab))
+      (romacs-should (>= (romacs-theme-test--tab-contrast) 4.5))
+      (disable-theme 'romacs-tab-test)
+      (romacs-should (equal (face-background 'romacs-pane-header-tab nil t) tab)))))
+
+(romacs-deftest romacs-theme-a-theme-s-tab-wins ()
+  ;; A theme's spec for the tab, its text through `:inherit', over the derived one.
+  (romacs-theme-test--with-headers
+    (defface romacs-tab-test-parent '((t :foreground "#fefefe")) "A parent.")
+    (deftheme romacs-tab-inherit-test)
+    (custom-theme-set-faces 'romacs-tab-inherit-test
+                            '(default ((t :background "#202020" :foreground "#eeeeee")))
+                            '(romacs-pane-header-tab ((t :inherit romacs-tab-test-parent))))
+    (enable-theme 'romacs-tab-inherit-test)
+    (romacs-should (equal (face-foreground 'romacs-pane-header-tab nil t) "#fefefe"))
+    (disable-theme 'romacs-tab-inherit-test)
+    (romacs-should-not (equal (face-foreground 'romacs-pane-header-tab nil t) "#fefefe"))))
+
+(romacs-deftest romacs-theme-a-hand-set-tab-outlives-a-theme ()
+  ;; What the user set stays through the derivation and a theme switch.
+  (romacs-theme-test--with-headers
     (unwind-protect
         (progn
-          (mapc #'disable-theme (copy-sequence custom-enabled-themes))
+          (set-face-attribute 'romacs-pane-header-tab nil :background "#abcdef" :weight 'light)
+          (romacs-pane-header-refresh-faces)
+          (romacs-should (equal (face-background 'romacs-pane-header-tab nil t) "#abcdef"))
           (load-theme 'default t)
-          (deftheme romacs-pill-test)
-          (custom-theme-set-faces 'romacs-pill-test
-                                  '(mode-line ((t :background "#e8e8e8" :foreground "#202020")))
-                                  '(mode-line-active ((t :background "#e8e8e8" :foreground "#202020"))))
-          (enable-theme 'romacs-pill-test)
-          (romacs-should (equal (face-background 'romacs-mode-line-pill nil t) "#50269a"))
-          (romacs-should (equal (face-foreground 'romacs-mode-line-pill nil t) "#d4c5a0"))
-          (romacs-should (>= (romacs-theme-test--pill-contrast) 4.5))
-          (disable-theme 'romacs-pill-test)
-          (romacs-should (equal (face-background 'romacs-mode-line-pill nil t) "#50269a")))
-      (mapc #'disable-theme (copy-sequence custom-enabled-themes))
-      (dolist (theme (reverse enabled)) (enable-theme theme)))))
+          (disable-theme 'default)
+          (romacs-should (equal (face-background 'romacs-pane-header-tab nil t) "#abcdef"))
+          (romacs-should (eq (face-attribute 'romacs-pane-header-tab :weight) 'light)))
+      ;; As Custom resets a face: its spec again, `face-modified' cleared.
+      (face-spec-set 'romacs-pane-header-tab (get 'romacs-pane-header-tab 'face-defface-spec) 'face-defface-spec))))
 
-(romacs-deftest romacs-theme-a-pill-keeps-text-its-theme-inherits ()
-  ;; The foreground comes through `:inherit', not from the theme's own row.
-  (require 'romacs-mode-line)
-  (let ((enabled custom-enabled-themes) (romacs-theme--stock nil))
-    (unwind-protect
-        (progn
-          (mapc #'disable-theme (copy-sequence custom-enabled-themes))
-          (defface romacs-pill-test-parent '((t :foreground "#fefefe")) "A parent.")
-          (deftheme romacs-pill-inherit-test)
-          (custom-theme-set-faces 'romacs-pill-inherit-test
-                                  '(mode-line-active ((t :background "#202020" :foreground "#eeeeee")))
-                                  '(romacs-mode-line-pill ((t :inherit romacs-pill-test-parent))))
-          (enable-theme 'romacs-pill-inherit-test)
-          (romacs-should (equal (face-foreground 'romacs-mode-line-pill nil t) "#fefefe"))
-          (romacs-should (eq (face-attribute 'romacs-mode-line-pill :foreground) 'unspecified))
-          (disable-theme 'romacs-pill-inherit-test)
-          (romacs-should (equal (face-foreground 'romacs-mode-line-pill nil t)
-                                (face-foreground 'mode-line-active nil t))))
-      (mapc #'disable-theme (copy-sequence custom-enabled-themes))
-      (dolist (theme (reverse enabled)) (enable-theme theme)))))
-
-(romacs-deftest romacs-theme-a-pill-outlasts-no-theme ()
-  ;; What the pill was given with no theme enabled stays out of the theme's way
-  ;; on a frame made later as on this one.
-  (require 'romacs-mode-line)
-  (let ((enabled custom-enabled-themes) (romacs-theme--stock nil))
-    (unwind-protect
-        (progn
-          (mapc #'disable-theme (copy-sequence custom-enabled-themes))
-          (romacs-should (eq (face-attribute 'romacs-mode-line-pill :background t) 'unspecified))
-          (load-theme 'default t)
-          (romacs-should (eq (face-attribute 'romacs-mode-line-pill :background t) 'unspecified)))
-      (mapc #'disable-theme (copy-sequence custom-enabled-themes))
-      (dolist (theme (reverse enabled)) (enable-theme theme)))))
-
-(romacs-deftest romacs-theme-a-hand-set-pill-outlives-a-theme ()
-  ;; The theme gives the colour the user set, so only the user's stays after.
-  (require 'romacs-mode-line)
-  (let ((enabled custom-enabled-themes) (romacs-theme--stock nil))
-    (unwind-protect
-        (progn
-          (mapc #'disable-theme (copy-sequence custom-enabled-themes))
-          (set-face-attribute 'romacs-mode-line-pill nil :background "#abcdef")
-          (romacs-mode-line-pill-faces)
-          (romacs-should (equal (face-background 'romacs-mode-line-pill nil t) "#abcdef"))
-          (deftheme romacs-pill-same-test)
-          (custom-theme-set-faces 'romacs-pill-same-test
-                                  '(romacs-mode-line-pill ((t :background "#abcdef"))))
-          (enable-theme 'romacs-pill-same-test)
-          (disable-theme 'romacs-pill-same-test)
-          (romacs-should (equal (face-background 'romacs-mode-line-pill nil t) "#abcdef")))
-      (set-face-attribute 'romacs-mode-line-pill nil :background 'unspecified)
-      (mapc #'disable-theme (copy-sequence custom-enabled-themes))
-      (dolist (theme (reverse enabled)) (enable-theme theme)))))
-
-(romacs-deftest romacs-theme-a-pill-face-keeps-what-is-not-its-colour ()
-  ;; A hand-set weight through a theme that only moves the bar; the state's
-  ;; declared bold through a new colour.
-  (require 'romacs-mode-line)
-  (let ((enabled custom-enabled-themes) (romacs-theme--stock nil))
-    (unwind-protect
-        (progn
-          (mapc #'disable-theme (copy-sequence custom-enabled-themes))
-          (romacs-should (eq (face-attribute 'romacs-mode-line-state :inherit) 'bold))
-          (set-face-attribute 'romacs-mode-line-pill nil :weight 'bold)
-          (deftheme romacs-pill-bar-test)
-          (custom-theme-set-faces 'romacs-pill-bar-test
-                                  '(mode-line-active ((t :background "#123456" :foreground "#fefefe"))))
-          (enable-theme 'romacs-pill-bar-test)
-          (romacs-should (eq (face-attribute 'romacs-mode-line-pill :weight) 'bold))
-          (disable-theme 'romacs-pill-bar-test)
-          (romacs-should (eq (face-attribute 'romacs-mode-line-pill :weight) 'bold))
-          (romacs-should (eq (face-attribute 'romacs-mode-line-state :inherit) 'bold)))
-      (set-face-attribute 'romacs-mode-line-pill nil :weight 'unspecified)
-      (mapc #'disable-theme (copy-sequence custom-enabled-themes))
-      (dolist (theme (reverse enabled)) (enable-theme theme)))))
+(romacs-deftest romacs-theme-the-header-states-stay-bold ()
+  (romacs-theme-test--with-headers
+    (load-theme 'default t)
+    (romacs-should (eq (face-attribute 'romacs-pane-header-state :weight nil t) 'bold))
+    (romacs-should (eq (face-attribute 'romacs-pane-header-tab :weight nil t) 'bold))))
 
 (romacs-deftest romacs-style-a-theme-declares-its-own ()
   (let ((enabled custom-enabled-themes) (romacs-style-overrides nil))

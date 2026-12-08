@@ -1,6 +1,6 @@
 //! `ROMACS_SNAPSHOT_DUMP=FILE`: each frame redisplay publishes, appended
 //! to FILE as one line, for comparing what two builds publish. Each
-//! window's, child frame's, status bar's and tab bar's snapshot is written
+//! window's, child frame's, pane headers' and tab bar's snapshot is written
 //! as its `Debug` form with every face handle replaced by the face it
 //! names: two builds that realise faces in another order, or keep an
 //! unused face in a table, publish the same frame. Off unless set.
@@ -51,7 +51,7 @@ pub(crate) fn dump(frame: &FrameSnapshot) {
         let window = line_of(&placed.snapshot, &placed.snapshot.faces, |s| s.faces.clear());
         parts.push(format!("window {child} at {},{} {window}", placed.x, placed.y));
     }
-    if let Some(bar) = &frame.status_bar { parts.push(format!("status {}", line_of(bar, &bar.faces, |b| b.faces.clear()))); }
+    if let Some(headers) = &frame.pane_headers { parts.push(format!("headers {}", line_of(headers, &headers.faces, |h| h.faces.clear()))); }
     if let Some(bar) = &frame.tab_bar { parts.push(format!("tabs {}", line_of(bar, &bar.faces, |b| b.faces.clear()))); }
     let mut line = parts.join(" | ");
     line.push('\n');

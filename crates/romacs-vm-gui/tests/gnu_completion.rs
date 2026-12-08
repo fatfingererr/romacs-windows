@@ -401,10 +401,10 @@ fn romacs_complete_is_the_default_on_a_window_system_and_return_takes_the_typed_
                         "(top t t romacs-layer-glass 10 t t)",
                         // Layers are placed in the frame's native pixels, outside the
                         // 6-pixel internal border of the pane gap (VM2-PANE-CHROME),
-                        // centred on the frame, and the status bar takes a line above
-                        // the minibuffer and is the windows' mode line, so a window
-                        // ends where its band would start (VM2-STATUS-BAR).
-                        "(768 ((top 330 93 600 80 t) (center 330 260 600 80 t) (bottom 330 468 600 80 t)))",
+                        // centred on the frame; pane headers own the windows' mode
+                        // lines, so `bottom' ends a line above the window's own bottom
+                        // (VM2-PANE-HEADER).
+                        "(788 ((top 330 93 600 80 t) (center 330 260 600 80 t) (bottom 330 668 600 80 t)))",
                         "(200 7 0)", "(\"cand-06\" (5 5 60 180 200) 2 t)",
                         "((\"four\" \"three\" \"two\") t t nil)",
                         "((1 t \"second\") nil romacs-layer-toast-error romacs-layer-toast-error nil (t t t t) t)",
@@ -413,7 +413,7 @@ fn romacs_complete_is_the_default_on_a_window_system_and_return_takes_the_typed_
                         "(\"band.rs  docs/\" (0 1 2 3) (9 10 11 12 13))",
                         // 500 pixels less the fringes and the pane gap's internal
                         // border (VM2-PANE-CHROME), centred on the native 500.
-                        "(t (nil 1))", "(600 840 480 1260)", "(920 t 600 t 600)", "(900 50 900 60)", "(14 486 472)", "(140 200 348 t)"]);
+                        "(t (nil 1))", "(600 840 480 1260)", "(920 t 600 t 600)", "(900 50 900 60)", "(14 486 472)", "(140 200 548 t)"]);
 }
 
 /// Every chrome colour follows the theme (romacs-chrome.el
@@ -658,8 +658,8 @@ fn theme_lisp_tests_pass(file: &'static str) {
 
 /// The display paints a face's weight and slant: `bold', `italic', the
 /// stock theme's org headings (Rum's ultra-bold and semi-bold) and the
-/// mode line's buffer name (in the status bar) each reach the snapshot with
-/// their own weight, and plain text with the normal one.
+/// buffer's name in its pane header each reach the snapshot with their own
+/// weight, and plain text with the normal one.
 #[test]
 fn faces_paint_their_weight_and_slant() {
     let report = std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
@@ -679,11 +679,12 @@ fn faces_paint_their_weight_and_slant() {
             (faces[handle].weight, faces[handle].italic)
         };
         let mut report: Vec<(u16, bool)> = (0..5).map(|i| face_at(&window.snapshot.text, &window.snapshot.faces, i)).collect();
-        // The selected window's mode line is the status bar's (VM2-STATUS-BAR).
-        let bar = frame.status_bar.as_ref().expect("a status bar");
-        report.push(face_at(&bar.text, &bar.faces, bar.text.utf8.find("fw").expect("the buffer name")));
+        // The pane's header names its buffer in `romacs-pane-header-tab' (VM2-PANE-HEADER).
+        let headers = frame.pane_headers.as_ref().expect("pane headers");
+        let header = headers.headers.iter().find(|h| h.text.utf8.contains("fw")).expect("the fw header");
+        report.push(face_at(&header.text, &headers.faces, header.text.utf8.find("fw").expect("the buffer name")));
         report
     }).unwrap().join().unwrap();
-    // bold, italic, org-level-1, org-level-2, plain; mode-line-buffer-id.
+    // bold, italic, org-level-1, org-level-2, plain; the header's tab.
     assert_eq!(report, [(700, false), (400, true), (800, false), (600, false), (400, false), (700, false)]);
 }

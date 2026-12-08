@@ -1,5 +1,5 @@
 //! Frame and INITIAL-terminal primitives; no TTY backend is implied.
-use super::*; use crate::frame::ChildGeometry;
+use super::*; use crate::frame::{ChildGeometry, PaneHeaderStyle};
 
 defsubr! { name = "framep", gnu = "frame.c:286", effect = Reads,
 fn framep(cx, object: Value) { Ok(cx.windows().frame_p(object)) }}
@@ -252,9 +252,8 @@ fn alpha_lower_limit(cx: &mut Leaf<'_>) -> std::result::Result<f32, Fault> {
 /// opacity of the backgrounds the frame paints; `left-fringe' and
 /// `right-fringe' its fringes; `right-divider-width', `bottom-divider-width'
 /// and `internal-border-width' the gaps between and around its windows;
-/// `tab-bar-lines' its tab bar; `romacs-status-bar-lines' its status bar,
-/// which is its windows' mode line, and `romacs-status-bar-position'
-/// where (VM2-STATUS-BAR). Other parameters, and every parameter of a
+/// `tab-bar-lines' its tab bar; `romacs-pane-header' its panes' headers,
+/// `pill' or `strip', else none (VM2-PANE-HEADER). Other parameters, and every parameter of a
 /// frame without a window system, are only stored; but an owner's frames,
 /// laid out for its master's display, take their fringes.
 fn handle_frame_parameter(cx: &mut Leaf<'_>, frame: Value, key: Value, value: Value) -> std::result::Result<(), Fault> {
@@ -274,15 +273,9 @@ fn handle_frame_parameter(cx: &mut Leaf<'_>, frame: Value, key: Value, value: Va
         // pgtk_set_tab_bar_lines (pgtkfns.c:444): an integer >= 0, else 0.
         let lines = value.integer_value().filter(|&n| n >= 0).map_or(0, |n| n.min(i64::from(i32::MAX)) as u32);
         cx.windows().set_frame_tab_bar_lines(frame, lines)
-    } else if key == cx.intern("romacs-status-bar-lines") {
-        // Like `tab-bar-lines': an integer >= 1 shows the bar, else none.
-        let lines = u32::from(value.integer_value().is_some_and(|n| n > 0));
-        cx.windows().set_frame_status_bar_lines(frame, lines)
-    } else if key == cx.intern("romacs-status-bar-position") {
-        // `top' puts the bar under the tab bar; anything else above the
-        // mini-window.
-        let top = value == cx.intern("top");
-        cx.windows().set_frame_status_bar_top(frame, top)
+    } else if key == cx.intern("romacs-pane-header") {
+        let style = if value == cx.intern("pill") { PaneHeaderStyle::Pill } else if value == cx.intern("strip") { PaneHeaderStyle::Strip } else { PaneHeaderStyle::None };
+        cx.windows().set_frame_pane_header(frame, style)
     } else if key == cx.intern("alpha-background") {
         let background = opacity(cx, value)?.unwrap_or(1.0);
         cx.windows().set_frame_background_alpha(frame, background)
@@ -538,36 +531,6 @@ fn create_top_frame(cx: &mut Leaf<'_>, pairs: &[(Value, Value)], stored: Vec<(Va
 defsubr! { name = "romacs--host-minibuffer", gnu = "romacs:frame", effect = Global,
 fn romacs_host_minibuffer(cx, frame: Value) {
     cx.windows().host_minibuffer(frame)
-}}
-// The window the selected frame's status bar shows: the selected window, or while it
-// is the minibuffer window of an active minibuffer the window that minibuffer was entered
-// from, while that is one of the top-level frame's ordinary windows; else that frame's own
-// selected window, or, when that is its minibuffer window, the ordinary window selected
-// last.
-defsubr! { name = "romacs-status-bar-window", gnu = "romacs:frame", effect = Reads,
-fn romacs_status_bar_window(cx) {
-    cx.windows().status_bar_window()
-}}
-// The height in pixels the selected frame's top-level frame's last layout left for its
-// status bar, 0 while it shows none.
-defsubr! { name = "romacs-status-bar-height", gnu = "romacs:frame", effect = Reads,
-fn romacs_status_bar_height(cx) {
-    Ok(Value::integer(i64::from(cx.windows().status_bar_height())).unwrap())
-}}
-// For the character COLUMN, counted from 0, of the status bar as last expanded,
-// (WINDOW STRING COLUMN): the window whose line it is, and that text, a string with the
-// properties a click reads.  nil past the end of that line, before any expansion, or when
-// its window is gone.
-defsubr! { name = "romacs--status-bar-target", gnu = "romacs:frame", effect = Reads,
-fn romacs_status_bar_target(cx, column: Value) {
-    cx.windows().status_bar_target(column)
-}}
-// The text the status bar shows, placed as the painter places it, with the widths the
-// host measures (with no host, as many columns as each character's width); nil while it shows
-// none.  Expands the bar's mode line now, unless the last expansion is still current.
-defsubr! { name = "romacs--status-bar-text", gnu = "romacs:frame", effect = Reads,
-fn romacs_status_bar_text(cx) {
-    cx.windows().status_bar_text()
 }}
 // The live child frame hosting FRAME's top-level minibuffer, if any.
 defsubr! { name = "romacs--minibuffer-host", gnu = "romacs:frame", effect = Reads,

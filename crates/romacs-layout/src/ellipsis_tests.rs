@@ -6,7 +6,7 @@ use crate::LayoutEngine;
 use romacs_display_protocol::{FrameGlyph, FrameGlyphBuffer, frame_glyphs::GlyphRowRole};
 use romacs_layout_input::{BandMarks, BandStretches, CursorKinds, Decor, Face, FaceHandle, FontAlternativeState, FontDef, FontSelectionState,
     Fontset, FontsetMode, FontsetState, FontsetTarget, FrameChrome, FrameSnapshot, Hscroll, LineWrap, MeasureInput, NoFont, OneColumn,
-    PlacedWindowSnapshot, StatusBarSnapshot, TextSlice, UnderlineRules, WindowChrome, WindowSnapshot};
+    PaneHeaderSnapshot, PaneHeaders, PlacedWindowSnapshot, TextSlice, UnderlineRules, WindowChrome, WindowSnapshot};
 use std::sync::Arc;
 
 fn register_icons() {
@@ -40,11 +40,11 @@ fn frame(utf8: &str, family: &str, fontsets: Arc<FontsetState>) -> FrameSnapshot
         mode_line: None, mode_line_face: FaceHandle(0), header_line: None, header_line_face: FaceHandle(0),
         vscroll_px: 0, hscroll: Hscroll::default(), tab_width: 8, wrap: LineWrap::default(), cursor_off: false, cursor: CursorKinds::default(),
         stretches: vec![], images: vec![], wrap_flips: vec![], line_numbers: None, chrome: WindowChrome::default(), faces: vec![face(family)] };
-    let bar = StatusBarSnapshot { x: 0, y: 100, width: 300, height: 20, text: text(utf8), face: FaceHandle(0), faces: vec![face(family)],
-        window: 1, focused: true, marks: BandMarks::default() };
+    let header = PaneHeaderSnapshot { window: 1, x: 0, y: 100, width: 300, height: 20, text: text(utf8), face: FaceHandle(0),
+        marks: BandMarks::default(), shape: romacs_layout_input::HeaderShape::Pill, rule: None, accent: None };
     FrameSnapshot { font_selection: FontSelectionState::default(), font_alternatives: FontAlternativeState::default(), fontsets, no_font: NoFont::default(),
         width: 300, height: 120, windows: vec![PlacedWindowSnapshot { buffer_id: None, x: 0, y: 0, snapshot }],
-        background_alpha: 1.0, children: vec![], tab_bar: None, chrome: FrameChrome::default(), status_bar: Some(bar) }
+        background_alpha: 1.0, children: vec![], tab_bar: None, pane_headers: Some(PaneHeaders { faces: vec![face(family)], headers: vec![header] }), chrome: FrameChrome::default() }
 }
 
 /// Each character ROLE's row draws, with its x and advance.
@@ -77,7 +77,7 @@ fn an_ellipsis_painted_wider_than_its_column_takes_one() {
     let mut engine = LayoutEngine::new().unwrap();
     let (painted, _) = engine.layout_frame(&snapshot, 1, None).unwrap();
     assert_eq!(ellipsis_family(&painted), romacs_icon_font::FAMILY);
-    for role in [GlyphRowRole::Text, GlyphRowRole::StatusBar] {
+    for role in [GlyphRowRole::Text, GlyphRowRole::TabLine] {
         let row = drawn(&painted, role);
         assert_eq!(row.iter().map(|c| c.0).collect::<String>(), "a\u{2026}b", "{role:?}");
         assert!((row[1].2 - row[0].2).abs() < 1e-3, "{role:?}: one column {row:?}");

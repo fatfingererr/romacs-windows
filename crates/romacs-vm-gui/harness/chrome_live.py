@@ -17,24 +17,22 @@ a screenshot (grim) is probed:
   corner   the selected window's top-left corner pixel, outside its
            rounded corner, is the frame background (modern only);
 
-  line     a pixel in the middle of the status bar, below its top, is the
-           `mode-line-active' background and its left edge the accent
-           (modern only; ledger/divergences VM2-STATUS-BAR);
-  bands    no window has a mode-line band: the bar is the mode line;
+  bands    every window has a pane header and no mode line (modern
+           only; ledger/divergences VM2-PANE-HEADER), and with --classic
+           no header and a mode line each;
 
 and the run checks that `romacs-chrome-state' reports gap 6, radius 6,
-dim 0.12 (or classic, 0) and status bar 1 in either look, and that the
-exit's frame counters (ROMACS_FRAME_STATS) drew pane chrome quads (none
-with --classic) and status-bar bands.
+dim 0.12 (or classic, 0) and the `pill' header style (none with
+--classic), and that the exit's frame counters (ROMACS_FRAME_STATS) drew
+pane chrome quads (none with --classic).
 
 With --scenes the session then shows, each in a screenshot: a file of
 a Git repository (vc), that buffer modified, the buffer in
 `flymake-mode' with an error and a warning, an M-x prompt, and three
-tall toasts: every one shown ends above the status bar
-(`romacs-chrome-bottom') and the bar's pixel probe still finds its
-background (on a short --mode one toast waits hidden); then a narrow
-window, and a bottom side window whose buffer sets its own line
-(keymap-popup's), which the bar leaves out: it shows the selected window's alone.
+tall toasts: every one shown ends above the minibuffer line
+(`romacs-chrome-bottom') (on a short --mode one toast waits hidden);
+then a narrow window, and a bottom side window whose buffer sets its own
+line (keymap-popup's).
 
 With --gpu-frames N (at least 200) the three panes then show N edits,
 one every 50 ms, each a new presentation (the cursor does not blink),
@@ -83,32 +81,29 @@ INIT = live.WRITE_WHOLE + r'''
   (and color (apply #'format "#%02x%02x%02x" (mapcar (lambda (v) (ash v -8)) (color-values color)))))
 (defun chrome-live--note-laid-out (name)
   "Note NAME once the host has redisplayed since the mark: a theme's rows take
-effect in the layout, which the bar's height and the windows' edges report."
+effect in the layout, which the windows' edges and headers report."
   (if (romacs--redisplay-since-mark) (chrome-live--note name)
     (run-with-timer 0.05 nil #'chrome-live--note-laid-out name)))
 (defun chrome-live--note (name)
   "Record the chrome and the windows' edges in NAME, a JSON file."
   (let ((state (romacs-chrome-state)))
     (live-with-whole-file (expand-file-name (concat name ".json") chrome-live-dir)
-      (insert (format "{\"classic\": %s, \"gap\": %d, \"radius\": %d, \"dim\": %s, \"right_divider\": %d, \"internal_border\": %d, \"focus\": %S, \"background\": %S, \"windows\": [%s], \"status_bar\": %d, \"bar_top\": %d, \"bar_background\": %S, \"native_width\": %d, \"border\": %d, \"pill\": [%S, %S], \"state_pill\": [%S, %S], \"char_width\": %d, \"bar_height\": %d, \"inactive\": %S}"
+      (insert (format "{\"classic\": %s, \"gap\": %d, \"radius\": %d, \"dim\": %s, \"right_divider\": %d, \"internal_border\": %d, \"focus\": %S, \"background\": %S, \"windows\": [%s], \"pane_header\": %S, \"native_width\": %d, \"border\": %d, \"pill\": [%S, %S], \"state_pill\": [%S, %S], \"char_width\": %d}"
                       (if (plist-get state :classic) "true" "false") (plist-get state :gap) (plist-get state :pane-radius)
                       (plist-get state :pane-dim) (plist-get state :right-divider) (plist-get state :internal-border)
                       (or (plist-get state :focus) "") (chrome-live--hex (face-background 'default nil t))
-                      (mapconcat (lambda (w) (format "{\"edges\": [%s], \"selected\": %s, \"mode_line\": %d}"
+                      (mapconcat (lambda (w) (format "{\"edges\": [%s], \"selected\": %s, \"mode_line\": %d, \"header\": %d}"
                                                      (mapconcat #'number-to-string (window-edges w nil nil t) ", ")
                                                      (if (eq w (selected-window)) "true" "false")
-                                                     (window-mode-line-height w)))
+                                                     (window-mode-line-height w) (window-tab-line-height w)))
                                  (window-list nil 'never (frame-first-window)) ", ")
-                      (plist-get state :status-bar)
-                      (if (eq romacs-status-bar-position 'top) (- (romacs-chrome-top) (romacs-status-bar-height)) (romacs-chrome-bottom))
-                      (chrome-live--hex (face-background 'mode-line-active nil t))
+                      (format "%s" (plist-get state :pane-header))
                       (frame-native-width) (frame-internal-border-width)
-                      (or (chrome-live--hex (face-foreground 'mode-line-active nil t)) "")
-                      (or (chrome-live--hex (face-background 'romacs-mode-line-pill nil t)) "")
-                      (or (chrome-live--hex (face-foreground 'romacs-mode-line-state-pill nil t)) "")
-                      (or (chrome-live--hex (face-background 'romacs-mode-line-state-pill nil t)) "")
-                      (frame-char-width) (romacs-status-bar-height)
-                      (or (chrome-live--hex (face-background 'mode-line-inactive nil t)) ""))))))
+                      (or (chrome-live--hex (face-foreground 'romacs-pane-header-tab nil t)) "")
+                      (or (chrome-live--hex (face-background 'romacs-pane-header-tab nil t)) "")
+                      (or (chrome-live--hex (face-foreground 'romacs-pane-header-state-pill nil t)) "")
+                      (or (chrome-live--hex (face-background 'romacs-pane-header-state-pill nil t)) "")
+                      (frame-char-width))))))
 '''
 
 STEPS = r'''
@@ -257,7 +252,6 @@ def main():
     ap.add_argument('--theme', help='a theme to load in the init (a real light theme: catppuccin-latte)')
     ap.add_argument('--themes', help='comma-separated themes to load in turn after the splits')
     ap.add_argument('--scenes', action='store_true')
-    ap.add_argument('--top', action='store_true', help="the status bar at the top (`romacs-status-bar-position')")
     args = ap.parse_args()
     if args.gpu_frames and args.gpu_frames < MEASURED:
         ap.error(f'--gpu-frames measures the last {MEASURED} presentations')
@@ -281,8 +275,6 @@ def main():
         init += f"(load-theme '{args.theme} t)\n"
     if args.classic:
         init += '(romacs-classic-chrome 1)\n'
-    if args.top:
-        init += "(setopt romacs-status-bar-position 'top)\n"
     for i, theme in enumerate(themes):
         init += THEME.replace('{at}', str(13 + 3 * i)).replace('{theme}', theme)
     at = str(13 + 3 * len(themes))
@@ -352,16 +344,11 @@ def main():
                 fx, fy = round(left * s), round((top + bottom) / 2 * s)
                 checks[f'focus-{step}'] = [pixel(png, fx, fy), state['focus']]
                 checks[f'corner-{step}'] = [pixel(png, round(left * s), round(top * s)), state['background']]
-                # The line the selected window's mode line is, or
-                # the bar: its background in the middle, and the
-                # accent block at its left edge.
-                x0, x1, top, height = state['border'], state['native_width'] - state['border'], state['bar_top'], state['bar_height']
-                mid = round((top + height / 2) * s)
-                # The middle of the line, above the identity's pill.
-                checks[f'line-{step}'] = [pixel(png, round((x0 + x1) / 2 * s), round((top + 2) * s)), state['bar_background']]
-                checks[f'accent-{step}'] = [pixel(png, round((x0 + 1) * s), mid), state['focus']]
-                # No window draws a band of its own: the bar is the mode line.
+                # Every pane has its header and no mode line (VM2-PANE-HEADER).
                 checks[f'bands-{step}'] = [str(sum(w['mode_line'] for w in state['windows'])), '0']
+                checks[f'headers-{step}'] = [str(all(w['header'] > 0 for w in state['windows'])), 'True']
+            else:
+                checks[f'bands-{step}'] = [str(all(w['mode_line'] > 0 and w['header'] == 0 for w in state['windows'])), 'True']
         for scene in (('vc', 'modified', 'flymake', 'prompt') if args.scenes else ()):
             note = notes / f'{scene}.json'
             wait(note.exists, args.timeout, f'record {scene}', proc)
@@ -376,23 +363,18 @@ def main():
             toasts = notes / 'toasts.json'
             wait(toasts.exists, args.timeout, 'toasts', proc)
             time.sleep(1.5)
-            png = shot('scene-toasts')
+            shot('scene-toasts')
             found = json.loads(toasts.read_text())
             report['toasts'] = found
             shown = [t for t in found['toasts'] if t[2]]
             checks['toasts-above-lines'] = ['ok' if shown and all(t[1] <= found['bottom'] for t in shown) else 'covered', 'ok']
-            if not args.classic:
-                # The selected line (or bar) still shows under them.
-                state = report['state-3']
-                lx, ly = state['native_width'] / 2, state['bar_top'] + 2
-                checks['line-under-toasts'] = [pixel(png, round(lx * args.scale), round(ly * args.scale)), state['bar_background']]
             # A narrow window's line: its segments dropped by priority.
             narrow = notes / 'narrow.json'
             wait(narrow.exists, args.timeout, 'narrow', proc)
             time.sleep(1.5)
             shot('scene-narrow')
             report['state-narrow'] = json.loads(narrow.read_text())
-            # A popup's own line stays out of the bar.
+            # A popup's own line.
             popup = notes / 'popup.json'
             wait(popup.exists, args.timeout, 'popup', proc)
             time.sleep(1.5)
@@ -422,16 +404,14 @@ def main():
         text = stats.read_text() if stats.exists() else ''
         quads = re.search(r'chrome_divider_quads: (\d+)', text)
         report['chrome_divider_quads'] = int(quads.group(1)) if quads else None
-        bands = re.search(r'chrome_bar_bands: (\d+)', text)
-        report['chrome_bar_bands'] = int(bands.group(1)) if bands else None
         state = report['state-1']
         wanted = (True, 0, 0, 0.0) if args.classic else (False, 6, 6, 0.12)
         ok = (state['classic'], state['gap'] if not args.classic else state['right_divider'], state['radius'],
               float(state['dim'])) == wanted
         ok = ok and (report['chrome_divider_quads'] == 0 if args.classic else (report['chrome_divider_quads'] or 0) > 0)
-        # The bar is the mode line in every look (VM2-STATUS-BAR).
-        ok = ok and state['status_bar'] == 1 and (report['chrome_bar_bands'] or 0) > 0
-        # The pills keep the bar's text readable (WCAG AA).
+        # The panes show headers, in the `pill' style, except in the classic look.
+        ok = ok and state['pane_header'] == ('nil' if args.classic else 'pill')
+        # The tab and the state pill keep their text readable (WCAG AA).
         if not args.classic:
             report['pill_contrast'] = [round(contrast(*state['pill']), 2), round(contrast(*state['state_pill']), 2)]
             ok = ok and min(report['pill_contrast']) >= 4.5

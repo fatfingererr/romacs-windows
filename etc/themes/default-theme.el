@@ -11,8 +11,7 @@
 ;; Code reads from structure outward: keywords and definitions carry the
 ;; colour, a variable's uses stay the text colour, and numbers and constants
 ;; have a hue of their own.  One accent, the amber of the focus edge, marks
-;; chrome and layers; the bar is a quiet surface and purple is left to its
-;; centre pill.
+;; chrome and layers; the bar is a quiet surface.
 
 ;;; Code:
 
@@ -46,8 +45,6 @@
   '((font-lock-variable-use-face :foreground fg)
     ;; The active line alone: `header-line' and others inherit `mode-line'.
     (mode-line-active :overline "#2e2922")
-    ;; A pair: under another theme's bar, the pill still reads.
-    (romacs-mode-line-pill :background "#50269a" :foreground "#d4c5a0")
     (org-document-title :weight bold)
     (org-table-header :weight bold)
     (dired-header :weight bold)

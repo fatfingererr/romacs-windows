@@ -124,7 +124,7 @@ fn quadratic_path(run: &[(KPoint, bool)]) -> BezPath {
 
 /// The R: assets/icons/romacs.svg's one path, at its own size, centred on
 /// the cell. Too small to read as the mark when fitted, it is wider than
-/// its cell; only the status bar's identity pill draws it, with a space
+/// its cell; only a pane header's tab pill draws it, with a space
 /// cell either side that holds the overhang.
 pub fn drawing(svg: &str) -> Result<Contours, String> {
     let start = svg.find(" d=\"").ok_or("romacs.svg: no path")? + 4;

@@ -307,7 +307,8 @@ impl Vm {
     /// carried, or a `:propertize' plist's datum.
     /// FORM, a projected property's value, as the data it spells, built
     /// without running Lisp: what `(quote FORM)' gives (`Vm::literal'), so a
-    /// click's primitive can build the bar's string (`status_bar_target').
+    /// click's primitive can build a pane header's string
+    /// (`romacs--pane-header-string-at').
     pub(super) fn ml_prop_value(&mut self, form: &Form) -> Result<Value> {
         match form {
             Form::Object(object) => object.value(self),

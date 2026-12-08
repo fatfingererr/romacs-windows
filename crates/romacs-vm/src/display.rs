@@ -5,10 +5,15 @@ use crate::{coordinates::ByteOffset, *};
 mod tests;
 #[path = "mode_line.rs"]
 mod mode_line;
-/// The status bar's compiled spec, caches and last click state (`status_bar_render.rs`).
-pub(crate) struct BarParts(status_bar::BarState);
-#[path = "status_bar.rs"]
-mod status_bar;
+/// Each pane header's last expansion, by its window's id
+/// (`Vm::pane_headers_snapshot`).
+#[derive(Default)]
+pub(crate) struct HeaderParts(std::collections::HashMap<u64, pane_header::HeaderRecord>);
+impl HeaderParts {
+    pub(crate) fn is_empty(&self) -> bool { self.0.is_empty() }
+}
+#[path = "pane_header/mod.rs"]
+mod pane_header;
 #[path = "mini_window.rs"]
 mod mini_window;
 pub(super) use mini_window::Segment;
@@ -43,7 +48,7 @@ use publish::TableEdits;
 use shown_text::{laid, line_numbers, shown_byte};
 
 use romacs_face::{Attribute, AttrsBuilder, Base, BoundedDatum, Slot as FaceSlot, Value as FaceValue};
-use romacs_layout_input::{FaceHandle, FaceRun, StatusBarSnapshot, TextSlice, WindowSnapshot};
+use romacs_layout_input::{FaceHandle, FaceRun, TextSlice, WindowSnapshot};
 
 #[cfg(test)]
 thread_local! {
@@ -137,16 +142,12 @@ pub(super) struct DisplayState {
     bases: std::collections::BTreeMap<u64, usize>,
     /// Advances when what fonts faces realize may change.
     pub(crate) face_revision: u64,
-    /// The status bar's row height for `(face_revision, table_id, used_mask)`.
-    pub(super) bar_fit: Option<(u64, u64, u64, u32)>,
-    /// The status bar's last line as fitted (`Vm::status_bar_target'):
-    /// its characters, and its window's id.
-    bar_line: Option<(usize, u64)>,
-    /// The bar's last expansion and what it depended on (`Vm::bar_key').
-    pub(super) bar_cache: Option<(status_bar::BarKey, StatusBarSnapshot)>,
-    pub(super) bar_expanded: Option<status_bar::BarKey>,
+    /// The row height measured for the pane headers' faces at a face
+    /// revision (`Vm::refit_pane_headers`).
+    #[snapshot(fresh)]
+    pub(super) header_fit: Option<(u64, Vec<romacs_layout_input::Face>, u32)>,
     /// Advanced by `force-mode-line-update' and `set-buffer-modified-p':
-    /// GNU's `update_mode_lines'; the bar's segment cache is dropped.
+    /// GNU's `update_mode_lines'; every pane header is expanded again.
     pub(crate) mode_line_epoch: u64,
     /// The slots of `DISPLAY_VARIABLES` and the `special_changes` they
     /// were resolved under (`Vm::display_variable_slots`).
@@ -287,18 +288,6 @@ impl DisplayState {
         self.previous.remove(&id);
         self.invalidate();
     }
-    /// The id of the window whose line holds the status bar's shown
-    /// character COLUMN; none past its line.
-    pub(super) fn bar_target(&self, column: usize) -> Option<u64> {
-        self.bar_line.filter(|(chars, _)| column < *chars).map(|(_, id)| id)
-    }
-    /// Forget the status bar's click map and its last expansion: a display
-    /// detached or replaced shows neither (`Vm::set_display_host`).
-    pub(crate) fn forget_status_bar(&mut self) {
-        self.bar_line = None;
-        self.bar_cache = None;
-        self.bar_expanded = None;
-    }
     /// Forget a deleted window's last publication. Ids are monotonic and never
     /// reused, so without this the map grows for the life of the VM.
     pub(super) fn forget_window(&mut self, id: u64) {
@@ -403,10 +392,7 @@ impl DisplayState {
             segments: std::collections::BTreeMap::new(),
             bases: std::collections::BTreeMap::new(),
             face_revision: 0,
-            bar_fit: None,
-            bar_line: None,
-            bar_cache: None,
-            bar_expanded: None,
+            header_fit: None,
             mode_line_epoch: 0,
             frame_revision: 0,
             invalidations: 0,

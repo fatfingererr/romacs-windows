@@ -235,7 +235,7 @@ comment and string syntax, its summaries made by one parse to the end."
 
 ;;;; Input methods (read_char, crates/romacs-vm/src/command_loop/read_char.rs)
 
-;;;; Mode line (lisp/ui/romacs-mode-line.el)
+;;;; Pane headers (lisp/ui/romacs-pane-header.el)
 
 (defvar scaling-mode-line-hook nil)
 

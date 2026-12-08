@@ -179,7 +179,7 @@ fn frame(windows: Vec<WindowSnapshot>) -> FrameSnapshot {
         placed
     }).collect::<Vec<_>>();
     FrameSnapshot { font_selection: FontSelectionState::default(), font_alternatives: FontAlternativeState::default(), fontsets: std::sync::Arc::default(), width, height: y.max(1),
-        windows, background_alpha: 1.0, children: vec![], tab_bar: None, chrome: FrameChrome::default(), status_bar: None, no_font: NoFont::default() }
+        windows, background_alpha: 1.0, children: vec![], tab_bar: None, chrome: FrameChrome::default(), pane_headers: None, no_font: NoFont::default() }
 }
 
 /// Lay FRAME out with ENGINE, asked and painted: the engine checks each
@@ -327,12 +327,10 @@ fn point_moves_lay_out_as_whole() {
         for step in 0..20 {
             window.point_byte = bounds[rng.below(bounds.len())];
             let mut frame = frame(vec![window.clone()]);
-            // A status bar that shows where point is, as Romacs's does.
+            // A pane header that shows where point is.
             if bar {
                 let text = TextSlice { utf8: format!("{}:0   *scratch*", window.point_byte), face_runs: vec![], raw: vec![], extends: vec![] };
-                frame.height += 30;
-                frame.status_bar = Some(romacs_layout_input::StatusBarSnapshot { x: 0, y: frame.height - 30, width: frame.width, height: 30, text, face: FaceHandle(0),
-                    faces: vec![face("Liberation Sans", 16.0)], window: 1, focused: true, marks: romacs_layout_input::BandMarks::default() });
+                with_header(&mut frame, text, vec![face("Liberation Sans", 16.0)], romacs_layout_input::BandMarks::default());
             }
             both(&mut engine, &frame, seed * 100 + step);
         }
@@ -459,18 +457,25 @@ fn sent_frames_share_glyphs_and_keep_them_through_cursor_edits() {
     assert_eq!(again.glyphs.to_vec(), kept, "the next blink frame has the kept glyphs");
 }
 
-/// WINDOW's frame under a status bar showing TEXT.
+/// FRAME, 30 pixels taller, with window 1's pane header across its foot:
+/// TEXT in FACES, MARKS.
+fn with_header(frame: &mut FrameSnapshot, text: TextSlice, faces: Vec<romacs_layout_input::Face>, marks: romacs_layout_input::BandMarks) {
+    frame.height += 30;
+    let header = romacs_layout_input::PaneHeaderSnapshot { window: 1, x: 0, y: frame.height - 30, width: frame.width, height: 30, text,
+                                                           face: FaceHandle(0), marks, shape: romacs_layout_input::HeaderShape::Pill, rule: None, accent: None };
+    frame.pane_headers = Some(romacs_layout_input::PaneHeaders { faces, headers: vec![header] });
+}
+
+/// WINDOW's frame with a pane header showing TEXT.
 fn barred(window: &WindowSnapshot, text: &str) -> FrameSnapshot {
     let mut frame = frame(vec![window.clone()]);
     let text = TextSlice { utf8: text.into(), face_runs: vec![], raw: vec![], extends: vec![] };
-    frame.height += 30;
-    frame.status_bar = Some(romacs_layout_input::StatusBarSnapshot { x: 0, y: frame.height - 30, width: frame.width, height: 30, text, face: FaceHandle(0),
-        faces: vec![face("Liberation Sans", 16.0)], window: 1, focused: true, marks: romacs_layout_input::BandMarks::default() });
+    with_header(&mut frame, text, vec![face("Liberation Sans", 16.0)], romacs_layout_input::BandMarks::default());
     frame
 }
 
-/// A status bar that changes, a clock say, under windows that do not:
-/// the bar is painted again and no window is walked, its cursor and
+/// A pane header that changes, a clock say, over windows that do not:
+/// the header is painted again and no window is walked, its cursor and
 /// glyphs the last frame's.
 #[test]
 fn a_changed_bar_alone_walks_no_window() {
@@ -488,8 +493,8 @@ fn a_changed_bar_alone_walks_no_window() {
     assert_eq!(engine.counts().0, walked, "a window was walked");
 }
 
-/// Point moves under a status bar that shows where it is, while the
-/// renderer holds the frame sent before: the bar is painted again and the
+/// Point moves under a pane header that shows where it is, while the
+/// renderer holds the frame sent before: the header is painted again and the
 /// windows' glyphs are the ones sent, not a copy of them.
 #[test]
 fn a_moved_point_repaints_the_bar_and_shares_the_windows_glyphs() {
@@ -512,12 +517,12 @@ fn a_moved_point_repaints_the_bar_and_shares_the_windows_glyphs() {
 }
 
 /// Crossing `MAX_FACES` between two `cursors_moved` paints clears `store.faces`
-/// and `store.faces.fonts` without bumping `retired`: a status-bar icon must
+/// and `store.faces.fonts` without bumping `retired`: a pane header's icon must
 /// still resolve into `frame.fonts` across both a pill change and an
 /// icon-leave/icon-return reuse, and `Store::check` must pass.
 #[test]
-fn status_bar_icon_survives_max_faces_clear() {
-    use romacs_layout_input::{BandMarks, Pill, Segment, StatusBarSnapshot};
+fn header_icon_survives_max_faces_clear() {
+    use romacs_layout_input::{BandMarks, Pill, Segment};
     let mut engine = LayoutEngine::new().unwrap();
     assert!(engine.store.check, "Store::check must be enabled under cfg(test)");
     let mut window = snapshot(&mut Rng(9), 1);
@@ -529,16 +534,11 @@ fn status_bar_icon_survives_max_faces_clear() {
         let mut w = window.clone();
         w.point_byte = point;
         let mut s = frame(vec![w]);
-        s.height += 30;
         let pill = Pill { background: [90, 20, 20], radius: 6, foreground: Some(pill_fg) };
-        s.status_bar = Some(StatusBarSnapshot {
-            x: 0, y: s.height - 30, width: s.width, height: 30,
-            text: TextSlice { utf8: text.into(), face_runs: vec![FaceRun { bytes: 1..5, face: FaceHandle(1) }], raw: vec![], extends: vec![] },
-            face: FaceHandle(0), faces: bar_faces.clone(), window: 1, focused: true,
-            marks: BandMarks {
-                segments: vec![Segment { bytes: 1..5, name: "pos".into(), pill: Some(pill) }],
-                icons: if icon { vec![(6, '\u{F0CFB}')] } else { vec![] },
-            },
+        let text = TextSlice { utf8: text.into(), face_runs: vec![FaceRun { bytes: 1..5, face: FaceHandle(1) }], raw: vec![], extends: vec![] };
+        with_header(&mut s, text, bar_faces.clone(), BandMarks {
+            segments: vec![Segment { bytes: 1..5, name: "pos".into(), pill: Some(pill) }],
+            icons: if icon { vec![(6, '\u{F0CFB}')] } else { vec![] },
         });
         s
     };
@@ -567,12 +567,12 @@ fn status_bar_icon_survives_max_faces_clear() {
         assert_eq!(saw_icon, expect_icon, "icon binding presence mismatch");
     };
     let cursor = Some((1, Color::from_pixel(0x00ff_ffff)));
-    // Paint 1: initial status bar with icon and pill.
+    // Paint 1: a header with an icon and a pill.
     let (first, _) = engine.layout_frame(&make(0, " 1:10 *", [1, 2, 3], true), 1, cursor).unwrap();
     check_fonts(&first, true);
     // Cross MAX_FACES so Paint 2's Store::rules clears store.faces and store.faces.fonts.
     cross_max_faces(&mut engine);
-    // Paint 2 (cursors_moved): status-bar icon + pill foreground change.
+    // Paint 2 (cursors_moved): the header's icon + pill foreground change.
     let (changed, _) = engine.layout_frame(&make(1, " 1:11 *", [9, 8, 7], true), 2, cursor).unwrap();
     check_fonts(&changed, true);
     // Paint 3: icon leaves (icon font pruned from frame.fonts).

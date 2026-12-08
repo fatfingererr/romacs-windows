@@ -344,25 +344,6 @@ pub fn frame_inner_size(native_width: u32, native_height: u32, border: u32) -> O
     Some((native_width.checked_sub(double)?, native_height.checked_sub(double)?))
 }
 
-/// Pixels reserved for the status bar above a mini-window of `mini_height` in
-/// a frame text area of `frame_height` pixels.
-#[must_use]
-pub fn status_bar_reservation(
-    wanted: bool,
-    measured_height: u32,
-    frame_height: u32,
-    mini_height: u32,
-    tab_bar_lines: u32,
-    line: u32,
-) -> u32 {
-    let bar = if measured_height > 0 { measured_height } else { line };
-    let needed = u64::from(mini_height)
-        + u64::from(bar)
-        + u64::from(tab_bar_lines) * u64::from(line)
-        + 2 * u64::from(line);
-    if !wanted || u64::from(frame_height) < needed { 0 } else { bar }
-}
-
 /// Inputs describing a top-level frame's chrome bands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TopFrameChrome {
@@ -376,16 +357,12 @@ pub struct TopFrameChrome {
     pub mini_reserved: u32,
     pub hosted_mini: bool,
     pub tab_bar_lines: u32,
-    pub status_wanted: bool,
-    pub status_measured: u32,
-    pub status_top: bool,
 }
 
 /// Computed band reservations and rectangles for a top-level frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TopFrameBands {
     pub mini_height: u32,
-    pub status_height: u32,
     pub tab_bar_height: u32,
     pub root_rect: Rect,
     pub mini_rect: Option<Rect>,
@@ -411,27 +388,17 @@ pub fn plan_top_frame_bands(chrome: TopFrameChrome) -> TopFrameBands {
     } else {
         i64::from(line) - i64::from(mini_height)
     };
-    let status_height = status_bar_reservation(
-        chrome.status_wanted,
-        chrome.status_measured,
-        chrome.inner_height,
-        mini_height,
-        chrome.tab_bar_lines,
-        line,
-    );
     let tab_bar_height = chrome
         .tab_bar_lines
         .saturating_mul(line)
-        .min(chrome.inner_height.saturating_sub(mini_height + status_height + line));
-    let top = tab_bar_height + if chrome.status_top { status_height } else { 0 };
-    let root_height = chrome.inner_height.saturating_sub(mini_height + status_height + tab_bar_height);
-    let root_rect = Rect::new(0, top, chrome.inner_width, root_height);
+        .min(chrome.inner_height.saturating_sub(mini_height + line));
+    let root_height = chrome.inner_height.saturating_sub(mini_height + tab_bar_height);
+    let root_rect = Rect::new(0, tab_bar_height, chrome.inner_width, root_height);
     let mini_rect = (!chrome.hosted_mini).then(|| {
         Rect::new(0, chrome.inner_height.saturating_sub(mini_height), chrome.inner_width, mini_height)
     });
     TopFrameBands {
         mini_height,
-        status_height,
         tab_bar_height,
         root_rect,
         mini_rect,
@@ -589,10 +556,11 @@ pub fn body_width_pixels(spec: BodyWidthSpec) -> i64 {
     i64::from(spec.window.width) - bar - margin_px - i64::from(spec.fringes[0] + spec.fringes[1] + spec.right_divider)
 }
 
-/// Vertical text-area height in pixels for `window-body-height` / `window-text-height`.
+/// Vertical text-area height in pixels for `window-body-height` / `window-text-height`:
+/// the window less its mode, tab and header lines and its bottom divider.
 #[must_use]
-pub fn body_height_pixels(window_height: u32, mode_line: i64, header_line: i64, bottom_divider: u32) -> i64 {
-    i64::from(window_height) - mode_line - header_line - i64::from(bottom_divider)
+pub fn body_height_pixels(window_height: u32, mode_line: i64, tab_line: i64, header_line: i64, bottom_divider: u32) -> i64 {
+    i64::from(window_height) - mode_line - tab_line - header_line - i64::from(bottom_divider)
 }
 
 /// Convert pixel extent into whole canonical cells (floor or ceiling).
@@ -616,6 +584,7 @@ pub fn compute_new_pixel(current: u32, delta: i64, add: bool) -> Option<u32> {
 pub enum Part {
     Text,
     ModeLine,
+    TabLine,
     HeaderLine,
     LeftFringe,
     RightFringe,
@@ -632,6 +601,7 @@ impl Part {
         Some(match self {
             Self::Text => return None,
             Self::ModeLine => "mode-line",
+            Self::TabLine => "tab-line",
             Self::HeaderLine => "header-line",
             Self::LeftFringe => "left-fringe",
             Self::RightFringe => "right-fringe",
@@ -650,6 +620,8 @@ pub struct WindowPartMetrics {
     pub height: i64,
     pub body_width: i64,
     pub mode_line: i64,
+    /// The tab line above the header line (Romacs's pane header).
+    pub tab_line: i64,
     pub header_line: i64,
     pub margins_px: [i64; 2],
     pub fringes: [i64; 2],
@@ -670,7 +642,10 @@ pub const fn part_at(m: WindowPartMetrics, x: i64, y: i64) -> Part {
     if y >= m.height - m.dividers[1] - m.mode_line {
         return Part::ModeLine;
     }
-    if y < m.header_line {
+    if y < m.tab_line {
+        return Part::TabLine;
+    }
+    if y < m.tab_line + m.header_line {
         return Part::HeaderLine;
     }
     let text = m.fringes[0] + m.margins_px[0];
@@ -836,7 +811,7 @@ mod tests {
     }
 
     #[test]
-    fn top_frame_bands_places_tab_bar_status_bar_root_and_mini() {
+    fn top_frame_bands_places_tab_bar_root_and_mini() {
         let bands = plan_top_frame_bands(TopFrameChrome {
             inner_width: 800,
             inner_height: 600,
@@ -846,14 +821,10 @@ mod tests {
             mini_reserved: 20,
             hosted_mini: false,
             tab_bar_lines: 1,
-            status_wanted: true,
-            status_measured: 24,
-            status_top: true,
         });
         assert_eq!(bands.mini_height, 40);
-        assert_eq!(bands.status_height, 24);
         assert_eq!(bands.tab_bar_height, 20);
-        assert_eq!(bands.root_rect, Rect::new(0, 44, 800, 516));
+        assert_eq!(bands.root_rect, Rect::new(0, 20, 800, 540));
         assert_eq!(bands.mini_rect, Some(Rect::new(0, 560, 800, 40)));
         assert_eq!(bands.growth, (0, -20));
 
@@ -867,9 +838,6 @@ mod tests {
             mini_reserved: 0,
             hosted_mini: true,
             tab_bar_lines: 0,
-            status_wanted: false,
-            status_measured: 0,
-            status_top: false,
         });
         assert_eq!(hosted.mini_height, 0);
         assert_eq!(hosted.mini_rect, None);
@@ -890,9 +858,6 @@ mod tests {
             mini_reserved: 20,
             hosted_mini: false,
             tab_bar_lines: 0,
-            status_wanted: false,
-            status_measured: 0,
-            status_top: false,
         });
         assert_eq!(bands.root_rect, Rect::new(0, 0, 800, 610));
         assert_eq!(bands.growth, (0, 0));
@@ -945,9 +910,6 @@ mod tests {
             mini_reserved: 20,
             hosted_mini: false,
             tab_bar_lines: 0,
-            status_wanted: false,
-            status_measured: 0,
-            status_top: false,
         });
         assert_eq!(grown.growth, (-10, 0));
     }
@@ -984,6 +946,7 @@ mod tests {
             height: 120,
             body_width: 120,
             mode_line: 20,
+            tab_line: 0,
             header_line: 16,
             margins_px: [20, 20],
             fringes: [8, 8],
@@ -1009,6 +972,13 @@ mod tests {
         assert_eq!(side_edges([8, 8], [20, 20], 120, true), [[0, 8], [168, 148]]);
         assert_eq!(Part::Text.name(), None);
         assert_eq!(Part::ModeLine.name(), Some("mode-line"));
+
+        // A tab line stacks above the header line.
+        let tabbed = WindowPartMetrics { tab_line: 24, ..inside };
+        assert_eq!(part_at(tabbed, 50, 10), Part::TabLine);
+        assert_eq!(part_at(tabbed, 50, 30), Part::HeaderLine);
+        assert_eq!(part_at(tabbed, 50, 41), Part::Text);
+        assert_eq!(Part::TabLine.name(), Some("tab-line"));
     }
 
     #[test]
@@ -1036,6 +1006,7 @@ mod tests {
             }),
             170
         );
-        assert_eq!(body_height_pixels(200, 20, 20, 2), 158);
+        assert_eq!(body_height_pixels(200, 20, 0, 20, 2), 158);
+        assert_eq!(body_height_pixels(200, 20, 24, 20, 2), 134);
     }
 }
