@@ -66,9 +66,21 @@ struct ViewFaces<'a> {
     overlays: RefCell<(Range<usize>, Vec<crate::display::FaceOverlay>)>,
     // CELL(Plain)
     missing: RefCell<Vec<Vec<Value>>>,
-    /// The handles found so far, by layers.
+    /// The handles found so far, by the layers' hash (`layers_hash`), then
+    /// the layers: a view over many distinct faces finds each in one step.
     // CELL(Plain)
-    seen: RefCell<Vec<(Vec<Value>, FaceHandle)>>,
+    seen: RefCell<Seen>,
+}
+
+/// Face handles by layers, bucketed by the layers' hash.
+type Seen = rustc_hash::FxHashMap<u64, Vec<(Vec<Value>, FaceHandle)>>;
+
+/// LAYERS' hash, by the values themselves (`ViewFaces::seen`'s key).
+fn layers_hash(layers: &[Value]) -> u64 {
+    use std::hash::Hasher;
+    let mut hasher = rustc_hash::FxHasher::default();
+    for layer in layers { hasher.write_u64(layer.0); }
+    hasher.finish()
 }
 
 type PropSet = romacs_store::PropSet<crate::store_val::StoreVal>;
@@ -165,13 +177,15 @@ impl<'a> ViewFaces<'a> {
         (run.end, set)
     }
 
-    /// The handle of the face LAYERS make, the last asked first; the
-    /// default's, noting LAYERS, where the table has none yet.
+    /// The handle of the face LAYERS make; the default's, noting LAYERS,
+    /// where the table has none yet.
     fn handle(&self, layers: &[Value]) -> FaceHandle {
         if layers.is_empty() { return FaceHandle(0); }
-        if let Some(&(_, face)) = self.seen.borrow().iter().find(|(seen, _)| seen.as_slice() == layers) { return face; }
+        let key = layers_hash(layers);
+        let known = self.seen.borrow().get(&key).and_then(|bucket| bucket.iter().find(|(seen, _)| seen.as_slice() == layers).map(|&(_, face)| face));
+        if let Some(face) = known { return face; }
         match self.vm.known_face(self.table, layers) {
-            Some(face) => { self.seen.borrow_mut().push((layers.to_vec(), face)); face }
+            Some(face) => { self.seen.borrow_mut().entry(key).or_default().push((layers.to_vec(), face)); face }
             None => { self.missing.borrow_mut().push(layers.to_vec()); FaceHandle(0) }
         }
     }

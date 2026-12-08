@@ -19,6 +19,10 @@
 
 (require 'romacs-agent)
 (require 'romacs-agent-service)
+;; A session's remote file names, which the editor's bundled autoloads
+;; register and a batch start does not: a session's remote working
+;; directory is then its own project, not one gone.
+(require 'romacs-remote)
 
 (defconst romacs-agent-headless--wait 1
   "Seconds one wait for input lasts before the loop waits again.")

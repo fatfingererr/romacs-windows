@@ -12,6 +12,8 @@
   (require 'romacs-agent-service)
   (require 'romacs-agent-client))
 (require 'romacs-agent-test-stored)
+;; Remote file names, as the editor and the headless service have them.
+(require 'romacs-remote)
 
 (defun romacs-agent-service-tests--make (id state now &rest fields)
   "Register a session ID in STATE at NOW, with extra FIELDS."

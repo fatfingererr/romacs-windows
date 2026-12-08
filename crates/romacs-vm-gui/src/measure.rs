@@ -42,12 +42,22 @@ mod tests {
 
     fn hosted() -> Hosted { hosted_with(None) }
 
+    fn hosted_with(size: Option<(u32, u32)>) -> Hosted { hosted_in(size, None) }
+
     /// `hosted', on a frame of SIZE pixels where given, else 60 columns by
-    /// 20 lines.
-    fn hosted_with(size: Option<(u32, u32)>) -> Hosted {
+    /// 20 lines, its default face's font FAMILY's where given. Romacs's own
+    /// fonts are registered first, as the GUI registers them before its
+    /// first frame: Fontconfig's application fonts are the process's, so
+    /// no answer depends on whether a test before this one registered them.
+    fn hosted_in(size: Option<(u32, u32)>, family: Option<&str>) -> Hosted {
+        static FONTS: std::sync::Once = std::sync::Once::new();
+        FONTS.call_once(|| assert_eq!(crate::fonts::register_bundled_fonts(), Vec::<String>::new()));
         let engine = Rc::new(RefCell::new(romacs_layout::LayoutEngine::new().unwrap()));
         let mut vm = Vm::new();
         crate::startup::initialize(&mut vm).unwrap();
+        if let Some(family) = family {
+            vm.eval_source(&format!("(internal-set-lisp-face-attribute 'default :family {family:?} (selected-frame))")).unwrap();
+        }
         // As the GUI does after startup Lisp chose the default face.
         let (line, column) = romacs_layout::frame_metrics(&vm.display_default_face().unwrap()).unwrap();
         let (width, height) = size.unwrap_or((column * 60, line * 20));
@@ -1200,11 +1210,13 @@ mod tests {
     /// shows the cursor for a position, pos-visible-in-window-p and
     /// posn-at-point answer its place and glyph.
     /// The mini-window keeps room at a row's end for its continuation
-    /// glyph as the host advances it: `…' is one column by its Unicode
-    /// width but two by its font here, so 59 columns take two rows of 58.
+    /// glyph as the host advances it: `ɛ' is one column by its Unicode
+    /// width but two in the pinned dual-width Japanese fixture font, so 59
+    /// columns take two rows of 58.
     #[test]
     fn the_mini_window_reserves_its_continuation_glyphs_advance() {
-        let mut h = hosted();
+        assert!(romacs_font::register_font_file(romacs_test_fonts::plemol_jp_console_nf_regular()));
+        let mut h = hosted_in(None, Some("PlemolJP Console NF"));
         h.eval("(progn (put 'display-table 'char-table-extra-slots 18) (setq resize-mini-windows t)
           (with-current-buffer (window-buffer (minibuffer-window))
             (erase-buffer) (insert (make-string 59 ?y))))");
@@ -1212,9 +1224,9 @@ mod tests {
         let line = h.eval("(frame-char-height)").parse::<i64>().unwrap();
         assert_eq!(h.eval("(window-pixel-height (minibuffer-window))"), line.to_string(), "59 columns beside `\\'");
         h.eval("(with-current-buffer (window-buffer (minibuffer-window))
-          (setq buffer-display-table (make-char-table 'display-table)) (set-char-table-extra-slot buffer-display-table 1 ?…))");
+          (setq buffer-display-table (make-char-table 'display-table)) (set-char-table-extra-slot buffer-display-table 1 ?ɛ))");
         h.paint();
-        assert_eq!(h.eval("(window-pixel-height (minibuffer-window))"), (2 * line).to_string(), "a two-column `…' leaves 58");
+        assert_eq!(h.eval("(window-pixel-height (minibuffer-window))"), (2 * line).to_string(), "a two-column `ɛ' leaves 58");
     }
 
     /// Under `word-wrap' an element is whitespace by the text under it
