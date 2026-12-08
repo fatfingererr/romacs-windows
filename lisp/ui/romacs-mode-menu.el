@@ -513,7 +513,7 @@ is enabled."
       (list title
             (append primary mode-blocks)
             tail-blocks
-            (if mode-blocks nil (mapcar #'length rendered-rows))))))
+            (if (or mode-blocks strip-prefix) nil (mapcar #'length rendered-rows))))))
 
 (defun romacs-mode-menu--auto-prefix-layout (prefix)
   "Build (TITLE PRIMARY-BLOCKS nil nil) by auto-grouping PREFIX bindings."
