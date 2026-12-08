@@ -16,7 +16,9 @@
 //!
 //! - `#[snapshot(fresh)]` on a field: a copy (`Schema::copy`) makes it anew
 //!   as its default, for what the copy's process makes for itself (a
-//!   derived cache); it is walked and settled as any other.
+//!   derived cache), settled as any other field is
+//!   (`romacs_snapshot::copy::fresh`): no empty hash table in it points at
+//!   the executable.
 //! - `#[snapshot(copied = PATH)]` on a struct: a copy (`Schema::copy`) is
 //!   passed through the function PATH, which makes of it what an image
 //!   needs of a copy of this type (a table made dense, say).
@@ -147,12 +149,16 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
 }
 
 /// A struct's copy, whole and in steps: each walked field copied, in order,
-/// each at-rest one its default; the struct made from them passed through
-/// COPIED.
+/// each at-rest one its default, and each fresh one its default settled
+/// (`copy::fresh`); the struct made from them passed through COPIED.
 fn struct_copy(fields: &[Field<'_>], copied: Option<&syn::Path>) -> Tokens {
     let (walked, rest): (Vec<_>, Vec<_>) = fields.iter().partition(|field| !field.at_rest && !field.fresh);
     let fix = |made: Tokens| copied.map_or_else(|| made.clone(), |path| quote! { #path(#made) });
-    let defaults: Vec<_> = rest.iter().map(|Field { member, cfgs, .. }| quote! { #(#cfgs)* #member: ::std::default::Default::default(), }).collect();
+    let defaults: Vec<_> = rest.iter().map(|Field { member, ty, cfgs, fresh, .. }| if *fresh {
+        quote! { #(#cfgs)* #member: ::romacs_snapshot::copy::fresh::<#ty>(), }
+    } else {
+        quote! { #(#cfgs)* #member: ::std::default::Default::default(), }
+    }).collect();
     let copies = walked.iter().map(|Field { member, cfgs, .. }| quote! { #(#cfgs)* #member: ::romacs_snapshot::Schema::copy(&self.#member, c), });
     let whole = fix(quote! { Self { #(#copies)* #(#defaults)* } });
     let steps = walked.iter().map(|Field { member, cfgs, .. }| quote! {

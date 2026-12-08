@@ -235,6 +235,8 @@ fn restore_state_needs_pcase_dolist_which_vm2_cannot_reach_yet() {
 // (579 with byte-run's).
 // match-string as an alias of the native subr, with its side-effect-free
 // put, adds one more: 524/524 (580 with byte-run's).
+// The obsolete autoloads' removal takes two, ignore and always as subrs
+// with their five declaration puts add three: 525/525 (581).
 // Sequential macroexp and pcase then complete; files needs custom's defgroup.
 fn subr_cold_frontier_is_pinned() {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -259,9 +261,9 @@ fn subr_cold_frontier_is_pinned() {
         Err(e) => e.to_string(),
     };
     eprintln!("subr frontier measured: completed={completed}, total={}, failure={failure}", report["completed_forms"]);
-    assert_eq!(completed, 524, "subr frontier moved; re-measure, do not edit blindly: {failure}");
+    assert_eq!(completed, 525, "subr frontier moved; re-measure, do not edit blindly: {failure}");
     assert!(outcome.is_ok(), "{failure}");
-    assert_eq!(report["completed_forms"], 580, "{failure}");
+    assert_eq!(report["completed_forms"], 581, "{failure}");
     assert_eq!(vm.eval_source("(fboundp 'add-hook)").unwrap().display().unwrap(), "t", "SUBR_ADD_HOOK_MISSING");
     for (relative, expected) in [("lisp/emacs-lisp/macroexp.el", 50), ("lisp/emacs-lisp/pcase.el", 53), ("lisp/files.el", 49)] {
         let path = root.join(relative);

@@ -249,6 +249,23 @@ pub fn next_field<T: 'static>(fields: &mut std::vec::IntoIter<Box<dyn Any>>) -> 
     unbox(fields.next().unwrap_or_else(|| broken("a field not copied")))
 }
 
+/// A fresh field's copy (`#[snapshot(fresh)]`): its type's default, made
+/// once and settled (`Settle`) so no empty table in it points at the
+/// executable, and moved into the copy. Never copied, so it leaves no
+/// allocation behind in the save arena, and never dropped, so no drop
+/// reaches the process from there (romacs-vm's `ArenaSettle` queues work
+/// on a pool). A default holding an empty table out of reach is no copy.
+#[must_use]
+pub fn fresh<T: crate::Schema + Default>() -> T {
+    let mut made = T::default();
+    let mut settle = crate::Settle::default();
+    made.settle(&mut settle);
+    if !settle.unsettled().is_empty() {
+        broken("a fresh default holds an empty table out of reach");
+    }
+    made
+}
+
 /// What a type whose at-rest variants (`#[snapshot(at_rest)]`) hold
 /// resources of this process makes of such a variant in a copy: an inert
 /// value of its own, which holds none.
