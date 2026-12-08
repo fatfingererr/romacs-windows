@@ -376,6 +376,12 @@ fn confirmed_close_hangs_up_shell_background_jobs() {
     wait(&mut service, id, &mut view, |v| v.text.lines().any(|l| l.starts_with("BG_PID:")));
     let pid = view.text.lines().find_map(|l| l.strip_prefix("BG_PID:")).unwrap().parse().unwrap();
     let job = Background(pid);
+    // Close once the job is `sleep`: before its exec, the forked shell's SIGHUP handler can lose the hangup.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while std::fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|comm| comm.trim() != "sleep") {
+        assert!(Instant::now() < deadline, "BACKGROUND_JOB_NEVER_EXECED");
+        std::thread::sleep(Duration::from_millis(5));
+    }
     assert!(running(job.0));
     let pidfd = rustix::process::pidfd_open(
         rustix::process::Pid::from_raw(i32::try_from(pid).unwrap()).unwrap(),

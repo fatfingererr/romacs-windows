@@ -13,8 +13,6 @@ use std::path::{Path, PathBuf};
 
 /// PATH, how many, why each is safe.
 const SITES: &[(&str, usize, &str)] = &[
-    ("crates/romacs-display-runtime/src/presentation/pacing/tests.rs", 2,
-     "tests of the present-mode choice failing closed, with no VM"),
     ("crates/romacs-vm-gui/src/main.rs", 2,
      "`main` holds no VM; the evaluator thread's top: the unwinding drops the VM, and the session ends"),
     ("crates/romacs-vm/src/gc.rs", 2,
@@ -23,6 +21,8 @@ const SITES: &[(&str, usize, &str)] = &[
     ("crates/romacs-vm/src/handle.rs", 1, "a test of a host panicking in an idle mark, which nests no engine"),
     ("crates/romacs-vm/src/host/blocking.rs", 1, "a test of a metered host call that panics emptying its slot, with no VM"),
     ("crates/romacs-vm/src/prim.rs", 2, "tests of the declaration parser, with no VM"),
+    ("crates/romacs-vm/src/spell/service.rs", 1,
+     "the spell thread's check, which holds dictionaries and no VM: a panic in one answers with nothing flagged"),
     ("crates/romacs-vm/src/table_storage_tests.rs", 1, "a test of a table's storage refusing a repeated pair, with no VM"),
     ("crates/romacs-vm/src/table_tests.rs", 1, "a test of a table left by a panicking filler, with no VM"),
     ("crates/romacs-vm/src/world/save.rs", 1,

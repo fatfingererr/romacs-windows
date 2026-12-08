@@ -356,6 +356,22 @@ def compositor_env():
     return dict(pair.split('=', 1) for pair in os.environ.get('ROMACS_HARNESS_WLR_ENV', '').split())
 
 
+def session_result(tag, returncode, out, stderr_text):
+    """What session TAG wrote to OUT, as JSON: refused unless it exited 0
+    having written it, with the Lisp error it wrote instead (`scaling--guard')
+    as the reason when it did. A file cut short (a session killed while it
+    wrote) counts as none."""
+    try:
+        written = json.loads(out.read_text()) if out.is_file() else None
+    except ValueError:
+        written = None
+    if isinstance(written, dict) and 'error' in written:
+        raise Refused(f"{tag}: Lisp error: {written['error']}")
+    if returncode != 0 or written is None:
+        raise Refused(f'{tag}: exit {returncode}: {stderr_text[-600:]}')
+    return written
+
+
 class Gui:
     """A private headless labwc for --wayland sessions."""
 
@@ -390,6 +406,7 @@ class Gui:
         Refused unless it exits 0 having written the file within WAIT
         seconds (a fifth of the batch sessions' bound unless given)."""
         out = self.home / 'tmp' / f'{tag}.json'
+        out.unlink(missing_ok=True)
         stderr = self.home / f'{tag}.stderr'
         argv = [*prefix, str(self.binary), '-Q', '--loadup', *(arg for load in (PROBES, *loads) for arg in ('-l', str(load))),
                 '--eval', form(out)]
@@ -400,13 +417,11 @@ class Gui:
             try:
                 proc.wait(timeout=wait or self.timeout / 5)
             except subprocess.TimeoutExpired:
-                raise Refused(f'{tag}: GUI session timed out') from None
+                raise Refused(f"{tag}: GUI session timed out: {stderr.read_text(errors='replace')[-600:]}") from None
             finally:
                 self.live.stop(proc)
         text = stderr.read_text(errors='replace')
-        if proc.returncode != 0 or not out.is_file():
-            raise Refused(f'{tag}: exit {proc.returncode}: {text[-600:]}')
-        return json.loads(out.read_text()), text
+        return session_result(tag, proc.returncode, out, text), text
 
     def measure(self, probe, n):
         """The steps' instructions of PROBE at N in a fresh --loadup session,

@@ -623,6 +623,52 @@ has not ended yet (its newline still to come), which would take it in."
   "The differences of consecutive READINGS as a vector, nil where one is nil."
   (vconcat (cl-mapcar (lambda (before after) (and before after (- after before))) readings (cdr readings))))
 
+(defun scaling--guard (out fn)
+  "FN as a function that ends the session at an error in it: the error's
+message goes to OUT as JSON (:error MESSAGE) and to stderr, and Emacs
+exits 1.  An error in a timer is only logged: the chain of timers it ran
+would stop, and the session wait for the harness's time-out."
+  (lambda ()
+    (condition-case err
+        (funcall fn)
+      (error (let ((text (error-message-string err)))
+               ;; Stderr too, and neither may stop the exit: an unwritable OUT
+               ;; would signal here, inside the timer, and the session wait.
+               (ignore-errors (require 'json) (scaling--mark (list :scaling "error" :message text)))
+               (ignore-errors (with-temp-file out (insert (json-encode (list :error text)))))
+               (kill-emacs 1))))))
+
+(defun scaling--gui-steps (name n out plist it)
+  "Run the steps of GUI probe NAME, PLIST, at size N on IT, each from a timer
+after the host's redisplay of the step before; then write the count to OUT
+and kill Emacs (`scaling-gui-start')."
+  (let* ((steps (or (plist-get plist :steps) 1))
+         (body (plist-get plist :body))
+         (gap (or (plist-get plist :gap) 0.1))
+         (idle (plist-get plist :idle))
+         (ready (or (plist-get plist :ready) #'always))
+         (start (romacs-instructions)) (i 0) readings step laid-out)
+    (setq laid-out (scaling--guard out (lambda ()
+                                         (if (and (romacs--redisplay-since-mark) (funcall ready))
+                                             (funcall step)
+                                           (run-with-timer gap nil laid-out)))))
+    (setq step (lambda ()
+                 ;; An :idle probe's steps are counted one by one.
+                 (when idle (push (romacs-instructions) readings))
+                 (if (< i steps)
+                     (progn (scaling--mark (list :scaling "step" :i i))
+                            (funcall body n it i) (setq i (1+ i))
+                            (romacs--redisplay-since-mark t)
+                            (run-with-timer gap nil laid-out))
+                   (let ((end (romacs-instructions)))
+                     (scaling--mark (list :scaling "end"))
+                     (with-temp-file out
+                       (insert (json-encode
+                                `(:name ,(symbol-name name) :n ,n :instructions ,(and start end (- end start))
+                                  ,@(and idle (list :steps (scaling--differences (nreverse readings))))))))
+                     (kill-emacs 0)))))
+    (funcall step)))
+
 (defun scaling-gui-start (name n out)
   "Run GUI probe NAME at size N in this session, then exit.
 Once the session is idle, set the probe up; then run its steps from a chain
@@ -632,48 +678,24 @@ laid out.  Count the instructions from before the first step to after the
 last step's layout; write (:name :n :instructions), and for an :idle probe
 each step's instructions (:steps), to OUT as JSON and kill Emacs.  Stderr marks the start, each step and the end among the paint
 diagnostics, so the harness can check a paint was submitted after each
-step, before the next step or the count's end."
+step, before the next step or the count's end.  An error in any of it
+writes (:error MESSAGE) to OUT and exits 1 (`scaling--guard')."
   (require 'json)
-  (let* ((plist (scaling--probe name))
-         (steps (or (plist-get plist :steps) 1))
-         (body (plist-get plist :body))
-         (gap (or (plist-get plist :gap) 0.1))
-         (idle (plist-get plist :idle))
-         (ready (or (plist-get plist :ready) #'always)) it start readings)
-    (setq blink-cursor-mode nil)
-    (run-with-idle-timer
-     0.5 nil
-     (lambda ()
-       (scaling--quiet)
-       (setq it (funcall (plist-get plist :setup) n))
-       (garbage-collect)
-       (run-with-timer
-        0.5 nil
-        (lambda ()
-          (scaling--mark (list :scaling "start"))
-          (setq start (romacs-instructions))
-          (let ((step nil) (laid-out nil) (i 0))
-            (setq laid-out (lambda ()
-                             (if (and (romacs--redisplay-since-mark) (funcall ready))
-                                 (funcall step)
-                               (run-with-timer gap nil laid-out))))
-            (setq step (lambda ()
-                         ;; An :idle probe's steps are counted one by one.
-                         (when idle (push (romacs-instructions) readings))
-                         (if (< i steps)
-                             (progn (scaling--mark (list :scaling "step" :i i))
-                                    (funcall body n it i) (setq i (1+ i))
-                                    (romacs--redisplay-since-mark t)
-                                    (run-with-timer gap nil laid-out))
-                           (let ((end (romacs-instructions)))
-                             (scaling--mark (list :scaling "end"))
-                             (with-temp-file out
-                               (insert (json-encode
-                                        `(:name ,(symbol-name name) :n ,n
-                                          :instructions ,(and start end (- end start))
-                                          ,@(and idle (list :steps (scaling--differences (nreverse readings))))))))
-                             (kill-emacs 0)))))
-            (funcall step))))))))
+  (funcall
+   (scaling--guard
+    out (lambda ()
+          (let ((plist (scaling--probe name)))
+            (setq blink-cursor-mode nil)
+            (run-with-idle-timer
+             0.5 nil
+             (scaling--guard
+              out (lambda ()
+                    (scaling--quiet)
+                    (let ((it (funcall (plist-get plist :setup) n)))
+                      (garbage-collect)
+                      (run-with-timer 0.5 nil (scaling--guard out (lambda ()
+                                                                    (scaling--mark (list :scaling "start"))
+                                                                    (scaling--gui-steps name n out plist it)))))))))))))
 
 (provide 'scaling-probes)
 ;;; probes.el ends here

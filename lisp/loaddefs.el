@@ -26190,6 +26190,9 @@ the output buffer or changing the window configuration.
 (defvaralias 'tramp-mode 'romacs-remote-mode)
 (defvaralias 'tramp-default-method 'romacs-remote-default-method)
 (defvaralias 'tramp-file-name-regexp 'romacs-remote-file-name-regexp)
+ (autoload 'romacs-remote-file-name-handler "romacs-remote")
+ (add-to-list 'file-name-handler-alist (cons "\\`/\\(?:ssh\\|sshx\\|scp\\|scpx\\|rsync\\|tailscale\\|ts\\|docker\\|podman\\|mock\\):[^/]*:\\|\\`/[^/:|][^/:|]+:" #'romacs-remote-file-name-handler))
+ (put #'romacs-remote-file-name-handler 'safe-magic t)
 (autoload 'tramp-tramp-file-p "tramp"
 "Return non-nil if NAME is a remote file name.
 

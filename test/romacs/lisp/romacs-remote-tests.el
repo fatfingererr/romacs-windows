@@ -114,5 +114,20 @@
       (should (string-match-p "Active Connections" (buffer-string))))
     (kill-buffer "*romacs-remote*")))
 
+(ert-deftest romacs-remote-test-q-batch-loads-at-first-remote-name ()
+  "`emacs -Q --batch' knows remote file names, as GNU's TRAMP autoloads do.
+Local names leave `romacs-remote' unloaded; the first remote one loads it,
+and the regexp registered beforehand is the library's own."
+  (let ((form "(prin1 (list (file-remote-p \"/tmp\") (expand-file-name \"x\" \"/tmp\")
+                            (featurep 'romacs-remote) (file-remote-p \"/ssh:example:/tmp\")
+                            (featurep 'romacs-remote)
+                            (equal (car (rassq 'romacs-remote-file-name-handler file-name-handler-alist))
+                                   romacs-remote-file-name-regexp)))"))
+    (with-temp-buffer
+      (should (zerop (call-process (expand-file-name invocation-name invocation-directory) nil '(t nil) nil
+                                   "-Q" "--batch" "--eval" form)))
+      (should (equal (car (read-from-string (buffer-string)))
+                     '(nil "/tmp/x" nil "/ssh:example:" t t))))))
+
 (provide 'romacs-remote-tests)
 ;;; romacs-remote-tests.el ends here
