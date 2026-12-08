@@ -351,17 +351,22 @@ reconnects."
     (cons (nreverse kept) (nreverse detached))))
 
 (defun romacs-service--apply-effect (svc effect)
-  "Execute one pure state-machine EFFECT on SVC."
-  (pcase effect
-    (`(cancel-timers) (romacs-service--cancel-timers svc))
-    (`(start-handshake-timer) (romacs-service--start-handshake-timer svc))
-    (`(close-socket) (romacs-service--close-socket svc))
-    (`(start-socket) (romacs-service--open-socket svc))
-    (`(spawn-service) (romacs-service--spawn svc))
-    (`(run-on-hello ,hello) (romacs-service--run-on-hello svc hello))
-    (`(flush-queue) (romacs-service--flush-queue svc))
-    (`(schedule-reconnect ,delay) (romacs-service--schedule-reconnect svc delay))
-    (`(notify-state ,old ,new) (romacs-service--notify-state svc old new))))
+  "Execute one pure state-machine EFFECT on SVC.
+A quit while a transport effect waits on the keeper fails SVC, then quits."
+  (condition-case err
+      (pcase effect
+        (`(cancel-timers) (romacs-service--cancel-timers svc))
+        (`(start-handshake-timer) (romacs-service--start-handshake-timer svc))
+        (`(close-socket) (romacs-service--close-socket svc))
+        (`(start-socket) (romacs-service--open-socket svc))
+        (`(spawn-service) (romacs-service--spawn svc))
+        (`(run-on-hello ,hello) (romacs-service--run-on-hello svc hello))
+        (`(flush-queue) (romacs-service--flush-queue svc))
+        (`(schedule-reconnect ,delay) (romacs-service--schedule-reconnect svc delay))
+        (`(notify-state ,old ,new) (romacs-service--notify-state svc old new)))
+    (quit (when (memq (car effect) '(start-socket spawn-service))
+            (romacs-service--step svc '(fail interrupted . "Interrupted")))
+          (signal (car err) (cdr err)))))
 
 (defun romacs-service--step (svc event)
   "Feed EVENT into SVC's pure state machine and execute resulting effects.
@@ -433,8 +438,7 @@ transport effects via `step-seq'."
 ;;; Transport and non-blocking supervision (session child or keeper handle)
 
 (defun romacs-service--supervised-live-p (svc)
-  "Return non-nil when SVC's supervised child or keeper handle runs.
-A tracked child or handle found dead is forgotten."
+  "Return non-nil when SVC's supervised child or keeper handle runs."
   (pcase (romacs-service-spec-supervise (romacs-service-spec svc))
     ('child (let ((child (romacs-service-child-process svc)))
               (cond ((and (processp child) (process-live-p child)) t)
@@ -470,8 +474,7 @@ A tracked child or handle found dead is forgotten."
     (setf (romacs-service-keeper-handle svc) nil)))
 
 (defun romacs-service--spawn (svc)
-  "Launch SVC's program as its supervised child or keeper handle, then connect.
-A quit while the keeper is asked fails SVC, then quits."
+  "Launch SVC's program as its supervised child or keeper handle, then connect."
   (let* ((spec (romacs-service-spec svc))
          (socket (romacs-service-state-socket (romacs-service-state svc)))
          (program (romacs-service-find-program svc)))
@@ -487,8 +490,6 @@ A quit while the keeper is asked fails SVC, then quits."
             (romacs-service--start-supervised svc (cons program (romacs-service-core-argv spec socket)))
             (setf (romacs-service-spawn-attempted svc) t)
             (romacs-service--schedule-post-spawn svc))
-        (quit (romacs-service--step svc '(fail spawn-failed . "Interrupted while starting the service"))
-              (signal (car err) (cdr err)))
         (error (romacs-service--step svc (cons 'fail (cons 'spawn-failed (error-message-string err))))))))))
 
 (defun romacs-service--on-child-sentinel (svc proc event)

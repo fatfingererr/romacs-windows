@@ -111,7 +111,7 @@ fn a_stopped_request_breaks_the_link_until_it_heals() {
     assert!(client.broken().is_some());
     let refused = client.info().unwrap_err();
     assert!(refused.contains("heal it first"), "{refused}");
-    client.heal().unwrap();
+    client.heal(romacs_keeper::client::PATIENCE).unwrap();
     assert_eq!(client.broken(), None);
     assert_eq!(client.info().unwrap().pid, 2, "the answer comes from the new connection");
     drop(keeper.join().unwrap());

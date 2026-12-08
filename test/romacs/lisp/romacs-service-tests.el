@@ -681,6 +681,37 @@ Its socket path is in `sock', inside a temporary directory `dir'."
           (should (eq (plist-get (plist-get (romacs-service-status svc) :last-error) :kind) 'spawn-failed))
           (should (null romacs-service-test--keeper-spawns)))))))
 
+(defun romacs-service-test--last-error-kind (svc)
+  "The kind of SVC's last error."
+  (plist-get (plist-get (romacs-service-status svc) :last-error) :kind))
+
+(ert-deftest romacs-service-keeper-failing-keeper-fails-the-service ()
+  "A keeper that errors while asked about a tracked handle fails the start."
+  (romacs-service-test--with-keeper nil
+    (romacs-service-test--with-keeper-service svc
+      (setf (romacs-service-keeper-handle svc) 7)
+      (cl-letf (((symbol-function 'romacs-keeper-handles) (lambda () (error "The keeper is gone"))))
+        (romacs-service-connect svc))
+      (should (eq (romacs-service-test--phase svc) 'failed))
+      (should (eq (romacs-service-test--last-error-kind svc) 'spawn-failed))
+      (should (null (romacs-service-keeper-handle svc))))))
+
+(ert-deftest romacs-service-keeper-quit-fails-the-service-and-quits ()
+  "A quit during a keeper wait fails the service, then quits."
+  (romacs-service-test--with-keeper nil
+    (romacs-service-test--with-keeper-service svc
+      (with-temp-file sock (insert ""))
+      (setf (romacs-service-keeper-handle svc) 7)
+      (cl-letf (((symbol-function 'romacs-keeper-handles) (lambda () (signal 'quit nil))))
+        (should (eq (condition-case nil (progn (romacs-service-connect svc) 'none) (quit 'quit)) 'quit)))
+      (should (eq (romacs-service-test--phase svc) 'failed))
+      (should (eq (romacs-service-test--last-error-kind svc) 'interrupted))
+      (delete-file sock)
+      (cl-letf (((symbol-function 'romacs-keeper-spawn) (lambda (&rest _) (signal 'quit nil))))
+        (should (eq (condition-case nil (progn (romacs-service-connect svc) 'none) (quit 'quit)) 'quit)))
+      (should (eq (romacs-service-test--phase svc) 'failed))
+      (should (eq (romacs-service-test--last-error-kind svc) 'interrupted)))))
+
 (ert-deftest romacs-service-missing-external-fails-cleanly ()
   "Connecting a missing external service fails with an actionable message."
   (let* ((tmp (romacs-service-test--make-temp-socket))

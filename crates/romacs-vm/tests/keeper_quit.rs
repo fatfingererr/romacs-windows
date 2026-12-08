@@ -74,12 +74,18 @@ fn a_keeper_that_stops_answering_is_quit_and_the_session_stays_attached() {
     let keeper = std::thread::spawn(move || {
         let (mut conn, _) = listener.accept().unwrap();
         greet_then_stall(&mut conn);
+        listener
     });
     let (mut vm, signal) = busy_vm();
     let attach = format!("(plist-get (romacs--keeper-call 'attach {:?}) :pid)", path.display().to_string());
     assert_eq!(eval(&mut vm, &attach), "4242");
     assert_eq!(quit_into(&mut vm, &signal, "(condition-case nil (romacs--keeper-call 'list) (quit 'quit))"), "quit");
     assert_eq!(eval(&mut vm, "(romacs--keeper-call 'attached)"), "4242", "the link and its descriptors stay");
+    // Still listening, accepting nothing: a timer's drain of events tries
+    // to heal the link once, briefly, and fails as an error.
+    let _listener = keeper.join().unwrap();
+    let started = Instant::now();
+    assert_eq!(eval(&mut vm, "(condition-case nil (romacs--keeper-call 'events) (error 'failed))"), "failed");
+    assert!(started.elapsed() < PROMPT, "events waited {:?}", started.elapsed());
     let _ = std::fs::remove_file(&path);
-    drop(keeper);
 }

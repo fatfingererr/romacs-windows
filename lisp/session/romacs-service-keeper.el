@@ -9,7 +9,9 @@
 ;; parents it, so it outlives editor restarts.  A handle is found again by
 ;; its kind, "service", and its note, the service's name: a restarted
 ;; session adopts the daemon its predecessor left running instead of
-;; starting a second one.  Every wait on the keeper is one `C-g' ends.
+;; starting a second one.  A `C-g' ends any wait on the keeper (a second
+;; one under `inhibit-quit'), and a quit mid-start leaves the service
+;; `failed' (`romacs-service--step').
 
 ;;; Code:
 
@@ -36,12 +38,13 @@
 
 (defun romacs-service-keeper-running-p (handle)
   "Return non-nil when keeper HANDLE exists and its child runs.
-Nil when this session has no keeper attached."
+Nil when this session has no keeper attached or the keeper fails to
+answer: nothing then vouches for the handle."
   (and (romacs-keeper-attached-p)
        (cl-some (lambda (row)
                   (and (eql (plist-get row :handle) handle)
                        (romacs-service-keeper--running-p row)))
-                (romacs-keeper-handles))))
+                (ignore-errors (romacs-keeper-handles)))))
 
 (defun romacs-service-keeper-find (name &optional retired)
   "The handle of a running daemon of service NAME, or nil.

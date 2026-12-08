@@ -178,9 +178,9 @@ must be present on every install, or needs to read Lisp state directly.
   daemon; liveness is the handle's `running` status. `romacs-service-close`
   leaves the handle running, as the editor's exit does; with STOP-PROCESS,
   and on `romacs-service-restart`, it is closed with `SIGTERM`. Every wait
-  on the keeper is bounded and `C-g` ends it
-  (`crates/romacs-keeper/src/client.rs`): a quit leaves the service
-  `failed` with `spawn-failed`.
+  on the keeper is bounded (ten seconds) and `C-g` ends it, a second one
+  under `inhibit-quit` (`crates/romacs-keeper/src/client.rs`). A quit
+  while the service is starting leaves it `failed` with `interrupted`.
 - **Status view** (`lisp/session/romacs-services-ui.el`): `M-x romacs-services`
   on `romacs-list-mode` showing live phase, version/epoch, pending/queued
   counts, and connect/close/restart commands.

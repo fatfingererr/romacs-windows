@@ -637,14 +637,15 @@ pub fn keeper_attach(path: &Path, stop: &mut dyn FnMut() -> bool) -> Result<roma
     romacs_keeper::Client::connect_with(path, vec![romacs_keeper::proto::class()], stop)
 }
 
-/// Link CLIENT to its keeper again, one try, after a wait broke the link.
+/// Link CLIENT to its keeper again, one try of at most PATIENCE, after a
+/// wait broke the link.
 ///
 /// # Errors
 /// An effect a build did not perform, or no keeper of the same epoch there, in words.
 // HOST(acquisition): a new connection to the keeper
-pub fn keeper_heal(client: &mut romacs_keeper::Client) -> Result<(), String> {
+pub fn keeper_heal(client: &mut romacs_keeper::Client, patience: std::time::Duration) -> Result<(), String> {
     gate(|| format!("keeper {}", bytes(client.path()))).map_err(|e| e.to_string())?;
-    client.heal()
+    client.heal(patience)
 }
 
 /// Find CLIENT's keeper again where it listens, after its exec in place.

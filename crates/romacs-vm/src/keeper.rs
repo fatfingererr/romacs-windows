@@ -93,12 +93,13 @@ pub(crate) fn events(client: &mut Client) -> Result<Vec<Event>, String> {
 }
 
 /// OP on CLIENT, each of its waits on the keeper ended by what PROBE
-/// would quit for. A link an earlier quit broke is healed first: the
-/// request that quit is never sent again, since the keeper may have done it.
-pub(crate) fn interruptible<T>(client: &mut Client, probe: crate::quit::NativeStop, op: impl FnOnce(&mut Client) -> Result<T, String>)
-                               -> Result<T, WaitError> {
+/// would quit for. A link an earlier quit broke is healed first, with one
+/// try of at most HEAL: the request that quit is never sent again, since
+/// the keeper may have done it.
+pub(crate) fn interruptible<T>(client: &mut Client, probe: crate::quit::NativeStop, heal: std::time::Duration,
+                               op: impl FnOnce(&mut Client) -> Result<T, String>) -> Result<T, WaitError> {
     client.interruptible(Box::new(move || probe.due()), |client| {
-        if client.broken().is_some() { crate::host::keeper_heal(client)?; }
+        if client.broken().is_some() { crate::host::keeper_heal(client, heal)?; }
         op(client)
     })
 }

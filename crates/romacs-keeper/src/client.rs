@@ -102,7 +102,7 @@ pub struct Info {
 }
 
 /// How long a request waits for its reply, whatever its probe says.
-const PATIENCE: Duration = Duration::from_secs(10);
+pub const PATIENCE: Duration = Duration::from_secs(10);
 
 /// The longest one poll of the socket waits before the probe is asked again.
 pub const SLICE: Duration = Duration::from_millis(25);
@@ -167,7 +167,11 @@ impl Client {
     /// Stopped; no keeper there or none answering; a keeper of another
     /// framing, with both hashes; or no keeper-class version in common, by name.
     pub fn connect_with(path: &Path, classes: Vec<ClassRange>, stop: &mut dyn FnMut() -> bool) -> Result<Self, WaitError> {
-        let deadline = Instant::now() + PATIENCE;
+        Self::open(path, classes, Instant::now() + PATIENCE, stop)
+    }
+
+    /// [`Self::connect_with`], the handshake over by DEADLINE.
+    fn open(path: &Path, classes: Vec<ClassRange>, deadline: Instant, stop: &mut dyn FnMut() -> bool) -> Result<Self, WaitError> {
         let socket = dial(path, deadline, stop)?;
         let mut client = Self { socket, decoder: Decoder::default(), fds: VecDeque::new(), seq: 0, path: path.into(), stop: None,
                                 stopped: false, broken: None, keeper: Hello { epoch: 0, pid: 0, classes: Vec::new() },
@@ -390,20 +394,20 @@ impl Client {
         self.adopt(fresh)
     }
 
-    /// Link a broken session again with one try: the same keeper, a new
-    /// connection. Nothing when the link is whole.
+    /// Link a broken session again with one try of at most PATIENCE: the
+    /// same keeper, a new connection. Nothing when the link is whole.
     ///
     /// # Errors
     /// As [`Self::heal_with`].
-    pub fn heal(&mut self) -> Result<(), String> { self.probed(Self::heal_with) }
+    pub fn heal(&mut self, patience: Duration) -> Result<(), String> { self.probed(|client, stop| client.heal_with(patience, stop)) }
 
     /// [`Self::heal`], the waits stopped by STOP.
     ///
     /// # Errors
-    /// Stopped; no keeper answers, or another incarnation does.
-    pub fn heal_with(&mut self, stop: &mut dyn FnMut() -> bool) -> Result<(), WaitError> {
+    /// Stopped; no keeper answers within PATIENCE, or another incarnation does.
+    pub fn heal_with(&mut self, patience: Duration, stop: &mut dyn FnMut() -> bool) -> Result<(), WaitError> {
         if self.broken.is_none() { return Ok(()); }
-        let fresh = Self::connect_with(&self.path, self.spoken(), stop)?;
+        let fresh = Self::open(&self.path, self.spoken(), Instant::now() + patience, stop)?;
         self.adopt(fresh)
     }
 
