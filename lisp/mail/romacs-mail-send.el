@@ -50,14 +50,15 @@
 (defvar-local romacs-mail-send--folded-quotes nil
   "Overlays folding nested (`>>') quote blocks in this compose buffer.")
 
-(defvar-local romacs-mail-send--quotes-expanded nil
-  "Non-nil when folded nested quotes are expanded in this compose buffer.")
+(defvar-local romacs-mail-send--quotes-expanded t
+  "Non-nil when nested (`>>') quotes are expanded in this compose buffer.")
 
 (declare-function flyspell-mode "flyspell" (&optional arg))
 (defvar flyspell-exclude-faces)
 
 (defconst romacs-mail-send--header-hints
-  '(message-send-and-exit mml-attach-file message-kill-buffer romacs-mail-send-help)
+  '(message-send-and-exit mml-attach-file message-kill-buffer
+    (romacs-mail-compose-minor-mode-map-popup . "help"))
   "Commands the compose header line names as space permits, in order.")
 
 (defconst romacs-mail-send--face-remaps
@@ -70,13 +71,15 @@
     (message-separator . romacs-mail-rail)
     (message-cited-text-1 . romacs-mail-quoted)
     (message-cited-text-2 . romacs-mail-quoted-deep)
-    (message-cited-text-3 . romacs-mail-quoted)
-    (message-cited-text-4 . romacs-mail-quoted-deep)
+    (message-cited-text-3 . romacs-mail-quoted-3)
+    (message-cited-text-4 . romacs-mail-quoted-3)
     (gnus-signature . romacs-mail-context))
   "Face remappings aligning `message-mode' buffers with `romacs-mail-show'.")
 
 (defconst romacs-mail-send--body-keywords
-  '(("^\\([ \t]*\\(?:>[ \t]*\\)+\\)" 1 'romacs-mail-rail t)
+  '(("^\\([ \t]*>[ \t]*\\)\\(?:[^>\n]\\|$\\)" 1 'romacs-mail-quote-rail-1 t)
+    ("^\\([ \t]*>[ \t]*>[ \t]*\\)\\(?:[^>\n]\\|$\\)" 1 'romacs-mail-quote-rail-2 t)
+    ("^\\([ \t]*>[ \t]*>[ \t]*\\(?:>[ \t]*\\)+\\)" 1 'romacs-mail-quote-rail-3 t)
     ("^[^>\n].*\\(?:writes\\|wrote\\):[ \t]*$" 0 'romacs-mail-muted t))
   "Font-lock rules matching `romacs-mail-show' quote markers and attributions.")
 
@@ -364,8 +367,7 @@ Prompts when PROMPT-P is non-nil and more than one account is configured."
     (when (bound-and-true-p font-lock-mode) (font-lock-flush) (font-lock-ensure))
     (when (bound-and-true-p flyspell-mode) (flyspell-mode 1))
     (romacs-mail-send--decorate-separator)
-    (romacs-mail-send--fold-threading-headers)
-    (romacs-mail-send--fold-nested-quotes)))
+    (romacs-mail-send--fold-threading-headers)))
 
 (defun romacs-mail-send-switch-account ()
   "Pick a configured `romacs-mail-accounts' identity for the `From' header."
@@ -379,6 +381,7 @@ Prompts when PROMPT-P is non-nil and more than one account is configured."
 
 (keymap-popup-define romacs-mail-compose-minor-mode-map
   "Mail Compose"
+  :popup-key "C-c ?"
   :group "Send"
   "C-c C-c" ("Send" message-send-and-exit)
   "C-c C-s" ("Send keep open" message-send)
@@ -389,15 +392,12 @@ Prompts when PROMPT-P is non-nil and more than one account is configured."
   "C-c C-f f" ("Switch account" romacs-mail-send-switch-account)
   "C-c C-f h" ("Toggle headers" romacs-mail-send-toggle-headers)
   "C-c C-f q" ("Toggle quotes" romacs-mail-send-toggle-quotes)
-  "C-c ?" ("Help" romacs-mail-send-help)
   :group "Security"
   "C-c RET s p" ("Sign PGP" mml-secure-message-sign-pgpmime)
   "C-c RET c p" ("Encrypt PGP" mml-secure-message-encrypt-pgpmime))
 
-(defun romacs-mail-send-help ()
-  "Open the floating glass command menu for mail composition."
-  (interactive nil romacs-mail-compose-minor-mode)
-  (keymap-popup romacs-mail-compose-minor-mode-map))
+(put 'romacs-mail-compose-minor-mode-map-popup 'command-modes
+     '(romacs-mail-compose-minor-mode))
 
 (define-minor-mode romacs-mail-compose-minor-mode
   "Minor mode giving `message-mode' buffers Romacs Mail keys and chrome."
@@ -407,7 +407,8 @@ Prompts when PROMPT-P is non-nil and more than one account is configured."
 (with-eval-after-load 'flyspell
   (add-to-list 'flyspell-exclude-faces
                '(romacs-mail-compose-minor-mode
-                 romacs-mail-muted romacs-mail-quoted romacs-mail-quoted-deep romacs-mail-rail)))
+                 romacs-mail-muted romacs-mail-quoted romacs-mail-quoted-deep romacs-mail-quoted-3
+                 romacs-mail-quote-rail-1 romacs-mail-quote-rail-2 romacs-mail-quote-rail-3 romacs-mail-rail)))
 
 (defun romacs-mail-send--pad-reply-body ()
   "Ensure breathing room after the divider and place point on a blank reply line."

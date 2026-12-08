@@ -48,8 +48,18 @@
   "Plist of callbacks from `romacs-mail-show--tree': :step :last-p :target :read.")
 (defvar-local romacs-mail-show--open-folds nil
   "Hash table of (MESSAGE-ID . QUOTE-INDEX) keys for quotes shown unfolded.")
-(defconst romacs-mail-show-fold-lines 4
-  "Quotes of more lines than this fold to one line.")
+(defcustom romacs-mail-show-fold-depth 3
+  "Minimum quote nesting depth that auto-folds when long.
+Contiguous runs at this depth or deeper longer than
+`romacs-mail-show-fold-lines' fold; shallower quotes stay inline for
+reply context.  Nil disables automatic quote folding."
+  :type '(choice (const :tag "Never auto-fold" nil) natnum)
+  :group 'romacs-mail)
+
+(defcustom romacs-mail-show-fold-lines 4
+  "Contiguous deep quoted blocks longer than this many lines fold to one line."
+  :type 'natnum
+  :group 'romacs-mail)
 (defvar-local romacs-mail-show--expanded nil
   "Hash table mapping message id to non-nil when expanded.")
 (defvar-local romacs-mail-show--body-cache nil
@@ -375,26 +385,14 @@ and tag chips when collapsed."
                                      (list :message msg-id :part part :name name)
                                      'mouse-face 'highlight)))))))
 
-(defun romacs-mail-show--quoted-p (line)
-  "Return non-nil when LINE is quoted (`>' after optional blanks)."
-  (string-prefix-p ">" (string-trim-left line)))
-
 (defun romacs-mail-show--body-blocks (text)
-  "Split TEXT into blocks, in order: (text . LINE) or (quote . LINES).
-CRLF line ends count as LF."
-  (let ((blocks nil) (quote nil))
-    (dolist (line (split-string (string-replace "\r\n" "\n" text) "\n"))
-      (if (romacs-mail-show--quoted-p line)
-          (push line quote)
-        (when quote (push (cons 'quote (nreverse quote)) blocks) (setq quote nil))
-        (push (cons 'text line) blocks)))
-    (when quote (push (cons 'quote (nreverse quote)) blocks))
-    (nreverse blocks)))
+  "Split TEXT into text, shallow quote, and foldable deep-quote blocks."
+  (romacs-mail-body-blocks text romacs-mail-show-fold-depth))
 
 (defun romacs-mail-show--fold-line (key count open)
-  "Return the line leading a fold KEY of COUNT quoted lines, OPEN or not."
-  (propertize (concat (romacs-mail-glyph (if open 'open 'closed) 'romacs-mail-quoted)
-                      (propertize (format " %d quoted lines" count) 'face 'romacs-mail-quoted)
+  "Return the line leading a fold KEY of COUNT deep quoted lines, OPEN or not."
+  (propertize (concat (romacs-mail-glyph (if open 'open 'closed) 'romacs-mail-quote-rail-3)
+                      (propertize (format " %d quoted lines" count) 'face 'romacs-mail-quoted-3)
                       "\n")
               'romacs-mail-fold key
               'romacs-mail-fold-line t
@@ -404,7 +402,7 @@ CRLF line ends count as LF."
                             "\\[romacs-mail-show-open-or-toggle]: show the quote"))))
 
 (defun romacs-mail-show--insert-body (text &optional msg-id)
-  "Insert message body TEXT of MSG-ID with dimmed quotes and muted signature."
+  "Insert message body TEXT of MSG-ID with depth-coded quotes and muted signature."
   (let ((index 0) (in-sig nil))
     (dolist (block (romacs-mail-show--body-blocks text))
       (pcase block
@@ -415,6 +413,8 @@ CRLF line ends count as LF."
                        (t line))
                  "\n"))
         (`(quote . ,lines)
+         (dolist (line lines) (insert (romacs-mail-propertize-quote line))))
+        (`(deep-quote . ,lines)
          (let ((key (cons msg-id index)))
            (setq index (1+ index))
            (if (<= (length lines) romacs-mail-show-fold-lines)

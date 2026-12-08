@@ -1211,21 +1211,28 @@ clean Cc, and point on a dedicated blank reply line."
                 (should-not (buffer-modified-p))
                 (should (string-match-p "Reply all" (substring-no-properties (romacs-mail-send--header-line))))
                 (should (string-match-p "C-c C-c" (substring-no-properties (romacs-mail-send--header-line))))
+                (should (string-match-p "C-c \\? help"
+                                        (substring-no-properties
+                                         (romacs-key-hints romacs-mail-send--header-hints 'romacs-mail-muted))))
+                ;; Printable ASCII keys (including `h') must self-insert, never open the popup.
+                (dolist (ch (number-sequence 32 126))
+                  (should (eq (key-binding (char-to-string ch)) #'self-insert-command)))
+                (should (eq (key-binding (kbd "C-c ?")) #'romacs-mail-compose-minor-mode-map-popup))
                 (should (overlayp romacs-mail-send--sep-overlay))
                 (should (overlayp romacs-mail-send--folded-headers))
-                (should romacs-mail-send--folded-quotes)
+                (should-not romacs-mail-send--folded-quotes)
                 (should-not (string-match-p ",  " (or (message-fetch-field "cc") "")))
                 ;; Point opens on a dedicated empty reply line, not on a quote marker.
                 (should (looking-at-p "^$"))
-                ;; Toggle unfolds and refolds threading headers and nested quotes cleanly.
+                ;; Toggle unfolds/refolds threading headers and folds/unfolds nested quotes on demand.
                 (romacs-mail-send-toggle-headers)
                 (should-not romacs-mail-send--folded-headers)
                 (romacs-mail-send-toggle-headers)
                 (should (overlayp romacs-mail-send--folded-headers))
                 (romacs-mail-send-toggle-quotes)
-                (should-not romacs-mail-send--folded-quotes)
+                (should romacs-mail-send--folded-quotes)
                 (romacs-mail-send-toggle-quotes)
-                (should romacs-mail-send--folded-quotes))
+                (should-not romacs-mail-send--folded-quotes))
             (let ((kill-buffer-query-functions nil)) (kill-buffer buf))))))))
 
 (ert-deftest romacs-mail-author-palette-keeps-a-view-apart ()
@@ -1253,12 +1260,32 @@ clean Cc, and point on a dedicated blank reply line."
 (ert-deftest romacs-mail-show-folds-long-quotes ()
   (should (equal (romacs-mail-show--body-blocks "Hi\r\n> a\r\n> b\nok")
                  '((text . "Hi") (quote "> a" "> b") (text . "ok"))))
-  (let ((body "Ann writes:\n> 1\n> 2\n> 3\n> 4\n> 5\nMine.\n> short"))
+  (should (equal (romacs-mail-show--body-blocks "> l1\n>> l2\n>>> d1\n>>> d2\n> l1b")
+                 '((quote "> l1" ">> l2") (deep-quote ">>> d1" ">>> d2") (quote "> l1b"))))
+  ;; Level-1 and level-2 quotes stay inline with distinct faces and depth-coded rails.
+  (let ((shallow "Ann writes:\n> 1\n> 2\n> 3\n> 4\n> 5\n>> a\n>> b\n>> c\n>> d\n>> e\nMine."))
+    (with-temp-buffer
+      (romacs-mail-show--insert-body shallow 7)
+      (should-not (string-match-p "quoted lines" (buffer-string)))
+      (should (string-match-p "> 5" (buffer-string)))
+      (should (string-match-p ">> e" (buffer-string)))
+      (goto-char (point-min))
+      (search-forward "> 1")
+      (should (eq (get-text-property (1- (point)) 'face) 'romacs-mail-quoted))
+      (should (eq (get-text-property (- (point) 3) 'face) 'romacs-mail-quote-rail-1))
+      (should (equal (substring-no-properties (get-text-property (- (point) 3) 'display)) "│"))
+      (search-forward ">> a")
+      (should (eq (get-text-property (1- (point)) 'face) 'romacs-mail-quoted-deep))
+      (should (eq (get-text-property (- (point) 4) 'face) 'romacs-mail-quote-rail-1))
+      (should (eq (get-text-property (- (point) 3) 'face) 'romacs-mail-quote-rail-2))))
+  ;; Only depth >= `romacs-mail-show-fold-depth' (3+) folds when longer than `romacs-mail-show-fold-lines'.
+  (let ((body "Ann writes:\n> ctx\n>>> 1\n>>> 2\n>>> 3\n>>> 4\n>>> 5\nMine.\n>>> short"))
     (with-temp-buffer
       (romacs-mail-show--insert-body body 7)
+      (should (string-match-p "> ctx" (buffer-string)))
       (should (string-match-p "▸ 5 quoted lines" (buffer-string)))
-      (should-not (string-match-p "> 3" (buffer-string)))
-      (should (string-match-p "> short" (buffer-string)))
+      (should-not (string-match-p ">>> 3" (buffer-string)))
+      (should (string-match-p ">>> short" (buffer-string)))
       ;; TAB lands on the fold line, whatever face it is drawn in.
       (goto-char (point-min))
       (romacs-mail-show-next-button)
@@ -1271,9 +1298,10 @@ clean Cc, and point on a dedicated blank reply line."
       (setq-local romacs-mail-show--open-folds (make-hash-table :test #'equal))
       (puthash '(7 . 0) t romacs-mail-show--open-folds)
       (romacs-mail-show--insert-body body 7)
-      (should (string-match-p "▾ 5 quoted lines\n> 1" (buffer-string)))
+      (should (string-match-p "▾ 5 quoted lines\n>>> 1" (buffer-string)))
       (goto-char (point-min))
-      (search-forward "> 3")
+      (search-forward ">>> 3")
+      (should (eq (get-text-property (1- (point)) 'face) 'romacs-mail-quoted-3))
       (should (equal (get-text-property (1- (point)) 'romacs-mail-fold) '(7 . 0))))))
 
 (ert-deftest romacs-mail-keys-follow-notmuch ()
@@ -1354,7 +1382,7 @@ clean Cc, and point on a dedicated blank reply line."
                              "id" mid "message_id" (format "m%d@example.org" mid) "date" 1764900000
                              "from" "Ann <ann@example.org>" "to" "me@example.org" "cc" ""
                              "subject" (pcase mid (3 "Side topic") (5 "") (_ "Topic")) "tags" ["inbox" "unread"] "path" ""
-                             "body" (format "Body of %d.\n> q1\n> q2\n> q3\n> q4\n> q5" mid)
+                             "body" (format "Body of %d.\n> ctx\n>>> q1\n>>> q2\n>>> q3\n>>> q4\n>>> q5" mid)
                              "body_file" :null "encrypted" :false "signed" :false "attachments" []))))))
             (_ (romacs-mail-tests--default-handler method params id))))
       (save-window-excursion

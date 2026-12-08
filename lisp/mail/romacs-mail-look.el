@@ -87,11 +87,27 @@ month and day this year (`Nov 24'), else the year."
 ;;; Faces
 
 (defface romacs-mail-quoted '((t :inherit romacs-mail-snippet))
-  "Face for quoted reply lines in message bodies."
+  "Level-1 quoted reply lines in message bodies."
   :group 'romacs-mail)
 
 (defface romacs-mail-quoted-deep '((t :inherit shadow))
-  "Nested quoted reply lines (depth 2+): quieter than level-1 quotes."
+  "Level-2 quoted reply lines in message bodies: distinct from level-1 quotes."
+  :group 'romacs-mail)
+
+(defface romacs-mail-quoted-3 '((t :inherit shadow :slant italic))
+  "Deep quoted reply lines (depth 3+): quieter than level-1 and level-2 quotes."
+  :group 'romacs-mail)
+
+(defface romacs-mail-quote-rail-1 '((t :inherit romacs-icons-blue))
+  "Vertical bar rail for level-1 quoted lines."
+  :group 'romacs-mail)
+
+(defface romacs-mail-quote-rail-2 '((t :inherit romacs-icons-green))
+  "Vertical bar rail for level-2 quoted lines."
+  :group 'romacs-mail)
+
+(defface romacs-mail-quote-rail-3 '((t :inherit romacs-icons-magenta))
+  "Vertical bar rail for level-3+ quoted lines."
   :group 'romacs-mail)
 
 (defface romacs-mail-unread-mark '((t :inherit romacs-icons-blue))
@@ -266,13 +282,56 @@ its hue kept, away from the text.  Nil without colours."
         (let ((text (romacs-color-legible best fill 7.0)))
           (list (or (romacs-color-legible fill text 5.5) fill) text))))))
 
+(defconst romacs-mail--quote-hues '(225 160 295)
+  "Oklch hues, in degrees, for quote depths 1, 2, and 3+: blue, teal, plum.")
+
+(defconst romacs-mail--quote-faces
+  [romacs-mail-quoted romacs-mail-quoted-deep romacs-mail-quoted-3]
+  "Quote text faces by 0-based nesting tier (levels 1, 2, 3+).")
+
+(defconst romacs-mail--quote-rail-faces
+  [romacs-mail-quote-rail-1 romacs-mail-quote-rail-2 romacs-mail-quote-rail-3]
+  "Quote rail faces by 0-based nesting tier (levels 1, 2, 3+).")
+
+(defconst romacs-mail--quote-rail-fallbacks
+  [romacs-icons-blue romacs-icons-green romacs-icons-magenta]
+  "Fallback faces for quote rails when no frame colours exist.")
+
+(defun romacs-mail--quote-text-colour (hue soften tint contrast)
+  "Return default fg softened by SOFTEN toward bg, tinted by TINT toward HUE,
+kept readable at CONTRAST."
+  (let* ((fg (romacs-color-hex (face-foreground 'default nil t)))
+         (bg (romacs-color-hex (face-background 'default nil t)))
+         (accent (romacs-ui-hue-colour hue bg fg contrast)))
+    (when (and fg bg accent)
+      (romacs-color-legible
+       (romacs-color-mix (romacs-color-mix fg bg soften) accent tint)
+       bg contrast))))
+
+(defun romacs-mail--derive-quote-faces ()
+  "Derive theme-matched multi-depth quote text and rail faces."
+  (let ((bg (romacs-color-hex (face-background 'default nil t)))
+        (fg (romacs-color-hex (face-foreground 'default nil t)))
+        (specs '((0.16 0.24 5.5 nil) (0.26 0.30 4.8 nil) (0.36 0.32 4.2 italic))))
+    (cl-loop for hue in romacs-mail--quote-hues
+             for (soften tint contrast slant) in specs
+             for i from 0
+             for text-col = (romacs-mail--quote-text-colour hue soften tint contrast)
+             for rail-raw = (and bg fg (romacs-ui-hue-colour hue bg fg 3.5))
+             for rail-col = (and rail-raw bg
+                                 (romacs-color-legible (romacs-color-mix rail-raw bg 0.2) bg 3.2))
+             do (romacs-mail--set-spec
+                 (aref romacs-mail--quote-faces i)
+                 (if slant (list :foreground text-col :slant slant) (list :foreground text-col))
+                 (if slant '(:inherit shadow :slant italic) '(:inherit romacs-mail-snippet)))
+             do (romacs-mail--set-spec
+                 (aref romacs-mail--quote-rail-faces i)
+                 (list :foreground rail-col)
+                 `(:inherit ,(aref romacs-mail--quote-rail-fallbacks i))))))
+
 (defun romacs-mail--derive-neutral-faces ()
   "Derive theme-matched quote, snippet, rail, match, and selection faces."
-  (romacs-mail--set-spec 'romacs-mail-quoted (list :foreground (romacs-mail--blend 0.25 5.5))
-                         '(:inherit romacs-mail-snippet))
-  (romacs-mail--set-spec 'romacs-mail-quoted-deep
-                         (list :foreground (romacs-mail--blend 0.56 3.5) :slant 'italic)
-                         '(:inherit romacs-mail-context :slant italic))
+  (romacs-mail--derive-quote-faces)
   (romacs-mail--set-spec 'romacs-mail-snippet (list :foreground (romacs-mail--blend 0.3)) '(:inherit shadow))
   (romacs-mail--set-spec 'romacs-mail-rail (list :foreground (romacs-mail--blend 0.6 3.0)) '(:inherit shadow))
   (romacs-mail--set-spec 'romacs-mail-context (list :foreground (romacs-mail--blend 0.65 3.0)) '(:inherit shadow))
@@ -325,15 +384,61 @@ its hue kept, away from the text.  Nil without colours."
   "Return non-nil when LINE looks like a reply attribution (`... writes:')."
   (string-match-p "\\(?:writes\\|wrote\\):[ \t]*\\'" line))
 
+(defun romacs-mail-quote-depth (line)
+  "Return the quote nesting depth of LINE (count of leading `>' markers)."
+  (let ((trimmed (string-trim-left line)))
+    (if (string-match "\\`\\(?:>[ \t]*\\)+" trimmed)
+        (cl-count ?> (substring trimmed 0 (match-end 0)))
+      0)))
+
+(defun romacs-mail-body-blocks (text fold-depth)
+  "Split TEXT into blocks: (text . LINE), (quote . LINES), or (deep-quote . LINES).
+Quotes at depth FOLD-DEPTH or deeper (when FOLD-DEPTH is non-nil) become
+`deep-quote' blocks; shallower quotes stay `quote' blocks.  CRLF counts as LF."
+  (let ((blocks nil) (kind nil) (run nil))
+    (dolist (line (split-string (string-replace "\r\n" "\n" text) "\n"))
+      (let* ((depth (romacs-mail-quote-depth line))
+             (line-kind (cond ((= depth 0) 'text)
+                              ((and fold-depth (>= depth fold-depth)) 'deep-quote)
+                              (t 'quote))))
+        (if (eq line-kind 'text)
+            (progn
+              (when run (push (cons kind (nreverse run)) blocks) (setq kind nil run nil))
+              (push (cons 'text line) blocks))
+          (unless (eq line-kind kind)
+            (when run (push (cons kind (nreverse run)) blocks))
+            (setq kind line-kind run nil))
+          (push line run))))
+    (when run (push (cons kind (nreverse run)) blocks))
+    (nreverse blocks)))
+
+(defun romacs-mail--propertize-quote-prefix (prefix)
+  "Return copy of quote PREFIX with each `>' styled as a depth-coded `│' rail."
+  (let ((out (copy-sequence prefix))
+        (len (length prefix))
+        (level 0))
+    (dotimes (i len)
+      (when (eq (aref prefix i) ?>)
+        (let* ((rail-face (aref romacs-mail--quote-rail-faces (min level 2)))
+               (next (and (< (1+ i) len) (aref prefix (1+ i))))
+               (bar (if (memq next '(?\s ?\t)) "│" "│ ")))
+          (add-text-properties i (1+ i)
+                               (list 'face rail-face
+                                     'display (propertize bar 'face rail-face))
+                               out)
+          (setq level (1+ level)))))
+    out))
+
 (defun romacs-mail-propertize-quote (line &optional key)
-  "Propertize quoted LINE with rail markers and depth-appropriate quote face.
+  "Propertize quoted LINE with depth-coded vertical rails and quote face.
 When KEY is non-nil, attach `romacs-mail-fold' KEY."
   (let* ((trimmed (string-trim-left line))
          (markers (if (string-match "\\`\\(?:>[ \t]*\\)+" trimmed) (match-end 0) 1))
          (prefix-end (+ (- (length line) (length trimmed)) markers))
-         (depth (cl-count ?> (substring line 0 prefix-end)))
-         (body-face (if (>= depth 2) 'romacs-mail-quoted-deep 'romacs-mail-quoted))
-         (res (concat (propertize (substring line 0 prefix-end) 'face 'romacs-mail-rail)
+         (prefix (substring line 0 prefix-end))
+         (depth (max 1 (cl-count ?> prefix)))
+         (body-face (aref romacs-mail--quote-faces (min (1- depth) 2)))
+         (res (concat (romacs-mail--propertize-quote-prefix prefix)
                       (propertize (substring line prefix-end) 'face body-face)
                       "\n")))
     (when key (put-text-property 0 (length res) 'romacs-mail-fold key res))
