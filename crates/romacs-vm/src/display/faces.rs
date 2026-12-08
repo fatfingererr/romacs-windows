@@ -41,10 +41,10 @@ pub(crate) struct FaceTable {
     // CELL(Plain)
     pub(super) floor: std::cell::Cell<Option<(u64, u32)>>,
     /// The distinct faces each window showing it last showed through it,
-    /// by window id (`Vm::note_shown`): it keeps room for twice their sum
-    /// (`Vm::table_serves`), which falls as their text leaves view.
+    /// by window id (`Vm::note_shown`), and their sum: it keeps room for
+    /// twice that (`Vm::table_serves`), which falls as their text leaves view.
     // CELL(Plain)
-    shown: std::cell::RefCell<std::collections::HashMap<u64, usize>>,
+    shown: std::cell::RefCell<(std::collections::HashMap<u64, usize>, usize)>,
 }
 
 impl FaceTable {
@@ -59,8 +59,9 @@ impl FaceTable {
     }
     /// That WINDOW shows FACES of this table's faces, or None for none.
     pub(super) fn showing(&self, window: u64, faces: Option<usize>) {
-        let mut shown = self.shown.borrow_mut();
-        match faces { Some(faces) => shown.insert(window, faces), None => shown.remove(&window) };
+        let (by_window, total) = &mut *self.shown.borrow_mut();
+        let old = match faces { Some(faces) => by_window.insert(window, faces), None => by_window.remove(&window) };
+        *total = *total - old.unwrap_or(0) + faces.unwrap_or(0);
     }
     /// FACE's handle, made once for equal faces.
     pub(super) fn add(&self, face: Face) -> FaceHandle {
@@ -413,11 +414,12 @@ impl Vm {
     pub(crate) fn face_table(&self, table: &TableRef) -> &FaceTable {
         self.display_state.table(table)
     }
-    /// Whether TABLE takes more faces: it is under its limit, or rows kept
-    /// for the redisplay under way show in it (`shown_rows').
+    /// Whether TABLE takes more faces: it is under its limit or twice what
+    /// its windows show (`FaceTable::shown`), or rows kept for the
+    /// redisplay under way show in it (`shown_rows').
     fn table_serves(&self, table: &TableRef) -> bool {
         let faces = self.display_state.table(table);
-        faces.len() < FACE_TABLE_LIMIT.max(2 * faces.shown.borrow().values().sum::<usize>())
+        faces.len() < FACE_TABLE_LIMIT || faces.len() < 2 * faces.shown.borrow().1
             || self.display_state.walks.values().any(|walk| walk.shows_in(table))
     }
     /// Note how many distinct faces of its table WINDOW's whole text SHOWN
