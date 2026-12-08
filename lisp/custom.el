@@ -566,10 +566,7 @@ for more information."
 (defun custom-add-to-group (group option widget)
   "To existing GROUP add a new OPTION of type WIDGET.
 If there already is an entry for OPTION and WIDGET, nothing is done."
-  (let ((members (get group 'custom-group))
-	(entry (list option widget)))
-    (unless (member entry members)
-      (put group 'custom-group (nconc members (list entry))))))
+  (romacs--custom-group-add group option widget))
 
 (defun custom-group-of-mode (mode)
   "Return the custom group corresponding to the major or minor MODE.
@@ -959,18 +956,17 @@ See `custom-known-themes' for a list of known themes."
      ((eq mode 'reset)
       (when setting
 	(put theme 'theme-settings
-	     (delq (romacs--theme-setting theme-settings prop symbol) theme-settings))
+	     (romacs--theme-setting-delete theme theme-settings prop symbol))
 	(put symbol prop (delq setting old))))
      ;; Alter an existing setting:
      (setting
-      (let ((res (romacs--theme-setting theme-settings prop symbol)))
-	(put theme 'theme-settings
-	     (cons (list prop symbol theme value)
-		   (delq res theme-settings)))
-        ;; It's tempting to use setcar here, but that could
-        ;; inadvertently modify other properties in SYMBOL's proplist,
-        ;; if those just happen to share elements with the value of PROP.
-        (put symbol prop (cons (list theme value) (delq setting old)))))
+      (put theme 'theme-settings
+	   (cons (list prop symbol theme value)
+		 (romacs--theme-setting-delete theme theme-settings prop symbol)))
+      ;; It's tempting to use setcar here, but that could
+      ;; inadvertently modify other properties in SYMBOL's proplist,
+      ;; if those just happen to share elements with the value of PROP.
+      (put symbol prop (cons (list theme value) (delq setting old))))
      ;; Add a new setting:
      (t
       (when (custom--should-apply-setting theme)

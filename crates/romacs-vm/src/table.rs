@@ -62,6 +62,7 @@ const STORED: u8 = 0x01;
 const FRESH: u8 = 0x02;
 
 mod open;
+pub(crate) mod watch;
 /// Bytes of entries past which a table stops copying to grow.
 const RESERVE_FROM: usize = 1 << 20;
 /// The address space such a table takes, once. Pages are committed as they
@@ -383,6 +384,9 @@ pub(crate) struct Table<T> {
     /// The restored image's entries (`ImageSet`).
     #[snapshot(fresh)]
     image: ImageSet,
+    /// The entries indexes watch (`list_index`): every store tells it.
+    #[snapshot(fresh)]
+    pub(crate) watch: watch::Watch,
     /// A full's mark stands: the image's untouched entries count as reached.
     image_reached: bool,
     /// Free entries `alloc' has handed out again, for tests.
@@ -418,7 +422,7 @@ impl<T> Table<T> {
 impl<T> Default for Table<T> {
     fn default() -> Self {
         Self {
-            entries: Storage::default(), colors: Storage::default(), cursor: 0, free: 0, quarantined: 0, reserved: false, high: 0, marking: false, sticky: 0, generation: 0, barrier: Barrier::default(), image: ImageSet::default(), image_reached: false, cards: Storage::default(), open: Vec::new(),
+            entries: Storage::default(), colors: Storage::default(), cursor: 0, free: 0, quarantined: 0, reserved: false, high: 0, marking: false, sticky: 0, generation: 0, barrier: Barrier::default(), image: ImageSet::default(), image_reached: false, cards: Storage::default(), open: Vec::new(), watch: watch::Watch::default(),
             #[cfg(test)]
             reused: 0,
         }
@@ -451,17 +455,9 @@ impl Table<(Value, Value)> {
         if field == 0 { entry.0 = new } else { entry.1 = new }
     }
     #[inline]
-    pub(crate) fn set_car(&mut self, i: usize, new: Value) {
-        let (entry, color) = self.store_at(i);
-        *color |= DIRTY;
-        entry.0 = new;
-    }
+    pub(crate) fn set_car(&mut self, i: usize, new: Value) { self.set_half_unflagged(i, 0, new) }
     #[inline]
-    pub(crate) fn set_cdr(&mut self, i: usize, new: Value) {
-        let (entry, color) = self.store_at(i);
-        *color |= DIRTY;
-        entry.1 = new;
-    }
+    pub(crate) fn set_cdr(&mut self, i: usize, new: Value) { self.set_half_unflagged(i, 1, new) }
     /// As `set_cdr`, for the collector (`apply_undo_edits`): past the
     /// barrier's hooks, its card and `DIRTY` alone.
     pub(crate) fn collector_set_cdr(&mut self, i: usize, new: Value) {
@@ -619,6 +615,7 @@ impl<T> Table<T> {
         // `collector_prepend` and `dense` lengthen the cards before the
         // colours, and `cut` shortens them after.
         let entry = &mut self.entries[i];
+        self.watch.stored(i);
         // SAFETY: I is within `entries` (just indexed), and `colors` is
         // never the shorter, at any instruction, so that a panic part way
         // leaves it so; `cards` covers every colour the same way (above).

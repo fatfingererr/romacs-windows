@@ -265,28 +265,14 @@ impl Vm {
         let entry = self.alloc_cons(provide, feature);
         self.attach_load_history(entry).map_err(prim::Fault::Error)
     }
-    fn feature_present(&self, feature: Value) -> Result<bool> {
+    fn feature_present(&mut self, feature: Value) -> Result<bool> {
         if !matches!(feature.tag(), 7) && feature != Value::NIL && feature != Value::TRUE {
             return Err("symbol required".into());
         }
-        // Fmemq: stop at the first match, without copying the list; the
-        // copy, bounds-checked per element, made each featurep linear in
-        // `features' at ~80 instructions an element.
         let Some(&slot) = self.names.get("features") else {
             return Ok(self.unmade_specials.contains("features") && self.names.get("emacs").is_some_and(|&s| Value::reference(s + 1, 7) == feature));
         };
-        let (limit, mut tail) = (self.list_limit(), self.var(slot));
-        for _ in 0..=limit {
-            if tail == Value::NIL {
-                return Ok(false);
-            }
-            let (head, next) = self.cons_pair(tail)?;
-            if head == feature {
-                return Ok(true);
-            }
-            tail = next;
-        }
-        Err("circular list".into())
+        self.features_member(self.var(slot), feature)
     }
     // Fmember's equal comparison and FOR_EACH_TAIL semantics. This read-only
     // helper is also used to recover a typed fault at the legacy call boundary.
