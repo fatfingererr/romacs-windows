@@ -65,18 +65,25 @@ laziness, then parallelism. In practice:
 
 * What runs where
 
-- *Main VM:* input, commands, redisplay, UI and applying ready results to
-  buffers at batch boundaries. Commands, ripe timers and window-change
+- *Main VM:* input, commands, frame layout, UI and applying ready results
+  to buffers at batch boundaries. Commands, ripe timers and window-change
   runs execute as host-parked turns under per-buffer write claims
   (=crates/romacs-vm/src/park.rs=, =crates/romacs-core/src/claims.rs=), so
   blocking I/O waits park off the native stack without stalling other
   buffers.
-- *Native Rust engines & external services (=CONTRACT.md=):* network
-  sessions, protocols, databases, crash-prone runtimes and foreign
-  ecosystems (mail, documents, terminal, spell, CEF browser, agent host,
-  and external services like =romacs-jabber= on Elixir/BEAM). They never
-  touch VM memory; Lisp drives them over async sockets and applies updates
-  at clean boundaries.
+- *Display / render thread (=crates/romacs-display-runtime=,
+  =crates/romacs-renderer-wgpu=):* uploads glyph atlases, tessellates and
+  composites immutable frame snapshots off the VM thread so GPU work does
+  not block evaluation.
+- *Native Rust engines (=CONTRACT.md=):* always-present local engines
+  (mail, documents, terminal, spell) run on Rust threads behind thin Lisp
+  primitives, never touching VM memory directly; Lisp applies updates at
+  clean boundaries.
+- *External services (=CONTRACT.md=):* stateful network protocols,
+  crash-prone runtimes and foreign ecosystems (CEF browser, agent host,
+  keeper, and services like =romacs-jabber= on Elixir/BEAM) run out of
+  process over private =AF_UNIX= sockets; Lisp drives them asynchronously
+  and applies updates at batch boundaries.
 - *Worker VMs (=isolate-spawn=):* pure-Elisp CPU batch work —
   fontification, large transcript styling, scans, searches and library
   preparation. Workers adopt the shared world and live session image and

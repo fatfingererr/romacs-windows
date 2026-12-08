@@ -159,10 +159,10 @@ fn eval(vm: &mut Vm, source: &str) -> String {
 fn admission_decides_admit_wait_or_evict() {
     let mut vm = vm();
     let decide = |vm: &mut Vm, args: &str| eval(vm, &format!("(romacs--isolate-admission {args})"));
-    assert_eq!(decide(&mut vm, "'start 3 1 3 t nil"), "wait");
-    assert_eq!(decide(&mut vm, "'start 3 1 3 nil nil"), "evict");
-    assert_eq!(decide(&mut vm, "'start 2 1 3 t nil"), "wait", "room coming, memory short");
-    assert_eq!(decide(&mut vm, "'start 2 1 3 t t"), "admit");
+    assert_eq!(decide(&mut vm, "'start 3 3 t nil"), "wait");
+    assert_eq!(decide(&mut vm, "'start 3 3 nil nil"), "evict");
+    assert_eq!(decide(&mut vm, "'start 2 3 t nil"), "wait", "room coming, memory short");
+    assert_eq!(decide(&mut vm, "'start 2 3 t t"), "admit");
 }
 
 /// §7 and S20: a round takes its calls at its head only; after a wait it

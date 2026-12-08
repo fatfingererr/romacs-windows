@@ -207,8 +207,8 @@ run once they are all done; nil outside.  A transition an effect leads to
 joins the batch, and a future resolved meanwhile
 \(`romacs--isolate-resolve') is notified with it.")
 (defvar romacs--isolate-next-deadline nil
-  "The time the isolates next need a look: a deadline, a retired worker's
-signal or an owner's ping (`romacs--isolate-check-deadlines'); nil for none.")
+  "The time the isolates next need a look: an interrupt deadline or a
+retired worker's signal (`romacs--isolate-check-deadlines'); nil for none.")
 (defvar romacs--isolate-job-headroom nil "In a zygote: `isolate-job-memory-headroom', from its spawner.")
 (defvar romacs--isolate-baseline nil
   "In a worker: (LOADED TIMERS IDLE-TIMERS) before its preparation, LOADED
@@ -784,8 +784,7 @@ loads nothing more; any other from the world, loading KEY's features."
 (defun romacs--isolate-zygote-ready (zygote future)
   "ZYGOTE's preparation ended as FUTURE says: ready, with a spare forked,
 and the idle pooled workers of its features retired; or refused
-\(`romacs--isolate-zygote-refuse').  One forgotten while it prepared, kept
-for the owners asked of it, ends now, after it forked them."
+\(`romacs--isolate-zygote-refuse').  One forgotten while it prepared ends now."
   (cond ((not (eq (aref future 3) 'done)) (romacs--isolate-zygote-refuse zygote future))
         ((not (eq (gethash (aref zygote 2) romacs--isolate-zygotes) zygote))
          (romacs--isolate-end (aref zygote 1)))
@@ -921,7 +920,7 @@ one running its only job (a forked child, a spent pool worker)."
                      (or (eq (aref isolate 10) 'job) (and (romacs--isolate-one-job-p isolate) (aref isolate 6)))))
         (setq found t)))))
 
-(defun romacs--isolate-admit-p (kind &optional require need)
+(defun romacs--isolate-admit-p (kind &optional require)
   "Whether one more worker process may begin now: fewer than
 `isolate-process-limit' run, every role counted until it is reaped, and
 for KIND `start' (a worker for pooled jobs, which may wait) the pool's
@@ -940,9 +939,9 @@ out, an idle worker of features other than REQUIRE is ended to make it
                     (or (null isolate-pool-memory-limit)
                         (<= (+ (* 1024 (romacs--isolate-pool-memory)) (romacs--isolate-reserved))
                             isolate-pool-memory-limit))))
-         (decision (romacs--isolate-admission kind count (or need 1) limit ending room)))
+         (decision (romacs--isolate-admission kind count limit ending room)))
     (cond ((eq decision 'admit) t)
-          ((memq decision '(wait refuse)) nil)
+          ((eq decision 'wait) nil)
           ((romacs--isolate-evict-idle require) nil)
           (t (signal 'isolate-process-limit (list count limit))))))
 
@@ -1155,7 +1154,7 @@ could not adopt its world, is refused without waiting for it
 instead (its worker could not have the image): that image is used no more
 \(`romacs--live-image-refused'), and ZYGOTE is the world's zygote of the
 features it was prepared with, none, unless there is one, when it ends.
-A job or owner for features the image held is then given a zygote of the
+A job for features the image held is then given a zygote of the
 world prepared with them."
   (setq romacs--live-image-refused (romacs--isolate-zygote-image zygote))
   (remhash zygote romacs--isolate-zygote-images)
@@ -1263,7 +1262,7 @@ Isolate traffic and timers are pumped meanwhile, never the keyboard."
     (while (and (eq (aref future 3) 'pending)
                 (or (null end) (< (float-time) end)))
       ;; At most half a second a wait, and none past the next deadline,
-      ;; so the deadlines are checked and owners pinged in time.
+      ;; so the deadlines are checked in time.
       (romacs--isolate-pump (min (if end (max 0 (- end (float-time))) 0.5) 0.5
                                  (if romacs--isolate-next-deadline
                                      (max 0 (- romacs--isolate-next-deadline (float-time)))
@@ -1356,10 +1355,10 @@ cancelled before it runs and a job that has finished is left alone."
   "End ISOLATE now: SIGTERM, then SIGKILL after `isolate-kill-timeout'.
 The children its worker reported and had not reaped get SIGHUP to their
 groups.  Pending futures resolve with `isolate-killed'.  The outcomes of
-the children's signals, an alist of (PID . OUTCOME).  An owner, or a job
-child its zygote has not reported, is killed without waiting, its calls
-settled at once (an owner's with `owner-killed'), and its death delivered
-at a later wait point: nil (`romacs--isolate-transition')."
+the children's signals, an alist of (PID . OUTCOME).  A job child its
+zygote has not reported is killed without waiting, its calls settled at
+once, and its death delivered at a later wait point: nil
+\(`romacs--isolate-transition')."
   (let ((value (romacs--isolate-step isolate '(kill))))
     (and (listp value) value)))
 
@@ -1398,11 +1397,11 @@ wait for traffic or input.  A VM without timers is pumped by its waits
 (defun isolate-kill-all ()
   "Kill every isolate, as a session's end does.  Every one is signalled,
 and every call settled, before any callback or `isolate-error-functions'
-runs.  Owners, zygotes, job children their zygotes have not reported and
-every retired isolate get SIGKILL at once, their subprocess groups
-SIGHUP, and are not waited for: their deaths arrive at a later wait
-point, if one comes.  Any other live worker is killed and waited for,
-job children before their zygotes."
+runs.  Zygotes, job children their zygotes have not reported and every
+retired isolate get SIGKILL at once, their subprocess groups SIGHUP, and
+are not waited for: their deaths arrive at a later wait point, if one
+comes.  Any other live worker is killed and waited for, job children
+before their zygotes."
   (let ((waiting romacs--isolate-waiting) (resolved nil))
     (setq romacs--isolate-waiting nil)
     (dolist (future waiting)

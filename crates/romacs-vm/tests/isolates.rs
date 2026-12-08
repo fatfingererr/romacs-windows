@@ -3,6 +3,8 @@
 //! messages both ways, interrupt, kill, pidfd child reporting and
 //! retirement, no zombie and no orphan, a refused worker, the world
 //! refusal.
+#[path = "support/own_test.rs"]
+mod own_test;
 #[path = "support/tree_lisp.rs"]
 mod tree_lisp;
 
@@ -853,4 +855,81 @@ fn every_condition_isolate_el_raises_is_an_isolate_error() {
         assert_eq!(eval(&mut vm, &format!("(and (memq 'isolate-error (get '{name} 'error-conditions)) t)")), "t",
                    "{name} is no isolate-error");
     }
+}
+
+#[test]
+fn a_reported_job_of_a_refused_zygote_settles_with_the_refusal() {
+    const NAME: &str = "a_reported_job_of_a_refused_zygote_settles_with_the_refusal";
+    if std::env::var_os("ROMACS_ISOLATES_REFUSED_ZYGOTE_CHILD").is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &own_test::name(module_path!(), NAME), "--nocapture"])
+            .env("ROMACS_ISOLATES_REFUSED_ZYGOTE_CHILD", "1")
+            .status()
+            .unwrap();
+        assert!(status.success(), "{NAME} in its own process: {status}");
+        return;
+    }
+    romacs_vm::isolate_set_build_id("isolates-another-master-build");
+    let mut vm = vm();
+    let out = eval(&mut vm, "(progn
+      (setq isolate-zygotes t resubmits 0
+            original-resubmit (symbol-function 'romacs--isolate-resubmit))
+      (fset 'romacs--isolate-resubmit
+            (lambda (future) (setq resubmits (1+ resubmits)) (funcall original-resubmit future)))
+      (let* ((future (isolate-spawn '+ 1 2))
+             (child (isolate-future-isolate future))
+             (zygote (aref (gethash nil romacs--isolate-zygotes) 1))
+             (until (+ (float-time) 20))
+             child-hello zygote-hello)
+        ;; Read the sockets without dispatching: the child's fork report
+        ;; and both hellos, the zygote's handled first.
+        (while (and (not (and (romacs--isolate-pid (romacs--isolate-id child)) child-hello zygote-hello))
+                    (< (float-time) until))
+          (romacs--isolate-wait 0.02)
+          (setq child-hello (or child-hello (romacs--isolate-take (romacs--isolate-id child)))
+                zygote-hello (or zygote-hello (romacs--isolate-take (romacs--isolate-id zygote)))))
+        (romacs--isolate-accept-hello zygote (nth 2 zygote-hello))
+        (list (and (romacs--isolate-pid (romacs--isolate-id child)) t)
+              (aref future 3)
+              (condition-case e (isolate-await future 0)
+                (isolate-error (list (car e) (eq 0 (string-search \"worker is another build\" (car (nth 2 e)))))))
+              resubmits)))");
+    eval(&mut vm, "(isolate-kill-all)");
+    assert_eq!(out, "(t isolate-refused (isolate-refused t) 0)");
+}
+
+#[test]
+fn shutdown_kills_a_stopped_retired_zygote() {
+    let mut vm = vm();
+    eval(&mut vm, "(setq isolate-zygotes t isolate-kill-timeout 10)");
+    assert_eq!(eval(&mut vm, "(isolate-await (isolate-spawn '+ 1 2))"), "3");
+    let pid: i32 = eval(
+        &mut vm,
+        "(let* ((record (gethash nil romacs--isolate-zygotes))
+                (zygote (aref record 1)))
+           (setq stopped-zygote zygote
+                 stopped-id (romacs--isolate-id zygote))
+           (romacs--isolate-pid stopped-id))",
+    )
+    .parse()
+    .expect("zygote pid");
+    let pidfd = romacs_vm::host::pidfd_open(pid).expect("open retired zygote pidfd");
+    eval(&mut vm, "(romacs--isolate-signal stopped-id 19)");
+    assert!(
+        settles(|| std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .is_ok_and(|stat| stat.rsplit_once(") ").is_some_and(|(_, tail)| tail.starts_with("T ")))),
+        "zygote did not enter SIGSTOP"
+    );
+    eval(&mut vm, "(isolate-retire stopped-zygote)");
+    assert_eq!(eval(&mut vm, "(aref stopped-zygote 3)"), "retired");
+
+    eval(&mut vm, "(isolate-kill-all)");
+
+    // Wait on the pidfd directly without pumping deadlines, proving shutdown
+    // delivered SIGKILL immediately rather than waiting for isolate-kill-timeout.
+    let mut watch = [rustix::event::PollFd::new(&pidfd, rustix::event::PollFlags::IN)];
+    let grace = rustix::event::Timespec { tv_sec: 1, tv_nsec: 0 };
+    let exited = rustix::event::poll(&mut watch, Some(&grace)).unwrap() == 1;
+    eval(&mut vm, "(condition-case nil (romacs--isolate-signal stopped-id 9) (error nil))");
+    assert!(exited, "shutdown left the stopped retired zygote alive");
 }

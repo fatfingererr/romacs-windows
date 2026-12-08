@@ -1403,7 +1403,3 @@ fn color_variation_settings_prefer_resolved_coordinates() {
         vec![(tag(b"EDPT"), 42.5)]
     );
 }
-
-/// Forgetting fonts by predicate (a dead owner's slot) drops the ones it
-/// names and keeps the rest.
-#[cfg(unix)]

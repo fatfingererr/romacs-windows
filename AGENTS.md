@@ -40,8 +40,8 @@ possible; say so where you do.
      claims on the buffers they mutate; other turns writing the same buffer wait
      in FIFO order, while unrelated buffers stay responsive.
   2. **Display / render thread** (`crates/romacs-display-runtime`,
-     `crates/romacs-renderer-wgpu`): lays out and composites immutable frame
-     snapshots off the VM thread.
+     `crates/romacs-renderer-wgpu`): uploads glyphs and composites immutable
+     frame snapshots off the VM thread after the evaluator lays them out.
   3. **Pooled worker VMs (`isolate-spawn`)** (`crates/romacs-vm/src/isolate.rs`,
      `lisp/vm/isolate.el`): pure-Elisp CPU batch work over immutable buffer
      snapshots (`doc/performance.org`), returning results for the main VM to

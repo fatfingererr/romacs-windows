@@ -16,7 +16,7 @@
 ;; cut one short.  Two pure siblings plan what runs inside a worker: its
 ;; loop's rounds (`romacs--isolate-round-plan') and a status pass's
 ;; recovery (`romacs--process-status-row').  The table they implement is
-;; the ownership lane's O1a-2-lifecycle.md.  Not in GNU.
+;; Pure isolate lifecycle transition table and effect interpreter.  Not in GNU.
 
 ;;; Code:
 
@@ -82,7 +82,7 @@ A zygote lingering for its children has no deadline: it ends after them."
   "`answered' with REPLY, (KIND GENERATION VALUE), a worker's result or
 error for a call: a job child marked ending (its zygote told), a worker
 whose features changed tainted, the call resolved, or queued again
-elsewhere when a worker that is no owner retired before running it, and
+elsewhere when a worker retired before running it, and
 a one-job worker checked for its end, all before any callback runs."
   (let* ((kind (nth 0 reply)) (value (nth 2 reply))
          (role (plist-get state :role))
@@ -185,12 +185,12 @@ carrying the cause.  A shutdown ends job children before their zygotes
 
 ;;;; Admission: pure
 
-(defun romacs--isolate-admission (kind count need limit ending room)
-  "Whether NEED more worker processes of KIND may begin, COUNT running of
+(defun romacs--isolate-admission (kind count limit ending room)
+  "Whether one more worker process of KIND may begin, COUNT running of
 LIMIT, ENDING whether one is on its way out, ROOM whether the pool's
 memory fits: `admit', `wait' (the room comes at an end) or `evict' (end
 an idle worker for it)."
-  (cond ((and (or (null limit) (<= (+ count need) limit)) (or (not (eq kind 'start)) (not ending) room)) 'admit)
+  (cond ((and (or (null limit) (< count limit)) (or (not (eq kind 'start)) (not ending) room)) 'admit)
         (ending 'wait)
         (t 'evict)))
 
@@ -429,7 +429,7 @@ the deadlines look again `isolate-kill-timeout' later, unless SIGNAL is
     (romacs--isolate-wake-at (+ (float-time) isolate-kill-timeout))))
 
 (defun romacs--isolate-kill-wait (isolate cause out)
-  "Kill ISOLATE, a worker that is no owner, and wait for its end: SIGTERM,
+  "Kill ISOLATE and wait for its end: SIGTERM,
 then SIGKILL after `isolate-kill-timeout'.  Its death, with CAUSE,
 follows in OUT, with the children it reported signalled; they are OUT's
 value too."
