@@ -26,20 +26,44 @@ impl Vm {
                 (LoadList { head: Value::NIL, ends_in_file: false, stamp, cells }, false)
             }
         };
-        let (mut tail, mut ends_in_file) = (list, false);
+        let (mut tail, mut ends_in_file, mut reached, mut walked) = (list, false, false, Vec::new());
         for _ in 0..self.list_limit() {
             if current && tail == cursor.head && tail != Value::NIL {
-                ends_in_file = cursor.ends_in_file;
+                (ends_in_file, reached) = (cursor.ends_in_file, true);
                 break;
             }
             let Some((entry, rest)) = self.cons_pair_if(tail) else { break };
-            self.watch_value(tail, Kind::LoadList);
-            cursor.cells.push(tail);
+            walked.push(tail);
             ends_in_file = rest == Value::NIL && self.source_string(entry).is_ok();
             tail = rest;
         }
+        // A list that does not reach the cursor's, another binding say,
+        // replaces the cells watched rather than adding to them.
+        if !reached { self.unwatch_values(&mut cursor.cells, Kind::LoadList); }
+        for &cell in &walked { self.watch_value(cell, Kind::LoadList); }
+        cursor.cells.extend(walked);
         (cursor.head, cursor.ends_in_file, cursor.stamp) = (list, ends_in_file, self.list_stamp(Kind::LoadList));
         self.list_indexes.load_list = Some(cursor);
         ends_in_file
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Vm;
+
+    /// Alternating between two bindings of `current-load-list`, as an
+    /// inner and an outer load do, keeps only the cells of the list last
+    /// asked about watched.
+    #[test]
+    fn the_cursor_watches_only_the_list_last_asked_about() {
+        let mut vm = Vm::new();
+        vm.install_lisp_prelude().unwrap();
+        vm.eval_source("(provide 'll-a)").unwrap();
+        for _ in 0..20 {
+            vm.eval_source("(let ((current-load-list (list 'a 'b 'c))) (require 'll-a))").unwrap();
+            vm.eval_source("(let ((current-load-list (list 'x 'y))) (require 'll-a))").unwrap();
+        }
+        assert_eq!(vm.list_indexes.load_list.as_ref().map(|cursor| cursor.cells.len()), Some(2));
     }
 }
