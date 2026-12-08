@@ -10,6 +10,7 @@
 use crate::brand::{Gc, Mx, Plain};
 use crate::{Form, Result, Value, Vm, data::Object};
 mod build;
+mod chunk;
 mod parse;
 use parse::Input;
 
