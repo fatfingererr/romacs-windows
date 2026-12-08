@@ -194,6 +194,9 @@ class SessionResult(unittest.TestCase):
             out = Path(directory) / 'p-3.json'
             with self.assertRaisesRegex(s.Refused, r'^p-3: exit 1: tail$'):
                 s.session_result('p-3', 1, out, 'tail')
+            out.write_text('{"name": "p", "n"')
+            with self.assertRaisesRegex(s.Refused, r'^p-3: exit -9: killed$'):
+                s.session_result('p-3', -9, out, 'killed')
             out.write_text('{"name": "p", "n": 3, "instructions": 7}')
             self.assertEqual(s.session_result('p-3', 0, out, '')['instructions'], 7)
 

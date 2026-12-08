@@ -625,15 +625,18 @@ has not ended yet (its newline still to come), which would take it in."
 
 (defun scaling--guard (out fn)
   "FN as a function that ends the session at an error in it: the error's
-message goes to OUT as JSON (:error MESSAGE) and Emacs exits 1.  An error
-in a timer is only logged: the chain of timers it ran would stop, and the
-session wait for the harness's time-out."
+message goes to OUT as JSON (:error MESSAGE) and to stderr, and Emacs
+exits 1.  An error in a timer is only logged: the chain of timers it ran
+would stop, and the session wait for the harness's time-out."
   (lambda ()
     (condition-case err
         (funcall fn)
-      (error (require 'json)
-             (with-temp-file out (insert (json-encode (list :error (error-message-string err)))))
-             (kill-emacs 1)))))
+      (error (let ((text (error-message-string err)))
+               ;; Stderr too, and neither may stop the exit: an unwritable OUT
+               ;; would signal here, inside the timer, and the session wait.
+               (ignore-errors (require 'json) (scaling--mark (list :scaling "error" :message text)))
+               (ignore-errors (with-temp-file out (insert (json-encode (list :error text)))))
+               (kill-emacs 1))))))
 
 (defun scaling--gui-steps (name n out plist it)
   "Run the steps of GUI probe NAME, PLIST, at size N on IT, each from a timer

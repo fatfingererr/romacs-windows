@@ -359,8 +359,12 @@ def compositor_env():
 def session_result(tag, returncode, out, stderr_text):
     """What session TAG wrote to OUT, as JSON: refused unless it exited 0
     having written it, with the Lisp error it wrote instead (`scaling--guard')
-    as the reason when it did."""
-    written = json.loads(out.read_text()) if out.is_file() else None
+    as the reason when it did. A file cut short (a session killed while it
+    wrote) counts as none."""
+    try:
+        written = json.loads(out.read_text()) if out.is_file() else None
+    except ValueError:
+        written = None
     if isinstance(written, dict) and 'error' in written:
         raise Refused(f"{tag}: Lisp error: {written['error']}")
     if returncode != 0 or written is None:
