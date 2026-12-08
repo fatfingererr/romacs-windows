@@ -169,7 +169,7 @@ impl Leaf<'_> {
         self.vm.subprocesses.remove(serial);
         self.process_mut(proc).serial = 0;
     }
-    fn attach_channel(&mut self, proc: Value, channel: Channel) {
+    pub(super) fn attach_channel(&mut self, proc: Value, channel: Channel) {
         let serial = self.vm.subprocesses.insert(channel);
         self.process_mut(proc).serial = serial;
     }
@@ -828,6 +828,7 @@ impl Leaf<'_> {
             }
         } else if nread == 0 && !network && !pipe {
             self.set_process_reading(proc, false);
+            self.remote_finish_if_eof(proc)?;
         } else if nread == 0 && pipe {
             self.process_tick(proc);
             self.deactivate_process(proc);
@@ -1113,6 +1114,7 @@ impl Leaf<'_> {
             self.process_tick(proc);
             continued = Value::TRUE;
         }
+        if self.remote_try_signal(proc, signo)? { return Ok(continued); }
         if self.process(proc)?.alive {
             let _ = crate::host::kill(-gid, signo);
         }
@@ -1125,20 +1127,18 @@ impl Leaf<'_> {
         let gid = self.channel(proc).and_then(|c| c.infd.as_ref()).and_then(|fd| sp::tty_pgrp(fd.as_fd())).unwrap_or(-1);
         Ok(if gid == pid { Value::NIL } else if gid != -1 { fixnum(gid.into()) } else { Value::TRUE })
     }
-    /// delete-process's kill of a real process: record_kill_process, then
-    /// GNU's status (signal 9) unless it already ended.
+    /// delete-process's kill of a real process.
     pub(crate) fn process_kill_for_delete(&mut self, proc: Value) -> Result<bool> {
         self.process_mut(proc).raw_status = None;
         let (alive, pid) = { let p = self.process(proc)?; (p.alive, p.pid as i32) };
         if alive {
-            let p = self.process_mut(proc);
-            p.alive = false;
-            let _ = crate::host::kill(-pid, libc::SIGKILL);
-            self.vm.subprocesses.deleted.push((pid, None));
+            self.process_mut(proc).alive = false;
+            if !self.remote_try_signal(proc, libc::SIGKILL)? {
+                let _ = crate::host::kill(-pid, libc::SIGKILL);
+                self.vm.subprocesses.deleted.push((pid, None));
+            }
         }
-        if !self.process_infd(proc) {
-            return Ok(false);
-        }
+        if !self.process_infd(proc) { return Ok(false); }
         let status = self.process(proc)?.get(Slot::Status);
         let symbol = self.pair(status).map_or(status, |(head, _)| head);
         if symbol != self.intern("signal") && symbol != self.intern("exit") {
@@ -1152,9 +1152,8 @@ impl Leaf<'_> {
     /// Fset_process_window_size.
     pub(crate) fn process_window_size(&mut self, proc: Value, height: u16, width: u16) -> Out {
         self.process(proc)?;
-        if self.process_type_is(proc, "network") {
-            return Ok(Value::NIL);
-        }
+        if self.process_type_is(proc, "network") { return Ok(Value::NIL); }
+        if let Some(res) = self.remote_try_window_size(proc, width, height)? { return Ok(res); }
         let size = rustix::termios::Winsize { ws_row: height, ws_col: width, ws_xpixel: 0, ws_ypixel: 0 };
         let set = match self.channel(proc).and_then(|c| c.infd.as_ref()) {
             // HOST(escape): a pty's window size, which the child sees (`set-process-window-size`)

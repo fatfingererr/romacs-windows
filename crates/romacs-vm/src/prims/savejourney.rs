@@ -86,6 +86,9 @@ fn attributes_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> N
     let operation = cx.intern("file-attributes");
     let handler = super::fileio::find_file_name_handler(cx, expanded, operation)?;
     if handler != Value::NIL {
+        if cx.is_native_remote_handler(handler)? {
+            return Ok(Step::Done(cx.remote_stat(expanded, false, id_format)?));
+        }
         let mut args = vec![operation, expanded];
         if id_format != Value::NIL { args.push(id_format); }
         return Ok(Step::Call { f: handler, args, then: super::returned, saved: vec![] });

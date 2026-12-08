@@ -469,34 +469,6 @@ GUI once the user's init has loaded (`romacs-gui-loadup-after-init')."
            (let ((dir (expand-file-name "src" source-directory)))
              (if (file-accessible-directory-p dir) dir)))
      "GNU dumps no find-func.el, so each process computes the directory, against its default-directory, when find-func loads")
-    (tramp-cache "net/tramp-cache.el"
-     ;; tramp-cache.el's load-time read (its last form, from "Read
-     ;; persistent connection history"), after the cache the build read is
-     ;; cleared, as `tramp-cache-read-persistent-data' guards it.
-     (when (and (stringp tramp-persistency-file-name)
-                tramp-cache-read-persistent-data)
-       (clrhash tramp-cache-data)
-       (condition-case nil
-           (with-temp-buffer
-             (insert-file-contents-literally tramp-persistency-file-name)
-             (let ((list (read (current-buffer)))
-                   (tramp-verbose 0)
-                   element key item)
-               (while (setq element (pop list))
-                 (setq key (pop element))
-                 (when (tramp-file-name-p key)
-                   (while (setq item (pop element))
-                     (unless (tramp-connection-property-p key (car item))
-                       (tramp-set-connection-property key (pop item) (car item)))))))
-             (unless (string-equal
-                      (tramp-get-connection-property
-                       tramp-cache-version "tramp-version" "")
-                      tramp-version)
-               (signal 'file-error nil))
-             (setq tramp-cache-data-changed nil))
-         (file-error (clrhash tramp-cache-data))
-         (error (clrhash tramp-cache-data))))
-     "the persistent connection history is this user's state, which tramp-cache reads when it loads")
     (org-persist "org/org-persist.el"
      ;; org-persist.el's last form: the timer is this process's.
      (unless (and org-persist--disable-when-emacs-Q (not user-init-file))

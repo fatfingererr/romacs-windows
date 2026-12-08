@@ -56,22 +56,14 @@
 (defface romacs-term-exited '((t :inherit warning))
   "A terminal's state in its mode line once its program has exited.")
 
-(defvar romacs-term-shell nil
-  "Shell override; nil uses $SHELL, or /bin/sh when unset or empty.")
-(defvar romacs-term-mode-hook nil
-  "Normal hook run in a terminal buffer once it has its session.")
-(defvar romacs-term-close-hook nil
-  "Normal hook run in a terminal buffer when its native session closes.")
-(defvar romacs-term-title-functions nil
-  "Abnormal hook run with (TITLE) when a terminal's window title changes.")
-(defvar romacs-term-track-directory t
-  "Non-nil updates `default-directory' when the terminal directory changes.")
-(defvar romacs-term-osc52-clipboard t
-  "Non-nil stores OSC 52 clipboard writes in Emacs's kill ring.")
-(defvar romacs-term-bell-function nil
-  "Optional function of zero arguments called when a terminal rings the bell.")
-(defvar romacs-term-attach-failed-functions nil
-  "Abnormal hook run with (ERROR) when a terminal helper handshake fails.")
+(defvar romacs-term-shell nil "Shell override; nil uses $SHELL, or /bin/sh when unset or empty.")
+(defvar romacs-term-mode-hook nil "Normal hook run in a terminal buffer once it has its session.")
+(defvar romacs-term-close-hook nil "Normal hook run in a terminal buffer when its native session closes.")
+(defvar romacs-term-title-functions nil "Abnormal hook run with (TITLE) when a terminal's window title changes.")
+(defvar romacs-term-track-directory t "Non-nil updates `default-directory' when the terminal directory changes.")
+(defvar romacs-term-osc52-clipboard t "Non-nil stores OSC 52 clipboard writes in Emacs's kill ring.")
+(defvar romacs-term-bell-function nil "Optional function of zero arguments called when a terminal rings the bell.")
+(defvar romacs-term-attach-failed-functions nil "Abnormal hook run with (ERROR) when a terminal helper handshake fails.")
 
 (defvar romacs-term--closing nil)
 (defvar romacs-term-session nil
@@ -392,7 +384,9 @@ User bindings in `romacs-term-mode-map' and `romacs-term-alternate-map' stay."
     (with-current-buffer buffer
       (when (plist-member props :cwd)
         (condition-case nil
-            (let ((cwd (plist-get props :cwd)))
+            (let* ((raw (plist-get props :cwd))
+                   (prefix (and (stringp default-directory) (file-remote-p default-directory)))
+                   (cwd (if (and prefix (stringp raw) (not (file-remote-p raw))) (concat prefix raw) raw)))
               (when (and romacs-term-track-directory (stringp cwd) (file-directory-p cwd))
                 (setq default-directory (file-name-as-directory cwd))))
           (error nil)))
@@ -714,19 +708,25 @@ User bindings in `romacs-term-mode-map' and `romacs-term-alternate-map' stay."
 (put 'romacs-term-mode 'mode-class 'special)
 (put 'romacs-term-mode 'derived-mode-parent 'special-mode)
 
+(defvar romacs-term-remote-handler nil
+  "Optional function `(SHELL DIRECTORY ARG)' opening a remote terminal.")
+
 (defun romacs-term (&optional shell arg)
   "Switch to *romacs-term* or start SHELL in `default-directory'.
 With numeric prefix ARG N, use *romacs-term*<N>; with \\[universal-argument],
 create a new terminal buffer.  An exited terminal starts afresh."
   (interactive (list nil current-prefix-arg))
   (romacs-term--ensure-keymaps)
-  (let* ((name (romacs-term--buffer-name arg))
-         (running (romacs-term--running-buffer name))
-         (directory (or (and (boundp 'default-directory) default-directory) "/")))
-    (if running
-        (progn (romacs-select-buffer running) running)
-      (romacs-term--retire (get-buffer name))
-      (romacs-term--start name shell directory))))
+  (let* ((directory (or (and (boundp 'default-directory) default-directory) "/"))
+         (remote (and (stringp directory) (file-remote-p directory))))
+    (if (and remote (functionp romacs-term-remote-handler))
+        (funcall romacs-term-remote-handler shell directory arg)
+      (let* ((name (romacs-term--buffer-name arg))
+             (running (romacs-term--running-buffer name)))
+        (if running
+            (progn (romacs-select-buffer running) running)
+          (romacs-term--retire (get-buffer name))
+          (romacs-term--start name shell directory))))))
 
 (defvar romacs-term-open-function nil
   "Optional function `(SHELL DIRECTORY)' that opens a terminal session.")

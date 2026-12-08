@@ -2334,11 +2334,10 @@ mod leaf {
     pub(crate) mod treesit;
     pub(crate) mod inotify;
     pub(crate) mod file_watch;
+    pub(crate) mod remote;
+    pub(crate) mod remote_proc;
     pub(crate) mod agent_log;
-    mod process;
-    mod process_output;
-    mod process_wait;
-    mod process_framing;
+    mod process; mod process_output; mod process_wait; mod process_framing;
     mod call_process_wait;
     mod gnutls;
     pub(crate) use process::{CallOutput, Select, Target, strerror};

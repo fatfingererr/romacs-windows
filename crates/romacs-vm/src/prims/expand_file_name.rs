@@ -26,6 +26,10 @@ fn handled(cx: &mut Leaf<'_>, matched: Value, name: Value, default: Value) -> st
     let operation = cx.intern("expand-file-name");
     let handler = find_file_name_handler(cx, matched, operation)?;
     if handler == Value::NIL { return Ok(None); }
+    if cx.is_native_remote_handler(handler)? {
+        let dir = if default == Value::NIL { var(cx, "default-directory")? } else { default };
+        return Ok(Some(Ok(Step::Done(cx.remote_expand_file_name(name, dir)?))));
+    }
     Ok(Some(Ok(Step::Call { f: handler, args: vec![operation, name, default], then: handler_value, saved: vec![] })))
 }
 

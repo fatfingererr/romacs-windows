@@ -81,6 +81,7 @@ impl Vm {
             live_image: world::save::Saver::default(),
             inotify: None,
             file_watch: file_watch::FileWatch::default(),
+            remote: std::sync::Arc::new(romacs_remote::client::RemoteManager::default()),
             agent_logs: prim::AgentLogs::default(),
             defun_start_epoch: 0, suspension_ids: 0,
             variable_redirects: Vec::new(),

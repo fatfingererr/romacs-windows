@@ -10,6 +10,8 @@ description = "Lexical Elisp reader, register compiler and runtime for romacs"
 romacs-brand = { path = "../romacs-brand" }
 romacs-keeper = { path = "../romacs-keeper" }
 romacs-record = { path = "../romacs-record" }
+romacs-remote = { path = "../romacs-remote" }
+romacs-remote-proto = { path = "../romacs-remote-proto" }
 romacs-layout-input = { path = "../romacs-layout-input" }
 romacs-display-protocol = { path = "../romacs-display-protocol" }
 romacs-face = { path = "../romacs-face" }

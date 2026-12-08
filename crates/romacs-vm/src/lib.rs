@@ -977,13 +977,13 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     inotify: Option<std::os::fd::OwnedFd>,
-    /// Native file watcher for `filenotify.el` and `autorevert.el`
-    /// (`file_watch/`, `prim/leaf/file_watch.rs`).
+    /// Native file watcher (`file_watch/`) and remote client (`romacs-remote`).
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     file_watch: file_watch::FileWatch,
-    /// The harness logs open for paging, by handle (`prim/leaf/agent_log.rs`):
-    /// this process's files.
+    #[snapshot(at_rest)]
+    // GC_CLASS(Free)
+    remote: std::sync::Arc<romacs_remote::client::RemoteManager>,
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     agent_logs: prim::AgentLogs,
