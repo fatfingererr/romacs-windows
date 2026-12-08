@@ -63,7 +63,8 @@ argv too), :stop and, optionally, :restart.  A mode's library adds it;
   reconnect-timer
   handshake-timer
   keeper-handle
-  keeper-retired)
+  keeper-retired
+  keeper-stopping)
 
 ;;; Helpers and introspection
 

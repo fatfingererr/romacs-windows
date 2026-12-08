@@ -167,11 +167,7 @@ impl Leaf<'_> {
                 self.vm.keeper = None;
                 done(result)
             }
-            "list" => {
-                let rows = self.keeper(Client::list)?;
-                let rows: Vec<Value> = rows.iter().map(|row| self.keeper_row(row)).collect();
-                Ok(self.vm.list_value(&rows))
-            }
+            "list" => self.keeper_list(arg(0)),
             "configure" => { let idle = natural(arg(0))?; done(self.keeper(|client| client.configure(idle))) }
             "close-orphans" => Ok(integer(self.keeper(Client::close_orphans)?)),
             "exec" => { let program = path(&self.string_bytes(arg(0))?); done(self.keeper(|client| crate::host::keeper_exec(client, &program))) }
@@ -192,6 +188,7 @@ impl Leaf<'_> {
                 // ends: healing, draining and finding the keeper again after
                 // its exec get one slice each, the next request the full time.
                 let events = self.keeper_within(romacs_keeper::client::SLICE, crate::keeper::events)?;
+                self.link()?.told(&events);
                 let events: Vec<Value> = events.iter().map(|event| match event {
                     romacs_keeper::Event::Status(row) => { let row = self.keeper_row(row); let tag = self.intern("status"); self.cons(tag, row) }
                     romacs_keeper::Event::Exec => { let tag = self.intern("exec"); self.cons(tag, Value::NIL) }
@@ -200,6 +197,15 @@ impl Leaf<'_> {
             }
             _ => Err(Fault::Wrong("", Value::NIL)),
         })()).filter(|out| !matches!(out, Err(Fault::Wrong("", _))))
+    }
+
+    /// The keeper's rows, the wait over within SECONDS when they are not nil.
+    fn keeper_list(&mut self, seconds: Value) -> Out {
+        let patience = romacs_keeper::client::PATIENCE;
+        let within = if seconds == Value::NIL { patience } else { self.keeper_seconds(seconds)?.min(patience) };
+        let rows = self.keeper_within(within, Client::list)?;
+        let rows: Vec<Value> = rows.iter().map(|row| self.keeper_row(row)).collect();
+        Ok(self.vm.list_value(&rows))
     }
 
     /// SECONDS, nil for none, as a wait.

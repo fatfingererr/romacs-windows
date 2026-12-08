@@ -136,8 +136,9 @@ fn ready(socket: &UnixStream, events: PollFlags, deadline: Instant, stop: &mut d
 /// has passed, when FAILURE is the answer.
 fn pause(deadline: Instant, stop: &mut dyn FnMut() -> bool, failure: WaitError) -> Result<(), WaitError> {
     if stop() { return Err(WaitError::Interrupted); }
-    if Instant::now() >= deadline { return Err(failure); }
-    std::thread::sleep(RETRY);
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() { return Err(failure); }
+    std::thread::sleep(RETRY.min(left));
     Ok(())
 }
 

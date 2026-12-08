@@ -184,14 +184,19 @@ must be present on every install, or needs to read Lisp state directly.
   on the way are closed. `romacs-service-close` leaves the handle running,
   as the editor's exit does; with STOP-PROCESS, and on
   `romacs-service-restart`, it is closed with `SIGTERM`, and a close the
-  keeper refuses signals. A restart connects once the keeper confirms the
-  old daemon's exit (at most `romacs-service-keeper-exit-wait`). Every wait
+  keeper refuses signals unless the keeper then lists the handle as gone.
+  A restart connects once the keeper confirms the old daemon's exit, or
+  answers as another incarnation; each poll waits no longer than what is
+  left of `romacs-service-keeper-exit-wait`, and a daemon still running
+  then, or a keeper that cannot list, fails the service (`stop-timeout`,
+  `stop-failed`) instead. A second restart waits on the same daemon. Every wait
   on the keeper is bounded (ten seconds) and `C-g` ends it, a second one
   under `inhibit-quit` (`crates/romacs-keeper/src/client.rs`). A quit
   while the keeper is asked about a service leaves it `failed` with
   `interrupted`. A link a quit broke is healed on the next call and
   reconciled with the keeper's rows: descriptors of handles or slots the
-  keeper closed meanwhile are let go, and lost exits are reported again.
+  keeper closed meanwhile are let go, and lost exits are reported again,
+  never one Lisp was already told of.
 - **Status view** (`lisp/session/romacs-services-ui.el`): `M-x romacs-services`
   on `romacs-list-mode` showing live phase, version/epoch, pending/queued
   counts, and connect/close/restart commands.

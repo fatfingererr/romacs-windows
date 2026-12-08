@@ -143,7 +143,7 @@ fn a_reconnect_after_an_exec_keeps_the_calls_budget_and_breaks_the_link() {
         client.reconnect()
     });
     assert!(matches!(drained, Err(WaitError::Failed(_))), "{drained:?}");
-    assert!(started.elapsed() < PROMPT, "took {:?}", started.elapsed());
+    assert!(started.elapsed() < Duration::from_millis(100), "a 25 ms budget took {:?}", started.elapsed());
     assert!(client.broken().is_some(), "a keeper not found again leaves the link broken");
     let _ = std::fs::remove_file(&path);
 }
