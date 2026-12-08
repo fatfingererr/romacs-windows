@@ -1313,7 +1313,7 @@ mod leaf {
             }
         }
         pub fn eq(&self, a: Value, b: Value) -> bool {
-            a == b
+            self.vm.lisp_eq(a, b)
         }
         pub fn eql(&self, a: Value, b: Value) -> bool {
             self.vm.eql(a, b)
@@ -1329,10 +1329,11 @@ mod leaf {
         pub fn equal_including_properties(&self, a: Value, b: Value) -> std::result::Result<bool, hash::HashFault> {
             self.vm.equal_including_properties(a, b)
         }
-        /// V's slot when it is a symbol other than nil and t; builds no error.
+        /// V's slot when it is a symbol other than nil and t, or one with
+        /// position while `symbols-with-pos-enabled` is set; builds no error.
         #[inline]
         fn symbol_index(&self, v: Value) -> Option<usize> {
-            v.index_if(7)
+            v.index_if(7).or_else(|| self.vm.sympos_bare(v).index_if(7))
                 .and_then(|i| i.checked_sub(1))
                 .filter(|&i| i < self.vm.slots.len())
         }
@@ -1928,6 +1929,7 @@ mod leaf {
                 Some(data::Object::Sqlite(_)) => Kind::Sqlite,
                 Some(data::Object::Process(_)) => Kind::Process,
                 Some(data::Object::Finalizer(_)) => Kind::Finalizer,
+                Some(data::Object::SymbolWithPos(..)) => Kind::SymbolWithPos,
                 Some(data::Object::Backing(_)) => Kind::Backing,
                 Some(data::Object::FileChunks(_)) => Kind::Invalid,
                 Some(data::Object::Treesit(t)) => match &**t {
@@ -2292,6 +2294,7 @@ mod leaf {
     mod world;
     mod macro_record;
     mod finalizer;
+    mod sympos;
 }
 #[cfg(test)]
 thread_local! {

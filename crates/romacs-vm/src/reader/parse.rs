@@ -128,6 +128,9 @@ struct Reader<'a, 'r, 'm, 'b, 'g> {
     signal: Option<usize>,
     /// Elements read, counted for the poll between them (`Reader::poll`).
     steps: crate::quit::Steps,
+    /// `read-positioning-symbols`'s: where the stream starts, from which a
+    /// symbol's position counts (lread.c `locate_syms`); None for a plain read.
+    locate: Option<usize>,
     /// The string's or buffer's next characters, decoded in one leaf call
     /// rather than one each (`Chunk`).
     chunk: Chunk,
@@ -501,9 +504,25 @@ impl Reader<'_, '_, '_, '_, '_> {
     }
     /// The atom (a symbol or number) starting at FIRST, rooted.
     fn atom(&mut self, first: u32) -> Result<usize> {
+        let start = self.at - 1;
         let escaped = self.symbol_token(first)?;
         let name = key_text(&self.token)?;
-        self.m.leaf((name, escaped, self.shorthands), build::atom)
+        let atom = self.m.leaf((name, escaped, self.shorthands), build::atom)?;
+        self.located(atom, start)
+    }
+    /// The atom rooted at ROOT, read at START: a symbol, with its position
+    /// while positioning symbols.
+    fn located(&mut self, root: usize, start: usize) -> Result<usize> {
+        let Some(base) = self.locate else { return Ok(root) };
+        self.m.leaf((root, base + start), build::position_symbol)
+    }
+    /// What F reads with no symbol positioned: GNU's reader positions none
+    /// inside a record, a char-table or a propertized string.
+    fn unlocated(&mut self, f: impl FnOnce(&mut Self) -> Result<usize>) -> Result<usize> {
+        let locate = self.locate.take();
+        let read = f(self);
+        self.locate = locate;
+        read
     }
     /// Whether C, read at a form's start, begins an atom (`form_inner`'s
     /// last arm): no other syntax starts with it.
@@ -892,7 +911,7 @@ impl Reader<'_, '_, '_, '_, '_> {
     /// ends at a delimiter that is held too. Stops at anything else, which
     /// the list's own loop reads; each element polls as that loop's do.
     fn atoms_held(&mut self, depth: usize) -> Result<()> {
-        if depth >= 256 || self.error.is_some() || self.eof || self.collecting() {
+        if depth >= 256 || self.error.is_some() || self.eof || self.collecting() || self.locate.is_some() {
             return Ok(());
         }
         // A whitespace lookahead (an atom's delimiter) is taken, as `next`
@@ -1055,9 +1074,9 @@ impl Reader<'_, '_, '_, '_, '_> {
     fn hash_form(&mut self, depth: usize) -> Result<usize> {
         match self.next()? {
         39 => self.prefix(crate::Known::Function, depth),
-        115 => self.record(depth),
-        94 => self.table(depth),
-        40 => self.property_string(depth),
+        115 => self.unlocated(|r| r.record(depth)),
+        94 => self.unlocated(|r| r.table(depth)),
+        40 => self.unlocated(|r| r.property_string(depth)),
         38 => self.bool_vector(depth),
         98 | 66 => self.radix_integer(2),
         111 | 79 => self.radix_integer(8),
@@ -1069,13 +1088,14 @@ impl Reader<'_, '_, '_, '_, '_> {
         // symbol whatever the token looks like; nothing after it is
         // the empty name.
         dispatch @ (58 | 95) => {
-            let uninterned = dispatch == 58;
+            let (uninterned, start) = (dispatch == 58, self.at);
             match self.peek() {
                 Some(c) if !Self::empty_symbol_follows(c) => { let first = self.next()?; self.symbol_token(first)?; }
                 _ => self.token.clear(),
             };
             let name = key_text(&self.token)?;
-            Ok(self.m.leaf((name, !uninterned), build::symbol))
+            let symbol = self.m.leaf((name, !uninterned), build::symbol);
+            self.located(symbol, start)
         }
         // #! starts an executable file's first line: skip it.
         33 => {
@@ -1204,7 +1224,7 @@ impl Reader<'_, '_, '_, '_, '_> {
 /// (`super::Read`) at once, in a leaf, the read's roots already released, as
 /// a request's value goes straight to its leaf, with where the form began
 /// past whitespace and comments, which a read that failed has too.
-pub(super) fn read_input<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: Option<Gc<'_, 'b>>, input: Input<'_>, b: B,
+pub(super) fn read_input<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: Option<Gc<'_, 'b>>, (input, locate): (Input<'_>, Option<usize>), b: B,
     then: impl FnOnce(&mut Vm, B, super::Read, usize) -> R + Copy + 'static) -> R {
     let (mark, unibyte) = input.start(m);
     let shorthands = m.leaf((), build::shorthands);
@@ -1212,7 +1232,7 @@ pub(super) fn read_input<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: Opt
     let mut reader = Reader {
         m,
         gc,
-        input,
+        input, locate,
         unibyte,
         shorthands,
         token: Vec::new(),
@@ -1307,6 +1327,7 @@ mod tests {
                 labels: BTreeMap::new(),
                 signal: None,
                 steps: crate::quit::Steps::default(),
+                locate: None,
                 chunk: Chunk::default(),
                 collect_subforms: true,
             };

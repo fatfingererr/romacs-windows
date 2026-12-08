@@ -21,6 +21,7 @@ impl Vm {
                 value == Value::NIL
                     || value == Value::TRUE
                     || value.tag() == 7 && value != Value::UNBOUND
+                    || value.tag() == 0 && self.positioned_symbolp(value)
             }
             Primitive::CarSafe => {
                 return if value.tag() == 3 {

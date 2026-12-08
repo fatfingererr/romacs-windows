@@ -15,6 +15,7 @@ use super::audited::{
     ThroughOp, TraversalOp, TypePred, Vars, Wides,
 };
 use super::Value;
+use crate::symbols::with_pos::{heap_object, may_be_positioned};
 
 macro_rules! truth {
     ($c:expr) => {
@@ -181,7 +182,9 @@ pub(super) fn t_consp<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f, Ke
 #[inline]
 pub(super) fn t_eq<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f, Kernel>) -> Value {
     let regs = r.window(&mut e);
-    regs[pc.a()] = truth!(regs[pc.d()] == regs[pc.d() + 1]);
+    let (x, y) = (regs[pc.d()], regs[pc.d() + 1]);
+    let holds = x == y || (may_be_positioned(x, y) && e.sympos_eq(x, y));
+    r.window(&mut e)[pc.a()] = truth!(holds);
     go(e, r, pc.next())
 }
 
@@ -642,7 +645,7 @@ macro_rules! predicate_handlers {
 predicate_handlers!(
     t_consp_wide => |_e, x| x.0 & 7 == 3,
     t_listp => |_e, x| x == Value::NIL || x.0 & 7 == 3,
-    t_symbolp => |_e, x| x == Value::NIL || x == Value::TRUE || (x.0 & 7 == 7 && x != Value::UNBOUND),
+    t_symbolp => |e, x| x == Value::NIL || x == Value::TRUE || (x.0 & 7 == 7 && x != Value::UNBOUND) || (heap_object(x) && e.positioned_symbolp(x)),
     t_integerp => |e, x| x.0 & 3 == 1 || e.type_pred(TypePred::Integer, x),
     t_numberp => |e, x| x.0 & 3 == 1 || e.type_pred(TypePred::Number, x),
     t_stringp => |e, x| e.type_pred(TypePred::String, x),
@@ -699,7 +702,7 @@ pub(super) fn t_eq_wide<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f, 
     let (Some(d0), Some(d1)) = (pc.arg(0), pc.arg(1)) else { return sealed(e, r, pc); };
     let x = *r.slot(&mut e, d0);
     let y = *r.slot(&mut e, d1);
-    *r.slot(&mut e, pc.dest()) = truth!(x == y);
+    *r.slot(&mut e, pc.dest()) = truth!(x == y || (may_be_positioned(x, y) && e.sympos_eq(x, y)));
     go(e, r, pc.next())
 }
 

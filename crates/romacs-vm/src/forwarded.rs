@@ -369,7 +369,6 @@ pub(crate) static C_SPECIALS: &[CVariable] = &[
     CVariable { name: "special-mirror-table", gnu: "xdisp.c:39379", kind: Kind::Lisp(Init::CharTable(&CharTableInit { purpose: None, extras: &[], init: Init::Nil, ranges: &[] })) },
     CVariable { name: "standard-translation-table-for-decode", gnu: "coding.c:12116", kind: Kind::Lisp(Init::Nil) },
     CVariable { name: "standard-translation-table-for-encode", gnu: "coding.c:12121", kind: Kind::Lisp(Init::Nil) },
-    CVariable { name: "symbols-with-pos-enabled", gnu: "data.c:4386", kind: Kind::Bool(false) },
     CVariable { name: "syntax-propertize--done", gnu: "syntax.c:3778", kind: Kind::Int(-1) },
     CVariable { name: "system-configuration", gnu: "emacs.c:3517", kind: Kind::Lisp(Init::Str(HOST_CONFIGURATION)) },
     CVariable { name: "system-configuration-options", gnu: "emacs.c:3521", kind: Kind::Lisp(Init::Str("")) },
@@ -853,6 +852,7 @@ pub(crate) static C_VARIABLES: &[CVariable] = &[
     CVariable { name: "find-word-boundary-function-table", gnu: "syntax.c:3798", kind: Kind::Lisp(Init::CharTable(&CharTableInit { purpose: None, extras: &[], init: Init::Nil, ranges: &[] })) },
     // No shipped Lisp sets it (VM2-DEFVAR-INERT).
     CVariable { name: "buffer-access-fontify-functions", gnu: "editfns.c:4834", kind: Kind::Lisp(Init::Nil) },
+    CVariable { name: "symbols-with-pos-enabled", gnu: "data.c:4386", kind: Kind::Bool(false) }, // read on `eq''s miss (symbols/with_pos.rs)
     // Set A (command-loop DESIGN §2.1): the input stream's context cells,
     // `command_loop::stream::CELL_COUNT` of them, kept last so no other
     // variable's place moves.

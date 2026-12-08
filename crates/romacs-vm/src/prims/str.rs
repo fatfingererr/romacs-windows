@@ -425,12 +425,12 @@ defsubr! { name = "sxhash-equal", gnu = "fns.c:4166", effect = Pure,
 fn sxhash_equal(cx, value: Value) { cx.sxhash_quittable(value) }}
 
 defsubr! { name = "sxhash-eq", gnu = "fns.c:5617", effect = Reads,
-fn sxhash_eq(cx, value: Value) { cx.sxhash_eq(value) }}
+fn sxhash_eq(cx, value: Value) { cx.sxhash_eq(cx.sympos_bare(value)) }}
 // sxhash_eql: numbers `eql' compares by value hash by value, the rest by
 // identity.
 defsubr! { name = "sxhash-eql", gnu = "fns.c:5627", effect = Reads,
 fn sxhash_eql(cx, value: Value) {
-    if matches!(cx.kind(value), Kind::Float | Kind::Bignum) { cx.sxhash_quittable(value) } else { cx.sxhash_eq(value) }
+    if matches!(cx.kind(value), Kind::Float | Kind::Bignum) { cx.sxhash_quittable(value) } else { cx.sxhash_eq(cx.sympos_bare(value)) }
 }}
 // The contract is that `equal-including-properties' objects hash alike.
 // GNU also mixes each string interval's plist into the hash, which breaks

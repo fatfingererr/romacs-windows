@@ -1023,6 +1023,7 @@ fn reader_callback_partials_and_source_survive_compaction() {
             labels: BTreeMap::new(),
             signal: None,
             steps: crate::quit::Steps::default(),
+            locate: None,
             collect_subforms: true,
             chunk: Chunk::default(),
         };

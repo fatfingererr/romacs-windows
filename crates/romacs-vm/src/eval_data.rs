@@ -130,8 +130,6 @@ impl Vm {
     }
 
     fn print_options(&mut self, unreadable: Unreadable) -> Result<PrintOptions> {
-        // `print-symbols-bare' only changes how a positioned symbol prints,
-        // and Romacs makes none (ledger/divergences VM2-SYMPOS1).
         for known in [Known::FloatOutputFormat, Known::PrintIntegersAsCharacters, Known::PrintCharsetTextProperty] {
             let slot = self.known_slot(known);
             let v = self.variable_value(slot)?;
@@ -653,9 +651,8 @@ impl Vm {
         if let Some(data::Object::Obarray(table)) = self.object_if(value) {
             return Ok(format!("#<obarray n={}>", self.obarray_count(table)));
         }
-        if let Some(text) = self.printed_process(value, quoted) {
-            return Ok(text);
-        }
+        if let Some(text) = self.print_positioned(value, quoted, options, depth)? { return Ok(text); }
+        if let Some(text) = self.printed_process(value, quoted) { return Ok(text); }
         if let Some(data::Object::CharTable(table)) = self.object_if(value) {
             return self.print_char_table_slots("#^", &table.print_slots(), quoted, options, depth);
         }
@@ -667,6 +664,15 @@ impl Vm {
             return Err("printing this object representation is not supported".into());
         }
         self.display(value).map(|text| crate::symkey::escape_text(&text).into_owned())
+    }
+
+    /// print.c's `PVEC_SYMBOL_WITH_POS`, whatever `symbols-with-pos-enabled`
+    /// says: `#<symbol NAME at POS>`, or NAME under `print-symbols-bare`;
+    /// None for another object.
+    fn print_positioned(&self, value: Value, quoted: bool, options: &PrintOptions, depth: usize) -> Result<Option<String>> {
+        let Some((symbol, pos)) = self.symbol_with_pos(value) else { return Ok(None) };
+        let symbol = self.print_body(symbol, quoted, options, depth)?;
+        Ok(Some(if options.symbols_bare { symbol } else { format!("#<symbol {symbol} at {}>", pos.integer_value().unwrap_or_default()) }))
     }
 
     /// print.c's PVEC_WINDOW, PVEC_FRAME, PVEC_TERMINAL and PVEC_OVERLAY,
@@ -791,7 +797,7 @@ struct PrintOptions {
     graph: std::cell::RefCell<PrintGraph>,
     unreadable: Unreadable,
     length: Option<usize>, level: Option<i64>, quoted: bool, newlines: bool,
-    nonascii: bool, multibyte: bool, controls: bool, circle: bool, gensym: bool,
+    nonascii: bool, multibyte: bool, controls: bool, circle: bool, gensym: bool, symbols_bare: bool,
     /// Where the output goes (print_string_1's cases).
     target: PrintTarget,
     /// Objects printed, for the quit probe (`print_object`).
@@ -799,7 +805,7 @@ struct PrintOptions {
     objects: std::cell::Cell<u32>,
 }
 impl Default for PrintOptions {
-    fn default() -> Self { Self { graph: std::cell::RefCell::default(), unreadable: Unreadable::Ignored, length: None, level: None, quoted: true, newlines: false, nonascii: false, multibyte: false, controls: false, circle: false, gensym: false, target: PrintTarget::Stream, objects: std::cell::Cell::new(0) } }
+    fn default() -> Self { Self { graph: std::cell::RefCell::default(), unreadable: Unreadable::Ignored, length: None, level: None, quoted: true, newlines: false, nonascii: false, multibyte: false, controls: false, circle: false, gensym: false, symbols_bare: false, target: PrintTarget::Stream, objects: std::cell::Cell::new(0) } }
 }
 
 use crate::quit::KERNEL_CHUNK;

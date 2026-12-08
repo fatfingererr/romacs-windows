@@ -452,11 +452,11 @@ impl Vm {
         if args.is_empty() || args.len() > 3 {
             return Err("wrong primitive arity".into());
         }
-        let feature = args[0];
+        let feature = self.sympos_bare(args[0]);
         let noerror = args.get(2).is_some_and(|v| *v != Value::NIL);
         if self.symbol_plist(feature).is_ok() { self.attach_require(feature)?; }
         if self.feature_present(feature)? {
-            self.set_rooted(out.0, out.1, feature);
+            self.set_rooted(out.0, out.1, args[0]);
             return Ok(None);
         }
         let (file, must_suffix) = match args.get(1) {
@@ -470,7 +470,7 @@ impl Vm {
     }
     /// `require` after its load of PATH, the empty path when none was found.
     fn require_finished(&mut self, args: &RootFrame, out: Out<'_>, path: &Path) -> Result<()> {
-        let feature = self.rooted(args, 0);
+        let feature = self.sympos_bare(self.rooted(args, 0));
         if path.as_os_str().is_empty() {
             self.set_rooted(out.0, out.1, Value::NIL);
             return Ok(());
@@ -478,7 +478,7 @@ impl Vm {
         if !self.feature_present(feature)? {
             return Err(format!("feature was not provided: {} by {}", self.display(feature)?, path.display()));
         }
-        self.set_rooted(out.0, out.1, feature);
+        self.set_rooted(out.0, out.1, self.rooted(args, 0));
         Ok(())
     }
     /// Enter macroexp.el internal-macroexpand-for-load's `condition-case` clause

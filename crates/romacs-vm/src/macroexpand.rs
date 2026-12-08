@@ -27,7 +27,7 @@ impl Vm {
                 return self.macroexpand_fault("wrong-type-argument", &[listp, environment]);
             };
             if let Ok((key, expander)) = self.cons_pair(entry) {
-                if key == symbol {
+                if self.lisp_eq(key, symbol) {
                     return Ok(Some(expander));
                 }
             }
@@ -109,7 +109,7 @@ impl Vm {
     fn macroexpand_steps(&mut self, frame: &crate::gc::RootFrame) -> Result<Value> {
         for _ in 0..4096 {
             let (form, environment) = (self.rooted(frame, 0), self.rooted(frame, 1));
-            let Ok((mut definition, _)) = self.cons_pair(form) else {
+            let Ok((mut definition, _)) = self.cons_pair(form).map(|(head, rest)| (self.sympos_bare(head), rest)) else {
                 return Ok(form);
             };
             let mut symbol = definition;

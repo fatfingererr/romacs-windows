@@ -424,6 +424,8 @@ enum Shape<'a> {
     /// A tree-sitter node: the tree and node `ts_node_eq' compares.
     TreesitNode((usize, usize)),
     CharTable(&'a crate::char_table::CharTable),
+    /// A symbol with position: its bare symbol and position.
+    Positioned(Value, Value),
     Opaque,
 }
 
@@ -488,6 +490,7 @@ impl Vm {
                 Some(data::Object::BoolVector(a)) => Shape::BoolVector(a),
                 Some(data::Object::Record(a)) => Shape::Record(a),
                 Some(data::Object::CharTable(t)) => Shape::CharTable(t),
+                Some(data::Object::SymbolWithPos(symbol, pos)) => Shape::Positioned(*symbol, *pos),
                 Some(data::Object::Marker(m)) => Shape::Marker(
                     m.buffer,
                     m.anchor.and_then(|a| self.anchor_byte(m.buffer, a)),
@@ -551,6 +554,8 @@ impl Vm {
                 combine(self.sxhash_mode::<POLL>(t.purpose(), depth + 1, moving, public)?,
                         self.sxhash_mode::<POLL>(t.default(), depth + 1, moving, public)?),
                 t.extras().len() as u64),
+            // Its symbol's, coherent with `equal' with the flag on or off.
+            Shape::Positioned(symbol, _) => self.sxhash_mode::<POLL>(symbol, depth + 1, moving, public)?,
             Shape::Opaque => {
                 *moving |= Self::moving_reference(v);
                 if public { 0 } else { v.0 }
@@ -575,7 +580,7 @@ impl Vm {
 
     /// The table's hash function: (hash, depends on a moving heap index).
     fn hash_key(&self, test: Test, key: Value) -> (u64, bool) {
-        let identity = || Self::identity_hash(key);
+        let identity = || Self::identity_hash(self.sympos_bare(key));
         match test {
             Test::Eq => identity(),
             Test::Eql => match self.object_if(key) {
@@ -605,7 +610,7 @@ impl Vm {
     /// GNU `Feql`: floats by bit pattern, so 0.0 and -0.0 differ and NaNs
     /// with identical bits match.
     pub(super) fn eql(&self, a: Value, b: Value) -> bool {
-        a == b
+        self.lisp_eq(a, b)
             || matches!((self.shape(a), self.shape(b)),
                         (Shape::Float(x), Shape::Float(y)) if x == y)
             || matches!((self.shape(a), self.shape(b)),
@@ -613,7 +618,7 @@ impl Vm {
     }
     fn keys_match(&self, test: Test, a: Value, b: Value) -> Hashed<bool> {
         Ok(match test {
-            Test::Eq => a == b,
+            Test::Eq => self.lisp_eq(a, b),
             Test::Eql => self.eql(a, b),
             Test::Equal => self.equal(a, b)?,
             Test::User(_, Native::FunctionEqual) => self.function_equal(a, b),
@@ -672,6 +677,25 @@ impl Vm {
     pub(crate) fn equal_including_properties(&self, a: Value, b: Value) -> Hashed<bool> {
         self.equal_at(a, b, 0, &mut Walk::default(), true)
     }
+    /// fns.c `internal_equal`'s guard past depth 10: whether A and B, a
+    /// container pair, are already being compared, which makes them equal
+    /// so far; recorded if not. Past depth 200, an error.
+    fn equal_pair_seen(&self, a: Value, b: Value, depth: usize, walk: &mut Walk) -> Hashed<bool> {
+        if depth > 200 {
+            return Err(HashFault::Error("Stack overflow in equal", None));
+        }
+        let container = matches!(self.shape(a), Shape::Cons | Shape::Vector(_) | Shape::Record(_) | Shape::Closure(..)
+            | Shape::Marker(..) | Shape::Overlay(..) | Shape::Opaque);
+        if !container {
+            return Ok(false);
+        }
+        let pairs = walk.seen.get_or_insert_default().entry(a.0).or_default();
+        if pairs.contains(&b.0) {
+            return Ok(true);
+        }
+        pairs.push(b.0);
+        Ok(false)
+    }
     fn equal_at(
         &self,
         mut a: Value,
@@ -681,26 +705,8 @@ impl Vm {
         props: bool,
     ) -> Hashed<bool> {
         loop {
-            if depth > 10 {
-                if depth > 200 {
-                    return Err(HashFault::Error("Stack overflow in equal", None));
-                }
-                if matches!(
-                    self.shape(a),
-                    Shape::Cons
-                        | Shape::Vector(_)
-                        | Shape::Record(_)
-                        | Shape::Closure(..)
-                        | Shape::Marker(..)
-                        | Shape::Overlay(..)
-                        | Shape::Opaque
-                ) {
-                    let pairs = walk.seen.get_or_insert_default().entry(a.0).or_default();
-                    if pairs.contains(&b.0) {
-                        return Ok(true);
-                    }
-                    pairs.push(b.0);
-                }
+            if depth > 10 && self.equal_pair_seen(a, b, depth, walk)? {
+                return Ok(true);
             }
             if a == b {
                 return Ok(true);
@@ -719,7 +725,7 @@ impl Vm {
                     continue;
                 }
                 (0, 0) | (4, 4) => {}
-                _ => return Ok(false),
+                _ => return Ok(self.lisp_eq(a, b)),
             }
             if let (Some(data::Object::String(x) | data::Object::RawString(x)), Some(data::Object::String(y) | data::Object::RawString(y)))
                 = (self.object_if(a), self.object_if(b))
@@ -730,6 +736,8 @@ impl Vm {
                 (Shape::Float(x), Shape::Float(y)) => return Ok(x == y),
                 (Shape::Bignum(x), Shape::Bignum(y)) => return Ok(x == y),
                 (Shape::BoolVector(x), Shape::BoolVector(y)) => return Ok(x == y),
+                // fns.c: symbol and position with the flag off, the symbol alone with it on.
+                (Shape::Positioned(sym, at), Shape::Positioned(other, there)) => return Ok(sym == other && (at == there || self.symbols_with_pos_enabled())),
                 (Shape::Text { bytes: x, chars: m }, Shape::Text { bytes: y, chars: n }) => {
                     return Ok(m == n && x == y && (!props || self.string_intervals_equal(a, b)?));
                 }
@@ -1086,6 +1094,8 @@ impl Vm {
     }
     #[inline(never)]
     fn hash_put_general(&mut self, table: Value, key: Value, value: Value) -> Hashed<Value> {
+        // Stored bare while the flag is set, so `eq` and `eql` tables find it by its symbol.
+        let key = self.sympos_bare(key);
         if symbol_identity_key(key)
             && let Some(index) = table.index_if(0)
             && self.objects.put_hash_immediate_key::<false>(index.wrapping_sub(1), key, value)

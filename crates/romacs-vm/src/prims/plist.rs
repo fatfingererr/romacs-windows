@@ -27,7 +27,7 @@ fn scan(cx: &mut Leaf<'_>, state: &[Value]) -> Next {
                             Value::integer(steps).expect("walk count is a fixnum")],
             });
         }
-        if key == prop {
+        if cx.eq(key, prop) {
             cx.setcar(rest, val)?;
             return Ok(Step::Done(plist));
         }
@@ -84,7 +84,7 @@ fn get_scan(cx: &mut Leaf<'_>, state: &[Value]) -> Next {
                 saved: vec![prop, predicate, tail, tortoise, Value::integer(steps).expect("walk count is a fixnum")],
             });
         }
-        if key == prop { return Ok(Step::Done(value)); }
+        if cx.eq(key, prop) { return Ok(Step::Done(value)); }
         match get_step(cx, rest, tortoise, steps) {
             Some(next) => (tail, tortoise, steps) = next,
             None => break,

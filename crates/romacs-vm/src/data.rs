@@ -97,6 +97,8 @@ pub(super) enum Object {
     // GC_CLASS(Barrier)
     Finalizer(Value), // alloc.c's: its function, nil once called (gc.rs dooms it)
     // GC_CLASS(Barrier)
+    SymbolWithPos(Value, Value), // lisp.h's Lisp_Symbol_With_Pos: a bare symbol, a fixnum position
+    // GC_CLASS(Barrier)
     String(Box<LispString>),
     // GC_CLASS(Barrier)
     RawString(Box<LispString>),
@@ -180,7 +182,7 @@ impl Object {
             | Object::WindowConfiguration(_) | Object::String(_) | Object::RawString(_) | Object::Vector(_)
             | Object::BoolVector(_) | Object::Record(_) | Object::CharTable(_) | Object::SubCharTable(_)
             | Object::Buffer(_) | Object::Marker(_) | Object::Overlay(_) | Object::Bytes(_)
-            | Object::FileChunks(_) | Object::ByteBuffer(_) | Object::HashTable(_) | Object::Obarray(_) | Object::Finalizer(_) | Object::Free => None,
+            | Object::FileChunks(_) | Object::ByteBuffer(_) | Object::HashTable(_) | Object::Obarray(_) | Object::Finalizer(_) | Object::SymbolWithPos(..) | Object::Free => None,
         }
     }
 }
@@ -1589,7 +1591,7 @@ impl Vm {
                             | Object::WindowConfiguration(_)
                             | Object::Sqlite(_)
                             | Object::Treesit(_)
-                            | Object::Finalizer(_)
+                            | Object::Finalizer(_) | Object::SymbolWithPos(..)
                             | Object::Backing(_)
                             | Object::FileChunks(_)
                             | Object::Process(_)
@@ -1647,7 +1649,7 @@ impl Vm {
                         | Object::WindowConfiguration(_)
                             | Object::Sqlite(_)
                             | Object::Treesit(_)
-                            | Object::Finalizer(_)
+                            | Object::Finalizer(_) | Object::SymbolWithPos(..)
                             | Object::Backing(_)
                             | Object::FileChunks(_)
                             | Object::Process(_)
@@ -1687,7 +1689,7 @@ impl Vm {
                             | Object::WindowConfiguration(_)
                             | Object::Sqlite(_)
                             | Object::Treesit(_)
-                            | Object::Finalizer(_)
+                            | Object::Finalizer(_) | Object::SymbolWithPos(..)
                             | Object::Backing(_)
                             | Object::FileChunks(_)
                             | Object::Process(_)

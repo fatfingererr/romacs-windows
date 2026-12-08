@@ -190,7 +190,7 @@ impl<'a> Seen<'a> {
             Bignum(_) | Bytes(..) | BoolVector(_) => Seen::Memory(data::payload_bytes(object)),
             HashTable(t) => t.strong_slots().map_or(Seen::Other, |(keys, values)| Seen::Table(keys, values)),
             SyntaxTable(_) | Sqlite(_) | Backing(_) | FileChunks(_) => Seen::Inert,
-            Finalizer(function) => Seen::Finalizer(*function),
+            Finalizer(function) | SymbolWithPos(function, _) => Seen::Finalizer(*function),
             Buffer(_) | ByteBuffer(_) => Seen::Buffer,
             // Each kind is named, so a new one is classified before it compiles.
             Window(_) | Frame(_) | Terminal(_) | WindowConfiguration(_) | Treesit(_) | Process(_) | CharTable(_)

@@ -8,17 +8,6 @@
 use super::*;
 use crate::prim::leaf::Kind;
 
-// GNU tests the distinct PVEC_SYMBOL_WITH_POS kind, not SYMBOLP and not a
-// property of the bare symbol. VM2 has no such heap kind or producer (neither
-// position-symbol nor read-positioning-symbols); its reader interns bare
-// symbols. Thus the predicate is false throughout the representable domain.
-// See VM2-SYMPOS1 and tests/symbol_with_pos.rs: adding a producer requires
-// replacing this implementation, with traced symbol/position storage.
-defsubr! { name = "symbol-with-pos-p", gnu = "data.c:362", effect = Pure,
-fn symbol_with_pos_p(_cx, _object: Value) {
-    Ok(Value::NIL)
-}}
-
 defsubr! { name = "symbol-plist", gnu = "data.c:818", effect = Reads,
 fn symbol_plist(cx, symbol: Value) {
     cx.observed_symbol_plist(symbol)

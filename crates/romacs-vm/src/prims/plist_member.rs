@@ -19,7 +19,7 @@ fn scan(cx: &mut Leaf<'_>, saved: &[Value]) -> Next {
                 saved: vec![plist, property, predicate, tail, tortoise, Value::integer(steps).unwrap()],
             });
         }
-        if key == property { return Ok(Step::Done(tail)); }
+        if cx.eq(key, property) { return Ok(Step::Done(tail)); }
         tail = cx.pair(tail).unwrap().1;
         if cx.pair(tail).is_none() { break; }
         (tail, tortoise, steps) = super::fns_equal::for_each_tail_step(cx, tail, tortoise, steps)?;

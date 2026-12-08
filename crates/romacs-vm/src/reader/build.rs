@@ -297,6 +297,16 @@ pub(super) fn symbol(vm: &mut Vm, (name, interned): (&str, bool)) -> usize {
     let symbol = if interned { vm.intern(name) } else { vm.uninterned_symbol(name) };
     keep(vm, symbol)
 }
+/// lread.c `locate_syms`: the atom rooted at ROOT, when a symbol other than
+/// nil, replaced in its root by a symbol with position AT.
+pub(super) fn position_symbol(vm: &mut Vm, (root, at): (usize, usize)) -> Result<usize> {
+    let symbol = vm.mutator.external_roots[root];
+    if symbol != Value::NIL && (symbol == Value::TRUE || symbol.tag_is(7)) {
+        let pos = Value::integer(i64::try_from(at).map_err(|_| "position out of range")?)?;
+        vm.mutator.external_roots[root] = vm.make_symbol_with_pos(symbol, pos);
+    }
+    Ok(root)
+}
 /// The fixnum N.
 pub(super) fn integer(vm: &mut Vm, n: i64) -> Result<usize> {
     Ok(keep(vm, Value::integer(n)?))

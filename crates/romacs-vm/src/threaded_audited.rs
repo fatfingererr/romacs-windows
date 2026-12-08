@@ -305,6 +305,12 @@ impl Hot<'_, '_, '_> {
     pub(super) fn nconc2(&mut self, list: Value, tail: Value) -> Value {
         nconc2_value(self.e.vm, list, tail)
     }
+    /// `Vm::sympos_eq`, which stays out of line (cold).
+    #[inline]
+    pub(super) fn sympos_eq(&self, x: Value, y: Value) -> bool { self.e.vm.sympos_eq(x, y) }
+    /// `Vm::positioned_symbolp`, which stays out of line (cold).
+    #[inline]
+    pub(super) fn positioned_symbolp(&self, x: Value) -> bool { self.e.vm.positioned_symbolp(x) }
     /// List-traversal kernel; UNBOUND falls back to `sealed`.
     #[inline]
     pub(super) fn traversal(&mut self, op: TraversalOp, x: Value, y: Value) -> Value {

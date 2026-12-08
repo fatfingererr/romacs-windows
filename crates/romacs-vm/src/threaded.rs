@@ -164,7 +164,7 @@ mod control_tests {
         assert!(program.free_entries.is_empty());
         // Immediate-only descriptor evaluation never dereferences the argument pointer.
         assert_eq!(
-            program.inline_bodies[0].unwrap().evaluate(&[]),
+            program.inline_bodies[0].unwrap().evaluate(&[], false),
             Some(Value::integer(12).unwrap())
         );
         // Past half free, retiring closes the tables and keeps no free list.
@@ -591,9 +591,9 @@ impl InlineBody {
     // Keep numeric fallbacks and their temporary error values outside the
     // dispatch handler, so LLVM can emit a sibling call to the next opcode.
     #[inline(never)]
-    /// The body on the call's ARGS; None, the generic call, for an argument
-    /// it does not have.
-    fn evaluate(&self, args: &[Value]) -> Option<Value> {
+    /// The body on the call's ARGS, POSITIONED the flag `eq` widens; None,
+    /// the generic call, for an argument it does not have.
+    fn evaluate(&self, args: &[Value], positioned: bool) -> Option<Value> {
         let read = |operand| match operand {
             InlineOperand::Argument(n) => args.get(n).copied(),
             InlineOperand::Integer(n) => Value::integer(n).ok(),
@@ -613,7 +613,7 @@ impl InlineBody {
             });
         }
         if p == Primitive::Eq {
-            return Some(if x == y { Value::TRUE } else { Value::NIL });
+            return (x == y || !(positioned && crate::symbols::with_pos::may_be_positioned(x, y))).then_some(if x == y { Value::TRUE } else { Value::NIL });
         }
         let a = x.integer_value()?;
         let b = if matches!(p, Primitive::Inc | Primitive::Dec) {
@@ -3012,7 +3012,7 @@ fn enter_speculated(mut e: Eng<'_, '_>, pc: Pc<'_>, target: Value, function: usi
     { e.vm.test_stats.speculative_hits += 1; }
     let (start, argc) = (pc.d(), pc.e());
     if let Some(body) = e.inline_bodies[pc.site()].as_ref()
-        && let Some(value) = body.evaluate(e.regs_slice(start, argc))
+        && let Some(value) = body.evaluate(e.regs_slice(start, argc), e.vm.symbols_with_pos_enabled())
     {
         if !depth_room(&mut e) { return Value::UNBOUND; }
         // Poll with the original argument layout, never a copied Value
@@ -3442,11 +3442,11 @@ fn invoke_out(e: Eng<'_, '_>, pc: Pc<'_>, target: Value, start: usize, argc: usi
 }
 #[inline(never)]
 fn invoke_full(mut e: Eng<'_, '_>, pc: Pc<'_>, target: Value, start: usize, argc: usize) -> Value {
-    let function = target;
+    let function = e.vm.sympos_bare(target);
     // A remembered symbol's cell, else the alias walk out of line: its
     // address-taken scratch would stop every tail dispatch below, so a
     // funcall or apply in a loop grew the native stack.
-    let Some(target) = resolve_function(&mut e, target) else {
+    let Some(target) = resolve_function(&mut e, function) else {
         return Value::UNBOUND;
     };
     if symbol_entry(function) && matches!(pc.op(), Op::Call(..) | Op::MapCall(..)) {
@@ -4550,8 +4550,8 @@ fn t2_resume(mut e: Eng<'_, '_>, _r: *mut Value, pc: *const Inst) -> Value {
 #[cold]
 #[inline(never)]
 fn t2_dispatch(mut e: Eng<'_, '_>, pc: Pc<'_>, target: Value, start: usize, argc: usize) -> Value {
-    let function = target;
-    let Some(target) = resolve_function(&mut e, target) else { return Value::UNBOUND; };
+    let function = e.vm.sympos_bare(target);
+    let Some(target) = resolve_function(&mut e, function) else { return Value::UNBOUND; };
     // A closure is neither an autoload nor a lambda list, `lend_target`'s
     // two cases, both conses.
     if target.tag_is(4) { return t2_enter_closure(e, pc, target, start, argc); }
@@ -4869,8 +4869,8 @@ fn primitive_value(
     // Both dispatchers funnel through this adapter, so intercepting here covers
     // the threaded path and `Vm::primitive`. No collection can occur between the
     // allocations below: `list_value` only pushes, and collection is request
-    // driven, which is the same sequencing `condition_call` and `hash_call` rely
-    // on.
+    // driven, the same sequencing `condition_call` and `hash_call` rely on.
+    e.vm.bare_symbol_argument(p, start, argc);
     if desc.adapter == Adapter::DisplayError {
         if argc < 1 {
             e.error = Some("wrong primitive arity".into());

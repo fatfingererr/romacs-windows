@@ -63,7 +63,8 @@ impl Vm {
         if args.is_empty() || args.len() > 2 {
             return Err("wrong primitive arity".into());
         }
-        let datum = args[0];
+        // eval.c eval_sub's SYMBOLP: a symbol with position is its symbol under the flag.
+        let datum = self.sympos_bare(args[0]);
         let lexical = args.get(1).copied().unwrap_or(Value::NIL);
         let symbol = datum == Value::NIL || datum == Value::TRUE || datum.tag() == 7;
         if !symbol && datum.tag() != 3 {
@@ -80,7 +81,7 @@ impl Vm {
             let lambda = self.cons_pair(head).is_ok_and(|(car, _)| car == self.intern("lambda"));
             let failure = if tail != Value::NIL && tail.tag() != 3 {
                 Some(("wrong-type-argument", vec![self.intern("listp"), tail]))
-            } else if !(head == Value::NIL || head == Value::TRUE || matches!(head.tag(), 4 | 6 | 7) || lambda) {
+            } else if !(head == Value::NIL || head == Value::TRUE || matches!(self.sympos_bare(head).tag(), 4 | 6 | 7) || lambda) {
                 Some(("invalid-function", vec![head]))
             } else {
                 None

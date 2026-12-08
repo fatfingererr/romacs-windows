@@ -1134,7 +1134,7 @@ impl Vm {
     pub fn heap_stats(&self) -> HeapStats {
         fn object_storage_bytes(o: &data::Object, capacity: bool, native_nodes: &mut HashSet<usize>) -> usize {
             match o {
-                data::Object::Float(_) | data::Object::Finalizer(_) | data::Object::Backing(_) | data::Object::Free => 0,
+                data::Object::Float(_) | data::Object::Finalizer(_) | data::Object::SymbolWithPos(..) | data::Object::Backing(_) | data::Object::Free => 0,
                 data::Object::Bignum(n) => size_of::<num_bigint::BigInt>() + n.bits().div_ceil(64) as usize * size_of::<u64>(),
                 data::Object::Window(w) => w.storage_bytes(),
                 data::Object::Frame(f) => f.storage_bytes(),
@@ -1626,7 +1626,7 @@ impl Vm {
                     data::Object::WindowConfiguration(c) => c.visit_values(&mut |v| rewrite(v)),
                     data::Object::Sqlite(_) | data::Object::Backing(_) | data::Object::FileChunks(_) | data::Object::Free => {}
                     data::Object::Treesit(t) => t.visit_values(&mut |v| rewrite(v)),
-                    data::Object::Finalizer(function) => rewrite(function),
+                    data::Object::Finalizer(function) | data::Object::SymbolWithPos(function, _) => rewrite(function),
                     data::Object::Process(p) => p.visit_values(&mut |v| rewrite(v)),
                     data::Object::Buffer(t) => t.visit_values(&mut |v| rewrite(v)),
                     data::Object::ByteBuffer(t) => t.visit_values(&mut |v| rewrite(v)),

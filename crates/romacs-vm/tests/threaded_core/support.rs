@@ -95,6 +95,12 @@ impl Vm {
     fn list_length_kernel(&self, _: Value) -> Value {
         Value::UNBOUND
     }
+    fn sympos_eq(&self, _: Value, _: Value) -> bool {
+        false
+    }
+    fn positioned_symbolp(&self, _: Value) -> bool {
+        false
+    }
 }
 struct Engine<'a> {
     vm: &'a mut Vm,
@@ -193,6 +199,17 @@ fn safe_half(_: &Vm, _: Value, _: bool) -> Option<Value> {
 }
 fn nconc2_value(_: &mut Vm, _: Value, _: Value) -> Value {
     Value::UNBOUND
+}
+// Symbols with position's bit tests, which `eq` and `symbolp` read.
+mod symbols {
+    pub(crate) mod with_pos {
+        pub(crate) fn heap_object(v: crate::Value) -> bool {
+            v.0 & 7 == 0 && v != crate::Value::NIL
+        }
+        pub(crate) fn may_be_positioned(x: crate::Value, y: crate::Value) -> bool {
+            heap_object(x) || heap_object(y)
+        }
+    }
 }
 // The engine's traversal helpers, which `Hot` calls.
 mod traversal {

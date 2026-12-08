@@ -1,4 +1,5 @@
-//! GNU data.c:352; VM2 symbols are bare (positioned objects: VM2-SYMPOS1).
+//! GNU data.c:352: a symbol, and not one with position (`symbols/with_pos.rs`),
+//! whatever `symbols-with-pos-enabled` says.
 use super::*;
 use crate::prim::leaf::Kind;
 

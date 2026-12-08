@@ -6,14 +6,14 @@ pub(crate) enum Test {
     Eq,
     Eql,
     Equal,
-    /// A `define-hash-table-test' NAME whose predicate VM2 has natively
-    /// (`native_test'): that predicate, with a hash that agrees with it.
+    /// A `define-hash-table-test` NAME whose predicate VM2 has natively
+    /// (`native_test`): that predicate, with a hash that agrees with it.
     User(Value, Native),
 }
 /// The predicates a user-defined test may name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub(crate) enum Native {
-    /// profiler.el's `profiler-function-equal': closures by their code.
+    /// profiler.el's `profiler-function-equal`: closures by their code.
     FunctionEqual,
     /// tab-bar.el's `equal-including-properties' test, hashed as `equal'
     /// hashes, which agrees with it.
