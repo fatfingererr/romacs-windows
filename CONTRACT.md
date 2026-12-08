@@ -166,21 +166,32 @@ must be present on every install, or needs to read Lisp state directly.
   `romacs-service-register`, `romacs-service-connect`,
   `romacs-service-request`, `romacs-service-handshake-request` (for async
   `:on-hello` gates), `romacs-service-notify`, `romacs-service-close`,
-  `romacs-service-restart`, `romacs-service-status`, verified mode `0700`
-  socket directory setup, non-blocking `AF_UNIX` line framing, handshake
-  and enqueue-time request deadlines, and three supervision modes:
-  `external` (user-managed, outliving editor restarts), `child`
-  (non-blocking, owned by this editor process) and `keeper`.
+  `romacs-service-restart`, `romacs-service-status`, non-blocking
+  `AF_UNIX` line framing, handshake and enqueue-time request deadlines,
+  and three supervision modes: `external` (user-managed, outliving editor
+  restarts), `child` (non-blocking, owned by this editor process) and
+  `keeper`. A mode's library adds it to `romacs-service-supervisors`;
+  a `keeper` service's library requires `romacs-service-keeper`.
+- **Private socket directory** (`lisp/session/romacs-service-socket.el`):
+  the verified mode `0700` socket directory, every component a real
+  directory.
 - **Keeper supervision** (`lisp/session/romacs-service-keeper.el`): a
   `keeper` service's daemon is a kept `romacs-keeper` handle of kind
-  `"service"` whose note is the service's name. A restarted editor adopts
-  the running handle its predecessor left instead of spawning a second
-  daemon; liveness is the handle's `running` status. `romacs-service-close`
-  leaves the handle running, as the editor's exit does; with STOP-PROCESS,
-  and on `romacs-service-restart`, it is closed with `SIGTERM`. Every wait
+  `"service"` whose note is the service's name and socket. A restarted
+  editor adopts the running handle its predecessor left instead of
+  spawning a second daemon; liveness is the handle's `running` status in
+  the keeper incarnation that gave the handle out, and ended handles found
+  on the way are closed. `romacs-service-close` leaves the handle running,
+  as the editor's exit does; with STOP-PROCESS, and on
+  `romacs-service-restart`, it is closed with `SIGTERM`, and a close the
+  keeper refuses signals. A restart connects once the keeper confirms the
+  old daemon's exit (at most `romacs-service-keeper-exit-wait`). Every wait
   on the keeper is bounded (ten seconds) and `C-g` ends it, a second one
   under `inhibit-quit` (`crates/romacs-keeper/src/client.rs`). A quit
-  while the service is starting leaves it `failed` with `interrupted`.
+  while the keeper is asked about a service leaves it `failed` with
+  `interrupted`. A link a quit broke is healed on the next call and
+  reconciled with the keeper's rows: descriptors of handles or slots the
+  keeper closed meanwhile are let go, and lost exits are reported again.
 - **Status view** (`lisp/session/romacs-services-ui.el`): `M-x romacs-services`
   on `romacs-list-mode` showing live phase, version/epoch, pending/queued
   counts, and connect/close/restart commands.

@@ -1,8 +1,12 @@
 //! A keeper that does not answer stops no command: C-g ends any wait on
 //! it, as it ends every other wait of a busy evaluator (`quit_async.rs`),
 //! and leaves the session attached with what it holds.
+use romacs_keeper::proto::{kind, Row};
+use romacs_keeper::spawn::Status;
+use romacs_record::{Decoder, Handle, Record, Writer};
 use romacs_vm::{QuitSignal, Vm};
 use std::io::{Read, Write};
+use std::os::fd::AsFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -21,7 +25,10 @@ fn busy_vm() -> (Vm, Arc<QuitSignal>) {
 }
 
 fn eval(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(|v| v.display()).unwrap_or_else(|e| format!("ERROR {e}"))
+    match vm.eval_source(source) {
+        Ok(value) => value.display().unwrap_or_else(|e| format!("ERROR {e}")),
+        Err(e) => format!("ERROR {e}"),
+    }
 }
 
 /// SOURCE's printed value, C-g pressed 200 ms into it; asserts that the
@@ -87,5 +94,85 @@ fn a_keeper_that_stops_answering_is_quit_and_the_session_stays_attached() {
     let started = Instant::now();
     assert_eq!(eval(&mut vm, "(condition-case nil (romacs--keeper-call 'events) (error 'failed))"), "failed");
     assert!(started.elapsed() < PROMPT, "events waited {:?}", started.elapsed());
+    let _ = std::fs::remove_file(&path);
+}
+
+/// One connection of a scripted keeper: it greets, then answers what the
+/// test says to.
+struct Scripted(UnixStream, Decoder);
+
+impl Scripted {
+    fn accept(listener: &UnixListener) -> Self {
+        let (mut conn, _) = listener.accept().unwrap();
+        let mut wire = Vec::new();
+        romacs_record::Hello { epoch: 7, pid: 4242, classes: vec![romacs_keeper::proto::class()] }.record().encode_into(&mut wire);
+        conn.write_all(&wire).unwrap();
+        let mut scripted = Self(conn, Decoder::default());
+        scripted.next();
+        scripted
+    }
+
+    /// The session's next record, or None once it hung up.
+    fn next(&mut self) -> Option<Record> {
+        let mut buffer = [0u8; 4096];
+        loop {
+            if let Some(record) = self.1.pop().unwrap() { return Some(record); }
+            match self.0.read(&mut buffer) {
+                Ok(0) | Err(_) => return None,
+                Ok(read) => self.1.push(&buffer[..read]),
+            }
+        }
+    }
+
+    /// Answer the next request, of kind KIND, with BODY and FDS.
+    fn answer(&mut self, request: u16, body: &Writer, fds: &[std::os::fd::BorrowedFd<'_>]) {
+        let record = self.next().unwrap();
+        assert_eq!(record.kind, request);
+        let payload = [Writer::default().u64(record.seq).u8(0).finish(), body.0.clone()].concat();
+        let mut wire = Vec::new();
+        romacs_record::record::encode(1, romacs_keeper::proto::CLASS, kind::REPLY, &payload, &mut wire);
+        romacs_record::channel::send_all(&self.0, &wire, fds).unwrap();
+    }
+}
+
+fn row(handle: u64, owner: u32, open: u64, status: Status) -> Writer {
+    Row { handle: Handle::from_raw(handle).unwrap(), tag: "terminal".into(), version: 1, metadata: Vec::new(), kept: false, deadline: 0,
+          pid: 1234, status, owner, owner_alive: true, open }.write(Writer::default())
+}
+
+/// A slot close quit before its reply, and a child's end the keeper told
+/// only the broken connection: once the link heals, the session holds no
+/// descriptor the keeper closed or another session took, and the end is
+/// still an event.
+#[test]
+fn a_healed_link_catches_up_with_the_keepers_rows() {
+    let (path, listener) = socket("heal");
+    let me = std::process::id();
+    let keeper = std::thread::spawn(move || {
+        let (ours, theirs) = (UnixStream::pair().unwrap(), UnixStream::pair().unwrap());
+        let mut first = Scripted::accept(&listener);
+        first.answer(kind::CLAIM, &row(5, me, 0b11, Status::Running), &[ours.0.as_fd(), ours.1.as_fd()]);
+        first.answer(kind::CLAIM, &row(6, me, 0b1, Status::Running), &[theirs.0.as_fd()]);
+        while first.next().is_some() {}
+        let mut second = Scripted::accept(&listener);
+        let list = Writer([Writer::default().u32(2).finish(), row(5, me, 0b01, Status::Exited(3)).finish(),
+                           row(6, 0, 0b1, Status::Running).finish()].concat());
+        second.answer(kind::LIST, &list, &[]);
+        while second.next().is_some() {}
+        (ours, theirs)
+    });
+    let (mut vm, signal) = busy_vm();
+    eval(&mut vm, &format!("(romacs--keeper-call 'attach {:?})", path.display().to_string()));
+    assert!(eval(&mut vm, "(romacs--keeper-call 'claim 5 nil)").contains(":handle 5"));
+    assert!(eval(&mut vm, "(romacs--keeper-call 'claim 6 nil)").contains(":handle 6"));
+    assert_eq!(quit_into(&mut vm, &signal, "(condition-case nil (romacs--keeper-call 'close-slot 5 1) (quit 'quit))"), "quit");
+    let events = eval(&mut vm, "(romacs--keeper-call 'events)");
+    assert!(events.contains(":handle 5") && events.contains("(exited 3)"), "{events}");
+    let read = |vm: &mut Vm, handle: u8, slot: u8| eval(vm, &format!("(condition-case e (romacs--keeper-call 'read {handle} {slot} 10 0) (error 'none))"));
+    assert_eq!(read(&mut vm, 5, 0), "t", "slot 0 is still held, and nothing waits in it");
+    assert_eq!(read(&mut vm, 5, 1), "none", "the slot the keeper closed is let go");
+    assert_eq!(read(&mut vm, 6, 0), "none", "a handle another session owns now is let go");
+    drop(vm);
+    drop(keeper.join().unwrap());
     let _ = std::fs::remove_file(&path);
 }

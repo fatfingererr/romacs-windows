@@ -76,7 +76,7 @@ fn a_typed_request_nobody_answers_ends_at_the_probe() {
     });
     let mut client = Client::attach(&path).unwrap();
     let started = Instant::now();
-    let listed = client.interruptible(Box::new(stop_after(Duration::from_millis(50))), Client::list);
+    let listed = client.interruptible(Box::new(stop_after(Duration::from_millis(50))), romacs_keeper::client::PATIENCE, Client::list);
     assert_eq!(listed.err(), Some(WaitError::Interrupted));
     assert!(started.elapsed() < PROMPT, "stopped after {:?}", started.elapsed());
     drop(keeper.join().unwrap());
@@ -111,9 +111,39 @@ fn a_stopped_request_breaks_the_link_until_it_heals() {
     assert!(client.broken().is_some());
     let refused = client.info().unwrap_err();
     assert!(refused.contains("heal it first"), "{refused}");
-    client.heal(romacs_keeper::client::PATIENCE).unwrap();
+    client.heal().unwrap();
     assert_eq!(client.broken(), None);
     assert_eq!(client.info().unwrap().pid, 2, "the answer comes from the new connection");
     drop(keeper.join().unwrap());
+    let _ = std::fs::remove_file(&path);
+}
+
+/// An exec's notice, then no keeper answers the reconnect: within a call
+/// given a brief budget, the reconnect's tries share that budget, and the
+/// link is left broken for the next call to heal.
+#[test]
+fn a_reconnect_after_an_exec_keeps_the_calls_budget_and_breaks_the_link() {
+    let (path, listener) = socket("exec");
+    let keeper = std::thread::spawn(move || {
+        let (mut conn, _) = listener.accept().unwrap();
+        hello(&mut conn);
+        records(&mut conn, 1);
+        let mut wire = Vec::new();
+        romacs_record::record::encode(1, proto::CLASS, kind::EVENT, &Writer::default().u8(1).finish(), &mut wire);
+        conn.write_all(&wire).unwrap();
+        (conn, listener)
+    });
+    let mut client = Client::attach(&path).unwrap();
+    let _held = keeper.join().unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    let started = Instant::now();
+    let drained = client.interruptible(Box::new(|| false), Duration::from_millis(25), |client| {
+        let events = client.pump()?;
+        assert_eq!(events, vec![romacs_keeper::Event::Exec]);
+        client.reconnect()
+    });
+    assert!(matches!(drained, Err(WaitError::Failed(_))), "{drained:?}");
+    assert!(started.elapsed() < PROMPT, "took {:?}", started.elapsed());
+    assert!(client.broken().is_some(), "a keeper not found again leaves the link broken");
     let _ = std::fs::remove_file(&path);
 }

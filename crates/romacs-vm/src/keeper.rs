@@ -38,6 +38,38 @@ impl Link {
         if let Some(fd) = self.fds.get_mut(&handle).and_then(|slots| slots.get_mut(slot)) { fd.take(); }
     }
 
+    /// Link again after a wait broke the link, then catch up with what the
+    /// keeper did meanwhile (`Self::reconcile`), all within WITHIN.
+    fn heal(&mut self, probe: crate::quit::NativeStop, within: std::time::Duration) -> Result<(), WaitError> {
+        let rows = self.client.interruptible(Box::new(move || probe.due()), within, |client| {
+            crate::host::keeper_heal(client)?;
+            client.list()
+        })?;
+        self.reconcile(&rows, crate::host::pid());
+        Ok(())
+    }
+
+    /// Hold to the keeper's ROWS what a broken link may have left behind:
+    /// the duplicates of a handle session ME no longer owns, or of a slot
+    /// the keeper closed (a close, release or slot close whose reply never
+    /// came), are let go; the end of each child of ME's is queued as an
+    /// event, unless one is, since its notice may have been lost.
+    fn reconcile(&mut self, rows: &[Row], me: u32) {
+        let mine: HashMap<u64, &Row> = rows.iter().filter(|row| row.owner == me).map(|row| (row.handle.raw(), row)).collect();
+        self.fds.retain(|handle, slots| {
+            let Some(row) = mine.get(handle) else { return false };
+            for (fd, slot) in slots.iter_mut().zip(0u32..) {
+                if row.open.checked_shr(slot).unwrap_or(0) & 1 == 0 { fd.take(); }
+            }
+            true
+        });
+        let events = &mut self.client.events;
+        for row in rows.iter().filter(|row| row.owner == me && row.status.ended()) {
+            let queued = events.iter().any(|event| matches!(event, Event::Status(old) if old.handle == row.handle && old.status == row.status));
+            if !queued { events.push_back(Event::Status(row.clone())); }
+        }
+    }
+
     fn slot(&self, handle: u64, slot: usize) -> Result<&OwnedFd, String> {
         self.fds.get(&handle).and_then(|slots| slots.get(slot)).and_then(Option::as_ref)
             .ok_or_else(|| format!("This session holds no descriptor {slot} of keeper handle {handle}"))
@@ -92,14 +124,12 @@ pub(crate) fn events(client: &mut Client) -> Result<Vec<Event>, String> {
     Ok(events)
 }
 
-/// OP on CLIENT, each of its waits on the keeper ended by what PROBE
-/// would quit for. A link an earlier quit broke is healed first, with one
-/// try of at most HEAL: the request that quit is never sent again, since
-/// the keeper may have done it.
-pub(crate) fn interruptible<T>(client: &mut Client, probe: crate::quit::NativeStop, heal: std::time::Duration,
+/// OP on LINK's client, each of its waits on the keeper ended by what
+/// PROBE would quit for, all within WITHIN. A link an earlier quit broke
+/// is healed first, in a budget of its own as long: the request that quit
+/// is never sent again, since the keeper may have done it.
+pub(crate) fn interruptible<T>(link: &mut Link, probe: crate::quit::NativeStop, within: std::time::Duration,
                                op: impl FnOnce(&mut Client) -> Result<T, String>) -> Result<T, WaitError> {
-    client.interruptible(Box::new(move || probe.due()), |client| {
-        if client.broken().is_some() { crate::host::keeper_heal(client, heal)?; }
-        op(client)
-    })
+    if link.client.broken().is_some() { link.heal(probe.clone(), within)?; }
+    link.client.interruptible(Box::new(move || probe.due()), within, op)
 }

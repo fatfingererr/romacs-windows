@@ -83,6 +83,8 @@ pub struct Client {
     stop: Option<Stop>,
     /// Whether a probe stopped a wait since [`Client::interruptible`] began.
     stopped: bool,
+    /// When every wait of the call [`Client::interruptible`] runs is over.
+    limit: Option<Instant>,
     /// Why the link broke, while it is broken.
     broken: Option<String>,
     /// What the keeper said of itself: its pid and its incarnation.
@@ -174,7 +176,7 @@ impl Client {
     fn open(path: &Path, classes: Vec<ClassRange>, deadline: Instant, stop: &mut dyn FnMut() -> bool) -> Result<Self, WaitError> {
         let socket = dial(path, deadline, stop)?;
         let mut client = Self { socket, decoder: Decoder::default(), fds: VecDeque::new(), seq: 0, path: path.into(), stop: None,
-                                stopped: false, broken: None, keeper: Hello { epoch: 0, pid: 0, classes: Vec::new() },
+                                stopped: false, limit: None, broken: None, keeper: Hello { epoch: 0, pid: 0, classes: Vec::new() },
                                 classes: Vec::new(), events: VecDeque::new() };
         let mut wire = Vec::new();
         Hello { epoch: 0, pid: std::process::id(), classes: classes.clone() }.record().encode_into(&mut wire);
@@ -262,16 +264,24 @@ impl Client {
         Ok(())
     }
 
-    /// Run OP with STOP lent to every wait it makes. A stopped wait is
-    /// [`WaitError::Interrupted`], and leaves the link broken.
+    /// Run OP with STOP lent to every wait it makes, all of them over
+    /// WITHIN from now. A stopped wait is [`WaitError::Interrupted`], and
+    /// leaves the link broken.
     ///
     /// # Errors
     /// Stopped, or OP's own failure.
-    pub fn interruptible<T>(&mut self, stop: Stop, op: impl FnOnce(&mut Self) -> Result<T, String>) -> Result<T, WaitError> {
-        (self.stop, self.stopped) = (Some(stop), false);
+    pub fn interruptible<T>(&mut self, stop: Stop, within: Duration, op: impl FnOnce(&mut Self) -> Result<T, String>) -> Result<T, WaitError> {
+        (self.stop, self.stopped, self.limit) = (Some(stop), false, Some(Instant::now() + within));
         let result = op(self);
-        self.stop = None;
+        (self.stop, self.limit) = (None, None);
         result.map_err(|e| if self.stopped { WaitError::Interrupted } else { WaitError::Failed(e) })
+    }
+
+    /// When a wait that starts now is over: [`PATIENCE`] from now, or the
+    /// end of the call [`Self::interruptible`] runs, whichever is sooner.
+    fn deadline(&self) -> Instant {
+        let patient = Instant::now() + PATIENCE;
+        self.limit.map_or(patient, |limit| limit.min(patient))
     }
 
     /// CALL with the probe [`Self::interruptible`] lent, or one that never stops.
@@ -306,7 +316,7 @@ impl Client {
         self.seq += 1;
         let mut wire = Vec::new();
         romacs_record::record::encode(self.seq, proto::CLASS, kind, payload, &mut wire);
-        match self.exchange(&wire, fds, Instant::now() + PATIENCE, stop) {
+        match self.exchange(&wire, fds, self.deadline(), stop) {
             Ok(answer) => answer.map_err(WaitError::Failed),
             Err(error) => Err(self.break_link(error)),
         }
@@ -364,7 +374,7 @@ impl Client {
                                                  fresh.keeper.pid, self.keeper.pid)));
         }
         let events = std::mem::take(&mut self.events);
-        *self = Self { events, stop: self.stop.take(), stopped: self.stopped, ..fresh };
+        *self = Self { events, stop: self.stop.take(), stopped: self.stopped, limit: self.limit, ..fresh };
         Ok(())
     }
 
@@ -377,37 +387,42 @@ impl Client {
     /// As [`Self::reconnect_with`].
     pub fn reconnect(&mut self) -> Result<(), String> { self.probed(Self::reconnect_with) }
 
-    /// [`Self::reconnect`], trying until the keeper listens again, the waits
-    /// stopped by STOP.
+    /// [`Self::reconnect`], trying until the keeper listens again, every
+    /// try within one deadline, the waits stopped by STOP. Not found again,
+    /// the link is broken ([`Self::heal`]).
     ///
     /// # Errors
     /// Stopped; no keeper answers, or another incarnation does.
     pub fn reconnect_with(&mut self, stop: &mut dyn FnMut() -> bool) -> Result<(), WaitError> {
-        let deadline = Instant::now() + PATIENCE;
-        let fresh = loop {
-            match Self::connect_with(&self.path, self.spoken(), stop) {
-                Ok(client) => break client,
+        let found = self.find_again(self.deadline(), stop);
+        found.and_then(|fresh| self.adopt(fresh)).map_err(|error| self.break_link(error))
+    }
+
+    /// A new connection to the keeper where it listens, tried until DEADLINE.
+    fn find_again(&self, deadline: Instant, stop: &mut dyn FnMut() -> bool) -> Result<Self, WaitError> {
+        loop {
+            match Self::open(&self.path, self.spoken(), deadline, stop) {
+                Ok(client) => return Ok(client),
                 Err(WaitError::Failed(e)) => pause(deadline, stop, WaitError::Failed(e))?,
                 Err(stopped) => return Err(stopped),
             }
-        };
-        self.adopt(fresh)
+        }
     }
 
-    /// Link a broken session again with one try of at most PATIENCE: the
-    /// same keeper, a new connection. Nothing when the link is whole.
+    /// Link a broken session again with one try: the same keeper, a new
+    /// connection. Nothing when the link is whole.
     ///
     /// # Errors
     /// As [`Self::heal_with`].
-    pub fn heal(&mut self, patience: Duration) -> Result<(), String> { self.probed(|client, stop| client.heal_with(patience, stop)) }
+    pub fn heal(&mut self) -> Result<(), String> { self.probed(Self::heal_with) }
 
     /// [`Self::heal`], the waits stopped by STOP.
     ///
     /// # Errors
-    /// Stopped; no keeper answers within PATIENCE, or another incarnation does.
-    pub fn heal_with(&mut self, patience: Duration, stop: &mut dyn FnMut() -> bool) -> Result<(), WaitError> {
+    /// Stopped; no keeper answers in time, or another incarnation does.
+    pub fn heal_with(&mut self, stop: &mut dyn FnMut() -> bool) -> Result<(), WaitError> {
         if self.broken.is_none() { return Ok(()); }
-        let fresh = Self::open(&self.path, self.spoken(), Instant::now() + patience, stop)?;
+        let fresh = Self::open(&self.path, self.spoken(), self.deadline(), stop)?;
         self.adopt(fresh)
     }
 

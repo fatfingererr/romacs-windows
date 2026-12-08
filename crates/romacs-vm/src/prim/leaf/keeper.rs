@@ -37,14 +37,14 @@ impl Leaf<'_> {
     /// OP on the keeper's client, each of its waits ended by a quit
     /// (`crate::keeper::interruptible`).
     fn keeper<T>(&mut self, op: impl FnOnce(&mut Client) -> std::result::Result<T, String>) -> std::result::Result<T, Fault> {
-        self.keeper_healing(romacs_keeper::client::PATIENCE, op)
+        self.keeper_within(romacs_keeper::client::PATIENCE, op)
     }
 
-    /// `Self::keeper`, a broken link healed with one try of at most HEAL.
-    fn keeper_healing<T>(&mut self, heal: std::time::Duration, op: impl FnOnce(&mut Client) -> std::result::Result<T, String>)
+    /// `Self::keeper`, every wait over WITHIN from now.
+    fn keeper_within<T>(&mut self, within: std::time::Duration, op: impl FnOnce(&mut Client) -> std::result::Result<T, String>)
                          -> std::result::Result<T, Fault> {
         let probe = self.native_stop();
-        let result = crate::keeper::interruptible(&mut self.link()?.client, probe, heal, op);
+        let result = crate::keeper::interruptible(self.link()?, probe, within, op);
         result.map_err(|error| self.keeper_fault(error))
     }
 
@@ -189,9 +189,9 @@ impl Leaf<'_> {
             }
             "events" => {
                 // Timers drain events under `inhibit-quit', which no quit
-                // ends: a broken link gets one short try here, the full one
-                // at the next request.
-                let events = self.keeper_healing(romacs_keeper::client::SLICE, crate::keeper::events)?;
+                // ends: healing, draining and finding the keeper again after
+                // its exec get one slice each, the next request the full time.
+                let events = self.keeper_within(romacs_keeper::client::SLICE, crate::keeper::events)?;
                 let events: Vec<Value> = events.iter().map(|event| match event {
                     romacs_keeper::Event::Status(row) => { let row = self.keeper_row(row); let tag = self.intern("status"); self.cons(tag, row) }
                     romacs_keeper::Event::Exec => { let tag = self.intern("exec"); self.cons(tag, Value::NIL) }
