@@ -1,5 +1,5 @@
 {
- "what": "test/gnu/test is GNU Emacs's test/ directory at the oracle pin, imported byte-for-byte and never edited, less the GNU files `excluded` drops deliberately: its ChangeLog, README, build files and CI under infra/, which no test or tool reads, and the suites of GNU mechanisms and libraries Romacs deleted, which cannot load without them (lisp/textmodes/ispell-*: the spelling-program protocol, see ledger/divergences/LISP-SPELL.md; lisp/erc/*: ERC IRC client, see ledger/divergences/LISP-ERC.md; lisp/net/eudc-*: EUDC directory client, see ledger/divergences/LISP-NET-LEGACY.md; lisp/net/webjump-tests.el: webjump hotlist, see ledger/divergences/LISP-NET-WEBJUMP-UTILS.md; lisp/nxml/*: nxml-mode, RELAX NG validator and XSD regexp support, XML files open in sgml-mode's xml-mode, see ledger/divergences/LISP-XML-MODE.md; lisp/speedbar-tests.el: speedbar, see ledger/divergences/LISP-SPEEDBAR.md; lisp/play/* and lisp/obsolete/*: the games, morse.el, and the obsoleted libraries, all but package-x.el).",
+ "what": "test/gnu/test is GNU Emacs's test/ directory at the oracle pin, imported byte-for-byte and never edited, less the GNU files `excluded` drops deliberately: its ChangeLog, README, build files and CI under infra/, which no test or tool reads, and the suites of GNU mechanisms and libraries Romacs deleted, which cannot load without them (lisp/textmodes/ispell-*: the spelling-program protocol, see ledger/divergences/LISP-SPELL.md; lisp/erc/*: ERC IRC client, see ledger/divergences/LISP-ERC.md; lisp/net/eudc-*: EUDC directory client, see ledger/divergences/LISP-NET-LEGACY.md; lisp/net/webjump-tests.el: webjump hotlist, see ledger/divergences/LISP-NET-WEBJUMP-UTILS.md; lisp/nxml/*: nxml-mode, RELAX NG validator and XSD regexp support, XML files open in sgml-mode's xml-mode, see ledger/divergences/LISP-XML-MODE.md; lisp/speedbar-tests.el: speedbar, see ledger/divergences/LISP-SPEEDBAR.md; lisp/term-tests.el: term.el terminal emulator, replaced by native romacs-term, see ledger/divergences/LISP-TERM.md; lisp/play/* and lisp/obsolete/*: the games, morse.el, and the obsoleted libraries, all but package-x.el).",
  "gnu_repository": "https://git.savannah.gnu.org/git/emacs.git",
  "gnu_local_mirror": "<recording-path-redacted>/gnu-emacs-ref",
  "gnu_commit": "45b0f7699df36b3849edc3bdef37d4cb9e75b9ea",
@@ -16,9 +16,10 @@
   "lisp/nxml/*",
   "lisp/obsolete/*",
   "lisp/play/*",
-  "lisp/speedbar-tests.el"
+  "lisp/speedbar-tests.el",
+  "lisp/term-tests.el"
  ],
- "test_tree": "4ebfd779ceec148662b5e08af0cd6463523b641a",
+ "test_tree": "de23a3fa973ffec5caf6517a2030223b81c1b23a",
  "rederive": "git -C GNU archive --format=tar --prefix=test/ 45b0f7699df:test | tar -x -C test/gnu && (delete each path `excluded` names) && git add -f test/gnu/test && git write-tree --prefix=test/gnu/test/  # must print test_tree",
  "drift_check": "python3 test/gnu/run.py verify-pin [--gnu GNU]  # the working tree hashes to test_tree; with GNU, test_tree is GNU's test/ less excluded"
 }

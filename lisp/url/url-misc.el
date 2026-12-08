@@ -50,25 +50,26 @@
 (defvar url-misc-rlogin-obsolete-warned-once nil)
 (make-obsolete-variable 'url-misc-rlogin-obsolete-warned-once nil "29.1")
 
+(autoload 'romacs-term-run-command "romacs-term-compat")
+(declare-function romacs-term-run-command "romacs-term-compat" (name program &rest args))
+
 (defun url-do-terminal-emulator (type server port user)
-  (switch-to-buffer
-   (apply
-    'make-term
-    (format "%s%s" (if user (concat user "@") "") server)
-    (cond ((eq type 'rlogin) "rlogin")
-	  ((eq type 'telnet) "telnet")
-	  ((eq type 'tn3270) "tn3270")
-	  (t (error "Unknown terminal emulator required: %s" type)))
-    nil
-    (cond ((eq type 'rlogin)
-           (unless url-misc-rlogin-obsolete-warned-once
-             (lwarn 'url :error "Method `rlogin' is obsolete")
-             (setq url-misc-rlogin-obsolete-warned-once t))
-	   (if user (list server "-l" user) (list server)))
-	  ((eq type 'telnet)
-	   (if port (list server port) (list server)))
-	  ((eq type 'tn3270)
-	   (list server))))))
+  (apply
+   #'romacs-term-run-command
+   (format "*%s%s*" (if user (concat user "@") "") server)
+   (cond ((eq type 'rlogin) "rlogin")
+	 ((eq type 'telnet) "telnet")
+	 ((eq type 'tn3270) "tn3270")
+	 (t (error "Unknown terminal emulator required: %s" type)))
+   (cond ((eq type 'rlogin)
+          (unless url-misc-rlogin-obsolete-warned-once
+            (lwarn 'url :error "Method `rlogin' is obsolete")
+            (setq url-misc-rlogin-obsolete-warned-once t))
+	  (if user (list server "-l" user) (list server)))
+	 ((eq type 'telnet)
+	  (if port (list server port) (list server)))
+	 ((eq type 'tn3270)
+	  (list server)))))
 
 ;;;###autoload
 (defun url-generic-emulator-loader (url)

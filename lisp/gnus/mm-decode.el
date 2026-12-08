@@ -893,8 +893,6 @@ external if displayed external."
 	       handle 'mailcap-save-binary-file)))))))))
 
 (defvar mailcap-mime-extensions)	; mailcap-mime-info autoloads
-(declare-function term-mode "term" ())
-(declare-function term-char-mode "term" ())
 
 (defun mm-display-external (handle method)
   "Display HANDLE using METHOD."
@@ -974,47 +972,33 @@ external if displayed external."
 	  (message "Viewing with %s" method)
 	  (cond
 	   (needsterm
+	    (unless window-system
+	      (ignore-errors (delete-file file))
+	      (ignore-errors (delete-directory (file-name-directory file)))
+	      (user-error "Terminal MIME display requires a graphical display"))
 	    (let ((command (mm-mailcap-command
 			    method file (mm-handle-type handle))))
 	      (unwind-protect
-		  (if window-system
-		      (set-process-sentinel
-		       (apply #'start-process "*display*" nil
-                              (append
-                               (if (listp mm-external-terminal-program)
-                                   mm-external-terminal-program
-                                 ;; Be backwards-compatible.
-                                 (list mm-external-terminal-program
-                                       "-e"))
-                               (list shell-file-name
-				     shell-command-switch
-                                     command)))
-		       (lambda (process _state)
-			 (if (eq 'exit (process-status process))
-			     (run-at-time
-			      60.0 nil
-			      (lambda ()
-				(ignore-errors (delete-file file))
-				(ignore-errors (delete-directory
-						(file-name-directory
-						 file))))))))
-		    (require 'term)
-		    (set-buffer
-		     (setq buffer
-			   (make-term "display"
-				      shell-file-name
-				      nil
-				      shell-command-switch command)))
-		    (term-mode)
-		    (term-char-mode)
-		    (set-process-sentinel
-		     (get-buffer-process buffer)
-		     (lambda (process _state)
-		       (when (eq 'exit (process-status process))
-			 (ignore-errors (delete-file file))
-			 (ignore-errors
-			   (delete-directory (file-name-directory file))))))
-		    (pop-to-buffer buffer))
+		  (set-process-sentinel
+		   (apply #'start-process "*display*" nil
+                          (append
+                           (if (listp mm-external-terminal-program)
+                               mm-external-terminal-program
+                             ;; Be backwards-compatible.
+                             (list mm-external-terminal-program
+                                   "-e"))
+                           (list shell-file-name
+				 shell-command-switch
+                                 command)))
+		   (lambda (process _state)
+		     (if (eq 'exit (process-status process))
+			 (run-at-time
+			  60.0 nil
+			  (lambda ()
+			    (ignore-errors (delete-file file))
+			    (ignore-errors (delete-directory
+					    (file-name-directory
+					     file))))))))
 		(mm-handle-set-external-undisplayer handle (cons file buffer))
 		(add-to-list 'mm-temp-files-to-be-deleted file t))
 	      (message "Displaying %s..." command))

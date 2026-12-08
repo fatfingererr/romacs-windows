@@ -24,26 +24,26 @@
 ;; At the moment, eshell is stream-based in its interactive input and
 ;; output.  This means that full-screen commands, such as "vi" or
 ;; "lynx", will not display correctly.  These are therefore thought of
-;; as "visual" programs.  In order to run these programs under Emacs,
-;; Eshell uses the term.el package, and invokes them in a separate
-;; buffer, giving the illusion that Eshell itself is allowing these
-;; visual processes to execute.
+;; as "visual" programs.  In order to run these programs under Romacs,
+;; Eshell uses `romacs-term' and invokes them in a separate buffer,
+;; giving the illusion that Eshell itself is allowing these visual
+;; processes to execute.
 
 ;;; Code:
 
 (require 'cl-lib)
 (require 'esh-util)
 (require 'esh-ext)
-(require 'term)
+
+(autoload 'romacs-term-run-command "romacs-term-compat")
+(declare-function romacs-term-run-command "romacs-term-compat" (name program &rest args))
 
 ;;;###esh-module-autoload
 (progn
 (defgroup eshell-term nil
-  "This module causes visual commands (e.g., `vi') to be executed by
-the `term' package, which comes with Emacs.  This package handles most
-of the ANSI control codes, allowing curses-based applications to run
-within an Emacs window.  The variable `eshell-visual-commands' defines
-which commands are considered visual in nature."
+  "This module causes visual commands (e.g., `vi') to be executed in
+a native `romacs-term' buffer.  The variable `eshell-visual-commands'
+defines which commands are considered visual in nature."
   :tag "Running visual commands"
   :group 'eshell-module))
 
@@ -111,29 +111,22 @@ See also `eshell-visual-commands' and `eshell-visual-subcommands'."
 		       (repeat (string :tag "Option"))))
   :version "24.4")
 
-;; If you change this from term-term-name, you need to ensure that the
-;; value you choose exists in the system's terminfo database.  (Bug#12485)
-(defcustom eshell-term-name term-term-name
-  "Name to use for the TERM variable when running visual commands.
-See `term-term-name' in term.el for more information on how this is
-used."
-  :version "24.3"	       ; eterm -> term-term-name = eterm-color
+(defcustom eshell-term-name "xterm-256color"
+  "Obsolete: `romacs-term' sets TERM for visual commands."
+  :version "24.3"
   :type 'string)
+(make-obsolete-variable 'eshell-term-name nil "0.1.2")
 
 (defcustom eshell-escape-control-x t
-  "If non-nil, allow <C-x> to be handled by Emacs key in visual buffers.
-See the variables `eshell-visual-commands',
-`eshell-visual-subcommands', and `eshell-visual-options'.  If
-this variable is set to nil, <C-x> will send that control
-character to the invoked process."
+  "Obsolete: `romacs-term-keymap-exceptions' controls C-x in visual buffers."
   :type 'boolean)
+(make-obsolete-variable 'eshell-escape-control-x 'romacs-term-keymap-exceptions "0.1.2")
 
 (defcustom eshell-destroy-buffer-when-process-dies nil
-  "If non-nil, term buffers are destroyed after their processes die.
-WARNING: Setting this to non-nil may result in unexpected
-behavior for short-lived processes, see bug#18108."
+  "Obsolete: unused with `romacs-term' visual buffers."
   :version "25.1"
   :type 'boolean)
+(make-obsolete-variable 'eshell-destroy-buffer-when-process-dies nil "0.1.2")
 
 ;;; Internal Variables:
 
@@ -142,7 +135,7 @@ behavior for short-lived processes, see bug#18108."
 ;;; Functions:
 
 (defun eshell-term-initialize ()    ;Called from `eshell-mode' via intern-soft!
-  "Initialize the `term' interface code."
+  "Initialize the `romacs-term' visual command interface."
   (setq-local eshell-interpreter-alist
 	(cons (cons #'eshell-visual-command-p
 		    'eshell-exec-visual)
@@ -162,7 +155,7 @@ visual command, returns non-nil."
                               :test 'string=)))))
 
 (defun eshell-exec-visual (&rest args)
-  "Run the specified PROGRAM in a terminal emulation buffer.
+  "Run the specified PROGRAM in a `romacs-term' buffer.
 ARGS are passed to the program.  At the moment, no piping of input is
 allowed."
   (let* (eshell-interpreter-alist
@@ -171,46 +164,14 @@ allowed."
 	 (args (flatten-tree
 		(eshell-stringify-list (append (cdr interp)
 					       (cdr args)))))
-	 (term-buf
-	  (generate-new-buffer
-	   (concat "*" (file-name-nondirectory program) "*")))
 	 (eshell-buf (current-buffer)))
     (save-current-buffer
-      (switch-to-buffer term-buf)
-      (term-mode)
-      (setq-local term-term-name eshell-term-name)
-      (setq-local eshell-parent-buffer eshell-buf)
-      (term-exec term-buf program program nil args)
-      (let ((proc (get-buffer-process term-buf)))
-	(if (and proc (eq 'run (process-status proc)))
-	    (set-process-sentinel proc #'eshell-term-sentinel)
-	  (error "Failed to invoke visual command")))
-      (term-char-mode)
-      (when eshell-escape-control-x
-        ;; Don't drop existing escape char.
-        (let (term-escape-char)
-          (term-set-escape-char ?\C-x)))))
+      (let ((term-buf (apply #'romacs-term-run-command
+			     (concat "*" (file-name-nondirectory program) "*")
+			     program args)))
+	(with-current-buffer term-buf
+	  (setq-local eshell-parent-buffer eshell-buf)))))
   nil)
-
-;; Process sentinels receive two arguments.
-(defun eshell-term-sentinel (proc msg)
-  "Clean up the buffer visiting PROC.
-If `eshell-destroy-buffer-when-process-dies' is non-nil, destroy
-the buffer."
-  (term-sentinel proc msg) ;; First call the normal term sentinel.
-  (when eshell-destroy-buffer-when-process-dies
-    (let ((proc-buf (process-buffer proc)))
-      (when (and proc-buf (buffer-live-p proc-buf)
-                 (not (eq 'run (process-status proc)))
-                 (= (process-exit-status proc) 0))
-        (if (eq (current-buffer) proc-buf)
-            (let ((buf (and (boundp 'eshell-parent-buffer)
-                            eshell-parent-buffer
-                            (buffer-live-p eshell-parent-buffer)
-                            eshell-parent-buffer)))
-              (if buf
-                  (switch-to-buffer buf))))
-        (kill-buffer proc-buf)))))
 
 ;; jww (1999-09-17): The code below will allow Eshell to send input
 ;; characters directly to the currently running interactive process.

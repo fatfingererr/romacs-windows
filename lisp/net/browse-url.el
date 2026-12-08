@@ -505,27 +505,24 @@ highlighting, assuming the normal default for showing the cursor."
   :version "23.1")
 
 (defcustom browse-url-text-input-field 'avoid
-  "Action on selecting an existing text browser buffer at an input field.
-What to do when sending a new URL to an existing text browser buffer in Emacs
-if the browser cursor is on an input field (in which case the `g' command
-would be entered as data).  Such fields are recognized by the
-underlines ____.  Allowed values: nil: disregard it, `warn': warn the
-user and don't emit the URL, `avoid': try to avoid the field by moving
-down (this *won't* always work)."
+  "Obsolete: `browse-url-text-emacs' opens a fresh `romacs-term' buffer."
   :type '(choice (const :tag "Move to try to avoid field" :value avoid)
                  (const :tag "Disregard" :value nil)
                  (const :tag "Warn, don't emit URL" :value warn))
   :version "23.1")
+(make-obsolete-variable 'browse-url-text-input-field nil "0.1.2")
 
 (defcustom browse-url-text-input-attempts 10
-  "How many times to try to move down from a series of text browser input fields."
+  "Obsolete: `browse-url-text-emacs' opens a fresh `romacs-term' buffer."
   :type 'integer
   :version "23.1")
+(make-obsolete-variable 'browse-url-text-input-attempts nil "0.1.2")
 
 (defcustom browse-url-text-input-delay 0.2
-  "Seconds to wait for a text browser between moves down from an input field."
+  "Obsolete: `browse-url-text-emacs' opens a fresh `romacs-term' buffer."
   :type 'number
   :version "23.1")
+(make-obsolete-variable 'browse-url-text-input-delay nil "0.1.2")
 
 (defcustom browse-url-kde-program "kde-open"
   "The name by which to invoke the KDE web browser."
@@ -1545,79 +1542,21 @@ The optional argument NEW-WINDOW is not used."
 
 (function-put 'browse-url-text-xterm 'browse-url-browser-kind 'external)
 
-;; --- Lynx in an Emacs "term" window ---
+;; --- Lynx in a Romacs terminal window ---
 
-(declare-function term-char-mode "term" ())
-(declare-function term-send-down "term" ())
-(declare-function term-send-string "term" (proc str))
+(autoload 'romacs-term-run-command "romacs-term-compat")
+(declare-function romacs-term-run-command "romacs-term-compat" (name program &rest args))
 
 ;;;###autoload
-(defun browse-url-text-emacs (url &optional new-buffer)
-  "Ask a text browser to load URL.
+(defun browse-url-text-emacs (url &optional _new-buffer)
+  "Ask a text browser to load URL in a `romacs-term' buffer.
 URL defaults to the URL around or before point.
-This runs the text browser specified by `browse-url-text-browser'.
-With a prefix argument, it runs a new browser process in a new buffer.
-
-When called interactively, if variable `browse-url-new-window-flag' is
-non-nil, load the document in a new browser process in a new term window,
-otherwise use any existing one.  A non-nil interactive prefix argument
-reverses the effect of `browse-url-new-window-flag'.
-
-When called non-interactively, optional second argument NEW-WINDOW is
-used instead of `browse-url-new-window-flag'."
+This runs the text browser specified by `browse-url-text-browser'."
   (interactive (browse-url-interactive-arg "Text browser URL: "))
-  (let* ((system-uses-terminfo t)     ; Lynx uses terminfo
-	 ;; (term-term-name "vt100") ; ??
-	 (buf (get-buffer "*text browser*"))
-	 (proc (and buf (get-buffer-process buf)))
-	 (n browse-url-text-input-attempts))
-    (require 'term)
-    (if (and (browse-url-maybe-new-window new-buffer) buf)
-	;; Rename away the OLD buffer.  This isn't very polite, but
-	;; term insists on working in a buffer named *lynx* and would
-	;; choke on *lynx*<1>
-	(progn (set-buffer buf)
-	       (rename-uniquely)))
-    (if (or (browse-url-maybe-new-window new-buffer)
-	    (not buf)
-	    (not proc)
-	    (not (memq (process-status proc) '(run stop))))
-	;; start a new text browser
-	(progn
-          (setq buf
-                (apply #'make-term
-                       `(,browse-url-text-browser
-			 ,browse-url-text-browser
-			 nil ,@browse-url-text-emacs-args
-			 ,url)))
-          (switch-to-buffer buf)
-          (term-char-mode)
-          (set-process-sentinel
-           (get-buffer-process buf)
-           ;; Don't leave around a dead one (especially because of its
-           ;; munged keymap.)
-           (lambda (process _event)
-             (if (not (memq (process-status process) '(run stop)))
-                 (let ((buf (process-buffer process)))
-                   (if buf (kill-buffer buf)))))))
-      ;; Send the url to the text browser in the old buffer
-      (let ((win (get-buffer-window buf t)))
-	(if win
-	    (select-window win)
-	  (switch-to-buffer buf)))
-      (if (eq (following-char) ?_)
-	  (cond ((eq browse-url-text-input-field 'warn)
-		 (error "Please move out of the input field first"))
-		((eq browse-url-text-input-field 'avoid)
-		 (while (and (eq (following-char) ?_) (> n 0))
-		   (term-send-down)	; down arrow
-		   (sit-for browse-url-text-input-delay))
-		 (if (eq (following-char) ?_)
-		     (error "Cannot move out of the input field, sorry")))))
-      (term-send-string proc (concat "g"    ; goto
-				     "\C-u" ; kill default url
-				     url
-				     "\r")))))
+  (apply #'romacs-term-run-command
+         (format "*%s*" browse-url-text-browser)
+         browse-url-text-browser
+         (append browse-url-text-emacs-args (list url))))
 
 (function-put 'browse-url-text-emacs 'browse-url-browser-kind 'internal)
 

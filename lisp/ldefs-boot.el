@@ -1746,18 +1746,9 @@ The optional argument NEW-WINDOW is not used.
 
 (fn URL &optional NEW-WINDOW)" t)
 (autoload 'browse-url-text-emacs "browse-url"
-"Ask a text browser to load URL.
+"Ask a text browser to load URL in a `romacs-term' buffer.
 URL defaults to the URL around or before point.
 This runs the text browser specified by `browse-url-text-browser'.
-With a prefix argument, it runs a new browser process in a new buffer.
-
-When called interactively, if variable `browse-url-new-window-flag' is
-non-nil, load the document in a new browser process in a new term window,
-otherwise use any existing one.  A non-nil interactive prefix argument
-reverses the effect of `browse-url-new-window-flag'.
-
-When called non-interactively, optional second argument NEW-WINDOW is
-used instead of `browse-url-new-window-flag'.
 
 (fn URL &optional NEW-BUFFER)" t)
 (autoload 'browse-url-irc "browse-url"
@@ -24997,53 +24988,6 @@ Prefix argument means invert sense of `tcl-use-smart-word-finder'.
 ;;; Generated autoloads from tempo.el
 
 (register-definition-prefixes "tempo" '("tempo-"))
-
-
-;;; Generated autoloads from term.el
-
-(autoload 'make-term "term"
-"Make a term process NAME in a buffer, running PROGRAM.
-The name of the buffer is made by surrounding NAME with `*'s.
-If there is already a running process in that buffer, it is not restarted.
-Optional third arg STARTFILE is the name of a file to send the contents of to
-the process.  Any more args are arguments to PROGRAM.
-
-(fn NAME PROGRAM &optional STARTFILE &rest SWITCHES)")
-(autoload 'term "term"
-"Start a terminal-emulator in a new buffer.
-The buffer is in Term mode; see `term-mode' for the
-commands to use in that buffer.
-
-\\<term-raw-map>Type \\[switch-to-buffer] to switch to another buffer.
-
-(fn PROGRAM)" t)
-(autoload 'ansi-term "term"
-"Start a terminal-emulator in a new buffer.
-This is almost the same as `term' apart from always creating a new buffer,
-and \\`C-x' being marked as a `term-escape-char'.
-
-(fn PROGRAM &optional NEW-BUFFER-NAME)" t)
-(autoload 'serial-term "term"
-"Start a terminal-emulator for a serial port in a new buffer.
-PORT is the path or name of the serial port.  For example, this
-could be \"/dev/ttyS0\" on Unix.  On Windows, this could be
-\"COM1\" or \"\\\\.\\COM10\".
-
-SPEED is the speed of the serial port in bits per second.  9600
-is a common value.  SPEED can be nil, see
-`serial-process-configure' for details.
-
-Usually `term-char-mode' is used, but if LINE-MODE (the prefix
-when used interactively) is non-nil, `term-line-mode' is used
-instead.
-
-The buffer is in Term mode; see `term-mode' for the commands to
-use in that buffer.
-
-\\<term-raw-map>Type \\[switch-to-buffer] to switch to another buffer.
-
-(fn PORT SPEED &optional LINE-MODE)" t)
-(register-definition-prefixes "term" '("ansi-term-color-vector" "serial-" "term-"))
 
 
 ;;; Generated autoloads from emacs-lisp/testcover.el

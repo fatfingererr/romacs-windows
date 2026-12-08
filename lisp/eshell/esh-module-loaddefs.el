@@ -159,11 +159,9 @@ it to get a real sense of how it works." :tag "Smart display of output" :group '
 ;;; Generated autoloads from em-term.el
 
 (defgroup eshell-term nil
-"This module causes visual commands (e.g., `vi') to be executed by
-the `term' package, which comes with Emacs.  This package handles most
-of the ANSI control codes, allowing curses-based applications to run
-within an Emacs window.  The variable `eshell-visual-commands' defines
-which commands are considered visual in nature." :tag "Running visual commands" :group 'eshell-module)
+"This module causes visual commands (e.g., `vi') to be executed in
+a native `romacs-term' buffer.  The variable `eshell-visual-commands'
+defines which commands are considered visual in nature." :tag "Running visual commands" :group 'eshell-module)
 
 
 ;;; Generated autoloads from em-tramp.el
