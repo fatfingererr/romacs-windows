@@ -503,8 +503,8 @@ When HELLO-LINE is `:none', sends no greeting on accept."
       (when (and server (process-live-p server)) (delete-process server))
       (ignore-errors (delete-directory dir t)))))
 
-(ert-deftest romacs-service-detached-stale-socket-spawns-once ()
-  "Detached supervision respawns over a stale socket when previous child died."
+(ert-deftest romacs-service-child-stale-socket-spawns-once ()
+  "Child supervision respawns over a stale socket when previous child died."
   (let* ((tmp (romacs-service-test--make-temp-socket))
          (dir (car tmp))
          (sock (cdr tmp))
@@ -517,12 +517,12 @@ When HELLO-LINE is `:none', sends no greeting on accept."
             (insert (format "#!/bin/sh\necho spawned >> %s\nsleep 5\n" (shell-quote-argument marker))))
           (set-file-modes script #o755)
           (romacs-service-register
-           'test-detached
+           'test-child
            :socket-option (lambda () sock)
            :program-option (lambda () script)
-           :supervise 'detached
+           :supervise 'child
            :reconnect nil)
-          (let ((svc (romacs-service-get 'test-detached))
+          (let ((svc (romacs-service-get 'test-child))
                 (romacs-service-spawn-retry-delay 5.0))
             ;; Simulate dead previous child process alongside stale socket file.
             (let ((dead (make-process :name "dead-child" :command '("true") :noquery t)))
@@ -531,14 +531,13 @@ When HELLO-LINE is `:none', sends no greeting on accept."
             (romacs-service-connect svc)
             (should (eq (plist-get (romacs-service-status svc) :phase) 'starting))
             (should (romacs-service-test--wait (lambda () (file-exists-p marker))))
-            ;; Direct spawn (no setsid wrapper): tracked child stays live!
-            (should (process-live-p (romacs-service-child-process svc)))
-            ;; Second connect while starting must NOT spawn a second child.
+            ;; Direct spawn: tracked child stays live and stop-process terminates it.
             (let ((first-child (romacs-service-child-process svc)))
+              (should (process-live-p first-child))
               (romacs-service-connect svc)
               (should (eq (romacs-service-child-process svc) first-child)))))
-      (ignore-errors (romacs-service-close 'test-detached t))
-      (ignore-errors (romacs-service-unregister 'test-detached))
+      (ignore-errors (romacs-service-close 'test-child t))
+      (ignore-errors (romacs-service-unregister 'test-child))
       (ignore-errors (delete-directory dir t)))))
 
 (ert-deftest romacs-service-missing-external-fails-cleanly ()
@@ -598,7 +597,7 @@ When HELLO-LINE is `:none', sends no greeting on accept."
           (setq server
                 (romacs-service-test--start-server
                  sock "ep-re"
-                 (lambda (_c msg) (push (gethash "method" msg) server-methods))
+                 (lambda (c msg) (push (cons c (gethash "method" msg)) server-methods))
                  (lambda (c) (push c clients))))
           (romacs-service-register
            'test-re-state
@@ -619,17 +618,75 @@ When HELLO-LINE is `:none', sends no greeting on accept."
           (should (equal old-errs '(disconnected)))
           (should (eql (plist-get (romacs-service-status 'test-re-state) :pending-count) 0))
           ;; Activity hook closing+reconnecting during send must not leak RPC to new socket.
-          (let ((romacs-service-activity-hook
+          (let ((client-before (car clients))
+                (romacs-service-activity-hook
                  (list (lambda (svc)
                          (when (and (eq svc (romacs-service-get 'test-re-state)) (not hook-fired))
                            (setq hook-fired t)
                            (romacs-service-close svc)
                            (romacs-service-connect svc))))))
-            (romacs-service-request 'test-re-state "second" nil #'ignore #'ignore))
-          (should (romacs-service-test--wait (lambda () (romacs-service-connected-p 'test-re-state))))
+            (romacs-service-request 'test-re-state "second" nil #'ignore #'ignore)
+            (should (romacs-service-test--wait
+                     (lambda () (and (romacs-service-connected-p 'test-re-state)
+                                     (not (eq (car clients) client-before))))))
+            (let ((replacement-client (car clients)))
+              ;; "second" was written to client-before, NEVER to replacement-client.
+              (should (romacs-service-test--wait
+                       (lambda () (member (cons client-before "second") server-methods))))
+              (should-not (member (cons replacement-client "second") server-methods))))
           (should (eql (plist-get (romacs-service-status 'test-re-state) :pending-count) 0)))
       (ignore-errors (romacs-service-unregister 'test-re-state))
       (dolist (c clients) (when (process-live-p c) (delete-process c)))
+      (when (and server (process-live-p server)) (delete-process server))
+      (ignore-errors (delete-directory dir t)))))
+
+(ert-deftest romacs-service-close-settles-on-quit-and-encode-error-notifies ()
+  "Pending requests settle even when `:on-state' quits; encode error notifies activity."
+  (let* ((tmp (romacs-service-test--make-temp-socket))
+         (dir (car tmp))
+         (sock (cdr tmp))
+         (server nil)
+         (client1 nil)
+         (settled-err nil)
+         (encode-err nil)
+         (activity-seen nil))
+    (unwind-protect
+        (progn
+          (setq server
+                (romacs-service-test--start-server
+                 sock "ep-quit" (lambda (_c _m) nil)
+                 (lambda (c) (setq client1 c))
+                 (concat (json-serialize
+                          (romacs-service-object "hello" "romacs-jabber" "version" [1 0]
+                                                 "epoch" "ep-quit" "max_line" 128))
+                         "\n")))
+          ;; 1. :on-state signalling `quit' on close still settles pending request.
+          (romacs-service-register
+           'test-quit-close
+           :socket-option (lambda () sock)
+           :reconnect nil
+           :on-state (lambda (_s _old new)
+                       (when (eq new 'stopped) (signal 'quit nil))))
+          (romacs-service-connect 'test-quit-close)
+          (should (romacs-service-test--wait (lambda () (romacs-service-connected-p 'test-quit-close))))
+          (romacs-service-request 'test-quit-close "slow" nil #'ignore
+                                  (lambda (e) (setq settled-err (plist-get e :kind))))
+          (condition-case nil (romacs-service-close 'test-quit-close) (quit nil))
+          (should (eq settled-err 'closed))
+          ;; 2. Queued request exceeding peer max_line fails with encode-error AND fires activity hook.
+          (let ((romacs-service-activity-hook
+                 (list (lambda (svc)
+                         (when (eq svc (romacs-service-get 'test-enc))
+                           (push (plist-get (romacs-service-status svc) :queued-count) activity-seen))))))
+            (romacs-service-register 'test-enc :socket-option (lambda () sock) :reconnect nil)
+            (romacs-service-request 'test-enc "big"
+                                    (romacs-service-object "s" (make-string 200 ?a))
+                                    #'ignore (lambda (e) (setq encode-err (plist-get e :kind))))
+            (should (romacs-service-test--wait (lambda () (eq encode-err 'encode-error))))
+            (should (equal (car activity-seen) 0))))
+      (ignore-errors (romacs-service-unregister 'test-quit-close))
+      (ignore-errors (romacs-service-unregister 'test-enc))
+      (when (and client1 (process-live-p client1)) (delete-process client1))
       (when (and server (process-live-p server)) (delete-process server))
       (ignore-errors (delete-directory dir t)))))
 

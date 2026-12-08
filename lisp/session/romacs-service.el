@@ -8,8 +8,8 @@
 ;; external service boundary: verified private AF_UNIX socket directory
 ;; (`0700'), non-blocking line-framed NDJSON / JSON-RPC 2.0 transport,
 ;; `hello' handshake with deadline and optional async `:on-hello' gate,
-;; non-blocking detached supervision, bounded enqueue-time request deadlines,
-;; bounded exponential reconnect, and live registry/activity hooks.
+;; non-blocking session-child supervision, bounded enqueue-time request
+;; deadlines, bounded exponential reconnect, and live registry/activity hooks.
 
 ;;; Code:
 
@@ -375,15 +375,16 @@ transport effects via `step-seq'."
     (setf (romacs-service-state svc) next-state)
     (when (eq (romacs-service-state-phase next-state) 'ready)
       (setf (romacs-service-spawn-attempted svc) nil))
-    (catch 'superseded
-      (dolist (effect effects)
-        (unless (eql seq (romacs-service-step-seq svc))
-          (throw 'superseded nil))
-        (romacs-service--apply-effect svc effect)))
-    (when settlements
-      (romacs-service--notify-activity svc)
-      (dolist (batch settlements)
-        (romacs-service--fail-entries (nth 2 batch) (nth 0 batch) (nth 1 batch))))
+    (unwind-protect
+        (catch 'superseded
+          (dolist (effect effects)
+            (unless (eql seq (romacs-service-step-seq svc))
+              (throw 'superseded nil))
+            (romacs-service--apply-effect svc effect)))
+      (when settlements
+        (romacs-service--notify-activity svc)
+        (dolist (batch settlements)
+          (romacs-service--fail-entries (nth 2 batch) (nth 0 batch) (nth 1 batch)))))
     next-state))
 
 (defun romacs-service--notify-state (svc old new)
@@ -426,7 +427,7 @@ transport effects via `step-seq'."
       (error
        (funcall done nil (error-message-string err))))))
 
-;;; Transport and non-blocking detached supervision
+;;; Transport and non-blocking session-child supervision
 
 (defun romacs-service--child-live-p (svc)
   "Return non-nil when SVC has a live supervised child process."
@@ -436,7 +437,7 @@ transport effects via `step-seq'."
           (t nil))))
 
 (defun romacs-service--spawn (svc)
-  "Launch SVC's program as a detached background process, then schedule connect."
+  "Launch SVC's program as a session-owned child process, then schedule connect."
   (let* ((spec (romacs-service-spec svc))
          (socket (romacs-service-state-socket (romacs-service-state svc)))
          (program (romacs-service-find-program svc)))
@@ -518,7 +519,7 @@ transport effects via `step-seq'."
                 (not (file-exists-p socket)))
            (romacs-service--step
             svc (cons 'fail (cons 'not-running (romacs-service-core-missing-message spec socket)))))
-          ((and (eq supervise 'detached)
+          ((and (eq supervise 'child)
                 (not (romacs-service--child-live-p svc))
                 (not (romacs-service-spawn-attempted svc)))
            (romacs-service--step svc (cons 'spawn socket)))
@@ -612,7 +613,10 @@ transport effects via `step-seq'."
          (encoded (romacs-service-core-encode-request
                    id method params (romacs-service--outbound-limit svc))))
     (if (eq (car encoded) 'error)
-        (progn (romacs-service--safe-call on-err (list :kind 'encode-error :message (cdr encoded))) nil)
+        (progn
+          (romacs-service--notify-activity svc)
+          (romacs-service--safe-call on-err (list :kind 'encode-error :message (cdr encoded)))
+          nil)
       (let* ((timer (when (and timeout (> timeout 0))
                       (run-at-time timeout nil #'romacs-service--timeout-request svc id timeout)))
              (entry (list :id id :on-ok on-ok :on-err on-err :timer timer)))
@@ -699,7 +703,7 @@ transport effects via `step-seq'."
 
 (defun romacs-service-close (name-or-svc &optional stop-process)
   "Close NAME-OR-SVC's socket, fail pending calls, and stop reconnecting.
-With non-nil STOP-PROCESS, also terminate a supervised detached child."
+With non-nil STOP-PROCESS, also terminate a supervised child process."
   (let ((svc (romacs-service--resolve name-or-svc)))
     (setf (romacs-service-spawn-attempted svc) nil)
     (romacs-service--step svc '(close))

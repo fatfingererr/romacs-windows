@@ -164,10 +164,11 @@ must be present on every install, or needs to read Lisp state directly.
   `:on-hello` gates), `romacs-service-notify`, `romacs-service-close`,
   `romacs-service-restart`, `romacs-service-status`, verified mode `0700`
   socket directory setup, non-blocking `AF_UNIX` line framing, handshake
-  and enqueue-time request deadlines, and user-managed (`external`) or
-  non-blocking `detached` supervision (`romacs-keeper` supervision plugs
-  in once `crates/romacs-keeper/src/client.rs` exposes an interruptible
-  non-blocking wait).
+  and enqueue-time request deadlines, and user-managed (`external`,
+  outliving editor restarts) or non-blocking session-owned (`child`)
+  supervision (`romacs-keeper` supervision for editor-started daemons
+  that outlive restarts plugs in once `crates/romacs-keeper/src/client.rs`
+  exposes an interruptible non-blocking wait).
 - **Status view** (`lisp/session/romacs-services-ui.el`): `M-x romacs-services`
   on `romacs-list-mode` showing live phase, version/epoch, pending/queued
   counts, and connect/close/restart commands.
