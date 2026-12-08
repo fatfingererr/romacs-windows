@@ -113,9 +113,7 @@ notify.  No optional agent integration is required.")
 
 ;;; Presentation seams
 
-;; Presentation layers such as `gnosis-feed' bind these around one batch.
-;; Every default reproduces the classic review exactly.  None of them
-;; changes grading, acceptance, scheduling or ownership checks.
+;; Presentation layers bind these for one batch without changing review state.
 
 (defcustom gnosis-review-feedback-menu-style 'popup
   "How post-answer actions are offered.
@@ -4057,9 +4055,7 @@ Include themata not yet due; accepted answers update their schedules."
      (gnosis-review--selection-ids
       (gnosis-review--read-selection 'tags)))))
 
-(keymap-popup-define gnosis-review-map
-  "Review"
-  :description "Review"
+(keymap-popup-define gnosis-review-map "Review" :description "Review"
   :group "Review"
   "d" ("Due themata" gnosis-review-due)
   "t" ("Due themata of tag(s)" gnosis-review-due-tags)
@@ -4079,6 +4075,10 @@ Include themata not yet due; accepted answers update their schedules."
   :group "Retention"
   "s" ("Set desired retention" gnosis-scheduler-set-retention)
   "H" ("History evidence" gnosis-study-history-audit))
+
+(declare-function romacs-mode-menu-register "romacs-mode-menu" (mode target))
+(with-eval-after-load 'romacs-mode-menu
+  (romacs-mode-menu-register 'gnosis-mode 'gnosis-review-map))
 
 ;;;###autoload
 (defun gnosis-review ()

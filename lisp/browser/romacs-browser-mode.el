@@ -27,6 +27,7 @@
 
 ;;; Code:
 
+(require 'keymap-popup)
 (require 'romacs-browser)
 (require 'romacs-browser-adblock)
 (require 'romacs-browser-dark)
@@ -189,6 +190,14 @@ Defaults to nil so the web page fills the entire viewport."
     (romacs-browser-bind-pointer map))
   "Keys of a browser buffer in Normal: bound keys are commands, C-q sends
 the next key as is, and unbound keys go to the page.")
+
+(keymap-popup-annotate romacs-browser-mode-map
+  :description "Browser" :exit-key "C-g" :group "Pages" romacs-browser-open "Open URL" romacs-browser-reload "Reload"
+  romacs-browser-back "Back" romacs-browser-forward "Forward"
+  :group "Links" romacs-browser-follow-hint "Follow link"
+  romacs-browser-follow-hint-new-buffer "Open link in new buffer" romacs-browser-copy-url "Copy URL"
+  :group "Page controls" romacs-browser-find "Find" romacs-browser-insert "Insert mode"
+  romacs-browser-passthrough "Toggle passthrough" romacs-browser-zoom-reset "Reset zoom")
 
 (defvar romacs-browser-insert-map
   (let ((map (make-sparse-keymap)))

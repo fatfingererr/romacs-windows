@@ -241,6 +241,18 @@
                 (should-not (directory-files temp-dir nil "^emm\\."))))))
       (ignore-errors (delete-directory temp-dir t)))))
 
+(ert-deftest romacs-term-mode-menu-keeps-control-keys-available ()
+  (require 'romacs-mode-menu)
+  (with-temp-buffer
+    (romacs-term-mode)
+    (use-local-map romacs-term--alternate)
+    (let (menu)
+      (cl-letf (((symbol-function 'keymap-popup) (lambda (map) (setq menu map))))
+        (romacs-mode-menu)
+        (should (eq menu romacs-term-mode-map))
+        (should (equal (keymap-popup--meta menu 'exit-key) "C-g"))
+        (should (eq (keymap-lookup menu "C-q") #'romacs-term-send-next-key))))))
+
 (provide 'romacs-term-compat-tests)
 
 ;;; romacs-term-compat-tests.el ends here

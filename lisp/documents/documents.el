@@ -22,6 +22,7 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'keymap-popup)
 (require 'documents-store)
 
 (declare-function romacs-document--create "prims/document.rs" (path password width height))
@@ -649,6 +650,27 @@ A document no longer at FILE opens where it was opened since
   "C-g" #'documents-quit-or-cancel "C-c C-l" #'org-store-link
   "<remap> <save-buffer>" #'documents-save-copy "<remap> <write-file>" #'documents-save-copy
   "<down-mouse-1>" #'ignore "<mouse-1>" #'ignore "<drag-mouse-1>" #'ignore "<double-mouse-1>" #'ignore)
+
+(keymap-popup-annotate documents-mode-map
+  :description "Document"
+  :exit-key "C-g"
+  :group "Pages"
+  documents-next-page "Next page"
+  documents-previous-page "Previous page"
+  documents-goto-page "Go to page"
+  imenu "Outline"
+  :group "View"
+  documents-enlarge "Zoom in"
+  documents-shrink "Zoom out"
+  documents-fit-width "Fit width"
+  documents-fit-page "Fit page"
+  :group "Search and links"
+  documents-search "Find text"
+  documents-follow-link "Follow link"
+  documents-copy "Copy text"
+  :group "Notes"
+  documents-add-note "Add note"
+  documents-goto-note "Go to note")
 
 (defun documents-password (password)
   "Open this document with PASSWORD."
