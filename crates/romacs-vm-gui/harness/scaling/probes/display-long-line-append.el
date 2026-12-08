@@ -2,12 +2,14 @@
 
 ;; Text streamed onto the end of one long word-wrapped line, the window on
 ;; its last rows: each step appends 20 characters there, as a streamed
-;; reply does.  The layout engine keeps the line's rows and wraps again
-;; from the last row or two, so its work is flat in the line's length.
-;; What still grows is the evaluator's: it publishes the whole logical
-;; line for the window's text and again for each row question (0.56 from
-;; 1,000 to 8,000 words, from 0.95 before the engine kept rows).
-(scaling-probe display-long-line-append :gui t :n 1000 :k 8 :steps 20 :budget 0.4 :known "romacs#145"
+;; reply does.  The layout engine keeps the line's rows, wraps again from
+;; the last row or two and finds the window's and point's rows by
+;; searching the kept rows.  A new version of the line is still read,
+;; hashed and copied once, a few instructions a byte, and its character
+;; set is taken a byte at a time for plain ASCII (0.17 from 1,000 to
+;; 8,000 words, from 0.36 before, when that set walked each character
+;; and row questions walked the line's rows from its first).
+(scaling-probe display-long-line-append :gui t :n 1000 :k 8 :steps 20 :budget 0.4
   :setup (let ((buffer (scaling--wrapped-line n t)))
            (goto-char (1- (point-max)))
            buffer)

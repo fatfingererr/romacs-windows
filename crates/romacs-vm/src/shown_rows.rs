@@ -413,6 +413,18 @@ impl Vm {
     }
 }
 
+/// How many of BYTES, from their start, show as themselves in one face:
+/// printable ASCII and TABs, and newlines when NEWLINES. Whole blocks are
+/// checked branch-free, so that a long line's scan vectorizes.
+#[expect(clippy::needless_bitwise_bool, reason = "a lazy `||` branches per byte and keeps the scan from vectorizing")]
+fn plain_prefix(bytes: &[u8], newlines: bool) -> usize {
+    const BLOCK: usize = 64;
+    let odd = |c: u8| ((c < 0x20) & (c != b'\t') & ((c != b'\n') | !newlines)) | (c >= 0x7f);
+    let mut at = 0;
+    while at + BLOCK <= bytes.len() && !bytes[at..at + BLOCK].iter().fold(false, |any, &c| any | odd(c)) { at += BLOCK; }
+    at + bytes[at..].iter().position(|&c| odd(c)).unwrap_or(bytes.len() - at)
+}
+
 /// Where A and B, a window's text as kept rows and as converted afresh,
 /// differ: the first field that does.
 fn rows_differ(a: &ShownText, b: &ShownText) -> Option<String> {
@@ -523,8 +535,7 @@ impl Rows<'_> {
             if plain && at < run.0 {
                 let newlines = run.1 == FaceHandle(0) && !default_lines;
                 let limit = (run.0 - base).min(bytes.len());
-                let stop = offset + bytes[offset..limit].iter()
-                    .position(|&c| !((0x20..0x7f).contains(&c) || c == b'\t' || (c == b'\n' && newlines))).unwrap_or(limit - offset);
+                let stop = offset + plain_prefix(&bytes[offset..limit], newlines);
                 if stop > offset {
                     match face_runs.last_mut() {
                         Some(last) if last.face == run.1 => last.bytes.end = stop,
