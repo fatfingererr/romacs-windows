@@ -1,18 +1,29 @@
 //! A session's side of its keeper.
 //!
-//! Blocking and small: a request is written and its reply awaited, with a
-//! bound. Events that arrive meanwhile queue in [`Client::events`]. The
-//! socket is also a descriptor for the session's wait loop: readable means
-//! [`Client::pump`] has something.
+//! Small, and never a stall: a request is written and its reply awaited in
+//! slices of [`SLICE`], each ended early by the caller's stop probe (a
+//! quit), the whole bounded by ten seconds. Events that arrive meanwhile
+//! queue in [`Client::events`]. The socket is nonblocking and also a
+//! descriptor for the session's wait loop: readable means [`Client::pump`]
+//! has something.
+//!
+//! A wait that ends without its answer, stopped or failed, breaks the link:
+//! a request may sit half sent, a reply half read, descriptors may have
+//! come for a reply nobody takes. Nothing more is read from that socket.
+//! Every request is refused until [`Client::heal`] links the session
+//! again; the keeper knows the session by its pid, so its handles stay its
+//! own. The broken request is never sent again: it may have been done.
 
 use std::collections::VecDeque;
+use std::fmt;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use romacs_record::{channel, hello, Agreement, ClassRange, Decoder, Handle, Hello, Reader, Record, Writer};
+use rustix::event::{PollFd, PollFlags, Timespec};
 
 use crate::proto::{self, kind, Row};
 use crate::spawn::Spec;
@@ -26,12 +37,54 @@ pub enum Event {
     Exec,
 }
 
+/// Why a wait for the keeper ended without its answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WaitError {
+    /// The caller's stop probe said to stop: a quit.
+    Interrupted,
+    /// Anything else, in words.
+    Failed(String),
+}
+
+impl fmt::Display for WaitError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Interrupted => f.write_str("the wait for the keeper was interrupted"),
+            Self::Failed(message) => f.write_str(message),
+        }
+    }
+}
+
+impl From<String> for WaitError {
+    fn from(message: String) -> Self { Self::Failed(message) }
+}
+
+impl From<romacs_record::Error> for WaitError {
+    fn from(error: romacs_record::Error) -> Self { Self::Failed(error.to_string()) }
+}
+
+impl From<WaitError> for String {
+    fn from(error: WaitError) -> Self { error.to_string() }
+}
+
+/// A reply's body, and the descriptors that came with it.
+type Reply = (Vec<u8>, Vec<OwnedFd>);
+
+/// A stop probe, asked between the slices of a wait: true to stop.
+pub type Stop = Box<dyn FnMut() -> bool + Send>;
+
 pub struct Client {
     socket: UnixStream,
     decoder: Decoder,
     fds: VecDeque<OwnedFd>,
     seq: u64,
     path: PathBuf,
+    /// The probe [`Client::interruptible`] lends the calls it runs.
+    stop: Option<Stop>,
+    /// Whether a probe stopped a wait since [`Client::interruptible`] began.
+    stopped: bool,
+    /// Why the link broke, while it is broken.
+    broken: Option<String>,
     /// What the keeper said of itself: its pid and its incarnation.
     pub keeper: Hello,
     /// How each class this session speaks fares with this keeper.
@@ -48,25 +101,82 @@ pub struct Info {
     pub handles: u64,
 }
 
-/// How long a request waits for its reply.
+/// How long a request waits for its reply, whatever its probe says.
 const PATIENCE: Duration = Duration::from_secs(10);
+
+/// The longest one poll of the socket waits before the probe is asked again.
+pub const SLICE: Duration = Duration::from_millis(25);
+
+/// Between two tries to reach a keeper that is not listening yet.
+const RETRY: Duration = Duration::from_millis(5);
+
+fn timespec(wait: Duration) -> Timespec {
+    Timespec { tv_sec: 0, tv_nsec: i64::from(wait.min(SLICE).subsec_nanos()) }
+}
+
+/// Wait until SOCKET is ready for EVENTS: in slices, asking STOP before
+/// each, until DEADLINE. SILENT names who did not answer.
+fn ready(socket: &UnixStream, events: PollFlags, deadline: Instant, stop: &mut dyn FnMut() -> bool, silent: &dyn Fn() -> String)
+         -> Result<(), WaitError> {
+    loop {
+        if stop() { return Err(WaitError::Interrupted); }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() { return Err(WaitError::Failed(silent())); }
+        match rustix::event::poll(&mut [PollFd::new(socket, events)], Some(&timespec(left))) {
+            Ok(0) | Err(rustix::io::Errno::INTR) => {}
+            Ok(_) => return Ok(()),
+            Err(error) => return Err(WaitError::Failed(error.to_string())),
+        }
+    }
+}
+
+/// Wait RETRY before trying again, unless STOP says to stop or DEADLINE
+/// has passed, when FAILURE is the answer.
+fn pause(deadline: Instant, stop: &mut dyn FnMut() -> bool, failure: WaitError) -> Result<(), WaitError> {
+    if stop() { return Err(WaitError::Interrupted); }
+    if Instant::now() >= deadline { return Err(failure); }
+    std::thread::sleep(RETRY);
+    Ok(())
+}
+
+/// A nonblocking connection to the listener at PATH, retried while its
+/// backlog is full.
+fn dial(path: &Path, deadline: Instant, stop: &mut dyn FnMut() -> bool) -> Result<UnixStream, WaitError> {
+    loop {
+        match crate::address::connect_nonblocking(path) {
+            Ok(socket) => return Ok(socket),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => pause(deadline, stop, WaitError::Failed(format!("no keeper answers: {e}")))?,
+            Err(e) => return Err(WaitError::Failed(format!("no keeper answers: {e}"))),
+        }
+    }
+}
 
 impl Client {
     /// Attach to the keeper listening at PATH, speaking CLASSES.
     ///
     /// # Errors
-    /// No keeper there; a keeper of another framing, with both hashes; or
-    /// no keeper-class version in common, by name.
+    /// As [`Self::connect_with`].
     pub fn connect(path: &Path, classes: Vec<ClassRange>) -> Result<Self, String> {
-        let socket = crate::address::connect(path).map_err(|e| format!("no keeper answers: {e}"))?;
-        socket.set_read_timeout(Some(PATIENCE)).map_err(|e| e.to_string())?;
+        Self::connect_with(path, classes, &mut || false).map_err(String::from)
+    }
+
+    /// Attach to the keeper listening at PATH, speaking CLASSES, the
+    /// handshake's waits stopped by STOP.
+    ///
+    /// # Errors
+    /// Stopped; no keeper there or none answering; a keeper of another
+    /// framing, with both hashes; or no keeper-class version in common, by name.
+    pub fn connect_with(path: &Path, classes: Vec<ClassRange>, stop: &mut dyn FnMut() -> bool) -> Result<Self, WaitError> {
+        let deadline = Instant::now() + PATIENCE;
+        let socket = dial(path, deadline, stop)?;
+        let mut client = Self { socket, decoder: Decoder::default(), fds: VecDeque::new(), seq: 0, path: path.into(), stop: None,
+                                stopped: false, broken: None, keeper: Hello { epoch: 0, pid: 0, classes: Vec::new() },
+                                classes: Vec::new(), events: VecDeque::new() };
         let mut wire = Vec::new();
         Hello { epoch: 0, pid: std::process::id(), classes: classes.clone() }.record().encode_into(&mut wire);
-        channel::send_all(&socket, &wire, &[]).map_err(|e| format!("the keeper hung up: {e}"))?;
-        let mut client = Self { socket, decoder: Decoder::default(), fds: VecDeque::new(), seq: 0, path: path.into(),
-                                keeper: Hello { epoch: 0, pid: 0, classes: Vec::new() }, classes: Vec::new(), events: VecDeque::new() };
-        let first = client.record()?;
-        client.keeper = Hello::read(&first).map_err(|e| format!("the keeper's greeting: {e}"))?;
+        client.send_by(&wire, &[], deadline, stop)?;
+        let first = client.record_by(deadline, stop)?;
+        client.keeper = Hello::read(&first).map_err(|e| WaitError::Failed(format!("the keeper's greeting: {e}")))?;
         client.classes = classes.into_iter().map(|ours| { let agreed = hello::agree(&ours, &client.keeper.classes); (ours, agreed) }).collect();
         client.version(proto::CLASS)?;
         Ok(client)
@@ -82,6 +192,10 @@ impl Client {
     #[must_use]
     pub fn path(&self) -> &Path { &self.path }
 
+    /// Why the link broke, while it is broken ([`Self::heal`]).
+    #[must_use]
+    pub fn broken(&self) -> Option<&str> { self.broken.as_deref() }
+
     /// The version of class ID agreed with this keeper.
     ///
     /// # Errors
@@ -92,20 +206,46 @@ impl Client {
 
     fn gone(&self) -> String { format!("the keeper (pid {}) of this session is gone", self.keeper.pid) }
 
-    /// The next record, waiting for it.
-    fn record(&mut self) -> Result<Record, String> {
+    fn silent(&self) -> impl Fn() -> String {
+        let (pid, path) = (self.keeper.pid, self.path.clone());
+        move || if pid == 0 { format!("no keeper answers at {}", path.display()) } else { format!("the keeper (pid {pid}) did not answer") }
+    }
+
+    /// The next record, if one has come.
+    fn take(&mut self) -> Result<Option<Record>, String> {
         let mut buffer = [0u8; 16384];
         loop {
-            if let Some(record) = self.decoder.pop().map_err(|e| e.to_string())? { return Ok(record); }
+            if let Some(record) = self.decoder.pop().map_err(|e| e.to_string())? { return Ok(Some(record)); }
             let mut fds = Vec::new();
             match channel::receive(&self.socket, &mut buffer, &mut fds) {
                 Ok(0) => return Err(self.gone()),
                 Ok(count) => { self.decoder.push(&buffer[..count]); self.fds.extend(fds); }
-                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) =>
-                    return Err(format!("the keeper (pid {}) did not answer", self.keeper.pid)),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(None),
                 Err(_) => return Err(self.gone()),
             }
         }
+    }
+
+    /// The next record, waiting for it until DEADLINE unless STOP says stop.
+    fn record_by(&mut self, deadline: Instant, stop: &mut dyn FnMut() -> bool) -> Result<Record, WaitError> {
+        loop {
+            if let Some(record) = self.take()? { return Ok(record); }
+            ready(&self.socket, PollFlags::IN, deadline, stop, &self.silent())?;
+        }
+    }
+
+    /// Send all of BYTES, FDS with the first of them, waiting for room until
+    /// DEADLINE unless STOP says stop.
+    fn send_by(&mut self, mut bytes: &[u8], mut fds: &[BorrowedFd<'_>], deadline: Instant, stop: &mut dyn FnMut() -> bool) -> Result<(), WaitError> {
+        while !bytes.is_empty() {
+            match channel::send(&self.socket, bytes, fds) {
+                Ok(0) => return Err(WaitError::Failed(self.gone())),
+                Ok(sent) => (bytes, fds) = (&bytes[sent..], &[]),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => ready(&self.socket, PollFlags::OUT, deadline, stop, &self.silent())?,
+                Err(_) => return Err(WaitError::Failed(self.gone())),
+            }
+        }
+        Ok(())
     }
 
     fn event(&mut self, record: &Record) -> Result<(), String> {
@@ -118,68 +258,153 @@ impl Client {
         Ok(())
     }
 
+    /// Run OP with STOP lent to every wait it makes. A stopped wait is
+    /// [`WaitError::Interrupted`], and leaves the link broken.
+    ///
+    /// # Errors
+    /// Stopped, or OP's own failure.
+    pub fn interruptible<T>(&mut self, stop: Stop, op: impl FnOnce(&mut Self) -> Result<T, String>) -> Result<T, WaitError> {
+        (self.stop, self.stopped) = (Some(stop), false);
+        let result = op(self);
+        self.stop = None;
+        result.map_err(|e| if self.stopped { WaitError::Interrupted } else { WaitError::Failed(e) })
+    }
+
+    /// CALL with the probe [`Self::interruptible`] lent, or one that never stops.
+    fn probed<T>(&mut self, call: impl FnOnce(&mut Self, &mut dyn FnMut() -> bool) -> Result<T, WaitError>) -> Result<T, String> {
+        let mut probe = self.stop.take();
+        let result = call(self, &mut || probe.as_mut().is_some_and(|stop| stop()));
+        self.stop = probe;
+        self.stopped |= result.as_ref().is_err_and(|e| *e == WaitError::Interrupted);
+        result.map_err(String::from)
+    }
+
     /// Send a request and await its reply's body and descriptors.
     ///
     /// # Errors
-    /// The keeper's refusal, in its words, or its death, by pid.
+    /// As [`Self::request_with`].
     pub fn request(&mut self, kind: u16, payload: &[u8], fds: &[BorrowedFd<'_>]) -> Result<(Vec<u8>, Vec<OwnedFd>), String> {
+        self.probed(|client, stop| client.request_with(kind, payload, fds, stop))
+    }
+
+    /// Send a request and await its reply's body and descriptors, the
+    /// waits stopped by STOP. A wait that ends without the reply breaks the
+    /// link ([`Self::heal`]).
+    ///
+    /// # Errors
+    /// Stopped; the keeper's refusal, in its words; its silence or death,
+    /// by pid; or the link broken before.
+    pub fn request_with(&mut self, kind: u16, payload: &[u8], fds: &[BorrowedFd<'_>], stop: &mut dyn FnMut() -> bool)
+                        -> Result<(Vec<u8>, Vec<OwnedFd>), WaitError> {
+        if let Some(why) = &self.broken {
+            return Err(WaitError::Failed(format!("the link to the keeper (pid {}) broke ({why}); heal it first", self.keeper.pid)));
+        }
         self.seq += 1;
         let mut wire = Vec::new();
         romacs_record::record::encode(self.seq, proto::CLASS, kind, payload, &mut wire);
-        channel::send_all(&self.socket, &wire, fds).map_err(|_| self.gone())?;
+        match self.exchange(&wire, fds, Instant::now() + PATIENCE, stop) {
+            Ok(answer) => answer.map_err(WaitError::Failed),
+            Err(error) => Err(self.break_link(error)),
+        }
+    }
+
+    /// Send WIRE and await its reply: the keeper's answer or refusal, or
+    /// why none came.
+    fn exchange(&mut self, wire: &[u8], fds: &[BorrowedFd<'_>], deadline: Instant, stop: &mut dyn FnMut() -> bool)
+                -> Result<Result<Reply, String>, WaitError> {
+        self.send_by(wire, fds, deadline, stop)?;
         loop {
-            let record = self.record()?;
+            let record = self.record_by(deadline, stop)?;
             if record.kind == kind::EVENT { self.event(&record)?; continue; }
             let mut r = Reader(&record.payload);
-            let (seq, refused) = (r.u64().map_err(|e| e.to_string())?, r.u8().map_err(|e| e.to_string())? != 0);
+            let (seq, refused) = (r.u64()?, r.u8()? != 0);
             if seq != self.seq { continue; }
-            if refused { return Err(r.str().map_err(|e| e.to_string())?.into()); }
-            return Ok((r.0.to_vec(), self.fds.drain(..).collect()));
+            if refused { return Ok(Err(r.str()?.into())); }
+            return Ok(Ok((r.0.to_vec(), self.fds.drain(..).collect())));
         }
+    }
+
+    /// Stop reading the socket: what sits in it is no longer known. The
+    /// keeper sees the end of this connection; the session stays attached.
+    fn break_link(&mut self, error: WaitError) -> WaitError {
+        let _ = self.socket.shutdown(std::net::Shutdown::Both);
+        (self.decoder, self.broken) = (Decoder::default(), Some(error.to_string()));
+        self.fds.clear();
+        error
     }
 
     /// Take what arrived unasked, without waiting.
     ///
     /// # Errors
-    /// The keeper's death, by pid.
+    /// The keeper's death, by pid, or the link broken.
     pub fn pump(&mut self) -> Result<Vec<Event>, String> {
-        self.socket.set_nonblocking(true).map_err(|e| e.to_string())?;
+        if let Some(why) = &self.broken { return Err(format!("the link to the keeper (pid {}) broke ({why}); heal it first", self.keeper.pid)); }
         let result = loop {
-            match self.record() {
-                Ok(record) if record.kind == kind::EVENT => self.event(&record)?,
-                Ok(_) => {}
-                Err(e) if e.ends_with("did not answer") => break Ok(()),
+            match self.take() {
+                Ok(Some(record)) if record.kind == kind::EVENT => self.event(&record)?,
+                Ok(Some(_)) => {}
+                Ok(None) => break Ok(()),
                 Err(e) => break Err(e),
             }
         };
-        self.socket.set_nonblocking(false).map_err(|e| e.to_string())?;
         // An exec's notice is the last thing an old keeper sends.
         if self.events.back() == Some(&Event::Exec) { return Ok(self.events.drain(..).collect()); }
         result.map(|()| self.events.drain(..).collect())
     }
 
+    /// Become the connection FRESH, which must reach the same incarnation
+    /// of the keeper, keeping the events not yet taken.
+    fn adopt(&mut self, fresh: Self) -> Result<(), WaitError> {
+        if fresh.keeper.epoch != self.keeper.epoch {
+            return Err(WaitError::Failed(format!("another keeper (pid {}) answers where pid {} was: its handles are not this session's",
+                                                 fresh.keeper.pid, self.keeper.pid)));
+        }
+        let events = std::mem::take(&mut self.events);
+        *self = Self { events, stop: self.stop.take(), stopped: self.stopped, ..fresh };
+        Ok(())
+    }
+
+    fn spoken(&self) -> Vec<ClassRange> { self.classes.iter().map(|(ours, _)| ours.clone()).collect() }
+
     /// Find the keeper again after its exec: the same incarnation, so every
     /// handle and every duplicate this session holds is still good.
     ///
     /// # Errors
-    /// No keeper answers, or another incarnation does.
-    pub fn reconnect(&mut self) -> Result<(), String> {
-        let deadline = std::time::Instant::now() + PATIENCE;
-        let classes: Vec<ClassRange> = self.classes.iter().map(|(ours, _)| ours.clone()).collect();
+    /// As [`Self::reconnect_with`].
+    pub fn reconnect(&mut self) -> Result<(), String> { self.probed(Self::reconnect_with) }
+
+    /// [`Self::reconnect`], trying until the keeper listens again, the waits
+    /// stopped by STOP.
+    ///
+    /// # Errors
+    /// Stopped; no keeper answers, or another incarnation does.
+    pub fn reconnect_with(&mut self, stop: &mut dyn FnMut() -> bool) -> Result<(), WaitError> {
+        let deadline = Instant::now() + PATIENCE;
         let fresh = loop {
-            match Self::connect(&self.path, classes.clone()) {
+            match Self::connect_with(&self.path, self.spoken(), stop) {
                 Ok(client) => break client,
-                Err(e) if std::time::Instant::now() > deadline => return Err(e),
-                Err(_) => std::thread::sleep(Duration::from_millis(5)),
+                Err(WaitError::Failed(e)) => pause(deadline, stop, WaitError::Failed(e))?,
+                Err(stopped) => return Err(stopped),
             }
         };
-        if fresh.keeper.epoch != self.keeper.epoch {
-            return Err(format!("another keeper (pid {}) answers where pid {} was: its handles are not this session's", fresh.keeper.pid, self.keeper.pid));
-        }
-        let events = std::mem::take(&mut self.events);
-        *self = fresh;
-        self.events = events;
-        Ok(())
+        self.adopt(fresh)
+    }
+
+    /// Link a broken session again with one try: the same keeper, a new
+    /// connection. Nothing when the link is whole.
+    ///
+    /// # Errors
+    /// As [`Self::heal_with`].
+    pub fn heal(&mut self) -> Result<(), String> { self.probed(Self::heal_with) }
+
+    /// [`Self::heal`], the waits stopped by STOP.
+    ///
+    /// # Errors
+    /// Stopped; no keeper answers, or another incarnation does.
+    pub fn heal_with(&mut self, stop: &mut dyn FnMut() -> bool) -> Result<(), WaitError> {
+        if self.broken.is_none() { return Ok(()); }
+        let fresh = Self::connect_with(&self.path, self.spoken(), stop)?;
+        self.adopt(fresh)
     }
 
     fn handed(&mut self, kind: u16, payload: &[u8], fds: &[BorrowedFd<'_>]) -> Result<(Row, Vec<OwnedFd>), String> {

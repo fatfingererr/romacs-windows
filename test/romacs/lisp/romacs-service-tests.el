@@ -540,6 +540,147 @@ When HELLO-LINE is `:none', sends no greeting on accept."
       (ignore-errors (romacs-service-unregister 'test-child))
       (ignore-errors (delete-directory dir t)))))
 
+;;; Keeper supervision against a fake keeper
+
+(defvar romacs-service-test--keeper-rows nil
+  "The fake keeper's handle rows, newest first.")
+
+(defvar romacs-service-test--keeper-spawns nil
+  "Each `romacs-keeper-spawn' call the fake keeper took, newest first.")
+
+(defvar romacs-service-test--keeper-closes nil
+  "Each `(HANDLE SIGNAL)' the fake keeper was asked to close, newest first.")
+
+(defun romacs-service-test--keeper-row (handle name &optional status)
+  "A kept service row for HANDLE of service NAME with STATUS (default running)."
+  (list :handle handle :kind "service" :metadata (encode-coding-string (symbol-name name) 'utf-8)
+        :kept t :status (or status '(running))))
+
+(defun romacs-service-test--keeper-spawn (kind version argv &rest options)
+  "Record a spawn of ARGV as KIND at VERSION with OPTIONS; its new row."
+  (let ((row (list :handle (+ 100 (length romacs-service-test--keeper-spawns)) :kind kind
+                   :metadata (plist-get options :metadata) :kept (plist-get options :kept)
+                   :status '(running))))
+    (push (list :kind kind :version version :argv argv :options options) romacs-service-test--keeper-spawns)
+    (push row romacs-service-test--keeper-rows)
+    row))
+
+(defmacro romacs-service-test--with-keeper (rows &rest body)
+  "Run BODY attached to a fake, enabled keeper holding ROWS."
+  (declare (indent 1))
+  `(let ((romacs-service-test--keeper-rows ,rows)
+         (romacs-service-test--keeper-spawns nil)
+         (romacs-service-test--keeper-closes nil)
+         (romacs-keeper-enabled t)
+         (romacs-service-spawn-retry-delay 5.0))
+     (cl-letf (((symbol-function 'romacs-keeper-attached-p) (lambda () 4242))
+               ((symbol-function 'romacs-keeper-attach) (lambda (&rest _) (list :pid 4242)))
+               ((symbol-function 'romacs-keeper-handles) (lambda () romacs-service-test--keeper-rows))
+               ((symbol-function 'romacs-keeper-spawn) #'romacs-service-test--keeper-spawn)
+               ((symbol-function 'romacs-keeper-close)
+                (lambda (handle &optional signal) (push (list handle signal) romacs-service-test--keeper-closes))))
+       ,@body)))
+
+(defmacro romacs-service-test--with-keeper-service (svc &rest body)
+  "Run BODY with SVC bound to a registered `keeper'-supervised service.
+Its socket path is in `sock', inside a temporary directory `dir'."
+  (declare (indent 1))
+  `(let* ((tmp (romacs-service-test--make-temp-socket))
+          (dir (car tmp))
+          (sock (cdr tmp)))
+     (unwind-protect
+         (progn
+           (romacs-service-register 'test-keeper :socket-option (lambda () sock)
+                                    :program-option (lambda () (executable-find "true"))
+                                    :supervise 'keeper :reconnect nil)
+           (let ((,svc (romacs-service-get 'test-keeper)))
+             ,@body))
+       (ignore-errors (romacs-service-close 'test-keeper nil))
+       (ignore-errors (romacs-service-unregister 'test-keeper))
+       (ignore-errors (delete-directory dir t)))))
+
+(defun romacs-service-test--phase (svc)
+  "SVC's connection phase."
+  (plist-get (romacs-service-status svc) :phase))
+
+(ert-deftest romacs-service-keeper-spawns-a-kept-handle-and-close-keeps-it ()
+  "A keeper service spawns a kept handle; close leaves it, close t ends it."
+  (romacs-service-test--with-keeper nil
+    (romacs-service-test--with-keeper-service svc
+      (should (eq (romacs-service-spec-supervise (romacs-service-spec svc)) 'keeper))
+      (romacs-service-connect svc)
+      (should (eq (romacs-service-test--phase svc) 'starting))
+      (should (= (length romacs-service-test--keeper-spawns) 1))
+      (let* ((spawn (car romacs-service-test--keeper-spawns))
+             (options (plist-get spawn :options)))
+        (should (equal (plist-get spawn :kind) "service"))
+        (should (equal (car (plist-get spawn :argv)) (executable-find "true")))
+        (should (equal (cdr (plist-get spawn :argv)) (list "--socket" sock)))
+        (should (eq (plist-get options :kept) t))
+        (should (eq (plist-get options :session) t))
+        (should (equal (plist-get options :metadata) "test-keeper"))
+        (should (equal (plist-get options :descriptors) '((0 . null) (1 . null) (2 . null))))
+        (should (equal (plist-get options :environment) process-environment)))
+      (should (eql (romacs-service-keeper-handle svc) 100))
+      (romacs-service-close svc nil)
+      (should (null romacs-service-test--keeper-closes))
+      (should (eql (romacs-service-keeper-handle svc) 100))
+      (romacs-service-close svc t)
+      (should (equal romacs-service-test--keeper-closes '((100 15))))
+      (should (null (romacs-service-keeper-handle svc)))
+      ;; Its row stays `running' until the child is reaped; it is not adopted.
+      (romacs-service-connect svc)
+      (should (= (length romacs-service-test--keeper-spawns) 2))
+      (should (eql (romacs-service-keeper-handle svc) 101)))))
+
+(ert-deftest romacs-service-keeper-adopts-a-surviving-handle ()
+  "A restarted session adopts its service's running handle, spawning nothing."
+  (romacs-service-test--with-keeper
+      (list (romacs-service-test--keeper-row 6 'other-service)
+            (romacs-service-test--keeper-row 7 'test-keeper))
+    (romacs-service-test--with-keeper-service svc
+      (romacs-service-connect svc)
+      (should (eq (romacs-service-test--phase svc) 'starting))
+      (should (null romacs-service-test--keeper-spawns))
+      (should (eql (romacs-service-keeper-handle svc) 7))
+      (romacs-service-close svc nil)
+      (romacs-service-connect svc)
+      (should (null romacs-service-test--keeper-spawns))
+      (should (eql (romacs-service-keeper-handle svc) 7)))))
+
+(ert-deftest romacs-service-keeper-dead-handle-and-stale-socket-respawn-once ()
+  "A dead tracked handle and a stale socket spawn exactly one new handle."
+  (romacs-service-test--with-keeper
+      (list (romacs-service-test--keeper-row 7 'test-keeper '(exited 0)))
+    (romacs-service-test--with-keeper-service svc
+      (with-temp-file sock (insert ""))
+      (setf (romacs-service-keeper-handle svc) 7)
+      (romacs-service-connect svc)
+      (should (eq (romacs-service-test--phase svc) 'starting))
+      (should (= (length romacs-service-test--keeper-spawns) 1))
+      (should (eql (romacs-service-keeper-handle svc) 100))
+      (romacs-service-connect svc)
+      (should (= (length romacs-service-test--keeper-spawns) 1)))))
+
+(ert-deftest romacs-service-keeper-close-t-ends-an-untracked-daemon ()
+  "Closing with STOP-PROCESS ends the running daemon nothing tracked yet."
+  (romacs-service-test--with-keeper (list (romacs-service-test--keeper-row 7 'test-keeper))
+    (romacs-service-test--with-keeper-service svc
+      (romacs-service-close svc t)
+      (should (equal romacs-service-test--keeper-closes '((7 15))))
+      (should (equal (romacs-service-keeper-retired svc) '(7))))))
+
+(ert-deftest romacs-service-keeper-disabled-fails-spawn-cleanly ()
+  "Without a keeper the service fails with `spawn-failed', spawning nothing."
+  (romacs-service-test--with-keeper nil
+    (let ((romacs-keeper-enabled nil))
+      (cl-letf (((symbol-function 'romacs-keeper-attached-p) #'ignore))
+        (romacs-service-test--with-keeper-service svc
+          (romacs-service-connect svc)
+          (should (eq (romacs-service-test--phase svc) 'failed))
+          (should (eq (plist-get (plist-get (romacs-service-status svc) :last-error) :kind) 'spawn-failed))
+          (should (null romacs-service-test--keeper-spawns)))))))
+
 (ert-deftest romacs-service-missing-external-fails-cleanly ()
   "Connecting a missing external service fails with an actionable message."
   (let* ((tmp (romacs-service-test--make-temp-socket))

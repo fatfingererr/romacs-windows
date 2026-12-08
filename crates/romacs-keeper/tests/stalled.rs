@@ -1,0 +1,119 @@
+//! A keeper that does not answer stops no session: every wait of the
+//! client ends at its stop probe within a slice, and a link a stopped wait
+//! broke serves no reply meant for the request it broke.
+
+use std::io::{Read, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use romacs_keeper::proto::{self, kind};
+use romacs_keeper::client::WaitError;
+use romacs_keeper::Client;
+use romacs_record::{Decoder, Hello, Writer};
+
+/// Well under the ten seconds a wait would otherwise last.
+const PROMPT: Duration = Duration::from_millis(250);
+
+/// A probe that says stop once AFTER has passed.
+fn stop_after(after: Duration) -> impl FnMut() -> bool + Send + 'static {
+    let started = Instant::now();
+    move || started.elapsed() >= after
+}
+
+fn socket(name: &str) -> (PathBuf, UnixListener) {
+    let base = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
+    let path = base.join(format!("rk-stalled-{name}-{}.sock", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let listener = UnixListener::bind(&path).unwrap();
+    (path, listener)
+}
+
+fn hello(socket: &mut UnixStream) {
+    let mut wire = Vec::new();
+    Hello { epoch: 7, pid: 4242, classes: vec![proto::class()] }.record().encode_into(&mut wire);
+    socket.write_all(&wire).unwrap();
+}
+
+/// Read until COUNT records came: the session's hello and its requests.
+fn records(socket: &mut UnixStream, count: usize) {
+    let (mut decoder, mut seen, mut buffer) = (Decoder::default(), 0, [0u8; 4096]);
+    while seen < count {
+        let read = socket.read(&mut buffer).unwrap();
+        assert_ne!(read, 0, "the session hung up early");
+        decoder.push(&buffer[..read]);
+        while decoder.pop().unwrap().is_some() { seen += 1; }
+    }
+}
+
+/// The reply to request SEQ that an `info` reads as keeper PID.
+fn info_reply(seq: u64, pid: u32) -> Vec<u8> {
+    let payload = Writer::default().u64(seq).u8(0).u32(pid).u64(0).u64(0).u64(0).finish();
+    let mut wire = Vec::new();
+    romacs_record::record::encode(1, proto::CLASS, kind::REPLY, &payload, &mut wire);
+    wire
+}
+
+#[test]
+fn a_handshake_nobody_answers_ends_at_the_probe() {
+    let (path, _listener) = socket("handshake");
+    let started = Instant::now();
+    let refused = Client::connect_with(&path, vec![proto::class()], &mut stop_after(Duration::from_millis(50)));
+    assert_eq!(refused.err(), Some(WaitError::Interrupted));
+    assert!(started.elapsed() < PROMPT, "stopped after {:?}", started.elapsed());
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn a_typed_request_nobody_answers_ends_at_the_probe() {
+    let (path, listener) = socket("typed");
+    let keeper = std::thread::spawn(move || {
+        let (mut conn, _) = listener.accept().unwrap();
+        hello(&mut conn);
+        records(&mut conn, 2);
+        conn
+    });
+    let mut client = Client::attach(&path).unwrap();
+    let started = Instant::now();
+    let listed = client.interruptible(Box::new(stop_after(Duration::from_millis(50))), Client::list);
+    assert_eq!(listed.err(), Some(WaitError::Interrupted));
+    assert!(started.elapsed() < PROMPT, "stopped after {:?}", started.elapsed());
+    drop(keeper.join().unwrap());
+    let _ = std::fs::remove_file(&path);
+}
+
+/// The reply to the stopped request comes late, on the old connection;
+/// the session refuses to read on until it heals, and then reads only the
+/// new connection's answer.
+#[test]
+fn a_stopped_request_breaks_the_link_until_it_heals() {
+    let (path, listener) = socket("heal");
+    let (stopped_tx, stopped_rx) = mpsc::channel::<()>();
+    let keeper = std::thread::spawn(move || {
+        let (mut first, _) = listener.accept().unwrap();
+        hello(&mut first);
+        records(&mut first, 2);
+        stopped_rx.recv().unwrap();
+        let _ = first.write_all(&info_reply(1, 1));
+        let (mut second, _) = listener.accept().unwrap();
+        hello(&mut second);
+        records(&mut second, 2);
+        second.write_all(&info_reply(1, 2)).unwrap();
+        (first, second)
+    });
+    let mut client = Client::attach(&path).unwrap();
+    let started = Instant::now();
+    let stopped = client.request_with(kind::INFO, &[], &[], &mut stop_after(Duration::from_millis(50)));
+    assert_eq!(stopped.err(), Some(WaitError::Interrupted));
+    assert!(started.elapsed() < PROMPT, "stopped after {:?}", started.elapsed());
+    stopped_tx.send(()).unwrap();
+    assert!(client.broken().is_some());
+    let refused = client.info().unwrap_err();
+    assert!(refused.contains("heal it first"), "{refused}");
+    client.heal().unwrap();
+    assert_eq!(client.broken(), None);
+    assert_eq!(client.info().unwrap().pid, 2, "the answer comes from the new connection");
+    drop(keeper.join().unwrap());
+    let _ = std::fs::remove_file(&path);
+}

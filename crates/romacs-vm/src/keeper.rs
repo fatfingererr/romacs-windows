@@ -12,6 +12,7 @@ use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, OwnedFd};
 
 use romacs_keeper::proto::Row;
+use romacs_keeper::client::WaitError;
 use romacs_keeper::{Client, Event};
 
 pub(crate) struct Link {
@@ -81,11 +82,23 @@ impl Link {
         }
     }
 
-    /// What the keeper said unasked. After its exec this finds it again:
-    /// handles and duplicates stay good.
-    pub(crate) fn events(&mut self) -> Result<Vec<Event>, String> {
-        let events = self.client.pump()?;
-        if events.contains(&Event::Exec) { crate::host::keeper_reconnect(&mut self.client)?; }
-        Ok(events)
-    }
+}
+
+/// What the keeper said unasked. After its exec this finds it again:
+/// handles and duplicates stay good.
+pub(crate) fn events(client: &mut Client) -> Result<Vec<Event>, String> {
+    let events = client.pump()?;
+    if events.contains(&Event::Exec) { crate::host::keeper_reconnect(client)?; }
+    Ok(events)
+}
+
+/// OP on CLIENT, each of its waits on the keeper ended by what PROBE
+/// would quit for. A link an earlier quit broke is healed first: the
+/// request that quit is never sent again, since the keeper may have done it.
+pub(crate) fn interruptible<T>(client: &mut Client, probe: crate::quit::NativeStop, op: impl FnOnce(&mut Client) -> Result<T, String>)
+                               -> Result<T, WaitError> {
+    client.interruptible(Box::new(move || probe.due()), |client| {
+        if client.broken().is_some() { crate::host::keeper_heal(client)?; }
+        op(client)
+    })
 }

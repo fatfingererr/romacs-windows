@@ -82,9 +82,13 @@ Python interpreter) is never loaded in process.
 - A service runs one of three ways:
   - user-managed: a `systemd --user` unit or a program the user starts;
     Romacs only connects;
-  - a supervised child: started through `romacs-keeper`, which parents it,
-    keeps its descriptors across a session restart and reports its exit.
-    No second supervisor is written for services;
+  - a supervised daemon, started by Romacs when its socket does not
+    answer. `romacs-service-register` names how with `:supervise`:
+    `external` is the user-managed case above; `child` is a process of
+    this editor, ended with it; `keeper` is a kept handle of the session's
+    keeper (`crates/romacs-keeper`), which parents it, keeps it across
+    editor restarts and reports its exit. No second supervisor is written
+    for services;
   - one-shot over stdio, run as an ordinary process.
 - A crashing, hung or slow service never crashes or stalls the main VM.
   Reads are asynchronous, waits are bounded and quit (`C-g`) reaches them.
@@ -164,11 +168,19 @@ must be present on every install, or needs to read Lisp state directly.
   `:on-hello` gates), `romacs-service-notify`, `romacs-service-close`,
   `romacs-service-restart`, `romacs-service-status`, verified mode `0700`
   socket directory setup, non-blocking `AF_UNIX` line framing, handshake
-  and enqueue-time request deadlines, and user-managed (`external`,
-  outliving editor restarts) or non-blocking session-owned (`child`)
-  supervision (`romacs-keeper` supervision for editor-started daemons
-  that outlive restarts plugs in once `crates/romacs-keeper/src/client.rs`
-  exposes an interruptible non-blocking wait).
+  and enqueue-time request deadlines, and three supervision modes:
+  `external` (user-managed, outliving editor restarts), `child`
+  (non-blocking, owned by this editor process) and `keeper`.
+- **Keeper supervision** (`lisp/session/romacs-service-keeper.el`): a
+  `keeper` service's daemon is a kept `romacs-keeper` handle of kind
+  `"service"` whose note is the service's name. A restarted editor adopts
+  the running handle its predecessor left instead of spawning a second
+  daemon; liveness is the handle's `running` status. `romacs-service-close`
+  leaves the handle running, as the editor's exit does; with STOP-PROCESS,
+  and on `romacs-service-restart`, it is closed with `SIGTERM`. Every wait
+  on the keeper is bounded and `C-g` ends it
+  (`crates/romacs-keeper/src/client.rs`): a quit leaves the service
+  `failed` with `spawn-failed`.
 - **Status view** (`lisp/session/romacs-services-ui.el`): `M-x romacs-services`
   on `romacs-list-mode` showing live phase, version/epoch, pending/queued
   counts, and connect/close/restart commands.

@@ -8,7 +8,7 @@
 ;; external service boundary: verified private AF_UNIX socket directory
 ;; (`0700'), non-blocking line-framed NDJSON / JSON-RPC 2.0 transport,
 ;; `hello' handshake with deadline and optional async `:on-hello' gate,
-;; non-blocking session-child supervision, bounded enqueue-time request
+;; non-blocking session-child or keeper supervision, bounded enqueue-time request
 ;; deadlines, bounded exponential reconnect, and live registry/activity hooks.
 
 ;;; Code:
@@ -16,6 +16,7 @@
 (require 'cl-lib)
 (require 'subr-x)
 (require 'romacs-service-core)
+(require 'romacs-service-keeper)
 
 (defgroup romacs-service nil
   "External Romacs services over private Unix domain sockets."
@@ -60,7 +61,9 @@ Each function is called with `(SERVICE)'.")
   pending
   queue
   reconnect-timer
-  handshake-timer)
+  handshake-timer
+  keeper-handle
+  keeper-retired)
 
 ;;; Helpers, private directory verification, and introspection
 
@@ -427,41 +430,66 @@ transport effects via `step-seq'."
       (error
        (funcall done nil (error-message-string err))))))
 
-;;; Transport and non-blocking session-child supervision
+;;; Transport and non-blocking supervision (session child or keeper handle)
 
-(defun romacs-service--child-live-p (svc)
-  "Return non-nil when SVC has a live supervised child process."
-  (let ((child (romacs-service-child-process svc)))
-    (cond ((and (processp child) (process-live-p child)) t)
-          (child (setf (romacs-service-child-process svc) nil) nil)
-          (t nil))))
+(defun romacs-service--supervised-live-p (svc)
+  "Return non-nil when SVC's supervised child or keeper handle runs.
+A tracked child or handle found dead is forgotten."
+  (pcase (romacs-service-spec-supervise (romacs-service-spec svc))
+    ('child (let ((child (romacs-service-child-process svc)))
+              (cond ((and (processp child) (process-live-p child)) t)
+                    (child (setf (romacs-service-child-process svc) nil) nil))))
+    ('keeper (let ((handle (romacs-service-keeper-handle svc)))
+               (cond ((null handle) nil)
+                     ((romacs-service-keeper-running-p handle) t)
+                     (t (setf (romacs-service-keeper-handle svc) nil) nil))))))
+
+(defun romacs-service--start-supervised (svc argv)
+  "Start ARGV as SVC's supervised child process or keeper handle."
+  (let ((spec (romacs-service-spec svc)))
+    (if (eq (romacs-service-spec-supervise spec) 'keeper)
+        (setf (romacs-service-keeper-handle svc)
+              (romacs-service-keeper-start (romacs-service-spec-name spec) argv
+                                           (romacs-service-keeper-retired svc)))
+      (setf (romacs-service-child-process svc)
+            (make-process
+             :name (format "romacs-service-%s-proc" (romacs-service-spec-name spec))
+             :command argv :connection-type 'pipe :noquery t
+             :sentinel (lambda (p event) (romacs-service--on-child-sentinel svc p event)))))))
+
+(defun romacs-service--stop-supervised (svc)
+  "Terminate SVC's supervised child process or keeper handle."
+  (when-let* ((child (romacs-service-child-process svc)))
+    (setf (romacs-service-child-process svc) nil)
+    (when (process-live-p child) (delete-process child)))
+  (when (eq (romacs-service-spec-supervise (romacs-service-spec svc)) 'keeper)
+    (when-let* ((closed (romacs-service-keeper-stop
+                         (romacs-service-spec-name (romacs-service-spec svc))
+                         (romacs-service-keeper-handle svc) (romacs-service-keeper-retired svc))))
+      (push closed (romacs-service-keeper-retired svc)))
+    (setf (romacs-service-keeper-handle svc) nil)))
 
 (defun romacs-service--spawn (svc)
-  "Launch SVC's program as a session-owned child process, then schedule connect."
+  "Launch SVC's program as its supervised child or keeper handle, then connect.
+A quit while the keeper is asked fails SVC, then quits."
   (let* ((spec (romacs-service-spec svc))
          (socket (romacs-service-state-socket (romacs-service-state svc)))
          (program (romacs-service-find-program svc)))
     (cond
-     ((romacs-service--child-live-p svc)
+     ((romacs-service--supervised-live-p svc)
       (romacs-service--schedule-post-spawn svc))
      ((null program)
       (romacs-service--step
        svc (cons 'fail (cons 'missing-program (romacs-service-core-missing-message spec socket)))))
      (t
       (condition-case err
-          (let* ((argv (cons program (romacs-service-core-argv spec socket)))
-                 (name (format "romacs-service-%s-proc" (romacs-service-spec-name spec)))
-                 (proc (make-process
-                        :name name
-                        :command argv
-                        :connection-type 'pipe
-                        :noquery t
-                        :sentinel (lambda (p event) (romacs-service--on-child-sentinel svc p event)))))
-            (setf (romacs-service-child-process svc) proc
-                  (romacs-service-spawn-attempted svc) t)
+          (progn
+            (romacs-service--start-supervised svc (cons program (romacs-service-core-argv spec socket)))
+            (setf (romacs-service-spawn-attempted svc) t)
             (romacs-service--schedule-post-spawn svc))
-        (error (romacs-service--step
-                svc (cons 'fail (cons 'spawn-failed (error-message-string err))))))))))
+        (quit (romacs-service--step svc '(fail spawn-failed . "Interrupted while starting the service"))
+              (signal (car err) (cdr err)))
+        (error (romacs-service--step svc (cons 'fail (cons 'spawn-failed (error-message-string err))))))))))
 
 (defun romacs-service--on-child-sentinel (svc proc event)
   "Handle exit EVENT from supervised child PROC on SVC."
@@ -519,8 +547,8 @@ transport effects via `step-seq'."
                 (not (file-exists-p socket)))
            (romacs-service--step
             svc (cons 'fail (cons 'not-running (romacs-service-core-missing-message spec socket)))))
-          ((and (eq supervise 'child)
-                (not (romacs-service--child-live-p svc))
+          ((and (memq supervise '(child keeper))
+                (not (romacs-service--supervised-live-p svc))
                 (not (romacs-service-spawn-attempted svc)))
            (romacs-service--step svc (cons 'spawn socket)))
           (t (romacs-service--step svc (cons 'disconnect message))))))
@@ -699,20 +727,19 @@ transport effects via `step-seq'."
           (romacs-service-ensure-socket-dir))
         (cond ((or (file-exists-p socket)
                    (eq (romacs-service-spec-supervise spec) 'external)
-                   (romacs-service--child-live-p svc))
+                   (romacs-service--supervised-live-p svc))
                (romacs-service--step svc (cons 'connect socket)))
               (t (romacs-service--step svc (cons 'spawn socket))))))))
 
 (defun romacs-service-close (name-or-svc &optional stop-process)
   "Close NAME-OR-SVC's socket, fail pending calls, and stop reconnecting.
-With non-nil STOP-PROCESS, also terminate a supervised child process."
+With non-nil STOP-PROCESS, also terminate a supervised child process or
+keeper handle; without it a keeper handle outlives the editor's restart."
   (let ((svc (romacs-service--resolve name-or-svc)))
     (setf (romacs-service-spawn-attempted svc) nil)
     (romacs-service--step svc '(close))
     (when stop-process
-      (when-let* ((child (romacs-service-child-process svc)))
-        (setf (romacs-service-child-process svc) nil)
-        (when (process-live-p child) (delete-process child))))
+      (romacs-service--stop-supervised svc))
     (romacs-service-state svc)))
 
 (defun romacs-service-restart (name-or-svc)
@@ -760,7 +787,7 @@ Return non-nil when written to a live `ready' socket."
           (romacs-service--write-line svc (cdr encoded)))))))
 
 (defun romacs-service--on-kill-emacs ()
-  "Close all active client sockets on exit without stopping external daemons."
+  "Close all client sockets on exit; external and keeper daemons run on."
   (maphash (lambda (_name svc)
              (ignore-errors (romacs-service-close svc nil)))
            romacs-service--registry))

@@ -38,6 +38,21 @@ pub fn bind(path: &Path) -> io::Result<UnixListener> { through_directory(path, U
 /// The system's refusal to open PATH's directory or to connect.
 pub fn connect(path: &Path) -> io::Result<UnixStream> { through_directory(path, UnixStream::connect) }
 
+/// Connect to the socket at PATH without waiting: the stream is
+/// nonblocking, and a listener whose backlog is full is `WouldBlock`, for
+/// the caller to try again (a local connect never completes later).
+///
+/// # Errors
+/// As [`connect`], or `WouldBlock`.
+pub fn connect_nonblocking(path: &Path) -> io::Result<UnixStream> {
+    use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
+    through_directory(path, |short| {
+        let socket = rustix::net::socket_with(AddressFamily::UNIX, SocketType::STREAM, SocketFlags::NONBLOCK | SocketFlags::CLOEXEC, None)?;
+        rustix::net::connect(&socket, &SocketAddrUnix::new(short)?)?;
+        Ok(UnixStream::from(socket))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

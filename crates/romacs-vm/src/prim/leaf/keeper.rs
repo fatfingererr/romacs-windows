@@ -2,7 +2,8 @@
 use super::{Fault, Leaf, Value};
 use romacs_keeper::proto::Row;
 use romacs_keeper::spawn::{End, Spec, Status};
-use romacs_keeper::Event;
+use romacs_keeper::client::WaitError;
+use romacs_keeper::Client;
 use romacs_record::Handle;
 
 type Out = std::result::Result<Value, Fault>;
@@ -31,6 +32,26 @@ fn path(bytes: &[u8]) -> std::path::PathBuf { std::path::PathBuf::from(String::f
 impl Leaf<'_> {
     fn link(&mut self) -> std::result::Result<&mut crate::keeper::Link, Fault> {
         self.vm.keeper.as_mut().ok_or_else(|| failed("This session has no keeper attached".into()))
+    }
+
+    /// OP on the keeper's client, each of its waits ended by a quit
+    /// (`crate::keeper::interruptible`).
+    fn keeper<T>(&mut self, op: impl FnOnce(&mut Client) -> std::result::Result<T, String>) -> std::result::Result<T, Fault> {
+        let probe = self.native_stop();
+        let result = crate::keeper::interruptible(&mut self.link()?.client, probe, op);
+        result.map_err(|error| self.keeper_fault(error))
+    }
+
+    /// A failed keeper wait as the primitive's fault: a stopped one is the
+    /// quit that stopped it.
+    fn keeper_fault(&mut self, error: WaitError) -> Fault {
+        match error {
+            WaitError::Failed(message) => failed(message),
+            WaitError::Interrupted => match self.native_poll() {
+                Err(fault) => fault,
+                Ok(()) => Fault::Signal(self.intern("quit"), Value::NIL),
+            },
+        }
     }
 
     fn byte_strings(&mut self, list: Value) -> std::result::Result<Vec<Vec<u8>>, Fault> {
@@ -98,28 +119,32 @@ impl Leaf<'_> {
                   setsid: *setsid != Value::NIL, fds: slots, pty_size: (80, 24) })
     }
 
-    fn keeper_handed(&mut self, handed: std::result::Result<(Row, Vec<std::os::fd::OwnedFd>), String>) -> Out {
-        let (row, fds) = handed.map_err(failed)?;
+    fn keeper_handed(&mut self, handed: std::result::Result<(Row, Vec<std::os::fd::OwnedFd>), Fault>) -> Out {
+        let (row, fds) = handed?;
         self.link()?.hold(&row, fds);
         Ok(self.keeper_row(&row))
+    }
+
+    /// Attach to the keeper listening at SOCKET, a quit ending the handshake.
+    fn keeper_attach(&mut self, socket: Value) -> Out {
+        // A second link would drop the descriptors this one holds.
+        if let Some(link) = &self.vm.keeper {
+            return Err(failed(format!("This session is attached to the keeper with pid {}; detach first", link.client.keeper.pid)));
+        }
+        let (socket, probe) = (path(&self.string_bytes(socket)?), self.native_stop());
+        let client = crate::host::keeper_attach(&socket, &mut || probe.due()).map_err(|error| self.keeper_fault(error))?;
+        let (pid, epoch) = (client.keeper.pid, client.keeper.epoch);
+        self.vm.keeper = Some(crate::keeper::Link::new(client));
+        let items = [(":pid", integer(pid)), (":incarnation", self.string(&format!("{epoch:016x}")))];
+        Ok(self.plist(&items))
     }
 
     /// The operations on the link itself and on the keeper as a whole.
     fn keeper_session_op(&mut self, name: &str, args: &[Value]) -> Option<Out> {
         let arg = |index: usize| args.get(index).copied().unwrap_or(Value::NIL);
-        let done = |result: std::result::Result<(), String>| result.map(|()| Value::NIL).map_err(failed);
+        let done = |result: std::result::Result<(), Fault>| result.map(|()| Value::NIL);
         Some((|| match name {
-            "attach" => {
-                // A second link would drop the descriptors this one holds.
-                if let Some(link) = &self.vm.keeper {
-                    return Err(failed(format!("This session is attached to the keeper with pid {}; detach first", link.client.keeper.pid)));
-                }
-                let client = { let socket = path(&self.string_bytes(arg(0))?); crate::host::keeper_attach(&socket).map_err(failed)? };
-                let (pid, epoch) = (client.keeper.pid, client.keeper.epoch);
-                self.vm.keeper = Some(crate::keeper::Link::new(client));
-                let items = [(":pid", integer(pid)), (":incarnation", self.string(&format!("{epoch:016x}")))];
-                Ok(self.plist(&items))
-            }
+            "attach" => self.keeper_attach(arg(0)),
             "attached" => Ok(self.vm.keeper.as_ref().map_or(Value::NIL, |link| integer(link.client.keeper.pid))),
             "socket" => {
                 // The session's own environment, `process-environment', as every
@@ -132,21 +157,21 @@ impl Leaf<'_> {
                 Ok(self.string(&socket.to_string_lossy()))
             }
             "detach" => {
-                let result = self.link()?.client.detach(arg(0) != Value::NIL);
+                let result = self.keeper(|client| client.detach(arg(0) != Value::NIL));
                 self.vm.keeper = None;
                 done(result)
             }
             "list" => {
-                let rows = self.link()?.client.list().map_err(failed)?;
+                let rows = self.keeper(Client::list)?;
                 let rows: Vec<Value> = rows.iter().map(|row| self.keeper_row(row)).collect();
                 Ok(self.vm.list_value(&rows))
             }
-            "configure" => { let idle = natural(arg(0))?; done(self.link()?.client.configure(idle)) }
-            "close-orphans" => Ok(integer(self.link()?.client.close_orphans().map_err(failed)?)),
-            "exec" => { let program = path(&self.string_bytes(arg(0))?); done(crate::host::keeper_exec(&mut self.link()?.client, &program)) }
-            "shutdown" => { let result = self.link()?.client.shutdown(); self.vm.keeper = None; done(result) }
+            "configure" => { let idle = natural(arg(0))?; done(self.keeper(|client| client.configure(idle))) }
+            "close-orphans" => Ok(integer(self.keeper(Client::close_orphans)?)),
+            "exec" => { let program = path(&self.string_bytes(arg(0))?); done(self.keeper(|client| crate::host::keeper_exec(client, &program))) }
+            "shutdown" => { let result = self.keeper(Client::shutdown); self.vm.keeper = None; done(result) }
             "info" => {
-                let info = self.link()?.client.info().map_err(failed)?;
+                let info = self.keeper(Client::info)?;
                 let items = [(":pid", integer(info.pid)), (":executable", self.string(&format!("{:016x}", info.executable))),
                              (":idle-milliseconds", integer(info.idle_ms)), (":handles", integer(info.handles))];
                 Ok(self.plist(&items))
@@ -157,10 +182,10 @@ impl Leaf<'_> {
                 Ok(self.string(&format!("{hash:016x}")))
             }
             "events" => {
-                let events = self.link()?.events().map_err(failed)?;
+                let events = self.keeper(crate::keeper::events)?;
                 let events: Vec<Value> = events.iter().map(|event| match event {
-                    Event::Status(row) => { let row = self.keeper_row(row); let tag = self.intern("status"); self.cons(tag, row) }
-                    Event::Exec => { let tag = self.intern("exec"); self.cons(tag, Value::NIL) }
+                    romacs_keeper::Event::Status(row) => { let row = self.keeper_row(row); let tag = self.intern("status"); self.cons(tag, row) }
+                    romacs_keeper::Event::Exec => { let tag = self.intern("exec"); self.cons(tag, Value::NIL) }
                 }).collect();
                 Ok(self.vm.list_value(&events))
             }
@@ -180,18 +205,20 @@ impl Leaf<'_> {
     /// The operations on one handle.
     fn keeper_handle_op(&mut self, name: &str, args: &[Value]) -> Option<Out> {
         let arg = |index: usize| args.get(index).copied().unwrap_or(Value::NIL);
-        let done = |result: std::result::Result<(), String>| result.map(|()| Value::NIL).map_err(failed);
+        let done = |result: std::result::Result<(), Fault>| result.map(|()| Value::NIL);
         Some((|| match name {
             "spawn" => {
                 let (kind, metadata) = (String::from_utf8_lossy(&self.string_bytes(arg(0))?).into_owned(), self.string_bytes(arg(2))?);
                 let spec = self.keeper_spec(args.get(4..).unwrap_or(&[]))?;
+                let (version, kept) = (small(arg(1))?, arg(3) != Value::NIL);
                 // HOST(acquisition): the keeper starts a child for this session
-                let handed = self.link()?.client.spawn(&kind, small(arg(1))?, &metadata, arg(3) != Value::NIL, &spec);
+                let handed = self.keeper(|client| client.spawn(&kind, version, &metadata, kept, &spec));
                 self.keeper_handed(handed)
             }
             "claim" => {
                 let supersedes = if arg(1) == Value::NIL { 0 } else { small(arg(1))? };
-                let handed = self.link()?.client.claim(handle(arg(0))?, supersedes);
+                let kept = handle(arg(0))?;
+                let handed = self.keeper(|client| client.claim(kept, supersedes));
                 self.keeper_handed(handed)
             }
             "release" => self.keeper_release(arg(0)),
@@ -209,23 +236,23 @@ impl Leaf<'_> {
             }
             "close-slot" => {
                 let (kept, slot) = (handle(arg(0))?, small::<u32>(arg(1))?);
-                let link = self.link()?;
                 // The keeper's copy first, the session's on its word: end
                 // of file reaches the child when both are closed.
-                link.client.close_slot(kept, slot).map_err(failed)?;
-                link.drop_slot(kept.raw(), small(arg(1))?);
+                self.keeper(|client| client.close_slot(kept, slot))?;
+                self.link()?.drop_slot(kept.raw(), small(arg(1))?);
                 Ok(Value::NIL)
             }
             "close" => self.keeper_close(arg(0), arg(1)),
-            "signal" => done(self.link()?.client.signal(handle(arg(0))?, small(arg(1))?, arg(2) != Value::NIL)),
-            "set-kept" => done(self.link()?.client.set_kept(handle(arg(0))?, arg(1) != Value::NIL)),
-            "set-metadata" => { let metadata = self.string_bytes(arg(1))?; done(self.link()?.client.set_metadata(handle(arg(0))?, &metadata)) }
+            "signal" => { let (kept, signal) = (handle(arg(0))?, small(arg(1))?); done(self.keeper(|client| client.signal(kept, signal, arg(2) != Value::NIL))) }
+            "set-kept" => { let kept = handle(arg(0))?; done(self.keeper(|client| client.set_kept(kept, arg(1) != Value::NIL))) }
+            "set-metadata" => { let (kept, metadata) = (handle(arg(0))?, self.string_bytes(arg(1))?); done(self.keeper(|client| client.set_metadata(kept, &metadata))) }
             "set-deadline" => {
                 let at = if arg(1) == Value::NIL { 0 } else {
                     let since = std::time::Duration::try_from_secs_f64(self.float_value(arg(1))?).map_err(|_| Fault::Wrong("natnump", arg(1)))?;
                     u64::try_from(since.as_millis()).unwrap_or(u64::MAX).max(1)
                 };
-                done(self.link()?.client.set_deadline(handle(arg(0))?, at))
+                let kept = handle(arg(0))?;
+                done(self.keeper(|client| client.set_deadline(kept, at)))
             }
             _ => Err(Fault::Wrong("", Value::NIL)),
         })()).filter(|out| !matches!(out, Err(Fault::Wrong("", _))))
@@ -233,17 +260,15 @@ impl Leaf<'_> {
 
     fn keeper_release(&mut self, raw: Value) -> Out {
         let kept = handle(raw)?;
-        let link = self.link()?;
-        link.client.release(kept).map_err(failed)?;
-        link.forget(kept.raw());
+        self.keeper(|client| client.release(kept))?;
+        self.link()?.forget(kept.raw());
         Ok(Value::NIL)
     }
 
     fn keeper_close(&mut self, raw: Value, sig: Value) -> Out {
         let (kept, signal) = (handle(raw)?, if sig == Value::NIL { 0 } else { small(sig)? });
-        let link = self.link()?;
-        link.client.close(kept, signal).map_err(failed)?;
-        link.forget(kept.raw());
+        self.keeper(|client| client.close(kept, signal))?;
+        self.link()?.forget(kept.raw());
         Ok(Value::NIL)
     }
 
@@ -254,7 +279,8 @@ impl Leaf<'_> {
                 .and_then(|link| link.client.version(romacs_keeper::proto::CLASS).ok())
                 .map_or(Value::NIL, integer));
         }
-        self.keeper_session_op(&name, args).or_else(|| self.keeper_handle_op(&name, args))
-            .unwrap_or_else(|| Err(Fault::Wrong("romacs-keeper-operation-p", op)))
+        // Every wait on the keeper is one a quit may end (`Self::keeper`).
+        self.quittable(|cx| cx.keeper_session_op(&name, args).or_else(|| cx.keeper_handle_op(&name, args))
+            .unwrap_or_else(|| Err(Fault::Wrong("romacs-keeper-operation-p", op))))
     }
 }
