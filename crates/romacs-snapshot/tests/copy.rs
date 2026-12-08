@@ -3,6 +3,7 @@
 //! is the same whole or made in steps.
 use romacs_snapshot::{Copier, Disarm, EMPTY_HASH_TABLE, Notes, Partial, Schema, Walk};
 use serde_json::Value as Json;
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
@@ -36,6 +37,21 @@ impl Counted {
     }
 }
 
+thread_local! {
+    static DROPS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Counts its drops on this thread, as a value whose drop reaches the
+/// process does (romacs-vm's `ArenaSettle`).
+#[derive(romacs_snapshot::Snapshot, Default)]
+pub struct Dropped;
+
+impl Drop for Dropped {
+    fn drop(&mut self) {
+        DROPS.with(|drops| drops.set(drops.get() + 1));
+    }
+}
+
 #[derive(romacs_snapshot::Snapshot)]
 #[snapshot(root)]
 pub struct Scene {
@@ -52,6 +68,11 @@ pub struct Scene {
     counted: Counted,
     #[snapshot(at_rest)]
     seen: u8,
+    /// A derived cache, which a copy makes anew.
+    #[snapshot(fresh)]
+    cache: HashMap<u32, u32>,
+    #[snapshot(fresh)]
+    dropped: Dropped,
 }
 
 fn scene() -> Scene {
@@ -61,7 +82,7 @@ fn scene() -> Scene {
     let index = (0..1000).map(|i| (i, format!("entry {i}"))).collect();
     Scene { name: "scene".to_owned(), shapes, shared: (point.clone(), point), early: Rc::downgrade(&late),
             gone: Rc::downgrade(&Rc::new(Point(0, 0))), late, text: Rc::from("text"), index, empty: HashMap::new(),
-            counted: Counted(1), seen: 5 }
+            counted: Counted(1), seen: 5, cache: HashMap::new(), dropped: Dropped }
 }
 
 fn census(scene: &Scene) -> Json {
@@ -97,6 +118,8 @@ fn check_copy(source: &Scene, copy: &Scene) {
     assert_eq!(copy.index, source.index);
     assert!(copy.empty.capacity() > 0, "an empty table gets an allocation: it is settled");
     assert_eq!(copy.seen, 0, "an at-rest field takes its default");
+    assert!(copy.cache.is_empty() && copy.cache.capacity() > 0, "a fresh table is made anew and settled");
+    assert_eq!(DROPS.with(Cell::get), 0, "a fresh field's default is never dropped");
     assert_eq!(copy.counted.0, 2, "the type's fix-up ran");
     assert!(matches!(copy.shapes[2], Shape::Many(ref many) if matches!(many[1], Shape::Dot)), "the handle is disarmed");
     let (source_census, copy_census) = (census(source), census(copy));

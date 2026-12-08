@@ -2619,11 +2619,11 @@ fn ret_slow(mut e: Eng<'_, '_>, pc: Pc<'_>) -> Value {
     let en: &mut Engine<'_> = &mut e;
     if en.vm.mutator.dynamic.len() != en.dynamic {
         let n = en.vm.mutator.dynamic.len() - en.dynamic;
-        return match return_unbind_now(en, n) {
-            Some(true) => Value::UNBOUND,
-            Some(false) => continue_at(e, Continue::Return(pc)),
-            None => orchestrate(e, (pc, n), return_lent, continue_at),
-        };
+        match return_unbind_now(en, n) {
+            Some(true) => return Value::UNBOUND,
+            Some(false) => return continue_at(e, Continue::Return(pc)),
+            None => return orchestrate(e, (pc, n), return_lent, continue_at),
+        }
     }
     if en.controls.len() != en.controls_base {
         return fail(en, "invalid image return through control region");

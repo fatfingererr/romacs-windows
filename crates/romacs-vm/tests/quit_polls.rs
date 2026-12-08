@@ -51,7 +51,7 @@ const LONG: &[(&str, &str)] = &[
     ("prim/leaf/casing.rs", "fn casify_characters("),
     ("prim/leaf/subst_char.rs", "fn find_subst_hits("),
     ("prim/leaf/subst_char.rs", "pub fn subst_char_write("),
-    ("prim/leaf/width.rs", "pub(crate) fn string_width("),
+    ("prim/leaf/width.rs", "pub(crate) fn uncomposed_width("),
     ("prim/leaf/skip_chars.rs", "pub fn skip_characters("),
     ("prims/fns_distance.rs", "fn string_distance(cx"),
     ("prims/compare_buffer.rs", "fn compare_buffer_substrings(cx"),

@@ -386,7 +386,7 @@ User bindings in `romacs-term-mode-map' and `romacs-term-alternate-map' stay."
       (when (plist-member props :cwd)
         (condition-case nil
             (let* ((raw (plist-get props :cwd))
-                   (prefix (and (stringp default-directory) (file-remote-p default-directory)))
+                   (prefix (and (stringp default-directory) (fboundp 'file-remote-p) (file-remote-p default-directory)))
                    (cwd (if (and prefix (stringp raw) (not (file-remote-p raw))) (concat prefix raw) raw)))
               (when (and romacs-term-track-directory (stringp cwd) (file-directory-p cwd))
                 (setq default-directory (file-name-as-directory cwd))))
@@ -719,7 +719,7 @@ create a new terminal buffer.  An exited terminal starts afresh."
   (interactive (list nil current-prefix-arg))
   (romacs-term--ensure-keymaps)
   (let* ((directory (or (and (boundp 'default-directory) default-directory) "/"))
-         (remote (and (stringp directory) (file-remote-p directory))))
+         (remote (and (stringp directory) (fboundp 'file-remote-p) (file-remote-p directory))))
     (if (and remote (functionp romacs-term-remote-handler))
         (funcall romacs-term-remote-handler shell directory arg)
       (let* ((name (romacs-term--buffer-name arg))
