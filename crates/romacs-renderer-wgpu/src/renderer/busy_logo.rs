@@ -1,58 +1,14 @@
 //! The mark in the existing lower-right busy overlay.
 
 use super::WgpuRenderer;
-use super::layer_media::textured_quad_vertices;
+use super::svg_mask::{MAX_TEXTURE_EDGE, MaskLayers, mark_vertices, outline};
 use super::ui_overlays::BadgeLine;
 use crate::glyph_atlas::WgpuGlyphAtlas;
-use crate::vertex::{GlyphVertex, RectVertex, RoundedRectVertex};
-use kurbo::Shape as _;
-use romacs_display_protocol::{
-    Color, FaceId, FrameGlyph, FrameGlyphBuffer, GlyphRowRole, ImageBackgroundPolicy,
-    ImageColorContext, Rect,
-};
-use std::sync::OnceLock;
+use crate::vertex::{RectVertex, RoundedRectVertex};
+use romacs_display_protocol::{Color, FaceId, FrameGlyph, FrameGlyphBuffer, GlyphRowRole, Rect};
 
 const MARK_HEIGHT: f32 = 24.0;
 const PLATE_PAD: f32 = 4.0;
-const MASK_SLOTS: usize = 4;
-const MAX_TEXTURE_EDGE: u32 = 256;
-
-struct Outline {
-    path: &'static str,
-    bounds: kurbo::Rect,
-}
-
-fn outline() -> Option<&'static Outline> {
-    static OUTLINE: OnceLock<Option<Outline>> = OnceLock::new();
-    OUTLINE
-        .get_or_init(|| {
-            let path = romacs_logo::status_icon_path()?;
-            let bounds = kurbo::BezPath::from_svg(path).ok()?.bounding_box();
-            (bounds.width() > 0.0 && bounds.height() > 0.0).then_some(Outline { path, bounds })
-        })
-        .as_ref()
-}
-
-impl Outline {
-    fn extent(&self, scale: f32) -> (u32, u32) {
-        let height = (MARK_HEIGHT * scale).round().max(1.0);
-        let width = (f64::from(height) * self.bounds.width() / self.bounds.height()).round();
-        (width.max(1.0) as u32, height as u32)
-    }
-
-    fn svg(&self, (width, height): (u32, u32)) -> String {
-        let b = self.bounds;
-        format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="{} {} {} {}" preserveAspectRatio="none"><path fill="white" d="{}"/></svg>"#,
-            b.x0,
-            b.y0,
-            b.width(),
-            b.height(),
-            self.path,
-        )
-    }
-}
-
 /// The text area and fitted mark, in aligned device pixels.
 fn placement(
     frame: &FrameGlyphBuffer,
@@ -60,8 +16,8 @@ fn placement(
     (width, height): (u32, u32),
     scale: f32,
 ) -> Option<(Rect, Rect)> {
-    let (w, h) = outline()?.extent(scale);
-    if w.max(h) > MAX_TEXTURE_EDGE {
+    let (w, h) = outline()?.extent_for(MARK_HEIGHT * scale);
+    if w.max(h) > u32::from(MAX_TEXTURE_EDGE) {
         return None;
     }
     let left = (area.x * scale).round().max(0.0);
@@ -77,74 +33,6 @@ fn placement(
     );
     (mark.x - PLATE_PAD >= left && mark.y - PLATE_PAD >= top)
         .then(|| (Rect::new(left, top, right - left, bottom - top), mark))
-}
-
-fn tint(ink: Color, other: Color) -> [f32; 4] {
-    let mix = |accent: f32, split: f32| 0.55 * accent + 0.45 * split;
-    [
-        mix(ink.r, other.r),
-        mix(ink.g, other.g),
-        mix(ink.b, other.b),
-        0.78,
-    ]
-}
-
-fn tile(mark: Rect, top: f32, end: f32, shift: f32, ink: [f32; 4]) -> [GlyphVertex; 6] {
-    textured_quad_vertices(
-        mark.x + shift,
-        mark.y + top,
-        mark.width,
-        end - top,
-        top / mark.height,
-        end / mark.height,
-    )
-    .map(|mut vertex| {
-        vertex.color = ink;
-        vertex
-    })
-}
-
-fn mark_vertices(mark: Rect, ink: Color, glitch: Option<u64>) -> Vec<GlyphVertex> {
-    let accent = [ink.r, ink.g, ink.b, 1.0];
-    let Some(seed) = glitch else {
-        return tile(mark, 0.0, mark.height, 0.0, accent).into();
-    };
-    let random = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-    let offset = 1.0 + ((random >> 61) & 1) as f32;
-    let mut vertices = Vec::with_capacity(9 * 6);
-    vertices.extend(tile(
-        mark,
-        0.0,
-        mark.height,
-        -offset,
-        tint(ink, Color::rgb(1.0, 0.0, 0.0)),
-    ));
-    vertices.extend(tile(
-        mark,
-        0.0,
-        mark.height,
-        offset,
-        tint(ink, Color::rgb(0.0, 1.0, 1.0)),
-    ));
-
-    let section = (mark.height / 2.0).floor();
-    let mut row = 0.0;
-    for band in 0..2 {
-        let bits = random >> (band * 13);
-        let top = band as f32 * section + 1.0 + (bits & 3) as f32;
-        let end = (top + 1.0 + ((bits >> 3) & 1) as f32).min(mark.height);
-        if top <= row || top >= end {
-            continue;
-        }
-        let shift = (3.0 + ((bits >> 5) & 1) as f32) * if bits & 16 == 0 { -1.0 } else { 1.0 };
-        vertices.extend(tile(mark, row, top, 0.0, accent));
-        vertices.extend(tile(mark, top, end, shift, accent));
-        row = end;
-    }
-    if row < mark.height {
-        vertices.extend(tile(mark, row, mark.height, 0.0, accent));
-    }
-    vertices
 }
 
 fn plate_extension(
@@ -200,12 +88,6 @@ fn plate_extension(
         right.ceil() - left.floor(),
         bottom - top,
     ))
-}
-
-/// One small mask per device extent. Every theme tints the same mask.
-pub(super) struct BusyLogoTexture {
-    size: (u32, u32),
-    binding: wgpu::BindGroup,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -372,64 +254,6 @@ impl WgpuRenderer {
             .collect()
     }
 
-    fn busy_logo_texture(&mut self, size: (u32, u32)) -> Option<wgpu::BindGroup> {
-        let masks = &mut self.caches.busy_logo;
-        if let Some(index) = masks.iter().position(|logo| logo.size == size) {
-            let logo = masks.remove(index)?;
-            let binding = logo.binding.clone();
-            masks.push_front(logo);
-            return Some(binding);
-        }
-        let colors =
-            ImageColorContext::default().with_background_policy(ImageBackgroundPolicy::Transparent);
-        let pixels = romacs_imaging::svg::decode(
-            outline()?.svg(size).as_bytes(),
-            Default::default(),
-            romacs_display_protocol::ImageRotation::None,
-            Default::default(),
-            colors,
-            crate::svg::SvgResourceContext::Isolated,
-        )?;
-        let binding = self.upload_busy_logo(size, &pixels.rgba);
-        let masks = &mut self.caches.busy_logo;
-        if masks.len() == MASK_SLOTS {
-            masks.pop_back();
-        }
-        masks.push_front(BusyLogoTexture {
-            size,
-            binding: binding.clone(),
-        });
-        Some(binding)
-    }
-
-    fn upload_busy_logo(&self, (width, height): (u32, u32), pixels: &[u8]) -> wgpu::BindGroup {
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Busy logo mask"),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8UnormSrgb,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        self.queue.write_texture(
-            texture.as_image_copy(),
-            pixels,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(width * 4),
-                rows_per_image: Some(height),
-            },
-            texture.size(),
-        );
-        self.create_texture_bind_group(&texture.create_view(&Default::default()))
-    }
-
     /// Draw the busy mark and its optional badge text on the pane backing.
     pub fn render_busy_logo(
         &mut self,
@@ -445,7 +269,7 @@ impl WgpuRenderer {
         let Some((area, mark)) = placement(frame, area, size, scale) else {
             return;
         };
-        let Some(texture) = self.busy_logo_texture((mark.width as u32, mark.height as u32)) else {
+        let Some(texture) = self.mark_mask((mark.width as u32, mark.height as u32)) else {
             return;
         };
         let screen = [size.0 as f32, size.1 as f32];
@@ -469,13 +293,9 @@ impl WgpuRenderer {
         };
         let snapped = cache.snapped(key, || self.snap_plate(frame, atlas.as_deref_mut(), key));
         let (rounded, rects) = self.plate_vertices(badge.plate, snapped, color, radius * scale);
-        self.draw_busy_tile(
-            view,
-            screen,
-            &mark_vertices(badge.mark, accent, glitch),
-            (&rounded, &rects),
-            &texture,
-        );
+        let mark = mark_vertices(badge.mark, Color { a: 1.0, ..accent }, glitch);
+        let layers = MaskLayers { rounded, rects, mark };
+        self.draw_mask_layers(view, (screen, 1.0), &layers, Some(&texture), None);
         if let (Some(atlas), Some(line), Some(origin)) = (atlas, line, badge.text) {
             self.draw_badge_line(view, atlas, line, origin, screen);
         }
@@ -534,82 +354,11 @@ impl WgpuRenderer {
         (rounded, rects)
     }
 
-    fn draw_busy_tile(
-        &mut self,
-        view: &wgpu::TextureView,
-        screen: [f32; 2],
-        mark: &[GlyphVertex],
-        (rounded, rects): (&[RoundedRectVertex], &[RectVertex]),
-        texture: &wgpu::BindGroup,
-    ) {
-        let draw = self.parameters(screen, 0.0);
-        let count = mark.len() as u32;
-        let Some(mark) = self.arenas.image.upload(&self.device, &self.queue, mark) else {
-            return;
-        };
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Busy Logo Encoder"),
-            });
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Busy Logo Pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
-            pass.set_bind_group(0, draw.binding(), &[]);
-            if let Some(upload) = self
-                .arenas
-                .rounded
-                .upload(&self.device, &self.queue, rounded)
-            {
-                pass.set_pipeline(&self.pipelines.rounded_rect);
-                pass.set_vertex_buffer(0, upload.buffer_slice());
-                pass.draw(0..rounded.len() as u32, 0..1);
-            }
-            self.draw_rect_vertex_layer(&mut pass, rects);
-            pass.set_pipeline(&self.pipelines.image);
-            pass.set_bind_group(1, texture, &[]);
-            pass.set_vertex_buffer(0, mark.buffer_slice());
-            pass.draw(0..count, 0..1);
-        }
-        self.submit_commands(Some(encoder.finish()));
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn busy_logo_keeps_four_masks_outside_the_image_cache() {
-        let mut renderer = crate::gpu_policy::test_gpu::renderer(96, 64).expect("GPU required");
-        let extent = |scale| outline().unwrap().extent(scale);
-        let usage = renderer.image_cache_usage();
-        let first = renderer.busy_logo_texture(extent(1.0)).unwrap();
-        assert_eq!(renderer.busy_logo_texture(extent(1.0)).unwrap(), first);
-        let second = renderer.busy_logo_texture(extent(1.25)).unwrap();
-        assert_ne!(first, second);
-        assert_eq!(renderer.busy_logo_texture(extent(1.25)).unwrap(), second);
-        assert_eq!(renderer.busy_logo_texture(extent(1.0)).unwrap(), first);
-        for scale in [1.5, 1.75, 2.0] {
-            renderer.busy_logo_texture(extent(scale)).unwrap();
-        }
-        assert_eq!(renderer.caches.busy_logo.len(), MASK_SLOTS);
-        assert_eq!(renderer.busy_logo_texture(extent(1.0)).unwrap(), first);
-        assert_ne!(renderer.busy_logo_texture(extent(1.25)).unwrap(), second);
-        assert_eq!(renderer.image_cache_usage(), usage);
-        assert!(!renderer.has_pending_images());
-    }
 
     #[test]
     fn busy_logo_plate_clamps_the_radius_to_fit_either_dimension() {

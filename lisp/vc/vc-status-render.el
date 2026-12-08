@@ -7,7 +7,8 @@
 ;; the persistent header line (no key hints), the aligned Magit-style
 ;; header block with ref chips, section headings with diffstat totals,
 ;; log-style commit and stash rows, and worktree rows.  Faces inherit
-;; theme faces and icons flow through `romacs-icon' on the `vc' surface.
+;; theme faces and icons flow through `romacs-icon' on the `vc' surface;
+;; chips, their fitting and the rule under the header are lisp/ui/romacs-ui.el's.
 
 ;;; Code:
 
@@ -15,6 +16,7 @@
 (require 'subr-x)
 (require 'romacs-icons)
 (require 'romacs-truncate)
+(require 'romacs-ui)
 (require 'vc-change)
 
 (defgroup vc-status nil
@@ -24,31 +26,28 @@
 
 ;;;; Faces
 
-(defface vc-status-heading '((t :inherit bold))
-  "A status section's heading.")
-
-(defface vc-status-label '((t :inherit shadow))
+(defface vc-status-label '((t :inherit romacs-ui-kv-label))
   "A header block label such as Head, Upstream, Tag or Worktree.")
 
 (defface vc-status-banner '((t :inherit (bold warning)))
   "The operation in progress, under the header block.")
 
-(defface vc-status-clean '((t :inherit success))
+(defface vc-status-clean '((t :inherit romacs-ui-success))
   "The indicator that the working tree has no uncommitted changes.")
 
-(defface vc-status-pill-head '((t :inherit (bold font-lock-constant-face romacs-layer-glass)))
+(defface vc-status-pill-head '((t :inherit (bold font-lock-constant-face romacs-ui-pill)))
   "The header pill of the checked-out branch.")
 
-(defface vc-status-pill-remote '((t :inherit (font-lock-type-face romacs-layer-glass)))
+(defface vc-status-pill-remote '((t :inherit (font-lock-type-face romacs-ui-pill)))
   "The header pill of the upstream branch.")
 
-(defface vc-status-pill-tag '((t :inherit (font-lock-string-face romacs-layer-glass)))
+(defface vc-status-pill-tag '((t :inherit (font-lock-string-face romacs-ui-pill)))
   "The header pill of the nearest tag.")
 
-(defface vc-status-pill-detached '((t :inherit (bold warning romacs-layer-glass)))
+(defface vc-status-pill-detached '((t :inherit (bold warning romacs-ui-pill)))
   "The header pill of a detached HEAD.")
 
-(defface vc-status-pill-ref '((t :inherit (shadow romacs-layer-glass)))
+(defface vc-status-pill-ref '((t :inherit (shadow romacs-ui-pill)))
   "A muted header pill.")
 
 (defface vc-status-chip-head '((t :inherit (bold font-lock-constant-face) :box (:line-width (-1 . -1))))
@@ -69,16 +68,16 @@
 (defface vc-status-chip-detached '((t :inherit (bold warning) :box (:line-width (-1 . -1))))
   "The chip of a detached HEAD in commit rows.")
 
-(defface vc-status-ahead '((t :inherit success))
+(defface vc-status-ahead '((t :inherit romacs-ui-success))
   "Commits ahead of upstream or trunk.")
 
-(defface vc-status-behind '((t :inherit warning))
+(defface vc-status-behind '((t :inherit romacs-ui-warning))
   "Commits behind upstream or trunk.")
 
-(defface vc-status-author '((t :inherit font-lock-variable-name-face))
+(defface vc-status-author '((t :inherit romacs-ui-muted))
   "A commit author in a status commit row.")
 
-(defface vc-status-age '((t :inherit shadow))
+(defface vc-status-age '((t :inherit romacs-ui-muted))
   "A commit or stash age in a status row.")
 
 (defface vc-status-stash '((t :inherit font-lock-type-face))
@@ -139,11 +138,8 @@
     (if (eq align 'right) (concat gap cut) (concat cut gap))))
 
 (defun vc-status-render--chip (name face &optional role)
-  "Format NAME as a boxed ref chip in FACE with optional ROLE icon."
-  (let* ((icon (vc-status-render--icon role))
-         (body (concat " " (and icon (concat icon " ")) name " ")))
-    (add-face-text-property 0 (length body) face t body)
-    body))
+  "Format NAME as a ref chip or pill in FACE with optional ROLE icon."
+  (romacs-ui-chip name :face face :icon (vc-status-render--icon role)))
 
 (defun vc-status-render--chips (refs &optional exclude)
   "Format REFS, each (KIND . NAME), as a list of chips skipping EXCLUDE."
@@ -155,17 +151,6 @@
                         (list (concat (vc-status-render--chip (cdr ref) face role) " "))))
                     refs))
           vc-status-render--chip-specs))
-
-(defun vc-status-render--fit-chips (chips room)
-  "Join CHIPS within ROOM columns, collapsing overflow into `+N '."
-  (if (or (null chips) (null room) (<= (apply #'+ (mapcar #'string-width chips)) room))
-      (apply #'concat chips)
-    (let ((kept nil) (used 0) (limit (- room 4)))
-      (while (and chips (<= (+ used (string-width (car chips))) limit))
-        (setq used (+ used (string-width (car chips))))
-        (push (pop chips) kept))
-      (concat (apply #'concat (nreverse kept))
-              (if chips (propertize (format "+%d " (length chips)) 'face 'vc-status-age) "")))))
 
 (defun vc-status-render--ab (ahead behind)
   "Format AHEAD and BEHIND counts as colored arrow badges, or empty string."
@@ -273,16 +258,12 @@ worktree summary plist, and BUSY-P non-nil while reading."
                       (vc-status-render--chip "detached" 'vc-status-pill-detached 'commit)))
          (up (plist-get data :upstream))
          (up-pill (and up (vc-status-render--chip up 'vc-status-pill-remote 'vc-branch)))
-         (tag-pill (and (vc-status-render--tag-visible-p data)
-                        (vc-status-render--chip (plist-get (plist-get data :tag) :name)
-                                                'vc-status-pill-tag 'tag)))
+         (tag-pill (and (vc-status-render--tag-visible-p data) (vc-status-render--tag-pill data)))
          (linked (and (vc-status-render--linked-main root data)
                       (vc-status-render--chip "linked" 'vc-status-pill-ref 'worktree)))
-         (ab (and up (vc-status-render--ab (plist-get data :ahead) (plist-get data :behind))))
-         (dist (and tag-pill (> (or (plist-get (plist-get data :tag) :distance) 0) 0)
-                    (format "+%d" (plist-get (plist-get data :tag) :distance)))))
+         (ab (and up (vc-status-render--ab (plist-get data :ahead) (plist-get data :behind)))))
     (list :pill (+ 1 (apply #'max 0 (mapcar #'string-width (delq nil (list head-pill up-pill tag-pill linked)))))
-          :dist (apply #'max 0 (mapcar #'string-width (delq nil (list ab dist)))))))
+          :dist (if ab (string-width ab) 0))))
 
 (defun vc-status-render--head-row (data cols now width)
   "Render the Head row of DATA aligned to COLS at NOW within WIDTH columns."
@@ -306,7 +287,7 @@ worktree summary plist, and BUSY-P non-nil while reading."
          (used (+ hash-col (if short (+ (string-width short) 2) 0)))
          (age-w (if (string-empty-p age) 0 6))
          (body-w (max 16 (- width used age-w)))
-         (chips-text (vc-status-render--fit-chips extra (max 0 (- body-w (min (string-width subject) 24)))))
+         (chips-text (romacs-ui-fit-chips extra (max 0 (- body-w (min (string-width subject) 24)))))
          (body (if oid
                    (vc-status-render--pad
                     (concat chips-text (vc-status-render--truncate subject (max 12 (- body-w (string-width chips-text)))))
@@ -340,19 +321,17 @@ worktree summary plist, and BUSY-P non-nil while reading."
               (if subject (vc-status-render--truncate subject (max 16 (- width used))) "")
               "\n"))))
 
-(defun vc-status-render--tag-row (data cols)
-  "Render the Tag row of DATA aligned to COLS when a reachable tag exists."
+(defun vc-status-render--tag-pill (data)
+  "DATA's nearest tag as a pill, then its distance `+N' when HEAD is past it."
+  (let* ((tag (plist-get data :tag))
+         (distance (or (plist-get tag :distance) 0)))
+    (concat (vc-status-render--chip (plist-get tag :name) 'vc-status-pill-tag 'tag)
+            (if (> distance 0) (propertize (format " +%d" distance) 'face 'vc-status-age) ""))))
+
+(defun vc-status-render--tag-row (data)
+  "Render the Tag row of DATA when a reachable tag exists."
   (when (vc-status-render--tag-visible-p data)
-    (let* ((tag (plist-get data :tag))
-           (name (plist-get tag :name))
-           (distance (or (plist-get tag :distance) 0))
-           (dist-col (+ vc-status-render--label-width (plist-get cols :pill) 2)))
-      (concat (vc-status-render--label "Tag")
-              (vc-status-render--chip name 'vc-status-pill-tag 'tag)
-              (when (> distance 0)
-                (concat (vc-status-render--align dist-col)
-                        (propertize (format "+%d" distance) 'face 'vc-status-age)))
-              "\n"))))
+    (concat (vc-status-render--label "Tag") (vc-status-render--tag-pill data) "\n")))
 
 (defun vc-status-render--linked-row (root data cols owner)
   "Render the Worktree row when ROOT is a linked worktree of DATA's main root."
@@ -411,23 +390,25 @@ in ROOT, NOW is unix time and WIDTH is window width in columns."
            (t (let ((cols (vc-status-render--header-cols root data)))
                 (concat (vc-status-render--head-row data cols now width)
                         (or (vc-status-render--upstream-row data cols width) "")
-                        (or (vc-status-render--tag-row data cols) "")
+                        (or (vc-status-render--tag-row data) "")
                         (or (vc-status-render--linked-row root data cols owner) "")))))
      (and operation (not (eq operation 'bisect)) (vc-status-render--banner operation))
      (and bisect (vc-status-render--banner 'bisect (vc-status-render--bisect-state bisect (plist-get data :oid))))
      (when (and data (not err) (null (plist-get data :files)))
        (concat "\n" (vc-status-render--icon-space 'check 'vc-status-clean)
                (propertize "Working tree clean" 'face 'vc-status-clean) "\n"))
-     "\n")))
+     (romacs-ui-rule) "\n")))
 
 ;;;; Section headings
 
 (defun vc-status-render-heading (title icon count &optional extra)
-  "Render a section heading with TITLE, ICON, COUNT and optional EXTRA text."
-  (concat (vc-status-render--icon-space icon 'vc-status-heading)
-          (propertize title 'face 'vc-status-heading)
-          (propertize (format " %d" count) 'face 'vc-status-label)
-          (if (and extra (not (string-empty-p extra))) (concat "  " extra) "")))
+  "A section heading with TITLE, ICON, COUNT and optional EXTRA text after
+it, ruled to the edge: a function of whether the section is open, for
+`romacs-sections-insert'."
+  (let ((icon (vc-status-render--icon icon 'romacs-ui-section-heading))
+        (meta (and extra (not (string-empty-p extra)) extra)))
+    (lambda (open)
+      (romacs-ui-section-heading title :icon icon :count count :open open :meta meta :rule t))))
 
 (defun vc-status-render-file-totals (files)
   "Return `+N −M' for FILES when any line counts are known, else nil."
@@ -450,7 +431,7 @@ in ROOT, NOW is unix time and WIDTH is window width in columns."
          (id-w (max 7 (string-width short)))
          (body-w (max 16 (- width 2 id-w 2 tail-w)))
          (chips (vc-status-render--chips (plist-get commit :refs)))
-         (chips-text (vc-status-render--fit-chips chips (max 0 (- body-w (min (string-width subject) 24)))))
+         (chips-text (romacs-ui-fit-chips chips (max 0 (- body-w (min (string-width subject) 24)))))
          (subj-w (max 8 (- body-w (string-width chips-text)))))
     (concat "  "
             (propertize (vc-status-render--pad short id-w) 'face 'vc-change-id)

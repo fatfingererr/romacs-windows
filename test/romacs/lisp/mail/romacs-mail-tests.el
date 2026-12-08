@@ -2330,5 +2330,20 @@ search again, as for changed mail, keeps the row at point."
         (romacs-mail-tests--wait (lambda () nil) 0.3)
         (should (eql (plist-get (romacs-mail-search--current-meta) :id) 2))))))
 
+(ert-deftest romacs-mail-home-quiet-zeros-and-empty-tags ()
+  ;; Nothing waiting is quiet; a count of mail waiting stands out.
+  (should (eq (get-text-property 0 'face (romacs-mail-home--format-count 0 nil)) 'romacs-ui-muted))
+  (should (eq (get-text-property 0 'face (romacs-mail-home--format-count 3 nil)) 'romacs-mail-count))
+  (should (eq (get-text-property 0 'face (romacs-mail-home--format-count 3 t)) 'romacs-ui-muted))
+  ;; No tag with a thread: `No tags', or `...' while the index is built.
+  (with-temp-buffer
+    (let ((romacs-mail--tag-counts '(("inbox" . 0))))
+      (romacs-mail-home--insert-tags)
+      (should (string-search "  No tags\n" (buffer-string)))
+      (erase-buffer)
+      (setq-local romacs-mail-home--indexing t)
+      (romacs-mail-home--insert-tags)
+      (should (string-search "  ...\n" (buffer-string))))))
+
 (provide 'romacs-mail-tests)
 ;;; romacs-mail-tests.el ends here

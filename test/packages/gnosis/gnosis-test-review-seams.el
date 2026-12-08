@@ -11,6 +11,11 @@
 (require 'ert)
 (require 'gnosis-review-test-support)
 
+(defconst gnosis-test-review-seams--label
+  (if (featurep 'romacs) "\n\n── Parathema  " "")
+  "What an explanation starts under after a line of text: under Romacs its
+labelled rule (`gnosis-romacs-parathema'), elsewhere nothing.")
+
 (defmacro gnosis-test-seams (&rest body)
   "Run BODY with isolated data, two basic themata and owned buffers."
   (declare (indent 0) (debug t))
@@ -52,7 +57,8 @@
       (gnosis-display-parathema "Note")
       (gnosis-display-next-review '(2026 10 20) nil)
       (should (equal (buffer-string)
-                     "\n\nAnswer: alpha\nYour answer: beta\nNote\n\n\nNext review: 2026-10-20")))))
+                     (concat "\n\nAnswer: alpha\nYour answer: beta" gnosis-test-review-seams--label
+                             "\nNote\n\n\nNext review: 2026-10-20"))))))
 
 (ert-deftest gnosis-test-review-seams-nil-verdict-is-classic ()
   "A verdict function returning nil renders byte-identical feedback."
@@ -90,9 +96,9 @@
       (gnosis-display-basic-answer "alpha" nil "beta")
       (gnosis-display-parathema "Note")
       (gnosis-display-next-review '(2026 10 13) nil)
-      (should (equal (buffer-string) "\n\nA:alpha[no 2026-10-13] \nNote\n"))
+      (should (equal (buffer-string) (concat "\n\nA:alpha[no 2026-10-13] " gnosis-test-review-seams--label "\nNote\n")))
       (gnosis-display-next-review '(2026 10 21) t)
-      (should (equal (buffer-string) "\n\nA:alpha[ok 2026-10-21] \nNote\n"))
+      (should (equal (buffer-string) (concat "\n\nA:alpha[ok 2026-10-21] " gnosis-test-review-seams--label "\nNote\n")))
       (should (plist-get (car parts) :replace))
       (should (equal '(schedule schedule parathema answer)
                      (mapcar (lambda (p) (plist-get p :part)) parts)))

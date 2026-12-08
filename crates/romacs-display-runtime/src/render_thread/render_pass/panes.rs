@@ -3,8 +3,9 @@
 //! §6.2; `pane_layers.rs` holds what it draws).
 //!
 //! Owns: per root entry, the pane's picture at the entry's rect (its own
-//! font tables bound, its text animations painted over a copy, its cursor
-//! hidden by the entry's `cursor_off`), then the over-pane hook; the root's
+//! font tables bound, its text animations painted over a copy and their
+//! overlays drawn over it, its cursor hidden by the entry's `cursor_off`),
+//! then the over-pane hook; the root's
 //! font tables bound again after. A frame with panes never takes the
 //! retained-static path, so the hook runs every frame; the pass says when
 //! one still animates, for the caller's frame demand.

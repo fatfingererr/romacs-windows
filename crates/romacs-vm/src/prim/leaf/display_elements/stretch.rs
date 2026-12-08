@@ -3,7 +3,9 @@
 //! `(tree :width PX :step PX :lane L :parent P :cont BOOL :child BOOL
 //! :rails MASK :active-rails MASK :active BOOL :node KIND :rail-face FACE
 //! :active-face FACE :node-face FACE)`: one row of a reply tree, drawn by
-//! the host as vectors in a stretch PX pixels wide.
+//! the host as vectors in a stretch PX pixels wide.  A `(space ... :rule
+//! STYLE)` draws a rule along the stretch's middle in its face's
+//! foreground: `t` or `hairline`, `accent`, `double` or `dashed`.
 //!
 //! It replaces its text on a window-system frame only; elsewhere the text
 //! it covers shows. `MASK` is an integer of lane bits,
@@ -31,8 +33,8 @@ impl Source<'_, '_> {
         }
         let origin = Origin { charpos: self.view.begv, string: Value::NIL, strpos: None, from_display: true, text_area: true, whitespace_under: false };
         Some(match self.stretch_shape(spec, origin) {
-            Ok(Shape::Stretch { width, zero_ok }) => StretchWidth::Width { width, zero_ok },
-            Ok(Shape::Align { target }) => StretchWidth::AlignTo(target),
+            Ok(Shape::Stretch { width, zero_ok, .. }) => StretchWidth::Width { width, zero_ok },
+            Ok(Shape::Align { target, .. }) => StretchWidth::AlignTo(target),
             // What the text's stretches refuse (a height of its own, physical
             // units) shows as one column, as GNU's default width is.
             Ok(_) | Err(_) => StretchWidth::Width { width: column, zero_ok: false },
@@ -49,9 +51,10 @@ impl Source<'_, '_> {
             let key = self.leaf.intern(key);
             if self.plist_get(plist, key) != Value::NIL { return Err(unsupported("of a space with its own height in a displayed window")); }
         }
+        let rule = self.stretch_rule(plist);
         let width = self.plist_get(plist, s.width);
         if width != Value::NIL && let Some(tem) = self.pixels(width, None)? {
-            return Ok(Shape::Stretch { width: tem as i64, zero_ok: true });
+            return Ok(Shape::Stretch { width: tem as i64, zero_ok: true, rule });
         }
         let relative = self.plist_get(plist, s.relative_width);
         if let Some(factor) = self.leaf.number_value(relative).filter(|&f| f > 0.0) {
@@ -67,11 +70,19 @@ impl Source<'_, '_> {
             self.lnum_added = false;
             if let Some(tem) = self.pixels(align, Some(&mut anchor))? {
                 let base = if anchor < 0 { 0 } else { anchor - self.view.left_margin };
-                return Ok(Shape::Align { target: tem as i64 + base });
+                return Ok(Shape::Align { target: tem as i64 + base, rule });
             }
         }
         // FRAME_COLUMN_WIDTH: one column.
-        Ok(Shape::Stretch { width: self.view.column, zero_ok: false })
+        Ok(Shape::Stretch { width: self.view.column, zero_ok: false, rule })
+    }
+
+    /// The rule PLIST's `:rule` asks for: a symbol `RuleStyle::from_name`
+    /// knows, else none.
+    fn stretch_rule(&mut self, plist: Value) -> Option<romacs_layout_input::RuleStyle> {
+        let value = self.tree_get(plist, ":rule");
+        if value == Value::NIL { return None; }
+        romacs_layout_input::RuleStyle::from_name(self.leaf.symbol_name_ref(value).ok()?)
     }
 
     /// Emit the stretch tree `spec` stands for at `origin`, in the text area

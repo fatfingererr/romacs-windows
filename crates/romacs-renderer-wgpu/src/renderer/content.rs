@@ -1045,7 +1045,7 @@ impl WgpuRenderer {
                 );
             }
         }
-        self.append_tree_connectors(&mut rounded_border_vertices, frame, false, (offset_x, offset_y));
+        self.append_stretch_vectors((&mut rounded_border_vertices, &mut sharp_border_vertices), frame, (offset_x, offset_y));
         let timestamp_writes = None;
 
         // === GPU submission: single encoder, single submit ===
