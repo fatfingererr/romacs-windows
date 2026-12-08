@@ -5,10 +5,8 @@
 
 ;;; Commentary:
 
-;; Native Alacritty terminal for Romacs over Protocol v3.  Every key goes
-;; through the command loop (with native fast-path passthrough when keymap
-;; lookup resolves directly to `romacs-term-send-key').  Each window showing
-;; a terminal is in one of two modes:
+;; Native Alacritty terminal over Protocol v3.  Keys resolved to
+;; `romacs-term-send-key' may take the native passthrough path.
 ;;
 ;; - Input mode: the window follows the cursor and keys reach the program
 ;;   through generated passthrough keymaps, except the keys in
@@ -23,6 +21,8 @@
 ;;; Code:
 
 (require 'romacs-key-hint)
+(declare-function keymap-popup-attach "keymap-popup" (keymap bindings &rest opts))
+(declare-function romacs-mode-menu-register "romacs-mode-menu" (mode target))
 
 (declare-function romacs--term-create "terminal.rs" (shell directory &optional columns rows))
 (declare-function romacs--term-send "terminal.rs" (session bytes))
@@ -101,16 +101,17 @@ changing this outside Customize.")
 (defvar romacs-term--alternate-base nil
   "Generated alternate-screen bindings from `romacs-term-alternate-exceptions'.")
 
-(defvar romacs-term-mode-map
-  (let ((map (make-sparse-keymap)))
-    (define-key map [3 3] 'romacs-term-interrupt)
-    (define-key map [3 11] 'romacs-term-interrupt)
-    (define-key map [3 10] 'romacs-term-leave)
-    (define-key map [17] 'romacs-term-send-next-key)
-    map)
-  "Keys active in a terminal buffer on every screen.
-Bindings made here win over keys sent to the program and survive
-`romacs-term-update-keymaps'.")
+(defvar-keymap romacs-term-mode-map
+  :doc "Keys that take precedence over terminal input and survive keymap updates."
+  "C-c C-c" #'romacs-term-interrupt "C-c C-k" #'romacs-term-interrupt
+  "C-c C-j" #'romacs-term-leave "C-q" #'romacs-term-send-next-key)
+(with-eval-after-load 'romacs-mode-menu
+  (keymap-popup-attach romacs-term-mode-map
+                       '(:group "Program" romacs-term-interrupt "Interrupt"
+                                romacs-term-send-next-key "Send next key"
+                         :group "Buffer" romacs-term-leave "Toggle input mode")
+                       :description "Terminal" :exit-key "C-g")
+  (romacs-mode-menu-register 'romacs-term-mode 'romacs-term-mode-map))
 
 (defvar romacs-term-yank-map
   (let ((map (make-sparse-keymap)))

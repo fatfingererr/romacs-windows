@@ -4,26 +4,16 @@
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
 ;;; Commentary:
-;; The agent board: every unsettled root agent session across all
-;; projects in one flat todo drawer, ordered by what needs the user
-;; first and then newest first, with a calm second-line subtitle for
-;; each session's project, activity or worker rollup, and model.
-;; Delegated children stay inside their parent chat (and remain
-;; reachable flat via `parent:ID' drill-down).  Settling a thread (`s')
-;; acknowledges it like completing a todo and pushes it onto a local
-;; undo stack (`u'): it moves to the Settled view (`M-RET') until
-;; brought back or active again, never promoting its children.  Harness
-;; transcripts count as settled and follow settled threads there.
-;;
-;; By default on graphic displays (`romacs-agent-board-display'),
-;; `romacs-agents' (`C-x C-a a') opens the board as a floating glass side
-;; drawer (`romacs-popup-drawer-display-buffer') on the left edge of the
-;; frame without disturbing existing windows; pressing `C-x C-a a' again,
-;; `q', `ESC', `C-g', or clicking outside dismisses it, and `RET' opens
-;; the chosen thread in the underlying window.
+;; A drawer of unsettled root sessions across projects, ordered by urgency
+;; and recency. Delegated children stay in their parent chat and can be
+;; reached via a `parent:ID' filter. Settling moves a thread to the Settled
+;; view and records it for undo. Harness transcripts count as settled.
+;; On graphic displays the default drawer floats over the left edge of the
+;; frame; opening a thread uses the underlying window.
 
 ;;; Code:
 (require 'cl-lib)
+(require 'keymap-popup)
 (require 'subr-x)
 (require 'romacs-agent)
 (require 'romacs-agent-summary)
@@ -36,6 +26,7 @@
 (require 'romacs-list)
 (require 'romacs-popup)
 
+(declare-function romacs-mode-menu-register "romacs-mode-menu" (mode target))
 (declare-function romacs-list-row-bounds "romacs-list" (&optional position))
 
 ;;; Faces and options
@@ -1005,28 +996,30 @@ A parent:ID term matches threads directly delegated by session ID."
 (defvar-keymap romacs-agent-board-mode-map
   :doc "Keys of the agent board, besides `special-mode''s."
   :parent romacs-list-mode-map
-  "RET" #'romacs-agent-board-open
-  "a" #'romacs-agent-board-approve
-  "A" #'romacs-agent-board-adopt
-  "i" #'romacs-agent-board-interrupt
-  "k" #'romacs-agent-board-stop
-  "r" #'romacs-agent-board-resume
-  "s" #'romacs-agent-board-settle
-  "S" #'romacs-agent-board-settle-finished
-  "u" #'romacs-agent-board-undo-settle
-  "c" #'romacs-agent-board-new
-  "/" #'romacs-agent-board-filter
+  "RET" #'romacs-agent-board-open "c" #'romacs-agent-board-new
+  "a" #'romacs-agent-board-approve "A" #'romacs-agent-board-adopt
+  "i" #'romacs-agent-board-interrupt "k" #'romacs-agent-board-stop
+  "r" #'romacs-agent-board-resume "h" #'romacs-agent-board-history
+  "s" #'romacs-agent-board-settle "S" #'romacs-agent-board-settle-finished
+  "u" #'romacs-agent-board-undo-settle "/" #'romacs-agent-board-filter
   "M-RET" #'romacs-agent-board-toggle-settled
-  "h" #'romacs-agent-board-history
-  "<escape>" #'romacs-agent-board-close
-  "C-g" #'romacs-agent-board-close
+  "<escape>" #'romacs-agent-board-close "C-g" #'romacs-agent-board-close
   "C-x C-a a" #'romacs-agent-board-close
-  "<down-mouse-1>" #'ignore
-  "<mouse-1>" #'romacs-agent-board-mouse-open
-  "<wheel-up>" #'romacs-agent-board-scroll-down
-  "<mouse-4>" #'romacs-agent-board-scroll-down
-  "<wheel-down>" #'romacs-agent-board-scroll-up
-  "<mouse-5>" #'romacs-agent-board-scroll-up)
+  "<down-mouse-1>" #'ignore "<mouse-1>" #'romacs-agent-board-mouse-open
+  "<wheel-up>" #'romacs-agent-board-scroll-down "<mouse-4>" #'romacs-agent-board-scroll-down
+  "<wheel-down>" #'romacs-agent-board-scroll-up "<mouse-5>" #'romacs-agent-board-scroll-up)
+
+(keymap-popup-annotate romacs-agent-board-mode-map
+  :description "Agents" :exit-key "C-g"
+  :group "Sessions" romacs-agent-board-open "Open" romacs-agent-board-new "New session"
+  romacs-agent-board-resume "Resume" romacs-agent-board-history "History"
+  :group "Running" romacs-agent-board-approve "Approve" romacs-agent-board-adopt "Adopt"
+  romacs-agent-board-interrupt "Interrupt" romacs-agent-board-stop "Stop"
+  :group "Settle" romacs-agent-board-settle "Settle session"
+  romacs-agent-board-settle-finished "Settle finished" romacs-agent-board-undo-settle "Undo settle"
+  :group "Board" romacs-agent-board-filter "Filter" romacs-agent-board-toggle-settled "Show active or settled")
+(with-eval-after-load 'romacs-mode-menu
+  (romacs-mode-menu-register 'romacs-agent-board-mode 'romacs-agent-board-mode-map))
 
 (define-derived-mode romacs-agent-board-mode romacs-list-mode "Agents"
   "The agent board: every unsettled thread across projects, urgent first.

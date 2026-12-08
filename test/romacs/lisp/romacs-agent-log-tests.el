@@ -4,6 +4,7 @@
 (require 'ert)
 (require 'cl-lib)
 (require 'romacs-mcp)
+(require 'romacs-mode-menu)
 
 (let ((romacs-mcp-call-function romacs-mcp-call-function)
       (romacs-mcp-tools (copy-alist romacs-mcp-tools)))
@@ -1732,7 +1733,7 @@ IDS, `started' and `ended', units of SEQ starting and ending `t9'."
     ("C-c C-c" . romacs-agent-log-interrupt) ("C-c C-i" . romacs-agent-log-interrupt)
     ("C-c C-k" . romacs-agent-log-interrupt-and-send) ("C-c C-q" . romacs-agent-log-queue)
     ("C-c C-s" . romacs-agent-log-steer) ("C-c C-a" . romacs-agent-chat-attach)
-    ("C-c C-d" . romacs-agent-log-deny) ("C-c C-o" . romacs-agent-menu-map-popup)
+    ("C-c C-d" . romacs-agent-log-deny) ("C-c ?" . romacs-mode-menu) ("C-c C-o")
     ("C-c C-/" . describe-mode) ("C-c C-n" . romacs-agent-chat-new)
     ("C-c C-r" . romacs-agent-chat-rename) ("C-c C-e" . romacs-agent-chat-effort)
     ("C-c C-b" . romacs-agents) ("C-c C-t" . romacs-agents)
@@ -1749,6 +1750,30 @@ none when dropped.")
   (dolist (key romacs-agent-log-tests--chat-keys)
     (should (equal (cons (car key) (keymap-lookup romacs-agent-log-mode-map (car key)))
                    key))))
+
+(ert-deftest romacs-agent-log-mode-menu-opens-the-chat-menu ()
+  (with-temp-buffer
+    (romacs-agent-log-mode)
+    (let (menu)
+      (cl-letf (((symbol-function 'keymap-popup) (lambda (map) (setq menu map))))
+        (call-interactively (key-binding (kbd "C-c ?")))
+        (should (eq menu romacs-agent-menu-map))))))
+
+(ert-deftest romacs-agent-composer-mode-menu-returns-to-chat ()
+  (with-temp-buffer
+    (romacs-agent-log-mode)
+    (let ((chat (current-buffer)) hidden opened)
+      (with-temp-buffer
+        (romacs-agent-composer-mode)
+        (setq-local romacs-agent-composer--chat chat)
+        (should-not (keymap-lookup romacs-agent-composer-mode-map "C-c C-o"))
+        (cl-letf (((symbol-function 'romacs-agent-composer-hide)
+                   (lambda (buffer focus) (setq hidden (list buffer focus))))
+                  ((symbol-function 'keymap-popup)
+                   (lambda (map) (setq opened (list (current-buffer) map)))))
+          (call-interactively (key-binding (kbd "C-c ?")))
+          (should (equal hidden (list chat t)))
+          (should (equal opened (list chat romacs-agent-menu-map))))))))
 
 (defun romacs-agent-log-tests--commands (map)
   (let (commands)

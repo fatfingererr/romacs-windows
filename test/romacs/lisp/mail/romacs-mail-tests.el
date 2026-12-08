@@ -1189,6 +1189,16 @@ header line carries subject and hints without a redundant avatar letter."
     (should (<= (string-width hdr) 40))
     (should (string-match-p "Benchmarks" hdr))))
 
+(ert-deftest romacs-mail-mode-menu-uses-compose-actions ()
+  (require 'romacs-mode-menu)
+  (with-temp-buffer
+    (message-mode)
+    (romacs-mail-compose-minor-mode 1)
+    (let (menu)
+      (cl-letf (((symbol-function 'keymap-popup) (lambda (map) (setq menu map))))
+        (romacs-mode-menu)
+        (should (eq menu romacs-mail-compose-minor-mode-map))))))
+
 (ert-deftest romacs-mail-compose-ui-coherence ()
   "Reply buffers get Romacs Mail chrome, folded threading headers and nested quotes,
 clean Cc, and point on a dedicated blank reply line."

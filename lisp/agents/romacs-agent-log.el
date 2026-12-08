@@ -676,11 +676,17 @@ it out."
            ("C-c C-l" . romacs-agent-log-link)
            ("C-c C-b" . romacs-agents)
            ("C-c C-t" . romacs-agents)
-           ("C-c C-o" . romacs-agent-menu-map-popup)
+           ("C-c ?" . romacs-mode-menu)
            ("C-c C-/" . describe-mode)
            ("M-p" . romacs-agent-log-history-previous)
            ("M-n" . romacs-agent-log-history-next)))
   (keymap-set romacs-agent-log-mode-map (car binding) (cdr binding)))
+
+(declare-function romacs-mode-menu-register "romacs-mode-menu" (mode target))
+
+(with-eval-after-load 'romacs-mode-menu
+  (romacs-mode-menu-register 'romacs-agent-log-mode
+                             '(romacs-agent-menu . romacs-agent-menu-map)))
 
 (define-derived-mode romacs-agent-log-mode fundamental-mode "Agent"
   "An agent session's chat: its transcript, and below, the composer.

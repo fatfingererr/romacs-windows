@@ -399,6 +399,12 @@ Prompts when PROMPT-P is non-nil and more than one account is configured."
 (put 'romacs-mail-compose-minor-mode-map-popup 'command-modes
      '(romacs-mail-compose-minor-mode))
 
+(declare-function romacs-mode-menu-register "romacs-mode-menu" (mode target))
+
+(with-eval-after-load 'romacs-mode-menu
+  (romacs-mode-menu-register 'romacs-mail-compose-minor-mode
+                             'romacs-mail-compose-minor-mode-map))
+
 (define-minor-mode romacs-mail-compose-minor-mode
   "Minor mode giving `message-mode' buffers Romacs Mail keys and chrome."
   :lighter nil

@@ -1052,7 +1052,7 @@ Record each chat shown in `shown' as (SESSION ACTION)."
       (should-not (romacs-agent-loaded "stored")))))
 
 (ert-deftest romacs-agent-board-chat-settle-settles-and-closes ()
-  ;; C-c C-o s: the chat's thread settles, its chat goes, and a delegated
+  ;; Settling from the chat menu: the chat's thread settles, its chat goes, and a delegated
   ;; task still at work is said.
   (romacs-agent-board-tests--with-store
     (let* ((lead (mk "lead" "Lead" 'idle 0 :dir root))

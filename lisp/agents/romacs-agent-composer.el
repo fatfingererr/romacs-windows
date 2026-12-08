@@ -593,25 +593,25 @@ Separate command from `romacs-agent-composer-dismiss' so key hints show
       (romacs-input-other-window s count)
     (other-window count)))
 
+(autoload 'romacs-mode-menu "romacs-mode-menu" nil t)
+(declare-function romacs-mode-menu-register "romacs-mode-menu" (mode target))
+(with-eval-after-load 'romacs-mode-menu
+  (romacs-mode-menu-register 'romacs-agent-composer-mode 'romacs-agent-composer-menu))
+
 (defvar-keymap romacs-agent-composer-mode-map
   :doc "Keys of the floating agent composer."
   "RET" #'romacs-agent-composer-send
   "S-<return>" #'newline
-  "C-j" #'newline
-  "<escape>" #'romacs-agent-composer-dismiss
+  "C-j" #'newline "<escape>" #'romacs-agent-composer-dismiss
   "C-g" #'romacs-agent-composer-quit
   "DEL" #'romacs-agent-log-attach-delete-backward
   "<remap> <yank>" #'romacs-agent-log-attach-yank
   "<remap> <other-window>" #'romacs-agent-composer-other-window
-  "C-c C-c" #'romacs-agent-composer-interrupt
-  "C-c C-i" #'romacs-agent-composer-interrupt
+  "C-c C-c" #'romacs-agent-composer-interrupt "C-c C-i" #'romacs-agent-composer-interrupt
   "C-c C-k" #'romacs-agent-composer-interrupt-and-send
-  "C-c C-q" #'romacs-agent-composer-queue
-  "C-c C-s" #'romacs-agent-composer-send
-  "C-c C-a" #'romacs-agent-composer-attach
-  "C-c C-o" #'romacs-agent-composer-menu
+  "C-c C-q" #'romacs-agent-composer-queue "C-c C-s" #'romacs-agent-composer-send
+  "C-c C-a" #'romacs-agent-composer-attach "C-c ?" #'romacs-mode-menu
   "C-c C-m" #'romacs-agent-composer-switch
-  ;; A click on the chip in the composer's header (`romacs-agent-ui-chip-map').
   "<remap> <romacs-agent-chat-switch>" #'romacs-agent-composer-switch
   "M-p" #'romacs-agent-composer-history-previous
   "M-n" #'romacs-agent-composer-history-next)
