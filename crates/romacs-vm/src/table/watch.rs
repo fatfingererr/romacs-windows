@@ -3,7 +3,7 @@
 //! current exactly while its kind's count stands (and no collection ran).
 
 /// The kinds of index that may watch an entry, a bit each.
-pub(crate) const KINDS: usize = 5;
+pub(crate) const KINDS: usize = 6;
 
 #[derive(Default, romacs_snapshot::Snapshot)]
 pub(crate) struct Watch {

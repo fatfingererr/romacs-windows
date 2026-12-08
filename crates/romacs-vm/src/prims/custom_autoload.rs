@@ -123,5 +123,11 @@ mod tests {
         assert_eq!(shown(&mut vm, "(progn (setcdr (get 'cg 'custom-group) nil) (romacs--custom-group-add 'cg 'b 'custom-variable) (put 'cg2 'custom-group (list (list \"s\" 'w)))
             (list (get 'cg 'custom-group) (romacs--custom-group-add 'cg2 \"s\" 'w) (romacs--custom-group-add 'cg2 'x 'w)))"),
             "(((a custom-face) (b custom-variable)) nil ((\"s\" w) (x w)))");
+        assert_eq!(shown(&mut vm, "(progn (put 'cg3 'custom-group (list (list 'a 'w))) (put 'cg4 'custom-group (get 'cg3 'custom-group))
+            (romacs--custom-group-add 'cg3 'b 'w) (romacs--custom-group-add 'cg4 'c 'w) (romacs--custom-group-add 'cg3 'd 'w) (get 'cg4 'custom-group))"),
+            "((a w) (b w) (c w) (d w))");
+        assert_eq!(shown(&mut vm, "(let ((s (list (list 'theme-value 'a 't1 1) (list 'theme-value 'b 't1 2) (list 'theme-value 'c 't1 3))))
+            (romacs--theme-setting-delete 't2 s 'theme-value 'c) (romacs--theme-setting-delete 't1 s 'theme-value 'b) (romacs--theme-setting-delete 't2 s 'theme-value 'c))"),
+            "((theme-value a t1 1))");
     }
 }

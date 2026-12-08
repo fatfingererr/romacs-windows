@@ -86,7 +86,11 @@ impl Vm {
     pub(crate) fn group_member(&mut self, group: Value, members: Value, [option, widget]: [Value; 2]) -> Option<(bool, Value)> {
         if !symbolp(option) || !symbolp(widget) { return None; }
         self.fresh_kind(Kind::Groups);
-        if self.list_indexes.groups.indexes.get(&group.0).is_none_or(|index| index.head != members) {
+        // A last cell that is no longer last, as when another group shares
+        // the list, makes the index again rather than append past its end.
+        let stale = self.list_indexes.groups.indexes.get(&group.0)
+            .is_none_or(|index| index.head != members || self.cons_pair_if(index.last).is_some_and(|(_, rest)| rest != Value::NIL));
+        if stale {
             let index = self.index_group(members)?;
             self.list_indexes.groups.indexes.insert(group.0, index);
         }
@@ -127,10 +131,21 @@ impl Vm {
             Some(index) => self.follow_theme(index, settings),
             None => None,
         };
-        let index = match followed { Some(index) => index, None => self.index_theme(settings)? };
+        let mut index = match followed { Some(index) => index, None => self.index_theme(settings)? };
+        if !self.theme_linked(&index, settings, key) { index = self.index_theme(settings)?; }
         let found = index.cells.get(&key).map_or((Value::NIL, Value::NIL), |&cell| (cell, index.previous[&cell.0]));
         self.list_indexes.themes.indexes.insert(theme.0, index);
         Some(found)
+    }
+    /// Whether the cell INDEX holds for KEY, if any, is still where INDEX
+    /// says, after its previous cell or at SETTINGS' head: another theme
+    /// sharing the list may have spliced it out.
+    fn theme_linked(&self, index: &Theme, settings: Value, key: (u64, u64)) -> bool {
+        let Some(&cell) = index.cells.get(&key) else { return true };
+        match index.previous[&cell.0] {
+            Value::NIL => cell == settings,
+            previous => self.cons_pair_if(previous).is_some_and(|(_, rest)| rest == cell),
+        }
     }
     /// INDEX with the cells SETTINGS consed onto the list it is of; None
     /// when SETTINGS do not reach that list in a few cells.

@@ -179,11 +179,34 @@ SECS may be a fraction."
       (error "Timer already activated"))
      (t
       ;; Insert it before the first timer not earlier, by the list's
-      ;; index, in REUSE-CELL if given, then set its triggered flag and
-      ;; idle delay.
-      (let ((head (romacs--timer-insert timer timers reuse-cell idle triggered-p)))
-        (if idle (setq timer-idle-list head) (setq timer-list head)))
+      ;; index, in REUSE-CELL if given, setting the list's variable only
+      ;; when its head changes; a time the index cannot read goes by
+      ;; GNU's walk.
+      (let ((head (romacs--timer-insert timer timers reuse-cell idle)))
+        (cond ((null head) (timer--insert-walking timer timers reuse-cell idle))
+              ((eq head timers))
+              (idle (setq timer-idle-list head))
+              (t (setq timer-list head))))
+      (romacs--timer-aset timer 0 triggered-p)
+      (romacs--timer-aset timer 7 idle)
       nil))))
+
+(defun timer--insert-walking (timer timers reuse-cell idle)
+  "Insert TIMER into TIMERS, `timer-idle-list' if IDLE else `timer-list'.
+GNU's walk, by `timer--time-less-p'; REUSE-CELL is the cell to use."
+  (let (last)
+    (while (and timers (timer--time-less-p (car timers) timer))
+      (setq last timers
+            timers (cdr timers)))
+    (if reuse-cell
+        (progn
+          (setcar reuse-cell timer)
+          (setcdr reuse-cell timers))
+      (setq reuse-cell (cons timer timers)))
+    (setf (cond (last (cdr last))
+                (idle timer-idle-list)
+                (t timer-list))
+          reuse-cell)))
 
 (defun timer-activate (timer &optional triggered-p reuse-cell)
   "Insert TIMER into `timer-list'.
@@ -333,7 +356,7 @@ This function is called, by name, directly by the C code."
                    ;; since it might still be in the copy of timer-list kept
                    ;; by keyboard.c:timer_check (bug#14156).
                    (romacs--timer-cell timer timer-list nil))
-          (romacs--timer-set-triggered timer nil))))))
+          (romacs--timer-aset timer 0 nil))))))
 
 (defun timeout-event-p (event)
   "Non-nil if EVENT is a timeout event."

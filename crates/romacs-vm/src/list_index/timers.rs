@@ -3,8 +3,8 @@
 //! and `cancel-timer` its cell in a lookup. Made only of a list that is
 //! sorted, of distinct timers in private cells; any other list is walked as
 //! GNU walks it. The cells and the timers are watched: a store into one, a
-//! new time say, makes the index again; the triggered flag, which no index
-//! orders by, is set through `timer_flags_kept`.
+//! new time say, makes the index again; a slot no index orders by, the
+//! triggered flag say, is set through `timer_flags_kept`.
 use super::{Kind, Stamp};
 use crate::data::Object;
 use crate::{Value, Vm};
@@ -13,9 +13,10 @@ use std::collections::{BTreeMap, HashMap};
 /// When the timer of FIELDS, a `timer.el` vector's, fires, in picoseconds
 /// since the epoch: its (HIGH LOW USEC PSEC) exactly, as
 /// `timer--time-less-p` compares them, its triggered flag aside. None for
-/// anything but a timer of fixnum fields.
+/// anything but a timer of fixnum fields, of 10 slots or an old `.elc`'s 9
+/// (`timerp`).
 pub(crate) fn timer_picos(fields: &[Value]) -> Option<i128> {
-    if fields.len() != 10 {
+    if !(9..=10).contains(&fields.len()) {
         return None;
     }
     let field = |k: usize| fields[k].integer_value().map(i128::from);
@@ -132,8 +133,8 @@ impl Vm {
             index.is_some_and(|index| index.stamp == self.list_stamp(kind(idle)))
         })
     }
-    /// A store into a timer's triggered flag, which no index orders by, was
-    /// made: the indexes CURRENT before it stay current.
+    /// A store into a timer's slot that no index orders by was made: the
+    /// indexes CURRENT before it stay current.
     pub(crate) fn timer_flags_kept(&mut self, current: [bool; 2]) {
         for idle in [false, true] {
             let stamp = self.list_stamp(kind(idle));

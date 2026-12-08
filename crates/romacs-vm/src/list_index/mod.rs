@@ -1,15 +1,17 @@
 //! Indexes of the growing lists Lisp keeps and reads as plain lists
 //! (`features`, the timer lists, a Custom group's members, a theme's
-//! settings), so that a lookup or a change finds its cell without walking
-//! the list. Each is derived from its list and is current exactly while no
-//! collection has run and nothing has stored into a cell or object it
-//! watches (`table::watch`); else it is made again from the list. The lists
-//! stay the truth: what Lisp writes to them it writes as GNU's code does.
+//! settings, `current-load-list`'s end), so that a lookup or a change
+//! finds its cell without walking the list. Each is derived from its list
+//! and is current exactly while no collection has run and nothing has
+//! stored into a cell or object it watches (`table::watch`); else it is
+//! made again from the list. The lists stay the truth: what Lisp writes
+//! to them it writes as GNU's code does.
 //! An index holds Values as bits only, read while it is current.
 use crate::{Value, Vm};
 
 pub(crate) mod custom;
 pub(crate) mod features;
+pub(crate) mod load_list;
 pub(crate) mod timers;
 
 /// The kinds of index, each watching for itself: a store a timer list
@@ -19,6 +21,7 @@ pub(crate) enum Kind {
     Features,
     Timers,
     IdleTimers,
+    LoadList,
     Groups,
     Themes,
 }
@@ -31,6 +34,7 @@ pub(crate) struct Stamp([u64; 3]);
 #[derive(Default)]
 pub(crate) struct ListIndexes {
     features: Option<features::FeatureIndex>,
+    load_list: Option<load_list::LoadList>,
     /// `timer-list`'s and `timer-idle-list`'s.
     timers: [Option<timers::TimerIndex>; 2],
     groups: custom::Groups,

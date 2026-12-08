@@ -30,30 +30,6 @@ impl Vm {
         let entry = self.alloc_cons(require, feature);
         self.attach_load_history(entry)
     }
-    /// Whether LIST, `current-load-list`, ends in a file's name: outside a
-    /// load, a `require` is a dependency only then. The list grows only at
-    /// its head, so its end is known below the head last asked about, kept
-    /// as (HEAD . ENDS) in `romacs--load-list-scanned`: only the cells
-    /// consed on since are walked, where GNU walks the whole list each time.
-    fn load_list_ends_in_file(&mut self, list: Value) -> bool {
-        let slot = self.slot("romacs--load-list-scanned");
-        let (seen, ends) = self.cons_pair_if(self.var(slot)).unwrap_or((Value::NIL, Value::NIL));
-        let (mut tail, mut ends_in_file) = (list, false);
-        for _ in 0..self.list_limit() {
-            if tail == seen && seen != Value::NIL {
-                ends_in_file = ends != Value::NIL;
-                break;
-            }
-            let Some((entry, rest)) = self.cons_pair_if(tail) else { break };
-            ends_in_file = rest == Value::NIL && self.source_string(entry).is_ok();
-            tail = rest;
-        }
-        if list != seen {
-            let record = self.alloc_cons(list, if ends_in_file { Value::TRUE } else { Value::NIL });
-            self.set_var(slot, record);
-        }
-        ends_in_file
-    }
 }
 
 #[cfg(test)]
@@ -77,5 +53,18 @@ mod tests {
         assert_eq!(shown(&mut vm, "(progn (push 'hl-y current-load-list) (require 'hl-a) (assq 'require current-load-list))"), "nil");
         assert_eq!(shown(&mut vm, "(progn (setq current-load-list (list 'hl-z \"/tmp/hl.el\")) (require 'hl-a) current-load-list)"),
             "((require . hl-a) hl-z \"/tmp/hl.el\")");
+    }
+
+    /// A `setcar` or `setcdr` into a list already asked about is seen: the
+    /// list is walked again, not answered from what its end was.
+    #[test]
+    fn require_sees_a_load_list_changed_in_place() {
+        let mut vm = Vm::new();
+        vm.install_lisp_prelude().unwrap();
+        shown(&mut vm, "(provide 'hl-a)");
+        assert_eq!(shown(&mut vm, "(progn (setq current-load-list (list 'hl-q)) (require 'hl-a) (setcar current-load-list \"/tmp/hl.el\") (require 'hl-a) current-load-list)"),
+            "((require . hl-a) \"/tmp/hl.el\")");
+        assert_eq!(shown(&mut vm, "(progn (setq current-load-list (list 'hl-r)) (require 'hl-a) (setcdr current-load-list (list \"/tmp/hl.el\")) (require 'hl-a) current-load-list)"),
+            "((require . hl-a) hl-r \"/tmp/hl.el\")");
     }
 }
