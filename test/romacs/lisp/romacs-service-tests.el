@@ -826,6 +826,33 @@ is evaluated once both exist."
             (should (null (romacs-service-keeper-stopping svc))))
         (delete-process server)))))
 
+(ert-deftest romacs-service-keeper-connect-during-normal-backoff-ignores-retained-stopping ()
+  "Manual `romacs-service-connect' during normal `reconnecting' backoff connects
+immediately even when an earlier `stop-timeout' left `keeper-stopping' set."
+  (romacs-service-test--with-keeper (list (romacs-service-test--keeper-row 7 (romacs-service-test--note sock)))
+    (let* ((accepts (list 0))
+           (server (romacs-service-test--echo-server sock accepts))
+           (romacs-service-keeper-exit-wait 0.05)
+           (romacs-service-keeper-exit-poll 0.02))
+      (unwind-protect
+          (progn
+            (romacs-service-connect svc)
+            (should (romacs-service-test--wait (lambda () (romacs-service-connected-p svc))))
+            ;; Trigger stop-timeout leaving keeper-stopping set.
+            (romacs-service-restart svc)
+            (should (romacs-service-test--wait (lambda () (eq (romacs-service-test--phase svc) 'failed))))
+            (should (equal (romacs-service-keeper-stopping svc) '("i2" . 7)))
+            ;; Simulate entering normal reconnect backoff with a long delay.
+            (setf (romacs-service-state svc)
+                  (romacs-service-state-make :phase 'reconnecting :socket sock :attempt 1))
+            (setf (romacs-service-reconnect-timer svc) (run-at-time 60 nil #'ignore))
+            ;; Manual Connect (as from M-x romacs-services) must connect immediately.
+            (setcar accepts 0)
+            (romacs-service-connect svc)
+            (should (romacs-service-test--wait (lambda () (romacs-service-connected-p svc))))
+            (should (= (car accepts) 1)))
+        (delete-process server)))))
+
 (ert-deftest romacs-service-keeper-quits-outside-the-keeper-are-not-its ()
   "A quit resolving the socket is the caller's; one attaching or polling is the keeper's."
   (romacs-service-test--with-keeper (list (romacs-service-test--keeper-row 7 (romacs-service-test--note sock)))
