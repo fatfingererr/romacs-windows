@@ -38,3 +38,30 @@ fn batch_probes_scale_within_their_budgets() {
         "SCALING_PROBES (report in {}):\n{stdout}{}", out.display(), String::from_utf8_lossy(&output.stderr));
     let _ = std::fs::remove_dir_all(&out);
 }
+
+/// A GUI probe whose setup signals ends its session at once, exit 1 with
+/// the error written where the count would go, rather than the timer that
+/// ran it logging the error and the session waiting for the harness's
+/// time-out. The setup's idle timer fires through `timer-event-handler`,
+/// which logs and swallows a timer's error.
+#[test]
+fn a_gui_probe_error_ends_its_session_at_once() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("scaling-error-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("probes")).unwrap();
+    std::fs::write(dir.join("probes/broken.el"), "(scaling-probe broken :gui t :n 1 :setup (error \"Setup broke at %s\" n) :body nil)\n").unwrap();
+    let out = dir.join("out.json");
+    let form = format!("(let ((scaling--probe-directory {:?})) (timer-event-handler (scaling-gui-start 'broken 3 {:?})))",
+                       dir.join("probes"), out);
+    let output = Command::new(env!("CARGO_BIN_EXE_romacs-vm-gui"))
+        .arg("-Q").arg("--batch")
+        .arg("-l").arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("harness/scaling/probes.el"))
+        .args(["--eval", &form, "--eval", "(princ \"SURVIVED\")"])
+        .env_remove("WAYLAND_DISPLAY")
+        .env_remove("DISPLAY")
+        .output()
+        .unwrap();
+    let written = std::fs::read_to_string(&out).unwrap_or_default();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!((output.status.code(), written.as_str()), (Some(1), r#"{"error":"Setup broke at 3"}"#),
+        "{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+}

@@ -180,6 +180,24 @@ class Bounded(unittest.TestCase):
         with self.assertRaisesRegex(s.Refused, r'sleep: no end after 2s, within 1s of CPU: hung'):
             s.bounded('sleep', [sys.executable, '-c', 'import time; time.sleep(60)'], 0.2)
 
+class SessionResult(unittest.TestCase):
+    """A GUI session's error ends it at once: what it wrote says why."""
+    def test_a_lisp_error_is_the_reason(self):
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory) / 'p-3.json'
+            out.write_text('{"error": "Wrong type argument: windowp, nil"}')
+            with self.assertRaisesRegex(s.Refused, r'^p-3: Lisp error: Wrong type argument: windowp, nil$'):
+                s.session_result('p-3', 1, out, 'paint noise')
+
+    def test_a_count_is_returned_and_a_silent_failure_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory) / 'p-3.json'
+            with self.assertRaisesRegex(s.Refused, r'^p-3: exit 1: tail$'):
+                s.session_result('p-3', 1, out, 'tail')
+            out.write_text('{"name": "p", "n": 3, "instructions": 7}')
+            self.assertEqual(s.session_result('p-3', 0, out, '')['instructions'], 7)
+
+
 class World(unittest.TestCase):
     """A measured session runs from its HOME's batch world: one that fell
     back to source, which a session tells only with its diagnostics on, is
