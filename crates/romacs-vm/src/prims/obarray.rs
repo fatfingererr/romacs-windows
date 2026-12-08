@@ -9,9 +9,13 @@ defsubr! { name = "obarray-make", gnu = "lread.c:5052", effect = Pure,
 fn obarray_make(cx; optional size: Value) { cx.make_obarray(size) }}
 defsubr! { name = "intern-soft", gnu = "lread.c:4790", effect = Global,
 fn intern_soft(cx, name: Value; optional obarray: Value) {
-    if let Some(found) = cx.initial_name_lookup(name, obarray) { return Ok(found.unwrap_or(Value::NIL)); }
-    let table = cx.resolve_obarray(obarray)?;
-    cx.lookup_in(table, name)
+    // A symbol with position, a symbol while the flag is set, answers itself.
+    let bare = cx.sympos_bare(name);
+    let found = if let Some(found) = cx.initial_name_lookup(bare, obarray) { found.unwrap_or(Value::NIL) } else {
+        let table = cx.resolve_obarray(obarray)?;
+        cx.lookup_in(table, bare)?
+    };
+    Ok(if found == bare { name } else { found })
 }}
 defsubr! { name = "unintern", gnu = "lread.c:4828", effect = Global,
 fn unintern(cx, name: Value, obarray: Value) {

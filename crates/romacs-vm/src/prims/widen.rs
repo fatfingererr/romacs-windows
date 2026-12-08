@@ -251,12 +251,12 @@ defsubr! { name = "indirect-function", gnu = "data.c:2557", effect = Reads,
 fn indirect_function(cx, object: Value; optional noerror: Value) {
     // GNU's optional NOERROR is retained for compatibility and ignored.
     // GNU fset prevents cycles; defend corrupt/internal function graphs too.
-    let mut current = object;
+    let mut current = cx.sympos_bare(object);
     let mut seen = Vec::new();
     while current != Value::NIL && cx.is_symbol(current) {
         if seen.contains(&current) { return Err(Fault::CyclicFunctionIndirection(object)); }
         seen.push(current);
-        current = cx.symbol_definition(current)?;
+        current = { let next = cx.symbol_definition(current)?; cx.sympos_bare(next) };
     }
     Ok(current)
 }}

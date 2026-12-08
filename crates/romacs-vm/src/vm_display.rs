@@ -54,6 +54,7 @@ impl Vm {
                 // print.c PVEC_FINALIZER.
                 data::Object::Finalizer(function) => Ok(if *function == Value::NIL { "#<finalizer used>" } else { "#<finalizer>" }.into()),
                 data::Object::Backing(b) => Ok(format!("#<frozen-backing {} bytes>", b.len())),
+                data::Object::SymbolWithPos(symbol, pos) => Ok(format!("#<symbol {} at {}>", self.display_depth(*symbol, depth + 1)?, self.display_depth(*pos, depth + 1)?)),
                 data::Object::FileChunks(_) => Err("private file chunks".into()),
                 data::Object::Process(p) => Ok(format!("#<process {}>", self.process_name_text(p))),
                 data::Object::Marker(_) => Ok(self.marker_text(v, false).unwrap_or_else(|| "#<marker>".into())),

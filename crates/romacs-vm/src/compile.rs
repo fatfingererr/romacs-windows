@@ -786,14 +786,13 @@ impl Vm {
             }
             Form::Int(n) => emit_const(b, Value::integer(*n)?),
             // GNU eval_sub: an object that is neither a symbol nor a cons
-            // evaluates to itself.
+            // evaluates to itself; one with position asks the flag as it runs.
             Form::Object(object) => {
                 let value = object.value(self)?;
+                if let Some(form) = self.positioned_form(value)? { return self.expr(b, &form); }
                 emit_const(b, value)
             }
-            Form::Sym(s) if s == "nil" || s == "t" => {
-                emit_const(b, if s == "nil" { Value::NIL } else { Value::TRUE })
-            }
+            Form::Sym(s) if s == "nil" || s == "t" => emit_const(b, if s == "nil" { Value::NIL } else { Value::TRUE }),
             Form::Sym(s) if s.starts_with(':') => {
                 let value = self.intern(s);
                 emit_const(b, value)

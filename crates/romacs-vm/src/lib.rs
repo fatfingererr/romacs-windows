@@ -572,7 +572,7 @@ const PRIMITIVES: &[(&str, Primitive)] = &[
     ("defalias", Primitive::Defalias),
     ("get", Primitive::Get),
     ("put", Primitive::Put),
-    ("bare-symbol", Primitive::BareSymbol),
+    ("#:vm2-bare-symbol", Primitive::BareSymbol), // T1 defsubr now (prims/symbol_with_pos.rs); the ordinal stays.
     ("eq", Primitive::Eq),
     ("memq", Primitive::Memq),
     ("text-properties-at", Primitive::RawPropertiesAt),

@@ -8,7 +8,12 @@ fn read_from_string(call, string: Value; optional start: Value, end: Value) -> R
 
 defsubr! { name = "read", gnu = "lread.c:2457", effect = Global,
 fn read(call; optional stream: Value) -> Reader {
-    from_stream(call)
+    from_stream(call, false)
+}}
+
+defsubr! { name = "read-positioning-symbols", gnu = "lread.c:2484", effect = Global,
+fn read_positioning_symbols(call; optional stream: Value) -> Reader {
+    from_stream(call, true)
 }}
 
 use crate::prim::{Leaf, ReadCall, land};
@@ -39,8 +44,8 @@ fn from_string(call: ReadCall<'_, '_, '_, '_>) -> bool {
 }
 
 /// `read': the next object of STREAM (`standard-input''s value for nil), read
-/// under the engine's permission.
-fn from_stream(call: ReadCall<'_, '_, '_, '_>) -> bool {
+/// under the engine's permission; with LOCATE, its symbols with position.
+fn from_stream(call: ReadCall<'_, '_, '_, '_>, locate: bool) -> bool {
     let ReadCall { m, gc, start, argc, out } = call;
     let Some(root) = m.leaf((start, argc, out), |vm, (start, argc, out)| {
         let stream = if argc > 0 { vm.mutator.stack[start] } else { Value::NIL };
@@ -55,7 +60,7 @@ fn from_stream(call: ReadCall<'_, '_, '_, '_>) -> bool {
             }
         }
     }) else { return true };
-    crate::reader::read_stream(m, gc, root, (out, root), |vm, (out, root), read| {
+    crate::reader::read_stream(m, gc, (root, locate), (out, root), |vm, (out, root), read| {
         let stream = vm.mutator.external_roots[root];
         vm.mutator.external_roots.truncate(root);
         let outcome = Leaf::new(vm).stream_read(read, stream);

@@ -128,6 +128,9 @@ struct Reader<'a, 'r, 'm, 'b, 'g> {
     signal: Option<usize>,
     /// Elements read, counted for the poll between them (`Reader::poll`).
     steps: crate::quit::Steps,
+    /// `read-positioning-symbols`'s: where the stream starts, from which a
+    /// symbol's position counts (lread.c `locate_syms`); None for a plain read.
+    locate: Option<usize>,
     /// The string's or buffer's next characters, decoded in one leaf call
     /// rather than one each (`Chunk`).
     chunk: Chunk,
@@ -135,60 +138,7 @@ struct Reader<'a, 'r, 'm, 'b, 'g> {
     collect_subforms: bool,
 }
 
-/// The next characters of a string or buffer stream, read ahead in one leaf
-/// call: each one's code and width, and how many the reader has taken. A
-/// buffer stream's position is the reader's own (`at`) until the read ends or
-/// Lisp runs, when it is left in the buffer's point or the marker
-/// (`Reader::commit`); a chunk is dropped whenever Lisp may have run.
-#[derive(Default)]
-struct Chunk {
-    chars: Vec<(u32, u8)>,
-    taken: usize,
-    /// Characters the next refill reads: doubled at each, up to `CHUNK_MAX`.
-    want: usize,
-    /// A buffer stream's byte position, once the read has asked for it.
-    at: Option<usize>,
-    /// A string stream's characters read one at a time so far: a short read
-    /// never pays for a chunk (`DIRECT_FIRST`).
-    direct: usize,
-}
-
-/// The first refill's size and the largest. Small under test, so the suites
-/// cross a refill at every character.
-const CHUNK_FIRST: usize = if cfg!(test) { 1 } else { 32 };
-const CHUNK_MAX: usize = if cfg!(test) { 3 } else { 8192 };
-/// A string stream's first characters, read one at a time as before chunks:
-/// most reads from a string are this short. One under test, so the suites
-/// cross from one path to the other.
-const DIRECT_FIRST: usize = if cfg!(test) { 1 } else { 8 };
-
-impl Chunk {
-    fn next(&mut self) -> Option<(u32, u8)> {
-        let c = self.chars.get(self.taken).copied()?;
-        self.taken += 1;
-        Some(c)
-    }
-    /// The width of the character taken last, given back; None when the
-    /// chunk no longer holds it.
-    fn back(&mut self) -> Option<u8> {
-        self.taken = self.taken.checked_sub(1)?;
-        Some(self.chars[self.taken].1)
-    }
-    /// CHARS read ahead, REQUESTED of them asked for: the next refill
-    /// asks for twice as many.
-    fn refilled(&mut self, chars: Vec<(u32, u8)>, requested: usize) {
-        self.want = (requested * 2).clamp(CHUNK_FIRST, CHUNK_MAX);
-        self.chars = chars;
-        self.taken = 0;
-    }
-    /// The characters read ahead dropped, and the next refill back to its
-    /// first size: what was read ahead went unused.
-    fn drop_ahead(&mut self) {
-        self.chars.clear();
-        self.taken = 0;
-        self.want = 0;
-    }
-}
+use super::chunk::{CHUNK_FIRST, CHUNK_MAX, Chunk, DIRECT_FIRST};
 /// The character at the start of BYTES of a Lisp string read as a stream,
 /// and its width: a unibyte string's bytes above 127 are raw bytes.
 pub(super) fn string_input_char(bytes: &[u8], multibyte: bool) -> Result<(u32, usize)> {
@@ -554,9 +504,25 @@ impl Reader<'_, '_, '_, '_, '_> {
     }
     /// The atom (a symbol or number) starting at FIRST, rooted.
     fn atom(&mut self, first: u32) -> Result<usize> {
+        let start = self.at - 1;
         let escaped = self.symbol_token(first)?;
         let name = key_text(&self.token)?;
-        self.m.leaf((name, escaped, self.shorthands), build::atom)
+        let atom = self.m.leaf((name, escaped, self.shorthands), build::atom)?;
+        self.located(atom, start)
+    }
+    /// The atom rooted at ROOT, read at START: a symbol, with its position
+    /// while positioning symbols.
+    fn located(&mut self, root: usize, start: usize) -> Result<usize> {
+        let Some(base) = self.locate else { return Ok(root) };
+        self.m.leaf((root, base + start), build::position_symbol)
+    }
+    /// What F reads with no symbol positioned: GNU's reader positions none
+    /// inside a record, a char-table or a propertized string.
+    fn unlocated(&mut self, f: impl FnOnce(&mut Self) -> Result<usize>) -> Result<usize> {
+        let locate = self.locate.take();
+        let read = f(self);
+        self.locate = locate;
+        read
     }
     /// Whether C, read at a form's start, begins an atom (`form_inner`'s
     /// last arm): no other syntax starts with it.
@@ -945,7 +911,7 @@ impl Reader<'_, '_, '_, '_, '_> {
     /// ends at a delimiter that is held too. Stops at anything else, which
     /// the list's own loop reads; each element polls as that loop's do.
     fn atoms_held(&mut self, depth: usize) -> Result<()> {
-        if depth >= 256 || self.error.is_some() || self.eof || self.collecting() {
+        if depth >= 256 || self.error.is_some() || self.eof || self.collecting() || self.locate.is_some() {
             return Ok(());
         }
         // A whitespace lookahead (an atom's delimiter) is taken, as `next`
@@ -1108,9 +1074,9 @@ impl Reader<'_, '_, '_, '_, '_> {
     fn hash_form(&mut self, depth: usize) -> Result<usize> {
         match self.next()? {
         39 => self.prefix(crate::Known::Function, depth),
-        115 => self.record(depth),
-        94 => self.table(depth),
-        40 => self.property_string(depth),
+        115 => self.unlocated(|r| r.record(depth)),
+        94 => self.unlocated(|r| r.table(depth)),
+        40 => self.unlocated(|r| r.property_string(depth)),
         38 => self.bool_vector(depth),
         98 | 66 => self.radix_integer(2),
         111 | 79 => self.radix_integer(8),
@@ -1122,13 +1088,14 @@ impl Reader<'_, '_, '_, '_, '_> {
         // symbol whatever the token looks like; nothing after it is
         // the empty name.
         dispatch @ (58 | 95) => {
-            let uninterned = dispatch == 58;
+            let (uninterned, start) = (dispatch == 58, self.at);
             match self.peek() {
                 Some(c) if !Self::empty_symbol_follows(c) => { let first = self.next()?; self.symbol_token(first)?; }
                 _ => self.token.clear(),
             };
             let name = key_text(&self.token)?;
-            Ok(self.m.leaf((name, !uninterned), build::symbol))
+            let symbol = self.m.leaf((name, !uninterned), build::symbol);
+            self.located(symbol, start)
         }
         // #! starts an executable file's first line: skip it.
         33 => {
@@ -1257,7 +1224,7 @@ impl Reader<'_, '_, '_, '_, '_> {
 /// (`super::Read`) at once, in a leaf, the read's roots already released, as
 /// a request's value goes straight to its leaf, with where the form began
 /// past whitespace and comments, which a read that failed has too.
-pub(super) fn read_input<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: Option<Gc<'_, 'b>>, input: Input<'_>, b: B,
+pub(super) fn read_input<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: Option<Gc<'_, 'b>>, (input, locate): (Input<'_>, Option<usize>), b: B,
     then: impl FnOnce(&mut Vm, B, super::Read, usize) -> R + Copy + 'static) -> R {
     let (mark, unibyte) = input.start(m);
     let shorthands = m.leaf((), build::shorthands);
@@ -1265,7 +1232,7 @@ pub(super) fn read_input<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: Opt
     let mut reader = Reader {
         m,
         gc,
-        input,
+        input, locate,
         unibyte,
         shorthands,
         token: Vec::new(),
@@ -1360,6 +1327,7 @@ mod tests {
                 labels: BTreeMap::new(),
                 signal: None,
                 steps: crate::quit::Steps::default(),
+                locate: None,
                 chunk: Chunk::default(),
                 collect_subforms: true,
             };

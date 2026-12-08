@@ -2,6 +2,9 @@
 //! Values live only inside this synchronous call; returned graphs use the
 //! existing traced cons/object arenas and the caller's register roots.
 use super::*;
+#[path = "print_options.rs"]
+mod print_options;
+use print_options::PrintOption;
 
 impl Vm {
     pub(super) fn eval_data_primitive(
@@ -127,8 +130,6 @@ impl Vm {
     }
 
     fn print_options(&mut self, unreadable: Unreadable) -> Result<PrintOptions> {
-        // `print-symbols-bare' only changes how a positioned symbol prints,
-        // and Romacs makes none (ledger/divergences VM2-SYMPOS1).
         for known in [Known::FloatOutputFormat, Known::PrintIntegersAsCharacters, Known::PrintCharsetTextProperty] {
             let slot = self.known_slot(known);
             let v = self.variable_value(slot)?;
@@ -650,9 +651,8 @@ impl Vm {
         if let Some(data::Object::Obarray(table)) = self.object_if(value) {
             return Ok(format!("#<obarray n={}>", self.obarray_count(table)));
         }
-        if let Some(text) = self.printed_process(value, quoted) {
-            return Ok(text);
-        }
+        if let Some(text) = self.print_positioned(value, quoted, options, depth)? { return Ok(text); }
+        if let Some(text) = self.printed_process(value, quoted) { return Ok(text); }
         if let Some(data::Object::CharTable(table)) = self.object_if(value) {
             return self.print_char_table_slots("#^", &table.print_slots(), quoted, options, depth);
         }
@@ -664,6 +664,15 @@ impl Vm {
             return Err("printing this object representation is not supported".into());
         }
         self.display(value).map(|text| crate::symkey::escape_text(&text).into_owned())
+    }
+
+    /// print.c's `PVEC_SYMBOL_WITH_POS`, whatever `symbols-with-pos-enabled`
+    /// says: `#<symbol NAME at POS>`, or NAME under `print-symbols-bare`;
+    /// None for another object.
+    fn print_positioned(&self, value: Value, quoted: bool, options: &PrintOptions, depth: usize) -> Result<Option<String>> {
+        let Some((symbol, pos)) = self.symbol_with_pos(value) else { return Ok(None) };
+        let symbol = self.print_body(symbol, quoted, options, depth)?;
+        Ok(Some(if options.symbols_bare { symbol } else { format!("#<symbol {symbol} at {}>", pos.integer_value().unwrap_or_default()) }))
     }
 
     /// print.c's PVEC_WINDOW, PVEC_FRAME, PVEC_TERMINAL and PVEC_OVERLAY,
@@ -705,11 +714,11 @@ impl Vm {
     /// Whether print.c prints VALUE through print_vectorlike_unreadable:
     /// a pseudovector other than a vector, record, closure, char-table,
     /// hash table, bignum or bool-vector, so a buffer, marker, window,
-    /// frame, process, overlay, obarray or primitive.
+    /// frame, process, overlay, obarray, symbol with position or primitive.
     fn print_unreadable(&self, value: Value) -> bool {
         use data::Object::*;
         prim::name(value).is_some() || matches!(self.object_if(value), Some(Buffer(_) | ByteBuffer(_) | Marker(_) | Window(_) | Frame(_)
-            | Terminal(_) | WindowConfiguration(_) | Process(_) | Overlay(_) | Obarray(_) | Sqlite(_) | Treesit(_)))
+            | Terminal(_) | WindowConfiguration(_) | Process(_) | Overlay(_) | Obarray(_) | Sqlite(_) | Treesit(_) | SymbolWithPos(..)))
     }
 
     /// print.c PVEC_MARKER: `#<marker [(moves after insertion) ]at N in
@@ -788,7 +797,7 @@ struct PrintOptions {
     graph: std::cell::RefCell<PrintGraph>,
     unreadable: Unreadable,
     length: Option<usize>, level: Option<i64>, quoted: bool, newlines: bool,
-    nonascii: bool, multibyte: bool, controls: bool, circle: bool, gensym: bool,
+    nonascii: bool, multibyte: bool, controls: bool, circle: bool, gensym: bool, symbols_bare: bool,
     /// Where the output goes (print_string_1's cases).
     target: PrintTarget,
     /// Objects printed, for the quit probe (`print_object`).
@@ -796,7 +805,7 @@ struct PrintOptions {
     objects: std::cell::Cell<u32>,
 }
 impl Default for PrintOptions {
-    fn default() -> Self { Self { graph: std::cell::RefCell::default(), unreadable: Unreadable::Ignored, length: None, level: None, quoted: true, newlines: false, nonascii: false, multibyte: false, controls: false, circle: false, gensym: false, target: PrintTarget::Stream, objects: std::cell::Cell::new(0) } }
+    fn default() -> Self { Self { graph: std::cell::RefCell::default(), unreadable: Unreadable::Ignored, length: None, level: None, quoted: true, newlines: false, nonascii: false, multibyte: false, controls: false, circle: false, gensym: false, symbols_bare: false, target: PrintTarget::Stream, objects: std::cell::Cell::new(0) } }
 }
 
 use crate::quit::KERNEL_CHUNK;
@@ -807,48 +816,6 @@ pub(crate) const PRINT_STOPPED: &str = "print stopped for a quit poll";
 /// Objects printed between two looks at the quit probe; GNU's
 /// `print_object` looks at each (`maybe_quit` at `print_obj`).
 const PRINT_POLL: u32 = 4096;
-/// A print setting a variable or an override sets (print.c's
-/// print_bind_overrides keys).
-#[derive(Clone, Copy)]
-enum PrintOption { Length, Level, Quoted, Newlines, Nonascii, Multibyte, Controls, Circle, Gensym }
-impl PrintOption {
-    /// Each setting with the variable that holds it.
-    const VARIABLES: [(PrintOption, Known); 9] = [(Self::Length, Known::PrintLength), (Self::Level, Known::PrintLevel),
-        (Self::Quoted, Known::PrintQuoted), (Self::Newlines, Known::PrintEscapeNewlines),
-        (Self::Nonascii, Known::PrintEscapeNonascii), (Self::Multibyte, Known::PrintEscapeMultibyte),
-        (Self::Controls, Known::PrintEscapeControlCharacters), (Self::Circle, Known::PrintCircle), (Self::Gensym, Known::PrintGensym)];
-    /// The setting an override's KEY names.
-    fn named(key: &str) -> Option<Self> {
-        Some(match key {
-            "length" => Self::Length,
-            "level" => Self::Level,
-            "quoted" => Self::Quoted,
-            "escape-newlines" => Self::Newlines,
-            "escape-nonascii" => Self::Nonascii,
-            "escape-multibyte" => Self::Multibyte,
-            "escape-control-characters" => Self::Controls,
-            "circle" => Self::Circle,
-            "gensym" => Self::Gensym,
-            _ => return None,
-        })
-    }
-}
-impl PrintOptions {
-    fn set(&mut self, option: PrintOption, value: Value) {
-        let on = value != Value::NIL;
-        match option {
-            PrintOption::Length => self.length = value.integer_value().and_then(|n| usize::try_from(n).ok()),
-            PrintOption::Level => self.level = value.integer_value(),
-            PrintOption::Quoted => self.quoted = on,
-            PrintOption::Newlines => self.newlines = on,
-            PrintOption::Nonascii => self.nonascii = on,
-            PrintOption::Multibyte => self.multibyte = on,
-            PrintOption::Controls => self.controls = on,
-            PrintOption::Circle => self.circle = on,
-            PrintOption::Gensym => self.gensym = on,
-        }
-    }
-}
 
 impl Vm {
     /// A process's name, for printing.

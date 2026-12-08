@@ -700,11 +700,11 @@ impl Vm {
         }
         Err("circular list".into())
     }
-    /// The slot holding SYMBOL's own data. nil and t are immediates in VM2;
-    /// their symbol data lives in the slots named "nil" and "t", as their
-    /// function cells and alias targets already do (prim.rs). `None` means
-    /// nil/t before anything was stored there, i.e. an empty plist.
+    /// The slot holding SYMBOL's own data (a positioned one's under the flag); nil and t's
+    /// live in the slots named "nil" and "t", as their function cells do (prim.rs).
+    /// `None` means nil/t before anything was stored there, i.e. an empty plist.
     pub(super) fn plist_owner(&self, symbol: Value) -> Result<Option<usize>> {
+        let symbol = self.sympos_bare(symbol);
         if symbol == Value::NIL || symbol == Value::TRUE {
             let name = if symbol == Value::NIL { "nil" } else { "t" };
             return Ok(self.names.get(name).copied());
@@ -753,7 +753,7 @@ impl Vm {
         // the error `cons_pair' would format for it.
         while tail.index_if(3).is_some() && let Ok((k, rest)) = self.cons_pair(tail) {
             let Some((v, next)) = rest.index_if(3).and_then(|_| self.cons_pair(rest).ok()) else { break };
-            if k == key {
+            if self.lisp_eq(k, key) {
                 return v;
             }
             tail = next;
@@ -800,7 +800,7 @@ impl Vm {
             let mut immutable = false;
             while let Some((k, rest)) = self.cons_pair_if(tail) {
                 let Some((_, next)) = self.cons_pair_if(rest) else { break };
-                if k == key {
+                if self.lisp_eq(k, key) {
                     if Self::image_value(rest) {
                         immutable = true;
                         break;

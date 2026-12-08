@@ -286,82 +286,8 @@ mod leaf {
     use super::super::*;
     use super::Fault;
 
-    /// Storage kinds, including VM-internal cells and the unbound sentinel.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub(crate) enum Kind {
-        Symbol,
-        Integer,
-        Bignum,
-        Cons,
-        Closure,
-        Cell,
-        Subr,
-        Unbound,
-        Float,
-        String,
-        Bytes,
-        Vector,
-        BoolVector,
-        Record,
-        Buffer,
-        Marker,
-        Overlay,
-        ByteBuffer,
-        HashTable,
-        Obarray,
-        SyntaxTable,
-        CharTable,
-        SubCharTable,
-        Window,
-        Frame,
-        Terminal,
-        WindowConfiguration,
-        Sqlite,
-        Process,
-        Finalizer,
-        Backing,
-        TreesitParser,
-        TreesitNode,
-        TreesitQuery,
-        Invalid,
-    }
-    impl Kind {
-        /// What `type-of` names a value of this kind: None for a record,
-        /// whose type is its own slot, and for what is no Lisp object.
-        pub(crate) fn type_name(self) -> Option<crate::known::Known> {
-            use crate::known::Known as T;
-            Some(match self {
-                Kind::Integer | Kind::Bignum => T::Integer,
-                Kind::Symbol => T::Symbol,
-                Kind::Float => T::Float,
-                Kind::Cons => T::Cons,
-                Kind::String | Kind::Bytes => T::String,
-                Kind::Vector => T::Vector,
-                Kind::BoolVector => T::BoolVector,
-                Kind::Buffer | Kind::ByteBuffer => T::Buffer,
-                Kind::Marker => T::Marker,
-                Kind::Overlay => T::Overlay,
-                Kind::HashTable => T::HashTable,
-                Kind::Obarray => T::Obarray,
-                Kind::SyntaxTable | Kind::CharTable => T::CharTable,
-                Kind::SubCharTable => T::SubCharTable,
-                Kind::Window => T::Window,
-                Kind::Frame => T::Frame,
-                Kind::Terminal => T::Terminal,
-                Kind::WindowConfiguration => T::WindowConfiguration,
-                Kind::Sqlite => T::Sqlite,
-                Kind::Process => T::Process,
-                Kind::Finalizer => T::Finalizer,
-                Kind::Backing => T::Backing,
-                Kind::TreesitParser => T::TreesitParser,
-                Kind::TreesitNode => T::TreesitNode,
-                Kind::TreesitQuery => T::TreesitQuery,
-                Kind::Subr => T::Subr,
-                Kind::Closure => T::InterpretedFunction,
-                Kind::Record | Kind::Cell | Kind::Unbound | Kind::Invalid => return None,
-            })
-        }
-    }
+    mod kind;
+    pub(crate) use kind::Kind;
 
     pub(crate) struct Leaf<'a> {
         vm: &'a mut Vm,
@@ -1387,7 +1313,7 @@ mod leaf {
             }
         }
         pub fn eq(&self, a: Value, b: Value) -> bool {
-            a == b
+            self.vm.lisp_eq(a, b)
         }
         pub fn eql(&self, a: Value, b: Value) -> bool {
             self.vm.eql(a, b)
@@ -1403,10 +1329,11 @@ mod leaf {
         pub fn equal_including_properties(&self, a: Value, b: Value) -> std::result::Result<bool, hash::HashFault> {
             self.vm.equal_including_properties(a, b)
         }
-        /// V's slot when it is a symbol other than nil and t; builds no error.
+        /// V's slot when it is a symbol other than nil and t, or one with
+        /// position while `symbols-with-pos-enabled` is set; builds no error.
         #[inline]
         fn symbol_index(&self, v: Value) -> Option<usize> {
-            v.index_if(7)
+            v.index_if(7).or_else(|| self.vm.sympos_bare(v).index_if(7))
                 .and_then(|i| i.checked_sub(1))
                 .filter(|&i| i < self.vm.slots.len())
         }
@@ -1415,8 +1342,8 @@ mod leaf {
             self.symbol_index(v).ok_or_else(|| Fault::Wrong("symbolp", v))
         }
         pub(crate) fn symbol_name_ref(&self, v: Value) -> std::result::Result<&str, Fault> {
-            if v == Value::NIL { return Ok("nil"); }
-            if v == Value::TRUE { return Ok("t"); }
+            let v = self.vm.sympos_bare(v);
+            if v == Value::NIL || v == Value::TRUE { return Ok(if v == Value::NIL { "nil" } else { "t" }); }
             Ok(&self.vm.symbol_names[self.symbol_slot(v)?])
         }
         pub fn symbol_name(&self, v: Value) -> std::result::Result<String, Fault> {
@@ -1756,13 +1683,13 @@ mod leaf {
             } else {
                 (value, false)
             };
-            let mut target = definition;
+            let mut target = self.vm.sympos_bare(definition);
             let mut seen = HashSet::default();
             while !is_macro && target != Value::NIL && self.kind(target) == Kind::Symbol {
-                if target == v || !seen.insert(target.0) {
+                if target == self.vm.sympos_bare(v) || !seen.insert(target.0) {
                     return Err(Fault::CyclicFunctionIndirection(v));
                 }
-                target = self.symbol_function(target)?;
+                target = self.vm.sympos_bare(self.symbol_function(target)?);
             }
             // Keep compiler/dispatch cache invalidation identical to defalias.
             self.vm
@@ -2002,6 +1929,7 @@ mod leaf {
                 Some(data::Object::Sqlite(_)) => Kind::Sqlite,
                 Some(data::Object::Process(_)) => Kind::Process,
                 Some(data::Object::Finalizer(_)) => Kind::Finalizer,
+                Some(data::Object::SymbolWithPos(..)) => Kind::SymbolWithPos,
                 Some(data::Object::Backing(_)) => Kind::Backing,
                 Some(data::Object::FileChunks(_)) => Kind::Invalid,
                 Some(data::Object::Treesit(t)) => match &**t {
@@ -2366,6 +2294,7 @@ mod leaf {
     mod world;
     mod macro_record;
     mod finalizer;
+    mod sympos;
 }
 #[cfg(test)]
 thread_local! {

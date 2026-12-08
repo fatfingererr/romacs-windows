@@ -148,6 +148,7 @@ impl Vm {
                 data::Object::Sqlite(_) => Ok(json!({"type":"sqlite"})),
                 data::Object::Treesit(_) => Ok(json!({"type":"treesit"})),
                 data::Object::Finalizer(_) => Ok(json!({"type":"finalizer"})),
+                data::Object::SymbolWithPos(symbol, pos) => Ok(json!({"type":"symbol-with-pos","symbol":self.typed_depth(*symbol,depth+1)?,"pos":self.typed_depth(*pos,depth+1)?})),
                 data::Object::Backing(_) => Ok(json!({"type":"frozen-backing"})),
                 data::Object::FileChunks(_) => Ok(json!({"type":"file-chunks"})),
                 data::Object::Process(_) => Ok(json!({"type":"process"})),

@@ -13,6 +13,7 @@ use crate::prim::Fault;
 use crate::prim::leaf::Kind;
 
 fn symbol(cx: &Leaf<'_>, v: Value) -> std::result::Result<Value, Fault> {
+    let v = cx.sympos_bare(v);
     if v == Value::NIL || v == Value::TRUE || cx.kind(v) == Kind::Symbol {
         Ok(v)
     } else {
@@ -137,16 +138,17 @@ fn functionp(cx, object: Value) {
 }}
 
 /// GNU `FUNCTIONP` (eval.c:3103), shared by `functionp` and `run-hooks`.
-pub(crate) fn function_p(cx: &mut Leaf<'_>, mut object: Value) -> std::result::Result<bool, Fault> {
+pub(crate) fn function_p(cx: &mut Leaf<'_>, object: Value) -> std::result::Result<bool, Fault> {
+    let mut object = cx.sympos_bare(object);
     let symbolp = |cx: &Leaf<'_>, v: Value| v != Value::NIL && cx.kind(v) == Kind::Symbol;
     if symbolp(cx, object) && cx.symbol_function(object)? != Value::NIL {
         // `defalias'/`fset' refuse cycles; the second cursor only stops a hang.
         let mut slow = object;
         while symbolp(cx, object) {
-            object = cx.symbol_definition(object)?;
+            object = { let next = cx.symbol_definition(object)?; cx.sympos_bare(next) };
             if symbolp(cx, object) {
-                object = cx.symbol_definition(object)?;
-                slow = cx.symbol_function(slow)?;
+                object = { let next = cx.symbol_definition(object)?; cx.sympos_bare(next) };
+                slow = cx.sympos_bare(cx.symbol_function(slow)?);
                 if object == slow && symbolp(cx, object) { return Ok(false); }
             }
         }

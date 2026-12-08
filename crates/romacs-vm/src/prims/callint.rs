@@ -22,12 +22,11 @@ fn index(v: Value) -> usize {
 /// GNU `indirect_function` (data.c): follow symbol function cells; a void
 /// cell ends the chain as nil. `fset`/`defalias` refuse cycles; the bound
 /// only keeps a cycle VM2 could not build from becoming a hang.
-fn indirect(cx: &Leaf<'_>, mut f: Value) -> std::result::Result<Value, Fault> {
+fn indirect(cx: &Leaf<'_>, f: Value) -> std::result::Result<Value, Fault> {
+    let mut f = cx.sympos_bare(f);
     for _ in 0..=cx.symbol_limit() {
-        if f == Value::NIL || !symbolp(cx, f) {
-            return Ok(f);
-        }
-        f = cx.symbol_function(f)?;
+        if f == Value::NIL || !symbolp(cx, f) { return Ok(f); }
+        f = cx.sympos_bare(cx.symbol_function(f)?);
     }
     Err(Fault::CyclicFunctionIndirection(f))
 }
@@ -141,7 +140,7 @@ fn form_of(cx: &mut Leaf<'_>, cmd: Value) -> Next {
         if spec != Value::NIL {
             return Ok(Step::Done(spec));
         }
-        fun = cx.symbol_function(fun)?;
+        fun = cx.sympos_bare(cx.symbol_function(fun)?);
     }
     let interactive = cx.intern("interactive");
     match cx.kind(fun) {

@@ -162,7 +162,7 @@ impl Vm {
                 // styled_format prints the argument with prin1 or princ
                 // (editfns.c:3693): the printer and its variables decide,
                 // but %s of a symbol is its name, `print-gensym' or not.
-                let name = (spec.conversion == 's').then(|| value.index_if(7)).flatten()
+                let name = (spec.conversion == 's').then(|| self.sympos_bare(value).index_if(7)).flatten()
                     .and_then(|i| self.symbol_names.get(i.checked_sub(1)?)).cloned();
                 let printed = match name { Some(name) => name, None => self.print_render(value, spec.conversion == 'S', Value::NIL, true)? };
                 let printed = crate::symkey::to_internal(&printed).unwrap_or_else(|| printed.into_bytes());

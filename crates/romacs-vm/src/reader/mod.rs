@@ -10,6 +10,7 @@
 use crate::brand::{Gc, Mx, Plain};
 use crate::{Form, Result, Value, Vm, data::Object};
 mod build;
+mod chunk;
 mod parse;
 use parse::Input;
 
@@ -24,7 +25,7 @@ pub(crate) type Read = std::result::Result<Option<(Value, usize, usize)>, (Strin
 /// began.
 pub(crate) fn read_next<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, source: &[u8], b: B,
     then: impl FnOnce(&mut Vm, B, std::result::Result<Option<(Value, usize, usize)>, (String, usize)>) -> R + Copy + 'static) -> R {
-    parse::read_input(m, Some(gc), Input::Host { text: source, byte: 0 }, b,
+    parse::read_input(m, Some(gc), (Input::Host { text: source, byte: 0 }, None), b,
                       move |vm, b, read: Read, begin| then(vm, b, read.map_err(|(text, _)| (text, begin))))
 }
 
@@ -38,25 +39,29 @@ pub(crate) fn read_string<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: Op
         let all = vm.str_view(stream).expect("a string stream").bytes.len();
         all - vm.str_view_from(stream, start).expect("a string stream").bytes.len()
     });
-    parse::read_input(m, gc, Input::String { root, byte, character: start, end }, b, move |vm, b, read, _| then(vm, b, read))
+    parse::read_input(m, gc, (Input::String { root, byte, character: start, end }, None), b, move |vm, b, read, _| then(vm, b, read))
 }
 
 /// The stream rooted at ROOT read under the permission: a string, a buffer
 /// from its point, a marker from its position, or a function called for each
-/// character. THEN consumes it at once.
-pub(crate) fn read_stream<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, root: usize, b: B,
+/// character. THEN consumes it at once. With LOCATE, each symbol read is one
+/// with position (`read-positioning-symbols`): its offset in the stream, from
+/// a buffer's point (lread.c `readchar_offset`).
+pub(crate) fn read_stream<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, (root, locate): (usize, bool), b: B,
     then: impl FnOnce(&mut Vm, B, Read) -> R + Copy + 'static) -> R {
-    let (length, buffer) = m.leaf(root, |vm, root| {
+    let (length, buffer, start) = m.leaf(root, |vm, root| {
         let stream = vm.mutator.external_roots[root];
         let buffer = matches!(vm.object_if(stream), Some(Object::Buffer(_) | Object::ByteBuffer(_) | Object::Marker(_)));
-        (vm.str_view(stream).map(|view| view.len()), buffer)
+        let point = matches!(vm.object_if(stream), Some(Object::Buffer(_) | Object::ByteBuffer(_)))
+            .then(|| vm.text(stream).and_then(crate::text_access::TextRef::pt).ok().and_then(|pt| usize::try_from(pt).ok())).flatten();
+        (vm.str_view(stream).map(|view| view.len()), buffer, point.unwrap_or(0))
     });
     let input = match (length, buffer) {
         (Some(end), _) => Input::String { root, byte: 0, character: 0, end },
         (None, true) => Input::Buffer { root },
         (None, false) => Input::Function { root },
     };
-    parse::read_input(m, Some(gc), input, b, move |vm, b, read, _| then(vm, b, read))
+    parse::read_input(m, Some(gc), (input, locate.then_some(start)), b, move |vm, b, read, _| then(vm, b, read))
 }
 
 /// A read's datum and condition, rooted for a caller with no permission,
@@ -125,17 +130,16 @@ impl Vm {
         Form::List(vec![Form::Sym("quote".into()), Form::Object(crate::handle::FormObject::new(self, value))])
     }
     fn datum_form(&self, value: Value, depth: usize, mode: Datum) -> Result<Form> {
-        let objects = mode != Datum::Source;
+        // eval.c's SYMBOLP: a symbol with position is a variable or function
+        // name while the flag is set, else an object evaluating to itself.
+        let (objects, value) = (mode != Datum::Source, self.sympos_bare(value));
         // GNU's eval has no nesting limit of its own, only the C stack: a
         // macro's expansion may nest deeper than any source does.
         if depth > 256 && !crate::eval_depth::native_stack_room() {
             return Err("source nesting limit exceeded".into());
         }
-        if value == Value::NIL {
-            return Ok(Form::Sym("nil".into()));
-        }
-        if value == Value::TRUE {
-            return Ok(Form::Sym("t".into()));
+        if value == Value::NIL || value == Value::TRUE {
+            return Ok(Form::Sym(if value == Value::NIL { "nil" } else { "t" }.into()));
         }
         match value.tag() {
             1 => Ok(Form::Int(value.as_integer()?)),
@@ -169,6 +173,8 @@ impl Vm {
                     String::from_utf8(self.string_bytes(value)?).map_err(|e| e.to_string())?,
                 )),
                 Object::RawString(_) => Ok(Form::Object(crate::handle::FormObject::new(self, value))),
+                // Self-evaluating, `eval' returns the vector itself, positions kept.
+                Object::Vector(_) if mode == Datum::Eval(0) && !self.spellable(value, depth, &mut std::collections::HashSet::new(), true) => Ok(Form::Object(crate::handle::FormObject::new(self, value))),
                 Object::Vector(a) => Ok(Form::Vector(
                     a.iter()
                         .map(|v| self.datum_form(*v, depth + 1, mode))
@@ -179,7 +185,7 @@ impl Vm {
             },
             3 => {
                 let symbol_is = |name: &str, v: Value| self.names.get(name).is_some_and(|&slot| v == Value::reference(slot + 1, 7));
-                let head = self.cons_pair(value).map(|(head, _)| head).unwrap_or(Value::NIL);
+                let head = self.cons_pair(value).map(|(head, _)| self.sympos_bare(head)).unwrap_or(Value::NIL);
                 if mode == Datum::Eval(0)
                     && symbol_is("quote", head)
                     && let Ok((_, rest)) = self.cons_pair(value)
@@ -191,13 +197,13 @@ impl Vm {
                 // `(quote X)' returns X itself (eval.c Fquote): an X with no
                 // tree spelling, one that contains itself (`#1=(a . #1#)'),
                 // is carried as that object.
-                if let Ok((head, rest)) = self.cons_pair(value)
+                if let Ok((_, rest)) = self.cons_pair(value)
                     && let Some(slot) = head.index_if(7).and_then(|s| s.checked_sub(1))
                     && self.symbol_names[slot] == "quote"
                     && !self.generated_slots.contains_key(&slot)
                     && !self.reclaimable(slot)
                     && let Ok((datum, Value::NIL)) = self.cons_pair(rest)
-                    && !self.spellable(datum, depth + 1, &mut std::collections::HashSet::new())
+                    && !self.spellable(datum, depth + 1, &mut std::collections::HashSet::new(), false)
                 {
                     return Ok(Form::List(vec![
                         self.datum_form(head, depth + 1, mode)?,
@@ -240,11 +246,11 @@ impl Vm {
             _ => Err("source datum required".into()),
         }
     }
-    /// Whether VALUE has a tree spelling for `datum_form': no cons or
-    /// vector within it contains itself, and nesting stays in its limit.
-    /// OPEN holds the conses and vectors enclosing VALUE.
-    fn spellable(&self, value: Value, depth: usize, open: &mut std::collections::HashSet<u64>) -> bool {
-        if depth > 256 {
+    /// Whether VALUE has a tree spelling for `datum_form': no cons or vector
+    /// within it contains itself, nesting stays in its limit and, with
+    /// POSITIONS, it holds no symbol with position. OPEN holds those enclosing VALUE.
+    fn spellable(&self, value: Value, depth: usize, open: &mut std::collections::HashSet<u64>, positions: bool) -> bool {
+        if depth > 256 || positions && self.symbol_with_pos(value).is_some() {
             return false;
         }
         let mut entered = vec![];
@@ -267,8 +273,8 @@ impl Vm {
             }
             entered.push(tail.0);
             children.extend_from_slice(items);
-        }
-        let spelled = children.iter().all(|&child| self.spellable(child, depth + 1, open));
+        } else if tail != value { children.push(tail); }
+        let spelled = children.iter().all(|&child| self.spellable(child, depth + 1, open, positions));
         entered.iter().for_each(|v| { open.remove(v); });
         spelled
     }

@@ -1,6 +1,7 @@
 //! Symbol slot allocation, initial obarray membership, function cell
 //! definition, and special-variable declaration.
 use crate::{GeneratedName, Result, Slot, SpecialKind, Value, Vm, data, known, names, obarray, prim, slots};
+pub(crate) mod with_pos;
 
 impl Vm {
     /// Publish a semantic function-cell write atomically with both invalidators.

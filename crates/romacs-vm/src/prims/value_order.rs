@@ -46,6 +46,17 @@ fn mismatch(cx: &mut Leaf<'_>, a: Value, b: Value) -> Fault {
     Fault::Signal(condition, cx.cons(a, tail))
 }
 
+/// fns.c value_cmp: two symbols with position compare as their symbols,
+/// and one with a symbol does while `symbols-with-pos-enabled' is set;
+/// None when neither is unwrapped.
+fn positioned_bare(cx: &Leaf<'_>, a: Value, b: Value) -> Option<(Value, Value)> {
+    let (x, y) = (cx.symbol_with_pos(a), cx.symbol_with_pos(b));
+    if x.is_none() && y.is_none() || (x.is_none() || y.is_none()) && !cx.symbols_with_pos_enabled() {
+        return None;
+    }
+    Some((x.map_or(a, |(symbol, _)| symbol), y.map_or(b, |(symbol, _)| symbol)))
+}
+
 fn string_cmp(a: &crate::lstring::OwnedStr, b: &crate::lstring::OwnedStr) -> Ordering {
     a.chars().cmp(b.chars())
 }
@@ -63,6 +74,10 @@ fn value_cmp(
     loop {
         if a == b {
             return Ok(Ordering::Equal);
+        }
+        if let Some((x, y)) = positioned_bare(cx, a, b) {
+            (a, b) = (x, y);
+            continue;
         }
         let ka = basic_kind(cx.kind(a));
         let kb = basic_kind(cx.kind(b));

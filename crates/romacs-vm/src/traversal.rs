@@ -34,7 +34,7 @@ impl Vm {
             } else {
                 Value::NIL
             }),
-            Eq => Ok(if x == y { Value::TRUE } else { Value::NIL }),
+            Eq => Ok(if self.lisp_eq(x, y) { Value::TRUE } else { Value::NIL }),
             Car | Cdr => {
                 if x == Value::NIL {
                     return Ok(x);
@@ -96,10 +96,10 @@ impl Vm {
                 while tail != Value::NIL {
                     let (item, next) = self.cons_pair(tail)?;
                     if p == Memq {
-                        if item == key {
+                        if self.lisp_eq(item, key) {
                             return Ok(tail);
                         }
-                    } else if item.tag_is(3) && self.cons_pair(item)?.0 == key {
+                    } else if item.tag_is(3) && self.lisp_eq(self.cons_pair(item)?.0, key) {
                         return Ok(item);
                     }
                     tail = next;
@@ -207,7 +207,7 @@ fn kernel<const P: usize>(vm: &mut Vm, x: Value, y: Value) -> Option<Value> {
         } else {
             Value::NIL
         }),
-        Eq => Some(if x == y { Value::TRUE } else { Value::NIL }),
+        Eq => Some(if vm.lisp_eq(x, y) { Value::TRUE } else { Value::NIL }),
         Car | Cdr => {
             if x == Value::NIL {
                 return Some(x);
@@ -244,7 +244,8 @@ fn kernel<const P: usize>(vm: &mut Vm, x: Value, y: Value) -> Option<Value> {
             })
         }
         Memq | Assq => {
-            let (key, mut tail) = (x, y);
+            // Positioned symbols take the general path (`Vm::traversal`).
+            let (key, mut tail) = if vm.symbols_with_pos_enabled() { return None } else { (x, y) };
             let limit = vm.list_limit();
             let mut steps = 0;
             while tail != Value::NIL {
@@ -286,6 +287,9 @@ pub(super) fn op(vm: &mut Vm, op: super::audited::TraversalOp, x: Value, y: Valu
 
 #[inline(always)]
 fn plist_get_eq(vm: &Vm, mut tail: Value, key: Value) -> Option<Value> {
+    if vm.symbols_with_pos_enabled() {
+        return None;
+    }
     let limit = vm.list_limit();
     let mut steps = 0;
     while tail.tag_is(3) {

@@ -12,6 +12,7 @@ fn keywordp(cx, object: Value) {
 // interned in it exactly when that obarray maps its name back to the same
 // object, so a `make-symbol' ":x" fails the last test as in GNU.
 fn is_keyword(cx: &Leaf<'_>, object: Value) -> bool {
+    let object = cx.sympos_bare(object);
     let Ok(name) = cx.symbol_name(object) else { return false };
     name.as_bytes().first() == Some(&b':') && cx.obarray_lookup(&name) == Some(object)
 }
