@@ -230,8 +230,8 @@ pub(super) fn prepare_child_targets(
     size: SnapshotSize,
 ) -> Result<Option<SnapshotLease>, super::surface::FrameRenderFailure> {
     let sample = renderer.frame_sample();
-    let needs_picture = render.compositor.child_frames.frames.values().any(|entry| {
-        entry.frame.background_alpha != 1.0 || entry.drawn(sample).0 < 1.0
+    let needs_picture = render.compositor.child_frames.all_drawn(sample).any(|(entry, (alpha, _))| {
+        entry.frame.background_alpha != 1.0 || alpha < 1.0
     });
     mandatory_child_target(renderer, needs_picture, size)
 }

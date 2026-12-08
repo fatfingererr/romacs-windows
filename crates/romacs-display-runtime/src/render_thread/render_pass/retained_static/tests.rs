@@ -201,3 +201,32 @@ fn a_raster_built_before_a_surfaces_first_paint_is_stale_after_it() {
     assert!(raster.surfaces_unwritten(|_| None));
     assert!(!raster.surfaces_unwritten(|id| (id == 40).then_some(1)));
 }
+
+#[test]
+fn a_fading_ghost_keeps_the_frame_off_the_retained_scene_until_it_ends() {
+    use romacs_display_protocol::DisplayFrameId;
+    use romacs_display_protocol::frame_time::observe_platform_now;
+    use std::time::Duration;
+    let placed = |id, parent| {
+        let mut frame = FrameGlyphBuffer::with_size(20.0, 20.0);
+        frame.set_frame_identity(DisplayFrameId::new(id), DisplayFrameId::new(parent), 0.0, 0.0, 1, false, 0.0, Color::BLACK, false, 1.0);
+        frame
+    };
+    let mut render = super::GuiFrameRenderState::new_without_device(42, false);
+    render.set_current_frame(Some(placed(42, 0)));
+    render.compositor.child_frames.set_motion(true);
+    assert!(render.update_child_frame(placed(43, 42)));
+    let start = observe_platform_now();
+    render.compositor.child_frames.advance_reveals(start);
+    let shown = start.plus(Duration::from_millis(200));
+    render.compositor.child_frames.advance_reveals(shown);
+    assert!(super::is_eligible(true, &render));
+    let generation = render.compositor.current_scene_generation;
+    assert!(render.remove_child_frame(43));
+    assert_ne!(render.compositor.current_scene_generation, generation, "the retained scene holds it");
+    assert!(!super::is_eligible(true, &render), "a ghost fades with no new scene");
+    render.compositor.child_frames.advance_reveals(shown);
+    assert!(!super::is_eligible(true, &render));
+    assert!(!render.compositor.child_frames.advance_reveals(shown.plus(Duration::from_millis(100))));
+    assert!(super::is_eligible(true, &render));
+}

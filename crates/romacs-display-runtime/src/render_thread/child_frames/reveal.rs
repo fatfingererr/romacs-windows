@@ -8,7 +8,8 @@
 //! The loop pass stamps a pending reveal's start and settles one past its
 //! end (`RenderApp::reconcile_child_reveals`), asking for frames
 //! (`DemandReason::FiniteEffect`) only while one runs; each draw samples the
-//! reveal at its frame's expected presentation.
+//! reveal at its frame's expected presentation.  A dismissed frame's
+//! ghost fades out with the reveals (`exit`).
 
 use std::num::NonZeroU16;
 use std::time::Duration;
@@ -37,7 +38,7 @@ pub(crate) enum Reveal {
 }
 
 /// T (0 to 1) eased out: fast first, settling softly.
-fn ease_out_cubic(t: f32) -> f32 {
+pub(super) fn ease_out_cubic(t: f32) -> f32 {
     let u = 1.0 - t.clamp(0.0, 1.0);
     1.0 - u * u * u
 }
@@ -57,6 +58,20 @@ impl Reveal {
             Self::Since(start) if now.saturating_since(start) >= REVEAL => Self::Settled,
             other => other,
         }
+    }
+
+    /// A reveal at NOW already PROGRESS (0 to 1) of the way in: a frame
+    /// shown again picks up where its fading ghost is.
+    pub(crate) fn resumed(progress: f32, now: EventTime) -> Self {
+        if progress >= 1.0 {
+            return Self::Settled;
+        }
+        if progress <= 0.0 {
+            return Self::Pending;
+        }
+        // The inverse of `ease_out_cubic`.
+        let t = 1.0 - (1.0 - progress).cbrt();
+        Self::Since(now.minus(REVEAL.mul_f32(t)))
     }
 
     pub(crate) fn running(self) -> bool {
@@ -83,36 +98,44 @@ impl Reveal {
 }
 
 impl super::ChildFrameManager {
-    /// Allow reveals of frames appearing from now on, or, without MOTION,
-    /// show every frame at once.
+    /// Allow reveals and exits of frames from now on, or, without MOTION,
+    /// show every frame at once and drop every ghost.
     pub(crate) fn set_motion(&mut self, motion: bool) {
         self.motion = motion;
         if !motion {
             for entry in self.frames.values_mut() {
                 entry.reveal = Reveal::Settled;
             }
+            self.exiting.clear();
         }
     }
 
-    /// Bring every reveal to NOW (`Reveal::at`); whether one still runs.
+    /// Bring every reveal and ghost to NOW (`Reveal::at`, `exit`); whether
+    /// one still runs.
     pub(crate) fn advance_reveals(&mut self, now: EventTime) -> bool {
+        self.clock = Some(now);
         let mut running = false;
         for entry in self.frames.values_mut() {
             entry.reveal = entry.reveal.at(now);
             running |= entry.reveal.running();
         }
-        running
+        let fading = self.advance_exits(now);
+        running || fading
     }
 
-    /// Whether any child frame is revealing.
-    pub(crate) fn revealing(&self) -> bool {
-        self.frames.values().any(|entry| entry.reveal.running())
+    /// Whether any child frame is revealing or any ghost fading.
+    pub(crate) fn animating(&self) -> bool {
+        self.fading() || self.frames.values().any(|entry| entry.reveal.running())
     }
 
     /// What frame ID's new payload keeps of its entry: its applied opacity
-    /// and its reveal; a frame appearing anew is opaque and reveals.
-    pub(super) fn carried(&self, id: u64) -> (f32, Reveal) {
-        self.frames.get(&id).map_or((1.0, Reveal::appearing(self.motion)), |entry| (entry.applied_frame_alpha, entry.reveal))
+    /// and its reveal; a frame appearing anew is opaque and reveals, or
+    /// resumes its ghost's.
+    pub(super) fn carried(&mut self, id: u64) -> (f32, Reveal) {
+        if let Some(entry) = self.frames.get(&id) {
+            return (entry.applied_frame_alpha, entry.reveal);
+        }
+        (1.0, self.take_ghost_reveal(id).unwrap_or(Reveal::appearing(self.motion)))
     }
 }
 
@@ -140,17 +163,24 @@ impl super::super::RenderApp {
         self.reconcile_child_reveals(now);
     }
 
-    /// Bring every window's child-frame reveals to NOW, motion allowed where
-    /// the renderer and the desktop allow it; ask for frames at the
-    /// window's rate while one runs, and for none once all have settled.
+    /// Bring every window's child-frame reveals and exits to NOW, motion
+    /// allowed where the renderer and the desktop allow it; ask for frames
+    /// at the window's rate while one runs, and for none once all have
+    /// settled, but for one last frame without the ghosts just gone.
     fn reconcile_child_reveals(&mut self, now: EventTime) {
         let motion = self.render_policy.allows_dynamic_effects() && !self.requested_visual_config.motion.reduced;
         for (key, window) in &mut self.frame_windows.windows {
             let frames = &mut window.render.compositor.child_frames;
+            let had_ghosts = frames.fading();
             frames.set_motion(motion);
             let running = frames.advance_reveals(now);
+            let ghosts_gone = had_ghosts && !frames.fading();
+            if ghosts_gone {
+                window.render.note_child_scene_change();
+            }
             let rate = Self::window_max_rate(window);
-            if reveal_demand(&mut self.frame_coordinator, key.native_id(), running.then_some(rate), now) == PacingAction::RequestRedraw {
+            let action = reveal_demand(&mut self.frame_coordinator, key.native_id(), running.then_some(rate), now);
+            if action == PacingAction::RequestRedraw || ghosts_gone {
                 window.request_redraw();
             }
         }

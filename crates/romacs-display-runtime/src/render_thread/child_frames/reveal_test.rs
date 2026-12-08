@@ -72,9 +72,12 @@ fn only_a_new_appearance_reveals_and_updates_keep_the_reveal() {
     // Updates of a frame already shown never reveal it again.
     assert!(frames.update_frame(child(7, 90.0)));
     assert_eq!(frames.frames[&7].reveal, Reveal::Settled);
-    assert!(!frames.revealing());
-    // Removed and shown again, it is new.
+    assert!(!frames.animating());
+    // Removed, faded out and shown again, it is new.
     frames.remove_frame(7);
+    let dismissed = start.plus(REVEAL.mul_f32(2.0));
+    assert!(frames.advance_reveals(dismissed), "its ghost fades");
+    assert!(!frames.advance_reveals(dismissed.plus(super::super::exit::EXIT)));
     frames.update_frame(child(7, 90.0));
     assert_eq!(frames.frames[&7].reveal, Reveal::Pending);
 }
@@ -88,9 +91,9 @@ fn without_motion_a_frame_shows_at_once_and_running_reveals_settle() {
     assert!(!frames.advance_reveals(observe_platform_now()));
     frames.set_motion(true);
     frames.update_frame(child(4, 100.0));
-    assert!(frames.revealing());
+    assert!(frames.animating());
     frames.set_motion(false);
-    assert!(!frames.revealing(), "reduced motion settles a reveal at once");
+    assert!(!frames.animating(), "reduced motion settles a reveal at once");
     let entry = &frames.frames[&4];
     assert_eq!(entry.drawn(sample(observe_platform_now())), (entry.applied_frame_alpha, 0.0));
 }

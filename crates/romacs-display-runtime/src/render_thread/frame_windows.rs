@@ -378,7 +378,8 @@ impl GuiFrameRenderState {
         if let Some(frame) = &self.compositor.current_frame {
             retained.extend(frame.referenced_images());
         }
-        for entry in self.compositor.child_frames.frames.values() {
+        // A fading ghost still draws its images.
+        for entry in self.compositor.child_frames.frames.values().chain(self.compositor.child_frames.exiting_entries()) {
             retained.extend(entry.frame.referenced_images());
         }
     }
@@ -1840,10 +1841,9 @@ impl GuiFrameWindowManager {
         changed
     }
 
-    /// Tick child frame counters. The primary removal path is
-    /// `remove_child_frame` triggered by
-    /// `set-frame-parameter 'visibility nil` → `set_frame_visibility`
-    /// → `notify_gui_child_frame_hidden` → `RemoveChildFrame`.
+    /// Tick child frame counters. The removal path is `remove_child_frame`,
+    /// called when a scene no longer shows a child (`make-frame-invisible`,
+    /// `delete-frame`: the VM leaves it out of the scene's children).
     ///
     /// `prune_stale` is intentionally NOT called here: it would
     /// incorrectly remove visible-but-idle child frames (e.g. a

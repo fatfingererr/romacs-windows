@@ -72,6 +72,10 @@ shared status bar (=lisp/ui/romacs-mode-line.el=), and top-right message toasts
   frame; =:keep-focus= leaves focus to a caller that hands it back itself,
   as =romacs-input= does (=romacs-input--restore-focus=, through
   =romacs-floater-return-focus=).  Toasts hide theirs (=romacs-layer-hide=).
+- A layer shown eases in (120 ms); one hidden or deleted fades out quicker
+  (90 ms), sinking 3 px from where it was, as a picture only: keys, the
+  pointer and focus see it gone at once, and shown again it takes the
+  fading picture's place.  With reduced motion both are instant.
 - Focus is logical: while a menu's command runs, the frame its key was
   typed in is the focused one (=romacs-floater-focused-frame=), so an input
   a help command hides through =romacs-input--follow= hands focus back to the

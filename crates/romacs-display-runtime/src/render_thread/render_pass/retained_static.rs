@@ -250,8 +250,9 @@ pub(super) fn window_has_active_overlays(render: &GuiFrameRenderState) -> bool {
         // retained scene would freeze it, so a full render is required
         // while it is shown.
         || render.overlays.fps.enabled
-        // A floater rising into place moves with no new scene generation.
-        || render.compositor.child_frames.revealing()
+        // A floater rising into place, or a ghost fading out, moves with no
+        // new scene generation.
+        || render.compositor.child_frames.animating()
 }
 
 /// Ensure the window's retained-static texture exists at `size` in the

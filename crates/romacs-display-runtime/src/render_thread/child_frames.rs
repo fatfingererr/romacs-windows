@@ -5,10 +5,15 @@
 //!
 //! A child frame is drawn whole and in place from the frame it arrives on,
 //! easing in from transparent and a few pixels below where motion is
-//! allowed (`reveal`), and is gone on the frame after its removal; a
-//! layer's glow too shows whole on its first frame.
+//! allowed (`reveal`).  Removed, it is gone at once for input and focus;
+//! where motion is allowed its last picture fades out briefly as a ghost
+//! (`exit`), else it is gone on the frame after.  A layer's glow too shows
+//! whole on its first frame.
 
+mod exit;
 mod reveal;
+
+pub(crate) use exit::ChildDraw;
 
 use std::collections::HashMap;
 
@@ -45,8 +50,13 @@ pub(crate) struct ChildFrameManager {
     /// Monotonic counter incremented once per render-loop wake
     frame_counter: u64,
     root: Option<PresentedFramePlacement>,
-    /// Whether a frame appearing anew reveals (`reveal`).
+    /// Whether a frame appearing anew reveals (`reveal`) and one removed
+    /// fades out (`exit`).
     motion: bool,
+    /// Ghosts of removed frames fading out, by frame ID: drawn only.
+    exiting: HashMap<u64, exit::ExitingChildFrame>,
+    /// The loop's last pass (`advance_reveals`).
+    clock: Option<romacs_display_protocol::frame_time::EventTime>,
 }
 
 impl ChildFrameManager {
@@ -57,6 +67,8 @@ impl ChildFrameManager {
             frame_counter: 0,
             root: None,
             motion: false,
+            exiting: HashMap::new(),
+            clock: None,
         }
     }
 
@@ -153,11 +165,13 @@ impl ChildFrameManager {
         true
     }
 
-    /// Remove a child frame by ID.
+    /// Remove a child frame by ID and its descendants, leaving their ghosts
+    /// to fade out (`exit`).
     pub fn remove_frame(&mut self, frame_id: u64) -> bool {
         if self.frames.contains_key(&frame_id) {
             let removed = self.subtree_frame_ids(frame_id);
-            self.frames.retain(|id, _| !removed.contains(id));
+            let gone = removed.iter().filter_map(|id| self.frames.remove(id)).collect();
+            self.dismiss(gone);
             self.rebuild_presented_scene();
             tracing::info!(
                 frame_id,
