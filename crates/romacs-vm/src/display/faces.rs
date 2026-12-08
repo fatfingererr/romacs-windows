@@ -40,6 +40,10 @@ pub(crate) struct FaceTable {
     /// The host row height of its default face (the row floor), once asked.
     // CELL(Plain)
     pub(super) floor: std::cell::Cell<Option<(u64, u32)>>,
+    /// The most distinct faces one window's text showed through it
+    /// (`Vm::note_shown`): it keeps room for twice that (`Vm::table_serves').
+    // CELL(Plain)
+    shown: std::cell::Cell<usize>,
 }
 
 impl FaceTable {
@@ -87,8 +91,10 @@ impl TableRef {
     }
 }
 
-/// More faces than a screen shows in a long while: a table past this is
-/// dropped, so one that outlives many distinct merged faces stays small
+/// More faces than a screen shows in a long while: a table past this, and
+/// past twice what a window showed through it, is dropped, so one that
+/// outlives many distinct merged faces stays small, and one a screen of
+/// more faces than this fills is not made again at each redisplay
 /// (`Vm::table_serves').
 const FACE_TABLE_LIMIT: usize = 4096;
 
@@ -352,6 +358,7 @@ impl Vm {
             view: std::cell::RefCell::new(view),
             id,
             floor: Default::default(),
+            shown: Default::default(),
         })
     }
     /// The handle of the face NAME in TABLE, realised the first time
@@ -403,8 +410,16 @@ impl Vm {
     /// Whether TABLE takes more faces: it is under its limit, or rows kept
     /// for the redisplay under way show in it (`shown_rows').
     fn table_serves(&self, table: &TableRef) -> bool {
-        self.display_state.table(table).len() < FACE_TABLE_LIMIT
+        let faces = self.display_state.table(table);
+        faces.len() < FACE_TABLE_LIMIT.max(2 * faces.shown.get())
             || self.display_state.walks.values().any(|walk| walk.shows_in(table))
+    }
+    /// Note how many distinct faces of its table a window's whole text
+    /// SHOWN shows (`FaceTable::shown`).
+    pub(super) fn note_shown(&self, shown: &super::ShownText) {
+        let faces: std::collections::HashSet<u32> = shown.text.face_runs.iter().map(|run| run.face.0).collect();
+        let table = self.display_state.table(&shown.table);
+        table.shown.set(table.shown.get().max(faces.len()));
     }
     /// The faces shown so far, with no remapping.
     pub(crate) fn display_faces(&mut self) -> Result<TableRef> {
@@ -657,7 +672,32 @@ pub(super) fn face_of_attrs(attrs: &romacs_face::Attrs, name: &str) -> Result<Fa
 
 #[cfg(test)]
 mod table_tests {
-    use super::{FaceHandle, Vm};
+    use super::{FACE_TABLE_LIMIT, Face, FaceHandle, TableRef, Vm};
+
+    /// Distinct faces added to TABLE until it holds N.
+    fn fill(vm: &Vm, table: &TableRef, n: usize) {
+        let faces = vm.face_table(table);
+        let default = faces.face(FaceHandle(0));
+        for i in faces.len()..n {
+            let [_, a, b, c] = u32::try_from(i).unwrap_or(u32::MAX).to_be_bytes();
+            faces.add(Face { foreground: [a, b, c], ..default.clone() });
+        }
+    }
+
+    /// A screen of more faces than the limit realizes them once, not at
+    /// each redisplay: the table it filled serves on until it holds twice
+    /// what a window showed through it, and past that it goes.
+    #[test]
+    fn a_full_table_serves_until_twice_what_a_window_showed() {
+        let mut vm = Vm::new();
+        vm.set_gc_stress(0);
+        let table = vm.display_faces().unwrap();
+        fill(&vm, &table, FACE_TABLE_LIMIT + 1);
+        vm.face_table(&table).shown.set(FACE_TABLE_LIMIT + 1);
+        assert_eq!(vm.display_faces().unwrap().id(), table.id(), "a screen's worth past the limit stays");
+        fill(&vm, &table, 2 * (FACE_TABLE_LIMIT + 1));
+        assert_ne!(vm.display_faces().unwrap().id(), table.id(), "twice a screen's worth goes");
+    }
 
     /// A face change lets the cached tables go: one nothing holds goes at once;
     /// one display code still holds stays the same table until it lets go, then
