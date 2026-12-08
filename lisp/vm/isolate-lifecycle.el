@@ -190,7 +190,7 @@ carrying the cause.  A shutdown ends job children before their zygotes
 LIMIT, ENDING whether one is on its way out, ROOM whether the pool's
 memory fits: `admit', `wait' (the room comes at an end) or `evict' (end
 an idle worker for it)."
-  (cond ((and (or (null limit) (< count limit)) (or (not (eq kind 'start)) (not ending) room)) 'admit)
+  (cond ((and (or (null limit) (<= (1+ count) limit)) (or (not (eq kind 'start)) (not ending) room)) 'admit)
         (ending 'wait)
         (t 'evict)))
 

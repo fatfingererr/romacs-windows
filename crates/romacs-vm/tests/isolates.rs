@@ -900,6 +900,13 @@ fn a_reported_job_of_a_refused_zygote_settles_with_the_refusal() {
 
 #[test]
 fn shutdown_kills_a_stopped_retired_zygote() {
+    struct KillOnDrop(std::os::fd::OwnedFd);
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) {
+            let _ = rustix::process::pidfd_send_signal(&self.0, rustix::process::Signal::KILL);
+        }
+    }
+
     let mut vm = vm();
     eval(&mut vm, "(setq isolate-zygotes t isolate-kill-timeout 10)");
     assert_eq!(eval(&mut vm, "(isolate-await (isolate-spawn '+ 1 2))"), "3");
@@ -913,7 +920,7 @@ fn shutdown_kills_a_stopped_retired_zygote() {
     )
     .parse()
     .expect("zygote pid");
-    let pidfd = romacs_vm::host::pidfd_open(pid).expect("open retired zygote pidfd");
+    let guard = KillOnDrop(romacs_vm::host::pidfd_open(pid).expect("open retired zygote pidfd"));
     eval(&mut vm, "(romacs--isolate-signal stopped-id 19)");
     assert!(
         settles(|| std::fs::read_to_string(format!("/proc/{pid}/stat"))
@@ -923,13 +930,18 @@ fn shutdown_kills_a_stopped_retired_zygote() {
     eval(&mut vm, "(isolate-retire stopped-zygote)");
     assert_eq!(eval(&mut vm, "(aref stopped-zygote 3)"), "retired");
 
+    let start = std::time::Instant::now();
     eval(&mut vm, "(isolate-kill-all)");
+    let shutdown_elapsed = start.elapsed();
 
     // Wait on the pidfd directly without pumping deadlines, proving shutdown
     // delivered SIGKILL immediately rather than waiting for isolate-kill-timeout.
-    let mut watch = [rustix::event::PollFd::new(&pidfd, rustix::event::PollFlags::IN)];
+    let mut watch = [rustix::event::PollFd::new(&guard.0, rustix::event::PollFlags::IN)];
     let grace = rustix::event::Timespec { tv_sec: 1, tv_nsec: 0 };
     let exited = rustix::event::poll(&mut watch, Some(&grace)).unwrap() == 1;
-    eval(&mut vm, "(condition-case nil (romacs--isolate-signal stopped-id 9) (error nil))");
+    assert!(
+        shutdown_elapsed < std::time::Duration::from_secs(2),
+        "shutdown blocked instead of escalating immediately: {shutdown_elapsed:?}"
+    );
     assert!(exited, "shutdown left the stopped retired zygote alive");
 }

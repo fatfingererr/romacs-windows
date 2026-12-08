@@ -76,14 +76,15 @@ laziness, then parallelism. In practice:
   composites immutable frame snapshots off the VM thread so GPU work does
   not block evaluation.
 - *Native Rust engines (=CONTRACT.md=):* always-present local engines
-  (mail, documents, terminal, spell) run on Rust threads behind thin Lisp
+  (mail, documents, spell) run on Rust threads behind thin Lisp
   primitives, never touching VM memory directly; Lisp applies updates at
   clean boundaries.
-- *External services (=CONTRACT.md=):* stateful network protocols,
-  crash-prone runtimes and foreign ecosystems (CEF browser, agent host,
-  keeper, and services like =romacs-jabber= on Elixir/BEAM) run out of
-  process over private =AF_UNIX= sockets; Lisp drives them asynchronously
-  and applies updates at batch boundaries.
+- *External services and helpers (=CONTRACT.md=):* stateful network
+  protocols, crash-prone runtimes, PTY/terminal emulation and foreign
+  ecosystems (CEF browser, terminal helper, agent host, keeper, and
+  services like =romacs-jabber= on Elixir/BEAM) run out of process over
+  private =AF_UNIX= sockets; Lisp drives them asynchronously and applies
+  updates at batch boundaries.
 - *Worker VMs (=isolate-spawn=):* pure-Elisp CPU batch work —
   fontification, large transcript styling, scans, searches and library
   preparation. Workers adopt the shared world and live session image and
