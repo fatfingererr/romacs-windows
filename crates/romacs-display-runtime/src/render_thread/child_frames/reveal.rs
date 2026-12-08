@@ -4,8 +4,8 @@
 //! an update of a frame already shown (a resize, typing, new content) keeps
 //! the state it had.  Where motion is off (a software renderer, reduced
 //! motion) a frame shows at once.  A frame shown again while its ghost
-//! fades (`exit`) eases in the same way from the look its ghost was last
-//! drawn with.
+//! fades (`exit`) eases in the same way from the opacity and offset its
+//! ghost was last drawn with to its own opacity, whatever it became.
 //!
 //! The loop pass stamps a pending reveal's start and settles one past its
 //! end (`RenderApp::reconcile_child_reveals`), asking for frames
@@ -28,12 +28,9 @@ pub(crate) const REVEAL: Duration = Duration::from_millis(120);
 /// How far below its place a revealing frame starts, in logical pixels.
 const RISE: f32 = 4.0;
 
-/// How a child frame is drawn: an opacity factor (0 to 1) and a downward
-/// offset in logical pixels.
+/// How a child frame is drawn: an opacity (0 to 1) and a downward offset
+/// in logical pixels.
 pub(crate) type Look = (f32, f32);
-
-/// A frame shown whole and in place.
-const WHOLE: Look = (1.0, 0.0);
 
 /// The look a frame appearing anew reveals from: transparent, `RISE` below.
 const HIDDEN: Look = (0.0, RISE);
@@ -63,9 +60,10 @@ impl Reveal {
     }
 
     /// The reveal of a frame shown again whose ghost was last drawn at
-    /// FROM: from there to whole, none when it already was.
+    /// FROM: from there to its own opacity, in place; none when it was
+    /// drawn whole and in place.
     pub(crate) fn resuming(from: Look) -> Self {
-        if from == WHOLE { Self::Settled } else { Self::Pending { from } }
+        if from == (1.0, 0.0) { Self::Settled } else { Self::Pending { from } }
     }
 
     /// This reveal at NOW: a pending one started, one past its end settled.
@@ -82,15 +80,15 @@ impl Reveal {
         self != Self::Settled
     }
 
-    /// Its opacity factor and downward offset as SAMPLE's frame is
-    /// presented: FROM eased toward `WHOLE`.
-    pub(crate) fn look(self, sample: FrameSample) -> Look {
+    /// The opacity and downward offset of a frame of opacity ALPHA as
+    /// SAMPLE's frame is presented: FROM eased toward ALPHA, in place.
+    pub(crate) fn look(self, sample: FrameSample, alpha: f32) -> Look {
         match self {
-            Self::Settled => WHOLE,
+            Self::Settled => (alpha, 0.0),
             Self::Pending { from } => from,
-            Self::Since { start, from: (alpha, dy) } => {
+            Self::Since { start, from: (from, dy) } => {
                 let p = ease_out_cubic(sample.since_at_presentation(start).as_secs_f32() / REVEAL.as_secs_f32());
-                (alpha + (1.0 - alpha) * p, dy * (1.0 - p))
+                (from + (alpha - from) * p, dy * (1.0 - p))
             }
         }
     }
@@ -126,17 +124,18 @@ impl super::ChildFrameManager {
         self.fading() || self.frames.values().any(|entry| entry.reveal.running())
     }
 
-    /// What frame ID's new payload keeps of its entry: its applied opacity,
-    /// its reveal and what it last painted; a frame appearing anew is
-    /// opaque and reveals, from where its ghost was last drawn if it has one.
+    /// What frame ID's new payload keeps of its entry, taken out: its
+    /// applied opacity, its reveal and what was last drawn of it; a frame
+    /// appearing anew is opaque and reveals, from how its ghost was last
+    /// drawn if it has one.
     pub(super) fn carried(&mut self, id: u64) -> Carried {
-        if let Some(entry) = self.frames.get_mut(&id) {
-            let (last_drawn, painted) = (entry.last_drawn, entry.painted.take());
-            return Carried { applied_frame_alpha: entry.applied_frame_alpha, reveal: entry.reveal, last_drawn, painted };
+        if let Some(entry) = self.frames.remove(&id) {
+            let (applied_frame_alpha, reveal) = (entry.applied_frame_alpha, entry.reveal);
+            return Carried { applied_frame_alpha, reveal, last_drawn: entry.into_snapshot() };
         }
-        let last_drawn = self.take_ghost(id).and_then(|ghost| ghost.last_drawn);
-        let reveal = last_drawn.map_or(Reveal::appearing(self.motion), Reveal::resuming);
-        Carried { applied_frame_alpha: 1.0, reveal, last_drawn, painted: None }
+        let last_drawn = self.take_ghost(id).and_then(super::ChildFrameEntry::into_snapshot);
+        let reveal = last_drawn.as_ref().map_or(Reveal::appearing(self.motion), |d| Reveal::resuming((d.alpha, d.offset_y)));
+        Carried { applied_frame_alpha: 1.0, reveal, last_drawn }
     }
 }
 
@@ -144,16 +143,14 @@ impl super::ChildFrameManager {
 pub(super) struct Carried {
     pub applied_frame_alpha: f32,
     pub reveal: Reveal,
-    pub last_drawn: Option<Look>,
-    pub painted: Option<romacs_display_protocol::frame_glyphs::FrameGlyphBuffer>,
+    pub last_drawn: Option<super::DrawnSnapshot>,
 }
 
 impl super::ChildFrameEntry {
     /// Its opacity and downward offset as SAMPLE's frame is presented: its
-    /// own opacity times its reveal's.
+    /// reveal's toward its own opacity.
     pub(crate) fn drawn(&self, sample: FrameSample) -> Look {
-        let (alpha, dy) = self.reveal.look(sample);
-        (self.applied_frame_alpha * alpha, dy)
+        self.reveal.look(sample, self.applied_frame_alpha)
     }
 
     /// Its clip in the root risen DY with its reveal; None when it has no

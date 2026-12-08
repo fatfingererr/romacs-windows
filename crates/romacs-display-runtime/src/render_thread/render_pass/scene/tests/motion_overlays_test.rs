@@ -165,7 +165,7 @@ fn a_dismissed_childs_ghost_keeps_its_animations_frozen_mark() {
     render.compositor.child_frames.advance_reveals(dismissed);
     let draw_at = drawer(root);
     draw_at(&mut renderer, &mut render, dismissed);
-    let live = render.compositor.child_frames.frames[&43].painted.clone().expect("its mark painted over a copy");
+    let live = render.compositor.child_frames.frames[&43].last_drawn.as_ref().and_then(|drawn| drawn.frame.clone()).expect("its mark painted over a copy");
     assert_eq!(live.motion_overlays.len(), 1);
     // Hiding the badge stops its animation and dismisses its card.
     render.compositor.text_animations.replace(Vec::new());
@@ -178,5 +178,56 @@ fn a_dismissed_childs_ghost_keeps_its_animations_frozen_mark() {
     assert!(alpha > 0.0 && alpha < 1.0, "fading: {alpha}");
     assert_eq!(ghost.frame.motion_overlays, live.motion_overlays, "its mark frozen as last drawn");
     assert!(!chars(&ghost.frame).contains('R'), "its text still taken out under the mark");
-    assert_eq!(ghost.last_drawn.map(|(a, _)| a), Some(alpha), "the ghost drew");
+    assert_eq!(ghost.last_drawn.as_ref().map(|drawn| drawn.alpha), Some(alpha), "the ghost drew");
+}
+
+/// S5: a child whose clip lies in the root but off the target draws no
+/// pixel, so it is not recorded as drawn and leaves no ghost; a pass that
+/// fails part-way records nothing of the children it drew before.
+#[test]
+fn only_a_child_drawn_on_the_target_by_a_pass_that_succeeds_is_recorded() {
+    use romacs_display_protocol::frame_time::observe_platform_now;
+    use std::time::Duration;
+    let mut renderer = romacs_renderer_wgpu::gpu_policy::test_gpu::renderer(W, H).expect("GPU required for overlays");
+    let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0, false);
+    // A root larger than the target it is drawn on.
+    let mut root = FrameGlyphBuffer::with_size(400.0, 400.0);
+    root.set_frame_identity(DisplayFrameId::new(42), DisplayFrameId::new(0), 0.0, 0.0, 0, false, 0.0, Color::BLACK, false, 1.0);
+    render.set_current_frame(Some(root.clone()));
+    let mut away = picture(43, 42, 64.0);
+    away.set_frame_identity(DisplayFrameId::new(43), DisplayFrameId::new(42), 200.0, 200.0, 1, false, 0.0, Color::BLACK, false, 1.0);
+    render.compositor.child_frames.set_motion(true);
+    assert!(render.update_child_frame(away));
+    let start = observe_platform_now();
+    render.compositor.child_frames.advance_reveals(start);
+    let shown = start.plus(Duration::from_millis(200));
+    render.compositor.child_frames.advance_reveals(shown);
+    assert!(render.compositor.child_frames.frames[&43].clip_in_root != romacs_display_protocol::PresentedClip::Empty);
+    let draw_at = drawer(root.clone());
+    draw_at(&mut renderer, &mut render, shown);
+    assert!(render.compositor.child_frames.frames[&43].last_drawn.is_none(), "off the target: not drawn");
+    assert!(render.remove_child_frame(43));
+    assert!(!render.compositor.child_frames.fading(), "no ghost of a frame never on screen");
+    // A pass that fails: the opaque child draws, the translucent one has no
+    // opacity picture to composite through.
+    let mut root = FrameGlyphBuffer::with_size(96.0, 64.0);
+    root.set_frame_identity(DisplayFrameId::new(42), DisplayFrameId::new(0), 0.0, 0.0, 0, false, 0.0, Color::BLACK, false, 1.0);
+    render.set_current_frame(Some(root.clone()));
+    assert!(render.update_child_frame(picture(44, 42, 32.0)));
+    let mut over = picture(45, 42, 32.0);
+    over.set_frame_identity(DisplayFrameId::new(45), DisplayFrameId::new(42), 40.0, 8.0, 2, false, 0.0, Color::BLACK, false, 1.0);
+    assert!(render.update_child_frame(over));
+    render.compositor.child_frames.advance_reveals(shown);
+    render.compositor.child_frames.advance_reveals(shown.plus(Duration::from_millis(200)));
+    render.compositor.child_frames.frames.get_mut(&45).unwrap().applied_frame_alpha = 0.5;
+    render.child_opacity_src = None;
+    renderer.set_frame_sample(romacs_display_protocol::frame_time::FrameSample::new(shown, Duration::ZERO));
+    let style = ChildFrameStyle { corner_radius: 0.0, shadow_enabled: false, shadow_layers: 0, shadow_offset: 0.0, shadow_opacity: 0.0 };
+    let target = target(&renderer);
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+    draw_root(&mut renderer, &mut render, &view, &root);
+    assert!(render_frame_content_overlays(&mut renderer, (W, H), &mut render, &view, &root, false, &style).is_err());
+    assert!(render.compositor.child_frames.frames[&44].last_drawn.is_none(), "the failed pass recorded nothing");
+    draw_at(&mut renderer, &mut render, shown);
+    assert!(render.compositor.child_frames.frames[&44].last_drawn.is_some(), "a pass that succeeds records it");
 }

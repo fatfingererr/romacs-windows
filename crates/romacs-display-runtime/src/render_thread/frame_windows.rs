@@ -378,9 +378,9 @@ impl GuiFrameRenderState {
         if let Some(frame) = &self.compositor.current_frame {
             retained.extend(frame.referenced_images());
         }
-        // A fading ghost still draws its images.
-        for entry in self.compositor.child_frames.frames.values().chain(self.compositor.child_frames.exiting_entries()) {
-            retained.extend(entry.frame.referenced_images());
+        // A child's last drawn picture may yet fade as its ghost, as one does.
+        for frame in self.compositor.child_frames.drawable_frames() {
+            retained.extend(frame.referenced_images());
         }
     }
 

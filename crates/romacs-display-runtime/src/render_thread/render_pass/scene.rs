@@ -120,7 +120,10 @@ pub(super) fn render_frame_content_overlays(
     child_frame_style: &ChildFrameStyle,
 ) -> Result<(), super::surface::FrameRenderFailure> {
     let sample = renderer.frame_sample();
-    let shown = shown_children(render, frame, sample);
+    let target = romacs_renderer_wgpu::SnapshotSize::new(content_size.0, content_size.1)
+        .ok_or(super::surface::FrameRenderFailure::WindowNotReady)?;
+    let (shown, unseen) = shown_children(render, frame, sample, |clip| renderer.child_clip_shows(clip, target));
+    let mut drawn = Vec::with_capacity(shown.len());
     let result = renderer.with_frame_effects(&mut render.compositor.renderer_effects, |renderer| {
         renderer.render_motion_overlays(surface_view, content_size, &frame.motion_overlays, ((0.0, 0.0), None, 1.0));
         for (item, (alpha, dy, clip_in_root)) in shown {
@@ -132,7 +135,7 @@ pub(super) fn render_frame_content_overlays(
             let ghost = matches!(item, ChildDraw::Exiting(_));
             let painted = (!ghost).then(|| render.compositor.text_animations.painted_child(&child_entry.frame)).flatten();
             let child_frame = painted.as_ref().unwrap_or(&child_entry.frame);
-            let prepared = prepare_child(child_frame, alpha, content_size, render.child_opacity_src.as_ref(), child_id)?;
+            let prepared = prepare_child(child_frame, alpha, target, render.child_opacity_src.as_ref(), child_id)?;
             if let Some(atlas) = render.compositor.glyph_atlas.as_mut() {
                 atlas.set_current_frame_fonts(child_frame.font_bindings());
             }
@@ -145,7 +148,7 @@ pub(super) fn render_frame_content_overlays(
                 render.compositor.glyph_atlas.as_mut().unwrap(),
                 (cursor_visible && !ghost, child_frame_style),
             );
-            render.compositor.child_frames.note_drawn(item, sample, painted);
+            drawn.push((item, painted));
         }
         Ok(())
     });
@@ -154,23 +157,23 @@ pub(super) fn render_frame_content_overlays(
         atlas.set_current_frame_fonts(frame.font_bindings());
     }
     result?;
+    // Only a pass that succeeded drew anything to fade or resume from.
+    render.compositor.child_frames.note_pass(sample, drawn, &unseen);
     if render.compositor.renderer_effects.needs_redraw() || render.compositor.child_frames.animating() {
         render.mark_dirty();
     }
     Ok(())
 }
 
-/// CHILD (frame ID) prepared at ALPHA for a window of its content size,
-/// composited through its opacity picture.
+/// CHILD (frame ID) prepared at ALPHA for a target of SIZE, composited
+/// through its opacity picture.
 fn prepare_child<'a>(
     child: &'a romacs_display_protocol::frame_glyphs::FrameGlyphBuffer,
     alpha: f32,
-    content_size: (u32, u32),
+    size: romacs_renderer_wgpu::SnapshotSize,
     opacity_src: Option<&'a romacs_renderer_wgpu::SnapshotLease>,
     id: u64,
 ) -> Result<romacs_renderer_wgpu::renderer::PreparedChildFrame<'a>, super::surface::FrameRenderFailure> {
-    let size = romacs_renderer_wgpu::SnapshotSize::new(content_size.0, content_size.1)
-        .ok_or(super::surface::FrameRenderFailure::WindowNotReady)?;
     romacs_renderer_wgpu::renderer::PreparedChildFrame::new(child, alpha, size, opacity_src).map_err(|error| {
         tracing::error!(?error, child_id = id, "child preparation rejected; retrying without present");
         super::surface::FrameRenderFailure::WindowNotReady
@@ -178,28 +181,30 @@ fn prepare_child<'a>(
 }
 
 /// The child frames and ghosts drawn over FRAME at SAMPLE, back-most first,
-/// each with its alpha, offset and clip (`shown_child`).  One not drawn
-/// shows nothing to fade or resume from (`note_unseen`), and a live one's
-/// animations, out of view, stop asking for frames.
+/// each with its alpha, offset and clip (`shown_child`), and those not
+/// drawn: none with no pixel on the target (`on_target` of its clip).  A
+/// live one not drawn is out of view: its animations stop asking for frames.
+#[allow(clippy::type_complexity)]
 fn shown_children(
     render: &mut GuiFrameRenderState,
     frame: &romacs_display_protocol::frame_glyphs::FrameGlyphBuffer,
     sample: romacs_display_protocol::frame_time::FrameSample,
-) -> Vec<(ChildDraw, (f32, f32, romacs_display_protocol::RootSurfaceRect))> {
+    on_target: impl Fn(romacs_display_protocol::RootSurfaceRect) -> bool,
+) -> (Vec<(ChildDraw, (f32, f32, romacs_display_protocol::RootSurfaceRect))>, Vec<ChildDraw>) {
     let compositor = &mut render.compositor;
-    let mut shown = Vec::new();
+    let (mut shown, mut unseen) = (Vec::new(), Vec::new());
     for item in compositor.child_frames.drawing_order() {
         let Some((entry, look)) = compositor.child_frames.drawn(item, sample) else { continue };
-        if let Some(drawn) = shown_child(entry, look, frame) {
+        if let Some(drawn) = shown_child(entry, look, frame).filter(|&(_, _, clip)| on_target(clip)) {
             shown.push((item, drawn));
             continue;
         }
         if matches!(item, ChildDraw::Live(_)) {
             compositor.text_animations.hide_child(&entry.frame);
         }
-        compositor.child_frames.note_unseen(item);
+        unseen.push(item);
     }
-    shown
+    (shown, unseen)
 }
 
 /// How ENTRY's frame, at opacity and offset LOOK, is drawn over FRAME: its

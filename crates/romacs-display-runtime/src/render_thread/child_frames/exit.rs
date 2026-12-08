@@ -1,18 +1,20 @@
 //! A child frame's exit: a frame dismissed where motion is allowed leaves
-//! a ghost, the picture it was last drawn with (its animations' overlays
-//! frozen in it), that fades out over `EXIT` (quicker than its reveal, so a
-//! dismissal feels snappy) and sinks `DROP` pixels, a cubic ease-out from
-//! the look it was last drawn with: never brighter than it was seen.
+//! a ghost, what the render pass last drew of it (its picture with its
+//! animations' overlays frozen in it, where and how it was drawn), that
+//! fades out over `EXIT` (quicker than its reveal, so a dismissal feels
+//! snappy) and sinks `DROP` pixels, a cubic ease-out: never brighter, and
+//! never a payload, place or opacity no pass drew.
 //!
 //! A ghost is only drawn: hit testing, the cursor, presentations and the
 //! scene see its frame gone at once (`ChildFrameManager::remove_frame`).
 //! A frame its last pass did not draw (its reveal not started, clipped
-//! away, transparent) leaves none.  A ghost stays below the live frames
-//! that were drawn above it, however the stack is renumbered after; a frame
-//! shown again takes its ghost's place, easing in from the ghost's last
-//! look; without motion every ghost vanishes.  The render pass records
-//! each look it draws (`ChildFrameManager::note_drawn`); the loop pass
-//! stamps and ends ghosts with the reveals (`advance_reveals`).
+//! away, transparent) leaves none.  A ghost stays just below what was
+//! drawn above it, a frame or another ghost, however the stack is
+//! renumbered after (`below`); a frame shown again takes its ghost's place,
+//! easing in from the ghost's last drawn look; without motion every ghost
+//! vanishes.  The render pass records what it drew once it succeeds
+//! (`ChildFrameManager::note_drawn`); the loop pass stamps and ends ghosts
+//! with the reveals (`advance_reveals`).
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -32,16 +34,18 @@ const DROP: f32 = 3.0;
 
 /// A dismissed child frame fading out: drawn, never hit or focused.
 pub(crate) struct ExitingChildFrame {
-    /// The frame as it was last drawn, its painted picture its frame; its
+    /// The frame as it was last drawn: its picture, place and clip; its
     /// `last_drawn` the ghost's own.
     pub entry: ChildFrameEntry,
-    /// The look its fade starts from: the frame's last drawn.
+    /// The opacity and offset its fade starts from: the frame's last drawn.
     from: Look,
     /// When its fade started; None until the loop's next pass.
     start: Option<EventTime>,
-    /// The lowest live frame drawn above it when it was dismissed, which
+    /// The frame or ghost drawn just above it when it was dismissed, which
     /// it stays below; None when none was.
     below: Option<u64>,
+    /// Its place among the ghosts left, in the order they were left.
+    seq: u64,
 }
 
 /// What the render pass draws over the root, in order (`drawing_order`).
@@ -63,22 +67,21 @@ impl ChildDraw {
 }
 
 impl ExitingChildFrame {
-    /// The ghost ENTRY leaves below frame BELOW, or None when its last pass
-    /// did not draw it.
-    fn of(mut entry: ChildFrameEntry, below: Option<u64>) -> Option<Self> {
-        let from = entry.last_drawn.filter(|&(alpha, _)| alpha > 0.0)?;
-        if entry.applied_frame_alpha <= 0.0 || entry.clip_in_root == PresentedClip::Empty {
+    /// The ghost ENTRY leaves below BELOW, numbered SEQ among those left;
+    /// None when its last pass did not draw it.
+    fn of(entry: ChildFrameEntry, below: Option<u64>, seq: u64) -> Option<Self> {
+        let entry = entry.into_drawn()?;
+        let drawn = entry.last_drawn.as_ref()?;
+        let from = (drawn.alpha, drawn.offset_y);
+        if from.0 <= 0.0 || entry.clip_in_root == PresentedClip::Empty {
             return None;
         }
-        if let Some(painted) = entry.painted.take() {
-            entry.frame = painted;
-        }
-        Some(Self { entry, from, start: None, below })
+        Some(Self { entry, from, start: None, below, seq })
     }
 
-    /// Its fade's opacity factor and downward offset as SAMPLE's frame is
-    /// presented: its last look until its fade starts.
-    fn look(&self, sample: FrameSample) -> Look {
+    /// Its opacity and downward offset as SAMPLE's frame is presented: as
+    /// last drawn until its fade starts.
+    pub(crate) fn drawn(&self, sample: FrameSample) -> Look {
         let (alpha, dy) = self.from;
         let Some(start) = self.start else { return self.from };
         let t = ease_out_cubic(sample.since_at_presentation(start).as_secs_f32() / EXIT.as_secs_f32());
@@ -90,53 +93,60 @@ impl ExitingChildFrame {
         let start = *self.start.get_or_insert(now);
         now.saturating_since(start) < EXIT
     }
-
-    /// Its opacity and downward offset as SAMPLE's frame is presented: its
-    /// frame's own opacity times its fade's.
-    pub(crate) fn drawn(&self, sample: FrameSample) -> Look {
-        let (alpha, dy) = self.look(sample);
-        (self.entry.applied_frame_alpha * alpha, dy)
-    }
 }
 
 impl ChildFrameManager {
     /// Take the frames REMOVED out, leaving a ghost of each drawn where
-    /// motion is allowed; ghosts kept below one of them go below what it
-    /// was kept below.
+    /// motion is allowed, bottom first; ghosts kept below one that leaves
+    /// none go below what it was below.
     pub(super) fn dismiss(&mut self, removed: &HashSet<u64>) {
-        let below = self.survivors_above(removed);
-        for ghost in self.exiting.values_mut() {
-            if let Some(id) = ghost.below.filter(|id| removed.contains(id)) {
-                ghost.below = below.get(&id).copied().flatten();
-            }
-        }
-        for id in removed {
-            let Some(entry) = self.frames.remove(id) else { continue };
-            let ghost = self.motion.then(|| ExitingChildFrame::of(entry, below.get(id).copied().flatten()));
-            if let Some(ghost) = ghost.flatten() {
-                self.exiting.insert(*id, ghost);
+        let below = self.drawn_above(removed);
+        let bottom_first: Vec<u64> = self.sorted_for_rendering().iter().copied().filter(|id| removed.contains(id)).collect();
+        for id in bottom_first {
+            let Some(entry) = self.frames.remove(&id) else { continue };
+            self.exits += 1;
+            let ghost = self.motion.then(|| ExitingChildFrame::of(entry, below[&id], self.exits)).flatten();
+            match ghost {
+                Some(ghost) => {
+                    self.exiting.insert(id, ghost);
+                }
+                None => self.reanchor(id, below[&id]),
             }
         }
     }
 
-    /// For each of REMOVED, the lowest live frame drawn above it that stays.
-    fn survivors_above(&self, removed: &HashSet<u64>) -> HashMap<u64, Option<u64>> {
+    /// For each live frame of REMOVED, what is drawn just above it that
+    /// stays: a live frame or a ghost.
+    fn drawn_above(&self, removed: &HashSet<u64>) -> HashMap<u64, Option<u64>> {
         let mut above = None;
         let mut found = HashMap::new();
-        for &id in self.sorted_for_rendering().iter().rev() {
-            if removed.contains(&id) {
-                found.insert(id, above);
-            } else {
-                above = Some(id);
+        for item in self.drawing_order().into_iter().rev() {
+            match item {
+                ChildDraw::Live(id) if removed.contains(&id) => {
+                    found.insert(id, above);
+                }
+                _ => above = Some(item.id()),
             }
         }
         found
     }
 
+    /// Ghosts kept below GONE, drawn no more, go below what it was: TO.
+    fn reanchor(&mut self, gone: u64, to: Option<u64>) {
+        for ghost in self.exiting.values_mut().filter(|ghost| ghost.below == Some(gone)) {
+            ghost.below = to;
+        }
+    }
+
     /// Bring every ghost to NOW, dropping those whose fade has ended;
     /// whether one still fades.
     pub(super) fn advance_exits(&mut self, now: EventTime) -> bool {
-        self.exiting.retain(|_, ghost| ghost.advance(now));
+        let ended: Vec<u64> = self.exiting.values_mut().filter_map(|ghost| (!ghost.advance(now)).then_some(ghost.entry.frame_id)).collect();
+        for id in ended {
+            if let Some(ghost) = self.exiting.remove(&id) {
+                self.reanchor(id, ghost.below);
+            }
+        }
         self.fading()
     }
 
@@ -146,27 +156,37 @@ impl ChildFrameManager {
         self.exiting.remove(&id).map(|ghost| ghost.entry)
     }
 
-    /// ITEM was just drawn at SAMPLE, PAINTED its picture where its
-    /// animations painted over a copy of its frame: keep its look, and its
-    /// picture for a ghost.
+    /// ITEM was drawn at SAMPLE by a pass that succeeded, PAINTED the
+    /// picture drawn where its animations painted over a copy of its
+    /// frame: keep what was drawn of it.
     pub(crate) fn note_drawn(&mut self, item: ChildDraw, sample: FrameSample, painted: Option<FrameGlyphBuffer>) {
         match item {
             ChildDraw::Live(id) => {
                 if let Some(entry) = self.frames.get_mut(&id) {
-                    entry.last_drawn = Some(entry.reveal.look(sample));
-                    entry.painted = painted;
+                    entry.last_drawn = Some(entry.snapshot(entry.drawn(sample), painted));
                 }
             }
             ChildDraw::Exiting(id) => {
                 if let Some(ghost) = self.exiting.get_mut(&id) {
-                    ghost.entry.last_drawn = Some(ghost.look(sample));
+                    ghost.entry.last_drawn = Some(ghost.entry.snapshot(ghost.drawn(sample), None));
                 }
             }
         }
     }
 
-    /// ITEM was not drawn this pass (clipped away, faded out, stale): it
-    /// shows nothing to fade or resume from.
+    /// What a pass that succeeded drew at SAMPLE (`note_drawn`) and did
+    /// not (`note_unseen`).
+    pub(crate) fn note_pass(&mut self, sample: FrameSample, drawn: Vec<(ChildDraw, Option<FrameGlyphBuffer>)>, unseen: &[ChildDraw]) {
+        for &item in unseen {
+            self.note_unseen(item);
+        }
+        for (item, painted) in drawn {
+            self.note_drawn(item, sample, painted);
+        }
+    }
+
+    /// ITEM was not drawn by a pass that succeeded (clipped away, faded
+    /// out, off the target, stale): it shows nothing to fade or resume from.
     pub(crate) fn note_unseen(&mut self, item: ChildDraw) {
         let entry = match item {
             ChildDraw::Live(id) => self.frames.get_mut(&id),
@@ -174,7 +194,6 @@ impl ChildFrameManager {
         };
         if let Some(entry) = entry {
             entry.last_drawn = None;
-            entry.painted = None;
         }
     }
 
@@ -183,23 +202,40 @@ impl ChildFrameManager {
         !self.exiting.is_empty()
     }
 
-    /// Every ghost's frame as it was last shown.
-    pub(crate) fn exiting_entries(&self) -> impl Iterator<Item = &ChildFrameEntry> {
-        self.exiting.values().map(|ghost| &ghost.entry)
+    /// Every picture a pass may draw, whose images stay resident: each
+    /// live frame's, what was last drawn of it, and each ghost's.
+    pub(crate) fn drawable_frames(&self) -> impl Iterator<Item = &FrameGlyphBuffer> {
+        let drawn = self.frames.values().filter_map(|entry| entry.last_drawn.as_ref()?.frame.as_ref());
+        let ghosts = self.exiting.values().map(|ghost| &ghost.entry.frame);
+        self.frames.values().map(|entry| &entry.frame).chain(drawn).chain(ghosts)
     }
 
     /// Every live frame and ghost, back-most first: by depth, a ghost
-    /// just below the live frame it was dismissed below (`below`), else
-    /// below a live frame at its own depth.
+    /// below a live frame at its depth, but one dismissed below what is
+    /// still drawn (`below`) just under it, the later dismissed nearer.
     pub(crate) fn drawing_order(&self) -> Vec<ChildDraw> {
-        let live = self.frames.values().map(|entry| ((entry.z_path.as_slice(), true, entry.z_path.as_slice()), ChildDraw::Live(entry.frame_id)));
-        let ghosts = self.exiting.values().map(|ghost| {
-            let place = ghost.below.and_then(|id| self.frames.get(&id)).unwrap_or(&ghost.entry);
-            ((place.z_path.as_slice(), false, ghost.entry.z_path.as_slice()), ChildDraw::Exiting(ghost.entry.frame_id))
-        });
-        let mut order: Vec<_> = live.chain(ghosts).collect();
-        order.sort_by(|(a, da), (b, db)| a.cmp(b).then(da.id().cmp(&db.id())));
-        order.into_iter().map(|(_, draw)| draw).collect()
+        let drawn = |id: u64| self.frames.contains_key(&id) || self.exiting.contains_key(&id);
+        let (mut pending, loose): (Vec<_>, Vec<_>) = self.exiting.values().partition(|ghost| ghost.below.is_some_and(drawn));
+        let live = self.frames.values().map(|entry| ((entry.z_path.as_slice(), true), ChildDraw::Live(entry.frame_id)));
+        let loose = loose.into_iter().map(|ghost| ((ghost.entry.z_path.as_slice(), false), ChildDraw::Exiting(ghost.entry.frame_id)));
+        let mut keyed: Vec<_> = live.chain(loose).collect();
+        keyed.sort_by(|(a, da), (b, db)| a.cmp(b).then(da.id().cmp(&db.id())));
+        let mut order: Vec<ChildDraw> = keyed.into_iter().map(|(_, draw)| draw).collect();
+        pending.sort_by_key(|ghost| ghost.seq);
+        loop {
+            let placed = |ghost: &&ExitingChildFrame| order.iter().any(|draw| Some(draw.id()) == ghost.below);
+            let (ready, rest): (Vec<_>, Vec<_>) = pending.into_iter().partition(placed);
+            pending = rest;
+            if ready.is_empty() {
+                break;
+            }
+            for ghost in ready {
+                let at = order.iter().position(|draw| Some(draw.id()) == ghost.below).unwrap_or(order.len());
+                order.insert(at, ChildDraw::Exiting(ghost.entry.frame_id));
+            }
+        }
+        order.extend(pending.iter().map(|ghost| ChildDraw::Exiting(ghost.entry.frame_id)));
+        order
     }
 
     /// ITEM's frame and its opacity and downward offset as SAMPLE's frame

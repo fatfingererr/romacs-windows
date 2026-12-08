@@ -40,20 +40,20 @@ fn a_reveal_eases_out_from_transparent_and_below_to_in_place() {
     let start = observe_platform_now();
     let reveal = Reveal::appearing(true).at(start);
     assert_eq!(reveal, Reveal::Since { start, from: (0.0, 4.0) });
-    assert_eq!(reveal.look(sample(start)), (0.0, 4.0));
-    let (mid_alpha, mid_dy) = reveal.look(sample(start.plus(ms(60))));
+    assert_eq!(reveal.look(sample(start), 1.0), (0.0, 4.0));
+    let (mid_alpha, mid_dy) = reveal.look(sample(start.plus(ms(60))), 1.0);
     assert!((mid_alpha - ease_out_cubic(0.5)).abs() < 1e-4 && mid_alpha > 0.85, "eased out: {mid_alpha}");
     assert!((mid_dy - 4.0 * (1.0 - mid_alpha)).abs() < 1e-4);
     let mut last = 0.0;
     for step in 0..=12 {
-        let (alpha, _) = reveal.look(sample(start.plus(ms(step * 10))));
+        let (alpha, _) = reveal.look(sample(start.plus(ms(step * 10))), 1.0);
         assert!(alpha >= last, "monotonic at {step}");
         last = alpha;
     }
-    assert_eq!(reveal.look(sample(start.plus(REVEAL))), (1.0, 0.0));
+    assert_eq!(reveal.look(sample(start.plus(REVEAL)), 1.0), (1.0, 0.0));
     assert_eq!(reveal.at(start.plus(ms(119))), reveal, "still running before its end");
     assert_eq!(reveal.at(start.plus(REVEAL)), Reveal::Settled);
-    assert_eq!(Reveal::Settled.look(sample(start)), (1.0, 0.0));
+    assert_eq!(Reveal::Settled.look(sample(start), 1.0), (1.0, 0.0));
 }
 
 #[test]

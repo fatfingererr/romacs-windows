@@ -86,6 +86,14 @@ impl<'a> PreparedChildFrame<'a> {
     }
 }
 
+impl WgpuRenderer {
+    /// Whether a child frame cut to CLIP (root logical pixels) draws any
+    /// pixel of a target of SIZE: whether its scissor is not empty.
+    pub fn child_clip_shows(&self, clip: RootSurfaceRect, size: super::SnapshotSize) -> bool {
+        child_scissor(clip, self.scale_factor, size.width(), size.height()).is_some()
+    }
+}
+
 fn child_scissor(
     clip: RootSurfaceRect,
     scale_factor: f32,
