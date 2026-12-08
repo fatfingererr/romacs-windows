@@ -27,9 +27,16 @@
 (eval-when-compile (require 'cl-lib))
 (require 'seq)
 (require 'subr-x)
-(require 'keymap-popup)
 (require 'romacs-grid)
 (require 'romacs-popup)
+(require 'keymap-popup)
+
+;; Ensure `keymap-popup' uses Romacs's floating glass panel when `romacs-popup'
+;; is loaded, even if `keymap-popup' loaded earlier before `romacs-popup'.
+(when (and (fboundp 'romacs-popup-show)
+           (eq (default-value 'keymap-popup-backend)
+               #'keymap-popup-backend-side-window))
+  (set-default 'keymap-popup-backend #'keymap-popup-backend-layer))
 
 (defgroup romacs-mode-menu nil
   "Universal mode menu and grouped prefix menus."
@@ -413,7 +420,7 @@ is enabled."
                                        (concat (upcase (substring raw 0 1))
                                                (substring raw 1))))))
                        (romacs-mode-menu--render-entry-line
-                        (car e) (romacs-grid-cut label 28) (nth 2 e) kw)))
+                        (car e) (romacs-grid-cut label 22) (nth 2 e) kw)))
                    winners)))
       (cons header lines))))
 
@@ -427,16 +434,17 @@ is enabled."
         (setq rest (nthcdr max-per-block rest) idx (1+ idx))))
     (nreverse blocks)))
 
-(defun romacs-mode-menu--entry-covered-p (winner map shown)
+(defun romacs-mode-menu--entry-covered-p (winner map shown &optional strip-prefix)
   "Return non-nil when WINNER is already covered by MAP's SHOWN keys."
-  (let ((key (car winner))
-        (also (nth 6 winner))
-        (source (nth 3 winner))
-        (binding (nth 5 winner)))
+  (let* ((key (car winner))
+         (also (nth 6 winner))
+         (source (nth 3 winner))
+         (binding (nth 5 winner))
+         (full-key (if strip-prefix (concat strip-prefix " " key) key)))
     (and (or (gethash key shown)
              (seq-some (lambda (k) (gethash k shown)) also))
          (or (not (eq source 'mode))
-             (eq (keymap-lookup map key) binding)))))
+             (eq (keymap-lookup map full-key) binding)))))
 
 (defun romacs-mode-menu--prefix-winners (prefix)
   "Return live `romacs-popup--card-entries' for PREFIX without metadata rows."
@@ -455,16 +463,20 @@ is enabled."
          (shown (romacs-mode-menu--rows-keys rows))
          (winners (romacs-mode-menu--prefix-winners prefix))
          (unshown (seq-remove (lambda (e)
-                                (romacs-mode-menu--entry-covered-p e map shown))
+                                (romacs-mode-menu--entry-covered-p
+                                 e map shown strip-prefix))
                               winners))
-         (mode-extra (seq-filter (lambda (e) (eq (nth 3 e) 'mode)) unshown))
-         (global-extra (seq-remove (lambda (e) (eq (nth 3 e) 'mode)) unshown))
+         (mode-extra (and (not strip-prefix)
+                          (seq-filter (lambda (e) (eq (nth 3 e) 'mode)) unshown)))
+         (tail-extra (if mode-extra
+                         (seq-remove (lambda (e) (eq (nth 3 e) 'mode)) unshown)
+                       unshown))
          (mode-blocks (and mode-extra
                            (list (romacs-mode-menu--render-winner-block
                                   "Mode" (seq-take mode-extra 14)))))
-         (tail-blocks (and global-extra
+         (tail-blocks (and tail-extra
                            (romacs-mode-menu--split-extra-blocks
-                            global-extra "More" 12)))
+                            tail-extra "More" 12)))
          (desc (keymap-popup--meta map 'description))
          (title (and desc (keymap-popup--resolve-description desc))))
     (when primary
@@ -506,18 +518,16 @@ is enabled."
   "Format page INDEX of PAGES for PREFIX and optional TITLE."
   (let* ((count (length pages))
          (page (nth index pages))
-         (tallest (apply #'max (mapcar #'length pages)))
          (header (concat (propertize (key-description prefix) 'face 'keymap-popup-key)
                          (if (and title (not (string-empty-p title)))
                              (concat "  " (propertize title 'face 'keymap-popup-title))
                            "")))
-         (padded (append page (make-list (- tallest (length page)) "")))
          (footer (when (> count 1)
                    (concat (propertize (format "  %d/%d · " (1+ index) count) 'face 'romacs-popup-dim)
                            (propertize (key-description (vector help-char)) 'face 'keymap-popup-key)
                            (propertize (if (< (1+ index) count) " next" " first")
                                        'face 'romacs-popup-dim)))))
-    (concat header "\n\n" (string-join padded "\n")
+    (concat header "\n\n" (string-join page "\n")
             (if footer (concat "\n\n" footer) ""))))
 
 (defun romacs-mode-menu--render-prefix-panel (prefix page)
@@ -530,13 +540,9 @@ is enabled."
       (pcase-let* ((`(,title . ,pages) result)
                    (idx (mod page (length pages)))
                    (text (romacs-mode-menu--format-prefix-page prefix title pages idx))
-                   (all (mapcan (lambda (i)
-                                  (split-string
-                                   (romacs-mode-menu--format-prefix-page prefix title pages i)
-                                   "\n"))
-                                (number-sequence 0 (1- (length pages)))))
-                   (width (1+ (seq-reduce (lambda (w l) (max w (romacs-layer--toast-width l))) all 1)))
-                   (height (length (split-string text "\n"))))
+                   (lines (split-string text "\n"))
+                   (width (1+ (seq-reduce (lambda (w l) (max w (romacs-layer--toast-width l))) lines 1)))
+                   (height (length lines)))
         (romacs-popup-show-prefix 'panel prefix idx pages text
                                   :columns (min width cols) :lines height)))))
 
