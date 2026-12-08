@@ -1,10 +1,12 @@
 # The service boundary contract
 
-Status: **a contract for future work.** No generic service registry exists
-yet. The rules below generalize three processes Romacs already runs in
-production: the browser helper (`crates/romacs-browser`), the agent host
-(`romacs-agent-host`, `crates/romacs-mcp/src/host.rs`) and the keeper (`crates/romacs-keeper`).
-Where this file names something that does not exist yet, it says so.
+Status: **active contract.** The generic NDJSON / JSON-RPC external service
+registry and client live in `lisp/session/romacs-service.el` (pure core in
+`lisp/session/romacs-service-core.el`, status view `M-x romacs-services` in
+`lisp/session/romacs-services-ui.el`). The rules below generalize three
+processes Romacs already runs in production: the browser helper
+(`crates/romacs-browser`), the agent host (`romacs-agent-host`,
+`crates/romacs-mcp/src/host.rs`) and the keeper (`crates/romacs-keeper`).
 
 ## Principle
 
@@ -47,9 +49,11 @@ Python interpreter) is never loaded in process.
 
 ### 2. Transport and framing
 
-- **Socket:** a private `AF_UNIX` stream socket. Proposed location (not
-  yet created by anything): `$XDG_RUNTIME_DIR/romacs/services/NAME.sock`,
-  the directory mode 0700, the socket owned by the user. No TCP listener.
+- **Socket:** a private `AF_UNIX` stream socket. Standard location
+  (`romacs-service-socket-dir`, created mode `0700` by
+  `romacs-service-ensure-socket-dir`):
+  `$XDG_RUNTIME_DIR/romacs/services/NAME.sock`, the socket owned by the
+  user. No TCP listener.
 - **Stdio** is allowed for one-shot tools (convert this file, answer this
   query, exit): a request on stdin, a reply on stdout, the exit status as
   the outcome. Pandoc used as a converter is this case.
@@ -147,12 +151,22 @@ must be present on every install, or needs to read Lisp state directly.
   with thin Romacs-native UI buffers and `isolate-spawn` for heavy
   transcript styling.
 
-## Next (driven by `romacs-jabber`)
+## Shared client & registry
 
-- A generic service registry (`romacs-service`): one Lisp entry point that
-  discovers, starts (via `romacs-keeper` or user-managed socket), connects
-  to, reconnects and reports on services by name.
-- Standard `$XDG_RUNTIME_DIR/romacs/services/NAME.sock` directory creation
-  (mode `0700`).
-- A shared NDJSON / JSON-RPC `hello` handshake and client layer in Lisp,
-  so each service's Lisp does not roll its own transport or daemon launch.
+- **Pure state & protocol core** (`lisp/session/romacs-service-core.el`):
+  service specs, private socket/program discovery, bounded NDJSON/JSON-RPC
+  2.0 framing, `hello` protocol-range and `max_line` negotiation,
+  exponential backoff, actionable missing-service messages, and the pure
+  connection state machine.
+- **Registry, transport & supervision** (`lisp/session/romacs-service.el`):
+  `romacs-service-register`, `romacs-service-connect`,
+  `romacs-service-request`, `romacs-service-handshake-request` (for async
+  `:on-hello` gates), `romacs-service-notify`, `romacs-service-close`,
+  `romacs-service-restart`, `romacs-service-status`, mode `0700` socket
+  directory setup, non-blocking `AF_UNIX` line framing, and optional
+  `romacs-keeper` or detached supervision.
+- **Status view** (`lisp/session/romacs-services-ui.el`): `M-x romacs-services`
+  on `romacs-list-mode` showing live phase, version/epoch, pending/queued
+  counts, and connect/close/restart commands.
+- **Tests** (`test/romacs/lisp/romacs-service-tests.el`): pure core tests
+  plus real `AF_UNIX` integration tests.

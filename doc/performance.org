@@ -83,8 +83,9 @@ laziness, then parallelism. In practice:
   protocols, crash-prone runtimes, PTY/terminal emulation and foreign
   ecosystems (CEF browser, terminal helper, agent host, keeper, and
   services like =romacs-jabber= on Elixir/BEAM) run out of process over
-  private =AF_UNIX= sockets; Lisp drives them asynchronously and applies
-  updates at batch boundaries.
+  private =AF_UNIX= sockets. Lisp drives services asynchronously and
+  applies updates at batch boundaries (for the terminal helper, Rust
+  applies grid updates directly while Lisp handles metadata events).
 - *Worker VMs (=isolate-spawn=):* pure-Elisp CPU batch work —
   fontification, large transcript styling, scans, searches and library
   preparation. Workers adopt the shared world and live session image and
