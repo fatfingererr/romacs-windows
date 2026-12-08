@@ -20,8 +20,8 @@
 
 ;;; Code:
 
-(require 'keymap-popup)
 (require 'romacs-key-hint)
+(declare-function keymap-popup-attach "keymap-popup" (keymap bindings &rest opts))
 (declare-function romacs-mode-menu-register "romacs-mode-menu" (mode target))
 
 (declare-function romacs--term-create "terminal.rs" (shell directory &optional columns rows))
@@ -105,11 +105,12 @@ changing this outside Customize.")
   :doc "Keys that take precedence over terminal input and survive keymap updates."
   "C-c C-c" #'romacs-term-interrupt "C-c C-k" #'romacs-term-interrupt
   "C-c C-j" #'romacs-term-leave "C-q" #'romacs-term-send-next-key)
-(keymap-popup-annotate romacs-term-mode-map
-  :description "Terminal" :exit-key "C-g"
-  :group "Program" romacs-term-interrupt "Interrupt" romacs-term-send-next-key "Send next key"
-  :group "Buffer" romacs-term-leave "Toggle input mode")
 (with-eval-after-load 'romacs-mode-menu
+  (keymap-popup-attach romacs-term-mode-map
+                       '(:group "Program" romacs-term-interrupt "Interrupt"
+                                romacs-term-send-next-key "Send next key"
+                         :group "Buffer" romacs-term-leave "Toggle input mode")
+                       :description "Terminal" :exit-key "C-g")
   (romacs-mode-menu-register 'romacs-term-mode 'romacs-term-mode-map))
 
 (defvar romacs-term-yank-map

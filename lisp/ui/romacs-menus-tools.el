@@ -41,42 +41,49 @@
 
 (keymap-popup-annotate romacs-menus-dired-map
   :description "Dired"
-  :group "Navigate & open"
+  :exit-key "C-g"
+  :group "Navigate & Open"
   dired-find-file "Open file"
   dired-find-file-other-window "Open other window"
   dired-up-directory "Open parent directory"
   dired-goto-file "Jump to file"
-  :group "Mark & flag"
+  :group "Mark & Flag"
   dired-mark "Mark file"
   dired-unmark "Unmark file"
   dired-mark-files-regexp "Mark matching files"
   dired-flag-file-deletion "Flag for deletion"
-  :group "File operations"
+  :group "File Operations"
   dired-do-copy "Copy marked files"
   dired-do-rename "Rename marked files"
   dired-do-flagged-delete "Delete flagged files"
   dired-create-directory "Create directory"
-  :group "View & sort"
+  :row
+  :group "View & Sort"
   dired-hide-details-mode "Toggle file details"
   dired-sort-toggle-or-edit "Change sort order"
   revert-buffer "Refresh listing"
   :group "Subdirs & WDired"
   dired-maybe-insert-subdir "Insert subdirectory"
   dired-hide-subdir "Toggle subdirectory"
-  dired-toggle-read-only "Edit file names")
+  dired-toggle-read-only "Edit file names"
+  :group "Shell & Diff"
+  dired-do-shell-command "Run shell command"
+  dired-do-async-shell-command "Run async command"
+  dired-diff "Diff file")
 
 (keymap-popup-annotate ibuffer-mode-map
   :description "Ibuffer"
-  :group "Mark & filter"
+  :exit-key "C-g"
+  :group "Mark & Filter"
   ibuffer-mark-forward "Mark buffer"
   ibuffer-unmark-forward "Unmark buffer"
   ibuffer-filter-by-mode "Filter by mode"
   ibuffer-pop-filter "Remove last filter"
-  :group "Buffer actions"
+  :group "Buffer Actions"
   ibuffer-do-save "Save marked buffers"
   ibuffer-do-delete "Kill marked buffers"
   ibuffer-do-revert "Revert marked buffers"
-  :group "Sort & group"
+  :group "Sort & Group"
   ibuffer-do-sort-by-alphabetic "Sort by name"
   ibuffer-do-sort-by-recency "Sort by recency"
   ibuffer-jump-to-filter-group "Jump to group"
@@ -90,17 +97,18 @@
 
 (keymap-popup-annotate diff-mode-map
   :description "Diff"
-  :group "Hunks & files"
+  :exit-key "C-g"
+  :group "Hunks & Files"
   diff-hunk-next "Next hunk"
   diff-hunk-prev "Previous hunk"
   diff-file-next "Next file"
   diff-file-prev "Previous file"
-  :group "Apply & revert"
+  :group "Apply & Revert"
   diff-test-hunk "Test hunk"
   diff-apply-hunk "Apply hunk"
   diff-revert-and-kill-hunk "Revert and remove hunk"
   diff-apply-buffer "Apply all hunks"
-  :group "Edit & refine"
+  :group "Edit & Refine"
   diff-split-hunk "Split hunk"
   diff-refine-hunk "Highlight finer changes"
   diff-ignore-whitespace-hunk "Ignore whitespace changes"
@@ -113,15 +121,16 @@
 
 (keymap-popup-annotate compilation-mode-map
   :description "Compilation"
-  :group "Errors & jump"
+  :exit-key "C-g"
+  :group "Errors & Jump"
   compilation-next-error "Next diagnostic"
   compilation-previous-error "Previous diagnostic"
   compile-goto-error "Jump to source"
   compilation-display-error "Preview source"
-  :group "Recompile & stop"
+  :group "Recompile & Stop"
   recompile ("Run compilation again" :c-u "Edit compile command")
   kill-compilation "Stop compilation"
-  :group "Filter & view"
+  :group "Filter & View"
   next-error-follow-minor-mode "Toggle source following"
   compilation-next-file "Next diagnostic file"
   compilation-previous-file "Previous diagnostic file"
@@ -131,12 +140,13 @@
 
 (keymap-popup-annotate grep-mode-map
   :description "Grep"
-  :group "Matches & jump"
+  :exit-key "C-g"
+  :group "Matches & Jump"
   compilation-next-error "Next match"
   compilation-previous-error "Previous match"
   compile-goto-error "Jump to match"
   compilation-display-error "Preview match"
-  :group "Search & rerun"
+  :group "Search & Rerun"
   recompile ("Run search again" :c-u "Edit search command")
   kill-compilation "Stop search"
   :group "View"
@@ -149,12 +159,13 @@
 
 (keymap-popup-annotate occur-mode-map
   :description "Occur"
-  :group "Matches & jump"
+  :exit-key "C-g"
+  :group "Matches & Jump"
   occur-next "Next match"
   occur-prev "Previous match"
   occur-mode-goto-occurrence "Jump to match"
   occur-mode-goto-occurrence-other-window "Jump in other window"
-  :group "Edit & rerun"
+  :group "Edit & Rerun"
   occur-edit-mode "Edit matching lines"
   revert-buffer "Refresh matches")
 (defvaralias 'romacs-menus-occur-map 'occur-mode-map
@@ -162,12 +173,13 @@
 
 (keymap-popup-annotate help-mode-map
   :description "Help"
-  :group "Navigate & history"
+  :exit-key "C-g"
+  :group "Navigate & History"
   help-goto-next-page "Next help page"
   help-goto-previous-page "Previous help page"
   help-go-back "Go back"
   help-go-forward "Go forward"
-  :group "Source & links"
+  :group "Source & Links"
   help-view-source "View source"
   help-follow-symbol "Describe symbol"
   help-goto-info "Open Info manual"
@@ -181,7 +193,8 @@
 
 (keymap-popup-annotate Info-mode-map
   :description "Info"
-  :group "Navigate & nodes"
+  :exit-key "C-g"
+  :group "Navigate & Nodes"
   Info-next "Next node"
   Info-prev "Previous node"
   Info-up "Parent node"
@@ -191,7 +204,7 @@
   Info-history-forward "Go forward"
   Info-history "Show node history"
   Info-toc "Show table of contents"
-  :group "Search & index"
+  :group "Search & Index"
   Info-search "Search manual"
   Info-index "Search index"
   Info-index-next "Next index match")
@@ -208,30 +221,30 @@
   "C-<down>" ("Next input" eshell-next-input)
   "M-r" ("Search input history" eshell-isearch-backward-regexp)
   "C-c C-l" ("List input history" eshell-list-history)
-  :group "Prompts & process"
+  :group "Prompts & Process"
   "C-c C-n" ("Next prompt" eshell-next-prompt)
   "C-c C-p" ("Previous prompt" eshell-previous-prompt)
   "C-c C-c" ("Interrupt process" eshell-interrupt-process)
   "C-c C-k" ("Kill process" eshell-kill-process)
-  :group "Output & clear"
+  :group "Output & Clear"
   "C-c C-r" ("Show last output" eshell-show-output)
   "C-c C-o" ("Delete last output" eshell-delete-output)
   "C-c C-t" ("Truncate buffer" eshell-truncate-buffer))
 
 (keymap-popup-annotate comint-mode-map
-  :description "Shell interaction"
+  :description "Shell Interaction"
   :exit-key "C-g"
   :group "History"
   comint-previous-input "Previous input"
   comint-next-input "Next input"
   comint-history-isearch-backward-regexp "Search input history"
   comint-dynamic-list-input-ring "List input history"
-  :group "Process signals"
+  :group "Process Signals"
   comint-interrupt-subjob "Interrupt process"
   comint-stop-subjob "Suspend process"
   comint-quit-subjob "Send quit signal"
   comint-send-eof "Send end of file"
-  :group "Output & prompts"
+  :group "Output & Prompts"
   comint-show-output "Show last output"
   comint-clear-buffer "Clear buffer"
   comint-next-prompt "Next prompt"
@@ -240,15 +253,15 @@
   "Curated menu on the Comint keymap.")
 
 (keymap-popup-annotate log-edit-mode-map
-  :description "Commit message"
+  :description "Commit Message"
   :exit-key "C-g"
-  :group "Commit & abort"
+  :group "Commit & Abort"
   log-edit-done "Finish commit"
   log-edit-kill-buffer "Abort commit"
-  :group "Files & diff"
+  :group "Files & Diff"
   log-edit-show-files "Show changed files"
   log-edit-show-diff "Show pending diff"
-  :group "History & help"
+  :group "History & Help"
   log-edit-previous-comment "Previous commit message"
   log-edit-next-comment "Next commit message"
   log-edit-comment-search-backward "Search commit messages"
@@ -257,18 +270,19 @@
   "Curated menu on the Log Edit keymap.")
 
 (keymap-popup-annotate vc-dir-mode-map
-  :description "Version control"
-  :group "Mark & state"
+  :description "Version Control"
+  :exit-key "C-g"
+  :group "Mark & State"
   vc-dir-mark "Mark file"
   vc-dir-unmark "Unmark file"
   vc-register "Register file"
   vc-revert "Revert file changes"
-  :group "Diff & log"
+  :group "Diff & Log"
   vc-diff "Show file diff"
   vc-root-diff "Show repository diff"
   vc-print-log "Show file history"
   vc-print-root-log "Show repository history"
-  :group "Commit & sync"
+  :group "Commit & Sync"
   vc-next-action "Commit or register"
   vc-pull "Pull from remote"
   vc-push "Push to remote"

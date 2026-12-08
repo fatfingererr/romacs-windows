@@ -57,20 +57,38 @@
          (romacs-mode-menu--sync-prefix-renderer))
   :group 'romacs-mode-menu)
 
-(defvar romacs-mode-menu-mode-map (make-sparse-keymap)
-  "Keymap active while `romacs-mode-menu-mode' is enabled.")
+(defvar romacs-mode-menu--saved-global nil
+  "Prior `global-map' binding replaced by `romacs-mode-menu-mode': (KEY . DEF).")
+
+(defun romacs-mode-menu--restore-global-key ()
+  "Restore the previous `global-map' binding for `romacs-mode-menu'."
+  (when romacs-mode-menu--saved-global
+    (pcase-let ((`(,key . ,prev) romacs-mode-menu--saved-global))
+      (when (eq (keymap-lookup global-map key) #'romacs-mode-menu)
+        (keymap-set global-map key prev)))
+    (setq romacs-mode-menu--saved-global nil)))
+
+(defun romacs-mode-menu--install-global-key ()
+  "Bind `romacs-mode-menu' in `global-map' when `romacs-mode-menu-mode' is on.
+Using `global-map' preserves modes that bind `C-c' as a direct command
+\(browser insert, terminal) or bind `C-c ?' locally (BibTeX)."
+  (romacs-mode-menu--restore-global-key)
+  (when (and (bound-and-true-p romacs-mode-menu-mode)
+             (stringp romacs-mode-menu-key)
+             (key-valid-p romacs-mode-menu-key))
+    (let ((prev (keymap-lookup global-map romacs-mode-menu-key)))
+      (unless (eq prev #'romacs-mode-menu)
+        (setq romacs-mode-menu--saved-global (cons romacs-mode-menu-key prev)))
+      (keymap-set global-map romacs-mode-menu-key #'romacs-mode-menu))))
 
 (defun romacs-mode-menu--set-key (option value)
-  "Bind `romacs-mode-menu' to VALUE in `romacs-mode-menu-mode-map' for OPTION."
-  (when (and (boundp option) (stringp (symbol-value option))
-             (key-valid-p (symbol-value option)))
-    (keymap-unset romacs-mode-menu-mode-map (symbol-value option) t))
+  "Set OPTION to VALUE and update the global binding when active."
+  (romacs-mode-menu--restore-global-key)
   (set-default option value)
-  (when (and (stringp value) (key-valid-p value))
-    (keymap-set romacs-mode-menu-mode-map value #'romacs-mode-menu)))
+  (romacs-mode-menu--install-global-key))
 
 (defcustom romacs-mode-menu-key "C-c ?"
-  "Key sequence bound to `romacs-mode-menu' while `romacs-mode-menu-mode' is on."
+  "Key sequence bound globally to `romacs-mode-menu' while the mode is on."
   :type 'key
   :set #'romacs-mode-menu--set-key
   :group 'romacs-mode-menu)
@@ -208,7 +226,7 @@ Returns records (KEY-STR LABEL PREFIX-P BUCKET BINDING)."
            (let* ((vec (if prefix (vconcat prefix (vector event)) (vector event)))
                   (key-str (key-description vec)))
              (unless (or (gethash key-str seen)
-                         (equal key-str romacs-mode-menu-key))
+                         (eq eff #'romacs-mode-menu))
                (puthash key-str t seen)
                (cond
                 ((and (null prefix) (memq event (list ?\C-c meta-prefix-char)) (keymapp eff))
@@ -244,13 +262,9 @@ Returns records (KEY-STR LABEL PREFIX-P BUCKET BINDING)."
                               (list (nth 0 e) (list (nth 1 e) (nth 4 e)))))
                           items))))))
 
-(defun romacs-mode-menu--fallback-exit-key (map)
-  "Choose exit key for auto-generated menu over MAP without hiding `q'."
-  (let ((q-cmd (and map (keymap-lookup map "q"))))
-    (if (and q-cmd (not (memq q-cmd '(quit-window bury-buffer kill-this-buffer
-                                      self-insert-command undefined ignore))))
-        "C-g"
-      "q")))
+(defun romacs-mode-menu--fallback-exit-key (_map)
+  "Return the universal dismiss key (`C-g') for fallback menus."
+  "C-g")
 
 (defun romacs-mode-menu--fallback-keymap ()
   "Build a grouped `keymap-popup' keymap from the current buffer's local map."
@@ -394,11 +408,12 @@ is enabled."
             (puthash k t seen)))))))
 
 (defun romacs-mode-menu--render-entry-line (key label prefix-p key-width)
-  "Format one prefix menu line with KEY, LABEL, PREFIX-P, and KEY-WIDTH."
-  (let* ((pad (make-string (+ 2 (max 0 (- key-width (string-width key)))) ?\s))
-         (key-str (concat (propertize key 'face 'keymap-popup-key)
-                          (propertize pad 'romacs-grid-align
-                                      (+ 2 (string-width key) (length pad)))))
+  "Format one prefix menu line with right-aligned KEY, LABEL, PREFIX-P, KEY-WIDTH."
+  (let* ((shown (keymap-popup--display-key key))
+         (kw (max key-width (string-width shown)))
+         (lead (make-string (- kw (string-width shown)) ?\s))
+         (key-str (concat lead (propertize shown 'face 'keymap-popup-key)
+                          (propertize "  " 'romacs-grid-align (+ 4 kw))))
          (text (if prefix-p
                    (propertize (concat label " ›") 'face 'keymap-popup-submenu)
                  (propertize label 'face 'romacs-popup-description))))
@@ -407,7 +422,9 @@ is enabled."
 (defun romacs-mode-menu--render-winner-block (title winners)
   "Render WINNERS from `romacs-popup--card-entries' as a titled block."
   (when winners
-    (let* ((kw (seq-reduce (lambda (w e) (max w (string-width (car e)))) winners 0))
+    (let* ((kw (seq-reduce (lambda (w e)
+                             (max w (string-width (keymap-popup--display-key (car e)))))
+                           winners 0))
            (header (propertize title 'face 'keymap-popup-group-header))
            (lines (mapcar
                    (lambda (e)
@@ -434,37 +451,50 @@ is enabled."
         (setq rest (nthcdr max-per-block rest) idx (1+ idx))))
     (nreverse blocks)))
 
-(defun romacs-mode-menu--entry-covered-p (winner map shown &optional strip-prefix)
-  "Return non-nil when WINNER is already covered by MAP's SHOWN keys."
-  (let* ((key (car winner))
-         (also (nth 6 winner))
-         (source (nth 3 winner))
-         (binding (nth 5 winner))
-         (full-key (if strip-prefix (concat strip-prefix " " key) key)))
-    (and (or (gethash key shown)
-             (seq-some (lambda (k) (gethash k shown)) also))
-         (or (not (eq source 'mode))
-             (eq (keymap-lookup map full-key) binding)))))
+(defun romacs-mode-menu--entry-matches-live-p (entry prefix)
+  "Return non-nil when curated ENTRY matches the live binding under PREFIX."
+  (when-let* ((key (plist-get entry :key))
+              (full (vconcat prefix (key-parse key)))
+              (live (key-binding full t)))
+    (if (eq (plist-get entry :type) 'keymap)
+        (keymapp live)
+      (eq (plist-get entry :command) live))))
+
+(defun romacs-mode-menu--filter-live-rows (rows prefix)
+  "Drop curated entries from ROWS shadowed by a different live binding."
+  (keymap-popup--dedupe-descriptions
+   (keymap-popup--map-groups
+    rows
+    (lambda (group)
+      (plist-put (copy-sequence group) :entries
+                 (seq-filter (lambda (e)
+                               (romacs-mode-menu--entry-matches-live-p e prefix))
+                             (plist-get group :entries)))))))
+
+(defun romacs-mode-menu--entry-covered-p (winner shown)
+  "Return non-nil when WINNER's key or merged alias is in SHOWN."
+  (or (gethash (car winner) shown)
+      (seq-some (lambda (k) (gethash k shown)) (nth 6 winner))))
 
 (defun romacs-mode-menu--prefix-winners (prefix)
   "Return live `romacs-popup--card-entries' for PREFIX without metadata rows."
   (seq-remove (lambda (e) (equal (car e) "<keymap-popup>"))
-              (romacs-popup--card-entries prefix)))
+              (romacs-popup--card-entries (romacs-mode-menu--normalize-prefix prefix))))
 
 (defun romacs-mode-menu--curated-layout (prefix map strip-prefix)
   "Build (TITLE PRIMARY-BLOCKS EXTRA-BLOCKS ROW-COUNTS) from curated MAP."
   (let* ((raw (keymap-popup--resolve-descriptions
                (keymap-popup--collect-descriptions map) map))
-         (rows (if strip-prefix
-                   (romacs-mode-menu--strip-prefix-rows raw strip-prefix)
-                 raw))
+         (winners (romacs-mode-menu--prefix-winners prefix))
+         (stripped (if strip-prefix
+                       (romacs-mode-menu--strip-prefix-rows raw strip-prefix)
+                     raw))
+         (rows (romacs-mode-menu--filter-live-rows stripped prefix))
          (rendered-rows (keymap-popup--rows-to-columns rows nil))
          (primary (apply #'append rendered-rows))
          (shown (romacs-mode-menu--rows-keys rows))
-         (winners (romacs-mode-menu--prefix-winners prefix))
          (unshown (seq-remove (lambda (e)
-                                (romacs-mode-menu--entry-covered-p
-                                 e map shown strip-prefix))
+                                (romacs-mode-menu--entry-covered-p e shown))
                               winners))
          (mode-extra (and (not strip-prefix)
                           (seq-filter (lambda (e) (eq (nth 3 e) 'mode)) unshown)))
@@ -499,34 +529,57 @@ is enabled."
     (when blocks
       (list nil blocks nil nil))))
 
+(defun romacs-mode-menu--prefix-can-page-p (prefix)
+  "Return non-nil when `help-char' is unbound under PREFIX so paging works."
+  (let ((vec (romacs-mode-menu--normalize-prefix prefix)))
+    (null (key-binding (vconcat vec (vector help-char)) t))))
+
 (defun romacs-mode-menu--prefix-pages (prefix rows cols)
   "Compute (TITLE . PAGES) for PREFIX inside ROWS by COLS, or nil."
-  (let* ((found (romacs-mode-menu--prefix-keymap prefix))
+  (let* ((vec (romacs-mode-menu--normalize-prefix prefix))
+         (found (romacs-mode-menu--prefix-keymap vec))
          (layout (or (and found
                           (romacs-mode-menu--curated-layout
-                           prefix (car found) (cdr found)))
-                     (romacs-mode-menu--auto-prefix-layout prefix))))
+                           vec (car found) (cdr found)))
+                     (romacs-mode-menu--auto-prefix-layout vec))))
     (when layout
       (pcase-let* ((`(,title ,primary ,extra ,row-counts) layout)
-                   (body-rows (max 1 (- rows 4)))
+                   (body-rows (max 1 (- rows 5)))
+                   (can-page (romacs-mode-menu--prefix-can-page-p vec))
                    (p1 (romacs-grid-pages primary body-rows cols row-counts))
-                   (p2 (and extra (romacs-grid-pages extra body-rows cols)))
-                   (pages (append p1 p2)))
-        (when pages (cons title pages))))))
+                   (p2 (and can-page extra (romacs-grid-pages extra body-rows cols)))
+                   (pages (if can-page (append p1 p2) (list (car p1)))))
+        (when (car pages) (cons title pages))))))
+
+(defun romacs-mode-menu--prefix-header (prefix title body-width)
+  "Format the prefix panel header with PREFIX, TITLE, and right-aligned `C-g'."
+  (let* ((left (concat (propertize (key-description prefix) 'face 'keymap-popup-key)
+                       (if (and title (not (string-empty-p title)))
+                           (concat "  " (propertize title 'face 'keymap-popup-title))
+                         "")))
+         (hint (concat (propertize "C-g" 'face 'keymap-popup-key)
+                       "  " (propertize "Dismiss" 'face 'romacs-popup-also)))
+         (width (max body-width (+ (string-width left) 3 (string-width hint))))
+         (gap (propertize (make-string (max 2 (- width (string-width left) (string-width hint))) ?\s)
+                          'display `(space :align-to (- right ,(1+ (string-width hint))))))
+         (rule (if (display-graphic-p)
+                   (concat "\n" (propertize " " 'display '(space :align-to right :rule hairline)
+                                            'face 'romacs-popup-dim))
+                 "")))
+    (concat left gap hint rule)))
 
 (defun romacs-mode-menu--format-prefix-page (prefix title pages index)
   "Format page INDEX of PAGES for PREFIX and optional TITLE."
   (let* ((count (length pages))
          (page (nth index pages))
-         (header (concat (propertize (key-description prefix) 'face 'keymap-popup-key)
-                         (if (and title (not (string-empty-p title)))
-                             (concat "  " (propertize title 'face 'keymap-popup-title))
-                           "")))
-         (footer (when (> count 1)
-                   (concat (propertize (format "  %d/%d · " (1+ index) count) 'face 'romacs-popup-dim)
+         (body-width (apply #'max 20 (mapcar #'string-width page)))
+         (header (romacs-mode-menu--prefix-header prefix title body-width))
+         (can-page (and (> count 1) (romacs-mode-menu--prefix-can-page-p prefix)))
+         (footer (when can-page
+                   (concat (propertize (format "  %d/%d · " (1+ index) count) 'face 'romacs-popup-also)
                            (propertize (key-description (vector help-char)) 'face 'keymap-popup-key)
-                           (propertize (if (< (1+ index) count) " next" " first")
-                                       'face 'romacs-popup-dim)))))
+                           (propertize (if (< (1+ index) count) " more bindings" " curated")
+                                       'face 'romacs-popup-also)))))
     (concat header "\n\n" (string-join page "\n")
             (if footer (concat "\n\n" footer) ""))))
 
@@ -548,12 +601,29 @@ is enabled."
 
 ;;; Global minor mode
 
+(declare-function org-at-table-p "org" (&optional table-type))
+(declare-function org-table-field-info "org-table" (arg))
+(defvar org-mode-map)
+
+(defun romacs-mode-menu--org-help-filter (cmd)
+  "Use `romacs-mode-menu' outside Org tables, keeping CMD inside tables."
+  (if (and (bound-and-true-p romacs-mode-menu-mode)
+           (not (org-at-table-p)))
+      #'romacs-mode-menu
+    cmd))
+
+(with-eval-after-load 'org
+  (when (eq (keymap-lookup org-mode-map "C-c ?") #'org-table-field-info)
+    (keymap-set org-mode-map "C-c ?"
+                '(menu-item "" org-table-field-info
+                            :filter romacs-mode-menu--org-help-filter))))
+
 ;;;###autoload
 (define-minor-mode romacs-mode-menu-mode
   "Bind `romacs-mode-menu' globally and replace which-key pasta with grouped menus."
   :global t
-  :keymap romacs-mode-menu-mode-map
   :group 'romacs-mode-menu
+  (romacs-mode-menu--install-global-key)
   (romacs-mode-menu--sync-prefix-renderer))
 
 ;;; Built-in lazy registrations (loaded on first use)

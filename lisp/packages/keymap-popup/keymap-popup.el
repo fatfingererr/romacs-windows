@@ -1192,11 +1192,16 @@ the label's text properties are kept."
     (and collapsed
          (romacs-grid-cut collapsed keymap-popup--max-description-width))))
 
+(defun keymap-popup--display-key (key)
+  "Compact display string for KEY (arrows and backtab shortened)."
+  (let ((s key))
+    (dolist (pair '(("<left>" . "←") ("<right>" . "→") ("<up>" . "↑")
+                    ("<down>" . "↓") ("<backtab>" . "S-TAB")) s)
+      (when (string-search (car pair) s)
+        (setq s (string-replace (car pair) (cdr pair) s))))))
+
 (defun keymap-popup--render-entry (entry &optional prefix-mode key-width)
-  "Render ENTRY into a formatted line, or nil if :if hides it.
-When PREFIX-MODE is non-nil, entries with :c-u are highlighted and
-their :c-u description is shown; other entries are dimmed.
-KEY-WIDTH pads the key column for alignment."
+  "Render ENTRY into a formatted line, or nil if :if hides it."
   (and-let* ((drawn (keymap-popup--drawn-label
                       entry (lambda ()
                               (and (keymap-popup--if-allows-p entry)
@@ -1204,75 +1209,59 @@ KEY-WIDTH pads the key column for alignment."
                                                      (plist-get entry :description))))
                                      (list desc))))))
              (raw-desc (car drawn)))
-         (let* ((inapt (keymap-popup--inapt-active-p entry))
-              (type (plist-get entry :type))
-              (desc (if (eq type 'keymap)
-                        (let ((desc (concat raw-desc " ›")))
-                          (add-face-text-property 0 (length desc) 'keymap-popup-submenu t desc)
-                          desc)
-                      raw-desc))
-              (c-u-desc (plist-get entry :c-u))
-              (raw-key (plist-get entry :key))
-              (mouse-props (unless inapt
-                             (list 'keymap-popup--entry entry
-                                   'mouse-face 'highlight)))
-              (click-key (apply #'propertize raw-key mouse-props))
-              ;; The key, then the padding to its label as one stretch
-              ;; (`romacs-grid-align'), so a key painted wider than its
-              ;; width cannot move the label.
-              (pad (make-string (+ 2 (max 0 (- (or key-width 0) (string-width raw-key)))) ?\s))
-              (key-str (concat (propertize click-key 'face 'keymap-popup-key)
-                               (propertize pad 'romacs-grid-align
-                                           (+ 2 (string-width raw-key) (length pad)))))
-              (value-str (cond ((not (eq type 'switch)) "")
-                               ((symbol-value (plist-get entry :variable))
-                                (propertize " [on]" 'face 'keymap-popup-value))
-                               (t (propertize " [off]" 'face 'keymap-popup-inapt))))
-              (c-u-str (and c-u-desc
-                            (propertize (format " (%s)" c-u-desc)
-                                        'face (if prefix-mode 'warning 'shadow))))
-              (line (concat "  " key-str
-                            (apply #'propertize
-                                   (concat (propertize desc 'romacs-grid-align-offset (+ 2 (string-width key-str))) value-str (or c-u-str ""))
-                                   mouse-props))))
-           (keymap-popup--note-drawn entry raw-desc)
-	 (cond
-	  (inapt (propertize line 'face 'keymap-popup-inapt))
-	  ((and prefix-mode (not c-u-desc))
-           (propertize line 'face 'shadow))
-	  (t line)))))
+    (let* ((inapt (keymap-popup--inapt-active-p entry))
+           (type (plist-get entry :type))
+           (desc (if (eq type 'keymap)
+                     (let ((d (concat raw-desc " ›")))
+                       (add-face-text-property 0 (length d) 'keymap-popup-submenu t d) d)
+                   raw-desc))
+           (c-u-desc (plist-get entry :c-u))
+           (shown-key (keymap-popup--display-key (plist-get entry :key)))
+           (kw (max (or key-width 0) (string-width shown-key)))
+           (lead (make-string (- kw (string-width shown-key)) ?\s))
+           (mouse-props (unless inapt (list 'keymap-popup--entry entry 'mouse-face 'highlight)))
+           (click-key (apply #'propertize shown-key mouse-props))
+           (key-str (concat lead (propertize click-key 'face 'keymap-popup-key)
+                            (propertize "  " 'romacs-grid-align (+ 4 kw))))
+           (value-str (cond ((not (eq type 'switch)) "")
+                            ((symbol-value (plist-get entry :variable))
+                             (propertize " [on]" 'face 'keymap-popup-value))
+                            (t (propertize " [off]" 'face 'keymap-popup-inapt))))
+           (c-u-str (and c-u-desc (propertize (format " (%s)" c-u-desc)
+                                              'face (if prefix-mode 'warning 'shadow))))
+           (line (concat "  " key-str
+                         (apply #'propertize
+                                (concat (propertize desc 'romacs-grid-align-offset (+ 4 kw))
+                                        value-str (or c-u-str ""))
+                                mouse-props))))
+      (keymap-popup--note-drawn entry raw-desc)
+      (cond (inapt (propertize line 'face 'keymap-popup-inapt))
+            ((and prefix-mode (not c-u-desc)) (propertize line 'face 'shadow))
+            (t line)))))
 
 (defun keymap-popup--render-group-lines (group &optional prefix-mode)
-  "Render GROUP into a list of lines (strings).
-When PREFIX-MODE is non-nil, pass it to entry rendering.
-Returns nil if the group is hidden by :if or has no visible entries.
-When the group has :inapt-if that returns non-nil, all entries are
-rendered with the inapt face."
+  "Render GROUP into a list of lines (strings), or nil if hidden/empty."
   (and-let* ((drawn (keymap-popup--drawn-label
                      group (lambda ()
                              (and (keymap-popup--if-allows-p group)
                                   (list (and-let* ((raw-name (plist-get group :name)))
                                           (keymap-popup--resolve-description raw-name))))))))
-       (let* ((group-inapt (keymap-popup--inapt-active-p group))
-              (entries (plist-get group :entries))
-              (key-width (cl-loop for entry in entries
-				  maximize (string-width (plist-get entry :key))))
-              (header (and-let* ((name (car drawn)))
-			(propertize name 'face (if group-inapt
-                                                   'keymap-popup-inapt
-						 'keymap-popup-group-header))))
-              (lines (cl-loop for entry in entries
-                              when (keymap-popup--render-entry
-				    entry prefix-mode key-width)
-                              collect it)))
-	 (and lines
-              (let ((result (if header (cons header lines) lines)))
-                (if group-inapt
-		    (mapcar (lambda (line)
-                              (propertize line 'face 'keymap-popup-inapt
-                                          'keymap-popup--entry nil 'mouse-face nil))
-			    result)
-                  result))))))
+    (let* ((group-inapt (keymap-popup--inapt-active-p group))
+           (entries (plist-get group :entries))
+           (key-width (cl-loop for entry in entries
+                               maximize (string-width (keymap-popup--display-key (plist-get entry :key)))))
+           (header (and-let* ((name (car drawn)))
+                     (propertize name 'face (if group-inapt 'keymap-popup-inapt 'keymap-popup-group-header))))
+           (lines (cl-loop for entry in entries
+                           when (keymap-popup--render-entry entry prefix-mode key-width)
+                           collect it)))
+      (and lines
+           (let ((result (if header (cons header lines) lines)))
+             (if group-inapt
+                 (mapcar (lambda (line)
+                           (propertize line 'face 'keymap-popup-inapt 'keymap-popup--entry nil 'mouse-face nil))
+                         result)
+               result))))))
 
 ;; Layout is romacs-grid.el's: blocks of lines in columns and pages that
 ;; fit the room, the author's rows kept while they fit.

@@ -51,7 +51,7 @@
     (keymap-set m1 "q" #'fill-paragraph)
     (keymap-set m2 "q" #'quit-window)
     (should (equal (romacs-mode-menu--fallback-exit-key m1) "C-g"))
-    (should (equal (romacs-mode-menu--fallback-exit-key m2) "q"))))
+    (should (equal (romacs-mode-menu--fallback-exit-key m2) "C-g"))))
 
 (ert-deftest romacs-mode-menu-curated-prefix-renders-grouped-pages ()
   (let ((romacs-mode-menu--prefixes (make-hash-table :test 'equal))
@@ -104,14 +104,53 @@
         (should-not (string-search "Cycle" text))))))
 
 (ert-deftest romacs-mode-menu-mode-binds-custom-key ()
-  (let ((orig romacs-mode-menu-key))
+  (let ((orig romacs-mode-menu-key)
+        (was-on romacs-mode-menu-mode))
     (unwind-protect
         (progn
-          (should (eq (keymap-lookup romacs-mode-menu-mode-map "C-c ?") #'romacs-mode-menu))
+          (romacs-mode-menu-mode 1)
+          (should (eq (keymap-lookup global-map "C-c ?") #'romacs-mode-menu))
           (setopt romacs-mode-menu-key "C-c C-m")
-          (should (null (keymap-lookup romacs-mode-menu-mode-map "C-c ?")))
-          (should (eq (keymap-lookup romacs-mode-menu-mode-map "C-c C-m") #'romacs-mode-menu)))
-      (setopt romacs-mode-menu-key orig))))
+          (should-not (eq (keymap-lookup global-map "C-c ?") #'romacs-mode-menu))
+          (should (eq (keymap-lookup global-map "C-c C-m") #'romacs-mode-menu)))
+      (setopt romacs-mode-menu-key orig)
+      (romacs-mode-menu-mode (if was-on 1 -1)))))
+
+(ert-deftest romacs-mode-menu-preserves-occupied-prefix-and-local-binding ()
+  (let ((was-on romacs-mode-menu-mode))
+    (unwind-protect
+        (progn
+          (romacs-mode-menu-mode 1)
+          (with-temp-buffer
+            (let ((map (make-sparse-keymap)))
+              (define-key map [?\C-c] #'forward-char)
+              (use-local-map map)
+              (should (eq (key-binding [?\C-c]) #'forward-char))))
+          (with-temp-buffer
+            (let ((map (make-sparse-keymap)))
+              (keymap-set map "C-c ?" #'describe-mode)
+              (use-local-map map)
+              (should (eq (key-binding (kbd "C-c ?")) #'describe-mode)))))
+      (romacs-mode-menu-mode (if was-on 1 -1)))))
+
+(ert-deftest romacs-mode-menu-curated-prefix-drops-shadowed-entry ()
+  (with-temp-buffer
+    (let ((local (make-sparse-keymap)))
+      (keymap-set local "C-x k" #'bury-buffer)
+      (use-local-map local)
+      (let* ((res (romacs-mode-menu--prefix-pages (kbd "C-x") 24 100))
+             (page1 (string-join (cadr res) "\n")))
+        (should (string-search "Bury buffer" page1))
+        (should-not (string-search "Kill buffer" page1))))))
+
+(ert-deftest romacs-mode-menu-help-prefix-omits-broken-paging-footer ()
+  (let* ((res (romacs-mode-menu--prefix-pages (kbd "C-h") 24 100))
+         (pages (cdr res))
+         (text (romacs-mode-menu--format-prefix-page (kbd "C-h") (car res) pages 0)))
+    (should (= (length pages) 1))
+    (should-not (string-search "C-h more" text))
+    (should-not (string-search "C-h next" text))
+    (should (string-search "Dismiss" text))))
 
 (ert-deftest romacs-mode-menu-omits-keymap-popup-metadata-row ()
   (let* ((res (romacs-mode-menu--prefix-pages (kbd "C-x") 24 100))

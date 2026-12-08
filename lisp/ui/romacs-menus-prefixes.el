@@ -43,14 +43,15 @@
   split-window-right "Split right"
   balance-windows "Balance windows"
   :row
-  :group "Submenus"
+  :group "Code & Frames"
   "p" ("Project" :keymap project-prefix-map)
   "v" ("VC" :keymap vc-prefix-map)
-  "r" ("Registers" :keymap ctl-x-r-map)
-  "W" ("Windows" :keymap window-prefix-map)
-  "t" ("Tabs" :keymap tab-prefix-map)
   "4" ("Other window" :keymap ctl-x-4-map)
   "5" ("Frames" :keymap ctl-x-5-map)
+  :group "Layout & Scope"
+  "W" ("Window layout" :keymap window-prefix-map)
+  "t" ("Tabs" :keymap tab-prefix-map)
+  "r" ("Registers" :keymap ctl-x-r-map)
   "n" ("Narrow" :keymap narrow-map)
   "x" ("Buffer" :keymap ctl-x-x-map)
   :group "Edit & Macros"

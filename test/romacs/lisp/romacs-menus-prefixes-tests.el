@@ -7,7 +7,8 @@
 (defconst romacs-menus-prefixes-tests--cases
   '(("C-x" "Workspace"
      ("Files" "Find file") ("Buffers" "Switch buffer")
-     ("Windows" "Split below") ("Submenus" "Project ›")
+     ("Windows" "Split below") ("Code & Frames" "Project ›")
+     ("Layout & Scope" "Window layout ›")
      ("Edit & Macros" "Start macro"))
     ("C-h" "Help"
      ("Describe" "Describe key") ("Docs & Info" "Emacs manual")

@@ -67,6 +67,11 @@
   org-insert-link "Insert link"
   org-open-at-point "Open link"
   org-attach "Manage attachments"
+  :row
+  :group "Navigate & Headings"
+  org-next-visible-heading "Next heading"
+  org-previous-visible-heading "Previous heading"
+  outline-up-heading "Parent heading"
   :group "Blocks & Tables"
   org-edit-special "Edit block"
   org-ctrl-c-ctrl-c "Run or refresh"

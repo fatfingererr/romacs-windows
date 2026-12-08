@@ -47,8 +47,7 @@
                 (funcall mode))))
           (let* ((target (romacs-mode-menu--registered-major))
                  (map (romacs-mode-menu--target-keymap target))
-                 (exit-key (if (memq mode '(eshell-mode comint-mode log-edit-mode))
-                               "C-g" "q")))
+                 (exit-key "C-g"))
             (should (eq major-mode mode))
             (should (equal target (cons 'romacs-menus-tools symbol)))
             (should (keymapp map))
@@ -66,32 +65,32 @@
      (ert-info ((format "Mode: %S" (car spec)))
        (apply #'romacs-menus-tools-tests--check-mode spec)))
    '((dired-mode romacs-menus-dired-map dired-mode-map
-      (("Navigate & open" . 4) ("Mark & flag" . 4) ("File operations" . 4)
-       ("View & sort" . 3) ("Subdirs & WDired" . 3)))
+      (("Navigate & Open" . 4) ("Mark & Flag" . 4) ("File Operations" . 4)
+       ("View & Sort" . 3) ("Subdirs & WDired" . 3) ("Shell & Diff" . 3)))
      (ibuffer-mode romacs-menus-ibuffer-map ibuffer-mode-map
-      (("Mark & filter" . 4) ("Buffer actions" . 3) ("Sort & group" . 3)
+      (("Mark & Filter" . 4) ("Buffer Actions" . 3) ("Sort & Group" . 3)
        ("Navigate" . 4)))
      (diff-mode romacs-menus-diff-map diff-mode-map
-      (("Hunks & files" . 4) ("Apply & revert" . 4) ("Edit & refine" . 3)
+      (("Hunks & Files" . 4) ("Apply & Revert" . 4) ("Edit & Refine" . 3)
        ("View" . 3)))
      (compilation-mode romacs-menus-compilation-map compilation-mode-map
-      (("Errors & jump" . 4) ("Recompile & stop" . 2) ("Filter & view" . 4)))
+      (("Errors & Jump" . 4) ("Recompile & Stop" . 2) ("Filter & View" . 4)))
      (grep-mode romacs-menus-grep-map grep-mode-map
-      (("Matches & jump" . 4) ("Search & rerun" . 2) ("View" . 4)))
+      (("Matches & Jump" . 4) ("Search & Rerun" . 2) ("View" . 4)))
      (occur-mode romacs-menus-occur-map occur-mode-map
-      (("Matches & jump" . 4) ("Edit & rerun" . 2)))
+      (("Matches & Jump" . 4) ("Edit & Rerun" . 2)))
      (help-mode romacs-menus-help-mode-map help-mode-map
-      (("Navigate & history" . 4) ("Source & links" . 4) ("View" . 3)))
+      (("Navigate & History" . 4) ("Source & Links" . 4) ("View" . 3)))
      (Info-mode romacs-menus-info-map Info-mode-map
-      (("Navigate & nodes" . 4) ("History & TOC" . 4) ("Search & index" . 3)))
+      (("Navigate & Nodes" . 4) ("History & TOC" . 4) ("Search & Index" . 3)))
      (eshell-mode romacs-menus-eshell-map romacs-menus-eshell-map
-      (("History" . 4) ("Prompts & process" . 4) ("Output & clear" . 3)))
+      (("History" . 4) ("Prompts & Process" . 4) ("Output & Clear" . 3)))
      (comint-mode romacs-menus-comint-map comint-mode-map
-      (("History" . 4) ("Process signals" . 4) ("Output & prompts" . 4)))
+      (("History" . 4) ("Process Signals" . 4) ("Output & Prompts" . 4)))
      (log-edit-mode romacs-menus-log-edit-map log-edit-mode-map
-      (("Commit & abort" . 2) ("Files & diff" . 2) ("History & help" . 4)))
+      (("Commit & Abort" . 2) ("Files & Diff" . 2) ("History & Help" . 4)))
      (vc-dir-mode romacs-menus-vc-dir-map vc-dir-mode-map
-      (("Mark & state" . 4) ("Diff & log" . 4) ("Commit & sync" . 3)
+      (("Mark & State" . 4) ("Diff & Log" . 4) ("Commit & Sync" . 3)
        ("View" . 4))))))
 
 (ert-deftest romacs-menus-tools-shell-inherits-comint-menu ()

@@ -19,8 +19,7 @@
   (let (opened)
     (cl-letf (((symbol-function 'keymap-popup)
                (lambda (map) (setq opened map))))
-      (call-interactively
-       (keymap-lookup romacs-mode-menu-mode-map "C-c ?")))
+      (romacs-mode-menu))
     (should (keymapp opened))
     opened))
 
