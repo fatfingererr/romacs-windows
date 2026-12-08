@@ -5,10 +5,15 @@
 //!
 //! A child frame is drawn whole and in place from the frame it arrives on,
 //! easing in from transparent and a few pixels below where motion is
-//! allowed (`reveal`), and is gone on the frame after its removal; a
-//! layer's glow too shows whole on its first frame.
+//! allowed (`reveal`).  Removed, it is gone at once for input and focus;
+//! where motion is allowed its last picture fades out briefly as a ghost
+//! (`exit`), else it is gone on the frame after.  A layer's glow too shows
+//! whole on its first frame.
 
+mod exit;
 mod reveal;
+
+pub(crate) use exit::ChildDraw;
 
 use std::collections::HashMap;
 
@@ -35,6 +40,52 @@ pub(crate) struct ChildFrameEntry {
     pub ingest_seq: u64,
     /// How far its first appearance has eased in.
     pub reveal: reveal::Reveal,
+    /// What the render pass last drew of it; None when its last pass did
+    /// not.  Its ghost is that, and a frame shown again eases in from its
+    /// ghost's.
+    pub last_drawn: Option<DrawnSnapshot>,
+}
+
+/// What a render pass drew of a child frame: its picture, where, and how.
+pub(crate) struct DrawnSnapshot {
+    /// The picture drawn where it is not its entry's frame: its animations
+    /// painted over a copy (`TextAnimations::painted_child`), or a payload
+    /// replaced since.
+    pub frame: Option<FrameGlyphBuffer>,
+    /// Its place in the root (`ChildFrameEntry::abs_x`, `abs_y`).
+    pub position: (f32, f32),
+    pub clip: PresentedClip,
+    /// Its opacity: its own times its reveal's or fade's.
+    pub alpha: f32,
+    /// How far below its place it was drawn.
+    pub offset_y: f32,
+}
+
+impl ChildFrameEntry {
+    /// It as last drawn, its picture its frame, at the place and clip it
+    /// was drawn at; None when its last pass did not draw it.
+    fn into_drawn(mut self) -> Option<Self> {
+        let drawn = self.last_drawn.as_mut()?;
+        if let Some(frame) = drawn.frame.take() {
+            self.frame = frame;
+        }
+        (self.abs_x, self.abs_y) = drawn.position;
+        self.clip_in_root = drawn.clip;
+        Some(self)
+    }
+
+    /// What was last drawn of it, its picture in it.
+    fn into_snapshot(self) -> Option<DrawnSnapshot> {
+        let mut drawn = self.last_drawn?;
+        drawn.frame = Some(drawn.frame.unwrap_or(self.frame));
+        Some(drawn)
+    }
+
+    /// What drawing it at LOOK, PAINTED the picture drawn when not its
+    /// frame, leaves.
+    fn snapshot(&self, (alpha, offset_y): reveal::Look, painted: Option<FrameGlyphBuffer>) -> DrawnSnapshot {
+        DrawnSnapshot { frame: painted, position: (self.abs_x, self.abs_y), clip: self.clip_in_root, alpha, offset_y }
+    }
 }
 
 /// Manages all child frames for the render thread.
@@ -45,8 +96,13 @@ pub(crate) struct ChildFrameManager {
     /// Monotonic counter incremented once per render-loop wake
     frame_counter: u64,
     root: Option<PresentedFramePlacement>,
-    /// Whether a frame appearing anew reveals (`reveal`).
+    /// Whether a frame appearing anew reveals (`reveal`) and one removed
+    /// fades out (`exit`).
     motion: bool,
+    /// Ghosts of removed frames fading out, by frame ID: drawn only.
+    exiting: HashMap<u64, exit::ExitingChildFrame>,
+    /// Ghosts left so far, numbering each in the order it was left.
+    exits: u64,
 }
 
 impl ChildFrameManager {
@@ -57,6 +113,8 @@ impl ChildFrameManager {
             frame_counter: 0,
             root: None,
             motion: false,
+            exiting: HashMap::new(),
+            exits: 0,
         }
     }
 
@@ -101,24 +159,7 @@ impl ChildFrameManager {
             return false;
         }
 
-        let Ok(scene) = self.scene_with_replacement(&buf) else {
-            tracing::error!(
-                frame_id = frame_id.get(),
-                "rejecting incoherent child-frame ancestry update"
-            );
-            return false;
-        };
-        let Ok(placed) = scene.place(PlaceChildQuery::new(
-            buf.frame_placement.frame(),
-            buf.frame_placement.presentation(),
-        )) else {
-            tracing::error!(
-                frame_id = frame_id.get(),
-                "rejecting child frame with invalid derived placement"
-            );
-            return false;
-        };
-
+        let Some((scene, placed)) = self.placed(&buf) else { return false };
         let existed = self.frames.contains_key(&frame_id.get());
         tracing::debug!(
             frame_id = frame_id.get(),
@@ -132,32 +173,54 @@ impl ChildFrameManager {
             "child_frame_lifecycle: render_thread_child_buffer"
         );
 
-        let (applied_frame_alpha, reveal) = self.carried(frame_id.get());
-        self.frames.insert(
-            frame_id.get(),
-            ChildFrameEntry {
-                frame_id: frame_id.get(),
-                frame: buf,
-                applied_frame_alpha,
-                abs_x: placed.root_relative().x(),
-                abs_y: placed.root_relative().y(),
-                clip_in_root: placed.clip_in_root(),
-                z_path: placed.z_path().to_vec(),
-                last_updated: self.frame_counter,
-                ingest_seq: super::frame_state::next_scene_generation(),
-                reveal,
-            },
-        );
-
+        self.install(buf, &placed);
         self.apply_presented_scene(&scene);
         true
     }
 
-    /// Remove a child frame by ID.
+    /// The scene with BUF in it and BUF placed in it; None, logged, when
+    /// its ancestry or placement is incoherent.
+    fn placed(&self, buf: &FrameGlyphBuffer) -> Option<(PresentedFrameScene, romacs_display_protocol::PlacedFrame)> {
+        let frame_id = buf.frame_placement.frame().get();
+        let Ok(scene) = self.scene_with_replacement(buf) else {
+            tracing::error!(frame_id, "rejecting incoherent child-frame ancestry update");
+            return None;
+        };
+        let query = PlaceChildQuery::new(buf.frame_placement.frame(), buf.frame_placement.presentation());
+        let Ok(placed) = scene.place(query) else {
+            tracing::error!(frame_id, "rejecting child frame with invalid derived placement");
+            return None;
+        };
+        Some((scene, placed))
+    }
+
+    /// Put BUF in as its frame's entry, PLACED in the root, keeping what
+    /// its old entry or its ghost carries (`carried`).
+    fn install(&mut self, buf: FrameGlyphBuffer, placed: &romacs_display_protocol::PlacedFrame) {
+        let id = buf.frame_placement.frame().get();
+        let carried = self.carried(id);
+        let entry = ChildFrameEntry {
+            frame_id: id,
+            frame: buf,
+            applied_frame_alpha: carried.applied_frame_alpha,
+            abs_x: placed.root_relative().x(),
+            abs_y: placed.root_relative().y(),
+            clip_in_root: placed.clip_in_root(),
+            z_path: placed.z_path().to_vec(),
+            last_updated: self.frame_counter,
+            ingest_seq: super::frame_state::next_scene_generation(),
+            reveal: carried.reveal,
+            last_drawn: carried.last_drawn,
+        };
+        self.frames.insert(id, entry);
+    }
+
+    /// Remove a child frame by ID and its descendants, leaving their ghosts
+    /// to fade out (`exit`).
     pub fn remove_frame(&mut self, frame_id: u64) -> bool {
         if self.frames.contains_key(&frame_id) {
             let removed = self.subtree_frame_ids(frame_id);
-            self.frames.retain(|id, _| !removed.contains(id));
+            self.dismiss(&removed);
             self.rebuild_presented_scene();
             tracing::info!(
                 frame_id,

@@ -15,15 +15,10 @@ impl GuiFrameRenderState {
         let removed = self.compositor.child_frames.remove_frame(frame_id);
         tracing::info!(frame_id, removed, "child_frame_lifecycle: compositor_remove");
         if removed {
-            // The scene changed without an ingest: the retained-static
-            // texture still holds the departed frame's pixels, so bump the
-            // generation for the next eligible frame to rewrite it.
-            self.compositor.current_scene_generation =
-                crate::render_thread::frame_state::next_scene_generation();
+            self.note_child_scene_change();
             self.compositor
                 .pending_child_frame_removals_to_present
                 .push(frame_id);
-            self.compositor.dirty = true;
         }
         if self
             .cursor
@@ -36,6 +31,16 @@ impl GuiFrameRenderState {
             return true;
         }
         removed
+    }
+
+    /// The child frames shown changed without an ingest (a frame removed,
+    /// its ghost gone): the retained-static texture still holds the
+    /// departed pixels, so bump the generation for the next eligible frame
+    /// to rewrite it, and draw again.
+    pub(in crate::render_thread) fn note_child_scene_change(&mut self) {
+        self.compositor.current_scene_generation =
+            crate::render_thread::frame_state::next_scene_generation();
+        self.compositor.dirty = true;
     }
 
     pub(in crate::render_thread) fn displayed_presentations(&self) -> HashSet<u64> {
