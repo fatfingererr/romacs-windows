@@ -41,7 +41,7 @@ pub(crate) struct FaceTable {
     // CELL(Plain)
     pub(super) floor: std::cell::Cell<Option<(u64, u32)>>,
     /// The most distinct faces one window's text showed through it
-    /// (`Vm::note_shown`): it keeps room for twice that (`Vm::table_serves').
+    /// (`Vm::note_shown`): it keeps room for twice that (`Vm::table_serves`).
     // CELL(Plain)
     shown: std::cell::Cell<usize>,
 }
@@ -358,7 +358,7 @@ impl Vm {
             view: std::cell::RefCell::new(view),
             id,
             floor: Default::default(),
-            shown: Default::default(),
+            shown: std::cell::Cell::new(0),
         })
     }
     /// The handle of the face NAME in TABLE, realised the first time

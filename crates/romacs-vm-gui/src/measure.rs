@@ -1211,8 +1211,8 @@ mod tests {
     /// posn-at-point answer its place and glyph.
     /// The mini-window keeps room at a row's end for its continuation
     /// glyph as the host advances it: `ɛ' is one column by its Unicode
-    /// width but two in the pinned dual-width PlemolJP, so 59 columns take
-    /// two rows of 58.
+    /// width but two in the pinned dual-width Japanese fixture font, so 59
+    /// columns take two rows of 58.
     #[test]
     fn the_mini_window_reserves_its_continuation_glyphs_advance() {
         assert!(romacs_font::register_font_file(romacs_test_fonts::plemol_jp_console_nf_regular()));

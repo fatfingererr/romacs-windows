@@ -69,8 +69,11 @@ struct ViewFaces<'a> {
     /// The handles found so far, by the layers' hash (`layers_hash`), then
     /// the layers: a view over many distinct faces finds each in one step.
     // CELL(Plain)
-    seen: RefCell<rustc_hash::FxHashMap<u64, Vec<(Vec<Value>, FaceHandle)>>>,
+    seen: RefCell<Seen>,
 }
+
+/// Face handles by layers, bucketed by the layers' hash.
+type Seen = rustc_hash::FxHashMap<u64, Vec<(Vec<Value>, FaceHandle)>>;
 
 /// LAYERS' hash, by the values themselves (`ViewFaces::seen`'s key).
 fn layers_hash(layers: &[Value]) -> u64 {
