@@ -269,7 +269,7 @@ impl Vm {
             }
         };
         let shown = self.shown_from(window, &walk, question)?;
-        if asked.is_none() { self.note_shown(&shown); }
+        if asked.is_none() { self.note_shown(self.window(window)?.id, &shown); }
         self.keep_walk(window, walk)?;
         if keyed && self.display_check() { self.check_rows(window, height, asked, &shown)?; }
         Ok(shown)

@@ -40,10 +40,11 @@ pub(crate) struct FaceTable {
     /// The host row height of its default face (the row floor), once asked.
     // CELL(Plain)
     pub(super) floor: std::cell::Cell<Option<(u64, u32)>>,
-    /// The most distinct faces one window's text showed through it
-    /// (`Vm::note_shown`): it keeps room for twice that (`Vm::table_serves`).
+    /// The distinct faces each window showing it last showed through it,
+    /// by window id (`Vm::note_shown`): it keeps room for twice their sum
+    /// (`Vm::table_serves`), which falls as their text leaves view.
     // CELL(Plain)
-    shown: std::cell::Cell<usize>,
+    shown: std::cell::RefCell<std::collections::HashMap<u64, usize>>,
 }
 
 impl FaceTable {
@@ -55,6 +56,11 @@ impl FaceTable {
     }
     pub(crate) fn len(&self) -> usize {
         self.faces.borrow().len()
+    }
+    /// That WINDOW shows FACES of this table's faces, or None for none.
+    pub(super) fn showing(&self, window: u64, faces: Option<usize>) {
+        let mut shown = self.shown.borrow_mut();
+        match faces { Some(faces) => shown.insert(window, faces), None => shown.remove(&window) };
     }
     /// FACE's handle, made once for equal faces.
     pub(super) fn add(&self, face: Face) -> FaceHandle {
@@ -358,7 +364,7 @@ impl Vm {
             view: std::cell::RefCell::new(view),
             id,
             floor: Default::default(),
-            shown: std::cell::Cell::new(0),
+            shown: std::cell::RefCell::default(),
         })
     }
     /// The handle of the face NAME in TABLE, realised the first time
@@ -411,15 +417,17 @@ impl Vm {
     /// for the redisplay under way show in it (`shown_rows').
     fn table_serves(&self, table: &TableRef) -> bool {
         let faces = self.display_state.table(table);
-        faces.len() < FACE_TABLE_LIMIT.max(2 * faces.shown.get())
+        faces.len() < FACE_TABLE_LIMIT.max(2 * faces.shown.borrow().values().sum::<usize>())
             || self.display_state.walks.values().any(|walk| walk.shows_in(table))
     }
-    /// Note how many distinct faces of its table a window's whole text
-    /// SHOWN shows (`FaceTable::shown`).
-    pub(super) fn note_shown(&self, shown: &super::ShownText) {
+    /// Note how many distinct faces of its table WINDOW's whole text SHOWN
+    /// shows, and that it shows none of any other table's
+    /// (`FaceTable::shown`).
+    pub(super) fn note_shown(&self, window: u64, shown: &super::ShownText) {
         let faces: std::collections::HashSet<u32> = shown.text.face_runs.iter().map(|run| run.face.0).collect();
-        let table = self.display_state.table(&shown.table);
-        table.shown.set(table.shown.get().max(faces.len()));
+        for (own, table) in &self.display_state.tables {
+            table.showing(window, (own.id() == shown.table.id()).then_some(faces.len()));
+        }
     }
     /// The faces shown so far, with no remapping.
     pub(crate) fn display_faces(&mut self) -> Result<TableRef> {
@@ -685,18 +693,26 @@ mod table_tests {
     }
 
     /// A screen of more faces than the limit realizes them once, not at
-    /// each redisplay: the table it filled serves on until it holds twice
-    /// what a window showed through it, and past that it goes.
+    /// each redisplay: the table it filled serves on while a window shows
+    /// them, until it holds twice what shows; once that text leaves view,
+    /// the table goes.
     #[test]
-    fn a_full_table_serves_until_twice_what_a_window_showed() {
+    fn a_full_table_serves_while_a_window_shows_its_faces() {
         let mut vm = Vm::new();
         vm.set_gc_stress(0);
+        let dense = FACE_TABLE_LIMIT + 1;
         let table = vm.display_faces().unwrap();
-        fill(&vm, &table, FACE_TABLE_LIMIT + 1);
-        vm.face_table(&table).shown.set(FACE_TABLE_LIMIT + 1);
+        fill(&vm, &table, dense);
+        vm.face_table(&table).showing(1, Some(dense));
         assert_eq!(vm.display_faces().unwrap().id(), table.id(), "a screen's worth past the limit stays");
-        fill(&vm, &table, 2 * (FACE_TABLE_LIMIT + 1));
-        assert_ne!(vm.display_faces().unwrap().id(), table.id(), "twice a screen's worth goes");
+        fill(&vm, &table, 2 * dense);
+        let next = vm.display_faces().unwrap();
+        assert_ne!(next.id(), table.id(), "twice a screen's worth goes");
+        fill(&vm, &next, dense);
+        vm.face_table(&next).showing(1, Some(dense));
+        assert_eq!(vm.display_faces().unwrap().id(), next.id(), "the dense text still shows");
+        vm.face_table(&next).showing(1, Some(2));
+        assert_ne!(vm.display_faces().unwrap().id(), next.id(), "a plain text in its place lets it go");
     }
 
     /// A face change lets the cached tables go: one nothing holds goes at once;

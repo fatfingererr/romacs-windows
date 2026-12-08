@@ -298,6 +298,7 @@ impl DisplayState {
         self.segments.remove(&id);
         self.bases.remove(&id);
         self.check_told.remove(&id);
+        for (_, table) in &self.tables { table.showing(id, None); }
     }
     /// How window ID's last publication maps display bytes to buffer bytes.
     pub(super) fn segments(&self, id: u64) -> Option<&[mini_window::Segment]> {
