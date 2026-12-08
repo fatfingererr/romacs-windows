@@ -77,6 +77,8 @@
   :type '(repeat string)
   :group 'romacs-remote)
 
+;; tramp.el's autoload cookie registers the handler under a copy of this
+;; regexp (romacs-remote-tests.el checks that they agree).
 ;;;###autoload
 (defconst romacs-remote-file-name-regexp
   "\\`/\\(?:ssh\\|sshx\\|scp\\|scpx\\|rsync\\|tailscale\\|ts\\|docker\\|podman\\|mock\\):[^/]*:\\|\\`/[^/:|][^/:|]+:"
@@ -421,9 +423,6 @@
     (add-to-list 'file-name-handler-alist
                  (cons romacs-remote-file-name-regexp #'romacs-remote-file-name-handler)))
   (put #'romacs-remote-file-name-handler 'safe-magic t))
-
-;;;###autoload (add-to-list 'file-name-handler-alist (cons "\\`/\\(?:ssh\\|sshx\\|scp\\|scpx\\|rsync\\|tailscale\\|ts\\|docker\\|podman\\|mock\\):[^/]*:\\|\\`/[^/:|][^/:|]+:" #'romacs-remote-file-name-handler))
-;;;###autoload (put #'romacs-remote-file-name-handler 'safe-magic t)
 
 (require 'romacs-remote-io)
 (require 'romacs-remote-process)

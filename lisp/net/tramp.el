@@ -32,6 +32,15 @@
 ;;;###autoload
 (defvaralias 'tramp-file-name-regexp 'romacs-remote-file-name-regexp)
 
+;; As GNU's tramp.el registers its handler from loaddefs.el, so that every
+;; session knows a remote file name, `emacs -Q' among them, and the first
+;; one loads the library.  romacs-remote.el's own cookies run only in the
+;; bundled scan of a full session; the regexp is
+;; `romacs-remote-file-name-regexp', which that library defines.
+;;;###autoload (autoload 'romacs-remote-file-name-handler "romacs-remote")
+;;;###autoload (add-to-list 'file-name-handler-alist (cons "\\`/\\(?:ssh\\|sshx\\|scp\\|scpx\\|rsync\\|tailscale\\|ts\\|docker\\|podman\\|mock\\):[^/]*:\\|\\`/[^/:|][^/:|]+:" #'romacs-remote-file-name-handler))
+;;;###autoload (put #'romacs-remote-file-name-handler 'safe-magic t)
+
 (defvar tramp-verbose 3
   "Compatibility verbosity level (unused by native `romacs-remote').")
 
