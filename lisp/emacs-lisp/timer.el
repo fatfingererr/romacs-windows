@@ -160,8 +160,7 @@ SECS may be a fraction."
   timer)
 
 (defun timer--activate (timer &optional triggered-p reuse-cell idle)
-  (let ((timers (if idle timer-idle-list timer-list))
-	last)
+  (let ((timers (if idle timer-idle-list timer-list)))
     (cond
      ((not (and (timerp timer)
 	        (integerp (timer--high-seconds timer))
@@ -176,26 +175,38 @@ SECS may be a fraction."
      ;;          (not (timer--idle-delay timer))))
      ;; (error "idle arg %S out of sync with idle-delay field of timer: %S"
      ;;        idle timer))
-     ((memq timer timers)
+     ((romacs--timer-cell timer timers idle)
       (error "Timer already activated"))
      (t
-      ;; Skip all timers to trigger before the new one.
-      (while (and timers (timer--time-less-p (car timers) timer))
-	(setq last timers
-	      timers (cdr timers)))
-      (if reuse-cell
-	  (progn
-	    (setcar reuse-cell timer)
-	    (setcdr reuse-cell timers))
-	(setq reuse-cell (cons timer timers)))
-      ;; Insert new timer after last which possibly means in front of queue.
-      (setf (cond (last (cdr last))
-                  (idle timer-idle-list)
-                  (t    timer-list))
-            reuse-cell)
-      (setf (timer--triggered timer) triggered-p)
-      (setf (timer--idle-delay timer) idle)
+      ;; Insert it before the first timer not earlier, by the list's
+      ;; index, in REUSE-CELL if given, setting the list's variable only
+      ;; when its head changes; a time the index cannot read goes by
+      ;; GNU's walk.
+      (let ((head (romacs--timer-insert timer timers reuse-cell idle)))
+        (cond ((null head) (timer--insert-walking timer timers reuse-cell idle))
+              ((eq head timers))
+              (idle (setq timer-idle-list head))
+              (t (setq timer-list head))))
+      (romacs--timer-aset timer 0 triggered-p)
+      (romacs--timer-aset timer 7 idle)
       nil))))
+
+(defun timer--insert-walking (timer timers reuse-cell idle)
+  "Insert TIMER into TIMERS, `timer-idle-list' if IDLE else `timer-list'.
+GNU's walk, by `timer--time-less-p'; REUSE-CELL is the cell to use."
+  (let (last)
+    (while (and timers (timer--time-less-p (car timers) timer))
+      (setq last timers
+            timers (cdr timers)))
+    (if reuse-cell
+        (progn
+          (setcar reuse-cell timer)
+          (setcdr reuse-cell timers))
+      (setq reuse-cell (cons timer timers)))
+    (setf (cond (last (cdr last))
+                (idle timer-idle-list)
+                (t timer-list))
+          reuse-cell)))
 
 (defun timer-activate (timer &optional triggered-p reuse-cell)
   "Insert TIMER into `timer-list'.
@@ -230,20 +241,20 @@ timer will fire right away."
 (defun cancel-timer (timer)
   "Remove TIMER from the list of active timers."
   (timer--check timer)
-  (setq timer-list (delq timer timer-list))
-  (setq timer-idle-list (delq timer timer-idle-list))
+  (setq timer-list (romacs--timer-delete timer timer-list nil))
+  (setq timer-idle-list (romacs--timer-delete timer timer-idle-list t))
   nil)
 
 (defun cancel-timer-internal (timer)
   "Remove TIMER from the list of active timers or idle timers.
 Only to be used in this file.  It returns the cons cell
 that was removed from the timer list."
-  (let ((cell1 (memq timer timer-list))
-	(cell2 (memq timer timer-idle-list)))
+  (let ((cell1 (romacs--timer-cell timer timer-list nil))
+	(cell2 (romacs--timer-cell timer timer-idle-list t)))
     (if cell1
-	(setq timer-list (delq timer timer-list)))
+	(setq timer-list (romacs--timer-delete timer timer-list nil)))
     (if cell2
-	(setq timer-idle-list (delq timer timer-idle-list)))
+	(setq timer-idle-list (romacs--timer-delete timer timer-idle-list t)))
     (or cell1 cell2)))
 
 (defun cancel-function-timers (function)
@@ -344,8 +355,8 @@ This function is called, by name, directly by the C code."
                    ;; If the timer's been canceled, don't "retrigger" it
                    ;; since it might still be in the copy of timer-list kept
                    ;; by keyboard.c:timer_check (bug#14156).
-                   (memq timer timer-list))
-          (setf (timer--triggered timer) nil))))))
+                   (romacs--timer-cell timer timer-list nil))
+          (romacs--timer-aset timer 0 nil))))))
 
 (defun timeout-event-p (event)
   "Non-nil if EVENT is a timeout event."

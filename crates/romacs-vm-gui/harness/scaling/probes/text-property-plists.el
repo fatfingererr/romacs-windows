@@ -6,7 +6,6 @@
 ;; interval, whose boundaries are every key's.  Each key keeps its own runs,
 ;; so each step asks every key the text has: N/20 keys make them quadratic.
 (scaling-probe text-property-plists :n 4000
-  :known "romacs#113: whole-plist steps ask every key's runs; interned plist runs would bound them by the keys in range"
   :setup (with-current-buffer (scaling--lines-buffer " scaling-property-plists" n)
            (let ((others (max 1 (/ n 20))))
              (dotimes (i n)

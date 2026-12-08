@@ -22,21 +22,112 @@ fn current_idle_time(cx) {
     }
 }}
 
+/// When TIMER, a `timer.el` vector, fires, in picoseconds since the epoch,
+/// exactly (`list_index::timers::timer_picos`). Read in place.
+fn timer_picos(cx: &Leaf<'_>, timer: Value) -> Option<i128> {
+    crate::list_index::timers::timer_picos(cx.vector_slots(timer)?)
+}
+
 /// `keyboard.c` `decode_timer`: when TIMER, a `timer.el` vector, fires, in
-/// nanoseconds since the epoch; None for anything else, or one triggered.
-/// Read in place, in machine words: the scan runs over every timer on
-/// every key.
+/// nanoseconds since the epoch, the picoseconds floored (`list4_to_timespec`);
+/// None for anything else, or one triggered. The scan runs over every
+/// timer on every key.
 fn decode_timer(cx: &Leaf<'_>, timer: Value) -> Option<i64> {
     let fields = cx.vector_slots(timer)?;
     if fields.len() != 10 || fields[0] != Value::NIL {
         return None;
     }
-    // list4_to_timespec: (HIGH LOW USEC PSEC), the picoseconds floored to ns.
-    let seconds = fields[1].integer_value()?.checked_mul(65536)?.checked_add(fields[2].integer_value()?)?;
-    seconds.checked_mul(1_000_000_000)?
-        .checked_add(fields[3].integer_value()?.checked_mul(1000)?)?
-        .checked_add(fields[8].integer_value()?.div_euclid(1000))
+    i64::try_from(timer_picos(cx, timer)?.div_euclid(1000)).ok()
 }
+
+/// `timer--activate`'s walk of TIMERS, a sorted timer list, for a list
+/// with no index: the last cell whose timer fires before TIMER, nil when
+/// TIMER goes first; None at a timer whose time it cannot read, for
+/// `timer--time-less-p` to compare.
+fn walk_before(cx: &Leaf<'_>, timer: Value, timers: Value) -> Result<Option<Value>, Fault> {
+    let Some(time) = timer_picos(cx, timer) else { return Ok(None) };
+    let (mut last, mut tail, mut tortoise, mut steps) = (Value::NIL, timers, timers, 0);
+    while let Some((head, _)) = cx.pair(tail) {
+        match timer_picos(cx, head) {
+            None => return Ok(None),
+            Some(fires) if fires >= time => break,
+            Some(_) => {}
+        }
+        last = tail;
+        (tail, tortoise, steps) = super::fns_equal::for_each_tail_step(cx, tail, tortoise, steps)?;
+    }
+    Ok(Some(last))
+}
+
+/// The cdr of CELL, a cons or nil.
+fn rest_of(cx: &Leaf<'_>, cell: Value) -> Value {
+    cx.pair(cell).map_or(Value::NIL, |(_, rest)| rest)
+}
+
+defsubr! { name = "romacs--timer-insert", gnu = "timer.el:183", effect = MutatesArgs,
+fn timer_insert(cx, timer: Value, timers: Value, cell: Value, idle: Value) {
+    // `timer--activate''s insertion of TIMER into TIMERS, `timer-idle-list'
+    // when IDLE else `timer-list': before the first timer not earlier, in
+    // CELL when non-nil. The list's new head; nil, TIMERS untouched, when
+    // a timer's time is not one it reads.
+    let idle = idle != Value::NIL;
+    let indexed = cx.vm_mut().timer_place(idle, timers, timer);
+    let found = match indexed { Some(previous) => Some(previous), None => walk_before(cx, timer, timers)? };
+    let Some(previous) = found else { return Ok(Value::NIL) };
+    let next = if previous == Value::NIL { timers } else { rest_of(cx, previous) };
+    let cell = if cell == Value::NIL {
+        cx.cons(timer, next)
+    } else {
+        cx.setcar(cell, timer)?;
+        cx.setcdr(cell, next)?;
+        cell
+    };
+    let head = if previous == Value::NIL { cell } else { cx.setcdr(previous, cell)?; timers };
+    if indexed.is_some() { cx.vm_mut().timer_inserted(idle, timer, [cell, previous, next, head]); }
+    Ok(head)
+}}
+
+defsubr! { name = "romacs--timer-aset", gnu = "timer.el:213", effect = MutatesArgs,
+fn timer_aset(cx, timer: Value, slot: Value, value: Value) {
+    // (aset TIMER SLOT VALUE), a timer's flag or field set as timer.el's
+    // `setf' of it sets it.
+    timer_set(cx, timer, slot, value)?;
+    Ok(value)
+}}
+
+/// Set TIMER's SLOT to VALUE: a slot no index orders by, its triggered flag
+/// or idle delay say, leaves a current one current.
+fn timer_set(cx: &mut Leaf<'_>, timer: Value, slot: Value, value: Value) -> Result<(), Fault> {
+    let current = cx.vm_mut().timer_indexes_current();
+    cx.vector_set(timer, slot, value)?;
+    if !matches!(slot.integer_value(), Some(1 | 2 | 3 | 8)) { cx.vm_mut().timer_flags_kept(current); }
+    Ok(())
+}
+
+defsubr! { name = "romacs--timer-cell", gnu = "timer.el:179", effect = Reads,
+fn timer_cell(cx, timer: Value, timers: Value, idle: Value) -> Step {
+    // (memq TIMER TIMERS), TIMERS being `timer-idle-list' when IDLE else
+    // `timer-list'.
+    match cx.vm_mut().timer_cell(idle != Value::NIL, timers, timer) {
+        Some((cell, _)) => Ok(Step::Done(cell)),
+        None => super::command_twins::handed_to(cx, "memq", &[timer, timers]),
+    }
+}}
+
+defsubr! { name = "romacs--timer-delete", gnu = "timer.el:233", effect = MutatesArgs,
+fn timer_delete(cx, timer: Value, timers: Value, idle: Value) -> Step {
+    // (delq TIMER TIMERS), TIMERS being `timer-idle-list' when IDLE else
+    // `timer-list': the list's new head.
+    let idle = idle != Value::NIL;
+    let Some((cell, previous)) = cx.vm_mut().timer_cell(idle, timers, timer) else {
+        return super::command_twins::handed_to(cx, "delq", &[timer, timers]);
+    };
+    if cell == Value::NIL { return Ok(Step::Done(timers)); }
+    let next = rest_of(cx, cell);
+    let head = if previous == Value::NIL { next } else { cx.setcdr(previous, next)?; timers };
+    cx.vm_mut().timer_removed(idle, timer, [cell, next, head]);
+    Ok(Step::Done(head))
+}}
 
 /// Nanoseconds of DURATION, saturated.
 fn nanos_of(duration: std::time::Duration) -> i64 {
@@ -383,7 +474,7 @@ fn rearm_idle_timers(cx: &mut Leaf<'_>) -> Result<(), Fault> {
     while let Some((timer, rest)) = cx.pair(list) {
         // timer.el's `timerp': a vector of 10.
         if cx.vector_slots(timer).is_some_and(|fields| fields.len() == 10 && fields[0] != Value::NIL) {
-            cx.vector_set(timer, first_slot, Value::NIL)?;
+            timer_set(cx, timer, first_slot, Value::NIL)?;
         }
         list = rest;
     }
@@ -437,6 +528,44 @@ mod tests {
         assert_eq!(printed(&mut vm, "(aref (romacs--timer-next (list (at -1 'ordinary)) (list (vector nil 0 0 0 nil 'idle nil t 0 nil))) 5)"), "ordinary");
         assert_eq!(printed(&mut vm, "(romacs--timer-time (at 0 'x 1000.5))"), "1000.5");
         assert_eq!(printed(&mut vm, "(romacs--timer-time [t 0 1 0 nil x nil nil 0 nil])"), "nil");
+    }
+
+    /// `timer--activate`'s insertion: a new timer goes before the first
+    /// timer not earlier than it (so before its equals), triggered timers
+    /// keep their place, picoseconds count, a cell given is reused, an old
+    /// `.elc`'s 9-slot timer is read, and a time it cannot read is left to
+    /// `timer--time-less-p` (nil); `romacs--timer-cell` and
+    /// `romacs--timer-delete` are memq and delq, with or without an index;
+    /// `romacs--timer-aset` of a flag keeps the indexes.
+    #[test]
+    fn timer_lists_change_as_timer_el_changes_them() {
+        let mut vm = Vm::new();
+        vm.install_lisp_prelude().unwrap();
+        vm.eval_source_raw("(defun at (low ps &optional triggered) (vector triggered 0 low 0 nil 'f nil nil ps nil))
+            (defun lows (timers) (mapcar (lambda (timer) (list (aref timer 2) (aref timer 8))) timers))
+            (defun into (timer timers &optional cell) (romacs--timer-insert timer timers cell nil))").unwrap();
+        assert_eq!(printed(&mut vm, "(list (lows (into (at 5 0) nil)) (lows (into (at 1 0) (list (at 2 0)))) (lows (into (at 9 0) (list (at 2 0) (at 4 0)))))"),
+            "(((5 0)) ((1 0) (2 0)) ((2 0) (4 0) (9 0)))");
+        assert_eq!(printed(&mut vm, "(let* ((new (at 4 0)) (l (into new (list (at 2 0) (at 4 0) (at 4 0))))) (list (lows l) (eq (car (cdr l)) new)))"), "(((2 0) (4 0) (4 0) (4 0)) t)");
+        assert_eq!(printed(&mut vm, "(lows (into (at 5 0) (list (at 2 0 t) (at 4 0 t) (at 6 0))))"), "((2 0) (4 0) (5 0) (6 0))");
+        assert_eq!(printed(&mut vm, "(lows (into (at 4 2) (list (at 4 1) (at 4 3))))"), "((4 1) (4 2) (4 3))");
+        assert_eq!(printed(&mut vm, "(let ((cell (list 'old))) (eq (into (at 1 0) (list (at 2 0)) cell) cell))"), "t");
+        assert_eq!(printed(&mut vm, "(list (into (at 5 0) (list (at 2 0) 'junk)) (into (at 5 0) (list (vector nil 1.5 0 0 nil 'f nil nil 0 nil))))"), "(nil nil)");
+        assert_eq!(printed(&mut vm, "(lows (into (vector nil 0 5 0 nil 'f nil nil 0) (list (at 2 0) (vector nil 0 9 0 nil 'f nil nil 0))))"), "((2 0) (5 0) (9 0))");
+        assert_eq!(printed(&mut vm, "(let* ((a (at 1 0)) (b (at 2 0)) (c (at 3 0)) (l (list a b c)))
+            (setq l (into (at 0 0) l))
+            (list (eq (car (romacs--timer-cell b l nil)) b) (romacs--timer-cell (at 9 0) l nil)
+                  (lows (setq l (romacs--timer-delete b l nil))) (lows (setq l (romacs--timer-delete (car l) l nil)))
+                  (progn (aset c 2 0) (lows (into (at 2 5) l)))))"),
+            "(t nil ((0 0) (1 0) (3 0)) ((1 0) (3 0)) ((1 0) (0 0) (2 5)))");
+        assert_eq!(printed(&mut vm, "(let ((l (list (at 2 0) (at 1 0)))) (list (lows (romacs--timer-delete (car l) l nil)) (lows (into (at 3 0) l))))"),
+            "(((1 0)) ((2 0) (1 0) (3 0)))");
+        assert_eq!(printed(&mut vm, "(let* ((a (at 1 0)) (b (at 3 0)) (l (into (at 2 0) (list a b)))
+                (idle (romacs--timer-insert (at 7 0) (list (at 6 0)) nil t)))
+            (romacs--timer-aset b 0 t)
+            (setq l (romacs--timer-delete a (into (at 4 0) l) nil))
+            (list (aref b 0) (lows l) (lows (romacs--timer-insert (at 5 0) idle nil t))))"),
+            "(t ((2 0) (3 0) (4 0)) ((5 0) (6 0) (7 0)))");
     }
 
     /// Without timer.el, or with nothing ripe, a pass runs nothing and

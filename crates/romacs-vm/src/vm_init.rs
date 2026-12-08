@@ -96,6 +96,7 @@ impl Vm {
             symbol_names: vec![],
             native_case_serials: [0; 4],
             char_table_writes: 0,
+            list_indexes: crate::list_index::ListIndexes::default(),
             obarray_free_slots: Vec::new(),
             generated_symbols: HashMap::default(),
             generated_slots: HashMap::default(),

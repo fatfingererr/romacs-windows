@@ -218,6 +218,7 @@ mod macroexpand;
 pub use source_cache::{PreparedHandle, SourceCacheStats};
 mod bootstrap;
 mod capture;
+mod list_index;
 mod loader;
 mod local_specials;
 mod node;
@@ -853,6 +854,9 @@ pub struct Vm {
     pane_headers: display::HeaderParts,
     // GC_CLASS(Free)
     loader: loader::Loader,
+    #[snapshot(at_rest)]
+    // GC_CLASS(Cache)
+    list_indexes: list_index::ListIndexes,
     // GC_CLASS(Free)
     source_cache: source_cache::SourceCache,
     /// True while compiling built-in annotation definitions (`annotations.rs`),
@@ -1164,8 +1168,4 @@ pub struct Vm {
     settle: gc_mark::ArenaSettle,
 }
 
-impl Default for Vm {
-    fn default() -> Self {
-        Self::new()
-    }
-}
+impl Default for Vm { fn default() -> Self { Self::new() } }
