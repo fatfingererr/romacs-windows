@@ -356,8 +356,12 @@ PREFIX, registered global prefix menus, and the current mode's menu."
        (cons map (key-description vec))))))
 
 (defun romacs-mode-menu--strip-prefix-rows (rows prefix-str)
-  "Filter ROWS to entries under PREFIX-STR and strip that prefix from keys."
-  (let ((lead (concat prefix-str " ")))
+  "Filter ROWS to entries under PREFIX-STR and strip that prefix from keys.
+Drop entries shadowed by `romacs-mode-menu-key' while `romacs-mode-menu-mode'
+is enabled."
+  (let ((lead (concat prefix-str " "))
+        (menu-key (and (bound-and-true-p romacs-mode-menu-mode)
+                       romacs-mode-menu-key)))
     (keymap-popup--dedupe-descriptions
      (keymap-popup--map-groups
       rows
@@ -367,7 +371,8 @@ PREFIX, registered global prefix menus, and the current mode's menu."
          (seq-keep
           (lambda (entry)
             (let ((k (plist-get entry :key)))
-              (when (and (stringp k) (string-prefix-p lead k))
+              (when (and (stringp k) (string-prefix-p lead k)
+                         (not (and menu-key (equal k menu-key))))
                 (plist-put (copy-sequence entry) :key
                            (substring k (length lead))))))
           (plist-get group :entries))))))))
@@ -433,6 +438,11 @@ PREFIX, registered global prefix menus, and the current mode's menu."
          (or (not (eq source 'mode))
              (eq (keymap-lookup map key) binding)))))
 
+(defun romacs-mode-menu--prefix-winners (prefix)
+  "Return live `romacs-popup--card-entries' for PREFIX without metadata rows."
+  (seq-remove (lambda (e) (equal (car e) "<keymap-popup>"))
+              (romacs-popup--card-entries prefix)))
+
 (defun romacs-mode-menu--curated-layout (prefix map strip-prefix)
   "Build (TITLE PRIMARY-BLOCKS EXTRA-BLOCKS ROW-COUNTS) from curated MAP."
   (let* ((raw (keymap-popup--resolve-descriptions
@@ -443,7 +453,7 @@ PREFIX, registered global prefix menus, and the current mode's menu."
          (rendered-rows (keymap-popup--rows-to-columns rows nil))
          (primary (apply #'append rendered-rows))
          (shown (romacs-mode-menu--rows-keys rows))
-         (winners (romacs-popup--card-entries prefix))
+         (winners (romacs-mode-menu--prefix-winners prefix))
          (unshown (seq-remove (lambda (e)
                                 (romacs-mode-menu--entry-covered-p e map shown))
                               winners))
@@ -465,7 +475,7 @@ PREFIX, registered global prefix menus, and the current mode's menu."
 
 (defun romacs-mode-menu--auto-prefix-layout (prefix)
   "Build (TITLE PRIMARY-BLOCKS nil nil) by auto-grouping PREFIX bindings."
-  (let* ((entries (romacs-popup--card-entries prefix))
+  (let* ((entries (romacs-mode-menu--prefix-winners prefix))
          (mode-items (seq-filter (lambda (e) (and (eq (nth 3 e) 'mode) (not (nth 2 e)))) entries))
          (submenus (seq-filter (lambda (e) (nth 2 e)) entries))
          (globals (seq-filter (lambda (e) (and (not (eq (nth 3 e) 'mode)) (not (nth 2 e)))) entries))
@@ -547,7 +557,7 @@ PREFIX, registered global prefix menus, and the current mode's menu."
                 ("C-x p" . (romacs-menus-prefixes . romacs-menus-project-map))
                 ("C-x v" . (romacs-menus-prefixes . romacs-menus-vc-map))
                 ("C-x r" . (romacs-menus-prefixes . romacs-menus-register-map))
-                ("C-x w" . (romacs-menus-prefixes . romacs-menus-window-map))
+                ("C-x W" . (romacs-menus-prefixes . romacs-menus-window-map))
                 ("C-x t" . (romacs-menus-prefixes . romacs-menus-tab-map))
                 ("C-x 4" . (romacs-menus-prefixes . romacs-menus-other-window-map))
                 ("C-x 5" . (romacs-menus-prefixes . romacs-menus-frame-map))

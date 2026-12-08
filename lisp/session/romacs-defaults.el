@@ -55,6 +55,7 @@
 (require 'recentf)
 (require 'autorevert)
 (require 'which-key)
+(require 'romacs-mode-menu)
 (require 'imenu)
 (require 'use-package-core)
 (require 'display-line-numbers)

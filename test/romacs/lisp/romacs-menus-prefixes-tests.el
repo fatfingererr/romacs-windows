@@ -21,7 +21,7 @@
     ("C-x r" "Registers and bookmarks"
      ("Registers" "Jump to register") ("Bookmarks" "Set bookmark")
      ("Rectangles" "Kill rectangle") ("Numbers" "Store number"))
-    ("C-x w" "Window layout"
+    ("C-x W" "Window layout"
      ("Layout & Switch" "Split root below") ("Resize & Balance" "Fit to buffer")
      ("Dedicated & Tear-off" "Toggle dedication"))
     ("C-x t" "Tabs"

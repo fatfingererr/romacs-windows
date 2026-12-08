@@ -113,5 +113,37 @@
           (should (eq (keymap-lookup romacs-mode-menu-mode-map "C-c C-m") #'romacs-mode-menu)))
       (setopt romacs-mode-menu-key orig))))
 
+(ert-deftest romacs-mode-menu-omits-keymap-popup-metadata-row ()
+  (let* ((res (romacs-mode-menu--prefix-pages (kbd "C-x") 24 100))
+         (all (mapconcat (lambda (p) (string-join p "\n")) (cdr res) "\n")))
+    (should res)
+    (should-not (string-search "<keymap-popup>" all))))
+
+(ert-deftest romacs-mode-menu-omits-shadowed-menu-key-from-prefix ()
+  (let ((romacs-mode-menu--modes (make-hash-table :test 'eq))
+        (romacs-mode-menu--prefixes (make-hash-table :test 'equal))
+        (mode-map (make-sparse-keymap))
+        (test-mode (make-symbol "test-shadow-mode"))
+        (was-on romacs-mode-menu-mode))
+    (keymap-set mode-map "C-c ?" #'describe-mode)
+    (keymap-set mode-map "C-c C-t" #'forward-word)
+    (keymap-popup-attach mode-map
+                         '(:group "Actions"
+                           "C-c ?" ("Old help" describe-mode)
+                           "C-c C-t" ("Toggle state" forward-word))
+                         :description "Shadow Mode")
+    (romacs-mode-menu-register test-mode mode-map)
+    (unwind-protect
+        (progn
+          (romacs-mode-menu-mode 1)
+          (with-temp-buffer
+            (setq major-mode test-mode)
+            (use-local-map mode-map)
+            (let* ((res (romacs-mode-menu--prefix-pages (kbd "C-c") 20 80))
+                   (text (string-join (cadr res) "\n")))
+              (should (string-search "Toggle state" text))
+              (should-not (string-search "Old help" text)))))
+      (romacs-mode-menu-mode (if was-on 1 -1)))))
+
 (provide 'romacs-mode-menu-tests)
 ;;; romacs-mode-menu-tests.el ends here
