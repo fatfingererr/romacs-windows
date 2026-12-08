@@ -26,7 +26,7 @@ Mail UI for the `romacs-mail` daemon (NDJSON, `doc/mail-protocol.org`); thread l
   graph (`lisp/mail/romacs-mail-tree-format.el`); a filter (the daemon's `filter`, or a
   search's `matches`) dims unmatched snippets; `RET` opens the message and marks read.
 - `lisp/mail/romacs-mail-send.el`: `romacs-mail-user-agent`, compose, reply/forward
-  account matching, non-blocking outbox spool sending.
+  account matching, non-blocking outbox spool sending; `lisp/mail/romacs-mail-bridge.el` exposes public mail context/helpers.
 
 ## Contracts
 

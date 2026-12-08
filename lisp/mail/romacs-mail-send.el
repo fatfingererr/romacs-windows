@@ -38,6 +38,9 @@
 (defvar-local romacs-mail-send--kind 'compose
   "Composition kind: `compose', `reply', `reply-all', or `forward'.")
 
+(defvar-local romacs-mail-send--replied-message-id nil
+  "RFC Message-ID of the message being replied to, tagged `replied' on send.")
+
 (defvar-local romacs-mail-send--sep-overlay nil
   "Overlay styling `mail-header-separator' as a subtle horizontal divider.")
 
@@ -154,7 +157,7 @@ Prompts when PROMPT-P is non-nil and more than one account is configured."
 (defun romacs-mail-send--prepare-original (msg)
   "Create a temporary buffer holding MSG with decoded headers and body."
   (let* ((path (gethash "path" msg))
-         (body (romacs-mail-show-resolve-body msg))
+         (body (replace-regexp-in-string "\r\n?" "\n" (or (romacs-mail-show-resolve-body msg) "") t t))
          (buf (generate-new-buffer " *romacs-mail-orig*")))
     (with-current-buffer buf
       (if (and (stringp path) (not (string-empty-p path)) (file-regular-p path) (file-readable-p path))
@@ -167,12 +170,16 @@ Prompts when PROMPT-P is non-nil and more than one account is configured."
             (let ((sep (if (search-forward "\n\n" nil t) (point) (point-max))))
               (rfc2047-decode-region (point-min) sep)
               (delete-region sep (point-max))
+              (save-restriction
+                (narrow-to-region (point-min) (point-max))
+                (dolist (hdr '("Content-Type" "Content-Transfer-Encoding" "MIME-Version"))
+                  (message-remove-header hdr)))
               (goto-char (point-max))
               (unless (string-suffix-p "\n\n" (buffer-substring-no-properties (max (point-min) (- (point-max) 2)) (point-max)))
                 (insert "\n\n"))
-              (insert (or body ""))))
+              (insert body)))
         (romacs-mail-send--insert-synthetic-headers msg)
-        (insert "\n" (or body "")))
+        (insert "\n" body))
       (goto-char (point-min)))
     buf))
 
@@ -498,6 +505,9 @@ When ALL is non-nil, compose a wide reply."
             (let ((inhibit-message t)) (message-yank-original))
             (romacs-mail-send--pad-reply-body)
             (romacs-mail-send--setup-buffer (if all 'reply-all 'reply))
+            (let ((mid (gethash "message_id" msg)))
+              (when (and (stringp mid) (not (string-empty-p mid)))
+                (setq-local romacs-mail-send--replied-message-id mid)))
             (set-buffer-modified-p nil)))
       (when (buffer-live-p orig) (kill-buffer orig)))))
 
@@ -605,8 +615,9 @@ Shows SHORT-ERROR in the header line and keeps FULL-ERROR in `help-echo'."
       (pop-to-buffer buf)
       buf)))
 
-(defun romacs-mail-send--dispatch-spool (spool from draft-text)
-  "Send spooled file SPOOL from FROM via daemon, reopening DRAFT-TEXT on failure."
+(defun romacs-mail-send--dispatch-spool (spool from draft-text &optional replied-id)
+  "Send spooled file SPOOL from FROM via daemon, reopening DRAFT-TEXT on failure.
+When REPLIED-ID is a nonempty Message-ID, tag it `replied' once sent."
   (romacs-mail--notify "Sending...")
   (romacs-mail-request
    "send" (romacs-agent-rpc-object "path" spool "from" from)
@@ -615,13 +626,18 @@ Shows SHORT-ERROR in the header line and keeps FULL-ERROR in `help-echo'."
          (let* ((reason (or (gethash "message" err) "unknown error"))
                 (short (romacs-mail-send--format-error reason)))
            (setq romacs-mail-send--last-failed
-                 (list :spool spool :from from :draft draft-text))
+                 (list :spool spool :from from :draft draft-text :replied-id replied-id))
            (let ((inhibit-message t))
              (message "Send failed: %s" reason))
            (romacs-mail--notify "Send failed · draft kept" 'error)
-           (romacs-mail-send--reopen-draft draft-text spool short reason))
+           (let ((buf (romacs-mail-send--reopen-draft draft-text spool short reason)))
+             (when (and buf replied-id)
+               (with-current-buffer buf
+                 (setq-local romacs-mail-send--replied-message-id replied-id)))))
        (when (equal (plist-get romacs-mail-send--last-failed :spool) spool)
          (setq romacs-mail-send--last-failed nil))
+       (when (and (stringp replied-id) (not (string-empty-p replied-id)))
+         (romacs-mail-tag-message replied-id '("replied") nil))
        (romacs-mail--notify "Sent" nil 'mail-sent 'success)))))
 
 (defun romacs-mail-send-it ()
@@ -629,11 +645,12 @@ Shows SHORT-ERROR in the header line and keeps FULL-ERROR in `help-echo'."
 Intended as `message-send-mail-function'; returns immediately without blocking."
   (let* ((mailbuf (current-buffer))
          (from (romacs-mail-send--extract-from mailbuf))
+         (replied-id romacs-mail-send--replied-message-id)
          (draft (prog1 romacs-mail-send--pending-draft
                   (setq romacs-mail-send--pending-draft nil)))
          (spool (romacs-mail-send--spool-path)))
     (romacs-mail-send--write-spool mailbuf spool)
-    (romacs-mail-send--dispatch-spool spool from draft)
+    (romacs-mail-send--dispatch-spool spool from draft replied-id)
     t))
 
 ;;;###autoload
@@ -643,10 +660,34 @@ Intended as `message-send-mail-function'; returns immediately without blocking."
   (let* ((failed romacs-mail-send--last-failed)
          (spool (plist-get failed :spool))
          (from (plist-get failed :from))
-         (draft (plist-get failed :draft)))
+         (draft (plist-get failed :draft))
+         (replied-id (plist-get failed :replied-id)))
     (unless (and (stringp spool) (file-readable-p spool))
       (user-error "No failed spooled message to resend"))
-    (romacs-mail-send--dispatch-spool spool from draft)))
+    (romacs-mail-send--dispatch-spool spool from draft replied-id)))
+
+(defun romacs-mail-send-extract-from (buf)
+  "Return the bare sender email address from compose buffer BUF."
+  (romacs-mail-send--extract-from buf))
+
+(defun romacs-mail-send-spool-buffer (buf)
+  "Write RFC 5322 encoded BUF to a fresh outbox spool file and return its path."
+  (let ((spool (romacs-mail-send--spool-path)))
+    (romacs-mail-send--write-spool buf spool)
+    spool))
+
+(defun romacs-mail-send-context (&optional buf)
+  "Return a read-only plist describing compose buffer BUF (default current)."
+  (with-current-buffer (or buf (current-buffer))
+    (save-restriction
+      (ignore-errors (message-narrow-to-headers))
+      (list :kind "compose"
+            :draft (buffer-name (current-buffer))
+            :mode (symbol-name (or romacs-mail-send--kind 'compose))
+            :from (ignore-errors (message-fetch-field "from"))
+            :to (ignore-errors (message-fetch-field "to"))
+            :subject (or (ignore-errors (message-fetch-field "subject")) "")
+            :replied-id romacs-mail-send--replied-message-id))))
 
 (provide 'romacs-mail-send)
 ;;; romacs-mail-send.el ends here

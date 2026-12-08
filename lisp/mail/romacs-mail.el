@@ -587,7 +587,7 @@ mail QUERY does not name."
   (romacs-mail-request
    "tag" (romacs-agent-rpc-object
           "query" query
-          "shown" (if shown t :false)
+          "shown" (if shown t :false) "utc_offset" (or (car (current-time-zone)) 0)
           "add" (vconcat add)
           "remove" (vconcat remove))
    (lambda (_res err)

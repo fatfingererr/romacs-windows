@@ -351,7 +351,7 @@ romacs_option_set/save); agents (romacs_delegate_task, \
 romacs_task_status/read/send/list/watch/switch/cancel/adopt, romacs_orchestrator_capabilities); restart \
 (romacs_restart, romacs_restart_status, romacs_call_outcome); development (romacs_dev_guide, \
 romacs_dev_check, romacs_live_update, romacs_live_test); gnosis (gnosis_study, gnosis_tutor, \
-gnosis_content, gnosis_cards, gnosis_model). romacs_help lists them all, one line each."
+gnosis_content, gnosis_cards, gnosis_model); mail (mail_status/search/read/attachment/contacts/tag/draft/send/sync). romacs_help lists them all, one line each."
   "What an MCP client is told at initialization: the entry points and the
 tools' groups, short, since every session pays for it.")
 
@@ -367,7 +367,7 @@ tools' groups, short, since every session pays for it.")
     ("restart" "romacs_restart" "romacs_restart_status" "romacs_restart_request" "romacs_call_outcome")
     ("development" "romacs_dev_check" "romacs_dev_guide" "romacs_live_update" "romacs_live_test")
     ("documents" . "document_") ("browser" . "browser_")
-    ("gnosis" . "gnosis_"))
+    ("gnosis" . "gnosis_") ("mail" . "mail_"))
   "The tools' groups for `romacs_help': names, or a prefix; the rest are other.")
 
 (defun romacs-mcp--description (tool)
