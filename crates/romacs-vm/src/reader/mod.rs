@@ -174,7 +174,7 @@ impl Vm {
                 )),
                 Object::RawString(_) => Ok(Form::Object(crate::handle::FormObject::new(self, value))),
                 // Self-evaluating, `eval' returns the vector itself, positions kept.
-                Object::Vector(_) if mode == Datum::Eval(0) && !self.spellable(value, depth, &mut std::collections::HashSet::new()) => Ok(Form::Object(crate::handle::FormObject::new(self, value))),
+                Object::Vector(_) if mode == Datum::Eval(0) && !self.spellable(value, depth, &mut std::collections::HashSet::new(), true) => Ok(Form::Object(crate::handle::FormObject::new(self, value))),
                 Object::Vector(a) => Ok(Form::Vector(
                     a.iter()
                         .map(|v| self.datum_form(*v, depth + 1, mode))
@@ -195,15 +195,15 @@ impl Vm {
                     return Ok(self.eval_quoted_form(quoted));
                 }
                 // `(quote X)' returns X itself (eval.c Fquote): an X with no
-                // tree spelling, one that contains itself (`#1=(a . #1#)') or
-                // a symbol with position, is carried as that object.
+                // tree spelling, one that contains itself (`#1=(a . #1#)'),
+                // is carried as that object.
                 if let Ok((_, rest)) = self.cons_pair(value)
                     && let Some(slot) = head.index_if(7).and_then(|s| s.checked_sub(1))
                     && self.symbol_names[slot] == "quote"
                     && !self.generated_slots.contains_key(&slot)
                     && !self.reclaimable(slot)
                     && let Ok((datum, Value::NIL)) = self.cons_pair(rest)
-                    && !self.spellable(datum, depth + 1, &mut std::collections::HashSet::new())
+                    && !self.spellable(datum, depth + 1, &mut std::collections::HashSet::new(), false)
                 {
                     return Ok(Form::List(vec![
                         self.datum_form(head, depth + 1, mode)?,
@@ -246,11 +246,11 @@ impl Vm {
             _ => Err("source datum required".into()),
         }
     }
-    /// Whether VALUE has a tree spelling for `datum_form': no cons or
-    /// vector within it contains itself, and nesting stays in its limit.
-    /// OPEN holds the conses and vectors enclosing VALUE.
-    fn spellable(&self, value: Value, depth: usize, open: &mut std::collections::HashSet<u64>) -> bool {
-        if depth > 256 || self.symbol_with_pos(value).is_some() {
+    /// Whether VALUE has a tree spelling for `datum_form': no cons or vector
+    /// within it contains itself, nesting stays in its limit and, with
+    /// POSITIONS, it holds no symbol with position. OPEN holds those enclosing VALUE.
+    fn spellable(&self, value: Value, depth: usize, open: &mut std::collections::HashSet<u64>, positions: bool) -> bool {
+        if depth > 256 || positions && self.symbol_with_pos(value).is_some() {
             return false;
         }
         let mut entered = vec![];
@@ -273,8 +273,8 @@ impl Vm {
             }
             entered.push(tail.0);
             children.extend_from_slice(items);
-        }
-        let spelled = children.iter().all(|&child| self.spellable(child, depth + 1, open));
+        } else if tail != value { children.push(tail); }
+        let spelled = children.iter().all(|&child| self.spellable(child, depth + 1, open, positions));
         entered.iter().for_each(|v| { open.remove(v); });
         spelled
     }

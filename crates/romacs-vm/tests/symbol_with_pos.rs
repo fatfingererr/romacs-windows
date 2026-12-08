@@ -246,6 +246,14 @@ fn flag_aware_tables_eval_aliases_and_printing() {
             (prog1 (list (eq (position-symbol 'a 1) 'a) (symbolp (position-symbol 'a 1)))
               (set-buffer (get-buffer-create \"other\"))))", "(t t)"),
         ("(eq (position-symbol 'a 1) 'a)", "nil"),
+        // A quote inside a backquote template keeps its commas.
+        ("(let ((symbols-with-pos-enabled t)) (eval (read-positioning-symbols \"`',(+ 20 22)\")))", "'42"),
+        ("(let ((symbols-with-pos-enabled t))
+            (eval (list 'identity (vector (cons 1 (position-symbol 'tail 5))))))", "[(1 . #<symbol tail at 5>)]"),
+        ("(progn (fset 'sympos-direct (position-symbol 'car 2))
+            (let ((symbols-with-pos-enabled t)) (eval '(sympos-direct '(7)))))", "7"),
+        ("(progn (defmacro sympos-macro (x) (list 'quote x)) (fset 'sympos-macro-alias (position-symbol 'sympos-macro 3))
+            (let ((symbols-with-pos-enabled t)) (macroexpand '(sympos-macro-alias y))))", "'y"),
         // `readablep': an unreadable object, under `print-symbols-bare' too.
         ("(list (catch 'u (let ((print-unreadable-function (lambda (_o _e) (throw 'u nil))))
                              (prin1-to-string (position-symbol 'a 1))))

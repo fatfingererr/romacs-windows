@@ -135,7 +135,7 @@ impl Vm {
                 if self.is_macro(slot) {
                     break;
                 }
-                definition = self.slots[slot].function;
+                definition = self.sympos_bare(self.slots[slot].function);
                 if definition == Value::NIL || definition == Value::UNBOUND {
                     return Ok(form);
                 }

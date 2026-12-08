@@ -140,7 +140,7 @@ fn form_of(cx: &mut Leaf<'_>, cmd: Value) -> Next {
         if spec != Value::NIL {
             return Ok(Step::Done(spec));
         }
-        fun = cx.symbol_function(fun)?;
+        fun = cx.sympos_bare(cx.symbol_function(fun)?);
     }
     let interactive = cx.intern("interactive");
     match cx.kind(fun) {

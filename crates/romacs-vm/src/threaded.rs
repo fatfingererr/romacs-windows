@@ -3040,7 +3040,7 @@ fn direct_generic(mut e: Eng<'_, '_>, pc: Pc<'_>) -> Value {
     let Some(slot) = en.vm.slots.get(slot_idx) else {
         return fail(en, "invalid symbol");
     };
-    let target = slot.function;
+    let target = en.vm.sympos_bare(slot.function);
     if target == Value::UNBOUND || target == Value::NIL {
         return raise_called(en, "void-function", slot_idx);
     }
