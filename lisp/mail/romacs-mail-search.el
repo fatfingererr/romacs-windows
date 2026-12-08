@@ -107,7 +107,7 @@ once it is answered.")
   "Return fixed-column state glyphs for UNREAD-P, TAGS and ATTACH.
 Slot 1 (col 1): unread; slot 2 (col 3): spam, flag, attachment, or replied.
 Matches `romacs-mail-tree' slot coordinates so glyphs never shift across views."
-  (romacs-ui-state-slots
+  (romacs-mail-state-slots
    (list (and unread-p (romacs-mail-glyph 'unread 'romacs-mail-unread-mark))
          (cond ((member "spam" tags) (romacs-mail-icon 'mail-spam 'romacs-mail-spam-mark))
                ((member "flagged" tags) (romacs-mail-icon 'mail-flag 'romacs-mail-flag-mark))

@@ -13,9 +13,7 @@ impl Vm {
     /// BUFFER, keyed by KEY and WINDOW.  START is the buffer position (or
     /// marker) where the block's first row begins.  MOVING is t, nil (held
     /// where it is) or `still' (motion is off: its still frame).  KIND is
-    /// (logo CELL-ASPECT EPOCH), (working WORK EPOCH FACE BEATS), or one a
-    /// GPU draws over the block from START's character on
-    /// (`text_overlay_kind').
+    /// (logo CELL-ASPECT EPOCH) or (working WORK EPOCH FACE BEATS).
     /// They travel with the frame, so each frame the display shows says
     /// which animations it has: none once the buffer is no longer shown.
     /// The block's row in WINDOW is counted here, from the window start
@@ -53,11 +51,10 @@ impl Vm {
             // Keyed by animation and window: each window showing one has its
             // own motion.
             let window = self.window(window)?.id;
-            // A working thread, or a kind drawn over the text, is placed by
-            // the host where its layout lays START: a byte of the text it published.
+            // A working thread is placed by the host on the row its layout
+            // lays START on: START as a byte of the text it published.
             let anchor = match kind {
-                TextAnimationKind::Working { .. } | TextAnimationKind::Mark { .. } | TextAnimationKind::RuleSweep { .. }
-                | TextAnimationKind::Flash { .. } | TextAnimationKind::Beacon { .. } => {
+                TextAnimationKind::Working { .. } => {
                     let byte = self.shown_text(buffer).ok().and_then(|b| {
                         let pos = (start.max(1) as usize - 1).min(b.len_chars());
                         b.byte_of_char(coordinates::CharOffset(pos)).ok().map(|o| o.0)
@@ -67,7 +64,7 @@ impl Vm {
                 _ => None,
             };
             animations.push(((natural(key)? << 32) | (window & 0xffff_ffff), TextAnimation {
-                window, top, cols: natural(cols)? as u32, rows, anchor, rise: None, row_byte: None,
+                window, top, cols: natural(cols)? as u32, rows, anchor, rise: None,
                 fps: natural(fps)? as u32, moving: (anchor.is_some() || in_view) && moving != Value::NIL && moving != still,
                 still: moving == still, kind,
             }));
@@ -111,44 +108,8 @@ impl Vm {
                                              colour: self.display_face(&face)?.foreground,
                                              bead: self.display_face("default")?.foreground }
             }
-            ref items => self.text_overlay_kind(items)?.ok_or("bad text animation kind")?,
+            _ => return Err("bad text animation kind".into()),
         })
-    }
-    /// The kind ITEMS (a kind's head and arguments) name among those a GPU
-    /// draws over the block (`TextAnimationKind::overlaid'), their faces'
-    /// foregrounds read as this frame freezes: (mark STYLE EPOCH FACE
-    /// ACCENT-FACE), STYLE `glitch', `fade' or `spin'; (rule-sweep EPOCH
-    /// FACE ACCENT-FACE LOOPING); (flash EPOCH FACE DURATION-MS), 240 ms
-    /// when DURATION-MS is nil; (beacon EPOCH FACE).  None for another.
-    fn text_overlay_kind(&mut self, items: &[Value]) -> Result<Option<romacs_display_protocol::text_animation::TextAnimationKind>> {
-        use romacs_display_protocol::text_animation::{MarkStyle, TextAnimationKind};
-        let natural = |v: Value| v.integer_value().and_then(|n| u64::try_from(n).ok()).ok_or("natural number required");
-        let Some((&head, args)) = items.split_first() else { return Ok(None) };
-        let head = self.symbol_name_of(head).unwrap_or_default();
-        Ok(Some(match (head.as_str(), args) {
-            ("mark", &[style, epoch, face, accent]) => {
-                let style = match self.symbol_name_of(style).as_deref() {
-                    Some("fade") => MarkStyle::Fade,
-                    Some("spin") => MarkStyle::Spin,
-                    _ => MarkStyle::Glitch,
-                };
-                TextAnimationKind::Mark { style, epoch: natural(epoch)?, colour: self.face_colour(face)?, accent: self.face_colour(accent)? }
-            }
-            ("rule-sweep", &[epoch, face, accent, looping]) => TextAnimationKind::RuleSweep {
-                epoch: natural(epoch)?, colour: self.face_colour(face)?, accent: self.face_colour(accent)?, looping: looping != Value::NIL,
-            },
-            ("flash", &[epoch, face, duration]) => TextAnimationKind::Flash {
-                epoch: natural(epoch)?, colour: self.face_colour(face)?,
-                duration_ms: if duration == Value::NIL { 240 } else { u32::try_from(natural(duration)?).unwrap_or(u32::MAX) },
-            },
-            ("beacon", &[epoch, face]) => TextAnimationKind::Beacon { epoch: natural(epoch)?, colour: self.face_colour(face)? },
-            _ => return Ok(None),
-        }))
-    }
-    /// FACE's foreground as this frame freezes, FACE a face symbol.
-    fn face_colour(&mut self, face: Value) -> Result<[u8; 3]> {
-        let face = self.symbol_name_of(face).ok_or("face symbol required")?;
-        Ok(self.display_face(&face)?.foreground)
     }
     /// The visual row of WINDOW where a block of ROWS lines starting at
     /// buffer position START begins, counted in lines from the window's

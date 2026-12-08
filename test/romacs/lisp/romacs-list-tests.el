@@ -70,31 +70,16 @@ level, that colour's alone."
 (ert-deftest romacs-list-draws-a-banner-groups-with-rules-between-and-hints ()
   (romacs-list-tests--with '((apple red nil) (cherry red t) (lime green nil))
     (let ((lines (romacs-list-tests--lines)))
-      ;; Nothing live: the banner is a crisp rule, as between groups.
-      (should (equal (car lines) (make-string 20 ?─)))
+      (should (equal (car lines) (substring-no-properties (romacs-working-still 20 'idle))))
       (should (equal (cdr lines)
                      '("# red" "  apple         raw " "  cherry        ripe"
                        "────────────────────" "# green" "  lime          raw "
                        "n next  p previous  "))))
-    (should (equal (get-text-property (point-min) 'display) '(space :width 20 :rule hairline)))
-    (should (eq (get-text-property (point-min) 'face) 'romacs-list-rule))
+    (should (equal-including-properties (buffer-substring (point-min) (save-excursion (goto-char (point-min)) (line-end-position)))
+                                        (romacs-working-still 20 'idle)))
     (should (equal (romacs-list-shown-rows) (romacs-list-tests--rows)))
     ;; Shown anew: point on the first row.
     (should (eq (romacs-list-tests--at) 'red))))
-
-(ert-deftest romacs-list-empty-mark-goes-before-the-empty-text ()
-  (let ((romacs-animate--animations nil) (romacs-animate--elements nil))
-    (romacs-list-tests--with nil
-      (setq-local romacs-list-empty-mark 'romacs-list-tests-mark)
-      (funcall romacs-list-redraw-function)
-      ;; A blank line of room under the banner, then the mark and the text.
-      (should (equal (seq-take (cdr (romacs-list-tests--lines)) 2) '("" " R⠀ No fruit.")))
-      ;; A second line of empty text starts where the first's text does.
-      (setq-local romacs-list-empty-function (lambda () "No fruit.\nPick some."))
-      (funcall romacs-list-redraw-function)
-      (should (equal (seq-take (cddr (romacs-list-tests--lines)) 2) '(" R⠀ No fruit." "    Pick some.")))
-      (should (eq (romacs-animate-buffer 'romacs-list-tests-mark) (current-buffer)))
-      (romacs-animate-stop 'romacs-list-tests-mark))))
 
 (ert-deftest romacs-list-says-so-with-no-rows-and-shows-no-banner-when-told ()
   (romacs-list-tests--with nil

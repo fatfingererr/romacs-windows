@@ -342,7 +342,7 @@ fn moved_stretch(old: &FrameGlyph, new: &FrameGlyph, dy: f32) -> Option<bool> {
                 height,
                 bg,
                 face_id,
-                box_vertical_edges, tree, rule,
+                box_vertical_edges, tree,
             },
             FrameGlyph::Stretch {
                 window_id: window_id2,
@@ -356,7 +356,7 @@ fn moved_stretch(old: &FrameGlyph, new: &FrameGlyph, dy: f32) -> Option<bool> {
                 height: height2,
                 bg: bg2,
                 face_id: face_id2,
-                box_vertical_edges: box_vertical_edges2, tree: tree2, rule: rule2,
+                box_vertical_edges: box_vertical_edges2, tree: tree2,
             },
         ) => Some(
             same(*x, *x2)
@@ -369,7 +369,7 @@ fn moved_stretch(old: &FrameGlyph, new: &FrameGlyph, dy: f32) -> Option<bool> {
                 && row_role == row_role2
                 && clip_rect == clip_rect2
                 && bidi_level == bidi_level2
-                && box_vertical_edges == box_vertical_edges2 && tree == tree2 && rule == rule2,
+                && box_vertical_edges == box_vertical_edges2 && tree == tree2,
         ),
         _ => None,
     }

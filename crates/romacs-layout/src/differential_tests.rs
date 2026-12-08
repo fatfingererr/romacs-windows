@@ -133,7 +133,7 @@ fn snapshot(rng: &mut Rng, id: u64) -> WindowSnapshot {
     for &byte in &spaces {
         match rng.below(12) {
             0 => stretches.push(Stretch { byte, width: *rng.pick(&[StretchWidth::Width { width: 30, zero_ok: false }, StretchWidth::Width { width: 0, zero_ok: true },
-                StretchWidth::AlignTo(200), StretchWidth::AlignTo(10), StretchWidth::Width { width: 900, zero_ok: true }]), tree: rng.chance(50).then(|| tree(rng)), rule: None }),
+                StretchWidth::AlignTo(200), StretchWidth::AlignTo(10), StretchWidth::Width { width: 900, zero_ok: true }]), tree: rng.chance(50).then(|| tree(rng)) }),
             1 => images.push(InlineImage { byte, image: 1 + small(rng.below(2)), surface: 0, width: 40, ascent: *rng.pick(&[10, 30, 50]), descent: 4, body_x: 1, body_y: 1,
                 source: (0, 0, 38, 30), full: (38, 30), relief: *rng.pick(&[0, 0, 2, -1]), relief_background: None }),
             _ => {}
@@ -603,7 +603,7 @@ fn a_changed_tree_alone_paints_the_new_connector() {
             romacs_display_protocol::FrameGlyph::Stretch { tree: Some(tree), .. } => Some(**tree), _ => None }).collect()
     };
     for lit in [0, 0b1, 0] {
-        window.stretches = vec![Stretch { byte: 0, width, tree: Some(row(lit)), rule: None }, Stretch { byte: 5, width, tree: Some(row(0)), rule: None }];
+        window.stretches = vec![Stretch { byte: 0, width, tree: Some(row(lit)) }, Stretch { byte: 5, width, tree: Some(row(0)) }];
         both(&mut engine, &frame(vec![window.clone()]), 1);
         let trees = drawn(&mut engine, &window);
         assert_eq!(trees.len(), 2, "{trees:?}");
@@ -640,7 +640,7 @@ fn a_tree_connector_survives_vscroll_on_a_tall_row() {
         step_px: 12, lane: 1, parent: Some(0), cont: true, child: true, rails: 1, active_rails: 0,
         active_branch: false, node: TreeNodeKind::Ring, rail_color: [90; 3], active_color: [20, 90, 200], node_color: [90; 3],
     };
-    window.stretches = vec![Stretch { byte: 0, width: StretchWidth::Width { width: 30, zero_ok: false }, tree: Some(tree), rule: None }];
+    window.stretches = vec![Stretch { byte: 0, width: StretchWidth::Width { width: 30, zero_ok: false }, tree: Some(tree) }];
     // Unscrolled: connector spans full tall row up to row 2.
     window.vscroll_px = 0;
     both(&mut engine, &frame(vec![window.clone()]), 1);
@@ -666,26 +666,4 @@ fn a_tree_connector_survives_vscroll_on_a_tall_row() {
     both(&mut engine, &frame(vec![window.clone()]), 3);
     let (gone, _) = engine.layout_frame(&frame(vec![window.clone()]), 3, None).unwrap();
     assert!(gone.glyphs.iter().all(|g| !matches!(g, romacs_display_protocol::FrameGlyph::Stretch { tree: Some(_), .. })));
-}
-
-/// A `(space :align-to right :rule hairline)` in a truncating window with
-/// no right fringe ends at the truncation glyph's column rather than being
-/// truncated whole: both layouts keep the rule, and no `$' shows for it.
-#[test]
-fn an_edge_aligned_rule_survives_a_truncating_window_without_a_fringe() {
-    use romacs_layout_input::RuleStyle;
-    let mut engine = LayoutEngine::new().unwrap();
-    let mut window = snapshot(&mut Rng(13), 1);
-    (window.faces, window.width, window.wrap, window.chrome) = (vec![face("Liberation Mono", 20.0)], 120, LineWrap::Truncate, WindowChrome::default());
-    (window.text, window.start_byte, window.point_byte) = (TextSlice { utf8: "ab \ncd".into(), face_runs: vec![], raw: vec![], extends: vec![] }, 0, 0);
-    (window.images, window.wrap_flips, window.line_numbers, window.mode_line, window.header_line) = (vec![], vec![], None, None, None);
-    window.stretches = vec![Stretch { byte: 2, width: StretchWidth::AlignTo(120), tree: None, rule: Some(RuleStyle::Hairline) }];
-    both(&mut engine, &frame(vec![window.clone()]), 1);
-    let (painted, _) = engine.layout_frame(&frame(vec![window]), 1, None).unwrap();
-    let rule = painted.glyphs.iter().find_map(|g| match g {
-        romacs_display_protocol::FrameGlyph::Stretch { x, width, rule: Some(_), .. } => Some((*x, *width)), _ => None,
-    });
-    // Liberation Mono at 20px: 12px columns; the `$' column starts at 108.
-    assert_eq!(rule, Some((24.0, 84.0)), "the rule ends at the truncation glyph's column");
-    assert!(!painted.glyphs.iter().any(|g| matches!(g, romacs_display_protocol::FrameGlyph::Char { char: '$', .. })));
 }

@@ -133,19 +133,17 @@ Bindings made here win over keys sent to the program and survive
     map)
   "Pointer bindings active only when a terminal program negotiates mouse mode.")
 
-(defvar romacs-term--passthrough
-  (list 'keymap romacs-term-mode-map romacs-term-yank-map (make-sparse-keymap))
+(defvar romacs-term-passthrough-map (make-sparse-keymap)
+  "Keys active on the normal screen, below `romacs-term-mode-map'.")
+(defvar romacs-term--passthrough (list 'keymap romacs-term-mode-map romacs-term-yank-map romacs-term-passthrough-map)
   "Local keymap for normal-screen input mode.")
-(defvar romacs-term--passthrough-mouse
-  (list 'keymap romacs-term-mouse-map romacs-term--passthrough)
+(defvar romacs-term--passthrough-mouse (list 'keymap romacs-term-mouse-map romacs-term--passthrough)
   "Local keymap for normal-screen input mode with mouse reporting active.")
 (defvar romacs-term-alternate-map (make-sparse-keymap)
   "Keys active on the alternate screen, below `romacs-term-mode-map'.")
-(defvar romacs-term--alternate
-  (list 'keymap romacs-term-mode-map romacs-term-alternate-map)
+(defvar romacs-term--alternate (list 'keymap romacs-term-mode-map romacs-term-alternate-map)
   "Local keymap for alternate-screen input mode.")
-(defvar romacs-term--alternate-mouse
-  (list 'keymap romacs-term-mouse-map romacs-term--alternate)
+(defvar romacs-term--alternate-mouse (list 'keymap romacs-term-mouse-map romacs-term--alternate)
   "Local keymap for alternate-screen input mode with mouse reporting active.")
 (defvar romacs-term-away-map
   (let ((map (make-sparse-keymap)))
@@ -263,7 +261,7 @@ User bindings in `romacs-term-mode-map' and `romacs-term-alternate-map' stay."
   (interactive)
   (setq romacs-term--passthrough-base (romacs-term-passthrough-keymap romacs-term-keymap-exceptions)
         romacs-term--alternate-base (romacs-term-passthrough-keymap romacs-term-alternate-exceptions))
-  (setcar (nthcdr 3 romacs-term--passthrough) romacs-term--passthrough-base)
+  (set-keymap-parent romacs-term-passthrough-map romacs-term--passthrough-base)
   (set-keymap-parent romacs-term-alternate-map romacs-term--alternate-base))
 
 (defun romacs-term--configure-passthrough ()
@@ -275,7 +273,7 @@ User bindings in `romacs-term-mode-map' and `romacs-term-alternate-map' stay."
 
 (defun romacs-term--ensure-keymaps ()
   "Build generated keymaps once and install routing, tracking, and focus hooks."
-  (unless romacs-term--passthrough-base (romacs-term-update-keymaps))
+  (unless (and romacs-term--passthrough-base (keymap-parent romacs-term-passthrough-map)) (romacs-term-update-keymaps))
   (romacs-term--configure-passthrough)
   (romacs-term--add-hook 'romacs--sequence-start-functions 'romacs-term--sequence-start)
   (romacs-term--add-hook 'romacs--sequence-end-functions 'romacs-term--sequence-end)

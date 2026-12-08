@@ -116,7 +116,7 @@ fn a_band_shows_control_characters_as_gnu_display_does() {
     let (spaced, runs, stretches) = super::shown_band("ab   cd", vec![(0..2, 'x'), (2..5, 'y'), (5..7, 'z')], &[(2..5, align)]);
     assert_eq!(spaced, "ab cd");
     assert_eq!(runs, vec![(0..2, 'x'), (2..3, 'y'), (3..5, 'z')]);
-    assert_eq!(stretches, vec![romacs_layout_input::Stretch { byte: 2, width: align, tree: None, rule: None }]);
+    assert_eq!(stretches, vec![romacs_layout_input::Stretch { byte: 2, width: align, tree: None }]);
 }
 
 /// A lone surrogate and a code above U+10FFFF are not printable, so a

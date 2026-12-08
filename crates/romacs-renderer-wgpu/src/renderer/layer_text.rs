@@ -109,7 +109,7 @@ impl WgpuRenderer {
             }
 
             self.draw_box_borders(ctx, want_overlay, spans);
-            self.draw_stretch_vectors(ctx, want_overlay);
+            self.draw_tree_connectors(ctx, want_overlay);
             self.draw_text_glyph_batches(ctx, want_overlay, glyph_atlas, &batches, stats);
             self.draw_text_decorations(ctx, want_overlay);
         }

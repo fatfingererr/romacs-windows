@@ -229,9 +229,8 @@ pub(super) fn prepare_child_targets(
     render: &mut GuiFrameRenderState,
     size: SnapshotSize,
 ) -> Result<Option<SnapshotLease>, super::surface::FrameRenderFailure> {
-    let sample = renderer.frame_sample();
     let needs_picture = render.compositor.child_frames.frames.values().any(|entry| {
-        entry.frame.background_alpha != 1.0 || entry.drawn(sample).0 < 1.0
+        entry.frame.background_alpha != 1.0 || entry.applied_frame_alpha != 1.0
     });
     mandatory_child_target(renderer, needs_picture, size)
 }

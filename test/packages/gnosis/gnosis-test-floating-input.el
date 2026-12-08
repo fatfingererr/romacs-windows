@@ -56,9 +56,7 @@
 
 (ert-deftest gnosis-test-floating-input-hint-face-and-placeholder-alignment ()
   "Study hints never inherit error/warning; placeholder has no leading offset and header escapes %."
-  (let ((inherit (ensure-list (face-attribute 'gnosis-face-hint :inherit nil 'default))))
-    (should (memq 'italic inherit))
-    (should-not (seq-intersection inherit '(error warning romacs-ui-error romacs-ui-warning))))
+  (should (eq (face-attribute 'gnosis-face-hint :inherit nil 'default) 'italic))
   (with-temp-buffer
     (let ((ov (make-overlay (point-min) (point-min) nil t nil)))
       (romacs-input-sync-placeholder (current-buffer) ov "Type answer…")

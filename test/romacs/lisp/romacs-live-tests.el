@@ -128,6 +128,39 @@ and a build of that commit: a plist `:top', `:src', `:build', `:commit'."
           (should (eq (keymap-parent rlt-km-child-map) old))
           (should (eq (lookup-key rlt-km-child-map "b") #'forward-char)))))))
 
+(ert-deftest romacs-live-a-composed-keymap-keeps-live-submaps-and-parents ()
+  ;; Composed keymaps `(keymap SUBMAP1 SUBMAP2)' must rewrite their submap
+  ;; elements back to the preserved live keymaps so runtime parents (such as
+  ;; `romacs-term-passthrough-map' / `romacs-term-alternate-map') survive reload.
+  (romacs-live-tests--with fx
+      `(("lisp/rlt-comp.el" . ,(romacs-live-tests--file "rlt-comp"
+                                   "(defvar rlt-comp-base nil)"
+                                   "(defvar rlt-comp-mode-map (let ((m (make-sparse-keymap))) (define-key m \"a\" #'ignore) m))"
+                                   "(defvar rlt-comp-sub-map (make-sparse-keymap))"
+                                   "(defvar rlt-comp-route (list 'keymap rlt-comp-mode-map rlt-comp-sub-map))"
+                                   "(defun rlt-comp-init () (setq rlt-comp-base (let ((m (make-sparse-keymap))) (define-key m \"x\" #'forward-char) m)) (set-keymap-parent rlt-comp-sub-map rlt-comp-base))")))
+    (require 'rlt-comp)
+    (funcall 'rlt-comp-init)
+    (let ((mode-old rlt-comp-mode-map)
+          (sub-old rlt-comp-sub-map)
+          (route-old rlt-comp-route))
+      (should (eq (lookup-key rlt-comp-route "a") #'ignore))
+      (should (eq (lookup-key rlt-comp-route "x") #'forward-char))
+      (romacs-live-tests--edit fx "lisp/rlt-comp.el"
+                               (romacs-live-tests--file "rlt-comp"
+                                   "(defvar rlt-comp-base nil)"
+                                   "(defvar rlt-comp-mode-map (let ((m (make-sparse-keymap))) (define-key m \"b\" #'backward-char) m))"
+                                   "(defvar rlt-comp-sub-map (make-sparse-keymap))"
+                                   "(defvar rlt-comp-route (list 'keymap rlt-comp-mode-map rlt-comp-sub-map))"
+                                   "(defun rlt-comp-init () (setq rlt-comp-base (let ((m (make-sparse-keymap))) (define-key m \"x\" #'forward-char) m)) (set-keymap-parent rlt-comp-sub-map rlt-comp-base))"))
+      (let ((report (romacs-live-tests--update fx)))
+        (should-not (plist-get report :refusals))
+        (should (eq rlt-comp-route route-old))
+        (should (eq (nth 1 rlt-comp-route) mode-old))
+        (should (eq (nth 2 rlt-comp-route) sub-old))
+        (should (eq (lookup-key rlt-comp-route "b") #'backward-char))
+        (should (eq (lookup-key rlt-comp-route "x") #'forward-char))))))
+
 (ert-deftest romacs-live-a-derived-modes-map-keeps-its-parent ()
   ;; `define-derived-mode' makes the child's map with no parent and gives
   ;; it one when the mode first runs: the new map the load makes has none,

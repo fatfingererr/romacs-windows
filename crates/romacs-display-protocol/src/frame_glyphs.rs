@@ -17,7 +17,7 @@ mod tree;
 pub use elements::*;
 pub use glyph::*;
 pub use shared::Glyphs;
-pub use tree::{RuleStyle, TreeConnector, TreeNodeKind};
+pub use tree::{TreeConnector, TreeNodeKind};
 
 /// Buffer collecting glyphs for current frame.
 ///
@@ -85,9 +85,6 @@ pub struct FrameGlyphBuffer {
     pub busy_plate: Option<(Color, f32)>,
     /// The windows owners lay out, drawn over the glyphs as pane pictures.
     pub foreign_panes: Vec<crate::foreign_pane::ForeignPaneEntry>,
-    /// The text animations the render thread drew into this copy to show
-    /// over its glyphs (`crate::text_animation::MotionOverlay`).
-    pub motion_overlays: Vec<crate::text_animation::MotionOverlay>,
 
     /// The status bar's band, while the frame shows one (VM2-STATUS-BAR).
     pub status_bar: Option<Rect>,
@@ -197,8 +194,6 @@ impl FrameGlyphBuffer {
             // (child-frame placement and decoration, window effects, panes).
             foreign_panes: _, busy_logo_text_area: _, busy_logo_foreground: _, busy_caption: _,
             busy_logo_owner_areas: _, busy_plate: _,
-            // Drawn over the frame after its glyph pass.
-            motion_overlays: _,
             layer: _,
             frame_alpha: _,
             no_accept_focus: _,

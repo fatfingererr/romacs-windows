@@ -149,24 +149,6 @@ not shown."
       (romacs-animate--wake)
       (should-not romacs-animate--elements))))
 
-(ert-deftest romacs-animate-gives-a-child-frame-overlaid-kinds-only ()
-  (romacs-animate-tests--with buffer
-    (cl-letf (((symbol-function 'romacs-animate--display-p) (lambda () t)))
-      (let ((child (romacs--create-frame `((parent-frame . ,(selected-frame)) (width . 20) (height . 3))))
-            (kind '(beacon 1 default)))
-        (unwind-protect
-            (progn
-              (set-window-buffer (frame-root-window child) buffer)
-              (romacs-animate-start 'romacs-animate-tests buffer 25 #'ignore
-                                    (lambda (_) (list :start 1 :cols 1 :rows 1 :kind kind)))
-              (romacs-animate-refresh 'romacs-animate-tests)
-              (should (equal (mapcar #'cadr romacs-animate--elements) (list (frame-root-window child))))
-              ;; A logo or a thread stays the top-level frame's.
-              (setq kind '(logo 0.5 0))
-              (romacs-animate-refresh 'romacs-animate-tests)
-              (should-not romacs-animate--elements))
-          (delete-frame child))))))
-
 (ert-deftest romacs-animate-wakes-as-a-layer-shows-its-buffer-again ()
   (romacs-animate-tests--with buffer
     (should (memq #'romacs-animate--wake (default-value 'romacs-layer-show-functions)))

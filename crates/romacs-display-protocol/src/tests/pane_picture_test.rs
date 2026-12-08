@@ -135,7 +135,6 @@ fn frame(window: DisplayWindowId) -> FrameGlyphBuffer {
             bidi_level: 0, x: 24.0, y: 0.0, width: 296.0, height: 16.0, bg: colour,
             face_id: PLAIN, box_vertical_edges: edges,
             tree: Some(Box::new(TreeConnector { step_px: 12, lane: 1, parent: Some(0), cont: true, rails: 1, ..TreeConnector::default() })),
-            rule: Some(crate::frame_glyphs::RuleStyle::Dashed),
         },
         image_glyph(window, IMAGE),
         FrameGlyph::FringeBitmap {
@@ -183,12 +182,12 @@ fn animations(window: DisplayWindowId) -> Vec<(u64, TextAnimation)> {
     let w = window.get().cast_unsigned();
     vec![
         ((1 << 32) | (w & 0xffff_ffff), TextAnimation {
-            window: w, top: 0, cols: 4, rows: 2, anchor: None, rise: None, row_byte: None, fps: 25, moving: true,
+            window: w, top: 0, cols: 4, rows: 2, anchor: None, rise: None, fps: 25, moving: true,
             still: false,
             kind: TextAnimationKind::Logo { cell_aspect: 0.5, epoch: 1, colours: LogoColours::default() },
         }),
         ((2 << 32) | (w & 0xffff_ffff), TextAnimation {
-            window: w, top: 1, cols: 8, rows: 1, anchor: Some(3), rise: Some((16.0, 16.0)), row_byte: None, fps: 30,
+            window: w, top: 1, cols: 8, rows: 1, anchor: Some(3), rise: Some((16.0, 16.0)), fps: 30,
             moving: true, still: false,
             kind: TextAnimationKind::Working {
                 work: romacs_logo::working::Work::Running, beats: 3, epoch: 2, colour: [1, 2, 3],

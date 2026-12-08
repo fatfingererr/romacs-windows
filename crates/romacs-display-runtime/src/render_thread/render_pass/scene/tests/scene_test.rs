@@ -14,8 +14,6 @@ mod root_picture_reset;
 mod window_switch;
 #[path = "busy_logo_test.rs"]
 mod busy_logo;
-#[path = "motion_overlays_test.rs"]
-mod motion_overlays;
 
 use romacs_display_protocol::types::DisplayFrameId;
 

@@ -160,25 +160,6 @@
       (should (eq (romacs-sections-at (1+ (point-min))) a))
       (should (equal (buffer-substring (romacs-section-start b) (romacs-section-end b)) "b\nz\n")))))
 
-(ert-deftest romacs-sections-heading-function-follows-the-fold ()
-  "A heading function draws the line for the fold state each time it
-changes, keeping point's column and the folded parent's invisibility."
-  (romacs-sections-tests--with
-    (let* ((label (lambda (name) (lambda (open) (concat (if open "v " "> ") name))))
-           (a (romacs-sections-insert
-               (funcall label "a")
-               :body (lambda () (romacs-sections-insert (funcall label "a1") :body (lambda () (insert "x\n"))))))
-           (a1 (car (romacs-section-children a))))
-      (should (equal (buffer-string) "v a\nv a1\nx\n"))
-      (goto-char 3)
-      (romacs-sections-toggle)
-      (should (equal (buffer-substring-no-properties (point-min) (line-end-position)) "> a"))
-      (should (= (point) 3))
-      (romacs-sections-collapse a1)
-      (should (equal (romacs-sections-tests--shown) "> a\n"))
-      (romacs-sections-toggle)
-      (should (equal (romacs-sections-tests--shown) "v a\n> a1\n")))))
-
 (ert-deftest romacs-sections-toggle-all ()
   (romacs-sections-tests--with
     (romacs-sections-tests--tree)

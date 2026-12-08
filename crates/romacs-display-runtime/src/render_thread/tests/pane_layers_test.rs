@@ -31,7 +31,7 @@ fn entry(request: u64) -> ForeignPaneEntry {
 fn animation(key: u64) -> (u64, TextAnimation) {
     let own = OWN.cast_unsigned();
     let kind = TextAnimationKind::Logo { cell_aspect: 0.5, epoch: key, colours: LogoColours::default() };
-    ((key << 32) | own, TextAnimation { window: own, top: 0, cols: 4, rows: 2, anchor: None, rise: None, row_byte: None, fps: 25, moving: true, still: false, kind })
+    ((key << 32) | own, TextAnimation { window: own, top: 0, cols: 4, rows: 2, anchor: None, rise: None, fps: 25, moving: true, still: false, kind })
 }
 
 /// The owner's picture of WINDOW for REQUEST, minted as V, of the entry's

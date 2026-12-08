@@ -428,13 +428,12 @@ self-grade reveals show Reference in neutral prose."
         (should-not (gnosis-test-review-layout--prefix window image))
         ;; Question text is centered with the same padding primitive.
         (should (gnosis-test-review-layout--prefix window 2))
-        ;; Padding never takes the first text's underline or background:
-        ;; it is the theme's own background, across a theme switch too.
+        ;; Padding never takes the first text's underline or background.
         (let ((padding (seq-some (lambda (overlay) (overlay-get overlay 'before-string))
                                  (overlays-at picture))))
           (should (plist-member (get-text-property 0 'face padding) :underline))
           (should-not (plist-get (get-text-property 0 'face padding) :underline))
-          (should (eq (plist-get (get-text-property 0 'face padding) :inherit) 'default)))))))
+          (should (plist-get (get-text-property 0 'face padding) :background)))))))
 
 (ert-deftest gnosis-review-layout-feedback-pins-picture ()
   "Feedback shows a retained picture from the top without moving text."

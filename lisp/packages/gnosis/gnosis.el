@@ -66,9 +66,6 @@
 (require 'gnosis-cloze)
 (require 'gnosis-nodes)
 (require 'gnosis-journal)
-(when (featurep 'romacs) (require 'gnosis-romacs))
-
-(declare-function romacs-ui-rule "romacs-ui" (&rest args))
 
 (defgroup gnosis nil
   "Knowledege Management System For Note Taking & Self Testing."
@@ -144,22 +141,16 @@ This is set automatically based on buffer type:
 ;;; Faces
 
 (defface gnosis-face-separator
-  (if (featurep 'romacs)
-      '((t :inherit romacs-ui-rule))
-    '((t :inherit shadow :strike-through t)))
-  "Face for section separator: a crisp hairline in the theme's rule
-colour under Romacs, elsewhere a dim struck-through line.")
+  '((t :inherit shadow :strike-through t))
+  "Face for section separator: a dim rule in the theme's `shadow' colour.")
 
 (defface gnosis-face-directions
   '((t :inherit bold))
   "Face for gnosis directions.")
 
 (defface gnosis-face-correct
-  (if (featurep 'romacs)
-      '((t :inherit (romacs-ui-success bold)))
-    '((t :inherit (success bold))))
-  "Face for a correct answer: the theme's success green, kept apart from
-its accent and warning under Romacs (`romacs-ui-success').")
+  '((t :inherit (success bold)))
+  "Face for user choice.")
 
 (defface gnosis-face-cloze
   '((t :inherit (highlight italic)))
@@ -174,11 +165,8 @@ its accent and warning under Romacs (`romacs-ui-success').")
   "Face for unanswered clozes.")
 
 (defface gnosis-face-hint
-  (if (featurep 'romacs)
-      '((t :inherit (romacs-ui-muted italic)))
-    '((t :inherit italic)))
-  "Face for study hints (neutral italic, never colliding with `error'):
-under Romacs the kit's muted text, legible at 4.5:1 (`romacs-ui-muted').")
+  '((t :inherit italic))
+  "Face for study hints (neutral italic, never colliding with `error').")
 
 (defface gnosis-face-cloze-unanswered
   '((t :inherit underline))
@@ -343,12 +331,10 @@ See `gnosis--call-with-bottom-prompt'."
   `(gnosis--call-with-bottom-prompt (lambda () ,@body)))
 
 (defun gnosis-insert-separator ()
-  "Insert a line separator across the text area: under Romacs a crisp
-1px rule (`romacs-ui-rule'), elsewhere a struck-through space."
-  (insert "\n" (propertize (if (featurep 'romacs)
-                               (romacs-ui-rule :face 'gnosis-face-separator)
-                             (propertize " " 'display '(space :width text) 'face 'gnosis-face-separator))
-                           'gnosis-display-layout 'independent)))
+  "Insert a line separator."
+  (insert "\n" (propertize " " 'display '(space :width text)
+                           'gnosis-display-layout 'independent
+                           'face 'gnosis-face-separator)))
 
 (defun gnosis-center-current-line ()
   "Center the current text line, ignoring leading spaces.

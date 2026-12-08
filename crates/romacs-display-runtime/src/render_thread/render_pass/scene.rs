@@ -21,7 +21,6 @@ use crate::render_thread::frame_windows::GuiFrameRenderState;
 #[cfg(test)]
 #[path = "scene/tests/scene_test.rs"]
 mod tests;
-use crate::render_thread::child_frames::ChildFrameEntry;
 use crate::render_thread::state::ChildFrameStyle;
 use romacs_renderer_wgpu::WgpuRenderer;
 
@@ -120,21 +119,28 @@ pub(super) fn render_frame_content_overlays(
     child_frame_style: &ChildFrameStyle,
 ) -> Result<(), super::surface::FrameRenderFailure> {
     let result = renderer.with_frame_effects(&mut render.compositor.renderer_effects, |renderer| {
-        renderer.render_motion_overlays(surface_view, content_size, &frame.motion_overlays, ((0.0, 0.0), None, 1.0));
-        let sample = renderer.frame_sample();
         let order = render.compositor.child_frames.sorted_for_rendering().to_vec();
         for child_id in order {
             let Some(child_entry) = render.compositor.child_frames.frames.get(&child_id) else {
                 continue;
             };
-            let Some((alpha, dy, clip_in_root)) = shown_child(child_entry, frame, sample) else {
-                // Out of view: its animations stop asking for frames.
-                render.compositor.text_animations.hide_child(&child_entry.frame);
+            if child_entry.frame.font_catalog_generation != frame.font_catalog_generation {
+                tracing::debug!(
+                    frame_id = child_id,
+                    child_generation = child_entry.frame.font_catalog_generation.get(),
+                    root_generation = frame.font_catalog_generation.get(),
+                    "skipping retained child frame from a stale font catalog generation"
+                );
+                continue;
+            }
+            let alpha = child_entry.applied_frame_alpha;
+            if alpha <= 0.0 {
+                continue;
+            }
+            let romacs_display_protocol::PresentedClip::Rect(clip_in_root) = child_entry.clip_in_root else {
                 continue;
             };
-            // Its animations painted over a copy, never over the retained frame.
-            let painted = render.compositor.text_animations.painted_child(&child_entry.frame);
-            let child_frame = painted.as_ref().unwrap_or(&child_entry.frame);
+            let child_frame = &child_entry.frame;
             let size = romacs_renderer_wgpu::SnapshotSize::new(content_size.0, content_size.1)
                 .ok_or(super::surface::FrameRenderFailure::WindowNotReady)?;
             let prepared = romacs_renderer_wgpu::renderer::PreparedChildFrame::new(
@@ -150,14 +156,35 @@ pub(super) fn render_frame_content_overlays(
             if let Some(atlas) = render.compositor.glyph_atlas.as_mut() {
                 atlas.set_current_frame_fonts(child_frame.font_bindings());
             }
-            draw_child(
-                renderer,
+            tracing::debug!(
+                parent_frame_id = render.emacs_frame_id,
+                frame_id = child_id,
+                x = child_entry.abs_x,
+                y = child_entry.abs_y,
+                width = child_frame.width,
+                height = child_frame.height,
+                alpha,
+                glyphs = child_frame.glyphs.len(),
+                "child_frame_lifecycle: render_child_frame_start"
+            );
+            renderer.render_child_frame_prepared(
                 surface_view,
                 prepared,
-                (child_entry, child_frame, (render.emacs_frame_id, child_id)),
-                (dy, clip_in_root, alpha),
+                child_entry.abs_x,
+                child_entry.abs_y,
+                clip_in_root,
                 render.compositor.glyph_atlas.as_mut().unwrap(),
-                (cursor_visible, child_frame_style),
+                cursor_visible,
+                child_frame_style.corner_radius,
+                child_frame_style.shadow_enabled,
+                child_frame_style.shadow_layers,
+                child_frame_style.shadow_offset,
+                child_frame_style.shadow_opacity,
+            );
+            tracing::debug!(
+                parent_frame_id = render.emacs_frame_id,
+                frame_id = child_id,
+                "child_frame_lifecycle: render_child_frame_done"
             );
         }
         Ok(())
@@ -167,70 +194,8 @@ pub(super) fn render_frame_content_overlays(
         atlas.set_current_frame_fonts(frame.font_bindings());
     }
     result?;
-    if render.compositor.renderer_effects.needs_redraw() || render.compositor.child_frames.revealing() {
+    if render.compositor.renderer_effects.needs_redraw() {
         render.mark_dirty();
     }
     Ok(())
-}
-
-/// How ENTRY's frame is drawn over FRAME at SAMPLE: its alpha, its rise and
-/// its clip in the root; None when it is not drawn at all (from a stale font
-/// catalog generation, faded out, or clipped away).
-fn shown_child(
-    entry: &ChildFrameEntry,
-    frame: &romacs_display_protocol::frame_glyphs::FrameGlyphBuffer,
-    sample: romacs_display_protocol::frame_time::FrameSample,
-) -> Option<(f32, f32, romacs_display_protocol::RootSurfaceRect)> {
-    if entry.frame.font_catalog_generation != frame.font_catalog_generation {
-        tracing::debug!(
-            child_generation = entry.frame.font_catalog_generation.get(),
-            root_generation = frame.font_catalog_generation.get(),
-            "skipping retained child frame from a stale font catalog generation"
-        );
-        return None;
-    }
-    let (alpha, dy) = entry.drawn(sample);
-    // A revealing frame rises into place with its clip.
-    let clip = (alpha > 0.0).then(|| entry.risen_clip(dy)).flatten()?;
-    Some((alpha, dy, clip))
-}
-
-/// Draw PREPARED, ENTRY's frame (CHILD, frame ID of PARENT), its
-/// animations' overlays inside it: risen DY, cut to CLIP, at ALPHA.
-#[allow(clippy::too_many_arguments)]
-fn draw_child(
-    renderer: &mut WgpuRenderer,
-    surface_view: &wgpu::TextureView,
-    prepared: romacs_renderer_wgpu::renderer::PreparedChildFrame<'_>,
-    (entry, child, (parent, id)): (&ChildFrameEntry, &romacs_display_protocol::frame_glyphs::FrameGlyphBuffer, (u64, u64)),
-    (dy, clip, alpha): (f32, romacs_display_protocol::RootSurfaceRect, f32),
-    atlas: &mut romacs_renderer_wgpu::WgpuGlyphAtlas,
-    (cursor_visible, style): (bool, &ChildFrameStyle),
-) {
-    tracing::debug!(
-        parent_frame_id = parent,
-        frame_id = id,
-        x = entry.abs_x,
-        y = entry.abs_y,
-        width = child.width,
-        height = child.height,
-        alpha,
-        glyphs = child.glyphs.len(),
-        "child_frame_lifecycle: render_child_frame_start"
-    );
-    renderer.render_child_frame_prepared(
-        surface_view,
-        prepared,
-        entry.abs_x,
-        entry.abs_y + dy,
-        clip,
-        atlas,
-        cursor_visible,
-        style.corner_radius,
-        style.shadow_enabled,
-        style.shadow_layers,
-        style.shadow_offset,
-        style.shadow_opacity,
-    );
-    tracing::debug!(parent_frame_id = parent, frame_id = id, "child_frame_lifecycle: render_child_frame_done");
 }

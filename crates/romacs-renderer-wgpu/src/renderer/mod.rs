@@ -52,15 +52,15 @@ mod scissor;
 mod snapshot_pool;
 pub(crate) use snapshot_pool::{SnapshotPool, SnapshotResources};
 pub use snapshot_pool::{SnapshotLease, SnapshotSize, texture_bytes};
-mod motion;
-mod rule;
 mod stats;
-mod svg_mask;
 mod tree_connector;
 mod ui_overlays;
+
 pub use frame_effects::RendererFrameEffects;
 pub(crate) use resources::*;
 pub use stats::*;
+
+
 
 /// Background fills replace alpha rather than accumulating it over the clear
 /// and over one another. Constant alpha supplies the frame opacity; source
@@ -835,7 +835,7 @@ impl WgpuRenderer {
             stencil,
             draw_parameters: draw::DrawParameterCache::new(bind_group_layout),
             submissions: Default::default(),
-            caches: RenderCaches { image: image_cache, surface: shader_surface_cache, mark_masks: Default::default() },
+            caches: RenderCaches { image: image_cache, surface: shader_surface_cache, busy_logo: Default::default() },
             root_gpu_timer,
             pane_quads: 0,
             arenas: VertexArenas::new(),

@@ -130,7 +130,6 @@ impl FrameGlyphBuffer {
             busy_caption: None,
             busy_plate: None,
             foreign_panes: Vec::new(),
-            motion_overlays: Vec::new(),
             status_bar: None,
             status_bar_places: Vec::new(),
             rounded_fills: Vec::new(),
@@ -497,7 +496,6 @@ impl FrameGlyphBuffer {
             face_id,
             box_vertical_edges,
             tree: None,
-            rule: None,
         };
         self.glyphs.push(glyph);
     }

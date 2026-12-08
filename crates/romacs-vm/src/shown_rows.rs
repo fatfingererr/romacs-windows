@@ -636,7 +636,7 @@ impl Rows<'_> {
             }
             if e.c.is_control() && e.c != '\n' && e.c != '\t' && let Some(escape) = self.escape { escape } else { face }
         };
-        if let crate::prim::ShownKind::Stretch(width) = e.kind { walk.stretches.push(Stretch { byte: display, width, tree: None, rule: None }); }
+        if let crate::prim::ShownKind::Stretch(width) = e.kind { walk.stretches.push(Stretch { byte: display, width, tree: None }); }
         if let crate::prim::ShownKind::Tree(k) = e.kind { walk.stretches.push(Stretch { byte: display, ..trees[k as usize] }); }
         if let crate::prim::ShownKind::Image(k) = e.kind { walk.images.push(InlineImage { byte: display, ..images[k as usize] }); }
         // A relative space's width waits for the host's glyph of C.

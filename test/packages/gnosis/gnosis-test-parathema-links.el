@@ -5,11 +5,6 @@
 (require 'ert)
 (require 'gnosis-review)
 
-(defconst gnosis-test-parathema-links--label
-  (if (featurep 'romacs) "\n\n── Parathema  " "")
-  "What an explanation starts under in an empty buffer: under Romacs its
-labelled rule (`gnosis-romacs-parathema'), elsewhere nothing.")
-
 (defun gnosis-test-parathema-links--assert-newlines ()
   "Assert that newlines in the current buffer have no link styling."
   (save-excursion
@@ -37,20 +32,6 @@ labelled rule (`gnosis-romacs-parathema'), elsewhere nothing.")
                             (lookup-key (get-text-property position 'keymap)
                                         [mouse-2]))))))
 
-(ert-deftest gnosis-test-parathema-links-label-follows-its-section ()
-  "Under Romacs the label stands alone under a separator, and one blank
-line above its rule after a section ending in a newline."
-  (skip-unless (featurep 'romacs))
-  (dolist (case '((gnosis-display-correct-answer-mcq ("one" "two") "\nParathema\nNote\n")
-                  (gnosis-display-cloze-user-answer ("three") "three\n\n── Parathema  \nNote\n")))
-    (with-temp-buffer
-      (gnosis-mode)
-      (let ((gnosis-review-buffer-name (buffer-name))
-            (gnosis-center-content nil))
-        (apply (car case) (cadr case))
-        (gnosis-display-parathema "Note")
-        (should (string-suffix-p (nth 2 case) (buffer-string)))))))
-
 (ert-deftest gnosis-test-parathema-links-filled-newlines ()
   "Wrap real fontified link descriptions without styling empty line areas."
   (dolist (center '(nil t))
@@ -62,10 +43,9 @@ line above its rule after a section ending in a newline."
              (snapshot (copy-sequence source)))
         (setq-local gnosis-center-content center fill-column 24)
         (gnosis-display-parathema source)
-        (should (equal (concat gnosis-test-parathema-links--label
-                               (if center
-                                   "\nBefore Alpha beta gamma\ndelta epsilon zeta eta\ntheta after *bold*.\n"
-                                 "\nBefore Alpha beta gamma delta epsilon zeta eta theta after *bold*.\n"))
+        (should (equal (if center
+                           "\nBefore Alpha beta gamma\ndelta epsilon zeta eta\ntheta after *bold*.\n"
+                         "\nBefore Alpha beta gamma delta epsilon zeta eta theta after *bold*.\n")
                        (buffer-string)))
         (gnosis-test-parathema-links--assert-newlines)
         (dolist (label '("Alpha" "gamma" "delta" "eta" "theta"))
@@ -90,10 +70,9 @@ line above its rule after a section ending in a newline."
            (concat surrounding "\n\n"
                    "[[https://example.org/source][Alpha\nbeta]]\n\n"
                    surrounding))
-          (should (equal (concat gnosis-test-parathema-links--label
-                                 (if (equal surrounding "Plain")
-                                     "\nPlain\n\nAlpha\nbeta\n\nPlain\n"
-                                   "\nOther\n\nAlpha\nbeta\n\nOther\n"))
+          (should (equal (if (equal surrounding "Plain")
+                             "\nPlain\n\nAlpha\nbeta\n\nPlain\n"
+                           "\nOther\n\nAlpha\nbeta\n\nOther\n")
                          (buffer-string)))
           (gnosis-test-parathema-links--assert-newlines)
           (gnosis-test-parathema-links--assert-label "Alpha")

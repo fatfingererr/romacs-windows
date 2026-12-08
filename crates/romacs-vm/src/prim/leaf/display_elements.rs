@@ -30,9 +30,9 @@ pub(super) enum Shape {
     /// A character glyph WIDTH columns wide; a newline is zero wide.
     Glyph { c: u32, width: i64 },
     Tab,
-    Stretch { width: i64, zero_ok: bool, rule: Option<romacs_layout_input::RuleStyle> },
-    /// `:align-to', TARGET columns from the text area's left edge; RULE, either's `:rule'.
-    Align { target: i64, rule: Option<romacs_layout_input::RuleStyle> },
+    Stretch { width: i64, zero_ok: bool },
+    /// `:align-to', TARGET columns from the text area's left edge.
+    Align { target: i64 },
     /// A glyphless character shown as WIDTH columns (term.c
     /// produce_glyphless_glyph).
     Glyphless { width: i64, c: u32, how: Glyphless },

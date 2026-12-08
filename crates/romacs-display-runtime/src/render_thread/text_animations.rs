@@ -11,15 +11,11 @@
 //!
 //! Where the renderer allows dynamic effects (a GPU), an animation is drawn
 //! as a page scene (page_scenes.rs) over its blanked cells, at the display's
-//! rate; elsewhere, and if the GPU refuses the scene, as its cells.  An
-//! overlaid kind (a mark, a sweep, a flash, a beacon) is drawn by the GPU
-//! over the frame that shows its window, the root frame or a child frame
-//! (`MotionOverlay`), and elsewhere not at all: its text shows.  A one-shot
-//! kind that has settled asks for no more frames.
+//! rate; elsewhere, and if the GPU refuses the scene, as its cells.
 //! Under ROMACS_DIAGNOSTICS=1 each change of how an animation is drawn
 //! (scene and where, cells, or out of view) is a line on stderr.
 use romacs_display_protocol::{FrameGlyph, FrameGlyphBuffer};
-use romacs_display_protocol::text_animation::{TextAnimation, clear, clear_within, paint};
+use romacs_display_protocol::text_animation::{TextAnimation, clear, paint};
 use romacs_renderer_wgpu::{WgpuGlyphAtlas, WgpuRenderer};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -51,8 +47,6 @@ struct Running {
 pub(crate) enum Drawn {
     /// As its scene's placement, at this frame rectangle.
     Scene(kurbo::Rect),
-    /// As an overlay over this frame rectangle.
-    Overlay(kurbo::Rect),
     /// As its cells.
     Cells,
     /// Not at all: its block is out of its window's view.
@@ -65,38 +59,7 @@ impl Running {
     }
 
     fn fps(&self) -> u32 {
-        if self.drawn_as_scene() || self.animation.kind.overlaid() { SCENE_FPS } else { self.animation.fps }
-    }
-
-    /// How long until its next frame after its last; None once it has
-    /// settled.
-    fn wait(&self) -> Option<Duration> {
-        let fps = self.fps();
-        if fps == 0 { return None; }
-        self.animation.kind.next_frame(self.moved, fps).map(Duration::from_secs_f64)
-    }
-
-    /// Whether it would move now, HALTED or not: Lisp lets it, and it has
-    /// not settled.
-    fn runs(&self, halted: bool) -> bool {
-        self.animation.moving && !halted && self.wait().is_some()
-    }
-
-    /// Whether the last painted frame drew it so a tick shows: not out of
-    /// view, nor an overlaid kind left to its text.  Before any frame was
-    /// painted, it may.
-    fn drawable(&self) -> bool {
-        match self.drawn {
-            Some(Drawn::Hidden) => false,
-            Some(Drawn::Cells) => !self.animation.kind.overlaid(),
-            _ => true,
-        }
-    }
-
-    /// Whether it moves now: it runs (`Self::runs`) and is drawn.  One out
-    /// of view asks for no frames until a frame shows it again.
-    fn moves(&self, halted: bool) -> bool {
-        self.drawable() && self.runs(halted)
+        if self.drawn_as_scene() { SCENE_FPS } else { self.animation.fps }
     }
 }
 
@@ -107,9 +70,6 @@ pub(crate) struct TextAnimations {
     occluded: bool,
     /// Scenes of animations that ended, for the renderer to free.
     retired: Vec<PageScene>,
-    /// Whether the renderer draws motion (a GPU), as the last scenes
-    /// prepared said: else an overlaid kind is not drawn.
-    dynamic: bool,
 }
 
 impl TextAnimations {
@@ -144,7 +104,6 @@ impl TextAnimations {
     /// Bring the scene of every animation to its motion time in FRAME, where
     /// GPU allows it; the others are drawn as cells.
     pub(crate) fn prepare_scenes(&mut self, frame: &FrameGlyphBuffer, gpu: bool, renderer: &mut WgpuRenderer) {
-        self.dynamic = gpu;
         for running in self.running.values_mut() {
             if !gpu || !running.animation.kind.scened() {
                 if let Some(scene) = running.scene.take() { self.retired.push(scene); }
@@ -176,8 +135,8 @@ impl TextAnimations {
     /// When the next moving frame is due, if any moves.
     pub(crate) fn deadline(&self, now: Instant) -> Option<Instant> {
         let halted = self.halted();
-        self.running.values().filter(|r| r.moves(halted))
-            .map(|r| r.last.map_or(now, |last| last + r.wait().unwrap_or_default()))
+        self.running.values().filter(|r| moves(&r.animation, halted))
+            .map(|r| r.last.map_or(now, |last| last + Duration::from_secs(1) / r.fps()))
             .min()
     }
 
@@ -187,13 +146,12 @@ impl TextAnimations {
         let mut advanced = false;
         let halted = self.halted();
         for running in self.running.values_mut() {
-            if !running.moves(halted) { continue; }
-            let period = running.wait().unwrap_or_default();
+            if !moves(&running.animation, halted) { continue; }
+            let period = Duration::from_secs(1) / running.fps();
             match running.last {
                 Some(last) if now < last + period => {}
                 Some(last) => {
-                    // A wait it asked for is motion, not lateness.
-                    running.moved += now.saturating_duration_since(last).min(MAX_STEP.max(period)).as_secs_f64();
+                    running.moved += now.saturating_duration_since(last).min(MAX_STEP).as_secs_f64();
                     running.last = Some(now);
                     advanced = true;
                 }
@@ -204,53 +162,42 @@ impl TextAnimations {
         advanced
     }
 
-    /// Paint every animation over FRAME, the root frame's copy about to be
-    /// drawn: a scene's surface over its block, its cells taken out, its
-    /// cells, or an overlay where FRAME shows its window.  Its glyphs then
+    /// Paint every animation over FRAME, the copy about to be drawn: a
+    /// scene's surface over its block, its cells taken out, or its cells. Its glyphs then
     /// differ from the producer's, so it no longer promises to paint as
     /// another frame of its layout identity does (a retained root picture
     /// would show a still animation).
     pub(crate) fn paint(&mut self, frame: &mut FrameGlyphBuffer) {
-        self.paint_over(frame, true);
-    }
-
-    /// CHILD, a child frame, with the overlaid animations of the windows it
-    /// shows painted over a copy of it; None when it shows none.  Scenes and
-    /// cells stay the root frame's.
-    pub(crate) fn painted_child(&mut self, child: &FrameGlyphBuffer) -> Option<FrameGlyphBuffer> {
-        if !self.running.values().any(|r| r.animation.kind.overlaid() && shows_window(child, r.animation.window)) {
-            return None;
-        }
-        let mut painted = child.clone();
-        self.paint_over(&mut painted, false);
-        Some(painted)
-    }
-
-    /// CHILD, a child frame, is not drawn this frame (clipped away, faded
-    /// out or stale): the overlaid animations of the windows it shows are
-    /// out of view, and ask for no frames until a frame shows them again.
-    pub(crate) fn hide_child(&mut self, child: &FrameGlyphBuffer) {
+        if !self.running.is_empty() { frame.layout_identity = 0; }
         for running in self.running.values_mut() {
-            if running.animation.kind.overlaid() && shows_window(child, running.animation.window) {
+            // A thread's block, confirmed on this frame's rows.
+            let Some(placed) = romacs_display_protocol::text_animation::located(frame, &running.animation) else {
                 running.report(Drawn::Hidden);
-            }
-        }
-    }
-
-    fn paint_over(&mut self, frame: &mut FrameGlyphBuffer, root: bool) {
-        let (dynamic, halted) = (self.dynamic, self.halted());
-        let mut changed = false;
-        for running in self.running.values_mut() {
-            let overlaid = running.animation.kind.overlaid();
-            if (overlaid && !shows_window(frame, running.animation.window)) || (!overlaid && !root) { continue; }
-            changed |= if overlaid {
-                running.paint_overlay(frame, dynamic, halted)
-            } else {
-                running.paint_cells(frame);
-                true
+                continue;
             };
+            let block = page_scenes::block(frame, &placed);
+            let shown = running.scene.as_ref().filter(|_| running.drawn_as_scene())
+                .zip(block)
+                .and_then(|(scene, block)| scene.glyph(&block));
+            running.report(match (&shown, block) {
+                (Some(FrameGlyph::Surface { x, y, width, height, .. }), _) =>
+                    Drawn::Scene(kurbo::Rect::new(f64::from(*x), f64::from(*y), f64::from(x + width), f64::from(y + height))),
+                (_, Some(_)) => Drawn::Cells,
+                (_, None) => Drawn::Hidden,
+            });
+            if let Some(glyph) = shown {
+                // The scene covers the block: its cells are taken out, not
+                // blanked, so a tick draws the scene and the rest alone.
+                clear(frame, &running.animation);
+                frame.glyphs.push(glyph);
+                continue;
+            }
+            let moved = running.moved;
+            if running.cells.as_ref().is_none_or(|(at, _)| *at != moved) {
+                running.cells = Some((moved, running.animation.cells(moved)));
+            }
+            if let Some((_, cells)) = &running.cells { paint(frame, &placed, cells); }
         }
-        if changed { frame.layout_identity = 0; }
     }
 
     #[cfg(test)]
@@ -266,82 +213,19 @@ impl TextAnimations {
 }
 
 impl Running {
-    /// Paint a scene's surface or its cells over FRAME.
-    fn paint_cells(&mut self, frame: &mut FrameGlyphBuffer) {
-        // A thread's block, confirmed on this frame's rows.
-        let Some(placed) = romacs_display_protocol::text_animation::located(frame, &self.animation) else {
-            self.report(Drawn::Hidden);
-            return;
-        };
-        let block = page_scenes::block(frame, &placed);
-        let shown = self.scene.as_ref().filter(|_| self.drawn_as_scene())
-            .zip(block)
-            .and_then(|(scene, block)| scene.glyph(&block));
-        self.report(match (&shown, block) {
-            (Some(FrameGlyph::Surface { x, y, width, height, .. }), _) =>
-                Drawn::Scene(kurbo::Rect::new(f64::from(*x), f64::from(*y), f64::from(x + width), f64::from(y + height))),
-            (_, Some(_)) => Drawn::Cells,
-            (_, None) => Drawn::Hidden,
-        });
-        if let Some(glyph) = shown {
-            // The scene covers the block: its cells are taken out, not
-            // blanked, so a tick draws the scene and the rest alone.
-            clear(frame, &self.animation);
-            frame.glyphs.push(glyph);
-            return;
-        }
-        let moved = self.moved;
-        if self.cells.as_ref().is_none_or(|(at, _)| *at != moved) {
-            self.cells = Some((moved, self.animation.cells(moved)));
-        }
-        if let Some((_, cells)) = &self.cells { paint(frame, &placed, cells); }
-    }
-
-    /// Put its overlay over FRAME where the GPU draws motion (DYNAMIC), the
-    /// text it covers taken out, in its still form while it does not move
-    /// (HALTED, paused or settled); whether FRAME changed.  A settled flash
-    /// shows nothing.
-    fn paint_overlay(&mut self, frame: &mut FrameGlyphBuffer, dynamic: bool, halted: bool) -> bool {
-        let animation = &self.animation;
-        let settled = animation.kind.settles_after().is_some_and(|end| self.moved >= end);
-        if !dynamic || (settled && !animation.kind.covers()) {
-            self.report(Drawn::Cells);
-            return false;
-        }
-        let still = animation.still || !self.runs(halted);
-        let Some(overlay) = animation.overlay(frame, self.moved, still) else {
-            self.report(Drawn::Hidden);
-            return false;
-        };
-        if animation.kind.covers() { clear_within(frame, animation.window, overlay.rect); }
-        let r = overlay.rect;
-        self.report(Drawn::Overlay(kurbo::Rect::new(f64::from(r.x), f64::from(r.y), f64::from(r.right()), f64::from(r.bottom()))));
-        frame.motion_overlays.push(overlay);
-        true
-    }
-
-    /// Keep how this frame draws it; say so when that changed.  Once it is
-    /// no longer drawn its clock stops: it keeps its motion and starts
-    /// again with a still first frame when a frame shows it again.
+    /// Keep how this frame draws it; say so when that changed.
     fn report(&mut self, drawn: Drawn) {
         if self.drawn == Some(drawn) { return; }
         self.drawn = Some(drawn);
-        if !self.drawable() { self.last = None; }
         if !super::diagnostics() { return; }
         let window = self.animation.window;
         match drawn {
-            Drawn::Scene(r) | Drawn::Overlay(r) => eprintln!("romacs-text-animation: window={window} drawn={} x={} y={} width={} height={}",
-                                         if matches!(drawn, Drawn::Scene(_)) { "scene" } else { "overlay" }, r.x0, r.y0, r.width(), r.height()),
+            Drawn::Scene(r) => eprintln!("romacs-text-animation: window={window} drawn=scene x={} y={} width={} height={}",
+                                         r.x0, r.y0, r.width(), r.height()),
             Drawn::Cells => eprintln!("romacs-text-animation: window={window} drawn=cells"),
             Drawn::Hidden => eprintln!("romacs-text-animation: window={window} drawn=hidden"),
         }
     }
-}
-
-/// Whether FRAME shows window WINDOW's text.
-fn shows_window(frame: &FrameGlyphBuffer, window: u64) -> bool {
-    frame.glyphs.iter().any(|glyph| matches!(glyph,
-        FrameGlyph::Char { slot_id, row_role, .. } if row_role.is_text_row() && slot_id.window_id.get().cast_unsigned() == window))
 }
 
 impl super::state::RenderApp {
@@ -367,6 +251,10 @@ fn redraw(window: &mut super::frame_windows::GuiFrameWindowState) {
     compositor.current_scene_generation = super::frame_state::next_scene_generation();
     window.render.mark_dirty();
     window.request_redraw();
+}
+
+fn moves(animation: &TextAnimation, halted: bool) -> bool {
+    animation.moving && !halted && animation.fps > 0
 }
 
 #[cfg(test)]

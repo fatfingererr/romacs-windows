@@ -21,22 +21,12 @@
 ;; the start that frame's redisplay chose, so scrolling needs no Lisp.  The scheduler keeps it in `romacs-animate--elements',
 ;; which every frame the evaluator freezes carries to the display while
 ;; the window shows BUFFER, and FRAME-FN draws only still frames.
-;;
-;; Besides (logo CELL-ASPECT EPOCH) and (working WORK EPOCH FACE BEATS),
-;; a :kind a GPU draws over the block from :start's character on:
-;; (mark STYLE EPOCH FACE ACCENT-FACE), STYLE `glitch', `fade' or `spin';
-;; (rule-sweep EPOCH FACE ACCENT-FACE LOOPING); (flash EPOCH FACE
-;; DURATION-MS); (beacon EPOCH FACE).  A new EPOCH starts one over; a
-;; one-shot sweep or flash then settles and costs no more frames.  The
-;; block's text is what shows without a GPU: write its still frame there.
 ;; Without ELEMENT-FN, or where the display draws no
 ;; animation, FRAME-FN draws every frame from one Lisp frame clock: a
 ;; repeating timer at the fastest rate a moving animation asks for.
 ;;
 ;; Either way an animation moves only while its buffer is shown in the
-;; selected frame's top-level frame, or, one the display draws, in a
-;; visible child frame of it (a floating layer, overlaid kinds only),
-;; that frame has focus, it is not paused, and motion is
+;; selected frame, that frame has focus, it is not paused, and motion is
 ;; allowed (`romacs-animate-motion-p', `romacs-animation').  Otherwise
 ;; nothing runs for it:
 ;; there is no timer, and the display holds its last frame.  A command, a
@@ -138,40 +128,11 @@ animation (`romacs-animate--display-p')."
     (dolist (animation romacs-animate--animations found)
       (when (equal (romacs-animate--slot animation :id) id) (setq found animation)))))
 
-(defun romacs-animate--root-frame (frame)
-  "FRAME's top-level frame: FRAME itself when it has no parent."
-  (let ((parent (frame-parent frame)))
-    (while parent
-      (setq frame parent parent (frame-parent frame)))
-    frame))
-
-(defconst romacs-animate--overlaid '(mark rule-sweep flash beacon)
-  "The kinds the display draws over a block in any frame, a child
-frame's too; the others it draws in top-level frames only.")
-
 (defun romacs-animate--windows (animation)
-  "The windows that show ANIMATION's buffer in the selected frame's
-top-level frame, and, where the display draws ANIMATION, in a visible
-child frame of it (a floating layer): each shows its own animation,
-whichever window is selected."
-  (let ((buffer (romacs-animate--slot animation :buffer))
-        (root (romacs-animate--root-frame (selected-frame)))
-        (hosted (romacs-animate--hosted-p animation))
-        (windows nil))
-    (when (buffer-live-p buffer)
-      (dolist (window (get-buffer-window-list buffer 'nomini t))
-        (let ((frame (window-frame window)))
-          (when (or (eq frame root)
-                    (and hosted (frame-visible-p frame)
-                         (eq (romacs-animate--root-frame frame) root)))
-            (push window windows)))))
-    (nreverse windows)))
-
-(defun romacs-animate--placeable-p (window element)
-  "Whether the display draws ELEMENT in WINDOW: any kind in a top-level
-frame, an overlaid one (`romacs-animate--overlaid') in a child frame."
-  (or (null (frame-parent (window-frame window)))
-      (memq (car-safe (plist-get element :kind)) romacs-animate--overlaid)))
+  "The windows of the selected frame that show ANIMATION's buffer: each
+shows its own animation, whichever window is selected."
+  (let ((buffer (romacs-animate--slot animation :buffer)))
+    (and (buffer-live-p buffer) (get-buffer-window-list buffer 'nomini (selected-frame)))))
 
 (defun romacs-animate--shown-buffers ()
   "The buffers shown now, and those shown as the last window change was
@@ -192,9 +153,8 @@ with no window change."
 
 (defun romacs-animate--moving-p (animation motion)
   "Whether ANIMATION moves: MOTION allowed, not paused, shown in the
-selected frame's top-level frame, or a visible child frame of it where
-the display draws it (`romacs-animate--windows'), and the selected frame
-focused.  Which window is selected does not matter."
+selected frame, and that frame focused.  Which window is selected does
+not matter."
   (and motion (not (romacs-animate--slot animation :paused))
        (romacs-animate--windows animation) (romacs-animate--focused-p)))
 
@@ -248,7 +208,7 @@ it, else none."
       (dolist (window (romacs-animate--windows animation))
         (let ((element (with-current-buffer buffer
                          (funcall (romacs-animate--slot animation :element) window))))
-          (when (and element (romacs-animate--placeable-p window element))
+          (when element
             (push (list key window buffer (plist-get element :start) (plist-get element :cols)
                         (plist-get element :rows) (romacs-animate--slot animation :fps) moving
                         (plist-get element :kind))

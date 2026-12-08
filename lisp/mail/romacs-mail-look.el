@@ -15,11 +15,13 @@
 (require 'subr-x)
 (require 'romacs-icons)
 (require 'romacs-theme)
-(require 'romacs-ui)
 ;; The selected row's face inherits `hl-line': its background must exist
 ;; when faces are derived, or they are only legible off the selection.
 (require 'hl-line)
 
+(declare-function romacs-color-oklab "crates/romacs-vm/src/prims/colour.rs" (color))
+(declare-function romacs-color-from-oklab "crates/romacs-vm/src/prims/colour.rs" (lab))
+(declare-function romacs-color--oklch "crates/romacs-vm/src/prims/colour.rs" (l chroma hue))
 
 (defcustom romacs-mail-glyphs
   '((selected . "▌") (unread . "●") (replied . "↩")
@@ -221,6 +223,28 @@ else the one they prefer."
                (gethash (romacs-mail--author-key from) romacs-mail-author-palette)))
       (aref romacs-mail-author-faces (romacs-mail--author-slot (romacs-mail--author-key from)))))
 
+(defun romacs-mail--hue-colour (degrees)
+  "The colour at Oklch hue DEGREES that reads on the theme's background
+at 5.5:1, one chroma for every hue, so that hues alone tell colours
+apart.  It starts nearer the background than the text and moves toward
+the text only until it reads: a light theme's colours stay colours, not
+near-black.  Nil when the theme has no colours."
+  (let ((fg (romacs-color-hex (face-foreground 'default nil t)))
+        (bg (romacs-color-hex (face-background 'default nil t))))
+    (when (and fg bg)
+      (let* ((fl (car (romacs-color-oklab fg)))
+             (bl (car (romacs-color-oklab bg)))
+             (step (if (> fl bl) 0.01 -0.01))
+             (hue (* degrees (/ float-pi 180)))
+             (lightness (+ bl (* 0.4 (- fl bl))))
+             (colour nil))
+        ;; Lightness alone moves, in Oklch, so the chroma that tells hues
+        ;; apart stays as far as the gamut allows.
+        (while (progn (setq colour (romacs-color-from-oklab (romacs-color--oklch lightness 0.13 hue)))
+                      (and (< (romacs-color-contrast colour bg) 5.5) (< 0 lightness 1)))
+          (setq lightness (+ lightness step)))
+        colour))))
+
 (defun romacs-mail--selection-background ()
   "The background of a selected list row, or nil when it has none."
   (romacs-color-hex (face-background 'romacs-list-row nil t)))
@@ -292,20 +316,20 @@ its hue kept, away from the text.  Nil without colours."
     (cl-loop for hue in romacs-mail--author-hues
              for i from 0
              do (romacs-mail--set-spec (aref romacs-mail-author-faces i)
-                                       (list :foreground (romacs-ui-hue-colour hue))
+                                       (list :foreground (romacs-mail--hue-colour hue))
                                        `(:inherit ,(aref romacs-mail--author-fallbacks i))))
     (cl-loop for hue in romacs-mail--chip-hues
              for i from 0
              do (romacs-mail--set-spec (intern (format "romacs-mail-tag-%d" i))
-                                       (list :foreground (romacs-ui-hue-colour hue) :inherit 'romacs-mail-tag)
+                                       (list :foreground (romacs-mail--hue-colour hue) :inherit 'romacs-mail-tag)
                                        '(:inherit romacs-mail-tag)))
-    (let ((unread (romacs-ui-hue-colour romacs-mail--unread-hue)))
+    (let ((unread (romacs-mail--hue-colour romacs-mail--unread-hue)))
       (romacs-mail--set-spec 'romacs-mail-unread-mark (list :foreground unread) '(:inherit romacs-icons-blue))
       (romacs-mail--set-spec 'romacs-mail-tag-unread
                              (list :foreground unread :weight 'bold :inherit 'romacs-mail-tag)
                              '(:inherit (romacs-icons-blue romacs-mail-tag) :weight bold)))
-    (let ((amber (romacs-ui-hue-colour romacs-mail--amber-hue))
-          (chain (romacs-ui-hue-colour 38)))
+    (let ((amber (romacs-mail--hue-colour romacs-mail--amber-hue))
+          (chain (romacs-mail--hue-colour 38)))
       (romacs-mail--set-spec 'romacs-mail-flag-mark (list :foreground amber) '(:inherit warning))
       (romacs-mail--set-spec 'romacs-mail-tag-flagged (list :foreground amber :inherit 'romacs-mail-tag)
                              '(:inherit (warning romacs-mail-tag)))
@@ -320,6 +344,19 @@ its hue kept, away from the text.  Nil without colours."
 (add-hook 'enable-theme-functions #'romacs-mail--derive-faces)
 (add-hook 'disable-theme-functions #'romacs-mail--derive-faces)
 (romacs-mail--derive-faces)
+
+(defun romacs-mail-state-slots (glyphs)
+  "Lay GLYPHS (strings or nil) in fixed two-column slots from column 1.
+An empty slot uses two plain spaces so unmarked rows stay on the native
+fast path."
+  (let ((col 1) (out (list " ")))
+    (dolist (glyph glyphs)
+      (setq col (+ col 2))
+      (push (if glyph
+                (concat glyph (propertize " " 'display `(space :align-to ,col)))
+              "  ")
+            out))
+    (apply #'concat (nreverse out))))
 
 (defun romacs-mail-attribution-p (line)
   "Return non-nil when LINE looks like a reply attribution (`... writes:')."
