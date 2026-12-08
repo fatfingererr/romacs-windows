@@ -239,7 +239,7 @@ impl crate::window::Windows<'_> {
         // An integer past any header's width finds nothing, as i32::MAX does.
         let x = match self.vm.object_if(x) {
             Some(Object::Float(f)) => *f,
-            _ => f64::from(i32::try_from(x.integer_value().ok_or(crate::prim::Fault::Wrong("numberp", x))?).unwrap_or(i32::MAX)),
+            _ => f64::from(i32::try_from(x.integer_value().ok_or_else(|| crate::prim::Fault::Wrong("numberp", x))?).unwrap_or(i32::MAX)),
         };
         self.vm.pane_header_string_at(window, x).map_err(crate::prim::Fault::Error)
     }
