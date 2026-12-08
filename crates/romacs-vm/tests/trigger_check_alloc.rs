@@ -21,7 +21,7 @@ fn a_check_allocates_nothing_found_current_or_stale() {
     vm.set_frame_geometry(800, 400, 20, 10).unwrap();
     vm.eval_source(SHOWN).unwrap();
     let shown = vm.frame_snapshot(800, 400).unwrap();
-    let accepted = vm.display_acceptance(Some(&shown)).unwrap();
+    let accepted = vm.display_acceptance().unwrap();
     // The first check settles what a check caches; the later ones are measured.
     assert_eq!(vm.display_stale(&shown, &accepted).unwrap(), Staleness::Current);
     let (found, allocs, _, _) = measure(|| vm.display_stale(&shown, &accepted).unwrap());

@@ -102,7 +102,7 @@ process held and this one does not, once.  Its timers, which would run
 here again; its exit hooks, which would save the session's files and stop
 its servers from here; its buffers' auto-save files, which `kill-emacs'
 or `do-auto-save' here would write over with the image's text; its
-workers and owners; its file watches; and its agent service, whose
+workers; its file watches; and its agent service, whose
 sockets are the session's.  Its processes left the process list as the
 image was restored, no sentinel run (`Vm::live_reinit')."
   (setq timer-list nil timer-idle-list nil kill-emacs-hook nil)

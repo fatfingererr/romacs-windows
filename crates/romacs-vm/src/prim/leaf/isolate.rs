@@ -195,19 +195,4 @@ impl Leaf<'_> {
     pub(crate) fn isolate_pool_memory(&mut self) -> u64 {
         self.vm.isolate_pool_memory()
     }
-
-    pub(crate) fn owner_become(&mut self) -> std::result::Result<(), Fault> {
-        self.vm.owner_become().map_err(Fault::Error)
-    }
-
-    /// `(WEDGED NEXT SENT ANSWERED)` of owner ID (`Vm::owner_ping`): NEXT the
-    /// seconds until it needs another look, or nil.
-    pub(crate) fn owner_ping(&mut self, id: u64, delay: std::time::Duration, busy: bool) -> Out {
-        let state = self.vm.owner_ping(id, delay, busy).map_err(Fault::Error)?;
-        let wedged = if state.wedged { Value::TRUE } else { Value::NIL };
-        let look = state.next.map_or(Value::NIL, |next| self.float(next.as_secs_f64()));
-        let pinged = Value::integer(i64::try_from(state.sent).unwrap_or(i64::MAX)).map_err(Fault::Error)?;
-        let answered = Value::integer(i64::try_from(state.answered).unwrap_or(i64::MAX)).map_err(Fault::Error)?;
-        Ok(self.vm.list_value(&[wedged, look, pinged, answered]))
-    }
 }

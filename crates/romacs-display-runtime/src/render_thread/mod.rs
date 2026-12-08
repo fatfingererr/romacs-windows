@@ -35,7 +35,6 @@ mod media;
 mod models;
 mod documents;
 mod page_scenes;
-mod pane_layers;
 #[cfg(test)]
 #[path = "tests/modifier_policy_cooking_test.rs"]
 mod modifier_policy_cooking_test;

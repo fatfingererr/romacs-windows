@@ -51,7 +51,7 @@ impl Session {
     fn publish(&mut self) -> (romacs_layout_input::FrameSnapshot, romacs_vm::DisplayAcceptance) {
         self.paint();
         let shown = self.vm.frame_snapshot(1280, 800).unwrap();
-        let accepted = self.vm.display_acceptance(Some(&shown)).unwrap();
+        let accepted = self.vm.display_acceptance().unwrap();
         (shown, accepted)
     }
 

@@ -141,13 +141,18 @@ must be present on every install, or needs to read Lisp state directly.
   every Romacs server that attaches to it.
 - **Keeper** (`crates/romacs-keeper`): the long-lived parent that holds a
   session's descriptors and children across restarts.
+- **Jabber (`romacs-jabber`, external Elixir/BEAM repo):** the first
+  foreign-ecosystem service following this contract — an OTP release
+  speaking NDJSON JSON-RPC 2.0 over a private `AF_UNIX` socket, paired
+  with thin Romacs-native UI buffers and `isolate-spawn` for heavy
+  transcript styling.
 
-## Not yet
+## Next (driven by `romacs-jabber`)
 
-- A generic service registry: one Lisp entry point that discovers,
-  starts, connects to and reports on services by name.
-- The services socket directory and its creation.
-- A shared NDJSON hello in Lisp, so each service's Lisp does not write its
-  own.
-
-Each lands with its first real service, not ahead of it.
+- A generic service registry (`romacs-service`): one Lisp entry point that
+  discovers, starts (via `romacs-keeper` or user-managed socket), connects
+  to, reconnects and reports on services by name.
+- Standard `$XDG_RUNTIME_DIR/romacs/services/NAME.sock` directory creation
+  (mode `0700`).
+- A shared NDJSON / JSON-RPC `hello` handshake and client layer in Lisp,
+  so each service's Lisp does not roll its own transport or daemon launch.

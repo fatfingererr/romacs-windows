@@ -2291,7 +2291,6 @@ mod leaf {
     mod eieio_slots;
     pub(crate) use eieio_slots::SlotLayout;
     mod isolate;
-    mod owner_window;
     mod keeper;
     mod host_calls;
     mod display_stats;

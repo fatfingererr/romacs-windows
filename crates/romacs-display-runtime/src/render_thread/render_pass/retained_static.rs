@@ -25,15 +25,13 @@ use std::collections::{BTreeMap, HashSet};
 
 /// Whether this frame may be composed from the retained static scene:
 /// the coordinator asked for a compositor-only cursor frame, and the scene is
-/// eligible — no dynamic overlay, no owner's pane (its over-pane hook runs
-/// every frame), and every cursor a clean top-layer style. An ineligible
-/// frame falls through to the ordinary full render.
+/// eligible — no dynamic overlay and every cursor a clean top-layer style. An
+/// ineligible frame falls through to the ordinary full render.
 /// `ROMACS_DISABLE_RETAINED_STATIC` force-disables it.
 pub(super) fn is_eligible(compositor_only_hint: bool, render: &GuiFrameRenderState) -> bool {
     compositor_only_hint
         && render.compositor.current_frame.as_deref().is_some_and(top_layer_cursors)
         && render.compositor.child_frames.frames.values().all(|child| top_layer_cursors(&child.frame))
-        && render.compositor.current_frame.as_deref().is_none_or(|frame| frame.foreign_panes.is_empty())
         && !window_has_active_overlays(render)
         && std::env::var_os("ROMACS_DISABLE_RETAINED_STATIC").is_none()
 }

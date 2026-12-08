@@ -417,7 +417,6 @@ fn run_render_loop_with_startup(
     title: String,
     image_metadata: SharedImageRenderState,
     shared_monitors: SharedMonitorInfo,
-    panes: std::sync::Arc<crate::pane_mailbox::PaneMailbox>,
     poll_when_idle: bool,
 ) -> Result<super::RenderLoopExit, RenderLoopError> {
     tracing::info!("Render thread starting");
@@ -427,7 +426,7 @@ fn run_render_loop_with_startup(
     let exit_input = comms.input_tx.clone();
     let interrupt = comms.input_interrupt.clone();
     let result = startup::run(event_loop, initial, move |size| {
-        let mut app = RenderApp::new(
+        RenderApp::new(
             comms,
             size.width,
             size.height,
@@ -435,9 +434,7 @@ fn run_render_loop_with_startup(
             image_metadata,
             shared_monitors,
             poll_when_idle,
-        );
-        app.panes = panes;
-        app
+        )
     });
     // Notify Emacs that the render thread is exiting so it can shut down gracefully.
     // This handles cases like Wayland connection loss (ExitFailure(1)) where the
@@ -459,7 +456,6 @@ pub(crate) fn run_render_loop_current_thread(
     title: String,
     image_metadata: SharedImageRenderState,
     shared_monitors: SharedMonitorInfo,
-    panes: std::sync::Arc<crate::pane_mailbox::PaneMailbox>,
 ) -> Result<super::RenderLoopExit, RenderLoopError> {
     run_render_loop_with_startup(
         event_loop,
@@ -468,7 +464,6 @@ pub(crate) fn run_render_loop_current_thread(
         title,
         image_metadata,
         shared_monitors,
-        panes,
         false,
     )
 }

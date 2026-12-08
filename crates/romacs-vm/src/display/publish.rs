@@ -210,25 +210,8 @@ pub(super) struct Shown {
     /// The image cache's removals (`ImageCache::removals') when it showed
     /// an image or its placeholder: a flushed image is decoded again.
     pub(super) images: Option<u64>,
-    /// The window's pane revisions and the picture revision the frame on
-    /// screen names: one a submitted frame was built with, or one the
-    /// render thread composed (`PaneRevisions`, `Vm::display_stale'). The
-    /// pair is held, so a fresh view's pair is never taken for it.
-    pub(super) picture: Option<PanePicture>,
     /// The last `window-start` reported to `window-scroll-functions` (or painted).
     pub(super) reported_start: i64,
-    /// The pair and the picture the last snapshot was built with: named
-    /// once a submitted frame carries this window (`Vm::display_acceptance').
-    pub(super) built: Option<PanePicture>,
-}
-
-/// A window's pane revisions and a picture revision they held.
-pub(super) type PanePicture = (std::sync::Arc<romacs_display_protocol::pane_revisions::PaneRevisions>, u64);
-
-/// WINDOW's pane revisions and the picture they now hold; None for a
-/// window showing no stand-in.
-pub(super) fn pane_picture(window: &crate::window::Window) -> Option<PanePicture> {
-    window.pane_revisions.as_ref().map(|revisions| (std::sync::Arc::clone(revisions), revisions.picture()))
 }
 
 /// A reused window's bands as painted (`Vm::fresh_bands'): their text,
@@ -294,7 +277,7 @@ impl Vm {
         let header_face = self.header_line_face_name(window)?;
         let w = self.window(window)?;
         if !w.live() { return Err("window deleted during snapshot".into()); }
-        let (id, buffer, mini, view_generation, picture) = (w.id, w.buffer, w.mini, w.shows, pane_picture(w));
+        let (id, buffer, mini, view_generation) = (w.id, w.buffer, w.mini, w.shows);
         self.set_var(slot, buffer);
         let mut shown = self.window_text(window, height, None)?;
         // The mini-window shows its overlay strings (icomplete's candidates).
@@ -319,7 +302,7 @@ impl Vm {
         let (read, strings, images) = self.reads_of(&key, &snapshot);
         // The frame on screen names what it named until a frame built with
         // this snapshot is submitted.
-        self.display_state.shown.insert(id, Shown { view_generation, text_revision: self.text_revision(self.var(slot)), reported_start: key.start, key, point, mini, len, at_zv, table: table_id, ended: None, read, strings, images, elements: marks.and_then(|published| self.display_state.walks.get(&id).map(|walk| walk.elements_of(published))), picture: self.display_state.shown.get(&id).and_then(|shown| shown.picture.clone()), built: picture });
+        self.display_state.shown.insert(id, Shown { view_generation, text_revision: self.text_revision(self.var(slot)), reported_start: key.start, key, point, mini, len, at_zv, table: table_id, ended: None, read, strings, images, elements: marks.and_then(|published| self.display_state.walks.get(&id).map(|walk| walk.elements_of(published))) });
         self.display_state.laid.remove(&id);
         Ok(snapshot)
     }
@@ -616,9 +599,8 @@ impl Vm {
         }
         let Some(bands) = self.fresh_bands(root, slot, width, height, &key)? else { return Ok(None) };
         bands.apply(&mut snapshot);
-        let picture = pane_picture(self.window(self.var(root))?);
         let Some(shown) = self.display_state.shown.get_mut(&id) else { return Ok(None) };
-        (shown.point, shown.built) = (point, picture);
+        shown.point = point;
         Ok(Some(snapshot))
     }
     /// The bands of the window in ROOT expanded again over its last full

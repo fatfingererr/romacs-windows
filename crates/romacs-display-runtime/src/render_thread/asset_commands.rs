@@ -77,7 +77,6 @@ impl RenderApp {
                 self.handle_document_create(id, path, password, (width, height));
             }
             AssetCommand::DocumentUpdate { id, change } => self.handle_document_update(id, change),
-            AssetCommand::OwnerDied { owner, slot } => self.bury(owner, slot),
             #[cfg(target_os = "linux")]
             AssetCommand::BrowserFramesAttach { stream } => self.handle_browser_frames_attach(stream),
             #[cfg(target_os = "linux")]

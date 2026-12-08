@@ -10,7 +10,7 @@ include!(concat!(env!("OUT_DIR"), "/prims_mods.rs"));
 
 /// The VM's own Lisp, which `Vm::install_lisp_prelude` evaluates from the
 /// runtime tree's lisp/, in this order:
-pub(crate) const PRELUDES: [&str; 19] = [
+pub(crate) const PRELUDES: [&str; 17] = [
     // `safe_run_hooks`, for the prelude and the keyboard half alike.
     "vm/hooks.el",
     // T3 tier: Lisp loops that call Lisp per element, over leaf cursors.
@@ -25,12 +25,6 @@ pub(crate) const PRELUDES: [&str; 19] = [
     "vm/isolate-lifecycle.el",
     // T3 tier: a worker isolate's loop, and a zygote's forking.
     "vm/isolate-worker.el",
-    // Owners: zygote children that serve for the session, their calls and
-    // liveness, over prims/isolate.rs.
-    "vm/owner.el",
-    // An owner's logical windows: the master's requests, healing, and the
-    // pictures, over prims/owner_window.rs.
-    "vm/owner-window.el",
     // Buffer snapshots, the frozen buffers worker isolates compute from.
     "vm/buffer-snapshot.el",
     // The session's live image: when one is made, and what a worker that

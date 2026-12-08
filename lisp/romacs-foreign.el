@@ -16,8 +16,8 @@
 ;; function is called, in this process, so a binding lives in images and
 ;; worker processes as any function does.  An address is an integer, nil
 ;; the null one.  No binding is checked: a wrong signature or address can
-;; end the process, as in C.  What may hang or crash can run in a process
-;; of its own (an owner, lisp/vm/owner.el) with the same definitions.
+;; end the process, as in C.  What may hang or crash runs in an external
+;; service (`CONTRACT.md`) or a worker isolate (`lisp/vm/isolate.el`).
 
 ;;; Code:
 

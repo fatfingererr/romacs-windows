@@ -57,7 +57,7 @@ pub(super) fn rotate(vm: &mut Vm) -> Result<(), Fault> {
 
 /// What the owner hook NAME is: `None` when void (a VM with no prelude),
 /// which is not called and starts nothing; `Some(false)` for the shipped
-/// no-op (`ignore`, owner.el), which need not be called; `Some(true)` for
+/// no-op (`ignore`, keyboard.el), which need not be called; `Some(true)` for
 /// any other definition, advice included, which is called.
 fn hook(vm: &mut Vm, name: Known) -> Option<bool> {
     let ignore = vm.known_symbol(Known::Ignore);
@@ -130,7 +130,7 @@ const T_BODY: usize = 6;
 
 /// Open TURN. Both owner hooks are read as the turn opens, and the end's
 /// definition kept for its close: a definition made during the turn (a
-/// reload of owner.el) neither ends a turn it did not start nor leaves one
+/// reload of keyboard.el) neither ends a turn it did not start nor leaves one
 /// unended. The start is called unless it is the shipped no-op (which
 /// starts the turn uncalled) or void (which starts nothing).
 pub(super) fn turn(cx: &mut Leaf<'_>, turn: &Turn<'_>) -> Next {

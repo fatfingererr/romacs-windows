@@ -67,24 +67,6 @@ fn a_workers_error_is_resignalled_with_its_ancestry() {
     eval(&mut vm, "(isolate-kill-all)");
 }
 
-/// A retired zygote lingers while its owners live: it is not on its way out,
-/// so admission at the process limit waits for no end of it.
-#[test]
-fn a_retired_zygote_with_owners_is_not_ending() {
-    let mut vm = vm();
-    let out = eval(&mut vm, "(let* ((zygote (romacs--isolate-make 901 nil nil nil))
-                                    (record (record 'isolate-zygote zygote nil 'ready nil nil nil nil nil nil 0 nil nil 0 nil))
-                                    (owner (romacs--isolate-make 902 nil nil nil))
-                                    (romacs--isolates (list owner zygote)))
-                               (aset zygote 10 'zygote)
-                               (aset zygote 3 'retired)
-                               (aset owner 10 'owner)
-                               (aset owner 11 record)
-                               (list (romacs--isolate-owners zygote) (romacs--isolate-ending-p)
-                                     (progn (setq romacs--isolates (list zygote)) (romacs--isolate-ending-p))))");
-    assert_eq!(out, "(1 nil t)");
-}
-
 #[test]
 fn messages_travel_both_ways() {
     let mut vm = vm();

@@ -74,9 +74,6 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
         super::batch::attach_cells(&mut vm);
         // A worker of a live image boots its own workers as its session did.
         vm.eval_source(&format!("(setq isolate-boot '{})", if name == "live" { "world" } else { name }))?;
-        // An owner forked from this worker lays its master's windows out
-        // with it (`owner-window--start`).
-        vm.set_owner_display(Some(Box::new(romacs_vm_gui::owner_display::OwnerDisplay::default())));
         vm.serve_isolate(socket, name)?;
         vm.shutdown_background_processes()
     })?.join().map_err(|_| "isolate worker panicked".to_owned())?
