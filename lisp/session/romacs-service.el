@@ -33,7 +33,7 @@ Each function is called with `(SERVICE OLD-PHASE NEW-PHASE)'.")
 (defvar romacs-service-registry-hook nil
   "Hook run after a service is registered or unregistered.
 Each function is called with `(ACTION SERVICE)' where ACTION is
-`register' or `unregister'.")
+`register', `unregister' or `supervise' (a new supervision mode).")
 
 (defvar romacs-service-activity-hook nil
   "Hook run when a service's pending or queued request count changes.
@@ -42,7 +42,8 @@ Each function is called with `(SERVICE)'.")
 (defvar romacs-service-supervisors nil
   "How each supervision mode starts and stops a daemon: (MODE . OPS).
 OPS is a plist of functions of the service: :live-p, :start (given the
-argv too), :stop and, optionally, :restart.  A mode's library adds it;
+argv too), :stop and, optionally, :restart and :leave (stop its daemon as
+the service leaves the mode, instead of :stop).  A mode's library adds it;
 `romacs-service-keeper' adds `keeper'.")
 
 (defvar romacs-service--registry (make-hash-table :test #'eq)
@@ -128,19 +129,23 @@ argv too), :stop and, optionally, :restart.  A mode's library adds it;
     (dolist (fn romacs-service-activity-hook)
       (romacs-service--safe-call fn svc))))
 
+(defun romacs-service--check-supervisor (mode)
+  "Return MODE once its supervision library is loaded, else signal an error."
+  (unless (or (eq mode 'external) (assq mode romacs-service-supervisors))
+    (error "Supervision mode `%s' needs its library: require `romacs-service-%s' first" mode mode))
+  mode)
+
 (defun romacs-service-register (name &rest plist)
   "Register or replace external service NAME with specification PLIST.
 Return the `romacs-service' handle.  Ownership in the registry updates
 before closing any replaced instance."
   (let* ((existing (gethash name romacs-service--registry))
          (spec (romacs-service-core-make-spec name plist))
-         (mode (romacs-service-spec-supervise spec))
          (svc (romacs-service--make
                :spec spec
                :state (romacs-service-state-make)
                :pending (make-hash-table :test #'eql))))
-    (unless (or (eq mode 'external) (assq mode romacs-service-supervisors))
-      (error "Supervision mode `%s' needs its library: require `romacs-service-%s' first" mode mode))
+    (romacs-service--check-supervisor (romacs-service-spec-supervise spec))
     (puthash name svc romacs-service--registry)
     (when existing (romacs-service-close existing))
     (romacs-service--notify-registry 'register svc)
@@ -235,14 +240,14 @@ before closing any replaced instance."
                              (romacs-service--step svc '(disconnect . "Service handshake timed out")))))))))
 
 (defun romacs-service--close-socket (svc)
-  "Close SVC's current network process and advance its generation."
+  "Close SVC's current network process and advance its generation.
+A failed connect's process is deleted too, so none stays in `process-list'."
   (cl-incf (romacs-service-generation svc))
   (when-let* ((proc (romacs-service-process svc)))
     (setf (romacs-service-process svc) nil)
     (set-process-filter proc nil)
     (set-process-sentinel proc nil)
-    (when (process-live-p proc)
-      (delete-process proc))))
+    (delete-process proc)))
 
 (defun romacs-service--fail-entries (entries kind message)
   "Invoke error callbacks on pending or queued ENTRIES with KIND and MESSAGE."
@@ -381,10 +386,12 @@ transport effects via `step-seq'."
   (when-let* ((stop (romacs-service--supervisor svc :stop))) (funcall stop svc)))
 
 (defun romacs-service--child-live-p (svc)
-  "Return non-nil when SVC's child process runs; forget a dead one."
+  "Return non-nil when SVC's child process runs; delete and forget a dead one."
   (let ((child (romacs-service-child-process svc)))
     (cond ((and (processp child) (process-live-p child)) t)
-          (child (setf (romacs-service-child-process svc) nil) nil))))
+          (child (setf (romacs-service-child-process svc) nil)
+                 (when (processp child) (delete-process child))
+                 nil))))
 
 (defun romacs-service--child-start (svc argv)
   "Start ARGV as SVC's child process, ended with this editor."
@@ -395,10 +402,10 @@ transport effects via `step-seq'."
          :sentinel (lambda (p event) (romacs-service--on-child-sentinel svc p event)))))
 
 (defun romacs-service--child-stop (svc)
-  "Terminate SVC's child process."
+  "Terminate SVC's child process and delete it."
   (when-let* ((child (romacs-service-child-process svc)))
     (setf (romacs-service-child-process svc) nil)
-    (when (process-live-p child) (delete-process child))))
+    (delete-process child)))
 
 (setf (alist-get 'child romacs-service-supervisors)
       (list :live-p #'romacs-service--child-live-p :start #'romacs-service--child-start
@@ -428,6 +435,7 @@ transport effects via `step-seq'."
   (when (and (eq proc (romacs-service-child-process svc))
              (not (process-live-p proc)))
     (setf (romacs-service-child-process svc) nil)
+    (delete-process proc)
     (when (eq (romacs-service-state-phase (romacs-service-state svc)) 'starting)
       (romacs-service--step
        svc (cons 'disconnect (format "Supervised service exited before ready: %s" (string-trim event)))))))
@@ -463,8 +471,10 @@ transport effects via `step-seq'."
                      :noquery t
                      :filter (lambda (p frames) (romacs-service--on-frames svc p frames))
                      :sentinel (lambda (p event) (romacs-service--on-sentinel svc p event)))))
-          (set-process-framing proc 'lines (romacs-service-spec-message-limit spec))
+          ;; Held first: framing a failed connect signals, and the failure's
+          ;; `close-socket' deletes the process it holds.
           (setf (romacs-service-process svc) proc)
+          (set-process-framing proc 'lines (romacs-service-spec-message-limit spec))
           (when (eq (process-status proc) 'open)
             (romacs-service--step svc '(connected))))
       (error (romacs-service--handle-connect-error svc (error-message-string err))))))
@@ -493,6 +503,7 @@ transport effects via `step-seq'."
              (romacs-service--step svc '(connected)))
             ((not (process-live-p proc))
              (setf (romacs-service-process svc) nil)
+             (delete-process proc)
              (romacs-service--step svc (cons 'disconnect trimmed)))))))
 
 (defun romacs-service--on-frames (svc proc frames)
@@ -649,14 +660,19 @@ transport effects via `step-seq'."
 
 (defun romacs-service-connect (name-or-svc)
   "Connect NAME-OR-SVC, spawning it first when configured and not listening.
-While a restart waits for the stopped daemon's exit, the wait connects."
+While a stopped keeper daemon's exit is unconfirmed (a restart, or a
+`romacs-service-set-supervise' leaving `keeper'), the wait connects."
   (let* ((svc (romacs-service--resolve name-or-svc))
          (spec (romacs-service-spec svc))
          (phase (romacs-service-state-phase (romacs-service-state svc))))
-    (if (or (memq phase '(starting connecting handshaking configuring ready))
-            (and (eq phase 'stopped) (romacs-service-keeper-stopping svc)
-                 (romacs-service-reconnect-timer svc)))
-        (romacs-service-state svc)
+    (cond
+     ((memq phase '(starting connecting handshaking configuring ready))
+      (romacs-service-state svc))
+     ((and (eq phase 'stopped) (romacs-service-keeper-stopping svc))
+      (unless (romacs-service-reconnect-timer svc)
+        (funcall (plist-get (alist-get 'keeper romacs-service-supervisors) :restart) svc))
+      (romacs-service-state svc))
+     (t
       (let ((socket (romacs-service-socket-path svc)))
         (when (string-prefix-p (file-name-as-directory (romacs-service-socket-dir)) socket)
           (romacs-service-ensure-socket-dir))
@@ -664,7 +680,7 @@ While a restart waits for the stopped daemon's exit, the wait connects."
                    (eq (romacs-service-spec-supervise spec) 'external)
                    (romacs-service--supervised-live-p svc))
                (romacs-service--step svc (cons 'connect socket)))
-              (t (romacs-service--step svc (cons 'spawn socket))))))))
+              (t (romacs-service--step svc (cons 'spawn socket)))))))))
 
 (defun romacs-service-close (name-or-svc &optional stop-process)
   "Close NAME-OR-SVC's socket, fail pending calls, and stop reconnecting.
@@ -686,6 +702,32 @@ A mode's own :restart (`romacs-service-supervisors') may connect later."
         (funcall restart svc)
       (romacs-service--stop-supervised svc)
       (romacs-service-connect svc))))
+
+(defun romacs-service-set-supervise (name-or-svc mode)
+  "Make NAME-OR-SVC supervise its daemon as MODE once it is stopped or failed.
+MODE is `external', `child' or `keeper' (with its library loaded).
+Return non-nil when NAME-OR-SVC uses MODE; nil while it runs or a
+restart waits, so the caller applies MODE again when it stops, as from
+its `:on-state'.  Leaving a mode first stops the daemon this session runs
+under it, so the next connect cannot reach that daemon.  It never steps
+or closes the service, and runs `romacs-service-registry-hook' with
+`supervise' after a change."
+  (let* ((svc (romacs-service--resolve name-or-svc))
+         (spec (romacs-service-spec svc))
+         (mode (romacs-service--check-supervisor
+                (romacs-service-core-check-supervise mode (romacs-service-spec-name spec)))))
+    (cond ((eq mode (romacs-service-spec-supervise spec)) t)
+          ((or (not (memq (romacs-service-state-phase (romacs-service-state svc)) '(stopped failed)))
+               (romacs-service-reconnect-timer svc))
+           nil)
+          (t (if-let* ((leave (romacs-service--supervisor svc :leave)))
+                 (funcall leave svc)
+               (when (romacs-service--supervised-live-p svc)
+                 (romacs-service--stop-supervised svc)))
+             (setf (romacs-service-spec-supervise spec) mode
+                   (romacs-service-spawn-attempted svc) nil)
+             (romacs-service--notify-registry 'supervise svc)
+             t))))
 
 (defun romacs-service-request (name-or-svc method params on-ok &optional on-err timeout)
   "Send JSON-RPC 2.0 request METHOD with PARAMS to NAME-OR-SVC.

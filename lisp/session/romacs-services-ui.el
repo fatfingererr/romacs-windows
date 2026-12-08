@@ -8,15 +8,22 @@
 ;; Displays registered `CONTRACT.md' external services, their connection
 ;; phase, version/epoch, queued/pending counts, and socket or error detail,
 ;; with live updates from `romacs-service-change-hook'.
+;; Below them, read-only rows show the daemons Romacs runs itself
+;; (`romacs-services-builtin-functions'): their state is read from what
+;; their owner already keeps, never probed.
 
 ;;; Code:
 
+(require 'romacs-keeper)
 (require 'romacs-service)
 (require 'romacs-list)
 (require 'romacs-key-hint)
 
+(declare-function romacs-mail-connected-p "romacs-mail" ())
+(declare-function romacs-agent-host-count "romacs-agent-relay" ())
+
 (defconst romacs-services-buffer-name "*Romacs Services*"
-  "Name of the buffer displaying registered external Romacs services.")
+  "Name of the buffer displaying Romacs services and built-in daemons.")
 
 (defface romacs-services-name
   '((t :inherit bold))
@@ -48,6 +55,53 @@
   "Face for secondary detail columns in `romacs-services-mode'."
   :group 'romacs-service)
 
+(defface romacs-services-builtin
+  '((t :inherit font-lock-builtin-face))
+  "Face for the `built-in' label of daemons Romacs runs itself."
+  :group 'romacs-service)
+
+;;; Built-in daemons
+
+(defun romacs-services--builtin-keeper ()
+  "Status of this session's `romacs-keeper', from its attachment alone."
+  (let ((pid (romacs-keeper-attached-p)))
+    (list :name 'romacs-keeper :phase (if pid 'ready 'stopped)
+          :description (cond (pid (format "Session keeper, pid %d" pid))
+                             (romacs-keeper-enabled "Session keeper, not attached")
+                             (t "Session keeper, disabled")))))
+
+(defun romacs-services--builtin-mail ()
+  "Status of the `romacs-mail' daemon connection, or nil before mail loads."
+  (when (featurep 'romacs-mail)
+    (let ((up (romacs-mail-connected-p)))
+      (list :name 'romacs-mail :phase (if up 'ready 'stopped)
+            :description (if up "Mail daemon, connected" "Mail daemon, not connected")))))
+
+(defun romacs-services--builtin-agent-host ()
+  "Status of the attached `romacs-agent-host's, or nil before agents load."
+  (when (fboundp 'romacs-agent-host-count)
+    (let ((count (romacs-agent-host-count)))
+      (list :name 'romacs-agent-host :phase (if (> count 0) 'ready 'stopped)
+            :description (format "Agent session hosts, %d attached" count)))))
+
+(defvar romacs-services-builtin-functions
+  (list #'romacs-services--builtin-keeper #'romacs-services--builtin-mail
+        #'romacs-services--builtin-agent-host)
+  "Functions of no arguments describing the daemons Romacs runs itself.
+Each returns nil or a plist with :name (a symbol), :phase and
+:description, read from state its owner keeps; `M-x romacs-services'
+shows each as a read-only row, refreshed on each redraw.")
+
+(defun romacs-services--builtin-row (fn)
+  "The read-only row FN describes, or nil when FN returns nil."
+  (when-let* ((st (funcall fn)))
+    (list :id (cons 'built-in (plist-get st :name)) :kind 'builtin :provider fn
+          :status (plist-put (copy-sequence st) :supervise 'built-in))))
+
+(defun romacs-services--builtin-rows ()
+  "The rows of `romacs-services-builtin-functions'."
+  (delq nil (mapcar #'romacs-services--builtin-row romacs-services-builtin-functions)))
+
 ;;; Row rendering
 
 (defun romacs-services--phase-face (phase)
@@ -74,22 +128,24 @@
     (propertize (symbol-name phase) 'face (romacs-services--phase-face phase))))
 
 (defun romacs-services--cell-version (row)
-  "Format version and epoch summary for ROW."
+  "Format version and epoch summary for ROW, `built-in' for Romacs's own daemons."
   (let* ((st (plist-get row :status))
          (ver (plist-get st :version))
-         (epoch (plist-get st :epoch))
-         (text (cond ((and ver epoch) (format "%s (%s)" ver epoch))
-                     (ver ver)
-                     (epoch epoch)
-                     (t "-"))))
-    (propertize text 'face 'romacs-services-detail)))
+         (epoch (plist-get st :epoch)))
+    (if (eq (plist-get st :supervise) 'built-in)
+        (propertize "built-in" 'face 'romacs-services-builtin)
+      (propertize (cond ((and ver epoch) (format "%s (%s)" ver epoch))
+                        (ver ver)
+                        (epoch epoch)
+                        (t "-"))
+                  'face 'romacs-services-detail))))
 
 (defun romacs-services--cell-counts (row)
-  "Format pending/queued request counts for ROW."
+  "Format pending/queued request counts for ROW, or - for a built-in daemon."
   (let* ((st (plist-get row :status))
          (pending (plist-get st :pending-count))
          (queued (plist-get st :queued-count)))
-    (propertize (format "%d/%d" pending queued) 'face 'romacs-services-detail)))
+    (propertize (if pending (format "%d/%d" pending queued) "-") 'face 'romacs-services-detail)))
 
 (put 'romacs-services--cell-counts 'romacs-list-live t)
 
@@ -106,7 +162,7 @@
 (defun romacs-services--format-line (row width)
   "Render service ROW into a single line of WIDTH columns."
   (romacs-list-cells
-   (list (cons #'romacs-services--cell-name 16)
+   (list (cons #'romacs-services--cell-name 17)
          (cons #'romacs-services--cell-phase 12)
          (cons #'romacs-services--cell-version 14)
          (cons #'romacs-services--cell-counts 6)
@@ -125,13 +181,15 @@
 
 (defun romacs-services--fresh-row (row)
   "Recompute live status ROW for `romacs-list-fresh-function'."
-  (if-let* ((svc (romacs-service-get (plist-get row :id))))
-      (romacs-services--make-row svc)
-    row))
+  (cond ((eq (plist-get row :kind) 'builtin)
+         (or (romacs-services--builtin-row (plist-get row :provider)) row))
+        ((romacs-service-get (plist-get row :id))
+         (romacs-services--make-row (romacs-service-get (plist-get row :id))))
+        (t row)))
 
 (defun romacs-services--empty ()
-  "Return empty-state message when no external services are registered."
-  (propertize "No external Romacs services registered." 'face 'romacs-services-detail))
+  "Return the empty-state message when no service or built-in daemon shows."
+  (propertize "No Romacs services registered." 'face 'romacs-services-detail))
 
 (defun romacs-services--hints (width)
   "Build command-based key hint line fitted to WIDTH columns."
@@ -145,9 +203,10 @@
    width))
 
 (defun romacs-services--redraw (&optional _refresh)
-  "Redraw the `*Romacs Services*' buffer from the live service registry."
-  (let ((rows (mapcar #'romacs-services--make-row (romacs-service-list))))
-    (romacs-list-render (current-buffer) rows)))
+  "Redraw `*Romacs Services*': registered services, then built-in daemons."
+  (romacs-list-render (current-buffer)
+                      (nconc (mapcar #'romacs-services--make-row (romacs-service-list))
+                             (romacs-services--builtin-rows))))
 
 (defun romacs-services--redraw-if-open (&rest _)
   "Redraw `*Romacs Services*' when it exists and uses `romacs-services-mode'."
@@ -160,10 +219,14 @@
 ;;; Commands and mode
 
 (defun romacs-services--current-name ()
-  "Return the service name symbol at point, or signal a `user-error'."
+  "Return the registered service name at point, or signal a `user-error'.
+A built-in daemon's row refuses: Romacs runs that daemon itself."
   (let ((row (romacs-list-row)))
-    (or (and row (plist-get row :id))
-        (user-error "No service on this line"))))
+    (cond ((null row) (user-error "No service on this line"))
+          ((eq (plist-get row :kind) 'builtin)
+           (user-error "`%s' is built in: Romacs runs it, so this list only shows it"
+                       (cdr (plist-get row :id))))
+          (t (plist-get row :id)))))
 
 (defun romacs-services-connect ()
   "Connect the external service on the current line."
@@ -195,6 +258,7 @@
 
 (define-derived-mode romacs-services-mode romacs-list-mode "Services"
   "Major mode for inspecting and controlling external Romacs services.
+Rows of daemons Romacs runs itself are read-only.
 \\{romacs-services-mode-map}"
   :interactive nil
   (setq-local romacs-list-redraw-function #'romacs-services--redraw
@@ -207,7 +271,7 @@
 
 ;;;###autoload
 (defun romacs-services ()
-  "Display registered external Romacs services and their live status."
+  "Display registered external services and built-in daemons with their status."
   (interactive)
   (let ((buf (get-buffer-create romacs-services-buffer-name)))
     (with-current-buffer buf
