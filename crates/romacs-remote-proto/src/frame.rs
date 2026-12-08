@@ -21,6 +21,8 @@ pub const MAX_FRAME_LEN: usize = 16 * 1024 * 1024;
 const MAX_BANNER_SKIP: usize = 8 * 1024;
 const COMPRESS_THRESHOLD: usize = 2048;
 const FLAG_DEFLATE: u8 = 1 << 0;
+const FLAG_WANT_COMPRESS: u8 = 1 << 1;
+const KNOWN_FLAGS: u8 = FLAG_DEFLATE | FLAG_WANT_COMPRESS;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -136,13 +138,23 @@ fn decompress_bounded(bytes: &[u8]) -> Result<Vec<u8>, FrameError> {
     Ok(out)
 }
 
-/// Encode and write one frame (compressing automatically when worthwhile).
-pub fn write_frame(writer: &mut impl Write, frame: &Frame, codec: Codec) -> Result<(), FrameError> {
+/// Encode and write one frame, compressing when `compress` is true and worthwhile,
+/// and optionally signalling `want_compress` to the peer for replies.
+pub fn write_frame_with_hint(
+    writer: &mut impl Write,
+    frame: &Frame,
+    codec: Codec,
+    compress: bool,
+    want_compress: bool,
+) -> Result<(), FrameError> {
     let raw = encode_payload(frame, codec)?;
     if raw.len() > MAX_FRAME_LEN {
         return Err(FrameError::FrameTooLarge(raw.len()));
     }
-    let (body, flags) = maybe_compress(raw)?;
+    let (body, mut flags) = if compress { maybe_compress(raw)? } else { (raw, 0) };
+    if want_compress {
+        flags |= FLAG_WANT_COMPRESS;
+    }
     let len = u32::try_from(body.len()).map_err(|_| FrameError::FrameTooLarge(body.len()))?;
     let mut header = [0u8; 5];
     header[..4].copy_from_slice(&len.to_le_bytes());
@@ -152,8 +164,23 @@ pub fn write_frame(writer: &mut impl Write, frame: &Frame, codec: Codec) -> Resu
     Ok(())
 }
 
-/// Read and decode one frame from `reader`.
-pub fn read_frame(reader: &mut impl Read, codec: Codec) -> Result<Frame, FrameError> {
+/// Encode and write one frame, compressing when `compress` is true and worthwhile.
+pub fn write_frame_opts(
+    writer: &mut impl Write,
+    frame: &Frame,
+    codec: Codec,
+    compress: bool,
+) -> Result<(), FrameError> {
+    write_frame_with_hint(writer, frame, codec, compress, false)
+}
+
+/// Encode and write one frame (compressing automatically when worthwhile).
+pub fn write_frame(writer: &mut impl Write, frame: &Frame, codec: Codec) -> Result<(), FrameError> {
+    write_frame_opts(writer, frame, codec, true)
+}
+
+/// Read and decode one frame from `reader`, returning `(frame, peer_wants_compress)`.
+pub fn read_frame_with_hint(reader: &mut impl Read, codec: Codec) -> Result<(Frame, bool), FrameError> {
     let mut header = [0u8; 5];
     reader.read_exact(&mut header)?;
     let len = u32::from_le_bytes([header[0], header[1], header[2], header[3]]) as usize;
@@ -161,17 +188,23 @@ pub fn read_frame(reader: &mut impl Read, codec: Codec) -> Result<Frame, FrameEr
     if len > MAX_FRAME_LEN {
         return Err(FrameError::FrameTooLarge(len));
     }
-    if flags & !FLAG_DEFLATE != 0 {
+    if flags & !KNOWN_FLAGS != 0 {
         return Err(FrameError::UnknownFlags(flags));
     }
     let mut body = vec![0u8; len];
     reader.read_exact(&mut body)?;
-    if flags & FLAG_DEFLATE != 0 {
+    let frame = if flags & FLAG_DEFLATE != 0 {
         let inflated = decompress_bounded(&body)?;
-        decode_payload(&inflated, codec)
+        decode_payload(&inflated, codec)?
     } else {
-        decode_payload(&body, codec)
-    }
+        decode_payload(&body, codec)?
+    };
+    Ok((frame, flags & FLAG_WANT_COMPRESS != 0))
+}
+
+/// Read and decode one frame from `reader`.
+pub fn read_frame(reader: &mut impl Read, codec: Codec) -> Result<Frame, FrameError> {
+    read_frame_with_hint(reader, codec).map(|(f, _)| f)
 }
 
 #[cfg(test)]

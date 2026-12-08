@@ -16,12 +16,12 @@ use std::thread;
 use std::time::Duration;
 
 use romacs_remote_proto::msg::{
-    ErrorCode, Event, ExecResult, FileAttr, FsInfo, GrepMatch, OpenProbeResult, Request, Response,
-    RpcError, SysProcInfo, WatchEventKind,
+    CAP_INOTIFY, ErrorCode, Event, ExecResult, FileAttr, FsInfo, GrepMatch, OpenProbeResult,
+    Request, Response, RpcError, SysProcInfo, WatchEventKind,
 };
 use romacs_remote_proto::path::RemotePath;
 
-use self::cache::CachedDir;
+use self::cache::{CachedDir, CachedFile};
 use self::conn::RemoteConn;
 
 const DEFAULT_CACHE_TTL: Duration = Duration::from_secs(5);
@@ -215,10 +215,11 @@ impl RemoteManager {
         }
         match conn.call(Request::Stat { path: remote.localname.clone(), follow_links: follow })? {
             Response::Stat(attr) => {
-                conn.cache
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .put_stat(&remote.localname, follow, attr.clone());
+                let mut c = conn.cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if conn.hello.capabilities & CAP_INOTIFY != 0 {
+                    c.mark_parent_watched(&remote.localname);
+                }
+                c.put_stat(&remote.localname, follow, attr.clone());
                 Ok(attr)
             }
             other => Err(RpcError::new(ErrorCode::Io, format!("unexpected stat reply: {other:?}"))),
@@ -267,10 +268,11 @@ impl RemoteManager {
         }
         match conn.call(Request::OpenProbe { path: remote.localname.clone(), find_vc })? {
             Response::OpenProbe(res) => {
-                conn.cache
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .put_probe(&remote.localname, res.clone());
+                let mut c = conn.cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if conn.hello.capabilities & CAP_INOTIFY != 0 {
+                    c.mark_parent_watched(&remote.localname);
+                }
+                c.put_probe(&remote.localname, res.clone());
                 Ok(res)
             }
             other => Err(RpcError::new(ErrorCode::Io, format!("unexpected probe reply: {other:?}"))),
@@ -308,20 +310,38 @@ impl RemoteManager {
         max_bytes: Option<u64>,
     ) -> Result<(Vec<u8>, u64, i64, u32), RpcError> {
         let conn = self.get_or_connect(remote)?;
+        let full_read = offset == 0 && max_bytes.is_none();
+        let has_inotify = conn.hello.capabilities & CAP_INOTIFY != 0;
+        let stale = if full_read {
+            let guard = conn.cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(f) = guard.get_file_fresh(&remote.localname) {
+                return Ok((f.data, f.total_size, f.mtime_sec, f.mtime_nsec));
+            }
+            guard.get_file_stale(&remote.localname)
+        } else {
+            None
+        };
+        let if_hash = stale.as_ref().map(|f| f.sha256.clone());
         match conn.call(Request::ReadFile {
             path: remote.localname.clone(),
             offset,
             max_bytes,
-            if_hash_differs: None,
+            if_hash_differs: if_hash,
         })? {
-            Response::FileData { data, total_size, mtime_sec, mtime_nsec, sha256, .. } => {
-                if offset == 0 && max_bytes.is_none() {
+            Response::FileData { data, total_size, mtime_sec, mtime_nsec, sha256, unchanged } => {
+                let bytes = if unchanged {
+                    stale.map_or(data, |f| f.data)
+                } else {
+                    data
+                };
+                if full_read {
+                    let cached = CachedFile { data: bytes.clone(), total_size, mtime_sec, mtime_nsec, sha256 };
                     conn.cache
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .put_hash(&remote.localname, sha256);
+                        .put_file(&remote.localname, cached, has_inotify);
                 }
-                Ok((data, total_size, mtime_sec, mtime_nsec))
+                Ok((bytes, total_size, mtime_sec, mtime_nsec))
             }
             other => Err(RpcError::new(ErrorCode::Io, format!("unexpected read reply: {other:?}"))),
         }

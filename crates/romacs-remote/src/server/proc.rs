@@ -7,9 +7,9 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 
 use crossbeam_channel::Sender;
@@ -213,28 +213,40 @@ fn spawn_io_pumps(
 
 fn wait_and_remove(proc_id: u64, procs: &Mutex<HashMap<u64, ManagedProc>>) -> (Option<i32>, Option<i32>) {
     loop {
-        let status = {
+        let poll_fd = {
             let guard = procs.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let Some(entry) = guard.get(&proc_id) else {
                 return (None, None);
             };
-            spawn::wait(&entry.pidfd)
+            if let Some(status) = spawn::wait(&entry.pidfd) {
+                match status {
+                    Status::Exited(code) => {
+                        drop(guard);
+                        procs.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&proc_id);
+                        return (Some(code), None);
+                    }
+                    Status::Signaled(sig) => {
+                        drop(guard);
+                        procs.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&proc_id);
+                        return (None, Some(sig));
+                    }
+                    _ => {}
+                }
+            }
+            entry.pidfd.try_clone().ok()
         };
-        match status {
-            Some(Status::Exited(code)) => {
-                procs.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&proc_id);
-                return (Some(code), None);
-            }
-            Some(Status::Signaled(sig)) => {
-                procs.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&proc_id);
-                return (None, Some(sig));
-            }
-            _ => thread::sleep(std::time::Duration::from_millis(5)),
+        if let Some(fd) = poll_fd {
+            let mut pfds = [rustix::event::PollFd::new(&fd, rustix::event::PollFlags::IN)];
+            let timeout = rustix::event::Timespec { tv_sec: 0, tv_nsec: 25_000_000 };
+            let _ = rustix::event::poll(&mut pfds, Some(&timeout));
+        } else {
+            return (None, None);
         }
     }
 }
 
-/// Run a synchronous remote command (`process-file`), respecting `cancelled`.
+/// Run a synchronous remote command (`process-file`) via `vfork` + kernel
+/// `pidfd` with zero sleep latency and instant `cancelled` support.
 pub fn exec_sync(
     program: &str,
     args: &[String],
@@ -256,53 +268,117 @@ pub fn exec_sync(
         cmd.env(k, v);
     }
     let mut child = cmd.spawn().map_err(|e| RpcError::from_io(&e))?;
-    if let (Some(bytes), Some(mut stdin)) = (stdin_bytes, child.stdin.take()) {
+    let pidfd = i32::try_from(child.id())
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+        .and_then(|p| rustix::process::pidfd_open(p, rustix::process::PidfdFlags::empty()).ok());
+    if let Some(bytes) = stdin_bytes
+        && let Some(mut stdin) = child.stdin.take()
+    {
         let owned = bytes.to_vec();
         thread::spawn(move || {
             let _ = stdin.write_all(&owned);
         });
     }
-    let out_handle = child.stdout.take().map(spawn_collector);
-    let err_handle = child.stderr.take().map(spawn_collector);
+    let out_fd = child.stdout.take().map(OwnedFd::from);
+    let err_fd = child.stderr.take().map(OwnedFd::from);
+    collect_and_wait(&mut child, pidfd.as_ref(), out_fd, err_fd, cancelled).map(Response::Exec)
+}
 
-    let status = loop {
+fn drain_pipe_nonblock(fd: &OwnedFd, out: &mut Vec<u8>) -> bool {
+    let mut tmp = [0u8; 8192];
+    loop {
+        match rustix::io::read(fd, &mut tmp) {
+            Ok(0) => return true,
+            Ok(n) => out.extend_from_slice(&tmp[..n]),
+            Err(rustix::io::Errno::AGAIN | rustix::io::Errno::INTR) => return false,
+            Err(_) => return true,
+        }
+    }
+}
+
+fn set_nonblock(fd: Option<&OwnedFd>) {
+    if let Some(f) = fd {
+        let _ = rustix::io::ioctl_fionbio(f, true);
+    }
+}
+
+fn collect_and_wait(
+    child: &mut Child,
+    pidfd: Option<&OwnedFd>,
+    mut out_fd: Option<OwnedFd>,
+    mut err_fd: Option<OwnedFd>,
+    cancelled: &AtomicBool,
+) -> Result<ExecResult, RpcError> {
+    set_nonblock(out_fd.as_ref());
+    set_nonblock(err_fd.as_ref());
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let mut exit = None;
+    loop {
         if cancelled.load(Ordering::Relaxed) {
             let _ = child.kill();
             let _ = child.wait();
             return Err(RpcError::new(ErrorCode::Cancelled, "Remote command cancelled"));
         }
-        match child.try_wait().map_err(|e| RpcError::from_io(&e))? {
-            Some(st) => break st,
-            None => thread::sleep(std::time::Duration::from_millis(2)),
+        if exit.is_none()
+            && let Ok(Some(status)) = child.try_wait()
+        {
+            exit = Some((status.code(), status.signal()));
         }
-    };
-    let stdout = out_handle.and_then(|h| h.join().ok()).unwrap_or_default();
-    let stderr = err_handle.and_then(|h| h.join().ok()).unwrap_or_default();
-    Ok(Response::Exec(ExecResult {
-        exit_code: status.code(),
-        signal: status.signal(),
-        stdout,
-        stderr,
-    }))
+        if let Some(ref f) = out_fd
+            && drain_pipe_nonblock(f, &mut stdout)
+        {
+            out_fd = None;
+        }
+        if let Some(ref f) = err_fd
+            && drain_pipe_nonblock(f, &mut stderr)
+        {
+            err_fd = None;
+        }
+        if let Some((exit_code, signal)) = exit
+            && out_fd.is_none()
+            && err_fd.is_none()
+        {
+            return Ok(ExecResult { exit_code, signal, stdout, stderr });
+        }
+        poll_exec_fds(if exit.is_none() { pidfd } else { None }, out_fd.as_ref(), err_fd.as_ref());
+    }
 }
 
-fn spawn_collector(mut reader: impl Read + Send + 'static) -> thread::JoinHandle<Vec<u8>> {
-    thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = reader.read_to_end(&mut buf);
-        buf
-    })
+fn poll_exec_fds(pidfd: Option<&OwnedFd>, out_fd: Option<&OwnedFd>, err_fd: Option<&OwnedFd>) {
+    let mut pfds = Vec::with_capacity(3);
+    if let Some(p) = pidfd {
+        pfds.push(rustix::event::PollFd::new(p, rustix::event::PollFlags::IN));
+    }
+    if let Some(f) = out_fd {
+        pfds.push(rustix::event::PollFd::new(f, rustix::event::PollFlags::IN));
+    }
+    if let Some(f) = err_fd {
+        pfds.push(rustix::event::PollFd::new(f, rustix::event::PollFlags::IN));
+    }
+    if !pfds.is_empty() {
+        let timeout = rustix::event::Timespec { tv_sec: 0, tv_nsec: 20_000_000 };
+        let _ = rustix::event::poll(&mut pfds, Some(&timeout));
+    }
 }
 
 fn resolve_program(program: &str) -> Result<PathBuf, RpcError> {
-    let p = Path::new(program);
+    static CACHE: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
     if program.contains('/') {
-        return Ok(p.to_path_buf());
+        return Ok(PathBuf::from(program));
+    }
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(hit) = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(program) {
+        return Ok(hit.clone());
     }
     if let Some(path_var) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path_var) {
             let cand = dir.join(program);
             if cand.is_file() && super::fs::access_path(&cand, 1) {
+                cache
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(program.to_owned(), cand.clone());
                 return Ok(cand);
             }
         }
@@ -320,6 +396,12 @@ fn build_argv(resolved: &Path, args: &[String]) -> Vec<Vec<u8>> {
 }
 
 fn merged_env(extra: &[(String, String)]) -> Vec<Vec<u8>> {
+    static BASE: OnceLock<Vec<Vec<u8>>> = OnceLock::new();
+    if extra.is_empty() {
+        return BASE
+            .get_or_init(|| std::env::vars().map(|(k, v)| format!("{k}={v}").into_bytes()).collect())
+            .clone();
+    }
     let mut map: HashMap<String, String> = std::env::vars().collect();
     for (k, v) in extra {
         map.insert(k.clone(), v.clone());

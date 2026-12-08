@@ -70,8 +70,17 @@ pub fn attach_or_start(socket_path: &Path) -> Result<(), String> {
     bridge_stdio_to_stream(stream)
 }
 
+fn self_executable() -> Result<PathBuf, String> {
+    if let Some(p) = std::env::var_os("ROMACS_REMOTE_EXE")
+        && !p.is_empty()
+    {
+        return Ok(PathBuf::from(p));
+    }
+    std::env::current_exe().map_err(|e| format!("current_exe: {e}"))
+}
+
 fn spawn_background_daemon(socket_path: &Path) -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
+    let exe = self_executable()?;
     let child = Command::new(exe)
         .arg("daemon")
         .arg("--socket")
@@ -113,9 +122,59 @@ fn bridge_stdio_to_stream(stream: UnixStream) -> Result<(), String> {
     Ok(())
 }
 
+pub fn default_tailscale_endpoint_path() -> PathBuf {
+    default_socket_path().with_file_name("tailscale-endpoint.json")
+}
+
+/// Ensure a detached background `serve-tailscale` daemon is running, printing
+/// its JSON endpoint banner (`{"addr","port","token"}`) and exiting immediately.
+pub fn ensure_tailscale_daemon(bind_ip: Option<&str>, port: u16) -> Result<(), String> {
+    let ep_path = default_tailscale_endpoint_path();
+    if let Ok(text) = std::fs::read_to_string(&ep_path)
+        && let Ok(val) = serde_json::from_str::<serde_json::Value>(&text)
+        && let (Some(addr), Some(p)) = (val.get("addr").and_then(serde_json::Value::as_str), val.get("port").and_then(serde_json::Value::as_u64))
+        && TcpStream::connect_timeout(
+            &SocketAddr::new(addr.parse::<IpAddr>().map_err(|e| e.to_string())?, p as u16),
+            Duration::from_millis(250),
+        ).is_ok()
+    {
+        println!("{}", text.trim());
+        let _ = io::stdout().flush();
+        return Ok(());
+    }
+    let _ = std::fs::remove_file(&ep_path);
+    let exe = self_executable()?;
+    let mut cmd = Command::new(exe);
+    cmd.arg("serve-tailscale").arg("--port").arg(port.to_string());
+    if let Some(ip) = bind_ip {
+        cmd.arg("--bind").arg(ip);
+    }
+    let _child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("spawn tailscale daemon: {e}"))?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        if let Ok(text) = std::fs::read_to_string(&ep_path)
+            && !text.trim().is_empty()
+        {
+            println!("{}", text.trim());
+            let _ = io::stdout().flush();
+            return Ok(());
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err("timed out waiting for tailscale daemon endpoint".into());
+        }
+        thread::sleep(Duration::from_millis(15));
+    }
+}
+
 /// Direct Tailscale VPN listener: binds ONLY to the Tailscale IP (`100.x.y.z`
-/// or `fd7a:...`), prints a single JSON endpoint line (`{"addr","port","token"}`)
-/// for the SSH bootstrap caller, and serves direct low-latency multiplexed RPC.
+/// or `fd7a:...`), records its endpoint in `$XDG_RUNTIME_DIR/romacs/tailscale-endpoint.json`,
+/// prints a single JSON endpoint line (`{"addr","port","token"}`), and serves
+/// direct low-latency multiplexed RPC.
 pub fn run_tailscale_direct(bind_ip: Option<&str>, port: u16) -> Result<(), String> {
     let ip = match bind_ip {
         Some(raw) => raw.parse::<IpAddr>().map_err(|e| format!("invalid bind IP {raw}: {e}"))?,
@@ -131,6 +190,9 @@ pub fn run_tailscale_direct(bind_ip: Option<&str>, port: u16) -> Result<(), Stri
         "port": bound.port(),
         "token": token_hex,
     });
+    let ep_path = default_tailscale_endpoint_path();
+    let _ = ensure_private_parent(&ep_path);
+    let _ = write_private_file(&ep_path, &banner.to_string());
     println!("{banner}");
     let _ = io::stdout().flush();
 
@@ -145,6 +207,20 @@ pub fn run_tailscale_direct(bind_ip: Option<&str>, port: u16) -> Result<(), Stri
         });
     }
     Ok(())
+}
+
+fn write_private_file(path: &Path, content: &str) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let tmp = path.with_extension("tmp");
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    f.write_all(content.as_bytes())?;
+    f.flush()?;
+    std::fs::rename(tmp, path)
 }
 
 fn handle_tailscale_client(mut stream: TcpStream, expected: [u8; TOKEN_LEN], epoch: u64) -> Result<(), String> {

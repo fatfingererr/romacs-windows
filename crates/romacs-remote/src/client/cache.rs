@@ -25,13 +25,26 @@ pub struct CachedDir {
     pub watched: bool,
 }
 
+const MAX_CONTENT_CACHE_BYTES: usize = 32 * 1024 * 1024;
+const MAX_SINGLE_CACHED_FILE: usize = 4 * 1024 * 1024;
+
+#[derive(Clone)]
+pub struct CachedFile {
+    pub data: Vec<u8>,
+    pub total_size: u64,
+    pub mtime_sec: i64,
+    pub mtime_nsec: u32,
+    pub sha256: Vec<u8>,
+}
+
 pub struct RemoteCache {
     soft_ttl: Duration,
     stats: HashMap<(String, bool), Cached<Option<FileAttr>>>,
     dirs: HashMap<String, Cached<CachedDir>>,
     truenames: HashMap<String, Cached<String>>,
     probes: HashMap<String, Cached<OpenProbeResult>>,
-    hashes: HashMap<String, Vec<u8>>,
+    files: HashMap<String, Cached<CachedFile>>,
+    files_bytes: usize,
     watched_dirs: HashSet<String>,
     hits: AtomicU64,
     misses: AtomicU64,
@@ -45,10 +58,19 @@ impl RemoteCache {
             dirs: HashMap::new(),
             truenames: HashMap::new(),
             probes: HashMap::new(),
-            hashes: HashMap::new(),
+            files: HashMap::new(),
+            files_bytes: 0,
             watched_dirs: HashSet::new(),
             hits: AtomicU64::new(0),
             misses: AtomicU64::new(0),
+        }
+    }
+
+    pub fn mark_parent_watched(&mut self, path: &str) {
+        if let Some(parent) = Path::new(path).parent().and_then(|p| p.to_str())
+            && !parent.is_empty()
+        {
+            self.watched_dirs.insert(parent.to_owned());
         }
     }
 
@@ -166,12 +188,40 @@ impl RemoteCache {
         self.probes.insert(path.to_owned(), Cached { value: probe, inserted: now, watched });
     }
 
-    pub fn get_hash(&self, path: &str) -> Option<&[u8]> {
-        self.hashes.get(path).map(Vec::as_slice)
+    pub fn get_file_fresh(&self, path: &str) -> Option<CachedFile> {
+        if let Some(entry) = self.files.get(path)
+            && self.is_fresh(entry)
+        {
+            self.hits.fetch_add(1, Ordering::Relaxed);
+            return Some(entry.value.clone());
+        }
+        None
     }
 
-    pub fn put_hash(&mut self, path: &str, sha256: Vec<u8>) {
-        self.hashes.insert(path.to_owned(), sha256);
+    pub fn get_file_stale(&self, path: &str) -> Option<CachedFile> {
+        self.files.get(path).map(|e| e.value.clone())
+    }
+
+    pub fn put_file(&mut self, path: &str, file: CachedFile, watched: bool) {
+        if file.data.len() > MAX_SINGLE_CACHED_FILE {
+            return;
+        }
+        if let Some(old) = self.files.remove(path) {
+            self.files_bytes = self.files_bytes.saturating_sub(old.value.data.len());
+        }
+        if self.files_bytes + file.data.len() > MAX_CONTENT_CACHE_BYTES {
+            self.files.clear();
+            self.files_bytes = 0;
+        }
+        if watched {
+            self.mark_parent_watched(path);
+        }
+        let is_watched = watched || self.is_path_watched(path);
+        self.files_bytes += file.data.len();
+        self.files.insert(
+            path.to_owned(),
+            Cached { value: file, inserted: Instant::now(), watched: is_watched },
+        );
     }
 
     pub fn invalidate_path(&mut self, path: &str) {
@@ -186,8 +236,12 @@ impl RemoteCache {
         self.truenames.remove(norm);
         self.probes.remove(path);
         self.probes.remove(norm);
-        self.hashes.remove(path);
-        self.hashes.remove(norm);
+        if let Some(old) = self.files.remove(path) {
+            self.files_bytes = self.files_bytes.saturating_sub(old.value.data.len());
+        }
+        if let Some(old) = self.files.remove(norm) {
+            self.files_bytes = self.files_bytes.saturating_sub(old.value.data.len());
+        }
         if let Some(parent) = Path::new(norm).parent().and_then(|p| p.to_str()) {
             self.dirs.remove(parent);
             let with_slash = if parent == "/" { "/".to_owned() } else { format!("{parent}/") };
@@ -200,7 +254,8 @@ impl RemoteCache {
         self.dirs.clear();
         self.truenames.clear();
         self.probes.clear();
-        self.hashes.clear();
+        self.files.clear();
+        self.files_bytes = 0;
         self.watched_dirs.clear();
     }
 

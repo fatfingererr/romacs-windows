@@ -6,14 +6,17 @@ pub mod proc;
 pub mod watch;
 
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
-use romacs_remote_proto::frame::{Codec, PROTOCOL_VERSION, read_frame, read_handshake, write_frame, write_handshake};
+use romacs_remote_proto::frame::{
+    Codec, PROTOCOL_VERSION, read_frame_with_hint, read_handshake, write_frame_opts,
+    write_handshake,
+};
 use romacs_remote_proto::msg::{
     CAP_COMPACT_FS, CAP_DAEMON_PERSIST, CAP_GREP, CAP_INOTIFY, CAP_PTY, CAP_TAILSCALE_DIRECT,
     Frame, HelloOk, Request, Response, RpcError,
@@ -33,15 +36,16 @@ struct SessionCtx {
 }
 
 /// Serve one remote client over `reader` and `writer` until EOF or error.
-pub fn serve_stream<R, W>(mut reader: R, mut writer: W, daemon_epoch: u64) -> Result<(), String>
+pub fn serve_stream<R, W>(reader: R, writer: W, daemon_epoch: u64) -> Result<(), String>
 where
     R: Read + Send + 'static,
     W: Write + Send + 'static,
 {
+    let mut reader = BufReader::with_capacity(64 * 1024, reader);
+    let mut writer = BufWriter::with_capacity(64 * 1024, writer);
     write_handshake(&mut writer, Codec::Postcard).map_err(|e| e.to_string())?;
     let (_ver, codec) = read_handshake(&mut reader).map_err(|e| e.to_string())?;
     let (tx, rx) = unbounded::<Frame>();
-    let writer_thread = spawn_writer(writer, rx, codec);
 
     let watcher = Watcher::start(tx.clone()).ok();
     let ctx = Arc::new(SessionCtx {
@@ -52,8 +56,13 @@ where
         in_flight: Mutex::new(HashMap::new()),
         daemon_epoch,
     });
+    // Push unsolicited Hello immediately (id 0) so the client pays 0 extra RTTs.
+    let _ = tx.send(Frame::Response { id: 0, res: hello_response(&ctx) });
+    let want_compress = Arc::new(AtomicBool::new(false));
+    let writer_thread = spawn_writer(writer, rx, codec, Arc::clone(&want_compress));
 
-    while let Ok(frame) = read_frame(&mut reader, codec) {
+    while let Ok((frame, peer_compress)) = read_frame_with_hint(&mut reader, codec) {
+        want_compress.store(peer_compress, Ordering::Relaxed);
         match frame {
             Frame::Request { id, op } => dispatch_request(Arc::clone(&ctx), id, op),
             Frame::Cancel { id } => cancel_request(&ctx, id),
@@ -69,15 +78,21 @@ where
 }
 
 fn spawn_writer<W: Write + Send + 'static>(
-    mut writer: W,
+    mut writer: BufWriter<W>,
     rx: Receiver<Frame>,
     codec: Codec,
+    want_compress: Arc<AtomicBool>,
 ) -> thread::JoinHandle<()> {
     thread::Builder::new()
         .name("romacs-remote-tx".into())
         .spawn(move || {
             while let Ok(frame) = rx.recv() {
-                if write_frame(&mut writer, &frame, codec).is_err() {
+                let large_file = matches!(
+                    &frame,
+                    Frame::Response { res: Response::FileData { data, .. }, .. } if data.len() >= 32_768
+                );
+                let compress = want_compress.load(Ordering::Relaxed) || large_file;
+                if write_frame_opts(&mut writer, &frame, codec, compress).is_err() {
                     break;
                 }
                 if rx.is_empty() && writer.flush().is_err() {
@@ -148,19 +163,49 @@ fn handle_request(ctx: &SessionCtx, op: Request, cancelled: &AtomicBool) -> Resp
     }
 }
 
+fn watch_parent_for_cache(ctx: &SessionCtx, path: &Path) {
+    let Some(ref w) = ctx.watcher else { return };
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        w.watch_dir_for_cache(parent);
+    }
+}
+
 fn handle_fs_request(ctx: &SessionCtx, op: Request) -> Result<Response, RpcError> {
     match op {
-        Request::Stat { path, follow_links } => fs::stat_path(Path::new(&path), follow_links).map(Response::Stat),
+        Request::Stat { path, follow_links } => {
+            watch_parent_for_cache(ctx, Path::new(&path));
+            fs::stat_path(Path::new(&path), follow_links).map(Response::Stat)
+        }
         Request::Access { path, mode } => Ok(Response::Bool(fs::access_path(Path::new(&path), mode))),
         Request::Truename { path } => Ok(Response::Text(fs::truename(Path::new(&path)))),
         Request::ReadLink { path } => Ok(Response::OptText(
             std::fs::read_link(&path).ok().map(|p| p.to_string_lossy().into_owned()),
         )),
-        Request::OpenProbe { path, find_vc } => fs::open_probe(Path::new(&path), find_vc).map(Response::OpenProbe),
+        Request::OpenProbe { path, find_vc } => {
+            watch_parent_for_cache(ctx, Path::new(&path));
+            fs::open_probe(Path::new(&path), find_vc).map(Response::OpenProbe)
+        }
         Request::ReadDir { path, with_attrs, watch } => handle_read_dir(ctx, &path, with_attrs, watch),
         Request::ReadFile { path, offset, max_bytes, if_hash_differs } => {
+            watch_parent_for_cache(ctx, Path::new(&path));
             fs::read_file(Path::new(&path), offset, max_bytes, if_hash_differs.as_deref())
         }
+        Request::StatVfs { path } => fs::statvfs(Path::new(&path)),
+        Request::ResolveExecPath { extra_paths } => Ok(Response::TextList(fs::resolve_exec_path(&extra_paths))),
+        Request::ProjectFiles { root, ignores, max_entries } => {
+            fs::project_files(Path::new(&root), &ignores, max_entries)
+        }
+        Request::Grep { root, pattern, case_insensitive, max_matches } => {
+            fs::grep_dir(Path::new(&root), &pattern, case_insensitive, max_matches)
+        }
+        other => handle_fs_mutation(other),
+    }
+}
+
+fn handle_fs_mutation(op: Request) -> Result<Response, RpcError> {
+    match op {
         Request::WriteFile { path, data, offset, append, atomic, mode } => {
             fs::write_file(Path::new(&path), &data, offset, append, atomic, mode)
         }
@@ -179,14 +224,6 @@ fn handle_fs_request(ctx: &SessionCtx, op: Request) -> Result<Response, RpcError
         Request::SetModes { path, mode } => fs::set_modes(Path::new(&path), mode),
         Request::SetTimes { path, atime_sec, atime_nsec, mtime_sec, mtime_nsec } => {
             fs::set_times(Path::new(&path), atime_sec, atime_nsec, mtime_sec, mtime_nsec)
-        }
-        Request::StatVfs { path } => fs::statvfs(Path::new(&path)),
-        Request::ResolveExecPath { extra_paths } => Ok(Response::TextList(fs::resolve_exec_path(&extra_paths))),
-        Request::ProjectFiles { root, ignores, max_entries } => {
-            fs::project_files(Path::new(&root), &ignores, max_entries)
-        }
-        Request::Grep { root, pattern, case_insensitive, max_matches } => {
-            fs::grep_dir(Path::new(&root), &pattern, case_insensitive, max_matches)
         }
         _ => Err(RpcError::new(romacs_remote_proto::msg::ErrorCode::Unsupported, "unhandled request")),
     }

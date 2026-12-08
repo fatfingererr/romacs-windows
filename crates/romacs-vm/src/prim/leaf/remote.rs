@@ -138,6 +138,46 @@ impl Leaf<'_> {
         self.list(&[ftype, links, uid, gid, atime, mtime, ctime, size, modes, Value::TRUE, inode, dev])
     }
 
+    /// True when HANDLER is our built-in `romacs-remote-file-name-handler' and
+    /// `romacs-remote-mode' is enabled (allows zero-Lisp Rust fast-path dispatch).
+    pub(crate) fn is_native_remote_handler(&mut self, handler: Value) -> std::result::Result<bool, Fault> {
+        let sym = self.intern("romacs-remote-file-name-handler");
+        if handler != sym {
+            return Ok(false);
+        }
+        let mode_sym = self.intern("romacs-remote-mode");
+        let mode_on = self.variable_value(mode_sym)?.is_none_or(|v| v != Value::NIL);
+        Ok(mode_on)
+    }
+
+    pub(crate) fn remote_read_file_text(
+        &mut self,
+        filename: Value,
+        offset: Value,
+        max_bytes: Value,
+        try_utf8: bool,
+    ) -> Out {
+        let rp = self.parse_remote_arg(filename)?;
+        let off = offset.integer_value().and_then(|n| u64::try_from(n).ok()).unwrap_or(0);
+        let max = if max_bytes == Value::NIL {
+            None
+        } else {
+            max_bytes.integer_value().and_then(|n| u64::try_from(n).ok())
+        };
+        let (bytes, total, msec, mnsec) = self
+            .vm
+            .remote
+            .read_file(&rp, off, max)
+            .map_err(|e| self.rpc_fault("Opening input file", &rp.format(), e))?;
+        let is_utf8 = try_utf8 && std::str::from_utf8(&bytes).is_ok();
+        let multibyte = is_utf8 && !bytes.is_ascii();
+        let data_v = self.make_string(bytes, multibyte);
+        let total_v = self.bigint(total.into());
+        let mtime_v = self.time_value(msec, mnsec);
+        let utf8_v = if is_utf8 { Value::TRUE } else { Value::NIL };
+        Ok(self.list(&[data_v, total_v, mtime_v, utf8_v]))
+    }
+
     pub(crate) fn remote_file_p(&mut self, filename: Value) -> Out {
         let s = self.string_text(filename)?;
         Ok(if parse_remote_path(&s).is_some() { Value::TRUE } else { Value::NIL })

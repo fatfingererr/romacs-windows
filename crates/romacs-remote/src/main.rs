@@ -33,7 +33,12 @@ fn main() -> ExitCode {
             let port = flag_value(&args, "--port")
                 .and_then(|s| s.parse::<u16>().ok())
                 .unwrap_or(0);
-            daemon::run_tailscale_direct(bind.as_deref(), port)
+            let detach = args.iter().any(|a| a == "--daemon");
+            if detach {
+                daemon::ensure_tailscale_daemon(bind.as_deref(), port)
+            } else {
+                daemon::run_tailscale_direct(bind.as_deref(), port)
+            }
         }
         Some("--version" | "-V") => {
             println!("romacs-remote {}", env!("CARGO_PKG_VERSION"));

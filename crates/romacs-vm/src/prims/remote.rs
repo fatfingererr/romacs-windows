@@ -59,6 +59,12 @@ fn remote_read_dir(cx, filename: Value; optional with_attrs: Value, id_format: V
     cx.remote_read_dir(filename, with_attrs != Value::NIL, id_format)
 }}
 
+// Read remote FILENAME starting at OFFSET up to MAX-BYTES, returning (STRING TOTAL-SIZE MTIME IS-UTF8) directly decoded as UTF-8 when TRY-UTF8 is non-nil and valid.
+defsubr! { name = "romacs--remote-read-file-text", gnu = "romacs:remote", effect = Global,
+fn remote_read_file_text(cx, filename: Value; optional offset: Value, max_bytes: Value, try_utf8: Value) {
+    cx.remote_read_file_text(filename, offset, max_bytes, try_utf8 != Value::NIL)
+}}
+
 // Read raw bytes from remote FILENAME starting at OFFSET up to MAX-BYTES; return (UNIBYTE-STRING TOTAL-SIZE MTIME).
 defsubr! { name = "romacs--remote-read-file", gnu = "romacs:remote", effect = Global,
 fn remote_read_file(cx, filename: Value; optional offset: Value, max_bytes: Value) {

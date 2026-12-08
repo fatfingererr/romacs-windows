@@ -243,7 +243,9 @@ pub fn read_file(
     if offset > 0 {
         file.seek(SeekFrom::Start(offset)).map_err(|e| RpcError::from_io(&e))?;
     }
-    let mut data = Vec::new();
+    let remaining = total_size.saturating_sub(offset);
+    let hint = max_bytes.map_or(remaining, |limit| remaining.min(limit)).min(16 * 1024 * 1024);
+    let mut data = Vec::with_capacity(usize::try_from(hint).unwrap_or(0));
     match max_bytes {
         Some(limit) => {
             file.take(limit).read_to_end(&mut data).map_err(|e| RpcError::from_io(&e))?;

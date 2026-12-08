@@ -26186,6 +26186,10 @@ the output buffer or changing the window configuration.
 
 ;;; Generated autoloads from net/tramp.el
 
+(defvar romacs-remote-mode t)
+(defvaralias 'tramp-mode 'romacs-remote-mode)
+(defvaralias 'tramp-default-method 'romacs-remote-default-method)
+(defvaralias 'tramp-file-name-regexp 'romacs-remote-file-name-regexp)
 (autoload 'tramp-tramp-file-p "tramp"
 "Return non-nil if NAME is a remote file name.
 

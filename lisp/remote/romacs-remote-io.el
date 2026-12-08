@@ -14,6 +14,7 @@
 (require 'subr-x)
 
 (declare-function romacs--remote-read-file "remote.rs" (filename &optional offset max-bytes))
+(declare-function romacs--remote-read-file-text "remote.rs" (filename &optional offset max-bytes try-utf8))
 (declare-function romacs--remote-write-file "remote.rs" (filename bytes &optional offset append atomic mode))
 (declare-function romacs--remote-read-dir "remote.rs" (filename &optional with-attrs id-format))
 (declare-function romacs--remote-stat "remote.rs" (filename &optional follow id-format))
@@ -39,10 +40,13 @@
   (let* ((expanded (expand-file-name filename))
          (offset (or beg 0))
          (max-bytes (and end (- end offset)))
-         (res (romacs--remote-read-file expanded offset max-bytes))
+         (want-utf8 (and enable-multibyte-characters
+                         (memq coding-system-for-read '(nil utf-8 utf-8-unix undecided))))
+         (res (romacs--remote-read-file-text expanded offset max-bytes want-utf8))
          (raw (nth 0 res))
          (mtime (nth 2 res))
-         (decoded-pair (romacs-remote--decode-bytes raw expanded))
+         (is-utf8 (nth 3 res))
+         (decoded-pair (if is-utf8 (cons raw 'utf-8-unix) (romacs-remote--decode-bytes raw expanded)))
          (text (car decoded-pair))
          (coding (cdr decoded-pair))
          (inserted 0))

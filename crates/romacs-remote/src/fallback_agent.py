@@ -7,7 +7,7 @@ PROTO_VER = 1
 CODEC_JSON = 1
 FLAG_DEFLATE = 1
 MAX_FRAME = 16 * 1024 * 1024
-COMPRESS_THRESH = 2048
+COMPRESS_THRESH = 65536
 VC_MARKERS = ((".git", "Git"), (".hg", "Hg"), (".svn", "SVN"), (".bzr", "Bzr"))
 
 _write_lock = threading.Lock()
@@ -271,14 +271,15 @@ def _handle_exec(p, cancel_ev):
         t = threading.Thread(target=lambda: err_chunks.append(proc.stderr.read()), daemon=True)
         t.start()
         threads.append(t)
-    while proc.poll() is None:
-        if cancel_ev.is_set():
-            proc.kill()
-            proc.wait()
-            return {"Error": {"code": "Cancelled", "errno": None, "message": "Remote command cancelled"}}
-        time.sleep(0.005)
+    if cancel_ev.is_set():
+        proc.kill()
+        proc.wait()
+        return {"Error": {"code": "Cancelled", "errno": None, "message": "Remote command cancelled"}}
+    proc.wait()
     for t in threads:
         t.join()
+    if cancel_ev.is_set():
+        return {"Error": {"code": "Cancelled", "errno": None, "message": "Remote command cancelled"}}
     rc = proc.returncode
     return {
         "Exec": {
@@ -578,6 +579,8 @@ def main():
     hdr = _read_exact(inp, 7)
     if hdr[:4] != MAGIC:
         return
+    # Push unsolicited Hello (id 0) immediately for 0-RTT connect.
+    _send_frame(out, {"Response": {"id": 0, "res": _dispatch(out, {"Hello": {}}, threading.Event())}})
     while True:
         try:
             frame = _recv_frame(inp)

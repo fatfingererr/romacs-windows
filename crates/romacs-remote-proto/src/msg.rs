@@ -10,7 +10,37 @@ pub const CAP_COMPACT_FS: u32 = 1 << 4;
 pub const CAP_TAILSCALE_DIRECT: u32 = 1 << 5;
 
 mod wire_bytes {
+    use std::fmt;
+
+    use serde::de::{SeqAccess, Visitor};
+
     use super::{Deserialize, Deserializer, Engine, Serializer};
+
+    struct BytesVisitor;
+
+    impl<'de> Visitor<'de> for BytesVisitor {
+        type Value = Vec<u8>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a byte buffer")
+        }
+
+        fn visit_bytes<E: serde::de::Error>(self, v: &[u8]) -> Result<Self::Value, E> {
+            Ok(v.to_vec())
+        }
+
+        fn visit_byte_buf<E: serde::de::Error>(self, v: Vec<u8>) -> Result<Self::Value, E> {
+            Ok(v)
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+            while let Some(b) = seq.next_element()? {
+                out.push(b);
+            }
+            Ok(out)
+        }
+    }
 
     pub fn serialize<S: Serializer>(bytes: &[u8], s: S) -> Result<S::Ok, S::Error> {
         if s.is_human_readable() {
@@ -27,7 +57,7 @@ mod wire_bytes {
                 .decode(encoded.as_bytes())
                 .map_err(serde::de::Error::custom)
         } else {
-            Vec::<u8>::deserialize(d)
+            d.deserialize_byte_buf(BytesVisitor)
         }
     }
 }
@@ -35,13 +65,24 @@ mod wire_bytes {
 mod opt_wire_bytes {
     use super::{Deserialize, Deserializer, Engine, Serializer};
 
+    #[derive(serde::Serialize, serde::Deserialize)]
+    struct Wrapped(#[serde(with = "super::wire_bytes")] Vec<u8>);
+
     #[expect(clippy::ref_option, reason = "serde(with) requires &Option<T> signature")]
     pub fn serialize<S: Serializer>(opt: &Option<Vec<u8>>, s: S) -> Result<S::Ok, S::Error> {
         match opt {
             Some(bytes) if s.is_human_readable() => {
                 s.serialize_some(&base64::engine::general_purpose::STANDARD.encode(bytes))
             }
-            Some(bytes) => s.serialize_some(bytes),
+            Some(bytes) => {
+                struct Borrowed<'a>(&'a [u8]);
+                impl serde::Serialize for Borrowed<'_> {
+                    fn serialize<S2: Serializer>(&self, s2: S2) -> Result<S2::Ok, S2::Error> {
+                        s2.serialize_bytes(self.0)
+                    }
+                }
+                s.serialize_some(&Borrowed(bytes))
+            }
             None => s.serialize_none(),
         }
     }
@@ -56,7 +97,7 @@ mod opt_wire_bytes {
             })
             .transpose()
         } else {
-            Option::<Vec<u8>>::deserialize(d)
+            Ok(Option::<Wrapped>::deserialize(d)?.map(|w| w.0))
         }
     }
 }

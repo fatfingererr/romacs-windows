@@ -2,7 +2,7 @@
 //! with automatic Python 3 fallback), direct Tailscale `WireGuard` TCP,
 //! Docker/Podman exec, multi-hop SSH (`-J`), and in-process loopback mock.
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -16,7 +16,10 @@ use romacs_remote_proto::path::{Hop, Method, RemotePath};
 use crate::FALLBACK_PYTHON_AGENT;
 
 use super::conn::{EventSink, RemoteConn};
-use super::tailscale::resolve_tailscale_ip;
+use super::tailscale::{
+    CachedEndpoint, EndpointState, load_endpoint_state, mark_endpoint_unreachable,
+    resolve_tailscale_ip, save_cached_endpoint,
+};
 
 const SSH_BOOTSTRAP: &str = concat!(
     "BIN=\"\"; ",
@@ -125,6 +128,19 @@ fn connect_ssh(
     cache_ttl: Duration,
     event_sink: EventSink,
 ) -> Result<Arc<RemoteConn>, RpcError> {
+    // Opportunistic zero-SSH fast path when a direct Tailscale daemon endpoint
+    // is already cached for this single-hop user@host.
+    if remote.hops.len() == 1
+        && let Some(target) = remote.target()
+        && target.port.is_none()
+        && let ep_key = format_ssh_dest(target)
+        && let EndpointState::Reachable(ep) = load_endpoint_state(&ep_key)
+    {
+        if let Ok(conn) = connect_tailscale_endpoint(&key, &ep, cache_ttl, Arc::clone(&event_sink)) {
+            return Ok(conn);
+        }
+        mark_endpoint_unreachable(&ep_key);
+    }
     let cmd = build_ssh_command(&remote.hops, SSH_BOOTSTRAP);
     connect_stdio_child(key, "ssh".to_owned(), cmd, cache_ttl, event_sink)
 }
@@ -138,14 +154,29 @@ fn connect_tailscale(
     let Some(target) = remote.target() else {
         return Err(RpcError::new(ErrorCode::InvalidInput, "missing tailscale target"));
     };
-    let ts_ip = resolve_tailscale_ip(&target.host);
-    if let Some(ref ip) = ts_ip
-        && let Ok(conn) = try_tailscale_direct(&key, target, ip, cache_ttl, Arc::clone(&event_sink))
-    {
-        return Ok(conn);
+    let ep_key = format_ssh_dest(target);
+    let mut skip_direct = false;
+    match load_endpoint_state(&ep_key) {
+        EndpointState::Reachable(ep) => {
+            if let Ok(conn) = connect_tailscale_endpoint(&key, &ep, cache_ttl, Arc::clone(&event_sink)) {
+                return Ok(conn);
+            }
+            mark_endpoint_unreachable(&ep_key);
+            skip_direct = true;
+        }
+        EndpointState::Unreachable => skip_direct = true,
+        EndpointState::Missing => {}
     }
-    // Seamless fallback over SSH (using Tailscale IP if resolved) so /tailscale:
-    // always works even before `romacs-remote` binary is installed on the peer.
+    let ts_ip = if skip_direct { None } else { resolve_tailscale_ip(&target.host) };
+    if let Some(ref ip) = ts_ip
+        && let Ok(ep) = bootstrap_tailscale_daemon(target, ip)
+    {
+        if let Ok(conn) = connect_tailscale_endpoint(&key, &ep, cache_ttl, Arc::clone(&event_sink)) {
+            save_cached_endpoint(&ep_key, &ep);
+            return Ok(conn);
+        }
+        mark_endpoint_unreachable(&ep_key);
+    }
     let mut hops = remote.hops.clone();
     if let (Some(last), Some(ip)) = (hops.last_mut(), ts_ip)
         && last.host != ip
@@ -157,43 +188,19 @@ fn connect_tailscale(
     connect_stdio_child(key, "tailscale-ssh".to_owned(), cmd, cache_ttl, event_sink)
 }
 
-fn try_tailscale_direct(
+fn connect_tailscale_endpoint(
     key: &str,
-    target: &Hop,
-    ts_ip: &str,
+    ep: &CachedEndpoint,
     cache_ttl: Duration,
     event_sink: EventSink,
 ) -> Result<Arc<RemoteConn>, RpcError> {
-    let bootstrap = format!(
-        "BIN=\"\"; \
-         if command -v romacs-remote >/dev/null 2>&1; then BIN=\"$(command -v romacs-remote)\"; \
-         elif [ -x \"$HOME/.cache/romacs/bin/romacs-remote\" ]; then BIN=\"$HOME/.cache/romacs/bin/romacs-remote\"; fi; \
-         [ -n \"$BIN\" ] || exit 42; \
-         exec \"$BIN\" serve-tailscale --bind {ts_ip} --port 0"
-    );
-    let mut cmd = build_ssh_command(std::slice::from_ref(target), &bootstrap);
-    let mut child = cmd
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| RpcError::from_io(&e))?;
-    let Some(stdout) = child.stdout.take() else {
-        let _ = child.kill();
-        return Err(RpcError::new(ErrorCode::Io, "missing tailscale bootstrap stdout"));
-    };
-    let mut line = String::new();
-    let mut br = BufReader::new(stdout);
-    br.read_line(&mut line).map_err(|e| RpcError::from_io(&e))?;
-    let val: serde_json::Value = serde_json::from_str(line.trim())
-        .map_err(|e| RpcError::new(ErrorCode::Io, format!("bad tailscale banner: {e}")))?;
-    let addr = val.get("addr").and_then(|v| v.as_str()).unwrap_or("");
-    let port = val.get("port").and_then(serde_json::Value::as_u64).unwrap_or(0) as u16;
-    let token_hex = val.get("token").and_then(|v| v.as_str()).unwrap_or("");
-    let token = hex_decode_32(token_hex)
+    let token = hex_decode_32(&ep.token_hex)
         .ok_or_else(|| RpcError::new(ErrorCode::Io, "invalid tailscale token"))?;
-
-    let mut stream = TcpStream::connect((addr, port)).map_err(|e| RpcError::from_io(&e))?;
+    let addr: std::net::SocketAddr = format!("{}:{}", ep.addr, ep.port)
+        .parse()
+        .map_err(|e: std::net::AddrParseError| RpcError::new(ErrorCode::Io, e.to_string()))?;
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(300))
+        .map_err(|e| RpcError::from_io(&e))?;
     let _ = stream.set_nodelay(true);
     stream.write_all(&token).map_err(|e| RpcError::from_io(&e))?;
     stream.flush().map_err(|e| RpcError::from_io(&e))?;
@@ -205,8 +212,38 @@ fn try_tailscale_direct(
         writer,
         cache_ttl,
         event_sink,
-        Some(Box::new(ChildGuard(Some(child)))),
+        None,
     )
+}
+
+fn bootstrap_tailscale_daemon(target: &Hop, ts_ip: &str) -> Result<CachedEndpoint, RpcError> {
+    let bootstrap = format!(
+        "BIN=\"\"; \
+         if command -v romacs-remote >/dev/null 2>&1; then BIN=\"$(command -v romacs-remote)\"; \
+         elif [ -x \"$HOME/.cache/romacs/bin/romacs-remote\" ]; then BIN=\"$HOME/.cache/romacs/bin/romacs-remote\"; fi; \
+         [ -n \"$BIN\" ] || exit 42; \
+         exec \"$BIN\" serve-tailscale --daemon --bind {ts_ip} --port 0"
+    );
+    let mut cmd = build_ssh_command(std::slice::from_ref(target), &bootstrap);
+    let out = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| RpcError::from_io(&e))?;
+    if !out.status.success() {
+        return Err(RpcError::new(ErrorCode::Io, "tailscale daemon bootstrap exited non-zero"));
+    }
+    let line = String::from_utf8_lossy(&out.stdout);
+    let val: serde_json::Value = serde_json::from_str(line.trim())
+        .map_err(|e| RpcError::new(ErrorCode::Io, format!("bad tailscale banner: {e}")))?;
+    let addr = val.get("addr").and_then(serde_json::Value::as_str).unwrap_or("").to_owned();
+    let port = val.get("port").and_then(serde_json::Value::as_u64).unwrap_or(0) as u16;
+    let token_hex = val.get("token").and_then(serde_json::Value::as_str).unwrap_or("").to_owned();
+    if addr.is_empty() || port == 0 || token_hex.len() != 64 {
+        return Err(RpcError::new(ErrorCode::Io, "incomplete tailscale banner"));
+    }
+    Ok(CachedEndpoint { addr, port, token_hex })
 }
 
 fn connect_stdio_child(

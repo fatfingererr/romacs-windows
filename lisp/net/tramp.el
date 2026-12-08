@@ -23,8 +23,13 @@
   "Compatibility options for `romacs-remote'."
   :group 'romacs-remote)
 
+;;;###autoload
+(defvar romacs-remote-mode t)
+;;;###autoload
 (defvaralias 'tramp-mode 'romacs-remote-mode)
+;;;###autoload
 (defvaralias 'tramp-default-method 'romacs-remote-default-method)
+;;;###autoload
 (defvaralias 'tramp-file-name-regexp 'romacs-remote-file-name-regexp)
 
 (defvar tramp-verbose 3
