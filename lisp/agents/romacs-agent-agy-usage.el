@@ -317,7 +317,7 @@ When both CLI and ACP token files exist, uses the most recently modified."
       tmp)))
 
 (defconst romacs-agent--agy-usage-desktop
-  '("DISPLAY" "WAYLAND_DISPLAY" "XDG_CURRENT_DESKTOP" "DESKTOP_SESSION" "DESKTOP"
+  '("DISPLAY" "WAYLAND_DISPLAY" "DE" "XDG_CURRENT_DESKTOP" "DESKTOP_SESSION" "DESKTOP"
     "GNOME_DESKTOP_SESSION_ID" "KDE_FULL_SESSION" "MATE_DESKTOP_SESSION_ID" "LXQT_SESSION_CONFIG")
   "Variables by which `xdg-open' finds a display or desktop to open a page on.")
 
