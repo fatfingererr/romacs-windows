@@ -614,7 +614,6 @@ transport effects via `step-seq'."
                    id method params (romacs-service--outbound-limit svc))))
     (if (eq (car encoded) 'error)
         (progn
-          (romacs-service--notify-activity svc)
           (romacs-service--safe-call on-err (list :kind 'encode-error :message (cdr encoded)))
           nil)
       (let* ((timer (when (and timeout (> timeout 0))
@@ -674,14 +673,17 @@ transport effects via `step-seq'."
         (cancel-timer timer)
         (plist-put item :timer nil))
       (if (and remaining (<= remaining 0))
-          (progn
-            (romacs-service--notify-activity svc)
-            (romacs-service--safe-call
-             (plist-get item :on-err)
-             (list :kind 'timeout :message "Queued service request expired before transmission")))
-        (romacs-service--send-request-now
-         svc (plist-get item :method) (plist-get item :params)
-         (plist-get item :on-ok) (plist-get item :on-err) remaining)))))
+          (unwind-protect
+              (romacs-service--safe-call
+               (plist-get item :on-err)
+               (list :kind 'timeout :message "Queued service request expired before transmission"))
+            (romacs-service--notify-activity svc))
+        (let ((sent nil))
+          (unwind-protect
+              (setq sent (romacs-service--send-request-now
+                          svc (plist-get item :method) (plist-get item :params)
+                          (plist-get item :on-ok) (plist-get item :on-err) remaining))
+            (unless sent (romacs-service--notify-activity svc))))))))
 
 ;;; Public lifecycle and RPC commands
 

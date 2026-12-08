@@ -673,17 +673,35 @@ When HELLO-LINE is `:none', sends no greeting on accept."
                                   (lambda (e) (setq settled-err (plist-get e :kind))))
           (condition-case nil (romacs-service-close 'test-quit-close) (quit nil))
           (should (eq settled-err 'closed))
-          ;; 2. Queued request exceeding peer max_line fails with encode-error AND fires activity hook.
-          (let ((romacs-service-activity-hook
+          ;; 2. Queued request exceeding peer max_line settles encode-error BEFORE
+          ;;    activity hook (even if hook quits), and immediate encode-error does not notify.
+          (let ((imm-activity 0)
+                (romacs-service-activity-hook
                  (list (lambda (svc)
                          (when (eq svc (romacs-service-get 'test-enc))
-                           (push (plist-get (romacs-service-status svc) :queued-count) activity-seen))))))
+                           (push (plist-get (romacs-service-status svc) :queued-count) activity-seen)
+                           (when (and (= (plist-get (romacs-service-status svc) :queued-count) 0)
+                                      encode-err)
+                             (signal 'quit nil)))))))
             (romacs-service-register 'test-enc :socket-option (lambda () sock) :reconnect nil)
             (romacs-service-request 'test-enc "big"
                                     (romacs-service-object "s" (make-string 200 ?a))
                                     #'ignore (lambda (e) (setq encode-err (plist-get e :kind))))
-            (should (romacs-service-test--wait (lambda () (eq encode-err 'encode-error))))
-            (should (equal (car activity-seen) 0))))
+            (condition-case nil
+                (romacs-service-test--wait (lambda () (and (eq encode-err 'encode-error)
+                                                           (equal (car activity-seen) 0))))
+              (quit nil))
+            (should (eq encode-err 'encode-error))
+            (should (equal (car activity-seen) 0))
+            ;; Immediate encode error on ready service must NOT fire activity hook.
+            (let ((romacs-service-activity-hook
+                   (list (lambda (_svc) (setq imm-activity (1+ imm-activity)))))
+                  (imm-err nil))
+              (romacs-service-request 'test-enc "big2"
+                                      (romacs-service-object "s" (make-string 200 ?b))
+                                      #'ignore (lambda (e) (setq imm-err (plist-get e :kind))))
+              (should (eq imm-err 'encode-error))
+              (should (= imm-activity 0)))))
       (ignore-errors (romacs-service-unregister 'test-quit-close))
       (ignore-errors (romacs-service-unregister 'test-enc))
       (when (and client1 (process-live-p client1)) (delete-process client1))
