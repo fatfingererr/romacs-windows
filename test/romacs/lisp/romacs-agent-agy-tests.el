@@ -1681,6 +1681,45 @@ assistant message chunk) or :tool (a tool call run and ended)."
     (should-not (string-empty-p (cadr got)))
     (should-not (cl-set-difference (buffer-list) before))))
 
+(ert-deftest romacs-agent-agy-usage-env-never-opens-a-browser ()
+  "The usage check's environment drops the display and any inherited
+browser, for either profile home, so a sign-in miss cannot open a page."
+  (let ((process-environment (append '("BROWSER=firefox" "NO_BROWSER=0" "DISPLAY=:0"
+                                       "WAYLAND_DISPLAY=wayland-1" "PATH=/usr/bin")
+                                     process-environment)))
+    (dolist (env (list (romacs-agent--agy-usage-env nil)
+                       (romacs-agent--agy-usage-env "/tmp/agy-other" "/tmp/agy-usage-home")))
+      (should (equal (cl-remove-if-not (lambda (e) (string-match-p "\\`\\(BROWSER\\|NO_BROWSER\\)=" e)) env)
+                     '("BROWSER=false" "NO_BROWSER=1")))
+      (should (member "AGY_CLI_DISABLE_AUTO_UPDATE=true" env))
+      (should-not (cl-find-if (lambda (e) (string-match-p "\\`\\(DISPLAY\\|WAYLAND_DISPLAY\\)=" e)) env))
+      ;; Bare names unset them in the child; a removed DISPLAY would return.
+      (should (and (member "DISPLAY" env) (member "WAYLAND_DISPLAY" env)))
+      (should (member "PATH=/usr/bin" env)))))
+
+(ert-deftest romacs-agent-agy-usage-sign-in-prompt-reports-not-signed-in ()
+  "An `agy' that waits on stdin for a sign-in gets its end at once and
+reports not signed in, run without a display and with a failing browser."
+  (let* ((dir (make-temp-file "romacs-agy-usage-guard-" t))
+         (romacs-agent-agy-program (expand-file-name "agy" dir))
+         (seen (expand-file-name "env" dir))
+         (process-environment (append '("BROWSER=firefox" "DISPLAY=:0") process-environment))
+         (got nil))
+    (unwind-protect
+        (progn
+          (with-temp-file romacs-agent-agy-program
+            (insert "#!/bin/sh\necho \"$BROWSER|$NO_BROWSER|${DISPLAY-unset}\" > " seen "\n"
+                    "cat >/dev/null\necho 'Error: Please sign in to view account usage.' >&2\nexit 1\n"))
+          (set-file-modes romacs-agent-agy-program #o755)
+          (romacs-agent--agy-usage nil (lambda (report &optional why) (setq got (list report why))))
+          (let ((deadline (+ (float-time) 5)))
+            (while (and (not got) (< (float-time) deadline))
+              (accept-process-output nil 0.05)))
+          (should (equal got '(nil "not signed in")))
+          (should (equal (with-temp-buffer (insert-file-contents seen) (string-trim (buffer-string)))
+                         "false|1|unset")))
+      (delete-directory dir t))))
+
 (ert-deftest romacs-agent-agy-steer-before-tool-call-does-not-mark-child-seen ()
   (require 'romacs-agent-ui)
   (let ((agy-home (make-temp-file "romacs-agy-steer-race-" t))

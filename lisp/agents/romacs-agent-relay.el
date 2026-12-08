@@ -251,6 +251,16 @@ supervisor may be starting again."
                  (ignore-errors (delete-file socket))))
              nil))))
 
+(defun romacs-agent-host-count ()
+  "How many loaded sessions have a live connection to their host now.
+Counts this process's connections only and probes no socket, so it is
+cheap enough for a redraw (`M-x romacs-services')."
+  (let ((count 0))
+    (maphash (lambda (_id session)
+               (when (process-live-p (romacs-agent-connection session)) (cl-incf count)))
+             romacs-agent--sessions)
+    count))
+
 (defun romacs-agent--live-host-p (session)
   "Whether SESSION has a live supervisor connection or listening host socket."
   (or (process-live-p (romacs-agent-connection session))

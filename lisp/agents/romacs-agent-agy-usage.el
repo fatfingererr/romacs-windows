@@ -316,11 +316,21 @@ When both CLI and ACP token files exist, uses the most recently modified."
       (make-symbolic-link token dst)
       tmp)))
 
+(defconst romacs-agent--agy-usage-headless
+  '("AGY_CLI_DISABLE_AUTO_UPDATE=true" "BROWSER=false" "NO_BROWSER=1" "DISPLAY" "WAYLAND_DISPLAY")
+  "Environment that keeps a background `agy usage' from opening a browser.
+The bare names unset `DISPLAY' and `WAYLAND_DISPLAY' in the child (a
+removed `DISPLAY' would come back from the session's own), so the
+`xdg-open' agy opens a page with finds no desktop handler and falls back
+to `BROWSER', which fails.  `NO_BROWSER' asks the same of other tools.")
+
 (defun romacs-agent--agy-usage-env (home &optional usage-home)
   "Environment list for running `agy usage --json' for config dir HOME.
+No display and no working browser: `romacs-agent--agy-usage-headless'.
 When USAGE-HOME is non-nil, point `HOME' there and force file token storage."
   (let* ((driver (romacs-agent--driver-of 'agy))
-         (scrub (append '("GEMINI_HOME" "AGY_CLI_DISABLE_AUTO_UPDATE")
+         (scrub (append '("GEMINI_HOME" "AGY_CLI_DISABLE_AUTO_UPDATE" "BROWSER" "NO_BROWSER"
+                          "DISPLAY" "WAYLAND_DISPLAY")
                         (when usage-home '("HOME" "SSH_CONNECTION" "AGY_ACP_FORCE_FILE_STORAGE"))
                         (plist-get driver :scrub)))
          (clean (cl-remove-if (lambda (entry)
@@ -328,7 +338,7 @@ When USAGE-HOME is non-nil, point `HOME' there and force file token storage."
                               process-environment))
          (default (expand-file-name (or (plist-get driver :config-default) "~/.gemini")))
          (expanded (and home (expand-file-name home)))
-         (extra (append '("AGY_CLI_DISABLE_AUTO_UPDATE=true")
+         (extra (append romacs-agent--agy-usage-headless
                         (when (and expanded (not (equal expanded default)))
                           (list (format "GEMINI_HOME=%s" expanded)))
                         (when usage-home
@@ -391,6 +401,9 @@ Calls CALLBACK with a `rate-limit' snapshot report, or nil and a reason."
                                     (romacs-agent--agy-usage-finish process out err asked finish)))
                      (error (funcall finish nil (error-message-string failure)) nil))))
         (when proc
+          ;; A sign-in prompt reads stdin: an end there fails it at once.
+          ;; A process that already exited has no stdin to end.
+          (ignore-errors (process-send-eof proc))
           (setq timer (run-at-time romacs-agent--agy-usage-timeout nil
                                    (lambda ()
                                      (when (process-live-p proc) (delete-process proc))

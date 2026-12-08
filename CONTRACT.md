@@ -166,7 +166,9 @@ must be present on every install, or needs to read Lisp state directly.
   `romacs-service-register`, `romacs-service-connect`,
   `romacs-service-request`, `romacs-service-handshake-request` (for async
   `:on-hello` gates), `romacs-service-notify`, `romacs-service-close`,
-  `romacs-service-restart`, `romacs-service-status`, non-blocking
+  `romacs-service-restart`, `romacs-service-status`,
+  `romacs-service-set-supervise` (a new mode, applied once the service is
+  stopped or failed, after stopping the daemon the old mode ran), non-blocking
   `AF_UNIX` line framing, handshake and enqueue-time request deadlines,
   and three supervision modes: `external` (user-managed, outliving editor
   restarts), `child` (non-blocking, owned by this editor process) and
@@ -201,6 +203,9 @@ must be present on every install, or needs to read Lisp state directly.
   never one Lisp was already told of.
 - **Status view** (`lisp/session/romacs-services-ui.el`): `M-x romacs-services`
   on `romacs-list-mode` showing live phase, version/epoch, pending/queued
-  counts, and connect/close/restart commands.
+  counts, and connect/close/restart commands; below them, read-only
+  `built-in` rows for the daemons Romacs runs itself
+  (`romacs-services-builtin-functions`: keeper, mail, agent hosts), read
+  from state their owners keep.
 - **Tests** (`test/romacs/lisp/romacs-service-tests.el`): pure core tests
   plus real `AF_UNIX` integration tests.

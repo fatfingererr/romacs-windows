@@ -23,7 +23,8 @@
   "Default maximum number of outbound requests buffered before `ready'.")
 
 (cl-defstruct (romacs-service-spec (:constructor romacs-service-spec--make) (:copier nil))
-  "Immutable configuration for a registered external Romacs service."
+  "Configuration for a registered external Romacs service.
+Only `romacs-service-set-supervise' changes it after registration."
   name
   description
   socket-name
@@ -67,14 +68,20 @@ PHASE is one of `stopped', `starting', `connecting', `handshaking',
 
 ;;; Construction and validation
 
+(defun romacs-service-core-check-supervise (mode name)
+  "Return supervision MODE of service NAME, nil meaning `external'.
+Signal an error unless MODE is `external', `child' or `keeper'."
+  (let ((supervise (or mode 'external)))
+    (unless (memq supervise '(external child keeper))
+      (error "Invalid :supervise mode %S for service %s (expected `external', `child' or `keeper')"
+             supervise name))
+    supervise))
+
 (defun romacs-service-core-make-spec (name plist)
   "Build a `romacs-service-spec' for symbol NAME from keyword PLIST."
   (unless (and (symbolp name) (not (keywordp name)) (not (null name)))
     (error "Service name must be a non-nil symbol: %S" name))
-  (let ((supervise (or (plist-get plist :supervise) 'external)))
-    (unless (memq supervise '(external child keeper))
-      (error "Invalid :supervise mode %S for service %s (expected `external', `child' or `keeper')"
-             supervise name))
+  (let ((supervise (romacs-service-core-check-supervise (plist-get plist :supervise) name)))
     (romacs-service-spec--make
      :name name
      :description (plist-get plist :description)

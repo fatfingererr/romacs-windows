@@ -1126,5 +1126,143 @@ immediately even when an earlier `stop-timeout' left `keeper-stopping' set."
       (when (buffer-live-p buf) (kill-buffer buf))
       (ignore-errors (delete-directory dir t)))))
 
+(ert-deftest romacs-service-failed-connect-leaves-no-process ()
+  "A connect refused by a missing socket deletes its process: none stays in
+`process-list' to slow every later process start."
+  (let ((before (process-list))
+        (svc (romacs-service-register 'test-no-leak :reconnect nil
+                                      :socket-option (lambda () "/nonexistent/romacs-service-test.sock"))))
+    (unwind-protect
+        (progn
+          (dotimes (_ 3)
+            (romacs-service-connect svc)
+            (should (eq (plist-get (romacs-service-status svc) :phase) 'failed)))
+          (should-not (cl-set-difference (process-list) before)))
+      (ignore-errors (romacs-service-unregister 'test-no-leak)))))
+
+;;; Changing the supervision mode
+
+(ert-deftest romacs-service-set-supervise-applies-when-idle-and-waits-while-live ()
+  "A new mode is refused while the service runs and applied once it stops;
+an unknown mode, or one whose library is not loaded, signals."
+  (let* ((tmp (romacs-service-test--make-temp-socket))
+         (dir (car tmp))
+         (sock (cdr tmp))
+         (server nil)
+         (actions nil)
+         (romacs-service-registry-hook
+          (list (lambda (action svc)
+                  (when (eq (romacs-service-spec-name (romacs-service-spec svc)) 'test-sup)
+                    (push action actions))))))
+    (unwind-protect
+        (let ((svc (romacs-service-register 'test-sup :socket-option (lambda () sock) :reconnect nil)))
+          (should-error (romacs-service-set-supervise svc 'bogus))
+          (let ((romacs-service-supervisors (assq-delete-all 'keeper (copy-alist romacs-service-supervisors))))
+            (should-error (romacs-service-set-supervise svc 'keeper)))
+          (setq server (romacs-service-test--start-server sock "ep-sup" (lambda (_c _m) nil)))
+          (romacs-service-connect svc)
+          (should (romacs-service-test--wait (lambda () (romacs-service-connected-p svc))))
+          (should-not (romacs-service-set-supervise svc 'child))
+          (should (eq (plist-get (romacs-service-status svc) :supervise) 'external))
+          (should (romacs-service-connected-p svc))
+          (romacs-service-close svc)
+          (should (romacs-service-set-supervise 'test-sup 'child))
+          (should (eq (plist-get (romacs-service-status svc) :supervise) 'child))
+          (should (romacs-service-set-supervise svc 'child))
+          (should (equal (delq 'register actions) '(supervise))))
+      (ignore-errors (romacs-service-unregister 'test-sup))
+      (when (and server (process-live-p server)) (delete-process server))
+      (ignore-errors (delete-directory dir t)))))
+
+(ert-deftest romacs-service-set-supervise-leaving-child-stops-its-daemon ()
+  "Leaving `child' stops the child this session started, so the next
+connect cannot reach it under the new mode."
+  (let ((svc (romacs-service-register 'test-sup-child :program "true" :supervise 'child :reconnect nil))
+        (child nil))
+    (unwind-protect
+        (progn
+          (setq child (make-process :name "test-sup-child" :command '("sleep" "30") :noquery t))
+          (setf (romacs-service-child-process svc) child)
+          (should (romacs-service-set-supervise svc 'external))
+          (should (romacs-service-test--wait (lambda () (not (process-live-p child)))))
+          (should-not (romacs-service-child-process svc))
+          (should (eq (plist-get (romacs-service-status svc) :phase) 'stopped)))
+      (when (process-live-p child) (delete-process child))
+      (ignore-errors (romacs-service-unregister 'test-sup-child)))))
+
+(ert-deftest romacs-service-set-supervise-leaving-keeper-retires-its-handle ()
+  "Leaving `keeper' closes the handle this session tracks and retires it;
+a closed connection alone keeps it."
+  (romacs-service-test--with-keeper nil
+    (romacs-service-connect svc)
+    (romacs-service-close svc nil)
+    (should (equal (romacs-service-keeper-handle svc) '("i2" . 100)))
+    (should (romacs-service-set-supervise svc 'child))
+    (should (equal romacs-service-test--keeper-closes '((100 15))))
+    (should-not (romacs-service-keeper-handle svc))
+    (should (member '("i2" . 100) (romacs-service-keeper-retired svc)))
+    (should (eq (plist-get (romacs-service-status svc) :supervise) 'child))))
+
+;;; Built-in daemons in the services list
+
+(ert-deftest romacs-services-ui-built-in-daemons-are-read-only-rows ()
+  "Built-in daemons show as `built-in' rows after the registered services,
+refreshed from their provider; the service commands refuse them."
+  (let ((romacs-services-builtin-functions
+         (list #'romacs-services--builtin-keeper
+               (lambda () nil)
+               (lambda () (list :name 'test-daemon :phase 'stopped :description "Test daemon"))))
+        (buf nil))
+    (cl-letf (((symbol-function 'romacs-keeper-attached-p) (lambda () 4242)))
+      (unwind-protect
+          (save-window-excursion
+            (romacs-service-register 'test-ui-mode :program "true" :reconnect nil)
+            (setq buf (romacs-services))
+            (with-current-buffer buf
+              (should (string-match-p "romacs-keeper .*ready .*built-in .*Session" (buffer-string)))
+              (should (string-match-p "test-daemon .*stopped .*built-in .*Test daemon" (buffer-string)))
+              (should (< (string-match "test-ui-mode" (buffer-string))
+                         (string-match "romacs-keeper" (buffer-string))))
+              (goto-char (point-min))
+              (search-forward "romacs-keeper")
+              (should (equal (plist-get (romacs-list-row) :id) '(built-in . romacs-keeper)))
+              (dolist (command '(romacs-services-connect romacs-services-close romacs-services-restart))
+                (should (string-match-p "built in" (cadr (should-error (funcall command) :type 'user-error)))))
+              (should (equal (plist-get (plist-get (romacs-services--fresh-row (romacs-list-row)) :status)
+                                        :description)
+                             "Session keeper, pid 4242"))))
+        (ignore-errors (romacs-service-unregister 'test-ui-mode))
+        (when (buffer-live-p buf) (kill-buffer buf))))))
+
+;; The agents and mail subsystems load only for this test: the session
+;; layer never requires them.
+(declare-function romacs-agent--make "romacs-agent-core" (&rest slots))
+(defvar romacs-agent--sessions)
+
+(ert-deftest romacs-services-ui-mail-and-agent-host-rows-read-their-owners ()
+  "The mail row follows the daemon connection and the agent-host row counts
+the sessions with a live host connection."
+  (require 'romacs-agent-relay)
+  (require 'romacs-mail)
+  (let ((romacs-agent--sessions (make-hash-table :test #'equal))
+        (live (make-process :name "test-agent-host" :command '("sleep" "30") :noquery t)))
+    (unwind-protect
+        (progn
+          (puthash "a" (romacs-agent--make :id "a" :connection live) romacs-agent--sessions)
+          (puthash "b" (romacs-agent--make :id "b") romacs-agent--sessions)
+          (should (= (romacs-agent-host-count) 1))
+          (let ((row (romacs-services--builtin-agent-host)))
+            (should (eq (plist-get row :phase) 'ready))
+            (should (equal (plist-get row :description) "Agent session hosts, 1 attached")))
+          (delete-process live)
+          (should (= (romacs-agent-host-count) 0))
+          (should (eq (plist-get (romacs-services--builtin-agent-host) :phase) 'stopped)))
+      (when (process-live-p live) (delete-process live))))
+  (cl-letf (((symbol-function 'romacs-mail-connected-p) (lambda () t)))
+    (should (eq (plist-get (romacs-services--builtin-mail) :phase) 'ready)))
+  (cl-letf (((symbol-function 'romacs-mail-connected-p) #'ignore))
+    (should (equal (romacs-services--builtin-mail)
+                   '(:name romacs-mail :phase stopped :description "Mail daemon, not connected")))))
+
 (provide 'romacs-service-tests)
 ;;; romacs-service-tests.el ends here
