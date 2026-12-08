@@ -9,7 +9,8 @@
 
 (defconst romacs-option-test--verdicts
   '((kill-ring-max 60 t) (kill-ring-max "x" nil) (kill-ring-max 1.5 nil) (kill-ring-max nil nil)
-    (ses-initial-column-width 7 t) (ses-initial-column-width 2.5 t) (ses-initial-column-width -1 nil)
+    (message-ignored-news-headers "x" t) (message-ignored-news-headers ("a") t)
+    (message-ignored-news-headers 7 nil)
     (message-required-mail-headers (From Subject) t) (message-required-mail-headers "From" nil)
     (backup-by-copying t t) (backup-by-copying 7 nil)
     (save-interprogram-paste-before-kill t t) (save-interprogram-paste-before-kill 100 t)
@@ -32,7 +33,7 @@ types, choices and hooks.")
      ,@body))
 
 (romacs-deftest romacs-option-check-gives-gnus-verdicts ()
-  (dolist (library '(ses message cc-vars files sql)) (require library))
+  (dolist (library '(message cc-vars files sql)) (require library))
   (dolist (case romacs-option-test--verdicts)
     (romacs-should (eq (nth 2 case) (romacs-option-check (car case) (nth 1 case))))))
 
