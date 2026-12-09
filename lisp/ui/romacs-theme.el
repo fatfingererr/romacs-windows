@@ -28,7 +28,9 @@
 ;; color.el, cl-lib or seq: it also runs in the launches whose only Lisp
 ;; is the machine's own prelude.  The machine does the colour arithmetic
 ;; (`romacs-color-oklab', `romacs-color-from-oklab', `romacs-color--oklch',
-;; `romacs-color-luminance'); the rules are here.
+;; `romacs-color-luminance', `romacs-color-contrast', `romacs-color-mix',
+;; `romacs-color-lift', `romacs-color-chroma', `romacs-color-rotate',
+;; `romacs-color--floor-on'); the rules are here.
 
 ;;; Code:
 
@@ -38,42 +40,11 @@
   "LIST's second element (the machine's own prelude has no `cadr')."
   (car (cdr list)))
 
-(defun romacs-color-mix (a b amount)
-  "The colour AMOUNT (0 to 1) of the way from A to B, mixed in Oklab."
-  (let ((la (romacs-color-oklab a)) (lb (romacs-color-oklab b)))
-    (romacs-color-from-oklab
-     (list (+ (nth 0 la) (* amount (- (nth 0 lb) (nth 0 la))))
-           (+ (nth 1 la) (* amount (- (nth 1 lb) (nth 1 la))))
-           (+ (nth 2 la) (* amount (- (nth 2 lb) (nth 2 la))))))))
-
 (defun romacs-color--lch (hex)
   "HEX as (L CHROMA HUE), Oklab's polar form."
   (let ((lab (romacs-color-oklab hex)))
     (list (nth 0 lab) (sqrt (+ (* (nth 1 lab) (nth 1 lab)) (* (nth 2 lab) (nth 2 lab))))
           (atan (nth 2 lab) (nth 1 lab)))))
-
-(defun romacs-color-lift (hex delta)
-  "HEX with its Oklab lightness moved by DELTA, hue and chroma kept as far
-as sRGB allows."
-  (let ((lch (romacs-color--lch hex)))
-    (romacs-color-from-oklab
-     (romacs-color--oklch (min 1.0 (max 0.0 (+ (nth 0 lch) delta))) (nth 1 lch) (nth 2 lch)))))
-
-(defun romacs-color-chroma (hex factor)
-  "HEX with its Oklab chroma scaled by FACTOR."
-  (let ((lch (romacs-color--lch hex)))
-    (romacs-color-from-oklab (romacs-color--oklch (nth 0 lch) (* factor (nth 1 lch)) (nth 2 lch)))))
-
-(defun romacs-color-rotate (hex target step)
-  "HEX with its Oklab hue turned by at most STEP degrees toward the hue
-TARGET, in degrees."
-  (let* ((lch (romacs-color--lch hex))
-         (radians (/ 3.141592653589793 180))
-         (gap (- (* target radians) (nth 2 lch)))
-         (shortest (atan (sin gap) (cos gap)))
-         (limit (* step radians)))
-    (romacs-color-from-oklab
-     (romacs-color--oklch (nth 0 lch) (nth 1 lch) (+ (nth 2 lch) (max (- limit) (min limit shortest)))))))
 
 (defun romacs-theme-lighten (color amount)
   "COLOR with its Oklab lightness raised by AMOUNT (0 to 1)."
@@ -97,29 +68,6 @@ answer VALUE."
   (when (> (hash-table-count romacs-color--memo) 20000) (clrhash romacs-color--memo))
   (puthash key value romacs-color--memo))
 
-(defun romacs-color-contrast (a b)
-  "The WCAG 2 contrast ratio of colours A and B, from 1 to 21."
-  (let ((x (romacs-color-luminance a)) (y (romacs-color-luminance b)))
-    (/ (+ (max x y) 0.05) (+ (min x y) 0.05))))
-
-(defun romacs-color--worst (fg backgrounds)
-  "FG's lowest contrast ratio on any of BACKGROUNDS."
-  (let ((worst nil))
-    (dolist (bg backgrounds worst)
-      (let ((ratio (romacs-color-contrast fg bg)))
-        (when (or (null worst) (< ratio worst)) (setq worst ratio))))))
-
-(defun romacs-color--toward (fg backgrounds minimum step)
-  "FG moved in Oklab lightness by STEP at a time, endpoint included, until
-it shows on every one of BACKGROUNDS at the contrast MINIMUM: the first
-colour that does, else the endpoint."
-  (let* ((lch (romacs-color--lch fg)) (L (nth 0 lch)) (moved fg))
-    (while (and (< (romacs-color--worst moved backgrounds) minimum)
-                (if (> step 0) (< L 1.0) (> L 0.0)))
-      (setq L (min 1.0 (max 0.0 (+ L step)))
-            moved (romacs-color-from-oklab (romacs-color--oklch L (nth 1 lch) (nth 2 lch)))))
-    moved))
-
 (defun romacs-color-floor-on (fg backgrounds minimum)
   "FG, or when it shows below the contrast MINIMUM on any of BACKGROUNDS,
 the colours it is drawn over, FG moved in Oklab lightness until it
@@ -129,57 +77,6 @@ Only the foreground moves."
   (let ((key (list fg backgrounds minimum)))
     (or (gethash key romacs-color--memo)
         (romacs-color--remember key (romacs-color--floor-on fg backgrounds minimum)))))
-
-(defun romacs-color--floor-on (fg backgrounds minimum)
-  "`romacs-color-floor-on', computed."
-  (if (>= (romacs-color--worst fg backgrounds) minimum) fg
-    (let* ((worst (car backgrounds)))
-      (dolist (bg (cdr backgrounds))
-        (when (< (romacs-color-contrast fg bg) (romacs-color-contrast fg worst)) (setq worst bg)))
-      (let* ((Lf (nth 0 (romacs-color-oklab fg))) (Lb (nth 0 (romacs-color-oklab worst)))
-             (up (if (= Lf Lb) (< Lb 0.5) (> Lf Lb)))
-             (first (romacs-color--toward fg backgrounds minimum (if up 0.01 -0.01))))
-        (if (>= (romacs-color--worst first backgrounds) minimum) first
-          (let ((second (romacs-color--toward fg backgrounds minimum (if up -0.01 0.01))))
-            (if (>= (romacs-color--worst second backgrounds) minimum) second
-              (romacs-color--scan fg backgrounds minimum))))))))
-
-(defun romacs-color--scan (fg backgrounds minimum)
-  "FG at the Oklab lightness, in steps of 0.002 over the whole range, that
-shows on every one of BACKGROUNDS at the contrast MINIMUM nearest FG's
-own, else the one whose worst ratio is highest: the colours that fit can
-be a band too narrow for `romacs-color--toward's steps."
-  (let* ((lch (romacs-color--lch fg)) (own (nth 0 lch))
-         (best nil) (best-worst -1) (best-distance 2.0) (i 0))
-    (while (<= i 500)
-      (let* ((L (/ i 500.0))
-             (colour (romacs-color-from-oklab (romacs-color--oklch L (nth 1 lch) (nth 2 lch))))
-             (worst (romacs-color--worst colour backgrounds))
-             (distance (abs (- L own))))
-        (cond ((and (>= worst minimum) (or (< best-worst minimum) (< distance best-distance)))
-               (setq best colour best-worst worst best-distance distance))
-              ((and (< best-worst minimum) (> worst best-worst))
-               (setq best colour best-worst worst best-distance distance))))
-      (setq i (1+ i)))
-    (if (>= best-worst minimum) best
-      ;; Two samples either side: a band between samples can begin a step
-      ;; beyond the one the best sample lies next to.
-      (romacs-color--refine lch (- (nth 0 (romacs-color--lch best)) 0.004) (+ (nth 0 (romacs-color--lch best)) 0.004)
-                            backgrounds best))))
-
-(defun romacs-color--refine (lch low high backgrounds best)
-  "The colour of LCH's chroma and hue whose lightness, between LOW and
-HIGH in steps of 0.00002, shows best on its worst of BACKGROUNDS, or BEST
-when none beats it.  The steps are finer than a change of 8-bit colour,
-so no colour between LOW and HIGH is skipped: the worst ratio is a
-staircase, which no bisection can climb."
-  (let ((L (max 0.0 low)) (high (min 1.0 high)) (score (romacs-color--worst best backgrounds)))
-    (while (<= L high)
-      (let* ((colour (romacs-color-from-oklab (romacs-color--oklch L (nth 1 lch) (nth 2 lch))))
-             (worst (romacs-color--worst colour backgrounds)))
-        (when (> worst score) (setq best colour score worst)))
-      (setq L (+ L 0.00002)))
-    best))
 
 (defun romacs-color-floor (fg bg minimum)
   "FG floored at the contrast MINIMUM on BG (`romacs-color-floor-on')."
@@ -364,13 +261,21 @@ darker on a light one), and `call' FUNCTION, called with a slot reader.")
       (unless (memq (car rule) slots) (setq slots (cons (car rule) slots)))))
   "Every slot a resolved palette holds.")
 
+(defconst romacs-theme--rule-index
+  (let ((table (make-hash-table :test 'eq)))
+    (dolist (rule romacs-theme-rules table)
+      (unless (gethash (car rule) table) (puthash (car rule) (cdr rule) table))))
+  "Hash table of `romacs-theme-rules' for O(1) slot lookup.")
+
 (defun romacs-theme--reader (palette rule-of)
   "A function reading a slot of PALETTE, (SLOT VALUE) rows, the first of a
 slot winning: a row's value (a slot name in its place is that slot's;
-`mode' is a symbol), else the rule RULE-OF gives for the slot.  Each slot
-is computed once; `unspecified' reads as itself."
-  (let ((given (make-hash-table :test 'eq)) (done (make-hash-table :test 'eq)) (get nil))
-    (dolist (row (reverse palette)) (puthash (car row) row given))
+`mode' is a symbol), else the rule RULE-OF (hash table or function) gives
+for the slot.  Each slot is computed once; `unspecified' reads as itself."
+  (let ((given (make-hash-table :test 'eq :size (length palette)))
+        (done (make-hash-table :test 'eq :size 64))
+        (table-p (hash-table-p rule-of)) (get nil))
+    (dolist (row palette) (unless (gethash (car row) given) (puthash (car row) row given)))
     (setq get (lambda (slot)
                 (let ((known (gethash slot done 'none)))
                   (cond ((eq slot 'unspecified) slot)
@@ -378,7 +283,7 @@ is computed once; `unspecified' reads as itself."
                         ((not (eq known 'none)) known)
                         (t (puthash slot 'busy done)
                            (let* ((row (gethash slot given))
-                                  (rule (funcall rule-of slot))
+                                  (rule (if table-p (gethash slot rule-of) (funcall rule-of slot)))
                                   (value (cond ((and row (eq slot 'mode)) (romacs-theme--second row))
                                                (row (let ((v (romacs-theme--second row)))
                                                       (if (symbolp v) (funcall get v) v)))
@@ -393,21 +298,23 @@ is computed once; `unspecified' reads as itself."
   "PALETTE with every slot of `romacs-theme-slots', as an alist
 \(SLOT . VALUE): a slot PALETTE names is its value, every other one is
 derived by `romacs-theme-rules'."
-  (let ((get (romacs-theme--reader palette (lambda (slot) (cdr (assq slot romacs-theme-rules))))))
-    (mapcar (lambda (slot) (cons slot (funcall get slot))) romacs-theme-slots)))
+  (let ((get (romacs-theme--reader palette romacs-theme--rule-index)) (out nil))
+    (dolist (slot romacs-theme-slots (nreverse out))
+      (push (cons slot (funcall get slot)) out))))
 
 (defun romacs-theme--apply (rule get)
   "Apply RULE, (OP ARGS...) of `romacs-theme-rules', reading slots by GET."
-  (if (eq (car rule) 'call)
-      (funcall (nth 1 rule) get)
-    (let ((args (mapcar (lambda (a) (if (symbolp a) (funcall get a) a)) (cdr rule))))
-      (cond ((eq (car rule) 'mix) (apply #'romacs-color-mix args))
-            ((eq (car rule) 'floor) (apply #'romacs-color-floor args))
-            ((eq (car rule) 'chroma) (apply #'romacs-color-chroma args))
-            ((eq (car rule) 'rotate) (apply #'romacs-color-rotate args))
-            ((eq (car rule) 'lift-away)
-             (romacs-color-lift (nth 0 args) (if (eq (funcall get 'mode) 'light) (- (nth 1 args)) (nth 1 args))))
-            (t (error "Unknown palette rule %S" rule))))))
+  (let ((op (car rule)))
+    (if (eq op 'call)
+        (funcall (nth 1 rule) get)
+      (let* ((a (nth 1 rule)) (a (if (symbolp a) (funcall get a) a))
+             (b (nth 2 rule)) (b (if (symbolp b) (funcall get b) b)))
+        (cond ((eq op 'mix) (romacs-color-mix a b (let ((c (nth 3 rule))) (if (symbolp c) (funcall get c) c))))
+              ((eq op 'floor) (romacs-color-floor a b (let ((c (nth 3 rule))) (if (symbolp c) (funcall get c) c))))
+              ((eq op 'chroma) (romacs-color-chroma a b))
+              ((eq op 'rotate) (romacs-color-rotate a b (let ((c (nth 3 rule))) (if (symbolp c) (funcall get c) c))))
+              ((eq op 'lift-away) (romacs-color-lift a (if (eq (funcall get 'mode) 'light) (- b) b)))
+              (t (error "Unknown palette rule %S" rule)))))))
 
 ;;;; Faces
 
@@ -615,16 +522,23 @@ sets colours and styles, never a size; where GNU's own spec gives a face
 its font by inheritance (`fixed-pitch', `variable-pitch', the mode
 line's), the row keeps it, since a theme's spec replaces the face's own.")
 
+(defun romacs-theme--slot (slot palette)
+  "SLOT's value in PALETTE, an alist or hash table."
+  (if (hash-table-p palette) (gethash slot palette) (cdr (assq slot palette))))
+
 (defun romacs-theme--row-colour (value palette)
   "VALUE, a colour attribute's in `romacs-theme-face-table', on resolved PALETTE."
   (if (symbolp value)
-      (if (eq value t) t (cdr (assq value palette)))
-    (let* ((kind (car value)) (colour (cdr (assq (nth 1 value) palette)))
+      (if (eq value t) t (romacs-theme--slot value palette))
+    (let* ((kind (car value)) (colour (romacs-theme--slot (nth 1 value) palette))
            (ons (nthcdr 2 value))
-           (on (or (cdr (assq (car ons) palette)) (cdr (assq 'bg palette)))))
+           (on (or (and ons (romacs-theme--slot (car ons) palette)) (romacs-theme--slot 'bg palette))))
       (cond ((eq kind 'text)
-             (romacs-color-floor-on colour (if (cdr ons) (mapcar (lambda (each) (cdr (assq each palette))) ons) (list on))
-                                    4.5))
+             (romacs-color-floor-on
+              colour
+              (if (cdr ons) (let ((bgs nil)) (dolist (each ons (nreverse bgs)) (push (romacs-theme--slot each palette) bgs)))
+                (list on))
+              4.5))
             ((eq kind 'dim) (romacs-color-floor colour on 3.0))
             ((eq kind 'wave) (list :style 'wave :color (romacs-color-floor colour on 3.0)))
             (t (error "Unknown colour %S in `romacs-theme-face-table'" value))))))
@@ -633,17 +547,26 @@ line's), the row keeps it, since a theme's spec replaces the face's own.")
   "ROW of `romacs-theme-face-table' as a face row on resolved PALETTE."
   (let ((attributes (cdr row)) (out nil))
     (while attributes
-      (let ((key (car attributes)) (value (nth 1 attributes)))
+      (let ((key (car attributes)) (value (car (cdr attributes))))
         (push key out)
         (push (if (memq key romacs-theme--colour-attributes) (romacs-theme--row-colour value palette) value) out))
       (setq attributes (cdr (cdr attributes))))
-    (apply #'romacs-theme--face (car row) (nreverse out))))
+    (list (car row) (list (cons t (nreverse out))))))
+
+(defun romacs-theme--faces-from (rows palette)
+  "Face rows for ROWS of `romacs-theme-face-table' on resolved PALETTE."
+  (let ((index (if (hash-table-p palette) palette
+                 (let ((ht (make-hash-table :test 'eq :size (length palette))))
+                   (dolist (entry palette ht) (puthash (car entry) (cdr entry) ht)))))
+        (out nil))
+    (dolist (row rows (nreverse out))
+      (push (romacs-theme--row-face row index) out))))
 
 (defun romacs-theme-faces (palette)
   "The faces of resolved PALETTE (`romacs-theme-resolve'), as
 `custom-theme-set-faces' takes them: ((FACE ((t ATTRIBUTES))) ...), a
 row for each of `romacs-theme-face-table'."
-  (mapcar (lambda (row) (romacs-theme--row-face row palette)) romacs-theme-face-table))
+  (romacs-theme--faces-from romacs-theme-face-table palette))
 
 ;;;; Themes
 
@@ -821,21 +744,22 @@ it.  (`romacs-theme--table-names' lists the names.)")
                                      (list 'frame-background-mode (list 'quote mode))))))
                     t)))))
 
-(defun romacs-theme--table-settings (bindings mode)
+(defun romacs-theme--table-settings (bindings mode &optional index)
   "The faces and variables Modus's table gives BINDINGS, (NAME . VALUE),
 for a theme of MODE, as (FACES . VARIABLES): `modus-themes-theme''s
-evaluation.  VARIABLES are (VARIABLE VALUE), evaluated."
-  ;; Modus writes its specs for a colour display of 256 colours or more;
-  ;; Romacs draws only on one, and builds its world on a frame without a
-  ;; window system, so the specs apply to every display.
-  (let ((table (romacs-theme--table)) (index (make-hash-table :test 'eq)))
-    (dolist (binding bindings) (puthash (car binding) (cdr binding) index))
-    (let ((settings (funcall table
-                             (vconcat (mapcar (lambda (name) (gethash name index 'unspecified))
-                                              romacs-theme--table-names))
-                             mode)))
-      (cons (car settings)
-            (mapcar (lambda (row) (list (car row) (eval (romacs-theme--second row) t))) (cdr settings))))))
+evaluation.  VARIABLES are (VARIABLE VALUE), evaluated.  Optional INDEX
+is an `eq' hash table of BINDINGS."
+  (let ((table (romacs-theme--table))
+        (index (or index (let ((ht (make-hash-table :test 'eq :size (length bindings))))
+                           (dolist (binding bindings ht) (puthash (car binding) (cdr binding) ht))))))
+    (let ((vec (make-vector (length romacs-theme--table-names) 'unspecified)) (i 0))
+      (dolist (name romacs-theme--table-names)
+        (aset vec i (gethash name index 'unspecified))
+        (setq i (1+ i)))
+      (let ((settings (funcall table vec mode)) (vars nil))
+        (dolist (row (cdr settings))
+          (push (list (car row) (eval (romacs-theme--second row) t)) vars))
+        (cons (car settings) (nreverse vars))))))
 
 (defun romacs-theme--modus-settings (modus mode)
   "The faces and variables Modus's table gives the palette MODUS
@@ -852,56 +776,92 @@ own faces, the fringes and dividers a pane is separated without,
 change to the comment face expect) where Modus gives it the comment's
 colour directly, and `flyspell-incorrect', the spell marks it paints, in
 the warning colour where Modus gives the error one."
-  (or (string-prefix-p "romacs-" (symbol-name face))
-      (memq face '(fringe window-divider window-divider-first-pixel window-divider-last-pixel vertical-border
-                   font-lock-comment-delimiter-face flyspell-incorrect))))
+  (let ((name (symbol-name face)))
+    (or (and (>= (length name) 7) (equal (substring name 0 7) "romacs-"))
+        (memq face '(fringe window-divider window-divider-first-pixel window-divider-last-pixel vertical-border
+                     font-lock-comment-delimiter-face flyspell-incorrect)))))
+
+(defconst romacs-theme--romacs-face-table
+  (let ((out nil))
+    (dolist (row romacs-theme-face-table (nreverse out))
+      (when (romacs-theme--romacs-face-p (car row)) (push row out))))
+  "The rows of `romacs-theme-face-table' selected by `romacs-theme--romacs-face-p'.")
 
 (defun romacs-theme--clause-attributes (clause)
   "The attributes of face spec CLAUSE, a property list."
   (if (consp (car (cdr clause))) (car (cdr clause)) (cdr clause)))
 
+(defun romacs-theme--plist-set (plist key val)
+  "Copy of PLIST with KEY set to VAL, sharing its tail after KEY."
+  (cond ((null plist) (list key val))
+        ((eq (car plist) key) (cons key (cons val (cdr (cdr plist)))))
+        (t (let ((head (cons (car plist) (cons (car (cdr plist)) nil)))
+                 (tail nil) (rest (cdr (cdr plist))) (found nil))
+             (setq tail (cdr head))
+             (while (and rest (not found))
+               (if (eq (car rest) key)
+                   (progn (setcdr tail (cons key (cons val (cdr (cdr rest)))))
+                          (setq found t))
+                 (let ((pair (cons (car rest) (cons (car (cdr rest)) nil))))
+                   (setcdr tail pair)
+                   (setq tail (cdr pair) rest (cdr (cdr rest))))))
+             (unless found (setcdr tail (list key val)))
+             head))))
+
+(defun romacs-theme--merge-plist (own attributes)
+  "Copy of plist OWN with ATTRIBUTES merged over it."
+  (if (and attributes (null (cdr (cdr attributes))))
+      (romacs-theme--plist-set own (car attributes) (car (cdr attributes)))
+    (let ((merged (copy-sequence own)) (rest attributes))
+      (while rest
+        (setq merged (plist-put merged (car rest) (car (cdr rest)))
+              rest (cdr (cdr rest))))
+      merged)))
+
 (defun romacs-theme--with-attributes (spec attributes)
   "Face SPEC with ATTRIBUTES, a property list, set in every clause a
 display can select: a `default' clause only underlies those.  A spec with
 no such clause for all displays gains one."
-  (let ((merge (lambda (own)
-                 (let ((merged (copy-sequence own)) (rest attributes))
-                   (while rest
-                     (setq merged (plist-put merged (car rest) (romacs-theme--second rest))
-                           rest (cdr (cdr rest))))
-                   merged))))
-    (append (mapcar (lambda (clause)
-                      (if (eq (car clause) 'default)
-                          clause
-                        (cons (car clause) (funcall merge (romacs-theme--clause-attributes clause)))))
-                    spec)
-            (and (null (assq t spec)) (list (cons t (funcall merge nil)))))))
+  (if (and (null (cdr spec)) (eq (car (car spec)) t))
+      (list (cons t (romacs-theme--merge-plist (romacs-theme--clause-attributes (car spec)) attributes)))
+    (let ((out nil) (has-t nil))
+      (dolist (clause spec)
+        (let ((disp (car clause)))
+          (if (eq disp 'default)
+              (push clause out)
+            (when (eq disp t) (setq has-t t))
+            (push (cons disp (romacs-theme--merge-plist (romacs-theme--clause-attributes clause) attributes)) out))))
+      (unless has-t (push (cons t (romacs-theme--merge-plist nil attributes)) out))
+      (nreverse out))))
 
 (defun romacs-theme--merge-rows (rows over)
   "ROWS, (FACE SPEC), with OVER's rows in their place, each face once."
-  (let ((replaced (make-hash-table :test 'eq)))
+  (let ((replaced (make-hash-table :test 'eq :size (length over))) (out nil))
     (dolist (row over) (puthash (car row) t replaced))
-    (append (seq-remove (lambda (row) (gethash (car row) replaced)) rows) over)))
+    (dolist (row rows) (unless (gethash (car row) replaced) (push row out)))
+    (nconc (nreverse out) (copy-sequence over))))
 
 (defun romacs-theme--apply-delta (rows delta)
   "ROWS with DELTA's attributes, (FACE . ATTRIBUTES), merged over them, a
 face with no row gaining one."
-  (let ((index (make-hash-table :test 'eq)) (faces nil) (present (make-hash-table :test 'eq)))
-    (dolist (entry delta)
-      (let ((known (gethash (car entry) index)))
-        (puthash (car entry) (append known (cdr entry)) index)
-        (unless known (setq faces (cons (car entry) faces)))))
-    (dolist (row rows) (puthash (car row) t present))
-    (append (mapcar (lambda (row)
-                      (let ((attributes (gethash (car row) index)))
-                        (if attributes
-                            (list (car row) (romacs-theme--with-attributes (romacs-theme--second row) attributes))
-                          row)))
-                    rows)
-            (delq nil (mapcar (lambda (face)
-                                (and (not (gethash face present))
-                                     (list face (list (cons t (gethash face index))))))
-                              (reverse faces))))))
+  (if (null delta)
+      rows
+    (let ((index (make-hash-table :test 'eq :size (length delta)))
+          (seen (make-hash-table :test 'eq :size (length delta))) (faces nil) (out nil) (extra nil))
+      (dolist (entry delta)
+        (let* ((face (car entry)) (known (gethash face index)))
+          (if known (puthash face (append known (cdr entry)) index)
+            (puthash face (cdr entry) index)
+            (push face faces))))
+      (dolist (row rows)
+        (let* ((face (car row)) (attributes (gethash face index)))
+          (if attributes
+              (progn (puthash face t seen)
+                     (push (list face (romacs-theme--with-attributes (car (cdr row)) attributes)) out))
+            (push row out))))
+      (dolist (face (nreverse faces))
+        (unless (gethash face seen) (push (list face (list (cons t (gethash face index)))) extra)))
+      (if extra (nconc (nreverse out) (nreverse extra)) (nreverse out)))))
 
 (defconst romacs-theme--colour-attributes
   '(:foreground :background :distant-foreground :underline :overline :strike-through :box)
@@ -956,8 +916,11 @@ dropped: a theme sets colours and styles."
 (defun romacs-theme--delta (floors faces mode env)
   "The attributes FLOORS' moves and FACES, `def-romacs-theme''s rows, set for
 a theme of MODE, as (FACE . ATTRIBUTES), the rows last so they win."
-  (append (mapcar (lambda (move) (list (car move) :foreground (nth 2 move))) floors)
-          (delq nil (mapcar (lambda (row) (romacs-theme--override row mode env)) faces))))
+  (let ((out nil))
+    (dolist (move floors) (push (list (car move) :foreground (nth 2 move)) out))
+    (dolist (row faces (nreverse out))
+      (let ((ov (romacs-theme--override row mode env)))
+        (when ov (push ov out))))))
 
 (defun romacs-theme--infer-mode (palette)
   "`light' if PALETTE's `bg' is, else `dark'."
@@ -986,17 +949,16 @@ roles, on PALETTE (lisp/ui/romacs-theme-roles.el)."
 palette, or in a launch without Custom: with :modus, Modus's table with
 Romacs's own faces over it and :floor's floors, else RESOLVED's faces;
 :faces on top of either."
-  (let* ((faces (romacs-theme-faces resolved))
-         (modus (plist-get properties :modus))
-         (mode (plist-get properties :mode))
-         (own (plist-get properties :faces)))
+  (let ((modus (plist-get properties :modus))
+        (mode (plist-get properties :mode))
+        (own (plist-get properties :faces)))
     (if (null modus)
         (let ((delta (romacs-theme--delta nil own mode resolved)))
-          (list :palette resolved :faces (romacs-theme--apply-delta faces delta) :delta delta))
+          (list :palette resolved :faces (romacs-theme--apply-delta (romacs-theme-faces resolved) delta) :delta delta))
       (require 'romacs-theme-modus)
       (let* ((settings (romacs-theme--modus-settings modus mode))
              (baseline (romacs-theme--merge-rows
-                        (car settings) (seq-filter (lambda (row) (romacs-theme--romacs-face-p (car row))) faces)))
+                        (car settings) (romacs-theme--faces-from romacs-theme--romacs-face-table resolved)))
              (floors (when (plist-get properties :floor)
                        (require 'romacs-theme-roles)
                        (romacs-theme-roles-floors baseline resolved)))
