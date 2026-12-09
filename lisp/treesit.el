@@ -3819,15 +3819,17 @@ If END-P is nil, match start equal to BOUND; otherwise end equal to BOUND."
 (defun treesit--comment-step (pos bound end-p root root-beg root-end)
   "Find the `comment' enclosing POS with boundary BOUND.
 Use ROOT spanning ROOT-BEG..ROOT-END when no parser overlay is at POS."
-  (if (treesit--parser-overlay-at-p pos)
+  (let ((desc (and root
+                   (not (treesit--parser-overlay-at-p pos))
+                   (<= root-beg pos)
+                   (< pos root-end)
+                   (treesit-node-descendant-for-range root pos (1+ pos)))))
+    (if (and desc (eq (treesit-node-child-count desc) 0))
+        (treesit--comment-at-node desc bound end-p)
       (let ((thing (treesit-thing-at pos 'comment)))
         (and thing
              (eq bound (if end-p (treesit-node-end thing) (treesit-node-start thing)))
-             thing))
-    (when (and root (<= root-beg pos) (< pos root-end))
-      (treesit--comment-at-node
-       (treesit-node-descendant-for-range root pos (1+ pos))
-       bound end-p))))
+             thing)))))
 
 (defun treesit-forward-comment (count)
   "Tree-sitter `forward-comment-function' implementation.
@@ -3839,11 +3841,6 @@ COUNT is the same as in `forward-comment'."
          (root nil)
          (root-beg 0)
          (root-end 0)
-         (line-re (and (> count 0)
-                       (or comment-start-line-regexp
-                           (and comment-start
-                                (string-empty-p (string-trim (or comment-end "")))
-                                (regexp-quote (string-trim-right comment-start))))))
          thing)
     (while (> count 0)
       (skip-chars-forward " \t\n")
@@ -3855,7 +3852,12 @@ COUNT is the same as in `forward-comment'."
                 root-end (treesit-node-end root)))
         (setq thing (treesit--comment-step (point) (point) nil root root-beg root-end))
         (if thing
-            (let ((line-comment (and line-re (looking-at-p line-re))))
+            (let ((line-comment
+                   (if comment-start-line-regexp
+                       (looking-at-p comment-start-line-regexp)
+                     (and comment-start
+                          (string-empty-p (string-trim (or comment-end "")))
+                          (looking-at-p (regexp-quote (string-trim-right comment-start)))))))
               (goto-char (treesit-node-end thing))
               ;; For line comments, go to the next line.  This is
               ;; important because a) for navigation convenience, and b)
@@ -4021,13 +4023,8 @@ language."
                                ((symbolp parser)
                                 (treesit-parsers-at pos parser))
                                (t (list parser))))
-    (let* ((root (and parser (treesit-parser-root-node parser)))
-           (node (and root
-                      (if (and (<= (treesit-node-start root) pos)
-                               (< pos (treesit-node-end root)))
-                          (treesit-node-descendant-for-range root pos (1+ pos))
-                        (treesit-node-at pos parser))))
-           found)
+    (let ((node (treesit-node-at pos parser))
+          found)
       (while (and node (not found))
         (if (and (treesit-node-match-p node thing t)
                  (if strict

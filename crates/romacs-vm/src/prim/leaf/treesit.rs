@@ -25,6 +25,13 @@ fn fixnum(n: i64) -> Value {
 fn flag(b: bool) -> Value {
     if b { Value::TRUE } else { Value::NIL }
 }
+/// GNU's C `ptrdiff_t -> uint32_t` offset conversion (treesit.c:3406, 3445):
+/// negative offsets before `visible_beg` wrap modulo 2^32 rather than clamping to 0.
+#[expect(clippy::cast_possible_truncation, reason = "matches GNU C ptrdiff_t-to-uint32_t wrap in treesit.c")]
+#[expect(clippy::cast_sign_loss, reason = "matches GNU C ptrdiff_t-to-uint32_t wrap in treesit.c")]
+fn ts_byte_offset(delta: i64) -> u32 {
+    delta as u32
+}
 
 /// The 1-based bytes and characters of a buffer's accessible region.
 pub(crate) struct Region {
@@ -121,13 +128,29 @@ impl Leaf<'_> {
         }
         out
     }
-    /// assq that ignores non-cons elements.
-    fn ts_assq(&self, key: Value, mut list: Value) -> Option<Value> {
-        while let Some((car, cdr)) = self.pair(list) {
-            if self.pair(car).is_some_and(|(k, _)| k == key) { return Some(car); }
-            list = cdr;
+    /// One Brent cycle-checked tail step (`FOR_EACH_TAIL`), polling quit periodically.
+    fn ts_tail_step(&mut self, tail: Value, tortoise: &mut Value, steps: &mut u64) -> R<Value> {
+        let next = self.pair(tail).map_or(Value::NIL, |(_, cdr)| cdr);
+        if next == *tortoise { return Err(Fault::Circular(next)); }
+        *steps += 1;
+        if (*steps).is_multiple_of(4096) {
+            self.quittable(Leaf::native_poll)?;
+            if steps.is_power_of_two() { *tortoise = next; }
         }
-        None
+        Ok(next)
+    }
+    /// assq that ignores non-cons elements, stops on cycles, and polls quit.
+    fn ts_assq(&mut self, key: Value, mut list: Value) -> R<Option<Value>> {
+        let (mut tortoise, mut steps) = (list, 0u64);
+        while let Some((car, _)) = self.pair(list) {
+            if self.pair(car).is_some_and(|(k, _)| k == key) { return Ok(Some(car)); }
+            match self.ts_tail_step(list, &mut tortoise, &mut steps) {
+                Ok(next) => list = next,
+                Err(Fault::Circular(_)) => return Ok(None),
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(None)
     }
 
     // Buffers.
@@ -239,7 +262,7 @@ impl Leaf<'_> {
     /// resolve_language_symbol: LANGUAGE through `treesit-language-remap-alist'.
     fn ts_remap(&mut self, language: Value) -> R<Value> {
         let alist = self.ts_value("treesit-language-remap-alist")?;
-        Ok(self.ts_assq(language, alist).and_then(|e| self.pair(e)).map_or(language, |(_, to)| to))
+        Ok(self.ts_assq(language, alist)?.and_then(|e| self.pair(e)).map_or(language, |(_, to)| to))
     }
     /// BASE's stem under `user-emacs-directory`'s tree-sitter/, expanded.
     fn ts_user_stem(&mut self, base: &[u8]) -> R<Vec<u8>> {
@@ -1053,12 +1076,13 @@ impl Leaf<'_> {
     pub(crate) fn ts_node_first_child_for_pos(&mut self, node: Value, pos: Value, named: Value) -> Out {
         if node == Value::NIL { return Ok(Value::NIL); }
         let (ts_node, buffer, beg) = self.ts_validate_node_buf(node)?;
-        let target = u32::try_from(self.ts_position_byte(pos, buffer)? - beg).unwrap_or(0);
+        let delta = self.ts_position_byte(pos, buffer)? - beg;
+        let target = ts_byte_offset(delta);
         let named = named != Value::NIL;
         // treesit_cursor_first_child_for_byte (bug#60127).
         let child = native::with_scratch_cursor(ts_node, |cursor| {
             if cursor.first_child_for_byte(target) == -1 && !cursor.first_child() { return None; }
-            while cursor.node().end() <= target { if !cursor.next_sibling() { return None; } }
+            while i64::from(cursor.node().end()) <= delta { if !cursor.next_sibling() { return None; } }
             while named && !cursor.node().is_named() { if !cursor.next_sibling() { return None; } }
             Some(cursor.node())
         });
@@ -1068,7 +1092,7 @@ impl Leaf<'_> {
         if node == Value::NIL { return Ok(Value::NIL); }
         let (ts_node, buffer, visible) = self.ts_validate_node_buf(node)?;
         let (beg_byte, end_byte) = self.ts_position_bytes(beg, end, buffer)?;
-        let (b, e) = (u32::try_from(beg_byte - visible).unwrap_or(0), u32::try_from(end_byte - visible).unwrap_or(0));
+        let (b, e) = (ts_byte_offset(beg_byte - visible), ts_byte_offset(end_byte - visible));
         let found = ts_node.descendant_for_range(b, e, named != Value::NIL);
         Ok(self.ts_wrap_node(node, found))
     }
@@ -1711,9 +1735,9 @@ impl Leaf<'_> {
     /// `treesit-thing-settings', or nil.
     fn ts_thing_definition(&mut self, thing: Value, language: Value) -> R<Value> {
         let settings = self.ts_value("treesit-thing-settings")?;
-        let Some(entry) = self.ts_assq(language, settings) else { return Ok(Value::NIL) };
+        let Some(entry) = self.ts_assq(language, settings)? else { return Ok(Value::NIL) };
         let definitions = self.pair(entry).map_or(Value::NIL, |(_, d)| d);
-        let Some(entry) = self.ts_assq(thing, definitions) else { return Ok(Value::NIL) };
+        let Some(entry) = self.ts_assq(thing, definitions)? else { return Ok(Value::NIL) };
         Ok(self.pair(entry).and_then(|(_, rest)| self.pair(rest)).map_or(Value::NIL, |(pred, _)| pred))
     }
     fn ts_thing_symbol(&mut self, pred: Value) -> R<bool> {
@@ -1760,10 +1784,10 @@ impl Leaf<'_> {
                     if self.pair(cdr).is_none() {
                         return Ok(invalid(self, "`or' or `and' must have a list of patterns as arguments ", Some(pred)));
                     }
-                    let mut tail = cdr;
-                    while let Some((item, next)) = self.pair(tail) {
+                    let (mut tail, mut tortoise, mut steps) = (cdr, cdr, 0u64);
+                    while let Some((item, _)) = self.pair(tail) {
                         if let Some(error) = self.ts_validate(item, language, level + 1)? { return Ok(Some(error)); }
-                        tail = next;
+                        tail = self.ts_tail_step(tail, &mut tortoise, &mut steps)?;
                     }
                     return Ok(None);
                 }
@@ -1817,13 +1841,13 @@ impl Leaf<'_> {
                 })
             }
             "or" | "and" => {
-                let (or, mut tail) = (head == "or", cdr);
-                while let Some((item, next)) = self.pair(tail) {
+                let (or, mut tail, mut tortoise, mut steps) = (head == "or", cdr, cdr, 0u64);
+                while let Some((item, _)) = self.pair(tail) {
                     match self.ts_thing_match(item, node, parser, named, results, used)? {
                         Thing::Yes if or => return Ok(Thing::Yes),
                         Thing::No if !or => return Ok(Thing::No),
                         Thing::Call { f, guarded } => return Ok(Thing::Call { f, guarded }),
-                        _ => tail = next,
+                        _ => tail = self.ts_tail_step(tail, &mut tortoise, &mut steps)?,
                     }
                 }
                 Ok(verdict(!or))
