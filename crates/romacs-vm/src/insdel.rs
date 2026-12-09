@@ -891,9 +891,9 @@ impl Vm {
     pub(crate) fn marker_adjustments(&mut self, index: usize, from: i64, to: i64) -> Result<Vec<(Value, i64)>> {
         let Object::Buffer(b) = &self.objects[index] else { return Ok(Vec::new()) };
         let (a, z) = (b.byte_of_char(CharOffset((from - 1) as usize))?.0, b.byte_of_char(CharOffset((to - 1) as usize))?.0);
-        if !b.store().markers().any_between(a, z) {
-            return Ok(Vec::new());
-        }
+        let mut inside = b.store().markers().between(a, z);
+        if inside.is_empty() { return Ok(Vec::new()); }
+        inside.sort_unstable_by_key(|&(anchor, ..)| anchor);
         let (one, shared) = ([index], self.text_family(index));
         let family: &[usize] = if shared.is_empty() { &one } else { &shared };
         self.referrers();
@@ -908,9 +908,9 @@ impl Vm {
             for &i in self.referrer_chain(owner) {
                 let Some(Object::Marker(m)) = self.objects.get(i) else { continue };
                 if m.buffer != buffer { continue; }
-                let Some((anchor, at)) = m.anchor.and_then(|anchor| markers.resolve(anchor).map(|at| (anchor, at))) else { continue };
+                let Some((anchor, at)) = m.anchor.and_then(|anchor| inside.binary_search_by_key(&anchor, |&(id, ..)| id).ok().map(|k| (anchor, inside[k].1))) else { continue };
                 let advances = m.bias == romacs_store::Bias::Right;
-                if at < a || at > z || at == if advances { z } else { a } { continue; }
+                if at == if advances { z } else { a } { continue; }
                 moved.push((markers.birth(anchor).unwrap_or(0), Value::reference(i + 1, 0), at, advances));
             }
         }
