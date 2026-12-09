@@ -3803,7 +3803,8 @@ by `text' and `sentence' in `treesit-thing-settings'."
 
 (defun treesit--comment-at-node (node bound end-p)
   "Walk upward from NODE for the smallest `comment' with boundary BOUND.
-If END-P is nil, match start equal to BOUND; otherwise end equal to BOUND."
+If END-P is nil, match start equal to BOUND; otherwise end equal to BOUND.
+Recheck against current `point' after matching in case a custom predicate moved."
   (let (found)
     (while (and node (not found))
       (let ((edge (if end-p (treesit-node-end node) (treesit-node-start node))))
@@ -3811,7 +3812,9 @@ If END-P is nil, match start equal to BOUND; otherwise end equal to BOUND."
          ((if end-p (> edge bound) (< edge bound))
           (setq node nil))
          ((and (eq edge bound) (treesit-node-match-p node 'comment t))
-          (setq found node))
+          (if (eq edge (point))
+              (setq found node)
+            (setq node nil)))
          (t
           (setq node (treesit-node-parent node))))))
     found))
@@ -3828,7 +3831,7 @@ Use ROOT spanning ROOT-BEG..ROOT-END when no parser overlay is at POS."
         (treesit--comment-at-node desc bound end-p)
       (let ((thing (treesit-thing-at pos 'comment)))
         (and thing
-             (eq bound (if end-p (treesit-node-end thing) (treesit-node-start thing)))
+             (eq (point) (if end-p (treesit-node-end thing) (treesit-node-start thing)))
              thing)))))
 
 (defun treesit-forward-comment (count)
@@ -3852,18 +3855,13 @@ COUNT is the same as in `forward-comment'."
                 root-end (treesit-node-end root)))
         (setq thing (treesit--comment-step (point) (point) nil root root-beg root-end))
         (if thing
-            (let ((line-comment
-                   (if comment-start-line-regexp
-                       (looking-at-p comment-start-line-regexp)
-                     (and comment-start
-                          (string-empty-p (string-trim (or comment-end "")))
-                          (looking-at-p (regexp-quote (string-trim-right comment-start)))))))
+            (progn
               (goto-char (treesit-node-end thing))
               ;; For line comments, go to the next line.  This is
               ;; important because a) for navigation convenience, and b)
               ;; many functions expect `forward-comment' to behave this
               ;; way (bug#80837).
-              (when line-comment
+              (when (treesit--likely-line-comment-p thing)
                 (skip-chars-forward " \t")
                 (when (eq (char-after) ?\n)
                   (forward-char)))
