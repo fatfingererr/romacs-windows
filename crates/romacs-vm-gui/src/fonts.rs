@@ -29,12 +29,49 @@ pub fn icon_font_dirs() -> Vec<std::path::PathBuf> {
         .chain([temporary]).collect()
 }
 
+/// Static counter for unique atomic staging names in [`icon_font_file_in`].
+static ICON_FONT_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Fast content-addressed filename digest for `romacs_icon_font::TTF`: hashes
+/// length plus the leading 4 KiB (covering the SFNT offset table and every
+/// table's 32-bit checksum) and trailing 4 KiB, avoiding a 3.7 MiB runtime
+/// byte-by-byte hash on every GUI launch.
+fn icon_font_digest(ttf: &[u8]) -> u64 {
+    const HEAD: usize = 4096;
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    let mut mix = |bytes: &[u8]| {
+        for &byte in bytes {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    mix(&(ttf.len() as u64).to_le_bytes());
+    mix(&ttf[..ttf.len().min(HEAD)]);
+    mix(&ttf[ttf.len().saturating_sub(HEAD)..]);
+    hash
+}
+
+/// Romacs Icons as a file in DIR: verified by atomic-rename existence and size
+/// on warm launches instead of re-reading and comparing 3.7 MiB on disk.
+fn icon_font_file_in(dir: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    let ttf = romacs_icon_font::TTF;
+    let path = dir.join(format!("RomacsIcons-{:016x}.ttf", icon_font_digest(ttf)));
+    if std::fs::metadata(&path).is_ok_and(|meta| meta.is_file() && meta.len() == ttf.len() as u64) {
+        return Ok(path);
+    }
+    std::fs::create_dir_all(dir)?;
+    let call = ICON_FONT_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let partial = dir.join(format!(".RomacsIcons-{}-{call}.partial", std::process::id()));
+    std::fs::write(&partial, ttf)?;
+    std::fs::rename(&partial, &path)?;
+    Ok(path)
+}
+
 /// Romacs Icons as a file in the first of `icon_font_dirs` that takes it,
 /// or why none did.
 fn icon_font_file() -> Result<std::path::PathBuf, String> {
     let mut failures = Vec::new();
     for dir in icon_font_dirs() {
-        match romacs_icon_font::file_in(&dir) {
+        match icon_font_file_in(&dir) {
             Ok(file) => return Ok(file),
             Err(error) => failures.push(format!("{}: {error}", dir.display())),
         }
@@ -42,15 +79,43 @@ fn icon_font_file() -> Result<std::path::PathBuf, String> {
     Err(format!("the icon font could not be written ({})", failures.join("; ")))
 }
 
+/// Whether ARGV invokes a headless mode that never opens a display or font
+/// resolver (`--batch`, `--world-build`, `--compile-lisp`, `--isolate`, ...).
+fn is_headless_args(args: impl IntoIterator<Item = std::ffi::OsString>) -> bool {
+    let mut iter = args.into_iter().skip(1);
+    while let Some(arg) = iter.next() {
+        let Some(flag) = arg.to_str() else { continue };
+        match flag {
+            "--" => return false,
+            "--serve" | "--world-store" | "--wayland" | "--geometry" | "--gc-floor"
+            | "-l" | "-load" | "--load" | "-f" | "-funcall" | "--funcall" | "-e"
+            | "-eval" | "--eval" | "-execute" | "--execute" | "--restore" => {
+                let _ = iter.next();
+            }
+            "--batch" | "--compile-lisp" | "--compile-lisp-tree" | "--world-build"
+            | "--world-census" | "--world-reset" | "--world-reset=all" | "--isolate"
+            | "--terminal-helper" | "--terminal-versions" | "--help" | "--loadup-report" => {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 /// Make every font Romacs ships a Fontconfig application font, for this
 /// process only: the icon font, so a character only it has resolves to it
 /// as any font's fallback does, and Iosevka, the default face's family,
 /// which wins a tie with a system copy of the same face. Nothing is
 /// installed into a font directory. Run before a resolver is built, so
-/// none has cached a codepoint or family as missing. What went wrong, one
+/// none has cached a codepoint or family as missing. Headless invocations
+/// that open no display skip Fontconfig entirely. What went wrong, one
 /// line each: a font Fontconfig refused, an icon font that could not be
 /// written.
 pub fn register_bundled_fonts() -> Vec<String> {
+    if is_headless_args(std::env::args_os()) {
+        return Vec::new();
+    }
     let mut fonts: Vec<_> = std::fs::read_dir(bundled_fonts_dir()).into_iter().flatten()
         .filter_map(|entry| Some(entry.ok()?.path()))
         .filter(|path| path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| matches!(ext, "ttf" | "otf" | "ttc")))
@@ -842,6 +907,34 @@ mod tests {
             "star.svg (16 . 16) (16 . 16)", "star.xbm nil (8 . 4)", "viewbox.svg (120 . 40) (120 . 40)",
         ]);
         assert_eq!(printed(&mut vm, r#"(romacs-image-header-size "/nonexistent.png")"#), "nil");
+    }
+
+    #[test]
+    fn headless_arg_detection_skips_font_registration_only_for_headless_modes() {
+        let headless = |argv: &[&str]| is_headless_args(argv.iter().map(std::ffi::OsString::from));
+        assert!(headless(&["romacs", "-Q", "--batch", "--eval", "(princ 1)"]));
+        assert!(headless(&["romacs", "--world-store", "/w", "--batch"]));
+        assert!(headless(&["romacs", "--loadup", "--world-build"]));
+        assert!(headless(&["romacs", "--compile-lisp", "foo.el"]));
+        assert!(headless(&["romacs", "--isolate", "0"]));
+        assert!(!headless(&["romacs", "--loadup"]));
+        assert!(!headless(&["romacs", "--loadup", "--", "--batch"]));
+        assert!(!headless(&["romacs", "--loadup", "--eval", "--batch"]));
+        assert!(!headless(&["romacs", "--world-store", "--batch", "--loadup"]));
+        assert!(!headless(&["test-bin", "batch", "--exact"]));
+    }
+
+    #[test]
+    fn icon_font_file_in_writes_once_and_reuses_cached_file() {
+        let dir = std::env::temp_dir().join(format!("romacs-icon-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let first = icon_font_file_in(&dir).unwrap();
+        let mtime = std::fs::metadata(&first).unwrap().modified().unwrap();
+        let second = icon_font_file_in(&dir).unwrap();
+        assert_eq!(first, second);
+        assert_eq!(std::fs::metadata(&second).unwrap().modified().unwrap(), mtime);
+        assert_eq!(std::fs::read(&second).unwrap(), romacs_icon_font::TTF);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
 }

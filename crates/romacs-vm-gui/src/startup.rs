@@ -506,11 +506,6 @@ const GUI_SUPPORT: &str = "(setq romacs-gui-quit-requested nil)
         (setq child (window-next-sibling child)))
       leaves)))";
 
-/// Bind a key in the same global map used by command dispatch.
-fn define_global(key: &str, command: &str) -> String {
-    format!("(define-key (current-global-map) {key} '{command})")
-}
-
 /// Snapshot, before GNU's files load, what each GNU command name meant, so
 /// "loadup defined it" is decided by identity, not by `fboundp` (VM2 defines
 /// some GNU names natively, and those are not GNU's Lisp).
@@ -522,32 +517,23 @@ fn snapshot_gnu_commands(vm: &mut Vm) -> Result<(), String> {
     Ok(())
 }
 
-fn gnu_defined(vm: &mut Vm, command: &str) -> Result<bool, String> {
-    let v = vm.eval_source(&format!(
-        "(and (fboundp '{command}) (not (eq (symbol-function '{command}) (cdr (assq '{command} romacs-gui--before-loadup)))))"
-    ))?;
-    Ok(v != romacs_vm::Fixed::NIL)
-}
-
 /// Bind every stand-in key: GNU's command where loadup defined it, else
-/// romacs's. The workspace, which has no GNU maps, also gets its own C-x k
-/// and GNU's keys for the commands it has; GNU's maps bind those after loadup.
+/// romacs's. Calls the preloaded `romacs-gui--bind-journey-keys` helper when
+/// present so GUI launches avoid compiling a per-key form.
 fn bind_journey_keys(vm: &mut Vm, after_loadup: bool) -> Result<Vec<Binding>, String> {
-    let mut bindings = vec![];
-    for (key, gnu, romacs) in STAND_INS {
-        let gnu_defined = after_loadup && gnu_defined(vm, gnu)?;
-        vm.eval_source(&define_global(key, if gnu_defined { gnu } else { romacs }))?;
-        bindings.push(Binding { key, gnu, gnu_defined });
-    }
+    let specs: Vec<String> = STAND_INS.iter()
+        .map(|&(key, gnu, romacs)| format!("({key} {gnu} {romacs})")).collect();
+    let after = if after_loadup { "t" } else { "nil" };
+    let bytes = vm.eval_source(&format!("(romacs-gui--bind-journey-keys '({}) {after})", specs.join(" ")))?.bytes()?.to_vec();
     if !after_loadup {
-        vm.eval_source(&define_global("[24 107]", "romacs-gui-kill-buffer"))?;
-        vm.eval_source(&define_global("[24 6]", "find-file"))?;
-        vm.eval_source(&define_global("[24 98]", "switch-to-buffer"))?;
-        vm.eval_source(&define_global("[24 100]", "dired"))?;
-        vm.eval_source(&define_global("[27 120]", "execute-extended-command"))?;
-        vm.eval_source(&define_global("[134217848]", "execute-extended-command"))?;
+        vm.eval_source("(let ((m (current-global-map))) \
+            (define-key m [24 107] 'romacs-gui-kill-buffer) (define-key m [24 6] 'find-file) \
+            (define-key m [24 98] 'switch-to-buffer) (define-key m [24 100] 'dired) \
+            (define-key m [27 120] 'execute-extended-command) (define-key m [134217848] 'execute-extended-command))")?;
     }
-    Ok(bindings)
+    Ok(STAND_INS.iter().enumerate().map(|(i, &(key, gnu, _))| Binding {
+        key, gnu, gnu_defined: after_loadup && bytes.get(i) == Some(&b'1'),
+    }).collect())
 }
 
 /// Install Rum faces, editing commands, and two real buffers in an initial
@@ -929,6 +915,11 @@ pub fn install_session_definitions(vm: &mut Vm, launch: Launch, dir: &std::path:
     // A chain that stopped short leaves GNU editing functions romacs-editing.el
     // calls undefined: each comes from the GNU file in the tree that defines it.
     define_gnu_editing(vm, dir)?;
+    // Preload GUI startup definitions into the world (`romacs--dumping' skips
+    // running `romacs-gui-loadup-start') so restored launches skip parsing them.
+    if vm.eval_source("(and (fboundp 'romacs--dumping) (romacs--dumping) (fboundp 'normal-top-level))")? != romacs_vm::Fixed::NIL {
+        load_lisp(vm, &own_lisp(dir), "session/romacs-gui-loadup.el")?;
+    }
     mark_phase("session-definitions");
     Ok(())
 }
@@ -941,18 +932,15 @@ pub fn install_session_definitions(vm: &mut Vm, launch: Launch, dir: &std::path:
 /// the workspace.
 pub fn start_session(vm: &mut Vm, launch: Launch, loadup: crate::loadup::Loadup, dir: &std::path::Path) -> Result<Started, String> {
     if launch == Launch::Loadup {
-        // The session leaves the batch chain's initial terminal for the
-        // GUI's display, if one is attached (fonts.rs), as GNU's
-        // window-system initialization does; then what an interactive
-        // session on this display adds to the batch chain, and Romacs's
-        // defaults for GNU's minibuffer completion, which the user's init
-        // may override.
         vm.open_display();
-        for path in ["session/romacs-gui-loadup.el", "completion/romacs-completion-defaults.el"] {
-            let name = path.rsplit_once('/').map_or(path, |(_, name)| name);
-            load_lisp(vm, &own_lisp(dir), path)?;
-            mark_phase(name);
+        if vm.eval_source("(fboundp 'romacs-gui-loadup-start)")? == romacs_vm::Fixed::NIL {
+            load_lisp(vm, &own_lisp(dir), "session/romacs-gui-loadup.el")?;
+        } else {
+            vm.eval_source("(romacs-gui-loadup-start)")?;
         }
+        mark_phase("romacs-gui-loadup.el");
+        load_lisp(vm, &own_lisp(dir), "completion/romacs-completion-defaults.el")?;
+        mark_phase("romacs-completion-defaults.el");
     }
     // buffer.c's default is "%-" until bindings.el replaces it.
     let gnu_mode_line = vm.eval_source("(not (equal (default-value 'mode-line-format) \"%-\"))")? != romacs_vm::Fixed::NIL;
