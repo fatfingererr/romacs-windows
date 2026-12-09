@@ -1052,11 +1052,11 @@ const NO_MARK: usize = (EXIT_FLAG - 1) as usize;
 const DERIVED: u32 = 1 << 30;
 const EXIT_FLAG: u32 = 1 << 31;
 impl Frame {
-    /// The native activations below this frame, when its call recorded none
-    /// and the backtrace reads its entry from it (`call`).
-    pub(crate) fn derived(&self) -> Option<usize> {
-        (self.mark & DERIVED != 0 && self.mark != NO_MARK as u32)
-            .then_some((self.mark & !(DERIVED | EXIT_FLAG)) as usize)
+    /// The natives made before this frame's call (its own, above which no derived frame below was entered,
+    /// if it recorded one), and whether it recorded none, its entry read by `call`; None for a continuation's.
+    #[inline]
+    pub(crate) fn floor(&self) -> Option<(usize, bool)> {
+        (self.mark != NO_MARK as u32).then_some(((self.mark & !(DERIVED | EXIT_FLAG)) as usize, self.mark & DERIVED != 0))
     }
     /// The callee's binding base when it was entered.
     pub(crate) fn entry_dynamic(&self) -> usize {
@@ -1079,11 +1079,11 @@ impl Frame {
     pub(crate) fn call(&self) -> Option<(Value, &[Value])> {
         call_window(self.pc, self.regs)
     }
-    /// Whether the backtrace lists this derived frame: every call but an
-    /// `eval' request's (`call_window`), whose closure Lisp must not hold
-    /// past its entry's release.
+    /// Whether the backtrace lists this derived frame: every call but an `eval' request's
+    /// (`call_window`), whose closure Lisp must not hold past its entry's release.
+    #[inline]
     pub(crate) fn listed(&self) -> bool {
-        self.call().is_some()
+        call_window(self.pc, self.regs).is_some()
     }
 }
 /// The call made by the instruction before AFTER, read from REGS, the
@@ -1093,8 +1093,8 @@ impl Frame {
 /// its arguments after the saved registers. None for an instruction that
 /// makes no call, and for an `eval' request's call, which GNU's eval_sub
 /// lists no frame for (`Frame::listed`). Safe to call only with addresses a frame or a running site
-/// keeps (`Frame`, `MutatorRest::site_leaf`): the slice lives as long as the
-/// frame does.
+/// keeps (`Frame`, `MutatorRest::site_leaf`): the slice lives as long as the frame does.
+#[inline]
 fn call_window<'a>(after: usize, regs: usize) -> Option<(Value, &'a [Value])> {
     let r = regs as *const Value;
     // SAFETY: as the function's contract: AFTER is one past a call
@@ -3175,7 +3175,7 @@ fn enter_closure(
 /// Update engine state after a fast frame push and spend one budget tick.
 #[inline(always)]
 fn finish_fast_frame(en: &mut Engine<'_>, new: *mut Value, function: usize) {
-    debug_assert!(en.vm.mutator_rest.frames.last().is_some_and(|frame| frame.derived().is_none() || frame.call().is_some()
+    debug_assert!(en.vm.mutator_rest.frames.last().is_some_and(|frame| !frame.floor().is_some_and(|(_, derived)| derived) || frame.call().is_some()
         || frame.pc == &K_CODE[1] as *const Inst as usize),
         "a derived frame's call instruction decodes (`Frame::call`), or is an `eval' request's");
     en.controls_base = en.controls.len();

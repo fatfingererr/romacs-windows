@@ -311,16 +311,20 @@ provides, whatever the file is called."
       (delete-directory directory t))))
 
 (ert-deftest romacs-json-read-follows-json-without-romacs-on-the-load-path ()
-  "json.el loaded under a `load-path' that holds GNU's Lisp alone still
-gets Romacs's `json-read': the
-following file is loaded from its own directory, and the load does not
-signal for want of it."
+  "A copy of json.el loaded under a `load-path' that holds it alone still
+gets Romacs's `json-read': the following file is loaded from Romacs's
+tree, and the load does not signal for want of it."
   (let* ((json (locate-file-internal "json.el" load-path))
-         (load-path (list (file-name-directory json))))
-    (should-not (locate-file-internal "romacs-json.el" load-path))
-    (load "json" nil t)
-    (should (equal (file-name-nondirectory (symbol-file 'json-read 'defun)) "romacs-json.el"))
-    (should (equal (json-read-from-string "[1]") [1]))))
+         (directory (make-temp-file "romacs-json-" t))
+         (load-path (list directory)))
+    (unwind-protect
+        (progn
+          (copy-file json (expand-file-name "json.el" directory))
+          (should-not (locate-file-internal "romacs-json.el" load-path))
+          (load "json" nil t)
+          (should (equal (file-name-nondirectory (symbol-file 'json-read 'defun)) "romacs-json.el"))
+          (should (equal (json-read-from-string "[1]") [1])))
+      (delete-directory directory t))))
 
 (ert-deftest romacs-json-read-calls-advice-made-before-a-reload ()
   "A reader function advised before json.el loads again is called as

@@ -82,45 +82,35 @@ time, as two reads in the same clock tick would."
           (should-not (get-buffer "*jsonrpc-framing-given stderr*")))
       (delete-process given))))
 
-;; TRAMP gives a pipe (`tramp-pipe-process') over the ssh, scp and rsync
-;; methods on one hop, and refuses any other route before a backend runs.
-(ert-deftest jsonrpc-framing-tramp-refuses-a-route-with-no-pipe ()
-  (require 'tramp)
-  (dolist (library '(tramp-sshfs tramp-sudoedit tramp-androidsu tramp-container))
-    (require library nil t))
-  (let ((tramp-methods (copy-tree tramp-methods)))
-    ;; An ssh method whose host is not ssh's last option, and one with
-    ;; other direct asynchronous arguments: shapes the route does not know.
-    (push `("ssh-dashes" ,@(cdr (assoc "ssh" tramp-methods))) tramp-methods)
-    (setf (cadr (assq 'tramp-login-args (cdr (assoc "ssh-dashes" tramp-methods))))
-          '(("-l" "%u") ("-e" "none") ("--") ("%h")))
-    (push `("ssh-tt" ,@(cdr (assoc "ssh" tramp-methods))) tramp-methods)
-    (setf (cadr (assq 'tramp-direct-async (cdr (assoc "ssh-tt" tramp-methods)))) '("-t" "-tt"))
-    (dolist (method '("ssh-dashes" "ssh-tt"))
-      (should (string-match-p "needs an ssh method"
-                              (error-message-string
-                               (should-error (tramp--pipe-route
-                                              (make-tramp-file-name :method method :host "none" :localname "/tmp/")))))))
-    (dolist (dir '("/sudo::/tmp/" "/docker:none:/tmp/" "/ssh:a|ssh:b:/tmp/" "/sshfs:none:/tmp/"
-                   "/sudoedit::/tmp/" "/androidsu::/tmp/"))
-      (when (assoc (car (split-string (substring dir 1) "[:|]")) tramp-methods)
-        (let ((default-directory dir) (tramp-pipe-process t) (before (length (process-list))))
-          (should (string-match-p "needs an ssh method"
+;; Over `romacs-remote' a server gets the connection type it asks for: a
+;; pipe carries JSON-RPC framed as a local one's, and a pty is refused with
+;; the same fix (`/mock:' runs the remote side here).
+(ert-deftest jsonrpc-framing-a-remote-pipe-carries-json-rpc ()
+  (require 'romacs-remote)
+  (let* ((directory (make-temp-file "jsonrpc-framing-remote-" t))
+         (default-directory (concat "/mock:local:" directory "/"))
+         (received nil)
+         (make (lambda (type)
+                 (lambda () (make-process :name "jsonrpc-framing-remote" :command '("cat")
+                                          :connection-type type :file-handler t :noquery t))))
+         (conn (make-instance 'jsonrpc-process-connection :name "jsonrpc-framing-remote"
+                              :process (funcall make 'pipe)
+                              :notification-dispatcher (lambda (_conn method params)
+                                                         (push (list method params) received)))))
+    (unwind-protect
+        (progn
+          (should-not (process-tty-name (jsonrpc--process conn)))
+          (jsonrpc-notify conn 'ping '(:n 1))
+          (with-timeout (5 (error "Never echoed")) (while (not received) (accept-process-output nil 0.01)))
+          (should (equal received '((ping (:n 1)))))
+          (should (string-match-p ":connection-type 'pipe"
                                   (error-message-string
-                                   (should-error (make-process :name "x" :command '("true")
-                                                               :file-handler t)))))
-          (should (= (length (process-list)) before)))))))
-
-;; The pipe shares TRAMP's own connection as a client, never its master,
-;; and a user's suppression of sharing stays theirs.
-(ert-deftest jsonrpc-framing-tramp-shares-as-a-client ()
-  (require 'tramp-sh)
-  (let ((v (tramp-dissect-file-name "/ssh:localhost:/"))
-        (tramp-ssh-controlmaster-options "-o ControlMaster=auto -o ControlPath=/tmp/tramp.%%C -o ControlPersist=no"))
-    (let ((tramp-use-connection-share t))
-      (should (equal (tramp--pipe-share-options v) "-o ControlMaster=no -o ControlPath=/tmp/tramp.%%C")))
-    (let ((tramp-use-connection-share 'suppress) (tramp-ssh-controlmaster-options nil))
-      (should (string-match-p "ControlMaster=no -o ControlPath=none" (tramp--pipe-share-options v))))))
+                                   (should-error (make-instance 'jsonrpc-process-connection
+                                                                :name "jsonrpc-framing-remote-pty"
+                                                                :process (funcall make 'pty)))))))
+      (process-send-eof (jsonrpc--process conn))
+      (jsonrpc-shutdown conn t)
+      (delete-directory directory t))))
 
 ;; A factory that fails leaves no stderr buffer behind.
 (ert-deftest jsonrpc-framing-a-failed-factory-leaves-nothing ()
