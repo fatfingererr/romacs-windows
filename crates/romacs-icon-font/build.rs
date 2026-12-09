@@ -30,7 +30,11 @@ fn main() {
     println!("cargo::rerun-if-changed={}", icons.display());
     let out = Path::new(&std::env::var_os("OUT_DIR").expect("OUT_DIR")).to_owned();
     let (font, names) = build(icons).unwrap_or_else(|e| panic!("RomacsIcons.ttf: {e}"));
-    for (file, bytes) in [("RomacsIcons.ttf", font), ("names.rs", names.into_bytes())] {
+    let digest = format!(
+        "/// Full-content SHA-256 hex digest of [`TTF`], computed at build time.\npub const TTF_SHA256: &str = {:?};\n",
+        sha256_hex(&font),
+    );
+    for (file, bytes) in [("RomacsIcons.ttf", font), ("names.rs", names.into_bytes()), ("digest.rs", digest.into_bytes())] {
         std::fs::write(out.join(file), bytes).unwrap_or_else(|e| panic!("{file}: {e}"));
     }
 }
@@ -47,17 +51,23 @@ fn build(icons: &Path) -> Result<(Vec<u8>, String), String> {
     Ok((font, names_table(&names)?))
 }
 
+/// Lowercase hex SHA-256 digest of BYTES.
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    let mut hex = String::with_capacity(64);
+    for byte in sha2::Sha256::digest(bytes) {
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
+
 /// FILE's bytes, once its SHA-256 is the one SOURCES records for it.
 fn checked(icons: &Path, sources: &str, file: &str) -> Result<Vec<u8>, String> {
-    use sha2::Digest;
     let bytes = std::fs::read(icons.join(file)).map_err(|e| format!("assets/icons/{file}: {e}"))?;
     let recorded = sources.lines().filter(|line| !line.starts_with('#'))
         .find_map(|line| line.split_once(' ').filter(|(name, _)| *name == file).map(|(_, digest)| digest.trim()))
         .ok_or_else(|| format!("assets/icons/sources.txt records no SHA-256 for {file}"))?;
-    let mut actual = String::with_capacity(64);
-    for byte in sha2::Sha256::digest(&bytes) {
-        let _ = write!(actual, "{byte:02x}");
-    }
+    let actual = sha256_hex(&bytes);
     if actual != recorded {
         return Err(format!("assets/icons/{file} has SHA-256 {actual}, not the {recorded} sources.txt records"));
     }

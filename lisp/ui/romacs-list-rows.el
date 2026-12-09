@@ -130,13 +130,10 @@ the caller's binding of `inhibit-quit', for it to note what came."
     (when (listp rows) (setq rows (take (- end at) (nthcdr at rows)) end (- end at) at 0))
     (unwind-protect
         (progn
-          (while (< at end)
-            (let ((n (romacs-insert-rows rows romacs-list-rows--printed (romacs-list-rows--properties)
-                                         at (- end at) (truncate-string-ellipsis) before)))
-              (setq at (+ at n))
-              (when (< at end)
-                (funcall (if before #'insert-before-markers #'insert) (romacs-list-rows--line (elt rows at)))
-                (setq at (1+ at)))))
+          (romacs-list-insert-rows rows romacs-list-rows--printed (romacs-list-rows--properties)
+                                   (lambda (row)
+                                     (funcall (if before #'insert-before-markers #'insert) (romacs-list-rows--line row)))
+                                   at (- end at) (truncate-string-ellipsis) before)
           (setq inhibit-quit t done t))
       (unless done (delete-region from (point))))))
 
@@ -437,7 +434,7 @@ SOURCE's, as `romacs-list-rows-redraw' keeps them."
 
 (defun romacs-list-rows--use (source view)
   "Make SOURCE, VIEW of it, the list's rows, none of them shown yet."
-  (setq mode-line-process (when-let* ((filter (plist-get view :filter))) (list " /" (string-replace "%" "%%" filter))))
+  (setq mode-line-process (romacs-list-filter-lighter (plist-get view :filter)))
   (setq romacs-list-rows--source source romacs-list-rows--view view romacs-list-rows--ends nil
         romacs-list-rows--spots nil romacs-list-rows--jump nil romacs-list-rows--rests nil romacs-list-rows--due nil
         romacs-list-rows--asked nil)
@@ -650,7 +647,7 @@ region, whose rows these are no more, is not active."
         (due romacs-list-rows--due) (rests romacs-list-rows--rests) (asked romacs-list-rows--asked) (done nil))
     (setq romacs-list-rows--view (plist-put (plist-put (copy-sequence view) :filter filter)
                                             :cells (mapcar #'cadr romacs-list-rows-columns))
-          mode-line-process (and filter (list " /" (string-replace "%" "%%" filter))))
+          mode-line-process (romacs-list-filter-lighter filter))
     (deactivate-mark)
     (unwind-protect (progn (romacs-list-rows--show-spots spots t) (setq done t))
       (unless done
@@ -676,24 +673,17 @@ region, whose rows these are no more, is not active."
     (let* ((list (current-buffer))
            (before (or (plist-get romacs-list-rows--view :filter) ""))
            (spots (romacs-list-rows--window-spots))
-           (shown before) (done nil))
-      (cl-flet ((show (text)
-                  (when (buffer-live-p list)
-                    (with-current-buffer list
-                      (unless (equal text shown)
-                        (romacs-list-rows--filter text spots)
-                        (setq shown text))
-                      ;; What failed goes on.
-                      (romacs-list-rows--schedule)))))
-        (unwind-protect
-            (progn (show (minibuffer-with-setup-hook
-                             (lambda ()
-                               (add-hook 'post-command-hook
-                                         (lambda () (with-demoted-errors "Filter: %S" (show (minibuffer-contents-no-properties))))
-                                         nil t))
-                           (read-from-minibuffer "Filter: " before)))
-                   (setq done t))
-          (unless done (show before)))))))
+           (shown before))
+      (romacs-list-read-filter
+       before
+       (lambda (text)
+         (when (buffer-live-p list)
+           (with-current-buffer list
+             (unless (equal text shown)
+               (romacs-list-rows--filter text spots)
+               (setq shown text))
+             ;; What failed goes on.
+             (romacs-list-rows--schedule))))))))
 
 (defun romacs-list-rows-search ()
   "Filter a list of more than `romacs-list-rows-search-limit' rows; search

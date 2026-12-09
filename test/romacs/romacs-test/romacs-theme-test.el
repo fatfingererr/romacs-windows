@@ -45,7 +45,10 @@
   (romacs-should (equal (romacs-color-chroma "#d48a20" 0.6) "#bf9361"))
   (romacs-should (equal (romacs-color-floor "#333333" "#000000" 4.5) "#757575"))
   (romacs-should (equal (romacs-color-floor "#cccccc" "#ffffff" 4.5) "#767676"))
-  (romacs-should (= (romacs-color-contrast "#ffffff" "#000000") 21.0)))
+  (romacs-should (= (romacs-color-contrast "#ffffff" "#000000") 21.0))
+  ;; Negative step and NaN never panic.
+  (romacs-should (romacs-theme-test--hex-p (romacs-color-rotate "#336699" 29 -12)))
+  (romacs-should (romacs-theme-test--hex-p (romacs-color-rotate "#336699" 29 0.0e+NaN))))
 
 (romacs-deftest romacs-theme-srgb-round-trips-within-a-step ()
   (dolist (hex '("#000000" "#ffffff" "#d48a20" "#7030af" "#9cbd6f"))

@@ -304,6 +304,7 @@ Custom delayed, gets its record's position as `variable-documentation'."
 ;; GNU's Lisp in this chain, relative to its directory.
 (setq preloaded-file-list
       (let ((root (file-name-directory (locate-file "simple" load-path '(".el")))))
+        (setq lisp-directory root)
         (delq nil (mapcar (lambda (entry)
                             (and (stringp (car entry)) (string-prefix-p root (car entry))
                                  (file-name-sans-extension (substring (car entry) (length root)))))
@@ -325,6 +326,10 @@ category's (`coding-category-list').")
 (defvar romacs--locale-defaults nil
   "The language and coding state before this session's first locale step
 \(`romacs--locale-state'), which each later step starts from.")
+(defvar romacs--locale-initialized nil
+  "Non-nil once `romacs--startup-environment' has applied a locale step in
+this process.  Nil in a saved world image so the first startup step skips
+restoring the state the image already holds.")
 (defun romacs--locale-state ()
   "What the locale step changes: each of `romacs--locale-variables' and
 of the coding categories by its default value (a bare symbol when void;
@@ -377,11 +382,17 @@ then begins initialization, in the directory the process started in."
   (setq eol-mnemonic-dos "(DOS)"
         eol-mnemonic-mac "(Mac)")
   ;; startup.el command-line (startup.el:1343): where this process's Lisp is.
-  (setq lisp-directory (file-name-directory (locate-file "simple" load-path '(".el"))))
-  ;; The replay is startup's, before the user's init only.
-  (if romacs--locale-defaults
+  ;; Loadup already resolved `lisp-directory' for this Lisp tree.
+  (unless lisp-directory
+    (setq lisp-directory (file-name-directory (locate-file "simple" load-path '(".el")))))
+  ;; The replay is startup's, before the user's init only.  A freshly
+  ;; restored world already holds `romacs--locale-defaults', so only a
+  ;; replay after a prior locale step needs to restore it.
+  (if romacs--locale-initialized
       (romacs--restore-locale-state romacs--locale-defaults)
-    (setq romacs--locale-defaults (romacs--locale-state)))
+    (unless romacs--locale-defaults
+      (setq romacs--locale-defaults (romacs--locale-state)))
+    (setq romacs--locale-initialized t))
   (set-locale-environment nil)
   (setq before-init-time (current-time) after-init-time nil
         command-line-default-directory default-directory))
@@ -407,6 +418,18 @@ write no file.  A failure is said and leaves both files as they were."
 ;; process.  `romacs--startup-phase' marks their extent: a world build may
 ;; read per-process host facts only inside it, and a VM restored from a
 ;; world runs them again (`romacs-world-restart').
+(defvar romacs--delayed-init-evaluators nil
+  "Alist of (SYMBOL . THUNK) for delayed init variables, populated at loadup.")
+(defun romacs--reevaluate-delayed-setting (symbol)
+  "Re-evaluate delayed option SYMBOL as `custom-reevaluate-setting' does,
+calling its precompiled loadup thunk when available so startup compiles
+no wrapper forms."
+  (let* ((saved (get symbol 'saved-value))
+         (thunk (and (null saved) (cdr (assq symbol romacs--delayed-init-evaluators))))
+         (val (if thunk
+                  (funcall thunk)
+                (eval (car (or saved (get symbol 'standard-value)))))))
+    (funcall (or (get symbol 'custom-set) #'set-default) symbol val)))
 (defun romacs-batch-startup ()
   "Take the per-process steps of startup.el's `command-line', as batch does.
 The per-user directory is found as `normal-top-level' finds it, then the
@@ -432,7 +455,7 @@ and `after-init-time' its clock."
         (setq terminal-frame (selected-frame))
         (romacs--startup-environment)
         (let ((user-emacs-directory-warning nil))
-          (mapc #'custom-reevaluate-setting romacs-loadup-delayed-init-variables))
+          (mapc #'romacs--reevaluate-delayed-setting romacs-loadup-delayed-init-variables))
         (setq custom-delayed-init-variables t)
         ;; startup.el command-line (startup.el:1717): initialization is over.
         (setq after-init-time (current-time)))
@@ -441,6 +464,25 @@ and `after-init-time' its clock."
   "The per-process startup steps this session took last.
 A session that takes its own after the chain's sets it to them
 \(lisp/session/romacs-gui-loadup.el); `romacs-world-restart' takes them again.")
+(declare-function romacs-site-lisp-start "romacs-site-lisp" (&optional directories))
+(defun romacs--batch-top-level (quick args)
+  "Run a GNU `--batch' session with QUICK and command-line ARGS.
+Preloaded so batch invocations avoid compiling the top-level wrapper form
+on every process start."
+  (catch 'top-level
+    (setq command-line-args (cons (expand-file-name invocation-name invocation-directory) (copy-sequence args))
+          command-line-default-directory default-directory)
+    (if quick
+        (progn (setq init-file-user nil site-run-file nil inhibit-x-resources t)
+               (put 'site-run-file 'standard-value '(nil)))
+      (require 'romacs-site-lisp)
+      (romacs-site-lisp-start))
+    (romacs--after-init)
+    (condition-case err (command-line-1 (cdr command-line-args))
+      ((debug t) (funcall command-error-function err "" nil) (kill-emacs -1)))
+    (kill-emacs t))
+  (catch 'top-level (romacs--run-command-loop))
+  (kill-emacs t))
 (defun romacs--after-init ()
   "End initialization as startup.el `command-line' does after the init file.
 `after-init-time' takes the clock, `after-init-hook' and
@@ -486,7 +528,13 @@ Each entry is (FEATURE FILE FORM REASON): FILE's FORM, which
 Take the session's last per-process startup steps again
 \(`romacs-startup-function'), then evaluate each `romacs--world-reseed'
 form whose feature is loaded."
-  (funcall romacs-startup-function)
+  ;; A GUI launch attaches its display host (`pgtk-backend-display-class')
+  ;; before `romacs-world-restart' and immediately runs `romacs-gui-startup',
+  ;; which supersedes `romacs-batch-startup'.
+  (unless (and (eq romacs-startup-function #'romacs-batch-startup)
+               (fboundp 'pgtk-backend-display-class)
+               (pgtk-backend-display-class))
+    (funcall romacs-startup-function))
   (dolist (entry romacs--world-reseed)
     (when (featurep (car entry))
       (eval (nth 2 entry) t))))
@@ -514,9 +562,24 @@ form whose feature is loaded."
 (unless (featurep 'project)
   (error "The chain no longer loads project.el: drop `project-list-file' from the delayed variables"))
 (defvar romacs-loadup-delayed-init-variables
-  (and (listp custom-delayed-init-variables) (reverse custom-delayed-init-variables))
+  (and (listp custom-delayed-init-variables)
+       (delete-dups (reverse custom-delayed-init-variables)))
   "The preloaded variables whose standard value depends on the runtime, in load order.
 These are `custom-delayed-init-variables' as the preloaded files left it.")
+(setq romacs--delayed-init-evaluators
+      (mapcar (lambda (sym)
+                (let ((sv (car (get sym 'standard-value))))
+                  (cons sym
+                        (if (and (consp sv) (eq (car sv) 'funcall)
+                                 (consp (cdr sv)) (null (cddr sv))
+                                 (consp (cadr sv)) (eq (caadr sv) 'function)
+                                 (functionp (cadadr sv)))
+                            (cadadr sv)
+                          (byte-compile `(lambda () ,sv))))))
+              romacs-loadup-delayed-init-variables))
+;; Snapshot the pristine dump-point locale state once at loadup so every
+;; restored process already holds it and skips copying `char-width-table'.
+(setq romacs--locale-defaults (romacs--locale-state))
 ;; loadup.el's end (loadup.el:607-680): a dump stops here, and a process
 ;; that does not dump evaluates `top-level', whose startup takes the
 ;; per-process steps.  A batch world is built so (`romacs--dumping'): it

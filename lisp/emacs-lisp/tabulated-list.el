@@ -83,6 +83,21 @@ frames."
   "Face used on fake header lines."
   :version "27.1")
 
+;; Romacs: the header's faces.  Their ink is the header band's, which
+;; dims with an unfocused pane; the theme derives the indicator's accent
+;; and the hover's surface (romacs-ui-faces.el).
+(defface tabulated-list-header '((t :weight semibold))
+  "Face of a column's label in the header line.")
+
+(defface tabulated-list-header-sort '((t :inherit tabulated-list-header :weight bold))
+  "Face of the label of the column the entries are sorted by.")
+
+(defface tabulated-list-sort-indicator '((t :inherit shadow))
+  "Face of the sort indicator after the sorted column's label.")
+
+(defface tabulated-list-header-hover '((t :inherit header-line-highlight))
+  "Face of a sortable column's label under the mouse.")
+
 ;; The reason `tabulated-list-format' and other variables are
 ;; permanent-local is to make it convenient to switch to a different
 ;; major mode, switch back, and have the original Tabulated List data
@@ -107,7 +122,9 @@ where:
    Currently supported properties are:
    - `:right-align': If non-nil, the column should be right-aligned.
    - `:pad-right': Number of additional padding spaces to the
-     right of the column (defaults to 1 if omitted).")
+     right of the column (defaults to 1 if omitted).
+   - `:face': Face of the column's cells, under a face a cell's
+     text has of its own.")
 (put 'tabulated-list-format 'permanent-local t)
 
 (defvar-local tabulated-list-use-header-line t
@@ -175,6 +192,19 @@ object identifying the entry, and COLS is a vector of column
 descriptors, as documented in `tabulated-list-entries'.")
 
 (defvar tabulated-list--near-rows)
+
+(defvar tabulated-list--native t
+  "Whether `tabulated-list-print-entry' prints natively where it can
+\(`romacs-insert-rows'): nil prints every entry in Lisp, the same.")
+
+(defvar tabulated-list--overflow t
+  "Whether a column printed before the one printing may run past its
+width: a right-aligned cell's spaces then align it by `display'.  A
+row printed whole tells, as it goes.")
+
+(defvar-local tabulated-list--filter nil
+  "The words the entries shown match (`tabulated-list-filter'), or nil.")
+(put 'tabulated-list--filter 'permanent-local t)
 
 (defvar-local tabulated-list-sort-key nil
   "Sort key for the current Tabulated List mode buffer.
@@ -244,6 +274,7 @@ If ADVANCE is non-nil, move forward by one line afterwards."
   "M-<left>"      #'tabulated-list-previous-column
   "M-<right>"     #'tabulated-list-next-column
   "S"             #'tabulated-list-sort
+  "/"             #'tabulated-list-filter
   "}"             #'tabulated-list-widen-current-column
   "{"             #'tabulated-list-narrow-current-column
   "<follow-link>" 'mouse-face
@@ -290,7 +321,7 @@ Populated by `tabulated-list-init-header'.")
   ;; FIXME: Should share code with tabulated-list-print-col!
   (let* ((x (max tabulated-list-padding 0))
 	 (button-props `(help-echo "Click to sort by column"
-			           mouse-face header-line-highlight
+			           mouse-face tabulated-list-header-hover
 			           keymap ,tabulated-list-sort-button-map))
          (len (length tabulated-list-format))
          ;; Pre-compute width for available-space compution.
@@ -305,7 +336,6 @@ Populated by `tabulated-list-init-header'.")
              (not-last-col (< n (1- len)))
 	     (label (nth 0 col))
              (lablen (length label))
-             (pname label)
 	     (width (nth 1 col))
 	     (props (nthcdr 3 col))
 	     (pad-right (or (plist-get props :pad-right) 1))
@@ -321,30 +351,15 @@ Populated by `tabulated-list-init-header'.")
                    (> lablen available-space))
           (setq label (truncate-string-to-width label available-space
                                                 nil nil t)))
-	(push
-	 (cond
-	  ;; An unsortable column
-	  ((not (nth 2 col))
-	   (propertize label 'tabulated-list-column-name pname))
-	  ;; The selected sort column
-	  ((equal (car col) (car tabulated-list-sort-key))
-	   (apply 'propertize
-                  (concat label
-                          (cond
-                           ((and (< lablen 3) not-last-col) "")
-                           ((cdr tabulated-list-sort-key)
-                            (format " %c"
-                                    tabulated-list-gui-sort-indicator-desc))
-                           (t (format " %c"
-                                      tabulated-list-gui-sort-indicator-asc))))
-                  'face 'bold
-                  'tabulated-list-column-name pname
-                  button-props))
-	  ;; Unselected sortable column.
-	  (t (apply 'propertize label
-		    'tabulated-list-column-name pname
-		    button-props)))
-	 cols)
+	(push (tabulated-list--header-label
+               col label
+               ;; Romacs: nor before a right-aligned label it would push
+               ;; into the next column.
+               (and not-last-col
+                    (or (< lablen 3) (and right-align (> (+ (string-width label) 2) width))))
+               (and right-align (+ x width (- (string-width label))))
+               button-props)
+	      cols)
         (when right-align
           (let ((shift (- width (string-width (car cols)))))
             (when (> shift 0)
@@ -370,6 +385,36 @@ Populated by `tabulated-list-init-header'.")
     (if tabulated-list-use-header-line
 	(setq header-line-format (list "" 'header-line-indent cols))
       (setq-local tabulated-list--header-string cols))))
+
+(defun tabulated-list--header-label (col label short right button-props)
+  "COL's LABEL in the header line, with BUTTON-PROPS where COL sorts.
+The sorted column's label is followed by the sort indicator in a run of
+its own, unless SHORT, its label alone in the sorted face.  A
+right-aligned column's, whose label starts at column RIGHT, is led by
+it, a space where the column has room for one, and a space aligned to
+RIGHT, so the label ends where the column's cells do however wide the
+indicator's glyph draws, apart from it, never running into the next
+column."
+  (let ((name (car col)))
+    (cond
+     ((not (nth 2 col))
+      (propertize label 'tabulated-list-column-name name 'face 'tabulated-list-header))
+     ((equal name (car tabulated-list-sort-key))
+      (let* ((mark (if (cdr tabulated-list-sort-key)
+                       tabulated-list-gui-sort-indicator-desc
+                     tabulated-list-gui-sort-indicator-asc))
+             (indicator (cond (short "")
+                              (right (concat (string mark)
+                                             (and (<= (+ (string-width label) 3) (nth 1 col)) " ")
+                                             (propertize " " 'display `(space :align-to (+ header-line-indent-width ,right)))))
+                              (t (format " %c" mark))))
+             (indicator (apply #'propertize indicator 'face 'tabulated-list-sort-indicator
+                               'tabulated-list-column-name name button-props))
+             (label (apply #'propertize label 'face 'tabulated-list-header-sort
+                           'tabulated-list-column-name name button-props)))
+        (if right (concat indicator label) (concat label indicator))))
+     (t (apply #'propertize label 'face 'tabulated-list-header
+               'tabulated-list-column-name name button-props)))))
 
 (defun tabulated-list-print-fake-header ()
   "Insert a fake Tabulated List \"header line\" at the start of the buffer.
@@ -429,10 +474,68 @@ column.  Negate the predicate that would be returned if
                              (b (aref (cadr B) n)))
                          (string< (if (stringp a) a (car a))
                                   (if (stringp b) b (car b)))))))
-      ;; Reversed order.
-      (if (cdr tabulated-list-sort-key)
+      ;; Reversed order.  Romacs: an unsortable column has no sorter
+      ;; either way.
+      (if (and sorter (cdr tabulated-list-sort-key))
           (lambda (a b) (funcall sorter b a))
         sorter))))
+
+(defun tabulated-list--text (cell)
+  "CELL's text: a string's, a button's label, nil for an image."
+  (let ((label (if (consp cell) (car cell) cell)))
+    (and (stringp label) label)))
+
+(defun tabulated-list--sort (entries sorter)
+  "ENTRIES sorted in place by SORTER, as `sort' sorts them, and returned.
+Romacs: a column sorted by its text (SORT t) sorts by its cells' text
+as keys, in the same stable order as the predicate."
+  (let* ((name (car tabulated-list-sort-key))
+         (n (and name (tabulated-list--column-number name))))
+    (if (not (and n (eq (nth 2 (aref tabulated-list-format n)) t)))
+        (sort entries sorter)
+      (sort entries
+            :key (lambda (entry)
+                   (let ((cell (aref (cadr entry) n)))
+                     ;; GNU compares an image's or a symbol's name.
+                     (or (tabulated-list--text cell) (format "%s" (if (consp cell) (car cell) cell)))))
+            :reverse (and (cdr tabulated-list-sort-key) t) :in-place t))))
+
+(defconst tabulated-list--lighter '(tabulated-list--filter (" /" tabulated-list--filter))
+  "How a list shows its filter in `mode-line-process', as Romacs's lists do.")
+
+(defun tabulated-list--filtered (entries)
+  "Those of ENTRIES whose cells' text matches `tabulated-list--filter', in
+order (`romacs-match-rows'); all of them without a filter.  A filter
+shows in `mode-line-process'."
+  (if (not tabulated-list--filter)
+      entries
+    (unless (eq (car-safe mode-line-process) tabulated-list--lighter)
+      (setq mode-line-process (list tabulated-list--lighter mode-line-process)))
+    (mapcar #'car (romacs-match-rows
+                   (mapcar (lambda (entry) (cons entry (mapcar #'tabulated-list--text (cadr entry)))) entries)
+                   tabulated-list--filter
+                   (number-sequence 1 (length tabulated-list-format))))))
+
+(defun tabulated-list--set-filter (text)
+  "Show the entries matching TEXT, all of them when it is empty."
+  (let ((filter (and (not (string-empty-p text)) text)))
+    (unless (equal filter tabulated-list--filter)
+      (setq tabulated-list--filter filter)
+      (tabulated-list-print t))))
+
+(defun tabulated-list-filter ()
+  "Show only the entries whose cells match words read in the minibuffer,
+as they are typed, in fzf's extended syntax (`romacs-match-rows'); no
+words, all of them.  Quitting shows what was shown."
+  (interactive nil tabulated-list-mode)
+  (let ((window (selected-window)) (buffer (current-buffer)))
+    (romacs-list-read-filter
+     (or tabulated-list--filter "")
+     (lambda (text)
+       (cond ((and (window-live-p window) (eq (window-buffer window) buffer))
+              (with-selected-window window (tabulated-list--set-filter text)))
+             ((buffer-live-p buffer)
+              (with-current-buffer buffer (tabulated-list--set-filter text))))))))
 
 (defsubst tabulated-list--col-local-max-widths (col)
    "Return maximum entry widths at column COL around current row.
@@ -477,13 +580,20 @@ changing `tabulated-list-sort-key'."
       (if groups
           (setq groups
                 (mapcar (lambda (group)
-                          (cons (car group) (sort (cdr group) sorter)))
+                          (cons (car group) (tabulated-list--sort (cdr group) sorter)))
                         groups))
-        (setq entries (sort entries sorter))))
+        (setq entries (tabulated-list--sort entries sorter))))
     (unless (functionp tabulated-list-groups)
       (setq tabulated-list-groups groups))
     (unless (functionp tabulated-list-entries)
       (setq tabulated-list-entries entries))
+    ;; Romacs: those shown, the filter's; the list keeps them all.
+    (when tabulated-list--filter
+      (setq entries (tabulated-list--filtered entries)
+            groups (delq nil (mapcar (lambda (group)
+                                       (when-let* ((kept (tabulated-list--filtered (cdr group))))
+                                         (cons (car group) kept)))
+                                     groups))))
     ;; Without a sorter, we have no way to just update.
     (when (and update (not sorter))
       (setq update nil))
@@ -513,6 +623,17 @@ changing `tabulated-list-sort-key'."
       (romacs-list-highlight))))
 
 (defun tabulated-list-print-entries (entries sorter update entry-id)
+  "Print ENTRIES at point, as `tabulated-list-print' does, UPDATE with
+SORTER; return where the entry with id ENTRY-ID starts, if printed.
+Romacs: a whole print by the default printer is native where it can be."
+  (if-let* ((columns (and (not update)
+                          (eq tabulated-list-printer #'tabulated-list-print-entry)
+                          (tabulated-list--native-columns))))
+      (tabulated-list--print-native entries columns entry-id)
+    (tabulated-list--print-entries-lisp entries sorter update entry-id)))
+
+(defun tabulated-list--print-entries-lisp (entries sorter update entry-id)
+  "GNU's `tabulated-list-print-entries': ENTRIES one by one."
   (let (saved-pt)
     (while entries
       (let* ((elt (car entries))
@@ -552,11 +673,114 @@ changing `tabulated-list-sort-key'."
       (setq entries (cdr entries)))
     saved-pt))
 
+;;; Romacs: entries printed natively (`romacs-insert-rows')
+
+(defconst tabulated-list--properties
+  '((tabulated-list-id . 0) (tabulated-list-entry . 1) (romacs-list-row . 2))
+  "The properties of an entry's whole line, from its row (`tabulated-list--row').")
+
+(defun tabulated-list--native-columns ()
+  "The columns to print natively by (`tabulated-list--columns'), or nil
+where Lisp prints: `tabulated-list--native' nil, or a negative :pad-right."
+  (and tabulated-list--native (tabulated-list--columns)))
+
+(defun tabulated-list--columns ()
+  "The columns of `tabulated-list-format', after `tabulated-list-padding',
+as `romacs-insert-rows' takes them for rows of `tabulated-list--row';
+nil where a column's :pad-right is negative."
+  (let* ((n (length tabulated-list-format))
+         (padding (max tabulated-list-padding 0))
+         (x padding)
+         ;; The padding: a cell past the row's last, so empty.
+         (columns (and (> padding 0) (list (vector (+ 4 n) padding nil nil '(:gap 0))))))
+    (catch 'lisp
+      (dotimes (i n)
+        (let* ((col (aref tabulated-list-format i))
+               (pad (or (plist-get (nthcdr 3 col) :pad-right) 1)))
+          (when (< pad 0) (throw 'lisp nil))
+          (setq x (+ x pad (nth 1 col)))
+          (push (tabulated-list--column i col (and (< i (1- n)) x)) columns)))
+      (vconcat (nreverse columns)))))
+
+(defun tabulated-list--column (i col next-x)
+  "Column I, COL of `tabulated-list-format', as `romacs-insert-rows' takes
+it, the next column at NEXT-X; NEXT-X nil, the last, never cut nor
+padded unless right-aligned.  A cell wider than a column before a
+right-aligned one takes Lisp, which lends it what the next has spare."
+  (let* ((props (nthcdr 3 col))
+         (right (plist-get props :right-align))
+         (face (plist-get props :face))
+         (next (and next-x (aref tabulated-list-format (1+ i)))))
+    (vector (+ 4 i) (and (or right next-x) (nth 1 col)) (and right 'right) nil
+            `(:whole (tabulated-list-column-name ,(car col))
+              :under (help-echo tabulated-list--help-echo ,@(and face (list 'face face)))
+              :ltr t
+              ,@(if next-x
+                    `(:gap ,(or (plist-get props :pad-right) 1) :elide display
+                      :pad (display (space :align-to ,next-x))
+                      ,@(and (plist-get (nthcdr 3 next) :right-align) '(:borrow t)))
+                  '(:cut nil))))))
+
+(defun tabulated-list--cell (cell)
+  "CELL as text: a button (LABEL . PROPS) made one as `insert-text-button'
+makes it; a string or an image as it is."
+  (if (and (consp cell) (not (eq (car cell) 'image)))
+      (apply #'make-text-button (copy-sequence (car cell)) nil (cdr cell))
+    cell))
+
+(defun tabulated-list--row (id cols next)
+  "The row of the entry ID with COLS: [ID COLS ROW NEXT C0 ... CN], ROW
+its line's `romacs-list-row', NEXT the next entry's COLS, then each
+cell's text (`tabulated-list--cell')."
+  (apply #'vector id cols (list :id id :kind 'entry) next (mapcar #'tabulated-list--cell cols)))
+
+(defun tabulated-list--rows (entries)
+  "ENTRIES' rows (`tabulated-list--row'), a vector."
+  (let ((rows (make-vector (length entries) nil)) (i 0))
+    (while entries
+      (let ((entry (pop entries)))
+        (aset rows i (tabulated-list--row (car entry) (cadr entry) (cadr (car entries))))
+        (setq i (1+ i))))
+    rows))
+
+(defun tabulated-list--print-row (row)
+  "Print ROW (`tabulated-list--row') in Lisp, its neighbours the line
+before and the next entry, as `tabulated-list-print-entries' has them."
+  (let* ((cols (aref row 1))
+         (tabulated-list--near-rows
+          (list (or (tabulated-list-get-entry (pos-bol 0)) cols) cols (or (aref row 3) cols))))
+    (tabulated-list--print-entry-lisp (aref row 0) cols)))
+
+(defun tabulated-list--print-native (entries columns entry-id)
+  "Print ENTRIES at point natively by COLUMNS, a row that takes Lisp in
+Lisp; return where the entry with id ENTRY-ID starts, if printed."
+  (let* ((rows (tabulated-list--rows entries))
+         (at (and entry-id (seq-position entries entry-id (lambda (entry id) (equal (car entry) id)))))
+         (ellipsis (truncate-string-ellipsis))
+         (print (lambda (start count)
+                  (romacs-list-insert-rows rows columns tabulated-list--properties
+                                           #'tabulated-list--print-row start count ellipsis)))
+         (saved nil))
+    (when at
+      (funcall print 0 at)
+      (setq saved (point)))
+    (funcall print (or at 0) (- (length rows) (or at 0)))
+    saved))
+
 (defun tabulated-list-print-entry (id cols)
   "Insert a Tabulated List entry at point.
 This is the default `tabulated-list-printer' function.  ID is a
 Lisp object identifying the entry to print, and COLS is a vector
 of column descriptors."
+  (if-let* ((columns (tabulated-list--native-columns)))
+      (let ((inhibit-read-only t))
+        (romacs-list-insert-rows (vector (tabulated-list--row id cols nil)) columns tabulated-list--properties
+                                 (lambda (_) (tabulated-list--print-entry-lisp id cols))
+                                 0 1 (truncate-string-ellipsis)))
+    (tabulated-list--print-entry-lisp id cols)))
+
+(defun tabulated-list--print-entry-lisp (id cols)
+  "GNU's `tabulated-list-print-entry': the entry ID with COLS, in Lisp."
   (let ((beg   (point))
 	(x     (max tabulated-list-padding 0))
 	(ncols (length tabulated-list-format))
@@ -567,7 +791,8 @@ of column descriptors."
            (or (bound-and-true-p tabulated-list--near-rows)
                (list (or (tabulated-list-get-entry (pos-bol 0))
                          cols)
-                     cols))))
+                     cols)))
+          (tabulated-list--overflow nil))
       (dotimes (n ncols)
         (setq x (tabulated-list-print-col n (aref cols n) x))))
     (insert ?\n)
@@ -588,22 +813,62 @@ of column descriptors."
                 (tabulated-list--col-local-max-widths (1+ n))))
       width)))
 
+(defun tabulated-list--help-echo (window object pos)
+  "The help of the cell at POS of OBJECT, shown in WINDOW: its column's
+name and its text, as \"NAME: TEXT\"."
+  (with-current-buffer (if (bufferp object) object (window-buffer window))
+    (let* ((string (and (stringp object) object))
+           (name (get-text-property pos 'tabulated-list-column-name string))
+           (entry (get-text-property pos 'tabulated-list-entry string))
+           (n (and name entry (ignore-errors (tabulated-list--column-number name))))
+           (cell (and n (< n (length entry)) (aref entry n))))
+      (when n
+        (concat name ": " (cond ((stringp cell) cell) ((eq (car-safe cell) 'image) " ") (t (car-safe cell))))))))
+
+(defun tabulated-list--elide (label width)
+  "LABEL cut to WIDTH columns as `romacs-insert-rows' elides a cell: its
+text kept whole, what does not fit shown as the ellipsis by a `display'
+property, and no dots left stacked before the ellipsis."
+  (let* ((ellipsis (truncate-string-ellipsis))
+         (cut (truncate-string-to-width label width nil nil ellipsis t))
+         (end (length cut))
+         (at (text-property-any 0 end 'display ellipsis cut)))
+    (when at
+      (while (let ((c (and (> at 0) (aref cut (1- at)))))
+               (cond ((memq c '(?. ?…)) (setq at (1- at)))
+                     ((and (memq c '(?? ?!)) (> at 1) (memq (aref cut (- at 2)) '(?. ?…)))
+                      (setq at (1- at))))))
+      (put-text-property at end 'display ellipsis cut))
+    cut))
+
+(defun tabulated-list--under (string props)
+  "A copy of STRING with PROPS, a plist, where its text has not the
+property, of its own or through its `category', as `romacs-insert-rows'
+puts a column's :under."
+  (let ((string (copy-sequence string)) (end (length string)))
+    (while props
+      (let ((prop (pop props)) (value (pop props)) (at 0))
+        (when value
+          (while (< at end)
+            (let ((next (next-property-change at string end)))
+              (unless (get-text-property at prop string)
+                (put-text-property at next prop value string))
+              (setq at next))))))
+    string))
+
 (defun tabulated-list-print-col (n col-desc x)
   "Insert a specified Tabulated List entry at point.
 N is the column number, COL-DESC is a column descriptor (see
 `tabulated-list-entries'), and X is the column number at point.
 Return the column number after insertion."
   (let* ((format    (aref tabulated-list-format n))
-	 (name      (nth 0 format))
 	 (width     (nth 1 format))
 	 (props     (nthcdr 3 format))
 	 (pad-right (or (plist-get props :pad-right) 1))
          (right-align (plist-get props :right-align))
-         (label (cond ((stringp col-desc) col-desc)
-                      ((eq (car col-desc) 'image) " ")
-                      (t (car col-desc))))
+         (cell (tabulated-list--cell col-desc))
+         (label (if (stringp cell) cell " "))
          (label-width (string-width label))
-	 (help-echo (concat (car format) ": " label))
 	 (opoint (point))
 	 (not-last-col (< (1+ n) (length tabulated-list-format)))
 	 (available-space (and not-last-col
@@ -615,33 +880,32 @@ Return the column number after insertion."
     ;; and has some space left, truncate to `available-space' instead.
     (when (and not-last-col
 	       (> label-width available-space))
-      (setq label (truncate-string-to-width
-		   label available-space nil nil t t)
-	    label-width available-space))
+      (setq label (tabulated-list--elide label available-space)
+            ;; Romacs: a cell cut without an ellipsis is as wide as what is left.
+	    label-width (if (get-text-property (1- (length label)) 'display label)
+                            available-space
+                          (string-width label))))
     (setq label (bidi-string-mark-left-to-right label))
     (when (and right-align (> width label-width))
       (let ((shift (- width label-width)))
-        (insert (propertize (make-string shift ?\s)
-                            'display `(space :align-to ,(+ x shift))))
+        ;; Romacs: aligned by `display' only past a cell that ran over.
+        (insert (if tabulated-list--overflow
+                    (propertize (make-string shift ?\s) 'display `(space :align-to ,(+ x shift)))
+                  (make-string shift ?\s)))
         (setq width (- width shift))
         (setq x (+ x shift))))
-    (cond ((stringp col-desc)
-           (insert (if (get-text-property 0 'help-echo label)
-                       label
-                     (propertize label 'help-echo help-echo))))
-          ((eq (car col-desc) 'image)
-           (insert (propertize " "
-                               'display col-desc
-                               'help-echo help-echo)))
-          ((apply 'insert-text-button label (cdr col-desc))))
+    (insert (if (stringp cell)
+                (tabulated-list--under label `(help-echo tabulated-list--help-echo face ,(plist-get props :face)))
+              (propertize label 'display col-desc 'help-echo #'tabulated-list--help-echo)))
+    (when (> label-width width) (setq tabulated-list--overflow t))
     (let ((next-x (+ x pad-right width)))
       ;; No need to append any spaces if this is the last column.
       (when not-last-col
-        (when (> pad-right 0) (insert (make-string pad-right ?\s)))
-        (insert (propertize
-                 (make-string (- width (min width label-width)) ?\s)
-                 'display `(space :align-to ,next-x))))
-      (put-text-property opoint (point) 'tabulated-list-column-name name)
+        (let ((spaces (make-string (+ (max pad-right 0) (- width (min width label-width))) ?\s)))
+          ;; Romacs: all its spaces align it, as native ones do, unless
+          ;; it ran over.
+          (insert (if (<= label-width width) (propertize spaces 'display `(space :align-to ,next-x)) spaces))))
+      (put-text-property opoint (point) 'tabulated-list-column-name (car format))
       next-x)))
 
 (defun tabulated-list-delete-entry ()
@@ -773,38 +1037,40 @@ originally displayed in."
 Interactively, N is the prefix numeric argument, and defaults to
 1."
   (interactive "p")
+  ;; Romacs: the column point is in, as its text says, else as GNU
+  ;; counts it from the widths.
+  (when-let* ((col-nb (let ((name (get-text-property (point) 'tabulated-list-column-name)))
+                        (if name (tabulated-list--column-number name) (tabulated-list--column-at-point)))))
+    ;; `tabulated-list-format' may be a constant (sharing list
+    ;; structures), so copy it before mutating.
+    (setq tabulated-list-format (copy-tree tabulated-list-format t))
+    (setf (cadr (aref tabulated-list-format col-nb))
+          (max 1 (+ (cadr (aref tabulated-list-format col-nb)) n)))
+    (tabulated-list-print t)
+    (tabulated-list-init-header)))
+
+(defun tabulated-list--column-at-point ()
+  "The number of the column point's column is in, by GNU's count of the
+columns' widths and the entry's cells, or nil."
   (let ((start (current-column))
         (entry (tabulated-list-get-entry))
         (nb-cols (length tabulated-list-format))
         (col-nb 0)
         (total-width 0)
-        (found nil)
-        col-width)
-    (while (and (not found)
-                (< col-nb nb-cols))
+        (found nil))
+    (while (and (not found) (< col-nb nb-cols))
       (if (>= start
               (setq total-width
                     (+ total-width
-                       (max (setq col-width
-                                  (cadr (aref tabulated-list-format
-                                              col-nb)))
+                       (max (cadr (aref tabulated-list-format col-nb))
                             (let ((desc (aref entry col-nb)))
-                              (string-width (if (stringp desc)
-                                                desc
-                                              (car desc)))))
-                       (or (plist-get (nthcdr 3 (aref tabulated-list-format
-                                                      col-nb))
+                              (string-width (if (stringp desc) desc (car desc)))))
+                       (or (plist-get (nthcdr 3 (aref tabulated-list-format col-nb))
                                       :pad-right)
                            1))))
           (setq col-nb (1+ col-nb))
-        (setq found t)
-        ;; `tabulated-list-format' may be a constant (sharing list
-        ;; structures), so copy it before mutating.
-        (setq tabulated-list-format (copy-tree tabulated-list-format t))
-        (setf (cadr (aref tabulated-list-format col-nb))
-              (max 1 (+ col-width n)))
-        (tabulated-list-print t)
-        (tabulated-list-init-header)))))
+        (setq found t)))
+    (and found col-nb)))
 
 (defun tabulated-list-narrow-current-column (&optional n)
   "Narrow the current tabulated list column by N chars.

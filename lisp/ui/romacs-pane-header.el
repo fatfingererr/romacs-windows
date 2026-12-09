@@ -209,10 +209,14 @@ COLOURS gives either; and
                   :rule (funcall band 1.6 0.26))
             colours)))
 
-(defun romacs-pane-header--sub-faces (bg muted dim)
+(defun romacs-pane-header--sub-faces (bg muted accent dim)
   "Derived attributes for stacked column-header rows under a pane header:
-pane background BG, active muted label at 5.0:1, inactive at 4.5:1 after DIM."
-  `((romacs-pane-header-sub :background ,bg :foreground ,(romacs-pane-header--floor muted (list bg) bg 0.0 5.0))
+pane background BG; the active label MUTED with a fifth of ACCENT, so a
+table's column labels read as its structure, not its first row, at
+5.0:1; the inactive one neutral, at 4.5:1 after DIM."
+  `((romacs-pane-header-sub
+     :background ,bg
+     :foreground ,(romacs-pane-header--floor (if accent (romacs-color-mix muted accent 0.2) muted) (list bg) bg 0.0 5.0))
     (romacs-pane-header-sub-inactive
      :background ,bg :foreground ,(romacs-pane-header--floor (romacs-color-mix muted bg 0.2) (list bg) bg dim 4.5 4.5))))
 
@@ -278,7 +282,7 @@ the focused pane's."
         (romacs-pane-header-rule :foreground ,(plist-get colours :rule))
         (romacs-pane-header-strip :background ,(nth 0 strips) :foreground ,(romacs-pane-header--floor fg (list (nth 0 strips)) bg 0.0))
         (romacs-pane-header-strip-inactive :background ,(nth 1 strips) :foreground ,name)
-        ,@(romacs-pane-header--sub-faces bg muted dim)))))
+        ,@(romacs-pane-header--sub-faces bg muted accent dim)))))
 
 (defun romacs-pane-header-refresh-faces (&rest _)
   "Give the header faces the theme's colours (`romacs-pane-header-faces-derive').

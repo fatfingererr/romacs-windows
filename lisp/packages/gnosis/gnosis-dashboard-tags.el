@@ -234,9 +234,9 @@ Ignore deleted tags in retained selections and navigation history."
           gnosis-dashboard--database database)
     (setf gnosis-dashboard--current '(:type tags))
     (setq tabulated-list-format
-          [("Name" 35 t)
+          [("Name" 35 t :pad-right 2)
            ("Total Themata" 10
-            gnosis-dashboard-sort-total-themata)])
+            gnosis-dashboard-sort-total-themata :right-align t)])
     (tabulated-list-init-header)
     (setq tabulated-list-entries entries)
     (gnosis-dashboard-table-print t)))

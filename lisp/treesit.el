@@ -284,29 +284,35 @@ language and doesn't match the language of the local parser."
          (pos-1 (max (1- pos) (point-min)))
          next)
     (when node
-      ;; This is very fast so no need for C implementation.
-      (while (setq next (treesit-node-first-child-for-pos
-                         node pos named))
-        (setq node next))
-      ;; If POS is at the end of buffer, after all the text, we will
-      ;; end up with NODE = root node.  Instead of returning nil,
-      ;; return the last leaf node in the tree for convenience.
-      (if (treesit-node-eq node root)
-          (progn
-            (while (setq next (treesit-node-child node -1 named))
-              (setq node next))
-            node)
-        ;; Normal case, where we found a node.
-        (if (<= (treesit-node-start node) pos)
-            node
-          ;; So the node we found is completely after POS, try to find
-          ;; a node whose end equals to POS.
+      (let ((desc (treesit-node-descendant-for-range root pos pos named)))
+        (if (and desc
+                 (eq (treesit-node-child-count desc named) 0)
+                 (<= (treesit-node-start desc) pos)
+                 (< pos (treesit-node-end desc)))
+            desc
+          ;; Fallback for whitespace, EOB, and empty/missing nodes.
           (while (setq next (treesit-node-first-child-for-pos
-                             node-before pos-1 named))
-            (setq node-before next))
-          (if (eq (treesit-node-end node-before) pos)
-              node-before
-            node))))))
+                             node pos named))
+            (setq node next))
+          ;; If POS is at the end of buffer, after all the text, we will
+          ;; end up with NODE = root node.  Instead of returning nil,
+          ;; return the last leaf node in the tree for convenience.
+          (if (treesit-node-eq node root)
+              (progn
+                (while (setq next (treesit-node-child node -1 named))
+                  (setq node next))
+                node)
+            ;; Normal case, where we found a node.
+            (if (<= (treesit-node-start node) pos)
+                node
+              ;; So the node we found is completely after POS, try to find
+              ;; a node whose end equals to POS.
+              (while (setq next (treesit-node-first-child-for-pos
+                                 node-before pos-1 named))
+                (setq node-before next))
+              (if (eq (treesit-node-end node-before) pos)
+                  node-before
+                node))))))))
 
 (defun treesit-node-on (beg end &optional parser-or-lang named)
   "Return the smallest node covering BEG to END.
@@ -1002,12 +1008,14 @@ That is, the deepest embedded parser comes first."
       (push (or treesit-primary-parser
                 (car (treesit-parser-list)))
             res))
-    (seq-sort-by (lambda (p)
-                   (treesit-parser-embed-level
-                    (or (car-safe p) p)))
-                 (lambda (a b)
-                   (> (or a 0) (or b 0)))
-                 res)))
+    (if (cdr res)
+        (seq-sort-by (lambda (p)
+                       (treesit-parser-embed-level
+                        (or (car-safe p) p)))
+                     (lambda (a b)
+                       (> (or a 0) (or b 0)))
+                     res)
+      res)))
 
 (defun treesit-local-parsers-at (&optional pos language with-host)
   "Return all the local parsers at POS.
@@ -3783,35 +3791,96 @@ by `text' and `sentence' in `treesit-thing-settings'."
            (string-empty-p (string-trim (or comment-end "")))
            (looking-at-p (regexp-quote (string-trim-right comment-start)))))))
 
+(defun treesit--parser-overlay-at-p (pos)
+  "Return non-nil if any overlay at POS carries a `treesit-parser'."
+  (let ((ovs (overlays-at (+ pos treesit--parser-overlay-offset)))
+        found)
+    (while (and ovs (not found))
+      (when (overlay-get (car ovs) 'treesit-parser)
+        (setq found t))
+      (setq ovs (cdr ovs)))
+    found))
+
+(defun treesit--comment-at-node (node bound end-p)
+  "Walk upward from NODE for the smallest `comment' with boundary BOUND.
+If END-P is nil, match start equal to BOUND; otherwise end equal to BOUND.
+Recheck against current `point' after matching in case a custom predicate moved."
+  (let (found)
+    (while (and node (not found))
+      (let ((edge (if end-p (treesit-node-end node) (treesit-node-start node))))
+        (cond
+         ((if end-p (> edge bound) (< edge bound))
+          (setq node nil))
+         ((and (eq edge bound) (treesit-node-match-p node 'comment t))
+          (if (eq edge (point))
+              (setq found node)
+            (setq node nil)))
+         (t
+          (setq node (treesit-node-parent node))))))
+    found))
+
+(defun treesit--comment-step (pos bound end-p root root-beg root-end)
+  "Find the `comment' enclosing POS with boundary BOUND.
+Use ROOT spanning ROOT-BEG..ROOT-END when no parser overlay is at POS."
+  (let ((desc (and root
+                   (not (treesit--parser-overlay-at-p pos))
+                   (<= root-beg pos)
+                   (< pos root-end)
+                   (treesit-node-descendant-for-range root pos (1+ pos)))))
+    (if (and desc (eq (treesit-node-child-count desc) 0))
+        (treesit--comment-at-node desc bound end-p)
+      (let ((thing (treesit-thing-at pos 'comment)))
+        (and thing
+             (eq (point) (if end-p (treesit-node-end thing) (treesit-node-start thing)))
+             thing)))))
+
 (defun treesit-forward-comment (count)
   "Tree-sitter `forward-comment-function' implementation.
 
 COUNT is the same as in `forward-comment'."
-  (let ((res t) thing)
+  (let* ((res t)
+         (primary (and (/= count 0)
+                       (or treesit-primary-parser (car (treesit-parser-list)))))
+         (root nil)
+         (root-beg 0)
+         (root-end 0)
+         thing)
     (while (> count 0)
       (skip-chars-forward " \t\n")
-      (setq thing (treesit-thing-at (point) 'comment))
-      (if (and thing (eq (point) (treesit-node-start thing)))
-          (progn
-            (goto-char (treesit-node-end thing))
-            ;; For line comments, go to the next line.  This is
-            ;; important because a) for navigation convenience, and b)
-            ;; many functions expect `forward-comment' to behave this
-            ;; way (bug#80837).
-            (when (treesit--likely-line-comment-p thing)
-              (skip-chars-forward " \t")
-              (when (looking-at-p "\n")
-                (forward-char)))
-            (setq count (1- count)))
-        (setq count 0 res nil)))
+      (if (eobp)
+          (setq count 0 res nil)
+        (unless (or root (null primary))
+          (setq root (treesit-parser-root-node primary)
+                root-beg (treesit-node-start root)
+                root-end (treesit-node-end root)))
+        (setq thing (treesit--comment-step (point) (point) nil root root-beg root-end))
+        (if thing
+            (progn
+              (goto-char (treesit-node-end thing))
+              ;; For line comments, go to the next line.  This is
+              ;; important because a) for navigation convenience, and b)
+              ;; many functions expect `forward-comment' to behave this
+              ;; way (bug#80837).
+              (when (treesit--likely-line-comment-p thing)
+                (skip-chars-forward " \t")
+                (when (eq (char-after) ?\n)
+                  (forward-char)))
+              (setq count (1- count)))
+          (setq count 0 res nil))))
     (while (< count 0)
       (skip-chars-backward " \t\n")
-      (setq thing (treesit-thing-at (max (1- (point)) (point-min)) 'comment))
-      (if (and thing (eq (point) (treesit-node-end thing)))
-          (progn
-            (goto-char (treesit-node-start thing))
-            (setq count (1+ count)))
-        (setq count 0 res nil)))
+      (if (bobp)
+          (setq count 0 res nil)
+        (unless (or root (null primary))
+          (setq root (treesit-parser-root-node primary)
+                root-beg (treesit-node-start root)
+                root-end (treesit-node-end root)))
+        (setq thing (treesit--comment-step (1- (point)) (point) t root root-beg root-end))
+        (if thing
+            (progn
+              (goto-char (treesit-node-start thing))
+              (setq count (1+ count)))
+          (setq count 0 res nil))))
     res))
 
 (defun treesit-default-defun-skipper ()
@@ -3952,14 +4021,17 @@ language."
                                ((symbolp parser)
                                 (treesit-parsers-at pos parser))
                                (t (list parser))))
-    (let ((iter-pred (lambda (node)
-                       (and (treesit-node-match-p node thing t)
-                            (if strict
-                                (< (treesit-node-start node) pos)
-                              (<= (treesit-node-start node) pos))
-                            (< pos (treesit-node-end node))))))
-      (treesit-parent-until
-       (treesit-node-at pos parser) iter-pred t))))
+    (let ((node (treesit-node-at pos parser))
+          found)
+      (while (and node (not found))
+        (if (and (treesit-node-match-p node thing t)
+                 (if strict
+                     (< (treesit-node-start node) pos)
+                   (<= (treesit-node-start node) pos))
+                 (< pos (treesit-node-end node)))
+            (setq found node)
+          (setq node (treesit-node-parent node))))
+      found)))
 
 ;; The basic idea for nested defun navigation is that we first try to
 ;; move across sibling defuns in the same level, if no more siblings

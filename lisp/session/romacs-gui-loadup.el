@@ -23,6 +23,7 @@ font such as Iosevka paints its own two columns wide."
   (setq truncate-string-ellipsis "…"))
 
 (require 'romacs-init-load)
+(declare-function romacs--reevaluate-delayed-setting "romacs-loadup-bootstrap" (symbol))
 
 (defun romacs-gui-startup ()
   "Take the per-process startup steps of an interactive session on this display.
@@ -91,7 +92,9 @@ follows; `romacs-gui-loadup-after-init' ends initialization."
         ;; (`mode-line-collapse-minor-modes-to'); the headless record does not,
         ;; so they follow the display record.
         (let ((user-emacs-directory-warning nil))
-          (mapc #'custom-reevaluate-setting romacs-loadup-delayed-init-variables))
+          (mapc (if (fboundp 'romacs--reevaluate-delayed-setting) #'romacs--reevaluate-delayed-setting #'custom-reevaluate-setting)
+                romacs-loadup-delayed-init-variables))
+        (setq custom-delayed-init-variables t)
         ;; A list an earlier Romacs kept in the home directory joins the
         ;; per-user directory that now holds it.
         (romacs--migrate-project-list (expand-file-name "projects.eld" "~") project-list-file)
@@ -117,12 +120,20 @@ follows; `romacs-gui-loadup-after-init' ends initialization."
         ;; VM2-PANE-CHROME and VM2-PANE-HEADER).
         (when (fboundp 'romacs-chrome-refresh) (romacs-chrome-refresh)))
     (romacs--startup-phase nil)))
-(setq romacs-startup-function #'romacs-gui-startup)
-(romacs-gui-startup)
-;; faces.el face-set-after-frame-default, by way of `frame-initialize':
-;; the frame's faces for this display.  A face declared before the chain
-;; (the Rum palette, the launch font) keeps its own spec.
-(frame-set-background-mode (selected-frame))
+(defun romacs-gui-loadup-start ()
+  "Run the interactive session's startup steps on its open display.
+Set `romacs-startup-function' to `romacs-gui-startup', invoke it, and
+recompute display-dependent faces for the selected frame."
+  (setq romacs-startup-function #'romacs-gui-startup)
+  (romacs-gui-startup)
+  ;; faces.el face-set-after-frame-default, by way of `frame-initialize':
+  ;; the frame's faces for this display.  A face declared before the chain
+  ;; (the Rum palette, the launch font) keeps its own spec.
+  (frame-set-background-mode (selected-frame)))
+;; During a GUI world build (`romacs--dumping'), only install the definitions;
+;; each restored session calls `romacs-gui-loadup-start' after opening its display.
+(unless (and (fboundp 'romacs--dumping) (romacs--dumping))
+  (romacs-gui-loadup-start))
 
 (declare-function romacs-startup-progress "animate.rs" (stage &optional label state))
 

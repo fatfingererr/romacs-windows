@@ -449,4 +449,42 @@ mod tests {
         assert_eq!(batch_restored, batch_all, "restoring subdirs must restore batch world key");
         let _ = std::fs::remove_dir_all(&scratch);
     }
+
+    /// Restored GUI startup skips `romacs-batch-startup` in
+    /// `romacs-world-restart` when a display host is attached, so
+    /// `romacs-gui-startup` itself must finish
+    /// `custom-delayed-init-variables` (`t`): a late `defcustom` with
+    /// `:initialize #'custom-initialize-delay` (such as in user init) then
+    /// binds and runs its `:set` immediately instead of staying void.
+    #[test]
+    fn restored_gui_startup_finishes_delayed_custom_init() {
+        std::thread::Builder::new().stack_size(64 << 20).spawn(|| {
+            let (mut vm, loadup) = crate::test_world::chain(crate::test_world::Boot::LOADUP);
+            vm.set_display_host(Some(Box::new(crate::fonts::Display::new().unwrap())));
+            vm.eval_source(r#"(setq romacs-pgtk--display-class "GdkWaylandDisplay")"#).unwrap();
+            assert_ne!(vm.eval_source("(pgtk-backend-display-class)").unwrap(), romacs_vm::Fixed::NIL);
+            // Simulate a freshly restored dump-point world: `custom-delayed-init-variables`
+            // is still the pending list and `romacs-startup-function` is batch's.
+            vm.eval_source("(setq custom-delayed-init-variables romacs-loadup-delayed-init-variables \
+                                  romacs-startup-function #'romacs-batch-startup)").unwrap();
+            vm.eval_source("(romacs-world-restart)").unwrap();
+            // `romacs-world-restart` skipped `romacs-batch-startup` on the attached GUI display.
+            assert_ne!(vm.eval_source("(listp custom-delayed-init-variables)").unwrap(), romacs_vm::Fixed::NIL);
+            startup::resume_loadup(&mut vm, startup::Launch::Loadup, loadup).unwrap();
+            let state = vm.eval_source(
+                "(progn
+                   (defvar romacs-test-late-set nil)
+                   (defcustom romacs-test-late-delayed 'late-ok
+                     \"Late delayed custom.\"
+                     :type 'symbol
+                     :initialize #'custom-initialize-delay
+                     :set (lambda (sym val) (setq romacs-test-late-set t) (set-default sym val)))
+                   (list custom-delayed-init-variables
+                         (boundp 'romacs-test-late-delayed)
+                         (and (boundp 'romacs-test-late-delayed) romacs-test-late-delayed)
+                         romacs-test-late-set))",
+            ).unwrap().display().unwrap();
+            assert_eq!(state, "(t t late-ok t)");
+        }).unwrap().join().unwrap();
+    }
 }

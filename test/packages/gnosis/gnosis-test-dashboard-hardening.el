@@ -136,7 +136,9 @@
               (should (equal input-snapshot input)))))))))
 
 (ert-deftest gnosis-dashboard-hardening-delete-during-append ()
-  "Deleting rendered, pending, or all rows cannot detach the collection tail."
+  "Deleting rendered, pending, or all rows cannot detach the collection tail.
+A marked row still streaming in is not acted on: the drawn marks alone
+are deleted, and with none drawn, deleting refuses."
   (gnosis-test-with-db
     (dolist (positions '((1) (2) (0 1) (0 1 2)))
       (let ((ids (cl-loop for n below 3
@@ -147,9 +149,14 @@
           (should callbacks)
           (setq gnosis-dashboard--selected-ids
                 (mapcar (lambda (n) (nth n ids)) positions))
-          (let ((remaining (seq-difference ids gnosis-dashboard--selected-ids)))
+          (let* ((drawn (gnosis-test-dashboard--visible-ids))
+                 (targets (seq-intersection gnosis-dashboard--selected-ids drawn))
+                 (remaining (seq-difference ids targets)))
             (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t)))
-              (call-interactively (local-key-binding (kbd "d"))))
+              (if targets
+                  (call-interactively (local-key-binding (kbd "d")))
+                (should-error (call-interactively (local-key-binding (kbd "d")))
+                              :type 'user-error)))
             ;; Deliver canceled work too, as if already queued by the event loop.
             (drain)
             (should (equal remaining (gnosis-test-dashboard--visible-ids)))

@@ -156,22 +156,42 @@ over the light mappings when MODE is `light', over the core's mappings."
 They are floored in the palette itself, so every face and reader sees one
 colour.")
 
-(defun romacs-theme-roles--read (rows index)
-  "ROWS with every slot and role, by INDEX's rules, as (NAME . VALUE)."
-  (let ((get (romacs-theme--reader rows (lambda (name) (gethash name index))))
-        (names (make-hash-table :test 'eq))
-        (resolved nil))
-    (dolist (name (append romacs-theme-slots romacs-theme-roles--names (mapcar #'car rows)))
-      (unless (gethash name names)
-        (puthash name t names)
-        (push (cons name (funcall get name)) resolved)))
-    (nreverse resolved)))
+(defconst romacs-theme-roles--name-set
+  (let ((ht (make-hash-table :test 'eq :size (length romacs-theme-roles--names))))
+    (dolist (name romacs-theme-roles--names ht) (puthash name t ht)))
+  "Hash set of `romacs-theme-roles--names'.")
 
-(defun romacs-theme-roles--floored-text (rows index)
-  "Rows for the text slots ROWS leave under their floors on `bg', by INDEX's
-rules.  Only those slots are read."
-  (let* ((get (romacs-theme--reader rows (lambda (name) (gethash name index))))
-         (bg (funcall get 'bg)) (floored nil))
+(defconst romacs-theme-roles--all-names
+  (let ((seen (make-hash-table :test 'eq :size 420)) (out nil))
+    (dolist (name romacs-theme-slots)
+      (unless (gethash name seen) (puthash name t seen) (push name out)))
+    (dolist (name romacs-theme-roles--names (nreverse out))
+      (unless (gethash name seen) (puthash name t seen) (push name out))))
+  "Deduplicated `romacs-theme-slots' followed by `romacs-theme-roles--names'.")
+
+(defconst romacs-theme-roles--all-name-set
+  (let ((ht (make-hash-table :test 'eq :size (length romacs-theme-roles--all-names))))
+    (dolist (name romacs-theme-roles--all-names ht) (puthash name t ht)))
+  "Hash set of `romacs-theme-roles--all-names'.")
+
+(defun romacs-theme-roles--read (rows index &optional reader)
+  "ROWS with every slot and role, by INDEX's rules, as (NAME . VALUE).
+When READER is non-nil, reuse it rather than making a fresh reader."
+  (let ((get (or reader (romacs-theme--reader rows index)))
+        (extra nil) (resolved nil))
+    (dolist (name romacs-theme-roles--all-names)
+      (push (cons name (funcall get name)) resolved))
+    (dolist (row rows (nreverse resolved))
+      (let ((name (car row)))
+        (unless (or (gethash name romacs-theme-roles--all-name-set)
+                    (and extra (gethash name extra)))
+          (unless extra (setq extra (make-hash-table :test 'eq)))
+          (puthash name t extra)
+          (push (cons name (funcall get name)) resolved))))))
+
+(defun romacs-theme-roles--floored-text (get)
+  "Rows for the text slots GET leaves under their floors on `bg'."
+  (let ((bg (funcall get 'bg)) (floored nil))
     (dolist (slot romacs-theme-roles--text-slots floored)
       (let ((colour (funcall get (car slot))))
         (when (and (romacs-theme-roles--hex colour) (< (romacs-color-contrast colour bg) (cdr slot)))
@@ -186,9 +206,14 @@ their floors.  Common overrides are PALETTE's rows too, ahead of its own."
                     (let ((built (romacs-theme-roles--index mode)))
                       (push (cons mode built) romacs-theme-roles--indexes)
                       built)))
-         (rows (append romacs-theme-common-palette-overrides romacs-theme-common-palette-user palette))
-         (floored (romacs-theme-roles--floored-text rows index)))
-    (romacs-theme-roles--read (append floored rows) index)))
+         (rows (if (or romacs-theme-common-palette-overrides romacs-theme-common-palette-user)
+                   (append romacs-theme-common-palette-overrides romacs-theme-common-palette-user palette)
+                 palette))
+         (get (romacs-theme--reader rows index))
+         (floored (romacs-theme-roles--floored-text get)))
+    (if floored
+        (romacs-theme-roles--read (append floored rows) index)
+      (romacs-theme-roles--read rows index get))))
 
 ;;;; Floors
 
@@ -210,48 +235,42 @@ slot's colour: an unfocused pane's header line still names its columns
     show-paren-mismatch romacs-pane-focus romacs-pane-border romacs-layer-glow romacs-landing-mark romacs-landing-word)
   "Faces whose colours are not text on a background.")
 
-(defconst romacs-theme-roles--carrier "\\`\\(?:ansi-color-\\|term-color-\\|eat-term-color-\\|vterm-color-\\)"
+(defconst romacs-theme-roles--carrier-default
+  "\\`\\(?:ansi-color-\\|term-color-\\|eat-term-color-\\|vterm-color-\\)"
+  "Default regexp for `romacs-theme-roles--carrier'.")
+
+(defconst romacs-theme-roles--carrier-prefixes
+  '("ansi-color-" "term-color-" "eat-term-color-" "vterm-color-")
+  "Face-name prefixes equivalent to `romacs-theme-roles--carrier-default'.")
+
+(defconst romacs-theme-roles--carrier romacs-theme-roles--carrier-default
   "Faces that carry a terminal's colours, which a program picks.")
 
 (defun romacs-theme-roles--attributes (spec)
   "The attributes face SPEC gives a graphic display: its first clause for a
 display, over its `default' clause."
-  (let ((shown nil) (base nil))
-    (dolist (clause spec)
-      (cond ((eq (car clause) 'default) (setq base clause))
-            ((null shown) (setq shown clause))))
-    (let ((own (and shown (romacs-theme--clause-attributes shown))))
-      (if base (append own (romacs-theme--clause-attributes base)) own))))
+  (if (and (null (cdr spec)) (not (eq (car (car spec)) 'default)))
+      (romacs-theme--clause-attributes (car spec))
+    (let ((shown nil) (base nil))
+      (dolist (clause spec)
+        (cond ((eq (car clause) 'default) (setq base clause))
+              ((null shown) (setq shown clause))))
+      (let ((own (and shown (romacs-theme--clause-attributes shown))))
+        (if base (append own (romacs-theme--clause-attributes base)) own)))))
 
-(defun romacs-theme-roles--effective (face index memo)
-  "FACE's foreground and background, its own else through `:inherit' among
-INDEX's rows, as (FG . BG), nil where neither says.  MEMO holds each face
-once."
-  (or (gethash face memo)
-      (let* ((attributes (gethash face index))
-             (fg (romacs-theme-roles--hex (plist-get attributes :foreground)))
-             (bg (romacs-theme-roles--hex (plist-get attributes :background)))
-             (parents (plist-get attributes :inherit)))
-        (puthash face '(nil) memo)
-        (dolist (parent (if (listp parents) parents (list parents)))
-          (when parent
-            (let ((up (romacs-theme-roles--effective parent index memo)))
-              (setq fg (or fg (car up)) bg (or bg (cdr up))))))
-        (puthash face (cons fg bg) memo)
-        (cons fg bg))))
-
-(defun romacs-theme-roles--minimum (face fg dim-colours)
-  "The contrast FACE's foreground FG must reach."
-  (cond ((memq face romacs-theme-roles--labels) 5.5)
-        ((or (memq face romacs-theme-roles--dim) (member fg dim-colours)) 3.0)
-        (t 4.5)))
-
-(defun romacs-theme-roles--checked-p (face attributes)
-  "Whether FACE, with ATTRIBUTES of its own, is text a floor applies to."
-  (and (or (plist-get attributes :foreground) (plist-get attributes :background))
-       (not (plist-get attributes :inverse-video))
-       (not (memq face romacs-theme-roles--exempt))
-       (not (string-match-p romacs-theme-roles--carrier (symbol-name face)))))
+(defun romacs-theme-roles--carrier-policy (rows)
+  "Carrier exemption policy for ROWS from live `romacs-theme-roles--carrier',
+as (EXEMPT CASE-FOLD . PREFIXES): uses `romacs-theme-roles--carrier-prefixes'
+when unchanged, else matches `romacs-theme-roles--carrier' over ROWS."
+  (if (equal romacs-theme-roles--carrier romacs-theme-roles--carrier-default)
+      (cons romacs-theme-roles--exempt
+            (cons (and case-fold-search t) romacs-theme-roles--carrier-prefixes))
+    (let ((exempt romacs-theme-roles--exempt))
+      (when (stringp romacs-theme-roles--carrier)
+        (dolist (row rows)
+          (when (string-match-p romacs-theme-roles--carrier (symbol-name (car row)))
+            (push (car row) exempt))))
+      (cons exempt nil))))
 
 (defun romacs-theme-roles-floors (rows resolved)
   "The floor moves ROWS need on RESOLVED's canvas, as (FACE FG MOVED BG
@@ -259,27 +278,12 @@ MINIMUM).  Each face's foreground is read against the background it
 realises on: its own, through `:inherit', else the theme's.  A face with
 no foreground of its own or inherited is left: it tints text whose colour
 it does not choose (`region', `hl-line').  Pairs are computed once each."
-  (let ((index (make-hash-table :test 'eq)) (memo (make-hash-table :test 'eq))
-        (pairs (make-hash-table :test 'equal)) (moves nil)
-        (canvas (cdr (assq 'bg resolved)))
-        (dim-colours (mapcar (lambda (slot) (cdr (assq slot resolved))) romacs-theme-roles--dim-slots)))
-    (dolist (row rows)
-      (puthash (car row) (romacs-theme-roles--attributes (romacs-theme--second row)) index))
-    (dolist (row rows (nreverse moves))
-      (let ((face (car row)) (attributes (gethash (car row) index)))
-        (when (romacs-theme-roles--checked-p face attributes)
-          (let* ((colours (romacs-theme-roles--effective face index memo))
-                 (fg (car colours)) (bg (or (cdr colours) canvas)))
-            (when (and fg (not (equal fg bg)))
-              (let* ((minimum (romacs-theme-roles--minimum face fg dim-colours))
-                     (key (list fg bg minimum))
-                     (moved (or (gethash key pairs)
-                                (puthash key (if (>= (romacs-color-contrast fg bg) minimum)
-                                                 fg
-                                               (romacs-color-floor fg bg minimum))
-                                         pairs))))
-                (unless (equal moved fg)
-                  (push (list face fg moved bg minimum) moves))))))))))
+  (let ((dim-colours nil) (carrier (romacs-theme-roles--carrier-policy rows)))
+    (dolist (slot romacs-theme-roles--dim-slots)
+      (let ((c (cdr (assq slot resolved)))) (when c (push c dim-colours))))
+    (romacs-color--floor-faces rows (cdr (assq 'bg resolved)) dim-colours
+                               romacs-theme-roles--labels romacs-theme-roles--dim
+                               carrier)))
 
 ;;;; The value
 
@@ -290,17 +294,23 @@ merged; FACES come last, on any face, and VARIABLES win."
   (let* ((mode (romacs-theme--second (assq 'mode palette)))
          (resolved (romacs-theme-roles-resolve palette))
          (romacs-theme--reading resolved)
-         (bindings (seq-filter (lambda (entry) (memq (car entry) romacs-theme-roles--names)) resolved))
-         (settings (romacs-theme--table-settings bindings mode))
-         (ours (seq-filter (lambda (row) (romacs-theme--romacs-face-p (car row))) (romacs-theme-faces resolved)))
-         (baseline (romacs-theme--merge-rows (car settings) ours))
-         (floors (romacs-theme-roles-floors baseline resolved))
-         (delta (romacs-theme--delta floors faces mode resolved))
-         (own (mapcar (lambda (row) (list (car row) (eval (romacs-theme--second row) resolved))) variables)))
-    (list :palette resolved :roles bindings
-          :faces (romacs-theme--apply-delta baseline delta)
-          :delta delta :floors floors
-          :variables (append (seq-remove (lambda (row) (assq (car row) own)) (cdr settings)) own))))
+         (resolved-index (make-hash-table :test 'eq :size (length resolved)))
+         (bindings nil))
+    (dolist (entry resolved)
+      (puthash (car entry) (cdr entry) resolved-index)
+      (when (gethash (car entry) romacs-theme-roles--name-set) (push entry bindings)))
+    (setq bindings (nreverse bindings))
+    (let* ((settings (romacs-theme--table-settings bindings mode resolved-index))
+           (ours (romacs-theme--faces-from romacs-theme--romacs-face-table resolved-index))
+           (baseline (romacs-theme--merge-rows (car settings) ours))
+           (floors (romacs-theme-roles-floors baseline resolved))
+           (delta (romacs-theme--delta floors faces mode resolved))
+           (own (mapcar (lambda (row) (list (car row) (eval (romacs-theme--second row) resolved))) variables)))
+      (list :palette resolved :roles bindings
+            :faces (romacs-theme--apply-delta baseline delta)
+            :delta delta :floors floors
+            :variables (if own (append (seq-remove (lambda (row) (assq (car row) own)) (cdr settings)) own)
+                         (cdr settings))))))
 
 (defun romacs-theme-uncovered (theme)
   "The faces defined now that THEME's rows reach neither directly nor

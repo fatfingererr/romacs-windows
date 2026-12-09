@@ -42,8 +42,7 @@ For a single thema, toggle its current value even when marked.
 Retain marks if confirmation is declined or the operation fails."
   (interactive nil gnosis-dashboard-themata-mode)
   (let* ((owner (gnosis-dashboard--command-owner))
-         (ids (copy-sequence (or gnosis-dashboard--selected-ids
-                                 (list (tabulated-list-get-id)))))
+         (ids (gnosis-dashboard--target-ids))
          (suspend-value (if (= (length ids) 1)
                             (if (gnosis-suspended-p (car ids)) 0 1)
                           (if current-prefix-arg 0 1)))
@@ -64,8 +63,7 @@ Retain marks if confirmation is declined or the operation fails."
   "Delete marked themata or thema at point."
   (interactive nil gnosis-dashboard-themata-mode)
   (let ((owner (gnosis-dashboard--command-owner))
-        (ids (copy-sequence (or gnosis-dashboard--selected-ids
-                                (list (tabulated-list-get-id))))))
+        (ids (gnosis-dashboard--target-ids)))
     (when (y-or-n-p (format "Delete %d themata?" (length ids)))
       (gnosis-dashboard--command-owner owner)
       (gnosis-delete-themata ids)
@@ -175,10 +173,11 @@ With prefix arg, prompt for count.  Default 0 (never reviewed)."
   "An Org ID link, its description in group 1.")
 
 (defun gnosis-dashboard--text-cell (value)
-  "VALUE as one line of text, Org ID links shown by their description."
+  "VALUE as one line of text, Org ID links shown by their description.
+Newlines and tabs show as spaces."
   (let ((text (if (stringp value) value (format "%s" (or value "")))))
-    (when (string-search "\n" text)
-      (setq text (string-replace "\n" " " text)))
+    (when (string-match-p "[\n\t]" text)
+      (setq text (replace-regexp-in-string "[\n\t]" " " text t t)))
     (if (string-search "[[id:" text)
         (replace-regexp-in-string gnosis-dashboard--link-regexp "\\1" text)
       text)))
@@ -198,31 +197,33 @@ With prefix arg, prompt for count.  Default 0 (never reviewed)."
 
 (defun gnosis-dashboard--due-cell (suspended due-day reps today)
   "The Due cell of a thema: SUSPENDED, else new (no REPS), else DUE-DAY.
-Dates before TODAY are overdue; dates on TODAY are due now."
-  (cond ((eql suspended 1) "Suspended")
+Dates before TODAY are overdue, dates on TODAY due now, later ones
+scheduled."
+  (cond ((eql suspended 1) (propertize "Suspended" 'face 'gnosis-dashboard-suspended))
         ((eql reps 0) (propertize "New" 'face 'gnosis-dashboard-new))
         ((not (integerp due-day)) "")
         (t (let ((date (apply #'format "%04d-%02d-%02d" (gnosis--int-to-date due-day))))
              (cond ((< due-day today) (propertize date 'face 'gnosis-dashboard-overdue))
                    ((= due-day today) (propertize date 'face 'gnosis-dashboard-due))
-                   (t date))))))
+                   (t (propertize date 'face 'gnosis-dashboard-scheduled)))))))
 
 (defun gnosis-dashboard--format-entry (row &optional today)
   "Format database ROW as a table entry with single-line cells.
 ROW is (ID KEIMENON HYPOTHESIS ANSWER TAGS TYPE SUSPENDED DUE-DAY REPS);
-TODAY defaults to the logical day.  A suspended thema's row is dimmed."
+TODAY defaults to the logical day.  A suspended thema's row is dimmed,
+its Due cell set apart."
   (pcase-let* ((`(,id ,keimenon ,hypothesis ,answer ,tags ,type ,suspended ,due ,reps) row)
                (cells (list (gnosis-dashboard--text-cell keimenon)
                             (gnosis-dashboard--list-cell (ensure-list hypothesis))
                             (gnosis-dashboard--list-cell (ensure-list answer))
                             (gnosis-dashboard--list-cell (ensure-list tags))
-                            (gnosis-dashboard--type-cell type)
-                            (gnosis-dashboard--due-cell suspended due reps
-                                                        (or today (gnosis--today-int))))))
+                            (gnosis-dashboard--type-cell type))))
     (list id (vconcat (if (eql suspended 1)
                           (mapcar (lambda (cell) (propertize cell 'face 'gnosis-dashboard-dim))
                                   cells)
-                        cells)))))
+                        cells)
+                      (list (gnosis-dashboard--due-cell suspended due reps
+                                                        (or today (gnosis--today-int))))))))
 
 (defun gnosis-dashboard--output-themata (thema-ids)
   "Read current rows for THEMA-IDS in their requested order.
@@ -243,7 +244,8 @@ therefore visible without dashboard-specific invalidation hooks."
 
 (defun gnosis-dashboard--update-entries (ids)
   "Re-fetch and update tabulated-list entries for IDS.
-Settle pending rendering and re-sort when a sort key is active."
+Settle pending rendering, and print the table anew when a sort key or a
+filter is active, so the rows shown are those it sorts and keeps."
   (when buffer-file-name
     (user-error "Dashboard view now visits a file"))
   (gnosis-dashboard--finish-render)
@@ -263,7 +265,8 @@ Settle pending rendering and re-sort when a sort key is active."
                           replacement)
                       entry))
                   tabulated-list-entries))
-    (if tabulated-list-sort-key
+    ;; A sort may move the rows, a filter hide or show them.
+    (if (or tabulated-list-sort-key tabulated-list--filter)
         (gnosis-dashboard-table-print t)
       (dolist (entry new-entries)
         (gnosis-dashboard-table-replace (car entry) (cadr entry))))))
@@ -320,15 +323,23 @@ appended via timers so the UI stays responsive."
 
 (defun gnosis-dashboard--compute-column-format (width)
   "Compute the themata column format vector for window WIDTH.
-Distribute what padding, column gaps and the Due date leave
-proportionally, so all columns fit."
-  (let ((avail (- width 2 5 10)))
-    `[("Keimenon"   ,(max 10 (/ (* avail 34) 100)) t)
-      ("Hypothesis" ,(max 8  (/ (* avail 16) 100)) t)
-      ("Answer"     ,(max 8  (/ (* avail 18) 100)) t)
-      ("Tags"       ,(max 8  (/ (* avail 20) 100)) t)
-      ("Type"       ,(max 5  (/ (* avail 10) 100)) t)
-      ("Due"        10 t)]))
+Cap fixed-vocabulary metadata columns (`Hypothesis', `Type', `Tags') so
+they never waste space at wide widths, keep each column at a usable
+minimum (with 1 cell of right margin on `Due'), and split the remaining
+room between `Keimenon' and `Answer'."
+  (let* ((avail (- width 2 (* 5 2) 11))
+         (hyp (min 14 (max 10 (/ (* avail 15) 100))))
+         (type (min 7 (max 5 (/ (* avail 8) 100))))
+         (tags (min 22 (max 10 (/ (* avail 17) 100))))
+         (main (max 20 (- avail hyp type tags)))
+         (ans (max 10 (/ (* main 45) 100)))
+         (keim (- main ans)))
+    `[("Keimenon"   ,keim t :pad-right 2)
+      ("Hypothesis" ,hyp  t :pad-right 2 :face gnosis-dashboard-hypothesis)
+      ("Answer"     ,ans  t :pad-right 2 :face gnosis-dashboard-answer)
+      ("Tags"       ,tags t :pad-right 2 :face gnosis-dashboard-tags)
+      ("Type"       ,type t :pad-right 2 :face gnosis-dashboard-type)
+      ("Due"        11    t)]))
 
 (defun gnosis-dashboard--set-column-format ()
   "Set `tabulated-list-format' based on current window width."
@@ -433,9 +444,7 @@ When RESTORE-ID is non-nil, select that row once rendered."
   "Bulk link string in marked or all displayed themata."
   (interactive nil gnosis-dashboard-themata-mode)
   (let* ((owner (gnosis-dashboard--command-owner))
-         (ids (copy-sequence (or gnosis-dashboard--selected-ids
-                                 gnosis-dashboard-themata-current-ids)))
-         (_ (unless ids (user-error "No themata to link")))
+         (ids (gnosis-dashboard--target-ids t))
          (string (read-string "String to replace: "))
          (_ (gnosis-dashboard--command-owner owner))
          (nodes (gnosis-study-topic-candidates))
@@ -457,9 +466,7 @@ When RESTORE-ID is non-nil, select that row once rendered."
 Uses +tag/-tag syntax: +foo adds tag foo, -bar removes tag bar."
   (interactive nil gnosis-dashboard-themata-mode)
   (let* ((owner (gnosis-dashboard--command-owner))
-         (ids (copy-sequence (or gnosis-dashboard--selected-ids
-                                 (list (tabulated-list-get-id)))))
-         (_ (unless ids (user-error "No themata to modify")))
+         (ids (gnosis-dashboard--target-ids))
          (tags (gnosis-get-tags--unique))
          (candidates (cl-loop for tag in tags
                               nconc (list (concat "+" tag)

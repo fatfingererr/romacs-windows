@@ -11,6 +11,13 @@ use unicode_bidi::{BidiClass, bidi_class};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Direction { LeftToRight, RightToLeft }
 
+/// Whether C is in GNU's category `R` (`characters.el`): a strong
+/// right-to-left character, of class R, AL, RLE or RLO.
+#[must_use]
+pub fn strong_right_to_left(c: char) -> bool {
+    matches!(bidi_class(c), BidiClass::R | BidiClass::AL | BidiClass::RLE | BidiClass::RLO)
+}
+
 /// The regexps GNU matches with fast_looking_at.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Re {

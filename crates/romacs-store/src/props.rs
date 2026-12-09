@@ -255,6 +255,19 @@ impl<V: Value> PropSet<V> {
         Self { props: Some(Arc::from(props)), mask }
     }
 
+    /// A set of PROPS, in plist order, whose keys are distinct: one
+    /// allocation, nothing compared.
+    #[must_use]
+    pub fn from_distinct(props: impl IntoIterator<Item = Prop<V>>) -> Self {
+        let props: Arc<[Prop<V>]> = props.into_iter().collect();
+        debug_assert!(props.iter().enumerate().all(|(i, p)| props[..i].iter().all(|q| q.key != p.key)), "keys repeat");
+        if props.is_empty() {
+            return Self::default();
+        }
+        let mask = props.iter().fold(0u64, |m, p| m | key_bit(p.key));
+        Self { props: Some(props), mask }
+    }
+
     /// The 64-bit presence mask of keys in this set.
     #[must_use]
     #[inline]

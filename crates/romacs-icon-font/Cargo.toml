@@ -20,5 +20,6 @@ serde_json.workspace = true
 sha2.workspace = true
 
 [dev-dependencies]
-# The built font's tables, read back.
+# The built font's tables, read back, and its build-time SHA-256 verified.
 allsorts.workspace = true
+sha2.workspace = true

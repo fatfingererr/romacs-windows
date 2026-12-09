@@ -309,18 +309,14 @@ strip = "none"
 
 # Instrumented pass of a PGO build. Separate from release-pgo so the
 # counter-collecting binary (which is slow, and useless afterwards) never
-# occupies the directory the optimized one lands in.
+# occupies the directory the optimized one lands in. Fat LTO with
+# `-Cprofile-generate` crashed rustc on aarch64-pc-windows-msvc (`yoke`) and
+# SIGTERMed Linux x86_64 links; the instrumented binary is discarded after
+# training, so LTO buys it nothing and disabling it unblocks PGO builds.
 [profile.release-pgo-gen]
 inherits = "release"
-lto = true
-codegen-units = 1
-# NOT for release builds. The v0.0.18 attempt to ship this profile failed on two
-# of five targets: fat LTO together with `-Cprofile-generate` crashed rustc with
-# STATUS_ACCESS_VIOLATION compiling `yoke` for aarch64-pc-windows-msvc, and the
-# Linux x86_64 runner was SIGTERMed during the instrumented links. Releases
-# build `release` (see .github/workflows/release.yml). Anyone reviving this for
-# release should try `lto = false` here first -- the instrumented binary is
-# discarded after training, so LTO buys it nothing.
+lto = false
+codegen-units = 16
 
 # Test gate: release code generation (opt-level 3, no debug assertions) without
 # the link-time work that only shipped binaries need. Fat LTO with one codegen

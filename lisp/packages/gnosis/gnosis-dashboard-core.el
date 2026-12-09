@@ -46,6 +46,8 @@
 (declare-function gnosis-dashboard-output-nodes "gnosis-dashboard-nodes" (&optional node-ids))
 (declare-function gnosis-dashboard-nodes--data "gnosis-dashboard-nodes" (&optional node-ids))
 (declare-function gnosis-dashboard-output-weak "gnosis-dashboard-nodes" (&optional node-ids))
+(declare-function gnosis-dashboard--finish-render "gnosis-dashboard-themata"
+                  (&optional keep-generation))
 
 (defconst gnosis-dashboard--views
   '((themata gnosis-dashboard-themata-mode gnosis-dashboard-themata-current-ids
@@ -87,12 +89,57 @@ error even in themes where `warning' shares red with `error'."
   "Themata never reviewed: nothing due yet, so plain text, set apart."
   :group 'gnosis)
 
-(defface gnosis-dashboard-dim '((t :inherit shadow))
-  "Dashboard text in the background: suspended rows, zero counts, labels."
+(defface gnosis-dashboard-dim '((t :inherit romacs-ui-row-muted))
+  "Dashboard text in the background: suspended rows, zero counts, labels.
+Muted, yet clearly legible on the pane background."
   :group 'gnosis)
 
 (defface gnosis-dashboard-key '((t :inherit help-key-binding))
   "A key in the dashboard's hints."
+  :group 'gnosis)
+
+(defface gnosis-dashboard-mark
+  '((t :inherit romacs-ui-row-marked :extend t))
+  "A marked row: the theme's calm marked band (`romacs-ui-row-marked'),
+set apart from the row at point, which is drawn over it.  A background
+alone, so each column keeps its face."
+  :group 'gnosis)
+
+(defface gnosis-dashboard-mark-indicator '((t :inherit (romacs-ui-row-marked-indicator bold)))
+  "The glyph in a marked row's gutter (`gnosis-dashboard-mark-glyph')."
+  :group 'gnosis)
+
+(defcustom gnosis-dashboard-mark-glyph "•"
+  "The glyph in a marked row's gutter: a mark shows by it, not by colour
+alone, even under the row at point.  Anchored inside the left padding so
+column 0 stays pixel-aligned with unmarked rows and the header."
+  :type 'string
+  :group 'gnosis)
+
+(defface gnosis-dashboard-hypothesis '((t :inherit romacs-ui-row-muted))
+  "The Hypothesis column of themata: secondary to the Keimenon."
+  :group 'gnosis)
+
+(defface gnosis-dashboard-answer '((t :inherit romacs-ui-hue-3))
+  "The Answer column of themata: a calm green, secondary to the Keimenon,
+at one legible contrast on every theme (`romacs-ui-hue-faces')."
+  :group 'gnosis)
+
+(defface gnosis-dashboard-tags '((t :inherit romacs-ui-row-muted))
+  "Tag names in the Tags column of themata: metadata, muted, so they never
+outshine the Keimenon."
+  :group 'gnosis)
+
+(defface gnosis-dashboard-type '((t :inherit romacs-ui-row-muted))
+  "The Type column of themata."
+  :group 'gnosis)
+
+(defface gnosis-dashboard-scheduled '((t :inherit romacs-ui-row-muted))
+  "A thema's due date still to come: nothing to do yet."
+  :group 'gnosis)
+
+(defface gnosis-dashboard-suspended '((t :inherit (gnosis-dashboard-dim italic)))
+  "The Due cell of a suspended thema."
   :group 'gnosis)
 
 (defvar gnosis-dashboard-timer-delay 0.01)
@@ -268,8 +315,7 @@ without opening a replacement database or changing the view."
   "<remap> <tabulated-list-col-sort>" #'gnosis-dashboard--col-sort
   "<remap> <tabulated-list-widen-current-column>" #'gnosis-dashboard--widen-column
   "<remap> <tabulated-list-narrow-current-column>" #'gnosis-dashboard--narrow-column
-  "<remap> <tabulated-list-next-column>" #'gnosis-dashboard-table-next-column
-  "<remap> <tabulated-list-previous-column>" #'gnosis-dashboard-table-previous-column)
+  "<remap> <tabulated-list-filter>" #'gnosis-dashboard--filter)
 
 (keymap-popup-define gnosis-dashboard-common-map
   :parent gnosis-dashboard-table-map
@@ -329,29 +375,33 @@ keep the ordinary ungrouped table.  A row-printer check would be too late."
   "Sort by native COLUMN, after checking the collection lifetime."
   (interactive "P")
   (gnosis-dashboard--check-rendering)
-  (gnosis-dashboard-table-sort column))
+  (tabulated-list-sort column))
 
 (defun gnosis-dashboard--col-sort (event)
   "Sort the native header at EVENT in its owned window."
   (interactive "e")
-  (let* ((pos (event-start event))
-         (object (posn-object pos)))
-    (with-current-buffer (window-buffer (posn-window pos))
-      (gnosis-dashboard--check-rendering)
-      (gnosis-dashboard-table-sort-by
-       (get-text-property (if object (cdr object) (posn-point pos))
-                          'tabulated-list-column-name (car object))))))
+  (with-current-buffer (window-buffer (posn-window (event-start event)))
+    (gnosis-dashboard--check-rendering))
+  (tabulated-list-col-sort event))
 
 (defun gnosis-dashboard--widen-column (count)
   "Widen the native column by COUNT after checking the view."
   (interactive "p")
   (gnosis-dashboard--check-rendering)
-  (gnosis-dashboard-table-resize-column count))
+  (tabulated-list-widen-current-column count))
 
 (defun gnosis-dashboard--narrow-column (count)
   "Narrow the native column by COUNT after checking the view."
   (interactive "p")
   (gnosis-dashboard--widen-column (- count)))
+
+(defun gnosis-dashboard--filter ()
+  "Filter the rows as `tabulated-list-filter' does, once all are drawn.
+Rows still streaming in are drawn first, so the filter sees them all."
+  (interactive)
+  (gnosis-dashboard--check-rendering)
+  (gnosis-dashboard--finish-render t)
+  (call-interactively #'tabulated-list-filter))
 
 (defun gnosis-dashboard--retire-file-view ()
   "Retire collection authority after a visited filename change.
@@ -393,7 +443,6 @@ once the fresh query succeeds, so canceled callbacks cannot append stale data."
                     gnosis-dashboard--history))
   (add-hook 'change-major-mode-hook #'gnosis-dashboard--cancel-load nil t)
   (add-hook 'kill-buffer-hook #'gnosis-dashboard--cancel-load nil t)
-  (gnosis-dashboard-table-setup)
   ;; File association keeps the major mode but retires its former work.
   (gnosis-dashboard--protect-rendering 'dashboard)
   (add-hook 'tabulated-list-revert-hook
@@ -410,11 +459,34 @@ once the fresh query succeeds, so canceled callbacks cannot append stale data."
 	gnosis-dashboard--selected-ids nil)
   (display-line-numbers-mode 0))
 
+(defun gnosis-dashboard--row-end ()
+  "Where the row at point ends, its newline included."
+  (min (point-max) (1+ (line-end-position))))
+
+(defun gnosis-dashboard--mark-band (beg end)
+  "Put the marked band over BEG..END, under the row at point's highlight."
+  (let ((overlay (make-overlay beg end)))
+    (overlay-put overlay 'face 'gnosis-dashboard-mark)
+    (overlay-put overlay 'priority -60)
+    (overlay-put overlay 'romacs-list-marked t)
+    (overlay-put overlay 'gnosis-mark t)))
+
+(defun gnosis-dashboard--mark-indicator (bol)
+  "Show `gnosis-dashboard-mark-glyph' over the padding's first column of
+the row at BOL, replacing one space so column 0 stays pixel-aligned with
+unmarked rows and the header."
+  (when (and (> tabulated-list-padding 0) (eq (char-after bol) ?\s))
+    (let ((overlay (make-overlay bol (1+ bol))))
+      (overlay-put overlay 'display (propertize gnosis-dashboard-mark-glyph
+                                                'face 'gnosis-dashboard-mark-indicator))
+      (overlay-put overlay 'gnosis-mark t))))
+
 (defun gnosis-dashboard--mark-row ()
   "Highlight the row at point without changing selection."
-  (let ((overlay (make-overlay (line-beginning-position) (line-end-position))))
-    (overlay-put overlay 'face 'highlight)
-    (overlay-put overlay 'gnosis-mark t)))
+  (gnosis-dashboard--mark-band (line-beginning-position) (gnosis-dashboard--row-end))
+  (gnosis-dashboard--mark-indicator (line-beginning-position))
+  (when (fboundp 'romacs-list--sync-cursor-face)
+    (romacs-list--sync-cursor-face)))
 
 (defun gnosis-dashboard--project-marks (beg end)
   "Project selected IDs onto newly rendered rows between BEG and END."
@@ -429,6 +501,22 @@ once the fresh query succeeds, so canceled callbacks cannot append stale data."
             (gnosis-dashboard--mark-row))
           (forward-line 1))))))
 
+(defun gnosis-dashboard--shown-ids ()
+  "The IDs of the rows drawn in the buffer, in order: those its filter
+shows (`tabulated-list-filter'), never one still streaming in
+\(`gnosis-dashboard--pending-entries'), which the user has not seen."
+  (mapcar (lambda (row) (plist-get row :id)) (romacs-list-shown-rows)))
+
+(defun gnosis-dashboard--target-ids (&optional all)
+  "The IDs a command acts on: the marked rows shown, else, with ALL, every
+row drawn (`gnosis-dashboard--shown-ids'), else the row at point.  A
+marked row a filter hides is never acted on: with marks, but none
+shown, refuse."
+  (or (if gnosis-dashboard--selected-ids
+          (gnosis-dashboard--keep gnosis-dashboard--selected-ids (gnosis-dashboard--shown-ids))
+        (if all (gnosis-dashboard--shown-ids) (ensure-list (tabulated-list-get-id))))
+      (user-error "No visible themata selected")))
+
 (defun gnosis-dashboard-mark-toggle ()
   "Toggle mark on the current item in the tabulated-list."
   (interactive)
@@ -438,7 +526,7 @@ once the fresh query succeeds, so canceled callbacks cannot append stale data."
 	(id (tabulated-list-get-id)))
     (if entry
         (let ((beg (line-beginning-position))
-              (end (line-end-position)))
+              (end (gnosis-dashboard--row-end)))
           (if (member id gnosis-dashboard--selected-ids)
               (progn
                 (remove-overlays beg end 'gnosis-mark t)
@@ -466,26 +554,28 @@ once the fresh query succeeds, so canceled callbacks cannot append stale data."
       (progn
         (setq gnosis-dashboard--selected-ids
               (remove id gnosis-dashboard--selected-ids))
-        (remove-overlays (line-beginning-position) (line-end-position)
+        (remove-overlays (line-beginning-position) (gnosis-dashboard--row-end)
                          'gnosis-mark t)
         (forward-line 1))
     (message "No entry at point")))
 
 (defun gnosis-dashboard-mark-all ()
-  "Mark all items in the tabulated-list buffer and collect their IDs."
+  "Mark every row shown and collect their IDs."
   (interactive)
   (gnosis-dashboard--check-rendering)
   (when (derived-mode-p 'tabulated-list-mode)
     (let ((inhibit-read-only t))
       ;; Clear existing marks
       (remove-overlays (point-min) (point-max) 'gnosis-mark t)
-      ;; Apply overlay to the entire buffer at once
-      (let ((ov (make-overlay (point-min) (point-max))))
-        (overlay-put ov 'face 'highlight)
-        (overlay-put ov 'gnosis-mark t))
-      ;; Set selected IDs from all entries
-      (setq gnosis-dashboard--selected-ids
-            (mapcar #'car tabulated-list-entries))
+      ;; One band over the whole buffer, a glyph in each row's gutter.
+      (gnosis-dashboard--mark-band (point-min) (point-max))
+      ;; Select the rows shown, not those a filter hides.
+      (setq gnosis-dashboard--selected-ids (gnosis-dashboard--shown-ids))
+      (save-excursion
+        (goto-char (point-min))
+        (while (not (eobp))
+          (when (tabulated-list-get-id) (gnosis-dashboard--mark-indicator (point)))
+          (forward-line 1)))
       (message "Marked %d items" (length gnosis-dashboard--selected-ids)))))
 
 

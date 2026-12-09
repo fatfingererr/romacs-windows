@@ -31,9 +31,8 @@ pub(crate) struct TimerIndex {
     order: BTreeMap<(i128, i64), Value>,
     /// Each cell's key in `order`, and the cell before it (nil for the head).
     cells: HashMap<u64, ((i128, i64), Value)>,
-    /// Each timer's cell.
+    /// Each timer's cell: also the exact set of watched (timer, cell) pairs.
     timers: HashMap<u64, Value>,
-    watched: Vec<Value>,
 }
 
 /// What the index of `timer-idle-list` when IDLE, else `timer-list`, watches as.
@@ -59,14 +58,31 @@ impl Vm {
         self.list_indexes.timers[slot] = index;
         self.list_indexes.timers[slot].as_mut()
     }
+    fn unwatch_timer_value(&mut self, v: Value, kind: Kind) {
+        match self.watched_entry(v) {
+            Some((true, i)) => self.conses.watch.unwatch(i, kind as usize),
+            Some((false, i)) => self.objects.watch.unwatch(i, kind as usize),
+            None => {}
+        }
+    }
+    fn unwatch_timer_index(&mut self, stale: Option<TimerIndex>, kind: Kind) {
+        if let Some(index) = stale {
+            for (timer, cell) in index.timers {
+                self.unwatch_timer_value(Value(timer), kind);
+                self.unwatch_timer_value(cell, kind);
+            }
+        }
+    }
     fn index_timers(&mut self, kind: Kind, list: Value, stale: Option<TimerIndex>) -> Option<TimerIndex> {
-        let mut watched = stale.map(|index| index.watched).unwrap_or_default();
-        self.unwatch_values(&mut watched, kind);
-        let mut index = TimerIndex { head: list, stamp: Stamp::default(), order: BTreeMap::new(), cells: HashMap::new(), timers: HashMap::new(), watched };
+        self.unwatch_timer_index(stale, kind);
+        let mut index = TimerIndex { head: list, stamp: Stamp::default(), order: BTreeMap::new(), cells: HashMap::new(), timers: HashMap::new() };
         let (mut tail, mut previous, mut latest) = (list, Value::NIL, i128::MIN);
         for place in 0..=i64::try_from(self.list_limit()).ok()? {
             if tail == Value::NIL {
-                for &v in &index.watched { self.watch_value(v, kind); }
+                for (&timer, &cell) in &index.timers {
+                    self.watch_value(cell, kind);
+                    self.watch_value(Value(timer), kind);
+                }
                 index.stamp = self.list_stamp(kind);
                 return Some(index);
             }
@@ -77,7 +93,6 @@ impl Vm {
             }
             index.order.insert((time, place), tail);
             index.cells.insert(tail.0, ((time, place), previous));
-            index.watched.extend([tail, timer]);
             (previous, latest, tail) = (tail, time, rest);
         }
         None
@@ -93,17 +108,23 @@ impl Vm {
     /// TIMER went into CELL, after PREVIOUS and before NEXT, at `timer_place`:
     /// HEAD is the list now.
     pub(crate) fn timer_inserted(&mut self, idle: bool, timer: Value, [cell, previous, next, head]: [Value; 4]) {
+        let (slot, kind) = (usize::from(idle), kind(idle));
         let Some(time) = self.timer_time(timer) else { return };
-        self.watch_value(cell, kind(idle));
-        self.watch_value(timer, kind(idle));
-        let stamp = self.list_stamp(kind(idle));
-        let Some(index) = self.list_indexes.timers[usize::from(idle)].as_mut() else { return };
+        let Some(index) = self.list_indexes.timers[slot].as_ref() else { return };
+        if self.watched_entry(cell).is_none() || index.timers.contains_key(&timer.0) || index.cells.contains_key(&cell.0) {
+            let stale = self.list_indexes.timers[slot].take();
+            self.unwatch_timer_index(stale, kind);
+            return;
+        }
+        self.watch_value(cell, kind);
+        self.watch_value(timer, kind);
+        let stamp = self.list_stamp(kind);
+        let Some(index) = self.list_indexes.timers[slot].as_mut() else { return };
         let place = index.order.range((time, i64::MIN)..=(time, i64::MAX)).next().map_or(0, |(&(_, place), _)| place - 1);
         index.order.insert((time, place), cell);
         index.cells.insert(cell.0, ((time, place), previous));
         if let Some(after) = index.cells.get_mut(&next.0) { after.1 = cell; }
         index.timers.insert(timer.0, cell);
-        index.watched.extend([cell, timer]);
         (index.head, index.stamp) = (head, stamp);
     }
     /// TIMER's cell in LIST and the cell before it (nil when the head),
@@ -116,14 +137,20 @@ impl Vm {
     /// TIMER's CELL, before NEXT, left the list at `timer_cell`: HEAD is
     /// the list now.
     pub(crate) fn timer_removed(&mut self, idle: bool, timer: Value, [cell, next, head]: [Value; 3]) {
-        self.unwatch_values(&mut vec![cell, timer], kind(idle));
-        let stamp = self.list_stamp(kind(idle));
-        let Some(index) = self.list_indexes.timers[usize::from(idle)].as_mut() else { return };
-        let Some((key, previous)) = index.cells.remove(&cell.0) else { return };
-        index.order.remove(&key);
-        index.timers.remove(&timer.0);
-        if let Some(after) = index.cells.get_mut(&next.0) { after.1 = previous; }
-        (index.head, index.stamp) = (head, stamp);
+        let (slot, kind) = (usize::from(idle), kind(idle));
+        let removed = self.list_indexes.timers[slot].as_mut().and_then(|index| {
+            let (key, previous) = index.cells.remove(&cell.0)?;
+            index.order.remove(&key);
+            index.timers.remove(&timer.0);
+            if let Some(after) = index.cells.get_mut(&next.0) { after.1 = previous; }
+            index.head = head;
+            Some(())
+        });
+        if removed.is_none() { return; }
+        self.unwatch_timer_value(cell, kind);
+        self.unwatch_timer_value(timer, kind);
+        let stamp = self.list_stamp(kind);
+        if let Some(index) = self.list_indexes.timers[slot].as_mut() { index.stamp = stamp; }
     }
     /// Whether the indexes of `timer-list` and `timer-idle-list` are
     /// current, for `timer_flags_kept`.
@@ -142,5 +169,72 @@ impl Vm {
                 index.stamp = stamp;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Kind;
+    use crate::Vm;
+
+    /// Repeated insert/delete cycles of repeating timers keep the timer index
+    /// strictly bounded to live timers and leave removed cells/timers unwatched.
+    #[test]
+    fn repeated_insert_and_remove_keeps_watched_entries_bounded() {
+        let mut vm = Vm::new();
+        vm.install_lisp_prelude().unwrap();
+        vm.eval_source(
+            "(let ((mk (lambda (sec) (vector nil 0 sec 0 nil 'ignore nil nil 0 nil)))
+                   (list nil) (steady nil) (removed-cells nil) (removed-timers nil))
+               (dotimes (i 5)
+                 (let ((tm (funcall mk (+ 1000 i))))
+                   (push tm steady)
+                   (setq list (romacs--timer-insert tm list nil nil))))
+               (dotimes (i 200)
+                 (let* ((tm (funcall mk (+ 10 i)))
+                        (next (romacs--timer-insert tm list nil nil))
+                        (cell (romacs--timer-cell tm next nil)))
+                   (setq list (romacs--timer-delete tm next nil))
+                   (push cell removed-cells)
+                   (push tm removed-timers)))
+               (setq test-timer-list list test-steady steady
+                     test-removed-cells removed-cells test-removed-timers removed-timers))",
+        )
+        .unwrap();
+        let index = vm.list_indexes.timers[0].as_ref().expect("timer index should exist");
+        assert_eq!(index.timers.len(), 5);
+        assert_eq!(index.cells.len(), 5);
+        assert_eq!(index.order.len(), 5);
+        let stamp_before = vm.list_stamp(Kind::Timers);
+        assert_eq!(index.stamp, stamp_before);
+        // Mutating removed timers and removed cells must not disturb the watched stamp.
+        vm.eval_source(
+            "(progn
+               (dolist (c test-removed-cells) (setcar c nil))
+               (dolist (tm test-removed-timers) (aset tm 2 9999)))",
+        )
+        .unwrap();
+        assert_eq!(vm.list_stamp(Kind::Timers), stamp_before);
+        // Mutating a live timer's fire time must still invalidate the index.
+        vm.eval_source("(aset (car test-steady) 2 5000)").unwrap();
+        assert_ne!(vm.list_stamp(Kind::Timers), stamp_before);
+    }
+
+    /// Inserting a duplicate timer directly invalidates and unwatches the index cleanly.
+    #[test]
+    fn duplicate_insert_invalidates_and_unwatches_cleanly() {
+        let mut vm = Vm::new();
+        vm.install_lisp_prelude().unwrap();
+        vm.eval_source(
+            "(let* ((tm (vector nil 0 42 0 nil 'ignore nil nil 0 nil))
+                    (list (romacs--timer-insert tm nil nil nil)))
+               (setq test-dup-timer tm
+                     test-dup-list (romacs--timer-insert tm list nil nil)))",
+        )
+        .unwrap();
+        assert!(vm.list_indexes.timers[0].is_none());
+        let stamp_before = vm.list_stamp(Kind::Timers);
+        vm.eval_source("(aset test-dup-timer 2 99)").unwrap();
+        assert_eq!(vm.list_stamp(Kind::Timers), stamp_before);
     }
 }

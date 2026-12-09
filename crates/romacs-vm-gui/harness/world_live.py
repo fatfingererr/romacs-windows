@@ -104,14 +104,25 @@ def check_locale(launch, home, output):
 # on the backtrace), and `transient-mark-mode', which the editing Lisp the
 # world now holds sets, a delayed variable startup sets again.  It carries a `delete-selection' property, as
 # `self-insert-command' does, with no region active.
-DISPATCH_INIT = """(defun world-live-dispatch ()
+DISPATCH_INIT = """(defvar world-live-delayed-set nil)
+(defcustom world-live-delayed-option 'late-ok
+  "Late option verifying `custom-initialize-delay' runs after GUI startup."
+  :type 'symbol
+  :initialize #'custom-initialize-delay
+  :set (lambda (sym val)
+         (setq world-live-delayed-set t)
+         (set-default sym val)))
+(defun world-live-dispatch ()
   (interactive)
   (let ((frames nil))
     (mapbacktrace (lambda (_evald function _args _flags) (push function frames)))
     (with-temp-file PART
       (prin1 (list (romacs--written-p 'romacs-delete-selection-before-command)
                    (and (memq 'romacs--command-execute frames) t)
-                   transient-mark-mode)
+                   transient-mark-mode
+                   custom-delayed-init-variables
+                   (and (boundp 'world-live-delayed-option) world-live-delayed-option)
+                   world-live-delayed-set)
              (current-buffer)))
     (rename-file PART PATH t)))
 (put 'world-live-dispatch 'delete-selection t)
@@ -290,8 +301,8 @@ def main():
                 check('a restored launch takes its own locale, as a source boot and pinned GNU do there',
                       all(r['ok'] for r in locale), locale)
                 dispatch = check_dispatch(launch, home, output)
-                check('a restored launch\'s editing Lisp is the world\'s own and its keys dispatch natively; a source boot\'s, in Lisp',
-                      dispatch == {'restored': '(nil nil t)', 'source': '(t t t)'}, dispatch)
+                check('a restored launch\'s editing Lisp is the world\'s own and its keys dispatch natively; a source boot\'s, in Lisp; late custom-initialize-delay options initialize',
+                      dispatch == {'restored': '(nil nil t t late-ok t)', 'source': '(t t t t late-ok t)'}, dispatch)
         report['status'] = 'PASS' if not report['failures'] else 'FAIL'
     except Exception as error:  # noqa: BLE001 - the report carries it
         report['error'] = repr(error)

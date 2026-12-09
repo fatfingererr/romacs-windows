@@ -52,7 +52,7 @@
             (should (= 18 (cadr (aref tabulated-list-format 0)))))
           (should (= 1 (tabulated-list-get-id)))
           (execute-kbd-macro (kbd "M-<right>"))
-          (should (equal "Text" (gnosis-dashboard-table-column-at-point)))
+          (should (equal "Text" (get-text-property (point) 'tabulated-list-column-name)))
           (redisplay t)
           (should (= 5 (window-hscroll))))))))
 

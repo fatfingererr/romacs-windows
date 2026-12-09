@@ -239,6 +239,27 @@ this end runs no `kill-emacs-hook'."
   (let ((start (point)))
     (insert text "\n")
     (put-text-property start (point) 'face face)))
+(defvar romacs-gui--before-loadup nil)
+(defun romacs-gui--bind-journey-keys (specs after-loadup)
+  "Bind each (KEY GNU ROMACS) in SPECS in the global map.
+When AFTER-LOADUP is non-nil, bind GNU if loadup redefined it compared to
+`romacs-gui--before-loadup', else ROMACS.  Return a string of \"1\"/\"0\"
+flags recording which entries took GNU's command."
+  (let ((map (current-global-map)) (bits ""))
+    (while specs
+      (let* ((spec (car specs))
+             (key (car spec))
+             (gnu (car (cdr spec)))
+             (romacs (car (cdr (cdr spec))))
+             (defined (and after-loadup
+                           (fboundp gnu)
+                           (not (eq (symbol-function gnu)
+                                    (cdr (assq gnu romacs-gui--before-loadup)))))))
+        (define-key map key (if defined gnu romacs))
+        (when after-loadup
+          (setq bits (concat bits (if defined "1" "0")))))
+      (setq specs (cdr specs)))
+    bits))
 (defvar romacs-gui-visit-errors nil)
 (defun romacs-gui-visit-file (file name)
   "Report failed native lookup/adoption without aborting the session."

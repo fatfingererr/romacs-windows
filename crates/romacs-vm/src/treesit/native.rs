@@ -527,6 +527,11 @@ impl Node {
 /// owner keeps alive.
 #[derive(Clone)]
 pub(crate) struct Cursor(tree_sitter::TreeCursor<'static>);
+
+thread_local! {
+    static SCRATCH_CURSOR: std::cell::RefCell<Option<Cursor>> = const { std::cell::RefCell::new(None) };
+}
+
 impl Cursor {
     pub(crate) fn new(node: Node) -> Self {
         Self(node.ts().walk())
@@ -549,5 +554,145 @@ impl Cursor {
     /// ts_tree_cursor_goto_first_child_for_byte: the child's index or -1.
     pub(crate) fn first_child_for_byte(&mut self, byte: u32) -> i64 {
         self.0.goto_first_child_for_byte(byte as usize).map_or(-1, |index| index as i64)
+    }
+}
+
+/// Run F on a thread-local scratch cursor reset to NODE, avoiding
+/// per-call `ts_tree_cursor_new` / `ts_tree_cursor_delete` allocations.
+pub(crate) fn with_scratch_cursor<R>(node: Node, f: impl FnOnce(&mut Cursor) -> R) -> R {
+    SCRATCH_CURSOR.with(|slot| {
+        if let Ok(mut guard) = slot.try_borrow_mut() {
+            let cursor = match guard.as_mut() {
+                Some(cursor) => {
+                    cursor.0.reset(node.ts());
+                    cursor
+                }
+                None => guard.insert(Cursor::new(node)),
+            };
+            f(cursor)
+        } else {
+            let mut cursor = Cursor::new(node);
+            f(&mut cursor)
+        }
+    })
+}
+
+/// treesit_cursor_helper_1: move CURSOR down to TARGET within LIMIT levels.
+pub(crate) fn goto_node(cursor: &mut Cursor, target: Node, start: u32, end: u32, limit: i64) -> bool {
+    if limit <= 0 { return false; }
+    let mut node = cursor.node();
+    if node.same(target) { return true; }
+    if !((start != end && cursor.first_child_for_byte(start) != -1) || cursor.first_child()) {
+        return false;
+    }
+    node = cursor.node();
+    while node.start() <= end {
+        if node.end() >= end && goto_node(cursor, target, start, end, limit - 1) {
+            return true;
+        }
+        if !cursor.next_sibling() { break; }
+        node = cursor.node();
+    }
+    cursor.parent();
+    false
+}
+
+/// treesit_cursor_helper: a cursor on NODE made from TREE's root.
+pub(crate) fn cursor_on(tree: &Generation, node: Node, limit: i64) -> Option<Cursor> {
+    let mut cursor = Cursor::new(tree.root());
+    goto_node(&mut cursor, node, node.start(), node.end(), limit).then_some(cursor)
+}
+
+/// treesit_traverse_sibling_helper.
+pub(crate) fn step_sibling(cursor: &mut Cursor, forward: bool, named: bool) -> bool {
+    loop {
+        let moved = if forward { cursor.next_sibling() } else { cursor.previous_sibling() };
+        if !moved { return false; }
+        if !named || cursor.node().is_named() { return true; }
+    }
+}
+
+/// treesit_traverse_child_helper.
+pub(crate) fn step_child(cursor: &mut Cursor, forward: bool, named: bool) -> bool {
+    if !cursor.first_child() { return false; }
+    if !forward { while cursor.next_sibling() {} }
+    if !named || cursor.node().is_named() || step_sibling(cursor, forward, true) { return true; }
+    cursor.parent();
+    false
+}
+
+/// What `treesit-subtree-stat` tells of a subtree.
+pub(crate) struct Stat { pub depth: i64, pub width: i64, pub count: i64 }
+
+/// NODE's subtree's greatest depth and width and its node count, stopping
+/// early once LIMIT `(depth, width)` is exceeded.
+pub(crate) fn subtree_stat(node: Node, limit: Option<(i64, i64)>) -> Stat {
+    with_scratch_cursor(node, |cursor| {
+        let mut stat = Stat { depth: 1, width: 0, count: 0 };
+        let mut depth = 0i64;
+        let over = |stat: &Stat| limit.is_some_and(|(d, w)| stat.depth > d || stat.width > w);
+        loop {
+            stat.count += 1;
+            while cursor.first_child() {
+                depth += 1;
+                stat.count += 1;
+                let mut width = 1;
+                while cursor.next_sibling() { width += 1; }
+                stat.width = stat.width.max(width);
+                stat.depth = stat.depth.max(depth);
+                if over(&stat) { return stat; }
+                cursor.parent();
+                cursor.first_child();
+            }
+            stat.depth = stat.depth.max(depth);
+            while !cursor.next_sibling() {
+                if cursor.parent() { depth -= 1; } else { return stat; }
+            }
+        }
+    })
+}
+
+/// Fast case-sensitive match for plain or whole-string-anchored ASCII Emacs
+/// regexps against a tree-sitter node type name; None falls back to regex.
+pub(crate) fn literal_type_match(pat: &[u8], kind: &[u8]) -> Option<bool> {
+    let is_plain = |bytes: &[u8]| {
+        bytes.iter().all(|&b| b.is_ascii() && !matches!(b, b'.' | b'*' | b'+' | b'?' | b'[' | b'^' | b'$' | b'\\'))
+    };
+    if pat.is_empty() {
+        return Some(true);
+    }
+    if is_plain(pat) {
+        return Some(kind.len() >= pat.len() && (kind == pat || kind.windows(pat.len()).any(|w| w == pat)));
+    }
+    if let Some(inner) = pat.strip_prefix(b"\\`").and_then(|s| s.strip_suffix(b"\\'"))
+        && is_plain(inner)
+    {
+        return Some(kind == inner);
+    }
+    if let Some(inner) = pat.strip_prefix(b"^").and_then(|s| s.strip_suffix(b"$"))
+        && is_plain(inner)
+        && !kind.contains(&b'\n')
+    {
+        return Some(kind == inner);
+    }
+    None
+}
+
+#[cfg(test)]
+mod literal_match_tests {
+    use super::literal_type_match;
+
+    #[test]
+    fn literal_and_anchored_node_types() {
+        assert_eq!(literal_type_match(b"", b"comment"), Some(true));
+        assert_eq!(literal_type_match(b"comment", b"comment"), Some(true));
+        assert_eq!(literal_type_match(b"comment", b"line_comment"), Some(true));
+        assert_eq!(literal_type_match(b"comment", b"preproc_include"), Some(false));
+        assert_eq!(literal_type_match(b"\\`comment\\'", b"comment"), Some(true));
+        assert_eq!(literal_type_match(b"\\`comment\\'", b"line_comment"), Some(false));
+        assert_eq!(literal_type_match(b"^comment$", b"comment"), Some(true));
+        assert_eq!(literal_type_match(b"^comment$", b"line_comment"), Some(false));
+        assert_eq!(literal_type_match(b"\\`comment\\|string\\'", b"comment"), None);
+        assert_eq!(literal_type_match(b"comment.*", b"comment"), None);
     }
 }

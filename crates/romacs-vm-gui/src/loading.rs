@@ -20,8 +20,7 @@ use romacs_display_runtime::paint_host::PaintSender;
 use romacs_layout_input::{Face, FaceHandle, FaceRun, FrameSnapshot, PlacedWindowSnapshot, TextSlice, WindowSnapshot};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 /// What a first launch says while it builds its world.
@@ -236,10 +235,37 @@ pub fn profile_path() -> Option<PathBuf> {
         .map(|state| state.join("romacs/launch-profile.json"))
 }
 
+/// Interruptible stop signal shared between [`Loading`] and the painter thread,
+/// so [`Loading::finish`] wakes the painter immediately instead of blocking up
+/// to [`STILL_PERIOD`] in `thread::sleep`.
+#[derive(Clone, Default)]
+struct Stop(Arc<(Mutex<bool>, Condvar)>);
+
+impl Stop {
+    fn is_stopped(&self) -> bool {
+        *self.0.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn signal(&self) {
+        *self.0.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+        self.0.1.notify_all();
+    }
+
+    fn wait_timeout(&self, duration: Duration) -> bool {
+        let guard = self.0.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *guard || duration.is_zero() {
+            return *guard;
+        }
+        let (guard, _) = self.0.1.wait_timeout_while(guard, duration, |stopped| !*stopped)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *guard
+    }
+}
+
 /// The screen: [`Loading::finish`] hands its window to the session;
 /// dropped unfinished (startup failed first) it stops, and keeps no pace.
 pub struct Loading {
-    stop: Arc<AtomicBool>,
+    stop: Stop,
     thread: Option<std::thread::JoinHandle<u64>>,
     profile: Option<PathBuf>,
 }
@@ -249,7 +275,7 @@ impl Loading {
     /// at, after every one this screen may have submitted.  This launch's
     /// events become the next one's pace.
     pub fn finish(mut self) -> u64 {
-        self.stop.store(true, Ordering::Relaxed);
+        self.stop.signal();
         let presentation = self.thread.take().map_or(1, |thread| thread.join().expect("loading painter panicked"));
         if let Some(report) = report().take() && let Some(path) = self.profile.take() {
             let mut events = report.seen;
@@ -269,7 +295,7 @@ impl Drop for Loading {
     /// Unfinished: the painter stops and lets the window go, and what was
     /// reported is dropped.  After `finish`, nothing is left to do.
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.stop.signal();
         if let Some(thread) = self.thread.take() { let _ = thread.join(); }
         report().take();
     }
@@ -404,12 +430,20 @@ fn snapshot(face: &Face, (width, height): (u32, u32), cell: (u32, u32), shown: &
     }
 }
 
-/// The screen's face: the bare VM's default face in FAMILY at SIZE pixels,
-/// the font the session's default face will have, so the logo's braille
-/// and the words are that font's own and no character waits for a
-/// platform fallback.
-fn screen_face(family: String, size: f32) -> Result<Face, String> {
-    Ok(Face { family, pixel_size: size, ..romacs_vm::Vm::new().display_default_face()? })
+/// The screen's face: the bare VM's default face in FAMILY at SIZE pixels
+/// (white on black, normal weight/slant/width, no decorations), constructed
+/// directly without building a throwaway `Vm` before the world is adopted.
+fn screen_face(family: String, size: f32) -> Face {
+    Face {
+        foreground: [0xff, 0xff, 0xff],
+        background: [0x00, 0x00, 0x00],
+        family,
+        pixel_size: size,
+        weight: 400,
+        italic: false,
+        width: 5,
+        decor: romacs_layout_input::Decor::default(),
+    }
 }
 
 /// Show the screen as presentation 1, before any VM can, laid out by an
@@ -419,10 +453,10 @@ fn screen_face(family: String, size: f32) -> Result<Face, String> {
 /// PROFILE paces the bar, and this launch's events are written there when
 /// it ends.
 pub fn start(sender: Arc<PaintSender>, width: u32, height: u32, (family, size): (String, f32), profile: Option<PathBuf>) -> Result<Loading, String> {
-    let face = screen_face(family, size)?;
+    let face = screen_face(family, size);
     let expected = profile.as_deref().map(Profile::read).unwrap_or_default();
     *report() = Some(Report::new(expected));
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = Stop::default();
     let stopped = stop.clone();
     let (first_tx, first) = std::sync::mpsc::channel();
     let thread = std::thread::Builder::new().name("romacs-loading".into()).spawn(move || {
@@ -455,9 +489,9 @@ pub fn start(sender: Arc<PaintSender>, width: u32, height: u32, (family, size): 
         let _ = first_tx.send(painted);
         if failed { return presentation; }
         let mut last = Instant::now();
-        while !stopped.load(Ordering::Relaxed) {
+        while !stopped.is_stopped() {
             let animates = crate::presentation::display_animates(&sender);
-            std::thread::sleep(if animates == Some(true) { PERIOD } else { STILL_PERIOD }.saturating_sub(last.elapsed()));
+            if stopped.wait_timeout(if animates == Some(true) { PERIOD } else { STILL_PERIOD }.saturating_sub(last.elapsed())) { break; }
             // The adapter is chosen as the first frame paints.
             if animates.is_none() { last = Instant::now(); continue; }
             let dt = last.elapsed().min(Duration::from_millis(80)).as_secs_f64();
@@ -478,7 +512,7 @@ pub fn start(sender: Arc<PaintSender>, width: u32, height: u32, (family, size): 
             // session's first frame) ends the wait at once rather than
             // after a frame's second.
             let end = Instant::now() + Duration::from_secs(1);
-            while !stopped.load(Ordering::Relaxed)
+            while !stopped.is_stopped()
                 && sender.wait_for_render(romacs_display_runtime::paint_host::INITIAL_FRAME, presentation, Duration::from_millis(20)).is_err()
                 && Instant::now() < end {}
         }
@@ -501,7 +535,26 @@ mod tests {
     fn face() -> Face {
         static REGISTERED: std::sync::Once = std::sync::Once::new();
         REGISTERED.call_once(|| assert_eq!(crate::fonts::register_bundled_fonts(), Vec::<String>::new()));
-        screen_face("Iosevka".into(), 14.0 * 96.0 / 72.0).expect("a face")
+        screen_face("Iosevka".into(), 14.0 * 96.0 / 72.0)
+    }
+
+    #[test]
+    fn screen_face_matches_bare_vm_default_face() {
+        let size = 14.0 * 96.0 / 72.0;
+        let expected = Face { family: "Iosevka".into(), pixel_size: size, ..romacs_vm::Vm::new().display_default_face().unwrap() };
+        assert_eq!(screen_face("Iosevka".into(), size), expected);
+    }
+
+    #[test]
+    fn stop_wakes_sleeping_waiter_immediately() {
+        let stop = Stop::default();
+        let waiter = stop.clone();
+        let started = Instant::now();
+        let handle = std::thread::spawn(move || waiter.wait_timeout(Duration::from_secs(10)));
+        std::thread::sleep(Duration::from_millis(5));
+        stop.signal();
+        assert!(handle.join().unwrap());
+        assert!(started.elapsed() < Duration::from_secs(1), "waiter did not wake promptly");
     }
 
     fn profile(events: &[(&str, f64)]) -> Profile {
