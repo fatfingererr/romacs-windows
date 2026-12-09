@@ -12,6 +12,13 @@ fn buffer_enable_undo(cx; optional buffer: Value) {
     cx.buffer_enable_undo(buffer)
 }}
 
+// primitive-undo's leading entries of LIST that run no Lisp, applied as
+// simple.el applies them; the rest of LIST, for its loop (undo/replay.rs).
+defsubr! { name = "romacs--undo-quietly", gnu = "simple.el:3650", effect = Global,
+fn undo_quietly(cx, list: Value) {
+    cx.undo_quietly(list)
+}}
+
 // The command loop's Lisp half (lisp/vm/keyboard.el) notes point before
 // each command, as command_loop_1 does.
 defsubr! { name = "romacs--note-command-point", gnu = "keyboard.c:1536", effect = Global,

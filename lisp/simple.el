@@ -3667,7 +3667,10 @@ Return what remains of the list."
         (did-apply nil)
         (next nil))
     (while (> arg 0)
-      (while (setq next (pop list))     ;Exit inner loop at undo boundary.
+      ;; Entries that run no Lisp go in natively; the first that would
+      ;; run some, or signal, is left at the head for the loop below.
+      (while (progn (setq list (romacs--undo-quietly list))
+                    (setq next (pop list)))     ;Exit inner loop at undo boundary.
         ;; Handle an integer by setting point to that value.
         (pcase next
           ((pred integerp) (goto-char next))
