@@ -1135,7 +1135,7 @@ impl Vm {
         fn object_storage_bytes(o: &data::Object, capacity: bool, native_nodes: &mut HashSet<usize>) -> usize {
             match o {
                 data::Object::Float(_) | data::Object::Finalizer(_) | data::Object::SymbolWithPos(..) | data::Object::Backing(_) | data::Object::Free => 0,
-                data::Object::Bignum(n) => size_of::<num_bigint::BigInt>() + n.bits().div_ceil(64) as usize * size_of::<u64>(),
+                data::Object::Bignum(n) => size_of_val(n.limbs()),
                 data::Object::Window(w) => w.storage_bytes(),
                 data::Object::Frame(f) => f.storage_bytes(),
                 data::Object::Terminal(t) => t.storage_bytes(),

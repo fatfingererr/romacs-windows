@@ -246,3 +246,40 @@ fn promoted_integers_survive_moving_gc_and_number_string_roundtrip() {
         "BIGNUM_NUMBER_STRING_RADIX_ROUNDTRIP"
     );
 }
+
+#[test]
+fn i128_min_divisor_rounding_does_not_overflow() {
+    let min_i128 = "(- (ash 1 127))";
+    for (expr, expected) in [
+        ("(round 0 d)", "0"),
+        ("(round 1 d)", "0"),
+        ("(round -1 d)", "0"),
+        ("(round most-positive-fixnum d)", "0"),
+        ("(round most-negative-fixnum d)", "0"),
+        ("(floor 0 d)", "0"),
+        ("(floor 1 d)", "-1"),
+        ("(floor -1 d)", "0"),
+        ("(ceiling 0 d)", "0"),
+        ("(ceiling 1 d)", "0"),
+        ("(ceiling -1 d)", "1"),
+        ("(truncate 0 d)", "0"),
+        ("(truncate 1 d)", "0"),
+        ("(truncate -1 d)", "0"),
+    ] {
+        check(
+            &format!("(let ((d {min_i128})) {expr})"),
+            expected,
+            "I128_MIN_DIVISOR_ROUNDING",
+        );
+    }
+    for (expr, expected) in [
+        ("(round 1 2)", "0"),
+        ("(round 3 2)", "2"),
+        ("(round -1 2)", "0"),
+        ("(round -3 2)", "-2"),
+        ("(round -2 3)", "-1"),
+        ("(round -2 -3)", "1"),
+    ] {
+        check(expr, expected, "FIXNUM_ROUND_TIES_TO_EVEN");
+    }
+}

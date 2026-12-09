@@ -124,8 +124,9 @@ fn round_i128(n: i128, d: i128, mode: Mode) -> i128 {
         Mode::Floor => q - i128::from(r != 0 && (n < 0) != (d < 0)),
         Mode::Ceiling => q + i128::from(r != 0 && (n < 0) == (d < 0)),
         Mode::Round => {
-            let (abs_r, abs_r1) = (r.abs(), d.abs() - r.abs());
-            if abs_r1 < abs_r + (q & 1) {
+            let abs_r = r.unsigned_abs();
+            let abs_r1 = d.unsigned_abs() - abs_r;
+            if abs_r1 < abs_r + u128::from((q & 1) != 0) {
                 q + if (d < 0) == (r < 0) { 1 } else { -1 }
             } else {
                 q
