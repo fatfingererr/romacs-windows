@@ -23,6 +23,10 @@ pub const VERSIONS: std::ops::RangeInclusive<u16> = VERSION..=VERSION;
 /// Bounds reassembly of the row-order header; changed rows stream separately.
 pub const MAX_DAMAGE_BYTES: usize = 128 << 20;
 const PACKET: usize = 1 << 20;
+/// The longest hyperlink URI a row carries; a longer one is left out.
+pub const MAX_URI: usize = 4096;
+/// The most hyperlink URI bytes one row carries; later runs are left out.
+pub const MAX_ROW_LINK_BYTES: usize = 64 << 10;
 
 #[must_use]
 pub fn helper_class() -> ClassRange {
@@ -248,7 +252,12 @@ pub fn write_row(mut w: Writer, row: &[Cell]) -> Writer {
             w = w.u32(*c as u32);
         }
     }
-    let runs = link_runs(&row[..row.len().min(usize::from(u16::MAX))]);
+    let mut budget = MAX_ROW_LINK_BYTES;
+    let runs: Vec<_> = link_runs(&row[..row.len().min(usize::from(u16::MAX))])
+        .into_iter()
+        .filter(|(_, _, uri)| uri.len() <= MAX_URI)
+        .take_while(|(_, _, uri)| budget.checked_sub(uri.len()).map(|left| budget = left).is_some())
+        .collect();
     w = w.u16(u16::try_from(runs.len()).unwrap_or(u16::MAX));
     for (start, end, uri) in runs {
         w = w.u16(start).u16(end).bytes(uri.as_bytes());
@@ -273,7 +282,11 @@ fn link_runs(row: &[Cell]) -> Vec<(u16, u16, &Arc<str>)> {
 fn read_links(r: &mut Reader<'_>, row: &mut [Cell]) -> Result<(), Error> {
     for _ in 0..r.u16()? {
         let (start, end) = (usize::from(r.u16()?), usize::from(r.u16()?));
-        let uri: Arc<str> = std::str::from_utf8(r.bytes()?).map_err(|_| Error::Truncated)?.into();
+        let uri = r.bytes()?;
+        if uri.len() > MAX_URI {
+            return Err(Error::Truncated);
+        }
+        let uri: Arc<str> = std::str::from_utf8(uri).map_err(|_| Error::Truncated)?.into();
         let cells = row.get_mut(start..end).filter(|cells| !cells.is_empty()).ok_or(Error::Truncated)?;
         for cell in cells {
             cell.hyperlink = Some(uri.clone());
@@ -452,6 +465,10 @@ fn write_grid_rows(
     let mut packet = Vec::new();
     for (id, row) in rows {
         let bytes = write_row(Writer::default().u8(index).u64(id), &row).finish();
+        // One row is one record at most: refuse what no record can carry.
+        if bytes.len() > romacs_record::record::MAX_PAYLOAD as usize {
+            return false;
+        }
         if !packet.is_empty() && packet.len() + bytes.len() > packet_size {
             if !send(kind::ROWS, &packet) {
                 return false;
@@ -620,7 +637,7 @@ mod tests {
                 cwd: Some("/tmp".into()),
                 bell: 2,
                 clipboard: Some("copied".into()),
-                side: SideState { finished: 2, last_exit: Some(0), ..SideState::default() },
+                side: SideState { completions: vec![Some(1), None, Some(0)], ..SideState::default() },
             },
             grids: vec![GridDamage {
                 alternate: false,
@@ -682,6 +699,23 @@ mod tests {
         let bad = Writer::default().u16(1);
         let bad = write_row_cells_only(bad).u16(1).u16(0).u16(5).bytes(b"x").finish();
         assert!(read_row(&mut Reader(&bad)).is_err());
+    }
+
+    #[test]
+    fn rows_bound_their_links_and_never_outgrow_a_record() {
+        let long: Arc<str> = format!("http://x/{}", "a".repeat(MAX_URI)).into();
+        let cells = |count: usize, uri: &dyn Fn(usize) -> Arc<str>| -> Row {
+            (0..count).map(|column| Cell { c: 'x', hyperlink: Some(uri(column)), ..Cell::default() }).collect()
+        };
+        let decoded = |row: &Row| read_row(&mut Reader(&write_row(Writer::default(), row).finish())).unwrap();
+        assert!(decoded(&cells(2, &|_| long.clone())).iter().all(|cell| cell.hyperlink.is_none()), "an overlong URI is left out");
+        let many = cells(4000, &|column| format!("http://x/{column:04}/{}", "b".repeat(1000)).into());
+        let linked = decoded(&many).iter().filter(|cell| cell.hyperlink.is_some()).count();
+        assert!(linked > 0 && linked * 1000 <= MAX_ROW_LINK_BYTES, "{linked} linked cells");
+        let huge: Row = (0..usize::from(u16::MAX)).map(|_| Cell { c: 'x', zero_width: vec!['\u{301}'; 255], ..Cell::default() }).collect();
+        let mut sent = 0;
+        assert!(!write_grid_rows(0, vec![(1, huge)], PACKET, &mut |_, _| { sent += 1; true }), "refused, not panicked");
+        assert_eq!(sent, 0);
     }
 
     fn write_row_cells_only(w: Writer) -> Writer {

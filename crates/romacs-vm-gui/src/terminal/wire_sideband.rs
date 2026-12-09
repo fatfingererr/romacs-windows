@@ -37,8 +37,9 @@ pub struct SideState {
     pub status: Option<TerminalProgramStatus>,
     pub progress: Option<TerminalProgress>,
     pub resume: Option<TerminalResume>,
-    pub finished: u64,
-    pub last_exit: Option<i32>,
+    /// The exits of the commands finished since the last publication, in
+    /// order, at most [`MAX_COMMANDS`].
+    pub completions: Vec<Option<i32>>,
     /// Notifications since the last publication.
     pub notifications: Vec<TerminalNotification>,
     /// Every command's marks, oldest first; None when unchanged since the
@@ -119,7 +120,7 @@ impl SideState {
         });
         let notes: usize = self.notifications.iter().map(|n| n.title.len() + text(&n.body) + 10).sum();
         let marks = self.marks.as_ref().map_or(0, |marks| marks.len() * 50);
-        64 + text(&self.cwd_host) + status + resume + notes + marks
+        64 + text(&self.cwd_host) + status + resume + notes + marks + self.completions.len() * 5
     }
 
     #[must_use]
@@ -138,8 +139,11 @@ impl SideState {
             Some(progress) => w.u8(progress.state.code()).u8(percent(progress.percent)),
             None => w.u8(0),
         };
-        w = self.write_resume(w).u64(self.finished);
-        w = opt_i32(w, self.last_exit).u16(len16(self.notifications.len()));
+        w = self.write_resume(w).u16(len16(self.completions.len().min(MAX_COMMANDS)));
+        for &exit in self.completions.iter().take(MAX_COMMANDS) {
+            w = opt_i32(w, exit);
+        }
+        w = w.u16(len16(self.notifications.len()));
         for note in self.notifications.iter().take(usize::from(u16::MAX)) {
             w = opt_str(w.bytes(note.title.as_bytes()), note.body.as_deref());
         }
@@ -191,7 +195,11 @@ impl SideState {
             }
         };
         let resume = Self::read_resume(r)?;
-        let (finished, last_exit) = (r.u64()?, read_opt_i32(r)?);
+        let count = usize::from(r.u16()?);
+        if count > MAX_COMMANDS {
+            return Err(Error::Truncated);
+        }
+        let completions = (0..count).map(|_| read_opt_i32(r)).collect::<Result<_, _>>()?;
         let notifications = (0..r.u16()?)
             .map(|_| {
                 let title = String::from_utf8(r.bytes()?.to_vec()).map_err(|_| Error::Truncated)?;
@@ -199,7 +207,7 @@ impl SideState {
             })
             .collect::<Result<_, Error>>()?;
         let marks = Self::read_marks(r)?;
-        Ok(Self { cwd_host, status, progress, resume, finished, last_exit, notifications, marks })
+        Ok(Self { cwd_host, status, progress, resume, completions, notifications, marks })
     }
 
     fn read_resume(r: &mut Reader<'_>) -> Result<Option<TerminalResume>, Error> {
@@ -254,8 +262,7 @@ mod tests {
             }),
             progress: Some(TerminalProgress { state: TerminalProgressState::Error, percent: None }),
             resume: Some(TerminalResume { command: None, argv: vec!["vim".into(), "a b".into()], directory: Some("/w".into()) }),
-            finished: 3,
-            last_exit: Some(-1),
+            completions: vec![Some(2), Some(-1)],
             notifications: vec![TerminalNotification { title: "done".into(), body: Some("ok".into()) }],
             marks: Some(vec![CommandMarks {
                 prompt: Some(MarkAt { row: 9, column: 0 }),

@@ -152,8 +152,7 @@ fn sideband_of(side: &mut SideState, commands: Vec<romacs_vm::TerminalCommand>) 
         status: side.status.clone(),
         progress: side.progress,
         resume: side.resume.clone(),
-        finished: side.finished,
-        last_exit: side.last_exit,
+        completions: std::mem::take(&mut side.completions),
         notifications: std::mem::take(&mut side.notifications),
         commands,
     }

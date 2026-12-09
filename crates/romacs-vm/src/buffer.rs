@@ -1,5 +1,6 @@
 //! Lisp positions are one-based scalars; retained buffer state is byte-canonical.
 use crate::{coordinates::*, data::Object, properties::{Key, Plist}, text::Text, *};
+mod plan;
 fn position(v: Value) -> Result<CharOffset> {
     usize::try_from(v.as_integer()?)
         .ok()
@@ -2136,37 +2137,7 @@ impl Vm {
         };
         if nothing && !force { return Ok(None); }
         let Some(region) = self.text_property_region(start, end, object)? else { return Ok(None) };
-        let range = region.range.clone();
-        let buffer = region.buffer;
-        let (start, end) = if buffer { region.chars } else { (0, 0) };
-        if matches!(edit, PropertyEdit::Set(_)) && plist.is_empty() {
-            // A nil plist over a whole string drops its intervals; text
-            // that never had any is left alone (nil).
-            if !region.has_intervals && !force { return Ok(None); }
-            if region.whole && !buffer {
-                return Ok(Some(PropertyPlan { object, start, end, first: range.start, range, change: Change::Reset }));
-            }
-        }
-        let keyed = |vm: &Self, pairs: &[(Value, Value)]| pairs.iter().map(|&(k, v)| Ok((vm.text_property_key(k)?, v))).collect::<std::result::Result<Vec<_>, Fault>>();
-        let change = match edit {
-            PropertyEdit::Add(_) => Change::Add(Pairs::Many(keyed(self, &plist)?)),
-            PropertyEdit::Put(property, value) => Change::Add(Pairs::One([(self.text_property_key(*property)?, *value)])),
-            PropertyEdit::Set(_) => Change::Set(Pairs::Many(keyed(self, &plist)?)),
-            PropertyEdit::Remove(names) => Change::Remove(names.iter().map(|&name| self.text_property_key(name)).collect::<std::result::Result<_, _>>()?),
-            PropertyEdit::Face { face, append } => Change::Face { face: *face, append: *append },
-        };
-        // Where the text first differs from what CHANGE leaves: there GNU's
-        // walk starts changing intervals.  Each key's search passes over
-        // the stretches that already read its value.
-        let unlike = |key: Key, value: Option<Value>| self.runs_first_unlike(object, range.clone(), key, value);
-        let first = match &change {
-            Change::Add(pairs) => pairs.iter().filter_map(|&(key, value)| unlike(key, Some(value))).min(),
-            Change::Remove(keys) => keys.iter().filter_map(|&key| unlike(key, None)).min(),
-            Change::Face { face, .. } => unlike(Key::FACE, Some(*face)),
-            Change::Set(_) | Change::Reset => Some(range.start),
-        };
-        let Some(first) = first.or(force.then_some(range.start)) else { return Ok(None) };
-        Ok(Some(PropertyPlan { object, start, end, range, first, change }))
+        self.plan_over_region(edit, &plist, object, &region, force)
     }
 
     /// The undo entries (BEG END PROP OLD-VALUE) of CHANGE over RANGE of a

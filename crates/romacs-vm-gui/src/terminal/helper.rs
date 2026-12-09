@@ -124,7 +124,7 @@ fn row_of(row: &alacritty_terminal::grid::Row<alacritty_terminal::term::cell::Ce
     (0..end)
         .map(|column| {
             let cell = &row[Column(column)];
-            let hyperlink = cell.hyperlink().map(|found| match &link {
+            let hyperlink = cell.hyperlink().filter(|found| found.uri().len() <= proto::MAX_URI).map(|found| match &link {
                 Some(last) if **last == *found.uri() => last.clone(),
                 _ => link.insert(Arc::from(found.uri())).clone(),
             });

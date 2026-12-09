@@ -57,7 +57,8 @@ Each is a `romacs-term-program-status' plist or nil.")
 BODY is nil when the notification has only a title.")
 (defvar romacs-term-command-finished-functions nil
   "Abnormal hook run with (EXIT) when a shell command finishes (OSC 133;D).
-EXIT is its exit status, or nil when the shell did not say.")
+EXIT is its exit status, or nil when the shell did not say.  It runs once
+per command, in order, even for commands that finished together.")
 (defvar romacs-term-output-hook nil
   "Normal hook run in a terminal buffer after its shown text changed.
 While it has no functions the native side does not report output.")
@@ -104,19 +105,27 @@ A plist: `:state' (`normal', `error', `indeterminate' or `paused') and
     (condition-case err (apply #'run-hook-with-args hook args)
       (error (message "Terminal %s hook error: %s" what (error-message-string err))))))
 
+(defun romacs-term--follow-directory (directory)
+  "Make DIRECTORY `default-directory' when tracked and it is a directory."
+  (when (and romacs-term-track-directory (file-directory-p directory))
+    (setq default-directory (file-name-as-directory directory))))
+
 (defun romacs-term--apply-directory (raw host)
   "Follow the terminal's directory RAW, on HOST when not this machine.
 A remote shell's directory changes `default-directory' only when that is
-already a remote directory on HOST."
+already a remote directory on HOST.  A local directory is checked with no
+file name handlers, so a report that reads as a remote name stays inert."
   (setq romacs-term-directory-host host)
   (condition-case nil
-      (let* ((prefix (and (stringp default-directory) (fboundp 'file-remote-p) (file-remote-p default-directory)))
-             (cwd (cond ((and prefix (stringp raw) (not (file-remote-p raw))
-                              (or (not host) (equal host (file-remote-p default-directory 'host))))
-                         (concat prefix raw))
-                        ((not host) raw))))
-        (when (and romacs-term-track-directory (stringp cwd) (file-directory-p cwd))
-          (setq default-directory (file-name-as-directory cwd))))
+      (let ((prefix (and (stringp default-directory) (fboundp 'file-remote-p) (file-remote-p default-directory))))
+        (cond ((not (stringp raw)))
+              (prefix
+               (when (and (not (file-remote-p raw))
+                          (or (not host) (equal host (file-remote-p default-directory 'host))))
+                 (romacs-term--follow-directory (concat prefix raw))))
+              ((not host)
+               (let ((file-name-handler-alist nil))
+                 (romacs-term--follow-directory raw)))))
     (error nil)))
 
 (defun romacs-term--apply-metadata (buffer props)
@@ -168,9 +177,9 @@ already a remote directory on HOST."
     (let ((resume (plist-get props :resume)))
       (setq romacs-term-resume-command (romacs-term--resume-line resume)
             romacs-term-resume-directory (plist-get resume :directory))))
-  (when (plist-get props :finished)
-    (setq romacs-term-last-exit-code (plist-get props :exit))
-    (romacs-term--run-hook buffer "command" 'romacs-term-command-finished-functions romacs-term-last-exit-code))
+  (dolist (exit (plist-get props :completions))
+    (setq romacs-term-last-exit-code exit)
+    (romacs-term--run-hook buffer "command" 'romacs-term-command-finished-functions exit))
   (dolist (note (plist-get props :notifications))
     (romacs-term--run-hook buffer "notification" 'romacs-term-notification-functions (car note) (cdr note)))
   (when (plist-get props :output)
@@ -253,16 +262,18 @@ Leaving the cursor puts the window in free mode."
 (defun romacs-term-last-output-bounds ()
   "Return (START . END) of the most recent shell command's output, or nil.
 START is where its output began (OSC 133;C); END where it finished
-\(OSC 133;D), or the cursor while it still runs.  Nil when no command
-output is on the primary screen, or when its end precedes its start."
+\(OSC 133;D), or the cursor while it still runs.  Both are clamped to
+the accessible region.  Nil when no command output is on the primary
+screen, when none of it is accessible, or when its end precedes its start."
   (let ((last nil))
     (dolist (marks (romacs-term--marks))
       (when (nth 2 marks) (setq last marks)))
     (when last
-      (let ((start (nth 2 last))
-            (end (or (nth 3 last)
-                     (plist-get (romacs--term-state romacs-term-session) :cursor)
-                     (point-max))))
+      (let ((start (max (nth 2 last) (point-min)))
+            (end (min (or (nth 3 last)
+                          (plist-get (romacs--term-state romacs-term-session) :cursor)
+                          (point-max))
+                      (point-max))))
         (and (<= start end) (cons start end))))))
 
 (defun romacs-term-copy-last-output ()
@@ -297,7 +308,8 @@ output is on the primary screen, or when its end precedes its start."
 
 (defun romacs-term-resume ()
   "Type `romacs-term-resume-command' at the terminal's prompt, without running it.
-In a terminal that has exited, first start a new one in
+A running terminal must show its shell, not another program.  In a
+terminal that has exited, first start a new one in
 `romacs-term-resume-directory' (else `default-directory')."
   (interactive nil romacs-term-mode)
   (let ((command romacs-term-resume-command)
@@ -306,7 +318,9 @@ In a terminal that has exited, first start a new one in
     (when (string-match-p "[[:cntrl:]]" command)
       (signal 'user-error '("Resume command holds control characters")))
     (if (romacs-term-running-p)
-        (romacs--term-paste (romacs-term--snap) command)
+        (if (plist-get (romacs--term-state romacs-term-session) :shell-foreground)
+            (romacs--term-paste (romacs-term--snap) command)
+          (signal 'user-error '("A program other than the shell is running: quit it first")))
       (let ((default-directory (file-name-as-directory directory)))
         (with-current-buffer (romacs-term nil '(4))
           (romacs--term-send romacs-term-session command))))))

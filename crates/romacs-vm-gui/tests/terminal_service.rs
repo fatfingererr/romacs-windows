@@ -18,6 +18,7 @@ struct View {
     /// Each hyperlink published, with the text it covered then.
     links: Vec<(String, String)>,
     notifications: Vec<romacs_vm::TerminalNotification>,
+    completions: Vec<Option<i32>>,
 }
 
 impl View {
@@ -34,6 +35,7 @@ impl View {
             screen_start_byte: 0,
             links: Vec::new(),
             notifications: Vec::new(),
+            completions: Vec::new(),
         }
     }
 
@@ -46,6 +48,7 @@ impl View {
                     service.published(id, batch.revision, true).unwrap();
                     self.revision = batch.revision;
                     self.notifications.extend(batch.sideband.notifications.iter().cloned());
+                    self.completions.extend(batch.sideband.completions.iter().copied());
                     if let Some(grid) = batch.grids.iter().find(|g| g.alternate_screen == batch.alternate_screen) {
                         let text = service.projected_text(id).unwrap();
                         for run in &grid.links {
@@ -810,7 +813,8 @@ fn shell_integration_sideband_reaches_the_session() {
     wait(&mut service, id, &mut view, |v| v.text.contains("TP=romacs"));
     service
         .send(id, concat!(
-            "printf '\\033]133;A\\007P> \\033]133;B\\007cmd\\n\\033]133;C\\007OUT1\\nOUT2\\n\\033]133;D;3\\007'; ",
+            "printf '\\033]133;A\\007P> \\033]133;B\\007cmd\\n\\033]133;C\\007OUT1\\nOUT2\\n\\033]133;D;3\\007",
+            "\\033]133;A\\007\\033]133;C\\007X\\n\\033]133;D;5\\007'; ",
             "printf '\\033]7;file://otherhost/srv/x%%20y\\007'; ",
             "printf '\\033]8;;https://example.org/\\007LINK\\033]8;;\\007\\n'; ",
             "printf '\\033]7501;state=working;msg=hi;progress=40\\033\\\\'; ",
@@ -830,7 +834,7 @@ fn shell_integration_sideband_reaches_the_session() {
     assert_eq!((status.state.name(), status.message.as_deref(), status.progress), ("working", Some("hi"), Some(40)));
     assert_eq!(side.progress.map(|p| (p.state.name(), p.percent)), Some(("normal", Some(50))));
     assert_eq!(side.resume.as_ref().and_then(|r| r.command.as_deref()), Some("vim notes"));
-    assert_eq!((side.finished, side.last_exit), (1, Some(3)));
+    assert_eq!(view.completions, [Some(3), Some(5)], "both commands of one write, in order");
     assert_eq!(view.notifications, [romacs_vm::TerminalNotification { title: "agent".into(), body: Some("done".into()) }]);
     assert!(view.links.contains(&("https://example.org/".into(), "LINK".into())), "{:?}", view.links);
     let command = side.commands.iter().find(|c| c.exit == Some(3)).copied().unwrap();

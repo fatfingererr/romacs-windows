@@ -27,8 +27,8 @@ impl Vm {
         sideband.linked = true;
         let Object::Buffer(text) = self.object(buffer)? else { return Err("Missing terminal buffer".into()) };
         let end = text.len_bytes();
-        // A link is decoration: one that cannot be placed (a narrowed
-        // buffer) leaves the text as it is rather than fail the publication.
+        // A link is decoration: one that cannot be placed leaves the text as
+        // it is rather than fail the publication.
         if from < end {
             let names = KEYS.iter().map(|key| self.intern(key)).collect();
             self.edit_terminal_properties(buffer, from..end, &PropertyEdit::Remove(names));
@@ -55,16 +55,12 @@ impl Vm {
         self.list_value(&values)
     }
 
-    /// Apply EDIT to BYTES of BUFFER with no change hooks or undo, as the
-    /// terminal's own edits are applied; None when it cannot.
+    /// Apply EDIT to BYTES of BUFFER with no change hooks or undo and
+    /// whatever its narrowing, as the terminal's own edits are applied;
+    /// None when it cannot.
     fn edit_terminal_properties(&mut self, buffer: Value, bytes: std::ops::Range<usize>, edit: &PropertyEdit) -> Option<()> {
-        let Ok(Object::Buffer(text)) = self.object(buffer) else { return None };
-        let position = |byte| {
-            let at = text.char_of_byte(ByteOffset(byte)).ok()?;
-            Value::integer(i64::try_from(at.0).ok()? + 1).ok()
-        };
-        let (start, end) = (position(bytes.start)?, position(bytes.end)?);
-        let plan = self.property_plan(edit, start, end, buffer, false).ok()??;
+        let bytes = ByteOffset(bytes.start)..ByteOffset(bytes.end);
+        let plan = self.property_plan_whole(edit, buffer, bytes).ok()??;
         self.property_install(plan, false).ok()
     }
 }

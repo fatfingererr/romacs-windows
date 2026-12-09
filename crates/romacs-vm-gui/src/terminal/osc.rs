@@ -2,7 +2,10 @@
 //!
 //! [`Scanner`] finds each complete `ESC ] CODE ; ... (BEL | ESC \)` whose CODE
 //! Romacs reads, across chunk boundaries, and [`Decoder`] turns its payload
-//! into an [`Osc`]:
+//! into an [`Osc`]. DCS, SOS, PM and APC strings (`ESC P`, `ESC X`, `ESC ^`,
+//! `ESC _`) are skipped to their `ESC \`, an escaped ESC (`ESC ESC`) inside
+//! them included, so an OSC that tmux passes through for the outer terminal
+//! is never read as this one's:
 //!
 //! - `7;file://HOST/PATH` (also `kitty-shell-cwd://`): the working directory,
 //!   PATH percent-decoded; an empty or relative PATH is refused.
@@ -11,7 +14,9 @@
 //! - `9;4;STATE[;PERCENT]`: a progress bar (0 clear, 1 normal, 2 error,
 //!   3 indeterminate, 4 paused); `9;TEXT` a notification, `TITLE: BODY` split.
 //! - `99;METADATA;TEXT`: a Kitty notification, `METADATA` being `:`-separated
-//!   `i=ID`, `d=0` (more chunks follow) and `p=title|body`.
+//!   `i=ID`, `d=0` (more chunks follow), `p=title|body` (other parts are
+//!   ignored) and `e=1` (TEXT is base64). At most [`MAX_DRAFTS`] unfinished
+//!   notifications of [`MAX_DRAFT_BYTES`] in all are kept, the oldest dropped.
 //! - `7501;KEY=VALUE;...`: a program's status, keys `state` (`idle`,
 //!   `working`, `blocked`, `done`, `error` or `clear`), `msg`, `progress`
 //!   (0 to 100), `app` and `id`.
@@ -25,6 +30,7 @@
 //! `%3B` writes a semicolon. Text meant for display loses its control
 //! characters; tabs and line breaks become spaces.
 
+use base64::Engine;
 use romacs_vm::{
     TerminalNotification, TerminalProgramState, TerminalProgramStatus, TerminalProgress, TerminalProgressState,
     TerminalResume,
@@ -37,6 +43,11 @@ const CODES: [&[u8]; 6] = [b"7", b"9", b"99", b"133", b"7501", b"7577"];
 /// `ConEmu`'s `OSC 9;N;...` commands that are not notifications (4 is progress).
 const CONEMU: [&str; 9] = ["1", "2", "3", "5", "6", "9", "10", "11", "12"];
 
+/// The most unfinished Kitty notifications kept.
+pub const MAX_DRAFTS: usize = 16;
+/// The most text unfinished Kitty notifications keep in all.
+pub const MAX_DRAFT_BYTES: usize = 32 << 10;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum State {
     #[default]
@@ -44,6 +55,9 @@ enum State {
     Escape,
     Osc,
     OscEscape,
+    /// Inside a DCS, SOS, PM or APC string.
+    Ignore,
+    IgnoreEscape,
 }
 
 /// Finds the sideband OSC sequences of a byte stream fed in chunks.
@@ -66,7 +80,14 @@ impl Scanner {
             match (self.state, byte) {
                 (State::Ground | State::Escape, 0x1b) => self.state = State::Escape,
                 (State::Escape, b']') => self.open(),
-                (State::Ground | State::Escape, _) => self.state = State::Ground,
+                (State::Escape, b'P' | b'X' | b'^' | b'_') => self.state = State::Ignore,
+                (State::Ignore, 0x1b) => self.state = State::IgnoreEscape,
+                (State::Ground | State::Escape, _)
+                | (State::Ignore | State::IgnoreEscape, 0x18 | 0x1a)
+                | (State::IgnoreEscape, b'\\') => self.state = State::Ground,
+                (State::Ignore, _) => {}
+                // ESC ESC is an escaped ESC: the string goes on.
+                (State::IgnoreEscape, _) => self.state = State::Ignore,
                 (State::Osc, 0x07) | (State::OscEscape, b'\\') => {
                     if let Some(payload) = self.close() {
                         return Some((at, payload));
@@ -157,14 +178,20 @@ pub enum Osc {
 #[derive(Debug, Default)]
 struct KittyDraft {
     id: String,
-    title: String,
-    body: String,
+    title: Vec<u8>,
+    body: Vec<u8>,
+}
+
+impl KittyDraft {
+    fn bytes(&self) -> usize {
+        self.title.len() + self.body.len()
+    }
 }
 
 /// Decodes payloads, holding the Kitty notification chunks between them.
 #[derive(Debug, Default)]
 pub struct Decoder {
-    kitty: Option<KittyDraft>,
+    drafts: std::collections::VecDeque<KittyDraft>,
 }
 
 impl Decoder {
@@ -185,32 +212,50 @@ impl Decoder {
 
     fn kitty(&mut self, rest: &str) -> Option<Osc> {
         let (metadata, text) = rest.split_once(';').unwrap_or((rest, ""));
-        let mut fields = metadata.split(':').filter_map(|field| field.split_once('='));
-        let (mut id, mut done, mut body) = (String::new(), true, false);
-        if fields.clone().any(|(key, value)| key == "e" && value == "1") {
-            return None;
-        }
-        for (key, value) in fields.by_ref() {
+        let (mut id, mut done, mut part, mut encoded) = (String::new(), true, "title", false);
+        for (key, value) in metadata.split(':').filter_map(|field| field.split_once('=')) {
             match key {
                 "i" => value.clone_into(&mut id),
                 "d" => done = value != "0",
-                "p" => body = value == "body",
+                "p" => part = value,
+                "e" => encoded = value == "1",
                 _ => {}
             }
         }
-        let draft = match self.kitty.take() {
-            Some(draft) if draft.id == id => draft,
-            _ => KittyDraft { id, ..KittyDraft::default() },
-        };
-        let mut draft = draft;
-        (if body { &mut draft.body } else { &mut draft.title }).push_str(&sanitize(text));
+        let text = if encoded { BASE64.decode(text).ok()? } else { text.as_bytes().to_vec() };
+        let at = self.drafts.iter().position(|draft| draft.id == id);
+        let mut draft = at.and_then(|at| self.drafts.remove(at)).unwrap_or_else(|| KittyDraft { id, ..KittyDraft::default() });
+        match part {
+            "title" => draft.title.extend_from_slice(&text),
+            "body" => draft.body.extend_from_slice(&text),
+            _ => {}
+        }
         if !done {
-            self.kitty = Some(draft);
+            self.keep(draft);
             return None;
         }
-        notification(draft.title, draft.body)
+        let text = |bytes: &[u8]| sanitize(&String::from_utf8_lossy(bytes));
+        notification(text(&draft.title), text(&draft.body))
+    }
+
+    /// Keep DRAFT for its next chunk, dropping the oldest drafts over the
+    /// limits; a draft over them alone is dropped.
+    fn keep(&mut self, draft: KittyDraft) {
+        if draft.bytes() > MAX_DRAFT_BYTES {
+            return;
+        }
+        self.drafts.push_back(draft);
+        while self.drafts.len() > MAX_DRAFTS || self.drafts.iter().map(KittyDraft::bytes).sum::<usize>() > MAX_DRAFT_BYTES {
+            self.drafts.pop_front();
+        }
     }
 }
+
+/// Base64 as Kitty writes it, padded or not.
+const BASE64: base64::engine::GeneralPurpose = base64::engine::GeneralPurpose::new(
+    &base64::alphabet::STANDARD,
+    base64::engine::GeneralPurposeConfig::new().with_decode_padding_mode(base64::engine::DecodePaddingMode::Indifferent),
+);
 
 fn notification(title: String, body: String) -> Option<Osc> {
     let body = (!body.is_empty()).then_some(body);
@@ -396,6 +441,20 @@ mod tests {
     }
 
     #[test]
+    fn scanner_skips_device_control_and_application_strings_in_any_split() {
+        // tmux passthrough: the inner OSC (ESCs doubled) is for the outer
+        // terminal; a 133 after the string is this terminal's.
+        let stream = b"\x1bPtmux;\x1b\x1b]7;file:///other\x07\x1b\x1b]133;A\x07\x1b\\\x1b_G;\x1b]7501;state=done\x07\x1b\\\x1b^pm\x1b\\\x1bXsos\x1b\\\x1b]133;A\x07";
+        for split in 0..stream.len() {
+            let mut scanner = Scanner::default();
+            let mut found = all(&mut scanner, &stream[..split]);
+            found.extend(all(&mut scanner, &stream[split..]));
+            assert_eq!(found, ["133;A"], "split at {split}");
+        }
+        assert_eq!(all(&mut Scanner::default(), b"\x1bPq\x18\x1b]133;B\x07"), ["133;B"], "CAN ends the string");
+    }
+
+    #[test]
     fn scanner_drops_oversized_cancelled_and_escape_ended_strings() {
         let mut long = b"\x1b]7;file:///".to_vec();
         long.extend(std::iter::repeat_n(b'a', MAX_PAYLOAD + 10));
@@ -459,7 +518,46 @@ mod tests {
             decoder.decode(b"99;;hello"),
             Some(Osc::Notify(TerminalNotification { title: "hello".into(), body: None }))
         );
-        assert_eq!(decoder.decode(b"99;e=1;aGk="), None);
+        let note = |title: &str, body: Option<&str>| {
+            Some(Osc::Notify(TerminalNotification { title: title.into(), body: body.map(Into::into) }))
+        };
+        assert_eq!(decoder.decode(b"99;e=1;aGk="), note("hi", None));
+        assert_eq!(decoder.decode(b"99;e=1;!!"), None, "bad base64 is dropped");
+        assert_eq!(decoder.decode(b"99;i=2:p=icon:d=0;ignored"), None);
+        assert_eq!(decoder.decode(b"99;i=2;t"), note("t", None), "parts but title and body are ignored");
+    }
+
+    #[test]
+    fn osc99_keeps_concurrent_base64_drafts_apart() {
+        // `kitten notify`: base64 chunks, one of them splitting a character.
+        let mut decoder = Decoder::default();
+        assert_eq!(decoder.decode(b"99;i=a:d=0:e=1;ww"), None); // "\xC3" of "é"
+        assert_eq!(decoder.decode(b"99;i=b:d=0;other"), None);
+        assert_eq!(decoder.decode(b"99;i=a:d=0:e=1;qQ=="), None); // "\xA9"
+        assert_eq!(
+            decoder.decode(b"99;i=a:p=body:e=1;Ym9keQ"),
+            Some(Osc::Notify(TerminalNotification { title: "\u{e9}".into(), body: Some("body".into()) }))
+        );
+        assert_eq!(
+            decoder.decode(b"99;i=b;"),
+            Some(Osc::Notify(TerminalNotification { title: "other".into(), body: None }))
+        );
+    }
+
+    #[test]
+    fn osc99_drafts_are_bounded_in_count_and_bytes() {
+        let mut decoder = Decoder::default();
+        for id in 0..MAX_DRAFTS + 4 {
+            decoder.decode(format!("99;i={id}:d=0;x").as_bytes());
+        }
+        assert_eq!(decoder.drafts.len(), MAX_DRAFTS);
+        assert_eq!(decoder.drafts.front().map(|draft| draft.id.as_str()), Some("4"), "the oldest went first");
+        let chunk = format!("99;i=big:d=0;{}", "y".repeat(4096));
+        for _ in 0..64 {
+            decoder.decode(chunk.as_bytes());
+        }
+        assert!(decoder.drafts.iter().map(KittyDraft::bytes).sum::<usize>() <= MAX_DRAFT_BYTES);
+        assert!(decoder.drafts.len() <= MAX_DRAFTS);
     }
 
     #[test]

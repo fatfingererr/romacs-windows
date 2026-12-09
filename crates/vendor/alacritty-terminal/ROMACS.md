@@ -20,6 +20,6 @@ The event loop takes an optional `PtyTap` (`EventLoop::set_tap`) that parses
 each chunk of PTY output in place of `Processor::advance`. The helper's tap
 advances the terminal up to the end of each sideband OSC it reads (7, 9, 99,
 133, 7501, 7577), so a shell mark reads the cursor row the shell wrote it at.
-Bytes the processor holds back during a synchronized update (mode 2026) are
-parsed when the update ends, after the tap has read the cursor; a mark inside
-one takes the cursor from its start.
+A shell mark inside a synchronized update (mode 2026) ends the update
+(`Processor::stop_sync`) before the cursor is read, so the bytes the processor
+held back are on the grid; the rest of that update is shown unsynchronized.

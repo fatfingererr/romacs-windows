@@ -23,9 +23,11 @@ impl Leaf<'_> {
             let value = drain.resume.map_or(Value::NIL, |resume| self.resume_plist(&resume));
             items.extend([self.intern(":resume"), value]);
         }
-        if events.finished {
-            let exit = drain.last_exit.and_then(|code| Value::integer(i64::from(code)).ok()).unwrap_or(Value::NIL);
-            items.extend([self.intern(":finished"), Value::TRUE, self.intern(":exit"), exit]);
+        if let Some(&last) = events.completions.last() {
+            let exit = |code: Option<i32>| code.and_then(|code| Value::integer(i64::from(code)).ok()).unwrap_or(Value::NIL);
+            let exits: Vec<Value> = events.completions.iter().map(|&code| exit(code)).collect();
+            let list = self.vm.list_value(&exits);
+            items.extend([self.intern(":completions"), list, self.intern(":finished"), Value::TRUE, self.intern(":exit"), exit(last)]);
         }
         if events.output {
             items.extend([self.intern(":output"), Value::TRUE]);

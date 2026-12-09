@@ -34,7 +34,7 @@
       (romacs-term--apply-event (current-buffer)
                                 '(:status (:state working :message "hi" :progress 40)
                                   :progress (:state normal :percent 50)
-                                  :finished t :exit 3
+                                  :completions (3) :finished t :exit 3
                                   :notifications (("agent" . "done"))
                                   :output t))
       (romacs-term--apply-event (current-buffer) '(:status (:state done)))
@@ -44,6 +44,68 @@
       (should (numberp (plist-get romacs-term-program-status :updated)))
       (should (equal romacs-term-progress '(:state normal :percent 50)))
       (should (equal romacs-term-last-exit-code 3)))))
+
+(ert-deftest romacs-term-events-every-completion-runs-the-hook-in-order ()
+  "Commands finished in one publication each run the hook, in order."
+  (romacs-term-events-tests--with-terminal
+    (let* ((seen nil)
+           (romacs-term-command-finished-functions (list (lambda (exit) (push exit seen)))))
+      (romacs-term--apply-event (current-buffer) '(:completions (1 nil 2) :finished t :exit 2))
+      (should (equal (nreverse seen) '(1 nil 2)))
+      (should (equal romacs-term-last-exit-code 2)))))
+
+(ert-deftest romacs-term-events-hostless-directory-calls-no-file-handler ()
+  "A local OSC 7 directory is checked with no file name handlers."
+  (romacs-term-events-tests--with-terminal
+    (let* ((called nil)
+           (file-name-handler-alist
+            (cons (cons "\\`/fake:" (lambda (&rest args) (push args called) nil)) file-name-handler-alist))
+           (start default-directory))
+      (romacs-term--apply-event (current-buffer) '(:cwd "/fake:host:/tmp/"))
+      (should-not called)
+      (should (equal default-directory start))
+      (romacs-term--apply-event (current-buffer) (list :cwd temporary-file-directory))
+      (should (equal default-directory (file-name-as-directory temporary-file-directory)))
+      (romacs-term--apply-event (current-buffer) '(:cwd "/srv/" :cwd-host "elsewhere"))
+      (should (equal default-directory (file-name-as-directory temporary-file-directory)))
+      (should (equal romacs-term-directory-host "elsewhere")))))
+
+(ert-deftest romacs-term-events-first-publication-clears-a-restored-resume ()
+  "A publication's resume, none included, replaces a restored one."
+  (romacs-term-events-tests--with-terminal
+    (setq romacs-term-resume-command "stale" romacs-term-resume-directory "/old/")
+    (romacs-term--apply-event (current-buffer) '(:resume nil))
+    (should-not romacs-term-resume-command)
+    (should-not romacs-term-resume-directory)))
+
+(ert-deftest romacs-term-events-resume-waits-for-the-shell ()
+  "Resuming types into a running terminal only while its shell is in front."
+  (romacs-term-events-tests--with-terminal
+    (setq romacs-term-resume-command "vim notes")
+    (let ((pasted nil) (front nil))
+      (cl-letf (((symbol-function 'romacs-term-running-p) (lambda () t))
+                ((symbol-function 'romacs-term--snap) (lambda () 7))
+                ((symbol-function 'romacs--term-state) (lambda (_session) (list :running t :shell-foreground front)))
+                ((symbol-function 'romacs--term-paste) (lambda (_session text) (setq pasted text))))
+        (should-error (romacs-term-resume) :type 'user-error)
+        (should-not pasted)
+        (setq front t)
+        (romacs-term-resume)
+        (should (equal pasted "vim notes"))))))
+
+(ert-deftest romacs-term-events-output-bounds-respect-narrowing ()
+  "Output bounds are clamped to the accessible region, nil outside it."
+  (romacs-term-events-tests--with-terminal
+    (insert "$ ls\nfile\nmore\n$ ")
+    (cl-letf (((symbol-function 'romacs--term-marks) (lambda (_session) '((1 3 6 15 0))))
+              ((symbol-function 'romacs--term-state) (lambda (_session) nil)))
+      (narrow-to-region 8 12)
+      (should (equal (romacs-term-last-output-bounds) '(8 . 12)))
+      (romacs-term-copy-last-output)
+      (should (equal (current-kill 0) "le\nm"))
+      (narrow-to-region 16 18)
+      (should-not (romacs-term-last-output-bounds))
+      (should-error (romacs-term-copy-last-output) :type 'user-error))))
 
 (ert-deftest romacs-term-events-status-cue-names-state-and-percent ()
   "The mode-line cue shows an active state and percent in its face."
