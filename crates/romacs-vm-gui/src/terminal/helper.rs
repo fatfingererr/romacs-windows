@@ -1,7 +1,7 @@
 //! Terminal helper process: `romacs-vm-gui --terminal-helper SHELL`.
 //!
 //! One process per terminal: owns the PTY, the shell, and the Alacritty
-//! emulator. Speaks Protocol v3 exclusively over a conversation socketpair
+//! emulator. Speaks Protocol v4 exclusively over a conversation socketpair
 //! received across descriptor 3 (`CONTROL`).
 
 use std::borrow::Cow;
@@ -25,6 +25,7 @@ use romacs_record::{Decoder, Hello, Reader, channel, record};
 
 use super::proto::{self, Cell, Damage, Row, State, kind};
 use super::publication::Publisher;
+use super::sideband::{self, Directory, Tap};
 
 pub const CONTROL: i32 = 3;
 pub const SLAVE: i32 = 4;
@@ -113,14 +114,20 @@ fn row_of(row: &alacritty_terminal::grid::Row<alacritty_terminal::term::cell::Ce
             && cell.underline_color().is_none()
             && cell.flags.is_empty()
             && cell.zerowidth().is_none()
+            && cell.hyperlink().is_none()
     };
     let mut end = columns;
     while end > 0 && plain(&row[Column(end - 1)]) {
         end -= 1;
     }
+    let mut link: Option<Arc<str>> = None;
     (0..end)
         .map(|column| {
             let cell = &row[Column(column)];
+            let hyperlink = cell.hyperlink().filter(|found| found.uri().len() <= proto::MAX_URI).map(|found| match &link {
+                Some(last) if **last == *found.uri() => last.clone(),
+                _ => link.insert(Arc::from(found.uri())).clone(),
+            });
             Cell {
                 c: cell.c,
                 zero_width: cell.zerowidth().map(<[char]>::to_vec).unwrap_or_default(),
@@ -128,9 +135,27 @@ fn row_of(row: &alacritty_terminal::grid::Row<alacritty_terminal::term::cell::Ce
                 bg: cell.bg,
                 underline_color: cell.underline_color(),
                 flags: Flags::from_bits_truncate(cell.flags.bits()),
+                hyperlink,
             }
         })
         .collect()
+}
+
+/// A fresh random token for OSC 7577 (`OSC7577_TOKEN`), or None.
+fn resume_token() -> Option<String> {
+    use std::fmt::Write;
+    use std::io::Read;
+    let mut bytes = [0u8; 16];
+    std::fs::File::open("/dev/urandom").and_then(|mut random| random.read_exact(&mut bytes)).ok()?;
+    Some(bytes.iter().fold(String::with_capacity(32), |mut hex, byte| {
+        let _ = write!(hex, "{byte:02x}");
+        hex
+    }))
+}
+
+/// This machine's name, for telling a remote OSC 7 host from a local one.
+fn local_host() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/hostname").map(|name| name.trim().to_owned()).unwrap_or_default()
 }
 
 fn read_proc_cwd(pid: i32) -> Option<String> {
@@ -149,15 +174,27 @@ struct Terminal {
     child: Option<OwnedFd>,
     foreground: Option<(std::fs::File, i32)>,
     title: Option<String>,
-    cwd: Option<String>,
+    directory: Directory,
+    local_host: String,
+    sideband: sideband::Shared,
     bell: u64,
     clipboard: Option<String>,
 }
 
-fn open_pty(shell: &str, size: Size, cwd: Option<std::path::PathBuf>, kept: Option<(OwnedFd, OwnedFd)>) -> Result<tty::Pty, String> {
+fn open_pty(
+    shell: &str,
+    size: Size,
+    cwd: Option<std::path::PathBuf>,
+    kept: Option<(OwnedFd, OwnedFd)>,
+    token: Option<&str>,
+) -> Result<tty::Pty, String> {
     let mut env = HashMap::new();
     env.insert("TERM".into(), "xterm-256color".into());
     env.insert("COLORTERM".into(), "truecolor".into());
+    env.insert("TERM_PROGRAM".into(), "romacs".into());
+    if let Some(token) = token {
+        env.insert("OSC7577_TOKEN".into(), token.into());
+    }
     let shell = if shell.is_empty() {
         std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into())
     } else {
@@ -195,12 +232,15 @@ impl Terminal {
             listener.clone(),
         )));
         let cwd = std::env::current_dir().ok();
-        let pty = open_pty(shell, size, cwd.clone(), kept)?;
+        let token = resume_token();
+        let pty = open_pty(shell, size, cwd.clone(), kept, token.as_deref())?;
         let shell_pid = pty.child().id().cast_signed();
         let foreground = pty.file().try_clone().ok().map(|master| (master, shell_pid));
         let pid = rustix::process::Pid::from_raw(shell_pid).ok_or("the shell has no pid")?;
         let child = rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty()).map_err(|e| e.to_string())?;
-        let event_loop = EventLoop::new(term.clone(), listener, pty, true, false).map_err(|e| e.to_string())?;
+        let mut event_loop = EventLoop::new(term.clone(), listener, pty, true, false).map_err(|e| e.to_string())?;
+        let sideband = sideband::Shared::default();
+        event_loop.set_tap(Box::new(Tap::new(token, sideband.clone())));
         let channel = event_loop.channel();
         let handle = event_loop.spawn();
         let (done, finished) = mpsc::channel();
@@ -211,7 +251,8 @@ impl Terminal {
         });
         Ok(Self {
             term, channel, events, finished, running: true, size, child: Some(child), foreground,
-            title: None, cwd: cwd.and_then(|p| p.into_os_string().into_string().ok()), bell: 0, clipboard: None,
+            title: None, directory: Directory::new(cwd.and_then(|p| p.into_os_string().into_string().ok())),
+            local_host: local_host(), sideband, bell: 0, clipboard: None,
         })
     }
 
@@ -284,30 +325,35 @@ impl Terminal {
         }
         self.size = size;
         let lineage = term.resize_with_lineage(size);
+        sideband::lock(&self.sideband).reflowed(&lineage.primary);
         if let Some(publisher) = publisher {
             let (primary, alternate) = term.grids_mut();
             publisher.resized(lineage, primary, alternate);
         }
     }
 
-    fn foreground_info(&mut self) -> (bool, bool) {
-        if !self.running {
-            return (false, false);
-        }
-        let Some((master, shell_pid)) = &self.foreground else { return (false, false) };
+    /// Whether the shell is in the foreground, and the foreground process
+    /// with its `/proc` directory (else the shell's).
+    fn probe(&self) -> (bool, Option<(i32, String)>) {
+        let Some((master, shell_pid)) = self.foreground.as_ref().filter(|_| self.running) else { return (false, None) };
         let fg_pid = rustix::termios::tcgetpgrp(master).ok().map(|g| g.as_raw_nonzero().get());
-        let shell_fg = fg_pid == Some(*shell_pid);
-        let probed = fg_pid.and_then(read_proc_cwd).or_else(|| read_proc_cwd(*shell_pid));
-        let cwd_changed = probed.is_some() && probed != self.cwd;
-        if cwd_changed {
-            self.cwd = probed;
-        }
-        (shell_fg, cwd_changed)
+        let probe = fg_pid
+            .and_then(|pid| Some((pid, read_proc_cwd(pid)?)))
+            .or_else(|| Some((*shell_pid, read_proc_cwd(*shell_pid)?)));
+        (fg_pid == Some(*shell_pid), probe)
+    }
+
+    /// The shell's foreground state, and whether the directory changed.
+    fn foreground_info(&mut self) -> (bool, bool) {
+        let (shell_fg, probe) = self.probe();
+        (shell_fg, self.directory.adopt(probe, &self.sideband, &self.local_host))
     }
 
     fn publish_rows(&mut self, publisher: &mut Publisher, history: bool, revision: u64) -> Option<Damage> {
-        let (shell_foreground, _) = self.foreground_info();
+        let (shell_foreground, probe) = self.probe();
         let mut term = self.term.lock();
+        // Under the lock the tap parses with, so the directory is as current as the sideband.
+        self.directory.adopt(probe, &self.sideband, &self.local_host);
         let mode = *term.mode();
         let active_alt = mode.contains(TermMode::ALT_SCREEN);
         let screen_gen = term.screen_gen();
@@ -325,9 +371,10 @@ impl Terminal {
                 .filter_map(|i| term.colors()[i].map(|rgb| (narrow(i), [rgb.r, rgb.g, rgb.b])))
                 .collect(),
             title: self.title.clone(),
-            cwd: self.cwd.clone(),
+            cwd: self.directory.path.clone(),
             bell: self.bell,
             clipboard: self.clipboard.take(),
+            side: sideband::lock(&self.sideband).publish(self.directory.host.clone()),
         };
         let (primary, alternate) = term.grids_mut();
         publisher.capture(primary, alternate, active_alt, history, state, revision, row_of)

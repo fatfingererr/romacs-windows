@@ -1,5 +1,5 @@
 //! The GUI session's side of its terminals: implements `romacs_vm::TerminalHost`
-//! over Protocol v3 helper processes with non-blocking attach.
+//! over Protocol v4 helper processes with non-blocking attach.
 
 use std::collections::{BTreeSet, HashMap};
 use std::io::Write;
@@ -15,12 +15,14 @@ use romacs_record::{Decoder, Hello, Writer, channel, record};
 use romacs_vm::{
     KITTY_DISAMBIGUATE, KITTY_REPORT_ALL_KEYS, KITTY_REPORT_ALTERNATE, KITTY_REPORT_EVENTS, KITTY_REPORT_TEXT,
     TerminalAttachStatus, TerminalBatch, TerminalCursorShape, TerminalHost, TerminalInputState, TerminalPublication,
+    TerminalSideband,
 };
 
 use crate::host_wait::HostWake;
 use super::commands::Commands;
 use super::projection::Projection;
 use super::proto::{self, Damage, Incoming, State, kind};
+use super::wire_sideband::{CommandMarks, SideState};
 
 #[derive(Clone)]
 struct PendingSessions {
@@ -83,6 +85,8 @@ fn input_state_of(state: &State, attach_state: TerminalAttachStatus) -> Terminal
 
 struct Shared {
     state: State,
+    /// The helper's command marks, as its last publication that sent them.
+    marks: Vec<CommandMarks>,
     unacked: Option<u64>,
     dirty: bool,
     projection: Option<Projection>,
@@ -141,8 +145,21 @@ impl Session {
     }
 }
 
+/// The session's sideband for a publication of SIDE, its commands COMMANDS.
+fn sideband_of(side: &mut SideState, commands: Vec<romacs_vm::TerminalCommand>) -> TerminalSideband {
+    TerminalSideband {
+        cwd_host: side.cwd_host.clone(),
+        status: side.status.clone(),
+        progress: side.progress,
+        resume: side.resume.clone(),
+        completions: std::mem::take(&mut side.completions),
+        notifications: std::mem::take(&mut side.notifications),
+        commands,
+    }
+}
+
 fn apply_damage(shared: &Mutex<Shared>, damage: Damage) -> Result<(), ()> {
-    let (base, state) = (damage.base, damage.state.clone());
+    let (base, mut state) = (damage.base, damage.state.clone());
     let mut projection = {
         let mut shared = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if shared.unacked.is_some() {
@@ -154,6 +171,10 @@ fn apply_damage(shared: &Mutex<Shared>, damage: Damage) -> Result<(), ()> {
     let mut shared = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     shared.projection = Some(projection);
     let grids = result?;
+    if let Some(marks) = state.side.marks.take() {
+        shared.marks = marks;
+    }
+    let commands = shared.projection.as_ref().map_or_else(Vec::new, |projection| projection.commands(&shared.marks));
     let mode = TermMode::from_bits_truncate(state.mode);
     let color = |which: NamedColor| state.colors.iter().find_map(|&(i, rgb)| (usize::from(i) == which as usize).then_some(rgb));
     shared.pending = Some(TerminalBatch {
@@ -168,6 +189,7 @@ fn apply_damage(shared: &Mutex<Shared>, damage: Damage) -> Result<(), ()> {
         cwd: state.cwd.clone(),
         bell: state.bell,
         clipboard: state.clipboard.clone(),
+        sideband: sideband_of(&mut state.side, commands),
         grids,
     });
     if base == 0 {
@@ -385,7 +407,7 @@ fn default_program() -> std::path::PathBuf {
     host.unwrap_or(own)
 }
 
-/// The session's terminals, each backed by a Protocol v3 helper process.
+/// The session's terminals, each backed by a Protocol v4 helper process.
 pub struct Service {
     sessions: HashMap<u64, Session>,
     next_id: u64,
@@ -445,6 +467,7 @@ impl Service {
         let state = State { columns, rows, running: true, ..State::default() };
         let shared = Arc::new(Mutex::new(Shared {
             state,
+            marks: Vec::new(),
             unacked: None,
             dirty: false,
             projection: None,
@@ -558,7 +581,7 @@ impl TerminalHost for Service {
         let session = self.session(session)?;
         let mut shared = session.shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(batch) = shared.pending.take() {
-            return Ok(TerminalPublication::Delta(batch));
+            return Ok(TerminalPublication::Delta(Box::new(batch)));
         }
         if shared.gone && std::mem::take(&mut shared.dirty) {
             return Ok(TerminalPublication::Disconnected);

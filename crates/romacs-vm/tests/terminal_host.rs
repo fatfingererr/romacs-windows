@@ -2,7 +2,7 @@
 mod cells;
 use romacs_vm::{
     TerminalBatch, TerminalColor, TerminalCursorShape, TerminalDelta, TerminalEdit, TerminalHost,
-    TerminalInputState, TerminalPublication, TerminalStyle, TerminalStyleRun, TerminalUnderline, Vm,
+    TerminalInputState, TerminalPublication, TerminalSideband, TerminalStyle, TerminalStyleRun, TerminalUnderline, Vm,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -51,10 +51,10 @@ impl FakeTerm {
             cwd: self.cwd.clone(),
             bell: self.bell,
             clipboard: self.clipboard.clone(),
-            grids: vec![TerminalDelta {
+            sideband: TerminalSideband::default(), grids: vec![TerminalDelta {
                 edits: vec![TerminalEdit { bytes: 0..0, text: self.text.clone() }],
                 keep_styles: 0..0,
-                styles: self.styles.clone(),
+                styles: self.styles.clone(), links: Vec::new(),
                 cursor_byte: self.cursor_byte,
                 screen_start_byte: self.screen_start_byte,
                 alternate_screen: self.alternate_screen,
@@ -86,9 +86,9 @@ impl TerminalHost for Host {
         let mut state = self.0.borrow_mut();
         state.publication_reads += 1;
         if let Some(batch) = state.batch.take() {
-            return Ok(TerminalPublication::Delta(batch));
+            return Ok(TerminalPublication::Delta(Box::new(batch)));
         }
-        Ok(TerminalPublication::Delta(state.screen.to_batch()))
+        Ok(TerminalPublication::Delta(Box::new(state.screen.to_batch())))
     }
     fn published(&mut self, _: u64, revision: u64, applied: bool) -> Result<(), String> {
         self.0.borrow_mut().published.push((revision, applied));
@@ -158,10 +158,10 @@ fn output_updates_only_owned_buffer_and_survives_moving_gc() {
             cwd: None,
             bell: 0,
             clipboard: None,
-            grids: vec![TerminalDelta {
+            sideband: TerminalSideband::default(), grids: vec![TerminalDelta {
                 edits: vec![TerminalEdit { bytes: 9..9, text: "\nTAIL".into() }],
                 keep_styles: 0..9,
-                styles: Vec::new(),
+                styles: Vec::new(), links: Vec::new(),
                 cursor_byte: 14,
                 screen_start_byte: 0,
                 alternate_screen: false,
@@ -235,14 +235,14 @@ fn full_scrollback_keeps_positions_on_retained_lines() {
                 cwd: None,
                 bell: 0,
                 clipboard: None,
-                grids: vec![TerminalDelta {
+                sideband: TerminalSideband::default(), grids: vec![TerminalDelta {
                     alternate_screen: false,
                     edits: vec![
                         TerminalEdit { bytes: 0..trim_bytes, text: String::new() },
                         TerminalEdit { bytes: old_len..old_len, text: appended },
                     ],
                     keep_styles: trim_bytes..old_len,
-                    styles: Vec::new(),
+                    styles: Vec::new(), links: Vec::new(),
                     cursor_byte: len,
                     screen_start_byte: len,
                 }],
@@ -294,6 +294,7 @@ fn alternate_round_trip_keeps_buffer_identity_and_primary_view() {
         cwd: None,
         bell: 0,
         clipboard: None,
+        sideband: TerminalSideband::default(),
         grids,
     };
     {
@@ -303,6 +304,7 @@ fn alternate_round_trip_keeps_buffer_identity_and_primary_view() {
             edits: vec![TerminalEdit { bytes: 0..0, text: "ALT".into() }],
             keep_styles: 0..0,
             styles: Vec::new(),
+            links: Vec::new(),
             cursor_byte: 3,
             screen_start_byte: 0,
             alternate_screen: true,
@@ -442,7 +444,7 @@ fn terminal_sessions_keep_independent_buffers_and_close_ownership() {
         fn changed_sessions(&mut self) -> Vec<u64> { std::mem::take(&mut *self.pending.borrow_mut()) }
         fn publication(&mut self, id: u64) -> Result<TerminalPublication, String> {
             self.reads.borrow_mut().push(id);
-            Ok(TerminalPublication::Delta(self.values.borrow()[id as usize - 1].to_batch()))
+            Ok(TerminalPublication::Delta(Box::new(self.values.borrow()[id as usize - 1].to_batch())))
         }
         fn close(&mut self, id: u64) -> Result<(), String> { self.closed.borrow_mut().push(id); Ok(()) }
     }
@@ -993,10 +995,10 @@ fn indirect_clone_view_and_window_track_dormant_resize() {
             cwd: None,
             bell: 0,
             clipboard: None,
-            grids: vec![TerminalDelta {
+            sideband: TerminalSideband::default(), grids: vec![TerminalDelta {
                 edits: vec![TerminalEdit { bytes: 0..0, text: "VIM".into() }],
                 keep_styles: 0..0,
-                styles: Vec::new(),
+                styles: Vec::new(), links: Vec::new(),
                 cursor_byte: 3,
                 screen_start_byte: 0,
                 alternate_screen: true,
@@ -1020,10 +1022,10 @@ fn indirect_clone_view_and_window_track_dormant_resize() {
             cwd: None,
             bell: 0,
             clipboard: None,
-            grids: vec![TerminalDelta {
+            sideband: TerminalSideband::default(), grids: vec![TerminalDelta {
                 edits: vec![TerminalEdit { bytes: 0..0, text: "prefix1\nprefix2\n".into() }],
                 keep_styles: 0..0,
-                styles: Vec::new(),
+                styles: Vec::new(), links: Vec::new(),
                 cursor_byte: 39,
                 screen_start_byte: 0,
                 alternate_screen: false,
@@ -1048,7 +1050,7 @@ fn indirect_clone_view_and_window_track_dormant_resize() {
             cwd: None,
             bell: 0,
             clipboard: None,
-            grids: Vec::new(),
+            sideband: TerminalSideband::default(), grids: Vec::new(),
         });
         s.pending = true;
     }
@@ -1094,10 +1096,10 @@ fn killing_indirect_clone_on_alternate_screen_detaches_its_annotations() {
             cwd: None,
             bell: 0,
             clipboard: None,
-            grids: vec![TerminalDelta {
+            sideband: TerminalSideband::default(), grids: vec![TerminalDelta {
                 edits: vec![TerminalEdit { bytes: 0..0, text: "VIM".into() }],
                 keep_styles: 0..0,
-                styles: Vec::new(),
+                styles: Vec::new(), links: Vec::new(),
                 cursor_byte: 3,
                 screen_start_byte: 0,
                 alternate_screen: true,
@@ -1128,7 +1130,7 @@ fn killing_indirect_clone_on_alternate_screen_detaches_its_annotations() {
             cwd: None,
             bell: 0,
             clipboard: None,
-            grids: Vec::new(),
+            sideband: TerminalSideband::default(), grids: Vec::new(),
         });
         s.pending = true;
     }
@@ -1139,4 +1141,92 @@ fn killing_indirect_clone_on_alternate_screen_detaches_its_annotations() {
         "(nil nil nil)",
         "KILLED_CLONE_ANNOTATIONS_MUST_NOT_REATTACH_TO_PRIMARY"
     );
+}
+
+#[test]
+fn sideband_hyperlinks_marks_and_events_reach_lisp() {
+    use romacs_vm::{
+        TerminalCommand, TerminalLinkRun, TerminalNotification, TerminalProgramState, TerminalProgramStatus,
+        TerminalResume,
+    };
+    let (mut vm, state) = setup();
+    vm.poll_terminal_output().unwrap();
+    let first = vm.eval_source("(romacs--term-drain-events)").unwrap().display().unwrap();
+    assert!(first.contains(":resume nil"), "the first publication's resume replaces a restored one: {first}");
+    let sideband = TerminalSideband {
+        status: Some(TerminalProgramStatus {
+            state: TerminalProgramState::Working, message: Some("hi".into()), progress: Some(40), app: None, id: None,
+        }),
+        resume: Some(TerminalResume { argv: vec!["vim".into()], ..TerminalResume::default() }),
+        completions: vec![Some(0)],
+        notifications: vec![TerminalNotification { title: "t".into(), body: Some("b".into()) }],
+        commands: vec![TerminalCommand { prompt: Some(0), input: Some(2), output: Some(5), done: Some(10), exit: Some(0) }],
+        ..TerminalSideband::default()
+    };
+    let look = |vm: &mut Vm, form: &str| vm.eval_source(form).unwrap().display().unwrap();
+    let faces = |vm: &mut Vm| vm.frame_snapshot(800, 600).unwrap().windows.remove(0).snapshot.faces;
+    let style = TerminalStyle { foreground: TerminalColor::Rgb([12, 34, 56]), ..Default::default() };
+    {
+        let mut s = state.borrow_mut();
+        s.pending = true;
+        let text = "$ ls\nfile\n$ ";
+        let mut batch = TerminalBatch::full(2, text, text.len(), 0);
+        batch.grids[0].links = vec![TerminalLinkRun { bytes: 5..9, uri: "file:///tmp/file".into() }];
+        batch.grids[0].styles = vec![TerminalStyleRun { bytes: 5..9, style }];
+        batch.sideband = sideband.clone();
+        s.batch = Some(batch);
+    }
+    vm.poll_terminal_output().unwrap();
+    assert_eq!(look(&mut vm, "(with-current-buffer terminal-buffer (list (get-text-property 6 'romacs-term-hyperlink) (get-text-property 9 'help-echo) (get-text-property 6 'keymap) (get-text-property 10 'romacs-term-hyperlink)))"),
+               "(\"file:///tmp/file\" \"file:///tmp/file\" romacs-term-hyperlink-map nil)");
+    assert_eq!(look(&mut vm, "(romacs--term-marks terminal-id)"), "((1 3 6 11 0))");
+    let linked = faces(&mut vm);
+    let drained = look(&mut vm, "(romacs--term-drain-events)");
+    for part in [":status (:state working :message \"hi\" :progress 40 :app nil :id nil)", ":completions (0) :finished t :exit 0",
+                 ":notifications ((\"t\" . \"b\"))", ":resume (:command nil :argv (\"vim\") :directory nil)"] {
+        assert!(drained.contains(part), "{part} in {drained}");
+    }
+    assert!(!drained.contains(":output"), "no output news while the hook is empty: {drained}");
+    vm.eval_source("(setq romacs-term-output-hook '(ignore))").unwrap();
+    {
+        let mut s = state.borrow_mut();
+        s.pending = true;
+        let text = "$ ls\nfile\n$ x";
+        let mut batch = TerminalBatch::full(3, text, text.len(), 0);
+        batch.grids[0].styles = vec![TerminalStyleRun { bytes: 5..9, style }];
+        batch.sideband = TerminalSideband { notifications: Vec::new(), completions: Vec::new(), ..sideband };
+        s.batch = Some(batch);
+    }
+    vm.poll_terminal_output().unwrap();
+    assert_eq!(look(&mut vm, "(with-current-buffer terminal-buffer (get-text-property 6 'romacs-term-hyperlink))"), "nil");
+    assert_eq!(faces(&mut vm), linked, "A_LINK_LEAVES_THE_TERMINAL_FACES_ALONE");
+    let drained = look(&mut vm, "(romacs--term-drain-events)");
+    assert!(drained.contains(":output t") && !drained.contains(":status"), "{drained}");
+}
+
+#[test]
+fn hyperlinks_land_and_clear_outside_a_narrowing() {
+    use romacs_vm::TerminalLinkRun;
+    let (mut vm, state) = setup();
+    vm.poll_terminal_output().unwrap();
+    let publish = |vm: &mut Vm, revision: u64, text: &str, links: Vec<TerminalLinkRun>| {
+        let mut s = state.borrow_mut();
+        s.pending = true;
+        let mut batch = TerminalBatch::full(revision, text, text.len(), 0);
+        batch.grids[0].links = links;
+        s.batch = Some(batch);
+        drop(s);
+        vm.poll_terminal_output().unwrap();
+    };
+    let link = |vm: &mut Vm| {
+        vm.eval_source("(with-current-buffer terminal-buffer (save-restriction (widen) (get-text-property 6 'romacs-term-hyperlink)))")
+            .unwrap()
+            .display()
+            .unwrap()
+    };
+    vm.eval_source("(with-current-buffer terminal-buffer (narrow-to-region 1 2))").unwrap();
+    publish(&mut vm, 2, "$ ls\nfile\n$ ", vec![TerminalLinkRun { bytes: 5..9, uri: "file:///f".into() }]);
+    assert_eq!(link(&mut vm), "\"file:///f\"", "LINKS_LAND_OUTSIDE_THE_NARROWING");
+    publish(&mut vm, 3, "$ ls\nfile\n$ x", Vec::new());
+    assert_eq!(link(&mut vm), "nil", "AND_CLEAR_THERE");
 }

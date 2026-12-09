@@ -6,6 +6,8 @@ use crate::terminal::passthrough::PassthroughConfig;
 use crate::terminal::style::TerminalCursorShape;
 use crate::terminal::TerminalAttachStatus;
 
+mod sideband;
+
 fn attach_status_name(status: TerminalAttachStatus) -> &'static str {
     match status {
         TerminalAttachStatus::Connected => "connected",
@@ -281,29 +283,32 @@ impl Leaf<'_> {
     pub(crate) fn terminal_drain_events(&mut self) -> Value {
         let mut drained = Vec::new();
         for binding in &mut self.vm.terminal_bindings.bindings {
-            if !binding.events.any() {
+            if !binding.has_events() {
                 continue;
             }
             let ev = std::mem::take(&mut binding.events);
             drained.push((
                 binding.buffer,
                 ev.title_changed.then(|| binding.title.clone()),
-                ev.cwd_changed.then(|| binding.cwd.clone()),
+                ev.cwd_changed.then(|| (binding.cwd.clone(), binding.sideband.cwd_host.clone())),
                 ev.bell_rang,
                 ev.clipboard,
                 ev.attach_failed,
+                binding.sideband.drain(),
             ));
         }
         let mut list = Value::NIL;
-        for (buffer, title, cwd, bell, clipboard, attach_failed) in drained.into_iter().rev() {
+        for (buffer, title, cwd, bell, clipboard, attach_failed, sideband) in drained.into_iter().rev() {
             let mut items = vec![buffer];
             if let Some(title) = title {
                 items.push(self.intern(":title"));
                 items.push(match title { Some(s) => self.string(&s), None => Value::NIL });
             }
-            if let Some(cwd) = cwd {
+            if let Some((cwd, host)) = cwd {
                 items.push(self.intern(":cwd"));
                 items.push(match cwd { Some(s) => self.string(&s), None => Value::NIL });
+                items.push(self.intern(":cwd-host"));
+                items.push(match host { Some(s) => self.string(&s), None => Value::NIL });
             }
             if bell {
                 items.push(self.intern(":bell"));
@@ -317,6 +322,7 @@ impl Leaf<'_> {
                 items.push(self.intern(":attach-failed"));
                 items.push(self.string(&error));
             }
+            self.sideband_items(&mut items, sideband);
             let entry = self.vm.list_value(&items);
             list = self.cons(entry, list);
         }

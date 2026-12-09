@@ -8,6 +8,7 @@ use crate::data::Object;
 use crate::{HashMap, Value, Vm};
 use super::edits::{TerminalBatch, TerminalDelta, TerminalEdit, TerminalPublication};
 use super::passthrough::PassthroughConfig;
+use super::sideband::SidebandState;
 use super::style::{TerminalCursorShape, TerminalPalette, TerminalStyles};
 
 #[derive(romacs_snapshot::Snapshot)]
@@ -85,6 +86,7 @@ pub(crate) struct TerminalBinding {
     pub(crate) bell: u64,
     pub(crate) attach_notified: bool,
     pub(crate) events: PendingEvents,
+    pub(crate) sideband: SidebandState,
     /// Cached keymap generation confirming `send_command` is not remapped.
     pub(crate) unremapped: Option<(u64, bool)>,
     pub(crate) unremapped_maps: Vec<Value>,
@@ -114,9 +116,15 @@ impl TerminalBinding {
             bell: 0,
             attach_notified: false,
             events: PendingEvents::default(),
+            sideband: SidebandState::default(),
             unremapped: None,
             unremapped_maps: Vec::new(),
         }
+    }
+
+    /// Whether Lisp has metadata or sideband changes to drain here.
+    pub(crate) fn has_events(&self) -> bool {
+        self.events.any() || self.sideband.events.any()
     }
 
     pub(crate) fn visit_values(&mut self) -> impl Iterator<Item = &mut Value> {
@@ -199,7 +207,7 @@ impl TerminalRegistry {
     }
 
     pub(crate) fn has_pending_events(&self) -> bool {
-        self.bindings.iter().any(|b| b.events.any())
+        self.bindings.iter().any(TerminalBinding::has_events)
     }
 
     /// Resolve a marker's logical user buffer when its backing buffer is a
@@ -416,7 +424,7 @@ impl Vm {
             TerminalPublication::Delta(batch) => {
                 let session = self.terminal_bindings.bindings[index].session;
                 let revision = batch.revision;
-                let result = self.apply_terminal_batch(index, batch);
+                let result = self.apply_terminal_batch(index, *batch);
                 let applied = matches!(result, Ok(true));
                 let ack = self.with_terminal_host(|host| host.published(session, revision, applied));
                 result.and_then(|ok| ack?.map(|()| ok))
@@ -443,16 +451,35 @@ impl Vm {
         }
         let grids = std::mem::take(&mut batch.grids);
         let updated_inactive = grids.iter().any(|g| g.alternate_screen != batch.alternate_screen);
-        for grid in grids {
-            if grid.alternate_screen == batch.alternate_screen {
+        let mut output = false;
+        for mut grid in grids {
+            let links = std::mem::take(&mut grid.links);
+            let from = grid.keep_styles.len();
+            let buffer = if grid.alternate_screen == batch.alternate_screen {
+                output |= grid.edits.iter().any(|edit| !edit.bytes.is_empty() || !edit.text.is_empty());
                 self.update_terminal_buffer(index, &grid.edits, grid.cursor_byte, grid.screen_start_byte)?;
                 self.terminal_bindings.bindings[index].styles.replace(grid.keep_styles, grid.styles);
+                self.terminal_bindings.bindings[index].buffer
             } else {
-                self.update_dormant_grid(index, grid)?;
-            }
+                self.update_dormant_grid(index, grid)?
+            };
+            self.link_terminal_text(index, buffer, from, links)?;
         }
+        self.note_terminal_output(index, output)?;
         self.apply_batch_metadata(index, batch, updated_inactive);
         Ok(true)
+    }
+
+    /// Queue `romacs-term-output-hook` for binding INDEX when its shown text
+    /// changed and the hook has functions in its buffer.
+    fn note_terminal_output(&mut self, index: usize, output: bool) -> Result<(), String> {
+        let buffer = self.terminal_bindings.bindings[index].buffer;
+        if output && !self.terminal_bindings.bindings[index].sideband.events.output {
+            let slot = self.slot("romacs-term-output-hook");
+            let hook = self.value_in_buffer(slot, buffer)?;
+            self.terminal_bindings.bindings[index].sideband.events.output = hook != Value::NIL && hook != Value::UNBOUND;
+        }
+        Ok(())
     }
 
     fn apply_batch_metadata(&mut self, index: usize, batch: TerminalBatch, updated_inactive: bool) {
@@ -472,7 +499,8 @@ impl Vm {
             binding.title = batch.title;
             binding.events.title_changed = true;
         }
-        if batch.cwd.is_some() && batch.cwd != binding.cwd {
+        let host_changed = binding.sideband.apply(batch.sideband);
+        if batch.cwd.is_some() && (host_changed || batch.cwd != binding.cwd) {
             binding.cwd = batch.cwd;
             binding.events.cwd_changed = true;
         }
@@ -509,7 +537,7 @@ impl Vm {
         Ok(delta.validate(text).is_ok())
     }
 
-    fn update_dormant_grid(&mut self, index: usize, delta: TerminalDelta) -> Result<(), String> {
+    fn update_dormant_grid(&mut self, index: usize, delta: TerminalDelta) -> Result<Value, String> {
         let buffer = self.terminal_bindings.bindings[index]
             .dormant
             .as_ref()
@@ -527,7 +555,7 @@ impl Vm {
         inactive.cursor_byte = delta.cursor_byte;
         inactive.screen_start_byte = delta.screen_start_byte;
         inactive.text_revision = Some(revision);
-        Ok(())
+        Ok(buffer)
     }
 
     fn create_dormant_buffer(&mut self, index: usize) -> Result<(), String> {

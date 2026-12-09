@@ -7,11 +7,12 @@ use alacritty_terminal::grid::{ReflowedRow, SourceSpan};
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::vte::ansi::{Color, NamedColor};
 use romacs_vm::{
-    TerminalColor, TerminalDelta, TerminalEdit, TerminalFallback, TerminalStyle, TerminalStyleRun, TerminalUnderline,
-    terminal_dim,
+    TerminalColor, TerminalCommand, TerminalDelta, TerminalEdit, TerminalFallback, TerminalLinkRun, TerminalStyle,
+    TerminalStyleRun, TerminalUnderline, terminal_dim,
 };
 
 use super::proto::{self, Cell, Damage, GridDamage, State};
+use super::wire_sideband::{CommandMarks, MarkAt};
 
 fn symbolic_color(color: Color) -> TerminalColor {
     let indexed = |index: usize| {
@@ -87,6 +88,7 @@ fn cell_style(cell: &Cell) -> TerminalStyle {
 pub(crate) struct Projected {
     pub(crate) text: String,
     pub(crate) styles: Vec<TerminalStyleRun>,
+    pub(crate) links: Vec<TerminalLinkRun>,
     pub(crate) cursor: Option<usize>,
     columns: Vec<(u16, i32)>,
     cells: usize,
@@ -161,6 +163,12 @@ pub(crate) fn project(row: &[Cell], columns: usize, cursor: Option<(usize, bool)
                 _ => out.styles.push(TerminalStyleRun { bytes: start..out.text.len(), style }),
             }
         }
+        if let Some(uri) = &c.hyperlink {
+            match out.links.last_mut() {
+                Some(run) if run.bytes.end == start && run.uri == *uri => run.bytes.end = out.text.len(),
+                _ => out.links.push(TerminalLinkRun { bytes: start..out.text.len(), uri: uri.clone() }),
+            }
+        }
     }
     if let Some((column, wraps)) = cursor
         && (column >= end || wraps)
@@ -183,6 +191,10 @@ struct Row {
 #[derive(Default)]
 struct Grid {
     history: VecDeque<Row>,
+    /// Each history row's rank: its index plus `first`, which advancing the
+    /// head does not reindex.
+    ranks: HashMap<u64, usize>,
+    first: usize,
     screen: Vec<Row>,
     cursor: usize,
 }
@@ -326,6 +338,7 @@ impl Grid {
             },
             keep_styles: head..kept_end,
             styles: tail.styles(stable),
+            links: tail.links(stable),
             cursor_byte: cursor,
             screen_start_byte: stable + tail.history_bytes,
             alternate_screen: tail.alternate,
@@ -334,13 +347,52 @@ impl Grid {
     }
 
     fn commit(&mut self, prepared: Prepared) -> TerminalDelta {
-        self.history.drain(..prepared.drop);
-        self.history.truncate(prepared.keep);
+        for row in self.history.drain(..prepared.drop) {
+            self.ranks.remove(&row.id);
+        }
+        self.first += prepared.drop;
+        for row in self.history.drain(prepared.keep.min(self.history.len())..) {
+            self.ranks.remove(&row.id);
+        }
         let base = self.history.back().map_or(0, |row| row.at + row.text.text.len());
-        self.history.extend(prepared.history.into_iter().map(|row| Row { at: base + row.at, ..row }));
+        for row in prepared.history {
+            self.ranks.insert(row.id, self.first + self.history.len());
+            self.history.push_back(Row { at: base + row.at, ..row });
+        }
         self.screen = prepared.screen;
         self.cursor = prepared.cursor;
         prepared.delta
+    }
+
+    /// The transcript byte of AT, if its row is still here.
+    fn locate(&self, at: MarkAt) -> Option<usize> {
+        let column = usize::from(at.column);
+        if let Some(&rank) = self.ranks.get(&at.row) {
+            let row = self.history.get(rank.checked_sub(self.first)?)?;
+            return Some(row.at - self.origin() + row.text.column_byte(column));
+        }
+        let screen_at = self.screen_at();
+        let row = self.screen.iter().find(|row| row.id == at.row)?;
+        Some(screen_at + row.at + row.text.column_byte(column))
+    }
+
+    /// MARKS as transcript bytes; a command none of whose marks is still
+    /// here is left out.
+    fn resolve(&self, marks: &[CommandMarks]) -> Vec<TerminalCommand> {
+        marks
+            .iter()
+            .filter_map(|marks| {
+                let at = |mark: Option<MarkAt>| mark.and_then(|at| self.locate(at));
+                let command = TerminalCommand {
+                    prompt: at(marks.prompt),
+                    input: at(marks.input),
+                    output: at(marks.output),
+                    done: at(marks.done),
+                    exit: marks.exit,
+                };
+                [command.prompt, command.input, command.output, command.done].iter().any(Option::is_some).then_some(command)
+            })
+            .collect()
     }
 }
 
@@ -428,6 +480,18 @@ impl Tail {
         Ok(())
     }
 
+    fn links(&self, stable: usize) -> Vec<TerminalLinkRun> {
+        let mut links = Vec::new();
+        for row in self.rows() {
+            let at = stable + row.at;
+            links.extend(row.text.links.iter().map(|run| TerminalLinkRun {
+                bytes: at + run.bytes.start..at + run.bytes.end,
+                uri: run.uri.clone(),
+            }));
+        }
+        links
+    }
+
     fn styles(&self, stable: usize) -> Vec<TerminalStyleRun> {
         let mut styles = Vec::new();
         for row in self.rows() {
@@ -474,6 +538,14 @@ impl Projection {
         }
         self.revision = damage.state.revision;
         Ok(deltas)
+    }
+
+    /// The primary screen's command MARKS as transcript bytes.
+    pub(crate) fn commands(&self, marks: &[CommandMarks]) -> Vec<TerminalCommand> {
+        if marks.is_empty() {
+            return Vec::new();
+        }
+        self.main.resolve(marks)
     }
 
     /// Plain concatenated text of the active grid (used by service diagnostics/tests).

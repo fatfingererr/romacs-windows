@@ -102,8 +102,11 @@ fn terminal_configure_passthrough(
     Ok(cx.terminal_configure_passthrough(mode_map, passthrough_map, alternate_map, send_command, track_hook))
 }}
 
-// Drain pending metadata events across terminals: a list of
-// `(BUFFER :title TITLE :cwd CWD :bell BOOL :clipboard TEXT :attach-failed ERR)' plists.
+// Drain pending metadata events across terminals: a list of `(BUFFER . PLIST)'
+// entries, PLIST holding what changed of `:title', `:cwd' with `:cwd-host',
+// `:bell', `:clipboard', `:attach-failed', `:status', `:progress', `:resume',
+// `:finished' with `:exit', `:output' and `:notifications' ((TITLE . BODY) ...).
+// `:output' comes only while `romacs-term-output-hook' has functions.
 defsubr! { name = "romacs--term-drain-events", gnu = "romacs:terminal", effect = Global,
 fn terminal_drain_events(cx) {
     Ok(cx.terminal_drain_events())
@@ -116,4 +119,13 @@ fn terminal_drain_events(cx) {
 defsubr! { name = "romacs--term-state", gnu = "romacs:terminal", effect = Reads,
 fn terminal_state(cx, session: Integer) {
     cx.terminal_state(session.0)
+}}
+
+// (romacs--term-marks SESSION): SESSION's shell commands (OSC 133) still on its
+// primary screen, oldest first, each a list (PROMPT INPUT OUTPUT DONE EXIT) of
+// buffer positions (or nil) and its exit status (or nil); nil while the
+// alternate screen shows.
+defsubr! { name = "romacs--term-marks", gnu = "romacs:terminal", effect = Reads,
+fn terminal_marks(cx, session: Integer) {
+    cx.terminal_marks(session.0)
 }}

@@ -1,7 +1,7 @@
 //! romacs-term over GNU's Lisp (`--loadup'): the keys a terminal routes
 //! through the command loop, with GNU's minibuffer, keymaps and commands.
 use romacs_vm_gui::startup;
-use romacs_vm::{CommandEvent, TerminalBatch, TerminalCursorShape, TerminalDelta, TerminalEdit, TerminalHost, TerminalInputState, TerminalPublication, Vm};
+use romacs_vm::{CommandEvent, TerminalBatch, TerminalCursorShape, TerminalDelta, TerminalEdit, TerminalHost, TerminalInputState, TerminalPublication, TerminalSideband, Vm};
 use std::{cell::RefCell, rc::Rc, time::{Duration, Instant}};
 #[path = "support/home.rs"]
 mod home;
@@ -22,14 +22,14 @@ impl TerminalHost for Host {
     fn changed_sessions(&mut self) -> Vec<u64> { vec![] }
     fn publication(&mut self, _: u64) -> Result<TerminalPublication, String> {
         let s = self.0.borrow();
-        Ok(TerminalPublication::Delta(TerminalBatch {
+        Ok(TerminalPublication::Delta(Box::new(TerminalBatch {
             base: 0, revision: 1, alternate_screen: s.alternate, screen_gen: 0, cursor_shape: TerminalCursorShape::Block,
             default_colors: [None; 2], palette: std::sync::Arc::from([]), title: None, cwd: None, bell: 0, clipboard: None,
-            grids: vec![TerminalDelta {
+            sideband: TerminalSideband::default(), grids: vec![TerminalDelta {
                 edits: vec![TerminalEdit { bytes: 0..0, text: "$ ".into() }],
-                keep_styles: 0..0, styles: Vec::new(), cursor_byte: 2, screen_start_byte: 0, alternate_screen: s.alternate,
+                keep_styles: 0..0, styles: Vec::new(), links: Vec::new(), cursor_byte: 2, screen_start_byte: 0, alternate_screen: s.alternate,
             }],
-        }))
+        })))
     }
 }
 struct Keyboard(std::collections::VecDeque<CommandEvent>);
@@ -78,6 +78,8 @@ fn a_terminal_over_gnu_lisp_routes_keys_and_keeps_the_minibuffer_s() {
         assert_eq!(signals, vec![Some("minibuffer-quit nil".into())]);
         assert_eq!(printed(&mut vm, "(list (buffer-name) (minibuffer-depth) (eq (current-local-map) romacs-term-mode-map) romacs-term--latches)"),
                    "(\"*romacs-term*\" 0 t nil)", "THE_MINIBUFFER_S_KEYS_ARE_EMACS_S");
+        assert_eq!(printed(&mut vm, "(list (featurep 'romacs-term-events) romacs-term--mode-line-cue-function (lookup-key romacs-term-mode-map [3 16]))"),
+                   "(t romacs-term--status-cue romacs-term-previous-prompt)", "THE_SHELL_INTEGRATION_LAYER_LOADS");
         // Plain passthrough keys skip the command loop under GNU's Lisp too.
         assert!(vm.terminal_passthrough_key(&CommandEvent::Character('c' as i64)).unwrap(), "GNU_LISP_S_DEFAULTS_KEEP_THE_FAST_PATH");
         assert!(!vm.terminal_passthrough_key(&CommandEvent::Character(25)).unwrap());

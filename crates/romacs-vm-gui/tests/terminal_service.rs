@@ -15,6 +15,10 @@ struct View {
     palette: romacs_vm::TerminalPalette,
     cursor_byte: usize,
     screen_start_byte: usize,
+    /// Each hyperlink published, with the text it covered then.
+    links: Vec<(String, String)>,
+    notifications: Vec<romacs_vm::TerminalNotification>,
+    completions: Vec<Option<i32>>,
 }
 
 impl View {
@@ -29,6 +33,9 @@ impl View {
             palette: std::sync::Arc::from([]),
             cursor_byte: 0,
             screen_start_byte: 0,
+            links: Vec::new(),
+            notifications: Vec::new(),
+            completions: Vec::new(),
         }
     }
 
@@ -40,6 +47,14 @@ impl View {
                 TerminalPublication::Delta(batch) => {
                     service.published(id, batch.revision, true).unwrap();
                     self.revision = batch.revision;
+                    self.notifications.extend(batch.sideband.notifications.iter().cloned());
+                    self.completions.extend(batch.sideband.completions.iter().copied());
+                    if let Some(grid) = batch.grids.iter().find(|g| g.alternate_screen == batch.alternate_screen) {
+                        let text = service.projected_text(id).unwrap();
+                        for run in &grid.links {
+                            self.links.push((run.uri.to_string(), text[run.bytes.clone()].to_owned()));
+                        }
+                    }
                     self.default_colors = batch.default_colors;
                     self.palette = batch.palette.clone();
                     if let Some(grid) = batch.grids.iter().find(|g| g.alternate_screen == batch.alternate_screen) {
@@ -51,7 +66,7 @@ impl View {
                             self.styles.extend(grid.styles.iter().cloned());
                         }
                     }
-                    self.last_batch = Some(batch);
+                    self.last_batch = Some(*batch);
                     got = true;
                 }
                 TerminalPublication::Disconnected => {
@@ -222,7 +237,7 @@ fn native_shell_colors_and_typography_reach_buffer_faces() {
 }
 
 #[test]
-fn protocol_v3_reports_cursor_shape_title_cwd_bell_and_osc52() {
+fn protocol_reports_cursor_shape_title_cwd_bell_and_osc52() {
     let mut service = Service::new();
     let id = service.create("/bin/sh", "/", 80, 8).unwrap();
     let mut view = View::new();
@@ -266,7 +281,7 @@ fn protocol_v3_reports_cursor_shape_title_cwd_bell_and_osc52() {
         }
         assert!(
             Instant::now() < deadline,
-            "v3 metadata timeout: text={:?} cursor={:?} title={saw_title:?} cwd={saw_cwd:?} clip={saw_clip:?} bell={saw_bell}",
+            "metadata timeout: text={:?} cursor={:?} title={saw_title:?} cwd={saw_cwd:?} clip={saw_clip:?} bell={saw_bell}",
             view.text,
             view.state.cursor_shape
         );
@@ -787,4 +802,52 @@ fn direct_helper_pty_writer_drops_stale_input_gen_bypassing_service() {
 
     send_rec(&mut talk, proto::kind::CLOSE, &[]);
     let _ = spawn::signal(&child.pidfd, Some(child.pid), libc::SIGTERM);
+}
+
+#[test]
+fn shell_integration_sideband_reaches_the_session() {
+    let mut service = Service::new();
+    let id = service.create("/bin/sh", "/", 60, 20).unwrap();
+    let mut view = View::new();
+    service.send(id, b"stty -echo; printf 'TP=%s\\n' \"$TERM_PROGRAM\"\n").unwrap();
+    wait(&mut service, id, &mut view, |v| v.text.contains("TP=romacs"));
+    service
+        .send(id, concat!(
+            "printf '\\033]133;A\\007P> \\033]133;B\\007cmd\\n\\033]133;C\\007OUT1\\nOUT2\\n\\033]133;D;3\\007",
+            "\\033]133;A\\007\\033]133;C\\007X\\n\\033]133;D;5\\007'; ",
+            "printf '\\033]7;file://otherhost/srv/x%%20y\\007'; ",
+            "printf '\\033]8;;https://example.org/\\007LINK\\033]8;;\\007\\n'; ",
+            "printf '\\033]7501;state=working;msg=hi;progress=40\\033\\\\'; ",
+            "printf '\\033]9;4;1;50\\007\\033]9;agent: done\\007'; ",
+            "printf '\\033]7577;token=wrong;cmd=rm\\007'; ",
+            "printf '\\033]7577;token=%s;cmd=vim%%20notes\\007' \"$OSC7577_TOKEN\"; ",
+            "printf 'END\\n'\n",
+        ).as_bytes())
+        .unwrap();
+    wait(&mut service, id, &mut view, |v| {
+        v.text.contains("END") && v.last_batch.as_ref().is_some_and(|b| b.sideband.resume.is_some())
+    });
+    let batch = view.last_batch.clone().unwrap();
+    let side = &batch.sideband;
+    assert_eq!((batch.cwd.as_deref(), side.cwd_host.as_deref()), (Some("/srv/x y"), Some("otherhost")));
+    let status = side.status.clone().unwrap();
+    assert_eq!((status.state.name(), status.message.as_deref(), status.progress), ("working", Some("hi"), Some(40)));
+    assert_eq!(side.progress.map(|p| (p.state.name(), p.percent)), Some(("normal", Some(50))));
+    assert_eq!(side.resume.as_ref().and_then(|r| r.command.as_deref()), Some("vim notes"));
+    assert_eq!(view.completions, [Some(3), Some(5)], "both commands of one write, in order");
+    assert_eq!(view.notifications, [romacs_vm::TerminalNotification { title: "agent".into(), body: Some("done".into()) }]);
+    assert!(view.links.contains(&("https://example.org/".into(), "LINK".into())), "{:?}", view.links);
+    let command = side.commands.iter().find(|c| c.exit == Some(3)).copied().unwrap();
+    let (prompt, input, output, done) =
+        (command.prompt.unwrap(), command.input.unwrap(), command.output.unwrap(), command.done.unwrap());
+    assert_eq!(&view.text[prompt..input], "P> ");
+    assert_eq!(&view.text[output..done], "OUT1\nOUT2\n");
+    // A status change alone, on a still screen, is published too.
+    service.send(id, b"printf '\\033]7501;state=blocked\\033\\\\'; sleep 3\n").unwrap();
+    let asked = Instant::now();
+    wait(&mut service, id, &mut view, |v| {
+        v.last_batch.as_ref().and_then(|b| b.sideband.status.as_ref()).is_some_and(|s| s.state.name() == "blocked")
+    });
+    assert!(asked.elapsed() < Duration::from_secs(2), "status took {:?}", asked.elapsed());
+    service.close(id).unwrap();
 }
