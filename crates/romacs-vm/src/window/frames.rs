@@ -222,13 +222,16 @@ impl Windows<'_> {
         self.vm.frame_changed(frame).map_err(internal)
     }
 
-    /// The top-level frame's panes show pane headers in STYLE.
-    pub(crate) fn set_frame_pane_header(&mut self, frame: Value, style: crate::frame::PaneHeaderStyle) -> std::result::Result<(), Fault> {
+    /// The top-level frame's pane header parameter KEY, `romacs-pane-header`
+    /// or `romacs-pane-header-header-line`, takes VALUE (`PaneHeaderParams::with`).
+    pub(crate) fn set_frame_pane_header(&mut self, frame: Value, key: Value, value: Value) -> std::result::Result<(), Fault> {
         let frame = self.decode_live_frame(frame)?;
         if self.is_child_frame(frame)? { return Ok(()); }
+        let (key, value) = (self.vm.symbol_name_of(key).unwrap_or_default(), self.vm.symbol_name_of(value));
         let f = self.vm.frame_mut(frame).map_err(internal)?;
-        if f.pane_header == style { return Ok(()); }
-        f.pane_header = style;
+        let Some(params) = f.pane_header.with(&key, value.as_deref()) else { return Ok(()) };
+        if f.pane_header == params { return Ok(()); }
+        f.pane_header = params;
         self.vm.frame_changed(frame).map_err(internal)
     }
 

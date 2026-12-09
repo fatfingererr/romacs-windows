@@ -1,5 +1,5 @@
 //! Frame and INITIAL-terminal primitives; no TTY backend is implied.
-use super::*; use crate::frame::{ChildGeometry, PaneHeaderStyle};
+use super::*; use crate::frame::ChildGeometry;
 
 defsubr! { name = "framep", gnu = "frame.c:286", effect = Reads,
 fn framep(cx, object: Value) { Ok(cx.windows().frame_p(object)) }}
@@ -253,7 +253,8 @@ fn alpha_lower_limit(cx: &mut Leaf<'_>) -> std::result::Result<f32, Fault> {
 /// `right-fringe' its fringes; `right-divider-width', `bottom-divider-width'
 /// and `internal-border-width' the gaps between and around its windows;
 /// `tab-bar-lines' its tab bar; `romacs-pane-header' its panes' headers,
-/// `pill' or `strip', else none (VM2-PANE-HEADER). Other parameters, and every parameter of a
+/// `pill' or `strip', else none (VM2-PANE-HEADER), and
+/// `romacs-pane-header-header-line' where their header lines go. Other parameters, and every parameter of a
 /// frame without a window system, are only stored; but an owner's frames,
 /// laid out for its master's display, take their fringes.
 fn handle_frame_parameter(cx: &mut Leaf<'_>, frame: Value, key: Value, value: Value) -> std::result::Result<(), Fault> {
@@ -273,9 +274,8 @@ fn handle_frame_parameter(cx: &mut Leaf<'_>, frame: Value, key: Value, value: Va
         // pgtk_set_tab_bar_lines (pgtkfns.c:444): an integer >= 0, else 0.
         let lines = value.integer_value().filter(|&n| n >= 0).map_or(0, |n| n.min(i64::from(i32::MAX)) as u32);
         cx.windows().set_frame_tab_bar_lines(frame, lines)
-    } else if key == cx.intern("romacs-pane-header") {
-        let style = if value == cx.intern("pill") { PaneHeaderStyle::Pill } else if value == cx.intern("strip") { PaneHeaderStyle::Strip } else { PaneHeaderStyle::None };
-        cx.windows().set_frame_pane_header(frame, style)
+    } else if key == cx.intern("romacs-pane-header") || key == cx.intern("romacs-pane-header-header-line") {
+        cx.windows().set_frame_pane_header(frame, key, value)
     } else if key == cx.intern("alpha-background") {
         let background = opacity(cx, value)?.unwrap_or(1.0);
         cx.windows().set_frame_background_alpha(frame, background)

@@ -1,6 +1,6 @@
 //! The root frame's pane headers (VM2-PANE-HEADER): a band atop each pane,
 //! GNU's per-window tab line, drawn natively in Rust from
-//! `romacs-pane-header-segments' (`spec.rs', `render.rs'), kept per window
+//! `romacs-pane-header-segments' (`spec.rs', `render.rs', `cut.rs'), kept per window
 //! (`headers.rs'), clicked through `romacs--pane-header-string-at'
 //! (`click.rs'). The same segments expand inline where a mode line names
 //! `romacs--pane-header-text' (`romacs-pane-header-style' `none', and
@@ -17,6 +17,10 @@ mod render;
 mod click;
 #[path = "headers.rs"]
 mod headers;
+#[path = "embed.rs"]
+mod embed;
+#[path = "cut.rs"]
+mod cut;
 pub(crate) use headers::HeaderRecord;
 
 pub(super) fn name_hash(name: Option<&str>) -> u64 {

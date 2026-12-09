@@ -58,6 +58,46 @@ focus edge, and inactive dimming (=lisp/ui/romacs-chrome.el=), each pane's
 header (=lisp/ui/romacs-pane-header.el=), and top-right message toasts
 (=romacs-layer-toast=).
 
+** Unified pane headers (=romacs-pane-header=)
+
+Each live root-frame pane displays a native header in GNU's tab-line slot
+(=romacs-pane-header-style=: =pill= by default, =strip=, or =none=) while
+suppressing per-window mode lines.  How buffer-local =header-line-format=
+interacts with the pane header is governed by =romacs-pane-header-header-line=
+(published on the root frame by =romacs-chrome-apply=) and the buffer-local
+override =romacs-pane-header= (=auto=, =embed=, =below= / =t=, =replace=, or
+=nil=):
+
+- =embed= *(default)*: the built-in =header-line= segment (priority 85,
+  included in both =romacs-pane-header-segments= and
+  =romacs-pane-header-inactive-segments=) expands the buffer's
+  =header-line-format= into the right side of the pane header — squeezing
+  leading, trailing, and wide spaces, stripping =header-line*= background
+  faces while preserving semantic face runs (dimmed 45% toward the
+  background on inactive panes) and clickable =local-map=s (their
+  =[header-line mouse-1]= bindings answer the pane header's =tab-line=
+  clicks), and when narrow dropping its last whole segments (parted by
+  two spaces or =·=) without =…=, cutting a lone long segment with =…=
+  — and suppresses the separate =header-line= band
+  (=window-header-line-height= returns 0).  A segment list without
+  =header-line= shows no header line there and leaves the tab its usual
+  room.  Beside an embedded header line the whole tab keeps to 48% of the
+  pane, its mode's name kept where both fit.  The tab cuts a file's
+  buffer name in its middle with =…= (keeping its extension) and a
+  special or prose name (=*agent: Romacs*=) at its end, measured in
+  columns, so wide characters (and a wide =…=) fit.
+- =below= *(or buffer-local =t=)*: stacks =header-line-format= as a sub-bar
+  directly below the pane header.  Column-header modes in
+  =romacs-pane-header-column-modes= (=tabulated-list-mode=, =ibuffer-mode=,
+  =proced-mode=, =ruler-mode=) and =org-columns= opt into stacked headers
+  automatically.  In =pill= style, stacked sub-bars paint on the pane's own
+  canvas in =romacs-pane-header-sub= / =romacs-pane-header-sub-inactive=
+  (derived on =romacs-chrome-faces-functions= to >= 5.0:1 active and >= 4.5:1
+  after pane dimming) with a 1 px GPU bottom hairline in
+  =romacs-pane-header-rule=.
+- =replace=: lets =header-line-format= replace the pane header (also used
+  under =romacs-classic-chrome=).
+
 ** Workspace window, focus and hiding
 
 - =romacs-layer-workspace-window= is the one answer to "which root window is

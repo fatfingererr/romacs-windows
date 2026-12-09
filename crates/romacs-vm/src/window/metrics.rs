@@ -108,10 +108,14 @@ impl Windows<'_> {
         self.header_line_format_beside(w, mode_line)
     }
 
-    /// `header_line_format` for W, whose mode line `mode_line` says it wants.
+    /// `header_line_format` for W, whose mode line `mode_line` says it
+    /// wants: none while its pane header shows the header line on its
+    /// right (`HeaderPlacement::EmbedHeaderLine`), which the band's room
+    /// goes back to the body for.
     pub(crate) fn header_line_format_beside(&mut self, w: Value, mode_line: bool) -> std::result::Result<Value, Fault> {
         let format = self.vm.raw_header_line_format(w).map_err(internal)?;
         let tab = self.vm.window_tab_line_height(w).map_err(internal)?;
+        if tab > 0 && self.vm.window_header_placement(w).map_err(internal)? == crate::window::HeaderPlacement::EmbedHeaderLine { return Ok(Value::NIL); }
         let line = self.vm.window_state.line;
         let tall = self.get(w)?.height > tab + if mode_line { 2 * line } else { line };
         Ok(if tall { format } else { Value::NIL })

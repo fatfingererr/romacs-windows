@@ -20,7 +20,7 @@ fn text(utf8: &str) -> TextSlice {
 }
 
 fn window(id: u64, x: u32) -> PlacedWindowSnapshot {
-    let snapshot = WindowSnapshot { underline_rules: UnderlineRules::default(), band_stretches: BandStretches::default(),
+    let snapshot = WindowSnapshot { underline_rules: UnderlineRules::default(), band_stretches: BandStretches::default(), header_line_rule: None,
         id, width: 300, height: 100, start_byte: 0, point_byte: 0, buffer_version: 1, text: text("hello"),
         mode_line: None, mode_line_face: FaceHandle(0), header_line: None, header_line_face: FaceHandle(0),
         vscroll_px: 0, hscroll: Hscroll::default(), tab_width: 8, wrap: LineWrap::default(), cursor_off: false, cursor: CursorKinds::default(),
@@ -98,10 +98,14 @@ fn a_hairline_spans_the_right_align_room_short_of_either_end() {
     let column = tab_line_advance(&painted);
     assert!((x - (BAND_PAD + 7.0 * column + 8.0)).abs() < 0.01, "{x}");
     assert!((x + width - (300.0 - BAND_PAD - 2.0 * column - 8.0)).abs() < 0.01, "{width}");
-    // A room under 16 pixels (under one column here) has none.
+    // A room leaving a line under 56 pixels has none: no stray dash.
     let fit = std::iter::successors(Some(column), |w| Some(w + column)).take_while(|w| *w <= 300.0 - 2.0 * BAND_PAD).count();
     let full = frame(vec![header(1, 0, 0, &"m".repeat(fit - 2))]);
     assert!(hairlines(&paint(&full)).is_empty());
+    let inner = 300.0 - 2.0 * BAND_PAD;
+    let speck = (1..u16::try_from(fit).unwrap()).find(|&n| { let line = inner - f32::from(n + 2) * column - 2.0 * 8.0; line > 0.0 && line < 56.0 }).expect("a name leaving a dash");
+    assert!(hairlines(&paint(&frame(vec![header(1, 0, 0, &"m".repeat(usize::from(speck)))]))).is_empty(), "{speck}");
+    assert!(hairlines(&paint(&two_panes())).iter().all(|&(_, _, width)| width >= 56.0));
 }
 
 fn tab_line_advance(frame: &FrameGlyphBuffer) -> f32 {
@@ -200,4 +204,29 @@ fn moved_point_and_new_header(shape: HeaderShape) {
     assert_eq!(moved.glyphs.bars(), whole.glyphs.bars());
     let edges = |glyphs: &[FrameGlyph]| glyphs.iter().filter(|g| matches!(g, FrameGlyph::Background { bounds, .. } if (bounds.height - 1.0).abs() < 0.01)).count();
     assert_eq!(edges(moved.glyphs.bars()), if shape == HeaderShape::Strip { 2 } else { 0 }, "{shape:?}: the strips' edges, laid out again");
+}
+
+/// A column header line stacked under a pane header is ruled off the body:
+/// a 1 px line in its rule's colour along its bottom edge, the window's
+/// width; a header line with no rule has none.
+#[test]
+fn a_column_header_line_is_ruled_off_the_body() {
+    let mut snapshot = two_panes();
+    let colour = [0xab, 0xcd, 0xef];
+    snapshot.windows[0].snapshot.header_line = Some(text("PID  Command"));
+    snapshot.windows[0].snapshot.header_line_rule = Some(colour);
+    snapshot.windows[1].snapshot.header_line = Some(text("Name"));
+    let painted = paint(&snapshot);
+    let rules: Vec<_> = painted.glyphs.iter().filter_map(|glyph| match glyph {
+        FrameGlyph::Background { bounds, color } if (bounds.height - 1.0).abs() < 0.01 && *color == crate::color(colour) => Some((bounds.x, bounds.y, bounds.width)),
+        _ => None,
+    }).collect();
+    assert_eq!(rules.len(), 1, "{rules:?}");
+    let (x, y, width) = rules[0];
+    assert_eq!((x, width), (0.0, 300.0));
+    let row = painted.glyphs.iter().find_map(|glyph| match glyph {
+        FrameGlyph::Char { row_role: GlyphRowRole::HeaderLine, y, height, window_id, .. } if *window_id == DisplayWindowId::new(1) => Some(y + height),
+        _ => None,
+    }).unwrap();
+    assert!(y >= row - 1.0 && y < 20.0 + 40.0, "the rule at the header line's bottom: {y}, its text ends at {row}");
 }

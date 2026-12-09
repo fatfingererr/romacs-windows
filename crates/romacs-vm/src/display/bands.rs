@@ -194,6 +194,16 @@ impl Vm {
         let band = outcome?;
         self.mode_line_string(&band, face)
     }
+    /// The colour of the 1 px rule under WINDOW's header line
+    /// (`WindowSnapshot::header_line_rule`), where it shows one (`header_line`)
+    /// stacked under its pane header: `romacs-pane-header-rule`'s
+    /// foreground in TABLE, else `romacs-pane-border`'s, else the default's.
+    pub(super) fn header_line_rule(&mut self, window: Value, table: &TableRef, header_line: bool) -> Result<Option<[u8; 3]>> {
+        if !header_line || self.window_tab_line_height(window)? == 0 { return Ok(None); }
+        let ft = self.face_table(table);
+        let face = ["romacs-pane-header-rule", "romacs-pane-border"].iter().find_map(|n| self.band_face(ft, n, "default")).unwrap_or(FaceHandle(0));
+        Ok(Some(ft.face(face).foreground))
+    }
     /// BANDS as the window paints them (`band_slice'), each band's text
     /// with the stretches its `(space ...)' displays make, resolved with
     /// the window ROOT holds.
@@ -386,16 +396,25 @@ impl Vm {
         let defined = self.named(self.face_table(&table), wanted).is_some();
         Ok(if defined { wanted } else { "mode-line" }.to_owned())
     }
-    /// CURRENT_HEADER_LINE_ACTIVE_FACE_ID (dispextern.h): `header-line-active'
-    /// or `-inactive' as the mode line chooses, else the `header-line' they
-    /// inherit, else the mode line's face.
+    /// `CURRENT_HEADER_LINE_ACTIVE_FACE_ID` (dispextern.h): for a header line
+    /// stacked under a pane header, `romacs-pane-header-sub` or
+    /// `-inactive` where defined; else `header-line-active` or `-inactive`
+    /// as the mode line chooses, else the `header-line` they inherit, else
+    /// the mode line's face.
     pub(super) fn header_line_face_name(&mut self, window: Value) -> Result<String> {
         let selected = window == self.real_selected_window()?;
         let slot = self.slot("mode-line-in-non-selected-windows");
         let distinguish = self.variable_value(slot)? != Value::NIL;
-        let wanted = if selected || !distinguish { "header-line-active" } else { "header-line-inactive" };
+        let active = selected || !distinguish;
+        let stacked = self.window_header_placement(window)? == crate::window::HeaderPlacement::StackBelow
+            && self.window_tab_line_height(window)? > 0;
         let table = self.display_faces()?;
         let ft = self.face_table(&table);
+        if stacked {
+            let sub = if active { "romacs-pane-header-sub" } else { "romacs-pane-header-sub-inactive" };
+            if self.named(ft, sub).is_some() { return Ok(sub.to_owned()); }
+        }
+        let wanted = if active { "header-line-active" } else { "header-line-inactive" };
         if self.named(ft, wanted).is_some() { return Ok(wanted.to_owned()); }
         if self.named(ft, "header-line").is_some() { return Ok("header-line".to_owned()); }
         self.mode_line_face_name(window)

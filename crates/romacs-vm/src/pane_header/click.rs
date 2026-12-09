@@ -11,8 +11,7 @@ use crate::{Form, Known, Result, Value, Vm};
 
 /// What a run of a header's bytes was made from, its length last: plain
 /// text, the buffer's or the mode's name, a `:var' segment's string, or a
-/// cached band (0 `global-mode', 1 `minor-modes', 2 `major-mode', 3
-/// `process').
+/// cached band (`SlowCache::bands`).
 #[derive(Clone, Copy)]
 pub(super) enum ClickPiece { Plain(usize), BufferName(usize), ModeName(usize), Var(usize, usize), Band(u8, usize) }
 pub(super) enum ClickRecord { None, Native(Vec<ClickPiece>) }
@@ -36,8 +35,7 @@ impl ClickPiece {
 impl Vm {
     fn piece_click_props(&mut self, buf: Value, clicks: &[ClickPiece], slow: &SlowCache, wanted: &'static [&'static str]) -> Result<Vec<(std::ops::Range<usize>, mode_line::Projected)>> {
         if wanted.is_empty() { return Ok(vec![]); }
-        let bands = [slow.global_mode.as_ref().map(|x| &x.1), slow.minor_modes.as_ref().map(|x| &x.1),
-                     slow.major_mode.as_ref().map(|x| &x.1), slow.process.as_ref().map(|x| &x.1)];
+        let bands = slow.bands();
         let keys: Vec<_> = wanted.iter().map(|&n| (n, crate::store_val::store_key(self.intern_property_key(n)))).collect();
         let (mut out, mut at) = (vec![], 0usize);
         for &c in clicks {
@@ -131,8 +129,7 @@ impl Vm {
         let s = self.make_lisp_string(text.into_bytes(), multibyte);
         self.set_var(root, s);
         for segment in segments { self.put_piece(root, segment.bytes.clone(), &segment.name); }
-        let bands = [slow.global_mode.as_ref().map(|x| &x.1), slow.minor_modes.as_ref().map(|x| &x.1),
-                     slow.major_mode.as_ref().map(|x| &x.1), slow.process.as_ref().map(|x| &x.1)];
+        let bands = slow.bands();
         let mut at = 0usize;
         for &piece in pieces {
             let live_buf = self.var(bslot);
@@ -154,7 +151,10 @@ impl Vm {
                     n
                 }
                 ClickPiece::Var(slot, n) => { if live && let Ok(src) = self.bar_var(slot, live_buf) { self.copy_click_props(root, at, n, src)?; } n }
-                ClickPiece::Band(idx, n) => { if let Some(b) = bands.get(idx as usize).copied().flatten() { self.apply_band_props(root, at, n, b)?; } n }
+                ClickPiece::Band(idx, n) => {
+                    if let Some(b) = bands.get(idx as usize).copied().flatten() { self.apply_band_props(root, at, n, b, idx == super::embed::HEADER_LINE_BAND)?; }
+                    n
+                }
             };
             at += n;
         }
@@ -199,6 +199,21 @@ impl Vm {
         Ok(self.alloc_cons(string, index))
     }
 
+    /// MAP, an embedded header line's `local-map' or `keymap', as the pane
+    /// header it shows on reads it: a click there is a `tab-line' event,
+    /// so its `header-line' bindings answer under `tab-line' too, MAP the
+    /// parent for the rest. MAP itself where it binds no `header-line'.
+    fn tab_line_view(&mut self, map: Value) -> Value {
+        let Some(keymap) = self.resolve_keymap(map) else { return map };
+        let header_line = self.intern("header-line");
+        let sub = self.lookup_one_event(keymap, header_line, false, false).unwrap_or(Value::NIL);
+        if self.resolve_keymap(sub).is_none() { return map; }
+        let (tab_line, symbol) = (self.intern("tab-line"), self.intern("keymap"));
+        let binding = self.alloc_cons(tab_line, sub);
+        let bindings = self.alloc_cons(binding, keymap);
+        self.alloc_cons(symbol, bindings)
+    }
+
     fn copy_click_props(&mut self, dst_root: usize, dst_byte: usize, dst_len: usize, src: Value) -> Result<()> {
         let keys = ["local-map", "keymap", "help-echo"].map(|n| crate::store_val::store_key(self.intern_property_key(n)));
         let spans: Vec<_> = match self.object_if(src) {
@@ -217,13 +232,16 @@ impl Vm {
     }
 
     /// BAND's click properties over its first LEN bytes, onto the string
-    /// in DST_ROOT's slot from DST_BYTE.
-    fn apply_band_props(&mut self, dst_root: usize, dst_byte: usize, len: usize, band: &Band) -> Result<()> {
+    /// in DST_ROOT's slot from DST_BYTE; an embedded header line's maps
+    /// (`header_line`) as a pane header reads them (`tab_line_view`).
+    fn apply_band_props(&mut self, dst_root: usize, dst_byte: usize, len: usize, band: &Band, header_line: bool) -> Result<()> {
         for (r, props) in &band.props {
             let (start, end) = (r.start.min(len), r.end.min(len));
             if start >= end { continue; }
             for (name, form) in props.iter() {
-                let (prop, val) = (crate::store_val::store_key(self.intern_property_key(name)), self.ml_prop_value(form)?);
+                let mut val = self.ml_prop_value(form)?;
+                if header_line && matches!(*name, "local-map" | "keymap") { val = self.tab_line_view(val); }
+                let prop = crate::store_val::store_key(self.intern_property_key(name));
                 let sv = self.store_pool.intern(val);
                 if let Ok(Object::String(s)) = self.object_mut(self.var(dst_root)) {
                     let total = s.bytes().len();

@@ -416,11 +416,12 @@ impl Vm {
         let (tab_width, wrap) = (self.buffer_tab_width(buffer)?, self.window_line_wrap(window, buffer)?);
         let table = self.window_faces(window)?;
         let chrome = self.window_chrome(window, &table, false)?;
+        let header_line_rule = self.header_line_rule(window, &table, header_line.is_some())?;
         let faces = shown.faces.published(self.face_table(&shown.table));
         let empty = TextSlice { extends: vec![], utf8: String::new(), face_runs: vec![], raw: vec![] };
         let snapshot = WindowSnapshot {
             underline_rules: Default::default(),
-            band_stretches: BandStretches { header_line: header_stretches, mode_line: mode_stretches },
+            band_stretches: BandStretches { header_line: header_stretches, mode_line: mode_stretches }, header_line_rule,
             id, width, height, start_byte: shown.start_byte, point_byte: shown.point_byte, buffer_version: 0,
             text: std::mem::replace(&mut shown.text, empty), mode_line, mode_line_face, header_line, header_line_face,
             vscroll_px, hscroll: self.window_hscroll_px(window, buffer)?, faces, tab_width, wrap,

@@ -20,15 +20,15 @@ pub(crate) struct HeaderLook {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Builtin {
     State, Position, Selection, Buffer, ModeIcon, BufferName, Narrow, Modified,
-    Vc, MajorMode, Process, MinorModes, GlobalMode, CentreAlign, RightAlign, Tab,
+    Vc, MajorMode, Process, MinorModes, GlobalMode, CentreAlign, RightAlign, Tab, HeaderLine,
 }
-pub(super) const BUILTINS: [(&str, Builtin, Option<i64>); 16] = [
+pub(super) const BUILTINS: [(&str, Builtin, Option<i64>); 17] = [
     ("state", Builtin::State, None), ("position", Builtin::Position, Some(80)), ("selection", Builtin::Selection, Some(75)),
     ("buffer", Builtin::Buffer, None), ("mode-icon", Builtin::ModeIcon, None), ("buffer-name", Builtin::BufferName, None),
     ("narrow", Builtin::Narrow, None), ("modified", Builtin::Modified, None), ("vc", Builtin::Vc, Some(60)),
     ("major-mode", Builtin::MajorMode, None), ("process", Builtin::Process, Some(55)), ("minor-modes", Builtin::MinorModes, Some(50)),
     ("global-mode", Builtin::GlobalMode, Some(40)), ("centre-align", Builtin::CentreAlign, None), ("right-align", Builtin::RightAlign, None),
-    ("tab", Builtin::Tab, None),
+    ("tab", Builtin::Tab, None), ("header-line", Builtin::HeaderLine, Some(85)),
 ];
 
 /// A compiled segment: a built-in, with the priority its list gives it
@@ -57,8 +57,11 @@ impl Vm {
         let key = (self.known_var(Known::RomacsPaneHeaderSpecEpoch).0, self.content_key(list));
         if state.spec_epoch == key { return Ok(()); }
         state.spec.clear();
-        // A pane header no segment list names shows its tab.
-        if state.look.is_some() && list == Value::UNBOUND { state.spec.push(BarItem::Builtin(Builtin::Tab, None)); }
+        // A pane header no segment list names shows its tab and, on its
+        // right, its header line, as the default lists do.
+        if state.look.is_some() && list == Value::UNBOUND {
+            state.spec.extend([Builtin::Tab, Builtin::RightAlign, Builtin::HeaderLine].map(|b| BarItem::Builtin(b, None)));
+        }
         let mut cur = list;
         while let Ok((head, tail)) = self.cons_pair(cur) {
             if let Some(item) = self.parse_bar_item(head)? { state.spec.push(item); }

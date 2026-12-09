@@ -2,7 +2,7 @@
 //! and VM-level fringe/divider/mode-line/pane-header queries.
 use romacs_core::window_geometry::{self, CellSize, PlanNode, Rect, SplitAxis, TopFrameChrome};
 
-use super::ROOT;
+use super::{HeaderPlacement, ROOT, placement::{self, PaneWant}};
 use crate::{Result, Value, Vm, coordinates, data::Object, known::Known};
 
 struct TopFrameLayout {
@@ -344,30 +344,46 @@ impl Vm {
 
     /// Whether the pane headers own WINDOW's mode line (VM2-PANE-HEADER):
     /// a root-frame window draws none of its own while its frame shows pane
-    /// headers, even where its header yields to a header line.
+    /// headers, even where a header line takes its header's place.
     pub(crate) fn headers_own_mode_line(&self, window: Value) -> bool {
         let Ok(w) = self.window(window) else { return false };
-        !w.mini && self.frame(w.frame).is_ok_and(|f| f.parent == Value::NIL && f.pane_header != crate::frame::PaneHeaderStyle::None)
+        !w.mini && self.frame(w.frame).is_ok_and(|f| f.parent == Value::NIL && f.pane_header.style != crate::frame::PaneHeaderStyle::None)
+    }
+
+    /// Where WINDOW's pane header and header line go
+    /// (`placement::pane_header_placement`): `Legacy` for a mini-window, a
+    /// dead window and a child frame's, else as its frame's pane header
+    /// parameters and its buffer's `romacs-pane-header` say.
+    pub(crate) fn window_header_placement(&mut self, window: Value) -> Result<HeaderPlacement> {
+        let Ok(w) = self.window(window) else { return Ok(HeaderPlacement::Legacy) };
+        let (frame, buffer, mini, live) = (w.frame, w.buffer, w.mini, w.live());
+        let params = match self.frame(frame) {
+            Ok(f) if f.parent == Value::NIL && !mini && live => f.pane_header,
+            _ => return Ok(HeaderPlacement::Legacy),
+        };
+        let window_system = self.window_system_open();
+        if !window_system || params.style == crate::frame::PaneHeaderStyle::None { return Ok(HeaderPlacement::Legacy); }
+        let header_line = self.raw_header_line_format(window)? != Value::NIL;
+        let slot = self.slot("romacs-pane-header");
+        let want = match self.value_in_buffer(slot, buffer).unwrap_or(Value::UNBOUND) {
+            Value::NIL => PaneWant::Never,
+            Value::TRUE => PaneWant::Below,
+            v => PaneWant::named(v.index_if(7).and_then(|i| i.checked_sub(1)).and_then(|s| self.symbol_names.get(s)).map(String::as_str)),
+        };
+        Ok(placement::pane_header_placement(window_system, params, want, header_line))
     }
 
     /// The height of WINDOW's pane header, GNU's tab line (window.c
-    /// `window_wants_tab_line`): a live root-frame window on a window system
-    /// whose frame shows pane headers and whose buffer's `romacs-pane-header`
-    /// allows one (`t` always, nil never, else unless it shows a header
-    /// line), while it keeps a body line under it and its header line.
+    /// `window_wants_tab_line`): where its placement shows one
+    /// (`window_header_placement`), while it keeps a body line under it
+    /// and, stacked below it, its header line's.
     pub(crate) fn window_tab_line_height(&mut self, window: Value) -> Result<u32> {
-        if !self.window_system_open() { return Ok(0); }
-        let Ok(w) = self.window(window) else { return Ok(0) };
-        let (frame, height, buffer) = (w.frame, w.height, w.buffer);
-        if w.mini || !w.live() || !self.frame(frame).is_ok_and(|f| f.parent == Value::NIL && f.pane_header != crate::frame::PaneHeaderStyle::None) {
-            return Ok(0);
-        }
-        let header = self.raw_header_line_format(window)? != Value::NIL;
-        let slot = self.slot("romacs-pane-header");
-        let wanted = self.value_in_buffer(slot, buffer).unwrap_or(Value::UNBOUND);
-        let shown = wanted == Value::TRUE || (wanted != Value::NIL && !header);
+        let placement = self.window_header_placement(window)?;
+        if !placement.has_tab() { return Ok(0); }
+        let (frame, height) = { let w = self.window(window)?; (w.frame, w.height) };
+        let stacked = placement == HeaderPlacement::StackBelow && self.raw_header_line_format(window)? != Value::NIL;
         let (tab, line, [_, below]) = (self.pane_header_height(frame)?, self.window_state.line, self.window_dividers(window)?);
-        Ok(if shown && height >= tab + line * (1 + u32::from(header)) + below { tab } else { 0 })
+        Ok(if height >= tab + line * (1 + u32::from(stacked)) + below { tab } else { 0 })
     }
 
     /// The height of every pane header of FRAME's top-level frame: the row
@@ -376,7 +392,7 @@ impl Vm {
     pub(crate) fn pane_header_height(&self, frame: Value) -> Result<u32> {
         let top = self.top_frame(frame);
         let measured = self.top_geometry(top)?.header_height;
-        Ok(if measured == 0 { self.window_state.line + self.frame(top)?.pane_header.shape().room() } else { measured })
+        Ok(if measured == 0 { self.window_state.line + self.frame(top)?.pane_header.style.shape().room() } else { measured })
     }
 
     /// The header line format WINDOW's parameter or its buffer gives it,

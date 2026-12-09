@@ -13,6 +13,8 @@ mod change;
 mod frames;
 mod layout;
 mod metrics;
+mod placement;
+pub(crate) use placement::HeaderPlacement;
 mod primitives;
 mod selection;
 mod tree;

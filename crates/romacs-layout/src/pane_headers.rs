@@ -8,8 +8,11 @@ use romacs_display_protocol::{DisplayWindowId, FaceId, FrameGlyph, FrameGlyphBuf
 use romacs_layout_input::{Face, FaceHandle, FaceRun, HeaderShape, PaneHeaderSnapshot, PaneHeaders, BAND_PAD, TextSlice};
 
 /// How far the hairline across a header's right-align room stays from
-/// either end of it; a narrower room has none.
+/// either end of it.
 const HAIRLINE_INSET: f32 = 8.0;
+
+/// The shortest hairline drawn: a shorter one reads as a stray dash.
+const HAIRLINE_LEAST: f32 = 56.0;
 
 /// One header laid out: its characters' range in the shared list, their
 /// places, and each one's pill face slot.
@@ -116,11 +119,12 @@ fn shifted(text: &TextSlice, offset: usize) -> TextSlice {
 
 /// A hairline in FACE's foreground across BAND's right-align room, as
 /// PLACES lay it out, short of either end by `HAIRLINE_INSET`, on the
-/// midline of its text box, where its pill's is.
+/// midline of its text box, where its pill's is; none under
+/// `HAIRLINE_LEAST` long.
 fn hairline(frame: &mut FrameGlyphBuffer, band: &Marked, places: &[Option<(f32, f32)>], face: FaceId) {
     let [_, _, _, right_marker, _] = band.marks.zones(band.text);
     let Some((x, width)) = places.get(right_marker.start).copied().flatten().filter(|_| !right_marker.is_empty()) else { return };
-    if width < 2.0 * HAIRLINE_INSET { return; }
+    if width - 2.0 * HAIRLINE_INSET < HAIRLINE_LEAST { return; }
     let (text_box, background) = (band.text_box(), band.faces[band.face].background);
     frame.add_stretch(text_box.x + x + HAIRLINE_INSET, text_box.y, width - 2.0 * HAIRLINE_INSET, text_box.height, color(background), face, false);
     if let Some(FrameGlyph::Stretch { rule, .. }) = frame.glyphs.last_mut() { *rule = Some(RuleStyle::Hairline); }
@@ -130,6 +134,14 @@ fn hairline(frame: &mut FrameGlyphBuffer, band: &Marked, places: &[Option<(f32, 
 /// strip ruled off the body, and off a column header line, below it.
 fn edge(frame: &mut FrameGlyphBuffer, band: &Marked, colour: [u8; 3]) {
     let bounds = band.bounds;
+    frame.add_background(bounds.x, bounds.y + bounds.height - 1.0, bounds.width, 1.0, color(colour));
+}
+
+/// A 1 px line along BOUNDS' bottom edge, across its width, in SNAPSHOT's
+/// header line rule colour when ROLE is its header line: a column header
+/// under a pane header ruled off the body.
+pub(crate) fn column_header_rule(frame: &mut FrameGlyphBuffer, snapshot: &romacs_layout_input::WindowSnapshot, role: GlyphRowRole, bounds: Rect) {
+    let Some(colour) = snapshot.header_line_rule.filter(|_| role == GlyphRowRole::HeaderLine) else { return };
     frame.add_background(bounds.x, bounds.y + bounds.height - 1.0, bounds.width, 1.0, color(colour));
 }
 

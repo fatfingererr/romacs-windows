@@ -52,7 +52,7 @@ pub fn frame_metrics(face: &Face) -> Result<(u32, u32), String> {
 
 /// An empty window in FACE alone: what the frame's character cell is.
 fn metrics_snapshot(face: &Face) -> WindowSnapshot {
-    WindowSnapshot { underline_rules: Default::default(), band_stretches: Default::default(),
+    WindowSnapshot { underline_rules: Default::default(), band_stretches: Default::default(), header_line_rule: None,
         id: 1, width: 1, height: 1, start_byte: 0, point_byte: 0, buffer_version: 0,
         text: TextSlice { extends: vec![], utf8: String::new(), face_runs: vec![], raw: vec![] }, mode_line: None,
         mode_line_face: romacs_layout_input::FaceHandle(0), header_line: None, header_line_face: romacs_layout_input::FaceHandle(0),
@@ -837,9 +837,8 @@ fn paint_band(frame: &mut FrameGlyphBuffer, snapshot: &WindowSnapshot, band: &Te
         }
     }
     // One baseline for the band, a box's top included.
-    if boxed_top {
-        settle_row(frame, first_glyph, bounds.y, bounds.height, true, &[], metrics, face_base + offset, (&mut None, 0.0));
-    }
+    if boxed_top { settle_row(frame, first_glyph, bounds.y, bounds.height, true, &[], metrics, face_base + offset, (&mut None, 0.0)); }
+    pane_headers::column_header_rule(frame, snapshot, role, bounds);
     Ok(())
 }
 

@@ -1,4 +1,4 @@
-//! A top-level frame's native geometry and its pane header style.
+//! A top-level frame's native geometry and its pane headers' parameters.
 
 /// A top-level frame's native geometry, as its window and its last
 /// layout left it. Unused on a child frame, whose size is its own.
@@ -34,5 +34,33 @@ impl PaneHeaderStyle {
     /// How its headers are drawn: as a strip in `Strip`, else as pills.
     pub(crate) fn shape(self) -> romacs_layout_input::HeaderShape {
         if self == Self::Strip { romacs_layout_input::HeaderShape::Strip } else { romacs_layout_input::HeaderShape::Pill }
+    }
+}
+
+/// Where a root frame's pane headers put a buffer's `header-line-format`,
+/// as its `romacs-pane-header-header-line` parameter says: `embed` (the
+/// default) on the right of the pane's header, `below` as its own band
+/// under it, `replace` in place of it, as GNU shows a header line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, romacs_snapshot::Snapshot)]
+pub(crate) enum PaneHeaderLineMode { #[default] Embed, Below, Replace }
+
+/// A root frame's pane header parameters: their style
+/// (`romacs-pane-header`) and where a header line goes
+/// (`romacs-pane-header-header-line`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, romacs_snapshot::Snapshot)]
+pub(crate) struct PaneHeaderParams {
+    pub style: PaneHeaderStyle,
+    pub header_line: PaneHeaderLineMode,
+}
+
+impl PaneHeaderParams {
+    /// These parameters with the one NAME names set from VALUE, a symbol's
+    /// name (none for another value); None when NAME is neither.
+    pub(crate) fn with(self, name: &str, value: Option<&str>) -> Option<Self> {
+        Some(match name {
+            "romacs-pane-header" => Self { style: match value { Some("pill") => PaneHeaderStyle::Pill, Some("strip") => PaneHeaderStyle::Strip, _ => PaneHeaderStyle::None }, ..self },
+            "romacs-pane-header-header-line" => Self { header_line: match value { Some("below") => PaneHeaderLineMode::Below, Some("replace") => PaneHeaderLineMode::Replace, _ => PaneHeaderLineMode::Embed }, ..self },
+            _ => return None,
+        })
     }
 }

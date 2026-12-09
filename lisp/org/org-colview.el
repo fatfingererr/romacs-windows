@@ -523,11 +523,14 @@ for the duration of the command.")
   "The buffer's own `romacs-pane-header' before column view, in a list;
 nil when it had none of its own.")
 
+(declare-function romacs-pane-header--automatic-p "romacs-pane-header" ())
+
 (defun org-columns--show-pane-header ()
   "Show the pane header with column view's header line, which would hide
-it (Romacs, romacs-pane-header.el), unless the buffer chose t or nil
-itself; `org-columns--restore-pane-header' undoes that."
-  (when (and (boundp 'romacs-pane-header) (not (memq romacs-pane-header '(t nil)))
+it (Romacs, romacs-pane-header.el), unless the buffer chose where its
+header goes itself (`romacs-pane-header--automatic-p');
+`org-columns--restore-pane-header' undoes that."
+  (when (and (fboundp 'romacs-pane-header--automatic-p) (romacs-pane-header--automatic-p)
              (not (local-variable-p 'org-columns--previous-pane-header)))
     (setq org-columns--previous-pane-header
           (and (local-variable-p 'romacs-pane-header) (list romacs-pane-header)))

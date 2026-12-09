@@ -167,7 +167,7 @@ fn snapshot(rng: &mut Rng, id: u64) -> WindowSnapshot {
     WindowSnapshot { id, width: *rng.pick(&[120, 333, 600, 1000]), height: *rng.pick(&[60, 300, 700]), start_byte, point_byte, buffer_version: 1,
         text: TextSlice { utf8, face_runs, raw, extends }, mode_line, mode_line_face: FaceHandle(0), header_line, header_line_face: FaceHandle(1),
         vscroll_px: if rng.chance(10) { *rng.pick(&[5, 30]) } else { 0 }, hscroll, faces, tab_width: *rng.pick(&[8, 4]), wrap, cursor_off: false,
-        cursor: CursorKinds::default(), stretches, images, wrap_flips, line_numbers, chrome, underline_rules: UnderlineRules::default(), band_stretches: BandStretches::default() }
+        cursor: CursorKinds::default(), stretches, images, wrap_flips, line_numbers, chrome, underline_rules: UnderlineRules::default(), band_stretches: BandStretches::default(), header_line_rule: None }
 }
 
 fn frame(windows: Vec<WindowSnapshot>) -> FrameSnapshot {

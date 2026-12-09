@@ -5,12 +5,12 @@
 //! frame's one (`PaneHeaders::faces`).
 use super::render::{BarState, HeaderBand};
 use super::spec::{BarItem, Builtin, HeaderLook};
-use crate::{Known, Result, Value, Vm, frame::PaneHeaderStyle};
+use crate::{Known, Result, Value, Vm, frame::PaneHeaderStyle, window::HeaderPlacement};
 use romacs_layout_input::{Face, FaceHandle, FaceRun, PaneHeaderSnapshot, PaneHeaders, PlacedWindowSnapshot, TextSlice};
 
 /// Where point and the region are (`Vm::header_motion`): point, the
 /// start, the buffer's text, the active mark's position and the height.
-type Motion = (i64, i64, u64, Option<i64>, u32);
+pub(super) type Motion = (i64, i64, u64, Option<i64>, u32);
 
 /// A value's content as `Vm::content_key` gives it.
 type Content = (u64, u64);
@@ -34,6 +34,10 @@ pub(crate) struct HeaderKey {
     vars: Vec<Content>,
     frame_wide: (usize, bool, bool),
     motion: Option<Motion>,
+    /// Where its window's header line goes; where on its right, its
+    /// format's content and, for a format that reads more than itself,
+    /// where point is and the buffer's text (`Vm::header_line_motion`).
+    header_line: (HeaderPlacement, Content, Option<Motion>),
 }
 
 /// A window's pane header as last expanded: its renderer's state, the key
@@ -63,7 +67,7 @@ impl Vm {
     /// only when its key moved.
     pub(crate) fn pane_headers_snapshot(&mut self, frame: u64, windows: &[PlacedWindowSnapshot]) -> Result<Option<PaneHeaders>> {
         let top = self.frame_of_id(frame)?;
-        let style = self.frame(top)?.pane_header;
+        let style = self.frame(top)?.pane_header.style;
         if style == PaneHeaderStyle::None || !self.window_system_open() {
             self.pane_headers.0.clear();
             return Ok(None);
@@ -129,7 +133,7 @@ impl Vm {
     /// still show what SHOWN painted: the same places, and each window's
     /// key the one its header was expanded under. Runs no Lisp.
     pub(crate) fn pane_headers_current(&mut self, top: Value, windows: &[PlacedWindowSnapshot], shown: Option<&PaneHeaders>) -> Result<bool> {
-        let style = self.frame(top)?.pane_header;
+        let style = self.frame(top)?.pane_header.style;
         if style == PaneHeaderStyle::None || !self.window_system_open() { return Ok(shown.is_none()); }
         let plan = self.pane_header_plan(top, windows, style)?;
         let Some(shown) = shown else { return Ok(plan.is_empty()) };
@@ -158,12 +162,32 @@ impl Vm {
             .map(|slot| self.bar_var(slot, buf).map(|v| self.content_key(v))).collect::<Result<Vec<_>>>()?;
         let frame_wide = if look.host { self.frame_wide_facts(buf)? } else { (0, false, false) };
         let motion = self.header_motion(window, &state.spec)?;
+        let header_line = self.header_line_facts(window)?;
         Ok(HeaderKey {
             look, spec: state.spec_epoch, icons: state.icon_epoch, faces: (self.display_state.face_revision, table.id()), columns,
             stamp: self.mode_line_stamp(buf), buffer: self.header_buffer_facts(buf)?,
             mode: (self.bar_known(Known::ModeName, buf).map(|v| self.content_key(v))?, self.bar_known(Known::VcMode, buf).map(|v| self.content_key(v))?, self.buffer_process_key(buf)),
-            vars, frame_wide, motion,
+            vars, frame_wide, motion, header_line,
         })
+    }
+
+    /// WINDOW's header line as its pane header shows it: its placement;
+    /// where on the header's right (`EmbedHeaderLine`), its format's
+    /// content and what it reads (`header_line_motion`).
+    fn header_line_facts(&mut self, window: Value) -> Result<(HeaderPlacement, Content, Option<Motion>)> {
+        let placement = self.window_header_placement(window)?;
+        if placement != HeaderPlacement::EmbedHeaderLine { return Ok((placement, (0, 0), None)); }
+        let format = self.raw_header_line_format(window)?;
+        Ok((placement, self.content_key(format), self.header_line_motion(window, format)?))
+    }
+
+    /// Where WINDOW's point, region and text are, for a header line FORMAT
+    /// that reads more than itself (an `:eval', a `%' construct, a
+    /// variable), as a band expanded at each redisplay would follow them;
+    /// none for a string of its own text alone (`literal_format`).
+    pub(super) fn header_line_motion(&mut self, window: Value, format: Value) -> Result<Option<Motion>> {
+        if self.str_view(format).is_some_and(|s| super::embed::literal_format(s.bytes())) { return Ok(None); }
+        self.window_motion(window).map(Some)
     }
 
     /// BUF's identity as a header shows it: the buffer's stable id, its
@@ -188,6 +212,11 @@ impl Vm {
     /// alone moves the selection's count) and the height.
     fn header_motion(&mut self, window: Value, spec: &[BarItem]) -> Result<Option<Motion>> {
         if !spec.iter().any(|i| matches!(i, BarItem::Builtin(Builtin::Position | Builtin::Selection, _))) { return Ok(None); }
+        self.window_motion(window).map(Some)
+    }
+
+    /// Where WINDOW's point and region are (`Motion`).
+    fn window_motion(&mut self, window: Value) -> Result<Motion> {
         let w = self.window(window)?;
         let (start, buf, height) = (w.start, w.buffer, w.height);
         let start = self.marker_position_value(start)?.integer_value().unwrap_or(1);
@@ -197,7 +226,7 @@ impl Vm {
             let marker = self.buffer_mark_value(buf);
             Some(marker.and_then(|m| self.marker_position_value(m).ok()?.integer_value()).unwrap_or(0))
         } else { None };
-        Ok(Some((point, start, modiff, mark, height)))
+        Ok((point, start, modiff, mark, height))
     }
 
     /// Lay the frame out again once its headers' row, measured for the
@@ -215,7 +244,7 @@ impl Vm {
                 height
             }
         };
-        let height = measured + self.frame(top)?.pane_header.shape().room();
+        let height = measured + self.frame(top)?.pane_header.style.shape().room();
         if measured == 0 || height == self.top_geometry(top)?.header_height { return Ok(false); }
         self.top_geometry_mut(top)?.header_height = height;
         Ok(true)

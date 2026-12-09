@@ -313,25 +313,25 @@ impl Vm {
     /// frame, and each frame with its selected window and its windows'
     /// buffers, pixel boxes and what their body sizes also depend on (their
     /// parameters and fringes, whether their buffers show a mode or header
-    /// line, the frame's divider widths and pane header style, whether a window
-    /// system is open, the faces' revision and the frame's line and
-    /// column). The numbers, then the objects, compared by `eq': a
-    /// collection that moves them leaves the signature as it was.
+    /// line and where its pane header puts it, the frame's divider widths and
+    /// pane header style, whether a window system is open, the faces' revision
+    /// and the frame's line and column). The numbers, then the objects,
+    /// compared by `eq': a collection that moves them leaves it as it was.
     fn window_change_signature(&mut self) -> Result<(Vec<u64>, Vec<Value>)> {
         let mut numbers = vec![self.display_state.face_revision, u64::from(self.window_state.line), u64::from(self.window_state.column),
                                u64::from(self.window_system_open())];
         let mut objects = vec![self.frame_value_peek()];
-        let lines = [self.known_slot(crate::known::Known::ModeLineFormat), self.known_slot(crate::known::Known::HeaderLineFormat), self.slot("romacs-pane-header")];
+        let lines = [self.known_slot(crate::known::Known::ModeLineFormat), self.known_slot(crate::known::Known::HeaderLineFormat)];
         for frame in self.frames() {
             let Ok(f) = self.frame(frame) else { continue };
-            numbers.extend([u64::from(f.dividers[0]), u64::from(f.dividers[1]), f.pane_header as u64]);
+            numbers.extend([u64::from(f.dividers[0]), u64::from(f.dividers[1]), f.pane_header.style as u64, f.pane_header.header_line as u64]);
             objects.extend([frame, f.selected]);
             let mut pending = vec![f.root, f.minibuffer];
             while let Some(window) = pending.pop() {
-                let Ok(w) = self.window(window) else { continue };
+                let (placement, Ok(w)) = (self.window_header_placement(window)? as u64, self.window(window)) else { continue };
                 let buffer = w.buffer;
                 numbers.extend([u64::from(w.x), u64::from(w.y), u64::from(w.width), u64::from(w.height),
-                                u64::from(w.left_margin), u64::from(w.right_margin), w.parameters.len() as u64]);
+                                u64::from(w.left_margin), u64::from(w.right_margin), w.parameters.len() as u64, placement]);
                 numbers.extend(self.window_fringe_widths(window).unwrap_or_default().map(u64::from));
                 objects.extend([window, buffer]);
                 objects.extend(w.parameters.iter().flat_map(|&(k, v)| [k, v]));

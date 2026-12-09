@@ -53,6 +53,10 @@
   "The focused pane's header in the `pill' style: its ground.")
 (defface romacs-pane-header-inactive '((t :inherit default))
   "Another pane's header in the `pill' style: its ground.")
+(defface romacs-pane-header-sub '((t :inherit default))
+  "The focused pane's stacked header line under its pane header.")
+(defface romacs-pane-header-sub-inactive '((t :inherit shadow))
+  "Another pane's stacked header line under its pane header.")
 (defface romacs-pane-header-tab '((t :inherit bold))
   "The focused pane's buffer name; in the `pill' style its background is the tab's.")
 (defface romacs-pane-header-tab-inactive '((t :inherit shadow))
@@ -205,6 +209,13 @@ COLOURS gives either; and
                   :rule (funcall band 1.6 0.26))
             colours)))
 
+(defun romacs-pane-header--sub-faces (bg muted dim)
+  "Derived attributes for stacked column-header rows under a pane header:
+pane background BG, active muted label at 5.0:1, inactive at 4.5:1 after DIM."
+  `((romacs-pane-header-sub :background ,bg :foreground ,(romacs-pane-header--floor muted (list bg) bg 0.0 5.0))
+    (romacs-pane-header-sub-inactive
+     :background ,bg :foreground ,(romacs-pane-header--floor (romacs-color-mix muted bg 0.2) (list bg) bg dim 4.5 4.5))))
+
 (defun romacs-pane-header-faces-derive (colours)
   "The header faces' attributes from COLOURS, a plist as
 `romacs-pane-header-colours' gives: (FACE ATTRIBUTE VALUE...) each.  Every
@@ -266,7 +277,8 @@ the focused pane's."
         (romacs-pane-header-ok :foreground ,(funcall signal (plist-get colours :success)))
         (romacs-pane-header-rule :foreground ,(plist-get colours :rule))
         (romacs-pane-header-strip :background ,(nth 0 strips) :foreground ,(romacs-pane-header--floor fg (list (nth 0 strips)) bg 0.0))
-        (romacs-pane-header-strip-inactive :background ,(nth 1 strips) :foreground ,name)))))
+        (romacs-pane-header-strip-inactive :background ,(nth 1 strips) :foreground ,name)
+        ,@(romacs-pane-header--sub-faces bg muted dim)))))
 
 (defun romacs-pane-header-refresh-faces (&rest _)
   "Give the header faces the theme's colours (`romacs-pane-header-faces-derive').
@@ -489,9 +501,24 @@ band ruled off the body, the focused pane's marked by an accent), or
          (romacs-pane-header-refresh-faces)
          (when (fboundp 'romacs-chrome-apply) (romacs-chrome-apply))))
 
+(defcustom romacs-pane-header-header-line 'embed
+  "Where a buffer's `header-line-format' goes when pane headers are shown:
+`embed' (absorb it into the right side of the pane header, except
+column-header modes in `romacs-pane-header-column-modes'), `below'
+\(stack it as a sub-bar under the pane header), or `replace' (let the
+header line replace the pane header)."
+  :type '(choice (const :tag "Embed in pane header" embed)
+                 (const :tag "Stack below pane header" below)
+                 (const :tag "Replace pane header" replace))
+  :initialize #'custom-initialize-default
+  :set (lambda (option value)
+         (set-default-toplevel-value option value)
+         (romacs-pane-header-refresh-faces)
+         (when (fboundp 'romacs-chrome-apply) (romacs-chrome-apply))))
+
 (defcustom romacs-pane-header-name-width 48
   "Most columns a header gives its buffer's name; a longer one is cut in
-its middle."
+its middle, or at its end where it starts with `*' or holds a space."
   :type 'natnum :set (lambda (s v) (set-default-toplevel-value s v) (force-mode-line-update t)))
 
 (defcustom romacs-pane-header-segments
@@ -500,21 +527,21 @@ its middle."
     (repeat :var romacs-pane-header-repeat :priority 60)
     global-mode
     (diagnostics :function romacs-pane-header--diagnostics :on (flymake-mode-hook) :priority 70)
-    process (vc :priority 40))
+    header-line process (vc :priority 40))
   "The focused pane's header segments, in order.
 A symbol names a built-in segment: `tab' (the buffer's icon, name, state
 and mode), `state', `position', `selection', `global-mode',
-`minor-modes', `process', `vc', `buffer', `mode-icon', `buffer-name',
-`narrow', `modified', `major-mode', or an alignment, `centre-align' or
-`right-align'.  (NAME :function F :on HOOKS) shows F's value, refreshed
-on HOOKS or variables; (NAME :var V) shows V's.  `:priority' orders what
-a narrow pane drops first: the lowest."
+`minor-modes', `header-line', `process', `vc', `buffer', `mode-icon',
+`buffer-name', `narrow', `modified', `major-mode', or an alignment,
+`centre-align' or `right-align'.  (NAME :function F :on HOOKS) shows F's
+value, refreshed on HOOKS or variables; (NAME :var V) shows V's.
+`:priority' orders what a narrow pane drops first: the lowest."
   :type '(repeat sexp) :set #'romacs-pane-header--set-segments)
 
 (defcustom romacs-pane-header-inactive-segments
   '(tab right-align
     (diagnostics :function romacs-pane-header--diagnostics :on (flymake-mode-hook) :priority 70)
-    process)
+    header-line process)
   "The segments every other pane's header shows, as `romacs-pane-header-segments'."
   :type '(repeat sexp) :set #'romacs-pane-header--set-segments)
 
@@ -524,8 +551,12 @@ column header line and the pane header (`romacs-pane-header' t)."
   :type '(repeat symbol))
 
 (defvar-local romacs-pane-header 'auto
-  "Whether this buffer's panes show a header: t always, nil never, and
-`auto' (or anything else) unless it shows a header line.")
+  "How this buffer's panes place their pane header and `header-line-format':
+`auto' (the default, follows `romacs-pane-header-header-line'),
+`embed' (absorb `header-line-format' into the pane header's right side),
+`below' or t (stack `header-line-format' below the pane header),
+`replace' (let `header-line-format' replace the pane header),
+or nil (never show a pane header).")
 (put 'romacs-pane-header 'risky-local-variable t)
 
 ;;;; Clicks
@@ -571,9 +602,9 @@ already selected.  A piece is a segment's name, or in the tab
 ;;;; Column modes
 
 (defun romacs-pane-header--automatic-p ()
-  "Whether this buffer leaves its pane header to Romacs: neither t nor
-nil, which a user or mode chose."
-  (not (memq romacs-pane-header '(t nil))))
+  "Whether this buffer leaves its pane header to Romacs: none of t, nil,
+`embed', `below' or `replace', which a user or mode chose."
+  (not (memq romacs-pane-header '(t nil embed below replace))))
 
 (defun romacs-pane-header--column-mode ()
   "Show the pane header with this buffer's column header line, when its

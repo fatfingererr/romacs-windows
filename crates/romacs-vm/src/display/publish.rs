@@ -221,6 +221,7 @@ struct FreshBands {
     mode_line: Option<TextSlice>,
     header_line: Option<TextSlice>,
     band_stretches: BandStretches,
+    header_line_rule: Option<[u8; 3]>,
     mode_line_face: FaceHandle,
     header_line_face: FaceHandle,
     added: Vec<Face>,
@@ -229,7 +230,7 @@ struct FreshBands {
 impl FreshBands {
     /// SNAPSHOT, a reused window's last publication, painting these bands.
     fn apply(self, snapshot: &mut WindowSnapshot) {
-        (snapshot.mode_line, snapshot.header_line, snapshot.band_stretches) = (self.mode_line, self.header_line, self.band_stretches);
+        (snapshot.mode_line, snapshot.header_line, snapshot.band_stretches, snapshot.header_line_rule) = (self.mode_line, self.header_line, self.band_stretches, self.header_line_rule);
         (snapshot.mode_line_face, snapshot.header_line_face) = (self.mode_line_face, self.header_line_face);
         snapshot.faces.extend(self.added);
     }
@@ -321,6 +322,7 @@ impl Vm {
         let (id, buffer) = (w.id, w.buffer);
         let ShownText { text: TextSlice { utf8, face_runs, raw, extends }, start_byte, point_byte, faces, base, range: _, at_zv, table, merged: _, segments: _, stretches, images, wrap_flips, line_numbers, marks } = shown;
         let (mode_line, header_line, band_stretches) = self.band_slices(root, &table, bands, band_face, header_face)?;
+        let header_line_rule = self.header_line_rule(window, &table, header_line.is_some())?;
         // Before FACES is published: what it asks for is realised as it asks.
         let chrome = self.text_chrome(window, &table, base, at_zv)?;
         let snapshot = WindowSnapshot {
@@ -340,7 +342,7 @@ impl Vm {
             cursor: self.window_cursor_kinds(window, buffer)?,
             stretches, images, wrap_flips, line_numbers, chrome,
             underline_rules: self.buffer_underline_rules(buffer),
-            band_stretches,
+            band_stretches, header_line_rule,
         };
         Ok((at_zv, table.id(), marks, snapshot))
     }
@@ -629,12 +631,13 @@ impl Vm {
         // reused text's handles index the table it was published with.
         if self.display_state.shown.get(&id).map(|shown| shown.table) != Some(table.id()) { return Ok(None); }
         let (mode_line, header_line, band_stretches) = self.band_slices(root, &table, bands, &face, &header_face)?;
+        let header_line_rule = self.header_line_rule(window, &table, header_line.is_some())?;
         let ft = self.face_table(&table);
         let mode_line_face = self.named(ft, &face).ok_or("mode-line face required")?;
         let header_line_face = self.named(ft, &header_face).ok_or("header-line face required")?;
         // The bands may have asked for faces the published list predates.
         let known = self.display_state.previous.get(&id).map_or(0, |p| p.faces.len());
         let added = ft.faces.borrow().get(known..).unwrap_or(&[]).to_vec();
-        Ok(Some(FreshBands { mode_line, header_line, band_stretches, mode_line_face, header_line_face, added }))
+        Ok(Some(FreshBands { mode_line, header_line, band_stretches, header_line_rule, mode_line_face, header_line_face, added }))
     }
 }

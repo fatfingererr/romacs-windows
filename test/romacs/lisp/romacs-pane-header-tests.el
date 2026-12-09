@@ -69,17 +69,18 @@
   (should (get 'romacs-pane-header 'risky-local-variable)))
 
 (ert-deftest romacs-pane-header-shows-under-a-column-header-line ()
-  (with-temp-buffer
-    (tabulated-list-mode)
-    (romacs-pane-header--column-mode)
-    (should (eq romacs-pane-header t)))
+  (dolist (mode '(tabulated-list-mode ibuffer-mode proced-mode))
+    (with-temp-buffer
+      (let ((major-mode mode))
+        (romacs-pane-header--column-mode)
+        (should (eq romacs-pane-header t)))))
   (with-temp-buffer
     (fundamental-mode)
     (romacs-pane-header--column-mode)
     (should (eq romacs-pane-header 'auto))))
 
 (ert-deftest romacs-pane-header-a-column-mode-keeps-what-the-buffer-chose ()
-  (dolist (chosen '(nil t))
+  (dolist (chosen '(nil t embed below replace))
     (with-temp-buffer
       (tabulated-list-mode)
       (setq-local romacs-pane-header chosen)
@@ -133,7 +134,7 @@
     (should (eq romacs-pane-header t))
     (org-columns--restore-pane-header)
     (should-not (local-variable-p 'romacs-pane-header)))
-  (dolist (chosen '(nil t))
+  (dolist (chosen '(nil t embed below replace))
     (with-temp-buffer
       (setq-local romacs-pane-header chosen)
       (org-columns--show-pane-header)
@@ -187,25 +188,35 @@
 (ert-deftest romacs-pane-header-the-defaults-name-the-segments ()
   (should (eq (car romacs-pane-header-segments) 'tab))
   (should (eq (car romacs-pane-header-inactive-segments) 'tab))
-  (dolist (name '(right-align state selection search repeat global-mode diagnostics process vc))
+  (dolist (name '(right-align state selection search repeat global-mode diagnostics header-line process vc))
     (should (cl-find name romacs-pane-header-segments :key (lambda (s) (if (consp s) (car s) s)))))
+  (dolist (name '(right-align diagnostics header-line process))
+    (should (cl-find name romacs-pane-header-inactive-segments :key (lambda (s) (if (consp s) (car s) s)))))
   (should-not (cl-find 'vc romacs-pane-header-inactive-segments :key (lambda (s) (if (consp s) (car s) s)))))
 
 ;;;; Style
 
 (ert-deftest romacs-pane-header-the-style-reaches-the-frame ()
-  (let ((frame (romacs-chrome--root-frame)) (was romacs-pane-header-mode) (style romacs-pane-header-style))
+  (let ((frame (romacs-chrome--root-frame)) (was romacs-pane-header-mode)
+        (style romacs-pane-header-style) (hl romacs-pane-header-header-line))
     (unwind-protect
         (cl-letf (((symbol-function 'window-system) (lambda (&optional _) 'pgtk)))
           (romacs-pane-header-mode 1)
+          (should (eq romacs-pane-header-header-line 'embed))
           (dolist (look '(pill strip none))
             (customize-set-variable 'romacs-pane-header-style look)
             (should (eq (frame-parameter frame 'romacs-pane-header) look)))
+          (dolist (mode '(embed below replace))
+            (customize-set-variable 'romacs-pane-header-header-line mode)
+            (should (eq (frame-parameter frame 'romacs-pane-header-header-line) mode))
+            (should (eq (plist-get (romacs-chrome-state frame) :pane-header-header-line) mode)))
           (let ((romacs-classic-chrome t))
             (romacs-chrome-apply)
-            (should-not (frame-parameter frame 'romacs-pane-header)))
+            (should-not (frame-parameter frame 'romacs-pane-header))
+            (should (eq (frame-parameter frame 'romacs-pane-header-header-line) 'replace)))
           (romacs-pane-header-mode -1)
           (should-not (frame-parameter frame 'romacs-pane-header)))
+      (customize-set-variable 'romacs-pane-header-header-line hl)
       (customize-set-variable 'romacs-pane-header-style style)
       (romacs-pane-header-mode (if was 1 -1)))))
 
@@ -501,6 +512,39 @@ graphic, at 3:1."
                            (romacs-pane-header-tests--attribute derived 'romacs-pane-header-tab :background)))))
       (mapc #'disable-theme custom-enabled-themes)
       (mapc (lambda (th) (enable-theme th)) (reverse enabled)))))
+
+(ert-deftest romacs-pane-header-sub-bar-reads-on-pane-background ()
+  ;; Stacked column-header rows under a pane header sit on the pane's
+  ;; own canvas (no flat grey slab), at >= 5.0:1 active and >= 4.5:1 dimmed
+  ;; inactive across dark, warm, black and light themes.
+  (dolist (theme '(default rum omarchy-everforest omarchy-matte-black omarchy-catppuccin-latte))
+    (let* ((colours (plist-put (romacs-pane-header-tests--colours theme 0.12) :style 'pill))
+           (faces (romacs-pane-header-faces-derive colours))
+           (bg (plist-get colours :bg))
+           (sub-bg (romacs-pane-header-tests--attribute faces 'romacs-pane-header-sub :background))
+           (sub-fg (romacs-pane-header-tests--attribute faces 'romacs-pane-header-sub :foreground))
+           (in-bg (romacs-pane-header-tests--attribute faces 'romacs-pane-header-sub-inactive :background))
+           (in-fg (romacs-pane-header-tests--attribute faces 'romacs-pane-header-sub-inactive :foreground)))
+      (ert-info ((format "%s bg=%s active=%s inactive=%s" theme bg sub-fg in-fg))
+        (should (equal sub-bg bg))
+        (should (equal in-bg bg))
+        (should (>= (romacs-color-contrast sub-fg bg) 5.0))
+        (should (>= (romacs-color-contrast in-fg bg) 4.5))
+        (should (>= (romacs-pane-header--dimmed-contrast in-fg bg bg 0.12) 4.5))))))
+
+(ert-deftest romacs-pane-header-column-modes-stack-under-embed ()
+  ;; Even with `romacs-pane-header-header-line' set to `embed', column modes
+  ;; (and `ruler-mode') set `romacs-pane-header' to t so they stack below.
+  (let ((romacs-pane-header-header-line 'embed))
+    (dolist (mode '(tabulated-list-mode ibuffer-mode proced-mode))
+      (with-temp-buffer
+        (let ((major-mode mode))
+          (romacs-pane-header--column-mode)
+          (should (eq romacs-pane-header t)))))
+    (let ((ruler-mode t))
+      (with-temp-buffer
+        (romacs-pane-header--ruler)
+        (should (eq romacs-pane-header t))))))
 
 (ert-deftest romacs-pane-header-no-colour-is-written-in ()
   (let ((file (locate-library "romacs-pane-header.el" t)))

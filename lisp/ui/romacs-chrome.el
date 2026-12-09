@@ -280,6 +280,7 @@ theme's or user's tokens change."
 
 (defvar romacs-classic-chrome)
 (defvar romacs-pane-header-style)
+(defvar romacs-pane-header-header-line)
 (defvar romacs-chrome--last-dim nil
   "Last effective `romacs-pane-dim' published by `romacs-chrome-apply'.")
 
@@ -293,9 +294,12 @@ window system only."
          (next-dim (cdr (assq 'romacs-pane-dim params))))
     (when (window-system frame)
       ;; The panes' headers, while `romacs-pane-header-mode' shows them (VM2-PANE-HEADER).
-      (modify-frame-parameters frame `((romacs-pane-header . ,(and (not classic) (bound-and-true-p romacs-pane-header-mode)
-                                                                   romacs-pane-header-style))
-                                       ,@params))
+      (modify-frame-parameters
+       frame `((romacs-pane-header . ,(and (not classic) (bound-and-true-p romacs-pane-header-mode)
+                                           romacs-pane-header-style))
+               (romacs-pane-header-header-line . ,(if classic 'replace
+                                                    (or (bound-and-true-p romacs-pane-header-header-line) 'embed)))
+               ,@params))
       ;; Toasts shown keep clear of where the headers are now.
       (when (and (bound-and-true-p romacs-layer--toasts) (fboundp 'romacs-layer--toast-stack))
         (romacs-layer--toast-stack)))
@@ -367,7 +371,8 @@ window's edges know nothing of."
           :pane-dim (or (frame-parameter frame 'romacs-pane-dim) 0.0)
           :focus (and (frame-parameter frame 'romacs-pane-chrome) (face-foreground 'romacs-pane-focus frame t))
           :border (and (frame-parameter frame 'romacs-pane-chrome) (face-foreground 'romacs-pane-border frame t))
-          :pane-header (frame-parameter frame 'romacs-pane-header))))
+          :pane-header (frame-parameter frame 'romacs-pane-header)
+          :pane-header-header-line (frame-parameter frame 'romacs-pane-header-header-line))))
 
 (add-hook 'enable-theme-functions #'romacs-chrome--set-faces)
 (add-hook 'disable-theme-functions #'romacs-chrome--set-faces)

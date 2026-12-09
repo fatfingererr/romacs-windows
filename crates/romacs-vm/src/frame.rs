@@ -18,7 +18,7 @@ const FRAME_LIST: &str = "#:vm2-frame-list";
 #[path = "frame_geometry.rs"]
 mod geometry;
 pub(super) use geometry::TopGeometry;
-pub(crate) use geometry::PaneHeaderStyle;
+pub(crate) use geometry::{PaneHeaderLineMode, PaneHeaderParams, PaneHeaderStyle};
 #[derive(Clone, romacs_snapshot::Snapshot)]
 // GC_PUBLIC: frame accessors
 pub(super) struct Frame {
@@ -68,9 +68,9 @@ pub(super) struct Frame {
     /// the pixels `right-divider-width' and `bottom-divider-width' give
     /// the dividers between its windows (frame.c gui_set_right_divider_width).
     pub dividers: [u32; 2],
-    /// How its panes show pane headers (`romacs-pane-header`,
-    /// VM2-PANE-HEADER).
-    pub pane_header: PaneHeaderStyle,
+    /// How its panes show pane headers and header lines
+    /// (`romacs-pane-header`, VM2-PANE-HEADER).
+    pub pane_header: PaneHeaderParams,
     /// A top-level frame's native geometry.
     pub native: TopGeometry,
 }
@@ -197,7 +197,7 @@ impl Vm {
             root, selected: root, minibuffer, terminal,
             parameters: vec![name], live: true, id: 1, parent: Value::NIL,
             left: 0, top: 0, width: 0, height: 0, border: 0, visible: true, z: 0, focus: Value::NIL,
-            alpha_background: 1.0, hosts_minibuffer: false, fringes: [DEFAULT_FRINGE; 2], tab_bar_lines: 0, dividers: [0; 2], pane_header: PaneHeaderStyle::None,
+            alpha_background: 1.0, hosts_minibuffer: false, fringes: [DEFAULT_FRINGE; 2], tab_bar_lines: 0, dividers: [0; 2], pane_header: PaneHeaderParams::default(),
             native: TopGeometry::default(), iconified: false,
         })));
         let Object::Terminal(t) = self.object_mut(terminal)? else { unreachable!() };
@@ -225,7 +225,7 @@ impl Vm {
         let frame = self.allocate_object(Object::Frame(Box::new(Frame {
             root, selected: root, minibuffer, terminal, parameters, live: true, id, parent,
             left: 0, top: 0, width: 0, height: 0, border: 0, visible: false, z: id as i64, focus: Value::NIL, alpha_background: 1.0,
-            hosts_minibuffer: false, fringes: [DEFAULT_FRINGE; 2], tab_bar_lines: 0, dividers: [0; 2], pane_header: PaneHeaderStyle::None,
+            hosts_minibuffer: false, fringes: [DEFAULT_FRINGE; 2], tab_bar_lines: 0, dividers: [0; 2], pane_header: PaneHeaderParams::default(),
             native: TopGeometry::default(), iconified: false,
         })));
         self.window_mut(root)?.frame = frame;
@@ -263,7 +263,7 @@ impl Vm {
         let frame = self.allocate_object(Object::Frame(Box::new(Frame {
             root, selected: root, minibuffer, terminal, parameters, live: true, id, parent: Value::NIL,
             left: 0, top: 0, width: 0, height: 0, border: 0, visible: true, z: id as i64, focus: Value::NIL, alpha_background: 1.0,
-            hosts_minibuffer: false, fringes: [DEFAULT_FRINGE; 2], tab_bar_lines: 0, dividers: [0; 2], pane_header: PaneHeaderStyle::None,
+            hosts_minibuffer: false, fringes: [DEFAULT_FRINGE; 2], tab_bar_lines: 0, dividers: [0; 2], pane_header: PaneHeaderParams::default(),
             native: TopGeometry::default(), iconified: false,
         })));
         self.window_mut(root)?.frame = frame;
