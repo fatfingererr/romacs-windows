@@ -18,6 +18,6 @@
            (generate-new-buffer " scaling-case-table-install"))
   :body (with-current-buffer it
           (let ((table (standard-case-table)))
-            (dotimes (_ 100)
+            (dotimes (_ 300)
               (set-case-table table)
               (with-case-table table (upcase "x"))))))
