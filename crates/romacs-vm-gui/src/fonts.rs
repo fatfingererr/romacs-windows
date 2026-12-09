@@ -30,32 +30,24 @@ pub fn icon_font_dirs() -> Vec<std::path::PathBuf> {
 }
 
 /// Register Romacs Icons from the first writable directory in DIRS via
-/// REGISTER: tries the warm cached file first (`romacs_icon_font::file_in`),
-/// and if REGISTER rejects it (for example, a same-length corrupted cache
-/// file), atomically rewrites the file from the embedded bytes
-/// (`romacs_icon_font::write_in`) and retries REGISTER once.
+/// REGISTER: verifies cached bytes match the embedded font (atomically
+/// repairing any mismatch via `romacs_icon_font::file_in`), and falls back to
+/// the next directory in DIRS if a directory cannot be written or repaired.
 fn register_icon_font_in(
     dirs: &[std::path::PathBuf],
     mut register: impl FnMut(&std::path::Path) -> bool,
 ) -> Result<(), String> {
     let mut failures = Vec::new();
     for dir in dirs {
-        let path = match romacs_icon_font::file_in(dir) {
-            Ok(file) => file,
-            Err(error) => {
-                failures.push(format!("{}: {error}", dir.display()));
-                continue;
+        match romacs_icon_font::file_in(dir) {
+            Ok(path) => {
+                if register(&path) {
+                    return Ok(());
+                }
+                return Err(format!("Fontconfig refused the bundled font {}", path.display()));
             }
-        };
-        if register(&path) {
-            return Ok(());
+            Err(error) => failures.push(format!("{}: {error}", dir.display())),
         }
-        let repaired = romacs_icon_font::write_in(dir)
-            .map_err(|error| format!("Fontconfig refused the bundled font {} (repair failed: {error})", path.display()))?;
-        if register(&repaired) {
-            return Ok(());
-        }
-        return Err(format!("Fontconfig refused the bundled font {}", repaired.display()));
     }
     Err(format!("the icon font could not be written ({})", failures.join("; ")))
 }
@@ -924,22 +916,33 @@ mod tests {
         register_icon_font_in(std::slice::from_ref(&dir), |_| true).unwrap();
         assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), mtime);
 
-        // Same-length corruption: first registration rejects corrupt bytes,
-        // repair atomically rewrites from embedded TTF, second registration succeeds.
-        std::fs::write(&path, vec![0u8; romacs_icon_font::TTF.len()]).unwrap();
+        // Same-length mid-file corruption is caught and atomically repaired
+        // before Fontconfig registration is even attempted.
+        let mut damaged = romacs_icon_font::TTF.to_vec();
+        let mid = damaged.len() / 2;
+        damaged[mid..mid + 4096].fill(0);
+        std::fs::write(&path, &damaged).unwrap();
         let mut attempts = 0;
         register_icon_font_in(std::slice::from_ref(&dir), |p| {
             attempts += 1;
             std::fs::read(p).is_ok_and(|b| b == romacs_icon_font::TTF)
         }).unwrap();
-        assert_eq!(attempts, 2);
+        assert_eq!(attempts, 1);
         assert_eq!(std::fs::read(&path).unwrap(), romacs_icon_font::TTF);
 
-        // Real Fontconfig check: same-length all-zeroes cache file is rejected
-        // by Fontconfig and self-healed to the valid embedded font.
-        std::fs::write(&path, vec![0u8; romacs_icon_font::TTF.len()]).unwrap();
-        register_icon_font_in(std::slice::from_ref(&dir), romacs_font::register_font_file).unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), romacs_icon_font::TTF);
+        // When the primary directory cannot be written or repaired, falls back
+        // to the next directory in DIRS without polluting process-global Fontconfig.
+        let blocked = dir.join("not-a-dir");
+        let fallback = dir.join("fallback");
+        std::fs::write(&blocked, b"file").unwrap();
+        let expected_fallback = romacs_icon_font::path_in(&fallback);
+        let mut registered = None;
+        register_icon_font_in(&[blocked, fallback], |p| {
+            registered = Some(p.to_path_buf());
+            std::fs::read(p).is_ok_and(|b| b == romacs_icon_font::TTF)
+        }).unwrap();
+        assert_eq!(registered.as_deref(), Some(expected_fallback.as_path()));
+        assert_eq!(std::fs::read(&expected_fallback).unwrap(), romacs_icon_font::TTF);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

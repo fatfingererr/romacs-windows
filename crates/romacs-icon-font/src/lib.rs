@@ -61,7 +61,7 @@ pub fn write_in(dir: &Path) -> std::io::Result<PathBuf> {
 
 /// The font as a file in DIR, for a catalog that reads fonts from files:
 /// named by its build-time full-content SHA-256 (`TTF_SHA256`), reused on warm
-/// launches when the cached file's size matches `TTF.len()`, and otherwise
+/// launches only when the cached bytes match `TTF` exactly, and otherwise
 /// atomically written via [`write_in`].
 ///
 /// # Errors
@@ -69,7 +69,7 @@ pub fn write_in(dir: &Path) -> std::io::Result<PathBuf> {
 /// When DIR cannot be made or written.
 pub fn file_in(dir: &Path) -> std::io::Result<PathBuf> {
     let path = path_in(dir);
-    if std::fs::metadata(&path).is_ok_and(|meta| meta.is_file() && meta.len() == TTF.len() as u64) {
+    if std::fs::read(&path).is_ok_and(|bytes| bytes == TTF) {
         return Ok(path);
     }
     write_in(dir)
@@ -107,9 +107,13 @@ mod tests {
         let mtime = std::fs::metadata(&first).unwrap().modified().unwrap();
         assert_eq!(file_in(&dir).unwrap(), first);
         assert_eq!(std::fs::metadata(&first).unwrap().modified().unwrap(), mtime);
-        // Corrupt with same length: write_in repairs it atomically.
-        std::fs::write(&first, vec![0u8; TTF.len()]).unwrap();
-        let repaired = write_in(&dir).unwrap();
+        // Corrupt a 4 KiB page mid-file while preserving length: file_in detects
+        // the mismatch and repairs it atomically before any caller uses it.
+        let mut damaged = TTF.to_vec();
+        let mid = damaged.len() / 2;
+        damaged[mid..mid + 4096].fill(0);
+        std::fs::write(&first, &damaged).unwrap();
+        let repaired = file_in(&dir).unwrap();
         assert_eq!(repaired, first);
         assert_eq!(std::fs::read(&repaired).unwrap(), TTF);
         let _ = std::fs::remove_dir_all(&dir);
