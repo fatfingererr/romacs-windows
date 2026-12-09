@@ -153,3 +153,40 @@ fn short_lines_before_a_long_one_do_not_scan_it() {
         assert!(added <= 3.0 * 10_000_000.0, "{form}: a 10 MB line after 30,000 short ones adds {added}");
     }
 }
+
+/// What replace.el's loop does with a plan's spans from the second:
+/// `goto-char' to each one's point, then `delete-region'.
+const LOOP: &str = "(let ((i 3)) (while (< i (length spans)) (goto-char (aref spans (+ i 2))) \
+                    (delete-region (aref spans i) (aref spans (1+ i))) (setq i (+ i 3))) t)";
+
+/// The buffer, point, both ticks and the undo list after FORM deletes
+/// SPANS' later spans from a buffer of TEXT with a marker of each insertion
+/// type at every position, and where the markers then are.
+fn after_spans(text: &str, spans: &str, form: &str) -> String {
+    run(text, &format!(
+        "(let* ((spans {spans}) (markers (let (l) (dotimes (i (point-max)) (push (copy-marker (1+ i)) l) \
+         (push (copy-marker (1+ i) t) l)) l))) (buffer-enable-undo) (setq buffer-undo-list nil) \
+         (list {form} (buffer-string) (point) (buffer-modified-tick) (buffer-chars-modified-tick) \
+         buffer-undo-list (let (l) (while markers (push (marker-position (car markers)) l) \
+         (setq markers (cdr markers))) l)))"))
+}
+
+#[test]
+fn a_native_deletion_of_spans_is_the_loops() {
+    // Blank lines flushed: runs of adjacent spans collapse markers that the
+    // next deletion records again.
+    let (text, spans) = ("a\n\n\nb\n \n\nc\n", "[3 4 4 3 4 4 5 7 7 5 6 6]");
+    let native = after_spans(text, spans, "(romacs--line-events-delete spans 1)");
+    assert!(native.starts_with("(t "), "the deletions were declined: {native}");
+    assert_eq!(native, after_spans(text, spans, LOOP));
+}
+
+#[test]
+fn a_native_deletion_declines_when_a_hook_would_run() {
+    let (text, spans) = ("a\n\n\nb\n", "[3 4 4 3 4 4]");
+    for hook in ["before-change-functions", "after-change-functions"] {
+        let form = format!("(progn (setq {hook} '(ignore)) (romacs--line-events-delete spans 1))");
+        let declined = after_spans(text, spans, &form);
+        assert!(declined.starts_with(&format!("(nil {text:?}")), "{hook}: {declined}");
+    }
+}

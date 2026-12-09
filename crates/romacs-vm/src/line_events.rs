@@ -14,6 +14,8 @@ use crate::coordinates::{ByteOffset, CharOffset};
 use crate::Value;
 use std::ops::Range;
 
+mod apply;
+
 
 /// Registers as byte spans of the planned text; None for a group that took
 /// no part.

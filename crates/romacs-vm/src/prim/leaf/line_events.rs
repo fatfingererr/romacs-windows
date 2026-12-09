@@ -3,7 +3,7 @@
 //! between them, declines what the pass cannot plan, and gives Lisp the
 //! plan in character positions.
 use super::{Fault, Leaf};
-use crate::line_events::{Budget, Checked, Dedup, DuplicateScan, LinePlan, Planned};
+use crate::line_events::{Budget, Checked, Dedup, DuplicateScan, LinePlan, Planned, POLL_MATCHES};
 use crate::regexp::{LineKind, LineScan};
 use crate::Value;
 
@@ -89,9 +89,7 @@ impl Leaf<'_> {
     /// `romacs--line-events-check`: the cover of SPANS from event FROM on,
     /// `protected' or its error when SIGNAL, or `hooked'.
     pub(crate) fn line_events_check(&mut self, spans: Value, from: usize, signal: bool) -> R<Value> {
-        let spans = self.vector_values(spans)?.iter()
-            .map(|v| v.integer_value().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| Fault::Wrong("natnump", *v)))
-            .collect::<R<Vec<usize>>>()?;
+        let spans = self.line_span_numbers(spans)?;
         Ok(match self.vm.line_spans_check(&spans, from)? {
             Checked::Clear(start, end) if start < end => self.cons(int(start)?, int(end)?),
             Checked::Clear(..) => Value::NIL,
@@ -99,5 +97,26 @@ impl Leaf<'_> {
             Checked::Protected(_) => self.intern("protected"),
             Checked::Hooked => self.intern("hooked"),
         })
+    }
+
+    /// `romacs--line-events-delete`: SPANS from event FROM deleted in order,
+    /// each with point at its third position, when no Lisp would run between
+    /// them: t, else nil with nothing done. Polls for quit between batches
+    /// of deletions, as the Lisp loop would between its forms.
+    pub(crate) fn line_events_delete(&mut self, spans: Value, from: usize) -> R<Value> {
+        let spans = self.line_span_numbers(spans)?;
+        if !self.vm.line_spans_quiet(&spans, from)? { return Ok(Value::NIL); }
+        for (made, span) in spans.chunks_exact(3).skip(from).enumerate() {
+            if made > 0 && made % POLL_MATCHES == 0 { self.native_poll()?; }
+            self.vm.line_span_delete(span)?;
+        }
+        Ok(Value::TRUE)
+    }
+
+    /// The numbers of the span vector SPANS.
+    fn line_span_numbers(&mut self, spans: Value) -> R<Vec<usize>> {
+        self.vector_values(spans)?.iter()
+            .map(|v| v.integer_value().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| Fault::Wrong("natnump", *v)))
+            .collect()
     }
 }

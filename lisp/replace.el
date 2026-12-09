@@ -1633,13 +1633,15 @@ or the modified flag in the covering notice."
 
 (defun replace--delete-line-spans (spans)
   "Delete SPANS' spans after the first one, in order, read-only or not.
-Point is at each one's third position as it is deleted."
+Point is at each one's third position as it is deleted.  The deletions
+are made natively when no Lisp would run between them, else here."
   (let ((inhibit-read-only t)
         (i 3))
-    (while (< i (length spans))
-      (goto-char (aref spans (+ i 2)))
-      (delete-region (aref spans i) (aref spans (1+ i)))
-      (setq i (+ i 3)))))
+    (unless (romacs--line-events-delete spans 1)
+      (while (< i (length spans))
+        (goto-char (aref spans (+ i 2)))
+        (delete-region (aref spans i) (aref spans (1+ i)))
+        (setq i (+ i 3))))))
 
 (defun how-many (regexp &optional rstart rend interactive)
   "Print and return number of matches for REGEXP following point.

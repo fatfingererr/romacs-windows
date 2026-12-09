@@ -37,3 +37,12 @@ defsubr! { name = "romacs--line-events-check", gnu = "romacs:line-events", effec
 fn romacs_line_events_check(cx, spans: Value, from: Integer, signal: Value) {
     cx.line_events_check(spans, usize::try_from(from.0).unwrap_or(0), signal != Value::NIL)
 }}
+
+// (romacs--line-events-delete SPANS FROM): replace.el's loop over a plan's
+// deletions from index FROM, `goto-char' to each one's point then
+// `delete-region', made natively when no Lisp would run between them:
+// t, else nil having done nothing, for the Lisp loop to make them.
+defsubr! { name = "romacs--line-events-delete", gnu = "romacs:line-events", effect = Global,
+fn romacs_line_events_delete(cx, spans: Value, from: Integer) {
+    cx.quittable(|cx| cx.line_events_delete(spans, usize::try_from(from.0).unwrap_or(0)))
+}}
