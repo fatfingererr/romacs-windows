@@ -47,18 +47,25 @@ pub(crate) struct DormantScreen {
 }
 
 /// Pending host-originated metadata notifications drained by Lisp.
+#[expect(clippy::struct_excessive_bools, reason = "distinct pending terminal event flags")]
 #[derive(Default, romacs_snapshot::Snapshot)]
 pub(crate) struct PendingEvents {
     pub(crate) title_changed: bool,
     pub(crate) cwd_changed: bool,
     pub(crate) bell_rang: bool,
+    pub(crate) exited: bool,
     pub(crate) clipboard: Option<String>,
     pub(crate) attach_failed: Option<String>,
 }
 
 impl PendingEvents {
     pub(crate) fn any(&self) -> bool {
-        self.title_changed || self.cwd_changed || self.bell_rang || self.clipboard.is_some() || self.attach_failed.is_some()
+        self.title_changed
+            || self.cwd_changed
+            || self.bell_rang
+            || self.exited
+            || self.clipboard.is_some()
+            || self.attach_failed.is_some()
     }
 }
 
@@ -84,6 +91,7 @@ pub(crate) struct TerminalBinding {
     pub(crate) title: Option<String>,
     pub(crate) cwd: Option<String>,
     pub(crate) bell: u64,
+    pub(crate) was_running: bool,
     pub(crate) attach_notified: bool,
     pub(crate) events: PendingEvents,
     pub(crate) sideband: SidebandState,
@@ -114,6 +122,7 @@ impl TerminalBinding {
             title: None,
             cwd: None,
             bell: 0,
+            was_running: true,
             attach_notified: false,
             events: PendingEvents::default(),
             sideband: SidebandState::default(),
@@ -375,9 +384,25 @@ impl Vm {
                     changed |= self.buffer_text_is_displayed(buffer)?;
                 }
             }
+            if self.note_terminal_exit(index, session) {
+                changed |= self.buffer_text_is_displayed(buffer)?;
+            }
             index += 1;
         }
         Ok(changed)
+    }
+
+    fn note_terminal_exit(&mut self, index: usize, session: u64) -> bool {
+        if !self.terminal_bindings.bindings[index].was_running {
+            return false;
+        }
+        if self.terminal_input_state(session).is_ok_and(|state| state.running) {
+            return false;
+        }
+        let binding = &mut self.terminal_bindings.bindings[index];
+        binding.was_running = false;
+        binding.events.exited = true;
+        true
     }
 
     pub(crate) fn close_terminal_binding(&mut self, session: u64) -> Result<(), String> {

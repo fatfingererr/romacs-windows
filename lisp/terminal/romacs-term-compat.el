@@ -49,6 +49,26 @@ The wrapper ignores any flags appended by the terminal helper (such as `-i')."
         (ignore-errors (delete-file file))))))
 
 ;;;###autoload
+(defun romacs-term-create-command-buffer (name program args directory cols rows &optional focus)
+  "Create a `romacs-term' buffer NAME running PROGRAM with ARGS in DIRECTORY.
+Uses COLS by ROWS and displays the buffer only when FOCUS is non-nil.
+Runs via a self-removing wrapper script so helper `-i' flags are ignored."
+  (let* ((buf-name (generate-new-buffer-name name))
+         (resolved (or (executable-find program) program))
+         (script (romacs-term--command-script resolved args))
+         (started nil))
+    (unwind-protect
+        (let ((buf (romacs-term-create-buffer buf-name script directory cols rows focus))
+              (cleanup (lambda (&rest _) (ignore-errors (delete-file script)))))
+          (with-current-buffer buf
+            (add-hook 'kill-buffer-hook cleanup nil t)
+            (add-hook 'romacs-term-attach-failed-functions cleanup nil t))
+          (setq started t)
+          buf)
+      (unless started
+        (ignore-errors (delete-file script))))))
+
+;;;###autoload
 (defun romacs-term-run-command (name program &rest args)
   "Open a new `romacs-term' buffer named NAME running PROGRAM with ARGS.
 Runs in `default-directory' and returns the new terminal buffer."

@@ -20,12 +20,14 @@
 (require 'subr-x)
 (require 'romacs-mcp)
 (require 'romacs-term)
+(require 'romacs-term-compat)
 (require 'romacs-term-events)
 (require 'romacs-term-attention)
 (require 'romacs-agent-term-wait)
 
 (declare-function romacs--term-send "terminal.rs" (session bytes))
 (declare-function romacs--term-encode-event "terminal.rs" (event &optional application-cursor kitty-flags))
+(declare-function romacs--term-marks "terminal.rs" (session))
 
 (defvar-local romacs-agent-term--size nil
   "Recorded `(COLS . ROWS)' for a background terminal opened via `term_open'.")
@@ -204,11 +206,22 @@ Signals `user-error' if BUFFER is not running."
   (vconcat (mapcar #'romacs-agent-term--entry-object (romacs-term-attention-entries))))
 
 (defun romacs-agent-term--resolve-open-dir (cwd)
-  "Resolve and validate working directory CWD for `term_open'."
-  (let ((dir (file-name-as-directory (expand-file-name (or cwd default-directory "/")))))
-    (unless (file-directory-p dir)
-      (user-error "Directory does not exist: %s" dir))
-    dir))
+  "Resolve and validate local working directory CWD for `term_open'."
+  (let ((raw (or cwd default-directory "/")))
+    (when (and (stringp raw) (fboundp 'file-remote-p) (file-remote-p raw))
+      (user-error "Remote cwd is not supported by term_open: %s" raw))
+    (let* ((file-name-handler-alist nil)
+           (dir (file-name-as-directory (expand-file-name raw))))
+      (unless (file-directory-p dir)
+        (user-error "Directory does not exist: %s" dir))
+      dir)))
+
+(defun romacs-agent-term--command-shell (shell)
+  "Return the shell executable used to run an initial `term_open' command."
+  (or (and (stringp shell) (not (string-empty-p shell)) shell)
+      (and (stringp romacs-term-shell) (not (string-empty-p romacs-term-shell)) romacs-term-shell)
+      (let ((env (getenv "SHELL"))) (and (stringp env) (not (string-empty-p env)) env))
+      "/bin/sh"))
 
 (defun romacs-agent-term--open (arguments)
   "Open a `romacs-term' buffer according to ARGUMENTS without stealing focus."
@@ -219,12 +232,14 @@ Signals `user-error' if BUFFER is not running."
          (focus (eq (romacs-agent-term--arg arguments "focus") t))
          (cols (romacs-agent-term--check-dimension (or (romacs-agent-term--arg arguments "cols") 80) "cols" 2))
          (rows (romacs-agent-term--check-dimension (or (romacs-agent-term--arg arguments "rows") 24) "rows" 1))
+         (has-cmd (and (stringp command) (not (string-empty-p command))))
          (buf-name (generate-new-buffer-name (or raw-name "*romacs-term*")))
-         (buffer (romacs-term-create-buffer buf-name shell dir cols rows focus)))
+         (buffer (if has-cmd
+                     (romacs-term-create-command-buffer
+                      buf-name (romacs-agent-term--command-shell shell) (list "-c" command) dir cols rows focus)
+                   (romacs-term-create-buffer buf-name shell dir cols rows focus))))
     (with-current-buffer buffer
       (setq romacs-agent-term--size (cons cols rows))
-      (when (and (stringp command) (not (string-empty-p command)))
-        (romacs--term-send romacs-term-session (concat command "\r")))
       (romacs-mcp--object
        "buffer" (buffer-name buffer)
        "session" romacs-term-session
@@ -276,6 +291,29 @@ Signals `user-error' if BUFFER is not running."
        "bracketed_paste" (if (and encoded-text bracketed (or paste (string-search "\n" text))) t :false)
        "running" (if (with-current-buffer buf (romacs-term-running-p)) t :false)))))
 
+(defun romacs-agent-term--check-empty-prompt (buffer session state)
+  "Refuse BUFFER/SESSION unless it is at an empty shell prompt per STATE/OSC 133."
+  (let ((shell-fg (and (plist-get state :shell-foreground) t))
+        (alternate (and (plist-get state :alternate) t)))
+    (when (or (not shell-fg) alternate)
+      (user-error "Terminal %s is not at a shell prompt (pass require_prompt: false to send anyway)"
+                  (buffer-name buffer)))
+    (when-let* ((marks (and (fboundp 'romacs--term-marks) (ignore-errors (romacs--term-marks session))))
+                (last-mark (car (last marks))))
+      (let ((input (nth 1 last-mark))
+            (output (nth 2 last-mark)))
+        (when output
+          (user-error "Terminal %s is not at a shell prompt (pass require_prompt: false to send anyway)"
+                      (buffer-name buffer)))
+        (when (integerp input)
+          (with-current-buffer buffer
+            (save-restriction
+              (widen)
+              (when (and (>= input (point-min)) (<= input (point-max))
+                         (not (string-blank-p (buffer-substring-no-properties input (point-max)))))
+                (user-error "Terminal %s has non-empty input at prompt (pass require_prompt: false to send anyway)"
+                            (buffer-name buffer))))))))))
+
 (defun romacs-agent-term--run (arguments)
   "Run a shell command atomically in ARGUMENTS' terminal."
   (let* ((buf (romacs-agent-term--resolve arguments))
@@ -284,11 +322,9 @@ Signals `user-error' if BUFFER is not running."
     (unless (and (stringp command) (not (string-empty-p command)))
       (user-error "command must be a non-empty string"))
     (pcase-let* ((`(,session . ,state) (romacs-agent-term--require-running buf))
-                 (shell-fg (and (plist-get state :shell-foreground) t))
-                 (alternate (and (plist-get state :alternate) t)))
-      (when (and require-prompt (or (not shell-fg) alternate))
-        (user-error "Terminal %s is not at a shell prompt (pass require_prompt: false to send anyway)"
-                    (buffer-name buf)))
+                 (shell-fg (and (plist-get state :shell-foreground) t)))
+      (when require-prompt
+        (romacs-agent-term--check-empty-prompt buf session state))
       (let* ((bracketed (and (plist-get state :bracketed-paste) t))
              (payload (romacs-agent-term--encode-text command nil bracketed)))
         (romacs--term-send session (concat payload "\r")))

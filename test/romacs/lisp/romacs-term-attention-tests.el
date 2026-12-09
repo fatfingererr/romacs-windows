@@ -233,5 +233,47 @@
           (should-not (buffer-live-p b-blk))
           (should-not (cl-find b-blk (romacs-list-shown-rows) :key (lambda (r) (plist-get r :id)))))))))
 
+(ert-deftest romacs-term-attention-list-updates-on-open-and-kill-buffer ()
+  "Opening a terminal adds its row; killing it removes the dead row immediately."
+  (romacs-term-attention-tests--with-terms
+      ((b-one "*term-life-one*" 601))
+    (set-window-buffer (selected-window) b-one)
+    (romacs-term-attention-list)
+    (let ((list-buf (get-buffer romacs-term-attention-buffer-name))
+          (b-two nil))
+      (unwind-protect
+          (progn
+            ;; Opening a second terminal triggers `romacs-term-mode-hook' -> list refresh.
+            (setq b-two (romacs-term-attention-tests--make-term "*term-life-two*" 602))
+            (with-current-buffer b-two
+              (setq-local kill-buffer-hook '(romacs-term--close))
+              (run-hooks 'romacs-term-mode-hook))
+            (with-current-buffer list-buf
+              (should (cl-find b-two (romacs-list-shown-rows) :key (lambda (r) (plist-get r :id)))))
+            ;; Killing `b-two' via `kill-buffer' removes its row during `romacs-term-close-hook'.
+            (let ((romacs-term--closing t) (kill-buffer-query-functions nil))
+              (kill-buffer b-two))
+            (with-current-buffer list-buf
+              (should-not (cl-find b-two (romacs-list-shown-rows) :key (lambda (r) (plist-get r :id))))))
+        (when (buffer-live-p b-two)
+          (let ((romacs-term--closing t) (kill-buffer-query-functions nil))
+            (kill-buffer b-two)))))))
+
+(ert-deftest romacs-term-attention-change-hook-fires-on-notifications ()
+  "`romacs-term-attention-change-functions' fires on OSC 9/99 and focus clear."
+  (romacs-term-attention-tests--with-terms
+      ((bg "*term-hook-bg*" 603)
+       (other "*term-hook-other*" 604))
+    (set-window-buffer (selected-window) other)
+    (let* ((changes nil)
+           (romacs-term-attention-notify nil)
+           (romacs-term-attention-change-functions
+            (list (lambda (old new) (push (list (current-buffer) old new) changes)))))
+      (romacs-term--apply-event bg '(:notifications (("agent" . "ready"))))
+      (should (equal (car changes) (list bg nil 'done)))
+      (set-window-buffer (selected-window) bg)
+      (romacs-term-attention--on-window-change)
+      (should (equal (car changes) (list bg 'done nil))))))
+
 (provide 'romacs-term-attention-tests)
 ;;; romacs-term-attention-tests.el ends here

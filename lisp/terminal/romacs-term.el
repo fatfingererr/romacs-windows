@@ -55,6 +55,7 @@
 
 (defvar romacs-term-shell nil "Shell override; nil uses $SHELL, or /bin/sh when unset or empty.")
 (defvar romacs-term-mode-hook nil "Normal hook run in a terminal buffer once it has its session.")
+(defvar romacs-term-exit-hook nil "Normal hook run in a terminal buffer when its program exits.")
 (defvar romacs-term-close-hook nil "Normal hook run in a terminal buffer when its native session closes.")
 (defvar romacs-term-title-functions nil "Abnormal hook run with (TITLE) when a terminal's window title changes.")
 (defvar romacs-term-track-directory t "Non-nil updates `default-directory' when the terminal directory changes.")
@@ -334,6 +335,18 @@ User bindings in `romacs-term-mode-map' and `romacs-term-alternate-map' stay."
 (defvar romacs-term--last-input-mode 'unset
   "Last `romacs-term-input-mode' reflected in the mode-line.")
 (make-variable-buffer-local 'romacs-term--last-input-mode)
+(defvar romacs-term--exit-notified nil
+  "Non-nil once `romacs-term-exit-hook' has fired for this terminal.")
+(make-variable-buffer-local 'romacs-term--exit-notified)
+
+(defun romacs-term-check-exit (&optional exited)
+  "Run `romacs-term-exit-hook' once if the current terminal has exited.
+When EXITED is non-nil, treat the session as exited without re-querying."
+  (when (and romacs-term-session (not romacs-term--exit-notified)
+             (or exited (not (romacs-term-running-p))))
+    (setq romacs-term--exit-notified t)
+    (ignore-errors (romacs-term--sync-mode-line))
+    (run-hooks 'romacs-term-exit-hook)))
 
 (defun romacs-term--sync-mode-line ()
   "Refresh the mode-line when this terminal's input mode changes."
@@ -651,6 +664,8 @@ followed by `romacs-term--mode-line-cue-function''s text."
 (defun romacs-term-mode ()
   "Major mode for native Romacs terminal buffers."
   (interactive)
+  (when (and (not (featurep 'romacs-term-attention)) (featurep 'romacs-list))
+    (require 'romacs-term-attention nil t))
   (setq major-mode 'romacs-term-mode
         mode-name "Term"
         buffer-file-name nil
@@ -700,7 +715,8 @@ create a new terminal buffer.  An exited terminal starts afresh."
   (make-local-variable 'kill-buffer-hook)
   (make-local-variable 'kill-buffer-query-functions)
   (setq default-directory directory
-        romacs-term-title nil)
+        romacs-term-title nil
+        romacs-term--exit-notified nil)
   (romacs-term-mode))
 
 (defun romacs-term--bound ()

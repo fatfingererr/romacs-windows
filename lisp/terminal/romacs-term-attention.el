@@ -75,6 +75,12 @@ work) or `error'.")
 (defvar-local romacs-term-attention--unseen-note nil
   "Unseen background OSC 9/99 notification as (TITLE . BODY), or nil.")
 
+(defvar romacs-term-attention-change-functions nil
+  "Abnormal hook run with (OLD NEW) when `romacs-term-attention-state' changes.")
+
+(defvar romacs-term-attention--dying-buffer nil
+  "Terminal buffer currently being closed or killed, excluded from entries.")
+
 ;;;; Pure state transitions and ranking
 
 (defun romacs-term-attention--urgency (state)
@@ -175,6 +181,7 @@ PREV-ATTENTION or OLD-STATE) into `blocked', `done' or `error'."
 (defun romacs-term-attention-terminal-p (buffer)
   "Return non-nil when BUFFER is a live `romacs-term' buffer."
   (and (buffer-live-p buffer)
+       (not (eq buffer romacs-term-attention--dying-buffer))
        (with-current-buffer buffer
          (or romacs-term-session (derived-mode-p 'romacs-term-mode)))))
 
@@ -250,16 +257,26 @@ session, also invoke `notifications-notify'."
 
 ;;;; Event hooks
 
+(defun romacs-term-attention--set-state (next)
+  "Set `romacs-term-attention-state' to NEXT and run change hook when different."
+  (let ((old romacs-term-attention-state))
+    (unless (eq old next)
+      (setq romacs-term-attention-state next)
+      (when (fboundp 'force-mode-line-update) (force-mode-line-update))
+      (run-hook-with-args 'romacs-term-attention-change-functions old next)
+      t)))
+
 (defun romacs-term-attention--mark-seen (buffer)
   "Clear unseen `done' and unseen notification flags on terminal BUFFER."
   (when (romacs-term-attention-terminal-p buffer)
     (with-current-buffer buffer
-      (let ((prev romacs-term-attention-state)
-            (had-note romacs-term-attention--unseen-note))
-        (setq romacs-term-attention-state (romacs-term-attention--focus-next prev)
-              romacs-term-attention--unseen-note nil)
-        (when (or (not (eq prev romacs-term-attention-state)) had-note)
-          (when (fboundp 'force-mode-line-update) (force-mode-line-update))
+      (let* ((had-note romacs-term-attention--unseen-note)
+             (changed (romacs-term-attention--set-state
+                       (romacs-term-attention--focus-next romacs-term-attention-state))))
+        (setq romacs-term-attention--unseen-note nil)
+        (when (or changed had-note)
+          (when (and had-note (not changed) (fboundp 'force-mode-line-update))
+            (force-mode-line-update))
           (romacs-term-attention--redraw-if-open))))))
 
 (defun romacs-term-attention--on-status (old new)
@@ -270,7 +287,7 @@ session, also invoke `notifications-notify'."
          (old-state (plist-get old :state))
          (new-state (plist-get new :state))
          (next (romacs-term-attention--status-next prev old-state new-state focused)))
-    (setq romacs-term-attention-state next)
+    (romacs-term-attention--set-state next)
     (when (romacs-term-attention--should-notify-status-p prev old-state next focused)
       (romacs-term-attention--deliver-notify
        buf (or (plist-get new :app) (buffer-name buf)) (plist-get new :message)))
@@ -281,9 +298,7 @@ session, also invoke `notifications-notify'."
   (let* ((buf (current-buffer))
          (focused (romacs-term-attention-focused-p buf))
          (next (romacs-term-attention--command-next romacs-term-attention-state focused)))
-    (unless (eq next romacs-term-attention-state)
-      (setq romacs-term-attention-state next)
-      (when (fboundp 'force-mode-line-update) (force-mode-line-update)))
+    (romacs-term-attention--set-state next)
     (romacs-term-attention--redraw-if-open)))
 
 (defun romacs-term-attention--on-notification (title body)
@@ -291,11 +306,10 @@ session, also invoke `notifications-notify'."
   (let* ((buf (current-buffer))
          (focused (romacs-term-attention-focused-p buf)))
     (unless focused
-      (setq romacs-term-attention--unseen-note (cons title body)
-            romacs-term-attention-state
-            (romacs-term-attention--note-next romacs-term-attention-state nil))
+      (setq romacs-term-attention--unseen-note (cons title body))
+      (romacs-term-attention--set-state
+       (romacs-term-attention--note-next romacs-term-attention-state nil))
       (romacs-term-attention--deliver-notify buf title body)
-      (when (fboundp 'force-mode-line-update) (force-mode-line-update))
       (romacs-term-attention--redraw-if-open))))
 
 (defun romacs-term-attention--on-window-change (&optional _frame-or-window)
@@ -305,8 +319,15 @@ session, also invoke `notifications-notify'."
       (romacs-term-attention--mark-seen (window-buffer win)))))
 
 (defun romacs-term-attention--on-close ()
-  "Refresh the attention list when a terminal session closes."
-  (romacs-term-attention--redraw-if-open))
+  "Refresh the attention list excluding the closing terminal buffer."
+  (let ((romacs-term-attention--dying-buffer (current-buffer)))
+    (romacs-term-attention--redraw-if-open)))
+
+(defun romacs-term-attention--on-kill-buffer ()
+  "Refresh the attention list when any terminal buffer is killed."
+  (when (or romacs-term-session (derived-mode-p 'romacs-term-mode))
+    (let ((romacs-term-attention--dying-buffer (current-buffer)))
+      (romacs-term-attention--redraw-if-open))))
 
 ;;;; Attention list UI (`romacs-list-mode')
 
@@ -395,9 +416,11 @@ session, also invoke `notifications-notify'."
   "Return the live terminal buffer for the row at point, or signal `user-error'."
   (let* ((row (romacs-list-row))
          (buf (and row (plist-get row :id))))
-    (unless (and buf (buffer-live-p buf))
-      (user-error "No live terminal on this line"))
-    buf))
+    (cond ((null row) (user-error "No live terminal on this line"))
+          ((not (buffer-live-p buf))
+           (romacs-term-attention--redraw)
+           (user-error "Terminal buffer was closed"))
+          (t buf))))
 
 ;;;; Interactive commands and mode
 
@@ -471,7 +494,10 @@ attention."
 (add-hook 'romacs-term-status-change-functions #'romacs-term-attention--on-status)
 (add-hook 'romacs-term-command-finished-functions #'romacs-term-attention--on-command-finished)
 (add-hook 'romacs-term-notification-functions #'romacs-term-attention--on-notification)
+(add-hook 'romacs-term-mode-hook #'romacs-term-attention--redraw-if-open)
+(add-hook 'romacs-term-exit-hook #'romacs-term-attention--redraw-if-open)
 (add-hook 'romacs-term-close-hook #'romacs-term-attention--on-close)
+(add-hook 'kill-buffer-hook #'romacs-term-attention--on-kill-buffer)
 (add-hook 'window-selection-change-functions #'romacs-term-attention--on-window-change)
 (add-hook 'window-buffer-change-functions #'romacs-term-attention--on-window-change)
 

@@ -84,16 +84,21 @@
       (romacs-agent-term-tests--kill (list buf)))))
 
 (ert-deftest romacs-agent-term-open-preserves-focus-by-default ()
-  "`term_open' keeps focus unchanged when `focus' is omitted/false, sends command."
+  "`term_open' keeps focus unchanged and launches `command' via wrapper script."
   (let* ((other (generate-new-buffer "*agent-term-stay*"))
          (sent nil)
          (created-args nil)
+         (script-contents nil)
          (opened-buf nil))
     (set-window-buffer (selected-window) other)
     (unwind-protect
         (cl-letf (((symbol-function 'romacs--term-create)
                    (lambda (shell dir &optional cols rows)
                      (setq created-args (list shell dir cols rows))
+                     (when (file-exists-p shell)
+                       (setq script-contents (with-temp-buffer
+                                               (insert-file-contents shell)
+                                               (buffer-string))))
                      777))
                   ((symbol-function 'romacs--term-running-p) (lambda (_s) t))
                   ((symbol-function 'romacs--term-state) (lambda (_s) '(:running t :following t)))
@@ -109,9 +114,34 @@
             (should (eq (gethash "focused" res) :false))
             (should (eql (gethash "session" res) 777))
             (should (eq (gethash "running" res) t))
-            (should (equal created-args '("/bin/sh" "/tmp/" 90 25)))
-            (should (equal sent '((777 . "echo hi\r"))))))
-      (romacs-agent-term-tests--kill (list other opened-buf)))))
+            ;; Launched via wrapper script (no racing `romacs--term-send').
+            (should-not sent)
+            (should (equal (cdr created-args) '("/tmp/" 90 25)))
+            (should (stringp script-contents))
+            (should (string-search "/bin/sh -c echo\\ hi" script-contents))))
+      (romacs-agent-term-tests--kill (list other opened-buf))
+      (when (and created-args (stringp (car created-args)))
+        (should-not (file-exists-p (car created-args)))))))
+
+(ert-deftest romacs-agent-term-open-rejects-remote-cwd ()
+  "`term_open' rejects remote `cwd' or remote `default-directory' before touching disk."
+  (let ((probed nil)
+        (created nil))
+    (cl-letf (((symbol-function 'file-remote-p)
+               (lambda (f &rest _) (and (stringp f) (string-prefix-p "/ssh:" f) "/ssh:host:")))
+              ((symbol-function 'file-directory-p)
+               (lambda (f) (push f probed) t))
+              ((symbol-function 'romacs--term-create)
+               (lambda (&rest _) (setq created t) 1)))
+      (should-error
+       (romacs-agent-term--open (romacs-mcp--object "cwd" "/ssh:host:/work"))
+       :type 'user-error)
+      (let ((default-directory "/ssh:host:/work/"))
+        (should-error
+         (romacs-agent-term--open (romacs-mcp--object))
+         :type 'user-error))
+      (should-not probed)
+      (should-not created))))
 
 (ert-deftest romacs-agent-term-read-all-four-sources ()
   "`term_read' supports visible, recent, recent-unwrapped, and last-output."
@@ -412,6 +442,174 @@
               (should-not romacs-agent-term--watches)
               (should-not romacs-term-output-hook))))
       (romacs-agent-term-tests--kill (list buf)))))
+
+(ert-deftest romacs-agent-term-run-rejects-osc133-non-empty-prompt ()
+  "`term_run' refuses active OSC 133 command or non-empty typed input at prompt."
+  (let ((buf (romacs-agent-term-tests--make-term "*agent-term-osc133*" 709 "$ git st"))
+        (sent nil)
+        (marks nil))
+    (unwind-protect
+        (cl-letf (((symbol-function 'romacs--term-running-p) (lambda (_s) t))
+                  ((symbol-function 'romacs--term-state)
+                   (lambda (_s) '(:running t :shell-foreground t :alternate nil :bracketed-paste nil)))
+                  ((symbol-function 'romacs--term-marks) (lambda (_s) marks))
+                  ((symbol-function 'romacs--term-send) (lambda (_s bytes) (push bytes sent)))
+                  ((symbol-function 'romacs--term-close) #'ignore))
+          ;; Active command (`OUTPUT' non-nil) refused.
+          (setq marks '((1 3 5 nil nil)))
+          (should-error (romacs-agent-term--run (romacs-mcp--object "buffer" (buffer-name buf) "command" "ls"))
+                        :type 'user-error)
+          (should-not sent)
+          ;; Prompt (`OUTPUT' nil) with non-whitespace input after `INPUT' (pos 3) refused.
+          (setq marks '((1 3 nil nil nil)))
+          (should-error (romacs-agent-term--run (romacs-mcp--object "buffer" (buffer-name buf) "command" "ls"))
+                        :type 'user-error)
+          (should-not sent)
+          ;; Empty prompt (whitespace-only after `INPUT') succeeds.
+          (with-current-buffer buf
+            (let ((inhibit-read-only t))
+              (erase-buffer)
+              (insert "$   \n")))
+          (let ((res (romacs-agent-term--run (romacs-mcp--object "buffer" (buffer-name buf) "command" "ls"))))
+            (should (eq (gethash "sent" res) t))
+            (should (equal sent '("ls\r")))))
+      (romacs-agent-term-tests--kill (list buf)))))
+
+(ert-deftest romacs-agent-term-read-narrowed-and-concealed-visible ()
+  "`term_read' handles narrowed buffers safely and redacts SGR-8/hidden text in `visible'."
+  (let ((buf (romacs-agent-term-tests--make-term "*agent-term-conceal*" 710)))
+    (unwind-protect
+        (progn
+          (with-current-buffer buf
+            (let ((inhibit-read-only t))
+              (insert "$ echo\nout\npass: secret\n"
+                      (propertize "tok" 'romacs-term-hidden t) "!\n"))
+            ;; Narrow to a tiny middle slice.
+            (narrow-to-region 2 5))
+          (let* ((screen-pos (with-current-buffer buf (save-restriction (widen) 12)))
+                 (marks '((1 3 8 12 0))))
+            (cl-letf (((symbol-function 'romacs--term-running-p) (lambda (_s) t))
+                      ((symbol-function 'romacs--term-state)
+                       (lambda (_s) (list :running t :screen-start screen-pos
+                                          :hidden-ranges '((18 . 24)))))
+                      ((symbol-function 'romacs--term-marks) (lambda (_s) marks))
+                      ((symbol-function 'romacs--term-close) #'ignore))
+              ;; `last-output' succeeds despite narrowing (no args-out-of-range).
+              (let ((out (romacs-agent-term--read
+                          (romacs-mcp--object "buffer" (buffer-name buf) "source" "last-output"))))
+                (should (equal (gethash "text" out) "out\n")))
+              ;; `visible' masks both native `:hidden-ranges' ("secret") and `romacs-term-hidden' ("tok").
+              (let ((vis (romacs-agent-term--read
+                          (romacs-mcp--object "buffer" (buffer-name buf) "source" "visible"))))
+                (should (equal (gethash "text" vis) "pass:       \n   !\n"))))))
+      (romacs-agent-term-tests--kill (list buf)))))
+
+(ert-deftest romacs-agent-term-wait-silent-exit-and-notification-status ()
+  "`term_wait' wakes on silent `:exited' event and notification-driven `done'."
+  (let ((buf (romacs-agent-term-tests--make-term "*agent-term-silent*" 711))
+        (other (generate-new-buffer "*agent-term-other*"))
+        (romacs-agent-term--watches nil)
+        (romacs-term-output-hook nil)
+        (romacs-term-attention-notify nil)
+        (running t)
+        (wakes 0))
+    (set-window-buffer (selected-window) other)
+    (unwind-protect
+        (cl-letf (((symbol-function 'romacs--term-running-p) (lambda (_s) running))
+                  ((symbol-function 'romacs--term-state) (lambda (_s) (list :running running)))
+                  ((symbol-function 'romacs--term-close) #'ignore)
+                  ((symbol-function 'romacs-mcp-deferred-wake) (lambda () (setq wakes (1+ wakes)))))
+          ;; Notification-driven attention transition wakes `until_status: ["done"]'.
+          (let* ((def (romacs-agent-term--wait
+                       (romacs-mcp--object "buffer" (buffer-name buf) "until_status" ["done"])))
+                 (poll (nth 1 def)))
+            (should (eq (car def) 'romacs-mcp--deferred))
+            (should-not (funcall poll))
+            (romacs-term--apply-event buf '(:notifications (("agent" . "done"))))
+            (should (>= wakes 1))
+            (let ((done (funcall poll)))
+              (should (consp done))
+              (should (equal (gethash "matched_state" (car done)) "done"))))
+          ;; Silent exit (`:exited t', no grid change) fires `romacs-term-exit-hook' and wakes `until_exit'.
+          (setq wakes 0)
+          (let* ((def (romacs-agent-term--wait
+                       (romacs-mcp--object "buffer" (buffer-name buf) "until_exit" t)))
+                 (poll (nth 1 def)))
+            (should (eq (car def) 'romacs-mcp--deferred))
+            (should-not (funcall poll))
+            (setq running nil)
+            (romacs-term--apply-event buf '(:exited t))
+            (should (>= wakes 1))
+            (let ((done (funcall poll)))
+              (should (consp done))
+              (should (eq (gethash "matched" (car done)) t))
+              (should (equal (gethash "reason" (car done)) "exit"))
+              (should-not romacs-agent-term--watches))))
+      (romacs-agent-term-tests--kill (list buf other)))))
+
+(ert-deftest romacs-agent-term-mcp-cancel-and-disconnect-retire-deferred ()
+  "MCP cancel and peer close retire deferred `term_wait' and cancel its alarm immediately."
+  (let ((buf (romacs-agent-term-tests--make-term "*agent-term-cancel*" 712))
+        (romacs-agent-term--watches nil)
+        (romacs-term-output-hook nil)
+        (romacs-mcp--deferred nil)
+        (romacs-mcp--deferred-index (make-hash-table :test #'equal))
+        (romacs-mcp--deferred-alarm nil)
+        (romacs-mcp--deferred-timer nil)
+        (romacs-mcp--peers nil)
+        (romacs-mcp--queue nil)
+        (romacs-mcp--active nil)
+        (romacs-mcp--generation 99))
+    (unwind-protect
+        (cl-letf (((symbol-function 'romacs--term-running-p) (lambda (_s) t))
+                  ((symbol-function 'romacs--term-state) (lambda (_s) '(:running t)))
+                  ((symbol-function 'romacs--term-close) #'ignore)
+                  ((symbol-function 'process-live-p) (lambda (p) (eq p 'fake-peer)))
+                  ((symbol-function 'process-get) (lambda (_p _k) nil))
+                  ((symbol-function 'delete-process) #'ignore))
+          (setq romacs-mcp--peers (list 'fake-peer))
+          ;; Cancel path retires deferred entry and alarm immediately.
+          (let* ((def (romacs-agent-term--wait
+                       (romacs-mcp--object "buffer" (buffer-name buf) "match" "never" "timeout_ms" 300000)))
+                 (req (list :peer 'fake-peer :generation 99 :cancelled nil
+                            :message (romacs-mcp--object "id" 42))))
+            (romacs-mcp--defer-request req 42 (nth 1 def) t (nth 2 def) (nth 3 def))
+            (should (romacs-mcp-in-flight-p))
+            (should romacs-mcp--deferred-alarm)
+            (romacs-mcp--cancel 'fake-peer 42)
+            (should-not romacs-mcp--deferred)
+            (should-not romacs-mcp--deferred-alarm)
+            (should-not (romacs-mcp-in-flight-p))
+            (should-not romacs-agent-term--watches)
+            (should-not romacs-term-output-hook))
+          ;; Peer disconnect (`romacs-mcp--close') retires deferred entry and alarm immediately.
+          (let* ((def (romacs-agent-term--wait
+                       (romacs-mcp--object "buffer" (buffer-name buf) "match" "never" "timeout_ms" 300000)))
+                 (req (list :peer 'fake-peer :generation 99 :cancelled nil
+                            :message (romacs-mcp--object "id" 43))))
+            (romacs-mcp--defer-request req 43 (nth 1 def) t (nth 2 def) (nth 3 def))
+            (should romacs-mcp--deferred-alarm)
+            (romacs-mcp--close 'fake-peer)
+            (should-not romacs-mcp--deferred)
+            (should-not romacs-mcp--deferred-alarm)
+            (should-not (romacs-mcp-in-flight-p))
+            (should-not romacs-agent-term--watches)))
+      (when romacs-mcp--deferred-alarm (cancel-timer romacs-mcp--deferred-alarm))
+      (when romacs-mcp--deferred-timer (cancel-timer romacs-mcp--deferred-timer))
+      (romacs-agent-term-tests--kill (list buf)))))
+
+(ert-deftest romacs-agent-term-full-access-gating ()
+  "`term_open', `term_send', `term_run' require `romacs-mcp-full-access'; read-only tools stay available."
+  (let ((romacs-mcp-full-access nil))
+    (let ((names (mapcar #'car (romacs-mcp--available-tools))))
+      (dolist (gated '("term_open" "term_send" "term_run"))
+        (should-not (member gated names)))
+      (dolist (ro '("term_list" "term_read" "term_wait"))
+        (should (member ro names)))))
+  (let ((romacs-mcp-full-access t))
+    (let ((names (mapcar #'car (romacs-mcp--available-tools))))
+      (dolist (tool '("term_list" "term_open" "term_read" "term_send" "term_run" "term_wait"))
+        (should (member tool names))))))
 
 (provide 'romacs-agent-term-tests)
 ;;; romacs-agent-term-tests.el ends here
