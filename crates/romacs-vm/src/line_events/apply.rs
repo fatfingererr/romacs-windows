@@ -128,7 +128,8 @@ impl crate::Vm {
                 break;
             }
             let (a, z) = (self.line_byte(index, start + gone.1)?, self.line_byte(index, end + gone.1)?);
-            if cover.is_some_and(|(first_a, _)| z.saturating_sub(first_a) > RUN_BYTES) {
+            let cover_start = cover.map_or(a, |(first_a, _)| first_a);
+            if z.saturating_sub(cover_start) > RUN_BYTES {
                 break;
             }
             let marker_from = cover.map_or(a, |(_, prev_z)| prev_z);
@@ -141,7 +142,7 @@ impl crate::Vm {
                 self.record_unmarked_delete(index, start, text, point == end).map_err(Fault::Error)?;
             }
             run.push(Span { bytes: a - gone.0..z - gone.0, chars: span[0] - 1..span[1] - 1 });
-            cover = Some((cover.map_or(a, |(first_a, _)| first_a), z));
+            cover = Some((cover_start, z));
             gone = (gone.0 + (z - a), gone.1 + (end - start));
         }
         if run.is_empty() {
@@ -204,5 +205,16 @@ mod tests {
         assert_eq!(run_spans(100, false), (2, 0), "small unmarked gap batches both spans");
         assert_eq!(run_spans(100, true), (1, 1), "marked gap breaks before rewriting gap anchors");
         assert_eq!(run_spans(RUN_BYTES + 64, false), (1, 1), "wide gap exceeding RUN_BYTES breaks the run");
+
+        // An oversized first span declines the batch pass so `line_spans_some` takes the single-deletion kernel.
+        let mut vm = Vm::new();
+        let big = format!("x\n{}\ny\n", "a".repeat(RUN_BYTES + 64));
+        vm.eval_source(&format!("(insert {big:?})")).unwrap();
+        let index = vm.buffer_index().unwrap();
+        let end = 3 + RUN_BYTES + 64 + 1;
+        let spans = [3, end, end];
+        assert_eq!(vm.line_spans_run(index, &spans, 0, 10).ok(), Some(0), "oversized first span declines batching");
+        assert_eq!(vm.line_spans_some(&spans, 0, 10).ok(), Some(1), "oversized first span falls back to single delete");
+        assert_eq!(vm.eval_source("(buffer-string)").and_then(crate::Local::display).unwrap(), "\"x\\ny\\n\"");
     }
 }
