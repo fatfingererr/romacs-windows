@@ -35,6 +35,9 @@ impl<V: Value> Buffer<V> {
     /// `Error::Range` for the first span out of place, or the error the
     /// text gives for one off a character boundary.
     pub fn delete_spans(&mut self, spans: &[Range<usize>], place: &mut Place) -> Result<Deleted, Error> {
+        if spans.is_empty() {
+            return Ok(Deleted::default());
+        }
         let original = self.original_spans(spans, place)?;
         self.text.remove_spans(&original);
         self.remove_prop_spans(&original);

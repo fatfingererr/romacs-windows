@@ -171,3 +171,16 @@ fn a_span_out_of_place_refuses_the_pass() {
     assert!(b.delete_spans(&spans, &mut narrowed).is_err());
     assert_eq!(support::text(&b), "ab\nécd\n");
 }
+
+#[test]
+fn no_spans_change_nothing() {
+    let mut b = Buffer::<V>::new(&Piece::plain("ab\ncd\n"), true);
+    let mut place = b.whole();
+    assert!(b.apply(Op::Delete { range: 0..1, keep: false }, &mut place).is_ok());
+    let edit = PropEdit::Put { key: FACE, value: V::N(1), typed: Typed::None };
+    assert!(b.apply(Op::Props { range: 0..2, edit }, &mut place).is_ok());
+    assert!(b.modiff() > b.chars_modiff(), "a property change leaves the characters' tick behind");
+    let (before, ticks) = (seen(&b, 0), (b.modiff(), b.chars_modiff()));
+    assert!(b.delete_spans(&[], &mut place).is_ok());
+    assert_eq!((seen(&b, 0), (b.modiff(), b.chars_modiff())), (before, ticks));
+}

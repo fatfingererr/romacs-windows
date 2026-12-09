@@ -31,6 +31,10 @@ fn spans_cover(spans: &[usize], from: usize, begv: usize, zv: usize) -> Option<(
     Some(placed.fold(first, |(a, b), (start, end)| (a.min(start), b.max(end))))
 }
 
+/// The bytes a run deletes before it ends, so that a quit is polled for
+/// after no more work than a megabyte's undo strings and derived edits.
+const RUN_BYTES: usize = 1 << 20;
+
 /// Where position AT is once START..END is deleted.
 fn shifted(at: usize, deleted: std::ops::Range<usize>) -> usize {
     if at <= deleted.start { at } else if at <= deleted.end { deleted.start } else { at - deleted.len() }
@@ -39,9 +43,10 @@ fn shifted(at: usize, deleted: std::ops::Range<usize>) -> usize {
 impl crate::Vm {
     /// Whether SPANS from index FROM may be deleted with no Lisp run between
     /// them: they lie in the accessible text, and a change of their cover
-    /// would run no hook, no undo notice, no lock and no region save, nor
-    /// defer or drain an after-change call. Claims the buffer for writing
-    /// and deactivates the mark as a change does; else nothing done.
+    /// would run no hook, no undo notice, no lock and no region save, no
+    /// `deactivate-mark` watcher, nor combine, defer or drain an
+    /// after-change call. Claims the buffer for writing and deactivates the
+    /// mark as a change does; else nothing done.
     pub(crate) fn line_spans_quiet(&mut self, spans: &[usize], from: usize) -> Faulty<bool> {
         let (_, begv, zv) = self.point_extent()?;
         let natural = |n: i64| usize::try_from(n).unwrap_or(0);
@@ -52,10 +57,25 @@ impl crate::Vm {
             return Ok(false);
         }
         if !prepared.inhibited {
-            if self.after_change_deferred()? || self.after_changes_pending()? { return Ok(false); }
+            if self.after_changes_combined()? || self.after_changes_pending()? || self.mark_deactivation_heard() { return Ok(false); }
             self.mark_deactivated()?;
         }
         Ok(true)
+    }
+
+    /// `combine-after-change-calls` is on: whether each deletion's
+    /// after-change call is deferred turns on the overlays the ones before
+    /// left, an evaporating one among them.
+    fn after_changes_combined(&mut self) -> Faulty<bool> {
+        let slot = self.known_slot(crate::known::Known::CombineAfterChangeCalls);
+        Ok(self.change_value(slot)? != Value::NIL)
+    }
+
+    /// A watcher hears `deactivate-mark` set, or a native write waits for
+    /// one: each deletion's setting is then an event of its own.
+    fn mark_deactivation_heard(&mut self) -> bool {
+        let slot = self.known_slot(crate::known::Known::DeactivateMark);
+        self.variable_trapped(self.indirect_variable(slot)) || !self.mutator.deferred_writes.is_empty()
     }
 
     /// `(goto-char POINT)` and `(delete-region START END)` for SPAN, its
@@ -83,22 +103,26 @@ impl crate::Vm {
     }
 
     /// Whether buffer INDEX's text may take deletions in one store pass: a
-    /// live multibyte buffer of its own that tree-sitter does not parse.
-    fn line_spans_batchable(&self, index: usize) -> bool {
+    /// live multibyte buffer of its own that tree-sitter does not parse,
+    /// with no properties when undo records: a run takes its undo strings
+    /// before any deletion, and a deletion that joins two equal property
+    /// runs would give the next string the plist of the run before.
+    fn line_spans_batchable(&mut self, index: usize) -> bool {
+        let recording = self.undo_list_of(index) != Value::TRUE;
         let Some(Object::Buffer(b)) = self.objects.get(index) else { return false };
-        b.state.live && b.base == Value::NIL && b.indirect.is_empty() && b.text.treesit.is_empty()
+        b.state.live && b.base == Value::NIL && b.indirect.is_empty() && b.text.treesit.is_empty() && !(recording && b.has_intervals())
     }
 
-    /// Delete the longest run of SPANS from index AT, at most LIMIT, none
-    /// starting before the one before and none with a marker in or at the
-    /// edge of it, in one store pass, recording each deletion's undo first:
-    /// the spans deleted, none when AT's has a marker.
+    /// Delete the longest run of SPANS from index AT, at most LIMIT and
+    /// about `RUN_BYTES`, none starting before the one before and none with
+    /// a marker in or at the edge of it, in one store pass, recording each
+    /// deletion's undo first: the spans deleted, none when AT's has a marker.
     fn line_spans_run(&mut self, index: usize, spans: &[usize], at: usize, limit: usize) -> Faulty<usize> {
         let recording = self.undo_list_of(index) != Value::TRUE;
         let (mut run, mut gone) = (Vec::new(), (0, 0));
         for span in spans.chunks_exact(3).skip(at).take(limit) {
             let [start, end, point] = [span[0], span[1], span[2]].map(|n| i64::try_from(n).unwrap_or(i64::MAX));
-            if run.last().is_some_and(|last: &Span| span[0] - 1 < last.chars.start) {
+            if gone.0 >= RUN_BYTES || run.last().is_some_and(|last: &Span| span[0] - 1 < last.chars.start) {
                 break;
             }
             let (a, z) = (self.line_byte(index, start + gone.1)?, self.line_byte(index, end + gone.1)?);

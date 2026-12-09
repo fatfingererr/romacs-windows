@@ -182,22 +182,78 @@ fn after(text: &str, setup: &str, spans: &str, form: &str) -> String {
 /// SETUP over TEXT, for flush-lines of blank lines: both, the first checked
 /// done natively.
 fn both(text: &str, setup: &str, from: &str) -> (String, String) {
+    both_after(text, setup, "", from)
+}
+
+/// `both` with PRE evaluated first in each.
+fn both_after(text: &str, setup: &str, pre: &str, from: &str) -> (String, String) {
     let spans = "(aref (romacs--line-events \"^[ \\t]*$\" 'flush (point-min) nil (point-max)) 0)";
-    let native = after(text, setup, spans, &format!("(romacs--line-events-delete spans {from})"));
+    let native = after(text, setup, spans, &format!("(progn {pre} (romacs--line-events-delete spans {from}))"));
     assert!(native.starts_with("(t "), "the deletions were declined: {native}");
-    (native, after(text, setup, spans, &LOOP.replace("(i 3)", &format!("(i (* 3 {from}))"))))
+    (native, after(text, setup, spans, &format!("(progn {pre} {})", LOOP.replace("(i 3)", &format!("(i (* 3 {from}))")))))
 }
 
 const BLANKS: &str = "\u{e9}\n\n\n\u{6f22}\u{5b57}\n \t\n\nb\n\n\n\nc \u{e9}\n  \n\nd\n\n";
 
 #[test]
 fn a_run_with_no_marker_is_the_loops() {
-    let setup = "(progn (put-text-property 2 9 'face 'bold) (put-text-property 12 20 'x 1) \
-                 (let ((e (make-overlay 4 5)) (k (make-overlay 14 15)) (w (make-overlay 2 25))) \
-                 (overlay-put e 'evaporate t) (list e k w)))";
+    let setup = "(let ((e (make-overlay 4 5)) (k (make-overlay 14 15)) (w (make-overlay 2 25))) \
+                 (overlay-put e 'evaporate t) (list e k w))";
     let (native, ours) = both(BLANKS, setup, "1");
     assert_eq!(native, ours);
 }
+
+#[test]
+fn a_run_over_properties_without_undo_is_the_loops() {
+    let setup = "(progn (put-text-property 2 9 'face 'bold) (put-text-property 12 20 'x 1) nil)";
+    let (native, ours) = both_after(BLANKS, setup, "(setq buffer-undo-list t)", "1");
+    assert_eq!(native, ours);
+}
+
+#[test]
+fn undo_of_runs_joined_by_a_deletion_is_the_loops() {
+    // Deleting Y joins two runs with equal properties in other orders; the
+    // loop then takes b's text, and its plist, from the joined run.
+    let setup = "(progn (set-text-properties 1 3 '(p 1 q 2)) (set-text-properties 5 7 '(q 2 p 1)) nil)";
+    let spans = "[1 2 2 3 4 4 3 4 4 3 4 4]";
+    let plists = |form: &str| {
+        after("a\nZYb\n", setup, spans, &format!("(progn {form} (let ((l buffer-undo-list) (out nil)) (while l \
+               (if (stringp (car-safe (car l))) (push (text-properties-at 0 (car (car l))) out)) (setq l (cdr l))) out))"))
+    };
+    let native = plists("(romacs--line-events-delete spans 1)");
+    assert!(native.contains("(q 2 p 1)") || native.contains("(p 1 q 2)"), "no properties recorded: {native}");
+    assert_eq!(native, plists(LOOP));
+}
+
+#[test]
+fn a_watched_deactivate_mark_declines() {
+    let setup = "(progn (add-variable-watcher 'deactivate-mark #'ignore) nil)";
+    let spans = "(aref (romacs--line-events \"^[ \\t]*$\" 'flush (point-min) nil (point-max)) 0)";
+    let declined = after(BLANKS, setup, spans, "(romacs--line-events-delete spans 1)");
+    assert!(declined.starts_with(&format!("(nil {BLANKS:?}")), "{declined}");
+}
+
+#[test]
+fn combined_after_change_calls_decline() {
+    let setup = "(let ((e (make-overlay 4 5))) (overlay-put e 'evaporate t) (setq combine-after-change-calls t) (list e))";
+    let spans = "(aref (romacs--line-events \"^[ \\t]*$\" 'flush (point-min) nil (point-max)) 0)";
+    let declined = after(BLANKS, setup, spans, "(romacs--line-events-delete spans 1)");
+    assert!(declined.starts_with(&format!("(nil {BLANKS:?}")), "{declined}");
+}
+
+#[test]
+fn a_quit_is_heard_after_one_deletion() {
+    // quit-flag stands for a C-g pressed while the deletions run: each run,
+    // and each deletion at a marker, is followed by a poll.
+    let text = "x\n\n\n".repeat(50);
+    let spans = "(aref (romacs--line-events \"^[ \\t]*$\" 'flush (point-min) nil (point-max)) 0)";
+    for markers in ["nil", "(list (copy-marker 3) (copy-marker 4 t) (copy-marker 9))"] {
+        let form = format!("(let ((spans {spans}) (m {markers})) (condition-case nil (progn (setq quit-flag t) \
+                            (romacs--line-events-delete spans 1)) (quit (list 'quit (buffer-size)))))");
+        assert_eq!(run(&text, &form), format!("(quit {})", text.len() - 1), "{markers}");
+    }
+}
+
 
 #[test]
 fn markers_at_and_between_spans_are_the_loops() {
