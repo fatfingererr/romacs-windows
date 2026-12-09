@@ -47,18 +47,34 @@ mod lend {
 }
 #[derive(Clone, Copy)]
 struct Inst {
-    kernel: Handler,
-    a: usize,
-    b: usize,
-    c: u32,
-    d: usize,
-    e: u32,
-    a8: u8,
-    b8: u8,
-    d8: u8,
-    branch: i32,
-    value: Value,
-    version: u64,
+    a: u32,
+    b: u32,
+    w: u64,
+}
+impl Inst {
+    fn at(&self) -> usize {
+        0
+    }
+    fn c(&self) -> u32 {
+        self.w as u32
+    }
+    fn d(&self) -> u32 {
+        (self.w >> 32) as u32
+    }
+    fn branch(&self) -> i32 {
+        self.d().cast_signed()
+    }
+    fn value(&self) -> Value {
+        Value(self.w)
+    }
+}
+// An instruction's cold half, which the core reads off dispatch's path.
+mod inst {
+    pub(super) struct Cold {
+        pub(super) kernel: super::Handler,
+        pub(super) target: super::Value,
+        pub(super) version: u64,
+    }
 }
 struct Vm {
     stack: Vec<Value>,
@@ -106,6 +122,12 @@ struct Engine<'a> {
     vm: &'a mut Vm,
     budget: i64,
     regs: *mut Value,
+    cold: inst::Cold,
+}
+impl Engine<'_> {
+    fn cold(&self, _: usize, _: *const Inst) -> &inst::Cold {
+        &self.cold
+    }
 }
 struct Eng<'x, 'a>(&'x mut Engine<'a>);
 impl<'a> std::ops::Deref for Eng<'_, 'a> {

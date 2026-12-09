@@ -98,8 +98,10 @@ fn engine_symbols(binary: &str) -> Vec<(String, u64, u64)> {
             let mut parts = line.splitn(4, ' ');
             let (addr, size, kind, name) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
             let name = name.strip_prefix("romacs_vm::threaded::")?;
-            // The engine's own functions, not its tests'.
-            if kind != "t" && kind != "T" || name.contains("tests::") {
+            // The engine's own functions, not its tests', nor validation's
+            // (`code::`), which installs handlers and runs none: its reads of
+            // an operation's words fall on a handler slot's displacement.
+            if kind != "t" && kind != "T" || name.contains("tests::") || name.starts_with("code::") {
                 return None;
             }
             // The legacy mangling's hash, which differs per build.
@@ -485,10 +487,10 @@ fn every_dispatch_is_a_jump() {
     let other = std::env::var("ROMACS_DISPATCH_BINARY").ok();
     let binary = other.clone().unwrap_or_else(|| std::env::current_exe().expect("this test's binary").display().to_string());
     let size = std::mem::size_of::<Inst>() as u64;
-    let slots: BTreeSet<u64> = [std::mem::offset_of!(Inst, handler), std::mem::offset_of!(Inst, kernel)]
-        .into_iter()
-        .flat_map(|o| [o as u64, o as u64 + size])
-        .collect();
+    // A kernel is read off its instruction's cold half (`inst::Cold`), not
+    // through a slot: its dispatch is `call`'s, followed from the handler's.
+    let handler = std::mem::offset_of!(Inst, handler) as u64;
+    let slots: BTreeSet<u64> = [handler, handler + size].into_iter().collect();
     let symbols = engine_symbols(&binary);
     let functions: Vec<(String, u64, Code)> = disassemble(&binary, &symbols)
         .into_iter()

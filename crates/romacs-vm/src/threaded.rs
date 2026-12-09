@@ -39,6 +39,9 @@ mod hot;
 #[path = "threaded_code.rs"]
 mod code;
 use code::Code;
+#[path = "threaded_inst.rs"]
+mod inst;
+use inst::{lower, CallKind, Inst};
 #[cfg(test)]
 #[path = "global_read_tests.rs"]
 mod global_read_tests;
@@ -94,13 +97,12 @@ mod control_tests {
         }
     }
 
-    /// The typed handlers' bytes and the branch field took no room: an
-    /// instruction is two 64-byte lines, as the measured build's was. Its
-    /// fields fill 120 bytes since the `&rest` wrapper's handler went; the
-    /// alignment keeps the two lines.
+    /// Two instructions to a 64-byte line, none across one: what dispatch
+    /// reads is the handler and its operands, the rest is `inst::Cold`'s.
     #[test]
-    fn inst_is_128_bytes() {
-        assert_eq!(std::mem::size_of::<Inst>(), 128);
+    fn inst_is_32_bytes() {
+        assert_eq!(std::mem::size_of::<Inst>(), 32);
+        assert_eq!(std::mem::align_of::<Inst>(), 32);
     }
 
     /// Rows left to the primitive, on purpose: each does its work in the
@@ -428,33 +430,6 @@ mod control_tests {
 /// A raw handler's engine: moved into its dispatch (`crate::brand`).
 pub(super) type Eng<'x, 'a> = crate::brand::Eng<'x, Engine<'a>>;
 type Handler = unsafe fn(Eng<'_, '_>, *mut Value, *const Inst) -> Value;
-/// Two whole 64-byte lines: the alignment pads the fields to 128 bytes
-/// (`inst_is_128_bytes`) and starts every instruction on a line.
-#[derive(Clone, Copy)]
-#[repr(align(64))]
-struct Inst {
-    handler: Handler,
-    a: usize,
-    b: usize,
-    c: u32,
-    /// A branch's distance to its target, zero on every other instruction
-    /// (`code::validate`).
-    branch: i32,
-    d: usize,
-    e: u32,
-    /// `a`, `b` and `d` as bytes, for a typed handler's window (`bytes`).
-    a8: u8,
-    b8: u8,
-    d8: u8,
-    value: Value,
-    op: Op,
-    site: usize,
-    /// A direct call's kernel, or the kernel a typed handler is the fast
-    /// path of (`audited::legacy`).
-    kernel: Handler,
-    /// The symbol slot's function-cell version when `direct_kernel` was lowered.
-    version: u64,
-}
 type PrimitiveCall = fn(&mut Vm, Primitive, usize, usize) -> Result<Value>;
 #[derive(Clone, Copy)]
 enum EntryTarget {
@@ -639,11 +614,12 @@ impl InlineBody {
 fn drop_lowering(code: &mut [Code], entries: &mut [EntryCache], inline_bodies: &mut [Option<InlineBody>], free_entries: &mut Vec<usize>, id: usize) {
     if let Some(code) = code.get_mut(id) {
         for inst in std::mem::replace(code, Code::none()).iter() {
-            inline_bodies[inst.site] = None;
-            entries[inst.site].world_version = 0;
-            entries[inst.site].target = Value::UNBOUND;
-            entries[inst.site].cached = EntryTarget::None;
-            free_entries.push(inst.site);
+            let site = inst.site as usize;
+            inline_bodies[site] = None;
+            entries[site].world_version = 0;
+            entries[site].target = Value::UNBOUND;
+            entries[site].cached = EntryTarget::None;
+            free_entries.push(site);
         }
     }
 }
@@ -736,7 +712,7 @@ impl Program {
     /// lowered code here.
     #[cfg(test)]
     pub(super) fn plant_entry(&mut self, id: usize, target: Value) -> bool {
-        let Some(site) = self.code.get(id).and_then(|code| code.first()).map(|inst| inst.site) else { return false };
+        let Some(site) = self.code.get(id).and_then(|code| code.first()).map(|inst| inst.site as usize) else { return false };
         self.entries[site].target = target;
         true
     }
@@ -744,10 +720,10 @@ impl Program {
     /// and the functions its entry caches enter: for verify's reference
     /// marker (gc_check.rs), apart from `trace_function'.
     pub(super) fn lowered_values(&self, id: usize, value: &mut impl FnMut(Value), function: &mut impl FnMut(usize)) {
-        for inst in self.code.get(id).into_iter().flat_map(|code| code.iter()) {
-            let mut copy = *inst;
+        for (inst, cold) in self.code.get(id).into_iter().flat_map(Code::each) {
+            let mut copy = *cold;
             copy.visit_values(&mut |v| value(*v));
-            let entry = self.entries[inst.site];
+            let entry = self.entries[inst.site as usize];
             value(entry.target);
             if let EntryTarget::Lowered(callee) = entry.cached {
                 function(callee);
@@ -763,11 +739,10 @@ impl Program {
         let Some(code) = self.code.get(id) else {
             return;
         };
-        for inst in code.iter() {
-            values.push(inst.value);
-            let mut op = inst.op;
-            op.visit_values(&mut |v| values.push(*v));
-            let entry = self.entries[inst.site];
+        for (inst, cold) in code.each() {
+            let mut copy = *cold;
+            copy.visit_values(&mut |v| values.push(*v));
+            let entry = self.entries[inst.site as usize];
             values.push(entry.target);
             if let EntryTarget::Lowered(callee) = entry.cached {
                 functions.push(callee);
@@ -798,9 +773,9 @@ impl Program {
         let old_inline = std::mem::take(&mut self.inline_bodies);
         self.free_entries = Vec::new();
         for site in self.code.iter_mut().flat_map(Code::sites_mut) {
-            let entry = old[*site];
-            self.inline_bodies.push(old_inline[*site]);
-            *site = self.entries.len();
+            let entry = old[*site as usize];
+            self.inline_bodies.push(old_inline[*site as usize]);
+            *site = code::narrow(self.entries.len());
             self.entries.push(entry);
         }
     }
@@ -864,8 +839,8 @@ impl Suspended {
     /// The Values its code and entry caches hold, each instruction read on a
     /// copy: what a mark's threads may do while they work.
     pub(super) fn code_values(&self, value: &mut impl FnMut(Value)) {
-        for inst in self.code.iter().flat_map(|code| code.iter()) {
-            let mut copy = *inst;
+        for (_, cold) in self.code.iter().flat_map(Code::each) {
+            let mut copy = *cold;
             copy.visit_values(&mut |v| value(*v));
         }
         for entry in &self.entries {
@@ -880,8 +855,8 @@ impl Suspended {
     /// (`remember_symbol`), so a minor reads none. Verify's reference walk
     /// reads them all, and reports one that names what a minor freed.
     pub(super) fn minor_values(&self, changed: &[usize], value: &mut impl FnMut(Value)) {
-        for inst in changed.iter().filter_map(|&id| self.code.get(id)).flat_map(|code| code.iter()) {
-            let mut copy = *inst;
+        for (_, cold) in changed.iter().filter_map(|&id| self.code.get(id)).flat_map(Code::each) {
+            let mut copy = *cold;
             copy.visit_values(&mut |v| value(*v));
         }
     }
@@ -1007,13 +982,6 @@ fn visit_code(code: &mut [Code], visit: &mut impl FnMut(&mut Value)) {
         code.visit_values(visit);
     }
 }
-impl Inst {
-    /// Every Value it holds: the one visitor, which a read takes on a copy.
-    fn visit_values(&mut self, visit: &mut impl FnMut(&mut Value)) {
-        visit(&mut self.value);
-        self.op.visit_values(visit);
-    }
-}
 /// One record per call: the suspended caller's resume state, and the
 /// backtrace entry the entered activation gives back when it leaves. Five
 /// words (`frame_is_40_bytes_without_drop`): register and function ids,
@@ -1110,12 +1078,11 @@ fn call_window<'a>(after: usize, regs: usize) -> Option<(Value, &'a [Value])> {
             let (saved, argc) = (count(K_SAVED_N)?, count(K_ARGS_N)?);
             (*r.add(K_F), K_SAVED + saved, argc)
         } else {
-            match (*(after as *const Inst).sub(1)).op {
-                Op::Direct(_, slot, start, argc) | Op::Sealed(_, slot, start, argc) => (Value::reference(slot + 1, 7), start, argc),
-                Op::Call(_, function, start, argc) => (*r.add(function), start, argc),
-                Op::MapCall(_, function, start, _) => (*r.add(function), start, 1),
-                _ => return None,
-            }
+            let inst = &*(after as *const Inst).sub(1);
+            let (start, argc) = inst.call_window()?;
+            let callee = inst.b as usize;
+            let function = if matches!(inst.call_kind(), CallKind::Direct | CallKind::Sealed) { Value::reference(callee + 1, 7) } else { *r.add(callee) };
+            (function, start, argc)
         };
         Some((function, std::slice::from_raw_parts(r.add(start), argc)))
     }
@@ -2308,61 +2275,6 @@ fn lower_function(
     }
     Ok(())
 }
-fn lower(vm: &Vm, op: Op) -> Inst {
-    let mut i = Inst {
-        handler: audited::terminator,
-        a: 0,
-        b: 0,
-        c: 0,
-        branch: 0,
-        d: 0,
-        e: 0,
-        a8: 0,
-        b8: 0,
-        d8: 0,
-        value: Value::NIL,
-        op,
-        site: 0,
-        kernel: audited::terminator,
-        version: 0,
-    };
-    match op {
-        // Their typed handlers are validation's (`code::install_typed`).
-        Op::Const(a, v) => {
-            i.a = a;
-            i.value = v;
-        }
-        Op::Move(a, b) => {
-            i.a = a;
-            i.b = b;
-        }
-        Op::Sealed(a, b, d, e) => {
-            i.a = a;
-            i.b = b;
-            i.d = d;
-            i.e = code::narrow(e);
-            i.value = sealed::target(&vm.symbol_names[b], e).expect("sealed call of a byte-op primitive");
-        }
-        Op::Unless(a, _) => i.a = a,
-        Op::Direct(a, b, d, e) => lower_direct(vm, &mut i, a, b, d, e),
-        _ => {}
-    }
-    i
-}
-/// Lower an `Op::Direct` call, recording the primitive target and cell version
-/// for validation to specialize (`audited::t_direct_kernel`) while slot B holds
-/// a non-macro primitive with a kernel.
-fn lower_direct(vm: &Vm, i: &mut Inst, a: usize, b: usize, d: usize, e: usize) {
-    i.a = a;
-    i.b = b;
-    i.d = d;
-    i.e = code::narrow(e);
-    let slot = &vm.slots[b];
-    if !slot.is_macro && code::kernel(slot.function, e).is_some() {
-        i.value = slot.function;
-        i.version = slot.version;
-    }
-}
 #[inline(always)]
 /// # Safety
 /// R is the running engine's current frame (`Engine::regs`) and PC an
@@ -2773,10 +2685,10 @@ fn trace_call<const LISP: bool>(e: &mut Engine<'_>, pc: Pc<'_>, target: Value, s
     let function = if pc.is_k(0) {
         e.reg(K_F)
     } else {
-        match pc.op() {
-            Op::Direct(_, slot, ..) | Op::Sealed(_, slot, ..) => Value::reference(slot + 1, 7),
-            Op::Call(_, function, ..) | Op::MapCall(_, function, ..) => e.reg(function),
-            _ => target,
+        match pc.call_kind() {
+            CallKind::Direct | CallKind::Sealed => Value::reference(pc.b() + 1, 7),
+            CallKind::Call | CallKind::Map => e.reg(pc.b()),
+            CallKind::None => target,
         }
     };
     if e.apply_function.is_some() || e.vm.profiler.active || !e.vm.mutator.backtrace.has_room() {
@@ -2954,22 +2866,22 @@ fn direct(mut e: Eng<'_, '_>, pc: Pc<'_>) -> Value {
     // Every entry this site remembers is good while no function cell has
     // been written since it was filled (`direct_site_version`).
     if entry.world_version != 0 && entry.world_version == e.vm.world_version {
-        let argc = pc.e();
+        let argc = pc.d();
         match entry.cached {
             EntryTarget::Lowered(function) if entry.simple_arity == argc => {
                 return enter_speculated(e, pc, entry.target, function);
             }
             EntryTarget::Leaf(leaf) if entry.simple_arity == LEAF_ENTRY + argc => {
                 crate::stall_sample::set_leaf(entry.target.0);
-                return leaf_call(e, pc, leaf, pc.d(), argc);
+                return leaf_call(e, pc, leaf, pc.c(), argc);
             }
             EntryTarget::Primitive(desc) if entry.simple_arity == PRIMITIVE_ENTRY => {
-                return cached_primitive(e, pc, entry.target, desc, pc.d(), argc);
+                return cached_primitive(e, pc, entry.target, desc, pc.c(), argc);
             }
             EntryTarget::None if entry.simple_arity == GENERATED_ENTRY => {
                 #[cfg(test)]
                 { e.vm.test_stats.generated_hits += 1; }
-                return enter_generated(e, pc, entry.target, pc.d(), argc);
+                return enter_generated(e, pc, entry.target, pc.c(), argc);
             }
             EntryTarget::Lowered(function) if entry.simple_arity == GENERAL_ENTRY => {
                 #[cfg(test)]
@@ -2977,7 +2889,7 @@ fn direct(mut e: Eng<'_, '_>, pc: Pc<'_>) -> Value {
                 // The live cell, traced, never a Value kept in the entry.
                 let target = e.vm.slots[pc.b()].function;
                 let width = e.vm.functions[e.function].regs.max(1);
-                return enter_closure(e, pc, target, function, GENERAL_ENTRY, width, pc.d(), argc);
+                return enter_closure(e, pc, target, function, GENERAL_ENTRY, width, pc.c(), argc);
             }
             _ => {}
         }
@@ -2993,9 +2905,9 @@ fn direct(mut e: Eng<'_, '_>, pc: Pc<'_>) -> Value {
         { e.vm.test_stats.apply_hits += 1; }
         // The entry holds the spread's callee: a leaf may run with no activation.
         if entry.simple_arity.wrapping_sub(LEAF_ENTRY) <= prim::LEAF_ARGUMENTS {
-            return apply_remembered(e, pc, pc.d(), pc.e());
+            return apply_remembered(e, pc, pc.c(), pc.d());
         }
-        return apply(e, pc, pc.d(), pc.e());
+        return apply(e, pc, pc.c(), pc.d());
     }
     // Jump-only deopt: no registers, frames, or control regions changed.
     direct_generic(e, pc)
@@ -3010,7 +2922,7 @@ fn direct(mut e: Eng<'_, '_>, pc: Pc<'_>) -> Value {
 fn enter_speculated(mut e: Eng<'_, '_>, pc: Pc<'_>, target: Value, function: usize) -> Value {
     #[cfg(test)]
     { e.vm.test_stats.speculative_hits += 1; }
-    let (start, argc) = (pc.d(), pc.e());
+    let (start, argc) = (pc.c(), pc.d());
     if let Some(body) = e.inline_bodies[pc.site()].as_ref()
         && let Some(value) = body.evaluate(e.regs_slice(start, argc), e.vm.symbols_with_pos_enabled())
     {
@@ -3031,7 +2943,7 @@ fn enter_speculated(mut e: Eng<'_, '_>, pc: Pc<'_>, target: Value, function: usi
 }
 fn direct_generic(mut e: Eng<'_, '_>, pc: Pc<'_>) -> Value {
     let en: &mut Engine<'_> = &mut e;
-    let (slot_idx, start, argc, site) = (pc.b(), pc.d(), pc.e(), pc.site());
+    let (slot_idx, start, argc, site) = (pc.b(), pc.c(), pc.d(), pc.site());
     // Function-cell equality is an authoritative guard, including redefinition
     // back to the original primitive; never assume a sealed symbol table.
     if macro_changed(en.vm, slot_idx) {
@@ -3347,7 +3259,7 @@ fn resolve_entry(mut e: Eng<'_, '_>, pc: Pc<'_>, target: Value, start: usize, ar
             }
         }
         let simple_arity = simple_arity(&en.vm.functions[function]);
-        let world_version = direct_site_version(en.vm, matches!(pc.op(), Op::Direct(..)), pc.b(), target);
+        let world_version = direct_site_version(en.vm, pc.call_kind() == CallKind::Direct, pc.b(), target);
         if let Err(error) = lower_function(
             en.vm,
             &mut en.code,
@@ -3386,7 +3298,7 @@ fn resolve_entry(mut e: Eng<'_, '_>, pc: Pc<'_>, target: Value, start: usize, ar
         let leaf = prim::site_leaf(d, argc);
         en.inline_bodies[site] = None;
         en.entries[site] = EntryCache {
-            world_version: direct_site_version(en.vm, matches!(pc.op(), Op::Direct(..)), pc.b(), target),
+            world_version: direct_site_version(en.vm, pc.call_kind() == CallKind::Direct, pc.b(), target),
             target,
             simple_arity: if leaf.is_some() { LEAF_ENTRY + argc } else { GENERATED_ENTRY },
             cached: leaf.map_or(EntryTarget::None, EntryTarget::Leaf),
@@ -3420,7 +3332,7 @@ fn resolve_entry(mut e: Eng<'_, '_>, pc: Pc<'_>, target: Value, start: usize, ar
             let desc = crate::prim_call::legacy_call(p);
             en.inline_bodies[site] = None;
             en.entries[site] = EntryCache {
-                world_version: direct_site_version(en.vm, matches!(pc.op(), Op::Direct(..)), pc.b(), target),
+                world_version: direct_site_version(en.vm, pc.call_kind() == CallKind::Direct, pc.b(), target),
                 target,
                 simple_arity: PRIMITIVE_ENTRY,
                 cached: EntryTarget::Primitive(desc),
@@ -3449,7 +3361,7 @@ fn invoke_full(mut e: Eng<'_, '_>, pc: Pc<'_>, target: Value, start: usize, argc
     let Some(target) = resolve_function(&mut e, function) else {
         return Value::UNBOUND;
     };
-    if symbol_entry(function) && matches!(pc.op(), Op::Call(..) | Op::MapCall(..)) {
+    if symbol_entry(function) && matches!(pc.call_kind(), CallKind::Call | CallKind::Map) {
         if target.tag_is(4) {
             remember_symbol(&mut e, pc.site(), function, target);
         } else if let Some(leaf) = remember_leaf(&mut e, pc.site(), function, target, argc) {
@@ -3725,11 +3637,7 @@ fn apply_leaf(mut e: Eng<'_, '_>, pc: Pc<'_>, start: usize, argc: usize, leaf: p
     crate::stall_sample::set_leaf(target.0);
     let value = invoke_leaf_body(en, pc, leaf, offset - base, count);
     if value == Value::UNBOUND && en.leaf_fault.is_some() {
-        let (apply_start, apply_argc) = match pc.op() {
-            Op::Direct(_, _, start, argc) | Op::Sealed(_, _, start, argc) | Op::Call(_, _, start, argc) => (start, argc),
-            Op::MapCall(_, _, start, _) => (start, 1),
-            _ => unreachable!("apply at a call site"),
-        };
+        let Some((apply_start, apply_argc)) = pc.call_window() else { unreachable!("apply at a call site") };
         apply_leaf_fault(en, pc, apply_start, apply_argc, target);
         return leaf_failed(e, pc, target, offset - base, count);
     }
@@ -3770,27 +3678,8 @@ const K_SAVED_N: usize = 3;
 const K_ARGS_N: usize = 4;
 const K_PRIM: usize = 5;
 const K_SAVED: usize = 6;
-const fn k_inst(handler: Handler) -> Inst {
-    Inst {
-        handler,
-        a: K_RES,
-        b: 0,
-        c: 0,
-        branch: 0,
-        d: 0,
-        e: 0,
-        a8: 0,
-        b8: 0,
-        d8: 0,
-        value: Value::NIL,
-        op: Op::Return(K_RES),
-        // Never an entry-cache index: K_CODE calls do not use the site caches.
-        site: usize::MAX,
-        kernel: audited::terminator,
-        version: 0,
-    }
-}
-static K_CODE: [Inst; 6] = [k_inst(t2_call), k_inst(t2_resume), k_inst(audited::t_return), k_inst(t2_resume), k_inst(t2_resume), k_inst(t2_resume)];
+// Never an entry-cache index: K_CODE calls do not use the site caches.
+static K_CODE: [Inst; 6] = [Inst::k(t2_call, 0), Inst::k(t2_resume, 1), Inst::k(audited::t_return, 2), Inst::k(t2_resume, 3), Inst::k(t2_resume, 4), Inst::k(t2_resume, 5)];
 /// GNU counts one level for `eval' and one for its form's `eval_sub',
 /// whose function call adds none; here `eval''s continuation activation and
 /// its request closure each hold a frame, and the callee a third. So while a
@@ -4958,12 +4847,12 @@ fn direct_site_version(vm: &Vm, direct: bool, slot: usize, target: Value) -> u64
     }
 }
 /// Resolve the primitive `Value` a `leaf_call` runs for cold paths
-/// (`watched`, `gap_probe`, `leaf_failed`): `K_F` for `K_CODE[0]` (`site == MAX`),
+/// (`watched`, `gap_probe`, `leaf_failed`): `K_F` for `K_CODE[0]` (`inst::K_SITE`),
 /// else `entries[site].target`, following any symbol cells.
 #[cold]
 #[inline(never)]
 fn leaf_target(vm: &Vm, entries: &[EntryCache], site: usize, k_f: Value) -> Value {
-    let mut v = if site == usize::MAX { k_f } else { entries[site].target };
+    let mut v = if site == inst::K_SITE { k_f } else { entries[site].target };
     while v.tag_is(7) && v != Value::UNBOUND {
         v = vm.slots[v.payload() as usize - 1].function;
     }
@@ -4979,7 +4868,7 @@ fn invoke_leaf_body(en: &mut Engine<'_>, pc: Pc<'_>, leaf: prim::LeafBody, start
     #[cfg(feature = "safepoint-gap-probe")]
     {
         let site = pc.site();
-        let k_f = if site == usize::MAX { en.reg(K_F) } else { Value::NIL };
+        let k_f = if site == inst::K_SITE { en.reg(K_F) } else { Value::NIL };
         let target = leaf_target(en.vm, &en.entries, site, k_f);
         crate::gap_probe::enter(en.vm, move || prim::generated(target).map_or("(site leaf)", |d| d.name));
     }
@@ -4997,14 +4886,14 @@ fn leaf_call(mut e: Eng<'_, '_>, pc: Pc<'_>, leaf: prim::LeafBody, start: usize,
     if watched(en) {
         crate::stall_sample::clear_leaf();
         let site = pc.site();
-        let k_f = if site == usize::MAX { en.reg(K_F) } else { Value::NIL };
+        let k_f = if site == inst::K_SITE { en.reg(K_F) } else { Value::NIL };
         let target = leaf_target(en.vm, &en.entries, site, k_f);
         return enter_generated(e, pc, target, start, argc);
     }
     let value = invoke_leaf_body(en, pc, leaf, start, argc);
     if value == Value::UNBOUND && en.leaf_fault.is_some() {
         let site = pc.site();
-        let k_f = if site == usize::MAX { en.reg(K_F) } else { Value::NIL };
+        let k_f = if site == inst::K_SITE { en.reg(K_F) } else { Value::NIL };
         let target = leaf_target(en.vm, &en.entries, site, k_f);
         return leaf_failed(e, pc, target, start, argc);
     }
@@ -5815,7 +5704,7 @@ fn nconc2_value(vm: &mut Vm, list: Value, tail: Value) -> Value {
 /// `audited::slow` keep zero stack-address locals and tail-dispatch.
 #[inline(never)]
 fn cold_dispatch_step(e: &mut Engine<'_>, pc: Pc<'_>) -> Option<bool> {
-    match pc.op() {
+    match e.op(pc) {
         Op::SetGlobal(slot, reg) => assign_global_step(e, slot, reg),
         Op::Bind(slot, reg) => bind_step(e, slot, e.reg(reg)),
         Op::Unbind(n) => unbind_step(e, n),
@@ -5826,7 +5715,7 @@ fn cold_dispatch_step(e: &mut Engine<'_>, pc: Pc<'_>) -> Option<bool> {
 #[cold]
 #[inline(never)]
 fn cold_lent(e: Eng<'_, '_>, pc: Pc<'_>) -> Value {
-    let lent = match pc.op() {
+    let lent = match e.op(pc) {
         Op::BindLate(..) => bind_late_lent,
         Op::UnbindLate(..) => unbind_late_lent,
         Op::SetGlobal(..) => assign_lent,
@@ -5978,7 +5867,7 @@ fn cold_exit_control(e: &mut Engine<'_>, op: Op) -> Result<()> {
 #[cold]
 #[inline(never)]
 fn cold_step(e: &mut Engine<'_>, pc: Pc<'_>) -> Option<bool> {
-    let op = pc.op();
+    let op = e.op(pc);
     // A late binding's write to a watched variable: a lend (`cold_lent`).
     let mut lent = false;
     let outcome = (|| -> Result<()> {
@@ -6126,7 +6015,8 @@ mod register_tests {
             } else {
                 2
             };
-            let direct = code::Code::for_test(vec![lower(&vm, Op::Direct(0, slot, 1, argc))])[0];
+            let direct = code::Code::for_test(vec![lower(&vm, Op::Direct(0, slot, 1, argc))]);
+            let (direct, direct_cold) = direct.each().next().unwrap();
             assert!(
                 std::ptr::fn_addr_eq(direct.handler, audited::t_direct_kernel as Handler),
                 "{name} still uses generic dispatch"
@@ -6136,13 +6026,14 @@ mod register_tests {
             }
             // A sealed call of a typed op takes the typed handler, its other
             // cases the kernel's general path, once validated (`kernel_bytes`).
-            let sealed = code::Code::for_test(vec![lower(&vm, Op::Sealed(0, slot, 1, argc))])[0];
-            if let Some((typed, other)) = code::typed_kernel(sealed.value, argc) {
+            let sealed = code::Code::for_test(vec![lower(&vm, Op::Sealed(0, slot, 1, argc))]);
+            let (sealed, sealed_cold) = sealed.each().next().unwrap();
+            if let Some((typed, other)) = code::typed_kernel(sealed_cold.target, argc) {
                 assert!(std::ptr::fn_addr_eq(sealed.handler, typed), "{name} takes its typed handler");
-                assert!(std::ptr::fn_addr_eq(sealed.kernel, other), "{name}'s other cases");
+                assert!(std::ptr::fn_addr_eq(sealed_cold.kernel, other), "{name}'s other cases");
             } else {
                 assert!(!matches!(name, "car" | "cdr" | "null"), "{name} has a typed handler");
-                assert!(std::ptr::fn_addr_eq(direct.kernel, sealed.handler), "HEAD_ORDER_SPECIALIZATION_LOST: {name}");
+                assert!(std::ptr::fn_addr_eq(direct_cold.kernel, sealed.handler), "HEAD_ORDER_SPECIALIZATION_LOST: {name}");
             }
         }
     }

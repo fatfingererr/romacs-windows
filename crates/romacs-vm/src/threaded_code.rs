@@ -1,27 +1,35 @@
 //! Lowered code, validated once (lisp-speed.md §13.6 I3). A `Code` is made
 //! only by `validate`: every register operand lies in its function's frame,
 //! every argument window ends inside it, every closure site and landing
-//! exists, every branch distance (`Inst::branch`, zero on other
-//! instructions) lands inside the code, and the code ends with the core's
-//! terminator. The handlers' raw reads rest on the first checks, the core's
-//! `Pc` steps on the last two. Instructions are read through `Deref`, and
-//! changed only through the methods here, which touch no operand.
+//! exists, every branch distance (`Inst::branch`, on a branch alone) lands
+//! inside the code, and the code ends with the core's terminator. The
+//! handlers' raw reads rest on the first checks, the core's `Pc` steps on
+//! the last two. Instructions are read through `Deref`, their cold halves
+//! through `cold`, and changed only through the methods here, which touch
+//! no operand.
 //!
-//! Validation alone installs a typed handler (`threaded_audited.rs` I3): it
-//! writes the operands the handler reads from the operation it checked, and
-//! refuses code that names one anywhere else. It also notes whether any
+//! Validation alone writes an instruction's hot half (`threaded_inst.rs`)
+//! and installs its handler (`threaded_audited.rs` I3): it writes the
+//! operands the handler reads from the operation it checked, and refuses a
+//! lowering that chose a typed kernel. It also notes whether any
 //! instruction touches the `&rest` register (`Code::reads_rest`).
-use super::audited::{self, terminator};
-use super::{k_inst, prim, Function, Handler, Inst, Op, Primitive, Value};
+use super::audited;
+use super::inst::{CallKind, Cold, Inst, Lowered, MAX_LEN};
+use super::{prim, Function, Handler, Op, Primitive, Value};
 use std::fmt;
 use std::ops::Deref;
 
-/// A function's lowered instructions and the terminator after them; none
-/// at all before its first lowering. A `Vec`, not a box: dispatch keeps raw
-/// pointers into it (`entry`) while the collector writes its Values in place
-/// through a borrow, and a `Vec`'s base pointer, unlike a box's, outlives
-/// such a borrow and the moves of the `Vec` itself (`Vec::as_ptr`).
-pub(super) struct Code(Vec<Inst>, bool);
+/// A function's lowered instructions and the terminator after them, and
+/// their cold halves; none at all before its first lowering. A `Vec`, not a
+/// box: dispatch keeps raw pointers into it (`entry`) while the collector
+/// writes its Values in place through a borrow, and a `Vec`'s base pointer,
+/// unlike a box's, outlives such a borrow and the moves of the `Vec` itself
+/// (`Vec::as_ptr`).
+pub(super) struct Code {
+    insts: Vec<Inst>,
+    cold: Vec<Cold>,
+    reads_rest: bool,
+}
 
 /// Why lowered code was refused: AT is the instruction's index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,8 +42,10 @@ pub(super) enum Refusal {
     Site { at: usize, site: usize, sites: usize },
     /// A branch or landing to TO, outside the LEN instructions.
     Target { at: usize, to: usize, len: usize },
-    /// A typed handler that validation did not install.
+    /// A typed kernel that lowering chose, which validation alone installs.
     Typed { at: usize },
+    /// More instructions than an instruction's index holds (`inst::MAX_LEN`).
+    Length { len: usize },
 }
 
 impl fmt::Display for Refusal {
@@ -46,14 +56,14 @@ impl fmt::Display for Refusal {
             Refusal::Site { at, site, sites } => write!(f, "instruction {at}: closure site {site} of {sites}"),
             Refusal::Target { at, to, len } => write!(f, "instruction {at}: target {to} outside {len} instructions"),
             Refusal::Typed { at } => write!(f, "instruction {at}: a typed handler lowering chose"),
+            Refusal::Length { len } => write!(f, "{len} instructions, past {MAX_LEN}"),
         }
     }
 }
 
 /// FUNCTION's lowered BODY as `Code`, its branch distances filled in and
-/// the terminator after them, or why not. In one pass, each instruction
-/// read in place; with room for the terminator in BODY, nothing moves.
-pub(super) fn validate(function: &Function, body: Vec<Inst>) -> Result<Code, Refusal> {
+/// the terminator after them, or why not.
+pub(super) fn validate(function: &Function, body: Vec<Lowered>) -> Result<Code, Refusal> {
     // A typed handler's window is 257 slots from its frame's base, which
     // `frame_room` holds in the file for a frame one register wide or more.
     if function.regs == 0 {
@@ -62,41 +72,65 @@ pub(super) fn validate(function: &Function, body: Vec<Inst>) -> Result<Code, Ref
     seal(body, |at, op| operands(function, at, op), |op| observes(function, op))
 }
 
-/// BODY with its branch distances filled in and the terminator after it,
-/// or the first refusal of CHECK or of a target outside it.
+/// BODY with its hot halves written, its branch distances filled in and
+/// the terminator after it, or the first refusal of CHECK or of a target
+/// outside it.
 fn seal(
-    mut body: Vec<Inst>,
+    body: Vec<Lowered>,
     check: impl Fn(usize, &Op) -> Result<(), Refusal>,
     observes: impl Fn(&Op) -> bool,
 ) -> Result<Code, Refusal> {
     let len = body.len();
+    if len >= MAX_LEN {
+        return Err(Refusal::Length { len });
+    }
+    let mut insts = Vec::with_capacity(len + 1);
+    let mut cold = Vec::with_capacity(len);
     let mut reads_rest = false;
-    for (at, inst) in body.iter_mut().enumerate() {
-        check(at, &inst.op)?;
-        // Validation alone installs a typed handler (in `handler` or `kernel`).
-        if audited::is_typed(inst.handler) || audited::is_typed(inst.kernel) {
+    for (at, Lowered { site, cold: mut c }) in body.into_iter().enumerate() {
+        check(at, &c.op)?;
+        // Validation alone installs a typed kernel.
+        if audited::is_typed(c.kernel) {
             return Err(Refusal::Typed { at });
         }
-        install_typed(inst);
-        reads_rest |= observes(&inst.op);
-        let target = |to: usize| if to < len { Ok(to) } else { Err(Refusal::Target { at, to, len }) };
-        inst.branch = match inst.op {
-            Op::Jump(to) | Op::Unless(_, to) | Op::MapCall(_, _, _, to) | Op::MapNext(_, to) => {
-                let to = target(to)?;
-                let distance = if to >= at { i32::try_from(to - at) } else { i32::try_from(at - to).map(|d| -d) };
-                distance.map_err(|_| Refusal::Target { at, to, len })?
-            }
-            Op::Catch(_, _, to) | Op::Condition(_, _, to) | Op::Protect(_, to, _) => {
-                target(to)?;
-                0
-            }
-            _ => 0,
-        };
+        let mut inst = Inst::new(at, call_kind(&c.op), narrow(site));
+        install_typed(&mut inst, &mut c);
+        reads_rest |= observes(&c.op);
+        if let Some(distance) = branch(at, len, &c.op)? {
+            inst.set_d(distance.cast_unsigned());
+        }
+        insts.push(inst);
+        cold.push(c);
     }
-    body.push(k_inst(terminator));
-    Ok(Code(body, reads_rest))
+    insts.push(Inst::new(len, CallKind::None, u32::MAX));
+    Ok(Code { insts, cold, reads_rest })
 }
 
+/// The distance from AT to the target of OP, a branch in code of LEN
+/// instructions; None for an op that does not branch; or why not.
+fn branch(at: usize, len: usize, op: &Op) -> Result<Option<i32>, Refusal> {
+    let target = |to: usize| if to < len { Ok(to) } else { Err(Refusal::Target { at, to, len }) };
+    match *op {
+        Op::Jump(to) | Op::Unless(_, to) | Op::MapCall(_, _, _, to) | Op::MapNext(_, to) => {
+            let to = target(to)?;
+            let distance = if to >= at { i32::try_from(to - at) } else { i32::try_from(at - to).map(|d| -d) };
+            distance.map(Some).map_err(|_| Refusal::Target { at, to, len })
+        }
+        Op::Catch(_, _, to) | Op::Condition(_, _, to) | Op::Protect(_, to, _) => target(to).map(|_| None),
+        _ => Ok(None),
+    }
+}
+
+/// How OP calls (`CallKind`).
+fn call_kind(op: &Op) -> CallKind {
+    match op {
+        Op::Direct(..) => CallKind::Direct,
+        Op::Sealed(..) => CallKind::Sealed,
+        Op::Call(..) => CallKind::Call,
+        Op::MapCall(..) => CallKind::Map,
+        _ => CallKind::None,
+    }
+}
 /// Whether OP, instruction AT of FUNCTION, names only registers and sites
 /// FUNCTION has.
 fn operands(function: &Function, at: usize, op: &Op) -> Result<(), Refusal> {
@@ -124,7 +158,7 @@ fn operands(function: &Function, at: usize, op: &Op) -> Result<(), Refusal> {
     }
 }
 
-/// An operand `Inst` keeps in 32 bits: a register, a count or a site.
+/// An operand `Inst` keeps in 32 bits: a register, a slot, a count or a site.
 pub(super) fn narrow(operand: usize) -> u32 {
     u32::try_from(operand).expect("an operand fits 32 bits")
 }
@@ -145,59 +179,68 @@ fn observes(function: &Function, op: &Op) -> bool {
     }
     observes
 }
-/// The typed handler of INST's checked operation, if it has one, installed
-/// with every operand its kind offers (`audited::Pc`) taken from that
-/// operation, an unused one the operation's own register: whether it did.
-fn install_typed(inst: &mut Inst) -> bool {
-    match inst.op {
-        Op::Const(a, _) => {
-            (inst.a, inst.b, inst.d) = (a, a, a);
+/// INST's typed handler, installed with every operand its kind offers
+/// (`audited::Pc`) taken from COLD's checked operation, and COLD's kernel
+/// where the handler has one.
+fn install_typed(inst: &mut Inst, cold: &mut Cold) {
+    let n = narrow;
+    match cold.op {
+        Op::Const(a, value) => {
+            (inst.a, inst.b) = (n(a), n(a));
+            inst.set_value(value);
             bytes(inst, audited::t_constant, audited::t_constant_wide);
         }
         Op::Move(a, b) => {
-            (inst.a, inst.b, inst.d) = (a, b, a);
+            (inst.a, inst.b) = (n(a), n(b));
             bytes(inst, audited::t_mov, audited::t_mov_wide);
         }
         Op::Unless(a, _) => {
-            (inst.a, inst.b, inst.d) = (a, a, a);
+            (inst.a, inst.b) = (n(a), n(a));
             bytes(inst, audited::t_unless, audited::t_unless_wide);
         }
         Op::Jump(_) => inst.handler = audited::t_jump,
         // The cursor's window, which `operands` held inside the frame; a
-        // turn's call is `t_call`'s, of one argument at START.
+        // turn's call is `Op::Call`'s, of one argument at START.
         Op::MapCall(a, b, start, _) => {
-            (inst.a, inst.b, inst.c, inst.d) = (a, b, narrow(start), 1);
-            inst.kernel = audited::t_call;
+            (inst.a, inst.b) = (n(a), n(b));
+            inst.set_c(n(start));
             inst.handler = audited::t_map_call;
         }
         Op::MapNext(start, _) => {
-            inst.c = narrow(start);
+            inst.set_c(n(start));
             inst.handler = audited::t_map_next;
         }
         Op::Return(a) => {
-            (inst.a, inst.b, inst.d) = (a, a, a);
+            (inst.a, inst.b) = (n(a), n(a));
             inst.handler = audited::t_return;
         }
         Op::Call(a, b, c, d) => {
-            (inst.a, inst.b, inst.c, inst.d) = (a, b, narrow(c), d);
+            window(inst, (a, b, c, d));
             inst.handler = audited::t_call;
         }
         Op::Closure(dest, function, site) => {
-            (inst.a, inst.b, inst.c) = (dest, function, narrow(site));
+            (inst.a, inst.b) = (n(dest), n(function));
+            inst.set_c(n(site));
             inst.handler = audited::t_closure;
         }
         Op::Catch(..) | Op::Condition(..) | Op::Protect(..) | Op::LeaveProtect(..)
         | Op::ResumeExit | Op::PopHandlers(..) | Op::Define(..) | Op::DefineMacro(..) => {
             inst.handler = audited::t_cold;
         }
-        Op::Direct(..) | Op::Sealed(..) => return install_call(inst),
-        _ => return install_vars(inst),
+        Op::Direct(..) | Op::Sealed(..) => install_call(inst, cold),
+        _ => install_vars(inst, cold.op),
     }
-    true
+}
+/// A call's destination A, callee or symbol slot B, and window of D
+/// arguments from C.
+fn window(i: &mut Inst, (a, b, c, d): (usize, usize, usize, usize)) {
+    (i.a, i.b) = (narrow(a), narrow(b));
+    i.set_c(narrow(c));
+    i.set_d(narrow(d));
 }
 /// Install a `Vars` typed handler for binding, global-write, and cell ops.
-fn install_vars(inst: &mut Inst) -> bool {
-    match inst.op {
+fn install_vars(inst: &mut Inst, op: Op) {
+    match op {
         Op::BindLate(slot, cell) => vars(inst, audited::t_bind_late, (cell, cell, slot)),
         Op::UnbindLate(cell) => vars(inst, audited::t_unbind_late, (cell, cell, 0)),
         Op::ReadLate(a, cell, slot) => vars(inst, audited::t_read_late, (a, cell, slot)),
@@ -210,48 +253,40 @@ fn install_vars(inst: &mut Inst) -> bool {
         Op::Bind(slot, reg) => vars(inst, audited::t_bind, (reg, reg, slot)),
         Op::Unbind(n) => vars(inst, audited::t_unbind, (0, 0, n)),
         Op::Global(a, slot) => vars(inst, audited::t_global, (a, a, slot)),
-        _ => return false,
+        _ => unreachable!("every op has a handler"),
     }
-    true
 }
 /// Install a typed kernel handler for `Op::Sealed` or specialized `Op::Direct`.
-fn install_call(inst: &mut Inst) -> bool {
-    match inst.op {
-        Op::Sealed(a, _, d, argc) => {
-            (inst.a, inst.d, inst.e) = (a, d, narrow(argc));
-            if let Some(typed) = typed_kernel(inst.value, argc) && kernel_bytes(inst, typed) {
-                return true;
+fn install_call(inst: &mut Inst, cold: &mut Cold) {
+    match cold.op {
+        Op::Sealed(a, b, d, argc) => {
+            window(inst, (a, b, d, argc));
+            if let Some(typed) = typed_kernel(cold.target, argc) && kernel_bytes(inst, cold, typed) {
+                return;
             }
-            inst.handler = kernel(inst.value, argc).unwrap_or(audited::t_sealed_call);
-            true
+            inst.handler = kernel(cold.target, argc).unwrap_or(audited::t_sealed_call);
         }
         Op::Direct(a, b, d, argc) => {
-            (inst.a, inst.b, inst.d, inst.e) = (a, b, d, narrow(argc));
-            if let Some(k) = kernel(inst.value, argc) {
-                inst.kernel = k;
+            window(inst, (a, b, d, argc));
+            if let Some(k) = kernel(cold.target, argc) {
+                cold.kernel = k;
                 inst.handler = audited::t_direct_kernel;
             } else {
                 inst.handler = audited::t_direct;
             }
-            true
         }
-        _ => false,
+        _ => unreachable!("a call"),
     }
 }
-/// OP's handler on a frame whose operands A, B and D fit a byte, that is
-/// TYPED, else WIDE, either with the bytes `Inst` keeps for it.
+/// OP's handler on a frame whose operands A and B fit a byte, that is
+/// TYPED, else WIDE.
 fn bytes(i: &mut Inst, typed: Handler, wide: Handler) {
-    match (u8::try_from(i.a), u8::try_from(i.b), u8::try_from(i.d)) {
-        (Ok(a), Ok(b), Ok(d)) => {
-            (i.a8, i.b8, i.d8) = (a, b, d);
-            i.handler = typed;
-        }
-        _ => i.handler = wide,
-    }
+    i.handler = if i.a <= 0xff && i.b <= 0xff { typed } else { wide };
 }
 /// A `Vars` op's HANDLER, with its registers A and B and the slot C.
 fn vars(i: &mut Inst, handler: Handler, (a, b, slot): (usize, usize, usize)) {
-    (i.a, i.b, i.c) = (a, b, narrow(slot));
+    (i.a, i.b) = (narrow(a), narrow(b));
+    i.set_c(narrow(slot));
     i.handler = handler;
 }
 /// The specialized wide/direct typed handler (`Prim`) for calling primitive
@@ -367,13 +402,13 @@ pub(super) fn typed_kernel(target: Value, argc: usize) -> Option<(Handler, Handl
         _ => return None,
     })
 }
-/// A sealed kernel call takes TYPED when its operands fit a byte, OTHER its
-/// other cases (`Inst::kernel`), and says so; else it keeps the kernel it
-/// was given.
-fn kernel_bytes(i: &mut Inst, (typed, other): (Handler, Handler)) -> bool {
-    let (Ok(a), Ok(d)) = (u8::try_from(i.a), u8::try_from(i.d)) else { return false };
-    (i.a8, i.d8) = (a, d);
-    i.kernel = other;
+/// A sealed kernel call takes TYPED when its destination and first
+/// argument fit a byte, OTHER its other cases (`Cold::kernel`), and says so.
+fn kernel_bytes(i: &mut Inst, cold: &mut Cold, (typed, other): (Handler, Handler)) -> bool {
+    if i.a > 0xff || i.c() > 0xff {
+        return false;
+    }
+    cold.kernel = other;
     i.handler = typed;
     true
 }
@@ -381,45 +416,57 @@ fn kernel_bytes(i: &mut Inst, (typed, other): (Handler, Handler)) -> bool {
 impl Code {
     /// A test's hand-made BODY, its operands unchecked: there is no function.
     #[cfg(test)]
-    pub(super) fn for_test(body: Vec<Inst>) -> Code {
+    pub(super) fn for_test(body: Vec<Lowered>) -> Code {
         seal(body, |_, _| Ok(()), |_| false).expect("a test's branches land in its code")
     }
     /// No code: its function was not lowered yet, or was released.
     pub(super) fn none() -> Code {
-        Code(Vec::new(), false)
+        Code { insts: Vec::new(), cold: Vec::new(), reads_rest: false }
     }
     /// Whether an instruction touches the `&rest` register: else a call
     /// leaves it nil and conses nothing (`enter_closure`).
     #[inline]
     pub(super) fn reads_rest(&self) -> bool {
-        self.1
+        self.reads_rest
     }
     /// Whether this is `none`.
     pub(super) fn is_none(&self) -> bool {
-        self.0.is_empty()
+        self.insts.is_empty()
     }
     /// The first instruction, the terminator's if the body is empty: the
     /// `Vec`'s own base pointer, which materializes no reference.
     #[inline]
     pub(super) fn entry(&self) -> *const Inst {
-        Vec::as_ptr(&self.0)
+        Vec::as_ptr(&self.insts)
     }
     /// Instruction AT of the body, from the `Vec`'s own base as `entry`.
     #[inline]
     pub(super) fn at(&self, at: usize) -> Option<*const Inst> {
-        (at < self.len()).then(|| Vec::as_ptr(&self.0).wrapping_add(at))
+        (at < self.len()).then(|| Vec::as_ptr(&self.insts).wrapping_add(at))
     }
-    /// Every Value the instructions hold, in place, for the collector.
+    /// The cold half of instruction AT of the body.
+    #[inline]
+    pub(super) fn cold(&self, at: usize) -> &Cold {
+        &self.cold[at]
+    }
+    /// Each instruction of the body with its cold half.
+    pub(super) fn each(&self) -> impl Iterator<Item = (&Inst, &Cold)> {
+        self.iter().zip(&self.cold)
+    }
+    /// Every Value the instructions hold, in place, for the collector: a
+    /// `Const`'s hot copy follows its op's.
     pub(super) fn visit_values(&mut self, visit: &mut impl FnMut(&mut Value)) {
-        let body = self.0.len().saturating_sub(1);
-        for inst in &mut self.0[..body] {
-            inst.visit_values(visit);
+        for (inst, cold) in self.insts.iter_mut().zip(&mut self.cold) {
+            cold.visit_values(visit);
+            if let Op::Const(_, value) = cold.op {
+                inst.set_value(value);
+            }
         }
     }
     /// Every instruction's entry-cache site, in place, to renumber them.
-    pub(super) fn sites_mut(&mut self) -> impl Iterator<Item = &mut usize> {
-        let body = self.0.len().saturating_sub(1);
-        self.0[..body].iter_mut().map(|inst| &mut inst.site)
+    pub(super) fn sites_mut(&mut self) -> impl Iterator<Item = &mut u32> {
+        let body = self.insts.len().saturating_sub(1);
+        self.insts[..body].iter_mut().map(|inst| &mut inst.site)
     }
 }
 
@@ -427,7 +474,7 @@ impl Deref for Code {
     type Target = [Inst];
     /// The instructions, the terminator left out.
     fn deref(&self) -> &[Inst] {
-        &self.0[..self.0.len().saturating_sub(1)]
+        &self.insts[..self.insts.len().saturating_sub(1)]
     }
 }
 
@@ -437,7 +484,7 @@ mod tests {
     use super::*;
 
     /// The function `defun` gave NAME, lowered as `lower_function` lowers it.
-    fn function(vm: &mut Vm, source: &str, name: &str) -> (Function, Vec<Inst>) {
+    fn function(vm: &mut Vm, source: &str, name: &str) -> (Function, Vec<Lowered>) {
         vm.eval_source_raw(source).unwrap();
         let closure = vm.slots[vm.names[name]].function;
         let id = vm.closures[usize::try_from(closure.payload()).unwrap()].function;
@@ -454,43 +501,38 @@ mod tests {
         let code = validate(&f, body).unwrap();
         assert_eq!(code.len(), f.code.len());
         let mut branches = 0;
-        for (at, inst) in code.iter().enumerate() {
-            match inst.op {
-                Op::Jump(to) | Op::Unless(_, to) | Op::MapCall(_, _, _, to) | Op::MapNext(_, to) => {
-                    branches += 1;
-                    assert_eq!(at.checked_add_signed(inst.branch as isize), Some(to));
-                }
-                _ => assert_eq!(inst.branch, 0, "a branch distance off a branch"),
+        for (at, (inst, cold)) in code.each().enumerate() {
+            assert_eq!(inst.at(), at);
+            if let Op::Jump(to) | Op::Unless(_, to) | Op::MapCall(_, _, _, to) | Op::MapNext(_, to) = cold.op {
+                branches += 1;
+                assert_eq!(at.checked_add_signed(inst.branch() as isize), Some(to));
             }
         }
         assert!(branches >= 2, "the loop branches back and out");
-        let terminator: Handler = terminator;
-        assert!(std::ptr::fn_addr_eq(code.0[code.len()].handler, terminator));
+        let terminator: Handler = audited::terminator;
+        assert!(std::ptr::fn_addr_eq(code.insts[code.len()].handler, terminator));
     }
 
-    /// Sol's S3 probe: lowering hands validation a constant whose wide
-    /// operand was forged, or a preinstalled typed handler/kernel; validation
-    /// rewrites operands from `op` and refuses any preinstalled typed pointer.
+    /// Sol's S3 probe: lowering hands validation no hot operand to forge,
+    /// only an operation; validation writes each from it, and refuses a
+    /// typed kernel lowering chose.
     #[test]
     fn a_typed_handler_runs_only_the_operands_validation_checked() {
         let mut vm = Vm::new();
         let (f, body) = function(&mut vm, "(defun st-plain (x y) (if x (cons x y) y))", "st-plain");
-        let mut forged = body.clone();
-        forged[0] = lower(&vm, Op::Const(0, Value::NIL));
-        forged[0].a = usize::MAX;
-        let code = validate(&f, forged).unwrap();
+        let mut constant = body.clone();
+        constant[0] = lower(&vm, Op::Const(0, Value::NIL));
+        let code = validate(&f, constant).unwrap();
         let t_constant: Handler = audited::t_constant;
         assert!(std::ptr::fn_addr_eq(code[0].handler, t_constant), "validation chose the handler");
-        assert_eq!((code[0].a, code[0].a8), (0, 0), "and the operand it reads");
-        // Any preinstalled typed handler or kernel is refused, even on an op with a typed handler.
-        let mut preinstalled = body.clone();
-        preinstalled[0] = lower(&vm, Op::Const(0, Value::NIL));
-        preinstalled[0].handler = audited::t_constant_wide;
-        assert_eq!(validate(&f, preinstalled).err(), Some(Refusal::Typed { at: 0 }));
-        let mut stray = body.clone();
-        stray[0] = lower(&vm, Op::Direct(0, 0, 0, 0));
-        stray[0].handler = audited::t_constant_wide;
-        assert_eq!(validate(&f, stray).err(), Some(Refusal::Typed { at: 0 }));
+        assert_eq!((code[0].a, code[0].value()), (0, Value::NIL), "and the operands it reads");
+        // A typed kernel lowering chose is refused, on any op.
+        for op in [Op::Const(0, Value::NIL), Op::Return(0), Op::Direct(0, 0, 0, 0)] {
+            let mut stray_kernel = body.clone();
+            stray_kernel[0] = lower(&vm, op);
+            stray_kernel[0].cold.kernel = audited::t_cons;
+            assert_eq!(validate(&f, stray_kernel).err(), Some(Refusal::Typed { at: 0 }));
+        }
     }
 
     /// The same for a late binding's or a capture cell's op: its handler and
@@ -503,9 +545,8 @@ mod tests {
         let typed = |op: Op| {
             let mut changed = body.clone();
             changed[0] = lower(&vm, op);
-            (changed[0].a, changed[0].b, changed[0].c) = (usize::MAX, usize::MAX, u32::MAX);
             let code = validate(&f, changed).unwrap();
-            (code[0].handler, code[0].a, code[0].b, code[0].c)
+            (code[0].handler, code[0].a, code[0].b, code[0].c())
         };
         let read_cell: Handler = audited::t_read_cell;
         let (handler, a, b, c) = typed(Op::ReadCell(0, 1));
@@ -519,13 +560,6 @@ mod tests {
         let mut outside = body.clone();
         outside[0] = lower(&vm, Op::WriteLate(width, 0, 0));
         assert_eq!(validate(&f, outside).err(), Some(Refusal::Register { at: 0, register: width, width }));
-        // A preinstalled typed `kernel` is refused on both typed and unspecialized ops.
-        for op in [Op::Return(0), Op::Direct(0, 0, 0, 0)] {
-            let mut stray_kernel = body.clone();
-            stray_kernel[0] = lower(&vm, op);
-            stray_kernel[0].kernel = audited::t_cons;
-            assert_eq!(validate(&f, stray_kernel).err(), Some(Refusal::Typed { at: 0 }));
-        }
     }
 
     #[test]

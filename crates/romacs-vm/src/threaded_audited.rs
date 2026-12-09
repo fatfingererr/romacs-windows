@@ -400,9 +400,15 @@ impl<'f, K> Pc<'f, K> {
         // leaves this module.
         unsafe { &*self.0 }
     }
+    /// A `Const`'s Value.
     #[inline]
     pub(super) fn value(self) -> Value {
-        self.inst().value
+        self.inst().value()
+    }
+    /// The cold half of this instruction (`inst::Cold`), off dispatch's path.
+    #[inline]
+    fn cold<'h>(self, hot: &'h Hot<'f, '_, '_>) -> &'h super::inst::Cold {
+        hot.e.cold(self.inst().at(), self.0)
     }
     #[inline]
     fn step(self, distance: isize) -> Next<'f> {
@@ -420,7 +426,7 @@ impl<'f, K> Pc<'f, K> {
     /// This instruction's branch target (`Inst::branch`).
     #[inline]
     pub(super) fn branch(self) -> Next<'f> {
-        self.step(self.inst().branch as isize)
+        self.step(self.inst().branch() as isize)
     }
     /// Whether TO runs backward from here: a loop's poll.
     #[inline]
@@ -439,26 +445,28 @@ impl<'f, K> Pc<'f, K> {
 }
 
 impl Pc<'_, Bytes> {
-    /// The byte operands, registers of the frame (`code::install_typed`).
+    /// The byte operands, registers of the frame that validation found
+    /// below 256 (`code::install_typed`).
     #[inline]
     pub(super) fn a(self) -> usize {
-        self.inst().a8 as usize
+        (self.inst().a & 0xff) as usize
     }
     #[inline]
     pub(super) fn b(self) -> usize {
-        self.inst().b8 as usize
+        (self.inst().b & 0xff) as usize
     }
 }
 
 impl Pc<'_, Kernel> {
-    /// The result register and the first argument's, as bytes.
+    /// The result register and the first argument's, as bytes
+    /// (`code::kernel_bytes`).
     #[inline]
     pub(super) fn a(self) -> usize {
-        self.inst().a8 as usize
+        (self.inst().a & 0xff) as usize
     }
     #[inline]
     pub(super) fn d(self) -> usize {
-        self.inst().d8 as usize
+        (self.inst().c() & 0xff) as usize
     }
 }
 
@@ -467,15 +475,20 @@ impl<'f> Pc<'f, Map> {
     /// frame (`Op::window`, `code::install_typed`).
     #[inline]
     pub(super) fn argument(self) -> Wide<'f> {
-        Wide(self.inst().c as usize, PhantomData)
+        Wide(self.inst().c() as usize, PhantomData)
     }
     #[inline]
     pub(super) fn tail(self) -> Wide<'f> {
-        Wide(self.inst().c as usize + 1, PhantomData)
+        Wide(self.inst().c() as usize + 1, PhantomData)
     }
     #[inline]
     pub(super) fn count(self) -> Wide<'f> {
-        Wide(self.inst().c as usize + 2, PhantomData)
+        Wide(self.inst().c() as usize + 2, PhantomData)
+    }
+    /// The register holding the function a turn calls.
+    #[inline]
+    pub(super) fn callee(self) -> Wide<'f> {
+        Wide(self.inst().b as usize, PhantomData)
     }
 }
 
@@ -484,15 +497,15 @@ impl<'f> Pc<'f, Vars> {
     /// (`code::install_typed`), and the symbol slot it names.
     #[inline]
     pub(super) fn wide_a(self) -> Wide<'f> {
-        Wide(self.inst().a, PhantomData)
+        Wide(self.inst().a as usize, PhantomData)
     }
     #[inline]
     pub(super) fn wide_b(self) -> Wide<'f> {
-        Wide(self.inst().b, PhantomData)
+        Wide(self.inst().b as usize, PhantomData)
     }
     #[inline]
     pub(super) fn slot(self) -> usize {
-        self.inst().c as usize
+        self.inst().c() as usize
     }
 }
 
@@ -500,11 +513,11 @@ impl<'f> Pc<'f, Wides> {
     /// The full operands, registers of a frame wider than a byte (`Regs::slot`).
     #[inline]
     pub(super) fn wide_a(self) -> Wide<'f> {
-        Wide(self.inst().a, PhantomData)
+        Wide(self.inst().a as usize, PhantomData)
     }
     #[inline]
     pub(super) fn wide_b(self) -> Wide<'f> {
-        Wide(self.inst().b, PhantomData)
+        Wide(self.inst().b as usize, PhantomData)
     }
 }
 
@@ -512,17 +525,17 @@ impl<'f> Pc<'f, Prim> {
     /// The result register validation held inside the frame (`code::install_typed`).
     #[inline]
     pub(super) fn dest(self) -> Wide<'f> {
-        Wide(self.inst().a, PhantomData)
+        Wide(self.inst().a as usize, PhantomData)
     }
-    /// The call's argument count (`d..d+argc` inside the frame).
+    /// The call's argument count (`c..c+argc` inside the frame).
     #[inline]
     pub(super) fn argc(self) -> usize {
-        self.inst().e as usize
+        self.inst().d() as usize
     }
     /// Argument INDEX of the call's validated window, when INDEX < argc.
     #[inline]
     pub(super) fn arg(self, index: usize) -> Option<Wide<'f>> {
-        (index < self.inst().e as usize).then(|| Wide(self.inst().d + index, PhantomData))
+        (index < self.argc()).then(|| Wide(self.inst().c() as usize + index, PhantomData))
     }
 }
 
@@ -530,27 +543,28 @@ impl<'f> Pc<'f, Closure> {
     /// The destination register, inner function id, and validated capture site.
     #[inline]
     pub(super) fn dest(self) -> Wide<'f> {
-        Wide(self.inst().a, PhantomData)
+        Wide(self.inst().a as usize, PhantomData)
     }
     #[inline]
     pub(super) fn function(self) -> usize {
-        self.inst().b
+        self.inst().b as usize
     }
     #[inline]
     pub(super) fn site(self) -> usize {
-        self.inst().c as usize
+        self.inst().c() as usize
     }
 }
 
-impl Pc<'_, Direct> {
-    /// The called symbol slot and its lowered function-cell version.
+impl<'f> Pc<'f, Direct> {
+    /// The called symbol slot.
     #[inline]
     pub(super) fn slot(self) -> usize {
-        self.inst().b
+        self.inst().b as usize
     }
+    /// The function-cell version its kernel was chosen under (`Cold::version`).
     #[inline]
-    pub(super) fn version(self) -> u64 {
-        self.inst().version
+    pub(super) fn version(self, hot: &Hot<'f, '_, '_>) -> u64 {
+        self.cold(hot).version
     }
 }
 
@@ -558,7 +572,7 @@ impl<'f> Pc<'f, Call> {
     /// The callee register validation held inside the frame (`code::install_typed`).
     #[inline]
     pub(super) fn callee(self) -> Wide<'f> {
-        Wide(self.inst().b, PhantomData)
+        Wide(self.inst().b as usize, PhantomData)
     }
 }
 
@@ -579,18 +593,21 @@ pub(super) fn go<'f>(hot: Hot<'f, '_, '_>, r: Regs<'f>, to: Next<'f>) -> Value {
     call(next, hot, r, to.into_raw())
 }
 /// Hand PC to the kernel this typed handler is the fast path of
-/// (`Inst::kernel`): its other cases. Out of line, so the hot path's
+/// (`Cold::kernel`): its other cases. Out of line, so the hot path's
 /// dispatch does not merge with this one.
 #[inline(never)]
 #[cold]
 pub(super) fn legacy<'f>(hot: Hot<'f, '_, '_>, r: Regs<'f>, pc: Pc<'f, Kernel>) -> Value {
-    call(pc.inst().kernel, hot, r, pc.0)
+    let kernel = pc.cold(&hot).kernel;
+    call(kernel, hot, r, pc.0)
 }
-/// Hand PC to the call validation put behind it (`Inst::kernel`): a
-/// `MapCall`'s turn. Inlined: it is that op's hot path.
+/// A `MapCall`'s turn: TARGET, the function in its callee register, on
+/// the one argument at its cursor, as `Op::Call` calls. Inlined: it is that
+/// op's hot path.
 #[inline]
-pub(super) fn invoke<'f>(hot: Hot<'f, '_, '_>, r: Regs<'f>, pc: Pc<'f, Map>) -> Value {
-    call(pc.inst().kernel, hot, r, pc.0)
+pub(super) fn invoke<'f>(hot: Hot<'f, '_, '_>, _r: Regs<'f>, pc: Pc<'f, Map>, target: Value) -> Value {
+    let start = pc.inst().c() as usize;
+    super::invoke(hot.e, pc.into_lend(), target, start, 1)
 }
 /// Hand PC to the engine's general path (`t_cold`), which reads
 /// its op, validated as every op is (I3). Out of line, as `legacy` is.
@@ -644,13 +661,13 @@ pub(super) fn return_popped(e: Eng<'_, '_>, value: Value) -> Value {
 #[inline]
 pub(super) fn invoke_call<'f>(hot: Hot<'f, '_, '_>, _r: Regs<'f>, pc: Pc<'f, Call>, target: Value) -> Value {
     let i = pc.inst();
-    super::invoke(hot.e, pc.into_lend(), target, i.c as usize, i.d)
+    super::invoke(hot.e, pc.into_lend(), target, i.c() as usize, i.d() as usize)
 }
 /// Dispatch `Op::Sealed`'s general primitive call.
 #[inline]
 pub(super) fn invoke_prim<'f>(hot: Hot<'f, '_, '_>, _r: Regs<'f>, pc: Pc<'f, Prim>) -> Value {
-    let i = pc.inst();
-    super::invoke(hot.e, pc.into_lend(), i.value, i.d, i.e as usize)
+    let (start, argc, target) = (pc.inst().c() as usize, pc.inst().d() as usize, pc.cold(&hot).target);
+    super::invoke(hot.e, pc.into_lend(), target, start, argc)
 }
 /// Dispatch an unspecialized `Op::Direct` call through its site entry cache.
 #[inline]
@@ -669,10 +686,11 @@ pub(super) fn not_fixnums<'f>(hot: Hot<'f, '_, '_>, r: Regs<'f>, pc: Pc<'f, Prim
 pub(super) fn mapped_half<'f>(hot: Hot<'f, '_, '_>, r: Regs<'f>, pc: Pc<'f, Prim>, cdr: bool) -> Value {
     call(if cdr { t_mapped_cdr } else { t_mapped_car }, hot, r, pc.0)
 }
-/// Hand a validated `Op::Direct` call to its specialized kernel (`Inst::kernel`).
+/// Hand a validated `Op::Direct` call to its specialized kernel (`Cold::kernel`).
 #[inline]
 pub(super) fn invoke_direct<'f>(hot: Hot<'f, '_, '_>, r: Regs<'f>, pc: Pc<'f, Direct>) -> Value {
-    call(pc.inst().kernel, hot, r, pc.0)
+    let kernel = pc.cold(&hot).kernel;
+    call(kernel, hot, r, pc.0)
 }
 /// Hand an invalidated `Op::Direct` call to `threaded::direct_generic`.
 #[inline(never)]

@@ -79,7 +79,8 @@ pub(super) fn t_map_call<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f,
         && let Some((car, _)) = e.cons(tail)
     {
         *r.slot(&mut e, pc.argument()) = car;
-        return invoke(e, r, pc);
+        let target = *r.slot(&mut e, pc.callee());
+        return invoke(e, r, pc, target);
     }
     go(e, r, pc.branch())
 }
@@ -354,7 +355,7 @@ pub(super) fn t_direct<'f>(e: Hot<'f, '_, '_>, _r: Regs<'f>, pc: Pc<'f, Direct>)
 /// A named call specialized to a kernel while its symbol slot's version holds.
 #[inline]
 pub(super) fn t_direct_kernel<'f>(e: Hot<'f, '_, '_>, r: Regs<'f>, pc: Pc<'f, Direct>) -> Value {
-    if e.slot_version_matches(pc.slot(), pc.version()) {
+    if e.slot_version_matches(pc.slot(), pc.version(&e)) {
         invoke_direct(e, r, pc)
     } else {
         direct_miss(e, r, pc)

@@ -74,53 +74,43 @@ impl<'x> Pc<'x> {
         // SAFETY: `new`'s contract: a live instruction for 'x.
         unsafe { &*self.0 }
     }
-    /// The instruction's operands.
+    /// The instruction's operands (`inst::Inst`).
     #[inline(always)]
-    pub(super) fn a(self) -> usize { self.inst().a }
+    pub(super) fn a(self) -> usize { self.inst().a as usize }
     #[inline]
-    pub(super) fn b(self) -> usize { self.inst().b }
+    pub(super) fn b(self) -> usize { self.inst().b as usize }
     #[inline]
-    pub(super) fn d(self) -> usize { self.inst().d }
+    pub(super) fn c(self) -> usize { self.inst().c() as usize }
     #[inline]
-    pub(super) fn e(self) -> usize { self.inst().e as usize }
+    pub(super) fn d(self) -> usize { self.inst().d() as usize }
     #[inline]
-    pub(super) fn site(self) -> usize { self.inst().site }
+    pub(super) fn site(self) -> usize { self.inst().site as usize }
+    /// Its index in its code, where its cold half is (`Engine::op`).
     #[inline]
-    pub(super) fn op(self) -> Op { self.inst().op }
+    pub(super) fn at(self) -> usize { self.inst().at() }
+    #[inline]
+    pub(super) fn call_kind(self) -> CallKind { self.inst().call_kind() }
+    /// The first argument and the count of the call it makes, if it makes one.
+    #[inline]
+    pub(super) fn call_window(self) -> Option<(usize, usize)> { self.inst().call_window() }
+    // A `Vars` op's operands, as `code::install_vars` wrote them.
     /// A late binding's slot and cell (Op::BindLate).
-    pub(super) fn late_bind(self) -> (usize, usize) {
-        match self.inst().op {
-            Op::BindLate(slot, cell) => (slot, cell),
-            _ => unreachable!("a late binding"),
-        }
-    }
+    pub(super) fn late_bind(self) -> (usize, usize) { (self.c(), self.a()) }
     /// A late write's slot and value register (Op::WriteLate).
-    pub(super) fn late_write(self) -> (usize, usize) {
-        match self.inst().op {
-            Op::WriteLate(_, reg, slot) => (slot, reg),
-            _ => unreachable!("a late write"),
-        }
-    }
+    pub(super) fn late_write(self) -> (usize, usize) { (self.c(), self.b()) }
     /// A global write's slot and value register (Op::SetGlobal).
-    pub(super) fn set_global(self) -> (usize, usize) {
-        match self.inst().op {
-            Op::SetGlobal(slot, reg) => (slot, reg),
-            _ => unreachable!("a global write"),
-        }
-    }
+    pub(super) fn set_global(self) -> (usize, usize) { (self.c(), self.a()) }
     /// A dynamic binding's slot and value register (Op::Bind).
-    pub(super) fn bind(self) -> (usize, usize) {
-        match self.inst().op {
-            Op::Bind(slot, reg) => (slot, reg),
-            _ => unreachable!("a dynamic binding"),
-        }
-    }
+    pub(super) fn bind(self) -> (usize, usize) { (self.c(), self.a()) }
     /// A dynamic unbinding's count (Op::Unbind).
-    pub(super) fn unbind_count(self) -> usize {
-        match self.inst().op {
-            Op::Unbind(n) => n,
-            _ => unreachable!("a dynamic unbinding"),
-        }
+    pub(super) fn unbind_count(self) -> usize { self.c() }
+}
+
+impl Engine<'_> {
+    /// The operation PC, an instruction of the running function, checked.
+    #[inline]
+    pub(super) fn op(&self, pc: Pc<'_>) -> Op {
+        self.cold(pc.at(), pc.get()).op
     }
 }
 
