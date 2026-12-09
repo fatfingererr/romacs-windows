@@ -16,28 +16,29 @@ mod tests;
 const MAX_CELL_DIMENSION: u32 = 4096;
 
 /// Discrete physical-pixel cell box supplied by layout for a procedural
-/// geometric sprite: allocated cell width, row height, and row ascent from the
-/// cell top to the baseline.
+/// geometric sprite: allocated interior width, height, horizontal bearing,
+/// and ascent from the sprite top to the baseline.
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
 pub(crate) struct GeometricCellBox {
     pub(crate) width: u32,
     pub(crate) height: u32,
+    pub(crate) bearing_x: i32,
     pub(crate) ascent: i32,
 }
 
 impl GeometricCellBox {
-    /// Converts logical layout cell dimensions into a discrete physical-pixel
-    /// cell box when `c` is a procedural geometric character and dimensions
-    /// are valid. Returns `None` for non-geometric characters or degenerate
-    /// geometry so ordinary text keys remain unaffected.
+    /// Converts logical layout cell dimensions minus `(left, right, vertical)`
+    /// box-border insets into a discrete physical-pixel cell box so procedural
+    /// geometric sprites stay inside a face's `:box` border.
     #[must_use]
-    pub(crate) fn for_char(
+    pub(crate) fn for_char_inset(
         c: char,
-        logical_width: f32,
-        logical_height: f32,
-        logical_ascent: f32,
+        logical_cell: (f32, f32, f32),
+        box_insets: (f32, f32, f32),
         scale_factor: f32,
     ) -> Option<Self> {
+        let (logical_width, logical_height, logical_ascent) = logical_cell;
+        let (left_inset, right_inset, vert_inset) = box_insets;
         if !is_geometric_char(c)
             || !scale_factor.is_finite()
             || scale_factor <= 0.0
@@ -47,15 +48,20 @@ impl GeometricCellBox {
         {
             return None;
         }
-        let width = f32_to_u32_clamped((logical_width * scale_factor).round());
-        let height = f32_to_u32_clamped((logical_height * scale_factor).round());
+        let inner_width = logical_width - left_inset - right_inset;
+        let inner_height = logical_height - 2.0 * vert_inset;
+        let inner_ascent = logical_ascent - vert_inset;
+        let width = f32_to_u32_clamped((inner_width * scale_factor).round());
+        let height = f32_to_u32_clamped((inner_height * scale_factor).round());
         if width == 0 || height == 0 {
             return None;
         }
-        let ascent = f32_to_i32_clamped((logical_ascent * scale_factor).round());
+        let bearing_x = f32_to_i32_clamped((left_inset * scale_factor).round());
+        let ascent = f32_to_i32_clamped((inner_ascent * scale_factor).round());
         Some(Self {
             width,
             height,
+            bearing_x,
             ascent,
         })
     }

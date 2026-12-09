@@ -3,9 +3,43 @@
 use super::geometric::{self, GeometricCellBox};
 use super::{GlyphKey, GlyphPixelKind, RasterizeResult, WgpuGlyphAtlas};
 use cosmic_text::SubpixelBin;
-use romacs_display_protocol::face::Face;
+use romacs_display_protocol::{BoxVerticalEdges, DeviceScale};
+use romacs_display_protocol::face::{BoxLineWidth, BoxType, Face};
 use romacs_display_protocol::font::GlyphSampling;
 use romacs_display_protocol::types::FaceId;
+
+/// Logical `(left, right, vertical)` box-border insets painted by
+/// `box_tessellation` for `face` and `edges` at `scale_factor`.
+fn box_border_insets(
+    face: Option<&Face>,
+    edges: BoxVerticalEdges,
+    scale_factor: f32,
+) -> (f32, f32, f32) {
+    let Some(face) = face else {
+        return (0.0, 0.0, 0.0);
+    };
+    let visible = face.box_line_width.is_visible()
+        || face
+            .box_vertical_line_width
+            .is_some_and(BoxLineWidth::is_visible);
+    if matches!(face.box_type, BoxType::None) || !visible {
+        return (0.0, 0.0, 0.0);
+    }
+    let Ok(scale) = DeviceScale::new(scale_factor) else {
+        return (0.0, 0.0, 0.0);
+    };
+    let border = face
+        .box_line_width
+        .logical_geometry(scale)
+        .paint_thickness()
+        .get();
+    let side = face.box_vertical_line_width.map_or(border, |width| {
+        width.logical_geometry(scale).paint_thickness().get()
+    });
+    let left = if edges.owns_left() { side } else { 0.0 };
+    let right = if edges.owns_right() { side } else { 0.0 };
+    (left, right, border)
+}
 
 impl GlyphKey {
     /// Construct a single-glyph render request without layout cell geometry.
@@ -27,23 +61,32 @@ impl GlyphKey {
     }
 
     /// Construct a single-glyph render request carrying layout cell geometry
-    /// when `c` is a procedural geometric character.
+    /// (inset inside any visible `:box` borders) when `c` is a procedural
+    /// geometric character.
     pub(crate) fn for_cell(
         c: char,
         face_id: FaceId,
         font_size_bits: u32,
         bins: (SubpixelBin, SubpixelBin),
+        box_context: (Option<&Face>, BoxVerticalEdges),
         logical_cell: (f32, f32, f32, f32),
     ) -> Self {
         let (x_bin, y_bin) = bins;
+        let (face, edges) = box_context;
         let (width, height, ascent, scale_factor) = logical_cell;
+        let insets = box_border_insets(face, edges, scale_factor);
         Self {
             charcode: c as u32,
             face_id,
             font_size_bits,
             x_bin,
             y_bin,
-            cell_box: GeometricCellBox::for_char(c, width, height, ascent, scale_factor),
+            cell_box: GeometricCellBox::for_char_inset(
+                c,
+                (width, height, ascent),
+                insets,
+                scale_factor,
+            ),
         }
     }
 }
@@ -129,6 +172,7 @@ impl WgpuGlyphAtlas {
         Some(GeometricCellBox {
             width,
             height,
+            bearing_x: 0,
             ascent,
         })
     }
@@ -153,7 +197,7 @@ impl WgpuGlyphAtlas {
             width: bitmap.width,
             height: bitmap.height,
             pixel_data: bitmap.pixels,
-            bearing_x: 0.0,
+            bearing_x: geometric::i32_to_f32(resolved_box.bearing_x),
             bearing_y: geometric::i32_to_f32(resolved_box.ascent),
             pixel_kind: GlyphPixelKind::AlphaMask,
             advance_width: geometric::u32_to_f32(resolved_box.width),

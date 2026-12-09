@@ -1552,8 +1552,9 @@ fn geometric_sprites_use_layout_cell_box_and_distinct_cache_keys_for_fallback_ro
     face.default_resolved_font_id = Some(mono_id);
 
     // S1: Row A uses face height (19px, ascent 14); Row B uses taller fallback row (21px, ascent 16).
-    let key_row_19 = GlyphKey::for_cell('│', face_id, 16.0_f32.to_bits(), (SubpixelBin::Zero, SubpixelBin::Zero), (10.0, 19.0, 14.0, 1.0));
-    let key_row_21 = GlyphKey::for_cell('│', face_id, 16.0_f32.to_bits(), (SubpixelBin::Zero, SubpixelBin::Zero), (10.0, 21.0, 16.0, 1.0));
+    let no_box = romacs_display_protocol::BoxVerticalEdges::default();
+    let key_row_19 = GlyphKey::for_cell('│', face_id, 16.0_f32.to_bits(), (SubpixelBin::Zero, SubpixelBin::Zero), (Some(&face), no_box), (10.0, 19.0, 14.0, 1.0));
+    let key_row_21 = GlyphKey::for_cell('│', face_id, 16.0_f32.to_bits(), (SubpixelBin::Zero, SubpixelBin::Zero), (Some(&face), no_box), (10.0, 21.0, 16.0, 1.0));
     assert_ne!(key_row_19.identity(0), key_row_21.identity(0));
 
     let entry_19 = atlas
@@ -1574,6 +1575,7 @@ fn geometric_sprites_use_layout_cell_box_and_distinct_cache_keys_for_fallback_ro
         face_id,
         16.0_f32.to_bits(),
         (SubpixelBin::Zero, SubpixelBin::Zero),
+        (Some(&face), no_box),
         (10.0, 21.0, 16.0, 1.0),
     );
     let pl = atlas
@@ -1582,4 +1584,79 @@ fn geometric_sprites_use_layout_cell_box_and_distinct_cache_keys_for_fallback_ro
     assert_eq!((pl.entry.rect().width(), pl.entry.rect().height()), (10, 21));
     assert_eq!(pl.advance_width.to_bits(), 10.0_f32.to_bits());
     assert_eq!(pl.entry.metrics().bearing_y.to_bits(), 16.0_f32.to_bits());
+}
+
+#[test]
+fn boxed_face_trailing_geometric_glyph_stays_inside_right_and_horizontal_borders() {
+    use romacs_display_protocol::{BoxVerticalEdges, FrameFaceMap};
+    use romacs_display_protocol::face::{BoxLineWidth, BoxType};
+    use romacs_display_protocol::font::{
+        CharFontTable, FontAdvancePx, ResolvedFontAdvance, ResolvedFontTable, ShapedClusterTable,
+    };
+
+    let Some((device, queue, mut atlas)) = try_test_device_and_atlas() else {
+        return;
+    };
+    let mono_id = ResolvedFontId(721);
+    let mut fonts = ResolvedFontTable::default();
+    fonts.insert(
+        mono_id,
+        test_resolved_font(
+            mono_id,
+            "Adwaita Mono Boxed",
+            14.0,
+            10.0,
+            ResolvedFontAdvance::MonospaceCells(FontAdvancePx::new(10.0).unwrap()),
+        ),
+    );
+    atlas.install_frame_fonts(
+        &FrameFaceMap::default(),
+        &fonts,
+        &CharFontTable::default(),
+        &ShapedClusterTable::default(),
+    );
+
+    let face_id = FaceId::new(33);
+    let mut boxed_face = Face::new(face_id);
+    boxed_face.font_size = 16.0;
+    boxed_face.font_ascent = 14;
+    boxed_face.font_descent = 5;
+    boxed_face.default_resolved_font_id = Some(mono_id);
+    boxed_face.box_type = BoxType::Line;
+    boxed_face.box_line_width = BoxLineWidth::from_gnu(2);
+    boxed_face.box_vertical_line_width = Some(BoxLineWidth::from_gnu(2));
+
+    // Layout adds 2px right-border trail to the trailing glyph (width = 10 + 2 = 12)
+    // and 2px top/bottom padding to the row (height = 19 + 4 = 23, ascent = 14 + 2 = 16).
+    let trailing_key = GlyphKey::for_cell(
+        '█',
+        face_id,
+        16.0_f32.to_bits(),
+        (SubpixelBin::Zero, SubpixelBin::Zero),
+        (Some(&boxed_face), BoxVerticalEdges::Right),
+        (12.0, 23.0, 16.0, 1.0),
+    );
+    let trailing = atlas
+        .get_or_create_atlas(&device, &queue, &trailing_key, Some(&boxed_face), SubpixelRequest::Disabled)
+        .expect("boxed trailing full block");
+    assert_eq!((trailing.entry.rect().width(), trailing.entry.rect().height()), (10, 19));
+    assert_eq!(trailing.entry.metrics().bearing_x.to_bits(), 0.0_f32.to_bits());
+    assert_eq!(trailing.entry.metrics().bearing_y.to_bits(), 14.0_f32.to_bits());
+
+    // An inside-box single glyph owning both left and right edges insets both sides.
+    let inside_both_key = GlyphKey::for_cell(
+        '█',
+        face_id,
+        16.0_f32.to_bits(),
+        (SubpixelBin::Zero, SubpixelBin::Zero),
+        (Some(&boxed_face), BoxVerticalEdges::Both),
+        (10.0, 19.0, 14.0, 1.0),
+    );
+    assert_ne!(trailing_key.identity(0), inside_both_key.identity(0));
+    let inside = atlas
+        .get_or_create_atlas(&device, &queue, &inside_both_key, Some(&boxed_face), SubpixelRequest::Disabled)
+        .expect("inside-boxed full block");
+    assert_eq!((inside.entry.rect().width(), inside.entry.rect().height()), (6, 15));
+    assert_eq!(inside.entry.metrics().bearing_x.to_bits(), 2.0_f32.to_bits());
+    assert_eq!(inside.entry.metrics().bearing_y.to_bits(), 12.0_f32.to_bits());
 }
