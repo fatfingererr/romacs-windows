@@ -712,6 +712,27 @@ create a new terminal buffer.  An exited terminal starts afresh."
   (romacs-term--sync-mode-line)
   (run-hooks 'romacs-term-mode-hook))
 
+(defun romacs-term-create-buffer (name shell directory cols rows &optional focus)
+  "Create terminal buffer NAME running SHELL in DIRECTORY of COLS by ROWS.
+Display and select the buffer only when FOCUS is non-nil; return the buffer."
+  (let* ((buffer (get-buffer-create name))
+         (completed nil))
+    (unwind-protect
+        (progn
+          (with-current-buffer buffer
+            (romacs-term--prepare directory)
+            (when focus (pop-to-buffer buffer))
+            (setq romacs-term-session
+                  (romacs--term-create (or shell romacs-term-shell "") directory cols rows))
+            (romacs-term--bound))
+          (setq completed t)
+          buffer)
+      (unless completed
+        (when (buffer-live-p buffer)
+          (with-current-buffer buffer (romacs-term--close))
+          (let ((kill-buffer-query-functions nil) (kill-buffer-hook nil))
+            (kill-buffer buffer)))))))
+
 (defun romacs-term--start (name shell directory)
   "Create terminal buffer NAME running SHELL in DIRECTORY and display it."
   (let* ((buffer (get-buffer-create name))

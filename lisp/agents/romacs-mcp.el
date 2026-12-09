@@ -349,7 +349,7 @@ romacs_eval (Emacs Lisp in the editor). Others: buffers and files \
 (romacs_send_keys, romacs_wait_idle); options (romacs_option_*); agents \
 (romacs_delegate_task, romacs_task_*, romacs_orchestrator_capabilities); restart \
 (romacs_restart*, romacs_call_outcome); development (romacs_dev_*, romacs_live_*); \
-gnosis (gnosis_*); mail (mail_*). romacs_help lists them all, one line each."
+gnosis (gnosis_*); mail (mail_*); terminals (term_*). romacs_help lists them all, one line each."
   "What an MCP client is told at initialization: the entry points and the
 tools' groups, short, since every session pays for it.")
 
@@ -364,7 +364,7 @@ tools' groups, short, since every session pays for it.")
      "romacs_orchestrator_capabilities")
     ("restart" "romacs_restart" "romacs_restart_status" "romacs_restart_request" "romacs_call_outcome")
     ("development" "romacs_dev_check" "romacs_dev_guide" "romacs_live_update" "romacs_live_test")
-    ("documents" . "document_") ("browser" . "browser_")
+    ("documents" . "document_") ("browser" . "browser_") ("terminals" . "term_")
     ("gnosis" . "gnosis_") ("mail" . "mail_"))
   "The tools' groups for `romacs_help': names, or a prefix; the rest are other.")
 
