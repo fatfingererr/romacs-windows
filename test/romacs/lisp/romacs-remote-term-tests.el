@@ -144,6 +144,26 @@ Each fetch's (ARGS . CALLBACK) is pushed onto `fetches'."
     (should-not (get-buffer "*Remote Terminals* [/ssh:bob@box:]"))
     (should (equal romacs-remote-term--directory "/ssh:alice@box#2200:/srv/"))))
 
+(ert-deftest romacs-remote-term-test-terminal-buffers-per-connection ()
+  "Terminal buffer names tell users, ports and methods of one host apart."
+  (should (equal (romacs-remote-term--base-name "/ssh:box:/") "*romacs-term* [box]"))
+  (should (equal (romacs-remote-term--base-name "/ssh:alice@box#2200:/")
+                 "*romacs-term* [alice@box#2200]"))
+  (should-not (equal (romacs-remote-term--base-name "/ssh:alice@box:/")
+                     (romacs-remote-term--base-name "/ssh:bob@box:/")))
+  (should (equal (romacs-remote-term--base-name "/docker:box:/") "*romacs-term* [docker:box]")))
+
+(ert-deftest romacs-remote-term-test-reopened-list-keeps-its-generation ()
+  "Listing the same connection again keeps the fetch count, so the
+reopened list still drops a fetch older than its latest."
+  (romacs-remote-term-tests--with-list "/ssh:box:/"
+    (let ((stale (cdr (car fetches))))
+      (should (eq (romacs-remote-term-list "/ssh:box:/") (current-buffer)))
+      (should (= romacs-remote-term--generation 2))
+      (funcall (cdr (car fetches)) 0 romacs-remote-term-tests--one)
+      (funcall stale 0 "[]")
+      (should (= (length tabulated-list-entries) 1)))))
+
 (ert-deftest romacs-remote-term-test-stale-fetch-is-dropped ()
   "An older fetch answering after a newer one never overwrites its rows."
   (romacs-remote-term-tests--with-list "/ssh:box:/"

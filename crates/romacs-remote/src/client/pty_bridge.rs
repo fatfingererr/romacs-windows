@@ -48,6 +48,8 @@ pub struct BridgeArgs {
 
 enum BridgeEvent {
     Exited(Option<i32>, Option<i32>),
+    /// The daemon stopped streaming to us: taken over, or we fell behind.
+    Detached,
     Hangup,
 }
 
@@ -86,13 +88,14 @@ pub fn run_bridge(args: &BridgeArgs) -> Result<u8, String> {
         PtyTarget::Name(name) => open_pty(&conn, name.clone(), &args.shell, &remote)?.proc_id,
     };
     target.store(proc_id, Ordering::Relaxed);
-    let _raw = RawMode::enter();
     let (cols, rows) = local_size();
     match conn.call(Request::PtyAttach { proc_id, cols, rows }) {
         Ok(Response::PtyAttached(_)) => {}
         Ok(other) => return Err(format!("unexpected attach reply: {other:?}")),
         Err(e) => return Err(rpc_text(&e)),
     }
+    // Only once attached: a failed or stalled attach leaves the tty cooked.
+    let _raw = RawMode::enter();
     spawn_stdin_pump(Arc::clone(&conn), proc_id, ev_tx.clone());
     signals.start(&conn, proc_id, &ev_tx);
     Ok(wait_for_end(&conn, proc_id, &ev_rx))
@@ -106,15 +109,21 @@ fn wait_for_end(conn: &RemoteConn, proc_id: u64, events: &crossbeam_channel::Rec
                 let _ = conn.call_with_timeout(Request::PtyDetach { proc_id }, Duration::from_secs(1));
                 return 0;
             }
-            Err(_) if !conn.is_alive() => {
-                let mut out = io::stdout().lock();
-                let _ = out.write_all(b"\r\n[romacs-remote: link lost; the remote shell keeps running]\r\n");
-                let _ = out.flush();
-                return EXIT_LINK_LOST;
-            }
+            Ok(BridgeEvent::Detached) => return notice_detached(b"detached by the remote daemon"),
+            Err(_) if !conn.is_alive() => return notice_detached(b"link lost"),
             Err(_) => {}
         }
     }
+}
+
+/// Tell the terminal why the bridge ends while the remote shell runs on.
+fn notice_detached(why: &[u8]) -> u8 {
+    let mut out = io::stdout().lock();
+    let _ = out.write_all(b"\r\n[romacs-remote: ");
+    let _ = out.write_all(why);
+    let _ = out.write_all(b"; the remote shell keeps running]\r\n");
+    let _ = out.flush();
+    EXIT_LINK_LOST
 }
 
 /// The local exit status mirroring the remote shell's.
@@ -168,6 +177,9 @@ fn output_sink(target: Arc<AtomicU64>, events: Sender<BridgeEvent>) -> EventSink
         }
         Event::ProcExit { proc_id, exit_code, signal } if proc_id == target.load(Ordering::Relaxed) => {
             let _ = events.send(BridgeEvent::Exited(exit_code, signal));
+        }
+        Event::PtyDetached { proc_id } if proc_id == target.load(Ordering::Relaxed) => {
+            let _ = events.send(BridgeEvent::Detached);
         }
         _ => {}
     })

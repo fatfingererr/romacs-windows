@@ -196,11 +196,17 @@ fn newer_client_takes_over_a_silently_dropped_one() {
     b.call(Request::ProcInput { proc_id: info.proc_id, data: b"after\n".to_vec(), eof: false });
     b.wait_output("after");
     thread::sleep(Duration::from_millis(100));
+    let mut told_detached = false;
     while let Ok(ev) = a.events.try_recv() {
-        if let Event::ProcOutput { data, .. } = ev {
-            assert!(!String::from_utf8_lossy(&data).contains("after"), "old client still fed");
+        match ev {
+            Event::ProcOutput { data, .. } => {
+                assert!(!String::from_utf8_lossy(&data).contains("after"), "old client still fed");
+            }
+            Event::PtyDetached { proc_id } => told_detached = proc_id == info.proc_id,
+            _ => {}
         }
     }
+    assert!(told_detached, "the displaced client is told it was detached");
 
     // The displaced client may no longer type into, resize or signal it.
     let pid = info.proc_id;
@@ -278,6 +284,44 @@ fn close_frees_the_master_while_a_background_job_holds_the_slave() {
     assert!(start.elapsed() < Duration::from_secs(2), "SIGHUP ends the shell without the KILL grace");
     assert_eq!(a.wait_exit(), (None, Some(1)));
     wait_until("master closed for the background job", || gone.exists());
+}
+
+#[test]
+fn close_releases_input_blocked_on_a_full_pty() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let socket = start_daemon(tmp.path());
+    let mut a = Client::connect(&socket);
+    // Raw mode, as a canonical PTY drops input past its line buffer instead
+    // of blocking the writer; a background job that ignores SIGHUP keeps
+    // the slave open after the shell dies, so only the close frees input.
+    let holder = tmp.path().join("holder.pid");
+    let script = format!(
+        "stty raw -echo; (trap '' HUP; exec sleep 60) & echo $! > {}; echo raw; exec sleep 1000",
+        holder.display()
+    );
+    let info = a.open("deaf", "/bin/sh", &["-c", &script]);
+    a.attach(info.proc_id);
+    a.wait_output("raw");
+    let holder_pid = fs_read_pid(&holder);
+    let _holder = KillOnDrop(holder_pid);
+    let conn = Arc::clone(&a.conn);
+    let paste = thread::spawn(move || {
+        let start = Instant::now();
+        let res = conn.call(Request::ProcInput { proc_id: info.proc_id, data: vec![b'x'; 1 << 20], eof: false });
+        (res.is_err(), start.elapsed())
+    });
+    thread::sleep(Duration::from_millis(300));
+    let b = Client::connect(&socket);
+    assert_eq!(b.call(Request::PtyClose { proc_id: info.proc_id }), Response::Ok);
+    let (failed, took) = paste.join().expect("paste thread");
+    assert!(failed, "a paste into a closed PTY fails");
+    assert!(took < Duration::from_secs(3), "close released the paste after {took:?}");
+    assert!(pid_alive(holder_pid), "the slave was still held throughout");
+}
+
+fn fs_read_pid(path: &Path) -> u32 {
+    wait_until("pid file", || std::fs::read_to_string(path).is_ok_and(|t| t.trim().parse::<u32>().is_ok()));
+    std::fs::read_to_string(path).expect("pid file").trim().parse().expect("pid")
 }
 
 #[test]

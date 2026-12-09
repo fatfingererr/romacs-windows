@@ -90,6 +90,12 @@ fn drain_master(pty: &PersistentPty) -> bool {
     false
 }
 
+/// Wait a moment for room to write to the master.
+pub(super) fn wait_writable(master: &OwnedFd) {
+    let mut fds = [PollFd::new(master, PollFlags::OUT)];
+    let _ = poll(&mut fds, Some(&Timespec { tv_sec: 0, tv_nsec: 50_000_000 }));
+}
+
 fn drain_wake(wake: &OwnedFd) {
     let mut buf = [0u8; 64];
     while matches!(rustix::io::read(wake, &mut buf), Ok(n) if n > 0) {}

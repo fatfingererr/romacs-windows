@@ -114,8 +114,15 @@ command is the plain session."
       plain)))
 
 (defun romacs-remote-term--base-name (directory)
-  "Return the terminal buffer base name for remote DIRECTORY's host."
-  (format "*romacs-term* [%s]" (or (nth 2 (romacs-remote-parse directory)) "remote")))
+  "Return the terminal buffer base name for remote DIRECTORY's connection.
+It names the connection's method (unless ssh), user and port when given,
+so two users or ports of one host never share a terminal buffer."
+  (pcase-let ((`(,method ,user ,host ,port) (romacs-remote-parse directory)))
+    (format "*romacs-term* [%s%s%s%s]"
+            (if (member method '(nil "ssh")) "" (concat method ":"))
+            (if user (concat user "@") "")
+            (or host "remote")
+            (if port (format "#%s" port) ""))))
 
 (defun romacs-remote-term--pty-name (buffer-name base)
   "Return the persistent PTY name for terminal BUFFER-NAME with BASE name.
@@ -256,7 +263,8 @@ Show and return the list buffer, which fills in when the host answers."
   (let* ((dir (romacs-remote-term--remote-dir (or directory default-directory)))
          (buffer (get-buffer-create (format "*Remote Terminals* [%s]" (file-remote-p dir)))))
     (with-current-buffer buffer
-      (romacs-remote-term-list-mode)
+      (unless (derived-mode-p 'romacs-remote-term-list-mode)
+        (romacs-remote-term-list-mode))
       (setq romacs-remote-term--directory dir)
       (romacs-remote-term--revert))
     (pop-to-buffer buffer)

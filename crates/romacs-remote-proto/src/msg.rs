@@ -533,11 +533,16 @@ pub enum Event {
     CacheInvalidate {
         paths: Vec<String>,
     },
+    /// The persistent PTY no longer streams to this client: another client
+    /// took it over, or this one fell too far behind. The PTY runs on.
+    PtyDetached {
+        proc_id: u64,
+    },
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{PtyInfo, Request, Response};
+    use super::{Event, PtyInfo, Request, Response};
 
     fn postcard(value: &impl serde::Serialize) -> Vec<u8> {
         postcard::to_allocvec(value).expect("postcard encode")
@@ -551,6 +556,8 @@ mod tests {
         assert_eq!(postcard(&Request::PtyClose { proc_id: 3 }), [34, 3]);
         assert_eq!(postcard(&Response::SysProcs(Vec::new())), [18, 0]);
         assert_eq!(postcard(&Response::PtyList(Vec::new())), [20, 0]);
+        assert_eq!(postcard(&Event::CacheInvalidate { paths: Vec::new() }), [3, 0]);
+        assert_eq!(postcard(&Event::PtyDetached { proc_id: 2 }), [4, 2]);
     }
 
     #[test]

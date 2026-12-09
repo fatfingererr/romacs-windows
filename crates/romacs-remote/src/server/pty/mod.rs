@@ -7,10 +7,8 @@ mod pump;
 mod ring;
 
 use std::collections::HashMap;
-use std::fs::File;
-use std::io::Write;
 use std::os::fd::{AsFd, OwnedFd};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -34,6 +32,8 @@ const MAX_BACKLOG: usize = 256;
 /// How long a full subscriber may hold the reader before it is dropped.
 const STALL_TIMEOUT: Duration = Duration::from_secs(10);
 const CLOSE_GRACE: Duration = Duration::from_secs(2);
+/// How long typed input may wait for room in a PTY that is not reading.
+const INPUT_TIMEOUT: Duration = Duration::from_secs(5);
 const SIGHUP: i32 = 1;
 const SIGKILL: i32 = 9;
 
@@ -86,6 +86,20 @@ impl PtyState {
             self.subscriber = None;
         }
     }
+
+    /// Make `next` the subscriber; a different session it replaces is told
+    /// it is detached, so its client ends instead of waiting on silence.
+    fn replace_subscriber(&mut self, proc_id: u64, next: Option<Subscriber>) {
+        let old = std::mem::replace(&mut self.subscriber, next);
+        let new_session = self.subscriber.as_ref().map(|s| s.session);
+        if let Some(old) = old.filter(|o| Some(o.session) != new_session) {
+            let _ = old.tx.send(Frame::Event(Event::PtyDetached { proc_id }));
+        }
+    }
+
+    fn is_owner(&self, session: u64) -> bool {
+        self.subscriber.as_ref().is_some_and(|s| s.session == session)
+    }
 }
 
 struct PersistentPty {
@@ -94,8 +108,12 @@ struct PersistentPty {
     pid: i32,
     pidfd: OwnedFd,
     cwd: String,
+    /// Non-blocking: the reader polls it, and input waits for room bounded.
     master: OwnedFd,
-    writer: Mutex<File>,
+    /// Serializes input so concurrent writes never interleave.
+    input: Mutex<()>,
+    /// Set once the PTY is closed or its exit delivered: input stops.
+    closed: AtomicBool,
     /// Write end of the reader's wake pipe.
     wake: OwnedFd,
     state: Mutex<PtyState>,
@@ -131,18 +149,40 @@ impl PersistentPty {
         let _ = rustix::io::write(&self.wake, &[1]);
     }
 
-    /// Refuse a session other than the attached one.
-    fn check_owner(&self, session: u64) -> Result<(), RpcError> {
-        if lock(&self.state).subscriber.as_ref().is_some_and(|s| s.session == session) {
-            return Ok(());
+    /// The state, locked, if `session` is the attached one.
+    fn owned_state(&self, session: u64) -> Result<MutexGuard<'_, PtyState>, RpcError> {
+        let st = lock(&self.state);
+        if st.is_owner(session) {
+            return Ok(st);
         }
         let msg = format!("Persistent PTY {} is attached to another client", self.proc_id);
         Err(RpcError::new(ErrorCode::PermissionDenied, msg))
     }
 
+    /// Write all of `data`, waiting for room at most `INPUT_TIMEOUT` and
+    /// never past the PTY's close.
+    fn write_input(&self, data: &[u8]) -> Result<(), RpcError> {
+        let _serial = lock(&self.input);
+        let deadline = Instant::now() + INPUT_TIMEOUT;
+        let mut rest = data;
+        while !rest.is_empty() {
+            if self.closed.load(Ordering::Relaxed) || Instant::now() >= deadline {
+                return Err(RpcError::new(ErrorCode::Io, "Persistent PTY input blocked or closed"));
+            }
+            match rustix::io::write(&self.master, rest) {
+                Ok(n) => rest = &rest[n..],
+                Err(rustix::io::Errno::AGAIN) => pump::wait_writable(&self.master),
+                Err(rustix::io::Errno::INTR) => {}
+                Err(e) => return Err(RpcError::from_io(&e.into())),
+            }
+        }
+        Ok(())
+    }
+
     /// Hold the reader while the subscriber's queue is full, so a slow live
     /// client throttles the PTY as ssh would. One stalled past
-    /// `STALL_TIMEOUT` is dropped, and the PTY runs on into its ring.
+    /// `STALL_TIMEOUT` is told it is detached and dropped, and the PTY runs
+    /// on into its ring.
     fn throttle(&self) {
         let Some((session, tx)) = lock(&self.state).subscriber.as_ref().map(|s| (s.session, s.tx.clone())) else {
             return;
@@ -150,7 +190,10 @@ impl PersistentPty {
         let start = Instant::now();
         while tx.len() > MAX_BACKLOG {
             if start.elapsed() >= STALL_TIMEOUT {
-                lock(&self.state).drop_subscriber(session);
+                let mut st = lock(&self.state);
+                if st.is_owner(session) {
+                    st.replace_subscriber(self.proc_id, None);
+                }
                 return;
             }
             thread::sleep(Duration::from_millis(5));
@@ -169,6 +212,7 @@ impl PersistentPty {
     /// Record the exit; report whether an attached client was told of it.
     fn finish(&self, status: ExitStatus) -> bool {
         let mut st = lock(&self.state);
+        self.closed.store(true, Ordering::Relaxed);
         st.exit = Some(status);
         let (exit_code, signal) = status;
         st.forward(Event::ProcExit { proc_id: self.proc_id, exit_code, signal });
@@ -185,10 +229,10 @@ impl PersistentPty {
         st.exit.is_some()
     }
 
-    fn resize(&self, cols: u16, rows: u16) {
+    /// Resize the PTY; the caller holds its state.
+    fn resize(&self, st: &mut PtyState, cols: u16, rows: u16) {
         let ws = Winsize { ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0 };
         let _ = tcsetwinsize(self.master.as_fd(), ws);
-        let mut st = lock(&self.state);
         st.cols = cols;
         st.rows = rows;
     }
@@ -213,11 +257,19 @@ pub struct PtyRegistry {
 impl Default for PtyRegistry {
     fn default() -> Self {
         Self {
-            next_id: AtomicU64::new(PERSISTENT_ID_BASE),
+            next_id: AtomicU64::new(first_id()),
             next_session: AtomicU64::new(1),
             ptys: Arc::new(Mutex::new(HashMap::new())),
         }
     }
+}
+
+/// The first id of a daemon: random bits above `PERSISTENT_ID_BASE`, so a
+/// stale id from an earlier daemon does not name a new one's PTY.
+fn first_id() -> u64 {
+    let mut seed = [0u8; 4];
+    let _ = getrandom::fill(&mut seed);
+    PERSISTENT_ID_BASE + (u64::from(u32::from_le_bytes(seed)) << 16)
 }
 
 fn not_found(proc_id: u64) -> RpcError {
@@ -262,7 +314,7 @@ impl PtyRegistry {
         let (wake_rx, wake_tx) = pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK)
             .map_err(|e| RpcError::from_io(&e.into()))?;
         let child = proc::spawn_pty(&program, &spec.args, &cwd, &spec.env, (spec.cols, spec.rows))?;
-        let writer = child.master.try_clone().map_err(|e| RpcError::from_io(&e))?;
+        rustix::io::ioctl_fionbio(&child.master, true).map_err(|e| RpcError::from_io(&e.into()))?;
         let pty = PersistentPty {
             proc_id: self.next_id.fetch_add(1, Ordering::Relaxed),
             name: spec.name,
@@ -270,7 +322,8 @@ impl PtyRegistry {
             pidfd: child.pidfd,
             cwd,
             master: child.master,
-            writer: Mutex::new(File::from(writer)),
+            input: Mutex::new(()),
+            closed: AtomicBool::new(false),
             wake: wake_tx,
             state: Mutex::new(PtyState {
                 ring: Ring::new(RING_CAP),
@@ -297,14 +350,14 @@ impl PtyRegistry {
     /// session, after replaying its ring; an exited PTY is then forgotten.
     pub fn attach(&self, proc_id: u64, session: u64, tx: &Sender<Frame>, cols: u16, rows: u16) -> Result<Response, RpcError> {
         let pty = self.get(proc_id)?;
-        pty.resize(cols, rows);
         let (info, exited) = {
             let mut st = lock(&pty.state);
+            pty.resize(&mut st, cols, rows);
             let replay = st.ring.contents();
             if !replay.is_empty() {
                 let _ = tx.send(Frame::Event(Event::ProcOutput { proc_id, stderr: false, data: replay }));
             }
-            st.subscriber = Some(Subscriber { session, tx: tx.clone() });
+            st.replace_subscriber(proc_id, Some(Subscriber { session, tx: tx.clone() }));
             if let Some((exit_code, signal)) = st.exit {
                 st.forward(Event::ProcExit { proc_id, exit_code, signal });
             }
@@ -335,6 +388,7 @@ impl PtyRegistry {
     /// Forget the PTY and hang it up: SIGHUP, then SIGKILL after a bound.
     pub fn close(&self, proc_id: u64) -> Result<Response, RpcError> {
         let pty = lock(&self.ptys).remove(&proc_id).ok_or_else(|| not_found(proc_id))?;
+        pty.closed.store(true, Ordering::Relaxed);
         if pty.running() {
             let _ = spawn::signal(&pty.pidfd, None, SIGHUP);
             if !pty.wait_exited(CLOSE_GRACE) {
@@ -348,11 +402,10 @@ impl PtyRegistry {
     /// Type `data` into the PTY, for its attached `session` only.
     pub fn input(&self, proc_id: u64, session: u64, data: &[u8], eof: bool) -> Result<Response, RpcError> {
         let pty = self.get(proc_id)?;
-        pty.check_owner(session)?;
-        let mut writer = lock(&pty.writer);
-        writer.write_all(data).map_err(|e| RpcError::from_io(&e))?;
+        drop(pty.owned_state(session)?);
+        pty.write_input(data)?;
         if eof {
-            writer.write_all(&[0x04]).map_err(|e| RpcError::from_io(&e))?;
+            pty.write_input(&[0x04])?;
         }
         Ok(Response::Ok)
     }
@@ -360,15 +413,15 @@ impl PtyRegistry {
     /// Resize the PTY, for its attached `session` only.
     pub fn resize(&self, proc_id: u64, session: u64, cols: u16, rows: u16) -> Result<Response, RpcError> {
         let pty = self.get(proc_id)?;
-        pty.check_owner(session)?;
-        pty.resize(cols, rows);
+        let mut st = pty.owned_state(session)?;
+        pty.resize(&mut st, cols, rows);
         Ok(Response::Ok)
     }
 
     /// Signal the PTY's child, for its attached `session` only.
     pub fn signal(&self, proc_id: u64, session: u64, sig: i32) -> Result<Response, RpcError> {
         let pty = self.get(proc_id)?;
-        pty.check_owner(session)?;
+        let _owner = pty.owned_state(session)?;
         let _ = spawn::signal(&pty.pidfd, None, sig);
         Ok(Response::Ok)
     }
