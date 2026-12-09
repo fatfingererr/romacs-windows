@@ -1,13 +1,12 @@
 //! Removing text: one range, or many in one pass. A pass over many spans
-//! rebuilds only the chunks they meet, from what those chunks keep, packed
-//! into chunks of at most `CHUNK_BYTES`, and shares every other chunk: one
-//! walk over the spans' cover, where a range at a time splits and merges
-//! the tree twice for each.
+//! cuts only the chunks they meet into views of what each keeps, as a
+//! range at a time leaves them, and shares every other chunk: one walk
+//! over the spans' cover, where a range at a time splits and merges the
+//! tree twice for each.
 use super::{Piece, Text};
-use crate::chunk::{CHUNK_BYTES, Chunk, Encoding};
+use crate::chunk::Chunk;
 use crate::tree::Tree;
 use std::ops::Range;
-use std::sync::Arc;
 
 impl Text {
     /// Remove RANGE (on checked character boundaries), returning it when KEEP.
@@ -25,19 +24,31 @@ impl Text {
         let (Some(first), Some(last)) = (spans.first(), spans.last()) else { return };
         let mut cover = self.tree.split_off(first.start);
         let rest = cover.split_off(last.end - first.start);
-        let mut packer = Packer::default();
-        let mut gaps = Gaps { spans, next: 0 };
-        let mut at = first.start;
+        let (mut gaps, mut kept, mut at) = (Gaps { spans, next: 0 }, Vec::new(), first.start);
         for chunk in cover.items() {
             let end = at + chunk.gnu_len();
             match gaps.kept(at..end) {
-                None => packer.share(chunk),
-                Some(kept) => kept.into_iter().for_each(|range| packer.take(chunk, range.start - at..range.end - at)),
+                None => kept.push(chunk.clone()),
+                Some(ranges) => views(chunk, ranges.iter().map(|range| range.start - at..range.end - at), &mut kept),
             }
             at = end;
         }
-        self.tree.append(Tree::from_items(packer.finish()));
+        self.tree.append(Tree::from_items(kept));
         self.tree.append(rest);
+    }
+}
+
+/// Views of CHUNK for LOCAL, ascending ranges of it, onto OUT: cut from
+/// the left, so each cut counts no more than what it passes.
+fn views(chunk: &Chunk, local: impl Iterator<Item = Range<usize>>, out: &mut Vec<Chunk>) {
+    let (mut rest, mut from) = (chunk.clone(), 0);
+    for range in local {
+        let len = rest.gnu_len();
+        out.push(rest.slice_chunk(range.start - from..range.end - from));
+        if range.end - from < len {
+            rest = rest.slice_chunk(range.end - from..len);
+        }
+        from = range.end;
     }
 }
 
@@ -66,53 +77,5 @@ impl Gaps<'_> {
         }
         if from < chunk.end { kept.push(from..chunk.end); }
         Some(kept)
-    }
-}
-
-/// Chunks made from kept bytes, packed while their encodings agree.
-#[derive(Default)]
-struct Packer {
-    bytes: Vec<u8>,
-    enc: Option<Encoding>,
-    out: Vec<Chunk>,
-}
-
-impl Packer {
-    /// A chunk no span met, as it is.
-    fn share(&mut self, chunk: &Chunk) {
-        self.flush();
-        self.out.push(chunk.clone());
-    }
-
-    /// LOCAL, a character-boundary range of CHUNK, kept.
-    fn take(&mut self, chunk: &Chunk, local: Range<usize>) {
-        let (lo, hi) = chunk.raw_range_of_gnu(local);
-        let raw = &chunk.raw_slice()[lo..hi];
-        if raw.is_empty() { return; }
-        let joined = match (self.enc, chunk.enc) {
-            (Some(Encoding::Internal { utf8: a }), Encoding::Internal { utf8: b }) => Some(Encoding::Internal { utf8: a && b }),
-            (Some(held), enc) if held == enc => Some(enc),
-            _ => None,
-        };
-        let joined = joined.filter(|_| self.bytes.len() + raw.len() <= CHUNK_BYTES);
-        if joined.is_none() { self.flush(); }
-        self.enc = Some(joined.unwrap_or(chunk.enc));
-        self.bytes.extend_from_slice(raw);
-    }
-
-    /// The bytes taken so far as a chunk.
-    fn flush(&mut self) {
-        let Some(enc) = self.enc.take() else { return };
-        let bytes = Arc::new(std::mem::take(&mut self.bytes));
-        let len = bytes.len();
-        self.out.push(match enc {
-            Encoding::Internal { utf8 } => Chunk::new_internal(bytes, 0, len, utf8),
-            Encoding::Raw { multibyte } => Chunk::new_raw(bytes, 0, len, multibyte),
-        });
-    }
-
-    fn finish(mut self) -> Vec<Chunk> {
-        self.flush();
-        self.out
     }
 }
