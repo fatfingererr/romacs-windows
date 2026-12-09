@@ -180,13 +180,7 @@ fn rasters(
     let mut chars = cluster.chars();
     match (chars.next(), chars.next()) {
         (Some(ch), None) => {
-            let key = GlyphKey {
-                charcode: ch as u32,
-                face_id: font.face.id,
-                font_size_bits: size_bits,
-                x_bin: SubpixelBin::Zero,
-                y_bin: SubpixelBin::Zero,
-            };
+            let key = GlyphKey::new(ch as u32, font.face.id, size_bits, SubpixelBin::Zero, SubpixelBin::Zero);
             cx.atlas
                 .get_or_create_atlas(
                     cx.device,

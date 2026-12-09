@@ -587,13 +587,7 @@ impl WgpuRenderer {
                         .unwrap_or_default()
                 } else {
                     stats.text_glyphs += 1;
-                    let key = GlyphKey {
-                        charcode: *ch as u32,
-                        face_id,
-                        font_size_bits: font_size.to_bits(),
-                        x_bin,
-                        y_bin,
-                    };
+                    let key = GlyphKey::for_cell(*ch, face_id, font_size.to_bits(), (x_bin, y_bin), (*width, *height, *baseline - *y, sf));
                     seen_single_keys.insert(key.clone());
                     glyph_atlas
                         .get_or_create_atlas(

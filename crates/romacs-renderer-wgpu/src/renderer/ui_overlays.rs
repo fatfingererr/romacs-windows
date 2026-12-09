@@ -410,13 +410,7 @@ impl WgpuRenderer {
         let title_y = (tb_h - font_size) / 2.0;
 
         for (ci, ch) in title.chars().enumerate() {
-            let key = GlyphKey {
-                charcode: ch as u32,
-                face_id: FaceId::new(0),
-                font_size_bits,
-                x_bin: SubpixelBin::Zero,
-                y_bin: SubpixelBin::Zero,
-            };
+            let key = GlyphKey::new(ch as u32, FaceId::new(0), font_size_bits, SubpixelBin::Zero, SubpixelBin::Zero);
             if let Some(handle) = glyph_atlas.get_or_create_atlas(
                 &self.device,
                 &self.queue,
@@ -453,13 +447,7 @@ impl WgpuRenderer {
 
         // Minimize: ─ (U+2500)
         let min_icon_x = min_x + (btn_w - char_width) / 2.0;
-        let min_key = GlyphKey {
-            charcode: 0x2500,
-            face_id: FaceId::new(0),
-            font_size_bits,
-            x_bin: SubpixelBin::Zero,
-            y_bin: SubpixelBin::Zero,
-        };
+        let min_key = GlyphKey::new(0x2500, FaceId::new(0), font_size_bits, SubpixelBin::Zero, SubpixelBin::Zero);
         if let Some(handle) = glyph_atlas.get_or_create_atlas(
             &self.device,
             &self.queue,
@@ -472,13 +460,7 @@ impl WgpuRenderer {
 
         // Maximize: □ (U+25A1)
         let max_icon_x = max_x + (btn_w - char_width) / 2.0;
-        let max_key = GlyphKey {
-            charcode: 0x25A1,
-            face_id: FaceId::new(0),
-            font_size_bits,
-            x_bin: SubpixelBin::Zero,
-            y_bin: SubpixelBin::Zero,
-        };
+        let max_key = GlyphKey::new(0x25A1, FaceId::new(0), font_size_bits, SubpixelBin::Zero, SubpixelBin::Zero);
         if let Some(handle) = glyph_atlas.get_or_create_atlas(
             &self.device,
             &self.queue,
@@ -491,13 +473,7 @@ impl WgpuRenderer {
 
         // Close: × (U+00D7)
         let close_icon_x = close_x + (btn_w - char_width) / 2.0;
-        let close_key = GlyphKey {
-            charcode: 0x00D7,
-            face_id: FaceId::new(0),
-            font_size_bits,
-            x_bin: SubpixelBin::Zero,
-            y_bin: SubpixelBin::Zero,
-        };
+        let close_key = GlyphKey::new(0x00D7, FaceId::new(0), font_size_bits, SubpixelBin::Zero, SubpixelBin::Zero);
         if let Some(handle) = glyph_atlas.get_or_create_atlas(
             &self.device,
             &self.queue,
@@ -738,13 +714,7 @@ impl WgpuRenderer {
         for (li, line) in lines.iter().enumerate() {
             let y = badge_y + padding + li as f32 * (line_height + line_spacing);
             for (ci, ch) in line.chars().enumerate() {
-                let key = GlyphKey {
-                    charcode: ch as u32,
-                    face_id: FaceId::new(0),
-                    font_size_bits: 0.0_f32.to_bits(),
-                    x_bin: SubpixelBin::Zero,
-                    y_bin: SubpixelBin::Zero,
-                };
+                let key = GlyphKey::new(ch as u32, FaceId::new(0), 0.0_f32.to_bits(), SubpixelBin::Zero, SubpixelBin::Zero);
                 if let Some(handle) = glyph_atlas.get_or_create_atlas(
                     &self.device,
                     &self.queue,

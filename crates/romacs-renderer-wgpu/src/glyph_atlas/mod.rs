@@ -56,6 +56,8 @@ pub(crate) struct GlyphKey {
     pub x_bin: SubpixelBin,
     /// Subpixel Y bin (fractional physical-pixel offset baked into rasterization)
     pub y_bin: SubpixelBin,
+    /// Discrete physical cell box for procedural geometric sprites (`None` for ordinary text).
+    pub cell_box: Option<geometric::GeometricCellBox>,
 }
 
 /// The atlas cache identity of a single glyph: exactly the inputs the rasterized
@@ -82,6 +84,7 @@ pub(crate) struct GlyphIdentity {
     pub font_identity: u64,
     pub x_bin: SubpixelBin,
     pub y_bin: SubpixelBin,
+    pub cell_box: Option<geometric::GeometricCellBox>,
 }
 
 impl GlyphKey {
@@ -99,6 +102,7 @@ impl GlyphKey {
             font_size_bits,
             x_bin,
             y_bin,
+            cell_box,
         } = self;
         GlyphIdentity {
             charcode: *charcode,
@@ -106,6 +110,7 @@ impl GlyphKey {
             font_identity,
             x_bin: *x_bin,
             y_bin: *y_bin,
+            cell_box: *cell_box,
         }
     }
 }
@@ -1252,8 +1257,9 @@ impl WgpuGlyphAtlas {
         x_bin: SubpixelBin,
         y_bin: SubpixelBin,
         enable_subpixel: bool,
+        cell_box: Option<geometric::GeometricCellBox>,
     ) -> Option<RasterizeResult> {
-        if let Some(glyph) = self.try_rasterize_geometric_char(c, face) {
+        if let Some(glyph) = self.try_rasterize_geometric_char(c, face, cell_box) {
             return Some(glyph);
         }
         match self.try_rasterize_bitmap_char(c, face) {
@@ -2765,7 +2771,7 @@ impl WgpuGlyphAtlas {
         let result = match whitespace_result {
             Some(result) => result,
             None => self
-                .rasterize_glyph(c, face, key.x_bin, key.y_bin, enable_subpixel)
+                .rasterize_glyph(c, face, key.x_bin, key.y_bin, enable_subpixel, key.cell_box)
                 .ok_or(GlyphAtlasError::RasterizeFailed)?,
         };
 

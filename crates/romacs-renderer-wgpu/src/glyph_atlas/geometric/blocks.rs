@@ -25,8 +25,10 @@ const QUADRANTS: [u8; 10] = [
 pub(super) fn draw(cp: u32, canvas: &mut Canvas) {
     let w = canvas.width();
     let h = canvas.height();
+    let mid_x = half_x(w);
+    let mid_y = half_y(h);
     match cp {
-        0x2580 => canvas.fill_rect(0, 0, w, h.saturating_sub(eighth(h, 4)).max(1), 255),
+        0x2580 => canvas.fill_rect(0, 0, w, mid_y.max(1), 255),
         0x2581..=0x2588 => {
             let fill_h = eighth(h, cp - 0x2580);
             canvas.fill_rect(0, h.saturating_sub(fill_h), w, h, 255);
@@ -36,7 +38,7 @@ pub(super) fn draw(cp: u32, canvas: &mut Canvas) {
             canvas.fill_rect(0, 0, fill_w, h, 255);
         }
         0x2590 => {
-            let start = if w <= 1 { 0 } else { eighth(w, 4) };
+            let start = if w <= 1 { 0 } else { mid_x };
             canvas.fill_rect(start, 0, w, h, 255);
         }
         0x2591 => canvas.fill_rect(0, 0, w, h, 64),
@@ -48,11 +50,23 @@ pub(super) fn draw(cp: u32, canvas: &mut Canvas) {
             if let Ok(index) = usize::try_from(cp - 0x2596)
                 && let Some(&mask) = QUADRANTS.get(index)
             {
-                draw_quadrants(canvas, mask);
+                draw_quadrants(canvas, mask, mid_x, mid_y);
             }
         }
         _ => {}
     }
+}
+
+/// Shared horizontal half-cell split used by `▌`/`▐` and all quadrants so
+/// stacked half blocks and quadrants align with zero 1px notch on odd widths.
+const fn half_x(width: u32) -> u32 {
+    eighth(width, 4)
+}
+
+/// Shared vertical half-cell split used by `▀`/`▄` and all quadrants so
+/// adjacent half blocks and quadrants align with zero 1px notch on odd heights.
+const fn half_y(height: u32) -> u32 {
+    height.saturating_sub(eighth(height, 4))
 }
 
 /// Computes `round(axis_len * num / 8)` clamped to `1..=axis_len`.
@@ -70,21 +84,23 @@ const fn eighth(axis_len: u32, num: u32) -> u32 {
     }
 }
 
-fn draw_quadrants(canvas: &mut Canvas, mask: u8) {
+fn draw_quadrants(canvas: &mut Canvas, mask: u8, mid_x: u32, mid_y: u32) {
     let w = canvas.width();
     let h = canvas.height();
-    let mid_x = w / 2;
-    let mid_y = h / 2;
+    let left_end = mid_x.max(1);
+    let right_start = if w <= 1 { 0 } else { mid_x };
+    let top_end = mid_y.max(1);
+    let bot_start = if h <= 1 { 0 } else { mid_y };
     if mask & UL != 0 {
-        canvas.fill_rect(0, 0, mid_x.max(1), mid_y.max(1), 255);
+        canvas.fill_rect(0, 0, left_end, top_end, 255);
     }
     if mask & UR != 0 {
-        canvas.fill_rect(mid_x, 0, w, mid_y.max(1), 255);
+        canvas.fill_rect(right_start, 0, w, top_end, 255);
     }
     if mask & LL != 0 {
-        canvas.fill_rect(0, mid_y, mid_x.max(1), h, 255);
+        canvas.fill_rect(0, bot_start, left_end, h, 255);
     }
     if mask & LR != 0 {
-        canvas.fill_rect(mid_x, mid_y, w, h, 255);
+        canvas.fill_rect(right_start, bot_start, w, h, 255);
     }
 }

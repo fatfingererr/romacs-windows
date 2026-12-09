@@ -160,39 +160,21 @@ fn missing_glyph_box_uses_layout_advance_and_face_line_metrics() {
 
 #[test]
 fn default_metrics_ignore_nondefault_face_zero_font_size() {
-    let key = GlyphKey {
-        charcode: 'F' as u32,
-        face_id: FaceId::new(0),
-        font_size_bits: 27.0_f32.to_bits(),
-        x_bin: SubpixelBin::Zero,
-        y_bin: SubpixelBin::Zero,
-    };
+    let key = GlyphKey::new('F' as u32, FaceId::new(0), 27.0_f32.to_bits(), SubpixelBin::Zero, SubpixelBin::Zero);
 
     assert!(!key_uses_default_font_metrics(&key, 13.0));
 }
 
 #[test]
 fn default_metrics_accept_unspecified_default_font_size() {
-    let key = GlyphKey {
-        charcode: 'F' as u32,
-        face_id: FaceId::new(0),
-        font_size_bits: 0.0_f32.to_bits(),
-        x_bin: SubpixelBin::Zero,
-        y_bin: SubpixelBin::Zero,
-    };
+    let key = GlyphKey::new('F' as u32, FaceId::new(0), 0.0_f32.to_bits(), SubpixelBin::Zero, SubpixelBin::Zero);
 
     assert!(key_uses_default_font_metrics(&key, 13.0));
 }
 
 #[test]
 fn default_metrics_accept_explicit_default_font_size() {
-    let key = GlyphKey {
-        charcode: 'F' as u32,
-        face_id: FaceId::new(0),
-        font_size_bits: 13.05_f32.to_bits(),
-        x_bin: SubpixelBin::Zero,
-        y_bin: SubpixelBin::Zero,
-    };
+    let key = GlyphKey::new('F' as u32, FaceId::new(0), 13.05_f32.to_bits(), SubpixelBin::Zero, SubpixelBin::Zero);
 
     assert!(key_uses_default_font_metrics(&key, 13.0));
 }
@@ -499,6 +481,7 @@ fn renderer_keeps_missing_ascii_on_primary_font() {
             SubpixelBin::Zero,
             SubpixelBin::Zero,
             false,
+            None,
         )
         .expect("missing ASCII renders GNU's empty box");
     assert_eq!(result.width, 5);
@@ -1212,13 +1195,7 @@ fn color_rasters_are_not_shared_across_foregrounds() {
         face.foreground = foreground;
         face
     };
-    let key = GlyphKey {
-        charcode: '\u{1F347}' as u32,
-        face_id: FaceId::new(11),
-        font_size_bits: 16.0f32.to_bits(),
-        x_bin: SubpixelBin::Zero,
-        y_bin: SubpixelBin::Zero,
-    };
+    let key = GlyphKey::new('\u{1F347}' as u32, FaceId::new(11), 16.0_f32.to_bits(), SubpixelBin::Zero, SubpixelBin::Zero);
     let red = atlas
         .get_or_create_atlas(
             &device,
@@ -1332,12 +1309,8 @@ fn faceless_text_draws_in_the_frames_default_face() {
     let Some((device, queue, mut atlas)) = try_test_device_and_atlas() else {
         return;
     };
-    let faceless = |ch: char| GlyphKey {
-        charcode: ch as u32,
-        face_id: FaceId::new(0),
-        font_size_bits: 0.0f32.to_bits(),
-        x_bin: SubpixelBin::Zero,
-        y_bin: SubpixelBin::Zero,
+    let faceless = |ch: char| {
+        GlyphKey::new(ch as u32, FaceId::new(0), 0.0_f32.to_bits(), SubpixelBin::Zero, SubpixelBin::Zero)
     };
     let mut frame = romacs_display_protocol::FrameGlyphBuffer::default();
     atlas.set_current_frame_fonts(frame.font_bindings());
@@ -1404,64 +1377,71 @@ fn color_variation_settings_prefer_resolved_coordinates() {
     );
 }
 
-#[test]
-fn geometric_sprites_rasterize_pixel_exact_cell_bitmaps_for_monospace_faces() {
-    use romacs_display_protocol::FrameFaceMap;
-    use romacs_display_protocol::font::{
-        CharFontTable, FontAdvancePx, FontSlantKind, FontUnderline, ResolvedFontAdvance,
-        ResolvedFontTable, ShapedClusterTable,
-    };
+fn test_resolved_font(
+    id: ResolvedFontId,
+    family: &str,
+    ascent_px: f32,
+    space_advance_px: f32,
+    glyph_advance: romacs_display_protocol::font::ResolvedFontAdvance,
+) -> ResolvedFont {
+    use romacs_display_protocol::font::{FontSlantKind, FontUnderline};
 
-    let Some(mut atlas) = try_test_atlas() else {
-        return;
-    };
     let identity = ResolvedFontIdentity::from_file(
         &test_font_path(romacs_test_fonts::mplus_1_code_thin().to_path_buf()),
         0,
         None,
     );
+    ResolvedFont {
+        underline: FontUnderline::default(),
+        id,
+        replay: file_replay_for(&identity),
+        identity,
+        family: family.to_owned(),
+        full_name: None,
+        postscript_name: None,
+        weight: 400,
+        slant: FontSlantKind::Normal,
+        width: 5,
+        pixel_size: 16.0,
+        ascent_px,
+        descent_px: 5.0,
+        space_advance_px,
+        glyph_advance,
+    }
+}
+
+#[test]
+fn geometric_sprites_rasterize_pixel_exact_cell_bitmaps_for_monospace_faces() {
+    use romacs_display_protocol::FrameFaceMap;
+    use romacs_display_protocol::font::{
+        CharFontTable, FontAdvancePx, ResolvedFontAdvance, ResolvedFontTable, ShapedClusterTable,
+    };
+
+    let Some(mut atlas) = try_test_atlas() else {
+        return;
+    };
     let mono_id = ResolvedFontId(701);
     let prop_id = ResolvedFontId(702);
     let mut fonts = ResolvedFontTable::default();
     fonts.insert(
         mono_id,
-        ResolvedFont {
-            underline: FontUnderline::default(),
-            id: mono_id,
-            replay: file_replay_for(&identity),
-            identity: identity.clone(),
-            family: "M PLUS 1 Code".to_owned(),
-            full_name: None,
-            postscript_name: None,
-            weight: 400,
-            slant: FontSlantKind::Normal,
-            width: 5,
-            pixel_size: 16.0,
-            ascent_px: 14.0,
-            descent_px: 5.0,
-            space_advance_px: 9.0,
-            glyph_advance: ResolvedFontAdvance::MonospaceCells(FontAdvancePx::new(9.0).unwrap()),
-        },
+        test_resolved_font(
+            mono_id,
+            "M PLUS 1 Code",
+            14.0,
+            9.0,
+            ResolvedFontAdvance::MonospaceCells(FontAdvancePx::new(9.0).unwrap()),
+        ),
     );
     fonts.insert(
         prop_id,
-        ResolvedFont {
-            underline: FontUnderline::default(),
-            id: prop_id,
-            replay: file_replay_for(&identity),
-            identity,
-            family: "Proportional Fixture".to_owned(),
-            full_name: None,
-            postscript_name: None,
-            weight: 400,
-            slant: FontSlantKind::Normal,
-            width: 5,
-            pixel_size: 16.0,
-            ascent_px: 14.0,
-            descent_px: 5.0,
-            space_advance_px: 9.0,
-            glyph_advance: ResolvedFontAdvance::PerGlyph,
-        },
+        test_resolved_font(
+            prop_id,
+            "Proportional Fixture",
+            14.0,
+            9.0,
+            ResolvedFontAdvance::PerGlyph,
+        ),
     );
     atlas.install_frame_fonts(
         &FrameFaceMap::default(),
@@ -1478,7 +1458,7 @@ fn geometric_sprites_rasterize_pixel_exact_cell_bitmaps_for_monospace_faces() {
 
     for ch in ['─', '╭', '█', '⣿', '\u{E0B0}'] {
         let res = atlas
-            .try_rasterize_geometric_char(ch, Some(&mono_face))
+            .try_rasterize_geometric_char(ch, Some(&mono_face), None)
             .unwrap_or_else(|| panic!("expected procedural sprite for U+{:04X}", ch as u32));
         assert_eq!((res.width, res.height), (9, 19));
         assert_eq!(res.bearing_x.to_bits(), 0.0_f32.to_bits());
@@ -1491,7 +1471,7 @@ fn geometric_sprites_rasterize_pixel_exact_cell_bitmaps_for_monospace_faces() {
     // HiDPI 2x scale doubles physical dimensions and bearings cleanly.
     atlas.set_scale_factor(2.0);
     let hi = atlas
-        .try_rasterize_geometric_char('┌', Some(&mono_face))
+        .try_rasterize_geometric_char('┌', Some(&mono_face), None)
         .expect("2x procedural box corner");
     assert_eq!((hi.width, hi.height), (18, 38));
     assert_eq!(hi.bearing_x.to_bits(), 0.0_f32.to_bits());
@@ -1501,15 +1481,105 @@ fn geometric_sprites_rasterize_pixel_exact_cell_bitmaps_for_monospace_faces() {
     // Proportional fonts (PerGlyph) and degenerate metrics fall back safely.
     let mut prop_face = mono_face.clone();
     prop_face.default_resolved_font_id = Some(prop_id);
-    assert!(atlas.try_rasterize_geometric_char('─', Some(&prop_face)).is_none());
+    assert!(atlas.try_rasterize_geometric_char('─', Some(&prop_face), None).is_none());
 
     let mut zero_metrics_face = mono_face.clone();
     zero_metrics_face.font_ascent = 0;
     zero_metrics_face.font_descent = 0;
     assert!(
         atlas
-            .try_rasterize_geometric_char('─', Some(&zero_metrics_face))
+            .try_rasterize_geometric_char('─', Some(&zero_metrics_face), None)
             .is_none()
     );
-    assert!(atlas.try_rasterize_geometric_char('A', Some(&mono_face)).is_none());
+    assert!(atlas.try_rasterize_geometric_char('A', Some(&mono_face), None).is_none());
+}
+
+#[test]
+fn geometric_sprites_use_layout_cell_box_and_distinct_cache_keys_for_fallback_rows_and_powerline() {
+    use romacs_display_protocol::FrameFaceMap;
+    use romacs_display_protocol::font::{
+        CharFontTable, FontAdvancePx, ResolvedCharGlyph, ResolvedFontAdvance, ResolvedFontTable,
+        ShapedClusterTable,
+    };
+
+    let Some((device, queue, mut atlas)) = try_test_device_and_atlas() else {
+        return;
+    };
+    let mono_id = ResolvedFontId(711);
+    let icon_id = ResolvedFontId(712);
+    let mut fonts = ResolvedFontTable::default();
+    fonts.insert(
+        mono_id,
+        test_resolved_font(
+            mono_id,
+            "Adwaita Mono Fixture",
+            14.0,
+            10.0,
+            ResolvedFontAdvance::MonospaceCells(FontAdvancePx::new(10.0).unwrap()),
+        ),
+    );
+    fonts.insert(
+        icon_id,
+        test_resolved_font(
+            icon_id,
+            "Icon Fallback Fixture",
+            16.0,
+            8.0,
+            ResolvedFontAdvance::PerGlyph,
+        ),
+    );
+    let face_id = FaceId::new(32);
+    let mut char_fonts = CharFontTable::default();
+    char_fonts.entry(face_id).or_default().insert(
+        '\u{E0B2}',
+        ResolvedCharGlyph {
+            resolved_font_id: icon_id,
+            glyph_id: ResolvedGlyphId::new(42),
+            advance_px: 8.0,
+        },
+    );
+    atlas.install_frame_fonts(
+        &FrameFaceMap::default(),
+        &fonts,
+        &char_fonts,
+        &ShapedClusterTable::default(),
+    );
+
+    let mut face = Face::new(face_id);
+    face.font_size = 16.0;
+    face.font_ascent = 14;
+    face.font_descent = 5;
+    face.default_resolved_font_id = Some(mono_id);
+
+    // S1: Row A uses face height (19px, ascent 14); Row B uses taller fallback row (21px, ascent 16).
+    let key_row_19 = GlyphKey::for_cell('│', face_id, 16.0_f32.to_bits(), (SubpixelBin::Zero, SubpixelBin::Zero), (10.0, 19.0, 14.0, 1.0));
+    let key_row_21 = GlyphKey::for_cell('│', face_id, 16.0_f32.to_bits(), (SubpixelBin::Zero, SubpixelBin::Zero), (10.0, 21.0, 16.0, 1.0));
+    assert_ne!(key_row_19.identity(0), key_row_21.identity(0));
+
+    let entry_19 = atlas
+        .get_or_create_atlas(&device, &queue, &key_row_19, Some(&face), SubpixelRequest::Disabled)
+        .expect("19px box vertical bar");
+    let entry_21 = atlas
+        .get_or_create_atlas(&device, &queue, &key_row_21, Some(&face), SubpixelRequest::Disabled)
+        .expect("21px fallback-row box vertical bar");
+    assert_eq!((entry_19.entry.rect().width(), entry_19.entry.rect().height()), (10, 19));
+    assert_eq!(entry_19.entry.metrics().bearing_y.to_bits(), 14.0_f32.to_bits());
+    assert_eq!((entry_21.entry.rect().width(), entry_21.entry.rect().height()), (10, 21));
+    assert_eq!(entry_21.entry.metrics().bearing_y.to_bits(), 16.0_f32.to_bits());
+    assert_eq!(atlas.len(), 2, "distinct row heights must not collide in the atlas cache");
+
+    // S2: Powerline U+E0B2 spans the allocated 10px host column width, not the 8px fallback font advance.
+    let key_powerline = GlyphKey::for_cell(
+        '\u{E0B2}',
+        face_id,
+        16.0_f32.to_bits(),
+        (SubpixelBin::Zero, SubpixelBin::Zero),
+        (10.0, 21.0, 16.0, 1.0),
+    );
+    let pl = atlas
+        .get_or_create_atlas(&device, &queue, &key_powerline, Some(&face), SubpixelRequest::Disabled)
+        .expect("procedural Powerline left triangle");
+    assert_eq!((pl.entry.rect().width(), pl.entry.rect().height()), (10, 21));
+    assert_eq!(pl.advance_width.to_bits(), 10.0_f32.to_bits());
+    assert_eq!(pl.entry.metrics().bearing_y.to_bits(), 16.0_f32.to_bits());
 }

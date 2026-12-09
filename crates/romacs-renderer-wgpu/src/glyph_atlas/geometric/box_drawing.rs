@@ -326,16 +326,60 @@ fn dash_segments(axis_len: u32, count: u32) -> Vec<(u32, u32)> {
     out
 }
 
+/// Fraction of each dash period filled when falling back to anti-aliased
+/// subpixel dashes on narrow cells (`axis_len < count * 2`).
+const SUBPIXEL_DASH_DUTY: f32 = 0.55;
+
 fn draw_dash_horizontal(canvas: &mut Canvas, hy: Span, count: u32) {
-    for (x0, x1) in dash_segments(canvas.width(), count) {
-        canvas.fill_rect(x0, hy.start, x1, hy.end, 255);
+    let w = canvas.width();
+    if w >= count.saturating_mul(2) {
+        for (x0, x1) in dash_segments(w, count) {
+            canvas.fill_rect(x0, hy.start, x1, hy.end, 255);
+        }
+        return;
+    }
+    for x in 0..w {
+        let alpha = fractional_dash_alpha(x, w, count);
+        if alpha > 0 {
+            canvas.fill_rect(x, hy.start, x + 1, hy.end, alpha);
+        }
     }
 }
 
 fn draw_dash_vertical(canvas: &mut Canvas, vx: Span, count: u32) {
-    for (y0, y1) in dash_segments(canvas.height(), count) {
-        canvas.fill_rect(vx.start, y0, vx.end, y1, 255);
+    let h = canvas.height();
+    if h >= count.saturating_mul(2) {
+        for (y0, y1) in dash_segments(h, count) {
+            canvas.fill_rect(vx.start, y0, vx.end, y1, 255);
+        }
+        return;
     }
+    for y in 0..h {
+        let alpha = fractional_dash_alpha(y, h, count);
+        if alpha > 0 {
+            canvas.fill_rect(vx.start, y, vx.end, y + 1, alpha);
+        }
+    }
+}
+
+/// Exact pixel-interval overlap of `[pos, pos + 1)` against `count` evenly
+/// spaced dash pulses across `0..axis_len`. Keeps 2/3/4-dash glyphs visibly
+/// distinct from solid lines even at narrow 1x cell widths (e.g., 6-7px).
+fn fractional_dash_alpha(pos: u32, axis_len: u32, count: u32) -> u8 {
+    if axis_len == 0 || count == 0 {
+        return 0;
+    }
+    let period = u32_to_f32(axis_len) / u32_to_f32(count);
+    let dash_len = period * SUBPIXEL_DASH_DUTY;
+    let p0 = u32_to_f32(pos);
+    let p1 = p0 + 1.0;
+    let mut covered = 0.0_f32;
+    for i in 0..count {
+        let d0 = u32_to_f32(i) * period;
+        let d1 = d0 + dash_len;
+        covered += (p1.min(d1) - p0.max(d0)).max(0.0);
+    }
+    coverage_to_u8(covered)
 }
 
 /// Draws one of `╭╮╯╰` via a C1-continuous quarter-circle + tangent-ray SDF.

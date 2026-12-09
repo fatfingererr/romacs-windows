@@ -337,13 +337,7 @@ impl TextTessellator<'_, '_> {
                         )
                         .unwrap_or_default()
                 } else {
-                    let key = GlyphKey {
-                        charcode: *char as u32,
-                        face_id,
-                        font_size_bits: font_size.to_bits(),
-                        x_bin,
-                        y_bin,
-                    };
+                    let key = GlyphKey::for_cell(*char, face_id, font_size.to_bits(), (x_bin, y_bin), (*width, *height, *baseline - *y, sf));
                     self.seen_single_keys.insert(key.clone());
                     if trace_face_debug_enabled() && !want_overlay && !color_is_grayscale(*fg) {
                         tracing::info!(

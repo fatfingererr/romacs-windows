@@ -328,3 +328,57 @@ fn powerline_separators_reach_all_cell_edges_and_mirror_symmetrically() {
         }
     }
 }
+
+#[test]
+fn narrow_quadruple_dashes_stay_distinct_from_solid_lines_at_seven_px_width() {
+    let solid = rasterize_geometric_sprite('─', 7, 14).unwrap();
+    let quad_dash = rasterize_geometric_sprite('┈', 7, 14).unwrap();
+    let triple_dash = rasterize_geometric_sprite('┄', 5, 14).unwrap();
+    let solid_five = rasterize_geometric_sprite('─', 5, 14).unwrap();
+
+    assert_ne!(quad_dash.pixels, solid.pixels, "┈ must not collapse to solid ─ at 7px width");
+    assert!(
+        total_coverage(&quad_dash) > 0 && total_coverage(&quad_dash) < total_coverage(&solid),
+        "┈ at 7px must have partial coverage between 0 and solid ─"
+    );
+    let mid_row = col_lit_rows(&solid, 0)[0];
+    let row_alphas: Vec<u8> = (0..7).map(|x| pixel(&quad_dash, x, mid_row)).collect();
+    let min_alpha = row_alphas.iter().copied().min().unwrap();
+    let max_alpha = row_alphas.iter().copied().max().unwrap();
+    assert!(
+        min_alpha < max_alpha,
+        "┈ at 7px must preserve visible dash modulation across pixels: {row_alphas:?}"
+    );
+
+    assert_ne!(triple_dash.pixels, solid_five.pixels, "┄ must not collapse to solid ─ at 5px width");
+    assert!(total_coverage(&triple_dash) > 0 && total_coverage(&triple_dash) < total_coverage(&solid_five));
+}
+
+#[test]
+fn half_blocks_and_quadrants_share_exact_midpoint_on_odd_cells() {
+    for &(w, h) in &[(9_u32, 19_u32), (7, 15), (11, 23)] {
+        let left_half = rasterize_geometric_sprite('▌', w, h).unwrap();
+        let right_half = rasterize_geometric_sprite('▐', w, h).unwrap();
+        let upper_half = rasterize_geometric_sprite('▀', w, h).unwrap();
+        let lower_half = rasterize_geometric_sprite('▄', w, h).unwrap();
+        let upper_left = rasterize_geometric_sprite('▘', w, h).unwrap();
+        let upper_right = rasterize_geometric_sprite('▝', w, h).unwrap();
+        let lower_left = rasterize_geometric_sprite('▖', w, h).unwrap();
+        let lower_right = rasterize_geometric_sprite('▗', w, h).unwrap();
+        let l_shape = rasterize_geometric_sprite('▙', w, h).unwrap();
+
+        // Stacking ▌ over ▙ must align at the exact same horizontal midpoint (no 1px notch)
+        assert_eq!(
+            row_lit_cols(&left_half, 0),
+            row_lit_cols(&l_shape, 0),
+            "▌ and ▙ upper row must share exact horizontal midpoint at {w}x{h}"
+        );
+        // Quadrants compose cleanly into all four half-blocks with zero seam or overlap
+        for i in 0..left_half.pixels.len() {
+            assert_eq!(u16::from(upper_left.pixels[i]) + u16::from(lower_left.pixels[i]), u16::from(left_half.pixels[i]));
+            assert_eq!(u16::from(upper_right.pixels[i]) + u16::from(lower_right.pixels[i]), u16::from(right_half.pixels[i]));
+            assert_eq!(u16::from(upper_left.pixels[i]) + u16::from(upper_right.pixels[i]), u16::from(upper_half.pixels[i]));
+            assert_eq!(u16::from(lower_left.pixels[i]) + u16::from(lower_right.pixels[i]), u16::from(lower_half.pixels[i]));
+        }
+    }
+}

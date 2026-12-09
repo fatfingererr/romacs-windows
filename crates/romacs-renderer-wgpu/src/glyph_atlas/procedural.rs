@@ -1,8 +1,52 @@
 //! Procedural cell-sprite bridges for [`WgpuGlyphAtlas`].
 
-use super::{GlyphPixelKind, RasterizeResult, WgpuGlyphAtlas, geometric};
+use super::geometric::{self, GeometricCellBox};
+use super::{GlyphKey, GlyphPixelKind, RasterizeResult, WgpuGlyphAtlas};
+use cosmic_text::SubpixelBin;
 use romacs_display_protocol::face::Face;
 use romacs_display_protocol::font::GlyphSampling;
+use romacs_display_protocol::types::FaceId;
+
+impl GlyphKey {
+    /// Construct a single-glyph render request without layout cell geometry.
+    pub(crate) fn new(
+        charcode: u32,
+        face_id: FaceId,
+        font_size_bits: u32,
+        x_bin: SubpixelBin,
+        y_bin: SubpixelBin,
+    ) -> Self {
+        Self {
+            charcode,
+            face_id,
+            font_size_bits,
+            x_bin,
+            y_bin,
+            cell_box: None,
+        }
+    }
+
+    /// Construct a single-glyph render request carrying layout cell geometry
+    /// when `c` is a procedural geometric character.
+    pub(crate) fn for_cell(
+        c: char,
+        face_id: FaceId,
+        font_size_bits: u32,
+        bins: (SubpixelBin, SubpixelBin),
+        logical_cell: (f32, f32, f32, f32),
+    ) -> Self {
+        let (x_bin, y_bin) = bins;
+        let (width, height, ascent, scale_factor) = logical_cell;
+        Self {
+            charcode: c as u32,
+            face_id,
+            font_size_bits,
+            x_bin,
+            y_bin,
+            cell_box: GeometricCellBox::for_char(c, width, height, ascent, scale_factor),
+        }
+    }
+}
 
 /// Rasterize GNU's `font_not_found_p` representation: a one-pixel empty
 /// rectangle occupying the missing glyph's full advance and line height.
@@ -50,18 +94,21 @@ pub(super) fn rasterize_missing_glyph_box(
 }
 
 impl WgpuGlyphAtlas {
-    /// Rasterize an isolated geometric character procedurally when the face
-    /// provides valid fixed-cell/monospace metrics; returns `None` otherwise
-    /// so proportional/icon fonts and degenerate metrics fall back safely.
-    pub(super) fn try_rasterize_geometric_char(
+    /// Resolve the physical cell box for a procedural geometric character:
+    /// prefers layout's exact cell box (which reflects fallback row height and
+    /// allocated host column width) and falls back to primary monospace face
+    /// metrics when no cell box was supplied. Returns `None` for proportional
+    /// (`PerGlyph`) fonts or degenerate metrics.
+    fn resolve_geometric_cell_box(
         &self,
-        c: char,
-        face: Option<&Face>,
-    ) -> Option<RasterizeResult> {
-        if !geometric::is_geometric_char(c) {
-            return None;
+        face: &Face,
+        cell_box: Option<GeometricCellBox>,
+    ) -> Option<GeometricCellBox> {
+        let primary = self.face_resolved_font(face)?;
+        let cell_advance = primary.glyph_advance.cell_advance_px()?;
+        if let Some(layout_box) = cell_box {
+            return Some(layout_box);
         }
-        let face = face?;
         let scale = self.scale_factor;
         if !scale.is_finite() || scale <= 0.0 || face.font_ascent <= 0 {
             return None;
@@ -69,28 +116,47 @@ impl WgpuGlyphAtlas {
         let logical_height = face.font_ascent.checked_add(face.font_descent)?;
         let logical_height_u32 = u32::try_from(logical_height).ok()?;
         let logical_ascent_u32 = u32::try_from(face.font_ascent).ok()?;
-        let primary = self.face_resolved_font(face)?;
-        let cell_advance = primary.glyph_advance.cell_advance_px()?;
-        let logical_width = self
-            .resolved_glyph_for_char(c, face)
-            .map(|glyph| glyph.advance_px)
-            .filter(|&adv| adv.is_finite() && adv >= 1.0)
-            .unwrap_or(cell_advance);
+        let width = geometric::f32_to_u32_clamped((cell_advance * scale).round());
+        let height = geometric::f32_to_u32_clamped(
+            (geometric::u32_to_f32(logical_height_u32) * scale).round(),
+        );
+        if width == 0 || height == 0 {
+            return None;
+        }
+        let ascent = geometric::f32_to_i32_clamped(
+            (geometric::u32_to_f32(logical_ascent_u32) * scale).round(),
+        );
+        Some(GeometricCellBox {
+            width,
+            height,
+            ascent,
+        })
+    }
 
-        let width = geometric::f32_to_u32_clamped((logical_width * scale).round());
-        let height =
-            geometric::f32_to_u32_clamped((geometric::u32_to_f32(logical_height_u32) * scale).round());
-        let bitmap = geometric::rasterize_geometric_sprite(c, width, height)?;
-        let bearing_y = (geometric::u32_to_f32(logical_ascent_u32) * scale).round();
-
+    /// Rasterize an isolated geometric character procedurally when the face
+    /// provides valid fixed-cell/monospace metrics; returns `None` otherwise
+    /// so proportional/icon fonts and degenerate metrics fall back safely.
+    pub(super) fn try_rasterize_geometric_char(
+        &self,
+        c: char,
+        face: Option<&Face>,
+        cell_box: Option<GeometricCellBox>,
+    ) -> Option<RasterizeResult> {
+        if !geometric::is_geometric_char(c) {
+            return None;
+        }
+        let face = face?;
+        let resolved_box = self.resolve_geometric_cell_box(face, cell_box)?;
+        let bitmap =
+            geometric::rasterize_geometric_sprite(c, resolved_box.width, resolved_box.height)?;
         Some(RasterizeResult {
             width: bitmap.width,
             height: bitmap.height,
             pixel_data: bitmap.pixels,
             bearing_x: 0.0,
-            bearing_y,
+            bearing_y: geometric::i32_to_f32(resolved_box.ascent),
             pixel_kind: GlyphPixelKind::AlphaMask,
-            advance_width: logical_width * scale,
+            advance_width: geometric::u32_to_f32(resolved_box.width),
             sampling: GlyphSampling::Linear,
         })
     }

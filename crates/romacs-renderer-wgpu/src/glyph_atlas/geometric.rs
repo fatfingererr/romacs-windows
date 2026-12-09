@@ -15,6 +15,52 @@ mod tests;
 /// Maximum pixel dimension accepted for a procedural cell sprite.
 const MAX_CELL_DIMENSION: u32 = 4096;
 
+/// Discrete physical-pixel cell box supplied by layout for a procedural
+/// geometric sprite: allocated cell width, row height, and row ascent from the
+/// cell top to the baseline.
+#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
+pub(crate) struct GeometricCellBox {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) ascent: i32,
+}
+
+impl GeometricCellBox {
+    /// Converts logical layout cell dimensions into a discrete physical-pixel
+    /// cell box when `c` is a procedural geometric character and dimensions
+    /// are valid. Returns `None` for non-geometric characters or degenerate
+    /// geometry so ordinary text keys remain unaffected.
+    #[must_use]
+    pub(crate) fn for_char(
+        c: char,
+        logical_width: f32,
+        logical_height: f32,
+        logical_ascent: f32,
+        scale_factor: f32,
+    ) -> Option<Self> {
+        if !is_geometric_char(c)
+            || !scale_factor.is_finite()
+            || scale_factor <= 0.0
+            || !logical_width.is_finite()
+            || !logical_height.is_finite()
+            || !logical_ascent.is_finite()
+        {
+            return None;
+        }
+        let width = f32_to_u32_clamped((logical_width * scale_factor).round());
+        let height = f32_to_u32_clamped((logical_height * scale_factor).round());
+        if width == 0 || height == 0 {
+            return None;
+        }
+        let ascent = f32_to_i32_clamped((logical_ascent * scale_factor).round());
+        Some(Self {
+            width,
+            height,
+            ascent,
+        })
+    }
+}
+
 /// Returns `true` when `c` is covered by the procedural geometric sprite rasterizer.
 #[must_use]
 pub(crate) const fn is_geometric_char(c: char) -> bool {
@@ -287,4 +333,26 @@ pub(super) fn f32_to_u32_clamped(value: f32) -> u32 {
     } else {
         value as u32
     }
+}
+
+/// Converts a finite pixel offset into a bounded `i32`.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "clamped to [-MAX_CELL_DIMENSION, MAX_CELL_DIMENSION]"
+)]
+pub(super) fn f32_to_i32_clamped(value: f32) -> i32 {
+    if !value.is_finite() {
+        return 0;
+    }
+    let limit = u32_to_f32(MAX_CELL_DIMENSION);
+    value.clamp(-limit, limit) as i32
+}
+
+/// Converts a bounded `i32` ascent offset into `f32`.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "cell pixel offsets are bounded by MAX_CELL_DIMENSION (4096)"
+)]
+pub(super) const fn i32_to_f32(value: i32) -> f32 {
+    value as f32
 }
