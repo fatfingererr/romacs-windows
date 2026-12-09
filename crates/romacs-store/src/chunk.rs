@@ -17,7 +17,7 @@ pub const CHUNK_BYTES: usize = 32 * 1024;
 
 /// Sub-chunk summary stride in raw bytes: every random char↔byte lookup inside
 /// a chunk scans at most `BLOCK_BYTES / 2` (256) bytes from the nearer edge.
-const BLOCK_BYTES: usize = 512;
+pub(crate) const BLOCK_BYTES: usize = 512;
 
 /// Immutable shared byte backing, always at most [`CHUNK_BYTES`] bytes.
 pub(crate) type SharedBuf = Arc<Vec<u8>>;
@@ -294,42 +294,6 @@ impl Chunk {
     /// most a block, with no block table.
     pub(crate) fn small_bytes(&self) -> Option<&[u8]> {
         (self.raw_len() <= BLOCK_BYTES && self.blocks.is_none()).then(|| self.raw_slice())
-    }
-
-    /// Whether BYTES with ENC and NON_ASCII can be appended in place without
-    /// breaking sharing, crossing `CHUNK_BYTES`, or needing a block table.
-    pub(crate) fn can_append_unique(&self, bytes: &[u8], enc: Encoding, non_ascii: bool) -> bool {
-        if self.enc != enc || self.end != self.buf.len() || self.blocks.is_some() {
-            return false;
-        }
-        let new_len = self.buf.len().saturating_add(bytes.len());
-        if new_len > CHUNK_BYTES {
-            return false;
-        }
-        let stays_unblocked =
-            (self.is_ascii() && !non_ascii) || (self.raw_len() + bytes.len() <= BLOCK_BYTES);
-        stays_unblocked && Arc::strong_count(&self.buf) == 1
-    }
-
-    /// Append BYTES in place when `can_append_unique` holds; returns true if appended.
-    pub(crate) fn append_unique(&mut self, bytes: &[u8], summary: TextSummary) -> bool {
-        let Some(buf) = Arc::get_mut(&mut self.buf) else {
-            return false;
-        };
-        let cap = buf.capacity();
-        let need = buf.len() + bytes.len();
-        if need > cap {
-            let target = (cap * 2).max(need).min(CHUNK_BYTES);
-            buf.reserve_exact(target - buf.len());
-        }
-        buf.extend_from_slice(bytes);
-        self.end = buf.len();
-        self.chars += summary.chars;
-        self.newlines += summary.newlines;
-        if matches!(self.enc, Encoding::Raw { .. }) {
-            self.high_bytes += count_raw_metrics(bytes).0;
-        }
-        true
     }
 
     pub(crate) fn raw_slice(&self) -> &[u8] {

@@ -486,6 +486,8 @@ pub struct Text {
     multibyte: bool,
 }
 
+mod within;
+
 impl Default for Text {
     fn default() -> Self {
         Self {
@@ -584,44 +586,26 @@ impl Text {
     #[must_use]
     pub fn char_of_byte_with_work(&self, b: usize) -> (usize, Work) {
         let b = b.min(self.len_bytes());
-        if b == self.len_bytes() {
-            return (self.len_chars(), Work::default());
+        if self.one_byte_chars() || b == self.len_bytes() {
+            return (b.min(self.len_chars()), Work::default());
         }
-        self.tree.seek_by_counted(|s| b < s.bytes).map_or(
-            (0, Work::default()),
-            |(c, before, steps)| {
-                let (local, scanned) = c.char_of_byte_work(b - before.bytes);
-                (
-                    before.chars + local,
-                    Work {
-                        scanned_bytes: scanned,
-                        tree_steps: steps,
-                    },
-                )
-            },
-        )
+        self.tree.seek_by_counted(|s| b < s.bytes).map_or((0, Work::default()), |(c, before, steps)| {
+            let (local, scanned) = c.char_of_byte_work(b - before.bytes);
+            (before.chars + local, Work { scanned_bytes: scanned, tree_steps: steps })
+        })
     }
 
     /// The byte where character C starts and the work performed.
     #[must_use]
     pub fn byte_of_char_with_work(&self, c: usize) -> (usize, Work) {
         let c = c.min(self.len_chars());
-        if c == self.len_chars() {
-            return (self.len_bytes(), Work::default());
+        if self.one_byte_chars() || c == self.len_chars() {
+            return (if c == self.len_chars() { self.len_bytes() } else { c }, Work::default());
         }
-        self.tree.seek_by_counted(|s| c < s.chars).map_or(
-            (0, Work::default()),
-            |(chunk, before, steps)| {
-                let (local, scanned) = chunk.byte_of_char_work(c - before.chars);
-                (
-                    before.bytes + local,
-                    Work {
-                        scanned_bytes: scanned,
-                        tree_steps: steps,
-                    },
-                )
-            },
-        )
+        self.tree.seek_by_counted(|s| c < s.chars).map_or((0, Work::default()), |(chunk, before, steps)| {
+            let (local, scanned) = chunk.byte_of_char_work(c - before.chars);
+            (before.bytes + local, Work { scanned_bytes: scanned, tree_steps: steps })
+        })
     }
 
     /// The character holding byte B (the count at the end).
@@ -862,27 +846,12 @@ impl Text {
         self.multibyte = on;
     }
 
-    /// Insert PIECE at byte AT (a character boundary) with fresh node priorities,
-    /// coalescing small sequential inserts into a unique preceding chunk in place.
-    /// A small piece goes in as a chunk of its own, which stays unique for
-    /// the next to append to.
+    /// Insert PIECE at byte AT (a character boundary) with fresh node priorities:
+    /// into the chunk ending at or holding AT when it fits there (`within`),
+    /// else as chunks of its own, split in between.
     pub(crate) fn insert(&mut self, at: usize, piece: &Piece) {
-        if piece.is_empty() {
+        if piece.is_empty() || (!piece.needs_lower(self.multibyte) && self.insert_within(at, piece)) {
             return;
-        }
-        let small = if piece.needs_lower(self.multibyte) { None } else { piece.small() };
-        if at > 0 && let Some((bytes, enc)) = small {
-            let can_append = self.tree.seek(at - 1).is_some_and(|(chunk, start)| {
-                start + chunk.gnu_len() == at
-                    && chunk.can_append_unique(bytes, enc, piece.summary.non_ascii)
-            });
-            if can_append
-                && self
-                    .tree
-                    .try_update_unique(at - 1, |c| c.append_unique(bytes, piece.summary))
-            {
-                return;
-            }
         }
         let mid = if piece.needs_lower(self.multibyte) {
             piece.lower(self.multibyte).to_tree()

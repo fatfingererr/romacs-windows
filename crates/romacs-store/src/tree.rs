@@ -179,45 +179,44 @@ fn next_prio() -> u32 {
     x ^ (x >> 15)
 }
 
-fn split<T: Item>(link: Link<T>, at: usize) -> (Link<T>, Link<T>)
-where
-    T::Summary: MonoidSummary,
-{
-    split_with_prio(link, at, next_prio())
-}
-
+/// LINK cut at AT, an item AT falls inside cut too: its second half heads the
+/// right tree with SPLIT_PRIO, merged in at the top. Hung where the cut was,
+/// under a lower priority, it broke the heap order, and edits made a spine.
 fn split_with_prio<T: Item>(link: Link<T>, at: usize, split_prio: u32) -> (Link<T>, Link<T>)
 where
     T::Summary: MonoidSummary,
 {
-    if at == 0 {
-        return (None, link);
+    let (a, b, cut) = split_apart(link, at);
+    (a, if let Some(y) = cut { merge(Some(single(y, split_prio)), b) } else { b })
+}
+
+fn split_apart<T: Item>(link: Link<T>, at: usize) -> (Link<T>, Link<T>, Option<T>)
+where
+    T::Summary: MonoidSummary,
+{
+    if at == 0 || at >= total(link.as_ref()) {
+        return if at == 0 { (None, link, None) } else { (link, None, None) };
     }
-    if at >= total(link.as_ref()) {
-        return (link, None);
-    }
-    let Some(mut node) = link else {
-        return (None, None);
-    };
+    let Some(mut node) = link else { return (None, None, None) };
     let n = Arc::make_mut(&mut node);
     let before = total(n.left.as_ref());
     let len = item_len(n);
     if at <= before {
-        let (a, b) = split_with_prio(n.left.take(), at, split_prio);
+        let (a, b, cut) = split_apart(n.left.take(), at);
         n.left = b;
         n.fix();
-        (a, Some(node))
+        (a, Some(node), cut)
     } else if at >= before + len {
-        let (a, b) = split_with_prio(n.right.take(), at - before - len, split_prio);
+        let (a, b, cut) = split_apart(n.right.take(), at - before - len);
         n.right = a;
         n.fix();
-        (Some(node), b)
+        (Some(node), b, cut)
     } else {
         let (x, y) = n.item.split(at - before);
         let right = n.right.take();
         n.item = x;
         n.fix();
-        (Some(node), merge(Some(single(y, split_prio)), right))
+        (Some(node), right, Some(y))
     }
 }
 
@@ -636,7 +635,7 @@ where
 
     /// The tree cut at AT: this keeps what is before AT, the result the rest.
     pub(crate) fn split_off(&mut self, at: usize) -> Self {
-        let (a, b) = split(self.root.take(), at);
+        let (a, b) = split_with_prio(self.root.take(), at, next_prio());
         self.root = a;
         Self { root: b }
     }
