@@ -30,15 +30,38 @@ pub fn default_socket_path() -> PathBuf {
     }
 }
 
+/// Create `path`'s directory (0700) if absent, and make sure it is a real
+/// directory of this user: never a symlink or another user's directory
+/// planted in `/tmp`.
 fn ensure_private_parent(path: &Path) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(parent)
-            .map_err(|e| format!("create {}: {e}", parent.display()))?;
+    let Some(parent) = path.parent() else { return Ok(()) };
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(parent)
+        .map_err(|e| format!("create {}: {e}", parent.display()))?;
+    verify_private_dir(parent)
+}
+
+/// Refuse `dir` unless it is a directory (not a symlink) this user owns.
+pub fn verify_private_dir(dir: &Path) -> Result<(), String> {
+    let st = rustix::fs::lstat(dir).map_err(|e| format!("stat {}: {e}", dir.display()))?;
+    let is_dir = rustix::fs::FileType::from_raw_mode(st.st_mode) == rustix::fs::FileType::Directory;
+    if is_dir && st.st_uid == rustix::process::getuid().as_raw() {
+        Ok(())
+    } else {
+        Err(format!("{} is not a private directory of this user", dir.display()))
     }
-    Ok(())
+}
+
+/// Refuse a Unix socket whose peer runs as another user.
+pub fn verify_peer(stream: &UnixStream) -> Result<(), String> {
+    let cred = rustix::net::sockopt::socket_peercred(stream).map_err(|e| format!("peer credentials: {e}"))?;
+    if cred.uid == rustix::process::getuid() {
+        Ok(())
+    } else {
+        Err(format!("daemon socket peer runs as uid {}", cred.uid.as_raw()))
+    }
 }
 
 /// Run the persistent Unix socket daemon.
@@ -57,6 +80,9 @@ pub fn run_daemon(socket_path: &Path) -> Result<(), String> {
         .map_or(1, |d| d.as_secs());
     let ptys = Arc::new(PtyRegistry::default());
     for stream in listener.incoming().flatten() {
+        if verify_peer(&stream).is_err() {
+            continue;
+        }
         let client_epoch = epoch ^ EPOCH_COUNTER.fetch_add(1, Ordering::Relaxed);
         let Ok(writer) = stream.try_clone() else { continue };
         let ptys = Arc::clone(&ptys);
@@ -67,13 +93,18 @@ pub fn run_daemon(socket_path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Connect to the persistent Unix daemon, starting it if absent.
+/// Connect to the persistent Unix daemon, starting it if absent. Its
+/// directory must be this user's own and its peer must run as this user.
 pub fn connect_or_start(socket_path: &Path) -> Result<UnixStream, String> {
-    if let Ok(s) = UnixStream::connect(socket_path) {
-        return Ok(s);
-    }
-    spawn_background_daemon(socket_path)?;
-    wait_for_socket(socket_path, Duration::from_secs(3))
+    ensure_private_parent(socket_path)?;
+    let stream = if let Ok(s) = UnixStream::connect(socket_path) {
+        s
+    } else {
+        spawn_background_daemon(socket_path)?;
+        wait_for_socket(socket_path, Duration::from_secs(3))?
+    };
+    verify_peer(&stream)?;
+    Ok(stream)
 }
 
 /// Attach stdin/stdout to the persistent Unix daemon, starting it if absent.

@@ -16,7 +16,7 @@
 
 (ert-deftest romacs-remote-term-test-plain-session-without-bridge ()
   "Without a local bridge the command is the plain `ssh -t' session."
-  (let ((cmd (romacs-remote-term--command nil "/ssh:alice@box#2200:/srv/" "main" nil)))
+  (let ((cmd (romacs-remote-term--command nil "/ssh:alice@box#2200:/srv/" '("--name" "main") nil)))
     (should (equal (car cmd) "ssh"))
     (should (member "-t" cmd))
     (should (member "alice@box" cmd))
@@ -27,7 +27,7 @@
   "With a bridge the command runs `pty-bridge', the plain session after --."
   (let* ((dir "/ssh:box:/srv/")
          (plain (romacs-remote--term-command "zsh" dir))
-         (cmd (romacs-remote-term--command "zsh" dir "2" "/opt/romacs/romacs-remote")))
+         (cmd (romacs-remote-term--command "zsh" dir '("--name" "2") "/opt/romacs/romacs-remote")))
     (should (equal (cl-subseq cmd 0 5)
                    '("/opt/romacs/romacs-remote" "pty-bridge" "/ssh:box:/srv/" "--name" "2")))
     (should (equal (cl-subseq cmd 5 7) '("--shell" "zsh")))
@@ -35,7 +35,7 @@
 
 (ert-deftest romacs-remote-term-test-bridge-container-fallback ()
   "A container terminal falls back to an interactive container exec."
-  (let ((cmd (romacs-remote-term--command nil "/docker:web:/app/" "main" "/b/romacs-remote")))
+  (let ((cmd (romacs-remote-term--command nil "/docker:web:/app/" '("--name" "main") "/b/romacs-remote")))
     (should-not (member "--shell" cmd))
     (should (equal (cl-subseq (cdr (member "--" cmd)) 0 4) '("docker" "exec" "-it" "web")))))
 
@@ -91,7 +91,8 @@
 \"exit_code\":7,\"signal\":null,\"title\":null}]")
          (ptys (romacs-remote-term--parse-list json))
          (rows (mapcar #'romacs-remote-term--entry ptys)))
-    (should (equal (mapcar #'car rows) '("main" "2")))
+    (should (equal (mapcar (lambda (row) (plist-get (car row) :name)) rows) '("main" "2")))
+    (should (equal (plist-get (car (car rows)) :proc_id) 1099511627776))
     (let ((main (cadr (car rows))))
       (should (equal (aref main 1) "detached"))
       (should (eq (get-text-property 0 'face (aref main 1)) 'romacs-remote-term-detached))
@@ -117,6 +118,60 @@
 (ert-deftest romacs-remote-term-test-list-needs-remote-directory ()
   "Listing terminals of a local directory is a user error."
   (should-error (romacs-remote-term-list "/tmp/") :type 'user-error))
+
+(defmacro romacs-remote-term-tests--with-list (dir &rest body)
+  "Run BODY in a terminal list buffer of DIR whose fetches are captured.
+Each fetch's (ARGS . CALLBACK) is pushed onto `fetches'."
+  (declare (indent 1))
+  `(let (fetches)
+     (cl-letf (((symbol-function 'romacs-remote-term--run)
+                (lambda (_directory args callback) (push (cons args callback) fetches)))
+               ((symbol-function 'pop-to-buffer) #'ignore))
+       (let ((buffer (romacs-remote-term-list ,dir)))
+         (unwind-protect (with-current-buffer buffer ,@body)
+           (kill-buffer buffer))))))
+
+(defconst romacs-remote-term-tests--one
+  "[{\"proc_id\":1099511627776,\"name\":\"main\",\"pid\":42,\"cwd\":\"/\",\"cols\":80,\
+\"rows\":24,\"attached\":false,\"running\":true,\"exit_code\":null,\"signal\":null,\
+\"title\":null}]"
+  "A `pty-list' answer with one terminal.")
+
+(ert-deftest romacs-remote-term-test-list-buffer-per-connection ()
+  "Each remote connection, user and port included, gets its own list."
+  (romacs-remote-term-tests--with-list "/ssh:alice@box#2200:/srv/"
+    (should (equal (buffer-name) "*Remote Terminals* [/ssh:alice@box#2200:]"))
+    (should-not (get-buffer "*Remote Terminals* [/ssh:bob@box:]"))
+    (should (equal romacs-remote-term--directory "/ssh:alice@box#2200:/srv/"))))
+
+(ert-deftest romacs-remote-term-test-stale-fetch-is-dropped ()
+  "An older fetch answering after a newer one never overwrites its rows."
+  (romacs-remote-term-tests--with-list "/ssh:box:/"
+    (revert-buffer)
+    (should (= (length fetches) 2))
+    (let ((newest (cdr (nth 0 fetches))) (stale (cdr (nth 1 fetches))))
+      (funcall newest 0 romacs-remote-term-tests--one)
+      (should (= (length tabulated-list-entries) 1))
+      (funcall stale 0 "[]")
+      (should (= (length tabulated-list-entries) 1)))))
+
+(ert-deftest romacs-remote-term-test-list-rows-act-by-id ()
+  "Opening and killing a listed row address its PTY by id."
+  (romacs-remote-term-tests--with-list "/ssh:box:/"
+    (funcall (cdr (car fetches)) 0 romacs-remote-term-tests--one)
+    (goto-char (point-min))
+    (let (launched)
+      (cl-letf (((symbol-function 'romacs-remote-term--bridge) (lambda () "/b/romacs-remote"))
+                ((symbol-function 'romacs-term-run-command)
+                 (lambda (name program &rest args)
+                   (setq launched (cons name (cons program args)))
+                   (get-buffer-create " *romacs-remote-term-test*"))))
+        (unwind-protect (romacs-remote-term-list-open)
+          (kill-buffer " *romacs-remote-term-test*")))
+      (should (equal (car launched) "*romacs-term* [box]"))
+      (should (equal (cl-subseq (cdr launched) 0 5)
+                     '("/b/romacs-remote" "pty-bridge" "/ssh:box:/" "--id" "1099511627776"))))
+    (should (equal (romacs-remote-term--kill-target) '("/ssh:box:/" . "1099511627776")))))
 
 (provide 'romacs-remote-term-tests)
 ;;; romacs-remote-term-tests.el ends here

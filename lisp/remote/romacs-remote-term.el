@@ -49,10 +49,15 @@ with its link."
   :group 'romacs-remote)
 
 (defvar-local romacs-remote-term--session nil
-  "In a remote terminal buffer, its persistent PTY as (DIRECTORY . NAME).")
+  "In a remote terminal buffer, its persistent PTY as (DIRECTORY . TARGET).
+TARGET is the PTY's name, or its id as a string.")
 
 (defvar-local romacs-remote-term--directory nil
   "In a remote terminal list buffer, the remote directory it lists.")
+
+(defvar-local romacs-remote-term--generation 0
+  "In a remote terminal list buffer, the number of its latest fetch.
+A fetch's answer fills the buffer only while it is still the latest.")
 
 (defun romacs-remote--ssh-control-path ()
   "Return the shared ControlPath used by `romacs-remote' SSH transports."
@@ -93,15 +98,16 @@ It is looked for beside the running Romacs, then on `exec-path'."
       (let ((default-directory temporary-file-directory))
         (executable-find "romacs-remote")))))
 
-(defun romacs-remote-term--command (shell directory name bridge)
+(defun romacs-remote-term--command (shell directory target bridge)
   "Build (PROGRAM . ARGS) for a terminal running SHELL in remote DIRECTORY.
 With BRIDGE, the local `romacs-remote' executable, the command runs its
-`pty-bridge' on the persistent PTY called NAME, and the bridge execs the
-plain session instead when the remote cannot hold one.  Without BRIDGE,
-the command is the plain session."
+`pty-bridge' on the persistent PTY TARGET names, the arguments
+\\=(\"--name\" NAME) or (\"--id\" ID), and the bridge execs the plain
+session instead when the remote cannot hold one.  Without BRIDGE, the
+command is the plain session."
   (let ((plain (romacs-remote--term-command shell directory)))
     (if bridge
-        (append (list bridge "pty-bridge" directory "--name" name)
+        (append (list bridge "pty-bridge" directory) target
                 (and (stringp shell) (not (string-empty-p shell))
                      (list "--shell" shell))
                 (cons "--" plain))
@@ -124,16 +130,19 @@ BASE itself is \"main\"; BASE<N> is \"N\"."
 The inverse of `romacs-remote-term--pty-name'."
   (if (equal pty-name "main") base (format "%s<%s>" base pty-name)))
 
-(defun romacs-remote-term--start (name shell dir)
-  "Start a terminal buffer NAME running SHELL in remote DIR; return it."
+(defun romacs-remote-term--start (name shell dir &optional target)
+  "Start a terminal buffer NAME running SHELL in remote DIR; return it.
+TARGET, as in `romacs-remote-term--command', defaults to the PTY named
+after buffer NAME."
   (let* ((bridge (and romacs-remote-term-persistent (romacs-remote-term--bridge)))
-         (pty-name (romacs-remote-term--pty-name name (romacs-remote-term--base-name dir)))
-         (cmd (romacs-remote-term--command shell dir pty-name bridge))
+         (target (or target (list "--name" (romacs-remote-term--pty-name
+                                             name (romacs-remote-term--base-name dir)))))
+         (cmd (romacs-remote-term--command shell dir target bridge))
          (buf (let ((default-directory (expand-file-name "~")))
                 (apply #'romacs-term-run-command name (car cmd) (cdr cmd)))))
     (with-current-buffer buf
       (setq default-directory (file-name-as-directory dir))
-      (setq romacs-remote-term--session (and bridge (cons dir pty-name))))
+      (setq romacs-remote-term--session (and bridge (cons dir (cadr target)))))
     buf))
 
 ;;;###autoload
@@ -188,9 +197,9 @@ CALLBACK gets the exit status and the output text."
         (t (propertize "detached" 'face 'romacs-remote-term-detached))))
 
 (defun romacs-remote-term--entry (pty)
-  "Return the `tabulated-list-entries' row for PTY, keyed by its name."
+  "Return the `tabulated-list-entries' row for PTY, keyed by PTY itself."
   (let ((name (or (plist-get pty :name) "")))
-    (list name
+    (list pty
           (vector (propertize name 'face 'romacs-remote-term-name)
                   (romacs-remote-term--state pty)
                   (format "%sx%s" (plist-get pty :cols) (plist-get pty :rows))
@@ -220,11 +229,17 @@ CALLBACK gets the exit status and the output text."
         (tabulated-list-print t)))))
 
 (defun romacs-remote-term--revert (&rest _)
-  "Fetch the listed host's persistent terminals again."
-  (let ((buffer (current-buffer)))
-    (romacs-remote-term--run romacs-remote-term--directory '("pty-list")
-                             (lambda (status text)
-                               (romacs-remote-term--show buffer status text)))))
+  "Fetch the listed host's persistent terminals again.
+The answer of an older fetch that comes in late is dropped."
+  (let ((buffer (current-buffer))
+        (generation (setq romacs-remote-term--generation
+                          (1+ romacs-remote-term--generation))))
+    (romacs-remote-term--run
+     romacs-remote-term--directory '("pty-list")
+     (lambda (status text)
+       (when (and (buffer-live-p buffer)
+                  (= generation (buffer-local-value 'romacs-remote-term--generation buffer)))
+         (romacs-remote-term--show buffer status text))))))
 
 (defun romacs-remote-term--remote-dir (directory)
   "Return DIRECTORY expanded, or signal a `user-error' when it is local."
@@ -236,34 +251,48 @@ CALLBACK gets the exit status and the output text."
 ;;;###autoload
 (defun romacs-remote-term-list (&optional directory)
   "List the persistent terminals on the remote host of DIRECTORY.
-The list fills in when the host answers."
+Show and return the list buffer, which fills in when the host answers."
   (interactive (list default-directory))
   (let* ((dir (romacs-remote-term--remote-dir (or directory default-directory)))
-         (buffer (get-buffer-create
-                  (format "*Remote Terminals* [%s]" (nth 2 (romacs-remote-parse dir))))))
+         (buffer (get-buffer-create (format "*Remote Terminals* [%s]" (file-remote-p dir)))))
     (with-current-buffer buffer
       (romacs-remote-term-list-mode)
       (setq romacs-remote-term--directory dir)
       (romacs-remote-term--revert))
-    (pop-to-buffer buffer)))
+    (pop-to-buffer buffer)
+    buffer))
+
+(defun romacs-remote-term--row ()
+  "Return the PTY plist of the list row at point, or signal a `user-error'."
+  (or (tabulated-list-get-id) (user-error "No terminal on this line")))
+
+(defun romacs-remote-term--row-buffer-name (dir pty)
+  "Return the terminal buffer name for listed PTY of remote DIR.
+A named PTY gets its name's buffer; an unnamed one, its id."
+  (romacs-remote-term--buffer-name (romacs-remote-term--base-name dir)
+                                   (or (plist-get pty :name)
+                                       (format "#%d" (plist-get pty :proc_id)))))
 
 (defun romacs-remote-term-list-open ()
-  "Open the terminal of the row at point, reattaching to its remote shell."
+  "Open the terminal of the row at point, attaching by its PTY id.
+A running shell is reattached; an exited one shows its last output."
   (interactive nil romacs-remote-term-list-mode)
-  (let* ((pty-name (or (tabulated-list-get-id) (user-error "No terminal on this line")))
+  (let* ((pty (romacs-remote-term--row))
          (dir romacs-remote-term--directory)
-         (name (romacs-remote-term--buffer-name (romacs-remote-term--base-name dir) pty-name))
+         (name (romacs-remote-term--row-buffer-name dir pty))
          (existing (get-buffer name)))
     (if (and existing (with-current-buffer existing (romacs-term-running-p)))
         (romacs-select-buffer existing)
       (when existing (kill-buffer existing))
-      (romacs-remote-term--start name nil dir))))
+      (romacs-remote-term--start
+       name nil dir (list "--id" (number-to-string (plist-get pty :proc_id)))))))
 
 (defun romacs-remote-term--kill-target ()
-  "Return (DIRECTORY . NAME) of the persistent terminal to kill, asking if needed."
+  "Return (DIRECTORY . TARGET) of the persistent terminal to kill.
+TARGET is a PTY id or name; the minibuffer asks when nothing names one."
   (cond ((derived-mode-p 'romacs-remote-term-list-mode)
          (cons romacs-remote-term--directory
-               (or (tabulated-list-get-id) (user-error "No terminal on this line"))))
+               (number-to-string (plist-get (romacs-remote-term--row) :proc_id))))
         (romacs-remote-term--session romacs-remote-term--session)
         (t (cons (romacs-remote-term--remote-dir default-directory)
                  (read-string "Kill remote terminal (name): " nil nil "main")))))
@@ -271,8 +300,9 @@ The list fills in when the host answers."
 ;;;###autoload
 (defun romacs-remote-term-kill (directory name)
   "Hang up the persistent terminal NAME on the remote host of DIRECTORY.
-Interactively, the terminal is the list row at point, the current remote
-terminal, or one named in the minibuffer; its shell gets SIGHUP."
+NAME is the PTY's name or its id.  Interactively, the terminal is the
+list row at point, the current remote terminal, or one named in the
+minibuffer; its shell gets SIGHUP."
   (interactive
    (let ((target (romacs-remote-term--kill-target)))
      (unless (y-or-n-p (format "Hang up remote terminal %s? " (cdr target)))

@@ -6,19 +6,19 @@
 //!   - `romacs-remote attach [--socket PATH]` — attach stdin/stdout to daemon.
 //!   - `romacs-remote serve-tailscale [--bind IP] [--port PORT]` — direct
 //!     WireGuard-encrypted Tailscale TCP listener with ephemeral token auth.
-//!   - `romacs-remote pty-bridge REMOTE [--name NAME] [--shell PROGRAM]
-//!     [-- FALLBACK...]` — run in a local terminal: open or reattach the
-//!     remote daemon's persistent PTY NAME, or exec FALLBACK when the remote
-//!     cannot hold one.
+//!   - `romacs-remote pty-bridge REMOTE [--name NAME | --id ID]
+//!     [--shell PROGRAM] [-- FALLBACK...]` — run in a local terminal: open or
+//!     reattach the remote daemon's persistent PTY NAME, or attach listed PTY
+//!     ID (exited ones too), or exec FALLBACK when the remote cannot hold one.
 //!   - `romacs-remote pty-list REMOTE` — print the persistent PTYs as JSON.
-//!   - `romacs-remote pty-close REMOTE NAME` — hang up persistent PTY NAME.
+//!   - `romacs-remote pty-close REMOTE ID|NAME` — hang up a persistent PTY.
 #![forbid(unsafe_code)]
 
 use std::io;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use romacs_remote::client::pty_bridge::{self, BridgeArgs};
+use romacs_remote::client::pty_bridge::{self, BridgeArgs, PtyTarget};
 use romacs_remote::server::{self, daemon};
 
 fn main() -> ExitCode {
@@ -27,7 +27,7 @@ fn main() -> ExitCode {
         Some("pty-bridge") => return bridge(&args[1..]),
         Some("pty-list") => pty_list(&args[1..]),
         Some("pty-close") => match &args[1..] {
-            [remote, name] => pty_bridge::close(remote, name),
+            [remote, target] => pty_bridge::close(remote, target),
             _ => Err(usage()),
         },
         Some(_) | None => serve(&args),
@@ -86,9 +86,14 @@ fn bridge(args: &[String]) -> ExitCode {
     let Some(remote) = own.first().filter(|r| !r.starts_with("--")) else {
         return finish(Err(usage()));
     };
+    let target = match flag_value(own, "--id").map(|id| id.parse::<u64>()) {
+        Some(Ok(id)) => PtyTarget::Id(id),
+        Some(Err(_)) => return finish(Err(usage())),
+        None => PtyTarget::Name(flag_value(own, "--name")),
+    };
     let bridge_args = BridgeArgs {
         remote: remote.clone(),
-        name: flag_value(own, "--name"),
+        target,
         shell: flag_value(own, "--shell").unwrap_or_default(),
         fallback,
     };
@@ -110,5 +115,5 @@ fn flag_value(args: &[String], name: &str) -> Option<String> {
 }
 
 fn usage() -> String {
-    "usage: romacs-remote stdio\n       romacs-remote daemon [--socket PATH]\n       romacs-remote attach [--socket PATH]\n       romacs-remote serve-tailscale [--bind IP] [--port PORT]\n       romacs-remote pty-bridge REMOTE [--name NAME] [--shell PROGRAM] [-- FALLBACK...]\n       romacs-remote pty-list REMOTE\n       romacs-remote pty-close REMOTE NAME".into()
+    "usage: romacs-remote stdio\n       romacs-remote daemon [--socket PATH]\n       romacs-remote attach [--socket PATH]\n       romacs-remote serve-tailscale [--bind IP] [--port PORT]\n       romacs-remote pty-bridge REMOTE [--name NAME | --id ID] [--shell PROGRAM] [-- FALLBACK...]\n       romacs-remote pty-list REMOTE\n       romacs-remote pty-close REMOTE ID|NAME".into()
 }

@@ -202,6 +202,22 @@ fn newer_client_takes_over_a_silently_dropped_one() {
         }
     }
 
+    // The displaced client may no longer type into, resize or signal it.
+    let pid = info.proc_id;
+    for op in [
+        Request::ProcInput { proc_id: pid, data: b"intruder\n".to_vec(), eof: false },
+        Request::ProcResize { proc_id: pid, cols: 10, rows: 5 },
+        Request::ProcSignal { proc_id: pid, signal: 9 },
+    ] {
+        assert_eq!(a.conn.call(op).expect_err("displaced").code, ErrorCode::PermissionDenied);
+    }
+    b.call(Request::ProcInput { proc_id: pid, data: b"owner\n".to_vec(), eof: false });
+    b.wait_output("owner");
+    assert!(!String::from_utf8_lossy(&b.output).contains("intruder"));
+    let listed = find(&b.list(), pid).expect("listed");
+    assert!(listed.running);
+    assert_eq!((listed.cols, listed.rows), (100, 30));
+
     // A's late EOF must not detach B.
     a.drop_link();
     thread::sleep(Duration::from_millis(200));
@@ -227,6 +243,54 @@ fn exited_detached_pty_stays_listed_until_attached() {
     };
     assert_eq!(exit, (Some(7), None));
     assert!(find(&a.list(), info.proc_id).is_none(), "forgotten once its exit is delivered");
+}
+
+#[test]
+fn exit_follows_the_last_output() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let socket = start_daemon(tmp.path());
+    let mut a = Client::connect(&socket);
+    let script = "sleep 0.3; i=0; while [ $i -lt 3000 ]; do echo \"line $i\"; i=$((i+1)); done; exit 3";
+    let info = a.open("burst", "/bin/sh", &["-c", script]);
+    a.attach(info.proc_id);
+    let exit = a.wait_exit();
+    assert_eq!(exit, (Some(3), None));
+    assert!(String::from_utf8_lossy(&a.output).contains("line 2999"), "every byte precedes ProcExit");
+}
+
+#[test]
+fn close_frees_the_master_while_a_background_job_holds_the_slave() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let socket = start_daemon(tmp.path());
+    let gone = tmp.path().join("gone");
+    // The background job ignores SIGHUP and reads the slave until the
+    // master closes, then leaves a mark.
+    let script = format!(
+        "exec 3<&0; (trap '' HUP; while read -r l <&3; do :; done; echo x > {}) & exec sleep 1000",
+        gone.display()
+    );
+    let mut a = Client::connect(&socket);
+    let info = a.open("held", "/bin/sh", &["-c", &script]);
+    a.attach(info.proc_id);
+    thread::sleep(Duration::from_millis(200));
+    let start = Instant::now();
+    assert_eq!(a.call(Request::PtyClose { proc_id: info.proc_id }), Response::Ok);
+    assert!(start.elapsed() < Duration::from_secs(2), "SIGHUP ends the shell without the KILL grace");
+    assert_eq!(a.wait_exit(), (None, Some(1)));
+    wait_until("master closed for the background job", || gone.exists());
+}
+
+#[test]
+fn verifies_socket_directory_and_peer() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    assert!(daemon::verify_private_dir(tmp.path()).is_ok());
+    let link = tmp.path().join("link");
+    std::os::unix::fs::symlink(tmp.path(), &link).expect("symlink");
+    assert!(daemon::verify_private_dir(&link).is_err());
+    let err = daemon::connect_or_start(&link.join("remote.sock")).expect_err("symlinked dir refused");
+    assert!(err.contains("not a private directory"), "{err}");
+    let (one, _two) = UnixStream::pair().expect("pair");
+    assert!(daemon::verify_peer(&one).is_ok());
 }
 
 #[test]
@@ -362,6 +426,30 @@ fn pty_bridge_binary_reattaches_and_closes() {
     assert!(closed.success());
     assert_eq!(second.wait(), Some(129), "bridge mirrors the SIGHUP exit");
     assert!(!pid_alive(e2e.pid));
+
+    // An exited, detached PTY is reached by its id: its transcript and exit.
+    let client = Client::connect(&socket);
+    let done = client.open("done", "/bin/sh", &["-c", "echo transcript-kept; exit 5"]);
+    wait_until("exit", || find(&client.list(), done.proc_id).is_some_and(|i| !i.running));
+    drop(client);
+    let by_id = |id: u64| {
+        let mut cmd = Command::new(exe);
+        cmd.env("XDG_RUNTIME_DIR", &runtime).args(["pty-bridge", &remote, "--id", &id.to_string()]);
+        cmd
+    };
+    let mut third = Running::spawn(&mut by_id(done.proc_id));
+    third.expect("transcript-kept");
+    assert_eq!(third.wait(), Some(5));
+
+    // pty-close takes an id as well as a name.
+    let open = Client::connect(&socket).open("by-id", "/bin/cat", &[]);
+    let by_id_close = Command::new(exe)
+        .env("XDG_RUNTIME_DIR", &runtime)
+        .args(["pty-close", &remote, &open.proc_id.to_string()])
+        .status()
+        .expect("pty-close id");
+    assert!(by_id_close.success());
+    assert!(!pid_alive(open.pid));
 }
 
 #[test]

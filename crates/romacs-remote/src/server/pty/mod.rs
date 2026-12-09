@@ -1,22 +1,28 @@
 //! Daemon-owned persistent PTYs (`PtyOpen`, `PtyList`, `PtyAttach`,
 //! `PtyDetach`, `PtyClose`): they outlive the client session that opened
 //! them, keep draining their master into a bounded ring while no client is
-//! attached, and replay that ring to the next client that attaches.
-use std::collections::{HashMap, VecDeque};
+//! attached, and replay that ring to the next client that attaches. Only
+//! the attached session may type into, resize or signal one.
+mod pump;
+mod ring;
+
+use std::collections::HashMap;
 use std::fs::File;
-use std::io::{ErrorKind, Read, Write};
+use std::io::Write;
 use std::os::fd::{AsFd, OwnedFd};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{Receiver, Sender, bounded};
-use romacs_keeper::spawn::{self, Status};
+use crossbeam_channel::Sender;
+use romacs_keeper::spawn;
 use romacs_remote_proto::msg::{ErrorCode, Event, Frame, PtyInfo, Response, RpcError};
+use rustix::pipe::{PipeFlags, pipe_with};
 use rustix::process::Signal;
 use rustix::termios::{Winsize, tcgetpgrp, tcsetwinsize};
 
+use self::ring::{Ring, osc_title};
 use super::proc;
 
 /// Persistent PTY ids start here, disjoint from a session's `ProcSpawn` ids.
@@ -28,51 +34,12 @@ const MAX_BACKLOG: usize = 256;
 /// How long a full subscriber may hold the reader before it is dropped.
 const STALL_TIMEOUT: Duration = Duration::from_secs(10);
 const CLOSE_GRACE: Duration = Duration::from_secs(2);
-const DRAIN_GRACE: Duration = Duration::from_millis(300);
 const SIGHUP: i32 = 1;
 const SIGKILL: i32 = 9;
 
 /// Whether `proc_id` names a persistent PTY rather than a session process.
 pub fn is_persistent_id(proc_id: u64) -> bool {
     proc_id >= PERSISTENT_ID_BASE
-}
-
-/// Bounded byte ring: keeps the last `cap` bytes pushed.
-#[derive(Debug)]
-pub struct Ring {
-    bytes: VecDeque<u8>,
-    cap: usize,
-}
-
-impl Ring {
-    pub fn new(cap: usize) -> Self {
-        Self { bytes: VecDeque::new(), cap }
-    }
-
-    pub fn push(&mut self, data: &[u8]) {
-        let tail = &data[data.len().saturating_sub(self.cap)..];
-        let overflow = (self.bytes.len() + tail.len()).saturating_sub(self.cap);
-        self.bytes.drain(..overflow);
-        self.bytes.extend(tail);
-    }
-
-    pub fn contents(&self) -> Vec<u8> {
-        self.bytes.iter().copied().collect()
-    }
-}
-
-/// The last window title an OSC 0 or OSC 2 sequence in `chunk` sets.
-pub fn osc_title(chunk: &[u8]) -> Option<String> {
-    let mut title = None;
-    let mut rest = chunk;
-    while let Some(start) = rest.windows(2).position(|w| w == b"\x1b]") {
-        rest = &rest[start + 2..];
-        let [b'0' | b'2', b';', body @ ..] = rest else { continue };
-        let Some(end) = body.iter().position(|&b| b == 0x07 || b == 0x1b) else { break };
-        title = Some(String::from_utf8_lossy(&body[..end]).into_owned());
-        rest = &body[end..];
-    }
-    title
 }
 
 /// What `PtyOpen` asks for.
@@ -98,6 +65,9 @@ struct PtyState {
     cols: u16,
     rows: u16,
     subscriber: Option<Subscriber>,
+    /// The child's status once reaped, before the reader delivers it.
+    reaped: Option<ExitStatus>,
+    /// The status delivered after the child's last output.
     exit: Option<ExitStatus>,
     title: Option<String>,
 }
@@ -126,6 +96,8 @@ struct PersistentPty {
     cwd: String,
     master: OwnedFd,
     writer: Mutex<File>,
+    /// Write end of the reader's wake pipe.
+    wake: OwnedFd,
     state: Mutex<PtyState>,
     exited: Condvar,
 }
@@ -153,6 +125,19 @@ impl PersistentPty {
 
     fn running(&self) -> bool {
         lock(&self.state).exit.is_none()
+    }
+
+    fn wake(&self) {
+        let _ = rustix::io::write(&self.wake, &[1]);
+    }
+
+    /// Refuse a session other than the attached one.
+    fn check_owner(&self, session: u64) -> Result<(), RpcError> {
+        if lock(&self.state).subscriber.as_ref().is_some_and(|s| s.session == session) {
+            return Ok(());
+        }
+        let msg = format!("Persistent PTY {} is attached to another client", self.proc_id);
+        Err(RpcError::new(ErrorCode::PermissionDenied, msg))
     }
 
     /// Hold the reader while the subscriber's queue is full, so a slow live
@@ -259,9 +244,10 @@ impl PtyRegistry {
             }
             map.retain(|_, p| p.name.as_ref() != Some(name));
         }
-        let pty = Arc::new(self.spawn(spec)?);
+        let (pty, wake) = self.spawn(spec)?;
+        let pty = Arc::new(pty);
         let info = pty.info(&lock(&pty.state));
-        if let Err(err) = start_pumps(&pty, Arc::clone(&self.ptys)) {
+        if let Err(err) = pump::start(&pty, wake, Arc::clone(&self.ptys)) {
             let _ = spawn::signal(&pty.pidfd, None, SIGKILL);
             return Err(err);
         }
@@ -269,12 +255,15 @@ impl PtyRegistry {
         Ok(Response::PtyOpened { info, created: true })
     }
 
-    fn spawn(&self, spec: OpenSpec) -> Result<PersistentPty, RpcError> {
+    /// Spawn the child; return its PTY and the read end of its wake pipe.
+    fn spawn(&self, spec: OpenSpec) -> Result<(PersistentPty, OwnedFd), RpcError> {
         let program = default_program(&spec.program);
         let cwd = resolve_cwd(&spec.cwd);
+        let (wake_rx, wake_tx) = pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK)
+            .map_err(|e| RpcError::from_io(&e.into()))?;
         let child = proc::spawn_pty(&program, &spec.args, &cwd, &spec.env, (spec.cols, spec.rows))?;
         let writer = child.master.try_clone().map_err(|e| RpcError::from_io(&e))?;
-        Ok(PersistentPty {
+        let pty = PersistentPty {
             proc_id: self.next_id.fetch_add(1, Ordering::Relaxed),
             name: spec.name,
             pid: child.pid,
@@ -282,16 +271,19 @@ impl PtyRegistry {
             cwd,
             master: child.master,
             writer: Mutex::new(File::from(writer)),
+            wake: wake_tx,
             state: Mutex::new(PtyState {
                 ring: Ring::new(RING_CAP),
                 cols: spec.cols,
                 rows: spec.rows,
                 subscriber: None,
+                reaped: None,
                 exit: None,
                 title: None,
             }),
             exited: Condvar::new(),
-        })
+        };
+        Ok((pty, wake_rx))
     }
 
     pub fn list(&self) -> Response {
@@ -353,8 +345,10 @@ impl PtyRegistry {
         Ok(Response::Ok)
     }
 
-    pub fn input(&self, proc_id: u64, data: &[u8], eof: bool) -> Result<Response, RpcError> {
+    /// Type `data` into the PTY, for its attached `session` only.
+    pub fn input(&self, proc_id: u64, session: u64, data: &[u8], eof: bool) -> Result<Response, RpcError> {
         let pty = self.get(proc_id)?;
+        pty.check_owner(session)?;
         let mut writer = lock(&pty.writer);
         writer.write_all(data).map_err(|e| RpcError::from_io(&e))?;
         if eof {
@@ -363,13 +357,18 @@ impl PtyRegistry {
         Ok(Response::Ok)
     }
 
-    pub fn resize(&self, proc_id: u64, cols: u16, rows: u16) -> Result<Response, RpcError> {
-        self.get(proc_id)?.resize(cols, rows);
+    /// Resize the PTY, for its attached `session` only.
+    pub fn resize(&self, proc_id: u64, session: u64, cols: u16, rows: u16) -> Result<Response, RpcError> {
+        let pty = self.get(proc_id)?;
+        pty.check_owner(session)?;
+        pty.resize(cols, rows);
         Ok(Response::Ok)
     }
 
-    pub fn signal(&self, proc_id: u64, sig: i32) -> Result<Response, RpcError> {
+    /// Signal the PTY's child, for its attached `session` only.
+    pub fn signal(&self, proc_id: u64, session: u64, sig: i32) -> Result<Response, RpcError> {
         let pty = self.get(proc_id)?;
+        pty.check_owner(session)?;
         let _ = spawn::signal(&pty.pidfd, None, sig);
         Ok(Response::Ok)
     }
@@ -391,87 +390,9 @@ fn resolve_cwd(cwd: &str) -> String {
     }
 }
 
-/// Start the reader (drains the master forever) and the reaper.
-fn start_pumps(pty: &Arc<PersistentPty>, map: PtyMap) -> Result<(), RpcError> {
-    let reader = pty.master.try_clone().map_err(|e| RpcError::from_io(&e))?;
-    let (done_tx, done_rx) = bounded::<()>(0);
-    let id = pty.proc_id - PERSISTENT_ID_BASE;
-    let reader_pty = Arc::clone(pty);
-    thread::Builder::new()
-        .name(format!("romacs-pty-rd-{id}"))
-        .spawn(move || pump_output(&reader_pty, File::from(reader), &done_tx))
-        .map_err(|e| RpcError::from_io(&e))?;
-    let reaper_pty = Arc::clone(pty);
-    thread::Builder::new()
-        .name(format!("romacs-pty-reap-{id}"))
-        .spawn(move || reap(&reaper_pty, &done_rx, &map))
-        .map_err(|e| RpcError::from_io(&e))?;
-    Ok(())
-}
-
-fn pump_output(pty: &PersistentPty, mut master: File, done: &Sender<()>) {
-    let mut buf = [0u8; 16_384];
-    loop {
-        match master.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => {
-                pty.throttle();
-                pty.publish(&buf[..n]);
-            }
-            Err(e) if e.kind() == ErrorKind::Interrupted => {}
-            Err(_) => break,
-        }
-    }
-    let _ = done.send_timeout((), Duration::ZERO);
-}
-
-fn reap(pty: &PersistentPty, reader_done: &Receiver<()>, map: &Mutex<HashMap<u64, Arc<PersistentPty>>>) {
-    let status = wait_for_exit(&pty.pidfd);
-    // Let the reader forward what the child wrote last before its exit.
-    let _ = reader_done.recv_timeout(DRAIN_GRACE);
-    if pty.finish(status) {
-        lock(map).remove(&pty.proc_id);
-    }
-}
-
-fn wait_for_exit(pidfd: &OwnedFd) -> ExitStatus {
-    loop {
-        match spawn::wait(pidfd) {
-            Some(Status::Exited(code)) => return (Some(code), None),
-            Some(Status::Signaled(sig)) => return (None, Some(sig)),
-            _ => {}
-        }
-        let mut pfds = [rustix::event::PollFd::new(pidfd, rustix::event::PollFlags::IN)];
-        let _ = rustix::event::poll(&mut pfds, None);
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{RING_CAP, Ring, osc_title, resolve_cwd};
-
-    #[test]
-    fn ring_keeps_only_the_newest_bytes() {
-        let mut ring = Ring::new(8);
-        ring.push(b"abcdef");
-        ring.push(b"ghij");
-        assert_eq!(ring.contents(), b"cdefghij");
-        ring.push(b"0123456789AB");
-        assert_eq!(ring.contents(), b"456789AB");
-        let mut big = Ring::new(RING_CAP);
-        big.push(&vec![1; RING_CAP + 5]);
-        big.push(&[2; 3]);
-        assert_eq!(big.contents().len(), RING_CAP);
-        assert_eq!(&big.contents()[RING_CAP - 3..], &[2, 2, 2]);
-    }
-
-    #[test]
-    fn osc_title_takes_the_last_title_sequence() {
-        assert_eq!(osc_title(b"plain output"), None);
-        assert_eq!(osc_title(b"\x1b]0;one\x07x\x1b]2;two\x1b\\").as_deref(), Some("two"));
-        assert_eq!(osc_title(b"\x1b]7;file://h/tmp\x07"), None);
-        assert_eq!(osc_title(b"\x1b]2;unterminated"), None);
-    }
+    use super::resolve_cwd;
 
     #[test]
     fn resolve_cwd_expands_home() {

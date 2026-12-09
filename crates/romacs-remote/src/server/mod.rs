@@ -220,9 +220,9 @@ fn handle_pty_request(ctx: &SessionCtx, op: Request) -> Result<Response, RpcErro
         Request::PtyAttach { proc_id, cols, rows } => ptys.attach(proc_id, ctx.session, &ctx.tx, cols, rows),
         Request::PtyDetach { proc_id } => ptys.detach(proc_id, ctx.session),
         Request::PtyClose { proc_id } => ptys.close(proc_id),
-        Request::ProcInput { proc_id, data, eof } => ptys.input(proc_id, &data, eof),
-        Request::ProcResize { proc_id, cols, rows } => ptys.resize(proc_id, cols, rows),
-        Request::ProcSignal { proc_id, signal } => ptys.signal(proc_id, signal),
+        Request::ProcInput { proc_id, data, eof } => ptys.input(proc_id, ctx.session, &data, eof),
+        Request::ProcResize { proc_id, cols, rows } => ptys.resize(proc_id, ctx.session, cols, rows),
+        Request::ProcSignal { proc_id, signal } => ptys.signal(proc_id, ctx.session, signal),
         _ => Err(RpcError::new(ErrorCode::Unsupported, "not a persistent PTY request")),
     }
 }

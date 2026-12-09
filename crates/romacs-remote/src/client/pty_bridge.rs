@@ -28,10 +28,19 @@ pub const EXIT_UNSUPPORTED: u8 = 3;
 /// Exit status when the link to the daemon is lost (as ssh's 255).
 pub const EXIT_LINK_LOST: u8 = 255;
 
+/// Which persistent PTY the bridge attaches to.
+pub enum PtyTarget {
+    /// The running PTY of this name, opened when there is none (always a
+    /// new one when unnamed).
+    Name(Option<String>),
+    /// The listed PTY of this id, running or exited; never opens one.
+    Id(u64),
+}
+
 /// What `pty-bridge` was asked to do.
 pub struct BridgeArgs {
     pub remote: String,
-    pub name: Option<String>,
+    pub target: PtyTarget,
     pub shell: String,
     /// The command to exec instead when the remote lacks persistent PTYs.
     pub fallback: Vec<String>,
@@ -69,18 +78,24 @@ pub fn run_bridge(args: &BridgeArgs) -> Result<u8, String> {
     let Some(conn) = connect_persistent(&remote, output_sink(Arc::clone(&target), ev_tx.clone())) else {
         return exec_fallback(&args.fallback);
     };
-    let size = local_size();
-    let info = open_pty(&conn, args, &remote, size)?;
-    target.store(info.proc_id, Ordering::Relaxed);
+    // Before raw mode and the first size sample: from here no resize is
+    // lost, and a hangup or SIGTERM ends through the terminal's restore.
+    let signals = Signals::register()?;
+    let proc_id = match &args.target {
+        PtyTarget::Id(id) => *id,
+        PtyTarget::Name(name) => open_pty(&conn, name.clone(), &args.shell, &remote)?.proc_id,
+    };
+    target.store(proc_id, Ordering::Relaxed);
     let _raw = RawMode::enter();
-    match conn.call(Request::PtyAttach { proc_id: info.proc_id, cols: size.0, rows: size.1 }) {
+    let (cols, rows) = local_size();
+    match conn.call(Request::PtyAttach { proc_id, cols, rows }) {
         Ok(Response::PtyAttached(_)) => {}
         Ok(other) => return Err(format!("unexpected attach reply: {other:?}")),
         Err(e) => return Err(rpc_text(&e)),
     }
-    spawn_stdin_pump(Arc::clone(&conn), info.proc_id, ev_tx.clone());
-    spawn_signal_pumps(&conn, info.proc_id, &ev_tx)?;
-    Ok(wait_for_end(&conn, info.proc_id, &ev_rx))
+    spawn_stdin_pump(Arc::clone(&conn), proc_id, ev_tx.clone());
+    signals.start(&conn, proc_id, &ev_tx);
+    Ok(wait_for_end(&conn, proc_id, &ev_rx))
 }
 
 fn wait_for_end(conn: &RemoteConn, proc_id: u64, events: &crossbeam_channel::Receiver<BridgeEvent>) -> u8 {
@@ -120,15 +135,16 @@ fn exec_fallback(fallback: &[String]) -> Result<u8, String> {
     Err(format!("exec {program}: {err}"))
 }
 
-fn open_pty(conn: &RemoteConn, args: &BridgeArgs, remote: &RemotePath, size: (u16, u16)) -> Result<PtyInfo, String> {
+fn open_pty(conn: &RemoteConn, name: Option<String>, shell: &str, remote: &RemotePath) -> Result<PtyInfo, String> {
+    let size = local_size();
     let term = std::env::var("TERM").ok().filter(|t| !t.is_empty() && t != "dumb");
     let mut env = vec![("TERM".to_owned(), term.unwrap_or_else(|| "xterm-256color".to_owned()))];
     if let Ok(colorterm) = std::env::var("COLORTERM") {
         env.push(("COLORTERM".to_owned(), colorterm));
     }
     let req = Request::PtyOpen {
-        name: args.name.clone(),
-        program: args.shell.clone(),
+        name,
+        program: shell.to_owned(),
         args: vec!["-l".to_owned()],
         cwd: remote.localname.clone(),
         env,
@@ -179,29 +195,44 @@ fn spawn_stdin_pump(conn: Arc<RemoteConn>, proc_id: u64, events: Sender<BridgeEv
     });
 }
 
-/// Forward SIGWINCH as a resize, and take SIGHUP/SIGTERM as a hangup.
-fn spawn_signal_pumps(conn: &Arc<RemoteConn>, proc_id: u64, events: &Sender<BridgeEvent>) -> Result<(), String> {
-    let winch = signal_stream(signal_hook::consts::SIGWINCH)?;
-    let conn = Arc::clone(conn);
-    let _ = thread::Builder::new().name("romacs-ptyb-winch".into()).spawn(move || {
-        let mut winch = winch;
-        let mut byte = [0u8; 64];
-        while winch.read(&mut byte).is_ok_and(|n| n > 0) {
-            let (cols, rows) = local_size();
-            let _ = conn.fire_and_forget(Request::ProcResize { proc_id, cols, rows });
-        }
-    });
-    for sig in [signal_hook::consts::SIGHUP, signal_hook::consts::SIGTERM] {
-        let mut stream = signal_stream(sig)?;
-        let events = events.clone();
-        let _ = thread::Builder::new().name("romacs-ptyb-hup".into()).spawn(move || {
-            let mut byte = [0u8; 1];
-            if stream.read(&mut byte).is_ok() {
-                let _ = events.send(BridgeEvent::Hangup);
+/// SIGWINCH, SIGHUP and SIGTERM, caught from registration on: each one
+/// that arrives waits in its stream until `start` acts on it.
+struct Signals {
+    winch: UnixStream,
+    hangups: Vec<UnixStream>,
+}
+
+impl Signals {
+    fn register() -> Result<Self, String> {
+        let winch = signal_stream(signal_hook::consts::SIGWINCH)?;
+        let hangups = [signal_hook::consts::SIGHUP, signal_hook::consts::SIGTERM]
+            .into_iter()
+            .map(signal_stream)
+            .collect::<Result<_, _>>()?;
+        Ok(Self { winch, hangups })
+    }
+
+    /// Forward each SIGWINCH as a resize; take SIGHUP/SIGTERM as a hangup.
+    fn start(self, conn: &Arc<RemoteConn>, proc_id: u64, events: &Sender<BridgeEvent>) {
+        let conn = Arc::clone(conn);
+        let mut winch = self.winch;
+        let _ = thread::Builder::new().name("romacs-ptyb-winch".into()).spawn(move || {
+            let mut byte = [0u8; 64];
+            while winch.read(&mut byte).is_ok_and(|n| n > 0) {
+                let (cols, rows) = local_size();
+                let _ = conn.fire_and_forget(Request::ProcResize { proc_id, cols, rows });
             }
         });
+        for mut stream in self.hangups {
+            let events = events.clone();
+            let _ = thread::Builder::new().name("romacs-ptyb-hup".into()).spawn(move || {
+                let mut byte = [0u8; 1];
+                if stream.read(&mut byte).is_ok() {
+                    let _ = events.send(BridgeEvent::Hangup);
+                }
+            });
+        }
     }
-    Ok(())
 }
 
 /// A stream that yields a byte each time `signal` arrives.
@@ -264,18 +295,24 @@ pub fn list(remote: &str) -> Result<Vec<PtyInfo>, String> {
     }
 }
 
-/// Hang up the remote's persistent PTY called `name`.
-pub fn close(remote: &str, name: &str) -> Result<(), String> {
+/// The id of the listed PTY `target` names: its numeric id or its name.
+pub fn resolve_target(infos: &[PtyInfo], target: &str) -> Option<u64> {
+    let by_id = target.parse::<u64>().ok().filter(|id| infos.iter().any(|i| i.proc_id == *id));
+    by_id.or_else(|| infos.iter().find(|i| i.name.as_deref() == Some(target)).map(|i| i.proc_id))
+}
+
+/// Hang up the remote's persistent PTY `target`, an id or a name.
+pub fn close(remote: &str, target: &str) -> Result<(), String> {
     let conn = manage_conn(remote)?;
-    let found = match conn.call(Request::PtyList) {
-        Ok(Response::PtyList(infos)) => infos.into_iter().find(|i| i.name.as_deref() == Some(name)),
-        Ok(_) => None,
+    let infos = match conn.call(Request::PtyList) {
+        Ok(Response::PtyList(infos)) => infos,
+        Ok(other) => return Err(format!("unexpected list reply: {other:?}")),
         Err(e) => return Err(rpc_text(&e)),
     };
-    let Some(info) = found else {
-        return Err(format!("no persistent PTY named {name}"));
+    let Some(proc_id) = resolve_target(&infos, target) else {
+        return Err(format!("no persistent PTY {target}"));
     };
-    let res = conn.call_with_timeout(Request::PtyClose { proc_id: info.proc_id }, Duration::from_secs(10));
+    let res = conn.call_with_timeout(Request::PtyClose { proc_id }, Duration::from_secs(10));
     conn.close();
     match res {
         Ok(_) => Ok(()),
@@ -286,7 +323,34 @@ pub fn close(remote: &str, name: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::exit_status;
+    use romacs_remote_proto::msg::PtyInfo;
+
+    use super::{exit_status, resolve_target};
+
+    fn info(proc_id: u64, name: Option<&str>) -> PtyInfo {
+        PtyInfo {
+            proc_id,
+            name: name.map(str::to_owned),
+            pid: 1,
+            cwd: "/".into(),
+            cols: 80,
+            rows: 24,
+            attached: false,
+            running: true,
+            exit_code: None,
+            signal: None,
+            title: None,
+        }
+    }
+
+    #[test]
+    fn close_target_is_an_id_or_a_name() {
+        let infos = [info(1 << 40, Some("main")), info((1 << 40) + 1, None), info((1 << 40) + 2, Some("7"))];
+        assert_eq!(resolve_target(&infos, "main"), Some(1 << 40));
+        assert_eq!(resolve_target(&infos, &((1u64 << 40) + 1).to_string()), Some((1 << 40) + 1));
+        assert_eq!(resolve_target(&infos, "7"), Some((1 << 40) + 2), "a numeric name that is no id");
+        assert_eq!(resolve_target(&infos, "nope"), None);
+    }
 
     #[test]
     fn exit_status_mirrors_the_remote_shell() {
