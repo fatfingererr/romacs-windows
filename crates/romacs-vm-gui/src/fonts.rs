@@ -29,52 +29,33 @@ pub fn icon_font_dirs() -> Vec<std::path::PathBuf> {
         .chain([temporary]).collect()
 }
 
-/// Static counter for unique atomic staging names in [`icon_font_file_in`].
-static ICON_FONT_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// Fast content-addressed filename digest for `romacs_icon_font::TTF`: hashes
-/// length plus the leading 4 KiB (covering the SFNT offset table and every
-/// table's 32-bit checksum) and trailing 4 KiB, avoiding a 3.7 MiB runtime
-/// byte-by-byte hash on every GUI launch.
-fn icon_font_digest(ttf: &[u8]) -> u64 {
-    const HEAD: usize = 4096;
-    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-    let mut mix = |bytes: &[u8]| {
-        for &byte in bytes {
-            hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
-        }
-    };
-    mix(&(ttf.len() as u64).to_le_bytes());
-    mix(&ttf[..ttf.len().min(HEAD)]);
-    mix(&ttf[ttf.len().saturating_sub(HEAD)..]);
-    hash
-}
-
-/// Romacs Icons as a file in DIR: verified by atomic-rename existence and size
-/// on warm launches instead of re-reading and comparing 3.7 MiB on disk.
-fn icon_font_file_in(dir: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
-    let ttf = romacs_icon_font::TTF;
-    let path = dir.join(format!("RomacsIcons-{:016x}.ttf", icon_font_digest(ttf)));
-    if std::fs::metadata(&path).is_ok_and(|meta| meta.is_file() && meta.len() == ttf.len() as u64) {
-        return Ok(path);
-    }
-    std::fs::create_dir_all(dir)?;
-    let call = ICON_FONT_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let partial = dir.join(format!(".RomacsIcons-{}-{call}.partial", std::process::id()));
-    std::fs::write(&partial, ttf)?;
-    std::fs::rename(&partial, &path)?;
-    Ok(path)
-}
-
-/// Romacs Icons as a file in the first of `icon_font_dirs` that takes it,
-/// or why none did.
-fn icon_font_file() -> Result<std::path::PathBuf, String> {
+/// Register Romacs Icons from the first writable directory in DIRS via
+/// REGISTER: tries the warm cached file first (`romacs_icon_font::file_in`),
+/// and if REGISTER rejects it (for example, a same-length corrupted cache
+/// file), atomically rewrites the file from the embedded bytes
+/// (`romacs_icon_font::write_in`) and retries REGISTER once.
+fn register_icon_font_in(
+    dirs: &[std::path::PathBuf],
+    mut register: impl FnMut(&std::path::Path) -> bool,
+) -> Result<(), String> {
     let mut failures = Vec::new();
-    for dir in icon_font_dirs() {
-        match icon_font_file_in(&dir) {
-            Ok(file) => return Ok(file),
-            Err(error) => failures.push(format!("{}: {error}", dir.display())),
+    for dir in dirs {
+        let path = match romacs_icon_font::file_in(dir) {
+            Ok(file) => file,
+            Err(error) => {
+                failures.push(format!("{}: {error}", dir.display()));
+                continue;
+            }
+        };
+        if register(&path) {
+            return Ok(());
         }
+        let repaired = romacs_icon_font::write_in(dir)
+            .map_err(|error| format!("Fontconfig refused the bundled font {} (repair failed: {error})", path.display()))?;
+        if register(&repaired) {
+            return Ok(());
+        }
+        return Err(format!("Fontconfig refused the bundled font {}", repaired.display()));
     }
     Err(format!("the icon font could not be written ({})", failures.join("; ")))
 }
@@ -121,11 +102,11 @@ pub fn register_bundled_fonts() -> Vec<String> {
         .filter(|path| path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| matches!(ext, "ttf" | "otf" | "ttc")))
         .collect();
     fonts.sort();
-    let icons = icon_font_file();
-    fonts.extend(icons.as_ref().ok().cloned());
     let mut problems: Vec<String> = fonts.into_iter().filter(|font| !romacs_font::register_font_file(font))
         .map(|font| format!("Fontconfig refused the bundled font {}", font.display())).collect();
-    problems.extend(icons.err());
+    if let Err(problem) = register_icon_font_in(&icon_font_dirs(), romacs_font::register_font_file) {
+        problems.push(problem);
+    }
     problems
 }
 
@@ -620,7 +601,7 @@ mod tests {
     #[test]
     fn an_icon_resolves_to_the_icon_font() {
         assert_eq!(register_bundled_fonts(), Vec::<String>::new());
-        let icon_font = || icon_font_file().unwrap();
+        let icon_font = || icon_font_dirs().into_iter().find_map(|dir| romacs_icon_font::file_in(&dir).ok()).unwrap();
         assert!(icon_font().is_file());
         let mut resolver = FontResolver::new().unwrap();
         let resolved = resolver.resolve_char(&FontRequest::new(romacs_icon_font::FAMILY, 15.0), '\u{F0CFB}').unwrap();
@@ -925,15 +906,41 @@ mod tests {
     }
 
     #[test]
-    fn icon_font_file_in_writes_once_and_reuses_cached_file() {
-        let dir = std::env::temp_dir().join(format!("romacs-icon-cache-{}", std::process::id()));
+    fn register_icon_font_reuses_warm_cache_and_repairs_same_length_corruption() {
+        let dir = std::env::temp_dir().join(format!("romacs-icon-repair-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let first = icon_font_file_in(&dir).unwrap();
-        let mtime = std::fs::metadata(&first).unwrap().modified().unwrap();
-        let second = icon_font_file_in(&dir).unwrap();
-        assert_eq!(first, second);
-        assert_eq!(std::fs::metadata(&second).unwrap().modified().unwrap(), mtime);
-        assert_eq!(std::fs::read(&second).unwrap(), romacs_icon_font::TTF);
+        let path = romacs_icon_font::path_in(&dir);
+
+        // Cold start writes the file and registers it once.
+        let mut calls = 0;
+        register_icon_font_in(std::slice::from_ref(&dir), |p| {
+            calls += 1;
+            p == path && std::fs::read(p).is_ok_and(|b| b == romacs_icon_font::TTF)
+        }).unwrap();
+        assert_eq!(calls, 1);
+
+        // Warm cache reuses the file without rewriting it.
+        let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+        register_icon_font_in(std::slice::from_ref(&dir), |_| true).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), mtime);
+
+        // Same-length corruption: first registration rejects corrupt bytes,
+        // repair atomically rewrites from embedded TTF, second registration succeeds.
+        std::fs::write(&path, vec![0u8; romacs_icon_font::TTF.len()]).unwrap();
+        let mut attempts = 0;
+        register_icon_font_in(std::slice::from_ref(&dir), |p| {
+            attempts += 1;
+            std::fs::read(p).is_ok_and(|b| b == romacs_icon_font::TTF)
+        }).unwrap();
+        assert_eq!(attempts, 2);
+        assert_eq!(std::fs::read(&path).unwrap(), romacs_icon_font::TTF);
+
+        // Real Fontconfig check: same-length all-zeroes cache file is rejected
+        // by Fontconfig and self-healed to the valid embedded font.
+        std::fs::write(&path, vec![0u8; romacs_icon_font::TTF.len()]).unwrap();
+        register_icon_font_in(std::slice::from_ref(&dir), romacs_font::register_font_file).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), romacs_icon_font::TTF);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 

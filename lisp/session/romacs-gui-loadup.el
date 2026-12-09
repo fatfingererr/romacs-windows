@@ -92,10 +92,9 @@ follows; `romacs-gui-loadup-after-init' ends initialization."
         ;; (`mode-line-collapse-minor-modes-to'); the headless record does not,
         ;; so they follow the display record.
         (let ((user-emacs-directory-warning nil))
-          (mapc (if (fboundp 'romacs--reevaluate-delayed-setting)
-                    #'romacs--reevaluate-delayed-setting
-                  #'custom-reevaluate-setting)
+          (mapc (if (fboundp 'romacs--reevaluate-delayed-setting) #'romacs--reevaluate-delayed-setting #'custom-reevaluate-setting)
                 romacs-loadup-delayed-init-variables))
+        (setq custom-delayed-init-variables t)
         ;; A list an earlier Romacs kept in the home directory joins the
         ;; per-user directory that now holds it.
         (romacs--migrate-project-list (expand-file-name "projects.eld" "~") project-list-file)
