@@ -42,22 +42,33 @@ impl Piece {
     }
 }
 
+/// The most a shared chunk is copied to take an insert. A larger one is
+/// split instead, its new piece a small chunk of its own: a snapshot held
+/// between keys then costs each key a small copy, not a chunk's.
+const COPY_BYTES: usize = 4096;
+
 impl Chunk {
-    /// Whether BYTES of ENC fit in this chunk with no block table, as
-    /// `can_append_unique` asks of an append.
+    /// Whether BYTES of ENC fit in this chunk with no block table, as an
+    /// append to it asked, and it owns its buffer or is small to copy.
     fn takes(&self, bytes: &[u8], enc: Encoding, non_ascii: bool) -> bool {
         let len = self.raw_len() + bytes.len();
         self.enc == enc
             && self.blocks.is_none()
             && len <= CHUNK_BYTES
             && ((self.is_ascii() && !non_ascii) || len <= BLOCK_BYTES)
+            && (self.owns_buf() || self.raw_len() <= COPY_BYTES)
+    }
+
+    /// Whether the chunk is its whole buffer and the only holder of it.
+    fn owns_buf(&self) -> bool {
+        self.start == 0 && self.end == self.buf.len() && Arc::strong_count(&self.buf) == 1 && Arc::weak_count(&self.buf) == 0
     }
 
     /// Insert BYTES, whose metrics are SUMMARY, at GNU offset LOCAL: in
     /// place when the chunk owns its whole buffer, else into a copy.
     fn insert_bytes(&mut self, local: usize, bytes: &[u8], summary: TextSummary) {
         let mid = if self.is_expanded_raw() { self.raw_multibyte_pos(local).0 } else { local };
-        let whole = self.start == 0 && self.end == self.buf.len();
+        let whole = self.owns_buf();
         if let Some(buf) = Arc::get_mut(&mut self.buf).filter(|_| whole) {
             buf.splice(mid..mid, bytes.iter().copied());
         } else {
@@ -111,6 +122,22 @@ mod tests {
         assert_eq!(text.bytes(0..text.len_bytes()), whole.as_slice());
         assert_eq!((text.len_chars(), text.tree.summary().newlines), (whole.len(), 20_000));
         assert!(text.depth() < 48, "depth {}: the heap order broke", text.depth());
+    }
+
+    /// Keys typed into a full chunk with a snapshot held before each: the
+    /// first splits it, the rest go into the small chunk it left, and no
+    /// snapshot changes.
+    #[test]
+    fn keys_under_held_snapshots_copy_a_small_chunk() {
+        let mut text = Text::new(&Piece::from_bytes(vec![b'a'; CHUNK_BYTES], true), true);
+        let mut held = Vec::new();
+        for i in 0..100 {
+            held.push(text.clone());
+            text.insert(100 + i, &Piece::internal(b"k").expect("held"));
+        }
+        assert_eq!(text.tree.count(), 3, "one split, then the keys' own chunk");
+        assert_eq!(&text.bytes(98..202)[..], [&b"aa"[..], &[b'k'; 100], b"aa"].concat().as_slice());
+        assert!(held.iter().enumerate().all(|(i, t)| t.len_bytes() == CHUNK_BYTES + i));
     }
 
     #[test]
