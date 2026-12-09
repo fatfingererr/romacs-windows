@@ -46,6 +46,7 @@
 (declare-function romacs-browser--key "prims/browser.rs" (id event &optional editing))
 (declare-function romacs-browser-page-state "prims/browser.rs" (id))
 (declare-function romacs-term-passthrough-keymap "romacs-term" (exceptions &optional command))
+(declare-function romacs-pane-header-sync-buffer "romacs-pane-header" ())
 
 (defface romacs-browser-normal-state
   '((t :inherit mode-line-emphasis))
@@ -84,14 +85,14 @@ Must contain one `%s' placeholder for the page title."
   "Header-line format showing the current page URL when enabled.")
 
 (defun romacs-browser--set-show-header-line (symbol value)
-  "Set SYMBOL to VALUE and update `header-line-format' in live browser buffers."
+  "Set SYMBOL to VALUE; sync live browser buffers' header line and float."
   (set-default symbol value)
   (let ((fmt (and value romacs-browser--header-line-format)))
     (dolist (buf (buffer-list))
-      (when (buffer-live-p buf)
+      (when (and (buffer-live-p buf) (provided-mode-derived-p (buffer-local-value 'major-mode buf) 'romacs-browser-mode))
         (with-current-buffer buf
-          (when (derived-mode-p 'romacs-browser-mode)
-            (setq-local header-line-format fmt))))))
+          (setq-local header-line-format fmt)
+          (when (fboundp 'romacs-pane-header-sync-buffer) (romacs-pane-header-sync-buffer))))))
   (force-mode-line-update t))
 
 (defcustom romacs-browser-show-header-line nil
@@ -433,8 +434,7 @@ the mode line names the state.
 
 \\{romacs-browser-mode-map}"
   (setq-local mode-line-process '(:eval (romacs-browser--badge))
-              header-line-format (and romacs-browser-show-header-line
-                                      romacs-browser--header-line-format)
+              header-line-format (and romacs-browser-show-header-line romacs-browser--header-line-format)
               bookmark-make-record-function #'romacs-browser-bookmark-make-record
               revert-buffer-function (lambda (&rest _) (romacs-browser-reload))
               cursor-type nil

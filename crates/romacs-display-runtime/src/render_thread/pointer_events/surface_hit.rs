@@ -63,6 +63,16 @@ pub(in crate::render_thread) fn surface_glyph_hit_test(glyphs: &romacs_display_p
     })
 }
 
+/// Whether POINT falls on any chrome pill (`rounded_fills`) drawn over the
+/// frame's media, as it is drawn and as the VM hits it
+/// (`RoundedFill::contains`, its corners' cutouts outside), so surface
+/// clicks never fire through a floating pill and do through its corners.
+fn covered_by_pill(frame: &romacs_display_protocol::FrameGlyphBuffer, point: PresentationFramePoint) -> bool {
+    let p = point.in_frame_space();
+    let at = romacs_display_protocol::Point::new(p.x(), p.y());
+    frame.rounded_fills.iter().any(|fill| fill.contains(at))
+}
+
 impl RenderApp {
     /// The shader surface under a pointer at frame-local `(x, y)` of frame
     /// `target_fid`, and where inside it the pointer is, as a fraction.
@@ -75,8 +85,9 @@ impl RenderApp {
         x: f32,
         y: f32,
     ) -> Option<(u32, f32, f32)> {
-        let (glyphs, point) = render.glyph_hit_target(target_fid, x, y)?;
-        surface_glyph_hit_test(glyphs, point)
+        let (frame, point) = render.glyph_hit_target(target_fid, x, y)?;
+        if covered_by_pill(frame, point) { return None; }
+        surface_glyph_hit_test(&frame.glyphs, point)
     }
 
     /// The surface under the pointer at `window_state`'s logical `(x, y)`,
@@ -85,8 +96,9 @@ impl RenderApp {
     #[cfg_attr(not(test), expect(dead_code, reason = "the browser's pointer forwarding, next, calls it"))]
     pub(in crate::render_thread) fn surface_at_window_point(window_state: &GuiFrameWindowState, x: f32, y: f32) -> Option<(u32, f32, f32)> {
         let (frame_x, frame_y, target) = Self::pointer_target_for_frame_window(window_state, x, y);
-        let (glyphs, point) = window_state.render.glyph_hit_target(target, frame_x, frame_y)?;
-        let hit = surface_hit(glyphs, point)?;
+        let (frame, point) = window_state.render.glyph_hit_target(target, frame_x, frame_y)?;
+        if covered_by_pill(frame, point) { return None; }
+        let hit = surface_hit(&frame.glyphs, point)?;
         let (device_x, device_y) = hit.device(window_state.scale_factor());
         Some((hit.surface, device_x, device_y))
     }

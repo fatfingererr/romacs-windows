@@ -1366,7 +1366,7 @@ impl WgpuRenderer {
             // === Step 2: cursor bg rect ===
             self.draw_pre_text_cursor_layers(&mut ctx.pass, &chrome.cursor_bg);
 
-            // === Steps 4-6: buffer text, overlay backgrounds, overlay text ===
+            // === Steps 4-7: buffer text, inline media, overlay backgrounds, overlay text ===
             self.draw_text_and_overlay_passes(
                 &mut ctx,
                 &box_spans,
@@ -1376,10 +1376,6 @@ impl WgpuRenderer {
                 &mut seen_single_keys,
                 &mut seen_composed_keys,
             );
-
-            // === Step 7: inline media ===
-            self.draw_inline_images(&mut ctx);
-            self.draw_inline_surfaces(&mut ctx);
 
             // === Step 8: front cursors, borders, scroll bar tracks + thumbs ===
             self.draw_cursor_layer(&mut ctx, &chrome);

@@ -61,6 +61,10 @@
   "The focused pane's buffer name; in the `pill' style its background is the tab's.")
 (defface romacs-pane-header-tab-inactive '((t :inherit shadow))
   "Another pane's buffer name; in the `pill' style its background is the tab's.")
+(defface romacs-pane-header-float '((t :inherit romacs-pane-header-tab-inactive))
+  "An unfocused floating pane header pill: its opaque surface and buffer name.")
+(defface romacs-pane-header-float-border '((t :inherit shadow))
+  "The 1px outline around a floating pane header pill: its foreground.")
 (defface romacs-pane-header-icon '((t :inherit shadow))
   "The focused pane's mode icon: calm, its colour left to real badges.")
 (defface romacs-pane-header-icon-inactive '((t :inherit shadow))
@@ -220,6 +224,18 @@ table's column labels read as its structure, not its first row, at
     (romacs-pane-header-sub-inactive
      :background ,bg :foreground ,(romacs-pane-header--floor (romacs-color-mix muted bg 0.2) (list bg) bg dim 4.5 4.5))))
 
+(defun romacs-pane-header--float-faces (bg fg light dim)
+  "Derived attributes for an unfocused floating pane header pill over BG:
+a calm opaque surface banded off BG (1.12 when LIGHT, else 1.24), its
+foreground floored to 5.5:1 (4.8:1 after pane dim DIM), and a 1px border
+at 2.2:1 on the pill."
+  (let* ((float-bg (or (romacs-color-band bg fg (if light 1.12 1.24))
+                       (romacs-color-mix bg fg (if light 0.05 0.08))))
+         (float-fg (romacs-pane-header--floor (romacs-color-mix fg float-bg 0.2) (list float-bg) bg dim 5.5 4.8))
+         (border (romacs-color-floor-on (romacs-color-mix float-bg fg 0.30) (list float-bg) 2.2)))
+    `((romacs-pane-header-float :background ,float-bg :foreground ,float-fg)
+      (romacs-pane-header-float-border :foreground ,border))))
+
 (defun romacs-pane-header-faces-derive (colours)
   "The header faces' attributes from COLOURS, a plist as
 `romacs-pane-header-colours' gives: (FACE ATTRIBUTE VALUE...) each.  Every
@@ -282,7 +298,7 @@ the focused pane's."
         (romacs-pane-header-rule :foreground ,(plist-get colours :rule))
         (romacs-pane-header-strip :background ,(nth 0 strips) :foreground ,(romacs-pane-header--floor fg (list (nth 0 strips)) bg 0.0))
         (romacs-pane-header-strip-inactive :background ,(nth 1 strips) :foreground ,name)
-        ,@(romacs-pane-header--sub-faces bg muted accent dim)))))
+        ,@(append (romacs-pane-header--sub-faces bg muted accent dim) (romacs-pane-header--float-faces bg fg light dim))))))
 
 (defun romacs-pane-header-refresh-faces (&rest _)
   "Give the header faces the theme's colours (`romacs-pane-header-faces-derive').
@@ -404,14 +420,15 @@ the headers stale when it changed: every buffer's when ALL or not LOCAL."
                                    (if (plist-member spec :local) (plist-get spec :local) t)))))
 
 (defun romacs-pane-header--sync-segments ()
-  "Rewire the refreshers both segment lists name and bump their epoch."
+  "Rewire the refreshers the segment lists name and bump their epoch."
   (maphash (lambda (k v) (funcall (if (eq (car v) 'hook) #'remove-hook #'remove-variable-watcher) k (cadr v)))
            romacs-pane-header--triggers)
   (clrhash romacs-pane-header--triggers)
   (when (bound-and-true-p romacs-pane-header-mode)
     (let (seen)
       (dolist (item (append (bound-and-true-p romacs-pane-header-segments)
-                            (bound-and-true-p romacs-pane-header-inactive-segments)))
+                            (bound-and-true-p romacs-pane-header-inactive-segments)
+                            (bound-and-true-p romacs-pane-header-float-segments)))
         (when (and (consp item) (not (memq (car item) seen)))
           (push (car item) seen)
           (romacs-pane-header--wire-item item)))))
@@ -549,10 +566,25 @@ value, refreshed on HOOKS or variables; (NAME :var V) shows V's.
   "The segments every other pane's header shows, as `romacs-pane-header-segments'."
   :type '(repeat sexp) :set #'romacs-pane-header--set-segments)
 
+(defcustom romacs-pane-header-float-segments '(tab)
+  "The segments a floating unfocused pane header pill shows.
+In a floating pill Rust omits the mode label from `tab'; any segment
+accepted by `romacs-pane-header-segments' may be added here."
+  :type '(repeat sexp) :set #'romacs-pane-header--set-segments)
+
 (defcustom romacs-pane-header-column-modes '(tabulated-list-mode ibuffer-mode proced-mode ruler-mode)
   "Major modes, and minor `ruler-mode', whose buffers show both their
 column header line and the pane header (`romacs-pane-header' t)."
   :type '(repeat symbol))
+
+(defcustom romacs-pane-header-float-modes
+  '(romacs-browser-mode documents-mode image-mode pdf-view-mode doc-view-mode)
+  "Major modes (and derived modes) whose buffers float their pane header
+while their `romacs-pane-header' is `auto': zero top bar when focused,
+compact floating corner pill when unfocused (`romacs-pane-header--derived')."
+  :type '(repeat symbol)
+  :initialize #'custom-initialize-default
+  :set #'romacs-pane-header--set-float-modes)
 
 (defvar-local romacs-pane-header 'auto
   "How this buffer's panes place their pane header and `header-line-format':
@@ -560,6 +592,7 @@ column header line and the pane header (`romacs-pane-header' t)."
 `embed' (absorb `header-line-format' into the pane header's right side),
 `below' or t (stack `header-line-format' below the pane header),
 `replace' (let `header-line-format' replace the pane header),
+`float' (no top bar when focused; compact floating corner pill when unfocused),
 or nil (never show a pane header).")
 (put 'romacs-pane-header 'risky-local-variable t)
 
@@ -603,12 +636,12 @@ already selected.  A piece is a segment's name, or in the tab
       (when (and action (commandp (car action)) (or focused (not (memq 'focused (cdr action)))))
         (call-interactively (car action))))))
 
-;;;; Column modes
+;;;; Column and float modes
 
 (defun romacs-pane-header--automatic-p ()
   "Whether this buffer leaves its pane header to Romacs: none of t, nil,
-`embed', `below' or `replace', which a user or mode chose."
-  (not (memq romacs-pane-header '(t nil embed below replace))))
+`embed', `below', `replace' or `float', which a user or mode chose."
+  (not (memq romacs-pane-header '(t nil embed below replace float))))
 
 (defun romacs-pane-header--column-mode ()
   "Show the pane header with this buffer's column header line, when its
@@ -617,6 +650,40 @@ header of its own."
   (when (and (romacs-pane-header--automatic-p)
              (apply #'derived-mode-p (remq 'ruler-mode romacs-pane-header-column-modes)))
     (setq-local romacs-pane-header t)))
+
+(defvar-local romacs-pane-header--derived nil
+  "The pane header Romacs derives for this buffer, which only a buffer
+whose `romacs-pane-header' is `auto' follows: `float' or `embed' as
+`romacs-pane-header-sync-buffer' derives it, else nil.  A change of major
+mode clears it.")
+
+(defun romacs-pane-header-sync-buffer ()
+  "Set the current buffer's `romacs-pane-header--derived' when its major
+mode derives from one of `romacs-pane-header-float-modes': `embed' for a
+browser page showing its URL header line
+\(`romacs-browser-show-header-line'), whatever the frame does with
+header lines, else `float'; nil for any other mode.  Its own
+`romacs-pane-header' is left alone."
+  (if (and romacs-pane-header-float-modes
+           (apply #'derived-mode-p romacs-pane-header-float-modes))
+      (setq-local romacs-pane-header--derived
+                  (if (and (derived-mode-p 'romacs-browser-mode)
+                           (bound-and-true-p romacs-browser-show-header-line))
+                      'embed
+                    'float))
+    (kill-local-variable 'romacs-pane-header--derived)))
+
+(defun romacs-pane-header-sync-buffers ()
+  "Run `romacs-pane-header-sync-buffer' in every live buffer and redisplay
+the pane headers."
+  (dolist (buf (buffer-list))
+    (with-current-buffer buf (romacs-pane-header-sync-buffer)))
+  (force-mode-line-update t))
+
+(defun romacs-pane-header--set-float-modes (option value)
+  "Set OPTION to VALUE and derive every live buffer's float again."
+  (set-default-toplevel-value option value)
+  (romacs-pane-header-sync-buffers))
 
 (defvar-local romacs-pane-header--before-ruler nil
   "The buffer's own `romacs-pane-header' before `ruler-mode' showed the
@@ -687,6 +754,7 @@ restore the bindings it replaced; a press starts no drag."
   (let ((hook (if on (lambda (h f) (add-hook h f 90)) #'remove-hook)))
     (funcall hook 'after-change-major-mode-hook #'romacs-pane-header--refresh-mode-icon)
     (funcall hook 'after-change-major-mode-hook #'romacs-pane-header--column-mode)
+    (funcall hook 'after-change-major-mode-hook #'romacs-pane-header-sync-buffer)
     (funcall hook 'ruler-mode-hook #'romacs-pane-header--ruler)
     (funcall hook 'romacs-icons-refresh-hook #'romacs-pane-header--refresh-icons)
     (funcall hook 'romacs-chrome-faces-functions #'romacs-pane-header-refresh-faces)))
@@ -703,7 +771,8 @@ and acts on the piece clicked (`romacs-pane-header-click-actions')."
   (when romacs-pane-header-mode
     (romacs-pane-header-refresh-faces)
     (romacs-pane-header--refresh-icons)
-    (dolist (b (buffer-list)) (with-current-buffer b (romacs-pane-header--column-mode))))
+    (dolist (b (buffer-list)) (with-current-buffer b (romacs-pane-header--column-mode)))
+    (romacs-pane-header-sync-buffers))
   (romacs-pane-header--sync-segments)
   (let ((from (if romacs-pane-header-mode romacs-pane-header--gnu-mode-line romacs-pane-header-mode-line-format))
         (to (if romacs-pane-header-mode romacs-pane-header-mode-line-format romacs-pane-header--gnu-mode-line)))

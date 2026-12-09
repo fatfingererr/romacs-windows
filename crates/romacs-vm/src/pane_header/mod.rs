@@ -2,7 +2,8 @@
 //! GNU's per-window tab line, drawn natively in Rust from
 //! `romacs-pane-header-segments' (`spec.rs', `render.rs', `cut.rs'), kept per window
 //! (`headers.rs'), clicked through `romacs--pane-header-string-at'
-//! (`click.rs'). The same segments expand inline where a mode line names
+//! (`click.rs'), floated over an unfocused `float` pane's body
+//! (`float.rs`). The same segments expand inline where a mode line names
 //! `romacs--pane-header-text' (`romacs-pane-header-style' `none', and
 //! `format-mode-line').
 use super::mode_line;
@@ -21,6 +22,8 @@ mod headers;
 mod embed;
 #[path = "cut.rs"]
 mod cut;
+#[path = "float.rs"]
+mod float;
 pub(crate) use headers::HeaderRecord;
 
 pub(super) fn name_hash(name: Option<&str>) -> u64 {
@@ -152,9 +155,11 @@ impl Vm {
     }
 
     /// The advance of each character of TEXT, in FACES on FACE's
-    /// background, as the host measures it; with no host, as many columns
-    /// as each character's width. What a click on a band places by: no
-    /// box's side adds to an advance, as the band's painter adds none.
+    /// background, as the host paints a band of it (`host_band_advances`:
+    /// each character on its own, as the painter's `band_chars`); with no
+    /// host, as many columns as each character's width. What a click on a
+    /// band places by: no box's side adds to an advance, as the band's
+    /// painter adds none.
     pub(super) fn band_advances(&mut self, faces: &[Face], face: romacs_layout_input::FaceHandle, text: &romacs_layout_input::TextSlice) -> Result<Vec<f32>> {
         if !(self.display_state.hosted && self.has_layout_host()) {
             let (rule, column) = (self.width_rule()?, crate::layout_view::px_f32(self.window_state.column.max(1)));
@@ -169,7 +174,7 @@ impl Vm {
             faces: faces.iter().map(|f| Face { background, decor: romacs_layout_input::Decor { boxed: None, ..f.decor }, ..f.clone() }).collect(),
             text: text.clone(),
         };
-        Ok(self.host_layout(&input)?.glyphs.iter().map(|(advance, _)| *advance as f32).collect())
+        self.host_band_advances(&input)
     }
 
     fn set_buffer_point_clamped(&mut self, buffer: Value, pos: i64) -> Result<()> {

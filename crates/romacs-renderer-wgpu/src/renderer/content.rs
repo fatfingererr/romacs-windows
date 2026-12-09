@@ -1012,11 +1012,8 @@ impl WgpuRenderer {
             self.add_rounded_rect(&mut rounded_fill_vertices, band.x + offset_x, band.y + offset_y,
                                   band.width, band.height, 0.0, band.radius, &band.color);
         }
-        // Chrome rows' rounded backgrounds (the pane headers' pills).
-        for fill in &frame.rounded_fills {
-            self.add_rounded_rect(&mut rounded_fill_vertices, fill.bounds.x + offset_x, fill.bounds.y + offset_y,
-                                  fill.bounds.width, fill.bounds.height, 0.0, fill.radius, &fill.color);
-        }
+        // Chrome rows' rounded backgrounds (the pane headers' pills), the opaque apart.
+        let opaque_fill_vertices = self.add_rounded_fills(&mut rounded_fill_vertices, &frame.rounded_fills, (offset_x, offset_y));
 
         for span in box_spans {
             if let Some(face) = faces.get(&span.face_id) {
@@ -1223,6 +1220,8 @@ impl WgpuRenderer {
                 pass.set_vertex_buffer(0, upload.buffer_slice());
                 pass.draw(0..rounded_fill_vertices.len() as u32, 0..1);
             }
+            let fill_pl = if use_stencil { &*self.pipelines.stencil_rounded_fill } else { &*self.pipelines.rounded_fill };
+            opaque_fill_vertices.draw(&mut pass, (fill_pl, &**rounded_rect_pl), Some(draw.binding()), (&*self.device, &*self.queue, &mut self.arenas.rounded));
 
             // GNU draws character/composition box relief before the glyph so
             // thick inset borders cannot cover a narrow character cell.

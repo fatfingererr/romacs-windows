@@ -332,14 +332,9 @@ impl WgpuRenderer {
                 })
             })
         };
-        let rounded_rect_pipeline =
-            make_rounded_pipeline("rounded_rect", wgpu::BlendState::ALPHA_BLENDING, None);
+        let rounded_rect_pipeline = make_rounded_pipeline("rounded_rect", wgpu::BlendState::ALPHA_BLENDING, None);
         // SDF fills emit premultiplied RGB; leave border blending unchanged.
-        let rounded_fill_pipeline = make_rounded_pipeline(
-            "rounded_fill",
-            wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
-            None,
-        );
+        let rounded_fill_pipeline = make_rounded_pipeline("rounded_fill", wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING, None);
         let background_rounded_rect_pipeline =
             make_rounded_pipeline("background_rounded_rect", background_blend(true), None);
 
@@ -692,12 +687,10 @@ impl WgpuRenderer {
             Some(stencil_read_state.clone()),
         );
 
-        // Stencil-read rounded rect pipeline
-        let stencil_rounded_rect_pipeline = make_rounded_pipeline(
-            "Stencil rounded_rect",
-            wgpu::BlendState::ALPHA_BLENDING,
-            Some(stencil_read_state.clone()),
-        );
+        // Stencil-read rounded rect pipelines: a border's straight alpha, a fill's premultiplied.
+        let stencil_rounded_rect_pipeline = make_rounded_pipeline("Stencil rounded_rect", wgpu::BlendState::ALPHA_BLENDING, Some(stencil_read_state.clone()));
+        let stencil_rounded_fill_pipeline =
+            make_rounded_pipeline("Stencil rounded_fill", wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING, Some(stencil_read_state.clone()));
 
         // Stencil-read glyph pipeline
         let stencil_grayscale_glyph_pipeline = coverage_pipeline(
@@ -825,6 +818,7 @@ impl WgpuRenderer {
                 stencil_transparent_glyph: stencil_transparent_glyph_pipeline,
                 stencil_rect: stencil_rect_pipeline,
                 stencil_rounded_rect: stencil_rounded_rect_pipeline,
+                stencil_rounded_fill: stencil_rounded_fill_pipeline,
                 stencil_subpixel_glyph: stencil_subpixel_glyph_pipeline,
                 stencil_grayscale_glyph: stencil_grayscale_glyph_pipeline,
                 stencil_image: stencil_image_pipeline,

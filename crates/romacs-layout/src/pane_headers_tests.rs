@@ -33,7 +33,7 @@ fn window(id: u64, x: u32) -> PlacedWindowSnapshot {
 fn header(window: u64, x: u32, face: u32, name: &str) -> PaneHeaderSnapshot {
     let utf8 = format!("{name} vc");
     let n = name.len();
-    let pill = Pill { background: [90, 60, 30], radius: 4, foreground: None };
+    let pill = Pill { background: [90, 60, 30], radius: 4, foreground: None, border: None };
     let segments = vec![
         Segment { bytes: 0..n, name: "tab".into(), pill: Some(pill) },
         Segment { bytes: n..n + 1, name: "right-align".into(), pill: None },
@@ -229,4 +229,72 @@ fn a_column_header_line_is_ruled_off_the_body() {
         _ => None,
     }).unwrap();
     assert!(y >= row - 1.0 && y < 20.0 + 40.0, "the rule at the header line's bottom: {y}, its text ends at {row}");
+}
+
+/// An unfocused pane's floating header at X, Y: a lone tab pill outlined in
+/// BORDER, inset in its pane's corner over the body.
+fn floating(window: u64, x: u32, y: u32, border: [u8; 3]) -> PaneHeaderSnapshot {
+    let pill = Pill { background: [90, 60, 30], radius: 6, foreground: None, border: Some(border) };
+    let segments = vec![Segment { bytes: 0..8, name: "tab".into(), pill: Some(pill) }];
+    PaneHeaderSnapshot { window, x, y, width: 284, height: 20, text: text(" lib.rs "), face: FaceHandle(1),
+        marks: BandMarks { segments, icons: vec![] }, shape: HeaderShape::Float, rule: None, accent: None }
+}
+
+/// A floating header paints its outlined pill alone, flush with its box's
+/// left (no `BAND_PAD`), no ground, hairline or edge across the pane, and
+/// its pane's box stays the window's own: nothing reflows.
+#[test]
+fn a_floating_header_is_a_lone_outlined_pill_over_the_body() {
+    let border = [200, 210, 220];
+    let painted = paint(&frame(vec![header(1, 0, 0, "main.rs"), floating(2, 308, 28, border)]));
+    assert_eq!(tab_line(&painted, 2), " lib.rs ");
+    let grounds = painted.glyphs.iter().filter(|g| matches!(g, FrameGlyph::Background { bounds, .. } if bounds.x >= 300.0)).count();
+    assert_eq!(grounds, 0, "no ground nor edge across the pane");
+    assert!(hairlines(&painted).iter().all(|(window, ..)| *window != DisplayWindowId::new(2)));
+    let pill = painted.rounded_fills.iter().find(|fill| fill.bounds.x >= 300.0).unwrap();
+    assert_eq!((pill.bounds.x, pill.bounds.y, pill.bounds.height), (308.0, 28.0, 20.0));
+    assert_eq!(pill.border, Some(crate::color(border)));
+    assert!(painted.rounded_fills.iter().filter(|fill| fill.bounds.x < 300.0).all(|fill| fill.border.is_none()));
+    let boxes: Vec<_> = painted.panes.iter().map(|pane| (pane.bounds.x, pane.bounds.y, pane.bounds.height)).collect();
+    assert_eq!(boxes, [(0.0, 0.0, 120.0), (300.0, 20.0, 100.0)]);
+}
+
+/// A floating header whose face draws a box paints no box band across its
+/// pane: no stretch past its pill, its outline its pill's border alone; and
+/// its pill is opaque over a translucent frame, an ordinary header's not.
+#[test]
+fn a_boxed_floating_header_paints_no_band_past_its_pill() {
+    let mut snapshot = frame(vec![header(1, 0, 0, "main.rs"), floating(2, 308, 28, [200, 210, 220])]);
+    let boxed = romacs_layout_input::BoxLine { vertical: 1, horizontal: 1, color: Some([255, 0, 0]), style: 0 };
+    snapshot.pane_headers.as_mut().unwrap().faces[1].decor.boxed = Some(boxed);
+    let painted = paint(&snapshot);
+    let window = DisplayWindowId::new(2);
+    let stretches = painted.glyphs.iter().filter(|g| matches!(g, FrameGlyph::Stretch { row_role: GlyphRowRole::TabLine, window_id, .. } if *window_id == window)).count();
+    assert_eq!(stretches, 0, "no box band across the pane");
+    assert_eq!(tab_line(&painted, 2), " lib.rs ");
+    let pills: Vec<_> = painted.rounded_fills.iter().map(|fill| (fill.bounds.x >= 300.0, fill.opaque)).collect();
+    assert!(pills.contains(&(true, true)) && pills.contains(&(false, false)), "{pills:?}");
+}
+
+/// A floating pill's width is the sum of its characters' advances as a
+/// band measures them (`LayoutEngine::measure_band`), each character on its
+/// own as the painter lays it, never a cluster composed as a window's text
+/// measures one: a flag (two regional indicators) included.
+#[test]
+#[expect(clippy::cast_precision_loss, clippy::float_cmp, reason = "whole-pixel advances, summed exactly, far under 2^24 px")]
+fn a_floating_pills_width_is_its_band_measure() {
+    let name = " \u{1F1FA}\u{1F1F8} News ";
+    let mut pill = floating(2, 308, 28, [200, 210, 220]);
+    pill.text = text(name);
+    pill.marks.segments[0].bytes = 0..name.len();
+    let snapshot = frame(vec![header(1, 0, 0, "main.rs"), pill]);
+    let mut engine = LayoutEngine::new().unwrap();
+    let painted = engine.layout_frame(&snapshot, 1, None).unwrap().0;
+    let pill = painted.rounded_fills.iter().find(|fill| fill.bounds.x >= 300.0).unwrap();
+    let input = romacs_layout_input::MeasureInput { font_selection: FontSelectionState::default(), font_alternatives: FontAlternativeState::default(),
+        fontsets: snapshot.fontsets.clone(), no_font: NoFont::default(), faces: vec![snapshot.pane_headers.as_ref().unwrap().faces[1].clone()], text: text(name) };
+    let band: f32 = engine.measure_band(&input, &romacs_layout_input::OneColumn).unwrap().iter().sum();
+    assert_eq!(pill.bounds.width, band, "the painter's pill, the band's measure");
+    let composed: f32 = engine.measure(&input, &romacs_layout_input::OneColumn).unwrap().glyphs.iter().map(|g| g.0 as f32).sum();
+    assert_ne!(composed, band, "a window's text composes the flag: its measure is not the band's");
 }

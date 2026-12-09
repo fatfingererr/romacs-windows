@@ -560,8 +560,8 @@ fn panes(snapshot: &FrameSnapshot) -> Vec<romacs_display_protocol::Pane> {
         let (left, right) = placed.snapshot.chrome.insets();
         let selected = placed.snapshot.id == chrome.selected;
         let edge = if selected { chrome.focus.or(chrome.border) } else { chrome.border };
-        // A pane's box holds its header, the tab-line slot above its body.
-        let header = snapshot.pane_headers.iter().flat_map(|h| &h.headers).find(|h| h.window == placed.snapshot.id).map_or(0, |h| h.height);
+        // A pane's box holds its header, the tab-line slot above its body; a floating one sits on the body.
+        let header = snapshot.pane_headers.iter().flat_map(|h| &h.headers).find(|h| h.window == placed.snapshot.id && h.shape != romacs_layout_input::HeaderShape::Float).map_or(0, |h| h.height);
         let y = placed.y.saturating_sub(header);
         romacs_display_protocol::Pane {
             bounds: Rect::new((placed.x - left) as f32, y as f32, (left + placed.snapshot.width + right) as f32, (placed.y - y + placed.snapshot.height) as f32),

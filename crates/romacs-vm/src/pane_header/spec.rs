@@ -1,21 +1,34 @@
 //! The pane header's compiled segment spec and icons: the active pane's
 //! `romacs-pane-header-segments', another's
-//! `romacs-pane-header-inactive-segments' where bound, parsed once per spec
-//! revision into `BarItem`s, built-in segments by name.
+//! `romacs-pane-header-inactive-segments' where bound, a floating one's
+//! `romacs-pane-header-float-segments`, parsed once per spec revision into
+//! `BarItem`s, built-in segments by name.
 use super::render::BarState;
-use crate::{Known, Result, Value, Vm, data::Object, frame::PaneHeaderStyle};
+use crate::{Known, Result, Value, Vm, data::Object};
+use romacs_layout_input::HeaderShape;
 
 /// How a pane header renders: for the active pane or another, the active
 /// one holding the input focus, whether it carries the frame-wide state
-/// (`host': REC, the recursive edit, `global-mode-string'), and its
-/// frame's style. None is a mode line's text.
+/// (`host': REC, the recursive edit, `global-mode-string'), and how it
+/// is drawn: as its frame's style shapes it, or floating over its pane's
+/// body (`HeaderShape::Float`, an unfocused `float` pane's corner pill).
+/// None is a mode line's text.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct HeaderLook {
     pub(super) active: bool,
     pub(super) focused: bool,
     pub(super) host: bool,
-    pub(super) style: PaneHeaderStyle,
+    pub(super) shape: HeaderShape,
 }
+
+impl HeaderLook {
+    /// Whether it floats over its pane's body.
+    pub(super) fn floating(self) -> bool { self.shape == HeaderShape::Float }
+}
+
+/// What a compiled spec was compiled under: the spec epoch, its list's
+/// content and whether it was a floating header's.
+pub(super) type SpecKey = (u64, (u64, u64), bool);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Builtin {
@@ -54,12 +67,16 @@ impl BarItem {
 impl Vm {
     pub(super) fn sync_bar_spec(&mut self, state: &mut BarState) -> Result<()> {
         let list = self.bar_spec_list(state.look);
-        let key = (self.known_var(Known::RomacsPaneHeaderSpecEpoch).0, self.content_key(list));
+        let floating = state.look.is_some_and(HeaderLook::floating);
+        let key = (self.known_var(Known::RomacsPaneHeaderSpecEpoch).0, self.content_key(list), floating);
         if state.spec_epoch == key { return Ok(()); }
         state.spec.clear();
         // A pane header no segment list names shows its tab and, on its
-        // right, its header line, as the default lists do.
-        if state.look.is_some() && list == Value::UNBOUND {
+        // right, its header line, as the default lists do; a floating one
+        // its tab alone.
+        if floating && matches!(list, Value::NIL | Value::UNBOUND) {
+            state.spec.push(BarItem::Builtin(Builtin::Tab, None));
+        } else if state.look.is_some() && list == Value::UNBOUND {
             state.spec.extend([Builtin::Tab, Builtin::RightAlign, Builtin::HeaderLine].map(|b| BarItem::Builtin(b, None)));
         }
         let mut cur = list;
@@ -71,10 +88,14 @@ impl Vm {
         Ok(())
     }
 
-    /// The segment list a header of LOOK reads: another pane's
+    /// The segment list a header of LOOK reads: a floating one's
+    /// `romacs-pane-header-float-segments`; another pane's
     /// `romacs-pane-header-inactive-segments` where bound, else
     /// `romacs-pane-header-segments`, which a mode line's text reads too.
     pub(super) fn bar_spec_list(&mut self, look: Option<HeaderLook>) -> Value {
+        if look.is_some_and(HeaderLook::floating) {
+            return self.names.get("romacs-pane-header-float-segments").copied().map_or(Value::UNBOUND, |slot| self.var(slot));
+        }
         let inactive = look.is_some_and(|l| !l.active).then(|| self.names.get("romacs-pane-header-inactive-segments").copied()).flatten();
         inactive.map(|slot| self.var(slot)).filter(|&v| v != Value::UNBOUND)
             .unwrap_or_else(|| self.known_var(Known::RomacsPaneHeaderSegments))

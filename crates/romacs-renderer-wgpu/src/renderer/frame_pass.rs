@@ -4,9 +4,11 @@
 //! 1. CPU collection phases build per-layer vertex sets (`layer_backgrounds`,
 //!    `layer_chrome`) from the frame glyph buffer.
 //! 2. A single render pass draws the layers in the documented z-order
-//!    (backgrounds -> text -> decorations -> borders -> media -> cursors);
-//!    the pass-side phases live in `layer_text`, `layer_media`, and
-//!    `layer_chrome`.
+//!    (backgrounds -> buffer text -> buffer media (images, shader surfaces)
+//!    -> chrome backgrounds and pills -> chrome text -> chrome images ->
+//!    cursors), so chrome (a floating pane header's pill) shows over a
+//!    browser's or document's surface; the pass-side phases live in
+//!    `layer_text`, `layer_media`, and `layer_chrome`.
 //!
 //! [`FrameParams`] carries the immutable per-frame inputs through both
 //! stages; [`FramePassCtx`] bundles the active render pass with those

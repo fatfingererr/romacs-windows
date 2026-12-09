@@ -248,7 +248,7 @@ fn an_icon_keeps_its_colour_on_a_pill_where_it_reads() {
                           face_runs: vec![run(0..4, 1), run(4..8, 2), run(8..12, 3), run(16..17, 1)], raw: vec![] },
         face: FaceHandle(0), faces: vec![face([9; 3], [30, 40, 50]), face(own, [30, 40, 50]), face(faint, [30, 40, 50]), face(under, [30, 40, 50])],
         marks: BandMarks { segments: vec![Segment { bytes: 0..17, name: "buffer".into(),
-                                                    pill: Some(Pill { background: pill, radius: 6, foreground: Some(text) }) }],
+                                                    pill: Some(Pill { background: pill, radius: 6, foreground: Some(text), border: None }) }],
                            icons: vec![] },
     });
     let painted = lay_out(snapshot);
@@ -308,7 +308,7 @@ fn a_header_draws_pills_and_icons() {
     // The GUI host registers Romacs Icons at startup (vm-gui fonts.rs).
     assert!(romacs_font::register_font_file(&romacs_icon_font::file_in(&std::env::temp_dir().join("romacs-layout-icons")).unwrap()));
     let mut snapshot = frame(window("x", LineWrap::Window), None);
-    let pill = Pill { background: [90, 20, 20], radius: 6, foreground: Some([1, 2, 3]) };
+    let pill = Pill { background: [90, 20, 20], radius: 6, foreground: Some([1, 2, 3]), border: None };
     set_header(&mut snapshot, marked_band(" ab*", BandMarks {
         segments: vec![Segment { bytes: 1..3, name: "buffer".into(), pill: Some(pill) }], icons: vec![(3, '\u{F0CFB}')] }));
     let painted = lay_out(snapshot);
@@ -495,7 +495,7 @@ fn a_bar_s_box_is_one_run_and_a_segment_s_its_own() {
 #[test]
 fn header_text_change_keeps_face_table_unchanged() {
     let mut engine = romacs_layout::LayoutEngine::new().unwrap();
-    let pill = Pill { background: [90, 20, 20], radius: 6, foreground: Some([1, 2, 3]) };
+    let pill = Pill { background: [90, 20, 20], radius: 6, foreground: Some([1, 2, 3]), border: None };
     let make = |text: &str, point: usize| {
         let mut w = window("abcde", LineWrap::Window);
         w.point_byte = point;
@@ -530,7 +530,7 @@ fn header_face_or_pill_change_rerealizes() {
     let mut engine = romacs_layout::LayoutEngine::new().unwrap();
     let make = |fg: [u8; 3], bg: [u8; 3], pill_fg: [u8; 3]| {
         let mut s = frame(window("x", LineWrap::Window), None);
-        let pill = Pill { background: [90, 20, 20], radius: 6, foreground: Some(pill_fg) };
+        let pill = Pill { background: [90, 20, 20], radius: 6, foreground: Some(pill_fg), border: None };
         set_header(&mut s, Band {
             x: 0, y: 150, width: 116, height: 20,
             text: TextSlice { extends: vec![], utf8: " ab ".into(), face_runs: vec![], raw: vec![] },

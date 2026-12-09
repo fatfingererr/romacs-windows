@@ -10,6 +10,18 @@ use romacs_layout_input::{Columns, FrameSnapshot, MeasureInput, Measured, Query,
 /// the VM's width rule, given with each question.
 pub trait LayoutHost {
     fn measure(&mut self, input: &MeasureInput, columns: &dyn Columns) -> Result<Measured, String>;
+    /// The advance of each of INPUT's characters as the host paints a
+    /// band of them (a pane header): each character on its own, no cluster
+    /// composed. A host whose bands lay out as its `measure` answers keeps
+    /// this default.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if font resolution or layout fails.
+    #[expect(clippy::cast_precision_loss, reason = "an advance is far under 2^24 px")]
+    fn measure_band(&mut self, input: &MeasureInput, columns: &dyn Columns) -> Result<Vec<f32>, String> {
+        Ok(self.measure(input, columns)?.glyphs.iter().map(|g| g.0 as f32).collect())
+    }
     /// What painting FRAME would report, presenting nothing.
     fn lay_out(&mut self, frame: &FrameSnapshot, columns: &dyn Columns) -> Result<Vec<WindowEnd>, String>;
     /// Answer pure layout QUERY over VIEW and CTX without building a snapshot.
@@ -43,6 +55,13 @@ impl Vm {
             return Err("layout host answered for other input".into());
         }
         Ok(measured)
+    }
+    /// INPUT's advances as the host paints a band of it (`LayoutHost::measure_band`).
+    pub(crate) fn host_band_advances(&mut self, input: &MeasureInput) -> crate::Result<Vec<f32>> {
+        let columns = self.width_rule()?;
+        let advances = self.ui(|ui| ui.layout_host.as_mut().map(|host| host.measure_band(input, &columns))).flatten().ok_or("no layout host")??;
+        if advances.len() != input.text.utf8.chars().count() { return Err("layout host answered for other input".into()); }
+        Ok(advances)
     }
     /// What painting FRAME, one window showing BUFFER, would report for it.
     pub(crate) fn host_lay_out(&mut self, frame: &FrameSnapshot, buffer: Value) -> crate::Result<WindowEnd> {

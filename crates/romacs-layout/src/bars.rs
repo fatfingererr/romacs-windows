@@ -1,11 +1,11 @@
 //! The frame's bars painted over its windows: the tab bar across its top,
 //! and the marked bands (`Marked`) the pane headers' painter
 //! (`pane_headers.rs`) is made of.
-use crate::{Store, color, contrast, edges, face_at, faces, advance, is_icon, panes, set_glyph_box_edges, validate_runs, whole};
+use crate::{Backend, LayoutEngine, Store, color, contrast, edges, face_at, faces, advance, is_icon, panes, set_glyph_box_edges, validate_runs, whole};
 use crate::glyphless::Glyphless;
 use romacs_display_protocol::{frame_glyphs::GlyphRowRole, DisplayWindowId, FaceId, FrameGlyphBuffer, Rect};
 use romacs_font::FontResolver;
-use romacs_layout_input::{NoFont, BAND_ACCENT, TabBarSnapshot, TextSlice, FrameSnapshot, Face};
+use romacs_layout_input::{BandMarks, Columns, MeasureInput, NoFont, BAND_ACCENT, HeaderShape, TabBarSnapshot, TextSlice, FrameSnapshot, Face};
 
 /// SNAPSHOT's tab bar, pane headers and panes over its windows in FRAME.
 pub(crate) fn paint_bars(frame: &mut FrameGlyphBuffer, snapshot: &FrameSnapshot, store: &mut Store) -> Result<(), String> {
@@ -84,16 +84,17 @@ pub(crate) struct Marked<'a> {
     pub(crate) marks: &'a romacs_layout_input::BandMarks,
     pub(crate) bounds: Rect,
     pub(crate) accent: Option<[u8; 3]>,
-    /// How far the box its row of text is centred in, and its pills fill,
-    /// stays from its top and bottom (`HeaderShape::insets`).
-    pub(crate) insets: (f32, f32),
+    /// How it is drawn: how far the box its row of text is centred in,
+    /// and its pills fill, stays from its top and bottom
+    /// (`HeaderShape::insets`), its room at either end, its ground.
+    pub(crate) shape: HeaderShape,
 }
 
 impl Marked<'_> {
     /// The box its row of text is centred in, and its pills fill: its
     /// bounds less its insets.
     pub(crate) fn text_box(&self) -> Rect {
-        let (above, below) = self.insets;
+        let (above, below) = self.shape.insets();
         let b = self.bounds;
         Rect::new(b.x, b.y + above, b.width, (b.height - above - below).max(0.0))
     }
@@ -141,6 +142,35 @@ pub(crate) fn band_chars(band: &Marked, realized: &[std::rc::Rc<faces::Realized>
     has_glyphless
 }
 
+impl LayoutEngine {
+    /// The advance of each of INPUT's characters as a pane header's painter
+    /// lays them out (`band_chars`): each character on its own, never a
+    /// cluster composed as a window's text composes one (`measure`), one
+    /// no face run covers in INPUT's first face, its faces realised after
+    /// that face as the painter's after its palette's first; in cells, as
+    /// `measure` answers. What a click on a band places by.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for faces INPUT's runs do not index, or when a font
+    /// fails to resolve.
+    #[expect(clippy::cast_precision_loss, reason = "a cell is far under 2^24 px wide")]
+    pub fn measure_band(&mut self, input: &MeasureInput, columns: &dyn Columns) -> Result<Vec<f32>, String> {
+        if input.faces.is_empty() { return Err("missing face".into()); }
+        validate_runs(&input.text, input.faces.len())?;
+        if matches!(self.store.backend, Backend::Cells { .. }) { return Ok(self.measure(input, columns)?.glyphs.iter().map(|g| g.0 as f32).collect()); }
+        self.store.rules(input.font_selection, &input.font_alternatives, &input.fontsets, &input.no_font);
+        let Store { backend: Backend::Fonts(resolver), faces: cache, .. } = &mut self.store else { return Err("a layout in character cells has no fonts".into()) };
+        let mut fonts = faces::Fonts::Resolver(resolver);
+        let realized = input.faces.iter().map(|f| cache.realize(f, input.faces.first(), &mut fonts)).collect::<Result<Vec<_>, _>>()?;
+        let marks = BandMarks::default();
+        let band = Marked { text: &input.text, faces: &input.faces, face: 0, marks: &marks, bounds: Rect::default(), accent: None, shape: HeaderShape::Float };
+        let (mut chars, mut advances) = (vec![], vec![]);
+        band_chars(&band, &realized, &mut chars, &mut advances, cache, &mut fonts);
+        Ok(advances)
+    }
+}
+
 /// Paint pill fills in the band's text box (`Marked::insets`), fill
 /// `char_pill` slots, and return distinct `(face_index, pill_foreground)` keys.
 pub(crate) fn band_pills(frame: &mut FrameGlyphBuffer, band: &Marked, chars: &[(usize, char, usize)],
@@ -155,7 +185,8 @@ pub(crate) fn band_pills(frame: &mut FrameGlyphBuffer, band: &Marked, chars: &[(
         let (last, width) = visible.last().unwrap_or((start, first_w));
         frame.rounded_fills.push(romacs_display_protocol::RoundedFill {
             bounds: Rect::new(bounds.x + start, bounds.y, last + width - start, bounds.height),
-            radius: pill.radius as f32, color: color(pill.background),
+            radius: pill.radius as f32, color: color(pill.background), border: pill.border.map(color),
+            opaque: band.shape == HeaderShape::Float,
         });
         let Some(foreground) = pill.foreground else { continue };
         for (i, &(_, ch, index)) in chars[first..end].iter().enumerate() {
@@ -222,8 +253,9 @@ pub(crate) fn paint_band_glyphs(frame: &mut FrameGlyphBuffer, band: &Marked, cha
                      (base, realized, glyphless): (u32, &[std::rc::Rc<faces::Realized>], &Glyphless)) -> Result<(), String> {
     let (text, face, bounds, background) = (band.text, band.face, band.bounds, band.faces[band.face].background);
     let [_, centre_marker, _, right_marker, _] = band.marks.zones(text);
-    let band_box = band.faces[face].decor.boxed;
-    let boxes = band_box.is_some() || chars.iter().any(|c| band.faces[c.2].decor.boxed.is_some());
+    // A floating pill draws its outline as its pill's border, no box.
+    let box_of = |index: usize| band.faces[index].decor.boxed.filter(|_| band.shape != HeaderShape::Float);
+    let (band_box, boxes) = (box_of(face), box_of(face).is_some() || chars.iter().any(|c| box_of(c.2).is_some()));
     let row_ascent = if boxes { chars.iter().map(|c| realized[c.2].metrics.0).fold(realized[face].metrics.0, f32::max) } else { 0.0 };
     // The row of text centred in the band's text box, its room above and below.
     let line = chars.iter().map(|c| realized[c.2].metrics.1).fold(realized[face].metrics.1, f32::max);
@@ -244,7 +276,7 @@ pub(crate) fn paint_band_glyphs(frame: &mut FrameGlyphBuffer, band: &Marked, cha
         let (y, ascent, height) = if boxes { (bounds.y, row_ascent + top, bounds.height) } else { (bounds.y + top, realized[index].metrics.0, realized[index].metrics.1) };
         let (left, id) = (bounds.x + x, char_pill[i].map_or_else(|| id_of(index), |s| pills[s].2));
         fill(frame, &mut run, filled, left);
-        let own = band.faces[index].decor.boxed;
+        let own = box_of(index);
         if own.is_none() && band_box.is_some() { fill(frame, &mut run, left, left + width); }
         let at = match glyphless.get(index, shown) {
             Some(glyph) => {

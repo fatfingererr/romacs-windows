@@ -444,6 +444,59 @@ empty input."
       (customize-set-variable 'romacs-browser-show-header-line nil)
       (when (buffer-live-p buf) (kill-buffer buf)))))
 
+(ert-deftest romacs-browser-header-line-coordinates-with-float ()
+  "A browser page floats its pane header while its URL header line is off,
+and embeds the header line while it is on, by `romacs-pane-header--derived'
+alone (`float', then `embed', whatever the frame's header line placement): a page's own `romacs-pane-header' is never written, whatever order
+`romacs-pane-header-float-modes' and `romacs-browser-show-header-line' are
+set in, and the ruler shows over a derived float and gives it back."
+  (require 'romacs-pane-header)
+  (let ((was-mode (bound-and-true-p romacs-pane-header-mode))
+        (saved romacs-pane-header-float-modes)
+        (auto (generate-new-buffer " *browser-float-auto*"))
+        (manual (generate-new-buffer " *browser-float-manual*"))
+        (late nil))
+    (unwind-protect
+        (progn
+          (romacs-pane-header-mode 1)
+          (customize-set-variable 'romacs-browser-show-header-line nil)
+          (with-current-buffer auto (romacs-browser-mode))
+          (with-current-buffer manual (romacs-browser-mode) (setq-local romacs-pane-header 'float))
+          (should (eq (buffer-local-value 'romacs-pane-header--derived auto) 'float))
+          ;; 1. The URL header line on: the page embeds it; off: floats again.
+          (customize-set-variable 'romacs-browser-show-header-line t)
+          (should (eq (buffer-local-value 'romacs-pane-header--derived auto) 'embed))
+          (should-not (local-variable-p 'romacs-pane-header auto))
+          ;; 3. A page's own `float' stands with the header line on.
+          (should (eq (buffer-local-value 'romacs-pane-header manual) 'float))
+          (customize-set-variable 'romacs-browser-show-header-line nil)
+          (should (eq (buffer-local-value 'romacs-pane-header--derived auto) 'float))
+          ;; 2. The browser dropped from the float modes, the header line
+          ;; on, a page opened, the browser added back: it still embeds.
+          (setopt romacs-pane-header-float-modes (remq 'romacs-browser-mode saved))
+          (customize-set-variable 'romacs-browser-show-header-line t)
+          (setq late (generate-new-buffer " *browser-float-late*"))
+          (with-current-buffer late (romacs-browser-mode))
+          (setopt romacs-pane-header-float-modes saved)
+          (should (eq (buffer-local-value 'romacs-pane-header--derived late) 'embed))
+          (should (equal (buffer-local-value 'header-line-format late) romacs-browser--header-line-format))
+          (customize-set-variable 'romacs-browser-show-header-line nil)
+          ;; 4. The ruler over a derived float, and back.
+          (with-current-buffer auto
+            (should (romacs-pane-header--automatic-p))
+            (let ((romacs-pane-header-column-modes '(ruler-mode)) (ruler-mode t))
+              (romacs-pane-header--ruler)
+              (should (eq romacs-pane-header t))
+              (setq ruler-mode nil)
+              (romacs-pane-header--ruler))
+            (should (eq romacs-pane-header 'auto))
+            (should (eq romacs-pane-header--derived 'float))))
+      (customize-set-variable 'romacs-browser-show-header-line nil)
+      (setopt romacs-pane-header-float-modes saved)
+      (romacs-pane-header-mode (if was-mode 1 -1))
+      (dolist (b (list auto manual late))
+        (when (buffer-live-p b) (kill-buffer b))))))
+
 (defconst romacs-browser-tests--dir
   (file-name-directory (or load-file-name buffer-file-name))
   "Directory containing this test file.")

@@ -146,6 +146,11 @@ pub(super) struct DisplayState {
     /// revision (`Vm::refit_pane_headers`).
     #[snapshot(fresh)]
     pub(super) header_fit: Option<(u64, Vec<romacs_layout_input::Face>, u32)>,
+    /// The row height measured for a floating pane header's face
+    /// (`romacs-pane-header-float`) at a face revision, apart from the
+    /// ordinary headers' (`Vm::float_header_height`).
+    #[snapshot(fresh)]
+    pub(super) float_fit: Option<(u64, romacs_layout_input::Face, u32)>,
     /// Advanced by `force-mode-line-update' and `set-buffer-modified-p':
     /// GNU's `update_mode_lines'; every pane header is expanded again.
     pub(crate) mode_line_epoch: u64,
@@ -394,6 +399,7 @@ impl DisplayState {
             bases: std::collections::BTreeMap::new(),
             face_revision: 0,
             header_fit: None,
+            float_fit: None,
             mode_line_epoch: 0,
             frame_revision: 0,
             invalidations: 0,

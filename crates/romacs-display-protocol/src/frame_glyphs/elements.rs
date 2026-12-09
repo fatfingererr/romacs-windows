@@ -2,7 +2,7 @@
 
 use super::{FrameGlyph, GlyphRowRole};
 use crate::cursor::CursorStyle;
-use crate::types::{Color, DisplayWindowId, Rect};
+use crate::types::{Color, DisplayWindowId, Point, Rect};
 
 /// Unified per-window cursor emitted by layout.
 ///
@@ -153,10 +153,25 @@ pub struct Pane {
 
 /// A rounded background behind a chrome row's text (a pane header's
 /// pills, VM2-PANE-HEADER): BOUNDS filled in COLOR with corners of RADIUS,
-/// over the row's own backgrounds and under its glyphs.
+/// over the row's own backgrounds and under its glyphs; outlined 1 px in
+/// BORDER where it has one (a floating header's pill, over any content).
+/// An OPAQUE one (a floating header's pill) is painted whole over a
+/// translucent frame (`alpha-background`), never as see-through as its
+/// background.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RoundedFill {
     pub bounds: Rect,
     pub radius: f32,
     pub color: Color,
+    #[serde(default)]
+    pub border: Option<Color>,
+    #[serde(default)]
+    pub opaque: bool,
+}
+
+impl RoundedFill {
+    /// Whether POINT falls on it as it is drawn, its rounded corners' cutouts
+    /// outside (`Rect::contains_rounded`).
+    #[must_use]
+    pub fn contains(&self, point: Point) -> bool { self.bounds.contains_rounded(point, self.radius) }
 }

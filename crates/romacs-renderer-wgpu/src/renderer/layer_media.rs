@@ -220,8 +220,17 @@ pub(super) fn textured_quad_vertices_uv(
 }
 
 impl WgpuRenderer {
-    /// Draw inline images on top of text.
-    pub(super) fn draw_inline_images(&mut self, ctx: &mut FramePassCtx<'_, '_>) {
+    /// The buffer's inline media over its text and under chrome (a
+    /// floating pane header's pill shows over a browser or a document):
+    /// its images, then its shader surfaces.
+    pub(super) fn draw_buffer_media(&mut self, ctx: &mut FramePassCtx<'_, '_>) {
+        self.draw_inline_images(ctx, false);
+        self.draw_inline_surfaces(ctx);
+    }
+
+    /// Draw inline images on top of text: chrome rows' (CHROME) over
+    /// chrome backgrounds, or the others'.
+    pub(super) fn draw_inline_images(&mut self, ctx: &mut FramePassCtx<'_, '_>, chrome: bool) {
         let frame_glyphs = ctx.params.frame_glyphs;
         // Gather quads for images with a ready texture (same skip logic the
         // per-quad draw used), then upload once and draw per-image ranges.
@@ -229,7 +238,7 @@ impl WgpuRenderer {
 
         for glyph in &frame_glyphs.glyphs {
             if let FrameGlyph::Image {
-                image_id,
+                row_role, image_id,
                 source_rect,
                 x,
                 y,
@@ -237,7 +246,7 @@ impl WgpuRenderer {
                 height,
                 clip_rect,
                 ..
-            } = glyph
+            } = glyph && row_role.is_chrome() == chrome
             {
                 let effective_clip = *clip_rect;
                 let (

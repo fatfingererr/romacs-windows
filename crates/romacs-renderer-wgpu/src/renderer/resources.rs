@@ -34,6 +34,7 @@ pub(crate) struct Pipelines {
     pub(crate) stencil_transparent_glyph: DeferredResource<wgpu::RenderPipeline>,
     pub(crate) stencil_rect: DeferredResource<wgpu::RenderPipeline>,
     pub(crate) stencil_rounded_rect: DeferredResource<wgpu::RenderPipeline>,
+    pub(crate) stencil_rounded_fill: DeferredResource<wgpu::RenderPipeline>,
     pub(crate) stencil_grayscale_glyph: DeferredResource<wgpu::RenderPipeline>,
     pub(crate) stencil_subpixel_glyph: DeferredResource<wgpu::RenderPipeline>,
     pub(crate) stencil_image: DeferredResource<wgpu::RenderPipeline>,
@@ -221,6 +222,7 @@ mod deferred_tests {
                 "stencil_rounded_rect",
                 &renderer.pipelines.stencil_rounded_rect,
             ),
+            ("stencil_rounded_fill", &renderer.pipelines.stencil_rounded_fill),
             (
                 "stencil_grayscale_glyph",
                 &renderer.pipelines.stencil_grayscale_glyph,

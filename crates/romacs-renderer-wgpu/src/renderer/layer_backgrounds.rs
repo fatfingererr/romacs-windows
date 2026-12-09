@@ -14,7 +14,38 @@ use romacs_display_protocol::types::{Color, DisplayWindowId, FaceId, Rect};
 
 use super::super::vertex::{RectVertex, RoundedRectVertex};
 use super::WgpuRenderer;
+use super::dynamic_buffer::FrameVertexArena;
 use super::frame_pass::{BoxSpan, BoxSpanSet, FrameParams, FramePassCtx, collect_frame_box_spans};
+
+/// A floating pill's halo: how far it reaches past the pill's left and
+/// right, top, and bottom edges and its corners, and its colour, a soft
+/// neutral shadow that parts the pill from busy content passing behind it.
+const PILL_HALO: (f32, f32, f32, f32) = (1.5, 0.5, 2.0, 1.5);
+const PILL_HALO_COLOR: Color = Color::new(0.0, 0.0, 0.0, 0.22);
+
+/// A floating header's pills (`RoundedFill::opaque`), drawn whole at full
+/// alpha over a translucent frame (`alpha-background`), never scaled by
+/// it: each one's halo and fill, which the shader fills premultiplied,
+/// and its outline, which it strokes in straight alpha, each batch in the
+/// pipeline that blends it as it is made.
+#[derive(Default)]
+pub(super) struct OpaquePills { fills: Vec<RoundedRectVertex>, outlines: Vec<RoundedRectVertex> }
+
+impl OpaquePills {
+    /// Draw them in PASS, in its bind group or BINDING: the fills in FILL,
+    /// a premultiplied source-over pipeline, the outlines over them in
+    /// OUTLINE, a straight-alpha one, uploaded through ARENA.
+    pub(super) fn draw(&self, pass: &mut wgpu::RenderPass<'_>, (fill, outline): (&wgpu::RenderPipeline, &wgpu::RenderPipeline), binding: Option<&wgpu::BindGroup>,
+                       (device, queue, arena): (&wgpu::Device, &wgpu::Queue, &mut FrameVertexArena<RoundedRectVertex>)) {
+        for (pipeline, vertices) in [(fill, &self.fills), (outline, &self.outlines)] {
+            let Some(upload) = arena.upload(device, queue, vertices) else { continue };
+            pass.set_pipeline(pipeline);
+            if let Some(binding) = binding { pass.set_bind_group(0, binding, &[]); }
+            pass.set_vertex_buffer(0, upload.buffer_slice());
+            pass.draw(0..u32::try_from(vertices.len()).unwrap_or(u32::MAX), 0..1);
+        }
+    }
+}
 
 /// True when `face_id` draws a visible box (sharp or rounded), whose background
 /// must stay tight to its border rather than flattening to the row's band.
@@ -616,6 +647,32 @@ impl WgpuRenderer {
         self.draw_background_rounded_rects(pass, &box_fill_vertices, opacity);
     }
 
+    /// FILL, a chrome row's rounded background, moved OFFSET: filled, and
+    /// outlined 1 px over it where it has a border.
+    pub(super) fn add_rounded_fill(&self, vertices: &mut Vec<RoundedRectVertex>, fill: &romacs_display_protocol::RoundedFill, (x, y): (f32, f32)) {
+        let b = fill.bounds;
+        self.add_rounded_rect(vertices, b.x + x, b.y + y, b.width, b.height, 0.0, fill.radius, &fill.color);
+        if let Some(border) = fill.border {
+            self.add_rounded_rect(vertices, b.x + x, b.y + y, b.width, b.height, 1.0, fill.radius, &border);
+        }
+    }
+
+    /// FILLS, chrome rows' rounded backgrounds, moved OFFSET onto VERTICES,
+    /// but for the opaque ones (a floating header's pills), which it gives
+    /// back apart (`OpaquePills`), each on its halo.
+    pub(super) fn add_rounded_fills(&self, vertices: &mut Vec<RoundedRectVertex>, fills: &[romacs_display_protocol::RoundedFill], (x, y): (f32, f32)) -> OpaquePills {
+        let mut opaque = OpaquePills::default();
+        for fill in fills {
+            if !fill.opaque { self.add_rounded_fill(vertices, fill, (x, y)); continue; }
+            let (b, (side, top, bottom, corner)) = (fill.bounds, PILL_HALO);
+            self.add_rounded_rect(&mut opaque.fills, b.x + x - side, b.y + y - top, b.width + 2.0 * side, b.height + top + bottom,
+                                  0.0, fill.radius + corner, &PILL_HALO_COLOR);
+            self.add_rounded_rect(&mut opaque.fills, b.x + x, b.y + y, b.width, b.height, 0.0, fill.radius, &fill.color);
+            if let Some(border) = fill.border { self.add_rounded_rect(&mut opaque.outlines, b.x + x, b.y + y, b.width, b.height, 1.0, fill.radius, &border); }
+        }
+        opaque
+    }
+
     /// Draw the overlay background rects and rounded box fills. Runs at the
     /// start of the overlay text pass so overlay text lands on top.
     pub(super) fn draw_overlay_background_layer(
@@ -647,11 +704,8 @@ impl WgpuRenderer {
         // Draw filled rounded rect backgrounds for overlay ROUNDED boxed spans.
         {
             let mut overlay_box_fill: Vec<RoundedRectVertex> = Vec::new();
-            // Chrome rows' rounded backgrounds (the pane headers' pills).
-            for fill in &ctx.params.frame_glyphs.rounded_fills {
-                self.add_rounded_rect(&mut overlay_box_fill, fill.bounds.x, fill.bounds.y, fill.bounds.width,
-                                      fill.bounds.height, 0.0, fill.radius, &fill.color);
-            }
+            // Chrome rows' rounded backgrounds (the pane headers' pills), the opaque apart.
+            let opaque_fill = self.add_rounded_fills(&mut overlay_box_fill, &ctx.params.frame_glyphs.rounded_fills, (0.0, 0.0));
             for span in box_spans {
                 if !span.row_role.is_chrome() {
                     continue;
@@ -667,6 +721,8 @@ impl WgpuRenderer {
                 }
             }
             self.draw_background_rounded_rects(render_pass, &overlay_box_fill, opacity);
+            let pipelines = (&*self.pipelines.rounded_fill, &*self.pipelines.rounded_rect);
+            opaque_fill.draw(render_pass, pipelines, None, (&*self.device, &*self.queue, &mut self.arenas.rounded));
         }
     }
 }

@@ -364,13 +364,31 @@ impl Vm {
         let window_system = self.window_system_open();
         if !window_system || params.style == crate::frame::PaneHeaderStyle::None { return Ok(HeaderPlacement::Legacy); }
         let header_line = self.raw_header_line_format(window)? != Value::NIL;
-        let slot = self.slot("romacs-pane-header");
-        let want = match self.value_in_buffer(slot, buffer).unwrap_or(Value::UNBOUND) {
-            Value::NIL => PaneWant::Never,
-            Value::TRUE => PaneWant::Below,
-            v => PaneWant::named(v.index_if(7).and_then(|i| i.checked_sub(1)).and_then(|s| self.symbol_names.get(s)).map(String::as_str)),
-        };
+        let want = self.buffer_pane_want(buffer);
         Ok(placement::pane_header_placement(window_system, params, want, header_line))
+    }
+
+    /// What BUFFER's `romacs-pane-header` asks for (`PaneWant`): its own
+    /// choice where it made one; under `auto`, what Romacs derived for it
+    /// (`romacs-pane-header--derived`: `float` for a mode of
+    /// `romacs-pane-header-float-modes`, `embed` for one whose header line
+    /// it shows), which never overrides a choice.
+    fn buffer_pane_want(&mut self, buffer: Value) -> PaneWant {
+        let want_of = |vm: &mut Self, name: &str| {
+            let slot = vm.slot(name);
+            match vm.value_in_buffer(slot, buffer).unwrap_or(Value::UNBOUND) {
+                Value::NIL => PaneWant::Never,
+                Value::TRUE => PaneWant::Below,
+                v => PaneWant::named(v.index_if(7).and_then(|i| i.checked_sub(1)).and_then(|s| vm.symbol_names.get(s)).map(String::as_str)),
+            }
+        };
+        match want_of(self, "romacs-pane-header") {
+            PaneWant::Auto => match want_of(self, "romacs-pane-header--derived") {
+                derived @ (PaneWant::Float | PaneWant::Embed) => derived,
+                _ => PaneWant::Auto,
+            },
+            want => want,
+        }
     }
 
     /// The height of WINDOW's pane header, GNU's tab line (window.c

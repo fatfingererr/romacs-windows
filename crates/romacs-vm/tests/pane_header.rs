@@ -1082,3 +1082,342 @@ fn a_lone_long_header_line_segment_takes_an_ellipsis() {
         assert!(width <= 52, "{width} columns: {:?}", header.text.utf8);
     }
 }
+
+/// Two panes, W2's buffer `float` with a header line and a mode name, the
+/// floating pill's faces defined, W1 selected.
+fn floating_panes() -> Vm {
+    let mut vm = two_panes("pill");
+    eval(&mut vm, "(progn (defface romacs-pane-header-float '((t :background \"#202020\" :foreground \"#e0e0e0\")) \"F.\")
+        (defface romacs-pane-header-float-border '((t :foreground \"#808080\")) \"B.\")
+        (setq global-mode-string \"GMS\")
+        (with-current-buffer \"other\" (setq-local romacs-pane-header 'float header-line-format \"columns\" mode-name \"Browser\")))");
+    vm
+}
+
+/// W2's body's left edge, past its fringe and margin: where its floating
+/// pill's inset starts, as its top's does from its body's top.
+const BODY_LEFT: &str = "(car (window-inside-pixel-edges w2))";
+
+const FLOAT_GEOMETRY: &str = "(list (window-tab-line-height w2) (window-header-line-height w2) (window-pixel-top w2) (window-inside-pixel-edges w2))";
+
+/// A `float` pane shows no band, focused or not, so its body never
+/// reflows: off the active pane, a compact pill outlined in
+/// `romacs-pane-header-float-border` floats in its body's top left corner,
+/// inset alike from its body's left and top edges,
+/// its tab alone in `romacs-pane-header-float`, no mode named; the active
+/// pane shows none.
+#[test]
+fn a_float_pane_floats_its_pill_only_off_the_active_pane() {
+    let mut vm = floating_panes();
+    let geometry = eval(&mut vm, FLOAT_GEOMETRY);
+    assert!(geometry.starts_with("(0 0 0 "), "{geometry}");
+    let left: u32 = eval(&mut vm, BODY_LEFT).parse().unwrap();
+    let all = headers(&mut vm);
+    let id = id(&mut vm, "w2");
+    let header = all.headers.iter().find(|h| h.window == id).expect("a floating header");
+    assert_eq!((header.shape, header.rule, header.accent), (romacs_layout_input::HeaderShape::Float, None, None));
+    assert_eq!((header.x, header.y), (left + 8, 8));
+    assert_eq!(segments(header), ["float", "tab"], "one pill over the tab");
+    assert_eq!(header.text.utf8.trim(), "other", "no mode, no frame-wide state");
+    let pill = header.marks.segments[0].pill.expect("always a pill");
+    assert_eq!((pill.background, pill.border), ([0x20; 3], Some([0x80; 3])));
+    assert_eq!(all.faces[header.face.0 as usize].background, [0x20; 3]);
+    let at = header.text.utf8.find("other").unwrap();
+    let run = header.text.face_runs.iter().find(|r| r.bytes.contains(&at)).unwrap();
+    assert_eq!(all.faces[run.face.0 as usize].foreground, [0xe0; 3]);
+    eval(&mut vm, "(select-window w2)");
+    assert!(header_of(&mut vm, "w2").is_none(), "the active pane shows none");
+    assert_eq!(eval(&mut vm, FLOAT_GEOMETRY), geometry, "no reflow as the focus moves");
+}
+
+/// The frame-wide state never moves onto a floating pill: with no other
+/// header to hold it, none shows it.
+#[test]
+fn a_floating_pill_never_hosts_the_frame_wide_state() {
+    let mut vm = floating_panes();
+    eval(&mut vm, "(setq-local romacs-pane-header nil)");
+    let header = header_of(&mut vm, "w2").expect("a floating header");
+    assert!(!header.text.utf8.contains("GMS"), "{:?}", header.text.utf8);
+}
+
+/// A click on an unfocused pane's floating pill is on its tab line, from
+/// the pill's corner, and finds the tab's piece; beside the pill and on
+/// the active pane's corner it is on the body.
+#[test]
+fn a_click_on_the_floating_pill_is_on_the_tab_line() {
+    let mut vm = floating_panes();
+    let left: i64 = eval(&mut vm, BODY_LEFT).parse().unwrap();
+    let header = header_of(&mut vm, "w2").expect("a floating header");
+    let posn = |vm: &mut Vm, x: i64| eval(vm, &format!("(let ((p (posn-at-x-y {x} 12 (selected-frame)))) (list (eq (posn-window p) w2) (posn-area p) (posn-x-y p)))"));
+    let area = |vm: &mut Vm, x: i64| eval(vm, &format!("(posn-area (posn-at-x-y {x} 12 (selected-frame)))"));
+    // `other` starts after the tab's leading blank: 10 px a character with no host.
+    assert_eq!(posn(&mut vm, left + 8 + 15), "(t tab-line (15 . 4))");
+    let piece = eval(&mut vm, &format!("(let* ((p (posn-at-x-y {} 12 (selected-frame))) (hit (romacs--pane-header-string-at (posn-window p) (car (posn-x-y p)))))
+                                          (and hit (get-text-property (cdr hit) 'romacs-pane-header-piece (car hit))))", left + 8 + 15));
+    assert_eq!(piece, "buffer-name");
+    let beside = left + 8 + i64::from(header.width) - 5;
+    assert_eq!(area(&mut vm, beside), "nil", "beside the pill: the body");
+    eval(&mut vm, "(select-window w2)");
+    assert_eq!(area(&mut vm, left + 8 + 15), "nil", "focused: the body");
+}
+
+/// A layout host in the frame's cells whose rows grow with a face's size,
+/// as a font host's do: a face twice the default's is two lines tall, and
+/// a box's edges add their width above and below.
+struct Scaled(romacs_layout::LayoutEngine, f32);
+
+impl romacs_vm::LayoutHost for Scaled {
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss, reason = "a row is far under 2^24 px")]
+    fn measure(&mut self, input: &romacs_layout_input::MeasureInput, columns: &dyn romacs_layout_input::Columns) -> Result<romacs_layout_input::Measured, String> {
+        let mut measured = self.0.measure(input, columns)?;
+        for (height, face) in measured.face_heights.iter_mut().zip(&input.faces) {
+            let edges = face.decor.boxed.map_or(0, |b| 2 * u32::from(b.horizontal.max(0).unsigned_abs()));
+            *height = (*height as f32 * (face.pixel_size / self.1).max(1.0)).round() as u32 + edges;
+        }
+        Ok(measured)
+    }
+    fn lay_out(&mut self, frame: &romacs_layout_input::FrameSnapshot, columns: &dyn romacs_layout_input::Columns) -> Result<Vec<romacs_vm::WindowEnd>, String> {
+        self.0.lay_out(frame, columns)
+    }
+    fn query(&mut self, view: &dyn romacs_layout_input::TextView, ctx: &romacs_layout_input::WindowCtx<'_>, columns: &dyn romacs_layout_input::Columns,
+             query: romacs_layout_input::Query) -> Result<romacs_layout_input::Reply, String> {
+        self.0.query(view, ctx, columns, query)
+    }
+}
+
+/// VM laid out by a host that measures its headers' rows by their faces
+/// (`Scaled`), as the window system's does.
+fn hosted_by_faces(vm: &mut Vm) {
+    let base = snapshot(vm).windows[0].snapshot.faces[0].pixel_size;
+    let (line, column) = vm.canonical_cell();
+    vm.set_layout_host(Some(Box::new(Scaled(romacs_layout::LayoutEngine::cells(line, column), base))));
+    vm.display_apply_layout(&[]).unwrap();
+}
+
+/// W1's header and body heights.
+const NORMAL: &str = "(list (window-tab-line-height w1) (window-body-height w1 t))";
+
+/// A floating pill's face, however tall, never changes another pane's
+/// header nor its body as the focus moves to and from the floating pane:
+/// the pill's row is measured on its own.
+#[test]
+fn a_tall_floating_face_never_changes_another_panes_header() {
+    let mut vm = floating_panes();
+    hosted_by_faces(&mut vm);
+    snapshot(&mut vm);
+    let before = eval(&mut vm, NORMAL);
+    eval(&mut vm, "(set-face-attribute 'romacs-pane-header-float nil :height 2.0)");
+    for selected in ["w1", "w2", "w1", "w2", "w1"] {
+        eval(&mut vm, &format!("(select-window {selected})"));
+        snapshot(&mut vm);
+        assert_eq!(eval(&mut vm, NORMAL), before, "{selected} selected");
+    }
+    let pill = header_of(&mut vm, "w2").expect("a floating header");
+    assert_eq!(pill.height, 2 * 25 + 8, "the pill's own row is its face's");
+}
+
+/// In a frame of floating panes alone, a pill a tall face kept off a short
+/// pane shows again once its face is smaller: its row is measured again
+/// from its face, though no pill showed to measure.
+#[test]
+fn a_smaller_floating_face_shows_a_short_panes_pill_again() {
+    let mut vm = session("pill");
+    eval(&mut vm, "(progn (defface romacs-pane-header-float '((t :background \"#202020\" :foreground \"#e0e0e0\")) \"F.\")
+        (setq w1 (selected-window) w2 (split-window nil -3))
+        (set-window-buffer w2 (get-buffer-create \"other\"))
+        (dolist (b (list (window-buffer w1) (get-buffer \"other\"))) (with-current-buffer b (setq-local romacs-pane-header 'float))))");
+    hosted_by_faces(&mut vm);
+    assert!(header_of(&mut vm, "w2").is_some(), "the short pane's pill at first");
+    eval(&mut vm, "(set-face-attribute 'romacs-pane-header-float nil :height 3.0)");
+    snapshot(&mut vm);
+    assert!(headers(&mut vm).headers.is_empty(), "too tall for the short pane");
+    eval(&mut vm, "(set-face-attribute 'romacs-pane-header-float nil :height 1.0)");
+    assert!(header_of(&mut vm, "w2").is_some(), "shown again");
+}
+
+/// A buffer's own `romacs-pane-header` wins over the float Romacs derived
+/// for it (`romacs-pane-header--derived`), which only `auto` follows.
+#[test]
+fn a_derived_float_follows_auto_alone() {
+    let mut vm = floating_panes();
+    let shape = |vm: &mut Vm| header_of(vm, "w2").map(|h| h.shape);
+    let set = |vm: &mut Vm, form: &str| eval(vm, &format!("(with-current-buffer \"other\" {form})"));
+    set(&mut vm, "(kill-local-variable 'romacs-pane-header)");
+    assert_eq!(shape(&mut vm), Some(romacs_layout_input::HeaderShape::Pill), "auto, nothing derived");
+    set(&mut vm, "(setq-local romacs-pane-header--derived 'float)");
+    assert_eq!(shape(&mut vm), Some(romacs_layout_input::HeaderShape::Float), "auto follows the derived float");
+    for own in ["t", "'embed", "'below"] {
+        set(&mut vm, &format!("(setq-local romacs-pane-header {own})"));
+        assert_eq!(shape(&mut vm), Some(romacs_layout_input::HeaderShape::Pill), "{own} stands");
+        assert_ne!(eval(&mut vm, "(window-tab-line-height w2)"), "0", "{own}: a band");
+    }
+    set(&mut vm, "(setq-local romacs-pane-header 'auto)");
+    assert_eq!(shape(&mut vm), Some(romacs_layout_input::HeaderShape::Float), "auto again: floats");
+    set(&mut vm, "(setq-local romacs-pane-header--derived nil)");
+    assert_eq!(shape(&mut vm), Some(romacs_layout_input::HeaderShape::Pill), "nothing derived: a band");
+}
+
+/// A floating header is one compact pill whatever its segments: an
+/// alignment is a blank, not a gap across the pane, and a click past the
+/// pill is on the body.
+#[test]
+fn a_floating_header_is_one_compact_pill() {
+    let mut vm = floating_panes();
+    eval(&mut vm, "(setq romacs-pane-header-float-segments '(tab right-align tab))");
+    let left: i64 = eval(&mut vm, BODY_LEFT).parse().unwrap();
+    let header = header_of(&mut vm, "w2").expect("a floating header");
+    assert_eq!(header.text.utf8, " other other ");
+    assert_eq!(segments(&header), ["float", "tab", "tab"], "no alignment marker");
+    let pills: Vec<_> = header.marks.segments.iter().filter_map(|s| s.pill.map(|_| s.bytes.clone())).collect();
+    assert_eq!((pills.len(), pills.first()), (1, Some(&(0..header.text.utf8.len()))), "one pill over all of it");
+    let area = |vm: &mut Vm, x: i64, y: i64| eval(vm, &format!("(posn-area (posn-at-x-y {x} {y} (selected-frame)))"));
+    assert_eq!(area(&mut vm, left + 8 + 105, 12), "tab-line", "the second name");
+    assert_eq!(area(&mut vm, left + 8 + 135, 12), "nil", "past the pill: the body");
+    eval(&mut vm, "(setq romacs-pane-header-float-segments '(right-align tab right-align process))");
+    assert_eq!(header_of(&mut vm, "w2").expect("a floating header").text.utf8, " other ", "an alignment before or after no text adds none");
+    eval(&mut vm, "(setq romacs-pane-header-float-segments '(process))");
+    let header = header_of(&mut vm, "w2").expect("a floating header");
+    assert!(header.text.utf8.is_empty() && header.marks.segments.iter().all(|s| s.pill.is_none()), "no text, no pill: {:?}", header.text.utf8);
+    assert_eq!(area(&mut vm, left + 8 + 5, 12), "nil", "nothing to click");
+}
+
+/// A floating `buffer-name` alone is a pill whose name a click is on; a
+/// rounded corner's transparent cutout is the body's, its straight edge
+/// the pill's; a read-only buffer shows no padlock on it.
+#[test]
+fn a_floating_pill_is_hit_as_it_is_drawn() {
+    let mut vm = floating_panes();
+    eval(&mut vm, "(progn (setq romacs-pane-header-float-segments '(buffer-name))
+        (setq romacs-pane-header--icons [\"n\" \"m\" \"L\" \"r\" \"c\" \"o\" \"b\"])
+        (setq romacs-pane-header--icon-epoch (1+ (if (boundp 'romacs-pane-header--icon-epoch) romacs-pane-header--icon-epoch 0))))");
+    let left: i64 = eval(&mut vm, BODY_LEFT).parse().unwrap();
+    let header = header_of(&mut vm, "w2").expect("a floating header");
+    assert_eq!((header.text.utf8.as_str(), header.marks.segments[0].pill.is_some()), (" other ", true));
+    let area = |vm: &mut Vm, x: i64, y: i64| eval(vm, &format!("(posn-area (posn-at-x-y {x} {y} (selected-frame)))"));
+    assert_eq!(area(&mut vm, left + 8 + 15, 12), "tab-line", "the name");
+    assert_eq!(area(&mut vm, left + 8, 8), "nil", "the top left corner's cutout");
+    assert_eq!(area(&mut vm, left + 8 + 69, 8 + 32), "nil", "the bottom right corner's cutout");
+    assert_eq!(area(&mut vm, left + 8, 8 + 16), "tab-line", "the left edge");
+    eval(&mut vm, "(progn (setq romacs-pane-header-float-segments '(tab)) (with-current-buffer \"other\" (setq-local buffer-read-only t)))");
+    let header = header_of(&mut vm, "w2").expect("a floating header");
+    assert_eq!(header.text.utf8, " other ", "no padlock");
+}
+
+/// A floating name takes `romacs-pane-header-float` once, as its row was
+/// measured, never that face again over itself: a relative `:height` 2.0
+/// shows the name twice the default's size, not four times, so the row
+/// holds it.
+#[test]
+#[expect(clippy::float_cmp, reason = "one face realised once has the very same size")]
+fn a_floating_name_takes_its_relative_height_once() {
+    let mut vm = floating_panes();
+    eval(&mut vm, "(set-face-attribute 'romacs-pane-header-float nil :height 2.0)");
+    let default = snapshot(&mut vm).windows[0].snapshot.faces[0].pixel_size;
+    let id = id(&mut vm, "w2");
+    let all = headers(&mut vm);
+    let header = all.headers.iter().find(|h| h.window == id).expect("a floating header");
+    let base = all.faces[header.face.0 as usize].pixel_size;
+    assert!((base - 2.0 * default).abs() < 0.5, "the pill's face: {base}, twice {default}");
+    let at = header.text.utf8.find("other").unwrap();
+    let run = header.text.face_runs.iter().find(|r| r.bytes.contains(&at)).expect("the name's run");
+    assert_eq!(all.faces[run.face.0 as usize].pixel_size, base, "the name's face is the pill's, not twice it");
+}
+
+/// Under `auto`, a derived `embed` (a browser page showing its URL header
+/// line) embeds the header line in the pane header whatever the frame
+/// does with header lines (`below`, `replace`); a buffer's own choice
+/// still wins over it.
+#[test]
+fn a_derived_embed_embeds_on_any_frame() {
+    let mut vm = session("pill");
+    eval(&mut vm, "(setq-local header-line-format \"https://example.org\")");
+    let heights = "(list (window-tab-line-height) (window-header-line-height))";
+    for frame in ["below", "replace"] {
+        eval(&mut vm, &format!("(modify-frame-parameters nil '((romacs-pane-header-header-line . {frame})))"));
+        eval(&mut vm, "(progn (kill-local-variable 'romacs-pane-header) (setq-local romacs-pane-header--derived 'embed))");
+        assert_eq!(eval(&mut vm, heights), "(37 0)", "{frame}: embedded");
+        let header = headers(&mut vm).headers.remove(0);
+        assert_eq!(embedded(&header).as_deref(), Some("https://example.org"), "{frame}");
+        eval(&mut vm, "(setq-local romacs-pane-header 'below)");
+        assert_eq!(eval(&mut vm, heights), "(37 25)", "{frame}: the buffer's own choice stands");
+    }
+}
+
+/// A floating pill whose every segment priority drops shows no pill at
+/// all, no blank one: a click in its corner is on the body.
+#[test]
+fn a_floating_header_pruned_bare_shows_no_pill() {
+    let mut vm = floating_panes();
+    eval(&mut vm, &format!("(progn (setq romacs-pane-header-tests-wide {:?})
+        (setq romacs-pane-header-float-segments '((wide :var romacs-pane-header-tests-wide :priority 1))))", "w".repeat(200)));
+    let left: i64 = eval(&mut vm, BODY_LEFT).parse().unwrap();
+    let header = header_of(&mut vm, "w2");
+    assert!(header.as_ref().is_none_or(|h| h.text.utf8.is_empty() && h.marks.segments.iter().all(|s| s.pill.is_none())), "{:?}", header.map(|h| h.text.utf8));
+    assert_eq!(eval(&mut vm, &format!("(posn-area (posn-at-x-y {} 20 (selected-frame)))", left + 8 + 15)), "nil", "the corner: the body");
+    eval(&mut vm, &format!("(setq romacs-pane-header-tests-wide {:?})", "w".repeat(8)));
+    let header = header_of(&mut vm, "w2").expect("a floating header");
+    assert_eq!(header.text.utf8, format!(" {} ", "w".repeat(8)), "a fitting segment, one blank either end");
+}
+
+/// A floating face's box, which no pill draws, never makes its row
+/// taller: a 20 px box keeps the pill's height and a short pane's pill.
+#[test]
+fn a_floating_faces_box_never_grows_its_pill() {
+    let mut vm = session("pill");
+    eval(&mut vm, "(progn (defface romacs-pane-header-float '((t :background \"#202020\" :foreground \"#e0e0e0\")) \"F.\")
+        (setq w1 (selected-window) w2 (split-window nil -3))
+        (set-window-buffer w2 (get-buffer-create \"other\"))
+        (dolist (b (list (window-buffer w1) (get-buffer \"other\"))) (with-current-buffer b (setq-local romacs-pane-header 'float))))");
+    hosted_by_faces(&mut vm);
+    let plain = header_of(&mut vm, "w2").expect("the short pane's pill").height;
+    eval(&mut vm, "(set-face-attribute 'romacs-pane-header-float nil :box '(:line-width 20))");
+    snapshot(&mut vm);
+    let boxed = header_of(&mut vm, "w2").expect("the short pane's pill, boxed");
+    assert_eq!(boxed.height, plain, "no box adds to the pill's row");
+}
+
+/// The layout host the GUI attaches: the painter's own engine, its fonts.
+struct Fonts(std::rc::Rc<std::cell::RefCell<romacs_layout::LayoutEngine>>);
+
+impl romacs_vm::LayoutHost for Fonts {
+    fn measure(&mut self, input: &romacs_layout_input::MeasureInput, columns: &dyn romacs_layout_input::Columns) -> Result<romacs_layout_input::Measured, String> {
+        self.0.borrow_mut().measure(input, columns)
+    }
+    fn measure_band(&mut self, input: &romacs_layout_input::MeasureInput, columns: &dyn romacs_layout_input::Columns) -> Result<Vec<f32>, String> {
+        self.0.borrow_mut().measure_band(input, columns)
+    }
+    fn lay_out(&mut self, frame: &romacs_layout_input::FrameSnapshot, columns: &dyn romacs_layout_input::Columns) -> Result<Vec<romacs_vm::WindowEnd>, String> {
+        self.0.borrow_mut().lay_out(frame, columns)
+    }
+    fn query(&mut self, view: &dyn romacs_layout_input::TextView, ctx: &romacs_layout_input::WindowCtx<'_>, columns: &dyn romacs_layout_input::Columns,
+             query: romacs_layout_input::Query) -> Result<romacs_layout_input::Reply, String> {
+        self.0.borrow_mut().query(view, ctx, columns, query)
+    }
+}
+
+/// A floating pill is hit as the painter draws it, in its fonts: a name
+/// with a flag (two regional indicators, which a window's text composes
+/// into one glyph but a band lays out one by one) ends where its painted
+/// pill ends, a click just inside its right edge on the tab line, just
+/// past it on the body.
+#[test]
+#[expect(clippy::cast_possible_truncation, reason = "a frame is far under 2^31 px")]
+fn a_floating_flag_is_hit_as_painted() {
+    let mut vm = floating_panes();
+    let engine = std::rc::Rc::new(std::cell::RefCell::new(romacs_layout::LayoutEngine::new().unwrap()));
+    vm.set_layout_host(Some(Box::new(Fonts(engine.clone()))));
+    eval(&mut vm, "(with-current-buffer \"other\" (rename-buffer \"\u{1F1FA}\u{1F1F8} News\"))");
+    let mut painted = None;
+    for _ in 0..2 {
+        let shown = snapshot(&mut vm);
+        let (frame, ends) = engine.borrow_mut().layout_frame(&shown, 1, None).unwrap();
+        vm.display_apply_layout(&ends).unwrap();
+        painted = Some(frame);
+    }
+    let painted = painted.unwrap();
+    let pill = painted.rounded_fills.iter().find(|fill| fill.opaque).expect("the floating pill").bounds;
+    let (right, y) = ((pill.x + pill.width).round() as i64, (pill.y + pill.height / 2.0) as i64);
+    let area = |vm: &mut Vm, x: i64| eval(vm, &format!("(posn-area (posn-at-x-y {x} {y} (selected-frame)))"));
+    assert_eq!(area(&mut vm, right - 2), "tab-line", "just inside the painted pill");
+    assert_eq!(area(&mut vm, right + 1), "nil", "just past it");
+}

@@ -546,6 +546,106 @@ graphic, at 3:1."
         (romacs-pane-header--ruler)
         (should (eq romacs-pane-header t))))))
 
+(define-derived-mode romacs-pane-header-tests--float-parent special-mode "FloatParent")
+(define-derived-mode romacs-pane-header-tests--float-child romacs-pane-header-tests--float-parent "FloatChild")
+
+;; The decision `romacs-pane-header-sync-buffer' makes, and every path
+;; that runs it, never write `romacs-pane-header': only
+;; `romacs-pane-header--derived', which Rust reads under `auto' alone.
+
+(ert-deftest romacs-pane-header-float-modes-derive-and-leave-explicit-alone ()
+  ;; A float mode and the modes derived from it derive `float', run on
+  ;; `after-change-major-mode-hook' after the derived mode's body; a choice
+  ;; of the buffer's own stands, and the ruler still shows over a derived
+  ;; float and gives back `auto' when it goes.
+  (should (equal romacs-pane-header-float-segments '(tab)))
+  (let ((romacs-pane-header-float-modes '(romacs-pane-header-tests--float-parent))
+        (after-change-major-mode-hook '(romacs-pane-header-sync-buffer)))
+    (dolist (mode '(romacs-pane-header-tests--float-parent romacs-pane-header-tests--float-child))
+      (with-temp-buffer
+        (funcall mode)
+        (should (eq romacs-pane-header--derived 'float))
+        (should (eq romacs-pane-header 'auto))
+        (should (romacs-pane-header--automatic-p))
+        (let ((romacs-pane-header-column-modes '(ruler-mode)) (ruler-mode t))
+          (romacs-pane-header--ruler)
+          (should (eq romacs-pane-header t))
+          (setq ruler-mode nil)
+          (romacs-pane-header--ruler)
+          (should (eq romacs-pane-header 'auto))
+          (should (eq romacs-pane-header--derived 'float)))
+        (fundamental-mode)
+        (should-not romacs-pane-header--derived)
+        (should-not (local-variable-p 'romacs-pane-header--derived))))
+    (dolist (chosen '(nil t embed below replace float))
+      (with-temp-buffer
+        (romacs-pane-header-tests--float-parent)
+        (setq-local romacs-pane-header chosen)
+        (romacs-pane-header-sync-buffer)
+        (should (eq romacs-pane-header chosen))
+        (should-not (romacs-pane-header--automatic-p))))))
+
+(ert-deftest romacs-pane-header-float-modes-setopt-derives-live-buffers ()
+  ;; A live `setopt' of `romacs-pane-header-float-modes' derives `float' for
+  ;; the modes it adds and clears it for those it drops, in every live
+  ;; buffer, and never writes a buffer's own `romacs-pane-header'.
+  (let ((saved romacs-pane-header-float-modes)
+        (auto-buf (generate-new-buffer " *ph-float-auto*"))
+        (manual-embed (generate-new-buffer " *ph-float-embed*"))
+        (plain-buf (generate-new-buffer " *ph-float-plain*")))
+    (unwind-protect
+        (progn
+          (with-current-buffer auto-buf (romacs-pane-header-tests--float-child))
+          (with-current-buffer manual-embed
+            (romacs-pane-header-tests--float-parent)
+            (setq-local romacs-pane-header 'embed))
+          (with-current-buffer plain-buf (fundamental-mode))
+          (setopt romacs-pane-header-float-modes '(romacs-pane-header-tests--float-parent))
+          (should (eq (buffer-local-value 'romacs-pane-header--derived auto-buf) 'float))
+          (should (eq (buffer-local-value 'romacs-pane-header--derived manual-embed) 'float))
+          (should-not (buffer-local-value 'romacs-pane-header--derived plain-buf))
+          (should-not (local-variable-p 'romacs-pane-header auto-buf))
+          (should (eq (buffer-local-value 'romacs-pane-header manual-embed) 'embed))
+          (setopt romacs-pane-header-float-modes nil)
+          (should-not (buffer-local-value 'romacs-pane-header--derived auto-buf))
+          (should-not (local-variable-p 'romacs-pane-header auto-buf))
+          (should (eq (buffer-local-value 'romacs-pane-header manual-embed) 'embed)))
+      (setopt romacs-pane-header-float-modes saved)
+      (dolist (b (list auto-buf manual-embed plain-buf))
+        (when (buffer-live-p b) (kill-buffer b))))))
+
+(ert-deftest romacs-pane-header-float-faces-read-across-themes ()
+  ;; Floating pill surface, foreground and 1px border meet contrast floors
+  ;; across dark, warm, black and light themes, before and after pane dim.
+  (dolist (theme '(default rum omarchy-everforest omarchy-matte-black omarchy-catppuccin-latte omarchy-white))
+    (let* ((colours (plist-put (romacs-pane-header-tests--colours theme 0.12) :style 'pill))
+           (faces (romacs-pane-header-faces-derive colours))
+           (bg (plist-get colours :bg))
+           (fbg (romacs-pane-header-tests--attribute faces 'romacs-pane-header-float :background))
+           (ffg (romacs-pane-header-tests--attribute faces 'romacs-pane-header-float :foreground))
+           (bdr (romacs-pane-header-tests--attribute faces 'romacs-pane-header-float-border :foreground)))
+      (ert-info ((format "%s bg=%s fbg=%s ffg=%s bdr=%s" theme bg fbg ffg bdr))
+        (should (stringp fbg))
+        (should (stringp ffg))
+        (should (stringp bdr))
+        (should (>= (romacs-color-contrast ffg fbg) 5.5))
+        (should (>= (romacs-pane-header--dimmed-contrast ffg fbg bg 0.12) 4.8))
+        (should (>= (romacs-color-contrast bdr fbg) 2.0)))))
+  (let ((custom-theme-load-path (cons (expand-file-name "themes" data-directory) custom-theme-load-path))
+        (enabled custom-enabled-themes))
+    (unwind-protect
+        (progn
+          (mapc #'disable-theme custom-enabled-themes)
+          (load-theme 'omarchy-catppuccin-latte t)
+          (romacs-pane-header-refresh-faces)
+          (let ((derived (romacs-pane-header-faces-derive (romacs-pane-header-colours))))
+            (should (equal (face-background 'romacs-pane-header-float nil t)
+                           (romacs-pane-header-tests--attribute derived 'romacs-pane-header-float :background)))
+            (should (equal (face-foreground 'romacs-pane-header-float-border nil t)
+                           (romacs-pane-header-tests--attribute derived 'romacs-pane-header-float-border :foreground)))))
+      (mapc #'disable-theme custom-enabled-themes)
+      (mapc (lambda (th) (enable-theme th)) (reverse enabled)))))
+
 (ert-deftest romacs-pane-header-no-colour-is-written-in ()
   (let ((file (locate-library "romacs-pane-header.el" t)))
     (with-temp-buffer

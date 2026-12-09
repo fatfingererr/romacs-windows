@@ -17,6 +17,9 @@ pub(crate) enum HeaderPlacement {
     EmbedHeaderLine,
     /// The pane header, the header line (where it has one) a band under it.
     StackBelow,
+    /// No band at all, the body full-bleed whether focused or not: off
+    /// the active pane, its header a pill floating in the body's corner.
+    FloatUnfocused,
 }
 
 impl HeaderPlacement {
@@ -28,9 +31,10 @@ impl HeaderPlacement {
 
 /// What a buffer's `romacs-pane-header` asks for: nil never, t or `below`
 /// a header line stacked under the pane header, `embed` or `replace` that
-/// mode whatever the frame says, anything else (`auto`) the frame's mode.
+/// mode whatever the frame says, `float` no band but a floating pill off
+/// the active pane, anything else (`auto`) the frame's mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PaneWant { Never, Below, Embed, Replace, Auto }
+pub(crate) enum PaneWant { Never, Below, Embed, Replace, Float, Auto }
 
 impl PaneWant {
     /// The want a symbol NAME other than nil and t gives.
@@ -39,6 +43,7 @@ impl PaneWant {
             Some("below") => Self::Below,
             Some("embed") => Self::Embed,
             Some("replace") => Self::Replace,
+            Some("float") => Self::Float,
             _ => Self::Auto,
         }
     }
@@ -51,6 +56,7 @@ pub(crate) fn pane_header_placement(window_system: bool, params: PaneHeaderParam
     let mode = match want {
         PaneWant::Never => return HeaderPlacement::HeaderLineOnly,
         PaneWant::Below => return HeaderPlacement::StackBelow,
+        PaneWant::Float => return HeaderPlacement::FloatUnfocused,
         PaneWant::Embed => PaneHeaderLineMode::Embed,
         PaneWant::Replace => PaneHeaderLineMode::Replace,
         PaneWant::Auto => params.header_line,
@@ -72,7 +78,7 @@ mod tests {
 
     #[test]
     fn batch_and_none_stay_legacy() {
-        for want in [W::Never, W::Below, W::Embed, W::Replace, W::Auto] {
+        for want in [W::Never, W::Below, W::Embed, W::Replace, W::Float, W::Auto] {
             assert_eq!(place(false, params(S::Pill, M::Embed), want, true), P::Legacy);
             assert_eq!(place(true, params(S::None, M::Below), want, true), P::Legacy);
         }
@@ -99,5 +105,21 @@ mod tests {
         assert_eq!(W::named(Some("auto")), W::Auto);
         assert_eq!(W::named(None), W::Auto);
         assert_eq!(W::named(Some("below")), W::Below);
+    }
+
+    #[test]
+    fn float_has_no_band_whatever_the_frame_or_header_line() {
+        assert_eq!(W::named(Some("float")), W::Float);
+        for style in [S::Pill, S::Strip] {
+            for mode in [M::Embed, M::Below, M::Replace] {
+                for header_line in [false, true] {
+                    let placed = place(true, params(style, mode), W::Float, header_line);
+                    assert_eq!(placed, P::FloatUnfocused);
+                    assert!(!placed.has_tab());
+                }
+            }
+        }
+        assert_eq!(place(false, params(S::Pill, M::Embed), W::Float, true), P::Legacy);
+        assert_eq!(place(true, params(S::None, M::Embed), W::Float, false), P::Legacy);
     }
 }

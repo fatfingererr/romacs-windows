@@ -534,7 +534,7 @@ fn header_icon_survives_max_faces_clear() {
         let mut w = window.clone();
         w.point_byte = point;
         let mut s = frame(vec![w]);
-        let pill = Pill { background: [90, 20, 20], radius: 6, foreground: Some(pill_fg) };
+        let pill = Pill { background: [90, 20, 20], radius: 6, foreground: Some(pill_fg), border: None };
         let text = TextSlice { utf8: text.into(), face_runs: vec![FaceRun { bytes: 1..5, face: FaceHandle(1) }], raw: vec![], extends: vec![] };
         with_header(&mut s, text, bar_faces.clone(), BandMarks {
             segments: vec![Segment { bytes: 1..5, name: "pos".into(), pill: Some(pill) }],

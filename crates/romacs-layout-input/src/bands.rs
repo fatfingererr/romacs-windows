@@ -18,7 +18,8 @@ pub struct PaneHeaders {
 /// on FACE's background, drawn as SHAPE says. RULE is the face of its
 /// hairline: across the right-align marker's room (`Pill'), along its
 /// bottom edge (`Strip'). ACCENT is the colour of the bar at its left edge
-/// (`strip', the focused pane's).
+/// (`strip', the focused pane's). A `Float` header is inset in its pane's
+/// top left corner, over the body, rather than above it.
 #[derive(Clone, Debug, PartialEq, romacs_snapshot::Snapshot)]
 pub struct PaneHeaderSnapshot {
     pub window: u64,
@@ -35,23 +36,29 @@ pub struct PaneHeaderSnapshot {
 }
 
 /// How a pane header is drawn: its tab a rounded pill, a hairline across
-/// the room before its right side (`Pill'), or a flat band ruled off the
-/// body below it (`Strip').
+/// the room before its right side (`Pill'), a flat band ruled off the
+/// body below it (`Strip'), or an unfocused pane's lone corner pill over
+/// its body, no ground, rule nor room of its own (`Float`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, romacs_snapshot::Snapshot)]
-pub enum HeaderShape { #[default] Pill, Strip }
+pub enum HeaderShape { #[default] Pill, Strip, Float }
 
 impl HeaderShape {
     /// Its room above and below its row of text, in pixels: its height is
     /// its row's and this.
     #[must_use]
-    pub const fn room(self) -> u32 { match self { Self::Pill => 12, Self::Strip => 10 } }
+    pub const fn room(self) -> u32 { match self { Self::Pill => 12, Self::Strip => 10, Self::Float => 8 } }
+
+    /// Its room at either end (`BAND_PAD`): none for a floating pill,
+    /// whose box is already inset in its pane and whose tab pads itself.
+    #[must_use]
+    pub const fn pad(self) -> f32 { match self { Self::Float => 0.0, Self::Pill | Self::Strip => BAND_PAD } }
 
     /// How far the box its row of text is centred in stays from its top and
     /// bottom: a pill's, which clears the pane's edge above by 4 px and the
     /// body below by 6 and holds the whole row, descenders too, with a
-    /// pixel to spare; the band itself for a strip.
+    /// pixel to spare; the band itself for a strip and a floating pill.
     #[must_use]
-    pub const fn insets(self) -> (f32, f32) { match self { Self::Pill => (4.0, 6.0), Self::Strip => (0.0, 0.0) } }
+    pub const fn insets(self) -> (f32, f32) { match self { Self::Pill => (4.0, 6.0), Self::Strip | Self::Float => (0.0, 0.0) } }
 }
 
 impl PaneHeaderSnapshot {
@@ -60,7 +67,7 @@ impl PaneHeaderSnapshot {
     #[must_use]
     #[expect(clippy::cast_precision_loss, reason = "a header is far under 2^24 px wide")]
     pub fn places(&self, advances: &[f32]) -> Vec<Option<(f32, f32)>> {
-        self.marks.places(&self.text, self.width as f32, BAND_PAD, advances)
+        self.marks.places(&self.text, self.width as f32, self.shape.pad(), advances)
     }
 }
 
@@ -84,13 +91,15 @@ pub struct Segment {
 }
 
 /// A rounded background behind a segment's text: its colour, corner
-/// radius in pixels, and the colour of the text on it where the pill
-/// gives its own (`romacs-pill-text').
+/// radius in pixels, the colour of the text on it where the pill gives
+/// its own (`romacs-pill-text'), and of its 1 px outline where it has one
+/// (a floating header's, read over bright and dark content alike).
 #[derive(Clone, Copy, Debug, PartialEq, romacs_snapshot::Snapshot)]
 pub struct Pill {
     pub background: [u8; 3],
     pub radius: u32,
     pub foreground: Option<[u8; 3]>,
+    pub border: Option<[u8; 3]>,
 }
 
 impl BandMarks {

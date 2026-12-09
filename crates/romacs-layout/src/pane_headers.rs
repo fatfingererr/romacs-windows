@@ -5,7 +5,7 @@ use crate::bars::{Marked, band_chars, band_pills, bind_band_chars, paint_band_gl
 use crate::{Backend, Store, color, faces, validate_runs};
 use romacs_display_protocol::frame_glyphs::{GlyphRowRole, RuleStyle};
 use romacs_display_protocol::{DisplayWindowId, FaceId, FrameGlyph, FrameGlyphBuffer, Rect};
-use romacs_layout_input::{Face, FaceHandle, FaceRun, HeaderShape, PaneHeaderSnapshot, PaneHeaders, BAND_PAD, TextSlice};
+use romacs_layout_input::{Face, FaceHandle, FaceRun, HeaderShape, PaneHeaderSnapshot, PaneHeaders, TextSlice};
 
 /// How far the hairline across a header's right-align room stays from
 /// either end of it.
@@ -38,7 +38,7 @@ pub(crate) fn paint_pane_headers(frame: &mut FrameGlyphBuffer, headers: &PaneHea
     for ((header, text), &offset) in headers.headers.iter().zip(&texts).zip(&offsets) {
         let bounds = bounds(header);
         let band = Marked { text, faces: &palette, face: offset + header.face.0 as usize, marks: &header.marks, bounds, accent: header.accent,
-                            insets: header.shape.insets() };
+                            shape: header.shape };
         bands.push((band, DisplayWindowId::new(i64::try_from(header.window).map_err(|e| e.to_string())?)));
     }
     let mut collected = Collected { chars: vec![], laid: vec![], pill_keys: vec![], glyphless: false };
@@ -56,6 +56,7 @@ pub(crate) fn paint_pane_headers(frame: &mut FrameGlyphBuffer, headers: &PaneHea
             match header.shape {
                 HeaderShape::Pill => hairline(frame, band, places, FaceId::new(base + u32::try_from(index).map_err(|e| e.to_string())?)),
                 HeaderShape::Strip => edge(frame, band, band.faces[index].foreground),
+                HeaderShape::Float => {}
             }
         }
     }
@@ -86,14 +87,16 @@ fn grounded(headers: &PaneHeaders) -> (Vec<Face>, Vec<usize>) {
     (palette, offsets)
 }
 
-/// Paint BAND's ground and pills as WINDOW's tab line and collect its characters into COLLECTED.
+/// Paint BAND's ground and pills as WINDOW's tab line and collect its
+/// characters into COLLECTED; a floating band's pills alone, over the
+/// pane's body.
 fn lay_out(frame: &mut FrameGlyphBuffer, band: &Marked, window: DisplayWindowId, realized: &[std::rc::Rc<faces::Realized>],
            collected: &mut Collected, (cache, fonts): (&mut faces::Faces, &mut faces::Fonts<'_>)) {
     let (start, mut advances) = (collected.chars.len(), vec![]);
     collected.glyphless |= band_chars(band, realized, &mut collected.chars, &mut advances, cache, fonts);
-    let places = band.marks.places(band.text, band.bounds.width, BAND_PAD, &advances);
+    let places = band.marks.places(band.text, band.bounds.width, band.shape.pad(), &advances);
     frame.set_draw_context(window, GlyphRowRole::TabLine, Some(band.bounds));
-    paint_ground(frame, band);
+    if band.shape != HeaderShape::Float { paint_ground(frame, band); }
     let mut char_pill = vec![None; collected.chars.len() - start];
     let own = band_pills(frame, band, &collected.chars[start..], &places, &mut char_pill);
     let keys = &mut collected.pill_keys;

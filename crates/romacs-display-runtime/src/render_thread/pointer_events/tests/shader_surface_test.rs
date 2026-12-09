@@ -107,3 +107,19 @@ fn a_point_outside_a_surfaces_clip_reaches_the_surface_beneath() {
         Some((POINTED_AT, 0.125, 0.125)),
     );
 }
+
+/// A floating pill over a surface takes a press on it, as the VM hits it;
+/// its transparent corner cutouts and the room past it reach the surface.
+#[test]
+fn a_floating_pill_shields_the_surface_but_not_through_its_corners() {
+    let mut frame = frame_with_two_surfaces(PresentationId::new(12));
+    frame.rounded_fills.push(romacs_display_protocol::RoundedFill {
+        bounds: Rect::new(248.0, 28.0, 40.0, 20.0), radius: 6.0, color: Color::BLACK, border: None, opaque: true,
+    });
+    let mut render = GuiFrameRenderState::new_without_device(FRAME, false);
+    render.set_current_frame(Some(frame));
+    let hit = |x, y| RenderApp::surface_target_for_frame_window(&render, FRAME, x, y).map(|(surface, ..)| surface);
+    assert_eq!(hit(260.0, 40.0), None, "on the pill");
+    assert_eq!(hit(248.5, 28.5), Some(AT_RAW_COORDINATES), "its corner's cutout");
+    assert_eq!(hit(300.0, 40.0), Some(AT_RAW_COORDINATES), "past the pill");
+}

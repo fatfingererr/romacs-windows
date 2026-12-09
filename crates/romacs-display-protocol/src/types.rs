@@ -474,6 +474,18 @@ impl Rect {
         point.x >= self.x && point.x < self.right() && point.y >= self.y && point.y < self.bottom()
     }
 
+    /// Whether POINT is inside it with its corners rounded to RADIUS
+    /// (clamped to half its shorter side): inside the box and not in a
+    /// corner's cutout, as a rounded fill is drawn and hit alike.
+    #[must_use]
+    pub fn contains_rounded(&self, point: Point, radius: f32) -> bool {
+        if !self.contains(point) { return false; }
+        let r = radius.min(self.width / 2.0).min(self.height / 2.0).max(0.0);
+        let dx = point.x - point.x.clamp(self.x + r, self.right() - r);
+        let dy = point.y - point.y.clamp(self.y + r, self.bottom() - r);
+        dx * dx + dy * dy <= r * r
+    }
+
     #[must_use]
     pub fn intersects(&self, other: &Rect) -> bool {
         self.x < other.right()
@@ -530,5 +542,23 @@ mod round_cells_tests {
             values.push((x % 100_000) as f32 / 37.0);
         }
         for v in values { assert_eq!(super::round_cells(v), reference(v), "{v:?}"); }
+    }
+}
+
+#[cfg(test)]
+mod rounded_tests {
+    use super::{Point, Rect};
+
+    /// A rounded box holds its inside and its straight edges, not the
+    /// transparent cutouts at its corners, nor anything past it.
+    #[test]
+    fn a_rounded_box_misses_its_corner_cutouts() {
+        let pill = Rect::new(10.0, 20.0, 80.0, 24.0);
+        let at = |x, y| pill.contains_rounded(Point::new(x, y), 6.0);
+        assert!(at(50.0, 30.0) && at(10.0, 32.0) && at(50.0, 20.0));
+        assert!(!at(10.0, 20.0) && !at(89.5, 20.5) && !at(10.5, 43.5) && !at(89.5, 43.5), "the corners' cutouts");
+        assert!(at(12.0, 22.0), "inside the corner's arc");
+        assert!(!at(90.0, 30.0) && !at(50.0, 44.0), "past the box");
+        assert!(pill.contains_rounded(Point::new(10.0, 20.0), 0.0), "a square box holds its corner");
     }
 }

@@ -65,8 +65,8 @@ Each live root-frame pane displays a native header in GNU's tab-line slot
 suppressing per-window mode lines.  How buffer-local =header-line-format=
 interacts with the pane header is governed by =romacs-pane-header-header-line=
 (published on the root frame by =romacs-chrome-apply=) and the buffer-local
-override =romacs-pane-header= (=auto=, =embed=, =below= / =t=, =replace=, or
-=nil=):
+override =romacs-pane-header= (=auto=, =embed=, =below= / =t=, =replace=,
+=float=, or =nil=):
 
 - =embed= *(default)*: the built-in =header-line= segment (priority 85,
   included in both =romacs-pane-header-segments= and
@@ -97,6 +97,20 @@ override =romacs-pane-header= (=auto=, =embed=, =below= / =t=, =replace=, or
   =romacs-pane-header-rule=.
 - =replace=: lets =header-line-format= replace the pane header (also used
   under =romacs-classic-chrome=).
+- =float=: reserves no top bar or header-line row (zero reflow on focus
+  change); while unfocused, paints a compact floating corner pill over the
+  pane body's top left showing =romacs-pane-header-float-segments= (default
+  ='(tab)=, omitting the mode label) in =romacs-pane-header-float= (derived to
+  >= 5.5:1 undimmed and >= 4.8:1 after pane dimming) with a 1 px outline in
+  =romacs-pane-header-float-border= (>= 2.2:1 on the pill), as one
+  contiguous pill whatever its segments (no alignment room), its row
+  measured apart so it never changes other headers' height.  Buffers whose
+  =romacs-pane-header= is =auto= and whose mode derives from one of
+  =romacs-pane-header-float-modes= (=romacs-browser-mode=, =documents-mode=,
+  =image-mode=, =pdf-view-mode=, =doc-view-mode=) float too, through the
+  internal =romacs-pane-header--derived= (=romacs-pane-header-sync-buffer=),
+  which never touches =romacs-pane-header= itself; a browser buffer showing
+  =romacs-browser-show-header-line= does not, so its URL header line embeds.
 
 ** Workspace window, focus and hiding
 

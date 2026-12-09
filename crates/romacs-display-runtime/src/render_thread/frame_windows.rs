@@ -659,10 +659,10 @@ impl GuiFrameRenderState {
         target_frame_id: u64,
         x: f32,
         y: f32,
-    ) -> Option<(&romacs_display_protocol::Glyphs, PresentationFramePoint)> {
+    ) -> Option<(&FrameGlyphBuffer, PresentationFramePoint)> {
         let frame = self.frame_for_target(target_frame_id)?;
         let point = self.inverse_map(frame, x, y)?;
-        Some((&frame.glyphs, point))
+        Some((frame, point))
     }
 
     /// The presentation shown for `target_frame_id`, if that frame exists.

@@ -66,13 +66,13 @@ impl WgpuRenderer {
         out.ink.unwrap_or_default()
     }
 
-    /// Draw text and overlay in correct z-order.
+    /// Draw text, the buffer's inline media and chrome in correct z-order.
     ///
-    /// For each overlay pass:
-    ///   Pass 0 (non-overlay): draw buffer text (with cursor fg swap for inverse video)
-    ///   Pass 1 (overlay): draw overlay backgrounds first, then overlay text
+    /// Pass 0 (non-overlay): buffer text (with cursor fg swap for inverse video),
+    /// then the buffer's inline images and shader surfaces (`draw_buffer_media`).
+    /// Pass 1 (overlay): chrome backgrounds and pills, chrome text, chrome images.
     ///
-    /// This ensures: non-overlay bg -> cursor bg -> text -> overlay bg -> overlay text
+    /// So a floating pane header's pill shows over a browser's or document's surface.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_text_and_overlay_passes(
         &mut self,
@@ -88,18 +88,14 @@ impl WgpuRenderer {
         for overlay_pass in 0..2 {
             let want_overlay = overlay_pass == 1;
 
-            // === Step 3: Draw overlay backgrounds before overlay text ===
+            // === Step 3: buffer media, then overlay backgrounds before overlay text ===
             if want_overlay {
+                self.draw_buffer_media(ctx);
                 self.draw_overlay_background_layer(ctx, spans, overlay_rect_vertices);
             }
 
             let batches = self.build_text_glyph_batches(
-                ctx.params, want_overlay,
-                glyph_atlas,
-                seen_single_keys,
-                seen_composed_keys,
-                stats,
-                geometry_diagnostics,
+                ctx.params, want_overlay, glyph_atlas, seen_single_keys, seen_composed_keys, stats, geometry_diagnostics,
             );
 
             if geometry_diagnostics {
@@ -113,6 +109,7 @@ impl WgpuRenderer {
             self.draw_text_glyph_batches(ctx, want_overlay, glyph_atlas, &batches, stats);
             self.draw_text_decorations(ctx, want_overlay);
         }
+        self.draw_inline_images(ctx, true);
     }
 
     /// Build the glyph vertex batches for one text pass: every glyph of the

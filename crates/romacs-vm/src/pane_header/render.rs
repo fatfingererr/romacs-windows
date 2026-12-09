@@ -8,8 +8,8 @@ use super::click::{ClickPiece, ClickRecord};
 use super::cut::{ellipsis_cut, embedded_name_budget, end_cut, middle_cut, segment_cut, text_columns};
 use super::spec::{BarItem, Builtin, BUILTINS, HeaderLook};
 use super::mode_line::{self, Band, Target};
-use crate::{coordinates::ByteOffset, data::Object, frame::PaneHeaderStyle, width_rule::WidthRule, *};
-use romacs_layout_input::{BandMarks, Face, FaceHandle, FaceRun, Pill, Segment, TextSlice};
+use crate::{coordinates::ByteOffset, data::Object, width_rule::WidthRule, *};
+use romacs_layout_input::{BandMarks, Face, FaceHandle, FaceRun, HeaderShape, Pill, Segment, TextSlice};
 use std::{borrow::Cow, fmt::Write as _};
 
 const PILL_RADIUS: u32 = 6;
@@ -25,15 +25,17 @@ impl BarFaces {
     /// The face a band of LOOK stands on: a `pill' header on its pane's own
     /// canvas (`romacs-pane-header', else `default'), a `strip' header on a
     /// tinted strip (`romacs-pane-header-strip', else the mode line's), each
-    /// in its inactive variant off the active pane; a mode line's text (no
-    /// LOOK) on `mode-line-active'.
+    /// in its inactive variant off the active pane; a floating one on its
+    /// pill's (`romacs-pane-header-float`, else the inactive tab's); a mode
+    /// line's text (no LOOK) on `mode-line-active'.
     fn base_name(vm: &Vm, ft: &super::super::FaceTable, look: Option<HeaderLook>) -> &'static str {
-        let names: &[&'static str] = match look.map(|l| (l.style, l.active)) {
+        let names: &[&'static str] = match look.map(|l| (l.shape, l.active)) {
             None => &["mode-line-active"],
-            Some((PaneHeaderStyle::Strip, true)) => &["romacs-pane-header-strip", "mode-line-active"],
-            Some((PaneHeaderStyle::Strip, false)) => &["romacs-pane-header-strip-inactive", "mode-line-inactive"],
-            Some((_, true)) => &["romacs-pane-header", "default"],
-            Some((_, false)) => &["romacs-pane-header-inactive", "default"],
+            Some((HeaderShape::Float, _)) => &[super::float::FLOAT_FACE, "romacs-pane-header-tab-inactive", "romacs-pane-header-inactive", "default"],
+            Some((HeaderShape::Strip, true)) => &["romacs-pane-header-strip", "mode-line-active"],
+            Some((HeaderShape::Strip, false)) => &["romacs-pane-header-strip-inactive", "mode-line-inactive"],
+            Some((HeaderShape::Pill, true)) => &["romacs-pane-header", "default"],
+            Some((HeaderShape::Pill, false)) => &["romacs-pane-header-inactive", "default"],
         };
         names.iter().copied().find(|name| vm.named(ft, name).is_some()).unwrap_or("mode-line")
     }
@@ -51,7 +53,7 @@ impl BarFaces {
     pub(super) fn name_of(&self, handle: FaceHandle) -> Option<&String> {
         self.by_name.iter().find_map(|(n, h)| (*h == Some(handle)).then_some(n))
     }
-    fn color(&mut self, vm: &Vm, ft: &super::super::FaceTable, name: &str) -> Option<([u8; 3], [u8; 3])> {
+    pub(super) fn color(&mut self, vm: &Vm, ft: &super::super::FaceTable, name: &str) -> Option<([u8; 3], [u8; 3])> {
         if let Some((_, c)) = self.colors.iter().find(|(n, _)| n == name) { return *c; }
         let c = vm.band_face(ft, name, self.base_name).map(|h| { let f = ft.face(h); (f.foreground, f.background) });
         self.colors.push((name.to_owned(), c));
@@ -72,10 +74,10 @@ impl BarFaces {
     }
     /// A pill on BG's background, its text in FG's foreground where given;
     /// with none, each of its runs keeps its own face's.
-    fn pill(&mut self, vm: &Vm, ft: &super::super::FaceTable, bg: &str, fg: Option<&str>) -> Option<Pill> {
+    pub(super) fn pill(&mut self, vm: &Vm, ft: &super::super::FaceTable, bg: &str, fg: Option<&str>) -> Option<Pill> {
         let (_, background) = self.color(vm, ft, bg)?;
         let foreground = fg.and_then(|n| self.color(vm, ft, n)).map(|(f, _)| f);
-        Some(Pill { background, radius: PILL_RADIUS, foreground })
+        Some(Pill { background, radius: PILL_RADIUS, foreground, border: None })
     }
 }
 
@@ -113,14 +115,14 @@ impl SlowCache {
 /// compiled spec and icons and the keys they were compiled under, its
 /// faces, its expanded mode-line constructs and its click record.
 pub(crate) struct BarState {
-    pub(super) spec_epoch: (u64, (u64, u64)), pub(super) spec: Vec<BarItem>, pub(super) icon_epoch: u64, pub(super) icons: [String; 7],
+    pub(super) spec_epoch: super::spec::SpecKey, pub(super) spec: Vec<BarItem>, pub(super) icon_epoch: u64, pub(super) icons: [String; 7],
     faces: Option<BarFaces>, pub(super) slow: SlowCache, pub(super) click: ClickRecord,
     /// A pane header's look; none for a mode line's text.
     pub(super) look: Option<HeaderLook>,
 }
 impl Default for BarState {
     fn default() -> Self {
-        Self { spec_epoch: (u64::MAX, (u64::MAX, u64::MAX)), spec: vec![], icon_epoch: u64::MAX,
+        Self { spec_epoch: (u64::MAX, (u64::MAX, u64::MAX), false), spec: vec![], icon_epoch: u64::MAX,
                icons: Default::default(), faces: None, slow: SlowCache::default(), click: ClickRecord::None, look: None }
     }
 }
@@ -144,11 +146,13 @@ struct Facts {
     /// piece of its right side shows text yet.
     embedded: bool, left: usize, right_text: bool,
 }
-pub(super) struct PieceOut { pub(super) text: String, pub(super) runs: Vec<FaceRun>, width: usize, name: Option<String>, pill: Option<Pill>, priority: Option<i64>, pub(super) clicks: Vec<ClickPiece> }
+pub(super) struct PieceOut { pub(super) text: String, pub(super) runs: Vec<FaceRun>, width: usize, pub(super) name: Option<String>, pill: Option<Pill>, priority: Option<i64>, pub(super) clicks: Vec<ClickPiece> }
 impl PieceOut {
-    fn new(name: Option<String>, priority: Option<i64>) -> Self {
+    pub(super) fn new(name: Option<String>, priority: Option<i64>) -> Self {
         Self { text: String::new(), runs: vec![], width: 0, name, pill: None, priority, clicks: vec![] }
     }
+    /// One unnamed blank, a column wide.
+    pub(super) fn blank() -> Self { let mut blank = Self::new(None, None); blank.push_plain(" ", None); blank.width = 1; blank }
     fn push_plain(&mut self, t: &str, f: Option<FaceHandle>) {
         if t.is_empty() { return; }
         let a = self.text.len();
@@ -556,7 +560,13 @@ impl Vm {
     /// variant off the active pane. Beside an embedded header line the
     /// whole tab keeps to `embedded_name_budget`.
     /// A clean buffer shows no glyph. In the `pill` style on a pill of the
-    /// tab face's background, which colours none of them.
+    /// tab face's background, which colours none of them. A floating tab
+    /// (`float.rs`) names no mode, no read-only state (a page or a document
+    /// always is), keeps its name short, its name in the band's own face,
+    /// `romacs-pane-header-float` as its row was measured
+    /// (`float_header_height`), never that face again over itself, and
+    /// leaves its blanks and its pill to the floating header's
+    /// (`float_pieces`, `float_marks`).
     #[allow(clippy::too_many_arguments)]
     fn push_tab(&mut self, facts: &Facts, icons: &[String; 7], palette: &mut BarFaces, slow: &mut SlowCache,
                 (window, owner, buf): (u64, &mut Value, &mut Value), table: &super::super::TableRef, rule: &mut Option<WidthRule>, out: &mut PieceOut) -> Result<()> {
@@ -568,17 +578,19 @@ impl Vm {
         };
         let ft = self.face_table(table);
         let [name, icon, dim, modified] = names.map(|n| palette.resolve(self, ft, n));
-        if look.style == PaneHeaderStyle::Pill { out.pill = palette.pill(self, ft, names[0], None); }
+        let name = if look.floating() { Some(FaceHandle(0)) } else { name };
+        out.pill = (look.shape == HeaderShape::Pill).then(|| palette.pill(self, ft, names[0], None)).flatten();
         let glyph = self.bar_known(Known::RomacsPaneHeaderModeIcon, *buf)?;
         let glyph = self.str_view(glyph).map(|g| String::from_utf8_lossy(g.bytes()).into_owned()).unwrap_or_default();
-        let state = if facts.read_only { Some((&icons[ICON_READ_ONLY], dim)) } else if facts.modified { Some((&icons[ICON_MODIFIED], modified)) } else { None };
+        let state = if facts.read_only { (!look.floating()).then_some((&icons[ICON_READ_ONLY], dim)) }
+            else if facts.modified { Some((&icons[ICON_MODIFIED], modified)) } else { None };
         let state = state.filter(|(g, _)| !g.is_empty());
         let narrow = (facts.begv > 1 || facts.zv < facts.z).then_some(&icons[ICON_NARROW]);
         let mut mode = PieceOut::new(None, None);
         self.push_mode_name("", dim, ClickPiece::ModeName, palette, slow, window, owner, buf, facts.columns, table, &mut mode)?;
         let full = self.buffer_state(*buf)?.name.clone().unwrap_or_default();
         let label = mode.text.trim();
-        let mut show_mode = !label.is_empty() && !label.eq_ignore_ascii_case(full.trim_matches('*').trim());
+        let mut show_mode = !look.floating() && !label.is_empty() && !label.eq_ignore_ascii_case(full.trim_matches('*').trim());
         let mut fixed = format!("  {glyph}");
         for g in [state.map(|(g, _)| g), narrow].into_iter().flatten() { fixed.push(' '); fixed.push_str(g); }
         if !(fixed.is_ascii() && full.is_ascii()) && rule.is_none() { *rule = Some(self.buffer_width_rule(*buf)?); }
@@ -587,8 +599,9 @@ impl Vm {
             let (limit, keep_mode) = embedded_name_budget(facts.columns, text_columns(&fixed, rule.as_ref()), text_columns(&full, rule.as_ref()), mode_cols);
             show_mode &= keep_mode;
             limit
-        } else { (facts.columns / 2).max(8) };
-        out.push_plain(" ", None);
+        } else if look.floating() { super::float::float_name_limit(facts.columns) } else { (facts.columns / 2).max(8) };
+        let blank = if look.floating() { "" } else { " " };
+        out.push_plain(blank, None);
         out.push_plain(&glyph, icon);
         let shown = self.shown_buffer_name(&full, limit, *buf, rule)?;
         if !shown.is_empty() {
@@ -603,7 +616,7 @@ impl Vm {
             out.push_plain("  ", None);
             out.append(mode);
         }
-        out.push_plain(" ", None);
+        out.push_plain(blank, None);
         Ok(())
     }
 
@@ -627,10 +640,16 @@ impl Vm {
         let table = self.window_faces(window)?;
         let (face_key, proc_key) = ((self.display_state.face_revision, table.id()), self.buffer_process_key(buf));
         let (pieces, mut faces) = self.render_native_pieces(state, window, buf, id, columns, &table, face_key, proc_key)?;
+        let pieces = if state.look.is_some_and(HeaderLook::floating) { super::float::float_pieces(pieces, columns) } else { pieces };
         let ft = self.face_table(&table);
-        let rule = state.look.filter(|l| l.style != PaneHeaderStyle::None)
+        let rule = state.look
             .map(|_| ["romacs-pane-header-rule", "romacs-pane-border"].iter().find_map(|n| faces.resolve(self, ft, n)).unwrap_or(FaceHandle(0)));
-        let (band, clicks) = assemble(&pieces, columns, faces.palette.clone());
+        let (mut band, clicks) = assemble(&pieces, columns, faces.palette.clone());
+        if state.look.is_some_and(HeaderLook::floating) {
+            // One pill, outlined by its border alone: no face's box draws.
+            for face in &mut band.faces { face.decor.boxed = None; }
+            super::float::float_marks(&mut band.marks, band.text.utf8.len(), self.float_pill(&mut faces, ft));
+        }
         (state.faces, state.click) = (Some(faces), ClickRecord::Native(clicks));
         Ok((band, rule))
     }
@@ -735,10 +754,13 @@ impl Vm {
         let embedded = state.look.is_some() && shows_line && self.window_header_placement(owner)? == crate::window::HeaderPlacement::EmbedHeaderLine;
         let mut facts = Facts { look: state.look, columns, embedded, ..self.bar_facts_fast(owner, buf, text_height, need_pos, need_sel)? };
         let mut faces = self.bar_faces(state.faces.take(), table, face_key, state.look)?;
-        let (mut rule, mut pieces, mut right) = (None, Vec::with_capacity(state.spec.len()), false);
+        let (mut rule, mut pieces, mut right) = (None, Vec::with_capacity(state.spec.len() + 2), false);
         let BarState { spec, icons, slow, look, .. } = state;
+        let floating = look.is_some_and(HeaderLook::floating);
         for item in header_items(spec, *look) {
             let align = matches!(item, BarItem::Builtin(Builtin::RightAlign | Builtin::CentreAlign, _));
+            // A floating header's alignment only parts its texts (`float_pieces`).
+            if floating && align { pieces.push(PieceOut::new(None, None)); continue; }
             right |= align;
             let piece = self.render_item(item, &facts, icons, &mut faces, slow, window, proc_key, &mut owner, &mut buf, table, &mut rule)?;
             if !right { facts.left += piece.width; }

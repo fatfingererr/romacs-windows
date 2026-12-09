@@ -5,7 +5,7 @@
 use super::mode_line::{self, Band, Target};
 use super::headers::HeaderRecord;
 use super::render::{BarState, SlowCache, kept_pieces};
-use romacs_layout_input::{BAND_PAD, Segment};
+use romacs_layout_input::Segment;
 use crate::data::Object;
 use crate::{Form, Known, Result, Value, Vm};
 
@@ -188,7 +188,8 @@ impl Vm {
     fn header_click(&mut self, window: Value, x: f64, record: &HeaderRecord) -> Result<Value> {
         let (Some((band, _)), ClickRecord::Native(pieces)) = (&record.band, &record.state.click) else { return Ok(Value::NIL) };
         let advances = self.band_advances(&band.faces, band.face, &band.text)?;
-        let places = band.marks.places(&band.text, crate::layout_view::px_f32(record.width), BAND_PAD, &advances);
+        let pad = record.state.look.unwrap_or_default().shape.pad();
+        let places = band.marks.places(&band.text, crate::layout_view::px_f32(record.width), pad, &advances);
         let [_, centre, _, right, _] = band.marks.zones(&band.text);
         let hit = places.iter().enumerate()
             .position(|(i, place)| !centre.contains(&i) && !right.contains(&i) && place.is_some_and(|(at, width)| f64::from(at) <= x && x < f64::from(at + width)));
