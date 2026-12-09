@@ -1,11 +1,18 @@
 //! A plan's deletions after its first, made natively: what replace.el's
 //! `replace--delete-line-spans` loop does, `goto-char` and `delete-region`
-//! span by span, when no Lisp would run between them. Each deletion goes
-//! through the kernel `delete-region` uses (`Vm::delete_change`), so its
-//! undo records, marker adjustments and modification ticks are the loop's;
-//! what is left out is the per-deletion bracket that would find nothing to
-//! run, decided once for the spans' cover.
+//! span by span, when no Lisp would run between them. What is left out is
+//! the per-deletion bracket that would find nothing to run, decided once
+//! for the spans' cover. A run of deletions no marker lies at goes to the
+//! store in one pass (`Text::delete_spans`), each one's undo record made
+//! first as the kernel makes it, which a marker would add to; a span with
+//! a marker goes through the kernel `delete-region` uses
+//! (`Vm::delete_change`), as does a call's first span, whose undo record
+//! may note the buffer's first change.
+use crate::coordinates::ByteOffset;
+use crate::data::Object;
 use crate::prim::Fault;
+use crate::text::spans::Span;
+use crate::Value;
 
 type Faulty<T> = std::result::Result<T, Fault>;
 
@@ -22,6 +29,11 @@ fn spans_cover(spans: &[usize], from: usize, begv: usize, zv: usize) -> Option<(
     let mut placed = super::placed_spans(spans, from);
     let first = placed.next()?;
     Some(placed.fold(first, |(a, b), (start, end)| (a.min(start), b.max(end))))
+}
+
+/// Where position AT is once START..END is deleted.
+fn shifted(at: usize, deleted: std::ops::Range<usize>) -> usize {
+    if at <= deleted.start { at } else if at <= deleted.end { deleted.start } else { at - deleted.len() }
 }
 
 impl crate::Vm {
@@ -52,9 +64,74 @@ impl crate::Vm {
         let index = self.buffer_index().map_err(Fault::Error)?;
         let position = |n: usize| i64::try_from(n).map_err(|error| Fault::Error(error.to_string()));
         let point = self.line_byte(index, position(span[2])?)?;
-        self.text_at_mut(index).map_err(Fault::Error)?.set_point(crate::coordinates::ByteOffset(point));
+        self.text_at_mut(index).map_err(Fault::Error)?.set_point(ByteOffset(point));
         self.delete_change(position(span[0])?, position(span[1])?, false)?;
         Ok(())
+    }
+
+    /// Delete SPANS from index AT, at most LIMIT of them: a run no marker
+    /// lies at in one store pass, else the span at AT by the kernel. The
+    /// index after the last deleted.
+    pub(crate) fn line_spans_some(&mut self, spans: &[usize], at: usize, limit: usize) -> Faulty<usize> {
+        let index = self.buffer_index().map_err(Fault::Error)?;
+        let run = if self.line_spans_batchable(index) { self.line_spans_run(index, spans, at, limit)? } else { 0 };
+        if run > 0 {
+            return Ok(at + run);
+        }
+        self.line_span_delete(&spans[3 * at..3 * at + 3])?;
+        Ok(at + 1)
+    }
+
+    /// Whether buffer INDEX's text may take deletions in one store pass: a
+    /// live multibyte buffer of its own that tree-sitter does not parse.
+    fn line_spans_batchable(&self, index: usize) -> bool {
+        let Some(Object::Buffer(b)) = self.objects.get(index) else { return false };
+        b.state.live && b.base == Value::NIL && b.indirect.is_empty() && b.text.treesit.is_empty()
+    }
+
+    /// Delete the longest run of SPANS from index AT, at most LIMIT, none
+    /// starting before the one before and none with a marker in or at the
+    /// edge of it, in one store pass, recording each deletion's undo first:
+    /// the spans deleted, none when AT's has a marker.
+    fn line_spans_run(&mut self, index: usize, spans: &[usize], at: usize, limit: usize) -> Faulty<usize> {
+        let recording = self.undo_list_of(index) != Value::TRUE;
+        let (mut run, mut gone) = (Vec::new(), (0, 0));
+        for span in spans.chunks_exact(3).skip(at).take(limit) {
+            let [start, end, point] = [span[0], span[1], span[2]].map(|n| i64::try_from(n).unwrap_or(i64::MAX));
+            if run.last().is_some_and(|last: &Span| span[0] - 1 < last.chars.start) {
+                break;
+            }
+            let (a, z) = (self.line_byte(index, start + gone.1)?, self.line_byte(index, end + gone.1)?);
+            if matches!(&self.objects[index], Object::Buffer(b) if b.text.store().markers().any_between(a, z)) {
+                break;
+            }
+            if recording {
+                let object = self.text_substring_object(index, ByteOffset(a)..ByteOffset(z), true).map_err(Fault::Error)?;
+                let text = self.allocate_object(object);
+                self.record_unmarked_delete(index, start, text, point == end).map_err(Fault::Error)?;
+            }
+            run.push(Span { bytes: a - gone.0..z - gone.0, chars: span[0] - 1..span[1] - 1 });
+            gone = (gone.0 + (z - a), gone.1 + (end - start));
+        }
+        if run.is_empty() {
+            return Ok(0);
+        }
+        let last = &spans[3 * (at + run.len() - 1)..][..3];
+        self.line_spans_store(index, &run, shifted(last[2], last[0]..last[1]))?;
+        Ok(run.len())
+    }
+
+    /// Delete RUN from buffer INDEX's text in one store pass, leaving point
+    /// at position POINT, as the kernel does each deletion.
+    fn line_spans_store(&mut self, index: usize, run: &[Span], point: usize) -> Faulty<()> {
+        let crate::text_access::TextMut::Multibyte(b) = self.text_at_mut(index).map_err(Fault::Error)? else { unreachable!("a batchable buffer") };
+        let mut emptied = b.text.delete_spans(run).map_err(Fault::Error)?;
+        self.display_state.version += 1;
+        let point = self.line_byte(index, i64::try_from(point).unwrap_or(i64::MAX))?;
+        self.text_at_mut(index).map_err(Fault::Error)?.set_point(ByteOffset(point));
+        emptied.sort_unstable();
+        emptied.dedup();
+        self.evaporate_overlays(Value::reference(index + 1, 0), emptied).map_err(Fault::Error)
     }
 }
 

@@ -525,16 +525,28 @@ impl Vm {
         if self.undo_list_of(buffer) == Value::TRUE { return Ok(()); }
         let unmodified = !self.buffer_state(Value::reference(buffer + 1, 0))?.modified();
         let length = self.str_view(text).ok_or("deleted text required")?.len() as i64;
-        let point = self.text_at(buffer)?.pt()?;
+        let at_end = self.text_at(buffer)?.pt()? == beg + length;
         self.record_point(buffer, beg, unmodified)?;
-        let position = if point == beg + length { -beg } else { beg };
         if record_markers {
             for (marker, adjustment) in self.marker_adjustments(buffer, beg, beg + length)? {
                 let entry = self.alloc_cons(marker, Value::integer(adjustment)?);
                 self.push_undo(buffer, entry);
             }
         }
-        let entry = self.alloc_cons(text, Value::integer(position)?);
+        self.push_delete(buffer, beg, text, at_end)
+    }
+
+    /// `record_delete` of TEXT from BEG in a deletion that moves no marker,
+    /// with point at the text's end when `at_end`.
+    pub(crate) fn record_unmarked_delete(&mut self, buffer: usize, beg: i64, text: Value, at_end: bool) -> Result<()> {
+        if self.undo_list_of(buffer) == Value::TRUE { return Ok(()); }
+        let unmodified = !self.buffer_state(Value::reference(buffer + 1, 0))?.modified();
+        self.record_point(buffer, beg, unmodified)?;
+        self.push_delete(buffer, beg, text, at_end)
+    }
+
+    fn push_delete(&mut self, buffer: usize, beg: i64, text: Value, at_end: bool) -> Result<()> {
+        let entry = self.alloc_cons(text, Value::integer(if at_end { -beg } else { beg })?);
         self.push_undo(buffer, entry);
         Ok(())
     }

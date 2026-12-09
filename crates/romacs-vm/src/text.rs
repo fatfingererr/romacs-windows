@@ -9,6 +9,7 @@ use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
+pub(crate) mod spans;
 
 /// The store buffer type backing both multibyte and unibyte VM buffers.
 pub(crate) type StoreBuf = StoreBuffer<StoreVal>;
@@ -1226,8 +1227,7 @@ impl Text {
         self.replace_with_bias(r, inserted, false)
     }
     pub(crate) fn replace_with_bias(&mut self, r: Range<ByteOffset>, inserted: &[u8], before_markers: bool) -> Result<()> {
-        let _ = self.replace_with_bias_emptied(r, inserted, before_markers)?;
-        Ok(())
+        self.replace_with_bias_emptied(r, inserted, before_markers).map(drop)
     }
     /// Replace R with INSERTED, returning overlays left zero-sized by any deletion.
     pub(crate) fn replace_with_bias_emptied(

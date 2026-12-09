@@ -163,12 +163,73 @@ const LOOP: &str = "(let ((i 3)) (while (< i (length spans)) (goto-char (aref sp
 /// SPANS' later spans from a buffer of TEXT with a marker of each insertion
 /// type at every position, and where the markers then are.
 fn after_spans(text: &str, spans: &str, form: &str) -> String {
+    let every = "(let (l) (dotimes (i (point-max)) (push (copy-marker (1+ i)) l) (push (copy-marker (1+ i) t) l)) l)";
+    after(text, every, spans, form)
+}
+
+/// `after_spans` with the markers and overlays SETUP makes, after which
+/// SPANS is read and the buffer's undo starts over.
+fn after(text: &str, setup: &str, spans: &str, form: &str) -> String {
     run(text, &format!(
-        "(let* ((spans {spans}) (markers (let (l) (dotimes (i (point-max)) (push (copy-marker (1+ i)) l) \
-         (push (copy-marker (1+ i) t) l)) l))) (buffer-enable-undo) (setq buffer-undo-list nil) \
-         (list {form} (buffer-string) (point) (buffer-modified-tick) (buffer-chars-modified-tick) \
-         buffer-undo-list (let (l) (while markers (push (marker-position (car markers)) l) \
-         (setq markers (cdr markers))) l)))"))
+        "(let* ((anchors {setup}) (spans {spans})) (buffer-enable-undo) (setq buffer-undo-list nil) \
+         (list {form} (buffer-string) (point) (point-min) (point-max) (buffer-modified-tick) \
+         (buffer-chars-modified-tick) buffer-undo-list (let (l) (while anchors (push (if (overlayp (car anchors)) \
+         (list (overlay-start (car anchors)) (overlay-end (car anchors))) (marker-position (car anchors))) l) \
+         (setq anchors (cdr anchors))) l)))"))
+}
+
+/// The native deletion and the Lisp loop of FROM-1 (\"0\" or \"1\") after
+/// SETUP over TEXT, for flush-lines of blank lines: both, the first checked
+/// done natively.
+fn both(text: &str, setup: &str, from: &str) -> (String, String) {
+    let spans = "(aref (romacs--line-events \"^[ \\t]*$\" 'flush (point-min) nil (point-max)) 0)";
+    let native = after(text, setup, spans, &format!("(romacs--line-events-delete spans {from})"));
+    assert!(native.starts_with("(t "), "the deletions were declined: {native}");
+    (native, after(text, setup, spans, &LOOP.replace("(i 3)", &format!("(i (* 3 {from}))"))))
+}
+
+const BLANKS: &str = "\u{e9}\n\n\n\u{6f22}\u{5b57}\n \t\n\nb\n\n\n\nc \u{e9}\n  \n\nd\n\n";
+
+#[test]
+fn a_run_with_no_marker_is_the_loops() {
+    let setup = "(progn (put-text-property 2 9 'face 'bold) (put-text-property 12 20 'x 1) \
+                 (let ((e (make-overlay 4 5)) (k (make-overlay 14 15)) (w (make-overlay 2 25))) \
+                 (overlay-put e 'evaporate t) (list e k w)))";
+    let (native, ours) = both(BLANKS, setup, "1");
+    assert_eq!(native, ours);
+}
+
+#[test]
+fn markers_at_and_between_spans_are_the_loops() {
+    // In kept text, at a span's start and end, and between adjacent spans.
+    let setup = "(list (copy-marker 1) (copy-marker 3 t) (copy-marker 4) (copy-marker 4 t) (copy-marker 9 t) \
+                 (copy-marker 13) (copy-marker 16 t) (copy-marker 17))";
+    let (native, ours) = both(BLANKS, setup, "1");
+    assert_eq!(native, ours);
+}
+
+#[test]
+fn a_narrowed_unmodified_buffer_from_its_first_span_is_the_loops() {
+    let setup = "(progn (narrow-to-region 3 24) (goto-char 3) (set-buffer-modified-p nil) nil)";
+    let (native, ours) = both(BLANKS, setup, "0");
+    assert!(ours.contains("(t . "), "no first change recorded: {ours}");
+    assert_eq!(native, ours);
+}
+
+#[test]
+fn spans_going_back_are_the_loops() {
+    // delete-duplicate-lines in reverse deletes from the end back.
+    let spans = "[11 13 13 9 11 11 5 7 7 6 7 7 1 3 3]";
+    let native = after("a\nb\nc\nd\ne\nf\n", "nil", spans, "(romacs--line-events-delete spans 1)");
+    assert!(native.starts_with("(t "), "the deletions were declined: {native}");
+    assert_eq!(native, after("a\nb\nc\nd\ne\nf\n", "nil", spans, LOOP));
+}
+
+#[test]
+fn spans_past_a_run_are_the_loops() {
+    let text = "x\n\n\n".repeat(3000);
+    let (native, ours) = both(&text, "(list (copy-marker 3000) (copy-marker 7000 t))", "1");
+    assert_eq!(native, ours);
 }
 
 #[test]

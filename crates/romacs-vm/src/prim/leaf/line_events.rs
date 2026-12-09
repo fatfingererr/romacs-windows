@@ -101,14 +101,18 @@ impl Leaf<'_> {
 
     /// `romacs--line-events-delete`: SPANS from event FROM deleted in order,
     /// each with point at its third position, when no Lisp would run between
-    /// them: t, else nil with nothing done. Polls for quit between batches
-    /// of deletions, as the Lisp loop would between its forms.
+    /// them: t, else nil with nothing done. The first goes by the kernel, its
+    /// undo record maybe the buffer's first change; the rest in runs of at
+    /// most a batch. Polls for quit between runs, as the Lisp loop would
+    /// between its forms.
     pub(crate) fn line_events_delete(&mut self, spans: Value, from: usize) -> R<Value> {
         let spans = self.line_span_numbers(spans)?;
         if !self.vm.line_spans_quiet(&spans, from)? { return Ok(Value::NIL); }
-        for (made, span) in spans.chunks_exact(3).skip(from).enumerate() {
-            if made > 0 && made % POLL_MATCHES == 0 { self.native_poll()?; }
-            self.vm.line_span_delete(span)?;
+        self.vm.line_span_delete(&spans[3 * from..3 * from + 3])?;
+        let (mut at, mut polled) = (from + 1, from);
+        while at < spans.len() / 3 {
+            if at - polled >= POLL_MATCHES { self.native_poll()?; polled = at; }
+            at = self.vm.line_spans_some(&spans, at, POLL_MATCHES)?;
         }
         Ok(Value::TRUE)
     }
