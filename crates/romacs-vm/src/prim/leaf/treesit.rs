@@ -122,8 +122,12 @@ impl Leaf<'_> {
         out
     }
     /// assq that ignores non-cons elements.
-    fn ts_assq(&self, key: Value, list: Value) -> Option<Value> {
-        self.ts_list_values(list).into_iter().find(|&e| self.pair(e).is_some_and(|(k, _)| k == key))
+    fn ts_assq(&self, key: Value, mut list: Value) -> Option<Value> {
+        while let Some((car, cdr)) = self.pair(list) {
+            if self.pair(car).is_some_and(|(k, _)| k == key) { return Some(car); }
+            list = cdr;
+        }
+        None
     }
 
     // Buffers.
@@ -177,6 +181,32 @@ impl Leaf<'_> {
         let text = self.ts_buffer_text(buffer).expect("a multibyte buffer");
         let pos = (pos - 1).clamp(0, text.len_chars() as i64) as usize;
         text.byte_of_char(CharOffset(pos)).map_or(1, |b| b.0 as i64 + 1)
+    }
+    /// `ts_position` + `ts_byte` in one buffer lookup.
+    fn ts_position_byte(&mut self, pos: Value, buffer: Value) -> R<i64> {
+        Ok(self.ts_position_bytes(pos, pos, buffer)?.0)
+    }
+    /// Validate BEG and END and convert both to 1-based bytes in one buffer lookup.
+    fn ts_position_bytes(&mut self, beg: Value, end: Value, buffer: Value) -> R<(i64, i64)> {
+        let decode = |cx: &mut Self, v: Value| -> R<i64> {
+            match cx.kind(v) {
+                Kind::Integer => Ok(v.integer_value().unwrap_or(0)),
+                Kind::Marker => cx.marker_position(v).flatten().ok_or_else(|| Fault::Error("Marker does not point anywhere".into())),
+                _ => Err(Fault::Wrong("integer-or-marker-p", v)),
+            }
+        };
+        let to_pos = |n: usize| i64::try_from(n).unwrap_or(i64::MAX - 1) + 1;
+        let b = decode(self, beg)?;
+        let e = if beg == end { b } else { decode(self, end)? };
+        let text = self.ts_buffer_text(buffer).expect("a multibyte buffer");
+        let a = text.accessible();
+        let begv = if a.start.0 == 0 { 1 } else { text.char_of_byte(a.start).map_or(1, |c| to_pos(c.0)) };
+        let zv = if a.end.0 == text.len_bytes() { to_pos(text.len_chars()) } else { text.char_of_byte(a.end).map_or(1, |c| to_pos(c.0)) };
+        if b < begv || b > zv { return Err(Fault::Range1(beg)); }
+        if e < begv || e > zv { return Err(Fault::Range1(end)); }
+        let bb = text.byte_of_char(CharOffset(usize::try_from(b - 1).unwrap_or(0))).map_or(1, |x| to_pos(x.0));
+        let eb = if b == e { bb } else { text.byte_of_char(CharOffset(usize::try_from(e - 1).unwrap_or(0))).map_or(1, |x| to_pos(x.0)) };
+        Ok((bb, eb))
     }
     /// treesit_check_position: POS, an integer or marker, within BUFFER's
     /// accessible region.
@@ -433,13 +463,6 @@ impl Leaf<'_> {
         Ok(flag(self.ts_parser(parser)?.core.borrow().linecols.is_some()))
     }
 
-    pub(crate) fn ts_make_node(&mut self, parser: Value, node: native::Node) -> Value {
-        let p = self.ts_parser(parser).ok().expect("a parser");
-        let tree = p.core.borrow_mut().tree.as_mut().map(native::Tree::generation).expect("a parsed tree");
-        let timestamp = p.timestamp;
-        self.ts_allocate(ts::Object::Node(ts::Node { parser, node, tree, timestamp }))
-    }
-
     /// treesit_sync_visible_region for PARSER, and its ranges' fix-up.
     fn ts_sync_visible(&mut self, parser: Value) -> R<()> {
         let p = self.ts_parser(parser)?;
@@ -675,11 +698,22 @@ impl Leaf<'_> {
         }
     }
 
+    /// Fast path: parser is clean, live, unclipped and its visible region is unchanged.
+    fn ts_reparse_clean(&self, parser: Value) -> bool {
+        let Ok(p) = self.ts_parser(parser) else { return false };
+        if p.within_reparse || p.last_set_ranges != Value::NIL || !self.ts_live(p.buffer) { return false; }
+        let len = self.ts_buffer_text(self.ts_base(p.buffer)).map_or(0, |t| t.len_bytes());
+        if u32::try_from(len).is_err() { return false; }
+        let region = self.ts_region(p.buffer);
+        let c = p.core.borrow();
+        !c.need_reparse && c.tree.is_some() && c.visible == (region.begv_byte, region.zv_byte)
+    }
+
     /// treesit_ensure_parsed up to its notifiers: the changed ranges when it
     /// parsed, None when no parse was due. A parse leaves the parser
     /// `within_reparse' for its notifiers (`ts_reparse_done').
     pub(crate) fn ts_reparse(&mut self, parser: Value) -> R<Option<Value>> {
-        if self.ts_parser(parser)?.within_reparse {
+        if self.ts_reparse_clean(parser) || self.ts_parser(parser)?.within_reparse {
             return Ok(None);
         }
         self.ts_parser_mut(parser).within_reparse = true;
@@ -784,10 +818,16 @@ impl Leaf<'_> {
     /// The root node of PARSER's current tree; a parser never parsed (its
     /// notifier re-entered it) parses nothing here.
     pub(crate) fn ts_root(&mut self, parser: Value) -> Out {
-        let tree = self.ts_parser(parser)?.core.borrow_mut().tree.as_mut().map(native::Tree::generation);
+        let (tree, timestamp, buffer) = {
+            let p = self.ts_parser(parser)?;
+            (p.core.borrow_mut().tree.as_mut().map(native::Tree::generation), p.timestamp, p.buffer)
+        };
         match tree {
-            Some(tree) => Ok(self.ts_make_node(parser, tree.root())),
-            None => Err(self.ts_signal("treesit-parse-error", &[self.ts_parser(parser)?.buffer])),
+            Some(tree) => {
+                let node = tree.root();
+                Ok(self.ts_allocate(ts::Object::Node(ts::Node { parser, node, tree, timestamp })))
+            }
+            None => Err(self.ts_signal("treesit-parse-error", &[buffer])),
         }
     }
 
@@ -869,82 +909,55 @@ impl Leaf<'_> {
     }
 }
 
-/// treesit_cursor_helper_1: move CURSOR down to TARGET, whose bytes are
-/// START..END, within LIMIT levels; false leaves CURSOR where it was.
-fn cursor_to(cursor: &mut native::Cursor, target: native::Node, start: u32, end: u32, limit: i64) -> bool {
-    if limit <= 0 {
-        return false;
-    }
-    let mut node = cursor.node();
-    if node.same(target) {
-        return true;
-    }
-    if !((start != end && cursor.first_child_for_byte(start) != -1) || cursor.first_child()) {
-        return false;
-    }
-    node = cursor.node();
-    while node.start() <= end {
-        if node.end() >= end && cursor_to(cursor, target, start, end, limit - 1) {
-            return true;
-        }
-        if !cursor.next_sibling() {
-            break;
-        }
-        node = cursor.node();
-    }
-    cursor.parent();
-    false
-}
-
-/// treesit_cursor_helper: a cursor on NODE made from TREE's root, so its
-/// parents and siblings are reachable; None past the recursion limit.
-pub(crate) fn cursor_on(tree: &native::Generation, node: native::Node) -> Option<native::Cursor> {
-    let mut cursor = native::Cursor::new(tree.root());
-    cursor_to(&mut cursor, node, node.start(), node.end(), RECURSION_LIMIT).then_some(cursor)
-}
-
 // Nodes.
 impl Leaf<'_> {
     pub(crate) fn ts_node_uptodate(&self, node: Value) -> bool {
         let n = self.ts_node(node).ok().expect("a node");
         self.ts_parser(n.parser).is_ok_and(|p| p.timestamp == n.timestamp)
     }
-    pub(crate) fn ts_node_buffer_live(&self, node: Value) -> bool {
-        let n = self.ts_node(node).ok().expect("a node");
-        self.ts_parser(n.parser).is_ok_and(|p| self.ts_live(p.buffer))
+    /// Validate NODE in one lookup without cloning its tree `Arc`.
+    fn ts_validate_node(&mut self, node: Value) -> R<(native::Node, Value)> {
+        let (ts_node, parser, timestamp) = { let n = self.ts_node(node)?; (n.node, n.parser, n.timestamp) };
+        let (p_ts, buffer) = { let p = self.ts_parser(parser)?; (p.timestamp, p.buffer) };
+        if p_ts != timestamp { return Err(self.ts_signal("treesit-node-outdated", &[node])); }
+        if !self.ts_live(buffer) { return Err(self.ts_signal("treesit-node-buffer-killed", &[node])); }
+        Ok((ts_node, parser))
+    }
+    /// Validate NODE and also return its parser's buffer and visible beginning.
+    fn ts_validate_node_buf(&mut self, node: Value) -> R<(native::Node, Value, i64)> {
+        let (ts_node, parser, timestamp) = { let n = self.ts_node(node)?; (n.node, n.parser, n.timestamp) };
+        let (p_ts, buffer, visible_beg) = { let p = self.ts_parser(parser)?; (p.timestamp, p.buffer, p.core.borrow().visible.0) };
+        if p_ts != timestamp { return Err(self.ts_signal("treesit-node-outdated", &[node])); }
+        if !self.ts_live(buffer) { return Err(self.ts_signal("treesit-node-buffer-killed", &[node])); }
+        Ok((ts_node, buffer, visible_beg))
     }
     /// treesit_check_node: an up-to-date node of a live buffer.
     pub(crate) fn ts_check_node(&mut self, node: Value) -> R<ts::Node> {
-        let n = self.ts_node(node)?.clone();
-        if !self.ts_node_uptodate(node) {
-            return Err(self.ts_signal("treesit-node-outdated", &[node]));
-        }
-        if !self.ts_node_buffer_live(node) {
-            return Err(self.ts_signal("treesit-node-buffer-killed", &[node]));
-        }
-        Ok(n)
+        self.ts_validate_node(node)?;
+        Ok(self.ts_node(node)?.clone())
     }
-    fn ts_node_buffer(&self, n: &ts::Node) -> (Value, i64) {
-        let p = self.ts_parser(n.parser).ok().expect("a parser");
+    fn ts_parser_buffer(&self, parser: Value) -> (Value, i64) {
+        let p = self.ts_parser(parser).ok().expect("a parser");
         (p.buffer, p.core.borrow().visible.0)
     }
     /// A node's tree offset as a buffer position.
     pub(crate) fn ts_offset_pos(&self, n: &ts::Node, offset: u32) -> i64 {
-        let (buffer, beg) = self.ts_node_buffer(n);
+        let (buffer, beg) = self.ts_parser_buffer(n.parser);
         self.ts_char(buffer, beg + i64::from(offset))
     }
-    fn ts_wrap(&mut self, n: &ts::Node, found: Option<native::Node>) -> Value {
-        match found {
-            Some(node) => self.ts_allocate(ts::Object::Node(ts::Node { node, ..n.clone() })),
-            None => Value::NIL,
-        }
+    fn ts_wrap_node(&mut self, origin: Value, found: Option<native::Node>) -> Value {
+        let Some(node) = found else { return Value::NIL };
+        let (parser, tree, timestamp) = {
+            let n = self.ts_node(origin).ok().expect("a node");
+            (n.parser, n.tree.clone(), n.timestamp)
+        };
+        self.ts_allocate(ts::Object::Node(ts::Node { parser, node, tree, timestamp }))
     }
 
     pub(crate) fn ts_node_type(&mut self, node: Value) -> Out {
         if node == Value::NIL { return Ok(Value::NIL); }
-        let n = self.ts_check_node(node)?;
-        let kind = n.node.kind().unwrap_or(b"");
-        Ok(self.ts_text_value(kind))
+        let (ts_node, _) = self.ts_validate_node(node)?;
+        Ok(self.ts_text_value(ts_node.kind().unwrap_or(b"")))
     }
     /// build_string: unibyte when ASCII.
     pub(crate) fn ts_text_value(&mut self, bytes: &[u8]) -> Value {
@@ -952,22 +965,24 @@ impl Leaf<'_> {
     }
     pub(crate) fn ts_node_bound(&mut self, node: Value, end: bool) -> Out {
         if node == Value::NIL { return Ok(Value::NIL); }
-        let n = self.ts_check_node(node)?;
-        let offset = if end { n.node.end() } else { n.node.start() };
-        Ok(fixnum(self.ts_offset_pos(&n, offset)))
+        let (ts_node, buffer, beg) = self.ts_validate_node_buf(node)?;
+        let offset = if end { ts_node.end() } else { ts_node.start() };
+        Ok(fixnum(self.ts_char(buffer, beg + i64::from(offset))))
     }
     pub(crate) fn ts_node_string(&mut self, node: Value) -> Out {
         if node == Value::NIL { return Ok(Value::NIL); }
-        let n = self.ts_check_node(node)?;
-        let sexp = n.node.sexp();
-        Ok(self.ts_text_value(&sexp))
+        let (ts_node, _) = self.ts_validate_node(node)?;
+        Ok(self.ts_text_value(&ts_node.sexp()))
     }
     pub(crate) fn ts_node_parent(&mut self, node: Value) -> Out {
         if node == Value::NIL { return Ok(Value::NIL); }
-        let n = self.ts_check_node(node)?;
-        let Some(mut cursor) = cursor_on(&n.tree, n.node) else { return Ok(Value::NIL) };
-        let parent = cursor.parent().then(|| cursor.node());
-        Ok(self.ts_wrap(&n, parent))
+        let (ts_node, _) = self.ts_validate_node(node)?;
+        let root = self.ts_node(node)?.tree.root();
+        let parent = native::with_scratch_cursor(root, |cursor| {
+            native::goto_node(cursor, ts_node, ts_node.start(), ts_node.end(), RECURSION_LIMIT)
+                .then(|| cursor.parent().then(|| cursor.node())).flatten()
+        });
+        Ok(self.ts_wrap_node(node, parent))
     }
     /// A child index N (negative from the end) of COUNT children, or None.
     fn ts_index(&self, n: Value, count: u32) -> R<Option<u32>> {
@@ -980,30 +995,24 @@ impl Leaf<'_> {
     }
     pub(crate) fn ts_node_child(&mut self, node: Value, n: Value, named: Value) -> Out {
         if node == Value::NIL { return Ok(Value::NIL); }
-        let node_data = self.ts_check_node(node)?;
+        let (ts_node, _) = self.ts_validate_node(node)?;
         let named = named != Value::NIL;
-        let Some(index) = self.ts_index(n, node_data.node.child_count(named))? else { return Ok(Value::NIL) };
-        let child = node_data.node.child(index, named);
-        Ok(self.ts_wrap(&node_data, child))
+        let Some(index) = self.ts_index(n, ts_node.child_count(named))? else { return Ok(Value::NIL) };
+        Ok(self.ts_wrap_node(node, ts_node.child(index, named)))
     }
     pub(crate) fn ts_node_check(&mut self, node: Value, property: Value) -> Out {
         if node == Value::NIL { return Ok(Value::NIL); }
         self.ts_node(node)?;
         self.ts_symbol(property)?;
         let name = self.symbol_name(property)?;
-        if name == "outdated" {
-            return Ok(flag(!self.ts_node_uptodate(node)));
-        }
-        let n = self.ts_check_node(node)?;
+        if name == "outdated" { return Ok(flag(!self.ts_node_uptodate(node))); }
+        let (ts_node, parser) = self.ts_validate_node(node)?;
         let result = match name.as_str() {
-            "named" => n.node.is_named(),
-            "missing" => n.node.is_missing(),
-            "extra" => n.node.is_extra(),
-            "has-error" => n.node.has_error(),
-            "live" => {
-                let p = self.ts_parser(n.parser)?;
-                !p.deleted && self.ts_live(p.buffer)
-            }
+            "named" => ts_node.is_named(),
+            "missing" => ts_node.is_missing(),
+            "extra" => ts_node.is_extra(),
+            "has-error" => ts_node.has_error(),
+            "live" => { let p = self.ts_parser(parser)?; !p.deleted && self.ts_live(p.buffer) }
             _ => {
                 let message = self.string("Expecting `named', `missing', `extra', `outdated', `has-error', or `live', but got");
                 let error = self.intern("error");
@@ -1015,63 +1024,53 @@ impl Leaf<'_> {
     }
     pub(crate) fn ts_node_field_name_for_child(&mut self, node: Value, n: Value) -> Out {
         if node == Value::NIL { return Ok(Value::NIL); }
-        let node_data = self.ts_check_node(node)?;
-        let Some(index) = self.ts_index(n, node_data.node.child_count(false))? else { return Ok(Value::NIL) };
-        Ok(node_data.node.field_name_for_child(index).map_or(Value::NIL, |name| self.ts_text_value(name)))
+        let (ts_node, _) = self.ts_validate_node(node)?;
+        let Some(index) = self.ts_index(n, ts_node.child_count(false))? else { return Ok(Value::NIL) };
+        Ok(ts_node.field_name_for_child(index).map_or(Value::NIL, |name| self.ts_text_value(name)))
     }
     pub(crate) fn ts_node_child_count(&mut self, node: Value, named: Value) -> Out {
         if node == Value::NIL { return Ok(Value::NIL); }
-        let n = self.ts_check_node(node)?;
-        Ok(fixnum(i64::from(n.node.child_count(named != Value::NIL))))
+        let (ts_node, _) = self.ts_validate_node(node)?;
+        Ok(fixnum(i64::from(ts_node.child_count(named != Value::NIL))))
     }
     pub(crate) fn ts_node_child_by_field_name(&mut self, node: Value, field: Value) -> Out {
         if node == Value::NIL { return Ok(Value::NIL); }
-        let n = self.ts_check_node(node)?;
+        let (ts_node, _) = self.ts_validate_node(node)?;
         let field = self.ts_string_bytes(field)?;
-        let child = n.node.child_by_field_name(&field);
-        Ok(self.ts_wrap(&n, child))
+        Ok(self.ts_wrap_node(node, ts_node.child_by_field_name(&field)))
     }
     pub(crate) fn ts_node_sibling(&mut self, node: Value, named: Value, next: bool) -> Out {
         if node == Value::NIL { return Ok(Value::NIL); }
-        let n = self.ts_check_node(node)?;
+        let (ts_node, _) = self.ts_validate_node(node)?;
         let sibling = match (next, named != Value::NIL) {
-            (true, false) => n.node.next_sibling(),
-            (true, true) => n.node.next_named_sibling(),
-            (false, false) => n.node.prev_sibling(),
-            (false, true) => n.node.prev_named_sibling(),
+            (true, false) => ts_node.next_sibling(),
+            (true, true) => ts_node.next_named_sibling(),
+            (false, false) => ts_node.prev_sibling(),
+            (false, true) => ts_node.prev_named_sibling(),
         };
-        Ok(self.ts_wrap(&n, sibling))
+        Ok(self.ts_wrap_node(node, sibling))
     }
     pub(crate) fn ts_node_first_child_for_pos(&mut self, node: Value, pos: Value, named: Value) -> Out {
         if node == Value::NIL { return Ok(Value::NIL); }
-        let n = self.ts_check_node(node)?;
-        let (buffer, beg) = self.ts_node_buffer(&n);
-        let pos = self.ts_position(pos, buffer)?;
-        let target = (self.ts_byte(buffer, pos) - beg) as u32;
-        let mut cursor = native::Cursor::new(n.node);
+        let (ts_node, buffer, beg) = self.ts_validate_node_buf(node)?;
+        let target = u32::try_from(self.ts_position_byte(pos, buffer)? - beg).unwrap_or(0);
         let named = named != Value::NIL;
         // treesit_cursor_first_child_for_byte (bug#60127).
-        let found = (|| {
-            if cursor.first_child_for_byte(target) == -1 && !cursor.first_child() { return false; }
-            while cursor.node().end() <= target {
-                if !cursor.next_sibling() { return false; }
-            }
-            while named && !cursor.node().is_named() {
-                if !cursor.next_sibling() { return false; }
-            }
-            true
-        })();
-        let child = found.then(|| cursor.node());
-        Ok(self.ts_wrap(&n, child))
+        let child = native::with_scratch_cursor(ts_node, |cursor| {
+            if cursor.first_child_for_byte(target) == -1 && !cursor.first_child() { return None; }
+            while cursor.node().end() <= target { if !cursor.next_sibling() { return None; } }
+            while named && !cursor.node().is_named() { if !cursor.next_sibling() { return None; } }
+            Some(cursor.node())
+        });
+        Ok(self.ts_wrap_node(node, child))
     }
     pub(crate) fn ts_node_descendant_for_range(&mut self, node: Value, beg: Value, end: Value, named: Value) -> Out {
         if node == Value::NIL { return Ok(Value::NIL); }
-        let n = self.ts_check_node(node)?;
-        let (buffer, visible) = self.ts_node_buffer(&n);
-        let (beg, end) = (self.ts_position(beg, buffer)?, self.ts_position(end, buffer)?);
-        let (beg, end) = (self.ts_byte(buffer, beg) - visible, self.ts_byte(buffer, end) - visible);
-        let found = n.node.descendant_for_range(beg as u32, end as u32, named != Value::NIL);
-        Ok(self.ts_wrap(&n, found))
+        let (ts_node, buffer, visible) = self.ts_validate_node_buf(node)?;
+        let (beg_byte, end_byte) = self.ts_position_bytes(beg, end, buffer)?;
+        let (b, e) = (u32::try_from(beg_byte - visible).unwrap_or(0), u32::try_from(end_byte - visible).unwrap_or(0));
+        let found = ts_node.descendant_for_range(b, e, named != Value::NIL);
+        Ok(self.ts_wrap_node(node, found))
     }
     pub(crate) fn ts_node_eq(&mut self, a: Value, b: Value) -> Out {
         if a == Value::NIL || b == Value::NIL { return Ok(Value::NIL); }
@@ -1083,8 +1082,8 @@ impl Leaf<'_> {
     }
     /// treesit-subtree-stat: (MAX-DEPTH MAX-WIDTH COUNT) of NODE's subtree.
     pub(crate) fn ts_subtree_stat(&mut self, node: Value) -> Out {
-        let n = self.ts_node(node)?.clone();
-        let stat = subtree_stat(n.node, None);
+        let ts_node = self.ts_node(node)?.node;
+        let stat = native::subtree_stat(ts_node, None);
         Ok(self.ts_list(&[fixnum(stat.depth), fixnum(stat.width), fixnum(stat.count)]))
     }
     /// `romacs--treesit-subtree-exceeds`: whether NODE's subtree is deeper
@@ -1092,47 +1091,10 @@ impl Leaf<'_> {
     /// `treesit-subtree-stat` would tell, without walking the rest of it
     /// once it is.
     pub(crate) fn ts_subtree_exceeds(&mut self, node: Value, depth: Value, width: Value) -> Out {
-        let n = self.ts_node(node)?.clone();
+        let ts_node = self.ts_node(node)?.node;
         let (depth, width) = (self.ts_depth(depth)?, self.ts_depth(width)?);
-        let stat = subtree_stat(n.node, Some((depth, width)));
+        let stat = native::subtree_stat(ts_node, Some((depth, width)));
         Ok(flag(stat.depth > depth || stat.width > width))
-    }
-}
-
-/// What `treesit-subtree-stat` tells of a subtree.
-struct Stat { depth: i64, width: i64, count: i64 }
-
-/// NODE's subtree's greatest depth and width and its node count, walked
-/// as GNU's treesit-subtree-stat walks it; with LIMIT (depth, width), the
-/// walk stops as soon as either is exceeded.
-fn subtree_stat(node: native::Node, limit: Option<(i64, i64)>) -> Stat {
-    let mut cursor = native::Cursor::new(node);
-    let mut stat = Stat { depth: 1, width: 0, count: 0 };
-    let mut depth = 0i64;
-    let over = |stat: &Stat| limit.is_some_and(|(d, w)| stat.depth > d || stat.width > w);
-    loop {
-        stat.count += 1;
-        while cursor.first_child() {
-            depth += 1;
-            stat.count += 1;
-            let mut width = 1;
-            while cursor.next_sibling() { width += 1; }
-            stat.width = stat.width.max(width);
-            stat.depth = stat.depth.max(depth);
-            if over(&stat) {
-                return stat;
-            }
-            cursor.parent();
-            cursor.first_child();
-        }
-        stat.depth = stat.depth.max(depth);
-        while !cursor.next_sibling() {
-            if cursor.parent() {
-                depth -= 1;
-            } else {
-                return stat;
-            }
-        }
     }
 }
 
@@ -1442,7 +1404,7 @@ impl Leaf<'_> {
     }
     fn ts_capture_with(&mut self, node: Value, query: Value, beg: Value, end: Value, flags: i64, fontify: Option<(ts::Fontify, Value)>) -> R<Next> {
         let n = self.ts_check_node(node)?;
-        let (buffer, visible_beg) = self.ts_node_buffer(&n);
+        let (buffer, visible_beg) = self.ts_parser_buffer(n.parser);
         let beg = if beg == Value::NIL { None } else { Some(self.ts_position(beg, buffer)?) };
         let end = if end == Value::NIL { None } else { Some(self.ts_position(end, buffer)?) };
         let compiled = if matches!(self.ts(query), Some(ts::Object::Query(_))) {
@@ -1537,13 +1499,13 @@ impl Leaf<'_> {
     /// NODE's buffer and the 0-based byte it starts at.
     fn ts_node_span(&self, node: Value) -> (Value, usize) {
         let n = self.ts_node(node).ok().expect("a node");
-        let (buffer, beg) = self.ts_node_buffer(n);
+        let (buffer, beg) = self.ts_parser_buffer(n.parser);
         (buffer, (beg - 1 + i64::from(n.node.start())) as usize)
     }
     /// The text NODE spans in its buffer, GNU's internal bytes.
     fn ts_node_text(&self, node: Value) -> Vec<u8> {
         let n = self.ts_node(node).ok().expect("a node");
-        let (buffer, beg) = self.ts_node_buffer(n);
+        let (buffer, beg) = self.ts_parser_buffer(n.parser);
         let text = self.ts_buffer_text(buffer).expect("a multibyte buffer");
         let (s, e) = ((beg - 1 + i64::from(n.node.start())) as usize, (beg - 1 + i64::from(n.node.end())) as usize);
         let (s, e) = (s.min(text.len_bytes()), e.min(text.len_bytes()));
@@ -1738,30 +1700,6 @@ const WALK_PENDING: usize = 3;
 /// A sparse tree's root cons, then each level's parent cons.
 const WALK_PARENTS: usize = 4;
 
-/// treesit_traverse_sibling_helper (with ts_tree_cursor_goto_previous_sibling).
-fn sibling(cursor: &mut native::Cursor, forward: bool, named: bool) -> bool {
-    loop {
-        let moved = if forward { cursor.next_sibling() } else { cursor.previous_sibling() };
-        if !moved { return false; }
-        if !named || cursor.node().is_named() { return true; }
-    }
-}
-
-/// treesit_traverse_child_helper.
-fn child(cursor: &mut native::Cursor, forward: bool, named: bool) -> bool {
-    if !cursor.first_child() {
-        return false;
-    }
-    if !forward {
-        while cursor.next_sibling() {}
-    }
-    if !named || cursor.node().is_named() || sibling(cursor, forward, true) {
-        return true;
-    }
-    cursor.parent();
-    false
-}
-
 impl Leaf<'_> {
     fn ts_walk(&self, task: Value) -> std::cell::RefMut<'_, ts::Walk> {
         std::cell::RefMut::map(self.ts_task(task).state.borrow_mut(), |s| match s {
@@ -1822,8 +1760,10 @@ impl Leaf<'_> {
                     if self.pair(cdr).is_none() {
                         return Ok(invalid(self, "`or' or `and' must have a list of patterns as arguments ", Some(pred)));
                     }
-                    for item in self.ts_list_values(cdr) {
+                    let mut tail = cdr;
+                    while let Some((item, next)) = self.pair(tail) {
                         if let Some(error) = self.ts_validate(item, language, level + 1)? { return Ok(Some(error)); }
+                        tail = next;
                     }
                     return Ok(None);
                 }
@@ -1836,25 +1776,24 @@ impl Leaf<'_> {
     /// A node type against the regexp PATTERN (fast_c_string_match).
     fn ts_type_match(&mut self, pattern: Value, node: native::Node) -> R<bool> {
         let Some(kind) = node.kind() else { return Ok(false) };
+        if let Ok(view) = self.string_view(pattern)
+            && let Some(matched) = native::literal_type_match(view.bytes(), kind)
+        {
+            return Ok(matched);
+        }
         self.vm.bytes_search(pattern, kind, !kind.is_ascii(), None)
     }
     /// treesit_traverse_match_predicate on NODE, its function predicates
     /// answered by RESULTS in call order from USED on.
     fn ts_thing_match(&mut self, pred: Value, node: native::Node, parser: Value, named: bool, results: &[bool], used: &mut usize) -> R<Thing> {
-        if named && !node.is_named() {
-            return Ok(Thing::No);
-        }
+        if named && !node.is_named() { return Ok(Thing::No); }
         let verdict = |b: bool| if b { Thing::Yes } else { Thing::No };
-        if self.ts_is_string(pred) {
-            return Ok(verdict(self.ts_type_match(pred, node)?));
-        }
+        if self.ts_is_string(pred) { return Ok(verdict(self.ts_type_match(pred, node)?)); }
         let function = |used: &mut usize, f: Value, guarded: bool| match results.get(*used) {
             Some(&r) => { *used += 1; verdict(r) }
             None => Thing::Call { f, guarded },
         };
-        if self.ts_function_pred(pred)? {
-            return Ok(function(used, pred, true));
-        }
+        if self.ts_function_pred(pred)? { return Ok(function(used, pred, true)); }
         if self.kind(pred) == Kind::Symbol {
             return Ok(match self.symbol_name(pred)?.as_str() {
                 "named" => verdict(node.is_named()),
@@ -1878,32 +1817,30 @@ impl Leaf<'_> {
                 })
             }
             "or" | "and" => {
-                let or = head == "or";
-                for item in self.ts_list_values(cdr) {
+                let (or, mut tail) = (head == "or", cdr);
+                while let Some((item, next)) = self.pair(tail) {
                     match self.ts_thing_match(item, node, parser, named, results, used)? {
                         Thing::Yes if or => return Ok(Thing::Yes),
                         Thing::No if !or => return Ok(Thing::No),
                         Thing::Call { f, guarded } => return Ok(Thing::Call { f, guarded }),
-                        _ => {}
+                        _ => tail = next,
                     }
                 }
                 Ok(verdict(!or))
             }
             _ if self.ts_is_string(car) && crate::prim::prims::vars::function_p(self, cdr)? => {
-                if !self.ts_type_match(car, node)? {
-                    return Ok(Thing::No);
-                }
+                if !self.ts_type_match(car, node)? { return Ok(Thing::No); }
                 Ok(function(used, cdr, false))
             }
             _ => Ok(Thing::No),
         }
     }
-    /// Validate PREDICATE for NODE's language: Ok(false) when a missing
-    /// thing makes the primitive return nil (MISSING_OK).
-    fn ts_walk_validate(&mut self, node: Value, predicate: Value, missing_ok: bool) -> R<bool> {
+    /// Validate PREDICATE for NODE's language at recursion LEVEL: Ok(false)
+    /// when a missing thing makes the primitive return nil (MISSING_OK).
+    fn ts_walk_validate_at(&mut self, node: Value, predicate: Value, missing_ok: bool, level: usize) -> R<bool> {
         let parser = self.ts_node(node)?.parser;
         let language = self.ts_parser(parser)?.language;
-        match self.ts_validate(predicate, language, 0)? {
+        match self.ts_validate(predicate, language, level)? {
             None => Ok(true),
             Some(("treesit-predicate-not-found", _)) if missing_ok => Ok(false),
             // GNU never defines this error symbol, so its xsignal1 is
@@ -1916,6 +1853,9 @@ impl Leaf<'_> {
             Some((condition, data)) => Err(self.ts_signal(condition, &[data])),
         }
     }
+    fn ts_walk_validate(&mut self, node: Value, predicate: Value, missing_ok: bool) -> R<bool> {
+        self.ts_walk_validate_at(node, predicate, missing_ok, 0)
+    }
     /// A walk task over CURSOR of NODE's parser.
     fn ts_walk_task(&mut self, node: Value, predicate: Value, process: Value, cursor: native::Cursor, tree: std::sync::Arc<native::Generation>, kind: ts::WalkKind) -> Value {
         let n = self.ts_node(node).ok().expect("a node");
@@ -1927,19 +1867,50 @@ impl Leaf<'_> {
 
     pub(crate) fn ts_node_match_p(&mut self, node: Value, predicate: Value, ignore_missing: Value) -> R<Next> {
         if node == Value::NIL { return Ok(Next::Done(Value::NIL)); }
-        self.ts_node(node)?;
-        if !self.ts_walk_validate(node, predicate, ignore_missing != Value::NIL)? {
-            return Ok(Next::Done(Value::NIL));
+        let (ts_node, parser) = { let n = self.ts_node(node)?; (n.node, n.parser) };
+        if self.ts_is_string(predicate) {
+            return Ok(Next::Done(flag(self.ts_type_match(predicate, ts_node)?)));
         }
-        let n = self.ts_node(node)?.clone();
-        let task = self.ts_walk_task(node, predicate, Value::NIL, native::Cursor::new(n.node), n.tree.clone(), ts::WalkKind::Match);
-        self.ts_walk_run(task)
+        let missing_ok = ignore_missing != Value::NIL;
+        let effective = if self.kind(predicate) == Kind::Symbol && !self.ts_function_pred(predicate)? {
+            match self.symbol_name(predicate)?.as_str() {
+                "named" => return Ok(Next::Done(flag(ts_node.is_named()))),
+                "anonymous" => return Ok(Next::Done(flag(!ts_node.is_named()))),
+                _ => {
+                    let language = self.ts_parser(parser)?.language;
+                    let def = self.ts_thing_definition(predicate, language)?;
+                    if def == Value::NIL {
+                        if missing_ok { return Ok(Next::Done(Value::NIL)); }
+                        let cond = self.intern("treesit-predicate-not-found");
+                        return Err(self.ts_message("error", "Invalid error symbol", &[cond]));
+                    }
+                    if self.ts_is_string(def) {
+                        return Ok(Next::Done(flag(self.ts_type_match(def, ts_node)?)));
+                    }
+                    if !self.ts_walk_validate_at(node, def, missing_ok, 1)? { return Ok(Next::Done(Value::NIL)); }
+                    def
+                }
+            }
+        } else {
+            if !self.ts_walk_validate(node, predicate, missing_ok)? { return Ok(Next::Done(Value::NIL)); }
+            predicate
+        };
+        let mut used = 0;
+        match self.ts_thing_match(effective, ts_node, parser, false, &[], &mut used)? {
+            Thing::Yes => Ok(Next::Done(Value::TRUE)),
+            Thing::No => Ok(Next::Done(Value::NIL)),
+            Thing::Call { f, guarded } => {
+                let n = self.ts_node(node)?.clone();
+                let task = self.ts_walk_task(node, effective, Value::NIL, native::Cursor::new(n.node), n.tree.clone(), ts::WalkKind::Match);
+                Ok(self.ts_walk_call(task, f, node, guarded))
+            }
+        }
     }
     /// The parser's current tree and a cursor on NODE in it.
     fn ts_helper_cursor(&mut self, node: Value) -> R<Option<(native::Cursor, std::sync::Arc<native::Generation>)>> {
         let n = self.ts_node(node)?.clone();
         let Some(tree) = self.ts_parser(n.parser)?.core.borrow_mut().tree.as_mut().map(native::Tree::generation) else { return Ok(None) };
-        Ok(cursor_on(&tree, n.node).map(|c| (c, tree)))
+        Ok(native::cursor_on(&tree, n.node, RECURSION_LIMIT).map(|c| (c, tree)))
     }
     pub(crate) fn ts_search_subtree(&mut self, node: Value, predicate: Value, backward: Value, all: Value, depth: Value) -> R<Next> {
         self.ts_node(node)?;
@@ -2083,7 +2054,7 @@ impl Leaf<'_> {
                         Ok(false) => {}
                         Err(call) => return Ok(call),
                     }
-                    let entered = limit != 0 && child(&mut self.ts_walk(task).cursor, forward, named);
+                    let entered = limit != 0 && native::step_child(&mut self.ts_walk(task).cursor, forward, named);
                     let mut stack = self.ts_dfs_stack(task);
                     stack.pop();
                     if entered {
@@ -2092,7 +2063,7 @@ impl Leaf<'_> {
                     }
                 }
                 ts::Dfs::Children { limit } => {
-                    let more = sibling(&mut self.ts_walk(task).cursor, forward, false);
+                    let more = native::step_sibling(&mut self.ts_walk(task).cursor, forward, false);
                     if more {
                         self.ts_dfs_stack(task).push(ts::Dfs::Enter { limit: limit - 1 });
                     } else {
@@ -2121,8 +2092,8 @@ impl Leaf<'_> {
                 },
             }
             let mut w = self.ts_walk(task);
-            if sibling(&mut w.cursor, forward, named) {
-                while child(&mut w.cursor, forward, false) {}
+            if native::step_sibling(&mut w.cursor, forward, named) {
+                while native::step_child(&mut w.cursor, forward, false) {}
                 drop(w);
                 self.ts_forward_phase(task, Some(ts::ForwardPhase::Leaf));
             } else if w.cursor.parent() {
