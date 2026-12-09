@@ -258,7 +258,11 @@ fn a_quit_is_heard_after_one_deletion() {
 
 #[test]
 fn a_quit_stops_between_runs_after_batching_starts() {
-    let text = "x\n\n".repeat(400_000);
+    // 80-byte blank lines keep the span vector compact (~0.5ms to unpack) while
+    // spanning multiple RUN_BYTES batches (~6 MiB deleted with undo strings).
+    let blank = format!("x\n{}\n", " ".repeat(80));
+    let count = 75_000;
+    let text = blank.repeat(count);
     let total = text.len();
     for with_gap_markers in [false, true] {
         let mut vm = Vm::new();
@@ -270,11 +274,11 @@ fn a_quit_stops_between_runs_after_batching_starts() {
                                  (defvar test-spans (aref (romacs--line-events \"^[ \\t]*$\" 'flush (point-min) nil (point-max)) 0)))"))
             .unwrap();
         if with_gap_markers {
-            vm.eval_source("(defvar test-gap-markers (let (l (p 1)) (while (< p (point-max)) (push (copy-marker p) l) (setq p (+ p 3000))) l))")
+            vm.eval_source("(defvar test-gap-markers (let (l (p 1)) (while (< p (point-max)) (push (copy-marker p) l) (setq p (+ p 83000))) l))")
                 .unwrap();
         }
         let worker = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(15));
+            std::thread::sleep(Duration::from_millis(25));
             assert!(signal.interrupt(), "busy evaluator must accept interrupt");
             Instant::now()
         });
@@ -288,7 +292,7 @@ fn a_quit_stops_between_runs_after_batching_starts() {
         assert!(out.starts_with("(quit "), "expected quit mid-batch (gap_markers={with_gap_markers}), got {out}");
         let remaining: usize = out.trim_start_matches("(quit ").trim_end_matches(')').parse().unwrap();
         let deleted = total - remaining;
-        assert!(deleted > 1 && deleted < 400_000, "expected quit after a batch run started, deleted {deleted} (gap_markers={with_gap_markers})");
+        assert!(deleted > 81 && deleted < count * 81, "expected quit after a batch run started, deleted {deleted} bytes (gap_markers={with_gap_markers})");
         assert!(latency < Duration::from_millis(250), "quit took {latency:?} (gap_markers={with_gap_markers})");
     }
 }

@@ -1045,25 +1045,21 @@ impl Frame {
     /// can hold one popped, as a frame is not `Copy` and `pop_frame` is the
     /// engine's.
     pub(crate) fn call(&self) -> Option<(Value, &[Value])> {
-        call_window(self.pc, self.regs)
+        call_window::<false>(self.pc, self.regs)
     }
     /// Whether the backtrace lists this derived frame: every call but an `eval' request's
     /// (`call_window`), whose closure Lisp must not hold past its entry's release.
     #[inline]
     pub(crate) fn listed(&self) -> bool {
-        call_window(self.pc, self.regs).is_some()
+        call_window::<true>(self.pc, self.regs).is_some()
     }
 }
-/// The call made by the instruction before AFTER, read from REGS, the
-/// registers of the activation that ran it: the function called (the symbol
-/// of a named call) and its arguments where the caller pushed them. A
-/// continuation's callee (AFTER `&K_CODE[1]`) names its function at `K_F` and
-/// its arguments after the saved registers. None for an instruction that
-/// makes no call, and for an `eval' request's call, which GNU's eval_sub
-/// lists no frame for (`Frame::listed`). Safe to call only with addresses a frame or a running site
-/// keeps (`Frame`, `MutatorRest::site_leaf`): the slice lives as long as the frame does.
+/// The call made by the instruction before AFTER, read from REGS: function and
+/// arguments slice (for `&K_CODE[1]`, `K_F` and args after saved regs). None
+/// for non-calls and `eval' requests (`Frame::listed`). When `LISTED_ONLY`,
+/// skips callee/slice loads. Safe only with addresses a live frame or site keeps.
 #[inline]
-fn call_window<'a>(after: usize, regs: usize) -> Option<(Value, &'a [Value])> {
+fn call_window<'a, const LISTED_ONLY: bool>(after: usize, regs: usize) -> Option<(Value, &'a [Value])> {
     let r = regs as *const Value;
     // SAFETY: as the function's contract: AFTER is one past a call
     // instruction of live lowered code (or `&K_CODE[1]`) and REGS its
@@ -1076,9 +1072,11 @@ fn call_window<'a>(after: usize, regs: usize) -> Option<(Value, &'a [Value])> {
             let count = |at: usize| (*r.add(at)).integer_value().and_then(|n| usize::try_from(n).ok());
             if free_level_packed(count(K_THEN)?) { return None; }
             let (saved, argc) = (count(K_SAVED_N)?, count(K_ARGS_N)?);
+            if LISTED_ONLY { return Some((Value::NIL, &[])); }
             (*r.add(K_F), K_SAVED + saved, argc)
         } else {
             let inst = &*(after as *const Inst).sub(1);
+            if LISTED_ONLY { return (inst.call_kind() != CallKind::None).then_some((Value::NIL, &[])); }
             let (start, argc) = inst.call_window()?;
             let callee = inst.b as usize;
             let function = if matches!(inst.call_kind(), CallKind::Direct | CallKind::Sealed) { Value::reference(callee + 1, 7) } else { *r.add(callee) };
@@ -1755,7 +1753,7 @@ impl Vm {
         }
         // `leaf_call' set SITE and is still running: the instruction and its
         // registers are live, and nothing has widened them.
-        let (function, args) = call_window(site.0 + std::mem::size_of::<Inst>(), site.1)?;
+        let (function, args) = call_window::<false>(site.0 + std::mem::size_of::<Inst>(), site.1)?;
         let slot = std::mem::size_of::<Value>();
         let offset = (args.as_ptr() as usize - self.mutator.stack.as_ptr() as usize) / slot;
         let args = backtrace::Arguments::Registers { stack: self.mutator.stack.depth(), offset, count: args.len() };
