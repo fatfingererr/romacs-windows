@@ -7,11 +7,8 @@ pub(super) fn number(cx: &Leaf<'_>, value: Value) -> std::result::Result<f64, Fa
     if let Some(n) = value.integer_value() {
         return Ok(n as f64);
     }
-    if let Some(n) = cx.bigint_value(value) {
-        return Ok(n
-            .to_string()
-            .parse::<f64>()
-            .expect("decimal integer is a float"));
+    if let Some(n) = cx.bignum_ref(value) {
+        return Ok(crate::numbers::integer_float(n));
     }
     cx.float_value(value)
         .map_err(|_| Fault::Wrong("numberp", value))
@@ -38,7 +35,7 @@ fn number_to_string(cx, arg: Value) {
         std::fmt::Write::write_fmt(&mut bytes, format_args!("{n}")).expect("a string takes any digits");
         return Ok(cx.make_string(bytes, false));
     }
-    let text = if let Some(n) = cx.bigint_value(arg) { n.to_string() } else {
+    let text = if let Some(n) = cx.bignum_ref(arg) { n.to_string() } else {
         let n = cx.float_value(arg).map_err(|_| Fault::Wrong("numberp", arg))?;
         let symbol = cx.intern("float-output-format");
         let format = cx.variable_value(symbol)?.and_then(|v| cx.string_text(v).ok());

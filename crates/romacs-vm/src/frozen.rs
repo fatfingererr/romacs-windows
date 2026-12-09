@@ -1103,7 +1103,7 @@ impl Vm {
                 DecodedObject::Vector(items) => Object::Vector(items.iter().map(|&e| value(e)).collect()),
                 DecodedObject::Record(items) => Object::Record(items.iter().map(|&e| value(e)).collect()),
                 DecodedObject::Float(f) => Object::Float(*f),
-                DecodedObject::Bignum(bytes) => Object::Bignum(Box::new(num_bigint::BigInt::from_signed_bytes_le(bytes))),
+                DecodedObject::Bignum(bytes) => Object::Bignum(data::Bignum::from_signed_bytes_le(bytes)),
                 DecodedObject::BoolVector { len, bytes } => {
                     let mut vector = data::BoolVector::new(*len, false)?;
                     vector.bytes.copy_from_slice(bytes);

@@ -8,51 +8,41 @@
 //! argument after it is never type-checked, and a single argument is not
 //! checked at all.
 use super::*;
+use crate::numbers::bignum_ops::{self, IntRef, NumRef};
 use crate::prim::Fault;
+use num_bigint::{BigInt, Sign};
+use std::cmp::Ordering;
 
 const LT: u8 = 1;
 const GT: u8 = 2;
 const EQ: u8 = 4;
 
-enum Num {
-    Int(num_bigint::BigInt),
-    Float(f64),
-}
-
 /// GNU `coerce_marker` followed by the type dispatch of `arithcompare`, which
 /// signals `(wrong-type-argument number-or-marker-p X)` via
 /// `not_number_or_marker` (data.c:2711).
-fn number(cx: &Leaf<'_>, v: Value) -> std::result::Result<Num, Fault> {
-    if let Some(n) = cx.bigint_value(v) {
-        return Ok(Num::Int(n));
+#[inline]
+fn number<'a>(cx: &'a Leaf<'_>, v: Value) -> std::result::Result<NumRef<'a>, Fault> {
+    if let Some(n) = v.integer_value() {
+        return Ok(NumRef::Fix(n));
+    }
+    if let Some(n) = cx.bignum_ref(v) {
+        return Ok(NumRef::Big(n));
     }
     if let Some(position) = cx.marker_position(v) {
-        return position.map(|n| Num::Int(n.into())).ok_or_else(|| Fault::Error("Marker does not point anywhere".into()));
+        return position
+            .map(NumRef::Fix)
+            .ok_or_else(|| Fault::Error("Marker does not point anywhere".into()));
     }
-    cx.float_value(v).map(Num::Float).map_err(|_| Fault::Wrong("number-or-marker-p", v))
+    cx.float_value(v)
+        .map(NumRef::Float)
+        .map_err(|_| Fault::Wrong("number-or-marker-p", v))
 }
 
-fn bits(lt: bool, gt: bool, eq: bool) -> u8 {
-    u8::from(lt) * LT | u8::from(gt) * GT | u8::from(eq) * EQ
-}
-
-/// Compare a float and an arbitrary integer without rounding the integer.
-fn float_int(f: f64, i: num_bigint::BigInt) -> u8 {
-    let order = crate::numbers::int_float_cmp(&i, f);
-    let less = order == Some(std::cmp::Ordering::Greater);
-    let greater = order == Some(std::cmp::Ordering::Less);
-    bits(
-        less,
-        greater,
-        order == Some(std::cmp::Ordering::Equal),
-    )
-}
-
-fn order_bits(order: Option<std::cmp::Ordering>) -> u8 {
+fn order_bits(order: Option<Ordering>) -> u8 {
     match order {
-        Some(std::cmp::Ordering::Less) => LT,
-        Some(std::cmp::Ordering::Greater) => GT,
-        Some(std::cmp::Ordering::Equal) => EQ,
+        Some(Ordering::Less) => LT,
+        Some(Ordering::Greater) => GT,
+        Some(Ordering::Equal) => EQ,
         None => 0,
     }
 }
@@ -74,16 +64,20 @@ fn arithcompare(cx: &Leaf<'_>, a: Value, b: Value) -> std::result::Result<u8, Fa
     unset_marker(cx, b)?;
     let x = number(cx, a)?;
     let y = number(cx, b)?;
-    Ok(match (x, y) {
-        (Num::Int(x), Num::Int(y)) => bits(x < y, x > y, x == y),
-        (Num::Float(x), Num::Float(y)) => bits(x < y, x > y, x == y),
-        (Num::Float(x), Num::Int(y)) => float_int(x, y),
-        (Num::Int(x), Num::Float(y)) => {
-            let r = float_int(y, x);
-            // Swap the roles of LT and GT for the converse comparison.
-            (r & EQ) | if r & LT != 0 { GT } else { 0 } | if r & GT != 0 { LT } else { 0 }
+    let order = match (x, y) {
+        (NumRef::Fix(x), NumRef::Fix(y)) => Some(x.cmp(&y)),
+        (NumRef::Big(x), NumRef::Big(y)) => Some(x.cmp(y)),
+        (NumRef::Big(x), NumRef::Fix(y)) => Some(x.cmp_i64(y)),
+        (NumRef::Fix(x), NumRef::Big(y)) => Some(y.cmp_i64(x).reverse()),
+        (NumRef::Float(x), NumRef::Float(y)) => x.partial_cmp(&y),
+        (NumRef::Big(x), NumRef::Float(y)) => bignum_ops::int_float_cmp(x, y),
+        (NumRef::Float(x), NumRef::Big(y)) => bignum_ops::int_float_cmp(y, x).map(Ordering::reverse),
+        (NumRef::Fix(x), NumRef::Float(y)) => crate::numbers::fixnum_float_cmp(x, y),
+        (NumRef::Float(x), NumRef::Fix(y)) => {
+            crate::numbers::fixnum_float_cmp(y, x).map(Ordering::reverse)
         }
-    })
+    };
+    Ok(order_bits(order))
 }
 
 fn driver(cx: &Leaf<'_>, first: Value, rest: &[Value], mask: u8) -> Out {
@@ -114,31 +108,59 @@ mod car_less_tests {
     }
 }
 
+fn int_mod_big(a: IntRef<'_>, b: IntRef<'_>) -> Option<BigInt> {
+    if b.is_zero() {
+        return None;
+    }
+    let mut rem = match (a, b) {
+        (IntRef::Big(a), IntRef::Big(b)) => a.to_bigint() % b.to_bigint(),
+        (IntRef::Big(a), IntRef::Fix(b)) => a.to_bigint() % b,
+        (IntRef::Fix(a), IntRef::Big(b)) => BigInt::from(a) % b.to_bigint(),
+        (IntRef::Fix(a), IntRef::Fix(b)) => BigInt::from(i128::from(a) % i128::from(b)),
+    };
+    if rem.sign() != Sign::NoSign && rem.sign() != b.sign() {
+        match b {
+            IntRef::Fix(b) => rem += b,
+            IntRef::Big(b) => rem += b.to_bigint(),
+        }
+    }
+    Some(rem)
+}
+
 defsubr! { name = "mod", gnu = "data.c:3448", effect = Reads,
 fn modulo(cx, x: Value, y: Value) {
-    match (number(cx, x)?, number(cx, y)?) {
-        (Num::Int(a), Num::Int(b)) => {
-            if b == num_bigint::BigInt::from(0) {
-                return Err(Fault::Signal(cx.intern("arith-error"), Value::NIL));
-            }
-            let mut remainder = a % &b;
-            if remainder != num_bigint::BigInt::from(0) && remainder.sign() != b.sign() {
-                remainder += b;
-            }
-            Ok(cx.bigint(remainder))
+    if let (Some(a), Some(b)) = (x.integer_value(), y.integer_value()) {
+        if b == 0 {
+            return Err(Fault::Signal(cx.intern("arith-error"), Value::NIL));
         }
+        let (a, b) = (i128::from(a), i128::from(b));
+        let mut r = a % b;
+        if r != 0 && (r < 0) != (b < 0) {
+            r += b;
+        }
+        if let Some(v) = i64::try_from(r).ok().and_then(Value::fixnum) {
+            return Ok(v);
+        }
+        return Ok(cx.bigint(BigInt::from(r)));
+    }
+    let result = match (number(cx, x)?, number(cx, y)?) {
+        (NumRef::Fix(a), NumRef::Fix(b)) => Ok(int_mod_big(IntRef::Fix(a), IntRef::Fix(b))),
+        (NumRef::Big(a), NumRef::Big(b)) => Ok(int_mod_big(IntRef::Big(a), IntRef::Big(b))),
+        (NumRef::Big(a), NumRef::Fix(b)) => Ok(int_mod_big(IntRef::Big(a), IntRef::Fix(b))),
+        (NumRef::Fix(a), NumRef::Big(b)) => Ok(int_mod_big(IntRef::Fix(a), IntRef::Big(b))),
         (a, b) => {
-            let float = |n: Num| match n {
-                Num::Float(n) => n,
-                Num::Int(n) => n.to_string().parse::<f64>().expect("decimal integer is a float"),
-            };
-            let (a, b) = (float(a), float(b));
+            let (a, b) = (a.to_f64(), b.to_f64());
             let mut remainder = a % b;
             if if b < 0.0 { remainder > 0.0 } else { remainder < 0.0 } {
                 remainder += b;
             }
-            Ok(cx.float(remainder))
+            Err(remainder)
         }
+    };
+    match result {
+        Ok(Some(rem)) => Ok(cx.bigint(rem)),
+        Ok(None) => Err(Fault::Signal(cx.intern("arith-error"), Value::NIL)),
+        Err(f) => Ok(cx.float(f)),
     }
 }}
 
@@ -163,10 +185,11 @@ fn neq(cx, num1: Value, num2: Value) {
 }}
 
 /// CHECK_INTEGER_COERCE_MARKER.
-fn integer_or_marker(cx: &Leaf<'_>, v: Value) -> std::result::Result<num_bigint::BigInt, Fault> {
+fn integer_or_marker<'a>(cx: &'a Leaf<'_>, v: Value) -> std::result::Result<IntRef<'a>, Fault> {
     match number(cx, v) {
-        Ok(Num::Int(n)) => Ok(n),
-        Ok(Num::Float(_)) | Err(Fault::Wrong(..)) => Err(Fault::Wrong("integer-or-marker-p", v)),
+        Ok(NumRef::Fix(n)) => Ok(IntRef::Fix(n)),
+        Ok(NumRef::Big(n)) => Ok(IntRef::Big(n)),
+        Ok(NumRef::Float(_)) | Err(Fault::Wrong(..)) => Err(Fault::Wrong("integer-or-marker-p", v)),
         Err(fault) => Err(fault),
     }
 }
@@ -174,7 +197,25 @@ fn integer_or_marker(cx: &Leaf<'_>, v: Value) -> std::result::Result<num_bigint:
 // Frem: the remainder with X's sign, of integers of any size.
 defsubr! { name = "%", gnu = "data.c:3438", effect = Reads,
 fn rem(cx, x: Value, y: Value) {
-    let (a, b) = (integer_or_marker(cx, x)?, integer_or_marker(cx, y)?);
-    if b == num_bigint::BigInt::from(0) { return Err(Fault::Signal(cx.intern("arith-error"), Value::NIL)); }
-    Ok(cx.bigint(a % b))
+    if let (Some(a), Some(b)) = (x.integer_value(), y.integer_value()) {
+        if b == 0 {
+            return Err(Fault::Signal(cx.intern("arith-error"), Value::NIL));
+        }
+        let r = i128::from(a) % i128::from(b);
+        if let Some(v) = i64::try_from(r).ok().and_then(Value::fixnum) {
+            return Ok(v);
+        }
+        return Ok(cx.bigint(BigInt::from(r)));
+    }
+    let remainder = match (integer_or_marker(cx, x)?, integer_or_marker(cx, y)?) {
+        (_, b) if b.is_zero() => None,
+        (IntRef::Fix(a), IntRef::Fix(b)) => Some(BigInt::from(i128::from(a) % i128::from(b))),
+        (IntRef::Big(a), IntRef::Big(b)) => Some(a.to_bigint() % b.to_bigint()),
+        (IntRef::Big(a), IntRef::Fix(b)) => Some(a.to_bigint() % b),
+        (IntRef::Fix(a), IntRef::Big(b)) => Some(BigInt::from(a) % b.to_bigint()),
+    };
+    match remainder {
+        Some(r) => Ok(cx.bigint(r)),
+        None => Err(Fault::Signal(cx.intern("arith-error"), Value::NIL)),
+    }
 }}

@@ -509,7 +509,7 @@ fn materialise(vm: &mut Vm, nodes: &[Node], ids: &[usize], names: &[usize], unin
                 vm.alloc_cons(Value::NIL, Value::NIL)
             }
             Node::Float(f) => vm.allocate_object(Object::Float(*f)),
-            Node::Bignum(bytes) => vm.allocate_object(Object::Bignum(Box::new(num_bigint::BigInt::from_signed_bytes_le(bytes)))),
+            Node::Bignum(bytes) => vm.allocate_object(Object::Bignum(crate::data::Bignum::from_signed_bytes_le(bytes))),
             Node::String(multibyte, bytes, _) => {
                 if *multibyte && !internal_encoding(bytes) {
                     return Err("compiled Lisp artifact: bad string".into());

@@ -410,7 +410,7 @@ enum Shape<'a> {
     Atom,
     Cons,
     Float(u64),
-    Bignum(&'a num_bigint::BigInt),
+    Bignum(&'a data::Bignum),
     Text { bytes: &'a [u8], chars: usize },
     Vector(&'a [Value]),
     BoolVector(&'a data::BoolVector),

@@ -3,6 +3,7 @@
 //! indexed by characters rather than bytes. No global mutator or table.
 use super::*;
 pub(crate) use crate::bool_vector::BoolVector;
+pub(crate) use crate::numbers::bignum_ops::Bignum;
 #[cfg(test)]
 #[path = "string_cursor_tests.rs"]
 mod string_cursor_tests;
@@ -73,7 +74,7 @@ pub(super) enum Object {
     // GC_CLASS(Free)
     Float(f64),
     // GC_CLASS(Free)
-    Bignum(Box<num_bigint::BigInt>),
+    Bignum(Bignum),
     // GC_CLASS(Barrier)
     Window(Box<window::Window>),
     // GC_CLASS(Barrier)
@@ -152,6 +153,7 @@ pub(super) enum Object {
 const _: [(); 32] = [(); size_of::<Object>()];
 impl Object {
     /// Keep the slot in step with the encoding after a character store.
+    #[inline]
     fn reclassify_string(&mut self) {
         let utf8 = match self {
             Self::String(s) if !s.is_utf8() => false,
@@ -794,6 +796,14 @@ fn string_write_code(value: Value) -> Option<u32> {
     value.integer_value().and_then(|n| u32::try_from(n).ok())
         .filter(|&n| n <= crate::lstring::MAX_CHAR)
 }
+#[cold]
+#[inline(never)]
+fn aset_string_slow(slot: &mut Object, at: usize, code: u32) -> bool {
+    let (Object::String(s) | Object::RawString(s)) = slot else { return false };
+    if !s.try_set_code_in_place(coordinates::CharOffset(at), code) { return false; }
+    slot.reclassify_string();
+    true
+}
 
 /// Leaf fault construction never dispatches, so hot handlers can tail-call it.
 #[cold]
@@ -847,7 +857,7 @@ impl Vm {
                 return Ok(value);
             }
         }
-        Ok(self.allocate_object(Object::Bignum(Box::new(integer))))
+        Ok(self.allocate_bignum(Bignum::from_bigint(integer)))
     }
 
     /// Whether string VALUE's flag says its bytes are UTF-8 (no scan);
@@ -925,8 +935,6 @@ impl Vm {
     /// A new object: the lowest free entry of an open card of the table,
     /// else a new one (`table/open.rs'). Every object enters here.
     pub(super) fn allocate_object(&mut self, object: Object) -> Value {
-        // A string, the most frequent object, is counted from one look at it,
-        // and names no buffer for the referrers to list.
         if let Object::String(s) | Object::RawString(s) = &object {
             let length = s.bytes.len();
             let profiled = size_of::<Object>() + s.storage_bytes(false);
@@ -934,67 +942,56 @@ impl Vm {
             self.allocation.allocated += profiled as u64;
             self.allocation.consed.strings += 1;
             self.allocation.consed.string_chars += length as u64;
-            return Value::reference(self.objects.alloc(object) + 1, 0);
+            return Value::reference(self.objects.alloc_object(object) + 1, 0);
         }
         let (payload, profiled) = (payload_bytes(&object), profiled_bytes(&object));
         self.charge_payload(payload);
         self.allocation.allocated += profiled as u64;
         self.allocation.consed.count(&object);
-        let index = self.objects.alloc(object);
+        let index = self.objects.alloc_object(object);
         if let Some(referrers) = &mut self.referrers { referrers.list(index, &self.objects[index]); }
         Value::reference(index + 1, 0)
     }
-    /// Store VALUE at index AT of private ARRAY when `aset' needs only an
-    /// in-place write. Refusals go through the general primitive.
+    /// Store VALUE at index AT of private ARRAY when `aset' needs an in-place write.
     #[inline(never)]
     pub(super) fn aset_kernel(&mut self, array: Value, at: Value, value: Value) -> bool {
         let Some(at) = at.integer_value().and_then(|n| usize::try_from(n).ok()) else { return false };
         let Some(i) = self.private_object_quiet(array) else { return false };
-        match self.update_element(i, at, value) {
-            Ok(()) => true,
-            Err(crate::table::SlotFault::OutOfRange) => false,
-            Err(crate::table::SlotFault::NotSlots) => match self.objects[i] {
-                Object::CharTable(_) => self.aset_char_table(i, at, value),
-                _ => self.aset_string_in_place(i, at, value),
-            },
+        match self.objects.entry_mut(i) {
+            Object::Vector(items) | Object::Record(items) => {
+                let Some(slot) = items.get_mut(at) else { return false };
+                *slot = value; true
+            }
+            Object::Bytes(bytes) => {
+                let Some(octet) = value.integer_value().and_then(|c| u8::try_from(c).ok()) else { return false };
+                let Some(byte) = bytes.get_mut(at) else { return false };
+                *byte = octet; self.display_state.string_writes += 1; true
+            }
+            slot @ (Object::String(_) | Object::RawString(_)) => {
+                let Some(code) = string_write_code(value) else { return false };
+                let (Object::String(s) | Object::RawString(s)) = slot else { unreachable!() };
+                let ok = if at < s.chars && s.properties.is_absent() && ((!s.is_multibyte() && code < 256) || (code < 128 && s.is_ascii())) {
+                    let octet = code as u8;
+                    let old = std::mem::replace(&mut s.bytes[at], octet);
+                    if (old ^ octet) >= 128 { s.refresh_encoding_flags(u32::from(old), code); slot.reclassify_string(); }
+                    true
+                } else { aset_string_slow(slot, at, code) };
+                if ok { self.display_state.string_writes += 1; }
+                ok
+            }
+            Object::CharTable(_) => self.aset_char_table(i, at, value),
+            _ => false,
         }
     }
-
-    /// `aset` of a char table, as the generic path's: a write it refuses
-    /// changes nothing, so that path raises its error.
     #[inline(never)]
     fn aset_char_table(&mut self, i: usize, at: usize, value: Value) -> bool {
         let slot = self.literal_table_slot(value);
         self.char_table_at_mut(i).is_some_and(|table| table.set_range_slot(at, at, slot).is_ok())
     }
-
-    // Keep the string work out of the vector and record store's register frame.
-    #[inline(never)]
-    fn aset_string_in_place(&mut self, i: usize, at: usize, value: Value) -> bool {
-        let Some(code) = string_write_code(value) else { return false };
-        let slot = self.objects.entry_mut(i);
-        match slot {
-            Object::Bytes(bytes) => {
-                let (Some(byte), Ok(octet)) = (bytes.get_mut(at), u8::try_from(code)) else { return false };
-                *byte = octet;
-            }
-            Object::String(s) | Object::RawString(s) => {
-                if !s.try_set_code_in_place(coordinates::CharOffset(at), code) {
-                    return false;
-                }
-                slot.reclassify_string();
-            }
-            _ => return false,
-        }
-        self.display_state.string_writes += 1;
-        true
-    }
     /// The index of the private object ARRAY names, with no refusal left pending.
     fn private_object_quiet(&self, array: Value) -> Option<usize> {
         let index = array.index_if(0)?;
-        if index & crate::frozen::IMAGE != 0 {
-            return None;
-        }
+        if index & crate::frozen::IMAGE != 0 { return None; }
         index.checked_sub(1).filter(|&i| i < self.objects.len())
     }
     /// A new cons (CAR . CDR), as `allocate_object' makes an object.

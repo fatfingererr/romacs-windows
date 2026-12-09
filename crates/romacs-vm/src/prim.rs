@@ -1285,15 +1285,11 @@ mod leaf {
             self.vm.regexp_set_match_data(list, reseat)
         }
         /// Owned integer payload: no arena borrow escapes the leaf boundary.
-        pub fn bigint_value(&self, v: Value) -> Option<num_bigint::BigInt> {
-            self.vm.bigint_value(v)
-        }
-        pub fn bigint(&mut self, n: num_bigint::BigInt) -> Value {
-            self.vm.bigint(n)
-        }
-        pub fn float(&mut self, value: f64) -> Value {
-            self.vm.allocate_object(data::Object::Float(value))
-        }
+        pub fn bigint_value(&self, v: Value) -> Option<num_bigint::BigInt> { self.vm.bigint_value(v) }
+        pub(crate) fn bignum_ref(&self, v: Value) -> Option<&crate::data::Bignum> { self.vm.bignum_ref(v) }
+        pub(crate) fn int_ref(&self, v: Value) -> Option<crate::numbers::bignum_ops::IntRef<'_>> { self.vm.int_ref(v) }
+        pub fn bigint(&mut self, n: num_bigint::BigInt) -> Value { self.vm.bigint(n) }
+        pub fn float(&mut self, value: f64) -> Value { self.vm.allocate_float(value) }
         /// GNU `marker_position`: `None` if V is not a marker, `Some(None)`
         /// if it points nowhere, else its 1-based character position.
         pub fn marker_position(&self, v: Value) -> Option<Option<i64>> {

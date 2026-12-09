@@ -236,7 +236,7 @@ impl<'m> Handed<'m> {
 /// and each of these is, so a kind that holds more cannot get in here.
 #[expect(dead_code, reason = "a grave's storage is held only to be dropped, never read")]
 enum Grave {
-    Bignum(Box<num_bigint::BigInt>),
+    Bignum(data::Bignum),
     String(Box<data::LispString>),
     Values(Vec<Value>),
     Bytes(Vec<u8>),

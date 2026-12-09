@@ -1,8 +1,10 @@
 use super::*;
 
 fn extract_float(cx: &Leaf<'_>, value: Value) -> std::result::Result<f64, Fault> {
-    if let Some(integer) = cx.bigint_value(value) {
-        Ok(crate::numbers::integer_float(&integer))
+    if let Some(n) = value.integer_value() {
+        Ok(n as f64)
+    } else if let Some(integer) = cx.bignum_ref(value) {
+        Ok(crate::numbers::integer_float(integer))
     } else {
         cx.float_value(value).map_err(|_| Fault::Wrong("numberp", value))
     }

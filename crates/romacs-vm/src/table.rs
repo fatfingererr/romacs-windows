@@ -61,12 +61,12 @@ const STORED: u8 = 0x01;
 /// of it again.
 const FRESH: u8 = 0x02;
 
+mod alloc_object;
 mod open;
 pub(crate) mod watch;
 /// Bytes of entries past which a table stops copying to grow.
 const RESERVE_FROM: usize = 1 << 20;
-/// The address space such a table takes, once. Pages are committed as they
-/// are touched; a table past this copies to grow, as any `Vec`.
+/// Address space such a table takes once; past this it copies to grow like `Vec`.
 const RESERVE_BYTES: usize = 8 << 30;
 
 /// Values a table's log holds before it gives up: only a native loop that
