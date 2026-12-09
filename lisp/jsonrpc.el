@@ -641,18 +641,12 @@ pty's line discipline (echo, CR/LF) breaks a byte protocol, and its
 output cannot be framed.  STDERR-BUFFER non-nil, PROC and it were made
 for this connection, and are let go first."
   (when (and (processp proc) (process-tty-name proc))
-    (let ((name (process-name proc))
-          (remote (file-remote-p default-directory)))
-      (when stderr-buffer
-        (delete-process proc)
-        (kill-buffer stderr-buffer))
-      (error "JSON-RPC process %s runs on a pty, which cannot carry JSON-RPC: %s"
-             name
-             (cond ((not remote) "make it with :connection-type 'pipe")
-                   ;; TRAMP marks a process made with the binding.
-                   ((process-get proc 'tramp-pipe-process)
-                    (format "TRAMP gave %s a pty though a pipe was asked for" remote))
-                   (t (format "over TRAMP (%s), make it with `tramp-pipe-process' bound to t" remote)))))))
+    (when stderr-buffer
+      (delete-process proc)
+      (kill-buffer stderr-buffer))
+    ;; A remote one too: `romacs-remote' gives the pipe asked for.
+    (error "JSON-RPC process %s runs on a pty, which cannot carry JSON-RPC: %s"
+           (process-name proc) "make it with :connection-type 'pipe")))
 
 (cl-defmethod jsonrpc-connection-send ((connection jsonrpc-process-connection)
                                        &rest args
