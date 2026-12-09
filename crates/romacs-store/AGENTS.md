@@ -50,8 +50,8 @@ data, edited by serializable ops and transactions.
 
 - One sequencer per buffer and a rope, not a CRDT: Zed's model cost 16x an
   insert. No replicas, ever.
-- Treap priorities come from one process-wide stream: per-tree seeds made
-  appended one-run trees a spine.
+- Treap priorities come from one process-wide stream, and a split merges its
+  cut half in at the top: per-tree seeds, and a half hung at the cut, made spines.
 - Category stickiness is a lookup the VM answers at an inheriting insert
   (`Inherit`), not a lowered value: GNU reads the plist at insert time.
 - Step 2's `buffer-undo-list` view keeps `eq`: one cons per op, made at the

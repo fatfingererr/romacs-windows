@@ -179,45 +179,44 @@ fn next_prio() -> u32 {
     x ^ (x >> 15)
 }
 
-fn split<T: Item>(link: Link<T>, at: usize) -> (Link<T>, Link<T>)
-where
-    T::Summary: MonoidSummary,
-{
-    split_with_prio(link, at, next_prio())
-}
-
+/// LINK cut at AT, an item AT falls inside cut too: its second half heads the
+/// right tree with SPLIT_PRIO, merged in at the top. Hung where the cut was,
+/// under a lower priority, it broke the heap order, and edits made a spine.
 fn split_with_prio<T: Item>(link: Link<T>, at: usize, split_prio: u32) -> (Link<T>, Link<T>)
 where
     T::Summary: MonoidSummary,
 {
-    if at == 0 {
-        return (None, link);
+    let (a, b, cut) = split_apart(link, at);
+    (a, if let Some(y) = cut { merge(Some(single(y, split_prio)), b) } else { b })
+}
+
+fn split_apart<T: Item>(link: Link<T>, at: usize) -> (Link<T>, Link<T>, Option<T>)
+where
+    T::Summary: MonoidSummary,
+{
+    if at == 0 || at >= total(link.as_ref()) {
+        return if at == 0 { (None, link, None) } else { (link, None, None) };
     }
-    if at >= total(link.as_ref()) {
-        return (link, None);
-    }
-    let Some(mut node) = link else {
-        return (None, None);
-    };
+    let Some(mut node) = link else { return (None, None, None) };
     let n = Arc::make_mut(&mut node);
     let before = total(n.left.as_ref());
     let len = item_len(n);
     if at <= before {
-        let (a, b) = split_with_prio(n.left.take(), at, split_prio);
+        let (a, b, cut) = split_apart(n.left.take(), at);
         n.left = b;
         n.fix();
-        (a, Some(node))
+        (a, Some(node), cut)
     } else if at >= before + len {
-        let (a, b) = split_with_prio(n.right.take(), at - before - len, split_prio);
+        let (a, b, cut) = split_apart(n.right.take(), at - before - len);
         n.right = a;
         n.fix();
-        (Some(node), b)
+        (Some(node), b, cut)
     } else {
         let (x, y) = n.item.split(at - before);
         let right = n.right.take();
         n.item = x;
         n.fix();
-        (Some(node), merge(Some(single(y, split_prio)), right))
+        (Some(node), right, Some(y))
     }
 }
 
@@ -262,35 +261,28 @@ fn insert_interior<T: Item>(
     update(&mut n.summary);
 }
 
-/// Mutate the item holding offset AT: UNIQUE requires `Arc::get_mut` along the
-/// path; LEN_ONLY bumps summary length by DELTA instead of calling `fix()`.
-fn update_node<T: Item, const UNIQUE: bool, const LEN_ONLY: bool>(
+/// Mutate the item holding offset AT, given AT within it: UNIQUE requires
+/// `Arc::get_mut` along the path; BUMP then brings each node's summary up to date.
+fn update_node<T: Item, const UNIQUE: bool>(
     link: &mut Link<T>,
     at: usize,
-    delta: isize,
-    f: impl FnOnce(&mut T) -> bool,
+    bump: &impl Fn(&mut Node<T>),
+    f: impl FnOnce(&mut T, usize) -> bool,
 ) -> bool
 where
     T::Summary: MonoidSummary,
 {
     let Some(node) = link.as_mut() else { return false };
-    let n = if UNIQUE {
-        let Some(n) = Arc::get_mut(node) else { return false };
-        n
-    } else {
-        Arc::make_mut(node)
-    };
+    let n = if UNIQUE { let Some(n) = Arc::get_mut(node) else { return false }; n } else { Arc::make_mut(node) };
     let (before, len) = (total(n.left.as_ref()), item_len(n));
     let ok = if at < before {
-        update_node::<T, UNIQUE, LEN_ONLY>(&mut n.left, at, delta, f)
+        update_node::<T, UNIQUE>(&mut n.left, at, bump, f)
     } else if at < before + len || n.right.is_none() {
-        f(&mut n.item)
+        f(&mut n.item, at - before)
     } else {
-        update_node::<T, UNIQUE, LEN_ONLY>(&mut n.right, at - before - len, delta, f)
+        update_node::<T, UNIQUE>(&mut n.right, at - before - len, bump, f)
     };
-    if ok {
-        if LEN_ONLY { n.summary.add_len(delta); } else { n.fix(); }
-    }
+    if ok { bump(n); }
     ok
 }
 
@@ -636,7 +628,7 @@ where
 
     /// The tree cut at AT: this keeps what is before AT, the result the rest.
     pub(crate) fn split_off(&mut self, at: usize) -> Self {
-        let (a, b) = split(self.root.take(), at);
+        let (a, b) = split_with_prio(self.root.take(), at, next_prio());
         self.root = a;
         Self { root: b }
     }
@@ -647,15 +639,15 @@ where
     }
 
     pub(crate) fn update_at(&mut self, at: usize, f: impl FnOnce(&mut T)) {
-        update_node::<T, false, false>(&mut self.root, at, 0, |t| { f(t); true });
+        update_node::<T, false>(&mut self.root, at, &Node::fix, |t, _| { f(t); true });
     }
 
     pub(crate) fn try_update_unique(&mut self, at: usize, f: impl FnOnce(&mut T) -> bool) -> bool {
-        update_node::<T, true, false>(&mut self.root, at, 0, f)
+        update_node::<T, true>(&mut self.root, at, &Node::fix, |t, _| f(t))
     }
 
     pub(crate) fn update_len_unique(&mut self, at: usize, delta: isize, f: impl FnOnce(&mut T)) {
-        update_node::<T, true, true>(&mut self.root, at, delta, |t| { f(t); true });
+        update_node::<T, true>(&mut self.root, at, &|n| n.summary.add_len(delta), |t, _| { f(t); true });
     }
 }
 
@@ -663,6 +655,12 @@ impl<T: Item> Tree<T>
 where
     T::Summary: CumulativeSummary,
 {
+    /// Grow the item holding AT by what F, given AT within it, adds when it
+    /// can: GROWN, added to each summary on the path; false, changing nothing.
+    pub(crate) fn grow_at(&mut self, at: usize, grown: &T::Summary, f: impl FnOnce(&mut T, usize) -> bool) -> bool {
+        update_node::<T, false>(&mut self.root, at, &|n| n.summary = n.summary.add(grown), f)
+    }
+
     /// The first item whose cumulative summary satisfies `reached` (or the
     /// last item if none), with the summary of everything before it and the
     /// number of tree nodes visited.

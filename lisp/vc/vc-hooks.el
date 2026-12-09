@@ -1025,8 +1025,8 @@ In the latter case, VC mode is deactivated for this buffer."
   :prefix t
   "a"   #'vc-update-change-log
   "b c" #'vc-create-branch
-  "b l" #'vc-print-fileset-branch-log
-  "b L" #'vc-print-root-branch-log
+  "b l" #'vc-log-graph-file-branch        ; Romacs: vc-print-fileset-branch-log without log graphs.
+  "b L" #'vc-log-graph-branch             ; Romacs: vc-print-root-branch-log without log graphs.
   "b s" #'vc-switch-branch
   "c r" #'vc-change-show-revision
   "c R" #'vc-change-show-range
@@ -1035,14 +1035,15 @@ In the latter case, VC mode is deactivated for this buffer."
   "d"   #'vc-status-or-dir
   "g"   #'vc-blame                        ; Romacs: blame in the buffer, vc-annotate without it.
   "G"   #'vc-ignore
-  "h"   #'vc-region-history
+  "h"   #'vc-region-history-view          ; Romacs: foldable region/defun history, vc-region-history without it.
+  "/"   #'vc-log-graph-search             ; Romacs: search commit messages in log graph.
   "i"   #'vc-register
   "l"   #'vc-log-graph-file                ; Romacs: vc-print-log without a file.
   "L"   #'vc-log-graph-repository          ; Romacs: vc-print-root-log without log graphs.
-  "I"   #'vc-root-log-incoming
-  "O"   #'vc-root-log-outgoing
-  "M L" #'vc-log-mergebase
-  "M D" #'vc-diff-mergebase
+  "I"   #'vc-log-graph-incoming           ; Romacs: vc-root-log-incoming without log graphs.
+  "O"   #'vc-log-graph-outgoing           ; Romacs: vc-root-log-outgoing without log graphs.
+  "M L" #'vc-log-graph-mergebase          ; Romacs: vc-log-mergebase without log graphs.
+  "M D" #'vc-change-mergebase             ; Romacs: vc-diff-mergebase without change view.
   "T l" #'vc-log-unintegrated
   "T L" #'vc-root-log-unintegrated
   "T =" #'vc-diff-unintegrated
@@ -1069,7 +1070,7 @@ In the latter case, VC mode is deactivated for this buffer."
   "+"   #'vc-update
   "P"   #'vc-push
   "="   #'vc-diff
-  "D"   #'vc-root-diff
+  "D"   #'vc-change-root-diff             ; Romacs: vc-change-show-worktree, vc-root-diff without it.
   "~"   #'vc-revision-other-window
   "R"   #'vc-rename-file
   "x"   #'vc-delete-file
@@ -1086,11 +1087,11 @@ In the latter case, VC mode is deactivated for this buffer."
 (define-key ctl-x-map "v" 'vc-prefix-map)
 
 (defvar-keymap vc-incoming-prefix-map
-  "L" #'vc-root-log-incoming
+  "L" #'vc-log-graph-incoming
   "=" #'vc-diff-incoming
   "D" #'vc-root-diff-incoming)
 (defvar-keymap vc-outgoing-prefix-map
-  "L" #'vc-root-log-outgoing
+  "L" #'vc-log-graph-outgoing
   "=" #'vc-diff-outgoing
   "D" #'vc-root-diff-outgoing)
 
@@ -1099,7 +1100,7 @@ In the latter case, VC mode is deactivated for this buffer."
 Historically Emacs bound \\`C-x v I' and \\`C-x v O' directly to
 commands.  That is still the default.  If this option is customized to
 non-nil, these key sequences becomes prefix commands.
-`vc-root-log-incoming' moves to \\`C-x v I L', `vc-root-log-outgoing'
+`vc-log-graph-incoming' moves to \\`C-x v I L', `vc-log-graph-outgoing'
 moves to \\`C-x v O L', and other commands receive global bindings where
 they had none before."
   :type 'boolean
@@ -1113,8 +1114,8 @@ they had none before."
                  (keymap-set map "I" vc-incoming-prefix-map)
                  (keymap-set map "O" vc-outgoing-prefix-map))
              (dolist (map maps)
-               (keymap-set map "I" #'vc-root-log-incoming)
-               (keymap-set map "O" #'vc-root-log-outgoing))))
+               (keymap-set map "I" #'vc-log-graph-incoming)
+               (keymap-set map "O" #'vc-log-graph-outgoing))))
          (set-default symbol value)))
 
 (defvar vc-menu-map

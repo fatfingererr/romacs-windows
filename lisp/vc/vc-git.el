@@ -3052,6 +3052,7 @@ Also note that there are git stash commands available in the
 (require 'vc-git-review)
 (require 'vc-git-status)
 (require 'vc-git-log)
+(require 'vc-git-history)
 (require 'vc-git-ops)
 (require 'vc-git-blame)
 (require 'vc-git-reflog)

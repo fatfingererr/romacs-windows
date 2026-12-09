@@ -13,6 +13,8 @@ use super::*;
 use data::Object;
 use crate::coordinates::{ByteOffset, CharOffset};
 
+mod replay;
+
 /// undo.c's sizes, those of GNU on a 64-bit build, as the limits are in them.
 const CONS_BYTES: i64 = 16;
 const STRING_BYTES: i64 = 32;

@@ -5,18 +5,17 @@ GNU's vc plus Romacs's review views.  GNU's files (`vc.el`, `vc-git.el`,
 
 ## Boundary
 
-- Generic views carry no "git" literal and no process call: `vc-change.el`,
-  `vc-change-marks.el`, `vc-status*.el`, `vc-review.el`, `vc-log-graph.el`,
-  `vc-blame.el`, `vc-reflog.el`, `vc-rebase.el`, `vc-ops.el`, `vc-ops-*.el`,
-  `lisp/ui/romacs-sections.el`.  They reach git only through `vc-call-backend`
-  (`vc-ops-step` inside an operation).
-- Git lives in one backend file per view, `vc-git-change.el` (with the
-  runner and joins), `vc-git-review.el`, `vc-git-status.el`, `vc-git-log.el`,
-  `vc-git-ops.el`, `vc-git-blame.el`, `vc-git-reflog.el`, `vc-git-bisect.el`,
-  `vc-git-rebase.el` (also review marks), named `vc-git-` so
-  `vc-call-backend` finds them.  Each requires `vc-git` and no sibling;
-  `vc-git.el` requires them all after its provide, so loading either first
-  loads every part.  A new part joins that list; none stands alone.
+- Generic views carry no "git" literal and no process call: `vc-change*.el`,
+  `vc-commit.el`, `vc-status*.el`, `vc-review.el`, `vc-log-*.el`,
+  `vc-region-history.el`, `vc-blame.el`, `vc-reflog.el`, `vc-rebase.el`,
+  `vc-ops*.el`, `lisp/ui/romacs-sections.el`.  They reach git only through
+  `vc-call-backend` (`vc-ops-step` inside an operation).
+- Git lives in one backend file per view, `vc-git-change.el` (runner and
+  joins), `vc-git-review.el`, `vc-git-status.el`, `vc-git-log.el`,
+  `vc-git-history.el`, `vc-git-ops.el`, `vc-git-blame.el`,
+  `vc-git-reflog.el`, `vc-git-bisect.el`, `vc-git-rebase.el`, named `vc-git-`
+  so `vc-call-backend` finds them.  Each requires `vc-git` and no sibling;
+  `vc-git.el` requires them all after its provide.  A new part joins that list.
 
 ## The change and running git
 

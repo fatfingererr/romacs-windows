@@ -425,12 +425,16 @@ TARGET) once its files are listed, and the files."
         (should (equal (car (vc-log-graph-tests--opened #'vc-log-graph-show-marked)) (list root first second)))
         (vc-log-graph-copy-id)
         (should (equal (current-kill 0) second))
-        (let ((deadline (+ (float-time) 20)) (said nil))
-          (cl-letf (((symbol-function 'message) (lambda (format &rest args) (setq said (apply #'format format args)))))
-            (vc-log-graph-describe)
-            (while (and (not said) (< (float-time) deadline)) (accept-process-output nil 0.02)))
-          (should (string-match-p "second commit" said))
-          (should (string-match-p "b.txt" said)))
+        (let ((inspector (save-window-excursion (vc-log-graph-describe)))
+              (deadline (+ (float-time) 20)))
+          (unwind-protect
+              (with-current-buffer inspector
+                (while (and (or (null vc-commit--info) vc-commit--stop) (< (float-time) deadline))
+                  (accept-process-output nil 0.02))
+                (should (derived-mode-p 'vc-commit-mode))
+                (should (string-match-p "second commit" (buffer-string)))
+                (should (string-match-p "b.txt" (buffer-string))))
+            (when (buffer-live-p inspector) (kill-buffer inspector))))
         (vc-log-graph-tests--commit root "c.txt" "c\n" "third commit")
         (vc-log-graph-refresh)
         (vc-log-graph-tests--settle (current-buffer))
@@ -577,5 +581,74 @@ TARGET) once its files are listed, and the files."
               (should (vc-log-graph--feed-error vc-log-graph--feed))
               (should (string-match-p "nope" (buffer-string)))))
         (kill-buffer buffer)))))
+
+(ert-deftest vc-log-graph-filter-args-and-scope ()
+  (let ((args (vc-git--log-args '(:grep "Reported-by:.*debacle"
+                                        :author "Thanos" :pickaxe "foo" :diff-regexp "bar"
+                                        :since "2026-01-01" :no-merges t))))
+    (should (member "--extended-regexp" args))
+    (should (member "--regexp-ignore-case" args))
+    (should (member "--grep=Reported-by:.*debacle" args))
+    (should (member "--author=Thanos" args))
+    (should (member "-S" args))
+    (should (member "-G" args))
+    (should (member "--since=2026-01-01" args))
+    (should (member "--no-merges" args)))
+  (let ((args (vc-git--log-args '(:grep "Reported-by:" :case-sensitive t :invert-grep t))))
+    (should (member "--grep=Reported-by:" args))
+    (should (member "--invert-grep" args))
+    (should-not (member "--regexp-ignore-case" args)))
+  ;; Pure scope helpers and badges.
+  (let* ((s1 (vc-log-filter-set '(:file "a.el") :author "Thanos"))
+         (s2 (vc-log-filter-set s1 :grep "Reported-by: debacle")))
+    (should (vc-log-filter-active-p s2))
+    (should (string-search "author: Thanos" (vc-log-filter-badges s2)))
+    (should (string-search "msg: Reported-by: debacle" (vc-log-filter-badges s2)))
+    (should (equal (vc-log-filter-highlight-regexp s2) "Reported-by: debacle"))
+    (should (equal (vc-log-filter-clear-scope s2) '(:file "a.el")))))
+
+(ert-deftest vc-log-graph-searches-messages-and-diffs ()
+  (vc-log-graph-tests--with-repo
+    (vc-log-graph-tests--commit root "a.txt" "alpha\n"
+                                "fix crash\n\nBody mentions timeout.\n\nReported-by: debacle")
+    (vc-log-graph-tests--commit root "b.txt" "beta\n"
+                                "add feature\n\nReported-by: wgreenhouse")
+    (vc-log-graph-tests--commit root "c.txt" "gamma\n"
+                                "refactor parser\n\nNo trailer here.")
+    (let ((default-directory root))
+      ;; Search commit message body via `vc-log-graph-search'.
+      (vc-log-graph-tests--in-log (save-window-excursion (vc-log-graph-search "timeout"))
+        (should (string-match-p "fix crash" (buffer-string)))
+        (should-not (string-match-p "add feature" (buffer-string)))
+        (should-not (string-match-p "refactor parser" (buffer-string)))
+        (should (string-search "msg: timeout" (vc-log-graph--header))))
+      ;; Search message for `Reported-by: debacle' directly via `:grep'.
+      (vc-log-graph-tests--in-log (save-window-excursion (vc-log-graph-search "Reported-by:.*debacle"))
+        (should (string-match-p "fix crash" (buffer-string)))
+        (should-not (string-match-p "add feature" (buffer-string)))
+        ;; Clearing filters restores all commits.
+        (vc-log-filter-clear)
+        (vc-log-graph-tests--settle (current-buffer))
+        (should (string-match-p "refactor parser" (buffer-string))))
+      ;; Search any commit mentioning `Reported-by:'.
+      (vc-log-graph-tests--in-log (save-window-excursion (vc-log-graph-search "Reported-by:"))
+        (should (string-match-p "fix crash" (buffer-string)))
+        (should (string-match-p "add feature" (buffer-string)))
+        (should-not (string-match-p "refactor parser" (buffer-string))))
+      ;; Pickaxe (-S) filter finds commit introducing "gamma".
+      (vc-log-graph-tests--in-log (save-window-excursion (vc-log-graph-show root '(:pickaxe "gamma") "pickaxe"))
+        (should (string-match-p "refactor parser" (buffer-string)))
+        (should-not (string-match-p "fix crash" (buffer-string)))))))
+
+(ert-deftest vc-prefix-map-romacs-bindings ()
+  (should (eq (keymap-lookup vc-prefix-map "/") #'vc-log-graph-search))
+  (should (eq (keymap-lookup vc-prefix-map "h") #'vc-region-history-view))
+  (should (eq (keymap-lookup vc-prefix-map "D") #'vc-change-root-diff))
+  (should (eq (keymap-lookup vc-prefix-map "b L") #'vc-log-graph-branch))
+  (should (eq (keymap-lookup vc-prefix-map "b l") #'vc-log-graph-file-branch))
+  (should (eq (keymap-lookup vc-prefix-map "I") #'vc-log-graph-incoming))
+  (should (eq (keymap-lookup vc-prefix-map "O") #'vc-log-graph-outgoing))
+  (should (eq (keymap-lookup vc-prefix-map "M L") #'vc-log-graph-mergebase))
+  (should (eq (keymap-lookup vc-prefix-map "M D") #'vc-change-mergebase)))
 
 ;;; vc-log-graph-tests.el ends here
