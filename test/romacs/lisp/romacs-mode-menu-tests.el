@@ -109,11 +109,27 @@
     (unwind-protect
         (progn
           (romacs-mode-menu-mode 1)
+          (should (eq (keymap-lookup global-map "C-;") #'romacs-mode-menu))
           (should (eq (keymap-lookup global-map "C-c ?") #'romacs-mode-menu))
           (setopt romacs-mode-menu-key "C-c C-m")
+          (should-not (eq (keymap-lookup global-map "C-;") #'romacs-mode-menu))
           (should-not (eq (keymap-lookup global-map "C-c ?") #'romacs-mode-menu))
           (should (eq (keymap-lookup global-map "C-c C-m") #'romacs-mode-menu)))
       (setopt romacs-mode-menu-key orig)
+      (romacs-mode-menu-mode (if was-on 1 -1)))))
+
+(ert-deftest romacs-mode-menu-not-shadowed-by-flyspell ()
+  (require 'flyspell)
+  (let ((was-on romacs-mode-menu-mode))
+    (unwind-protect
+        (progn
+          (romacs-mode-menu-mode 1)
+          (with-temp-buffer
+            (let ((flyspell-mode t))
+              (should (eq (key-binding (kbd "C-;")) #'romacs-mode-menu))
+              (should (eq (key-binding (kbd "C-c ?")) #'romacs-mode-menu))
+              (should (eq (key-binding (kbd "C-c C-;"))
+                          #'flyspell-auto-correct-previous-word)))))
       (romacs-mode-menu-mode (if was-on 1 -1)))))
 
 (ert-deftest romacs-mode-menu-preserves-occupied-prefix-and-local-binding ()

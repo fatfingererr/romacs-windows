@@ -3,12 +3,12 @@
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
 ;;; Commentary:
-;; One universal mode menu (`romacs-mode-menu', bound to `C-c ?' by
-;; `romacs-mode-menu-mode') and grouped prefix menus replacing
+;; One universal mode menu (`romacs-mode-menu', bound to `C-;' and
+;; `C-c ?' by `romacs-mode-menu-mode') and grouped prefix menus replacing
 ;; which-key's flat key list.
 ;;
 ;; Both reuse `keymap-popup' descriptions and `romacs-grid' layout:
-;; - Pressing `C-c ?' opens the current buffer's registered menu, its
+;; - Pressing `C-;' or `C-c ?' opens the current buffer's registered menu, its
 ;;   annotated local keymap, or an automatically grouped fallback of the
 ;;   buffer's live local bindings.
 ;; - Pausing after a prefix key (`C-x', `C-c', `C-h', `C-x p', ...)
@@ -58,7 +58,14 @@
   :group 'romacs-mode-menu)
 
 (defvar romacs-mode-menu--saved-global nil
-  "Prior `global-map' binding replaced by `romacs-mode-menu-mode': (KEY . DEF).")
+  "Prior `global-map' bindings replaced by `romacs-mode-menu-mode'.
+Alist of (KEY . DEF) entries.")
+
+(defun romacs-mode-menu--keys ()
+  "Return the list of valid key strings configured in `romacs-mode-menu-key'."
+  (let ((raw (cond ((stringp romacs-mode-menu-key) (list romacs-mode-menu-key))
+                   ((listp romacs-mode-menu-key) romacs-mode-menu-key))))
+    (delete-dups (seq-filter (lambda (k) (and (stringp k) (key-valid-p k))) raw))))
 
 (defun romacs-mode-menu--raw-global-binding (key)
   "Return the raw binding for KEY in `global-map' without running filters."
@@ -74,35 +81,34 @@
         nil))))
 
 (defun romacs-mode-menu--restore-global-key ()
-  "Restore the previous raw `global-map' binding for `romacs-mode-menu'."
-  (when romacs-mode-menu--saved-global
-    (pcase-let ((`(,key . ,prev) romacs-mode-menu--saved-global))
+  "Restore the previous raw `global-map' bindings for `romacs-mode-menu'."
+  (dolist (entry romacs-mode-menu--saved-global)
+    (pcase-let ((`(,key . ,prev) entry))
       (when (eq (romacs-mode-menu--raw-global-binding key) #'romacs-mode-menu)
-        (define-key global-map (key-parse key) prev)))
-    (setq romacs-mode-menu--saved-global nil)))
+        (define-key global-map (key-parse key) prev))))
+  (setq romacs-mode-menu--saved-global nil))
 
 (defun romacs-mode-menu--install-global-key ()
   "Bind `romacs-mode-menu' in `global-map' when `romacs-mode-menu-mode' is on.
 Using `global-map' preserves modes that bind `C-c' as a direct command
 \(browser insert, terminal) or bind `C-c ?' locally (BibTeX)."
   (romacs-mode-menu--restore-global-key)
-  (when (and (bound-and-true-p romacs-mode-menu-mode)
-             (stringp romacs-mode-menu-key)
-             (key-valid-p romacs-mode-menu-key))
-    (let ((prev (romacs-mode-menu--raw-global-binding romacs-mode-menu-key)))
-      (unless (eq prev #'romacs-mode-menu)
-        (setq romacs-mode-menu--saved-global (cons romacs-mode-menu-key prev)))
-      (define-key global-map (key-parse romacs-mode-menu-key) #'romacs-mode-menu))))
+  (when (bound-and-true-p romacs-mode-menu-mode)
+    (dolist (key (romacs-mode-menu--keys))
+      (let ((prev (romacs-mode-menu--raw-global-binding key)))
+        (unless (eq prev #'romacs-mode-menu)
+          (push (cons key prev) romacs-mode-menu--saved-global))
+        (define-key global-map (key-parse key) #'romacs-mode-menu)))))
 
 (defun romacs-mode-menu--set-key (option value)
-  "Set OPTION to VALUE and update the global binding when active."
+  "Set OPTION to VALUE and update the global bindings when active."
   (romacs-mode-menu--restore-global-key)
   (set-default option value)
   (romacs-mode-menu--install-global-key))
 
-(defcustom romacs-mode-menu-key "C-c ?"
-  "Key sequence bound globally to `romacs-mode-menu' while the mode is on."
-  :type 'key
+(defcustom romacs-mode-menu-key '("C-;" "C-c ?")
+  "Key sequence or list of key sequences bound globally to `romacs-mode-menu'."
+  :type '(choice (const :tag "None" nil) key (repeat key))
   :set #'romacs-mode-menu--set-key
   :group 'romacs-mode-menu)
 
@@ -394,8 +400,8 @@ PREFIX, registered global prefix menus, and the current mode's menu."
 Drop entries shadowed by `romacs-mode-menu-key' while `romacs-mode-menu-mode'
 is enabled."
   (let ((lead (concat prefix-str " "))
-        (menu-key (and (bound-and-true-p romacs-mode-menu-mode)
-                       romacs-mode-menu-key)))
+        (menu-keys (and (bound-and-true-p romacs-mode-menu-mode)
+                        (romacs-mode-menu--keys))))
     (keymap-popup--dedupe-descriptions
      (keymap-popup--map-groups
       rows
@@ -406,7 +412,7 @@ is enabled."
           (lambda (entry)
             (let ((k (plist-get entry :key)))
               (when (and (stringp k) (string-prefix-p lead k)
-                         (not (and menu-key (equal k menu-key))))
+                         (not (member k menu-keys)))
                 (plist-put (copy-sequence entry) :key
                            (substring k (length lead))))))
           (plist-get group :entries))))))))
@@ -645,7 +651,7 @@ live replacements for any curated entry shadowed by a different command."
 (defun romacs-mode-menu--org-help-filter (cmd)
   "Use `romacs-mode-menu' outside Org tables while bound to `C-c ?'."
   (if (and (bound-and-true-p romacs-mode-menu-mode)
-           (equal romacs-mode-menu-key "C-c ?")
+           (member "C-c ?" (romacs-mode-menu--keys))
            (not (org-at-table-p)))
       #'romacs-mode-menu
     cmd))

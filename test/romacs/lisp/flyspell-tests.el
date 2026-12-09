@@ -254,6 +254,11 @@ The personal dictionary is a file of the test's own, `personal'."
                                (checkdoc--misspelled words))
                        '("wrld" "wrds")))))))
 
+(ert-deftest flyspell-tests-auto-correct-previous-word-leaves-ctrl-semicolon-free ()
+  (should-not (keymap-lookup flyspell-mode-map "C-;"))
+  (should (eq (keymap-lookup flyspell-mode-map "C-c C-;")
+              #'flyspell-auto-correct-previous-word)))
+
 (provide 'flyspell-tests)
 
 ;;; flyspell-tests.el ends here

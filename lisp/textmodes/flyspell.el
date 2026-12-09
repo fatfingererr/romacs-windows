@@ -40,7 +40,7 @@
 ;; text modes and `flyspell-prog-mode' in programming modes.
 ;;
 ;; Keys: C-, goes to the next misspelled word, C-. corrects the word
-;; before point in place (again: the next suggestion), C-; the last
+;; before point in place (again: the next suggestion), C-c C-; the last
 ;; misspelled word before point, and C-c $ offers the corrections of the
 ;; word before point in the minibuffer.
 
@@ -102,7 +102,7 @@ Off, M-TAB completes as without Flyspell, and
 \\[flyspell-auto-correct-word] corrects."
   :type 'boolean)
 
-(defcustom flyspell-auto-correct-binding [(control ?\;)]
+(defcustom flyspell-auto-correct-binding [(control ?c) (control ?\;)]
   "The key `flyspell-auto-correct-previous-word' is bound to."
   :type 'key-sequence)
 
