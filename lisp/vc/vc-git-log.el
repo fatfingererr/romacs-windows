@@ -3,11 +3,12 @@
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
 ;;; Commentary:
-;; The backend of the log graph (vc-log-graph.el).  One `git log --graph'
-;; streams a line per commit, and one per stretch of graph between them;
-;; a line is read (`vc-git-log-graph-parse') only once it is shown.  Git
-;; colours the graph's lanes in six colours pinned here, each read back as
-;; a lane number: the graph is git's own, re-faced by the view.
+;; The backend of the log graph (vc-log-graph.el) and commit inspector
+;; (vc-commit.el).  One `git log --graph' streams a line per commit, and
+;; one per stretch of graph between them; a line is read
+;; (`vc-git-log-graph-parse') only once it is shown.  Git colours the
+;; graph's lanes in six colours pinned here, each read back as a lane
+;; number: the graph is git's own, re-faced by the view.
 
 ;;; Code:
 
@@ -17,13 +18,40 @@
   "A commit's fields after its graph, each after a NUL: id, short id,
 parents, refs, author, time and subject.")
 
+(defconst vc-git--commit-info-format
+  "%H%x00%h%x00%P%x00%D%x00%aN%x00%aE%x00%at%x00%cN%x00%ct%x00%s%x00%b%x00"
+  "NUL-separated commit fields followed by diffstat after the final NUL.")
+
+(defun vc-git--log-filter-args (scope)
+  "Return git log filter flags for SCOPE's search and filter keys."
+  (let* ((grep (plist-get scope :grep))
+         (author (plist-get scope :author))
+         (pickaxe (plist-get scope :pickaxe))
+         (diff-re (plist-get scope :diff-regexp))
+         (since (plist-get scope :since))
+         (until (plist-get scope :until))
+         (has-grep (and grep (not (string-empty-p grep))))
+         (has-match (or has-grep author pickaxe diff-re)))
+    (append
+     (and has-grep '("--extended-regexp"))
+     (and has-match (not (plist-get scope :case-sensitive)) '("--regexp-ignore-case"))
+     (and has-grep (list (concat "--grep=" grep)))
+     (and has-grep (plist-get scope :invert-grep) '("--invert-grep"))
+     (and author (not (string-empty-p author)) (list (concat "--author=" author)))
+     (and pickaxe (not (string-empty-p pickaxe)) (list "-S" pickaxe))
+     (and diff-re (not (string-empty-p diff-re)) (list "-G" diff-re))
+     (and since (not (string-empty-p since)) (list (concat "--since=" since)))
+     (and until (not (string-empty-p until)) (list (concat "--until=" until)))
+     (and (plist-get scope :no-merges) '("--no-merges")))))
+
 (defun vc-git--log-args (scope)
-  "The arguments listing SCOPE, a plist of :revisions, :all, :exclude
-and :file as `vc-log-graph-show' takes it."
+  "The arguments listing SCOPE, a plist of :revisions, :all, :exclude,
+:file and filter keys as `vc-log-graph-show' takes it."
   (let ((file (plist-get scope :file)) (all (plist-get scope :all)))
     (append (list "-c" "log.graphColors=red,green,yellow,blue,magenta,cyan"
                   "log" "--graph" "--color=always" "--no-show-signature" "--decorate=full"
                   (concat "--format=" vc-git--log-format))
+            (vc-git--log-filter-args scope)
             (and file '("--follow"))
             (and all '("--all"))
             '("--end-of-options")
@@ -99,6 +127,38 @@ parent, file by file, in ROOT; return a stopper.  CALLBACK gets the text
 and nil, or nil and an error."
   (vc-git--async root (list "show" "--no-color" "--no-show-signature" "--stat" "--diff-merges=first-parent"
                             "--format=%B" "--end-of-options" id "--")
+                 (vc-git--change-output callback #'string-trim)))
+
+(defun vc-git--commit-info-parse (text)
+  "Parse `vc-git--commit-info-format' output TEXT into a commit-info plist."
+  (pcase-let ((`(,id ,short ,parents ,refs ,author ,email ,time ,committer ,ctime ,subject ,body . ,stat)
+               (split-string text "\0")))
+    (list :id id
+          :short short
+          :parents (split-string (or parents "") " " t)
+          :refs (mapcar #'vc-git--log-ref (split-string (or refs "") ", " t))
+          :author (or author "")
+          :email (or email "")
+          :time (and time (not (string-empty-p time)) (string-to-number time))
+          :committer (or committer "")
+          :commit-time (and ctime (not (string-empty-p ctime)) (string-to-number ctime))
+          :subject (or subject "")
+          :body (string-trim (or body ""))
+          :stat (string-trim (string-join stat "\0")))))
+
+(defun vc-git-commit-info (root id callback)
+  "Start reading structured metadata, message and diffstat for commit ID in ROOT.
+Return a stopper.  CALLBACK receives (INFO ERROR)."
+  (vc-git--async root (list "show" "--no-color" "--no-show-signature" "--stat"
+                            "--diff-merges=first-parent" "--decorate=full"
+                            (concat "--format=" vc-git--commit-info-format)
+                            "--end-of-options" id "--")
+                 (vc-git--change-output callback #'vc-git--commit-info-parse)))
+
+(defun vc-git-log-upstream (root callback)
+  "Start resolving HEAD's upstream tracking ref in ROOT; return a stopper.
+CALLBACK receives (REF ERROR), REF the upstream's short ref name."
+  (vc-git--async root '("rev-parse" "--abbrev-ref" "--symbolic-full-name" "@{u}")
                  (vc-git--change-output callback #'string-trim)))
 
 (provide 'vc-git-log)

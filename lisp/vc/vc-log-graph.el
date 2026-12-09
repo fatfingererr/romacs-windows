@@ -39,6 +39,8 @@
 (require 'romacs-key-hint)
 (require 'romacs-icons)
 (require 'vc-change)
+(require 'vc-commit)
+(require 'vc-log-filter)
 (require 'vc-ops)
 
 (defgroup vc-log-graph nil
@@ -391,6 +393,8 @@ A filter matches the cells a view shows and every ref's name besides."
 (defvar-local vc-log-graph--root nil "The worktree the log is of.")
 (defvar-local vc-log-graph--backend nil "The backend listing the log.")
 (defvar-local vc-log-graph--scope nil "What the log lists, as `vc-log-graph-show' takes it.")
+(defvar-local vc-log-graph--base-scope nil "The initial scope before interactive filters.")
+(defvar-local vc-log-graph--follow-timer nil "Idle timer updating a visible commit inspector.")
 (defvar-local vc-log-graph--title nil "What the header calls the log.")
 (defvar-local vc-log-graph--feed nil "The lines of the log's current listing.")
 (defvar-local vc-log-graph--stops nil "What stops the backend calls under way.")
@@ -400,9 +404,10 @@ A filter matches the cells a view shows and every ref's name besides."
 (defvar-local vc-log-graph--mark-overlay nil "The overlay showing the marked commit's line.")
 
 (defconst vc-log-graph--hints
-  '((vc-log-graph-show-commit . "change") (vc-log-graph-mark . "mark") (vc-log-graph-show-marked . "marked → here")
-    (vc-log-graph-describe . "message") (vc-log-graph-copy-id . "copy id")
-    (romacs-list-rows-filter . "filter") (vc-log-graph-refresh . "refresh")
+  '((vc-log-graph-show-commit . "change") (vc-log-graph-describe . "message")
+    (vc-log-filter-map-popup . "search") (romacs-list-rows-filter . "filter")
+    (vc-log-graph-mark . "mark") (vc-log-graph-show-marked . "marked → here")
+    (vc-log-graph-copy-id . "copy id") (vc-log-graph-refresh . "refresh")
     (vc-ops-branch-map-popup . "branch") (vc-ops-cherry-pick-map-popup . "pick")
     (vc-ops-revert-map-popup . "revert") (vc-ops-reset-map-popup . "reset")
     (vc-ops-rebase-map-popup . "rebase") (vc-ops-merge-map-popup . "merge")
@@ -422,12 +427,14 @@ A filter matches the cells a view shows and every ref's name besides."
           (t ""))))
 
 (defun vc-log-graph--header ()
-  "The header line: the icon, title and root, then hints in what is left."
-  (let ((title (concat " " (if-let* ((icon (vc-log-graph--icon 'commit))) (concat icon " ") "")
-                       (propertize (string-replace "%" "%%" (or vc-log-graph--title "")) 'face 'vc-change-title)
-                       (propertize (concat "  " (string-replace "%" "%%" (abbreviate-file-name (or vc-log-graph--root ""))))
-                                   'face 'vc-log-graph-hint)
-                       (vc-log-graph--status) "   ")))
+  "The header line: the icon, title, root, active filters, then hints."
+  (let* ((badges (vc-log-filter-badges vc-log-graph--scope))
+         (title (concat " " (if-let* ((icon (vc-log-graph--icon 'commit))) (concat icon " ") "")
+                        (propertize (string-replace "%" "%%" (or vc-log-graph--title "")) 'face 'vc-change-title)
+                        (propertize (concat "  " (string-replace "%" "%%" (abbreviate-file-name (or vc-log-graph--root ""))))
+                                    'face 'vc-log-graph-hint)
+                        (if badges (concat "  " badges) "")
+                        (vc-log-graph--status) "   ")))
     (romacs-key-hints-after title vc-log-graph--hints 'vc-log-graph-hint)))
 
 (defun vc-log-graph--empty ()
@@ -441,6 +448,9 @@ A filter matches the cells a view shows and every ref's name besides."
 (defun vc-log-graph--stop ()
   "Stop the log's backend calls, their listing dropped first: what they
 say as they stop goes nowhere."
+  (when vc-log-graph--follow-timer
+    (cancel-timer vc-log-graph--follow-timer)
+    (setq vc-log-graph--follow-timer nil))
   (let ((stops vc-log-graph--stops))
     (setq vc-log-graph--feed nil vc-log-graph--stops nil)
     (mapc #'vc-change-cancel stops)))
@@ -610,15 +620,49 @@ or nil with no commit marked."
     (kill-new id)
     (message "Copied %s" id)))
 
+(defun vc-log-graph--inspector-window ()
+  "Return a visible window showing this log's commit inspector, or nil."
+  (when-let* ((root vc-log-graph--root)
+              (buf (get-buffer (vc-commit-buffer-name root))))
+    (get-buffer-window buf)))
+
+(defun vc-log-graph--follow-update (buffer)
+  "Update BUFFER's visible commit inspector to the commit at point."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (setq vc-log-graph--follow-timer nil)
+      (when-let* (((vc-log-graph--inspector-window))
+                  (id (vc-log-graph--commit-at-point))
+                  ((vc-find-backend-function vc-log-graph--backend 'commit-info)))
+        (vc-commit-show vc-log-graph--root vc-log-graph--backend id
+                        (vc-log-filter-highlight-regexp vc-log-graph--scope))))))
+
+(defun vc-log-graph--schedule-follow ()
+  "Schedule an idle update of the commit inspector if it is visible."
+  (when (and vc-log-graph--root (vc-log-graph--inspector-window))
+    (when vc-log-graph--follow-timer (cancel-timer vc-log-graph--follow-timer))
+    (setq vc-log-graph--follow-timer
+          (run-with-idle-timer 0.08 nil #'vc-log-graph--follow-update (current-buffer)))))
+
 (defun vc-log-graph-describe ()
-  "Show the commit at point's whole message and what it changed, in the
-echo area."
+  "Inspect the commit at point's full message, trailers and diffstat.
+With a backend providing `commit-info', display or toggle a `vc-commit-mode'
+inspector window that follows point as you navigate; otherwise show
+`log-message' in the echo area."
   (interactive nil vc-log-graph-mode)
   (let ((id (aref (vc-log-graph--commit) 0)))
-    (push (vc-call-backend vc-log-graph--backend 'log-message vc-log-graph--root id
-                           (vc-log-graph--current (current-buffer) vc-log-graph--feed
-                                                  (lambda (_feed text error) (message "%s" (or error text)))))
-          vc-log-graph--stops)))
+    (if (vc-find-backend-function vc-log-graph--backend 'commit-info)
+        (let* ((win (vc-log-graph--inspector-window))
+               (buf (and win (window-buffer win))))
+          (if (and win buf (equal id (buffer-local-value 'vc-commit--id buf))
+                   (> (length (window-list)) 1))
+              (delete-window win)
+            (vc-commit-show vc-log-graph--root vc-log-graph--backend id
+                            (vc-log-filter-highlight-regexp vc-log-graph--scope))))
+      (push (vc-call-backend vc-log-graph--backend 'log-message vc-log-graph--root id
+                             (vc-log-graph--current (current-buffer) vc-log-graph--feed
+                                                    (lambda (_feed text error) (message "%s" (or error text)))))
+            vc-log-graph--stops))))
 
 (defun vc-log-graph--stay ()
   "Go to the log's end no more once it is read: another command ran."
@@ -645,6 +689,7 @@ without the rows between; any command meanwhile stays where it is."
   "." #'vc-log-graph-mark
   "=" #'vc-log-graph-show-marked
   "i" #'vc-log-graph-describe
+  "s" #'vc-log-filter-map-popup
   "w" #'vc-log-graph-copy-id
   "g" #'vc-log-graph-refresh
   "b" #'vc-ops-branch-map-popup
@@ -677,6 +722,7 @@ without the rows between; any command meanwhile stays where it is."
               vc-ops-name-function #'vc-log-graph--name-at-point
               vc-ops-shows-function #'vc-log-graph--shows-p)
   (add-hook 'romacs-list-highlight-hook #'vc-log-graph--show-mark nil t)
+  (add-hook 'post-command-hook #'vc-log-graph--schedule-follow nil t)
   (add-hook 'kill-buffer-hook #'vc-log-graph--stop nil t)
   (add-hook 'change-major-mode-hook #'vc-log-graph--stop nil t))
 
@@ -702,7 +748,7 @@ as it is; `vc-log-graph-refresh' lists it anew."
       (unless (and (derived-mode-p 'vc-log-graph-mode) (equal vc-log-graph--scope scope))
         (vc-log-graph-mode)
         (setq default-directory root vc-log-graph--root root vc-log-graph--backend backend
-              vc-log-graph--scope scope vc-log-graph--title title)
+              vc-log-graph--scope scope vc-log-graph--base-scope scope vc-log-graph--title title)
         (vc-log-graph-refresh)))
     (pop-to-buffer buffer)
     buffer))

@@ -42,6 +42,8 @@
 (require 'romacs-icons)
 (require 'romacs-key-hint)
 (require 'vc-change-marks)
+(require 'vc-change-syntax)
+(require 'vc-commit)
 
 (declare-function log-view-current-tag "log-view" (&optional pos))
 
@@ -110,6 +112,8 @@
 
 (defvar-local vc-change--change nil "This view's change.")
 (defvar-local vc-change--files nil "This view's files: the backend's plists.")
+(defvar-local vc-change--commit nil "Commit-info plist when viewing a single commit, or nil.")
+(defvar-local vc-change--message-hidden nil "Non-nil when the commit message body is collapsed.")
 (defvar-local vc-change--ids nil "Revision names to their full object names.")
 (defvar-local vc-change--error nil "Why the files could not be listed, or nil.")
 (defvar vc-change--generations 0
@@ -286,6 +290,8 @@ object name of the content it deletes."
      (propertize " → " 'face 'shadow)
      (vc-change--endpoint-label (vc-change-target change) (cdr (assoc (vc-change-target change) vc-change--ids)))
      "\n"
+     (when vc-change--commit
+       (vc-commit-format-change-header vc-change--commit (float-time) nil vc-change--message-hidden))
      (cond (vc-change--error (propertize vc-change--error 'face 'error))
            ((and (null files) (vc-change-busy-p)) (propertize "Listing the files..." 'face 'shadow))
            ((null files) (propertize "No change" 'face 'shadow))
@@ -472,157 +478,6 @@ one, is fetched alone."
                            (cond (span (vc-change--insert-patch section out (cadr span) (cddr span)))
                                  (error (vc-change--insert-error section error))
                                  (t (vc-change--fetch-patch section)))))))))
-
-;;;; Faces and refinement as patches show
-
-(defun vc-change--line-face (char)
-  "The face of a patch line starting with CHAR."
-  (pcase char (?+ 'diff-added) (?- 'diff-removed) (?\\ 'shadow) (_ 'diff-context)))
-
-(defun vc-change-hunk-p (section)
-  "Whether SECTION is a hunk."
-  (and section (plist-get (romacs-section-data section) :hunk)))
-
-(defun vc-change--fontify (start end)
-  "Face the patch lines between START and END and queue their hunks' refining."
-  (save-excursion
-    (goto-char start)
-    (forward-line 0)
-    (with-silent-modifications
-      (while (< (point) end)
-        (let ((section (romacs-sections-at)))
-          (when (and (vc-change-hunk-p section) (not (romacs-sections-heading-p section)))
-            (put-text-property (point) (line-beginning-position 2) 'face (vc-change--line-face (char-after)))
-            (vc-change--queue-refine section)))
-        (forward-line 1)))))
-
-(defun vc-change--queue-refine (hunk)
-  "Refine HUNK word by word when Emacs is next idle, unless done or queued."
-  (when (and (or vc-change-refine vc-change-syntax) (not (gethash hunk vc-change--refined)))
-    (puthash hunk 'queued vc-change--refined)
-    (push hunk vc-change--refine-queue)
-    (vc-change--refine-later)))
-
-(defun vc-change--refine-later ()
-  "Refine the queued hunks when Emacs is next idle."
-  (unless vc-change--refine-timer
-    (setq vc-change--refine-timer (run-with-idle-timer 0.1 nil #'vc-change--refine (current-buffer)))))
-
-(defvar vc-change--modes (make-hash-table :test #'equal)
-  "File names to the major modes their names ask for.")
-
-(defun vc-change--syntax-mode (file)
-  "The major mode FILE's name asks for, found once."
-  (with-memoization (gethash file vc-change--modes)
-    (with-temp-buffer
-      (let ((buffer-file-name file) (enable-local-variables nil))
-        (delay-mode-hooks (set-auto-mode)))
-      major-mode)))
-
-(defconst vc-change--syntax-slice 100
-  "Lines a hunk side is colored by at a time: what one idle step costs
-stays small however long the hunk is.")
-
-(defvar vc-change--syntax-buffers (make-hash-table :test #'eq)
-  "Major modes to the hidden buffer each colors code in, its mode set once.")
-
-(defun vc-change--syntax-buffer (mode)
-  "The hidden buffer that colors code as MODE does."
-  (let ((buffer (gethash mode vc-change--syntax-buffers)))
-    (unless (buffer-live-p buffer)
-      (setq buffer (generate-new-buffer (format " *vc-change %s*" mode) t))
-      (with-current-buffer buffer
-        ;; A mode's own chatter (an indent it cannot guess) is not the view's.
-        (let ((enable-local-variables nil) (inhibit-message t) (message-log-max nil))
-          (delay-mode-hooks (funcall mode))))
-      (puthash mode buffer vc-change--syntax-buffers))
-    buffer))
-
-(defun vc-change--syntax-runs (mode texts)
-  "The faces MODE colors TEXTS with, joined as lines: for each text, its
-runs (FROM TO FACE), FROM and TO within the text."
-  (with-current-buffer (vc-change--syntax-buffer mode)
-    (let ((inhibit-read-only t) (inhibit-message t) (message-log-max nil))
-      (erase-buffer)
-      (insert (string-join texts "\n"))
-      (font-lock-ensure))
-    (goto-char (point-min))
-    (mapcar (lambda (_)
-              (let ((bol (point)) (eol (line-end-position)) (runs nil))
-                (while (< (point) eol)
-                  (let ((next (next-single-property-change (point) 'face nil eol)))
-                    (when-let* ((face (get-text-property (point) 'face)))
-                      (push (list (- (point) bol) (- next bol) face) runs))
-                    (goto-char next)))
-                (forward-line 1)
-                (nreverse runs)))
-            texts)))
-
-(defun vc-change--side-slice (hunk marker)
-  "From point, the next `vc-change--syntax-slice' lines of HUNK's side whose
-lines start with MARKER (+ or -): each (POS TEXT OWN), POS where TEXT
-starts, OWN whether the line is MARKER's.  Point ends after them."
-  (let ((lines nil) (end (romacs-section-end hunk)))
-    (while (and (< (point) end) (< (length lines) vc-change--syntax-slice))
-      (when (memq (char-after) (list ?\s marker))
-        (push (list (1+ (point)) (buffer-substring-no-properties (1+ (point)) (line-end-position))
-                    (eq (char-after) marker))
-              lines))
-      (forward-line 1))
-    (nreverse lines)))
-
-(defun vc-change--syntax-step (job)
-  "Color one slice of a hunk's code as its file's mode does, the colors
-over the patch faces.  JOB is (syntax HUNK MARKER POS): the slice of the
-side whose lines start with MARKER, from POS.  Return the job for the
-rest of the hunk, or nil when it is done."
-  (pcase-let ((`(syntax ,hunk ,marker ,pos) job))
-    (when (and (romacs-sections-live-p hunk) (marker-buffer pos))
-      (let ((mode (vc-change--syntax-mode (plist-get (romacs-section-data (vc-change-file-section hunk)) :file))))
-        (unless (memq mode '(fundamental-mode nil))
-          (goto-char pos)
-          (let ((lines (vc-change--side-slice hunk marker)))
-            (when (seq-some (lambda (line) (or (nth 2 line) (eq marker ?+))) lines)
-              (with-silent-modifications
-                (cl-loop for line in lines
-                         for runs in (vc-change--syntax-runs mode (mapcar #'cadr lines))
-                         when (or (nth 2 line) (eq marker ?+))
-                         do (dolist (run runs)
-                              (add-face-text-property (+ (car line) (car run)) (+ (car line) (cadr run))
-                                                      (nth 2 run))))))
-            (cond ((< (point) (romacs-section-end hunk))
-                   (list 'syntax hunk marker (set-marker pos (point))))
-                  ((eq marker ?+)
-                   (list 'syntax hunk ?- (set-marker pos (romacs-section-body hunk))))
-                  (t (set-marker pos nil) nil))))))))
-
-(defun vc-change--refine-hunk (hunk)
-  "Refine HUNK word by word, if it is still in its view; return the job
-that colors its code, if any."
-  (puthash hunk t vc-change--refined)
-  (when (romacs-sections-live-p hunk)
-    (let ((inhibit-read-only t))
-      (when vc-change-refine
-        (diff--refine-hunk (romacs-section-start hunk) (romacs-section-end hunk) t)))
-    (when vc-change-syntax
-      (list 'syntax hunk ?+ (copy-marker (romacs-section-body hunk))))))
-
-(defun vc-change--refine (buffer)
-  "Refine BUFFER's queued hunks and color their code, the last shown
-first, a hunk or a slice of its code at a time, until a key is typed; the
-rest wait for the next idle time."
-  (when (buffer-live-p buffer)
-    (with-current-buffer buffer
-      (setq vc-change--refine-timer nil)
-      (save-excursion
-        (while (and vc-change--refine-queue (not (input-pending-p)))
-          (let* ((item (pop vc-change--refine-queue))
-                 (next (with-demoted-errors "vc-change refine: %S"
-                         (if (eq (car-safe item) 'syntax)
-                             (vc-change--syntax-step item)
-                           (vc-change--refine-hunk item)))))
-            (when next (push next vc-change--refine-queue)))))
-      (when vc-change--refine-queue (vc-change--refine-later)))))
 
 ;;;; Visiting
 
@@ -1085,6 +940,29 @@ point was on (`vc-change--keep')."
   "List the files between this refresh's resolved endpoints."
   (vc-change-call vc-change--change 'change-files (vc-change--ends) #'vc-change--files-arrived))
 
+(defun vc-change--fetch-commit ()
+  "Fetch commit metadata and message when viewing a single commit."
+  (let* ((change vc-change--change)
+         (target (vc-change-target change))
+         (backend (vc-change-backend change)))
+    (when (and (stringp target) (vc-find-backend-function backend 'commit-info))
+      (pcase-let ((`(,resolved-base ,resolved-target) (vc-change--ends)))
+        (vc-change-call
+         change 'commit-info (list resolved-target)
+         (lambda (info error)
+           (when (and (not error) info (equal resolved-base (car (plist-get info :parents))))
+             (setq vc-change--commit info)
+             (vc-change--replace-header))
+           (when (derived-mode-p 'vc-change-mode)
+             (with-demoted-errors "Recording the change's files: %S" (vc-change-record-progress)))))))))
+
+(defun vc-change-toggle-message ()
+  "Toggle showing the commit message body in a single-commit change view."
+  (interactive nil vc-change-mode)
+  (unless vc-change--commit (user-error "No commit message in this view"))
+  (setq vc-change--message-hidden (not vc-change--message-hidden))
+  (vc-change--replace-header))
+
 (defun vc-change--resolve (revisions)
   "Name REVISIONS by their object names, then list the files between them:
 the whole refresh sees one state of the repository, however its refs move."
@@ -1095,7 +973,9 @@ the whole refresh sees one state of the repository, however its refs move."
                        (cond (error (vc-change--files-arrived nil error))
                              ((or missing (< (length ids) (length revisions)))
                               (vc-change--files-arrived nil (format "No revision %s" (or missing ""))))
-                             (t (vc-change--replace-header) (vc-change--list-files)))))))
+                             (t (vc-change--replace-header)
+                                (vc-change--list-files)
+                                (vc-change--fetch-commit)))))))
 
 (defun vc-change-refresh ()
   "List the change's files again, keeping the unfolded ones unfolded."
@@ -1110,7 +990,7 @@ the whole refresh sees one state of the repository, however its refs move."
             (cons (vc-change--open-files)
                   (and (romacs-sections-at) (plist-get (romacs-section-data (vc-change--entry-at-point)) :file)))))
     (vc-change-stop)
-    (setq vc-change--files nil vc-change--error nil vc-change--ids nil vc-change--refine-queue nil
+    (setq vc-change--files nil vc-change--commit nil vc-change--error nil vc-change--ids nil vc-change--refine-queue nil
           vc-change--refined (make-hash-table :test #'eq :weakness 'key))
     (if revisions (vc-change--resolve revisions) (vc-change--list-files))
     (vc-change--render)))
@@ -1125,6 +1005,7 @@ display-only indentation (`buffer-substring--filter' with DELETE)."
 (defun vc-change--hints ()
   "The header line: the view's commands and the keys running them."
   (romacs-key-hints-after " " `(,@vc-change-extra-hints
+                                ,@(when vc-change--commit '((vc-change-toggle-message . "message")))
                                 (vc-change-toggle-reviewed . "reviewed") (vc-change-next-unreviewed . "next unreviewed")
                                 (vc-change-visit . "visit") (romacs-sections-toggle . "fold")
                                 (vc-change-revert . "revert") (romacs-sections-toggle-all . "fold all")
@@ -1154,6 +1035,7 @@ and status buffers.
   :parent vc-change-files-mode-map
   "g" #'vc-change-refresh
   "k" #'vc-change-revert
+  "m" #'vc-change-toggle-message
   "v" #'vc-change-toggle-reviewed
   "N" #'vc-change-next-unreviewed)
 

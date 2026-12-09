@@ -23,6 +23,7 @@
 
 (declare-function vc-log-graph-show "vc-log-graph" (root scope &optional title))
 (declare-function vc-log-graph-range "vc-log-graph" (base target))
+(declare-function vc-log-graph-search "vc-log-filter" (pattern &optional all))
 (declare-function vc-reflog "vc-reflog" ())
 (defvar vc-review-owner-functions)
 
@@ -642,6 +643,7 @@ a file's line, the full review dashboard, or toggle a section."
   "a" ("All refs" vc-status-log-all)
   "r" ("Revision range" vc-log-graph-range)
   "f" ("Reflog" vc-reflog)
+  "s" ("Search messages" vc-log-graph-search)
   :group ("Worktree" :if #'vc-status-worktrees-at-point)
   "w" ("Worktree branch log" vc-status-worktrees-log))
 

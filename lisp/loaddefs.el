@@ -28561,6 +28561,16 @@ Interactively, the revision at point in a log, else one read.
 (register-definition-prefixes "vc-change-marks" '("vc-change-marks-"))
 
 
+;;; Generated autoloads from vc/vc-change-syntax.el
+
+(register-definition-prefixes "vc-change-syntax" '("vc-change-"))
+
+
+;;; Generated autoloads from vc/vc-commit.el
+
+(register-definition-prefixes "vc-commit" '("vc-commit-"))
+
+
 ;;; Generated autoloads from vc/vc-dir.el
 
 (autoload 'vc-dir-root "vc-dir"
@@ -28673,6 +28683,11 @@ This command shares argument histories with \\[rgrep] and \\[grep].
 (register-definition-prefixes "vc-git-change" '("vc-git-"))
 
 
+;;; Generated autoloads from vc/vc-git-history.el
+
+(register-definition-prefixes "vc-git-history" '("vc-git-"))
+
+
 ;;; Generated autoloads from vc/vc-git-log.el
 
 (register-definition-prefixes "vc-git-log" '("vc-git-"))
@@ -28701,6 +28716,44 @@ This command shares argument histories with \\[rgrep] and \\[grep].
 ;;; Generated autoloads from vc/vc-git-status.el
 
 (register-definition-prefixes "vc-git-status" '("vc-git-"))
+
+
+;;; Generated autoloads from vc/vc-log-filter.el
+
+(autoload 'vc-log-graph-search "vc-log-filter"
+"Search commit messages for PATTERN in `vc-log-graph'; with ALL, across all refs.
+Falls back to `vc-log-search' for backends without log graphs.
+
+(fn PATTERN &optional ALL)" t)
+(autoload 'vc-log-graph-branch "vc-log-filter"
+"Show the commit log graph of BRANCH; falls back to `vc-print-root-branch-log'.
+
+(fn BRANCH)" t)
+(autoload 'vc-log-graph-file-branch "vc-log-filter"
+"Show the current file's commit log graph on BRANCH.
+Falls back to `vc-print-fileset-branch-log' without a file or log-graph backend.
+
+(fn BRANCH)" t)
+(autoload 'vc-log-graph-incoming "vc-log-filter"
+"Show commits present on upstream that HEAD lacks, in `vc-log-graph'.
+Falls back to `vc-root-log-incoming' for backends without log graphs." t)
+(autoload 'vc-log-graph-outgoing "vc-log-filter"
+"Show commits present on HEAD that upstream lacks, in `vc-log-graph'.
+Falls back to `vc-root-log-outgoing' for backends without log graphs." t)
+(autoload 'vc-log-graph-mergebase "vc-log-filter"
+"Show commits from the merge-base of REV1 and REV2 up to REV2 in `vc-log-graph'.
+Falls back to `vc-log-mergebase' for backends without log graphs.
+
+(fn REV1 REV2)" t)
+(autoload 'vc-change-root-diff "vc-log-filter"
+"Show the repository's uncommitted changes in `vc-change-show'.
+With a prefix argument or a backend without `change-files', run `vc-root-diff'." t)
+(autoload 'vc-change-mergebase "vc-log-filter"
+"Show the diff from the merge-base of REV1 and REV2 to REV2 in `vc-change-show'.
+Falls back to `vc-diff-mergebase' for backends without `change-files'.
+
+(fn REV1 REV2)" t)
+(register-definition-prefixes "vc-log-filter" '("vc-log-filter-"))
 
 
 ;;; Generated autoloads from vc/vc-log-graph.el
@@ -28791,6 +28844,22 @@ one read.
 
 (fn BRANCH)" t)
 (register-definition-prefixes "vc-reflog" '("vc-reflog-"))
+
+
+;;; Generated autoloads from vc/vc-region-history.el
+
+(autoload 'vc-region-history-function "vc-region-history"
+"Show the commit history of function or symbol NAME in the current file.
+
+(fn NAME)" t)
+(autoload 'vc-region-history-view "vc-region-history"
+"Show the history of the active region, current defun, or current line.
+With prefix argument ASK-FUNCTION, prompt for a function or symbol name
+instead (`vc-region-history-function').  Falls back to `vc-region-history'
+for backends without `region-history-stream'.
+
+(fn &optional ASK-FUNCTION)" t)
+(register-definition-prefixes "vc-region-history" '("vc-region-history-"))
 
 
 ;;; Generated autoloads from vc/vc-review.el
