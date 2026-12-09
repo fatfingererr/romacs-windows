@@ -42,6 +42,13 @@ pub enum Msg {
     Resize(WindowSize),
 }
 
+/// Romacs: parses each chunk of PTY output into the terminal itself, so it
+/// sees the bytes in order with the terminal state they produce.
+pub trait PtyTap<U: EventListener>: Send {
+    /// Parse BYTES into TERM through PARSER, in as many pieces as the tap needs.
+    fn parse(&mut self, parser: &mut ansi::Processor, term: &mut Term<U>, bytes: &[u8]);
+}
+
 /// The main event loop.
 ///
 /// Handles all the PTY I/O and runs the PTY parser which updates terminal
@@ -55,6 +62,7 @@ pub struct EventLoop<T: tty::EventedPty, U: EventListener> {
     event_proxy: U,
     drain_on_exit: bool,
     ref_test: bool,
+    tap: Option<Box<dyn PtyTap<U>>>,
 }
 
 impl<T, U> EventLoop<T, U>
@@ -81,7 +89,13 @@ where
             event_proxy,
             drain_on_exit,
             ref_test,
+            tap: None,
         })
+    }
+
+    /// Romacs: let TAP parse the PTY output.
+    pub fn set_tap(&mut self, tap: Box<dyn PtyTap<U>>) {
+        self.tap = Some(tap);
     }
 
     pub fn channel(&self) -> EventLoopSender {
@@ -162,7 +176,10 @@ where
             }
 
             // Parse the incoming bytes.
-            state.parser.advance(&mut **terminal, &buf[..unprocessed]);
+            match &mut self.tap {
+                Some(tap) => tap.parse(&mut state.parser, &mut **terminal, &buf[..unprocessed]),
+                None => state.parser.advance(&mut **terminal, &buf[..unprocessed]),
+            }
 
             processed += unprocessed;
             unprocessed = 0;

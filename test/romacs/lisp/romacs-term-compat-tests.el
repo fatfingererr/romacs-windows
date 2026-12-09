@@ -44,6 +44,7 @@
   "Non-nil if invoking a migrated caller resolved `romacs-term-compat' cold.")
 
 (require 'romacs-term-compat)
+(require 'romacs-term-events)
 
 (defmacro romacs-term-compat-tests--with-stub (calls &rest body)
   "Run BODY with `romacs-term-open-function' stubbed, recording calls in CALLS."

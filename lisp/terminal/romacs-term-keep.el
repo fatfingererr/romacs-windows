@@ -16,6 +16,8 @@
 (defvar romacs-term-open-function)
 (defvar romacs-term-close-hook)
 (defvar romacs-term-attach-failed-functions)
+(defvar romacs-term-resume-command)
+(defvar romacs-term-resume-directory)
 (declare-function romacs-term--prepare "romacs-term" (directory))
 (declare-function romacs-term--bound "romacs-term" ())
 (declare-function romacs--term-create "terminal.rs" (shell directory &optional columns rows))
@@ -131,7 +133,7 @@
               (setq romacs-term-keep--dead (delq handle romacs-term-keep--dead))))))))
   (romacs-term-keep--maybe-stop-watch))
 
-(defconst romacs-term-keep-protocol-version 3
+(defconst romacs-term-keep-protocol-version 4
   "Protocol version of terminal helpers spawned and reattached by this build.")
 
 (defun romacs-term-keep--ensure-release-support ()
@@ -194,7 +196,8 @@ Attempts an in-place keeper upgrade when attached to an older keeper."
         (unless bound (ignore-errors (romacs-keeper-close handle)))))))
 
 (defun romacs-term--desktop-save (_dirname)
-  "Return desktop metadata needed to reattach this terminal after restart."
+  "Return desktop metadata needed to reattach this terminal after restart.
+It keeps the program's resume command (OSC 7577) to offer, never to run."
   (and romacs-term-handle
        (let ((window (get-buffer-window (current-buffer) t)))
          (list :handle romacs-term-handle
@@ -202,7 +205,9 @@ Attempts an in-place keeper upgrade when attached to an older keeper."
                :session (emacs-pid)
                :directory default-directory
                :columns (if window (window-body-width window) 80)
-               :rows (if window (window-body-height window) 24)))))
+               :rows (if window (window-body-height window) 24)
+               :resume-command (and (boundp 'romacs-term-resume-command) romacs-term-resume-command)
+               :resume-directory (and (boundp 'romacs-term-resume-directory) romacs-term-resume-directory)))))
 
 (defun romacs-term--ended (why &optional face)
   "Display WHY in the current terminal buffer when reattachment failed."
@@ -325,10 +330,13 @@ Attempts an in-place keeper upgrade when attached to an older keeper."
 
 ;;;###autoload
 (defun romacs-term-desktop-restore (_file name misc)
-  "Restore terminal buffer NAME from desktop metadata MISC."
+  "Restore terminal buffer NAME from desktop metadata MISC.
+Its resume command (OSC 7577) waits for `romacs-term-resume'; nothing runs it."
   (let ((buffer (get-buffer-create name)))
     (with-current-buffer buffer
-      (romacs-term--prepare (or (plist-get misc :directory) default-directory)))
+      (romacs-term--prepare (or (plist-get misc :directory) default-directory))
+      (set (make-local-variable 'romacs-term-resume-command) (plist-get misc :resume-command))
+      (set (make-local-variable 'romacs-term-resume-directory) (plist-get misc :resume-directory)))
     (let ((attach (lambda ()
                     (when (buffer-live-p buffer)
                       (with-current-buffer buffer (romacs-term--reattach misc))))))

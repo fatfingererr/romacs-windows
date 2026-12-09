@@ -615,9 +615,8 @@ fn set_up_workspace(vm: &mut Vm, dir: &std::path::Path, showcase: bool) -> Resul
 }
 
 /// Romacs's Lisp the workspace takes after its file coding, in order.
-const WORKSPACE_LISP: [&str; 8] = ["romacs-dired.el", "ui/romacs-key-hint.el", "terminal/romacs-term.el",
-                                   "terminal/romacs-term-events.el", "vm/process.el",
-                                   "session/romacs-install-command.el", "progmodes/romacs-project.el", "romacs-fontify.el"];
+const WORKSPACE_LISP: [&str; 8] = ["romacs-dired.el", "ui/romacs-key-hint.el", "terminal/romacs-term.el", "terminal/romacs-term-events.el",
+                                   "vm/process.el", "session/romacs-install-command.el", "progmodes/romacs-project.el", "romacs-fontify.el"];
 
 /// `--loadup` and `--gnu-lisp`: run GNU's Lisp (the shared chain, or
 /// loadup.el). `font` is the launch font's native `defface default` source,

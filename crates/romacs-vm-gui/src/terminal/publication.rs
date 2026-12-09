@@ -161,13 +161,17 @@ impl Publisher {
         {
             grids.push(damage);
         }
-        let has_clipboard = state.clipboard.is_some();
-        let meta_changed = has_clipboard || self.metadata.as_ref() != Some(&state);
+        let one_shot = state.clipboard.is_some() || !state.side.notifications.is_empty();
+        let meta_changed = one_shot || self.metadata.as_ref() != Some(&state);
         if grids.is_empty() && !meta_changed {
             return None;
         }
         let mut saved = state.clone();
         saved.clipboard = None;
+        saved.side.notifications.clear();
+        if self.metadata.as_ref().is_some_and(|sent| sent.side.marks == state.side.marks) {
+            state.side.marks = None;
+        }
         self.metadata = Some(saved);
         state.revision = revision;
         let base = std::mem::replace(&mut self.sent, revision);

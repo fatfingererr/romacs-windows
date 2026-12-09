@@ -15,3 +15,11 @@ Width changes report old cell spans from the actual reflow operations,
 including spans that move to a new row, and track hard line breaks separately
 from cells. The terminal reports the primary
 and alternate grids separately even when the primary grid is inactive.
+
+The event loop takes an optional `PtyTap` (`EventLoop::set_tap`) that parses
+each chunk of PTY output in place of `Processor::advance`. The helper's tap
+advances the terminal up to the end of each sideband OSC it reads (7, 9, 99,
+133, 7501, 7577), so a shell mark reads the cursor row the shell wrote it at.
+Bytes the processor holds back during a synchronized update (mode 2026) are
+parsed when the update ends, after the tap has read the cursor; a mark inside
+one takes the cursor from its start.

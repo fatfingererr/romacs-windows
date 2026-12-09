@@ -3,11 +3,17 @@
 pub(crate) mod binding;
 pub(crate) mod edits;
 pub(crate) mod keys;
+pub(crate) mod links;
 pub(crate) mod passthrough;
+pub(crate) mod sideband;
 pub(crate) mod style;
 pub(crate) mod viewport;
 
 pub use edits::{TerminalBatch, TerminalDelta, TerminalEdit, TerminalPublication};
+pub use sideband::{
+    TerminalCommand, TerminalLinkRun, TerminalNotification, TerminalProgramState, TerminalProgramStatus, TerminalProgress,
+    TerminalProgressState, TerminalResume, TerminalSideband,
+};
 pub use keys::{
     KITTY_DISAMBIGUATE, KITTY_REPORT_ALL_KEYS, KITTY_REPORT_ALTERNATE, KITTY_REPORT_EVENTS, KITTY_REPORT_TEXT,
     MOUSE_DRAG, MOUSE_MOTION, MOUSE_REPORT_CLICK, MOUSE_SGR, TerminalKeyMode,

@@ -4,6 +4,7 @@ use std::ops::Range;
 
 use crate::annotations::AnnotatedBuffer;
 use crate::coordinates::ByteOffset;
+use super::sideband::{TerminalLinkRun, TerminalSideband};
 use super::style::{TerminalCursorShape, TerminalPalette, TerminalStyleRun};
 
 /// What `TerminalHost::publication` hands the VM for one session.
@@ -13,7 +14,7 @@ pub enum TerminalPublication {
     /// The helper ended; keep the last text and repaint its mode line.
     Disconnected,
     /// One committed revision of grid edits and metadata.
-    Delta(TerminalBatch),
+    Delta(Box<TerminalBatch>),
 }
 
 /// Both grid updates and metadata committed under one conversation revision.
@@ -30,6 +31,7 @@ pub struct TerminalBatch {
     pub cwd: Option<String>,
     pub bell: u64,
     pub clipboard: Option<String>,
+    pub sideband: TerminalSideband,
     pub grids: Vec<TerminalDelta>,
 }
 
@@ -49,10 +51,12 @@ impl TerminalBatch {
             cwd: None,
             bell: 0,
             clipboard: None,
+            sideband: TerminalSideband::default(),
             grids: vec![TerminalDelta {
                 edits: vec![TerminalEdit { bytes: 0..0, text: text.into() }],
                 keep_styles: 0..0,
                 styles: Vec::new(),
+                links: Vec::new(),
                 cursor_byte,
                 screen_start_byte,
                 alternate_screen: false,
@@ -75,6 +79,8 @@ pub struct TerminalDelta {
     pub keep_styles: Range<usize>,
     /// Changed styles in the new transcript's coordinates.
     pub styles: Vec<TerminalStyleRun>,
+    /// Hyperlinks from `keep_styles.len()` on, in the new transcript's coordinates.
+    pub links: Vec<TerminalLinkRun>,
     pub cursor_byte: usize,
     pub screen_start_byte: usize,
     pub alternate_screen: bool,
@@ -123,6 +129,16 @@ impl TerminalDelta {
         for run in &self.styles {
             if end > run.bytes.start || run.bytes.start >= run.bytes.end {
                 return Err("Invalid terminal style range".into());
+            }
+            positions.check(run.bytes.start)?;
+            positions.check(run.bytes.end)?;
+            end = run.bytes.end;
+        }
+        positions = Positions::new(&self.edits, text);
+        end = self.keep_styles.len();
+        for run in &self.links {
+            if end > run.bytes.start || run.bytes.start >= run.bytes.end {
+                return Err("Invalid terminal hyperlink range".into());
             }
             positions.check(run.bytes.start)?;
             positions.check(run.bytes.end)?;

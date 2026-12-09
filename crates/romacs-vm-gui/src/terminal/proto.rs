@@ -1,9 +1,11 @@
-//! Protocol v3 wire records exchanged between a terminal helper and a session.
+//! Protocol v4 wire records exchanged between a terminal helper and a session.
 //!
-//! Only Protocol v3 is spoken (`VERSIONS = 3..=3`): identified row-damage
-//! deltas, reflow lineage, full cell typography including underline colours,
-//! cursor shape, window title, live working directory, bell, and OSC 52
-//! clipboard events.
+//! Only Protocol v4 is spoken (`VERSIONS = 4..=4`): identified row-damage
+//! deltas, reflow lineage, full cell typography including underline colours
+//! and hyperlinks, cursor shape, window title, live working directory, bell,
+//! OSC 52 clipboard events, and the sideband of `wire_sideband.rs`.
+
+use std::sync::Arc;
 
 use alacritty_terminal::grid::{ReflowedRow, SourceSpan};
 use alacritty_terminal::term::cell::Flags;
@@ -11,9 +13,11 @@ use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
 use romacs_record::{ClassRange, Error, Reader, Writer};
 use romacs_vm::{DEFAULT_ANSI, terminal_dim};
 
+use super::wire_sideband::SideState;
+
 pub const CLASS: u16 = 2;
 pub const NAME: &str = "terminal";
-pub const VERSION: u16 = 3;
+pub const VERSION: u16 = 4;
 pub const VERSIONS: std::ops::RangeInclusive<u16> = VERSION..=VERSION;
 
 /// Bounds reassembly of the row-order header; changed rows stream separately.
@@ -66,6 +70,8 @@ pub struct Cell {
     pub bg: Color,
     pub underline_color: Option<Color>,
     pub flags: Flags,
+    /// The cell's OSC 8 hyperlink; a run of cells shares one.
+    pub hyperlink: Option<Arc<str>>,
 }
 
 impl Default for Cell {
@@ -77,6 +83,7 @@ impl Default for Cell {
             bg: Color::Named(NamedColor::Background),
             underline_color: None,
             flags: Flags::empty(),
+            hyperlink: None,
         }
     }
 }
@@ -99,6 +106,7 @@ pub struct State {
     pub cwd: Option<String>,
     pub bell: u64,
     pub clipboard: Option<String>,
+    pub side: SideState,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -240,7 +248,38 @@ pub fn write_row(mut w: Writer, row: &[Cell]) -> Writer {
             w = w.u32(*c as u32);
         }
     }
+    let runs = link_runs(&row[..row.len().min(usize::from(u16::MAX))]);
+    w = w.u16(u16::try_from(runs.len()).unwrap_or(u16::MAX));
+    for (start, end, uri) in runs {
+        w = w.u16(start).u16(end).bytes(uri.as_bytes());
+    }
     w
+}
+
+/// ROW's hyperlinks as `(START, END, URI)` cell runs.
+fn link_runs(row: &[Cell]) -> Vec<(u16, u16, &Arc<str>)> {
+    let mut runs: Vec<(u16, u16, &Arc<str>)> = Vec::new();
+    for (column, cell) in row.iter().enumerate() {
+        let (Some(uri), Ok(column)) = (&cell.hyperlink, u16::try_from(column)) else { continue };
+        match runs.last_mut() {
+            Some((_, end, last)) if *end == column && *last == uri => *end += 1,
+            _ => runs.push((column, column + 1, uri)),
+        }
+    }
+    runs
+}
+
+/// Give ROW's cells the hyperlink runs R holds.
+fn read_links(r: &mut Reader<'_>, row: &mut [Cell]) -> Result<(), Error> {
+    for _ in 0..r.u16()? {
+        let (start, end) = (usize::from(r.u16()?), usize::from(r.u16()?));
+        let uri: Arc<str> = std::str::from_utf8(r.bytes()?).map_err(|_| Error::Truncated)?.into();
+        let cells = row.get_mut(start..end).filter(|cells| !cells.is_empty()).ok_or(Error::Truncated)?;
+        for cell in cells {
+            cell.hyperlink = Some(uri.clone());
+        }
+    }
+    Ok(())
 }
 
 /// Decode one wire row.
@@ -249,7 +288,7 @@ pub fn write_row(mut w: Writer, row: &[Cell]) -> Writer {
 /// Returns an error if the reader ends early or contains malformed fields.
 pub fn read_row(r: &mut Reader<'_>) -> Result<Row, Error> {
     let character = |bits: u32| char::from_u32(bits).unwrap_or(' ');
-    (0..r.u16()?)
+    let mut row = (0..r.u16()?)
         .map(|_| {
             let (c, fg, bg, flags) = (
                 character(r.u32()?),
@@ -260,9 +299,11 @@ pub fn read_row(r: &mut Reader<'_>) -> Result<Row, Error> {
             let underline_color = if boolean(r)? { Some(color_of(r.u32()?)) } else { None };
             let extra = r.u8()?;
             let zero_width = (0..extra).map(|_| r.u32().map(character)).collect::<Result<_, _>>()?;
-            Ok(Cell { c, zero_width, fg, bg, underline_color, flags })
+            Ok(Cell { c, zero_width, fg, bg, underline_color, flags, hyperlink: None })
         })
-        .collect()
+        .collect::<Result<Row, Error>>()?;
+    read_links(r, &mut row)?;
+    Ok(row)
 }
 
 impl State {
@@ -285,17 +326,13 @@ impl State {
         w = write_opt_str(w, self.title.as_deref());
         w = write_opt_str(w, self.cwd.as_deref());
         w = write_opt_str(w, self.clipboard.as_deref());
-        w.finish()
+        self.side.write(w).finish()
     }
 
-    /// Decode a Protocol v3 [`State`] payload.
+    /// Decode a Protocol v4 [`State`] payload.
     ///
     /// # Errors
     /// Returns an error if the payload is truncated or has trailing bytes.
-    /// Decode a [`Damage`] frame header.
-    ///
-    /// # Errors
-    /// Returns an error if the payload exceeds limits, is truncated, or has invalid grid structure.
     pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
         let mut r = Reader(bytes);
         let mut state = Self {
@@ -316,6 +353,7 @@ impl State {
         state.title = read_opt_str(&mut r)?;
         state.cwd = read_opt_str(&mut r)?;
         state.clipboard = read_opt_str(&mut r)?;
+        state.side = SideState::read(&mut r)?;
         if !r.is_empty() {
             return Err(Error::Truncated);
         }
@@ -329,7 +367,8 @@ impl Damage {
             + self.state.colors.len() * 5
             + self.state.title.as_ref().map_or(0, String::len)
             + self.state.cwd.as_ref().map_or(0, String::len)
-            + self.state.clipboard.as_ref().map_or(0, String::len);
+            + self.state.clipboard.as_ref().map_or(0, String::len)
+            + self.state.side.bytes();
         for grid in &self.grids {
             bytes += (grid.history.len() + grid.screen.len()) * 8;
             for row in &grid.reflow {
@@ -581,6 +620,7 @@ mod tests {
                 cwd: Some("/tmp".into()),
                 bell: 2,
                 clipboard: Some("copied".into()),
+                side: SideState { finished: 2, last_exit: Some(0), ..SideState::default() },
             },
             grids: vec![GridDamage {
                 alternate: false,
@@ -602,6 +642,7 @@ mod tests {
                         bg: Color::Indexed(200),
                         underline_color: Some(Color::Spec(Rgb { r: 255, g: 0, b: 0 })),
                         flags: Flags::BOLD | Flags::ITALIC | Flags::UNDERCURL | Flags::STRIKEOUT,
+                        hyperlink: Some("https://example.org/".into()),
                     }],
                 )],
                 reflow: vec![ReflowedRow {
@@ -628,6 +669,23 @@ mod tests {
         let mut incoming = Incoming::start(&frames[0].1).unwrap();
         incoming.push(&frames[1].1).unwrap();
         assert_eq!(incoming.finish(), Ok(damage));
+    }
+
+    #[test]
+    fn hyperlink_runs_round_trip_and_bad_runs_are_refused() {
+        let link: Arc<str> = "file:///tmp/a".into();
+        let cell = |hyperlink: Option<&Arc<str>>| Cell { c: 'x', hyperlink: hyperlink.cloned(), ..Cell::default() };
+        let row = vec![cell(None), cell(Some(&link)), cell(Some(&link)), cell(None), cell(Some(&"b".into()))];
+        assert_eq!(link_runs(&row).iter().map(|(s, e, _)| (*s, *e)).collect::<Vec<_>>(), [(1, 3), (4, 5)]);
+        let bytes = write_row(Writer::default(), &row).finish();
+        assert_eq!(read_row(&mut Reader(&bytes)), Ok(row));
+        let bad = Writer::default().u16(1);
+        let bad = write_row_cells_only(bad).u16(1).u16(0).u16(5).bytes(b"x").finish();
+        assert!(read_row(&mut Reader(&bad)).is_err());
+    }
+
+    fn write_row_cells_only(w: Writer) -> Writer {
+        w.u32(u32::from('a')).u32(0).u32(0).u16(0).u8(0).u8(0)
     }
 
     #[test]

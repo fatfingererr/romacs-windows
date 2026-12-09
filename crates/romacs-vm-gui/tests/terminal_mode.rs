@@ -1,5 +1,5 @@
 use romacs_vm_gui::{command, fonts, startup};
-use romacs_vm::{CommandEvent, MOUSE_REPORT_CLICK, MOUSE_SGR, TerminalBatch, TerminalCursorShape, TerminalDelta, TerminalEdit, TerminalHost, TerminalInputState, TerminalPublication, TerminalStyle, TerminalStyleRun, Vm};
+use romacs_vm::{CommandEvent, MOUSE_REPORT_CLICK, MOUSE_SGR, TerminalBatch, TerminalCursorShape, TerminalDelta, TerminalEdit, TerminalHost, TerminalInputState, TerminalPublication, TerminalSideband, TerminalStyle, TerminalStyleRun, Vm};
 use std::{cell::RefCell, rc::Rc};
 #[path = "support/home.rs"]
 mod home;
@@ -32,14 +32,14 @@ impl TerminalHost for Host {
         let style = TerminalStyle { foreground:FOREGROUND.get(), ..Default::default() };
         let styles = if s.text.is_empty() { vec![] } else { vec![TerminalStyleRun { bytes:0..1, style }] };
         let clipboard = s.clipboard.take();
-        Ok(TerminalPublication::Delta(TerminalBatch {
+        Ok(TerminalPublication::Delta(Box::new(TerminalBatch {
             base: 0, revision: s.revision, alternate_screen: s.alternate, screen_gen: s.screen_gen, cursor_shape: TerminalCursorShape::Block,
             default_colors: [None; 2], palette: std::sync::Arc::from([]), title: s.title.clone(), cwd: None, bell: s.bell, clipboard,
-            grids: vec![TerminalDelta {
+            sideband: TerminalSideband::default(), grids: vec![TerminalDelta {
                 edits: vec![TerminalEdit { bytes: 0..0, text: s.text.clone() }],
-                keep_styles: 0..0, styles, cursor_byte: s.cursor, screen_start_byte: s.screen, alternate_screen: s.alternate,
+                keep_styles: 0..0, styles, links: Vec::new(), cursor_byte: s.cursor, screen_start_byte: s.screen, alternate_screen: s.alternate,
             }],
-        }))
+        })))
     }
 }
 /// A host keyboard: each key, and what the terminal does while the key is
@@ -678,4 +678,14 @@ fn metadata_event_callback_errors_do_not_drop_other_effects() {
     vm.poll_terminal_output().unwrap();
     vm.eval_source("(romacs-term--on-events)").unwrap();
     assert_eq!(printed(&mut vm, "(list romacs-term-title bell-seen (current-kill 0 t))"), "(\"broken\" t \"copied\")");
+}
+
+#[test]
+fn the_session_loads_the_shell_integration_layer() {
+    let (mut vm, _state) = setup();
+    open(&mut vm);
+    assert_eq!(
+        printed(&mut vm, "(list (featurep 'romacs-term-events) romacs-term--mode-line-cue-function (lookup-key romacs-term-mode-map [3 16]) (lookup-key romacs-term-mode-map [3 15]))"),
+        "(t romacs-term--status-cue romacs-term-previous-prompt romacs-term-copy-last-output)"
+    );
 }
