@@ -21,18 +21,42 @@ use super::tailscale::{
     resolve_tailscale_ip, save_cached_endpoint,
 };
 
-const SSH_BOOTSTRAP: &str = concat!(
-    "BIN=\"\"; ",
-    "if command -v romacs-remote >/dev/null 2>&1; then BIN=\"$(command -v romacs-remote)\"; ",
-    "elif [ -x \"$HOME/.cache/romacs/bin/romacs-remote\" ]; then BIN=\"$HOME/.cache/romacs/bin/romacs-remote\"; fi; ",
-    "if [ -n \"$BIN\" ]; then exec \"$BIN\" stdio; fi; ",
-    "if command -v python3 >/dev/null 2>&1; then ",
-    "printf 'RMPY3\\n'; ",
-    "exec python3 -u -c 'import sys; n=int(sys.stdin.buffer.readline()); ",
-    "exec(compile(sys.stdin.buffer.read(n),\"<romacs-remote>\",\"exec\"))'; ",
-    "fi; ",
-    "echo 'romacs-remote: neither romacs-remote nor python3 found on remote host' >&2; exit 127"
-);
+/// Which remote server a connection reaches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Serve {
+    /// A one-shot `romacs-remote stdio` session, gone with the connection.
+    Stdio,
+    /// The user's long-lived daemon (`romacs-remote attach`), which owns
+    /// persistent PTYs; `/mock:` reaches the local machine's daemon.
+    Daemon,
+}
+
+impl Serve {
+    fn subcommand(self) -> &'static str {
+        match self {
+            Serve::Stdio => "stdio",
+            Serve::Daemon => "attach",
+        }
+    }
+}
+
+/// The remote shell script that execs the native agent for `serve`, or the
+/// Python 3 fallback when the host has no `romacs-remote`.
+fn bootstrap_script(serve: Serve) -> String {
+    format!(
+        "BIN=\"\"; \
+         if command -v romacs-remote >/dev/null 2>&1; then BIN=\"$(command -v romacs-remote)\"; \
+         elif [ -x \"$HOME/.cache/romacs/bin/romacs-remote\" ]; then BIN=\"$HOME/.cache/romacs/bin/romacs-remote\"; fi; \
+         if [ -n \"$BIN\" ]; then exec \"$BIN\" {}; fi; \
+         if command -v python3 >/dev/null 2>&1; then \
+         printf 'RMPY3\\n'; \
+         exec python3 -u -c 'import sys; n=int(sys.stdin.buffer.readline()); \
+         exec(compile(sys.stdin.buffer.read(n),\"<romacs-remote>\",\"exec\"))'; \
+         fi; \
+         echo 'romacs-remote: neither romacs-remote nor python3 found on remote host' >&2; exit 127",
+        serve.subcommand()
+    )
+}
 
 struct ChildGuard(Option<Child>);
 
@@ -70,17 +94,42 @@ pub fn connect_remote(
     cache_ttl: Duration,
     event_sink: EventSink,
 ) -> Result<Arc<RemoteConn>, RpcError> {
+    connect_serving(remote, Serve::Stdio, cache_ttl, event_sink)
+}
+
+/// Open a connection for `remote` that the server named by `serve` answers.
+pub fn connect_serving(
+    remote: &RemotePath,
+    serve: Serve,
+    cache_ttl: Duration,
+    event_sink: EventSink,
+) -> Result<Arc<RemoteConn>, RpcError> {
     let target = remote
         .target()
         .ok_or_else(|| RpcError::new(ErrorCode::InvalidInput, "empty remote hops"))?;
     let key = remote.connection_key();
+    let script = bootstrap_script(serve);
     match target.method {
+        Method::Mock if serve == Serve::Daemon => connect_local_daemon(key, cache_ttl, event_sink),
         Method::Mock => connect_mock(key, cache_ttl, event_sink),
-        Method::Docker => connect_container(key, "docker", &target.host, cache_ttl, event_sink),
-        Method::Podman => connect_container(key, "podman", &target.host, cache_ttl, event_sink),
-        Method::Tailscale => connect_tailscale(key, remote, cache_ttl, event_sink),
-        Method::Ssh | Method::Custom(_) => connect_ssh(key, remote, cache_ttl, event_sink),
+        Method::Docker => connect_container(key, "docker", &target.host, &script, cache_ttl, event_sink),
+        Method::Podman => connect_container(key, "podman", &target.host, &script, cache_ttl, event_sink),
+        Method::Tailscale => connect_tailscale(key, remote, &script, cache_ttl, event_sink),
+        Method::Ssh | Method::Custom(_) => connect_ssh(key, remote, &script, cache_ttl, event_sink),
     }
+}
+
+/// This machine's own daemon over its Unix socket, started if absent.
+fn connect_local_daemon(
+    key: String,
+    cache_ttl: Duration,
+    event_sink: EventSink,
+) -> Result<Arc<RemoteConn>, RpcError> {
+    let socket = crate::server::daemon::default_socket_path();
+    let stream = crate::server::daemon::connect_or_start(&socket)
+        .map_err(|e| RpcError::new(ErrorCode::Io, e))?;
+    let writer = stream.try_clone().map_err(|e| RpcError::from_io(&e))?;
+    RemoteConn::from_streams(key, "local-daemon".to_owned(), stream, writer, cache_ttl, event_sink, None)
 }
 
 /// In-process loopback transport over real OS pipes for offline unit/ERT tests.
@@ -111,11 +160,12 @@ fn connect_container(
     key: String,
     runtime: &str,
     container: &str,
+    script: &str,
     cache_ttl: Duration,
     event_sink: EventSink,
 ) -> Result<Arc<RemoteConn>, RpcError> {
     let mut cmd = Command::new(runtime);
-    cmd.args(["exec", "-i", container, "sh", "-c", SSH_BOOTSTRAP])
+    cmd.args(["exec", "-i", container, "sh", "-c", script])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -125,6 +175,7 @@ fn connect_container(
 fn connect_ssh(
     key: String,
     remote: &RemotePath,
+    script: &str,
     cache_ttl: Duration,
     event_sink: EventSink,
 ) -> Result<Arc<RemoteConn>, RpcError> {
@@ -141,13 +192,14 @@ fn connect_ssh(
         }
         mark_endpoint_unreachable(&ep_key);
     }
-    let cmd = build_ssh_command(&remote.hops, SSH_BOOTSTRAP);
+    let cmd = build_ssh_command(&remote.hops, script);
     connect_stdio_child(key, "ssh".to_owned(), cmd, cache_ttl, event_sink)
 }
 
 fn connect_tailscale(
     key: String,
     remote: &RemotePath,
+    script: &str,
     cache_ttl: Duration,
     event_sink: EventSink,
 ) -> Result<Arc<RemoteConn>, RpcError> {
@@ -184,7 +236,7 @@ fn connect_tailscale(
     {
         last.host = ip;
     }
-    let cmd = build_ssh_command(&hops, SSH_BOOTSTRAP);
+    let cmd = build_ssh_command(&hops, script);
     connect_stdio_child(key, "tailscale-ssh".to_owned(), cmd, cache_ttl, event_sink)
 }
 

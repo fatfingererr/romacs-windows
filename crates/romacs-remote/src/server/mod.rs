@@ -3,6 +3,7 @@
 pub mod daemon;
 pub mod fs;
 pub mod proc;
+pub mod pty;
 pub mod watch;
 
 use std::collections::HashMap;
@@ -18,17 +19,21 @@ use romacs_remote_proto::frame::{
     write_handshake,
 };
 use romacs_remote_proto::msg::{
-    CAP_COMPACT_FS, CAP_DAEMON_PERSIST, CAP_GREP, CAP_INOTIFY, CAP_PTY, CAP_TAILSCALE_DIRECT,
-    Frame, HelloOk, Request, Response, RpcError,
+    CAP_COMPACT_FS, CAP_DAEMON_PERSIST, CAP_GREP, CAP_INOTIFY, CAP_PERSISTENT_PTY, CAP_PTY,
+    CAP_TAILSCALE_DIRECT, ErrorCode, Frame, HelloOk, Request, Response, RpcError,
 };
 
 use self::fs::IdNames;
 use self::proc::ProcManager;
+use self::pty::{OpenSpec, PtyRegistry, is_persistent_id};
 use self::watch::Watcher;
 
 struct SessionCtx {
     ids: IdNames,
     procs: ProcManager,
+    /// The daemon's persistent PTYs; `None` for a one-shot `stdio` session.
+    ptys: Option<Arc<PtyRegistry>>,
+    session: u64,
     watcher: Option<Watcher>,
     tx: Sender<Frame>,
     in_flight: Mutex<HashMap<u64, Arc<AtomicBool>>>,
@@ -37,6 +42,21 @@ struct SessionCtx {
 
 /// Serve one remote client over `reader` and `writer` until EOF or error.
 pub fn serve_stream<R, W>(reader: R, writer: W, daemon_epoch: u64) -> Result<(), String>
+where
+    R: Read + Send + 'static,
+    W: Write + Send + 'static,
+{
+    serve_session(reader, writer, daemon_epoch, None)
+}
+
+/// [`serve_stream`] for a long-lived server: with `ptys`, the session may
+/// open and attach persistent PTYs, which its EOF only detaches.
+pub fn serve_session<R, W>(
+    reader: R,
+    writer: W,
+    daemon_epoch: u64,
+    ptys: Option<Arc<PtyRegistry>>,
+) -> Result<(), String>
 where
     R: Read + Send + 'static,
     W: Write + Send + 'static,
@@ -51,6 +71,8 @@ where
     let ctx = Arc::new(SessionCtx {
         ids: IdNames::load(),
         procs: ProcManager::new(tx.clone()),
+        session: ptys.as_ref().map_or(0, |p| p.new_session()),
+        ptys,
         watcher,
         tx: tx.clone(),
         in_flight: Mutex::new(HashMap::new()),
@@ -71,6 +93,9 @@ where
     }
 
     ctx.procs.kill_all();
+    if let Some(ptys) = &ctx.ptys {
+        ptys.detach_session(ctx.session);
+    }
     drop(tx);
     drop(ctx);
     let _ = writer_thread.join();
@@ -115,7 +140,15 @@ fn cancel_request(ctx: &SessionCtx, id: u64) {
 }
 
 fn is_blocking_request(op: &Request) -> bool {
-    matches!(op, Request::Exec { .. } | Request::Grep { .. } | Request::ProjectFiles { .. } | Request::ReadFile { .. } | Request::WriteFile { .. })
+    matches!(
+        op,
+        Request::Exec { .. }
+            | Request::Grep { .. }
+            | Request::ProjectFiles { .. }
+            | Request::ReadFile { .. }
+            | Request::WriteFile { .. }
+            | Request::PtyClose { .. }
+    )
 }
 
 fn dispatch_request(ctx: Arc<SessionCtx>, id: u64, op: Request) {
@@ -149,9 +182,21 @@ fn handle_request(ctx: &SessionCtx, op: Request, cancelled: &AtomicBool) -> Resp
         Request::ProcSpawn { program, args, cwd, env, pty, separate_stderr } => {
             ctx.procs.spawn_async(&program, &args, &cwd, &env, pty, separate_stderr)
         }
+        Request::ProcInput { proc_id, .. }
+        | Request::ProcResize { proc_id, .. }
+        | Request::ProcSignal { proc_id, .. }
+            if is_persistent_id(proc_id) =>
+        {
+            handle_pty_request(ctx, op)
+        }
         Request::ProcInput { proc_id, data, eof } => ctx.procs.send_input(proc_id, &data, eof),
         Request::ProcResize { proc_id, cols, rows } => ctx.procs.resize(proc_id, cols, rows),
         Request::ProcSignal { proc_id, signal } => ctx.procs.signal(proc_id, signal),
+        Request::PtyOpen { .. }
+        | Request::PtyList
+        | Request::PtyAttach { .. }
+        | Request::PtyDetach { .. }
+        | Request::PtyClose { .. } => handle_pty_request(ctx, op),
         Request::WatchAdd { path, watch_attributes } => handle_watch_add(ctx, &path, watch_attributes),
         Request::WatchRemove { watch_id } => handle_watch_remove(ctx, watch_id),
         Request::SystemProcesses => Ok(Response::SysProcs(fs::system_processes(&ctx.ids))),
@@ -160,6 +205,25 @@ fn handle_request(ctx: &SessionCtx, op: Request, cancelled: &AtomicBool) -> Resp
     match result {
         Ok(resp) => resp,
         Err(err) => Response::Error(err),
+    }
+}
+
+fn handle_pty_request(ctx: &SessionCtx, op: Request) -> Result<Response, RpcError> {
+    let Some(ptys) = &ctx.ptys else {
+        return Err(RpcError::new(ErrorCode::Unsupported, "persistent PTYs need the romacs-remote daemon"));
+    };
+    match op {
+        Request::PtyOpen { name, program, args, cwd, env, cols, rows } => {
+            ptys.open(OpenSpec { name, program, args, cwd, env, cols, rows })
+        }
+        Request::PtyList => Ok(ptys.list()),
+        Request::PtyAttach { proc_id, cols, rows } => ptys.attach(proc_id, ctx.session, &ctx.tx, cols, rows),
+        Request::PtyDetach { proc_id } => ptys.detach(proc_id, ctx.session),
+        Request::PtyClose { proc_id } => ptys.close(proc_id),
+        Request::ProcInput { proc_id, data, eof } => ptys.input(proc_id, ctx.session, &data, eof),
+        Request::ProcResize { proc_id, cols, rows } => ptys.resize(proc_id, ctx.session, cols, rows),
+        Request::ProcSignal { proc_id, signal } => ptys.signal(proc_id, ctx.session, signal),
+        _ => Err(RpcError::new(ErrorCode::Unsupported, "not a persistent PTY request")),
     }
 }
 
@@ -225,7 +289,7 @@ fn handle_fs_mutation(op: Request) -> Result<Response, RpcError> {
         Request::SetTimes { path, atime_sec, atime_nsec, mtime_sec, mtime_nsec } => {
             fs::set_times(Path::new(&path), atime_sec, atime_nsec, mtime_sec, mtime_nsec)
         }
-        _ => Err(RpcError::new(romacs_remote_proto::msg::ErrorCode::Unsupported, "unhandled request")),
+        _ => Err(RpcError::new(ErrorCode::Unsupported, "unhandled request")),
     }
 }
 
@@ -244,7 +308,7 @@ fn handle_read_dir(ctx: &SessionCtx, path: &str, with_attrs: bool, watch: bool) 
 
 fn handle_watch_add(ctx: &SessionCtx, path: &str, watch_attributes: bool) -> Result<Response, RpcError> {
     let Some(ref watcher) = ctx.watcher else {
-        return Err(RpcError::new(romacs_remote_proto::msg::ErrorCode::Unsupported, "inotify unavailable"));
+        return Err(RpcError::new(ErrorCode::Unsupported, "inotify unavailable"));
     };
     watcher.add_watch(Path::new(path), watch_attributes).map(Response::WatchId)
 }
@@ -270,6 +334,9 @@ fn hello_response(ctx: &SessionCtx) -> Response {
     let mut caps = CAP_PTY | CAP_COMPACT_FS | CAP_GREP | CAP_DAEMON_PERSIST | CAP_TAILSCALE_DIRECT;
     if ctx.watcher.is_some() {
         caps |= CAP_INOTIFY;
+    }
+    if ctx.ptys.is_some() {
+        caps |= CAP_PERSISTENT_PTY;
     }
     Response::Hello(HelloOk {
         server_version: PROTOCOL_VERSION,

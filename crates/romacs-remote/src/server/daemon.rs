@@ -1,16 +1,22 @@
 //! Persistent Unix socket daemon, SSH `attach` bridge, and direct Tailscale
 //! WireGuard-encrypted TCP server with ephemeral token authentication.
+//!
+//! The Unix daemon is the one process per user that owns persistent PTYs;
+//! `attach` and the Tailscale listener both reach it by byte-bridging.
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::process::CommandExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::serve_stream;
+use super::pty::PtyRegistry;
+use super::serve_session;
 
 const TOKEN_LEN: usize = 32;
 static EPOCH_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -24,15 +30,38 @@ pub fn default_socket_path() -> PathBuf {
     }
 }
 
+/// Create `path`'s directory (0700) if absent, and make sure it is a real
+/// directory of this user: never a symlink or another user's directory
+/// planted in `/tmp`.
 fn ensure_private_parent(path: &Path) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(parent)
-            .map_err(|e| format!("create {}: {e}", parent.display()))?;
+    let Some(parent) = path.parent() else { return Ok(()) };
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(parent)
+        .map_err(|e| format!("create {}: {e}", parent.display()))?;
+    verify_private_dir(parent)
+}
+
+/// Refuse `dir` unless it is a directory (not a symlink) this user owns.
+pub fn verify_private_dir(dir: &Path) -> Result<(), String> {
+    let st = rustix::fs::lstat(dir).map_err(|e| format!("stat {}: {e}", dir.display()))?;
+    let is_dir = rustix::fs::FileType::from_raw_mode(st.st_mode) == rustix::fs::FileType::Directory;
+    if is_dir && st.st_uid == rustix::process::getuid().as_raw() {
+        Ok(())
+    } else {
+        Err(format!("{} is not a private directory of this user", dir.display()))
     }
-    Ok(())
+}
+
+/// Refuse a Unix socket whose peer runs as another user.
+pub fn verify_peer(stream: &UnixStream) -> Result<(), String> {
+    let cred = rustix::net::sockopt::socket_peercred(stream).map_err(|e| format!("peer credentials: {e}"))?;
+    if cred.uid == rustix::process::getuid() {
+        Ok(())
+    } else {
+        Err(format!("daemon socket peer runs as uid {}", cred.uid.as_raw()))
+    }
 }
 
 /// Run the persistent Unix socket daemon.
@@ -49,25 +78,38 @@ pub fn run_daemon(socket_path: &Path) -> Result<(), String> {
     let epoch = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(1, |d| d.as_secs());
+    let ptys = Arc::new(PtyRegistry::default());
     for stream in listener.incoming().flatten() {
+        if verify_peer(&stream).is_err() {
+            continue;
+        }
         let client_epoch = epoch ^ EPOCH_COUNTER.fetch_add(1, Ordering::Relaxed);
         let Ok(writer) = stream.try_clone() else { continue };
+        let ptys = Arc::clone(&ptys);
         let _ = thread::Builder::new().name("romacs-remote-conn".into()).spawn(move || {
-            let _ = serve_stream(stream, writer, client_epoch);
+            let _ = serve_session(stream, writer, client_epoch, Some(ptys));
         });
     }
     Ok(())
 }
 
-/// Attach stdin/stdout to the persistent Unix daemon, starting it if absent.
-pub fn attach_or_start(socket_path: &Path) -> Result<(), String> {
+/// Connect to the persistent Unix daemon, starting it if absent. Its
+/// directory must be this user's own and its peer must run as this user.
+pub fn connect_or_start(socket_path: &Path) -> Result<UnixStream, String> {
+    ensure_private_parent(socket_path)?;
     let stream = if let Ok(s) = UnixStream::connect(socket_path) {
         s
     } else {
         spawn_background_daemon(socket_path)?;
         wait_for_socket(socket_path, Duration::from_secs(3))?
     };
-    bridge_stdio_to_stream(stream)
+    verify_peer(&stream)?;
+    Ok(stream)
+}
+
+/// Attach stdin/stdout to the persistent Unix daemon, starting it if absent.
+pub fn attach_or_start(socket_path: &Path) -> Result<(), String> {
+    bridge_stdio_to_stream(connect_or_start(socket_path)?)
 }
 
 fn self_executable() -> Result<PathBuf, String> {
@@ -81,7 +123,10 @@ fn self_executable() -> Result<PathBuf, String> {
 
 fn spawn_background_daemon(socket_path: &Path) -> Result<(), String> {
     let exe = self_executable()?;
+    // Its own process group: a hangup of the starting terminal or SSH
+    // session does not take the daemon and its persistent PTYs with it.
     let child = Command::new(exe)
+        .process_group(0)
         .arg("daemon")
         .arg("--socket")
         .arg(socket_path)
@@ -196,14 +241,10 @@ pub fn run_tailscale_direct(bind_ip: Option<&str>, port: u16) -> Result<(), Stri
     println!("{banner}");
     let _ = io::stdout().flush();
 
-    let epoch = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(1, |d| d.as_secs());
     for stream in listener.incoming().flatten() {
         let expected = token;
-        let client_epoch = epoch ^ EPOCH_COUNTER.fetch_add(1, Ordering::Relaxed);
         let _ = thread::Builder::new().name("romacs-ts-conn".into()).spawn(move || {
-            let _ = handle_tailscale_client(stream, expected, client_epoch);
+            let _ = handle_tailscale_client(stream, expected);
         });
     }
     Ok(())
@@ -223,7 +264,7 @@ fn write_private_file(path: &Path, content: &str) -> io::Result<()> {
     std::fs::rename(tmp, path)
 }
 
-fn handle_tailscale_client(mut stream: TcpStream, expected: [u8; TOKEN_LEN], epoch: u64) -> Result<(), String> {
+fn handle_tailscale_client(mut stream: TcpStream, expected: [u8; TOKEN_LEN]) -> Result<(), String> {
     let _ = stream.set_nodelay(true);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let mut supplied = [0u8; TOKEN_LEN];
@@ -232,8 +273,24 @@ fn handle_tailscale_client(mut stream: TcpStream, expected: [u8; TOKEN_LEN], epo
         return Err("invalid Tailscale direct session token".into());
     }
     let _ = stream.set_read_timeout(None);
-    let writer = stream.try_clone().map_err(|e| e.to_string())?;
-    serve_stream(stream, writer, epoch)
+    let daemon = connect_or_start(&default_socket_path())?;
+    bridge_tcp_to_daemon(stream, daemon)
+}
+
+/// Copy bytes both ways between a Tailscale client and the Unix daemon, so
+/// both transports see the same persistent PTYs.
+fn bridge_tcp_to_daemon(tcp: TcpStream, daemon: UnixStream) -> Result<(), String> {
+    let mut tcp_r = tcp.try_clone().map_err(|e| e.to_string())?;
+    let mut daemon_w = daemon.try_clone().map_err(|e| e.to_string())?;
+    let upstream = thread::spawn(move || {
+        let _ = io::copy(&mut tcp_r, &mut daemon_w);
+        let _ = daemon_w.shutdown(std::net::Shutdown::Write);
+    });
+    let (mut daemon_r, mut tcp_w) = (daemon, tcp);
+    let _ = io::copy(&mut daemon_r, &mut tcp_w);
+    let _ = tcp_w.shutdown(std::net::Shutdown::Both);
+    let _ = upstream.join();
+    Ok(())
 }
 
 fn detect_tailscale_ip() -> Result<IpAddr, String> {

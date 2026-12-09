@@ -3,6 +3,7 @@
 pub mod cache;
 pub mod conn;
 pub mod ops;
+pub mod pty_bridge;
 pub mod tailscale;
 pub mod transport;
 
@@ -580,6 +581,6 @@ fn handle_remote_event(conn_key: &str, ev: Event, procs: &ProcTable, watches: &W
                     renamed_to,
                 });
         }
-        Event::CacheInvalidate { .. } => {}
+        Event::CacheInvalidate { .. } | Event::PtyDetached { .. } => {}
     }
 }
