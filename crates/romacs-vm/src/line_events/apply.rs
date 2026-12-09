@@ -31,8 +31,8 @@ fn spans_cover(spans: &[usize], from: usize, begv: usize, zv: usize) -> Option<(
     Some(placed.fold(first, |(a, b), (start, end)| (a.min(start), b.max(end))))
 }
 
-/// The bytes a run deletes before it ends, so that a quit is polled for
-/// after no more work than a megabyte's undo strings and derived edits.
+/// The bytes a run covers before it ends, so that a quit is polled for
+/// after no more work than a megabyte's text, undo strings and derived edits.
 const RUN_BYTES: usize = 1 << 20;
 
 /// Where position AT is once START..END is deleted.
@@ -114,19 +114,25 @@ impl crate::Vm {
     }
 
     /// Delete the longest run of SPANS from index AT, at most LIMIT and
-    /// about `RUN_BYTES`, none starting before the one before and none with
-    /// a marker in or at the edge of it, in one store pass, recording each
-    /// deletion's undo first: the spans deleted, none when AT's has a marker.
+    /// covering at most `RUN_BYTES`, none starting before the one before and
+    /// none with a marker in, at the edge of, or between them, in one store
+    /// pass, recording each deletion's undo first: the spans deleted, none
+    /// when AT's has a marker.
     fn line_spans_run(&mut self, index: usize, spans: &[usize], at: usize, limit: usize) -> Faulty<usize> {
         let recording = self.undo_list_of(index) != Value::TRUE;
         let (mut run, mut gone) = (Vec::new(), (0, 0));
+        let mut cover: Option<(usize, usize)> = None;
         for span in spans.chunks_exact(3).skip(at).take(limit) {
             let [start, end, point] = [span[0], span[1], span[2]].map(|n| i64::try_from(n).unwrap_or(i64::MAX));
             if gone.0 >= RUN_BYTES || run.last().is_some_and(|last: &Span| span[0] - 1 < last.chars.start) {
                 break;
             }
             let (a, z) = (self.line_byte(index, start + gone.1)?, self.line_byte(index, end + gone.1)?);
-            if matches!(&self.objects[index], Object::Buffer(b) if b.text.store().markers().any_between(a, z)) {
+            if cover.is_some_and(|(first_a, _)| z.saturating_sub(first_a) > RUN_BYTES) {
+                break;
+            }
+            let marker_from = cover.map_or(a, |(_, prev_z)| prev_z);
+            if matches!(&self.objects[index], Object::Buffer(b) if b.text.store().markers().any_between(marker_from, z)) {
                 break;
             }
             if recording {
@@ -135,6 +141,7 @@ impl crate::Vm {
                 self.record_unmarked_delete(index, start, text, point == end).map_err(Fault::Error)?;
             }
             run.push(Span { bytes: a - gone.0..z - gone.0, chars: span[0] - 1..span[1] - 1 });
+            cover = Some((cover.map_or(a, |(first_a, _)| first_a), z));
             gone = (gone.0 + (z - a), gone.1 + (end - start));
         }
         if run.is_empty() {
@@ -161,7 +168,8 @@ impl crate::Vm {
 
 #[cfg(test)]
 mod tests {
-    use super::spans_cover;
+    use super::{spans_cover, RUN_BYTES};
+    use crate::Vm;
 
     #[test]
     fn a_cover_spans_the_text_before_its_first_deletion() {
@@ -176,5 +184,25 @@ mod tests {
         assert_eq!(spans_cover(&[3, 3, 3], 0, 1, 20), None);
         assert_eq!(spans_cover(&[3, 5, 0], 0, 1, 20), None);
         assert_eq!(spans_cover(&[], 0, 1, 20), None);
+    }
+
+    #[test]
+    fn a_run_breaks_before_wide_or_marked_gaps() {
+        let run_spans = |gap_len: usize, mark_gap: bool| -> (usize, usize) {
+            let mut vm = Vm::new();
+            let text = format!("x\n\n{}\n\n", "a".repeat(gap_len));
+            let mark = if mark_gap { format!("(defvar test-gap-m (copy-marker {}))", 4 + gap_len / 2) } else { String::new() };
+            vm.eval_source(&format!("(progn (insert {text:?}) {mark})")).unwrap();
+            let index = vm.buffer_index().unwrap();
+            // First blank line is 3..4; after deleting it, the second blank line is at (4 + gap_len)..(5 + gap_len).
+            let second = 4 + gap_len;
+            let spans = [3, 4, 4, second, second + 1, second + 1];
+            let first = vm.line_spans_run(index, &spans, 0, 10).ok().expect("first run");
+            let rest = if first < 2 { vm.line_spans_run(index, &spans, first, 10).ok().expect("second run") } else { 0 };
+            (first, rest)
+        };
+        assert_eq!(run_spans(100, false), (2, 0), "small unmarked gap batches both spans");
+        assert_eq!(run_spans(100, true), (1, 1), "marked gap breaks before rewriting gap anchors");
+        assert_eq!(run_spans(RUN_BYTES + 64, false), (1, 1), "wide gap exceeding RUN_BYTES breaks the run");
     }
 }

@@ -6,7 +6,9 @@
 //! has it, the command's count, the match data in force at the first
 //! deletion and at the end, and whether the last search came after the
 //! last deletion.
-use romacs_vm::Vm;
+use romacs_vm::{QuitSignal, Vm};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// FORM's printed value in a fresh VM whose buffer holds TEXT, with
 /// `case-fold-search' as GNU's default.
@@ -251,6 +253,43 @@ fn a_quit_is_heard_after_one_deletion() {
         let form = format!("(let ((spans {spans}) (m {markers})) (condition-case nil (progn (setq quit-flag t) \
                             (romacs--line-events-delete spans 1)) (quit (list 'quit (buffer-size)))))");
         assert_eq!(run(&text, &form), format!("(quit {})", text.len() - 1), "{markers}");
+    }
+}
+
+#[test]
+fn a_quit_stops_between_runs_after_batching_starts() {
+    let text = "x\n\n".repeat(400_000);
+    let total = text.len();
+    for with_gap_markers in [false, true] {
+        let mut vm = Vm::new();
+        let signal = Arc::new(QuitSignal::new());
+        vm.share_quit_signal(signal.clone());
+        vm.enter_busy();
+        vm.eval_source(&format!("(progn (setq case-fold-search t) (insert {text:?}) (buffer-enable-undo) \
+                                 (setq buffer-undo-list nil) \
+                                 (defvar test-spans (aref (romacs--line-events \"^[ \\t]*$\" 'flush (point-min) nil (point-max)) 0)))"))
+            .unwrap();
+        if with_gap_markers {
+            vm.eval_source("(defvar test-gap-markers (let (l (p 1)) (while (< p (point-max)) (push (copy-marker p) l) (setq p (+ p 3000))) l))")
+                .unwrap();
+        }
+        let worker = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(15));
+            assert!(signal.interrupt(), "busy evaluator must accept interrupt");
+            Instant::now()
+        });
+        let out = vm.eval_source("(condition-case nil (progn (romacs--line-events-delete test-spans 1) 'done) \
+                                  (quit (list 'quit (buffer-size))))")
+            .and_then(romacs_vm::Local::display)
+            .unwrap();
+        let ended = Instant::now();
+        let sent_at = worker.join().unwrap();
+        let latency = ended.saturating_duration_since(sent_at);
+        assert!(out.starts_with("(quit "), "expected quit mid-batch (gap_markers={with_gap_markers}), got {out}");
+        let remaining: usize = out.trim_start_matches("(quit ").trim_end_matches(')').parse().unwrap();
+        let deleted = total - remaining;
+        assert!(deleted > 1 && deleted < 400_000, "expected quit after a batch run started, deleted {deleted} (gap_markers={with_gap_markers})");
+        assert!(latency < Duration::from_millis(250), "quit took {latency:?} (gap_markers={with_gap_markers})");
     }
 }
 
