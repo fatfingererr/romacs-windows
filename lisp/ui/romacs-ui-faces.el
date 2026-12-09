@@ -126,6 +126,34 @@ on the background.")
 (defface romacs-ui-flash '((t :inherit romacs-layer-glow))
   "The colour a flash washes text in.")
 
+(defface romacs-ui-row-active '((t))
+  "A list's row at point in the focused window: the current line's band,
+lifted to a visible minimum on low-contrast dark themes.  Unset until the
+theme derives it, so `romacs-list-row' falls back on `hl-line'.")
+
+(defface romacs-ui-row-inactive '((t))
+  "A row at point in an unfocused window: the focused row's band, calmed
+to half its lift off the background.  Unset until the theme derives it,
+so a face inheriting it first falls back on the next face it inherits.")
+
+(defface romacs-ui-row-marked '((t))
+  "A marked row: a calm, low-chroma band in a hue apart from the current
+line's, never louder than the focused row.  Unset until the theme derives
+it, so a face inheriting it first falls back on the next face it inherits.")
+
+(defface romacs-ui-row-marked-active '((t))
+  "A marked row that is also the focused window's row at point: combines
+the marked hue with a clear lift above both the cursor row and an
+unfocused marked row.")
+
+(defface romacs-ui-row-marked-indicator '((t :inherit romacs-ui-info))
+  "The gutter glyph of a marked row, harmonized with `romacs-ui-row-marked'.")
+
+(defface romacs-ui-row-muted '((t :inherit romacs-ui-muted))
+  "Secondary metadata and dimmed text inside list tables: mixed toward the
+pane background so it steps clearly back from primary text on low-contrast
+dark and light themes too, without the glass-surface floor of `romacs-ui-muted'.")
+
 ;;;; Colours
 
 (defun romacs-ui-hue-colour (degrees &optional bg fg contrast)
@@ -375,20 +403,121 @@ teal) reads at 4.5:1, lighter, so lightness keeps it from its neighbours."
       (romacs-ui-beacon :foreground ,(romacs-ui-faces--on (plist-get colours :success) on 3.0))
       (romacs-ui-flash :foreground ,(plist-get colours :accent)))))
 
+(defconst romacs-ui-faces--active-lift '(1.38 . 1.22)
+  "The least contrast, (DARK . LIGHT), a focused list row's band stands
+off the background with, so the cursor row clearly leads marked rows and
+its halved inactive band stays visible on muted dark themes too.")
+
+(defun romacs-ui-faces--row-active (bg hl-line fg)
+  "The band of a focused list's row at point: HL-LINE lifted toward FG
+until it stands at least `romacs-ui-faces--active-lift' off BG."
+  (let* ((light (romacs-ui-faces--light-p bg))
+         (target (if light (cdr romacs-ui-faces--active-lift) (car romacs-ui-faces--active-lift)))
+         (band hl-line))
+    (if (>= (romacs-color-contrast band bg) target)
+        band
+      (let ((low 0.0) (high 0.5))
+        (dotimes (_ 10)
+          (let ((mid (/ (+ low high) 2.0)))
+            (if (< (romacs-color-contrast (romacs-color-mix band fg mid) bg) target)
+                (setq low mid)
+              (setq high mid))))
+        (romacs-color-mix band fg high)))))
+
+(defun romacs-ui-faces--row-inactive (bg active)
+  "The band of a row at point in an unfocused window: mixed from BG toward
+ACTIVE to half of ACTIVE's contrast lift off BG, so it is clearly calmer
+than the active row yet still visible on every theme."
+  (let ((target (1+ (* 0.50 (1- (romacs-color-contrast active bg)))))
+        (low 0.0) (high 1.0))
+    (dotimes (_ 10)
+      (let ((mid (/ (+ low high) 2.0)))
+        (if (< (romacs-color-contrast (romacs-color-mix bg active mid) bg) target)
+            (setq low mid)
+          (setq high mid))))
+    (romacs-color-mix bg active high)))
+
+(defconst romacs-ui-faces--marked-lift '(1.14 . 1.07)
+  "The contrast, (DARK . LIGHT), a marked row's band stands off the
+background with: a quiet hue wash under half the active cursor's lift.")
+
+(defconst romacs-ui-faces--marked-active-lift '(1.54 . 1.32)
+  "The contrast, (DARK . LIGHT), of a marked row under the focused cursor:
+keeps the marked hue while adding a full cursor step above both an
+unfocused marked row and an unmarked cursor row.")
+
+(defconst romacs-ui-faces--marked-chroma '(0.026 . 0.020)
+  "The low Oklch chroma, (DARK . LIGHT), of marked-row bands.")
+
+(defun romacs-ui-faces--marked-band (bg tone fg &optional lifts)
+  "A marked row's band in TONE's hue: stepped from BG's Oklch lightness
+at calm chroma (`romacs-ui-faces--marked-chroma') until it stands LIFTS
+\=(default `romacs-ui-faces--marked-lift') off BG, as long as FG still
+reads on it at 4.5:1."
+  (let* ((light (romacs-ui-faces--light-p bg))
+         (lifts (or lifts romacs-ui-faces--marked-lift))
+         (target (if light (cdr lifts) (car lifts)))
+         (chroma (if light (cdr romacs-ui-faces--marked-chroma) (car romacs-ui-faces--marked-chroma)))
+         (step (if light -0.004 0.004))
+         (hue (romacs-ui-faces--hue tone))
+         (rad (* (or hue 0) (/ float-pi 180)))
+         (l (car (romacs-color-oklab bg)))
+         (band (romacs-color-from-oklab (romacs-color--oklch l (if hue chroma 0) rad)))
+         (next nil))
+    (while (and (< (romacs-color-contrast band bg) target)
+                (setq l (+ l step))
+                (<= 0.0 l 1.0)
+                (setq next (romacs-color-from-oklab (romacs-color--oklch l (if hue chroma 0) rad)))
+                (>= (romacs-color-contrast fg next) 4.5))
+      (setq band next))
+    band))
+
+(defun romacs-ui-faces--marked-hue (colours)
+  "The colour of COLOURS whose hue a marked row's band takes: info's, else
+success's where info's is within 40 degrees of a chromatic current-line
+band (a near-neutral grey `hl-line' never blocks the cool info hue)."
+  (let ((info (plist-get colours :info))
+        (hl-line (romacs-ui-faces--hue (plist-get colours :hl-line) 0.025)))
+    (if (romacs-ui-faces--apart-p (romacs-ui-faces--hue info 0) (list hl-line) 40)
+        info
+      (plist-get colours :success))))
+
+(defun romacs-ui-faces--tables (colours)
+  "The tables' faces' attributes from COLOURS: sort indicator, hover,
+focused and unfocused row bands (`romacs-ui-row-active', `-inactive'),
+and marked-row bands (`romacs-ui-row-marked', `-marked-active',
+`-marked-indicator') in one hue apart from the current line's."
+  (let* ((bg (plist-get colours :bg)) (fg (plist-get colours :fg)) (hl-line (plist-get colours :hl-line))
+         (active (and hl-line (romacs-ui-faces--row-active bg hl-line fg)))
+         (mark-hue (romacs-ui-faces--marked-hue colours))
+         (mark-band (romacs-ui-faces--marked-band bg mark-hue fg))
+         (mark-active (romacs-ui-faces--marked-band bg mark-hue fg romacs-ui-faces--marked-active-lift))
+         (grounds (delq nil (list bg active mark-band mark-active))))
+    `((tabulated-list-sort-indicator :foreground ,(romacs-ui-faces--on (plist-get colours :accent) (list bg) 4.5))
+      (tabulated-list-header-hover :background ,(romacs-ui-faces--surface bg fg))
+      (romacs-ui-row-marked :background ,mark-band :extend t)
+      (romacs-ui-row-marked-active :background ,mark-active :extend t)
+      (romacs-ui-row-marked-indicator :foreground ,(romacs-ui-faces--on mark-hue grounds 4.5))
+      (romacs-ui-row-muted :foreground ,(romacs-ui-faces--on (romacs-color-mix fg bg 0.33) (list bg) 3.5))
+      ,@(and active `((romacs-ui-row-active :background ,active :extend t)
+                      (romacs-ui-row-inactive :background ,(romacs-ui-faces--row-inactive bg active) :extend t))))))
+
 (defun romacs-ui-faces-derive (colours)
   "The kit's faces as ((FACE . ATTRIBUTES) ...) for COLOURS, a plist of
 #rrggbb colours: :bg and :fg (required, else nil), :glass (the floating
 layers' background), :accent, :info, :note, :success, :warning, :error,
-:muted.  The states are kept apart and the mark takes the accent
-\(`romacs-ui-faces--semantic').  Pure: every foreground is floored for
-contrast against the backgrounds it is drawn on."
+:muted, :hl-line (the current line's band).  The states are kept
+apart and the mark takes the accent (`romacs-ui-faces--semantic').
+Pure: every foreground is floored for contrast against the backgrounds
+it is drawn on."
   (when (and (plist-get colours :bg) (plist-get colours :fg))
     (let ((colours (romacs-ui-faces--semantic
                     (if (plist-get colours :accent) colours
                       (plist-put (copy-sequence colours) :accent (plist-get colours :fg))))))
       (append (romacs-ui-faces--rules colours) (romacs-ui-faces--pills colours)
               (romacs-ui-faces--chips colours) (romacs-ui-faces--hues colours)
-              (romacs-ui-faces--callouts colours) (romacs-ui-faces--structure colours)))))
+              (romacs-ui-faces--callouts colours) (romacs-ui-faces--structure colours)
+              (romacs-ui-faces--tables colours)))))
 
 ;;;; The theme's colours
 
@@ -413,7 +542,8 @@ nil for a face not defined."
           :accent (romacs-ui-faces--accent)
           :note (and bg fg (romacs-ui-hue-colour 295 bg fg))
           :success (romacs-ui-faces--hex 'success) :warning (romacs-ui-faces--hex 'warning)
-          :error (romacs-ui-faces--hex 'error) :muted (romacs-ui-faces--hex 'shadow))))
+          :error (romacs-ui-faces--hex 'error) :muted (romacs-ui-faces--hex 'shadow)
+          :hl-line (romacs-ui-faces--hex 'hl-line t))))
 
 (defun romacs-ui-faces--set (face attributes)
   "Make ATTRIBUTES, those with a value, FACE's default spec, when it changed."
@@ -430,6 +560,8 @@ a display without colours (batch) keeps their inherited specs."
     (romacs-ui-faces--set face attributes)))
 
 (add-hook 'romacs-chrome-faces-functions #'romacs-ui-faces-refresh)
+;; `hl-line' is defined as a list first highlights a row.
+(with-eval-after-load 'hl-line (romacs-ui-faces-refresh))
 (romacs-ui-faces-refresh)
 
 (provide 'romacs-ui-faces)

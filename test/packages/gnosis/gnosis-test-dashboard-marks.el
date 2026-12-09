@@ -20,7 +20,7 @@
     (cl-loop until (eobp)
              when (seq-some (lambda (overlay)
                               (and (overlay-get overlay 'gnosis-mark)
-                                   (eq (overlay-get overlay 'face) 'highlight)))
+                                   (eq (overlay-get overlay 'face) 'gnosis-dashboard-mark)))
                             (overlays-at (point)))
              collect (tabulated-list-get-id)
              do (forward-line 1))))
@@ -38,7 +38,7 @@
     (cl-loop for id from 1 to 4
              for question in '("Zulu" "Alpha" "Charlie" "Bravo")
              do (gnosis-test--add-basic-thema question "Answer" nil nil id))
-    (dolist (sort-command '(tabulated-list-sort gnosis-dashboard-table-sort))
+    (dolist (sort-command '(tabulated-list-sort gnosis-dashboard--sort))
       (dolist (selection '((1) (1 2) all))
         (gnosis-test-dashboard--with-view
           (gnosis-dashboard-output-themata '(1 2 3 4))
@@ -241,7 +241,7 @@
       (gnosis-dashboard-output-tags '("z" "a" "b"))
       (gnosis-dashboard--goto-id "z")
       (call-interactively (local-key-binding (kbd "m")))
-      (dolist (sort-command '(tabulated-list-sort gnosis-dashboard-table-sort))
+      (dolist (sort-command '(tabulated-list-sort gnosis-dashboard--sort))
         (let ((current-prefix-arg 0)) (call-interactively sort-command))
         (should (equal '("z") gnosis-dashboard--selected-ids))
         (should (equal '("z") (gnosis-test-dashboard--marked-ids))))

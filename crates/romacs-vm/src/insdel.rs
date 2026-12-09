@@ -716,11 +716,12 @@ impl Vm {
             && !self.variable_trapped(self.indirect_variable(deactivate)))
     }
 
-    /// `insert_change' of TEXT, in GNU's internal form, with LAYERS its
-    /// properties (`Properties::graft'), in a buffer that `takes_prepared',
-    /// after its hooks, BEFORE the markers there or after. Returns the
-    /// characters inserted.
-    pub(crate) fn insert_prepared(&mut self, text: &[u8], runs: Vec<(usize, Vec<(Key, Value)>)>, before: bool) -> Faulty<i64> {
+    /// `insert_change` of TEXT, in GNU's internal form, with RUNS its
+    /// properties (`Properties::graft`), made by the caller of values it
+    /// interned, UNINTERNED when a key of theirs is a collectible symbol, in
+    /// a buffer that `takes_prepared`, after its hooks, BEFORE the markers
+    /// there or after. Returns the characters inserted.
+    pub(crate) fn insert_prepared(&mut self, text: &[u8], runs: Vec<(usize, romacs_store::PropSet<crate::store_val::StoreVal>)>, uninterned: bool, before: bool) -> Faulty<i64> {
         let buffer = self.current_buffer_value()?;
         let index = buffer.index(0).map_err(Fault::Error)? - 1;
         let unmodified = !self.buffer_state(buffer).map_err(Fault::Error)?.modified();
@@ -729,18 +730,8 @@ impl Vm {
             let mut target = vm.text_at_mut(index)?;
             let at = target.read().point();
             target.replace_with_bias(at..at, text, before)?;
-            if runs.iter().any(|(_, p)| !p.is_empty()) {
-                let uninterned = runs.iter().any(|(_, p)| p.iter().any(|&(k, _)| vm.is_uninterned_key(k)));
-                let built: Vec<_> = runs.into_iter().map(|(len, pairs)| {
-                    let set = if pairs.is_empty() {
-                        romacs_store::PropSet::default()
-                    } else {
-                        let sp: Vec<_> = pairs.into_iter().map(|(k, v)| (crate::store_val::store_key(k), vm.store_pool.intern(v), romacs_store::Typed::None)).collect();
-                        romacs_store::PropSet::from_pairs(&sp)
-                    };
-                    (len, set)
-                }).collect();
-                let store_runs = romacs_store::Runs::from_runs(built);
+            if runs.iter().any(|(_, set)| !set.is_empty()) {
+                let store_runs = romacs_store::Runs::from_runs(runs);
                 if let Object::Buffer(t) = vm.objects.entry_mut(index) {
                     t.prop_splice(at.0..at.0 + text.len(), store_runs, uninterned);
                 }

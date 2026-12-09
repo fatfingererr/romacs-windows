@@ -179,7 +179,7 @@
     (move-to-column 3)
     (should (equal "Keimenon" (get-text-property (point) 'tabulated-list-column-name)))
     (execute-kbd-macro (kbd "M-<right>"))
-    (should (equal "Hypothesis" (gnosis-dashboard-table-column-at-point)))
+    (should (equal "Hypothesis" (get-text-property (point) 'tabulated-list-column-name)))
     (execute-kbd-macro (kbd "M-<left> S"))
     (gnosis-test-dashboard-native--drain)
     (gnosis-dashboard--goto-id 5)

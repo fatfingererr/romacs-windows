@@ -92,6 +92,12 @@ Queries the thema-links table where dest = NODE-ID."
   "Return list of node IDs that NODE-ID links to (forward links)."
   (gnosis-select 'dest 'node-links `(= source ,node-id) t))
 
+(defun gnosis-dashboard-nodes--count (count)
+  "COUNT as a cell: zero dimmed, as nothing to follow."
+  (if (zerop count)
+      (propertize "0" 'face 'gnosis-dashboard-dim)
+    (number-to-string count)))
+
 (defun gnosis-dashboard-nodes--data (&optional node-ids)
   "Get nodes data formatted for `tabulated-list-mode'.
 If NODE-IDS is provided, only get data for those nodes.
@@ -120,10 +126,10 @@ Returns list of (ID [TITLE LINK-COUNT BACKLINK-COUNT THEMATA-LINKS-COUNT])."
      (lambda (node)
        (let* ((id (nth 0 node))
 	      (title (nth 1 node))
-	      (link-count (number-to-string (or (gethash id fwd-hash) 0)))
-	      (backlink-count (number-to-string (nth 2 node)))
+	      (link-count (gnosis-dashboard-nodes--count (or (gethash id fwd-hash) 0)))
+	      (backlink-count (gnosis-dashboard-nodes--count (nth 2 node)))
 	      (themata-links-count
-	       (number-to-string (or (gethash id themata-hash) 0))))
+	       (gnosis-dashboard-nodes--count (or (gethash id themata-hash) 0))))
 	 (list id (vector title link-count backlink-count themata-links-count))))
      nodes-data)))
 
@@ -471,11 +477,11 @@ backlink count, and themata links count."
     (gnosis-dashboard-nodes-mode)
     (setq gnosis-dashboard--database database)
     (setf tabulated-list-format
-          `[("Title" ,(/ (window-width) 2) t)
+          `[("Title" ,(/ (window-width) 2) t :pad-right 2)
             ("Links" ,(/ (window-width) 8)
-             gnosis-dashboard-sort-count :right-align t)
+             gnosis-dashboard-sort-count :right-align t :pad-right 2)
             ("Backlinks" ,(/ (window-width) 8)
-             gnosis-dashboard-sort-count :right-align t)
+             gnosis-dashboard-sort-count :right-align t :pad-right 2)
             ("Themata" ,(/ (window-width) 8)
              gnosis-dashboard-sort-count :right-align t)]
           tabulated-list-entries nil
@@ -568,10 +574,10 @@ A note is weak when a linked thema's weakness reaches
     (setq gnosis-dashboard--database database
           gnosis-dashboard--current '(:type weak)
           tabulated-list-format
-          `[("Note" ,(max 16 (/ width 3)) t)
-            ("Weak" 6 gnosis-dashboard-sort-count :right-align t)
-            ("Scored" 7 gnosis-dashboard-sort-count :right-align t)
-            ("Weakness" 8 gnosis-dashboard-sort-count :right-align t)
+          `[("Note" ,(max 16 (/ width 3)) t :pad-right 2)
+            ("Weak" 6 gnosis-dashboard-sort-count :right-align t :pad-right 2)
+            ("Scored" 7 gnosis-dashboard-sort-count :right-align t :pad-right 2)
+            ("Weakness" 8 gnosis-dashboard-sort-count :right-align t :pad-right 2)
             ("Weakest thema" 0 nil)])
     (tabulated-list-init-header)
     (setq tabulated-list-entries entries

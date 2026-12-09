@@ -176,7 +176,8 @@
            (equal '("b")
                   (mapcar (lambda (overlay)
                             (tabulated-list-get-id (overlay-start overlay)))
-                          (seq-filter (lambda (overlay) (overlay-get overlay 'gnosis-mark))
+                          (seq-filter (lambda (overlay) (and (overlay-get overlay 'gnosis-mark)
+                                                             (overlay-get overlay 'face)))
                                       (overlays-in (point-min) (point-max)))))))))))
 
 (ert-deftest gnosis-test-popup-rebuild-dispatch ()

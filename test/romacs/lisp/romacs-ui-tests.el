@@ -169,6 +169,7 @@
     (funcall check 'romacs-ui-section-heading (list bg glass) 7.0)
     (funcall check 'romacs-ui-mark (list bg glass) 3.0)
     (funcall check 'romacs-ui-beacon (list bg glass) 3.0)
+    (funcall check 'tabulated-list-sort-indicator (list bg) 4.5)
     (dolist (tone romacs-ui-tones)
       (funcall check (romacs-ui-faces--tone-face 'pill tone) (list surface) 4.5)
       (funcall check (romacs-ui-faces--tone-face 'chip tone) (list bg glass) 4.5))
@@ -191,6 +192,79 @@
     (should (> (funcall lightness 'romacs-ui-hue-4)
                (+ 0.02 (max (funcall lightness 'romacs-ui-hue-3) (funcall lightness 'romacs-ui-hue-5)))))
     (should (<= 72 (romacs-ui-faces--hue (romacs-ui-tests--attr specs 'romacs-ui-warning :foreground)) 100))))
+
+(defconst romacs-ui-tests--row-themes
+  '((rum :bg "#000000" :fg "#d4c5a0" :accent "#d48a20" :success "#00b8ad" :warning "#e89e30"
+         :error "#c97054" :muted "#756b59" :hl-line "#2a1b06")
+    (everforest :bg "#2d353b" :fg "#d3c6aa" :accent "#7fbbb3" :success "#7fbbb3" :warning "#dbbc7f"
+                :error "#e67e80" :muted "#778087" :hl-line "#353e44")
+    (matte-black :bg "#121212" :fg "#bebebe" :accent "#e68e0d" :success "#e68e0d" :warning "#e0483f"
+                 :error "#d35f5f" :muted "#636363" :hl-line "#1e1e1e")
+    (latte :bg "#eff1f5" :fg "#4c4f69" :accent "#1e66f5" :success "#1b63f1" :warning "#9b610c"
+           :error "#d20f39" :muted "#878b9a" :hl-line "#dde0e7"))
+  "Palettes whose current line stands barely off the background, as the
+themes Rum, Everforest, Matte Black and Catppuccin Latte realise them.")
+
+(ert-deftest romacs-ui-faces-an-unfocused-row-is-calmer ()
+  ;; Between the background and the current line's band, quieter than it,
+  ;; yet standing off the background; with no band, not derived, so it
+  ;; inherits the focused row's.
+  (pcase-dolist (`(,name . ,colours) romacs-ui-tests--row-themes)
+    (ert-info ((format "%s" name))
+      (let* ((bg (plist-get colours :bg)) (hl-line (plist-get colours :hl-line))
+             (derived (romacs-ui-faces-derive colours))
+             (active (romacs-ui-tests--attr derived 'romacs-ui-row-active :background))
+             (row (romacs-ui-tests--attr derived 'romacs-ui-row-inactive :background))
+             (active-lift (romacs-color-contrast active bg))
+             (lift (romacs-color-contrast row bg)))
+        (should (>= (+ 0.005 active-lift) (if (romacs-ui-faces--light-p bg) 1.22 1.38)))
+        (should (< lift active-lift))
+        (should (>= (+ 0.005 lift) (if (romacs-ui-faces--light-p bg) 1.11 1.19)))
+        ;; Clearly quieter than active row itself.
+        (should (< (- lift 1.0) (* 0.60 (- active-lift 1.0))))
+        ;; Between bg and active in lightness too.
+        (should (< (min (car (romacs-color-oklab bg)) (car (romacs-color-oklab active)))
+                   (car (romacs-color-oklab row))
+                   (max (car (romacs-color-oklab bg)) (car (romacs-color-oklab active)))))
+        ;; Marked-row indicator stays legible on bg, active, marked, and marked-active.
+        (should (romacs-ui-tests--attr derived 'romacs-ui-row-marked-indicator :foreground))
+        ;; Table muted text steps visibly back from primary text on every theme.
+        (let* ((fg (plist-get colours :fg))
+               (muted (romacs-ui-tests--attr derived 'romacs-ui-row-muted :foreground))
+               (dl (abs (- (car (romacs-color-oklab fg)) (car (romacs-color-oklab muted))))))
+          (should (>= (+ 0.005 (romacs-color-contrast muted bg)) 3.5))
+          (should (>= dl 0.14))))))
+  (let ((colours (cdr (assq 'rum romacs-ui-tests--row-themes))))
+    (should (romacs-ui-tests--attr (romacs-ui-faces-derive colours) 'tabulated-list-header-hover :background))
+    (should-not (assq 'romacs-ui-row-inactive (romacs-ui-faces-derive (plist-put (copy-sequence colours) :hl-line nil))))))
+
+(ert-deftest romacs-ui-faces-a-marked-row-is-calm-and-apart ()
+  ;; A low-chroma band, never an error's red nor a neon purple, in a hue
+  ;; apart from the current line's, quieter than the focused cursor row,
+  ;; while marked+cursor lifts by a full cursor step above marked alone.
+  (pcase-dolist (`(,name . ,colours) romacs-ui-tests--row-themes)
+    (ert-info ((format "%s" name))
+      (let* ((bg (plist-get colours :bg)) (fg (plist-get colours :fg))
+             (derived (romacs-ui-faces-derive colours))
+             (active (romacs-ui-tests--attr derived 'romacs-ui-row-active :background))
+             (band (romacs-ui-tests--attr derived 'romacs-ui-row-marked :background))
+             (band-active (romacs-ui-tests--attr derived 'romacs-ui-row-marked-active :background))
+             (active-c (romacs-color-contrast active bg))
+             (band-c (romacs-color-contrast band bg))
+             (band-active-c (romacs-color-contrast band-active bg))
+             (hue (romacs-ui-faces--hue band 0.005))
+             (hl-line (romacs-ui-faces--hue (plist-get colours :hl-line) 0.025)))
+        (should (>= (+ 0.005 band-c) (if (romacs-ui-faces--light-p bg) 1.07 1.14)))
+        ;; Marked alone stays quieter than the active cursor (at most ~55% of its lift).
+        (should (<= (- band-c 1.0) (* 0.55 (- active-c 1.0))))
+        ;; Marked+cursor adds at least a full cursor step above marked alone.
+        (should (>= (- band-active-c band-c) (* 0.85 (- active-c 1.0))))
+        (should (> band-active-c active-c))
+        (should (>= (romacs-color-contrast fg band-active) 4.5))
+        (should (< (nth 1 (romacs-color--lch band)) 0.06))
+        (should (romacs-ui-faces--in-band-p hue '(110 . 260)))
+        (should (or (null hl-line) (romacs-ui-faces--apart-p hue (list hl-line) 40)))
+        (should (>= (romacs-color-contrast fg band) 4.5))))))
 
 (ert-deftest romacs-ui-faces-floor-contrast-on-every-theme ()
   (pcase-dolist (`(,name . ,colours) romacs-ui-tests--themes)

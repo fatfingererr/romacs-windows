@@ -13,17 +13,36 @@ fn flag(b: bool) -> Value { if b { Value::TRUE } else { Value::NIL } }
 
 // Insert ROWS, a sequence of rows, each a vector or a list, at point as
 // lines, as one change.
-// COLUMNS is a vector of columns [CELL WIDTH ALIGN PLIST]: CELL the index in
-// a row of the column's cell, a string, an integer or nil; WIDTH the columns
-// it fills, at most 10000, a longer cell cut to end in ELLIPSIS, or nil for as
-// many as it takes; ALIGN `right' or nil; PLIST the properties its text gets.  Columns
-// have a space between them.  PROPERTIES gives the whole line of a row its
-// own: each (PROPERTY . SOURCE), SOURCE an index in the row, t for the row,
-// or a list of the value.  Only the COUNT rows from index START are
+// COLUMNS is a vector of columns [CELL WIDTH ALIGN PLIST OPTIONS]: CELL the
+// index in a row of the column's cell, a string, an integer or nil; WIDTH the
+// columns it fills, at most 10000, a longer cell cut to end in ELLIPSIS (its
+// last dots, and a `?' or `!' after one, dropped first), or nil for as many as
+// it takes; ALIGN `right' or nil; PLIST the properties its text gets.
+// OPTIONS, a plist, may be omitted, each of its keys off when absent:
+//   :gap N        N spaces after the column, not the last (1).
+//   :cut nil      a longer cell is not cut, a shorter one still padded.
+//   :elide display  a cut cell keeps its whole text, the tail it cuts shown
+//                 as ELLIPSIS by a `display' property; it is not padded.
+//   :borrow t     a cell wider than WIDTH takes Lisp.
+//   :ltr t        a cell with a strong right-to-left character takes Lisp.
+//   :under PLIST  properties of the cell's text and ellipsis where the cell
+//                 has not the property of its own.
+//   :pad PLIST    properties of the spaces after the cell.
+//   :whole PLIST  properties of everything the column spans: its padding,
+//                 its cell and the spaces after it.
+// A run's properties are the cell's own, its hidden tail's `display', the
+// :under ones, PLIST's, :pad's, then :whole's, each put as
+// `add-text-properties' puts them, then the row's.
+// PROPERTIES gives the whole line of a row its own: each (PROPERTY . SOURCE),
+// SOURCE an index in the row, t for the row, or a list of the value; a column
+// may not give one of them.  Only the COUNT rows from index START are
 // inserted, after the markers at point, as `insert', or BEFORE them.  Return
-// how many were: fewer when a row takes Lisp to print (a
-// cell of another type, or of text that is not plain), none in a buffer
-// where the change must be seen in pieces.
+// how many were: fewer when a row takes Lisp to print (a cell of another
+// type, of text that is not plain, or that an option gives to Lisp), none in
+// a buffer where the change must be seen in pieces.  A text button's
+// `category' is plain where its symbol gives no `display', `invisible' or
+// `composition'.  A bad option is an error: a negative :gap is
+// `wrong-type-argument'.
 defsubr! { name = "romacs-insert-rows", gnu = "romacs:list", effect = Global,
 fn romacs_insert_rows(cx, rows: Value, columns: Value; optional properties: Value, start: Value, count: Value, ellipsis: Value, before: Value) -> Step {
     let natural = |v: Value, other: i64| match v.integer_value() {
@@ -40,12 +59,12 @@ fn romacs_insert_rows(cx, rows: Value, columns: Value; optional properties: Valu
 fn printed(cx: &mut Leaf<'_>, saved: &[Value]) -> std::result::Result<Option<crate::prim::leaf::PrintedRows>, Fault> {
     let Some(spec) = cx.row_spec(saved[1], saved[2], saved[5])? else { return Ok(None) };
     let number = |v: Value| v.integer_value().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| Fault::Wrong("natnump", v));
-    cx.print_rows(&spec, saved[0], number(saved[3])?, number(saved[4])?).map(Some)
+    cx.print_rows(spec, saved[0], number(saved[3])?, number(saved[4])?).map(Some)
 }
 
 fn insert_rows(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
     let none = Ok(Step::Done(fixnum(0)));
-    let Some(rows) = printed(cx, &saved)?.filter(|rows| rows.rows > 0) else { return none };
+    let Some(rows) = printed(cx, &saved)?.filter(|rows| rows.rows() > 0) else { return none };
     let point = cx.point_char()?;
     let prepared = cx.prepare_change(point, point)?;
     if prepared.behind != Value::NIL || prepared.in_front != Value::NIL || prepared.overlays { return none; }
@@ -70,7 +89,7 @@ fn installed(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 fn hooked(cx: &mut Leaf<'_>, before: Value, saved: &[Value]) -> Next {
     let mut saved = saved.to_vec();
     saved[OPOINT + 2] = found_overlays(cx, before);
-    match printed(cx, &saved)?.filter(|rows| rows.rows > 0) {
+    match printed(cx, &saved)?.filter(|rows| rows.rows() > 0) {
         Some(rows) if cx.takes_prepared()? => edit(cx, saved, rows),
         _ => Ok(Step::Done(fixnum(0))),
     }
@@ -79,8 +98,8 @@ fn hooked(cx: &mut Leaf<'_>, before: Value, saved: &[Value]) -> Next {
 /// The insertion of ROWS, then its after hooks when any run.
 fn edit(cx: &mut Leaf<'_>, saved: Vec<Value>, rows: crate::prim::leaf::PrintedRows) -> Next {
     cx.change_deactivates_mark(saved[OPOINT + 1] != Value::NIL)?;
-    let count = fixnum(rows.rows as i64);
-    cx.insert_prepared(&rows.text, rows.runs, saved[BEFORE] != Value::NIL)?;
+    let count = fixnum(rows.rows() as i64);
+    cx.insert_printed(rows, saved[BEFORE] != Value::NIL)?;
     let overlays = saved[OPOINT + 2];
     if !cx.after_change_runs(overlays != Value::NIL, false)? { return Ok(Step::Done(count)); }
     let (buffer, point) = (cx.current_buffer()?, cx.point_char()?);
