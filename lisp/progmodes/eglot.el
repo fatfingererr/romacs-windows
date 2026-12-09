@@ -1790,12 +1790,10 @@ received the initializing configuration.
 Each function is passed an `eglot-lsp-server' instance
 as argument.")
 
-(defvar tramp-pipe-process)
-
 (defun eglot--cmd (contact)
   "Helper for `eglot--connect': CONTACT's command.  Romacs: a remote
-server is a pipe at both ends (`tramp-pipe-process'), so no tty needs
-its line buffering turned off."
+server is a pipe at both ends (`romacs-remote' gives the connection type
+asked for), so no tty needs its line buffering turned off."
   contact)
 
 (defvar-local eglot--cached-server nil
@@ -1840,12 +1838,7 @@ This docstring appeases checkdoc, that's all."
                         (contact (cl-subseq contact 0 probe)))
                    `(:process
                      ,(lambda ()
-                        (let ((default-directory default-directory)
-                              ;; Romacs: a remote server is a pipe at
-                              ;; both ends, sharing TRAMP's connection
-                              ;; as a client, never its master
-                              ;; (ledger/divergences/LISP-JSONRPC-FRAMING.md).
-                              (tramp-pipe-process t))
+                        (let ((default-directory default-directory))
                           (make-process
                            :name readable-name
                            :command (setq server-info (eglot--cmd contact))
