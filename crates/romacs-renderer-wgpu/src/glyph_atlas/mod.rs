@@ -4,8 +4,12 @@
 
 pub mod allocator;
 mod bitmap_fonts;
+mod geometric;
 pub mod pages;
+mod procedural;
 pub mod types;
+
+use procedural::rasterize_missing_glyph_box;
 
 pub use types::SubpixelRequest;
 pub(crate) use types::{AnyAtlasEntry, GlyphAtlasError, GlyphAtlasHandle, GlyphMaterialKind};
@@ -290,46 +294,6 @@ struct CachedComposedGlyph {
     /// must retain each realized source's texture filtering.
     handles: Vec<GlyphAtlasHandle>,
     last_accessed: u64,
-}
-
-/// Rasterize GNU's `font_not_found_p` representation: a one-pixel empty
-/// rectangle occupying the missing glyph's full advance and line height.
-fn rasterize_missing_glyph_box(
-    advance_width: f32,
-    line_height: f32,
-    ascent: f32,
-    scale_factor: f32,
-) -> RasterizeResult {
-    let scale = if scale_factor.is_finite() && scale_factor > 0.0 {
-        scale_factor
-    } else {
-        1.0
-    };
-    let advance_width = if advance_width.is_finite() && advance_width > 0.0 {
-        advance_width
-    } else {
-        1.0
-    };
-    let width = (advance_width * scale).round().max(1.0) as u32;
-    let height = (line_height * scale).round().max(1.0) as u32;
-    let mut pixel_data = vec![0; (width * height) as usize];
-    for y in 0..height {
-        for x in 0..width {
-            if x == 0 || x + 1 == width || y == 0 || y + 1 == height {
-                pixel_data[(y * width + x) as usize] = 255;
-            }
-        }
-    }
-    RasterizeResult {
-        width,
-        height,
-        pixel_data,
-        bearing_x: 0.0,
-        bearing_y: ascent.max(0.0) * scale,
-        pixel_kind: GlyphPixelKind::AlphaMask,
-        advance_width: advance_width * scale,
-        sampling: romacs_display_protocol::font::GlyphSampling::Linear,
-    }
 }
 
 /// One rasterized sub-glyph awaiting compositing.
@@ -1289,6 +1253,9 @@ impl WgpuGlyphAtlas {
         y_bin: SubpixelBin,
         enable_subpixel: bool,
     ) -> Option<RasterizeResult> {
+        if let Some(glyph) = self.try_rasterize_geometric_char(c, face) {
+            return Some(glyph);
+        }
         match self.try_rasterize_bitmap_char(c, face) {
             BitmapCharRasterization::Rasterized(glyph) => return Some(glyph),
             BitmapCharRasterization::Missing { advance_width } if c.is_ascii() => {

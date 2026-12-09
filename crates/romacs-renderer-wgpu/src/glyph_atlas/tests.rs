@@ -1403,3 +1403,113 @@ fn color_variation_settings_prefer_resolved_coordinates() {
         vec![(tag(b"EDPT"), 42.5)]
     );
 }
+
+#[test]
+fn geometric_sprites_rasterize_pixel_exact_cell_bitmaps_for_monospace_faces() {
+    use romacs_display_protocol::FrameFaceMap;
+    use romacs_display_protocol::font::{
+        CharFontTable, FontAdvancePx, FontSlantKind, FontUnderline, ResolvedFontAdvance,
+        ResolvedFontTable, ShapedClusterTable,
+    };
+
+    let Some(mut atlas) = try_test_atlas() else {
+        return;
+    };
+    let identity = ResolvedFontIdentity::from_file(
+        &test_font_path(romacs_test_fonts::mplus_1_code_thin().to_path_buf()),
+        0,
+        None,
+    );
+    let mono_id = ResolvedFontId(701);
+    let prop_id = ResolvedFontId(702);
+    let mut fonts = ResolvedFontTable::default();
+    fonts.insert(
+        mono_id,
+        ResolvedFont {
+            underline: FontUnderline::default(),
+            id: mono_id,
+            replay: file_replay_for(&identity),
+            identity: identity.clone(),
+            family: "M PLUS 1 Code".to_owned(),
+            full_name: None,
+            postscript_name: None,
+            weight: 400,
+            slant: FontSlantKind::Normal,
+            width: 5,
+            pixel_size: 16.0,
+            ascent_px: 14.0,
+            descent_px: 5.0,
+            space_advance_px: 9.0,
+            glyph_advance: ResolvedFontAdvance::MonospaceCells(FontAdvancePx::new(9.0).unwrap()),
+        },
+    );
+    fonts.insert(
+        prop_id,
+        ResolvedFont {
+            underline: FontUnderline::default(),
+            id: prop_id,
+            replay: file_replay_for(&identity),
+            identity,
+            family: "Proportional Fixture".to_owned(),
+            full_name: None,
+            postscript_name: None,
+            weight: 400,
+            slant: FontSlantKind::Normal,
+            width: 5,
+            pixel_size: 16.0,
+            ascent_px: 14.0,
+            descent_px: 5.0,
+            space_advance_px: 9.0,
+            glyph_advance: ResolvedFontAdvance::PerGlyph,
+        },
+    );
+    atlas.install_frame_fonts(
+        &FrameFaceMap::default(),
+        &fonts,
+        &CharFontTable::default(),
+        &ShapedClusterTable::default(),
+    );
+
+    let mut mono_face = Face::new(FaceId::new(31));
+    mono_face.font_size = 16.0;
+    mono_face.font_ascent = 14;
+    mono_face.font_descent = 5;
+    mono_face.default_resolved_font_id = Some(mono_id);
+
+    for ch in ['─', '╭', '█', '⣿', '\u{E0B0}'] {
+        let res = atlas
+            .try_rasterize_geometric_char(ch, Some(&mono_face))
+            .unwrap_or_else(|| panic!("expected procedural sprite for U+{:04X}", ch as u32));
+        assert_eq!((res.width, res.height), (9, 19));
+        assert_eq!(res.bearing_x.to_bits(), 0.0_f32.to_bits());
+        assert_eq!(res.bearing_y.to_bits(), 14.0_f32.to_bits());
+        assert_eq!(res.advance_width.to_bits(), 9.0_f32.to_bits());
+        assert_eq!(res.pixel_kind, GlyphPixelKind::AlphaMask);
+        assert_eq!(res.pixel_data.len(), 9 * 19);
+    }
+
+    // HiDPI 2x scale doubles physical dimensions and bearings cleanly.
+    atlas.set_scale_factor(2.0);
+    let hi = atlas
+        .try_rasterize_geometric_char('┌', Some(&mono_face))
+        .expect("2x procedural box corner");
+    assert_eq!((hi.width, hi.height), (18, 38));
+    assert_eq!(hi.bearing_x.to_bits(), 0.0_f32.to_bits());
+    assert_eq!(hi.bearing_y.to_bits(), 28.0_f32.to_bits());
+    assert_eq!(hi.advance_width.to_bits(), 18.0_f32.to_bits());
+
+    // Proportional fonts (PerGlyph) and degenerate metrics fall back safely.
+    let mut prop_face = mono_face.clone();
+    prop_face.default_resolved_font_id = Some(prop_id);
+    assert!(atlas.try_rasterize_geometric_char('─', Some(&prop_face)).is_none());
+
+    let mut zero_metrics_face = mono_face.clone();
+    zero_metrics_face.font_ascent = 0;
+    zero_metrics_face.font_descent = 0;
+    assert!(
+        atlas
+            .try_rasterize_geometric_char('─', Some(&zero_metrics_face))
+            .is_none()
+    );
+    assert!(atlas.try_rasterize_geometric_char('A', Some(&mono_face)).is_none());
+}
