@@ -260,10 +260,11 @@ display, over its `default' clause."
 
 (defun romacs-theme-roles--carrier-policy (rows)
   "Carrier exemption policy for ROWS from live `romacs-theme-roles--carrier',
-as (EXEMPT . PREFIXES): uses `romacs-theme-roles--carrier-prefixes' when
-unchanged, else matches `romacs-theme-roles--carrier' over ROWS."
+as (EXEMPT CASE-FOLD . PREFIXES): uses `romacs-theme-roles--carrier-prefixes'
+when unchanged, else matches `romacs-theme-roles--carrier' over ROWS."
   (if (equal romacs-theme-roles--carrier romacs-theme-roles--carrier-default)
-      (cons romacs-theme-roles--exempt romacs-theme-roles--carrier-prefixes)
+      (cons romacs-theme-roles--exempt
+            (cons (and case-fold-search t) romacs-theme-roles--carrier-prefixes))
     (let ((exempt romacs-theme-roles--exempt))
       (when (stringp romacs-theme-roles--carrier)
         (dolist (row rows)

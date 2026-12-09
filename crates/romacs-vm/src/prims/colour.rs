@@ -156,8 +156,7 @@ fn scan_rgb(fg: [u8; 3], [own, c, h]: Triple, bg_lums: &[f64], minimum: f64) -> 
 
 /// Floor FG to WCAG contrast MINIMUM over BGS, moving only Oklab lightness.
 fn floor_on_rgb(fg: [u8; 3], bgs: &[[u8; 3]], minimum: f64) -> [u8; 3] {
-    let bg_lums: Vec<f64> = bgs.iter().map(|&bg| luminance_rgb(bg)).collect();
-    if worst_contrast(fg, &bg_lums) >= minimum { return fg; }
+    let mut bg_lums: Vec<f64> = bgs.iter().map(|&bg| luminance_rgb(bg)).collect();
     let fl = luminance_rgb(fg);
     let mut worst_idx = 0;
     let mut worst_ratio = contrast_lum(fl, bg_lums[0]);
@@ -165,6 +164,9 @@ fn floor_on_rgb(fg: [u8; 3], bgs: &[[u8; 3]], minimum: f64) -> [u8; 3] {
         let ratio = contrast_lum(fl, bl);
         if ratio < worst_ratio { (worst_idx, worst_ratio) = (i, ratio); }
     }
+    if worst_ratio >= minimum { return fg; }
+    bg_lums.sort_unstable_by(f64::total_cmp);
+    bg_lums.dedup();
     let lch = lch_of(fg);
     let lb = oklab_of(bgs[worst_idx])[0];
     let up = match lch[0].total_cmp(&lb) {
@@ -305,14 +307,20 @@ fn romacs_color_rotate(cx, hex: Value, target: Value, step: Value) {
 // `romacs-color-floor-on', computed natively over Oklab lightness and WCAG 2 luminance.
 defsubr! { name = "romacs-color--floor-on", gnu = "romacs:faces", effect = Pure,
 fn romacs_color_floor_on_impl(cx, fg: Value, backgrounds: Value, minimum: Value) {
-    let fg_rgb = rgb_bytes(cx, fg)?;
-    let bg_vals = elements(cx, backgrounds)?;
-    if bg_vals.is_empty() { return Ok(fg); }
-    let mut bgs = Vec::with_capacity(bg_vals.len());
-    for v in bg_vals { bgs.push(rgb_bytes(cx, v)?); }
-    let minimum = number(cx, minimum)?;
-    let moved = floor_on_rgb(fg_rgb, &bgs, minimum);
-    if moved == fg_rgb { Ok(fg) } else { Ok(format_hex(cx, moved)) }
+    cx.quittable(|cx| {
+        cx.native_poll()?;
+        let fg_rgb = rgb_bytes(cx, fg)?;
+        let bg_vals = checked_elements(cx, backgrounds)?;
+        if bg_vals.is_empty() { return Ok(fg); }
+        let mut bgs = Vec::with_capacity(bg_vals.len());
+        for (i, v) in bg_vals.into_iter().enumerate() {
+            if i.is_multiple_of(1024) { cx.native_poll()?; }
+            bgs.push(rgb_bytes(cx, v)?);
+        }
+        let minimum = number(cx, minimum)?;
+        let moved = floor_on_rgb(fg_rgb, &bgs, minimum);
+        if moved == fg_rgb { Ok(fg) } else { Ok(format_hex(cx, moved)) }
+    })
 }}
 
 type HexColour = (Value, [u8; 3], [u8; 7]);
@@ -425,10 +433,16 @@ fn carrier_prefixes(cx: &mut Leaf<'_>, list_val: Value) -> std::result::Result<V
 }
 
 /// Whether FACE carries terminal colours under PREFIXES passed from Lisp.
-fn is_carrier_face(cx: &Leaf<'_>, face: Value, prefixes: &[String]) -> bool {
+fn is_carrier_face(cx: &Leaf<'_>, face: Value, prefixes: &[String], case_fold: bool) -> bool {
     if prefixes.is_empty() { return false; }
     let Ok(name) = cx.symbol_name_ref(face) else { return false };
-    prefixes.iter().any(|p| name.starts_with(p.as_str()))
+    prefixes.iter().any(|p| {
+        if case_fold {
+            name.len() >= p.len() && name.is_char_boundary(p.len()) && name[..p.len()].eq_ignore_ascii_case(p)
+        } else {
+            name.starts_with(p.as_str())
+        }
+    })
 }
 
 type EffColours = (Option<HexColour>, Option<HexColour>);
@@ -526,6 +540,7 @@ struct FloorPolicy {
     dim: std::collections::HashSet<u64>,
     exempt: std::collections::HashSet<u64>,
     carriers: Vec<String>,
+    case_fold: bool,
     dim_hex: Vec<[u8; 7]>,
     canvas: Option<HexColour>,
 }
@@ -550,7 +565,7 @@ fn index_floor_candidates(
             index.insert(face.0, parsed);
         }
         if parsed.has(FACE_FG_OR_BG) && !parsed.has(FACE_INV) && (parsed.fg.is_some() || parsed.parents != Value::NIL)
-            && !policy.exempt.contains(&face.0) && !is_carrier_face(cx, face, &policy.carriers)
+            && !policy.exempt.contains(&face.0) && !is_carrier_face(cx, face, &policy.carriers, policy.case_fold)
         {
             candidates.push((face, parsed));
         }
@@ -602,21 +617,29 @@ fn compute_floor_moves(
 }
 
 // Compute contrast-floor moves (FACE FG MOVED BG MINIMUM) for ROWS on CANVAS.
-// CARRIER_POLICY is `(EXEMPT . CARRIER-PREFIXES)' from Lisp.
+// CARRIER_POLICY is `(EXEMPT . CARRIER-PREFIXES)' or `(EXEMPT CASE-FOLD . CARRIER-PREFIXES)'.
 defsubr! { name = "romacs-color--floor-faces", gnu = "romacs:faces", effect = Pure,
 fn romacs_color_floor_faces(cx, rows: Value, canvas: Value, dim_colours: Value, labels: Value, dim: Value, carrier_policy: Value) {
-    let (exempt_val, carriers_val) = cx.pair(carrier_policy).unwrap_or((carrier_policy, Value::NIL));
-    let policy = FloorPolicy {
-        labels: symbol_set(cx, labels)?,
-        dim: symbol_set(cx, dim)?,
-        exempt: symbol_set(cx, exempt_val)?,
-        carriers: carrier_prefixes(cx, carriers_val)?,
-        dim_hex: checked_elements(cx, dim_colours)?.into_iter().filter_map(|v| hex_colour(cx, v).map(|c| c.2)).collect(),
-        canvas: hex_colour(cx, canvas),
-    };
-    let (index, candidates) = index_floor_candidates(cx, rows, &policy)?;
-    let out = compute_floor_moves(cx, &index, &candidates, &policy)?;
-    Ok(list(cx, &out))
+    cx.quittable(|cx| {
+        cx.native_poll()?;
+        let (exempt_val, rest) = cx.pair(carrier_policy).unwrap_or((carrier_policy, Value::NIL));
+        let (case_fold, carriers_val) = match cx.pair(rest) {
+            Some((flag, tail)) if flag == Value::TRUE || flag == Value::NIL => (flag != Value::NIL, tail),
+            _ => (false, rest),
+        };
+        let policy = FloorPolicy {
+            labels: symbol_set(cx, labels)?,
+            dim: symbol_set(cx, dim)?,
+            exempt: symbol_set(cx, exempt_val)?,
+            carriers: carrier_prefixes(cx, carriers_val)?,
+            case_fold,
+            dim_hex: checked_elements(cx, dim_colours)?.into_iter().filter_map(|v| hex_colour(cx, v).map(|c| c.2)).collect(),
+            canvas: hex_colour(cx, canvas),
+        };
+        let (index, candidates) = index_floor_candidates(cx, rows, &policy)?;
+        let out = compute_floor_moves(cx, &index, &candidates, &policy)?;
+        Ok(list(cx, &out))
+    })
 }}
 
 /// COLOR's 16-bit (R G B) on Romacs's one display, which shows every
@@ -749,17 +772,20 @@ mod tests {
                                  "#000000" nil nil nil nil))
                         (narrow (romacs-color--floor-faces
                                  '((ansi-color-red ((t :foreground "#333333")))
+                                   (ANSI-color-red ((t :foreground "#333333")))
                                    (term-color-red ((t :foreground "#333333"))))
-                                 "#000000" nil nil nil '(nil . ("ansi-color-")))))
+                                 "#000000" nil nil nil '(nil t . ("ansi-color-")))))
                     (list (condition-case e (romacs-color--floor-faces (list (list 'c (list (list t :background "#000000" :inherit circ-inh)))) "#000000" nil nil nil nil) (error (car e)))
                           (condition-case e (romacs-color--floor-faces (list (list 'p (list (cons t circ-plist)))) "#000000" nil nil nil nil) (error (car e)))
                           (condition-case e (romacs-color--floor-faces (list (list 's circ-spec)) "#000000" nil nil nil nil) (error (car e)))
+                          (condition-case e (let ((quit-flag t)) (romacs-color--floor-on "#333333" '("#000000") 4.5)) (quit (car e)))
+                          (condition-case e (let ((quit-flag t)) (romacs-color--floor-faces rows "#000000" nil nil nil nil)) (quit (car e)))
                           (= (length deep-moves) 5001)
                           (eq (car (car deep-moves)) 'deep-4999)
                           (= (length mutual) 2)
                           (= (length narrow) 1)
                           (eq (car (car narrow)) 'term-color-red))))"##,
         ).unwrap();
-        assert_eq!(vm.display(got).unwrap(), "(circular-list circular-list circular-list t t t t t)");
+        assert_eq!(vm.display(got).unwrap(), "(circular-list circular-list circular-list quit quit t t t t t)");
     }
 }
