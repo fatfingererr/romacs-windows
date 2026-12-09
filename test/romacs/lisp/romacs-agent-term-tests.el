@@ -349,7 +349,7 @@
                  (poll (nth 1 def)))
             (should (eq (car def) 'romacs-mcp--deferred))
             (should-not (funcall poll))
-            (romacs-term--apply-event buf '(:finished t :exit 7))
+            (romacs-term--apply-event buf '(:completions (7)))
             (let ((done (funcall poll)))
               (should (consp done))
               (should (eq (gethash "matched" (car done)) t))

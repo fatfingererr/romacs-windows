@@ -747,6 +747,7 @@ acknowledgement.  Close an unread peer."
 
 (defun romacs-mcp--retire-deferred (entry &optional drop)
   "Unindex ENTRY, run its cleanup once, and when DROP remove and reschedule."
+  (plist-put (car entry) :retired t)
   (let ((key (cons (plist-get (car entry) :peer) (nth 1 entry))))
     (when (eq (gethash key romacs-mcp--deferred-index) entry) (remhash key romacs-mcp--deferred-index)))
   (when-let* ((cleanup (nth 5 entry)))
@@ -754,8 +755,7 @@ acknowledgement.  Close an unread peer."
     (condition-case err (funcall cleanup)
       ((error quit) (message "MCP deferred cleanup: %s" (error-message-string err)))))
   (when (and drop (not romacs-mcp--polling))
-    (setq romacs-mcp--deferred (delq entry romacs-mcp--deferred))
-    (romacs-mcp--schedule-deferred)))
+    (setq romacs-mcp--deferred (delq entry romacs-mcp--deferred)) (romacs-mcp--schedule-deferred)))
 
 (defun romacs-mcp--poll-clocked ()
   "The clock's pass: the deferred requests with no deadline."
@@ -803,7 +803,7 @@ retiring many is linear."
     ;; Entries deferred meanwhile are ahead of ENTRIES; a stop meanwhile
     ;; retired them all.
     (when (= generation romacs-mcp--generation)
-      (setq romacs-mcp--deferred (nconc (cl-ldiff romacs-mcp--deferred entries) (nreverse kept)))))
+      (setq romacs-mcp--deferred (nconc (cl-ldiff romacs-mcp--deferred entries) (cl-remove-if (lambda (e) (plist-get (car e) :retired)) (nreverse kept))))))
   (romacs-mcp--schedule-deferred))
 
 (defun romacs-mcp--schedule-deferred ()

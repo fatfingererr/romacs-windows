@@ -184,7 +184,7 @@ struct KittyDraft {
 
 impl KittyDraft {
     fn bytes(&self) -> usize {
-        self.title.len() + self.body.len()
+        self.id.len() + self.title.len() + self.body.len()
     }
 }
 

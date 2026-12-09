@@ -72,7 +72,7 @@
     (set-window-buffer (selected-window) other)
     (let ((romacs-term-attention-notify nil))
       ;; Background command finish marks `done'.
-      (romacs-term--apply-event bg '(:finished t :exit 0))
+      (romacs-term--apply-event bg '(:completions (0)))
       (should (eq (buffer-local-value 'romacs-term-attention-state bg) 'done))
       ;; Focus clears `done'.
       (set-window-buffer (selected-window) bg)
@@ -112,8 +112,8 @@
     (let ((romacs-term-attention-notify nil))
       (romacs-term--apply-event b-work '(:status (:state working :progress 45 :app "cargo")))
       (romacs-term--apply-event b-done '(:status (:state working :app "make")))
-      (romacs-term--apply-event b-done '(:status (:state done :message "ok") :finished t :exit 0))
-      (romacs-term--apply-event b-err  '(:status (:state error :message "failed") :finished t :exit 2))
+      (romacs-term--apply-event b-done '(:status (:state done :message "ok") :completions (0)))
+      (romacs-term--apply-event b-err  '(:status (:state error :message "failed") :completions (2)))
       (romacs-term--apply-event b-blk  '(:status (:state blocked :message "Approve?") :title "Claude"))
       (let* ((all (romacs-term-attention-entries))
              (mine (cl-remove-if-not (lambda (e) (memq (plist-get e :buffer)

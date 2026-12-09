@@ -382,6 +382,7 @@ Returns a JSON object when finished, or nil to keep waiting."
   "Install terminal wait hooks globally and buffer-local kill hook on BUFFER."
   (add-hook 'romacs-term-output-hook #'romacs-agent-term-wait--on-output)
   (add-hook 'romacs-term-status-change-functions #'romacs-agent-term-wait--on-status)
+  (add-hook 'romacs-term-progress-change-functions #'romacs-agent-term-wait--on-status)
   (add-hook 'romacs-term-attention-change-functions #'romacs-agent-term-wait--on-attention)
   (add-hook 'romacs-term-command-finished-functions #'romacs-agent-term-wait--on-command-finished)
   (add-hook 'romacs-term-exit-hook #'romacs-agent-term-wait--on-exit)
@@ -394,6 +395,7 @@ Returns a JSON object when finished, or nil to keep waiting."
   "Remove global terminal wait hooks once no watches remain."
   (remove-hook 'romacs-term-output-hook #'romacs-agent-term-wait--on-output)
   (remove-hook 'romacs-term-status-change-functions #'romacs-agent-term-wait--on-status)
+  (remove-hook 'romacs-term-progress-change-functions #'romacs-agent-term-wait--on-status)
   (remove-hook 'romacs-term-attention-change-functions #'romacs-agent-term-wait--on-attention)
   (remove-hook 'romacs-term-command-finished-functions #'romacs-agent-term-wait--on-command-finished)
   (remove-hook 'romacs-term-exit-hook #'romacs-agent-term-wait--on-exit)

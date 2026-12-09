@@ -664,7 +664,7 @@ followed by `romacs-term--mode-line-cue-function''s text."
 (defun romacs-term-mode ()
   "Major mode for native Romacs terminal buffers."
   (interactive)
-  (when (and (not (featurep 'romacs-term-attention)) (featurep 'romacs-list))
+  (unless (featurep 'romacs-term-attention)
     (require 'romacs-term-attention nil t))
   (setq major-mode 'romacs-term-mode
         mode-name "Term"

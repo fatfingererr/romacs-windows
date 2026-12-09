@@ -52,6 +52,9 @@
 (defvar romacs-term-status-change-functions nil
   "Abnormal hook run with (OLD NEW) when a terminal's program status changes.
 Each is a `romacs-term-program-status' plist or nil.")
+(defvar romacs-term-progress-change-functions nil
+  "Abnormal hook run with (OLD NEW) when a terminal's progress changes (OSC 9;4).
+Each is a `romacs-term-progress' plist or nil.")
 (defvar romacs-term-notification-functions nil
   "Abnormal hook run with (TITLE BODY) when a terminal's program notifies.
 BODY is nil when the notification has only a title.")
@@ -171,8 +174,11 @@ file name handlers, so a report that reads as a remote name stays inert."
   (when (plist-member props :status)
     (romacs-term--set-status buffer (plist-get props :status)))
   (when (plist-member props :progress)
-    (setq romacs-term-progress (plist-get props :progress))
-    (when (fboundp 'force-mode-line-update) (force-mode-line-update)))
+    (let ((old romacs-term-progress))
+      (setq romacs-term-progress (plist-get props :progress))
+      (when (fboundp 'force-mode-line-update) (force-mode-line-update))
+      (romacs-term--run-hook buffer "progress" 'romacs-term-progress-change-functions
+                             old romacs-term-progress)))
   (when (plist-member props :resume)
     (let ((resume (plist-get props :resume)))
       (setq romacs-term-resume-command (romacs-term--resume-line resume)
@@ -326,9 +332,11 @@ terminal that has exited, first start a new one in
     (when (string-match-p "[[:cntrl:]]" command)
       (signal 'user-error '("Resume command holds control characters")))
     (if (romacs-term-running-p)
-        (if (plist-get (romacs--term-state romacs-term-session) :shell-foreground)
-            (romacs--term-paste (romacs-term--snap) command)
-          (signal 'user-error '("A program other than the shell is running: quit it first")))
+        (let ((state (romacs--term-state romacs-term-session)))
+          (if (and (plist-get state :shell-foreground)
+                   (not (plist-get state :alternate-screen)))
+              (romacs--term-paste (romacs-term--snap) command)
+            (signal 'user-error '("A program other than the shell is running: quit it first"))))
       (let ((default-directory (file-name-as-directory directory)))
         (with-current-buffer (romacs-term nil '(4))
           (romacs--term-send romacs-term-session command))))))
