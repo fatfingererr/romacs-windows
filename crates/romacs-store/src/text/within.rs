@@ -8,16 +8,18 @@ use std::sync::Arc;
 
 impl Text {
     /// Insert PIECE at byte AT into the chunk that ends at or holds AT,
-    /// when its bytes fit there; false, changing nothing, when they do not.
+    /// when its bytes fit there; false, changing no text, when they do not
+    /// (the path to it may have been copied from a snapshot's).
     pub(super) fn insert_within(&mut self, at: usize, piece: &Piece) -> bool {
         let Some((bytes, enc)) = piece.flat() else { return false };
         let probe = at.saturating_sub(1);
-        let local = self.tree.seek(probe).and_then(|(chunk, start)| {
-            (at <= start + chunk.gnu_len() && chunk.takes(bytes, enc, piece.summary.non_ascii)).then_some(at - start)
-        });
-        let Some(local) = local else { return false };
-        self.tree.update_at(probe, |chunk| chunk.insert_bytes(local, bytes, piece.summary));
-        true
+        // One walk down: the chunk holding the byte before AT takes the
+        // bytes, and each node on the path adds their summary.
+        self.tree.grow_at(probe, &piece.summary, |chunk, local| {
+            let fits = chunk.takes(bytes, enc, piece.summary.non_ascii);
+            if fits { chunk.insert_bytes(local + (at - probe), bytes, piece.summary); }
+            fits
+        })
     }
 
     /// Whether every character is one byte: then a character count is a

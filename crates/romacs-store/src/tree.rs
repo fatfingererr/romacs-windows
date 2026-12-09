@@ -261,35 +261,28 @@ fn insert_interior<T: Item>(
     update(&mut n.summary);
 }
 
-/// Mutate the item holding offset AT: UNIQUE requires `Arc::get_mut` along the
-/// path; LEN_ONLY bumps summary length by DELTA instead of calling `fix()`.
-fn update_node<T: Item, const UNIQUE: bool, const LEN_ONLY: bool>(
+/// Mutate the item holding offset AT, given AT within it: UNIQUE requires
+/// `Arc::get_mut` along the path; BUMP then brings each node's summary up to date.
+fn update_node<T: Item, const UNIQUE: bool>(
     link: &mut Link<T>,
     at: usize,
-    delta: isize,
-    f: impl FnOnce(&mut T) -> bool,
+    bump: &impl Fn(&mut Node<T>),
+    f: impl FnOnce(&mut T, usize) -> bool,
 ) -> bool
 where
     T::Summary: MonoidSummary,
 {
     let Some(node) = link.as_mut() else { return false };
-    let n = if UNIQUE {
-        let Some(n) = Arc::get_mut(node) else { return false };
-        n
-    } else {
-        Arc::make_mut(node)
-    };
+    let n = if UNIQUE { let Some(n) = Arc::get_mut(node) else { return false }; n } else { Arc::make_mut(node) };
     let (before, len) = (total(n.left.as_ref()), item_len(n));
     let ok = if at < before {
-        update_node::<T, UNIQUE, LEN_ONLY>(&mut n.left, at, delta, f)
+        update_node::<T, UNIQUE>(&mut n.left, at, bump, f)
     } else if at < before + len || n.right.is_none() {
-        f(&mut n.item)
+        f(&mut n.item, at - before)
     } else {
-        update_node::<T, UNIQUE, LEN_ONLY>(&mut n.right, at - before - len, delta, f)
+        update_node::<T, UNIQUE>(&mut n.right, at - before - len, bump, f)
     };
-    if ok {
-        if LEN_ONLY { n.summary.add_len(delta); } else { n.fix(); }
-    }
+    if ok { bump(n); }
     ok
 }
 
@@ -646,15 +639,15 @@ where
     }
 
     pub(crate) fn update_at(&mut self, at: usize, f: impl FnOnce(&mut T)) {
-        update_node::<T, false, false>(&mut self.root, at, 0, |t| { f(t); true });
+        update_node::<T, false>(&mut self.root, at, &Node::fix, |t, _| { f(t); true });
     }
 
     pub(crate) fn try_update_unique(&mut self, at: usize, f: impl FnOnce(&mut T) -> bool) -> bool {
-        update_node::<T, true, false>(&mut self.root, at, 0, f)
+        update_node::<T, true>(&mut self.root, at, &Node::fix, |t, _| f(t))
     }
 
     pub(crate) fn update_len_unique(&mut self, at: usize, delta: isize, f: impl FnOnce(&mut T)) {
-        update_node::<T, true, true>(&mut self.root, at, delta, |t| { f(t); true });
+        update_node::<T, true>(&mut self.root, at, &|n| n.summary.add_len(delta), |t, _| { f(t); true });
     }
 }
 
@@ -662,6 +655,12 @@ impl<T: Item> Tree<T>
 where
     T::Summary: CumulativeSummary,
 {
+    /// Grow the item holding AT by what F, given AT within it, adds when it
+    /// can: GROWN, added to each summary on the path; false, changing nothing.
+    pub(crate) fn grow_at(&mut self, at: usize, grown: &T::Summary, f: impl FnOnce(&mut T, usize) -> bool) -> bool {
+        update_node::<T, false>(&mut self.root, at, &|n| n.summary = n.summary.add(grown), f)
+    }
+
     /// The first item whose cumulative summary satisfies `reached` (or the
     /// last item if none), with the summary of everything before it and the
     /// number of tree nodes visited.
