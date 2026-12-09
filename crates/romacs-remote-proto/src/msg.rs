@@ -8,6 +8,9 @@ pub const CAP_DAEMON_PERSIST: u32 = 1 << 2;
 pub const CAP_GREP: u32 = 1 << 3;
 pub const CAP_COMPACT_FS: u32 = 1 << 4;
 pub const CAP_TAILSCALE_DIRECT: u32 = 1 << 5;
+/// This session is served by the long-lived daemon, whose PTYs (`PtyOpen`)
+/// survive the client's disconnect.
+pub const CAP_PERSISTENT_PTY: u32 = 1 << 6;
 
 mod wire_bytes {
     use std::fmt;
@@ -255,6 +258,22 @@ pub struct SysProcInfo {
     pub state: String,
 }
 
+/// One daemon-owned persistent PTY, as `PtyList` and `PtyAttach` report it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PtyInfo {
+    pub proc_id: u64,
+    pub name: Option<String>,
+    pub pid: u32,
+    pub cwd: String,
+    pub cols: u16,
+    pub rows: u16,
+    pub attached: bool,
+    pub running: bool,
+    pub exit_code: Option<i32>,
+    pub signal: Option<i32>,
+    pub title: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WatchEventKind {
     Created,
@@ -412,6 +431,32 @@ pub enum Request {
         max_matches: u32,
     },
     SystemProcesses,
+    /// Create a daemon-owned PTY, or return the running one called `name`.
+    /// Never attaches: the caller sends `PtyAttach` once it routes output.
+    PtyOpen {
+        name: Option<String>,
+        program: String,
+        args: Vec<String>,
+        cwd: String,
+        env: Vec<(String, String)>,
+        cols: u16,
+        rows: u16,
+    },
+    PtyList,
+    /// Route the PTY's output to this session (taking it over from any
+    /// other), resize it, and replay its recent output before live bytes.
+    PtyAttach {
+        proc_id: u64,
+        cols: u16,
+        rows: u16,
+    },
+    PtyDetach {
+        proc_id: u64,
+    },
+    /// Hang the PTY up (SIGHUP, then SIGKILL after a bound) and forget it.
+    PtyClose {
+        proc_id: u64,
+    },
 }
 
 /// Server-to-client RPC response.
@@ -457,6 +502,12 @@ pub enum Response {
     WatchId(u64),
     GrepMatches(Vec<GrepMatch>),
     SysProcs(Vec<SysProcInfo>),
+    PtyOpened {
+        info: PtyInfo,
+        created: bool,
+    },
+    PtyList(Vec<PtyInfo>),
+    PtyAttached(PtyInfo),
 }
 
 /// Unsolicited server-to-client push event.
@@ -482,4 +533,45 @@ pub enum Event {
     CacheInvalidate {
         paths: Vec<String>,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PtyInfo, Request, Response};
+
+    fn postcard(value: &impl serde::Serialize) -> Vec<u8> {
+        postcard::to_allocvec(value).expect("postcard encode")
+    }
+
+    #[test]
+    fn persistent_pty_ops_append_without_moving_old_variants() {
+        assert_eq!(postcard(&Request::Ping), [1]);
+        assert_eq!(postcard(&Request::SystemProcesses), [29]);
+        assert_eq!(postcard(&Request::PtyList), [31]);
+        assert_eq!(postcard(&Request::PtyClose { proc_id: 3 }), [34, 3]);
+        assert_eq!(postcard(&Response::SysProcs(Vec::new())), [18, 0]);
+        assert_eq!(postcard(&Response::PtyList(Vec::new())), [20, 0]);
+    }
+
+    #[test]
+    fn pty_info_roundtrips_both_codecs() {
+        let info = PtyInfo {
+            proc_id: 1 << 40,
+            name: Some("main".into()),
+            pid: 42,
+            cwd: "/srv".into(),
+            cols: 120,
+            rows: 40,
+            attached: false,
+            running: true,
+            exit_code: None,
+            signal: None,
+            title: Some("vim".into()),
+        };
+        let res = Response::PtyOpened { info, created: true };
+        let bin: Response = postcard::from_bytes(&postcard(&res)).expect("postcard decode");
+        assert_eq!(bin, res);
+        let json = serde_json::to_string(&res).expect("json encode");
+        assert_eq!(serde_json::from_str::<Response>(&json).expect("json decode"), res);
+    }
 }

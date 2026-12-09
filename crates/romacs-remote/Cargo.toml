@@ -19,6 +19,7 @@ rustc-hash.workspace = true
 rustix = { workspace = true, features = ["event", "fs", "net", "param", "pipe", "process", "pty", "system", "termios", "time"] }
 serde_json.workspace = true
 sha2.workspace = true
+signal-hook = { version = "0.4", default-features = false }
 thiserror.workspace = true
 tracing.workspace = true
 

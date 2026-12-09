@@ -17,8 +17,9 @@ pub use frame::{
     write_handshake,
 };
 pub use msg::{
-    CAP_COMPACT_FS, CAP_DAEMON_PERSIST, CAP_GREP, CAP_INOTIFY, CAP_PTY, CAP_TAILSCALE_DIRECT,
+    CAP_COMPACT_FS, CAP_DAEMON_PERSIST, CAP_GREP, CAP_INOTIFY, CAP_PERSISTENT_PTY, CAP_PTY,
+    CAP_TAILSCALE_DIRECT,
     DirEntry, Event, ExecResult, FileAttr, FileKind, Frame, FsInfo, GrepMatch, HelloOk,
-    OpenProbeResult, Request, Response, RpcError, SysProcInfo, WatchEventKind,
+    OpenProbeResult, PtyInfo, Request, Response, RpcError, SysProcInfo, WatchEventKind,
 };
 pub use path::{Hop, Method, RemotePath, expand_remote_file_name, format_remote_path, parse_remote_path};

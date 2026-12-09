@@ -3,6 +3,7 @@
 pub mod cache;
 pub mod conn;
 pub mod ops;
+pub mod pty_bridge;
 pub mod tailscale;
 pub mod transport;
 

@@ -45,25 +45,7 @@ impl ProcManager {
         pty: Option<(u16, u16)>,
         separate_stderr: bool,
     ) -> Result<Response, RpcError> {
-        let resolved = resolve_program(program)?;
-        let env_vec = merged_env(env);
-        let argv = build_argv(&resolved, args);
-        let fds = if pty.is_some() {
-            vec![(0, End::Pty), (1, End::Pty), (2, End::Pty)]
-        } else {
-            vec![(0, End::Reads), (1, End::Writes), (2, End::Writes)]
-        };
-        let spec = Spec {
-            argv,
-            env: env_vec,
-            cwd: cwd.as_bytes().to_vec(),
-            umask: current_umask(),
-            limits: Vec::new(),
-            sigmask: 0,
-            setsid: true,
-            fds,
-            pty_size: pty.unwrap_or((80, 24)),
-        };
+        let spec = child_spec(program, args, cwd, env, pty)?;
         let mut child = spawn::spawn(&spec).map_err(|e| RpcError::from_io(&e))?;
         let proc_id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let pid = child.pid;
@@ -139,6 +121,53 @@ impl ProcManager {
             let _ = spawn::signal(&proc_entry.pidfd, Some(proc_entry.pid), 15);
         }
     }
+}
+
+/// A session-leading child on a fresh PTY: its pid, pidfd and master.
+pub(super) struct PtyChild {
+    pub pid: i32,
+    pub pidfd: OwnedFd,
+    pub master: OwnedFd,
+}
+
+/// Spawn PROGRAM on a new PTY of SIZE (cols, rows) in its own session.
+pub(super) fn spawn_pty(
+    program: &str,
+    args: &[String],
+    cwd: &str,
+    env: &[(String, String)],
+    size: (u16, u16),
+) -> Result<PtyChild, RpcError> {
+    let spec = child_spec(program, args, cwd, env, Some(size))?;
+    let mut child = spawn::spawn(&spec).map_err(|e| RpcError::from_io(&e))?;
+    let master = child.fds.pop().ok_or_else(|| RpcError::new(ErrorCode::Io, "Missing PTY master fd"))?;
+    Ok(PtyChild { pid: child.pid, pidfd: child.pidfd, master })
+}
+
+fn child_spec(
+    program: &str,
+    args: &[String],
+    cwd: &str,
+    env: &[(String, String)],
+    pty: Option<(u16, u16)>,
+) -> Result<Spec, RpcError> {
+    let resolved = resolve_program(program)?;
+    let fds = if pty.is_some() {
+        vec![(0, End::Pty), (1, End::Pty), (2, End::Pty)]
+    } else {
+        vec![(0, End::Reads), (1, End::Writes), (2, End::Writes)]
+    };
+    Ok(Spec {
+        argv: build_argv(&resolved, args),
+        env: merged_env(env),
+        cwd: cwd.as_bytes().to_vec(),
+        umask: current_umask(),
+        limits: Vec::new(),
+        sigmask: 0,
+        setsid: true,
+        fds,
+        pty_size: pty.unwrap_or((80, 24)),
+    })
 }
 
 type ReaderStream = (File, bool);
