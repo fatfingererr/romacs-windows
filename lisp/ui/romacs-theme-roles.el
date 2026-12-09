@@ -235,7 +235,15 @@ slot's colour: an unfocused pane's header line still names its columns
     show-paren-mismatch romacs-pane-focus romacs-pane-border romacs-layer-glow romacs-landing-mark romacs-landing-word)
   "Faces whose colours are not text on a background.")
 
-(defconst romacs-theme-roles--carrier "\\`\\(?:ansi-color-\\|term-color-\\|eat-term-color-\\|vterm-color-\\)"
+(defconst romacs-theme-roles--carrier-default
+  "\\`\\(?:ansi-color-\\|term-color-\\|eat-term-color-\\|vterm-color-\\)"
+  "Default regexp for `romacs-theme-roles--carrier'.")
+
+(defconst romacs-theme-roles--carrier-prefixes
+  '("ansi-color-" "term-color-" "eat-term-color-" "vterm-color-")
+  "Face-name prefixes equivalent to `romacs-theme-roles--carrier-default'.")
+
+(defconst romacs-theme-roles--carrier romacs-theme-roles--carrier-default
   "Faces that carry a terminal's colours, which a program picks.")
 
 (defun romacs-theme-roles--attributes (spec)
@@ -250,18 +258,31 @@ display, over its `default' clause."
       (let ((own (and shown (romacs-theme--clause-attributes shown))))
         (if base (append own (romacs-theme--clause-attributes base)) own)))))
 
+(defun romacs-theme-roles--carrier-policy (rows)
+  "Carrier exemption policy for ROWS from live `romacs-theme-roles--carrier',
+as (EXEMPT . PREFIXES): uses `romacs-theme-roles--carrier-prefixes' when
+unchanged, else matches `romacs-theme-roles--carrier' over ROWS."
+  (if (equal romacs-theme-roles--carrier romacs-theme-roles--carrier-default)
+      (cons romacs-theme-roles--exempt romacs-theme-roles--carrier-prefixes)
+    (let ((exempt romacs-theme-roles--exempt))
+      (when (stringp romacs-theme-roles--carrier)
+        (dolist (row rows)
+          (when (string-match-p romacs-theme-roles--carrier (symbol-name (car row)))
+            (push (car row) exempt))))
+      (cons exempt nil))))
+
 (defun romacs-theme-roles-floors (rows resolved)
   "The floor moves ROWS need on RESOLVED's canvas, as (FACE FG MOVED BG
 MINIMUM).  Each face's foreground is read against the background it
 realises on: its own, through `:inherit', else the theme's.  A face with
 no foreground of its own or inherited is left: it tints text whose colour
 it does not choose (`region', `hl-line').  Pairs are computed once each."
-  (let ((dim-colours nil))
+  (let ((dim-colours nil) (carrier (romacs-theme-roles--carrier-policy rows)))
     (dolist (slot romacs-theme-roles--dim-slots)
       (let ((c (cdr (assq slot resolved)))) (when c (push c dim-colours))))
     (romacs-color--floor-faces rows (cdr (assq 'bg resolved)) dim-colours
                                romacs-theme-roles--labels romacs-theme-roles--dim
-                               romacs-theme-roles--exempt)))
+                               carrier)))
 
 ;;;; The value
 

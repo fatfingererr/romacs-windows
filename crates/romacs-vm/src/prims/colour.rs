@@ -28,7 +28,7 @@ fn hex_byte(hi: u8, lo: u8) -> u8 {
     }
 }
 
-/// Decode bytes[1..7] of "#rrggbb" into [R, G, B].
+/// Decode `bytes[1..7]` of `"#rrggbb"` into `[R, G, B]`.
 fn decode_rgb(bytes: &[u8]) -> [u8; 3] {
     [hex_byte(bytes[1], bytes[2]), hex_byte(bytes[3], bytes[4]), hex_byte(bytes[5], bytes[6])]
 }
@@ -45,7 +45,7 @@ fn rgb_bytes(cx: &mut Leaf<'_>, hex: Value) -> std::result::Result<[u8; 3], Faul
     Ok(decode_rgb(view.bytes))
 }
 
-/// 8-bit sRGB [R, G, B] as Oklab [L, A, B], through CIE XYZ as color.el's `color-srgb-to-oklab'.
+/// 8-bit sRGB [R, G, B] as Oklab [L, A, B], through CIE XYZ as color.el's `color-srgb-to-oklab`.
 fn oklab_of([r, g, b]: [u8; 3]) -> Triple {
     let [r, g, b] = [r, g, b].map(|c| linear(f64::from(c) / 255.0));
     let x = 0.4124564 * r + 0.3575761 * g + 0.1804375 * b;
@@ -65,11 +65,21 @@ fn from_oklab_rgb(lab: Triple) -> [u8; 3] {
     oklab_linear(lab).map(|c| (255.0 * gamma(c.clamp(0.0, 1.0)).clamp(0.0, 1.0)).round_ties_even() as u8)
 }
 
+/// Elisp-compatible `min` on floats (NaN-propagating, never panics).
+fn lisp_min(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() { f64::NAN } else if b < a { b } else { a }
+}
+
+/// Elisp-compatible `max` on floats (NaN-propagating, never panics).
+fn lisp_max(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() { f64::NAN } else if b > a { b } else { a }
+}
+
 /// Oklab colour of lightness L, CHROMA and HUE (radians), brought into sRGB.
 fn oklch_lab(l: f64, mut chroma: f64, hue: f64) -> Triple {
     let (cos_h, sin_h) = (hue.cos(), hue.sin());
     let mut lab = [l, chroma * cos_h, chroma * sin_h];
-    while chroma > 0.0001 && !in_gamut(lab) {
+    while chroma.is_finite() && chroma > 0.0001 && !in_gamut(lab) {
         chroma *= 0.95;
         lab = [l, chroma * cos_h, chroma * sin_h];
     }
@@ -101,13 +111,13 @@ fn format_hex(cx: &mut Leaf<'_>, [r, g, b]: [u8; 3]) -> Value {
     cx.string(&format!("#{r:02x}{g:02x}{b:02x}"))
 }
 
-/// Lowest WCAG 2 contrast ratio of RGB against background luminances BG_LUMS.
+/// Lowest WCAG 2 contrast ratio of RGB against background luminances `bg_lums`.
 fn worst_contrast(rgb: [u8; 3], bg_lums: &[f64]) -> f64 {
     let fl = luminance_rgb(rgb);
     bg_lums.iter().fold(f64::INFINITY, |worst, &bl| worst.min(contrast_lum(fl, bl)))
 }
 
-/// Move FG in Oklab lightness by STEP until reaching MINIMUM on BG_LUMS.
+/// Move FG in Oklab lightness by STEP until reaching MINIMUM on `bg_lums`.
 fn toward_rgb(fg: [u8; 3], [mut l, c, h]: Triple, bg_lums: &[f64], minimum: f64, step: f64) -> [u8; 3] {
     let mut moved = fg;
     while worst_contrast(moved, bg_lums) < minimum && if step > 0.0 { l < 1.0 } else { l > 0.0 } {
@@ -157,7 +167,11 @@ fn floor_on_rgb(fg: [u8; 3], bgs: &[[u8; 3]], minimum: f64) -> [u8; 3] {
     }
     let lch = lch_of(fg);
     let lb = oklab_of(bgs[worst_idx])[0];
-    let up = if lch[0] == lb { lb < 0.5 } else { lch[0] > lb };
+    let up = match lch[0].total_cmp(&lb) {
+        std::cmp::Ordering::Equal => lb < 0.5,
+        std::cmp::Ordering::Greater => true,
+        std::cmp::Ordering::Less => false,
+    };
     let first = toward_rgb(fg, lch, &bg_lums, minimum, if up { 0.01 } else { -0.01 });
     if worst_contrast(first, &bg_lums) >= minimum { return first; }
     let second = toward_rgb(fg, lch, &bg_lums, minimum, if up { -0.01 } else { 0.01 });
@@ -165,12 +179,12 @@ fn floor_on_rgb(fg: [u8; 3], bgs: &[[u8; 3]], minimum: f64) -> [u8; 3] {
     scan_rgb(fg, lch, &bg_lums, minimum)
 }
 
-/// sRGB channel C made linear, as color.el's `color-srgb-to-xyz'.
+/// sRGB channel C made linear, as color.el's `color-srgb-to-xyz`.
 fn linear(c: f64) -> f64 {
     if c <= 0.04045 { c / 12.95 } else { ((c + 0.055) / 1.055).powf(2.4) }
 }
 
-/// Linear channel C as sRGB, as color.el's `color-xyz-to-srgb'.
+/// Linear channel C as sRGB, as color.el's `color-xyz-to-srgb`.
 fn gamma(c: f64) -> f64 {
     if c <= 0.0031308 { 12.92 * c } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
 }
@@ -181,7 +195,7 @@ fn cbrt(f: f64) -> f64 {
 }
 
 /// LAB as linear sRGB (R G B), not clamped, as color.el's
-/// `color-oklab-to-xyz' and `color-xyz-to-srgb' before the transfer curve.
+/// `color-oklab-to-xyz` and `color-xyz-to-srgb` before the transfer curve.
 fn oklab_linear([big_l, a, b]: Triple) -> Triple {
     let lc = 1.0 * big_l + 0.39633779 * a + 0.21580376 * b;
     let mc = 1.00000001 * big_l + -0.10556134 * a + -0.06385417 * b;
@@ -265,7 +279,8 @@ fn romacs_color_mix(cx, a: Value, b: Value, amount: Value) {
 defsubr! { name = "romacs-color-lift", gnu = "romacs:faces", effect = Pure,
 fn romacs_color_lift(cx, hex: Value, delta: Value) {
     let ([l, c, h], delta) = (lch_of(rgb_bytes(cx, hex)?), number(cx, delta)?);
-    Ok(format_hex(cx, from_oklab_rgb(oklch_lab((l + delta).clamp(0.0, 1.0), c, h))))
+    let moved = lisp_min(1.0, lisp_max(0.0, l + delta));
+    Ok(format_hex(cx, from_oklab_rgb(oklch_lab(moved, c, h))))
 }}
 
 // HEX with its Oklab chroma scaled by FACTOR.
@@ -283,7 +298,8 @@ fn romacs_color_rotate(cx, hex: Value, target: Value, step: Value) {
     let gap = target * radians - h;
     let shortest = gap.sin().atan2(gap.cos());
     let limit = step * radians;
-    Ok(format_hex(cx, from_oklab_rgb(oklch_lab(l, c, h + shortest.clamp(-limit, limit)))))
+    let turned = lisp_max(-limit, lisp_min(limit, shortest));
+    Ok(format_hex(cx, from_oklab_rgb(oklch_lab(l, c, h + turned))))
 }}
 
 // `romacs-color-floor-on', computed natively over Oklab lightness and WCAG 2 luminance.
@@ -311,22 +327,27 @@ fn hex_colour(cx: &Leaf<'_>, v: Value) -> Option<HexColour> {
     Some((v, decode_rgb(&raw), raw))
 }
 
+const FACE_HAS_FG: u8 = 1;
+const FACE_HAS_BG: u8 = 2;
+const FACE_HAS_INH: u8 = 4;
+const FACE_HAS_INV: u8 = 8;
+const FACE_FG_OR_BG: u8 = 16;
+const FACE_INV: u8 = 32;
+
 #[derive(Clone, Copy)]
 struct ParsedFace {
     fg: Option<HexColour>,
     bg: Option<HexColour>,
     parents: Value,
-    has_fg: bool,
-    has_bg: bool,
-    has_inh: bool,
-    has_inv: bool,
-    fg_or_bg: bool,
-    inv: bool,
+    flags: u8,
 }
 
 impl ParsedFace {
     fn empty() -> Self {
-        Self { fg: None, bg: None, parents: Value::NIL, has_fg: false, has_bg: false, has_inh: false, has_inv: false, fg_or_bg: false, inv: false }
+        Self { fg: None, bg: None, parents: Value::NIL, flags: 0 }
+    }
+    fn has(&self, flag: u8) -> bool {
+        self.flags & flag != 0
     }
 }
 
@@ -339,98 +360,172 @@ fn clause_attrs(cx: &Leaf<'_>, clause: Value) -> Value {
     }
 }
 
-/// Scan a face attribute plist into OUT, first occurrence of each key winning.
-fn scan_plist(cx: &Leaf<'_>, mut rest: Value, keys: [Value; 4], out: &mut ParsedFace) {
-    while let Some((k, tail)) = cx.pair(rest) {
-        let Some((v, next)) = cx.pair(tail) else { break };
-        if k == keys[0] && !out.has_fg {
-            out.has_fg = true;
-            if v != Value::NIL { out.fg_or_bg = true; out.fg = hex_colour(cx, v); }
-        } else if k == keys[1] && !out.has_bg {
-            out.has_bg = true;
-            if v != Value::NIL { out.fg_or_bg = true; out.bg = hex_colour(cx, v); }
-        } else if k == keys[2] && !out.has_inh {
-            out.has_inh = true;
-            out.parents = v;
-        } else if k == keys[3] && !out.has_inv {
-            out.has_inv = true;
-            out.inv = v != Value::NIL;
-        }
-        rest = next;
+/// Cycle-checked, quit-checked collection of a proper Lisp list's elements.
+fn checked_elements(cx: &mut Leaf<'_>, list_val: Value) -> std::result::Result<Vec<Value>, Fault> {
+    let (mut tail, mut tortoise, mut steps, mut out) = (list_val, list_val, 0i64, Vec::new());
+    while let Some((item, _)) = cx.pair(tail) {
+        out.push(item);
+        (tail, tortoise, steps) = super::fns_equal::for_each_tail_step(cx, tail, tortoise, steps)?;
+        if steps % 1024 == 0 { cx.native_poll()?; }
     }
+    if tail != Value::NIL { return Err(Fault::Wrong("listp", list_val)); }
+    Ok(out)
+}
+
+/// Scan a face attribute plist into OUT, first occurrence of each key winning.
+fn scan_plist(cx: &mut Leaf<'_>, mut rest: Value, keys: [Value; 4], out: &mut ParsedFace) -> std::result::Result<(), Fault> {
+    let (mut tortoise, mut steps) = (rest, 0i64);
+    while let Some((k, _)) = cx.pair(rest) {
+        let (tail, t1, s1) = super::fns_equal::for_each_tail_step(cx, rest, tortoise, steps)?;
+        let Some((v, _)) = cx.pair(tail) else { break };
+        let (next, t2, s2) = super::fns_equal::for_each_tail_step(cx, tail, t1, s1)?;
+        if k == keys[0] && !out.has(FACE_HAS_FG) {
+            out.flags |= FACE_HAS_FG;
+            if v != Value::NIL { out.flags |= FACE_FG_OR_BG; out.fg = hex_colour(cx, v); }
+        } else if k == keys[1] && !out.has(FACE_HAS_BG) {
+            out.flags |= FACE_HAS_BG;
+            if v != Value::NIL { out.flags |= FACE_FG_OR_BG; out.bg = hex_colour(cx, v); }
+        } else if k == keys[2] && !out.has(FACE_HAS_INH) {
+            out.flags |= FACE_HAS_INH;
+            out.parents = v;
+        } else if k == keys[3] && !out.has(FACE_HAS_INV) {
+            out.flags |= FACE_HAS_INV;
+            if v != Value::NIL { out.flags |= FACE_INV; }
+        }
+        if s2 % 1024 == 0 { cx.native_poll()?; }
+        (rest, tortoise, steps) = (next, t2, s2);
+    }
+    Ok(())
 }
 
 /// Parse SPEC's graphic display attributes (first non-default clause over `default`).
-fn parse_face_spec(cx: &Leaf<'_>, spec: Value, default_sym: Value, keys: [Value; 4]) -> ParsedFace {
+fn parse_face_spec(cx: &mut Leaf<'_>, spec: Value, default_sym: Value, keys: [Value; 4]) -> std::result::Result<ParsedFace, Fault> {
     let mut out = ParsedFace::empty();
-    let (mut shown, mut base, mut tail) = (Value::NIL, Value::NIL, spec);
-    while let Some((clause, next)) = cx.pair(tail) {
+    let (mut shown, mut base, mut tail, mut tortoise, mut steps) = (Value::NIL, Value::NIL, spec, spec, 0i64);
+    while let Some((clause, _)) = cx.pair(tail) {
         let head = cx.pair(clause).map_or(Value::NIL, |(h, _)| h);
         if head == default_sym { base = clause; } else if shown == Value::NIL { shown = clause; }
-        tail = next;
+        (tail, tortoise, steps) = super::fns_equal::for_each_tail_step(cx, tail, tortoise, steps)?;
+        if steps % 1024 == 0 { cx.native_poll()?; }
     }
-    if shown != Value::NIL { scan_plist(cx, clause_attrs(cx, shown), keys, &mut out); }
-    if base != Value::NIL { scan_plist(cx, clause_attrs(cx, base), keys, &mut out); }
-    out
+    if shown != Value::NIL { scan_plist(cx, clause_attrs(cx, shown), keys, &mut out)?; }
+    if base != Value::NIL { scan_plist(cx, clause_attrs(cx, base), keys, &mut out)?; }
+    Ok(out)
 }
 
-/// Whether FACE carries terminal colours (exempt from contrast flooring).
-fn is_carrier_face(cx: &Leaf<'_>, face: Value) -> bool {
+/// Collect carrier face-name prefixes passed from Lisp.
+fn carrier_prefixes(cx: &mut Leaf<'_>, list_val: Value) -> std::result::Result<Vec<String>, Fault> {
+    let items = checked_elements(cx, list_val)?;
+    let mut out = Vec::with_capacity(items.len());
+    for v in items {
+        let Some(view) = cx.string_ref(v) else { return Err(Fault::Wrong("stringp", v)); };
+        if let Ok(s) = std::str::from_utf8(view.bytes) { out.push(s.to_owned()); }
+    }
+    Ok(out)
+}
+
+/// Whether FACE carries terminal colours under PREFIXES passed from Lisp.
+fn is_carrier_face(cx: &Leaf<'_>, face: Value, prefixes: &[String]) -> bool {
+    if prefixes.is_empty() { return false; }
     let Ok(name) = cx.symbol_name_ref(face) else { return false };
-    name.starts_with("ansi-color-")
-        || name.starts_with("term-color-")
-        || name.starts_with("eat-term-color-")
-        || name.starts_with("vterm-color-")
+    prefixes.iter().any(|p| name.starts_with(p.as_str()))
 }
 
 type EffColours = (Option<HexColour>, Option<HexColour>);
+type IndexedFaces = (std::collections::HashMap<u64, ParsedFace>, Vec<(Value, ParsedFace)>);
 
-/// Effective (FG, BG) for FACE through `:inherit` in INDEX, memoised in MEMO.
-fn effective_colours(
-    cx: &Leaf<'_>,
+struct InheritFrame {
+    face: u64,
+    fg: Option<HexColour>,
+    bg: Option<HexColour>,
+    parents: Vec<Value>,
+    next_parent: usize,
+}
+
+/// Cycle-checked, quit-checked extraction of non-nil parent face symbols from `:inherit`.
+fn collect_parents(cx: &mut Leaf<'_>, parents: Value) -> std::result::Result<Vec<Value>, Fault> {
+    if parents == Value::NIL { return Ok(Vec::new()); }
+    if cx.pair(parents).is_none() { return Ok(vec![parents]); }
+    let (mut tail, mut tortoise, mut steps, mut out) = (parents, parents, 0i64, Vec::new());
+    while let Some((parent, _)) = cx.pair(tail) {
+        if parent != Value::NIL { out.push(parent); }
+        (tail, tortoise, steps) = super::fns_equal::for_each_tail_step(cx, tail, tortoise, steps)?;
+        if steps % 1024 == 0 { cx.native_poll()?; }
+    }
+    Ok(out)
+}
+
+/// Push FACE onto the explicit inheritance stack or return its immediately known colours.
+fn start_inherit_frame(
+    cx: &mut Leaf<'_>,
     face: Value,
     index: &std::collections::HashMap<u64, ParsedFace>,
     memo: &mut std::collections::HashMap<u64, EffColours>,
-) -> EffColours {
-    if let Some(&cached) = memo.get(&face.0) { return cached; }
+    stack: &mut Vec<InheritFrame>,
+) -> std::result::Result<Option<EffColours>, Fault> {
+    if let Some(&cached) = memo.get(&face.0) { return Ok(Some(cached)); }
     let Some(&entry) = index.get(&face.0) else {
         memo.insert(face.0, (None, None));
-        return (None, None);
+        return Ok(Some((None, None)));
     };
-    let (mut fg, mut bg) = (entry.fg, entry.bg);
-    if entry.parents == Value::NIL || (fg.is_some() && bg.is_some()) {
-        memo.insert(face.0, (fg, bg));
-        return (fg, bg);
+    if entry.parents == Value::NIL || (entry.fg.is_some() && entry.bg.is_some()) {
+        let val = (entry.fg, entry.bg);
+        memo.insert(face.0, val);
+        return Ok(Some(val));
     }
     memo.insert(face.0, (None, None));
-    if cx.pair(entry.parents).is_none() {
-        let (pfg, pbg) = effective_colours(cx, entry.parents, index, memo);
-        fg = fg.or(pfg);
-        bg = bg.or(pbg);
-    } else {
-        let mut tail = entry.parents;
-        while let Some((parent, next)) = cx.pair(tail) {
-            if parent != Value::NIL && (fg.is_none() || bg.is_none()) {
-                let (pfg, pbg) = effective_colours(cx, parent, index, memo);
-                fg = fg.or(pfg);
-                bg = bg.or(pbg);
+    let parents = collect_parents(cx, entry.parents)?;
+    stack.push(InheritFrame { face: face.0, fg: entry.fg, bg: entry.bg, parents, next_parent: 0 });
+    Ok(None)
+}
+
+/// Effective (FG, BG) for ROOT through `:inherit` in INDEX, iterative and stack-safe.
+fn effective_colours(
+    cx: &mut Leaf<'_>,
+    root: Value,
+    index: &std::collections::HashMap<u64, ParsedFace>,
+    memo: &mut std::collections::HashMap<u64, EffColours>,
+) -> std::result::Result<EffColours, Fault> {
+    let mut stack = Vec::new();
+    if let Some(done) = start_inherit_frame(cx, root, index, memo, &mut stack)? { return Ok(done); }
+    let mut steps: usize = 0;
+    while let Some(top) = stack.last_mut() {
+        steps += 1;
+        if steps.is_multiple_of(1024) { cx.native_poll()?; }
+        if top.next_parent >= top.parents.len() || (top.fg.is_some() && top.bg.is_some()) {
+            let (face_id, done) = (top.face, (top.fg, top.bg));
+            stack.pop();
+            memo.insert(face_id, done);
+            if let Some(caller) = stack.last_mut() {
+                caller.fg = caller.fg.or(done.0);
+                caller.bg = caller.bg.or(done.1);
+            } else {
+                return Ok(done);
             }
-            tail = next;
+        } else {
+            let parent = top.parents[top.next_parent];
+            top.next_parent += 1;
+            if let Some(done) = start_inherit_frame(cx, parent, index, memo, &mut stack)?
+                && let Some(caller) = stack.last_mut()
+            {
+                caller.fg = caller.fg.or(done.0);
+                caller.bg = caller.bg.or(done.1);
+            }
         }
     }
-    memo.insert(face.0, (fg, bg));
-    (fg, bg)
+    Ok((None, None))
 }
 
 /// Collect a Lisp list of symbols into a u64 hash set.
 fn symbol_set(cx: &mut Leaf<'_>, list_val: Value) -> std::result::Result<std::collections::HashSet<u64>, Fault> {
-    Ok(elements(cx, list_val)?.into_iter().map(|v| v.0).collect())
+    Ok(checked_elements(cx, list_val)?.into_iter().map(|v| v.0).collect())
 }
 
 struct FloorPolicy {
     labels: std::collections::HashSet<u64>,
     dim: std::collections::HashSet<u64>,
     exempt: std::collections::HashSet<u64>,
+    carriers: Vec<String>,
     dim_hex: Vec<[u8; 7]>,
     canvas: Option<HexColour>,
 }
@@ -439,22 +534,23 @@ struct FloorPolicy {
 fn index_floor_candidates(
     cx: &mut Leaf<'_>,
     rows: Value,
-    exempt: &std::collections::HashSet<u64>,
-) -> std::result::Result<(std::collections::HashMap<u64, ParsedFace>, Vec<(Value, ParsedFace)>), Fault> {
+    policy: &FloorPolicy,
+) -> std::result::Result<IndexedFaces, Fault> {
     let keys = [cx.intern(":foreground"), cx.intern(":background"), cx.intern(":inherit"), cx.intern(":inverse-video")];
     let default_sym = cx.intern("default");
-    let row_items = elements(cx, rows)?;
+    let row_items = checked_elements(cx, rows)?;
     let mut index = std::collections::HashMap::with_capacity(row_items.len());
     let mut candidates = Vec::with_capacity(row_items.len());
-    for row in row_items {
+    for (i, row) in row_items.into_iter().enumerate() {
+        if i.is_multiple_of(1024) { cx.native_poll()?; }
         let Some((face, rest)) = cx.pair(row) else { continue };
         let Some((spec, _)) = cx.pair(rest) else { continue };
-        let parsed = parse_face_spec(cx, spec, default_sym, keys);
+        let parsed = parse_face_spec(cx, spec, default_sym, keys)?;
         if parsed.fg.is_some() || parsed.bg.is_some() || parsed.parents != Value::NIL {
             index.insert(face.0, parsed);
         }
-        if parsed.fg_or_bg && !parsed.inv && (parsed.fg.is_some() || parsed.parents != Value::NIL)
-            && !exempt.contains(&face.0) && !is_carrier_face(cx, face)
+        if parsed.has(FACE_FG_OR_BG) && !parsed.has(FACE_INV) && (parsed.fg.is_some() || parsed.parents != Value::NIL)
+            && !policy.exempt.contains(&face.0) && !is_carrier_face(cx, face, &policy.carriers)
         {
             candidates.push((face, parsed));
         }
@@ -468,13 +564,14 @@ fn compute_floor_moves(
     index: &std::collections::HashMap<u64, ParsedFace>,
     candidates: &[(Value, ParsedFace)],
     policy: &FloorPolicy,
-) -> Vec<Value> {
+) -> std::result::Result<Vec<Value>, Fault> {
     let mut memo = std::collections::HashMap::with_capacity(128);
     let mut pair_cache: std::collections::HashMap<([u8; 3], [u8; 3], u64), Option<Value>> = std::collections::HashMap::with_capacity(128);
-    let mut moves = Vec::new();
-    for &(face, parsed) in candidates {
+    let mut out = Vec::new();
+    for (i, &(face, parsed)) in candidates.iter().enumerate() {
+        if i.is_multiple_of(1024) { cx.native_poll()?; }
         let (fg, bg) = if parsed.parents != Value::NIL && (parsed.fg.is_none() || parsed.bg.is_none()) {
-            effective_colours(cx, face, index, &mut memo)
+            effective_colours(cx, face, index, &mut memo)?
         } else {
             (parsed.fg, parsed.bg)
         };
@@ -498,25 +595,28 @@ fn compute_floor_moves(
         });
         if let Some(moved_val) = moved {
             let min_val = cx.float(minimum);
-            moves.push(list(cx, &[face, fg_val, moved_val, bg_val, min_val]));
+            out.push(list(cx, &[face, fg_val, moved_val, bg_val, min_val]));
         }
     }
-    moves
+    Ok(out)
 }
 
 // Compute contrast-floor moves (FACE FG MOVED BG MINIMUM) for ROWS on CANVAS.
+// CARRIER_POLICY is `(EXEMPT . CARRIER-PREFIXES)' from Lisp.
 defsubr! { name = "romacs-color--floor-faces", gnu = "romacs:faces", effect = Pure,
-fn romacs_color_floor_faces(cx, rows: Value, canvas: Value, dim_colours: Value, labels: Value, dim: Value, exempt: Value) {
+fn romacs_color_floor_faces(cx, rows: Value, canvas: Value, dim_colours: Value, labels: Value, dim: Value, carrier_policy: Value) {
+    let (exempt_val, carriers_val) = cx.pair(carrier_policy).unwrap_or((carrier_policy, Value::NIL));
     let policy = FloorPolicy {
         labels: symbol_set(cx, labels)?,
         dim: symbol_set(cx, dim)?,
-        exempt: symbol_set(cx, exempt)?,
-        dim_hex: elements(cx, dim_colours)?.into_iter().filter_map(|v| hex_colour(cx, v).map(|c| c.2)).collect(),
+        exempt: symbol_set(cx, exempt_val)?,
+        carriers: carrier_prefixes(cx, carriers_val)?,
+        dim_hex: checked_elements(cx, dim_colours)?.into_iter().filter_map(|v| hex_colour(cx, v).map(|c| c.2)).collect(),
         canvas: hex_colour(cx, canvas),
     };
-    let (index, candidates) = index_floor_candidates(cx, rows, &policy.exempt)?;
-    let moves = compute_floor_moves(cx, &index, &candidates, &policy);
-    Ok(list(cx, &moves))
+    let (index, candidates) = index_floor_candidates(cx, rows, &policy)?;
+    let out = compute_floor_moves(cx, &index, &candidates, &policy)?;
+    Ok(list(cx, &out))
 }}
 
 /// COLOR's 16-bit (R G B) on Romacs's one display, which shows every
@@ -594,11 +694,72 @@ mod tests {
                        '((ok ((t :foreground "#ffffff")))
                          (fail ((t :foreground "#333333")))
                          (ansi-color-red ((t :foreground "#333333"))))
-                       "#000000" nil nil nil nil))"##,
+                       "#000000" nil nil nil '(nil . ("ansi-color-"))))"##,
         ).unwrap();
         assert_eq!(
             vm.display(got).unwrap(),
             r##"("#636363" "#708eff" "#bf9361" "#44629b" t "#757575" "#767676" ((fail "#333333" "#757575" "#000000" 4.5)))"##
         );
+    }
+
+    #[test]
+    fn rotate_and_oklch_handle_negative_step_nan_and_inf_without_panicking() {
+        let mut vm = crate::Vm::new();
+        let got = vm.eval_source_raw(
+            r##"(let* ((lab (romacs-color-oklab "#336699"))
+                       (c (sqrt (+ (* (nth 1 lab) (nth 1 lab)) (* (nth 2 lab) (nth 2 lab)))))
+                       (h (atan (nth 2 lab) (nth 1 lab)))
+                       (rad (/ 3.141592653589793 180))
+                       (gap (- (* 29 rad) h))
+                       (shortest (atan (sin gap) (cos gap)))
+                       (limit (* -12 rad))
+                       (expected-neg (romacs-color-from-oklab
+                                      (romacs-color--oklch (nth 0 lab) c (+ h (max (- limit) (min limit shortest)))))))
+                  (list (equal (romacs-color-rotate "#336699" 29 -12) expected-neg)
+                        (stringp (romacs-color-rotate "#336699" 29 0.0e+NaN))
+                        (stringp (romacs-color-rotate "#336699" 0.0e+NaN 12))
+                        (stringp (romacs-color-lift "#336699" 0.0e+NaN))
+                        (stringp (romacs-color-chroma "#336699" 1.0e+INF))))"##,
+        ).unwrap();
+        assert_eq!(vm.display(got).unwrap(), "(t t t t t)");
+    }
+
+    #[test]
+    fn floor_faces_handles_cycles_deep_inherit_and_live_carrier_prefixes() {
+        let mut vm = crate::Vm::new();
+        let got = vm.eval_source_raw(
+            r##"(let* ((circ-inh (list 'p))
+                       (_ (setcdr circ-inh circ-inh))
+                       (circ-plist (list :foreground "#ffffff"))
+                       (_ (setcdr (cdr circ-plist) circ-plist))
+                       (circ-spec (list (list t :foreground "#ffffff")))
+                       (_ (setcdr circ-spec circ-spec))
+                       (rows (list (list 'leaf '((t :foreground "#333333")))))
+                       (prev 'leaf))
+                  (let ((i 0))
+                    (while (< i 5000)
+                      (let ((name (intern (format "deep-%d" i))))
+                        (setq rows (cons (list name (list (list t :inherit prev :background "#000000"))) rows)
+                              prev name
+                              i (1+ i)))))
+                  (let ((deep-moves (romacs-color--floor-faces rows "#000000" nil nil nil nil))
+                        (mutual (romacs-color--floor-faces
+                                 '((a ((t :inherit b :background "#000000")))
+                                   (b ((t :inherit a :foreground "#333333"))))
+                                 "#000000" nil nil nil nil))
+                        (narrow (romacs-color--floor-faces
+                                 '((ansi-color-red ((t :foreground "#333333")))
+                                   (term-color-red ((t :foreground "#333333"))))
+                                 "#000000" nil nil nil '(nil . ("ansi-color-")))))
+                    (list (condition-case e (romacs-color--floor-faces (list (list 'c (list (list t :background "#000000" :inherit circ-inh)))) "#000000" nil nil nil nil) (error (car e)))
+                          (condition-case e (romacs-color--floor-faces (list (list 'p (list (cons t circ-plist)))) "#000000" nil nil nil nil) (error (car e)))
+                          (condition-case e (romacs-color--floor-faces (list (list 's circ-spec)) "#000000" nil nil nil nil) (error (car e)))
+                          (= (length deep-moves) 5001)
+                          (eq (car (car deep-moves)) 'deep-4999)
+                          (= (length mutual) 2)
+                          (= (length narrow) 1)
+                          (eq (car (car narrow)) 'term-color-red))))"##,
+        ).unwrap();
+        assert_eq!(vm.display(got).unwrap(), "(circular-list circular-list circular-list t t t t t)");
     }
 }
