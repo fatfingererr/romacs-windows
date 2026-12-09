@@ -4,13 +4,18 @@
 //! (`quiet_insert_value`). The first entry that is anything else, or would
 //! run Lisp or signal, is left at the head of the list for simple.el's
 //! loop, which applies it as before, so what a hook or an error sees is
-//! what it always saw.
+//! what it always saw.  So is one whose marker records run past
+//! `MARKER_RECORDS` (a circular tail; the loop's own walk answers C-g) or end
+//! in a dotted tail, which simple.el signals on before it inserts.
 use crate::data::Object;
 use crate::prim::Fault;
 use crate::{Value, Vm};
 use crate::quit::Steps;
 
 type Faulty<T> = std::result::Result<T, Fault>;
+
+/// The most (MARKER . ADJUSTMENT) records read after one deletion.
+const MARKER_RECORDS: usize = 4096;
 
 /// The (MARKER . ADJUSTMENT) records after a (TEXT . POS) entry.
 struct Adjustments {
@@ -47,8 +52,8 @@ impl Vm {
         let Some((text, pos)) = self.cons_pair_if(entry) else { return Ok(None) };
         let (Some(pos), Some(Object::String(_))) = (pos.integer_value(), self.object_if(text)) else { return Ok(None) };
         let (_, begv, zv) = self.point_extent()?;
-        let at = pos.checked_abs().filter(|at| (begv..=zv).contains(at));
-        let (Some(at), Some(marks)) = (at, self.undo_adjustments(rest, pos.abs())?) else { return Ok(None) };
+        let Some(at) = pos.checked_abs().filter(|at| (begv..=zv).contains(at)) else { return Ok(None) };
+        let Some(marks) = self.undo_adjustments(rest, at)? else { return Ok(None) };
         let goto = |vm: &mut Self, at: i64| Value::integer(at).ok().and_then(|at| crate::point_reads::goto_char(vm, at));
         if goto(self, at).is_none() || !self.quiet_insert_value(text, false)? { return Ok(None); }
         // The insertion had the buffer's claim, so point moves back.
@@ -60,10 +65,12 @@ impl Vm {
     }
 
     /// The marker records heading REST, those of markers at AT in this
-    /// buffer valid; None for a record whose adjustment is a bignum, which
-    /// simple.el's loop reads instead.
+    /// buffer valid; None, for simple.el's loop to read them, when one's
+    /// adjustment is a bignum, there are over `MARKER_RECORDS` of them, or
+    /// a dotted tail ends them.
     fn undo_adjustments(&self, mut rest: Value, at: i64) -> Faulty<Option<Adjustments>> {
         let mut valid = Vec::new();
+        let mut records = 0..MARKER_RECORDS;
         while let Some((record, tail)) = self.cons_pair_if(rest)
             && let Some((marker, adjustment)) = self.cons_pair_if(record)
             && let Some(Object::Marker(m)) = self.object_if(marker)
@@ -72,12 +79,14 @@ impl Vm {
                 if matches!(self.object_if(adjustment), Some(Object::Bignum(_))) { return Ok(None); }
                 break;
             };
+            if records.next().is_none() { return Ok(None); }
             if m.buffer == self.buffer_cell() && self.marker_position_value(marker).map_err(Fault::Error)?.integer_value() == Some(at) {
                 valid.push((marker, adjustment));
             }
             rest = tail;
         }
-        Ok(Some(Adjustments { valid, rest }))
+        let dotted = rest != Value::NIL && self.cons_pair_if(rest).is_none();
+        Ok((!dotted).then_some(Adjustments { valid, rest }))
     }
 
     /// `(set-marker MARKER (- MARKER ADJUSTMENT))` in the current buffer,

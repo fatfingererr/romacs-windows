@@ -135,6 +135,44 @@ error UNDO signalled and the state."
      (delete-region 5 9)
      (setq buffer-read-only t))))
 
+(defun undo-quietly-tests--entry (marker-records)
+  "A reinsertion of \"x\" at 2 with MARKER-RECORDS after it.
+MARKER-RECORDS gets a marker at 2 and returns the list's tail."
+  (cons (cons "x" 2) (funcall marker-records (copy-marker 2))))
+
+(ert-deftest undo-quietly-circular-marker-records-go-to-lisp ()
+  "A deletion whose marker records never end is handed back whole."
+  (with-temp-buffer
+    (insert "abc")
+    (let ((list (undo-quietly-tests--entry
+                 (lambda (m) (let ((records (list (cons m 0))))
+                               (setcdr records records))))))
+      (should (eq (romacs--undo-quietly list) list))
+      (should (equal (buffer-string) "abc")))))
+
+(ert-deftest undo-quietly-narrowing-signals-before-marker-records ()
+  "Outside the narrowing, the error comes first, whatever the records."
+  (with-temp-buffer
+    (insert "abcdefgh")
+    (narrow-to-region 5 9)
+    (let ((list (undo-quietly-tests--entry
+                 (lambda (m) (let ((records (list (cons m 0))))
+                               (setcdr records records))))))
+      (should (equal (cadr (should-error (primitive-undo 1 list)))
+                     "Changes to be undone are outside visible portion of buffer"))
+      (widen)
+      (should (equal (buffer-string) "abcdefgh")))))
+
+(ert-deftest undo-quietly-dotted-tail-signals-before-inserting ()
+  "A dotted tail after the records signals with the text not put back."
+  (dolist (tail (list (lambda (m) (cons (cons m 0) 'foo))
+                      (lambda (_) 'foo)))
+    (with-temp-buffer
+      (insert "abc")
+      (should-error (primitive-undo 1 (undo-quietly-tests--entry tail))
+                    :type 'wrong-type-argument)
+      (should (equal (buffer-string) "abc")))))
+
 (ert-deftest undo-quietly-undo-and-redo-round-trip ()
   (undo-quietly-tests--same
    #'undo-quietly-tests--flush
