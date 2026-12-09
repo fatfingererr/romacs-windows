@@ -21,7 +21,7 @@ fn shift_in(p: usize, at: usize, len: usize, moves: bool) -> usize {
 }
 
 /// P after RANGE is deleted: inside it goes to its start.
-fn shift_out(p: usize, range: &Range<usize>) -> usize {
+pub(crate) fn shift_out(p: usize, range: &Range<usize>) -> usize {
     if p >= range.end {
         p - range.len()
     } else {

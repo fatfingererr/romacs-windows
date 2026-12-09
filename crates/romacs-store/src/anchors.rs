@@ -90,6 +90,29 @@ fn bias_of(right: bool) -> Bias {
     if right { Bias::Right } else { Bias::Left }
 }
 
+/// Where positions go when spans are deleted, read in ascending order.
+struct SpanMap<'a> {
+    spans: &'a [std::ops::Range<usize>],
+    /// The first span not wholly before the last position read.
+    next: usize,
+    /// The bytes of the spans before it.
+    gone: u32,
+}
+
+impl SpanMap<'_> {
+    /// Where POS goes, POS not below the last position read.
+    fn at(&mut self, pos: u32) -> u32 {
+        while let Some(span) = self.spans.get(self.next).filter(|span| narrow(span.end) < pos) {
+            self.gone += narrow(span.len());
+            self.next += 1;
+        }
+        match self.spans.get(self.next) {
+            Some(span) if narrow(span.start) <= pos => narrow(span.start) - self.gone,
+            _ => pos - self.gone,
+        }
+    }
+}
+
 /// The anchors of one text.
 #[derive(Clone)]
 pub struct Anchors {
@@ -584,6 +607,45 @@ impl Anchors {
             let root = self.merge(t, hi, tagged);
             self.link_root(tree, root);
         }
+    }
+
+    /// SPANS deleted: ascending, disjoint and non-empty ranges of the
+    /// positions as they are. Each anchor goes where deleting the spans one
+    /// by one leaves it: inside or at the end of one, to its start. One
+    /// walk over the anchors between the first span's start and the last
+    /// one's end, and a shift of those after them.
+    pub fn delete_spans(&mut self, spans: &[std::ops::Range<usize>]) {
+        let (Some(first), Some(last)) = (spans.first(), spans.last()) else { return };
+        if self.is_empty() {
+            return;
+        }
+        let (a, b) = (narrow(first.start), narrow(last.end));
+        let gone = narrow(spans.iter().map(std::ops::Range::len).sum());
+        for tree in 0..2 {
+            let tagged = self.has_tags[tree];
+            let (lo, rest) = self.split(self.roots[tree], a + 1, tagged);
+            let (mid, hi) = self.split(rest, b.saturating_add(1), tagged);
+            if mid != NIL || hi != NIL {
+                self.has_tags[tree] = true;
+            }
+            self.remap_spans(mid, &mut SpanMap { spans, next: 0, gone: 0 });
+            self.apply(hi, Tag { assign: NIL, add: gone.wrapping_neg() });
+            let tagged = self.has_tags[tree];
+            let t = self.merge(lo, mid, tagged);
+            let root = self.merge(t, hi, tagged);
+            self.link_root(tree, root);
+        }
+    }
+
+    /// Each anchor of the subtree T, in order, moved by MAP.
+    fn remap_spans(&mut self, t: u32, map: &mut SpanMap<'_>) {
+        if t == NIL {
+            return;
+        }
+        let Entry { l, r, pos, .. } = self.push_entry(t);
+        self.remap_spans(l, map);
+        self.e_mut(t).pos = map.at(pos);
+        self.remap_spans(r, map);
     }
 
     /// Whether any anchor lies at positions A..=B.

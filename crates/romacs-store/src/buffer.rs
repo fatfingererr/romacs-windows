@@ -544,12 +544,17 @@ impl<V: Value> Buffer<V> {
         }
         self.lower_op(&mut op);
         let delta = self.apply_op(&op, place)?;
+        self.log_op(op);
+        Ok(delta)
+    }
+
+    /// OP, applied, as the next version.
+    pub(crate) fn log_op(&mut self, op: Op<V>) {
         self.version += 1;
         if let Some(gone) = self.log.push((self.version, op), LOG_KEEP) {
             self.fold_dropped(&gone);
             self.log.recycle(gone);
         }
-        Ok(delta)
     }
 }
 

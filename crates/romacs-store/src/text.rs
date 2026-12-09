@@ -486,6 +486,7 @@ pub struct Text {
     multibyte: bool,
 }
 
+mod remove;
 mod within;
 
 impl Default for Text {
@@ -861,14 +862,6 @@ impl Text {
         let rest = self.tree.split_off(at);
         self.tree.append(mid);
         self.tree.append(rest);
-    }
-
-    /// Remove RANGE (on checked character boundaries), returning it when KEEP.
-    pub(crate) fn remove(&mut self, range: Range<usize>, keep: bool) -> Option<Piece> {
-        let mut mid = self.tree.split_off(range.start);
-        let rest = mid.split_off(range.end - range.start);
-        self.tree.append(rest);
-        keep.then(|| Piece::from_chunks(mid.items().cloned().collect(), self.multibyte))
     }
 
     #[cfg(test)]
