@@ -60,28 +60,41 @@ impl Cursor {
 /// The innermost entry below AT, and the point below it: frame `f - 1` when
 /// it is derived and no native was made above it, else the innermost native.
 /// A frame whose call recorded a native activation is not an entry: its
-/// activation is. O(1) amortized over a walk.
-pub(super) fn step(natives: &[Activation], frames: &[Frame], mut at: Cursor) -> Option<(Entry, Cursor)> {
-    loop {
-        let below = match at.frames.checked_sub(1) {
-            None => 0,
-            Some(f) => match frames[f].derived() {
-                Some(n) => n,
-                None => {
-                    at.frames = f;
-                    continue;
-                }
-            },
-        };
-        if at.natives > below {
-            at.natives -= 1;
-            return Some((Entry::Native(at.natives), at));
+/// activation is, and no derived frame below it was entered above that, so
+/// the natives above it are entries without a look further down. O(1) but
+/// for frames that list nothing, each passed once over a walk.
+pub(super) fn step(natives: &[Activation], frames: &[Frame], at: Cursor) -> Option<(Entry, Cursor)> {
+    debug_assert!(at.natives <= natives.len(), "a cursor within the stack");
+    for (j, frame) in frames[..at.frames].iter().enumerate().rev() {
+        let Some((floor, derived)) = frame.floor() else { continue };
+        if at.natives > floor {
+            return Some((Entry::Native(at.natives - 1), Cursor { frames: j + 1, natives: at.natives - 1 }));
         }
-        debug_assert!(at.natives <= natives.len(), "a cursor within the stack");
-        at.frames = at.frames.checked_sub(1)?;
-        if !frames[at.frames].listed() { continue; }
-        return Some((Entry::Frame(at.frames), at));
+        if derived && frame.listed() {
+            return Some((Entry::Frame(j), Cursor { frames: j, natives: at.natives }));
+        }
     }
+    let natives = at.natives.checked_sub(1)?;
+    Some((Entry::Native(natives), Cursor { frames: 0, natives }))
+}
+/// The point N entries out from AT's innermost, if it has an entry: N
+/// `step`s, each run of natives above a frame passed in one move.
+pub(super) fn skip(natives: &[Activation], frames: &[Frame], mut at: Cursor, mut n: usize) -> Option<Cursor> {
+    debug_assert!(at.natives <= natives.len(), "a cursor within the stack");
+    for (j, frame) in frames[..at.frames].iter().enumerate().rev() {
+        let Some((floor, derived)) = frame.floor() else { continue };
+        let run = at.natives.saturating_sub(floor);
+        if run > n {
+            return Some(Cursor { frames: j + 1, natives: at.natives - n });
+        }
+        at.natives -= run;
+        n -= run;
+        if derived && frame.listed() {
+            let Some(rest) = n.checked_sub(1) else { return Some(Cursor { frames: j + 1, natives: at.natives }) };
+            n = rest;
+        }
+    }
+    (at.natives > n).then(|| Cursor { frames: 0, natives: at.natives - n })
 }
 
 /// Where a call's arguments are read from, as GNU's `record_in_backtrace`
@@ -446,11 +459,8 @@ impl Vm {
         Ok(self.backtrace_out(at, offset))
     }
     /// The point N entries out from AT's innermost, if it has an entry.
-    pub(super) fn backtrace_out(&self, mut at: Cursor, n: usize) -> Option<Cursor> {
-        for _ in 0..n {
-            at = self.backtrace_step(at)?.1;
-        }
-        self.backtrace_step(at).map(|_| at)
+    pub(super) fn backtrace_out(&self, at: Cursor, n: usize) -> Option<Cursor> {
+        skip(&self.mutator.backtrace.frames, &self.mutator_rest.frames, at, n)
     }
     /// The innermost entry below AT, which has one.
     pub(super) fn backtrace_entry_at(&self, at: Cursor) -> Entry {
