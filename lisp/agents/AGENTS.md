@@ -19,7 +19,7 @@ drivers, the MCP bridge, and the chat/board UI.
   `lisp/agents/romacs-agent-delegate.el`, `lisp/agents/romacs-agent-task-read.el`,
   `lisp/agents/romacs-agent-tools.el`, `lisp/agents/romacs-agent-context.el` (context),
   `lisp/agents/romacs-agent-rows.el` (rows), and leaf bridges (`lisp/agents/romacs-agent-gnosis.el`,
-  `lisp/agents/romacs-agent-documents.el`, `lisp/agents/romacs-agent-browser.el`, `lisp/agents/romacs-agent-mail.el`). Chat log DAG:
+  `lisp/agents/romacs-agent-documents.el`, `lisp/agents/romacs-agent-browser.el`, `lisp/agents/romacs-agent-mail.el`, `lisp/agents/romacs-agent-term.el`). Chat log DAG:
   `lisp/agents/romacs-agent-log-core.el` -> `lisp/agents/romacs-agent-log-blocks.el` ->
   `lisp/agents/romacs-agent-log-render.el` -> `lisp/agents/romacs-agent-log-source.el` ->
   `lisp/agents/romacs-agent-log-draft.el` -> `lisp/agents/romacs-agent-log.el`.

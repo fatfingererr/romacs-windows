@@ -295,6 +295,19 @@ impl TerminalStyles {
             })
             .collect()
     }
+
+    pub(crate) fn hidden_ranges(&self, from_byte: usize) -> Vec<Range<usize>> {
+        let from = self.origin + from_byte;
+        let start = self.runs.partition_point(|run| run.bytes.end <= from);
+        (start..self.runs.len())
+            .filter_map(|index| {
+                let run = &self.runs[index];
+                run.style.hidden.then(|| {
+                    run.bytes.start.saturating_sub(self.origin)..run.bytes.end.saturating_sub(self.origin)
+                })
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]

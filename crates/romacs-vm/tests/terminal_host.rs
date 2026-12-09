@@ -1230,3 +1230,31 @@ fn hyperlinks_land_and_clear_outside_a_narrowing() {
     publish(&mut vm, 3, "$ ls\nfile\n$ x", Vec::new());
     assert_eq!(link(&mut vm), "nil", "AND_CLEAR_THERE");
 }
+
+#[test]
+fn silent_exit_and_hidden_ranges_are_exposed_to_lisp() {
+    let (mut vm, state) = setup();
+    let hidden_style = TerminalStyle { hidden: true, ..Default::default() };
+    {
+        let mut s = state.borrow_mut();
+        s.pending = true;
+        let text = "pass: secret\n";
+        let mut batch = TerminalBatch::full(2, text, text.len(), 0);
+        batch.grids[0].styles = vec![TerminalStyleRun { bytes: 6..12, style: hidden_style }];
+        s.batch = Some(batch);
+    }
+    vm.poll_terminal_output().unwrap();
+    let hidden = vm.eval_source("(plist-get (romacs--term-state terminal-id) :hidden-ranges)").unwrap().display().unwrap();
+    assert_eq!(hidden, "((7 . 13))", "SGR_8_HIDDEN_SPANS_REACH_TERM_STATE");
+    let _ = vm.eval_source("(romacs--term-drain-events)").unwrap();
+    assert!(!vm.has_terminal_events());
+    // Silent process exit with no grid delta still emits `:exited t' once.
+    state.borrow_mut().screen.running = false;
+    vm.poll_terminal_output().unwrap();
+    assert!(vm.has_terminal_events(), "SILENT_EXIT_QUEUES_TERMINAL_EVENT");
+    let drained = vm.eval_source("(romacs--term-drain-events)").unwrap().display().unwrap();
+    assert!(drained.contains(":exited t"), "{drained}");
+    assert!(!vm.has_terminal_events());
+    vm.poll_terminal_output().unwrap();
+    assert!(!vm.has_terminal_events(), "SILENT_EXIT_FIRES_ONCE");
+}

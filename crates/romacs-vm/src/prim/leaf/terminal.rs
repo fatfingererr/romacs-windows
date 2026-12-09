@@ -289,44 +289,53 @@ impl Leaf<'_> {
             let ev = std::mem::take(&mut binding.events);
             drained.push((
                 binding.buffer,
-                ev.title_changed.then(|| binding.title.clone()),
+                (ev.title_changed, ev.title_changed.then(|| binding.title.clone()).flatten()),
                 ev.cwd_changed.then(|| (binding.cwd.clone(), binding.sideband.cwd_host.clone())),
-                ev.bell_rang,
-                ev.clipboard,
-                ev.attach_failed,
+                (ev.bell_rang, ev.exited, ev.clipboard, ev.attach_failed),
                 binding.sideband.drain(),
             ));
         }
         let mut list = Value::NIL;
-        for (buffer, title, cwd, bell, clipboard, attach_failed, sideband) in drained.into_iter().rev() {
+        for (buffer, title, cwd, flags, sideband) in drained.into_iter().rev() {
             let mut items = vec![buffer];
-            if let Some(title) = title {
-                items.push(self.intern(":title"));
-                items.push(match title { Some(s) => self.string(&s), None => Value::NIL });
-            }
-            if let Some((cwd, host)) = cwd {
-                items.push(self.intern(":cwd"));
-                items.push(match cwd { Some(s) => self.string(&s), None => Value::NIL });
-                items.push(self.intern(":cwd-host"));
-                items.push(match host { Some(s) => self.string(&s), None => Value::NIL });
-            }
-            if bell {
-                items.push(self.intern(":bell"));
-                items.push(Value::TRUE);
-            }
-            if let Some(text) = clipboard {
-                items.push(self.intern(":clipboard"));
-                items.push(self.string(&text));
-            }
-            if let Some(error) = attach_failed {
-                items.push(self.intern(":attach-failed"));
-                items.push(self.string(&error));
-            }
+            self.metadata_event_items(&mut items, title, cwd, flags);
             self.sideband_items(&mut items, sideband);
             let entry = self.vm.list_value(&items);
             list = self.cons(entry, list);
         }
         list
+    }
+
+    fn metadata_event_items(
+        &mut self,
+        items: &mut Vec<Value>,
+        (title_changed, title): (bool, Option<String>),
+        cwd: Option<(Option<String>, Option<String>)>,
+        (bell, exited, clipboard, attach_failed): (bool, bool, Option<String>, Option<String>),
+    ) {
+        if title_changed {
+            items.extend([self.intern(":title"), title.as_deref().map_or(Value::NIL, |s| self.string(s))]);
+        }
+        if let Some((cwd, host)) = cwd {
+            items.extend([
+                self.intern(":cwd"),
+                cwd.as_deref().map_or(Value::NIL, |s| self.string(s)),
+                self.intern(":cwd-host"),
+                host.as_deref().map_or(Value::NIL, |s| self.string(s)),
+            ]);
+        }
+        if bell {
+            items.extend([self.intern(":bell"), Value::TRUE]);
+        }
+        if exited {
+            items.extend([self.intern(":exited"), Value::TRUE]);
+        }
+        if let Some(text) = clipboard {
+            items.extend([self.intern(":clipboard"), self.string(&text)]);
+        }
+        if let Some(error) = attach_failed {
+            items.extend([self.intern(":attach-failed"), self.string(&error)]);
+        }
     }
 
     pub(crate) fn terminal_state(&mut self, session: i64) -> Out {
@@ -350,7 +359,11 @@ impl Leaf<'_> {
             binding.bell,
             binding.screen_gen,
         );
-        let (title, cwd) = (binding.title.clone(), binding.cwd.clone());
+        let (title, cwd, hidden) = (
+            binding.title.clone(),
+            binding.cwd.clone(),
+            if published { binding.styles.hidden_ranges(screen) } else { Vec::new() },
+        );
         let mut items = self.terminal_state_flags(buffer, (screen_pending, following), state, shape, (bell, screen_gen))?;
         if let Some(error) = attach_error {
             items.extend([self.intern(":attach-error"), self.string(&error)]);
@@ -361,19 +374,52 @@ impl Leaf<'_> {
         if let Some(cwd) = cwd {
             items.extend([self.intern(":cwd"), self.string(&cwd)]);
         }
-        if published
-            && let crate::data::Object::Buffer(text) = self.vm.object(buffer).map_err(Fault::Error)?
-        {
-            let pos = |byte| text.char_of_byte(crate::coordinates::ByteOffset(byte)).map(|c| c.0 as i64 + 1);
-            let (c, s) = (pos(cursor).map_err(Fault::Error)?, pos(screen).map_err(Fault::Error)?);
-            items.extend([
-                self.intern(":cursor"),
-                Value::integer(c).map_err(Fault::Error)?,
-                self.intern(":screen-start"),
-                Value::integer(s).map_err(Fault::Error)?,
-            ]);
+        if published {
+            self.push_terminal_positions(buffer, cursor, screen, &hidden, &mut items)?;
         }
         Ok(self.vm.list_value(&items))
+    }
+
+    fn push_terminal_positions(
+        &mut self,
+        buffer: Value,
+        cursor: usize,
+        screen: usize,
+        hidden: &[std::ops::Range<usize>],
+        items: &mut Vec<Value>,
+    ) -> std::result::Result<(), Fault> {
+        let (c, s, char_ranges) = {
+            let crate::data::Object::Buffer(text) = self.vm.object(buffer).map_err(Fault::Error)? else {
+                return Ok(());
+            };
+            let pos = |byte| text.char_of_byte(crate::coordinates::ByteOffset(byte)).map(|c| c.0 as i64 + 1);
+            let c = pos(cursor).map_err(Fault::Error)?;
+            let s = pos(screen).map_err(Fault::Error)?;
+            let ranges: Vec<(i64, i64)> = hidden
+                .iter()
+                .filter_map(|r| Some((pos(r.start).ok()?, pos(r.end).ok()?)))
+                .filter(|(a, b)| a < b)
+                .collect();
+            (c, s, ranges)
+        };
+        items.extend([
+            self.intern(":cursor"),
+            Value::integer(c).map_err(Fault::Error)?,
+            self.intern(":screen-start"),
+            Value::integer(s).map_err(Fault::Error)?,
+        ]);
+        if !char_ranges.is_empty() {
+            let mut spans = Value::NIL;
+            for (start, end) in char_ranges.into_iter().rev() {
+                let pair = self.cons(
+                    Value::integer(start).map_err(Fault::Error)?,
+                    Value::integer(end).map_err(Fault::Error)?,
+                );
+                spans = self.cons(pair, spans);
+            }
+            items.extend([self.intern(":hidden-ranges"), spans]);
+        }
+        Ok(())
     }
 
     fn terminal_state_flags(

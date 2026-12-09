@@ -183,7 +183,10 @@ file name handlers, so a report that reads as a remote name stays inert."
   (dolist (note (plist-get props :notifications))
     (romacs-term--run-hook buffer "notification" 'romacs-term-notification-functions (car note) (cdr note)))
   (when (plist-get props :output)
-    (romacs-term--run-hook buffer "output" 'romacs-term-output-hook)))
+    (romacs-term--run-hook buffer "output" 'romacs-term-output-hook))
+  (when (and (plist-get props :exited) (romacs-term--live-session-p buffer))
+    (condition-case err (romacs-term-check-exit t)
+      (error (message "Terminal exit hook error: %s" (error-message-string err))))))
 
 (defun romacs-term--apply-event (buffer props)
   "Apply one drained metadata event plist PROPS to terminal BUFFER."
@@ -269,12 +272,17 @@ screen, when none of it is accessible, or when its end precedes its start."
     (dolist (marks (romacs-term--marks))
       (when (nth 2 marks) (setq last marks)))
     (when last
-      (let ((start (max (nth 2 last) (point-min)))
-            (end (min (or (nth 3 last)
+      (let* ((raw-start (nth 2 last))
+             (raw-end (or (nth 3 last)
                           (plist-get (romacs--term-state romacs-term-session) :cursor)
-                          (point-max))
-                      (point-max))))
-        (and (<= start end) (cons start end))))))
+                          (point-max)))
+             (start (max raw-start (point-min)))
+             (end (min raw-end (point-max))))
+        (and (<= raw-start raw-end)
+             (if (= raw-start raw-end)
+                 (and (<= (point-min) raw-start) (<= raw-start (point-max)))
+               (< start end))
+             (cons start end))))))
 
 (defun romacs-term-copy-last-output ()
   "Copy the most recent shell command's output to the kill ring."

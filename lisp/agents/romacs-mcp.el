@@ -45,10 +45,9 @@ Replies echo the ID, so bounding it keeps every error reply bounded.")
 (defconst romacs-mcp--modern "2026-07-28")
 (defconst romacs-mcp--legacy "2025-11-25")
 (defconst romacs-mcp--full-access-tools '("romacs_eval" "romacs_option_set" "romacs_option_save" "romacs_live_update"
-                                           "romacs_live_test")
+                                           "romacs_live_test" "term_open" "term_send" "term_run")
   "Tools available only while `romacs-mcp-full-access' is non-nil.
-Setting an option is evaluation by another name: a hook or function
-option runs what it is given.  So is loading the Lisp of a source.")
+Setting an option, loading source Lisp, or running shells is evaluation.")
 (defconst romacs-mcp--legacy-versions '("2025-11-25" "2025-06-18")
   "Supported handshake versions, newest first; both use legacy envelopes.")
 (defvar romacs-mcp--boot nil)
@@ -349,7 +348,7 @@ romacs_eval (Emacs Lisp in the editor). Others: buffers and files \
 (romacs_send_keys, romacs_wait_idle); options (romacs_option_*); agents \
 (romacs_delegate_task, romacs_task_*, romacs_orchestrator_capabilities); restart \
 (romacs_restart*, romacs_call_outcome); development (romacs_dev_*, romacs_live_*); \
-gnosis (gnosis_*); mail (mail_*). romacs_help lists them all, one line each."
+gnosis (gnosis_*); mail (mail_*); terminals (term_*). romacs_help lists them all, one line each."
   "What an MCP client is told at initialization: the entry points and the
 tools' groups, short, since every session pays for it.")
 
@@ -364,7 +363,7 @@ tools' groups, short, since every session pays for it.")
      "romacs_orchestrator_capabilities")
     ("restart" "romacs_restart" "romacs_restart_status" "romacs_restart_request" "romacs_call_outcome")
     ("development" "romacs_dev_check" "romacs_dev_guide" "romacs_live_update" "romacs_live_test")
-    ("documents" . "document_") ("browser" . "browser_")
+    ("documents" . "document_") ("browser" . "browser_") ("terminals" . "term_")
     ("gnosis" . "gnosis_") ("mail" . "mail_"))
   "The tools' groups for `romacs_help': names, or a prefix; the rest are other.")
 
@@ -682,9 +681,8 @@ peer again does not run them twice.")
     (cancel-timer timer) (process-put peer 'send-timer nil))
   (when (and romacs-mcp--active (eq peer (plist-get romacs-mcp--active :peer)))
     (setf (plist-get romacs-mcp--active :cancelled) t))
-  (dolist (entry romacs-mcp--deferred)
-    (when (eq peer (plist-get (car entry) :peer))
-      (romacs-mcp--retire-deferred entry)))
+  (dolist (entry (copy-sequence romacs-mcp--deferred))
+    (when (eq peer (plist-get (car entry) :peer)) (romacs-mcp--retire-deferred entry t)))
   (unless (memq peer romacs-mcp--closing)
     (let ((romacs-mcp--closing (cons peer romacs-mcp--closing)))
       (run-hook-with-args 'romacs-mcp-peer-close-functions peer)))
@@ -747,15 +745,17 @@ acknowledgement.  Close an unread peer."
           (when (eq timer (process-get peer 'send-timer))
             (process-put peer 'send-timer nil)))))))
 
-(defun romacs-mcp--retire-deferred (entry)
-  "Unindex ENTRY and run its cleanup once."
+(defun romacs-mcp--retire-deferred (entry &optional drop)
+  "Unindex ENTRY, run its cleanup once, and when DROP remove and reschedule."
   (let ((key (cons (plist-get (car entry) :peer) (nth 1 entry))))
-    (when (eq (gethash key romacs-mcp--deferred-index) entry)
-      (remhash key romacs-mcp--deferred-index)))
+    (when (eq (gethash key romacs-mcp--deferred-index) entry) (remhash key romacs-mcp--deferred-index)))
   (when-let* ((cleanup (nth 5 entry)))
     (setf (nth 5 entry) nil)
     (condition-case err (funcall cleanup)
-      ((error quit) (message "MCP deferred cleanup: %s" (error-message-string err))))))
+      ((error quit) (message "MCP deferred cleanup: %s" (error-message-string err)))))
+  (when (and drop (not romacs-mcp--polling))
+    (setq romacs-mcp--deferred (delq entry romacs-mcp--deferred))
+    (romacs-mcp--schedule-deferred)))
 
 (defun romacs-mcp--poll-clocked ()
   "The clock's pass: the deferred requests with no deadline."
@@ -1020,7 +1020,7 @@ Return non-nil when it was answered now, not deferred, held or quit."
                (equal id (gethash "id" (plist-get request :message) :absent)))
       (setf (plist-get request :cancelled) t)))
   (when-let* ((entry (gethash (cons peer id) romacs-mcp--deferred-index)))
-    (romacs-mcp--retire-deferred entry)))
+    (romacs-mcp--retire-deferred entry t)))
 
 (defun romacs-mcp--withdraw (peer id target)
   "Answer PEER's request ID: withdraw its queued request TARGET if it has
@@ -1033,7 +1033,7 @@ must not act as if its answer were delivered."
                (romacs-mcp--unqueue request))
       (when-let* ((entry (gethash (cons peer target) romacs-mcp--deferred-index)))
         (setf (plist-get (car entry) :cancelled) t)
-        (romacs-mcp--retire-deferred entry))
+        (romacs-mcp--retire-deferred entry t))
       ;; A subscription it gave up on: the client listens anew.  The held
       ;; subscriptions alone: a scan of the queue per withdrawal is quadratic.
       (dolist (listen romacs-mcp--subscriptions)
