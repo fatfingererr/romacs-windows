@@ -14,6 +14,7 @@ use crate::coordinates::{ByteOffset, CharOffset};
 use crate::Value;
 use std::ops::Range;
 
+
 /// Registers as byte spans of the planned text; None for a group that took
 /// no part.
 pub(crate) type Registers = Vec<Option<(usize, usize)>>;
@@ -286,20 +287,35 @@ pub(crate) enum Checked {
     Hooked,
 }
 
+/// The spans of SPANS (start, end and point triples, as a plan's deletions
+/// take them) from index FROM on, each as positions of the text before the
+/// first of them is deleted.
+pub(crate) fn placed_spans(spans: &[usize], from: usize) -> impl Iterator<Item = (usize, usize)> + '_ {
+    let mut shift = 0;
+    let mut previous: Option<(usize, usize)> = None;
+    spans.chunks_exact(3).skip(from).map(move |span| {
+        if let Some((start, length)) = previous && span[0] >= start { shift += length; }
+        previous = Some((span[0], span[1] - span[0]));
+        (span[0] + shift, span[1] + shift)
+    })
+}
+
 impl crate::Vm {
     /// The spans of SPANS (start, end and point triples, as the plan's deletions
     /// take them) from index FROM on, each where it lies in the current
     /// text once the ones before it from FROM are deleted: whether each
-    /// may be deleted without a refusal or a hook.
+    /// may be deleted without a refusal or a hook. In text with no
+    /// properties and no overlays every character reads alike, so the
+    /// first span answers for all.
     pub(crate) fn line_spans_check(&mut self, spans: &[usize], from: usize) -> Result<Checked, Fault> {
-        self.buffer_index().map_err(Fault::Error)?;
+        let index = self.buffer_index().map_err(Fault::Error)?;
         let buffer = self.buffer_cell();
-        let (mut shift, mut previous, mut cover) = (0, None, None::<(usize, usize)>);
-        for pair in spans.chunks_exact(3).skip(from) {
-            if let Some((start, length)) = previous && pair[0] >= start { shift += length; }
-            previous = Some((pair[0], pair[1] - pair[0]));
-            let (start, end) = (pair[0] + shift, pair[1] + shift);
+        let uniform = !self.buffer_has_intervals(buffer) && !self.buffer_has_overlays(index);
+        let mut cover = None::<(usize, usize)>;
+        for (start, end) in placed_spans(spans, from) {
+            let first = cover.is_none();
             cover = Some(cover.map_or((start, end), |(a, b)| (a.min(start), b.max(end))));
+            if uniform && !first { continue; }
             let bytes = self.line_span_bytes(buffer, start, end)?;
             if let Err(fault) = self.check_text_property_edit(buffer, bytes.clone()) {
                 return Ok(Checked::Protected(fault));
