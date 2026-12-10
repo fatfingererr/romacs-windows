@@ -3383,7 +3383,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-allocator"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "libc",
  "rustix",
@@ -3393,7 +3393,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-attach"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "base64 0.22.1",
  "image",
@@ -3407,14 +3407,14 @@ dependencies = [
 
 [[package]]
 name = "romacs-brand"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "trybuild",
 ]
 
 [[package]]
 name = "romacs-browser"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "adblock",
  "arc-swap",
@@ -3434,7 +3434,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-browser-proto"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "romacs-record",
  "rustix",
@@ -3442,14 +3442,14 @@ dependencies = [
 
 [[package]]
 name = "romacs-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "unicode-bidi",
 ]
 
 [[package]]
 name = "romacs-display-protocol"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "bitflags",
  "crossbeam-channel",
@@ -3468,7 +3468,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-display-runtime"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "arboard",
  "bitflags",
@@ -3509,7 +3509,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-dmabuf"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "ash",
  "pollster",
@@ -3521,14 +3521,14 @@ dependencies = [
 
 [[package]]
 name = "romacs-documents"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "mupdf",
 ]
 
 [[package]]
 name = "romacs-face"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "romacs-snapshot",
  "rustc-hash 2.1.3",
@@ -3538,7 +3538,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-font"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "cosmic-text",
  "fontconfig",
@@ -3559,7 +3559,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-gnu-tests"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "romacs-layout",
  "romacs-layout-input",
@@ -3570,7 +3570,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-grammars"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "tree-sitter-bash",
  "tree-sitter-c",
@@ -3593,7 +3593,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-gui-oracle"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "flate2",
  "freetype-rs",
@@ -3605,7 +3605,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-gui-tests"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "core-foundation",
  "image",
@@ -3625,7 +3625,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-icon-font"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "allsorts",
  "kurbo",
@@ -3636,7 +3636,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-imaging"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "enum_dispatch",
  "flate2",
@@ -3656,7 +3656,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-infra"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "getrandom 0.4.3",
  "rustix",
@@ -3665,14 +3665,14 @@ dependencies = [
 
 [[package]]
 name = "romacs-json"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "romacs-keeper"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "libc",
  "romacs-record",
@@ -3681,7 +3681,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-layout"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "romacs-display-protocol",
  "romacs-font",
@@ -3693,7 +3693,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-layout-input"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "memchr",
  "romacs-snapshot",
@@ -3701,14 +3701,14 @@ dependencies = [
 
 [[package]]
 name = "romacs-logo"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "romacs-mail"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "base64 0.22.1",
  "crossbeam-channel",
@@ -3729,7 +3729,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-mcp"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "romacs-json",
  "serde_json",
@@ -3737,7 +3737,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-record"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "memmap2",
  "rustix",
@@ -3745,7 +3745,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-regex"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "libc",
  "memchr",
@@ -3763,7 +3763,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-relay"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "httparse",
  "rustls",
@@ -3774,7 +3774,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-remote"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "crossbeam-channel",
  "flate2",
@@ -3793,7 +3793,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-remote-proto"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -3805,7 +3805,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-renderer-wgpu"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "allsorts",
  "bytemuck",
@@ -3847,7 +3847,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-scene"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "kurbo",
  "proptest",
@@ -3857,7 +3857,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-snapshot"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "foldhash",
  "num-bigint",
@@ -3869,7 +3869,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-snapshot-derive"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3878,7 +3878,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-store"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "arc-swap",
  "memchr",
@@ -3888,11 +3888,11 @@ dependencies = [
 
 [[package]]
 name = "romacs-test-fonts"
-version = "0.1.1"
+version = "0.1.2"
 
 [[package]]
 name = "romacs-vm"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "bytemuck",
  "crossbeam-deque",
@@ -3958,7 +3958,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-vm-gui"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "alacritty_terminal",
  "base64 0.22.1",
@@ -3994,11 +3994,11 @@ dependencies = [
 
 [[package]]
 name = "romacs-vm-gui-test-build"
-version = "0.1.1"
+version = "0.1.2"
 
 [[package]]
 name = "romacs-vm-test-build"
-version = "0.1.1"
+version = "0.1.2"
 
 [[package]]
 name = "roxmltree"

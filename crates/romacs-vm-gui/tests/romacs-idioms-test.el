@@ -38,12 +38,22 @@
   "The libraries with keymaps a session does not load by itself.")
 
 (defconst romacs-idioms-test--anywhere
-  '()
+  '((romacs-mode-menu "universal mode menu; bound globally only while `romacs-mode-menu-mode' is enabled")
+    (romacs-pass "password-store menu; global command bound in `romacs-pass-command-map'")
+    (romacs-pass-copy "copy a password entry; global command bound in `romacs-pass-command-map'")
+    (romacs-pass-otp "copy a TOTP code; global command bound in `romacs-pass-command-map'")
+    (romacs-pass-autotype "autotype a password entry; global command bound in `romacs-pass-command-map'")
+    (romacs-pass-edit "edit a password entry; global command bound in `romacs-pass-command-map'")
+    (romacs-pass-generate "generate a password entry; global command bound in `romacs-pass-command-map'")
+    (romacs-pass-insert "insert a password entry; global command bound in `romacs-pass-command-map'")
+    (romacs-pass-launcher "password-store action launcher; global command bound in `romacs-pass-command-map'"))
   "Commands a Romacs keymap binds that apply anywhere, each (COMMAND REASON).")
 
 (defconst romacs-idioms-test--literal-keys
   '(("romacs-shader-playground.el" "mouse-2, RET: jump to this line in the playground"
-     "GNU's own wording for a button's help-echo, shown in a tooltip, which has no faces"))
+     "GNU's own wording for a button's help-echo, shown in a tooltip, which has no faces")
+    ("romacs-agent-browser.el" "the keys, as Emacs writes them (RET, TAB, <down>)"
+     "MCP browser_act tool validation message illustrating Emacs key syntax"))
   "Key names kept as text, each (FILE TEXT REASON).")
 
 (defconst romacs-idioms-test--showing

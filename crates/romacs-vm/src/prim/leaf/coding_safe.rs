@@ -193,57 +193,28 @@ impl Leaf<'_> {
     }
 
     /// Scan buffer byte range `from..to` chunk-by-chunk for up to `wanted` unencodable
-    /// character positions, without copying the whole buffer.
+    /// character positions (`None` means all), without copying the whole buffer.
     fn unencodable_in_buffer(
-        &mut self,
-        from: usize,
-        to: usize,
-        mut char_pos: i64,
-        ascii_compatible: bool,
-        charsets: &[usize],
-        tables: &[Value],
-        mut wanted: i64,
+        &mut self, from: usize, to: usize, mut char_pos: i64, check: EncodeCheck<'_>, mut wanted: Option<usize>,
     ) -> std::result::Result<Vec<Value>, Fault> {
         let mut positions = Vec::new();
         let mut at = from;
-        while at < to && wanted > 0 {
-            let chunk_chars: Vec<u32>;
-            let next_at: usize;
-            {
+        while at < to && wanted != Some(0) {
+            let (next_at, chunk_chars) = {
                 let text = self.vm.current_text().map_err(Fault::Error)?;
                 let mut chunks = text.store_text().chunks(at..to).map_err(|e| Fault::Error(format!("{e:?}")))?;
                 let Some((slice, pos)) = chunks.next() else { break };
-                match slice {
-                    romacs_store::Slice::Utf8(s) => {
-                        next_at = pos + s.len();
-                        if ascii_compatible && s.is_ascii() {
-                            char_pos += s.len() as i64;
-                            at = next_at;
-                            continue;
-                        }
-                        chunk_chars = s.chars().map(u32::from).collect();
-                    }
-                    romacs_store::Slice::Raw(b) => {
-                        let mut gnu = 0usize;
-                        let mut v = Vec::with_capacity(b.len());
-                        for &x in b {
-                            if x < 0x80 { v.push(u32::from(x)); gnu += 1; }
-                            else { v.push(crate::lstring::BYTE8_OFFSET + u32::from(x)); gnu += 2; }
-                        }
-                        next_at = pos + gnu;
-                        chunk_chars = v;
-                    }
-                    romacs_store::Slice::Verbatim(b) => {
-                        next_at = pos + b.len();
-                        chunk_chars = (crate::lstring::StrView { bytes: b, chars: 0, multibyte: true }).chars().collect();
-                    }
-                }
-            }
+                slice_chars(slice, pos, check.ascii_compatible)
+            };
+            let Some(chunk_chars) = chunk_chars else {
+                char_pos += (next_at - at) as i64;
+                at = next_at;
+                continue;
+            };
             for c in chunk_chars {
-                if !((c < 0x80 && ascii_compatible) || self.coding_encodable(charsets, tables, c)?) {
+                if !((c < 0x80 && check.ascii_compatible) || self.coding_encodable(check.charsets, check.tables, c)?) {
                     positions.push(Value::integer(char_pos).map_err(Fault::Error)?);
-                    wanted -= 1;
-                    if wanted == 0 { break; }
+                    if take_one(&mut wanted) { break; }
                 }
                 char_pos += 1;
             }
@@ -252,6 +223,27 @@ impl Leaf<'_> {
             self.native_poll()?;
         }
         Ok(positions)
+    }
+
+    /// Scan `string` character range `start..end` for up to `count` unencodable positions.
+    fn unencodable_in_string(
+        &mut self, string: Value, start: Value, end: Value, count: Value, check: EncodeCheck<'_>,
+    ) -> std::result::Result<Vec<Value>, Fault> {
+        let (size, multibyte) = self.string_shape(string)?;
+        let size = size as i64;
+        let (f, t) = (string_index(start, 0, size)?, string_index(end, size, size)?);
+        if !(0 <= f && f <= t && t <= size) { return Err(Fault::Range3(string, start, end)); }
+        if !multibyte { return Ok(Vec::new()); }
+        let codes: Vec<u32> = self.string_view_from(string, f as usize)?.chars().take((t - f) as usize).collect();
+        if check.ascii_compatible && codes.iter().all(|&c| c < 0x80) { return Ok(Vec::new()); }
+        let mut left = unencodable_count(count)?;
+        let mut out = Vec::new();
+        for (i, &c) in codes.iter().enumerate() {
+            if (c < 0x80 && check.ascii_compatible) || self.coding_encodable(check.charsets, check.tables, c)? { continue; }
+            out.push(Value::integer(f + i as i64).map_err(Fault::Error)?);
+            if take_one(&mut left) { break; }
+        }
+        Ok(out)
     }
 
     /// Funencodable_char_position (coding.c:9209) once CODING is defined:
@@ -271,35 +263,14 @@ impl Leaf<'_> {
         let charsets = field(self, attrs, 4)?;
         let charsets: Vec<usize> = self.coding_items(charsets)?.iter().filter_map(|id| id.integer_value()).map(|id| id as usize).collect();
         let tables = self.coding_encode_translation(attrs)?;
-        let wanted = if count == Value::NIL { 1 } else {
-            count.integer_value().filter(|&n| n >= 0).ok_or_else(|| Fault::Wrong("wholenump", count))?
-        };
+        let check = EncodeCheck { ascii_compatible, charsets: &charsets, tables: &tables };
         let positions = if string == Value::NIL {
             let (from, to, char_pos, multibyte, is_ascii) = self.buffer_byte_range(start, end, true)?;
-            if !multibyte || (ascii_compatible && is_ascii) || wanted == 0 { return Ok(Value::NIL); }
-            self.unencodable_in_buffer(from, to, char_pos, ascii_compatible, &charsets, &tables, wanted)?
+            if !multibyte || (ascii_compatible && is_ascii) { return Ok(Value::NIL); }
+            let wanted = unencodable_count(count)?;
+            self.unencodable_in_buffer(from, to, char_pos, check, wanted)?
         } else {
-            let (size, multibyte) = self.string_shape(string)?;
-            let size = size as i64;
-            let index = |v: Value, default: i64| -> std::result::Result<i64, Fault> {
-                if v == Value::NIL { return Ok(default); }
-                let n = v.integer_value().ok_or_else(|| Fault::Wrong("integerp", v))?;
-                Ok(if n < 0 { n + size } else { n })
-            };
-            let (f, t) = (index(start, 0)?, index(end, size)?);
-            if !(0 <= f && f <= t && t <= size) { return Err(Fault::Range3(string, start, end)); }
-            if !multibyte || wanted == 0 { return Ok(Value::NIL); }
-            let codes: Vec<u32> = self.string_view_from(string, f as usize)?.chars().take((t - f) as usize).collect();
-            if ascii_compatible && codes.iter().all(|&c| c < 0x80) { return Ok(Value::NIL); }
-            let mut left = wanted;
-            let mut out = Vec::new();
-            for (i, &c) in codes.iter().enumerate() {
-                if (c < 0x80 && ascii_compatible) || self.coding_encodable(&charsets, &tables, c)? { continue; }
-                out.push(Value::integer(f + i as i64).map_err(Fault::Error)?);
-                left -= 1;
-                if left == 0 { break; }
-            }
-            out
+            self.unencodable_in_string(string, start, end, count, check)?
         };
         Ok(if count == Value::NIL { positions.first().copied().unwrap_or(Value::NIL) } else { self.coding_list(&positions) })
     }
@@ -402,5 +373,192 @@ impl Leaf<'_> {
         if self.pair(val).is_some() { return Ok(val); }
         if self.kind(val) == Kind::Symbol && self.coding_p(val)? != Value::NIL { return Ok(self.cons(val, val)); }
         Ok(Value::NIL)
+    }
+    /// Streaming process-output decode carrying incomplete trailing bytes and
+    /// UTF-16 decoder state across reads.
+    pub(super) fn coding_decode_bytes_stream(
+        &mut self,
+        bytes: &[u8],
+        coding: Value,
+        state: crate::subprocess::StreamDecodeState,
+        last: bool,
+    ) -> std::result::Result<(Value, StreamPass), Fault> {
+        self.coding_symbol(coding)?;
+        let system = self.string_coding(coding, Value::NIL)?;
+        let sp = StreamPass { state, last, carryover: 0 };
+        if self.coding_ascii_copy(system, bytes, false)? {
+            let last_var = self.intern("last-coding-system-used");
+            self.store_variable(last_var, coding)?;
+            return Ok((self.make_string(bytes.to_vec(), true), sp));
+        }
+        let source = crate::lstring::StrView { bytes, chars: bytes.len(), multibyte: false };
+        self.coding_converted_stream(system, source, sp)
+    }
+}
+
+/// Streaming state threaded through `coding::Pass` during process output decoding.
+#[derive(Clone, Copy)]
+pub(super) struct StreamPass {
+    pub(super) state: crate::subprocess::StreamDecodeState,
+    pub(super) last: bool,
+    pub(super) carryover: usize,
+}
+
+/// Whether C starts a 2-byte Shift-JIS or Big5 character.
+pub(super) fn is_double_lead(c: u8, sjis: bool, has_kanji2: bool) -> bool {
+    if sjis {
+        matches!(c, 0x81..=0x9F | 0xE0..=0xEF) || (has_kanji2 && (0xF0..=0xFC).contains(&c))
+    } else {
+        (0xA1..=0xFE).contains(&c)
+    }
+}
+
+/// The length of an incomplete UTF-8 sequence ending BYTES.
+pub(super) fn incomplete_utf8_tail(bytes: &[u8]) -> usize {
+    for back in 1..=bytes.len().min(4) {
+        let byte = bytes[bytes.len() - back];
+        if byte & 0xc0 == 0x80 { continue; }
+        let need = if byte >= 0xf0 { 4 } else if byte >= 0xe0 { 3 } else if byte >= 0xc0 { 2 } else { 1 };
+        return if need > back { back } else { 0 };
+    }
+    0
+}
+
+/// Decode UTF-16 byte tokens, persisting BOM and surrogate state when STREAM is Some.
+pub(super) fn decode_utf16_tokens(
+    tokens: &[coding::CodingToken],
+    big: bool,
+    bom: bool,
+    stream: &mut Option<StreamPass>,
+) -> Vec<coding::CodingToken> {
+    let unit = |a: u8, b: u8| if big { u32::from(a) << 8 | u32::from(b) } else { u32::from(b) << 8 | u32::from(a) };
+    let char_token = |c: u32| if c < 128 { coding::CodingToken::Byte(c as u8) } else { coding::CodingToken::Character(c) };
+    let mut at = 0;
+    let check_bom = bom && stream.as_ref().is_none_or(|s| !s.state.utf16_bom_checked);
+    if check_bom {
+        if let Some(s) = stream.as_mut() {
+            if !s.last && tokens.len() < 2 { s.carryover = tokens.len(); return Vec::new(); }
+            s.state.utf16_bom_checked = true;
+        }
+        if let [coding::CodingToken::Byte(a), coding::CodingToken::Byte(b), ..] = tokens && unit(*a, *b) == 0xFEFF { at = 2; }
+    }
+    let mut surrogate = stream.as_ref().map_or(0, |s| s.state.utf16_surrogate);
+    let mut out = Vec::with_capacity(tokens.len() / 2);
+    while at < tokens.len() {
+        let coding::CodingToken::Byte(c1) = tokens[at] else { out.push(tokens[at]); at += 1; continue; };
+        let Some(&second) = tokens.get(at + 1) else {
+            if let Some(s) = stream.as_mut().filter(|s| !s.last) { s.carryover = 1; } else { out.push(coding::CodingToken::Byte(c1)); }
+            break;
+        };
+        at += 2;
+        let coding::CodingToken::Byte(c2) = second else { out.extend([coding::CodingToken::Byte(c1), second]); continue; };
+        let c = unit(c1, c2);
+        if surrogate != 0 {
+            if (0xDC00..=0xDFFF).contains(&c) {
+                out.push(coding::CodingToken::Character(0x10000 + (((surrogate - 0xD800) << 10) | (c - 0xDC00))));
+                surrogate = 0;
+            } else {
+                let (a, b) = if big { (surrogate >> 8, surrogate & 0xff) } else { (surrogate & 0xff, surrogate >> 8) };
+                out.extend([char_token(a), char_token(b)]);
+                if (0xD800..=0xDBFF).contains(&c) { surrogate = c; } else { out.push(char_token(c)); }
+            }
+        } else if (0xD800..=0xDBFF).contains(&c) { surrogate = c; } else { out.push(char_token(c)); }
+    }
+    if let Some(s) = stream.as_mut() { s.state.utf16_surrogate = if s.last { 0 } else { surrogate }; }
+    out
+}
+
+/// Encoding rules shared by buffer and string `unencodable-char-position` scans.
+#[derive(Clone, Copy)]
+struct EncodeCheck<'a> {
+    ascii_compatible: bool,
+    charsets: &'a [usize],
+    tables: &'a [Value],
+}
+
+/// Parse `unencodable-char-position` COUNT: nil -> Some(1), 0 -> None (all), n > 0 -> Some(n).
+fn unencodable_count(count: Value) -> std::result::Result<Option<usize>, Fault> {
+    if count == Value::NIL { return Ok(Some(1)); }
+    match count.integer_value().filter(|&n| n >= 0) {
+        Some(0) => Ok(None),
+        Some(n) => Ok(usize::try_from(n).ok()),
+        None => Err(Fault::Wrong("wholenump", count)),
+    }
+}
+
+/// Decrement a bounded count; returns true when the limit has been reached.
+fn take_one(wanted: &mut Option<usize>) -> bool {
+    if let Some(left) = wanted { *left -= 1; *left == 0 } else { false }
+}
+
+/// Resolve a `substring`-style optional index V against string length SIZE.
+fn string_index(v: Value, default: i64, size: i64) -> std::result::Result<i64, Fault> {
+    if v == Value::NIL { return Ok(default); }
+    let n = v.integer_value().ok_or_else(|| Fault::Wrong("integerp", v))?;
+    Ok(if n < 0 { n + size } else { n })
+}
+
+/// Decode one store slice into `(next_byte_pos, Some(chars))`, or `None` when skipped as pure ASCII.
+fn slice_chars(slice: romacs_store::Slice<'_>, pos: usize, ascii_compatible: bool) -> (usize, Option<Vec<u32>>) {
+    match slice {
+        romacs_store::Slice::Utf8(s) => {
+            if ascii_compatible && s.is_ascii() { (pos + s.len(), None) }
+            else { (pos + s.len(), Some(s.chars().map(u32::from).collect())) }
+        }
+        romacs_store::Slice::Raw(b) => {
+            let (mut gnu, mut v) = (0usize, Vec::with_capacity(b.len()));
+            for &x in b {
+                if x < 0x80 { v.push(u32::from(x)); gnu += 1; }
+                else { v.push(crate::lstring::BYTE8_OFFSET + u32::from(x)); gnu += 2; }
+            }
+            (pos + gnu, Some(v))
+        }
+        romacs_store::Slice::Verbatim(b) => {
+            let chars = (crate::lstring::StrView { bytes: b, chars: 0, multibyte: true }).chars().collect();
+            (pos + b.len(), Some(chars))
+        }
+    }
+}
+
+#[cfg(test)]
+mod stream_tests {
+    use super::*;
+    use crate::prim::leaf::coding::CodingToken;
+
+    fn bytes(raw: &[u8]) -> Vec<CodingToken> {
+        raw.iter().copied().map(CodingToken::Byte).collect()
+    }
+
+    #[test]
+    fn utf16_stream_preserves_bom_surrogates_and_odd_bytes() {
+        // Split BOM (FF | FE), mid-stream literal U+FEFF, split surrogate pair (U+1F600 = D83D DE00) on odd byte.
+        let mut st = crate::subprocess::StreamDecodeState::default();
+        let mut sp = Some(StreamPass { state: st, last: false, carryover: 0 });
+        let out1 = decode_utf16_tokens(&bytes(&[0xFF]), false, true, &mut sp);
+        assert!(out1.is_empty() && sp.unwrap().carryover == 1);
+        st = sp.unwrap().state;
+
+        sp = Some(StreamPass { state: st, last: false, carryover: 0 });
+        let out2 = decode_utf16_tokens(&bytes(&[0xFF, 0xFE, 0xFF, 0xFE, 0x3D, 0xD8, 0x00]), false, true, &mut sp);
+        assert_eq!(out2.len(), 1);
+        assert!(matches!(out2[0], CodingToken::Character(0xFEFF)));
+        assert_eq!(sp.unwrap().carryover, 1);
+        st = sp.unwrap().state;
+
+        sp = Some(StreamPass { state: st, last: true, carryover: 0 });
+        let out3 = decode_utf16_tokens(&bytes(&[0x00, 0xDE]), false, true, &mut sp);
+        assert_eq!(out3.len(), 1);
+        assert!(matches!(out3[0], CodingToken::Character(0x1F600)));
+        assert_eq!(sp.unwrap().state.utf16_surrogate, 0);
+    }
+
+    #[test]
+    fn double_lead_identifies_sjis_and_big5_boundaries() {
+        assert!(is_double_lead(0x81, true, false));
+        assert!(!is_double_lead(0xA1, true, false));
+        assert!(!is_double_lead(0xF0, true, false));
+        assert!(is_double_lead(0xF0, true, true));
+        assert!(is_double_lead(0xA4, false, false));
+        assert!(!is_double_lead(0x41, false, false));
     }
 }

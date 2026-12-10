@@ -1270,7 +1270,7 @@ fn file_name_handlers_match_gnu() {
         r#"(progn (write-region "x\n" nil "rt-h-new") (write-region "y\n" nil "rt-h-new" t) (with-temp-buffer (insert "z\n") (write-region nil nil "rt-h-vis" nil "rt-h-other")) (file-exists-p "rt-h-other"))"#,
         r#"(list (file-locked-p "rt-h-a") (with-temp-buffer (insert-file-contents "rt-h-a" t) (insert "m") (lock-file buffer-file-name) (prog1 (file-locked-p buffer-file-name) (unlock-file buffer-file-name))))"#,
         r#"(list (consp (file-system-info "rt-h-sub")) (file-name-case-insensitive-p "rt-h-a"))"#,
-        r#"(list (get-file-buffer "rt-h-a") (let ((b (find-file-noselect "rt-h-a"))) (prog1 (eq b (get-file-buffer "rt-h-a")) (kill-buffer b))))"#,
+        r#"(let ((vc-handled-backends '(Git))) (list (get-file-buffer "rt-h-a") (let ((b (find-file-noselect "rt-h-a"))) (prog1 (eq b (get-file-buffer "rt-h-a")) (kill-buffer b)))))"#,
         r#"(list (locate-file "rt-h-a" (list default-directory)) (file-newer-than-file-p "rt-h-a" "plain") (file-writable-p "rt-h-a") (file-modes "rt-h-a"))"#,
         // validate_region orders the bounds, and turns a marker into its
         // position, before the name expands: a handler sees positions, and
@@ -1280,11 +1280,11 @@ fn file_name_handlers_match_gnu() {
     let cases: Vec<String> = handled.iter().map(|form| format!(
         "(let ((file-name-handler-alist (cons '(\"rt-h\" . rt-h) file-name-handler-alist))) (setq rt-log nil) (let ((value {form})) (list value (reverse rt-log))))"))
         .chain([
-            // Tramp's own completion handler, as a session that loaded tramp has it.
-            r#"(progn (require 'tramp) (list (find-file-name-handler "/home" 'expand-file-name) (file-symlink-p "/bin") (file-truename "/bin") (file-attribute-type (file-attributes "/bin")) (file-accessible-directory-p "/tmp") (file-name-case-insensitive-p "/home") (file-exists-p "/home") (file-directory-p "/tmp") (consp (file-system-info "/tmp")) (and (member "bin" (directory-files "/usr")) t) (with-temp-buffer (condition-case e (insert-file-contents "/tmp") (error (car e))))))"#.to_owned(),
+            // Single-component declining handler, as TRAMP's completion handler used to install (LISP-TRAMP).
+            r#"(let ((file-name-handler-alist (cons '("\\`/[^/]+\\'" . rt-h) file-name-handler-alist))) (list (find-file-name-handler "/home" 'expand-file-name) (file-symlink-p "/bin") (file-truename "/bin") (file-attribute-type (file-attributes "/bin")) (file-accessible-directory-p "/tmp") (file-name-case-insensitive-p "/home") (file-exists-p "/home") (file-directory-p "/tmp") (consp (file-system-info "/tmp")) (and (member "bin" (directory-files "/usr")) t) (with-temp-buffer (condition-case e (insert-file-contents "/tmp") (error (car e))))))"#.to_owned(),
             // M-x's command-completion-default-include-p asks each command's
-            // completion predicate; tramp-loaddefs installs tramp's.
-            r#"(progn (require 'tramp) (list (function-get 'tramp-recompile-elpa 'completion-predicate) (command-completion-default-include-p 'tramp-recompile-elpa (current-buffer))))"#.to_owned(),
+            // completion predicate; loaddefs installs `file-notify-handle-event''s.
+            r#"(list (function-get 'file-notify-handle-event 'completion-predicate) (command-completion-default-include-p 'file-notify-handle-event (current-buffer)))"#.to_owned(),
         ]).collect();
     let binary = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");
     let directory = format!("{}/", dir.display());

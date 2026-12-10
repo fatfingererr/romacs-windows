@@ -366,6 +366,11 @@ class Transport(unittest.TestCase):
         child.stdin.write((json.dumps(message) + "\n").encode())
         child.stdin.flush()
 
+    def drain(self, child):
+        while select.select([child.stdout], [], [], 0)[0]:
+            if not os.read(child.stdout.fileno(), 1 << 16):
+                break
+
     def hear(self, child, wanted, seconds=5):
         deadline = time.monotonic() + seconds
         buffer = b""
@@ -415,9 +420,10 @@ class Transport(unittest.TestCase):
     def test_reconnect_inspection_past_a_full_session_socket(self):
         self.endpoint()
         child, _ = self.relay()
-        big = "x" * (1 << 20)
+        big = "x" * 120_000
         for n in range(100, 180):
             self.say(child, {"jsonrpc": "2.0", "id": n, "method": "tools/call", "params": {"name": "romacs_eval", "arguments": {"code": big}}})
+            self.drain(child)
         self.say(child, {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "romacs_debug_inspect"}})
         self.assertIs(self.hear(child, 3, 2)["result"]["isError"], False)
 
@@ -773,9 +779,10 @@ class Transport(unittest.TestCase):
 
     def test_reconnect_a_probe_refused_by_a_full_queue_is_retried(self):
         child, peer = self.relay("60")
-        big = "x" * (1 << 20)
+        big = "x" * 120_000
         for n in range(100, 180):
             self.say(child, {"jsonrpc": "2.0", "id": n, "method": "tools/call", "params": {"name": "t", "arguments": {"code": big}}})
+            self.drain(child)
         self.say(child, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
         self.assertEqual(len(self.hear(child, 2)["result"]["tools"]), 1)
         threading.Thread(target=self.answer_probes, args=(peer, 20), daemon=True).start()

@@ -52,7 +52,8 @@ const PROBE: &str = r#";;; -*- lexical-binding: t -*-
 const FILES: [(&str, &str); 3] = [
     ("lisp/subr.el", "emacs-lisp-mode"),
     ("lisp/emacs-lisp/rx.el", "emacs-lisp-mode"),
-    ("test/gnu/test/manual/etags/c-src/etags.c", "c-mode"),
+    // `c-mode' aliases `c-ts-mode' (VM2-TS-DEFAULT); `objc-mode' stays CC Mode in both.
+    ("test/gnu/test/manual/etags/c-src/etags.c", "objc-mode"),
 ];
 
 fn run(binary: &str, dir: &std::path::Path, files: &str, stride: &str) -> (Option<i32>, String, String) {

@@ -334,20 +334,20 @@ impl<V: Value> PropSet<V> {
         if old.is_empty() {
             return Self { props: Some(Arc::new([prop])), mask };
         }
-        if old.len() == 1 && old[0].key != key {
-            return Self { props: Some(Arc::new([prop, old[0].clone()])), mask };
+        if old.len() == 1 {
+            let arc: Arc<[Prop<V>]> = if old[0].key == key {
+                Arc::new([prop])
+            } else {
+                Arc::new([prop, old[0].clone()])
+            };
+            return Self { props: Some(arc), mask };
         }
-        let mut props = Vec::with_capacity(old.len() + 1);
-        if old.iter().any(|p| p.key == key) {
-            props.extend_from_slice(old);
-            if let Some(p) = props.iter_mut().find(|p| p.key == key) {
-                *p = prop;
-            }
+        let arc: Arc<[Prop<V>]> = if let Some(idx) = old.iter().position(|p| p.key == key) {
+            (0..old.len()).map(|i| if i == idx { prop.clone() } else { old[i].clone() }).collect()
         } else {
-            props.push(prop);
-            props.extend_from_slice(old);
-        }
-        Self { props: Some(Arc::from(props)), mask }
+            (0..=old.len()).map(|i| if i == 0 { prop.clone() } else { old[i - 1].clone() }).collect()
+        };
+        Self { props: Some(arc), mask }
     }
 
     /// The set with every `(key, value, typed)` in PAIRS applied in order.

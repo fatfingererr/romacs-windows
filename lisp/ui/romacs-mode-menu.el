@@ -595,12 +595,13 @@ live replacements for any curated entry shadowed by a different command."
         (when (car pages) (cons title pages))))))
 
 (defun romacs-mode-menu--prefix-header (prefix title body-width)
-  "Format the prefix panel header with PREFIX, TITLE, and right-aligned `C-g'."
+  "Format the prefix panel header with PREFIX, TITLE, and right-aligned quit hint."
   (let* ((left (concat (propertize (key-description prefix) 'face 'keymap-popup-key)
                        (if (and title (not (string-empty-p title)))
                            (concat "  " (propertize title 'face 'keymap-popup-title))
                          "")))
-         (hint (concat (propertize "C-g" 'face 'keymap-popup-key)
+         (hint (concat (propertize (substitute-command-keys "\\[keyboard-quit]")
+                                   'face 'keymap-popup-key)
                        "  " (propertize "Dismiss" 'face 'romacs-popup-also)))
          (width (max body-width (+ (string-width left) 3 (string-width hint))))
          (gap (propertize (make-string (max 2 (- width (string-width left) (string-width hint))) ?\s)

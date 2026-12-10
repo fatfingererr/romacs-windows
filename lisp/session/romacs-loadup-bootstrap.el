@@ -575,7 +575,7 @@ These are `custom-delayed-init-variables' as the preloaded files left it.")
                                  (consp (cadr sv)) (eq (caadr sv) 'function)
                                  (functionp (cadadr sv)))
                             (cadadr sv)
-                          (byte-compile `(lambda () ,sv))))))
+                          (eval `(lambda () ,sv))))))
               romacs-loadup-delayed-init-variables))
 ;; Snapshot the pristine dump-point locale state once at loadup so every
 ;; restored process already holds it and skips copying `char-width-table'.

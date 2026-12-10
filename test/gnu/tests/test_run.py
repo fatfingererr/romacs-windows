@@ -594,7 +594,13 @@ class Pin(unittest.TestCase):
                                             engine=engine, harness_fidelity=fidelity))
 
     def test_the_suite_is_every_gnu_test_file(self):
-        self.assertEqual(len(run.suite_files()), 565)
+        files = run.suite_files()
+        baselines = sorted(
+            str(p.relative_to(run.BASELINE)).removesuffix('.json')
+            for p in run.BASELINE.rglob('*.json')
+        )
+        self.assertGreater(len(files), 0)
+        self.assertEqual(files, baselines)
 
 
 class EndToEnd(unittest.TestCase):
@@ -628,7 +634,7 @@ class EndToEnd(unittest.TestCase):
                              'textmodes/extra-owner.el']:
                 destination = lisp / relative
                 destination.parent.mkdir(parents=True, exist_ok=True)
-                source = 'emacs-lisp/debug.el' if relative.endswith('extra-owner.el') else relative
+                source = 'emacs-lisp/debug.el'
                 shutil.copyfile(run.ROOT / 'lisp' / source, destination)
             plan = root / 'plan.json'
             plan.write_text(json.dumps({'file': 'owner-resolution', 'forms': []}))

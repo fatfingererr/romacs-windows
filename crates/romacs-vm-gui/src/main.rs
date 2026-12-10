@@ -479,8 +479,9 @@ mod frame_tests {
             vm.eval_source(&format!("(internal-get-lisp-face-attribute '{face} {key})")).unwrap().display().unwrap()
         };
         assert_eq!(attribute(&mut vm, "mode-line-active", ":overline"), "\"#2e2922\"");
-        assert_eq!(attribute(&mut vm, "romacs-pane-header-strip", ":background"), "\"#1b1814\"");
+        assert_eq!(attribute(&mut vm, "mode-line", ":background"), "\"#1b1814\"");
         assert_eq!(attribute(&mut vm, "font-lock-variable-use-face", ":foreground"), "\"#d4c5a0\"");
+        assert_eq!(attribute(&mut vm, "org-document-title", ":weight"), "bold");
     }
 
     /// A frame differing only in one chrome value paints differently, for

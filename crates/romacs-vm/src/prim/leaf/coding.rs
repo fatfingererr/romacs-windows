@@ -105,37 +105,26 @@ impl Leaf<'_> {
         self.coding_converted(system, source.view(), buffer, encode)
     }
 
-    /// coding_convert_string decoding BYTES, a unibyte text no Lisp string
-    /// holds, with CODING (not nil) into a new string.
-    pub(super) fn coding_decode_bytes(&mut self, bytes: &[u8], coding: Value) -> super::super::Out {
-        self.coding_symbol(coding)?;
-        let system = self.string_coding(coding, Value::NIL)?;
-        if self.coding_ascii_copy(system, bytes, false)? {
-            let last = self.intern("last-coding-system-used");
-            self.store_variable(last, coding)?;
-            return Ok(self.make_string(bytes.to_vec(), true));
-        }
-        let source = crate::lstring::StrView { bytes, chars: bytes.len(), multibyte: false };
-        self.coding_converted(system, source, Value::NIL, false)
-    }
-
     /// SOURCE converted by SYSTEM, or by the one it detects, into a new
     /// string, with `last-coding-system-used' set.
-    fn coding_converted(&mut self, mut system: StringCoding, source: crate::lstring::StrView<'_>, buffer: Value, encode: bool) -> super::super::Out {
+    fn coding_converted(&mut self, system: StringCoding, source: crate::lstring::StrView<'_>, buffer: Value, encode: bool) -> super::super::Out {
+        self.coding_converted_inner(system, source, buffer, encode, None).map(|(v, _)| v)
+    }
+    pub(super) fn coding_converted_stream(&mut self, system: StringCoding, source: crate::lstring::StrView<'_>, stream: coding_safe::StreamPass) -> std::result::Result<(Value, coding_safe::StreamPass), Fault> {
+        let (v, sp) = self.coding_converted_inner(system, source, Value::NIL, false, Some(stream))?;
+        Ok((v, sp.unwrap_or(stream)))
+    }
+    fn coding_converted_inner(&mut self, mut system: StringCoding, source: crate::lstring::StrView<'_>, buffer: Value, encode: bool, stream: Option<coding_safe::StreamPass>) -> std::result::Result<(Value, Option<coding_safe::StreamPass>), Fault> {
         let last = self.intern("last-coding-system-used");
         let stop = if source.bytes.len() > CHUNK { self.native_stop() } else { crate::quit::NativeStop::never() };
-        let mut pass = Pass::new(stop);
+        let mut pass = Pass { stop, stopped: false, stream };
         loop {
             match self.coding_convert(system, source, encode, &mut pass)? {
-                // Only the system the caller named gets the ASCII shortcut.
-                Conversion::Detected(found) => system = self.string_coding(found, buffer)?,
-                Conversion::Stopped => {
-                    self.native_poll()?;
-                    pass = Pass::new(crate::quit::NativeStop::never());
-                }
+                Conversion::Detected(found) => { system = self.string_coding(found, buffer)?; pass.stream = stream; }
+                Conversion::Stopped => { self.native_poll()?; pass = Pass { stop: crate::quit::NativeStop::never(), stopped: false, stream }; }
                 Conversion::Complete { coding, bytes, multibyte, runs } => {
                     self.store_variable(last, coding)?;
-                    return self.coding_result_string(bytes, multibyte, runs);
+                    return Ok((self.coding_result_string(bytes, multibyte, runs)?, pass.stream));
                 }
             }
         }
@@ -154,7 +143,7 @@ impl Leaf<'_> {
         Ok(StringCoding { name, spec, attrs, eol, inhibit_eol })
     }
 
-    fn coding_ascii_copy(&mut self, system: StringCoding, bytes: &[u8], encode: bool) -> std::result::Result<bool, Fault> {
+    pub(super) fn coding_ascii_copy(&mut self, system: StringCoding, bytes: &[u8], encode: bool) -> std::result::Result<bool, Fault> {
         Ok(bytes.is_ascii() && self.vector_get(system.attrs, num(5))? != Value::NIL
             && (system.inhibit_eol || system.eol == self.intern("unix") || !bytes.contains(&if encode { b'\n' } else { b'\r' })))
     }
@@ -284,7 +273,7 @@ impl Leaf<'_> {
     fn coding_decode_tokens(&mut self, system: StringCoding, codec: Codec, bom: Value, tokens: Vec<CodingToken>, pass: &mut Pass) -> ConversionResult {
         let attrs = system.attrs;
         // UTF-16 line ends are characters, found and converted after decoding.
-        let tokens = if codec == Codec::Utf16 { self.coding_decode_utf16(attrs, bom, &tokens)? } else { tokens };
+        let tokens = if codec == Codec::Utf16 { self.coding_decode_utf16(attrs, bom, &tokens, &mut pass.stream)? } else { tokens };
         let detected = if !system.inhibit_eol && self.kind(system.eol) == Kind::Vector { coding_eol(&tokens) } else { None };
         let mode = detected.unwrap_or_else(|| self.coding_eol_mode(system));
         let precise = if let Some(mode) = detected { self.vector_get(system.eol, num(mode as i64))? } else { system.name };
@@ -297,7 +286,7 @@ impl Leaf<'_> {
             Codec::Charset => self.coding_decode_charset(attrs, &tokens)?,
             Codec::Iso2022 => self.coding_decode_iso_2022(attrs, &tokens)?,
             Codec::Mule => self.coding_decode_emacs_mule(&tokens)?,
-            Codec::ShiftJis | Codec::Big5 => self.coding_decode_double(attrs, &tokens, codec == Codec::ShiftJis)?,
+            Codec::ShiftJis | Codec::Big5 => self.coding_decode_double(attrs, &tokens, codec == Codec::ShiftJis, &mut pass.stream)?,
             _ => (tokens, Vec::new()),
         };
         let for_unibyte = codec != Codec::Utf8 && self.vector_get(attrs, num(12))? != Value::NIL;
@@ -325,39 +314,9 @@ impl Leaf<'_> {
     /// a broken one yields its two bytes as characters (and, as in GNU, a
     /// non-surrogate after it leaves the high half pending); an odd final
     /// byte stays a raw byte and a final pending high surrogate is dropped.
-    fn coding_decode_utf16(&mut self, attrs: Value, bom: Value, tokens: &[CodingToken]) -> std::result::Result<Vec<CodingToken>, Fault> {
+    fn coding_decode_utf16(&mut self, attrs: Value, bom: Value, tokens: &[CodingToken], stream: &mut Option<coding_safe::StreamPass>) -> std::result::Result<Vec<CodingToken>, Fault> {
         let big = self.vector_get(attrs, num(25))? == self.intern("big");
-        let unit = |a: u8, b: u8| if big { u32::from(a) << 8 | u32::from(b) } else { u32::from(b) << 8 | u32::from(a) };
-        let char_token = |c: u32| if c < 128 { CodingToken::Byte(c as u8) } else { CodingToken::Character(c) };
-        let mut at = 0;
-        if bom == Value::TRUE {
-            if let [CodingToken::Byte(a), CodingToken::Byte(b), ..] = tokens {
-                if unit(*a, *b) == 0xFEFF { at = 2; }
-            }
-        }
-        let (mut out, mut surrogate) = (Vec::with_capacity(tokens.len() / 2), 0);
-        while at < tokens.len() {
-            let CodingToken::Byte(c1) = tokens[at] else { out.push(tokens[at]); at += 1; continue; };
-            let Some(&second) = tokens.get(at + 1) else { out.push(CodingToken::Byte(c1)); break; };
-            at += 2;
-            let CodingToken::Byte(c2) = second else { out.extend([CodingToken::Byte(c1), second]); continue; };
-            let c = unit(c1, c2);
-            if surrogate != 0 {
-                if (0xDC00..=0xDFFF).contains(&c) {
-                    out.push(CodingToken::Character(0x10000 + (((surrogate - 0xD800) << 10) | (c - 0xDC00))));
-                    surrogate = 0;
-                } else {
-                    let (a, b) = if big { (surrogate >> 8, surrogate & 0xff) } else { (surrogate & 0xff, surrogate >> 8) };
-                    out.extend([char_token(a), char_token(b)]);
-                    if (0xD800..=0xDBFF).contains(&c) { surrogate = c; } else { out.push(char_token(c)); }
-                }
-            } else if (0xD800..=0xDBFF).contains(&c) {
-                surrogate = c;
-            } else {
-                out.push(char_token(c));
-            }
-        }
-        Ok(out)
+        Ok(coding_safe::decode_utf16_tokens(tokens, big, bom == Value::TRUE, stream))
     }
     /// coding.c encode_coding_utf_16: a BOM unless the system has none,
     /// then each character as one unit or a surrogate pair; raw bytes and
@@ -435,7 +394,7 @@ impl Leaf<'_> {
     /// EOL-decoded bytes: the charset list is (ROMAN KANA KANJI [KANJI2]) or
     /// (ROMAN BIG5); a byte that starts no valid code is a raw byte. Each
     /// run of one non-ASCII charset is recorded for its `charset' property.
-    fn coding_decode_double(&mut self, attrs: Value, tokens: &[CodingToken], sjis: bool) -> std::result::Result<(Vec<CodingToken>, Vec<(usize, usize, usize)>), Fault> {
+    fn coding_decode_double(&mut self, attrs: Value, tokens: &[CodingToken], sjis: bool, stream: &mut Option<coding_safe::StreamPass>) -> std::result::Result<(Vec<CodingToken>, Vec<(usize, usize, usize)>), Fault> {
         let list: Vec<usize> = self.coding_items(self.vector_get(attrs, num(4))?)?.iter().filter_map(|v| v.integer_value()).map(|n| n as usize).collect();
         let ascii = self.named_charset_id("ascii")?;
         let byte = |at: usize| match tokens.get(at) { Some(CodingToken::Byte(b)) => Some(*b), _ => None };
@@ -444,6 +403,7 @@ impl Leaf<'_> {
         let mut at = 0;
         while at < tokens.len() {
             let Some(c) = byte(at) else { out.push(tokens[at]); at += 1; continue };
+            if at + 1 == tokens.len() && coding_safe::is_double_lead(c, sjis, list.len() > 3) && let Some(s) = stream.as_mut().filter(|s| !s.last) { s.carryover = 1; break; }
             let trail = |at: usize| byte(at + 1).filter(|&c1| if sjis { !(c1 < 0x40 || c1 == 0x7F || c1 > 0xFC) } else { !(c1 < 0x40 || (0x7F..0xA1).contains(&c1) || c1 > 0xFE) });
             let decoded: Option<(usize, u32, usize)> = if c < 0x80 {
                 Some((list[0], u32::from(c), 1))
@@ -694,11 +654,12 @@ pub(super) const CHUNK: usize = 1 << 14;
 pub(super) struct Pass {
     stop: crate::quit::NativeStop,
     stopped: bool,
+    pub(super) stream: Option<coding_safe::StreamPass>,
 }
 
 impl Pass {
     pub(super) fn new(stop: crate::quit::NativeStop) -> Self {
-        Self { stop, stopped: false }
+        Self { stop, stopped: false, stream: None }
     }
     /// Whether the pass goes on past this chunk.
     fn check(&mut self) -> bool {
@@ -1087,7 +1048,7 @@ impl Leaf<'_> {
         }
         Ok(result)
     }
-    fn coding_symbol(&self, v: Value) -> std::result::Result<(), Fault> {
+    pub(super) fn coding_symbol(&self, v: Value) -> std::result::Result<(), Fault> {
         if self.kind(v) == Kind::Symbol {
             Ok(())
         } else {

@@ -57,7 +57,7 @@ const LONG: &[(&str, &str)] = &[
     ("prims/compare_buffer.rs", "fn compare_buffer_substrings(cx"),
     ("annotation_primitives.rs", "fn property_single_change("),
     // 500 rows a call from a list, any number from Lisp.
-    ("prim/leaf/insert_rows.rs", "fn print_rows_until("),
+    ("prim/leaf/insert_rows/print.rs", "fn print_rows_until("),
     ("prim/leaf/match_rows.rs", "fn matching_rows("),
     // A list's or vector's elements: `sequence`, which `form_inner` dispatches to.
     ("reader/parse.rs", "fn sequence(&mut self, vector: bool"),

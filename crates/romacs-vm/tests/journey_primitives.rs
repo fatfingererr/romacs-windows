@@ -19,7 +19,9 @@ fn mismatches(setup: &str, expressions: &[&str]) -> Vec<String> {
 /// As [`mismatches`], GNU's answers read with each (EXPRESSION, GNU TEXT,
 /// ROMACS FORM) of BUILT_INS: in that expression's answer, GNU's TEXT naming
 /// where C defines a built-in stands for what Romacs's FORM evaluates to,
-/// its Rust file (ledger/divergences VM2-HELP-SOURCE).
+/// its Rust file (ledger/divergences VM2-HELP-SOURCE); an empty ROMACS FORM
+/// drops GNU-only text from documented divergences (VM2-NO-CUSTOMIZE,
+/// LISP-ETC-NEWS-TUTORIALS).
 fn mismatches_where(setup: &str, expressions: &[&str], built_ins: &[(&str, &str, &str)]) -> Vec<String> {
     let binary = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");
     let probe = |expression: &str| format!("(prin1-to-string (condition-case e {expression} (error (list 'signal e))))");
@@ -39,6 +41,10 @@ fn mismatches_where(setup: &str, expressions: &[&str], built_ins: &[(&str, &str,
     let mut failures = Vec::new();
     for (expression, mut expected) in expressions.iter().zip(expected) {
         for &(_, text, form) in built_ins.iter().filter(|b| b.0 == *expression) {
+            if form.is_empty() {
+                expected = expected.replace(text, "");
+                continue;
+            }
             let file = vm.eval_source(form).and_then(|v| v.display()).unwrap();
             let file = file.trim_matches('"').to_owned();
             expected = expected.replace(text, &if text == "C-source" { format!("{file:?}") } else { format!("\u{2018}{file}\u{2019}") });
@@ -152,7 +158,9 @@ fn accessible_keymaps_walks_prefixes_breadth_first() {
                    (define-key jp-m "a" #'ignore) (define-key jp-m "\C-c" jp-sub) (define-key jp-sub "x" jp-subsub)
                    (define-key jp-subsub "y" #'ignore) (define-key jp-m [f5] jp-sub)
                    (define-key jp-m [27] jp-subsub) (define-key jp-m "b" (cons "Menu" jp-sub))
-                   (define-key jp-m "c" (list 'menu-item "C" jp-subsub :filter #'identity))"#;
+                   (define-key jp-m "c" (list 'menu-item "C" jp-subsub :filter #'identity))
+                   (define-prefix-command 'jp-sym-prefix) (define-key jp-sym-prefix "k" jp-subsub)
+                   (define-key jp-m "s" 'jp-sym-prefix)"#;
     assert_matches(setup, &[
         "(mapcar #'car (accessible-keymaps jp-m))",
         r#"(mapcar #'car (accessible-keymaps jp-m "\C-c"))"#,
@@ -163,7 +171,7 @@ fn accessible_keymaps_walks_prefixes_breadth_first() {
         "(let ((m (make-sparse-keymap)) (sub (make-sparse-keymap))) (define-key m [134217825] sub) (define-key sub \"b\" #'ignore) (mapcar #'car (accessible-keymaps m (string 225))))",
         "(let ((m (make-sparse-keymap)) (p (make-sparse-keymap))) (define-key p \"z\" jp-sub) (set-keymap-parent m p) (mapcar #'car (accessible-keymaps m)))",
         "(accessible-keymaps 'jp-not-a-map)",
-        "(mapcar (lambda (x) (key-description (car x))) (accessible-keymaps ctl-x-map))",
+        "(mapcar (lambda (x) (key-description (car x))) (accessible-keymaps ctl-x-r-map))",
         "(list (keymap--get-keyelt '(\"S\" . ignore) nil) (keymap--get-keyelt '(menu-item \"I\" ignore :filter (lambda (_) 'undo)) nil) (keymap--get-keyelt '(menu-item \"I\" ignore :filter (lambda (_) 'undo)) t) (keymap--get-keyelt '(menu-item) nil))",
         "(list (where-is-internal 'jp-cmd (list jp-m)) (where-is-internal 'ignore (list jp-m)))",
     ]);
@@ -212,7 +220,7 @@ fn help_describes_a_function_a_variable_and_a_mode() {
         &help("(with-temp-buffer (emacs-lisp-mode) (describe-mode))", r#"(search-forward "In addition") (match-beginning 0)"#),
         "(buffer-size (get-buffer-create \" jp-sized\"))",
         "(buffer-size 'jp-not-a-buffer)",
-    ], &[]);
+    ], &[(&buffer_size, "  Probably introduced at or before Emacs version 21.1.\n", "")]);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
@@ -232,7 +240,12 @@ fn c_variables_carry_their_doc_strings() {
         "(integerp (get 'gc-cons-threshold 'variable-documentation))",
         "(find-lisp-object-file-name 'fill-column 'defvar)",
         &describe,
-    ], &[("(find-lisp-object-file-name 'fill-column 'defvar)", "C-source", file), (&describe, "‘C source code’", file)]);
+    ], &[
+        ("(find-lisp-object-file-name 'fill-column 'defvar)", "C-source", file),
+        (&describe, "‘C source code’", file),
+        (&describe, "  You can customize this variable.\n", ""),
+        (&describe, "  Probably introduced at or before Emacs version 18.\n", ""),
+    ]);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 

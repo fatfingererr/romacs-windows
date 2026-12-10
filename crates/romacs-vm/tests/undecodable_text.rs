@@ -235,7 +235,9 @@ fn process_output_holds_the_rehearsal_bytes() {
     let mut cases = vec![];
     for coding in symbols(systems) {
         for filter in FILTERS {
-            cases.push(format!("(let ((romacs-test-digest t)) {})", output("(romacs-test-bytes 12345 65536)", coding, false, filter)));
+            // Pin read-process-output-max to 4096 (<= Linux's clamped 8192-byte pipe)
+            // so undecided-EOL streams like utf-16le see identical chunk boundaries in GNU and Romacs.
+            cases.push(format!("(let ((romacs-test-digest t) (read-process-output-max 4096)) {})", output("(romacs-test-bytes 12345 65536)", coding, false, filter)));
         }
     }
     hold("rehearsal", &cases);
@@ -258,10 +260,24 @@ fn process_output_joins_a_utf_8_character_split_across_reads() {
     ]));
 }
 
-/// GNU keeps what any decoder could not finish for the next read; Romacs
-/// only an incomplete UTF-8 tail (`process_decode').
 #[test]
-#[ignore = "carryover for every coding system: its own slice"]
+fn process_output_joins_a_streaming_character_split_across_reads() {
+    hold("split-stream", &split(&[
+        ("utf-16be", r"\0a\0", r"b\0c"),
+        ("utf-16be", r"\0a\330", r"\0\0b"),
+        ("utf-16be", r"\330=", r"\336\0"),
+        ("utf-16le", r"\377", r"\376a\0"),
+        ("utf-16le", r"=\330", r"\0\336"),
+        ("sjis", r"ab\202", r"\240cd"),
+        ("big5", r"ab\244", r"\244cd"),
+    ]));
+}
+
+/// GNU keeps what any decoder could not finish for the next read; Romacs
+/// handles UTF-8, UTF-16, Shift-JIS and Big5 (`process_decode'); ISO-2022
+/// and multi-byte charsets remain to do.
+#[test]
+#[ignore = "carryover for remaining charset/iso-2022 coding systems"]
 fn process_output_joins_a_character_split_across_reads() {
     hold("split", &split(&[
         ("utf-16be", r"\0a\0", r"b\0c"), ("utf-16be", r"\0a\330", r"\0\0b"),

@@ -104,7 +104,9 @@ fn an_installers_tree_compile_keys_by_the_world_its_first_compile_built() {
     assert_eq!(count("files"), inventory.len() as u64, "the run did not reach every file of the tree: {summary}");
     assert_eq!(["compiled", "compiled_before", "source_only", "errors", "failed"].iter().map(|field| count(field)).sum::<u64>(),
                count("files"), "a file without an outcome: {summary}");
-    assert!(count("compiled") > 1000, "the run did not compile the tree: {summary}");
+    // Parallel compile jobs count nested require/load hits under compiled_before.
+    assert!(count("compiled") > 0 && count("compiled") + count("compiled_before") > 1000,
+            "the run did not compile the tree: {summary}");
     // The files whose compile refused them or signalled: a session reads them as source.
     let source_only: HashSet<String> = ["source_only", "errors"].iter()
         .flat_map(|field| summary[field].as_array().cloned().unwrap_or_default())

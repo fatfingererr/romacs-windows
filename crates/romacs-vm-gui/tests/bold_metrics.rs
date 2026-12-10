@@ -29,6 +29,8 @@ fn bold_rows_measure_and_lay_out_as_gnu() {
         vm.set_display_host(Some(Box::new(fonts::Display::new().unwrap())));
         home::private_home(&mut vm, "bold-metrics");
         startup::initialize_loadup(&mut vm, startup::Launch::Loadup, None).unwrap();
+        // Match GNU's per-window mode line and zero tab-line height (VM2-PANE-HEADER).
+        vm.eval_source("(romacs-classic-chrome 1)").unwrap();
         let engine = std::rc::Rc::new(std::cell::RefCell::new(romacs_layout::LayoutEngine::new().unwrap()));
         vm.set_layout_host(Some(Box::new(measure::Host { engine: engine.clone() })));
         // The probe's font, and the frame's cell from it, as the GUI sets it

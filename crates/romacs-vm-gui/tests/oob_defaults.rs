@@ -47,6 +47,7 @@ impl HostInput for Keys {
 /// the user's init, started
 /// with -Q when QUICK; and its HOME.
 fn session(name: &str, quick: bool) -> (Vm, std::path::PathBuf) {
+    grammars::register();
     let mut vm = Vm::new();
     vm.set_frame_geometry(1280, 800, 20, 10).unwrap();
     vm.set_display_host(Some(Box::new(fonts::Display::new().unwrap())));
@@ -345,7 +346,6 @@ fn use_package_forms_are_in_imenu() {
 #[test]
 fn files_of_bundled_languages_open_in_their_ts_modes() {
     let report = std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
-        grammars::register();
         let (mut vm, home) = session("treesit", false);
         let files: Vec<String> = ["x.rs", "x.py", "x.c", "x.json", "x.java", "x.kt", "x.kts"].iter().map(|name| {
             let path = home.join(name);

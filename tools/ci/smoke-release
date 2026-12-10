@@ -39,6 +39,14 @@ unset ROMACS_RUNTIME_ROOT ROMACS_LISP_DIR WAYLAND_DISPLAY DISPLAY
 
 bash "$repo/tools/check-installed-runtime.sh" "$prefix" "$repo"
 
+for helper in romacs-vm-gui romacs-keeper romacs-mcp romacs-agent-host romacs-browser romacs-mail romacs-remote; do
+    if [ ! -x "$prefix/bin/$helper" ]; then
+        echo "smoke-release: FAIL missing executable $prefix/bin/$helper" >&2
+        exit 1
+    fi
+done
+echo "smoke-release: all release binaries are present in $prefix/bin"
+
 # GNU Lisp loaded from the tree, and charset maps read from its etc/.
 expected="$prefix/share/romacs/etc/charsets t"
 actual=$("$prefix/bin/romacs" -Q --batch --eval \

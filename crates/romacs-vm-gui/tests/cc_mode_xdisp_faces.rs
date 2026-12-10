@@ -8,16 +8,18 @@ mod installed;
 use std::process::Command;
 
 const SCRIPT: &str = r#";;; -*- lexical-binding: t -*-
-(with-current-buffer (find-file-noselect "xdisp.c")
-  (jit-lock-register #'font-lock-fontify-region)
-  (put-text-property (point-min) (point-max) 'fontified nil)
-  (jit-lock-fontify-now (point-min) (point-max))
-  (let ((pos (point-min)))
-    (while (< pos (point-max))
-      (let ((next (next-single-property-change pos 'face nil (point-max))))
-        (when (get-text-property pos 'face)
-          (prin1 (list pos next (get-text-property pos 'face))) (terpri))
-        (setq pos next)))))
+;; `c-mode' aliases `c-ts-mode' (VM2-TS-DEFAULT); `objc-mode' exercises CC Mode in both.
+(let ((auto-mode-alist '(("\\.c\\'" . objc-mode))))
+  (with-current-buffer (find-file-noselect "xdisp.c")
+    (jit-lock-register #'font-lock-fontify-region)
+    (put-text-property (point-min) (point-max) 'fontified nil)
+    (jit-lock-fontify-now (point-min) (point-max))
+    (let ((pos (point-min)))
+      (while (< pos (point-max))
+        (let ((next (next-single-property-change pos 'face nil (point-max))))
+          (when (get-text-property pos 'face)
+            (prin1 (list pos next (get-text-property pos 'face))) (terpri))
+          (setq pos next))))))
 "#;
 
 fn run(binary: &str, dir: &std::path::Path) -> (Option<i32>, String, String) {

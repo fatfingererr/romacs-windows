@@ -122,21 +122,21 @@ impl Leaf<'_> {
     /// The store's key of the symbol NAME.
     fn key(&mut self, name: &str) -> R<StoreKey> {
         let symbol = self.intern(name);
-        Key::of(symbol).map(store_key).ok_or(Fault::Wrong("symbolp", symbol))
+        Key::of(symbol).map(store_key).ok_or_else(|| Fault::Wrong("symbolp", symbol))
     }
 
     /// PROPERTIES, each (PROPERTY . SOURCE).
     fn row_sources(&self, properties: Value) -> R<Vec<(StoreKey, Source)>> {
         let mut sources = vec![];
         for pair in self.proper_list(properties)? {
-            let (key, source) = self.pair(pair).ok_or(Fault::Wrong("consp", pair))?;
+            let (key, source) = self.pair(pair).ok_or_else(|| Fault::Wrong("consp", pair))?;
             let source = match (source.integer_value(), self.pair(source)) {
                 (Some(n), _) => Source::Cell(usize::try_from(n).map_err(|_| Fault::Wrong("natnump", source))?),
                 (None, Some((value, _))) => Source::Constant(value),
                 (None, None) if source == Value::TRUE => Source::Row,
                 _ => return Err(Fault::Wrong("natnump", source)),
             };
-            sources.push((Key::of(key).map(store_key).ok_or(Fault::Wrong("symbolp", key))?, source));
+            sources.push((Key::of(key).map(store_key).ok_or_else(|| Fault::Wrong("symbolp", key))?, source));
         }
         Ok(sources)
     }
@@ -193,7 +193,7 @@ impl Leaf<'_> {
         let mut properties: Vec<(StoreKey, Value)> = vec![];
         for pair in self.proper_list(plist)?.chunks(2) {
             let &[key, value] = pair else { return Err(Fault::Wrong("plistp", plist)) };
-            let key = Key::of(key).map(store_key).ok_or(Fault::Wrong("symbolp", key))?;
+            let key = Key::of(key).map(store_key).ok_or_else(|| Fault::Wrong("symbolp", key))?;
             match properties.iter_mut().find(|(k, _)| *k == key) {
                 Some(put) => put.1 = value,
                 None => properties.push((key, value)),
@@ -225,5 +225,5 @@ impl Leaf<'_> {
 
 /// V as a natural number.
 fn natural(v: Value) -> R<usize> {
-    v.integer_value().and_then(|n| usize::try_from(n).ok()).ok_or(Fault::Wrong("natnump", v))
+    v.integer_value().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| Fault::Wrong("natnump", v))
 }

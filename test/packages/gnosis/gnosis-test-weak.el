@@ -644,11 +644,6 @@ Return the matching note text."
 
 (ert-deftest gnosis-weak-collection-scale-refresh-is-bounded ()
   "5,000 linked themata over 2,000 headings: open defers, refresh is fast."
-  ;; Romacs parses Org elements about 5.7 times slower than GNU
-  ;; (romacs#112): settling takes about 2 s where GNU takes 0.6 s.
-  ;; Expected to fail until that lands; an unexpected pass then says to
-  ;; drop this marker.
-  :expected-result :failed
   (gnosis-test-with-db
     (let ((text (gnosis-test-weak--populate-scale 5000 2000))
           (calls 0))

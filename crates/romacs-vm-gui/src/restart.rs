@@ -742,18 +742,18 @@ mod tests {
         assert_eq!(&stream.kept[9..], b"and more!");
     }
 
-    /// A client that enlarged its pipe and filled it past a turn before it
-    /// ended is read whole (the turns while it runs may take some of it;
-    /// `an_ended_childs_stream_is_read_to_what_it_held` pins the rest).
+    /// A client's >3*TURN reply is read whole (enlarging the pipe when permitted).
     #[test]
     fn a_reply_queued_in_an_enlarged_pipe_is_read_whole() {
         let mut command = std::process::Command::new("python3");
-        command.args(["-I", "-c", "import fcntl, os, sys\n\
-                       fcntl.fcntl(1, 1031, 262144)\n\
-                       os.write(1, b'a' * 196608 + b'END')"]);
+        command.args(["-I", "-c", concat!(
+            "import errno, fcntl, sys\n",
+            "try:\n    fcntl.fcntl(1, 1031, 262144)\n",
+            "except OSError as e:\n    if e.errno != errno.EPERM: raise\n",
+            "sys.stdout.buffer.write(b'a' * 196608 + b'END'); sys.stdout.buffer.flush()",
+        )]);
         let (code, out) = run(command, Duration::from_secs(10)).unwrap();
-        assert_eq!((code, out.len()), (0, 196_611));
-        assert!(out.ends_with("aEND"));
+        assert_eq!((code, out.len(), out.ends_with("aEND")), (0, 196_611, true));
     }
 
     /// A client writing without end meets its deadline all the same; a

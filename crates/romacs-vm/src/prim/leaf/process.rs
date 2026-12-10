@@ -704,16 +704,20 @@ impl Leaf<'_> {
         let process = self.process(proc)?;
         let decoder = process.get(Slot::Decoder);
         let coding = if decoder == Value::NIL { process.get(Slot::Decode) } else { decoder };
+        let mut pre_tail: &[u8] = &[];
         if !last {
-            let mut keep = if self.coding_utf8_family(coding)? { incomplete_utf8_tail(bytes) } else { 0 };
-            if keep == 0 && bytes.last() == Some(&b'\r') && self.coding_eol_dos(coding)? {
-                keep = 1;
-            }
+            let mut keep = if self.coding_utf8_family(coding)? { coding_safe::incomplete_utf8_tail(bytes) } else { 0 };
+            if keep == 0 && bytes.last() == Some(&b'\r') && self.coding_eol_dos(coding)? { keep = 1; }
             let (whole, tail) = bytes.split_at(bytes.len() - keep);
-            self.channel_mut(proc).expect("decoding channel").carryover.extend_from_slice(tail);
-            bytes = whole;
+            (bytes, pre_tail) = (whole, tail);
         }
-        let text = self.decode_output(bytes, coding)?;
+        let state = self.channel(proc).map_or_else(sp::StreamDecodeState::default, |c| c.decode);
+        let (text, sp) = self.decode_output_stream(bytes, coding, state, last)?;
+        if let Some(ch) = self.channel_mut(proc) {
+            ch.decode = sp.state;
+            if sp.carryover > 0 { ch.carryover.extend_from_slice(&bytes[bytes.len() - sp.carryover..]); }
+            ch.carryover.extend_from_slice(pre_tail);
+        }
         let last_used = self.intern("last-coding-system-used");
         let used = self.variable_value(last_used)?.unwrap_or(Value::NIL);
         // What detection found decodes the next read too.
@@ -757,6 +761,7 @@ impl Leaf<'_> {
             coding
         };
         self.process_mut(proc).set(Slot::Decoder, decoder);
+        if let Some(ch) = self.channel_mut(proc) { ch.decode = sp::StreamDecodeState::default(); }
         Ok(())
     }
     pub(super) fn coding_spec_checked(&mut self, coding: Value) -> Result<Value> {
@@ -785,6 +790,9 @@ impl Leaf<'_> {
     /// setting `last-coding-system-used'. `undecided' runs the coding
     /// owner's detection (detect_coding), as insert-file-contents does.
     pub(crate) fn decode_output(&mut self, bytes: &[u8], coding: Value) -> Out {
+        self.decode_output_stream(bytes, coding, sp::StreamDecodeState::default(), true).map(|(v, _)| v)
+    }
+    fn decode_output_stream(&mut self, bytes: &[u8], coding: Value, state: sp::StreamDecodeState, last: bool) -> Result<(Value, coding_safe::StreamPass)> {
         let coding = if coding == Value::NIL { self.sym("no-conversion") } else { coding };
         let spec = self.coding_spec_checked(coding)?;
         let attrs = self.vector_get(spec, fixnum(0))?;
@@ -793,10 +801,9 @@ impl Leaf<'_> {
         let last_used = self.intern("last-coding-system-used");
         let name = if kind == self.intern("undecided") {
             if bytes.is_ascii() && !bytes.contains(&b'\r') {
-                // Nothing to detect: the text, and the coding system stays.
                 let text = self.make_string(bytes.to_vec(), true);
                 self.store_variable(last_used, coding)?;
-                return Ok(text);
+                return Ok((text, coding_safe::StreamPass { state, last, carryover: 0 }));
             }
             match self.coding_detected_system(spec, attrs, bytes)? {
                 Some(found) => found,
@@ -805,10 +812,8 @@ impl Leaf<'_> {
                     self.sym(&format!("utf-8{suffix}"))
                 }
             }
-        } else {
-            coding
-        };
-        self.coding_decode_bytes(bytes, name)
+        } else { coding };
+        self.coding_decode_bytes_stream(bytes, name, state, last)
     }
     /// wait_reading_process_output's handling of a read of NREAD bytes
     /// (ERRNO when negative) from PROC's channel.
@@ -1492,19 +1497,6 @@ pub(crate) enum CallOutput {
     Discard,
     Same,
     File(Vec<u8>),
-}
-
-/// The length of an incomplete UTF-8 sequence ending BYTES.
-fn incomplete_utf8_tail(bytes: &[u8]) -> usize {
-    for back in 1..=bytes.len().min(4) {
-        let byte = bytes[bytes.len() - back];
-        if byte & 0xc0 == 0x80 {
-            continue;
-        }
-        let need = if byte >= 0xf0 { 4 } else if byte >= 0xe0 { 3 } else if byte >= 0xc0 { 2 } else { 1 };
-        return if need > back { back } else { 0 };
-    }
-    0
 }
 
 /// emacs_strerror.

@@ -144,7 +144,7 @@ impl RowSpec {
     pub(super) fn row_values(&self, row: Value, cells: &[Value], out: &mut Vec<Value>) -> R<()> {
         for (_, source) in &self.properties {
             out.push(match source {
-                Source::Cell(n) => *cells.get(*n).ok_or(Fault::Wrong("natnump", row))?,
+                Source::Cell(n) => *cells.get(*n).ok_or_else(|| Fault::Wrong("natnump", row))?,
                 Source::Row => row,
                 Source::Constant(value) => *value,
             });

@@ -93,6 +93,9 @@ impl Process {
     }
 }
 
+#[derive(Default, Clone, Copy)]
+pub(crate) struct StreamDecodeState { pub utf16_surrogate: u32, pub utf16_bom_checked: bool }
+
 /// GNU's open_fd[] and infd/outfd for one process.
 #[derive(Default)]
 pub(crate) struct Channel {
@@ -100,8 +103,7 @@ pub(crate) struct Channel {
     pub outfd: Option<OwnedFd>,
     /// open_fd[SUBPROCESS_STDIN]: a pipe process's unread input end.
     pub child_stdin: Option<OwnedFd>,
-    /// open_fd[SUBPROCESS_STDOUT]: the write end a pipe process lends to a
-    /// child as its stderr.
+    /// open_fd[SUBPROCESS_STDOUT]: write end lent to a child as stderr.
     pub child_stdout: Option<OwnedFd>,
     /// A Linux pidfd: readable when the child exits (GNU's SIGCHLD wakeup).
     pub pidfd: Option<OwnedFd>,
@@ -109,20 +111,19 @@ pub(crate) struct Channel {
     pub pid: i32,
     /// GNU decoding_buf: undecoded bytes held over to the next read.
     pub carryover: Vec<u8>,
-    /// GNU write_queue: bytes not yet written, taken from the front as the
-    /// peer reads.
+    /// Per-channel UTF-16 streaming decoder state across reads.
+    pub decode: StreamDecodeState,
+    /// GNU write_queue: bytes not yet written, taken as the peer reads.
     pub pending: std::collections::VecDeque<u8>,
-    /// `set-process-framing': output is split into frames before Lisp sees it.
+    /// `set-process-framing': output split into frames before Lisp sees it.
     pub framer: Option<crate::framing::Framer>,
     /// add_process_read_fd: the wait polls `infd'.
     pub reading: bool,
-    /// A :nowait connection in progress (GNU's NON_BLOCKING_CONNECT_FD): the
-    /// addresses still to try if this one fails (GNU's addrinfos).
+    /// :nowait connection addresses still to try (NON_BLOCKING_CONNECT_FD).
     pub connecting: Option<Vec<std::net::SocketAddr>>,
-    /// CODING_MODE_LAST_BLOCK: end of file was seen and the carryover flushed.
+    /// CODING_MODE_LAST_BLOCK: EOF was seen and the carryover flushed.
     pub last_block: bool,
-    /// The TLS session `gnutls-boot' started (GNU's gnutls_state): reads
-    /// and writes go through it once it is READY.
+    /// TLS session `gnutls-boot' started; reads/writes use it when READY.
     pub tls: Option<Box<crate::tls::Session>>,
     /// `gnutls-deinit' stage while no session is attached.
     pub tls_stage: u8,
@@ -137,8 +138,7 @@ pub(crate) struct Table {
     pub tick: u64,
     /// GNU update_tick.
     pub update_tick: u64,
-    /// GNU deleted_pid_list: killed children not yet reaped, with a file to
-    /// unlink once they are.
+    /// GNU deleted_pid_list: killed children not yet reaped, with an unlink path.
     pub deleted: Vec<(i32, Option<std::path::PathBuf>)>,
     /// GNU last_read_channel, as a serial.
     pub last_read: u64,

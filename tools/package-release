@@ -4,9 +4,9 @@
 #   tools/package-release NAME BIN_DIR OUT_DIR
 #
 # BIN_DIR holds builds of romacs-vm-gui, romacs-keeper, romacs-mcp, romacs-agent-host,
-# romacs-browser and romacs-mail. Writes OUT_DIR/NAME.tar.gz, which unpacks to NAME/:
+# romacs-browser, romacs-mail and romacs-remote. Writes OUT_DIR/NAME.tar.gz, which unpacks to NAME/:
 #
-#   bin/romacs-vm-gui  bin/romacs-keeper  bin/romacs-mcp  bin/romacs-agent-host  bin/romacs-browser  bin/romacs-mail
+#   bin/romacs-vm-gui  bin/romacs-keeper  bin/romacs-mcp  bin/romacs-agent-host  bin/romacs-browser  bin/romacs-mail  bin/romacs-remote
 #   bin/romacs, which runs romacs-vm-gui with GNU's Lisp unless told otherwise
 #   share/romacs/{lisp,etc,assets/fonts}  share/applications  share/icons
 #   COPYING
@@ -39,6 +39,7 @@ install -D -m 0755 "$bin_dir/romacs-mcp" "$stage/bin/romacs-mcp"
 install -D -m 0755 "$bin_dir/romacs-agent-host" "$stage/bin/romacs-agent-host"
 install -D -m 0755 "$bin_dir/romacs-browser" "$stage/bin/romacs-browser"
 install -D -m 0755 "$bin_dir/romacs-mail" "$stage/bin/romacs-mail"
+install -D -m 0755 "$bin_dir/romacs-remote" "$stage/bin/romacs-remote"
 # A later mode argument overrides this one.
 cat >"$stage/bin/romacs" <<'EOF'
 #!/bin/sh
