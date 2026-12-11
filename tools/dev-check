@@ -207,7 +207,10 @@ def agents(root):
 
 def gaps(root):
     """(STATUS, SUMMARY, FINDINGS): every unguarded Lisp call to a missing DEFUN is listed in its gap."""
-    known = gap_callers.gaps(root)
+    try:
+        known = gap_callers.gaps(root)
+    except ValueError as exc:
+        return 'FAIL', f'{gap_callers.GAPS} has misnamed files', str(exc).splitlines()
     found, errors = gap_callers.tree_calls(root, set(known))
     wrong = errors + gap_callers.problems(found, known)
     if wrong:

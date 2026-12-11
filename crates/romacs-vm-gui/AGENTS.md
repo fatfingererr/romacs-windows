@@ -15,8 +15,9 @@ host side.
   ROMACS_RECORD_LISP_COMPILE_FAILURES=1 on beta or under ROMACS_TRUNK_JOB=1.
 - The GUI world derives its missing GNU functions and variables at check
   time. Each gap has a reason in a file named for the symbol in
-  `ledger/defun-gaps` or `ledger/defvar-gaps`. Remove the file when the
-  symbol becomes available.
+  `ledger/defun-gaps` or `ledger/defvar-gaps`, with `%` and each character
+  Windows forbids in a file name written `%XX` (`lcms-jab-%3Ejch` for
+  `lcms-jab->jch`). Remove the file when the symbol becomes available.
 - A missing DEFUN's fragment lists, after its reason, each place under
   `lisp/` that calls it unguarded (`called: FILE FUNCTION`); such a call
   signals `void-function` when it runs. `tools/lib/gap_callers.py` (run by

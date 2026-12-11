@@ -6,7 +6,9 @@
 is the reason; each further line `called: FILE FUNCTION` names a place under
 lisp/ that calls NAME unguarded, so that call signals `void-function` when it
 runs. FUNCTION is the name of the definition around the call (a method's
-generic function), `top-level` outside one.
+generic function), `top-level` outside one. The file is named for NAME, with
+`%` and each character Windows forbids in a file name written `%XX`
+(`lcms-jab-%3Ejch` for `lcms-jab->jch`), so Git can check it out there.
 
 A call is `(NAME ...)`, `#'NAME` or `(function NAME)` in evaluated code: not
 in quoted data, a backquoted template outside its unquotes, binding names,
@@ -36,12 +38,15 @@ import re
 import sys
 from collections import namedtuple
 from pathlib import Path
+from urllib.parse import unquote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lisp_functions as lf  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 GAPS = 'ledger/defun-gaps'
+# What a gap's file name writes `%XX': what Windows forbids, and `%' itself.
+ESCAPED = re.compile(r'[%<>:"/\\|?*]')
 CALLED = 'called: '
 TOP = 'top-level'
 EMPTY = frozenset()
@@ -98,9 +103,27 @@ def fragment(text):
     return Gap(lines[0].strip() if lines else '', called, malformed)
 
 
+def gap_file(name):
+    """The name of the file that holds the gap NAME; `unquote' gives NAME back."""
+    return ESCAPED.sub(lambda match: f'%{ord(match[0]):02X}', name)
+
+
+def misnamed(file):
+    """Why FILE is not the name `gap_file' gives its gap, or None."""
+    name = unquote(file)
+    right = gap_file(name)
+    if file == right:
+        return None
+    return f'{GAPS}/{file}: the file of the gap {name} is {right}; fix: rename it {right}, or remove it if {right} is there'
+
+
 def gaps(root):
-    """{name: Gap} of ROOT's defun gaps."""
-    return {path.name: fragment(path.read_text()) for path in sorted((Path(root) / GAPS).iterdir())}
+    """{name: Gap} of ROOT's defun gaps. A ValueError names each misnamed file, so no two hold one gap."""
+    paths = sorted((Path(root) / GAPS).iterdir())
+    wrong = [why for why in (misnamed(path.name) for path in paths) if why]
+    if wrong:
+        raise ValueError('\n'.join(wrong))
+    return {unquote(path.name): fragment(path.read_text()) for path in paths}
 
 
 def sources(root):
@@ -327,12 +350,12 @@ def problems(found, known):
     sites = {(c.name, c.file, c.caller): c for c in found}
     out = [f'{c.file}:{c.line}: {c.caller} calls {c.name}, which Romacs lacks ({known[c.name].reason}); '
            f'fix: define {c.name}, guard the call with (fboundp \'{c.name}), or add '
-           f'`{CALLED}{c.file} {c.caller}` to {GAPS}/{c.name}'
+           f'`{CALLED}{c.file} {c.caller}` to {GAPS}/{gap_file(c.name)}'
            for (name, file, caller), c in sorted(sites.items()) if (file, caller) not in known[name].called]
     for name, gap in sorted(known.items()):
-        out += [f'{GAPS}/{name}:{number}: {line!r} is no `{CALLED}FILE FUNCTION`; '
+        out += [f'{GAPS}/{gap_file(name)}:{number}: {line!r} is no `{CALLED}FILE FUNCTION`; '
                 f'fix: write it so, or remove it' for number, line in gap.malformed]
-        out += [f'{GAPS}/{name}: lists {file} {caller}, which no longer calls {name} unguarded; '
+        out += [f'{GAPS}/{gap_file(name)}: lists {file} {caller}, which no longer calls {name} unguarded; '
                 f'fix: remove that line' for file, caller in sorted(gap.called) if (name, file, caller) not in sites]
     return out
 
@@ -351,7 +374,11 @@ def main():
     parser.add_argument('command', choices=['check', 'report'])
     parser.add_argument('--root', type=Path, default=ROOT)
     args = parser.parse_args()
-    known = gaps(args.root)
+    try:
+        known = gaps(args.root)
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 1
     found, errors = tree_calls(args.root, set(known))
     for line in errors:
         print(line, file=sys.stderr)

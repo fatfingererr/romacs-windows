@@ -75,8 +75,19 @@ mod tests {
         check_gaps("ledger/defvar-gaps", undefined(gnu_names("gnu_defvars.json", "defvars"), "boundp"));
     }
 
+    /// The name of the file that holds the gap SYMBOL: SYMBOL, with `%` and
+    /// each character Windows forbids in a file name written `%XX`, as
+    /// `tools/lib/gap_callers.py` names it.
+    fn gap_file(symbol: &str) -> String {
+        symbol.chars().map(|c| match c {
+            '%' | '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => format!("%{:02X}", u32::from(c)),
+            _ => c.to_string(),
+        }).collect()
+    }
+
     fn check_gaps(dir: &str, missing: Vec<String>) {
-        let problems = gap_problems(&missing.into_iter().collect(), &fragments(&root().join(dir)));
+        let files = missing.into_iter().map(|symbol| gap_file(&symbol)).collect();
+        let problems = gap_problems(&files, &fragments(&root().join(dir)));
         assert!(problems.is_empty(), "{dir}:\n{}", problems.join("\n"));
     }
 
@@ -111,5 +122,11 @@ mod tests {
             "empty: empty explanation",
             "recovered: no longer a gap; remove its fragment",
         ]);
+    }
+
+    #[test]
+    fn a_gap_s_file_name_is_one_windows_allows() {
+        let named = ["lcms-jab->jch", "%", "/=", "let*", "a<b:c\"d\\e|f?g", "comp--#$"].map(gap_file);
+        assert_eq!(named, ["lcms-jab-%3Ejch", "%25", "%2F=", "let%2A", "a%3Cb%3Ac%22d%5Ce%7Cf%3Fg", "comp--#$"]);
     }
 }

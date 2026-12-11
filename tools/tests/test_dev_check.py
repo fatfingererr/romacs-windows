@@ -354,6 +354,15 @@ class Report(unittest.TestCase):
         self.assertEqual(check.report([('forecast', 'ok', 'clean', [])]), (['forecast: ok clean', 'dev-check: ok'], 0))
 
 
+class Gaps(unittest.TestCase):
+    def test_a_misnamed_gap_fails_the_stage(self):
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / check.gap_callers.GAPS).mkdir(parents=True)
+            (Path(root) / check.gap_callers.GAPS / 'hell%6F').write_text('pending\n')
+            status, _, findings = check.gaps(root)
+        self.assertEqual((status, findings), ('FAIL', [check.gap_callers.misnamed('hell%6F')]))
+
+
 class Epoch(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()

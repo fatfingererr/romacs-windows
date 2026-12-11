@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """tools/lib/gap_callers.py: what an unguarded call to a missing DEFUN is,
-and how the gaps' `called:` lines are held to the tree."""
+how the gaps' files are named, and how their `called:` lines are held to the tree."""
+import json
 import subprocess
 import sys
 import tempfile
@@ -11,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'lib'))
 import gap_callers as gc  # noqa: E402
 
 NAMES = {'gone', 'other'}
+FIXTURES = Path(__file__).resolve().parents[2] / 'crates/romacs-vm/tests/fixtures'
 
 
 def sites(text):
@@ -118,6 +120,59 @@ class TreeTest(unittest.TestCase):
         self.assertEqual(sorted((c.file, c.name) for c in found),
                          [('lisp/a.el', 'gone'), ('lisp/b.el', 'other'), ('lisp/d.el', 'gone'),
                           ('lisp/e.el', 'gone'), ('lisp/f.el', 'gone')])
+
+
+class FileNameTest(unittest.TestCase):
+    def test_a_file_name_escapes_what_windows_forbids_and_the_escape(self):
+        named = [gc.gap_file(name) for name in ('lcms-jab->jch', '%', '/=', 'let*', 'a<b:c"d\\e|f?g', 'comp--#$')]
+        self.assertEqual(named, ['lcms-jab-%3Ejch', '%25', '%2F=', 'let%2A', 'a%3Cb%3Ac%22d%5Ce%7Cf%3Fg', 'comp--#$'])
+
+    def test_every_gnu_name_has_a_file_of_its_own_and_comes_back_from_it(self):
+        for fixture, key in (('gnu_defun_arity.json', 'arity'), ('gnu_defvars.json', 'defvars')):
+            names = list(json.loads((FIXTURES / fixture).read_text())[key])
+            files = [gc.gap_file(name) for name in names]
+            self.assertTrue(names)
+            self.assertEqual([gc.unquote(file) for file in files], names)
+            self.assertEqual(len({file.lower() for file in files}), len(names), 'two names share a file')
+
+    def test_a_gap_is_known_by_its_symbol_not_its_file(self):
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / gc.GAPS).mkdir(parents=True)
+            (Path(root) / gc.GAPS / 'lcms-jab-%3Ejch').write_text('not linked\ncalled: lisp/x.el f\nstray\n')
+            known = gc.gaps(root)
+        self.assertEqual(known, {'lcms-jab->jch': gc.Gap('not linked', {('lisp/x.el', 'f')}, [(3, 'stray')])})
+        found = gc.calls('lisp/y.el', "(defun g () (lcms-jab->jch c))", set(known))
+        unlisted, malformed, stale = gc.problems(found, known)
+        self.assertIn('g calls lcms-jab->jch, which Romacs lacks', unlisted)
+        self.assertIn('to ledger/defun-gaps/lcms-jab-%3Ejch', unlisted)
+        self.assertTrue(malformed.startswith('ledger/defun-gaps/lcms-jab-%3Ejch:3: '), malformed)
+        self.assertTrue(stale.startswith('ledger/defun-gaps/lcms-jab-%3Ejch: lists lisp/x.el f'), stale)
+
+    def test_a_file_not_named_as_its_gap_is_refused_with_its_fix(self):
+        for file, right in (('hell%6F', 'hello'), ('a%2Db', 'a-b'),  # an escape nothing needs
+                            ('a%3eb', 'a%3Eb'), ('a%5cb', 'a%5Cb'),  # lower case
+                            ('a%', 'a%25'), ('a%3', 'a%253'), ('a%ZZ', 'a%25ZZ'), ('%%3E', '%25%3E'),  # malformed
+                            ('a>b', 'a%3Eb')):
+            why = gc.misnamed(file) or ''
+            self.assertTrue(why.startswith(f'ledger/defun-gaps/{file}: the file of the gap '), (file, why))
+            self.assertIn(f'; fix: rename it {right}, ', why)
+            self.assertIsNone(gc.misnamed(right))
+
+    def test_a_percent_sequence_in_a_symbol_is_not_an_escape(self):
+        self.assertEqual(gc.gap_file('foo%3Ebar'), 'foo%253Ebar')
+        self.assertEqual([gc.unquote(file) for file in ('foo%253Ebar', 'foo%3Ebar')], ['foo%3Ebar', 'foo>bar'])
+        self.assertEqual([gc.misnamed(file) for file in ('foo%253Ebar', 'foo%3Ebar')], [None, None])
+
+    def test_two_files_never_hold_one_gap(self):
+        for files in (('hello', 'hell%6F'), ('%', '%25'), ('h%65llo', 'hell%6F')):
+            self.assertEqual(len(set(map(gc.unquote, files))), 1, files)
+            with tempfile.TemporaryDirectory() as root:
+                (Path(root) / gc.GAPS).mkdir(parents=True)
+                for file in files:
+                    (Path(root) / gc.GAPS / file).write_text('pending\n')
+                with self.assertRaises(ValueError) as refused:
+                    gc.gaps(root)
+            self.assertEqual(str(refused.exception).splitlines(), [why for why in map(gc.misnamed, sorted(files)) if why])
 
 
 class ProblemsTest(unittest.TestCase):
