@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Romacs for Windows</title>
+<meta name="description" content="Windows packages of Romacs, with their PGP signatures, checksums and signing key.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="css/water.min.css">
+<style>
+  body { line-height: 1.6; }
+  code, pre { font-family: "Cascadia Mono", Consolas, Menlo, monospace; }
+  blockquote { font-style: normal; }
+  nav a { margin-right: 1em; white-space: nowrap; }
+  .pending { color: var(--text-muted); }
+  .downloads .group { background: none; }
+  .group th { padding-top: 1em; }
+  .downloads th:nth-child(2) { width: 36%; }
+  .key th { width: 8em; }
+  @media (max-width: 480px) { .downloads { table-layout: auto; font-size: 0.85em; } }
+  footer { color: var(--text-muted); font-size: 0.9em; }
+</style>
+</head>
+<body>
+
+<!-- Every placeholder has class="pending".  README.md says what replaces each. -->
+
+<header>
+  <h1>Romacs for Windows</h1>
+  <nav aria-label="Page">
+    <a href="#download">Download</a>
+    <a href="#verify">Verify</a>
+    <a href="#key">Signing key</a>
+    <a href="#questions">Questions</a>
+    <a href="https://github.com/romacs-org/romacs">Romacs on GitHub</a>
+  </nav>
+</header>
+
+<main>
+
+<p>Romacs is a Lisp machine in Rust, with Emacs Lisp as its runtime. This page carries its Windows packages and nothing else. For what Romacs does, how it is built and where it is going, see <a href="https://github.com/romacs-org/romacs"><strong>romacs-org/romacs</strong></a> on GitHub.</p>
+
+<!-- Delete this blockquote with the first release. -->
+<blockquote>
+  <strong>No package is released yet.</strong> The Windows port is still under way. Everything marked pending is filled in with the first release.
+</blockquote>
+
+<section id="download">
+<h2>Download</h2>
+
+<p>Latest release: <span class="pending">pending</span></p>
+
+<table class="downloads">
+  <thead>
+    <tr><th scope="col">Architecture</th><th scope="col">Download</th><th scope="col">PGP signature</th><th scope="col">Size</th></tr>
+  </thead>
+  <tbody>
+    <tr class="group"><th colspan="4" scope="colgroup">Windows</th></tr>
+    <tr>
+      <td>x64</td>
+      <td>Installer (.exe)<br><span class="pending">pending</span></td>
+      <td><span class="pending">pending</span></td>
+      <td><span class="pending">pending</span></td>
+    </tr>
+    <tr>
+      <td>x64</td>
+      <td>Portable (.zip)<br><span class="pending">pending</span></td>
+      <td><span class="pending">pending</span></td>
+      <td><span class="pending">pending</span></td>
+    </tr>
+    <tr class="group"><th colspan="4" scope="colgroup">Other</th></tr>
+    <tr>
+      <td>Checksums</td>
+      <td>SHA256SUMS<br><span class="pending">pending</span></td>
+      <td><span class="pending">pending</span></td>
+      <td><span class="pending">pending</span></td>
+    </tr>
+    <tr>
+      <td>Source</td>
+      <td><a href="https://github.com/fatfingererr/romacs-windows">GitHub repository</a></td>
+      <td>&ndash;</td>
+      <td>&ndash;</td>
+    </tr>
+  </tbody>
+</table>
+
+<p>Requirements: <span class="pending">pending; the first release's notes will state them.</span></p>
+
+<p>Download only from this page or from the fork's <a href="https://github.com/fatfingererr/romacs-windows/releases">GitHub Releases</a>, and verify a file before you run it.</p>
+</section>
+
+<section id="verify">
+<h2>Verify</h2>
+
+<p>Open PowerShell in the folder that holds the download. The commands name the installer; for the portable build, put its file name instead.</p>
+
+<h3>SHA-256</h3>
+<p>The hash must match the file's line in <code>SHA256SUMS</code>, in upper or lower case. This catches a broken download. It does not say who made the file.</p>
+<pre><code>Get-FileHash .\romacs-x86_64-windows-setup.exe -Algorithm SHA256
+Get-Content .\SHA256SUMS</code></pre>
+
+<h3>PGP signature</h3>
+<p>Install Gpg4win, unless you already have <code>gpg</code>, and open a new PowerShell window:</p>
+<pre><code>winget install --id GnuPG.Gpg4win</code></pre>
+<p>Import the <a href="#key">signing key</a>, then check the file against its signature:</p>
+<pre><code>gpg --import romacs-windows.asc
+gpg --verify romacs-x86_64-windows-setup.exe.asc romacs-x86_64-windows-setup.exe</code></pre>
+<p><code>gpg</code> must report a good signature, and the primary key fingerprint it prints must be the one below, in full. A warning that the key is not certified only means that you have not marked it as trusted on your machine.</p>
+<p><strong>If the signature is bad or the fingerprint differs, do not run the file.</strong></p>
+</section>
+
+<section id="key">
+<h2>Signing key</h2>
+<table class="key">
+  <tbody>
+    <tr><th scope="row">User ID</th><td><span class="pending">pending</span></td></tr>
+    <tr><th scope="row">Fingerprint</th><td><span class="pending">pending</span></td></tr>
+    <tr><th scope="row">Public key</th><td>romacs-windows.asc <span class="pending">pending</span></td></tr>
+  </tbody>
+</table>
+</section>
+
+<section id="questions">
+<h2>Questions</h2>
+
+<details>
+  <summary>Is this an official Romacs release?</summary>
+  <p>No. It is a downstream fork that brings Romacs to Windows natively. Romacs itself is developed at <a href="https://github.com/romacs-org/romacs">romacs-org/romacs</a>.</p>
+</details>
+
+<details>
+  <summary>Installer or portable?</summary>
+  <p>The installer, for most people. The portable build is a zip: unpack it and run Romacs from there, with nothing to install.</p>
+</details>
+
+<details>
+  <summary>Where is the Linux build?</summary>
+  <p>Upstream, in its <a href="https://github.com/romacs-org/romacs/releases">Releases</a>. The <a href="https://github.com/romacs-org/romacs#install">README</a> has the install steps.</p>
+</details>
+
+<details>
+  <summary>Where is the documentation?</summary>
+  <p>Upstream too: the <a href="https://github.com/romacs-org/romacs#readme">README</a>, <a href="https://github.com/romacs-org/romacs/blob/master/ARCHITECTURE.md">ARCHITECTURE.md</a> for the design, and <a href="https://github.com/romacs-org/romacs/tree/master/doc">doc/</a> for the rest.</p>
+</details>
+
+<details>
+  <summary>Where do I report a problem?</summary>
+  <p>For the Windows packages: <span class="pending">pending</span>. For anything that also happens on Linux: <a href="https://github.com/romacs-org/romacs/issues">upstream's issues</a>.</p>
+</details>
+</section>
+
+</main>
+
+<footer>
+  <p>Romacs is a modified version of GNU Emacs, under <a href="https://github.com/romacs-org/romacs/blob/master/COPYING">GPL-3.0-or-later</a>. It is not affiliated with the Free Software Foundation or the GNU Project. Styled with <a href="https://watercss.kognise.dev/">Water.css</a>.</p>
+</footer>
+
+</body>
+</html>
