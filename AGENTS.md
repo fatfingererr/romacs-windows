@@ -192,6 +192,9 @@ possible; say so where you do.
   `tools/check-derived`) fails while git tracks a known generator's output.
 - No test pins a source line number. Name a declaration by its file and a
   form by its text: a line moves whenever anything above it changes.
+- No tracked path has a name Windows cannot hold: one fails Git for Windows's
+  whole checkout. `tools/tests/test_windows_paths.py` guards against the
+  common ones; it does not prove a checkout works.
 - `tools/lib/smells.py` (also run by `tools/check-derived`) counts the
   smells: `allow(dead_code|unused*)`, TODO/FIXME, non-test Rust and Romacs's own Lisp files over 800 lines (none may grow),
   unsafe sites, every rustc and Clippy pedantic warning by lint, tracked files
