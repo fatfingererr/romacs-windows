@@ -1,40 +1,42 @@
-# Romacs for Windows: download page
+# Romacs for Windows documentation
 
-The GitHub Pages site for the Windows packages of
-[Romacs](https://github.com/romacs-org/romacs).  This branch, `docs/windows`,
-holds the site and nothing else.  It shares no history with the source
-branches, so never merge one into the other.
+VitePress documentation for Romacs architecture and its native Windows port. The `docs/windows` branch contains only this documentation site. It has independent history and must not be merged with the source branches.
 
-- **`index.html`** is the whole page: plain HTML, no scripts, no build step.
-- **`css/water.min.css`** is [Water.css](https://github.com/kognise/water.css)
-  2.1.1, unchanged, under the MIT License (`css/water.LICENSE.md`).  It is
-  served from here, so the page needs no CDN.
-- **`.nojekyll`** makes GitHub Pages publish the files as they are.
+## Local development
+
+Requirements: Node.js 24 or a compatible current Node.js release and npm.
+
+```sh
+npm ci
+npm run dev
+```
+
+Create a production build with `npm run build`. The output is written to `docs/.vitepress/dist`; use `npm run preview` to inspect it locally.
+
+## Structure
+
+- `docs/index.md`: site home page.
+- `docs/architecture/`: shared Emacs Lisp, Rust runtime, rendering, concurrency, and service design.
+- `docs/porting/`: round-by-round native Windows compatibility decisions, validation, and limitations.
+- `docs/download.md`: Windows downloads, checksums, signatures, and release placeholders.
+- `docs/development/git-workflow.md`: safe cloning and fetching for this multi-branch repository.
+- `docs/.vitepress/config.mts`: navigation, sidebar, search, and site metadata.
+- `.github/workflows/deploy.yml`: GitHub Pages build and deployment.
+
+All documentation content is written in English.
 
 ## Publish
 
-In the repository's settings, under Pages, deploy from a branch: `docs/windows`,
-folder `/ (root)`.  The site is <https://fatfingererr.github.io/romacs-windows/>.
+Set the repository's GitHub Pages source to **GitHub Actions**. A push to `docs/windows` then builds VitePress and deploys `docs/.vitepress/dist`. The previous **Deploy from a branch** setting serves source files directly and is not compatible with this VitePress setup.
 
-## Release
+## Keep fetches small
 
-Every placeholder in `index.html` has `class="pending"`:
+This checkout is configured to fetch only `docs/windows`, without automatic tags, and to use Git's `blob:none` partial-clone filter. Do not replace its single-branch refspec with a wildcard.
+
+For a fresh docs-only clone:
 
 ```sh
-grep -n pending index.html
+git clone --depth 1 --filter=blob:none --single-branch --branch docs/windows https://github.com/fatfingererr/romacs-windows.git
 ```
 
-1. Upload the files to GitHub Releases.  The page's verify commands use these
-   names, so rename a file in both places or in neither:
-   - `romacs-x86_64-windows-setup.exe` and its `.asc`
-   - `romacs-x86_64-windows.zip` and its `.asc`
-   - `SHA256SUMS` and its `.asc`
-2. Export the public key to `romacs-windows.asc` at the root of this branch,
-   and fill in its user ID and full fingerprint.  The private key never goes
-   here.
-3. Fill in the version, date, links, signatures and sizes.  A link names its
-   tag, so a size on the page always belongs to the file behind it:
-   `https://github.com/fatfingererr/romacs-windows/releases/download/TAG/FILE`
-4. Fill in the requirements and where to report a problem.  Issues are
-   disabled on this repository for now.
-5. Delete the `blockquote` that says no package is released yet.
+See [the Git workflow](docs/development/git-workflow.md) before fetching another branch. A full source checkout belongs in a separate working directory.
