@@ -14,6 +14,23 @@ use windows_sys::Win32::Networking::WinSock::{WSAECONNRESET, WSAENOBUFS};
 /// starts anew, never left with no accept in flight unseen.
 const RESETS: usize = 8;
 
+/// How long after a failure was told the next is: a cause that stays (no
+/// memory, no handle left) fails every accept at once, and a wait that
+/// answered each would spin with no client there.
+const RETRY: Duration = Duration::from_secs(1);
+
+/// Whether a listener whose last failure was TOLD then may tell another.
+pub(super) fn pause_over(told: Option<Instant>) -> bool { told.is_none_or(|told| told.elapsed() >= RETRY) }
+
+/// When listener KEY's failure, held back, is to be told: a time past by now
+/// too, so a pause that ends between two looks is waited for no longer.
+pub(super) fn held_back(inner: &mut Inner, key: SourceKey) -> Option<Instant> {
+    match source(inner, key) {
+        Some(Source::Listener { failed: Some(_), told, .. }) => told.map(|told| told + RETRY),
+        _ => None,
+    }
+}
+
 impl Registry {
     pub(super) fn add_socket(&self, socket: OwnedSocket) -> io::Result<SourceKey> {
         self.associate(socket::raw(&socket) as HANDLE)?;
@@ -40,7 +57,7 @@ impl Registry {
         let accept = socket::accept_fn(&socket)?;
         self.associate(socket::raw(&socket) as HANDLE)?;
         let mut inner = lock(&self.shared);
-        let key = Self::insert(&mut inner, Source::Listener { socket, accept, pending: None, ready: None, failed: None })?;
+        let key = Self::insert(&mut inner, Source::Listener { socket, accept, pending: None, ready: None, failed: None, told: None })?;
         start_accept(&mut inner, key);
         Ok(key)
     }
@@ -50,8 +67,9 @@ impl Registry {
             let mut inner = lock(&self.shared);
             let taken = match source(&mut inner, key) {
                 // A failure is told once, as Linux's `accept4` tells it, and the listener accepts anew.
-                Some(Source::Listener { failed: failed @ Some(_), .. }) => {
+                Some(Source::Listener { failed: failed @ Some(_), told, .. }) => {
                     let code = failed.take().unwrap_or(0);
+                    *told = Some(Instant::now());
                     start_accept(&mut inner, key);
                     return Err(io::Error::from_raw_os_error(code));
                 }
@@ -139,7 +157,7 @@ pub(crate) fn accept(key: SourceKey) -> io::Result<SourceKey> {
 /// or one reset more, is the listener's, told once by `accept`.
 fn start_accept(inner: &mut Inner, key: SourceKey) {
     for attempt in 0..=RESETS {
-        let Some(Source::Listener { socket, accept, pending, ready, failed }) = source(inner, key) else { return };
+        let Some(Source::Listener { socket, accept, pending, ready, failed, .. }) = source(inner, key) else { return };
         if pending.is_some() || ready.is_some() || failed.is_some() { return; }
         let into = match socket::accepting() {
             Ok(into) => into,

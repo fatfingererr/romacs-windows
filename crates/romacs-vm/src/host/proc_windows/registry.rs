@@ -98,7 +98,8 @@ enum Source {
     Writer { handle: Io, pending: Option<Pending>, broken: Option<i32>, shut: bool },
     /// A listening socket: one accept in flight (its `Op` holds the socket
     /// it accepts into), or one connection taken and waiting for `accept`.
-    Listener { socket: OwnedSocket, accept: socket::AcceptFn, pending: Option<Pending>, ready: Option<OwnedSocket>, failed: Option<i32> },
+    /// A failure is `told` once, the next one no sooner than `RETRY` after.
+    Listener { socket: OwnedSocket, accept: socket::AcceptFn, pending: Option<Pending>, ready: Option<OwnedSocket>, failed: Option<i32>, told: Option<Instant> },
     Process { process: OwnedHandle, wait: usize, watch: *mut Watch, exited: bool },
     Wake { woken: bool },
     Null,
@@ -265,12 +266,13 @@ impl Registry {
         loop {
             let answer: Vec<i16> = keys.iter().map(|&(key, asked)| events(&mut inner, key, asked)).collect();
             if answer.iter().any(|&event| event != 0) { return answer; }
+            let held = keys.iter().filter_map(|&(key, _)| listen::held_back(&mut inner, key)).min();
             let changed = &self.shared.changed;
-            inner = match deadline {
-                Some(deadline) => {
+            inner = match deadline.into_iter().chain(held).min() {
+                Some(until) => {
                     let now = Instant::now();
-                    if now >= deadline { return answer; }
-                    changed.wait_timeout(inner, deadline - now).map_or_else(|poisoned| poisoned.into_inner().0, |woken| woken.0)
+                    if deadline.is_some_and(|deadline| now >= deadline) { return answer; }
+                    changed.wait_timeout(inner, until.saturating_duration_since(now)).map_or_else(|poisoned| poisoned.into_inner().0, |woken| woken.0)
                 }
                 None => changed.wait(inner).unwrap_or_else(PoisonError::into_inner),
             };
@@ -444,8 +446,8 @@ fn events(inner: &mut Inner, key: SourceKey, asked: i16) -> i16 {
         Some(Source::Writer { pending, broken, .. }) => {
             if broken.is_some() { BROKEN } else if pending.is_none() { WRITABLE & asked } else { 0 }
         }
-        Some(Source::Listener { ready, failed, .. }) => {
-            if failed.is_some() { BROKEN } else if ready.is_some() { READABLE & asked } else { 0 }
+        Some(Source::Listener { ready, failed, told, .. }) => {
+            if failed.is_some() && listen::pause_over(*told) { BROKEN } else if ready.is_some() { READABLE & asked } else { 0 }
         }
         Some(Source::Process { exited, .. }) => if *exited { READABLE & asked } else { 0 },
         Some(Source::Wake { woken }) => if *woken { READABLE & asked } else { 0 },

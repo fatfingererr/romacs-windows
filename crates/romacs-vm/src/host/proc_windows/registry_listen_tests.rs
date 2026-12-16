@@ -190,6 +190,23 @@ fn a_listener_s_failure_is_told_once_and_it_accepts_again() {
 }
 
 #[test]
+fn a_failure_that_stays_is_told_once_a_second() {
+    let registry = Registry::new().unwrap();
+    let listener = registry.add_listener(socket::listen(&place("stays")).unwrap()).unwrap();
+    let fail = || if let Some(Source::Listener { failed, .. }) = source(&mut lock(&registry.shared), listener) { *failed = Some(10055); };
+    fail();
+    assert_eq!(registry.poll(&[(listener, READABLE)], 0), [BROKEN]);
+    assert!(registry.accept(listener).is_err());
+    fail();
+    assert_eq!(registry.poll(&[(listener, READABLE)], 0), [0], "the next is held back");
+    let started = Instant::now();
+    assert_eq!(registry.poll(&[(listener, READABLE)], 200), [0], "a wait shorter than the pause ends in its time");
+    assert!(started.elapsed() < Duration::from_millis(900));
+    assert_eq!(registry.poll(&[(listener, READABLE)], -1), [BROKEN], "and a wait with no end wakes to tell it");
+    assert!(started.elapsed() >= Duration::from_millis(900), "{:?}", started.elapsed());
+}
+
+#[test]
 fn a_connect_past_the_backlog_never_waits_long() {
     let registry = Registry::new().unwrap();
     let path = place("backlog");
