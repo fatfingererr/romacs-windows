@@ -82,15 +82,15 @@ pub(super) fn read_to_string(path: &Path) -> io::Result<String> {
 
 pub(super) use identity::has_own_rules as has_acl;
 
-/// Asked of Windows itself: the file is opened for just these rights, and
-/// closed. One another program holds may still be used by its rules, which
-/// is what is asked. To run a file is here the right to; that Windows also
-/// goes by its name is for what runs it.
+/// Asked of Windows itself: the file is opened for just these rights, and closed. One another program holds may still be
+/// used by its rules, which is what is asked. To run a file is here the right to; that Windows also goes by its name is for
+/// what runs it. A local socket's endpoint, which only `connect` follows, is asked of as itself, as Linux asks of a socket.
 pub(super) fn access(path: &CStr, mode: i32, _: Ids) -> io::Result<()> {
     let asked = [(4, FILE_READ_DATA), (2, FILE_WRITE_DATA | FILE_APPEND_DATA), (1, FILE_EXECUTE)];
-    let rights = asked.iter().filter(|(bit, _)| mode & bit != 0).fold(FILE_READ_ATTRIBUTES, |all, (_, right)| all | right);
-    match open(&named(path)?, rights, false) {
+    let (rights, path) = (asked.iter().filter(|(bit, _)| mode & bit != 0).fold(FILE_READ_ATTRIBUTES, |all, (_, right)| all | right), named(path)?);
+    match open(&path, rights, false) {
         Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION.cast_signed()) => Ok(()),
+        Err(_) if identity::is_socket(&path) => open(&path, rights, true).map(drop),
         opened => opened.map(drop),
     }
 }
@@ -783,7 +783,7 @@ pub fn copy_streams(source: &super::Input, source_path: &Path, target: &File, ta
 /// keyed probe, the place of `posix_acl`.
 // HOST(pure): a stat, a listing or a path query
 pub fn access_rules(path: &Path) -> io::Result<String> {
-    let result = crate::host_calls::counted("acl", || open(path, READ_CONTROL, false).and_then(|file| identity::rules_text(&file)));
+    let result = crate::host_calls::counted("acl", || open(path, READ_CONTROL, identity::is_socket(path)).and_then(|file| identity::rules_text(&file)));
     if building() {
         probed("acl", path, result.as_ref().map_or_else(errno, |text| json!(text)));
     }

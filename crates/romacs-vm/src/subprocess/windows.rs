@@ -1,7 +1,9 @@
 //! What processes are on Windows: children Romacs starts with
 //! `CreateProcessW`, read, written and waited on through the host's wait
 //! registry, and signalled through their jobs (`host::proc_windows`).
-//! Terminals and sockets are none yet: what takes one refuses.
+//! Local stream sockets are the registry's too (`host::listen_local`): a
+//! connection's reading source, and its writing one as its `dup`. Terminals
+//! are none yet: what takes one refuses.
 //!
 //! A child's wait status here is its exit code (`children::ended`): its
 //! own, or one that records the signal Romacs ended it for. Four signals
@@ -223,9 +225,11 @@ pub(crate) fn write(fd: EndpointRef<'_>, buf: &[u8]) -> io::Result<usize> {
     }
 }
 
-/// A socket's end of output: no socket is made yet, and a pipe's end is its
-/// closing (`process_send_eof` drops it).
-pub(crate) fn end_output(_: EndpointRef<'_>) {}
+/// A socket's end of output, once its write in flight is done; a pipe's end
+/// is its closing (`process_send_eof` drops it).
+pub(crate) fn end_output(fd: EndpointRef<'_>) {
+    if let Endpoint::Source(source) = fd { proc_windows::shut_write(source.0); }
+}
 
 /// Sources never block, and a plain handle is never read here.
 #[expect(clippy::unnecessary_wraps, reason = "Unix's shape")]
@@ -234,26 +238,43 @@ pub(crate) fn set_nonblocking(_: EndpointRef<'_>) -> io::Result<()> {
 }
 
 /// A plain handle's duplicate, not inheritable: a pipe process's end lent to
-/// a child. A source has one owner, the registry, and is never duplicated.
+/// a child. A source has one owner, the registry; a socket's reading source
+/// gives a writing one of the same socket, as `dup(2)` a second descriptor;
+/// no other source is duplicated.
 pub(crate) fn dup(fd: &Endpoint) -> io::Result<Endpoint> {
     match fd {
         // HOST(acquisition): duplicates a pipe's end a child is lent
         Endpoint::Handle(handle) => handle.try_clone().map(Endpoint::Handle),
-        Endpoint::Source(_) => Err(unavailable("Duplicating a wait source is")),
+        Endpoint::Source(source) => proc_windows::socket_writer(source.0).map(|key| Endpoint::Source(Registration(key))),
     }
 }
 
-pub(crate) fn socket_address(_: EndpointRef<'_>, _: bool) -> io::Result<Option<Address>> {
-    Err(unavailable("Sockets are"))
+/// The address of socket source FD (LOCAL) or of its peer: a local socket's
+/// name as a Lisp file name, empty for an unnamed one, as Linux's. None for
+/// a pipe's end.
+pub(crate) fn socket_address(fd: EndpointRef<'_>, local: bool) -> io::Result<Option<Address>> {
+    let Endpoint::Source(source) = fd else { return Ok(None) };
+    let name = proc_windows::socket_name(source.0, local)?;
+    Ok(Some(Address::Local(if name.is_empty() { Vec::new() } else { crate::host::lisp_name(std::ffi::OsStr::new(&name)) })))
 }
 
-pub(crate) fn accept(_: EndpointRef<'_>) -> io::Result<(Endpoint, Option<Address>)> {
-    Err(unavailable("Sockets are"))
+/// accept on listening source FD: the connection's reading source; "would
+/// block" while none has come.
+pub(crate) fn accept(fd: EndpointRef<'_>) -> io::Result<(Endpoint, Option<Address>)> {
+    match fd {
+        Endpoint::Source(source) => crate::host::accept(source.0).map(|key| {
+            let accepted = Endpoint::Source(Registration(key));
+            let peer = socket_address(&accepted, false).ok().flatten();
+            (accepted, peer)
+        }),
+        Endpoint::Handle(_) => Err(no_source()),
+    }
 }
 
-/// No socket is made, so none has an error.
+/// A socket's pending error after a nonblocking connect: none, since a
+/// local socket is connected before it is made a source (`host::connect_local`).
 pub(crate) fn socket_error(_: EndpointRef<'_>) -> i32 {
-    libc::EBADF
+    0
 }
 
 /// No terminal is made, so a process's end of input is never a character.

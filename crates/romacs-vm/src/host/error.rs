@@ -66,15 +66,18 @@ pub fn words(error: &io::Error) -> String {
 
 /// ERROR in the words Lisp is given. Windows words its errors in the user's
 /// language, so one with a condition of its own (missing, there already,
-/// denied) has C's words, the same on every machine. Any other keeps
-/// Windows's, which say more than C's. For people alone: what a program
-/// decides by is `c_number`.
+/// denied) has C's words, the same on every machine, and so has a socket's,
+/// which Lisp reads as Linux words them ("refused", GNU's
+/// `server-running-p` too). Any other keeps Windows's, which say more than
+/// C's. For people alone: what a program decides by is `c_number`.
 // HOST(pure): reads an error in memory
 #[cfg(windows)]
 #[must_use]
 pub fn words(error: &io::Error) -> String {
+    let socket = error.raw_os_error().is_some_and(|code| (10_000..12_000).contains(&code));
     match c_number(error) {
         Some(number @ (libc::ENOENT | libc::EEXIST | libc::EACCES)) if error.get_ref().is_none() => error_text(number),
+        Some(number) if socket => error_text(number),
         _ => own_words(error),
     }
 }
@@ -101,15 +104,14 @@ impl std::fmt::Display for CError {
 impl std::error::Error for CError {}
 
 /// The C number that says what Windows's NUMBER does, None where C has no
-/// such error. Winsock's numbers, from 10000 up, have none here yet: no
-/// socket of the VM's runs on Windows.
+/// such error: Winsock's, from 10000 up, those its local sockets give.
 #[cfg(windows)]
 fn of_windows(number: i32) -> Option<i32> {
     Some(match number {
         // ERROR_FILE_NOT_FOUND, _PATH_NOT_FOUND, _INVALID_DRIVE, _BAD_NETPATH, _BAD_NET_NAME
         2 | 3 | 15 | 53 | 67 => libc::ENOENT,
-        // ERROR_ACCESS_DENIED
-        5 => libc::EACCES,
+        // ERROR_ACCESS_DENIED; Winsock's WSAEACCES
+        5 | 10013 => libc::EACCES,
         // ERROR_FILE_EXISTS, _ALREADY_EXISTS
         80 | 183 => libc::EEXIST,
         // ERROR_NOT_SAME_DEVICE
@@ -120,8 +122,8 @@ fn of_windows(number: i32) -> Option<i32> {
         145 => libc::ENOTEMPTY,
         // ERROR_INVALID_PARAMETER, _INVALID_NAME, _BAD_PATHNAME; _NOT_A_REPARSE_POINT, as readlink(2) of no link
         87 | 123 | 161 | 4390 => libc::EINVAL,
-        // ERROR_FILENAME_EXCED_RANGE, _CANT_RESOLVE_FILENAME
-        206 => libc::ENAMETOOLONG,
+        // ERROR_FILENAME_EXCED_RANGE, _CANT_RESOLVE_FILENAME; WSAENAMETOOLONG
+        206 | 10063 => libc::ENAMETOOLONG,
         1921 => libc::ELOOP,
         // ERROR_PRIVILEGE_NOT_HELD
         1314 => libc::EPERM,
@@ -130,14 +132,24 @@ fn of_windows(number: i32) -> Option<i32> {
         // ERROR_WRITE_PROTECT; _HANDLE_DISK_FULL, _DISK_FULL
         19 => libc::EROFS,
         39 | 112 => libc::ENOSPC,
-        // ERROR_TOO_MANY_OPEN_FILES; _NOT_ENOUGH_MEMORY, _OUTOFMEMORY
-        4 => libc::EMFILE,
+        // ERROR_TOO_MANY_OPEN_FILES, WSAEMFILE; _NOT_ENOUGH_MEMORY, _OUTOFMEMORY
+        4 | 10024 => libc::EMFILE,
         8 | 14 => libc::ENOMEM,
-        // ERROR_BROKEN_PIPE, _NO_DATA; _TOO_MANY_LINKS
-        109 | 232 => libc::EPIPE,
+        // ERROR_BROKEN_PIPE, _NO_DATA, WSAESHUTDOWN; _TOO_MANY_LINKS
+        109 | 232 | 10058 => libc::EPIPE,
         1142 => libc::EMLINK,
         // ERROR_INVALID_FUNCTION, _NOT_SUPPORTED, _CALL_NOT_IMPLEMENTED: the file system cannot
         1 | 50 | 120 => libc::ENOSYS,
+        // Winsock's WSAEINTR, _EWOULDBLOCK, _ENOBUFS, _EADDRINUSE, _ECONNABORTED, _ECONNRESET, _ENOTCONN, _ECONNREFUSED;
+        // its _EACCES, _EMFILE, _ENAMETOOLONG and _ESHUTDOWN (a write after its end) are above
+        10004 => libc::EINTR,
+        10035 => libc::EAGAIN,
+        10055 => libc::ENOBUFS,
+        10048 => libc::EADDRINUSE,
+        10053 => libc::ECONNABORTED,
+        10054 => libc::ECONNRESET,
+        10057 => libc::ENOTCONN,
+        10061 => libc::ECONNREFUSED,
         _ => return None,
     })
 }
@@ -162,6 +174,11 @@ fn kind(number: i32) -> io::ErrorKind {
         libc::ETIMEDOUT => ErrorKind::TimedOut,
         libc::EPIPE => ErrorKind::BrokenPipe,
         libc::ENOSYS => ErrorKind::Unsupported,
+        libc::ECONNREFUSED => ErrorKind::ConnectionRefused,
+        libc::ECONNRESET => ErrorKind::ConnectionReset,
+        libc::ECONNABORTED => ErrorKind::ConnectionAborted,
+        libc::ENOTCONN => ErrorKind::NotConnected,
+        libc::EADDRINUSE => ErrorKind::AddrInUse,
         _ => ErrorKind::Other,
     }
 }
@@ -219,6 +236,9 @@ const TEXTS: &[(i32, &str)] = &[
     (libc::ECONNRESET, "Connection reset by peer"),
     (libc::ENOTCONN, "Transport endpoint is not connected"),
     (libc::ETIMEDOUT, "Connection timed out"),
+    (libc::EADDRINUSE, "Address already in use"),
+    (libc::ECONNABORTED, "Software caused connection abort"),
+    (libc::ENOBUFS, "No buffer space available"),
 ];
 
 #[cfg(test)]
@@ -260,7 +280,9 @@ mod tests {
         assert_eq!(c_number(&windows(13)), None, "13 is `invalid data', not EACCES");
         assert_eq!(c_number(&windows(21)), None, "21 is `not ready', not EISDIR");
         assert_eq!(c_number(&windows(0)), None);
-        assert_eq!(c_number(&windows(10061)), None, "a Winsock number is not yet read");
+        assert_eq!(c_number(&windows(10061)), Some(libc::ECONNREFUSED), "a Winsock number a local socket gives is read as C's");
+        assert_eq!(words(&windows(10061)), "Connection refused", "in C's words, whatever the user's language");
+        assert_eq!(c_number(&windows(10050)), None, "`network down' is no C error a local socket has");
         for number in 0..=140 {
             let error = c_error(number);
             assert_eq!((error.raw_os_error(), c_number(&error)), (None, Some(number)), "a C number is no system number");

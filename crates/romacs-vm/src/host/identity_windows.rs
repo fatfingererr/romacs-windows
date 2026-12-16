@@ -490,6 +490,27 @@ pub fn hold_private_dir(dir: &Path) -> io::Result<HeldDir> {
     Ok(HeldDir { path: own_path(&held)?, _dir: held })
 }
 
+/// The reparse tag of a local socket's endpoint (winnt.h's `IO_REPARSE_TAG_AF_UNIX`).
+const IO_REPARSE_TAG_AF_UNIX: u32 = 0x8000_0023;
+
+/// What a file of TAG and ATTRIBUTES is. A name surrogate (bit 29 of the
+/// tag) stands for another name: a link or a junction.
+fn kind_of(tag: FILE_ATTRIBUTE_TAG_INFO, attributes: u32) -> FileKind {
+    let reparse = tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+    if reparse && tag.ReparseTag & 0x2000_0000 != 0 { FileKind::Link }
+    else if reparse && tag.ReparseTag == IO_REPARSE_TAG_AF_UNIX { FileKind::Socket }
+    else if attributes & FILE_ATTRIBUTE_DIRECTORY != 0 { FileKind::Directory } else { FileKind::File }
+}
+
+/// Whether what is at PATH, not followed, is a local socket's endpoint.
+// HOST(pure): a stat of one open file
+pub(in super::super) fn is_socket(path: &Path) -> bool {
+    let open = OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).open(path);
+    open.and_then(|file| by_handle::<FILE_ATTRIBUTE_TAG_INFO>(&file, FileAttributeTagInfo))
+        .is_ok_and(|tag| kind_of(tag, tag.FileAttributes) == FileKind::Socket)
+}
+
 /// Whether ATTRIBUTES are of something that stands for another file: a
 /// link, a junction, or any other reparse point.
 // HOST(pure): reads a stat in memory
@@ -616,6 +637,9 @@ pub enum FileKind {
     /// A symbolic link or a junction: a reparse point that stands for a name.
     Link,
     File,
+    /// A local socket's endpoint: a reparse point of `AF_UNIX`'s tag, which only
+    /// `connect` follows.
+    Socket,
 }
 
 /// What `file-attributes` reads of a file on Windows, all of it asked of
@@ -652,9 +676,7 @@ pub fn facts(path: &Path) -> io::Result<Facts> {
     let basic: FILE_BASIC_INFO = by_handle(&file, FileBasicInfo)?;
     let standard: FILE_STANDARD_INFO = by_handle(&file, FileStandardInfo)?;
     let tag: FILE_ATTRIBUTE_TAG_INFO = by_handle(&file, FileAttributeTagInfo)?;
-    // A name surrogate (bit 29 of the tag) stands for another name: a link or a junction.
-    let link = tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 && tag.ReparseTag & 0x2000_0000 != 0;
-    let kind = if link { FileKind::Link } else if basic.FileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0 { FileKind::Directory } else { FileKind::File };
+    let kind = kind_of(tag, basic.FileAttributes);
     let descriptor = if readable { descriptor(&file, OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION).ok() } else { None };
     let rules = descriptor.as_deref().and_then(Rules::read);
     let since_1970 = |ticks: i64| {
@@ -757,7 +779,7 @@ fn modes(kind: FileKind, attributes: u32, rules: Option<&Rules>, path: &Path) ->
         Some(rights) => [(FILE_READ_DATA, 'r', true), (FILE_WRITE_DATA, 'w', !unwritable), (FILE_EXECUTE, 'x', runs)].iter()
             .map(|&(right, letter, may)| if rights & right != 0 && may { letter } else { '-' }).collect(),
     };
-    let letter = match kind { FileKind::Directory => 'd', FileKind::Link => 'l', FileKind::File => '-' };
+    let letter = match kind { FileKind::Directory => 'd', FileKind::Link => 'l', FileKind::Socket => 's', FileKind::File => '-' };
     Ok(format!("{letter}{}{}{}", three(mine), three(others), three(others)))
 }
 

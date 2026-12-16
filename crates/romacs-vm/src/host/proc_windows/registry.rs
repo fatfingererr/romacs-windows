@@ -11,6 +11,8 @@
 //! | a process source, readable once the child exited | the pidfd |
 //! | a null source: always writable, reads its end | `/dev/null` |
 //! | a wake source: readable once woken, until read | `ProcessWatch`'s private socket pair |
+//! | a socket's reader and its writer, one socket shared (`io::Io`) | a socket's descriptor and its `dup` |
+//! | a listener: readable once a connection is accepted (`registry_listen.rs`) | a listening socket |
 //! | [`close`]: a write in flight still finishes | `close(2)`, which keeps bytes written |
 //! | [`abort`]: whatever is in flight is cancelled | the kill paths |
 //!
@@ -27,17 +29,19 @@
 //! carries its key, so one whose generation no longer holds its slot is
 //! stale and only frees its memory: a reused handle value never misleads it.
 //! The pipes are byte mode, so a read finishes with whatever has come and a
-//! failed call queues no completion.
+//! failed call queues no completion; a socket's read finishes as soon too,
+//! and a read of no bytes is its end.
 use crate::subprocess::endpoint::{BROKEN, INVALID, READABLE, WRITABLE};
 use romacs_core::turn::SourceKey;
 use std::collections::{HashMap, HashSet};
 use std::io;
-use std::os::windows::io::{AsRawHandle, OwnedHandle};
+use super::io::Io;
+use super::socket;
+use std::os::windows::io::{AsRawHandle, OwnedHandle, OwnedSocket};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Foundation::{CloseHandle, ERROR_BROKEN_PIPE, ERROR_IO_INCOMPLETE, ERROR_IO_PENDING, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT};
-use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile};
-use windows_sys::Win32::System::IO::{CancelIoEx, CreateIoCompletionPort, GetOverlappedResult, GetQueuedCompletionStatusEx, OVERLAPPED, OVERLAPPED_ENTRY, PostQueuedCompletionStatus};
+use windows_sys::Win32::Foundation::{CloseHandle, ERROR_BROKEN_PIPE, ERROR_IO_INCOMPLETE, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT};
+use windows_sys::Win32::System::IO::{CreateIoCompletionPort, GetQueuedCompletionStatusEx, OVERLAPPED, OVERLAPPED_ENTRY, PostQueuedCompletionStatus};
 use windows_sys::Win32::System::Threading::{INFINITE, RegisterWaitForSingleObject, UnregisterWaitEx, WT_EXECUTEONLYONCE};
 
 const CK_IO: usize = 1;
@@ -49,17 +53,17 @@ const READ_AHEAD: u32 = 64 * 1024;
 const WRITE_CHUNK: u32 = 64 * 1024;
 /// The Windows errors the registry reads, as `io::Error` numbers them.
 const BROKEN_PIPE: i32 = ERROR_BROKEN_PIPE.cast_signed();
-const IO_PENDING: i32 = ERROR_IO_PENDING.cast_signed();
 const IO_INCOMPLETE: i32 = ERROR_IO_INCOMPLETE.cast_signed();
 const TIMED_OUT: i32 = WAIT_TIMEOUT.cast_signed();
 
 /// One overlapped operation: its OVERLAPPED first, so a completion's pointer
-/// is the operation's.
+/// is the operation's. An accept's holds the socket the connection goes into.
 #[repr(C)]
 struct Op {
     overlapped: OVERLAPPED,
     key: SourceKey,
     buf: Vec<u8>,
+    socket: Option<OwnedSocket>,
 }
 
 /// An operation in flight, the registry's; the kernel writes into it until
@@ -89,8 +93,12 @@ enum Reading {
 }
 
 enum Source {
-    Reader { handle: OwnedHandle, ahead: Vec<u8>, reading: Reading, pending: Option<Pending> },
-    Writer { handle: OwnedHandle, pending: Option<Pending>, broken: Option<i32> },
+    Reader { handle: Io, ahead: Vec<u8>, reading: Reading, pending: Option<Pending> },
+    /// SHUT: the peer is to see the end once the write in flight is done.
+    Writer { handle: Io, pending: Option<Pending>, broken: Option<i32>, shut: bool },
+    /// A listening socket: one accept in flight (its `Op` holds the socket
+    /// it accepts into), or one connection taken and waiting for `accept`.
+    Listener { socket: OwnedSocket, accept: socket::AcceptFn, pending: Option<Pending>, ready: Option<OwnedSocket>, failed: Option<i32> },
     Process { process: OwnedHandle, wait: usize, watch: *mut Watch, exited: bool },
     Wake { woken: bool },
     Null,
@@ -112,8 +120,8 @@ struct Inner {
     /// `read` before the reactor dequeued them.
     draining: HashSet<usize>,
     /// Writes of closed sources still in flight, with the handle that
-    /// closes once each finishes.
-    lingering: HashMap<usize, OwnedHandle>,
+    /// closes once each finishes, and whether its peer then sees the end.
+    lingering: HashMap<usize, (Io, bool)>,
     /// Set when completions can no longer be taken: the port failed, the
     /// reactor panicked, or a thread panicked under the lock. Every wait then
     /// answers BROKEN at once, as the select's `POLL_FAILED`.
@@ -209,12 +217,12 @@ impl Registry {
         SourceKey::new(slot, entry.generation).ok_or_else(|| io::Error::other("No wait source is left"))
     }
 
-    /// Associate the overlapped HANDLE with the port: its operations'
-    /// completions come there.
-    fn associate(&self, handle: &OwnedHandle) -> io::Result<()> {
+    /// Associate the overlapped HANDLE, a pipe's end or a socket, with the
+    /// port: its operations' completions come there.
+    fn associate(&self, handle: HANDLE) -> io::Result<()> {
         // UNSAFE(std and the locked crates share no completion port: polling's is private to it)
-        // SAFETY: an open overlapped handle and the registry's port.
-        if unsafe { CreateIoCompletionPort(handle.as_raw_handle(), self.shared.port as HANDLE, CK_IO, 0) }.is_null() {
+        // SAFETY: an open overlapped handle or socket and the registry's port.
+        if unsafe { CreateIoCompletionPort(handle, self.shared.port as HANDLE, CK_IO, 0) }.is_null() {
             return Err(io::Error::last_os_error());
         }
         Ok(())
@@ -315,26 +323,24 @@ impl Registry {
         let (handle, pending, broken) = match source(&mut inner, key) {
             None => return Err(gone()),
             Some(Source::Null) => return Ok(data.len()),
-            Some(Source::Writer { handle, pending, broken }) => (handle, pending, broken),
+            Some(Source::Writer { handle, pending, broken, .. }) => (handle, pending, broken),
             Some(_) => return Err(io::Error::from(io::ErrorKind::InvalidInput)),
         };
         if let Some(code) = *broken { return Err(io::Error::from_raw_os_error(code)); }
         if pending.is_some() || data.is_empty() { return Ok(0); }
         let len = u32::try_from(data.len()).map_or(WRITE_CHUNK, |len| len.min(WRITE_CHUNK));
         let n = len as usize;
-        let op = Box::into_raw(Box::new(Op { overlapped: OVERLAPPED::default(), key, buf: data[..n].to_vec() }));
-        // UNSAFE(std and the locked crates give no overlapped I/O on pipes: miow's is unsafe too, polling's port is private)
+        let op = Box::into_raw(Box::new(Op { overlapped: OVERLAPPED::default(), key, buf: data[..n].to_vec(), socket: None }));
+        // UNSAFE(std and the locked crates give no overlapped I/O on pipes or AF_UNIX sockets)
         // SAFETY: OP and its buffer stay alive, the registry's, until its
         // completion is dequeued.
-        let ok = unsafe { WriteFile(handle.as_raw_handle(), (*op).buf.as_ptr(), len, std::ptr::null_mut(), &raw mut (*op).overlapped) };
-        let error = io::Error::last_os_error();
-        if ok == 0 && error.raw_os_error() != Some(IO_PENDING) {
+        if let Err(code) = unsafe { handle.write(&raw mut (*op).overlapped, (*op).buf.as_ptr(), len) } {
             // UNSAFE(the kernel writes an overlapped operation until its completion, which no owner type expresses)
             // SAFETY: the call failed with an error status, so no completion
             // will come and OP is still ours alone.
             drop(unsafe { Box::from_raw(op) });
-            *broken = error.raw_os_error();
-            return Err(error);
+            *broken = Some(code);
+            return Err(io::Error::from_raw_os_error(code));
         }
         *pending = Some(Pending(op));
         Ok(n)
@@ -349,12 +355,17 @@ impl Registry {
             let taken = slot.source.take();
             retire(&mut inner, key);
             let unregister = match taken {
-                Some(Source::Writer { handle, pending: Some(Pending(op)), .. }) if !cancel_writes => {
-                    inner.lingering.insert(op as usize, handle);
+                Some(Source::Writer { handle, pending: Some(Pending(op)), shut, .. }) if !cancel_writes => {
+                    inner.lingering.insert(op as usize, (handle, shut));
                     None
                 }
                 Some(Source::Reader { handle, pending, .. } | Source::Writer { handle, pending, .. }) => {
                     cancel(&mut inner, &handle, pending);
+                    None
+                }
+                // The accept in flight is cancelled; its socket closes with its `Op`.
+                Some(Source::Listener { socket, pending, .. }) => {
+                    cancel(&mut inner, &Io::Socket(std::sync::Arc::new(socket)), pending);
                     None
                 }
                 Some(Source::Process { process, wait, watch, .. }) => Some((process, wait, watch)),
@@ -408,12 +419,12 @@ fn retire(inner: &mut Inner, key: SourceKey) {
 }
 
 /// Cancel PENDING on HANDLE, keeping its memory until its completion.
-fn cancel(inner: &mut Inner, handle: &OwnedHandle, pending: Option<Pending>) {
+fn cancel(inner: &mut Inner, handle: &Io, pending: Option<Pending>) {
     if let Some(Pending(op)) = pending {
-        // UNSAFE(std and the locked crates give no overlapped I/O on pipes: miow's is unsafe too, polling's port is private)
+        // UNSAFE(std and the locked crates give no overlapped I/O on pipes or AF_UNIX sockets)
         // SAFETY: OP is in flight on HANDLE, named by a raw pointer as the
-        // kernel may be writing it; a cancel of a finished one does nothing.
-        unsafe { CancelIoEx(handle.as_raw_handle(), &raw const (*op).overlapped) };
+        // kernel may be writing it.
+        unsafe { handle.cancel(&raw const (*op).overlapped) };
         inner.draining.insert(op as usize);
     }
 }
@@ -423,13 +434,18 @@ fn events(inner: &mut Inner, key: SourceKey, asked: i16) -> i16 {
     if inner.failed { return BROKEN; }
     match source(inner, key) {
         None => INVALID,
-        Some(Source::Reader { ahead, reading, .. }) => {
+        Some(Source::Reader { handle, ahead, reading, .. }) => {
             let readable = if ahead.is_empty() { 0 } else { READABLE };
             let broken = if matches!(reading, Reading::Open) { 0 } else { BROKEN };
-            (readable | broken) & (asked | BROKEN)
+            // A socket is connected when it is made: a nonblocking connect's wait sees it done.
+            let connected = if handle.socket().is_some() { WRITABLE } else { 0 };
+            (readable | broken | connected) & (asked | BROKEN)
         }
         Some(Source::Writer { pending, broken, .. }) => {
             if broken.is_some() { BROKEN } else if pending.is_none() { WRITABLE & asked } else { 0 }
+        }
+        Some(Source::Listener { ready, failed, .. }) => {
+            if failed.is_some() { BROKEN } else if ready.is_some() { READABLE & asked } else { 0 }
         }
         Some(Source::Process { exited, .. }) => if *exited { READABLE & asked } else { 0 },
         Some(Source::Wake { woken }) => if *woken { READABLE & asked } else { 0 },
@@ -442,13 +458,11 @@ fn events(inner: &mut Inner, key: SourceKey, asked: i16) -> i16 {
 fn start_read(inner: &mut Inner, key: SourceKey) {
     let Some(Source::Reader { handle, ahead, reading, pending }) = source(inner, key) else { return };
     if !ahead.is_empty() || !matches!(reading, Reading::Open) || pending.is_some() { return; }
-    let op = Box::into_raw(Box::new(Op { overlapped: OVERLAPPED::default(), key, buf: vec![0; READ_AHEAD as usize] }));
-    // UNSAFE(std and the locked crates give no overlapped I/O on pipes: miow's is unsafe too, polling's port is private)
+    let op = Box::into_raw(Box::new(Op { overlapped: OVERLAPPED::default(), key, buf: vec![0; READ_AHEAD as usize], socket: None }));
+    // UNSAFE(std and the locked crates give no overlapped I/O on pipes or AF_UNIX sockets)
     // SAFETY: OP and its buffer stay alive, the registry's, until the
     // completion is dequeued.
-    let ok = unsafe { ReadFile(handle.as_raw_handle(), (*op).buf.as_mut_ptr(), READ_AHEAD, std::ptr::null_mut(), &raw mut (*op).overlapped) };
-    let code = io::Error::last_os_error().raw_os_error().unwrap_or(0);
-    if ok == 0 && code != IO_PENDING {
+    if let Err(code) = unsafe { handle.read(&raw mut (*op).overlapped, (*op).buf.as_mut_ptr(), READ_AHEAD) } {
         // UNSAFE(the kernel writes an overlapped operation until its completion, which no owner type expresses)
         // SAFETY: failed with an error status: no completion will come.
         drop(unsafe { Box::from_raw(op) });
@@ -469,6 +483,8 @@ fn take_finished(inner: &mut Inner, key: SourceKey) -> bool {
         Err(IO_INCOMPLETE) => return false,
         Err(BROKEN_PIPE) => *reading = Reading::Ended,
         Err(code) => *reading = Reading::Failed(code),
+        // A socket's read of no bytes is its end.
+        Ok(0) if handle.socket().is_some() => *reading = Reading::Ended,
         // UNSAFE(the kernel writes an overlapped operation until its completion, which no owner type expresses)
         // SAFETY: finished: the kernel no longer writes the buffer, which
         // lives until the completion frees it.
@@ -479,15 +495,12 @@ fn take_finished(inner: &mut Inner, key: SourceKey) -> bool {
     true
 }
 
-/// OP's outcome on HANDLE, without waiting: its bytes, or the Windows error
+/// OP's outcome on HANDLE, without waiting: its bytes, or the error
 /// (`ERROR_IO_INCOMPLETE` while it is in flight).
-fn result(handle: &OwnedHandle, op: *mut Op) -> Result<usize, i32> {
-    let mut bytes = 0u32;
-    // UNSAFE(std and the locked crates give no overlapped I/O on pipes: miow's is unsafe too, polling's port is private)
-    // SAFETY: OP was started on HANDLE and is alive; with bWait FALSE the
-    // call only reads its status and count.
-    let ok = unsafe { GetOverlappedResult(handle.as_raw_handle(), &raw const (*op).overlapped, &raw mut bytes, 0) };
-    if ok == 0 { Err(io::Error::last_os_error().raw_os_error().unwrap_or(0)) } else { Ok(bytes as usize) }
+fn result(handle: &Io, op: *mut Op) -> Result<usize, i32> {
+    // UNSAFE(std and the locked crates give no overlapped I/O on pipes or AF_UNIX sockets)
+    // SAFETY: OP was started on HANDLE and is alive.
+    unsafe { handle.outcome(&raw const (*op).overlapped) }
 }
 
 /// Whether process source KEY has exited, as the reactor saw it: from its
@@ -579,10 +592,11 @@ fn complete(inner: &mut Inner, op: *mut Op) {
         drop(unsafe { Box::from_raw(op) });
         return;
     }
-    if let Some(handle) = inner.lingering.remove(&(op as usize)) {
+    if let Some((handle, shut)) = inner.lingering.remove(&(op as usize)) {
         // UNSAFE(the kernel writes an overlapped operation until its completion, which no owner type expresses)
         // SAFETY: a closed source's write, finished: freed, then its handle closes.
         drop(unsafe { Box::from_raw(op) });
+        if shut && let Some(socket) = handle.socket() { socket::shutdown_send(socket); }
         drop(handle);
         return;
     }
@@ -596,21 +610,25 @@ fn complete(inner: &mut Inner, op: *mut Op) {
             // UNSAFE(the kernel writes an overlapped operation until its completion, which no owner type expresses)
             // SAFETY: as above.
             let op = unsafe { Box::from_raw(op) };
+            let socket = handle.socket().is_some();
             match outcome {
+                Ok(0) if socket => *reading = Reading::Ended,
                 Ok(bytes) => ahead.extend_from_slice(&op.buf[..bytes]),
                 Err(BROKEN_PIPE) => *reading = Reading::Ended,
                 Err(code) => *reading = Reading::Failed(code),
             }
-            // A read of no bytes (a writer's empty write) is no end: read again.
-            if outcome == Ok(0) { start_read(inner, key); }
+            // A pipe's read of no bytes (a writer's empty write) is no end: read again.
+            if outcome == Ok(0) && !socket { start_read(inner, key); }
         }
-        Some(Source::Writer { handle, pending, broken }) if *pending == Some(Pending(op)) => {
+        Some(Source::Writer { handle, pending, broken, shut }) if *pending == Some(Pending(op)) => {
             *pending = None;
             if let Err(code) = result(handle, op) { *broken = Some(code); }
+            if std::mem::take(shut) && let Some(socket) = handle.socket() { socket::shutdown_send(socket); }
             // UNSAFE(the kernel writes an overlapped operation until its completion, which no owner type expresses)
             // SAFETY: as above.
             drop(unsafe { Box::from_raw(op) });
         }
+        Some(Source::Listener { pending, .. }) if *pending == Some(Pending(op)) => listen::accepted(inner, key, op),
         // UNSAFE(the kernel writes an overlapped operation until its completion, which no owner type expresses)
         // SAFETY: no source owns it any more and no list holds it: freed.
         _ => drop(unsafe { Box::from_raw(op) }),
@@ -622,16 +640,16 @@ fn complete(inner: &mut Inner, op: *mut Op) {
 // HOST(acquisition): makes a wait source of a pipe's end (the registry, on its first use)
 pub(crate) fn add_reader(handle: OwnedHandle) -> io::Result<SourceKey> {
     let registry = registry()?;
-    registry.associate(&handle)?;
-    registry.add(Source::Reader { handle, ahead: Vec::new(), reading: Reading::Open, pending: None })
+    registry.associate(handle.as_raw_handle())?;
+    registry.add(Source::Reader { handle: Io::Pipe(handle), ahead: Vec::new(), reading: Reading::Open, pending: None })
 }
 
 /// Register the overlapped write end HANDLE of a pipe.
 // HOST(acquisition): makes a wait source of a pipe's end (the registry, on its first use)
 pub(crate) fn add_writer(handle: OwnedHandle) -> io::Result<SourceKey> {
     let registry = registry()?;
-    registry.associate(&handle)?;
-    registry.add(Source::Writer { handle, pending: None, broken: None })
+    registry.associate(handle.as_raw_handle())?;
+    registry.add(Source::Writer { handle: Io::Pipe(handle), pending: None, broken: None, shut: false })
 }
 
 /// Register PROCESS: readable once it exited.
@@ -721,10 +739,10 @@ impl Drop for Registry {
         for key in keys { self.end(key, true); }
         {
             let inner = lock(&self.shared);
-            for (&op, handle) in &inner.lingering {
-                // UNSAFE(std and the locked crates give no overlapped I/O on pipes: miow's is unsafe too, polling's port is private)
+            for (&op, (handle, _)) in &inner.lingering {
+                // UNSAFE(std and the locked crates give no overlapped I/O on pipes or AF_UNIX sockets)
                 // SAFETY: OP is in flight on HANDLE.
-                unsafe { CancelIoEx(handle.as_raw_handle(), &raw const (*(op as *mut Op)).overlapped) };
+                unsafe { handle.cancel(&raw const (*(op as *mut Op)).overlapped) };
             }
         }
         // UNSAFE(std and the locked crates share no completion port: polling's is private to it)
@@ -736,6 +754,10 @@ impl Drop for Registry {
         unsafe { CloseHandle(self.shared.port as HANDLE) };
     }
 }
+
+#[path = "registry_listen.rs"]
+mod listen;
+pub(crate) use listen::{accept, add_listener, add_socket, shut_write, socket_name, socket_writer};
 
 #[cfg(test)]
 #[path = "registry_tests.rs"]

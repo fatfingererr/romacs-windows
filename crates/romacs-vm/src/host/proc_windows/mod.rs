@@ -9,16 +9,21 @@
 //! | `spawn`: `CreateProcessW`, only the named handles inherited | `posix_spawn` with the descriptors placed |
 //! | `job`: one job a child | the process group of `setsid` |
 //! | `children`: each child's process handle and job until it is reaped | the kernel's unreaped child, pinning its pid |
+//! | `socket`: a local stream socket, by Winsock | `std::os::unix::net` |
+//! | `io`: a source's overlapped reads and writes, on a pipe or a socket | read(2) and write(2) |
 //!
 //! None of it runs Lisp or holds a Lisp value.
 mod children;
+mod io;
 mod job;
 mod pipe;
 mod quote;
 mod registry;
+mod socket;
 mod spawn;
 
 pub(crate) use children::{TERMINATED, ended, exited_now, forget, interrupt, let_go, terminate, wait, watch};
 pub(crate) use pipe::{child_input, pipe};
-pub(crate) use registry::{abort, add_null, add_reader, add_wake, add_writer, close, poll, read, wake, write};
+pub(crate) use registry::{abort, accept, add_listener, add_null, add_reader, add_socket, add_wake, add_writer, close, poll, read, shut_write, socket_name, socket_writer, wake, write};
+pub(crate) use socket::{connect, listen};
 pub(crate) use spawn::{Spawn, spawn};

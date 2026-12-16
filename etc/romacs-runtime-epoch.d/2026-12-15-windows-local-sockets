@@ -1,0 +1,1 @@
+On Windows make-network-process makes local stream sockets, and subprocess.el claims (:family local) there; an executable from before refuses every network process.

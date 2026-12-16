@@ -6,7 +6,6 @@ use std::io;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 #[cfg(unix)]
 use std::os::fd::OwnedFd;
-#[cfg(unix)]
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
@@ -21,8 +20,9 @@ use super::record::{
     Fact, building, capturing, encoded, errno, gate, host_fact, is_baked_system_name, p_read, path_json, pinned_pid, record, sha256,
 };
 use super::sys::{self, Passwd};
+use super::bytes;
 #[cfg(unix)]
-use super::{bytes, os};
+use super::os;
 
 // Process facts.
 
@@ -649,8 +649,7 @@ pub fn foreign(what: impl FnOnce() -> String) -> io::Result<()> {
     gate(|| format!("foreign {}", what()))
 }
 
-// sockaddr_un's sun_path holds the name and its NUL.
-#[cfg(unix)]
+// sockaddr_un's sun_path holds the name and its NUL, on Linux and on Windows.
 pub(crate) const LOCAL_SOCKET_PATH_MAX: usize = 107;
 
 /// A listening local (Unix domain) stream socket bound to PATH.
@@ -721,6 +720,30 @@ pub fn connect_nonblocking(addr: SocketAddr) -> io::Result<OwnedFd> {
 #[cfg(windows)]
 pub fn connect_nonblocking(_: SocketAddr) -> io::Result<crate::subprocess::endpoint::Endpoint> {
     Err(super::unavailable("Network connections are"))
+}
+
+/// A local stream socket listening at PATH, as the wait source it is.
+// HOST(acquisition): a socket: a listener or a connection
+#[cfg(windows)]
+pub(crate) fn listen_local(path: &Path) -> io::Result<romacs_core::turn::SourceKey> {
+    gate(|| format!("listen {}", bytes(path)))?;
+    super::proc_windows::add_listener(super::proc_windows::listen(path)?)
+}
+
+/// A local stream socket connected to PATH, as its reading wait source.
+// HOST(acquisition): a socket: a listener or a connection
+#[cfg(windows)]
+pub(crate) fn connect_local(path: &Path) -> io::Result<romacs_core::turn::SourceKey> {
+    gate(|| format!("connect {}", bytes(path)))?;
+    super::proc_windows::add_socket(super::proc_windows::connect(path)?)
+}
+
+/// The connection listener LISTENER accepted, as its reading wait source.
+// HOST(acquisition): a socket: a listener or a connection
+#[cfg(windows)]
+pub(crate) fn accept(listener: romacs_core::turn::SourceKey) -> io::Result<romacs_core::turn::SourceKey> {
+    gate(|| "accept on a local socket".to_owned())?;
+    super::proc_windows::accept(listener)
 }
 
 // The keeper (crate romacs-keeper): the process that holds this session's

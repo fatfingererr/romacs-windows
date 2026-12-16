@@ -134,8 +134,9 @@ pub use process::{
 };
 // What makes and signals processes, terminals and sockets, and a session's
 // keeper (`crate::keeper`): Windows has none of it yet.
-#[cfg(unix)]
 pub(crate) use process::LOCAL_SOCKET_PATH_MAX;
+#[cfg(windows)]
+pub(crate) use process::{accept, connect_local, listen_local};
 #[cfg(unix)]
 pub use process::{
     accept, allocate_pty, catch_termination_signals, connect_local, connect_local_nonblocking, keeper_attach, keeper_exec,

@@ -1285,8 +1285,8 @@ GNU callproc.c Fcall_process_region."
 
 ;; syms_of_process (process.c:9083-9111): `make-network-process' with the subfeatures
 ;; this implementation supports, in GNU's order: TCP servers, `:service t', IPv6, IPv4 and local
-;; sockets, `:nowait' connections; none on Windows, which refuses every network process yet.
-(provide 'make-network-process (unless (eq system-type 'windows-nt) ; Not datagram, seqpacket or options (VM2-PROC1).
+;; sockets, `:nowait' connections; on Windows local stream sockets alone, which refuses Internet ones yet.
+(provide 'make-network-process (if (eq system-type 'windows-nt) '((:server t) (:family local) (:nowait t)) ; Not datagram, seqpacket or options (VM2-PROC1).
                                  '((:server t) (:service t) (:family ipv6) (:family ipv4) (:family local) (:nowait t))))
 
 ;;; subprocess.el ends here

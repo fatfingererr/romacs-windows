@@ -10,13 +10,13 @@ fn wake_source(registry: &Registry) -> SourceKey {
 }
 
 fn reader(registry: &Registry, handle: OwnedHandle) -> SourceKey {
-    registry.associate(&handle).unwrap();
-    registry.add(Source::Reader { handle, ahead: Vec::new(), reading: Reading::Open, pending: None }).unwrap()
+    registry.associate(handle.as_raw_handle()).unwrap();
+    registry.add(Source::Reader { handle: Io::Pipe(handle), ahead: Vec::new(), reading: Reading::Open, pending: None }).unwrap()
 }
 
 fn writer(registry: &Registry, handle: OwnedHandle) -> SourceKey {
-    registry.associate(&handle).unwrap();
-    registry.add(Source::Writer { handle, pending: None, broken: None }).unwrap()
+    registry.associate(handle.as_raw_handle()).unwrap();
+    registry.add(Source::Writer { handle: Io::Pipe(handle), pending: None, broken: None, shut: false }).unwrap()
 }
 
 #[test]

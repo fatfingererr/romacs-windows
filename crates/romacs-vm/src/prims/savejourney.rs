@@ -113,7 +113,7 @@ pub(super) fn native_attributes(cx: &mut Leaf<'_>, path: &std::path::Path, id_fo
     let Ok(facts) = crate::host::facts(path) else { return Ok(Value::NIL) };
     let file_type = match facts.kind {
         crate::host::FileKind::Directory => Value::TRUE,
-        crate::host::FileKind::File => Value::NIL,
+        crate::host::FileKind::File | crate::host::FileKind::Socket => Value::NIL,
         crate::host::FileKind::Link => match crate::host::read_link(path) {
             Ok(target) => super::fileio::file_name_value(cx, &crate::host::lisp_name(target.as_os_str())),
             Err(_) => return Ok(Value::NIL),

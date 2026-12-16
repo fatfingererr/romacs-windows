@@ -1,8 +1,9 @@
 //! What makes a process or a pipe on Windows, and signals or ends one: a
 //! child started with `CreateProcessW` on pipes, as Unix's
 //! (`make_unix.rs`) on its descriptors, and `call-process`'s child on its
-//! input file and its output. A terminal and a socket are refused yet, with
-//! the `file-error` a failed one signals.
+//! input file and its output, and a local stream socket, listening or
+//! connected, on the wait registry. A terminal and an Internet socket are
+//! refused yet, with the `file-error` a failed one signals.
 //!
 //! A process asked for with a pseudoterminal gets pipes, as on Unix when no
 //! pty can be allocated: `process-tty-name` then says nil.
@@ -97,11 +98,54 @@ impl Leaf<'_> {
         self.attach_channel(proc, channel);
         Ok(proc)
     }
-    /// make-network-process's socket: refused, a :nowait one too, which a
-    /// `failed' status would pass off as a connection that was tried.
-    pub(crate) fn process_network(&mut self, proc: Value, server: bool, _: bool, _: Target, contact: Value) -> Out {
+    /// The network half of make-network-process, as Unix's (`make_unix.rs`)
+    /// for a local stream socket: listen (SERVER) or connect at its path, the
+    /// socket's sources in the wait registry. Returns (LOCAL REMOTE PORT), or
+    /// (failed . ERROR) for a :nowait connection that failed. A :nowait one
+    /// is connected here as well, and the wait sees it done at once. An
+    /// Internet socket is refused, a :nowait one too, which a `failed' status
+    /// would pass off as a connection that was tried.
+    pub(crate) fn process_network(&mut self, proc: Value, server: bool, nowait: bool, target: Target, contact: Value) -> Out {
         self.process(proc)?;
-        Err(self.refused(if server { "make server process failed" } else { "make client process failed" }, "Network connections are", contact))
+        let doing = if server { "make server process failed" } else { "make client process failed" };
+        let Target::Local(name) = target else { return Err(self.refused(doing, "Network connections are", contact)) };
+        let max = crate::host::LOCAL_SOCKET_PATH_MAX;
+        if server && name.len() > max {
+            return Err(Fault::Error(format!("Service name too long: {} ({} bytes, maximum {max})", String::from_utf8_lossy(&name), name.len())));
+        }
+        let made = crate::host::file_path(name.clone())
+            .and_then(|path| if server { crate::host::listen_local(&path) } else { crate::host::connect_local(&path) });
+        let key = match made {
+            Ok(key) => key,
+            Err(error) if server => return Err(self.file_errno("Cannot bind server socket", &error)),
+            Err(error) => return self.client_failed(nowait, &error, contact),
+        };
+        // The channel holds the source first: whatever fails after closes it.
+        let mut channel = Channel { infd: Some(Endpoint::Source(Registration(key))), ..Channel::default() };
+        if !server { channel.outfd = Some(self.source(proc_windows::socket_writer(key), "Setting socket")?); }
+        // A client's own name: none, as Linux gives an unnamed socket's; a server's, the path it was given.
+        let own = if server { None } else { channel.infd.as_ref().and_then(|fd| sp::socket_address(fd.lend(), true).ok().flatten()) };
+        let filter = self.process(proc)?.get(Slot::Filter);
+        channel.reading = server || (filter != Value::TRUE && !nowait);
+        if nowait { channel.connecting = Some(Vec::new()); }
+        self.attach_channel(proc, channel);
+        let path = self.address_lisp(&sp::Address::Local(name));
+        if server { return Ok(self.list(&[path, Value::NIL, Value::NIL])); }
+        let own = own.map_or(Value::NIL, |a| self.address_lisp(&a));
+        Ok(self.list(&[own, path, Value::NIL]))
+    }
+    /// A client connection that failed with ERROR: GNU's file error, which a
+    /// :nowait connection takes as its `failed` status and another signals.
+    fn client_failed(&mut self, nowait: bool, error: &std::io::Error, contact: Value) -> Out {
+        let fault = self.file_errno_data("make client process failed", error, contact);
+        match fault {
+            Fault::Signal(condition, data) if nowait => {
+                let failed = self.sym("failed");
+                let error = self.cons(condition, data);
+                Ok(self.cons(failed, error))
+            }
+            fault => Err(fault),
+        }
     }
     /// call_process's child, as Unix's (`make_unix.rs`): ARGV with ENV in
     /// DIR reading INFILE (a Lisp name, `null-device` too), its output to a
