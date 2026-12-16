@@ -142,6 +142,7 @@ fn select(
     Err("No display available: WAYLAND_DISPLAY must name a socket or DISPLAY must be set".into())
 }
 
-#[cfg(test)]
+// `select' and what it chooses between are Unix's.
+#[cfg(all(test, unix))]
 #[path = "tests/display_selection_test.rs"]
 mod tests;
