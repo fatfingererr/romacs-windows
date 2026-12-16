@@ -934,7 +934,8 @@ user's to change, or has no place there."
 those an input record names (romacsQueued; written as an editor ended,
 its kept row not yet let go) and those whose lookup failed.  Looked for
 as they are written, never by reading its records here: in SQLite by a
-query of its own inputs, an old chat's, and in its journal by grep."
+query of its own inputs, an old chat's, and in its journal by a search
+of its bytes (`romacs-agent--journal-has')."
   ;; Its id a UUID: as JSON, itself in quotes.
   (let* ((key (lambda (id) (format "\"romacsQueued\":\"%s\"" id)))
          ;; Whether its records are in SQLite too; not known, every lookup is unsure.
@@ -956,9 +957,7 @@ query of its own inputs, an old chat's, and in its journal by grep."
             ;; No directory, or no journal in one it can read: never written.
             (cond ((null journal) nil)
                   ((file-exists-p journal)
-                   (let ((status (condition-case nil (call-process "grep" nil nil nil "-qF" "-e" (funcall key id) journal)
-                                   (error 2))))
-                     (cond ((eql status 0) t) ((eql status 1) nil) (t 'unsure))))
+                   (romacs-agent--journal-has journal (funcall key id)))
                   ((file-accessible-directory-p (romacs-agent-dir session)) nil)
                   (t 'unsure))))
          ;; An old chat resumed has its inputs past SQLite's in its journal.

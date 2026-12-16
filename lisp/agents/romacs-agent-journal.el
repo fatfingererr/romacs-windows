@@ -734,5 +734,27 @@ else ended."
   (or (romacs-agent--stopped-state (romacs-agent-dir session))
       (if (romacs-agent--per-turn-p session) 'idle 'ended)))
 
+(defun romacs-agent--journal-has (file text)
+  "Whether FILE holds TEXT, one line's piece, as `grep -F' asks: t, nil, or
+`unsure' when FILE is no plain file or cannot be read.  Its bytes are
+read a MiB at a time, each read overlapping the last by TEXT's bytes less
+one, so no match falls between two and a long journal never sits in
+memory whole; what is written past its size when the search began is not
+looked at."
+  (let ((needle (encode-coding-string text 'utf-8)) (chunk 1048576) (from 0) (found nil) (case-fold-search nil))
+    (condition-case nil
+        (if (not (file-regular-p file)) 'unsure
+          (with-temp-buffer
+            (set-buffer-multibyte nil)
+            (let ((size (file-attribute-size (file-attributes file))))
+              (while (and (not found) (< from size))
+                (erase-buffer)
+                (insert-file-contents-literally file nil from (min size (+ from chunk)))
+                (goto-char (point-min))
+                (setq found (search-forward needle nil t)
+                      from (+ from (max 1 (- chunk (1- (length needle))))))))
+            (and found t)))
+      (error 'unsure))))
+
 (provide 'romacs-agent-journal)
 ;;; romacs-agent-journal.el ends here
