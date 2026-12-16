@@ -8,8 +8,8 @@
 //! (regardless of `ring`). Any pre-ring or stale directory derives its row
 //! directly from `manifest.json`, markers, and `journal.jsonl` mtime.
 
-use state::{Root, open_root, read_bytes_at, statx_exists, statx_meta, statx_mtime};
-pub use state::try_lock_owner;
+use state::{Root, host_runs_by_lock, open_root, read_bytes_at, statx_exists, statx_meta, statx_mtime};
+pub use state::{no_host_left, try_lock_owner};
 use serde_json::Value as Json;
 use std::collections::HashSet;
 use std::hash::BuildHasher;
@@ -305,7 +305,7 @@ fn status_is_attention(
     }
     !statx_exists(root_fd, rel_path(rel, id, "/cancelled"))
         && read_stopped_state(root_fd, id, rel, buf).is_none()
-        && host_pid_alive(host)
+        && host_runs_by_lock(root_fd, id, host).unwrap_or_else(|| host_pid_alive(host))
 }
 
 fn scan_chunk<S: BuildHasher + Sync>(
@@ -419,7 +419,7 @@ fn derive_state(
         st
     } else if let Some((st, host)) = valid {
         let mapped = map_host_state(st.get("state").and_then(Json::as_str).unwrap_or("detached"));
-        if matches!(mapped, "starting" | "running" | "waiting-approval") && !host_pid_alive(host) {
+        if matches!(mapped, "starting" | "running" | "waiting-approval") && !host_runs_by_lock(root_fd, id, host).unwrap_or_else(|| host_pid_alive(host)) {
             "ended"
         } else {
             mapped
@@ -518,7 +518,7 @@ fn read_dir_row(
     };
     let state = derive_state(root_fd, id, &manifest, valid.as_ref(), journal_stamp.is_some(), rel, buf);
     let last_time = row_display_time(root_fd, id, &manifest, valid.as_ref().map(|(s, _)| s), journal_stamp, rel);
-    let dir = root.join(id).to_string_lossy().into_owned();
+    let dir = String::from_utf8_lossy(&crate::host::lisp_name(root.join(id).as_os_str())).into_owned();
     build_row(id, dir, &manifest, valid.as_ref().map(|(s, _)| s), state.to_owned(), last_time)
 }
 

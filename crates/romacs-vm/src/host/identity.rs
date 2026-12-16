@@ -34,3 +34,12 @@ pub(super) use windows::{
     Others, has_own_rules, is_link, is_socket, make_private, make_private_dir, placed, rules_text, same_directory, set_rules_text, take_folder_rules,
     may_clear_read_only, withhold,
 };
+
+/// Whether what is at PATH, not followed, is a local socket's endpoint.
+// HOST(pure): a stat
+pub(crate) fn is_local_socket(path: &std::path::Path) -> bool {
+    #[cfg(windows)]
+    return is_socket(path);
+    #[cfg(unix)]
+    return std::fs::symlink_metadata(path).is_ok_and(|meta| std::os::unix::fs::FileTypeExt::is_socket(&meta.file_type()));
+}

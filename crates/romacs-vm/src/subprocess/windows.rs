@@ -91,10 +91,16 @@ pub(crate) fn wait_blocking(pid: i32) -> io::Result<i32> {
 
 /// SIGNAL to child PID (or its group, PID negated, which is the same here):
 /// INT as Ctrl-Break to its group; HUP, KILL and TERM by ending its job.
-/// Never sent to a pid that is no child of Romacs's.
+/// Never sent to a pid that is no child of Romacs's. 0 sends nothing: it
+/// asks whether a process of that number runs, any process, as `kill` does.
 pub(crate) fn signal(pid: i32, signal: i32) -> io::Result<()> {
     let pid = pid.unsigned_abs();
     match signal {
+        0 => match crate::host::process_state(i64::from(pid)) {
+            crate::host::Liveness::Dead | crate::host::Liveness::Unsupported => Err(crate::host::c_error(libc::ESRCH)),
+            // Windows tells nothing certain of it: never called gone.
+            crate::host::Liveness::Alive | crate::host::Liveness::Denied | crate::host::Liveness::Unknown => Ok(()),
+        },
         INT => proc_windows::interrupt(pid),
         HUP | KILL | TERM => proc_windows::terminate(pid, signal),
         _ => Err(io::Error::new(io::ErrorKind::Unsupported, format!("Signal {signal} is not available on Windows"))),

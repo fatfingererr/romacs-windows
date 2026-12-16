@@ -108,6 +108,15 @@ fn agent_owner_lock(cx, root: Value, action: Value) {
     cx.agent_owner_lock(root, action)
 }}
 
+// (romacs--agent-host-gone-p DIR &optional LEFT): whether no supervisor of the
+// session recorded in DIR runs: the lock one holds there for its life is
+// free. Then LEFT, the endpoint an ended one left, is removed if it is a local
+// socket, that lock held meanwhile. An error when it cannot be told.
+defsubr! { name = "romacs--agent-host-gone-p", gnu = "romacs:agent-log", effect = Global,
+fn agent_host_gone_p(cx, dir: Value; optional left: Value) {
+    cx.agent_host_gone(dir, left)
+}}
+
 // (romacs--agent-transcript-describe PATH SIZE HARNESS): incrementally read up
 // to 1 MiB of Claude/Codex transcript PATH and return (:unreadable BOOL :id ID
 // :cwd CWD :prompt PROMPT).

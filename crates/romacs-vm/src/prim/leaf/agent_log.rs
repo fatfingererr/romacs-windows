@@ -387,6 +387,15 @@ impl Leaf<'_> {
         }
     }
 
+    /// Whether no supervisor of the session recorded in DIR runs; the
+    /// endpoint LEFT there by an ended one is then removed.
+    pub(crate) fn agent_host_gone(&mut self, dir: Value, left: Value) -> Out {
+        gated()?;
+        let dir = self.agent_rows_root(dir)?;
+        let left = if left == Value::NIL { None } else { Some(self.agent_rows_root(left)?) };
+        rows::no_host_left(&dir, left.as_deref()).map(flag).map_err(|e| Fault::Error(format!("Agent host lock: {e}")))
+    }
+
     fn parse_transcript_harness(&self, value: Value) -> Result<TranscriptHarness> {
         match self.symbol_name_ref(value)? {
             "claude" => Ok(TranscriptHarness::Claude),
