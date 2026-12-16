@@ -3,34 +3,34 @@ layout: home
 
 hero:
   name: Romacs for Windows
-  text: Architecture of a native Lisp machine
-  tagline: Design documentation for the Rust and Emacs Lisp runtime, decoupled GPU display, process boundaries, and the native Windows compatibility effort.
+  text: A native Lisp machine, explained visually
+  tagline: Progressive design guides for the Rust and Emacs Lisp runtime, immutable GPU display, process ownership, and native Windows capabilities.
   actions:
     - theme: brand
-      text: Explore the architecture
+      text: Start with the system
       link: /architecture/
     - theme: alt
-      text: Follow the porting rounds
+      text: Explore Windows design
       link: /porting/
     - theme: alt
-      text: Download and verify
-      link: /download
+      text: Read the source baseline
+      link: /reference/source-baseline
 
 features:
+  - title: One concept per page
+    details: Follow short, focused pages from system layers to ownership, protocols, native mechanisms, and verification.
+  - title: Diagrams before details
+    details: Flowcharts, sequence diagrams, state diagrams, and decision tables show how each contract works.
   - title: Rust and Emacs Lisp
-    details: Rust implements the machine and its performance-critical infrastructure. Emacs Lisp supplies commands, policy, modes, and user extensibility.
-  - title: Responsive by construction
-    details: Host-parked VM turns, per-buffer write claims, worker VM isolates, and immutable frame snapshots keep work separated and the display responsive.
-  - title: Explicit system boundaries
-    details: Pure libraries, the VM, the renderer, foreign C calls, and external services have distinct ownership and communication rules.
-  - title: Native Windows adaptation
-    details: The downstream port preserves Romacs semantics while adopting MSVC, winit, wgpu, Windows security, file, and process facilities.
+    details: Understand why Rust owns the machine while Emacs Lisp owns commands, modes, policy, and extensibility.
+  - title: Immutable references
+    details: Source citations use full commit hashes and GitHub permalinks, separating design contracts from rolling branch state.
 ---
 
-## Two views of the project
+**Two complementary guides.**
 
-[Architecture](/architecture/) explains the shared Romacs design: the Lisp machine, editor-state ownership, display protocol, concurrency model, and service boundaries. It is platform-independent and does not treat an upstream capability as proof of platform support.
+[Architecture](/architecture/) explains the shared Romacs machine: evaluation, editor state, snapshots, concurrency, rendering, services, and invariants.
 
-[Porting](/porting/) records the native Windows compatibility work round by round. Each entry separates the goal, design choice, rejected shortcut, validation, and remaining limitation. Research candidates are not presented as accepted or released features.
+[Porting](/porting/) explains the native Windows mechanisms beneath those contracts: paths, SIDs, ACLs, files, memory, windows, processes, and agents.
 
-For release artifacts, see [Download and Verification](/download). For this repository's unusually important branch and fetch rules, see the [docs-only Git workflow](/development/git-workflow).
+**Choose a path.** New readers begin with [System Layers](/architecture/system-layers). Readers focused on Windows begin with [Porting Principles](/porting/principles). Maintainers can jump to the [Immutable Capability Matrix](/porting/capability-matrix) or [Docs-only Git Workflow](/development/git-workflow/).

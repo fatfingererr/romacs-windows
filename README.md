@@ -1,6 +1,6 @@
 # Romacs for Windows documentation
 
-VitePress documentation for Romacs architecture and its native Windows port. The `docs/windows` branch contains only this documentation site. It has independent history and must not be merged with the source branches.
+A progressive VitePress guide to Romacs architecture and native Windows design. The independent `docs/windows` branch contains only this documentation site and immutable GitHub references to source commits.
 
 ## Local development
 
@@ -13,30 +13,31 @@ npm run dev
 
 Create a production build with `npm run build`. The output is written to `docs/.vitepress/dist`; use `npm run preview` to inspect it locally.
 
-## Structure
+## Content model
 
-- `docs/index.md`: site home page.
-- `docs/architecture/`: shared Emacs Lisp, Rust runtime, rendering, concurrency, and service design.
-- `docs/porting/`: round-by-round native Windows compatibility decisions, validation, and limitations.
-- `docs/download.md`: Windows downloads, checksums, signatures, and release placeholders.
-- `docs/development/git-workflow.md`: safe cloning and fetching for this multi-branch repository.
-- `docs/.vitepress/config.mts`: navigation, sidebar, search, and site metadata.
-- `.github/workflows/deploy.yml`: GitHub Pages build and deployment.
+- `docs/architecture/`: shared Rust, Emacs Lisp, editor-state, rendering, concurrency, service, and repository design.
+- `docs/porting/`: native Windows path, identity, file, memory, GUI, process, and agent contracts.
+- `docs/download/`: artifact, checksum, signature, signing-key, and release guidance.
+- `docs/development/git-workflow/`: docs-only cloning, fetching, verification, and safe cleanup.
+- `docs/reference/`: immutable source commits and diagram notation.
+- `docs/.vitepress/`: navigation, generated sidebars, Mermaid configuration, and site metadata.
 
-All documentation content is written in English.
+Every conceptual section has its own page. Parent indexes provide learning order and relationship diagrams; leaf pages use one H1 and explain one concept. All documentation content is written in English.
+
+## Source references
+
+Citations use complete commit hashes and GitHub permalinks. Static design statements rely on immutable source evidence rather than process metadata or mutable branch contents. See `docs/reference/source-baseline.md`.
 
 ## Publish
 
-Set the repository's GitHub Pages source to **GitHub Actions**. A push to `docs/windows` then builds VitePress and deploys `docs/.vitepress/dist`. The previous **Deploy from a branch** setting serves source files directly and is not compatible with this VitePress setup.
+GitHub Pages uses **GitHub Actions**. A push to `docs/windows` builds VitePress and deploys `docs/.vitepress/dist`.
 
 ## Keep fetches small
 
-This checkout is configured to fetch only `docs/windows`, without automatic tags, and to use Git's `blob:none` partial-clone filter. Do not replace its single-branch refspec with a wildcard.
-
-For a fresh docs-only clone:
+This checkout fetches only `docs/windows`, disables automatic tags, and uses Git's `blob:none` partial-clone filter. Do not replace its single-branch refspec with a wildcard.
 
 ```sh
 git clone --depth 1 --filter=blob:none --single-branch --branch docs/windows https://github.com/fatfingererr/romacs-windows.git
 ```
 
-See [the Git workflow](docs/development/git-workflow.md) before fetching another branch. A full source checkout belongs in a separate working directory.
+See `docs/development/git-workflow/` before fetching another branch. Source development belongs in a separate working directory.
