@@ -28,6 +28,16 @@ fn list_system_processes(cx) -> Step {
     Ok(Step::Done(list))
 }}
 
+// (romacs--children-outlive-p): whether a program `call-process' starts and
+// does not wait for (destination 0) outlives this Romacs, as a detached agent
+// supervisor must. Not on Windows where this process itself is in a job that
+// ends all it holds: that child would be too.
+defsubr! { name = "romacs--children-outlive-p", gnu = "romacs:process", effect = Global,
+fn children_outlive_p(_cx) {
+    let outlive = crate::host::children_outlive().map_err(|e| Fault::Error(format!("This process's job cannot be asked of: {e}")))?;
+    Ok(if outlive { Value::TRUE } else { Value::NIL })
+}}
+
 /// An error where the system's processes cannot be read.
 fn unlisted() -> std::result::Result<(), Fault> {
     if cfg!(windows) { Err(Fault::Error("The system's processes are not available on Windows yet".into())) } else { Ok(()) }

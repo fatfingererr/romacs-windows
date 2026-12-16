@@ -41,7 +41,7 @@ impl Leaf<'_> {
         let run = self.sym("run");
         self.process_mut(proc).set(Slot::Status, run);
         let stdio = [&input.theirs, &output.theirs, error.as_ref().unwrap_or(&output.theirs)];
-        let spec = proc_windows::Spawn { program, args, env, dir, stdio, verbatim };
+        let spec = proc_windows::Spawn { program, args, env, dir, stdio, verbatim, apart: false };
         let (pid, exit) = proc_windows::spawn(&spec).map_err(|e| self.file_errno("Spawning child process", &e))?;
         // The child's ends close here once it has its own, so the end of its output can come.
         drop((input.theirs, output.theirs, error));
@@ -171,7 +171,7 @@ impl Leaf<'_> {
         };
         let err = match error { CallOutput::Same => None, spec => self.child_output(spec, "Cannot redirect stderr")? };
         let stdio = [&input, &out, err.as_ref().unwrap_or(&out)];
-        let spec = proc_windows::Spawn { program, args: rest, env, dir, stdio, verbatim };
+        let spec = proc_windows::Spawn { program, args: rest, env, dir, stdio, verbatim, apart: !wait };
         let (pid, exit) = proc_windows::spawn(&spec).map_err(|e| self.file_errno("Spawning child process", &e))?;
         drop((input, out, err, Registration(exit)));
         let Ok(pid) = i32::try_from(pid) else {

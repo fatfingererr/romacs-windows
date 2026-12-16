@@ -158,6 +158,17 @@ pub use store::{
 #[cfg(unix)]
 pub use store::{make_store_private, open_store_file_at, store_dir_is_empty};
 
+/// Whether a child not waited for outlives this process (`proc_windows::outlived`).
+// HOST(pure): asks of this process's own job
+#[cfg(windows)]
+pub(crate) fn children_outlive() -> io::Result<bool> { proc_windows::outlived() }
+
+/// Whether a child not waited for outlives this process: it does.
+// HOST(pure): asks nothing
+#[cfg(unix)]
+#[expect(clippy::unnecessary_wraps, reason = "Windows may refuse to say")]
+pub(crate) const fn children_outlive() -> io::Result<bool> { Ok(true) }
+
 /// rustix's error, as std's.
 fn os(error: rustix::io::Errno) -> io::Error {
     error.into()

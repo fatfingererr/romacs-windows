@@ -18,7 +18,8 @@
 //!   A batch file runs through this system's cmd.exe, as Windows would run
 //!   it, by std's rule for its line (`quote`).
 //! - Its own process group, so Ctrl-Break reaches it alone; the editor's
-//!   console when it has one, else a hidden one of its own.
+//!   console when it has one, else a hidden one of its own, as a child that
+//!   is to outlive the editor always has (`Spawn::apart`).
 use super::{children, job, quote, registry};
 use crate::host::file_names::{creatable, to_windows, units, wtf8};
 use std::cmp::Ordering;
@@ -53,6 +54,11 @@ pub(crate) struct Spawn<'a> {
     /// The program is a shell Lisp names (`w32-system-shells`): given a
     /// switch and one command, that command goes as written (`command`).
     pub verbatim: bool,
+    /// The child is not waited for and outlives this session
+    /// (`children::let_go`): closing this session's console, which ends what
+    /// shares it, must not end it, as `setsid` keeps a terminal's hangup from
+    /// it on Linux.
+    pub apart: bool,
 }
 
 /// Romacs's spawns, one at a time, so none sees another's inheritable
@@ -97,7 +103,7 @@ fn start(spec: &Spawn<'_>, job: &OwnedHandle) -> io::Result<(OwnedHandle, u32)> 
     let block = environment(spec.env)?;
     let _serial = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
     let stdio = [inheritable(spec.stdio[0])?, inheritable(spec.stdio[1])?, inheritable(spec.stdio[2])?];
-    let call = Call { application: &application, line: &mut line, dir: &dir, block: &block, stdio: &stdio };
+    let call = Call { application: &application, line: &mut line, dir: &dir, block: &block, stdio: &stdio, console: console_flag(spec.apart) };
     match Attributes::new(&stdio, Some(job)) {
         Ok(mut attributes) => call.create(&mut attributes, 0),
         Err(_) => suspended(call, job),
@@ -248,9 +254,10 @@ fn inheritable(handle: &OwnedHandle) -> io::Result<OwnedHandle> {
 }
 
 /// The window flag: none when this process has a console, which the child
-/// then shares (Ctrl-Break reaches it); else a hidden console of its own.
-fn console_flag() -> u32 {
-    if console_attached() { 0 } else { CREATE_NO_WINDOW }
+/// then shares (Ctrl-Break reaches it); else, and for a child APART, a hidden
+/// console of its own.
+fn console_flag(apart: bool) -> u32 {
+    if !apart && console_attached() { 0 } else { CREATE_NO_WINDOW }
 }
 
 /// Whether this process is attached to a console: what a child shares, and
@@ -328,6 +335,8 @@ struct Call<'a> {
     dir: &'a [u16],
     block: &'a [u16],
     stdio: &'a [OwnedHandle; 3],
+    /// `console_flag`'s.
+    console: u32,
 }
 
 impl Call<'_> {
@@ -345,7 +354,7 @@ impl Call<'_> {
         info.StartupInfo.hStdOutput = self.stdio[1].as_raw_handle();
         info.StartupInfo.hStdError = self.stdio[2].as_raw_handle();
         info.lpAttributeList = attributes.list();
-        let flags = flags | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_NEW_PROCESS_GROUP | console_flag();
+        let flags = flags | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_NEW_PROCESS_GROUP | self.console;
         let mut process = PROCESS_INFORMATION::default();
         // UNSAFE(std's Command inherits every inheritable handle and names no job)
         // SAFETY: NUL-terminated application name and directory, a mutable

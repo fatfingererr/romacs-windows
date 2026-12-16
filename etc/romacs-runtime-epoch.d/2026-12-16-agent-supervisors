@@ -1,0 +1,1 @@
+Agent supervisors run detached on Windows: their Lisp asks romacs--agent-host-gone-p, romacs--children-outlive-p and signal 0 there, which an executable from before lacks.

@@ -23,6 +23,7 @@ mod socket;
 mod spawn;
 
 pub(crate) use children::{TERMINATED, ended, exited_now, forget, interrupt, let_go, terminate, wait, watch};
+pub(crate) use job::outlived;
 pub(crate) use pipe::{child_input, pipe};
 pub(crate) use registry::{abort, accept, add_listener, add_null, add_reader, add_socket, add_wake, add_writer, close, poll, read, shut_write, socket_name, socket_writer, wake, write};
 pub(crate) use socket::{connect, listen};

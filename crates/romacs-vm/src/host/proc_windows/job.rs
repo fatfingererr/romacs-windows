@@ -8,7 +8,11 @@
 //! instead, and what it holds ends with the session (`children::ended`).
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use windows_sys::Win32::System::JobObjects::{CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject};
+use windows_sys::Win32::System::JobObjects::{
+    CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
+};
+use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
 /// A new job that ends its processes when its last handle closes, and lets a
 /// process break away when it asks.
@@ -35,6 +39,28 @@ pub(super) fn kill(job: &OwnedHandle, code: u32) -> io::Result<()> {
     // SAFETY: the job's handle, open.
     if unsafe { TerminateJobObject(job.as_raw_handle(), code) } == 0 { return Err(io::Error::last_os_error()); }
     Ok(())
+}
+
+/// Whether a child let go of outlives this process: not where whoever
+/// started Romacs put it in a job that ends all it holds when closed (a build
+/// tool, a service's runner), as the child is in that job too. Only the
+/// innermost such job can be asked of; one further out goes unseen.
+// HOST(pure): asks of this process's own job
+pub(crate) fn outlived() -> io::Result<bool> {
+    let mut inside = 0;
+    // UNSAFE(std has no job objects)
+    // SAFETY: this process's pseudo-handle, no job named (any), and INSIDE, a live local the call fills.
+    if unsafe { IsProcessInJob(GetCurrentProcess(), std::ptr::null_mut(), &raw mut inside) } == 0 { return Err(io::Error::last_os_error()); }
+    if inside == 0 { return Ok(true); }
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    let size = u32::try_from(std::mem::size_of_val(&limits)).map_err(io::Error::other)?;
+    // UNSAFE(std has no job objects)
+    // SAFETY: no job named, so this process's own; LIMITS is a live local of the size given, and the length is not asked.
+    if unsafe { QueryInformationJobObject(std::ptr::null_mut(), JobObjectExtendedLimitInformation, (&raw mut limits).cast(), size, std::ptr::null_mut()) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let flags = limits.BasicLimitInformation.LimitFlags;
+    Ok(flags & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE == 0 || flags & JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK != 0)
 }
 
 fn limit(job: &OwnedHandle, flags: u32) -> io::Result<()> {
