@@ -509,19 +509,19 @@ ends wait to go to its parent till they are all there, in order."
     (expand-file-name "romacs/agents/" (or (getenv "XDG_STATE_HOME") "~/.local/state")))
 
   (defun romacs-agent--local-sockets-p ()
-    "Whether this system makes local sockets, which supervisors listen on
-and Romacs's tools reach the editor through.  Without them (Windows, until
-its local sockets come) a supervisor is this editor's child, spoken to on
-its stdin and stdout (`romacs-agent--start-child'), and ends with it; and
-no Romacs tool is offered to its harness."
+    "Whether this system makes local sockets, which Romacs's tools reach the
+editor through (its endpoint and its relays' routes) and a detached
+supervisor listens on.  Without them no Romacs tool is offered to a
+harness.  How a supervisor runs is `romacs-agent-host-supervision''s."
     (featurep 'make-network-process '(:family local)))
 
   (defun romacs-agent--runtime-root ()
-    "Return the runtime directory for live agent sockets.  Without local
-sockets no socket is ever there: it names a directory beside the state
-\(never inside it, where each directory is a session's), and asks for no
-user number."
-    (if (or (getenv "XDG_RUNTIME_DIR") (romacs-agent--local-sockets-p))
+    "Return the runtime directory for live agent sockets.  Where no runtime
+directory is set and no user number names one (Windows), it is beside
+the state \(never inside it, where each directory is a session's): a
+private directory of this user's, as the state is."
+    (if (or (getenv "XDG_RUNTIME_DIR")
+            (and (romacs-agent--local-sockets-p) (not (eq system-type 'windows-nt))))
         (expand-file-name "romacs/agents/" (or (getenv "XDG_RUNTIME_DIR") (format "/tmp/romacs%d" (user-uid))))
       (expand-file-name "romacs/agents-run/" (or (getenv "XDG_STATE_HOME") "~/.local/state"))))
 
@@ -559,11 +559,46 @@ NAME and each of `exec-suffixes' (`.exe' on Windows), or nil."
   (or (locate-file name (list invocation-directory) exec-suffixes #'file-executable-p)
       (executable-find name)))
 
+(defcustom romacs-agent-host-supervision (if (eq system-type 'windows-nt) 'child 'detached)
+  "How a session's supervisor (`romacs-agent-host') runs.
+`detached': it outlives this editor, a transient user unit or its own
+session, and is attached on its local socket.  `child': it is this
+editor's child, attached on its stdin and stdout, and ends with the
+editor.  Windows has `child' alone until its detached supervisors come.
+A session launched keeps the value it had then, for as long as this
+editor runs it; a change applies to sessions launched after."
+  :type '(choice (const :tag "Detached (outlives the editor)" detached)
+                 (const :tag "This editor's child" child))
+  :group 'romacs-agent)
+
+(defun romacs-agent--detached-p (&optional session)
+  "Whether SESSION's supervisor runs detached, to outlive this editor and
+be attached on its socket: as its launch recorded (`:supervision' in its
+options, `romacs-agent--launch'), else as `romacs-agent-host-supervision'
+says now.  Else it is this editor's child, spoken to on its stdin and
+stdout (`romacs-agent--start-child'), and ends with it."
+  (eq (or (and session (plist-get (romacs-agent-options session) :supervision)) romacs-agent-host-supervision)
+      'detached))
+
+(defun romacs-agent--check-supervision ()
+  "Signal a `user-error' unless `romacs-agent-host-supervision' is a way
+this system can run a supervisor: never another, never silently."
+  (pcase romacs-agent-host-supervision
+    ('child nil)
+    ('detached
+     (cond ((eq system-type 'windows-nt)
+            (user-error "A detached supervisor is not available on Windows yet: set `romacs-agent-host-supervision' to `child'"))
+           ((not (romacs-agent--local-sockets-p))
+            (user-error "A detached supervisor needs local sockets, which this system lacks: set `romacs-agent-host-supervision' to `child'"))))
+    (value (user-error "`romacs-agent-host-supervision' is %S: `detached' or `child'" value))))
+
 (defun romacs-agent--check-companions ()
   "Signal a `user-error' unless the supervisor and the relay a session's
-harness runs are found: checked before a session is made, so a build
-without them starts nothing rather than a session that never comes up.
-Without local sockets no relay runs (`romacs-agent--local-sockets-p')."
+harness runs are found, and the supervision asked for can run
+\(`romacs-agent--check-supervision'): checked before a session is made,
+so a build without them starts nothing rather than a session that never
+comes up.  Without local sockets no relay runs."
+  (romacs-agent--check-supervision)
   (dolist (name (if (romacs-agent--local-sockets-p) '("romacs-agent-host" "romacs-mcp") '("romacs-agent-host")))
     (unless (romacs-agent--found-program name)
       (user-error "%s is neither beside %s nor on PATH: this build lacks it" name

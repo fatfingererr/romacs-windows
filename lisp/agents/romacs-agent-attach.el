@@ -411,11 +411,11 @@ no local socket is made: (COMMAND ENVIRONMENT DIRECTORY), kept by its
 launch (`romacs-agent--hold-child'), taken by the attach that starts it.")
 
 (defun romacs-agent--open-attachment (session)
-  "A new connection to SESSION's supervisor: its socket, or, without local
-sockets, the supervisor itself, started now (`romacs-agent--start-child').
+  "A new connection to SESSION's supervisor: its socket, or, for a child
+supervisor, the supervisor itself, started now (`romacs-agent--start-child').
 Signals `file-error' while there is none to reach."
   (let ((name (format "romacs-agent-%s" (romacs-agent--key (romacs-agent-id session)))))
-    (if (romacs-agent--local-sockets-p)
+    (if (romacs-agent--detached-p session)
         (make-network-process :name name :family 'local :service (romacs-agent-host-socket session)
                               :coding 'no-conversion :noquery t
                               :filter #'romacs-agent--filter :sentinel #'romacs-agent--sentinel)
@@ -601,9 +601,9 @@ test puts in its place one that writes the held notes and echoes them.")
 (defun romacs-agent--launch-notes (session)
   "Start a notes-only host for SESSION, asynchronously, and attach to it:
 it journals the notes held for SESSION, numbered on from its last seq,
-and ends as this server lets go.  Without local sockets it is this
-editor's child, attached on its stdio (`romacs-agent--notes-child')."
-  (if (not (romacs-agent--local-sockets-p))
+and ends as this server lets go.  A child supervisor's is this editor's
+child, attached on its stdio (`romacs-agent--notes-child')."
+  (if (not (romacs-agent--detached-p session))
       (romacs-agent--notes-child session)
     (romacs-agent--notes-detached session)))
 

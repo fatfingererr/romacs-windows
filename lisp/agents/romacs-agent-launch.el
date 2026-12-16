@@ -350,8 +350,8 @@ harnesses, its journal otherwise, numbered on from its last seq
   (let* ((host (romacs-agent--program "romacs-agent-host"))
          (ring (romacs-agent--ring-launch-p session)))
     (append (list host "--dir" (romacs-agent-dir session))
-            ;; Without local sockets it serves this editor on its stdio.
-            (if (romacs-agent--local-sockets-p)
+            ;; A child supervisor serves this editor on its stdio.
+            (if (romacs-agent--detached-p session)
                 (list "--socket" (romacs-agent-host-socket session))
               (list "--stdio"))
             (list "--note" (romacs-agent--run-note session))
@@ -368,10 +368,16 @@ child once it is attached (`romacs-agent--hold-child').  INPUT is a file
 the supervisor gives the harness as its whole stdin, and IMAGES what the
 journal keeps as attached to it."
   (romacs-agent--before-launch session)
+  ;; How its supervisor runs is the session's from now (`romacs-agent--detached-p'), refused if it cannot.
+  (unless (plist-get (romacs-agent-options session) :supervision)
+    (romacs-agent--check-supervision)
+    ;; A new list: the options a caller gave stay as they were.
+    (setf (romacs-agent-options session)
+          (append (romacs-agent-options session) (list :supervision romacs-agent-host-supervision))))
   (let* ((command (romacs-agent--host-command session argv input images))
          (unit (format "romacs-agent-%s" (romacs-agent--key (romacs-agent-id session))))
          (default-directory (file-name-as-directory (romacs-agent-cwd session))))
-    (if (not (romacs-agent--local-sockets-p))
+    (if (not (romacs-agent--detached-p session))
         (romacs-agent--hold-child session command)
       (romacs-agent--launch-unit session command unit))
     ;; It numbers its records from now on: notes wait for it to attach.
@@ -396,14 +402,15 @@ Exiting then asks while such a session works (`kill-emacs-query-functions',
 
 (defun romacs-agent-children-working ()
   "The titles of the sessions starting, running or waiting for an approval
-whose supervisor is this editor's live child (no local sockets), which end
-with it; nil where supervisors outlive the editor.  The GUI's quit asks
-while there are any (`romacs-gui-quit')."
-  (unless (romacs-agent--local-sockets-p)
-    (cl-loop for session being the hash-values of romacs-agent--sessions
-             when (and (process-live-p (romacs-agent-connection session))
-                       (memq (romacs-agent-state session) '(starting running waiting-approval)))
-             collect (romacs-agent-title session))))
+whose supervisor is this editor's live child, attached on its stdio (a
+`child' `romacs-agent-host-supervision''s), which end with it; none of
+those a detached supervisor runs.  The GUI's quit asks while there are
+any (`romacs-gui-quit')."
+  (cl-loop for session being the hash-values of romacs-agent--sessions
+           when (and (process-live-p (romacs-agent-connection session))
+                     (not (eq (process-type (romacs-agent-connection session)) 'network))
+                     (memq (romacs-agent-state session) '(starting running waiting-approval)))
+           collect (romacs-agent-title session)))
 
 (defun romacs-agent--children-at-exit ()
   "Whether this editor may exit: asked while a session whose supervisor is

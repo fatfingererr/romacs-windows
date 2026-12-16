@@ -34,12 +34,13 @@
   (should (equal (romacs-agent--env-split '("env" "prog")) '(nil "prog"))))
 
 (ert-deftest romacs-agent-child-host-command-names-its-transport ()
+  ;; How the supervisor runs, not whether sockets exist, names its attachment.
   (let ((session (romacs-agent-child-tests--session)))
-    (romacs-agent-child-tests--sockets t
+    (let ((romacs-agent-host-supervision 'detached))
       (let ((command (romacs-agent--host-command session '("claude" "-p") nil nil)))
         (should (equal (cadr (member "--socket" command)) "/run/never/host.sock"))
         (should-not (member "--stdio" command))))
-    (romacs-agent-child-tests--sockets nil
+    (let ((romacs-agent-host-supervision 'child))
       (let ((command (romacs-agent--host-command session '("claude" "-p") nil nil)))
         (should (member "--stdio" command))
         (should-not (member "--socket" command))
@@ -110,10 +111,11 @@
         (progn
           (puthash (romacs-agent-id session) session romacs-agent--sessions)
           (cl-letf (((symbol-function 'yes-or-no-p) (lambda (prompt) (setq asked prompt) nil)))
-            (romacs-agent-child-tests--sockets t
+            ;; A detached supervisor's attachment is a network process: it outlives the editor.
+            (cl-letf (((symbol-function 'process-type) (lambda (_) 'network)))
               (should (romacs-agent--children-at-exit))
               (should-not asked))
-            (romacs-agent-child-tests--sockets nil
+            (progn
               (should-not (romacs-agent--children-at-exit))
               (should (string-search "at work" asked))
               (setf (romacs-agent-state session) 'idle)
