@@ -32,20 +32,29 @@
 project, for `romacs-agent-diff-turn'."
   :type 'boolean :group 'romacs-agent)
 
-(defconst romacs-agent-diff--script
-  "unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
-cd \"$1\" && root=$(git rev-parse --show-toplevel) && cd \"$root\" || exit 1
-real=$(git rev-parse --path-format=absolute --git-path index)
-cp -p \"$real\" \"$2\" 2>/dev/null || rm -f \"$2\"
-GIT_INDEX_FILE=\"$2\" git add -A >/dev/null 2>&1 && tree=$(GIT_INDEX_FILE=\"$2\" git write-tree)
-status=$?
-rm -f \"$2\"
-[ $status -eq 0 ] && printf '%s\\n%s\\n' \"$tree\" \"$root\""
-  "A checkpoint of the project at $1, through the private index $2: its
-tree and root, a line each.  The index starts as a copy of the user's,
-only for its cached file stats, keeping its time: git trusts a cached stat
-only when the file is older than the index, and a copy made now would
-make an edit of the same size, just made, look unchanged.")
+(defun romacs-agent-diff--git (dir index args then)
+  "Run git ARGS in DIR in the background, with INDEX its index when given;
+the user's GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE are not passed on.
+THEN gets the first line of its output once it succeeded (\"\" for none),
+else nil; an output buffer is never left behind."
+  (let ((output (generate-new-buffer " *romacs-agent-checkpoint*"))
+        (default-directory (file-name-as-directory dir))
+        (process-environment (append (list "GIT_DIR" "GIT_WORK_TREE" (if index (concat "GIT_INDEX_FILE=" index) "GIT_INDEX_FILE"))
+                                     process-environment)))
+    (condition-case err
+        (make-process
+         :name "romacs-agent-checkpoint" :buffer output :noquery t :connection-type 'pipe :command (cons "git" args)
+         ;; Git writes names in UTF-8 whatever the system's code page.
+         :coding 'utf-8-unix
+         :sentinel (lambda (process _)
+                     (unless (process-live-p process)
+                       (let ((ok (eq (process-exit-status process) 0))
+                             (text (and (buffer-live-p output) (with-current-buffer output (buffer-string)))))
+                         (when (buffer-live-p output) (kill-buffer output))
+                         (funcall then (and ok (or (car (split-string (or text "") "\n" t)) "")))))))
+      (error (message "romacs-agent checkpoint: %s" (error-message-string err))
+             (kill-buffer output)
+             (run-at-time 0 nil then nil)))))
 
 (defun romacs-agent-diff--file (session)
   (expand-file-name "checkpoints" (romacs-agent-dir session)))
@@ -96,39 +105,52 @@ root; nil when it is no git project or git fails.  Only a `start' or
                (apply #'romacs-agent-diff--run (car head)))
       (remhash id romacs-agent-diff--queues))))
 
-(defun romacs-agent-diff--finish (session turn edge then output success)
-  "Release OUTPUT and advance SESSION's queue, passing TURN's EDGE to THEN.
-SUCCESS says git ran successfully.  If reading or keeping its tree fails,
-THEN receives two nils."
+(defun romacs-agent-diff--finish (session turn edge then tree root)
+  "Keep TURN's EDGE checkpoint, TREE and ROOT (nil when git failed), and
+advance SESSION's queue, passing them to THEN.  If keeping it fails, THEN
+receives two nils."
   (unwind-protect
-      (let ((lines (unwind-protect
-                       (with-demoted-errors "romacs-agent checkpoint: %S"
-                         (when (and success (buffer-live-p output))
-                           (let ((lines (split-string (with-current-buffer output (buffer-string)) "\n" t)))
-                             (when (and (cadr lines) (memq edge '(start end))
-                                        (file-directory-p (romacs-agent-dir session)))
-                               (write-region (format "%d\t%s\t%s\t%s\n" turn edge (car lines) (cadr lines))
-                                             nil (romacs-agent-diff--file session) t 'silent))
-                             (and (cadr lines) lines))))
-                     (when (buffer-live-p output) (kill-buffer output)))))
-        (when then (funcall then (car lines) (cadr lines))))
+      (let ((kept (with-demoted-errors "romacs-agent checkpoint: %S"
+                    (when (and root (memq edge '(start end)) (file-directory-p (romacs-agent-dir session)))
+                      (write-region (format "%d\t%s\t%s\t%s\n" turn edge tree root)
+                                    nil (romacs-agent-diff--file session) t 'silent))
+                    (and root (list tree root)))))
+        (when then (funcall then (car kept) (cadr kept))))
     (romacs-agent-diff--next session)))
 
 (defun romacs-agent-diff--run (session turn edge then)
-  "Take SESSION's snapshot now (`romacs-agent-diff--snapshot')."
-  (let ((output (generate-new-buffer " *romacs-agent-checkpoint*")))
+  "Take SESSION's snapshot now (`romacs-agent-diff--snapshot'), in git's
+own steps, each in the background: the project's root; its index, copied
+to a private one only for its cached file stats, keeping its time (git
+trusts a cached stat only when the file is older than the index, and a
+copy made now would make an edit of the same size, just made, look
+unchanged); every file added there; its tree written.  Any failure ends
+it with no tree, its queue going on."
+  (let* ((index nil)
+         (done (lambda (&optional tree root)
+                 (when index (ignore-errors (delete-file index)))
+                 ;; A tree is its object name, 40 or 64 hex digits, or none.
+                 (let ((tree (and tree (string-match-p "\\`[0-9a-f]\\{40\\}\\(?:[0-9a-f]\\{24\\}\\)?\\'" tree) tree)))
+                   (romacs-agent-diff--finish session turn edge then (and root tree) (and tree root))))))
     (condition-case err
-        (let ((index (make-temp-name (expand-file-name "checkpoint-index-" (romacs-agent-dir session)))))
-          (make-process
-           :name "romacs-agent-checkpoint" :buffer output :noquery t :connection-type 'pipe
-           :command (list "sh" "-c" romacs-agent-diff--script "sh" (expand-file-name (romacs-agent-cwd session)) index)
-           :sentinel
-           (lambda (process _)
-             (unless (process-live-p process)
-               (romacs-agent-diff--finish session turn edge then output (eq (process-exit-status process) 0))))))
-      (error
-       (message "romacs-agent checkpoint: %s" (error-message-string err))
-       (run-at-time 0 nil #'romacs-agent-diff--finish session turn edge then output nil)))))
+        (progn
+          (setq index (make-temp-name (expand-file-name "checkpoint-index-" (romacs-agent-dir session))))
+          (romacs-agent-diff--git
+           (expand-file-name (romacs-agent-cwd session)) nil '("rev-parse" "--show-toplevel")
+           (lambda (root)
+             (if (member root '(nil "")) (funcall done)
+               (romacs-agent-diff--git
+                root nil '("rev-parse" "--path-format=absolute" "--git-path" "index")
+                (lambda (real)
+                  (if (not real) (funcall done)
+                    (condition-case nil (copy-file real index t t) (error (ignore-errors (delete-file index))))
+                    (romacs-agent-diff--git
+                     root index '("add" "-A")
+                     (lambda (added)
+                       (if (not added) (funcall done)
+                         (romacs-agent-diff--git root index '("write-tree") (lambda (tree) (funcall done tree root)))))))))))))
+      (error (message "romacs-agent checkpoint: %s" (error-message-string err))
+             (run-at-time 0 nil done)))))
 
 (defun romacs-agent-diff--live-p (session)
   "Whether SESSION's events now happen now: the registered session, its
