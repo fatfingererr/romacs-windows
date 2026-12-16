@@ -21,6 +21,11 @@ pub(crate) fn listen(socket: Option<&Path>) -> Result<Listener, String> {
 #[expect(clippy::unnecessary_wraps, reason = "the call is one for both systems, and Windows's can fail")]
 pub(crate) fn keep_editor_pipes() -> Result<(), String> { Ok(()) }
 
+/// Nothing to hold: a user unit's processes end with it, and one run detached
+/// (`setsid`) leaves what its harness started, as a shell's job does.
+#[expect(clippy::unnecessary_wraps, reason = "the call is one for both systems, and Windows's can fail")]
+pub(crate) fn own_harness(_detached: bool) -> Result<(), String> { Ok(()) }
+
 pub(crate) fn create_private(dir: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;

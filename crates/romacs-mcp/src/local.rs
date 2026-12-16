@@ -9,10 +9,13 @@
 //! toolchain, and no locked crate makes one. std's `TcpStream` carries it:
 //! its reads, writes, shutdown, timeouts and duplicate are a stream
 //! socket's, whatever its family; its address methods, TCP's alone, are
-//! never called. The few Winsock calls that make the socket are this
-//! package's only unsafe code but the host's `inherit_flag`.
+//! never called. The Winsock calls that make it are `winsock.rs`'s.
 use std::io;
 use std::path::Path;
+
+#[cfg(windows)]
+#[path = "winsock.rs"]
+mod winsock;
 
 #[cfg(unix)]
 pub(crate) use std::os::unix::net::UnixStream as Stream;
@@ -92,70 +95,5 @@ pub(crate) mod route {
             return Err(refused(&file, "a route leads only to an editor's endpoint beside it"));
         }
         Ok(endpoint)
-    }
-}
-
-/// Winsock's `AF_UNIX` stream socket, connected: only what std has no name
-/// for yet.
-#[cfg(windows)]
-mod winsock {
-    use std::io;
-    use std::os::windows::io::{FromRawSocket, OwnedSocket};
-    use std::path::Path;
-    use std::sync::OnceLock;
-    use windows_sys::Win32::Networking::WinSock::{
-        AF_UNIX, INVALID_SOCKET, SOCK_STREAM, SOCKADDR, SOCKADDR_UN, SOCKET_ERROR, WSA_FLAG_NO_HANDLE_INHERIT, WSA_FLAG_OVERLAPPED, WSADATA,
-        WSAGetLastError, WSASocketW, WSAStartup, connect as connect_socket,
-    };
-
-    /// The bytes of an address, as Winsock's calls take its size: 110.
-    #[expect(clippy::cast_possible_truncation, clippy::cast_possible_wrap, reason = "110 bytes")]
-    const ADDRESS_LENGTH: i32 = size_of::<SOCKADDR_UN>() as i32;
-
-    /// Winsock started, version 2.2, once a process and never cleaned up;
-    /// or the error that kept it from starting.
-    static STARTED: OnceLock<Result<(), i32>> = OnceLock::new();
-
-    #[expect(unsafe_code, reason = "Winsock's start: std starts it only for the sockets it makes itself")]
-    fn started() -> io::Result<()> {
-        let started = STARTED.get_or_init(|| {
-            let mut data = WSADATA::default();
-            // UNSAFE(std has no AF_UNIX socket at the pinned toolchain, nor a Winsock start of its own to share)
-            // SAFETY: DATA is a live local the call fills.
-            let code = unsafe { WSAStartup(0x0202, &raw mut data) };
-            if code != 0 { Err(code) } else if data.wVersion == 0x0202 { Ok(()) } else { Err(10092) }
-        });
-        started.map_err(io::Error::from_raw_os_error)
-    }
-
-    /// A stream socket connected to the local socket PATH: its name in UTF-8,
-    /// backslashed, as Windows reads `sun_path`, refused whole when it does
-    /// not fit (107 bytes).
-    #[expect(unsafe_code, reason = "an AF_UNIX socket and its connect: std's are unstable at the pinned toolchain")]
-    pub(super) fn connect(path: &Path) -> io::Result<OwnedSocket> {
-        let name = path.to_str().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "a local socket's name must be Unicode"))?.replace('/', "\\");
-        let mut address = SOCKADDR_UN { sun_family: AF_UNIX, ..SOCKADDR_UN::default() };
-        if name.contains('\0') || name.len() >= address.sun_path.len() {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "a local socket's name is at most 107 bytes, with no NUL"));
-        }
-        for (slot, byte) in address.sun_path.iter_mut().zip(name.bytes()) { *slot = byte.cast_signed(); }
-        started()?;
-        // UNSAFE(std has no AF_UNIX socket at the pinned toolchain)
-        // SAFETY: no pointer is given; the socket made is owned below.
-        let raw = unsafe { WSASocketW(i32::from(AF_UNIX), SOCK_STREAM, 0, std::ptr::null(), 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT) };
-        // UNSAFE(std has no AF_UNIX socket at the pinned toolchain)
-        // SAFETY: reads the calling thread's last Winsock error; no argument.
-        if raw == INVALID_SOCKET { return Err(io::Error::from_raw_os_error(unsafe { WSAGetLastError() })); }
-        // UNSAFE(std has no AF_UNIX socket at the pinned toolchain)
-        // SAFETY: RAW was just made, is open, and nothing else owns it.
-        let socket = unsafe { OwnedSocket::from_raw_socket(raw as u64) };
-        // UNSAFE(std has no AF_UNIX socket at the pinned toolchain)
-        // SAFETY: an open socket and ADDRESS, a live local of its own size.
-        if unsafe { connect_socket(raw, (&raw const address).cast::<SOCKADDR>(), ADDRESS_LENGTH) } == SOCKET_ERROR {
-            // UNSAFE(std has no AF_UNIX socket at the pinned toolchain)
-            // SAFETY: reads the calling thread's last Winsock error; no argument.
-            return Err(io::Error::from_raw_os_error(unsafe { WSAGetLastError() }));
-        }
-        Ok(socket)
     }
 }

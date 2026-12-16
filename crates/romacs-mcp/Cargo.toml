@@ -3,7 +3,7 @@ name = "romacs-mcp"
 version.workspace = true
 edition = "2024"
 license = "GPL-3.0-or-later"
-description = "Stdio to Unix socket relay for MCP, and the agent session supervisor"
+description = "Stdio to local socket relay for MCP, and the agent session supervisor"
 
 [[bin]]
 name = "romacs-mcp"
@@ -17,15 +17,16 @@ path = "src/host.rs"
 romacs-json = { path = "../romacs-json" }
 serde_json = { workspace = true, features = ["float_roundtrip", "raw_value"] }
 
-# The host keeps the editor's pipes from the harness (host_windows.rs), one
-# call no crate wraps safely: the version and feature romacs-vm builds.
+# Windows's own calls no crate wraps safely: AF_UNIX sockets (winsock.rs,
+# host_windows.rs), and for host_windows.rs the inherit flag, the harness's job
+# and a reparse point's kind.
+# The version and features romacs-vm builds.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Networking_WinSock"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
-# Denied, not forbidden, for host_windows.rs's `inherit_flag` and local.rs's
-# Winsock calls alone (`#[expect(unsafe_code)]`, Windows): the relays,
-# host_unix.rs and host_ring forbid it, and main.rs and host.rs on every
-# system but Windows.
+# Denied, not forbidden, for host_windows.rs's and winsock.rs's own calls
+# alone (`#[expect(unsafe_code)]`, Windows): the relays, host_unix.rs and
+# host_ring forbid it, and main.rs and host.rs on every system but Windows.
 [lints.rust]
 unsafe_code = "deny"
 unsafe_op_in_unsafe_fn = "deny"

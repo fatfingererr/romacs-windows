@@ -46,7 +46,8 @@ written to no more.
   Claude's =input_json_delta= events are dropped in a ring.  A record that
   ends a turn (Claude =result=, Codex =turn/completed=), a note and an exit
   are synced.
-- *Socket:* =$XDG_RUNTIME_DIR/romacs/agents/KEY/host.sock=.
+- *Socket:* =$XDG_RUNTIME_DIR/romacs/agents/KEY/host.sock=, where that is
+  not set under =/tmp/romacsUID=, on Windows under =%LOCALAPPDATA%=.
   - The server's first line is ={"attach":{"from":N,"steal":B}}=.  The
     host replays every record from seq N inclusive, then acknowledges
     with ={"attached":ID}=, or ={"attached":ID,"notesOnly":true}= from a
@@ -56,6 +57,11 @@ written to no more.
   - ={"note":OBJ}= is journaled as =note=.
   - The host may also say ={"refused":"attached"}= and
     ={"storage":"failing"}=.
+  - ={"stop":true}=, a connection's first line, ends the harness: its
+    stdin is closed, it is ended when that does not end it within two
+    seconds, and its exit is journaled.  It needs no attachment, which a
+    line the harness does not read may hold up.  It is how Windows's
+    editor stops a detached host; elsewhere its unit or its process is.
 - *One attachment at a time.*  Another is refused unless it steals, which
   closes the first.
 - *Around it:* notes-only hosts, =--input= per-turn runs, =--seq-floor=
