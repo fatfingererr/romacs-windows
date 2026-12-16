@@ -287,10 +287,14 @@ If nil, no instructions are displayed."
       (file-name-directory internal--daemon-sockname)
     (and (featurep 'make-network-process '(:family local))
 	 (let ((runtime-dir (getenv "XDG_RUNTIME_DIR")))
-	   (if runtime-dir
-	       (expand-file-name "emacs" runtime-dir)
-	     (expand-file-name (format "emacs%d" (user-uid))
-                               (or (getenv "TMPDIR") "/tmp"))))))
+	   (cond
+            (runtime-dir (expand-file-name "emacs" runtime-dir))
+            ;; Romacs on Windows has local sockets and no user number:
+            ;; the user's own local application data (W32-SERVER-ID).
+            ((eq system-type 'windows-nt)
+             (expand-file-name "emacs" (or (getenv "LOCALAPPDATA") temporary-file-directory)))
+            (t (expand-file-name (format "emacs%d" (user-uid))
+                                 (or (getenv "TMPDIR") "/tmp")))))))
   "The directory in which to place the server socket.
 If local sockets are not supported, this is nil.")
 
@@ -576,7 +580,7 @@ Creates the directory if necessary and makes sure:
                        (format "it is a %s"
                                (if (stringp (file-attribute-type attrs))
                                    "symlink" "file"))))
-                    ((and w32 (zerop uid)) ; on FAT32?
+                    ((and w32 (eql uid 0)) ; on FAT32?
                      (display-warning
                       'server
                       (format-message "\
@@ -586,15 +590,14 @@ See variable `server-auth-dir' for details."
                                       (file-name-as-directory dir))
                       :warning)
                      nil)
-                    ((and (/= uid (user-uid)) ; is the dir ours?
-                          (or (not w32)
-                              ;; Files created on Windows by Administrator
-                              ;; (RID=500) have the Administrators (RID=544)
-                              ;; group recorded as the owner.
-                              (/= uid 544) (/= (user-uid) 500)))
-                     (format "it is not owned by you (owner = %s (%d))"
+                    ;; Romacs: an owner is `romacs-user-id''s, a SID on
+                    ;; Windows, where Administrators own nothing of the
+                    ;; user's here, and the rules say who else may enter
+                    ;; (W32-SERVER-ID).
+                    ((not (equal uid (romacs-user-id))) ; is the dir ours?
+                     (format "it is not owned by you (owner = %s (%s))"
                              (user-full-name uid) uid))
-                    (w32 nil)           ; on NTFS?
+                    (w32 (unless (romacs-file-private-p dir) "it is accessible by others"))
                     ((let ((modes (file-modes dir 'nofollow)))
                        (unless (zerop (logand (or modes 0) #o077))
                          (format "it is accessible by others (%03o)" modes))))
