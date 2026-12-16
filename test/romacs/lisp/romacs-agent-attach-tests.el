@@ -54,6 +54,11 @@
   (let* ((root (file-name-as-directory (romacs-test-socket-directory "sweep")))
          (routes (expand-file-name "route/" root))
          (socket (expand-file-name "s.sock" root))
+         ;; A route is a link, and a file on Windows.
+         (file-p (romacs-agent--route-file ""))
+         (route (lambda (name) (expand-file-name (concat name (if file-p ".route" ".sock")) routes)))
+         (lead (lambda (name endpoint)
+                 (if file-p (write-region (concat endpoint "\n") nil (funcall route name) nil 'silent) (make-symbolic-link endpoint (funcall route name)))))
          (server nil))
     (unwind-protect
         (cl-letf (((symbol-function 'romacs-agent--runtime-root) (lambda () root))
@@ -62,11 +67,11 @@
           (make-directory routes)
           (set-file-modes routes #o700)
           (setq server (make-network-process :name "sweep" :family 'local :service socket :server t :noquery t))
-          (make-symbolic-link socket (expand-file-name "live.sock" routes))
-          (make-symbolic-link (expand-file-name "gone.sock" root) (expand-file-name "dead.sock" routes))
+          (funcall lead "live" socket)
+          (funcall lead "dead" (expand-file-name "gone.sock" root))
           (romacs-agent--sweep)
-          (should (file-symlink-p (expand-file-name "live.sock" routes)))
-          (should-not (file-symlink-p (expand-file-name "dead.sock" routes))))
+          (should (file-attributes (funcall route "live")))
+          (should-not (file-attributes (funcall route "dead"))))
       (when server (delete-process server))
       (delete-directory root t))))
 

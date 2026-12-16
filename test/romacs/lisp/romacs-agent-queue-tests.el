@@ -762,6 +762,7 @@ error event raised on a session, newest first, and `sent' each line written."
             (funcall written '(error (error "Disk full")))
             (should (equal (funcall answered) "9\n"))))))
       (when (cdr romacs-agent-store--db) (ignore-errors (sqlite-close (cdr romacs-agent-store--db))))
+      (romacs-agent-store--release-owner)
       (delete-directory store-root t))))
 
 (ert-deftest romacs-agent-kept-messages-start-their-harness ()
@@ -836,7 +837,7 @@ error event raised on a session, newest first, and `sent' each line written."
         (should-not (romacs-agent-store-queued id))))))
 
 (ert-deftest romacs-agent-a-kept-message-unsure-waits ()
-  ;; Its lookup failed (grep unable to read its journal): not sent now,
+  ;; Its lookup failed (its journal there and not to be read): not sent now,
   ;; its row kept for the next load, and said as an error (its parent's
   ;; to be told).
   (romacs-agent-test-with-store
@@ -854,8 +855,10 @@ error event raised on a session, newest first, and `sent' each line written."
                     (romacs-agent--make :id id :harness 'claude :state 'idle :title "unsure" :dir dir) t)))
         (let* ((said nil)
                (romacs-agent-event-functions (list (lambda (_s event) (when (plist-get event :unsure) (push event said))))))
-          (cl-letf (((symbol-function 'call-process) (lambda (&rest _) 2)))
-            (romacs-agent-queue-tests--writing sent (romacs-agent-store--requeue again nil)))
+          ;; No plain file stands there: nothing to search, and no word that nothing was sent.
+          (delete-file (expand-file-name "journal.jsonl" dir))
+          (make-directory (expand-file-name "journal.jsonl" dir))
+          (romacs-agent-queue-tests--writing sent (romacs-agent-store--requeue again nil))
           (should (equal (mapcar (lambda (e) (plist-get e :type)) said) '(error)))
           (should (string-match-p (format "task %s (unsure) may not have reached it.*\"maybe\".*none is sent twice" id)
                                   (plist-get (car said) :text))))
@@ -995,6 +998,7 @@ error event raised on a session, newest first, and `sent' each line written."
             (let ((reloaded (romacs-agent-get id)))
               (should (equal (mapcar #'romacs-agent-item-text (romacs-agent-queue reloaded))
                              '("pending-only-user-prompt"))))))
+      (romacs-agent-store--release-owner)
       (delete-directory root t))))
 
 (ert-deftest romacs-agent-queue-migrates-legacy-sqlite-once-without-resurrection ()
@@ -1081,14 +1085,14 @@ error event raised on a session, newest first, and `sent' each line written."
       (make-directory dir t)
       (romacs-agent-store-queued-put id item)
       (romacs-agent-store--release-owner)
-      (let* ((lock-file (expand-file-name "owner.lock" root))
-             (ready (make-temp-file "romacs-lock-ready-"))
-             (proc (start-process "lock-holder" nil "python3" "-c"
-                                  "import fcntl, sys, time\nf = open(sys.argv[1], 'a+')\nfcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)\nopen(sys.argv[2], 'w').write('ok')\ntime.sleep(30)\n"
-                                  lock-file ready)))
+      (let* ((ready (make-temp-file "romacs-lock-ready-"))
+             ;; Another Romacs on the same state, as the lock is for.
+             (proc (start-process "lock-holder" nil (expand-file-name invocation-name invocation-directory) "--batch" "--eval"
+                                  (format "(when (romacs--agent-owner-lock %S 'acquire) (write-region \"ok\" nil %S nil 'silent) (sleep-for 60))"
+                                          root ready))))
         (unwind-protect
             (progn
-              (let ((deadline (+ (float-time) 5.0)))
+              (let ((deadline (+ (float-time) 40.0)))
                 (while (and (< (float-time) deadline)
                             (not (equal (ignore-errors (with-temp-buffer (insert-file-contents ready) (buffer-string))) "ok")))
                   (sleep-for 0.02)))
