@@ -69,7 +69,7 @@ use id::Id;
 use serde_json::{Value as Json, json};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
+use crate::local::Stream;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -121,7 +121,7 @@ struct Upstream {
     number: u64,
     since: Instant,
     queue: SyncSender<Line>,
-    control: UnixStream,
+    control: Stream,
 }
 
 #[derive(Default)]
@@ -164,11 +164,10 @@ fn retry_after(failures: u32, refusals: u32) -> Duration {
     if refusals > 0 { doubled(250, refusals, REFUSED_MAX) } else { doubled(50, failures.max(1), Duration::from_secs(2)) }
 }
 
-/// What the socket path is now: a link's or socket's inode and change
-/// time. Relinking a route (rename(2)) or a new listener makes another.
+/// What the socket path is now (`local::identity`). Relinking a route
+/// (rename(2)) or a new listener makes another.
 fn path_identity(path: &std::path::Path) -> Option<(u64, i64, i64)> {
-    use std::os::unix::fs::MetadataExt;
-    std::fs::symlink_metadata(path).ok().map(|m| (m.ino(), m.ctime(), m.ctime_nsec()))
+    crate::local::identity(path)
 }
 
 /// The relay's own ids, which no harness request takes.
@@ -667,7 +666,7 @@ impl Relay {
 
     /// The server's socket: lines in order, the blocking writes here, with
     /// no lock held. A call no longer waiting is skipped.
-    fn write_lines(&self, lines: Receiver<Line>, mut stream: UnixStream) {
+    fn write_lines(&self, lines: Receiver<Line>, mut stream: Stream) {
         for line in lines {
             if let Some((wire, token)) = &line.call {
                 let mut state = self.lock();
@@ -690,7 +689,7 @@ impl Relay {
     /// Connect, say hello and replay the handshake; the connection's
     /// reader runs until it ends.
     fn connect(self: &Arc<Self>) -> bool {
-        let Ok(stream) = UnixStream::connect(&self.config.socket) else { return false };
+        let Ok(stream) = crate::local::connect(&self.config.socket) else { return false };
         let Ok(reading) = stream.try_clone() else { return false };
         let Ok(control) = stream.try_clone() else { return false };
         let mut state = self.lock();

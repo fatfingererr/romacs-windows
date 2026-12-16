@@ -39,6 +39,9 @@ class RomacsMcp:
     def __init__(self, argv, env=None, name='romacs-harness'):
         self.process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         text=True, bufsize=1, env=env)
+        # Each message ends in LF alone, as MCP's stdio frames it; text mode
+        # would end it CR LF on Windows, a line the server refuses.
+        self.process.stdin.reconfigure(newline='\n')
         self.replies, self.next_id, self.lock = {}, 0, threading.Lock()
         self.arrived = threading.Condition(self.lock)
         threading.Thread(target=self._read, daemon=True).start()

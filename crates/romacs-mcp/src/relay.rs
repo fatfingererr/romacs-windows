@@ -6,7 +6,7 @@
 
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
-use std::os::unix::net::UnixStream;
+use crate::local::Stream;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::thread;
@@ -100,7 +100,7 @@ fn copy_chunks(
     }
 }
 
-struct Connection(UnixStream);
+struct Connection(Stream);
 impl Drop for Connection {
     fn drop(&mut self) {
         let _ = self.0.shutdown(Shutdown::Both);
@@ -162,13 +162,13 @@ fn supervise(events: Receiver<Event>, timeout: Duration) -> Result<(), String> {
 }
 
 fn relay(config: Config) -> Result<(), String> {
-    // Even connect can block on a full Unix listener backlog. Bound it without
+    // Even connect can block on a full local listener backlog. Bound it without
     // FFI or changing inherited descriptors' flags (which affect their owners).
     let (connected_tx, connected_rx) = mpsc::sync_channel(1);
     thread::Builder::new()
         .name("mcp-connect".into())
         .spawn(move || {
-            let _ = connected_tx.send(UnixStream::connect(config.socket));
+            let _ = connected_tx.send(crate::local::connect(&config.socket));
         })
         .map_err(|e| format!("connect worker: {e}"))?;
     let stream = connected_rx
