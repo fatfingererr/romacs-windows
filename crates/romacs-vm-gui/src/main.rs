@@ -664,7 +664,9 @@ fn service_non_idle(vm: &mut Vm, waits: &mut romacs_vm_gui::turn_waits::TurnWait
 
 /// Run non-command Lisp (idle pass, timers, or unread-yield servicing) with
 /// `Lent` presentation handoff and non-command busy state. Returns `Ok(None)`
-/// when a native window close ended the session during the pass.
+/// when a native window close ended the session during the pass. An error is
+/// told before the close asks its question, which stays the echo area's
+/// message; the quit that close raised in a read is no error of the Lisp's.
 fn run_non_command<T>(
     vm: &mut Vm,
     host: &std::rc::Rc<std::cell::RefCell<prompt::Shared>>,
@@ -679,6 +681,9 @@ fn run_non_command<T>(
         leave_evaluator_busy(vm, sender);
         result
     });
+    if let Err(error) = &result && !(closed && error == "(quit)") {
+        let _ = echo::show(vm, &format!("Timer: {error}"));
+    }
     if closed && close_window(vm, host, Lent { live, width, height })? {
         return Ok(None);
     }
@@ -703,10 +708,7 @@ fn service_unread_yield(
     })? else {
         return Ok(Some(exit::Exit::new("window-close", "", 0)));
     };
-    let ran = serviced.unwrap_or_else(|error| {
-        let _ = echo::show(vm, &format!("Timer: {error}"));
-        true
-    });
+    let ran = serviced.unwrap_or(true);
     if ran {
         echo::sync_current_message(vm)?;
         trigger.after_lisp(vm, false, live, previous, sender, host)?;
@@ -2182,10 +2184,7 @@ fn evaluate(
                 })? else {
                     return shutdown_editor(&mut vm, sender, exit::Exit::new("window-close", "", 0));
                 };
-                let idle = idle.unwrap_or_else(|error| {
-                    let _ = echo::show(&mut vm, &format!("Timer: {error}"));
-                    timers::Idle { ran: true, message: false, delay: None }
-                });
+                let idle = idle.unwrap_or(timers::Idle { ran: true, message: false, delay: None });
                 // After any ran, check again before blocking.
                 if idle.ran || idle.message {
                     if idle.message { echo::sync_current_message(&mut vm)?; }

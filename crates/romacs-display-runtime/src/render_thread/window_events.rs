@@ -347,12 +347,8 @@ impl RenderApp {
             WindowEvent::Destroyed => {
                 let is_primary = self.frame_windows.is_primary_winit(window_id);
                 let emacs_fid = self.emacs_frame_for_window_event(window_id);
-                tracing::info!(
-                    "Window destroyed: winit={:?} emacs_frame_id=0x{:x} primary={}",
-                    window_id,
-                    emacs_fid,
-                    is_primary
-                );
+                tracing::info!("Window destroyed: winit={window_id:?} emacs_frame_id=0x{emacs_fid:x} primary={is_primary}");
+                self.comms.tell(crate::thread_comm::Fact::FrameClosed(emacs_fid));
                 if self.comms.keep_alive_without_frames {
                     if is_primary {
                         self.frame_windows.take_primary_window();

@@ -14,6 +14,7 @@ impl RenderApp {
             .reject_ready(frame, "Native window closed during GPU startup");
         self.frame_windows.take_primary_window();
         self.frame_windows.clear_primary_mapping();
+        self.comms.tell(crate::thread_comm::Fact::FrameClosed(frame));
         if frame != 0 {
             self.send_window_close(frame);
         }

@@ -246,8 +246,10 @@ pub enum Fact {
     DisplayReset,
     /// The renderer evicted this image though nothing retired it.
     ImageEvicted(u32),
-    /// This frame's window closed: its render state goes, after every
-    /// render fact told before it.
+    /// This frame's window is destroyed: its render state goes, after every
+    /// render fact told before it, and the pointer if over it. Never for a close only asked for
+    /// (`InputEvent::WindowClose`), which Lisp may answer by keeping the
+    /// window: the evaluator would wait for a frame it was told was drawn.
     FrameClosed(u64),
     /// What the renderer's device imports of the browser's frames: its
     /// render node and its (fourcc, modifier) pairs. `None` without a
@@ -802,10 +804,6 @@ impl RenderComms {
         delivery: Option<romacs_display_protocol::input_progress::InputDelivery>,
         terminal: bool,
     ) {
-        // A close orders with the render facts before it on their stream.
-        if let InputEvent::WindowClose { emacs_frame_id } = event {
-            self.tell(Fact::FrameClosed(emacs_frame_id));
-        }
         crate::presentation_feedback::trace_input_received(&event);
         let event = match self.stamp_delivery(&event, delivery) {
             Some(delivery) => InputEvent::Tracked { delivery, event: Box::new(event) },

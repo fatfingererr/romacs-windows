@@ -110,6 +110,7 @@ fn apply(state: &mut State, fact: Fact) -> Notice {
         Fact::FrameClosed(frame) => {
             state.rendered.remove(&frame);
             state.sizes.remove(&frame);
+            if state.pointer.is_some_and(|(over, _)| over == frame) { state.pointer = None; }
             Notice::Nothing
         }
         Fact::BrowserDisplay(display) => { state.browser_display = display; Notice::Nothing }
@@ -369,6 +370,11 @@ mod tests {
     #[test]
     fn the_pointer_is_over_the_window_it_entered_last() {
         let kept = Facts::default();
+        kept.take(Fact::PointerOver { frame: 1, at: Some((3, 4)) });
+        kept.take(Fact::FrameClosed(2));
+        assert_eq!(kept.pointer(), Some((1, (3, 4))), "another window's end leaves the pointer");
+        kept.take(Fact::FrameClosed(1));
+        assert_eq!(kept.pointer(), None, "a destroyed window tells of no pointer leaving it");
         kept.take(Fact::PointerOver { frame: 1, at: Some((3, 4)) });
         kept.take(Fact::PointerOver { frame: 2, at: Some((5, 6)) });
         kept.take(Fact::PointerOver { frame: 1, at: None });

@@ -193,6 +193,16 @@ fn render_comms_send_input_delivers_event() {
     }
 }
 
+/// A close asked for is not a window destroyed: Lisp may keep it, so what
+/// the evaluator knows of its frame (the last presentation drawn) stays.
+#[test]
+fn a_close_request_tells_no_frame_closed() {
+    let (emacs, render) = ThreadComms::new().split();
+    render.send_window_close(1, true);
+    assert!(matches!(emacs.input_rx.try_recv(), Ok(InputEvent::WindowClose { emacs_frame_id: 1 })));
+    assert!(emacs.facts_rx.try_recv().is_err());
+}
+
 // ===================================================================
 // InputEvent enum variant construction
 // ===================================================================

@@ -59,6 +59,29 @@ fn deferred_gui_pending_primary_close_rejects_exact_frame_and_recreates() {
     assert_eq!(app.frame_windows.primary_event_frame_id(), 0x43);
 }
 
+/// A frame's facts go with its window (`Fact::FrameClosed`): when Lisp
+/// destroys it, or it closes as its GPU starts; not when a close is asked.
+#[test]
+fn a_frame_is_told_closed_once_its_window_is_destroyed() {
+    let mut app = make_test_app();
+    let (tell, told) = crossbeam_channel::unbounded();
+    app.comms.facts_tx = tell;
+    let closed = || told.try_iter().filter(|fact| matches!(fact, crate::thread_comm::Fact::FrameClosed(0x42))).count();
+    app.comms.keep_alive_without_frames = true;
+    app.frame_windows.adopt_primary_frame_id(0x42);
+    app.send_window_close(0x42);
+    assert_eq!(closed(), 0, "asked");
+    app.handle_window(WindowCommand::DestroyWindow { frame: FrameRef::Frame(0x42) });
+    assert_eq!(closed(), 1, "destroyed");
+
+    let mut app = make_test_app();
+    let (tell, told) = crossbeam_channel::unbounded();
+    app.comms.facts_tx = tell;
+    app.frame_windows.adopt_primary_frame_id(0x42);
+    app.retire_pending_primary();
+    assert!(told.try_iter().any(|fact| matches!(fact, crate::thread_comm::Fact::FrameClosed(0x42))), "closed while starting");
+}
+
 #[test]
 fn pending_native_recreation_retains_last_usable_editor_size() {
     let mut content = super::startup::InitialWindowSize {

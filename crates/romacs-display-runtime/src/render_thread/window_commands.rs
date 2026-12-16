@@ -191,7 +191,7 @@ impl RenderApp {
                 tracing::info!("DestroyWindow request: frame_id=0x{:x}", emacs_frame_id);
                 // A retired window's PointerLeft is discarded.
                 let pointer_frame = if emacs_frame_id == 0 { self.frame_windows.primary_event_frame_id() } else { emacs_frame_id };
-                self.comms.tell(crate::thread_comm::Fact::PointerOver { frame: pointer_frame, at: None });
+                self.comms.tell(crate::thread_comm::Fact::FrameClosed(pointer_frame));
                 // Cancel CPU preparation immediately, not after GPU readiness.
                 self.frame_windows.pending_creates.retain(|request| {
                     request.emacs_frame_id != emacs_frame_id
