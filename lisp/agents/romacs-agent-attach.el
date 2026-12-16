@@ -628,18 +628,18 @@ notes held, for another try (`romacs-agent--notes-again')."
       (romacs-agent--notes-again session))))
 
 (defun romacs-agent--notes-detached (session)
-  "Start a notes-only host for SESSION detached (`setsid'), and attach to
-it over its socket."
+  "Start a notes-only host for SESSION detached (`setsid', or on Windows as
+`romacs-agent--launch-apart'), and attach to it over its socket."
   (let* ((id (romacs-agent-id session))
          (command (append (list (romacs-agent--program "romacs-agent-host") "--dir" (romacs-agent-dir session)
                                 "--socket" (romacs-agent-host-socket session))
                           (romacs-agent--seq-floor session)
                           (list "--notes-only"))))
-    (make-directory (file-name-directory (romacs-agent-host-socket session)) t)
+    (if (eq system-type 'windows-nt) (romacs-agent--run-apart session command)
+      (make-directory (file-name-directory (romacs-agent-host-socket session)) t)
+      (make-process :name (format "romacs-agent-notes-%s" (romacs-agent--key id)) :noquery t :connection-type 'pipe
+                    :buffer nil :command (cons "setsid" (cons "--fork" command)) :sentinel #'ignore))
     (puthash id t romacs-agent--note-hosts)
-    (make-process :name (format "romacs-agent-notes-%s" (romacs-agent--key id)) :noquery t
-                  :connection-type 'pipe :buffer nil :command (cons "setsid" (cons "--fork" command))
-                  :sentinel #'ignore)
     (romacs-agent--notes-connect session romacs-agent--launch-tries)))
 
 (defun romacs-agent--notes-greet (session host)

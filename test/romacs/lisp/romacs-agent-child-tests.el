@@ -1,7 +1,8 @@
 ;;; romacs-agent-child-tests.el --- A session's supervisor as the editor's child, without local sockets -*- lexical-binding: t; -*-
 ;; SPDX-License-Identifier: GPL-3.0-or-later
-;; Where no local socket is made (Windows, until its local sockets come), a
-;; session's supervisor is the editor's child over stdio.  Each test says
+;; Where no local socket is made, and where `romacs-agent-host-supervision'
+;; is `child' (Windows's default), a session's supervisor is the editor's
+;; child over stdio (romacs-agent-detached-tests.el: the other way).  Each test says
 ;; which world it is in (`romacs-agent-child-tests--sockets'), so both run
 ;; on every system.
 (require 'ert)
@@ -87,13 +88,19 @@
       (should-not (string-search romacs-agent--no-tools-note (romacs-agent--instructions session))))))
 
 (ert-deftest romacs-agent-child-runtime-root-asks-no-user-number ()
-  (let ((process-environment (cons "XDG_RUNTIME_DIR" process-environment)))
+  (let ((process-environment (append '("XDG_RUNTIME_DIR" "LOCALAPPDATA") process-environment)))
     (cl-letf (((symbol-function 'user-uid) (lambda () (error "No user numbers here"))))
       (romacs-agent-child-tests--sockets nil
         (let ((root (romacs-agent--runtime-root)))
           (should root)
           ;; Beside the state, never in it, where each directory is a session's.
-          (should-not (string-prefix-p (romacs-agent--state-root) root)))))))
+          (should-not (string-prefix-p (romacs-agent--state-root) root))))
+      ;; Windows's own place for what is this user's and this machine's, HOME's length no matter.
+      (let ((system-type 'windows-nt)
+            (process-environment (cons "LOCALAPPDATA=/local" process-environment)))
+        (should (equal (romacs-agent--runtime-root) (expand-file-name "/local/romacs/agents/")))
+        (let ((process-environment (cons "XDG_RUNTIME_DIR=/run/mine" process-environment)))
+          (should (equal (romacs-agent--runtime-root) (expand-file-name "/run/mine/romacs/agents/"))))))))
 
 (ert-deftest romacs-agent-child-said-is-the-last-line-but-the-end ()
   (with-temp-buffer

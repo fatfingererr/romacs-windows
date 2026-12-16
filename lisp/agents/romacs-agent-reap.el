@@ -18,6 +18,8 @@
 (require 'romacs-agent-index)
 (require 'romacs-agent-wake)
 
+(declare-function romacs--agent-host-gone-p "crates/romacs-vm/src/prims/agent_log.rs" (dir &optional left))
+
 ;;; Reaping finished tasks
 ;;
 ;; A session whose turn has ended may keep no processes it does not use:
@@ -93,10 +95,13 @@ run detached shares the cgroup it was started in with others."
 
 (defun romacs-agent-tools--working-p (session)
   "Whether SESSION's harness still works for something after its turn: a
-shell it started runs among its processes."
+shell it started runs among its processes.  On Windows, whose processes
+are not listed yet, it counts as at work while it runs: it is never put
+to sleep with a build of its under way."
   (when-let* ((pid (romacs-agent--host-pid session)))
-    (cl-some (lambda (p) (member (alist-get 'comm (process-attributes p)) romacs-agent-tools--shells))
-             (romacs-agent-tools--processes (romacs-agent-unit session) pid))))
+    (or (eq system-type 'windows-nt)
+        (cl-some (lambda (p) (member (alist-get 'comm (process-attributes p)) romacs-agent-tools--shells))
+                 (romacs-agent-tools--processes (romacs-agent-unit session) pid)))))
 
 (defconst romacs-agent-tools--reap-every 60
   "Seconds between the reaper's looks, while a task's harness runs.")
@@ -224,7 +229,11 @@ no other process is ever stopped; nil when its records name no pid."
          (unit (and (hash-table-p manifest) (romacs-agent--value (gethash "unit" manifest)))))
     (cond ((not (file-exists-p socket)) 'dead)
           ((not (integerp pid)) nil)
-          ((not (romacs-agent-tools--host-pid-p pid host socket)) 'dead)
+          ;; On Windows the lock it holds says so, whoever has its pid now.
+          ((if (eq system-type 'windows-nt)
+               (ignore-errors (romacs--agent-host-gone-p (expand-file-name id (romacs-agent--state-root))))
+             (not (romacs-agent-tools--host-pid-p pid host socket)))
+           'dead)
           (t (let ((harness (gethash "harness" host)))
                (list (and (stringp unit) unit) pid (and (integerp harness) harness)))))))
 

@@ -22,6 +22,7 @@
 (declare-function romacs--harness-log-open "crates/romacs-vm/src/prims/agent_log.rs" (logs &optional harness))
 (declare-function romacs--harness-log-fill "crates/romacs-vm/src/prims/agent_log.rs" (handle direction lines bytes scan))
 (declare-function romacs--harness-log-close "crates/romacs-vm/src/prims/agent_log.rs" (handle))
+(declare-function romacs--agent-host-gone-p "crates/romacs-vm/src/prims/agent_log.rs" (dir &optional left))
 
 (defconst romacs-agent--increments '(delta thinking tool-output)
   "The events of a stream's increments, as they come: a reply's text, its
@@ -661,29 +662,40 @@ Returns nil if any note names a harness switch or a null conversation id."
 (defconst romacs-agent--option-keys
   '((:model . "model") (:effort . "effort") (:role . "role") (:parent . "parent") (:request . "clientRequestId")
     (:wake . "wake") (:worktree . "worktree") (:branch . "branch") (:plan . "plan") (:plan-from . "planFrom")
-    (:mode . "mode") (:fork . "forkedFrom") (:tracked . "tracked"))
+    (:mode . "mode") (:fork . "forkedFrom") (:tracked . "tracked") (:supervision . "supervision"))
   "A session's start options and their manifest names.")
 
 (defun romacs-agent--options-object (options)
   (let ((object (romacs-mcp--object)))
     (pcase-dolist (`(,key . ,name) romacs-agent--option-keys)
-      (when (plist-get options key) (puthash name (plist-get options key) object)))
+      (when-let* ((value (plist-get options key)))
+        (puthash name (if (eq key :supervision) (symbol-name value) value) object)))
     object))
 
 (defun romacs-agent--options-of (object)
+  "The options a manifest's OBJECT holds.  How its last supervisor ran is
+among them (`:supervision'): one a build that recorded none ran was
+detached, and on Windows its editor's child, as no other was then."
   (and (hash-table-p object)
        (cl-loop for (key . name) in romacs-agent--option-keys
-                when (gethash name object) append (list key (gethash name object)))))
+                for value = (gethash name object)
+                when (eq key :supervision)
+                do (setq value (cond ((equal value "detached") 'detached) ((equal value "child") 'child)
+                                     ((eq system-type 'windows-nt) 'child) (t 'detached)))
+                when value append (list key value))))
 
 (defun romacs-agent--host-pid (session)
   (let ((host (romacs-agent--read-json (expand-file-name "host.json" (romacs-agent-dir session)))))
     (and host (gethash "pid" host))))
 
 (defun romacs-agent--host-pid-gone-p (session)
-  "Whether SESSION's `host.json' names a supervisor pid that is no longer alive."
+  "Whether SESSION's `host.json' names a supervisor pid that is no longer
+alive: on Windows, where its number may be another process's by then, as
+the lock it held says (`romacs--agent-host-gone-p')."
   (when-let* ((pid (romacs-agent--host-pid session))
               ((integerp pid)))
-    (not (eql (signal-process pid 0) 0))))
+    (if (eq system-type 'windows-nt) (ignore-errors (romacs--agent-host-gone-p (romacs-agent-dir session)))
+      (not (eql (signal-process pid 0) 0)))))
 
 (defun romacs-agent-harness-pid (session)
   "The pid of SESSION's harness, from its supervisor's record."

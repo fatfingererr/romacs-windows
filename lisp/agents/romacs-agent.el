@@ -462,7 +462,7 @@ its thread."
       ;; The harness alone: the supervisor goes on to journal its exit.
       ('signal (when-let* (((process-live-p (romacs-agent-connection session)))
                            (pid (romacs-agent-harness-pid session)))
-                 (signal-process pid 'TERM)))
+                 (if (eq system-type 'windows-nt) (romacs-agent--ask-stop session) (signal-process pid 'TERM))))
       ('nil (user-error "Session %s has no turn to interrupt yet" (romacs-agent-title session)))
       (_ (romacs-agent--line session how)))))
 

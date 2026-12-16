@@ -15,6 +15,8 @@
 (require 'json)
 (require 'romacs-mcp)
 
+(declare-function romacs--children-outlive-p "crates/romacs-vm/src/prims/system_process.rs" ())
+
 (defgroup romacs-agent nil
   "Agent sessions in Romacs."
   :group 'external)
@@ -516,14 +518,18 @@ harness.  How a supervisor runs is `romacs-agent-host-supervision''s."
     (featurep 'make-network-process '(:family local)))
 
   (defun romacs-agent--runtime-root ()
-    "Return the runtime directory for live agent sockets.  Where no runtime
-directory is set and no user number names one (Windows), it is beside
-the state \(never inside it, where each directory is a session's): a
-private directory of this user's, as the state is."
-    (if (or (getenv "XDG_RUNTIME_DIR")
-            (and (romacs-agent--local-sockets-p) (not (eq system-type 'windows-nt))))
-        (expand-file-name "romacs/agents/" (or (getenv "XDG_RUNTIME_DIR") (format "/tmp/romacs%d" (user-uid))))
-      (expand-file-name "romacs/agents-run/" (or (getenv "XDG_STATE_HOME") "~/.local/state"))))
+    "Return the runtime directory for live agent sockets: under
+XDG_RUNTIME_DIR, else /tmp/romacsUID, and on Windows, which has neither
+of the two, this user's own local application data.  A socket's whole
+name has at most 107 bytes (`romacs-agent--check-socket-names'), and HOME
+may be long, so it is not under HOME.  Where Windows names no such
+directory, or this system makes no local socket, it is beside the state
+\(never inside it, where each directory is a session's)."
+    (let* ((windows (eq system-type 'windows-nt))
+           (base (or (getenv "XDG_RUNTIME_DIR")
+                     (if windows (getenv "LOCALAPPDATA") (and (romacs-agent--local-sockets-p) (format "/tmp/romacs%d" (user-uid)))))))
+      (if base (expand-file-name "romacs/agents/" base)
+        (expand-file-name "romacs/agents-run/" (or (getenv "XDG_STATE_HOME") "~/.local/state")))))
 
   (defun romacs-agent--marks-dir ()
     "Return the directory holding agent obligation marks."
@@ -564,9 +570,11 @@ NAME and each of `exec-suffixes' (`.exe' on Windows), or nil."
 `detached': it outlives this editor, a transient user unit or its own
 session, and is attached on its local socket.  `child': it is this
 editor's child, attached on its stdin and stdout, and ends with the
-editor.  Windows has `child' alone until its detached supervisors come.
-A session launched keeps the value it had then, for as long as this
-editor runs it; a change applies to sessions launched after."
+editor: the default on Windows.  A supervisor launched keeps the value
+it had then, kept in its session's record too; a change applies to those
+launched after, a session's next one among them.  On Windows, whose
+processes are not listed yet, no idle harness is put to sleep by itself:
+a detached one runs until it is stopped."
   :type '(choice (const :tag "Detached (outlives the editor)" detached)
                  (const :tag "This editor's child" child))
   :group 'romacs-agent)
@@ -574,9 +582,10 @@ editor runs it; a change applies to sessions launched after."
 (defun romacs-agent--detached-p (&optional session)
   "Whether SESSION's supervisor runs detached, to outlive this editor and
 be attached on its socket: as its launch recorded (`:supervision' in its
-options, `romacs-agent--launch'), else as `romacs-agent-host-supervision'
-says now.  Else it is this editor's child, spoken to on its stdin and
-stdout (`romacs-agent--start-child'), and ends with it."
+options, `romacs-agent--launch', kept in its manifest), else, none
+launched yet, as `romacs-agent-host-supervision' says now.  Else it is
+this editor's child, spoken to on its stdin and stdout
+\(`romacs-agent--start-child'), and ends with it."
   (eq (or (and session (plist-get (romacs-agent-options session) :supervision)) romacs-agent-host-supervision)
       'detached))
 
@@ -586,11 +595,21 @@ this system can run a supervisor: never another, never silently."
   (pcase romacs-agent-host-supervision
     ('child nil)
     ('detached
-     (cond ((eq system-type 'windows-nt)
-            (user-error "A detached supervisor is not available on Windows yet: set `romacs-agent-host-supervision' to `child'"))
-           ((not (romacs-agent--local-sockets-p))
-            (user-error "A detached supervisor needs local sockets, which this system lacks: set `romacs-agent-host-supervision' to `child'"))))
+     (cond ((not (romacs-agent--local-sockets-p))
+            (user-error "A detached supervisor needs local sockets, which this system lacks: set `romacs-agent-host-supervision' to `child'"))
+           ((not (romacs--children-outlive-p))
+            (user-error "A detached supervisor would end with this Romacs, as whatever started it ends all it started: start Romacs by itself, or set `romacs-agent-host-supervision' to `child'"))))
     (value (user-error "`romacs-agent-host-supervision' is %S: `detached' or `child'" value))))
+
+(defun romacs-agent--check-socket-names ()
+  "Signal a `user-error' when a supervisor's socket would have a longer
+name than a local socket can (107 bytes, on every system): said here,
+before a session is made, not by a supervisor that never comes up."
+  (let* ((name (romacs-agent--host-socket "00000000-0000-4000-8000-000000000000"))
+         (bytes (string-bytes (encode-coding-string (expand-file-name name) 'utf-8))))
+    (when (> bytes 107)
+      (user-error "Agent sockets would have names of %d bytes, and a local socket's has at most 107: set XDG_RUNTIME_DIR to a shorter directory of yours than %s"
+                  bytes (romacs-agent--runtime-root)))))
 
 (defun romacs-agent--check-companions ()
   "Signal a `user-error' unless the supervisor and the relay a session's
@@ -599,6 +618,7 @@ harness runs are found, and the supervision asked for can run
 so a build without them starts nothing rather than a session that never
 comes up.  Without local sockets no relay runs."
   (romacs-agent--check-supervision)
+  (when (eq romacs-agent-host-supervision 'detached) (romacs-agent--check-socket-names))
   (dolist (name (if (romacs-agent--local-sockets-p) '("romacs-agent-host" "romacs-mcp") '("romacs-agent-host")))
     (unless (romacs-agent--found-program name)
       (user-error "%s is neither beside %s nor on PATH: this build lacks it" name

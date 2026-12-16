@@ -185,6 +185,7 @@ on whatever becomes of this server."
     (let ((coding-system-for-write 'utf-8-unix))
       (write-region text nil input nil 'silent))
     (set-file-modes input #o600)
+    (romacs-agent--drop-stop session)
     (setf (romacs-agent-state session) 'starting)
     (romacs-agent--changed session)
     (setf (romacs-agent-journal-start session) (romacs-agent--journal-end session))
@@ -206,6 +207,7 @@ replaces an earlier one.")
 (defun romacs-agent--attempt (session)
   "Begin a launch attempt of SESSION: its token."
   (romacs-agent--attempt-over session)
+  (romacs-agent--drop-stop session)
   (let ((token (list 'attempt)))
     (puthash session (list token nil nil) romacs-agent--attempts)
     token))
@@ -367,19 +369,18 @@ manager answers, else detached; without local sockets, as this editor's
 child once it is attached (`romacs-agent--hold-child').  INPUT is a file
 the supervisor gives the harness as its whole stdin, and IMAGES what the
 journal keeps as attached to it."
+  ;; How this supervisor runs is the session's from now (`romacs-agent--detached-p'), refused if it cannot.
+  (romacs-agent--check-supervision)
   (romacs-agent--before-launch session)
-  ;; How its supervisor runs is the session's from now (`romacs-agent--detached-p'), refused if it cannot.
-  (unless (plist-get (romacs-agent-options session) :supervision)
-    (romacs-agent--check-supervision)
-    ;; A new list: the options a caller gave stay as they were.
-    (setf (romacs-agent-options session)
-          (append (romacs-agent-options session) (list :supervision romacs-agent-host-supervision))))
+  ;; A new list: the options a caller gave stay as they were.
+  (setf (romacs-agent-options session)
+        (plist-put (copy-sequence (romacs-agent-options session)) :supervision romacs-agent-host-supervision))
   (let* ((command (romacs-agent--host-command session argv input images))
          (unit (format "romacs-agent-%s" (romacs-agent--key (romacs-agent-id session))))
          (default-directory (file-name-as-directory (romacs-agent-cwd session))))
-    (if (not (romacs-agent--detached-p session))
-        (romacs-agent--hold-child session command)
-      (romacs-agent--launch-unit session command unit))
+    (cond ((not (romacs-agent--detached-p session)) (romacs-agent--hold-child session command))
+          ((eq system-type 'windows-nt) (romacs-agent--launch-apart session command))
+          (t (romacs-agent--launch-unit session command unit)))
     ;; It numbers its records from now on: notes wait for it to attach.
     (puthash (romacs-agent-id session) (romacs-agent-seq session) romacs-agent--launched)
     (romacs-agent--manifest session argv)))
@@ -392,13 +393,20 @@ supervisor's environment (`romacs-agent--env-split'), which it passes on.
 Exiting then asks while such a session works (`kill-emacs-query-functions',
 `romacs-agent--children-at-exit')."
   (add-hook 'kill-emacs-query-functions #'romacs-agent--children-at-exit)
+  ;; No unit's now, whatever its last supervisor was: a stop ends this one.
+  (setf (romacs-agent-unit session) nil)
+  (pcase-let ((`(,command . ,environment) (romacs-agent--supervisor-start command)))
+    (puthash (romacs-agent-id session) (list command environment default-directory) romacs-agent--child-starts)))
+
+(defun romacs-agent--supervisor-start (command)
+  "COMMAND, a supervisor's command line, as this editor starts it itself:
+a cons of the command, its harness's `env' words taken out
+\(`romacs-agent--env-split'), and the environment they make, which the
+supervisor passes on."
   (let* ((rest (member "--" command))
          (harness (romacs-agent--env-split (cdr rest))))
-    (puthash (romacs-agent-id session)
-             (list (append (butlast command (length rest)) (list "--") (cdr harness))
-                   (append (car harness) (romacs-agent--harness-environment))
-                   default-directory)
-             romacs-agent--child-starts)))
+    (cons (append (butlast command (length rest)) (list "--") (cdr harness))
+          (append (car harness) (romacs-agent--harness-environment)))))
 
 (defun romacs-agent-children-working ()
   "The titles of the sessions starting, running or waiting for an approval
@@ -452,6 +460,16 @@ answers, else detached (`setsid')."
       (apply #'call-process "setsid" nil 0 nil "--fork" command))
     (setf (romacs-agent-unit session) nil)))
 
+(defun romacs-agent--launch-apart (session command)
+  "Run COMMAND, SESSION's supervisor, detached on Windows
+\(`romacs-agent--run-apart'), in the environment its harness is to have.
+What the harness starts ends with it (the supervisor's job), but for what
+asks Windows to leave that job."
+  (pcase-let* ((`(,command . ,environment) (romacs-agent--supervisor-start command))
+               (process-environment environment))
+    (romacs-agent--run-apart session command))
+  (setf (romacs-agent-unit session) nil))
+
 ;;; Relaunch, resume and continuation
 
 (defun romacs-agent--relaunch (session &optional before)
@@ -475,6 +493,17 @@ given, is called just before the resume."
   "SESSION's old run did not stop for its relaunch: held still, so nothing
 goes to the conversation it left; a stop and a resume go on."
   (romacs-agent--raise session (list :type 'error :text "Its harness did not stop for the relaunch: stop it, then resume it")))
+
+(defun romacs-agent--runs-on (session)
+  "SESSION's supervisor runs and took no stop: it is not said to have
+ended, and, not attached, is attached should it answer yet."
+  (romacs-agent--set-stopped session nil)
+  (let ((attached (process-live-p (romacs-agent-connection session))))
+    (unless attached (setf (romacs-agent-state session) 'detached))
+    (romacs-agent--raise session (list :type 'error :text "Its supervisor runs and does not answer: not stopped"))
+    (unless attached (romacs-agent--reattach-later session))))
+
+(setq romacs-agent--runs-on-function #'romacs-agent--runs-on)
 
 (defun romacs-agent--resume-when-gone (session tries &optional before)
   "Resume SESSION once its connection to the stopped supervisor is gone,

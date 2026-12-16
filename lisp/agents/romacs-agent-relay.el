@@ -8,7 +8,8 @@
 ;; - Relay socket routing, editor endpoints, liveness probing, and stale
 ;;   socket sweeping.
 ;; - Host process stopping (`romacs-agent--stop-harness',
-;;   `romacs-agent--stop-then').
+;;   `romacs-agent--stop-then'), and its start on Windows
+;;   (`romacs-agent--run-apart').
 ;; - Legacy/explicit harness segments and journal reading across SQLite
 ;;   seams and `journal.jsonl'.
 ;; - Pure missing-directory (`cwd') helpers and `cwd' event folding.
@@ -21,6 +22,7 @@
 (require 'romacs-agent-journal)
 
 (declare-function warm-restart-pending-file "warm-restart" (server))
+(declare-function romacs--agent-host-gone-p "crates/romacs-vm/src/prims/agent_log.rs" (dir &optional left))
 (declare-function romacs-agent--journal-notes "romacs-agent-kept" (session type &optional end))
 (declare-function romacs-agent-events-end "romacs-agent-events" (session))
 (declare-function romacs-agent-events-last "romacs-agent-events" (session needles predicate &optional end))
@@ -153,6 +155,12 @@ earlier build."
          (equal (file-attribute-user-id attributes) (romacs-user-id))
          (equal (file-attribute-modes attributes) "drwx------"))))
 
+(defun romacs-agent--pid-lives-p (pid)
+  "Whether a process numbered PID runs; on Windows, which lists none yet,
+the number alone is asked of (signal 0), and one used again counts."
+  (if (eq system-type 'windows-nt) (and (> pid 0) (eql (signal-process pid 0) 0))
+    (process-attributes pid)))
+
 (defun romacs-agent--stale-p (path)
   "Whether PATH is a socket of ours its process left (that process gone,
 nothing listening) or a link of ours to nothing that answers."
@@ -160,7 +168,7 @@ nothing listening) or a link of ours to nothing that answers."
     (and attributes (equal (file-attribute-user-id attributes) (romacs-user-id))
          (or (stringp (file-attribute-type attributes))
              (string-prefix-p "s" (file-attribute-modes attributes)))
-         (not (process-attributes (or (romacs-agent--socket-pid path) 0)))
+         (not (romacs-agent--pid-lives-p (or (romacs-agent--socket-pid path) 0)))
          (not (romacs-agent--listening-p path)))))
 
 (defun romacs-agent--stale-route-p (file)
@@ -272,7 +280,7 @@ and that nothing answers at."
       (dolist (directory (and (file-directory-p base) (directory-files base t "\\`session-[0-9]+\\'")))
         (let ((socket (expand-file-name "server.sock" directory)))
           (when (and (romacs-agent--own-directory-p directory) (not (gethash socket legacy))
-                     (not (process-attributes (romacs-agent--socket-pid socket))))
+                     (not (romacs-agent--pid-lives-p (romacs-agent--socket-pid socket))))
             (when (romacs-agent--stale-p socket) (delete-file socket))
             ;; Only an emptied directory: anything else in it is not ours.
             (unless (or (file-exists-p socket) (file-symlink-p socket))
@@ -287,13 +295,23 @@ ended supervisor left (a unit stop ends it before it removes its socket):
 it is dead, and removed, so SESSION and every later start load from what
 it kept, as with no socket, instead of replaying its whole journal each
 time.  One a supervisor starting now has bound there since it was looked
-at is another file, and stays.  A session whose attachment just ended
-looks again by the socket's presence (`romacs-agent--reattach-later'): its
-supervisor may be starting again."
+at is another file, and stays.  On Windows a refusal alone is no word of
+its end: it is dead when the lock it holds for its life is free, and its
+socket is removed under that lock (`romacs--agent-host-gone-p'), so never
+one a supervisor starting now is making; and what listens in a directory
+that is not this user's alone is not asked, the directory being all that
+guards a socket there.  A session whose attachment just ended looks again
+by the socket's presence (`romacs-agent--reattach-later'): its supervisor
+may be starting again."
   (let* ((socket (romacs-agent-host-socket session))
          (seen (file-attributes socket 'integer)))
     (cond ((null seen) nil)
+          ((and (eq system-type 'windows-nt) (not (romacs-agent--own-directory-p (file-name-directory socket)))) nil)
           ((romacs-agent--listening-p socket) t)
+          ((eq system-type 'windows-nt)
+           (when (and (equal (file-attribute-user-id seen) (romacs-user-id)) (string-prefix-p "s" (file-attribute-modes seen)))
+             (ignore-errors (romacs--agent-host-gone-p (romacs-agent-dir session) socket)))
+           nil)
           (t (let ((now (file-attributes socket 'integer)) (delete-by-moving-to-trash nil))
                (when (and now (eql (file-attribute-inode-number now) (file-attribute-inode-number seen))
                           (equal (file-attribute-user-id now) (romacs-user-id))
@@ -323,19 +341,91 @@ cheap enough for a redraw (`M-x romacs-services')."
 \(`romacs-agent--resume-now'), and its old run's end resumes none
 \(`romacs-agent--sentinel').")
 
+(defvar romacs-agent--stops (make-hash-table :test #'eq :weakness 'key)
+  "Each session whose stop its supervisor has not taken yet to a cons of
+the timer that asks again and whether that supervisor was starting: one
+at a time, and none past a new run's beginning (`romacs-agent--drop-stop').")
+
+(defun romacs-agent--drop-stop (session)
+  "Forget a stop of SESSION's still to be taken: a new run begins, or it is
+asked anew.  It was for the run before, never for the next.  Return
+whether it waited for a supervisor still starting."
+  (let ((stop (gethash session romacs-agent--stops)))
+    (when (timerp (car stop)) (cancel-timer (car stop)))
+    (remhash session romacs-agent--stops)
+    (cdr stop)))
+
 (defun romacs-agent--when-attached (session function &optional tries)
-  "Call FUNCTION once SESSION is attached, if it is within a launch's
-window (`romacs-agent--launch-tries'), as long as attaching is tried."
+  "Call FUNCTION, SESSION's stop, once SESSION is attached, if it is within
+a launch's window (`romacs-agent--launch-tries'), as long as attaching is
+tried."
+  (romacs-agent--drop-stop session)
   (if (process-live-p (romacs-agent-connection session))
       (funcall function)
     (let ((tries (or tries romacs-agent--launch-tries)))
       (when (> tries 0)
-        (run-at-time 0.1 nil #'romacs-agent--when-attached session function (1- tries))))))
+        (puthash session (list (run-at-time 0.1 nil #'romacs-agent--when-attached session function (1- tries)))
+                 romacs-agent--stops)))))
+
+(defun romacs-agent--run-apart (session command)
+  "Run COMMAND, a host of SESSION's, detached on Windows, which has no
+user manager and no `setsid': a program not waited for (destination 0),
+which outlives this editor, in a console of its own.  Its socket's
+directory is made this user's alone first, as that is what guards it."
+  (romacs-agent--private-directory (file-name-directory (romacs-agent-host-socket session)))
+  ;; Its arguments (paths, a directory) go out as UTF-8, whatever the locale.
+  (let ((coding-system-for-write 'utf-8-unix))
+    (apply #'call-process (car command) nil 0 nil (cdr command))))
+
+(defun romacs-agent--ask-stop (session)
+  "Ask SESSION's supervisor to end its harness: what ends it on Windows,
+where a pid is no authority over a process and a supervisor outlives the
+editor that started it.  It journals the exit, then ends with all its
+harness started.  A detached one is asked over a connection of its own,
+which it closes: this editor need not be attached, and a line the harness
+does not read, holding up the attachment, holds up no stop.  Signals
+`file-error' when none listens."
+  (process-send-string (if (romacs-agent--detached-p session)
+                           (make-network-process :name "romacs-agent-stop" :family 'local :coding 'utf-8-unix
+                                                 :service (romacs-agent-host-socket session) :noquery t)
+                         (romacs-agent-connection session))
+                       (concat (json-serialize (romacs-mcp--object "stop" t)) "\n")))
+
+(defun romacs-agent--takes-stop-p (session)
+  "Whether SESSION's supervisor answers and took a stop asked of it now.
+Not a notes-only host, which has no harness and goes by itself, nor one
+gone between the two looks."
+  (let ((host (romacs-agent--read-json (expand-file-name "host.json" (romacs-agent-dir session)))))
+    (and (not (and (hash-table-p host) (eq (gethash "notesOnly" host) t)))
+         (romacs-agent--supervisor-listens-p session)
+         (condition-case nil (progn (romacs-agent--ask-stop session) t) (file-error nil)))))
+
+(defvar romacs-agent--runs-on-function #'ignore
+  "Called with a session whose supervisor runs and took no stop.")
+
+(defun romacs-agent--stop-apart (session &optional launching tries)
+  "Stop SESSION's detached supervisor on Windows, attached here or not.
+It is asked until it takes the stop, for a launch's window
+\(`romacs-agent--launch-tries'), TRIES more times.  One whose lock is free
+has ended already, or, LAUNCHING, is not up yet, as it was for a stop this
+one takes the place of.  One that runs and took none by then runs on
+\(`romacs-agent--runs-on-function'), never taken for stopped."
+  (let ((launching (or (romacs-agent--drop-stop session) launching)) (tries (or tries romacs-agent--launch-tries)))
+    (unless (romacs-agent--takes-stop-p session)
+      (let ((gone (ignore-errors (romacs--agent-host-gone-p (romacs-agent-dir session)))))
+        (cond ((and gone (or (not launching) (<= tries 0))))
+              ((> tries 0)
+               (puthash session (cons (run-at-time 0.1 nil #'romacs-agent--stop-apart session launching (1- tries)) launching)
+                        romacs-agent--stops))
+              (t (funcall romacs-agent--runs-on-function session)))))))
 
 (defun romacs-agent--stop-harness (session)
   "Stop SESSION's current harness without changing its stop or watch records."
   (cond ((romacs-agent-unit session)
          (call-process "systemctl" nil 0 nil "--user" "stop" (romacs-agent-unit session)))
+        ((and (eq system-type 'windows-nt) (romacs-agent--detached-p session))
+         ;; Attached, while it starts, may be to a notes-only host it waits for.
+         (romacs-agent--stop-apart session (eq (romacs-agent-state session) 'starting)))
         ;; Detached, only while attached: the pids are then the live
         ;; supervisor's, not ones an ended one left for others to reuse.
         ((process-live-p (romacs-agent-connection session))
