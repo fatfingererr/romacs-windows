@@ -234,5 +234,21 @@ and what its supervisor was told in HEARD; what runs on, in RAN-ON."
           (romacs-agent--run-apart session '("host" "--dir" "d")))
         (should (equal seen '(("host" nil 0 nil "--dir" "d") "drwx------")))))))
 
+(ert-deftest romacs-agent-detached-an-ended-harness-is-not-started-a-conversation ()
+  ;; Its supervisor journals the exit and goes: a line written then is refused.
+  (romacs-agent-detached-tests--in directory
+    (let* ((lines nil) (romacs-agent--sessions (make-hash-table :test #'equal))
+           (session (romacs-agent-detached-tests--session directory :connection 'attached :caught-up t)))
+      (puthash (romacs-agent-id session) session romacs-agent--sessions)
+      (cl-letf (((symbol-function 'process-live-p) (lambda (_) t))
+                ((symbol-function 'romacs-agent--line) (lambda (_ line) (push line lines))))
+        (setf (romacs-agent-state session) 'ended)
+        (romacs-agent--step session)
+        (should-not lines)
+        ;; A run begun since has one to start.
+        (setf (romacs-agent-driver-state session) (romacs-agent--driver-anew session :run 7))
+        (romacs-agent--step session)
+        (should (= (length lines) 1))))))
+
 (provide 'romacs-agent-detached-tests)
 ;;; romacs-agent-detached-tests.el ends here

@@ -69,11 +69,12 @@ whose supervisor ended says so: it resumes with `romacs-agent-resume'."
           (romacs-agent--changed session))))))
 
 (defun romacs-agent--step (session)
-  "Advance SESSION's driver after catch-up and the last line's journal echo."
+  "Advance SESSION's driver after catch-up and the last line's journal echo.
+Not once its harness ended with no run begun since: none is there to start."
   (when-let* (((romacs-agent--live-p session))
+              ((or (plist-get (romacs-agent-driver-state session) :run) (not (eq (romacs-agent-state session) 'ended))))
               (next (romacs-agent--harness-get session :next))
-              ((not (romacs-agent-startup-pending session)))
-              ((process-live-p (romacs-agent-connection session)))
+              ((not (romacs-agent-startup-pending session))) ((process-live-p (romacs-agent-connection session)))
               (step (funcall next session)))
     (if (eq step :ready)
         (romacs-agent--mark-ready session)
