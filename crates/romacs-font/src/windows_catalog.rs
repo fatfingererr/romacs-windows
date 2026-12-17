@@ -304,13 +304,15 @@ fn generic_preferences(generic: &str) -> Option<&'static [&'static str]> {
 
 /// PATH as the catalog names it, when `FreeType` can open it by that name.
 /// `FreeType` (built with its stdio streams) opens a face by a narrow file name,
-/// which Windows reads in the ANSI code page, while the name it is given is
-/// UTF-8: only an ASCII name means the same file to both. Another face could
-/// not be opened (or could open another file), so it is not listed and cannot
-/// be registered. A name that is not Unicode could not be named in a
-/// font-entity without loss either.
+/// which Windows reads in the process's code page: UTF-8 in the editor, by its
+/// manifest (romacs-vm-gui.manifest), the machine's own in another program.
+/// So a name that is not ASCII is tried whenever the catalog is made: a face
+/// that does not open is not listed and cannot be registered. A name that is
+/// not Unicode could not be named in a font-entity without loss.
 fn openable(path: &std::path::Path) -> Option<String> {
-    path.to_str().filter(|file| file.is_ascii()).map(str::to_owned)
+    let file = path.to_str()?;
+    let opens = || freetype::Library::init().is_ok_and(|library| library.new_face(file, 0).is_ok());
+    (file.is_ascii() || opens()).then(|| file.to_owned())
 }
 
 /// The families preferred for CH's script before the rest of the catalog:

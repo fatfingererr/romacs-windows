@@ -120,9 +120,27 @@ fn cc_variants(target: &str, host: &str) -> Vec<String> {
 #[path = "../romacs-vm/runtime_epoch_build.rs"]
 mod runtime_epoch_build;
 
+/// Windows's programs carry `romacs-vm-gui.manifest`, which makes the narrow
+/// file names C libraries use UTF-8.
+fn embed_manifest(package: &Path) {
+    if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg-bins=/MANIFEST:EMBED");
+        println!("cargo:rustc-link-arg-bins=/MANIFESTINPUT:{}", package.join("romacs-vm-gui.manifest").display());
+    }
+}
+
+fn hex(digest: &[u8]) -> String {
+    digest.iter().fold(String::new(), |mut text, b| {
+        use std::fmt::Write;
+        let _ = write!(text, "{b:02x}");
+        text
+    })
+}
+
 fn main() {
-    let workspace = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../..");
-    let workspace = workspace.canonicalize().unwrap();
+    let package = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
+    embed_manifest(&package);
+    let workspace = package.join("../..").canonicalize().unwrap();
     let mut inputs = Vec::new();
     files(&workspace, &workspace.join("crates"), &mut inputs);
     let mut extra = Vec::new();
@@ -172,10 +190,5 @@ fn main() {
     let rustc = std::process::Command::new(env::var_os("RUSTC").unwrap()).arg("-vV").output().unwrap();
     assert!(rustc.status.success());
     hash.update(rustc.stdout);
-    let id = hash.finalize().iter().fold(String::new(), |mut id, b| {
-        use std::fmt::Write;
-        let _ = write!(id, "{b:02x}");
-        id
-    });
-    println!("cargo:rustc-env=ROMACS_BUILD_ID={id}");
+    println!("cargo:rustc-env=ROMACS_BUILD_ID={}", hex(&hash.finalize()));
 }

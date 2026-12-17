@@ -23,6 +23,8 @@ fn coverage_answers_inside_and_between_ranges() {
     assert!(!coverage.has(0x7F) && !coverage.has(0x1F) && !coverage.has(0x4E11));
 }
 
+/// A name that is not ASCII and opens is the editor's to show: its manifest,
+/// not this program's, makes narrow names UTF-8.
 #[test]
 fn only_names_freetype_can_open_are_listed() {
     let ascii = std::path::Path::new(r"C:\Windows\Fonts\arial.ttf");

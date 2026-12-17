@@ -84,7 +84,7 @@ fn is_headless_args(args: impl IntoIterator<Item = std::ffi::OsString>) -> bool 
 }
 
 /// What refused a bundled font: Fontconfig on Unix; on Windows the catalog,
-/// which also refuses a name `FreeType` could not open there (one not ASCII).
+/// which also refuses a name `FreeType` cannot open there.
 const REFUSED: &str = std::cfg_select! { unix => "Fontconfig refused the bundled font", _ => "the font catalog refused the bundled font" };
 
 /// Register every font Romacs ships with the font catalog (a Fontconfig
