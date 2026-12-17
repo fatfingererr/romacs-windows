@@ -16,11 +16,11 @@ https://github.com/OWNER/REPOSITORY/tree/FULL_COMMIT/DIRECTORY
 
 **Citation rules.**
 
-- Use the complete hash for behavior, structure, and test-result references.
+- Use complete hashes in permalink URLs; page footers display only the first eight characters.
 - Distinguish a design contract from evidence that a pinned tree implements it.
 - Use immutable source evidence rather than process metadata or a mutable branch.
 - Read source files through these URLs without fetching the source branch into the documentation checkout.
 
 ---
 
-**Immutable source references:** [Windows README at 7335923d](https://github.com/fatfingererr/romacs-windows/blob/7335923d8dc3a059f3932af448654afa9accf460/README.md); [Upstream architecture at d82d94c3](https://github.com/romacs-org/romacs/blob/d82d94c377c90f641ef8d65ccf5aee1ad1c421ac/ARCHITECTURE.md).
+<small>See more: [Windows README](https://github.com/fatfingererr/romacs-windows/blob/7335923d8dc3a059f3932af448654afa9accf460/README.md) `7335923d` · [Upstream architecture](https://github.com/romacs-org/romacs/blob/d82d94c377c90f641ef8d65ccf5aee1ad1c421ac/ARCHITECTURE.md) `d82d94c3`</small>

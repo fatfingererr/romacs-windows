@@ -1,6 +1,6 @@
 # Romacs for Windows documentation
 
-A progressive bilingual VitePress guide to Romacs architecture and native Windows design. The independent `docs/windows` branch contains only this documentation site and immutable GitHub references to source commits.
+A progressive multilingual VitePress guide to Romacs architecture and native Windows design. The independent `docs/windows` branch contains only this documentation site and immutable GitHub references to source commits.
 
 ## Local development
 
@@ -20,9 +20,10 @@ Create a production build with `npm run build`. The output is written to `docs/.
 - `docs/download/`: artifact, checksum, signature, signing-key, and release guidance.
 - `docs/reference/`: immutable source commits and diagram notation.
 - `docs/zh/`: Simplified Chinese translations with paths corresponding to the English pages.
+- `docs/zh-tw/`: Traditional Chinese translations using Taiwan technical terminology, with paths corresponding to the English pages.
 - `docs/.vitepress/`: localized navigation, shared sidebars, Mermaid configuration, and site metadata.
 
-English is the default locale at the site root; Simplified Chinese is available under `/zh/`. Every conceptual section has its own page. Parent indexes provide learning order and relationship diagrams; leaf pages use one H1 and explain one concept.
+English is the default locale at the site root; Simplified Chinese is available under `/zh/`, and Traditional Chinese under `/zh-tw/`. Every conceptual section has its own page. Parent indexes provide learning order and relationship diagrams; leaf pages use one H1 and explain one concept.
 
 ## Source references
 
