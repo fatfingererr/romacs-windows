@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+"""package-release-windows -- assemble and archive a relocatable Windows release.
+
+  python3 tools/package-release-windows NAME BIN_DIR OUT_DIR
+
+tools/package-release's counterpart.  BIN_DIR holds builds of romacs-vm-gui,
+romacs-agent-host and romacs-mcp with Microsoft's C runtime linked in (rustc's
+-C target-feature=+crt-static): one that needs vcruntime140.dll is refused, as
+Windows does not bring that file and the GPL's publishers say it may not go
+out with a GPL program.  A checkout with changes makes only a NAME that says
+it is a preview.  Writes OUT_DIR/NAME/, OUT_DIR/NAME.zip and
+OUT_DIR/NAME.SHA256SUMS:
+
+  romacs.cmd, which runs romacs-vm-gui with GNU's Lisp unless told otherwise
+  bin/romacs-vm-gui.exe  bin/romacs-agent-host.exe  bin/romacs-mcp.exe
+  share/romacs/{lisp,etc,assets/fonts}
+  README.txt  BUILD-INFO.txt  MANIFEST.txt  COPYING  NOTICE  licenses/
+
+The programs find share/romacs beside their bin/ (host::runtime_root), so the
+folder works wherever it is put.  The keeper, mail, browser and remote
+services have no Windows side yet, and are not in it.  Only files Git tracks
+are copied from the checkout, and a release in which any file names the home
+directory of who built it is refused: build from a path that names no one, with
+rustc's --remap-path-prefix for Cargo's and rustc's own folders.
+"""
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import zipfile
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+TARGET = 'x86_64-pc-windows-msvc'
+PROGRAMS = ('romacs-vm-gui.exe', 'romacs-agent-host.exe', 'romacs-mcp.exe')
+SHARED = ('lisp', 'etc', 'assets/fonts')
+# Explorer starts it in its own folder, where no file of the user's belongs: it
+# goes to theirs.  A later mode argument overrides --loadup.  With no argument
+# its window waits on an error, which would go with it; a crash's code is
+# negative, which `if errorlevel 1' does not see.
+LAUNCHER = ('@setlocal\r\n'
+            '@if "%~1"=="" if /i "%CD%\\"=="%~dp0" cd /d "%USERPROFILE%"\r\n'
+            '@"%~dp0bin\\romacs-vm-gui.exe" --loadup %*\r\n'
+            '@if not "%errorlevel%"=="0" if "%~1"=="" pause\r\n'
+            '@exit /b %errorlevel%\r\n')
+LICENCE = re.compile(r'(licen[cs]e|copying|copyright|notice|unlicense|([al]?gpl|mpl|ofl|ftl)\b)', re.I)
+
+
+def run(*command):
+    return subprocess.run(command, cwd=REPO, check=True, capture_output=True, encoding='utf-8').stdout
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def held(stage):
+    """The files under STAGE, in one order on every system."""
+    return sorted((path for path in stage.rglob('*') if path.is_file()), key=lambda path: path.relative_to(stage).as_posix())
+
+
+def tracked(directory):
+    """The files Git tracks under DIRECTORY, as paths from the checkout."""
+    return [name for name in run('git', 'ls-files', '-z', '--', directory).split('\0') if name]
+
+
+def copy_tree(stage):
+    """The runtime tree, the launcher and the checkout's own notices."""
+    for directory in SHARED:
+        names = tracked(directory)
+        if not names:
+            raise SystemExit(f'package-release-windows: nothing is tracked under {directory}')
+        for name in names:
+            target = stage / 'share/romacs' / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(REPO / name, target)
+    for name in ('COPYING', 'NOTICE'):
+        shutil.copyfile(REPO / name, stage / name)
+    (stage / 'romacs.cmd').write_bytes(LAUNCHER.encode())
+    readme = (REPO / 'doc/windows-portable.txt').read_text(encoding='utf-8')
+    (stage / 'README.txt').write_text(readme, encoding='utf-8-sig', newline='\r\n')
+
+
+def copy_programs(stage, bin_dir):
+    (stage / 'bin').mkdir(parents=True)
+    for name in PROGRAMS:
+        if re.search(rb'(vcruntime|msvcp|concrt)\d+d?(_\d)?\.dll', (bin_dir / name).read_bytes(), re.I):
+            raise SystemExit(f"package-release-windows: {name} needs Microsoft's C runtime as a file: build it with +crt-static")
+        shutil.copyfile(bin_dir / name, stage / 'bin' / name)
+
+
+def linked(metadata, roots):
+    """The packages METADATA's graph links into ROOTS' programs: what they
+    depend on at run time, not what only builds or tests them."""
+    nodes = {node['id']: node for node in metadata['resolve']['nodes']}
+    names = {package['id']: package for package in metadata['packages']}
+    todo = [i for i, package in names.items() if package['name'] in roots]
+    found = set()
+    while todo:
+        here = todo.pop()
+        if here in found:
+            continue
+        found.add(here)
+        todo += [dep['pkg'] for dep in nodes[here]['deps'] if any(kind['kind'] is None for kind in dep['dep_kinds'])]
+    return sorted((names[i] for i in found), key=lambda package: (package['name'], package['version']))
+
+
+def is_licence(path):
+    """Whether PATH is a licence's text, by its name or its folder's."""
+    named = LICENCE.match(path.name) or path.parent.name.lower() in ('licenses', 'licences')
+    return bool(named) and path.is_file() and path.suffix.lower() not in ('.rs', '.py', '.h', '.c')
+
+
+def licence_files(package):
+    """PACKAGE's licence texts: in its own folder, two levels deep for the C
+    it carries, else in the checkout of the repository it came from."""
+    folder = Path(package['manifest_path']).parent
+    found = [path for pattern in ('*', '*/*', '*/*/*') for path in folder.glob(pattern) if is_licence(path)]
+    above = folder.parent
+    while not found and 'checkouts' in above.parts[:-2]:
+        found = [path for path in above.iterdir() if is_licence(path)]
+        above = above.parent
+    return sorted(set(found))
+
+
+def third_party(packages):
+    """What the programs are made of besides Romacs: each package with its
+    licence, then each licence text once, with those that carry it."""
+    rows, texts, bare = [], {}, []
+    for package in packages:
+        label = f"{package['name']} {package['version']}"
+        rows.append(f"{label}\t{package['license'] or 'see its text'}\t{package['repository'] or ''}")
+        files = licence_files(package)
+        if not files:
+            bare.append(label)
+        for path in files:
+            text = path.read_text(encoding='utf-8', errors='replace').replace('\r\n', '\n').strip()
+            texts.setdefault(text, []).append(f'{label} ({path.name})')
+    return rows, texts, bare
+
+
+def write_licences(stage):
+    """licenses/: third-party packages' and Rust's, and the icon font's, which
+    the editor carries in itself."""
+    folder = stage / 'licenses'
+    folder.mkdir()
+    metadata = json.loads(run('cargo', 'metadata', '--format-version', '1', '--locked', '--offline', '--filter-platform', TARGET))
+    own = set(metadata['workspace_members'])
+    packages = [p for p in linked(metadata, {'romacs-vm-gui', 'romacs-mcp'}) if p['id'] not in own or 'vendor' in Path(p['manifest_path']).parts]
+    rows, texts, bare = third_party(packages)
+    with open(folder / 'THIRD-PARTY.txt', 'w', encoding='utf-8', newline='\r\n') as out:
+        out.write('The packages that may be linked into the programs in bin/, each with its licence and source.\n\n' + '\n'.join(rows) + '\n')
+        if bare:
+            out.write('\nNo licence text was found in these packages; their licence is as named above, and the tree-sitter\n'
+                      'grammars\' texts are in share/romacs/etc/tree-sitter/LICENSES:\n' + '\n'.join(bare) + '\n')
+        for text, who in sorted(texts.items(), key=lambda item: item[1]):
+            out.write('\n' + '=' * 78 + '\n' + '\n'.join(who) + '\n' + '-' * 78 + '\n' + text + '\n')
+    # Where the icons' notice looks for the texts it names.
+    for name in ('icons/LICENSE', 'icons/LICENSE-Apache-2.0.txt', 'fonts/OFL.txt'):
+        (folder / name).parent.mkdir(exist_ok=True)
+        shutil.copyfile(REPO / 'assets' / name, folder / name)
+    rust = Path(run('rustc', '--print', 'sysroot').strip()) / 'share/doc/rust'
+    shutil.copyfile(rust / 'COPYRIGHT-library.html', folder / 'rust-COPYRIGHT-library.html')
+    return len(rows), bare
+
+
+def changed():
+    """Whether the checkout holds anything its commit does not."""
+    return bool(run('git', 'status', '--porcelain').strip())
+
+
+def build_info(stage, name):
+    version = re.search(r'^version = "([^"]+)"', (REPO / 'Cargo.toml').read_text(encoding='utf-8'), re.M)[1]
+    lines = [f'Name: {name}', f'Romacs: {version}', f'Source revision: {run("git", "rev-parse", "HEAD").strip()}' + (' with changes: not to be given to others' if changed() else ''),
+             f'Source tree: {run("git", "rev-parse", "HEAD^{tree}").strip()}', f'Target: {TARGET}', 'Profile: release', f'Compiler: {run("rustc", "--version").strip()}',
+             'C runtime: Microsoft\'s, linked in', 'Windows signature (Authenticode): none']
+    lines += [f'bin/{path.name}: {path.stat().st_size} bytes, SHA-256 {digest(path)}' for path in sorted((stage / 'bin').iterdir())]
+    (stage / 'BUILD-INFO.txt').write_text('\n'.join(lines) + '\n', encoding='utf-8', newline='\r\n')
+
+
+def named_home(stage, home):
+    """The files of STAGE that name HOME, in either slash and any case."""
+    parts = [re.escape(part) for part in re.split(r'[\\/]+', str(home)) if part]
+    pattern = re.compile(r'[\\/]+'.join(parts).encode(), re.I)
+    return [path for path in held(stage) if pattern.search(path.read_bytes())]
+
+
+def archive(stage, out):
+    """STAGE in the zip OUT, its names in order and all of one time: the
+    commit's."""
+    stamp = time.gmtime(int(run('git', 'log', '-1', '--format=%ct').strip()))[:6]
+    with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as packed:
+        for path in held(stage):
+            entry = zipfile.ZipInfo(f'{stage.name}/{path.relative_to(stage).as_posix()}', stamp)
+            entry.compress_type, entry.external_attr = zipfile.ZIP_DEFLATED, 0o644 << 16
+            packed.writestr(entry, path.read_bytes())
+
+
+def main(arguments):
+    if len(arguments) != 3:
+        raise SystemExit(__doc__)
+    name, bin_dir, out = arguments[0], Path(arguments[1]), Path(arguments[2])
+    stage, packed = out / name, out / f'{name}.zip'
+    if stage.exists() or packed.exists():
+        raise SystemExit(f'package-release-windows: {stage} or its archive already exists')
+    if changed() and 'preview' not in name:
+        raise SystemExit('package-release-windows: the checkout has changes, so its source is no commit: name it a preview')
+    copy_programs(stage, bin_dir)
+    copy_tree(stage)
+    count, bare = write_licences(stage)
+    build_info(stage, name)
+    named = named_home(stage, Path.home())
+    if named:
+        raise SystemExit('package-release-windows: these name the home directory of who built them:\n  ' + '\n  '.join(map(str, named)))
+    listed = [f'{digest(path)}  {path.relative_to(stage).as_posix()}' for path in held(stage)]
+    (stage / 'MANIFEST.txt').write_text('\n'.join(listed) + '\n', encoding='utf-8', newline='\n')
+    archive(stage, packed)
+    (out / f'{name}.SHA256SUMS').write_text(f'{digest(packed)}  {packed.name}\n', encoding='ascii', newline='\n')
+    print(f'package-release-windows: {len(listed) + 1} files, {count} third-party packages, {len(bare)} with no licence text of their own')
+    print(f'package-release-windows: wrote {packed}, {packed.stat().st_size} bytes')
+
+
+if __name__ == '__main__':
+    main(sys.argv[1:])

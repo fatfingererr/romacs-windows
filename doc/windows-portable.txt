@@ -1,0 +1,98 @@
+Romacs for Windows: developer preview
+=====================================
+
+A Lisp machine and editor, with Claude Code and Codex sessions inside it.
+This is a preview for developers, not a public release. Keep copies of files
+you care about.
+
+Needs: 64-bit (x86-64) Windows 10, version 1903, or later. Tried on Windows 11
+Home, build 26300, on one computer with the maker's graphics drivers; nothing
+else has been tried. Nothing has to be installed.
+
+Start
+-----
+1. Extract the whole zip to a folder of your own, for example
+   C:\Users\You\Romacs. Any name will do, spaces included.
+2. Open romacs.cmd.
+
+A console window opens with the editor. Leave it open: closing it closes
+Romacs. Windows may warn that the program is not signed; it is not.
+
+Romacs writes nothing in its own folder. Your settings, history and agent
+sessions are under your user folder.
+
+  C-x C-f   open a file          C-x C-s   save
+  C-g       stop what runs       C-x C-c   leave
+  M-x       run a command by name
+
+The first C-g asks a program Romacs waits for to stop. One that does not is
+ended by the second.
+
+Agents
+------
+Claude Code or Codex must be installed and signed in first, as their makers
+describe. Romacs uses your sign-in; it keeps no password or key. Git is
+needed for separate worktrees and for going back to a checkpoint.
+
+  M-x romacs-agent-start   start a session in this folder
+  M-x romacs-agents        all sessions
+
+AGENTS MAY DO EVERYTHING WITHOUT ASKING. Romacs answers yes at once when an
+agent asks to run a command or change a file. To be asked each time, put this
+in your init file before you start one:
+
+  (setq romacs-agent-approval-policy 'ask)
+
+Claude Code is used unless your init file names others:
+
+  (setq romacs-agent-providers
+        '(("claude" . "~/.claude") ("codex" . "~/.codex")))
+
+Your init file is .config\romacs\init.el in your user folder.
+
+Sessions end with the editor. To let them go on without it, put this in your
+init file, before you start one:
+
+  (setq romacs-agent-host-supervision 'detached)
+
+Then:
+- A session goes on when the editor closes, and is there when you open Romacs
+  again. It ends when you sign out of Windows.
+- It runs until you stop it. An idle one is not put to sleep.
+- STOPPING IS NOT ALWAYS THE END: a session stopped while a message still
+  waits is started again to take it. Look at the session list after stopping.
+
+Update
+------
+1. Stop your agent sessions, and close Romacs.
+2. Extract the new zip to a new folder, and start it from there.
+3. Remove the old folder. Windows refuses while a session still runs from it.
+
+Sessions, settings and history stay, as they are not in the folder.
+
+If a session says its socket's name is too long
+-----------------------------------------------
+Windows allows 107 bytes, and a Chinese letter takes three. This happens with
+a long account name. Name a short folder for your account, then start Romacs
+again:
+
+  setx XDG_RUNTIME_DIR %SystemDrive%\romacs-run
+
+Romacs makes its own folder in it, which only you may open.
+
+Not there yet on Windows
+------------------------
+Terminals inside Romacs, network connections from Lisp (and so packages from
+archives, mail and remote files), the browser, worker machines and saved
+images of the machine, which make starting faster on Linux. Romacs says so
+when you ask for one. A PDF file opens, but shows no page.
+
+Text that older console programs write in the language of the system, such as
+Chinese from `dir', may show wrong. Programs that write UTF-8 are right.
+
+Licence
+-------
+Romacs is free software under the GNU General Public License, version 3 or
+later (COPYING). It is a modified version of GNU Emacs (NOTICE). Other parts
+have their own licences (licenses\, share\romacs\etc, share\romacs\assets).
+BUILD-INFO.txt names the source revision these programs were built from.
