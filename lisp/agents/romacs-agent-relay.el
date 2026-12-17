@@ -148,13 +148,6 @@ earlier build."
   (and (string-match "/\\(?:session-\\([0-9]+\\)/server\\|editor/\\([0-9]+\\)\\)\\.sock\\'" socket)
        (string-to-number (or (match-string 1 socket) (match-string 2 socket)))))
 
-(defun romacs-agent--own-directory-p (directory)
-  "Whether DIRECTORY is a private directory of this user, not a link."
-  (let ((attributes (file-attributes directory 'integer)))
-    (and (eq (file-attribute-type attributes) t)
-         (equal (file-attribute-user-id attributes) (romacs-user-id))
-         (equal (file-attribute-modes attributes) "drwx------"))))
-
 (defun romacs-agent--pid-lives-p (pid)
   "Whether a process numbered PID runs; on Windows, which lists none yet,
 the number alone is asked of (signal 0), and one used again counts."
@@ -387,7 +380,7 @@ does not read, holding up the attachment, holds up no stop.  Signals
 `file-error' when none listens."
   (process-send-string (if (romacs-agent--detached-p session)
                            (make-network-process :name "romacs-agent-stop" :family 'local :coding 'utf-8-unix
-                                                 :service (romacs-agent-host-socket session) :noquery t)
+                                                 :service (romacs-agent--own-endpoint session) :noquery t)
                          (romacs-agent-connection session))
                        (concat (json-serialize (romacs-mcp--object "stop" t)) "\n")))
 

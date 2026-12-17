@@ -511,6 +511,22 @@ prompt a cold summary may not hold."
       (when (and (hash-table-p meta) (eq (gethash "ring" meta) t))
         (list :meta meta :records (butlast ordered))))))
 
+(defun romacs-agent--own-directory-p (directory)
+  "Whether DIRECTORY is a private directory of this user, not a link."
+  (let ((attributes (file-attributes directory 'integer)))
+    (and (eq (file-attribute-type attributes) t)
+         (equal (file-attribute-user-id attributes) (romacs-user-id))
+         (equal (file-attribute-modes attributes) "drwx------"))))
+
+(defun romacs-agent--own-endpoint (session)
+  "The socket SESSION's supervisor is to be reached at.  On Windows only
+where its directory is this user's alone, which is all that guards a
+socket there: else a `file-error', as for one nothing answers at."
+  (let ((socket (romacs-agent-host-socket session)))
+    (when (and (eq system-type 'windows-nt) (not (romacs-agent--own-directory-p (file-name-directory socket))))
+      (signal 'file-error (list "Connecting to a supervisor" "its directory is not this user's alone" socket)))
+    socket))
+
 (defun romacs-agent--fetch-ring (session)
   "Request a read-only ring snapshot from SESSION's live ring host socket.
 Sends nothing unless SESSION's `host.json' declares `\"ring\": true'.
@@ -520,7 +536,8 @@ Return `(:meta HASH :records LIST)' for a ring host, or nil otherwise."
       (condition-case nil
           (let* ((chunks nil) (done nil)
                  (proc (make-network-process
-                        :name "romacs-agent-ring" :family 'local :service socket
+                        :name "romacs-agent-ring" :family 'local
+                        :service (romacs-agent--own-endpoint session)
                         :coding 'no-conversion :noquery t
                         :filter (lambda (_p chunk) (push chunk chunks))
                         :sentinel (lambda (_p _ev) (setq done t)))))

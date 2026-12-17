@@ -100,6 +100,9 @@
         ;; The same endpoint to another user: not attached to while it answers, nor removed once dead.
         (cl-letf (((symbol-function 'romacs-user-id) (lambda () "S-1-5-21-1-2-3-1001")))
           (should-not (romacs-agent--supervisor-listens-p session))
+          ;; Nor when its chat is opened.
+          (setf (romacs-agent-options session) '(:supervision detached))
+          (should-error (romacs-agent--open-attachment session) :type 'file-error)
           (delete-process server)
           (should-not (romacs-agent--supervisor-listens-p session))
           (should-not (romacs-agent--stale-p socket))

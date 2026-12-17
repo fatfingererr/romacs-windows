@@ -417,7 +417,7 @@ supervisor, the supervisor itself, started now (`romacs-agent--start-child').
 Signals `file-error' while there is none to reach."
   (let ((name (format "romacs-agent-%s" (romacs-agent--key (romacs-agent-id session)))))
     (if (romacs-agent--detached-p session)
-        (make-network-process :name name :family 'local :service (romacs-agent-host-socket session)
+        (make-network-process :name name :family 'local :service (romacs-agent--own-endpoint session)
                               :coding 'no-conversion :noquery t
                               :filter #'romacs-agent--filter :sentinel #'romacs-agent--sentinel)
       (romacs-agent--start-child session name))))
@@ -664,7 +664,7 @@ while it does not yet listen; given up, its notes stay held."
            session (romacs-agent--frame
                     (make-network-process
                      :name (format "romacs-agent-notes-%s" (romacs-agent--key id))
-                     :family 'local :service (romacs-agent-host-socket session)
+                     :family 'local :service (romacs-agent--own-endpoint session)
                      :coding 'no-conversion :noquery t
                      :filter #'romacs-agent--filter :sentinel #'romacs-agent--notes-sentinel)))
         (file-error
