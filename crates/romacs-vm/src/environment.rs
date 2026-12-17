@@ -19,7 +19,7 @@ pub(super) fn snapshot() -> Vec<Vec<u8>> {
 /// GNU keeps it, while `~` reads it as absent and means USERPROFILE (Task
 /// 007-C); one set to no directory makes `~` signal. Nothing is added when
 /// USERPROFILE names no home. Only Romacs's own environment changes, not
-/// the process's or the system's.
+/// the system's; the editor gives its process the same (`host::missing_home`).
 fn with_home(mut entries: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
     if variable(&entries, b"HOME").is_some() { return entries; }
     let Some(profile) = variable(&entries, b"USERPROFILE").filter(|profile| names_home_directory(profile)) else { return entries };

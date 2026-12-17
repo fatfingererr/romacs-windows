@@ -17,14 +17,15 @@ pub fn path() -> Option<PathBuf> {
 /// The session's init is PATH, as GNU's startup says whether or not it
 /// exists: `user-init-file', and the directory beside it. Nothing reads or
 /// writes a settings file: `custom-file' is only a variable
-/// (ledger/divergences VM2-NO-CUSTOMIZE).
+/// (ledger/divergences VM2-NO-CUSTOMIZE). On Windows both are written as
+/// Lisp writes names, as `romacs-init-directory` gives the directory's.
 pub fn identify(vm: &mut Vm, path: &Path) -> Result<(), String> {
     let file = path.to_str().ok_or("init path is not UTF-8")?;
     let directory = path.parent().ok_or("init path has no parent")?;
     let directory = format!("{}/", directory.to_str().ok_or("init directory is not UTF-8")?);
-    vm.eval_source(&format!("(setq user-init-file {} user-emacs-directory {})",
-        serde_json::to_string(file).map_err(|error| error.to_string())?,
-        serde_json::to_string(&directory).map_err(|error| error.to_string())?))?;
+    let named = |name: &str| serde_json::to_string(name).map_err(|error| error.to_string())
+        .map(|name| if cfg!(windows) { format!("(expand-file-name {name})") } else { name });
+    vm.eval_source(&format!("(setq user-init-file {} user-emacs-directory {})", named(file)?, named(&directory)?))?;
     Ok(())
 }
 

@@ -18,6 +18,16 @@ pub fn getenv(name: &str) -> Option<OsString> {
     value
 }
 
+/// Windows: the HOME a process started without one is to have, the one its
+/// Lisp is given (`environment::snapshot`). The editor sets it as it starts:
+/// the init file, the state and the cache are found under HOME.
+// HOST(pure): reads the environment, the arguments or a path: a query
+#[must_use]
+pub fn missing_home() -> Option<OsString> {
+    if !cfg!(windows) || getenv("HOME").is_some() { return None; }
+    getenv("USERPROFILE").filter(|profile| crate::environment::names_home_directory(&crate::host::os_bytes(profile)))
+}
+
 /// Environment NAME for a variable each process sets from its own
 /// environment, which restore sets again (`Vm::world_reinit`): none in a
 /// world build, so a world holds no process's value and binds none; this
