@@ -35,40 +35,6 @@ export default [
     ]
   },
   {
-    "text": "Development",
-    "collapsed": true,
-    "items": [
-      {
-        "text": "Docs-only Git Workflow",
-        "link": "/development/git-workflow/"
-      },
-      {
-        "text": "Fresh Clone",
-        "link": "/development/git-workflow/fresh-clone"
-      },
-      {
-        "text": "Existing Checkout",
-        "link": "/development/git-workflow/existing-checkout"
-      },
-      {
-        "text": "Verify Configuration",
-        "link": "/development/git-workflow/verify"
-      },
-      {
-        "text": "Fetch Safety Rules",
-        "link": "/development/git-workflow/fetch-rules"
-      },
-      {
-        "text": "Separate Source Checkout",
-        "link": "/development/git-workflow/source-checkout"
-      },
-      {
-        "text": "Safe Object Cleanup",
-        "link": "/development/git-workflow/object-cleanup"
-      }
-    ]
-  },
-  {
     "text": "Reference",
     "collapsed": true,
     "items": [

@@ -3,7 +3,8 @@
 Persistent runtime endpoints use short, private, per-user paths so socket names remain within the Windows `AF_UNIX` endpoint-length limit.
 
 ```text
-%LOCALAPPDATA%omacsgents  <agent-identity>    control.sock
+%LOCALAPPDATA%\romacs\agents\<agent-identity>\
+    control.sock
     route.json
     journal...
 ```

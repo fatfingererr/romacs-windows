@@ -33,4 +33,4 @@ features:
 
 [Porting](/porting/) explains the native Windows mechanisms beneath those contracts: paths, SIDs, ACLs, files, memory, windows, processes, and agents.
 
-**Choose a path.** New readers begin with [System Layers](/architecture/system-layers). Readers focused on Windows begin with [Porting Principles](/porting/principles). Maintainers can jump to the [Immutable Capability Matrix](/porting/capability-matrix) or [Docs-only Git Workflow](/development/git-workflow/).
+**Choose a path.** New readers begin with [System Layers](/architecture/system-layers). Readers focused on Windows begin with [Porting Principles](/porting/principles). Maintainers can jump to the [Immutable Capability Matrix](/porting/capability-matrix).

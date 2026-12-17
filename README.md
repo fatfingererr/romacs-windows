@@ -1,6 +1,6 @@
 # Romacs for Windows documentation
 
-A progressive VitePress guide to Romacs architecture and native Windows design. The independent `docs/windows` branch contains only this documentation site and immutable GitHub references to source commits.
+A progressive bilingual VitePress guide to Romacs architecture and native Windows design. The independent `docs/windows` branch contains only this documentation site and immutable GitHub references to source commits.
 
 ## Local development
 
@@ -18,11 +18,11 @@ Create a production build with `npm run build`. The output is written to `docs/.
 - `docs/architecture/`: shared Rust, Emacs Lisp, editor-state, rendering, concurrency, service, and repository design.
 - `docs/porting/`: native Windows path, identity, file, memory, GUI, process, and agent contracts.
 - `docs/download/`: artifact, checksum, signature, signing-key, and release guidance.
-- `docs/development/git-workflow/`: docs-only cloning, fetching, verification, and safe cleanup.
 - `docs/reference/`: immutable source commits and diagram notation.
-- `docs/.vitepress/`: navigation, generated sidebars, Mermaid configuration, and site metadata.
+- `docs/zh/`: Simplified Chinese translations with paths corresponding to the English pages.
+- `docs/.vitepress/`: localized navigation, shared sidebars, Mermaid configuration, and site metadata.
 
-Every conceptual section has its own page. Parent indexes provide learning order and relationship diagrams; leaf pages use one H1 and explain one concept. All documentation content is written in English.
+English is the default locale at the site root; Simplified Chinese is available under `/zh/`. Every conceptual section has its own page. Parent indexes provide learning order and relationship diagrams; leaf pages use one H1 and explain one concept.
 
 ## Source references
 
@@ -31,13 +31,3 @@ Citations use complete commit hashes and GitHub permalinks. Static design statem
 ## Publish
 
 GitHub Pages uses **GitHub Actions**. A push to `docs/windows` builds VitePress and deploys `docs/.vitepress/dist`.
-
-## Keep fetches small
-
-This checkout fetches only `docs/windows`, disables automatic tags, and uses Git's `blob:none` partial-clone filter. Do not replace its single-branch refspec with a wildcard.
-
-```sh
-git clone --depth 1 --filter=blob:none --single-branch --branch docs/windows https://github.com/fatfingererr/romacs-windows.git
-```
-
-See `docs/development/git-workflow/` before fetching another branch. Source development belongs in a separate working directory.

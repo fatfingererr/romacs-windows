@@ -11,9 +11,9 @@ winget install --id GnuPG.Gpg4win
 Open a new PowerShell window, import the public key, and verify both the manifest and the selected artifact:
 
 ```powershell
-gpg --import .omacs-windows.asc
+gpg --import .\romacs-windows.asc
 gpg --verify .\SHA256SUMS.asc .\SHA256SUMS
-gpg --verify .omacs-x86_64-windows-setup.exe.asc .omacs-x86_64-windows-setup.exe
+gpg --verify .\romacs-x86_64-windows-setup.exe.asc .\romacs-x86_64-windows-setup.exe
 ```
 
 **Acceptance requires all three conditions:**

@@ -1,6 +1,6 @@
-# Documentation Branch
+# Documentation Site
 
-The `docs/windows` branch is a standalone documentation site with independent history. It references source code through immutable GitHub links instead of carrying the source tree.
+The `docs/windows` branch is a standalone bilingual documentation site. It references source code through immutable GitHub links instead of carrying the source tree.
 
 ```text
 docs/
@@ -8,8 +8,8 @@ docs/
   architecture/
   porting/
   download/
-  development/
   reference/
+  zh/
   public/
   index.md
 .github/workflows/deploy.yml
@@ -18,15 +18,14 @@ package-lock.json
 README.md
 ```
 
-**Branch rules.**
+**Content structure.**
 
-- Fetch only `docs/windows` in this checkout.
-- Keep automatic tag following disabled.
-- Use `blob:none` to avoid eagerly transferring file content.
-- Keep source development in a separate working directory.
-- Link to a full commit hash when citing source behavior or structure.
+- English pages live at the documentation root.
+- Simplified Chinese pages mirror the same paths under `zh/`.
+- Architecture, Porting, Download, and Reference have independent learning paths.
+- Source citations use complete commit hashes and immutable GitHub links.
 
-**Why independent history matters.** Documentation changes cannot accidentally merge, rebase, or fetch the full source branch merely to make a source path clickable.
+**Independent documentation.** Readers can understand the design and follow source references without downloading the Romacs source tree. The documentation branch contains the site rather than a copy of the application repository.
 
 ---
 

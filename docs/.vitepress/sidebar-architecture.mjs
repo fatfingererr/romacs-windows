@@ -225,7 +225,7 @@ export default [
             "link": "/architecture/repository-map/top-level"
           },
           {
-            "text": "Documentation Branch",
+            "text": "Documentation Site",
             "link": "/architecture/repository-map/docs-branch"
           }
         ]
