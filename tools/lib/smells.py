@@ -87,7 +87,6 @@ usage: smells.py check [--base REV] [--root ROOT] [--clippy-json FILE]
        smells.py prune   (removes the clippy trees under $ROMACS_CLIPPY_TARGET_DIR whose checkout is gone)
 """
 import argparse
-import fcntl
 import hashlib
 import json
 import os
@@ -101,6 +100,7 @@ from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import file_lock  # noqa: E402
 import lisp_functions  # noqa: E402
 import long_files  # noqa: E402
 import rust_functions  # noqa: E402
@@ -345,9 +345,9 @@ def orphan(tree):
 
 
 def tree_lock(base, tree_name):
-    """An open lock file for the clippy tree TREE_NAME, beside it under BASE
+    """The lock file for the clippy tree TREE_NAME, beside it under BASE
     so removing the tree leaves the lock."""
-    return open(Path(base) / f'{tree_name}.lock', 'a')
+    return Path(base) / f'{tree_name}.lock'
 
 
 def prune(base):
@@ -357,14 +357,13 @@ def prune(base):
     for tree in sorted(Path(base).iterdir()):
         if not orphan(tree):
             continue
-        with tree_lock(base, tree.name) as held:
-            try:
-                fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                continue
-            if orphan(tree):
-                shutil.rmtree(tree)
-                removed.append(tree)
+        try:
+            with file_lock.exclusive(tree_lock(base, tree.name), wait=False):
+                if orphan(tree):
+                    shutil.rmtree(tree)
+                    removed.append(tree)
+        except file_lock.Busy:
+            continue
     return removed
 
 
@@ -380,8 +379,7 @@ def run_clippy(root):
     if env.get('ROMACS_CLIPPY_TARGET_DIR'):
         tree = clippy_tree(env['ROMACS_CLIPPY_TARGET_DIR'], root)
         tree.parent.mkdir(parents=True, exist_ok=True)
-        with tree_lock(tree.parent, tree.name) as held:
-            fcntl.flock(held, fcntl.LOCK_EX)    # `prune` removes no tree in use
+        with file_lock.exclusive(tree_lock(tree.parent, tree.name)):    # `prune` removes no tree in use
             tree.mkdir(exist_ok=True)
             record_owner(tree, root)
             env['CARGO_TARGET_DIR'] = str(tree)
@@ -622,8 +620,7 @@ def base_counts(root, commit, how):
         return json.loads(path.read_text())
     cache = cache_dir()
     cache.mkdir(parents=True, exist_ok=True)
-    with open(cache / 'lock', 'w') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with file_lock.exclusive(cache / 'lock'):
         if not path.exists():
             print(f'smells: measuring the merge-base {commit[:12]}, once', file=sys.stderr)
             checkout = cache / 'base'

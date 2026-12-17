@@ -451,8 +451,7 @@ class ClippyTreeTest(unittest.TestCase):
     def test_a_tree_in_use_is_kept(self):
         gone = self.home / 'gone'
         tree = self.tree(gone)
-        with smells.tree_lock(self.base, tree.name) as held:
-            smells.fcntl.flock(held, smells.fcntl.LOCK_EX)
+        with smells.file_lock.exclusive(smells.tree_lock(self.base, tree.name)):
             self.assertEqual(self.prune(), [tree.name])
         self.assertEqual(self.prune(), [])
 
