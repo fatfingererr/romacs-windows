@@ -207,14 +207,17 @@ fn joined(dir: &[u8], name: &[u8]) -> Vec<u8> {
 /// A drive's own directory (`c:x`) is DIR when DIR is on that drive, else
 /// the drive's root: Romacs keeps no directory for each drive, and never
 /// reads the process's. A root-relative name (`/x`) is on DIR's drive or
-/// share. `/:` before a name quotes it: it is kept, and `~` stays.
+/// share. `/:` before a name quotes it: it is kept, and `~` stays; before
+/// DIR, it quotes what is read in DIR.
 ///
 /// None means NAME is so already.
 // HOST(pure): a rule over a name in memory
 pub(crate) fn expand(name: &[u8], dir: &[u8], home: Option<&[u8]>, user_home: &mut dyn FnMut(&[u8]) -> Option<Vec<u8>>) -> Option<Vec<u8>> {
     let (quoted, rest) = match name { [b'/', b':', rest @ ..] => (true, rest), _ => (false, name) };
+    let (within, dir) = match dir { [b'/', b':', rest @ ..] if rooted(rest) => (true, rest), _ => (false, dir) };
     let rest = forward(rest);
     let dir = forward(dir);
+    let quoted = quoted || within && matches!(kind(&rest), Kind::DriveRelative | Kind::RootRelative | Kind::Relative);
     let absolute = match kind(&rest) {
         Kind::VerbatimDrive | Kind::VerbatimUnc | Kind::Device | Kind::Drive | Kind::Unc => rest,
         Kind::DriveRelative if kind(&dir) == Kind::Drive && dir[0].eq_ignore_ascii_case(&rest[0]) => joined(&dir, &rest[2..]),
@@ -510,6 +513,7 @@ mod tests {
             ("~", "c:/d/", "c:/Users/u"), ("~/x/../y", "c:/d/", "c:/Users/u/y"), ("~u/x", "c:/d/", "c:/Users/u/x"), ("~v/x", "c:/d/", "c:/d/~v/x"),
             ("//?/C:/a/../b", "c:/", "//?/C:/a/../b"), ("\\\\?\\C:\\x.", "c:/", "//?/C:/x."), ("//./NUL", "c:/", "//./NUL"),
             ("x", "//?/C:/d/", "//?/C:/d/x"), ("../x", "//?/C:/d/", "//?/C:/x"), ("/:c:/a/../b", "d:/", "/:c:/b"), ("/:~", "c:/d/", "/:c:/d/~"),
+            ("x", "/:c:/d/", "/:c:/d/x"), ("../../x", "/:C:/d/", "/:c:/x"), ("/x", "/:c:/d/", "/:c:/x"), ("e:/x", "/:c:/d/", "e:/x"), ("~/x", "/:c:/d/", "c:/Users/u/x"),
             ("a.", "c:/d/", "c:/d/a."), ("con", "c:/d/", "c:/d/con"), ("x\u{1F600}y", "c:/d/", "c:/d/x\u{1F600}y"),
         ] {
             assert_eq!(expanded(name, dir), want, "{name:?} in {dir:?}");

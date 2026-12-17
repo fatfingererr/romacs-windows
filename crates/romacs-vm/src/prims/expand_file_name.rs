@@ -56,9 +56,10 @@ fn root(cx: &mut Leaf<'_>) -> Value {
 
 /// Whether NAME is absolute whatever directory it is read in, as a
 /// default directory must be: it begins with `/'; on Windows it has a
-/// drive or a share (`file_names::rooted`), as `/x` and `c:x` have not.
+/// drive or a share (`file_names::rooted`), as `/x` and `c:x` have not,
+/// after the `/:` that quotes it: else a quoted one was expanded for ever.
 pub(super) fn rooted(name: &[u8]) -> bool {
-    if cfg!(windows) { crate::host::file_names::rooted(name) } else { name.first() == Some(&b'/') }
+    if cfg!(windows) { crate::host::file_names::rooted(name.strip_prefix(b"/:").unwrap_or(name)) } else { name.first() == Some(&b'/') }
 }
 
 defsubr! { name = "expand-file-name", gnu = "fileio.c:994", effect = Global,
