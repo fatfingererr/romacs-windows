@@ -1,0 +1,66 @@
+;;; romacs-plain-windows-tests.el --- What works with no Unix tool and no LANG there -*- lexical-binding: t; -*-
+;; SPDX-License-Identifier: GPL-3.0-or-later
+;; An ordinary Windows has no ls, and sets no LANG; a machine Romacs is built
+;; on has both, from Git's shell.  Each test makes the plain state itself, so
+;; all but the Windows one run everywhere.  The last is of native stack, which
+;; only an optimized build runs out of.
+(require 'ert)
+(require 'cl-lib)
+(require 'dired)
+
+(ert-deftest romacs-plain-windows-an-argument-has-a-coding-with-no-locale ()
+  ;; No base in the default (Windows's, and any system's with no locale): the
+  ;; preferred coding system's, as GNU's complement_process_encoding_system.
+  (let ((default-process-coding-system '(undecided-dos . undecided-unix)))
+    (let ((coding (romacs--complement-process-encoding-system 'undecided-unix)))
+      (should (coding-system-p coding))
+      (should (eq (coding-system-base coding) (coding-system-base (coding-system-priority-list t))))
+      (should (eql (coding-system-eol-type coding) 0)))))
+
+(ert-deftest romacs-plain-windows-a-program-takes-an-argument-that-is-not-ascii ()
+  (let ((default-process-coding-system '(undecided-dos . undecided-unix)) (locale-coding-system nil)
+        (program (expand-file-name invocation-name invocation-directory)))
+    (with-temp-buffer
+      (let ((coding-system-for-read 'utf-8))
+        (should (eql (call-process program nil t nil "--batch" "-Q" "--eval" "(princ (format \"<%d>\" (length \"參數 é\")))") 0)))
+      (should (string-search "<4>" (buffer-string))))))
+
+(ert-deftest romacs-plain-windows-a-directory-is-listed-with-no-ls ()
+  (skip-unless (eq system-type 'windows-nt))
+  (let ((directory (file-name-as-directory (make-temp-file "romacs-plain-" t))) (exec-path nil)
+        (process-environment (cons "PATH=" process-environment)))
+    (unwind-protect
+        (progn
+          (write-region "x" nil (expand-file-name "新檔 名.txt" directory) nil 'silent)
+          (let ((buffer (dired-noselect directory)))
+            (unwind-protect
+                (with-current-buffer buffer
+                  (should (dired-goto-file (expand-file-name "新檔 名.txt" directory)))
+                  (should (equal (dired-get-filename t) "新檔 名.txt")))
+              (kill-buffer buffer))))
+      (delete-directory directory t))))
+
+(ert-deftest romacs-plain-windows-org-names-a-thing-with-no-user-number ()
+  (require 'org)
+  (cl-letf (((symbol-function 'user-uid) (lambda () (error "No user numbers here"))))
+    (should (string-match-p "\\`[0-9a-f-]\\{36\\}\\'" (org-id-uuid)))))
+
+(ert-deftest romacs-plain-windows-a-quoted-directory-is-absolute ()
+  ;; What `executable-find' makes of the buffer's directory; expanded for ever
+  ;; when a program is looked for in that directory itself.
+  (skip-unless (eq system-type 'windows-nt))
+  (let ((default-directory "/:c:/a/")) (should (equal (expand-file-name "x") "/:c:/a/x")))
+  (dolist (directory '("c:/a/" "~/"))
+    (let ((default-directory directory) (exec-path nil)) (should-not (executable-find "no-such-program")))))
+
+;; Windows passes four arguments in registers: in an optimized build each call
+;; of native code below kept a frame until the next poll, and the program died.
+(ert-deftest romacs-plain-windows-native-calls-between-polls-use-no-more-stack ()
+  (let ((calls '((gethash 5 table) (funcall 'car-safe pair) (apply 'car-safe (list pair)) (eval nil) (boundp 'fill-column))))
+    (should (eql 600 (eval `(let ((table (make-hash-table)) (pair (list 1 2)) (i 0))
+                              (while (< i 600) ,@(apply #'append (make-list 500 calls)) (setq i (1+ i)))
+                              i)
+                           t)))))
+
+(provide 'romacs-plain-windows-tests)
+;;; romacs-plain-windows-tests.el ends here
