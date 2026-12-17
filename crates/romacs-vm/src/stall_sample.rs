@@ -3,7 +3,7 @@
 //! read it directly from its own thread with no signal, no `Vm` field, and no
 //! `unsafe`.
 //!
-//! Pure Lisp loops poll every 10,000 engine steps (`threaded::poll_resume`) and
+//! Pure Lisp loops poll every `POLL_TICKS` engine steps (`threaded::poll_resume`) and
 //! answer cooperative inspections (`host::inspect_*`) with a full backtrace.
 //! Non-polling native stretches do not poll; storing the active tag-6 primitive
 //! `Value` (or a runtime phase sentinel such as `<gc>`) in `ACTIVE_NATIVE` lets

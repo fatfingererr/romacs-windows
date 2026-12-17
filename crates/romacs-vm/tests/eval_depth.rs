@@ -354,8 +354,8 @@ fn reentry_and_call_levels_follow_gnu_bytecode_accounting() {
         "[(excessive-lisp-nesting 101) 50 (excessive-lisp-nesting 101) 99]", "DEPTH_LEVEL_ACCOUNTING");
 }
 
-/// A long loop has no Lisp activation, but each 10,000-instruction poll may
-/// keep a native frame when LLVM does not make `poll_resume`'s dispatch a
+/// A long loop has no Lisp activation, but each poll may keep a native
+/// frame when LLVM does not make `poll_resume`'s dispatch a
 /// sibling call. That was observed (74,600 frames, SIGABRT) in the gate-built
 /// `romacs-gnu-ert` adapter, NOT in this test binary, whose codegen tail-calls
 /// it: here the loop completes, so this test guards against an abort if the

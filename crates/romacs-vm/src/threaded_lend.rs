@@ -32,6 +32,39 @@ pub(super) fn test_gc<'b>() -> Gc<'static, 'b> {
 // SAFETY: a primitive is an index into the static primitive table.
 unsafe impl Plain for Primitive {}
 
+/// The calls and back edges a run makes between two polls. Fewer on
+/// Windows, where a poll also gives native stack back (`after_poll`) and a
+/// native call counts too (`native_tick`): some 170 bytes each, which
+/// together stay within the headroom an activation leaves
+/// (`NATIVE_STACK_HEADROOM`). What can go over is a single pass of straight
+/// code, which makes its calls before its tick.
+pub(super) const POLL_TICKS: i64 = if cfg!(windows) { 512 } else { 10_000 };
+
+/// A call of native code, which polls nothing itself, counted towards the
+/// next poll on Windows, for the frame it may keep (`after_poll`).
+#[inline]
+pub(super) fn native_tick(e: &mut Engine<'_>) {
+    if cfg!(windows) { e.budget -= 1; }
+}
+
+/// `polled`'s continuation. Windows passes four arguments in registers, not
+/// six, so a handler's jump to a helper that takes more is a call there,
+/// which keeps its frame, and dispatch goes on below it: a loop of a million
+/// such calls ran out of any stack. A poll returns through them all to the
+/// driver, which resumes the instruction, as each instruction does in a
+/// debug build (`next`).
+#[inline(always)]
+#[expect(clippy::inline_always, reason = "it stands where `continue_at` stood: called, it would keep a frame on Linux too")]
+pub(super) fn after_poll(e: Eng<'_, '_>, to: Continue<'_>) -> Value {
+    #[cfg(windows)]
+    if let Continue::At(pc) = to {
+        let mut e = e;
+        e.resume = Some((e.regs, pc.get()));
+        return Value::UNBOUND;
+    }
+    continue_at(e, to)
+}
+
 /// An engine in orchestration.
 pub(super) type Orch<'e, 'b, 'a> = Mx<'e, 'b, Engine<'a>>;
 

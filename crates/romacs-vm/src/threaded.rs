@@ -228,7 +228,7 @@ mod control_tests {
             free_entries: vec![],
             symbol_entries: [SymbolEntry::default(); SYMBOL_ENTRIES],
             park: None,
-            #[cfg(debug_assertions)]
+            #[cfg(any(debug_assertions, windows))]
             resume: None,
         }
     }
@@ -347,7 +347,7 @@ mod control_tests {
             free_entries: vec![],
             symbol_entries: [SymbolEntry::default(); SYMBOL_ENTRIES],
             park: None,
-            #[cfg(debug_assertions)]
+            #[cfg(any(debug_assertions, windows))]
             resume: None,
         };
         e.controls.extend([
@@ -1586,7 +1586,7 @@ pub(super) struct Engine<'a> {
     /// A `Step::Park`'s wait, from its layout (`take_step`) until the engine
     /// parks or blocks on it (`park_or_block`).
     park: Option<crate::quit::WaitRecord>,
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, windows))]
     resume: Option<(*mut Value, *const Inst)>,
 }
 /// `Engine::call_flags` bits mirroring the four engine-local rare call fields.
@@ -2027,13 +2027,13 @@ fn execute_args_inner(vm: &mut Vm, entry: Entry<'_>, native_floor: usize, once: 
                 propagate: vm_propagate,
                 controls: Vec::new(),
                 controls_base: 0,
-                budget: 10_000,
+                budget: lend::POLL_TICKS,
                 entries: program.entries,
                 inline_bodies: program.inline_bodies,
                 free_entries: program.free_entries,
                 symbol_entries: [SymbolEntry::default(); SYMBOL_ENTRIES],
                 park: None,
-                #[cfg(debug_assertions)]
+                #[cfg(any(debug_assertions, windows))]
                 resume: None,
             };
             engine.vm.mutator.running_engines += 1;
@@ -2104,7 +2104,7 @@ fn execute_args_inner(vm: &mut Vm, entry: Entry<'_>, native_floor: usize, once: 
                 free_entries: parked.free_entries,
                 symbol_entries: [SymbolEntry::default(); SYMBOL_ENTRIES],
                 park: None,
-                #[cfg(debug_assertions)]
+                #[cfg(any(debug_assertions, windows))]
                 resume: None,
             };
             lend::restore_parked(&mut engine);
@@ -2118,18 +2118,18 @@ fn execute_args_inner(vm: &mut Vm, entry: Entry<'_>, native_floor: usize, once: 
             (engine, Marks { rooted_write, ..parked.marks }, next_frame, Value::NIL)
         }
     };
-    // Unoptimized Rust does not perform sibling-call elimination. Drive the
-    // exact same handlers one at a time in dev builds, keeping debug safe.
+    // Unoptimized Rust does not perform sibling-call elimination. Drive the exact same
+    // handlers one at a time in dev builds, and from poll to poll on Windows (`after_poll`).
     loop {
         while let Some((regs, pc)) = next_frame.take() {
             // SAFETY: at entry, REGS is the new engine's first frame and PC
             // its function's first instruction; at a resume, REGS is the
             // parked continuation activation and PC its `K_CODE[1]`; in debug
-            // builds `engine.resume` holds the frame and instruction a handler
-            // left (`next`); after an escape, routing returned the landing
-            // frame and instruction.
+            // builds, and at a poll on Windows, `engine.resume` holds the frame
+            // and instruction a handler left (`next`, `lend::after_poll`); after
+            // an escape, routing returned the landing frame and instruction.
             value = unsafe { ((*pc).handler)(Eng::lend(&mut engine, gc.by_ref()), regs, pc) };
-            #[cfg(debug_assertions)]
+            #[cfg(any(debug_assertions, windows))]
             { next_frame = engine.resume.take(); }
         }
         // A park leaves with nothing unwound: its turn waits (`park.rs`).
@@ -2372,7 +2372,7 @@ fn fail(e: &mut Engine<'_>, message: &str) -> Value {
 #[cold]
 #[inline(never)]
 fn poll_resume(mut e: Eng<'_, '_>, pc: Pc<'_>) -> Value {
-    e.budget = 10_000;
+    e.budget = lend::POLL_TICKS;
     #[cfg(test)]
     POLLS.with(|polls| polls.set(polls.get() + 1));
     #[cfg(test)]
@@ -2398,7 +2398,7 @@ fn poll_resume(mut e: Eng<'_, '_>, pc: Pc<'_>) -> Value {
         e.vm.settle_poll();
         false
     };
-    orchestrate(e, (pc, collect), polled, continue_at)
+    orchestrate(e, (pc, collect), polled, lend::after_poll)
 }
 /// `poll_resume`'s collection, a collection's aftermath and
 /// the quit test, then the instruction it resumes.
@@ -2841,6 +2841,7 @@ fn debugged_exit<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, (pc, f
 /// or, APPLY, the one its spread's callee keeps (`apply_mark`).
 #[inline(never)]
 fn enter_native<const APPLY: bool>(e: &mut Engine<'_>, pc: Pc<'_>, target: Value, start: usize, argc: usize) {
+    lend::native_tick(e);
     let mark = if let Some(mark) = e.native_mark.take() {
         mark
     } else {
@@ -4860,6 +4861,7 @@ fn leaf_target(vm: &Vm, entries: &[EntryCache], site: usize, k_f: Value) -> Valu
 /// frame, keeping stack addresses out of dispatching callers.
 #[inline(never)]
 fn invoke_leaf_body(en: &mut Engine<'_>, pc: Pc<'_>, leaf: prim::LeafBody, start: usize, argc: usize) -> Value {
+    lend::native_tick(en);
     let mut args = [Value::NIL; prim::LEAF_ARGUMENTS];
     args[..argc].copy_from_slice(en.regs_slice(start, argc));
     en.vm.mutator_rest.site_leaf = (pc.get() as usize, en.regs as usize);
@@ -4941,6 +4943,7 @@ fn cached_primitive(
     // frame unless it fails, when it is recorded before its fault is
     // raised, as if it had been there all along.
     if desc.flags & crate::prim_call::NO_ACTIVATION != 0 && !watched(&e) {
+        lend::native_tick(&mut e);
         e.vm.mutator_rest.site_leaf = (pc.get() as usize, e.regs as usize);
         let value = measured_primitive_value(&mut e, p, base + start, argc, desc);
         e.vm.mutator_rest.site_leaf = (0, 0);
@@ -4952,10 +4955,7 @@ fn cached_primitive(
             e.budget = 0;
         }
         e.set_reg(pc.a(), value);
-        if e.vm.mutator.deferred_writes.is_empty() {
-            return dispatch_hot(e, Hot::After(pc));
-        }
-        return drain_after(e, pc);
+        return if e.vm.mutator.deferred_writes.is_empty() { dispatch_hot(e, Hot::After(pc)) } else { drain_after(e, pc) };
     }
     enter_native::<false>(&mut e, pc, target, start, argc);
     let Some(value) = measured_primitive_value(&mut e, p, base + start, argc, desc) else {
