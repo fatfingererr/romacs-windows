@@ -491,7 +491,8 @@ its thread."
   "Answer SESSION's approval REQUEST-ID: ALLOW, as a driver's :respond
 takes it, allows (t, or a plist of :answers or :always), else it is denied
 with MESSAGE.  BY is who answered: `user' or `policy' (this editor's), or
-an actor, a plist of :kind (`user' or `policy'), :login and :client.  A
+an actor, a plist of :kind (`user', `policy', or `agent': a task answering
+for one it delegated), :login and :client.  A
 note says so in SESSION's records first, so every view shows who decided
 \(doc/agent-protocol.org, Attribution).  A request is
 answered once in its run, by whoever answers first: an editor's user,

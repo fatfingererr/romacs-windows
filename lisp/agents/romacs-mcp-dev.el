@@ -201,7 +201,7 @@ name and the empty query are answered at once."
    (romacs-mcp--schema '(("instance" . "string") ("worktree" . "string") ("trunk" . "string")
                          ("tests" . "boolean") ("targetDir" . "string"))
                        '("worktree"))
-   #'romacs-mcp-dev--check (romacs-mcp--object "readOnlyHint" t))
+   #'romacs-mcp-dev--check)
   (romacs-mcp-register-tool
    "romacs_dev_guide"
    "What this Romacs offers for writing Lisp for it, read from the machine. query a function's name: its arguments, kind, a primitive's effect class (pure, reads, mutates-args, global) and Rust file, its docstring, what callers are told of it. query words: the functions whose name or docstring has them all, names first, at most limit (30). No query: the better paths declared for callers, and the primitives by effect class. worktree instead of query: the module AGENTS.md files (boundary, contracts, tests, traps, decisions) over the paths that worktree's branch changes since trunk (beta)."

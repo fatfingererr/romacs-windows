@@ -165,7 +165,7 @@ recorded answer settles its block."
 (defun romacs-agent-log--answers-text (by answers)
   "What BY answered to questions, ANSWERS a table of question to answer:
 one question, its answer; more, each question with its own."
-  (concat (pcase by ("user" "answered: ") ("policy" "answered by Romacs: ")
+  (concat (pcase by ("user" "answered: ") ("policy" "answered by Romacs: ") ("agent" "answered by an agent: ")
                  ("harness" "answered by the harness: ") (_ "answered: "))
           (let ((one (= (hash-table-count answers) 1)))
             (mapconcat (lambda (question)
@@ -178,12 +178,13 @@ one question, its answer; more, each question with its own."
   (pcase by
     ("user" (if allowed "allowed by you" "denied by you"))
     ("policy" (if allowed "allowed by Romacs (romacs-agent-approval-policy)" "denied by Romacs"))
+    ("agent" (if allowed "allowed by an agent" "denied by an agent"))
     ("harness" (if allowed "allowed by the harness" "denied by the harness"))
     (_ (if allowed "allowed" "denied"))))
 
 (defun romacs-agent-log--answer-text (actor decision scope reason &optional answers)
   "Who answered, and how: ACTOR a plist of :kind (\"user\", \"policy\",
-\"harness\" or \"unknown\"), :login and :client; DECISION allow or deny;
+\"agent\", \"harness\" or \"unknown\"), :login and :client; DECISION allow or deny;
 ANSWERS, a table of question to answer, what was answered: a question's
 answer says what was chosen, never that a tool was allowed.  An answer
 from a client other than this editor says which."

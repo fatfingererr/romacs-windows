@@ -132,8 +132,10 @@ STEER is non-nil when the journal already records a turn under way."
     events))
 
 (defun romacs-agent--record-answer (note)
-  "Attribution event for the approval answer in NOTE."
-  (let ((by (or (romacs-agent--value (gethash "by" note)) "unknown"))
+  "Attribution event for the approval answer in NOTE.  One a task gave for
+a task it delegated is an agent's, its record's `user' of older builds too."
+  (let ((by (let ((by (or (romacs-agent--value (gethash "by" note)) "unknown")) (client (gethash "client" note)))
+              (if (and (equal by "user") (stringp client) (string-prefix-p "task " client)) "agent" by)))
         (answers (gethash "answers" note)))
     ;; Protocol 1.0 clients may read only :by.
     (list :type 'attributed :request-id (gethash "request" note) :by by

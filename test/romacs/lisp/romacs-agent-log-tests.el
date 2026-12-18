@@ -944,6 +944,12 @@ IDS, `started' and `ended', units of SEQ starting and ending `t9'."
   (should (string-match-p "allowed by you (via phone)"
                           (romacs-agent-log--answer-text '(:kind "user" :client "phone") "allow" "once" nil)))
   (should (string-match-p "denied by the harness" (romacs-agent-log--answer-text '(:kind "harness") "deny" "once" nil)))
+  ;; A task's answer for one it delegated is an agent's, never the user's.
+  (should (string-match-p "allowed by an agent (via task p1)"
+                          (romacs-agent-log--answer-text '(:kind "agent" :client "task p1") "allow" "once" nil)))
+  ;; Recorded so by builds before it: read as an agent's too; a user's stays one.
+  (should (equal (plist-get (romacs-agent--record-answer (romacs-mcp--object "request" "r" "by" "user" "client" "task p1")) :by) "agent"))
+  (should (equal (plist-get (romacs-agent--record-answer (romacs-mcp--object "request" "r" "by" "user" "client" "editor")) :by) "user"))
   (should (string-match-p "\\`✓ allowed\\'" (substring-no-properties
                                                (romacs-agent-log--answer-text '(:kind "unknown") "allow" "once" nil))))
   (romacs-agent-log-tests--with

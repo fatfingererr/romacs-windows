@@ -565,7 +565,12 @@ paging ever holds live delivery back.
 - *The answer's shape:* =answers= maps a question id to
   ={"options": [OPTION-ID ...], "text": STRING-or-null}=: one option for
   =select= =one=, any for =many=, and =text= when =free_text= is set.
-- *Attribution.*  =actor= is ={"kind":"user"|"policy"|"harness"|"unknown","login":...,"client":...}=.
+- *Attribution.*  =actor= is ={"kind":"user"|"policy"|"agent"|"harness"|"unknown","login":...,"client":...}=.
+  - =agent= is a task answering a request of one it delegated
+    (=romacs_task_answer=); its =client= names the task.  Records written
+    before it existed give such an answer =user=, with the same =client=,
+    and are read as =agent=.  A client reads a =kind= it does not know as
+    =unknown=.
   - It is persisted as the chat rebuild persists it.  The answering
     process first writes a note
     ={"type":"answer","request","by","decision","scope","reason","login","client"}=,

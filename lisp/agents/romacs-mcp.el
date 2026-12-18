@@ -21,11 +21,11 @@
   :group 'external)
 
 (defcustom romacs-mcp-full-access t
-  "Non-nil means MCP clients may evaluate arbitrary Lisp in this editor.
-When non-nil, the `romacs_eval' tool is listed and callable.  It runs
-code with the same privileges as the user running the editor, without
-a sandbox or confirmation prompt.  When nil, that tool is neither
-listed nor callable.  Other tools are not affected."
+  "Non-nil: MCP clients may run Lisp and shells in this editor, with its
+user's rights and no sandbox: `romacs-mcp--full-access-tools' are listed and
+callable; nil, they are neither.  It is no read-only mode: other tools still
+edit buffers, write files, type keys and start or answer agents.  Whether a
+call is asked first is its client's (`romacs-agent-approval-policy')."
   :type 'boolean :group 'romacs-mcp)
 
 (defcustom romacs-mcp-send-timeout 0.25

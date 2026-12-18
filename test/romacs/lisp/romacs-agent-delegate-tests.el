@@ -216,15 +216,18 @@ recorded in a private directory; `delivered' collects what wakes it."
 
 (ert-deftest romacs-agent-delegate-a-task-asks-its-parent ()
   ;; A question only a user answers blocks a task: its parent is told it
-  ;; with its request id, and answers it as the user would.
+  ;; with its request id, and answers it in the user's stead, recorded
+  ;; as an agent's answer.
   (romacs-agent-delegate-tests--family ((a nil))
-    (let ((answered nil) (romacs-agent-tools--asked-parents (make-hash-table :test #'equal)))
+    (let ((answered nil) (by nil) (romacs-agent-tools--asked-parents (make-hash-table :test #'equal)))
       (puthash "q1" t (romacs-agent-approvals a))
       (cl-letf (((symbol-function 'romacs-agent--live-p) (lambda (_) t))
                 ((symbol-function 'romacs-agent-tools--caller) (lambda () (romacs-agent-id parent)))
                 ((symbol-function 'romacs-mcp--instance) #'ignore)
                 ((symbol-function 'romacs-agent-respond)
-                 (lambda (session id allow &rest _) (push (list session id allow) answered)))
+                 (lambda (session id allow &optional _message actor)
+                   (push (list session id allow) answered)
+                   (setq by actor)))
                 (romacs-agent-approval-policy 'ask))
         (romacs-agent-tools--ask-parent a '(:type approval :request-id "q1"
                                                   :questions (("Which one?" :header "Pick" :options ("A" "B")))))
@@ -240,6 +243,8 @@ recorded in a private directory; `delivered' collects what wakes it."
          (romacs-mcp--object "taskId" (romacs-agent-id a) "requestId" "q1"
                              "answers" (romacs-mcp--object "Which one?" "B")))
         (should (equal answered (list (list a "q1" '(:answers (("Which one?" . "B")))))))
+        (should (eq (plist-get by :kind) 'agent))
+        (should (equal (plist-get by :client) (format "task %s" (romacs-agent-id parent))))
         ;; Only the session that delegated it may.
         (cl-letf (((symbol-function 'romacs-agent-tools--caller) (lambda () "someone-else")))
           (should-error (romacs-agent-tools--answer-request

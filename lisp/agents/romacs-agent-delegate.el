@@ -193,8 +193,8 @@ named, then `romacs-agent-tools--child-note'; an empty TASK stays empty."
           task "\n\n" romacs-agent-tools--child-note)))
 
 (defun romacs-agent-tools--answer-request (arguments)
-  "Answer the request of a task the caller delegated, as its user would:
-allow (with answers to its questions) or deny with a message."
+  "Answer, as an agent and never as the user, the request of a task the
+caller delegated: allow (with answers to its questions) or deny with a message."
   (romacs-mcp--instance arguments)
   (let* ((caller (romacs-agent-tools--caller))
          (child (romacs-agent-tools--own (romacs-agent-tools--known (gethash "taskId" arguments)) caller "answer it"))
@@ -208,7 +208,7 @@ allow (with answers to its questions) or deny with a message."
                                                (nreverse alist)))
                             allow)
                           (gethash "message" arguments)
-                          (list :kind 'user :login (user-login-name) :client (format "task %s" caller)))
+                          (list :kind 'agent :login (user-login-name) :client (format "task %s" caller)))
     (romacs-agent-tools--ack child)))
 
 (defun romacs-agent-tools--wait (child timeout-ms arrived)

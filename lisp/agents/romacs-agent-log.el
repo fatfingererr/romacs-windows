@@ -315,16 +315,35 @@ the session.  Questions open their answering layer."
       (romacs-agent-log-proceed)
     (romacs-agent-log--allow-ask always)))
 
+(defun romacs-agent-log--editor-tool (id)
+  "The tool request ID of this chat asks for, when it is one of this
+editor's own (`romacs-mcp-tools', as harnesses name them, mcp__romacs__
+first) not marked read-only: one that can change this editor, what
+Romacs asks included.  Its name, else nil."
+  (when-let* ((request (gethash id (romacs-agent-log--act #'romacs-agent-log-source-approvals)))
+              (tool (plist-get (romacs-agent-log--act #'romacs-agent-log-source-request-event id request) :tool))
+              ((stringp tool))
+              (name (string-remove-prefix "mcp__romacs__" tool))
+              (entry (assoc name romacs-mcp-tools)))
+    (let ((annotations (plist-get (cdr entry) :annotations)))
+      (unless (and (hash-table-p annotations) (eq (gethash "readOnlyHint" annotations) t))
+        name))))
+
 (defun romacs-agent-log--allow-ask (always)
   "Allow the request at point, else the oldest pending; with ALWAYS, for
-the session."
+the session, once its user says yes when the tool is one that can change
+this editor (`romacs-agent-log--editor-tool')."
   (let* ((id (romacs-agent-log--ask-here))
-         (questions (get-text-property (point) 'romacs-agent-log-questions)))
+         (questions (get-text-property (point) 'romacs-agent-log-questions))
+         (tool (and always (not questions) (romacs-agent-log--editor-tool id))))
     (cond (questions (romacs-agent-log--act #'romacs-agent-log-source-ask id questions))
           ;; A plan is proceeded with, or not: no rule for the session.
           ((and always (get-text-property (point) 'romacs-agent-log-plan))
            (user-error (substitute-command-keys
                         "A plan is proceeded with once: \\[romacs-agent-log-allow] proceeds")))
+          ((and tool (not (yes-or-no-p (format "%s can change this editor, what Romacs asks you included.  \
+Allow it for the rest of this session? " tool))))
+           (user-error "Not allowed for the session: it still waits on you"))
           (t (romacs-agent-log--act #'romacs-agent-log-source-respond id (if always (list :always t) t) nil)))))
 
 (defun romacs-agent-log-allow-always ()
