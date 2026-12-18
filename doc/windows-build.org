@@ -7,14 +7,17 @@ Cargo's; two tools stand round it:
 | =tools/package-release-windows=   | the folder and the zip, as =tools/package-release= makes Linux's |
 
 Nothing here is needed to run Romacs: the folder has no installer, and asks
-for no Rust, Python or MSYS2, and for Microsoft's C runtime only when it was
-built to (=-Crt dynamic=, below).
+for no Rust, Python, MSYS2 or Microsoft's Visual C++ Redistributable. Its C
+runtime is the hybrid one (below): Microsoft's compiler runtime is inside the
+programs, and the Universal CRT is the one Windows has.
 
 * What it runs on
 
 64-bit x86 Windows 10, version 1903, or later: the editor's manifest
 (=crates/romacs-vm-gui/romacs-vm-gui.manifest=) asks for UTF-8 file names,
-which older ones do not give. Tried on Windows 11, build 26300, alone.
+which older ones do not give. The Universal CRT the programs use
+(=ucrtbase.dll=) is part of Windows 10 and later. Tried on Windows 11, build
+26300, alone.
 
 * What you need to build
 
@@ -56,38 +59,43 @@ powershell -ExecutionPolicy Bypass -File tools\build-release-windows.ps1
 #+end_src
 
 The programs are in =target\x86_64-pc-windows-msvc\release=:
-=romacs-vm-gui.exe=, =romacs-agent-host.exe= and =romacs-mcp.exe=. The same steps,
-run by hand, took 29 minutes from nothing; the script itself has not yet built
-a release.
+=romacs-vm-gui.exe=, =romacs-agent-host.exe= and =romacs-mcp.exe=. The script built
+them from nothing in 43 minutes on 18 December 2026, with one job, on 16 GB
+with other programs open.
 
 What the script sets, and why:
 
 - *The profile* is the repository's own =release=. Nothing of it is changed.
-- *The C runtime*: =-Crt static=, the default, links Microsoft's in
-  (=+crt-static=), so the folder needs nothing installed. =-Crt dynamic= leaves
-  it to the files of Microsoft's Visual C++ Redistributable (=vcruntime140.dll=
-  and its kin), which Windows does not bring and the user installs from
-  Microsoft: the GPL's publishers say they may not go out with a GPL program,
-  so the folder never carries them. Cargo's own C parts follow =+crt-static=
-  by themselves. Whether the static one may be given out is not settled;
-  until it is, a release given to others is built =-Crt dynamic=.
+- *The C runtime* is the hybrid one, which =.cargo/config.toml= gives every
+  Windows build, not this script alone: =+crt-static= links Microsoft's
+  compiler runtime in (=libcmt.lib=, =libvcruntime.lib=), and Cargo's own C
+  parts follow it with =/MT=; =/NODEFAULTLIB:libucrt.lib= and =ucrt.lib= leave
+  the Universal CRT to Windows's =ucrtbase.dll=. So the folder needs no
+  Redistributable and carries no Microsoft DLL, and the programs and any DLL
+  that uses Windows's UCRT share its descriptors, =FILE= streams and C
+  environment (=_putenv=, =getenv=: a copy made at start, which Win32's, where
+  Romacs sets =HOME=, does not reach). A =RUSTFLAGS= or
+  =CARGO_ENCODED_RUSTFLAGS= variable replaces that file's flags, so the script
+  clears both, and passes its own flags as a configuration file of its own,
+  which Cargo joins to them. Its build scripts and macros keep Rust's default
+  runtime: they run here, and never go out.
 - *FreeType* is made once, in the C++ tools' environment, which Cargo itself
   does not get, from the sources in the =freetype-sys= package that
-  =Cargo.lock= names, with =/MT= into =target\windows-freetype=, or with =/MD=
-  into =target\windows-freetype-md= for =-Crt dynamic=. It has no PNG, so
-  colour bitmap glyphs are not drawn. Remove the folder to make it again.
-  A =-Crt dynamic= build goes to =target\crt-dynamic=, so that no C object
-  made for one runtime is taken for the other.
+  =Cargo.lock= names, with =/MT= into =target\windows-freetype=. It has no PNG,
+  so colour bitmap glyphs are not drawn. Remove the folder to make it again.
 - *jemalloc* is built by its package from =crates/vendor/tikv-jemalloc-sys=. It
   needs =sh= and =mingw32-make=. MSYS2 stands last on =PATH=.
 - *Paths*: the checkout is drive =R:= while it builds (=-Drive= names another),
   and =--remap-path-prefix= writes Cargo's and Rust's folders as =cargo= and
   =rust=. So no program names the folder of who built it. The flags go to
-  Cargo whole (=CARGO_ENCODED_RUSTFLAGS=), so folders may have spaces.
+  Cargo as TOML strings (=target\build-release-windows.toml=, =--config=), so
+  folders may have spaces.
 
 While developing, an ordinary =cargo build -p romacs-vm-gui= does, with
-=PKG_CONFIG_LIBDIR= naming a FreeType made with =/MD= instead (the one above
-links the runtime in, which a debug build does not), and the same =PATH=. A
+=PKG_CONFIG_LIBDIR= naming the FreeType above, the same =PATH= and no
+=VCINSTALLDIR=: a debug build has the same hybrid runtime, build scripts and
+macros included. Leave =RUSTFLAGS= unset there too, or the programs need the
+Redistributable. A
 debug program does not show what only an optimized one does: the native
 stack is used another way (=crates/romacs-vm/src/threaded_lend.rs=,
 =after_poll=). After changing the interpreter, run the Windows tests on a
@@ -109,7 +117,7 @@ python tools/package-release-windows NAME target/x86_64-pc-windows-msvc/release 
 | =share/romacs/=                       | =lisp/=, =etc/= and =assets/fonts/=, the files Git tracks, no others |
 | =romacs.cmd=                          | opens the editor with GNU's Lisp                                    |
 | =licenses/=, =COPYING=, =NOTICE=      | the notices                                                         |
-| =BUILD-INFO.txt=                      | revision, tree, compiler, C runtime, source archive, programs' sums |
+| =BUILD-INFO.txt=                      | revision, tree, compiler, C runtime, source, sums, what each loads  |
 | =MANIFEST.txt=                        | every other file's sum                                              |
 
 The programs find =share/romacs= beside their =bin/=, wherever the folder is, and
@@ -118,17 +126,18 @@ programs and the Lisp must come from one tree.
 
 The tool stops, and says why, when
 
-- the programs differ in Microsoft's runtime, linked in or not, or one has its
-  debug runtime;
+- a program has not the hybrid runtime: its import table names no Universal
+  CRT, or either of its import tables (direct, delay-loaded) names a
+  Redistributable's or debug runtime's DLL, another C runtime, MSYS2's, or a
+  DLL that is not on the tool's list of Windows's own; or it is no x86-64
+  program. Every program's reasons are given at once; =--check BIN_DIR= reads
+  them alone and says what each program loads;
+- the folder holds another program or DLL than the three;
 - any file names the home directory of who built it;
 - the checkout has changes and =NAME= does not say =preview=;
 - a package in the programs has no licence text of its own, in it or in
   =etc/third-party/LICENSES= (each fetched from the package's repository at the
   commit of its release, as =SOURCES.tsv= there says).
-
-Built =-Crt dynamic=, its =romacs.cmd= first looks for the Redistributable's
-files, and says where Microsoft gives them when one is missing; its README says
-so too.
 
 * The source to give with it
 
@@ -160,9 +169,12 @@ this section is corrected then.
    its name. Open =romacs.cmd= from Explorer.
 3. =bin\romacs-vm-gui.exe --batch --eval "(princ data-directory)"= names the
    unpacked folder.
-4. Best on a computer that never had a compiler.
-5. Built =-Crt dynamic=: on a computer without the Redistributable,
-   =romacs.cmd= says what to install and where; =BUILD-INFO.txt= names it.
+4. Best on a computer that never had a compiler or Microsoft's
+   Redistributable. All three programs start there: the editor opens, and
+   =bin\romacs-mcp.exe --inspect= and =bin\romacs-agent-host.exe= print
+   their own usage or error and exit with 1, never with -1073741515, Windows's
+   "a DLL was not found".
+5. =BUILD-INFO.txt= says =CRT mode: hybrid=, and what each program loads.
 
 * Repeatable, not bit for bit the same
 
@@ -176,10 +188,12 @@ made from the same files.
 
 | Message                                             | Cause                                                          |
 |-----------------------------------------------------+----------------------------------------------------------------|
-| =link: extra operand=                               | Git's or MSYS2's =link.exe= came first: use PowerShell         |
+| =link: extra operand=                               | MSYS2's or Git's =link= was taken: run the script, which       |
+|                                                     | clears =VCINSTALLDIR=, from PowerShell, not Git Bash           |
 | =Prefix should not contain spaces=                  | jemalloc was built outside the script: use it, or a plain path |
 | =program not found= in =tikv-jemalloc-sys=          | no =sh= or =mingw32-make= on =PATH=                            |
 | =romacs-icon-font= stops on =glyphnames.json=       | Git changed the line ends: clone again, as above               |
 | =pkg-config does not find the FreeType just made=   | another =pkg-config= is first; =-Msys= names MSYS2's folder    |
 | =R: is taken=                                       | =-Drive S:=; or, if a stopped run left it, =subst R: /d=        |
-| =the programs differ in Microsoft's C runtime=      | build all three in one run, with one =-Crt=                     |
+| =built without .cargo/config.toml's Windows flags=  | =RUSTFLAGS= set, or Cargo run outside the checkout: unset it   |
+| =no import of the Universal CRT=                    | a build from before the hybrid runtime: build again            |

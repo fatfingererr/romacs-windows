@@ -1,21 +1,20 @@
 # Build the Windows release programs that tools/package-release-windows packs.  doc/windows-build.org says what it needs.
 #
-#   powershell -ExecutionPolicy Bypass -File tools\build-release-windows.ps1 [-Crt static|dynamic] [-Drive R:] [-Jobs N] [-Cargo "ARG ..."]
+#   powershell -ExecutionPolicy Bypass -File tools\build-release-windows.ps1 [-Drive R:] [-Jobs N] [-Cargo "ARG ..."]
 #
 # It is Cargo's own release build of romacs-vm-gui and romacs-mcp, with what Windows needs round it:
 # - FreeType 2, which Windows does not bring, made once from the freetype-sys package's own sources into
-#   target\windows-freetype (-md for -Crt dynamic) and found there by pkg-config;
-# - Microsoft's C runtime: -Crt static (the default) links it in (+crt-static), FreeType's copy of it too (/MT); -Crt dynamic
-#   leaves it to the Redistributable's files, which the user installs (/MD), as Cargo's own C parts follow +crt-static;
+#   target\windows-freetype with /MT and found there by pkg-config;
+# - the hybrid C runtime, which .cargo/config.toml sets for every Windows build: Microsoft's compiler runtime linked in
+#   (+crt-static; FreeType's /MT and Cargo's own C parts follow it), the Universal CRT Windows's own (ucrt.lib); so nothing
+#   may replace that file's flags (RUSTFLAGS, CARGO_ENCODED_RUSTFLAGS), and this script's own are joined to them (--config);
 # - neutral paths: the checkout is the drive DRIVE while it builds, and rustc names Cargo's and its own folders `cargo' and
 #   `rust', so that no program names the folder of who built it;
 # - MSYS2 last on PATH, for jemalloc's configure; its link.exe must not come before Microsoft's.
 # It installs nothing, and changes nothing outside target but the drive, which it takes away again. Run it with -File: it
 # changes its own process's environment.
-param([ValidateSet('static','dynamic')][string]$Crt='static',[string]$Drive='R:',[int]$Jobs=1,[string]$Msys='C:\msys64',[string]$Cargo)
-$ErrorActionPreference='Stop'; $repo=(Resolve-Path "$PSScriptRoot\..").Path; $triple='x86_64-pc-windows-msvc'
-$freetype="$repo\target\windows-freetype$(if ($Crt -eq 'dynamic') { '-md' })"; $runtime=if ($Crt -eq 'dynamic') { '/MD' } else { '/MT' }
-$built=if ($Crt -eq 'dynamic') { '\crt-dynamic' } else { '' }
+param([string]$Drive='R:',[int]$Jobs=1,[string]$Msys='C:\msys64',[string]$Cargo)
+$ErrorActionPreference='Stop'; $repo=(Resolve-Path "$PSScriptRoot\..").Path; $triple='x86_64-pc-windows-msvc'; $freetype="$repo\target\windows-freetype"
 
 function Import-Msvc {
   $where="${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
@@ -36,7 +35,7 @@ function Build-FreeType {
   $list=[regex]::Match((Get-Content "$from\build.rs" -Raw),'"freetype2/src",\s*&\[(.*?)\]','Singleline').Groups[1].Value
   $files=[regex]::Matches($list,'"([a-z0-9]+/[a-z0-9]+)"') | % { $_.Groups[1].Value }; if ($files.Count -lt 30) { throw "freetype-sys's list of files was not understood" }
   foreach ($file in $files) {
-    & cl.exe /nologo /c /O2 $runtime /W0 /DFT2_BUILD_LIBRARY "/I$from\freetype2\include" "$from\freetype2\src\$file.c" "/Fo$freetype\obj\$(Split-Path $file -Leaf).obj" | Out-Null
+    & cl.exe /nologo /c /O2 /MT /W0 /DFT2_BUILD_LIBRARY "/I$from\freetype2\include" "$from\freetype2\src\$file.c" "/Fo$freetype\obj\$(Split-Path $file -Leaf).obj" | Out-Null
     if ($LASTEXITCODE) { throw "cl failed on $file" } }
   & lib.exe /nologo "/OUT:$freetype\lib\freetype.lib" "$freetype\obj\*.obj"; if ($LASTEXITCODE) { throw 'lib failed' }
   Remove-Item -Recurse -Force "$freetype\obj"
@@ -51,18 +50,25 @@ Push-Location $repo; $mapped=$false
 try {
   if (-not (Test-Path "$freetype\lib\freetype.lib") -or -not (Test-Path "$freetype\lib\pkgconfig\freetype2.pc")) { Build-FreeType }
   $env:Path=((($env:Path -split ';' | ? { $_ -and $_ -notmatch 'msys64|\\Git\\(usr\\bin|mingw64|bin)' })+"$Msys\ucrt64\bin","$Msys\usr\bin") | Select-Object -Unique) -join ';'
+  # A VCINSTALLDIR left set (an old Visual Studio's, kept in the user's environment) makes rustc and cc take link.exe and
+  # cl.exe from PATH, where MSYS2's coreutils link comes: without it they ask vswhere for the Build Tools.
+  $env:VCINSTALLDIR=$null
   $env:PKG_CONFIG="$Msys\ucrt64\bin\pkg-config.exe"; $env:PKG_CONFIG_PATH=$null; $env:PKG_CONFIG_LIBDIR="$freetype\lib\pkgconfig"; $env:JEMALLOC_OVERRIDE=$null; $env:CARGO_INCREMENTAL='0'
   if (& $env:PKG_CONFIG --modversion freetype2) { } else { throw 'pkg-config does not find the FreeType just made' }
   $home_=if ($env:CARGO_HOME) { $env:CARGO_HOME } else { "$env:USERPROFILE\.cargo" }; $rust=(& rustc --print sysroot).Trim()
-  # Each flag whole, a path with a space in it too: RUSTFLAGS would be split at the space.
-  $flags=@(if ($Crt -eq 'static') { '-C','target-feature=+crt-static' })+@("--remap-path-prefix=$home_=cargo","--remap-path-prefix=$rust=rust","--remap-path-prefix=$repo=romacs","--remap-path-prefix=$Drive\=romacs\")
-  $env:RUSTFLAGS=$null; $env:CARGO_ENCODED_RUSTFLAGS=$flags -join [char]0x1f
+  # target.TRIPLE.rustflags, which Cargo joins to .cargo/config.toml's; each flag a TOML string, so a path may have spaces.
+  $flags=@("--remap-path-prefix=$home_=cargo","--remap-path-prefix=$rust=rust","--remap-path-prefix=$repo=romacs","--remap-path-prefix=$Drive\=romacs\")
+  $config="$repo\target\build-release-windows.toml"; New-Item -ItemType Directory -Force (Split-Path $config) | Out-Null
+  $toml=($flags | % { '"' + $_.Replace('\','\\').Replace('"','\"').Replace([string][char]127,'\u007F') + '"' }) -join ', '
+  [IO.File]::WriteAllText($config, "[target.$triple]`nrustflags = [$toml]`n")
+  $env:RUSTFLAGS=$null; $env:CARGO_ENCODED_RUSTFLAGS=$null; $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=$null
   if (Test-Path "$Drive\") { throw "$Drive is taken: name another with -Drive" }
   subst $Drive $repo; if ($LASTEXITCODE) { throw "subst $Drive failed" }; $mapped=$true
-  # A target folder for each runtime: Cargo would keep C objects built for the other (cc picks /MT or /MD).
-  Set-Location "$Drive\"; $env:PKG_CONFIG_LIBDIR="$Drive\target\$(Split-Path $freetype -Leaf)\lib\pkgconfig"; $env:CARGO_TARGET_DIR="$Drive\target$built"
+  Set-Location "$Drive\"; $env:PKG_CONFIG_LIBDIR="$Drive\target\$(Split-Path $freetype -Leaf)\lib\pkgconfig"; $env:CARGO_TARGET_DIR="$Drive\target"
   $words=if ($Cargo) { $Cargo -split ' ' } else { 'build','--release','--locked','--jobs',"$Jobs",'--target',$triple,'-p','romacs-vm-gui','-p','romacs-mcp','--bins' }
-  & cargo @words; $code=$LASTEXITCODE
+  # A +TOOLCHAIN word must stay first.
+  $first=@($words | Select-Object -First 1 | ? { $_ -like '+*' }); $words=@($words | Select-Object -Skip $first.Count)
+  & cargo @first --config $config @words; $code=$LASTEXITCODE
 } finally { Set-Location $env:SystemDrive\; if ($mapped) { subst $Drive /d }; Pop-Location }
-if (-not $code -and $words[0] -eq 'build') { "programs: target$built\$triple\release; next: python tools/package-release-windows NAME target$($built -replace '\\','/')/$triple/release OUT" }
+if (-not $code -and $words[0] -eq 'build') { "programs: target\$triple\release; next: python tools/package-release-windows --check target/$triple/release, then NAME target/$triple/release OUT" }
 exit $code
