@@ -2,15 +2,7 @@
 
 本地代理服务通过私有套接字、路由文件、有界记录与重连语义扩展完成项和进程运行时。
 
-```mermaid
-flowchart LR
-    Editor[Romacs 客户端] --> Route[已验证路由文件]
-    Route --> Socket[私有本地套接字]
-    Socket --> Registry[共享完成项注册表]
-    Registry --> Host[代理宿主或中继]
-    Host --> Epoch[连接代次]
-    Epoch --> Editor
-```
+<ArchifyDiagram name="porting-agents-local-services" />
 
 **集成要求。** 同用户端点发现、ACL 验证、协议限制、取消、断连事件、清理，以及重启后的新代次。
 

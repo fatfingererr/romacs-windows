@@ -2,15 +2,7 @@
 
 由主機暫停的執行回合既保留順序 Lisp 語意，又不會讓 I/O 等待佔用原生堆疊或阻塞無關的編輯器活動。
 
-```mermaid
-stateDiagram-v2
-    [*] --> Ready
-    Ready --> Running: 主機排程執行回合
-    Running --> Parked: 操作等待 I/O
-    Parked --> Ready: 完成、取消或逾時
-    Running --> Publishing: 執行回合完成
-    Publishing --> Ready: 不可變影格已發行
-```
+<ArchifyDiagram name="turns-and-waits" />
 
 **執行中的執行回合**執行命令、到期的計時器與視窗變化掛鉤。可見變更在明確定義的邊界發生於狀態擁有者。
 

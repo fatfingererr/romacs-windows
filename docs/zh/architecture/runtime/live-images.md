@@ -2,16 +2,7 @@
 
 活动映像让初始化后的 Lisp 与会话状态能够跨越受监督的重启。其契约不只是序列化对象，还涵盖固定映射、外部资源、原子替换与恢复。
 
-```mermaid
-flowchart LR
-    World[已初始化的 Lisp 世界] --> Snapshot[世界快照]
-    Session[缓冲区与会话状态] --> Image[原子会话映像]
-    Snapshot --> Restore[受监督的恢复]
-    Image --> Restore
-    Restore --> Validate[地址与对象验证]
-    Validate --> Resume[可恢复的会话]
-    Validate --> Recovery[明确的恢复路径]
-```
+<ArchifyDiagram name="architecture-runtime-live-images" />
 
 **快照内容必须有明确所有权。** 原生句柄与外部运行时不会仅因其标识符被序列化就重新变得有效。
 

@@ -2,15 +2,7 @@
 
 The detailed chapters answer different questions. Reading them in dependency order avoids treating a mechanism as an isolated trick.
 
-```mermaid
-flowchart TD
-    A[Runtime: who owns state?] --> B[Concurrency: when can work run elsewhere?]
-    A --> C[Display: how does state become pixels?]
-    B --> D[Services: when should work leave the process?]
-    C --> E[Invariants: which dependencies are forbidden?]
-    D --> E
-    E --> F[Repository map: where is the contract implemented?]
-```
+<ArchifyDiagram name="architecture-reading-guide" />
 
 - Start with [Rust Machine](/architecture/runtime/rust-machine) and [Emacs Lisp](/architecture/runtime/emacs-lisp) for the responsibility split.
 - Continue to [Turns and Waits](/architecture/runtime/turns-and-waits) and [Buffer Claims](/architecture/concurrency/buffer-claims) for execution semantics.

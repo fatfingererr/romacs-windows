@@ -10,14 +10,7 @@
 - ACL、锁、备份与流是保存正确性的一部分。
 - GPU 与原生窗口错误留在求值器状态之外。
 
-```mermaid
-flowchart LR
-    NativeEvent[原生事件] --> SharedCommand[共享命令]
-    SharedCommand --> Claim[需要时取得写入权声明]
-    Claim --> State[编辑器状态]
-    State --> Snapshot[不可变快照]
-    Snapshot --> NativeSurface[原生表面]
-```
+<ArchifyDiagram name="porting-gui-design-constraints" />
 
 这个循环是唯一的编辑器路径；原生便利 API 不会创建绕过它的捷径。
 

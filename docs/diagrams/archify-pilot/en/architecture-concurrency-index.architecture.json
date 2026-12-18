@@ -1,0 +1,102 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Concurrency and Responsiveness",
+    "locale": "en",
+    "output": "docs/public/diagrams/archify-pilot/en/architecture-concurrency-index.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "Work item"
+    },
+    {
+      "id": "n1",
+      "type": "security",
+      "label": "Mutates arbitrary Lisp state?"
+    },
+    {
+      "id": "n2",
+      "type": "security",
+      "label": "Owning VM"
+    },
+    {
+      "id": "n3",
+      "type": "security",
+      "label": "Consumes frozen input?"
+    },
+    {
+      "id": "n4",
+      "type": "backend",
+      "label": "Worker VM or native component"
+    },
+    {
+      "id": "n5",
+      "type": "security",
+      "label": "Independent runtime or failure domain?"
+    },
+    {
+      "id": "n6",
+      "type": "external",
+      "label": "External process"
+    },
+    {
+      "id": "n7",
+      "type": "backend",
+      "label": "Narrow host-owned execution"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2",
+      "label": "Yes"
+    },
+    {
+      "id": "e2",
+      "from": "n1",
+      "to": "n3",
+      "label": "No"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n4",
+      "label": "Yes"
+    },
+    {
+      "id": "e4",
+      "from": "n3",
+      "to": "n5",
+      "label": "No"
+    },
+    {
+      "id": "e5",
+      "from": "n5",
+      "to": "n6",
+      "label": "Yes"
+    },
+    {
+      "id": "e6",
+      "from": "n5",
+      "to": "n7",
+      "label": "No"
+    }
+  ]
+}

@@ -2,16 +2,7 @@
 
 The core machine remains self-contained. Foreign runtimes and independent state integrate through explicit C ABI or process boundaries rather than becoming hidden build dependencies.
 
-```mermaid
-flowchart TD
-    Work[Capability] --> Hot{Hot path or direct VM state?}
-    Hot -->|Yes| Rust[In-process Rust]
-    Hot -->|No| Policy{User policy or composition?}
-    Policy -->|Yes| Lisp[Emacs Lisp]
-    Policy -->|No| Pure{Short, pure, stable C ABI?}
-    Pure -->|Yes| FFI[libffi]
-    Pure -->|No| Service[External service]
-```
+<ArchifyDiagram name="architecture-services-index" />
 
 **Reading path.**
 

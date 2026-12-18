@@ -1,0 +1,96 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "持久代理契约",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/porting-agents-persistent-contract.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "持久代理宿主"
+    },
+    {
+      "id": "n1",
+      "type": "security",
+      "label": "显式持久负责方"
+    },
+    {
+      "id": "n2",
+      "type": "database",
+      "label": "所有权与存活记录"
+    },
+    {
+      "id": "n3",
+      "type": "messagebus",
+      "label": "私有控制端点"
+    },
+    {
+      "id": "n4",
+      "type": "database",
+      "label": "持久日志"
+    },
+    {
+      "id": "n5",
+      "type": "backend",
+      "label": "编辑器挂接 A"
+    },
+    {
+      "id": "n6",
+      "type": "backend",
+      "label": "编辑器挂接 B"
+    },
+    {
+      "id": "n7",
+      "type": "backend",
+      "label": "宿主与挂接代次"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n0",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n0",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n0",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n5",
+      "to": "n3"
+    },
+    {
+      "id": "e5",
+      "from": "n6",
+      "to": "n3"
+    },
+    {
+      "id": "e6",
+      "from": "n3",
+      "to": "n7"
+    }
+  ]
+}

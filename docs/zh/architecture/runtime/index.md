@@ -2,15 +2,7 @@
 
 运行时是一台真正的 Emacs Lisp 机器，而不是附加在传统编辑器上的脚本接口。本章各页从语言职责逐步讲到状态所有权与执行。
 
-```mermaid
-flowchart LR
-    Lisp[Emacs Lisp 策略] --> Reader[读取器与编译器]
-    Reader --> Eval[求值器与原语]
-    Eval --> GC[对象内存与 GC]
-    Eval <--> Store[编辑器存储与核心]
-    Eval --> Wait[执行轮与等待]
-    Store --> Image[快照与工作虚拟机]
-```
+<ArchifyDiagram name="architecture-runtime-index" />
 
 **阅读路径。**
 

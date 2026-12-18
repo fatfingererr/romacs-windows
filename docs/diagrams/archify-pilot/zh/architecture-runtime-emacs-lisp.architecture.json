@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Emacs Lisp",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/architecture-runtime-emacs-lisp.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "external",
+      "label": "GNU Lisp 兼容性来源"
+    },
+    {
+      "id": "n1",
+      "type": "backend",
+      "label": "Loadup"
+    },
+    {
+      "id": "n2",
+      "type": "backend",
+      "label": "Romacs 专用 Lisp"
+    },
+    {
+      "id": "n3",
+      "type": "external",
+      "label": "用户初始化"
+    },
+    {
+      "id": "n4",
+      "type": "messagebus",
+      "label": "命令与模式"
+    },
+    {
+      "id": "n5",
+      "type": "backend",
+      "label": "原生虚拟机原语"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n2",
+      "to": "n1"
+    },
+    {
+      "id": "e2",
+      "from": "n3",
+      "to": "n1"
+    },
+    {
+      "id": "e3",
+      "from": "n1",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n4",
+      "to": "n5"
+    }
+  ]
+}

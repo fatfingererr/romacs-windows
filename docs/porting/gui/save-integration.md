@@ -2,17 +2,7 @@
 
 A graphical save command composes the native path, identity, ACL, lock, backup, and replacement capabilities into one editor operation.
 
-```mermaid
-flowchart TD
-    Command[Save command] --> Path[Canonical native path]
-    Path --> Lock[Check editor and sharing locks]
-    Lock --> Write[Write and validate complete output]
-    Write --> Backup[Preserve required backup]
-    Backup --> Replace[Replace with ACL and stream handling]
-    Replace --> Result{Committed?}
-    Result -->|Yes| Snapshot[Publish new editor and display state]
-    Result -->|No| Error[Report failure and recovery state]
-```
+<ArchifyDiagram name="porting-gui-save-integration" />
 
 **Success means the whole contract succeeded.** A primary-stream write without required metadata or recovery behavior is not equivalent.
 

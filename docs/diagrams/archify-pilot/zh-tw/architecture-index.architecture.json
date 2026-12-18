@@ -1,0 +1,121 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Romacs 架構",
+    "locale": "zh-TW",
+    "output": "docs/public/diagrams/archify-pilot/zh-tw/architecture-index.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "主機輸入"
+    },
+    {
+      "id": "n1",
+      "type": "backend",
+      "label": "應用程式主機"
+    },
+    {
+      "id": "n2",
+      "type": "backend",
+      "label": "主 Lisp VM"
+    },
+    {
+      "id": "n3",
+      "type": "external",
+      "label": "GNU 與 Romacs Lisp"
+    },
+    {
+      "id": "n4",
+      "type": "database",
+      "label": "具版本的編輯器狀態"
+    },
+    {
+      "id": "n5",
+      "type": "database",
+      "label": "不可變影格快照"
+    },
+    {
+      "id": "n6",
+      "type": "frontend",
+      "label": "純版面配置"
+    },
+    {
+      "id": "n7",
+      "type": "frontend",
+      "label": "算繪執行緒與 GPU"
+    },
+    {
+      "id": "n8",
+      "type": "external",
+      "label": "選用的外部服務"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n3",
+      "to": "n2"
+    },
+    {
+      "id": "e3",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e4",
+      "from": "n2",
+      "to": "n4"
+    },
+    {
+      "id": "e5",
+      "from": "n4",
+      "to": "n2"
+    },
+    {
+      "id": "e6",
+      "from": "n2",
+      "to": "n5"
+    },
+    {
+      "id": "e7",
+      "from": "n5",
+      "to": "n6"
+    },
+    {
+      "id": "e8",
+      "from": "n6",
+      "to": "n7"
+    },
+    {
+      "id": "e9",
+      "from": "n2",
+      "to": "n8"
+    },
+    {
+      "id": "e10",
+      "from": "n8",
+      "to": "n2"
+    }
+  ]
+}

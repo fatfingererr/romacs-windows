@@ -2,16 +2,7 @@
 
 讀取器與編譯器遞迴使用顯式堆疊成長機制，並在 Windows 原生堆疊預算下定義限制與失敗行為。
 
-```mermaid
-flowchart TD
-    Enter[巢狀讀取器或編譯器呼叫] --> Check{剩餘堆疊預算足夠？}
-    Check -->|是| Continue[繼續在原生堆疊執行]
-    Check -->|否| Grow[在配置上限內成長]
-    Grow --> Continue
-    Grow --> Limit{超過上限？}
-    Limit -->|是| Error[明確錯誤，而非記憶體損壞]
-    Continue --> Return[展開並復原執行狀態]
-```
+<ArchifyDiagram name="porting-runtime-stack-growth" />
 
 **不是固定大小變通方案。** 僅選擇更大的初始堆疊，無法定義任意巢狀下的行為。
 

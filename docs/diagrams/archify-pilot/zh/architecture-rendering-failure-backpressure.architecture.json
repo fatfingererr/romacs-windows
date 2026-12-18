@@ -1,0 +1,95 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "显示故障与背压",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/architecture-rendering-failure-backpressure.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "database",
+      "label": "新快照"
+    },
+    {
+      "id": "n1",
+      "type": "security",
+      "label": "有旧绘制排队？"
+    },
+    {
+      "id": "n2",
+      "type": "backend",
+      "label": "丢弃被取代的工作"
+    },
+    {
+      "id": "n3",
+      "type": "backend",
+      "label": "准备绘制"
+    },
+    {
+      "id": "n4",
+      "type": "security",
+      "label": "表面有效？"
+    },
+    {
+      "id": "n5",
+      "type": "backend",
+      "label": "呈现"
+    },
+    {
+      "id": "n6",
+      "type": "messagebus",
+      "label": "宿主恢复与错误事件"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2",
+      "label": "是"
+    },
+    {
+      "id": "e2",
+      "from": "n1",
+      "to": "n3",
+      "label": "否"
+    },
+    {
+      "id": "e3",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e4",
+      "from": "n3",
+      "to": "n4"
+    },
+    {
+      "id": "e5",
+      "from": "n4",
+      "to": "n5",
+      "label": "是"
+    },
+    {
+      "id": "e6",
+      "from": "n4",
+      "to": "n6",
+      "label": "否"
+    }
+  ]
+}

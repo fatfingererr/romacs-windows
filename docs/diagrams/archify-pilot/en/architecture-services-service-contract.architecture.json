@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Service Contract",
+    "locale": "en",
+    "output": "docs/public/diagrams/archify-pilot/en/architecture-services-service-contract.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "messagebus",
+      "label": "Discover endpoint"
+    },
+    {
+      "id": "n1",
+      "type": "messagebus",
+      "label": "Negotiate protocol and limits"
+    },
+    {
+      "id": "n2",
+      "type": "messagebus",
+      "label": "Request with ID"
+    },
+    {
+      "id": "n3",
+      "type": "messagebus",
+      "label": "Reply or structured error"
+    },
+    {
+      "id": "n4",
+      "type": "security",
+      "label": "Owner applies effects"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n4"
+    }
+  ]
+}

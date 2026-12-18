@@ -10,15 +10,7 @@
 - 建立 stdio 端點，並關閉未使用的父端或子端。
 - 把子處理程序生命週期關聯到宣告的編輯器、工作物件或服務擁有者。
 
-```mermaid
-flowchart TD
-    Handles[候選父處理程序控制代碼] --> Filter[顯式繼承篩選器]
-    Filter --> Create[CreateProcessW]
-    Create --> Child[原生子處理程序]
-    Create --> Job[工作物件或擁有者登錄]
-    Job --> Cleanup[確定性清理]
-    Child --> Cleanup
-```
+<ArchifyDiagram name="porting-processes-process-creation" />
 
 **安全性與資源規則。** 寬泛繼承可能洩漏無關資源。控制代碼列表約束與清理是處理程序正確性的一部分，不是選用的強化措施。
 

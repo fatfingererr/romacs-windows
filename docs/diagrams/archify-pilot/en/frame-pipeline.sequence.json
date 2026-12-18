@@ -1,0 +1,78 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Frame Pipeline",
+    "locale": "en",
+    "output": "docs/public/diagrams/archify-pilot/en/frame-pipeline.html",
+    "quality_profile": "showcase",
+    "feedback_links": false
+  },
+  "participants": [
+    {
+      "id": "vm",
+      "type": "backend",
+      "label": "Main VM"
+    },
+    {
+      "id": "protocol",
+      "type": "messagebus",
+      "label": "Display protocol"
+    },
+    {
+      "id": "layout",
+      "type": "frontend",
+      "label": "Layout"
+    },
+    {
+      "id": "runtime",
+      "type": "backend",
+      "label": "Display runtime"
+    },
+    {
+      "id": "gpu",
+      "type": "frontend",
+      "label": "GPU renderer"
+    }
+  ],
+  "messages": [
+    {
+      "id": "publish-frame",
+      "from": "vm",
+      "to": "protocol",
+      "y": 170,
+      "label": "Publish immutable frame at turn boundary",
+      "note": "Pipeline invariant: no render-stage buffer mutation.",
+      "variant": "emphasis"
+    },
+    {
+      "id": "layout-input",
+      "from": "protocol",
+      "to": "layout",
+      "y": 250,
+      "label": "Owned layout input"
+    },
+    {
+      "id": "drawing-data",
+      "from": "layout",
+      "to": "runtime",
+      "y": 310,
+      "label": "Positioned scene and drawing data"
+    },
+    {
+      "id": "submit-render",
+      "from": "runtime",
+      "to": "gpu",
+      "y": 370,
+      "label": "Submit on render thread"
+    },
+    {
+      "id": "presented-surface",
+      "from": "gpu",
+      "to": "runtime",
+      "y": 430,
+      "label": "Presented surface",
+      "variant": "return"
+    }
+  ]
+}

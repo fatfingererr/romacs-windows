@@ -6,13 +6,7 @@
 
 **共用檔案堆積。** 基於共用檔案堆積的背景工作 VM 啟動需要對應、位址、所有權與復原語意。這些語意構成獨立能力契約；配置器的存在不能證明它們。
 
-```mermaid
-flowchart TD
-    Allocator[jemalloc 策略] --> Objects[VM 物件分配]
-    FileHeap[共用檔案堆積契約] --> Workers[背景工作 VM 啟動]
-    FileHeap --> Images[映像對應要求]
-    Objects -. 獨立關注點 .-> FileHeap
-```
+<ArchifyDiagram name="porting-foundation-allocator-memory" />
 
 **設計限制。** 固定位址與共用對應行為必須按其本義實作和測試。條件編譯或不同配置器都不能替代這些能力。
 

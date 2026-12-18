@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Native Compilation Boundaries",
+    "locale": "en",
+    "output": "docs/public/diagrams/archify-pilot/en/porting-foundation-native-compilation.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "Shared subsystem source"
+    },
+    {
+      "id": "n1",
+      "type": "backend",
+      "label": "Portable compiler syntax"
+    },
+    {
+      "id": "n2",
+      "type": "security",
+      "label": "Native ownership types"
+    },
+    {
+      "id": "n3",
+      "type": "backend",
+      "label": "Native link"
+    },
+    {
+      "id": "n4",
+      "type": "backend",
+      "label": "Same Romacs behavioral contract"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n0",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n1",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e4",
+      "from": "n3",
+      "to": "n4"
+    }
+  ]
+}

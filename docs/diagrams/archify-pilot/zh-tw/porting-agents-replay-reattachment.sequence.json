@@ -1,0 +1,70 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "重播與重新連線",
+    "locale": "zh-TW",
+    "output": "docs/public/diagrams/archify-pilot/zh-tw/porting-agents-replay-reattachment.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "column_fit": "spread"
+  },
+  "participants": [
+    {
+      "id": "p0",
+      "type": "backend",
+      "label": "編輯器連線"
+    },
+    {
+      "id": "p1",
+      "type": "backend",
+      "label": "持久主機"
+    },
+    {
+      "id": "p2",
+      "type": "database",
+      "label": "記錄檔"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m0",
+      "from": "p0",
+      "to": "p1",
+      "y": 170,
+      "label": "使用 AI 代理身分建立連線",
+      "note": "驗證擁有者與端點世代"
+    },
+    {
+      "id": "m1",
+      "from": "p1",
+      "to": "p2",
+      "y": 250,
+      "label": "讀取持久化工作階段序列"
+    },
+    {
+      "id": "m2",
+      "from": "p2",
+      "to": "p1",
+      "y": 330,
+      "label": "事件與檢查點",
+      "variant": "return"
+    },
+    {
+      "id": "m3",
+      "from": "p1",
+      "to": "p0",
+      "y": 410,
+      "label": "快照與有序重播",
+      "variant": "return",
+      "note": "協調 UI 並使舊控制代碼失效"
+    },
+    {
+      "id": "m4",
+      "from": "p0",
+      "to": "p1",
+      "y": 490,
+      "label": "在連線世代中開始發出請求"
+    }
+  ]
+}

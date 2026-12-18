@@ -6,15 +6,7 @@
 
 **纯组件。** 显示协议、布局输入、布局、字体样式、字体、模型与正则表达式都不含求值器。存储与核心让编辑器状态和执行轮原语独立于求值与呈现。
 
-```mermaid
-flowchart LR
-    VM[虚拟机] --> Protocol[显示协议]
-    VM --> HostTraits[宿主 trait]
-    Host[应用宿主] --> Protocol
-    Host --> Layout[纯布局]
-    Layout --> Scene[场景与渲染器契约]
-    Protocol -. 无求值器 .-> Layout
-```
+<ArchifyDiagram name="architecture-invariants-dependencies" />
 
 **审查判据。** 只有当依赖方本来就负责该依赖所代表的关注点时，新依赖才可接受。
 

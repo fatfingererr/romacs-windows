@@ -1,0 +1,95 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Display Failure and Backpressure",
+    "locale": "en",
+    "output": "docs/public/diagrams/archify-pilot/en/architecture-rendering-failure-backpressure.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "database",
+      "label": "New snapshot"
+    },
+    {
+      "id": "n1",
+      "type": "security",
+      "label": "Older paint queued?"
+    },
+    {
+      "id": "n2",
+      "type": "backend",
+      "label": "Drop superseded work"
+    },
+    {
+      "id": "n3",
+      "type": "backend",
+      "label": "Prepare paint"
+    },
+    {
+      "id": "n4",
+      "type": "security",
+      "label": "Surface valid?"
+    },
+    {
+      "id": "n5",
+      "type": "backend",
+      "label": "Present"
+    },
+    {
+      "id": "n6",
+      "type": "messagebus",
+      "label": "Host recovery and error event"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2",
+      "label": "Yes"
+    },
+    {
+      "id": "e2",
+      "from": "n1",
+      "to": "n3",
+      "label": "No"
+    },
+    {
+      "id": "e3",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e4",
+      "from": "n3",
+      "to": "n4"
+    },
+    {
+      "id": "e5",
+      "from": "n4",
+      "to": "n5",
+      "label": "Yes"
+    },
+    {
+      "id": "e6",
+      "from": "n4",
+      "to": "n6",
+      "label": "No"
+    }
+  ]
+}

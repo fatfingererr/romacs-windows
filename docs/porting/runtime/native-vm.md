@@ -2,15 +2,7 @@
 
 The Windows application links the actual Romacs reader, evaluator, collector, primitives, and Lisp load path. Batch and graphical entry points share the same VM implementation.
 
-```mermaid
-flowchart LR
-    Host[Windows application host] --> Load[Shared Lisp load path]
-    Load --> Reader[Shared reader]
-    Reader --> Eval[Shared evaluator and compiler]
-    Eval --> GC[Shared object memory and collector]
-    Eval --> Prims[Native primitives]
-    Prims --> Windows[Windows capability boundaries]
-```
+<ArchifyDiagram name="porting-runtime-native-vm" />
 
 **No demonstration language.** A small evaluator or host-side script cannot stand in for Emacs Lisp compatibility.
 

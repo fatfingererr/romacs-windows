@@ -1,0 +1,86 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Display and Rendering",
+    "locale": "en",
+    "output": "docs/public/diagrams/archify-pilot/en/architecture-rendering-index.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "Main VM"
+    },
+    {
+      "id": "n1",
+      "type": "frontend",
+      "label": "Display protocol"
+    },
+    {
+      "id": "n2",
+      "type": "frontend",
+      "label": "Owned layout input"
+    },
+    {
+      "id": "n3",
+      "type": "frontend",
+      "label": "Pure layout"
+    },
+    {
+      "id": "n4",
+      "type": "database",
+      "label": "Scene data"
+    },
+    {
+      "id": "n5",
+      "type": "frontend",
+      "label": "Display runtime"
+    },
+    {
+      "id": "n6",
+      "type": "frontend",
+      "label": "wgpu and GPU surface"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n4",
+      "to": "n5"
+    },
+    {
+      "id": "e5",
+      "from": "n5",
+      "to": "n6"
+    }
+  ]
+}

@@ -1,0 +1,96 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Startup and Live Images",
+    "locale": "en",
+    "output": "docs/public/diagrams/archify-pilot/en/architecture-runtime-live-images.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "Initialized Lisp world"
+    },
+    {
+      "id": "n1",
+      "type": "database",
+      "label": "World snapshot"
+    },
+    {
+      "id": "n2",
+      "type": "database",
+      "label": "Buffers and session state"
+    },
+    {
+      "id": "n3",
+      "type": "database",
+      "label": "Atomic session image"
+    },
+    {
+      "id": "n4",
+      "type": "database",
+      "label": "Supervised restore"
+    },
+    {
+      "id": "n5",
+      "type": "security",
+      "label": "Address and object validation"
+    },
+    {
+      "id": "n6",
+      "type": "database",
+      "label": "Resumable session"
+    },
+    {
+      "id": "n7",
+      "type": "backend",
+      "label": "Defined recovery path"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e2",
+      "from": "n1",
+      "to": "n4"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n4",
+      "to": "n5"
+    },
+    {
+      "id": "e5",
+      "from": "n5",
+      "to": "n6"
+    },
+    {
+      "id": "e6",
+      "from": "n5",
+      "to": "n7"
+    }
+  ]
+}

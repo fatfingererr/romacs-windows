@@ -1,0 +1,96 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "启动与活动映像",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/architecture-runtime-live-images.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "已初始化的 Lisp 世界"
+    },
+    {
+      "id": "n1",
+      "type": "database",
+      "label": "世界快照"
+    },
+    {
+      "id": "n2",
+      "type": "database",
+      "label": "缓冲区与会话状态"
+    },
+    {
+      "id": "n3",
+      "type": "database",
+      "label": "原子会话映像"
+    },
+    {
+      "id": "n4",
+      "type": "database",
+      "label": "受监督的恢复"
+    },
+    {
+      "id": "n5",
+      "type": "security",
+      "label": "地址与对象验证"
+    },
+    {
+      "id": "n6",
+      "type": "database",
+      "label": "可恢复的会话"
+    },
+    {
+      "id": "n7",
+      "type": "backend",
+      "label": "明确的恢复路径"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e2",
+      "from": "n1",
+      "to": "n4"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n4",
+      "to": "n5"
+    },
+    {
+      "id": "e5",
+      "from": "n5",
+      "to": "n6"
+    },
+    {
+      "id": "e6",
+      "from": "n5",
+      "to": "n7"
+    }
+  ]
+}

@@ -9,13 +9,7 @@ Romacs 服務是選用、有上限的、受監督且獨立封裝的元件。Lisp
 5. **循序效果：**Lisp 在對應擁有者上套用緩衝區、顯示與選項變更。
 6. **封裝：**核心建置與啟動不要求服務的外部執行階段。
 
-```mermaid
-flowchart LR
-    Discover[發現端點] --> Hello[協商協定與限制]
-    Hello --> Request[帶 ID 的請求]
-    Request --> Reply[回覆或結構化錯誤]
-    Reply --> Owner[擁有者套用效果]
-```
+<ArchifyDiagram name="architecture-services-service-contract" />
 
 服務不存在時，應在命令邊界產生可處理的錯誤，而不是導致載入失敗或削弱編輯器核心。
 

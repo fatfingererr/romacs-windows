@@ -2,17 +2,7 @@
 
 Worker VMs run pure, CPU-bound Elisp over frozen inputs. They exchange messages with the owning VM instead of sharing mutable Lisp objects.
 
-```mermaid
-sequenceDiagram
-    participant M as Main VM
-    participant F as Frozen snapshot
-    participant W as Worker VM
-    M->>F: Freeze inputs and version
-    F->>W: Start pure computation
-    W->>W: Parse, search, or transform
-    W-->>M: Message with result and version
-    M->>M: Reject stale result or apply at owner boundary
-```
+<ArchifyDiagram name="architecture-runtime-worker-vms" />
 
 **Suitable work** includes parsing, searching, synchronization, and transformations whose inputs can be frozen and whose outputs are data.
 

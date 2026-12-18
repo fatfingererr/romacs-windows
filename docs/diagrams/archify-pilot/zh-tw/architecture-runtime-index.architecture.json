@@ -1,0 +1,91 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "執行階段與 Lisp 機器",
+    "locale": "zh-TW",
+    "output": "docs/public/diagrams/archify-pilot/zh-tw/architecture-runtime-index.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "Emacs Lisp 策略"
+    },
+    {
+      "id": "n1",
+      "type": "backend",
+      "label": "讀取器與編譯器"
+    },
+    {
+      "id": "n2",
+      "type": "backend",
+      "label": "求值器與原始函式"
+    },
+    {
+      "id": "n3",
+      "type": "database",
+      "label": "物件記憶體與 GC"
+    },
+    {
+      "id": "n4",
+      "type": "database",
+      "label": "編輯器儲存與核心"
+    },
+    {
+      "id": "n5",
+      "type": "backend",
+      "label": "執行回合與等待"
+    },
+    {
+      "id": "n6",
+      "type": "database",
+      "label": "快照與背景工作 VM"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n2",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n4",
+      "to": "n2"
+    },
+    {
+      "id": "e5",
+      "from": "n2",
+      "to": "n5"
+    },
+    {
+      "id": "e6",
+      "from": "n4",
+      "to": "n6"
+    }
+  ]
+}

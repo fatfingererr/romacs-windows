@@ -1,0 +1,96 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "持久 AI 代理契約",
+    "locale": "zh-TW",
+    "output": "docs/public/diagrams/archify-pilot/zh-tw/porting-agents-persistent-contract.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "持久 AI 代理主機"
+    },
+    {
+      "id": "n1",
+      "type": "security",
+      "label": "明確的持久擁有者"
+    },
+    {
+      "id": "n2",
+      "type": "database",
+      "label": "所有權與存活記錄"
+    },
+    {
+      "id": "n3",
+      "type": "messagebus",
+      "label": "私有控制端點"
+    },
+    {
+      "id": "n4",
+      "type": "database",
+      "label": "持久記錄檔"
+    },
+    {
+      "id": "n5",
+      "type": "backend",
+      "label": "編輯器連線 A"
+    },
+    {
+      "id": "n6",
+      "type": "backend",
+      "label": "編輯器連線 B"
+    },
+    {
+      "id": "n7",
+      "type": "backend",
+      "label": "主機與連線世代"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n0",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n0",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n0",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n5",
+      "to": "n3"
+    },
+    {
+      "id": "e5",
+      "from": "n6",
+      "to": "n3"
+    },
+    {
+      "id": "e6",
+      "from": "n3",
+      "to": "n7"
+    }
+  ]
+}

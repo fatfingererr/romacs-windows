@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "基礎機制",
+    "locale": "zh-TW",
+    "output": "docs/public/diagrams/archify-pilot/zh-tw/porting-foundation-index.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "標準化路徑"
+    },
+    {
+      "id": "n1",
+      "type": "frontend",
+      "label": "原生建置環境"
+    },
+    {
+      "id": "n2",
+      "type": "backend",
+      "label": "原始碼完整性"
+    },
+    {
+      "id": "n3",
+      "type": "backend",
+      "label": "編譯邊界"
+    },
+    {
+      "id": "n4",
+      "type": "database",
+      "label": "配置器與記憶體策略"
+    },
+    {
+      "id": "n5",
+      "type": "messagebus",
+      "label": "協定能力"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n2",
+      "to": "n1"
+    },
+    {
+      "id": "e2",
+      "from": "n1",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n4",
+      "to": "n5"
+    }
+  ]
+}

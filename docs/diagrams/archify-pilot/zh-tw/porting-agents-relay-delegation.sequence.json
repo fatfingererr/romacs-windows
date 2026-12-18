@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "MCP 中繼與委派",
+    "locale": "zh-TW",
+    "output": "docs/public/diagrams/archify-pilot/zh-tw/porting-agents-relay-delegation.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "column_fit": "spread"
+  },
+  "participants": [
+    {
+      "id": "p0",
+      "type": "backend",
+      "label": "AI 代理執行框架"
+    },
+    {
+      "id": "p1",
+      "type": "backend",
+      "label": "MCP 中繼"
+    },
+    {
+      "id": "p2",
+      "type": "backend",
+      "label": "Romacs 機器"
+    },
+    {
+      "id": "p3",
+      "type": "database",
+      "label": "被委派的 worktree 工作階段"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m0",
+      "from": "p0",
+      "to": "p1",
+      "y": 170,
+      "label": "有上限的 MCP 請求"
+    },
+    {
+      "id": "m1",
+      "from": "p1",
+      "to": "p2",
+      "y": 250,
+      "label": "工具或編輯器請求"
+    },
+    {
+      "id": "m2",
+      "from": "p2",
+      "to": "p1",
+      "y": 330,
+      "label": "結構化結果或錯誤",
+      "variant": "return"
+    },
+    {
+      "id": "m3",
+      "from": "p1",
+      "to": "p0",
+      "y": 410,
+      "label": "MCP 回應",
+      "variant": "return"
+    },
+    {
+      "id": "m4",
+      "from": "p0",
+      "to": "p1",
+      "y": 490,
+      "label": "委派請求"
+    },
+    {
+      "id": "m5",
+      "from": "p1",
+      "to": "p3",
+      "y": 570,
+      "label": "建立或連線至自有工作階段"
+    },
+    {
+      "id": "m6",
+      "from": "p3",
+      "to": "p0",
+      "y": 650,
+      "label": "具版本的委派結果",
+      "variant": "return"
+    }
+  ]
+}

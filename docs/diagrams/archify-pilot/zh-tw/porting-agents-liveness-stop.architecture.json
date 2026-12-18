@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "存活與停止通道",
+    "locale": "zh-TW",
+    "output": "docs/public/diagrams/archify-pilot/zh-tw/porting-agents-liveness-stop.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "database",
+      "label": "鎖定記錄"
+    },
+    {
+      "id": "n1",
+      "type": "security",
+      "label": "擁有者處理程序與身分有效？"
+    },
+    {
+      "id": "n2",
+      "type": "database",
+      "label": "過期鎖定復原"
+    },
+    {
+      "id": "n3",
+      "type": "backend",
+      "label": "使用中的持久主機"
+    },
+    {
+      "id": "n4",
+      "type": "backend",
+      "label": "獨立停止連線"
+    },
+    {
+      "id": "n5",
+      "type": "backend",
+      "label": "確認處理程序與世代"
+    },
+    {
+      "id": "n6",
+      "type": "security",
+      "label": "終止並清理所有權"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2",
+      "label": "否"
+    },
+    {
+      "id": "e2",
+      "from": "n1",
+      "to": "n3",
+      "label": "是"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n4",
+      "to": "n5"
+    },
+    {
+      "id": "e5",
+      "from": "n5",
+      "to": "n6"
+    }
+  ]
+}

@@ -15,13 +15,7 @@ Editor state is deliberately separable from evaluation. `romacs-store` owns vers
 - Mutation rules remain independent of fonts and rendering.
 - Frozen inputs can cross snapshot and worker boundaries without sharing arbitrary VM objects.
 
-```mermaid
-flowchart LR
-    Command[Lisp command] --> Claim[Buffer write claim]
-    Claim --> Transaction[Store transaction]
-    Transaction --> Version[New editor version]
-    Version --> Snapshot[Owned display or worker input]
-```
+<ArchifyDiagram name="architecture-runtime-editor-state" />
 
 A command changes text through the claim and transaction path; presentation observes the resulting version rather than the command's temporary working state.
 

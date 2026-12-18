@@ -10,14 +10,7 @@
 
 **代次安全。** 重启创建新代次，使旧句柄失效，并要求重新协调状态。
 
-```mermaid
-flowchart TD
-    Failure[服务故障或断连] --> Event[结构化错误或终止事件]
-    Event --> Lisp[Lisp 负责方接收事件]
-    Lisp --> User[用户可见且可处理的结果]
-    Lisp --> Restart[显式重启决策]
-    Restart --> Epoch[新代次与新句柄]
-```
+<ArchifyDiagram name="architecture-invariants-services" />
 
 ---
 

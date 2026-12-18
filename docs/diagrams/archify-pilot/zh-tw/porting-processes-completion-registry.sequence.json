@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "完成項目登錄",
+    "locale": "zh-TW",
+    "output": "docs/public/diagrams/archify-pilot/zh-tw/porting-processes-completion-registry.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "column_fit": "spread"
+  },
+  "participants": [
+    {
+      "id": "p0",
+      "type": "external",
+      "label": "處理程序執行階段"
+    },
+    {
+      "id": "p1",
+      "type": "database",
+      "label": "IOCP 登錄"
+    },
+    {
+      "id": "p2",
+      "type": "backend",
+      "label": "原生控制代碼"
+    },
+    {
+      "id": "p3",
+      "type": "backend",
+      "label": "主 VM"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m0",
+      "from": "p0",
+      "to": "p1",
+      "y": 170,
+      "label": "以來源世代登錄控制代碼"
+    },
+    {
+      "id": "m1",
+      "from": "p1",
+      "to": "p2",
+      "y": 250,
+      "label": "關聯原生完成項目"
+    },
+    {
+      "id": "m2",
+      "from": "p2",
+      "to": "p1",
+      "y": 330,
+      "label": "位元組、EOF 或錯誤",
+      "variant": "return",
+      "note": "驗證來源與世代"
+    },
+    {
+      "id": "m3",
+      "from": "p1",
+      "to": "p3",
+      "y": 410,
+      "label": "通道、篩選器或哨兵事件",
+      "variant": "return",
+      "note": "在擁有者邊界套用可見效果"
+    }
+  ]
+}

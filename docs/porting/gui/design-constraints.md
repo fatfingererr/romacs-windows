@@ -10,14 +10,7 @@ The graphical host is constrained by the same architecture as every other Romacs
 - ACLs, locks, backups, and streams are part of save correctness.
 - GPU and native-window errors remain outside evaluator state.
 
-```mermaid
-flowchart LR
-    NativeEvent[Native event] --> SharedCommand[Shared command]
-    SharedCommand --> Claim[Write claim if needed]
-    Claim --> State[Editor state]
-    State --> Snapshot[Immutable snapshot]
-    Snapshot --> NativeSurface[Native surface]
-```
+<ArchifyDiagram name="porting-gui-design-constraints" />
 
 This loop is the only editor path; native convenience APIs do not create shortcuts around it.
 

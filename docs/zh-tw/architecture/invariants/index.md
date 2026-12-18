@@ -2,15 +2,7 @@
 
 不變條件讓架構意圖變得可執行。它們約束相依性、狀態所有權、相容性、原生程式碼與服務行為。
 
-```mermaid
-flowchart TD
-    Dependencies[相依性規則] --> Ownership[所有權規則]
-    Compatibility[相容性規則] --> Ownership
-    Ownership --> Native[原生程式碼規則]
-    Ownership --> Services[服務規則]
-    Native --> Checklist[變更檢查清單]
-    Services --> Checklist
-```
+<ArchifyDiagram name="architecture-invariants-index" />
 
 **閱讀路徑。**
 

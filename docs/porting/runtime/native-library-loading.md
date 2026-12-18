@@ -9,14 +9,7 @@ Native library resolution is constrained so foreign calls do not depend on uncon
 - Load through the constrained Windows library mechanism.
 - Report missing or incompatible libraries as explicit errors.
 
-```mermaid
-flowchart LR
-    Name[Requested library] --> Resolve[Constrained resolution]
-    Resolve --> Validate[Architecture and dependency validation]
-    Validate --> Load[Native DLL handle]
-    Load --> FFI[libffi call boundary]
-    FFI --> VM[Synchronous VM execution]
-```
+<ArchifyDiagram name="porting-runtime-native-library-loading" />
 
 **FFI boundary.** A foreign call runs on the calling VM. A crash can terminate the process and a slow call can stall it; stateful or long-running work belongs in an external service.
 

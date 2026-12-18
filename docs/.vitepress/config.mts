@@ -1,12 +1,11 @@
 import { defineConfig } from 'vitepress'
-import { withMermaid } from 'vitepress-plugin-mermaid'
 import architecture from './sidebar-architecture.mjs'
 import porting from './sidebar-porting.mjs'
 import project from './sidebar-project.mjs'
 import zhSidebar from './sidebar-zh.mjs'
 import zhTwSidebar from './sidebar-zh-tw.mjs'
 
-export default withMermaid(defineConfig({
+export default defineConfig({
   lang: 'en-US',
   title: 'Romacs for Windows',
   description: 'A progressive guide to Romacs architecture and native Windows design.',
@@ -126,14 +125,6 @@ export default withMermaid(defineConfig({
       }
     }
   },
-  mermaid: {
-    securityLevel: 'strict',
-    flowchart: { curve: 'basis', htmlLabels: true },
-    sequence: { useMaxWidth: true }
-  },
-  mermaidPlugin: {
-    class: 'mermaid'
-  },
   themeConfig: {
     nav: [
       { text: 'Architecture', link: '/architecture/' },
@@ -195,4 +186,4 @@ export default withMermaid(defineConfig({
       copyright: 'Native Windows design documentation. Not affiliated with the FSF or GNU Project.'
     }
   }
-}))
+})

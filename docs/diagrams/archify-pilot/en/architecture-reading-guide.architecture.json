@@ -1,0 +1,81 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Architecture Reading Guide",
+    "locale": "en",
+    "output": "docs/public/diagrams/archify-pilot/en/architecture-reading-guide.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "database",
+      "label": "Runtime: who owns state?"
+    },
+    {
+      "id": "n1",
+      "type": "backend",
+      "label": "Concurrency: when can work run elsewhere?"
+    },
+    {
+      "id": "n2",
+      "type": "database",
+      "label": "Display: how does state become pixels?"
+    },
+    {
+      "id": "n3",
+      "type": "backend",
+      "label": "Services: when should work leave the process?"
+    },
+    {
+      "id": "n4",
+      "type": "backend",
+      "label": "Invariants: which dependencies are forbidden?"
+    },
+    {
+      "id": "n5",
+      "type": "backend",
+      "label": "Repository map: where is the contract implemented?"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n0",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n1",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n2",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n3",
+      "to": "n4"
+    },
+    {
+      "id": "e5",
+      "from": "n4",
+      "to": "n5"
+    }
+  ]
+}

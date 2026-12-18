@@ -2,17 +2,7 @@
 
 The graphical host connects native Windows events and surfaces to the shared VM and display pipeline. Its pages separate windowing, text input, pointer input, saving, and verification.
 
-```mermaid
-flowchart LR
-    Window[winit window] --> Host[Windows host]
-    IME[Microsoft IME] --> Host
-    Clipboard[Clipboard and mouse] --> Host
-    Host --> VM[Shared VM commands]
-    VM --> Snapshot[Immutable frame]
-    Snapshot --> GPU[wgpu and Vulkan]
-    GPU --> Window
-    VM --> Save[Native save capabilities]
-```
+<ArchifyDiagram name="porting-gui-index" />
 
 **Reading path.**
 

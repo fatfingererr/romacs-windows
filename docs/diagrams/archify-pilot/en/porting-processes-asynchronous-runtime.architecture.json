@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Asynchronous Process Runtime",
+    "locale": "en",
+    "output": "docs/public/diagrams/archify-pilot/en/porting-processes-asynchronous-runtime.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "messagebus",
+      "label": "Lisp process request"
+    },
+    {
+      "id": "n1",
+      "type": "backend",
+      "label": "Shared process model"
+    },
+    {
+      "id": "n2",
+      "type": "backend",
+      "label": "Native process adapter"
+    },
+    {
+      "id": "n3",
+      "type": "database",
+      "label": "Completion registry"
+    },
+    {
+      "id": "n4",
+      "type": "security",
+      "label": "Owning VM applies effects"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n1"
+    },
+    {
+      "id": "e4",
+      "from": "n1",
+      "to": "n4"
+    }
+  ]
+}

@@ -1,0 +1,70 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Replay and Reattachment",
+    "locale": "en",
+    "output": "docs/public/diagrams/archify-pilot/en/porting-agents-replay-reattachment.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "column_fit": "spread"
+  },
+  "participants": [
+    {
+      "id": "p0",
+      "type": "backend",
+      "label": "Editor attachment"
+    },
+    {
+      "id": "p1",
+      "type": "backend",
+      "label": "Persistent host"
+    },
+    {
+      "id": "p2",
+      "type": "database",
+      "label": "Journal"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m0",
+      "from": "p0",
+      "to": "p1",
+      "y": 170,
+      "label": "Attach with agent identity",
+      "note": "Validate owner and endpoint epoch"
+    },
+    {
+      "id": "m1",
+      "from": "p1",
+      "to": "p2",
+      "y": 250,
+      "label": "Read durable session sequence"
+    },
+    {
+      "id": "m2",
+      "from": "p2",
+      "to": "p1",
+      "y": 330,
+      "label": "Events and checkpoint",
+      "variant": "return"
+    },
+    {
+      "id": "m3",
+      "from": "p1",
+      "to": "p0",
+      "y": 410,
+      "label": "Snapshot plus ordered replay",
+      "variant": "return",
+      "note": "Reconcile UI and invalidate old handles"
+    },
+    {
+      "id": "m4",
+      "from": "p0",
+      "to": "p1",
+      "y": 490,
+      "label": "Begin requests in attachment epoch"
+    }
+  ]
+}

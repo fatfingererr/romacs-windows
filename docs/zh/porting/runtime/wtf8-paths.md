@@ -2,14 +2,7 @@
 
 WTF-8 让 Windows 路径文本跨越 Rust 与 Lisp 边界，而不假定每条原生路径都是有效 UTF-8。
 
-```mermaid
-flowchart LR
-    Wide[Windows 宽字符路径] --> WTF8[WTF-8 表示]
-    WTF8 --> Lisp[Lisp 可见路径]
-    Lisp --> WTF8
-    WTF8 --> Wide
-    Wide --> Identity[相同原生文件身份]
-```
+<ArchifyDiagram name="porting-runtime-wtf8-paths" />
 
 **边界规则。** 转换发生在显式宿主接口。任意文本不会仅因使用相同字符串类型就被当作路径。
 

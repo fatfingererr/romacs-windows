@@ -1,0 +1,86 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "Recorded core Lisp comparison",
+    "locale": "en",
+    "output": "docs/public/diagrams/archify-pilot/en/porting-runtime-lisp-compatibility.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    },
+    "viewBox": [
+      840,
+      540
+    ]
+  },
+  "lanes": [
+    {
+      "id": "summary",
+      "label": "2,536 recorded comparisons"
+    },
+    {
+      "id": "agreement",
+      "label": "Main agreement"
+    },
+    {
+      "id": "difference",
+      "label": "Explicit differences"
+    }
+  ],
+  "mainPath": [
+    "total",
+    "agreeing"
+  ],
+  "nodes": [
+    {
+      "id": "total",
+      "lane": "summary",
+      "col": 0,
+      "type": "external",
+      "label": "2,536"
+    },
+    {
+      "id": "agreeing",
+      "lane": "agreement",
+      "col": 1,
+      "type": "backend",
+      "label": "Agreeing cases: 2,532",
+      "width": 320
+    },
+    {
+      "id": "differences",
+      "lane": "difference",
+      "col": 1,
+      "type": "security",
+      "label": "Explicit datum-conversion differences: 4",
+      "width": 320
+    }
+  ],
+  "edges": [
+    {
+      "id": "total-agreeing",
+      "from": "total",
+      "to": "agreeing",
+      "label": "99.84%",
+      "role": "main"
+    },
+    {
+      "id": "total-differences",
+      "from": "total",
+      "to": "differences",
+      "label": "0.16%",
+      "role": "branch"
+    }
+  ],
+  "semanticChecks": {
+    "allowedRoots": [
+      "total"
+    ],
+    "allowedTerminals": [
+      "agreeing",
+      "differences"
+    ]
+  }
+}

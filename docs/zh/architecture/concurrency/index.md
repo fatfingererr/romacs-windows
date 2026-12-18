@@ -2,16 +2,7 @@
 
 Romacs 保持 Lisp 可见语义顺序执行，同时允许独立工作在其他位置运行。正确机制取决于所有权，而不是对线程的普遍偏好。
 
-```mermaid
-flowchart TD
-    Work[工作项] --> Mutate{修改任意 Lisp 状态？}
-    Mutate -->|是| Owner[所属虚拟机]
-    Mutate -->|否| Frozen{消费冻结输入？}
-    Frozen -->|是| Isolate[工作虚拟机或原生组件]
-    Frozen -->|否| Runtime{独立运行时或故障域？}
-    Runtime -->|是| Service[外部进程]
-    Runtime -->|否| Host[范围狭窄的宿主执行]
-```
+<ArchifyDiagram name="architecture-concurrency-index" />
 
 **阅读路径。**
 

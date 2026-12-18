@@ -10,15 +10,7 @@
 - Establish stdio endpoints and close unused parent or child ends.
 - Associate child lifetime with the declared editor, job, or service owner.
 
-```mermaid
-flowchart TD
-    Handles[Candidate parent handles] --> Filter[Explicit inheritance filter]
-    Filter --> Create[CreateProcessW]
-    Create --> Child[Native child]
-    Create --> Job[Job or owner registration]
-    Job --> Cleanup[Deterministic cleanup]
-    Child --> Cleanup
-```
+<ArchifyDiagram name="porting-processes-process-creation" />
 
 **Security and resource rule.** Broad inheritance can leak unrelated resources. Handle-list containment and cleanup are part of process correctness, not optional hardening.
 

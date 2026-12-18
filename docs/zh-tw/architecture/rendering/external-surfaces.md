@@ -2,14 +2,7 @@
 
 外部表面允許另一個處理程序產生影格，同時不讓它存取 VM 記憶體或 Romacs 表面的內部所有權。
 
-```mermaid
-flowchart LR
-    Producer[外部影格生產者] --> Wire[具版本的傳輸記錄]
-    Wire --> Import[資源匯入與驗證]
-    Import --> Runtime[顯示執行階段]
-    Runtime --> GPU[算繪器裝置]
-    Producer -. 生命週期與世代 .-> Import
-```
+<ArchifyDiagram name="architecture-rendering-external-surfaces" />
 
 **傳輸契約定義：**共用資源生命週期、生產者與消費者同步、裝置相容性、有上限的佇列、失敗復原與流所有權。
 

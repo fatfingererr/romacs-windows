@@ -2,16 +2,7 @@
 
 原生執行階段設計把 Windows 身分、安全性、檔案與完成來源連結到共用 VM。閱讀路徑從能力開始，以 Lisp 層證據結束。
 
-```mermaid
-flowchart TD
-    Security[來源、端點、SID 與 ACL] --> Paths[WTF-8 與標準化路徑]
-    Paths --> Identity[檔案與使用者身分]
-    Identity --> Save[取代、鎖與備份]
-    Security --> Sources[帶世代標籤的來源]
-    Sources --> VM[原生 VM 求值]
-    VM --> Stack[有上限的堆疊成長]
-    Stack --> Lisp[Core Lisp 相容性]
-```
+<ArchifyDiagram name="porting-runtime-index" />
 
 **閱讀路徑。**
 

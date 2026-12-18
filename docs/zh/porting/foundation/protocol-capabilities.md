@@ -6,14 +6,7 @@
 
 **原生层。** 套接字创建、句柄或描述符传递、监督与端点发现，需要同一契约的原生实现。
 
-```mermaid
-flowchart LR
-    Types[可移植记录与请求] --> Contract[服务契约]
-    Contract --> Transport[原生传输能力]
-    Contract --> Supervisor[原生监督能力]
-    Transport --> Discovery[运行时发现]
-    Supervisor --> Discovery
-```
+<ArchifyDiagram name="porting-foundation-protocol-capabilities" />
 
 **诚实缺失。** Keeper 与远程数据类型不表示 keeper 或远程连接正在活动。可选能力在运行时发现，核心编辑器无需它们即可启动。
 

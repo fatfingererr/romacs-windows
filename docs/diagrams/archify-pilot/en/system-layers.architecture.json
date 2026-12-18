@@ -1,0 +1,78 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "System Layers",
+    "locale": "en",
+    "output": "docs/public/diagrams/archify-pilot/en/system-layers.html",
+    "quality_profile": "showcase",
+    "feedback_links": false
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "contracts",
+      "type": "backend",
+      "label": "Pure data and protocol crates"
+    },
+    {
+      "id": "vm",
+      "type": "backend",
+      "label": "VM"
+    },
+    {
+      "id": "store",
+      "type": "database",
+      "label": "Editor state"
+    },
+    {
+      "id": "display",
+      "type": "frontend",
+      "label": "Presentation"
+    },
+    {
+      "id": "lisp",
+      "type": "backend",
+      "label": "Lisp policy"
+    },
+    {
+      "id": "host",
+      "type": "backend",
+      "label": "Host traits"
+    }
+  ],
+  "connections": [
+    {
+      "id": "contracts-vm",
+      "from": "contracts",
+      "to": "vm"
+    },
+    {
+      "id": "contracts-store",
+      "from": "contracts",
+      "to": "store"
+    },
+    {
+      "id": "contracts-display",
+      "from": "contracts",
+      "to": "display"
+    },
+    {
+      "id": "lisp-vm",
+      "from": "lisp",
+      "to": "vm"
+    },
+    {
+      "id": "vm-host",
+      "from": "vm",
+      "to": "host"
+    },
+    {
+      "id": "display-host",
+      "from": "display",
+      "to": "host"
+    }
+  ]
+}

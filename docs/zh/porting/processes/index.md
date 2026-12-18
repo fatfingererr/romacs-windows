@@ -2,16 +2,7 @@
 
 Windows 进程通过一个完成项注册表及现有进程、通道、过滤器与哨兵模型集成到 Romacs。
 
-```mermaid
-flowchart LR
-    Lisp[Lisp 进程 API] --> Runtime[Romacs 进程运行时]
-    Runtime --> Registry[IOCP 支持的来源注册表]
-    Registry --> Create[CreateProcessW 与句柄列表]
-    Create --> Child[原生子进程与作业所有权]
-    Child --> Registry
-    Registry --> Events[过滤器、哨兵与等待事件]
-    Events --> Lisp
-```
+<ArchifyDiagram name="porting-processes-index" />
 
 **阅读路径。**
 

@@ -1,0 +1,81 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "儲存庫地圖",
+    "locale": "zh-TW",
+    "output": "docs/public/diagrams/archify-pilot/zh-tw/architecture-repository-map-index.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "核心應用程式與編輯器"
+    },
+    {
+      "id": "n1",
+      "type": "frontend",
+      "label": "顯示與內容"
+    },
+    {
+      "id": "n2",
+      "type": "backend",
+      "label": "執行與整合"
+    },
+    {
+      "id": "n3",
+      "type": "backend",
+      "label": "測試與治理"
+    },
+    {
+      "id": "n4",
+      "type": "backend",
+      "label": "最上層契約"
+    },
+    {
+      "id": "n5",
+      "type": "backend",
+      "label": "文件分支"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n0",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n1",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e4",
+      "from": "n3",
+      "to": "n4"
+    },
+    {
+      "id": "e5",
+      "from": "n4",
+      "to": "n5"
+    }
+  ]
+}

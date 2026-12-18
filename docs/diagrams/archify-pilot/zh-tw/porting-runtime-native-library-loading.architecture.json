@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "原生程式庫載入",
+    "locale": "zh-TW",
+    "output": "docs/public/diagrams/archify-pilot/zh-tw/porting-runtime-native-library-loading.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "messagebus",
+      "label": "請求的程式庫"
+    },
+    {
+      "id": "n1",
+      "type": "backend",
+      "label": "受限解析"
+    },
+    {
+      "id": "n2",
+      "type": "security",
+      "label": "架構與依賴驗證"
+    },
+    {
+      "id": "n3",
+      "type": "backend",
+      "label": "原生 DLL 控制代碼"
+    },
+    {
+      "id": "n4",
+      "type": "security",
+      "label": "libffi 呼叫邊界"
+    },
+    {
+      "id": "n5",
+      "type": "backend",
+      "label": "同步 VM 執行"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n4",
+      "to": "n5"
+    }
+  ]
+}

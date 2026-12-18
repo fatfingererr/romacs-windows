@@ -2,14 +2,7 @@
 
 An executable, an integrated editor, and a distributable package are different deliverables with different verification requirements.
 
-```mermaid
-flowchart LR
-    Binary[Native executable] --> Integration[Integrated editor behavior]
-    Integration --> Package[Installer or portable archive]
-    Package --> Checksum[Checksum manifest]
-    Checksum --> Signature[Detached signature]
-    Signature --> Release[Immutable release artifact]
-```
+<ArchifyDiagram name="porting-gui-distribution-boundary" />
 
 **Package contract.** Requirements, file layout, native dependencies, and launch behavior are explicit.
 

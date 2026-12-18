@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "MCP Relay and Delegation",
+    "locale": "en",
+    "output": "docs/public/diagrams/archify-pilot/en/porting-agents-relay-delegation.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "column_fit": "spread"
+  },
+  "participants": [
+    {
+      "id": "p0",
+      "type": "backend",
+      "label": "Agent harness"
+    },
+    {
+      "id": "p1",
+      "type": "backend",
+      "label": "MCP relay"
+    },
+    {
+      "id": "p2",
+      "type": "backend",
+      "label": "Romacs machine"
+    },
+    {
+      "id": "p3",
+      "type": "database",
+      "label": "Delegated worktree session"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m0",
+      "from": "p0",
+      "to": "p1",
+      "y": 170,
+      "label": "Bounded MCP request"
+    },
+    {
+      "id": "m1",
+      "from": "p1",
+      "to": "p2",
+      "y": 250,
+      "label": "Tool or editor request"
+    },
+    {
+      "id": "m2",
+      "from": "p2",
+      "to": "p1",
+      "y": 330,
+      "label": "Structured result or error",
+      "variant": "return"
+    },
+    {
+      "id": "m3",
+      "from": "p1",
+      "to": "p0",
+      "y": 410,
+      "label": "MCP response",
+      "variant": "return"
+    },
+    {
+      "id": "m4",
+      "from": "p0",
+      "to": "p1",
+      "y": 490,
+      "label": "Delegation request"
+    },
+    {
+      "id": "m5",
+      "from": "p1",
+      "to": "p3",
+      "y": 570,
+      "label": "Create or attach owned session"
+    },
+    {
+      "id": "m6",
+      "from": "p3",
+      "to": "p0",
+      "y": 650,
+      "label": "Versioned delegation result",
+      "variant": "return"
+    }
+  ]
+}

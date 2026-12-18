@@ -2,16 +2,7 @@
 
 `romacs_vm::Vm` 型別表示一台 Lisp 機器。Rust 實作那些正確性依賴原生所有權、記憶體配置或可預測底層行為的設施。
 
-```mermaid
-flowchart TD
-    Vm[romacs_vm::Vm] --> Objects[物件記憶體與 GC]
-    Vm --> Read[讀取器]
-    Vm --> Eval[求值器與編譯器]
-    Vm --> Prim[原始函式]
-    Vm --> Buffers[緩衝區與文字]
-    Vm --> Proc[處理程序與計時器]
-    Vm --> Syntax[語法基礎設施]
-```
+<ArchifyDiagram name="architecture-runtime-rust-machine" />
 
 **原生設施包括：**讀取與求值、載入、物件根參照、正規表示式、JSON、tree-sitter、語法摘要、處理程序監督以及顯示主機整合。
 

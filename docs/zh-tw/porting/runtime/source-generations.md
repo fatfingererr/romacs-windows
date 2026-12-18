@@ -2,19 +2,7 @@
 
 帶世代標籤的來源身分，防止較早資源生命週期的遲到完成結果恢復較新的操作。
 
-```mermaid
-sequenceDiagram
-    participant S as 來源登錄
-    participant A as 等待 A
-    participant B as 等待 B
-    S->>A: 簽發鍵（來源 X，世代 1）
-    A->>S: 關閉或取代來源 X
-    S->>B: 簽發鍵（來源 X，世代 2）
-    A-->>S: 世代 1 的遲到完成結果
-    S-->>A: 作為過期結果拒絕
-    B-->>S: 世代 2 的完成結果
-    S-->>B: 交付給相符的等待
-```
+<ArchifyDiagram name="porting-runtime-source-generations" />
 
 **身分包含執行個體世代。** 重複使用的數值控制代碼或路徑名不足以識別來源。
 

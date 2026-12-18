@@ -1,0 +1,78 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "背景工作隔離",
+    "locale": "zh-TW",
+    "output": "docs/public/diagrams/archify-pilot/zh-tw/architecture-concurrency-worker-isolation.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "messagebus",
+      "label": "具版本的凍結請求"
+    },
+    {
+      "id": "n1",
+      "type": "backend",
+      "label": "背景工作 VM"
+    },
+    {
+      "id": "n2",
+      "type": "backend",
+      "label": "具版本的結果"
+    },
+    {
+      "id": "n3",
+      "type": "security",
+      "label": "仍相符擁有者狀態？"
+    },
+    {
+      "id": "n4",
+      "type": "security",
+      "label": "在循序邊界套用"
+    },
+    {
+      "id": "n5",
+      "type": "backend",
+      "label": "作為過期結果丟棄"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n4",
+      "label": "是"
+    },
+    {
+      "id": "e4",
+      "from": "n3",
+      "to": "n5",
+      "label": "否"
+    }
+  ]
+}

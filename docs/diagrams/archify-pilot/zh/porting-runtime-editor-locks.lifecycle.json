@@ -1,0 +1,81 @@
+{
+  "schema_version": 3,
+  "diagram_type": "lifecycle",
+  "meta": {
+    "title": "保守的编辑器锁",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/porting-runtime-editor-locks.html",
+    "quality_profile": "showcase",
+    "feedback_links": false
+  },
+  "mainPath": [
+    "s0",
+    "s1",
+    "s2"
+  ],
+  "states": [
+    {
+      "id": "s0",
+      "type": "start",
+      "label": "Unlocked"
+    },
+    {
+      "id": "s1",
+      "type": "active",
+      "label": "Owned"
+    },
+    {
+      "id": "s2",
+      "type": "success",
+      "label": "Released"
+    },
+    {
+      "id": "s3",
+      "type": "failure",
+      "label": "Contested"
+    },
+    {
+      "id": "s4",
+      "type": "waiting",
+      "label": "Stale",
+      "sublabel": "持锁者身份无效"
+    }
+  ],
+  "transitions": [
+    {
+      "id": "t1",
+      "from": "s0",
+      "to": "s1",
+      "label": "获取锁"
+    },
+    {
+      "id": "t2",
+      "from": "s1",
+      "to": "s2",
+      "label": "成功保存或关闭"
+    },
+    {
+      "id": "t3",
+      "from": "s1",
+      "to": "s3",
+      "label": "另一所有者持锁"
+    },
+    {
+      "id": "t4",
+      "from": "s0",
+      "to": "s4"
+    },
+    {
+      "id": "t5",
+      "from": "s4",
+      "to": "s0",
+      "label": "明确的过期锁恢复"
+    },
+    {
+      "id": "t6",
+      "from": "s3",
+      "to": "s2",
+      "label": "用户或所有者显式解决"
+    }
+  ]
+}

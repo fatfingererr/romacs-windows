@@ -1,0 +1,156 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "Native Decision Rules",
+    "locale": "en",
+    "output": "docs/public/diagrams/archify-pilot/en/decision-rules.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "lanes": [
+    {
+      "id": "decisions",
+      "label": "Contract and capability decisions"
+    },
+    {
+      "id": "implementation",
+      "label": "Native implementation"
+    },
+    {
+      "id": "evidence",
+      "label": "Behavior and failure evidence"
+    }
+  ],
+  "mainPath": [
+    "contract",
+    "mechanism",
+    "implement",
+    "verify"
+  ],
+  "nodes": [
+    {
+      "id": "contract",
+      "lane": "decisions",
+      "col": 0,
+      "type": "external",
+      "label": "Shared Romacs contract"
+    },
+    {
+      "id": "mechanism",
+      "lane": "decisions",
+      "col": 1,
+      "type": "security",
+      "label": "Native mechanism can preserve it?",
+      "width": 219
+    },
+    {
+      "id": "optional",
+      "lane": "decisions",
+      "col": 2,
+      "type": "security",
+      "label": "Can capability remain optional?",
+      "width": 205
+    },
+    {
+      "id": "contract-change",
+      "lane": "decisions",
+      "col": 4,
+      "type": "security",
+      "label": "Explicit contract-level design review",
+      "width": 246
+    },
+    {
+      "id": "implement",
+      "lane": "implementation",
+      "col": 2,
+      "type": "backend",
+      "label": "Implement behind existing boundary",
+      "width": 226
+    },
+    {
+      "id": "absent",
+      "lane": "implementation",
+      "col": 3,
+      "type": "external",
+      "label": "Report actionable absence"
+    },
+    {
+      "id": "verify",
+      "lane": "evidence",
+      "col": 4,
+      "type": "backend",
+      "label": "Behavior and failure evidence"
+    }
+  ],
+  "edges": [
+    {
+      "id": "contract-mechanism",
+      "from": "contract",
+      "to": "mechanism",
+      "role": "main"
+    },
+    {
+      "id": "mechanism-implement",
+      "from": "mechanism",
+      "to": "implement",
+      "label": "Yes",
+      "role": "main"
+    },
+    {
+      "id": "mechanism-optional",
+      "from": "mechanism",
+      "to": "optional",
+      "label": "No",
+      "role": "branch"
+    },
+    {
+      "id": "optional-absent",
+      "from": "optional",
+      "to": "absent",
+      "label": "Yes",
+      "role": "branch"
+    },
+    {
+      "id": "optional-contract-change",
+      "from": "optional",
+      "to": "contract-change",
+      "label": "No",
+      "role": "branch"
+    },
+    {
+      "id": "implement-verify",
+      "from": "implement",
+      "to": "verify",
+      "role": "main"
+    },
+    {
+      "id": "absent-verify",
+      "from": "absent",
+      "to": "verify",
+      "role": "branch"
+    }
+  ],
+  "semanticChecks": {
+    "allowedRoots": [
+      "contract"
+    ],
+    "allowedTerminals": [
+      "verify",
+      "contract-change"
+    ],
+    "requiredPaths": [
+      {
+        "from": "contract",
+        "to": "verify"
+      },
+      {
+        "from": "contract",
+        "to": "contract-change"
+      }
+    ]
+  }
+}

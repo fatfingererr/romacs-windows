@@ -1,0 +1,94 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "有上限的堆疊成長",
+    "locale": "zh-TW",
+    "output": "docs/public/diagrams/archify-pilot/zh-tw/porting-runtime-stack-growth.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "巢狀讀取器或編譯器呼叫"
+    },
+    {
+      "id": "n1",
+      "type": "security",
+      "label": "剩餘堆疊預算足夠？"
+    },
+    {
+      "id": "n2",
+      "type": "backend",
+      "label": "繼續在原生堆疊執行"
+    },
+    {
+      "id": "n3",
+      "type": "backend",
+      "label": "在配置上限內成長"
+    },
+    {
+      "id": "n4",
+      "type": "security",
+      "label": "超過上限？"
+    },
+    {
+      "id": "n5",
+      "type": "database",
+      "label": "明確錯誤，而非記憶體損壞"
+    },
+    {
+      "id": "n6",
+      "type": "database",
+      "label": "展開並復原執行狀態"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2",
+      "label": "是"
+    },
+    {
+      "id": "e2",
+      "from": "n1",
+      "to": "n3",
+      "label": "否"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n2"
+    },
+    {
+      "id": "e4",
+      "from": "n3",
+      "to": "n4"
+    },
+    {
+      "id": "e5",
+      "from": "n4",
+      "to": "n5",
+      "label": "是"
+    },
+    {
+      "id": "e6",
+      "from": "n2",
+      "to": "n6"
+    }
+  ]
+}

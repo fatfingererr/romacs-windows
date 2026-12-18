@@ -1,0 +1,81 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "进程创建与所有权",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/porting-processes-process-creation.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "候选父进程句柄"
+    },
+    {
+      "id": "n1",
+      "type": "backend",
+      "label": "显式继承过滤器"
+    },
+    {
+      "id": "n2",
+      "type": "backend",
+      "label": "CreateProcessW"
+    },
+    {
+      "id": "n3",
+      "type": "backend",
+      "label": "原生子进程"
+    },
+    {
+      "id": "n4",
+      "type": "security",
+      "label": "作业或所有者注册"
+    },
+    {
+      "id": "n5",
+      "type": "backend",
+      "label": "确定性清理"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n2",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n4",
+      "to": "n5"
+    },
+    {
+      "id": "e5",
+      "from": "n3",
+      "to": "n5"
+    }
+  ]
+}

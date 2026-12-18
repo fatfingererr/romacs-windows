@@ -1,0 +1,100 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "相容性不變條件",
+    "locale": "zh-TW",
+    "output": "docs/public/diagrams/archify-pilot/zh-tw/architecture-invariants-compatibility.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "external",
+      "label": "GNU 預期行為"
+    },
+    {
+      "id": "n1",
+      "type": "backend",
+      "label": "相容性測試"
+    },
+    {
+      "id": "n2",
+      "type": "backend",
+      "label": "Romacs 實作"
+    },
+    {
+      "id": "n3",
+      "type": "security",
+      "label": "可觀察行為一致？"
+    },
+    {
+      "id": "n4",
+      "type": "backend",
+      "label": "已驗證行為"
+    },
+    {
+      "id": "n5",
+      "type": "security",
+      "label": "有意差異？"
+    },
+    {
+      "id": "n6",
+      "type": "database",
+      "label": "差異記錄與測試"
+    },
+    {
+      "id": "n7",
+      "type": "backend",
+      "label": "修正實作"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n2",
+      "to": "n1"
+    },
+    {
+      "id": "e2",
+      "from": "n1",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n4",
+      "label": "是"
+    },
+    {
+      "id": "e4",
+      "from": "n3",
+      "to": "n5",
+      "label": "否"
+    },
+    {
+      "id": "e5",
+      "from": "n5",
+      "to": "n6",
+      "label": "是"
+    },
+    {
+      "id": "e6",
+      "from": "n5",
+      "to": "n7",
+      "label": "否"
+    }
+  ]
+}

@@ -1,0 +1,91 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Buffer Write Claims",
+    "locale": "en",
+    "output": "docs/public/diagrams/archify-pilot/en/architecture-concurrency-buffer-claims.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "messagebus",
+      "label": "Command A"
+    },
+    {
+      "id": "n1",
+      "type": "database",
+      "label": "Claim buffer A"
+    },
+    {
+      "id": "n2",
+      "type": "messagebus",
+      "label": "Command B"
+    },
+    {
+      "id": "n3",
+      "type": "database",
+      "label": "Claim buffer B"
+    },
+    {
+      "id": "n4",
+      "type": "backend",
+      "label": "Transaction A"
+    },
+    {
+      "id": "n5",
+      "type": "backend",
+      "label": "Transaction B"
+    },
+    {
+      "id": "n6",
+      "type": "database",
+      "label": "Snapshot version A"
+    },
+    {
+      "id": "n7",
+      "type": "database",
+      "label": "Snapshot version B"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e2",
+      "from": "n1",
+      "to": "n4"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n5"
+    },
+    {
+      "id": "e4",
+      "from": "n4",
+      "to": "n6"
+    },
+    {
+      "id": "e5",
+      "from": "n5",
+      "to": "n7"
+    }
+  ]
+}

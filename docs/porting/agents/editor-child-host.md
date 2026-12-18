@@ -2,15 +2,7 @@
 
 The editor-child shape runs `romacs-agent-host` as a child of the editor and exchanges bounded records over standard input and output.
 
-```mermaid
-flowchart LR
-    Lisp[Agent Lisp UI] --> Editor[Editor process]
-    Editor -->|stdin and stdout| Host[romacs-agent-host]
-    Host --> Harness[Agent harness]
-    Host --> Journal[Chat and journal records]
-    Editor --> Ownership[Editor-child lifetime]
-    Ownership --> Host
-```
+<ArchifyDiagram name="porting-agents-editor-child-host" />
 
 **Preserved behavior.** Chat, approvals, interrupt, stop, resume, fork, journal, replay, and the agent board use the established host protocol.
 

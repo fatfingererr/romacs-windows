@@ -1,0 +1,75 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Parking Instead of Nested Blocking",
+    "locale": "en",
+    "output": "docs/public/diagrams/archify-pilot/en/architecture-concurrency-parking.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "column_fit": "spread"
+  },
+  "participants": [
+    {
+      "id": "p0",
+      "type": "backend",
+      "label": "Host scheduler"
+    },
+    {
+      "id": "p1",
+      "type": "backend",
+      "label": "Main VM"
+    },
+    {
+      "id": "p2",
+      "type": "backend",
+      "label": "I/O source"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m0",
+      "from": "p0",
+      "to": "p1",
+      "y": 170,
+      "label": "Run turn A"
+    },
+    {
+      "id": "m1",
+      "from": "p1",
+      "to": "p2",
+      "y": 250,
+      "label": "Start asynchronous operation"
+    },
+    {
+      "id": "m2",
+      "from": "p1",
+      "to": "p0",
+      "y": 330,
+      "label": "Park turn A",
+      "variant": "return"
+    },
+    {
+      "id": "m3",
+      "from": "p0",
+      "to": "p1",
+      "y": 410,
+      "label": "Run unrelated turn B"
+    },
+    {
+      "id": "m4",
+      "from": "p2",
+      "to": "p0",
+      "y": 490,
+      "label": "Completion for A",
+      "variant": "return"
+    },
+    {
+      "id": "m5",
+      "from": "p0",
+      "to": "p1",
+      "y": 570,
+      "label": "Resume A if identity is valid"
+    }
+  ]
+}

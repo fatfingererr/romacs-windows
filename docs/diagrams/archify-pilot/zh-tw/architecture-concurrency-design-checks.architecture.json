@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "並行設計檢查",
+    "locale": "zh-TW",
+    "output": "docs/public/diagrams/archify-pilot/zh-tw/architecture-concurrency-design-checks.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "security",
+      "label": "擁有者"
+    },
+    {
+      "id": "n1",
+      "type": "messagebus",
+      "label": "有上限的協定"
+    },
+    {
+      "id": "n2",
+      "type": "messagebus",
+      "label": "請求與來源身分"
+    },
+    {
+      "id": "n3",
+      "type": "external",
+      "label": "逾時與佇列上限"
+    },
+    {
+      "id": "n4",
+      "type": "backend",
+      "label": "失敗與取消"
+    },
+    {
+      "id": "n5",
+      "type": "security",
+      "label": "循序擁有者決策"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n4",
+      "to": "n5"
+    }
+  ]
+}

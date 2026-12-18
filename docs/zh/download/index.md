@@ -2,19 +2,7 @@
 
 Windows 构件通过 GitHub Releases 分发。验证链条从构件字节开始，依次经过校验和清单、分离签名与签名密钥指纹。
 
-```mermaid
-flowchart LR
-    Release[GitHub Release] --> Artifact[安装程序或便携压缩包]
-    Release --> Sums[SHA256SUMS]
-    Release --> Signature[分离签名]
-    Release --> Key[公开签名密钥]
-    Artifact --> Hash[SHA-256 比较]
-    Sums --> Hash
-    Hash --> Verify[签名验证]
-    Signature --> Verify
-    Key --> Fingerprint[完整指纹比较]
-    Fingerprint --> Verify
-```
+<ArchifyDiagram name="download-index" />
 
 **阅读路径。**
 

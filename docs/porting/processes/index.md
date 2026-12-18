@@ -2,16 +2,7 @@
 
 Windows processes integrate with Romacs through one completion registry and the existing process, channel, filter, and sentinel model.
 
-```mermaid
-flowchart LR
-    Lisp[Lisp process API] --> Runtime[Romacs process runtime]
-    Runtime --> Registry[IOCP-backed source registry]
-    Registry --> Create[CreateProcessW and handle list]
-    Create --> Child[Native child and job ownership]
-    Child --> Registry
-    Registry --> Events[Filter, sentinel, and wait events]
-    Events --> Lisp
-```
+<ArchifyDiagram name="porting-processes-index" />
 
 **Reading path.**
 

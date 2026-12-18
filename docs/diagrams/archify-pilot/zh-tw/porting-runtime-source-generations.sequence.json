@@ -1,0 +1,84 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "來源世代",
+    "locale": "zh-TW",
+    "output": "docs/public/diagrams/archify-pilot/zh-tw/porting-runtime-source-generations.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "column_fit": "spread"
+  },
+  "participants": [
+    {
+      "id": "p0",
+      "type": "database",
+      "label": "來源登錄"
+    },
+    {
+      "id": "p1",
+      "type": "backend",
+      "label": "等待 A"
+    },
+    {
+      "id": "p2",
+      "type": "backend",
+      "label": "等待 B"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m0",
+      "from": "p0",
+      "to": "p1",
+      "y": 170,
+      "label": "簽發鍵（來源 X，世代 1）"
+    },
+    {
+      "id": "m1",
+      "from": "p1",
+      "to": "p0",
+      "y": 250,
+      "label": "關閉或取代來源 X"
+    },
+    {
+      "id": "m2",
+      "from": "p0",
+      "to": "p2",
+      "y": 330,
+      "label": "簽發鍵（來源 X，世代 2）"
+    },
+    {
+      "id": "m3",
+      "from": "p1",
+      "to": "p0",
+      "y": 410,
+      "label": "世代 1 的遲到完成結果",
+      "variant": "return"
+    },
+    {
+      "id": "m4",
+      "from": "p0",
+      "to": "p1",
+      "y": 490,
+      "label": "作為過期結果拒絕",
+      "variant": "return"
+    },
+    {
+      "id": "m5",
+      "from": "p2",
+      "to": "p0",
+      "y": 570,
+      "label": "世代 2 的完成結果",
+      "variant": "return"
+    },
+    {
+      "id": "m6",
+      "from": "p0",
+      "to": "p2",
+      "y": 650,
+      "label": "交付給相符的等待",
+      "variant": "return"
+    }
+  ]
+}

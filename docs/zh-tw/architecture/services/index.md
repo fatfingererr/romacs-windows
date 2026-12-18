@@ -2,16 +2,7 @@
 
 核心機器保持可獨立運作。外部執行階段與獨立狀態透過顯式 C ABI 或處理程序邊界整合，而不是成為隱藏的建置依賴。
 
-```mermaid
-flowchart TD
-    Work[能力] --> Hot{熱路徑或直接存取 VM 狀態？}
-    Hot -->|是| Rust[處理程序內 Rust]
-    Hot -->|否| Policy{使用者策略或組合？}
-    Policy -->|是| Lisp[Emacs Lisp]
-    Policy -->|否| Pure{簡短、純函式、穩定 C ABI？}
-    Pure -->|是| FFI[libffi]
-    Pure -->|否| Service[外部服務]
-```
+<ArchifyDiagram name="architecture-services-index" />
 
 **閱讀路徑。**
 

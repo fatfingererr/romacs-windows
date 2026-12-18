@@ -1,0 +1,102 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "并发与响应性",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/architecture-concurrency-index.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "工作项"
+    },
+    {
+      "id": "n1",
+      "type": "security",
+      "label": "修改任意 Lisp 状态？"
+    },
+    {
+      "id": "n2",
+      "type": "security",
+      "label": "所属虚拟机"
+    },
+    {
+      "id": "n3",
+      "type": "security",
+      "label": "消费冻结输入？"
+    },
+    {
+      "id": "n4",
+      "type": "backend",
+      "label": "工作虚拟机或原生组件"
+    },
+    {
+      "id": "n5",
+      "type": "security",
+      "label": "独立运行时或故障域？"
+    },
+    {
+      "id": "n6",
+      "type": "external",
+      "label": "外部进程"
+    },
+    {
+      "id": "n7",
+      "type": "backend",
+      "label": "范围狭窄的宿主执行"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2",
+      "label": "是"
+    },
+    {
+      "id": "e2",
+      "from": "n1",
+      "to": "n3",
+      "label": "否"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n4",
+      "label": "是"
+    },
+    {
+      "id": "e4",
+      "from": "n3",
+      "to": "n5",
+      "label": "否"
+    },
+    {
+      "id": "e5",
+      "from": "n5",
+      "to": "n6",
+      "label": "是"
+    },
+    {
+      "id": "e6",
+      "from": "n5",
+      "to": "n7",
+      "label": "否"
+    }
+  ]
+}

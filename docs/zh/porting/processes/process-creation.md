@@ -10,15 +10,7 @@
 - 建立 stdio 端点，并关闭未使用的父端或子端。
 - 把子进程生命周期关联到声明的编辑器、作业或服务负责方。
 
-```mermaid
-flowchart TD
-    Handles[候选父进程句柄] --> Filter[显式继承过滤器]
-    Filter --> Create[CreateProcessW]
-    Create --> Child[原生子进程]
-    Create --> Job[作业或所有者注册]
-    Job --> Cleanup[确定性清理]
-    Child --> Cleanup
-```
+<ArchifyDiagram name="porting-processes-process-creation" />
 
 **安全与资源规则。** 宽泛继承可能泄漏无关资源。句柄列表约束与清理是进程正确性的一部分，不是可选加固。
 

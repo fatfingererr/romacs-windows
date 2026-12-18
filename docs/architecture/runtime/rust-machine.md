@@ -2,16 +2,7 @@
 
 The `romacs_vm::Vm` type represents one Lisp machine. Rust implements the facilities whose correctness depends on native ownership, memory layout, or predictable low-level behavior.
 
-```mermaid
-flowchart TD
-    Vm[romacs_vm::Vm] --> Objects[Object memory and GC]
-    Vm --> Read[Reader]
-    Vm --> Eval[Evaluator and compiler]
-    Vm --> Prim[Primitives]
-    Vm --> Buffers[Buffers and text]
-    Vm --> Proc[Processes and timers]
-    Vm --> Syntax[Syntax infrastructure]
-```
+<ArchifyDiagram name="architecture-runtime-rust-machine" />
 
 **Native facilities include:** reading and evaluation, loading, object rooting, regular expressions, JSON, tree-sitter, syntax summaries, process supervision, and display-host integration.
 

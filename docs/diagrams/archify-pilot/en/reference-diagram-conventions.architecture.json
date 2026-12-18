@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Diagram Conventions",
+    "locale": "en",
+    "output": "docs/public/diagrams/archify-pilot/en/reference-diagram-conventions.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "security",
+      "label": "Owner"
+    },
+    {
+      "id": "n1",
+      "type": "security",
+      "label": "Contract boundary"
+    },
+    {
+      "id": "n2",
+      "type": "backend",
+      "label": "Receiver"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1",
+      "label": "bounded message"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n0",
+      "label": "must not mutate"
+    }
+  ]
+}

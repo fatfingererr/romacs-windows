@@ -1,0 +1,86 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "字型與輸入法",
+    "locale": "zh-TW",
+    "output": "docs/public/diagrams/archify-pilot/zh-tw/porting-gui-fonts-ime.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "frontend",
+      "label": "Windows 字型目錄"
+    },
+    {
+      "id": "n1",
+      "type": "frontend",
+      "label": "字型偵測"
+    },
+    {
+      "id": "n2",
+      "type": "backend",
+      "label": "CJK 字型後備"
+    },
+    {
+      "id": "n3",
+      "type": "frontend",
+      "label": "文字整形與版面配置"
+    },
+    {
+      "id": "n4",
+      "type": "messagebus",
+      "label": "IME 組合事件"
+    },
+    {
+      "id": "n5",
+      "type": "database",
+      "label": "主機組合狀態"
+    },
+    {
+      "id": "n6",
+      "type": "messagebus",
+      "label": "已提交文字或命令"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n4",
+      "to": "n5"
+    },
+    {
+      "id": "e4",
+      "from": "n5",
+      "to": "n6"
+    },
+    {
+      "id": "e5",
+      "from": "n6",
+      "to": "n3"
+    }
+  ]
+}

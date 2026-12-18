@@ -2,15 +2,7 @@
 
 顯示層會取用不可變的編輯器資料。本章追蹤單一影格從 VM 到 GPU 的流程，再劃分主機特有機制與外部產生者的邊界。
 
-```mermaid
-flowchart LR
-    VM[主 VM] --> Protocol[顯示協定]
-    Protocol --> Input[由版面配置擁有的輸入]
-    Input --> Layout[純版面配置]
-    Layout --> Scene[場景資料]
-    Scene --> Runtime[顯示執行階段]
-    Runtime --> GPU[wgpu 與 GPU 表面]
-```
+<ArchifyDiagram name="architecture-rendering-index" />
 
 **閱讀路徑。**
 

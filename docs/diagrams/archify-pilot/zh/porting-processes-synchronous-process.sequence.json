@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "同步进程调用",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/porting-processes-synchronous-process.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "column_fit": "spread"
+  },
+  "participants": [
+    {
+      "id": "p0",
+      "type": "backend",
+      "label": "Lisp call-process"
+    },
+    {
+      "id": "p1",
+      "type": "external",
+      "label": "进程运行时"
+    },
+    {
+      "id": "p2",
+      "type": "backend",
+      "label": "原生子进程"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m0",
+      "from": "p0",
+      "to": "p1",
+      "y": 170,
+      "label": "程序、参数、输入与目标"
+    },
+    {
+      "id": "m1",
+      "from": "p1",
+      "to": "p2",
+      "y": 250,
+      "label": "创建并运行原生进程"
+    },
+    {
+      "id": "m2",
+      "from": "p2",
+      "to": "p1",
+      "y": 330,
+      "label": "捕获的输出与退出状态",
+      "variant": "return",
+      "note": "排空输出并关闭句柄"
+    },
+    {
+      "id": "m3",
+      "from": "p1",
+      "to": "p0",
+      "y": 410,
+      "label": "文档化状态与目标效果",
+      "variant": "return"
+    }
+  ]
+}

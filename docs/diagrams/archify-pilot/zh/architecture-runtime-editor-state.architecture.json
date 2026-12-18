@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "编辑器状态",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/architecture-runtime-editor-state.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "messagebus",
+      "label": "Lisp 命令"
+    },
+    {
+      "id": "n1",
+      "type": "database",
+      "label": "缓冲区写入权声明"
+    },
+    {
+      "id": "n2",
+      "type": "database",
+      "label": "存储事务"
+    },
+    {
+      "id": "n3",
+      "type": "backend",
+      "label": "新编辑器版本"
+    },
+    {
+      "id": "n4",
+      "type": "database",
+      "label": "归接收方所有的显示或工作输入"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n4"
+    }
+  ]
+}

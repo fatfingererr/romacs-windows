@@ -2,19 +2,7 @@
 
 `winit` supplies the native window and event stream, while `wgpu` on Vulkan presents immutable scenes through the display runtime.
 
-```mermaid
-sequenceDiagram
-    participant W as winit event stream
-    participant H as Host
-    participant V as Main VM
-    participant D as Display runtime
-    participant G as Vulkan surface
-    W->>H: Native input event
-    H->>V: Shared command or editor operation
-    V->>D: Immutable frame snapshot
-    D->>G: Draw on render thread
-    G-->>W: Present to native window
-```
+<ArchifyDiagram name="porting-gui-window-gpu" />
 
 **Thread boundary.** The render thread does not access live Lisp objects or mutate buffers. Window-system and GPU errors belong to the host and display runtime.
 

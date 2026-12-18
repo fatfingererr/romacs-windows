@@ -1,0 +1,96 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Rust Machine",
+    "locale": "en",
+    "output": "docs/public/diagrams/archify-pilot/en/architecture-runtime-rust-machine.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "romacs_vm::Vm"
+    },
+    {
+      "id": "n1",
+      "type": "database",
+      "label": "Object memory and GC"
+    },
+    {
+      "id": "n2",
+      "type": "backend",
+      "label": "Reader"
+    },
+    {
+      "id": "n3",
+      "type": "backend",
+      "label": "Evaluator and compiler"
+    },
+    {
+      "id": "n4",
+      "type": "backend",
+      "label": "Primitives"
+    },
+    {
+      "id": "n5",
+      "type": "database",
+      "label": "Buffers and text"
+    },
+    {
+      "id": "n6",
+      "type": "external",
+      "label": "Processes and timers"
+    },
+    {
+      "id": "n7",
+      "type": "backend",
+      "label": "Syntax infrastructure"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n0",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n0",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n0",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n0",
+      "to": "n5"
+    },
+    {
+      "id": "e5",
+      "from": "n0",
+      "to": "n6"
+    },
+    {
+      "id": "e6",
+      "from": "n0",
+      "to": "n7"
+    }
+  ]
+}

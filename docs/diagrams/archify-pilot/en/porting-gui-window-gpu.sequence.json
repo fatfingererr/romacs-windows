@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Window and GPU Host",
+    "locale": "en",
+    "output": "docs/public/diagrams/archify-pilot/en/porting-gui-window-gpu.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "column_fit": "spread"
+  },
+  "participants": [
+    {
+      "id": "p0",
+      "type": "messagebus",
+      "label": "winit event stream"
+    },
+    {
+      "id": "p1",
+      "type": "backend",
+      "label": "Host"
+    },
+    {
+      "id": "p2",
+      "type": "backend",
+      "label": "Main VM"
+    },
+    {
+      "id": "p3",
+      "type": "frontend",
+      "label": "Display runtime"
+    },
+    {
+      "id": "p4",
+      "type": "frontend",
+      "label": "Vulkan surface"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m0",
+      "from": "p0",
+      "to": "p1",
+      "y": 170,
+      "label": "Native input event"
+    },
+    {
+      "id": "m1",
+      "from": "p1",
+      "to": "p2",
+      "y": 250,
+      "label": "Shared command or editor operation"
+    },
+    {
+      "id": "m2",
+      "from": "p2",
+      "to": "p3",
+      "y": 330,
+      "label": "Immutable frame snapshot"
+    },
+    {
+      "id": "m3",
+      "from": "p3",
+      "to": "p4",
+      "y": 410,
+      "label": "Draw on render thread"
+    },
+    {
+      "id": "m4",
+      "from": "p4",
+      "to": "p0",
+      "y": 490,
+      "label": "Present to native window",
+      "variant": "return"
+    }
+  ]
+}

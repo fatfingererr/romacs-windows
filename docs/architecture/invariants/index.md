@@ -2,15 +2,7 @@
 
 Invariants make architectural intent enforceable. They constrain dependencies, state ownership, compatibility, native code, and service behavior.
 
-```mermaid
-flowchart TD
-    Dependencies[Dependency rules] --> Ownership[Ownership rules]
-    Compatibility[Compatibility rules] --> Ownership
-    Ownership --> Native[Native-code rules]
-    Ownership --> Services[Service rules]
-    Native --> Checklist[Change checklist]
-    Services --> Checklist
-```
+<ArchifyDiagram name="architecture-invariants-index" />
 
 **Reading path.**
 

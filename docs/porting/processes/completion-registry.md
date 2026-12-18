@@ -2,19 +2,7 @@
 
 A process-level I/O completion port registry owns native registrations and converts completions into generation-checked Romacs events.
 
-```mermaid
-sequenceDiagram
-    participant R as Process runtime
-    participant C as IOCP registry
-    participant H as Native handle
-    participant V as Main VM
-    R->>C: Register handle with source generation
-    C->>H: Associate native completion
-    H-->>C: Bytes, EOF, or error
-    C->>C: Validate source and generation
-    C-->>V: Channel, filter, or sentinel event
-    V->>V: Apply visible effect at owner boundary
-```
+<ArchifyDiagram name="porting-processes-completion-registry" />
 
 **Registry responsibilities** include registration lifetime, completion routing, cancellation, EOF, stale-source rejection, and cleanup.
 

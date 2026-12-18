@@ -6,13 +6,7 @@ Home-directory resolution is a native identity capability shared by Lisp and nat
 
 **Avoided assumptions.** A Unix passwd database, a hard-coded profile path, or an arbitrary launcher environment does not define the user's home.
 
-```mermaid
-flowchart LR
-    Identity[Windows user identity] --> Profile[Native profile resolution]
-    Profile --> Expand[Shared home expansion]
-    Expand --> Lisp[Lisp file operations]
-    Expand --> Native[Native state locations]
-```
+<ArchifyDiagram name="porting-processes-home-directory" />
 
 **Consistency rule.** Lisp expansion and native state storage derive from the same resolved identity so different subsystems do not select different profile directories.
 

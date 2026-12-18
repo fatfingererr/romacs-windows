@@ -1,0 +1,84 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Source Generations",
+    "locale": "en",
+    "output": "docs/public/diagrams/archify-pilot/en/porting-runtime-source-generations.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "column_fit": "spread"
+  },
+  "participants": [
+    {
+      "id": "p0",
+      "type": "database",
+      "label": "Source registry"
+    },
+    {
+      "id": "p1",
+      "type": "backend",
+      "label": "Wait A"
+    },
+    {
+      "id": "p2",
+      "type": "backend",
+      "label": "Wait B"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m0",
+      "from": "p0",
+      "to": "p1",
+      "y": 170,
+      "label": "Issue key (source X, generation 1)"
+    },
+    {
+      "id": "m1",
+      "from": "p1",
+      "to": "p0",
+      "y": 250,
+      "label": "Close or replace source X"
+    },
+    {
+      "id": "m2",
+      "from": "p0",
+      "to": "p2",
+      "y": 330,
+      "label": "Issue key (source X, generation 2)"
+    },
+    {
+      "id": "m3",
+      "from": "p1",
+      "to": "p0",
+      "y": 410,
+      "label": "Late completion for generation 1",
+      "variant": "return"
+    },
+    {
+      "id": "m4",
+      "from": "p0",
+      "to": "p1",
+      "y": 490,
+      "label": "Reject as stale",
+      "variant": "return"
+    },
+    {
+      "id": "m5",
+      "from": "p2",
+      "to": "p0",
+      "y": 570,
+      "label": "Completion for generation 2",
+      "variant": "return"
+    },
+    {
+      "id": "m6",
+      "from": "p0",
+      "to": "p2",
+      "y": 650,
+      "label": "Deliver to matching wait",
+      "variant": "return"
+    }
+  ]
+}

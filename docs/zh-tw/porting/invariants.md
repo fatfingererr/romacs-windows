@@ -11,15 +11,7 @@
 - 不引入第二個非同步執行階段、處理程序啟動器或 AI 代理後端。
 - 不使用未經身分驗證的 TCP 監聽器或具名管道替代私有服務契約。
 
-```mermaid
-flowchart TD
-    Native[原生機制] --> Owner[相同擁有者]
-    Native --> Security[相同安全保證]
-    Native --> Failure[相同失敗語意]
-    Owner --> Contract[保持 Romacs 契約]
-    Security --> Contract
-    Failure --> Contract
-```
+<ArchifyDiagram name="porting-invariants" />
 
 ---
 

@@ -6,13 +6,7 @@ Allocator choice and shared-memory capabilities are explicit architectural prope
 
 **Shared file heap.** Worker startup based on a shared file heap requires mapping, address, ownership, and recovery semantics. Those semantics form a separate capability contract; allocator presence does not prove them.
 
-```mermaid
-flowchart TD
-    Allocator[jemalloc policy] --> Objects[VM object allocation]
-    FileHeap[Shared file-heap contract] --> Workers[Worker VM startup]
-    FileHeap --> Images[Image mapping requirements]
-    Objects -. independent concern .-> FileHeap
-```
+<ArchifyDiagram name="porting-foundation-allocator-memory" />
 
 **Design constraint.** Fixed-address and shared-mapping behavior must be implemented and tested as such. Conditional compilation or a different allocator cannot stand in for either capability.
 

@@ -9,13 +9,7 @@ Romacs 服务是可选、有界、受监督且独立打包的组件。Lisp 仍�
 5. **顺序效果：**Lisp 在对应负责方上应用缓冲区、显示与选项变更。
 6. **打包：**核心构建与启动不要求服务的外部运行时。
 
-```mermaid
-flowchart LR
-    Discover[发现端点] --> Hello[协商协议与限制]
-    Hello --> Request[带 ID 的请求]
-    Request --> Reply[回复或结构化错误]
-    Reply --> Owner[负责方应用效果]
-```
+<ArchifyDiagram name="architecture-services-service-contract" />
 
 服务不存在时，应在命令边界产生可处理的错误，而不是导致加载失败或削弱编辑器核心。
 

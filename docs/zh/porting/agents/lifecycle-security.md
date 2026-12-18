@@ -11,14 +11,7 @@
 - 拒绝停止、挂接、重放或进程创建的虚假成功。
 - 把 POSIX 兼容层与未经身份验证的替代传输排除在设计之外。
 
-```mermaid
-flowchart LR
-    Identity[所有者身份] --> Endpoint[私有端点]
-    Endpoint --> Protocol[有界协议]
-    Protocol --> Epoch[连接代次]
-    Epoch --> Lifecycle[停止、清理与重放]
-    Lifecycle --> Identity
-```
+<ArchifyDiagram name="porting-agents-lifecycle-security" />
 
 **基线参考。** 不可变能力矩阵把已记录的 Windows 实现与本章的额外设计契约分开。
 

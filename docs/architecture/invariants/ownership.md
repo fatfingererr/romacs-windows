@@ -9,14 +9,7 @@ Every mutable resource has an owner, and every cross-boundary effect has a defin
 - External services own their runtime and never access VM memory or Lisp objects.
 - Asynchronous requests define cancellation, timeout, stale-result, and failure behavior.
 
-```mermaid
-flowchart LR
-    Mutation[Requested effect] --> Owner{Correct owner?}
-    Owner -->|No| Reject[Reject or route]
-    Owner -->|Yes| Claim[Acquire required claim or identity]
-    Claim --> Boundary[Apply at clean boundary]
-    Boundary --> Publish[Publish immutable result]
-```
+<ArchifyDiagram name="architecture-invariants-ownership" />
 
 **No hidden owner.** A renderer, worker, or service does not become an editor-state owner merely because direct access would be convenient.
 

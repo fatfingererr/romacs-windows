@@ -2,17 +2,7 @@
 
 Romacs is a graphical Lisp machine written in Rust and programmed in Emacs Lisp. This guide moves from the whole system to the contracts that keep each subsystem independent.
 
-```mermaid
-flowchart LR
-    Input[Host input] --> Host[Application host]
-    Host --> VM[Main Lisp VM]
-    Lisp[GNU and Romacs Lisp] <--> VM
-    VM <--> Store[Versioned editor state]
-    VM --> Snapshot[Immutable frame snapshot]
-    Snapshot --> Layout[Pure layout]
-    Layout --> Render[Render thread and GPU]
-    VM <--> Services[Optional external services]
-```
+<ArchifyDiagram name="architecture-index" />
 
 **Learning order.**
 

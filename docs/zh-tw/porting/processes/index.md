@@ -2,16 +2,7 @@
 
 Windows 處理程序透過完成項目登錄與現有處理程序、通道、篩選器與哨兵模型整合到 Romacs。
 
-```mermaid
-flowchart LR
-    Lisp[Lisp 處理程序 API] --> Runtime[Romacs 處理程序執行階段]
-    Runtime --> Registry[IOCP 支援的來源登錄]
-    Registry --> Create[CreateProcessW 與控制代碼列表]
-    Create --> Child[原生子處理程序與作業所有權]
-    Child --> Registry
-    Registry --> Events[篩選器、哨兵與等待事件]
-    Events --> Lisp
-```
+<ArchifyDiagram name="porting-processes-index" />
 
 **閱讀路徑。**
 

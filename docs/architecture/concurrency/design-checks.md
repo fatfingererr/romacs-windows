@@ -10,14 +10,7 @@ A concurrent design is reviewable only when its ownership, identity, and failure
 6. Separate a shared contract from the native mechanism that implements it.
 7. Test both successful completion and rejection of late or invalid work.
 
-```mermaid
-flowchart LR
-    Owner[Owner] --> Protocol[Bounded protocol]
-    Protocol --> Identity[Request and source identity]
-    Identity --> Limits[Timeout and queue limits]
-    Limits --> Failure[Failure and cancellation]
-    Failure --> Apply[Sequential owner decision]
-```
+<ArchifyDiagram name="architecture-concurrency-design-checks" />
 
 A missing answer is a design gap, not an implementation detail to be discovered under load.
 

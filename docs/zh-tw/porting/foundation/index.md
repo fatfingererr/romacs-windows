@@ -2,14 +2,7 @@
 
 在高層能力形成依賴之前，基礎機制先建立路徑正確性、可復現原生輸入、記憶體策略與協定邊界。
 
-```mermaid
-flowchart LR
-    Paths[標準化路徑] --> Build[原生建置環境]
-    Integrity[原始碼完整性] --> Build
-    Build --> Compile[編譯邊界]
-    Compile --> Memory[配置器與記憶體策略]
-    Memory --> Protocol[協定能力]
-```
+<ArchifyDiagram name="porting-foundation-index" />
 
 **閱讀路徑。**
 

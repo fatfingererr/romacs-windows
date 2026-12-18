@@ -1,0 +1,81 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Local Service Integration",
+    "locale": "en",
+    "output": "docs/public/diagrams/archify-pilot/en/porting-agents-local-services.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "Romacs client"
+    },
+    {
+      "id": "n1",
+      "type": "database",
+      "label": "Verified route file"
+    },
+    {
+      "id": "n2",
+      "type": "backend",
+      "label": "Private local socket"
+    },
+    {
+      "id": "n3",
+      "type": "database",
+      "label": "Shared completion registry"
+    },
+    {
+      "id": "n4",
+      "type": "backend",
+      "label": "Agent host or relay"
+    },
+    {
+      "id": "n5",
+      "type": "backend",
+      "label": "Connection epoch"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n4",
+      "to": "n5"
+    },
+    {
+      "id": "e5",
+      "from": "n5",
+      "to": "n0"
+    }
+  ]
+}

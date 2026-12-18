@@ -15,13 +15,7 @@
 - 狀態變更規則與字型和算繪保持獨立。
 - 凍結輸入可以跨越快照與背景工作 VM 邊界，而無需共用任意 VM 物件。
 
-```mermaid
-flowchart LR
-    Command[Lisp 命令] --> Claim[緩衝區寫入宣告]
-    Claim --> Transaction[儲存交易]
-    Transaction --> Version[新編輯器版本]
-    Version --> Snapshot[歸接收方所有的顯示或工作輸入]
-```
+<ArchifyDiagram name="architecture-runtime-editor-state" />
 
 命令透過宣告與交易路徑修改文字；呈現層觀察由此產生的版本，而不是命令的臨時工作狀態。
 

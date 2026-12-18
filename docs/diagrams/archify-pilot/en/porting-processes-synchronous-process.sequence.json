@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Synchronous Process Calls",
+    "locale": "en",
+    "output": "docs/public/diagrams/archify-pilot/en/porting-processes-synchronous-process.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "column_fit": "spread"
+  },
+  "participants": [
+    {
+      "id": "p0",
+      "type": "backend",
+      "label": "Lisp call-process"
+    },
+    {
+      "id": "p1",
+      "type": "external",
+      "label": "Process runtime"
+    },
+    {
+      "id": "p2",
+      "type": "backend",
+      "label": "Native child"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m0",
+      "from": "p0",
+      "to": "p1",
+      "y": 170,
+      "label": "Program, arguments, input, and destinations"
+    },
+    {
+      "id": "m1",
+      "from": "p1",
+      "to": "p2",
+      "y": 250,
+      "label": "Create and run native process"
+    },
+    {
+      "id": "m2",
+      "from": "p2",
+      "to": "p1",
+      "y": 330,
+      "label": "Captured output and exit status",
+      "variant": "return",
+      "note": "Drain output and close handles"
+    },
+    {
+      "id": "m3",
+      "from": "p1",
+      "to": "p0",
+      "y": 410,
+      "label": "Documented status and destination effects",
+      "variant": "return"
+    }
+  ]
+}

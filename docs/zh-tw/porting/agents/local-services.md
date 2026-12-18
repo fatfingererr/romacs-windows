@@ -2,15 +2,7 @@
 
 本機 AI 代理服務透過私有通訊端、路由檔、有上限的記錄與重新連線語意擴充完成項目和處理程序執行階段。
 
-```mermaid
-flowchart LR
-    Editor[Romacs 用戶端] --> Route[已驗證路由檔]
-    Route --> Socket[私有本機通訊端]
-    Socket --> Registry[共用完成項目登錄]
-    Registry --> Host[AI 代理主機或中繼]
-    Host --> Epoch[連線世代]
-    Epoch --> Editor
-```
+<ArchifyDiagram name="porting-agents-local-services" />
 
 **整合要求。** 同一使用者端點探索、ACL 驗證、協定限制、取消、斷線事件、清理，以及重新啟動後的新世代。
 

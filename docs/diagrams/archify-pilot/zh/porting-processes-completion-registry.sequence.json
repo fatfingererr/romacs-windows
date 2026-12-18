@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "完成项注册表",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/porting-processes-completion-registry.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "column_fit": "spread"
+  },
+  "participants": [
+    {
+      "id": "p0",
+      "type": "external",
+      "label": "进程运行时"
+    },
+    {
+      "id": "p1",
+      "type": "database",
+      "label": "IOCP 注册表"
+    },
+    {
+      "id": "p2",
+      "type": "backend",
+      "label": "原生句柄"
+    },
+    {
+      "id": "p3",
+      "type": "backend",
+      "label": "主虚拟机"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m0",
+      "from": "p0",
+      "to": "p1",
+      "y": 170,
+      "label": "以来源代次注册句柄"
+    },
+    {
+      "id": "m1",
+      "from": "p1",
+      "to": "p2",
+      "y": 250,
+      "label": "关联原生完成项"
+    },
+    {
+      "id": "m2",
+      "from": "p2",
+      "to": "p1",
+      "y": 330,
+      "label": "字节、EOF 或错误",
+      "variant": "return",
+      "note": "验证来源与代次"
+    },
+    {
+      "id": "m3",
+      "from": "p1",
+      "to": "p3",
+      "y": 410,
+      "label": "通道、过滤器或哨兵事件",
+      "variant": "return",
+      "note": "在所有者边界应用可见效果"
+    }
+  ]
+}

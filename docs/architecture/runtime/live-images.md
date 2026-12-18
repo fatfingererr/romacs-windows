@@ -2,16 +2,7 @@
 
 A live image carries initialized Lisp and session state across supervised restarts. Its contract covers more than serializing objects: fixed mappings, external resources, atomic replacement, and recovery all participate.
 
-```mermaid
-flowchart LR
-    World[Initialized Lisp world] --> Snapshot[World snapshot]
-    Session[Buffers and session state] --> Image[Atomic session image]
-    Snapshot --> Restore[Supervised restore]
-    Image --> Restore
-    Restore --> Validate[Address and object validation]
-    Validate --> Resume[Resumable session]
-    Validate --> Recovery[Defined recovery path]
-```
+<ArchifyDiagram name="architecture-runtime-live-images" />
 
 **Snapshot contents must have explicit ownership.** Native handles and foreign runtimes do not become valid merely because their identifiers were serialized.
 

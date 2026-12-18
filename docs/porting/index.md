@@ -2,16 +2,7 @@
 
 The Windows design adapts native mechanisms beneath the shared Romacs contracts. It is a capability-oriented guide: path representation, identity, files, memory, processes, display, and agents each have a dedicated design boundary.
 
-```mermaid
-flowchart TD
-    Principles[Porting principles] --> Foundation[Paths, build, and memory]
-    Foundation --> Runtime[Identity, files, and VM runtime]
-    Runtime --> GUI[Window, input, and display host]
-    Runtime --> Processes[Native process runtime]
-    Processes --> Agents[Agent and local-service contracts]
-    GUI --> Matrix[Immutable capability matrix]
-    Agents --> Matrix
-```
+<ArchifyDiagram name="porting-index" />
 
 **Learning path.**
 

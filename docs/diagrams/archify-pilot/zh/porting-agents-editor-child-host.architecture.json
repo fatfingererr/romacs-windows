@@ -1,0 +1,82 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "编辑器子代理宿主",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/porting-agents-editor-child-host.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "frontend",
+      "label": "代理 Lisp UI"
+    },
+    {
+      "id": "n1",
+      "type": "backend",
+      "label": "编辑器进程"
+    },
+    {
+      "id": "n2",
+      "type": "backend",
+      "label": "romacs-agent-host"
+    },
+    {
+      "id": "n3",
+      "type": "backend",
+      "label": "代理测试框架"
+    },
+    {
+      "id": "n4",
+      "type": "database",
+      "label": "聊天与日志记录"
+    },
+    {
+      "id": "n5",
+      "type": "security",
+      "label": "编辑器子进程生命周期"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2",
+      "label": "stdin 与 stdout"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n2",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n1",
+      "to": "n5"
+    },
+    {
+      "id": "e5",
+      "from": "n5",
+      "to": "n2"
+    }
+  ]
+}

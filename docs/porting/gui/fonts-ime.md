@@ -2,15 +2,7 @@
 
 Windows font discovery, CJK fallback, and Microsoft IME composition enter through the font and host boundaries rather than being reduced to plain keystrokes.
 
-```mermaid
-flowchart LR
-    Fonts[Windows font folders] --> Discovery[Font discovery]
-    Discovery --> Fallback[CJK fallback]
-    Fallback --> Layout[Shaping and layout]
-    IME[IME composition events] --> Host[Host composition state]
-    Host --> Commit[Committed text or command]
-    Commit --> Layout
-```
+<ArchifyDiagram name="porting-gui-fonts-ime" />
 
 **Font contract.** Discovery, metrics, shaping, and fallback remain presentation concerns. The evaluator does not search font folders.
 

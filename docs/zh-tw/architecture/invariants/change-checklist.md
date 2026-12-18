@@ -9,14 +9,7 @@
 5. 記錄 GNU 可見的有意差異。
 6. 更新受影響的元件、儲存庫地圖與服務契約文件。
 
-```mermaid
-flowchart LR
-    Change[提議的變更] --> Boundary[邊界說明]
-    Boundary --> Tests[行為與失敗測試]
-    Tests --> Divergence[相容性處置]
-    Divergence --> Docs[契約文件]
-    Docs --> Review[可審查的架構變更]
-```
+<ArchifyDiagram name="architecture-invariants-change-checklist" />
 
 **完成標準。** 實作、測試與文件必須講述同一個所有權故事。依靠繞過這些邊界才能工作的功能並不完整。
 

@@ -8,14 +8,7 @@
 
 **等待抽象。** 臨時等待型別不定義第二執行階段。處理程序架構收斂到共用來源、通道、篩選器與哨兵契約。
 
-```mermaid
-flowchart TD
-    Source[共用子系統原始碼] --> Syntax[可移植編譯器語法]
-    Source --> Ownership[原生所有權型別]
-    Syntax --> Link[原生連結]
-    Ownership --> Link
-    Link --> Same[相同 Romacs 行為契約]
-```
+<ArchifyDiagram name="porting-foundation-native-compilation" />
 
 ---
 

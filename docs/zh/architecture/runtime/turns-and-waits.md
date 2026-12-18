@@ -2,15 +2,7 @@
 
 由宿主挂起的执行轮既保留顺序 Lisp 语义，又不会让 I/O 等待占用原生栈或阻塞无关的编辑器活动。
 
-```mermaid
-stateDiagram-v2
-    [*] --> Ready
-    Ready --> Running: 宿主调度执行轮
-    Running --> Parked: 操作等待 I/O
-    Parked --> Ready: 完成、取消或超时
-    Running --> Publishing: 执行轮完成
-    Publishing --> Ready: 不可变帧已发布
-```
+<ArchifyDiagram name="turns-and-waits" />
 
 **运行中的执行轮**执行命令、到期的定时器与窗口变化钩子。可见变更在明确定义的边界发生于状态负责方。
 

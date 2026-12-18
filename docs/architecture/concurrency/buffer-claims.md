@@ -2,15 +2,7 @@
 
 A per-buffer write claim serializes mutation of one buffer without turning the entire editor into a single locked resource.
 
-```mermaid
-flowchart LR
-    A[Command A] --> CA[Claim buffer A]
-    B[Command B] --> CB[Claim buffer B]
-    CA --> TA[Transaction A]
-    CB --> TB[Transaction B]
-    TA --> SA[Snapshot version A]
-    TB --> SB[Snapshot version B]
-```
+<ArchifyDiagram name="architecture-concurrency-buffer-claims" />
 
 **Claim scope is narrow.** A command holds the claim required for its mutation and releases it at a defined boundary. A claim is not held across an unbounded wait.
 

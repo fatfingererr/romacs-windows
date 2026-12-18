@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "SHA-256 Verification",
+    "locale": "en",
+    "output": "docs/public/diagrams/archify-pilot/en/download-sha256.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "database",
+      "label": "Downloaded artifact"
+    },
+    {
+      "id": "n1",
+      "type": "security",
+      "label": "Compute SHA-256"
+    },
+    {
+      "id": "n2",
+      "type": "database",
+      "label": "Release SHA256SUMS"
+    },
+    {
+      "id": "n3",
+      "type": "database",
+      "label": "Select matching filename"
+    },
+    {
+      "id": "n4",
+      "type": "security",
+      "label": "All 64 digits match?"
+    },
+    {
+      "id": "n5",
+      "type": "security",
+      "label": "Continue to signature verification"
+    },
+    {
+      "id": "n6",
+      "type": "backend",
+      "label": "Do not run or install"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e2",
+      "from": "n1",
+      "to": "n4"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n4",
+      "to": "n5",
+      "label": "Yes"
+    },
+    {
+      "id": "e5",
+      "from": "n4",
+      "to": "n6",
+      "label": "No"
+    }
+  ]
+}

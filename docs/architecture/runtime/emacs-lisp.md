@@ -10,14 +10,7 @@ Emacs Lisp is the runtime language for commands, modes, policy, and extensibilit
 - UI behavior and service orchestration;
 - integrations that should remain modifiable at runtime.
 
-```mermaid
-flowchart LR
-    GNU[GNU Lisp compatibility source] --> Loadup[Loadup]
-    Romacs[Romacs-specific Lisp] --> Loadup
-    Init[User initialization] --> Loadup
-    Loadup --> Commands[Commands and modes]
-    Commands --> Primitives[Native VM primitives]
-```
+<ArchifyDiagram name="architecture-runtime-emacs-lisp" />
 
 **Compatibility rule.** GNU is a source of expected behavior, not a template for internal architecture. An intentional behavioral difference receives a named record in `ledger/divergences/` and a compatibility test at the observable boundary.
 

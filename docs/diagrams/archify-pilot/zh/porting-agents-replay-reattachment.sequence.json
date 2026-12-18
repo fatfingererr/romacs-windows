@@ -1,0 +1,70 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "重放与重新挂接",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/porting-agents-replay-reattachment.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "column_fit": "spread"
+  },
+  "participants": [
+    {
+      "id": "p0",
+      "type": "backend",
+      "label": "编辑器挂接"
+    },
+    {
+      "id": "p1",
+      "type": "backend",
+      "label": "持久宿主"
+    },
+    {
+      "id": "p2",
+      "type": "database",
+      "label": "日志"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m0",
+      "from": "p0",
+      "to": "p1",
+      "y": 170,
+      "label": "携带代理身份挂接",
+      "note": "验证所有者与端点代次"
+    },
+    {
+      "id": "m1",
+      "from": "p1",
+      "to": "p2",
+      "y": 250,
+      "label": "读取持久会话序列"
+    },
+    {
+      "id": "m2",
+      "from": "p2",
+      "to": "p1",
+      "y": 330,
+      "label": "事件与检查点",
+      "variant": "return"
+    },
+    {
+      "id": "m3",
+      "from": "p1",
+      "to": "p0",
+      "y": 410,
+      "label": "快照与有序重放",
+      "variant": "return",
+      "note": "协调 UI 并使旧句柄失效"
+    },
+    {
+      "id": "m4",
+      "from": "p0",
+      "to": "p1",
+      "y": 490,
+      "label": "在挂接代次中开始请求"
+    }
+  ]
+}

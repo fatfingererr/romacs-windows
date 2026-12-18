@@ -2,14 +2,7 @@
 
 来源与端点是具有身份和访问规则的能力，而不是经由虚拟机传递、未分类的路径字符串。
 
-```mermaid
-flowchart LR
-    Input[来源或端点请求] --> Resolve[解析原生对象]
-    Resolve --> SID[同用户 SID]
-    SID --> ACL[显式 ACL]
-    ACL --> Store[受保护文件或端点]
-    Store --> VM[虚拟机能力边界]
-```
+<ArchifyDiagram name="porting-runtime-source-endpoint-security" />
 
 **来源能力**标识异步生产者及其负责方。**端点能力**标识本地连接目标，并具有私有发现和有界协议行为。
 

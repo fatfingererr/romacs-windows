@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Windows 移植不變條件",
+    "locale": "zh-TW",
+    "output": "docs/public/diagrams/archify-pilot/zh-tw/porting-invariants.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "原生機制"
+    },
+    {
+      "id": "n1",
+      "type": "security",
+      "label": "相同擁有者"
+    },
+    {
+      "id": "n2",
+      "type": "security",
+      "label": "相同安全保證"
+    },
+    {
+      "id": "n3",
+      "type": "backend",
+      "label": "相同失敗語意"
+    },
+    {
+      "id": "n4",
+      "type": "backend",
+      "label": "保持 Romacs 契約"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n0",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n0",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n1",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n2",
+      "to": "n4"
+    },
+    {
+      "id": "e5",
+      "from": "n3",
+      "to": "n4"
+    }
+  ]
+}

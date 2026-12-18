@@ -1,0 +1,102 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "进程与服务边界",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/architecture-services-index.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "能力"
+    },
+    {
+      "id": "n1",
+      "type": "security",
+      "label": "热路径或直接访问虚拟机状态？"
+    },
+    {
+      "id": "n2",
+      "type": "backend",
+      "label": "进程内 Rust"
+    },
+    {
+      "id": "n3",
+      "type": "security",
+      "label": "用户策略或组合？"
+    },
+    {
+      "id": "n4",
+      "type": "backend",
+      "label": "Emacs Lisp"
+    },
+    {
+      "id": "n5",
+      "type": "security",
+      "label": "简短、纯函数、稳定 C ABI？"
+    },
+    {
+      "id": "n6",
+      "type": "backend",
+      "label": "libffi"
+    },
+    {
+      "id": "n7",
+      "type": "external",
+      "label": "外部服务"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2",
+      "label": "是"
+    },
+    {
+      "id": "e2",
+      "from": "n1",
+      "to": "n3",
+      "label": "否"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n4",
+      "label": "是"
+    },
+    {
+      "id": "e4",
+      "from": "n3",
+      "to": "n5",
+      "label": "否"
+    },
+    {
+      "id": "e5",
+      "from": "n5",
+      "to": "n6",
+      "label": "是"
+    },
+    {
+      "id": "e6",
+      "from": "n5",
+      "to": "n7",
+      "label": "否"
+    }
+  ]
+}

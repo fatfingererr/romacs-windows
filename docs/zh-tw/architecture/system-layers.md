@@ -12,15 +12,7 @@
 | Lisp | 命令、模式、鍵對應、UI 組合、使用者策略 | 原生物件記憶體實作 |
 | 服務 | 外部執行階段與獨立生命週期 | 直接存取 VM 記憶體 |
 
-```mermaid
-flowchart BT
-    Contracts[純資料與協定 crate] --> VM[VM]
-    Contracts --> Store[編輯器狀態]
-    Contracts --> Display[呈現]
-    Lisp[Lisp 策略] --> VM
-    VM --> Host[主機 trait]
-    Display --> Host
-```
+<ArchifyDiagram name="system-layers" />
 
 **關鍵規則。** 純元件無需構造 VM 即可測試，VM 也無需構造算繪器即可測試。
 

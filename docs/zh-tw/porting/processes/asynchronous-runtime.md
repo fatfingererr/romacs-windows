@@ -6,14 +6,7 @@
 
 **原生機制。** Windows 控制代碼與 I/O 完成埠提供非同步完成。登錄把它們轉換為 Romacs 來源與等待事件。
 
-```mermaid
-flowchart LR
-    Request[Lisp 處理程序請求] --> Shared[共用處理程序模型]
-    Shared --> Native[原生處理程序配接器]
-    Native --> IOCP[完成項目登錄]
-    IOCP --> Shared
-    Shared --> Owner[所屬 VM 套用效果]
-```
+<ArchifyDiagram name="porting-processes-asynchronous-runtime" />
 
 **排除項。** POSIX `fork` 或訊號模擬、忙碌輪詢、巢狀阻塞迴圈與第二套非同步執行階段都不在設計內。
 

@@ -1,0 +1,96 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Persistent Agent Contract",
+    "locale": "en",
+    "output": "docs/public/diagrams/archify-pilot/en/porting-agents-persistent-contract.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "Persistent agent host"
+    },
+    {
+      "id": "n1",
+      "type": "security",
+      "label": "Explicit persistent owner"
+    },
+    {
+      "id": "n2",
+      "type": "database",
+      "label": "Ownership and liveness record"
+    },
+    {
+      "id": "n3",
+      "type": "messagebus",
+      "label": "Private control endpoint"
+    },
+    {
+      "id": "n4",
+      "type": "database",
+      "label": "Durable journal"
+    },
+    {
+      "id": "n5",
+      "type": "backend",
+      "label": "Editor attachment A"
+    },
+    {
+      "id": "n6",
+      "type": "backend",
+      "label": "Editor attachment B"
+    },
+    {
+      "id": "n7",
+      "type": "backend",
+      "label": "Host and attachment epochs"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n0",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n0",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n0",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n5",
+      "to": "n3"
+    },
+    {
+      "id": "e5",
+      "from": "n6",
+      "to": "n3"
+    },
+    {
+      "id": "e6",
+      "from": "n3",
+      "to": "n7"
+    }
+  ]
+}

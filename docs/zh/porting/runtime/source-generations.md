@@ -2,19 +2,7 @@
 
 带代次标签的来源身份，防止较早资源生命周期的迟到完成结果恢复较新的操作。
 
-```mermaid
-sequenceDiagram
-    participant S as 来源注册表
-    participant A as 等待 A
-    participant B as 等待 B
-    S->>A: 签发键（来源 X，代次 1）
-    A->>S: 关闭或替换来源 X
-    S->>B: 签发键（来源 X，代次 2）
-    A-->>S: 代次 1 的迟到完成结果
-    S-->>A: 作为过期结果拒绝
-    B-->>S: 代次 2 的完成结果
-    S-->>B: 交付给匹配的等待
-```
+<ArchifyDiagram name="porting-runtime-source-generations" />
 
 **身份包含实例代次。** 重用的数字句柄或路径名不足以标识来源。
 

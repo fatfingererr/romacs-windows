@@ -2,14 +2,7 @@
 
 Sources and endpoints are capabilities with identity and access rules, not unclassified path strings passed through the VM.
 
-```mermaid
-flowchart LR
-    Input[Source or endpoint request] --> Resolve[Resolve native object]
-    Resolve --> SID[Same-user SID]
-    SID --> ACL[Explicit ACL]
-    ACL --> Store[Protected file or endpoint]
-    Store --> VM[VM capability boundary]
-```
+<ArchifyDiagram name="porting-runtime-source-endpoint-security" />
 
 **Source capability** identifies an asynchronous producer and its owner. **Endpoint capability** identifies a local connection target with private discovery and bounded protocol behavior.
 

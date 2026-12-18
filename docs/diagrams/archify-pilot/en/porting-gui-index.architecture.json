@@ -1,0 +1,101 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Graphical Host",
+    "locale": "en",
+    "output": "docs/public/diagrams/archify-pilot/en/porting-gui-index.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "frontend",
+      "label": "winit window"
+    },
+    {
+      "id": "n1",
+      "type": "frontend",
+      "label": "Windows host"
+    },
+    {
+      "id": "n2",
+      "type": "external",
+      "label": "Microsoft IME"
+    },
+    {
+      "id": "n3",
+      "type": "backend",
+      "label": "Clipboard and mouse"
+    },
+    {
+      "id": "n4",
+      "type": "messagebus",
+      "label": "Shared VM commands"
+    },
+    {
+      "id": "n5",
+      "type": "database",
+      "label": "Immutable frame"
+    },
+    {
+      "id": "n6",
+      "type": "frontend",
+      "label": "wgpu and Vulkan"
+    },
+    {
+      "id": "n7",
+      "type": "backend",
+      "label": "Native save capabilities"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n2",
+      "to": "n1"
+    },
+    {
+      "id": "e2",
+      "from": "n3",
+      "to": "n1"
+    },
+    {
+      "id": "e3",
+      "from": "n1",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n4",
+      "to": "n5"
+    },
+    {
+      "id": "e5",
+      "from": "n5",
+      "to": "n6"
+    },
+    {
+      "id": "e6",
+      "from": "n6",
+      "to": "n0"
+    },
+    {
+      "id": "e7",
+      "from": "n4",
+      "to": "n7"
+    }
+  ]
+}

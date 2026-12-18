@@ -2,16 +2,7 @@
 
 使用中映像讓初始化後的 Lisp 與工作階段狀態能夠跨越受監督的重新啟動。其契約不只是序列化物件，還涵蓋固定對應、外部資源、原子取代與復原。
 
-```mermaid
-flowchart LR
-    World[已初始化的 Lisp 世界] --> Snapshot[世界快照]
-    Session[緩衝區與工作階段狀態] --> Image[原子工作階段映像]
-    Snapshot --> Restore[受監督的復原]
-    Image --> Restore
-    Restore --> Validate[位址與物件驗證]
-    Validate --> Resume[可恢復的工作階段]
-    Validate --> Recovery[明確的復原路徑]
-```
+<ArchifyDiagram name="architecture-runtime-live-images" />
 
 **快照內容必須有明確所有權。** 原生控制代碼與外部執行階段不會僅因其識別碼被序列化就重新變得有效。
 

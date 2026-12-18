@@ -1,0 +1,121 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Romacs Architecture",
+    "locale": "en",
+    "output": "docs/public/diagrams/archify-pilot/en/architecture-index.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "Host input"
+    },
+    {
+      "id": "n1",
+      "type": "backend",
+      "label": "Application host"
+    },
+    {
+      "id": "n2",
+      "type": "backend",
+      "label": "Main Lisp VM"
+    },
+    {
+      "id": "n3",
+      "type": "external",
+      "label": "GNU and Romacs Lisp"
+    },
+    {
+      "id": "n4",
+      "type": "database",
+      "label": "Versioned editor state"
+    },
+    {
+      "id": "n5",
+      "type": "database",
+      "label": "Immutable frame snapshot"
+    },
+    {
+      "id": "n6",
+      "type": "frontend",
+      "label": "Pure layout"
+    },
+    {
+      "id": "n7",
+      "type": "frontend",
+      "label": "Render thread and GPU"
+    },
+    {
+      "id": "n8",
+      "type": "external",
+      "label": "Optional external services"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n3",
+      "to": "n2"
+    },
+    {
+      "id": "e3",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e4",
+      "from": "n2",
+      "to": "n4"
+    },
+    {
+      "id": "e5",
+      "from": "n4",
+      "to": "n2"
+    },
+    {
+      "id": "e6",
+      "from": "n2",
+      "to": "n5"
+    },
+    {
+      "id": "e7",
+      "from": "n5",
+      "to": "n6"
+    },
+    {
+      "id": "e8",
+      "from": "n6",
+      "to": "n7"
+    },
+    {
+      "id": "e9",
+      "from": "n2",
+      "to": "n8"
+    },
+    {
+      "id": "e10",
+      "from": "n8",
+      "to": "n2"
+    }
+  ]
+}

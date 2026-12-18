@@ -2,5 +2,8 @@ node_modules/
 docs/.vitepress/cache/
 docs/.vitepress/dist/
 .research/
+.analysis/
+.tools/archify/
+docs/public/diagrams/archify-pilot/
 *.local
 .DS_Store

@@ -2,19 +2,7 @@
 
 Reattachment reconstructs an attachment from durable journal state and a fresh connection epoch rather than assuming the previous client state is valid.
 
-```mermaid
-sequenceDiagram
-    participant E as Editor attachment
-    participant H as Persistent host
-    participant J as Journal
-    E->>H: Attach with agent identity
-    H->>H: Validate owner and endpoint epoch
-    H->>J: Read durable session sequence
-    J-->>H: Events and checkpoint
-    H-->>E: Snapshot plus ordered replay
-    E->>E: Reconcile UI and invalidate old handles
-    E->>H: Begin requests in attachment epoch
-```
+<ArchifyDiagram name="porting-agents-replay-reattachment" />
 
 **Replay rule.** Events are ordered and identifiable, allowing reconstruction without duplicating user-visible effects.
 

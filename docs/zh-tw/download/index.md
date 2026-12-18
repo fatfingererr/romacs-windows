@@ -2,19 +2,7 @@
 
 Windows 成品透過 GitHub Releases 發行。驗證鏈從成品位元組開始，依次經過總和檢查碼清單、分離式簽章與簽章金鑰指紋。
 
-```mermaid
-flowchart LR
-    Release[GitHub Release] --> Artifact[安裝程式或可攜式壓縮檔]
-    Release --> Sums[SHA256SUMS]
-    Release --> Signature[分離式簽章]
-    Release --> Key[公開簽章金鑰]
-    Artifact --> Hash[SHA-256 比對]
-    Sums --> Hash
-    Hash --> Verify[簽章驗證]
-    Signature --> Verify
-    Key --> Fingerprint[完整指紋比對]
-    Fingerprint --> Verify
-```
+<ArchifyDiagram name="download-index" />
 
 **閱讀路徑。**
 

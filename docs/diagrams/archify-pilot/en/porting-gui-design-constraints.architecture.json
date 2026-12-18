@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "GUI Design Constraints",
+    "locale": "en",
+    "output": "docs/public/diagrams/archify-pilot/en/porting-gui-design-constraints.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "messagebus",
+      "label": "Native event"
+    },
+    {
+      "id": "n1",
+      "type": "messagebus",
+      "label": "Shared command"
+    },
+    {
+      "id": "n2",
+      "type": "security",
+      "label": "Write claim if needed"
+    },
+    {
+      "id": "n3",
+      "type": "database",
+      "label": "Editor state"
+    },
+    {
+      "id": "n4",
+      "type": "database",
+      "label": "Immutable snapshot"
+    },
+    {
+      "id": "n5",
+      "type": "frontend",
+      "label": "Native surface"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n4",
+      "to": "n5"
+    }
+  ]
+}

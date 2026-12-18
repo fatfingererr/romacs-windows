@@ -1,0 +1,86 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "原生进程",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/porting-processes-index.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "Lisp 进程 API"
+    },
+    {
+      "id": "n1",
+      "type": "external",
+      "label": "Romacs 进程运行时"
+    },
+    {
+      "id": "n2",
+      "type": "database",
+      "label": "IOCP 支持的来源注册表"
+    },
+    {
+      "id": "n3",
+      "type": "backend",
+      "label": "CreateProcessW 与句柄列表"
+    },
+    {
+      "id": "n4",
+      "type": "security",
+      "label": "原生子进程与作业所有权"
+    },
+    {
+      "id": "n5",
+      "type": "messagebus",
+      "label": "过滤器、哨兵与等待事件"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n4",
+      "to": "n2"
+    },
+    {
+      "id": "e5",
+      "from": "n2",
+      "to": "n5"
+    },
+    {
+      "id": "e6",
+      "from": "n5",
+      "to": "n0"
+    }
+  ]
+}

@@ -2,14 +2,7 @@
 
 The process runtime is a foundation for agents and local services, but its presence does not imply every higher-level transport or lifetime model.
 
-```mermaid
-flowchart TD
-    Process[Native process runtime] --> Stdio[Editor-child stdio host]
-    Process --> Registry[Shared completion registry]
-    Registry --> Socket[Native local-socket capability]
-    Socket --> Relay[Relay and delegation contracts]
-    Process -. does not imply .-> Keeper[Persistent ownership]
-```
+<ArchifyDiagram name="porting-processes-capability-boundary" />
 
 **Independent contracts.** Local socket access, route files, service epochs, keeper ownership, and persistent agent reattachment each require their own native behavior.
 

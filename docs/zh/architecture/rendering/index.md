@@ -2,15 +2,7 @@
 
 呈现层消费不可变编辑器数据。本章跟随一帧从虚拟机到 GPU，再划分宿主特有与外部生产者的边界。
 
-```mermaid
-flowchart LR
-    VM[主虚拟机] --> Protocol[显示协议]
-    Protocol --> Input[归布局所有的输入]
-    Input --> Layout[纯布局]
-    Layout --> Scene[场景数据]
-    Scene --> Runtime[显示运行时]
-    Runtime --> GPU[wgpu 与 GPU 表面]
-```
+<ArchifyDiagram name="architecture-rendering-index" />
 
 **阅读路径。**
 

@@ -10,14 +10,7 @@
 6. 把共享契约与实现它的原生机制分开。
 7. 同时测试成功完成，以及迟到或无效工作的拒绝。
 
-```mermaid
-flowchart LR
-    Owner[负责方] --> Protocol[有界协议]
-    Protocol --> Identity[请求与来源身份]
-    Identity --> Limits[超时与队列上限]
-    Limits --> Failure[故障与取消]
-    Failure --> Apply[顺序负责方决策]
-```
+<ArchifyDiagram name="architecture-concurrency-design-checks" />
 
 缺少任何一项答案都是设计缺口，而不是可以留到负载下再发现的实现细节。
 

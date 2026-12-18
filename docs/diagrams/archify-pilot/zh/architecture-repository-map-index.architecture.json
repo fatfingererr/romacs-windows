@@ -1,0 +1,81 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "仓库地图",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/architecture-repository-map-index.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "核心应用与编辑器"
+    },
+    {
+      "id": "n1",
+      "type": "frontend",
+      "label": "显示与内容"
+    },
+    {
+      "id": "n2",
+      "type": "backend",
+      "label": "执行与集成"
+    },
+    {
+      "id": "n3",
+      "type": "backend",
+      "label": "测试与治理"
+    },
+    {
+      "id": "n4",
+      "type": "backend",
+      "label": "顶层契约"
+    },
+    {
+      "id": "n5",
+      "type": "backend",
+      "label": "文档分支"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n0",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n1",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e4",
+      "from": "n3",
+      "to": "n4"
+    },
+    {
+      "id": "e5",
+      "from": "n4",
+      "to": "n5"
+    }
+  ]
+}

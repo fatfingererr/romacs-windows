@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "服务示例",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/architecture-services-examples.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "编辑器"
+    },
+    {
+      "id": "n1",
+      "type": "backend",
+      "label": "编辑器子服务"
+    },
+    {
+      "id": "n2",
+      "type": "backend",
+      "label": "Keeper"
+    },
+    {
+      "id": "n3",
+      "type": "backend",
+      "label": "被保留的服务"
+    },
+    {
+      "id": "n4",
+      "type": "backend",
+      "label": "一次性 stdio 进程"
+    },
+    {
+      "id": "n5",
+      "type": "external",
+      "label": "用户管理的服务"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n0",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n0",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n0",
+      "to": "n5"
+    }
+  ]
+}

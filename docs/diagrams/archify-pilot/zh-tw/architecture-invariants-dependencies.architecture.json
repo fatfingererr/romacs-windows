@@ -1,0 +1,82 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "相依性不變條件",
+    "locale": "zh-TW",
+    "output": "docs/public/diagrams/archify-pilot/zh-tw/architecture-invariants-dependencies.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "VM"
+    },
+    {
+      "id": "n1",
+      "type": "frontend",
+      "label": "顯示協定"
+    },
+    {
+      "id": "n2",
+      "type": "backend",
+      "label": "主機 trait"
+    },
+    {
+      "id": "n3",
+      "type": "backend",
+      "label": "應用程式主機"
+    },
+    {
+      "id": "n4",
+      "type": "frontend",
+      "label": "純版面配置"
+    },
+    {
+      "id": "n5",
+      "type": "frontend",
+      "label": "場景與算繪器契約"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n0",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n3",
+      "to": "n1"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n4",
+      "to": "n5"
+    },
+    {
+      "id": "e5",
+      "from": "n1",
+      "to": "n4",
+      "label": "無求值器"
+    }
+  ]
+}

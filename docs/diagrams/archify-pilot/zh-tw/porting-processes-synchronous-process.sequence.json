@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "同步處理程序呼叫",
+    "locale": "zh-TW",
+    "output": "docs/public/diagrams/archify-pilot/zh-tw/porting-processes-synchronous-process.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "column_fit": "spread"
+  },
+  "participants": [
+    {
+      "id": "p0",
+      "type": "backend",
+      "label": "Lisp call-process"
+    },
+    {
+      "id": "p1",
+      "type": "external",
+      "label": "處理程序執行階段"
+    },
+    {
+      "id": "p2",
+      "type": "backend",
+      "label": "原生子處理程序"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m0",
+      "from": "p0",
+      "to": "p1",
+      "y": 170,
+      "label": "程式、引數、輸入與目標"
+    },
+    {
+      "id": "m1",
+      "from": "p1",
+      "to": "p2",
+      "y": 250,
+      "label": "建立並執行原生處理程序"
+    },
+    {
+      "id": "m2",
+      "from": "p2",
+      "to": "p1",
+      "y": 330,
+      "label": "擷取的輸出與結束狀態",
+      "variant": "return",
+      "note": "讀完輸出並關閉控制代碼"
+    },
+    {
+      "id": "m3",
+      "from": "p1",
+      "to": "p0",
+      "y": 410,
+      "label": "文件所定義的狀態與目標效果",
+      "variant": "return"
+    }
+  ]
+}

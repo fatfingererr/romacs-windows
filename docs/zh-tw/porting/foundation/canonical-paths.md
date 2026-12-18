@@ -2,14 +2,7 @@
 
 路徑轉換具有冪等性：反覆跨越原生或協定邊界，不會改變路徑所識別的檔案。
 
-```mermaid
-flowchart LR
-    Input[編碼或原生輸入] --> Boundary[單一標準化路徑邊界]
-    Boundary --> Decode[按上下文進行百分號解碼]
-    Decode --> Native[原生路徑表示]
-    Native --> Lossless[無損編解碼且不漂移]
-    Lossless --> Boundary
-```
+<ArchifyDiagram name="porting-foundation-canonical-paths" />
 
 **設計規則。**
 

@@ -9,13 +9,7 @@ A Romacs service is optional, bounded, supervised, and independently packaged. L
 5. **Sequential effects:** Lisp applies buffer, display, and option changes on their owner.
 6. **Packaging:** the core build and boot do not require the service's foreign runtime.
 
-```mermaid
-flowchart LR
-    Discover[Discover endpoint] --> Hello[Negotiate protocol and limits]
-    Hello --> Request[Request with ID]
-    Request --> Reply[Reply or structured error]
-    Reply --> Owner[Owner applies effects]
-```
+<ArchifyDiagram name="architecture-services-service-contract" />
 
 A service that is absent produces an actionable error at the command boundary, not a load-time failure or a degraded editor core.
 

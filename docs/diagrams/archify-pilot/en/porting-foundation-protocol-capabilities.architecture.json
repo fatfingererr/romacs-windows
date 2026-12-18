@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Protocol Capability Boundaries",
+    "locale": "en",
+    "output": "docs/public/diagrams/archify-pilot/en/porting-foundation-protocol-capabilities.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "database",
+      "label": "Portable records and requests"
+    },
+    {
+      "id": "n1",
+      "type": "backend",
+      "label": "Service contract"
+    },
+    {
+      "id": "n2",
+      "type": "messagebus",
+      "label": "Native transport capability"
+    },
+    {
+      "id": "n3",
+      "type": "backend",
+      "label": "Native supervision capability"
+    },
+    {
+      "id": "n4",
+      "type": "external",
+      "label": "Runtime discovery"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n1",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n2",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n3",
+      "to": "n4"
+    }
+  ]
+}

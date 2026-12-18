@@ -11,14 +11,7 @@ AI 代理生命週期與安全性屬於同一項契約：端點隱私、擁有�
 - 不得讓停止、連線、重播或處理程序建立回報不實成功。
 - 把 POSIX 相容層與未經身分驗證的替代傳輸排除在設計之外。
 
-```mermaid
-flowchart LR
-    Identity[擁有者身分] --> Endpoint[私有端點]
-    Endpoint --> Protocol[有上限的協定]
-    Protocol --> Epoch[連線世代]
-    Epoch --> Lifecycle[停止、清理與重播]
-    Lifecycle --> Identity
-```
+<ArchifyDiagram name="porting-agents-lifecycle-security" />
 
 **基線參照。** 不可變能力矩陣把已記錄的 Windows 實作與本章的額外設計契約分開。
 

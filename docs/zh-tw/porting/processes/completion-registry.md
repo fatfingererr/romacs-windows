@@ -2,19 +2,7 @@
 
 處理程序層級 I/O 完成埠登錄擁有原生註冊項目，並把完成項目轉換為經過世代檢查的 Romacs 事件。
 
-```mermaid
-sequenceDiagram
-    participant R as 處理程序執行階段
-    participant C as IOCP 登錄
-    participant H as 原生控制代碼
-    participant V as 主 VM
-    R->>C: 以來源世代登錄控制代碼
-    C->>H: 關聯原生完成項目
-    H-->>C: 位元組、EOF 或錯誤
-    C->>C: 驗證來源與世代
-    C-->>V: 通道、篩選器或哨兵事件
-    V->>V: 在擁有者邊界套用可見效果
-```
+<ArchifyDiagram name="porting-processes-completion-registry" />
 
 **登錄職責**包括登錄生命週期、完成路由、取消、EOF、拒絕過期來源與清理。
 

@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Time-zone Semantics",
+    "locale": "en",
+    "output": "docs/public/diagrams/archify-pilot/en/porting-runtime-timezones.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "external",
+      "label": "Timestamp and zone"
+    },
+    {
+      "id": "n1",
+      "type": "security",
+      "label": "Historical or future rule?"
+    },
+    {
+      "id": "n2",
+      "type": "external",
+      "label": "ICU rule history"
+    },
+    {
+      "id": "n3",
+      "type": "frontend",
+      "label": "Windows future rules"
+    },
+    {
+      "id": "n4",
+      "type": "external",
+      "label": "Local-time result"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2",
+      "label": "Historical"
+    },
+    {
+      "id": "e2",
+      "from": "n1",
+      "to": "n3",
+      "label": "Future"
+    },
+    {
+      "id": "e3",
+      "from": "n2",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n3",
+      "to": "n4"
+    }
+  ]
+}

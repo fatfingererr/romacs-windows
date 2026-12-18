@@ -2,16 +2,7 @@
 
 Every platform adaptation can be evaluated by tracing the shared contract to the native mechanism and back to observable behavior.
 
-```mermaid
-flowchart LR
-    Contract[Shared Romacs contract] --> Mechanism{Native mechanism can preserve it?}
-    Mechanism -->|Yes| Implement[Implement behind existing boundary]
-    Mechanism -->|No| Optional{Can capability remain optional?}
-    Optional -->|Yes| Absent[Report actionable absence]
-    Optional -->|No| ContractChange[Explicit contract-level design review]
-    Implement --> Verify[Behavior and failure evidence]
-    Absent --> Verify
-```
+<ArchifyDiagram name="decision-rules" />
 
 **Acceptable outcomes.** Implement equivalent semantics, expose an honest absence for an optional capability, or change the shared contract deliberately.
 

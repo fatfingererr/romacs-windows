@@ -1,0 +1,108 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "GUI Save Integration",
+    "locale": "en",
+    "output": "docs/public/diagrams/archify-pilot/en/porting-gui-save-integration.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "messagebus",
+      "label": "Save command"
+    },
+    {
+      "id": "n1",
+      "type": "backend",
+      "label": "Canonical native path"
+    },
+    {
+      "id": "n2",
+      "type": "database",
+      "label": "Check editor and sharing locks"
+    },
+    {
+      "id": "n3",
+      "type": "security",
+      "label": "Write and validate complete output"
+    },
+    {
+      "id": "n4",
+      "type": "frontend",
+      "label": "Preserve required backup"
+    },
+    {
+      "id": "n5",
+      "type": "security",
+      "label": "Replace with ACL and stream handling"
+    },
+    {
+      "id": "n6",
+      "type": "security",
+      "label": "Committed?"
+    },
+    {
+      "id": "n7",
+      "type": "database",
+      "label": "Publish new editor and display state"
+    },
+    {
+      "id": "n8",
+      "type": "database",
+      "label": "Report failure and recovery state"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n4",
+      "to": "n5"
+    },
+    {
+      "id": "e5",
+      "from": "n5",
+      "to": "n6"
+    },
+    {
+      "id": "e6",
+      "from": "n6",
+      "to": "n7",
+      "label": "Yes"
+    },
+    {
+      "id": "e7",
+      "from": "n6",
+      "to": "n8",
+      "label": "No"
+    }
+  ]
+}

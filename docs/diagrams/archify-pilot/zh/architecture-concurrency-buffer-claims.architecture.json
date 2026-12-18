@@ -1,0 +1,91 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "缓冲区写入权声明",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/architecture-concurrency-buffer-claims.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "messagebus",
+      "label": "命令 A"
+    },
+    {
+      "id": "n1",
+      "type": "database",
+      "label": "声明缓冲区 A 写入权"
+    },
+    {
+      "id": "n2",
+      "type": "messagebus",
+      "label": "命令 B"
+    },
+    {
+      "id": "n3",
+      "type": "database",
+      "label": "声明缓冲区 B 写入权"
+    },
+    {
+      "id": "n4",
+      "type": "backend",
+      "label": "事务 A"
+    },
+    {
+      "id": "n5",
+      "type": "backend",
+      "label": "事务 B"
+    },
+    {
+      "id": "n6",
+      "type": "database",
+      "label": "快照版本 A"
+    },
+    {
+      "id": "n7",
+      "type": "database",
+      "label": "快照版本 B"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e2",
+      "from": "n1",
+      "to": "n4"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n5"
+    },
+    {
+      "id": "e4",
+      "from": "n4",
+      "to": "n6"
+    },
+    {
+      "id": "e5",
+      "from": "n5",
+      "to": "n7"
+    }
+  ]
+}

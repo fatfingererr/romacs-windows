@@ -1,0 +1,94 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Bounded Stack Growth",
+    "locale": "en",
+    "output": "docs/public/diagrams/archify-pilot/en/porting-runtime-stack-growth.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "Nested reader or compiler call"
+    },
+    {
+      "id": "n1",
+      "type": "security",
+      "label": "Remaining stack budget sufficient?"
+    },
+    {
+      "id": "n2",
+      "type": "backend",
+      "label": "Continue on native stack"
+    },
+    {
+      "id": "n3",
+      "type": "backend",
+      "label": "Grow within configured bound"
+    },
+    {
+      "id": "n4",
+      "type": "security",
+      "label": "Bound exceeded?"
+    },
+    {
+      "id": "n5",
+      "type": "database",
+      "label": "Defined error, not memory corruption"
+    },
+    {
+      "id": "n6",
+      "type": "database",
+      "label": "Unwind and restore execution state"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2",
+      "label": "Yes"
+    },
+    {
+      "id": "e2",
+      "from": "n1",
+      "to": "n3",
+      "label": "No"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n2"
+    },
+    {
+      "id": "e4",
+      "from": "n3",
+      "to": "n4"
+    },
+    {
+      "id": "e5",
+      "from": "n4",
+      "to": "n5",
+      "label": "Yes"
+    },
+    {
+      "id": "e6",
+      "from": "n2",
+      "to": "n6"
+    }
+  ]
+}

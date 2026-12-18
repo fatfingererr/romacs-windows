@@ -8,14 +8,7 @@ Native compilation adapts source constructs and ownership types without replacin
 
 **Wait abstraction.** Temporary wait types do not define a second runtime. The process architecture converges on the shared source, channel, filter, and sentinel contracts.
 
-```mermaid
-flowchart TD
-    Source[Shared subsystem source] --> Syntax[Portable compiler syntax]
-    Source --> Ownership[Native ownership types]
-    Syntax --> Link[Native link]
-    Ownership --> Link
-    Link --> Same[Same Romacs behavioral contract]
-```
+<ArchifyDiagram name="porting-foundation-native-compilation" />
 
 ---
 

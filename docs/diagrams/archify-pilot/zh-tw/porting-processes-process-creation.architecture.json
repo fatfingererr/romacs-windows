@@ -1,0 +1,81 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "處理程序建立與所有權",
+    "locale": "zh-TW",
+    "output": "docs/public/diagrams/archify-pilot/zh-tw/porting-processes-process-creation.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "候選父處理程序控制代碼"
+    },
+    {
+      "id": "n1",
+      "type": "backend",
+      "label": "顯式繼承篩選器"
+    },
+    {
+      "id": "n2",
+      "type": "backend",
+      "label": "CreateProcessW"
+    },
+    {
+      "id": "n3",
+      "type": "backend",
+      "label": "原生子處理程序"
+    },
+    {
+      "id": "n4",
+      "type": "security",
+      "label": "工作物件或擁有者登錄"
+    },
+    {
+      "id": "n5",
+      "type": "backend",
+      "label": "確定性清理"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n2",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n4",
+      "to": "n5"
+    },
+    {
+      "id": "e5",
+      "from": "n3",
+      "to": "n5"
+    }
+  ]
+}

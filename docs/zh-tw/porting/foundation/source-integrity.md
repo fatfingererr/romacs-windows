@@ -9,13 +9,7 @@
 - 編譯器診斷與目標條件在所屬元件接受稽核。
 - 產生檔案與原始碼檔案明確區分。
 
-```mermaid
-flowchart LR
-    Checkout[受控檢出] --> Attributes[換行屬性]
-    Attributes --> Compiler[經稽核的編譯器配置]
-    Compiler --> Tests[未修改的相容性輸入]
-    Tests --> Evidence[可復現證據]
-```
+<ArchifyDiagram name="porting-foundation-source-integrity" />
 
 **相容性規則。** 為了讓測試通過而正規化夾具，改變的是測試而不是實作。因此，完整性檢查必須先於行為比較。
 

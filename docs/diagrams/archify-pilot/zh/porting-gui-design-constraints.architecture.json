@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "GUI 设计约束",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/porting-gui-design-constraints.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "messagebus",
+      "label": "原生事件"
+    },
+    {
+      "id": "n1",
+      "type": "messagebus",
+      "label": "共享命令"
+    },
+    {
+      "id": "n2",
+      "type": "security",
+      "label": "需要时取得写入权声明"
+    },
+    {
+      "id": "n3",
+      "type": "database",
+      "label": "编辑器状态"
+    },
+    {
+      "id": "n4",
+      "type": "database",
+      "label": "不可变快照"
+    },
+    {
+      "id": "n5",
+      "type": "frontend",
+      "label": "原生表面"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n4",
+      "to": "n5"
+    }
+  ]
+}

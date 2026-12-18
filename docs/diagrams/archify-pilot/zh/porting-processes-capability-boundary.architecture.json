@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "进程能力边界",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/porting-processes-capability-boundary.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "external",
+      "label": "原生进程运行时"
+    },
+    {
+      "id": "n1",
+      "type": "backend",
+      "label": "编辑器子进程 stdio 宿主"
+    },
+    {
+      "id": "n2",
+      "type": "database",
+      "label": "共享完成项注册表"
+    },
+    {
+      "id": "n3",
+      "type": "backend",
+      "label": "原生本地套接字能力"
+    },
+    {
+      "id": "n4",
+      "type": "backend",
+      "label": "中继与委托契约"
+    },
+    {
+      "id": "n5",
+      "type": "security",
+      "label": "持久所有权"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n0",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n0",
+      "to": "n5",
+      "label": "不蕴含"
+    }
+  ]
+}

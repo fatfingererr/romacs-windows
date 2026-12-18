@@ -2,14 +2,7 @@
 
 應用程式主機把原生事件與表面轉換為共用契約。平台細節終止於這條邊界，而不是形成第二套編輯器模型。
 
-```mermaid
-flowchart LR
-    Events[原生視窗與輸入事件] --> Translate[主機轉換]
-    Translate --> Commands[共用 VM 命令路徑]
-    Surface[原生視窗表面] --> Runtime[顯示執行階段]
-    Runtime --> Snapshot[共用影格契約]
-    Snapshot --> Surface
-```
+<ArchifyDiagram name="architecture-rendering-host-boundary" />
 
 **輸入側。** 鍵盤、文字組合、剪貼簿與指標事件轉換為普通 VM 命令或編輯器操作。
 

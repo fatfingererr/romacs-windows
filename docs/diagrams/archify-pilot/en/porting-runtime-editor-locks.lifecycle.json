@@ -1,0 +1,81 @@
+{
+  "schema_version": 3,
+  "diagram_type": "lifecycle",
+  "meta": {
+    "title": "Conservative Editor Locks",
+    "locale": "en",
+    "output": "docs/public/diagrams/archify-pilot/en/porting-runtime-editor-locks.html",
+    "quality_profile": "showcase",
+    "feedback_links": false
+  },
+  "mainPath": [
+    "s0",
+    "s1",
+    "s2"
+  ],
+  "states": [
+    {
+      "id": "s0",
+      "type": "start",
+      "label": "Unlocked"
+    },
+    {
+      "id": "s1",
+      "type": "active",
+      "label": "Owned"
+    },
+    {
+      "id": "s2",
+      "type": "success",
+      "label": "Released"
+    },
+    {
+      "id": "s3",
+      "type": "failure",
+      "label": "Contested"
+    },
+    {
+      "id": "s4",
+      "type": "waiting",
+      "label": "Stale",
+      "sublabel": "Lock-holder identity is invalid"
+    }
+  ],
+  "transitions": [
+    {
+      "id": "t1",
+      "from": "s0",
+      "to": "s1",
+      "label": "Acquire lock"
+    },
+    {
+      "id": "t2",
+      "from": "s1",
+      "to": "s2",
+      "label": "Successful save or close"
+    },
+    {
+      "id": "t3",
+      "from": "s1",
+      "to": "s3",
+      "label": "Another owner holds lock"
+    },
+    {
+      "id": "t4",
+      "from": "s0",
+      "to": "s4"
+    },
+    {
+      "id": "t5",
+      "from": "s4",
+      "to": "s0",
+      "label": "Defined stale-lock recovery"
+    },
+    {
+      "id": "t6",
+      "from": "s3",
+      "to": "s2",
+      "label": "Explicit user or owner resolution"
+    }
+  ]
+}

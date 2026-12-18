@@ -4,19 +4,14 @@ The diagrams are models of ownership and information flow. Their notation stays 
 
 | Notation | Meaning |
 | --- | --- |
-| Left-to-right flowchart | Data or control moving through components |
-| Top-to-bottom flowchart | A decision tree or layered capability |
+| Component and dependency graph | Data, control, or ownership relationships between components |
+| Decision branch | Alternative conditions and their explicit outcomes |
 | Sequence diagram | Time-ordered messages between owners |
 | State diagram | Explicit lifecycle states and transitions |
 | Dotted relationship | A constraint or non-implication, not a data flow |
 | Table | A comparison of responsibilities, inputs, outputs, or evidence |
-| Pie chart | Exact proportions from one pinned evidence record |
+| Proportion comparison | Exact proportions from one pinned evidence record |
 
-```mermaid
-flowchart LR
-    Owner[Owner] -->|bounded message| Boundary[Contract boundary]
-    Boundary --> Receiver[Receiver]
-    Receiver -. must not mutate .-> Owner
-```
+<ArchifyDiagram name="reference-diagram-conventions" />
 
 **Reading method.** Identify the owners first, then the data or message crossing the boundary, and finally the failure or stale-result path. A diagram omits implementation detail only when the accompanying text defines that detail.

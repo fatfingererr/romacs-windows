@@ -1,0 +1,91 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "原生 Windows 设计",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/porting-index.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "移植原则"
+    },
+    {
+      "id": "n1",
+      "type": "database",
+      "label": "路径、构建与内存"
+    },
+    {
+      "id": "n2",
+      "type": "database",
+      "label": "身份、文件与虚拟机运行时"
+    },
+    {
+      "id": "n3",
+      "type": "frontend",
+      "label": "窗口、输入与显示宿主"
+    },
+    {
+      "id": "n4",
+      "type": "external",
+      "label": "原生进程运行时"
+    },
+    {
+      "id": "n5",
+      "type": "backend",
+      "label": "代理与本地服务契约"
+    },
+    {
+      "id": "n6",
+      "type": "backend",
+      "label": "不可变能力矩阵"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n2",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n4",
+      "to": "n5"
+    },
+    {
+      "id": "e5",
+      "from": "n3",
+      "to": "n6"
+    },
+    {
+      "id": "e6",
+      "from": "n5",
+      "to": "n6"
+    }
+  ]
+}

@@ -2,15 +2,7 @@
 
 The runtime is a real Emacs Lisp machine, not a scripting interface attached to a conventional editor. Its pages move from language responsibilities to state ownership and execution.
 
-```mermaid
-flowchart LR
-    Lisp[Emacs Lisp policy] --> Reader[Reader and compiler]
-    Reader --> Eval[Evaluator and primitives]
-    Eval --> GC[Object memory and GC]
-    Eval <--> Store[Editor store and core]
-    Eval --> Wait[Turns and waits]
-    Store --> Image[Snapshots and worker VMs]
-```
+<ArchifyDiagram name="architecture-runtime-index" />
 
 **Reading path.**
 

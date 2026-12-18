@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Source and Endpoint Security",
+    "locale": "en",
+    "output": "docs/public/diagrams/archify-pilot/en/porting-runtime-source-endpoint-security.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "messagebus",
+      "label": "Source or endpoint request"
+    },
+    {
+      "id": "n1",
+      "type": "backend",
+      "label": "Resolve native object"
+    },
+    {
+      "id": "n2",
+      "type": "security",
+      "label": "Same-user SID"
+    },
+    {
+      "id": "n3",
+      "type": "security",
+      "label": "Explicit ACL"
+    },
+    {
+      "id": "n4",
+      "type": "database",
+      "label": "Protected file or endpoint"
+    },
+    {
+      "id": "n5",
+      "type": "security",
+      "label": "VM capability boundary"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n4",
+      "to": "n5"
+    }
+  ]
+}

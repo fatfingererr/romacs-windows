@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Service Invariants",
+    "locale": "en",
+    "output": "docs/public/diagrams/archify-pilot/en/architecture-invariants-services.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "Service failure or disconnect"
+    },
+    {
+      "id": "n1",
+      "type": "messagebus",
+      "label": "Structured error or death event"
+    },
+    {
+      "id": "n2",
+      "type": "messagebus",
+      "label": "Lisp owner receives event"
+    },
+    {
+      "id": "n3",
+      "type": "external",
+      "label": "Actionable user-visible result"
+    },
+    {
+      "id": "n4",
+      "type": "backend",
+      "label": "Explicit restart decision"
+    },
+    {
+      "id": "n5",
+      "type": "backend",
+      "label": "New epoch and fresh handles"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n2",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n4",
+      "to": "n5"
+    }
+  ]
+}

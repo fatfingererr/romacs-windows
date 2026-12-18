@@ -1,0 +1,86 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "原生處理程序",
+    "locale": "zh-TW",
+    "output": "docs/public/diagrams/archify-pilot/zh-tw/porting-processes-index.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "Lisp 處理程序 API"
+    },
+    {
+      "id": "n1",
+      "type": "external",
+      "label": "Romacs 處理程序執行階段"
+    },
+    {
+      "id": "n2",
+      "type": "database",
+      "label": "IOCP 支援的來源登錄"
+    },
+    {
+      "id": "n3",
+      "type": "backend",
+      "label": "CreateProcessW 與控制代碼列表"
+    },
+    {
+      "id": "n4",
+      "type": "security",
+      "label": "原生子處理程序與作業所有權"
+    },
+    {
+      "id": "n5",
+      "type": "messagebus",
+      "label": "篩選器、哨兵與等待事件"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n4",
+      "to": "n2"
+    },
+    {
+      "id": "e5",
+      "from": "n2",
+      "to": "n5"
+    },
+    {
+      "id": "e6",
+      "from": "n5",
+      "to": "n0"
+    }
+  ]
+}

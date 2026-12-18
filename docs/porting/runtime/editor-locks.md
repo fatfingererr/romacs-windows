@@ -2,16 +2,7 @@
 
 Editor locks coordinate competing writers independently of operating-system sharing modes.
 
-```mermaid
-stateDiagram-v2
-    [*] --> Unlocked
-    Unlocked --> Owned: Acquire lock
-    Owned --> Released: Successful save or close
-    Owned --> Contested: Another owner holds lock
-    Unlocked --> Stale: Lock-holder identity is invalid
-    Stale --> Unlocked: Defined stale-lock recovery
-    Contested --> Released: Explicit user or owner resolution
-```
+<ArchifyDiagram name="porting-runtime-editor-locks" />
 
 **Creation and acquisition are distinct.** The editor verifies ownership and identity instead of treating lock-file existence as a simple Boolean.
 

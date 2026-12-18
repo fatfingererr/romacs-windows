@@ -6,15 +6,7 @@ Allowed dependencies point toward contracts and pure components. A pure componen
 
 **Pure components.** Display protocol, layout input, layout, face, font, model, and regex contain no evaluator. Store and core keep editor state and turn primitives independent of evaluation and presentation.
 
-```mermaid
-flowchart LR
-    VM[VM] --> Protocol[Display protocol]
-    VM --> HostTraits[Host traits]
-    Host[Application host] --> Protocol
-    Host --> Layout[Pure layout]
-    Layout --> Scene[Scene and renderer contracts]
-    Protocol -. no evaluator .-> Layout
-```
+<ArchifyDiagram name="architecture-invariants-dependencies" />
 
 **Review test.** A new dependency is acceptable only when the dependent component already owns the concern represented by that dependency.
 

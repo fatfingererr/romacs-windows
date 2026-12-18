@@ -2,16 +2,7 @@
 
 編輯器鎖定協調競爭寫入者，其語意獨立於作業系統共用模式。
 
-```mermaid
-stateDiagram-v2
-    [*] --> Unlocked
-    Unlocked --> Owned: 取得鎖定
-    Owned --> Released: 成功儲存或關閉
-    Owned --> Contested: 另一位擁有者持有鎖定
-    Unlocked --> Stale: 鎖定持有者的身分無效
-    Stale --> Unlocked: 明確的過期鎖定復原
-    Contested --> Released: 使用者或擁有者顯式解決
-```
+<ArchifyDiagram name="porting-runtime-editor-locks" />
 
 **建立與取得不同。** 編輯器驗證所有權與身分，而不是把鎖定檔存在與否當作簡單布林值。
 

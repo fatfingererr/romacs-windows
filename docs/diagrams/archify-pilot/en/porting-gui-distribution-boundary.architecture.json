@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Distribution Boundary",
+    "locale": "en",
+    "output": "docs/public/diagrams/archify-pilot/en/porting-gui-distribution-boundary.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "Native executable"
+    },
+    {
+      "id": "n1",
+      "type": "backend",
+      "label": "Integrated editor behavior"
+    },
+    {
+      "id": "n2",
+      "type": "database",
+      "label": "Installer or portable archive"
+    },
+    {
+      "id": "n3",
+      "type": "database",
+      "label": "Checksum manifest"
+    },
+    {
+      "id": "n4",
+      "type": "security",
+      "label": "Detached signature"
+    },
+    {
+      "id": "n5",
+      "type": "database",
+      "label": "Immutable release artifact"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n4",
+      "to": "n5"
+    }
+  ]
+}

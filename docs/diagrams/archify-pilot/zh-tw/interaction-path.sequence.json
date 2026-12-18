@@ -1,0 +1,98 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "主要互動路徑",
+    "locale": "zh-TW",
+    "output": "docs/public/diagrams/archify-pilot/zh-tw/interaction-path.html",
+    "quality_profile": "showcase",
+    "feedback_links": false
+  },
+  "participants": [
+    {
+      "id": "host",
+      "type": "backend",
+      "label": "應用程式主機"
+    },
+    {
+      "id": "vm",
+      "type": "backend",
+      "label": "主 VM"
+    },
+    {
+      "id": "store",
+      "type": "database",
+      "label": "編輯器儲存"
+    },
+    {
+      "id": "layout",
+      "type": "frontend",
+      "label": "版面配置"
+    },
+    {
+      "id": "render",
+      "type": "frontend",
+      "label": "算繪執行緒"
+    }
+  ],
+  "segments": [
+    {
+      "from": 150,
+      "to": 360,
+      "label": "主機暫停的執行回合"
+    },
+    {
+      "from": 370,
+      "to": 540,
+      "label": "不可變呈現"
+    }
+  ],
+  "messages": [
+    {
+      "id": "start-turn",
+      "from": "host",
+      "to": "vm",
+      "y": 170,
+      "label": "開始一個由主機暫停的執行回合",
+      "note": "主 VM 在執行回合開始後執行命令、計時器與掛鉤。",
+      "variant": "emphasis"
+    },
+    {
+      "id": "edit-store",
+      "from": "vm",
+      "to": "store",
+      "y": 250,
+      "label": "在緩衝區寫入宣告下編輯"
+    },
+    {
+      "id": "park-or-finish",
+      "from": "vm",
+      "to": "host",
+      "y": 310,
+      "label": "在非同步等待處暫停，或完成執行",
+      "variant": "return"
+    },
+    {
+      "id": "publish-frame",
+      "from": "vm",
+      "to": "layout",
+      "y": 390,
+      "label": "發行不可變影格輸入",
+      "variant": "emphasis"
+    },
+    {
+      "id": "scene-data",
+      "from": "layout",
+      "to": "render",
+      "y": 450,
+      "label": "場景與繪製資料"
+    },
+    {
+      "id": "present-surface",
+      "from": "render",
+      "to": "host",
+      "y": 510,
+      "label": "呈現 GPU 表面"
+    }
+  ]
+}

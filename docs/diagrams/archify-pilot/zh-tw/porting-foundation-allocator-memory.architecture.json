@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "配置器與記憶體策略",
+    "locale": "zh-TW",
+    "output": "docs/public/diagrams/archify-pilot/zh-tw/porting-foundation-allocator-memory.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "jemalloc 策略"
+    },
+    {
+      "id": "n1",
+      "type": "backend",
+      "label": "VM 物件分配"
+    },
+    {
+      "id": "n2",
+      "type": "database",
+      "label": "共用檔案堆積契約"
+    },
+    {
+      "id": "n3",
+      "type": "backend",
+      "label": "背景工作 VM 啟動"
+    },
+    {
+      "id": "n4",
+      "type": "database",
+      "label": "映像對應要求"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n4"
+    },
+    {
+      "id": "e3",
+      "from": "n1",
+      "to": "n2",
+      "label": "獨立關注點"
+    }
+  ]
+}

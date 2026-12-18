@@ -1,0 +1,96 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Rust 機器",
+    "locale": "zh-TW",
+    "output": "docs/public/diagrams/archify-pilot/zh-tw/architecture-runtime-rust-machine.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "romacs_vm::Vm"
+    },
+    {
+      "id": "n1",
+      "type": "database",
+      "label": "物件記憶體與 GC"
+    },
+    {
+      "id": "n2",
+      "type": "backend",
+      "label": "讀取器"
+    },
+    {
+      "id": "n3",
+      "type": "backend",
+      "label": "求值器與編譯器"
+    },
+    {
+      "id": "n4",
+      "type": "backend",
+      "label": "原始函式"
+    },
+    {
+      "id": "n5",
+      "type": "database",
+      "label": "緩衝區與文字"
+    },
+    {
+      "id": "n6",
+      "type": "external",
+      "label": "處理程序與計時器"
+    },
+    {
+      "id": "n7",
+      "type": "backend",
+      "label": "語法基礎設施"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n0",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n0",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n0",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n0",
+      "to": "n5"
+    },
+    {
+      "id": "e5",
+      "from": "n0",
+      "to": "n6"
+    },
+    {
+      "id": "e6",
+      "from": "n0",
+      "to": "n7"
+    }
+  ]
+}

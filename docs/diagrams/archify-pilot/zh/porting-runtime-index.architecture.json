@@ -1,0 +1,96 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "原生运行时",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/porting-runtime-index.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "messagebus",
+      "label": "来源、端点、SID 与 ACL"
+    },
+    {
+      "id": "n1",
+      "type": "backend",
+      "label": "WTF-8 与规范路径"
+    },
+    {
+      "id": "n2",
+      "type": "database",
+      "label": "文件与用户身份"
+    },
+    {
+      "id": "n3",
+      "type": "database",
+      "label": "替换、锁与备份"
+    },
+    {
+      "id": "n4",
+      "type": "backend",
+      "label": "带代次标签的来源"
+    },
+    {
+      "id": "n5",
+      "type": "backend",
+      "label": "原生虚拟机求值"
+    },
+    {
+      "id": "n6",
+      "type": "backend",
+      "label": "有界栈增长"
+    },
+    {
+      "id": "n7",
+      "type": "backend",
+      "label": "Core Lisp 兼容性"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n0",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n4",
+      "to": "n5"
+    },
+    {
+      "id": "e5",
+      "from": "n5",
+      "to": "n6"
+    },
+    {
+      "id": "e6",
+      "from": "n6",
+      "to": "n7"
+    }
+  ]
+}

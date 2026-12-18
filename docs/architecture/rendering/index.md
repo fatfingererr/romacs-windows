@@ -2,15 +2,7 @@
 
 Presentation is a consumer of immutable editor data. These pages follow a frame from the VM to the GPU and then isolate host-specific and external-producer boundaries.
 
-```mermaid
-flowchart LR
-    VM[Main VM] --> Protocol[Display protocol]
-    Protocol --> Input[Owned layout input]
-    Input --> Layout[Pure layout]
-    Layout --> Scene[Scene data]
-    Scene --> Runtime[Display runtime]
-    Runtime --> GPU[wgpu and GPU surface]
-```
+<ArchifyDiagram name="architecture-rendering-index" />
 
 **Reading path.**
 

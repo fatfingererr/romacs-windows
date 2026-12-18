@@ -1,0 +1,725 @@
+{
+  "schema_version": 1,
+  "locales": [
+    "en",
+    "zh",
+    "zh-tw"
+  ],
+  "themes": [
+    "light",
+    "dark"
+  ],
+  "diagrams": {
+    "system-layers": {
+      "type": "architecture",
+      "page": "architecture/system-layers.md",
+      "alt": {
+        "en": "Dependencies among Lisp policy, pure data and protocol crates, the VM, editor state, presentation, and host traits.",
+        "zh": "Lisp 策略、纯数据与协议 crate、虚拟机、编辑器状态、呈现与宿主 trait 之间的依赖关系。",
+        "zh-tw": "Lisp 策略、純資料與協定 crate、VM、編輯器狀態、呈現與主機 trait 之間的依賴關係。"
+      }
+    },
+    "decision-rules": {
+      "type": "workflow",
+      "page": "porting/decision-rules.md",
+      "alt": {
+        "en": "Decision flow for preserving the shared Romacs contract through native implementation, optional capability absence, contract review, and evidence.",
+        "zh": "通过原生实现、可选能力缺失、契约审查与证据来保持共享 Romacs 契约的决策流程。",
+        "zh-tw": "透過原生實作、選用能力缺失、契約審查與證據來保持共用 Romacs 契約的決策流程。"
+      }
+    },
+    "interaction-path": {
+      "type": "sequence",
+      "page": "architecture/interaction-path.md",
+      "alt": {
+        "en": "Sequence from the application host through the Main VM, editor store, layout, and render thread.",
+        "zh": "从应用宿主经过主虚拟机、编辑器存储、布局到渲染线程的交互时序。",
+        "zh-tw": "從應用程式主機經過主 VM、編輯器儲存、版面配置到算繪執行緒的互動時序。"
+      }
+    },
+    "frame-pipeline": {
+      "type": "sequence",
+      "page": "architecture/rendering/frame-pipeline.md",
+      "alt": {
+        "en": "Sequence of immutable frame data from the Main VM through the display protocol and layout to the GPU renderer.",
+        "zh": "不可变帧数据从主虚拟机经过显示协议与布局到 GPU 渲染器的处理时序。",
+        "zh-tw": "不可變影格資料從主 VM 經過顯示協定與版面配置到 GPU 算繪器的處理時序。"
+      }
+    },
+    "atomic-save": {
+      "type": "sequence",
+      "page": "porting/runtime/atomic-save.md",
+      "alt": {
+        "en": "Atomic save sequence with committed replacement and failure recovery as explicit alternatives.",
+        "zh": "以明确互斥结果展示提交替换与失败恢复的原子保存时序。",
+        "zh-tw": "以明確互斥結果展示提交取代與失敗復原的原子儲存時序。"
+      }
+    },
+    "turns-and-waits": {
+      "type": "lifecycle",
+      "page": "architecture/runtime/turns-and-waits.md",
+      "alt": {
+        "en": "Lifecycle transitions among Ready, Running, Parked, and Publishing states.",
+        "zh": "Ready、Running、Parked 与 Publishing 状态之间的生命周期转换。",
+        "zh-tw": "Ready、Running、Parked 與 Publishing 狀態之間的生命週期轉換。"
+      }
+    },
+    "architecture-concurrency-buffer-claims": {
+      "type": "architecture",
+      "page": "architecture/concurrency/buffer-claims.md",
+      "alt": {
+        "en": "Buffer Write Claims. Architecture diagram with Command A, Claim buffer A, Command B, Claim buffer B, Transaction A, Transaction B, Snapshot version A, Snapshot version B.",
+        "zh": "缓冲区写入权声明。包含命令 A、声明缓冲区 A 写入权、命令 B、声明缓冲区 B 写入权、事务 A、事务 B、快照版本 A、快照版本 B的架构图。",
+        "zh-tw": "緩衝區寫入宣告。包含命令 A、宣告緩衝區 A 寫入權、命令 B、宣告緩衝區 B 寫入權、交易 A、交易 B、快照版本 A、快照版本 B的架構圖。"
+      }
+    },
+    "architecture-concurrency-design-checks": {
+      "type": "architecture",
+      "page": "architecture/concurrency/design-checks.md",
+      "alt": {
+        "en": "Concurrency Design Checks. Architecture diagram with Owner, Bounded protocol, Request and source identity, Timeout and queue limits, Failure and cancellation, Sequential owner decision.",
+        "zh": "并发设计检查。包含负责方、有界协议、请求与来源身份、超时与队列上限、故障与取消、顺序负责方决策的架构图。",
+        "zh-tw": "並行設計檢查。包含擁有者、有上限的協定、請求與來源身分、逾時與佇列上限、失敗與取消、循序擁有者決策的架構圖。"
+      }
+    },
+    "architecture-concurrency-index": {
+      "type": "architecture",
+      "page": "architecture/concurrency/index.md",
+      "alt": {
+        "en": "Concurrency and Responsiveness. Architecture diagram with Work item, Mutates arbitrary Lisp state?, Owning VM, Consumes frozen input?, Worker VM or native component, Independent runtime or failure domain?, External process, Narrow host-owned execution.",
+        "zh": "并发与响应性。包含工作项、修改任意 Lisp 状态？、所属虚拟机、消费冻结输入？、工作虚拟机或原生组件、独立运行时或故障域？、外部进程、范围狭窄的宿主执行的架构图。",
+        "zh-tw": "並行與回應性。包含工作項、修改任意 Lisp 狀態？、所屬 VM、使用凍結輸入？、背景工作 VM 或原生元件、獨立執行階段或失敗域？、外部處理程序、範圍狹窄的主機執行的架構圖。"
+      }
+    },
+    "architecture-concurrency-parking": {
+      "type": "sequence",
+      "page": "architecture/concurrency/parking.md",
+      "alt": {
+        "en": "Parking Instead of Nested Blocking. Sequence diagram with Host scheduler, Main VM, I/O source.",
+        "zh": "用挂起取代嵌套阻塞。包含宿主调度器、主虚拟机、I/O 来源的时序图。",
+        "zh-tw": "用暫停取代巢狀阻塞。包含主機排程器、主 VM、I/O 來源的時序圖。"
+      }
+    },
+    "architecture-concurrency-worker-isolation": {
+      "type": "architecture",
+      "page": "architecture/concurrency/worker-isolation.md",
+      "alt": {
+        "en": "Worker Isolation. Architecture diagram with Versioned frozen request, Worker VM, Versioned result, Still matches owner state?, Apply at sequential boundary, Discard as stale.",
+        "zh": "工作线程隔离。包含带版本的冻结请求、工作虚拟机、带版本的结果、仍匹配所有者状态？、在顺序边界应用、作为过期结果丢弃的架构图。",
+        "zh-tw": "背景工作隔離。包含具版本的凍結請求、背景工作 VM、具版本的結果、仍相符擁有者狀態？、在循序邊界套用、作為過期結果丟棄的架構圖。"
+      }
+    },
+    "architecture-index": {
+      "type": "architecture",
+      "page": "architecture/index.md",
+      "alt": {
+        "en": "Romacs Architecture. Architecture diagram with Host input, Application host, Main Lisp VM, GNU and Romacs Lisp, Versioned editor state, Immutable frame snapshot, Pure layout, Render thread and GPU, Optional external services.",
+        "zh": "Romacs 架构。包含宿主输入、应用宿主、主 Lisp 虚拟机、GNU 与 Romacs Lisp、带版本的编辑器状态、不可变帧快照、纯布局、渲染线程与 GPU、可选外部服务的架构图。",
+        "zh-tw": "Romacs 架構。包含主機輸入、應用程式主機、主 Lisp VM、GNU 與 Romacs Lisp、具版本的編輯器狀態、不可變影格快照、純版面配置、算繪執行緒與 GPU、選用的外部服務的架構圖。"
+      }
+    },
+    "architecture-invariants-change-checklist": {
+      "type": "architecture",
+      "page": "architecture/invariants/change-checklist.md",
+      "alt": {
+        "en": "Architecture Change Checklist. Architecture diagram with Proposed change, Boundary statement, Behavior and failure tests, Compatibility disposition, Contract documentation, Reviewable architecture change.",
+        "zh": "架构变更检查清单。包含提议的变更、边界说明、行为与故障测试、兼容性处置、契约文档、可审查的架构变更的架构图。",
+        "zh-tw": "架構變更檢查清單。包含提議的變更、邊界說明、行為與失敗測試、相容性處置、契約文件、可審查的架構變更的架構圖。"
+      }
+    },
+    "architecture-invariants-compatibility": {
+      "type": "architecture",
+      "page": "architecture/invariants/compatibility.md",
+      "alt": {
+        "en": "Compatibility Invariants. Architecture diagram with Expected GNU behavior, Compatibility test, Romacs implementation, Observable match?, Verified behavior, Intentional difference?, Divergence record and test, Correct the implementation.",
+        "zh": "兼容性不变量。包含GNU 预期行为、兼容性测试、Romacs 实现、可观察行为一致？、已验证行为、有意差异？、差异记录与测试、修正实现的架构图。",
+        "zh-tw": "相容性不變條件。包含GNU 預期行為、相容性測試、Romacs 實作、可觀察行為一致？、已驗證行為、有意差異？、差異記錄與測試、修正實作的架構圖。"
+      }
+    },
+    "architecture-invariants-dependencies": {
+      "type": "architecture",
+      "page": "architecture/invariants/dependencies.md",
+      "alt": {
+        "en": "Dependency Invariants. Architecture diagram with VM, Display protocol, Host traits, Application host, Pure layout, Scene and renderer contracts.",
+        "zh": "依赖不变量。包含虚拟机、显示协议、宿主 trait、应用宿主、纯布局、场景与渲染器契约的架构图。",
+        "zh-tw": "相依性不變條件。包含VM、顯示協定、主機 trait、應用程式主機、純版面配置、場景與算繪器契約的架構圖。"
+      }
+    },
+    "architecture-invariants-index": {
+      "type": "architecture",
+      "page": "architecture/invariants/index.md",
+      "alt": {
+        "en": "Architectural Invariants. Architecture diagram with Dependency rules, Ownership rules, Compatibility rules, Native-code rules, Service rules, Change checklist.",
+        "zh": "架构不变量。包含依赖规则、所有权规则、兼容性规则、原生代码规则、服务规则、变更检查清单的架构图。",
+        "zh-tw": "架構不變條件。包含相依性規則、所有權規則、相容性規則、原生程式碼規則、服務規則、變更檢查清單的架構圖。"
+      }
+    },
+    "architecture-invariants-ownership": {
+      "type": "architecture",
+      "page": "architecture/invariants/ownership.md",
+      "alt": {
+        "en": "Ownership Invariants. Architecture diagram with Requested effect, Correct owner?, Reject or route, Acquire required claim or identity, Apply at clean boundary, Publish immutable result.",
+        "zh": "所有权不变量。包含请求的效果、正确的负责方？、拒绝或改道、取得所需权声明或身份、在干净边界应用、发布不可变结果的架构图。",
+        "zh-tw": "所有權不變條件。包含請求的效果、正確的擁有者？、拒絕或改道、取得所需宣告或身分、在乾淨邊界應用、發行不可變結果的架構圖。"
+      }
+    },
+    "architecture-invariants-services": {
+      "type": "architecture",
+      "page": "architecture/invariants/services.md",
+      "alt": {
+        "en": "Service Invariants. Architecture diagram with Service failure or disconnect, Structured error or death event, Lisp owner receives event, Actionable user-visible result, Explicit restart decision, New epoch and fresh handles.",
+        "zh": "服务不变量。包含服务故障或断连、结构化错误或终止事件、Lisp 负责方接收事件、用户可见且可处理的结果、显式重启决策、新代次与新句柄的架构图。",
+        "zh-tw": "服務不變條件。包含服務失敗或斷線、結構化錯誤或終止事件、Lisp 擁有者接收事件、使用者可見且可處理的結果、顯式重新啟動決策、新世代與新控制代碼的架構圖。"
+      }
+    },
+    "architecture-reading-guide": {
+      "type": "architecture",
+      "page": "architecture/reading-guide.md",
+      "alt": {
+        "en": "Architecture Reading Guide. Architecture diagram with Runtime: who owns state?, Concurrency: when can work run elsewhere?, Display: how does state become pixels?, Services: when should work leave the process?, Invariants: which dependencies are forbidden?, Repository map: where is the contract implemented?.",
+        "zh": "架构阅读指南。包含运行时：谁拥有状态？、并发：工作何时能在别处运行？、显示：状态如何变成像素？、服务：工作何时应离开进程？、不变量：哪些依赖被禁止？、仓库地图：契约在哪里实现？的架构图。",
+        "zh-tw": "架構閱讀指南。包含執行階段：誰擁有狀態？、並行：工作何時能在別處執行？、顯示：狀態如何變成畫素？、服務：工作何時應離開處理程序？、不變條件：禁止哪些相依性？、儲存庫地圖：契約在哪裡實作？的架構圖。"
+      }
+    },
+    "architecture-rendering-external-surfaces": {
+      "type": "architecture",
+      "page": "architecture/rendering/external-surfaces.md",
+      "alt": {
+        "en": "External Surfaces. Architecture diagram with External frame producer, Versioned wire records, Resource import and validation, Display runtime, Renderer device.",
+        "zh": "外部表面。包含外部帧生产者、带版本的传输记录、资源导入与验证、显示运行时、渲染器设备的架构图。",
+        "zh-tw": "外部表面。包含外部影格生產者、具版本的傳輸記錄、資源匯入與驗證、顯示執行階段、算繪器裝置的架構圖。"
+      }
+    },
+    "architecture-rendering-failure-backpressure": {
+      "type": "architecture",
+      "page": "architecture/rendering/failure-backpressure.md",
+      "alt": {
+        "en": "Display Failure and Backpressure. Architecture diagram with New snapshot, Older paint queued?, Drop superseded work, Prepare paint, Surface valid?, Present, Host recovery and error event.",
+        "zh": "显示故障与背压。包含新快照、有旧绘制排队？、丢弃被取代的工作、准备绘制、表面有效？、呈现、宿主恢复与错误事件的架构图。",
+        "zh-tw": "顯示失敗與背壓。包含新快照、有舊繪製排隊？、丟棄被取代的工作、準備繪製、表面有效？、呈現、主機復原與錯誤事件的架構圖。"
+      }
+    },
+    "architecture-rendering-host-boundary": {
+      "type": "architecture",
+      "page": "architecture/rendering/host-boundary.md",
+      "alt": {
+        "en": "Display Host Boundary. Architecture diagram with Native window and input events, Host translation, Shared VM command path, Native window surface, Display runtime, Shared frame contract.",
+        "zh": "显示宿主边界。包含原生窗口与输入事件、宿主转换、共享虚拟机命令路径、原生窗口表面、显示运行时、共享帧契约的架构图。",
+        "zh-tw": "顯示主機邊界。包含原生視窗與輸入事件、主機轉換、共用 VM 命令路徑、原生視窗表面、顯示執行階段、共用影格契約的架構圖。"
+      }
+    },
+    "architecture-rendering-index": {
+      "type": "architecture",
+      "page": "architecture/rendering/index.md",
+      "alt": {
+        "en": "Display and Rendering. Architecture diagram with Main VM, Display protocol, Owned layout input, Pure layout, Scene data, Display runtime, wgpu and GPU surface.",
+        "zh": "显示与渲染。包含主虚拟机、显示协议、归布局所有的输入、纯布局、场景数据、显示运行时、wgpu 与 GPU 表面的架构图。",
+        "zh-tw": "顯示與算繪。包含主 VM、顯示協定、由版面配置擁有的輸入、純版面配置、場景資料、顯示執行階段、wgpu 與 GPU 表面的架構圖。"
+      }
+    },
+    "architecture-repository-map-index": {
+      "type": "architecture",
+      "page": "architecture/repository-map/index.md",
+      "alt": {
+        "en": "Repository Map. Architecture diagram with Core application and editor, Display and content, Execution and integration, Tests and governance, Top-level contract, Documentation branch.",
+        "zh": "仓库地图。包含核心应用与编辑器、显示与内容、执行与集成、测试与治理、顶层契约、文档分支的架构图。",
+        "zh-tw": "儲存庫地圖。包含核心應用程式與編輯器、顯示與內容、執行與整合、測試與治理、最上層契約、文件分支的架構圖。"
+      }
+    },
+    "architecture-runtime-editor-state": {
+      "type": "architecture",
+      "page": "architecture/runtime/editor-state.md",
+      "alt": {
+        "en": "Editor State. Architecture diagram with Lisp command, Buffer write claim, Store transaction, New editor version, Owned display or worker input.",
+        "zh": "编辑器状态。包含Lisp 命令、缓冲区写入权声明、存储事务、新编辑器版本、归接收方所有的显示或工作输入的架构图。",
+        "zh-tw": "編輯器狀態。包含Lisp 命令、緩衝區寫入宣告、儲存交易、新編輯器版本、歸接收方所有的顯示或工作輸入的架構圖。"
+      }
+    },
+    "architecture-runtime-emacs-lisp": {
+      "type": "architecture",
+      "page": "architecture/runtime/emacs-lisp.md",
+      "alt": {
+        "en": "Emacs Lisp. Architecture diagram with GNU Lisp compatibility source, Loadup, Romacs-specific Lisp, User initialization, Commands and modes, Native VM primitives.",
+        "zh": "Emacs Lisp。包含GNU Lisp 兼容性来源、Loadup、Romacs 专用 Lisp、用户初始化、命令与模式、原生虚拟机原语的架构图。",
+        "zh-tw": "Emacs Lisp。包含GNU Lisp 相容性來源、Loadup、Romacs 專用 Lisp、使用者初始化、命令與模式、原生 VM 原始函式的架構圖。"
+      }
+    },
+    "architecture-runtime-index": {
+      "type": "architecture",
+      "page": "architecture/runtime/index.md",
+      "alt": {
+        "en": "Runtime and Lisp Machine. Architecture diagram with Emacs Lisp policy, Reader and compiler, Evaluator and primitives, Object memory and GC, Editor store and core, Turns and waits, Snapshots and worker VMs.",
+        "zh": "运行时与 Lisp 机器。包含Emacs Lisp 策略、读取器与编译器、求值器与原语、对象内存与 GC、编辑器存储与核心、执行轮与等待、快照与工作虚拟机的架构图。",
+        "zh-tw": "執行階段與 Lisp 機器。包含Emacs Lisp 策略、讀取器與編譯器、求值器與原始函式、物件記憶體與 GC、編輯器儲存與核心、執行回合與等待、快照與背景工作 VM的架構圖。"
+      }
+    },
+    "architecture-runtime-live-images": {
+      "type": "architecture",
+      "page": "architecture/runtime/live-images.md",
+      "alt": {
+        "en": "Startup and Live Images. Architecture diagram with Initialized Lisp world, World snapshot, Buffers and session state, Atomic session image, Supervised restore, Address and object validation, Resumable session, Defined recovery path.",
+        "zh": "启动与活动映像。包含已初始化的 Lisp 世界、世界快照、缓冲区与会话状态、原子会话映像、受监督的恢复、地址与对象验证、可恢复的会话、明确的恢复路径的架构图。",
+        "zh-tw": "啟動與使用中映像。包含已初始化的 Lisp 世界、世界快照、緩衝區與工作階段狀態、原子工作階段映像、受監督的復原、位址與物件驗證、可恢復的工作階段、明確的復原路徑的架構圖。"
+      }
+    },
+    "architecture-runtime-rust-machine": {
+      "type": "architecture",
+      "page": "architecture/runtime/rust-machine.md",
+      "alt": {
+        "en": "Rust Machine. Architecture diagram with romacs_vm::Vm, Object memory and GC, Reader, Evaluator and compiler, Primitives, Buffers and text, Processes and timers, Syntax infrastructure.",
+        "zh": "Rust 机器。包含romacs_vm::Vm、对象内存与 GC、读取器、求值器与编译器、原语、缓冲区与文本、进程与定时器、语法基础设施的架构图。",
+        "zh-tw": "Rust 機器。包含romacs_vm::Vm、物件記憶體與 GC、讀取器、求值器與編譯器、原始函式、緩衝區與文字、處理程序與計時器、語法基礎設施的架構圖。"
+      }
+    },
+    "architecture-runtime-worker-vms": {
+      "type": "sequence",
+      "page": "architecture/runtime/worker-vms.md",
+      "alt": {
+        "en": "Worker VMs. Sequence diagram with Main VM, Frozen snapshot, Worker VM.",
+        "zh": "工作虚拟机。包含主虚拟机、冻结快照、工作虚拟机的时序图。",
+        "zh-tw": "背景工作 VM。包含主 VM、凍結快照、背景工作 VM的時序圖。"
+      }
+    },
+    "architecture-services-examples": {
+      "type": "architecture",
+      "page": "architecture/services/examples.md",
+      "alt": {
+        "en": "Service Examples. Architecture diagram with Editor, Editor-child service, Keeper, Kept service, One-shot stdio process, User-managed service.",
+        "zh": "服务示例。包含编辑器、编辑器子服务、Keeper、被保留的服务、一次性 stdio 进程、用户管理的服务的架构图。",
+        "zh-tw": "服務範例。包含編輯器、編輯器子服務、Keeper、被保留的服務、單次 stdio 處理程序、使用者管理的服務的架構圖。"
+      }
+    },
+    "architecture-services-index": {
+      "type": "architecture",
+      "page": "architecture/services/index.md",
+      "alt": {
+        "en": "Process and Service Boundaries. Architecture diagram with Capability, Hot path or direct VM state?, In-process Rust, User policy or composition?, Emacs Lisp, Short, pure, stable C ABI?, libffi, External service.",
+        "zh": "进程与服务边界。包含能力、热路径或直接访问虚拟机状态？、进程内 Rust、用户策略或组合？、Emacs Lisp、简短、纯函数、稳定 C ABI？、libffi、外部服务的架构图。",
+        "zh-tw": "處理程序與服務邊界。包含能力、熱路徑或直接存取 VM 狀態？、處理程序內 Rust、使用者策略或組合？、Emacs Lisp、簡短、純函式、穩定 C ABI？、libffi、外部服務的架構圖。"
+      }
+    },
+    "architecture-services-service-contract": {
+      "type": "architecture",
+      "page": "architecture/services/service-contract.md",
+      "alt": {
+        "en": "Service Contract. Architecture diagram with Discover endpoint, Negotiate protocol and limits, Request with ID, Reply or structured error, Owner applies effects.",
+        "zh": "服务契约。包含发现端点、协商协议与限制、带 ID 的请求、回复或结构化错误、负责方应用效果的架构图。",
+        "zh-tw": "服務契約。包含發現端點、協商協定與限制、帶 ID 的請求、回覆或結構化錯誤、擁有者套用效果的架構圖。"
+      }
+    },
+    "architecture-services-transport-lifecycle": {
+      "type": "lifecycle",
+      "page": "architecture/services/transport-lifecycle.md",
+      "alt": {
+        "en": "Transport and Lifecycle. Lifecycle diagram with Disconnected, Handshake, Connected, Failed, Reconnecting, Closed.",
+        "zh": "传输与生命周期。包含Disconnected、Handshake、Connected、Failed、Reconnecting、Closed的生命周期图。",
+        "zh-tw": "傳輸與生命週期。包含Disconnected、Handshake、Connected、Failed、Reconnecting、Closed的生命週期圖。"
+      }
+    },
+    "download-index": {
+      "type": "architecture",
+      "page": "download/index.md",
+      "alt": {
+        "en": "Download and Verification. Architecture diagram with GitHub Release, Installer or portable archive, SHA256SUMS, Detached signatures, Public signing key, SHA-256 comparison, Signature verification, Full fingerprint comparison.",
+        "zh": "下载与验证。包含GitHub Release、安装程序或便携压缩包、SHA256SUMS、分离签名、公开签名密钥、SHA-256 比较、签名验证、完整指纹比较的架构图。",
+        "zh-tw": "下載與驗證。包含GitHub Release、安裝程式或可攜式壓縮檔、SHA256SUMS、分離式簽章、公開簽章金鑰、SHA-256 比對、簽章驗證、完整指紋比對的架構圖。"
+      }
+    },
+    "download-release-checklist": {
+      "type": "architecture",
+      "page": "download/release-checklist.md",
+      "alt": {
+        "en": "Release Checklist. Architecture diagram with Build artifacts, Test installed behavior, Sign artifacts and manifest, Publish one release tag, Verify from release downloads, Match documentation to assets.",
+        "zh": "发布检查清单。包含构建构件、测试安装后行为、签署构件与清单、发布一个发布标签、从发布下载验证、让文档匹配资产的架构图。",
+        "zh-tw": "發行檢查清單。包含建置成品、測試安裝後行為、簽署成品與清單、發佈單一發行標籤、從發行頁下載並驗證、讓文件與發行檔案一致的架構圖。"
+      }
+    },
+    "download-sha256": {
+      "type": "architecture",
+      "page": "download/sha256.md",
+      "alt": {
+        "en": "SHA-256 Verification. Architecture diagram with Downloaded artifact, Compute SHA-256, Release SHA256SUMS, Select matching filename, All 64 digits match?, Continue to signature verification, Do not run or install.",
+        "zh": "SHA-256 校验。包含下载的构件、计算 SHA-256、发布版 SHA256SUMS、选择匹配文件名、64 位全部匹配？、继续签名验证、不要运行或安装的架构图。",
+        "zh-tw": "SHA-256 驗證。包含下載的成品、計算 SHA-256、發行版 SHA256SUMS、選取相符檔名、64 個字元全部相符？、繼續簽章驗證、不要執行或安裝的架構圖。"
+      }
+    },
+    "porting-agents-editor-child-host": {
+      "type": "architecture",
+      "page": "porting/agents/editor-child-host.md",
+      "alt": {
+        "en": "Editor-child Agent Host. Architecture diagram with Agent Lisp UI, Editor process, romacs-agent-host, Agent harness, Chat and journal records, Editor-child lifetime.",
+        "zh": "编辑器子代理宿主。包含代理 Lisp UI、编辑器进程、romacs-agent-host、代理测试框架、聊天与日志记录、编辑器子进程生命周期的架构图。",
+        "zh-tw": "編輯器子處理程序 AI 代理主機。包含AI 代理 Lisp UI、編輯器處理程序、romacs-agent-host、AI 代理執行框架、聊天與記錄檔項目、編輯器子處理程序生命週期的架構圖。"
+      }
+    },
+    "porting-agents-index": {
+      "type": "architecture",
+      "page": "porting/agents/index.md",
+      "alt": {
+        "en": "Agents and Local Services. Architecture diagram with Editor-child stdio host, Session and journal contract, Shared completion registry, Private local transport, MCP relay and delegation, Persistent host contract, Liveness and stop channel, Replay and reattachment, Lifecycle and security.",
+        "zh": "代理与本地服务。包含编辑器子进程 stdio 宿主、会话与日志契约、共享完成项注册表、私有本地传输、MCP 中继与委托、持久宿主契约、存活与停止通道、重放与重新挂接、生命周期与安全的架构图。",
+        "zh-tw": "AI 代理與本機服務。包含編輯器子處理程序 stdio 主機、工作階段與記錄檔契約、共用完成項目登錄、私有本機傳輸、MCP 中繼與委派、持久主機契約、存活與停止通道、重播與重新連線、生命週期與安全性的架構圖。"
+      }
+    },
+    "porting-agents-lifecycle-security": {
+      "type": "architecture",
+      "page": "porting/agents/lifecycle-security.md",
+      "alt": {
+        "en": "Agent Lifecycle and Security. Architecture diagram with Owner identity, Private endpoint, Bounded protocol, Connection epoch, Stop, cleanup, and replay.",
+        "zh": "代理生命周期与安全。包含所有者身份、私有端点、有界协议、连接代次、停止、清理与重放的架构图。",
+        "zh-tw": "AI 代理生命週期與安全性。包含擁有者身分、私有端點、有上限的協定、連線世代、停止、清理與重播的架構圖。"
+      }
+    },
+    "porting-agents-liveness-stop": {
+      "type": "architecture",
+      "page": "porting/agents/liveness-stop.md",
+      "alt": {
+        "en": "Liveness and Stop Channel. Architecture diagram with Lock record, Owner process and identity valid?, Stale-lock recovery, Live persistent host, Independent stop connection, Confirm process and epoch, Terminate and clean ownership.",
+        "zh": "存活与停止通道。包含锁记录、所有者进程与身份有效？、过期锁恢复、活动持久宿主、独立停止连接、确认进程与代次、终止并清理所有权的架构图。",
+        "zh-tw": "存活與停止通道。包含鎖定記錄、擁有者處理程序與身分有效？、過期鎖定復原、使用中的持久主機、獨立停止連線、確認處理程序與世代、終止並清理所有權的架構圖。"
+      }
+    },
+    "porting-agents-local-services": {
+      "type": "architecture",
+      "page": "porting/agents/local-services.md",
+      "alt": {
+        "en": "Local Service Integration. Architecture diagram with Romacs client, Verified route file, Private local socket, Shared completion registry, Agent host or relay, Connection epoch.",
+        "zh": "本地服务集成。包含Romacs 客户端、已验证路由文件、私有本地套接字、共享完成项注册表、代理宿主或中继、连接代次的架构图。",
+        "zh-tw": "本機服務整合。包含Romacs 用戶端、已驗證路由檔、私有本機通訊端、共用完成項目登錄、AI 代理主機或中繼、連線世代的架構圖。"
+      }
+    },
+    "porting-agents-local-transport": {
+      "type": "architecture",
+      "page": "porting/agents/local-transport.md",
+      "alt": {
+        "en": "Private Local Transport. Architecture diagram with Romacs client, WinSock AF_UNIX, Shared completion registry, Local agent service.",
+        "zh": "私有本地传输。包含Romacs 客户端、WinSock AF_UNIX、共享完成项注册表、本地代理服务的架构图。",
+        "zh-tw": "私有本機傳輸。包含Romacs 用戶端、WinSock AF_UNIX、共用完成項目登錄、本機 AI 代理服務的架構圖。"
+      }
+    },
+    "porting-agents-persistent-contract": {
+      "type": "architecture",
+      "page": "porting/agents/persistent-contract.md",
+      "alt": {
+        "en": "Persistent Agent Contract. Architecture diagram with Persistent agent host, Explicit persistent owner, Ownership and liveness record, Private control endpoint, Durable journal, Editor attachment A, Editor attachment B, Host and attachment epochs.",
+        "zh": "持久代理契约。包含持久代理宿主、显式持久负责方、所有权与存活记录、私有控制端点、持久日志、编辑器挂接 A、编辑器挂接 B、宿主与挂接代次的架构图。",
+        "zh-tw": "持久 AI 代理契約。包含持久 AI 代理主機、明確的持久擁有者、所有權與存活記錄、私有控制端點、持久記錄檔、編輯器連線 A、編輯器連線 B、主機與連線世代的架構圖。"
+      }
+    },
+    "porting-agents-relay-delegation": {
+      "type": "sequence",
+      "page": "porting/agents/relay-delegation.md",
+      "alt": {
+        "en": "MCP Relay and Delegation. Sequence diagram with Agent harness, MCP relay, Romacs machine, Delegated worktree session.",
+        "zh": "MCP 中继与委托。包含代理测试框架、MCP 中继、Romacs 机器、被委托的 worktree 会话的时序图。",
+        "zh-tw": "MCP 中繼與委派。包含AI 代理執行框架、MCP 中繼、Romacs 機器、被委派的 worktree 工作階段的時序圖。"
+      }
+    },
+    "porting-agents-replay-reattachment": {
+      "type": "sequence",
+      "page": "porting/agents/replay-reattachment.md",
+      "alt": {
+        "en": "Replay and Reattachment. Sequence diagram with Editor attachment, Persistent host, Journal.",
+        "zh": "重放与重新挂接。包含编辑器挂接、持久宿主、日志的时序图。",
+        "zh-tw": "重播與重新連線。包含編輯器連線、持久主機、記錄檔的時序圖。"
+      }
+    },
+    "porting-foundation-allocator-memory": {
+      "type": "architecture",
+      "page": "porting/foundation/allocator-memory.md",
+      "alt": {
+        "en": "Allocator and Memory Policy. Architecture diagram with jemalloc policy, VM object allocation, Shared file-heap contract, Worker VM startup, Image mapping requirements.",
+        "zh": "分配器与内存策略。包含jemalloc 策略、虚拟机对象分配、共享文件堆契约、工作虚拟机启动、映像映射要求的架构图。",
+        "zh-tw": "配置器與記憶體策略。包含jemalloc 策略、VM 物件分配、共用檔案堆積契約、背景工作 VM 啟動、映像對應要求的架構圖。"
+      }
+    },
+    "porting-foundation-canonical-paths": {
+      "type": "architecture",
+      "page": "porting/foundation/canonical-paths.md",
+      "alt": {
+        "en": "Canonical Paths. Architecture diagram with Encoded or native input, One canonical path boundary, Context-aware percent decoding, Native path representation, Encode and decode without drift.",
+        "zh": "规范路径。包含编码或原生输入、单一规范路径边界、按上下文进行百分号解码、原生路径表示、无损编解码且不漂移的架构图。",
+        "zh-tw": "標準化路徑。包含編碼或原生輸入、單一標準化路徑邊界、按上下文進行百分號解碼、原生路徑表示、無損編解碼且不漂移的架構圖。"
+      }
+    },
+    "porting-foundation-index": {
+      "type": "architecture",
+      "page": "porting/foundation/index.md",
+      "alt": {
+        "en": "Foundation. Architecture diagram with Canonical paths, Native build environment, Source integrity, Compilation boundaries, Allocator and memory policy, Protocol capabilities.",
+        "zh": "基础机制。包含规范路径、原生构建环境、源码完整性、编译边界、分配器与内存策略、协议能力的架构图。",
+        "zh-tw": "基礎機制。包含標準化路徑、原生建置環境、原始碼完整性、編譯邊界、配置器與記憶體策略、協定能力的架構圖。"
+      }
+    },
+    "porting-foundation-native-compilation": {
+      "type": "architecture",
+      "page": "porting/foundation/native-compilation.md",
+      "alt": {
+        "en": "Native Compilation Boundaries. Architecture diagram with Shared subsystem source, Portable compiler syntax, Native ownership types, Native link, Same Romacs behavioral contract.",
+        "zh": "原生编译边界。包含共享子系统源码、可移植编译器语法、原生所有权类型、原生链接、相同 Romacs 行为契约的架构图。",
+        "zh-tw": "原生編譯邊界。包含共用子系統原始碼、可移植編譯器語法、原生所有權型別、原生連結、相同 Romacs 行為契約的架構圖。"
+      }
+    },
+    "porting-foundation-protocol-capabilities": {
+      "type": "architecture",
+      "page": "porting/foundation/protocol-capabilities.md",
+      "alt": {
+        "en": "Protocol Capability Boundaries. Architecture diagram with Portable records and requests, Service contract, Native transport capability, Native supervision capability, Runtime discovery.",
+        "zh": "协议能力边界。包含可移植记录与请求、服务契约、原生传输能力、原生监督能力、运行时发现的架构图。",
+        "zh-tw": "協定能力邊界。包含可移植記錄與請求、服務契約、原生傳輸能力、原生監督能力、執行階段發現的架構圖。"
+      }
+    },
+    "porting-foundation-source-integrity": {
+      "type": "architecture",
+      "page": "porting/foundation/source-integrity.md",
+      "alt": {
+        "en": "Source Integrity. Architecture diagram with Controlled checkout, Line-ending attributes, Audited compiler configuration, Unmodified compatibility inputs, Reproducible evidence.",
+        "zh": "源码完整性。包含受控检出、换行属性、经审计的编译器配置、未修改的兼容性输入、可复现证据的架构图。",
+        "zh-tw": "原始碼完整性。包含受控檢出、換行屬性、經稽核的編譯器配置、未修改的相容性輸入、可復現證據的架構圖。"
+      }
+    },
+    "porting-gui-design-constraints": {
+      "type": "architecture",
+      "page": "porting/gui/design-constraints.md",
+      "alt": {
+        "en": "GUI Design Constraints. Architecture diagram with Native event, Shared command, Write claim if needed, Editor state, Immutable snapshot, Native surface.",
+        "zh": "GUI 设计约束。包含原生事件、共享命令、需要时取得写入权声明、编辑器状态、不可变快照、原生表面的架构图。",
+        "zh-tw": "GUI 設計限制。包含原生事件、共用命令、需要時取得寫入宣告、編輯器狀態、不可變快照、原生表面的架構圖。"
+      }
+    },
+    "porting-gui-distribution-boundary": {
+      "type": "architecture",
+      "page": "porting/gui/distribution-boundary.md",
+      "alt": {
+        "en": "Distribution Boundary. Architecture diagram with Native executable, Integrated editor behavior, Installer or portable archive, Checksum manifest, Detached signature, Immutable release artifact.",
+        "zh": "分发边界。包含原生可执行文件、集成编辑器行为、安装程序或便携压缩包、校验和清单、分离签名、不可变发布构件的架构图。",
+        "zh-tw": "發行邊界。包含原生可執行檔、整合編輯器行為、安裝程式或可攜式壓縮檔、總和檢查碼清單、分離式簽章、不可變發行成品的架構圖。"
+      }
+    },
+    "porting-gui-fonts-ime": {
+      "type": "architecture",
+      "page": "porting/gui/fonts-ime.md",
+      "alt": {
+        "en": "Fonts and IME. Architecture diagram with Windows font folders, Font discovery, CJK fallback, Shaping and layout, IME composition events, Host composition state, Committed text or command.",
+        "zh": "字体与输入法。包含Windows 字体目录、字体发现、CJK 回退、塑形与布局、IME 组合事件、宿主组合状态、已提交文本或命令的架构图。",
+        "zh-tw": "字型與輸入法。包含Windows 字型目錄、字型偵測、CJK 字型後備、文字整形與版面配置、IME 組合事件、主機組合狀態、已提交文字或命令的架構圖。"
+      }
+    },
+    "porting-gui-index": {
+      "type": "architecture",
+      "page": "porting/gui/index.md",
+      "alt": {
+        "en": "Graphical Host. Architecture diagram with winit window, Windows host, Microsoft IME, Clipboard and mouse, Shared VM commands, Immutable frame, wgpu and Vulkan, Native save capabilities.",
+        "zh": "图形宿主。包含winit 窗口、Windows 宿主、Microsoft IME、剪贴板与鼠标、共享虚拟机命令、不可变帧、wgpu 与 Vulkan、原生保存能力的架构图。",
+        "zh-tw": "圖形主機。包含winit 視窗、Windows 主機、Microsoft IME、剪貼簿與滑鼠、共用 VM 命令、不可變影格、wgpu 與 Vulkan、原生儲存能力的架構圖。"
+      }
+    },
+    "porting-gui-save-integration": {
+      "type": "architecture",
+      "page": "porting/gui/save-integration.md",
+      "alt": {
+        "en": "GUI Save Integration. Architecture diagram with Save command, Canonical native path, Check editor and sharing locks, Write and validate complete output, Preserve required backup, Replace with ACL and stream handling, Committed?, Publish new editor and display state, Report failure and recovery state.",
+        "zh": "GUI 保存集成。包含保存命令、规范原生路径、检查编辑器与共享锁、写入并验证完整输出、保留所需备份、处理 ACL 与流并替换、已提交？、发布新编辑器与显示状态、报告故障与恢复状态的架构图。",
+        "zh-tw": "GUI 儲存整合。包含儲存命令、標準化原生路徑、檢查編輯器鎖定與共用鎖定、寫入並驗證完整輸出、保留所需備份、處理 ACL 與資料流並取代、已提交？、發佈新的編輯器與顯示狀態、報告失敗與復原狀態的架構圖。"
+      }
+    },
+    "porting-gui-window-gpu": {
+      "type": "sequence",
+      "page": "porting/gui/window-gpu.md",
+      "alt": {
+        "en": "Window and GPU Host. Sequence diagram with winit event stream, Host, Main VM, Display runtime, Vulkan surface.",
+        "zh": "窗口与 GPU 宿主。包含winit 事件流、宿主、主虚拟机、显示运行时、Vulkan 表面的时序图。",
+        "zh-tw": "視窗與 GPU 主機。包含winit 事件流、主機、主 VM、顯示執行階段、Vulkan 表面的時序圖。"
+      }
+    },
+    "porting-index": {
+      "type": "architecture",
+      "page": "porting/index.md",
+      "alt": {
+        "en": "Native Windows Design. Architecture diagram with Porting principles, Paths, build, and memory, Identity, files, and VM runtime, Window, input, and display host, Native process runtime, Agent and local-service contracts, Immutable capability matrix.",
+        "zh": "原生 Windows 设计。包含移植原则、路径、构建与内存、身份、文件与虚拟机运行时、窗口、输入与显示宿主、原生进程运行时、代理与本地服务契约、不可变能力矩阵的架构图。",
+        "zh-tw": "原生 Windows 設計。包含移植原則、路徑、建置與記憶體、身分、檔案與 VM 執行階段、視窗、輸入與顯示主機、原生處理程序執行階段、AI 代理與本機服務契約、不可變能力矩陣的架構圖。"
+      }
+    },
+    "porting-invariants": {
+      "type": "architecture",
+      "page": "porting/invariants.md",
+      "alt": {
+        "en": "Windows Porting Invariants. Architecture diagram with Native mechanism, Same owner, Same security guarantee, Same failure semantics, Romacs contract preserved.",
+        "zh": "Windows 移植不变量。包含原生机制、相同负责方、相同安全保证、相同故障语义、保持 Romacs 契约的架构图。",
+        "zh-tw": "Windows 移植不變條件。包含原生機制、相同擁有者、相同安全保證、相同失敗語意、保持 Romacs 契約的架構圖。"
+      }
+    },
+    "porting-processes-asynchronous-runtime": {
+      "type": "architecture",
+      "page": "porting/processes/asynchronous-runtime.md",
+      "alt": {
+        "en": "Asynchronous Process Runtime. Architecture diagram with Lisp process request, Shared process model, Native process adapter, Completion registry, Owning VM applies effects.",
+        "zh": "异步进程运行时。包含Lisp 进程请求、共享进程模型、原生进程适配器、完成项注册表、所属虚拟机应用效果的架构图。",
+        "zh-tw": "非同步處理程序執行階段。包含Lisp 處理程序請求、共用處理程序模型、原生處理程序配接器、完成項目登錄、所屬 VM 套用效果的架構圖。"
+      }
+    },
+    "porting-processes-capability-boundary": {
+      "type": "architecture",
+      "page": "porting/processes/capability-boundary.md",
+      "alt": {
+        "en": "Process Capability Boundary. Architecture diagram with Native process runtime, Editor-child stdio host, Shared completion registry, Native local-socket capability, Relay and delegation contracts, Persistent ownership.",
+        "zh": "进程能力边界。包含原生进程运行时、编辑器子进程 stdio 宿主、共享完成项注册表、原生本地套接字能力、中继与委托契约、持久所有权的架构图。",
+        "zh-tw": "處理程序能力邊界。包含原生處理程序執行階段、編輯器子處理程序 stdio 主機、共用完成項目登錄、原生本機通訊端能力、中繼與委派契約、持久所有權的架構圖。"
+      }
+    },
+    "porting-processes-completion-registry": {
+      "type": "sequence",
+      "page": "porting/processes/completion-registry.md",
+      "alt": {
+        "en": "Completion Registry. Sequence diagram with Process runtime, IOCP registry, Native handle, Main VM.",
+        "zh": "完成项注册表。包含进程运行时、IOCP 注册表、原生句柄、主虚拟机的时序图。",
+        "zh-tw": "完成項目登錄。包含處理程序執行階段、IOCP 登錄、原生控制代碼、主 VM的時序圖。"
+      }
+    },
+    "porting-processes-home-directory": {
+      "type": "architecture",
+      "page": "porting/processes/home-directory.md",
+      "alt": {
+        "en": "Home-directory Semantics. Architecture diagram with Windows user identity, Native profile resolution, Shared home expansion, Lisp file operations, Native state locations.",
+        "zh": "主目录语义。包含Windows 用户身份、原生配置文件目录解析、共享主目录展开、Lisp 文件操作、原生状态位置的架构图。",
+        "zh-tw": "家目錄語意。包含Windows 使用者身分、原生使用者設定檔目錄解析、共用家目錄展開、Lisp 檔案操作、原生狀態位置的架構圖。"
+      }
+    },
+    "porting-processes-index": {
+      "type": "architecture",
+      "page": "porting/processes/index.md",
+      "alt": {
+        "en": "Native Processes. Architecture diagram with Lisp process API, Romacs process runtime, IOCP-backed source registry, CreateProcessW and handle list, Native child and job ownership, Filter, sentinel, and wait events.",
+        "zh": "原生进程。包含Lisp 进程 API、Romacs 进程运行时、IOCP 支持的来源注册表、CreateProcessW 与句柄列表、原生子进程与作业所有权、过滤器、哨兵与等待事件的架构图。",
+        "zh-tw": "原生處理程序。包含Lisp 處理程序 API、Romacs 處理程序執行階段、IOCP 支援的來源登錄、CreateProcessW 與控制代碼列表、原生子處理程序與作業所有權、篩選器、哨兵與等待事件的架構圖。"
+      }
+    },
+    "porting-processes-process-creation": {
+      "type": "architecture",
+      "page": "porting/processes/process-creation.md",
+      "alt": {
+        "en": "Process Creation and Ownership. Architecture diagram with Candidate parent handles, Explicit inheritance filter, CreateProcessW, Native child, Job or owner registration, Deterministic cleanup.",
+        "zh": "进程创建与所有权。包含候选父进程句柄、显式继承过滤器、CreateProcessW、原生子进程、作业或所有者注册、确定性清理的架构图。",
+        "zh-tw": "處理程序建立與所有權。包含候選父處理程序控制代碼、顯式繼承篩選器、CreateProcessW、原生子處理程序、工作物件或擁有者登錄、確定性清理的架構圖。"
+      }
+    },
+    "porting-processes-synchronous-process": {
+      "type": "sequence",
+      "page": "porting/processes/synchronous-process.md",
+      "alt": {
+        "en": "Synchronous Process Calls. Sequence diagram with Lisp call-process, Process runtime, Native child.",
+        "zh": "同步进程调用。包含Lisp call-process、进程运行时、原生子进程的时序图。",
+        "zh-tw": "同步處理程序呼叫。包含Lisp call-process、處理程序執行階段、原生子處理程序的時序圖。"
+      }
+    },
+    "porting-runtime-capability-boundaries": {
+      "type": "architecture",
+      "page": "porting/runtime/capability-boundaries.md",
+      "alt": {
+        "en": "Runtime Capability Boundaries. Architecture diagram with Native VM evaluation, Core Lisp behavior, Native host capabilities, Shared file-heap semantics, Worker VM startup, Fixed-address mapping semantics, Live images.",
+        "zh": "运行时能力边界。包含原生虚拟机求值、Core Lisp 行为、原生宿主能力、共享文件堆语义、工作虚拟机启动、固定地址映射语义、活动映像的架构图。",
+        "zh-tw": "執行階段能力邊界。包含原生 VM 求值、Core Lisp 行為、原生主機能力、共用檔案堆積語意、背景工作 VM 啟動、固定位址對應語意、使用中映像的架構圖。"
+      }
+    },
+    "porting-runtime-editor-locks": {
+      "type": "lifecycle",
+      "page": "porting/runtime/editor-locks.md",
+      "alt": {
+        "en": "Conservative Editor Locks. Lifecycle diagram with Unlocked, Owned, Released, Contested, Stale.",
+        "zh": "保守的编辑器锁。包含Unlocked、Owned、Released、Contested、Stale的生命周期图。",
+        "zh-tw": "保守的編輯器鎖定。包含Unlocked、Owned、Released、Contested、Stale的生命週期圖。"
+      }
+    },
+    "porting-runtime-index": {
+      "type": "architecture",
+      "page": "porting/runtime/index.md",
+      "alt": {
+        "en": "Native Runtime. Architecture diagram with Sources, endpoints, SID, and ACL, WTF-8 and canonical paths, File and user identity, Replacement, locks, and backups, Generation-tagged sources, Native VM evaluation, Bounded stack growth, Core Lisp compatibility.",
+        "zh": "原生运行时。包含来源、端点、SID 与 ACL、WTF-8 与规范路径、文件与用户身份、替换、锁与备份、带代次标签的来源、原生虚拟机求值、有界栈增长、Core Lisp 兼容性的架构图。",
+        "zh-tw": "原生執行階段。包含來源、端點、SID 與 ACL、WTF-8 與標準化路徑、檔案與使用者身分、取代、鎖與備份、帶世代標籤的來源、原生 VM 求值、有上限的堆疊成長、Core Lisp 相容性的架構圖。"
+      }
+    },
+    "porting-runtime-lisp-compatibility": {
+      "type": "workflow",
+      "page": "porting/runtime/lisp-compatibility.md",
+      "alt": {
+        "en": "Core Lisp Compatibility. Workflow diagram with 2,536, Agreeing cases: 2,532, Explicit datum-conversion differences: 4.",
+        "zh": "Core Lisp 兼容性。包含2,536、一致案例: 2,532、明确的数据转换差异: 4的流程图。",
+        "zh-tw": "Core Lisp 相容性。包含2,536、一致案例: 2,532、明確的資料轉換差異: 4的流程圖。"
+      }
+    },
+    "porting-runtime-native-library-loading": {
+      "type": "architecture",
+      "page": "porting/runtime/native-library-loading.md",
+      "alt": {
+        "en": "Native Library Loading. Architecture diagram with Requested library, Constrained resolution, Architecture and dependency validation, Native DLL handle, libffi call boundary, Synchronous VM execution.",
+        "zh": "原生库加载。包含请求的库、受限解析、架构与依赖验证、原生 DLL 句柄、libffi 调用边界、同步虚拟机执行的架构图。",
+        "zh-tw": "原生程式庫載入。包含請求的程式庫、受限解析、架構與依賴驗證、原生 DLL 控制代碼、libffi 呼叫邊界、同步 VM 執行的架構圖。"
+      }
+    },
+    "porting-runtime-native-vm": {
+      "type": "architecture",
+      "page": "porting/runtime/native-vm.md",
+      "alt": {
+        "en": "Native VM Evaluation. Architecture diagram with Windows application host, Shared Lisp load path, Shared reader, Shared evaluator and compiler, Shared object memory and collector, Native primitives, Windows capability boundaries.",
+        "zh": "原生虚拟机求值。包含Windows 应用宿主、共享 Lisp 加载路径、共享读取器、共享求值器与编译器、共享对象内存与回收器、原生原语、Windows 能力边界的架构图。",
+        "zh-tw": "原生 VM 求值。包含Windows 應用程式主機、共用 Lisp 載入路徑、共用讀取器、共用求值器與編譯器、共用物件記憶體與回收器、原生原始函式、Windows 能力邊界的架構圖。"
+      }
+    },
+    "porting-runtime-source-endpoint-security": {
+      "type": "architecture",
+      "page": "porting/runtime/source-endpoint-security.md",
+      "alt": {
+        "en": "Source and Endpoint Security. Architecture diagram with Source or endpoint request, Resolve native object, Same-user SID, Explicit ACL, Protected file or endpoint, VM capability boundary.",
+        "zh": "源码与端点安全。包含来源或端点请求、解析原生对象、同用户 SID、显式 ACL、受保护文件或端点、虚拟机能力边界的架构图。",
+        "zh-tw": "原始碼與端點安全性。包含來源或端點請求、解析原生物件、同一使用者 SID、顯式 ACL、受保護檔案或端點、VM 能力邊界的架構圖。"
+      }
+    },
+    "porting-runtime-source-generations": {
+      "type": "sequence",
+      "page": "porting/runtime/source-generations.md",
+      "alt": {
+        "en": "Source Generations. Sequence diagram with Source registry, Wait A, Wait B.",
+        "zh": "来源代次。包含来源注册表、等待 A、等待 B的时序图。",
+        "zh-tw": "來源世代。包含來源登錄、等待 A、等待 B的時序圖。"
+      }
+    },
+    "porting-runtime-stack-growth": {
+      "type": "architecture",
+      "page": "porting/runtime/stack-growth.md",
+      "alt": {
+        "en": "Bounded Stack Growth. Architecture diagram with Nested reader or compiler call, Remaining stack budget sufficient?, Continue on native stack, Grow within configured bound, Bound exceeded?, Defined error, not memory corruption, Unwind and restore execution state.",
+        "zh": "有界栈增长。包含嵌套读取器或编译器调用、剩余栈预算足够？、继续在原生栈执行、在配置上限内增长、超过上限？、明确错误，而非内存损坏、展开并恢复执行状态的架构图。",
+        "zh-tw": "有上限的堆疊成長。包含巢狀讀取器或編譯器呼叫、剩餘堆疊預算足夠？、繼續在原生堆疊執行、在配置上限內成長、超過上限？、明確錯誤，而非記憶體損壞、展開並復原執行狀態的架構圖。"
+      }
+    },
+    "porting-runtime-timezones": {
+      "type": "architecture",
+      "page": "porting/runtime/timezones.md",
+      "alt": {
+        "en": "Time-zone Semantics. Architecture diagram with Timestamp and zone, Historical or future rule?, ICU rule history, Windows future rules, Local-time result.",
+        "zh": "时区语义。包含时间戳与时区、历史或未来规则？、ICU 规则历史、Windows 未来规则、本地时间结果的架构图。",
+        "zh-tw": "時區語意。包含時間戳與時區、歷史或未來規則？、ICU 規則歷史、Windows 未來規則、本機時間結果的架構圖。"
+      }
+    },
+    "porting-runtime-wtf8-paths": {
+      "type": "architecture",
+      "page": "porting/runtime/wtf8-paths.md",
+      "alt": {
+        "en": "WTF-8 Path Representation. Architecture diagram with Windows wide path, WTF-8 representation, Lisp-visible path, Same native file identity.",
+        "zh": "WTF-8 路径表示。包含Windows 宽字符路径、WTF-8 表示、Lisp 可见路径、相同原生文件身份的架构图。",
+        "zh-tw": "WTF-8 路徑表示。包含Windows 寬字元路徑、WTF-8 表示、Lisp 可見路徑、相同原生檔案身分的架構圖。"
+      }
+    },
+    "reference-diagram-conventions": {
+      "type": "architecture",
+      "page": "reference/diagram-conventions.md",
+      "alt": {
+        "en": "Diagram Conventions. Architecture diagram with Owner, Contract boundary, Receiver.",
+        "zh": "图表约定。包含所有者、契约边界、接收方的架构图。",
+        "zh-tw": "圖表慣例。包含擁有者、契約邊界、接收方的架構圖。"
+      }
+    }
+  }
+}

@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Liveness and Stop Channel",
+    "locale": "en",
+    "output": "docs/public/diagrams/archify-pilot/en/porting-agents-liveness-stop.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "database",
+      "label": "Lock record"
+    },
+    {
+      "id": "n1",
+      "type": "security",
+      "label": "Owner process and identity valid?"
+    },
+    {
+      "id": "n2",
+      "type": "database",
+      "label": "Stale-lock recovery"
+    },
+    {
+      "id": "n3",
+      "type": "backend",
+      "label": "Live persistent host"
+    },
+    {
+      "id": "n4",
+      "type": "backend",
+      "label": "Independent stop connection"
+    },
+    {
+      "id": "n5",
+      "type": "backend",
+      "label": "Confirm process and epoch"
+    },
+    {
+      "id": "n6",
+      "type": "security",
+      "label": "Terminate and clean ownership"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2",
+      "label": "No"
+    },
+    {
+      "id": "e2",
+      "from": "n1",
+      "to": "n3",
+      "label": "Yes"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n4",
+      "to": "n5"
+    },
+    {
+      "id": "e5",
+      "from": "n5",
+      "to": "n6"
+    }
+  ]
+}

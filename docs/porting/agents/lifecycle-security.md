@@ -11,14 +11,7 @@ Agent lifecycle and security are one contract: endpoint privacy, owner identity,
 - Reject false success for stop, attach, replay, or process creation.
 - Keep POSIX compatibility layers and unauthenticated alternate transports outside the design.
 
-```mermaid
-flowchart LR
-    Identity[Owner identity] --> Endpoint[Private endpoint]
-    Endpoint --> Protocol[Bounded protocol]
-    Protocol --> Epoch[Connection epoch]
-    Epoch --> Lifecycle[Stop, cleanup, and replay]
-    Lifecycle --> Identity
-```
+<ArchifyDiagram name="porting-agents-lifecycle-security" />
 
 **Baseline reference.** The immutable capability matrix separates the documented Windows implementation from additional design contracts in this chapter.
 

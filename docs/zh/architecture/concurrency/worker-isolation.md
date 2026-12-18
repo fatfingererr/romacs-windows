@@ -6,14 +6,7 @@
 
 **输出契约：**包含结果及其推导来源身份的消息。
 
-```mermaid
-flowchart LR
-    Request[带版本的冻结请求] --> Worker[工作虚拟机]
-    Worker --> Result[带版本的结果]
-    Result --> Check{仍匹配所有者状态？}
-    Check -->|是| Apply[在顺序边界应用]
-    Check -->|否| Discard[作为过期结果丢弃]
-```
+<ArchifyDiagram name="architecture-concurrency-worker-isolation" />
 
 **没有隐藏写入。** 工作虚拟机不能修改活动缓冲区或任意 Lisp 对象。主负责方决定是否以及如何应用结果。
 

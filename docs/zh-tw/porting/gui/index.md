@@ -2,17 +2,7 @@
 
 圖形主機將原生 Windows 事件與表面連結到共用 VM 和顯示管線。本章各頁分別說明視窗、文字輸入、指標輸入、儲存與驗證。
 
-```mermaid
-flowchart LR
-    Window[winit 視窗] --> Host[Windows 主機]
-    IME[Microsoft IME] --> Host
-    Clipboard[剪貼簿與滑鼠] --> Host
-    Host --> VM[共用 VM 命令]
-    VM --> Snapshot[不可變影格]
-    Snapshot --> GPU[wgpu 與 Vulkan]
-    GPU --> Window
-    VM --> Save[原生儲存能力]
-```
+<ArchifyDiagram name="porting-gui-index" />
 
 **閱讀路徑。**
 

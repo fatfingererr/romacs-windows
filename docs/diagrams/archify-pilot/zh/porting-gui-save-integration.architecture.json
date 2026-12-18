@@ -1,0 +1,108 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "GUI 保存集成",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/porting-gui-save-integration.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "messagebus",
+      "label": "保存命令"
+    },
+    {
+      "id": "n1",
+      "type": "backend",
+      "label": "规范原生路径"
+    },
+    {
+      "id": "n2",
+      "type": "database",
+      "label": "检查编辑器与共享锁"
+    },
+    {
+      "id": "n3",
+      "type": "security",
+      "label": "写入并验证完整输出"
+    },
+    {
+      "id": "n4",
+      "type": "frontend",
+      "label": "保留所需备份"
+    },
+    {
+      "id": "n5",
+      "type": "security",
+      "label": "处理 ACL 与流并替换"
+    },
+    {
+      "id": "n6",
+      "type": "security",
+      "label": "已提交？"
+    },
+    {
+      "id": "n7",
+      "type": "database",
+      "label": "发布新编辑器与显示状态"
+    },
+    {
+      "id": "n8",
+      "type": "database",
+      "label": "报告故障与恢复状态"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n4",
+      "to": "n5"
+    },
+    {
+      "id": "e5",
+      "from": "n5",
+      "to": "n6"
+    },
+    {
+      "id": "e6",
+      "from": "n6",
+      "to": "n7",
+      "label": "是"
+    },
+    {
+      "id": "e7",
+      "from": "n6",
+      "to": "n8",
+      "label": "否"
+    }
+  ]
+}

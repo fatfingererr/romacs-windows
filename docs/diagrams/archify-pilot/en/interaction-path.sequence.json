@@ -1,0 +1,98 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Primary Interaction Path",
+    "locale": "en",
+    "output": "docs/public/diagrams/archify-pilot/en/interaction-path.html",
+    "quality_profile": "showcase",
+    "feedback_links": false
+  },
+  "participants": [
+    {
+      "id": "host",
+      "type": "backend",
+      "label": "Application host"
+    },
+    {
+      "id": "vm",
+      "type": "backend",
+      "label": "Main VM"
+    },
+    {
+      "id": "store",
+      "type": "database",
+      "label": "Editor store"
+    },
+    {
+      "id": "layout",
+      "type": "frontend",
+      "label": "Layout"
+    },
+    {
+      "id": "render",
+      "type": "frontend",
+      "label": "Render thread"
+    }
+  ],
+  "segments": [
+    {
+      "from": 150,
+      "to": 360,
+      "label": "Host-parked turn"
+    },
+    {
+      "from": 370,
+      "to": 540,
+      "label": "Immutable presentation"
+    }
+  ],
+  "messages": [
+    {
+      "id": "start-turn",
+      "from": "host",
+      "to": "vm",
+      "y": 170,
+      "label": "Start a host-parked turn",
+      "note": "The Main VM runs commands, timers, and hooks after the turn starts.",
+      "variant": "emphasis"
+    },
+    {
+      "id": "edit-store",
+      "from": "vm",
+      "to": "store",
+      "y": 250,
+      "label": "Edit under a buffer write claim"
+    },
+    {
+      "id": "park-or-finish",
+      "from": "vm",
+      "to": "host",
+      "y": 310,
+      "label": "Park at an asynchronous wait, or finish",
+      "variant": "return"
+    },
+    {
+      "id": "publish-frame",
+      "from": "vm",
+      "to": "layout",
+      "y": 390,
+      "label": "Publish immutable frame input",
+      "variant": "emphasis"
+    },
+    {
+      "id": "scene-data",
+      "from": "layout",
+      "to": "render",
+      "y": 450,
+      "label": "Scene and drawing data"
+    },
+    {
+      "id": "present-surface",
+      "from": "render",
+      "to": "host",
+      "y": 510,
+      "label": "Present the GPU surface"
+    }
+  ]
+}

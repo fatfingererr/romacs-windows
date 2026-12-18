@@ -1,0 +1,91 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Native Windows Design",
+    "locale": "en",
+    "output": "docs/public/diagrams/archify-pilot/en/porting-index.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "Porting principles"
+    },
+    {
+      "id": "n1",
+      "type": "database",
+      "label": "Paths, build, and memory"
+    },
+    {
+      "id": "n2",
+      "type": "database",
+      "label": "Identity, files, and VM runtime"
+    },
+    {
+      "id": "n3",
+      "type": "frontend",
+      "label": "Window, input, and display host"
+    },
+    {
+      "id": "n4",
+      "type": "external",
+      "label": "Native process runtime"
+    },
+    {
+      "id": "n5",
+      "type": "backend",
+      "label": "Agent and local-service contracts"
+    },
+    {
+      "id": "n6",
+      "type": "backend",
+      "label": "Immutable capability matrix"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n2",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n4",
+      "to": "n5"
+    },
+    {
+      "id": "e5",
+      "from": "n3",
+      "to": "n6"
+    },
+    {
+      "id": "e6",
+      "from": "n5",
+      "to": "n6"
+    }
+  ]
+}

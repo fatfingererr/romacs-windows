@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "规范路径",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/porting-foundation-canonical-paths.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "编码或原生输入"
+    },
+    {
+      "id": "n1",
+      "type": "security",
+      "label": "单一规范路径边界"
+    },
+    {
+      "id": "n2",
+      "type": "backend",
+      "label": "按上下文进行百分号解码"
+    },
+    {
+      "id": "n3",
+      "type": "backend",
+      "label": "原生路径表示"
+    },
+    {
+      "id": "n4",
+      "type": "backend",
+      "label": "无损编解码且不漂移"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n4",
+      "to": "n1"
+    }
+  ]
+}

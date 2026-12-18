@@ -1,0 +1,78 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "影格處理管線",
+    "locale": "zh-TW",
+    "output": "docs/public/diagrams/archify-pilot/zh-tw/frame-pipeline.html",
+    "quality_profile": "showcase",
+    "feedback_links": false
+  },
+  "participants": [
+    {
+      "id": "vm",
+      "type": "backend",
+      "label": "主 VM"
+    },
+    {
+      "id": "protocol",
+      "type": "messagebus",
+      "label": "顯示協定"
+    },
+    {
+      "id": "layout",
+      "type": "frontend",
+      "label": "版面配置"
+    },
+    {
+      "id": "runtime",
+      "type": "backend",
+      "label": "顯示執行階段"
+    },
+    {
+      "id": "gpu",
+      "type": "frontend",
+      "label": "GPU 算繪器"
+    }
+  ],
+  "messages": [
+    {
+      "id": "publish-frame",
+      "from": "vm",
+      "to": "protocol",
+      "y": 170,
+      "label": "在執行回合邊界發行不可變影格",
+      "note": "管線約束：算繪階段不修改緩衝區。",
+      "variant": "emphasis"
+    },
+    {
+      "id": "layout-input",
+      "from": "protocol",
+      "to": "layout",
+      "y": 250,
+      "label": "由版面配置擁有的輸入"
+    },
+    {
+      "id": "drawing-data",
+      "from": "layout",
+      "to": "runtime",
+      "y": 310,
+      "label": "已定位場景與繪製資料"
+    },
+    {
+      "id": "submit-render",
+      "from": "runtime",
+      "to": "gpu",
+      "y": 370,
+      "label": "在算繪執行緒提交"
+    },
+    {
+      "id": "presented-surface",
+      "from": "gpu",
+      "to": "runtime",
+      "y": 430,
+      "label": "已呈現表面",
+      "variant": "return"
+    }
+  ]
+}

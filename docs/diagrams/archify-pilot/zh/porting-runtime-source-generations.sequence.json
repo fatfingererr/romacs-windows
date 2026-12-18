@@ -1,0 +1,84 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "来源代次",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/porting-runtime-source-generations.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "column_fit": "spread"
+  },
+  "participants": [
+    {
+      "id": "p0",
+      "type": "database",
+      "label": "来源注册表"
+    },
+    {
+      "id": "p1",
+      "type": "backend",
+      "label": "等待 A"
+    },
+    {
+      "id": "p2",
+      "type": "backend",
+      "label": "等待 B"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m0",
+      "from": "p0",
+      "to": "p1",
+      "y": 170,
+      "label": "签发键（来源 X，代次 1）"
+    },
+    {
+      "id": "m1",
+      "from": "p1",
+      "to": "p0",
+      "y": 250,
+      "label": "关闭或替换来源 X"
+    },
+    {
+      "id": "m2",
+      "from": "p0",
+      "to": "p2",
+      "y": 330,
+      "label": "签发键（来源 X，代次 2）"
+    },
+    {
+      "id": "m3",
+      "from": "p1",
+      "to": "p0",
+      "y": 410,
+      "label": "代次 1 的迟到完成结果",
+      "variant": "return"
+    },
+    {
+      "id": "m4",
+      "from": "p0",
+      "to": "p1",
+      "y": 490,
+      "label": "作为过期结果拒绝",
+      "variant": "return"
+    },
+    {
+      "id": "m5",
+      "from": "p2",
+      "to": "p0",
+      "y": 570,
+      "label": "代次 2 的完成结果",
+      "variant": "return"
+    },
+    {
+      "id": "m6",
+      "from": "p0",
+      "to": "p2",
+      "y": 650,
+      "label": "交付给匹配的等待",
+      "variant": "return"
+    }
+  ]
+}

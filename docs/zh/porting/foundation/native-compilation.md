@@ -8,14 +8,7 @@
 
 **等待抽象。** 临时等待类型不定义第二运行时。进程架构收敛到共享来源、通道、过滤器与哨兵契约。
 
-```mermaid
-flowchart TD
-    Source[共享子系统源码] --> Syntax[可移植编译器语法]
-    Source --> Ownership[原生所有权类型]
-    Syntax --> Link[原生链接]
-    Ownership --> Link
-    Link --> Same[相同 Romacs 行为契约]
-```
+<ArchifyDiagram name="porting-foundation-native-compilation" />
 
 ---
 

@@ -2,15 +2,7 @@
 
 各个深入章节回答不同的问题。按依赖顺序阅读，可以避免把某项机制当作孤立的技巧。
 
-```mermaid
-flowchart TD
-    A[运行时：谁拥有状态？] --> B[并发：工作何时能在别处运行？]
-    A --> C[显示：状态如何变成像素？]
-    B --> D[服务：工作何时应离开进程？]
-    C --> E[不变量：哪些依赖被禁止？]
-    D --> E
-    E --> F[仓库地图：契约在哪里实现？]
-```
+<ArchifyDiagram name="architecture-reading-guide" />
 
 - 从 [Rust 机器](/zh/architecture/runtime/rust-machine)与 [Emacs Lisp](/zh/architecture/runtime/emacs-lisp)开始，理解职责划分。
 - 继续阅读[执行轮与等待](/zh/architecture/runtime/turns-and-waits)及[缓冲区权声明](/zh/architecture/concurrency/buffer-claims)，理解执行语义。

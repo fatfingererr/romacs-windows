@@ -12,15 +12,7 @@ Each layer owns a different kind of decision. Dependencies point toward narrow c
 | Lisp | Commands, modes, keymaps, UI composition, user policy | Native object-memory implementation |
 | Services | Foreign runtimes and independent lifetimes | Direct access to VM memory |
 
-```mermaid
-flowchart BT
-    Contracts[Pure data and protocol crates] --> VM[VM]
-    Contracts --> Store[Editor state]
-    Contracts --> Display[Presentation]
-    Lisp[Lisp policy] --> VM
-    VM --> Host[Host traits]
-    Display --> Host
-```
+<ArchifyDiagram name="system-layers" />
 
 **Key rule.** Pure components can be tested without constructing a VM, and the VM can be tested without constructing a renderer.
 

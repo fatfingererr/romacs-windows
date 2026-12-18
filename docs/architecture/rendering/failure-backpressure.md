@@ -10,16 +10,7 @@ Presentation failures must not become editor-state failures. Backpressure favors
 | Resource epoch ends | Reject old handles and reconcile |
 | Queue approaches its limit | Apply explicit backpressure rather than unlimited allocation |
 
-```mermaid
-flowchart TD
-    New[New snapshot] --> Check{Older paint queued?}
-    Check -->|Yes| Drop[Drop superseded work]
-    Check -->|No| Paint[Prepare paint]
-    Drop --> Paint
-    Paint --> Result{Surface valid?}
-    Result -->|Yes| Present[Present]
-    Result -->|No| Recover[Host recovery and error event]
-```
+<ArchifyDiagram name="architecture-rendering-failure-backpressure" />
 
 The editor remains the source of state; recovery reconstructs presentation from a valid snapshot instead of asking the renderer to repair editor data.
 

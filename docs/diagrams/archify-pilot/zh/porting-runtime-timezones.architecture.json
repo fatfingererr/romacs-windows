@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "时区语义",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/porting-runtime-timezones.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "external",
+      "label": "时间戳与时区"
+    },
+    {
+      "id": "n1",
+      "type": "security",
+      "label": "历史或未来规则？"
+    },
+    {
+      "id": "n2",
+      "type": "external",
+      "label": "ICU 规则历史"
+    },
+    {
+      "id": "n3",
+      "type": "frontend",
+      "label": "Windows 未来规则"
+    },
+    {
+      "id": "n4",
+      "type": "external",
+      "label": "本地时间结果"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2",
+      "label": "历史"
+    },
+    {
+      "id": "e2",
+      "from": "n1",
+      "to": "n3",
+      "label": "未来"
+    },
+    {
+      "id": "e3",
+      "from": "n2",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n3",
+      "to": "n4"
+    }
+  ]
+}

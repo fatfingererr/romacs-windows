@@ -1,0 +1,86 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "已記錄的 Core Lisp 比較",
+    "locale": "zh-TW",
+    "output": "docs/public/diagrams/archify-pilot/zh-tw/porting-runtime-lisp-compatibility.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    },
+    "viewBox": [
+      840,
+      540
+    ]
+  },
+  "lanes": [
+    {
+      "id": "summary",
+      "label": "2,536 項已記錄比較"
+    },
+    {
+      "id": "agreement",
+      "label": "主要一致結果"
+    },
+    {
+      "id": "difference",
+      "label": "明確差異"
+    }
+  ],
+  "mainPath": [
+    "total",
+    "agreeing"
+  ],
+  "nodes": [
+    {
+      "id": "total",
+      "lane": "summary",
+      "col": 0,
+      "type": "external",
+      "label": "2,536"
+    },
+    {
+      "id": "agreeing",
+      "lane": "agreement",
+      "col": 1,
+      "type": "backend",
+      "label": "一致案例: 2,532",
+      "width": 320
+    },
+    {
+      "id": "differences",
+      "lane": "difference",
+      "col": 1,
+      "type": "security",
+      "label": "明確的資料轉換差異: 4",
+      "width": 320
+    }
+  ],
+  "edges": [
+    {
+      "id": "total-agreeing",
+      "from": "total",
+      "to": "agreeing",
+      "label": "99.84%",
+      "role": "main"
+    },
+    {
+      "id": "total-differences",
+      "from": "total",
+      "to": "differences",
+      "label": "0.16%",
+      "role": "branch"
+    }
+  ],
+  "semanticChecks": {
+    "allowedRoots": [
+      "total"
+    ],
+    "allowedTerminals": [
+      "agreeing",
+      "differences"
+    ]
+  }
+}

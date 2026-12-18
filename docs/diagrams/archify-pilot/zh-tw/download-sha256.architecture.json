@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "SHA-256 驗證",
+    "locale": "zh-TW",
+    "output": "docs/public/diagrams/archify-pilot/zh-tw/download-sha256.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "database",
+      "label": "下載的成品"
+    },
+    {
+      "id": "n1",
+      "type": "security",
+      "label": "計算 SHA-256"
+    },
+    {
+      "id": "n2",
+      "type": "database",
+      "label": "發行版 SHA256SUMS"
+    },
+    {
+      "id": "n3",
+      "type": "database",
+      "label": "選取相符檔名"
+    },
+    {
+      "id": "n4",
+      "type": "security",
+      "label": "64 個字元全部相符？"
+    },
+    {
+      "id": "n5",
+      "type": "security",
+      "label": "繼續簽章驗證"
+    },
+    {
+      "id": "n6",
+      "type": "backend",
+      "label": "不要執行或安裝"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e2",
+      "from": "n1",
+      "to": "n4"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n4",
+      "to": "n5",
+      "label": "是"
+    },
+    {
+      "id": "e5",
+      "from": "n4",
+      "to": "n6",
+      "label": "否"
+    }
+  ]
+}

@@ -2,16 +2,7 @@
 
 Windows 設計在共用 Romacs 契約之下調整原生機制。本指南以能力為導向：路徑表示、身分、檔案、記憶體、處理程序、顯示與 AI 代理各有專門的設計邊界。
 
-```mermaid
-flowchart TD
-    Principles[移植原則] --> Foundation[路徑、建置與記憶體]
-    Foundation --> Runtime[身分、檔案與 VM 執行階段]
-    Runtime --> GUI[視窗、輸入與顯示主機]
-    Runtime --> Processes[原生處理程序執行階段]
-    Processes --> Agents[AI 代理與本機服務契約]
-    GUI --> Matrix[不可變能力矩陣]
-    Agents --> Matrix
-```
+<ArchifyDiagram name="porting-index" />
 
 **學習路徑。**
 

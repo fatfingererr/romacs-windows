@@ -1,0 +1,81 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "本地服务集成",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/porting-agents-local-services.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "Romacs 客户端"
+    },
+    {
+      "id": "n1",
+      "type": "database",
+      "label": "已验证路由文件"
+    },
+    {
+      "id": "n2",
+      "type": "backend",
+      "label": "私有本地套接字"
+    },
+    {
+      "id": "n3",
+      "type": "database",
+      "label": "共享完成项注册表"
+    },
+    {
+      "id": "n4",
+      "type": "backend",
+      "label": "代理宿主或中继"
+    },
+    {
+      "id": "n5",
+      "type": "backend",
+      "label": "连接代次"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n4",
+      "to": "n5"
+    },
+    {
+      "id": "e5",
+      "from": "n5",
+      "to": "n0"
+    }
+  ]
+}

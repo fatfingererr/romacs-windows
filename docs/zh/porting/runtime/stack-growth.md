@@ -2,16 +2,7 @@
 
 读取器与编译器递归使用显式栈增长机制，并在 Windows 原生栈预算下定义限制与故障行为。
 
-```mermaid
-flowchart TD
-    Enter[嵌套读取器或编译器调用] --> Check{剩余栈预算足够？}
-    Check -->|是| Continue[继续在原生栈执行]
-    Check -->|否| Grow[在配置上限内增长]
-    Grow --> Continue
-    Grow --> Limit{超过上限？}
-    Limit -->|是| Error[明确错误，而非内存损坏]
-    Continue --> Return[展开并恢复执行状态]
-```
+<ArchifyDiagram name="porting-runtime-stack-growth" />
 
 **不是固定大小变通方案。** 仅选择更大的初始栈，无法定义任意嵌套下的行为。
 

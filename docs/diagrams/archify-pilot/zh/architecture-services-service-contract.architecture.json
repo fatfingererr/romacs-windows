@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "服务契约",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/architecture-services-service-contract.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "messagebus",
+      "label": "发现端点"
+    },
+    {
+      "id": "n1",
+      "type": "messagebus",
+      "label": "协商协议与限制"
+    },
+    {
+      "id": "n2",
+      "type": "messagebus",
+      "label": "带 ID 的请求"
+    },
+    {
+      "id": "n3",
+      "type": "messagebus",
+      "label": "回复或结构化错误"
+    },
+    {
+      "id": "n4",
+      "type": "security",
+      "label": "负责方应用效果"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n4"
+    }
+  ]
+}

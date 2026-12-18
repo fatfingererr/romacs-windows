@@ -2,14 +2,7 @@
 
 外部表面允许另一个进程生成帧，同时不让它访问虚拟机内存或 Romacs 表面的内部所有权。
 
-```mermaid
-flowchart LR
-    Producer[外部帧生产者] --> Wire[带版本的传输记录]
-    Wire --> Import[资源导入与验证]
-    Import --> Runtime[显示运行时]
-    Runtime --> GPU[渲染器设备]
-    Producer -. 生命周期与代次 .-> Import
-```
+<ArchifyDiagram name="architecture-rendering-external-surfaces" />
 
 **传输契约定义：**共享资源生命周期、生产者与消费者同步、设备兼容性、有界队列、故障恢复与流所有权。
 

@@ -2,15 +2,7 @@
 
 Windows 字型偵測、CJK 字型後備與 Microsoft IME 文字組合透過字型和主機邊界進入系統，而不是被簡化為普通按鍵。
 
-```mermaid
-flowchart LR
-    Fonts[Windows 字型目錄] --> Discovery[字型偵測]
-    Discovery --> Fallback[CJK 字型後備]
-    Fallback --> Layout[文字整形與版面配置]
-    IME[IME 組合事件] --> Host[主機組合狀態]
-    Host --> Commit[已提交文字或命令]
-    Commit --> Layout
-```
+<ArchifyDiagram name="porting-gui-fonts-ime" />
 
 **字型契約。** 偵測、度量、文字整形與後備屬於呈現層，求值器不搜尋字型目錄。
 

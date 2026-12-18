@@ -2,21 +2,7 @@
 
 A single input crosses three ownership domains: the host schedules work, the VM changes editor state, and the display consumes an immutable result.
 
-```mermaid
-sequenceDiagram
-    participant H as Application host
-    participant V as Main VM
-    participant S as Editor store
-    participant L as Layout
-    participant R as Render thread
-    H->>V: Start a host-parked turn
-    V->>V: Run commands, timers, and hooks
-    V->>S: Edit under a buffer write claim
-    V-->>H: Park at an asynchronous wait, or finish
-    V->>L: Publish immutable frame input
-    L->>R: Scene and drawing data
-    R->>H: Present the GPU surface
-```
+<ArchifyDiagram name="interaction-path" />
 
 **State changes stop at the snapshot.** Layout and rendering cannot call back into buffer mutation. A slow paint therefore delays presentation rather than rewriting editor history.
 

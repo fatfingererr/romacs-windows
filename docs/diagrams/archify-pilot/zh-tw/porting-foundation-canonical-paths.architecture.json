@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "標準化路徑",
+    "locale": "zh-TW",
+    "output": "docs/public/diagrams/archify-pilot/zh-tw/porting-foundation-canonical-paths.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "編碼或原生輸入"
+    },
+    {
+      "id": "n1",
+      "type": "security",
+      "label": "單一標準化路徑邊界"
+    },
+    {
+      "id": "n2",
+      "type": "backend",
+      "label": "按上下文進行百分號解碼"
+    },
+    {
+      "id": "n3",
+      "type": "backend",
+      "label": "原生路徑表示"
+    },
+    {
+      "id": "n4",
+      "type": "backend",
+      "label": "無損編解碼且不漂移"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n4",
+      "to": "n1"
+    }
+  ]
+}

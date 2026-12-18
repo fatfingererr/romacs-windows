@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "AI 代理生命週期與安全性",
+    "locale": "zh-TW",
+    "output": "docs/public/diagrams/archify-pilot/zh-tw/porting-agents-lifecycle-security.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "security",
+      "label": "擁有者身分"
+    },
+    {
+      "id": "n1",
+      "type": "messagebus",
+      "label": "私有端點"
+    },
+    {
+      "id": "n2",
+      "type": "messagebus",
+      "label": "有上限的協定"
+    },
+    {
+      "id": "n3",
+      "type": "backend",
+      "label": "連線世代"
+    },
+    {
+      "id": "n4",
+      "type": "backend",
+      "label": "停止、清理與重播"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n4",
+      "to": "n0"
+    }
+  ]
+}

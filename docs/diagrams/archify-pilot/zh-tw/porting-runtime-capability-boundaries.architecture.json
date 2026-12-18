@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "執行階段能力邊界",
+    "locale": "zh-TW",
+    "output": "docs/public/diagrams/archify-pilot/zh-tw/porting-runtime-capability-boundaries.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "原生 VM 求值"
+    },
+    {
+      "id": "n1",
+      "type": "backend",
+      "label": "Core Lisp 行為"
+    },
+    {
+      "id": "n2",
+      "type": "backend",
+      "label": "原生主機能力"
+    },
+    {
+      "id": "n3",
+      "type": "database",
+      "label": "共用檔案堆積語意"
+    },
+    {
+      "id": "n4",
+      "type": "backend",
+      "label": "背景工作 VM 啟動"
+    },
+    {
+      "id": "n5",
+      "type": "backend",
+      "label": "固定位址對應語意"
+    },
+    {
+      "id": "n6",
+      "type": "database",
+      "label": "使用中映像"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n0",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n3",
+      "to": "n4"
+    },
+    {
+      "id": "e3",
+      "from": "n5",
+      "to": "n6"
+    },
+    {
+      "id": "e4",
+      "from": "n1",
+      "to": "n4",
+      "label": "不蘊含"
+    },
+    {
+      "id": "e5",
+      "from": "n1",
+      "to": "n6",
+      "label": "不蘊含"
+    }
+  ]
+}

@@ -1,0 +1,93 @@
+{
+  "schema_version": 3,
+  "diagram_type": "lifecycle",
+  "meta": {
+    "title": "传输与生命周期",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/architecture-services-transport-lifecycle.html",
+    "quality_profile": "showcase",
+    "feedback_links": false
+  },
+  "mainPath": [
+    "s0",
+    "s1",
+    "s2",
+    "s5"
+  ],
+  "states": [
+    {
+      "id": "s0",
+      "type": "start",
+      "label": "Disconnected"
+    },
+    {
+      "id": "s1",
+      "type": "waiting",
+      "label": "Handshake"
+    },
+    {
+      "id": "s2",
+      "type": "active",
+      "label": "Connected"
+    },
+    {
+      "id": "s3",
+      "type": "failure",
+      "label": "Failed"
+    },
+    {
+      "id": "s4",
+      "type": "waiting",
+      "label": "Reconnecting"
+    },
+    {
+      "id": "s5",
+      "type": "success",
+      "label": "Closed"
+    }
+  ],
+  "transitions": [
+    {
+      "id": "t1",
+      "from": "s0",
+      "to": "s1",
+      "label": "发现端点"
+    },
+    {
+      "id": "t2",
+      "from": "s1",
+      "to": "s2",
+      "label": "兼容的 hello"
+    },
+    {
+      "id": "t3",
+      "from": "s1",
+      "to": "s3",
+      "label": "不兼容或未经授权"
+    },
+    {
+      "id": "t4",
+      "from": "s2",
+      "to": "s4",
+      "label": "断连或重启"
+    },
+    {
+      "id": "t5",
+      "from": "s4",
+      "to": "s1",
+      "label": "新代次"
+    },
+    {
+      "id": "t6",
+      "from": "s2",
+      "to": "s5",
+      "label": "显式关闭"
+    },
+    {
+      "id": "t7",
+      "from": "s3",
+      "to": "s0",
+      "label": "可处理错误"
+    }
+  ]
+}

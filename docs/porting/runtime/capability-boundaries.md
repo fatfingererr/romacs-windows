@@ -2,15 +2,7 @@
 
 VM evaluation, shared memory, worker startup, and live images are separate capability layers. Evidence for one does not establish the others.
 
-```mermaid
-flowchart TD
-    VM[Native VM evaluation] --> Lisp[Core Lisp behavior]
-    VM --> Host[Native host capabilities]
-    Heap[Shared file-heap semantics] --> Isolate[Worker VM startup]
-    Mapping[Fixed-address mapping semantics] --> Image[Live images]
-    Lisp -. does not imply .-> Isolate
-    Lisp -. does not imply .-> Image
-```
+<ArchifyDiagram name="porting-runtime-capability-boundaries" />
 
 **Shared file heap** requires mapping, ownership, frozen-input, and recovery behavior. **Live images** additionally require address and atomic-restore contracts.
 

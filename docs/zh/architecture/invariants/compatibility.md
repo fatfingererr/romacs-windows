@@ -8,16 +8,7 @@
 
 **诚实失败。** 无法满足契约的操作必须报告错误，不能在执行了较弱或不同语义后仍返回成功。
 
-```mermaid
-flowchart LR
-    Expected[GNU 预期行为] --> Test[兼容性测试]
-    Implementation[Romacs 实现] --> Test
-    Test --> Match{可观察行为一致？}
-    Match -->|是| Pass[已验证行为]
-    Match -->|否| Decision{有意差异？}
-    Decision -->|是| Record[差异记录与测试]
-    Decision -->|否| Fix[修正实现]
-```
+<ArchifyDiagram name="architecture-invariants-compatibility" />
 
 ---
 

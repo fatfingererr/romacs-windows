@@ -1,0 +1,156 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "原生決策規則",
+    "locale": "zh-TW",
+    "output": "docs/public/diagrams/archify-pilot/zh-tw/decision-rules.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "lanes": [
+    {
+      "id": "decisions",
+      "label": "契約與能力決策"
+    },
+    {
+      "id": "implementation",
+      "label": "原生實作"
+    },
+    {
+      "id": "evidence",
+      "label": "行為與失敗證據"
+    }
+  ],
+  "mainPath": [
+    "contract",
+    "mechanism",
+    "implement",
+    "verify"
+  ],
+  "nodes": [
+    {
+      "id": "contract",
+      "lane": "decisions",
+      "col": 0,
+      "type": "external",
+      "label": "共用 Romacs 契約"
+    },
+    {
+      "id": "mechanism",
+      "lane": "decisions",
+      "col": 1,
+      "type": "security",
+      "label": "原生機制能保持契約？",
+      "width": 219
+    },
+    {
+      "id": "optional",
+      "lane": "decisions",
+      "col": 2,
+      "type": "security",
+      "label": "能力可以保持選用？",
+      "width": 205
+    },
+    {
+      "id": "contract-change",
+      "lane": "decisions",
+      "col": 4,
+      "type": "security",
+      "label": "顯式契約級設計審查",
+      "width": 246
+    },
+    {
+      "id": "implement",
+      "lane": "implementation",
+      "col": 2,
+      "type": "backend",
+      "label": "在現有邊界後實作",
+      "width": 226
+    },
+    {
+      "id": "absent",
+      "lane": "implementation",
+      "col": 3,
+      "type": "external",
+      "label": "報告可處理的缺失"
+    },
+    {
+      "id": "verify",
+      "lane": "evidence",
+      "col": 4,
+      "type": "backend",
+      "label": "行為與失敗證據"
+    }
+  ],
+  "edges": [
+    {
+      "id": "contract-mechanism",
+      "from": "contract",
+      "to": "mechanism",
+      "role": "main"
+    },
+    {
+      "id": "mechanism-implement",
+      "from": "mechanism",
+      "to": "implement",
+      "label": "是",
+      "role": "main"
+    },
+    {
+      "id": "mechanism-optional",
+      "from": "mechanism",
+      "to": "optional",
+      "label": "否",
+      "role": "branch"
+    },
+    {
+      "id": "optional-absent",
+      "from": "optional",
+      "to": "absent",
+      "label": "是",
+      "role": "branch"
+    },
+    {
+      "id": "optional-contract-change",
+      "from": "optional",
+      "to": "contract-change",
+      "label": "否",
+      "role": "branch"
+    },
+    {
+      "id": "implement-verify",
+      "from": "implement",
+      "to": "verify",
+      "role": "main"
+    },
+    {
+      "id": "absent-verify",
+      "from": "absent",
+      "to": "verify",
+      "role": "branch"
+    }
+  ],
+  "semanticChecks": {
+    "allowedRoots": [
+      "contract"
+    ],
+    "allowedTerminals": [
+      "verify",
+      "contract-change"
+    ],
+    "requiredPaths": [
+      {
+        "from": "contract",
+        "to": "verify"
+      },
+      {
+        "from": "contract",
+        "to": "contract-change"
+      }
+    ]
+  }
+}

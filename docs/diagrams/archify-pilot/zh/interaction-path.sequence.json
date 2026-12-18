@@ -1,0 +1,98 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "主要交互路径",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/interaction-path.html",
+    "quality_profile": "showcase",
+    "feedback_links": false
+  },
+  "participants": [
+    {
+      "id": "host",
+      "type": "backend",
+      "label": "应用宿主"
+    },
+    {
+      "id": "vm",
+      "type": "backend",
+      "label": "主虚拟机"
+    },
+    {
+      "id": "store",
+      "type": "database",
+      "label": "编辑器存储"
+    },
+    {
+      "id": "layout",
+      "type": "frontend",
+      "label": "布局"
+    },
+    {
+      "id": "render",
+      "type": "frontend",
+      "label": "渲染线程"
+    }
+  ],
+  "segments": [
+    {
+      "from": 150,
+      "to": 360,
+      "label": "宿主挂起的执行轮"
+    },
+    {
+      "from": 370,
+      "to": 540,
+      "label": "不可变呈现"
+    }
+  ],
+  "messages": [
+    {
+      "id": "start-turn",
+      "from": "host",
+      "to": "vm",
+      "y": 170,
+      "label": "开始一个由宿主挂起的执行轮",
+      "note": "主虚拟机在执行轮开始后运行命令、定时器与钩子。",
+      "variant": "emphasis"
+    },
+    {
+      "id": "edit-store",
+      "from": "vm",
+      "to": "store",
+      "y": 250,
+      "label": "在缓冲区写入权声明下编辑"
+    },
+    {
+      "id": "park-or-finish",
+      "from": "vm",
+      "to": "host",
+      "y": 310,
+      "label": "在异步等待处挂起，或完成执行",
+      "variant": "return"
+    },
+    {
+      "id": "publish-frame",
+      "from": "vm",
+      "to": "layout",
+      "y": 390,
+      "label": "发布不可变帧输入",
+      "variant": "emphasis"
+    },
+    {
+      "id": "scene-data",
+      "from": "layout",
+      "to": "render",
+      "y": 450,
+      "label": "场景与绘制数据"
+    },
+    {
+      "id": "present-surface",
+      "from": "render",
+      "to": "host",
+      "y": 510,
+      "label": "呈现 GPU 表面"
+    }
+  ]
+}

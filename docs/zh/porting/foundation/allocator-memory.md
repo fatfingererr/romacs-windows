@@ -6,13 +6,7 @@
 
 **共享文件堆。** 基于共享文件堆的工作虚拟机启动需要映射、地址、所有权与恢复语义。这些语义构成独立能力契约；分配器的存在不能证明它们。
 
-```mermaid
-flowchart TD
-    Allocator[jemalloc 策略] --> Objects[虚拟机对象分配]
-    FileHeap[共享文件堆契约] --> Workers[工作虚拟机启动]
-    FileHeap --> Images[映像映射要求]
-    Objects -. 独立关注点 .-> FileHeap
-```
+<ArchifyDiagram name="porting-foundation-allocator-memory" />
 
 **设计约束。** 固定地址与共享映射行为必须按其本义实现和测试。条件编译或不同分配器都不能替代这些能力。
 

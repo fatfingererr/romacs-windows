@@ -9,14 +9,7 @@ Existing service shapes illustrate why one process model does not fit every capa
 | Keeper | Retained children and descriptors | Deliberate persistence across editor restarts |
 | One-shot converter | Bounded stdin/stdout transformation | Exit status completes one request |
 
-```mermaid
-flowchart TD
-    Editor[Editor] --> Child[Editor-child service]
-    Editor --> Keeper[Keeper]
-    Keeper --> Persistent[Kept service]
-    Editor --> OneShot[One-shot stdio process]
-    Editor --> External[User-managed service]
-```
+<ArchifyDiagram name="architecture-services-examples" />
 
 **Ownership is declared.** An editor child ends with the editor, a kept service survives by design, and a user-managed service is discovered rather than spawned by a hidden supervisor.
 

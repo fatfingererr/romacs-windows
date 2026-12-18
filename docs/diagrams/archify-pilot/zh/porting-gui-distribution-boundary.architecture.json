@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "分发边界",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/porting-gui-distribution-boundary.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "原生可执行文件"
+    },
+    {
+      "id": "n1",
+      "type": "backend",
+      "label": "集成编辑器行为"
+    },
+    {
+      "id": "n2",
+      "type": "database",
+      "label": "安装程序或便携压缩包"
+    },
+    {
+      "id": "n3",
+      "type": "database",
+      "label": "校验和清单"
+    },
+    {
+      "id": "n4",
+      "type": "security",
+      "label": "分离签名"
+    },
+    {
+      "id": "n5",
+      "type": "database",
+      "label": "不可变发布构件"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n4",
+      "to": "n5"
+    }
+  ]
+}

@@ -1,0 +1,81 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "架构阅读指南",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/architecture-reading-guide.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "database",
+      "label": "运行时：谁拥有状态？"
+    },
+    {
+      "id": "n1",
+      "type": "backend",
+      "label": "并发：工作何时能在别处运行？"
+    },
+    {
+      "id": "n2",
+      "type": "database",
+      "label": "显示：状态如何变成像素？"
+    },
+    {
+      "id": "n3",
+      "type": "backend",
+      "label": "服务：工作何时应离开进程？"
+    },
+    {
+      "id": "n4",
+      "type": "backend",
+      "label": "不变量：哪些依赖被禁止？"
+    },
+    {
+      "id": "n5",
+      "type": "backend",
+      "label": "仓库地图：契约在哪里实现？"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n0",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n1",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n2",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n3",
+      "to": "n4"
+    },
+    {
+      "id": "e5",
+      "from": "n4",
+      "to": "n5"
+    }
+  ]
+}

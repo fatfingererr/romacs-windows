@@ -2,15 +2,7 @@
 
 每個緩衝區的寫入宣告將單個緩衝區的變更序列化，同時不會把整個編輯器變成一個全域鎖定資源。
 
-```mermaid
-flowchart LR
-    A[命令 A] --> CA[宣告緩衝區 A 寫入權]
-    B[命令 B] --> CB[宣告緩衝區 B 寫入權]
-    CA --> TA[交易 A]
-    CB --> TB[交易 B]
-    TA --> SA[快照版本 A]
-    TB --> SB[快照版本 B]
-```
+<ArchifyDiagram name="architecture-concurrency-buffer-claims" />
 
 **宣告範圍狹窄。** 命令只持有修改所需的宣告，並在明確邊界釋放。不能跨越無上限等待持有宣告。
 

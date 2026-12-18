@@ -1,0 +1,81 @@
+{
+  "schema_version": 3,
+  "diagram_type": "lifecycle",
+  "meta": {
+    "title": "保守的編輯器鎖定",
+    "locale": "zh-TW",
+    "output": "docs/public/diagrams/archify-pilot/zh-tw/porting-runtime-editor-locks.html",
+    "quality_profile": "showcase",
+    "feedback_links": false
+  },
+  "mainPath": [
+    "s0",
+    "s1",
+    "s2"
+  ],
+  "states": [
+    {
+      "id": "s0",
+      "type": "start",
+      "label": "Unlocked"
+    },
+    {
+      "id": "s1",
+      "type": "active",
+      "label": "Owned"
+    },
+    {
+      "id": "s2",
+      "type": "success",
+      "label": "Released"
+    },
+    {
+      "id": "s3",
+      "type": "failure",
+      "label": "Contested"
+    },
+    {
+      "id": "s4",
+      "type": "waiting",
+      "label": "Stale",
+      "sublabel": "鎖定持有者的身分無效"
+    }
+  ],
+  "transitions": [
+    {
+      "id": "t1",
+      "from": "s0",
+      "to": "s1",
+      "label": "取得鎖定"
+    },
+    {
+      "id": "t2",
+      "from": "s1",
+      "to": "s2",
+      "label": "成功儲存或關閉"
+    },
+    {
+      "id": "t3",
+      "from": "s1",
+      "to": "s3",
+      "label": "另一位擁有者持有鎖定"
+    },
+    {
+      "id": "t4",
+      "from": "s0",
+      "to": "s4"
+    },
+    {
+      "id": "t5",
+      "from": "s4",
+      "to": "s0",
+      "label": "明確的過期鎖定復原"
+    },
+    {
+      "id": "t6",
+      "from": "s3",
+      "to": "s2",
+      "label": "使用者或擁有者顯式解決"
+    }
+  ]
+}

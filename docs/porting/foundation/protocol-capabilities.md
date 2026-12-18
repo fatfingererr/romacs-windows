@@ -6,14 +6,7 @@ Portable record types can be shared even when a particular transport or supervis
 
 **Native layer.** Socket creation, handle or descriptor transfer, supervision, and endpoint discovery require native implementations of the same contract.
 
-```mermaid
-flowchart LR
-    Types[Portable records and requests] --> Contract[Service contract]
-    Contract --> Transport[Native transport capability]
-    Contract --> Supervisor[Native supervision capability]
-    Transport --> Discovery[Runtime discovery]
-    Supervisor --> Discovery
-```
+<ArchifyDiagram name="porting-foundation-protocol-capabilities" />
 
 **Honest absence.** Keeper and remote data types do not imply an active keeper or remote connection. Optional capabilities are discovered at runtime, and the core editor boots without them.
 

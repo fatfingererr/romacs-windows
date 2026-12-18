@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "原生编译边界",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/porting-foundation-native-compilation.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "共享子系统源码"
+    },
+    {
+      "id": "n1",
+      "type": "backend",
+      "label": "可移植编译器语法"
+    },
+    {
+      "id": "n2",
+      "type": "security",
+      "label": "原生所有权类型"
+    },
+    {
+      "id": "n3",
+      "type": "backend",
+      "label": "原生链接"
+    },
+    {
+      "id": "n4",
+      "type": "backend",
+      "label": "相同 Romacs 行为契约"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n0",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n1",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e4",
+      "from": "n3",
+      "to": "n4"
+    }
+  ]
+}

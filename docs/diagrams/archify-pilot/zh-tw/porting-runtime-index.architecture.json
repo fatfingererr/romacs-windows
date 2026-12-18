@@ -1,0 +1,96 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "原生執行階段",
+    "locale": "zh-TW",
+    "output": "docs/public/diagrams/archify-pilot/zh-tw/porting-runtime-index.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "messagebus",
+      "label": "來源、端點、SID 與 ACL"
+    },
+    {
+      "id": "n1",
+      "type": "backend",
+      "label": "WTF-8 與標準化路徑"
+    },
+    {
+      "id": "n2",
+      "type": "database",
+      "label": "檔案與使用者身分"
+    },
+    {
+      "id": "n3",
+      "type": "database",
+      "label": "取代、鎖與備份"
+    },
+    {
+      "id": "n4",
+      "type": "backend",
+      "label": "帶世代標籤的來源"
+    },
+    {
+      "id": "n5",
+      "type": "backend",
+      "label": "原生 VM 求值"
+    },
+    {
+      "id": "n6",
+      "type": "backend",
+      "label": "有上限的堆疊成長"
+    },
+    {
+      "id": "n7",
+      "type": "backend",
+      "label": "Core Lisp 相容性"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n0",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n4",
+      "to": "n5"
+    },
+    {
+      "id": "e5",
+      "from": "n5",
+      "to": "n6"
+    },
+    {
+      "id": "e6",
+      "from": "n6",
+      "to": "n7"
+    }
+  ]
+}

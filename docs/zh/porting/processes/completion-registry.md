@@ -2,19 +2,7 @@
 
 进程级 I/O 完成端口注册表拥有原生注册，并把完成项转换为经过代次检查的 Romacs 事件。
 
-```mermaid
-sequenceDiagram
-    participant R as 进程运行时
-    participant C as IOCP 注册表
-    participant H as 原生句柄
-    participant V as 主虚拟机
-    R->>C: 以来源代次注册句柄
-    C->>H: 关联原生完成项
-    H-->>C: 字节、EOF 或错误
-    C->>C: 验证来源与代次
-    C-->>V: 通道、过滤器或哨兵事件
-    V->>V: 在所有者边界应用可见效果
-```
+<ArchifyDiagram name="porting-processes-completion-registry" />
 
 **注册表职责**包括注册生命周期、完成路由、取消、EOF、过期来源拒绝与清理。
 

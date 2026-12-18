@@ -10,11 +10,4 @@ A release is complete when its artifacts, verification data, documentation, and 
 6. Verify SHA-256, detached signatures, and the complete fingerprint using only published files.
 7. Check that documentation filenames and commands exactly match the release assets.
 
-```mermaid
-flowchart LR
-    Build[Build artifacts] --> Test[Test installed behavior]
-    Test --> Sign[Sign artifacts and manifest]
-    Sign --> Publish[Publish one release tag]
-    Publish --> Verify[Verify from release downloads]
-    Verify --> Docs[Match documentation to assets]
-```
+<ArchifyDiagram name="download-release-checklist" />

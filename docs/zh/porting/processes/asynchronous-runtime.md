@@ -6,14 +6,7 @@
 
 **原生机制。** Windows 句柄与 I/O 完成端口提供异步完成。注册表把它们转换为 Romacs 来源与等待事件。
 
-```mermaid
-flowchart LR
-    Request[Lisp 进程请求] --> Shared[共享进程模型]
-    Shared --> Native[原生进程适配器]
-    Native --> IOCP[完成项注册表]
-    IOCP --> Shared
-    Shared --> Owner[所属虚拟机应用效果]
-```
+<ArchifyDiagram name="porting-processes-asynchronous-runtime" />
 
 **排除项。** POSIX `fork` 或信号模拟、忙轮询、嵌套阻塞循环与第二异步运行时都不在设计内。
 

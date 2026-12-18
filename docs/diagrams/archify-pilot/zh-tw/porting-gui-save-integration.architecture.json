@@ -1,0 +1,108 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "GUI 儲存整合",
+    "locale": "zh-TW",
+    "output": "docs/public/diagrams/archify-pilot/zh-tw/porting-gui-save-integration.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "messagebus",
+      "label": "儲存命令"
+    },
+    {
+      "id": "n1",
+      "type": "backend",
+      "label": "標準化原生路徑"
+    },
+    {
+      "id": "n2",
+      "type": "database",
+      "label": "檢查編輯器鎖定與共用鎖定"
+    },
+    {
+      "id": "n3",
+      "type": "security",
+      "label": "寫入並驗證完整輸出"
+    },
+    {
+      "id": "n4",
+      "type": "frontend",
+      "label": "保留所需備份"
+    },
+    {
+      "id": "n5",
+      "type": "security",
+      "label": "處理 ACL 與資料流並取代"
+    },
+    {
+      "id": "n6",
+      "type": "security",
+      "label": "已提交？"
+    },
+    {
+      "id": "n7",
+      "type": "database",
+      "label": "發佈新的編輯器與顯示狀態"
+    },
+    {
+      "id": "n8",
+      "type": "database",
+      "label": "報告失敗與復原狀態"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n4",
+      "to": "n5"
+    },
+    {
+      "id": "e5",
+      "from": "n5",
+      "to": "n6"
+    },
+    {
+      "id": "e6",
+      "from": "n6",
+      "to": "n7",
+      "label": "是"
+    },
+    {
+      "id": "e7",
+      "from": "n6",
+      "to": "n8",
+      "label": "否"
+    }
+  ]
+}

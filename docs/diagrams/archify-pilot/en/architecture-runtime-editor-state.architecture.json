@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Editor State",
+    "locale": "en",
+    "output": "docs/public/diagrams/archify-pilot/en/architecture-runtime-editor-state.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "messagebus",
+      "label": "Lisp command"
+    },
+    {
+      "id": "n1",
+      "type": "database",
+      "label": "Buffer write claim"
+    },
+    {
+      "id": "n2",
+      "type": "database",
+      "label": "Store transaction"
+    },
+    {
+      "id": "n3",
+      "type": "backend",
+      "label": "New editor version"
+    },
+    {
+      "id": "n4",
+      "type": "database",
+      "label": "Owned display or worker input"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n4"
+    }
+  ]
+}

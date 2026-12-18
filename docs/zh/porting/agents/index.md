@@ -2,16 +2,7 @@
 
 代理设计组合了进程所有权、有界协议、私有端点、日志、批准、重放与服务代次。每页隔离说明该契约的一部分。
 
-```mermaid
-flowchart TD
-    Child[编辑器子进程 stdio 宿主] --> Session[会话与日志契约]
-    Registry[共享完成项注册表] --> Transport[私有本地传输]
-    Transport --> Relay[MCP 中继与委托]
-    Session --> Persistent[持久宿主契约]
-    Persistent --> Liveness[存活与停止通道]
-    Persistent --> Replay[重放与重新挂接]
-    Transport --> Security[生命周期与安全]
-```
+<ArchifyDiagram name="porting-agents-index" />
 
 **阅读路径。**
 

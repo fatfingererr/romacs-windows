@@ -1,0 +1,96 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Native Runtime",
+    "locale": "en",
+    "output": "docs/public/diagrams/archify-pilot/en/porting-runtime-index.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "messagebus",
+      "label": "Sources, endpoints, SID, and ACL"
+    },
+    {
+      "id": "n1",
+      "type": "backend",
+      "label": "WTF-8 and canonical paths"
+    },
+    {
+      "id": "n2",
+      "type": "database",
+      "label": "File and user identity"
+    },
+    {
+      "id": "n3",
+      "type": "database",
+      "label": "Replacement, locks, and backups"
+    },
+    {
+      "id": "n4",
+      "type": "backend",
+      "label": "Generation-tagged sources"
+    },
+    {
+      "id": "n5",
+      "type": "backend",
+      "label": "Native VM evaluation"
+    },
+    {
+      "id": "n6",
+      "type": "backend",
+      "label": "Bounded stack growth"
+    },
+    {
+      "id": "n7",
+      "type": "backend",
+      "label": "Core Lisp compatibility"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n0",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n4",
+      "to": "n5"
+    },
+    {
+      "id": "e5",
+      "from": "n5",
+      "to": "n6"
+    },
+    {
+      "id": "e6",
+      "from": "n6",
+      "to": "n7"
+    }
+  ]
+}

@@ -2,15 +2,7 @@
 
 The repository map connects architectural responsibilities to source locations. Each page focuses on one part of the tree so a change can begin at its actual owner.
 
-```mermaid
-flowchart TD
-    Core[Core application and editor] --> Display[Display and content]
-    Core --> Execution[Execution and integration]
-    Display --> Tests[Tests and governance]
-    Execution --> Tests
-    Tests --> Top[Top-level contract]
-    Top --> Docs[Documentation branch]
-```
+<ArchifyDiagram name="architecture-repository-map-index" />
 
 **Reading path.**
 

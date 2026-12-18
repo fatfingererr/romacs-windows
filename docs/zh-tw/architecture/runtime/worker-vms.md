@@ -2,17 +2,7 @@
 
 背景工作 VM 基於凍結輸入執行純函式、CPU 密集的 Elisp。它們透過訊息與所屬 VM 交換資料，而不共用可變 Lisp 物件。
 
-```mermaid
-sequenceDiagram
-    participant M as 主 VM
-    participant F as 凍結快照
-    participant W as 背景工作 VM
-    M->>F: 凍結輸入與版本
-    F->>W: 開始純計算
-    W->>W: 解析、搜尋或轉換
-    W-->>M: 攜帶結果與版本的訊息
-    M->>M: 拒絕過期結果，或在擁有者邊界應用
-```
+<ArchifyDiagram name="architecture-runtime-worker-vms" />
 
 **適合的工作**包括解析、搜尋、同步，以及輸入可凍結、輸出為資料的轉換。
 

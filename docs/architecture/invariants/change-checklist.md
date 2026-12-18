@@ -9,14 +9,7 @@ An architecture-changing patch should make its boundary, evidence, and documenta
 5. Record intentional GNU-visible differences.
 6. Update component, repository-map, and service-contract documentation affected by the change.
 
-```mermaid
-flowchart LR
-    Change[Proposed change] --> Boundary[Boundary statement]
-    Boundary --> Tests[Behavior and failure tests]
-    Tests --> Divergence[Compatibility disposition]
-    Divergence --> Docs[Contract documentation]
-    Docs --> Review[Reviewable architecture change]
-```
+<ArchifyDiagram name="architecture-invariants-change-checklist" />
 
 **Completion criterion.** The implementation, tests, and documentation tell the same ownership story. A feature that works by bypassing these boundaries is incomplete.
 

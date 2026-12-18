@@ -2,17 +2,7 @@
 
 Synchronous APIs such as `call-process` are implemented over the same native process semantics and cleanup rules as asynchronous execution.
 
-```mermaid
-sequenceDiagram
-    participant L as Lisp call-process
-    participant P as Process runtime
-    participant C as Native child
-    L->>P: Program, arguments, input, and destinations
-    P->>C: Create and run native process
-    C-->>P: Captured output and exit status
-    P->>P: Drain output and close handles
-    P-->>L: Documented status and destination effects
-```
+<ArchifyDiagram name="porting-processes-synchronous-process" />
 
 **No second backend.** Synchronous waiting does not justify different lookup, inheritance, output, or error semantics.
 

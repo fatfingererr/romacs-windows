@@ -11,15 +11,7 @@
 - 不引入第二个异步运行时、进程启动器或代理后端。
 - 不使用未经身份验证的 TCP 监听器或命名管道替代私有服务契约。
 
-```mermaid
-flowchart TD
-    Native[原生机制] --> Owner[相同负责方]
-    Native --> Security[相同安全保证]
-    Native --> Failure[相同故障语义]
-    Owner --> Contract[保持 Romacs 契约]
-    Security --> Contract
-    Failure --> Contract
-```
+<ArchifyDiagram name="porting-invariants" />
 
 ---
 

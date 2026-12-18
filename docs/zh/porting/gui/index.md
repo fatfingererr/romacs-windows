@@ -2,17 +2,7 @@
 
 图形宿主把原生 Windows 事件与表面连接到共享虚拟机和显示管线。本章各页分别说明窗口、文本输入、指针输入、保存与验证。
 
-```mermaid
-flowchart LR
-    Window[winit 窗口] --> Host[Windows 宿主]
-    IME[Microsoft IME] --> Host
-    Clipboard[剪贴板与鼠标] --> Host
-    Host --> VM[共享虚拟机命令]
-    VM --> Snapshot[不可变帧]
-    Snapshot --> GPU[wgpu 与 Vulkan]
-    GPU --> Window
-    VM --> Save[原生保存能力]
-```
+<ArchifyDiagram name="porting-gui-index" />
 
 **阅读路径。**
 

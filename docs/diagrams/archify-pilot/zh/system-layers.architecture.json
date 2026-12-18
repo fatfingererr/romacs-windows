@@ -1,0 +1,78 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "系统分层",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/system-layers.html",
+    "quality_profile": "showcase",
+    "feedback_links": false
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "contracts",
+      "type": "backend",
+      "label": "纯数据与协议 crate"
+    },
+    {
+      "id": "vm",
+      "type": "backend",
+      "label": "虚拟机"
+    },
+    {
+      "id": "store",
+      "type": "database",
+      "label": "编辑器状态"
+    },
+    {
+      "id": "display",
+      "type": "frontend",
+      "label": "呈现"
+    },
+    {
+      "id": "lisp",
+      "type": "backend",
+      "label": "Lisp 策略"
+    },
+    {
+      "id": "host",
+      "type": "backend",
+      "label": "宿主 trait"
+    }
+  ],
+  "connections": [
+    {
+      "id": "contracts-vm",
+      "from": "contracts",
+      "to": "vm"
+    },
+    {
+      "id": "contracts-store",
+      "from": "contracts",
+      "to": "store"
+    },
+    {
+      "id": "contracts-display",
+      "from": "contracts",
+      "to": "display"
+    },
+    {
+      "id": "lisp-vm",
+      "from": "lisp",
+      "to": "vm"
+    },
+    {
+      "id": "vm-host",
+      "from": "vm",
+      "to": "host"
+    },
+    {
+      "id": "display-host",
+      "from": "display",
+      "to": "host"
+    }
+  ]
+}

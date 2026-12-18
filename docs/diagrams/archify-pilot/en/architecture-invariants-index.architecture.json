@@ -1,0 +1,81 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Architectural Invariants",
+    "locale": "en",
+    "output": "docs/public/diagrams/archify-pilot/en/architecture-invariants-index.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "Dependency rules"
+    },
+    {
+      "id": "n1",
+      "type": "security",
+      "label": "Ownership rules"
+    },
+    {
+      "id": "n2",
+      "type": "backend",
+      "label": "Compatibility rules"
+    },
+    {
+      "id": "n3",
+      "type": "backend",
+      "label": "Native-code rules"
+    },
+    {
+      "id": "n4",
+      "type": "backend",
+      "label": "Service rules"
+    },
+    {
+      "id": "n5",
+      "type": "security",
+      "label": "Change checklist"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n2",
+      "to": "n1"
+    },
+    {
+      "id": "e2",
+      "from": "n1",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n1",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n3",
+      "to": "n5"
+    },
+    {
+      "id": "e5",
+      "from": "n4",
+      "to": "n5"
+    }
+  ]
+}

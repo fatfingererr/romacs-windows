@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Windows Porting Invariants",
+    "locale": "en",
+    "output": "docs/public/diagrams/archify-pilot/en/porting-invariants.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "Native mechanism"
+    },
+    {
+      "id": "n1",
+      "type": "security",
+      "label": "Same owner"
+    },
+    {
+      "id": "n2",
+      "type": "security",
+      "label": "Same security guarantee"
+    },
+    {
+      "id": "n3",
+      "type": "backend",
+      "label": "Same failure semantics"
+    },
+    {
+      "id": "n4",
+      "type": "backend",
+      "label": "Romacs contract preserved"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n0",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n0",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n1",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n2",
+      "to": "n4"
+    },
+    {
+      "id": "e5",
+      "from": "n3",
+      "to": "n4"
+    }
+  ]
+}

@@ -1,0 +1,78 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "帧处理管线",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/frame-pipeline.html",
+    "quality_profile": "showcase",
+    "feedback_links": false
+  },
+  "participants": [
+    {
+      "id": "vm",
+      "type": "backend",
+      "label": "主虚拟机"
+    },
+    {
+      "id": "protocol",
+      "type": "messagebus",
+      "label": "显示协议"
+    },
+    {
+      "id": "layout",
+      "type": "frontend",
+      "label": "布局"
+    },
+    {
+      "id": "runtime",
+      "type": "backend",
+      "label": "显示运行时"
+    },
+    {
+      "id": "gpu",
+      "type": "frontend",
+      "label": "GPU 渲染器"
+    }
+  ],
+  "messages": [
+    {
+      "id": "publish-frame",
+      "from": "vm",
+      "to": "protocol",
+      "y": 170,
+      "label": "在执行轮边界发布不可变帧",
+      "note": "管线约束：渲染阶段不修改缓冲区。",
+      "variant": "emphasis"
+    },
+    {
+      "id": "layout-input",
+      "from": "protocol",
+      "to": "layout",
+      "y": 250,
+      "label": "归布局所有的输入"
+    },
+    {
+      "id": "drawing-data",
+      "from": "layout",
+      "to": "runtime",
+      "y": 310,
+      "label": "已定位场景与绘制数据"
+    },
+    {
+      "id": "submit-render",
+      "from": "runtime",
+      "to": "gpu",
+      "y": 370,
+      "label": "在渲染线程提交"
+    },
+    {
+      "id": "presented-surface",
+      "from": "gpu",
+      "to": "runtime",
+      "y": 430,
+      "label": "已呈现表面",
+      "variant": "return"
+    }
+  ]
+}

@@ -9,14 +9,7 @@
 | Keeper | 保留的子處理程序與描述元 | 有意跨越編輯器重新啟動持久存在 |
 | 單次轉換器 | 有上限的 stdin/stdout 轉換 | 結束狀態完成一次請求 |
 
-```mermaid
-flowchart TD
-    Editor[編輯器] --> Child[編輯器子服務]
-    Editor --> Keeper[Keeper]
-    Keeper --> Persistent[被保留的服務]
-    Editor --> OneShot[單次 stdio 處理程序]
-    Editor --> External[使用者管理的服務]
-```
+<ArchifyDiagram name="architecture-services-examples" />
 
 **所有權必須宣告。** 編輯器子服務隨編輯器結束，被保留服務按設計存活，使用者管理的服務透過發現獲得，而不是由隱藏監督器啟動。
 

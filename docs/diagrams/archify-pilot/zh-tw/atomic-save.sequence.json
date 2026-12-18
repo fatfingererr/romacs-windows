@@ -1,0 +1,107 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "原子儲存與取代",
+    "locale": "zh-TW",
+    "output": "docs/public/diagrams/archify-pilot/zh-tw/atomic-save.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "entries": {
+        "dashed": {
+          "label": "失敗替代路徑",
+          "visible": true
+        }
+      }
+    }
+  },
+  "participants": [
+    {
+      "id": "editor",
+      "type": "backend",
+      "label": "編輯器"
+    },
+    {
+      "id": "temporary",
+      "type": "database",
+      "label": "臨時輸出"
+    },
+    {
+      "id": "target",
+      "type": "database",
+      "label": "目標檔案"
+    },
+    {
+      "id": "backup",
+      "type": "database",
+      "label": "備份"
+    }
+  ],
+  "segments": [
+    {
+      "from": 150,
+      "to": 390,
+      "label": "準備並嘗試取代"
+    },
+    {
+      "from": 400,
+      "to": 470,
+      "label": "替代結果 1：取代成功"
+    },
+    {
+      "from": 480,
+      "to": 590,
+      "label": "替代結果 2：取代失敗"
+    }
+  ],
+  "messages": [
+    {
+      "id": "write-temporary",
+      "from": "editor",
+      "to": "temporary",
+      "y": 170,
+      "label": "寫入完整內容並驗證",
+      "variant": "emphasis"
+    },
+    {
+      "id": "check-target",
+      "from": "editor",
+      "to": "target",
+      "y": 230,
+      "label": "檢查身分、共用與編輯器鎖定"
+    },
+    {
+      "id": "preserve-backup",
+      "from": "editor",
+      "to": "backup",
+      "y": 290,
+      "label": "保留所需備份"
+    },
+    {
+      "id": "replace-target",
+      "from": "editor",
+      "to": "target",
+      "y": 350,
+      "label": "使用 ReplaceFileW 並保留後設資料",
+      "variant": "emphasis"
+    },
+    {
+      "id": "committed",
+      "from": "target",
+      "to": "editor",
+      "y": 430,
+      "label": "已提交取代",
+      "variant": "return"
+    },
+    {
+      "id": "restore-backup",
+      "from": "editor",
+      "to": "backup",
+      "y": 520,
+      "label": "還原或保留復原資料",
+      "note": "編輯器會如實回報失敗；此路徑與提交取代互斥。",
+      "variant": "dashed"
+    }
+  ]
+}

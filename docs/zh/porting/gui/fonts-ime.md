@@ -2,15 +2,7 @@
 
 Windows 字体发现、CJK 回退与 Microsoft IME 文本组合通过字体和宿主边界进入系统，而不是被简化为普通按键。
 
-```mermaid
-flowchart LR
-    Fonts[Windows 字体目录] --> Discovery[字体发现]
-    Discovery --> Fallback[CJK 回退]
-    Fallback --> Layout[塑形与布局]
-    IME[IME 组合事件] --> Host[宿主组合状态]
-    Host --> Commit[已提交文本或命令]
-    Commit --> Layout
-```
+<ArchifyDiagram name="porting-gui-fonts-ime" />
 
 **字体契约。** 发现、度量、塑形与回退属于呈现层，求值器不搜索字体目录。
 

@@ -1,0 +1,111 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "下载与验证",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/download-index.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "external",
+      "label": "GitHub Release"
+    },
+    {
+      "id": "n1",
+      "type": "database",
+      "label": "安装程序或便携压缩包"
+    },
+    {
+      "id": "n2",
+      "type": "backend",
+      "label": "SHA256SUMS"
+    },
+    {
+      "id": "n3",
+      "type": "security",
+      "label": "分离签名"
+    },
+    {
+      "id": "n4",
+      "type": "backend",
+      "label": "公开签名密钥"
+    },
+    {
+      "id": "n5",
+      "type": "security",
+      "label": "SHA-256 比较"
+    },
+    {
+      "id": "n6",
+      "type": "security",
+      "label": "签名验证"
+    },
+    {
+      "id": "n7",
+      "type": "backend",
+      "label": "完整指纹比较"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n0",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n0",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n0",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n1",
+      "to": "n5"
+    },
+    {
+      "id": "e5",
+      "from": "n2",
+      "to": "n5"
+    },
+    {
+      "id": "e6",
+      "from": "n5",
+      "to": "n6"
+    },
+    {
+      "id": "e7",
+      "from": "n3",
+      "to": "n6"
+    },
+    {
+      "id": "e8",
+      "from": "n4",
+      "to": "n7"
+    },
+    {
+      "id": "e9",
+      "from": "n7",
+      "to": "n6"
+    }
+  ]
+}

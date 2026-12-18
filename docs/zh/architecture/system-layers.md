@@ -12,15 +12,7 @@
 | Lisp | 命令、模式、键映射、UI 组合、用户策略 | 原生对象内存实现 |
 | 服务 | 外部运行时与独立生命周期 | 直接访问虚拟机内存 |
 
-```mermaid
-flowchart BT
-    Contracts[纯数据与协议 crate] --> VM[虚拟机]
-    Contracts --> Store[编辑器状态]
-    Contracts --> Display[呈现]
-    Lisp[Lisp 策略] --> VM
-    VM --> Host[宿主 trait]
-    Display --> Host
-```
+<ArchifyDiagram name="system-layers" />
 
 **关键规则。** 纯组件无需构造虚拟机即可测试，虚拟机也无需构造渲染器即可测试。
 

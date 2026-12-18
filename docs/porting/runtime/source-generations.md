@@ -2,19 +2,7 @@
 
 Generation-tagged source identity prevents a late completion from an earlier resource lifetime from resuming a newer operation.
 
-```mermaid
-sequenceDiagram
-    participant S as Source registry
-    participant A as Wait A
-    participant B as Wait B
-    S->>A: Issue key (source X, generation 1)
-    A->>S: Close or replace source X
-    S->>B: Issue key (source X, generation 2)
-    A-->>S: Late completion for generation 1
-    S-->>A: Reject as stale
-    B-->>S: Completion for generation 2
-    S-->>B: Deliver to matching wait
-```
+<ArchifyDiagram name="porting-runtime-source-generations" />
 
 **Identity includes incarnation.** A reused numeric handle or pathname is insufficient.
 

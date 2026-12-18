@@ -2,15 +2,7 @@
 
 不变量让架构意图变得可执行。它们约束依赖、状态所有权、兼容性、原生代码与服务行为。
 
-```mermaid
-flowchart TD
-    Dependencies[依赖规则] --> Ownership[所有权规则]
-    Compatibility[兼容性规则] --> Ownership
-    Ownership --> Native[原生代码规则]
-    Ownership --> Services[服务规则]
-    Native --> Checklist[变更检查清单]
-    Services --> Checklist
-```
+<ArchifyDiagram name="architecture-invariants-index" />
 
 **阅读路径。**
 

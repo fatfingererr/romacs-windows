@@ -6,14 +6,7 @@ Native process execution extends the existing Romacs runtime rather than adding 
 
 **Native mechanism.** Windows handles and I/O completion ports provide asynchronous completion. The registry translates them into Romacs source and wait events.
 
-```mermaid
-flowchart LR
-    Request[Lisp process request] --> Shared[Shared process model]
-    Shared --> Native[Native process adapter]
-    Native --> IOCP[Completion registry]
-    IOCP --> Shared
-    Shared --> Owner[Owning VM applies effects]
-```
+<ArchifyDiagram name="porting-processes-asynchronous-runtime" />
 
 **Exclusions.** POSIX `fork` or signal emulation, busy polling, nested blocking loops, and a second asynchronous runtime are not part of the design.
 

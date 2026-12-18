@@ -9,14 +9,7 @@
 | Keeper | 保留的子进程与描述符 | 有意跨越编辑器重启持久存在 |
 | 一次性转换器 | 有界 stdin/stdout 转换 | 退出状态完成一次请求 |
 
-```mermaid
-flowchart TD
-    Editor[编辑器] --> Child[编辑器子服务]
-    Editor --> Keeper[Keeper]
-    Keeper --> Persistent[被保留的服务]
-    Editor --> OneShot[一次性 stdio 进程]
-    Editor --> External[用户管理的服务]
-```
+<ArchifyDiagram name="architecture-services-examples" />
 
 **所有权必须声明。** 编辑器子服务随编辑器结束，被保留服务按设计存活，用户管理的服务通过发现获得，而不是由隐藏监督器启动。
 

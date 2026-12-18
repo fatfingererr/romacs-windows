@@ -2,14 +2,7 @@
 
 进程运行时是代理与本地服务的基础，但它的存在不表示所有高层传输或生命周期模型都已具备。
 
-```mermaid
-flowchart TD
-    Process[原生进程运行时] --> Stdio[编辑器子进程 stdio 宿主]
-    Process --> Registry[共享完成项注册表]
-    Registry --> Socket[原生本地套接字能力]
-    Socket --> Relay[中继与委托契约]
-    Process -. 不蕴含 .-> Keeper[持久所有权]
-```
+<ArchifyDiagram name="porting-processes-capability-boundary" />
 
 **独立契约。** 本地套接字访问、路由文件、服务代次、keeper 所有权与持久代理重新挂接，都需要各自的原生行为。
 

@@ -11,15 +11,7 @@ Cross-cutting invariants prevent a local native shortcut from weakening the rest
 - No second asynchronous runtime, process spawner, or agent backend is introduced.
 - No unauthenticated TCP listener or named-pipe substitution replaces the private service contract.
 
-```mermaid
-flowchart TD
-    Native[Native mechanism] --> Owner[Same owner]
-    Native --> Security[Same security guarantee]
-    Native --> Failure[Same failure semantics]
-    Owner --> Contract[Romacs contract preserved]
-    Security --> Contract
-    Failure --> Contract
-```
+<ArchifyDiagram name="porting-invariants" />
 
 ---
 

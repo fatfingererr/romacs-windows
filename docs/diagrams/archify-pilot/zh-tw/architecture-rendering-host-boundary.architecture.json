@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "顯示主機邊界",
+    "locale": "zh-TW",
+    "output": "docs/public/diagrams/archify-pilot/zh-tw/architecture-rendering-host-boundary.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "frontend",
+      "label": "原生視窗與輸入事件"
+    },
+    {
+      "id": "n1",
+      "type": "backend",
+      "label": "主機轉換"
+    },
+    {
+      "id": "n2",
+      "type": "messagebus",
+      "label": "共用 VM 命令路徑"
+    },
+    {
+      "id": "n3",
+      "type": "frontend",
+      "label": "原生視窗表面"
+    },
+    {
+      "id": "n4",
+      "type": "frontend",
+      "label": "顯示執行階段"
+    },
+    {
+      "id": "n5",
+      "type": "database",
+      "label": "共用影格契約"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n3",
+      "to": "n4"
+    },
+    {
+      "id": "e3",
+      "from": "n4",
+      "to": "n5"
+    },
+    {
+      "id": "e4",
+      "from": "n5",
+      "to": "n3"
+    }
+  ]
+}

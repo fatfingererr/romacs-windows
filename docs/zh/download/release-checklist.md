@@ -10,11 +10,4 @@
 6. 只使用已发布文件验证 SHA-256、分离签名与完整指纹。
 7. 检查文档文件名和命令与发布资产完全一致。
 
-```mermaid
-flowchart LR
-    Build[构建构件] --> Test[测试安装后行为]
-    Test --> Sign[签署构件与清单]
-    Sign --> Publish[发布一个发布标签]
-    Publish --> Verify[从发布下载验证]
-    Verify --> Docs[让文档匹配资产]
-```
+<ArchifyDiagram name="download-release-checklist" />

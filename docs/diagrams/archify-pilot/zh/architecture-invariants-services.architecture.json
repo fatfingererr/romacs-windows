@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "服务不变量",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/architecture-invariants-services.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "服务故障或断连"
+    },
+    {
+      "id": "n1",
+      "type": "messagebus",
+      "label": "结构化错误或终止事件"
+    },
+    {
+      "id": "n2",
+      "type": "messagebus",
+      "label": "Lisp 负责方接收事件"
+    },
+    {
+      "id": "n3",
+      "type": "external",
+      "label": "用户可见且可处理的结果"
+    },
+    {
+      "id": "n4",
+      "type": "backend",
+      "label": "显式重启决策"
+    },
+    {
+      "id": "n5",
+      "type": "backend",
+      "label": "新代次与新句柄"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n2",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n4",
+      "to": "n5"
+    }
+  ]
+}

@@ -1,0 +1,81 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "架構閱讀指南",
+    "locale": "zh-TW",
+    "output": "docs/public/diagrams/archify-pilot/zh-tw/architecture-reading-guide.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "database",
+      "label": "執行階段：誰擁有狀態？"
+    },
+    {
+      "id": "n1",
+      "type": "backend",
+      "label": "並行：工作何時能在別處執行？"
+    },
+    {
+      "id": "n2",
+      "type": "database",
+      "label": "顯示：狀態如何變成畫素？"
+    },
+    {
+      "id": "n3",
+      "type": "backend",
+      "label": "服務：工作何時應離開處理程序？"
+    },
+    {
+      "id": "n4",
+      "type": "backend",
+      "label": "不變條件：禁止哪些相依性？"
+    },
+    {
+      "id": "n5",
+      "type": "backend",
+      "label": "儲存庫地圖：契約在哪裡實作？"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n0",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n1",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n2",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n3",
+      "to": "n4"
+    },
+    {
+      "id": "e5",
+      "from": "n4",
+      "to": "n5"
+    }
+  ]
+}

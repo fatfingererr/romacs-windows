@@ -2,14 +2,7 @@
 
 WTF-8 carries Windows path text across Rust and Lisp boundaries without assuming every native path is valid UTF-8.
 
-```mermaid
-flowchart LR
-    Wide[Windows wide path] --> WTF8[WTF-8 representation]
-    WTF8 --> Lisp[Lisp-visible path]
-    Lisp --> WTF8
-    WTF8 --> Wide
-    Wide --> Identity[Same native file identity]
-```
+<ArchifyDiagram name="porting-runtime-wtf8-paths" />
 
 **Boundary rule.** Conversion occurs at explicit host interfaces. Arbitrary text is not treated as a path merely because it uses the same string type.
 

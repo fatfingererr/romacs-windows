@@ -2,14 +2,7 @@
 
 來源與端點是具有身分和存取規則的能力，而不是經由 VM 傳遞、未分類的路徑字串。
 
-```mermaid
-flowchart LR
-    Input[來源或端點請求] --> Resolve[解析原生物件]
-    Resolve --> SID[同一使用者 SID]
-    SID --> ACL[顯式 ACL]
-    ACL --> Store[受保護檔案或端點]
-    Store --> VM[VM 能力邊界]
-```
+<ArchifyDiagram name="porting-runtime-source-endpoint-security" />
 
 **來源能力**識別非同步產生者及其擁有者。**端點能力**識別本機連線目標，並具有私有探索和有上限的協定行為。
 

@@ -1,0 +1,107 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Atomic Save and Replace",
+    "locale": "en",
+    "output": "docs/public/diagrams/archify-pilot/en/atomic-save.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "entries": {
+        "dashed": {
+          "label": "failure alternative",
+          "visible": true
+        }
+      }
+    }
+  },
+  "participants": [
+    {
+      "id": "editor",
+      "type": "backend",
+      "label": "Editor"
+    },
+    {
+      "id": "temporary",
+      "type": "database",
+      "label": "Temporary output"
+    },
+    {
+      "id": "target",
+      "type": "database",
+      "label": "Target file"
+    },
+    {
+      "id": "backup",
+      "type": "database",
+      "label": "Backup"
+    }
+  ],
+  "segments": [
+    {
+      "from": 150,
+      "to": 390,
+      "label": "Prepare and attempt replacement"
+    },
+    {
+      "from": 400,
+      "to": 470,
+      "label": "Alternative 1: replacement succeeds"
+    },
+    {
+      "from": 480,
+      "to": 590,
+      "label": "Alternative 2: replacement fails"
+    }
+  ],
+  "messages": [
+    {
+      "id": "write-temporary",
+      "from": "editor",
+      "to": "temporary",
+      "y": 170,
+      "label": "Write complete content and validate",
+      "variant": "emphasis"
+    },
+    {
+      "id": "check-target",
+      "from": "editor",
+      "to": "target",
+      "y": 230,
+      "label": "Check identity, sharing, and editor lock"
+    },
+    {
+      "id": "preserve-backup",
+      "from": "editor",
+      "to": "backup",
+      "y": 290,
+      "label": "Preserve required backup"
+    },
+    {
+      "id": "replace-target",
+      "from": "editor",
+      "to": "target",
+      "y": 350,
+      "label": "ReplaceFileW with preserved metadata",
+      "variant": "emphasis"
+    },
+    {
+      "id": "committed",
+      "from": "target",
+      "to": "editor",
+      "y": 430,
+      "label": "Committed replacement",
+      "variant": "return"
+    },
+    {
+      "id": "restore-backup",
+      "from": "editor",
+      "to": "backup",
+      "y": 520,
+      "label": "Restore or retain recovery data",
+      "note": "The Editor reports an honest failure; this is the alternative to a committed replacement.",
+      "variant": "dashed"
+    }
+  ]
+}

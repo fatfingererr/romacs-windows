@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Foundation",
+    "locale": "en",
+    "output": "docs/public/diagrams/archify-pilot/en/porting-foundation-index.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "Canonical paths"
+    },
+    {
+      "id": "n1",
+      "type": "frontend",
+      "label": "Native build environment"
+    },
+    {
+      "id": "n2",
+      "type": "backend",
+      "label": "Source integrity"
+    },
+    {
+      "id": "n3",
+      "type": "backend",
+      "label": "Compilation boundaries"
+    },
+    {
+      "id": "n4",
+      "type": "database",
+      "label": "Allocator and memory policy"
+    },
+    {
+      "id": "n5",
+      "type": "messagebus",
+      "label": "Protocol capabilities"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n2",
+      "to": "n1"
+    },
+    {
+      "id": "e2",
+      "from": "n1",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n4",
+      "to": "n5"
+    }
+  ]
+}

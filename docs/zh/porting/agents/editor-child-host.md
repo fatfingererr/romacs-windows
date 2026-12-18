@@ -2,15 +2,7 @@
 
 编辑器子进程形态把 `romacs-agent-host` 作为编辑器的子进程运行，并通过标准输入与输出交换有界记录。
 
-```mermaid
-flowchart LR
-    Lisp[代理 Lisp UI] --> Editor[编辑器进程]
-    Editor -->|stdin 与 stdout| Host[romacs-agent-host]
-    Host --> Harness[代理测试框架]
-    Host --> Journal[聊天与日志记录]
-    Editor --> Ownership[编辑器子进程生命周期]
-    Ownership --> Host
-```
+<ArchifyDiagram name="porting-agents-editor-child-host" />
 
 **保持的行为。** 聊天、批准、中断、停止、恢复、分叉、日志、重放与代理看板使用既定宿主协议。
 

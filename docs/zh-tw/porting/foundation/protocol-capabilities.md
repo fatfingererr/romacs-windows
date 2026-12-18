@@ -6,14 +6,7 @@
 
 **原生層。** 通訊端建立、控制代碼或描述元傳遞、監督與端點探索，需要同一契約的原生實作。
 
-```mermaid
-flowchart LR
-    Types[可移植記錄與請求] --> Contract[服務契約]
-    Contract --> Transport[原生傳輸能力]
-    Contract --> Supervisor[原生監督能力]
-    Transport --> Discovery[執行階段發現]
-    Supervisor --> Discovery
-```
+<ArchifyDiagram name="porting-foundation-protocol-capabilities" />
 
 **如實表示能力缺失。** Keeper 與遠端資料型別不代表 keeper 或遠端連線目前正在運作。選用能力在執行階段發現，核心編輯器無需它們即可啟動。
 

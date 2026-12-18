@@ -2,16 +2,7 @@
 
 每项平台适配都可以这样评估：从共享契约追踪到原生机制，再追踪回可观察行为。
 
-```mermaid
-flowchart LR
-    Contract[共享 Romacs 契约] --> Mechanism{原生机制能保持契约？}
-    Mechanism -->|是| Implement[在现有边界后实现]
-    Mechanism -->|否| Optional{能力可以保持可选？}
-    Optional -->|是| Absent[报告可处理的缺失]
-    Optional -->|否| ContractChange[显式契约级设计审查]
-    Implement --> Verify[行为与故障证据]
-    Absent --> Verify
-```
+<ArchifyDiagram name="decision-rules" />
 
 **可接受结果。** 实现等价语义；诚实报告可选能力缺失；或有意修改共享契约。
 

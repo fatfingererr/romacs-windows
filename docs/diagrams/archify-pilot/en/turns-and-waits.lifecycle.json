@@ -1,0 +1,70 @@
+{
+  "schema_version": 3,
+  "diagram_type": "lifecycle",
+  "meta": {
+    "title": "Turns and Waits",
+    "locale": "en",
+    "output": "docs/public/diagrams/archify-pilot/en/turns-and-waits.html",
+    "quality_profile": "showcase",
+    "feedback_links": false
+  },
+  "mainPath": [
+    "ready",
+    "running",
+    "publishing"
+  ],
+  "states": [
+    {
+      "id": "ready",
+      "type": "start",
+      "label": "Ready"
+    },
+    {
+      "id": "running",
+      "type": "active",
+      "label": "Running"
+    },
+    {
+      "id": "parked",
+      "type": "waiting",
+      "label": "Parked"
+    },
+    {
+      "id": "publishing",
+      "type": "active",
+      "label": "Publishing"
+    }
+  ],
+  "transitions": [
+    {
+      "id": "ready-running",
+      "from": "ready",
+      "to": "running",
+      "label": "Host schedules a turn"
+    },
+    {
+      "id": "running-parked",
+      "from": "running",
+      "to": "parked",
+      "label": "Operation awaits I/O"
+    },
+    {
+      "id": "parked-ready",
+      "from": "parked",
+      "to": "ready",
+      "label": "Completion, cancellation, or timeout"
+    },
+    {
+      "id": "running-publishing",
+      "from": "running",
+      "to": "publishing",
+      "label": "Turn completes"
+    },
+    {
+      "id": "publishing-ready",
+      "from": "publishing",
+      "to": "ready",
+      "label": "Immutable frame published"
+    }
+  ]
+}

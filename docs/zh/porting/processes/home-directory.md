@@ -6,13 +6,7 @@
 
 **避免的假设。** Unix passwd 数据库、硬编码配置文件路径或任意启动器环境，都不能定义用户主目录。
 
-```mermaid
-flowchart LR
-    Identity[Windows 用户身份] --> Profile[原生配置文件目录解析]
-    Profile --> Expand[共享主目录展开]
-    Expand --> Lisp[Lisp 文件操作]
-    Expand --> Native[原生状态位置]
-```
+<ArchifyDiagram name="porting-processes-home-directory" />
 
 **一致性规则。** Lisp 展开与原生状态存储来自同一个已解析身份，避免不同子系统选择不同配置文件目录。
 

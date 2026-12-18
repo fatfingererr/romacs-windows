@@ -2,14 +2,7 @@
 
 The foundation establishes path correctness, reproducible native inputs, memory policy, and protocol boundaries before higher-level capabilities depend on them.
 
-```mermaid
-flowchart LR
-    Paths[Canonical paths] --> Build[Native build environment]
-    Integrity[Source integrity] --> Build
-    Build --> Compile[Compilation boundaries]
-    Compile --> Memory[Allocator and memory policy]
-    Memory --> Protocol[Protocol capabilities]
-```
+<ArchifyDiagram name="porting-foundation-index" />
 
 **Reading path.**
 

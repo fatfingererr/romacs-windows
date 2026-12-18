@@ -8,12 +8,7 @@
 | 比较案例总数 | 2,536 |
 | 明确的数据转换差异 | 4 |
 
-```mermaid
-pie showData
-    title 已记录的 Core Lisp 比较
-    "一致案例" : 2532
-    "明确的数据转换差异" : 4
-```
+<ArchifyDiagram name="porting-runtime-lisp-compatibility" />
 
 **解读。** 4 个差异不计为通过，也不隐藏在未命名排除项中。该结果只涉及已记录的核心测试套件，不涵盖所有软件包、GUI 工作流、服务、映像设施或外部调用路径。
 

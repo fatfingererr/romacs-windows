@@ -8,16 +8,7 @@
 
 **如實回報失敗。** 無法滿足契約的操作必須報告錯誤，不能在執行了較弱或不同語意後仍回報成功。
 
-```mermaid
-flowchart LR
-    Expected[GNU 預期行為] --> Test[相容性測試]
-    Implementation[Romacs 實作] --> Test
-    Test --> Match{可觀察行為一致？}
-    Match -->|是| Pass[已驗證行為]
-    Match -->|否| Decision{有意差異？}
-    Decision -->|是| Record[差異記錄與測試]
-    Decision -->|否| Fix[修正實作]
-```
+<ArchifyDiagram name="architecture-invariants-compatibility" />
 
 ---
 

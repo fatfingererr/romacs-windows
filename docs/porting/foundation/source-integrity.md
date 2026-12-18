@@ -9,13 +9,7 @@ Checkout and compiler defaults must not silently change source files, compatibil
 - Compiler diagnostics and target conditionals are audited at the owning component.
 - Generated files are distinguished from source files.
 
-```mermaid
-flowchart LR
-    Checkout[Controlled checkout] --> Attributes[Line-ending attributes]
-    Attributes --> Compiler[Audited compiler configuration]
-    Compiler --> Tests[Unmodified compatibility inputs]
-    Tests --> Evidence[Reproducible evidence]
-```
+<ArchifyDiagram name="porting-foundation-source-integrity" />
 
 **Compatibility rule.** Normalizing a fixture until a test passes changes the test rather than the implementation. Integrity checks therefore belong before behavioral comparisons.
 

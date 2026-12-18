@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "非同步處理程序執行階段",
+    "locale": "zh-TW",
+    "output": "docs/public/diagrams/archify-pilot/zh-tw/porting-processes-asynchronous-runtime.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "messagebus",
+      "label": "Lisp 處理程序請求"
+    },
+    {
+      "id": "n1",
+      "type": "backend",
+      "label": "共用處理程序模型"
+    },
+    {
+      "id": "n2",
+      "type": "backend",
+      "label": "原生處理程序配接器"
+    },
+    {
+      "id": "n3",
+      "type": "database",
+      "label": "完成項目登錄"
+    },
+    {
+      "id": "n4",
+      "type": "security",
+      "label": "所屬 VM 套用效果"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n1"
+    },
+    {
+      "id": "e4",
+      "from": "n1",
+      "to": "n4"
+    }
+  ]
+}

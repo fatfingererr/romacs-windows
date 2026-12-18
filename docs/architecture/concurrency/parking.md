@@ -2,18 +2,7 @@
 
 Parking removes a suspended computation from the native stack. The host can schedule another turn without entering a recursive event loop.
 
-```mermaid
-sequenceDiagram
-    participant H as Host scheduler
-    participant V as Main VM
-    participant I as I/O source
-    H->>V: Run turn A
-    V->>I: Start asynchronous operation
-    V-->>H: Park turn A
-    H->>V: Run unrelated turn B
-    I-->>H: Completion for A
-    H->>V: Resume A if identity is valid
-```
+<ArchifyDiagram name="architecture-concurrency-parking" />
 
 **A complete parking contract includes:** source identity, completion identity, cancellation, timeout, quit behavior, and a defined owner for visible effects.
 

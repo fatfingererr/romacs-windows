@@ -9,14 +9,7 @@
 - 透過受限 Windows 程式庫機制載入。
 - 缺少或不相容的程式庫必須報告為明確錯誤。
 
-```mermaid
-flowchart LR
-    Name[請求的程式庫] --> Resolve[受限解析]
-    Resolve --> Validate[架構與依賴驗證]
-    Validate --> Load[原生 DLL 控制代碼]
-    Load --> FFI[libffi 呼叫邊界]
-    FFI --> VM[同步 VM 執行]
-```
+<ArchifyDiagram name="porting-runtime-native-library-loading" />
 
 **FFI 邊界。** 外部呼叫在發起呼叫的 VM 上執行。崩潰可能終止處理程序，慢呼叫可能拖住 VM；有狀態或長時間工作應放在外部服務。
 

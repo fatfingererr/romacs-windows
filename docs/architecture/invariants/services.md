@@ -10,14 +10,7 @@ A service remains outside the core machine even when it is tightly integrated at
 
 **Epoch-safe.** A restart creates a new epoch, invalidates old handles, and requires reconciliation.
 
-```mermaid
-flowchart TD
-    Failure[Service failure or disconnect] --> Event[Structured error or death event]
-    Event --> Lisp[Lisp owner receives event]
-    Lisp --> User[Actionable user-visible result]
-    Lisp --> Restart[Explicit restart decision]
-    Restart --> Epoch[New epoch and fresh handles]
-```
+<ArchifyDiagram name="architecture-invariants-services" />
 
 ---
 

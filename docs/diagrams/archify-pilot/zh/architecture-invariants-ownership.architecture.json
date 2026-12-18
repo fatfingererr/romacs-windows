@@ -1,0 +1,78 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "所有权不变量",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/architecture-invariants-ownership.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "messagebus",
+      "label": "请求的效果"
+    },
+    {
+      "id": "n1",
+      "type": "security",
+      "label": "正确的负责方？"
+    },
+    {
+      "id": "n2",
+      "type": "backend",
+      "label": "拒绝或改道"
+    },
+    {
+      "id": "n3",
+      "type": "frontend",
+      "label": "取得所需权声明或身份"
+    },
+    {
+      "id": "n4",
+      "type": "security",
+      "label": "在干净边界应用"
+    },
+    {
+      "id": "n5",
+      "type": "backend",
+      "label": "发布不可变结果"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2",
+      "label": "否"
+    },
+    {
+      "id": "e2",
+      "from": "n1",
+      "to": "n3",
+      "label": "是"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n4",
+      "to": "n5"
+    }
+  ]
+}

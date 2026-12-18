@@ -1,0 +1,72 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "外部表面",
+    "locale": "zh-TW",
+    "output": "docs/public/diagrams/archify-pilot/zh-tw/architecture-rendering-external-surfaces.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "frontend",
+      "label": "外部影格生產者"
+    },
+    {
+      "id": "n1",
+      "type": "database",
+      "label": "具版本的傳輸記錄"
+    },
+    {
+      "id": "n2",
+      "type": "backend",
+      "label": "資源匯入與驗證"
+    },
+    {
+      "id": "n3",
+      "type": "frontend",
+      "label": "顯示執行階段"
+    },
+    {
+      "id": "n4",
+      "type": "frontend",
+      "label": "算繪器裝置"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n0",
+      "to": "n2",
+      "label": "生命週期與世代"
+    }
+  ]
+}

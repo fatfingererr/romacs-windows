@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "視窗與 GPU 主機",
+    "locale": "zh-TW",
+    "output": "docs/public/diagrams/archify-pilot/zh-tw/porting-gui-window-gpu.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "column_fit": "spread"
+  },
+  "participants": [
+    {
+      "id": "p0",
+      "type": "messagebus",
+      "label": "winit 事件流"
+    },
+    {
+      "id": "p1",
+      "type": "backend",
+      "label": "主機"
+    },
+    {
+      "id": "p2",
+      "type": "backend",
+      "label": "主 VM"
+    },
+    {
+      "id": "p3",
+      "type": "frontend",
+      "label": "顯示執行階段"
+    },
+    {
+      "id": "p4",
+      "type": "frontend",
+      "label": "Vulkan 表面"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m0",
+      "from": "p0",
+      "to": "p1",
+      "y": 170,
+      "label": "原生輸入事件"
+    },
+    {
+      "id": "m1",
+      "from": "p1",
+      "to": "p2",
+      "y": 250,
+      "label": "共用命令或編輯器操作"
+    },
+    {
+      "id": "m2",
+      "from": "p2",
+      "to": "p3",
+      "y": 330,
+      "label": "不可變影格快照"
+    },
+    {
+      "id": "m3",
+      "from": "p3",
+      "to": "p4",
+      "y": 410,
+      "label": "在算繪執行緒繪製"
+    },
+    {
+      "id": "m4",
+      "from": "p4",
+      "to": "p0",
+      "y": 490,
+      "label": "呈現到原生視窗",
+      "variant": "return"
+    }
+  ]
+}

@@ -2,14 +2,7 @@
 
 An external surface lets another process produce frames without gaining access to VM memory or a Romacs surface's internal ownership.
 
-```mermaid
-flowchart LR
-    Producer[External frame producer] --> Wire[Versioned wire records]
-    Wire --> Import[Resource import and validation]
-    Import --> Runtime[Display runtime]
-    Runtime --> GPU[Renderer device]
-    Producer -. lifetime and epoch .-> Import
-```
+<ArchifyDiagram name="architecture-rendering-external-surfaces" />
 
 **The transport contract defines:** shared-resource lifetime, producer and consumer synchronization, device compatibility, bounded queues, failure recovery, and stream ownership.
 

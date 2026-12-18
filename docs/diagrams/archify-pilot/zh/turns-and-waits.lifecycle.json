@@ -1,0 +1,70 @@
+{
+  "schema_version": 3,
+  "diagram_type": "lifecycle",
+  "meta": {
+    "title": "执行轮与等待",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/turns-and-waits.html",
+    "quality_profile": "showcase",
+    "feedback_links": false
+  },
+  "mainPath": [
+    "ready",
+    "running",
+    "publishing"
+  ],
+  "states": [
+    {
+      "id": "ready",
+      "type": "start",
+      "label": "Ready"
+    },
+    {
+      "id": "running",
+      "type": "active",
+      "label": "Running"
+    },
+    {
+      "id": "parked",
+      "type": "waiting",
+      "label": "Parked"
+    },
+    {
+      "id": "publishing",
+      "type": "active",
+      "label": "Publishing"
+    }
+  ],
+  "transitions": [
+    {
+      "id": "ready-running",
+      "from": "ready",
+      "to": "running",
+      "label": "宿主调度执行轮"
+    },
+    {
+      "id": "running-parked",
+      "from": "running",
+      "to": "parked",
+      "label": "操作等待 I/O"
+    },
+    {
+      "id": "parked-ready",
+      "from": "parked",
+      "to": "ready",
+      "label": "完成、取消或超时"
+    },
+    {
+      "id": "running-publishing",
+      "from": "running",
+      "to": "publishing",
+      "label": "执行轮完成"
+    },
+    {
+      "id": "publishing-ready",
+      "from": "publishing",
+      "to": "ready",
+      "label": "不可变帧已发布"
+    }
+  ]
+}

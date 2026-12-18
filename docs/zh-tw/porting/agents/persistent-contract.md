@@ -2,16 +2,7 @@
 
 持久 AI 代理的擁有者獨立於任何一個編輯器處理程序。持久化是一項生命週期契約，不只是處理程序尚未結束。
 
-```mermaid
-flowchart TD
-    Agent[持久 AI 代理主機] --> Owner[明確的持久擁有者]
-    Agent --> Lock[所有權與存活記錄]
-    Agent --> Endpoint[私有控制端點]
-    Agent --> Journal[持久記錄檔]
-    EditorA[編輯器連線 A] --> Endpoint
-    EditorB[編輯器連線 B] --> Endpoint
-    Endpoint --> Epoch[主機與連線世代]
-```
+<ArchifyDiagram name="porting-agents-persistent-contract" />
 
 **必需能力。** 隱藏控制檯執行、所有權驗證、存活、獨立停止、有上限的端點路徑、重播、重新連線與拒絕過期控制代碼。
 

@@ -2,16 +2,7 @@
 
 Native runtime design connects Windows identity, security, files, and completion sources to the shared VM. The reading path begins with capabilities and ends with Lisp-level evidence.
 
-```mermaid
-flowchart TD
-    Security[Sources, endpoints, SID, and ACL] --> Paths[WTF-8 and canonical paths]
-    Paths --> Identity[File and user identity]
-    Identity --> Save[Replacement, locks, and backups]
-    Security --> Sources[Generation-tagged sources]
-    Sources --> VM[Native VM evaluation]
-    VM --> Stack[Bounded stack growth]
-    Stack --> Lisp[Core Lisp compatibility]
-```
+<ArchifyDiagram name="porting-runtime-index" />
 
 **Reading path.**
 

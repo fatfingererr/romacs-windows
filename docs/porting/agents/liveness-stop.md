@@ -2,15 +2,7 @@
 
 Liveness is established from the actual lock-holder identity, and termination uses an independent control path rather than a possibly blocked session.
 
-```mermaid
-flowchart TD
-    Lock[Lock record] --> Check{Owner process and identity valid?}
-    Check -->|No| Stale[Stale-lock recovery]
-    Check -->|Yes| Live[Live persistent host]
-    Live --> Stop[Independent stop connection]
-    Stop --> Verify[Confirm process and epoch]
-    Verify --> Terminate[Terminate and clean ownership]
-```
+<ArchifyDiagram name="porting-agents-liveness-stop" />
 
 **Liveness rule.** Lock-file existence alone is not proof of life. Process reuse requires an identity check, not a signal to whichever process owns a reused number.
 

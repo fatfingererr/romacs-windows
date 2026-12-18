@@ -2,16 +2,7 @@
 
 Agent design composes process ownership, bounded protocols, private endpoints, journals, approvals, replay, and service epochs. Each page isolates one part of that contract.
 
-```mermaid
-flowchart TD
-    Child[Editor-child stdio host] --> Session[Session and journal contract]
-    Registry[Shared completion registry] --> Transport[Private local transport]
-    Transport --> Relay[MCP relay and delegation]
-    Session --> Persistent[Persistent host contract]
-    Persistent --> Liveness[Liveness and stop channel]
-    Persistent --> Replay[Replay and reattachment]
-    Transport --> Security[Lifecycle and security]
-```
+<ArchifyDiagram name="porting-agents-index" />
 
 **Reading path.**
 

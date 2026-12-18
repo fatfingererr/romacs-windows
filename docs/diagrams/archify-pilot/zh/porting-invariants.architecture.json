@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Windows 移植不变量",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/porting-invariants.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "原生机制"
+    },
+    {
+      "id": "n1",
+      "type": "security",
+      "label": "相同负责方"
+    },
+    {
+      "id": "n2",
+      "type": "security",
+      "label": "相同安全保证"
+    },
+    {
+      "id": "n3",
+      "type": "backend",
+      "label": "相同故障语义"
+    },
+    {
+      "id": "n4",
+      "type": "backend",
+      "label": "保持 Romacs 契约"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n0",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n0",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n1",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n2",
+      "to": "n4"
+    },
+    {
+      "id": "e5",
+      "from": "n3",
+      "to": "n4"
+    }
+  ]
+}

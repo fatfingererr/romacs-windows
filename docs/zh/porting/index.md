@@ -2,16 +2,7 @@
 
 Windows 设计在共享 Romacs 契约之下适配原生机制。本指南以能力为导向：路径表示、身份、文件、内存、进程、显示与代理各有专门的设计边界。
 
-```mermaid
-flowchart TD
-    Principles[移植原则] --> Foundation[路径、构建与内存]
-    Foundation --> Runtime[身份、文件与虚拟机运行时]
-    Runtime --> GUI[窗口、输入与显示宿主]
-    Runtime --> Processes[原生进程运行时]
-    Processes --> Agents[代理与本地服务契约]
-    GUI --> Matrix[不可变能力矩阵]
-    Agents --> Matrix
-```
+<ArchifyDiagram name="porting-index" />
 
 **学习路径。**
 

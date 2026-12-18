@@ -2,15 +2,7 @@
 
 Host-parked turns preserve sequential Lisp semantics without making an I/O wait occupy the native stack or block unrelated editor activity.
 
-```mermaid
-stateDiagram-v2
-    [*] --> Ready
-    Ready --> Running: Host schedules a turn
-    Running --> Parked: Operation awaits I/O
-    Parked --> Ready: Completion, cancellation, or timeout
-    Running --> Publishing: Turn completes
-    Publishing --> Ready: Immutable frame published
-```
+<ArchifyDiagram name="turns-and-waits" />
 
 **A running turn** executes commands, ripe timers, and window-change hooks. Visible mutation occurs on the state owner at a defined boundary.
 

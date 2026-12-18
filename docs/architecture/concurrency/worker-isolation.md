@@ -6,14 +6,7 @@ Isolation converts background computation into an explicit request and response 
 
 **Output contract:** a message containing the result and the identity from which it was derived.
 
-```mermaid
-flowchart LR
-    Request[Versioned frozen request] --> Worker[Worker VM]
-    Worker --> Result[Versioned result]
-    Result --> Check{Still matches owner state?}
-    Check -->|Yes| Apply[Apply at sequential boundary]
-    Check -->|No| Discard[Discard as stale]
-```
+<ArchifyDiagram name="architecture-concurrency-worker-isolation" />
 
 **No hidden writes.** The worker cannot mutate live buffers or arbitrary Lisp objects. The main owner decides whether and how to apply a result.
 

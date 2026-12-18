@@ -6,13 +6,7 @@
 
 **避免的假設。** Unix passwd 資料庫、硬編碼使用者設定檔路徑或任意啟動器環境，都不能定義使用者家目錄。
 
-```mermaid
-flowchart LR
-    Identity[Windows 使用者身分] --> Profile[原生使用者設定檔目錄解析]
-    Profile --> Expand[共用家目錄展開]
-    Expand --> Lisp[Lisp 檔案操作]
-    Expand --> Native[原生狀態位置]
-```
+<ArchifyDiagram name="porting-processes-home-directory" />
 
 **一致性規則。** Lisp 展開與原生狀態儲存來自同一個已解析身分，避免不同子系統選擇不同使用者設定檔目錄。
 

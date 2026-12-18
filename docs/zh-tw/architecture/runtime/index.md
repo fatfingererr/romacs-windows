@@ -2,15 +2,7 @@
 
 執行階段是一台真正的 Emacs Lisp 機器，而不是附加在傳統編輯器上的指令碼介面。本章各頁從語言職責逐步講到狀態所有權與執行。
 
-```mermaid
-flowchart LR
-    Lisp[Emacs Lisp 策略] --> Reader[讀取器與編譯器]
-    Reader --> Eval[求值器與原始函式]
-    Eval --> GC[物件記憶體與 GC]
-    Eval <--> Store[編輯器儲存與核心]
-    Eval --> Wait[執行回合與等待]
-    Store --> Image[快照與背景工作 VM]
-```
+<ArchifyDiagram name="architecture-runtime-index" />
 
 **閱讀路徑。**
 

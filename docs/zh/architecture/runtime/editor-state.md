@@ -15,13 +15,7 @@
 - 状态变更规则与字体和渲染保持独立。
 - 冻结输入可以跨越快照与工作虚拟机边界，而无需共享任意虚拟机对象。
 
-```mermaid
-flowchart LR
-    Command[Lisp 命令] --> Claim[缓冲区写入权声明]
-    Claim --> Transaction[存储事务]
-    Transaction --> Version[新编辑器版本]
-    Version --> Snapshot[归接收方所有的显示或工作输入]
-```
+<ArchifyDiagram name="architecture-runtime-editor-state" />
 
 命令通过权声明与事务路径修改文本；呈现层观察由此产生的版本，而不是命令的临时工作状态。
 

@@ -2,15 +2,7 @@
 
 VM 求值、共用記憶體、背景工作 VM 啟動與使用中映像是獨立能力層。一層的證據不能證明其他層。
 
-```mermaid
-flowchart TD
-    VM[原生 VM 求值] --> Lisp[Core Lisp 行為]
-    VM --> Host[原生主機能力]
-    Heap[共用檔案堆積語意] --> Isolate[背景工作 VM 啟動]
-    Mapping[固定位址對應語意] --> Image[使用中映像]
-    Lisp -. 不蘊含 .-> Isolate
-    Lisp -. 不蘊含 .-> Image
-```
+<ArchifyDiagram name="porting-runtime-capability-boundaries" />
 
 **共用檔案堆積**需要對應、所有權、凍結輸入與復原行為。**使用中映像**還需要位址與原子復原契約。
 

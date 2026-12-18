@@ -10,16 +10,7 @@
 | 资源代次结束 | 拒绝旧句柄并重新协调 |
 | 队列接近上限 | 应用显式背压，而不是无限分配 |
 
-```mermaid
-flowchart TD
-    New[新快照] --> Check{有旧绘制排队？}
-    Check -->|是| Drop[丢弃被取代的工作]
-    Check -->|否| Paint[准备绘制]
-    Drop --> Paint
-    Paint --> Result{表面有效？}
-    Result -->|是| Present[呈现]
-    Result -->|否| Recover[宿主恢复与错误事件]
-```
+<ArchifyDiagram name="architecture-rendering-failure-backpressure" />
 
 编辑器始终是状态来源；恢复过程根据有效快照重建呈现，而不是要求渲染器修复编辑器数据。
 

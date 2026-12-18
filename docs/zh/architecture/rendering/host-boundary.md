@@ -2,14 +2,7 @@
 
 应用宿主把原生事件与表面转换为共享契约。平台细节终止于这条边界，而不是形成第二套编辑器模型。
 
-```mermaid
-flowchart LR
-    Events[原生窗口与输入事件] --> Translate[宿主转换]
-    Translate --> Commands[共享虚拟机命令路径]
-    Surface[原生窗口表面] --> Runtime[显示运行时]
-    Runtime --> Snapshot[共享帧契约]
-    Snapshot --> Surface
-```
+<ArchifyDiagram name="architecture-rendering-host-boundary" />
 
 **输入侧。** 键盘、文本组合、剪贴板与指针事件转换为普通虚拟机命令或编辑器操作。
 

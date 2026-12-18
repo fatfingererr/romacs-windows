@@ -1,0 +1,94 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "有界栈增长",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/porting-runtime-stack-growth.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "嵌套读取器或编译器调用"
+    },
+    {
+      "id": "n1",
+      "type": "security",
+      "label": "剩余栈预算足够？"
+    },
+    {
+      "id": "n2",
+      "type": "backend",
+      "label": "继续在原生栈执行"
+    },
+    {
+      "id": "n3",
+      "type": "backend",
+      "label": "在配置上限内增长"
+    },
+    {
+      "id": "n4",
+      "type": "security",
+      "label": "超过上限？"
+    },
+    {
+      "id": "n5",
+      "type": "database",
+      "label": "明确错误，而非内存损坏"
+    },
+    {
+      "id": "n6",
+      "type": "database",
+      "label": "展开并恢复执行状态"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2",
+      "label": "是"
+    },
+    {
+      "id": "e2",
+      "from": "n1",
+      "to": "n3",
+      "label": "否"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n2"
+    },
+    {
+      "id": "e4",
+      "from": "n3",
+      "to": "n4"
+    },
+    {
+      "id": "e5",
+      "from": "n4",
+      "to": "n5",
+      "label": "是"
+    },
+    {
+      "id": "e6",
+      "from": "n2",
+      "to": "n6"
+    }
+  ]
+}

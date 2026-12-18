@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "分配器与内存策略",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/porting-foundation-allocator-memory.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "jemalloc 策略"
+    },
+    {
+      "id": "n1",
+      "type": "backend",
+      "label": "虚拟机对象分配"
+    },
+    {
+      "id": "n2",
+      "type": "database",
+      "label": "共享文件堆契约"
+    },
+    {
+      "id": "n3",
+      "type": "backend",
+      "label": "工作虚拟机启动"
+    },
+    {
+      "id": "n4",
+      "type": "database",
+      "label": "映像映射要求"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n4"
+    },
+    {
+      "id": "e3",
+      "from": "n1",
+      "to": "n2",
+      "label": "独立关注点"
+    }
+  ]
+}

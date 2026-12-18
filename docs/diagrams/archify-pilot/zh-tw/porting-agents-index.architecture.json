@@ -1,0 +1,101 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "AI 代理與本機服務",
+    "locale": "zh-TW",
+    "output": "docs/public/diagrams/archify-pilot/zh-tw/porting-agents-index.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "編輯器子處理程序 stdio 主機"
+    },
+    {
+      "id": "n1",
+      "type": "database",
+      "label": "工作階段與記錄檔契約"
+    },
+    {
+      "id": "n2",
+      "type": "database",
+      "label": "共用完成項目登錄"
+    },
+    {
+      "id": "n3",
+      "type": "messagebus",
+      "label": "私有本機傳輸"
+    },
+    {
+      "id": "n4",
+      "type": "backend",
+      "label": "MCP 中繼與委派"
+    },
+    {
+      "id": "n5",
+      "type": "backend",
+      "label": "持久主機契約"
+    },
+    {
+      "id": "n6",
+      "type": "messagebus",
+      "label": "存活與停止通道"
+    },
+    {
+      "id": "n7",
+      "type": "backend",
+      "label": "重播與重新連線"
+    },
+    {
+      "id": "n8",
+      "type": "security",
+      "label": "生命週期與安全性"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e2",
+      "from": "n3",
+      "to": "n4"
+    },
+    {
+      "id": "e3",
+      "from": "n1",
+      "to": "n5"
+    },
+    {
+      "id": "e4",
+      "from": "n5",
+      "to": "n6"
+    },
+    {
+      "id": "e5",
+      "from": "n5",
+      "to": "n7"
+    },
+    {
+      "id": "e6",
+      "from": "n3",
+      "to": "n8"
+    }
+  ]
+}

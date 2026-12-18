@@ -1,0 +1,78 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "工作线程隔离",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/architecture-concurrency-worker-isolation.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "messagebus",
+      "label": "带版本的冻结请求"
+    },
+    {
+      "id": "n1",
+      "type": "backend",
+      "label": "工作虚拟机"
+    },
+    {
+      "id": "n2",
+      "type": "backend",
+      "label": "带版本的结果"
+    },
+    {
+      "id": "n3",
+      "type": "security",
+      "label": "仍匹配所有者状态？"
+    },
+    {
+      "id": "n4",
+      "type": "security",
+      "label": "在顺序边界应用"
+    },
+    {
+      "id": "n5",
+      "type": "backend",
+      "label": "作为过期结果丢弃"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n4",
+      "label": "是"
+    },
+    {
+      "id": "e4",
+      "from": "n3",
+      "to": "n5",
+      "label": "否"
+    }
+  ]
+}

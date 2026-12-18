@@ -9,14 +9,7 @@
 - 通过受限 Windows 库机制加载。
 - 缺失或不兼容的库必须报告为显式错误。
 
-```mermaid
-flowchart LR
-    Name[请求的库] --> Resolve[受限解析]
-    Resolve --> Validate[架构与依赖验证]
-    Validate --> Load[原生 DLL 句柄]
-    Load --> FFI[libffi 调用边界]
-    FFI --> VM[同步虚拟机执行]
-```
+<ArchifyDiagram name="porting-runtime-native-library-loading" />
 
 **FFI 边界。** 外部调用在发起调用的虚拟机上运行。崩溃可能终止进程，慢调用可能拖住虚拟机；有状态或长时间工作应放在外部服务。
 

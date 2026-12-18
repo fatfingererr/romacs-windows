@@ -1,0 +1,86 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Native Processes",
+    "locale": "en",
+    "output": "docs/public/diagrams/archify-pilot/en/porting-processes-index.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "Lisp process API"
+    },
+    {
+      "id": "n1",
+      "type": "external",
+      "label": "Romacs process runtime"
+    },
+    {
+      "id": "n2",
+      "type": "database",
+      "label": "IOCP-backed source registry"
+    },
+    {
+      "id": "n3",
+      "type": "backend",
+      "label": "CreateProcessW and handle list"
+    },
+    {
+      "id": "n4",
+      "type": "security",
+      "label": "Native child and job ownership"
+    },
+    {
+      "id": "n5",
+      "type": "messagebus",
+      "label": "Filter, sentinel, and wait events"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n4",
+      "to": "n2"
+    },
+    {
+      "id": "e5",
+      "from": "n2",
+      "to": "n5"
+    },
+    {
+      "id": "e6",
+      "from": "n5",
+      "to": "n0"
+    }
+  ]
+}

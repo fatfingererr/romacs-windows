@@ -1,0 +1,72 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "外部表面",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/architecture-rendering-external-surfaces.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "frontend",
+      "label": "外部帧生产者"
+    },
+    {
+      "id": "n1",
+      "type": "database",
+      "label": "带版本的传输记录"
+    },
+    {
+      "id": "n2",
+      "type": "backend",
+      "label": "资源导入与验证"
+    },
+    {
+      "id": "n3",
+      "type": "frontend",
+      "label": "显示运行时"
+    },
+    {
+      "id": "n4",
+      "type": "frontend",
+      "label": "渲染器设备"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n0",
+      "to": "n2",
+      "label": "生命周期与代次"
+    }
+  ]
+}

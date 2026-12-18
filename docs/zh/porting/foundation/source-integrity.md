@@ -9,13 +9,7 @@
 - 编译器诊断与目标条件在所属组件接受审计。
 - 生成文件与源码文件明确区分。
 
-```mermaid
-flowchart LR
-    Checkout[受控检出] --> Attributes[换行属性]
-    Attributes --> Compiler[经审计的编译器配置]
-    Compiler --> Tests[未修改的兼容性输入]
-    Tests --> Evidence[可复现证据]
-```
+<ArchifyDiagram name="porting-foundation-source-integrity" />
 
 **兼容性规则。** 为了让测试通过而规范化夹具，改变的是测试而不是实现。因此，完整性检查必须先于行为比较。
 

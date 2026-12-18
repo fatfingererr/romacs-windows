@@ -2,16 +2,7 @@
 
 A persistent agent has an owner independent of one editor process. Persistence is a lifetime contract, not merely a process that has not exited.
 
-```mermaid
-flowchart TD
-    Agent[Persistent agent host] --> Owner[Explicit persistent owner]
-    Agent --> Lock[Ownership and liveness record]
-    Agent --> Endpoint[Private control endpoint]
-    Agent --> Journal[Durable journal]
-    EditorA[Editor attachment A] --> Endpoint
-    EditorB[Editor attachment B] --> Endpoint
-    Endpoint --> Epoch[Host and attachment epochs]
-```
+<ArchifyDiagram name="porting-agents-persistent-contract" />
 
 **Required capabilities.** Hidden console operation, ownership validation, liveness, independent stop, bounded endpoint paths, replay, reattachment, and stale-handle rejection.
 

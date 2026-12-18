@@ -2,16 +2,7 @@
 
 每項平台調整都可以這樣評估：從共用契約追蹤到原生機制，再追蹤回可觀察行為。
 
-```mermaid
-flowchart LR
-    Contract[共用 Romacs 契約] --> Mechanism{原生機制能保持契約？}
-    Mechanism -->|是| Implement[在現有邊界後實作]
-    Mechanism -->|否| Optional{能力可以保持選用？}
-    Optional -->|是| Absent[報告可處理的缺失]
-    Optional -->|否| ContractChange[顯式契約級設計審查]
-    Implement --> Verify[行為與失敗證據]
-    Absent --> Verify
-```
+<ArchifyDiagram name="decision-rules" />
 
 **可接受結果。** 實作等價語意；如實回報選用能力缺失；或有意修改共用契約。
 

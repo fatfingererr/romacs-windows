@@ -2,16 +2,7 @@
 
 Romacs keeps Lisp-visible semantics sequential while allowing independent work to run elsewhere. The correct mechanism follows from ownership, not from a general preference for threads.
 
-```mermaid
-flowchart TD
-    Work[Work item] --> Mutate{Mutates arbitrary Lisp state?}
-    Mutate -->|Yes| Owner[Owning VM]
-    Mutate -->|No| Frozen{Consumes frozen input?}
-    Frozen -->|Yes| Isolate[Worker VM or native component]
-    Frozen -->|No| Runtime{Independent runtime or failure domain?}
-    Runtime -->|Yes| Service[External process]
-    Runtime -->|No| Host[Narrow host-owned execution]
-```
+<ArchifyDiagram name="architecture-concurrency-index" />
 
 **Reading path.**
 

@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "MCP 中继与委托",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/porting-agents-relay-delegation.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "column_fit": "spread"
+  },
+  "participants": [
+    {
+      "id": "p0",
+      "type": "backend",
+      "label": "代理测试框架"
+    },
+    {
+      "id": "p1",
+      "type": "backend",
+      "label": "MCP 中继"
+    },
+    {
+      "id": "p2",
+      "type": "backend",
+      "label": "Romacs 机器"
+    },
+    {
+      "id": "p3",
+      "type": "database",
+      "label": "被委托的 worktree 会话"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m0",
+      "from": "p0",
+      "to": "p1",
+      "y": 170,
+      "label": "有界 MCP 请求"
+    },
+    {
+      "id": "m1",
+      "from": "p1",
+      "to": "p2",
+      "y": 250,
+      "label": "工具或编辑器请求"
+    },
+    {
+      "id": "m2",
+      "from": "p2",
+      "to": "p1",
+      "y": 330,
+      "label": "结构化结果或错误",
+      "variant": "return"
+    },
+    {
+      "id": "m3",
+      "from": "p1",
+      "to": "p0",
+      "y": 410,
+      "label": "MCP 响应",
+      "variant": "return"
+    },
+    {
+      "id": "m4",
+      "from": "p0",
+      "to": "p1",
+      "y": 490,
+      "label": "委托请求"
+    },
+    {
+      "id": "m5",
+      "from": "p1",
+      "to": "p3",
+      "y": 570,
+      "label": "创建或挂接自有会话"
+    },
+    {
+      "id": "m6",
+      "from": "p3",
+      "to": "p0",
+      "y": 650,
+      "label": "带版本的委托结果",
+      "variant": "return"
+    }
+  ]
+}

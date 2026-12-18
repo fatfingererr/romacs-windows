@@ -1,0 +1,102 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Process and Service Boundaries",
+    "locale": "en",
+    "output": "docs/public/diagrams/archify-pilot/en/architecture-services-index.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "Capability"
+    },
+    {
+      "id": "n1",
+      "type": "security",
+      "label": "Hot path or direct VM state?"
+    },
+    {
+      "id": "n2",
+      "type": "backend",
+      "label": "In-process Rust"
+    },
+    {
+      "id": "n3",
+      "type": "security",
+      "label": "User policy or composition?"
+    },
+    {
+      "id": "n4",
+      "type": "backend",
+      "label": "Emacs Lisp"
+    },
+    {
+      "id": "n5",
+      "type": "security",
+      "label": "Short, pure, stable C ABI?"
+    },
+    {
+      "id": "n6",
+      "type": "backend",
+      "label": "libffi"
+    },
+    {
+      "id": "n7",
+      "type": "external",
+      "label": "External service"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2",
+      "label": "Yes"
+    },
+    {
+      "id": "e2",
+      "from": "n1",
+      "to": "n3",
+      "label": "No"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n4",
+      "label": "Yes"
+    },
+    {
+      "id": "e4",
+      "from": "n3",
+      "to": "n5",
+      "label": "No"
+    },
+    {
+      "id": "e5",
+      "from": "n5",
+      "to": "n6",
+      "label": "Yes"
+    },
+    {
+      "id": "e6",
+      "from": "n5",
+      "to": "n7",
+      "label": "No"
+    }
+  ]
+}

@@ -10,14 +10,7 @@
 6. 把共用契約與實作它的原生機制分開。
 7. 同時測試成功完成，以及遲到或無效工作的拒絕。
 
-```mermaid
-flowchart LR
-    Owner[擁有者] --> Protocol[有上限的協定]
-    Protocol --> Identity[請求與來源身分]
-    Identity --> Limits[逾時與佇列上限]
-    Limits --> Failure[失敗與取消]
-    Failure --> Apply[循序擁有者決策]
-```
+<ArchifyDiagram name="architecture-concurrency-design-checks" />
 
 缺少任何一項答案都是設計缺口，而不是可以留到負載下再發現的實作細節。
 

@@ -2,15 +2,7 @@
 
 各個深入章節回答不同的問題。依照相依性順序閱讀，可以避免把某項機制當作孤立的技巧。
 
-```mermaid
-flowchart TD
-    A[執行階段：誰擁有狀態？] --> B[並行：工作何時能在別處執行？]
-    A --> C[顯示：狀態如何變成畫素？]
-    B --> D[服務：工作何時應離開處理程序？]
-    C --> E[不變條件：禁止哪些相依性？]
-    D --> E
-    E --> F[儲存庫地圖：契約在哪裡實作？]
-```
+<ArchifyDiagram name="architecture-reading-guide" />
 
 - 從 [Rust 機器](/zh-tw/architecture/runtime/rust-machine)與 [Emacs Lisp](/zh-tw/architecture/runtime/emacs-lisp)開始，理解職責劃分。
 - 繼續閱讀[執行回合與等待](/zh-tw/architecture/runtime/turns-and-waits)及[緩衝區寫入宣告](/zh-tw/architecture/concurrency/buffer-claims)，理解執行語意。

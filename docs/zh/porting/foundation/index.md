@@ -2,14 +2,7 @@
 
 在高层能力形成依赖之前，基础机制先建立路径正确性、可复现原生输入、内存策略与协议边界。
 
-```mermaid
-flowchart LR
-    Paths[规范路径] --> Build[原生构建环境]
-    Integrity[源码完整性] --> Build
-    Build --> Compile[编译边界]
-    Compile --> Memory[分配器与内存策略]
-    Memory --> Protocol[协议能力]
-```
+<ArchifyDiagram name="porting-foundation-index" />
 
 **阅读路径。**
 

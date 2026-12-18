@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "原始碼與端點安全性",
+    "locale": "zh-TW",
+    "output": "docs/public/diagrams/archify-pilot/zh-tw/porting-runtime-source-endpoint-security.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "messagebus",
+      "label": "來源或端點請求"
+    },
+    {
+      "id": "n1",
+      "type": "backend",
+      "label": "解析原生物件"
+    },
+    {
+      "id": "n2",
+      "type": "security",
+      "label": "同一使用者 SID"
+    },
+    {
+      "id": "n3",
+      "type": "security",
+      "label": "顯式 ACL"
+    },
+    {
+      "id": "n4",
+      "type": "database",
+      "label": "受保護檔案或端點"
+    },
+    {
+      "id": "n5",
+      "type": "security",
+      "label": "VM 能力邊界"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n4",
+      "to": "n5"
+    }
+  ]
+}

@@ -8,16 +8,7 @@ The compatibility corpus and intentional differences must remain auditable rathe
 
 **Honest failure.** An operation that cannot meet its contract reports an error. It does not return success after performing weaker or different semantics.
 
-```mermaid
-flowchart LR
-    Expected[Expected GNU behavior] --> Test[Compatibility test]
-    Implementation[Romacs implementation] --> Test
-    Test --> Match{Observable match?}
-    Match -->|Yes| Pass[Verified behavior]
-    Match -->|No| Decision{Intentional difference?}
-    Decision -->|Yes| Record[Divergence record and test]
-    Decision -->|No| Fix[Correct the implementation]
-```
+<ArchifyDiagram name="architecture-invariants-compatibility" />
 
 ---
 

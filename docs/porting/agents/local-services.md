@@ -2,15 +2,7 @@
 
 Local agent services extend the completion and process runtime with private sockets, route files, bounded records, and reconnect semantics.
 
-```mermaid
-flowchart LR
-    Editor[Romacs client] --> Route[Verified route file]
-    Route --> Socket[Private local socket]
-    Socket --> Registry[Shared completion registry]
-    Registry --> Host[Agent host or relay]
-    Host --> Epoch[Connection epoch]
-    Epoch --> Editor
-```
+<ArchifyDiagram name="porting-agents-local-services" />
 
 **Integration requirements.** Same-user endpoint discovery, ACL validation, protocol limits, cancellation, disconnect events, cleanup, and a new epoch after restart.
 

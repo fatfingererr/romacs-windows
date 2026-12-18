@@ -2,19 +2,7 @@
 
 Windows artifacts are distributed through GitHub Releases. Verification follows a chain from the artifact bytes to a checksum manifest, a detached signature, and a signing-key fingerprint.
 
-```mermaid
-flowchart LR
-    Release[GitHub Release] --> Artifact[Installer or portable archive]
-    Release --> Sums[SHA256SUMS]
-    Release --> Signature[Detached signatures]
-    Release --> Key[Public signing key]
-    Artifact --> Hash[SHA-256 comparison]
-    Sums --> Hash
-    Hash --> Verify[Signature verification]
-    Signature --> Verify
-    Key --> Fingerprint[Full fingerprint comparison]
-    Fingerprint --> Verify
-```
+<ArchifyDiagram name="download-index" />
 
 **Reading path.**
 

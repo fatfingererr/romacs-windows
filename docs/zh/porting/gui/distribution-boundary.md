@@ -2,14 +2,7 @@
 
 可执行文件、集成编辑器与可分发软件包是不同交付物，各有不同的验证要求。
 
-```mermaid
-flowchart LR
-    Binary[原生可执行文件] --> Integration[集成编辑器行为]
-    Integration --> Package[安装程序或便携压缩包]
-    Package --> Checksum[校验和清单]
-    Checksum --> Signature[分离签名]
-    Signature --> Release[不可变发布构件]
-```
+<ArchifyDiagram name="porting-gui-distribution-boundary" />
 
 **软件包契约。** 要求、文件布局、原生依赖与启动行为必须明确。
 

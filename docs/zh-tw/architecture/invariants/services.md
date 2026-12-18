@@ -10,14 +10,7 @@
 
 **世代安全。** 重新啟動建立新世代，使舊控制代碼失效，並要求重新協調狀態。
 
-```mermaid
-flowchart TD
-    Failure[服務失敗或斷線] --> Event[結構化錯誤或終止事件]
-    Event --> Lisp[Lisp 擁有者接收事件]
-    Lisp --> User[使用者可見且可處理的結果]
-    Lisp --> Restart[顯式重新啟動決策]
-    Restart --> Epoch[新世代與新控制代碼]
-```
+<ArchifyDiagram name="architecture-invariants-services" />
 
 ---
 

@@ -1,0 +1,75 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "用暫停取代巢狀阻塞",
+    "locale": "zh-TW",
+    "output": "docs/public/diagrams/archify-pilot/zh-tw/architecture-concurrency-parking.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "column_fit": "spread"
+  },
+  "participants": [
+    {
+      "id": "p0",
+      "type": "backend",
+      "label": "主機排程器"
+    },
+    {
+      "id": "p1",
+      "type": "backend",
+      "label": "主 VM"
+    },
+    {
+      "id": "p2",
+      "type": "backend",
+      "label": "I/O 來源"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m0",
+      "from": "p0",
+      "to": "p1",
+      "y": 170,
+      "label": "執行執行回合 A"
+    },
+    {
+      "id": "m1",
+      "from": "p1",
+      "to": "p2",
+      "y": 250,
+      "label": "啟動非同步操作"
+    },
+    {
+      "id": "m2",
+      "from": "p1",
+      "to": "p0",
+      "y": 330,
+      "label": "暫停執行回合 A",
+      "variant": "return"
+    },
+    {
+      "id": "m3",
+      "from": "p0",
+      "to": "p1",
+      "y": 410,
+      "label": "執行無關的執行回合 B"
+    },
+    {
+      "id": "m4",
+      "from": "p2",
+      "to": "p0",
+      "y": 490,
+      "label": "A 的完成通知",
+      "variant": "return"
+    },
+    {
+      "id": "m5",
+      "from": "p0",
+      "to": "p1",
+      "y": 570,
+      "label": "身分有效時恢復 A"
+    }
+  ]
+}

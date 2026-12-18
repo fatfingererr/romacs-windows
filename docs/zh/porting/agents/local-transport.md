@@ -10,13 +10,7 @@
 - 取消、EOF、断连与清理行为；
 - 使用新服务代次重连。
 
-```mermaid
-flowchart LR
-    Client[Romacs 客户端] --> AFUNIX[WinSock AF_UNIX]
-    AFUNIX --> IOCP[共享完成项注册表]
-    IOCP --> Service[本地代理服务]
-    Service --> AFUNIX
-```
+<ArchifyDiagram name="porting-agents-local-transport" />
 
 **拒绝替代方案。** 未经身份验证的 TCP 监听器或命名管道重设计，不能仅凭声明就保持套接字契约。传输等价性必须通过隐私、帧格式、生命周期与故障行为证明。
 

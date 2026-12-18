@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "發行邊界",
+    "locale": "zh-TW",
+    "output": "docs/public/diagrams/archify-pilot/zh-tw/porting-gui-distribution-boundary.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "原生可執行檔"
+    },
+    {
+      "id": "n1",
+      "type": "backend",
+      "label": "整合編輯器行為"
+    },
+    {
+      "id": "n2",
+      "type": "database",
+      "label": "安裝程式或可攜式壓縮檔"
+    },
+    {
+      "id": "n3",
+      "type": "database",
+      "label": "總和檢查碼清單"
+    },
+    {
+      "id": "n4",
+      "type": "security",
+      "label": "分離式簽章"
+    },
+    {
+      "id": "n5",
+      "type": "database",
+      "label": "不可變發行成品"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n4",
+      "to": "n5"
+    }
+  ]
+}

@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "家目錄語意",
+    "locale": "zh-TW",
+    "output": "docs/public/diagrams/archify-pilot/zh-tw/porting-processes-home-directory.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "frontend",
+      "label": "Windows 使用者身分"
+    },
+    {
+      "id": "n1",
+      "type": "database",
+      "label": "原生使用者設定檔目錄解析"
+    },
+    {
+      "id": "n2",
+      "type": "backend",
+      "label": "共用家目錄展開"
+    },
+    {
+      "id": "n3",
+      "type": "database",
+      "label": "Lisp 檔案操作"
+    },
+    {
+      "id": "n4",
+      "type": "database",
+      "label": "原生狀態位置"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n2",
+      "to": "n4"
+    }
+  ]
+}

@@ -2,15 +2,7 @@
 
 仓库地图把架构职责连接到源码位置。每页聚焦源码树的一部分，让变更能从真正的负责方开始。
 
-```mermaid
-flowchart TD
-    Core[核心应用与编辑器] --> Display[显示与内容]
-    Core --> Execution[执行与集成]
-    Display --> Tests[测试与治理]
-    Execution --> Tests
-    Tests --> Top[顶层契约]
-    Top --> Docs[文档分支]
-```
+<ArchifyDiagram name="architecture-repository-map-index" />
 
 **阅读路径。**
 

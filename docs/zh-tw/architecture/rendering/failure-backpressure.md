@@ -10,16 +10,7 @@
 | 資源世代結束 | 拒絕舊控制代碼並重新協調 |
 | 佇列接近上限 | 應用顯式背壓，而不是無限分配 |
 
-```mermaid
-flowchart TD
-    New[新快照] --> Check{有舊繪製排隊？}
-    Check -->|是| Drop[丟棄被取代的工作]
-    Check -->|否| Paint[準備繪製]
-    Drop --> Paint
-    Paint --> Result{表面有效？}
-    Result -->|是| Present[呈現]
-    Result -->|否| Recover[主機復原與錯誤事件]
-```
+<ArchifyDiagram name="architecture-rendering-failure-backpressure" />
 
 編輯器始終是狀態來源；復原過程根據有效快照重建呈現，而不是要求算繪器修復編輯器資料。
 

@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "图表约定",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/reference-diagram-conventions.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "security",
+      "label": "所有者"
+    },
+    {
+      "id": "n1",
+      "type": "security",
+      "label": "契约边界"
+    },
+    {
+      "id": "n2",
+      "type": "backend",
+      "label": "接收方"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1",
+      "label": "有界消息"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n0",
+      "label": "不得修改"
+    }
+  ]
+}

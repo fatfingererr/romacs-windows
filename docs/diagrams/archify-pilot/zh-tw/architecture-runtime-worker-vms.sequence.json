@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "背景工作 VM",
+    "locale": "zh-TW",
+    "output": "docs/public/diagrams/archify-pilot/zh-tw/architecture-runtime-worker-vms.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "column_fit": "spread"
+  },
+  "participants": [
+    {
+      "id": "p0",
+      "type": "backend",
+      "label": "主 VM"
+    },
+    {
+      "id": "p1",
+      "type": "database",
+      "label": "凍結快照"
+    },
+    {
+      "id": "p2",
+      "type": "backend",
+      "label": "背景工作 VM"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m0",
+      "from": "p0",
+      "to": "p1",
+      "y": 170,
+      "label": "凍結輸入與版本"
+    },
+    {
+      "id": "m1",
+      "from": "p1",
+      "to": "p2",
+      "y": 250,
+      "label": "開始純計算",
+      "note": "解析、搜尋或轉換"
+    },
+    {
+      "id": "m2",
+      "from": "p2",
+      "to": "p0",
+      "y": 330,
+      "label": "攜帶結果與版本的訊息",
+      "variant": "return",
+      "note": "拒絕過期結果，或在擁有者邊界應用"
+    }
+  ]
+}

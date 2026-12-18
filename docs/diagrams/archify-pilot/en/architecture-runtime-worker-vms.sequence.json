@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Worker VMs",
+    "locale": "en",
+    "output": "docs/public/diagrams/archify-pilot/en/architecture-runtime-worker-vms.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "column_fit": "spread"
+  },
+  "participants": [
+    {
+      "id": "p0",
+      "type": "backend",
+      "label": "Main VM"
+    },
+    {
+      "id": "p1",
+      "type": "database",
+      "label": "Frozen snapshot"
+    },
+    {
+      "id": "p2",
+      "type": "backend",
+      "label": "Worker VM"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m0",
+      "from": "p0",
+      "to": "p1",
+      "y": 170,
+      "label": "Freeze inputs and version"
+    },
+    {
+      "id": "m1",
+      "from": "p1",
+      "to": "p2",
+      "y": 250,
+      "label": "Start pure computation",
+      "note": "Parse, search, or transform"
+    },
+    {
+      "id": "m2",
+      "from": "p2",
+      "to": "p0",
+      "y": 330,
+      "label": "Message with result and version",
+      "variant": "return",
+      "note": "Reject stale result or apply at owner boundary"
+    }
+  ]
+}

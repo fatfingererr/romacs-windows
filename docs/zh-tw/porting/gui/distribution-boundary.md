@@ -2,14 +2,7 @@
 
 可執行檔、整合編輯器與可發行套件是不同交付物，各有不同的驗證要求。
 
-```mermaid
-flowchart LR
-    Binary[原生可執行檔] --> Integration[整合編輯器行為]
-    Integration --> Package[安裝程式或可攜式壓縮檔]
-    Package --> Checksum[總和檢查碼清單]
-    Checksum --> Signature[分離式簽章]
-    Signature --> Release[不可變發行成品]
-```
+<ArchifyDiagram name="porting-gui-distribution-boundary" />
 
 **套件契約。** 要求、檔案配置、原生依賴與啟動行為必須明確。
 

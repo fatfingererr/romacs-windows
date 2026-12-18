@@ -10,13 +10,7 @@ Windows `AF_UNIX` through WinSock is the native transport candidate that preserv
 - cancellation, EOF, disconnect, and cleanup behavior;
 - reconnect with a fresh service epoch.
 
-```mermaid
-flowchart LR
-    Client[Romacs client] --> AFUNIX[WinSock AF_UNIX]
-    AFUNIX --> IOCP[Shared completion registry]
-    IOCP --> Service[Local agent service]
-    Service --> AFUNIX
-```
+<ArchifyDiagram name="porting-agents-local-transport" />
 
 **Rejected substitutions.** An unauthenticated TCP listener or named-pipe redesign does not preserve the socket contract by assertion. Transport equivalence must be demonstrated through privacy, framing, lifecycle, and failure behavior.
 

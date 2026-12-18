@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "存活与停止通道",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/porting-agents-liveness-stop.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "database",
+      "label": "锁记录"
+    },
+    {
+      "id": "n1",
+      "type": "security",
+      "label": "所有者进程与身份有效？"
+    },
+    {
+      "id": "n2",
+      "type": "database",
+      "label": "过期锁恢复"
+    },
+    {
+      "id": "n3",
+      "type": "backend",
+      "label": "活动持久宿主"
+    },
+    {
+      "id": "n4",
+      "type": "backend",
+      "label": "独立停止连接"
+    },
+    {
+      "id": "n5",
+      "type": "backend",
+      "label": "确认进程与代次"
+    },
+    {
+      "id": "n6",
+      "type": "security",
+      "label": "终止并清理所有权"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2",
+      "label": "否"
+    },
+    {
+      "id": "e2",
+      "from": "n1",
+      "to": "n3",
+      "label": "是"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n4",
+      "to": "n5"
+    },
+    {
+      "id": "e5",
+      "from": "n5",
+      "to": "n6"
+    }
+  ]
+}

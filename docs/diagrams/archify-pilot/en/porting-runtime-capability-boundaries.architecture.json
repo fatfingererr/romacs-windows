@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Runtime Capability Boundaries",
+    "locale": "en",
+    "output": "docs/public/diagrams/archify-pilot/en/porting-runtime-capability-boundaries.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "Native VM evaluation"
+    },
+    {
+      "id": "n1",
+      "type": "backend",
+      "label": "Core Lisp behavior"
+    },
+    {
+      "id": "n2",
+      "type": "backend",
+      "label": "Native host capabilities"
+    },
+    {
+      "id": "n3",
+      "type": "database",
+      "label": "Shared file-heap semantics"
+    },
+    {
+      "id": "n4",
+      "type": "backend",
+      "label": "Worker VM startup"
+    },
+    {
+      "id": "n5",
+      "type": "backend",
+      "label": "Fixed-address mapping semantics"
+    },
+    {
+      "id": "n6",
+      "type": "database",
+      "label": "Live images"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n0",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n3",
+      "to": "n4"
+    },
+    {
+      "id": "e3",
+      "from": "n5",
+      "to": "n6"
+    },
+    {
+      "id": "e4",
+      "from": "n1",
+      "to": "n4",
+      "label": "does not imply"
+    },
+    {
+      "id": "e5",
+      "from": "n1",
+      "to": "n6",
+      "label": "does not imply"
+    }
+  ]
+}

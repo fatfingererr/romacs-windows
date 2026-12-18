@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "工作虚拟机",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/architecture-runtime-worker-vms.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "column_fit": "spread"
+  },
+  "participants": [
+    {
+      "id": "p0",
+      "type": "backend",
+      "label": "主虚拟机"
+    },
+    {
+      "id": "p1",
+      "type": "database",
+      "label": "冻结快照"
+    },
+    {
+      "id": "p2",
+      "type": "backend",
+      "label": "工作虚拟机"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m0",
+      "from": "p0",
+      "to": "p1",
+      "y": 170,
+      "label": "冻结输入与版本"
+    },
+    {
+      "id": "m1",
+      "from": "p1",
+      "to": "p2",
+      "y": 250,
+      "label": "开始纯计算",
+      "note": "解析、搜索或转换"
+    },
+    {
+      "id": "m2",
+      "from": "p2",
+      "to": "p0",
+      "y": 330,
+      "label": "携带结果与版本的消息",
+      "variant": "return",
+      "note": "拒绝过期结果，或在所有者边界应用"
+    }
+  ]
+}

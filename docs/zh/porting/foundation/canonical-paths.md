@@ -2,14 +2,7 @@
 
 路径转换具有幂等性：反复跨越原生或协议边界，不会改变路径所标识的文件。
 
-```mermaid
-flowchart LR
-    Input[编码或原生输入] --> Boundary[单一规范路径边界]
-    Boundary --> Decode[按上下文进行百分号解码]
-    Decode --> Native[原生路径表示]
-    Native --> Lossless[无损编解码且不漂移]
-    Lossless --> Boundary
-```
+<ArchifyDiagram name="porting-foundation-canonical-paths" />
 
 **设计规则。**
 

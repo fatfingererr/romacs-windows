@@ -2,15 +2,7 @@
 
 儲存庫地圖將架構職責對應到原始碼位置。每頁聚焦原始碼樹的一部分，讓變更能從真正的擁有者開始。
 
-```mermaid
-flowchart TD
-    Core[核心應用程式與編輯器] --> Display[顯示與內容]
-    Core --> Execution[執行與整合]
-    Display --> Tests[測試與治理]
-    Execution --> Tests
-    Tests --> Top[最上層契約]
-    Top --> Docs[文件分支]
-```
+<ArchifyDiagram name="architecture-repository-map-index" />
 
 **閱讀路徑。**
 

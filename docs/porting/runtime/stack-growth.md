@@ -2,16 +2,7 @@
 
 Reader and compiler recursion use an explicit stack-growth mechanism with limits and failure behavior under the Windows native stack budget.
 
-```mermaid
-flowchart TD
-    Enter[Nested reader or compiler call] --> Check{Remaining stack budget sufficient?}
-    Check -->|Yes| Continue[Continue on native stack]
-    Check -->|No| Grow[Grow within configured bound]
-    Grow --> Continue
-    Grow --> Limit{Bound exceeded?}
-    Limit -->|Yes| Error[Defined error, not memory corruption]
-    Continue --> Return[Unwind and restore execution state]
-```
+<ArchifyDiagram name="porting-runtime-stack-growth" />
 
 **Not a fixed-size workaround.** Merely selecting a larger initial stack does not define behavior for arbitrary nesting.
 

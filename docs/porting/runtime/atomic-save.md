@@ -2,23 +2,7 @@
 
 Saving is a compound correctness operation involving content, replacement, ACLs, streams, backups, locks, and recovery.
 
-```mermaid
-sequenceDiagram
-    participant E as Editor
-    participant T as Temporary output
-    participant F as Target file
-    participant B as Backup
-    E->>T: Write complete content and validate
-    E->>F: Check identity, sharing, and editor lock
-    E->>B: Preserve required backup
-    E->>F: ReplaceFileW with preserved metadata
-    alt Replacement succeeds
-        F-->>E: Committed replacement
-    else Replacement fails
-        E->>B: Restore or retain recovery data
-        E-->>E: Report honest failure
-    end
-```
+<ArchifyDiagram name="atomic-save" />
 
 **Metadata rule.** ACLs and alternate streams are part of the file operation. A successful primary-stream write alone does not establish save correctness.
 

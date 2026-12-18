@@ -1,0 +1,96 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Rust 机器",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/architecture-runtime-rust-machine.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "romacs_vm::Vm"
+    },
+    {
+      "id": "n1",
+      "type": "database",
+      "label": "对象内存与 GC"
+    },
+    {
+      "id": "n2",
+      "type": "backend",
+      "label": "读取器"
+    },
+    {
+      "id": "n3",
+      "type": "backend",
+      "label": "求值器与编译器"
+    },
+    {
+      "id": "n4",
+      "type": "backend",
+      "label": "原语"
+    },
+    {
+      "id": "n5",
+      "type": "database",
+      "label": "缓冲区与文本"
+    },
+    {
+      "id": "n6",
+      "type": "external",
+      "label": "进程与定时器"
+    },
+    {
+      "id": "n7",
+      "type": "backend",
+      "label": "语法基础设施"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n0",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n0",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n0",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n0",
+      "to": "n5"
+    },
+    {
+      "id": "e5",
+      "from": "n0",
+      "to": "n6"
+    },
+    {
+      "id": "e6",
+      "from": "n0",
+      "to": "n7"
+    }
+  ]
+}

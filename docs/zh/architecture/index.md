@@ -2,17 +2,7 @@
 
 Romacs 是一台以 Rust 编写、以 Emacs Lisp 编程的图形化 Lisp 机器。本指南从整体系统出发，逐步说明让各子系统保持独立的契约。
 
-```mermaid
-flowchart LR
-    Input[宿主输入] --> Host[应用宿主]
-    Host --> VM[主 Lisp 虚拟机]
-    Lisp[GNU 与 Romacs Lisp] <--> VM
-    VM <--> Store[带版本的编辑器状态]
-    VM --> Snapshot[不可变帧快照]
-    Snapshot --> Layout[纯布局]
-    Layout --> Render[渲染线程与 GPU]
-    VM <--> Services[可选外部服务]
-```
+<ArchifyDiagram name="architecture-index" />
 
 **学习顺序。**
 

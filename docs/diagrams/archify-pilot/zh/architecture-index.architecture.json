@@ -1,0 +1,121 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Romacs 架构",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/architecture-index.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "宿主输入"
+    },
+    {
+      "id": "n1",
+      "type": "backend",
+      "label": "应用宿主"
+    },
+    {
+      "id": "n2",
+      "type": "backend",
+      "label": "主 Lisp 虚拟机"
+    },
+    {
+      "id": "n3",
+      "type": "external",
+      "label": "GNU 与 Romacs Lisp"
+    },
+    {
+      "id": "n4",
+      "type": "database",
+      "label": "带版本的编辑器状态"
+    },
+    {
+      "id": "n5",
+      "type": "database",
+      "label": "不可变帧快照"
+    },
+    {
+      "id": "n6",
+      "type": "frontend",
+      "label": "纯布局"
+    },
+    {
+      "id": "n7",
+      "type": "frontend",
+      "label": "渲染线程与 GPU"
+    },
+    {
+      "id": "n8",
+      "type": "external",
+      "label": "可选外部服务"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n3",
+      "to": "n2"
+    },
+    {
+      "id": "e3",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e4",
+      "from": "n2",
+      "to": "n4"
+    },
+    {
+      "id": "e5",
+      "from": "n4",
+      "to": "n2"
+    },
+    {
+      "id": "e6",
+      "from": "n2",
+      "to": "n5"
+    },
+    {
+      "id": "e7",
+      "from": "n5",
+      "to": "n6"
+    },
+    {
+      "id": "e8",
+      "from": "n6",
+      "to": "n7"
+    },
+    {
+      "id": "e9",
+      "from": "n2",
+      "to": "n8"
+    },
+    {
+      "id": "e10",
+      "from": "n8",
+      "to": "n2"
+    }
+  ]
+}

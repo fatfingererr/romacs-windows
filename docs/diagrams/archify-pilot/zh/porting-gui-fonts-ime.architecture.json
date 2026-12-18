@@ -1,0 +1,86 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "字体与输入法",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/porting-gui-fonts-ime.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "frontend",
+      "label": "Windows 字体目录"
+    },
+    {
+      "id": "n1",
+      "type": "frontend",
+      "label": "字体发现"
+    },
+    {
+      "id": "n2",
+      "type": "backend",
+      "label": "CJK 回退"
+    },
+    {
+      "id": "n3",
+      "type": "frontend",
+      "label": "塑形与布局"
+    },
+    {
+      "id": "n4",
+      "type": "messagebus",
+      "label": "IME 组合事件"
+    },
+    {
+      "id": "n5",
+      "type": "database",
+      "label": "宿主组合状态"
+    },
+    {
+      "id": "n6",
+      "type": "messagebus",
+      "label": "已提交文本或命令"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n4",
+      "to": "n5"
+    },
+    {
+      "id": "e4",
+      "from": "n5",
+      "to": "n6"
+    },
+    {
+      "id": "e5",
+      "from": "n6",
+      "to": "n3"
+    }
+  ]
+}

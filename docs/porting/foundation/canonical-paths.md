@@ -2,14 +2,7 @@
 
 Path conversion is idempotent: crossing a native or protocol boundary repeatedly does not change which file a path identifies.
 
-```mermaid
-flowchart LR
-    Input[Encoded or native input] --> Boundary[One canonical path boundary]
-    Boundary --> Decode[Context-aware percent decoding]
-    Decode --> Native[Native path representation]
-    Native --> Lossless[Encode and decode without drift]
-    Lossless --> Boundary
-```
+<ArchifyDiagram name="porting-foundation-canonical-paths" />
 
 **Design rules.**
 

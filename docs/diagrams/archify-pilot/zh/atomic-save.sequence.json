@@ -1,0 +1,107 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "原子保存与替换",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/atomic-save.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "entries": {
+        "dashed": {
+          "label": "失败替代路径",
+          "visible": true
+        }
+      }
+    }
+  },
+  "participants": [
+    {
+      "id": "editor",
+      "type": "backend",
+      "label": "编辑器"
+    },
+    {
+      "id": "temporary",
+      "type": "database",
+      "label": "临时输出"
+    },
+    {
+      "id": "target",
+      "type": "database",
+      "label": "目标文件"
+    },
+    {
+      "id": "backup",
+      "type": "database",
+      "label": "备份"
+    }
+  ],
+  "segments": [
+    {
+      "from": 150,
+      "to": 390,
+      "label": "准备并尝试替换"
+    },
+    {
+      "from": 400,
+      "to": 470,
+      "label": "替代结果 1：替换成功"
+    },
+    {
+      "from": 480,
+      "to": 590,
+      "label": "替代结果 2：替换失败"
+    }
+  ],
+  "messages": [
+    {
+      "id": "write-temporary",
+      "from": "editor",
+      "to": "temporary",
+      "y": 170,
+      "label": "写入完整内容并验证",
+      "variant": "emphasis"
+    },
+    {
+      "id": "check-target",
+      "from": "editor",
+      "to": "target",
+      "y": 230,
+      "label": "检查身份、共享与编辑器锁"
+    },
+    {
+      "id": "preserve-backup",
+      "from": "editor",
+      "to": "backup",
+      "y": 290,
+      "label": "保留所需备份"
+    },
+    {
+      "id": "replace-target",
+      "from": "editor",
+      "to": "target",
+      "y": 350,
+      "label": "使用 ReplaceFileW 并保留元数据",
+      "variant": "emphasis"
+    },
+    {
+      "id": "committed",
+      "from": "target",
+      "to": "editor",
+      "y": 430,
+      "label": "已提交替换",
+      "variant": "return"
+    },
+    {
+      "id": "restore-backup",
+      "from": "editor",
+      "to": "backup",
+      "y": 520,
+      "label": "恢复或保留恢复数据",
+      "note": "编辑器会报告诚实失败；此路径与提交替换互斥。",
+      "variant": "dashed"
+    }
+  ]
+}

@@ -2,15 +2,7 @@
 
 Windows 应用链接真正的 Romacs 读取器、求值器、回收器、原语与 Lisp 加载路径。批量与图形入口共享同一个虚拟机实现。
 
-```mermaid
-flowchart LR
-    Host[Windows 应用宿主] --> Load[共享 Lisp 加载路径]
-    Load --> Reader[共享读取器]
-    Reader --> Eval[共享求值器与编译器]
-    Eval --> GC[共享对象内存与回收器]
-    Eval --> Prims[原生原语]
-    Prims --> Windows[Windows 能力边界]
-```
+<ArchifyDiagram name="porting-runtime-native-vm" />
 
 **不是演示语言。** 小型求值器或宿主侧脚本不能替代 Emacs Lisp 兼容性。
 

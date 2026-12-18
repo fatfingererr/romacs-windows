@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "架構變更檢查清單",
+    "locale": "zh-TW",
+    "output": "docs/public/diagrams/archify-pilot/zh-tw/architecture-invariants-change-checklist.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "n0",
+      "type": "backend",
+      "label": "提議的變更"
+    },
+    {
+      "id": "n1",
+      "type": "database",
+      "label": "邊界說明"
+    },
+    {
+      "id": "n2",
+      "type": "backend",
+      "label": "行為與失敗測試"
+    },
+    {
+      "id": "n3",
+      "type": "backend",
+      "label": "相容性處置"
+    },
+    {
+      "id": "n4",
+      "type": "backend",
+      "label": "契約文件"
+    },
+    {
+      "id": "n5",
+      "type": "backend",
+      "label": "可審查的架構變更"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e0",
+      "from": "n0",
+      "to": "n1"
+    },
+    {
+      "id": "e1",
+      "from": "n1",
+      "to": "n2"
+    },
+    {
+      "id": "e2",
+      "from": "n2",
+      "to": "n3"
+    },
+    {
+      "id": "e3",
+      "from": "n3",
+      "to": "n4"
+    },
+    {
+      "id": "e4",
+      "from": "n4",
+      "to": "n5"
+    }
+  ]
+}

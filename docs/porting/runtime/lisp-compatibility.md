@@ -8,12 +8,7 @@ The pinned Windows README records a precise core-Lisp comparison rather than a g
 | Total compared cases | 2,536 |
 | Explicit datum-conversion differences | 4 |
 
-```mermaid
-pie showData
-    title Recorded core Lisp comparison
-    "Agreeing cases" : 2532
-    "Explicit datum-conversion differences" : 4
-```
+<ArchifyDiagram name="porting-runtime-lisp-compatibility" />
 
 **Interpretation.** The four differences are not counted as passes and are not hidden inside an unnamed exclusion. The result concerns the recorded core suite, not every package, GUI workflow, service, image facility, or foreign-call path.
 

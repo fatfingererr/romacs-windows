@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "窗口与 GPU 宿主",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/porting-gui-window-gpu.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "column_fit": "spread"
+  },
+  "participants": [
+    {
+      "id": "p0",
+      "type": "messagebus",
+      "label": "winit 事件流"
+    },
+    {
+      "id": "p1",
+      "type": "backend",
+      "label": "宿主"
+    },
+    {
+      "id": "p2",
+      "type": "backend",
+      "label": "主虚拟机"
+    },
+    {
+      "id": "p3",
+      "type": "frontend",
+      "label": "显示运行时"
+    },
+    {
+      "id": "p4",
+      "type": "frontend",
+      "label": "Vulkan 表面"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m0",
+      "from": "p0",
+      "to": "p1",
+      "y": 170,
+      "label": "原生输入事件"
+    },
+    {
+      "id": "m1",
+      "from": "p1",
+      "to": "p2",
+      "y": 250,
+      "label": "共享命令或编辑器操作"
+    },
+    {
+      "id": "m2",
+      "from": "p2",
+      "to": "p3",
+      "y": 330,
+      "label": "不可变帧快照"
+    },
+    {
+      "id": "m3",
+      "from": "p3",
+      "to": "p4",
+      "y": 410,
+      "label": "在渲染线程绘制"
+    },
+    {
+      "id": "m4",
+      "from": "p4",
+      "to": "p0",
+      "y": 490,
+      "label": "呈现到原生窗口",
+      "variant": "return"
+    }
+  ]
+}

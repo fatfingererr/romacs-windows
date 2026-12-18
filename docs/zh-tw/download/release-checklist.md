@@ -10,11 +10,4 @@
 6. 只使用已發行檔案驗證 SHA-256、分離式簽章與完整指紋。
 7. 檢查文件檔名和命令與發行檔案完全一致。
 
-```mermaid
-flowchart LR
-    Build[建置成品] --> Test[測試安裝後行為]
-    Test --> Sign[簽署成品與清單]
-    Sign --> Publish[發佈單一發行標籤]
-    Publish --> Verify[從發行頁下載並驗證]
-    Verify --> Docs[讓文件與發行檔案一致]
-```
+<ArchifyDiagram name="download-release-checklist" />

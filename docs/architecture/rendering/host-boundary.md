@@ -2,14 +2,7 @@
 
 The application host translates native events and surfaces into shared contracts. Platform details terminate at this edge instead of forming a second editor model.
 
-```mermaid
-flowchart LR
-    Events[Native window and input events] --> Translate[Host translation]
-    Translate --> Commands[Shared VM command path]
-    Surface[Native window surface] --> Runtime[Display runtime]
-    Runtime --> Snapshot[Shared frame contract]
-    Snapshot --> Surface
-```
+<ArchifyDiagram name="architecture-rendering-host-boundary" />
 
 **Input side.** Keyboard, composition, clipboard, and pointer events become ordinary VM commands or editor operations.
 

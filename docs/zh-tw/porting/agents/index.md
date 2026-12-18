@@ -2,16 +2,7 @@
 
 AI 代理設計結合處理程序所有權、有上限的協定、私有端點、記錄檔、核准、重播與服務世代。每頁分別說明該契約的一部分。
 
-```mermaid
-flowchart TD
-    Child[編輯器子處理程序 stdio 主機] --> Session[工作階段與記錄檔契約]
-    Registry[共用完成項目登錄] --> Transport[私有本機傳輸]
-    Transport --> Relay[MCP 中繼與委派]
-    Session --> Persistent[持久主機契約]
-    Persistent --> Liveness[存活與停止通道]
-    Persistent --> Replay[重播與重新連線]
-    Transport --> Security[生命週期與安全性]
-```
+<ArchifyDiagram name="porting-agents-index" />
 
 **閱讀路徑。**
 

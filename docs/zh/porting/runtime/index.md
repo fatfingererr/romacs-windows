@@ -2,16 +2,7 @@
 
 原生运行时设计把 Windows 身份、安全、文件与完成来源连接到共享虚拟机。阅读路径从能力开始，以 Lisp 层证据结束。
 
-```mermaid
-flowchart TD
-    Security[来源、端点、SID 与 ACL] --> Paths[WTF-8 与规范路径]
-    Paths --> Identity[文件与用户身份]
-    Identity --> Save[替换、锁与备份]
-    Security --> Sources[带代次标签的来源]
-    Sources --> VM[原生虚拟机求值]
-    VM --> Stack[有界栈增长]
-    Stack --> Lisp[Core Lisp 兼容性]
-```
+<ArchifyDiagram name="porting-runtime-index" />
 
 **阅读路径。**
 
