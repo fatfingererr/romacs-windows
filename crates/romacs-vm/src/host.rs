@@ -85,7 +85,7 @@ pub use fs::{directory_flags, filesystem_type, open_child_input, posix_acl, rand
 #[cfg(windows)]
 pub use fs::{NO_FOLLOW, access_rules, case_sensitive, copy_streams, replace_file_by, set_access_rules, set_umask, streams_fit, umask};
 
-pub(crate) use identity::is_local_socket;
+pub(crate) use identity::is_local_endpoint;
 #[cfg(unix)]
 pub use identity::{egid, euid, gid, uid};
 #[cfg(windows)]
@@ -138,6 +138,8 @@ pub use process::{
 pub(crate) use process::LOCAL_SOCKET_PATH_MAX;
 #[cfg(windows)]
 pub(crate) use process::{accept, connect_local, listen_local};
+#[cfg(windows)]
+pub(crate) use proc_windows::{connect_pipe, listen_pipe};
 #[cfg(unix)]
 pub use process::{
     accept, allocate_pty, catch_termination_signals, connect_local, connect_local_nonblocking, keeper_attach, keeper_exec,

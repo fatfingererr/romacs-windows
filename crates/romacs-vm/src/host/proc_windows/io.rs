@@ -1,5 +1,5 @@
-//! What a wait source's overlapped reads and writes run on: a pipe's end or
-//! a connected socket, and the calls that start them and read their
+//! What a wait source's overlapped reads and writes run on: a pipe's end, one
+//! way or both, or a connected socket, and the calls that start them and read their
 //! outcome. The registry (`registry`) owns each operation and its memory;
 //! this only issues the call its handle takes. Each closes as it must: a
 //! pipe's end by `CloseHandle`, a socket by `closesocket`, as its owner type
@@ -11,12 +11,13 @@ use windows_sys::Win32::Foundation::{ERROR_IO_PENDING, HANDLE};
 use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile};
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
-/// A source's handle. A socket is shared by its reading source and its
-/// writing one (`registry::socket_writer`), as two descriptors of one socket
-/// on Linux, and closes when the last of them, and any write of theirs still
-/// in flight, is done.
+/// A source's handle. A socket, or a pipe that goes both ways, is shared by
+/// its reading source and its writing one (`registry::socket_writer`), as two
+/// descriptors of one socket on Linux, and closes when the last of them, and
+/// any write of theirs still in flight, is done.
 pub(super) enum Io {
     Pipe(OwnedHandle),
+    Duplex(Arc<OwnedHandle>),
     Socket(Arc<OwnedSocket>),
 }
 
@@ -25,6 +26,7 @@ impl Io {
     pub(super) fn raw(&self) -> HANDLE {
         match self {
             Io::Pipe(handle) => handle.as_raw_handle(),
+            Io::Duplex(handle) => handle.as_raw_handle(),
             Io::Socket(socket) => socket::raw(socket) as HANDLE,
         }
     }
@@ -33,6 +35,15 @@ impl Io {
     pub(super) fn socket(&self) -> Option<&Arc<OwnedSocket>> {
         match self {
             Io::Socket(socket) => Some(socket),
+            Io::Pipe(_) | Io::Duplex(_) => None,
+        }
+    }
+
+    /// The same handle for a connection's writing source, when it is one.
+    pub(super) fn other_way(&self) -> Option<Io> {
+        match self {
+            Io::Socket(socket) => Some(Io::Socket(Arc::clone(socket))),
+            Io::Duplex(handle) => Some(Io::Duplex(Arc::clone(handle))),
             Io::Pipe(_) => None,
         }
     }
@@ -45,10 +56,10 @@ impl Io {
     /// completion is dequeued.
     pub(super) unsafe fn read(&self, overlapped: *mut OVERLAPPED, buf: *mut u8, len: u32) -> Result<(), i32> {
         match self {
-            Io::Pipe(handle) => {
+            Io::Pipe(_) | Io::Duplex(_) => {
                 // UNSAFE(std and the locked crates give no overlapped I/O on pipes: miow's is unsafe too, polling's port is private)
                 // SAFETY: an open overlapped handle; the caller keeps BUF and OVERLAPPED alive until the completion.
-                let ok = unsafe { ReadFile(handle.as_raw_handle(), buf, len, std::ptr::null_mut(), overlapped) };
+                let ok = unsafe { ReadFile(self.raw(), buf, len, std::ptr::null_mut(), overlapped) };
                 started(ok)
             }
             // UNSAFE(std has no AF_UNIX socket at the pinned toolchain; overlapped reads need WSARecv)
@@ -63,10 +74,10 @@ impl Io {
     /// As [`Io::read`]'s.
     pub(super) unsafe fn write(&self, overlapped: *mut OVERLAPPED, buf: *const u8, len: u32) -> Result<(), i32> {
         match self {
-            Io::Pipe(handle) => {
+            Io::Pipe(_) | Io::Duplex(_) => {
                 // UNSAFE(std and the locked crates give no overlapped I/O on pipes: miow's is unsafe too, polling's port is private)
                 // SAFETY: as `read`'s; the call only reads the bytes.
-                let ok = unsafe { WriteFile(handle.as_raw_handle(), buf, len, std::ptr::null_mut(), overlapped) };
+                let ok = unsafe { WriteFile(self.raw(), buf, len, std::ptr::null_mut(), overlapped) };
                 started(ok)
             }
             // UNSAFE(std has no AF_UNIX socket at the pinned toolchain; overlapped writes need WSASend)
@@ -83,11 +94,11 @@ impl Io {
     /// OVERLAPPED was started on this handle and is alive.
     pub(super) unsafe fn outcome(&self, overlapped: *const OVERLAPPED) -> Result<usize, i32> {
         match self {
-            Io::Pipe(handle) => {
+            Io::Pipe(_) | Io::Duplex(_) => {
                 let mut bytes = 0u32;
                 // UNSAFE(std and the locked crates give no overlapped I/O on pipes: miow's is unsafe too, polling's port is private)
                 // SAFETY: the caller's; with bWait FALSE the call only reads its status and count.
-                let ok = unsafe { GetOverlappedResult(handle.as_raw_handle(), overlapped, &raw mut bytes, 0) };
+                let ok = unsafe { GetOverlappedResult(self.raw(), overlapped, &raw mut bytes, 0) };
                 if ok == 0 { Err(std::io::Error::last_os_error().raw_os_error().unwrap_or(0)) } else { Ok(bytes as usize) }
             }
             // UNSAFE(std has no AF_UNIX socket at the pinned toolchain; an overlapped call's outcome is Winsock's)

@@ -99,8 +99,8 @@ impl Leaf<'_> {
         Ok(proc)
     }
     /// The network half of make-network-process, as Unix's (`make_unix.rs`)
-    /// for a local stream socket: listen (SERVER) or connect at its path, the
-    /// socket's sources in the wait registry. Returns (LOCAL REMOTE PORT), or
+    /// for a local stream socket, or a named pipe found through a file: listen
+    /// (SERVER) or connect at its path, its sources in the wait registry. Returns (LOCAL REMOTE PORT), or
     /// (failed . ERROR) for a :nowait connection that failed. A :nowait one
     /// is connected here as well, and the wait sees it done at once. An
     /// Internet socket is refused, a :nowait one too, which a `failed' status
@@ -108,13 +108,22 @@ impl Leaf<'_> {
     pub(crate) fn process_network(&mut self, proc: Value, server: bool, nowait: bool, target: Target, contact: Value) -> Out {
         self.process(proc)?;
         let doing = if server { "make server process failed" } else { "make client process failed" };
-        let Target::Local(name) = target else { return Err(self.refused(doing, "Network connections are", contact)) };
         let max = crate::host::LOCAL_SOCKET_PATH_MAX;
-        if server && name.len() > max {
-            return Err(Fault::Error(format!("Service name too long: {} ({} bytes, maximum {max})", String::from_utf8_lossy(&name), name.len())));
-        }
-        let made = crate::host::file_path(name.clone())
-            .and_then(|path| if server { crate::host::listen_local(&path) } else { crate::host::connect_local(&path) });
+        let (name, made) = match target {
+            Target::Pipe(name) => {
+                let made = crate::host::file_path(name.clone())
+                    .and_then(|file| if server { crate::host::listen_pipe(&file) } else { crate::host::connect_pipe(&file) });
+                (name, made)
+            }
+            Target::Local(name) if server && name.len() > max =>
+                return Err(Fault::Error(format!("Service name too long: {} ({} bytes, maximum {max})", String::from_utf8_lossy(&name), name.len()))),
+            Target::Local(name) => {
+                let made = crate::host::file_path(name.clone())
+                    .and_then(|path| if server { crate::host::listen_local(&path) } else { crate::host::connect_local(&path) });
+                (name, made)
+            }
+            Target::Inet { .. } => return Err(self.refused(doing, "Network connections are", contact)),
+        };
         let key = match made {
             Ok(key) => key,
             Err(error) if server => return Err(self.file_errno("Cannot bind server socket", &error)),

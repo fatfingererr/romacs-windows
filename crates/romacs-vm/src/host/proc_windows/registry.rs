@@ -12,7 +12,7 @@
 //! | a null source: always writable, reads its end | `/dev/null` |
 //! | a wake source: readable once woken, until read | `ProcessWatch`'s private socket pair |
 //! | a socket's reader and its writer, one socket shared (`io::Io`) | a socket's descriptor and its `dup` |
-//! | a listener: readable once a connection is accepted (`registry_listen.rs`) | a listening socket |
+//! | a listener: readable once a connection is accepted (`registry_listen.rs`, a pipe's: `registry_pipe.rs`) | a listening socket |
 //! | [`close`]: a write in flight still finishes | `close(2)`, which keeps bytes written |
 //! | [`abort`]: whatever is in flight is cancelled | the kill paths |
 //!
@@ -96,10 +96,9 @@ enum Source {
     Reader { handle: Io, ahead: Vec<u8>, reading: Reading, pending: Option<Pending> },
     /// SHUT: the peer is to see the end once the write in flight is done.
     Writer { handle: Io, pending: Option<Pending>, broken: Option<i32>, shut: bool },
-    /// A listening socket: one accept in flight (its `Op` holds the socket
-    /// it accepts into), or one connection taken and waiting for `accept`.
-    /// A failure is `told` once, the next one no sooner than `RETRY` after.
-    Listener { socket: OwnedSocket, accept: socket::AcceptFn, pending: Option<Pending>, ready: Option<OwnedSocket>, failed: Option<i32>, told: Option<Instant> },
+    /// A listener, at most one accept in flight; what has come waits in AT for
+    /// `accept`. A failure is `told` once, the next no sooner than `RETRY` after.
+    Listener { at: listen::Listening, pending: Option<Pending>, failed: Option<i32>, told: Option<Instant> },
     Process { process: OwnedHandle, wait: usize, watch: *mut Watch, exited: bool },
     Wake { woken: bool },
     Null,
@@ -221,12 +220,7 @@ impl Registry {
     /// Associate the overlapped HANDLE, a pipe's end or a socket, with the
     /// port: its operations' completions come there.
     fn associate(&self, handle: HANDLE) -> io::Result<()> {
-        // UNSAFE(std and the locked crates share no completion port: polling's is private to it)
-        // SAFETY: an open overlapped handle or socket and the registry's port.
-        if unsafe { CreateIoCompletionPort(handle, self.shared.port as HANDLE, CK_IO, 0) }.is_null() {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
+        associate(self.shared.port, handle)
     }
 
     fn add(&self, source: Source) -> io::Result<SourceKey> {
@@ -365,9 +359,9 @@ impl Registry {
                     cancel(&mut inner, &handle, pending);
                     None
                 }
-                // The accept in flight is cancelled; its socket closes with its `Op`.
-                Some(Source::Listener { socket, pending, .. }) => {
-                    cancel(&mut inner, &Io::Socket(std::sync::Arc::new(socket)), pending);
+                // The accept in flight is cancelled; the socket it accepts into closes with its `Op`.
+                Some(Source::Listener { at, pending, .. }) => {
+                    cancel(&mut inner, &at.ended(), pending);
                     None
                 }
                 Some(Source::Process { process, wait, watch, .. }) => Some((process, wait, watch)),
@@ -381,6 +375,13 @@ impl Registry {
             if !unregister_wait(&self.shared, wait, watch) { std::mem::forget(process); }
         }
     }
+}
+
+/// Associate the overlapped HANDLE with PORT: see [`Registry::associate`].
+fn associate(port: usize, handle: HANDLE) -> io::Result<()> {
+    // UNSAFE(std and the locked crates share no completion port: polling's is private to it)
+    // SAFETY: an open overlapped handle or socket and the registry's port.
+    if unsafe { CreateIoCompletionPort(handle, port as HANDLE, CK_IO, 0) }.is_null() { Err(io::Error::last_os_error()) } else { Ok(()) }
 }
 
 /// Unregister a process wait, outside the lock: its callback takes none.
@@ -439,15 +440,15 @@ fn events(inner: &mut Inner, key: SourceKey, asked: i16) -> i16 {
         Some(Source::Reader { handle, ahead, reading, .. }) => {
             let readable = if ahead.is_empty() { 0 } else { READABLE };
             let broken = if matches!(reading, Reading::Open) { 0 } else { BROKEN };
-            // A socket is connected when it is made: a nonblocking connect's wait sees it done.
-            let connected = if handle.socket().is_some() { WRITABLE } else { 0 };
+            // A connection is there when it is made: a nonblocking connect's wait sees it done.
+            let connected = if matches!(handle, Io::Pipe(_)) { 0 } else { WRITABLE };
             (readable | broken | connected) & (asked | BROKEN)
         }
         Some(Source::Writer { pending, broken, .. }) => {
             if broken.is_some() { BROKEN } else if pending.is_none() { WRITABLE & asked } else { 0 }
         }
-        Some(Source::Listener { ready, failed, told, .. }) => {
-            if failed.is_some() && listen::pause_over(*told) { BROKEN } else if ready.is_some() { READABLE & asked } else { 0 }
+        Some(Source::Listener { at, failed, told, .. }) => {
+            if failed.is_some() && listen::pause_over(*told) { BROKEN } else if at.ready() { READABLE & asked } else { 0 }
         }
         Some(Source::Process { exited, .. }) => if *exited { READABLE & asked } else { 0 },
         Some(Source::Wake { woken }) => if *woken { READABLE & asked } else { 0 },
@@ -759,7 +760,11 @@ impl Drop for Registry {
 
 #[path = "registry_listen.rs"]
 mod listen;
-pub(crate) use listen::{accept, add_listener, add_socket, shut_write, socket_name, socket_writer};
+pub(crate) use listen::{accept, add_listener, add_socket, half_closes, shut_write, socket_name, socket_writer};
+
+#[path = "registry_pipe.rs"]
+mod pipes;
+pub(crate) use pipes::{add_pipe, add_pipe_listener};
 
 #[cfg(test)]
 #[path = "registry_tests.rs"]

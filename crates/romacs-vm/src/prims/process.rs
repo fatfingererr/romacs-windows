@@ -433,10 +433,16 @@ defsubr! { name = "romacs--proc-pipe", gnu = "process.c:2441", effect = Global,
 fn proc_pipe(cx, process: Value) { cx.process_pipe(process) }}
 
 // SERVICE is a port for FAMILY ipv4, ipv6 or nil (either), or the socket
-// path for FAMILY `local'.
+// path for FAMILY `local'; on Windows for FAMILY `pipe' the file a named pipe
+// is found through.
 defsubr! { name = "romacs--proc-network", gnu = "process.c:3827", effect = Global,
 fn proc_network(cx, process: Value, server: Value, nowait: Value, host: Value, service: Value, family: Value, contact: Value) {
     use crate::prim::Target;
+    #[cfg(windows)]
+    if family == cx.intern("pipe") {
+        let target = Target::Pipe(cx.string_view(service)?.bytes().to_vec());
+        return cx.process_network(process, server != Value::NIL, nowait != Value::NIL, target, contact);
+    }
     let target = if family == cx.intern("local") {
         Target::Local(cx.string_view(service)?.bytes().to_vec())
     } else {

@@ -111,7 +111,8 @@ fn agent_owner_lock(cx, root: Value, action: Value) {
 // (romacs--agent-host-gone-p DIR &optional LEFT): whether no supervisor of the
 // session recorded in DIR runs: the lock one holds there for its life is
 // free. Then LEFT, the endpoint an ended one left, is removed if it is a local
-// socket, that lock held meanwhile. An error when it cannot be told.
+// one's (a socket, or the file a pipe is found through), that lock held
+// meanwhile. An error when it cannot be told.
 defsubr! { name = "romacs--agent-host-gone-p", gnu = "romacs:agent-log", effect = Global,
 fn agent_host_gone_p(cx, dir: Value; optional left: Value) {
     cx.agent_host_gone(dir, left)

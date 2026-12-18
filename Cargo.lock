@@ -3742,6 +3742,7 @@ version = "0.1.2"
 dependencies = [
  "memmap2",
  "rustix",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

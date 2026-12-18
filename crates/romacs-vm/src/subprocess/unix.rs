@@ -410,10 +410,12 @@ pub(crate) fn null_end() -> io::Result<OwnedFd> {
     crate::host::open_output("/dev/null", crate::host::OpenOptions::new().write(true)).map(OwnedFd::from)
 }
 
-/// The peer of FD's socket sees the end of input.
-pub(crate) fn end_output(fd: BorrowedFd<'_>) {
+/// The peer of FD's socket sees the end of input. A failure is left unsaid.
+#[expect(clippy::unnecessary_wraps, reason = "Windows's refuses a pipe that has no end of its own")]
+pub(crate) fn end_output(fd: BorrowedFd<'_>) -> io::Result<()> {
     // HOST(escape): the peer sees the end of input (`process-send-eof`)
     let _ = rustix::net::shutdown(fd, rustix::net::Shutdown::Write);
+    Ok(())
 }
 
 /// emacs_read: Ok(0) at end of file.

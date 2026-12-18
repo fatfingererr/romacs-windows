@@ -943,11 +943,8 @@ impl Leaf<'_> {
         // The peer sees the end of input: a shutdown for a network peer,
         // the old output end closed for any other.
         if let Some(channel) = self.channel_mut(proc) {
-            if let Some(fd) = &channel.outfd
-                && network
-            {
-                sp::end_output(fd.lend());
-            }
+            // One that has no end of its own (a pipe both ways) says so, and is left as it was.
+            if let Some(fd) = &channel.outfd && network { sp::end_output(fd.lend()).map_err(|e| Fault::Error(e.to_string()))?; }
             channel.pending.clear();
             channel.outfd = Some(null);
         }
@@ -1138,6 +1135,7 @@ pub(crate) enum Target {
     Inet { host: String, port: u16, family: Option<bool> },
     /// A local (Unix domain) socket's path.
     Local(Vec<u8>),
+    #[cfg(windows)] Pipe(Vec<u8>), // the file a named pipe is found through
 }
 
 /// Why a descriptor is in process_select's poll.

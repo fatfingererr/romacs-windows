@@ -1,0 +1,1 @@
+On Windows make-network-process makes named pipes found through a file, :family pipe, and subprocess.el claims (:family pipe) there; an executable from before has no such family.

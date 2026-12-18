@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 /// A fresh directory for test NAME, and the socket path in it.
-fn place(name: &str) -> PathBuf {
+pub(in super::super) fn place(name: &str) -> PathBuf {
     let base = std::env::var_os("TPROC_WORK").map_or_else(std::env::temp_dir, PathBuf::from);
     let dir = base.join(format!("sock-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -28,7 +28,7 @@ fn connected(registry: &Registry, name: &str) -> (SourceKey, SourceKey, SourceKe
 }
 
 /// What KEY reads, up to WANT bytes or its end, within 10 s.
-fn take(registry: &Registry, key: SourceKey, want: usize) -> Vec<u8> {
+pub(in super::super) fn take(registry: &Registry, key: SourceKey, want: usize) -> Vec<u8> {
     let (mut got, mut buf) = (Vec::new(), [0u8; 8192]);
     let deadline = Instant::now() + Duration::from_secs(10);
     while got.len() < want && Instant::now() < deadline {
@@ -45,7 +45,7 @@ fn take(registry: &Registry, key: SourceKey, want: usize) -> Vec<u8> {
 
 /// Hand all of DATA to writer KEY, as a process's sends do: each write once
 /// the last is done.
-fn put(registry: &Registry, key: SourceKey, mut data: &[u8]) {
+pub(in super::super) fn put(registry: &Registry, key: SourceKey, mut data: &[u8]) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !data.is_empty() {
         assert!(Instant::now() < deadline, "the writer took nothing for 10 s");
@@ -56,7 +56,7 @@ fn put(registry: &Registry, key: SourceKey, mut data: &[u8]) {
 
 /// DATA through WRITER to READER, written and read in turns, as two
 /// processes would: a peer that does not read holds the writer up.
-fn exchange(registry: &Registry, writer: SourceKey, reader: SourceKey, mut data: &[u8]) -> Vec<u8> {
+pub(in super::super) fn exchange(registry: &Registry, writer: SourceKey, reader: SourceKey, mut data: &[u8]) -> Vec<u8> {
     let (want, mut got, mut buf) = (data.len(), Vec::new(), [0u8; 8192]);
     let deadline = Instant::now() + Duration::from_secs(10);
     while got.len() < want && Instant::now() < deadline {
@@ -72,7 +72,7 @@ fn exchange(registry: &Registry, writer: SourceKey, reader: SourceKey, mut data:
 }
 
 /// Wait until every cancelled or taken operation has had its completion.
-fn drained(registry: &Registry) {
+pub(in super::super) fn drained(registry: &Registry) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while !lock(&registry.shared).draining.is_empty() {
         assert!(Instant::now() < deadline, "a cancelled operation's completion never came");

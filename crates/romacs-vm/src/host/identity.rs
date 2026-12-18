@@ -35,11 +35,12 @@ pub(super) use windows::{
     may_clear_read_only, withhold,
 };
 
-/// Whether what is at PATH, not followed, is a local socket's endpoint.
-// HOST(pure): a stat
-pub(crate) fn is_local_socket(path: &std::path::Path) -> bool {
+/// Whether what is at PATH, not followed, is a local endpoint: a local socket,
+/// or on Windows the file a named pipe is found through.
+// HOST(pure): a stat, and on Windows a read of a small file
+pub(crate) fn is_local_endpoint(path: &std::path::Path) -> bool {
     #[cfg(windows)]
-    return is_socket(path);
+    return is_socket(path) || romacs_record::pipe::is_endpoint(path);
     #[cfg(unix)]
     return std::fs::symlink_metadata(path).is_ok_and(|meta| std::os::unix::fs::FileTypeExt::is_socket(&meta.file_type()));
 }

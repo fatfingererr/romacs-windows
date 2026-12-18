@@ -220,7 +220,7 @@ pub(super) fn host_runs_by_lock(root: &Root, id: &str, host: &serde_json::Value)
 
 /// Whether no supervisor runs of the session recorded in `dir`: its lock is
 /// free. Then `left`, the endpoint an ended one left, is taken away when it is
-/// given and is a local socket. That is done holding the lock, which a
+/// given and is a local endpoint's. That is done holding the lock, which a
 /// supervisor starting now waits for before it makes its own endpoint there,
 /// so none but an ended one's is ever removed. A session no supervisor ever
 /// ran has no lock, and nothing of it is removed.
@@ -236,7 +236,7 @@ pub fn no_host_left(dir: &Path, left: Option<&Path>) -> io::Result<bool> {
     // Only looked at, it is shared: two who look at once never take each other for a supervisor. Let go as this returns.
     let how = if left.is_some() { crate::host::Flock::TryExclusive } else { crate::host::Flock::TryShared };
     if !crate::host::lock(&lock, how)? { return Ok(false); }
-    if let Some(left) = left.filter(|left| crate::host::is_local_socket(left)) {
+    if let Some(left) = left.filter(|left| crate::host::is_local_endpoint(left)) {
         // HOST(std::fs, escape): remove an ended supervisor's endpoint, its session's lock held
         std::fs::remove_file(left)?;
     }

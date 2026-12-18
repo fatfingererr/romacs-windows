@@ -341,7 +341,9 @@ GNU process.c Fmake_pipe_process."
 
 (defun make-network-process (&rest args)
   "Create and return a network server or client process.
-GNU process.c Fmake_network_process, for TCP and local stream sockets."
+GNU process.c Fmake_network_process, for TCP and local stream sockets.
+On Windows also `:family pipe': `:service' names the file a named pipe is
+found through, which a server makes and a client reads."
   (if (null args)
       nil
     (romacs--check-keyword-args args)
@@ -373,7 +375,7 @@ GNU process.c Fmake_network_process, for TCP and local stream sockets."
          (t
           (setq family (let ((spec (plist-get contact :family)))
                          (cond ((null spec) nil)
-                               ((eq spec 'local) 'local)
+                               ((or (eq spec 'local) (and (eq spec 'pipe) (eq system-type 'windows-nt))) spec)
                                ((eq spec 'ipv4) 'ipv4)
                                ((eq spec 'ipv6) 'ipv6)
                                ((integerp spec)
@@ -381,16 +383,14 @@ GNU process.c Fmake_network_process, for TCP and local stream sockets."
                                (t (error "Unknown address family")))))
           (setq service (plist-get contact :service)
                 host (plist-get contact :host))
-          (cond ((null host) (if (not (eq family 'local)) (setq host (if (eq family 'ipv6) "::1" "127.0.0.1"))))
+          (cond ((null host) (if (not (memq family '(local pipe))) (setq host (if (eq family 'ipv6) "::1" "127.0.0.1"))))
                 ((eq host 'local) (setq host (if (eq family 'ipv6) "::1" "127.0.0.1")))
                 ((not (stringp host)) (signal 'wrong-type-argument (list 'stringp host))))
-          (if (eq family 'local)
+          (if (memq family '(local pipe))
               (progn
-                (if host
-                    (progn (message ":family local ignores the :host property")
-                           (setq contact (plist-put contact :host nil) host nil)))
+                (if host (progn (message ":family %s ignores the :host property" family) (setq contact (plist-put contact :host nil) host nil)))
                 (or (stringp service) (signal 'wrong-type-argument (list 'stringp service)))
-                (if (and (not server) (<= 108 (string-bytes service))) (error "Service name too long"))
+                (if (and (eq family 'local) (not server) (<= 108 (string-bytes service))) (error "Service name too long"))
                 (setq address service))
             (setq port (romacs--network-service service))
             (if (not (and (<= 0 port) (< port 65536)))
@@ -1285,8 +1285,8 @@ GNU callproc.c Fcall_process_region."
 
 ;; syms_of_process (process.c:9083-9111): `make-network-process' with the subfeatures
 ;; this implementation supports, in GNU's order: TCP servers, `:service t', IPv6, IPv4 and local
-;; sockets, `:nowait' connections; on Windows local stream sockets alone, which refuses Internet ones yet.
-(provide 'make-network-process (if (eq system-type 'windows-nt) '((:server t) (:family local) (:nowait t)) ; Not datagram, seqpacket or options (VM2-PROC1).
+;; sockets, `:nowait' connections; on Windows local stream sockets and named pipes, which refuses Internet ones yet.
+(provide 'make-network-process (if (eq system-type 'windows-nt) '((:server t) (:family local) (:family pipe) (:nowait t)) ; Not datagram, seqpacket or options (VM2-PROC1).
                                  '((:server t) (:service t) (:family ipv6) (:family ipv4) (:family local) (:nowait t))))
 
 ;;; subprocess.el ends here

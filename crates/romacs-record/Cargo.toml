@@ -7,9 +7,15 @@ license.workspace = true
 repository.workspace = true
 description = "Flat, versioned records between Romacs's processes: header, hello, handles, shared regions"
 
-[dependencies]
+# What the Unix channel and the shared regions are made of.
+[target.'cfg(unix)'.dependencies]
 memmap2.workspace = true
 rustix = { workspace = true, features = ["fs", "net"] }
+
+# Windows's own calls for a named pipe, its rules and its owner (pipe.rs),
+# which no crate wraps safely. The version and features romacs-vm builds.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes"] }
 
 [lints]
 workspace = true

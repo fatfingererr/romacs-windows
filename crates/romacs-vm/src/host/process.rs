@@ -739,10 +739,10 @@ pub(crate) fn connect_local(path: &Path) -> io::Result<romacs_core::turn::Source
 }
 
 /// The connection listener LISTENER accepted, as its reading wait source.
-// HOST(acquisition): a socket: a listener or a connection
+// HOST(acquisition): a socket or a pipe: a listener or a connection
 #[cfg(windows)]
 pub(crate) fn accept(listener: romacs_core::turn::SourceKey) -> io::Result<romacs_core::turn::SourceKey> {
-    gate(|| "accept on a local socket".to_owned())?;
+    gate(|| "accept on a local endpoint".to_owned())?;
     super::proc_windows::accept(listener)
 }
 

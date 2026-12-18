@@ -20,8 +20,9 @@
 //! - [`channel`]: records over a unix socket, with descriptors beside them.
 //!
 //! The last two need descriptors and sealed memory, and are there on Unix
-//! alone until Windows has a transport of its own. [`span`], what a record
-//! says of a region, is there everywhere.
+//! alone. [`span`], what a record says of a region, is there everywhere. On
+//! Windows `pipe` is where two processes meet: a named pipe found through a
+//! file, which carries the agents' lines; no records go over it yet.
 //!
 //! # Adding to the protocol
 //!
@@ -37,6 +38,8 @@ pub mod channel;
 pub mod flat;
 pub mod handle;
 pub mod hello;
+#[cfg(windows)]
+pub mod pipe;
 pub mod record;
 #[cfg(unix)]
 pub mod region;

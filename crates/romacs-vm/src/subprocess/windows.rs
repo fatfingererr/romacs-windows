@@ -1,7 +1,8 @@
 //! What processes are on Windows: children Romacs starts with
 //! `CreateProcessW`, read, written and waited on through the host's wait
 //! registry, and signalled through their jobs (`host::proc_windows`).
-//! Local stream sockets are the registry's too (`host::listen_local`): a
+//! Local stream sockets are the registry's too (`host::listen_local`), and
+//! named pipes that go both ways (`host::listen_pipe`): a
 //! connection's reading source, and its writing one as its `dup`. Terminals
 //! are none yet: what takes one refuses.
 //!
@@ -232,9 +233,16 @@ pub(crate) fn write(fd: EndpointRef<'_>, buf: &[u8]) -> io::Result<usize> {
 }
 
 /// A socket's end of output, once its write in flight is done; a pipe's end
-/// is its closing (`process_send_eof` drops it).
-pub(crate) fn end_output(fd: EndpointRef<'_>) {
-    if let Endpoint::Source(source) = fd { proc_windows::shut_write(source.0); }
+/// is its closing (`process_send_eof` drops it). A pipe that goes both ways
+/// has no end apart from its closing, and that is refused in words.
+pub(crate) fn end_output(fd: EndpointRef<'_>) -> io::Result<()> {
+    if let Endpoint::Source(source) = fd {
+        if !proc_windows::half_closes(source.0) {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "A connection over a pipe ends both ways at once: delete it"));
+        }
+        proc_windows::shut_write(source.0);
+    }
+    Ok(())
 }
 
 /// Sources never block, and a plain handle is never read here.

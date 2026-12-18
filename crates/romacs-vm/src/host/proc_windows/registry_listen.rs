@@ -9,6 +9,33 @@ use std::sync::Arc;
 use windows_sys::Win32::Foundation::ERROR_NETNAME_DELETED;
 use windows_sys::Win32::Networking::WinSock::{WSAECONNRESET, WSAENOBUFS};
 
+/// Where a listener's connections come from, and those taken and waiting for
+/// `accept`: a socket, one connection at most, the others in the system's
+/// queue; or a pipe (`registry_pipe.rs`).
+pub(super) enum Listening {
+    Socket { socket: OwnedSocket, accept: socket::AcceptFn, ready: Option<OwnedSocket> },
+    Pipe(pipes::Instances),
+}
+
+impl Listening {
+    /// Whether a connection waits for `accept`.
+    pub(super) fn ready(&self) -> bool {
+        match self {
+            Self::Socket { ready, .. } => ready.is_some(),
+            Self::Pipe(instances) => instances.ready(),
+        }
+    }
+
+    /// The listener has ended: what its accept runs on, to cancel it. The
+    /// connections nobody took close now.
+    pub(super) fn ended(self) -> Io {
+        match self {
+            Self::Socket { socket, .. } => Io::Socket(Arc::new(socket)),
+            Self::Pipe(instances) => instances.ended(),
+        }
+    }
+}
+
 /// How many accepts in a row may meet a connection its client already
 /// reset: past them the listener reports a failure once (`accept`) and
 /// starts anew, never left with no accept in flight unseen.
@@ -39,12 +66,17 @@ impl Registry {
 
     pub(super) fn socket_writer(&self, key: SourceKey) -> io::Result<SourceKey> {
         let mut inner = lock(&self.shared);
-        let socket = match source(&mut inner, key) {
-            Some(Source::Reader { handle: Io::Socket(socket), .. }) => Arc::clone(socket),
+        let handle = match source(&mut inner, key) {
             None => return Err(gone()),
-            Some(_) => return Err(crate::host::unavailable("Duplicating a wait source is")),
+            Some(Source::Reader { handle, .. }) => handle.other_way(),
+            Some(_) => None,
         };
-        Self::insert(&mut inner, Source::Writer { handle: Io::Socket(socket), pending: None, broken: None, shut: false })
+        let handle = handle.ok_or_else(|| crate::host::unavailable("Duplicating a wait source is"))?;
+        Self::insert(&mut inner, Source::Writer { handle, pending: None, broken: None, shut: false })
+    }
+
+    pub(super) fn half_closes(&self, key: SourceKey) -> bool {
+        !matches!(source(&mut lock(&self.shared), key), Some(Source::Writer { handle: Io::Duplex(_), .. }))
     }
 
     pub(super) fn shut_write(&self, key: SourceKey) {
@@ -57,7 +89,7 @@ impl Registry {
         let accept = socket::accept_fn(&socket)?;
         self.associate(socket::raw(&socket) as HANDLE)?;
         let mut inner = lock(&self.shared);
-        let key = Self::insert(&mut inner, Source::Listener { socket, accept, pending: None, ready: None, failed: None, told: None })?;
+        let key = Self::insert(&mut inner, Source::Listener { at: Listening::Socket { socket, accept, ready: None }, pending: None, failed: None, told: None })?;
         start_accept(&mut inner, key);
         Ok(key)
     }
@@ -73,7 +105,13 @@ impl Registry {
                     start_accept(&mut inner, key);
                     return Err(io::Error::from_raw_os_error(code));
                 }
-                Some(Source::Listener { socket, ready, .. }) => ready.take().map(|connection| (socket::accepted(&connection, socket), connection)),
+                Some(Source::Listener { at: Listening::Socket { socket, ready, .. }, .. }) => ready.take().map(|connection| (socket::accepted(&connection, socket), connection)),
+                Some(Source::Listener { at: Listening::Pipe(instances), .. }) => {
+                    let Some(connection) = instances.take() else { return Err(would_block()) };
+                    start_accept(&mut inner, key);
+                    drop(inner);
+                    return self.add_came(connection);
+                }
                 None => return Err(gone()),
                 Some(_) => return Err(io::Error::from(io::ErrorKind::InvalidInput)),
             };
@@ -90,7 +128,9 @@ impl Registry {
     pub(super) fn socket_name(&self, key: SourceKey, local: bool) -> io::Result<String> {
         match source(&mut lock(&self.shared), key) {
             Some(Source::Reader { handle: Io::Socket(socket), .. } | Source::Writer { handle: Io::Socket(socket), .. }) => socket::name(socket, local),
-            Some(Source::Listener { socket, .. }) => socket::name(socket, local),
+            Some(Source::Listener { at: Listening::Socket { socket, .. }, .. }) => socket::name(socket, local),
+            // A pipe's ends have no names of their own, as an unnamed socket's.
+            Some(Source::Reader { handle: Io::Duplex(_), .. } | Source::Writer { handle: Io::Duplex(_), .. }) => Ok(String::new()),
             None => Err(gone()),
             Some(_) => Err(io::Error::from(io::ErrorKind::InvalidInput)),
         }
@@ -109,8 +149,8 @@ pub(crate) fn add_socket(socket: OwnedSocket) -> io::Result<SourceKey> {
     registry()?.add_socket(socket)
 }
 
-/// A writing source of the socket reading source KEY reads, as `dup(2)`
-/// gives Linux a socket's second descriptor: the socket closes once both
+/// A writing source of the socket, or the pipe both ways, reading source KEY
+/// reads, as `dup(2)` gives Linux a socket's second descriptor: it closes once both
 /// sources are closed and their writes done.
 // HOST(acquisition): makes a wait source of a socket
 pub(crate) fn socket_writer(key: SourceKey) -> io::Result<SourceKey> {
@@ -123,6 +163,13 @@ pub(crate) fn socket_writer(key: SourceKey) -> io::Result<SourceKey> {
 // HOST(escape): the peer sees the end of the data
 pub(crate) fn shut_write(key: SourceKey) {
     if let Ok(registry) = made() { registry.shut_write(key); }
+}
+
+/// Whether writing source KEY can end its data and go on reading, as a socket
+/// can ([`shut_write`]): a pipe that goes both ways ends both at once.
+// HOST(pure): reads a kind in memory
+pub(crate) fn half_closes(key: SourceKey) -> bool {
+    made().map_or(true, |registry| registry.half_closes(key))
 }
 
 /// The name KEY's socket is bound to (LOCAL), or its peer's: empty when it
@@ -155,9 +202,10 @@ pub(crate) fn accept(key: SourceKey) -> io::Result<SourceKey> {
 /// and the listener has not failed. One its client reset before it came is
 /// passed over for the next, `RESETS` in a row at most; any other failure,
 /// or one reset more, is the listener's, told once by `accept`.
-fn start_accept(inner: &mut Inner, key: SourceKey) {
+pub(super) fn start_accept(inner: &mut Inner, key: SourceKey) {
+    if let Some(Source::Listener { at: Listening::Pipe(_), .. }) = source(inner, key) { return pipes::start(inner, key); }
     for attempt in 0..=RESETS {
-        let Some(Source::Listener { socket, accept, pending, ready, failed, .. }) = source(inner, key) else { return };
+        let Some(Source::Listener { at: Listening::Socket { socket, accept, ready }, pending, failed, .. }) = source(inner, key) else { return };
         if pending.is_some() || ready.is_some() || failed.is_some() { return; }
         let into = match socket::accepting() {
             Ok(into) => into,
@@ -199,7 +247,8 @@ fn start_accept(inner: &mut Inner, key: SourceKey) {
 /// client reset is passed over; any other failure is the listener's. The
 /// next accept starts once this one is taken.
 pub(super) fn accepted(inner: &mut Inner, key: SourceKey, op: *mut Op) {
-    let Some(Source::Listener { socket, pending, ready, failed, .. }) = source(inner, key) else { return };
+    if let Some(Source::Listener { at: Listening::Pipe(_), .. }) = source(inner, key) { return pipes::came(inner, key, op); }
+    let Some(Source::Listener { at: Listening::Socket { socket, ready, .. }, pending, failed, .. }) = source(inner, key) else { return };
     *pending = None;
     // UNSAFE(std has no AF_UNIX socket at the pinned toolchain; an overlapped call's outcome is Winsock's)
     // SAFETY: the kernel is done with OP, which was started on SOCKET.
@@ -218,4 +267,4 @@ pub(super) fn accepted(inner: &mut Inner, key: SourceKey, op: *mut Op) {
 
 #[cfg(test)]
 #[path = "registry_listen_tests.rs"]
-mod tests;
+pub(super) mod tests;
