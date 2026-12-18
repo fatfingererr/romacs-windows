@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
 """package-release-windows -- assemble and archive a relocatable Windows release.
 
-  python3 tools/package-release-windows NAME BIN_DIR OUT_DIR
+  python3 tools/package-release-windows NAME BIN_DIR OUT_DIR [--source FILE]
 
-tools/package-release's counterpart.  BIN_DIR holds builds of romacs-vm-gui,
-romacs-agent-host and romacs-mcp with Microsoft's C runtime linked in (rustc's
--C target-feature=+crt-static): one that needs vcruntime140.dll is refused, as
-Windows does not bring that file and the GPL's publishers say it may not go
-out with a GPL program.  A checkout with changes makes only a NAME that says
-it is a preview.  Writes OUT_DIR/NAME/, OUT_DIR/NAME.zip and
+tools/package-release's counterpart.  BIN_DIR holds release builds of
+romacs-vm-gui, romacs-agent-host and romacs-mcp, all with Microsoft's C
+runtime linked in (rustc's -C target-feature=+crt-static), or all using the
+files of Microsoft's Visual C++ Redistributable (tools/build-release-windows.ps1
+-Crt dynamic).  Those files never go in: the GPL's publishers say they may not
+go out with a GPL program, so README.txt and romacs.cmd send the user to
+Microsoft for them.  Programs that differ in it, or a debug runtime, are
+refused.  A checkout with changes makes only a NAME that says it is a
+preview.  FILE is the archive of the release's corresponding source, named in
+BUILD-INFO.txt.  Writes OUT_DIR/NAME/, OUT_DIR/NAME.zip and
 OUT_DIR/NAME.SHA256SUMS:
 
   romacs.cmd, which runs romacs-vm-gui with GNU's Lisp unless told otherwise
@@ -47,6 +51,12 @@ LAUNCHER = ('@setlocal\r\n'
             '@"%~dp0bin\\romacs-vm-gui.exe" --loadup %*\r\n'
             '@if not "%errorlevel%"=="0" if "%~1"=="" pause\r\n'
             '@exit /b %errorlevel%\r\n')
+# What programs that do not link Microsoft's runtime in import of its files:
+# the Redistributable's (the UCRT's api-ms-win-crt-* ones come with Windows),
+# and a debug runtime's, which never go out.
+REDIST = re.compile(rb'(?:vcruntime|msvcp|concrt)\d+(?:_\d)?\.dll', re.I)
+DEBUG = re.compile(rb'(?:(?:vcruntime|msvcp|concrt)\d+d(?:_\d)?|ucrtbased)\.dll', re.I)
+REDIST_PAGE = 'https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist'
 # The own licence texts of packages in the programs that ship none, each fetched
 # from the package's repository at the commit its release was made from, as
 # NAME-VERSION.FILE (SOURCES.tsv there says where); the tree-sitter grammars'
@@ -74,8 +84,9 @@ def tracked(directory):
     return [name for name in run('git', 'ls-files', '-z', '--', directory).split('\0') if name]
 
 
-def copy_tree(stage):
-    """The runtime tree, the launcher and the checkout's own notices."""
+def copy_tree(stage, crt):
+    """The runtime tree, the launcher and the README for programs that have
+    Microsoft's runtime as CRT says (`runtime'), the checkout's own notices."""
     for directory in SHARED:
         names = tracked(directory)
         if not names:
@@ -86,17 +97,62 @@ def copy_tree(stage):
             shutil.copyfile(REPO / name, target)
     for name in ('COPYING', 'NOTICE'):
         shutil.copyfile(REPO / name, stage / name)
-    (stage / 'romacs.cmd').write_bytes(LAUNCHER.encode())
+    (stage / 'romacs.cmd').write_bytes(launcher(crt).encode())
     readme = (REPO / 'doc/windows-portable.txt').read_text(encoding='utf-8')
-    (stage / 'README.txt').write_text(readme, encoding='utf-8-sig', newline='\r\n')
+    (stage / 'README.txt').write_text(readme if crt == 'static' else readme_needing(readme, crt), encoding='utf-8-sig', newline='\r\n')
+
+
+def runtime(programs):
+    """How PROGRAMS, paths, have Microsoft's C runtime, all alike: 'static',
+    linked in, else the names of the Redistributable's files they import,
+    which the user installs.  Programs that differ, or a debug runtime, are
+    refused."""
+    imports = {}
+    for path in programs:
+        data = path.read_bytes()
+        if DEBUG.search(data):
+            raise SystemExit(f"package-release-windows: {path.name} has Microsoft's debug C runtime: build a release")
+        imports[path.name] = sorted({name.decode().lower() for name in REDIST.findall(data)})
+    if len({bool(names) for names in imports.values()}) > 1:
+        raise SystemExit("package-release-windows: the programs differ in Microsoft's C runtime: "
+                         + ', '.join(f"{name} {' '.join(names) or 'linked in'}" for name, names in imports.items()))
+    return sorted({name for names in imports.values() for name in names}) or 'static'
+
+
+def launcher(crt):
+    """romacs.cmd: LAUNCHER, which, when the programs use the Redistributable's
+    files CRT (`runtime'), first looks for each and sends the user to
+    Microsoft's page for them when one is missing."""
+    if crt == 'static':
+        return LAUNCHER
+    looks = ''.join(f'@if not exist "%SystemRoot%\\System32\\{name}" goto runtime\r\n' for name in crt)
+    return (LAUNCHER.replace('@setlocal\r\n', '@setlocal\r\n' + looks, 1)
+            + ':runtime\r\n'
+            f"@echo Romacs needs Microsoft's Visual C++ Redistributable for x64 ({', '.join(crt)}), which is not installed.\r\n"
+            f"@echo Microsoft's page for it: {REDIST_PAGE}\r\n"
+            '@pause\r\n@exit /b 1\r\n')
+
+
+def readme_needing(readme, crt):
+    """README, for programs that use the Redistributable's files CRT: that it
+    has to be installed, and from where."""
+    said = 'Nothing has to be installed.'
+    if said not in readme:
+        raise SystemExit(f'package-release-windows: doc/windows-portable.txt no longer says "{said}": say there what this build needs')
+    return (readme.replace(said, "Microsoft's Visual C++\nRedistributable for x64 has to be installed: see Microsoft's runtime, below.")
+            + "\nMicrosoft's runtime\n-------------------\n"
+            f"These programs use Microsoft's Visual C++ Redistributable for x64\n({', '.join(crt)}), which is not in this folder: "
+            f"install it from Microsoft,\n{REDIST_PAGE}\nromacs.cmd says so when it is missing.\n")
 
 
 def copy_programs(stage, bin_dir):
+    """The programs into STAGE's bin/; how they have Microsoft's runtime
+    (`runtime'), asked first: nothing is made of a refused release."""
+    crt = runtime([bin_dir / name for name in PROGRAMS])
     (stage / 'bin').mkdir(parents=True)
     for name in PROGRAMS:
-        if re.search(rb'(vcruntime|msvcp|concrt)\d+d?(_\d)?\.dll', (bin_dir / name).read_bytes(), re.I):
-            raise SystemExit(f"package-release-windows: {name} needs Microsoft's C runtime as a file: build it with +crt-static")
         shutil.copyfile(bin_dir / name, stage / 'bin' / name)
+    return crt
 
 
 def named(tree):
@@ -189,11 +245,13 @@ def changed():
     return bool(run('git', 'status', '--porcelain').strip())
 
 
-def build_info(stage, name):
+def build_info(stage, name, crt, source=None):
     version = re.search(r'^version = "([^"]+)"', (REPO / 'Cargo.toml').read_text(encoding='utf-8'), re.M)[1]
     lines = [f'Name: {name}', f'Romacs: {version}', f'Source revision: {run("git", "rev-parse", "HEAD").strip()}' + (' with changes: not to be given to others' if changed() else ''),
              f'Source tree: {"none: the changes are in no commit" if changed() else run("git", "rev-parse", "HEAD^{tree}").strip()}', f'Target: {TARGET}', 'Profile: release', f'Compiler: {run("rustc", "--version").strip()}',
-             'C runtime: Microsoft\'s, linked in', 'Windows signature (Authenticode): none']
+             'C runtime: Microsoft\'s, linked in' if crt == 'static' else f"C runtime: Microsoft's Visual C++ Redistributable for x64, installed by the user ({', '.join(crt)})",
+             f'Corresponding source: {source.name}, {source.stat().st_size} bytes, SHA-256 {digest(source)}' if source else 'Corresponding source: none named',
+             'Windows signature (Authenticode): none']
     lines += [f'bin/{path.name}: {path.stat().st_size} bytes, SHA-256 {digest(path)}' for path in sorted((stage / 'bin').iterdir())]
     (stage / 'BUILD-INFO.txt').write_text('\n'.join(lines) + '\n', encoding='utf-8', newline='\r\n')
 
@@ -217,6 +275,11 @@ def archive(stage, out):
 
 
 def main(arguments):
+    source = None
+    if len(arguments) == 5 and arguments[3] == '--source':
+        source, arguments = Path(arguments[4]), arguments[:3]
+        if not source.is_file():
+            raise SystemExit(f'package-release-windows: no source archive {source}')
     if len(arguments) != 3:
         raise SystemExit(__doc__)
     name, bin_dir, out = arguments[0], Path(arguments[1]), Path(arguments[2])
@@ -225,10 +288,10 @@ def main(arguments):
         raise SystemExit(f'package-release-windows: {stage} or its archive already exists')
     if changed() and 'preview' not in name:
         raise SystemExit('package-release-windows: the checkout has changes, so its source is no commit: name it a preview')
-    copy_programs(stage, bin_dir)
-    copy_tree(stage)
+    crt = copy_programs(stage, bin_dir)
+    copy_tree(stage, crt)
     count, grammars = write_licences(stage)
-    build_info(stage, name)
+    build_info(stage, name, crt, source)
     named = named_home(stage, Path.home())
     if named:
         raise SystemExit('package-release-windows: these name the home directory of who built them:\n  ' + '\n  '.join(map(str, named)))

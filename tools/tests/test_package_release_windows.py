@@ -80,15 +80,45 @@ class Package(unittest.TestCase):
             self.assertEqual(opened(3, REPO, 'x.txt'), (REPO, False, 3))
             self.assertEqual(opened(0, folder, 'x.txt'), (Path(folder), False, 0))
 
-    def test_a_program_that_needs_the_c_runtime_s_file_is_refused(self):
+    def test_the_programs_have_the_c_runtime_all_alike(self):
+        # Linked in, or all the Redistributable's files, which never go in;
+        # programs that differ, or a debug runtime, are refused.
         with tempfile.TemporaryDirectory() as folder:
-            for name in tool.PROGRAMS:
-                (Path(folder) / name).write_bytes(b'MZ kernel32.dll')
-            tool.copy_programs(Path(folder) / 'good', Path(folder))
-            self.assertEqual(sorted(path.name for path in (Path(folder) / 'good/bin').iterdir()), sorted(tool.PROGRAMS))
-            (Path(folder) / tool.PROGRAMS[1]).write_bytes(b'MZ kernel32.dll\0VCRUNTIME140.dll')
-            with self.assertRaises(SystemExit):
-                tool.copy_programs(Path(folder) / 'bad', Path(folder))
+            root = Path(folder)
+            def made(*imports):
+                for name, more in zip(tool.PROGRAMS, imports):
+                    (root / name).write_bytes(b'MZ kernel32.dll\0' + more)
+            made(b'', b'', b'')
+            self.assertEqual(tool.copy_programs(root / 'static', root), 'static')
+            self.assertEqual(sorted(path.name for path in (root / 'static/bin').iterdir()), sorted(tool.PROGRAMS))
+            made(b'VCRUNTIME140.dll\0api-ms-win-crt-heap-l1-1-0.dll', b'vcruntime140.dll\0VCRUNTIME140_1.dll', b'VCRUNTIME140.dll')
+            self.assertEqual(tool.copy_programs(root / 'dynamic', root), ['vcruntime140.dll', 'vcruntime140_1.dll'])
+            self.assertEqual(sorted(path.name for path in (root / 'dynamic/bin').iterdir()), sorted(tool.PROGRAMS))
+            for imports in ((b'', b'VCRUNTIME140.dll', b''), (b'VCRUNTIME140D.dll', b'VCRUNTIME140D.dll', b'VCRUNTIME140D.dll'),
+                            (b'ucrtbased.dll', b'', b'')):
+                made(*imports)
+                with self.assertRaises(SystemExit):
+                    tool.copy_programs(root / 'refused', root)
+                self.assertFalse((root / 'refused').exists())
+
+    def test_one_that_needs_the_redistributable_says_so_and_where_it_is(self):
+        crt = ['vcruntime140.dll', 'vcruntime140_1.dll']
+        self.assertEqual(tool.launcher('static'), tool.LAUNCHER)
+        script = tool.launcher(crt)
+        self.assertIn('@if not exist "%SystemRoot%\\System32\\vcruntime140_1.dll" goto runtime\r\n', script)
+        self.assertIn(tool.REDIST_PAGE, script)
+        self.assertTrue(script.startswith('@setlocal\r\n@if not exist'))
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / 'romacs.cmd').write_text(tool.launcher(['no-such-runtime-file.dll']).replace('@pause', '@rem'), newline='')
+            ran = subprocess.run(['cmd', '/c', str(Path(folder) / 'romacs.cmd')], capture_output=True, text=True, check=False)
+        self.assertEqual(ran.returncode, 1)
+        self.assertIn('no-such-runtime-file.dll', ran.stdout)
+        self.assertIn(tool.REDIST_PAGE, ran.stdout)
+        readme = tool.readme_needing((REPO / 'doc/windows-portable.txt').read_text(encoding='utf-8'), crt)
+        self.assertNotIn('Nothing has to be installed.', readme)
+        self.assertIn(tool.REDIST_PAGE, readme)
+        with self.assertRaises(SystemExit):
+            tool.readme_needing('A README that says nothing of it.', crt)
 
     def test_the_archive_holds_the_folder_and_is_the_same_twice(self):
         with tempfile.TemporaryDirectory() as folder:

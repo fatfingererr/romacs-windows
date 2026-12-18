@@ -7,7 +7,8 @@ Cargo's; two tools stand round it:
 | =tools/package-release-windows=   | the folder and the zip, as =tools/package-release= makes Linux's |
 
 Nothing here is needed to run Romacs: the folder has no installer, and asks
-for no Rust, Python, MSYS2 or runtime.
+for no Rust, Python or MSYS2, and for Microsoft's C runtime only when it was
+built to (=-Crt dynamic=, below).
 
 * What it runs on
 
@@ -34,7 +35,9 @@ which older ones do not give. Tried on Windows 11, build 26300, alone.
   job at a time (the default here) and little else open.
 - Disk: about 2 GB for the release build.
 - The checkout's path may have spaces or other letters: the build sees it as a
-  drive of its own.
+  drive of its own. Cargo's folder (=CARGO_HOME=, in your user folder) may have
+  spaces, which were tried; letters outside the system's code page there were
+  not.
 
 Clone without changing line ends, or the checks of some sources fail:
 
@@ -60,13 +63,21 @@ a release.
 What the script sets, and why:
 
 - *The profile* is the repository's own =release=. Nothing of it is changed.
-- *The C runtime* is linked in: =+crt-static= in =RUSTFLAGS=. Without it the
-  programs ask for =vcruntime140.dll=, which Windows does not bring.
+- *The C runtime*: =-Crt static=, the default, links Microsoft's in
+  (=+crt-static=), so the folder needs nothing installed. =-Crt dynamic= leaves
+  it to the files of Microsoft's Visual C++ Redistributable (=vcruntime140.dll=
+  and its kin), which Windows does not bring and the user installs from
+  Microsoft: the GPL's publishers say they may not go out with a GPL program,
+  so the folder never carries them. Cargo's own C parts follow =+crt-static=
+  by themselves. Whether the static one may be given out is not settled;
+  until it is, a release given to others is built =-Crt dynamic=.
 - *FreeType* is made once, in the C++ tools' environment, which Cargo itself
   does not get, from the sources in the =freetype-sys= package that
-  =Cargo.lock= names, with =/MT= as =+crt-static= wants it, into
-  =target\windows-freetype=. It has no PNG, so colour bitmap glyphs are not
-  drawn. Remove the folder to make it again.
+  =Cargo.lock= names, with =/MT= into =target\windows-freetype=, or with =/MD=
+  into =target\windows-freetype-md= for =-Crt dynamic=. It has no PNG, so
+  colour bitmap glyphs are not drawn. Remove the folder to make it again.
+  A =-Crt dynamic= build goes to =target\crt-dynamic=, so that no C object
+  made for one runtime is taken for the other.
 - *jemalloc* is built by its package from =crates/vendor/tikv-jemalloc-sys=. It
   needs =sh= and =mingw32-make=. MSYS2 stands last on =PATH=.
 - *Paths*: the checkout is drive =R:= while it builds (=-Drive= names another),
@@ -89,7 +100,7 @@ target\x86_64-pc-windows-msvc\release\romacs-vm-gui.exe --batch -L test/romacs/l
 * Package
 
 #+begin_src powershell
-python tools/package-release-windows NAME target/x86_64-pc-windows-msvc/release OUT
+python tools/package-release-windows NAME target/x86_64-pc-windows-msvc/release OUT [--source FILE]
 #+end_src
 
 =OUT= gets the folder =NAME=, =NAME.zip= and =NAME.SHA256SUMS=. In the folder:
@@ -98,7 +109,7 @@ python tools/package-release-windows NAME target/x86_64-pc-windows-msvc/release 
 | =share/romacs/=                       | =lisp/=, =etc/= and =assets/fonts/=, the files Git tracks, no others |
 | =romacs.cmd=                          | opens the editor with GNU's Lisp                                    |
 | =licenses/=, =COPYING=, =NOTICE=      | the notices                                                         |
-| =BUILD-INFO.txt=                      | revision, tree, compiler, each program's size and sum               |
+| =BUILD-INFO.txt=                      | revision, tree, compiler, C runtime, source archive, programs' sums |
 | =MANIFEST.txt=                        | every other file's sum                                              |
 
 The programs find =share/romacs= beside their =bin/=, wherever the folder is, and
@@ -107,11 +118,40 @@ programs and the Lisp must come from one tree.
 
 The tool stops, and says why, when
 
-- a program asks for Microsoft's runtime as a file;
+- the programs differ in Microsoft's runtime, linked in or not, or one has its
+  debug runtime;
 - any file names the home directory of who built it;
 - the checkout has changes and =NAME= does not say =preview=;
-- a package in the programs brings no licence text and nobody has looked at it
-  (=WITHOUT_TEXT= in the tool).
+- a package in the programs has no licence text of its own, in it or in
+  =etc/third-party/LICENSES= (each fetched from the package's repository at the
+  commit of its release, as =SOURCES.tsv= there says).
+
+Built =-Crt dynamic=, its =romacs.cmd= first looks for the Redistributable's
+files, and says where Microsoft gives them when one is missing; its README says
+so too.
+
+* The source to give with it
+
+A folder given to others goes with the source it was made from: the commit,
+and every package Cargo links into the programs, at the version =Cargo.lock=
+names (the GPL's corresponding source). Made from the release's commit, beside
+the zip, then named to the tool (=--source=), which gives its sum in
+BUILD-INFO.txt:
+
+#+begin_src sh
+git archive --prefix=romacs-COMMIT/ COMMIT | tar -x -C OUT
+cd OUT/romacs-COMMIT && cargo vendor --locked --versioned-dirs vendor >> .cargo/config.toml
+cd .. && tar -czf romacs-COMMIT-source.tar.gz romacs-COMMIT
+#+end_src
+
+=cargo vendor= copies every package of =Cargo.lock=, for every system, and the
+git ones at their commits: some 700 MB unpacked and 110 MB packed, as
+measured on 17 December 2026. FreeType's, jemalloc's, SQLite's and the other C
+sources are in their packages. The configuration =cargo vendor= prints goes
+into the archive's own =.cargo/config.toml=, where Cargo finds =vendor= beside
+it; so the script builds from it with no network, =--offline= added to its
+words. These steps have not been run yet: the first release runs them, and
+this section is corrected then.
 
 * Check what was made
 
@@ -121,6 +161,8 @@ The tool stops, and says why, when
 3. =bin\romacs-vm-gui.exe --batch --eval "(princ data-directory)"= names the
    unpacked folder.
 4. Best on a computer that never had a compiler.
+5. Built =-Crt dynamic=: on a computer without the Redistributable,
+   =romacs.cmd= says what to install and where; =BUILD-INFO.txt= names it.
 
 * Repeatable, not bit for bit the same
 
@@ -140,3 +182,4 @@ made from the same files.
 | =romacs-icon-font= stops on =glyphnames.json=       | Git changed the line ends: clone again, as above               |
 | =pkg-config does not find the FreeType just made=   | another =pkg-config= is first; =-Msys= names MSYS2's folder    |
 | =R: is taken=                                       | =-Drive S:=; or, if a stopped run left it, =subst R: /d=        |
+| =the programs differ in Microsoft's C runtime=      | build all three in one run, with one =-Crt=                     |
