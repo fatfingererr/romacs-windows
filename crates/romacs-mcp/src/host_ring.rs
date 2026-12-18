@@ -427,6 +427,9 @@ pub struct RingStore {
     pending_tasks: VecDeque<RingEntry>,
     asks: Vec<(String, RingEntry)>,
     settings: [Option<RingEntry>; 2],
+    /// The run's `policy` note, its editor's hold: every replay folds it, as
+    /// it does the run note, so no turn pruned takes it away.
+    policy: Option<RingEntry>,
 }
 
 /// Pure view of a record passed into `RingStore::keep` or `StatusTracker::keep`.
@@ -454,6 +457,7 @@ impl RingStore {
             pending_tasks: VecDeque::new(),
             asks: Vec::new(),
             settings: [None, None],
+            policy: None,
         }
     }
 
@@ -610,6 +614,7 @@ impl RingStore {
             .iter()
             .map(|(_, entry)| entry)
             .chain(self.settings.iter().flatten())
+            .chain(self.policy.iter())
             .chain(self.pending_tasks.iter())
         {
             if from == 0 || entry.seq >= from {
@@ -664,6 +669,9 @@ impl RingStore {
             {
                 self.set_log_path(PathBuf::from(path));
                 return dirty;
+            }
+            if kind == Some("policy") {
+                self.policy = Some(RingEntry { seq: rec.seq, text: rec.text.to_owned() });
             }
         }
         self.push_turn(rec);
@@ -1509,6 +1517,33 @@ mod tests {
         assert_eq!(store.status.turns, 3);
         let after_seqs: Vec<u64> = replay_vec(&mut store, 0).iter().filter_map(|v| v["seq"].as_u64()).collect();
         assert_eq!(after_seqs, vec![4097, 4098, 4099]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_run_s_policy_note_outlives_the_turn_it_was_held_in() {
+        // A run launched under `allow`; an editor that asks holds it in
+        // turn 1, once.  Turns 1 and 2 are pruned; a cold attach in turn 3
+        // still folds the hold before turn 3's request, and a warm one past
+        // it does not fold it again.
+        let dir = temp_dir("ring-policy");
+        let mut ring = RingStore::open(&dir, None, 0, "agy".into(), "run-p".into()).unwrap();
+        let prompt = |n: u64| json!({"id": format!("session/prompt:{n}"), "method": "session/prompt"});
+        let ended = |n: u64| json!({"id": format!("session/prompt:{n}"), "result": {"stopReason": "end_turn"}});
+        keep_one(&mut ring, 1, "note", &json!({"type": "run", "approval": "allow"}));
+        keep_one(&mut ring, 2, "in", &prompt(1));
+        keep_one(&mut ring, 3, "note", &json!({"type": "policy", "approval": "ask"}));
+        keep_one(&mut ring, 4, "out", &ended(1));
+        keep_one(&mut ring, 5, "in", &prompt(2));
+        keep_one(&mut ring, 6, "out", &ended(2));
+        keep_one(&mut ring, 7, "in", &prompt(3));
+        let cold: Vec<u64> = replay_vec(&mut ring, 0).iter().filter_map(|v| v["seq"].as_u64()).collect();
+        assert!(!cold.contains(&2), "turn 1 is pruned: {cold:?}");
+        assert_eq!(cold.first(), Some(&1));
+        assert!(cold.contains(&3), "the hold is folded: {cold:?}");
+        assert!(cold.iter().position(|s| *s == 3) < cold.iter().position(|s| *s == 7));
+        let warm: Vec<u64> = replay_vec(&mut ring, 5).iter().filter_map(|v| v["seq"].as_u64()).collect();
+        assert!(!warm.contains(&3), "{warm:?}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
