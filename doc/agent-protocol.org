@@ -95,7 +95,8 @@ its lines their meaning, in Lisp.
   notes for selections, renames, renewals, rollbacks, forks and scheduled
   resumes.  After journal catch-up it runs startup steps, dispatches the
   queue, and answers unasked requests (=romacs-agent--answer-unasked=).
-  When =romacs-agent-approval-policy= is =allow=, it allows tool calls.
+  When =romacs-agent-approval-policy= is =allow=, it allows tool calls;
+  it is =ask= until the user sets it.
   It once denied tool calls in plan mode and presented plans.  The chat
   rebuild removed that, and plan mode is now the harness's own.
 

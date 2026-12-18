@@ -271,13 +271,13 @@ next read.")
   "Session ID's summary no longer says it: made again when next read."
   (remhash id romacs-agent--summaries))
 
-(defcustom romacs-agent-approval-policy 'allow
-  "What Romacs answers when a harness asks to run a tool: `allow', every
-tool call, at once, the user never asked (full permissions, as T3 Code's
-full access), whatever permission mode the harness was started in; `ask',
-the user is asked.  What only the user can answer (a question, a plan to
-approve) always comes to the user."
-  :type '(choice (const :tag "Allow every tool call" allow) (const :tag "Ask" ask))
+(defcustom romacs-agent-approval-policy 'ask
+  "What Romacs answers when a harness asks to run a tool: `ask' (until the
+user sets this: so with -Q, or an init that failed first), the user is asked;
+`allow', every tool call, at once, unasked (as T3 Code's full access), in any
+permission mode.  A question or a plan is always the user's.  Neither is a
+sandbox: what a harness's own settings allow it runs without asking Romacs."
+  :type '(choice (const :tag "Ask" ask) (const :tag "Allow every tool call" allow))
   :group 'romacs-agent)
 
 (defvar romacs-agent-input-functions nil

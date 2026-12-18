@@ -37,11 +37,11 @@ needed for separate worktrees and for going back to a checkpoint.
   M-x romacs-agent-start   start a session in this folder
   M-x romacs-agents        all sessions
 
-AGENTS MAY DO EVERYTHING WITHOUT ASKING. Romacs answers yes at once when an
-agent asks to run a command or change a file. To be asked each time, put this
-in your init file before you start one:
+Romacs asks you before an agent runs a command or changes a file, until you
+choose otherwise. To let agents do everything without asking, put this in your
+init file before you start one:
 
-  (setq romacs-agent-approval-policy 'ask)
+  (setq romacs-agent-approval-policy 'allow)
 
 Claude Code is used unless your init file names others:
 
