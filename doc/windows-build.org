@@ -1,0 +1,142 @@
+#+title: Building Romacs on Windows
+
+From a checkout to a folder that runs on another computer. The build is
+Cargo's; two tools stand round it:
+
+| =tools/build-release-windows.ps1= | Cargo's release build, with what Windows needs round it |
+| =tools/package-release-windows=   | the folder and the zip, as =tools/package-release= makes Linux's |
+
+Nothing here is needed to run Romacs: the folder has no installer, and asks
+for no Rust, Python, MSYS2 or runtime.
+
+* What it runs on
+
+64-bit x86 Windows 10, version 1903, or later: the editor's manifest
+(=crates/romacs-vm-gui/romacs-vm-gui.manifest=) asks for UTF-8 file names,
+which older ones do not give. Tried on Windows 11, build 26300, alone.
+
+* What you need to build
+
+| What                                                     | Tried with         | For                                |
+|----------------------------------------------------------+--------------------+------------------------------------|
+| Rust, by rustup                                          | 1.96.1             | =rust-toolchain.toml= names it     |
+| Visual Studio Build Tools, C++ for x64, a Windows SDK    | 2022, MSVC 14.38   | compiler, linker, the C runtime    |
+| MSYS2 in =C:\msys64=, and its =ucrt64= make and pkgconf  | bash 5.2, make 4.4 | jemalloc's =configure=, pkg-config |
+| Python 3.12 or later                                     | 3.12               | the packaging tool                 |
+| Git                                                      | any                |                                    |
+
+- The Build Tools' workload "Desktop development with C++", with its
+  "MSVC v143 x64/x86 build tools" and a "Windows 11 SDK". In MSYS2:
+  =pacman -S mingw-w64-ucrt-x86_64-make mingw-w64-ucrt-x86_64-pkgconf=.
+- Microsoft's licence lets you use the Build Tools for this with a Visual
+  Studio licence; Community's is free for open-source work.
+- Memory: the last step takes 5 GB in one compiler. With 16 GB of memory, one
+  job at a time (the default here) and little else open.
+- Disk: about 2 GB for the release build.
+- The checkout's path may have spaces or other letters: the build sees it as a
+  drive of its own.
+
+Clone without changing line ends, or the checks of some sources fail:
+
+#+begin_src sh
+git clone -c core.autocrlf=false URL
+#+end_src
+
+* Build
+
+From PowerShell, not Git Bash, whose =link.exe= is another program, and with
+=-File=, as the script changes its own process's environment:
+
+#+begin_src powershell
+cargo fetch --locked
+powershell -ExecutionPolicy Bypass -File tools\build-release-windows.ps1
+#+end_src
+
+The programs are in =target\x86_64-pc-windows-msvc\release=:
+=romacs-vm-gui.exe=, =romacs-agent-host.exe= and =romacs-mcp.exe=. The same steps,
+run by hand, took 29 minutes from nothing; the script itself has not yet built
+a release.
+
+What the script sets, and why:
+
+- *The profile* is the repository's own =release=. Nothing of it is changed.
+- *The C runtime* is linked in: =+crt-static= in =RUSTFLAGS=. Without it the
+  programs ask for =vcruntime140.dll=, which Windows does not bring.
+- *FreeType* is made once, in the C++ tools' environment, which Cargo itself
+  does not get, from the sources in the =freetype-sys= package that
+  =Cargo.lock= names, with =/MT= as =+crt-static= wants it, into
+  =target\windows-freetype=. It has no PNG, so colour bitmap glyphs are not
+  drawn. Remove the folder to make it again.
+- *jemalloc* is built by its package from =crates/vendor/tikv-jemalloc-sys=. It
+  needs =sh= and =mingw32-make=. MSYS2 stands last on =PATH=.
+- *Paths*: the checkout is drive =R:= while it builds (=-Drive= names another),
+  and =--remap-path-prefix= writes Cargo's and Rust's folders as =cargo= and
+  =rust=. So no program names the folder of who built it. The flags go to
+  Cargo whole (=CARGO_ENCODED_RUSTFLAGS=), so folders may have spaces.
+
+While developing, an ordinary =cargo build -p romacs-vm-gui= does, with
+=PKG_CONFIG_LIBDIR= naming a FreeType made with =/MD= instead (the one above
+links the runtime in, which a debug build does not), and the same =PATH=. A
+debug program does not show what only an optimized one does: the native
+stack is used another way (=crates/romacs-vm/src/threaded_lend.rs=,
+=after_poll=). After changing the interpreter, run the Windows tests on a
+release program:
+
+#+begin_src powershell
+target\x86_64-pc-windows-msvc\release\romacs-vm-gui.exe --batch -L test/romacs/lisp -l ert -l test/romacs/lisp/romacs-plain-windows-tests.el -f ert-run-tests-batch-and-exit
+#+end_src
+
+* Package
+
+#+begin_src powershell
+python tools/package-release-windows NAME target/x86_64-pc-windows-msvc/release OUT
+#+end_src
+
+=OUT= gets the folder =NAME=, =NAME.zip= and =NAME.SHA256SUMS=. In the folder:
+
+| =bin/=                                | the three programs                                                  |
+| =share/romacs/=                       | =lisp/=, =etc/= and =assets/fonts/=, the files Git tracks, no others |
+| =romacs.cmd=                          | opens the editor with GNU's Lisp                                    |
+| =licenses/=, =COPYING=, =NOTICE=      | the notices                                                         |
+| =BUILD-INFO.txt=                      | revision, tree, compiler, each program's size and sum               |
+| =MANIFEST.txt=                        | every other file's sum                                              |
+
+The programs find =share/romacs= beside their =bin/=, wherever the folder is, and
+refuse a Lisp of another generation (=etc/romacs-runtime-epoch.d=). So the three
+programs and the Lisp must come from one tree.
+
+The tool stops, and says why, when
+
+- a program asks for Microsoft's runtime as a file;
+- any file names the home directory of who built it;
+- the checkout has changes and =NAME= does not say =preview=;
+- a package in the programs brings no licence text and nobody has looked at it
+  (=WITHOUT_TEXT= in the tool).
+
+* Check what was made
+
+1. =Get-FileHash NAME.zip= against =NAME.SHA256SUMS=.
+2. Unpack it elsewhere, in a folder with a space and another alphabet's letter in
+   its name. Open =romacs.cmd= from Explorer.
+3. =bin\romacs-vm-gui.exe --batch --eval "(princ data-directory)"= names the
+   unpacked folder.
+4. Best on a computer that never had a compiler.
+
+* Repeatable, not bit for bit the same
+
+The steps give the same programs in what they do: sources, packages
+(=Cargo.lock=, =--locked=), compiler and flags are fixed. Two builds have not
+been compared byte for byte, and are not claimed to be equal: the linker writes
+times and an identity of its own. The zip itself is the same each time it is
+made from the same files.
+
+* When it fails
+
+| Message                                             | Cause                                                          |
+|-----------------------------------------------------+----------------------------------------------------------------|
+| =link: extra operand=                               | Git's or MSYS2's =link.exe= came first: use PowerShell         |
+| =Prefix should not contain spaces=                  | jemalloc was built outside the script: use it, or a plain path |
+| =program not found= in =tikv-jemalloc-sys=          | no =sh= or =mingw32-make= on =PATH=                            |
+| =romacs-icon-font= stops on =glyphnames.json=       | Git changed the line ends: clone again, as above               |
+| =pkg-config does not find the FreeType just made=   | another =pkg-config= is first; =-Msys= names MSYS2's folder    |
+| =R: is taken=                                       | =-Drive S:=; or, if a stopped run left it, =subst R: /d=        |

@@ -20,12 +20,9 @@ def package(name, folder='/none'):
 
 
 class Package(unittest.TestCase):
-    def test_what_only_builds_a_program_is_not_in_it(self):
-        edge = lambda name, kind: {'pkg': name, 'dep_kinds': [{'kind': kind}]}
-        nodes = [{'id': 'gui', 'deps': [edge('lib', None), edge('maker', 'build'), edge('tester', 'dev')]},
-                 {'id': 'lib', 'deps': [edge('deep', None)]}, {'id': 'deep', 'deps': []}, {'id': 'maker', 'deps': []}, {'id': 'tester', 'deps': []}]
-        graph = {'resolve': {'nodes': nodes}, 'packages': [package(node['id']) for node in nodes]}
-        self.assertEqual([p['name'] for p in tool.linked(graph, {'gui'})], ['deep', 'gui', 'lib'])
+    def test_the_packages_are_read_from_cargo_s_tree(self):
+        tree = 'romacs-mcp v0.1.2 (R:\\crates\\romacs-mcp)\nserde_json v1.0.154\nserde_json v1.0.154 (*)\n\nwinit v0.31.0-beta.2 (https://x/winit?rev=68#68848)\n'
+        self.assertEqual(tool.named(tree), {('romacs-mcp', '0.1.2'), ('serde_json', '1.0.154'), ('winit', '0.31.0-beta.2')})
 
     def test_a_licence_text_is_given_once_with_all_who_carry_it(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -64,6 +61,7 @@ class Package(unittest.TestCase):
             self.assertEqual(opened(0, folder), (Path.home(), False, 0))
             self.assertEqual(opened(-1073741571, folder), (Path.home(), True, 0xc00000fd))
             self.assertEqual(opened(3, REPO, 'x.txt'), (REPO, False, 3))
+            self.assertEqual(opened(0, folder, 'x.txt'), (Path(folder), False, 0))
 
     def test_a_program_that_needs_the_c_runtime_s_file_is_refused(self):
         with tempfile.TemporaryDirectory() as folder:

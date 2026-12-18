@@ -84,7 +84,7 @@ Not there yet on Windows
 Terminals inside Romacs, network connections from Lisp (and so packages from
 archives, mail and remote files), the browser, worker machines and saved
 images of the machine, which make starting faster on Linux. Romacs says so
-when you ask for one. A PDF file opens, but shows no page.
+when you ask for one, and in a PDF file's window.
 
 Text that older console programs write in the language of the system, such as
 Chinese from `dir', may show wrong. Programs that write UTF-8 are right.

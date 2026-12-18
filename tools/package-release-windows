@@ -20,8 +20,8 @@ The programs find share/romacs beside their bin/ (host::runtime_root), so the
 folder works wherever it is put.  The keeper, mail, browser and remote
 services have no Windows side yet, and are not in it.  Only files Git tracks
 are copied from the checkout, and a release in which any file names the home
-directory of who built it is refused: build from a path that names no one, with
-rustc's --remap-path-prefix for Cargo's and rustc's own folders.
+directory of who built it is refused: tools/build-release-windows.ps1 builds
+from a path that names no one.  doc/windows-build.org has the whole way.
 """
 import hashlib
 import json
@@ -47,6 +47,10 @@ LAUNCHER = ('@setlocal\r\n'
             '@"%~dp0bin\\romacs-vm-gui.exe" --loadup %*\r\n'
             '@if not "%errorlevel%"=="0" if "%~1"=="" pause\r\n'
             '@exit /b %errorlevel%\r\n')
+# The packages in the programs that bring no licence text, each looked at: the
+# grammars' are in etc/tree-sitter/LICENSES, the others only state theirs.
+WITHOUT_TEXT = {'alloc-stdlib', 'clipboard-win', 'harfrust', 'libffi', 'lyon', 'lyon_algorithms', 'lyon_geom', 'lyon_path', 'lyon_tessellation',
+                'nutype', 'pathfinder_geometry', 'pathfinder_simd', 'profiling', 'spirv', 'taffy', 'zune-inflate'}
 LICENCE = re.compile(r'(licen[cs]e|copying|copyright|notice|unlicense|([al]?gpl|mpl|ofl|ftl)\b)', re.I)
 
 
@@ -93,20 +97,17 @@ def copy_programs(stage, bin_dir):
         shutil.copyfile(bin_dir / name, stage / 'bin' / name)
 
 
-def linked(metadata, roots):
-    """The packages METADATA's graph links into ROOTS' programs: what they
-    depend on at run time, not what only builds or tests them."""
-    nodes = {node['id']: node for node in metadata['resolve']['nodes']}
-    names = {package['id']: package for package in metadata['packages']}
-    todo = [i for i, package in names.items() if package['name'] in roots]
-    found = set()
-    while todo:
-        here = todo.pop()
-        if here in found:
-            continue
-        found.add(here)
-        todo += [dep['pkg'] for dep in nodes[here]['deps'] if any(kind['kind'] is None for kind in dep['dep_kinds'])]
-    return sorted((names[i] for i in found), key=lambda package: (package['name'], package['version']))
+def named(tree):
+    """The packages `cargo tree' printed as TREE, one a line: (name, version)."""
+    return {(match[1], match[2]) for match in re.finditer(r'^([\w-]+) v([^\s|]+)', tree, re.M)}
+
+
+def linked(metadata):
+    """METADATA's packages that are in the programs on Windows, as Cargo's own
+    graph has them: not what only builds or tests them, nor a macro's crate."""
+    roots = [word for root in ('romacs-vm-gui', 'romacs-mcp') for word in ('-p', root)]
+    inside = named(run('cargo', 'tree', '--locked', '--offline', '--target', TARGET, '-e', 'normal,no-proc-macro', '--prefix', 'none', *roots))
+    return sorted((package for package in metadata['packages'] if (package['name'], package['version']) in inside), key=lambda package: (package['name'], package['version']))
 
 
 def is_licence(path):
@@ -150,10 +151,14 @@ def write_licences(stage):
     folder.mkdir()
     metadata = json.loads(run('cargo', 'metadata', '--format-version', '1', '--locked', '--offline', '--filter-platform', TARGET))
     own = set(metadata['workspace_members'])
-    packages = [p for p in linked(metadata, {'romacs-vm-gui', 'romacs-mcp'}) if p['id'] not in own or 'vendor' in Path(p['manifest_path']).parts]
+    packages = [p for p in linked(metadata) if p['id'] not in own or 'vendor' in Path(p['manifest_path']).parts]
     rows, texts, bare = third_party(packages)
+    grammar = lambda name: (REPO / 'etc/tree-sitter/LICENSES' / f"{name.removesuffix('-ng')}.LICENSE").is_file()
+    unknown = [label for label in bare if label.split()[0] not in WITHOUT_TEXT and not grammar(label.split()[0])]
+    if unknown:
+        raise SystemExit(f"package-release-windows: no licence text in {', '.join(unknown)}: find it, or look at it and name it in WITHOUT_TEXT")
     with open(folder / 'THIRD-PARTY.txt', 'w', encoding='utf-8', newline='\r\n') as out:
-        out.write('The packages that may be linked into the programs in bin/, each with its licence and source.\n\n' + '\n'.join(rows) + '\n')
+        out.write('The packages linked into the programs in bin/, each with its licence and source.\n\n' + '\n'.join(rows) + '\n')
         if bare:
             out.write('\nNo licence text was found in these packages; their licence is as named above, and the tree-sitter\n'
                       'grammars\' texts are in share/romacs/etc/tree-sitter/LICENSES:\n' + '\n'.join(bare) + '\n')
@@ -176,7 +181,7 @@ def changed():
 def build_info(stage, name):
     version = re.search(r'^version = "([^"]+)"', (REPO / 'Cargo.toml').read_text(encoding='utf-8'), re.M)[1]
     lines = [f'Name: {name}', f'Romacs: {version}', f'Source revision: {run("git", "rev-parse", "HEAD").strip()}' + (' with changes: not to be given to others' if changed() else ''),
-             f'Source tree: {run("git", "rev-parse", "HEAD^{tree}").strip()}', f'Target: {TARGET}', 'Profile: release', f'Compiler: {run("rustc", "--version").strip()}',
+             f'Source tree: {"none: the changes are in no commit" if changed() else run("git", "rev-parse", "HEAD^{tree}").strip()}', f'Target: {TARGET}', 'Profile: release', f'Compiler: {run("rustc", "--version").strip()}',
              'C runtime: Microsoft\'s, linked in', 'Windows signature (Authenticode): none']
     lines += [f'bin/{path.name}: {path.stat().st_size} bytes, SHA-256 {digest(path)}' for path in sorted((stage / 'bin').iterdir())]
     (stage / 'BUILD-INFO.txt').write_text('\n'.join(lines) + '\n', encoding='utf-8', newline='\r\n')
