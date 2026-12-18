@@ -100,7 +100,12 @@
             (process-environment (cons "LOCALAPPDATA=/local" process-environment)))
         (should (equal (romacs-agent--runtime-root) (expand-file-name "/local/romacs/agents/")))
         (let ((process-environment (cons "XDG_RUNTIME_DIR=/run/mine" process-environment)))
-          (should (equal (romacs-agent--runtime-root) (expand-file-name "/run/mine/romacs/agents/"))))))))
+          (should (equal (romacs-agent--runtime-root) (expand-file-name "/run/mine/romacs/agents/"))))
+        ;; An empty one is none, as the XDG rules read it: never the current directory.
+        (let ((process-environment (cons "XDG_RUNTIME_DIR=" process-environment)))
+          (should (equal (romacs-agent--runtime-root) (expand-file-name "/local/romacs/agents/")))
+          (should (file-name-absolute-p (romacs-agent--sessions-base)))
+          (should-not (string-prefix-p (expand-file-name default-directory) (romacs-agent--sessions-base))))))))
 
 (ert-deftest romacs-agent-child-said-is-the-last-line-but-the-end ()
   (with-temp-buffer

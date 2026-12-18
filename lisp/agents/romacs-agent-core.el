@@ -505,6 +505,12 @@ pipes in their place, `romacs-mcp-endpoint-family').  Without them no Romacs too
 harness.  How a supervisor runs is `romacs-agent-host-supervision''s."
     (featurep 'make-network-process '(:family local)))
 
+  (defun romacs-agent--xdg-runtime-dir ()
+    "XDG_RUNTIME_DIR, or nil when it is unset or empty: the XDG rules read
+an empty one as unset, and it would name the current directory."
+    (let ((dir (getenv "XDG_RUNTIME_DIR")))
+      (and dir (not (string-empty-p dir)) dir)))
+
   (defun romacs-agent--runtime-root ()
     "Return the runtime directory for live agent sockets: under
 XDG_RUNTIME_DIR, else /tmp/romacsUID, and on Windows, which has neither
@@ -514,7 +520,7 @@ may be long, so it is not under HOME (a pipe's file has no limit).  Where Window
 directory, or this system makes no local socket, it is beside the state
 \(never inside it, where each directory is a session's)."
     (let* ((windows (eq system-type 'windows-nt))
-           (base (or (getenv "XDG_RUNTIME_DIR")
+           (base (or (romacs-agent--xdg-runtime-dir)
                      (if windows (getenv "LOCALAPPDATA") (and (romacs-agent--local-sockets-p) (format "/tmp/romacs%d" (user-uid)))))))
       (if base (expand-file-name "romacs/agents/" base)
         (expand-file-name "romacs/agents-run/" (or (getenv "XDG_STATE_HOME") "~/.local/state")))))

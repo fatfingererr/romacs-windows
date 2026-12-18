@@ -72,7 +72,7 @@ named by the session's id (its record's directory name)."
 
 (defun romacs-agent--sessions-base ()
   "Where earlier builds kept per-process endpoints: romacs/session-PID/."
-  (expand-file-name "romacs/" (or (getenv "XDG_RUNTIME_DIR") temporary-file-directory)))
+  (expand-file-name "romacs/" (or (romacs-agent--xdg-runtime-dir) temporary-file-directory)))
 
 (defun romacs-agent--endpoint ()
   "This process's endpoint, started when first needed: a named server's,
