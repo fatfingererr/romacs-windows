@@ -51,6 +51,9 @@ Push-Location $repo; $mapped=$false
 try {
   if (-not (Test-Path "$freetype\lib\freetype.lib") -or -not (Test-Path "$freetype\lib\pkgconfig\freetype2.pc")) { Build-FreeType }
   $env:Path=((($env:Path -split ';' | ? { $_ -and $_ -notmatch 'msys64|\\Git\\(usr\\bin|mingw64|bin)' })+"$Msys\ucrt64\bin","$Msys\usr\bin") | Select-Object -Unique) -join ';'
+  # A VCINSTALLDIR left set (an old Visual Studio's, kept in the user's environment) makes rustc and cc take link.exe and
+  # cl.exe from PATH, where MSYS2's coreutils link comes: without it they ask vswhere for the Build Tools.
+  $env:VCINSTALLDIR=$null
   $env:PKG_CONFIG="$Msys\ucrt64\bin\pkg-config.exe"; $env:PKG_CONFIG_PATH=$null; $env:PKG_CONFIG_LIBDIR="$freetype\lib\pkgconfig"; $env:JEMALLOC_OVERRIDE=$null; $env:CARGO_INCREMENTAL='0'
   if (& $env:PKG_CONFIG --modversion freetype2) { } else { throw 'pkg-config does not find the FreeType just made' }
   $home_=if ($env:CARGO_HOME) { $env:CARGO_HOME } else { "$env:USERPROFILE\.cargo" }; $rust=(& rustc --print sysroot).Trim()

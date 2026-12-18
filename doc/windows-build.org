@@ -176,7 +176,8 @@ made from the same files.
 
 | Message                                             | Cause                                                          |
 |-----------------------------------------------------+----------------------------------------------------------------|
-| =link: extra operand=                               | Git's or MSYS2's =link.exe= came first: use PowerShell         |
+| =link: extra operand=                               | MSYS2's or Git's =link= was taken: run the script, which       |
+|                                                     | clears =VCINSTALLDIR=, from PowerShell, not Git Bash           |
 | =Prefix should not contain spaces=                  | jemalloc was built outside the script: use it, or a plain path |
 | =program not found= in =tikv-jemalloc-sys=          | no =sh= or =mingw32-make= on =PATH=                            |
 | =romacs-icon-font= stops on =glyphnames.json=       | Git changed the line ends: clone again, as above               |
