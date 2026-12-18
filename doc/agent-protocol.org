@@ -602,7 +602,7 @@ paging ever holds live delivery back.
     is put to a user only once the note's record comes back: until then it
     is no request of a client's (=pending= leaves it out, its =approval=
     event says =policy=).  Every editor folds the notes in order, a
-    supervisor replays the run's last one at every attachment, so one that
+    supervisor replays the run's hold at every attachment, so one that
     attaches later, with whatever policy, answers nothing a user was
     asked.  A run whose records say none asks.  A note never makes a run
     looser, nor another run stricter; a later launch may.

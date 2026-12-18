@@ -260,14 +260,13 @@ questions when QUESTIONS; SESSION waits on them."
 (defun romacs-agent--apply-held-event (session event)
   "SESSION's run asks from EVENT on, a `policy' note's
 \(`romacs-agent--policy'), unless the note names another run: one never
-makes it looser.  While a turn is under way, each tool call waiting that
-no user was asked is put to its user now."
+makes it looser.  Each tool call waiting that no user was asked is put
+to its user now."
   (let ((state (romacs-agent-driver-state session)) (run (plist-get event :run)))
     (when (and (eq (plist-get event :approval) 'ask) (or (null run) (equal run (plist-get state :run))))
       (setf (romacs-agent-driver-state session) (plist-put state :approval 'ask))
-      (unless (memq (romacs-agent-state session) '(idle ended unstarted))
-        (dolist (id (romacs-agent--unasked-tool-calls session))
-          (romacs-agent--ask-user session id))))))
+      (dolist (id (romacs-agent--unasked-tool-calls session))
+        (romacs-agent--ask-user session id)))))
 
 (defun romacs-agent--allow-tool-calls (session)
   "Answer every request SESSION's harness waits on that no user is asked

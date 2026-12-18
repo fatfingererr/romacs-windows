@@ -224,10 +224,27 @@ made again on catching up."
                        (plist-put (romacs-agent-driver-state session) :holding nil))))))))
 
 (defun romacs-agent--policy-held-p (session)
-  "Whether a `policy' note of SESSION's waits to be written
+  "Whether a `policy' note of SESSION's current run waits to be written
 \(`romacs-agent--note'), sent again through its next attachment."
-  (cl-some (lambda (note) (equal (gethash "type" note) "policy"))
-           (gethash (romacs-agent-id session) romacs-agent--held-notes)))
+  (let ((run (plist-get (romacs-agent-driver-state session) :run)))
+    (cl-some (lambda (note) (and (equal (gethash "type" note) "policy") (equal (gethash "run" note) run)))
+             (gethash (romacs-agent-id session) romacs-agent--held-notes))))
+
+(defun romacs-agent--drop-stale-holds (session event)
+  "On EVENT, the start of a run of SESSION's, let go of its held `policy'
+notes of earlier runs: written late, one would take this run's hold's
+place in its supervisor's replay.  Runs number on, so a replay from an
+older run keeps a later one's."
+  (when-let* (((eq (plist-get event :type) 'run))
+              (run (plist-get event :seq))
+              (held (gethash (romacs-agent-id session) romacs-agent--held-notes)))
+    (let ((kept (cl-remove-if (lambda (note) (and (equal (gethash "type" note) "policy")
+                                                  (numberp (gethash "run" note)) (< (gethash "run" note) run)))
+                              held)))
+      (if kept (puthash (romacs-agent-id session) kept romacs-agent--held-notes)
+        (remhash (romacs-agent-id session) romacs-agent--held-notes)))))
+
+(add-hook 'romacs-agent-event-functions #'romacs-agent--drop-stale-holds)
 
 (add-hook 'romacs-agent-event-functions #'romacs-agent--hold-approval)
 (add-hook 'romacs-agent-caught-up-functions #'romacs-agent--hold-approval)
@@ -523,6 +540,10 @@ its policy, or another machine's through its service."
   (unless (gethash request-id (romacs-agent-approvals session)) (user-error "No such approval request"))
   (when (member request-id (plist-get (romacs-agent-driver-state session) :answered))
     (user-error "That request is answered"))
+  ;; A call held back for its run's hold (`romacs-agent--held-back-p') is no
+  ;; agent's to answer yet; its user may.
+  (when (and (romacs-agent--held-back-p session request-id) (not (memq (if (consp by) (plist-get by :kind) by) '(nil user))))
+    (user-error "That request waits for its run's hold"))
   (let ((plan (when-let* ((plan-p (romacs-agent--harness-get session :presented-plan-p)))
                 (funcall plan-p session request-id))))
     ;; Claimed before anything is written, which may wait on the host:

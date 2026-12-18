@@ -400,8 +400,9 @@ collects what it answers; timers run at once."
         (should (eq (romacs-agent--policy session) (cdr case)))))))
 
 (ert-deftest romacs-agent-policy-a-hold-asks-only-what-still-waits ()
-  ;; A call whose answer is on its way, or one left from a turn that
-  ;; ended, is not asked by a hold.
+  ;; A call whose answer is on its way is not asked by a hold.  (A turn's
+  ;; state no longer decides: the follow-up review found it inconsistent
+  ;; with what the chat and the summary show of the same calls.)
   (romacs-agent-policy-tests--with nil
     (let ((romacs-agent-approval-policy 'allow)
           (hold (car (romacs-agent--record-note-events (romacs-mcp--object "type" "policy" "approval" "ask")))))
@@ -410,12 +411,7 @@ collects what it answers; timers run at once."
       (romacs-agent-policy-tests--ask session "r2")
       (setf (romacs-agent-driver-state session) (plist-put (romacs-agent-driver-state session) :answered '("r1")))
       (romacs-agent--raise session hold)
-      (should (equal (romacs-agent-asks session) '("r2")))
-      (romacs-agent-policy-tests--run session "allow")
-      (romacs-agent-policy-tests--ask session "r3")
-      (setf (romacs-agent-state session) 'idle)
-      (romacs-agent--raise session hold)
-      (should-not (member "r3" (romacs-agent-asks session))))))
+      (should (equal (romacs-agent-asks session) '("r2"))))))
 
 (ert-deftest romacs-agent-policy-a-hold-tells-the-parent-what-it-asks ()
   ;; A task's call put to its user by the run's hold is told to its parent
@@ -426,6 +422,37 @@ collects what it answers; timers run at once."
         (cl-letf (((symbol-function 'romacs-agent-tools--ask-parent-pending) (lambda (_s) (cl-incf told))))
           (romacs-agent--raise session '(:type approval-held :approval ask)))
         (should (= told (if live 1 0)))))))
+
+(ert-deftest romacs-agent-policy-an-earlier-run-s-hold-is-let-go ()
+  ;; A hold held for an earlier run, written late, would take this run's
+  ;; hold's place in its supervisor's replay: let go as a run starts.  A
+  ;; replay that folds an older run first keeps a later run's.
+  (romacs-agent-policy-tests--with nil
+    (let ((romacs-agent--held-notes (make-hash-table :test #'equal))
+          (hold (lambda (run) (romacs-mcp--object "type" "policy" "approval" "ask" "run" run)))
+          (start (lambda (seq) (romacs-agent--raise session (append (car (romacs-agent--record-note-events
+                                                                          (romacs-mcp--object "type" "run" "approval" "allow")))
+                                                                     (list :seq seq))))))
+      (puthash "p" (list (funcall hold 3) (funcall hold 7)) romacs-agent--held-notes)
+      (funcall start 2)
+      (should (= (length (gethash "p" romacs-agent--held-notes)) 2))
+      (funcall start 7)
+      (should (equal (mapcar (lambda (n) (gethash "run" n)) (gethash "p" romacs-agent--held-notes)) '(7)))
+      (should (romacs-agent--policy-held-p session))
+      (funcall start 9)
+      (should-not (gethash "p" romacs-agent--held-notes))
+      (should-not (romacs-agent--policy-held-p session)))))
+
+(ert-deftest romacs-agent-policy-a-held-back-call-is-answered-by-no-one ()
+  ;; Not by a parent agent naming its id: it is no agent's yet (its user,
+  ;; who may answer anything of the session's, is not refused).
+  (let ((session (romacs-agent--make :id "h" :harness 'claude :state 'running :caught-up t
+                                     :driver-state (list :approval 'allow)))
+        (romacs-agent-approval-policy 'ask))
+    (puthash "r1" t (romacs-agent-approvals session))
+    (should (romacs-agent--held-back-p session "r1"))
+    (should-error (romacs-agent-respond session "r1" t nil 'agent) :type 'user-error)
+    (should-error (romacs-agent-respond session "r1" t nil (list :kind 'agent)) :type 'user-error)))
 
 (provide 'romacs-agent-policy-tests)
 ;;; romacs-agent-policy-tests.el ends here
