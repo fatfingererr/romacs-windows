@@ -471,18 +471,6 @@ the user, not a tool call to approve."
 (defun romacs-agent--set-questions (session questions)
   (setf (romacs-agent-driver-state session) (plist-put (romacs-agent-driver-state session) :questions questions)))
 
-(defun romacs-agent--user-answers-p (session id)
-  "Whether SESSION's request ID is its user's to answer: any under a
-policy but `allow', else one its run asks (`romacs-agent-asks')."
-  (or (not (eq romacs-agent-approval-policy 'allow)) (member id (romacs-agent-asks session))))
-
-(defun romacs-agent--auto-answer-p (_session event)
-  "Whether Romacs answers a session's approval EVENT itself: a tool call,
-under the `allow' policy, in plan mode as out of it (plan mode is the
-harness's own).  A plan presented or a question is the user's to answer."
-  (and (eq romacs-agent-approval-policy 'allow)
-       (not (plist-get event :user)) (not (plist-get event :plan))))
-
 (defun romacs-agent--live-p (session)
   "Whether SESSION's records are its live ones: the registered session,
 its replay over.  A copy drawn again, or a replay, answers nothing."

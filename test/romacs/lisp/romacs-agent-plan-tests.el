@@ -128,6 +128,7 @@
   (romacs-agent-plan-tests--with 'claude
     (let ((romacs-agent-approval-policy 'allow))
       (setf (romacs-agent-options session) '(:plan t))
+      (setf (romacs-agent-driver-state session) (plist-put (romacs-agent-driver-state session) :approval 'allow))
       (puthash "e1" t (romacs-agent-approvals session))
       (romacs-agent--raise session '(:type approval :request-id "e1" :tool "Edit"))
       (should (equal answered (list (list "e1" t nil 'policy))))
@@ -139,6 +140,7 @@
 (ert-deftest romacs-agent-plan-tool-calls-out-of-plan-mode-are-allowed-by-romacs ()
   (romacs-agent-plan-tests--with 'claude
     (let ((romacs-agent-approval-policy 'allow))
+      (setf (romacs-agent-driver-state session) (plist-put (romacs-agent-driver-state session) :approval 'allow))
       (puthash "e2" t (romacs-agent-approvals session))
       (romacs-agent--raise session '(:type approval :request-id "e2" :tool "Edit"))
       ;; Allowed, and said to be Romacs's answer.

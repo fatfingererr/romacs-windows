@@ -160,7 +160,11 @@ STEER is non-nil when the journal already records a turn under way."
                      (list :type 'run :stamp (romacs-agent--value (gethash "stamp" note))
                            :credentials (romacs-agent--value (gethash "credentials" note))
                            :provider (romacs-agent--value (gethash "provider" note))))
-                   (and (stringp (gethash "harness" note)) (list :harness (intern (gethash "harness" note))))))
+                   (and (stringp (gethash "harness" note)) (list :harness (intern (gethash "harness" note))))
+                   ;; The approval policy it was launched under, when said.
+                   (list :approval (pcase (gethash "approval" note) ("allow" 'allow) ("ask" 'ask)))))
+    ;; An editor asked its user a tool call of this run: it asks from here.
+    ("policy" (list :type 'approval-held :approval (and (equal (gethash "approval" note) "ask") 'ask)))
     ("answer" (romacs-agent--record-answer note))
     ("selection" (list :type 'selection
                        :from (romacs-agent--selection-of (gethash "from" note))

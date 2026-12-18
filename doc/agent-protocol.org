@@ -587,6 +587,15 @@ paging ever holds live delivery back.
 - *Policy.*  It runs only in the service.  Every answer it gives is
   resolved with actor =policy= and drawn by every client.  Nothing is
   denied on the user's behalf.
+  - It allows a tool call only while the run's own policy allows it too,
+    as its records say: the =run= note's =approval=, the launching
+    editor's, =ask= while it resumes a turn left unfinished under a run
+    that did not say =allow=; then a note ={"type":"policy","approval":"ask"}=,
+    journaled by an editor that asked its user a tool call of a run that
+    allowed (=romacs-agent--hold-approval=).  Every editor folds them in
+    order, so one that attaches later, with whatever policy, answers
+    nothing its session's user was asked.  A run whose records say none
+    asks.  A note never makes a run looser; a later launch may.
 
 ** Commands
 - *State-root owner lock.*  One writer owns an agents state root at a time,

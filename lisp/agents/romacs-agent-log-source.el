@@ -46,7 +46,7 @@
 (declare-function romacs-agent-replay-record "romacs-agent-state" (copy record))
 (declare-function romacs-agent-tail-start "romacs-agent-kept" (session turns records &optional end))
 (declare-function romacs-agent--harness-get "romacs-agent-drivers" (session key))
-(declare-function romacs-agent--auto-answer-p "romacs-agent-core" (_session event))
+(declare-function romacs-agent--auto-answer-p "romacs-agent-state" (session event))
 (declare-function romacs-agent--read-journal "romacs-agent-relay" (session function &optional from end skip))
 (declare-function romacs-agent--value "romacs-agent-record" (value))
 (declare-function romacs-agent--fetch-ring "romacs-agent-journal" (session))

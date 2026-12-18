@@ -330,9 +330,21 @@ began: the error then reaches that caller too."
   (romacs-agent-relay-claimed (romacs-agent-id session))
   (romacs-agent--set-stopped session nil))
 
+(defun romacs-agent--run-approval (session)
+  "The approval policy of SESSION's run launched now: this editor's
+`romacs-agent-approval-policy', but `ask' while SESSION's last turn is
+unfinished under a run whose records did not say `allow': its harness,
+resuming that turn, may ask again what its user was asked."
+  (if (and (eq romacs-agent-approval-policy 'allow)
+           (or (eq (plist-get (romacs-agent-driver-state session) :approval) 'allow)
+               (<= (or (romacs-agent-input-seq session) 0) (or (romacs-agent-completed-seq session) 0))))
+      'allow
+    'ask))
+
 (defun romacs-agent--run-note (session)
   "The note SESSION's supervisor journals first, where its run's records
-start: the instance it is launched on, and the credentials stamp its
+start: the instance it is launched on, the approval policy it answers
+under (`romacs-agent--run-approval'), and the credentials stamp its
 launch finds by its harness's driver in the directory the harness gets
 \(`romacs-agent--home-stamp'): a refusal or a turn gone through in this
 run is of that login (`romacs-agent--attempt-stamp')."
@@ -340,6 +352,7 @@ run is of that login (`romacs-agent--attempt-stamp')."
     (json-serialize
      (romacs-mcp--object "type" "run" "provider" (romacs-agent-provider session)
                          "harness" (symbol-name (romacs-agent-harness session))
+                         "approval" (symbol-name (romacs-agent--run-approval session))
                          ;; Its two parts: the file, and its time to the nanosecond.
                          "credentials" (if (romacs-agent--valid-stamp-p stamp) (car stamp) :null)
                          "stamp" (if (romacs-agent--valid-stamp-p stamp) (romacs-agent--time-text (cdr stamp)) :null)))))

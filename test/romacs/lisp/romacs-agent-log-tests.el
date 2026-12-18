@@ -502,6 +502,7 @@ IDS, `started' and `ended', units of SEQ starting and ending `t9'."
 (ert-deftest romacs-agent-log-policy-answers-draw-no-warning ()
   (romacs-agent-log-tests--with
     (let ((romacs-agent-approval-policy 'allow))
+      (setf (romacs-agent-driver-state session) (plist-put (romacs-agent-driver-state session) :approval 'allow))
       (draw :type 'approval :request-id "p" :tool "Edit")
       (should-not (string-match-p "⚠" (romacs-agent-log-tests--transcript)))
       ;; In plan mode too: plan mode is the harness's own.

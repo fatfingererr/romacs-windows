@@ -59,6 +59,7 @@
 (ert-deftest romacs-agent-summary-boundary-no-chat-auto-answered ()
   (romacs-agent-summary-boundary--with-session session
     (let ((romacs-agent-approval-policy 'allow))
+      (setf (romacs-agent-driver-state session) (plist-put (romacs-agent-driver-state session) :approval 'allow))
       (romacs-agent-summary-boundary--approval session "auto")
       (should-not (romacs-agent-asks session))
       (pcase-let ((`(,summary ,state ,pending) (romacs-agent-summary-boundary--as-mcp session)))

@@ -61,6 +61,9 @@ Then:
 - It runs until you stop it. An idle one is not put to sleep.
 - STOPPING IS NOT ALWAYS THE END: a session stopped while a message still
   waits is started again to take it. Look at the session list after stopping.
+- What a session asked you stays yours: an editor opened later, whatever it is
+  set to, does not answer it. One set to allow allows the session's next run,
+  unless that run takes up a turn that asked you.
 
 Update
 ------

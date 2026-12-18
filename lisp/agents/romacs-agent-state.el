@@ -188,6 +188,41 @@ separator says it (`romacs-agent-log--doing')."
           ((and (eq state 'idle) (romacs-agent-failed session)) 'failed)
           (t 'idle))))
 
+(defun romacs-agent--policy (session)
+  "The approval policy SESSION's tool calls are answered under: `allow'
+only while this editor's `romacs-agent-approval-policy' is `allow' and so
+is its run's own (`:approval' in its driver state, from its records: its
+launching editor's, made `ask' by a `policy' note of any editor that asked
+its user a tool call); else `ask', for a run whose records say none too."
+  (if (and (eq romacs-agent-approval-policy 'allow)
+           (eq (plist-get (romacs-agent-driver-state session) :approval) 'allow))
+      'allow
+    'ask))
+
+(defun romacs-agent--user-answers-p (session id)
+  "Whether SESSION's request ID is its user's to answer: any under a
+policy but `allow' (`romacs-agent--policy'), else one its run asks
+\(`romacs-agent-asks')."
+  (or (not (eq (romacs-agent--policy session) 'allow)) (member id (romacs-agent-asks session))))
+
+(defun romacs-agent--tool-call-p (event)
+  "Whether approval EVENT asks to run a tool: not a question, nor a plan
+presented, nor anything else only its user answers."
+  (not (or (plist-get event :user) (plist-get event :plan) (plist-get event :questions))))
+
+(defun romacs-agent--auto-answer-p (session event)
+  "Whether Romacs answers SESSION's approval EVENT itself: a tool call
+\(`romacs-agent--tool-call-p'), under the `allow' policy
+\(`romacs-agent--policy'), in plan mode as out of it (plan mode is the
+harness's own).  A plan presented or a question is the user's to answer."
+  (and (eq (romacs-agent--policy session) 'allow) (romacs-agent--tool-call-p event)))
+
+(defun romacs-agent--apply-held-event (session event)
+  "SESSION's run asks from EVENT on, a `policy' note's
+\(`romacs-agent--policy'): one never makes it looser."
+  (when (eq (plist-get event :approval) 'ask)
+    (setf (romacs-agent-driver-state session) (plist-put (romacs-agent-driver-state session) :approval 'ask))))
+
 (defun romacs-agent--allow-tool-calls (session)
   "Answer every request SESSION's harness waits on that no user is asked
 \(`romacs-agent--auto-answer-function'), when its records are the live
@@ -363,7 +398,8 @@ instance and credentials stamp (`romacs-agent--run-note'), else nothing."
 harness's, the one EVENT names when it does (`romacs-agent-switch-harness').
 A new run starting while an earlier turn never finished means the prior
 supervisor died without journaling an `exit' record (e.g. SIGKILL/OOM):
-clear its stale approvals and mark the turn interrupted so resume ends it."
+clear its stale approvals and mark the turn interrupted so resume ends it.
+Its approval policy is the one its record says (`romacs-agent--policy')."
   (when (and (not (romacs-agent--per-turn-p session))
              (> (or (romacs-agent-input-seq session) 0) (romacs-agent-completed-seq session)))
     (romacs-agent--clear-approvals session)
@@ -372,7 +408,8 @@ clear its stale approvals and mark the turn interrupted so resume ends it."
   (setf (romacs-agent-driver session) nil
         (romacs-agent-renewing session) nil
         (romacs-agent-driver-state session)
-        (apply #'romacs-agent--driver-anew session :run (plist-get event :seq) (romacs-agent--run-attempt session event))
+        (apply #'romacs-agent--driver-anew session :run (plist-get event :seq) :approval (plist-get event :approval)
+               (romacs-agent--run-attempt session event))
         (romacs-agent-permission-mode session) nil
         (romacs-agent-startup-pending session) nil))
 
@@ -470,6 +507,7 @@ clear its stale approvals and mark the turn interrupted so resume ends it."
     ;; A rollback takes the offered plan back with its turns.
     ('rolled-back (setf (romacs-agent-plan-offer session) nil))
     ('approval (romacs-agent--apply-approval-event session event))
+    ('approval-held (romacs-agent--apply-held-event session event))
     ('mode (romacs-agent--mode-seen session (plist-get event :permission-mode)))
     ('title (romacs-agent--apply-title-event session event))
     ('tool (when (and (eq (plist-get event :state) 'started) (not (plist-get event :parent)))
