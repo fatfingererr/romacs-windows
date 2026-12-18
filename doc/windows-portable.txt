@@ -7,7 +7,8 @@ you care about.
 
 Needs: 64-bit (x86-64) Windows 10, version 1903, or later. Tried on Windows 11
 Home, build 26300, on one computer with the maker's graphics drivers; nothing
-else has been tried. Nothing has to be installed.
+else has been tried. Nothing has to be installed: the C runtime these programs
+use is part of Windows.
 
 Start
 -----
