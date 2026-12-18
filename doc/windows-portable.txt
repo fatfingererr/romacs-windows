@@ -70,15 +70,11 @@ Update
 
 Sessions, settings and history stay, as they are not in the folder.
 
-If a session says its socket's name is too long
------------------------------------------------
-Windows allows 107 bytes, and a Chinese letter takes three. This happens with
-a long account name. Name a short folder for your account, then start Romacs
-again:
-
-  setx XDG_RUNTIME_DIR %SystemDrive%\romacs-run
-
-Romacs makes its own folder in it, which only you may open.
+If a session says it cannot be reached
+--------------------------------------
+Its supervisor still runs, and was started by an earlier Romacs, or by one
+opened "as administrator" while this one is not, or the other way round. Stop
+the session where it was started, or sign out of Windows. Its history stays.
 
 Not there yet on Windows
 ------------------------

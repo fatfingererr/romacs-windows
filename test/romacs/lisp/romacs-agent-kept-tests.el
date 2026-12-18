@@ -102,7 +102,7 @@
         (make-directory (file-name-directory socket) t)
         ;; The lock its supervisor held, let go as it ended.
         (write-region "" nil (expand-file-name "host.lock" session-dir) nil 'silent)
-        (delete-process (make-network-process :name "romacs-kept-dead" :family 'local :service socket :server t))
+        (delete-process (make-network-process :name "romacs-kept-dead" :family (romacs-mcp-endpoint-family socket) :service socket :server t))
         (should (file-exists-p socket))
         (let ((session (cl-letf (((symbol-function 'romacs-agent--attach)
                                   (lambda (&rest _) (ert-fail "attached where nothing answers"))))
@@ -115,7 +115,7 @@
     (let* ((socket (romacs-agent--host-socket romacs-agent-kept-tests--id))
            (server (progn (make-directory (file-name-directory socket) t)
                           (set-file-modes (file-name-directory socket) #o700) ; as a supervisor makes it
-                          (make-network-process :name "romacs-kept-live" :family 'local :service socket
+                          (make-network-process :name "romacs-kept-live" :family (romacs-mcp-endpoint-family socket) :service socket
                                                 :server t :noquery t))))
       (unwind-protect
           (progn (should (romacs-agent--supervisor-listens-p (romacs-agent--make :id romacs-agent-kept-tests--id

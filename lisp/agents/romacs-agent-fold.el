@@ -191,7 +191,7 @@ those sockets."
   (let ((root (romacs-agent--runtime-root)) (ids nil) (unmatched nil))
     (when (file-directory-p root)
       (dolist (key (directory-files root nil "-[0-9a-f]\\{8\\}\\'"))
-        (when (file-exists-p (expand-file-name "host.sock" (expand-file-name key root)))
+        (when (file-exists-p (expand-file-name (concat "host" romacs-mcp-endpoint-suffix) (expand-file-name key root)))
           (let ((found (seq-filter (lambda (id) (equal (romacs-agent--key id) key))
                                    (and romacs-agent-prefixed-ids
                                         (funcall romacs-agent-prefixed-ids (substring key 0 -9))))))

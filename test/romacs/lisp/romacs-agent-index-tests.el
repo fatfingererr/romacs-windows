@@ -176,7 +176,7 @@
             (setq host (romacs-agent-index-tests--start-real-host dir socket script))
             (romacs-agent-index-tests--wait
              (lambda () (and (file-exists-p socket) (file-exists-p (expand-file-name "host.json" dir)))))
-            (setq client (make-network-process :name "codex-client" :family 'local
+            (setq client (make-network-process :name "codex-client" :family (romacs-mcp-endpoint-family socket)
                                                :service socket :noquery t :filter #'ignore))
             (process-send-string client "{\"attach\":{\"from\":0}}\n")
             (romacs-agent-index-tests--send-write client (romacs-mcp--object "method" "initialize" "id" "initialize:1"))
@@ -230,7 +230,7 @@
             (setq host (romacs-agent-index-tests--start-real-host dir socket script))
             (romacs-agent-index-tests--wait
              (lambda () (and (file-exists-p socket) (file-exists-p (expand-file-name "host.json" dir)))))
-            (setq client (make-network-process :name "agy-client" :family 'local
+            (setq client (make-network-process :name "agy-client" :family (romacs-mcp-endpoint-family socket)
                                                :service socket :noquery t :filter #'ignore))
             (process-send-string client "{\"attach\":{\"from\":0}}\n")
             (romacs-agent-index-tests--send-write client (romacs-mcp--object "jsonrpc" "2.0" "method" "initialize" "id" "initialize:1"))
@@ -601,7 +601,7 @@
                                                                    "--ring" "--log" log "--" "python3" "-u" script mode)))
                            (romacs-agent-index-tests--wait
                             (lambda () (and (file-exists-p sock) (file-exists-p (expand-file-name "host.json" dir)))))
-                           (setq client (make-network-process :name "parity-cli" :family 'local :service sock :noquery t :filter #'ignore))
+                           (setq client (make-network-process :name "parity-cli" :family (romacs-mcp-endpoint-family sock) :service sock :noquery t :filter #'ignore))
                            (process-send-string client "{\"attach\":{\"from\":0}}\n")
                            (romacs-agent-index-tests--wait (lambda () (eq 'idle (romacs-agent-state (romacs-agent-get id t)))))
                            (romacs-agent-index-tests--send-write
@@ -616,7 +616,7 @@
                                                                    "--" "python3" "-u" script mode)))
                            (romacs-agent-index-tests--wait
                             (lambda () (and (file-exists-p sock) (file-exists-p (expand-file-name "host.json" dir)))))
-                           (setq client (make-network-process :name "parity-cli" :family 'local :service sock :noquery t :filter #'ignore))
+                           (setq client (make-network-process :name "parity-cli" :family (romacs-mcp-endpoint-family sock) :service sock :noquery t :filter #'ignore))
                            (process-send-string client "{\"attach\":{\"from\":0}}\n")
                            (romacs-agent-index-tests--rpc client "initialize" "initialize:1"
                                                           "capabilities" (romacs-mcp--object "experimentalApi" t))
@@ -687,7 +687,7 @@
                                                                     (list "--" "python3" "-u" script mode "hold"))))
                           (romacs-agent-index-tests--wait
                            (lambda () (and (file-exists-p sock) (file-exists-p (expand-file-name "host.json" dir)))))
-                          (setq client (make-network-process :name "dead-cli" :family 'local :service sock :noquery t :filter #'ignore))
+                          (setq client (make-network-process :name "dead-cli" :family (romacs-mcp-endpoint-family sock) :service sock :noquery t :filter #'ignore))
                           (process-send-string client "{\"attach\":{\"from\":0}}\n")
                           (unless (eq harness 'claude)
                             (romacs-agent-index-tests--rpc client "initialize" "initialize:1"

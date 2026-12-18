@@ -176,11 +176,11 @@ fn relay(config: Config) -> Result<(), String> {
         .map_err(|e| format!("connect deadline/worker: {e}"))?
         .map_err(|e| format!("connect: {e}"))?;
     let connection = Connection(stream);
-    let inbound = connection
+    let mut inbound = connection
         .0
         .try_clone()
         .map_err(|e| format!("clone inbound socket: {e}"))?;
-    let outbound = connection
+    let mut outbound = connection
         .0
         .try_clone()
         .map_err(|e| format!("clone outbound socket: {e}"))?;
@@ -189,7 +189,7 @@ fn relay(config: Config) -> Result<(), String> {
     thread::Builder::new()
         .name("mcp-input".into())
         .spawn(move || {
-            match copy_chunks(io::stdin().lock(), &inbound, Direction::Upstream, &input_tx) {
+            match copy_chunks(io::stdin().lock(), &mut inbound, Direction::Upstream, &input_tx) {
                 Ok(()) => {
                     // No half-close: the supervisor closes once replies stop.
                     let _ = input_tx.send(Event::InputEof);
@@ -204,7 +204,7 @@ fn relay(config: Config) -> Result<(), String> {
     thread::Builder::new()
         .name("mcp-output".into())
         .spawn(move || {
-            let event = match copy_chunks(&outbound, io::stdout().lock(), Direction::Stdout, &tx) {
+            let event = match copy_chunks(&mut outbound, io::stdout().lock(), Direction::Stdout, &tx) {
                 Ok(()) => Event::PeerEof,
                 Err(e) => Event::Error(format!("socket to stdout: {e}")),
             };

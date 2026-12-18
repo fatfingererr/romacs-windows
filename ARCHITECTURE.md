@@ -21,7 +21,7 @@ CPU-bound pure-Elisp batch work runs in pooled worker VMs (`isolate-spawn`)
 over frozen snapshots. Always-present local engines (mail, documents, terminal,
 spell) run in Rust, and stateful protocols, crash-prone runtimes or foreign
 ecosystems (CEF browser, agent host, keeper, BEAM services) run out of process
-over `AF_UNIX` sockets (`CONTRACT.md`).
+over `AF_UNIX` sockets (`CONTRACT.md`), the agents' on Windows over named pipes.
 
 ## Where things are
 
@@ -29,7 +29,7 @@ over `AF_UNIX` sockets (`CONTRACT.md`).
 |---|---|
 | The binary: GUI, `--batch`, the paint loop | `crates/romacs-vm-gui/src/main.rs` |
 | The process that holds a session's descriptors and parents its children | `crates/romacs-keeper` |
-| Records between Romacs's processes | `crates/romacs-record` |
+| Records between Romacs's processes; the named pipe the agents' meet at on Windows | `crates/romacs-record` |
 | The allocator (jemalloc) | `crates/romacs-allocator` |
 | Startup, loadup and the world image | `crates/romacs-vm-gui/src/startup.rs`, `loadup.rs`, `world.rs` |
 | What a world image may hold | `crates/romacs-snapshot`, its derive in `crates/romacs-snapshot-derive` |

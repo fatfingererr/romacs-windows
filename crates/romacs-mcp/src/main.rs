@@ -1,4 +1,4 @@
-// Denied on Windows, where `local`'s Winsock calls are declared one by one
+// Denied on Windows, where `pipe_stream`'s calls are declared one by one
 // (`#[expect(unsafe_code)]`); forbidden everywhere else, and in the relay
 // and the reconnecting relay on every system.
 #![cfg_attr(windows, deny(unsafe_code))]

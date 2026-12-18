@@ -134,7 +134,7 @@ user's alone, replacing only a stale socket of this user's."
       (unless (equal stale (romacs-mcp--owned-socket-snapshot socket))
         (user-error "%s changed while the service started" socket))
       (let (delete-by-moving-to-trash) (delete-file socket))))
-  (let ((process (make-network-process :name "romacs-agent-service" :family 'local :service socket
+  (let ((process (make-network-process :name "romacs-agent-service" :family (romacs-mcp-endpoint-family socket) :service socket
                                        :server t :noquery t :coding 'no-conversion
                                        :filter #'romacs-agent-service--filter
                                        :sentinel #'romacs-agent-service--sentinel

@@ -16,7 +16,7 @@
 (defun romacs-agent-detached-tests--session (directory &rest fields)
   "A session recorded in DIRECTORY, with FIELDS."
   (apply #'romacs-agent--make :id romacs-agent-detached-tests--id :harness 'claude :provider "claude"
-         :dir directory :cwd temporary-file-directory :host-socket (expand-file-name "host.sock" directory) fields))
+         :dir directory :cwd temporary-file-directory :host-socket (expand-file-name (concat "host" romacs-mcp-endpoint-suffix) directory) fields))
 
 (defmacro romacs-agent-detached-tests--in (directory &rest body)
   "BODY with DIRECTORY a fresh directory, removed after."
@@ -63,9 +63,14 @@
     (let* ((root (file-name-as-directory (expand-file-name "/")))
            (room (- 107 (string-bytes (expand-file-name "romacs/agents/00000000-00000000/host.sock" root)) 1)))
       (should (eq (checked (concat root (make-string room ?a))) 'fits))
-      (should (string-search "108 bytes" (checked (concat root (make-string (1+ room) ?a)))))
-      ;; Bytes count, not characters.
-      (should (stringp (checked (concat root (make-string (1+ (/ room 3)) ?專))))))))
+      ;; Where a pipe's file is the endpoint, it may have any name, so nothing is too long there.
+      (when (equal romacs-mcp-endpoint-suffix ".pipe")
+        (cl-letf (((symbol-function 'romacs-agent--host-socket) (lambda (_) (concat root (make-string 900 ?a) "/host.pipe"))))
+          (should (eq (checked root) 'fits))))
+      (when (equal romacs-mcp-endpoint-suffix ".sock")
+        (should (string-search "108 bytes" (checked (concat root (make-string (1+ room) ?a)))))
+        ;; Bytes count, not characters.
+        (should (stringp (checked (concat root (make-string (1+ (/ room 3)) ?專)))))))))
 
 (ert-deftest romacs-agent-detached-an-ended-supervisor-s-socket-alone-is-removed ()
   (romacs-agent-detached-tests--in directory
@@ -80,8 +85,8 @@
       (should (romacs--agent-host-gone-p directory left))
       (should (file-exists-p left))
       (when (romacs-agent--local-sockets-p)
-        (let ((socket (expand-file-name "s" directory)))
-          (delete-process (make-network-process :name "left" :family 'local :service socket :server t :noquery t))
+        (let ((socket (expand-file-name (concat "s" romacs-mcp-endpoint-suffix) directory)))
+          (delete-process (make-network-process :name "left" :family (romacs-mcp-endpoint-family socket) :service socket :server t :noquery t))
           (should (file-exists-p socket))
           (should (romacs--agent-host-gone-p directory))
           (should (file-exists-p socket))
@@ -94,7 +99,7 @@
     (romacs-agent-detached-tests--in directory
       (set-file-modes directory #o700)
       (let* ((session (romacs-agent-detached-tests--session directory)) (socket (romacs-agent-host-socket session))
-             (server (make-network-process :name "theirs" :family 'local :service socket :server t :noquery t)))
+             (server (make-network-process :name "theirs" :family (romacs-mcp-endpoint-family socket) :service socket :server t :noquery t)))
         (write-region "" nil (expand-file-name "host.lock" directory) nil 'silent)
         (should (romacs-agent--supervisor-listens-p session))
         ;; The same endpoint to another user: not attached to while it answers, nor removed once dead.
@@ -118,8 +123,8 @@
 
 (defun romacs-agent-detached-tests--supervisor (session heard)
   "A server at SESSION's socket that calls HEARD with each line it is sent."
-  (make-network-process :name "supervisor" :family 'local :service (romacs-agent-host-socket session) :server t
-                        :noquery t :filter (lambda (_ text) (funcall heard text))))
+  (make-network-process :name "supervisor" :family (romacs-mcp-endpoint-family (romacs-agent-host-socket session))
+                        :service (romacs-agent-host-socket session) :server t :noquery t :filter (lambda (_ text) (funcall heard text))))
 
 (defun romacs-agent-detached-tests--until (predicate)
   "Wait, at most 10 s, for PREDICATE; its value."

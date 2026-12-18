@@ -80,20 +80,19 @@
                          :key (lambda (event) (plist-get event :type))))))
 
 (ert-deftest romacs-agent-sweep-keeps-a-route-that-answers ()
-  (let* ((root (romacs-test-socket-directory "rs")) (routes (expand-file-name "route/" root))
-         (live (expand-file-name "live.sock" root)) (server nil)
+  (let* ((root (romacs-test-socket-directory "rs")) (routes (expand-file-name "route/" root)) (editors (expand-file-name "editor/" root))
+         (live (expand-file-name (concat "1" romacs-mcp-endpoint-suffix) editors)) (server nil)
          ;; A route is a link, and a file on Windows.
          (file-p (romacs-agent--route-file "")) (suffix (if file-p ".route" ".sock"))
          (lead (lambda (endpoint route)
-                 (if file-p (write-region (concat endpoint "\n") nil route nil 'silent) (make-symbolic-link endpoint route))))
+                 (if file-p (write-region (concat (file-name-nondirectory endpoint) "\n") nil route nil 'silent) (make-symbolic-link endpoint route))))
          (answering (expand-file-name (concat "a" suffix) routes)) (dead (expand-file-name (concat "d" suffix) routes)))
     (unwind-protect
         (progn
-          (make-directory routes)
-          (set-file-modes routes #o700)
-          (setq server (make-network-process :name "sweep-test" :family 'local :service live :server t :noquery t))
+          (dolist (dir (list routes editors)) (make-directory dir) (set-file-modes dir #o700))
+          (setq server (make-network-process :name "sweep-test" :family (romacs-mcp-endpoint-family live) :service live :server t :noquery t))
           (funcall lead live answering)
-          (funcall lead (expand-file-name "gone.sock" root) dead)
+          (funcall lead (expand-file-name (concat "2" romacs-mcp-endpoint-suffix) editors) dead)
           (cl-letf (((symbol-function 'romacs-agent--runtime-root) (lambda () root))
                     ((symbol-function 'romacs-agent--state-root) (lambda () (expand-file-name "state/" root)))
                     ((symbol-function 'romacs-agent--sessions-base) (lambda () (expand-file-name "none/" root))))

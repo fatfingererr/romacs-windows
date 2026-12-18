@@ -2,8 +2,9 @@
 //! a server and the host say, journal and replay are `host.rs`'s, unchanged;
 //! this file carries the bytes. Two ways, as `CONTRACT.md`'s supervision has:
 //!
-//! - `detached`: `--socket`, a local socket any server of this user's attaches
-//!   over, one after another, as on Unix (`listen_local`). The host outlives
+//! - `detached`: `--socket`, a named pipe found through the file it names, which
+//!   any server of this user's attaches over, one after another, as over the
+//!   socket on Unix (`listen_local`). The host outlives
 //!   them, so what it started is its own to end: they are in a job of its own
 //!   (`own_harness`), which ends with it, as a user unit's processes do.
 //! - `child`: `--stdio`. Its one server is the editor that started it, on the
@@ -11,7 +12,7 @@
 //!
 //! Over stdio:
 //!
-//! - A socket's write blocks at most `ATTACHED_WRITE`, then its server is let
+//! - A pipe's write blocks at most `ATTACHED_WRITE`, then its server is let
 //!   go and attaches again. Over stdio the editor cannot attach again, so a
 //!   write here never blocks: it queues, and one thread writes the queue to
 //!   stdout, outside the host's lock.
@@ -27,13 +28,14 @@
 //! - stdout carries the protocol alone: diagnostics go to stderr.
 //! - Those standard handles, the editor's pipes, are kept from the harness
 //!   (`keep_editor_pipes`, `inherit_flag`).
-#[path = "winsock.rs"]
-mod winsock;
+#[path = "pipe_stream.rs"]
+mod pipe_stream;
 
+use pipe_stream::PipeStream;
+use romacs_record::pipe;
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
-use std::net::TcpStream;
-use std::os::windows::io::{AsRawHandle, FromRawHandle, FromRawSocket, OwnedHandle, OwnedSocket, RawHandle};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -136,23 +138,22 @@ pub(crate) enum Stream {
     /// The editor's that started this host: read from stdin, queued for
     /// stdout.
     Stdio(Arc<Outgoing>),
-    /// One over the local socket, carried as `local.rs` says.
-    Socket(TcpStream),
+    /// One over the pipe.
+    Pipe(PipeStream),
 }
 
 impl Stream {
     /// How long a write may block; a queued one never does.
-    pub(crate) fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
-        match self {
-            Self::Stdio(_) => Ok(()),
-            Self::Socket(stream) => stream.set_write_timeout(timeout),
-        }
+    #[expect(clippy::unnecessary_wraps, reason = "Unix's, which can fail")]
+    pub(crate) fn set_write_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()> {
+        if let Self::Pipe(stream) = self { stream.write_timeout = timeout; }
+        Ok(())
     }
 
     pub(crate) fn try_clone(&self) -> io::Result<Self> {
         match self {
             Self::Stdio(outgoing) => Ok(Self::Stdio(outgoing.clone())),
-            Self::Socket(stream) => stream.try_clone().map(Self::Socket),
+            Self::Pipe(stream) => stream.try_clone().map(Self::Pipe),
         }
     }
 
@@ -165,7 +166,7 @@ impl Stream {
                 outgoing.changed.notify_all();
                 Ok(())
             }
-            Self::Socket(stream) => stream.shutdown(how),
+            Self::Pipe(stream) => stream.shutdown(how),
         }
     }
 }
@@ -187,7 +188,7 @@ impl Write for Stream {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         match self {
             Self::Stdio(outgoing) => queue(outgoing, buf),
-            Self::Socket(stream) => stream.write(buf),
+            Self::Pipe(stream) => stream.write(buf),
         }
     }
 
@@ -200,7 +201,7 @@ impl Read for Stream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         match self {
             Self::Stdio(_) => io::stdin().lock().read(buf),
-            Self::Socket(stream) => stream.read(buf),
+            Self::Pipe(stream) => stream.read(buf),
         }
     }
 }
@@ -209,15 +210,21 @@ impl Read for Stream {
 pub(crate) enum Listener {
     /// stdio's one attachment, taken once.
     Stdio(Mutex<Option<Stream>>),
-    Socket(OwnedSocket),
+    Pipe(Attaching),
+}
+
+/// A pipe's server, and the instance that waits for the next client.
+pub(crate) struct Attaching {
+    server: pipe::Server,
+    waiting: Mutex<OwnedHandle>,
 }
 
 impl Listener {
-    /// Each server as it comes: stdio's one, or the socket's, for ever.
+    /// Each server as it comes: stdio's one, or the pipe's, for ever.
     pub(crate) fn incoming(&self) -> impl Iterator<Item = io::Result<Stream>> + '_ {
         std::iter::from_fn(move || match self {
             Self::Stdio(one) => one.lock().unwrap_or_else(PoisonError::into_inner).take().map(Ok),
-            Self::Socket(socket) => Some(Ok(Stream::Socket(TcpStream::from(next_server(socket))))),
+            Self::Pipe(attaching) => Some(Ok(Stream::Pipe(attaching.next_server()))),
         })
     }
 }
@@ -225,27 +232,52 @@ impl Listener {
 /// How long the listener waits after it could not take a connection.
 const ACCEPT_RETRY: Duration = Duration::from_secs(1);
 
-/// The next connection at SOCKET. One its server let go of before it was
-/// taken is passed over; any other failure (no memory, no handles) is said
-/// and tried again a while later: a host that stopped listening could never
-/// be attached again.
-fn next_server(socket: &OwnedSocket) -> OwnedSocket {
-    loop {
-        match accept(socket) {
-            Ok(server) => return server,
-            Err(error) if error.kind() == io::ErrorKind::ConnectionReset => {}
-            Err(error) => {
-                eprintln!("romacs-agent-host: accept: {error}");
-                std::thread::sleep(ACCEPT_RETRY);
+impl Attaching {
+    /// The next connection. A failure (no memory, no handles) is said and
+    /// tried again a while later: a host that stopped listening could never
+    /// be attached again.
+    fn next_server(&self) -> PipeStream {
+        loop {
+            match self.accept() {
+                Ok(server) => return server,
+                Err(error) => {
+                    eprintln!("romacs-agent-host: accept: {error}");
+                    std::thread::sleep(ACCEPT_RETRY);
+                }
             }
         }
     }
+
+    /// The next client, waited for. One that came, wrote a line and left
+    /// before it was looked at is one too: its line is still to be read, and
+    /// a stop is asked for so. A client is given away only once the next
+    /// instance is there, so the pipe's name is never free: while none can be
+    /// made the client stays, and is found here again.
+    #[expect(unsafe_code, reason = "std has no overlapped wait for a pipe's client")]
+    fn accept(&self) -> io::Result<PipeStream> {
+        use windows_sys::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
+        let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+        let done = pipe_stream::event()?;
+        let mut place = OVERLAPPED { hEvent: done.as_raw_handle(), ..OVERLAPPED::default() };
+        let overlapped = &raw mut place;
+        // UNSAFE(std has no named pipe)
+        // SAFETY: an operation in flight is waited for below, before its place goes.
+        if !unsafe { pipe::await_client(&waiting, overlapped) }? {
+            let mut none = 0;
+            // UNSAFE(std has no overlapped wait for a pipe's client)
+            // SAFETY: the operation started above, on an open handle, its event its own; NONE is a live local.
+            if unsafe { GetOverlappedResult(waiting.as_raw_handle(), overlapped, &raw mut none, 1) } == 0 { return Err(io::Error::last_os_error()); }
+        }
+        let next = self.server.instance()?;
+        PipeStream::new(std::mem::replace(&mut *waiting, next))
+    }
 }
 
-/// Listen at the local SOCKET, or for stdio's one server (`--stdio`).
+/// Listen at the endpoint SOCKET is to be the file of, or for stdio's one
+/// server (`--stdio`).
 pub(crate) fn listen(socket: Option<&Path>) -> Result<Listener, String> {
     let Some(socket) = socket else { return listen_stdio() };
-    listen_local(socket).map(Listener::Socket).map_err(|error| format!("{}: {error}", socket.display()))
+    listen_local(socket).map(Listener::Pipe).map_err(|error| format!("{}: {error}", socket.display()))
 }
 
 /// The attachment on stdin and stdout, its writer started.
@@ -257,74 +289,25 @@ fn listen_stdio() -> Result<Listener, String> {
     Ok(Listener::Stdio(Mutex::new(Some(Stream::Stdio(outgoing)))))
 }
 
-/// A socket listening at PATH, replacing only one no one listens on. This
-/// host holds its session's lock (`lock_session`), so what is there is an
-/// ended host's, unless it answers. Anything that is no socket is left alone
-/// and refuses the start.
-fn listen_local(path: &Path) -> io::Result<OwnedSocket> {
-    match std::fs::symlink_metadata(path) {
-        Ok(_) if winsock::connect(path).is_ok() => return Err(io::Error::new(io::ErrorKind::AddrInUse, "is live")),
-        Ok(_) if is_socket(path) => std::fs::remove_file(path)?,
-        Ok(_) => return Err(io::Error::new(io::ErrorKind::AlreadyExists, "is there and is no socket")),
+/// A pipe listening, PATH its file, replacing only a file whose server is
+/// gone. This host holds its session's lock (`lock_session`), so what is
+/// there is an ended host's, unless it answers: an ended one's name may be
+/// another program's by now, which is then no host of this session's.
+/// Anything that is no endpoint's file is left alone and refuses the start.
+fn listen_local(path: &Path) -> io::Result<Attaching> {
+    let live = || io::Error::new(io::ErrorKind::AddrInUse, "is live");
+    match pipe::connect(path, Duration::ZERO) {
+        Ok(_) => return Err(live()),
+        Err(error) if error.raw_os_error() == Some(pipe::BUSY) => return Err(live()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
+        Err(_) if pipe::is_endpoint(path) => std::fs::remove_file(path)?,
+        Err(error) if std::fs::symlink_metadata(path).is_err() => return Err(error),
+        Err(_) => return Err(io::Error::new(io::ErrorKind::AlreadyExists, "is there and is no endpoint's file")),
     }
     if let Some(parent) = path.parent() { std::fs::create_dir_all(parent)?; }
-    bind(path)
-}
-
-/// Whether what is at PATH, not followed, is a local socket: a reparse point
-/// of that kind, and no other (a link, a cloud file's stand-in).
-#[expect(unsafe_code, reason = "std names no reparse point's kind but a link's")]
-fn is_socket(path: &Path) -> bool {
-    use std::os::windows::fs::OpenOptionsExt;
-    use windows_sys::Win32::Storage::FileSystem::{
-        FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FileAttributeTagInfo, GetFileInformationByHandleEx,
-    };
-    /// `IO_REPARSE_TAG_AF_UNIX`.
-    const AF_UNIX_TAG: u32 = 0x8000_0023;
-    let Ok(file) = std::fs::OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).open(path) else { return false };
-    let mut tag = FILE_ATTRIBUTE_TAG_INFO::default();
-    let Ok(size) = u32::try_from(size_of_val(&tag)) else { return false };
-    // UNSAFE(std has no reparse tag: GetFileInformationByHandleEx is a system call)
-    // SAFETY: FILE keeps its handle open; TAG is a live local of the size given, and of this class's type.
-    unsafe { GetFileInformationByHandleEx(file.as_raw_handle(), FileAttributeTagInfo, (&raw mut tag).cast(), size) != 0 && tag.ReparseTag == AF_UNIX_TAG }
-}
-
-/// The most connections that wait to be taken.
-const BACKLOG: i32 = 128;
-
-/// A socket bound to PATH, listening.
-#[expect(unsafe_code, reason = "an AF_UNIX listener: std's is unstable at the pinned toolchain")]
-fn bind(path: &Path) -> io::Result<OwnedSocket> {
-    use windows_sys::Win32::Networking::WinSock::{SOCKADDR, SOCKET_ERROR, bind, listen};
-    let address = winsock::address(path)?;
-    let socket = winsock::stream()?;
-    // UNSAFE(std has no AF_UNIX socket at the pinned toolchain)
-    // SAFETY: an open socket and ADDRESS, a live local of its own size.
-    if unsafe { bind(winsock::raw(&socket), (&raw const address).cast::<SOCKADDR>(), winsock::ADDRESS_LENGTH) } == SOCKET_ERROR {
-        return Err(winsock::last());
-    }
-    // UNSAFE(std has no AF_UNIX socket at the pinned toolchain)
-    // SAFETY: the open socket just bound.
-    if unsafe { listen(winsock::raw(&socket), BACKLOG) } == SOCKET_ERROR { return Err(winsock::last()); }
-    Ok(socket)
-}
-
-/// A connection taken from the listening SOCKET, waited for, and inherited by
-/// no process this host starts.
-#[expect(unsafe_code, reason = "an AF_UNIX accept: std's own refuses the address's family")]
-fn accept(socket: &OwnedSocket) -> io::Result<OwnedSocket> {
-    use windows_sys::Win32::Networking::WinSock::{INVALID_SOCKET, accept};
-    // UNSAFE(std's accept reads the peer's address, and refuses one that is not IP)
-    // SAFETY: an open listening socket; no address is asked for.
-    let raw = unsafe { accept(winsock::raw(socket), std::ptr::null_mut(), std::ptr::null_mut()) };
-    if raw == INVALID_SOCKET { return Err(winsock::last()); }
-    // UNSAFE(std's accept reads the peer's address, and refuses one that is not IP)
-    // SAFETY: RAW was just made, is open, and nothing else owns it.
-    let server = unsafe { OwnedSocket::from_raw_socket(raw as u64) };
-    inherit_flag(raw as RawHandle, true)?;
-    Ok(server)
+    let (server, first) = pipe::Server::new()?;
+    server.publish(path)?;
+    Ok(Attaching { server, waiting: Mutex::new(first) })
 }
 
 /// The job that holds what this host started, for as long as it lives.
@@ -389,7 +372,7 @@ pub(crate) fn harness_ended() {
     if let Some(outgoing) = OUTGOING.get() { outgoing.end_harness(); }
 }
 
-/// Let the socket go, so no server attaches to a host about to end; over
+/// Take the endpoint's file away, so no server attaches to a host about to end; over
 /// stdio write out what waits for the editor, `ATTACHED_WRITE` at most: the
 /// exit is its last record.
 pub(crate) fn close_endpoint(socket: Option<&Path>) {
@@ -422,7 +405,7 @@ pub(crate) fn keep_editor_pipes() -> Result<(), String> {
 /// Whether HANDLE is inherited by the processes this one starts, its flag
 /// cleared first when CLEAR. Neither call closes, duplicates or owns HANDLE.
 /// An error is Windows's own (`GetLastError`). Private: only this process's
-/// own standard handles and the sockets it accepted are given to it.
+/// own standard handles are given to it.
 #[expect(unsafe_code, reason = "no crate in Cargo.lock reads or clears a handle's inherit flag")]
 fn inherit_flag(handle: RawHandle, clear: bool) -> io::Result<bool> {
     use windows_sys::Win32::Foundation::{GetHandleInformation, HANDLE_FLAG_INHERIT, SetHandleInformation};

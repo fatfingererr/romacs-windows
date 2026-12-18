@@ -76,7 +76,7 @@ directory) is shown in the `error' face, and startup goes on."
     (unless noninteractive
       (condition-case err
           (let ((root (romacs-agent--runtime-root)) (marks (romacs-agent--marks-dir)))
-            (when (or (and (file-directory-p root) (file-expand-wildcards (concat root "*/host.sock")))
+            (when (or (and (file-directory-p root) (file-expand-wildcards (concat root (if (eq system-type 'windows-nt) "*/host.pipe" "*/host.sock"))))
                       (and (file-directory-p marks) (romacs-agent--mark-files marks 1)))
               (run-at-time 0 nil (lambda () (require 'romacs-agent) (romacs-agent-restore-soon)))))
         ((debug error) (message "%s" (propertize (format "Agent sessions are not restored: %s" (error-message-string err))

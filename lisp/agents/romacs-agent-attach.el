@@ -379,6 +379,7 @@ state, which may be most of its history."
          nil)
         (t (setf (romacs-agent-state session) 'detached)
            (romacs-agent--raise session (list :type 'status :text "supervisor not reachable"))
+           (romacs-agent--say-out-of-reach session)
            ;; No socket at all: no supervisor of it runs, and its notes
            ;; go through a notes-only host; one there may yet answer,
            ;; and they wait for it.
@@ -417,9 +418,8 @@ supervisor, the supervisor itself, started now (`romacs-agent--start-child').
 Signals `file-error' while there is none to reach."
   (let ((name (format "romacs-agent-%s" (romacs-agent--key (romacs-agent-id session)))))
     (if (romacs-agent--detached-p session)
-        (make-network-process :name name :family 'local :service (romacs-agent--own-endpoint session)
-                              :coding 'no-conversion :noquery t
-                              :filter #'romacs-agent--filter :sentinel #'romacs-agent--sentinel)
+        (romacs-agent--reach session :name name :coding 'no-conversion :noquery t
+                             :filter #'romacs-agent--filter :sentinel #'romacs-agent--sentinel)
       (romacs-agent--start-child session name))))
 
 (defun romacs-agent--start-child (session name)
@@ -492,11 +492,6 @@ waiting message starts a turn."
     (funcall romacs-agent--settle-function session)))
 
 ;;; Held notes and notes-only host
-
-(defvar romacs-agent--note-hosts (make-hash-table :test #'equal)
-  "Each session id to the connection to the notes-only host started for
-it, or t while that host starts.  Its own, never the session's
-connection: the session has no supervisor attached, whatever it says.")
 
 (defvar romacs-agent--held-notes (make-hash-table :test #'equal)
   "Each session id to its notes waiting for its supervisor, oldest first,
@@ -593,6 +588,7 @@ a host is on its way: it takes them as it attaches."
           ((not (file-directory-p (romacs-agent-dir session)))
            (remhash id romacs-agent--held-notes))
           ((null (gethash id romacs-agent--held-notes)))
+          ((romacs-agent--say-out-of-reach session))
           (t (funcall romacs-agent--notes-host session)))))
 
 (defvar romacs-agent--notes-host #'romacs-agent--launch-notes
@@ -662,10 +658,8 @@ while it does not yet listen; given up, its notes stay held."
       (condition-case nil
           (romacs-agent--notes-greet
            session (romacs-agent--frame
-                    (make-network-process
-                     :name (format "romacs-agent-notes-%s" (romacs-agent--key id))
-                     :family 'local :service (romacs-agent--own-endpoint session)
-                     :coding 'no-conversion :noquery t
+                    (romacs-agent--reach
+                     session :name (format "romacs-agent-notes-%s" (romacs-agent--key id)) :coding 'no-conversion :noquery t
                      :filter #'romacs-agent--filter :sentinel #'romacs-agent--notes-sentinel)))
         (file-error
          (if (> tries 0) (run-at-time 0.1 nil #'romacs-agent--notes-connect session (1- tries))

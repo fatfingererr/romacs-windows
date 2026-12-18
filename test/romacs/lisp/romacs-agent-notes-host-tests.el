@@ -196,7 +196,7 @@ state and runtime directories its own."
    (lambda (session)
      (romacs-agent--note session (romacs-mcp--object "type" "plan"))
      (should (romacs-agent-notes-host-tests--until (lambda () (file-exists-p (romacs-agent-host-socket session))) "its notes-only host listening"))
-     (let ((thief (make-network-process :name "thief" :family 'local :service (romacs-agent-host-socket session)
+     (let ((thief (make-network-process :name "thief" :family (romacs-mcp-endpoint-family (romacs-agent-host-socket session)) :service (romacs-agent-host-socket session)
                                         :noquery t :coding 'no-conversion)))
        (process-send-string thief "{\"attach\":{\"from\":1,\"steal\":true}}\n")
        (accept-process-output nil 0.5)

@@ -512,8 +512,8 @@ ends wait to go to its parent till they are all there, in order."
 
   (defun romacs-agent--local-sockets-p ()
     "Whether this system makes local sockets, which Romacs's tools reach the
-editor through (its endpoint and its relays' routes) and a detached
-supervisor listens on.  Without them no Romacs tool is offered to a
+editor through and a detached supervisor listens on (on Windows named
+pipes in their place, `romacs-mcp-endpoint-family').  Without them no Romacs tool is offered to a
 harness.  How a supervisor runs is `romacs-agent-host-supervision''s."
     (featurep 'make-network-process '(:family local)))
 
@@ -522,7 +522,7 @@ harness.  How a supervisor runs is `romacs-agent-host-supervision''s."
 XDG_RUNTIME_DIR, else /tmp/romacsUID, and on Windows, which has neither
 of the two, this user's own local application data.  A socket's whole
 name has at most 107 bytes (`romacs-agent--check-socket-names'), and HOME
-may be long, so it is not under HOME.  Where Windows names no such
+may be long, so it is not under HOME (a pipe's file has no limit).  Where Windows names no such
 directory, or this system makes no local socket, it is beside the state
 \(never inside it, where each directory is a session's)."
     (let* ((windows (eq system-type 'windows-nt))
@@ -552,7 +552,7 @@ form, readable, and a digest of all of it, since ids made close together
 runtime directory, named by ID alone.  Never read from a record: a copy
 of the state under another runtime directory reaches no supervisor
 outside it."
-  (expand-file-name (concat (romacs-agent--key id) "/host.sock") (romacs-agent--runtime-root)))
+  (expand-file-name (concat (romacs-agent--key id) "/host" romacs-mcp-endpoint-suffix) (romacs-agent--runtime-root)))
 
 (defun romacs-agent--program (name)
   "Romacs's own program NAME, beside the running binary, else on PATH,
@@ -603,11 +603,11 @@ this system can run a supervisor: never another, never silently."
 
 (defun romacs-agent--check-socket-names ()
   "Signal a `user-error' when a supervisor's socket would have a longer
-name than a local socket can (107 bytes, on every system): said here,
-before a session is made, not by a supervisor that never comes up."
+name than a local socket can (107 bytes): said here, before a session is
+made.  A pipe's file (`romacs-mcp-endpoint-family') may have any."
   (let* ((name (romacs-agent--host-socket "00000000-0000-4000-8000-000000000000"))
          (bytes (string-bytes (encode-coding-string (expand-file-name name) 'utf-8))))
-    (when (> bytes 107)
+    (when (and (> bytes 107) (eq (romacs-mcp-endpoint-family name) 'local))
       (user-error "Agent sockets would have names of %d bytes, and a local socket's has at most 107: set XDG_RUNTIME_DIR to a shorter directory of yours than %s"
                   bytes (romacs-agent--runtime-root)))))
 

@@ -1,12 +1,12 @@
 //! The stdio transport's queue (`host_windows.rs`): what reaches stdout, in
 //! what order, and what waits on what. Its sink here is memory, or one held.
-//! The editor's pipes kept from the processes the host starts. And the local
-//! socket its servers attach over.
-use super::{Listener, Outgoing, QUEUED, Stream, accept, close_endpoint, inherit_flag, is_socket, keep_editor_pipes, listen, listen_local, winsock};
+//! The editor's pipes kept from the processes the host starts. And the pipe
+//! its servers attach over.
+use super::{Listener, Outgoing, PipeStream, QUEUED, Stream, close_endpoint, inherit_flag, keep_editor_pipes, listen, listen_local, pipe};
 use std::io::{self, Read, Write};
-use std::net::{Shutdown, TcpStream};
-use std::os::windows::io::{AsRawHandle, AsRawSocket, RawHandle};
-use std::path::PathBuf;
+use std::net::Shutdown;
+use std::os::windows::io::AsRawHandle;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -146,7 +146,7 @@ fn clearing_the_flag_neither_closes_nor_makes_a_handle() {
     assert_eq!(got, "still open");
 }
 
-/// A socket's name in a directory of this test's own, gone with it.
+/// An endpoint's file in a directory of this test's own, gone with it.
 struct Place(PathBuf);
 
 impl Place {
@@ -155,17 +155,29 @@ impl Place {
         std::fs::create_dir_all(&directory).unwrap();
         Self(directory)
     }
-    fn socket(&self) -> PathBuf { self.0.join("host.sock") }
+    fn file(&self) -> PathBuf { self.0.join("host.pipe") }
 }
 
 impl Drop for Place {
     fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
 }
 
+/// A server's connection to the host whose endpoint's file is FILE.
+fn reach(file: &Path) -> PipeStream {
+    PipeStream::new(pipe::connect(file, Duration::from_secs(5)).unwrap()).unwrap()
+}
+
+/// Both ends of one connection: the server's, and the host's.
+fn both(place: &Place) -> (PipeStream, PipeStream) {
+    let listening = listen_local(&place.file()).unwrap();
+    let server = reach(&place.file());
+    (server, listening.accept().unwrap())
+}
+
 #[test]
-fn servers_attach_over_the_socket_one_after_another() {
+fn servers_attach_over_the_pipe_one_after_another() {
     let place = Place::new("turns");
-    let listener = Arc::new(listen(Some(&place.socket())).unwrap());
+    let listener = Arc::new(listen(Some(&place.file())).unwrap());
     let serving = listener.clone();
     std::thread::spawn(move || {
         for stream in serving.incoming().map_while(Result::ok) {
@@ -179,79 +191,161 @@ fn servers_attach_over_the_socket_one_after_another() {
         }
     });
     for said in [b"first", b"secnd", b"third"] {
-        let mut server = TcpStream::from(winsock::connect(&place.socket()).unwrap());
+        let mut server = reach(&place.file());
         server.write_all(said).unwrap();
         let mut heard = Vec::new();
         server.read_to_end(&mut heard).unwrap();
         assert_eq!(heard, said);
     }
     // One gone before it was taken stops nothing.
-    drop(winsock::connect(&place.socket()).unwrap());
-    let mut server = TcpStream::from(winsock::connect(&place.socket()).unwrap());
+    drop(reach(&place.file()));
+    let mut server = reach(&place.file());
     server.write_all(b"after").unwrap();
     server.read_exact(&mut [0; 5]).unwrap();
 }
 
+/// A stop is one line of a connection its editor closed at once: it is read
+/// whether the host was waiting for it or not.
 #[test]
-fn only_an_ended_hosts_socket_is_replaced() {
-    let place = Place::new("left");
-    let live = listen_local(&place.socket()).unwrap();
-    assert_eq!(listen_local(&place.socket()).unwrap_err().to_string(), "is live");
-    drop(live);
-    assert!(std::fs::symlink_metadata(place.socket()).is_ok(), "an ended host leaves its socket's file");
-    drop(listen_local(&place.socket()).unwrap());
-    std::fs::remove_file(place.socket()).unwrap();
-    std::fs::write(place.socket(), "someone's").unwrap();
-    assert_eq!(listen_local(&place.socket()).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
-    assert_eq!(std::fs::read_to_string(place.socket()).unwrap(), "someone's");
+fn a_line_is_read_though_its_server_has_gone() {
+    let place = Place::new("brief");
+    let listening = listen_local(&place.file()).unwrap();
+    for waits in [false, true] {
+        let file = place.file();
+        let brief = move || { if waits { std::thread::sleep(Duration::from_millis(100)); } writeln!(reach(&file), r#"{{"stop":true}}"#).unwrap() };
+        let sending = std::thread::spawn(brief);
+        if !waits { while !sending.is_finished() { std::thread::yield_now(); } }
+        let mut said = String::new();
+        listening.accept().unwrap().read_to_string(&mut said).unwrap();
+        assert_eq!(said, "{\"stop\":true}\n", "waiting: {waits}");
+        sending.join().unwrap();
+    }
 }
 
 #[test]
-fn a_name_too_long_for_a_socket_is_refused_whole() {
+fn only_an_ended_hosts_file_is_replaced() {
+    let place = Place::new("left");
+    let live = listen_local(&place.file()).unwrap();
+    assert_eq!(listen_local(&place.file()).err().unwrap().to_string(), "is live");
+    // Live too with no room: nothing here takes the client that first look was, so the one instance is its still.
+    assert_eq!(pipe::connect(&place.file(), Duration::ZERO).unwrap_err().raw_os_error(), Some(pipe::BUSY));
+    assert_eq!(listen_local(&place.file()).err().unwrap().to_string(), "is live");
+    drop(live);
+    assert!(std::fs::symlink_metadata(place.file()).is_ok(), "an ended host leaves its endpoint's file");
+    drop(listen_local(&place.file()).unwrap());
+    // One that ended before it wrote its file.
+    std::fs::write(place.file(), "").unwrap();
+    drop(listen_local(&place.file()).unwrap());
+    std::fs::write(place.file(), "someone's").unwrap();
+    assert_eq!(listen_local(&place.file()).err().unwrap().kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read_to_string(place.file()).unwrap(), "someone's");
+    std::fs::remove_file(place.file()).unwrap();
+    std::fs::create_dir(place.file()).unwrap();
+    assert!(listen_local(&place.file()).is_err() && place.file().is_dir());
+}
+
+#[test]
+fn a_session_s_path_may_be_long() {
     let place = Place::new("long");
-    let base = place.0.to_str().unwrap().len() + 1;
-    assert!(listen_local(&place.0.join("s".repeat(107 - base))).is_ok(), "107 bytes");
-    let refused = listen_local(&place.0.join("s".repeat(108 - base))).unwrap_err();
-    assert_eq!(refused.kind(), io::ErrorKind::InvalidInput, "{refused}");
-    // Bytes, not characters: three a piece here.
-    let refused = listen_local(&place.0.join("\u{5C08}".repeat((110 - base) / 3 + 1))).unwrap_err();
-    assert_eq!(refused.kind(), io::ErrorKind::InvalidInput, "{refused}");
+    let mut dir = place.0.clone();
+    while dir.as_os_str().len() < 900 { dir.push("\u{5C08}\u{684C} long".repeat(8)); }
+    let file = dir.join("host.pipe");
+    let listening = listen_local(&file).unwrap();
+    reach(&file).write_all(b"hello").unwrap();
+    let mut said = Vec::new();
+    listening.accept().unwrap().read_to_end(&mut said).unwrap();
+    assert_eq!(said, b"hello");
+    close_endpoint(Some(&file));
 }
 
 #[test]
 fn a_server_that_reads_nothing_is_waited_for_a_bounded_time() {
     let place = Place::new("stall");
-    let listener = listen_local(&place.socket()).unwrap();
-    let _server = winsock::connect(&place.socket()).unwrap();
-    let mut stream = Stream::Socket(TcpStream::from(accept(&listener).unwrap()));
+    let (_server, host) = both(&place);
+    let mut stream = Stream::Pipe(host);
     stream.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
     let at = Instant::now();
     let block = vec![b'x'; 65536];
-    let refused = (0..1000).find_map(|_| stream.write_all(&block).err()).expect("64 MiB went to a server that reads nothing");
-    assert!(at.elapsed() >= Duration::from_secs(1) && at.elapsed() < Duration::from_secs(20), "{refused} after {:?}", at.elapsed());
+    let sent = (0..1000).position(|_| stream.write_all(&block).is_err()).expect("64 MiB went to a server that reads nothing");
+    assert!((1..=16).contains(&sent), "{sent} blocks of 64 KiB were taken");
+    assert!(at.elapsed() >= Duration::from_millis(1900) && at.elapsed() < Duration::from_secs(20), "{:?}", at.elapsed());
+}
+
+/// The supervisor keeps a clone for reading while it waits for its harness:
+/// its server must see a shut connection end all the same.
+#[test]
+fn a_shut_connection_ends_for_its_peer_whatever_clones_there_are() {
+    let place = Place::new("shut");
+    let (mut server, host) = both(&place);
+    let unused = host.try_clone().unwrap();
+    let mut reading = host.try_clone().unwrap();
+    let reader = std::thread::spawn(move || reading.read(&mut [0; 8]).unwrap());
+    std::thread::sleep(Duration::from_millis(50));
+    let mut last = host.try_clone().unwrap();
+    last.write_all(b"last").unwrap();
+    assert_eq!(host.shutdown(Shutdown::Write).unwrap_err().kind(), io::ErrorKind::Unsupported);
+    host.shutdown(Shutdown::Both).unwrap();
+    assert_eq!(reader.join().unwrap(), 0, "a read under way ends");
+    let mut heard = Vec::new();
+    server.read_to_end(&mut heard).unwrap();
+    assert_eq!(heard, b"last", "what was written before is read, then the end comes");
+    assert_eq!(last.write(b"more").unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+    assert_eq!(last.read(&mut [0; 8]).unwrap(), 0);
+    drop(unused);
 }
 
 #[test]
-fn a_connection_taken_is_inherited_by_no_child() {
-    let place = Place::new("kept");
-    let listener = listen_local(&place.socket()).unwrap();
-    let _server = winsock::connect(&place.socket()).unwrap();
-    let taken = accept(&listener).unwrap();
-    for socket in [listener.as_raw_socket(), taken.as_raw_socket()] {
-        assert!(!inherit_flag(socket as RawHandle, false).unwrap());
+fn both_ways_at_once_and_whole() {
+    let place = Place::new("ways");
+    let (server, host) = both(&place);
+    let sides = [(server, 1_u8), (host, 2_u8)].map(|(mut end, mark)| {
+        let mut reading = end.try_clone().unwrap();
+        // Each writes 3 MiB, more than both buffers, while it reads the other's.
+        let writer = std::thread::spawn(move || { end.write_all(&vec![mark; 3 << 20]).unwrap(); end });
+        (mark, writer, std::thread::spawn(move || { let mut all = vec![0; 3 << 20]; reading.read_exact(&mut all).unwrap(); all }))
+    });
+    for (mark, writer, reader) in sides {
+        assert!(reader.join().unwrap().iter().all(|&byte| byte == 3 - mark));
+        drop(writer.join().unwrap());
     }
 }
 
 #[test]
-fn a_host_about_to_end_takes_its_socket_away() {
+fn a_host_about_to_end_takes_its_file_away() {
     let place = Place::new("end");
-    let Listener::Socket(_listening) = listen(Some(&place.socket())).unwrap() else { panic!("no socket") };
-    close_endpoint(Some(&place.socket()));
-    assert!(std::fs::symlink_metadata(place.socket()).is_err());
-    assert!(winsock::connect(&place.socket()).is_err());
+    let Listener::Pipe(_listening) = listen(Some(&place.file())).unwrap() else { panic!("no pipe") };
+    close_endpoint(Some(&place.file()));
+    assert!(std::fs::symlink_metadata(place.file()).is_err());
+    assert!(pipe::connect(&place.file(), Duration::ZERO).is_err());
 }
 
-/// `{"stop":true}` over a real socket, against what a harness here does: one
+#[test]
+#[expect(unsafe_code, reason = "std does not count handles")]
+fn hundreds_of_connections_leave_no_handle() {
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
+    let place = Place::new("count");
+    let listening = listen_local(&place.file()).unwrap();
+    let count = || {
+        let mut count = 0;
+        // UNSAFE(std does not count handles)
+        // SAFETY: this process's own pseudo-handle, and COUNT, a live local.
+        assert_ne!(unsafe { GetProcessHandleCount(GetCurrentProcess(), &raw mut count) }, 0);
+        count
+    };
+    let mut counts = Vec::new();
+    for n in 0..300 {
+        let mut server = reach(&place.file());
+        let host = listening.accept().unwrap();
+        server.write_all(b"x").unwrap();
+        if n % 2 == 0 { host.shutdown(Shutdown::Both).unwrap(); }
+        drop((server, host));
+        if n % 100 == 50 { counts.push(count()); }
+    }
+    // Other tests of this process open and close theirs meanwhile.
+    assert!(counts[2] < counts[0] + 100, "{counts:?}");
+}
+
+/// `{"stop":true}` over a real pipe, against what a harness here does: one
 /// ends with its stdin, one reads nothing and is ended once its grace is
 /// over, though a line it never reads holds the attached server's connection.
 #[test]
@@ -263,41 +357,17 @@ fn a_harness_asked_to_stop_ends() {
         let stdin = Arc::new(Mutex::new(child.stdin.take()));
         let stop = Arc::new(crate::Stop::new(stdin.clone()));
         let shared = crate::Shared { seq: 0, store: crate::Store::open(&place.0).unwrap(), attached: None, next_attachment: 0, stdin: stdin.clone(), closed: false };
-        crate::serve_all(listen(Some(&place.socket())).unwrap(), Arc::new(Mutex::new(shared)), Some(stop.clone()));
-        let connect = || TcpStream::from(winsock::connect(&place.socket()).unwrap());
-        let mut attached = connect();
+        crate::serve_all(listen(Some(&place.file())).unwrap(), Arc::new(Mutex::new(shared)), Some(stop.clone()));
+        let mut attached = reach(&place.file());
         writeln!(attached, r#"{{"attach":{{"from":1,"steal":false}}}}"#).unwrap();
         if line > 0 {
             writeln!(attached, r#"{{"write":"{}"}}"#, "x".repeat(line)).unwrap();
             while stdin.try_lock().is_ok() { std::thread::sleep(Duration::from_millis(10)); }
         }
         let started = Instant::now();
-        writeln!(connect(), r#"{{"stop":true}}"#).unwrap();
+        writeln!(reach(&place.file()), r#"{{"stop":true}}"#).unwrap();
         crate::wait_while_kept(&mut child, &place.0, &stop).unwrap();
         assert_eq!(started.elapsed() >= crate::host_stop::STOP_GRACE, !ends_by_itself, "{program} took {:?}", started.elapsed());
-        close_endpoint(Some(&place.socket()));
-    }
-}
-
-/// What stands where the socket goes and is no socket is left, whatever kind
-/// of thing it is, and refuses the start.
-#[test]
-fn only_a_socket_is_ever_taken_away() {
-    let place = Place::new("kinds");
-    std::fs::write(place.socket(), "mine").unwrap();
-    assert!(!is_socket(&place.socket()));
-    assert!(listen_local(&place.socket()).is_err());
-    assert_eq!(std::fs::read(place.socket()).unwrap(), b"mine");
-    std::fs::remove_file(place.socket()).unwrap();
-    std::fs::create_dir(place.socket()).unwrap();
-    assert!(!is_socket(&place.socket()) && listen_local(&place.socket()).is_err() && place.socket().is_dir());
-    std::fs::remove_dir(place.socket()).unwrap();
-    drop(listen_local(&place.socket()).unwrap());
-    assert!(is_socket(&place.socket()), "an ended host's");
-    // Windows's own stand-ins for its store's programs are reparse points too, neither link nor directory, where there
-    // are any.
-    let programs = std::env::var_os("LOCALAPPDATA").map(|local| PathBuf::from(local).join("Microsoft/WindowsApps"));
-    for entry in programs.and_then(|programs| std::fs::read_dir(programs).ok()).into_iter().flatten().flatten() {
-        assert!(!is_socket(&entry.path()), "{}", entry.path().display());
+        close_endpoint(Some(&place.file()));
     }
 }

@@ -608,7 +608,9 @@ keeps the conversation there."
     (romacs-agent--resume-now session)))
 
 (defun romacs-agent--check-resume (session)
-  "Check SESSION's configuration directory and launch companions."
+  "Check SESSION's configuration directory and launch companions, and
+that no supervisor out of reach has it (`romacs-agent--out-of-reach')."
+  (when-let* ((why (romacs-agent--out-of-reach session))) (user-error "%s" why))
   (romacs-agent--check-session-config session)
   (romacs-agent--check-companions))
 

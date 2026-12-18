@@ -53,7 +53,10 @@ Python interpreter) is never loaded in process.
   (`romacs-service-socket-dir`, created mode `0700` by
   `romacs-service-ensure-socket-dir`):
   `$XDG_RUNTIME_DIR/romacs/services/NAME.sock`, the socket owned by the
-  user. No TCP listener.
+  user. No TCP listener. On Windows, where a socket's whole path must fit
+  107 bytes, the agent host and its relay meet the editor at a named pipe
+  instead, found through a file in the same private directories
+  (`crates/romacs-record/src/pipe.rs`); the lines are the same.
 - **Stdio** is allowed for one-shot tools (convert this file, answer this
   query, exit): a request on stdin, a reply on stdout, the exit status as
   the outcome. Pandoc used as a converter is this case.

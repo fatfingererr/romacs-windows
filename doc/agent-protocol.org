@@ -47,7 +47,11 @@ written to no more.
   ends a turn (Claude =result=, Codex =turn/completed=), a note and an exit
   are synced.
 - *Socket:* =$XDG_RUNTIME_DIR/romacs/agents/KEY/host.sock=, where that is
-  not set under =/tmp/romacsUID=, on Windows under =%LOCALAPPDATA%=.
+  not set under =/tmp/romacsUID=.  On Windows it is a named pipe, found
+  through =KEY/host.pipe= there or under =%LOCALAPPDATA%=: a file of one
+  line, the pipe's name, which the host draws at random and writes once it
+  listens.  A client reads it at each connect and never makes a name up.
+  The pipe is its user's alone, for programs of the host's integrity level.
   - The server's first line is ={"attach":{"from":N,"steal":B}}=.  The
     host replays every record from seq N inclusive, then acknowledges
     with ={"attached":ID}=, or ={"attached":ID,"notesOnly":true}= from a

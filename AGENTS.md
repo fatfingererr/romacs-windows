@@ -50,7 +50,8 @@ possible; say so where you do.
      always-present local engines live in Rust (mail, documents, spell), while
      stateful protocols, PTY/terminal emulation, crash-prone runtimes and
      foreign ecosystems (browser/CEF, terminal helper, agent host, keeper,
-     Elixir/BEAM services) run out of process over private `AF_UNIX` sockets.
+     Elixir/BEAM services) run out of process over private `AF_UNIX` sockets
+     (on Windows the agent host and its relay over named pipes).
 - A turn can interleave with other turns at a wait, including a blocking host
   call (`HOST(block)`). GNU threads yield in `accept-process-output`
   (process.c:5567 and 5830), and `call-process` can run redisplay Lisp while it

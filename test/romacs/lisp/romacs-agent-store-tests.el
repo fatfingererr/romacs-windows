@@ -63,7 +63,16 @@
           (should-not restored)
           (romacs-agent-mark "aaaaaaaa-0000-4000-8000-000000000001" 'watches t)
           (romacs-agent--restore-at-startup)
-          (should restored))
+          (should restored)
+          ;; A supervisor's endpoint alone does it too, by whatever name this system gives it.
+          (delete-directory (romacs-agent--marks-dir) t)
+          (setq restored nil)
+          (let* ((id "aaaaaaaa-0000-4000-8000-000000000001") (endpoint (romacs-agent--host-socket id)))
+            (make-directory (file-name-directory endpoint) t)
+            (write-region "" nil endpoint nil 'silent)
+            (romacs-agent--restore-at-startup)
+            (should restored)
+            (should (gethash id (romacs-agent--live-ids (list id))))))
       (delete-directory root t))))
 
 (ert-deftest romacs-agent-store-settle-recorded-leaves-session-unloaded ()

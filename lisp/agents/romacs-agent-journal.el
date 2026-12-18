@@ -519,13 +519,19 @@ prompt a cold summary may not hold."
          (equal (file-attribute-modes attributes) "drwx------"))))
 
 (defun romacs-agent--own-endpoint (session)
-  "The socket SESSION's supervisor is to be reached at.  On Windows only
-where its directory is this user's alone, which is all that guards a
-socket there: else a `file-error', as for one nothing answers at."
+  "The endpoint SESSION's supervisor is to be reached at.  On Windows only
+where its directory is this user's alone, which is what guards the file
+there: else a `file-error', as for one nothing answers at."
   (let ((socket (romacs-agent-host-socket session)))
     (when (and (eq system-type 'windows-nt) (not (romacs-agent--own-directory-p (file-name-directory socket))))
       (signal 'file-error (list "Connecting to a supervisor" "its directory is not this user's alone" socket)))
     socket))
+
+(defun romacs-agent--reach (session &rest arguments)
+  "A connection to SESSION's supervisor, made with ARGUMENTS of
+`make-network-process'.  A `file-error' while none is to be reached."
+  (let ((file (romacs-agent--own-endpoint session)))
+    (apply #'make-network-process :family (romacs-mcp-endpoint-family file) :service file arguments)))
 
 (defun romacs-agent--fetch-ring (session)
   "Request a read-only ring snapshot from SESSION's live ring host socket.
@@ -535,10 +541,8 @@ Return `(:meta HASH :records LIST)' for a ring host, or nil otherwise."
     (when (and (romacs-agent--ring-host-p session) socket (file-exists-p socket))
       (condition-case nil
           (let* ((chunks nil) (done nil)
-                 (proc (make-network-process
-                        :name "romacs-agent-ring" :family 'local
-                        :service (romacs-agent--own-endpoint session)
-                        :coding 'no-conversion :noquery t
+                 (proc (romacs-agent--reach
+                        session :name "romacs-agent-ring" :coding 'no-conversion :noquery t
                         :filter (lambda (_p chunk) (push chunk chunks))
                         :sentinel (lambda (_p _ev) (setq done t)))))
             (unwind-protect

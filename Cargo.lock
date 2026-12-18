@@ -3732,6 +3732,7 @@ name = "romacs-mcp"
 version = "0.1.2"
 dependencies = [
  "romacs-json",
+ "romacs-record",
  "serde_json",
  "windows-sys 0.61.2",
 ]

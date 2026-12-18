@@ -177,7 +177,7 @@
     (unwind-protect
         (cl-letf (((symbol-function 'romacs-agent--keep-soon) #'ignore))
           (setq listener (make-network-process
-                          :name "summary-supervisor" :family 'local :service socket
+                          :name "summary-supervisor" :family (romacs-mcp-endpoint-family socket) :service socket
                           :server t :noquery t :filter #'ignore
                           :log (lambda (_server client _message) (setq peer client))))
           (setf (romacs-agent-host-socket session) socket)
