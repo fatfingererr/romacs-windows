@@ -1044,6 +1044,25 @@ IDS, `started' and `ended', units of SEQ starting and ending `t9'."
       (should (< (string-search "exited with it unanswered" text) (string-search "later run" text))))
     (should-not romacs-agent-log--ended-asks)))
 
+(ert-deftest romacs-agent-log-a-call-the-run-s-hold-puts-to-the-user-is-drawn-once ()
+  ;; M3: a tool call this chat met when it was not its user's (its run let
+  ;; Romacs allow it, or its hold was on its way) is drawn waiting when
+  ;; the hold comes back, once, whichever this editor's own policy.
+  (dolist (policy '(ask allow))
+    (romacs-agent-log-tests--with
+      (let ((romacs-agent-approval-policy policy)
+            (hold '(:type approval-held :approval ask)))
+        (setf (romacs-agent-driver-state session) (list :approval 'allow))
+        (puthash "r" t (romacs-agent-approvals session))
+        (romacs-agent--raise session '(:type approval :request-id "r" :tool "Bash"))
+        (draw :type 'approval :request-id "r" :tool "Bash")
+        (should-not romacs-agent-log--asks)
+        (dotimes (_ 2)
+          (romacs-agent--raise session hold)
+          (romacs-agent-log--draw-live session hold))
+        (should (equal (mapcar #'romacs-agent-log-ask-id romacs-agent-log--asks) '("r")))
+        (should (= 1 (how-many "wants to run" (point-min) (point-max))))))))
+
 (ert-deftest romacs-agent-log-an-answer-without-its-actor-says-who ()
   ;; A service older than :actor sends who alone.
   (romacs-agent-log-tests--with

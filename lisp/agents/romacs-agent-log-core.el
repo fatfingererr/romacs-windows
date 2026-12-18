@@ -394,8 +394,10 @@ waits on (`romacs-agent-log-source-approvals').")
   nil)
 
 (cl-defgeneric romacs-agent-log-source-answers-p (_source _session _event)
-  "Whether this editor answers SESSION's approval EVENT itself, by its
-policy, as SOURCE has it: no other source's requests."
+  "Whether this editor does not put SESSION's approval EVENT to its user
+as it comes, as SOURCE has it: it answers it by its policy, or asks once
+the run's hold is recorded, when the chat draws what waits
+\(`romacs-agent-log--sync-asks').  No other source's requests."
   nil)
 
 (cl-defgeneric romacs-agent-log-source-directory (_source _session)

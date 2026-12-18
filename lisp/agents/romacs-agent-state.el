@@ -217,11 +217,42 @@ presented, nor anything else only its user answers."
 harness's own).  A plan presented or a question is the user's to answer."
   (and (eq (romacs-agent--policy session) 'allow) (romacs-agent--tool-call-p event)))
 
+(defun romacs-agent--awaits-hold-p (session event)
+  "Whether SESSION's approval EVENT is put to its user only once the run's
+hold is in its records: a tool call its run would let Romacs allow, met
+by an editor whose own `romacs-agent-approval-policy' asks.  So no user is
+asked what the records still let another editor allow."
+  (and (romacs-agent--tool-call-p event)
+       (eq (plist-get (romacs-agent-driver-state session) :approval) 'allow)
+       (not (eq romacs-agent-approval-policy 'allow))))
+
+(defun romacs-agent--unasked-tool-calls (session)
+  "The ids of the tool calls SESSION's harness waits on that no user is
+asked (`romacs-agent-asks'), the oldest first."
+  (let ((ids nil))
+    (maphash (lambda (id request)
+               (when (and (not (member id (romacs-agent-asks session)))
+                          (romacs-agent--tool-call-p (romacs-agent-request-event session id request)))
+                 (push id ids)))
+             (romacs-agent-approvals session))
+    (nreverse ids)))
+
+(defun romacs-agent--ask-user (session id &optional questions)
+  "Put SESSION's request ID to its user: one of its asks, and of its
+questions when QUESTIONS; SESSION waits on them."
+  (romacs-agent--set-asks session (cons id (romacs-agent-asks session)))
+  (when questions
+    (romacs-agent--set-questions session (cons id (romacs-agent-questions session))))
+  (setf (romacs-agent-state session) 'waiting-approval))
+
 (defun romacs-agent--apply-held-event (session event)
   "SESSION's run asks from EVENT on, a `policy' note's
-\(`romacs-agent--policy'): one never makes it looser."
+\(`romacs-agent--policy'): one never makes it looser.  Each tool call
+waiting that no user was asked is put to its user now."
   (when (eq (plist-get event :approval) 'ask)
-    (setf (romacs-agent-driver-state session) (plist-put (romacs-agent-driver-state session) :approval 'ask))))
+    (setf (romacs-agent-driver-state session) (plist-put (romacs-agent-driver-state session) :approval 'ask))
+    (dolist (id (romacs-agent--unasked-tool-calls session))
+      (romacs-agent--ask-user session id))))
 
 (defun romacs-agent--allow-tool-calls (session)
   "Answer every request SESSION's harness waits on that no user is asked
@@ -414,15 +445,16 @@ Its approval policy is the one its record says (`romacs-agent--policy')."
         (romacs-agent-startup-pending session) nil))
 
 (defun romacs-agent--apply-approval-event (session event)
-  "Register what the user must answer in EVENT or arrange the policy reply."
+  "Register what the user must answer in EVENT or arrange the policy reply.
+A tool call that waits for its run's hold (`romacs-agent--awaits-hold-p')
+is neither: its user is asked once that hold comes back
+\(`romacs-agent--apply-held-event')."
   (let ((id (plist-get event :request-id)))
-    (if (romacs-agent--auto-answer-p session event)
-        (when (and romacs-agent--auto-answer-function (romacs-agent--live-p session))
-          (run-at-time 0 nil romacs-agent--auto-answer-function session id))
-      (romacs-agent--set-asks session (cons id (romacs-agent-asks session)))
-      (when (plist-get event :questions)
-        (romacs-agent--set-questions session (cons id (romacs-agent-questions session))))
-      (setf (romacs-agent-state session) 'waiting-approval))))
+    (cond ((romacs-agent--auto-answer-p session event)
+           (when (and romacs-agent--auto-answer-function (romacs-agent--live-p session))
+             (run-at-time 0 nil romacs-agent--auto-answer-function session id)))
+          ((romacs-agent--awaits-hold-p session event))
+          (t (romacs-agent--ask-user session id (plist-get event :questions))))))
 
 (defun romacs-agent--apply-answered-event (session id)
   "Remove request ID from SESSION's pending user answers."

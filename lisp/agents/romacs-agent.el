@@ -197,22 +197,25 @@ behalf: what it does not allow waits on the user."
 (setq romacs-agent--auto-answer-function #'romacs-agent--answer-unasked)
 
 (defun romacs-agent--hold-approval (session &optional event)
-  "Journal that SESSION's run asks, a `policy' note, once this editor asks
-its user a tool call the run would let Romacs allow: every editor that
-reads its records after, whatever its own policy, asks it too
-\(`romacs-agent--policy').  EVENT is a request raised live; with none, on
-catching up, any tool call still asked.  Only from its live records."
-  (when (and (romacs-agent--live-p session) (not (eq romacs-agent-approval-policy 'allow))
-             (eq (plist-get (romacs-agent-driver-state session) :approval) 'allow)
-             (if event
-                 (and (eq (plist-get event :type) 'approval) (romacs-agent--tool-call-p event))
-               (cl-some (lambda (id) (when-let* ((wire (gethash id (romacs-agent-approvals session))))
-                                       (romacs-agent--tool-call-p (romacs-agent-request-event session id wire))))
-                        (romacs-agent-asks session))))
-    (setf (romacs-agent-driver-state session) (plist-put (romacs-agent-driver-state session) :approval 'ask))
-    (condition-case err
-        (romacs-agent--note session (romacs-mcp--object "type" "policy" "approval" "ask"))
-      (error (message "Romacs could not record that %s asks: %s" (romacs-agent-title session) (error-message-string err))))))
+  "Journal that SESSION's run asks, a `policy' note, once this editor meets
+a tool call the run would let Romacs allow and it asks
+\(`romacs-agent--awaits-hold-p'): EVENT, a request raised live, or with
+none, on catching up, any such call still waiting.  The call is put to
+its user when the note's record comes back (`romacs-agent--apply-held-event'),
+and every editor that reads the records after, whatever its own policy,
+asks it too.  Once a run, only from its live records.  A note that cannot
+be sent holds the run here alone, its calls put to its user all the same."
+  (let ((state (romacs-agent-driver-state session)))
+    (when (and (romacs-agent--live-p session) (not (plist-get state :holding))
+               (if event
+                   (and (eq (plist-get event :type) 'approval) (romacs-agent--awaits-hold-p session event))
+                 (and (not (eq romacs-agent-approval-policy 'allow)) (eq (plist-get state :approval) 'allow)
+                      (romacs-agent--unasked-tool-calls session))))
+      (setf (romacs-agent-driver-state session) (plist-put state :holding t))
+      (condition-case err
+          (romacs-agent--note session (romacs-mcp--object "type" "policy" "approval" "ask"))
+        (error (message "Romacs could not record that %s asks: %s" (romacs-agent-title session) (error-message-string err))
+               (romacs-agent--raise session (list :type 'approval-held :approval 'ask)))))))
 
 (add-hook 'romacs-agent-event-functions #'romacs-agent--hold-approval)
 (add-hook 'romacs-agent-caught-up-functions #'romacs-agent--hold-approval)

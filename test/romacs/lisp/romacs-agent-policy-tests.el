@@ -28,6 +28,18 @@ collects what it answers; timers run at once."
   (puthash id t (romacs-agent-approvals session))
   (romacs-agent--raise session (list :type 'approval :request-id id :tool "Bash" :user user)))
 
+(defmacro romacs-agent-policy-tests--notes (&rest body)
+  "BODY with the notes written to records collected in `notes'."
+  (declare (indent 0))
+  `(let ((notes nil))
+     (cl-letf (((symbol-function 'romacs-agent--note) (lambda (_s note) (push note notes))))
+       ,@body)))
+
+(defun romacs-agent-policy-tests--run (session approval)
+  "SESSION's run as its record says, APPROVAL its note's word or nil."
+  (romacs-agent--raise session (car (romacs-agent--record-note-events
+                                     (apply #'romacs-mcp--object "type" "run" (and approval (list "approval" approval)))))))
+
 (ert-deftest romacs-agent-policy-allows-a-tool-call-unasked ()
   (romacs-agent-policy-tests--with t
     (let ((romacs-agent-approval-policy 'allow))
@@ -52,11 +64,27 @@ collects what it answers; timers run at once."
       (should (equal (sort (mapcar #'car answered) #'string<) '("b1" "b2"))))))
 
 (ert-deftest romacs-agent-policy-ask-asks ()
+  ;; An editor that asks, on a run launched under `allow': its user is
+  ;; asked once the run's hold is in its records, never before, as until
+  ;; then another editor reading them may allow the call.  (Before the
+  ;; integration review the call was put to the user as it came, and the
+  ;; hold followed it: a window in which both could happen.)  On a run
+  ;; that asks, at once.
   (romacs-agent-policy-tests--with t
-    (let ((romacs-agent-approval-policy 'ask))
-      (romacs-agent-policy-tests--ask session "a1")
-      (should-not answered)
-      (should (eq (romacs-agent-state session) 'waiting-approval)))))
+    (romacs-agent-policy-tests--notes
+      (let ((romacs-agent-approval-policy 'ask))
+        (romacs-agent-policy-tests--ask session "a1")
+        (should-not answered)
+        (should-not (romacs-agent-asks session))
+        (should (eq (romacs-agent-state session) 'running))
+        (should (= (length notes) 1))
+        (romacs-agent--raise session (car (romacs-agent--record-note-events (car notes))))
+        (should (equal (romacs-agent-asks session) '("a1")))
+        (should (eq (romacs-agent-state session) 'waiting-approval))
+        (romacs-agent-policy-tests--ask session "a2")
+        (should (equal (romacs-agent-asks session) '("a2" "a1")))
+        (should (= (length notes) 1))
+        (should-not answered)))))
 
 (ert-deftest romacs-agent-policy-catching-up-allows-what-waits ()
   (romacs-agent-policy-tests--with nil
@@ -83,18 +111,6 @@ collects what it answers; timers run at once."
       (should-not answered))))
 
 ;;; Attached again: what its user was asked stays theirs.
-
-(defmacro romacs-agent-policy-tests--notes (&rest body)
-  "BODY with the notes written to records collected in `notes'."
-  (declare (indent 0))
-  `(let ((notes nil))
-     (cl-letf (((symbol-function 'romacs-agent--note) (lambda (_s note) (push note notes))))
-       ,@body)))
-
-(defun romacs-agent-policy-tests--run (session approval)
-  "SESSION's run as its record says, APPROVAL its note's word or nil."
-  (romacs-agent--raise session (car (romacs-agent--record-note-events
-                                     (apply #'romacs-mcp--object "type" "run" (and approval (list "approval" approval)))))))
 
 (ert-deftest romacs-agent-policy-a-looser-editor-answers-nothing-asked ()
   ;; The case reported: a run launched under `ask', a tool call waiting,
@@ -144,10 +160,15 @@ collects what it answers; timers run at once."
       (let ((romacs-agent-approval-policy 'ask))
         (romacs-agent-policy-tests--ask session "r1")
         (should-not notes)
+        (should-not (romacs-agent-asks session))
         (setf (romacs-agent-caught-up session) t)
         (romacs-agent--run-hook 'romacs-agent-caught-up-functions session)
+        (romacs-agent--run-hook 'romacs-agent-caught-up-functions session)
         (should (= (length notes) 1))
-        (should (eq (romacs-agent--policy session) 'ask))))))
+        (should (eq (romacs-agent--policy session) 'ask))
+        (should-not (romacs-agent-asks session))
+        (romacs-agent--raise session (car (romacs-agent--record-note-events (car notes))))
+        (should (equal (romacs-agent-asks session) '("r1")))))))
 
 (ert-deftest romacs-agent-policy-the-records-say-the-run-s-policy ()
   ;; A run's note says its policy; none, or another word, asks; a `policy'
@@ -269,6 +290,84 @@ collects what it answers; timers run at once."
             (should (eq (resumed 3 4) 'allow))
             (should (eq (resumed "null" 4) 'allow))))
       (delete-directory dir t))))
+
+(ert-deftest romacs-agent-policy-a-run-that-asks-asks-at-once ()
+  ;; A run its records say asks: its calls are put to the user as they come,
+  ;; whatever the editor, and no hold is written.
+  (romacs-agent-policy-tests--with t
+    (romacs-agent-policy-tests--notes
+      (dolist (policy '(ask allow))
+        (let ((romacs-agent-approval-policy policy))
+          (romacs-agent-policy-tests--run session "ask")
+          (romacs-agent-policy-tests--ask session (symbol-name policy))
+          (should (equal (romacs-agent-asks session) (list (symbol-name policy))))
+          (romacs-agent--raise session '(:type done :seq 9))))
+      (should-not notes)
+      (should-not answered))))
+
+(ert-deftest romacs-agent-policy-a-hold-never-recorded-asked-no-one ()
+  ;; Gate D's window: the editor that asks is gone (killed, its attachment
+  ;; taken) before its hold is in the records.  It asked its user nothing,
+  ;; so the `allow' editor attached next allows the call by the run's own
+  ;; policy, and no call a user was shown is answered by a policy.
+  (romacs-agent-policy-tests--with t
+    (romacs-agent-policy-tests--notes
+      (let ((romacs-agent-approval-policy 'ask))
+        (romacs-agent-policy-tests--ask session "r1")
+        (should (= (length notes) 1))
+        (should-not (romacs-agent-asks session))
+        (should-not (eq (romacs-agent-state session) 'waiting-approval)))
+      (let ((romacs-agent-approval-policy 'allow)
+            (next (romacs-agent--make :id "p2" :harness 'claude :state 'running)))
+        (puthash "p2" next romacs-agent--sessions)
+        (romacs-agent-policy-tests--run next "allow")
+        (romacs-agent-policy-tests--ask next "r1")
+        (setf (romacs-agent-caught-up next) t)
+        (romacs-agent--allow-tool-calls next)
+        (should (equal answered '(("r1" t))))))))
+
+(ert-deftest romacs-agent-policy-a-hold-after-its-call-puts-it-to-the-user ()
+  ;; M3: a hold is recorded after the call it was made for.  An `allow'
+  ;; editor folding both puts that call to its user, once, and allows
+  ;; nothing; a question met before it stays asked.
+  (romacs-agent-policy-tests--with nil
+    (let ((romacs-agent-approval-policy 'allow)
+          (hold (car (romacs-agent--record-note-events (romacs-mcp--object "type" "policy" "approval" "ask")))))
+      (romacs-agent-policy-tests--run session "allow")
+      (romacs-agent-policy-tests--ask session "r1")
+      (romacs-agent-policy-tests--ask session "q1" t)
+      (should (equal (romacs-agent-asks session) '("q1")))
+      (romacs-agent--raise session hold)
+      (should (equal (romacs-agent-asks session) '("r1" "q1")))
+      (should (eq (romacs-agent-state session) 'waiting-approval))
+      (romacs-agent--raise session hold)
+      (should (equal (romacs-agent-asks session) '("r1" "q1")))
+      (setf (romacs-agent-caught-up session) t)
+      (romacs-agent--allow-tool-calls session)
+      (should-not answered))))
+
+(ert-deftest romacs-agent-policy-a-late-hold-asks-nothing-answered ()
+  ;; The hold's record comes back after its call was answered (by the
+  ;; editor attached meanwhile): nothing is put to the user.
+  (romacs-agent-policy-tests--with t
+    (romacs-agent-policy-tests--notes
+      (let ((romacs-agent-approval-policy 'ask))
+        (romacs-agent-policy-tests--ask session "r1")
+        (romacs-agent--raise session (romacs-agent--apply-record-event session '(:type answered :request-id "r1")))
+        (romacs-agent--raise session (car (romacs-agent--record-note-events (car notes))))
+        (should-not (romacs-agent-asks session))
+        (should-not answered)))))
+
+(ert-deftest romacs-agent-policy-a-hold-not-sent-still-asks ()
+  ;; A hold that cannot be sent holds the run here alone: its call is put
+  ;; to the user all the same, not lost.
+  (romacs-agent-policy-tests--with t
+    (cl-letf (((symbol-function 'romacs-agent--note) (lambda (&rest _) (error "No host"))))
+      (let ((romacs-agent-approval-policy 'ask) (inhibit-message t))
+        (romacs-agent-policy-tests--ask session "r1")
+        (should (equal (romacs-agent-asks session) '("r1")))
+        (should (eq (romacs-agent--policy session) 'ask))
+        (should-not answered)))))
 
 (provide 'romacs-agent-policy-tests)
 ;;; romacs-agent-policy-tests.el ends here

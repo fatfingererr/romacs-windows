@@ -76,6 +76,8 @@ says what the chat's session says after each."
         ('ring-reattach
          (when (> (or (plist-get event :host-seq) 0) romacs-agent-log--seq)
            (romacs-agent-log--refill-ring session)))
+        ;; The run's hold: what it put to the user is drawn waiting.
+        ('approval-held (romacs-agent-log--sync-asks session))
         (_ (romacs-agent-log-draw session event)))
       (romacs-agent-log--progress event)
       (when (and seq (plist-get event :last)) (setq romacs-agent-log--seq seq))
