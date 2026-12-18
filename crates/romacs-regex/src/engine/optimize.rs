@@ -13,8 +13,8 @@ use std::collections::HashSet;
 
 /// Conservative upper bound, in characters, on the buffer text a single
 /// match attempt of this pattern can consume, or `None` when no finite
-/// bound is known (repetition, backreferences, repeat counters,
-/// range-table charsets, or a bound past the cap). Every jump in a
+/// bound is known (repetition, backreferences, repeat counters, or a
+/// bound past the cap). Every jump in a
 /// loop-free program points forward, so the program is a left-to-right
 /// DAG and the sum of every consuming opcode bounds any path through it.
 /// `exactn` counts bytes, which only overestimates its character count.
@@ -32,16 +32,9 @@ pub fn pattern_max_match_chars(pattern: &CompiledPattern) -> Option<usize> {
             | RegexOp::NotSyntaxSpec
             | RegexOp::CategorySpec
             | RegexOp::NotCategorySpec
-            | RegexOp::SyntaxSpecSet => total += 1,
-            RegexOp::Charset | RegexOp::CharsetNot => {
-                // The high bit marks a trailing range table that
-                // `opcode_len` does not skip; walking past one would
-                // misread its bytes as opcodes.
-                if bytecode.get(pc + 1)? & 0x80 != 0 {
-                    return None;
-                }
-                total += 1;
-            }
+            | RegexOp::SyntaxSpecSet
+            | RegexOp::Charset
+            | RegexOp::CharsetNot => total += 1,
             RegexOp::Duplicate | RegexOp::SucceedN | RegexOp::JumpN | RegexOp::SetNumberAt => {
                 return None;
             }

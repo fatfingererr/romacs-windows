@@ -394,7 +394,7 @@ pub(super) fn try_stream_insert(
         StreamKind::Utf8 => piece.decode_utf8_mixed(target_multibyte),
     };
     if switch_unibyte {
-        cx.fileio_set_multibyte_flag(false)?;
+        cx.fileio_commit_unibyte()?;
     }
     let inserted = cx.insert_piece_before_point(piece)?;
     *coding = final_coding;

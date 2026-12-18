@@ -43,8 +43,6 @@ pub struct NativeContentPlacement<'a> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum NativePlacementError {
-    #[error("native surface has no drawable content viewport")]
-    Obscured,
     #[error("editor texture does not match the native content viewport")]
     ExtentMismatch,
     #[error("editor texture and native surface use different formats")]
@@ -56,10 +54,7 @@ impl<'a> NativeContentPlacement<'a> {
         target: RenderTarget<'a>,
         source: &'a crate::SnapshotLease,
     ) -> Result<Self, NativePlacementError> {
-        let content = target
-            .surface
-            .content_surface()
-            .ok_or(NativePlacementError::Obscured)?;
+        let content = target.surface;
         if source.size().width() != content.device_width().get()
             || source.size().height() != content.device_height().get()
         {

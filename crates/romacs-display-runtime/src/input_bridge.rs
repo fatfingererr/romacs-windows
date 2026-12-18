@@ -303,19 +303,19 @@ mod tests {
         Fact::PresentationRendered { frame, presentation, unresolved_face_text_total: presentation * 10 }
     }
 
-    fn bridge(capacity: usize) -> (Sender<InputEvent>, Sender<Fact>, Arc<Facts>, Receiver<InputEvent>) {
-        let (input, facts, kept, out, _cutoff) = bridge_with_cutoff(capacity);
-        (input, facts, kept, out)
+    /// A bridge's ends: input in, facts in, the facts it keeps, input out.
+    type Ends = (Sender<InputEvent>, Sender<Fact>, Arc<Facts>, Receiver<InputEvent>);
+
+    fn bridge(capacity: usize) -> Ends {
+        bridge_with_cutoff(capacity).0
     }
 
-    fn bridge_with_cutoff(capacity: usize)
-        -> (Sender<InputEvent>, Sender<Fact>, Arc<Facts>, Receiver<InputEvent>, Arc<InputCutoff>)
-    {
+    fn bridge_with_cutoff(capacity: usize) -> (Ends, Arc<InputCutoff>) {
         let (input, input_rx) = crossbeam_channel::unbounded();
         let (facts, facts_rx) = crossbeam_channel::unbounded();
         let cutoff = Arc::new(InputCutoff::default());
         let (kept, out) = spawn(input_rx, facts_rx, capacity, cutoff.clone()).unwrap();
-        (input, facts, kept, out, cutoff)
+        ((input, facts, kept, out), cutoff)
     }
 
     /// Facts stay with the bridge; input goes on, in order.
@@ -453,7 +453,7 @@ mod tests {
     #[test]
     fn discard_cutoff_drops_held_keys_and_keeps_system_and_later_input() {
         use romacs_display_protocol::input_progress::InputDelivery;
-        let (input, _facts, _kept, out, cutoff) = bridge_with_cutoff(1);
+        let ((input, _facts, _kept, out), cutoff) = bridge_with_cutoff(1);
         let stamped = |ch: char| {
             let delivery = InputDelivery::new().with_generation(cutoff.current());
             let receipt = delivery.receipt();

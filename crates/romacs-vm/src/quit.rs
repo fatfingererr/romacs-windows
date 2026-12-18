@@ -20,6 +20,7 @@
 //! thrown to. A third press while one is still pending clears
 //! `inhibit-quit' first, GNU's forced quit for a graphical frame.
 use crate::{Known, Value, Vm, threaded::Escape};
+#[path = "quit_wake.rs"] mod wake;
 
 /// `quit-flag', `inhibit-quit' and `throw-on-input', the variables the
 /// evaluator's quit polls read, resolved as the VM starts.
@@ -255,7 +256,7 @@ impl QuitSignal {
     /// busy; false when it waits for input (or on the first press of a
     /// non-command span), which then reads the key itself.
     pub fn interrupt(&self) -> bool {
-        self.try_interrupt() == Interrupt::Taken
+        wake::wake_if_taken(self, self.try_interrupt() == Interrupt::Taken)
     }
 
     /// The terminal stops the running turn, including child cleanup.
@@ -267,7 +268,7 @@ impl QuitSignal {
 
     fn try_interrupt(&self) -> Interrupt {
         let mut outcome = Interrupt::Queued;
-        let _ = self.word.fetch_update(Ordering::AcqRel, Ordering::Acquire, |word| {
+        let _ = self.word.try_update(Ordering::AcqRel, Ordering::Acquire, |word| {
             if word & BUSY == 0 {
                 outcome = Interrupt::Queued;
                 return None;
@@ -324,7 +325,7 @@ impl QuitSignal {
         // Pair the idle publication with the host's completion-watch load.
         let order = if busy { Ordering::AcqRel } else { Ordering::SeqCst };
         let bits = state.to_bits();
-        let previous = self.word.fetch_update(order, Ordering::Acquire, |word| {
+        let previous = self.word.try_update(order, Ordering::Acquire, |word| {
             Some(if busy {
                 (word & !BUSY_MODE_BITS) | bits
             } else if keep_input {
@@ -435,7 +436,7 @@ impl QuitSignal {
 
     /// A synchronous child uses one press to interrupt and the next to kill.
     pub(crate) fn take_one(&self) -> u32 {
-        u32::from(self.word.fetch_update(Ordering::AcqRel, Ordering::Acquire, |word|
+        u32::from(self.word.try_update(Ordering::AcqRel, Ordering::Acquire, |word|
             (word & PRESSES != 0).then(|| word - 1)).is_ok())
     }
 
@@ -618,7 +619,7 @@ impl Vm {
         if crate::host::inspect_pending() { self.with_site_leaf(|vm| vm.inspect_capture()); }
         if self.session_stopping_at_wait() {
             if self.terminal_stopping() { self.note_owner_terminal_closed(); }
-            self.mutator.quit_unwinding = true;
+            self.mutator.mark_quit();
             return (Some(crate::prim::Fault::Signal(self.intern("quit"), Value::NIL)), true);
         }
         if !self.mutator.native_quit || !self.native_quit_reached() { return (None, false); }
@@ -713,7 +714,7 @@ impl Vm {
         }
         // process_quit_flag.
         self.set_quit_variable("quit-flag", Value::NIL);
-        self.mutator.quit_unwinding = true;
+        self.mutator.mark_quit();
         if flag == throw_on_input {
             return (Some(Escape::Throw(flag, Value::TRUE)), expired);
         }
@@ -915,19 +916,19 @@ impl Vm {
         Ok(value.map(|value| crate::Local::new(self, value)))
     }
 
-    /// RUN as `eval_as_wait` runs its source: a quit that ends it is the
-    /// next read's quit character, and the value None.
+    /// RUN as `eval_as_wait` runs its source: a quit that ends it is the next
+    /// read's quit character, and the value None (`quit_replaced`: not one a cleanup replaced).
     pub(crate) fn as_wait<T>(&mut self, run: impl FnOnce(&mut Self) -> crate::Result<T>) -> crate::Result<Option<T>> {
         let (result, quit) = self.quit_watched(run);
+        // A quit ends here: nothing further unwinds from it.
+        if quit { self.mutator.quit_unwinding = false; }
         match result {
             Ok(value) => Ok(Some(value)),
-            Err(_) if quit => {
-                // The quit ends here: nothing further unwinds from it.
-                self.mutator.quit_unwinding = false;
+            Err(error) if !quit || self.mutator.quit_replaced => Err(error),
+            Err(_) => {
                 self.set_quit_variable("quit-flag", Value::TRUE);
                 Ok(None)
             }
-            Err(error) => Err(error),
         }
     }
 
@@ -978,11 +979,11 @@ impl Vm {
         self.block(&WaitRecord::input(fds.to_vec(), timeout))
     }
 
-    /// Every blocking wait of a turn: WAIT's descriptors and the worker wake
-    /// pipe polled until one is ready or its deadline passes, a C-g or debug
-    /// event its quit names ending it early, as keyboard input or a signal
-    /// wakes GNU's select. While a host shares the signal or a debug event
-    /// is armed it goes in slices of [`QUIT_SLICE`]. A worker's wake returns
+    /// Every blocking wait of a turn: WAIT's descriptors and a wake pipe
+    /// (`wait_wake`) polled until one is ready or its deadline passes, a C-g
+    /// or debug event its quit names ending it early, as keyboard input or a
+    /// signal wakes GNU's select. A host's press wakes it at once; a debug
+    /// event, at its next [`QUIT_SLICE`]. A worker's wake returns
     /// at once with the events as they are, for the caller to quit
     /// (`worker_quit') or dispatch them; a press or debug event returns no
     /// events, for the caller's next look at the quit. It never signals.
@@ -1005,18 +1006,17 @@ impl Vm {
             Quit::Pressed => quit.pressed() || quit.terminal_closed(),
             Quit::Due => quit.due() || quit.terminal_closed(),
         };
-        let wake = self.worker_wake_fd();
-        let set: Vec<_> = fds.iter().copied().chain(wake.map(|fd| (fd, crate::subprocess::endpoint::READABLE))).collect();
+        let wake = self.wait_wake(shared);
+        let set: Vec<_> = fds.iter().copied().chain(wake.as_ref().map(|wake| (wake.fd(), crate::subprocess::endpoint::READABLE))).collect();
         let turn_quit = self.mutator.quit.clone();
         let may_stop = !self.mutator.quit_unwinding && !self.aftermath_held();
         let mut stop = || pending() || (may_stop && turn_quit.terminal_closed())
             || crate::host::user_signal_waiting(debug) || crate::host::interrupt_pending();
-        // FDS's events and whether the wake pipe woke it (drained, so an
-        // interrupt `inhibit-quit' holds does not wake the next wait).
-        let mut poll = |_vm: &mut Self, timeout| -> std::io::Result<(Vec<i16>, bool)> {
+        // FDS's events and what woke it (drained, so an interrupt
+        // `inhibit-quit' holds does not wake the next wait).
+        let mut poll = |_vm: &mut Self, timeout| -> std::io::Result<(Vec<i16>, Option<wake::Wake>)> {
             let mut revents = crate::subprocess::poll_retrying(&set, timeout, &mut stop)?;
-            let woken = wake.is_some() && revents.pop().is_some_and(|r| r != 0);
-            if woken { crate::host::drain_isolate_wake(); }
+            let woken = wake.as_ref().filter(|_| revents.pop().is_some_and(|r| r != 0)).map(wake::WaitWake::drained);
             Ok((revents, woken))
         };
         if !shared && debug == 0 && (wait.quit == Quit::Pressed || !pending()) {
@@ -1029,7 +1029,7 @@ impl Vm {
             }
             let left = wait.left();
             let (revents, woken) = poll(self, Some(left.map_or(QUIT_SLICE, |left| left.min(QUIT_SLICE))))?;
-            if woken || revents.iter().any(|&r| r != 0) || left.is_some_and(|left| left <= QUIT_SLICE) {
+            if woken == Some(wake::Wake::Worker) || revents.iter().any(|&r| r != 0) || (woken.is_none() && left.is_some_and(|left| left <= QUIT_SLICE)) {
                 return Ok(revents);
             }
         }

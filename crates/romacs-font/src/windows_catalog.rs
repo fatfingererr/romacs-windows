@@ -1,10 +1,10 @@
 //! The font catalog on Windows, without any evaluator state.
 //!
-//! Windows has no Fontconfig. The faces are the ones `fontdb` finds in the
+//! Windows has no Fontconfig. The faces are those of the font files in the
 //! system's and the user's font folders (`%SYSTEMROOT%\Fonts`, then the
 //! per-user `Microsoft\Windows\Fonts` folders), which GDI and DirectWrite
-//! read too (not fonts registered from elsewhere), plus the files Romacs
-//! registers. It answers the questions `fontconfig_catalog` answers on Unix,
+//! read too (not fonts registered from elsewhere), read table by table
+//! ([`faces`]), plus the files Romacs registers. It answers the questions `fontconfig_catalog` answers on Unix,
 //! with the same signatures, so the resolver and entity list are one code:
 //!
 //! - a listing (`list_faces`, `list_constrained`, `list_families`) is the
@@ -25,6 +25,9 @@
 use romacs_display_protocol::font::FontSlantKind;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, OnceLock};
+
+#[path = "windows_catalog/faces.rs"]
+mod faces;
 
 /// One face, projected to what scoring and replay need.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,7 +66,8 @@ pub(crate) fn serialize() -> std::sync::MutexGuard<'static, State> {
 
 /// What the catalog answers from.
 pub(crate) struct State {
-    db: fontdb::Database,
+    /// Every face read, in the order read: a face's place here is its id.
+    found: Vec<faces::Face>,
     /// The faces in catalog order: the registered files' first, each with the
     /// Unicode coverage of its `cmap`, read when first asked.
     faces: Vec<Entry>,
@@ -82,7 +86,8 @@ pub(crate) struct State {
 type SortKey = (&'static [&'static str], Box<[u64]>);
 
 struct Entry {
-    id: fontdb::ID,
+    /// Its place in `State::found`.
+    id: usize,
     face: ListedFace,
     families: Vec<String>,
     coverage: Option<Coverage>,
@@ -92,11 +97,11 @@ struct Entry {
 struct Coverage(Vec<(u32, u32)>);
 
 impl Coverage {
-    fn read(db: &fontdb::Database, id: fontdb::ID) -> Self {
+    fn read(face: &faces::Face) -> Self {
         let mut points = Vec::new();
-        db.with_face_data(id, |data, index| {
-            let Ok(face) = ttf_parser::Face::parse(data, index) else { return };
-            let Some(cmap) = face.tables().cmap else { return };
+        if let Some(data) = faces::cmap(face)
+            && let Some(cmap) = ttf_parser::cmap::Table::parse(&data)
+        {
             for subtable in cmap.subtables.into_iter().filter(ttf_parser::cmap::Subtable::is_unicode) {
                 subtable.codepoints(|point| {
                     if subtable.glyph_index(point).is_some_and(|glyph| glyph.0 != 0) {
@@ -104,7 +109,7 @@ impl Coverage {
                     }
                 });
             }
-        });
+        }
         points.sort_unstable();
         points.dedup();
         let mut ranges: Vec<(u32, u32)> = Vec::new();
@@ -125,9 +130,8 @@ impl Coverage {
 
 impl State {
     fn load() -> Self {
-        let mut db = fontdb::Database::new();
-        db.load_system_fonts();
-        let mut state = State { db, faces: Vec::new(), registered: Vec::new(), generation: 1, sorts: BTreeMap::new() };
+        let found = faces::system_faces();
+        let mut state = State { found, faces: Vec::new(), registered: Vec::new(), generation: 1, sorts: BTreeMap::new() };
         state.index();
         state
     }
@@ -135,16 +139,16 @@ impl State {
     /// The faces again, after the database changed: registered files first.
     fn index(&mut self) {
         let registered: std::collections::HashSet<&str> = self.registered.iter().map(String::as_str).collect();
-        let mut faces: Vec<Entry> = self.db.faces().filter_map(entry).collect();
+        let mut faces: Vec<Entry> = self.found.iter().enumerate().filter_map(|(id, face)| entry(id, face)).collect();
         faces.sort_by_key(|entry| !registered.contains(entry.face.file.as_str()));
         self.faces = faces;
         self.sorts.clear();
     }
 
     fn covers(&mut self, index: usize, ch: u32) -> bool {
-        let State { db, faces, .. } = self;
+        let State { found, faces, .. } = self;
         let entry = &mut faces[index];
-        entry.coverage.get_or_insert_with(|| Coverage::read(db, entry.id)).has(ch)
+        entry.coverage.get_or_insert_with(|| Coverage::read(&found[entry.id])).has(ch)
     }
 
     fn installed(&self, family: &str) -> Option<String> {
@@ -216,36 +220,26 @@ impl State {
     }
 }
 
-/// A catalog face, when it is a file face (registered or found) whose name
-/// `FreeType` can open ([`openable`]).
-fn entry(info: &fontdb::FaceInfo) -> Option<Entry> {
-    let path = match &info.source {
-        fontdb::Source::File(path) | fontdb::Source::SharedFile(path, _) => path,
-        fontdb::Source::Binary(_) => return None,
-    };
-    let file = openable(path)?;
-    let families: Vec<String> = info.families.iter().map(|(name, _)| name.clone()).collect();
+/// A catalog face of ID, FOUND's, when its file's name is one `FreeType` can
+/// open ([`openable`]).
+fn entry(id: usize, found: &faces::Face) -> Option<Entry> {
+    let file = openable(&found.path)?;
+    let families = found.families.clone();
     let family = families.first()?.clone();
-    let weight = info.weight.0;
-    let slant = match info.style {
-        fontdb::Style::Italic => FontSlantKind::Italic,
-        fontdb::Style::Oblique => FontSlantKind::Oblique,
-        fontdb::Style::Normal => FontSlantKind::Normal,
-    };
-    let width = info.stretch.to_number();
+    let (weight, slant, width) = (found.weight, found.slant, found.width);
     let face = ListedFace {
         family,
         file,
-        selector: info.index,
-        postscript_name: (!info.post_script_name.is_empty()).then(|| info.post_script_name.clone()),
+        selector: found.index,
+        postscript_name: (!found.post_script_name.is_empty()).then(|| found.post_script_name.clone()),
         weight,
         slant,
         width,
-        spacing: info.monospaced.then_some(100),
+        spacing: found.monospaced.then_some(100),
         foundry: None,
         fc_style: (fontconfig_weight(weight), fontconfig_slant(slant), fontconfig_width(width)),
     };
-    Some(Entry { id: info.id, face, families, coverage: None })
+    Some(Entry { id, face, families, coverage: None })
 }
 
 /// Fontconfig's `FC_WEIGHT` for a CSS weight (the inverse of
@@ -365,11 +359,11 @@ pub(crate) fn register_font_file(path: &std::path::Path) -> bool {
         return false;
     };
     let mut state = serialize();
-    let before = state.db.len();
-    // HOST(fontdb::Database::load_font_file, pure): reads and maps the font file
-    if state.db.load_font_file(&path).is_err() || state.db.len() == before {
+    let read = faces::file_faces(&path);
+    if read.is_empty() {
         return false;
     }
+    state.found.extend(read);
     state.registered.push(file);
     state.generation += 1;
     state.index();
@@ -386,16 +380,8 @@ pub(crate) fn generation() -> Option<u64> {
 /// files registered.
 pub(crate) fn configuration_inputs() -> Vec<String> {
     let state = serialize();
-    let mut inputs: Vec<String> = Vec::new();
-    // HOST(std::env::var_os, pure): the folders fontdb::Database::load_system_fonts reads
-    if let Some(root) = std::env::var_os("SYSTEMROOT").and_then(|root| root.into_string().ok()) {
-        inputs.push(format!("{root}\\Fonts"));
-    }
-    // HOST(std::env::var_os, pure): the folders fontdb::Database::load_system_fonts reads
-    if let Some(home) = std::env::var_os("USERPROFILE").and_then(|home| home.into_string().ok()) {
-        inputs.push(format!("{home}\\AppData\\Local\\Microsoft\\Windows\\Fonts"));
-        inputs.push(format!("{home}\\AppData\\Roaming\\Microsoft\\Windows\\Fonts"));
-    }
+    let mut inputs: Vec<String> =
+        faces::system_folders().into_iter().filter_map(|folder| folder.into_os_string().into_string().ok()).collect();
     inputs.extend(state.registered.iter().cloned());
     inputs
 }
@@ -424,16 +410,16 @@ pub(crate) struct ListSpec {
 
 /// A listing for a [`ListSpec`], which answers for any character.
 pub(crate) struct FaceList {
-    /// Each face by its database ID, which stays its own when the catalog
-    /// changes, as a Fontconfig listing keeps its own font set.
-    faces: Vec<(fontdb::ID, ListedFace)>,
+    /// Each face by its id (`Entry::id`), which stays its own when the
+    /// catalog changes, as a Fontconfig listing keeps its own font set.
+    faces: Vec<(usize, ListedFace)>,
 }
 
 impl FaceList {
     /// The listed faces having CH.
     pub fn covering(&self, ch: char) -> Vec<ListedFace> {
         let mut state = serialize();
-        let index: HashMap<fontdb::ID, usize> = state.faces.iter().enumerate().map(|(i, entry)| (entry.id, i)).collect();
+        let index: HashMap<usize, usize> = state.faces.iter().enumerate().map(|(i, entry)| (entry.id, i)).collect();
         self.faces
             .iter()
             .filter(|(id, _)| index.get(id).is_some_and(|&i| state.covers(i, u32::from(ch))))

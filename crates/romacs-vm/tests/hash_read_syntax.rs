@@ -52,7 +52,7 @@ fn reading_and_printing_tables_retains_no_objects_or_bytes() {
     )
     .unwrap();
     let mut vm = Vm::new();
-    let mut settle = |vm: &mut Vm| {
+    let settle = |vm: &mut Vm| {
         vm.load_file(&file).unwrap();
         vm.collect_garbage();
         let stats = vm.heap_stats();

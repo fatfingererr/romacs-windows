@@ -135,6 +135,26 @@ fn gc_cons_threshold_and_percentage_pace_collection() {
     assert!(churn(&mut vm, 200_000) >= 2, "a floor of 1 collects as the heap doubles");
 }
 
+/// GNU's idiom for a section free of collections, `gc-cons-threshold` at
+/// `most-positive-fixnum`, holds minors off too (VM2-GC-GENERATIONS); a
+/// high threshold short of it paces fulls alone and leaves minors coming.
+#[test]
+fn the_no_collection_binding_holds_minors_off_too() {
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    vm.set_gc_stress(0);
+    vm.set_gc_minor(true);
+    let body = "(let ((i 0) (keep nil)) (while (< i 1500000) (let ((c (list i i))) (when (= 0 (% i 1000)) (push c keep))) (setq i (1+ i))))";
+    // `gcs-done` read inside the request: its boundary may collect after.
+    let mut collections = |threshold: &str| {
+        let source = format!("(let ((before gcs-done)) (let ((gc-cons-threshold {threshold}) (gc-cons-percentage 1.0)) {body}) (- gcs-done before))");
+        vm.eval_source(&source).unwrap().as_integer().unwrap()
+    };
+    assert_eq!(collections("most-positive-fixnum"), 0, "3M conses under the binding: no minor and no full");
+    let high = collections("1000000000");
+    assert!(high >= 4, "a high threshold short of it still brings minors: {high}");
+}
+
 // generator.el's `iter-defun' iterators close themselves through a
 // finalizer (Eshell's `for' and subcommands are iterators).
 #[test]
@@ -241,7 +261,7 @@ fn a_long_finalizer_keeps_its_run_in_order() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
     vm.eval_source(setup).unwrap();
-    let mut value = |vm: &mut Vm, form: &str| vm.eval_source(&format!("(prin1-to-string {form})")).unwrap().display().unwrap();
+    let value = |vm: &mut Vm, form: &str| vm.eval_source(&format!("(prin1-to-string {form})")).unwrap().display().unwrap();
     vm.eval_source(long).unwrap();
     assert_eq!(value(&mut vm, automatic), serde_json::to_string(expected[0]).unwrap(), "automatic");
     vm.eval_source(long).unwrap();

@@ -1,7 +1,7 @@
 //! World build mode's read trace (DESIGN-M1 §6, §13 step 2): every host
 //! query of a recipe is recorded with its site and classified, a per-process
 //! fact read outside startup is noted, and an effect is not performed and fails.
-use romacs_vm::Vm;
+use romacs_vm::{Local, Vm};
 use romacs_vm::host::{self, FactClass, Fact, Pinned, Site};
 use serde_json::{Value as Json, json};
 use std::path::{Path, PathBuf};
@@ -55,7 +55,7 @@ fn uncaptured(trace: &Json) -> Vec<(String, usize)> {
 }
 
 fn eval(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(|v| v.display()).unwrap()
+    vm.eval_source(source).and_then(Local::display).unwrap()
 }
 
 #[test]
@@ -83,7 +83,7 @@ fn class_is_the_closed_p_set() {
 fn p_reads_outside_startup_are_noted_with_their_site() {
     let dir = scratch("p-reads");
     let file = write(&dir.join("preload.el"), "(defvar x1 (getenv-internal \"TMPDIR\"))\n(defvar x2 (getenv-internal \"PWD\" initial-environment))\n(defvar x3 (emacs-pid))\n(defvar x4 (current-time))\n(defvar x5 (getenv-internal \"HOME\"))\n(defvar x6 (list (num-processors) (num-processors (quote current))))\n");
-    let (mut vm, trace) = build(&[file.clone()]);
+    let (mut vm, trace) = build(std::slice::from_ref(&file));
     let notes = uncaptured(&trace);
     for (what, line) in [("env TMPDIR (process)", 1), ("env PWD (explicit)", 2), ("pid", 3), ("clock", 4), ("processors", 6), ("env OMP_NUM_THREADS (host)", 6)] {
         assert!(notes.contains(&(what.into(), line)), "{what} at line {line}: {notes:?}");
@@ -95,6 +95,20 @@ fn p_reads_outside_startup_are_noted_with_their_site() {
     // The answers are the pinned ones.
     assert_eq!(eval(&mut vm, "x3"), "4242");
     assert_eq!(eval(&mut vm, "(time-convert x4 'integer)"), "0");
+}
+
+/// A buffer the recipe shows, as the batch chain's first window shows
+/// `*scratch*`, is counted shown but stamped with no time: the build host's
+/// clock is no session's, and its read failed `--world-build --batch`.
+#[test]
+fn a_buffer_shown_in_the_recipe_reads_no_clock() {
+    let dir = scratch("shown");
+    let file = write(&dir.join("show.el"), "(setq shown (get-buffer-create \"shown\"))\n(set-window-buffer nil shown)\n");
+    let (mut vm, trace) = build(&[file]);
+    let notes = uncaptured(&trace);
+    assert!(!notes.iter().any(|(what, _)| what == "clock"), "{notes:?}");
+    assert_eq!(eval(&mut vm, "(mapcar (lambda (b) (buffer-local-value 'buffer-display-time b)) (list shown (get-buffer \"*scratch*\")))"), "(nil nil)");
+    assert_eq!(eval(&mut vm, "(buffer-local-value 'buffer-display-count shown)"), "1");
 }
 
 #[test]

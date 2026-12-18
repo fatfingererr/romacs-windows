@@ -404,10 +404,10 @@ and its usage after it).  RET still shows all of it."
 ;;; Tasks: one line each
 
 (defconst romacs-agent-rows--status-glyphs
-  '(("running" . chip-working) ("waiting" . chip-you) ("completed" . ok) ("failed" . task-failed)
-    ("cancelled" . task-cancelled) ("idle" . task-idle))
+  '(("running" . chip-working) ("you" . chip-you) ("waiting" . watching) ("completed" . ok) ("failed" . task-failed)
+    ("cancelled" . task-cancelled) ("idle" . task-idle) ("limited" . limited))
   "Each task status's mark in a list of tasks, by its role
-\(`romacs-agent-glyph-alist').")
+\(`romacs-agent-glyph-alist'): \"you\" for one waiting on its user.")
 
 (romacs-agent-rows-define
  "romacs_task_status"
@@ -440,7 +440,7 @@ and its usage after it).  RET still shows all of it."
                                  '("running" "waiting" "failed") ""))))))
  :body (lambda (_input output)
          (mapconcat (lambda (task)
-                      (format "%s %s" (romacs-agent-glyph-styled (or (cdr (assoc (gethash "status" task) romacs-agent-rows--status-glyphs)) 'task-idle))
+                      (format "%s %s" (romacs-agent-glyph-styled (or (cdr (assoc (if (romacs-agent-rows--field (romacs-agent-rows--get task "waitingOn") "user") "you" (gethash "status" task)) romacs-agent-rows--status-glyphs)) 'task-idle))
                               (or (romacs-agent-rows--field task "title") (romacs-agent-rows--field task "taskId") "task")))
                     (romacs-agent-rows--tasks output) "\n")))
 

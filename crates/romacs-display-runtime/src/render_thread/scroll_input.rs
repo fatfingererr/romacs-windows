@@ -9,7 +9,6 @@ pub(super) struct ScrollTarget {
     pub frame: u64,
     pub height: f32,
     pub scale: f64,
-    pub x11_factor: f64,
     pub modifiers: u32,
     pub device: Option<DeviceId>,
 }
@@ -64,14 +63,13 @@ impl ScrollInput {
             return None;
         }
         if units == Units::Continuous {
-            if !target.height.is_finite() || target.height <= 0.0 || !target.x11_factor.is_finite()
-            {
+            if !target.height.is_finite() || target.height <= 0.0 {
                 self.reset();
                 return None;
             }
             // XI2 units are wheel increments, not physical pixels. GNU/GTK
             // choose distance using the logical viewport, independent of DPI.
-            let distance = (target.height as f64).powf(2.0 / 3.0) * target.x11_factor;
+            let distance = (target.height as f64).powf(2.0 / 3.0);
             x *= distance;
             y *= distance;
         }

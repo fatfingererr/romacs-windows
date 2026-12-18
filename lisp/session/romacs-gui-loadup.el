@@ -24,6 +24,7 @@ font such as Iosevka paints its own two columns wide."
 
 (require 'romacs-init-load)
 (declare-function romacs--reevaluate-delayed-setting "romacs-loadup-bootstrap" (symbol))
+(declare-function romacs--messages-buffer-start "romacs-loadup-bootstrap" ())
 
 (defun romacs-gui-startup ()
   "Take the per-process startup steps of an interactive session on this display.
@@ -40,15 +41,7 @@ follows; `romacs-gui-loadup-after-init' ends initialization."
         (romacs-gui--startup-ellipsis)
         ;; frame.el frame-initialize: a window session has no terminal frame.
         (setq terminal-frame nil)
-        ;; emacs.c main (emacs.c:2213) logs an empty message, so every session
-        ;; starts with *Messages*, which `kill-buffer' and `other-buffer' may
-        ;; fall back on; normal-top-level (startup.el:736) puts it in
-        ;; `messages-buffer-mode' with *scratch*'s directory.  Romacs's log
-        ;; (lisp/vm/message.el) otherwise creates it at the first message.
-        (let ((dir default-directory))
-          (with-current-buffer (get-buffer-create messages-buffer-name)
-            (messages-buffer-mode)
-            (setq default-directory (or dir (expand-file-name "~/")))))
+        (romacs--messages-buffer-start)
         ;; startup.el normal-top-level (startup.el:584): the command line is
         ;; processed once, so a later return to top level only says so.
         (setq command-line-processed t)

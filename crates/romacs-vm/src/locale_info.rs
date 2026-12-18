@@ -56,11 +56,20 @@ pub(crate) fn collate(a: &[u32], b: &[u32], locale: Option<&std::ffi::CStr>, ign
         format!("Invalid locale {}: {}", name.to_string_lossy(), crate::prim::strerror(err.raw_os_error().unwrap_or(0)))
     })?;
     let wide = |s: &[u32]| -> Vec<libc::wchar_t> {
-        s.iter().map(|&c| if ignore_case { loc.lower(c) } else { c }.cast_signed()).chain([0]).collect()
+        s.iter().map(|&c| to_wchar(if ignore_case { loc.lower(c) } else { c })).chain([0]).collect()
     };
     loc.collate(&wide(a), &wide(b))
         .map(|res| res.cmp(&0))
         .map_err(|err| format!("Invalid string for collation: {}", crate::prim::strerror(err)))
+}
+
+/// Convert a Unicode/Emacs code point (`u32`) to the platform's `libc::wchar_t`.
+#[cfg(unix)]
+fn to_wchar(c: u32) -> libc::wchar_t {
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    { c }
+    #[cfg(not(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm"))))]
+    { c.cast_signed() }
 }
 
 // UNSAFE(the libc crate does not declare glibc's wcscoll_l or towlower_l)

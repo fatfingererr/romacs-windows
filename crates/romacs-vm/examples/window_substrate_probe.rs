@@ -1,6 +1,7 @@
 //! Read-only lane probe: reuse the actual GUI loadup driver without a GUI build.
 #[cfg(not(test))]
 #[path = "../../romacs-vm-gui/src/loadup.rs"]
+#[expect(dead_code, reason = "the probe drives only `drive`; the rest of the shared module serves romacs-vm-gui")]
 mod loadup;
 #[path = "../../romacs-vm-gui/src/lisp_layout.rs"]
 mod lisp_layout;

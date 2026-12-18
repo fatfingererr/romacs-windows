@@ -381,7 +381,7 @@ impl Vm {
             let base = question.shown.start;
             let line_numbers = question.labels.map(|labels| {
                 let starts = std::iter::once(0).chain(text.utf8.match_indices('\n').map(|(at, _)| at + 1)).map(|at| (at, base + at)).collect();
-                line_numbers(self, ft, b.body(), b.accessible().start.0, &labels, starts, len, question.at_zv)
+                line_numbers(self, ft, b.body(), b.accessible().start.0, &labels, starts, question.at_zv.then_some(len))
             });
             let start_byte = question.start_byte.clamp(question.shown.start, question.shown.end) - base;
             // Point outside the published bytes is not shown: no glyph is at it.
@@ -398,7 +398,7 @@ impl Vm {
         let line_numbers = question.labels.map(|labels| {
             let mut starts = within(&walk.starts, from, end, |s| s.0, |s, at| (at, s.1));
             if marks.last().is_none_or(|m| m.flags & (OWN | NEWLINE) == OWN | NEWLINE) { starts.push((len, question.shown.end)); }
-            line_numbers(self, ft, b.body(), b.accessible().start.0, &labels, starts, len, question.at_zv)
+            line_numbers(self, ft, b.body(), b.accessible().start.0, &labels, starts, question.at_zv.then_some(len))
         });
         let mut stretches = within(&walk.stretches, from, end, |s| s.byte, |s, at| Stretch { byte: at, ..s });
         let relative: Vec<_> = within(&walk.relative, from, end, |r| r.display, |r, at| Relative { display: at, ..r }).into_iter().map(|r| (r.display, r.face, r.c, r.factor)).collect();
@@ -621,7 +621,7 @@ impl Rows<'_> {
                 _ => walk.segments.push(mini_window::Segment { display, buffer: at, len: 1, string: false }),
             }
             let newline = ch == '\n';
-            walk.marks.push(Mark { display, charpos: charpos + offset as i64, flags: OWN | REPLACES | u8::from(newline) * NEWLINE });
+            walk.marks.push(Mark { display, charpos: charpos + offset as i64, flags: OWN | REPLACES | (u8::from(newline) * NEWLINE) });
             if newline {
                 *pending = Some(display + 1);
                 walk.rows.push((display + 1, at + 1));
@@ -668,7 +668,7 @@ impl Rows<'_> {
             _ => walk.segments.push(mini_window::Segment { display, buffer: at, len, string: !own }),
         }
         let cursor = matches!(e.kind, crate::prim::ShownKind::Other { cursor: true, .. });
-        let flags = u8::from(own) * OWN | u8::from(e.replaces) * REPLACES | u8::from(cursor) * CURSOR | u8::from(e.c == '\n') * NEWLINE;
+        let flags = (u8::from(own) * OWN) | (u8::from(e.replaces) * REPLACES) | (u8::from(cursor) * CURSOR) | (u8::from(e.c == '\n') * NEWLINE);
         walk.marks.push(Mark { display, charpos: e.charpos, flags });
         Ok(())
     }

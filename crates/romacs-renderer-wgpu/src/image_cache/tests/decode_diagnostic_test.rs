@@ -1,7 +1,7 @@
 //! What a failed decode says about itself.
 //!
-//! The decode chain answers `Option` and each of its fallbacks — banded attempt,
-//! whole-image decode, XPM, XBM, SVG — collapses the reason, so by the time
+//! The decode chain answers `Option` and each of its fallbacks — raster
+//! decode, XPM, XBM, SVG — collapses the reason, so by the time
 //! nothing is left the only surviving facts are the source and its bytes. These
 //! are the sentences GNU's own loaders produce for the same four failures, as
 //! observed from GNU 31.1 under Xvfb; GNU 32 (master at 45b0f7699df) emits

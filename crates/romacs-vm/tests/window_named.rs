@@ -1,4 +1,4 @@
-//! A buffer records that a window named it (`BufferState::window_named`),
+//! A buffer records that a window named it (`KillHints::window_named`),
 //! through every Rust path that puts a buffer in a window: its buffer, its
 //! previous and next buffers, and its `quit-restore` parameters. A kill reads
 //! the record (`romacs--windows-may-name-p`) to skip

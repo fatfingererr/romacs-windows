@@ -4769,7 +4769,14 @@ Does not distinguish between functions implemented in machine code
 or byte-code."
   (declare (side-effect-free error-free))
   (or (and (subrp object) (not (eq 'unevalled (cdr (subr-arity object)))))
-      (byte-code-function-p object)))
+      (byte-code-function-p object)
+      (compiled-closure-p object)))
+
+(defun compiled-closure-p (object)
+  "Return non-nil if OBJECT is a closure loaded from compiled Lisp.
+Its code is Romacs's own, not byte code (ledger/divergences VM2-BYTECODE1)."
+  (declare (side-effect-free error-free))
+  (and (closurep object) (not (interpreted-function-p object))))
 
 (defun integer-or-null-p (object)
   "Return non-nil if OBJECT is either an integer or nil.

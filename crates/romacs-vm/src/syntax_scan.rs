@@ -134,8 +134,11 @@ pub(crate) struct Options {
     pub multibyte_syntax_as_symbol: bool,
     pub open_paren_in_column_0_is_defun_start: bool,
     pub comment_use_syntax_ppss: bool,
-    /// `syntax-propertize--done' when `parse-sexp-lookup-properties' is set.
+    /// `syntax-propertize--done` when `parse-sexp-lookup-properties` is set,
+    /// `i64::MAX` where the live ZV, which GNU reads, leaves nothing pending;
+    /// that ZV, which a propertizer may move, where not the scan's own.
     pub propertize_done: Option<i64>,
+    pub propertize_zv: Option<i64>,
 }
 
 /// GNU's find_start_* cache, valid for the buffer being scanned.
@@ -273,7 +276,7 @@ pub(crate) struct Scanner<'a, T: Text> {
 /// that can stop for Lisp (`inc_from!` names the label it goes on at).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum At {
-    Top, AtComment, InComment, Quoted, Symbol, InString, QuotedInString, Stop, EndQuoted, Done,
+    Top, Comment, InComment, Quoted, Symbol, InString, QuotedInString, Stop, EndQuoted, Done,
     /// The start: a two-character comment starter may span FROM.
     Begin,
     /// The start of an exact continuation inside a comment, an escape pending.
@@ -295,7 +298,7 @@ pub(crate) enum At {
 }
 impl At {
     pub(crate) const ALL: [At; 19] = [
-        At::Top, At::AtComment, At::InComment, At::Quoted, At::Symbol, At::InString, At::QuotedInString, At::Stop,
+        At::Top, At::Comment, At::InComment, At::Quoted, At::Symbol, At::InString, At::QuotedInString, At::Stop,
         At::EndQuoted, At::Done, At::Begin, At::SkipEscapedInComment, At::CommentEscaped, At::CommentStarted,
         At::TopDispatch, At::SymbolToComment, At::SymbolQuoted, At::StringEnded, At::CommentEnded,
     ];
@@ -396,10 +399,8 @@ impl<T: Text> Scanner<'_, T> {
     /// propertized, where `update_forward` stops, so the character before
     /// it is read one at a time.
     fn plain_limit(&self, stop: i64) -> i64 {
-        match self.options.propertize_done {
-            Some(done) if done < self.zv.char => stop.min(done - 1),
-            _ => stop,
-        }
+        let zv = self.options.propertize_zv.unwrap_or(self.zv.char);
+        self.options.propertize_done.filter(|&done| done < zv).map_or(stop, |done| stop.min(done - 1))
     }
     /// A step's quit poll: `Halt::Poll` when the text asks to stop.
     #[inline]
@@ -417,12 +418,9 @@ impl<T: Text> Scanner<'_, T> {
     /// where CHARPOS has reached `syntax-propertize--done', short of ZV.
     pub(crate) fn update_forward(&self, charpos: i64) -> R<()> {
         // UPDATE_SYNTAX_TABLE_FORWARD's just-in-time parse_sexp_propertize.
-        match self.options.propertize_done {
-            Some(done) if done <= charpos && done < self.zv.char => {
-                Err(Halt::Propertize(self.zv.char.min(charpos + 1), charpos))
-            }
-            _ => Ok(()),
-        }
+        let zv = self.options.propertize_zv.unwrap_or(self.zv.char);
+        let pending = self.options.propertize_done.is_some_and(|done| done <= charpos && done < zv);
+        if pending { Err(Halt::Propertize(zv.min(charpos + 1), charpos)) } else { Ok(()) }
     }
     /// SETUP_SYNTAX_TABLE (FROM, COUNT).
     fn setup(&self, from: i64, count: i64) -> R<()> {
@@ -642,12 +640,10 @@ impl<T: Text> Scanner<'_, T> {
                         comment_lossage = true;
                     }
                 }
-                SOPEN => {
-                    if self.options.open_paren_in_column_0_is_defun_start && !self.options.comment_use_syntax_ppss
-                        && (from.char == stop || self.text.char_at(self.text.dec(from)) == '\n' as u32) {
-                        defun_start = Some(from);
-                        break;
-                    }
+                SOPEN if self.options.open_paren_in_column_0_is_defun_start && !self.options.comment_use_syntax_ppss
+                    && (from.char == stop || self.text.char_at(self.text.dec(from)) == '\n' as u32) => {
+                    defun_start = Some(from);
+                    break;
                 }
                 _ => {}
             }
@@ -705,11 +701,10 @@ impl<T: Text> Scanner<'_, T> {
     fn find_defun_start(&mut self, pos: Pos) -> R<Pos> {
         // The call the scan stopped for is past the cache it missed.
         let answered = self.ppss.get(&pos.char).copied();
-        if let (None, Some(cache)) = (answered, self.defun_start) {
-            if pos.char <= cache.pos + 1000 && pos.char >= cache.value
-                && cache.begv == self.begv.char && cache.modiff == self.modiff {
-                return Ok(self.text.pos(cache.value));
-            }
+        if let (None, Some(cache)) = (answered, self.defun_start)
+            && pos.char <= cache.pos + 1000 && pos.char >= cache.value
+            && cache.begv == self.begv.char && cache.modiff == self.modiff {
+            return Ok(self.text.pos(cache.value));
         }
         let value = if let Some(value) = answered {
             value
@@ -913,7 +908,7 @@ impl<T: Text> Scanner<'_, T> {
                 }
                 At::CommentStarted => {
                     prev_from_syntax = SMAX;
-                    At::AtComment
+                    At::Comment
                 }
                 At::Top => {
                     // Whitespace, punctuation and comment enders (out of
@@ -938,13 +933,13 @@ impl<T: Text> Scanner<'_, T> {
                                 state.comstyle = ST_COMMENT_STYLE;
                                 state.incomment = -1;
                                 state.comstr_start = prev_from.char;
-                                At::AtComment
+                                At::Comment
                             }
                             Token::Comment => {
                                 state.comstyle = comment_style(prev_from_syntax, 0);
                                 state.incomment = if nested(prev_from_syntax) { 1 } else { -1 };
                                 state.comstr_start = prev_from.char;
-                                At::AtComment
+                                At::Comment
                             }
                             Token::Open => {
                                 if stopbefore { At::Stop } else {
@@ -1030,7 +1025,7 @@ impl<T: Text> Scanner<'_, T> {
                     in_symbol = false;
                     symbol_prev = cur!().prev;
                     prev_from_syntax = SMAX;
-                    At::AtComment
+                    At::Comment
                 }
                 At::SymbolQuoted => {
                     in_symbol = false;
@@ -1040,7 +1035,7 @@ impl<T: Text> Scanner<'_, T> {
                         At::Symbol
                     }
                 }
-                At::AtComment => {
+                At::Comment => {
                     if commentstop != 0 || boundary_stop { At::Done } else { At::InComment }
                 }
                 At::InComment => {
@@ -1081,8 +1076,8 @@ impl<T: Text> Scanner<'_, T> {
                     loop {
                         if !quoted {
                             // The body: no escape, fence or terminator.
-                            pass!(|byte, s| !matches!(s & 0xff, SCHARQUOTE | SESCAPE | SSTRING_FENCE)
-                                && !(s & 0xff == SSTRING && i32::from(byte) == instring));
+                            pass!(|byte, s| !(matches!(s & 0xff, SCHARQUOTE | SESCAPE | SSTRING_FENCE)
+                                || (s & 0xff == SSTRING && i32::from(byte) == instring)));
                             if from.char >= end { next = Some(At::Done); break; }
                             let c = self.text.char_at(from);
                             let c_code = self.text.syntax(from) & 0xff;

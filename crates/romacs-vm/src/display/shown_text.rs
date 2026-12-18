@@ -4,6 +4,10 @@ use super::{FaceTable, TableRef, WindowFaces, buffer_of, decorated, mini_window,
 use crate::{Result, Value, Vm, coordinates::ByteOffset};
 use romacs_layout_input::{Face, FaceHandle, FaceRun, TextSlice};
 
+/// A window's question, its rows unless a span, its highlighted region and
+/// whether it is the mini-window (`Vm::question`).
+type Asked = (shown_rows::Question, Option<usize>, Option<std::ops::Range<usize>>, bool);
+
 /// What laying a window out from its start established, in its buffer's
 /// bytes: where its last displayed row ends, where its fully visible rows
 /// end (MAX: through the end of its text), and its text area's height.
@@ -87,7 +91,7 @@ impl ShownText {
 
 /// The labels LABELS gives the lines starting at STARTS, (display byte,
 /// buffer byte) in TEXT, whose accessible part starts at BEGV; none for
-/// the empty line at the end of a text of LEN bytes reaching ZV.
+/// the empty line at END, the end of a text reaching ZV.
 pub(super) fn line_numbers(
     vm: &Vm,
     table: &FaceTable,
@@ -95,8 +99,7 @@ pub(super) fn line_numbers(
     begv: usize,
     labels: &crate::prim::LineLabels,
     starts: Vec<(usize, usize)>,
-    len: usize,
-    at_zv: bool,
+    end: Option<usize>,
 ) -> romacs_layout_input::LineNumbers {
     let face = vm.named(table, "line-number").unwrap_or(FaceHandle(0));
     let current = vm.named(table, "line-number-current-line").unwrap_or(face);
@@ -104,7 +107,7 @@ pub(super) fn line_numbers(
     let first = line_of(begv);
     let mut out = vec![];
     for (display, buffer) in starts {
-        if display == len && at_zv { break; }
+        if Some(display) == end { break; }
         let line = line_of(buffer) - first;
         out.push((display, labels.label(line), line == labels.point_line));
     }
@@ -203,7 +206,7 @@ impl Vm {
     /// it has unless a span, the region it highlights and whether it is
     /// the mini-window.
     fn question(&mut self, window: Value, height: u32, span: Option<std::ops::Range<usize>>, at: Option<usize>)
-        -> Result<(shown_rows::Question, Option<usize>, Option<std::ops::Range<usize>>, bool)> {
+        -> Result<Asked> {
         let w = self.window(window)?;
         let (buffer, start, mini, vscroll) = (w.buffer, w.start, w.mini, w.vscroll_px);
         let start = self

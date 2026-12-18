@@ -2,10 +2,12 @@
 
 pub mod hit;
 pub mod html;
+pub mod html_doc;
 pub mod msgid;
 pub mod snippet;
 
 use crate::mime::html::html_to_text;
+pub use crate::mime::html_doc::{HtmlPrivacyPolicy, extract_html_document};
 use crate::model::{AttachmentMeta, MAX_FTS_BODY_BYTES};
 use base64::Engine as _;
 use mail_parser::{
@@ -55,6 +57,8 @@ pub struct ParsedForShow {
     pub encrypted: bool,
     /// True if signed.
     pub signed: bool,
+    /// True if the message has a non-empty HTML part (`extract_html_document` yields it).
+    pub has_html: bool,
     /// Attachment metadata list (1-based `part` matches `extract_part`).
     pub attachments: Vec<AttachmentMeta>,
 }
@@ -137,6 +141,7 @@ pub fn parse_for_show(raw: &[u8]) -> ParsedForShow {
             body: String::new(),
             encrypted: false,
             signed: false,
+            has_html: false,
             attachments: Vec::new(),
         };
     };
@@ -155,6 +160,7 @@ pub fn parse_for_show(raw: &[u8]) -> ParsedForShow {
         body,
         encrypted,
         signed,
+        has_html: html_doc::html_parts(&msg).next().is_some(),
         attachments,
     }
 }

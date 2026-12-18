@@ -17,12 +17,12 @@ fn printed(vm: &mut Vm, source: &str) -> String {
 
 fn paint(vm: &mut Vm, engine: &Engine) {
     let snapshot = vm.frame_snapshot(1280, 800).unwrap();
-    let (_, ends) = engine.borrow_mut().layout_frame(&snapshot, 1, None).unwrap();
+    let (_, ends) = engine.borrow_mut().layout_frame(&std::rc::Rc::new(snapshot.clone()), 1, None).unwrap();
     vm.display_apply_layout(&ends).unwrap();
 }
 
 fn keys(vm: &mut Vm, engine: &Engine, codes: &[i64]) {
-    let (mut commands, mut presentation) = (command::Commands::default(), presentation::Presentation::new());
+    let (mut commands, mut presentation) = (command::Commands::default(), presentation::Presentation::default());
     for &code in codes {
         paint(vm, engine);
         presentation.command(vm, &mut commands, CommandEvent::Character(code)).unwrap();
@@ -47,10 +47,9 @@ fn menus_share_one_look_and_motion() {
         let engine: Engine = std::rc::Rc::new(std::cell::RefCell::new(romacs_layout::LayoutEngine::new().unwrap()));
         vm.set_layout_host(Some(Box::new(measure::Host { engine: engine.clone() })));
         vm.set_echo_area_host(true);
-        let mut report = vec![];
         // which-key's custom popup is a `panel': glass, floating a margin
         // above the bottom.
-        report.push(printed(&mut vm, "(progn (setq which-key--buffer (get-buffer-create \" *which-key*\"))
+        let mut report = vec![printed(&mut vm, "(progn (setq which-key--buffer (get-buffer-create \" *which-key*\"))
             (with-current-buffer which-key--buffer (insert \"C-x f  find-file\"))
             (romacs-popup-which-key-show '(1 . 40))
             (let ((f (romacs-layer--frame-of which-key--buffer)))
@@ -58,7 +57,7 @@ fn menus_share_one_look_and_motion() {
                            (frame-parameter f 'romacs-popup-kind) (frame-parameter f 'romacs-layer-radius)
                            (frame-parameter f 'child-frame-border-width)
                            (= (+ (cdr (frame-position f)) (frame-pixel-height f)) (- (romacs-chrome-bottom) (romacs-layer-float-gap (frame-parent f)))))
-                (romacs-popup-which-key-hide))))"));
+                (romacs-popup-which-key-hide))))")];
         report.push(printed(&mut vm, "(romacs-popup-panel-p which-key--buffer)"));
         // A which-key page as wide as it is told it may be fits its panel's
         // window without continuing, glass or not.
@@ -421,11 +420,10 @@ fn key_hint_cards() {
                   which-key-custom-hide-popup-function #'romacs-popup-which-key-hide
                   which-key-custom-popup-max-dimensions-function #'romacs-popup-which-key-max-dimensions)
             (which-key-mode 1) (switch-to-buffer (get-buffer-create \"card.txt\")) (insert \"text\\n\"))").unwrap();
-        let mut report = vec![];
         // Precedence: within the local map a child's nil hides its parent's
         // binding, which falls through to the global one; `ignore' wins and
         // hides; in `which-key-sort-order''s order (here which-key's own).
-        report.push(printed(&mut vm, "(let ((global (make-sparse-keymap)) (parent (make-sparse-keymap)) (local (make-sparse-keymap))
+        let mut report = vec![printed(&mut vm, "(let ((global (make-sparse-keymap)) (parent (make-sparse-keymap)) (local (make-sparse-keymap))
                   (sub (make-sparse-keymap)) (old (current-global-map)))
             (define-key global [f12 ?a] #'forward-char) (define-key global [f12 ?b] #'backward-char)
             (define-key global [f12 ?c] #'next-line) (define-key sub \"x\" #'forward-word) (define-key global [f12 ?p] sub)
@@ -436,7 +434,7 @@ fn key_hint_cards() {
                   (use-global-map global) (use-local-map local)
                   (mapcar (lambda (e) (list (string-to-multibyte (car e)) (string-to-multibyte (substring-no-properties (nth 1 e))) (nth 2 e) (nth 3 e)))
                           (romacs-popup--card-entries [f12])))
-              (use-global-map old)))"));
+              (use-global-map old)))")];
         // Labels: a menu-item's name, a which-key replacement verbatim, one
         // that hides, GNU's own prefix map by name, a name humanised.
         report.push(printed(&mut vm, "(let ((map (make-sparse-keymap)) (old (current-global-map))

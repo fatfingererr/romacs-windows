@@ -24,7 +24,7 @@ impl Vm {
     /// can know it.  A block out of the window's rows holds its motion.
     pub fn text_animations(&mut self) -> Result<Vec<(u64, romacs_display_protocol::text_animation::TextAnimation)>> {
         use romacs_display_protocol::text_animation::{TextAnimation, TextAnimationKind};
-        let slot = self.slot("romacs-animate--elements");
+        let slot = self.known_slot(crate::known::Known::AnimateElements);
         let list = self.variable_value(slot).unwrap_or(Value::NIL);
         if list == Value::NIL || list == Value::UNBOUND { return Ok(vec![]); }
         let natural = |v: Value| v.integer_value().and_then(|n| u64::try_from(n).ok()).ok_or("natural number required");
@@ -184,6 +184,7 @@ impl Vm {
     pub fn frame_snapshot(&mut self, width: u32, height: u32) -> Result<romacs_layout_input::FrameSnapshot> {
         self.ensure_windows()?;
         let frame = self.frame(self.selected_top_frame())?.id;
+        self.publish_input_wishes()?;
         self.frame_snapshot_of(frame, width, height)
     }
     /// Freeze every live leaf and the inactive minibuffer of the top-level
@@ -213,6 +214,11 @@ impl Vm {
         chrome.busy_plate = echo_plate.or(Some((glass, chrome.style.layer_radius)));
         let no_font = self.no_font_display();
         Ok(romacs_layout_input::FrameSnapshot { font_selection: self.display_state.font_selection_order, font_alternatives, fontsets: self.fontset_state(), width, height, windows, background_alpha, children: children?, tab_bar, chrome, pane_headers, no_font })
+    }
+    /// Whether `inhibit-redisplay` holds every redisplay off.
+    pub(crate) fn redisplay_inhibited(&mut self) -> Result<bool> {
+        let slot = self.known_slot(crate::known::Known::InhibitRedisplay);
+        Ok(self.variable_value(slot)? != crate::Value::NIL)
     }
     /// The Lisp a redisplay runs before it reads the windows, in
     /// redisplay_internal's order: prepare_menu_bars, then the window
@@ -343,7 +349,7 @@ impl Vm {
     fn frame_colour_parameter(&mut self, frame: Value, name: &str) -> Result<Option<[u8; 3]>> {
         let value = self.frame_parameter_of(frame, name)?;
         let Some(text) = value.and_then(|v| self.source_string_if(v)) else { return Ok(None) };
-        Ok(romacs_display_protocol::x11_colors::x11_color_value(&text).map(|(r, g, b)| [r, g, b]))
+        Ok(romacs_display_protocol::x11_colors::x11_color_value(text).map(|(r, g, b)| [r, g, b]))
     }
     /// FRAME's parameter NAME when it is a `#RRGGBB' colour.
     fn frame_hex_parameter(&mut self, frame: Value, name: &str) -> Result<Option<[u8; 3]>> {
@@ -559,7 +565,7 @@ impl Vm {
     /// The conses of ROWS, the alternative families' alist, as
     /// `alternative_cells' keeps them, along the rows FONT_ALTERNATIVES
     /// names.
-    fn alternative_cells(&self, mut rows: Value) -> Vec<(u64, u64, u64)> {
+    fn alternative_cells(&self, mut rows: Value) -> Vec<super::CellBits> {
         let mut cells = vec![];
         for names in self.display_state.font_alternatives.family_alist() {
             let Ok((row, rest)) = self.cons_pair(rows) else { break };

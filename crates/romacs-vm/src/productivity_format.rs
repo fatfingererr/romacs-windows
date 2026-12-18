@@ -243,7 +243,7 @@ fn rounded_integer(raw: &str, precision: usize) -> (String, i32) {
     if raw.len() > precision {
         let tail = &raw.as_bytes()[precision..];
         let round = tail[0] > b'5' || (tail[0] == b'5'
-            && (tail[1..].iter().any(|&c| c != b'0') || (digits[precision - 1] - b'0') % 2 != 0));
+            && (tail[1..].iter().any(|&c| c != b'0') || !(digits[precision - 1] - b'0').is_multiple_of(2)));
         if round {
             let mut at = digits.len();
             while at != 0 && digits[at - 1] == b'9' { digits[at - 1] = b'0'; at -= 1; }

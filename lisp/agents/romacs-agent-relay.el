@@ -439,8 +439,18 @@ one takes the place of.  One that runs and took none by then runs on
                         romacs-agent--stops))
               (t (funcall romacs-agent--runs-on-function session)))))))
 
+(defun romacs-agent--term-detached (pid)
+  "Send TERM to PID, a supervisor run detached, and to what it started:
+its process group when it leads one, as `setsid' starts it
+\(`romacs-agent--launch'), so its harness's own children (MCP servers)
+end with it and none is left behind; else PID alone.  Return what
+`signal-process' returned."
+  (signal-process (if (eql (alist-get 'pgrp (process-attributes pid)) pid) (- pid) pid) 'TERM))
+
 (defun romacs-agent--stop-harness (session)
-  "Stop SESSION's current harness without changing its stop or watch records."
+  "Stop SESSION's current harness without changing its stop or watch
+records: its unit (its cgroup, everything in it), or, run detached, its
+supervisor and what it started (`romacs-agent--term-detached')."
   (cond ((romacs-agent-unit session)
          (call-process "systemctl" nil 0 nil "--user" "stop" (romacs-agent-unit session)))
         ((and (eq system-type 'windows-nt) (romacs-agent--detached-p session))
@@ -449,7 +459,7 @@ one takes the place of.  One that runs and took none by then runs on
         ;; Detached, only while attached: the pids are then the live
         ;; supervisor's, not ones an ended one left for others to reuse.
         ((process-live-p (romacs-agent-connection session))
-         (when-let* ((pid (romacs-agent--host-pid session))) (signal-process pid 'TERM))
+         (when-let* ((pid (romacs-agent--host-pid session))) (romacs-agent--term-detached pid))
          (when-let* ((pid (romacs-agent-harness-pid session))) (signal-process pid 'TERM)))
         ;; Just launched: stopped once attached.
         ((eq (romacs-agent-state session) 'starting)

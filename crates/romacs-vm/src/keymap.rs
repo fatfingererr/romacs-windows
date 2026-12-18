@@ -33,12 +33,12 @@ impl Vm {
         self.alloc_cons(car, cdr)
     }
     fn sparse_keymap(&mut self, prompt: Value) -> Value {
-        let head = self.keymap_symbol("keymap");
+        let head = self.known_symbol(crate::known::Known::Keymap);
         if prompt == Value::NIL { self.list_value(&[head]) }
         else { self.list_value(&[head, prompt]) }
     }
     pub(super) fn dense_keymap(&mut self, prompt: Value) -> Value {
-        let head = self.keymap_symbol("keymap");
+        let head = self.known_symbol(crate::known::Known::Keymap);
         let table = self.allocate_object(Object::CharTable(Box::new(char_table::CharTable::new(head))));
         if prompt == Value::NIL { self.list_value(&[head, table]) }
         else { self.list_value(&[head, table, prompt]) }
@@ -68,7 +68,7 @@ impl Vm {
         // empty and its local-function-key-map inherits function-key-map.
         let decode = self.sparse_keymap(Value::NIL);
         self.declare_special_raw("input-decode-map", decode);
-        let head = self.keymap_symbol("keymap");
+        let head = self.known_symbol(crate::known::Known::Keymap);
         let local = self.keymap_cons(head, self.var(self.names["function-key-map"]));
         self.declare_special_raw("local-function-key-map", local);
         for (name, alias, event) in [("esc-map", "ESC-prefix", 27), ("ctl-x-map", "Control-X-prefix", 24)] {
@@ -77,7 +77,7 @@ impl Vm {
             // Through the one writer of a function cell, which moves the
             // slot's version on: a call site that cached what the alias named
             // before must not go on trusting it.
-            self.define_function(slot, map, false).expect("a function cell's version");
+            self.define_function(slot, map, crate::symbols::MacroCell::No).expect("a function cell's version");
             let global = self.var(self.names["global-map"]);
             self.keymap_store(global, Value::integer(event).unwrap(), Value::reference(slot + 1, 7), false).unwrap();
         }
@@ -85,9 +85,13 @@ impl Vm {
         self.declare_special_raw("#:vm2-global-keymap", global);
         self.declare_special_raw("meta-prefix-char", Value::integer(27).unwrap());
         // keyboard.c keys_of_keyboard: the file notification, focus and
-        // frame deletion events' special bindings.
+        // frame deletion events' special bindings; and a surface stream's
+        // end, key edges and the pointer over surfaces
+        // (lisp/vm/surface-events.el).
         let special = self.var(self.names["special-event-map"]);
-        for (event, command) in [("file-notify", "file-notify-handle-event"), ("focus-in", "handle-focus-in"), ("focus-out", "handle-focus-out"), ("delete-frame", "handle-delete-frame")] {
+        for (event, command) in [("file-notify", "file-notify-handle-event"), ("focus-in", "handle-focus-in"), ("focus-out", "handle-focus-out"),
+                                 ("delete-frame", "handle-delete-frame"), ("romacs-surface-stream-ended", "romacs--surface-stream-ended"),
+                                 ("romacs-key-edge", "romacs--key-edge-dispatch"), ("romacs-surface-pointer", "romacs--surface-pointer-dispatch")] {
             let (event, command) = (self.intern(event), self.intern(command));
             self.keymap_store(special, event, command, false).unwrap();
         }
@@ -122,7 +126,7 @@ impl Vm {
         }
     }
     pub(super) fn resolve_keymap(&self, value: Value) -> Option<Value> {
-        self.resolve_keymap_as(value, Value::reference(*self.names.get("keymap")? + 1, 7))
+        self.resolve_keymap_as(value, Value::reference(self.known_slot_peek(crate::known::Known::Keymap)? + 1, 7))
     }
     /// `resolve_keymap' with KEYMAP, the symbol, already found: a walk
     /// resolves every entry it meets.
@@ -155,7 +159,7 @@ impl Vm {
     /// function is a keymap's autoload, `(autoload FILE DOC INTERACTIVE
     /// keymap)', is a keymap before its file loads.
     pub(crate) fn autoloaded_keymap(&self, object: Value) -> bool {
-        let (Some(&autoload), Some(&keymap)) = (self.names.get("autoload"), self.names.get("keymap")) else { return false };
+        let (Some(&autoload), Some(keymap)) = (self.names.get("autoload"), self.known_slot_peek(crate::known::Known::Keymap)) else { return false };
         if object == Value::NIL || object.index_if(7).is_none() { return false; }
         let mut value = object;
         for _ in 0..=self.slots.len() {
@@ -229,13 +233,13 @@ impl Vm {
     /// the walk ends.  FOUND otherwise.
     fn keymap_prefixes(&mut self, found: Option<Value>, prefixes: &[Value]) -> Option<Value> {
         if prefixes.len() < 2 { return found; }
-        let head = self.keymap_symbol("keymap");
+        let head = self.known_symbol(crate::known::Known::Keymap);
         let composed: Vec<Value> = std::iter::once(head).chain(prefixes.iter().copied()).collect();
         Some(self.list_value(&composed))
     }
     pub(super) fn keymap_store(&mut self, map: Value, event: Value, value: Value, remove: bool) -> Result<()> {
         self.note_keymap_change();
-        let keymap_symbol = Value::reference(self.names["keymap"] + 1, 7);
+        let keymap_symbol = self.known_symbol(crate::known::Known::Keymap);
         let range = self.character_range(event)?;
         // GNU uses t for an explicit nil binding in a char-table; nil means absent.
         let table_value = if remove { Value::NIL } else if value == Value::NIL { Value::TRUE } else { value };
@@ -311,7 +315,7 @@ impl Vm {
         if !remove {
             // A range this keymap has no char-table for gets a new one.
             let binding = if let Some((from, to)) = range {
-                let head = self.keymap_symbol("keymap");
+                let head = self.known_symbol(crate::known::Known::Keymap);
                 let table = self.allocate_object(Object::CharTable(Box::new(char_table::CharTable::new(head))));
                 self.set_keymap_table_range(table, from, to, table_value)?;
                 table
@@ -422,12 +426,11 @@ impl Vm {
                 None => base = item,
             }
         }
-        if let Some(name) = self.key_event_name(base) {
-            if name.chars().count() == 1 {
-                // event-convert-list uses SREF, the first byte, even for a
-                // one-character multibyte symbol (keyboard.c:7864-7866).
-                base = Value::integer(name.as_bytes()[0] as i64)?;
-            }
+        if let Some(name) = self.key_event_name(base)
+            && name.chars().count() == 1 {
+            // event-convert-list uses SREF, the first byte, even for a
+            // one-character multibyte symbol (keyboard.c:7864-7866).
+            base = Value::integer(name.as_bytes()[0] as i64)?;
         }
         if let Some(mut code) = base.integer_value() {
             if mask & (1 << 25) != 0 && (97..=122).contains(&code) {
@@ -456,7 +459,7 @@ impl Vm {
     fn lucid_event_type_list_p(&self, object: Value) -> bool {
         let Ok((head, _)) = self.cons_pair(object) else { return false };
         if ["help-echo", "vertical-line", "mode-line", "tab-line", "header-line"].iter()
-            .any(|name| self.names.get(*name).is_some_and(|&slot| head == Value::reference(slot + 1, 7))) {
+            .any(|name| self.names.get(name).is_some_and(|&slot| head == Value::reference(slot + 1, 7))) {
             return false;
         }
         let mut tail = object;

@@ -258,15 +258,7 @@ the lines after it waiting."
     (romacs-agent--raise session (list :type 'status :text (cond ((romacs-agent-reaped-p session) "asleep")
                                                                   ((romacs-agent-stopped session) "stopped")
                                                                   (t "detached"))))
-    ;; Spoken to while it stopped: resumed to take it.  Not when a
-    ;; selection restarted it: that resumes it once the selection is
-    ;; in effect, below, and a resume now would run the old one.
-    (when (and romacs-agent--resume-function
-               (romacs-agent-stopped session) (romacs-agent-queue session)
-               (not (romacs-agent-pending-selection session))
-               ;; A relaunch resumes it.
-               (not (gethash session romacs-agent--relaunching)))
-      (funcall romacs-agent--resume-function session))
+    (romacs-agent--resume-promised session)
     (romacs-agent--reattach-later session)
     ;; The harness gone (a turn cut, a restart asked for): a selection
     ;; waiting for it takes effect.
@@ -274,6 +266,21 @@ the lines after it waiting."
       (funcall romacs-agent--settle-function session)))
   ;; Notes it did not write: through whatever comes next, or another host.
   (romacs-agent--held-host session))
+
+(defun romacs-agent--resume-promised (session)
+  "Resume SESSION, stopped here with messages waiting for it: stopping it
+promised them its resume (romacs#313), after its attachment ended or as
+a restore brings them back.  Not when a selection restarted it: that
+resumes it once the selection is in effect, and a resume now would run
+the old one; nor while a relaunch, which resumes it, or an attachment is
+under way."
+  (when (and romacs-agent--resume-function
+             (romacs-agent-stopped session) (romacs-agent-queue session)
+             (not (romacs-agent-pending-selection session))
+             (not (gethash session romacs-agent--relaunching))
+             (not (process-live-p (romacs-agent-connection session)))
+             (not (eq (romacs-agent-state session) 'starting)))
+    (funcall romacs-agent--resume-function session)))
 
 (defun romacs-agent--sentinel (process _event)
   "PROCESS, an attachment, ended: once its records waiting are handled

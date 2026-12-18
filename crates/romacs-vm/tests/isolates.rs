@@ -155,6 +155,20 @@ fn invalid_utf8_from_a_peer_is_a_protocol_error() {
     assert_eq!(out, r#"("Isolate text frame requires valid UTF-8" nil)"#);
 }
 
+/// A bare worker boots as GNU's init_buffer_once leaves a session, with
+/// `*scratch*` made and current before its prelude or any job runs Lisp;
+/// `Vm::new` itself stays lazy (romacs#314, VM2-SCRATCH1).
+#[test]
+fn a_bare_worker_boots_with_scratch_current() {
+    let probe = r#"(list (mapcar #'buffer-name (buffer-list))
+                         (condition-case e (buffer-name (make-indirect-buffer "*scratch*" "ind")) (error (car e))))"#;
+    let mut worker = Vm::bare_worker().unwrap();
+    assert_eq!(eval(&mut worker, probe), r#"(("*scratch*") "ind")"#);
+    let mut lazy = Vm::new();
+    lazy.install_lisp_prelude().unwrap();
+    assert_eq!(eval(&mut lazy, probe), "(nil error)");
+}
+
 #[test]
 fn hello_names_the_build_and_boot() {
     let mut vm = vm();
@@ -187,6 +201,36 @@ fn another_build_is_refused_at_hello() {
     std::fs::remove_file(&script).unwrap();
     assert!(out.starts_with(r#"(isolate-refused "worker is another build: expected "#), "{out}");
     assert!(out.ends_with(r#", got foreign-build" nil)"#), "{out}");
+}
+
+const COPIED_CHILD: &str = "ROMACS_ISOLATES_COPIED_WORKER_CHILD";
+
+/// A worker whose executable was copied out of its build, with no tree
+/// beside it, runs its spawner's runtime tree, which the spawner names to it
+/// (romacs#420). Run again in a process with no `ROMACS_RUNTIME_ROOT` of its
+/// own, so the worker has the tree only from its spawner.
+#[test]
+fn a_worker_copied_out_of_its_build_runs_its_spawners_runtime_tree() {
+    if std::env::var_os(COPIED_CHILD).is_none() {
+        let own = own_test::name(module_path!(), "a_worker_copied_out_of_its_build_runs_its_spawners_runtime_tree");
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &own, "--nocapture"]).env(COPIED_CHILD, "1").env_remove("ROMACS_RUNTIME_ROOT").output().unwrap();
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success() && text.contains("1 passed"), "{text}");
+        return;
+    }
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("romacs-isolate-copied-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let worker = dir.join("romacs-vm-isolate");
+    std::fs::copy(env!("CARGO_BIN_EXE_romacs-vm-isolate"), &worker).unwrap();
+    let mut vm = vm();
+    let out = eval(&mut vm, &format!("(let ((isolate-worker-program {worker:?}))
+                                        (list (equal (isolate-await (isolate-spawn '(lambda () data-directory)) 30) data-directory)
+                                              data-directory))"));
+    eval(&mut vm, "(isolate-kill-all)");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(out.starts_with("(t \""), "{out}");
 }
 
 #[test]

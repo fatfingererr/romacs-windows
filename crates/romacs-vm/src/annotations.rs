@@ -1,5 +1,5 @@
 //! Lisp annotation resolution. Raw per-key presence remains a storage concern.
-use crate::{coordinates::*, data::Object, properties::{Key, Plist}, store_val::{StorePool, StoreVal, key_from_store, store_key}, *};
+use crate::{coordinates::*, data::Object, properties::{Key, Plist, same_plist}, store_val::{StorePool, StoreVal, key_from_store, store_key}, *};
 
 /// Where one character's properties are: nowhere (`None`) or a store `PropSet`.
 pub(super) struct Place<'a>(Option<(&'a romacs_store::PropSet<StoreVal>, &'a StorePool)>);
@@ -194,7 +194,7 @@ impl Vm {
                 captures: vec![],
                 metadata: vec![], document: Value::NIL,
             });
-            self.define_function(slot, value, false)
+            self.define_function(slot, value, crate::symbols::MacroCell::No)
                 .expect("built-in annotation function publication");
         }
     }
@@ -628,7 +628,7 @@ impl Vm {
     /// sticky properties around it, before the markers there with BEFORE.
     pub(crate) fn annotation_insert_inherit(&mut self, start: usize, n: usize, before: bool) -> Result<Value> {
         let index = self.buffer_index()?;
-        let (at, left, right, same_run) = {
+        let (at, len, left, right, same_run) = {
             let store_pairs = |store: &crate::text::StoreBuf, pos: usize| -> Vec<(Key, Value)> {
                 store.props_ref_at(pos).map_or_else(Vec::new, |(s, _)| {
                     s.props().iter().map(|p| (key_from_store(p.key), self.store_pool.resolve(&p.value))).collect()
@@ -643,18 +643,16 @@ impl Vm {
             let same_run = at > 0 && at < len && store.props_ref_at(at - 1).map(|(s, _)| s) == store.props_ref_at(at).map(|(s, _)| s);
             let left = if at > 0 { store_pairs(store, at - 1) } else { vec![] };
             let right = if at < len { store_pairs(store, at) } else { vec![] };
-            (at, left, right, same_run)
+            (at, len, left, right, same_run)
         };
-        // No property on either side: nothing to inherit.
-        let inherited = if left.is_empty() && right.is_empty() {
-            vec![]
-        } else {
-            self.annotation_inherited(left, right, same_run)?
-        };
+        // Nothing on either side, nothing inherited; GNU keeps the plist of the side it extends when the merge equals it.
+        let side = if at == 0 { right.clone() } else { left.clone() };
+        let inherited = if left.is_empty() && right.is_empty() { vec![] } else { self.annotation_inherited(left, right, same_run)? };
+        let inherited = if same_plist(&inherited, &side) { side } else { inherited };
         let uninterned = inherited.iter().any(|&(k, _)| self.is_uninterned_key(k));
         let inherited_sv: Vec<(Key, StoreVal)> = inherited.into_iter().map(|(k, v)| (k, self.intern_store_val(v))).collect();
         self.buffer_primitive(if before { Primitive::InsertBeforeMarkers } else { Primitive::Insert }, start, n)?;
-        if !inherited_sv.is_empty() {
+        if len > 0 { // graft_intervals_into_buffer: merged unless the whole buffer's, even into nothing
             match self.objects.entry_mut(index) {
                 Object::Buffer(t) => {
                     let end = t.point.0;
@@ -763,9 +761,8 @@ impl Vm {
         }
         Value::NIL
     }
-    /// `get` of a property from the symbol's own plist (GNU `Fget`,
-    /// fns.c:2653; `overriding-plist-environment` is not consulted, see
-    /// ledger/divergences VM2-PLIST1).
+    /// A property from the symbol's own plist, as VM-internal readers take
+    /// it; `get` also reads `overriding-plist-environment` (`get_property`).
     pub(super) fn symbol_property(&self, symbol: Value, key: Value) -> Result<Value> {
         Ok(self.plist_lookup(self.symbol_plist(symbol)?, key))
     }
@@ -864,15 +861,15 @@ impl Vm {
     /// the printer shows them, each with its properties, most recently set
     /// first; None without an interval tree (text that never had
     /// properties).
-    pub(crate) fn object_intervals(&self, object: Value) -> Result<Option<Vec<(usize, usize, Vec<(Key, Value)>)>>> {
+    pub(crate) fn object_intervals(&self, object: Value) -> Result<Option<Vec<crate::properties::Interval>>> {
         fn runs_intervals(
             runs: &romacs_store::Runs<romacs_store::PropSet<StoreVal>>,
             pool: &StorePool,
             had: bool,
             len: usize,
             char_of: impl Fn(usize) -> Result<usize>,
-        ) -> Result<Option<Vec<(usize, usize, Vec<(Key, Value)>)>>> {
-            if !(had || !runs.props_is_empty()) || len == 0 {
+        ) -> Result<Option<Vec<crate::properties::Interval>>> {
+            if len == 0 || (!had && runs.props_is_empty()) {
                 return Ok(None);
             }
             if runs.is_empty() {
@@ -1092,7 +1089,7 @@ impl Vm {
             let symbol = self.mutator.stack[start];
             let key = self.mutator.stack[start + 1];
             if p == Get {
-                return self.symbol_property(symbol, key);
+                return self.get_property_text(symbol, key);
             }
             let value = self.mutator.stack[start + 2];
             return self.put_symbol_property(symbol, key, value);
@@ -1376,6 +1373,7 @@ impl AnnotatedBuffer {
         let at = self.text.point;
         self.replace_with_bias(at..at, s.as_bytes(), before).is_ok()
     }
+    #[cfg(test)]
     pub fn append_utf8(&mut self, s: &str) -> bool {
         self.append_utf8_biased(s, false)
     }

@@ -1,7 +1,7 @@
 //! A window-system session with GNU's Lisp on a 1216x876 frame of 10x25
 //! cells, and the runner for a probe of forms pinned GNU X11 answered on
 //! the same frame (child_frames_oracle.py --probe).
-use romacs_vm::Vm;
+use romacs_vm::{Local, Vm};
 #[path = "gnu_ert_vm.rs"]
 pub mod gnu_ert_vm;
 
@@ -35,7 +35,7 @@ fn forms(text: &str) -> impl Iterator<Item = &str> {
 pub fn printed(vm: &mut Vm, form: &str) -> String {
     let source = format!("(prin1-to-string (condition-case e {form} (error (list 'signal e))))");
     // `display' prints the printed string as Lisp reads it.
-    vm.eval_source(&source).and_then(|v| v.display())
+    vm.eval_source(&source).and_then(Local::display)
         .map(|printed| printed[1..printed.len() - 1].replace("\\\"", "\"").replace("\\\\", "\\"))
         .unwrap_or_else(|e| format!("eval failed: {e}"))
 }

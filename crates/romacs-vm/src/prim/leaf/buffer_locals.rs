@@ -28,12 +28,9 @@ impl Leaf<'_> {
         let Some(slot) = self.local_symbol(symbol)? else { return Ok(false) };
         if slot == self.vm.known_captured(crate::known::Known::EnableMultibyteCharacters) { return Ok(true); }
         if let Some(fwd) = self.vm.forwarding(slot) { return Ok(matches!(fwd, Fwd::Buffer(_))); }
-        // truncate-lines and the case symbols are automatic locals declared
-        // at their first lookup (`Vm::binding`).
-        if !self.vm.localized(slot) {
-            return Ok(slot == self.vm.known_captured(crate::known::Known::TruncateLines)
-                || slot == self.vm.known_captured(crate::known::Known::CaseSymbolsAsWords));
-        }
+        // `known::LAZY_AUTOMATIC` are automatic locals declared at their
+        // first lookup (`Vm::binding`).
+        if !self.vm.localized(slot) { return Ok(self.vm.lazy_automatic_slot(slot)); }
         if self.vm.slots[slot].localness == crate::Localness::Automatic { return Ok(true); }
         let buffer = self.decode_buffer(buffer)?;
         self.has_buffer_local(symbol, buffer)

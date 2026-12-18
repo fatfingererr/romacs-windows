@@ -187,7 +187,7 @@ impl WgpuRenderer {
         mask: Option<&wgpu::BindGroup>,
         scissor: Option<SurfaceScissor>,
     ) {
-        let draw = self.parameters_with_alpha(screen, 0.0, alpha);
+        let draw = self.parameters_with_alpha(screen, alpha);
         let quads = mask.and_then(|mask| Some((self.arenas.image.upload(&self.device, &self.queue, &layers.mark)?, mask)));
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("Mark Mask Encoder") });
         {
@@ -210,7 +210,8 @@ impl WgpuRenderer {
                 pass.set_vertex_buffer(0, upload.buffer_slice());
                 pass.draw(0..layers.rounded.len() as u32, 0..1);
             }
-            self.draw_rect_vertex_layer(&mut pass, &layers.rects);
+            let rect = wgpu::RenderPipeline::clone(&self.pipelines.rect);
+            self.draw_rect_vertex_layer(&mut pass, &rect, &layers.rects);
             if let Some((upload, mask)) = quads {
                 pass.set_pipeline(&self.pipelines.image);
                 pass.set_bind_group(1, mask, &[]);
@@ -230,7 +231,7 @@ mod tests {
     fn mark_masks_are_shared_bounded_and_outside_the_image_cache() {
         let mut renderer = crate::gpu_policy::test_gpu::renderer(96, 64).expect("GPU required");
         let extent = |height: f32| outline().unwrap().extent_for(height);
-        let usage = renderer.image_cache_usage();
+        let usage = renderer.caches.image.texture_bytes();
         let first = renderer.mark_mask(extent(24.0)).unwrap();
         assert_eq!(renderer.mark_mask(extent(24.0)).unwrap(), first);
         let second = renderer.mark_mask(extent(30.0)).unwrap();
@@ -242,8 +243,7 @@ mod tests {
         }
         assert_eq!(renderer.caches.mark_masks.len(), MASK_SLOTS);
         assert_ne!(renderer.mark_mask(extent(30.0)).unwrap(), second, "the least recent went");
-        assert_eq!(renderer.image_cache_usage(), usage);
-        assert!(!renderer.has_pending_images());
+        assert_eq!(renderer.caches.image.texture_bytes(), usage);
         assert!(renderer.mark_mask((u32::from(MAX_TEXTURE_EDGE) + 1, 10)).is_none());
     }
 }

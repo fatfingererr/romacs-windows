@@ -29,7 +29,7 @@ fn install_command_real_global_map_dispatch() {
         printed(&mut vm, "(define-key (current-global-map) [24 57345] nil)");
     }
     let mut commands = command::Commands::default();
-    let mut presentation = presentation::Presentation::new();
+    let mut presentation = presentation::Presentation::default();
     for code in [24, 57345] {
         if let Some(outcome) = presentation.command(&mut vm, &mut commands, CommandEvent::Character(code)).unwrap() {
             assert!(outcome.signal.is_none(), "{outcome:?}");
@@ -58,7 +58,7 @@ fn install_command_after_gnu_loadup() {
         // The startup screen is read-only; type into *scratch*.
         printed(&mut vm, "(progn (switch-to-buffer \"*scratch*\") (goto-char (point-max)) (setq romacs-test-start (point)))");
         let mut commands = command::Commands::default();
-        let mut presentation = presentation::Presentation::new();
+        let mut presentation = presentation::Presentation::default();
         for code in [24, 57344] {
             if let Some(outcome) = presentation.command(&mut vm, &mut commands, CommandEvent::Character(code)).unwrap() {
                 assert!(outcome.signal.is_none(), "{outcome:?}");
@@ -74,7 +74,7 @@ fn install_command_module_activates_during_initialize() {
         let mut vm = vm();
         assert_eq!(printed(&mut vm, "(key-binding [24 57345])"), "romacs-gui-module-probe", "INSTALL_SEAM_INITIALIZE_MODULE");
         let mut commands = command::Commands::default();
-        let mut presentation = presentation::Presentation::new();
+        let mut presentation = presentation::Presentation::default();
         for code in [24, 57345] {
             if let Some(outcome) = presentation.command(&mut vm, &mut commands, CommandEvent::Character(code)).unwrap() {
                 assert!(outcome.signal.is_none(), "{outcome:?}");

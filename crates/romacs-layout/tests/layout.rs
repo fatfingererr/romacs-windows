@@ -39,7 +39,7 @@ fn scene() -> WindowSnapshot {
 fn owned_scene_projects_text_faces_fonts_and_logical_lines() {
     let frame = romacs_layout::layout(&scene(), 1).unwrap();
     let chars: Vec<_> = frame
-        .glyphs
+        .glyph_list()
         .iter()
         .filter_map(|g| {
             if let FrameGlyph::Char {
@@ -82,7 +82,7 @@ fn tabs_stretch_to_tab_stops_and_controls_show_escapes() {
     s.tab_width = 4;
     s.text = TextSlice { extends: vec![], utf8: "a\tb\u{c}\u{85}\n\tc".into(), face_runs: vec![], raw: vec![] };
     let frame = romacs_layout::layout(&s, 1).unwrap();
-    let shown: Vec<_> = frame.glyphs.iter().filter_map(|g| match g {
+    let shown: Vec<_> = frame.glyph_list().iter().filter_map(|g| match g {
         FrameGlyph::Char { char, x, y, .. } => Some((*char, *x, *y)),
         FrameGlyph::Stretch { x, y, width, .. } => Some(('\t', *x, *y + *width * 1000.0)),
         _ => None,
@@ -99,7 +99,7 @@ fn rows_continue_and_truncate_as_gnu_without_fringes() {
     s.width = 120; // ten 12px columns
     s.text = TextSlice { extends: vec![], utf8: "abcdefghijkl\nxy".into(), face_runs: vec![], raw: vec![] };
     let shown = |s: &WindowSnapshot| -> Vec<(char, f32, f32)> {
-        romacs_layout::layout(s, 1).unwrap().glyphs.iter().filter_map(|g| match g {
+        romacs_layout::layout(s, 1).unwrap().glyph_list().iter().filter_map(|g| match g {
             FrameGlyph::Char { char, x, y, .. } => Some((*char, *x, *y)),
             _ => None,
         }).collect()
@@ -120,7 +120,7 @@ fn a_row_that_fits_exactly_is_not_truncated() {
     s.wrap = romacs_layout_input::LineWrap::Truncate;
     s.text = TextSlice { extends: vec![], utf8: "abcdefghi\nabcdefghij\nabcdefghi".into(), face_runs: vec![], raw: vec![] };
     let rows: Vec<String> = {
-        let glyphs = romacs_layout::layout(&s, 1).unwrap().glyphs;
+        let glyphs = romacs_layout::layout(&s, 1).unwrap().glyph_list();
         let mut rows = vec![String::new(); 3];
         for g in &glyphs { if let FrameGlyph::Char { char, y, .. } = g { rows[(*y / 23.0) as usize].push(*char); } }
         rows
@@ -129,7 +129,7 @@ fn a_row_that_fits_exactly_is_not_truncated() {
     // A display table's glyph in place of `$' reserves the same column.
     s.chrome.line_glyphs = [Some('…'), Some(' ')];
     let rows: Vec<String> = {
-        let glyphs = romacs_layout::layout(&s, 1).unwrap().glyphs;
+        let glyphs = romacs_layout::layout(&s, 1).unwrap().glyph_list();
         let mut rows = vec![String::new(); 3];
         for g in &glyphs { if let FrameGlyph::Char { char, y, .. } = g { rows[(*y / 23.0) as usize].push(*char); } }
         rows
@@ -143,7 +143,7 @@ fn a_window_start_on_a_continuation_row_keeps_the_rows_above() {
     let mut s = scene();
     s.width = 120; // ten 12px columns: a row holds nine before its `\'
     s.text = TextSlice { extends: vec![], utf8: "abcdefghijkl\tz".into(), face_runs: vec![], raw: vec![] };
-    let z = |s: &WindowSnapshot| romacs_layout::layout(s, 1).unwrap().glyphs.iter().find_map(|g| match g {
+    let z = |s: &WindowSnapshot| romacs_layout::layout(s, 1).unwrap().glyph_list().iter().find_map(|g| match g {
         FrameGlyph::Char { char: 'z', x, y, .. } => Some((*x, *y)),
         _ => None,
     }).unwrap();
@@ -168,11 +168,11 @@ fn stretches_paint_as_gnus_window_system_stretches() {
         Stretch { byte: 8, width: StretchWidth::AlignTo(10_000), tree: None, rule: None },
     ];
     let frame = romacs_layout::layout(&snapshot, 1).unwrap();
-    let stretches: Vec<_> = frame.glyphs.iter().filter_map(|g| match g {
+    let stretches: Vec<_> = frame.glyph_list().iter().filter_map(|g| match g {
         FrameGlyph::Stretch { x, y, width, .. } => Some((*x, *y, *width)),
         _ => None,
     }).collect();
-    let chars: Vec<_> = frame.glyphs.iter().filter_map(|g| match g {
+    let chars: Vec<_> = frame.glyph_list().iter().filter_map(|g| match g {
         FrameGlyph::Char { char, x, y, .. } => Some((*char, *x, *y)),
         _ => None,
     }).collect();
@@ -202,7 +202,7 @@ fn a_bold_or_italic_face_is_set_in_that_font() {
     s.faces.push(Face { italic: true, ..s.faces[0].clone() });
     let frame = romacs_layout::layout(&s, 1).unwrap();
     let font_of = |ch: char| {
-        let face = frame.glyphs.iter().find_map(|g| match g {
+        let face = frame.glyph_list().iter().find_map(|g| match g {
             FrameGlyph::Char { char, face_id, .. } if *char == ch => Some(*face_id),
             _ => None,
         }).unwrap();
@@ -229,11 +229,11 @@ fn a_row_s_extend_face_paints_to_the_text_area_s_edge() {
     snapshot.text = TextSlice { utf8: "ab\ncd\nef".into(), face_runs: vec![], raw: vec![],
                                 extends: vec![Extend { byte: 2, face: FaceHandle(2) }] };
     let frame = romacs_layout::layout(&snapshot, 1).unwrap();
-    let stretches: Vec<_> = frame.glyphs.iter().filter_map(|g| match g {
+    let stretches: Vec<_> = frame.glyph_list().iter().filter_map(|g| match g {
         FrameGlyph::Stretch { x, y, width, bg, .. } => Some((*x, *y, *width, *bg)),
         _ => None,
     }).collect();
-    let b = frame.glyphs.iter().find_map(|g| match g { FrameGlyph::Char { char: 'b', x, y, width, .. } => Some((*x, *y, *width)), _ => None }).unwrap();
+    let b = frame.glyph_list().iter().find_map(|g| match g { FrameGlyph::Char { char: 'b', x, y, width, .. } => Some((*x, *y, *width)), _ => None }).unwrap();
     assert_eq!(stretches.len(), 1, "{stretches:?}");
     let (x, y, width, bg) = stretches[0];
     assert_eq!((x, y, x + width), (b.0 + b.2, b.1, 400.0));
@@ -263,7 +263,7 @@ fn underlines_go_where_gnu_puts_them_and_a_band_s_face_fills_it() {
     // Half the descent would be above the minimum offset of 7.
     assert_eq!(face(2).underline_placement, UnderlinePosition::FontMetric { offset_from_baseline: 7 });
     // The mode line's rest: a stretch to the band's edge in its face.
-    let rest = frame.glyphs.iter().filter_map(|g| match g { FrameGlyph::Stretch { x, width, face_id, .. } => Some((*x, *width, *face_id)), _ => None }).next_back().unwrap();
+    let rest = frame.glyph_list().iter().filter_map(|g| match g { FrameGlyph::Stretch { x, width, face_id, .. } => Some((*x, *width, *face_id)), _ => None }).next_back().unwrap();
     assert_eq!(rest.0 + rest.1, 400.0);
     assert!(frame.faces[&rest.2].attributes.contains(romacs_display_protocol::FaceAttributes::OVERLINE));
 }
@@ -285,7 +285,7 @@ fn a_box_run_owns_its_edges_and_widens_its_row() {
     let plain = { let mut s = snapshot.clone(); s.faces[1].decor = Default::default(); s.faces[2].decor = Default::default();
                   romacs_layout::layout(&s, 1).unwrap() };
     let frame = romacs_layout::layout(&snapshot, 1).unwrap();
-    let chars = |frame: &romacs_display_protocol::FrameGlyphBuffer| frame.glyphs.iter().filter_map(|g| match g {
+    let chars = |frame: &romacs_display_protocol::FrameGlyphBuffer| frame.glyph_list().iter().filter_map(|g| match g {
         FrameGlyph::Char { char, x, y, height, box_vertical_edges, .. } => Some((*char, *x, *y, *height, *box_vertical_edges)), _ => None }).collect::<Vec<_>>();
     let (with, without) = (chars(&frame), chars(&plain));
     let at = |list: &[(char, f32, f32, f32, BoxVerticalEdges)], c| *list.iter().find(|g| g.0 == c).unwrap();
@@ -297,10 +297,10 @@ fn a_box_run_owns_its_edges_and_widens_its_row() {
     // The left side is a spacer; the right, the last glyph's own cell
     // (so a cursor on it covers it), which owns that edge.
     assert_eq!([at(&with, 'a').4, at(&with, 'b').4, at(&with, 'c').4], [BoxVerticalEdges::Neither, BoxVerticalEdges::Neither, BoxVerticalEdges::Right]);
-    let spacers: Vec<_> = frame.glyphs.iter().filter_map(|g| match g {
+    let spacers: Vec<_> = frame.glyph_list().iter().filter_map(|g| match g {
         FrameGlyph::Stretch { width, box_vertical_edges, .. } => Some((*width, *box_vertical_edges)), _ => None }).collect();
     assert_eq!(spacers, [(3.0, BoxVerticalEdges::Left)]);
-    let width = |frame: &romacs_display_protocol::FrameGlyphBuffer, c| frame.glyphs.iter().find_map(|g| match g {
+    let width = |frame: &romacs_display_protocol::FrameGlyphBuffer, c| frame.glyph_list().iter().find_map(|g| match g {
         FrameGlyph::Char { char, width, .. } if *char == c => Some(*width), _ => None }).unwrap();
     assert_eq!(width(&frame, 'c'), width(&plain, 'c') + 3.0);
     // Inside edges: no glyph moves, the ends own the edges.
@@ -340,7 +340,7 @@ fn a_boxed_run_shares_its_row_s_baseline_and_carries_over_rows() {
     snapshot.faces[1].decor = Decor { boxed: Some(BoxLine { vertical: 4, horizontal: 2, color: None, style: 1 }), ..Default::default() };
     snapshot.text = TextSlice { utf8: "xab".into(), raw: vec![], extends: vec![], face_runs: vec![FaceRun { bytes: 1..3, face: FaceHandle(1) }] };
     let frame = romacs_layout::layout(&snapshot, 1).unwrap();
-    let chars: Vec<_> = frame.glyphs.iter().filter_map(|g| match g {
+    let chars: Vec<_> = frame.glyph_list().iter().filter_map(|g| match g {
         FrameGlyph::Char { char, x, baseline, width, box_vertical_edges, .. } => Some((*char, *x, *baseline, *width, *box_vertical_edges)), _ => None }).collect();
     assert_eq!(chars[0].2, chars[1].2, "one baseline: {chars:?}");
     // The cursor at the run's start covers its left side and its glyph.
@@ -358,7 +358,7 @@ fn a_boxed_run_shares_its_row_s_baseline_and_carries_over_rows() {
     let long = "b".repeat(cells + 4);
     snapshot.text = TextSlice { utf8: long.clone(), raw: vec![], extends: vec![], face_runs: vec![FaceRun { bytes: 0..long.len(), face: FaceHandle(1) }] };
     let frame = romacs_layout::layout(&snapshot, 1).unwrap();
-    let lefts = frame.glyphs.iter().filter(|g| matches!(g, FrameGlyph::Stretch { box_vertical_edges: BoxVerticalEdges::Left, .. })).count();
+    let lefts = frame.glyph_list().iter().filter(|g| matches!(g, FrameGlyph::Stretch { box_vertical_edges: BoxVerticalEdges::Left, .. })).count();
     assert_eq!(lefts, 1);
     // Word wrap: a boxed word that fits only without its sides goes whole
     // to the next row.
@@ -366,10 +366,10 @@ fn a_boxed_run_shares_its_row_s_baseline_and_carries_over_rows() {
     snapshot.wrap = LineWrap::Word;
     snapshot.text = TextSlice { utf8: format!("a {word}"), raw: vec![], extends: vec![], face_runs: vec![FaceRun { bytes: 2..2 + word.len(), face: FaceHandle(1) }] };
     let frame = romacs_layout::layout(&snapshot, 1).unwrap();
-    let rows: std::collections::BTreeSet<_> = frame.glyphs.iter().filter_map(|g| match g {
+    let rows: std::collections::BTreeSet<_> = frame.glyph_list().iter().filter_map(|g| match g {
         FrameGlyph::Char { char: 'c', y, .. } => Some(*y as i64), _ => None }).collect();
     assert_eq!(rows.len(), 1, "the word stays on one row: {rows:?}");
-    let a = frame.glyphs.iter().find_map(|g| match g { FrameGlyph::Char { char: 'a', y, .. } => Some(*y as i64), _ => None }).unwrap();
+    let a = frame.glyph_list().iter().find_map(|g| match g { FrameGlyph::Char { char: 'a', y, .. } => Some(*y as i64), _ => None }).unwrap();
     assert!(rows.iter().all(|&y| y > a), "and leaves the first");
 }
 
@@ -384,7 +384,7 @@ fn a_boxed_mode_line_is_one_run_to_its_band_s_end() {
     snapshot.mode_line = Some(TextSlice { utf8: "abc".into(), face_runs: vec![], raw: vec![], extends: vec![] });
     snapshot.mode_line_face = FaceHandle(2);
     let frame = romacs_layout::layout(&snapshot, 1).unwrap();
-    let band: Vec<_> = frame.glyphs.iter().filter(|g| g.row_role() == Some(romacs_display_protocol::frame_glyphs::GlyphRowRole::ModeLine))
+    let band: Vec<_> = frame.glyph_list().iter().filter(|g| g.row_role() == Some(romacs_display_protocol::frame_glyphs::GlyphRowRole::ModeLine))
         .filter_map(|g| g.box_vertical_edges()).collect();
     assert_eq!(band, [BoxVerticalEdges::Left, BoxVerticalEdges::Neither, BoxVerticalEdges::Neither, BoxVerticalEdges::Right]);
 }
@@ -402,12 +402,12 @@ fn a_band_stretch_in_a_boxed_mode_line_stays_in_its_run() {
     snapshot.mode_line_face = FaceHandle(2);
     snapshot.band_stretches = BandStretches { header_line: vec![], mode_line: vec![Stretch { byte: 1, width: StretchWidth::Width { width: 30, zero_ok: false }, tree: None, rule: None }] };
     let frame = romacs_layout::layout(&snapshot, 1).unwrap();
-    let band: Vec<_> = frame.glyphs.iter().filter(|g| g.row_role() == Some(romacs_display_protocol::frame_glyphs::GlyphRowRole::ModeLine))
+    let band: Vec<_> = frame.glyph_list().iter().filter(|g| g.row_role() == Some(romacs_display_protocol::frame_glyphs::GlyphRowRole::ModeLine))
         .filter_map(|g| Some((g.box_vertical_edges()?, matches!(g, FrameGlyph::Stretch { .. })))).collect();
     assert_eq!(band, [(BoxVerticalEdges::Left, false), (BoxVerticalEdges::Neither, true), (BoxVerticalEdges::Neither, false), (BoxVerticalEdges::Right, true)]);
-    let x_of = |c| frame.glyphs.iter().find_map(|g| match g { FrameGlyph::Char { char, x, width, .. } if *char == c => Some((*x, *width)), _ => None }).unwrap();
+    let x_of = |c| frame.glyph_list().iter().find_map(|g| match g { FrameGlyph::Char { char, x, width, .. } if *char == c => Some((*x, *width)), _ => None }).unwrap();
     let ((a, a_width), (b, _)) = (x_of('a'), x_of('b'));
-    let stretch = frame.glyphs.iter().find_map(|g| match g { FrameGlyph::Stretch { x, width, .. } if *x == a + a_width => Some(*width), _ => None }).expect("the stretch after a");
+    let stretch = frame.glyph_list().iter().find_map(|g| match g { FrameGlyph::Stretch { x, width, .. } if *x == a + a_width => Some(*width), _ => None }).expect("the stretch after a");
     assert!(stretch > 0.0 && (a + a_width + stretch - b).abs() < 0.01, "b follows the stretch: {stretch} {a} {b}");
     // A stretch that opens a run under a box with sides owns its left edge
     // and keeps its width: no side spacer pads it.
@@ -416,12 +416,12 @@ fn a_band_stretch_in_a_boxed_mode_line_stays_in_its_run() {
     snapshot.band_stretches.mode_line = vec![Stretch { byte: 0, width: StretchWidth::Width { width: 30, zero_ok: false }, tree: None, rule: None }];
     let frame = romacs_layout::layout(&snapshot, 1).unwrap();
     let mode_line = Some(romacs_display_protocol::frame_glyphs::GlyphRowRole::ModeLine);
-    let (x, width, edge) = frame.glyphs.iter().filter(|g| g.row_role() == mode_line).find_map(|g| match g {
+    let (x, width, edge) = frame.glyph_list().iter().filter(|g| g.row_role() == mode_line).find_map(|g| match g {
         FrameGlyph::Stretch { x, width, box_vertical_edges, .. } => Some((*x, *width, *box_vertical_edges)),
         _ => None,
     }).expect("the opening stretch");
     assert_eq!((width, edge), (30.0, BoxVerticalEdges::Left));
-    let b = frame.glyphs.iter().find_map(|g| match g { FrameGlyph::Char { char: 'b', x, .. } => Some(*x), _ => None }).unwrap();
+    let b = frame.glyph_list().iter().find_map(|g| match g { FrameGlyph::Char { char: 'b', x, .. } => Some(*x), _ => None }).unwrap();
     assert!((b - x - 30.0).abs() < 0.01, "b right after the stretch's 30 pixels: {x} {b}");
 }
 
@@ -438,17 +438,17 @@ fn tabs_and_bands_keep_their_box_runs_whole() {
     snapshot.faces[1].decor = boxed(2, -1);
     snapshot.text = TextSlice { utf8: "a\tb".into(), raw: vec![], extends: vec![], face_runs: vec![FaceRun { bytes: 0..3, face: FaceHandle(1) }] };
     let frame = romacs_layout::layout(&snapshot, 1).unwrap();
-    let lefts = frame.glyphs.iter().filter(|g| matches!(g.box_vertical_edges(), Some(BoxVerticalEdges::Left | BoxVerticalEdges::Both))).count();
-    assert_eq!(lefts, 1, "one run: {:?}", frame.glyphs.iter().filter_map(|g| g.box_vertical_edges()).collect::<Vec<_>>());
-    let tab = frame.glyphs.iter().find_map(|g| match g { FrameGlyph::Stretch { box_vertical_edges, .. } if *box_vertical_edges == BoxVerticalEdges::Neither => Some(()), _ => None });
+    let lefts = frame.glyph_list().iter().filter(|g| matches!(g.box_vertical_edges(), Some(BoxVerticalEdges::Left | BoxVerticalEdges::Both))).count();
+    assert_eq!(lefts, 1, "one run: {:?}", frame.glyph_list().iter().filter_map(|g| g.box_vertical_edges()).collect::<Vec<_>>());
+    let tab = frame.glyph_list().iter().find_map(|g| match g { FrameGlyph::Stretch { box_vertical_edges, .. } if *box_vertical_edges == BoxVerticalEdges::Neither => Some(()), _ => None });
     assert!(tab.is_some(), "the TAB is inside the run");
     // A TAB alone in a box keeps GNU's stop: no sides join its advance.
     let unboxed = { let mut s = snapshot.clone(); s.faces[1].decor = Decor::default(); romacs_layout::layout(&s, 1).unwrap() };
-    let x_of = |frame: &romacs_display_protocol::FrameGlyphBuffer, c| frame.glyphs.iter().find_map(|g| match g { FrameGlyph::Char { char, x, .. } if *char == c => Some(*x), _ => None }).unwrap();
+    let x_of = |frame: &romacs_display_protocol::FrameGlyphBuffer, c| frame.glyph_list().iter().find_map(|g| match g { FrameGlyph::Char { char, x, .. } if *char == c => Some(*x), _ => None }).unwrap();
     snapshot.text.face_runs = vec![FaceRun { bytes: 1..2, face: FaceHandle(1) }];
     let lone = romacs_layout::layout(&snapshot, 1).unwrap();
     assert_eq!(x_of(&lone, 'b'), x_of(&unboxed, 'b'));
-    let tab = lone.glyphs.iter().find_map(|g| match g { FrameGlyph::Stretch { box_vertical_edges, .. } => Some(*box_vertical_edges), _ => None });
+    let tab = lone.glyph_list().iter().find_map(|g| match g { FrameGlyph::Stretch { box_vertical_edges, .. } => Some(*box_vertical_edges), _ => None });
     assert_eq!(tab, Some(BoxVerticalEdges::Both));
     // A display stretch in a box keeps its width: one of zero is no glyph.
     {
@@ -457,9 +457,9 @@ fn tabs_and_bands_keep_their_box_runs_whole() {
         zero.text = TextSlice { utf8: "a b".into(), raw: vec![], extends: vec![], face_runs: vec![FaceRun { bytes: 0..3, face: FaceHandle(1) }] };
         zero.stretches = vec![Stretch { byte: 1, width: StretchWidth::Width { width: 0, zero_ok: true }, tree: None, rule: None }];
         let frame = romacs_layout::layout(&zero, 1).unwrap();
-        assert!(!frame.glyphs.iter().any(|g| matches!(g, FrameGlyph::Stretch { width, .. } if *width > 0.0 && *width < 2.0)));
-        let a = frame.glyphs.iter().find_map(|g| match g { FrameGlyph::Char { char: 'a', x, width, .. } => Some(*x + *width), _ => None }).unwrap();
-        let b = frame.glyphs.iter().find_map(|g| match g { FrameGlyph::Char { char: 'b', x, .. } => Some(*x), _ => None }).unwrap();
+        assert!(!frame.glyph_list().iter().any(|g| matches!(g, FrameGlyph::Stretch { width, .. } if *width > 0.0 && *width < 2.0)));
+        let a = frame.glyph_list().iter().find_map(|g| match g { FrameGlyph::Char { char: 'a', x, width, .. } => Some(*x + *width), _ => None }).unwrap();
+        let b = frame.glyph_list().iter().find_map(|g| match g { FrameGlyph::Char { char: 'b', x, .. } => Some(*x), _ => None }).unwrap();
         assert_eq!(a, b, "the zero stretch takes no room");
     }
     // A boxed mode line longer than its band.
@@ -467,10 +467,11 @@ fn tabs_and_bands_keep_their_box_runs_whole() {
     snapshot.mode_line = Some(TextSlice { utf8: "m".repeat(200), face_runs: vec![], raw: vec![], extends: vec![] });
     snapshot.mode_line_face = FaceHandle(2);
     let frame = romacs_layout::layout(&snapshot, 1).unwrap();
-    let band: Vec<_> = frame.glyphs.iter().filter(|g| g.row_role() == Some(GlyphRowRole::ModeLine)).filter_map(|g| g.box_vertical_edges()).collect();
+    let band: Vec<_> = frame.glyph_list().iter().filter(|g| g.row_role() == Some(GlyphRowRole::ModeLine)).filter_map(|g| g.box_vertical_edges()).collect();
     assert_eq!((band.first(), band.last()), (Some(&BoxVerticalEdges::Left), Some(&BoxVerticalEdges::Right)));
     // The closing glyph's cell ends at the band's edge, where its border shows.
-    let last = frame.glyphs.iter().rfind(|g| g.row_role() == Some(GlyphRowRole::ModeLine)).unwrap();
+    let glyphs = frame.glyph_list();
+    let last = glyphs.iter().rfind(|g| g.row_role() == Some(GlyphRowRole::ModeLine)).unwrap();
     let (x, width) = match last { FrameGlyph::Char { x, width, .. } => (*x, *width), _ => panic!("{last:?}") };
     assert_eq!(x + width, 400.0);
     // A segment with a box outside its text between plain characters.
@@ -478,7 +479,7 @@ fn tabs_and_bands_keep_their_box_runs_whole() {
     snapshot.faces[1].decor = boxed(2, 3);
     snapshot.mode_line = Some(TextSlice { utf8: "xyz".into(), face_runs: vec![FaceRun { bytes: 1..2, face: FaceHandle(1) }], raw: vec![], extends: vec![] });
     let frame = romacs_layout::layout(&snapshot, 1).unwrap();
-    let baselines: Vec<_> = frame.glyphs.iter().filter(|g| g.row_role() == Some(GlyphRowRole::ModeLine)).filter_map(|g| match g {
+    let baselines: Vec<_> = frame.glyph_list().iter().filter(|g| g.row_role() == Some(GlyphRowRole::ModeLine)).filter_map(|g| match g {
         FrameGlyph::Char { baseline, .. } => Some(*baseline), _ => None }).collect();
     assert_eq!(baselines.len(), 3);
     assert!(baselines.iter().all(|&b| b == baselines[0]), "{baselines:?}");
@@ -493,17 +494,17 @@ fn images_take_their_slots_on_the_rows_baseline() {
     use romacs_layout_input::InlineImage;
     let mut snapshot = scene();
     snapshot.text = TextSlice { extends: vec![], utf8: "a b\nc d\nz".into(), face_runs: vec![], raw: vec![] };
-    let image = InlineImage { byte: 1, image: 7, surface: 0, width: 48, ascent: 40, descent: 10, body_x: 4, body_y: 5,
+    let image = InlineImage { byte: 1, image: 7, surface: 0, presentation: romacs_display_protocol::SurfacePresentation::default(), width: 48, ascent: 40, descent: 10, body_x: 4, body_y: 5,
         source: (10, 0, 40, 40), full: (80, 40), relief: 2, relief_background: None };
-    snapshot.images = vec![image, InlineImage { byte: 5, image: 0, surface: 0, width: 30, ascent: 15, descent: 15, body_x: 0, body_y: 0,
+    snapshot.images = vec![image, InlineImage { byte: 5, image: 0, surface: 0, presentation: romacs_display_protocol::SurfacePresentation::default(), width: 30, ascent: 15, descent: 15, body_x: 0, body_y: 0,
         source: (0, 0, 30, 30), full: (30, 30), relief: 0, relief_background: None }];
     let frame = romacs_layout::layout(&snapshot, 1).unwrap();
-    let images: Vec<_> = frame.glyphs.iter().filter_map(|g| match g {
+    let images: Vec<_> = frame.glyph_list().iter().filter_map(|g| match g {
         FrameGlyph::Image { image_id, x, y, width, height, slot_rect, source_rect, .. } =>
             Some((image_id.get(), *x, *y, *width, *height, (slot_rect.x, slot_rect.y, slot_rect.width, slot_rect.height), *source_rect)),
         _ => None,
     }).collect();
-    let chars: Vec<_> = frame.glyphs.iter().filter_map(|g| match g {
+    let chars: Vec<_> = frame.glyph_list().iter().filter_map(|g| match g {
         FrameGlyph::Char { char, x, baseline, .. } => Some((*char, *x, *baseline)),
         _ => None,
     }).collect();
@@ -521,32 +522,38 @@ fn images_take_their_slots_on_the_rows_baseline() {
     // The relief: the face's background lighter above the body, darker
     // below, two pixels each; no sides, as the slice has neither of the
     // image's side edges.
-    let strips: Vec<_> = frame.glyphs.iter().filter_map(|g| match g {
+    let strips: Vec<_> = frame.glyph_list().iter().filter_map(|g| match g {
         FrameGlyph::Stretch { x, y, width, height, bg, .. } if *width == 2.0 || *height == 2.0 => Some((*x, *y, *width, *height, *bg)),
         _ => None,
     }).collect();
     assert_eq!(strips, [(x - 2.0, y - 2.0, 44.0, 2.0, Color::from_pixel(0x4c4c4c)), (x - 2.0, y + 40.0, 44.0, 2.0, Color::from_pixel(0x404040))]);
     // The failed image on the next row: a one-pixel outline in the face's foreground.
-    let outline = frame.glyphs.iter().filter(|g| matches!(g, FrameGlyph::Stretch { bg, width, height, .. }
+    let outline = frame.glyph_list().iter().filter(|g| matches!(g, FrameGlyph::Stretch { bg, width, height, .. }
         if *bg == Color::from_pixel(0xffffff) && (*width == 1.0 || *height == 1.0))).count();
     assert_eq!(outline, 4);
 }
 
 /// A native surface (a model) takes an image's slot and draws as a surface
-/// glyph on the row's baseline, with no failed-image outline.
+/// glyph on the row's baseline, with no failed-image outline, presented as
+/// its `:fit`, `:aspect` and `:filter` ask through the frozen row.
 #[test]
 fn a_surface_takes_its_slot_on_the_rows_baseline() {
+    use romacs_display_protocol::{SurfaceFilter, SurfaceFit, SurfacePresentation};
     use romacs_layout_input::InlineImage;
     let mut snapshot = scene();
     snapshot.text = TextSlice { extends: vec![], utf8: "a b".into(), face_runs: vec![], raw: vec![] };
-    snapshot.images = vec![InlineImage { byte: 1, image: 0, surface: 9, width: 64, ascent: 48, descent: 0, body_x: 0,
+    let presentation = SurfacePresentation { fit: SurfaceFit::Contain, aspect: Some(4.0 / 3.0), filter: SurfaceFilter::Nearest };
+    snapshot.images = vec![InlineImage { byte: 1, image: 0, surface: 9, presentation, width: 64, ascent: 48, descent: 0, body_x: 0,
         body_y: 0, source: (0, 0, 64, 48), full: (64, 48), relief: 0, relief_background: None }];
     let frame = romacs_layout::layout(&snapshot, 1).unwrap();
-    let surfaces: Vec<_> = frame.glyphs.iter().filter_map(|g| match g {
-        FrameGlyph::Surface { surface_id, x, y, width, height, .. } => Some((surface_id.get(), *x, *y, *width, *height)),
+    let surfaces: Vec<_> = frame.glyph_list().iter().filter_map(|g| match g {
+        FrameGlyph::Surface { surface_id, presentation: shown, x, y, width, height, .. } => {
+            assert_eq!(*shown, presentation);
+            Some((surface_id.get(), *x, *y, *width, *height))
+        }
         _ => None,
     }).collect();
-    let chars: Vec<_> = frame.glyphs.iter().filter_map(|g| match g {
+    let chars: Vec<_> = frame.glyph_list().iter().filter_map(|g| match g {
         FrameGlyph::Char { char, x, baseline, .. } => Some((*char, *x, *baseline)),
         _ => None,
     }).collect();
@@ -556,9 +563,9 @@ fn a_surface_takes_its_slot_on_the_rows_baseline() {
     let surfaces: Vec<_> = surfaces.into_iter().map(|(id, x, y, w, h)| (id, px(x), px(y), px(w), px(h))).collect();
     assert_eq!(surfaces, [(9, px(a.1 + frame.char_width), px(a.2 - 48.0), px(64.0), px(48.0))]);
     assert_eq!((chars[1].0, px(chars[1].1), px(chars[1].2)), ('b', px(a.1 + frame.char_width + 64.0), px(a.2)));
-    assert!(!frame.glyphs.iter().any(|g| matches!(g, FrameGlyph::Image { .. })));
+    assert!(!frame.glyph_list().iter().any(|g| matches!(g, FrameGlyph::Image { .. })));
     let hairline = 1f32.to_bits();
-    let outline = frame.glyphs.iter().filter(|g| matches!(g, FrameGlyph::Stretch { width, height, .. }
+    let outline = frame.glyph_list().iter().filter(|g| matches!(g, FrameGlyph::Stretch { width, height, .. }
         if width.to_bits() == hairline || height.to_bits() == hairline)).count();
     assert_eq!(outline, 0);
 }
@@ -569,13 +576,13 @@ fn a_surface_takes_its_slot_on_the_rows_baseline() {
 fn a_fallback_character_at_a_wrap_shares_its_rows_baseline() {
     let mut s = scene();
     let probe = romacs_layout::LayoutEngine::new().unwrap().layout(&s, 1).unwrap();
-    let cell = probe.glyphs.iter().find_map(|g| match g { FrameGlyph::Char { width, .. } => Some(*width), _ => None }).unwrap();
+    let cell = probe.glyph_list().iter().find_map(|g| match g { FrameGlyph::Char { width, .. } => Some(*width), _ => None }).unwrap();
     let text = "xxxx\u{6f22}x";
     s.width = (cell * 5.0) as u32;
     s.text.utf8 = text.into();
     s.text.face_runs = vec![FaceRun { bytes: 0..text.len(), face: FaceHandle(0) }];
     let frame = romacs_layout::LayoutEngine::new().unwrap().layout(&s, 1).unwrap();
-    let baseline = |wanted: char, skip: usize| frame.glyphs.iter().filter_map(|g| match g {
+    let baseline = |wanted: char, skip: usize| frame.glyph_list().iter().filter_map(|g| match g {
         FrameGlyph::Char { char: c, baseline, .. } if *c == wanted => Some(*baseline),
         _ => None,
     }).nth(skip).unwrap();
@@ -593,7 +600,7 @@ fn an_escape_rises_as_its_face_whatever_else_the_window_shows() {
     let escape_heights = |text: &str, raw: u32| {
         let mut s = snapshot.clone();
         s.text = TextSlice { utf8: text.into(), raw: vec![raw], extends: vec![], face_runs: vec![] };
-        romacs_layout::layout(&s, 1).unwrap().glyphs.iter().filter_map(|g| match g {
+        romacs_layout::layout(&s, 1).unwrap().glyph_list().iter().filter_map(|g| match g {
             FrameGlyph::Char { char: '\\' | '3' | '5' | '1', height, ascent, .. } => Some((*height, *ascent)),
             _ => None,
         }).collect::<Vec<_>>()
@@ -648,11 +655,11 @@ fn tree_connector_spans_full_settled_row_height() {
     };
     s.stretches = vec![Stretch { byte: 1, width: StretchWidth::Width { width: 30, zero_ok: false }, tree: Some(tree), rule: None }];
     let frame = romacs_layout::layout(&s, 1).unwrap();
-    let row2_y = frame.glyphs.iter().find_map(|g| match g {
+    let row2_y = frame.glyph_list().iter().find_map(|g| match g {
         FrameGlyph::Char { char: 'b', y, .. } => Some(*y),
         _ => None,
     }).unwrap();
-    let (ty, th) = frame.glyphs.iter().find_map(|g| match g {
+    let (ty, th) = frame.glyph_list().iter().find_map(|g| match g {
         FrameGlyph::Stretch { y, height, tree: Some(_), .. } => Some((*y, *height)),
         _ => None,
     }).unwrap();
@@ -661,7 +668,7 @@ fn tree_connector_spans_full_settled_row_height() {
     // Partially scrolled past face 0's height while the tall row stays visible.
     s.vscroll_px = 24;
     let scrolled = romacs_layout::layout(&s, 2).unwrap();
-    let (sy, sh) = scrolled.glyphs.iter().find_map(|g| match g {
+    let (sy, sh) = scrolled.glyph_list().iter().find_map(|g| match g {
         FrameGlyph::Stretch { y, height, tree: Some(_), .. } => Some((*y, *height)),
         _ => None,
     }).unwrap();
@@ -680,7 +687,7 @@ fn rails_on_adjacent_lines_meet_without_a_gap() {
     let rail = |byte| Stretch { byte, width: StretchWidth::Width { width: 1, zero_ok: false }, tree: None, rule: Some(RuleStyle::Rail) };
     s.stretches = vec![rail(0), rail(3), rail(6)];
     let frame = romacs_layout::layout(&s, 1).unwrap();
-    let rails: Vec<(f32, f32, f32)> = frame.glyphs.iter().filter_map(|g| match g {
+    let rails: Vec<(f32, f32, f32)> = frame.glyph_list().iter().filter_map(|g| match g {
         FrameGlyph::Stretch { x, y, height, rule: Some(Drawn::Rail), .. } => Some((*x, *y, *height)),
         _ => None,
     }).collect();
@@ -704,7 +711,7 @@ fn a_ruled_stretch_carries_its_rule_into_the_frame() {
         Stretch { byte: 3, width: StretchWidth::AlignTo(200), tree: None, rule: Some(RuleStyle::Dashed) },
     ];
     let frame = romacs_layout::layout(&s, 1).unwrap();
-    let rules: Vec<_> = frame.glyphs.iter().filter_map(|g| match g {
+    let rules: Vec<_> = frame.glyph_list().iter().filter_map(|g| match g {
         FrameGlyph::Stretch { width, rule, .. } => Some((*width, *rule)),
         _ => None,
     }).collect();

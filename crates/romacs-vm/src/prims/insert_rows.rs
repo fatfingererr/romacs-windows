@@ -44,6 +44,7 @@ fn flag(b: bool) -> Value { if b { Value::TRUE } else { Value::NIL } }
 // `composition'.  A bad option is an error: a negative :gap is
 // `wrong-type-argument'.
 defsubr! { name = "romacs-insert-rows", gnu = "romacs:list", effect = Global,
+#[expect(clippy::too_many_arguments, reason = "a fixed-arity primitive: its parameters are its Lisp arguments")]
 fn romacs_insert_rows(cx, rows: Value, columns: Value; optional properties: Value, start: Value, count: Value, ellipsis: Value, before: Value) -> Step {
     let natural = |v: Value, other: i64| match v.integer_value() {
         Some(n) if n >= 0 => Ok(fixnum(n)),

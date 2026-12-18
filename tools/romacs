@@ -64,7 +64,10 @@ unset RUST_MIN_STACK
 # unit when none runs, and ask it for a window; ROMACS_SERVER=off runs a
 # standalone session as before. Batch and installer runs stay standalone.
 server=${ROMACS_SERVER-romacs}
-case " $* " in *" --batch "*|*" --world-build "*|*" --help "*|*" --world-reset"*|*" --wayland "*) server=off ;; esac
+case " $* " in
+    *" --version "*|*" --help "*) exec "$bin" "$@" ;;
+    *" --batch "*|*" --world-build "*|*" --world-reset"*|*" --wayland "*) server=off ;;
+esac
 if [ "$server" != off ]; then
     # The server tells when the binary a new launch would run is rebuilt.
     export ROMACS_BUILD_WATCH="$bin"

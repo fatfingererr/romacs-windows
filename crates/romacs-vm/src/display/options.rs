@@ -21,9 +21,6 @@ impl Vm {
             _ => Ok(()),
         }
     }
-    pub(crate) fn display_symbol(&mut self, name: &str) -> Value {
-        Value::reference(self.slot(name) + 1, 7)
-    }
     pub(crate) fn display_buffer(&mut self, v: Value) -> Result<Value> {
         let v = if let Some(view) = self.str_view(v) {
             let name = view.as_str().ok_or("not-unicode-string")?.to_owned();
@@ -151,7 +148,7 @@ impl Vm {
     /// (FRAME_CANON_Y_FROM_PIXEL_Y: a float unless whole).
     fn window_vscroll_of(&mut self, px: u32, pixels: bool) -> Result<Value> {
         let line = self.window_state.line.max(1);
-        if pixels || px % line == 0 { return Value::integer(i64::from(if pixels { px } else { px / line })); }
+        if pixels || px.is_multiple_of(line) { return Value::integer(i64::from(if pixels { px } else { px / line })); }
         Ok(self.allocate_object(crate::data::Object::Float(f64::from(px) / f64::from(line))))
     }
     /// Copy the selected window into Seam L. No heap handle or borrowed storage escapes.
@@ -267,10 +264,10 @@ impl Vm {
     /// (nil) and `x-use-underline-position-properties' (t), their buffer's
     /// values, each its C default while unbound.
     pub(super) fn buffer_underline_rules(&mut self, buffer: Value) -> romacs_layout_input::UnderlineRules {
-        let mut value = |name: &str| self.buffer_variable(buffer, name).ok().filter(|v| *v != Value::UNBOUND);
-        let minimum = value("underline-minimum-offset");
-        let at_descent = value("x-underline-at-descent-line");
-        let position = value("x-use-underline-position-properties");
+        use crate::known::Known;
+        let mut value = |k: Known| self.buffer_known(buffer, k).ok().filter(|v| *v != Value::UNBOUND);
+        let (minimum, at_descent) = (value(Known::UnderlineMinimumOffset), value(Known::UnderlineAtDescentLine));
+        let position = value(Known::UseUnderlinePositionProperties);
         romacs_layout_input::UnderlineRules {
             minimum_offset: minimum.and_then(|v| v.integer_value()).map_or(1, |v| v.clamp(0, i64::from(u32::MAX)) as u32),
             at_descent_line: at_descent.is_some_and(|v| v != Value::NIL),
@@ -323,9 +320,9 @@ impl Vm {
     /// runs none). A wrapper that answered otherwise (rect.el's rectangle,
     /// nil while it shows none) drew the region itself.
     pub(super) fn native_region_asked(&mut self, window: Value) -> Result<bool> {
-        let highlight = self.slot("redisplay-highlight-region-function");
-        if self.variable_value(highlight)? == self.display_symbol("romacs--native-region") { return Ok(true); }
-        let (key, token) = (self.display_symbol("internal-region-overlay"), self.display_symbol("romacs-native-region"));
+        let highlight = self.known_slot(crate::known::Known::HighlightRegionFunction);
+        if self.variable_value(highlight)? == self.known_symbol(crate::known::Known::NativeRegion) { return Ok(true); }
+        let (key, token) = (self.known_symbol(crate::known::Known::InternalRegionOverlay), self.known_symbol(crate::known::Known::NativeRegionToken));
         Ok(self.window(window)?.parameters.iter().find(|&&(k, _)| k == key).is_none_or(|&(_, v)| v == token))
     }
     pub(super) fn snapshot_region(&mut self, window: Value, buffer: Value, point: i64) -> Result<Option<std::ops::Range<usize>>> {

@@ -289,8 +289,8 @@ impl Leaf<'_> {
         } else {
             for (parent, offset) in self.superset_parents(record.attrs[7])? {
                 let (min, max) = (self.vm.charsets.records[parent].min, self.vm.charsets.records[parent].max);
-                let this_from = if from > offset { from - offset } else { 0 }.max(min);
-                let this_to = if to > offset { to - offset } else { 0 }.min(max);
+                let this_from = from.saturating_sub(offset).max(min);
+                let this_to = to.saturating_sub(offset).min(max);
                 self.charset_map_into(parent, this_from, this_to, calls)?;
             }
         }

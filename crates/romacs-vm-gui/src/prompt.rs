@@ -19,6 +19,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+/// A painted frame: snapshot, selected window, presentation, window ends, text animations.
+pub type Painted = (Rc<romacs_layout_input::FrameSnapshot>, Option<u64>, u64, Vec<romacs_vm::WindowEnd>,
+                    Vec<(u64, romacs_display_protocol::text_animation::TextAnimation)>);
+
 #[derive(Default)]
 pub struct Shared {
     /// Events received but not yet dispatched: the outer loop's one input
@@ -45,7 +49,7 @@ pub struct Shared {
     /// no window it shows is selected), presentation, window ends and text
     /// animations: an unchanged redisplay answers these again
     /// (`Shared::unchanged`), and pointer input is routed over the frame.
-    pub painted: Option<(Rc<romacs_layout_input::FrameSnapshot>, Option<u64>, u64, Vec<romacs_vm::WindowEnd>, Vec<(u64, romacs_display_protocol::text_animation::TextAnimation)>)>,
+    pub painted: Option<Painted>,
     /// A server session's window (`romacs--native-window'), None in a
     /// session that is its window.
     pub server: Option<ServerWindow>,
@@ -126,6 +130,10 @@ pub fn closes(event: &InputEvent) -> bool {
 /// tracked event's receipt must not be cloned or dropped here, only consumed
 /// with the event itself. PAINTED is the frame on screen, and PRESSED
 /// whether a press a read took is held, for a pointer's.
+/// A window's SCALE-FACTOR as the VM keeps its device scale.
+#[expect(clippy::cast_possible_truncation, reason = "a display scale factor fits in f32")]
+pub fn device_scale(scale_factor: f64) -> f32 { scale_factor as f32 }
+
 fn classify(event: &InputEvent, painted: Option<&romacs_layout_input::FrameSnapshot>, pressed: bool) -> Option<HostEvent> {
     match event {
         // A platform key keeps its ingress for the command step reading it.
@@ -138,11 +146,14 @@ fn classify(event: &InputEvent, painted: Option<&romacs_layout_input::FrameSnaps
         // The read runs it as a special event (`romacs-model').
         InputEvent::Model { id, event } => Some(HostEvent::Model { id: *id, event: event.clone() }),
         InputEvent::Document { id, event } => Some(HostEvent::Document { id: *id, event: event.clone() }),
-        &InputEvent::WindowResize { width, height, .. } if width > 0 && height > 0 => {
-            Some(HostEvent::Resize { width, height })
+        &InputEvent::KeyEdge(edge) => Some(HostEvent::KeyEdge(edge)),
+        &InputEvent::SurfaceStreamEnded { stream_id, reason } => Some(HostEvent::SurfaceStreamEnded { stream_id, reason }),
+        &InputEvent::SurfacePointer(pointer) => Some(HostEvent::SurfacePointer(pointer)),
+        &InputEvent::WindowResize { width, height, scale_factor, .. } if width > 0 && height > 0 => {
+            Some(HostEvent::Resize { width, height, scale: device_scale(scale_factor) })
         }
         &InputEvent::Key { ref key, modifiers, pressed, emacs_frame_id } => crate::native::translate(
-            InputEvent::Key { key: key.clone(), modifiers, pressed, emacs_frame_id },
+            InputEvent::Key { key: *key, modifiers, pressed, emacs_frame_id },
         )
         .map(HostEvent::Key),
         // A click on a bar is the loop's; one on a window is input.
@@ -158,8 +169,31 @@ fn classify(event: &InputEvent, painted: Option<&romacs_layout_input::FrameSnaps
 fn special(event: &InputEvent) -> bool {
     match event {
         InputEvent::Tracked { event, .. } => special(event),
-        InputEvent::WindowFocus { .. } | InputEvent::Model { .. } | InputEvent::Document { .. } => true,
-        _ => false,
+        InputEvent::WindowFocus { .. } => true,
+        event => surface_special(event),
+    }
+}
+
+/// Whether EVENT is one [`run_special`] runs: a model's, document view's,
+/// key edge's, surface pointer's or surface stream end's.
+pub fn surface_special(event: &InputEvent) -> bool {
+    matches!(event, InputEvent::Model { .. } | InputEvent::Document { .. } | InputEvent::KeyEdge(_) | InputEvent::SurfacePointer(_) | InputEvent::SurfaceStreamEnded { .. })
+}
+
+/// Run EVENT, a model's, document view's, key edge's, surface pointer's or
+/// surface stream end's, as the special event it is, between commands; any other event is
+/// not one.
+///
+/// # Errors
+/// What its binding signalled, or a quit.
+pub fn run_special(vm: &mut romacs_vm::Vm, event: &InputEvent) -> Result<(), String> {
+    match event {
+        InputEvent::Model { id, event } => vm.run_model_event(*id, event),
+        InputEvent::Document { id, event } => vm.run_document_event(*id, event),
+        &InputEvent::KeyEdge(edge) => vm.run_key_edge(edge),
+        &InputEvent::SurfaceStreamEnded { stream_id, reason } => vm.run_surface_stream_ended(stream_id, reason),
+        &InputEvent::SurfacePointer(pointer) => vm.run_surface_pointer(pointer),
+        _ => Ok(()),
     }
 }
 
@@ -167,14 +201,14 @@ fn special(event: &InputEvent) -> bool {
 fn note(shared: &mut Shared, event: &HostEvent) {
     match *event {
         HostEvent::Closed => shared.closed = true,
-        HostEvent::Resize { width, height } => shared.size = Some((width, height)),
+        HostEvent::Resize { width, height, .. } => shared.size = Some((width, height)),
         HostEvent::Key(CommandEvent::Pointer(ref event)) | HostEvent::NativeKey(CommandEvent::Pointer(ref event), _) => match event.action {
             PointerAction::Press(_) => shared.pressed = true,
             PointerAction::Release(_) => shared.pressed = false,
             PointerAction::Wheel { .. } => {}
         },
         HostEvent::Key(_) | HostEvent::NativeKey(..) | HostEvent::Background | HostEvent::Process | HostEvent::Timeout | HostEvent::Focus(_)
-        | HostEvent::Model { .. } | HostEvent::Document { .. } => {}
+        | HostEvent::Model { .. } | HostEvent::Document { .. } | HostEvent::KeyEdge(_) | HostEvent::SurfacePointer(_) | HostEvent::SurfaceStreamEnded { .. } => {}
     }
 }
 
@@ -398,7 +432,8 @@ impl HostInput for GuiHost {
             shared.presentation = shared.presentation.checked_add(1).ok_or("presentation exhausted")?;
             shared.presentation
         };
-        let (glyphs, ends, receipt) = crate::paint_prompt(&mut self.engine.borrow_mut(), &self.sender, &self.images, presentation, &frame)?;
+        let snapshot = Rc::new(frame.frame.clone());
+        let (glyphs, ends, receipt) = crate::paint_prompt(&mut self.engine.borrow_mut(), &self.sender, &self.images, presentation, (&frame, &snapshot))?;
         *frame.submission = Some(receipt);
         let submitted = std::time::Instant::now();
         // Handed to the renderer, never waited for: the evaluator goes on to
@@ -413,7 +448,7 @@ impl HostInput for GuiHost {
             let drawn = self.sender.wait_for_render(romacs_display_runtime::paint_host::INITIAL_FRAME, presentation, Duration::ZERO).is_ok();
             shared.in_flight = (!drawn).then_some((presentation, since));
             if drawn { shared.settled = Some(presentation); }
-            shared.painted = Some((Rc::new(frame.frame.clone()), Some(frame.selected), presentation, ends.clone(), frame.text_animations.clone()));
+            shared.painted = Some((snapshot, Some(frame.selected), presentation, ends.clone(), frame.text_animations.clone()));
             drawn
         };
         if crate::diagnostics() { crate::diagnostic_line(&serde_json::json!({"diagnostic":"prompt-paint","presentation":presentation,
@@ -628,6 +663,16 @@ mod tests {
     fn model_events_reach_a_lisp_read() {
         let event = romacs_display_protocol::model::ModelEvent::Readiness { current: true, rev: 2, req: 1 };
         assert_eq!(classify(&InputEvent::Model { id: 3, event: event.clone() }, None, false), Some(HostEvent::Model { id: 3, event }));
+    }
+
+    /// A surface stream's end reaches a Lisp read as its special event, and
+    /// is no pending input.
+    #[test]
+    fn a_surface_stream_end_reaches_a_lisp_read() {
+        let reason = romacs_display_protocol::SurfaceStreamEnd::Closed;
+        let event = InputEvent::SurfaceStreamEnded { stream_id: 5, reason };
+        assert_eq!(classify(&event, None, false), Some(HostEvent::SurfaceStreamEnded { stream_id: 5, reason }));
+        assert!(special(&event) && surface_special(&event));
     }
 
     /// `discard-input` drops queued keys and clicks at or before the cutoff

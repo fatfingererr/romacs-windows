@@ -3,8 +3,7 @@
 //! frame coordinator wakes the render thread only for the next burst frame.
 
 use super::frame_sched::{
-    Cadence, DemandReason, FrameCoordinator, FrameDemand, Invalidation, LayerMask, NativeWindowId,
-    PacingAction,
+    Cadence, DemandReason, FrameCoordinator, FrameDemand, Invalidation, NativeWindowId, PacingAction,
 };
 use super::frame_windows::GuiFrameWindowState;
 use romacs_display_protocol::busy_logo::BusyLogoSample;
@@ -87,9 +86,7 @@ fn mark_fits(window: &GuiFrameWindowState, owners: &[u64]) -> bool {
 
 fn demand(cadence: Cadence) -> FrameDemand {
     FrameDemand {
-        invalidation: Invalidation::CompositeOnly {
-            layers: LayerMask::TRANSIENT_OVERLAYS,
-        },
+        invalidation: Invalidation::CompositeOnly,
         cadence,
         reason: DemandReason::BusyLogo,
     }
@@ -226,7 +223,7 @@ impl super::RenderApp {
 
 #[cfg(test)]
 mod tests {
-    use super::super::frame_sched::{ClockSource, FrameTick, LoopWake};
+    use super::super::frame_sched::{FrameTick, LoopWake};
     use super::*;
 
     fn ms(n: u64) -> Duration {
@@ -339,12 +336,7 @@ mod tests {
                 times.push((elapsed, glitched));
                 coordinator.begin_frame(
                     id,
-                    FrameTick {
-                        frame_time: now,
-                        target_presentation_time: now,
-                        estimated_interval: ms(16),
-                        source: ClockSource::Synthetic,
-                    },
+                    FrameTick { frame_time: now, estimated_interval: ms(16) },
                 );
                 if times.len() == 11 {
                     break;

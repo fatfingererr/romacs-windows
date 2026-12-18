@@ -92,7 +92,6 @@ impl Leaf<'_> {
             }
             remaining -= 1;
         }
-        drop(syntax);
         let position = match &self.vm.objects[index] {
             data::Object::Buffer(buffer) => buffer.char_of_byte(ByteOffset(low + at)).map_err(Fault::Error)?.0 as i64 + 1,
             _ => (low + at) as i64 + 1,
@@ -181,7 +180,6 @@ impl Leaf<'_> {
             }
             (moved, ByteOffset(at))
         };
-        drop(syntax);
         self.vm.put_point(index, point)?;
         Value::integer(moved).map_err(Fault::Error)
     }

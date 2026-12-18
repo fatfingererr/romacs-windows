@@ -84,7 +84,13 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 use rustix::fs::{FallocateFlags, MemfdFlags};
 use tikv_jemalloc_sys as jemalloc;
 
-const PAGE: usize = 4096;
+fn page_size() -> usize {
+    static PAGE: AtomicUsize = AtomicUsize::new(0);
+    match PAGE.load(Ordering::Relaxed) {
+        0 => { let n = rustix::param::page_size().max(4096); PAGE.store(n, Ordering::Relaxed); n }
+        n => n,
+    }
+}
 /// Readers tracked at once; past that, one more makes the file fixed for good.
 const CHILDREN: usize = 256;
 /// The largest span the arena's geometric growth asks for (jemalloc's
@@ -286,7 +292,7 @@ pub fn owns(at: usize) -> bool {
 /// heap has started already, or the kernel or jemalloc refused a step
 /// (a kernel before 6.7 has no asynchronous write-protect).
 pub fn start(len: usize) -> Result<(), Refused> {
-    if len == 0 || !len.is_multiple_of(PAGE) {
+    if len == 0 || !len.is_multiple_of(page_size()) {
         return Err(Refused::Range);
     }
     if STARTING.swap(true, Ordering::AcqRel) {
@@ -320,7 +326,8 @@ fn handlers() -> Result<(), Refused> {
 /// ones before made; an arena made and not bound stays, empty: some
 /// kilobytes of the allocator's own.
 fn open(len: usize) -> Result<Heap, Refused> {
-    let guarded = len.checked_add(2 * PAGE).ok_or(Refused::Range)?;
+    let page = page_size();
+    let guarded = len.checked_add(2 * page).ok_or(Refused::Range)?;
     let file = rustix::fs::memfd_create(c"romacs-heap", MemfdFlags::CLOEXEC).map_err(|e| Refused::System("memory file", e.raw_os_error()))?;
     let file = File::from(file);
     file.set_len(len as u64).map_err(|e| Refused::System("memory file", e.raw_os_error().unwrap_or(0)))?;
@@ -333,7 +340,7 @@ fn open(len: usize) -> Result<Heap, Refused> {
     if guards == libc::MAP_FAILED {
         return Err(Refused::System("range", errno()));
     }
-    let base = guards as usize + PAGE;
+    let base = guards as usize + page;
     TOP.store(base, Ordering::Relaxed);
     if let Err(refused) = arena() {
         // SAFETY: the mapping made above, which nothing has used.
@@ -415,10 +422,10 @@ pub fn lazily<T>(fork: impl FnOnce() -> T) -> T {
 /// with what it skips to get there: (where the claim starts, where the span
 /// starts, where it ends). None when the range is spent.
 fn claim(heap: &Heap, size: usize, alignment: usize) -> Option<(usize, usize, usize)> {
-    let mut top = TOP.load(Ordering::Relaxed);
+    let (page, mut top) = (page_size(), TOP.load(Ordering::Relaxed));
     loop {
-        let at = top.checked_next_multiple_of(alignment.max(PAGE))?;
-        let end = at.checked_add(size.checked_next_multiple_of(PAGE)?)?;
+        let at = top.checked_next_multiple_of(alignment.max(page))?;
+        let end = at.checked_add(size.checked_next_multiple_of(page)?)?;
         if end > heap.limit {
             return None;
         }
@@ -464,9 +471,9 @@ fn broken() {
 /// range, for when the range has no room: counted, never watched or folded.
 /// None when the kernel has none either.
 fn outside(size: usize, alignment: usize) -> Option<usize> {
-    let alignment = alignment.max(PAGE);
-    let len = size.checked_next_multiple_of(PAGE)?;
-    let padded = len.checked_add(alignment - PAGE)?;
+    let (page, alignment) = (page_size(), alignment.max(page_size()));
+    let len = size.checked_next_multiple_of(page)?;
+    let padded = len.checked_add(alignment - page)?;
     // SAFETY: a new mapping wherever the kernel puts it, replacing nothing,
     // then the parts of it before AT and past AT + LEN, which nothing has
     // used: what stays is LEN bytes at an address ALIGNMENT divides.
@@ -515,7 +522,8 @@ extern "C" fn extent_alloc(_: *mut jemalloc::extent_hooks_t, wanted: *mut c_void
 /// a fold or a fork holds it, and the purging thread holds the allocator's
 /// own locks; held, the file's pages stay, as for a reader.
 extern "C" fn extent_purge(_: *mut jemalloc::extent_hooks_t, at: *mut c_void, _: usize, offset: usize, length: usize, _: u32) -> bool {
-    let (start, end) = ((at as usize + offset).next_multiple_of(PAGE), (at as usize + offset + length) / PAGE * PAGE);
+    let page = page_size();
+    let (start, end) = ((at as usize + offset).next_multiple_of(page), (at as usize + offset + length) / page * page);
     let Some(heap) = heap().filter(|_| end > start) else { return true };
     // SAFETY: jemalloc purges part of a span of this arena that it holds
     // nothing in: nothing reads or holds these pages.
@@ -654,7 +662,7 @@ fn fold_locked(heap: &Heap) -> Option<Fold> {
                 broken();
                 return None;
             }
-            folded.pages += len / PAGE;
+            folded.pages += len / page_size();
             folded.runs += 1;
         }
         if walked <= at {
@@ -794,9 +802,10 @@ mod tests {
     /// itself may be aligned more: memory outside the range is as aligned as asked.
     #[test]
     fn memory_outside_the_range_is_as_aligned_as_asked() {
+        let page = super::page_size();
         let (align, before) = (2 << 20, super::OUTSIDE.load(Ordering::Relaxed));
-        let at = super::outside(3 * super::PAGE + 1, align).expect("fresh memory");
+        let at = super::outside(3 * page + 1, align).expect("fresh memory");
         assert_eq!(at % align, 0, "{at:#x}");
-        assert_eq!(super::OUTSIDE.load(Ordering::Relaxed) - before, 4 * super::PAGE as u64, "whole pages, counted");
+        assert_eq!(super::OUTSIDE.load(Ordering::Relaxed) - before, 4 * page as u64, "whole pages, counted");
     }
 }

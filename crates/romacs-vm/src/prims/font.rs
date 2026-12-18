@@ -109,7 +109,6 @@ pub(crate) fn style_value(cx: &mut Leaf<'_>, slot: usize, name: &str, noerror: b
     cx.set_hidden_value(&key, list);
     Some((100 << 8) | ((row as i64) << 4))
 }
-/// font_style_symbolic: the name an encoded style value stands for.
 // FONT_WEIGHT_NAME_NUMERIC and its kin, as xfaces.c's merge_face_ref tests a
 // face's :weight, :slant or :width: whether NAME is a style KIND has.
 defsubr! { name = "romacs--font-style-p", gnu = "romacs:font", effect = Reads,
@@ -672,7 +671,7 @@ fn unparse_xlfd(cx: &mut Leaf<'_>, font: Value, pixel_size: i64) -> String {
         if v > 0 { format!("{v}-*") } else { "*-*".to_owned() }
     } else if let Ok(points) = cx.float_value(size) { format!("*-{:.0}", points * 10.0) } else { "*-*".to_owned() };
     let dpi = slot(cx, font, DPI).integer_value().map_or("*-*".to_owned(), |v| format!("{v}-{v}"));
-    let spacing = slot(cx, font, SPACING).integer_value().map_or("*", |n| match n { ..=0 => "p", ..=90 => "d", ..=100 => "m", _ => "c" });
+    let spacing = slot(cx, font, SPACING).integer_value().map_or("*", |n| match n { ..=0 => "p", 1..=90 => "d", 91..=100 => "m", _ => "c" });
     let avg = slot(cx, font, AVGWIDTH).integer_value().map_or("*".to_owned(), |n| n.to_string());
     format!("-{}-{}-{}-{}-{}-{}-{}-{}-{}-{}-{}", field(FOUNDRY, false), field(FAMILY, false), weight, slant,
         width, field(ADSTYLE, false), pixel, dpi, spacing, avg, field(REGISTRY, true))
@@ -1443,7 +1442,7 @@ fn internal_char_font(cx, position: Value; optional ch: Value) -> Step {
     if !(shape.begv <= at && at < shape.zv) {
         return Err(Fault::Range3(position, Value::integer(shape.begv).unwrap(), Value::integer(shape.zv).unwrap()));
     }
-    if ch != Value::NIL && !ch.integer_value().is_some_and(|c| c >= 0) { return Err(Fault::Wrong("wholenump", ch)); }
+    if ch != Value::NIL && ch.integer_value().is_none_or(|c| c < 0) { return Err(Fault::Wrong("wholenump", ch)); }
     let buffer = cx.current_buffer()?;
     if cx.windows().get_buffer_window(buffer, Value::NIL)? == Value::NIL || !cx.has_font_host() {
         return Ok(Step::Done(Value::NIL));

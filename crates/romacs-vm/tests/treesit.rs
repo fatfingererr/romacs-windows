@@ -1735,3 +1735,213 @@ fn first_screen_node_at_line(prefix: &str, line: usize) -> String {
     while deferred_frame(&mut vm) {}
     first
 }
+
+/// Whether PARSER-FORM's root in the current buffer is the tree a parse of
+/// the buffer's text gives, parsed in a buffer of its own.
+fn root_is_a_parse(parser: &str) -> String {
+    format!("(equal (treesit-node-string (treesit-parser-root-node {parser})) \
+        (let ((text (buffer-string))) \
+          (with-temp-buffer (insert text) (treesit-node-string (treesit-parser-root-node (treesit-parser-create 'c))))))")
+}
+
+/// Romacs parses multibyte text only (VM2-TREESIT-RUNTIME): a buffer made
+/// unibyte has its parsers deleted, as `treesit-parser-delete` leaves them,
+/// and the nodes taken before go out of date. Nothing panics, a unibyte
+/// current buffer refuses what reads its text, and the buffer made
+/// multibyte again parses with a new parser (romacs#389).
+#[test]
+fn a_buffer_made_unibyte_deletes_its_parsers() {
+    let mut vm = gnu_lisp(&[]);
+    vm.set_gc_stress(0);
+    vm.eval_source("(require 'treesit)").unwrap();
+    let fresh = root_is_a_parse("(treesit-parser-create 'c)");
+    let answer = vm.eval_source(&format!("(progn {SYSTEM_SETUP} \
+        (with-current-buffer (get-buffer-create \"ts-unibyte\") \
+          (insert \"int f (int a) {{ return 1; }}\\n\") \
+          (let* ((parser (treesit-parser-create 'c)) \
+                 (node (treesit-parser-root-node parser)) \
+                 (other (with-current-buffer (get-buffer-create \"ts-unibyte-other\") (insert \"int a;\\n\") (treesit-parser-create 'c))) \
+                 (ask (lambda (f) (condition-case e (progn (funcall f) 'answered) (error (car e)))))) \
+            (set-buffer-multibyte nil) \
+            (list (funcall ask (lambda () (treesit-parser-root-node parser))) \
+                  (funcall ask (lambda () (treesit-node-start node))) \
+                  (funcall ask (lambda () (treesit-parser-set-included-ranges other '((1 . 2))))) \
+                  (funcall ask (lambda () (treesit--linecol-at 1))) \
+                  (progn (set-buffer-multibyte t) (goto-char (point-max)) (insert \"int g;\\n\") \
+                    (funcall ask (lambda () (treesit-parser-root-node parser)))) \
+                  (treesit-parser-list) \
+                  {fresh}))))")).and_then(romacs_vm::Local::display);
+    assert_eq!(answer.as_deref(), Ok("(treesit-parser-deleted treesit-node-outdated error error treesit-parser-deleted nil t)"));
+}
+
+/// `insert-file-contents` into an empty buffer holds it unibyte while it
+/// decides the coding: the buffer's parsers wait with its multibyte text,
+/// and parse what the insertion leaves whole (romacs#393).
+#[test]
+fn a_parser_of_an_empty_buffer_parses_the_file_inserted_into_it() {
+    let mut vm = gnu_lisp(&[]);
+    vm.set_gc_stress(0);
+    vm.eval_source("(require 'treesit)").unwrap();
+    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fileio/close-fault.c");
+    let fresh = root_is_a_parse("parser");
+    let answer = vm.eval_source(&format!("(progn {SYSTEM_SETUP} \
+        (with-current-buffer (get-buffer-create \"ts-inserted\") \
+          (let ((parser (treesit-parser-create 'c))) \
+            (treesit-parser-root-node parser) \
+            (insert-file-contents {file:?}) \
+            (list (treesit-parser-list) {fresh} \
+                  (progn (goto-char (point-min)) (search-forward \"int\") (replace-match \"chr\") {fresh})))))"))
+        .and_then(romacs_vm::Local::display);
+    assert_eq!(answer.as_deref(), Ok("((#<treesit-parser for c>) t t)"));
+}
+
+/// Visiting a file by a for-unibyte coding (`raw-text`) leaves the empty
+/// buffer it fills unibyte for good: the parsers that waited out the
+/// decision with its multibyte text are deleted, as `set-buffer-multibyte`
+/// deletes them (romacs#389).
+#[test]
+fn a_raw_text_visit_deletes_the_parsers_of_the_empty_buffer_it_fills() {
+    let mut vm = gnu_lisp(&[]);
+    vm.set_gc_stress(0);
+    vm.eval_source("(require 'treesit)").unwrap();
+    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fileio/close-fault.c");
+    let answer = vm.eval_source(&format!("(progn {SYSTEM_SETUP} \
+        (with-current-buffer (get-buffer-create \"ts-raw\") \
+          (let ((parser (treesit-parser-create 'c))) \
+            (treesit-parser-root-node parser) \
+            (let ((coding-system-for-read 'raw-text)) (insert-file-contents {file:?} t)) \
+            (list enable-multibyte-characters (> (buffer-size) 0) \
+                  (condition-case e (treesit-parser-root-node parser) (error (car e)))))))"))
+        .and_then(romacs_vm::Local::display);
+    assert_eq!(answer.as_deref(), Ok("(nil t treesit-parser-deleted)"));
+}
+
+/// Two buffers "ra" and "rb" of equal length that differ in one token, a
+/// C parser in each made at the point ORDER says, and each buffer edited
+/// twice after `buffer-swap-text`: whether each root equals a parse of its
+/// buffer's text after each edit.
+fn swapped_roots(order: &str) -> String {
+    let mut vm = gnu_lisp(&[]);
+    vm.set_gc_stress(0);
+    vm.eval_source("(require 'treesit)").unwrap();
+    let fresh = root_is_a_parse("(cdr pair)");
+    vm.eval_source(&format!("(progn {SYSTEM_SETUP} \
+        (dolist (token '((\"ra\" . \"1\") (\"rb\" . \"b\"))) \
+          (with-current-buffer (get-buffer-create (car token)) \
+            (insert (format \"int f (int a) {{ return %s; }}\\n\" (cdr token))) \
+            (dotimes (_ 2000) (insert \"int g (int a) {{ return 0; }}\\n\")))) \
+        (defun ts-swap-parse (buffer) \
+          (with-current-buffer buffer (let ((p (treesit-parser-create 'c))) (treesit-parser-root-node p) p))) \
+        (defun ts-swap-check (pairs) \
+          (let (out) \
+            (dolist (pair pairs (nreverse out)) \
+              (with-current-buffer (car pair) \
+                (goto-char (point-max)) (search-backward \"0\") (delete-char 1) (insert \"7\") \
+                (push {fresh} out) \
+                (goto-char (point-min)) (search-forward \"return \") (insert \"x\") \
+                (push {fresh} out))))))")).unwrap();
+    vm.eval_source(order).and_then(romacs_vm::Local::display).unwrap()
+}
+
+/// `buffer-swap-text` leaves each parser with its buffer, which reads the
+/// other text now: its tree is dropped and it parses that text whole, so
+/// the edits after give the trees a parse of the text gives, whether the
+/// parsers were made before the swap or during it (romacs#393).
+#[test]
+fn a_parser_reparses_its_buffers_swapped_text_whole() {
+    let before = "(let ((pairs (list (cons \"ra\" (ts-swap-parse \"ra\")) (cons \"rb\" (ts-swap-parse \"rb\"))))) \
+        (with-current-buffer \"ra\" (buffer-swap-text (get-buffer \"rb\"))) (ts-swap-check pairs))";
+    assert_eq!(swapped_roots(before), "(t t t t)", "parsers made before the swap");
+    let during = "(progn (with-current-buffer \"ra\" (buffer-swap-text (get-buffer \"rb\"))) \
+        (let ((pairs (list (cons \"ra\" (ts-swap-parse \"ra\")) (cons \"rb\" (ts-swap-parse \"rb\"))))) \
+          (with-current-buffer \"ra\" (buffer-swap-text (get-buffer \"rb\"))) (ts-swap-check pairs)))";
+    assert_eq!(swapped_roots(during), "(t t t t)", "parsers made while swapped");
+}
+
+/// A parser of included ranges reads them, characters as its Lisp set
+/// them, in the text a swap gave its buffer: its tree is the one a new
+/// parser of the same ranges parses there (romacs#393).
+#[test]
+fn a_swapped_parser_reads_its_ranges_in_the_new_text() {
+    let mut vm = gnu_lisp(&[]);
+    vm.set_gc_stress(0);
+    vm.eval_source("(require 'treesit)").unwrap();
+    let answer = vm.eval_source(&format!("(progn {SYSTEM_SETUP} \
+        (with-current-buffer (get-buffer-create \"qa\") (insert \"int a;\\nint b;\\nint c;\\n\")) \
+        (with-current-buffer (get-buffer-create \"qb\") (insert \"/* \u{e9}\u{e9}\u{e9}\u{e9}\u{e9} */\\nint x;\\nint y;\\n\")) \
+        (with-current-buffer \"qa\" \
+          (let ((parser (treesit-parser-create 'c)) \
+                (string (lambda (p) (treesit-parser-set-included-ranges p '((8 . 22))) (treesit-node-string (treesit-parser-root-node p))))) \
+            (funcall string parser) \
+            (buffer-swap-text (get-buffer \"qb\")) \
+            (equal (funcall string parser) (funcall string (treesit-parser-create 'c nil t))))))"))
+        .and_then(romacs_vm::Local::display);
+    assert_eq!(answer.as_deref(), Ok("t"));
+}
+
+/// A buffer whose swap leaves it unibyte has its parsers deleted, as
+/// `set-buffer-multibyte` does, killed then or not (romacs#389's second
+/// path); the unibyte buffer it swapped with gets none of them, and parses
+/// with a parser of its own.
+#[test]
+fn a_swap_with_a_unibyte_buffer_deletes_the_parsers_it_leaves_unibyte() {
+    let mut vm = gnu_lisp(&[]);
+    vm.set_gc_stress(0);
+    vm.eval_source("(require 'treesit)").unwrap();
+    let fresh = root_is_a_parse("(treesit-parser-create 'c)");
+    let answer = vm.eval_source(&format!("(progn {SYSTEM_SETUP} \
+        (with-current-buffer (get-buffer-create \"ru\") (set-buffer-multibyte nil) (insert \"int u;\\n\")) \
+        (with-current-buffer (get-buffer-create \"rm\") \
+          (insert \"int f (int a) {{ return 1; }}\\n\") \
+          (let ((parser (treesit-parser-create 'c))) \
+            (treesit-parser-root-node parser) \
+            (buffer-swap-text (get-buffer \"ru\")) \
+            (list (condition-case e (treesit-parser-root-node parser) (error (car e))) \
+                  (with-current-buffer \"ru\" (list (treesit-parser-list) {fresh})) \
+                  (progn (kill-buffer \"rm\") (condition-case e (treesit-parser-root-node parser) (error (car e))))))))"))
+        .and_then(romacs_vm::Local::display);
+    assert_eq!(answer.as_deref(), Ok("(treesit-parser-deleted (nil t) treesit-parser-deleted)"));
+}
+
+/// A first parse waiting for a thread waits only while a window shows its
+/// buffer: hidden, nothing retries it, so once every thread has finished
+/// Lisp no longer sees a parse pending there. Shown again, the buffer takes
+/// its first parse on a thread, never the evaluator's (romacs#390).
+#[test]
+fn a_hidden_buffer_waits_for_no_thread() {
+    const CHILD: &str = "ROMACS_TREESIT_HIDDEN_WAIT_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let own = own_test::name(module_path!(), "a_hidden_buffer_waits_for_no_thread");
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &own, "--nocapture", "--test-threads", "1"]).env(CHILD, "1").output().unwrap();
+        assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+            "child: {}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        return;
+    }
+    let mut vm = first_parse_vm("ts-hidden", 400, false);
+    vm.eval_source("(let ((text (apply #'concat (make-list 64000 \"int g (int a) { return a - 1; }\\n\")))) \
+        (dotimes (n 4) (with-current-buffer (get-buffer-create (format \"ts-hold-%d\" n)) (insert text))) \
+        (dotimes (n 4) (with-current-buffer (format \"ts-hold-%d\" n) (romacs--treesit-parse-early 'c))))").unwrap();
+    let parsing = |vm: &mut Vm, buffer: &str| vm.eval_source(&format!("(with-current-buffer \"{buffer}\" (romacs--treesit-parsing-p))"))
+        .unwrap().display().unwrap();
+    vm.eval_source("(set-window-buffer nil (get-buffer \"ts-hidden\"))").unwrap();
+    deferred_frame(&mut vm);
+    assert_eq!(parsing(&mut vm, "ts-hidden"), "t", "the shown buffer waits for a thread");
+    vm.eval_source("(set-window-buffer nil (get-buffer-create \"ts-unrelated\"))").unwrap();
+    deferred_frame(&mut vm);
+    for n in 0..4 {
+        for _ in 0..40_000 {
+            if parsing(&mut vm, &format!("ts-hold-{n}")) == "nil" { break; }
+            std::thread::sleep(std::time::Duration::from_micros(500));
+        }
+    }
+    deferred_frame(&mut vm);
+    assert_eq!(parsing(&mut vm, "ts-hidden"), "nil", "every thread finished, and nothing waits for the hidden buffer");
+    let before = romacs_vm::treesit_parses_on_this_thread();
+    vm.eval_source("(set-window-buffer nil (get-buffer \"ts-hidden\"))").unwrap();
+    deferred_frame(&mut vm);
+    wait_landed(&mut vm, "ts-hidden");
+    while deferred_frame(&mut vm) {}
+    assert_eq!(tree_is_a_parse(&mut vm, "ts-hidden"), "t");
+    assert_eq!(romacs_vm::treesit_parses_on_this_thread(), before + 1, "the evaluator parsed only the check's own buffer");
+}

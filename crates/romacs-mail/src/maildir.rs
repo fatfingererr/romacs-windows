@@ -278,6 +278,14 @@ pub fn tags_from_maildir_flags(path: &Path) -> Vec<&'static str> {
     tags
 }
 
+/// Return true if `folder` is a top-level standalone archive export
+/// (e.g. `emacs-devel-archive`), as opposed to an account subfolder
+/// (such as `Acct/Archive` or `Acct/2025-archive`).
+#[must_use]
+pub fn is_archive_export_folder(folder: &str) -> bool {
+    !folder.contains('/') && folder.to_ascii_lowercase().ends_with("-archive")
+}
+
 /// Default initial tags for a message discovered on disk in `folder`.
 #[must_use]
 pub fn indexer_tags(folder: &str, from_own: bool, flag_tags: &[&'static str]) -> Vec<&'static str> {

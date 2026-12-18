@@ -528,19 +528,21 @@ impl Vm {
     /// fontifying it: a buffer that asks so (`romacs-fontify-after-frame',
     /// classic C's) and has fontification functions, its text edited since
     /// a frame last fontified it by LIMIT bytes at most (`Unshown::small`),
-    /// by typing: the last command `self-insert-command', whose character
-    /// inherits the face it is drawn with. A yank's text has none.
+    /// by typing: the last command `self-insert-command' or Org's
+    /// `org-self-insert-command', whose character inherits the face it is
+    /// drawn with. A yank's text has none.
     fn fontify_after_frame(&mut self, buffer: Value, limit: &mut Option<i64>) -> Result<bool> {
         if self.treesit_text_of(buffer)?.is_none_or(|text| text.unshown.edited() == 0) {
             return Ok(false);
         }
         let set = |value: Result<Value>| value.is_ok_and(|value| value != Value::NIL && value != Value::UNBOUND);
-        let (asks, functions) = (self.slot("romacs-fontify-after-frame"), self.slot("fontification-functions"));
+        let (asks, functions) = (self.known_slot(crate::known::Known::FontifyAfterFrame), self.known_slot(crate::known::Known::FontificationFunctions));
         if !set(self.value_in_buffer(asks, buffer)) || !set(self.value_in_buffer(functions, buffer)) {
             return Ok(false);
         }
-        let (last, typed) = (self.slot("real-last-command"), self.intern("self-insert-command"));
-        if self.variable_value(last)? != typed {
+        let last = self.known_slot(crate::known::Known::RealLastCommand);
+        let last = self.variable_value(last)?;
+        if last != self.known_symbol(crate::known::Known::SelfInsertCommand) && last != self.intern("org-self-insert-command") {
             return Ok(false);
         }
         let limit = *limit.get_or_insert_with(|| self.treesit_show_limit());
@@ -654,5 +656,38 @@ impl Vm {
         let start = self.marker_position_value(w.start)?;
         let state = self.buffer_state(w.buffer)?;
         Ok((state.modiff, state.chars_modiff, start))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Vm;
+
+    /// A buffer that fontifies after the frame shows a typed character
+    /// first, whether `self-insert-command` or Org's own command typed it;
+    /// any other command's edit is fontified before its frame.
+    #[test]
+    fn typed_characters_show_before_their_fontification() {
+        let mut vm = Vm::new();
+        vm.set_gc_stress(0);
+        vm.eval_source_raw("(progn (defvar romacs-treesit-show-before-parse 8) (defvar romacs-fontify-after-frame nil) \
+            (set-window-buffer nil (get-buffer-create \"typed\")) (set-buffer \"typed\") (insert \"prose\\n\") \
+            (set (make-local-variable 'romacs-fontify-after-frame) t) \
+            (set (make-local-variable 'fontification-functions) \
+                 (list (lambda (pos) (put-text-property pos (point-max) 'fontified t)))))")
+            .expect("setup");
+        vm.frame_snapshot(800, 600).expect("frame");
+        for (command, shown_first) in
+            [("self-insert-command", true), ("org-self-insert-command", true), ("yank", false)]
+        {
+            vm.eval_source_raw(&format!("(progn (insert \"x\") (setq real-last-command '{command}))")).expect("edit");
+            vm.defer_parse().expect("defer");
+            vm.frame_snapshot(800, 600).expect("frame");
+            assert_eq!(vm.deferred_parse_done(), shown_first, "{command}");
+            // A frame with no edit since fontifies what the last one left.
+            vm.defer_parse().expect("defer");
+            vm.frame_snapshot(800, 600).expect("frame");
+            vm.deferred_parse_done();
+        }
     }
 }

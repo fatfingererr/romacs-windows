@@ -12,9 +12,6 @@ pub(super) fn make_test_app() -> RenderApp {
         800,
         600,
         "core-free test".into(),
-        std::sync::Arc::default(),
-        std::sync::Arc::default(),
-        true,
     )
 }
 
@@ -86,9 +83,9 @@ fn core_free_paint_rejects_incoherent_and_stale_presentations() {
         .unwrap();
     assert_eq!(active.presentation_id.get(), 2);
     assert_eq!(active.background, Color::RED);
-    assert!(producer.input_rx.try_iter().any(|event| matches!(
+    assert!(!producer.input_rx.try_iter().any(|event| matches!(
         event,
-        crate::thread_comm::InputEvent::PresentationDiscarded {
+        crate::thread_comm::InputEvent::PresentationActivated {
             presentation: 1,
             ..
         }

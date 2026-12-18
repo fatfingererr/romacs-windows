@@ -4,7 +4,7 @@
 //! composed from the `romacs--proc-*' leaves below.
 use super::*;
 use crate::quit::{Quit, WaitRecord};
-use crate::prim::CallOutput;
+use crate::prim::{CallOutput, CallSpec};
 use crate::subprocess::Slot;
 
 fn check_process(cx: &Leaf<'_>, v: Value) -> std::result::Result<(), Fault> {
@@ -354,7 +354,7 @@ fn internal_default_signal_process(cx, process: Value, sigcode: Value; optional 
         Err(e) if e.kind() == std::io::ErrorKind::Unsupported => return Err(Fault::Error(e.to_string())),
         Err(_) => -1,
     };
-    Ok(Value::integer(result).map_err(Fault::Error)?)
+    Value::integer(result).map_err(Fault::Error)
 }}
 
 // Internal leaves for lisp/vm/subprocess.el.
@@ -436,6 +436,7 @@ fn proc_pipe(cx, process: Value) { cx.process_pipe(process) }}
 // path for FAMILY `local'; on Windows for FAMILY `pipe' the file a named pipe
 // is found through.
 defsubr! { name = "romacs--proc-network", gnu = "process.c:3827", effect = Global,
+#[expect(clippy::too_many_arguments, reason = "a fixed-arity primitive: its parameters are its Lisp arguments")]
 fn proc_network(cx, process: Value, server: Value, nowait: Value, host: Value, service: Value, family: Value, contact: Value) {
     use crate::prim::Target;
     #[cfg(windows)]
@@ -576,10 +577,13 @@ fn proc_status_message(cx, process: Value) { cx.update_status(process); cx.statu
 defsubr! { name = "romacs--proc-reap", gnu = "process.c:7701", effect = Global,
 fn proc_reap(cx) { cx.reap_children(); Ok(Value::NIL) }}
 
+// Write BYTES (nil: only what PROCESS holds) to PROCESS: t when all is written. What is left
+// waits for the next send, or with NOWAIT for any wait, to write it (`Writer`).
 defsubr! { name = "romacs--proc-send", gnu = "process.c:6740", effect = Global,
-fn proc_send(cx, process: Value, bytes: Value) {
+fn proc_send(cx, process: Value, bytes: Value; optional nowait: Value) {
     let bytes = if bytes == Value::NIL { None } else { Some(cx.string_view(bytes)?.bytes().to_vec()) };
-    cx.process_send(process, bytes)
+    let writer = if nowait == Value::NIL { crate::subprocess::Writer::Send } else { crate::subprocess::Writer::Waits };
+    cx.process_send(process, bytes, writer)
 }}
 
 // Frame PROCESS's output by KIND (lines, content-length or nil), each frame at most LIMIT
@@ -651,6 +655,7 @@ fn call_output(cx: &Leaf<'_>, spec: Value) -> std::result::Result<CallOutput, Fa
 // the wait can publish it (`romacs--call-process-retire'); VERBATIM as
 // `romacs--proc-spawn''s.  Its waits are parks (prim/leaf/call_process_wait.rs).
 defsubr! { name = "romacs--call-process-run", gnu = "callproc.c:351", effect = Global,
+#[expect(clippy::too_many_arguments, reason = "a fixed-arity primitive: its parameters are its Lisp arguments")]
 fn call_process_run(cx, argv: Value, env: Value, dir: Value, infile: Value, output: Value, error: Value, wait: Value, token: Value; optional verbatim: Value) -> Step {
     crate::prim::leaf::call_process(cx, &[argv, env, dir, infile, output, error, wait, verbatim, token], call_process_spawn)
 }}
@@ -666,7 +671,7 @@ fn call_process_spawn(cx: &mut Leaf<'_>, args: &[Value]) -> std::result::Result<
     let infile = cx.string_view(infile)?.bytes().to_vec();
     let output = if output == Value::TRUE { CallOutput::Pipe } else { call_output(cx, output)? };
     let error = call_output(cx, error)?;
-    cx.call_process_spawn(&argv, &env, &dir, &infile, output, error, wait != Value::NIL, verbatim != Value::NIL)
+    cx.call_process_spawn(CallSpec { argv, env, dir, infile, output, error, wait: wait != Value::NIL, verbatim: verbatim != Value::NIL })
 }
 
 // The quit `romacs--call-process-run' took in its wait, raised again once

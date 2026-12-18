@@ -207,9 +207,14 @@ Refuse to reuse unrelated or file-visiting buffers with the same name."
   "Timer owned by the current dashboard view.")
 
 (defvar-local gnosis-dashboard--pending-entries nil
-  "Unrendered suffix of this view's collection.
+  "Unrendered suffix of this view's collection: table entries, or, with
+`gnosis-dashboard--pending-build', the IDs they are made of when drawn.
 The rendered prefix is `tabulated-list-entries'.  Callbacks never retain
 mutable tails of that prefix.  Mutations settle this suffix first.")
+
+(defvar-local gnosis-dashboard--pending-build nil
+  "Function making table entries of a list of pending IDs, in their
+order, or nil when `gnosis-dashboard--pending-entries' holds entries.")
 
 (defvar-local gnosis-dashboard--database nil
   "Database connection that produced the current view.")
@@ -334,7 +339,8 @@ KEEP-GENERATION preserves commands when only completing the same rendering."
     (cancel-timer gnosis-dashboard--timer))
   (setq gnosis-dashboard--timer nil
         gnosis-dashboard--link-audit nil
-        gnosis-dashboard--pending-entries nil)
+        gnosis-dashboard--pending-entries nil
+        gnosis-dashboard--pending-build nil)
   (unless keep-generation
     (cl-incf gnosis-dashboard--load-generation)))
 

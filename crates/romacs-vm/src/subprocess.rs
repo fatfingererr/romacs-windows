@@ -2,7 +2,12 @@
 //! native state, descriptors, spawning, reaping and polling. Nothing here
 //! calls Lisp; the wait loop that runs filters, sentinels and timers is Lisp
 //! (lisp/vm/subprocess.el) over the leaf primitives in prims/process.rs.
+#[cfg(unix)]
+mod reaper;
+
 use crate::Value;
+#[cfg(unix)]
+use reaper::{Orphan, REAPER, reaped, spawn_reaper};
 use std::collections::BTreeMap;
 use std::io;
 use endpoint::{Endpoint, WaitSource};
@@ -102,6 +107,21 @@ impl Process {
     }
 }
 
+/// Who writes a channel's output: a synchronous send while what it took
+/// is unwritten, as GNU's `write_queue`, or else any wait.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Writer {
+    /// Only a send: a send that left early, quit or thrown out of, leaves
+    /// the rest for the next send to the process (romacs#427), and the
+    /// send's own wait only ends once it can write (`Wake::Writable`).
+    Send,
+    /// Any wait, as the peer reads: what `romacs-process-send-nowait`
+    /// leaves, and a TLS session's own records (`gnutls-bye`, a handshake's
+    /// last flight) once no send holds the channel.
+    #[default]
+    Waits,
+}
+
 #[derive(Default, Clone, Copy)]
 pub(crate) struct StreamDecodeState { pub utf16_surrogate: u32, pub utf16_bom_checked: bool }
 
@@ -124,6 +144,8 @@ pub(crate) struct Channel {
     pub decode: StreamDecodeState,
     /// GNU write_queue: bytes not yet written, taken as the peer reads.
     pub pending: std::collections::VecDeque<u8>,
+    /// Who writes `pending` and the records behind it (`Channel::settle`).
+    pub writer: Writer,
     /// `set-process-framing': output split into frames before Lisp sees it.
     pub framer: Option<crate::framing::Framer>,
     /// add_process_read_fd: the wait polls `infd'.
@@ -137,6 +159,22 @@ pub(crate) struct Channel {
     /// `gnutls-deinit' stage while no session is attached.
     pub tls_stage: u8,
     pub remote_proc: Option<(String, u64)>,
+}
+
+impl Channel {
+    /// Whether output waits to be written: the queue, or the records a
+    /// ready TLS session made of bytes it took and the socket has not.
+    pub(crate) fn unwritten(&self) -> bool {
+        !self.pending.is_empty()
+            || self.tls.as_deref().is_some_and(|s| s.active && s.stage == crate::tls::stage::READY && s.wants_write())
+    }
+    /// A send's end, its writes made: whether all is written.  What is left
+    /// waits for WRITER; once nothing is, any wait writes what comes next.
+    pub(crate) fn settle(&mut self, writer: Writer) -> bool {
+        let done = !self.unwritten();
+        self.writer = if done { Writer::Waits } else { writer };
+        done
+    }
 }
 
 #[derive(Default)]
@@ -337,6 +375,21 @@ pub(crate) fn signal_description(signal: i32) -> Option<String> {
 mod tests {
     use super::*;
 
+    // A send holds its channel only while what it took is unwritten: a
+    // completed one hands it back to the waits, which then write a TLS
+    // session's own records (`gnutls-bye` meeting a full socket) with no
+    // further send; a fresh channel is the waits'.
+    #[test]
+    fn a_send_holds_its_channel_only_while_its_output_is_unwritten() {
+        let mut channel = Channel::default();
+        assert!(channel.writer == Writer::Waits);
+        channel.pending.extend(b"rest");
+        assert!(!channel.settle(Writer::Send));
+        assert!(channel.writer == Writer::Send);
+        channel.pending.clear();
+        assert!(channel.settle(Writer::Send));
+        assert!(channel.writer == Writer::Waits);
+    }
     #[test]
     fn poll_with_retries_eintr_until_ready_or_stopped() {
         let mut calls = 0;

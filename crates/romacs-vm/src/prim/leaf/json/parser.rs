@@ -34,6 +34,9 @@ impl Input {
 
 type Scanned<T> = std::result::Result<T, Error>;
 
+/// Whitespace one step skips: a longer run takes several, polled as any.
+const SPACE_RUN: usize = 1 << 12;
+
 fn syntax(position: usize) -> Error {
     Error {
         kind: ErrorKind::Syntax,
@@ -248,6 +251,15 @@ impl Parser<'_, '_> {
             .input
             .bytes(self.cx.vm)
             .ok_or_else(|| syntax(self.scanner.position()))?;
+        // Only a long run, maybe past a `:` or `,`, takes the bounded skip:
+        // a short one is `next`'s.
+        let at = self.scanner.position();
+        let at = at + usize::from(matches!(input.get(at), Some(b':' | b',')));
+        if matches!(input.get(at), Some(b' ' | b'\n' | b'\t' | b'\r'))
+            && input.get(at..at + SPACE_RUN).is_some_and(|run| run.iter().all(u8::is_ascii_whitespace))
+            && self.scanner.skip_space_within(input, SPACE_RUN) {
+            return Ok(true);
+        }
         let Some(event) = self.scanner.next(input)? else {
             return Ok(false);
         };
@@ -270,6 +282,18 @@ impl Parser<'_, '_> {
         }
     }
 
+    /// The whitespace after the value, a bounded skip at a time, polled.
+    fn skip_suffix(&mut self, steps: &mut super::super::quit_poll::Steps) -> Parsed<()> {
+        loop {
+            let at = self.scanner.position();
+            let Some(input) = self.input.bytes(self.cx.vm) else { return Err(self.fail(syntax(at))) };
+            if !self.scanner.skip_suffix_within(input, SPACE_RUN) { return Ok(()); }
+            if steps.tick() {
+                self.cx.native_poll()?;
+            }
+        }
+    }
+
     fn parse(&mut self, whole: bool) -> Parsed<(Value, usize)> {
         let mut steps = super::super::quit_poll::Steps::default();
         loop {
@@ -277,6 +301,7 @@ impl Parser<'_, '_> {
                 self.cx.native_poll()?;
             }
             if !self.advance().map_err(|error| self.fail(error))? {
+                if whole { self.skip_suffix(&mut steps)?; }
                 return self.finish(whole).map_err(|error| self.fail(error));
             }
         }

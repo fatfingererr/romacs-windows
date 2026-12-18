@@ -203,7 +203,7 @@ impl Vm {
         let val = obj.value(self)?;
         let Some(Object::String(s)) = self.object_if(val) else { return Ok(vec![]) };
         if !s.properties.has_intervals() || std::str::from_utf8(s.bytes()).is_err() { return Ok(vec![]); }
-        let raw: Vec<(Range<usize>, Vec<(crate::properties::Key, Value)>)> = s.properties.runs().iter(0..s.bytes().len())
+        let raw: Vec<(Range<usize>, crate::properties::PropList)> = s.properties.runs().iter(0..s.bytes().len())
             .map(|(r, set)| (r, set.props().iter().map(|p| (crate::store_val::key_from_store(p.key), self.store_pool.resolve(&p.value))).collect()))
             .collect();
         let face_sym = self.intern("face");

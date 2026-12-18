@@ -2,7 +2,7 @@
 //! such as posframe, keymap-popup and which-key observe (child_frames.el),
 //! evaluated form by form in one session and compared, as printed, with
 //! pinned GNU X11's answers (child_frames.gnu, child_frames_oracle.py).
-use romacs_vm::Vm;
+use romacs_vm::{Local, Vm};
 #[path = "support/cells.rs"]
 mod cells;
 
@@ -25,7 +25,7 @@ fn child_frame_queries_match_pinned_gnu() {
         } else {
             let source = format!("(prin1-to-string (condition-case e {form} (error (list 'signal e))))");
             // `display' prints the printed string as Lisp reads it.
-            vm.eval_source(&source).and_then(|v| v.display()).map(|printed| {
+            vm.eval_source(&source).and_then(Local::display).map(|printed| {
                 printed[1..printed.len() - 1].replace("\\\"", "\"").replace("\\\\", "\\")
             }).unwrap_or_else(|e| format!("eval failed: {e}"))
         }
@@ -284,8 +284,10 @@ fn a_hosted_minibuffer_wraps_wide_glyphs_whole() {
     assert_eq!(vm.eval_source("(window-pixel-height (minibuffer-window))").unwrap().display().unwrap(), "60");
 }
 
+/// Each alpha setter the display saw, with its frame's id.
+type Alphas = std::rc::Rc<std::cell::RefCell<Vec<(u64, [f32; 2], f32)>>>;
 /// A window system that records each `alpha' setter with its frame's id.
-struct AlphaDisplay(std::rc::Rc<std::cell::RefCell<Vec<(u64, [f32; 2], f32)>>>);
+struct AlphaDisplay(Alphas);
 impl romacs_vm::DisplayHost for AlphaDisplay {
     fn window_system(&self) -> &str { "pgtk" }
     fn display_name(&self) -> String { String::new() }

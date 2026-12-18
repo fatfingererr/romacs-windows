@@ -79,7 +79,7 @@ fn color_bitmap_strikes_need_their_location_table() {
 }
 
 #[test]
-fn monochrome_strikes_stay_on_the_freetype_replay_path() {
+fn monochrome_strikes_are_not_swash_owned() {
     let bytes = face_with_tables(&[(b"EBDT", 4096), (b"EBLC", 32)]);
     let sources = classify_sfnt_face(&bytes, 0).expect("standalone face");
     assert!(sources.monochrome_bitmap_strikes());

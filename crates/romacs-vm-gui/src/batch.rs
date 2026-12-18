@@ -4,8 +4,9 @@
 //! A GNU batch session boots from its own world (`romacs_vm::world`): the
 //! VM at GNU's dump point, the batch chain's loadup without its startup
 //! steps ([`chain`], `romacs--dumping`), keyed by this executable and
-//! [`recipe`], in `--world-store` or the user's cache
-//! (`world::default_store`) when that exists, unless ROMACS_WORLD=off. It
+//! [`recipe`], in `--world-store`, else `ROMACS_WORLD_STORE` ([`STORE_ENV`]),
+//! else the user's cache (`world::default_store`) when that exists, unless
+//! ROMACS_WORLD=off. It
 //! holds nothing of its builder's HOME, per-user directory or locale: each
 //! restored session takes the startup steps in its own process
 //! (`romacs-world-restart`), so one world serves every HOME and locale of
@@ -25,7 +26,6 @@
 use romacs_vm::Vm;
 #[cfg(unix)]
 use romacs_vm::world::store::{Launch, World};
-#[cfg(unix)]
 use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -54,10 +54,8 @@ pub fn run(args: Vec<String>, quick: bool, store: Option<PathBuf>) -> Result<(),
         if !noted.is_empty() {
             return Err(noted.iter().filter_map(|error| error["error"].as_str()).collect::<Vec<_>>().join("\n"));
         }
-        if let Some(path) = init {
-            if !super::user_init::load(&mut vm, &path)? {
-                return Err(format!("Explicit init file does not exist: {}", path.display()));
-            }
+        if let Some(path) = init && !super::user_init::load(&mut vm, &path)? {
+            return Err(format!("Explicit init file does not exist: {}", path.display()));
         }
         let value = vm.eval_source(&source)?.display()?;
         println!("{value}");
@@ -90,6 +88,7 @@ pub(super) fn attach_cells(vm: &mut Vm) {
 /// does: a throw out of that loop ends the session normally. The VM up to
 /// the chain's end is the batch world's ([`boot`]).
 fn run_emacs(args: Vec<String>, quick: bool, store: Option<PathBuf>) -> Result<(), String> {
+    let store = batch_store(store, |name| std::env::var_os(name));
     let (quick, args) = command_line_options(args, quick);
     configure_compiled_lisp(store.as_deref(), false, None);
     super::spawn_evaluator(move || -> Result<(), String> {
@@ -118,6 +117,18 @@ fn run_emacs(args: Vec<String>, quick: bool, store: Option<PathBuf>) -> Result<(
         vm.eval_source(&format!("(romacs--batch-top-level {} '({}))", if quick { "t" } else { "nil" }, args.join(" ")))?;
         Err("kill-emacs returned".into())
     })?.join().map_err(|_| "batch evaluator panicked".to_owned())?
+}
+
+/// The world store a batch session that names none on its command line
+/// takes from its environment: what a test runner hands the sessions its
+/// tests start, which inherit it, as its hosts take `--world-store`.
+const STORE_ENV: &str = "ROMACS_WORLD_STORE";
+
+/// A batch session's store: GIVEN by `--world-store`, else the one
+/// [`STORE_ENV`] names in GET's environment, absolute as `--world-store`
+/// makes it; none when that is unset or empty.
+fn batch_store(given: Option<PathBuf>, get: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    given.or_else(|| std::path::absolute(get(STORE_ENV).filter(|store| !store.is_empty())?).ok())
 }
 
 /// The environment variables a compile process takes from the session that
@@ -623,6 +634,22 @@ fn command_line_options(args: Vec<String>, mut quick: bool) -> (bool, Vec<String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `ROMACS_WORLD_STORE` names a batch session's store when its command
+    /// line names none, made absolute; unset or empty, it names none, and
+    /// `--world-store` wins over it.
+    #[test]
+    fn the_environment_names_a_store_the_command_line_does_not() {
+        let named = |given: Option<&str>, value: Option<&str>| {
+            batch_store(given.map(PathBuf::from), |name| (name == STORE_ENV).then_some(value).flatten().map(OsString::from))
+        };
+        assert_eq!(named(None, Some("/run/worlds")), Some(PathBuf::from("/run/worlds")));
+        let relative = named(None, Some("worlds")).unwrap();
+        assert!(relative.is_absolute() && relative.ends_with("worlds"), "{relative:?}");
+        assert_eq!(named(None, Some("")), None);
+        assert_eq!(named(None, None), None);
+        assert_eq!(named(Some("/argv/worlds"), Some("/run/worlds")), Some(PathBuf::from("/argv/worlds")));
+    }
 
     /// A runtime root reached through a symlink names its themes by their
     /// true path, as a load of a theme names its file.

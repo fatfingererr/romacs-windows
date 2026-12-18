@@ -79,7 +79,7 @@ impl Scene {
         }
     }
 
-    /// The running motions of one node, for lowering and hit testing.
+    /// The running motions of one node, for lowering.
     pub fn tracks_of(&self, id: NodeId) -> impl Iterator<Item = (Prop, &Track)> {
         self.tracks
             .range((id, Prop::X)..)

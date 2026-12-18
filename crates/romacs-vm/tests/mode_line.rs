@@ -153,6 +153,7 @@ fn propertized_strings_expand_as_their_text() {
 }
 
 #[path = "support/gui_probe.rs"]
+#[expect(dead_code, reason = "uses the session, not the probe runner")]
 mod gui_probe;
 
 /// Lisp files a session with Romacs's pane headers loads, in order.

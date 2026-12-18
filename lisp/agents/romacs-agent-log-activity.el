@@ -43,7 +43,7 @@
 
 (defconst romacs-agent-log-activity--delegated-states
   '((working chip-working "Working") (approval chip-you "Needs approval") (question chip-you "Asks you")
-    (watching watching "Job") (waiting waiting "Workers")
+    (watching watching "Job") (waiting waiting "Workers") (queued message "Queued") (limited limited "Limit")
     (idle task-idle "Idle") (completed completed nil) (failed failure "Failed"))
   "The glyph roles and labels for delegated threads.")
 
@@ -85,6 +85,12 @@ own subagent: a row as the session's record has it, or as its summary does."
   "Whether session worker ROW belongs in the live subagent view."
   (and (plist-get row :subagent) (equal (plist-get row :state) "running")))
 
+(defun romacs-agent-log-activity--command-p (row)
+  "Whether session worker ROW is a command its harness runs in the
+background: no subagent, no thread, shown (not :hidden), running."
+  (and (plist-get row :tool) (not (plist-get row :subagent)) (not (plist-get row :hidden))
+       (equal (plist-get row :state) "running")))
+
 (defun romacs-agent-log-activity--before-p (a b)
   "Whether A started before B, using their tool ids to break a tie."
   (let ((x (or (plist-get a :started) 0))
@@ -120,9 +126,10 @@ With ACTIVITY-FACE, make room for the inactive state word before the title."
                         'help-echo (if activity (concat title " · " activity) title)
                         'wrap-prefix (make-string (string-width (or prefix "")) ?\s)))))
 
-(defun romacs-agent-log-activity--subagent-line (row width)
-  "Draw the native subagent ROW within WIDTH columns."
-  (concat (romacs-agent-log-activity--line (or (plist-get row :title) "Subagent")
+(defun romacs-agent-log-activity--subagent-line (row width &optional default)
+  "Draw the native subagent ROW within WIDTH columns, titled DEFAULT
+\(\"Subagent\") when it has no title."
+  (concat (romacs-agent-log-activity--line (or (plist-get row :title) default "Subagent")
                                   (or (plist-get row :activity) "Working")
                                   (romacs-agent-log-activity--animation (plist-get row :tool) width
                                                                         'romacs-agent-log-subagent)
@@ -183,12 +190,17 @@ idle, done or failed are listed by `romacs-agent-menu-threads'."
                        live ""))))
 
 (defun romacs-agent-log-activity-lines (rows width)
-  "Render live delegated threads and active subagents in ROWS within WIDTH."
-  (let ((native (seq-filter #'romacs-agent-log-activity--running-p rows)))
+  "Render live delegated threads, active subagents and background commands
+in ROWS within WIDTH."
+  (let ((native (seq-filter #'romacs-agent-log-activity--running-p rows))
+        (commands (seq-filter #'romacs-agent-log-activity--command-p rows)))
     (concat (romacs-agent-log-activity--delegated-lines (romacs-agent-log-activity-delegated-rows rows) width)
             (romacs-agent-log-activity--heading "Subagents" (length native) width)
             (mapconcat (lambda (row) (romacs-agent-log-activity--subagent-line row width))
-                       (sort native #'romacs-agent-log-activity--before-p) ""))))
+                       (sort native #'romacs-agent-log-activity--before-p) "")
+            (romacs-agent-log-activity--heading "Commands" (length commands) width)
+            (mapconcat (lambda (row) (romacs-agent-log-activity--subagent-line row width "Command"))
+                       (sort commands #'romacs-agent-log-activity--before-p) ""))))
 
 (defun romacs-agent-log-activity-bounds ()
   "The active view's (START . END) markers, or nil."

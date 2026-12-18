@@ -376,8 +376,7 @@ impl Terminal {
             clipboard: self.clipboard.take(),
             side: sideband::lock(&self.sideband).publish(self.directory.host.clone()),
         };
-        let (primary, alternate) = term.grids_mut();
-        publisher.capture(primary, alternate, active_alt, history, state, revision, row_of)
+        publisher.capture(term.grids_mut(), active_alt, history, state, revision, row_of)
     }
 
     fn shutdown(&mut self) {

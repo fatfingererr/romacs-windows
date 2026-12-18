@@ -24,7 +24,7 @@ fn file_identity_native_aliases_and_replacement() {
     let bits = format!("{before:?}");
     let rooted = before.root();
     vm.collect_garbage();
-    assert_ne!(format!("{:?}", rooted.get(&mut vm).unwrap()), bits, "IDENTITY_BUFFER_ACTUALLY_MOVED");
+    assert_ne!(format!("{:?}", rooted.get(&vm).unwrap()), bits, "IDENTITY_BUFFER_ACTUALLY_MOVED");
     for alias in [&hard, &sym] {
         assert_eq!(eval(&mut vm, &format!("(get-file-buffer {})", quote(alias))), "nil", "IDENTITY_GNU_GET_FILE_BUFFER_IS_PATH_ONLY");
         assert_eq!(eval(&mut vm, &format!("(eq (romacs-find-buffer-visiting {}) identity-buffer)", quote(alias))), "t", "IDENTITY_NATIVE_INODE_ALIAS: {}", alias.display());

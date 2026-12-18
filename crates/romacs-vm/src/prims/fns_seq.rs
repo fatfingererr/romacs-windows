@@ -19,9 +19,7 @@ fn search(cx: &Leaf<'_>, key: Value, list: Value, alist: bool) -> Out {
     let mut steps = 0u64;
     while let Some((car, cdr)) = cx.pair(tail) {
         if alist {
-            if let Some((_, value)) = cx.pair(car) {
-                if cx.eq(key, value) { return Ok(car); }
-            }
+            if let Some((_, value)) = cx.pair(car) && cx.eq(key, value) { return Ok(car); }
         } else if cx.eql(key, car) {
             return Ok(tail);
         }

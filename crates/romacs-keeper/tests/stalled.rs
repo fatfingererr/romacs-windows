@@ -142,7 +142,8 @@ fn a_reconnect_after_an_exec_keeps_the_calls_budget_and_breaks_the_link() {
         assert_eq!(events, vec![romacs_keeper::Event::Exec]);
         client.reconnect()
     });
-    assert!(matches!(drained, Err(WaitError::Failed(_))), "{drained:?}");
+    let Err(WaitError::Failed(why)) = drained else { panic!("{drained:?}") };
+    assert!(why.ends_with(&format!(" (socket {})", path.display())), "a reconnect's failure names the socket: {why}");
     assert!(started.elapsed() < Duration::from_millis(100), "a 25 ms budget took {:?}", started.elapsed());
     assert!(client.broken().is_some(), "a keeper not found again leaves the link broken");
     let (_, listener) = &held;

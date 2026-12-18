@@ -3,12 +3,12 @@
 //! its start's line, rows broken and glyphs emitted in one loop
 //! (`append_window'), and the measurement that shares its geometry
 //! (`measure_inner').
-use super::{fringe, glyphless, ink, add_cursor, advance, CharCell, box_step, BoxStep, color, Color, DisplayWindowId, edges, escaped, Face, face_at, FaceHandle, FaceId, font_request, FontRequest, FontResolver, FrameGlyphBuffer, glyph, glyph_of, Glyphless, GlyphRowRole, is_icon, LineWrap, Measured, MeasureInput, Metrics, new_frame, NoFont, paint_band, PointPlace, publish_face_text, publish_selected_glyph, Rect, relief_strips, Row, RowMarks, set_box_edges, set_glyph_box_edges, settle_row, shown, Shown, shows_glyphs, stretch_advance, StretchWidth, tab_advance, TextSlice, underline_placement, validate_runs, warn_once, WindowEnd, WindowSnapshot};
+use super::{fringe, glyphless, ink, add_cursor, advance, CharCell, box_step, BoxStep, color, Color, DisplayWindowId, edges, escaped, Face, face_at, FaceHandle, FaceId, font_request, FontRequest, FontResolver, FrameGlyphBuffer, FrameGlyphBuilder, glyph, glyph_of, Glyphless, GlyphRowRole, is_icon, LineWrap, Measured, MeasureInput, Metrics, new_frame, NoFont, paint_band, PointPlace, publish_face_text, publish_selected_glyph, Rect, relief_strips, Row, RowMarks, set_glyph_box_edges, StretchLook, settle_row, shown, Shown, shows_glyphs, stretch_advance, StretchWidth, tab_advance, TextSlice, underline_placement, validate_runs, warn_once, WindowEnd, WindowSnapshot};
 use crate::wrap::AT_ROW_TOP;
 
 /// Paint SNAPSHOT's window at OX, OY, its ink reaching into PADDING beside
 /// its box, and report its rows (`WindowEnd`).
-pub(super) fn append_window(snapshot: &WindowSnapshot, frame: &mut FrameGlyphBuffer, resolver: &mut FontResolver, (ox, oy): (f32, f32), padding: ink::Room, cursor: Option<(bool, Color)>, no_font: &NoFont) -> Result<WindowEnd, String> {
+pub(super) fn append_window(snapshot: &WindowSnapshot, frame: &mut FrameGlyphBuilder<'_>, resolver: &mut FontResolver, (ox, oy): (f32, f32), padding: ink::Room, cursor: Option<(bool, Color)>, no_font: &NoFont) -> Result<WindowEnd, String> {
     let text = &snapshot.text.utf8;
     if snapshot.height == 0
         || snapshot.faces.is_empty()
@@ -162,7 +162,7 @@ pub(super) fn append_window(snapshot: &WindowSnapshot, frame: &mut FrameGlyphBuf
     // Whether the glyph before is in a box run; the tallest box top on the
     // row being built, and where its glyphs start (`settle_row').
     let mut box_open = false;
-    let (mut row_box_top, mut row_glyphs) = (0.0f32, frame.glyphs.len());
+    let (mut row_box_top, mut row_glyphs) = (0.0f32, frame.rows.len());
     // A character on this row is in a font of other metrics than its face's.
     let mut row_mixed = false;
     let mut cluster_rise = (metrics[0].0, metrics[0].1);
@@ -211,21 +211,21 @@ pub(super) fn append_window(snapshot: &WindowSnapshot, frame: &mut FrameGlyphBuf
                     let from = (x - shift).max(x0);
                     let to = snapshot.width as f32;
                     if !hidden && body_height > 0.0 && y < body_height && y + row_height > 0.0 && to > from {
-                        frame.add_stretch(ox + from, oy + y, to - from, row_height, color(snapshot.faces[index].background),
-                                          FaceId::new(face_base + index as u32), false);
+                        frame.add_stretch((ox + from, oy + y, frame.slot_row(oy + y)), (to - from, row_height), color(snapshot.faces[index].background),
+                                          FaceId::new(face_base + index as u32), StretchLook::default());
                     }
                 }
                 if visible_end == row_start && fully_visible(y, row_height) { visible_end = byte + 1; }
                 row_height = settle_row(frame, row_glyphs, oy + y, row_height, row_box_top > 0.0 || row_mixed, &row_images, &metrics, face_base, (&mut point_rect, y));
                 ink::clip_row(frame, row_glyphs, area, room, shift > 0.0, hidden);
-                (row_box_top, row_mixed, row_glyphs) = (0.0, false, frame.glyphs.len());
+                (row_box_top, row_mixed, row_glyphs) = (0.0, false, frame.rows.len());
                 row_images.clear();
                 rows.push(Row { start: row_start, y, height: row_height });
                 marks.push(RowMarks { continued: false, continuation, truncated: hidden, truncated_left: shift > 0.0 });
                 if shift > 0.0 && left_mark(shift) > 0.0 && y < body_height && y + metrics[0].1 > 0.0 {
-                    glyph(frame, left_glyph, ox + x0, oy + y, metrics[0], default_id)?;
+                    glyph(frame, left_glyph, ox + x0, oy + y, metrics[0], default_id);
                     // The glyph is this row's: the next row settles its own.
-                    row_glyphs = frame.glyphs.len();
+                    row_glyphs = frame.rows.len();
                 }
                 if let Some(place) = place.as_mut().filter(|_| row_start <= snapshot.point_byte && snapshot.point_byte <= byte) {
                     place.truncated_right = hidden;
@@ -290,12 +290,12 @@ pub(super) fn append_window(snapshot: &WindowSnapshot, frame: &mut FrameGlyphBuf
         let breaking = if word { breaks.at(byte, snapshot, frame, &metrics, face_base, last_x, &|byte| gutter(byte).0) }
                        else { !truncate && hpos > 0 && x + advance_px > last_x && !matches!(shown, Shown::Inside) };
         if breaking {
-            if glyphs_mark && drawing && y < body_height && y + metrics[0].1 > 0.0 { glyph(frame, special, ox + x, oy + y, metrics[0], default_id)?; }
+            if glyphs_mark && drawing && y < body_height && y + metrics[0].1 > 0.0 { glyph(frame, special, ox + x, oy + y, metrics[0], default_id); }
             if drawing {
                 if visible_end == row_start && fully_visible(y, row_height) { visible_end = byte; }
                 row_height = settle_row(frame, row_glyphs, oy + y, row_height, row_box_top > 0.0 || row_mixed, &row_images, &metrics, face_base, (&mut point_rect, y));
                 ink::clip_row(frame, row_glyphs, area, room, shift > 0.0, false);
-                (row_box_top, row_mixed, row_glyphs) = (0.0, false, frame.glyphs.len());
+                (row_box_top, row_mixed, row_glyphs) = (0.0, false, frame.rows.len());
                 row_images.clear();
                 rows.push(Row { start: row_start, y, height: row_height });
                 marks.push(RowMarks { continued: true, continuation, truncated: false, truncated_left: false });
@@ -325,8 +325,8 @@ pub(super) fn append_window(snapshot: &WindowSnapshot, frame: &mut FrameGlyphBuf
         row_height = row_height.max(height);
         row_mixed |= own_mixed;
         let visible = drawing && body_height > 0.0 && y < body_height && (y + height > 0.0 || tree.is_some()) && x - shift < snapshot.width as f32;
-        if truncate && x + advance_px > last_x + shift && !matches!(shown, Shown::Inside) {
-            if visible && glyphs_mark { glyph(frame, special, ox + x - shift, oy + y, metrics[0], default_id)?; }
+        if truncate && x + advance_px > last_x + shift && shown.truncates() {
+            if visible && glyphs_mark { glyph(frame, special, ox + x - shift, oy + y, metrics[0], default_id); }
             (hidden, cut) = (true, x);
             if at_point {
                 point_rect = Some((x - shift, y, metrics[0].2, row_height, ascent, Some(CharCell { x: x - shift, width: metrics[0].2, byte: None })));
@@ -348,13 +348,12 @@ pub(super) fn append_window(snapshot: &WindowSnapshot, frame: &mut FrameGlyphBuf
         use romacs_display_protocol::BoxVerticalEdges as Edges;
         // A stretch in a box run owns the run's edges at its ends; its
         // advance has the sides in it.
-        let stretch_edges = |frame: &mut FrameGlyphBuffer| if step.boxed { set_box_edges(frame, edges(opening, step.ends)); };
-        let mark = frame.glyphs.len();
+        let stretch_look = StretchLook { edges: if step.boxed { edges(opening, step.ends) } else { Edges::Both }, ..StretchLook::default() };
+        let mark = frame.rows.len();
         let cursor = match &shown {
             Shown::Tab => {
                 if visible {
-                    frame.add_stretch(ox + x, oy + y, advance_px, height, color(snapshot.faces[index].background), id, false);
-                    stretch_edges(frame);
+                    frame.add_stretch((ox + x, oy + y, frame.slot_row(oy + y)), (advance_px, height), color(snapshot.faces[index].background), id, stretch_look);
                 }
                 // GNU's cursor on a stretch is no wider than a column
                 // (`x-stretch-cursor' nil).
@@ -363,15 +362,15 @@ pub(super) fn append_window(snapshot: &WindowSnapshot, frame: &mut FrameGlyphBuf
             // A stretch that is not positive is no glyph (nglyphs 0).
             Shown::Stretch(_) => {
                 if visible && advance_px > 0.0 {
-                    frame.add_stretch(ox + x, oy + y, advance_px, height, color(snapshot.faces[index].background), id, false);
-                    if let Some(romacs_display_protocol::FrameGlyph::Stretch { tree: to, rule, .. }) = frame.glyphs.last_mut() { (*to, *rule) = (tree.as_ref().map(|t| Box::new(crate::tree::connector(t))), ruled.map(crate::tree::rule)); } stretch_edges(frame);
+                    let look = StretchLook { tree: tree.as_ref().map(|t| Box::new(crate::tree::connector(t))), rule: ruled.map(crate::tree::rule), ..stretch_look };
+                    frame.add_stretch((ox + x, oy + y, frame.slot_row(oy + y)), (advance_px, height), color(snapshot.faces[index].background), id, look);
                 }
                 advance_px.clamp(0.0, metrics[0].2)
             }
             // The slot in the face's background, the image's slice in it.
             Shown::Image(image) => {
                 if visible {
-                    frame.add_stretch(ox + x, oy + y, advance_px, height, color(snapshot.faces[index].background), id, false);
+                    frame.add_stretch((ox + x, oy + y, frame.slot_row(oy + y)), (advance_px, height), color(snapshot.faces[index].background), id, StretchLook::default());
                     // The body: where the image, a surface, or a failed
                     // image's outline goes.
                     let (_, _, sw, sh) = image.source;
@@ -381,33 +380,26 @@ pub(super) fn append_window(snapshot: &WindowSnapshot, frame: &mut FrameGlyphBuf
                         let (fw, fh) = (image.full.0.max(1) as f32, image.full.1.max(1) as f32);
                         let source = romacs_display_protocol::image::ImageSourceRect::new(sx as f32 / fw, sy as f32 / fh, sw as f32 / fw, sh as f32 / fh)
                             .unwrap_or(romacs_display_protocol::image::ImageSourceRect::FULL);
-                        frame.add_image(romacs_display_protocol::ImageId::new(image.image), bx, by, bw, bh);
                         // The face's background under the image is its body's; the
                         // slot's stretch paints the margins, where a relief goes.
-                        if let Some(romacs_display_protocol::FrameGlyph::Image { source_rect, slot_rect, face_id, .. }) = frame.glyphs.last_mut() {
-                            *source_rect = source;
-                            *slot_rect = romacs_display_protocol::Rect::new(ox + x, oy + y, advance_px, height);
-                            *face_id = id;
-                        }
+                        let slot = romacs_display_protocol::Rect::new(ox + x, oy + y, advance_px, height);
+                        frame.add_image((romacs_display_protocol::ImageId::new(image.image), source), (bx, by, frame.slot_row(by)), (bw, bh), slot, id);
                     } else if image.surface != 0 {
                         // A native surface (a model) composited in the slot.
-                        frame.add_surface(romacs_display_protocol::SurfaceId::new(image.surface), bx, by, bw, bh);
-                        if let Some(romacs_display_protocol::FrameGlyph::Surface { face_id, .. }) = frame.glyphs.last_mut() {
-                            *face_id = id;
-                        }
+                        frame.add_surface((romacs_display_protocol::SurfaceId::new(image.surface), image.presentation), (bx, by, frame.slot_row(by)), (bw, bh), id);
                     }
                     // The background slot and the image in it move together,
                     // listed in glyph order.
                     let shown = image.image != 0 || image.surface != 0;
-                    let slot_at = frame.glyphs.len() - 1 - usize::from(shown);
-                    row_images.extend((slot_at..frame.glyphs.len()).map(|at| (at, ascent)));
+                    let slot_at = frame.rows.len() - 1 - usize::from(shown);
+                    row_images.extend((slot_at..frame.rows.len()).map(|at| (at, ascent)));
                     // An image that failed to load: a rectangle of its size in
                     // the face's foreground (x_draw_image_foreground).
                     if !shown {
                         let ink = color(snapshot.faces[index].foreground);
                         for (sx, sy, w, h) in [(bx, by, bw, 1.0), (bx, by + bh - 1.0, bw, 1.0), (bx, by, 1.0, bh), (bx + bw - 1.0, by, 1.0, bh)] {
-                            frame.add_stretch(sx, sy, w, h, ink, id, false);
-                            row_images.push((frame.glyphs.len() - 1, ascent));
+                            frame.add_stretch((sx, sy, frame.slot_row(sy)), (w, h), ink, id, StretchLook::default());
+                            row_images.push((frame.rows.len() - 1, ascent));
                         }
                     }
                     let base = image.relief_background.unwrap_or_else(|| {
@@ -415,8 +407,8 @@ pub(super) fn append_window(snapshot: &WindowSnapshot, frame: &mut FrameGlyphBuf
                         u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)
                     });
                     for (sx, sy, sw, sh, pixel) in relief_strips(image, ox + x, oy + y, base) {
-                        frame.add_stretch(sx, sy, sw, sh, Color::from_pixel(pixel), id, false);
-                        row_images.push((frame.glyphs.len() - 1, ascent));
+                        frame.add_stretch((sx, sy, frame.slot_row(sy)), (sw, sh), Color::from_pixel(pixel), id, StretchLook::default());
+                        row_images.push((frame.rows.len() - 1, ascent));
                     }
                 }
                 advance_px
@@ -428,8 +420,8 @@ pub(super) fn append_window(snapshot: &WindowSnapshot, frame: &mut FrameGlyphBuf
                     let width = advance(frame, id, c, cell);
                     if visible && at - shift < snapshot.width as f32 {
                         match glyphless.get(index, c) {
-                            Some(shown) => { glyphless.paint(frame, index, shown, ox + at, oy + y, (ascent, height), id, false, 0.0)?; }
-                            None => glyph_of(frame, c, ox + at, oy + y, width, (ascent, height), id)?,
+                            Some(shown) => { glyphless.paint(frame, index, shown, ox + at, oy + y, (ascent, height), id, false, 0.0); }
+                            None => glyph_of(frame, c, ox + at, oy + y, width, (ascent, height), id),
                         }
                     }
                     first.get_or_insert(width);
@@ -441,8 +433,7 @@ pub(super) fn append_window(snapshot: &WindowSnapshot, frame: &mut FrameGlyphBuf
                 // A side outside the text: the left a spacer before it, the
                 // right the last glyph's own (its cell, the cursor's width).
                 if visible && lead > 0.0 {
-                    frame.add_stretch(ox + x, oy + y, lead, height, color(snapshot.faces[index].background), id, false);
-                    set_box_edges(frame, Edges::Left);
+                    frame.add_stretch((ox + x, oy + y, frame.slot_row(oy + y)), (lead, height), color(snapshot.faces[index].background), id, StretchLook { edges: Edges::Left, ..StretchLook::default() });
                 }
                 let (mut at, mut first) = (x + lead, None);
                 let count = glyphs.chars().count();
@@ -451,11 +442,11 @@ pub(super) fn append_window(snapshot: &WindowSnapshot, frame: &mut FrameGlyphBuf
                     let width = advance(frame, id, c, cell) + if last { trail } else { 0.0 };
                     if visible && at - shift < snapshot.width as f32 {
                         // A glyphless character's cell in the run is its background.
-                        let at_cell = match glyphless.get(index, c) {
-                            Some(shown) => glyphless.paint(frame, index, shown, ox + at, oy + y, (ascent, height), id, false, width - shown.width as f32)?,
-                            None => { glyph_of(frame, c, ox + at, oy + y, width, (ascent, height), id)?; frame.glyphs.len() - 1 }
-                        };
-                        set_glyph_box_edges(frame, at_cell, edges(step.side == 0.0 && n == 0 && opening, last && step.ends));
+                        let sides = edges(step.side == 0.0 && n == 0 && opening, last && step.ends);
+                        match glyphless.get(index, c) {
+                            Some(shown) => { let cell = glyphless.paint(frame, index, shown, ox + at, oy + y, (ascent, height), id, false, width - shown.width as f32); set_glyph_box_edges(frame, cell, sides); }
+                            None => frame.add_char(c, (ox + at, oy + y, frame.slot_row(oy + y)), (width, height, ascent), id, sides),
+                        }
                     }
                     first.get_or_insert(width);
                     at += width;
@@ -468,13 +459,11 @@ pub(super) fn append_window(snapshot: &WindowSnapshot, frame: &mut FrameGlyphBuf
                 // A sequence's glyph takes a box run's sides as a character's does.
                 if visible && x - shift < snapshot.width as f32 {
                     if lead > 0.0 {
-                        frame.add_stretch(ox + x, oy + y, lead, height, color(snapshot.faces[index].background), id, false);
-                        set_box_edges(frame, Edges::Left);
+                        frame.add_stretch((ox + x, oy + y, frame.slot_row(oy + y)), (lead, height), color(snapshot.faces[index].background), id, StretchLook { edges: Edges::Left, ..StretchLook::default() });
                     }
                     publish_selected_glyph(frame, resolver, id, &text[byte..*end]);
-                    frame.add_composed_char(&text[byte..*end], ch, ox + x + lead, oy + y, *advance + trail, height, ascent, false);
-                    *frame.glyphs.last_mut().and_then(|g| g.face_id_mut()).ok_or("missing character face")? = id;
-                    if step.boxed { set_box_edges(frame, edges(step.side == 0.0 && opening, step.ends)); }
+                    let sides = if step.boxed { edges(step.side == 0.0 && opening, step.ends) } else { Edges::Both };
+                    frame.add_composed_char((&text[byte..*end], ch), (ox + x + lead, oy + y, frame.slot_row(oy + y)), (*advance + trail, height, ascent), id, sides);
                     row_box_top = row_box_top.max(step.top);
                 }
                 composed = (x, *advance + lead, at_row);
@@ -532,8 +521,8 @@ pub(super) fn append_window(snapshot: &WindowSnapshot, frame: &mut FrameGlyphBuf
         let from = (x - shift).max(x0);
         let to = snapshot.width as f32;
         if to > from {
-            frame.add_stretch(ox + from, oy + y, to - from, row_height, color(snapshot.faces[index].background),
-                              FaceId::new(face_base + index as u32), false);
+            frame.add_stretch((ox + from, oy + y, frame.slot_row(oy + y)), (to - from, row_height), color(snapshot.faces[index].background),
+                              FaceId::new(face_base + index as u32), StretchLook::default());
         }
     }
     if end_byte == text.len() && y < body_height {
@@ -542,7 +531,7 @@ pub(super) fn append_window(snapshot: &WindowSnapshot, frame: &mut FrameGlyphBuf
         ink::clip_row(frame, row_glyphs, area, room, shift > 0.0, hidden);
         rows.push(Row { start: row_start, y, height: row_height });
         marks.push(RowMarks { continued: false, continuation, truncated: hidden, truncated_left: scrolled });
-        if scrolled && left_mark(shift) > 0.0 && y + metrics[0].1 > 0.0 { glyph(frame, left_glyph, ox + x0, oy + y, metrics[0], default_id)?; }
+        if scrolled && left_mark(shift) > 0.0 && y + metrics[0].1 > 0.0 { glyph(frame, left_glyph, ox + x0, oy + y, metrics[0], default_id); }
     }
     fringe::paint(frame, snapshot, &rows, &marks, fringe::Area { ox, oy, body_height, line: metrics[0].1, text_len: text.len(), reached_end: end_byte == text.len(), face_base })?;
     // A row starting a numbered line shows its label; any other, blanks,
@@ -559,7 +548,7 @@ pub(super) fn append_window(snapshot: &WindowSnapshot, frame: &mut FrameGlyphBuf
             let mut at = 0.0;
             for c in label.unwrap_or(blanks.as_str()).chars() {
                 let width = advance(frame, id, c, cell);
-                if at < snapshot.width as f32 { glyph_of(frame, c, ox + at, oy + row.y, width, (ascent, height), id)?; }
+                if at < snapshot.width as f32 { glyph_of(frame, c, ox + at, oy + row.y, width, (ascent, height), id); }
                 at += width;
             }
         }
@@ -777,7 +766,7 @@ pub(super) fn realize_faces(faces: &[Face], face_text: &[String], keep: impl Fn(
         let shown: String = realized.unresolved.iter().filter_map(|&ch| glyphless::text_of(no_font, ch)).collect();
         let digit_face = realize_face(&small, None, digits, &shown, frame, resolver, Default::default()).ok();
         let fg = color(face.foreground);
-        frame.set_face_with_font(line, fg, Some(fg), &face.family, face.weight, face.italic, face.pixel_size, 0, None, 0, None, 0, None, false);
+        frame.set_face_with_font(line, fg, Some(fg), &face.family, face.weight, face.italic, face.pixel_size, 0, None, 0, None, 0, None);
         let primary = frame.fonts[&realized.primary].clone();
         let digit_font = digit_face.as_ref().map(|d| frame.fonts[&d.primary].clone());
         let base_width = resolver.ink_extents(&primary, "x").map_or(realized.metrics.2, |x| x.width).round() as i32;
@@ -832,8 +821,7 @@ fn realize_face(face: &Face, default: Option<&Face>, id: FaceId, text: &str, fra
                 Some(family) => { tried.push(family); FontRequest { family: family.to_owned(), ..asked.clone() } }
             };
             if request.family.is_empty() { continue; }
-            frame.set_face_with_font(id, color(face.foreground), Some(color(face.background)), &request.family, face.weight, face.italic, pixel_size,
-                underline, underline_color, strike, strike_color, overline, overline_color, false);
+            frame.set_face_with_font(id, color(face.foreground), Some(color(face.background)), &request.family, face.weight, face.italic, pixel_size, underline, underline_color, strike, strike_color, overline, overline_color);
             match publish_face_text(resolver, frame, id, &request, &plain) {
                 Ok(published) => break 'found (request, published),
                 Err(error) => { failure.get_or_insert(error); }
@@ -940,7 +928,7 @@ pub(super) fn measure_inner(input: &MeasureInput, resolver: &mut FontResolver) -
     resolver.set_fontsets(input.fontsets.clone());
     if input.faces.is_empty() { return Err("missing face".into()); }
     validate_runs(&input.text, input.faces.len())?;
-    let mut frame = new_frame(1, 1, 1)?;
+    let mut frame = new_frame(1, 1, 1, romacs_display_protocol::font::FontCatalogGeneration::INITIAL)?;
     let face_text = face_text(input.faces.len(), &[(&input.text, 0)]);
     // A face no character uses answers no row height (0).
     let (metrics, _) = realize_faces(&input.faces, &face_text, |_| false, &mut frame, resolver, 0, Default::default(), &input.no_font)?;

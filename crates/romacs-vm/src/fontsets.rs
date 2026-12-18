@@ -6,6 +6,9 @@ use romacs_layout_input::{Fontset, FontsetState};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+/// Fontsets and the index of each by name.
+type Rules = (Vec<Arc<Fontset>>, HashMap<String, usize>);
+
 /// `fontset-default''s full name.
 pub(crate) const DEFAULT_NAME: &str = "-*-*-*-*-*-*-*-*-*-*-*-*-fontset-default";
 
@@ -30,7 +33,7 @@ pub(crate) struct Registry {
     script_edits: u64,
     /// The default rules, made while the world was built, for the display
     /// that opens: a batch session has none, as GNU's.
-    staged: Option<(Vec<Arc<Fontset>>, HashMap<String, usize>)>,
+    staged: Option<Rules>,
     published: Arc<FontsetState>,
 }
 
@@ -136,10 +139,5 @@ impl Registry {
         state.default_font_symbols = Arc::clone(&self.symbols);
         self.published = Arc::new(state);
         (Arc::clone(&self.published), true)
-    }
-
-    /// The state last published.
-    pub(crate) fn published(&self) -> &Arc<FontsetState> {
-        &self.published
     }
 }

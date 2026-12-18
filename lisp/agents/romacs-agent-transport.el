@@ -106,7 +106,9 @@ to the receiver (parent, child, sibling or external), FROM a plist of
 :session (its id), :name (its title alone), :address (an external reply
 address), any driver-declared `:sender-fields', and :by-user; IN-REPLY-TO;
 and its TEXT.  A delegated task's result, or a copy of a message between
-tasks, adds :wake (:state, :chars and, for a copy, :to)."
+tasks, adds :wake (:state, :chars and, for a copy, :to); a message sent
+by a session adds :sent, its time, and its receiver's parent's its
+:number (`romacs-agent-sent-numbered')."
   (let ((extra (cl-loop for (key . _) in (romacs-agent--driver-sender-fields)
                         append (list key (plist-get from key)))))
     (list :id id :kind kind
@@ -128,6 +130,9 @@ tasks, adds :wake (:state, :chars and, for a copy, :to)."
     (pcase-dolist (`(,key . ,json-key) (romacs-agent--driver-sender-fields))
       (when-let* ((val (plist-get from key))) (puthash json-key val sender)))
     (when (plist-get from :by-user) (puthash "byUser" t sender))
+    ;; A parent's number for it, and when it was sent (`romacs-agent-sent-numbered').
+    (dolist (field '((:number . "number") (:sent . "sent")))
+      (when-let* ((value (plist-get message (car field)))) (puthash (cdr field) value object)))
     (when-let* ((wake (plist-get message :wake)))
       (puthash "wake" (let ((w (romacs-mcp--object "state" (plist-get wake :state) "chars" (plist-get wake :chars))))
                         (when (plist-get wake :to) (puthash "to" (plist-get wake :to) w))
@@ -174,6 +179,7 @@ what the turn it goes on from answered; any other its MESSAGES' own
   (cl-loop for (key . field) in '((:own . "romacsOwn") (:queued . "romacsQueued"))
            for value = (plist-get request key)
            when value do (puthash field value record))
+  (when-let* ((joined (plist-get request :joined))) (puthash "romacsJoined" (vconcat joined) record))
   (when-let* ((images (plist-get request :images)))
     (puthash "images" (vconcat images) record))
   (when-let* ((messages (plist-get request :messages)))

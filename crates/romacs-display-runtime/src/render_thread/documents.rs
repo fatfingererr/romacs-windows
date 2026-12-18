@@ -154,20 +154,16 @@ impl RenderApp {
     /// The left button over a document view: a press starts a drag there,
     /// the release ends it, selecting the text it covered or following the
     /// link clicked. Lisp still gets the button afterwards.
-    pub(super) fn route_document_button(&mut self, window_id: winit::window::WindowId, state: winit::event::ElementState) {
+    pub(super) fn route_document_button(&mut self, state: winit::event::ElementState, hit: Option<super::pointer_events::SurfaceHitAt>) {
         if self.documents.is_empty() {
             return;
         }
-        let Some(window_state) = self.frame_windows.get_by_winit(window_id) else { return };
-        let (x, y) = window_state.render.mouse_pos;
-        let (ev_x, ev_y, target) = Self::pointer_target_for_frame_window(window_state, x, y);
-        let hit = Self::surface_target_for_frame_window(&window_state.render, target, ev_x, ev_y)
-            .filter(|(id, _, _)| self.documents.contains(*id));
+        let hit = hit.filter(|hit| hit.role == super::pointer_events::SurfaceRole::Document);
         match state {
             winit::event::ElementState::Pressed => {
-                if let Some((id, u, v)) = hit.filter(|_| self.modifiers == 0) {
-                    self.documents.press(id, (u, v));
-                    self.document_press = Some(id);
+                if let Some(hit) = hit.filter(|_| self.modifiers == 0) {
+                    self.documents.press(hit.id, (hit.u, hit.v));
+                    self.document_press = Some(hit.id);
                 }
             }
             winit::event::ElementState::Released => {

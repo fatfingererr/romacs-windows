@@ -15,9 +15,8 @@ impl BoolVector {
         Ok(out)
     }
     pub(crate) fn mask_padding(&mut self) {
-        if self.len % 8 != 0 {
-            if let Some(last) = self.bytes.last_mut() { *last &= (1 << (self.len % 8)) - 1; }
-        }
+        if !self.len.is_multiple_of(8)
+            && let Some(last) = self.bytes.last_mut() { *last &= (1 << (self.len % 8)) - 1; }
     }
     pub(crate) fn get(&self, index: usize) -> Option<bool> {
         (index < self.len).then(|| self.bytes[index / 8] & (1 << (index % 8)) != 0)

@@ -203,7 +203,7 @@ impl<T> RawTable<T> {
     /// on a multiple of 8.
     pub(crate) unsafe fn sweep_range(&self, range: std::ops::Range<usize>, quarantine: bool, mut destroy: impl FnMut(usize, &mut T)) -> RangeSwept {
         assert!(range.end <= self.len, "a range past its table");
-        debug_assert!(range.start % 8 == 0);
+        debug_assert!(range.start.is_multiple_of(8));
         let dead = if quarantine { QUARANTINED } else { FREE };
         // Only this range: other threads hold the ones beside it.
         let base = range.start;

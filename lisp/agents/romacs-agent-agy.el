@@ -486,12 +486,6 @@ VALUES is an alist of (LABEL . WIRE-VALUE)."
       (puthash "limit" (1+ (- end start)) input))
     input))
 
-(defun romacs-agent--agy-first-line (text)
-  "First non-blank trimmed line of TEXT, or nil."
-  (when (and (stringp text) (string-match "\\`[ \t\n\r]*\\([^\n\r]+\\)" text))
-    (let ((line (string-trim (match-string 1 text))))
-      (unless (string-empty-p line) line))))
-
 (defun romacs-agent--agy-subagent-title (args)
   "Display title for an `invoke_subagent' call from ARGS."
   (or (romacs-agent--agy-non-blank (romacs-agent--value (gethash "Role" args)))
@@ -1143,7 +1137,8 @@ subagent back into `:subagents'."
   (let* ((pending (plist-get state :pending-tools))
          (next-pending (romacs-agent--agy-pending-tools-next pending id raw-name input ended)))
     (append (when (and (not shown) (plist-get state :limit-notice)) '(:limit-notice nil))
-            (romacs-agent--agy-tool-bg-patch state id raw-name ended)
+            (romacs-agent--agy-tool-bg-patch state id raw-name ended
+                                             (romacs-agent--agy-bg-title raw-name input))
             (unless (equal next-pending pending) (list :pending-tools next-pending))
             (when (plist-get state :waiting-bg) '(:waiting-bg nil)))))
 
@@ -1183,6 +1178,8 @@ subagent back into `:subagents'."
            (list (append (list :type 'tool :state (if failed 'failed 'completed) :id id
                                :output (romacs-agent--agy-output update))
                          (when (or has-input (not shown)) (list :input input)))))
+         (when (and ended (member id (plist-get state :bg-tools)))
+           (list (list :type 'task-end :id id :state (if failed 'failed 'completed))))
          (romacs-agent--agy-subagent-ended raw-name id input update shown ended failed state))))))
 
 (defun romacs-agent--agy-message-chunk (context state update)
@@ -1204,6 +1201,7 @@ message with words, as Codex's: `:reply-msg', else an open message (live load)."
                             (cond (notice (list :limit-notice notice))
                                   ((and (plist-get state :limit-notice) words) (list :limit-notice nil))))))
         (append (when patch (list (list :type 'handshake :state patch)))
+                (romacs-agent--agy-bg-started state)
                 (list (list :type 'record-state :state (list :reply reply :streamed msg-id))
                       (list :type 'delta :text text :message msg-id)))))))
 
@@ -1225,6 +1223,7 @@ message with words, as Codex's: `:reply-msg', else an open message (live load)."
     (append (when (or waiting detached steers) (romacs-agent--agy-close-message state (plist-get context :reply)))
             (when (numberp used) (list (list :type 'usage :context-used used)))
             (when patch (list (list :type 'handshake :state patch)))
+            (romacs-agent--agy-bg-started state)
             (when steers (cons (list :type 'record-state :state (list :reply nil)) steers)))))
 
 (defun romacs-agent--agy-settle-subagents (state scan)
@@ -1288,7 +1287,8 @@ message with words, as Codex's: `:reply-msg', else an open message (live load)."
                (unless (string-empty-p text)
                  (let ((patch (append (romacs-agent--agy-promote-bg-tools state)
                                       (when (plist-get state :waiting-bg) '(:waiting-bg nil)))))
-                   (append (when patch (list (list :type 'handshake :state patch))) (list (list :type 'thinking :text text)))))))
+                   (append (when patch (list (list :type 'handshake :state patch))) (romacs-agent--agy-bg-started state)
+                           (list (list :type 'thinking :text text)))))))
             ((or "tool_call" "tool_call_update") (romacs-agent--agy-tool-events ctx update))
             ("usage_update" (romacs-agent--agy-usage-update ctx state update))
             ("current_mode_update"

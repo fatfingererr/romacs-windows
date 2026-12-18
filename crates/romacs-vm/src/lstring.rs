@@ -106,7 +106,7 @@ impl<'a> StrView<'a> {
         byte_parts(self.bytes, multibyte, size).map(move |part| chars_of(part, multibyte))
     }
 
-    pub(crate) fn to_owned(&self) -> OwnedStr {
+    pub(crate) fn to_owned(self) -> OwnedStr {
         OwnedStr {
             bytes: self.bytes.to_vec(),
             chars: self.chars,
@@ -163,7 +163,7 @@ fn append_unibyte_octets(out: &mut Vec<u8>, mut bytes: &[u8], ascii: bool) {
 /// The characters of BYTES, a multibyte string's internal text or a unibyte
 /// string's bytes.
 #[inline]
-fn chars_of(mut bytes: &[u8], multibyte: bool) -> impl Iterator<Item = u32> + '_ {
+pub(crate) fn chars_of(mut bytes: &[u8], multibyte: bool) -> impl Iterator<Item = u32> + '_ {
     std::iter::from_fn(move || {
         if bytes.is_empty() {
             return None;

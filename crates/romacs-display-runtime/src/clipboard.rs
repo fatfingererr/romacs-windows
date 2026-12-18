@@ -5,9 +5,6 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 use winit::event_loop::OwnedDisplayHandle;
 
-#[cfg(target_os = "linux")]
-use arboard::{ClearExtLinux, GetExtLinux, LinuxClipboardKind, SetExtLinux};
-
 mod text_policy;
 
 #[cfg(target_os = "linux")]
@@ -239,53 +236,21 @@ impl ArboardClipboard {
     }
 }
 
+/// arboard's portable calls address the system clipboard, which is
+/// `LinuxClipboardKind::Clipboard` on Linux.
 impl ClipboardBackend for ArboardClipboard {
-    fn set_text(
-        &mut self,
-        selection: ClipboardSelection,
-        text: Option<&str>,
-    ) -> Result<(), String> {
-        std::cfg_select! {
-            target_os = "linux" => {
-                let selection = match selection {
-                    ClipboardSelection::Clipboard => LinuxClipboardKind::Clipboard,
-                };
-                match text {
-                    Some(text) => self
-                        .clipboard
-                        .set()
-                        .clipboard(selection)
-                        .text(text.to_owned()),
-                    None => self.clipboard.clear_with().clipboard(selection),
-                }
-                .map_err(|err| err.to_string())
-            }
-            _ => {
-                match selection {
-                    ClipboardSelection::Clipboard => match text {
-                        Some(text) => self.clipboard.set_text(text.to_owned()),
-                        None => self.clipboard.clear(),
-                    }
-                    .map_err(|err| err.to_string()),
-                }
-            }
+    fn set_text(&mut self, selection: ClipboardSelection, text: Option<&str>) -> Result<(), String> {
+        let ClipboardSelection::Clipboard = selection;
+        match text {
+            Some(text) => self.clipboard.set_text(text.to_owned()),
+            None => self.clipboard.clear(),
         }
+        .map_err(|err| err.to_string())
     }
 
     fn text(&mut self, selection: ClipboardSelection) -> Result<text_policy::TextRead, String> {
-        std::cfg_select! {
-            target_os = "linux" => {
-                let selection = match selection {
-                    ClipboardSelection::Clipboard => LinuxClipboardKind::Clipboard,
-                };
-                Self::text_result(self.clipboard.get().clipboard(selection).text())
-            }
-            _ => {
-                match selection {
-                    ClipboardSelection::Clipboard => Self::text_result(self.clipboard.get_text()),
-                }
-            }
-        }
+        let ClipboardSelection::Clipboard = selection;
+        Self::text_result(self.clipboard.get_text())
     }
 }
 

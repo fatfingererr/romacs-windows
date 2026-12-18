@@ -14,8 +14,8 @@ fn legacy_readiness_replay_source_authority_is_exact_and_non_resizing() {
         .split("fn set_title")
         .next()
         .unwrap();
-    assert!(replay.contains("window.set_title(&chrome.title)"));
-    assert!(replay.contains("apply_window_geometry_hints(pixels, window, hints)"));
+    assert!(replay.contains("window.set_title(title)"));
+    assert!(replay.contains("apply_window_size_floor(pixels, window)"));
     assert!(!replay.contains("request_surface_size"));
     assert!(!replay.contains("request_inner_size"));
     assert!(manager.contains("window_state.replay_pending_native_state(pixels, native.window.as_ref())"));
@@ -25,7 +25,6 @@ fn legacy_readiness_replay_source_authority_is_exact_and_non_resizing() {
     assert!(sender.contains("if reply.send(made.clone()).is_err() && made.is_ok()"));
     let creation = include_str!("../lifecycle.rs");
     assert!(creation.contains(".replay_pending_native_state(self.comms.pixel_policy, window.as_ref())"));
-    let hints = include_str!("../geometry_hints.rs");
-    assert!(hints.contains("window.set_min_surface_size"));
-    assert!(hints.contains("window.set_surface_resize_increments"));
+    assert!(manager.contains("window.set_min_surface_size"));
+    assert!(manager.contains("window.set_surface_resize_increments"));
 }

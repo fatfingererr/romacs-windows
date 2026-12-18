@@ -69,7 +69,7 @@ STRUCTURAL = ('romacs-vm::reentry_sites', 'romacs-vm::compile_boundaries', 'roma
               'romacs-vm::no_remote_references', 'romacs-vm::heap_boundary', 'romacs-vm::oclosure_boundary',
               'romacs-vm::gc_threads_forbidden', 'romacs-vm::primitive_registry', 'romacs-vm::production_registry',
               'romacs-vm::host_boundary_lint', 'romacs-vm::fault_lazy_lint', 'romacs-vm::primitive_gc_boundary',
-              'romacs-vm::quit_polls', 'romacs-gui-tests::harness_contract')
+              'romacs-vm::quit_polls')
 
 # The structural rules whose compile-fail fixtures run the compiler: minutes
 # when their inputs changed, where the rest take seconds once the test target

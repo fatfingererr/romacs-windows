@@ -65,7 +65,7 @@ fn busy_logo_area_stops_at_the_per_window_mode_line() {
     snapshot.chrome.minibuffer = 2;
     let (frame, ends) = romacs_layout::layout_frame(&snapshot, 1).unwrap();
     let area = frame.busy_logo_text_area.unwrap();
-    let mode_line = frame.glyphs.iter().filter(|g| g.row_role() == Some(GlyphRowRole::ModeLine))
+    let mode_line = frame.glyph_list().iter().filter(|g| g.row_role() == Some(GlyphRowRole::ModeLine))
         .find_map(FrameGlyph::clip_rect).unwrap();
     assert_eq!((area.x, area.y, area.width), (5.0, 5.0, 100.0));
     assert_eq!(area.height, ends[0].body_height);
@@ -88,7 +88,7 @@ fn busy_logo_areas_follow_all_windows_showing_the_owner() {
         pane_headers: None, windows,
     };
     let mut layout = romacs_layout::LayoutEngine::new().unwrap();
-    let (frame, _) = layout.layout_frame(&snapshot, 1, None).unwrap();
+    let (frame, _) = layout.layout_frame(&std::rc::Rc::new(snapshot.clone()), 1, None).unwrap();
     let x = |owners: &[u64]| frame.busy_logo_areas(owners).map(|area| area.x).collect::<Vec<_>>();
     assert_eq!(x(&[31]), vec![0.0, 100.0]);
     assert_eq!(x(&[47]), vec![200.0]);
@@ -96,7 +96,7 @@ fn busy_logo_areas_follow_all_windows_showing_the_owner() {
     assert_eq!(x(&[]), vec![200.0]);
     // Text, faces and geometry can all match after switching buffers.
     snapshot.windows[1].buffer_id = Some(47);
-    let (switched, _) = layout.layout_frame(&snapshot, 2, None).unwrap();
+    let (switched, _) = layout.layout_frame(&std::rc::Rc::new(snapshot.clone()), 2, None).unwrap();
     assert_eq!(switched.busy_logo_areas(&[31]).map(|area| area.x).collect::<Vec<_>>(), vec![0.0]);
     assert_eq!(switched.busy_logo_areas(&[47]).map(|area| area.x).collect::<Vec<_>>(), vec![100.0, 200.0]);
 }
@@ -105,7 +105,7 @@ fn busy_logo_areas_follow_all_windows_showing_the_owner() {
 fn band_is_bottom_anchored_font_measured_and_body_clipped() {
     let frame = romacs_layout::layout(&scene(), 1).unwrap();
     let (bounds, color) = frame
-        .glyphs
+        .glyph_list()
         .iter()
         .find_map(|g| match g {
             FrameGlyph::Background { bounds, color } => Some((*bounds, *color)),
@@ -120,7 +120,7 @@ fn band_is_bottom_anchored_font_measured_and_body_clipped() {
     assert_eq!(bounds.height, (font.ascent_px + font.descent_px).ceil());
     let mut band = String::new();
     let mut body = String::new();
-    for glyph in &frame.glyphs {
+    for glyph in &frame.glyph_list() {
         if let FrameGlyph::Char {
             char,
             row_role,
@@ -167,7 +167,7 @@ fn band_only_characters_are_published_for_every_used_face() {
     let mut s = scene();
     s.text.utf8.clear();
     let frame = romacs_layout::layout(&s, 1).unwrap();
-    assert!(frame.glyphs.iter().any(|g| matches!(g, FrameGlyph::Char { char: 'Ω', face_id, row_role: GlyphRowRole::ModeLine, .. } if frame.char_fonts.get(face_id).is_some_and(|m| m.contains_key(&'Ω')))));
+    assert!(frame.glyph_list().iter().any(|g| matches!(g, FrameGlyph::Char { char: 'Ω', face_id, row_role: GlyphRowRole::ModeLine, .. } if frame.char_fonts.get(face_id).is_some_and(|m| m.contains_key(&'Ω')))));
 }
 
 #[test]
@@ -223,7 +223,7 @@ fn vscroll_moves_body_not_band_and_tiny_windows_are_clipped() {
     let next = romacs_layout::layout(&scrolled, 2).unwrap();
     let positions = |frame: &romacs_display_protocol::FrameGlyphBuffer, role| {
         frame
-            .glyphs
+            .glyph_list()
             .iter()
             .filter_map(|g| match g {
                 FrameGlyph::Char { y, row_role, .. } if *row_role == role => Some(*y),
@@ -242,7 +242,7 @@ fn vscroll_moves_body_not_band_and_tiny_windows_are_clipped() {
     scrolled.height = 1;
     let tiny = romacs_layout::layout(&scrolled, 3).unwrap();
     assert!(positions(&tiny, GlyphRowRole::Text).is_empty());
-    assert!(tiny.glyphs.iter().any(|g| matches!(g, FrameGlyph::Background { bounds, .. } if bounds.y == 0.0 && bounds.height == 1.0)));
+    assert!(tiny.glyph_list().iter().any(|g| matches!(g, FrameGlyph::Background { bounds, .. } if bounds.y == 0.0 && bounds.height == 1.0)));
 }
 
 #[test]
@@ -252,7 +252,7 @@ fn empty_band_still_reserves_height_and_none_preserves_body() {
     s.mode_line.as_mut().unwrap().face_runs.clear();
     let band = romacs_layout::layout(&s, 1).unwrap();
     assert!(
-        band.glyphs
+        band.glyph_list()
             .iter()
             .any(|g| matches!(g, FrameGlyph::Background { .. }))
     );
@@ -260,12 +260,12 @@ fn empty_band_still_reserves_height_and_none_preserves_body() {
     let body = romacs_layout::layout(&s, 2).unwrap();
     assert!(
         !body
-            .glyphs
+            .glyph_list()
             .iter()
             .any(|g| matches!(g, FrameGlyph::Background { .. }))
     );
     let chars: String = body
-        .glyphs
+        .glyph_list()
         .iter()
         .filter_map(|g| match g {
             FrameGlyph::Char { char, .. } => Some(*char),
@@ -296,7 +296,7 @@ fn header_line_is_top_anchored_and_its_faces_stay_the_windows() {
         ],
     };
     let (frame, _) = romacs_layout::layout_frame(&frame_snapshot, 1).unwrap();
-    let chars: Vec<_> = frame.glyphs.iter().filter_map(|g| match g {
+    let chars: Vec<_> = frame.glyph_list().iter().filter_map(|g| match g {
         FrameGlyph::Char { char, row_role, y, window_id, face_id, .. } => Some((*char, *row_role, *y, window_id.get(), *face_id)),
         _ => None,
     }).collect();
@@ -325,7 +325,7 @@ fn a_band_stretch_aligns_from_the_text_area_and_keeps_its_lines() {
     s.band_stretches = BandStretches { header_line: vec![], mode_line: vec![Stretch { byte: 1, width: StretchWidth::AlignTo(100), tree: None, rule: None }] };
     s.faces[1].decor = Decor { underline: Some(Line { style: 1, color: None, position: None }), overline: None, strike: None, boxed: None };
     let frame = romacs_layout::layout(&s, 1).unwrap();
-    let band: Vec<_> = frame.glyphs.iter().filter_map(|g| match g {
+    let band: Vec<_> = frame.glyph_list().iter().filter_map(|g| match g {
         FrameGlyph::Char { char, row_role: GlyphRowRole::ModeLine, x, .. } => Some((*char, *x)),
         _ => None,
     }).collect();
@@ -333,7 +333,7 @@ fn a_band_stretch_aligns_from_the_text_area_and_keeps_its_lines() {
     let b = band.iter().find(|g| g.0 == 'b').unwrap().1;
     assert_eq!(band.len(), 2, "the stretch paints no character: {band:?}");
     assert!((b - a - 108.0).abs() < 0.01, "{band:?}: b at the text area's 100th pixel");
-    let stretch = frame.glyphs.iter().find_map(|g| match g {
+    let stretch = frame.glyph_list().iter().find_map(|g| match g {
         FrameGlyph::Stretch { row_role: GlyphRowRole::ModeLine, x, width, .. } if (*x - a).abs() > 0.5 => Some((*x, *width)),
         _ => None,
     }).expect("the stretch's underline");

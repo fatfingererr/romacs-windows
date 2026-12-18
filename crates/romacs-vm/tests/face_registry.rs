@@ -32,6 +32,17 @@ fn make_falls_back_for_alias_cycles_but_predicate_signals() {
 }
 
 #[test]
+fn an_attribute_is_read_by_its_slot() {
+    let mut vm = Vm::new();
+    assert_eq!(eval(&mut vm, "(progn (internal-make-lisp-face 'registry-slot) (aset (internal-lisp-face-p 'registry-slot) 10 \"red\") (aset (internal-lisp-face-p 'registry-slot) 9 :ignore-defface) (list (internal-get-lisp-face-attribute 'registry-slot :background t) (internal-get-lisp-face-attribute 'registry-slot :foreground t) (condition-case e (internal-get-lisp-face-attribute 'registry-slot :bold t) (error e)) (condition-case e (internal-get-lisp-face-attribute 'registry-slot 'background t) (error e)) (condition-case e (internal-get-lisp-face-attribute 'registry-slot \"x\" t) (error e))))"),
+               "(\"red\" unspecified (error \"Invalid face attribute name\" :bold) (error \"Invalid face attribute name\" background) (wrong-type-argument symbolp \"x\"))");
+    // A face vector too short for the slot is out of range, as `aref' says,
+    // and a face that is no vector is the wrong type.
+    assert_eq!(eval(&mut vm, "(progn (puthash 'registry-short (cons 9999 (vector 'face)) face--new-frame-defaults) (puthash 'registry-list (cons 9998 (list 'face)) face--new-frame-defaults) (list (condition-case e (internal-get-lisp-face-attribute 'registry-short :background t) (error e)) (condition-case e (internal-get-lisp-face-attribute 'registry-list :background t) (error e))))"),
+               "((args-out-of-range [face] 10) (wrong-type-argument vectorp (face)))");
+}
+
+#[test]
 fn invalid_dotted_face_is_wrapped_in_error_data() {
     let mut vm = Vm::new();
     assert_eq!(eval(&mut vm, "(condition-case e (internal-get-lisp-face-attribute '(a . b) :weight t) (error e))"), "(error \"Invalid face\" (a . b))");

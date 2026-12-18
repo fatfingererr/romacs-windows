@@ -18,7 +18,7 @@ impl Vm {
     }
 
     /// LIST without the elements that are BUFFER (or, with ALIST, whose car is).
-    fn discard_buffer_from_list(&mut self, buffer: Value, list: Value, alist: bool) -> Result<Value> {
+    pub(crate) fn discard_buffer_from_list(&mut self, buffer: Value, list: Value, alist: bool) -> Result<Value> {
         let (mut head, mut previous, mut tail) = (list, None::<Value>, list);
         while let Ok((element, rest)) = self.cons_pair(tail) {
             let key = if alist { self.cons_pair(element).map_or(Value::NIL, |(k, _)| k) } else { element };
@@ -63,6 +63,7 @@ impl Vm {
         }
         self.discard_buffer_from_window(buffer, v)?;
         self.show_in_window(v, buffer)?;
+        self.note_buffer_shown(buffer)?;
         let w = self.window_mut(v)?;
         w.end_distance = 0;
         w.end_valid = false;
@@ -120,7 +121,7 @@ impl Vm {
         self.set_buffer_cell(buffer);
         // window.c select_window's record_and_return: record_buffer moves
         // the buffer to the front of `buffer-list` (buffer.c:2120).
-        if record { self.record_buffer_model(buffer); }
+        if record { self.record_buffer_model(buffer)?; }
         Ok(v)
     }
 }

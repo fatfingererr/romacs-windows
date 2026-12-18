@@ -611,3 +611,39 @@ fn seed_definition_case(vm: &mut Vm, roots: &str) -> (String, String) {
     );
     (refusal, installed)
 }
+
+// A transferred closure that calls one of the VM's own subrs (`maphash`'s
+// `#:vm2-hash-next`, in no obarray) calls the receiver's own (romacs#359):
+// the code names it as the VM's, not as a fresh uninterned symbol.
+#[test]
+fn a_transferred_closure_calls_the_vm_s_own_subrs() {
+    let mut vm = worker_vm(&worker_program());
+    eval(
+        &mut vm,
+        "(setq o7m-iso (isolate-create)
+               isolate-message-functions
+               (list (lambda (_sender seed) (setq o7m-received (nth 1 (assq 'o7m-root (mapcar 'cdr (nth 2 seed))))))))
+         nil",
+    );
+    let transfer = format!(
+        r#"
+      (isolate-await
+       (isolate-spawn
+        '(lambda ()
+           (let ((built (progn (setq o7m-root (lambda () (let ((h (make-hash-table)) seen)
+                                                        (puthash 1 2 h)
+                                                        (maphash (lambda (k v) (setq seen (cons (cons k v) seen))) h)
+                                                        seen)))
+                               ;; Run once, so its code goes compiled, not as source.
+                               (funcall o7m-root)
+                               (romacs--seed-build '((variable o7m-root)) {TABLE} 100000))))
+             (unless (null (cdr built)) (error "seed refused" (cdr built)))
+             (isolate-send 'parent (car built))
+             t))
+        :isolate o7m-iso)
+       5)"#
+    );
+    assert_eq!(eval(&mut vm, &transfer), "t");
+    assert_eq!(eval(&mut vm, "(funcall o7m-received)"), "((1 . 2))");
+    eval(&mut vm, "(isolate-kill o7m-iso)");
+}

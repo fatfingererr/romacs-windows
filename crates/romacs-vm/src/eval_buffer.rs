@@ -98,7 +98,7 @@ impl Vm {
                 let enabled = if n > 0 && self.mutator.stack[start] == toggle {
                     self.variable_value(slot)? == Value::NIL
                 } else if n > 0 && (self.mutator.stack[start].integer_value().is_some() || matches!(self.object_if(self.mutator.stack[start]), Some(Object::Float(_)))) {
-                    !(self.number(self.mutator.stack[start])? < 1.0)
+                    self.number(self.mutator.stack[start])?.partial_cmp(&1.0) != Some(std::cmp::Ordering::Less)
                 } else {
                     true
                 };

@@ -36,14 +36,14 @@ type Engine = std::rc::Rc<std::cell::RefCell<romacs_layout::LayoutEngine>>;
 /// Lay the frame out as the GUI does, so positions are measured.
 fn paint(vm: &mut Vm, engine: &Engine) {
     let snapshot = vm.frame_snapshot(1280, 800).unwrap();
-    let (_, ends) = engine.borrow_mut().layout_frame(&snapshot, 1, None).unwrap();
+    let (_, ends) = engine.borrow_mut().layout_frame(&std::rc::Rc::new(snapshot.clone()), 1, None).unwrap();
     vm.display_apply_layout(&ends).unwrap();
 }
 
 /// Run the command of KEYS as the GUI's outer loop does, the frame laid
 /// out before each key.
 fn keys(vm: &mut Vm, engine: &Engine, codes: &[i64]) {
-    let (mut commands, mut presentation) = (command::Commands::default(), presentation::Presentation::new());
+    let (mut commands, mut presentation) = (command::Commands::default(), presentation::Presentation::default());
     for &code in codes {
         paint(vm, engine);
         presentation.command(vm, &mut commands, CommandEvent::Character(code)).unwrap();

@@ -463,7 +463,7 @@ impl Stress {
             return false;
         }
         self.entries += 1;
-        self.entries % self.every == 0
+        self.entries.is_multiple_of(self.every)
     }
     /// Fillers for the next collection: a forced one changes the count from
     /// the last, so every object with no other garbage below it moves.
@@ -479,6 +479,7 @@ impl Stress {
 }
 
 /// What a retention probe measured at each workload size.
+#[cfg(test)]
 #[derive(Clone, Debug, Default)]
 pub struct RetentionReport {
     pub sizes: Vec<usize>,
@@ -508,6 +509,7 @@ pub struct RetentionReport {
 /// WORKLOAD must leave the heap in the *same* logical state for every size --
 /// build `n` things and dispose of them -- otherwise flatness is not the
 /// property you want and this helper is the wrong tool.
+#[cfg(test)]
 pub fn assert_no_retention_growth(
     vm: &mut Vm,
     sizes: &[usize],
@@ -522,13 +524,11 @@ pub fn assert_no_retention_growth(
     let mut report = RetentionReport::default();
     for &n in sizes {
         workload(vm, n);
-        // REENTRY(collect, collector): a test helper collecting with no engine running
         vm.collect(&mut []);
         let s = vm.heap_stats();
         report.sizes.push(n);
         report.objects.push(s.live_objects);
         report.bytes.push(s.live_bytes);
-        // HOST(escape): stdout and stderr are sends another process reads
         eprintln!(
             "retention size={n} collections={} objects={} bytes={} capacity={}",
             s.collections, s.live_objects, s.live_bytes, s.capacity_bytes
@@ -791,11 +791,11 @@ impl Vm {
         self.full_due() || self.minor_due()
     }
     /// Whether a minor is due: minors are on, nothing asks this VM to move
-    /// its heap or paces it as a job's child, and `MINOR_BYTES` were handed
-    /// out since the last collection. `gc-cons-threshold` paces fulls, by
-    /// what the heap has grown since the last one, minors or not.
+    /// its heap or paces it as a job's child, `MINOR_BYTES` were handed out
+    /// since the last collection, and `gc-cons-threshold` is not at
+    /// `most-positive-fixnum`, GNU's idiom for no collection at all.
     pub(crate) fn minor_due(&self) -> bool {
-        self.minor_allowed() && self.young_bytes() >= MINOR_BYTES
+        self.minor_allowed() && self.young_bytes() >= MINOR_BYTES && self.forwarded.gc_cons_threshold() < Value::MAX_FIXNUM
     }
     /// The bytes the funnels handed out since the last collection
     /// (`Allocation::allocated`): what makes a minor due.
@@ -1102,7 +1102,7 @@ impl Vm {
             { state.weak_visits += 1; }
             for (_, key, value) in table.entries() {
                 seen += 1;
-                if seen % KEY_POLL == 0 && key_pressed() { return None; }
+                if seen.is_multiple_of(KEY_POLL) && key_pressed() { return None; }
                 let (k, v) = (self.survives(symbols, regions, key), self.survives(symbols, regions, value));
                 if keep_all || table.weakness.keep(k, v) {
                     if !k {
@@ -1583,8 +1583,7 @@ impl Vm {
         for name in self.slots.collector_names_mut().chain(&mut self.constant_names) { rewrite(name); }
         for s in self.slots.collector_iter_mut() {
             rewrite(s.raw_value_mut());
-            rewrite(&mut s.function);
-            rewrite(&mut s.plist);
+            for v in [&mut s.function, &mut s.plist, &mut s.macro_cell] { rewrite(v); }
         }
         self.visit_runtime_tables(&mut |v| rewrite(v));
         for v in &mut self.standard_case_tables { rewrite(v); }
@@ -2231,7 +2230,7 @@ impl Vm {
             let slot = v.payload() as usize - 1;
             if self.reclaimable(slot) && state.obarray_symbols_live.insert(slot) {
                 let s = &self.slots[slot];
-                pending.extend([self.slots.names()[slot], s.raw_value(), s.function, s.plist]);
+                pending.extend([self.slots.names()[slot], s.raw_value(), s.function, s.plist, s.macro_cell]);
                 if let Some(Some(VariableRedirect::Alias(target))) = self.variable_redirects.get(slot) {
                     pending.push(Value::reference(target + 1, 7));
                 }

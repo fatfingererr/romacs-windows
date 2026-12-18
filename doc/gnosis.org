@@ -1682,6 +1682,11 @@ every weight.  Themata migrated with earlier repetitions take no part,
 since their first review in Gnosis is not their first review.  It writes
 nothing; scheduling keeps the default parameters.
 
+Agents read the schedule through the =gnosis_study= tool's =schedule=
+action: due and overdue counts, the active retention, exam coverage
+(~gnosis-exam-status~), the weakest nodes (~gnosis-weak-nodes~) and, on
+request with =fit=, this fit report.  It writes nothing.
+
 ~gnosis-study-history-audit~ shows aggregate-only baseline reviews,
 effective scheduled events, delayed scheduled events, practice exposures
 (including voided grades), void counts and configuration versions.  Old

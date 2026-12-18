@@ -458,12 +458,10 @@ fn evaluate() {
     if let Some(out) = &args.world_trace && args.world_child.is_none() {
         world::trace(out);
     }
-    if args.kind == HarnessKind::Real {
-        if let Err(e) = native_output_to_stdout() {
-            emit(json!({"event": "setup", "ok": false, "phase": "output", "error": e.to_string()}));
-            // HOST(escape): ends the process: its parent sees the status
-            std::process::exit(3);
-        }
+    if args.kind == HarnessKind::Real && let Err(e) = native_output_to_stdout() {
+        emit(json!({"event": "setup", "ok": false, "phase": "output", "error": e.to_string()}));
+        // HOST(escape): ends the process: its parent sees the status
+        std::process::exit(3);
     }
     let plan: Json = romacs_vm::host::read_to_string(&args.plan)
         .ok()

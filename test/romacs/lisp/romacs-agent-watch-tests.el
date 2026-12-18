@@ -15,7 +15,8 @@
 (ert-deftest romacs-agent-watch-reads-systemd ()
   (let ((states (romacs-agent-watch--states
                  "Id=check-a.service\nActiveState=active\n\nId=check-b.service\nActiveState=inactive\n\nId=c.service\nActiveState=failed\n")))
-    (should (equal (gethash "check-a.service" states) '("active")))
+    (should (equal (plist-get (gethash "check-a.service" states) :state) "active"))
+    (should-not (plist-get (gethash "check-a.service" states) :invocation))
     (should (equal (mapcar #'car (romacs-agent-watch--ended
                                   (list (cons "t1" '(:unit "check-a")) (cons "t2" '(:unit "check-b.service"))
                                         (cons "t3" '(:unit "c.service")) (cons "t4" '(:unit "unanswered")))
@@ -43,7 +44,8 @@
 (defmacro romacs-agent-watch-tests--with (&rest body)
   "BODY with the lead `lead' calling and its idle task `child', in a
 private directory `root'.  `told' collects (TASK . TEXT) a task is told,
-systemd reports `state' and `invocation' for each unit."
+systemd reports `state', `invocation', `loaded', `result', `main-code',
+`main-status' and `collect' for each unit; by default no result."
   (declare (indent 0))
   `(let* ((root (make-temp-file "romacs-watch-" t))
           (process-environment (copy-sequence process-environment))
@@ -56,6 +58,8 @@ systemd reports `state' and `invocation' for each unit."
                                      :dir (expand-file-name "child" root) :options '(:parent "lead")))
           (caller "lead") (state "active")
           (invocation "76c58ced7ce741669e018765c54ff31a")
+          (loaded "loaded") (result "") (main-code "0") (main-status "0")
+          (collect "inactive-or-failed")
           (real-call-process (symbol-function 'call-process))
           (issues nil)
           (told nil))
@@ -73,10 +77,13 @@ systemd reports `state' and `invocation' for each unit."
                ((symbol-function 'romacs-agent-watch--output)
                 (lambda (program args then)
                   (should (equal program "systemctl"))
-                  (should (member "Id,ActiveState,InvocationID" args))
+                  (should (member romacs-agent-watch--show-properties args))
                   (funcall then (mapconcat (lambda (unit)
-                                             (format "Id=%s\nActiveState=%s\nInvocationID=%s\n"
-                                                     unit state (or invocation "")))
+                                             (format (concat "Id=%s\nLoadState=%s\nActiveState=%s\nInvocationID=%s\n"
+                                                             "Result=%s\nExecMainCode=%s\nExecMainStatus=%s\n"
+                                                             "CollectMode=%s\n")
+                                                     unit loaded state (or invocation "") result main-code
+                                                     main-status collect))
                                            (cdr (member "--" args)) "\n")
                            0)
                   nil))
@@ -206,6 +213,35 @@ systemd reports `state' and `invocation' for each unit."
     (should (string-suffix-p "check output" (cdar told)))
     (should-not issues)))
 
+(ert-deftest romacs-agent-watch-reads-systemd-without-an-exit-record ()
+  ;; romacs#354: a unit started without the exit hook (a user's
+  ;; systemd-run) ends with systemd's own record of its invocation while
+  ;; it stays loaded, as a failed one does.  Unloaded, systemd's fields
+  ;; are its defaults, so only its CollectMode says it did not fail.
+  ;; Each case is what `systemctl show' printed for such a unit.
+  (pcase-dolist (`(,mode ,end ,text)
+                 '(("inactive" ("loaded" "failed" t "exit-code" "1" "3") "exited, status=3 (exit-code)")
+                   ("inactive" ("loaded" "failed" t "signal" "2" "9") "killed, signal=9")
+                   ;; An ExecStartPre that failed: no main process ran.
+                   ("inactive" ("loaded" "failed" t "exit-code" "0" "0")
+                    "exit-code (systemd's result; no main process exited)")
+                   ;; Exited 0, or stopped: systemd shows both alike.
+                   ("inactive" ("not-found" "inactive" nil "success" "0" "0")
+                    "succeeded or was stopped (no exit record: systemd unloaded the unit")
+                   ;; --collect unloads a failed unit too.
+                   ("inactive-or-failed" ("not-found" "inactive" nil "success" "0" "0") "no exit record")
+                   ;; Another run of the unit, not the one watched.
+                   ("inactive" ("loaded" "failed" other "exit-code" "1" "3") "no exit record")))
+    (romacs-agent-watch-tests--with
+      (setq collect mode)
+      (romacs-agent-watch-tests--watch "taskId" "child" "unit" "check")
+      (should (equal (plist-get (car (gethash "child" romacs-agent-watch--watches)) :collect) mode))
+      (pcase-setq `(,loaded ,state ,ours ,result ,main-code ,main-status) end)
+      (setq invocation (pcase ours ('t invocation) ('other (make-string 32 ?b)) (_ nil)))
+      (romacs-agent-watch--tick)
+      (should (= (length told) 1))
+      (should (string-prefix-p (concat "Unit check.service ended: " text) (cdar told))))))
+
 (ert-deftest romacs-agent-watch-retries-a-failed-tell ()
   (romacs-agent-watch-tests--with
     (romacs-agent-watch-tests--watch "taskId" "child" "unit" "check")
@@ -259,6 +295,7 @@ systemd reports `state' and `invocation' for each unit."
                    (expand-file-name "check.log" root)))
     (should (equal (plist-get (car (gethash "child" romacs-agent-watch--watches)) :invocation)
                    invocation))
+    (should (equal (plist-get (car (gethash "child" romacs-agent-watch--watches)) :collect) collect))
     (should romacs-agent-watch--timer)))
 
 (ert-deftest romacs-agent-watch-restores-a-watch-without-an-invocation ()

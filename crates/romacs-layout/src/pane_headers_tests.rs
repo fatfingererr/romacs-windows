@@ -1,7 +1,6 @@
 //! Pane headers painted in their windows' tab-line slots. Under
 //! `cfg(test)` a frame laid out from the last one is also laid out whole
 //! and the two must agree (`Store::check`).
-use crate::LayoutEngine;
 use romacs_display_protocol::frame_glyphs::{GlyphRowRole, RuleStyle};
 use romacs_display_protocol::{DisplayWindowId, FrameGlyph, FrameGlyphBuffer};
 use romacs_layout_input::{BandMarks, BandStretches, CursorKinds, Decor, Face, FaceHandle, FontAlternativeState, FontSelectionState, FontsetState,
@@ -55,19 +54,19 @@ fn frame(headers: Vec<PaneHeaderSnapshot>) -> FrameSnapshot {
 fn two_panes() -> FrameSnapshot { frame(vec![header(1, 0, 0, "main.rs"), header(2, 300, 1, "lib.rs")]) }
 
 fn paint(snapshot: &FrameSnapshot) -> FrameGlyphBuffer {
-    LayoutEngine::new().unwrap().layout_frame(snapshot, 1, None).unwrap().0
+    crate::test_fonts::engine().layout_frame(&std::rc::Rc::new(snapshot.clone()), 1, None).unwrap().0
 }
 
 /// The characters WINDOW's tab line draws.
 fn tab_line(frame: &FrameGlyphBuffer, window: i64) -> String {
-    frame.glyphs.iter().filter_map(|glyph| match glyph {
+    frame.glyph_list().iter().filter_map(|glyph| match glyph {
         FrameGlyph::Char { row_role: GlyphRowRole::TabLine, window_id, char, .. } if *window_id == DisplayWindowId::new(window) => Some(*char),
         _ => None,
     }).collect()
 }
 
 fn hairlines(frame: &FrameGlyphBuffer) -> Vec<(DisplayWindowId, f32, f32)> {
-    frame.glyphs.iter().filter_map(|glyph| match glyph {
+    frame.glyph_list().iter().filter_map(|glyph| match glyph {
         FrameGlyph::Stretch { row_role: GlyphRowRole::TabLine, rule: Some(RuleStyle::Hairline), window_id, x, width, .. } => Some((*window_id, *x, *width)),
         _ => None,
     }).collect()
@@ -109,7 +108,7 @@ fn a_hairline_spans_the_right_align_room_short_of_either_end() {
 }
 
 fn tab_line_advance(frame: &FrameGlyphBuffer) -> f32 {
-    frame.glyphs.iter().find_map(|glyph| match glyph { FrameGlyph::Char { row_role: GlyphRowRole::TabLine, width, .. } => Some(*width), _ => None }).unwrap()
+    frame.glyph_list().iter().find_map(|glyph| match glyph { FrameGlyph::Char { row_role: GlyphRowRole::TabLine, width, .. } => Some(*width), _ => None }).unwrap()
 }
 
 #[test]
@@ -140,7 +139,7 @@ fn a_headers_text_is_centred_in_its_pill_and_the_pill_sits_high() {
     assert_eq!((pill.y, height - (pill.y + pill.height)), (4.0, 6.0), "{pill:?} in {height}");
     assert!(((y - pill.y) - (pill.y + pill.height - (y + glyph))).abs() <= 1.0, "centred in {pill:?}: {y}+{glyph}");
     assert!(pill.y <= y && y + glyph <= pill.y + pill.height, "the pill holds the row: {pill:?}, {y}+{glyph}");
-    let rule = painted.glyphs.iter().find_map(|glyph| match glyph {
+    let rule = painted.glyph_list().iter().find_map(|glyph| match glyph {
         FrameGlyph::Stretch { row_role: GlyphRowRole::TabLine, rule: Some(RuleStyle::Hairline), y, height, .. } => Some(y + height / 2.0), _ => None,
     }).unwrap();
     assert!((rule - (pill.y + pill.height / 2.0)).abs() < 0.01, "the hairline on the pill's midline: {rule}");
@@ -158,7 +157,7 @@ fn a_strip_is_ruled_off_the_body_below_it() {
     let (y, glyph) = tab_line_glyph(&painted);
     assert!((y - (height - (y + glyph))).abs() <= 1.0, "centred: {y}+{glyph} in {height}");
     assert!(hairlines(&painted).is_empty());
-    let edges: Vec<_> = painted.glyphs.iter().filter_map(|glyph| match glyph {
+    let edges: Vec<_> = painted.glyph_list().iter().filter_map(|glyph| match glyph {
         FrameGlyph::Background { bounds, color } if (bounds.height - 1.0).abs() < 0.01 && (bounds.y - (height - 1.0)).abs() < 0.01 => Some((bounds.x, bounds.width, *color)),
         _ => None,
     }).collect();
@@ -168,7 +167,7 @@ fn a_strip_is_ruled_off_the_body_below_it() {
 
 /// The first tab-line character's top and height.
 fn tab_line_glyph(frame: &FrameGlyphBuffer) -> (f32, f32) {
-    frame.glyphs.iter().find_map(|glyph| match glyph { FrameGlyph::Char { row_role: GlyphRowRole::TabLine, y, height, .. } => Some((*y, *height)), _ => None }).unwrap()
+    frame.glyph_list().iter().find_map(|glyph| match glyph { FrameGlyph::Char { row_role: GlyphRowRole::TabLine, y, height, .. } => Some((*y, *height)), _ => None }).unwrap()
 }
 
 #[test]
@@ -190,20 +189,21 @@ fn shaped(mut snapshot: FrameSnapshot, shape: HeaderShape) -> FrameSnapshot {
 }
 
 fn moved_point_and_new_header(shape: HeaderShape) {
-    let mut engine = LayoutEngine::new().unwrap();
-    engine.layout_frame(&shaped(two_panes(), shape), 1, None).unwrap();
+    let mut engine = crate::test_fonts::engine();
+    engine.layout_frame(&std::rc::Rc::new(shaped(two_panes(), shape)), 1, None).unwrap();
     let mut next = shaped(frame(vec![header(1, 0, 1, "main.rs"), header(2, 300, 0, "lib.rs*")]), shape);
     next.windows[0].snapshot.point_byte = 2;
     // Store::check lays NEXT out whole too and panics where they differ.
-    let (mut moved, _) = engine.layout_frame(&next, 2, None).unwrap();
+    let (mut moved, _) = engine.layout_frame(&std::rc::Rc::new(next.clone()), 2, None).unwrap();
     // Laid out from the last frame: the one kept is still the first's.
     assert_eq!(engine.last.as_ref().unwrap().frame.presentation_id.get(), 1);
-    let (whole, _) = LayoutEngine::new().unwrap().layout_frame(&next, 2, None).unwrap();
+    let (whole, _) = crate::test_fonts::engine().layout_frame(&std::rc::Rc::new(next.clone()), 2, None).unwrap();
     moved.layout_identity = whole.layout_identity;
     assert_eq!(tab_line(&moved, 2), "lib.rs*vc");
-    assert_eq!(moved.glyphs.bars(), whole.glyphs.bars());
+    let bars = |frame: &FrameGlyphBuffer| -> Vec<FrameGlyph> { frame.rows.bar_rows().iter().flat_map(romacs_display_protocol::FrameRow::glyphs).collect() };
+    assert_eq!(bars(&moved), bars(&whole));
     let edges = |glyphs: &[FrameGlyph]| glyphs.iter().filter(|g| matches!(g, FrameGlyph::Background { bounds, .. } if (bounds.height - 1.0).abs() < 0.01)).count();
-    assert_eq!(edges(moved.glyphs.bars()), if shape == HeaderShape::Strip { 2 } else { 0 }, "{shape:?}: the strips' edges, laid out again");
+    assert_eq!(edges(&bars(&moved)), if shape == HeaderShape::Strip { 2 } else { 0 }, "{shape:?}: the strips' edges, laid out again");
 }
 
 /// A column header line stacked under a pane header is ruled off the body:
@@ -217,14 +217,14 @@ fn a_column_header_line_is_ruled_off_the_body() {
     snapshot.windows[0].snapshot.header_line_rule = Some(colour);
     snapshot.windows[1].snapshot.header_line = Some(text("Name"));
     let painted = paint(&snapshot);
-    let rules: Vec<_> = painted.glyphs.iter().filter_map(|glyph| match glyph {
+    let rules: Vec<_> = painted.glyph_list().iter().filter_map(|glyph| match glyph {
         FrameGlyph::Background { bounds, color } if (bounds.height - 1.0).abs() < 0.01 && *color == crate::color(colour) => Some((bounds.x, bounds.y, bounds.width)),
         _ => None,
     }).collect();
     assert_eq!(rules.len(), 1, "{rules:?}");
     let (x, y, width) = rules[0];
     assert_eq!((x, width), (0.0, 300.0));
-    let row = painted.glyphs.iter().find_map(|glyph| match glyph {
+    let row = painted.glyph_list().iter().find_map(|glyph| match glyph {
         FrameGlyph::Char { row_role: GlyphRowRole::HeaderLine, y, height, window_id, .. } if *window_id == DisplayWindowId::new(1) => Some(y + height),
         _ => None,
     }).unwrap();
@@ -248,7 +248,7 @@ fn a_floating_header_is_a_lone_outlined_pill_over_the_body() {
     let border = [200, 210, 220];
     let painted = paint(&frame(vec![header(1, 0, 0, "main.rs"), floating(2, 308, 28, border)]));
     assert_eq!(tab_line(&painted, 2), " lib.rs ");
-    let grounds = painted.glyphs.iter().filter(|g| matches!(g, FrameGlyph::Background { bounds, .. } if bounds.x >= 300.0)).count();
+    let grounds = painted.glyph_list().iter().filter(|g| matches!(g, FrameGlyph::Background { bounds, .. } if bounds.x >= 300.0)).count();
     assert_eq!(grounds, 0, "no ground nor edge across the pane");
     assert!(hairlines(&painted).iter().all(|(window, ..)| *window != DisplayWindowId::new(2)));
     let pill = painted.rounded_fills.iter().find(|fill| fill.bounds.x >= 300.0).unwrap();
@@ -269,7 +269,7 @@ fn a_boxed_floating_header_paints_no_band_past_its_pill() {
     snapshot.pane_headers.as_mut().unwrap().faces[1].decor.boxed = Some(boxed);
     let painted = paint(&snapshot);
     let window = DisplayWindowId::new(2);
-    let stretches = painted.glyphs.iter().filter(|g| matches!(g, FrameGlyph::Stretch { row_role: GlyphRowRole::TabLine, window_id, .. } if *window_id == window)).count();
+    let stretches = painted.glyph_list().iter().filter(|g| matches!(g, FrameGlyph::Stretch { row_role: GlyphRowRole::TabLine, window_id, .. } if *window_id == window)).count();
     assert_eq!(stretches, 0, "no box band across the pane");
     assert_eq!(tab_line(&painted, 2), " lib.rs ");
     let pills: Vec<_> = painted.rounded_fills.iter().map(|fill| (fill.bounds.x >= 300.0, fill.opaque)).collect();
@@ -288,8 +288,8 @@ fn a_floating_pills_width_is_its_band_measure() {
     pill.text = text(name);
     pill.marks.segments[0].bytes = 0..name.len();
     let snapshot = frame(vec![header(1, 0, 0, "main.rs"), pill]);
-    let mut engine = LayoutEngine::new().unwrap();
-    let painted = engine.layout_frame(&snapshot, 1, None).unwrap().0;
+    let mut engine = crate::test_fonts::engine();
+    let painted = engine.layout_frame(&std::rc::Rc::new(snapshot.clone()), 1, None).unwrap().0;
     let pill = painted.rounded_fills.iter().find(|fill| fill.bounds.x >= 300.0).unwrap();
     let input = romacs_layout_input::MeasureInput { font_selection: FontSelectionState::default(), font_alternatives: FontAlternativeState::default(),
         fontsets: snapshot.fontsets.clone(), no_font: NoFont::default(), faces: vec![snapshot.pane_headers.as_ref().unwrap().faces[1].clone()], text: text(name) };

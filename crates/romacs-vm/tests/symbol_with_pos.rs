@@ -39,14 +39,13 @@ fn printed(vm: &mut Vm, source: &str) -> String {
     serde_json::from_str::<String>(&text).unwrap()
 }
 
-/// Pinned GNU 32.0.50's answers (`$ROMACS_GNU_ORACLE --batch`), but for
-/// the backquote, which Romacs's printer writes as a list.
+/// Pinned GNU 32.0.50's answers (`$ROMACS_GNU_ORACLE --batch`).
 #[test]
 fn reader_positions_symbols_as_gnu_does() {
     let mut vm = Vm::new();
     let text = r#"(foo 'bar nil t #:baz [qux 1] #s(rec a) \"s\" ?a :kw ## \\,x `(a ,b))"#;
     assert_eq!(printed(&mut vm, &format!("(read-positioning-symbols \"{text}\")")),
-        r#"(#<symbol foo at 1> '#<symbol bar at 6> nil #<symbol t at 14> #<symbol baz at 18> [#<symbol qux at 23> 1] #s(rec a) "s" 97 #<symbol :kw at 47> ## #<symbol \,x at 54> (\` (#<symbol a at 60> (\, #<symbol b at 63>))))"#);
+        r#"(#<symbol foo at 1> '#<symbol bar at 6> nil #<symbol t at 14> #<symbol baz at 18> [#<symbol qux at 23> 1] #s(rec a) "s" 97 #<symbol :kw at 47> ## #<symbol \,x at 54> `(#<symbol a at 60> ,#<symbol b at 63>))"#);
     assert_eq!(printed(&mut vm, "(read-positioning-symbols \"  ééé\")"), "#<symbol ééé at 2>");
     assert_eq!(printed(&mut vm, "(read-positioning-symbols \"#_abc\")"), "#<symbol abc at 2>");
     assert_eq!(printed(&mut vm, "(read-positioning-symbols \"(a . b)\")"), "(#<symbol a at 1> . #<symbol b at 5>)");

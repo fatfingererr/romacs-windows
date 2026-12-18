@@ -133,7 +133,7 @@ impl Vm {
     /// named-binding record stays in place, naming the inert variable,
     /// which no locals list shows.
     fn disable_binding(&mut self, at: usize) {
-        let nothing = self.intern(INERT_BINDING);
+        let nothing = self.own_symbol(INERT_BINDING);
         let slot = nothing.index_if(7).expect("inert binding symbol") - 1;
         // HOST(dynamic:saved): a binding exchange makes a binding whose storage is gone inert
         // (eval.c SPECPDL_NOP); never while a world is built, so no tracking sees it

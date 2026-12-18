@@ -291,7 +291,7 @@ connection, is answered on catching up."
     (unless (eq compacting :absent)
       (setf (romacs-agent-driver-state session) (plist-put state :compact-turn compacting)))
     (when-let* ((messages (plist-get event :messages)))
-      (romacs-agent--received session messages))
+      (romacs-agent--received session messages (plist-get transition :seq)))
     (when (plist-get transition :begins)
       (setf (romacs-agent-answering session) (plist-get transition :answering)
             (romacs-agent-own-turn session) own))

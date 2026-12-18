@@ -61,48 +61,49 @@ fn characters(bytes: &[u8], multibyte: bool) -> usize {
     bytes.len() - trailing - rest.iter().filter(|&&byte| byte & 0xC0 == 0x80).count()
 }
 
-fn scan_segment(
-    table: &Bytes, bytes: &[u8], multibyte: bool, only_count: bool,
-    state: &mut usize, total: &mut i64, position: &mut i64, positions: &mut Vec<i64>,
-) {
+/// A scan's progress: the automaton's state, the marks counted, the
+/// character position reached and, unless only counting, the marks' positions.
+struct Progress { state: usize, total: i64, position: i64, positions: Vec<i64> }
+
+fn scan_segment(table: &Bytes, bytes: &[u8], multibyte: bool, only_count: bool, p: &mut Progress) {
     let mut reached = 0;
-    *state = run(table, *state, bytes, |at| {
-        *total += 1;
+    p.state = run(table, p.state, bytes, |at| {
+        p.total += 1;
         if !only_count {
-            *position += characters(&bytes[reached..at], multibyte) as i64;
+            p.position += characters(&bytes[reached..at], multibyte) as i64;
             reached = at;
-            positions.push(*position);
+            p.positions.push(p.position);
         }
     });
-    if !only_count { *position += characters(&bytes[reached..], multibyte) as i64; }
+    if !only_count { p.position += characters(&bytes[reached..], multibyte) as i64; }
 }
 
 fn scan_chunks(
     table: &Bytes, from: usize, first: i64, only_count: bool,
     text: &romacs_store::Text, range: std::ops::Range<usize>, multibyte: bool,
 ) -> (usize, Vec<i64>, i64) {
-    let (mut positions, mut total, mut state, mut position) = (Vec::new(), 0i64, from, first);
+    let mut p = Progress { state: from, total: 0, position: first, positions: Vec::new() };
     let mut cur = text.cursor();
     if let Err(at) = cur.visit_internal_bytes(range.clone(), |b| {
-        scan_segment(table, b, multibyte, only_count, &mut state, &mut total, &mut position, &mut positions);
+        scan_segment(table, b, multibyte, only_count, &mut p);
         true
     }) {
         for (slice, _) in cur.chunks_in(at..range.end) {
             if let romacs_store::Slice::Raw(raw) = slice && multibyte {
-                let mut st = state << 8;
+                let mut st = p.state << 8;
                 for &byte in raw {
                     let entry = table[(st | if byte < 0x80 { usize::from(byte) } else { 0xC0 }) & (STATES * 256 - 1)];
                     st = usize::from(entry & 0x7f00);
-                    if entry & MARK != 0 { total += 1; if !only_count { positions.push(position); } }
-                    position += 1;
+                    if entry & MARK != 0 { p.total += 1; if !only_count { p.positions.push(p.position); } }
+                    p.position += 1;
                 }
-                state = st >> 8;
+                p.state = st >> 8;
             } else {
-                scan_segment(table, slice.as_bytes(), multibyte, only_count, &mut state, &mut total, &mut position, &mut positions);
+                scan_segment(table, slice.as_bytes(), multibyte, only_count, &mut p);
             }
         }
     }
-    (state, positions, total)
+    (p.state, p.positions, p.total)
 }
 
 // Run the scanner TABLE over the current buffer's text from START up to END, from

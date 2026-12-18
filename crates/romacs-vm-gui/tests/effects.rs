@@ -33,6 +33,10 @@ fn options_reach_the_display_however_they_are_set() {
     // Loading the options sends nothing: their defaults are the renderer's.
     assert_eq!(sent.borrow().len(), 0);
     assert_eq!(printed(&mut vm, "(get-buffer \"*Warnings*\")"), "nil");
+    // The plist's keys come in the order Lisp has always seen them.
+    assert_eq!(printed(&mut vm, "(let ((p (romacs-effect-get 'cursor-look)) keys)
+      (while p (push (car p) keys) (setq p (cddr p))) (nreverse keys))"),
+               "(:ghost-opacity :glow-opacity :glow-reach :style)");
 
     assert_eq!(printed(&mut vm, "(progn (setq romacs-cursor-look-style 'plain) (plist-get (romacs-effect-get 'cursor-look) :style))"), "plain");
     assert_eq!(last(&sent).cursor_look.style, CursorLookStyle::Plain, "setq draws GNU's cursor");
@@ -84,6 +88,38 @@ fn busy_badge_motion_is_published_when_either_option_changes() {
     assert!(!motion(&sent));
     assert_eq!(printed(&mut vm, "(let ((romacs-animation nil)) (plist-get (romacs-effect-get 'motion) :reduced))"), "t");
     assert!(!motion(&sent), "unbinding restores the preference");
+}
+
+/// `romacs-motion-face-transition-ms` reaches the display however it is
+/// set, and a value the renderer refuses leaves the option as it was.
+#[test]
+fn face_transition_time_is_published_and_bounded() {
+    let (mut vm, sent) = session();
+    let ms = |sent: &Rc<RefCell<Vec<VisualConfig>>>| sent.borrow().last().map(|c| c.motion.face_transition_ms);
+    assert_eq!(printed(&mut vm, "romacs-motion-face-transition-ms"), "90");
+    printed(&mut vm, "(setopt romacs-motion-face-transition-ms 0)");
+    assert_eq!(ms(&sent), Some(0), "0 turns it off");
+    printed(&mut vm, "(let ((romacs-motion-face-transition-ms 200)) t)");
+    assert_eq!(ms(&sent), Some(0), "let's exit restores it");
+    let refused = printed(&mut vm, "(list (condition-case e (setq romacs-motion-face-transition-ms 900) (user-error (cadr e)))
+      romacs-motion-face-transition-ms)");
+    assert!(refused.contains("from 0 to 500") && refused.ends_with(" 0)"), "{refused}");
+}
+
+/// A face transition time set before romacs-effects.el loads reaches the
+/// renderer when it does; one the renderer refuses is a warning, and the
+/// file still loads.
+#[test]
+fn face_transition_time_set_before_load_is_published() {
+    let (mut vm, sent) = session();
+    let reload = |vm: &mut Vm, value: &str| printed(vm, &format!("(progn
+      (remove-variable-watcher 'romacs-motion-face-transition-ms #'romacs-effects--watch)
+      (setq romacs-motion-face-transition-ms {value})
+      (load (locate-library \"romacs-effects\") nil t)
+      (plist-get (romacs-effect-get 'motion) :face-transition-ms))"));
+    assert_eq!(reload(&mut vm, "200"), "200");
+    assert_eq!(sent.borrow().last().map(|c| c.motion.face_transition_ms), Some(200));
+    assert_eq!(reload(&mut vm, "900"), "200", "a refused value warns, loads, and leaves the renderer as it was");
 }
 
 /// `romacs-cursor-shape-mode': the bar in every buffer by default; with

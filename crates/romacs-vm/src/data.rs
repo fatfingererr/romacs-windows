@@ -9,6 +9,8 @@ pub(crate) use crate::numbers::bignum_ops::Bignum;
 mod string_cursor_tests;
 #[path = "str_bytes.rs"]
 mod str_bytes;
+#[path = "string_cursor.rs"]
+mod string_cursor;
 pub(crate) use str_bytes::{INLINE_BYTES, StrBytes};
 
 /// The bytes OBJECT holds beyond its own slot, as GNU charges them to the
@@ -357,7 +359,6 @@ fn boxed_string(string: Box<LispString>) -> Object {
 pub(crate) const STRING_POOL: usize = 65536;
 
 /// Dead strings' boxes, kept to be handed back as they are.
-#[expect(clippy::vec_box, reason = "the boxes are what the pool keeps: a new string is written into one")]
 pub(crate) type KeptStrings = Vec<Box<LispString>>;
 
 impl Vm {
@@ -599,6 +600,7 @@ impl LispString {
     pub fn len(&self) -> usize {
         self.chars
     }
+    #[cfg(test)]
     pub fn get(&self, c: coordinates::CharOffset) -> Option<char> {
         self.char_code(c).and_then(char::from_u32)
     }
@@ -631,48 +633,7 @@ impl LispString {
             self.cursors[0].set((c.0, b));
         }
     }
-    pub(super) fn byte_offset(&self, c: coordinates::CharOffset) -> Option<usize> {
-        let target = c.0;
-        if target > self.chars {
-            return None;
-        }
-        if !self.is_multibyte() || self.is_ascii() {
-            return Some(target);
-        }
-        let a = self.cursors[0].get();
-        let z = self.cursors[1].get();
-        let slot = usize::from(target.abs_diff(z.0) < target.abs_diff(a.0));
-        let (mut character, mut byte) = self.cursors[slot].get();
-        let distance = target.abs_diff(character);
-        if target < distance {
-            character = 0;
-            byte = 0;
-        }
-        if self.chars - target < target.abs_diff(character) {
-            character = self.chars;
-            byte = self.bytes.len();
-        }
-        #[cfg(test)]
-        self.scanned
-            .set(self.scanned.get() + target.abs_diff(character));
-        let bytes = &self.bytes;
-        while character < target {
-            byte += 1;
-            while byte < bytes.len() && bytes[byte] & 0xc0 == 0x80 {
-                byte += 1;
-            }
-            character += 1;
-        }
-        while character > target {
-            byte -= 1;
-            while bytes[byte] & 0xc0 == 0x80 {
-                byte -= 1;
-            }
-            character -= 1;
-        }
-        self.cursors[slot].set((target, byte));
-        Some(byte)
-    }
+    #[cfg(test)]
     pub fn set(&mut self, c: coordinates::CharOffset, ch: char) -> Result<()> {
         self.set_code(c, ch as u32)
     }
@@ -846,16 +807,15 @@ impl Vm {
         }
         let magnitude = digits.strip_prefix(['+', '-']).unwrap_or(digits);
         if magnitude.is_empty()
-            || !magnitude.chars().all(|c| c.is_ascii() && c.to_digit(radix).is_some())
+            || !magnitude.chars().all(|c| c.is_ascii() && c.is_digit(radix))
         {
             return Err("invalid integer digits".into());
         }
         let integer = num_bigint::BigInt::parse_bytes(digits.as_bytes(), radix)
             .ok_or("invalid integer digits")?;
-        if let Ok(n) = i64::try_from(&integer) {
-            if let Ok(value) = Value::integer(n) {
-                return Ok(value);
-            }
+        if let Ok(n) = i64::try_from(&integer)
+            && let Ok(value) = Value::integer(n) {
+            return Ok(value);
         }
         Ok(self.allocate_bignum(Bignum::from_bigint(integer)))
     }
@@ -1437,7 +1397,7 @@ impl Vm {
                 "wrong-type-argument",
                 vec![predicate, self.mutator.stack[start + 2]],
             )
-        } else if (error == "Attempt to store non-byte value into unibyte string" || error.starts_with("Cannot convert character at index")) {
+        } else if error == "Attempt to store non-byte value into unibyte string" || error.starts_with("Cannot convert character at index") {
             let message = self.make_lisp_string(error.as_bytes().to_vec(), true);
             ("error", vec![message])
         } else if error.contains("index out of range") && matches!(p, Primitive::GetProperty | Primitive::RawPropertiesAt) {

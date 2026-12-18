@@ -12,9 +12,6 @@ description = "Evaluator-free font resolution for Romacs: plain-data faces and f
 # dependency graph, not discipline, enforces it.
 
 [dependencies]
-cosmic-text.workspace = true
-fontdb.workspace = true
-once_cell.workspace = true
 romacs-display-protocol.workspace = true
 romacs-layout-input = { path = "../romacs-layout-input" }
 rustc-hash.workspace = true
@@ -23,8 +20,8 @@ tracing.workspace = true
 ttf-parser.workspace = true
 freetype-rs.workspace = true
 
-# Fontconfig is the catalog on Unix; Windows reads its font folders through
-# fontdb (src/windows_catalog.rs).
+# Fontconfig is the catalog on Unix; Windows reads its font folders itself
+# (src/windows_catalog.rs).
 [target.'cfg(unix)'.dependencies]
 fontconfig.workspace = true
 yeslogic-fontconfig-sys.workspace = true

@@ -26,10 +26,9 @@ impl Vm {
                 let listp = self.intern("listp");
                 return self.macroexpand_fault("wrong-type-argument", &[listp, environment]);
             };
-            if let Ok((key, expander)) = self.cons_pair(entry) {
-                if self.lisp_eq(key, symbol) {
-                    return Ok(Some(expander));
-                }
+            if let Ok((key, expander)) = self.cons_pair(entry)
+                && self.lisp_eq(key, symbol) {
+                return Ok(Some(expander));
             }
             tail = next;
         }

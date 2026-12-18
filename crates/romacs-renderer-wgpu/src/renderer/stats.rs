@@ -17,8 +17,9 @@ pub struct GlyphRenderStats {
     pub cache_hits: usize,
     pub cache_misses: usize,
     pub page_evictions: usize,
-    /// GPU vertex-buffer allocations this frame (arena growth events).
-    /// Zero in steady state; nonzero only while arenas grow to high water.
+    /// GPU buffers created since the previous frame: vertex-arena growth
+    /// and draw-parameter snapshots. Zero in steady state; nonzero only
+    /// while arenas grow to high water or the target's size changes.
     pub buffers_created: usize,
     /// Text rows tessellated this frame.
     pub rows_tessellated: usize,

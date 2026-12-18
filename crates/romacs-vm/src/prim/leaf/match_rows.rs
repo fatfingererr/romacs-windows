@@ -112,7 +112,7 @@ impl Leaf<'_> {
 
     /// CORPUS's one candidate: ROW's CELLS, a space between them.
     fn row_line(&mut self, corpus: &mut Corpus, fold: &mut Option<CaseFold>, row: Value, cells: &[usize]) -> R<()> {
-        (corpus.original.clear(), corpus.folded.clear(), corpus.bounds.clear());
+        corpus.original.clear(); corpus.folded.clear(); corpus.bounds.clear();
         let row = self.elements(row)?.into_owned();
         let ascii = |corpus: &mut Corpus, fold: &Option<CaseFold>, text: &[u8]| {
             for &b in text {

@@ -27,12 +27,6 @@ impl WgpuRenderer {
                 &self.pipelines.surface_copy,
             ),
             BlitPlacement::NativeContent(bg) => {
-                let insets = target.surface.content_insets();
-                let scale = target.surface.device_scale().get();
-                let (w, h) = insets.content_size(
-                    target.surface.device_width().get(),
-                    target.surface.device_height().get(),
-                );
                 // Native sRGB content stores encoded-premultiplied RGB.
                 // Clears are supplied in linear space before attachment encoding,
                 // so perform the same encode -> multiply -> decode as fs_native.
@@ -53,10 +47,10 @@ impl WgpuRenderer {
                     premultiplied
                 };
                 (
-                    insets.left as f32 / scale,
-                    insets.top as f32 / scale,
-                    w as f32 / scale,
-                    h as f32 / scale,
+                    0.0,
+                    0.0,
+                    size.width(),
+                    size.height(),
                     wgpu::Color {
                         r: clear.r as f64,
                         g: clear.g as f64,

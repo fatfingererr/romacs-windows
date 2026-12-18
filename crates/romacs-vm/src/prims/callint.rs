@@ -239,7 +239,7 @@ fn subr_intspec(subr: Value) -> Option<Option<&'static str>> {
         "posix-search-backward" => "sPosix search backward: ",
         "indent-to" => "NIndent to column: ", "move-to-column" => "NMove to column: ",
         "insert-char" => "(list (read-char-by-name \"Insert character (Unicode name or hex): \") (prefix-numeric-value current-prefix-arg) t))",
-        "kill-buffer" => "bKill buffer: ", "make-indirect-buffer" => "bMake indirect buffer (to buffer): \nBName of indirect buffer: ",
+        "make-indirect-buffer" => "bMake indirect buffer (to buffer): \nBName of indirect buffer: ",
         "rename-buffer" => "(list (read-string \"Rename buffer (to new name): \" nil 'buffer-name-history (buffer-name (current-buffer))) current-prefix-arg)",
         "buffer-enable-undo" | "delete-other-windows-internal" | "iconify-frame" | "lower-frame" | "raise-frame"
             | "make-frame-invisible" | "make-frame-visible" | "delete-frame" => "",
@@ -381,12 +381,10 @@ fn got_form(cx: &mut Leaf<'_>, form: Value, saved: &[Value]) -> Next {
         // property, a lambda list, a subr's) is evaluated as GNU does for a
         // non-closure: `(eval SPEC nil)'.
         let target = indirect(cx, function)?;
-        if cx.kind(target) == Kind::Closure {
-            if let Some((own, thunk)) = cx.interactive_spec(target) {
-                if own == specs && thunk != Value::NIL {
-                    return Ok(Step::Call { f: thunk, args: vec![], then: got_values, saved });
-                }
-            }
+        if cx.kind(target) == Kind::Closure && let Some((own, thunk)) = cx.interactive_spec(target)
+            && own == specs && thunk != Value::NIL
+        {
+            return Ok(Step::Call { f: thunk, args: vec![], then: got_values, saved });
         }
         let eval = cx.intern("eval");
         return Ok(Step::Call { f: eval, args: vec![specs, Value::NIL], then: got_values, saved });
@@ -532,8 +530,8 @@ fn run_command(cx: &mut Leaf<'_>, saved: &[Value]) -> Next {
 /// the copy of the string `got_form' made.
 fn spec_bytes(cx: &Leaf<'_>, saved: &[Value]) -> std::result::Result<std::borrow::Cow<'static, [u8]>, Fault> {
     let spec = saved[SPEC];
-    if cx.kind(spec) == Kind::Subr {
-        if let Some(Some(codes)) = subr_intspec(spec) { return Ok(std::borrow::Cow::Borrowed(codes.as_bytes())); }
+    if cx.kind(spec) == Kind::Subr && let Some(Some(codes)) = subr_intspec(spec) {
+        return Ok(std::borrow::Cow::Borrowed(codes.as_bytes()));
     }
     Ok(std::borrow::Cow::Owned(cx.string_bytes(spec)?))
 }
@@ -809,7 +807,7 @@ fn read_argument(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
     arg_codes(cx, saved, spec)
 }
 
-fn push_region(cx: &mut Leaf<'_>, saved: &mut Vec<Value>, optional: bool) -> std::result::Result<(), Fault> {
+fn push_region(cx: &mut Leaf<'_>, saved: &mut [Value], optional: bool) -> std::result::Result<(), Fault> {
     let mark_position = cx.editor_checked_mark(true)?.integer_value().unwrap();
     let mark = cx.editor_mark_marker()?;
     let point_position = cx.point()?;

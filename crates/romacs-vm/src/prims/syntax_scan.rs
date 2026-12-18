@@ -101,7 +101,7 @@ fn run(cx: &mut Leaf<'_>, saved: &[Value]) -> Next {
             saved[8] = memory;
             // parse_sexp_propertize: safe_calln, then GNU's two checks.
             let modiff = cx.syntax_chars_modiff()?;
-            saved.extend([int(charpos), int(modiff)]);
+            saved.extend([int(charpos), int(modiff), int(arg)]);
             let f = cx.intern("romacs--safe-call");
             let callee = cx.intern("internal--syntax-propertize");
             Ok(Step::Call { f, args: vec![callee, int(arg)], then: propertized, saved })
@@ -120,7 +120,7 @@ fn run(cx: &mut Leaf<'_>, saved: &[Value]) -> Next {
 
 fn propertized(cx: &mut Leaf<'_>, _value: Value, saved: &[Value]) -> Next {
     let int = |v: Value| v.integer_value().expect("saved position");
-    cx.syntax_propertize_check(int(saved[ARGS]), int(saved[ARGS + 1]))?;
+    cx.syntax_propertize_check((int(saved[ARGS + 2]), int(saved[ARGS])), int(saved[ARGS + 1]))?;
     run(cx, saved)
 }
 

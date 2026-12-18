@@ -23,9 +23,8 @@ Checks and runners for branches and builds.
   `tools/romacs-lint` ignores line numbers and fixes when comparing findings.
 - A stage that could not run leaves its check incomplete, never passed:
   `tools/dev-check` exits 2 for it, 1 for a failure.
-- A check holds a branch to its merge-base with the trunk. The epoch stage
-  of `tools/dev-check` checks the names of the runtime contract fragments
-  in `etc/romacs-runtime-epoch.d`.
+- A check holds a branch to its merge-base with the trunk. The epoch stage of `tools/dev-check`
+  checks the names of the runtime contract fragments in `etc/romacs-runtime-epoch.d`.
 - `tools/test-elisp` refuses, before any host runs, a file with a top-level
   `(ert-deftest`; a file that registers no `romacs-deftest` as it loads fails
   the run by name. A file whose leading comments say
@@ -45,13 +44,11 @@ Checks and runners for branches and builds.
   package with folded test targets (`all`, `gnu`) is asked for them
   (`impact.test_file`).
 - Use Git's NUL-delimited output (`-z`) when reusing paths to avoid Git quoting.
-- Two checkouts sharing a `CARGO_TARGET_DIR` can build one's folded tests
-  with the other's file list (`crates/romacs-vm-test-build/list.rs` reruns on
-  newer mtimes only): give each its own target, or touch both tests dirs first.
 
 ## Decisions
-- The structural rules that run the compiler (`SLOW_RULES`) are `tools/gate`'s:
-  `tools/dev-check` runs the rest of what `impact.py` selects.
+- `tools/dev-check` runs what `impact.py` selects but `SLOW_RULES` (they run the compiler). For
+  everything it runs the structural and non-incremental tests only, then exits 2 naming
+  `python3 tools/gate full`: the whole workspace is the gate's, under its memory cap.
 - `tools/lib/nonincremental_tests.txt` lists Nextest cases that need non-incremental codegen.
 - `tools/lib/nonincremental_harnesses.txt` lists live harnesses with instruction budgets.
   `tools/gate` runs them on a `CARGO_INCREMENTAL=0` editor build.

@@ -1074,7 +1074,7 @@ fn overlay_calls_that_change_nothing_keep_the_window() {
                           (setq fontification-functions (list (lambda (_) (setq walks (1+ walks)))))
                           (setq mode-line-format '("%l")))"#);
     // Each frame painted, as the GUI does: the record cursor moves reuse.
-    let mut frame = |vm: &mut Vm| {
+    let frame = |vm: &mut Vm| {
         let snapshot = vm.frame_snapshot(800, 576).unwrap().windows[0].snapshot.clone();
         vm.display_apply_layout(&[whole(&snapshot)]).unwrap();
     };

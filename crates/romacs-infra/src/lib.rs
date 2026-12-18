@@ -1,7 +1,7 @@
 //! Shared test environment infrastructure for the Romacs test suites:
 //!
 //! * [`display`] — the deterministic, isolated display sessions
-//!   (loopback-TCP Xvfb, weston-headless, sway) suites run their
+//!   (loopback-TCP Xvfb, headless labwc, rootful Xwayland) suites run their
 //!   scenarios on;
 //! * [`workspace_root`] and [`crate_root!`] — the runtime-resolved
 //!   workspace identity that archive-shipped test binaries must use.

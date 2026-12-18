@@ -355,7 +355,9 @@ This is like `functionp' except that it returns nil for all lists and symbols,
 regardless if `funcall' would accept to call them."
   (memq (cl-type-of object)
         '(primitive-function native-comp-function module-function
-          interpreted-function byte-code-function)))
+          interpreted-function byte-code-function
+          ;; Romacs: a closure loaded from compiled Lisp (VM2-BYTECODE1).
+          compiled-closure)))
 
 (cl--define-built-in-type t nil "Abstract supertype of everything.")
 (cl--define-built-in-type atom t "Abstract supertype of anything but cons cells."
@@ -458,6 +460,9 @@ The fields are used as follows:
   5 [iform]      The interactive form (if present)")
 (cl--define-built-in-type byte-code-function (compiled-function closure)
   "Type of functions that have been byte-compiled.")
+(cl--define-built-in-type compiled-closure (compiled-function closure)
+  "Type of closures loaded from Romacs's compiled Lisp.
+Their code is neither byte code nor native code (VM2-BYTECODE1).")
 (cl--define-built-in-type subr (atom)   ;Beware: not always a function.
   "Abstract type of functions and special forms compiled to machine code.")
 (cl--define-built-in-type module-function (compiled-function)

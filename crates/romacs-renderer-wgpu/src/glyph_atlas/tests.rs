@@ -1,13 +1,13 @@
 use super::{
-    AnyAtlasEntry, BitmapFontReplayCache, ComposedGlyphKey, FontconfigSubpixelOrder,
-    GlyphAtlasError, GlyphKey, GlyphPixelKind, RasterizeResult, SampledSubGlyph, SingleCharGlyph,
-    SubGlyph, SubpixelBin, SubpixelRequest, WgpuGlyphAtlas, effective_font_size,
+    AnyAtlasEntry, ComposedGlyphKey, FontconfigSubpixelOrder,
+    GlyphAtlasError, GlyphKey, GlyphPixelKind, RasterizeResult, SingleCharGlyph,
+    SubpixelRequest, WgpuGlyphAtlas, effective_font_size,
     glyph_font_identity, key_uses_default_font_metrics,
     normalize_subpixel_mask, rasterize_missing_glyph_box, resolved_glyph_stream_identity,
 };
 use romacs_display_protocol::face::Face;
 use romacs_display_protocol::font::{
-    FontFileAsset, FontOutlineAsset, FontReplay, GlyphSampling,
+    FontFileAsset, FontOutlineAsset, FontReplay,
     ResolvedFont, ResolvedFontId, ResolvedFontIdentity, ResolvedGlyph, ResolvedGlyphId,
 };
 use romacs_display_protocol::types::FaceId;
@@ -31,6 +31,23 @@ fn file_replay_for(identity: &ResolvedFontIdentity) -> FontReplay {
             FontFileAsset::from_identity(identity).expect("file-backed fixture identity"),
         ),
     }
+}
+
+/// Glyph ID at SIZE, in coverage-mask mode.
+pub(super) fn exact_glyph(glyph_id: u16, font_size: f32) -> super::ExactGlyph {
+    super::ExactGlyph {
+        glyph_id,
+        font_size,
+        enable_subpixel: false,
+    }
+}
+
+/// The first glyph TEXT shapes to in FONT's exact face.
+pub(super) fn first_exact_glyph(atlas: &mut WgpuGlyphAtlas, font: &ResolvedFont, text: &str) -> u16 {
+    let exact = atlas.exact_face(font).expect("renderer opens the exact face");
+    super::exact_shaping::shape_in_exact_face(&exact, font, text, 16.0, None)
+        .and_then(|glyphs| glyphs.first()?.glyph_id.as_u16())
+        .expect("the exact face shapes the text")
 }
 
 fn resolved_glyph(font: u32, glyph: u32, x: f32) -> ResolvedGlyph {
@@ -73,56 +90,9 @@ fn composed_atlas_identity_classifies_the_published_glyph_stream() {
         font_size_bits: 16.0f32.to_bits(),
         font_identity: 11,
         glyph_stream_identity: Some(stream),
-        x_bin: SubpixelBin::Zero,
-        y_bin: SubpixelBin::Zero,
     };
 
     assert_ne!(key(stream_a).identity(), key(stream_b).identity());
-}
-
-#[test]
-fn mixed_composition_keeps_sampling_homogeneous_atlas_parts() {
-    let mask = |x, sampling| SampledSubGlyph {
-        glyph: SubGlyph {
-            bearing_x: x,
-            bearing_y: 8.0,
-            width: 1,
-            height: 1,
-            pixel_data: vec![255],
-            pixel_kind: GlyphPixelKind::AlphaMask,
-            advance_width: 1.0,
-        },
-        sampling,
-    };
-    let parts = WgpuGlyphAtlas::composite_sampled_sub_glyphs(vec![
-        mask(0.0, GlyphSampling::Nearest),
-        mask(1.0, GlyphSampling::Linear),
-    ])
-    .expect("two drawable sampling runs");
-
-    assert_eq!(parts.len(), 2);
-    assert_eq!(parts[0].sampling, GlyphSampling::Nearest);
-    assert_eq!(parts[1].sampling, GlyphSampling::Linear);
-}
-
-#[test]
-fn color_bitmap_pixels_always_keep_linear_sampling() {
-    use crate::font_materializer::RasterPixels;
-
-    assert_eq!(
-        super::bitmap_fonts::bitmap_pixel_sampling(
-            &RasterPixels::Mask8(vec![255]),
-            GlyphSampling::Nearest,
-        ),
-        GlyphSampling::Nearest
-    );
-    assert_eq!(
-        super::bitmap_fonts::bitmap_pixel_sampling(
-            &RasterPixels::Bgra8(vec![0, 0, 0, 255]),
-            GlyphSampling::Nearest,
-        ),
-        GlyphSampling::Linear
-    );
 }
 
 #[test]
@@ -160,82 +130,23 @@ fn missing_glyph_box_uses_layout_advance_and_face_line_metrics() {
 
 #[test]
 fn default_metrics_ignore_nondefault_face_zero_font_size() {
-    let key = GlyphKey::new('F' as u32, FaceId::new(0), 27.0_f32.to_bits(), SubpixelBin::Zero, SubpixelBin::Zero);
+    let key = GlyphKey::new('F' as u32, FaceId::new(0), 27.0_f32.to_bits());
 
     assert!(!key_uses_default_font_metrics(&key, 13.0));
 }
 
 #[test]
 fn default_metrics_accept_unspecified_default_font_size() {
-    let key = GlyphKey::new('F' as u32, FaceId::new(0), 0.0_f32.to_bits(), SubpixelBin::Zero, SubpixelBin::Zero);
+    let key = GlyphKey::new('F' as u32, FaceId::new(0), 0.0_f32.to_bits());
 
     assert!(key_uses_default_font_metrics(&key, 13.0));
 }
 
 #[test]
 fn default_metrics_accept_explicit_default_font_size() {
-    let key = GlyphKey::new('F' as u32, FaceId::new(0), 13.05_f32.to_bits(), SubpixelBin::Zero, SubpixelBin::Zero);
+    let key = GlyphKey::new('F' as u32, FaceId::new(0), 13.05_f32.to_bits());
 
     assert!(key_uses_default_font_metrics(&key, 13.0));
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn renderer_reopens_the_exact_physical_bitmap_strike_without_rescaling() {
-    use romacs_display_protocol::font::{
-        FontSlantKind, ResolvedFont, ResolvedFontId, ResolvedFontIdentity,
-    };
-    use romacs_display_protocol::geometry::DeviceScale;
-    use crate::font_materializer::{FixedFontSpacing, FontMaterializer, FontOpenRequest};
-
-    let path = test_font_path(romacs_test_fonts::spleen_2_2_0().pcf_gz());
-    let identity = ResolvedFontIdentity::from_file(&path, 0, None);
-    let asset = FontFileAsset::from_identity(&identity).expect("fixture asset");
-    let materializer = FontMaterializer::new().expect("FreeType materializer");
-    let opened = materializer
-        .open(FontOpenRequest {
-            asset: &asset,
-            requested_layout_px: 16.0,
-            device_scale: DeviceScale::new(1.0).unwrap(),
-            selected_device_ppem_26_6: None,
-            line_height: crate::font_materializer::BitmapLineHeightPolicy::GnuDefault,
-            spacing: FixedFontSpacing::MonospaceOrCharacterCell,
-        })
-        .expect("layout-side fixed strike");
-    let metrics = opened.metrics();
-    let font = ResolvedFont { underline: Default::default(),
-        id: ResolvedFontId(41),
-        identity,
-        replay: opened.replay(),
-        family: "Spleen".to_owned(),
-        full_name: None,
-        postscript_name: None,
-        weight: 400,
-        slant: FontSlantKind::Normal,
-        width: 5,
-        pixel_size: metrics.height_px,
-        ascent_px: metrics.ascent_px,
-        descent_px: metrics.descent_px,
-        space_advance_px: metrics.space_advance_px,
-        glyph_advance: Default::default(),
-    };
-
-    let mut cache = BitmapFontReplayCache::new().expect("renderer bitmap replay cache");
-    let rendered = cache
-        .rasterize_char(&font, 'A')
-        .expect("renderer must replay the exact bitmap face")
-        .expect("fixture contains A");
-
-    assert_eq!((rendered.width, rendered.height), (8, 16));
-    assert_eq!(rendered.pixel_data.len(), 8 * 16);
-    assert_eq!(rendered.advance_width, 8.0);
-    assert_eq!(rendered.bearing_x, 0.0);
-    assert_eq!(rendered.bearing_y, 12.0);
-    assert_eq!(
-        rendered.sampling,
-        romacs_display_protocol::font::GlyphSampling::Nearest
-    );
-    assert!(rendered.pixel_data.contains(&255));
 }
 
 #[test]
@@ -245,8 +156,7 @@ fn effective_font_size_resolves_zero_sentinel_to_default() {
     // font_size 0.0 is the "unspecified" sentinel (see
     // key_uses_default_font_metrics): a face that inherits the frame default
     // font (minibuffer/echo-area) carries it, and it MUST resolve to the
-    // default. Feeding 0 into cosmic-text's Metrics panics ("line height
-    // cannot be 0").
+    // default: a zero size has no glyphs to scale to.
     assert_eq!(effective_font_size(Some(0.0), 13.0), 13.0);
     // A degenerate (negative / non-finite) size is equally unusable and falls
     // back to the default.
@@ -266,7 +176,6 @@ fn rasterize_result_to_pixels_rejects_mismatched_alpha_length() {
         bearing_y: 0.0,
         pixel_kind: GlyphPixelKind::AlphaMask,
         advance_width: 0.0,
-        sampling: romacs_display_protocol::font::GlyphSampling::Linear,
     };
 
     let err = WgpuGlyphAtlas::rasterize_result_to_pixels(&result).unwrap_err();
@@ -290,7 +199,6 @@ fn rasterize_result_to_pixels_rejects_zero_size() {
         bearing_y: 0.0,
         pixel_kind: GlyphPixelKind::AlphaMask,
         advance_width: 0.0,
-        sampling: romacs_display_protocol::font::GlyphSampling::Linear,
     };
 
     let err = WgpuGlyphAtlas::rasterize_result_to_pixels(&result).unwrap_err();
@@ -335,7 +243,7 @@ fn try_test_device_and_atlas() -> Option<(wgpu::Device, wgpu::Queue, WgpuGlyphAt
     Some((device, queue, atlas))
 }
 
-fn try_test_atlas() -> Option<WgpuGlyphAtlas> {
+pub(super) fn try_test_atlas() -> Option<WgpuGlyphAtlas> {
     try_test_device_and_atlas().map(|(_, _, mut atlas)| {
         let frame = romacs_display_protocol::FrameGlyphBuffer::default();
         atlas.set_current_frame_fonts(frame.font_bindings());
@@ -351,13 +259,13 @@ fn page_pins_hold_across_every_pass_of_one_submission() {
     atlas.advance_generation(1);
     let size = super::PixelSize::new(8, 8).unwrap();
     let page = atlas
-        .allocate_alpha_with_eviction(size, &device)
+        .allocate_with_eviction(super::GlyphMaterialKind::AlphaMask, size, &device)
         .unwrap()
         .page_id;
     let pinned = |atlas: &WgpuGlyphAtlas| {
         atlas
             .atlas_pages
-            .alpha_page(page)
+            .page(super::GlyphMaterialKind::AlphaMask, page)
             .unwrap()
             .pinned_this_frame
     };
@@ -385,41 +293,6 @@ fn frame_font_installation_invalidates_atlas_on_catalog_generation_change() {
     frame.font_catalog_generation = initial.next();
     atlas.set_current_frame_fonts(frame.font_bindings());
     assert_eq!(atlas.cached_char_width, None, "a new catalog clears it");
-}
-
-#[test]
-fn atlas_sampling_policy_selects_distinct_wgpu_bind_groups() {
-    use romacs_display_protocol::font::GlyphSampling;
-
-    let Some((device, queue, mut atlas)) = try_test_device_and_atlas() else {
-        return;
-    };
-    let result = |sampling| RasterizeResult {
-        width: 2,
-        height: 2,
-        pixel_data: vec![0, 85, 170, 255],
-        bearing_x: 0.0,
-        bearing_y: 2.0,
-        pixel_kind: GlyphPixelKind::AlphaMask,
-        advance_width: 2.0,
-        sampling,
-    };
-    let linear = atlas
-        .rasterize_result_to_atlas_entry(&device, &queue, &result(GlyphSampling::Linear))
-        .expect("linear entry");
-    let nearest = atlas
-        .rasterize_result_to_atlas_entry(&device, &queue, &result(GlyphSampling::Nearest))
-        .expect("nearest entry");
-
-    assert_eq!(linear.sampling(), GlyphSampling::Linear);
-    assert_eq!(nearest.sampling(), GlyphSampling::Nearest);
-    assert!(
-        !std::ptr::eq(
-            atlas.atlas_bind_group(linear).expect("linear bind group"),
-            atlas.atlas_bind_group(nearest).expect("nearest bind group"),
-        ),
-        "the GPU sampling boundary must not blur fixed bitmap masks with the linear sampler"
-    );
 }
 
 #[cfg(target_os = "linux")]
@@ -475,14 +348,7 @@ fn renderer_keeps_missing_ascii_on_primary_font() {
         Some(SingleCharGlyph::MissingPrimaryAscii { advance_width: 5.0 })
     ));
     let result = atlas
-        .rasterize_glyph(
-            ' ',
-            Some(&face),
-            SubpixelBin::Zero,
-            SubpixelBin::Zero,
-            false,
-            None,
-        )
+        .rasterize_glyph(' ', Some(&face), false, None)
         .expect("missing ASCII renders GNU's empty box");
     assert_eq!(result.width, 5);
     assert_eq!(result.advance_width, 5.0);
@@ -526,7 +392,6 @@ fn renderer_uses_layouts_published_fixed_cell_advance() {
 #[test]
 #[tracing_test::traced_test]
 fn renderer_replays_named_instance_weight_on_the_exact_raw_face() {
-    use cosmic_text::{Buffer, Metrics, Shaping};
     use romacs_display_protocol::font::{FontSlantKind, ResolvedFont, ResolvedFontId};
 
     let Some(resolved) = resolved_test_font("Noto Sans", 700, 18.0) else {
@@ -561,28 +426,12 @@ fn renderer_replays_named_instance_weight_on_the_exact_raw_face() {
         glyph_advance: Default::default(),
     };
 
-    let attrs = atlas
-        .exact_attrs_for_resolved_font(&font)
+    let exact = atlas
+        .exact_face(&font)
         .expect("renderer must open the layout-resolved face");
-    let mut buffer = Buffer::new(&mut atlas.font_system, Metrics::new(18.0, 24.0));
-    buffer.set_size(&mut atlas.font_system, Some(72.0), Some(36.0));
-    buffer.set_text(&mut atlas.font_system, "M", &attrs, Shaping::Advanced, None);
-    buffer.shape_until_scroll(&mut atlas.font_system, false);
-    let cache_key = buffer
-        .layout_runs()
-        .find_map(|run| run.glyphs.first())
-        .expect("shaped glyph")
-        .physical((0.0, 0.0), 1.0)
-        .cache_key;
-    let face = atlas
-        .font_system
-        .db()
-        .face(cache_key.font_id)
-        .expect("renderer fontdb face");
-
-    assert_eq!(face.index, identity.file_face_index());
-    assert_eq!(cache_key.font_weight.0, 700);
-    assert!(atlas.render_cache_key_image(cache_key, false, cache_key.font_weight.0).is_some());
+    assert_eq!(exact.index(), identity.file_face_index());
+    let glyph = first_exact_glyph(&mut atlas, &font, "M");
+    assert!(atlas.exact_glyph_image(&font, exact_glyph(glyph, 18.0), None).is_some());
 }
 
 /// A bold face set in a family that has no bold one is emboldened, as
@@ -592,7 +441,6 @@ fn renderer_replays_named_instance_weight_on_the_exact_raw_face() {
 #[test]
 #[tracing_test::traced_test]
 fn a_bold_request_on_a_regular_face_is_emboldened() {
-    use cosmic_text::{Buffer, Metrics, Shaping};
     use romacs_display_protocol::font::{FontSlantKind, ResolvedFont, ResolvedFontId};
 
     let Some(resolved) = resolved_test_font("Liberation Mono", 400, 18.0) else {
@@ -627,29 +475,25 @@ fn a_bold_request_on_a_regular_face_is_emboldened() {
         glyph_advance: Default::default(),
     };
 
-    let attrs = atlas
-        .exact_attrs_for_resolved_font(&font)
-        .expect("renderer must open the layout-resolved face");
-    let mut buffer = Buffer::new(&mut atlas.font_system, Metrics::new(18.0, 24.0));
-    buffer.set_size(&mut atlas.font_system, Some(72.0), Some(36.0));
-    buffer.set_text(&mut atlas.font_system, "M", &attrs, Shaping::Advanced, None);
-    buffer.shape_until_scroll(&mut atlas.font_system, false);
-    let cache_key = buffer
-        .layout_runs()
-        .find_map(|run| run.glyphs.first())
-        .expect("shaped glyph")
-        .physical((0.0, 0.0), 1.0)
-        .cache_key;
-    assert_eq!(cache_key.font_weight.0, 400);
+    let glyph = first_exact_glyph(&mut atlas, &font, "M");
+    let requesting = |weight: u16| {
+        let mut face = Face::new(FaceId::new(5));
+        face.font_weight = weight;
+        face
+    };
     let ink = |image: super::RasterGlyphImage| image.data.iter().map(|&a| u64::from(a)).sum::<u64>();
-    let regular = ink(atlas.render_cache_key_image(cache_key, false, 400).expect("regular raster"));
-    let faux = ink(atlas.render_cache_key_image(cache_key, false, 700).expect("faux bold raster"));
+    let regular = ink(atlas
+        .exact_glyph_image(&font, exact_glyph(glyph, 18.0), Some(&requesting(400)))
+        .expect("regular raster"));
+    let faux = ink(atlas
+        .exact_glyph_image(&font, exact_glyph(glyph, 18.0), Some(&requesting(700)))
+        .expect("faux bold raster"));
     assert!(faux > regular * 11 / 10, "faux bold {faux} vs regular {regular}");
     assert!(super::synthetic_bold(700, 400) && !super::synthetic_bold(700, 700) && !super::synthetic_bold(400, 400));
 }
 
 #[test]
-fn renderer_exact_attrs_reject_an_unopenable_identity() {
+fn renderer_rejects_an_unopenable_exact_identity() {
     use romacs_display_protocol::font::{
         FontSlantKind, ResolvedFont, ResolvedFontId, ResolvedFontIdentity,
     };
@@ -675,7 +519,7 @@ fn renderer_exact_attrs_reject_an_unopenable_identity() {
         glyph_advance: Default::default(),
     };
 
-    assert!(atlas.exact_attrs_for_resolved_font(&font).is_none());
+    assert!(atlas.exact_face(&font).is_none());
 }
 
 #[test]
@@ -713,25 +557,18 @@ fn renderer_replays_the_same_decoded_woff_face_as_layout() {
         &Default::default(),
     );
 
-    assert!(atlas.exact_attrs_for_resolved_font(&font).is_some());
-    let local_id = atlas
-        .local_fontdb_id_for(id)
-        .expect("renderer keeps the decoded exact face id");
-    let source = &atlas
-        .font_system
-        .db()
-        .face(local_id)
-        .expect("renderer keeps the decoded exact face")
-        .source;
-    assert!(matches!(
-        source,
-        fontdb::Source::SharedFile(source_path, _) if source_path == &path
-    ));
+    let exact = atlas
+        .exact_face_for(id)
+        .expect("renderer opens the decoded exact face");
+    assert_eq!(exact.index(), 0, "a decoded webfont face is a standalone SFNT");
+    assert!(ttf_parser::Face::parse(exact.bytes(), 0).is_ok());
+    assert_ne!(exact.bytes(), std::fs::read(&path).expect("read fixture").as_slice());
+    let glyph = first_exact_glyph(&mut atlas, &font, "A");
+    assert!(atlas.exact_glyph_image(&font, exact_glyph(glyph, 16.0), None).is_some());
 }
 
 #[test]
-fn renderer_replays_a_native_memory_asset_in_its_own_font_system() {
-    use cosmic_text::{Buffer, Metrics, Shaping};
+fn renderer_replays_a_native_memory_asset() {
     use romacs_display_protocol::font::{
         FontBackendKind, FontMemoryAsset, FontSlantKind, ResolvedFont, ResolvedFontId,
     };
@@ -741,23 +578,14 @@ fn renderer_replays_a_native_memory_asset_in_its_own_font_system() {
         return;
     };
     let path = romacs_test_fonts::spleen_2_2_0().woff();
-    let mut source_db = fontdb::Database::new();
-    let source_ids = crate::font_materializer::FontFileCache::open_file(
-        &mut source_db,
-        &path.to_string_lossy(),
-        0,
-    )
-    .expect("decode downloaded WOFF fixture");
-    let bytes = source_ids
-        .into_iter()
-        .find_map(|id| match &source_db.face(id)?.source {
-            fontdb::Source::SharedFile(_, bytes) => Some(bytes.as_ref().as_ref().to_vec()),
-            fontdb::Source::File(_) | fontdb::Source::Binary(_) => None,
-        })
-        .expect("decoded standalone SFNT bytes");
+    let bytes = crate::font_materializer::read_outline_source(&path.to_string_lossy(), 0)
+        .expect("decode downloaded WOFF fixture")
+        .bytes
+        .as_ref()
+        .clone();
     let identity = ResolvedFontIdentity::from_memory(
-        FontBackendKind::CoreText,
-        "coretext:test:Spleen".to_owned(),
+        FontBackendKind::Fontconfig,
+        "memory:test:Spleen".to_owned(),
         0,
         Some("Spleen-8x16".to_owned()),
     );
@@ -789,33 +617,12 @@ fn renderer_replays_a_native_memory_asset_in_its_own_font_system() {
         &Default::default(),
     );
 
-    let attrs = atlas
-        .exact_attrs_for_resolved_font(&font)
-        .expect("renderer pins native-memory font");
-    let local_id = atlas
-        .local_fontdb_id_for(id)
-        .expect("renderer records its local native-memory face id");
-    let mut buffer = Buffer::new(&mut atlas.font_system, Metrics::new(16.0, 20.0));
-    buffer.set_size(&mut atlas.font_system, Some(64.0), Some(32.0));
-    buffer.set_text(&mut atlas.font_system, "A", &attrs, Shaping::Advanced, None);
-    buffer.shape_until_scroll(&mut atlas.font_system, false);
-    let cache_key = buffer
-        .layout_runs()
-        .find_map(|run| run.glyphs.first())
-        .expect("shape native-memory glyph")
-        .physical((0.0, 0.0), 1.0)
-        .cache_key;
-
-    assert_eq!(cache_key.font_id, local_id);
-    assert!(matches!(
-        atlas
-            .font_system
-            .db()
-            .face(local_id)
-            .map(|face| &face.source),
-        Some(fontdb::Source::Binary(_))
-    ));
-    assert!(atlas.render_cache_key_image(cache_key, false, cache_key.font_weight.0).is_some());
+    let exact = atlas
+        .exact_face_for(id)
+        .expect("renderer opens the native-memory face");
+    assert_eq!(exact.index(), 0);
+    let glyph = first_exact_glyph(&mut atlas, &font, "A");
+    assert!(atlas.exact_glyph_image(&font, exact_glyph(glyph, 16.0), None).is_some());
 }
 
 #[test]
@@ -855,7 +662,7 @@ fn reused_resolved_font_id_invalidates_renderer_identity_caches() {
         &Default::default(),
         &Default::default(),
     );
-    atlas.resolved_fontdb_ids.insert(id, None);
+    atlas.color_fonts.mark_color(id);
 
     let mut replacement = ResolvedFontTable::default();
     replacement.insert(id, font("/fonts/replacement.ttf"));
@@ -866,7 +673,7 @@ fn reused_resolved_font_id_invalidates_renderer_identity_caches() {
         &Default::default(),
     );
 
-    assert!(!atlas.resolved_fontdb_ids.contains_key(&id));
+    assert!(!atlas.color_fonts.contains(id));
     assert_eq!(
         atlas.frame_fonts.get(&id).unwrap().identity,
         replacement.get(&id).unwrap().identity
@@ -918,33 +725,6 @@ fn install_colrv1_memory_face(atlas: &mut WgpuGlyphAtlas) -> (ResolvedFontId, Re
         &Default::default(),
     );
     (id, font)
-}
-
-/// Shape one emoji with `attrs` and return the leading glyph's cache key.
-fn shape_emoji(
-    atlas: &mut WgpuGlyphAtlas,
-    attrs: &cosmic_text::Attrs<'static>,
-) -> cosmic_text::CacheKey {
-    shape_single(atlas, attrs, "\u{1F347}")
-}
-
-/// Shape `text` with `attrs` and return the leading glyph's cache key.
-fn shape_single(
-    atlas: &mut WgpuGlyphAtlas,
-    attrs: &cosmic_text::Attrs<'static>,
-    text: &str,
-) -> cosmic_text::CacheKey {
-    use cosmic_text::{Buffer, Metrics, Shaping};
-    let mut buffer = Buffer::new(&mut atlas.font_system, Metrics::new(16.0, 20.0));
-    buffer.set_size(&mut atlas.font_system, Some(64.0), Some(32.0));
-    buffer.set_text(&mut atlas.font_system, text, attrs, Shaping::Advanced, None);
-    buffer.shape_until_scroll(&mut atlas.font_system, false);
-    buffer
-        .layout_runs()
-        .find_map(|run| run.glyphs.first())
-        .expect("shape the glyph")
-        .physical((0.0, 0.0), 1.0)
-        .cache_key
 }
 
 /// Install one variation instance of the variable COLRv1 face.
@@ -1022,21 +802,13 @@ fn colrv1_variation_instances_paint_differently() {
     let (_, thin) = install_nabla_memory_face(&mut atlas, 553, &[(b"EDPT", 0.0)]);
     let (_, thick) = install_nabla_memory_face(&mut atlas, 554, &[(b"EDPT", 100.0)]);
 
-    let thin_attrs = atlas
-        .exact_attrs_for_resolved_font(&thin)
-        .expect("renderer pins the thin instance");
-    let thick_attrs = atlas
-        .exact_attrs_for_resolved_font(&thick)
-        .expect("renderer pins the thick instance");
-    let thin_key = shape_single(&mut atlas, &thin_attrs, "A");
-    let thick_key = shape_single(&mut atlas, &thick_attrs, "A");
-    assert_ne!(thin_key, thick_key, "instances must not share a key");
-
+    let thin_glyph = first_exact_glyph(&mut atlas, &thin, "A");
+    let thick_glyph = first_exact_glyph(&mut atlas, &thick, "A");
     let thin_image = atlas
-        .glyph_image(thin_key, None, 16.0, false, None)
+        .exact_glyph_image(&thin, exact_glyph(thin_glyph, 16.0), None)
         .expect("the thin instance paints");
     let thick_image = atlas
-        .glyph_image(thick_key, None, 16.0, false, None)
+        .exact_glyph_image(&thick, exact_glyph(thick_glyph, 16.0), None)
         .expect("the thick instance paints");
     assert_eq!(thin_image.content, super::RasterContent::Color);
     assert!(
@@ -1053,7 +825,7 @@ fn colrv1_variation_instances_paint_differently() {
     );
 }
 
-/// Regression for issue #542: a COLRv1 face materializes through fontdb, but
+/// Regression for issue #542: a COLRv1 face materializes through Swash, but
 /// nothing in the Swash source chain can paint it — its emoji glyphs have
 /// paint graphs in `BaseGlyphList` and empty `glyf` outlines, so the Swash
 /// chain returns an empty bitmap and the cell stays blank. The color stage
@@ -1063,22 +835,23 @@ fn colrv1_memory_asset_paints_through_the_color_stage() {
     let Some(mut atlas) = try_test_atlas() else {
         return;
     };
-    let (id, font) = install_colrv1_memory_face(&mut atlas);
-    let attrs = atlas
-        .exact_attrs_for_resolved_font(&font)
-        .expect("renderer pins the COLRv1 face");
-    let local_id = atlas
-        .local_fontdb_id_for(id)
-        .expect("renderer records its local COLRv1 face id");
-    let cache_key = shape_emoji(&mut atlas, &attrs);
-
-    assert_eq!(
-        cache_key.font_id, local_id,
-        "shaping must use the pinned face"
-    );
+    let (_id, font) = install_colrv1_memory_face(&mut atlas);
+    let exact = atlas.exact_face(&font).expect("renderer opens the COLRv1 face");
+    let glyph = first_exact_glyph(&mut atlas, &font, "\u{1F347}");
 
     // The bug: Swash cannot paint this face's emoji glyphs at all.
-    let swash_only = atlas.render_cache_key_image(cache_key, false, cache_key.font_weight.0);
+    let request = super::outline::OutlineRequest {
+        glyph_id: glyph,
+        px_size: 16.0,
+        variations: &[],
+        requested_weight: 400,
+        face_weight: exact.weight(),
+        fake_italic: false,
+        hint: true,
+        pixel_font: false,
+        format: swash::zeno::Format::Alpha,
+    };
+    let swash_only = super::outline::render_outline(&mut atlas.scale_context, exact.swash(), &request);
     assert!(
         swash_only
             .as_ref()
@@ -1087,7 +860,7 @@ fn colrv1_memory_asset_paints_through_the_color_stage() {
     );
 
     let image = atlas
-        .glyph_image(cache_key, None, 16.0, false, None)
+        .exact_glyph_image(&font, exact_glyph(glyph, 16.0), None)
         .expect("the color stage paints the emoji glyph");
     assert_eq!(image.content, super::RasterContent::Color);
     assert!(
@@ -1104,63 +877,24 @@ fn colrv1_memory_asset_paints_through_the_color_stage() {
     assert!(painted > 0, "the emoji raster has no visible pixels");
 }
 
-/// Shaping pins a face under a synthetic family without recording a fontdb id
-/// in the atlas's resolved-id table, so glyphs shaped through it carry a
-/// DIFFERENT fontdb id than the one `local_fontdb_id_for` returns.  That is the
-/// path `rasterize_text` takes (via `face_to_attrs_for_text`), and the color
-/// stage must resolve the face's asset from the shaping pin as well — otherwise
-/// a COLRv1 face paints on the fast path and stays blank here.
+/// A cluster layout left for the renderer to shape is shaped in its exact
+/// face, and a COLRv1 face's glyphs then paint through the color stage, not
+/// the Swash chain that would leave them blank.
 #[test]
-fn colrv1_face_pinned_for_shaping_still_paints_in_color() {
+fn colrv1_cluster_shaped_by_the_renderer_paints_in_color() {
     let Some(mut atlas) = try_test_atlas() else {
         return;
     };
-    let (_id, font) = install_colrv1_memory_face(&mut atlas);
-    let attrs = atlas
-        .exact_attrs_for_resolved_font(&font)
-        .expect("renderer pins the COLRv1 face for shaping");
-    let cache_key = shape_emoji(&mut atlas, &attrs);
-
-    let image = atlas
-        .glyph_image(cache_key, None, 16.0, false, None)
-        .expect("a shaping-pinned color face paints");
-    assert_eq!(image.content, super::RasterContent::Color);
-    assert!(image.data.chunks_exact(4).any(|pixel| pixel[3] > 0));
-}
-
-/// A face that arrived through semantic fallback (`prime_file`) carries no
-/// recorded asset, so the color stage derives one from fontdb's own source: a
-/// face fontdb loaded from a file still names that file, which is all the
-/// rasterizer needs to classify and open it.
-#[test]
-fn colrv1_file_face_paints_through_a_derived_asset() {
-    let Some(mut atlas) = try_test_atlas() else {
-        return;
-    };
-    let path = romacs_test_fonts::noto_color_emoji_colrv1();
-    let ids = atlas
-        .font_system
-        .db_mut()
-        .load_font_source(fontdb::Source::File(path.into()));
-    let fontdb_id = *ids.first().expect("fontdb loads the fixture");
-    let glyph = atlas
-        .font_system
-        .get_font(fontdb_id, fontdb::Weight::NORMAL)
-        .map(|font| font.as_swash().charmap().map('\u{1F347}'))
-        .expect("the fixture face is openable");
-
-    let image = atlas
-        .color_glyph_image(
-            fontdb_id,
-            glyph,
-            16.0,
-            None,
-            cosmic_text::SubpixelBin::Zero,
-            cosmic_text::SubpixelBin::Zero,
-            None,
-        )
-        .expect("a file face paints through a derived asset");
-    assert_eq!(image.content, super::RasterContent::Color);
+    let (id, _font) = install_colrv1_memory_face(&mut atlas);
+    let mut face = Face::new(FaceId::new(11));
+    face.font_size = 16.0;
+    face.default_resolved_font_id = Some(id);
+    let raster = atlas
+        .rasterize_unpublished_text("\u{1F347}", Some(&face), false)
+        .expect("the renderer shapes and paints the emoji");
+    assert_eq!(raster.pixel_kind, GlyphPixelKind::ColorRgba);
+    assert!(raster.pixel_data.chunks_exact(4).any(|pixel| pixel[3] > 0));
+    assert_eq!(atlas.unresolved_face_text_total(), 0, "exact text is no emergency");
 }
 
 /// A color face's paint graph may resolve palette index 0xFFFF to the text
@@ -1195,7 +929,7 @@ fn color_rasters_are_not_shared_across_foregrounds() {
         face.foreground = foreground;
         face
     };
-    let key = GlyphKey::new('\u{1F347}' as u32, FaceId::new(11), 16.0_f32.to_bits(), SubpixelBin::Zero, SubpixelBin::Zero);
+    let key = GlyphKey::new('\u{1F347}' as u32, FaceId::new(11), 16.0_f32.to_bits());
     let red = atlas
         .get_or_create_atlas(
             &device,
@@ -1298,6 +1032,88 @@ fn mask_glyph_identities_ignore_the_foreground() {
     );
 }
 
+/// Frames resend every font they use, and a font installed unchanged is not
+/// classified again; so a cache clear between frames must not forget that a
+/// color font's glyph identities fold in the foreground.
+#[test]
+fn a_color_font_resent_after_a_cache_clear_keeps_its_classification() {
+    use romacs_display_protocol::font::{CharFontTable, ResolvedFontTable, ShapedClusterTable};
+
+    let Some(mut atlas) = try_test_atlas() else {
+        return;
+    };
+    let (color_id, color_font) = install_colrv1_memory_face(&mut atlas);
+    atlas.set_metrics(31.0, 37.0);
+    let mut fonts = ResolvedFontTable::default();
+    fonts.insert(color_id, color_font);
+    let faces = romacs_display_protocol::FrameFaceMap::default();
+    atlas.install_frame_fonts(&faces, &fonts, &CharFontTable::default(), &ShapedClusterTable::default());
+    let face_in = |foreground| {
+        let mut face = Face::new(FaceId::new(21));
+        face.default_resolved_font_id = Some(color_id);
+        face.foreground = foreground;
+        face
+    };
+    assert_ne!(
+        atlas.glyph_font_identity_for_char(Some(&face_in(romacs_display_protocol::Color::rgb(1.0, 0.0, 0.0))), '\u{1F347}'),
+        atlas.glyph_font_identity_for_char(Some(&face_in(romacs_display_protocol::Color::rgb(0.0, 0.0, 1.0))), '\u{1F347}'),
+        "the color classification must survive the clear"
+    );
+}
+
+/// A color font whose file could not be read when it was installed is
+/// classified again once failed faces are retried, within the same catalog,
+/// though frames keep resending it unchanged.
+#[test]
+fn a_color_font_whose_file_comes_back_is_classified_again() {
+    use romacs_display_protocol::font::{CharFontTable, ResolvedFontAdvance, ResolvedFontTable, ShapedClusterTable};
+
+    let Some(mut atlas) = try_test_atlas() else {
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("romacs-color-font-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let path = dir.join("emoji.ttf");
+    let _ = std::fs::remove_file(&path);
+    let identity = ResolvedFontIdentity::from_file(&test_font_path(path.clone()), 0, None);
+    let id = ResolvedFontId(612);
+    let font = ResolvedFont {
+        replay: file_replay_for(&identity),
+        identity,
+        ..test_resolved_font(id, "Emoji", 12.0, 8.0, ResolvedFontAdvance::default())
+    };
+    let mut fonts = ResolvedFontTable::default();
+    fonts.insert(id, font);
+    let faces = romacs_display_protocol::FrameFaceMap::default();
+    let install = |atlas: &mut WgpuGlyphAtlas| {
+        atlas.install_frame_fonts(&faces, &fonts, &CharFontTable::default(), &ShapedClusterTable::default());
+    };
+    let identities = |atlas: &WgpuGlyphAtlas| {
+        let face_in = |foreground| {
+            let mut face = Face::new(FaceId::new(21));
+            face.default_resolved_font_id = Some(id);
+            face.foreground = foreground;
+            face
+        };
+        let red = romacs_display_protocol::Color::rgb(1.0, 0.0, 0.0);
+        let blue = romacs_display_protocol::Color::rgb(0.0, 0.0, 1.0);
+        (
+            atlas.glyph_font_identity_for_char(Some(&face_in(red)), '\u{1F347}'),
+            atlas.glyph_font_identity_for_char(Some(&face_in(blue)), '\u{1F347}'),
+        )
+    };
+    install(&mut atlas);
+    let (red, blue) = identities(&atlas);
+    assert_eq!(red, blue, "an unread font is not known to paint in color");
+
+    std::fs::copy(romacs_test_fonts::noto_color_emoji_colrv1(), &path).expect("restore the file");
+    atlas.clear();
+    install(&mut atlas);
+    let (red, blue) = identities(&atlas);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_ne!(red, blue, "the restored color font folds the foreground in");
+}
+
 /// The renderer's own text (the busy indicator, the FPS readout) asks for
 /// glyphs with no face. It draws in the frame's default face, from the font
 /// layout resolved: choosing a font on the render thread opens every font
@@ -1310,7 +1126,7 @@ fn faceless_text_draws_in_the_frames_default_face() {
         return;
     };
     let faceless = |ch: char| {
-        GlyphKey::new(ch as u32, FaceId::new(0), 0.0_f32.to_bits(), SubpixelBin::Zero, SubpixelBin::Zero)
+        GlyphKey::new(ch as u32, FaceId::new(0), 0.0_f32.to_bits())
     };
     let mut frame = romacs_display_protocol::FrameGlyphBuffer::default();
     atlas.set_current_frame_fonts(frame.font_bindings());
@@ -1355,29 +1171,7 @@ fn faceless_text_draws_in_the_frames_default_face() {
     assert_eq!(atlas.unresolved_face_text_total(), 1, "no font chosen on the render thread");
 }
 
-/// Resolved coordinates win over the weight fallback; an instance without
-/// coordinates keeps the one axis Swash scaling applies.
-#[test]
-fn color_variation_settings_prefer_resolved_coordinates() {
-    use romacs_display_protocol::font::{FontVariationCoord, FontVariationSet};
-
-    let tag = |bytes: &[u8; 4]| crate::font_materializer::Tag::from_bytes(bytes);
-    let empty = FontVariationSet::default();
-    assert_eq!(
-        super::color_variation_settings(&empty, 700),
-        vec![(tag(b"wght"), 700.0)]
-    );
-
-    let resolved = FontVariationSet::new(vec![
-        FontVariationCoord::try_new(u32::from_be_bytes(*b"EDPT"), 42.5).expect("finite value"),
-    ]);
-    assert_eq!(
-        super::color_variation_settings(&resolved, 700),
-        vec![(tag(b"EDPT"), 42.5)]
-    );
-}
-
-fn test_resolved_font(
+pub(super) fn test_resolved_font(
     id: ResolvedFontId,
     family: &str,
     ascent_px: f32,
@@ -1553,8 +1347,8 @@ fn geometric_sprites_use_layout_cell_box_and_distinct_cache_keys_for_fallback_ro
 
     // S1: Row A uses face height (19px, ascent 14); Row B uses taller fallback row (21px, ascent 16).
     let no_box = romacs_display_protocol::BoxVerticalEdges::default();
-    let key_row_19 = GlyphKey::for_cell('│', face_id, 16.0_f32.to_bits(), (SubpixelBin::Zero, SubpixelBin::Zero), (Some(&face), no_box), (10.0, 19.0, 14.0, 1.0));
-    let key_row_21 = GlyphKey::for_cell('│', face_id, 16.0_f32.to_bits(), (SubpixelBin::Zero, SubpixelBin::Zero), (Some(&face), no_box), (10.0, 21.0, 16.0, 1.0));
+    let key_row_19 = GlyphKey::for_cell('│', face_id, 16.0_f32.to_bits(), (Some(&face), no_box), (10.0, 19.0, 14.0, 1.0));
+    let key_row_21 = GlyphKey::for_cell('│', face_id, 16.0_f32.to_bits(), (Some(&face), no_box), (10.0, 21.0, 16.0, 1.0));
     assert_ne!(key_row_19.identity(0), key_row_21.identity(0));
 
     let entry_19 = atlas
@@ -1574,7 +1368,6 @@ fn geometric_sprites_use_layout_cell_box_and_distinct_cache_keys_for_fallback_ro
         '\u{E0B2}',
         face_id,
         16.0_f32.to_bits(),
-        (SubpixelBin::Zero, SubpixelBin::Zero),
         (Some(&face), no_box),
         (10.0, 21.0, 16.0, 1.0),
     );
@@ -1632,7 +1425,6 @@ fn boxed_face_trailing_geometric_glyph_stays_inside_right_and_horizontal_borders
         '█',
         face_id,
         16.0_f32.to_bits(),
-        (SubpixelBin::Zero, SubpixelBin::Zero),
         (Some(&boxed_face), BoxVerticalEdges::Right),
         (12.0, 23.0, 16.0, 1.0),
     );
@@ -1648,7 +1440,6 @@ fn boxed_face_trailing_geometric_glyph_stays_inside_right_and_horizontal_borders
         '█',
         face_id,
         16.0_f32.to_bits(),
-        (SubpixelBin::Zero, SubpixelBin::Zero),
         (Some(&boxed_face), BoxVerticalEdges::Both),
         (10.0, 19.0, 14.0, 1.0),
     );

@@ -19,7 +19,9 @@
 ;; `romacs-agent-watch-interval' seconds.  A unit no longer active has
 ;; ended, as has an invocation that systemd has replaced.  An ExecStopPost
 ;; hook may record its exit in $XDG_RUNTIME_DIR/unit-exit/UNIT; the record
-;; must name the invocation the watch registered.
+;; must name the invocation the watch registered.  A unit without one is
+;; told by what systemd keeps of that invocation
+;; (`romacs-agent-watch--systemd-record').
 ;; Watches are kept in their task's directory: a restarted server goes on.
 ;;
 ;; An interval watch sends its task a prompt every so many seconds (an
@@ -86,6 +88,16 @@ stopped or settled (`romacs-agent-settled-p')."
               ((not (romacs-agent-watch--stopped-p session))))
     unit))
 
+(defun romacs-agent-watch-waits (session)
+  "What SESSION waits on of its watches, as (:units UNITS :files FILES),
+each key only with some; nil when it watches neither.  Interval watches
+are its own checkpoints, not something it waits on."
+  (when-let* ((watches (gethash (romacs-agent-id session) romacs-agent-watch--watches))
+              ((not (romacs-agent-watch--stopped-p session))))
+    (cl-loop for key in '(:unit :file) for name in '(:units :files)
+             for values = (delq nil (mapcar (lambda (watch) (plist-get watch key)) watches))
+             when values append (list name values))))
+
 ;;; Records
 
 (defun romacs-agent-watch--file (session)
@@ -102,7 +114,8 @@ stopped or settled (`romacs-agent-settled-p')."
                              "prompt" (plist-get w :prompt) "nextAt" (plist-get w :next-at)
                              "ticks" (plist-get w :ticks) "maxTicks" (or (plist-get w :max-ticks) :null)))
         (t (romacs-mcp--object "unit" (plist-get w :unit) "output" (or (plist-get w :output) :null)
-                               "invocation" (or (plist-get w :invocation) :null)))))
+                               "invocation" (or (plist-get w :invocation) :null)
+                               "collect" (or (plist-get w :collect) :null)))))
 
 (defun romacs-agent-watch--decode (w now)
   "The watch JSON object W keeps.  An interval tick due before NOW, missed
@@ -112,7 +125,8 @@ while Romacs was down, comes a little after NOW: not all at once."
                :seen (append (gethash "seen" w) nil) :version nil))
         ((gethash "interval" w) (romacs-agent-watch--decode-interval w now))
         (t (list :unit (gethash "unit" w) :output (romacs-agent--value (gethash "output" w))
-                 :invocation (romacs-agent--value (gethash "invocation" w))))))
+                 :invocation (romacs-agent--value (gethash "invocation" w))
+                 :collect (romacs-agent--value (gethash "collect" w))))))
 
 (defconst romacs-agent-watch--fewest-seconds 60
   "The shortest period of an interval watch.")
@@ -189,21 +203,29 @@ With PERSIST, write the change before publishing and scheduling it."
 
 ;;; Reading systemd
 
-(defconst romacs-agent-watch--show-properties "Id,ActiveState,InvocationID"
-  "The systemctl properties used to identify a watched invocation.")
+(defconst romacs-agent-watch--show-properties
+  "Id,LoadState,ActiveState,InvocationID,Result,ExecMainCode,ExecMainStatus,CollectMode"
+  "The systemctl properties that identify a watched invocation and say
+how it ended.")
+
+(defconst romacs-agent-watch--status-keys
+  '(("LoadState" . :load) ("ActiveState" . :state) ("InvocationID" . :invocation) ("Result" . :result)
+    ("ExecMainCode" . :code) ("ExecMainStatus" . :status) ("CollectMode" . :collect))
+  "Each systemctl property read, and its key in a unit's status.")
 
 (defun romacs-agent-watch--states (text)
-  "Parse systemctl output TEXT into a table of unit names to (STATE . INVOCATION).
-An omitted or empty InvocationID is represented by nil."
+  "Parse systemctl output TEXT into a table of unit names to their status:
+a plist of `romacs-agent-watch--status-keys', the property's value, nil
+when it is omitted or empty."
   (let ((states (make-hash-table :test #'equal)))
     (dolist (block (split-string text "\n\n" t) states)
       (let* ((properties (mapcar (lambda (line) (split-string line "="))
                                  (split-string block "\n" t)))
-             (unit (cadr (assoc "Id" properties)))
-             (state (cadr (assoc "ActiveState" properties)))
-             (invocation (cadr (assoc "InvocationID" properties))))
-        (when (and unit state)
-          (puthash unit (cons state (and invocation (not (string-empty-p invocation)) invocation))
+             (unit (cadr (assoc "Id" properties))))
+        (when (and unit (cadr (assoc "ActiveState" properties)))
+          (puthash unit (cl-loop for (name . key) in romacs-agent-watch--status-keys
+                                 for value = (cadr (assoc name properties))
+                                 append (list key (and value (not (string-empty-p value)) value)))
                    states))))))
 
 (defun romacs-agent-watch--unit-name (unit)
@@ -219,16 +241,20 @@ An omitted or empty InvocationID is represented by nil."
    (lambda (pair)
      (let* ((watch (cdr pair))
             (status (gethash (romacs-agent-watch--unit-name (plist-get watch :unit)) states))
-            (expected (plist-get watch :invocation)))
+            (expected (plist-get watch :invocation))
+            (invocation (plist-get status :invocation)))
        (and status
-            (or (not (romacs-agent-watch--running-p (car status)))
-                (and expected (cdr status) (not (equal expected (cdr status))))))))
+            (or (not (romacs-agent-watch--running-p (plist-get status :state)))
+                (and expected invocation (not (equal expected invocation)))))))
    watches))
 
 (defun romacs-agent-watch--exit-text (record)
   "Describe the unit's exit from RECORD, or say there is no record."
   (pcase record
     ('nil "no exit record")
+    (`(,_ "unloaded" ,_ ,_)
+     "succeeded or was stopped (no exit record: systemd unloaded the unit, as it does only for one that did not fail)")
+    (`(,result nil ,_ ,_) (format "%s (systemd's result; no main process exited)" result))
     (`(,_ ,(and code (or "killed" "dumped")) ,status ,_)
      (format "%s, signal=%s" code status))
     (`(,result ,code ,status ,_)
@@ -446,16 +472,19 @@ and its exit status."
    "systemctl" (append (list "--user" "show" "-p" romacs-agent-watch--show-properties "--") units)
    (lambda (text _exit) (funcall then (romacs-agent-watch--states text)))))
 
-(defun romacs-agent-watch--report (id watch)
+(defun romacs-agent-watch--report (id watch &optional status)
   "Tell task ID that WATCH's unit ended and retire the watch once told.
-Delivery is at-least-once under I/O failure."
+Its end is read from its exit record, else from systemd's STATUS of the
+unit (`romacs-agent-watch--systemd-record').  Delivery is at-least-once
+under I/O failure."
   (when-let* ((task (romacs-agent-get id))
               ((not (romacs-agent-watch--stopped-p task)))
               ((memq watch (gethash id romacs-agent-watch--watches)))
               ((not (memq watch romacs-agent-watch--reporting))))
     (let* ((romacs-agent-watch--reporting (cons watch romacs-agent-watch--reporting))
            (unit (plist-get watch :unit))
-           (record (romacs-agent-watch--exit-record unit (plist-get watch :invocation))))
+           (record (or (romacs-agent-watch--exit-record unit (plist-get watch :invocation))
+                       (romacs-agent-watch--systemd-record watch status))))
       (romacs-agent-tools--tell task (romacs-agent-watch--message watch (romacs-agent-watch--exit-text record)))
       (romacs-agent-watch--forget id (list watch)))))
 
@@ -485,7 +514,9 @@ at once; report what changed."
                                   watches))
              (lambda (states)
                (pcase-dolist (`(,id . ,watch) (romacs-agent-watch--ended watches states))
-                 (condition-case err (romacs-agent-watch--report id watch)
+                 (condition-case err
+                     (romacs-agent-watch--report
+                      id watch (gethash (romacs-agent-watch--unit-name (plist-get watch :unit)) states))
                    (error (message "romacs_task_watch: %s: %s" (plist-get watch :unit)
                                    (error-message-string err)))))))))))
 
@@ -587,7 +618,8 @@ Return non-nil when the task calling romacs_dev_check will be told."
 
 (defun romacs-agent-watch--update (task watch stop &optional status)
   "Update TASK's WATCH and return the tool reply.
-STOP removes the watch.  STATUS is the unit's (STATE . INVOCATION)."
+STOP removes the watch.  STATUS is the unit's (`romacs-agent-watch--states').
+A unit watch keeps the invocation it watches and the unit's CollectMode."
   (let* ((id (romacs-agent-id task))
          (unit (plist-get watch :unit))
          (known (cl-remove-if-not (lambda (w) (romacs-agent-watch--same-p w watch))
@@ -600,11 +632,13 @@ STOP removes the watch.  STATUS is the unit's (STATE . INVOCATION)."
                                             (list watch))
                                t))
      ((null unit) (unless known (romacs-agent-watch--add id task watch)))
-     ((romacs-agent-watch--running-p (car status))
-      (unless (cl-find (cdr status) known :test #'equal :key (lambda (w) (plist-get w :invocation)))
-        (romacs-agent-watch--add id task (plist-put watch :invocation (cdr status)))))
+     ((romacs-agent-watch--running-p (plist-get status :state))
+      (unless (cl-find (plist-get status :invocation) known :test #'equal :key (lambda (w) (plist-get w :invocation)))
+        (romacs-agent-watch--add id task (append watch (list :invocation (plist-get status :invocation)
+                                                             :collect (plist-get status :collect))))))
      ((null known)
-      (user-error "Unit %s is not running (%s): start it first, or read its end yourself" unit (car status))))
+      (user-error "Unit %s is not running (%s): start it first, or read its end yourself" unit
+                  (plist-get status :state))))
     (romacs-agent-watch--reply id watch stop)))
 
 (defvar romacs-agent-watch--checking (make-hash-table :test #'equal)
@@ -692,7 +726,7 @@ STOP means a watch was removed."
  "romacs_task_watch"
  "Watch a systemd --user unit (a check, a build) a task waits on, instead of holding a waiter: when it ends, the \
 task (taskId, default your own session) is sent the unit, its status from the matching invocation's record at \
-$XDG_RUNTIME_DIR/unit-exit/UNIT (the full unit name), and the last 20 lines of output from a file the job writes, \
+$XDG_RUNTIME_DIR/unit-exit/UNIT (the full unit name) or else from what systemd keeps of it, and the last 20 lines of output from a file the job writes, \
 relative to the task's directory, as its next message. Its parent is not \
 woken for it; the task's own next end wakes its parent as usual. The unit must be running; taskId must be you or \
 a task you delegated. Or watch a file: file (relative to the task's directory), section (a heading's text; \

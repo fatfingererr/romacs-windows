@@ -2,6 +2,9 @@
 //! into the same VM and run gives what the form gives.
 use super::*;
 
+#[path = "compiled_lisp_gnu_tests.rs"]
+mod gnu;
+
 /// FORM's value through a unit, displayed.
 fn through_unit(vm: &mut Vm, form: &str) -> String {
     let datum = vm.eval_source_raw(form).unwrap();
@@ -71,6 +74,26 @@ fn capture_names_survive_a_unit_and_pending_decode() {
           (list (aref f 2) (funcall f) (aref f 2))))";
     assert_eq!(through_unit(&mut vm, special),
                "(((value . 40) unit-local-special) 40 ((value . 40) unit-local-special))");
+}
+
+/// A function a unit installs is a compiled function to `type-of` and the
+/// predicates, before its first call decodes its body and after, and so is
+/// a closure its code makes, but not GNU byte code; a function compiled from
+/// source stays interpreted (romacs#364, VM2-BYTECODE1).
+#[test]
+fn a_units_functions_are_compiled_functions() {
+    let mut vm = Vm::new();
+    through_unit(&mut vm, "'(defalias 'unit-kind-f (lambda (n) (lambda (x) (+ x n))))");
+    vm.eval_source("(defalias 'unit-kinds (lambda (f) (list (type-of f) (cl-type-of f) (byte-code-function-p f) (interpreted-function-p f))))").unwrap();
+    let kinds = |vm: &mut Vm, f: &str| vm.eval_source(&format!("(unit-kinds {f})")).unwrap().display().unwrap();
+    let compiled = "(compiled-closure compiled-closure nil nil)";
+    assert_eq!(kinds(&mut vm, "(symbol-function 'unit-kind-f)"), compiled, "before its first call");
+    assert_eq!(kinds(&mut vm, "(unit-kind-f 1)"), compiled, "a closure it makes");
+    assert_eq!(kinds(&mut vm, "(symbol-function 'unit-kind-f)"), compiled, "after its first call");
+    assert_eq!(kinds(&mut vm, "(symbol-function 'unit-kinds)"), "(interpreted-function interpreted-function nil t)");
+    // Its code is VM2's, not a bytecode string; slot 2 is its environment.
+    let slots = "(let ((f (unit-kind-f 4))) (list (condition-case e (aref f 1) (error (car e))) (aref f 2) (prin1-to-string f)))";
+    assert_eq!(vm.eval_source(slots).unwrap().display().unwrap(), r##"(wrong-type-argument ((n . 4)) "#<compiled-closure>")"##);
 }
 
 /// A closure constant a unit could not rebuild whole is refused, so its

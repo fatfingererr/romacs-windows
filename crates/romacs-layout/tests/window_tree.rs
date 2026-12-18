@@ -19,7 +19,7 @@ fn frame_layout_consumes_real_vm_window_tree() {
     let snapshot = vm.frame_snapshot(400, 300).unwrap();
     let (frame, ends) = romacs_layout::layout_frame(&snapshot, 7).unwrap();
     assert_eq!((frame.width, frame.height), (400.0, 300.0), "frame cannot be first leaf only");
-    let chars: Vec<_> = frame.glyphs.iter().filter_map(|g| match g {
+    let chars: Vec<_> = frame.glyph_list().iter().filter_map(|g| match g {
         FrameGlyph::Char { char, x, y, clip_rect, face_id, .. } => Some((*char, *x, *y, *clip_rect, *face_id)),
         _ => None,
     }).collect();
@@ -231,10 +231,10 @@ fn background_opacity_reaches_every_paint() {
     vm.set_frame_geometry(400, 300, line, column).unwrap();
     let mut engine = romacs_layout::LayoutEngine::new().unwrap();
     let mut snapshot = vm.frame_snapshot(400, 300).unwrap();
-    assert_eq!(engine.layout_frame(&snapshot, 1, None).unwrap().0.background_alpha, 1.0);
+    assert_eq!(engine.layout_frame(&std::rc::Rc::new(snapshot.clone()), 1, None).unwrap().0.background_alpha, 1.0);
     snapshot.background_alpha = 0.8;
     assert!(snapshot.lays_out_like(&snapshot.clone()), "opacity alone needs no new layout");
-    assert_eq!(engine.layout_frame(&snapshot, 2, None).unwrap().0.background_alpha, 0.8);
+    assert_eq!(engine.layout_frame(&std::rc::Rc::new(snapshot.clone()), 2, None).unwrap().0.background_alpha, 0.8);
     // A child frame paints with its own.
     vm.eval_source("(romacs--create-frame `((parent-frame . ,(selected-frame)) (width . 10) (height . 3)))").unwrap();
     let mut snapshot = vm.frame_snapshot(400, 300).unwrap();

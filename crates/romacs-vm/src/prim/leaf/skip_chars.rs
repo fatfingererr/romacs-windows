@@ -21,10 +21,15 @@ struct CharacterSet {
 }
 
 /// re_wctype_parse at CHARS: the class bits of a `[:NAME:]` there and the
-/// characters it spans, or None when no `:]' closes a `[:'.
-fn iso_class(chars: &[u32]) -> Option<std::result::Result<(u32, usize), Fault>> {
-    if chars.len() < 4 || chars[..2] != [b'[' as u32, b':' as u32] { return None; }
-    let end = 2 + chars[2..].windows(2).position(|w| w == [b':' as u32, b']' as u32])?;
+/// characters it spans, or None when no `:]' closes a `[:'. UNCLOSED, once
+/// set, says no `:]' is left in the set: a later `[:' searches a suffix of
+/// what this one searched, so a set of many `[:' parses in one pass.
+fn iso_class(chars: &[u32], unclosed: &mut bool) -> Option<std::result::Result<(u32, usize), Fault>> {
+    if *unclosed || chars.len() < 4 || chars[..2] != [b'[' as u32, b':' as u32] { return None; }
+    let Some(end) = chars[2..].windows(2).position(|w| w == [b':' as u32, b']' as u32]).map(|at| at + 2) else {
+        *unclosed = true;
+        return None;
+    };
     let name: String = chars[2..end].iter().filter_map(|&c| char::from_u32(c)).collect();
     Some(romacs_regex::char_class_bit(&name)
         .map(|bit| (bit, end + 2))
@@ -38,9 +43,9 @@ impl CharacterSet {
         let negate = chars.first() == Some(&(b'^' as u32));
         let mut at = usize::from(negate);
         let mut ranges = Vec::with_capacity(chars.len());
-        let (mut classes, mut upper, mut lower) = (0, false, false);
+        let (mut classes, mut upper, mut lower, mut unclosed) = (0, false, false, false);
         while at < chars.len() {
-            if let Some(class) = iso_class(&chars[at..]) {
+            if let Some(class) = iso_class(&chars[at..], &mut unclosed) {
                 let (bit, used) = class?;
                 if Some(bit) == romacs_regex::char_class_bit("upper") { upper = true; }
                 else if Some(bit) == romacs_regex::char_class_bit("lower") { lower = true; }

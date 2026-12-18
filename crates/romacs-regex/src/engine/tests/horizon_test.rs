@@ -144,7 +144,7 @@ fn lcg(seed: &mut u64) -> usize {
     (*seed >> 33) as usize
 }
 
-fn assert_all_tiers(src: &str, posix: bool, fold: bool, t: &[u8], bounds: &[usize], origin: usize, lim_f: usize, lim_b: usize, point: usize) {
+fn assert_all_tiers((src, posix, fold): (&str, bool, bool), t: &[u8], bounds: &[usize], origin: usize, lim_f: usize, lim_b: usize, point: usize) {
     let Ok(pat) = regex_compile(src, posix, fold) else { return; };
     let syn = DefaultSyntaxLookup;
     let (ref_f, ref_b, ref_l) = with_dfa_mode(DfaMode::Off, || {
@@ -154,7 +154,7 @@ fn assert_all_tiers(src: &str, posix: bool, fold: bool, t: &[u8], bounds: &[usiz
             re_match(&pat, t, origin, t.len(), &syn, point),
         ))
     });
-    let _ = prime(&pat, &syn);
+    let _ = prime(&pat);
     let tiers = [
         ("dfa-on", DfaMode::On, RegexEngineOverride::Production, false),
         ("dfa-verify", DfaMode::Verify, RegexEngineOverride::Production, false),
@@ -189,8 +189,8 @@ fn fixed_splits_1b_7b_32k_agree_across_all_tiers() {
                 for fold in [false, true] {
                     for &o in &[0, 4, 15, b.len() / 2, b.len()] {
                         let o = floor_b(b, o);
-                        assert_all_tiers(pat, posix, fold, b, &bounds, o, b.len(), 0, o);
-                        assert_all_tiers(pat, posix, fold, b, &bounds, o, ceil_b(b, o + 31), floor_b(b, o.saturating_sub(31)), 4);
+                        assert_all_tiers((pat, posix, fold), b, &bounds, o, b.len(), 0, o);
+                        assert_all_tiers((pat, posix, fold), b, &bounds, o, ceil_b(b, o + 31), floor_b(b, o.saturating_sub(31)), 4);
                     }
                 }
             }
@@ -200,9 +200,9 @@ fn fixed_splits_1b_7b_32k_agree_across_all_tiers() {
     let (bb, b32) = (big.as_bytes(), split_bounds(big.as_bytes(), || 32 * 1024));
     assert!(b32.len() >= 3);
     for &pat in &["foobar", "a+b\\|a", "foo\\b", "foo\\B", "foo\\'", "^foo", "a+b", "\\(a+\\)\\1"] {
-        assert_all_tiers(pat, false, false, bb, &b32, 0, bb.len(), 0, 32_765);
-        assert_all_tiers(pat, false, false, bb, &b32, bb.len(), bb.len(), 0, 32_765);
-        assert_all_tiers(pat, true, false, bb, &b32, 32_760, bb.len(), 0, 32_765);
+        assert_all_tiers((pat, false, false), bb, &b32, 0, bb.len(), 0, 32_765);
+        assert_all_tiers((pat, false, false), bb, &b32, bb.len(), bb.len(), 0, 32_765);
+        assert_all_tiers((pat, true, false), bb, &b32, 32_760, bb.len(), 0, 32_765);
     }
     // REGEX-01: earlier longer alternative straddling the seam vs later shorter prefix hit
     // inside the chunk, ending exactly at the horizon, or surviving a longer near-miss.
@@ -211,8 +211,8 @@ fn fixed_splits_1b_7b_32k_agree_across_all_tiers() {
         let s = format!("{}{mid}{}", "z".repeat(pad), "z".repeat(32_768));
         let (sb, s32) = (s.as_bytes(), split_bounds(s.as_bytes(), || 32 * 1024));
         for fold in [false, true] {
-            assert_all_tiers(pat, false, fold, sb, &s32, 0, sb.len(), 0, 0);
-            assert_all_tiers(pat, true, fold, sb, &s32, 0, sb.len(), 0, 0);
+            assert_all_tiers((pat, false, fold), sb, &s32, 0, sb.len(), 0, 0);
+            assert_all_tiers((pat, true, fold), sb, &s32, 0, sb.len(), 0, 0);
         }
     }
 }
@@ -279,7 +279,7 @@ fn randomized_split_points_over_gnu_corpus_and_font_lock_agree_across_all_tiers(
         let bounds = split_bounds(t, || 1 + (lcg(&mut seed) % 19));
         let origin = floor_b(t, lcg(&mut seed) % (t.len() + 1));
         let point = floor_b(t, lcg(&mut seed) % (t.len() + 1));
-        assert_all_tiers(pat, idx % 7 == 0, idx % 3 == 1, t, &bounds, origin, t.len(), 0, point);
-        assert_all_tiers(pat, idx % 7 == 0, idx % 3 == 1, t, &bounds, origin, ceil_b(t, origin + 29), floor_b(t, origin.saturating_sub(29)), origin);
+        assert_all_tiers((pat, idx % 7 == 0, idx % 3 == 1), t, &bounds, origin, t.len(), 0, point);
+        assert_all_tiers((pat, idx % 7 == 0, idx % 3 == 1), t, &bounds, origin, ceil_b(t, origin + 29), floor_b(t, origin.saturating_sub(29)), origin);
     }
 }

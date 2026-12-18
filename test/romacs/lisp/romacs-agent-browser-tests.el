@@ -150,6 +150,27 @@
     (should (string-prefix-p "Still loading" (romacs-agent-browser--note nil 'late)))
     (should-not (romacs-agent-browser--note nil 'done))))
 
+(ert-deftest romacs-agent-browser-route-keeps-its-document-through-load-events ()
+  "A route can keep its document even when the browser reports a load."
+  (let* ((before '(:url "https://a/x" :title "Old" :token "a"))
+         (watch (list :before before :routes t :settle-by 10.0))
+         (loaded (romacs-agent-browser--heard watch 'load-finished nil))
+         (head '(:quiet 500 :url "https://a/y" :title "Old")))
+    (should (= (romacs-agent-browser--settle loaded (append '(:token "a") head) 1.0) 1.1))
+    (should (eq (romacs-agent-browser--settle loaded (append '(:token "b") head) 1.0) t))))
+
+(ert-deftest romacs-agent-browser-route-waits-for-a-readable-head ()
+  "A missed head read cannot settle a route before the existing deadline."
+  (let* ((now (float-time))
+         (watch (list 1 :kind 'act :routes t :moved t :settle-by (+ now 1.0))))
+    (cl-letf (((symbol-function 'romacs-agent-browser--head) #'ignore)
+              ((symbol-function 'romacs-agent-browser--reply) (lambda (&rest _) 'answered))
+              ((symbol-function 'romacs-mcp-deferred-retime) #'ignore))
+      (should-not (romacs-agent-browser--settled watch 'done now))
+      (should (<= (plist-get (cdr watch) :deadline) (plist-get (cdr watch) :settle-by)))
+      (setcdr watch (plist-put (cdr watch) :settle-by (- now 1.0)))
+      (should (equal (romacs-agent-browser--settled watch 'done now) '(answered))))))
+
 (ert-deftest romacs-agent-browser-an-answer-waits-for-its-page-to-settle ()
   (let ((watch '(:settle-by 10.0 :before (:title "Old" :url "https://a/x")))
         (routed '(:settle-by 10.0 :routes t :before (:title "Old" :url "https://a/x")))

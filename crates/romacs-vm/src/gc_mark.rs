@@ -366,6 +366,8 @@ pub(super) struct Swept {
     pub(super) dead: Vec<u32>,
 }
 
+#[cfg(test)]
+type AfterTake = Box<dyn FnOnce(&Marking) + Send>;
 /// What a collection's threads share, but for the `MarkView' of a mark.
 pub(super) struct Marking {
     pub(super) conses: RawTable<(Value, Value)>,
@@ -410,7 +412,7 @@ pub(super) struct Marking {
     /// Run just after the coordinator takes a hand-over: a worker's moment.
     // CELL(Plain)
     #[cfg(test)]
-    after_take: Mutex<Option<Box<dyn FnOnce(&Marking) + Send>>>,
+    after_take: Mutex<Option<AfterTake>>,
 }
 
 /// Ends a chunk however its thread leaves it, so that a panicking worker
@@ -632,7 +634,7 @@ impl Marking {
                     if let Some(Some(VariableRedirect::Alias(target))) = view.variable_redirects.get(slot) {
                         w.stack.push(Value::reference(target + 1, 7));
                     }
-                    if keep(&s.function) { w.stack.push(s.function); }
+                    w.stack.extend([s.function, s.macro_cell].into_iter().filter(keep));
                     // GNU alloc.c:6673 marks `u.s.plist` with the symbol. VM2
                     // symbols are never reclaimed (DIVERGENCES VM2-BOOT4), so a
                     // plist is a root for every slot, interned or not.
@@ -883,7 +885,7 @@ impl Marking {
                     }
                     match self.objects.seen(i) {
                         Seen::Values(values, _) => {
-                            w.payload += values.len() * size_of::<Value>();
+                            w.payload += std::mem::size_of_val(values);
                             if values.len() <= RANGE {
                                 limit = limit.saturating_sub(values.len());
                                 w.stack.extend(values.iter().copied().filter(keep));
@@ -1532,8 +1534,7 @@ mod tests {
         let code_marks: Vec<AtomicBool> = vm.functions.iter().map(|_| AtomicBool::new(false)).collect();
         let marking = marking_of(&mut vm, 1);
         let view = vm.mark_view(&in_obarray, &code_marks, None);
-        let mut own = Worker::default();
-        own.code = (0..vm.functions.len()).collect();
+        let mut own = Worker { code: (0..vm.functions.len()).collect(), ..Worker::default() };
         let queued = own.code.len();
         assert!(queued > 1000, "the fixture has functions: {queued}");
         assert_eq!(marking.drain(&view, &mut own, 1), 0);

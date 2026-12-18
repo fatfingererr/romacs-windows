@@ -31,7 +31,7 @@ fn printed(vm: &mut Vm, source: &str) -> String {
 fn command(vm: &mut Vm, event: CommandEvent, script: &[i64]) -> Option<romacs_vm::CommandSignal> {
     let keys = script.iter().map(|&c| HostEvent::Key(CommandEvent::Character(c))).collect();
     vm.set_host_input(Some(Box::new(Keys(keys))));
-    let (mut commands, mut presentation) = (command::Commands::default(), presentation::Presentation::new());
+    let (mut commands, mut presentation) = (command::Commands::default(), presentation::Presentation::default());
     presentation.command(vm, &mut commands, event).unwrap().and_then(|o| o.signal)
 }
 
@@ -61,7 +61,7 @@ fn popup_menus_read_gnus_text_menus_with_gnus_contract() {
         vm.set_layout_host(Some(Box::new(measure::Host { engine: engine.clone() })));
         let paint = |vm: &mut Vm| {
             let snapshot = vm.frame_snapshot(1280, 800).unwrap();
-            let (_, ends) = engine.borrow_mut().layout_frame(&snapshot, 1, None).unwrap();
+            let (_, ends) = engine.borrow_mut().layout_frame(&std::rc::Rc::new(snapshot.clone()), 1, None).unwrap();
             vm.display_apply_layout(&ends).unwrap();
         };
         paint(&mut vm);

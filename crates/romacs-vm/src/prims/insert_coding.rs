@@ -380,17 +380,11 @@ fn decide_empty(cx: &mut Leaf<'_>, mut r: Vec<Value>) -> Next {
 }
 
 /// Enter the decision's extent: DATA = (MULTIBYTE UNDO . BUFFER), then the
-/// bytes as unibyte text with undo off, then the protected call.
+/// bytes as unibyte text with undo off, then the protected call. A change
+/// hook run since the read began may have left text in the buffer: it
+/// joins the file's bytes (`fileio_fill_decision`), as in GNU.
 fn decide_closure(cx: &mut Leaf<'_>, closure: Value, saved: &[Value]) -> Next {
-    // The decision is made on an empty buffer (fileio.c: "we can get here
-    // only if the buffer was empty before the insertion"), but a
-    // first-change-hook or before-change function run since may have
-    // inserted text. GNU keeps that text before the file's; VM2 refuses
-    // before the exchange touches the buffer's text, multibyteness, undo
-    // list or markers (ledger/divergences/VM2-IFC-HOOKTEXT1.md).
-    if !cx.buffer_shape()?.empty {
-        return Err(refuse("insert-file-contents deciding its coding in a buffer a change hook has edited"));
-    }
+    cx.fileio_refuse_shared()?;
     let mut r = saved.to_vec();
     let name = r[DATA];
     let buffer = cx.current_buffer()?;
@@ -398,16 +392,8 @@ fn decide_closure(cx: &mut Leaf<'_>, closure: Value, saved: &[Value]) -> Next {
     let undo = var(cx, "buffer-undo-list")?;
     let tail = cx.cons(undo, buffer);
     r[DATA] = cx.cons(multibyte, tail);
-    cx.fileio_set_multibyte_flag(false)?;
     cx.bset("buffer-undo-list", Value::TRUE)?;
-    if r[BYTES] != Value::NIL {
-        if let Some(piece) = cx.take_file_chunks(r[BYTES]) {
-            cx.fileio_fill_piece(piece)?;
-        } else {
-            let bytes = cx.string_view(r[BYTES])?.bytes().to_vec();
-            cx.fileio_fill_raw(&bytes)?;
-        }
-    }
+    cx.fileio_fill_decision(r[BYTES])?;
     let args = vec![name, r[INSERTED], r[ORIG], r[VISIT], r[BEG], r[END], buffer, r[DATA]];
     Ok(Step::Call { f: closure, args, then: empty_decided, saved: r })
 }
@@ -544,7 +530,7 @@ fn decided(cx: &mut Leaf<'_>, r: Vec<Value>) -> Next {
         }
         (r[BYTES], r[CODING]) = (bytes, coding);
         let decoded = decode(cx, &r)?;
-        cx.fileio_set_multibyte_flag(false)?;
+        cx.fileio_commit_unibyte()?;
         return insert_decoded(cx, r, decoded);
     }
     let mut r = r;

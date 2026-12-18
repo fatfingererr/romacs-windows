@@ -126,6 +126,18 @@ impl Vm {
         let slot = self.known_slot(crate::known::Known::Obarray);
         self.var(slot)
     }
+    /// The obarray a read interns into while `obarray` holds other than
+    /// the initial one (lread.c reads into `Vobarray`); None for the
+    /// initial one, whose symbols the reader interns by name.
+    pub(crate) fn reading_obarray(&self) -> Option<Value> {
+        let slot = self.known_slots[crate::known::Known::Obarray as usize];
+        if slot == usize::MAX { return None; }
+        let table = self.var(slot);
+        match self.object_if(table) {
+            Some(Object::Obarray(table)) if table.initial => None,
+            _ => Some(table),
+        }
+    }
     pub(super) fn resolve_obarray(&mut self, mut value: Value) -> std::result::Result<Value, prim::Fault> {
         if value == Value::NIL { value = self.initial_obarray(); }
         if matches!(self.object_if(value), Some(Object::Obarray(_))) { return Ok(value); }
@@ -226,17 +238,17 @@ impl Vm {
     #[inline(never)]
     fn obarray_add(&mut self, table: Value, name: Value) -> std::result::Result<Value, prim::Fault> {
         let view = self.str_view(name).ok_or_else(|| prim::Fault::Wrong("stringp", name))?;
-        let text = crate::symkey::from_name(view);
+        let text = crate::symkey::from_name(view).into_owned();
         if matches!(self.object_if(table), Some(Object::Obarray(t)) if t.initial) {
             let key = crate::names::key_of(view.bytes, view.multibyte).into_owned().into_boxed_slice();
-            let slot = self.new_slot(&text.into_owned(), key);
+            let slot = self.new_slot(&text, key);
             let symbol = Value::reference(slot + 1, 7);
             self.keep_symbol_name(symbol, name);
             return Ok(symbol);
         }
         if Self::image_value(table) { return Err(self.read_only_fault(table)); }
         let (bytes, chars) = (view.bytes.to_vec(), view.chars);
-        let symbol = self.new_own_symbol(text.into_owned(), name, Home::Custom);
+        let symbol = self.new_own_symbol(text, name, Home::Custom);
         if let Object::Obarray(t) = self.object_mut(table).map_err(prim::Fault::Error)? { t.insert(bytes, chars, symbol); }
         Ok(symbol)
     }
@@ -262,7 +274,8 @@ impl Vm {
         let initial = matches!(self.object_if(table), Some(Object::Obarray(t)) if t.initial);
         if initial {
             let name = if symbol == Value::NIL { "nil".to_owned() } else if symbol == Value::TRUE { "t".to_owned() } else { self.symbol_names[symbol.payload() as usize - 1].clone() };
-            if let Some(&slot) = self.names.get(&name).filter(|&&slot| Value::reference(slot + 1, 7) == symbol) {
+            // A VM symbol of its own is in no obarray (names.rs).
+            if let Some(&slot) = self.names.get(&name).filter(|&&slot| Value::reference(slot + 1, 7) == symbol && self.in_initial_obarray(slot)) {
                 self.names.remove(&name);
                 self.special_changes += 1;
                 self.set_initial_obarray(slot, false);
@@ -294,7 +307,7 @@ impl Vm {
     /// walked).
     pub(super) fn obarray_count(&self, table: &Obarray) -> usize {
         if !table.initial { return table.len(); }
-        2 + self.names.len() - ["nil", "t"].iter().filter(|name| self.names.contains_key(**name)).count()
+        2 + self.names.len() - ["nil", "t"].iter().filter(|name| self.names.contains_key(name)).count()
     }
     pub(super) fn obarray_next(&self, table: Value, bucket_index: usize, current: Value) -> Option<(usize, Value)> {
         let Object::Obarray(t) = self.object_if(table)? else { return None };
@@ -309,9 +322,8 @@ impl Vm {
             }
             return None;
         }
-        if current != Value::UNBOUND {
-            if let Some(symbol) = t.entries.get(&current.0).and_then(|e| e.next).and_then(|id| t.entries.get(&id)).map(|e| e.symbol) { return Some((bucket_index, symbol)); }
-        }
+        if current != Value::UNBOUND
+            && let Some(symbol) = t.entries.get(&current.0).and_then(|e| e.next).and_then(|id| t.entries.get(&id)).map(|e| e.symbol) { return Some((bucket_index, symbol)); }
         for i in bucket_index..t.buckets.len() {
             if let Some(id) = t.buckets[i] { return Some((i + 1, t.entries[&id].symbol)); }
         }

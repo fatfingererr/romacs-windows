@@ -18,6 +18,7 @@
 (require 'romacs-key-hint)
 (require 'romacs-mail)
 (require 'romacs-mail-commands)
+(require 'romacs-mail-html)
 
 (declare-function mm-dissect-buffer "mm-decode" (&optional no-strict-mime loose-mime from))
 (declare-function mm-destroy-parts "mm-decode" (handles))
@@ -30,11 +31,8 @@
 (declare-function romacs-mail-find-mark-row "romacs-mail-find" (&rest _))
 (declare-function romacs-mail-tree "romacs-mail-tree" (thread-id &optional query))
 
-(defvar mm-verify-option)
-(defvar mm-decrypt-option)
-(defvar shr-width)
-(defvar shr-max-width)
-(defvar shr-use-fonts)
+(defvar mm-verify-option) (defvar mm-decrypt-option)
+(defvar shr-width) (defvar shr-max-width) (defvar shr-use-fonts) (defvar shr-inhibit-images)
 
 (defvar-local romacs-mail-show--thread-id nil
   "Integer thread id displayed in this buffer.")
@@ -63,9 +61,11 @@ reply context.  Nil disables automatic quote folding."
 (defvar-local romacs-mail-show--expanded nil
   "Hash table mapping message id to non-nil when expanded.")
 (defvar-local romacs-mail-show--body-cache nil
-  "Hash table caching decoded body plists (:text :sig-status :sig-info) by msg id.")
+  "Hash table caching decoded body plists (:text :html :sig-status :sig-info).")
 (defvar-local romacs-mail-show--generation 0
   "Monotonic generation guarding async `show' replies for this buffer.")
+(defvar-local romacs-mail-show--visit nil
+  "Identity of the current selection, preserved across tag refreshes.")
 (defvar-local romacs-mail-show--rendered nil
   "Ids of the messages last rendered, to keep the view when they render again.")
 (defvar-local romacs-mail-show--rendering nil
@@ -109,13 +109,10 @@ Unread messages and the last message start expanded; others start collapsed."
   (with-temp-buffer
     (insert html)
     (if (and (fboundp 'libxml-parse-html-region) (require 'shr nil t))
-        (let ((shr-width 78)
-              (shr-max-width 78)
-              (shr-use-fonts nil))
+        (let ((shr-width 78) (shr-max-width 78) (shr-use-fonts nil) (shr-inhibit-images t))
           (shr-render-region (point-min) (point-max)))
       (goto-char (point-min))
-      (while (re-search-forward "<[^>]+>" nil t)
-        (replace-match "" t t)))
+      (while (re-search-forward "<[^>]+>" nil t) (replace-match "" t t)))
     (string-trim (buffer-string))))
 
 (defun romacs-mail-show--find-part-by-prefix (handle prefix)
@@ -132,17 +129,16 @@ Unread messages and the last message start expanded; others start collapsed."
     (cl-some (lambda (sub) (romacs-mail-show--find-part-by-prefix sub prefix))
              handle))))
 
-(defun romacs-mail-show--extract-part-text (handles)
-  "Extract display text from MIME HANDLES, preferring text/plain over text/html."
-  (let* ((plain (romacs-mail-show--find-part-by-prefix handles "text/plain"))
-         (html (and (not plain) (romacs-mail-show--find-part-by-prefix handles "text/html")))
-         (part (or plain html))
-         (raw (and part (mm-get-part part)))
-         (text (and (stringp raw)
-                    (if (multibyte-string-p raw) raw (decode-coding-string raw 'utf-8)))))
-    (cond ((not (stringp text)) nil)
-          (html (romacs-mail-show--html-to-text text))
-          (t text))))
+(defun romacs-mail-show--decode-part (part)
+  "Return decoded UTF-8 text of MIME leaf handle PART, or nil."
+  (when-let* ((raw (and part (mm-get-part part))) ((stringp raw)))
+    (if (multibyte-string-p raw) raw (decode-coding-string raw 'utf-8))))
+
+(defun romacs-mail-show--extract-parts (handles)
+  "Extract (:text TEXT :html HTML) from MIME HANDLES."
+  (let* ((plain (romacs-mail-show--decode-part (romacs-mail-show--find-part-by-prefix handles "text/plain")))
+         (html (romacs-mail-show--decode-part (romacs-mail-show--find-part-by-prefix handles "text/html"))))
+    (list :text (or plain (and html (romacs-mail-show--html-to-text html))) :html html)))
 
 (defun romacs-mail-show--classify-sig (sec-error info)
   "Classify EPG verification SEC-ERROR and INFO as `good', `bad' or `unknown'."
@@ -179,45 +175,39 @@ Unread messages and the last message start expanded; others start collapsed."
 
 (defun romacs-mail-show--decode-crypto (path)
   "Decode an encrypted or signed RFC 5322 message at PATH via mm-decode/EPG.
-Normalizes CRLF to LF and returns (:text :sig-status :sig-info)."
+Normalizes CRLF to LF and returns (:text :html :sig-status :sig-info)."
   (when (and (stringp path) (not (string-empty-p path)) (file-regular-p path) (file-readable-p path))
     (require 'mm-decode)
     (condition-case nil
         (with-temp-buffer
-          (let ((coding-system-for-read 'no-conversion)
-                (mm-verify-option 'always)
-                (mm-decrypt-option 'always)
-                (handles nil))
+          (let ((coding-system-for-read 'no-conversion) (mm-verify-option 'always)
+                (mm-decrypt-option 'always) (handles nil))
             (insert-file-contents path)
             (goto-char (point-min))
-            (while (search-forward "\r\n" nil t)
-              (replace-match "\n" t t))
+            (while (search-forward "\r\n" nil t) (replace-match "\n" t t))
             (unwind-protect
                 (progn
                   (setq handles (mm-dissect-buffer t))
-                  (pcase-let ((`(,status . ,info) (romacs-mail-show--verify-status handles)))
-                    (list :text (romacs-mail-show--extract-part-text handles)
-                          :sig-status status
-                          :sig-info info)))
+                  (let ((sig (romacs-mail-show--verify-status handles))
+                        (parts (romacs-mail-show--extract-parts handles)))
+                    (list :text (plist-get parts :text) :html (plist-get parts :html)
+                          :sig-status (car sig) :sig-info (cdr sig))))
               (when handles (mm-destroy-parts handles)))))
       (error nil))))
 
 (defun romacs-mail-show--compute-body-data (msg)
-  "Compute (:text :sig-status :sig-info) for message hash table MSG."
+  "Compute (:text :html :sig-status :sig-info) for message hash table MSG."
   (let* ((body (gethash "body" msg))
          (body-file (gethash "body_file" msg))
          (path (gethash "path" msg))
-         (crypto-p (or (eq (gethash "encrypted" msg) t)
-                       (eq (gethash "signed" msg) t)))
+         (crypto-p (or (eq (gethash "encrypted" msg) t) (eq (gethash "signed" msg) t)))
          (crypto (and crypto-p (romacs-mail-show--decode-crypto path)))
          (text (or (plist-get crypto :text)
                    (and (stringp body) body)
                    (and (stringp body-file) (file-readable-p body-file)
-                        (with-temp-buffer
-                          (insert-file-contents body-file)
-                          (buffer-string)))
+                        (with-temp-buffer (insert-file-contents body-file) (buffer-string)))
                    "")))
-    (list :text text
+    (list :text text :html (plist-get crypto :html)
           :sig-status (or (plist-get crypto :sig-status) 'unknown)
           :sig-info (plist-get crypto :sig-info))))
 
@@ -342,10 +332,8 @@ and tag chips when collapsed."
     (insert (romacs-mail-show--build-header-line msg expanded sig-status sig-info max-w))
     (add-face-text-property start (point) strip-face t)
     (add-text-properties start (point)
-                         (list 'romacs-mail-header t
-                               'romacs-mail-message msg
-                               'romacs-mail-message-id id
-                               'mouse-face 'highlight))))
+                         (list 'romacs-mail-header t 'romacs-mail-message msg
+                               'romacs-mail-message-id id 'mouse-face 'highlight))))
 
 (defun romacs-mail-show--insert-field (label value)
   "Insert a message detail header line for LABEL and VALUE when non-empty."
@@ -438,6 +426,7 @@ and tag chips when collapsed."
       (romacs-mail-show--insert-field "Cc" (gethash "cc" msg))
       (romacs-mail-show--insert-tags msg)
       (romacs-mail-show--insert-attachments msg)
+      (romacs-mail-html-insert-row msg data #'romacs-mail-html-open)
       (insert (romacs-ui-rule) "\n")
       (romacs-mail-show--insert-body (or (plist-get data :text) "") id)
       (insert "\n"))
@@ -569,10 +558,37 @@ render ends."
 
 ;;; Loading and live refresh
 
+(defun romacs-mail-show--apply-fetch (thread-id one mark-read result)
+  "Render `show' RESULT for THREAD-ID, marking unread when MARK-READ is non-nil."
+  (let* ((buf (current-buffer)) (visit romacs-mail-show--visit)
+         (vec (and (hash-table-p result) (gethash "messages" result)))
+         (msgs (and (vectorp vec) (append vec nil))))
+    (setq-local romacs-mail-author-palette
+                (if (buffer-live-p romacs-mail-show--tree)
+                    (buffer-local-value 'romacs-mail-author-palette romacs-mail-show--tree)
+                  (romacs-mail-author-palette msgs)))
+    (setq romacs-mail-show--messages msgs
+          romacs-mail-show--expanded (or romacs-mail-show--expanded (romacs-mail-show--initial-expanded msgs)))
+    (when msgs (romacs-mail-rename-for-subject "*romacs-mail-message:" "Message" (gethash "subject" (car msgs))))
+    (romacs-mail-show--render)
+    (when mark-read
+      (when (romacs-mail-show--any-unread-p msgs)
+        (if one
+            (progn
+              (romacs-mail-tag-message (gethash "message_id" (car msgs)) nil '("unread"))
+              (when-let* ((on-read (romacs-mail-show--tree-op :read))) (funcall on-read one)))
+          (romacs-mail-tag-thread thread-id nil '("unread"))))
+      (when-let* ((win (get-buffer-window buf)))
+        (romacs-mail-html-maybe-auto-open
+         msgs (lambda (m) (romacs-mail-show--message-data m t))
+         (list :buffer buf :window win
+               :valid-p (lambda () (eq visit (buffer-local-value 'romacs-mail-show--visit buf)))))))))
+
 (defun romacs-mail-show--fetch (thread-id &optional mark-read)
   "Fetch THREAD-ID asynchronously and render it in the current buffer.
 In a buffer showing one message, fetch only `romacs-mail-show--message-id'.
 When MARK-READ is non-nil, remove `unread' if any message shown is unread."
+  (when mark-read (setq romacs-mail-show--visit (cons thread-id romacs-mail-show--message-id)))
   (if romacs-mail-show--rendering
       (setq romacs-mail-show--pending-refresh t)
     (let ((buf (current-buffer))
@@ -580,62 +596,34 @@ When MARK-READ is non-nil, remove `unread' if any message shown is unread."
           (one romacs-mail-show--message-id))
       (setq romacs-mail-show--thread-id thread-id)
       (romacs-mail-request
-       "show" (if one
-                  (romacs-agent-rpc-object "message" one)
-                (romacs-agent-rpc-object "thread" thread-id))
+       "show" (if one (romacs-agent-rpc-object "message" one) (romacs-agent-rpc-object "thread" thread-id))
        (lambda (result err)
          (when (buffer-live-p buf)
            (with-current-buffer buf
              (when (= romacs-mail-show--generation gen)
                (if err
-                   (romacs-mail--notify
-                    (format "Show failed: %s" (or (gethash "message" err) "error"))
-                    'error)
-                 (let* ((vec (and (hash-table-p result) (gethash "messages" result)))
-                        (msgs (and (vectorp vec) (append vec nil))))
-                   ;; A message opened from a tree draws its authors as the tree does.
-                   (setq-local romacs-mail-author-palette
-                               (if (buffer-live-p romacs-mail-show--tree)
-                                   (buffer-local-value 'romacs-mail-author-palette romacs-mail-show--tree)
-                                 (romacs-mail-author-palette msgs)))
-                   (setq romacs-mail-show--messages msgs
-                         romacs-mail-show--expanded
-                         (or romacs-mail-show--expanded
-                             (romacs-mail-show--initial-expanded msgs)))
-                   (when msgs (romacs-mail-rename-for-subject "*romacs-mail-message:" "Message" (gethash "subject" (car msgs))))
-                   (romacs-mail-show--render)
-                   (when (and mark-read (romacs-mail-show--any-unread-p msgs))
-                     (if one
-                         (progn
-                           (romacs-mail-tag-message (gethash "message_id" (car msgs)) nil '("unread"))
-                           (when-let* ((on-read (romacs-mail-show--tree-op :read)))
-                             (funcall on-read one)))
-                       (romacs-mail-tag-thread thread-id nil '("unread"))))))))))))))
+                   (romacs-mail--notify (format "Show failed: %s" (or (gethash "message" err) "error")) 'error)
+                 (romacs-mail-show--apply-fetch thread-id one mark-read result))))))))))
 
-(defun romacs-mail-show--on-changed (params)
-  "Refresh open thread buffers whose thread id appears in `changed' PARAMS."
-  (let* ((vec (and (hash-table-p params) (gethash "threads" params)))
-         (ids (and (vectorp vec) (append vec nil))))
-    (dolist (buf (buffer-list))
-      (when (buffer-live-p buf)
-        (with-current-buffer buf
-          (when (and (derived-mode-p 'romacs-mail-show-mode)
-                     romacs-mail-show--thread-id
-                     (or (null ids) (member romacs-mail-show--thread-id ids)))
-            (if romacs-mail-show--rendering
-                (setq romacs-mail-show--pending-refresh t)
-              (romacs-mail-show--fetch romacs-mail-show--thread-id nil))))))))
-
-(defun romacs-mail-show--on-reconnect ()
-  "Refresh all open thread buffers after daemon reconnect."
+(defun romacs-mail-show--refresh-buffers (&optional ids)
+  "Refresh open thread buffers matching thread IDS, or all when IDS is nil."
   (dolist (buf (buffer-list))
     (when (buffer-live-p buf)
       (with-current-buffer buf
-        (when (and (derived-mode-p 'romacs-mail-show-mode)
-                   romacs-mail-show--thread-id)
+        (when (and (derived-mode-p 'romacs-mail-show-mode) romacs-mail-show--thread-id
+                   (or (null ids) (member romacs-mail-show--thread-id ids)))
           (if romacs-mail-show--rendering
               (setq romacs-mail-show--pending-refresh t)
             (romacs-mail-show--fetch romacs-mail-show--thread-id nil)))))))
+
+(defun romacs-mail-show--on-changed (params)
+  "Refresh open thread buffers whose thread id appears in `changed' PARAMS."
+  (let ((vec (and (hash-table-p params) (gethash "threads" params))))
+    (romacs-mail-show--refresh-buffers (and (vectorp vec) (append vec nil)))))
+
+(defun romacs-mail-show--on-reconnect ()
+  "Refresh all open thread buffers after daemon reconnect."
+  (romacs-mail-show--refresh-buffers nil))
 
 (defun romacs-mail-show--on-resize (_frame)
   "Refit thread header strips when a thread buffer's window width changes."
@@ -733,34 +721,35 @@ Point goes to the fold's first line."
       (set-window-point win (point)))))
 
 (defun romacs-mail-show-next-button ()
-  "Move to the next fold or attachment line."
+  "Move to the next HTML view, fold, or attachment line."
   (interactive nil romacs-mail-show-mode)
   (let ((pos (pos-eol)) (found nil))
     (while (and (not found) (< pos (point-max)))
       (setq pos (min (point-max) (1+ pos)))
       (when (or (get-text-property pos 'romacs-mail-attachment)
+                (get-text-property pos 'romacs-mail-html)
                 (get-text-property pos 'romacs-mail-fold-line))
         (setq found pos))
       (setq pos (save-excursion (goto-char pos) (pos-eol))))
     (if found (goto-char found) (message "No more buttons"))))
 
 (defun romacs-mail-show-open-or-toggle ()
-  "Open the attachment at point via daemon `part', or fold or toggle.
-Folds or unfolds the quote at point, else toggles the message at point."
+  "Open the HTML view or attachment at point, or fold or toggle.
+Opens HTML in the browser on an HTML row, fetches an attachment via daemon
+`part', folds or unfolds a quote, else toggles the message at point."
   (interactive nil romacs-mail-show-mode)
-  (if-let* ((att (get-text-property (point) 'romacs-mail-attachment)))
+  (let ((att (get-text-property (point) 'romacs-mail-attachment)))
+    (cond
+     ((get-text-property (point) 'romacs-mail-html) (romacs-mail-html-open))
+     (att
       (romacs-mail-request
-       "part" (romacs-agent-rpc-object
-               "message" (plist-get att :message)
-               "part" (plist-get att :part))
+       "part" (romacs-agent-rpc-object "message" (plist-get att :message) "part" (plist-get att :part))
        (lambda (result err)
          (if err
-             (romacs-mail--notify
-              (format "Attachment failed: %s" (or (gethash "message" err) "error"))
-              'error)
+             (romacs-mail--notify (format "Attachment failed: %s" (or (gethash "message" err) "error")) 'error)
            (when-let* ((path (and (hash-table-p result) (gethash "path" result))))
-             (find-file path)))))
-    (romacs-mail-show-toggle)))
+             (find-file path))))))
+     (t (romacs-mail-show-toggle)))))
 
 (defun romacs-mail-show--target ()
   "What the shared mail commands act on: the message at point, or in a
@@ -831,6 +820,16 @@ message opened from a tree, that message from the tree before its body comes."
   (require 'romacs-mail-send)
   (romacs-mail-forward (romacs-mail-show--current-message)))
 
+(defun romacs-mail-html-open (&optional remote-media)
+  "Open the message at point's HTML part in `romacs-browser'.
+With prefix argument REMOTE-MEDIA, allow remote images, styles, and media."
+  (interactive "P" romacs-mail-show-mode)
+  (let* ((msg (romacs-mail-show--current-message))
+         (data (romacs-mail-show--message-data msg t)))
+    (unless (romacs-mail-html-has-html-p msg data)
+      (user-error "Message has no HTML part"))
+    (romacs-mail-html-open-message msg (and remote-media t) (plist-get data :html))))
+
 (defun romacs-mail-show-signature ()
   "Show full PGP signature verification details for the message at point."
   (interactive nil romacs-mail-show-mode)
@@ -886,6 +885,7 @@ message opened from a tree, that message from the tree before its body comes."
   "RET" ("Open or fold" romacs-mail-show-open-or-toggle)
   "TAB" ("Next button" romacs-mail-show-next-button)
   :group "View"
+  "H" ("View HTML" romacs-mail-html-open)
   "T" ("Tree / flat view" romacs-mail-show-toggle-view)
   "$" ("Signature details" romacs-mail-show-signature)
   :group "Tag"
@@ -937,25 +937,25 @@ message opened from a tree, that message from the tree before its body comes."
               revert-buffer-function (lambda (&rest _) (romacs-mail-show-refresh))))
 
 ;;;###autoload
-(defun romacs-mail-show (thread-id &optional query)
+(defun romacs-mail-show (thread-id &optional query single terms)
   "Display mail thread THREAD-ID as `romacs-mail-thread-view' says.
-QUERY, the search it was found by, marks the messages it matches in a tree."
+QUERY marks matches in tree view; SINGLE (one message) opens flat with TERMS."
   (interactive "nThread ID: ")
-  (if (eq romacs-mail-thread-view 'flat)
-      (romacs-mail-show-flat thread-id)
+  (if (or single (eq romacs-mail-thread-view 'flat))
+      (romacs-mail-show-flat thread-id nil terms)
     (require 'romacs-mail-tree)
     (romacs-mail-tree thread-id query)))
 
-(defun romacs-mail-show-flat (thread-id &optional keep-unread)
+(defun romacs-mail-show-flat (thread-id &optional keep-unread terms)
   "Display every message of thread THREAD-ID in `romacs-mail-show-mode'.
-With KEEP-UNREAD, as when switching views, leave unread messages unread."
+With KEEP-UNREAD leave unread messages unread; mark TERMS when non-nil."
   (interactive "nThread ID: ")
   (let ((buf (get-buffer-create (format "*romacs-mail-thread: %s*" thread-id))))
     (with-current-buffer buf
       (unless (derived-mode-p 'romacs-mail-show-mode)
         (romacs-mail-show-mode))
-      (setq romacs-mail-show--expanded nil
-            romacs-mail-show--messages nil
+      (setq romacs-mail-show--expanded nil romacs-mail-show--messages nil
+            romacs-mail-show-terms terms
             romacs-mail-show--body-cache (make-hash-table :test #'eql))
       (romacs-mail-show--render)
       (romacs-mail-show--fetch thread-id (not keep-unread)))

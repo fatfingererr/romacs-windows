@@ -98,7 +98,7 @@ impl Planned {
             gone += end - start;
             deleted.push(gone);
         }
-        let registers = |found: Option<(Registers, usize)>| -> crate::Result<Option<Vec<Option<(usize, usize)>>>> {
+        let registers = |found: Option<(Registers, usize)>| -> crate::Result<Option<Registers>> {
             let Some((registers, before)) = found else { return Ok(None) };
             let shift = deleted[before];
             registers.into_iter()

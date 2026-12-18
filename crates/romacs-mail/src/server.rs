@@ -5,7 +5,7 @@ use crate::db::fast_index::FastIndex;
 use crate::db::index::index_sent_file;
 use crate::db::schema::{expand_tilde, load_config, open_reader, open_writer, save_config};
 use crate::db::search::{clear_search_results, drop_search_result, execute_count, execute_search};
-use crate::db::show::{extract_message_part, show_message, show_thread};
+use crate::db::show::{show_message, show_thread};
 use crate::db::tree::thread_tree;
 use crate::db::tag::apply_tags_shown;
 use crate::db::tags::{folders, tag_counts};
@@ -35,6 +35,7 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod find;
+mod parts;
 mod rescan;
 use rescan::read_counts;
 
@@ -520,7 +521,8 @@ fn dispatch_method(
         "count" => handle_count(params, reader_conn, shared),
         "show" => handle_show(params, reader_conn, shared),
         "tags" => handle_tags(params, reader_conn, shared),
-        "part" => handle_part(params, reader_conn, shared),
+        "part" => parts::handle_part(params, reader_conn, shared),
+        "html" => parts::handle_html(params, reader_conn, shared),
         "tag" => handle_tag(params, shared),
         "addresses" => find::handle_addresses(params, shared),
         "configure" => handle_configure(params, shared),
@@ -716,24 +718,6 @@ fn handle_tags(
         Err(_) => tag_counts(conn, None, now_unix(), utc_offset)?,
     };
     Ok(json!({ "tags": tags, "folders": folders(conn)? }))
-}
-
-fn handle_part(
-    params: &Value,
-    reader_conn: Option<&Connection>,
-    shared: &SharedState,
-) -> Result<Value, MailError> {
-    let message_id = req_i64(params, "message")?;
-    let part_i64 = req_i64(params, "part")?;
-    let part_no = usize::try_from(part_i64)
-        .map_err(|_| MailError::Invalid("part must be a positive integer".into()))?;
-    let owned;
-    let conn = if let Some(c) = reader_conn { c } else {
-        owned = open_reader(&shared.paths.index_path)?;
-        &owned
-    };
-    let path = extract_message_part(conn, message_id, part_no, &shared.paths.tmp_dir)?;
-    Ok(json!({ "path": path.to_string_lossy() }))
 }
 
 fn handle_tag(params: &Value, shared: &SharedState) -> Result<Value, MailError> {

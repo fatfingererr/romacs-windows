@@ -40,12 +40,12 @@ fn out_string(out: &mut Vec<u8>, bytes: &[u8], multibyte: bool, skip: usize) -> 
             if !multibyte || c <= 0xc1 { return None; }
             let n = match c {
                 ..=0xdf => 2,
-                ..=0xef => {
+                0xe0..=0xef => {
                     let v = (u32::from(c & 0x0f) << 12) | (u32::from(bytes[p + 1] & 0x3f) << 6) | u32::from(bytes[p + 2] & 0x3f);
                     if (0xd800..=0xdfff).contains(&v) { return None; }
                     3
                 }
-                ..=0xf7 => {
+                0xf0..=0xf7 => {
                     let v = (u32::from(c & 0x07) << 18) | (u32::from(bytes[p + 1] & 0x3f) << 12)
                         | (u32::from(bytes[p + 2] & 0x3f) << 6) | u32::from(bytes[p + 3] & 0x3f);
                     if v > 0x10ffff { return None; }
@@ -130,7 +130,7 @@ impl Leaf<'_> {
     fn json_config(&mut self, args: &[Value], object_types: bool) -> std::result::Result<Config, Fault> {
         let (null, false_) = (self.vm.known_symbol(Known::KeyNull), self.vm.known_symbol(Known::KeyFalse));
         let mut conf = Config { object: ObjectType::HashTable, array: ArrayType::Array, null, false_ };
-        if args.len() % 2 != 0 {
+        if !args.len().is_multiple_of(2) {
             let list = args.iter().rev().fold(Value::NIL, |tail, &v| self.cons(v, tail));
             return Err(Fault::Wrong("plistp", list));
         }
@@ -257,6 +257,8 @@ impl Leaf<'_> {
         let mut walk = crate::annotations::TailWalk::new(object);
         let mut tail = object;
         while let Some((car, cdr)) = self.pair(tail) {
+            // A repeated key writes nothing, but its entry still counts.
+            if depth.steps.tick() { self.native_poll()?; }
             let (key, value, next) = if alist {
                 let (key, value) = self.pair(car).ok_or_else(|| Fault::Wrong("consp", car))?;
                 (key, value, cdr)
@@ -265,13 +267,19 @@ impl Leaf<'_> {
                 (car, value, next)
             };
             if seen.insert(key) {
-                let name = self.symbol_name_ref(key)?.as_bytes();
+                let bare = self.vm.sympos_bare(key);
+                let symbol = self.symbol_key(bare).ok_or_else(|| Fault::Wrong("symbolp", key))?;
                 if !first { out.push(b','); }
                 first = false;
+                // The name as `symbol-name' gives it, never its escaped key.
                 // GNU elides the colon if the byte after it is nonzero.
-                let skip = usize::from(!alist && name.first() == Some(&b':')
-                    && name.get(1).is_some_and(|&byte| byte != 0));
-                out_string(out, name, true, skip).ok_or_else(|| Fault::Wrong("json-value-p", key))?;
+                let written = self.read_symbol_name(bare, symbol, |name| {
+                    let skip = usize::from(!alist && name.bytes.first() == Some(&b':')
+                        && name.bytes.get(1).is_some_and(|&byte| byte != 0));
+                    out_string(out, name.bytes, name.multibyte, skip)
+                });
+                // GNU's error names the name itself, `symbol-name''s string.
+                if written.is_none() { return Err(Fault::Wrong("json-value-p", self.symbol_name_value(bare)?)); }
                 out.push(b':');
                 self.json_out(out, depth, conf, value)?;
             }

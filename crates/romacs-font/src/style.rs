@@ -3,9 +3,7 @@
 //! GNU `font_score` (src/font.c) compares GNU style numerics — the
 //! `weight_table`/`slant_table`/`width_table` values — and orders properties
 //! lexicographically by `face-font-selection-order` (default: width, size,
-//! weight, slant). The inherited `romacs-layout-engine/src/font/selection.rs`
-//! encodes the same policy over core's style enums; a parity test in
-//! layout-engine pins the two together until those enums leave core.
+//! weight, slant).
 
 use romacs_display_protocol::font::FontSlantKind;
 
@@ -71,8 +69,8 @@ pub(crate) struct RequestKey {
     pixel_size_bits: u32,
 }
 
-/// GNU `weight_table` numeric for a CSS weight, via the same CSS buckets as
-/// `romacs_core::face::FontWeight::from_css_weight`.
+/// GNU `weight_table` numeric for a CSS weight, bucketing CSS weights as
+/// GNU's `weight_table` names them.
 pub(crate) fn gnu_weight(css: u16) -> u16 {
     match css {
         0..=150 => 0,

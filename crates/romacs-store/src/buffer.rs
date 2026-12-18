@@ -820,8 +820,10 @@ mod tests {
         assert_eq!(snap.props().single_prop_change(Forward, 0, len, fontified), (len, 0));
     }
 
+    /// An edit whose plist equals the next run's in another order keeps its
+    /// own order and leaves the next run's alone, as GNU's intervals do.
     #[test]
-    fn right_edge_merge_keeps_left_plist_order_s3b04() {
+    fn right_edge_keeps_each_plist_order_s3b04() {
         use super::{Buffer, Piece};
         use crate::props::{Key, PropSet, Typed, tests::V};
         let (p, q) = (Key(10), Key(11));
@@ -831,8 +833,8 @@ mod tests {
         assert!(buf.set_prop_set(0..2, left));
         assert!(buf.set_prop_set(2..4, right));
         assert!(buf.put_props(1..2, &[(p, V::N(3), Typed::None)]));
-        let keys: Vec<Key> = buf.props_at(1).props().iter().map(|e| e.key).collect();
-        assert_eq!(keys, vec![p, q]);
-        assert_eq!(buf.props().count(), 2);
+        let keys = |at: usize| -> Vec<Key> { buf.props_at(at).props().iter().map(|e| e.key).collect() };
+        assert_eq!((keys(1), keys(2)), (vec![p, q], vec![q, p]));
+        assert_eq!(buf.props().count(), 3);
     }
 }

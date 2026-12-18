@@ -1,59 +1,17 @@
-//! Type-safe atlas primitives for the glyph atlas refactor.
+//! Atlas primitives: one material enum, and the handles that name a glyph
+//! on one of its pages.
 //!
 //! These types enforce invariants at construction time so the renderer
-//! cannot accidentally use zero-size rectangles, mismatched materials,
-//! or stale atlas coordinates.
-//!
-//! No behavior change — these types are introduced alongside the existing
-//! per-glyph texture path and will be wired in during later steps.
+//! cannot accidentally use zero-size rectangles or stale atlas coordinates.
 
-use romacs_display_protocol::font::GlyphSampling;
 use std::fmt;
-use std::marker::PhantomData;
 use std::num::NonZeroU32;
 
 // ---------------------------------------------------------------------------
-// Material marker types
+// Material
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AlphaMask;
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SubpixelMask;
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ColorRgba;
-
-mod private {
-    pub trait Sealed {}
-    impl Sealed for super::AlphaMask {}
-    impl Sealed for super::SubpixelMask {}
-    impl Sealed for super::ColorRgba {}
-}
-
-pub trait GlyphMaterial: private::Sealed + 'static {
-    const KIND: GlyphMaterialKind;
-    const TEXTURE_FORMAT: wgpu::TextureFormat;
-    const BYTES_PER_PIXEL: u32;
-}
-
-impl GlyphMaterial for AlphaMask {
-    const KIND: GlyphMaterialKind = GlyphMaterialKind::AlphaMask;
-    const TEXTURE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
-    const BYTES_PER_PIXEL: u32 = 1;
-}
-
-impl GlyphMaterial for SubpixelMask {
-    const KIND: GlyphMaterialKind = GlyphMaterialKind::SubpixelMask;
-    const TEXTURE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
-    const BYTES_PER_PIXEL: u32 = 4;
-}
-
-impl GlyphMaterial for ColorRgba {
-    const KIND: GlyphMaterialKind = GlyphMaterialKind::ColorRgba;
-    const TEXTURE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
-    const BYTES_PER_PIXEL: u32 = 4;
-}
-
+/// The pixel format of an atlas page; each has its own pages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum GlyphMaterialKind {
     AlphaMask,
@@ -62,19 +20,33 @@ pub enum GlyphMaterialKind {
 }
 
 impl GlyphMaterialKind {
+    pub const ALL: [Self; 3] = [Self::AlphaMask, Self::SubpixelMask, Self::ColorRgba];
+
     pub fn texture_format(self) -> wgpu::TextureFormat {
         match self {
-            Self::AlphaMask => AlphaMask::TEXTURE_FORMAT,
-            Self::SubpixelMask => SubpixelMask::TEXTURE_FORMAT,
-            Self::ColorRgba => ColorRgba::TEXTURE_FORMAT,
+            Self::AlphaMask => wgpu::TextureFormat::R8Unorm,
+            Self::SubpixelMask => wgpu::TextureFormat::Rgba8Unorm,
+            Self::ColorRgba => wgpu::TextureFormat::Rgba8UnormSrgb,
         }
     }
 
     pub fn bytes_per_pixel(self) -> u32 {
         match self {
-            Self::AlphaMask => AlphaMask::BYTES_PER_PIXEL,
-            Self::SubpixelMask => SubpixelMask::BYTES_PER_PIXEL,
-            Self::ColorRgba => ColorRgba::BYTES_PER_PIXEL,
+            Self::AlphaMask => 1,
+            Self::SubpixelMask | Self::ColorRgba => 4,
+        }
+    }
+
+    /// This material's slot in per-material arrays.
+    pub(crate) const fn index(self) -> usize {
+        self as usize
+    }
+
+    pub(crate) fn page_label(self) -> &'static str {
+        match self {
+            Self::AlphaMask => "Atlas Alpha Page",
+            Self::SubpixelMask => "Atlas Subpixel Page",
+            Self::ColorRgba => "Atlas Color Page",
         }
     }
 }
@@ -83,56 +55,16 @@ impl GlyphMaterialKind {
 // Page ID
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub struct PageId<M: GlyphMaterial> {
-    raw: NonZeroU32,
-    _marker: PhantomData<M>,
-}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PageId(NonZeroU32);
 
-impl<M: GlyphMaterial> PageId<M> {
+impl PageId {
     pub fn new(raw: NonZeroU32) -> Self {
-        Self {
-            raw,
-            _marker: PhantomData,
-        }
+        Self(raw)
     }
 
     pub fn get(self) -> u32 {
-        self.raw.get()
-    }
-}
-
-impl<M: GlyphMaterial> fmt::Debug for PageId<M> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PageId")
-            .field("raw", &self.raw)
-            .field("material", &M::KIND)
-            .finish()
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct PageToken<M: GlyphMaterial> {
-    index: NonZeroU32,
-    generation: u32,
-    _marker: PhantomData<M>,
-}
-
-impl<M: GlyphMaterial> PageToken<M> {
-    pub fn new(index: NonZeroU32, generation: u32) -> Self {
-        Self {
-            index,
-            generation,
-            _marker: PhantomData,
-        }
-    }
-
-    pub fn index(self) -> u32 {
-        self.index.get()
-    }
-
-    pub fn generation(self) -> u32 {
-        self.generation
+        self.0.get()
     }
 }
 
@@ -273,33 +205,21 @@ pub struct GlyphMetrics {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct AtlasEntry<M: GlyphMaterial> {
-    page: PageId<M>,
+pub struct AtlasEntry {
+    page: PageId,
     generation: u32,
     rect: AtlasContentRect,
     uv: UvRect,
     metrics: GlyphMetrics,
-    sampling: GlyphSampling,
 }
 
-impl<M: GlyphMaterial> AtlasEntry<M> {
+impl AtlasEntry {
     pub fn new(
-        page: PageId<M>,
+        page: PageId,
         generation: u32,
         rect: AtlasContentRect,
         uv: UvRect,
         metrics: GlyphMetrics,
-    ) -> Self {
-        Self::new_with_sampling(page, generation, rect, uv, metrics, GlyphSampling::Linear)
-    }
-
-    pub(crate) fn new_with_sampling(
-        page: PageId<M>,
-        generation: u32,
-        rect: AtlasContentRect,
-        uv: UvRect,
-        metrics: GlyphMetrics,
-        sampling: GlyphSampling,
     ) -> Self {
         Self {
             page,
@@ -307,11 +227,10 @@ impl<M: GlyphMaterial> AtlasEntry<M> {
             rect,
             uv,
             metrics,
-            sampling,
         }
     }
 
-    pub fn page(self) -> PageId<M> {
+    pub fn page(self) -> PageId {
         self.page
     }
     pub fn generation(self) -> u32 {
@@ -319,9 +238,6 @@ impl<M: GlyphMaterial> AtlasEntry<M> {
     }
     pub(crate) fn matches_generation(self, generation: u32) -> bool {
         self.generation == generation
-    }
-    pub fn token(self) -> PageToken<M> {
-        PageToken::new(NonZeroU32::new(self.page.get()).unwrap(), self.generation)
     }
     pub fn rect(self) -> AtlasContentRect {
         self.rect
@@ -332,19 +248,25 @@ impl<M: GlyphMaterial> AtlasEntry<M> {
     pub fn metrics(self) -> GlyphMetrics {
         self.metrics
     }
-    pub fn sampling(self) -> GlyphSampling {
-        self.sampling
-    }
 }
 
+/// An atlas entry, tagged by the material of the page it lives on.
 #[derive(Debug, Clone, Copy)]
 pub enum AnyAtlasEntry {
-    Alpha(AtlasEntry<AlphaMask>),
-    Subpixel(AtlasEntry<SubpixelMask>),
-    Color(AtlasEntry<ColorRgba>),
+    Alpha(AtlasEntry),
+    Subpixel(AtlasEntry),
+    Color(AtlasEntry),
 }
 
 impl AnyAtlasEntry {
+    pub(crate) fn new(material: GlyphMaterialKind, entry: AtlasEntry) -> Self {
+        match material {
+            GlyphMaterialKind::AlphaMask => Self::Alpha(entry),
+            GlyphMaterialKind::SubpixelMask => Self::Subpixel(entry),
+            GlyphMaterialKind::ColorRgba => Self::Color(entry),
+        }
+    }
+
     pub(crate) fn material_kind(self) -> GlyphMaterialKind {
         match self {
             Self::Alpha(_) => GlyphMaterialKind::AlphaMask,
@@ -353,57 +275,31 @@ impl AnyAtlasEntry {
         }
     }
 
+    pub fn entry(self) -> AtlasEntry {
+        match self {
+            Self::Alpha(entry) | Self::Subpixel(entry) | Self::Color(entry) => entry,
+        }
+    }
+
     pub fn advance_width(self) -> f32 {
-        match self {
-            Self::Alpha(e) => e.metrics().advance_width,
-            Self::Subpixel(e) => e.metrics().advance_width,
-            Self::Color(e) => e.metrics().advance_width,
-        }
+        self.metrics().advance_width
     }
 
+    /// The draw-batch key of this entry's page.
     pub(crate) fn page_id_value(self) -> (GlyphMaterialKind, u32) {
-        match self {
-            Self::Alpha(e) => (GlyphMaterialKind::AlphaMask, e.page().get()),
-            Self::Subpixel(e) => (GlyphMaterialKind::SubpixelMask, e.page().get()),
-            Self::Color(e) => (GlyphMaterialKind::ColorRgba, e.page().get()),
-        }
-    }
-
-    pub(crate) fn binding_id_value(self) -> (GlyphMaterialKind, u32, GlyphSampling) {
-        let (material, page) = self.page_id_value();
-        (material, page, self.sampling())
-    }
-
-    pub fn sampling(self) -> GlyphSampling {
-        match self {
-            Self::Alpha(e) => e.sampling(),
-            Self::Subpixel(e) => e.sampling(),
-            Self::Color(e) => e.sampling(),
-        }
+        (self.material_kind(), self.entry().page().get())
     }
 
     pub fn rect(self) -> AtlasContentRect {
-        match self {
-            Self::Alpha(e) => e.rect(),
-            Self::Subpixel(e) => e.rect(),
-            Self::Color(e) => e.rect(),
-        }
+        self.entry().rect()
     }
 
     pub fn uv(self) -> UvRect {
-        match self {
-            Self::Alpha(e) => e.uv(),
-            Self::Subpixel(e) => e.uv(),
-            Self::Color(e) => e.uv(),
-        }
+        self.entry().uv()
     }
 
     pub fn metrics(self) -> GlyphMetrics {
-        match self {
-            Self::Alpha(e) => e.metrics(),
-            Self::Subpixel(e) => e.metrics(),
-            Self::Color(e) => e.metrics(),
-        }
+        self.entry().metrics()
     }
 }
 
@@ -411,11 +307,12 @@ impl AnyAtlasEntry {
 // Rasterized glyph pixels
 // ---------------------------------------------------------------------------
 
+/// One glyph's pixels in its material's page format.
 #[derive(Debug)]
-pub(crate) enum RasterizedGlyphPixels {
-    Alpha { size: PixelSize, bytes: Vec<u8> },
-    Subpixel { size: PixelSize, rgba: Vec<u8> },
-    Color { size: PixelSize, rgba_srgb: Vec<u8> },
+pub(crate) struct RasterizedGlyphPixels {
+    pub material: GlyphMaterialKind,
+    pub size: PixelSize,
+    pub bytes: Vec<u8>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -476,30 +373,15 @@ impl std::error::Error for GlyphAtlasError {}
 
 impl RasterizedGlyphPixels {
     pub fn validated(self) -> Result<Self, GlyphAtlasError> {
-        let (size, bytes, bpp, material) = match &self {
-            Self::Alpha { size, bytes } => (size, bytes, 1u32, GlyphMaterialKind::AlphaMask),
-            Self::Subpixel { size, rgba } => (size, rgba, 4u32, GlyphMaterialKind::SubpixelMask),
-            Self::Color { size, rgba_srgb } => {
-                (size, rgba_srgb, 4u32, GlyphMaterialKind::ColorRgba)
-            }
-        };
-        let expected = (size.width() * size.height() * bpp) as usize;
-        if bytes.len() != expected {
+        let expected = (self.size.width() * self.size.height() * self.material.bytes_per_pixel()) as usize;
+        if self.bytes.len() != expected {
             return Err(GlyphAtlasError::PixelDataLength {
-                material,
+                material: self.material,
                 expected,
-                actual: bytes.len(),
+                actual: self.bytes.len(),
             });
         }
         Ok(self)
-    }
-
-    pub fn size(&self) -> PixelSize {
-        match self {
-            Self::Alpha { size, .. } => *size,
-            Self::Subpixel { size, .. } => *size,
-            Self::Color { size, .. } => *size,
-        }
     }
 }
 

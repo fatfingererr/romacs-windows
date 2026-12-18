@@ -45,6 +45,8 @@ use std::ffi::OsString;
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 
+mod keyed;
+
 /// The format written to the manifest.
 pub const FORMAT: &str = "romacs-world 3";
 /// Set in a builder: the store it publishes to.
@@ -181,7 +183,7 @@ fn content_digest(file: &std::fs::File, len: u64) -> std::io::Result<[u8; 32]> {
         }
     };
     let threads = chunks.min(8);
-    let parts: Vec<std::io::Result<Vec<(usize, [u8; 32])>>> = std::thread::scope(|scope| {
+    let parts: Vec<_> = std::thread::scope(|scope| {
         // A worker that cannot start (an address-space limit) leaves its
         // chunks to the others; this thread takes part too.
         let workers: Vec<_> = (1..threads)
@@ -512,7 +514,7 @@ fn world_key(store: &Path, recipe: &[String], remember: bool) -> std::io::Result
     let executable = file_digest(store, &host::open_world_file("/proc/self/exe")?, remember)?;
     let libraries = libraries_digest()
         .map_err(|e| std::io::Error::other(format!("the libraries this process loaded cannot all be identified: {e}")))?;
-    let mut text = format!("executable {}\nlibraries {}\n", hex(&executable), hex(&libraries));
+    let mut text = format!("executable {}\nlibraries {}\npage-size {}\n", hex(&executable), hex(&libraries), host::page_size());
     for line in recipe {
         text.push_str(line);
         text.push('\n');
@@ -544,10 +546,8 @@ impl World {
     /// bound; with REPLAY, when its records also still hold.
     fn read_only(store: &Path, recipe: Vec<String>, replay: bool) -> Result<(World, std::fs::File), Json> {
         let fail = |e: std::io::Error| json!({"store": e.to_string()});
-        let store = store_path(store).map_err(fail)?;
-        checked_store(&store, host::getenv("HOME").map(PathBuf::from).as_deref()).map_err(fail)?;
-        let key = world_key(&store, &recipe, false).map_err(fail)?;
-        let world = World { store, key, recipe };
+        checked_store(&store_path(store).map_err(fail)?, host::getenv("HOME").map(PathBuf::from).as_deref()).map_err(fail)?;
+        let world = World::keyed(store, recipe).map_err(fail)?;
         let manifest = if replay { world.checked_manifest(false, None) } else { world.published_manifest() }
             .map_err(|reason| world.explained(reason))?;
         let image = world.checked_image(&manifest, false)?;
@@ -1050,7 +1050,7 @@ impl World {
     /// into place, so another identity means another publication.
     fn publication(&self) -> Option<FileIdentity> {
         use std::os::unix::fs::MetadataExt;
-        let meta = host::metadata(&self.file(".json")).ok()?;
+        let meta = host::metadata(self.file(".json")).ok()?;
         Some(FileIdentity { device: meta.dev(), inode: meta.ino(), modified: (meta.mtime(), meta.mtime_nsec()) })
     }
 
@@ -2310,7 +2310,7 @@ mod tests {
         // A restored process maps HELD: it holds its use lock shared.
         let in_use = std::fs::File::open(dir.join(format!("{held}.use"))).unwrap();
         assert!(host::lock(&in_use, host::Flock::Shared).unwrap());
-        assert_eq!(current.prune().unwrap(), [old.clone()]);
+        assert_eq!(current.prune().unwrap(), std::slice::from_ref(&old));
         let names: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
         assert!(!names.iter().any(|n| n.starts_with(&old)), "{names:?}");
         assert_eq!(names.iter().filter(|n| n.starts_with(&held)).count(), 6);

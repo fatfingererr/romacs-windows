@@ -514,6 +514,7 @@ fn an_exec_whose_new_binary_cannot_resume_falls_back() {
     assert_eq!(fds(before.pid), held, "a fallback leaves no descriptor behind");
     let refused = client.exec(Path::new("/bin/false")).unwrap_err();
     assert!(refused.contains("/bin/false refuses this keeper's table"), "{refused}");
+    assert!(refused.ends_with(&format!(" (socket {})", keeper.socket.display())), "an exec's failure names the socket: {refused}");
     assert!(client.list().is_ok(), "a refused exec changes nothing, the connection included");
     // A binary that passes the check and is gone at the exec: the keeper
     // goes on, and its sessions reconnect to it unchanged.

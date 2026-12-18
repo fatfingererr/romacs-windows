@@ -6,6 +6,7 @@
 //! that paints.
 use std::{cell::RefCell, rc::Rc};
 #[path = "support/gui_probe.rs"]
+#[expect(dead_code, reason = "uses the display host and printer on its own VM")]
 mod gui_probe;
 
 struct Engine(Rc<RefCell<romacs_layout::LayoutEngine>>);
@@ -57,7 +58,7 @@ impl Session {
     fn painted(&mut self) -> (Vec<romacs_layout_input::WindowSnapshot>, Vec<(i64, [f32; 4])>) {
         let snapshot = self.vm.frame_snapshot(self.width, self.height).unwrap();
         self.presentation += 1;
-        let (frame, ends) = self.engine.borrow_mut().layout_frame(&snapshot, self.presentation, None).unwrap();
+        let (frame, ends) = self.engine.borrow_mut().layout_frame(&std::rc::Rc::new(snapshot.clone()), self.presentation, None).unwrap();
         self.vm.display_apply_layout(&ends).unwrap();
         let cursors = frame.window_cursors.iter().map(|c| (c.window_id.get(), [c.x, c.y, c.width, c.height])).collect();
         (snapshot.windows.iter().map(|w| w.snapshot.clone()).collect(), cursors)
@@ -621,7 +622,8 @@ fn tricky(s: &mut Session, elements: bool) {
 }
 fn tricky_text(s: &mut Session) { tricky(s, false); }
 fn tricky_elements(s: &mut Session) { tricky(s, true); }
-const PATHS: [(&str, fn(&mut Session)); 2] = [("characters", tricky_text), ("elements", tricky_elements)];
+type Path = (&'static str, fn(&mut Session));
+const PATHS: [Path; 2] = [("characters", tricky_text), ("elements", tricky_elements)];
 
 /// Compare each display change over both conversion paths.
 fn compare_tricky_changes(changes: &[(&str, &str)]) {

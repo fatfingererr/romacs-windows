@@ -79,3 +79,15 @@ impl Kind {
         })
     }
 }
+
+impl super::Leaf<'_> {
+    /// OBJECT is a closure of code loaded from a compiled-Lisp artifact
+    /// (`Function::artifact`): a compiled function, as GNU's from a `.elc`
+    /// file is, where one read from source is its interpreted function.
+    pub(crate) fn artifact_closure(&self, object: crate::Value) -> bool {
+        object.index_if(4)
+            .and_then(|index| self.vm.closures.get(index))
+            .and_then(|closure| self.vm.functions.get(closure.function))
+            .is_some_and(|function| function.artifact)
+    }
+}

@@ -11,110 +11,6 @@ impl Vm {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn roots(vm: &Vm, buffer: Value) -> [Value; 4] {
-        match vm.object_if(buffer).unwrap() {
-            Object::Buffer(b) => b.case_tables,
-            Object::ByteBuffer(b) => b.case_tables,
-            _ => panic!("buffer required"),
-        }
-    }
-
-    #[test]
-    fn casetab_reset_installs_current_standard_four_roots() {
-        let mut vm = Vm::new();
-        vm.eval_source_raw("(set-case-table (make-char-table 'case-table)) (set-standard-case-table (make-char-table 'case-table)) (kill-all-local-variables)").unwrap();
-        let buffer = vm.buffer_cell();
-        assert_eq!(roots(&vm, buffer), vm.standard_case_tables);
-    }
-
-    #[test]
-    fn casetab_new_and_reset_buffers_snapshot_current_standard_extras() {
-        for action in ["(get-buffer-create \"new-case\")", "(progn (kill-all-local-variables) (current-buffer))"] {
-            let mut vm = Vm::new();
-            let source = format!("(let ((d (standard-case-table))) (current-buffer) (dotimes (i 3) (set-char-table-extra-slot d i (make-char-table 'case-table))) {action})");
-            let buffer = vm.eval_source_raw(&source).unwrap();
-            let down = vm.standard_case_tables[0];
-            let Object::CharTable(t) = vm.object_if(down).unwrap() else { unreachable!() };
-            assert_eq!(roots(&vm, buffer), [down, t.extras()[0], t.extras()[1], t.extras()[2]]);
-        }
-    }
-
-    #[test]
-    fn casetab_creation_and_reset_regenerate_missing_standard_extras() {
-        for action in ["(get-buffer-create \"new-case\")", "(progn (kill-all-local-variables) (current-buffer))"] {
-            let mut vm = Vm::new();
-            let source = format!("(let ((d (standard-case-table))) (current-buffer) (dotimes (i 3) (set-char-table-extra-slot d i nil)) {action})");
-            let buffer = vm.eval_source_raw(&source).unwrap();
-            let down = vm.standard_case_tables[0];
-            let Object::CharTable(t) = vm.object_if(down).unwrap() else { unreachable!() };
-            let expected = [down, t.extras()[0], t.extras()[1], t.extras()[2]];
-            assert!(expected.iter().all(|v| matches!(vm.object_if(*v), Some(Object::CharTable(_)))));
-            assert_eq!(roots(&vm, buffer), expected);
-        }
-    }
-
-    #[test]
-    fn casetab_creation_and_reset_reject_malformed_standard_extras() {
-        for action in ["(get-buffer-create \"new-case\")", "(kill-all-local-variables)"] {
-            let mut vm = Vm::new();
-            let source = format!("(let ((d (standard-case-table))) (current-buffer) (set-char-table-extra-slot d 0 17) (condition-case e {action} (error (list (car e) (car (cdr e)) (eq d (car (cdr (cdr e))))))))");
-            let result = vm.eval_source_raw(&source).unwrap();
-            assert_eq!(vm.display(result).unwrap(), "(wrong-type-argument case-table-p t)", "{action}");
-        }
-    }
-
-    #[test]
-    fn casetab_a_rootless_buffer_keeps_the_standard_it_stood_for() {
-        // A buffer with no roots of its own (made before the standard tables
-        // existed) stands for the standard ones.  Another buffer's own table
-        // leaves it so; a new standard has it take the old one first.
-        let mut vm = Vm::new();
-        let first = vm.eval_source_raw("(current-buffer)").unwrap();
-        match vm.objects.entry_mut(first.index(0).unwrap() - 1) {
-            Object::Buffer(b) => b.case_tables = [Value::NIL; 4],
-            _ => unreachable!(),
-        }
-        let result = vm.eval_source_raw(
-            "(let ((old (standard-case-table)))
-               (with-temp-buffer (set-case-table (make-char-table 'case-table)))
-               (set-standard-case-table (make-char-table 'case-table))
-               (list (eq old (current-case-table)) (eq old (standard-case-table))))").unwrap();
-        assert_eq!(vm.display(result).unwrap(), "(t nil)");
-    }
-
-    #[test]
-    fn casetab_canonicalization_invalid_up_mapping_requires_character() {
-        for invalid in ["nil", "-1", "4194304", "'bad"] {
-            let mut vm = Vm::new();
-            let source = format!("(let ((d (make-char-table 'case-table)) (up (make-char-table 'case-table))) (aset d 65 97) (aset up 97 {invalid}) (set-char-table-extra-slot d 0 up) (condition-case e (set-case-table d) (error e)))");
-            let result = vm.eval_source_raw(&source).unwrap();
-            let expected = format!("(wrong-type-argument characterp {})", if invalid == "'bad" { "bad" } else { invalid });
-            assert_eq!(vm.display(result).unwrap(), expected);
-        }
-    }
-
-    #[test]
-    fn casetab_installed_upcase_is_independent_of_mutated_extras() {
-        let mut vm = Vm::new();
-        vm.eval_source_raw("(let ((d (copy-sequence (standard-case-table)))) (set-case-table d) (set-char-table-extra-slot d 0 nil) (set-char-table-extra-slot d 1 nil) (set-char-table-extra-slot d 2 nil))").unwrap();
-        vm.collect(&mut []);
-        let mut leaf = Leaf { vm: &mut vm };
-        let up = leaf.current_case_mapping(false).ok().unwrap();
-        assert_eq!(
-            leaf.char_table_element(up, 97).ok().unwrap().integer_value(),
-            Some(65)
-        );
-        let down = leaf.current_case_mapping(true).ok().unwrap();
-        assert_eq!(
-            leaf.char_table_element(down, 65).ok().unwrap().integer_value(),
-            Some(97)
-        );
-    }
-}
 use crate::char_table::{CharTable, CharTableNode, CharTableNodeHandle, CharTableSlot};
 
 impl Leaf<'_> {
@@ -291,11 +187,9 @@ impl Leaf<'_> {
         let mut ranges: Vec<(usize, usize, Value)> = Vec::new();
         for pair in points.windows(2) {
             let value = self.char_table_element(table, pair[0])?;
-            if let Some(last) = ranges.last_mut() {
-                if last.2 == value {
-                    last.1 = pair[1] - 1;
-                    continue;
-                }
+            if let Some(last) = ranges.last_mut() && last.2 == value {
+                last.1 = pair[1] - 1;
+                continue;
             }
             ranges.push((pair[0], pair[1] - 1, value));
         }
@@ -375,5 +269,110 @@ impl Leaf<'_> {
             }
         }
         Ok(table)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn roots(vm: &Vm, buffer: Value) -> [Value; 4] {
+        match vm.object_if(buffer).unwrap() {
+            Object::Buffer(b) => b.case_tables,
+            Object::ByteBuffer(b) => b.case_tables,
+            _ => panic!("buffer required"),
+        }
+    }
+
+    #[test]
+    fn casetab_reset_installs_current_standard_four_roots() {
+        let mut vm = Vm::new();
+        vm.eval_source_raw("(set-case-table (make-char-table 'case-table)) (set-standard-case-table (make-char-table 'case-table)) (kill-all-local-variables)").unwrap();
+        let buffer = vm.buffer_cell();
+        assert_eq!(roots(&vm, buffer), vm.standard_case_tables);
+    }
+
+    #[test]
+    fn casetab_new_and_reset_buffers_snapshot_current_standard_extras() {
+        for action in ["(get-buffer-create \"new-case\")", "(progn (kill-all-local-variables) (current-buffer))"] {
+            let mut vm = Vm::new();
+            let source = format!("(let ((d (standard-case-table))) (current-buffer) (dotimes (i 3) (set-char-table-extra-slot d i (make-char-table 'case-table))) {action})");
+            let buffer = vm.eval_source_raw(&source).unwrap();
+            let down = vm.standard_case_tables[0];
+            let Object::CharTable(t) = vm.object_if(down).unwrap() else { unreachable!() };
+            assert_eq!(roots(&vm, buffer), [down, t.extras()[0], t.extras()[1], t.extras()[2]]);
+        }
+    }
+
+    #[test]
+    fn casetab_creation_and_reset_regenerate_missing_standard_extras() {
+        for action in ["(get-buffer-create \"new-case\")", "(progn (kill-all-local-variables) (current-buffer))"] {
+            let mut vm = Vm::new();
+            let source = format!("(let ((d (standard-case-table))) (current-buffer) (dotimes (i 3) (set-char-table-extra-slot d i nil)) {action})");
+            let buffer = vm.eval_source_raw(&source).unwrap();
+            let down = vm.standard_case_tables[0];
+            let Object::CharTable(t) = vm.object_if(down).unwrap() else { unreachable!() };
+            let expected = [down, t.extras()[0], t.extras()[1], t.extras()[2]];
+            assert!(expected.iter().all(|v| matches!(vm.object_if(*v), Some(Object::CharTable(_)))));
+            assert_eq!(roots(&vm, buffer), expected);
+        }
+    }
+
+    #[test]
+    fn casetab_creation_and_reset_reject_malformed_standard_extras() {
+        for action in ["(get-buffer-create \"new-case\")", "(kill-all-local-variables)"] {
+            let mut vm = Vm::new();
+            let source = format!("(let ((d (standard-case-table))) (current-buffer) (set-char-table-extra-slot d 0 17) (condition-case e {action} (error (list (car e) (car (cdr e)) (eq d (car (cdr (cdr e))))))))");
+            let result = vm.eval_source_raw(&source).unwrap();
+            assert_eq!(vm.display(result).unwrap(), "(wrong-type-argument case-table-p t)", "{action}");
+        }
+    }
+
+    #[test]
+    fn casetab_a_rootless_buffer_keeps_the_standard_it_stood_for() {
+        // A buffer with no roots of its own (made before the standard tables
+        // existed) stands for the standard ones.  Another buffer's own table
+        // leaves it so; a new standard has it take the old one first.
+        let mut vm = Vm::new();
+        let first = vm.eval_source_raw("(current-buffer)").unwrap();
+        match vm.objects.entry_mut(first.index(0).unwrap() - 1) {
+            Object::Buffer(b) => b.case_tables = [Value::NIL; 4],
+            _ => unreachable!(),
+        }
+        let result = vm.eval_source_raw(
+            "(let ((old (standard-case-table)))
+               (with-temp-buffer (set-case-table (make-char-table 'case-table)))
+               (set-standard-case-table (make-char-table 'case-table))
+               (list (eq old (current-case-table)) (eq old (standard-case-table))))").unwrap();
+        assert_eq!(vm.display(result).unwrap(), "(t nil)");
+    }
+
+    #[test]
+    fn casetab_canonicalization_invalid_up_mapping_requires_character() {
+        for invalid in ["nil", "-1", "4194304", "'bad"] {
+            let mut vm = Vm::new();
+            let source = format!("(let ((d (make-char-table 'case-table)) (up (make-char-table 'case-table))) (aset d 65 97) (aset up 97 {invalid}) (set-char-table-extra-slot d 0 up) (condition-case e (set-case-table d) (error e)))");
+            let result = vm.eval_source_raw(&source).unwrap();
+            let expected = format!("(wrong-type-argument characterp {})", if invalid == "'bad" { "bad" } else { invalid });
+            assert_eq!(vm.display(result).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn casetab_installed_upcase_is_independent_of_mutated_extras() {
+        let mut vm = Vm::new();
+        vm.eval_source_raw("(let ((d (copy-sequence (standard-case-table)))) (set-case-table d) (set-char-table-extra-slot d 0 nil) (set-char-table-extra-slot d 1 nil) (set-char-table-extra-slot d 2 nil))").unwrap();
+        vm.collect(&mut []);
+        let mut leaf = Leaf { vm: &mut vm };
+        let up = leaf.current_case_mapping(false).ok().unwrap();
+        assert_eq!(
+            leaf.char_table_element(up, 97).ok().unwrap().integer_value(),
+            Some(65)
+        );
+        let down = leaf.current_case_mapping(true).ok().unwrap();
+        assert_eq!(
+            leaf.char_table_element(down, 65).ok().unwrap().integer_value(),
+            Some(97)
+        );
     }
 }

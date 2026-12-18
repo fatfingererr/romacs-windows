@@ -36,7 +36,7 @@ pub(super) fn start(_: &mut Locked) -> u8 {
 pub(super) struct Unmapped(std::convert::Infallible);
 
 /// Give pages of an arena back: there are none.
-pub(super) fn release(words: Words, _: usize, _: usize) {
+pub(super) fn release(words: Words, _: usize, _: usize) -> usize {
     match words.none.0 {}
 }
 
@@ -56,6 +56,14 @@ pub fn executable_base() -> usize {
 /// The kernel's page size, which is the arena's on x86-64.
 pub(super) fn kernel_page() -> usize {
     PAGE
+}
+
+/// The whole pages (`kernel_page`) inside the LEN bytes at AT, as (start,
+/// len), or None: as Unix asks of its kernel's page.
+pub(super) fn whole_os_pages(at: usize, len: usize) -> Option<(usize, usize)> {
+    let start = at.checked_next_multiple_of(PAGE)?;
+    let end = at.checked_add(len)? / PAGE * PAGE;
+    (end > start).then(|| (start, end - start))
 }
 
 /// Whether a heap table may take its one large reservation (`table.rs`):

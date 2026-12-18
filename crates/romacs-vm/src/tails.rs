@@ -222,6 +222,35 @@ impl Vm {
         Ok(prev)
     }
 
+    /// The characters of multibyte string SEQ in reverse order, in their
+    /// internal form: read, then written, a part at a time, polled between
+    /// parts (`Vm::kernel_poll`). It makes a new string, so a quit leaves
+    /// SEQ as it was.
+    fn reversed_characters<const SCOPED: bool>(&mut self, seq: Value) -> Result<Vec<u8>> {
+        const PART: usize = crate::quit::KERNEL_CHUNK;
+        let (mut chars, mut read) = (Vec::new(), 0);
+        loop {
+            let text = self.str_view(seq).ok_or("string required")?;
+            let bytes = text.bytes();
+            if read == 0 { chars.reserve(text.len()); }
+            let part = crate::lstring::byte_parts(&bytes[read..], true, PART).next().unwrap_or_default();
+            chars.extend(crate::lstring::chars_of(part, true));
+            read += part.len();
+            if read >= bytes.len() { break; }
+            self.kernel_poll::<SCOPED>()?;
+        }
+        let mut out = Vec::with_capacity(read);
+        let mut buf = [0u8; 8];
+        for (k, run) in chars.rchunks(PART).enumerate() {
+            if k > 0 { self.kernel_poll::<SCOPED>()?; }
+            for &c in run.iter().rev() {
+                let n = crate::lstring::char_string(c, &mut buf);
+                out.extend_from_slice(&buf[..n]);
+            }
+        }
+        Ok(out)
+    }
+
     pub(super) fn core_nreverse<const SCOPED: bool>(&mut self, seq: Value) -> Result<Value> {
         if seq == Value::NIL {
             return Ok(seq);
@@ -233,17 +262,10 @@ impl Vm {
             // Freverse: a fresh string; unibyte exactly when chars == bytes.
             let unibyte = text.len() == text.bytes().len();
             let multibyte = !unibyte && text.is_multibyte();
-            let bytes = if unibyte || !text.is_multibyte() {
-                text.bytes().iter().rev().copied().collect::<Vec<u8>>()
+            let bytes = if multibyte {
+                self.reversed_characters::<SCOPED>(seq)?
             } else {
-                let mut out = Vec::with_capacity(text.bytes().len());
-                let chars: Vec<u32> = text.chars().collect();
-                let mut buf = [0u8; 8];
-                for c in chars.into_iter().rev() {
-                    let n = crate::lstring::char_string(c, &mut buf);
-                    out.extend_from_slice(&buf[..n]);
-                }
-                out
+                text.bytes().iter().rev().copied().collect::<Vec<u8>>()
             };
             return Ok(self.make_lisp_string(bytes, multibyte));
         }

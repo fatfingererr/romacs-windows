@@ -60,6 +60,7 @@ pub mod host;
 pub mod syntax_class;
 #[cfg(test)]
 mod test_utils;
+#[cfg(test)]
 mod tls_scope;
 
 pub use case_table::{CaseTable, EmacsStr, EmacsText, emacs_downcase_compat};
@@ -81,6 +82,6 @@ pub use engine::search::{HorizonSearch, re_search, re_search_horizon};
 // Host boundary: syntax and case.
 pub use engine::class::{char_class_bit, char_in_classes};
 pub use engine::syntax::{
-    DefaultSyntaxLookup, LookupClassKey, SyntaxCacheKey, SyntaxLookup, default_char_has_category,
+    DefaultSyntaxLookup, SyntaxLookup, default_char_has_category,
 };
 pub use engine::translate::{AsciiPreimage, CaseTranslation};

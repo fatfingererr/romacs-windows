@@ -142,8 +142,7 @@ impl Publisher {
 
     pub(crate) fn capture(
         &mut self,
-        primary: &mut Grid<Cell>,
-        alternate: &mut Grid<Cell>,
+        (primary, alternate): (&mut Grid<Cell>, &mut Grid<Cell>),
         active_alt: bool,
         history: bool,
         mut state: State,

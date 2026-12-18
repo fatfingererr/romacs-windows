@@ -31,9 +31,11 @@ fn rounded_rect_vertex_size() {
 
 #[test]
 fn uniforms_size() {
-    // screen_size: [f32; 2] = 8, time = 4, content_alpha = 4
-    // => 16 bytes (the uniform address space's 16-byte multiple)
-    assert_eq!(size_of::<Uniforms>(), 16);
+    // screen_size: [f32; 2] = 8, content_alpha = 4, clip_radius = 4,
+    // clip_rect: [f32; 4] = 16 => 32 bytes, clip_rect at WGSL's vec4
+    // offset 16
+    assert_eq!(size_of::<Uniforms>(), 32);
+    assert_eq!(std::mem::offset_of!(Uniforms, clip_rect), 16);
 }
 
 // ---- Alignment tests (all repr(C) with f32 fields, should be 4-byte aligned) ----
@@ -472,7 +474,6 @@ fn rounded_rect_vertex_zeroed_is_valid() {
 fn uniforms_zeroed_is_valid() {
     let u: Uniforms = bytemuck::Zeroable::zeroed();
     assert_eq!(u.screen_size, [0.0, 0.0]);
-    assert_eq!(u.time, 0.0);
     assert_eq!(u.content_alpha, 0.0);
 }
 
@@ -527,4 +528,36 @@ fn rounded_rect_vertex_bytemuck_cast_roundtrip() {
     assert_eq!(v2.params, v.params);
     assert_eq!(v2.style_params, v.style_params);
     assert_eq!(v2.color2, v.color2);
+}
+
+// ---- Instanced quads ----
+
+#[test]
+fn coverage_glyph_instance_is_one_compact_record_per_glyph() {
+    assert_eq!(size_of::<CoverageGlyphInstance>(), 64, "a quarter of six 48-byte vertices");
+    let desc = CoverageGlyphInstance::desc();
+    assert_eq!(desc.array_stride, 64);
+    assert_eq!(desc.step_mode, wgpu::VertexStepMode::Instance);
+    let offsets: Vec<_> = desc.attributes.iter().map(|a| (a.shader_location, a.offset)).collect();
+    assert_eq!(offsets, [(0, 0), (1, 16), (2, 32), (3, 48)]);
+}
+
+#[test]
+fn rect_instance_is_one_compact_record_per_rect() {
+    assert_eq!(size_of::<RectInstance>(), 32, "two 16-byte attributes, not six 24-byte vertices");
+    let desc = RectInstance::desc();
+    assert_eq!(desc.step_mode, wgpu::VertexStepMode::Instance);
+    let offsets: Vec<_> = desc.attributes.iter().map(|a| (a.shader_location, a.offset)).collect();
+    assert_eq!(offsets, [(0, 0), (1, 16)]);
+}
+
+#[test]
+fn a_solid_rect_is_six_list_vertices_or_one_instance_with_the_same_corners() {
+    let (bounds, color) = ([1.0, 2.0, 5.0, 9.0], [0.5; 4]);
+    let (mut vertices, mut instances) = (Vec::<RectVertex>::new(), Vec::<RectInstance>::new());
+    RectVertex::push_solid(&mut vertices, bounds, color);
+    RectInstance::push_solid(&mut instances, bounds, color);
+    assert_eq!(instances, [RectInstance { bounds, color }]);
+    let positions: Vec<_> = vertices.iter().map(|v| v.position).collect();
+    assert_eq!(positions, [[1.0, 2.0], [5.0, 2.0], [1.0, 9.0], [5.0, 2.0], [5.0, 9.0], [1.0, 9.0]]);
 }

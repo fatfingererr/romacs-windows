@@ -65,6 +65,10 @@
   "Render plain-text `:body' for `gnosis_study' OUTPUT."
   (when-let* ((rec (romacs-agent-rows--json output)))
     (cond
+     ((numberp (gethash "weak-total" rec))
+      (format "Due %d (overdue %d) · retention %s · %d exams · %d weak nodes"
+              (gethash "due" rec) (gethash "overdue" rec) (gethash "retention" rec)
+              (length (gethash "exams" rec)) (gethash "weak-total" rec)))
      ((vectorp (gethash "nodes" rec))
       (mapconcat (lambda (n) (format "%.2f  %s (%d weak)" (or (gethash "score" n) 0.0)
                                      (or (romacs-agent-rows--field n "title") (romacs-agent-rows--field n "node") "?")

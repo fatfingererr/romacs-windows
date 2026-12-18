@@ -25,7 +25,7 @@
 (require 'romacs-rows)
 (require 'romacs-list-rows)
 
-(declare-function romacs-mail-show "romacs-mail-show" (thread-id &optional query))
+(declare-function romacs-mail-show "romacs-mail-show" (thread-id &optional query single terms))
 (declare-function romacs-mail-tree "romacs-mail-tree" (thread-id &optional query))
 (declare-function romacs-option-save "romacs-option" (symbol value))
 (declare-function romacs-mail-compose "romacs-mail-send" (&optional to subject other-headers continue switch-function yank-action send-actions return-action))
@@ -490,9 +490,12 @@ the list; while a search is asked, once it is answered."
                        :tags (plist-get meta :tags) :query romacs-mail-search--query))))
 
 (defun romacs-mail-search-show-thread ()
-  "Open the thread at point as `romacs-mail-thread-view' says."
+  "Open the thread at point as `romacs-mail-thread-view' says.
+A single-message thread opens directly in `romacs-mail-show-mode'."
   (interactive nil romacs-mail-search-mode)
-  (romacs-mail-show (plist-get (romacs-mail-search--current-meta) :id) romacs-mail-search--query))
+  (let ((meta (romacs-mail-search--current-meta)))
+    (romacs-mail-show (plist-get meta :id) romacs-mail-search--query
+                      (eql (plist-get meta :total) 1) romacs-mail-search--terms)))
 
 (defun romacs-mail-search-tree ()
   "Open the thread at point as a tree."

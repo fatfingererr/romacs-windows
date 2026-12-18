@@ -156,5 +156,3 @@ pub fn with_backtracker_forced<R>(f: impl FnOnce() -> R) -> R {
 pub fn with_pike_forced<R>(f: impl FnOnce() -> R) -> R {
     with_regex_engine_override(RegexEngineOverride::PikeVm, f)
 }
-
-// SyntaxClass is defined in `syntax_class` (moved from romacs-core's syntax module).

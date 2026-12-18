@@ -5,6 +5,9 @@ use crate::{Result, Value, Vm, data::Object};
 use romacs_face::BoundedDatum;
 use romacs_layout_input::{BandStretches, Face, FaceHandle, TextSlice, WindowSnapshot};
 
+/// Copies of the lists a conversion read, each with its value as read.
+type ReadCopies = Vec<(Value, BoundedDatum)>;
+
 /// The buffer-local variables a window's text, faces, start or mode line
 /// read, besides its buffer's text and the window itself.
 pub(super) const DISPLAY_VARIABLES: [&str; 39] = [
@@ -530,7 +533,7 @@ impl Vm {
     /// What the conversion that published SNAPSHOT under KEY read that changes
     /// in place: copies of its lists (`read_copies'), and the string writes and
     /// image removals so far where it showed a string or an image.
-    fn reads_of(&mut self, key: &ShownKey, snapshot: &WindowSnapshot) -> (Option<Vec<(Value, BoundedDatum)>>, Option<u64>, Option<u64>) {
+    fn reads_of(&mut self, key: &ShownKey, snapshot: &WindowSnapshot) -> (Option<ReadCopies>, Option<u64>, Option<u64>) {
         let strings = self.display_state.read_strings.then_some(self.display_state.string_writes);
         let images = snapshot.images.iter().any(|image| image.surface == 0).then(|| self.images.removals());
         (self.read_copies(key), strings, images)

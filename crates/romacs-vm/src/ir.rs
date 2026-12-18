@@ -177,6 +177,11 @@ pub(crate) struct Function {
     /// (`macro_record`): empty for code no compile here made (images,
     /// compiled Lisp) and for a lazy body until it is forced.
     pub(crate) macros: Box<[macro_record::MacroUse]>,
+    /// Loaded from a compiled-Lisp artifact, as GNU loads a `.elc` file:
+    /// its closures are compiled functions to `type-of` and the predicates
+    /// (ledger/divergences VM2-BYTECODE1). What a session compiles from
+    /// source is GNU's interpreted function.
+    pub(crate) artifact: bool,
 }
 
 /// A function body a compiled load left in its artifact's bytes
@@ -340,7 +345,7 @@ impl Vm {
         use std::fmt::Write;
         self.require_live_function(entry)?;
         let mut out = format!("entry f{entry}\n");
-        let mut symbols: Vec<usize> = self.names.slots().collect();
+        let mut symbols: Vec<usize> = self.names.slots().chain(self.names.private_slots()).collect();
         symbols.sort_unstable();
         for slot in symbols {
             let _ = writeln!(&mut out, "symbol s{slot} = {}", self.symbol_names[slot]);

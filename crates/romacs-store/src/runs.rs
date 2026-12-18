@@ -8,6 +8,9 @@ use crate::live::Seen;
 use crate::tree::{Item, MonoidSummary, SubtreeDecision, Summarized, Summary, Tree};
 use std::ops::Range;
 
+/// A value and the byte run it covers.
+pub type RunView<'a, V> = (&'a V, Range<usize>);
+
 /// Direction for range and single-key property searches on [`Runs`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dir {
@@ -31,7 +34,7 @@ pub trait Masked {
     }
 
     /// True when two equal values have identical enumeration order (e.g. plist
-    /// key order), allowing right-edge run extension without altering order.
+    /// key order); runs merge only then, so no seam reorders a plist.
     fn same_order(&self, other: &Self) -> bool
     where
         Self: PartialEq,
@@ -163,7 +166,8 @@ impl<V: DiffMasked + PartialEq + Default> Item for Run<V> {
     }
 }
 
-/// Values over a length of text, in maximal runs.
+/// Values over a length of text, in runs no neighbour of which holds the
+/// same value in the same order.
 #[derive(Clone)]
 pub struct Runs<V> {
     tree: Tree<Run<V>>,
@@ -185,7 +189,8 @@ impl<V: PartialEq + DiffMasked + Default> Runs<V> {
         Self { tree }
     }
 
-    /// Runs from (length, value) pairs, merging equal neighbours in O(k).
+    /// Runs from (length, value) pairs, merging neighbours equal in the same
+    /// order in O(k).
     pub fn from_runs(runs: impl IntoIterator<Item = (usize, V)>) -> Self {
         let mut merged: Vec<Run<V>> = Vec::new();
         for (len, value) in runs {
@@ -193,7 +198,7 @@ impl<V: PartialEq + DiffMasked + Default> Runs<V> {
                 continue;
             }
             if let Some(last) = merged.last_mut()
-                && last.value == value
+                && last.value.same_order(&value)
             {
                 last.len += len;
             } else {
@@ -251,7 +256,7 @@ impl<V: PartialEq + DiffMasked + Default> Runs<V> {
     /// The value at byte AT, its run, and the next run if any — in one descent.
     #[must_use]
     #[inline]
-    pub fn at_with_next(&self, at: usize) -> Option<((&V, Range<usize>), Option<(&V, Range<usize>)>)> {
+    pub fn at_with_next(&self, at: usize) -> Option<(RunView<'_, V>, Option<RunView<'_, V>>)> {
         let ((r0, s0), next) = self.tree.seek_pair(at)?;
         if at >= s0 + r0.len {
             return None;
@@ -268,14 +273,14 @@ impl<V: PartialEq + DiffMasked + Default> Runs<V> {
     }
 
     /// Insert LEN bytes of VALUE at AT. They join the run before AT when it
-    /// holds VALUE, else the run after.
+    /// holds VALUE in the same order, else the run after.
     pub fn insert(&mut self, at: usize, len: usize, value: V) {
         if len == 0 {
             return;
         }
-        if at > 0 && self.at(at - 1).is_some_and(|(v, _)| *v == value) {
+        if at > 0 && self.at(at - 1).is_some_and(|(v, _)| v.same_order(&value)) {
             self.adjust_len(at - 1, len as isize);
-        } else if self.at(at).is_some_and(|(v, _)| *v == value && v.same_order(&value)) {
+        } else if self.at(at).is_some_and(|(v, _)| v.same_order(&value)) {
             self.adjust_len(at, len as isize);
         } else {
             self.splice(at..at, Runs::new(len, value));
@@ -333,7 +338,8 @@ impl<V: PartialEq + DiffMasked + Default> Runs<V> {
     }
 
     /// Map the values over RANGE through F, given each run's range clipped
-    /// to RANGE, merging runs that become equal. Returns whether any run changed.
+    /// to RANGE, merging runs that become equal in the same order. Returns
+    /// whether any run changed.
     pub fn map_changed(&mut self, range: Range<usize>, mut f: impl FnMut(Range<usize>, &V) -> V) -> bool {
         if range.is_empty() {
             return false;
@@ -371,8 +377,8 @@ impl<V: PartialEq + DiffMasked + Default> Runs<V> {
         changed
     }
 
-    /// One bounded single-run edit with shared splice fallback and uniform
-    /// left-precedence plist-order seam rules at both edges (S3B-04 / S3B-06).
+    /// One bounded single-run edit with shared splice fallback; it merges a
+    /// neighbour only when equal in the same order (S3B-04 / S3B-06).
     fn edit_single_run(
         &mut self,
         range: Range<usize>,
@@ -383,9 +389,8 @@ impl<V: PartialEq + DiffMasked + Default> Runs<V> {
     ) -> bool {
         let (len, delta) = (range.len(), range.len() as isize);
         let (at_start, at_end) = (range.start == run.start, range.end == run.end);
-        let left_eq = at_start && run.start > 0 && self.at(run.start - 1).is_some_and(|(v, _)| *v == now);
-        let right = at_end.then(|| self.at(run.end)).flatten().map(|(v, _)| (*v == now, v.same_order(&now)));
-        let (right_eq, right_same_order) = right.unwrap_or((false, false));
+        let left_eq = at_start && run.start > 0 && self.at(run.start - 1).is_some_and(|(v, _)| v.same_order(&now));
+        let right_eq = at_end && self.at(run.end).is_some_and(|(v, _)| v.same_order(&now));
 
         if !left_eq && !right_eq {
             if at_start && at_end {
@@ -420,7 +425,7 @@ impl<V: PartialEq + DiffMasked + Default> Runs<V> {
             self.tree.update_len_unique(run.start - 1, delta, |r| r.len += len);
             self.tree.update_len_unique(range.end, -delta, |r| r.len -= len);
             return changed;
-        } else if !at_start && at_end && right_eq && right_same_order
+        } else if !at_start && at_end && right_eq
             && self.tree.path_unique(run.start)
             && self.tree.path_unique(run.end)
         {
@@ -483,19 +488,20 @@ impl<V: PartialEq + DiffMasked + Default> Runs<V> {
     }
 
     /// Map the values over RANGE through F, given each run's range clipped
-    /// to RANGE, merging runs that become equal.
+    /// to RANGE, merging runs that become equal in the same order.
     pub fn map(&mut self, range: Range<usize>, f: impl FnMut(Range<usize>, &V) -> V) {
         let _ = self.map_changed(range, f);
     }
 
-    /// Append OTHER, merging the runs that meet when they are equal.
+    /// Append OTHER, merging the runs that meet when equal in the same order,
+    /// so no seam reorders either side's plist (GNU keeps each interval's).
     pub fn join(&mut self, mut other: Runs<V>) {
         let merge_info = self
             .tree
             .last()
             .zip(other.tree.first())
             .and_then(|((a, a_start), (b, b_len))| {
-                (a.value == b.value).then(|| (a_start, a.len + b_len, b_len, a.value.clone()))
+                a.value.same_order(&b.value).then(|| (a_start, a.len + b_len, b_len, a.value.clone()))
             });
         if let Some((start, merged_len, first_end, a)) = merge_info {
             let _ = self.tree.split_off(start);
@@ -528,20 +534,29 @@ impl<V: PartialEq + DiffMasked + Default> Runs<V> {
         self.tree.items().map(|run| (run.len, &run.value))
     }
 
-    /// The first run boundary after AT and before LIMIT, else LIMIT.
+    /// The first change of value after AT and before LIMIT, else LIMIT: a
+    /// seam between equal runs (another plist order) is none, as GNU's
+    /// `intervals_equal` walk skips it.
     #[must_use]
     pub fn next_change(&self, at: usize, limit: usize) -> usize {
-        self.at(at).map_or(limit, |(_, run)| run.end.min(limit))
+        let Some((value, run)) = self.at(at) else { return limit };
+        let mut end = run.end;
+        while end < limit && let Some((next, run)) = self.at(end) && next == value {
+            end = run.end;
+        }
+        end.min(limit)
     }
 
-    /// The last run boundary before AT and after LIMIT, else LIMIT.
+    /// The last change of value before AT and after LIMIT, else LIMIT
+    /// (`next_change` backwards).
     #[must_use]
     pub fn previous_change(&self, at: usize, limit: usize) -> usize {
-        if at == 0 {
-            return limit;
+        let Some((value, run)) = at.checked_sub(1).and_then(|before| self.at(before)) else { return limit };
+        let mut start = run.start;
+        while start > limit && let Some((prev, run)) = self.at(start - 1) && prev == value {
+            start = run.start;
         }
-        self.at(at - 1)
-            .map_or(limit, |(_, run)| run.start.max(limit))
+        start.max(limit)
     }
 }
 

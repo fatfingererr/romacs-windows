@@ -42,18 +42,22 @@ impl SyntaxIndex {
     /// checked for context slot SLOT, in one pass: the leaves `ready' makes
     /// leaf by leaf, each end moved past a possible split token by at most
     /// a leaf, the characters taken from the leaves after it, or marked
-    /// unsafe for SLOT where no safe cut is in range.
-    pub(super) fn cut_fresh<T: Text>(&mut self, scanner: &Scanner<'_, T>, slot: u8) {
+    /// unsafe for SLOT where no safe cut is in range. A quit poll, asked
+    /// once a leaf, stops it with the tree still the raw leaf.
+    pub(super) fn cut_fresh<T: Text>(&mut self, scanner: &Scanner<'_, T>, slot: u8) -> R<()> {
         let leaf = self.leaf;
-        let Some(root) = &self.root else { return };
+        let Some(root) = &self.root else { return Ok(()) };
         if !(root.is_leaf() && root.raw) {
-            return;
+            return Ok(());
         }
         let total = root.chars;
         let safe = safe_cut(scanner, total);
         let bit = 1 << slot;
         let (mut leaves, mut at) = (Vec::new(), 0);
         while at < total {
+            if scanner.text.stop_uncounted() {
+                return Err(scan::Halt::Poll);
+            }
             let nominal = ((at / leaf + 1) * leaf).min(total);
             let moved = (nominal..=(nominal + leaf).min(total)).find(|&end| safe(end));
             let end = moved.unwrap_or(nominal);
@@ -63,6 +67,7 @@ impl SyntaxIndex {
             at = end;
         }
         self.root = Some(Self::build(leaves));
+        Ok(())
     }
 
     /// The first leaf whose end context slot SLOT has not checked, ending
@@ -201,8 +206,8 @@ fn safe_cut<'a, T: Text>(scanner: &'a Scanner<'_, T>, total: usize) -> impl Fn(u
             return true;
         }
         let before = syntax(at - 1);
-        !matches!(before & 0xff, scan::SESCAPE | scan::SCHARQUOTE | scan::SMATH)
-            && !(scan::comstart_first(before) && scan::comstart_second(syntax(at)))
+        !(matches!(before & 0xff, scan::SESCAPE | scan::SCHARQUOTE | scan::SMATH)
+            || (scan::comstart_first(before) && scan::comstart_second(syntax(at))))
     }
 }
 

@@ -49,6 +49,16 @@ const LONG: &[(&str, &str)] = &[
     ("prim/leaf/coding.rs", "fn coding_encode_tokens(&mut self"),
     ("prim/leaf/casing.rs", "pub(crate) fn case_mappings("),
     ("prim/leaf/casing.rs", "fn casify_characters("),
+    // romacs#345's: each reads before its change starts, or makes a new value.
+    ("prim/leaf/casing.rs", "pub(crate) fn per_code_polled<T>("),
+    ("prim/leaf/casing.rs", "fn region_codes(&mut self"),
+    ("prim/leaf/casing.rs", "fn region_case_fast(&mut self"),
+    ("prim/leaf/casing.rs", "fn same_length_span(&mut self"),
+    ("prim/leaf/coding_safe.rs", "pub(super) fn decode_utf16_tokens("),
+    ("prim/leaf/coding_safe.rs", "pub(super) fn encode_utf16_tokens("),
+    ("prim/leaf/json.rs", "fn json_out_cons(&mut self"),
+    ("digest.rs", "fn pbkdf2_block<"),
+    ("tails.rs", "fn reversed_characters<"),
     ("prim/leaf/subst_char.rs", "fn find_subst_hits("),
     ("prim/leaf/subst_char.rs", "pub fn subst_char_write("),
     ("prim/leaf/width.rs", "pub(crate) fn uncomposed_width("),
@@ -65,7 +75,7 @@ const LONG: &[(&str, &str)] = &[
 ];
 
 /// What a poll looks like in a loop's function.
-const POLLS: &[&str] = &["native_poll", ".due()", "stop_due()", "self.poll()", "self.poll_counted(", "pass.", "stop()", "native_stop_due()"];
+const POLLS: &[&str] = &["native_poll", "kernel_poll", ".due()", "stop_due()", "self.poll()", "self.poll_counted(", "pass.", "stop()", "native_stop_due()"];
 
 const MARK: &str = "// NOPOLL:";
 

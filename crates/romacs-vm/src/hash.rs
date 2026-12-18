@@ -520,7 +520,7 @@ impl Vm {
     fn sxhash_mode<const POLL: bool>(&self, v: Value, depth: usize, moving: &mut bool, public: bool) -> Option<u64> {
         if depth > SXHASH_MAX_DEPTH { return Some(0); }
         Some(match self.shape(v) {
-            Shape::Atom if public && Self::moving_reference(v) => v.tag() as u64,
+            Shape::Atom if public && Self::moving_reference(v) => v.tag(),
             Shape::Atom => v.0,
             Shape::Float(bits) => bits,
             Shape::Bignum(n) => hash_bytes::<POLL>(&n.to_signed_bytes_le(), self)?,

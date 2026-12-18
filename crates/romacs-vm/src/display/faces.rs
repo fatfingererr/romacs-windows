@@ -302,7 +302,7 @@ impl Vm {
         let mut work = names;
         while let Some(name) = work.pop() {
             if view.known(&name) { continue; }
-            let symbol = self.names.get(&*name).map(|&slot| Value::reference(slot + 1, 7));
+            let symbol = self.names.get(&name).map(|&slot| Value::reference(slot + 1, 7));
             let alias = symbol.and_then(|s| self.symbol_property(s, self.face_keys.face_alias).ok()).filter(|&v| v != Value::NIL);
             if let Some(alias) = alias.and_then(|a| match Graph(self).view(a.0) { NodeView::Symbol(target) => Some(std::sync::Arc::<str>::from(target)), _ => None }) {
                 view.alias(name, alias.clone());
@@ -433,9 +433,8 @@ impl Vm {
     }
     /// The faces shown so far, with no remapping.
     pub(crate) fn display_faces(&mut self) -> Result<TableRef> {
-        if let Some(table) = &self.display_state.face_table {
-            if self.table_serves(table) { return Ok(table.clone()); }
-        }
+        if let Some(table) = &self.display_state.face_table
+            && self.table_serves(table) { return Ok(table.clone()); }
         self.display_state.table_ids += 1;
         let id = self.display_state.table_ids;
         let table = self.face_table_for(id, &romacs_face::Remap::empty(), false)?;

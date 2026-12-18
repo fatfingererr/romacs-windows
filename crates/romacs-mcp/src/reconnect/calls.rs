@@ -19,6 +19,9 @@ pub(super) enum Place {
     Queued,
     /// The writer has taken it: the server may have it.
     Written,
+    /// Written to a server that went away, SINCE: the next is asked
+    /// whether it ran (`outcome`), ASKED, on its connection.
+    Lost { since: Instant, asked: Option<Instant> },
 }
 
 pub(super) struct Call {
@@ -66,6 +69,8 @@ impl Call {
     pub fn written(&self) -> bool { self.place == Place::Written }
 
     pub fn held(&self) -> bool { self.place == Place::Held }
+
+    pub fn lost(&self) -> bool { matches!(self.place, Place::Lost { .. }) }
 
     /// A call the relay can answer itself when the server is silent.
     pub fn discovery(&self) -> bool { matches!(self.method.as_str(), "initialize" | "tools/list") }

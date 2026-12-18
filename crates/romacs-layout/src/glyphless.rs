@@ -10,7 +10,8 @@
 //! box from here instead of a glyph.
 
 use romacs_display_protocol::font::{ResolvedCharGlyph, ResolvedFont, ResolvedGlyphId};
-use romacs_display_protocol::{Color, FaceId, FrameGlyphBuffer};
+use romacs_display_protocol::frame_glyphs::StretchLook;
+use romacs_display_protocol::{Color, FaceId, FrameGlyphBuffer, FrameGlyphBuilder};
 use romacs_font::InkExtents;
 use romacs_layout_input::NoFont;
 use std::collections::HashMap;
@@ -147,40 +148,40 @@ impl Glyphless {
     /// stands for CH. The background, TRAIL wider for the side of a box
     /// run it ends, is the glyph's cell in that run: its index is returned.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn paint(&self, frame: &mut FrameGlyphBuffer, index: usize, glyph: &Glyph, x: f32, y: f32,
-                        (ascent, height): (f32, f32), face: FaceId, one_glyph: bool, trail: f32) -> Result<usize, String> {
+    pub(crate) fn paint(&self, frame: &mut FrameGlyphBuilder<'_>, index: usize, glyph: &Glyph, x: f32, y: f32,
+                        (ascent, height): (f32, f32), face: FaceId, one_glyph: bool, trail: f32) -> usize {
         let width = glyph.width as f32;
         let bg = frame.faces.get(&face).map(|f| f.background).unwrap_or_default();
-        let fill = |frame: &mut FrameGlyphBuffer, face: FaceId, (x, y, w, h): (f32, f32, f32, f32)| {
+        let fill = |frame: &mut FrameGlyphBuilder<'_>, face: FaceId, (x, y, w, h): (f32, f32, f32, f32)| {
             let bg = frame.faces.get(&face).map(|f| f.background).unwrap_or_default();
-            frame.add_stretch(x, y, w, h, bg, face, false);
+            frame.add_stretch((x, y, frame.slot_row(y)), (w, h), bg, face, StretchLook::default());
         };
         fill(frame, face, (x, y, width + trail, height));
-        let cell = frame.glyphs.len() - 1;
+        let cell = frame.rows.len() - 1;
         // The text's cells stay inside the bars, which their backgrounds
         // would otherwise cover.
         let (top, inside) = if glyph.boxed { (y + 1.0, (height - 2.0).max(0.0)) } else { (y, height) };
         if one_glyph {
             let left = if glyph.boxed { 1.0 } else { 0.0 };
-            crate::glyph_of(frame, ' ', x + left, top, (width - 2.0 * left).max(0.0), (ascent - (top - y), inside), face)?;
+            crate::glyph_of(frame, ' ', x + left, top, (width - 2.0 * left).max(0.0), (ascent - (top - y), inside), face);
         }
-        let Some(&Faces { digits, line, spare }) = self.faces.get(&index) else { return Ok(cell) };
+        let Some(&Faces { digits, line, spare }) = self.faces.get(&index) else { return cell };
         if glyph.boxed && width >= 1.0 && height >= 1.0 {
             for rect in [(x, y, width, 1.0), (x, y + height - 1.0, width, 1.0), (x, y, 1.0, height), (x + width - 1.0, y, 1.0, height)] {
                 fill(frame, line, rect);
             }
         }
-        let Some((digits, digit_cell)) = digits.filter(|_| !one_glyph) else { return Ok(cell) };
+        let Some((digits, digit_cell)) = digits.filter(|_| !one_glyph) else { return cell };
         let digits = self.on_background(frame, (index, digits), bg, spare);
         for half in &glyph.halves {
             let mut at = x + half.x as f32;
             for c in half.text.chars() {
                 let advance = crate::advance(frame, digits, c, digit_cell);
-                crate::glyph_of(frame, c, at, top, advance, (ascent + half.y as f32 - (top - y), inside), digits)?;
+                crate::glyph_of(frame, c, at, top, advance, (ascent + half.y as f32 - (top - y), inside), digits);
                 at += advance;
             }
         }
-        Ok(cell)
+        cell
     }
 
     /// DIGITS, face INDEX's, or its copy on BG (a band's copy of the

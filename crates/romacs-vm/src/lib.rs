@@ -120,9 +120,7 @@ mod foreign;
 mod document_host;
 pub use document_host::{DocumentHost, DocumentHostError, set_document_host};
 mod treesit;
-pub use treesit::native::parses_on_this_thread as treesit_parses_on_this_thread;
-pub use treesit::native::comparisons_on_this_thread as treesit_comparisons_on_this_thread;
-pub use treesit::native::parses_in_process as treesit_parses_in_process;
+pub use treesit::native::{comparisons_on_this_thread as treesit_comparisons_on_this_thread, parses_in_process as treesit_parses_in_process, parses_on_this_thread as treesit_parses_on_this_thread};
 pub use treesit::{BundledGrammar, register_bundled_grammars};
 mod random;
 mod digest;
@@ -753,6 +751,8 @@ struct Closure {
     document: Value,
 }
 
+type ZoneCache = (Option<String>, Option<(i64, i64, u64)>, Arc<prim::prims::time::ZoneRule>);
+type CaseMemo = (u64, usize, Arc<Vec<(u32, u32, i64)>>);
 // What a world image may hold of a VM (`world::safe`): every field, each
 // SnapshotSafe or, at rest, checked by `world_quiescent`: the hosts, the
 // children and jobs, the mapped code image, the tracking, the lowered code
@@ -1101,7 +1101,7 @@ pub struct Vm {
     /// changed file misses it, set-time-zone-rule drops it.
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
-    zone_cache: Option<(Option<String>, Option<(i64, i64, u64)>, std::sync::Arc<prim::prims::time::ZoneRule>)>,
+    zone_cache: Option<ZoneCache>,
     /// keyboard.c recent_keys: the last input events and the commands they
     /// ran, as names (the heap may compact under the command loop).
     // GC_CLASS(Free)
@@ -1139,10 +1139,9 @@ pub struct Vm {
     // GC_CLASS(Free)
     command_set: command_set::CommandSet,
     // GC_CLASS(Free)
-    completion_case_memo: Option<(u64, usize, std::sync::Arc<Vec<(u32, u32, i64)>>)>,
+    completion_case_memo: Option<CaseMemo>,
     /// alloc.c's `finalizers': every finalizer not yet found unreachable.
     /// Not roots; the collector dooms those it does not reach.
-    // Not roots: the collector dooms those it does not reach.
     // GC_CLASS(Cache)
     finalizers: Vec<Value>,
     /// alloc.c's `doomed_finalizers': unreachable finalizers kept alive

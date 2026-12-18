@@ -128,12 +128,16 @@ what waited for that end goes."
       (should (= (length delivered) 1))
       (should (equal (mapcar #'cdr sent) '("Lead: also run the tests")))
       (should (= (romacs-agent-queue-length child) 0))
-      ;; Its answer's end wakes the lead with it, once.
+      ;; Its answer's end wakes the lead with it, once, saying it had the
+      ;; message its journal says its harness took (romacs#169).
+      (romacs-agent--raise child (list :type 'input :text "Lead: also run the tests" :seq 7
+                                       :messages (list (cdar (gethash child romacs-agent-sent--left)))))
       (romacs-agent-lead-tests--end child 9 "tests pass")
       (romacs-agent-tools--flush lead)
       (romacs-agent-tools--flush lead)
       (should (= (length delivered) 2))
-      (should (equal (plist-get (romacs-agent-tools--wake-parse (car delivered)) :result) "tests pass"))
+      (should (equal (plist-get (romacs-agent-tools--wake-parse (car delivered)) :result)
+                     "tests pass\n[Its turn had your messages up to 1.]"))
       (should (= (length sent) 1)))))
 
 (ert-deftest romacs-agent-lead-send-to-an-idle-task-goes-now ()

@@ -62,7 +62,6 @@ pub fn session(host: Result<RenderLoopExit, RenderLoopError>, verdict: Verdict) 
     match host {
         Err(RenderLoopError::EventLoop(error)) => Exit::new("display-lost", with_last_error(error), 1),
         Err(RenderLoopError::StartupInterrupted(error)) => Exit::new("display-startup-failed", with_last_error(error), 1),
-        Err(RenderLoopError::Preparation(error)) => evaluator(Exit::new("display-preparation-failed", error, 1)),
         Ok(RenderLoopExit::Finished(Some(RenderShutdownReason::NativeWindowDestroyed))) =>
             Exit::new("window-destroyed", with_last_error("the native window was destroyed".into()), 1),
         Ok(RenderLoopExit::Finished(Some(RenderShutdownReason::GpuLost))) =>
@@ -78,7 +77,6 @@ pub fn session(host: Result<RenderLoopExit, RenderLoopError>, verdict: Verdict) 
 /// waiting for: it sends it before it lets the loop end.
 pub fn evaluator_ended(host: &Result<RenderLoopExit, RenderLoopError>) -> bool {
     matches!(host, Ok(RenderLoopExit::Finished(Some(RenderShutdownReason::EvaluatorShutdown) | None)))
-        || matches!(host, Err(RenderLoopError::Preparation(_)))
 }
 
 static INSTALLED: AtomicBool = AtomicBool::new(false);
@@ -221,10 +219,6 @@ mod tests {
         let silent = session(host(), Verdict::Running);
         assert_eq!((silent.reason, silent.status), ("render-loop-ended", 1), "never a silent 0");
         assert_eq!(session(Ok(RenderLoopExit::Finished(None)), Verdict::Running).status, 1);
-        let failed = session(Err(RenderLoopError::Preparation("no frame".into())), ended("evaluator-error", 1));
-        assert_eq!(failed.reason, "evaluator-error");
-        assert_eq!(session(Err(RenderLoopError::Preparation("no frame".into())), Verdict::Running).reason,
-                   "display-preparation-failed");
     }
 
     #[test]

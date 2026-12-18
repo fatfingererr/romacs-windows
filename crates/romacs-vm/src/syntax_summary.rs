@@ -20,7 +20,7 @@
 //! span neither exhausts nor lifts to the cap; a span that does either has
 //! a summary per count it is entered with, scanned with exactly that many,
 //! so that its scan is the real one, bottom and cap included.
-use crate::syntax_scan::{Continuation, ParseState, Pos, R, Scanner, Text};
+use crate::syntax_scan::{Continuation, Halt, ParseState, Pos, R, Scanner, Text};
 
 /// GNU's levels in scan_sexps_forward: a stack this long stops growing.
 pub(crate) const LEVELS: usize = 100;
@@ -107,8 +107,9 @@ pub(crate) enum Span {
 }
 
 /// The span START..END (END a character position) entered in KEY: exact
-/// for a state with LEVELS levels open, or general with no count.
-pub(crate) fn summarize<T: Text>(scanner: &mut Scanner<'_, T>, start: Pos, end: i64, key: Key, levels: Option<u32>) -> Span {
+/// for a state with LEVELS levels open, or general with no count. A quit
+/// poll stops it with none.
+pub(crate) fn summarize<T: Text>(scanner: &mut Scanner<'_, T>, start: Pos, end: i64, key: Key, levels: Option<u32>) -> R<Span> {
     // A state holds fewer levels than the cap; so the seeds stay above the sentinels.
     debug_assert!(levels.is_none_or(|levels| (levels as usize) < LEVELS), "{levels:?} entry levels");
     let seeds = i64::from(levels.unwrap_or(SEEDS));
@@ -125,8 +126,9 @@ pub(crate) fn summarize<T: Text>(scanner: &mut Scanner<'_, T>, start: Pos, end: 
         ..ParseState::default()
     };
     match scanner.scan_sexps_forward(&mut state, start, end, i64::MIN, false, 0) {
-        Ok(()) => decode(&state, start.char, levels).map_or(Span::Deep, Span::Exact),
-        Err(_) => Span::Deep,
+        Ok(()) => Ok(decode(&state, start.char, levels).map_or(Span::Deep, Span::Exact)),
+        Err(Halt::Poll) => Err(Halt::Poll),
+        Err(_) => Ok(Span::Deep),
     }
 }
 
@@ -291,11 +293,11 @@ mod tests {
     fn fitting<T: Text>(scanner: &mut Scanner<'_, T>, carried: &ParseState, start: i64, end: i64) -> Option<Summary> {
         let (key, open) = (Key::of(carried), carried.levelstarts.len());
         let from = scanner.text.pos(start);
-        if let Span::Exact(general) = summarize(scanner, from, end, key, None) && general.fits(open) {
+        if let Ok(Span::Exact(general)) = summarize(scanner, from, end, key, None) && general.fits(open) {
             return Some(general);
         }
         let exact = summarize(scanner, from, end, key, Some(u32::try_from(open).expect("levels under the cap")));
-        if let Span::Exact(exact) = exact {
+        if let Ok(Span::Exact(exact)) = exact {
             return Some(exact);
         }
         let mut plain = carried.clone();

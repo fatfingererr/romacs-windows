@@ -10,6 +10,10 @@ use crate::text::Newlines;
 use crate::{Result, Value, Vm};
 use romacs_layout_input::{Goal, LineWrap, MotionRows, Query, Reply, Visibility};
 
+/// One shown motion step: (point, its byte), lines left, the goal column
+/// and whether it reached a row start.
+type MotionStep = ((usize, usize), i64, Option<usize>, bool);
+
 /// The rows a motion goes between quit polls, at most.
 const MOTION_STEP: i64 = 1024;
 const ZERO_VSCROLL: QueryOpts = QueryOpts { width: None, body_height: None, vscroll_px: Some(0), point_byte: None };
@@ -92,7 +96,7 @@ impl Vm {
     }
 
     #[expect(clippy::too_many_arguments, reason = "internal step helper for ShownText motion fallback")]
-    fn shown_motion_step(&mut self, window: Value, buffer: Value, pt: usize, lines: i64, row_start: bool, begv: usize, win_start: usize) -> Result<Option<((usize, usize), i64, Option<usize>, bool)>> {
+    fn shown_motion_step(&mut self, window: Value, buffer: Value, pt: usize, lines: i64, row_start: bool, begv: usize, win_start: usize) -> Result<Option<MotionStep>> {
         let zv = self.shown_text(buffer)?.accessible().end.0;
         let line = if row_start { pt } else { self.visible_line_start(window, buffer, pt)? };
         let anchor = if !row_start && line < win_start && win_start <= pt { win_start } else { line };

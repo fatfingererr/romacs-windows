@@ -2,8 +2,8 @@
 //! in the `fringe' face, the vertical border at the left edge of a window
 //! with another left of it (gui_draw_vertical_border), and the bitmap
 //! update_window_fringes chooses for each row.
-use romacs_display_protocol::frame_glyphs::{FringeBitmapData, FringeSide, GlyphRowRole};
-use romacs_display_protocol::{Color, DisplayWindowId, FaceId, FrameGlyphBuffer, Rect};
+use romacs_display_protocol::frame_glyphs::{FrameGlyphBuilder, FringeBitmapData, FringeSide, GlyphRowRole};
+use romacs_display_protocol::{Color, DisplayWindowId, FaceId, Rect};
 use romacs_layout_input::{BitmapAlign, FringeBitmap, Indicators, Row, WindowChrome, WindowSnapshot};
 
 /// How a laid-out row breaks: it CONTINUED onto the next row, it is a
@@ -45,7 +45,7 @@ pub(crate) fn bitmap_faces(chrome: &WindowChrome) -> impl Iterator<Item = usize>
 /// Paint SNAPSHOT's fringes beside its text area at AREA, the border at
 /// its left edge, and each of ROWS' indicators as MARKS and the window's
 /// text say.
-pub(crate) fn paint(frame: &mut FrameGlyphBuffer, snapshot: &WindowSnapshot, rows: &[Row], marks: &[RowMarks], area: Area) -> Result<(), String> {
+pub(crate) fn paint(frame: &mut FrameGlyphBuilder<'_>, snapshot: &WindowSnapshot, rows: &[Row], marks: &[RowMarks], area: Area) -> Result<(), String> {
     let chrome = &snapshot.chrome;
     let (left, _) = chrome.insets();
     let outer_left = area.ox - left as f32;
@@ -83,7 +83,7 @@ pub(crate) fn paint(frame: &mut FrameGlyphBuffer, snapshot: &WindowSnapshot, row
                     period: bitmap.period,
                     align: match bitmap.align { BitmapAlign::Center => 0, BitmapAlign::Top => 1, BitmapAlign::Bottom => 2 },
                 });
-                frame.push_fringe_bitmap(fringe_x[side], area.oy + row.y, fringe_width[side], row.height, bitmap.number,
+                frame.push_fringe_bitmap((fringe_x[side], area.oy + row.y, fringe_width[side], row.height), bitmap.number,
                     FaceId::new(area.face_base + bitmap.face.0), if side == 0 { FringeSide::Left } else { FringeSide::Right });
             }
         }

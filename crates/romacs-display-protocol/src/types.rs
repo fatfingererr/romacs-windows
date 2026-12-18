@@ -502,7 +502,7 @@ impl Rect {
 /// unselected or unfocused one as a faint ghost.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
-#[derive(strum::VariantNames)]
+#[derive(strum::VariantNames, strum::IntoStaticStr)]
 #[strum(serialize_all = "kebab-case")]
 pub enum CursorLookStyle {
     Plain,

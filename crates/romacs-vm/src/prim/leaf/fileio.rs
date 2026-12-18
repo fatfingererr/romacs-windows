@@ -75,6 +75,24 @@ fn move_empty_markers(
     Ok(())
 }
 
+/// A marker taken out with its buffer's text: its id, its character offset, its bias.
+type TakenMarker = (romacs_store::AnchorId, usize, romacs_store::Bias);
+/// A visit: its buffer, `buffer-file-name' as host bytes, its identity and its saved truename.
+type FileVisit = (Value, Vec<u8>, Option<(u64, u128)>, Option<Vec<u8>>);
+
+/// The markers of the buffer OBJECT, each at its character offset.
+fn taken_markers(object: &data::Object) -> crate::Result<Vec<TakenMarker>> {
+    let text = crate::text_access::TextRef::of(object)?;
+    let store = match object {
+        data::Object::Buffer(t) => t.store(),
+        data::Object::ByteBuffer(b) => b.store(),
+        _ => return Ok(Vec::new()),
+    };
+    store.markers().between(0, text.len_bytes()).into_iter()
+        .map(|(id, at, bias)| Ok((id, text.char_of_byte(ByteOffset(at))?.0, bias)))
+        .collect()
+}
+
 impl Leaf<'_> {
     /// Whether the regexp cache already establishes a file name pattern's validity.
     #[inline]
@@ -125,7 +143,7 @@ impl Leaf<'_> {
         Ok(())
     }
 
-    pub fn file_visits(&self) -> Vec<(Value, Vec<u8>, Option<(u64, u128)>, Option<Vec<u8>>)> {
+    pub fn file_visits(&self) -> Vec<FileVisit> {
         self.vm.file_visits()
     }
     pub fn visit_truename(&self, buffer: Value) -> Option<Vec<u8>> {
@@ -404,13 +422,10 @@ impl Leaf<'_> {
     /// no markers, so the empty multibyte buffer, whose markers and overlays
     /// all stay at BEG, is held aside until the toggle back.
     pub fn fileio_set_multibyte_flag(&mut self, multibyte: bool) -> std::result::Result<(), Fault> {
+        if !multibyte { self.fileio_refuse_shared()?; }
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
         let replacement = match &self.vm.objects[index] {
             data::Object::Buffer(t) if !multibyte => {
-                // DIVERGENCES.md VM2-INDIRECT1.
-                if t.base != Value::NIL || !t.indirect.is_empty() {
-                    return Err(fileio_refusal("insert-file-contents unibyte toggle of a buffer sharing its text"));
-                }
                 if t.len_bytes() != 0 {
                     return Err(fileio_refusal("insert-file-contents unibyte toggle of a buffer with text"));
                 }
@@ -450,8 +465,79 @@ impl Leaf<'_> {
             }
             _ => return Ok(()),
         };
-        *self.vm.objects.entry_mut(index) = replacement;
+        self.vm.treesit_toggle_held(index, self.vm.buffer_cell(), replacement);
         Ok(())
+    }
+
+    /// `fileio_set_multibyte_flag` to unibyte for good, as visiting by a
+    /// for-unibyte coding leaves the buffer: the parsers its held multibyte
+    /// text kept are deleted (`Vm::treesit_retire_held`).
+    pub fn fileio_commit_unibyte(&mut self) -> std::result::Result<(), Fault> {
+        self.fileio_set_multibyte_flag(false)?;
+        let index = self.vm.buffer_index().map_err(Fault::Error)?;
+        self.vm.treesit_retire_held(index, self.vm.buffer_cell());
+        Ok(())
+    }
+
+    /// The coding decision's exchange (fileio.c:5044 `insert_from_gap_1`):
+    /// the file's BYTES (`FileChunks`, a unibyte string, or nil for none)
+    /// read at point become the current buffer's unibyte text. Text a
+    /// change hook inserted since the read began stays around them as its
+    /// bytes, point before them; `decide_coding_unwind` takes all back.
+    pub fn fileio_fill_decision(&mut self, bytes: Value) -> std::result::Result<(), Fault> {
+        let kept = if self.buffer_shape()?.empty { None } else { Some(self.fileio_take_bytes()?) };
+        self.fileio_set_multibyte_flag(false)?;
+        let file = match (bytes, self.take_file_chunks(bytes)) {
+            (Value::NIL, _) => None,
+            (_, Some(piece)) => Some(piece),
+            (_, None) => Some(romacs_store::Piece::octets(self.string_view(bytes)?.bytes())),
+        };
+        let Some((mut text, at, markers)) = kept else {
+            return file.map_or(Ok(()), |piece| self.fileio_fill_piece(piece));
+        };
+        text.splice(at..at, file.map(|piece| piece.to_raw_vec()).unwrap_or_default());
+        self.fileio_fill_raw(&text)?;
+        self.fileio_place(at, &markers)
+    }
+
+    /// Point at byte AT of the current unibyte buffer, and each of MARKERS
+    /// back at its character offset, as GNU's toggle leaves a marker's
+    /// charpos (clipped to the text): the decision's functions see them
+    /// unmoved, and `decide_coding_unwind` takes them to BEG.
+    fn fileio_place(&mut self, at: usize, markers: &[TakenMarker]) -> std::result::Result<(), Fault> {
+        let index = self.vm.buffer_index().map_err(Fault::Error)?;
+        self.vm.text_at_mut(index).map(|mut t| t.set_point(ByteOffset(at))).map_err(Fault::Error)?;
+        let data::Object::ByteBuffer(b) = self.vm.objects.entry_mut(index) else { return Ok(()) };
+        let len = b.len_bytes();
+        for &(id, offset, bias) in markers {
+            crate::text::apply_store_marker(b.store_mut(), id, Some((offset.min(len), bias))).map_err(Fault::Error)?;
+        }
+        Ok(())
+    }
+
+    /// The unibyte toggle's refusal of a multibyte current buffer that
+    /// shares its text, before anything changes (DIVERGENCES.md VM2-INDIRECT1).
+    pub fn fileio_refuse_shared(&mut self) -> std::result::Result<(), Fault> {
+        let index = self.vm.buffer_index().map_err(Fault::Error)?;
+        match &self.vm.objects[index] {
+            data::Object::Buffer(t) if t.base != Value::NIL || !t.indirect.is_empty() =>
+                Err(fileio_refusal("insert-file-contents unibyte toggle of a buffer sharing its text")),
+            _ => Ok(()),
+        }
+    }
+
+    /// The current buffer's text taken out whole as its bytes, the internal
+    /// ones of a multibyte buffer, with point's byte offset in them and its
+    /// markers at their character offsets.
+    fn fileio_take_bytes(&mut self) -> std::result::Result<(Vec<u8>, usize, Vec<TakenMarker>), Fault> {
+        let index = self.vm.buffer_index().map_err(Fault::Error)?;
+        let markers = taken_markers(&self.vm.objects[index]).map_err(Fault::Error)?;
+        let at = self.vm.text_at(index).map(|t| t.point().0).map_err(Fault::Error)?;
+        let text = match self.fileio_take_piece()? {
+            crate::text_access::TakenBufferText::Multibyte(bytes) => bytes,
+            crate::text_access::TakenBufferText::Unibyte(piece) => piece.to_raw_vec(),
+        };
+        Ok((text, at, markers))
     }
 
     /// GNU insert_from_gap_1 into the empty current unibyte buffer from a store PIECE.

@@ -18,7 +18,7 @@ fn temporary_local_values_follow_owner_lifetime_not_global_slots() {
     vm.set_collection_floor(usize::MAX);
     // The retained-owner half needs a live buffer. with-temp-buffer now kills
     // its buffer on exit, as GNU does; retain a generated buffer instead.
-    let owner=vm.eval_source("(dotimes (i 80) (copy-sequence \"dead-owner-prefix\")) (let ((s124-previous (current-buffer))) (unwind-protect (progn (set-buffer (get-buffer-create (generate-new-buffer-name \"s124-live-owner\"))) (set (intern \"#:vm2-buffer:s124-live-owner\") nil) (make-local-variable 's124-cycle) (set 's124-cycle (list (current-buffer) (copy-sequence \"live\"))) (current-buffer)) (set-buffer s124-previous)))").unwrap();
+    let owner=vm.eval_source("(dotimes (i 80) (copy-sequence \"dead-owner-prefix\")) (let ((s124-previous (current-buffer))) (unwind-protect (progn (set-buffer (get-buffer-create (generate-new-buffer-name \"s124-live-owner\"))) (make-local-variable 's124-cycle) (set 's124-cycle (list (current-buffer) (copy-sequence \"live\"))) (current-buffer)) (set-buffer s124-previous)))").unwrap();
     let old=format!("{owner:?}"); let owner=owner.root(); let before=vm.heap_stats().collections;
     vm.collect_garbage();
     assert!(vm.heap_stats().collections>before);

@@ -17,10 +17,10 @@
 
 pub mod backend;
 #[cfg(target_os = "linux")]
-mod browser_frames;
+mod external_frames;
 /// The browser import thread for tests outside this crate.
 #[cfg(all(target_os = "linux", feature = "browser-testing"))]
-pub use browser_frames::testing as browser_testing;
+pub use external_frames::testing as browser_testing;
 pub(crate) mod clipboard;
 pub mod host_types;
 pub mod input_bridge;
@@ -33,7 +33,6 @@ pub mod thread_comm;
 mod wayland_guest;
 #[cfg(target_os = "linux")]
 mod wayland_toplevel_icon;
-mod window_chrome;
 mod window_icon;
 mod window_identity;
 
@@ -63,12 +62,13 @@ pub fn frame_metrics_snapshot() -> FrameSchedSnapshot {
     render_thread::frame_stats::snapshot()
 }
 
-/// The browser paints imported into pages' textures and dropped since the
-/// process started, (IMPORTED, DROPPED), from any thread.
+/// The paints other processes (the browser among them) made that were
+/// imported into their surfaces' textures and dropped since the process
+/// started, (IMPORTED, DROPPED), from any thread.
 #[must_use]
 pub fn browser_paint_counts() -> (u64, u64) {
     std::cfg_select! {
-        target_os = "linux" => browser_frames::paint_counts(),
+        target_os = "linux" => external_frames::paint_counts(),
         // No browser imports paints where it does not run (Windows, for now).
         _ => (0, 0),
     }

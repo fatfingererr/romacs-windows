@@ -15,6 +15,7 @@
 (require 'json)
 (require 'romacs-mcp-endpoint)
 (require 'server)
+(require 'romacs-mcp-arguments)
 
 (defgroup romacs-mcp nil
   "Native owner-controlled MCP endpoint."
@@ -206,8 +207,8 @@ are descriptive hints, not permissions.  Replace the same name
 
 (defun romacs-mcp--tools-changed (&rest _)
   "Tell clients that the tools changed, once the running command ends: a
-file's load registers many."
-  (unless romacs-mcp--tools-telling
+file's load registers many.  None connected: one that connects lists them."
+  (when (and romacs-mcp--peers (not romacs-mcp--tools-telling))
     (setq romacs-mcp--tools-telling t)
     (run-at-time 0 nil #'romacs-mcp--tell-tools-changed)))
 
@@ -263,35 +264,10 @@ list's changes)."
                    append (list name (romacs-mcp--object "type" type))))
    "required" (vconcat required) "additionalProperties" :false))
 
-(defconst romacs-mcp--argument-aliases
-  '(("log" . "output") ("logFile" . "output"))
-  "Names to suggest for unknown arguments when the schema has the suggested field.")
-
-(defun romacs-mcp--argument-suggestion (key properties)
-  "Suggest a field for unknown KEY from the schema's PROPERTIES."
-  (let* ((alias (cdr (assoc key romacs-mcp--argument-aliases)))
-         (nested (cl-loop for name being the hash-keys of properties using (hash-values property)
-                          for fields = (and (hash-table-p property) (gethash "properties" property))
-                          when (and (hash-table-p fields) (gethash key fields))
-                          collect (concat name "." key))))
-    (cond ((and alias (gethash alias properties)) alias)
-          (nested (unless (cdr nested) (car nested)))
-          (t (cl-loop with best
-                      with nearest = (1+ (min 2 (/ (length key) 3)))
-                      for name being the hash-keys of properties
-                      for distance = (string-distance key name)
-                      if (< distance nearest) do (setq best name nearest distance)
-                      else if (= distance nearest) do (setq best nil)
-                      finally return best)))))
-
-(defun romacs-mcp--unknown-argument (key properties)
-  "Explain unknown KEY and name a suggestion or the schema's PROPERTIES."
-  (let ((wrong (format "Unknown argument: %s" key)))
-    (cond ((when-let* ((suggestion (romacs-mcp--argument-suggestion key properties)))
-             (format "%s. Did you mean %s?" wrong suggestion)))
-          ((hash-table-empty-p properties) (concat wrong ". This tool takes no arguments."))
-          (t (format "%s. Accepted fields: %s" wrong
-                     (string-join (sort (hash-table-keys properties) #'string<) ", "))))))
+(defun romacs-mcp--server-text ()
+  "This server as a refused argument names it: its instance, its build's directory."
+  (format "instance %s, build at %s" (gethash "instance" (romacs-mcp-identity))
+          (abbreviate-file-name (or (getenv "ROMACS_RUNTIME_ROOT") invocation-directory))))
 
 (defun romacs-mcp--arguments (schema arguments)
   "Validate ARGUMENTS against the supported object subset of SCHEMA.
@@ -308,7 +284,7 @@ Custom handlers own additional constraints, including nested JSON Schema."
             (property (gethash key properties))
             (type (and property (gethash "type" property))))
        (when (and (not property) (eq (gethash "additionalProperties" schema) :false))
-         (romacs-mcp--fail -32602 (romacs-mcp--unknown-argument key properties)))
+         (romacs-mcp--fail -32602 (romacs-mcp--unknown-argument key properties (romacs-mcp--server-text))))
        (unless (pcase type
                  ("string" (stringp value)) ("integer" (integerp value))
                  ("number" (numberp value)) ("object" (hash-table-p value))
@@ -363,7 +339,7 @@ tools' groups, short, since every session pays for it.")
      "romacs_task_watch" "romacs_task_switch" "romacs_task_cancel" "romacs_task_adopt" "romacs_task_answer"
      "romacs_orchestrator_capabilities")
     ("restart" "romacs_restart" "romacs_restart_status" "romacs_restart_request" "romacs_call_outcome")
-    ("development" "romacs_dev_check" "romacs_dev_guide" "romacs_live_update" "romacs_live_test")
+    ("development" "romacs_dev_check" "romacs_dev_guide" "romacs_live_update" "romacs_live_test" "romacs_usage_query")
     ("documents" . "document_") ("browser" . "browser_") ("terminals" . "term_")
     ("gnosis" . "gnosis_") ("mail" . "mail_"))
   "The tools' groups for `romacs_help': names, or a prefix; the rest are other.")

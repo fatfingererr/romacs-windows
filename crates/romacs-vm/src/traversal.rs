@@ -3,6 +3,28 @@
 use super::*;
 
 impl Vm {
+    /// GNU `Fget` (fns.c): KEY of SYMBOL's entry in
+    /// `overriding-plist-environment`, where the byte compiler keeps the
+    /// properties a file being compiled puts, unless nil there; else KEY on
+    /// SYMBOL's own plist.
+    pub(crate) fn get_property(&mut self, symbol: Value, key: Value) -> std::result::Result<Value, prim::Fault> {
+        let slot = self.known_slot(crate::known::Known::OverridingPlistEnvironment);
+        let environment = self.change_value(slot)?;
+        if let Some(entry) = self.text_property_find(environment, |entry| self.cons_pair(entry).is_ok_and(|(head, _)| self.lisp_eq(head, symbol)))? {
+            let (_, plist) = self.cons_pair(entry).map_err(prim::Fault::Error)?;
+            let value = self.plist_lookup(plist, key);
+            if value != Value::NIL { return Ok(value); }
+        }
+        self.symbol_property(symbol, key).map_err(prim::Fault::Error)
+    }
+    /// `get_property` for a caller whose faults are text.
+    pub(crate) fn get_property_text(&mut self, symbol: Value, key: Value) -> Result<Value> {
+        self.get_property(symbol, key).map_err(|fault| match fault {
+            prim::Fault::Error(text) => text,
+            prim::Fault::Wrong(predicate, _) => format!("wrong type argument: {predicate}"),
+            _ => "circular list".into(),
+        })
+    }
     pub(crate) fn traversal_primitive(
         &mut self,
         p: Primitive,
@@ -163,11 +185,12 @@ impl Vm {
         }
         if tail == Value::NIL { Value::NIL } else { Value::UNBOUND }
     }
-    /// `get', else UNBOUND: the tracking observes the read, and a pending
-    /// built-in condition's properties go on its plist first.
+    /// `get', else UNBOUND: the tracking observes the read, a pending
+    /// built-in condition's properties go on its plist first, and a bound
+    /// `overriding-plist-environment' is read (`get_property`).
     #[inline(never)]
     pub(super) fn get_kernel(&self, symbol: Value, property: Value) -> Value {
-        if self.tracking.is_some() {
+        if self.tracking.is_some() || self.var(self.known_captured(crate::known::Known::OverridingPlistEnvironment)) != Value::NIL {
             return Value::UNBOUND;
         }
         match self.plist_owner(symbol) {

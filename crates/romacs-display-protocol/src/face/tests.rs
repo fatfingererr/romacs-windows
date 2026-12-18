@@ -58,32 +58,6 @@ fn box_type_codes_match_gnu_face_box_type() {
 }
 
 #[test]
-fn box_border_style_codes_round_trip_fill_face_data_values() {
-    let styles = [
-        (BoxBorderStyle::Solid, 0),
-        (BoxBorderStyle::Rainbow, 1),
-        (BoxBorderStyle::AnimatedRainbow, 2),
-        (BoxBorderStyle::Gradient, 3),
-        (BoxBorderStyle::Glow, 4),
-        (BoxBorderStyle::Neon, 5),
-        (BoxBorderStyle::Dashed, 6),
-        (BoxBorderStyle::Comet, 7),
-        (BoxBorderStyle::Iridescent, 8),
-        (BoxBorderStyle::Fire, 9),
-        (BoxBorderStyle::Heartbeat, 10),
-    ];
-
-    for (style, code) in styles {
-        assert_eq!(style.gnu_code(), code);
-        assert_eq!(BoxBorderStyle::from_gnu_code(code), Some(style));
-    }
-
-    assert_eq!(BoxBorderStyle::from_gnu_code(11), None);
-    assert!(!BoxBorderStyle::Solid.is_fancy());
-    assert!(BoxBorderStyle::Rainbow.is_fancy());
-}
-
-#[test]
 fn test_face_creation() {
     let face = Face::new(FaceId::new(1));
     assert_eq!(face.id, FaceId::new(1));
@@ -102,15 +76,12 @@ fn test_default_face_values() {
     assert_eq!(face.underline_style, UnderlineStyle::None);
     assert_eq!(face.box_type, BoxType::None);
     assert_eq!(face.box_line_width, BoxLineWidth::from_gnu(0));
-    assert_eq!(face.box_corner_radius, 0);
     assert!(face.underline_color.is_none());
     assert!(face.overline_color.is_none());
     assert!(face.strike_through_color.is_none());
     assert!(face.box_color.is_none());
-    assert!(face.font_file_path.is_none());
     assert_eq!(face.font_ascent, 0);
     assert_eq!(face.font_descent, 0);
-    assert_eq!(face.underline_position, 1);
     assert_eq!(face.underline_placement, UnderlinePosition::default());
     assert_eq!(face.underline_thickness, 1);
 }
@@ -238,12 +209,10 @@ fn test_box_attribute_and_types() {
     face.box_type = BoxType::Line;
     face.attributes |= FaceAttributes::BOX;
     face.box_line_width = 2.into();
-    face.box_corner_radius = 4;
     face.box_color = Some(Color::RED);
     assert!(face.attributes.contains(FaceAttributes::BOX));
     assert_eq!(face.box_type, BoxType::Line);
     assert_eq!(face.box_line_width, BoxLineWidth::from_gnu(2));
-    assert_eq!(face.box_corner_radius, 4);
     assert_eq!(face.box_color.unwrap(), Color::RED);
 
     // Raised3D box
@@ -277,14 +246,12 @@ fn test_font_metrics() {
     let mut face = Face::new(FaceId::new(20));
     face.font_ascent = 14;
     face.font_descent = 4;
-    face.underline_position = 2;
     face.underline_placement = UnderlinePosition::FontMetric {
         offset_from_baseline: 2,
     };
     face.underline_thickness = 1;
     assert_eq!(face.font_ascent, 14);
     assert_eq!(face.font_descent, 4);
-    assert_eq!(face.underline_position, 2);
     assert_eq!(
         face.underline_placement,
         UnderlinePosition::FontMetric {

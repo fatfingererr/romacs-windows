@@ -30,26 +30,20 @@ fn sample_font(id: u32) -> ResolvedFont {
 }
 
 #[test]
-fn outline_replay_always_carries_an_exact_asset() {
+fn outline_assets_carry_exact_file_or_memory_sources() {
     let file = FontFileAsset::new("/fonts/a.ttc", 3).expect("valid file asset");
-    let file_replay = FontReplay::Swash {
-        asset: FontOutlineAsset::File(file.clone()),
-    };
-    assert_eq!(file_replay.outline_asset().unwrap().face_index(), 3);
-    assert_eq!(file_replay.file_asset(), Some(&file));
+    let file_asset = FontOutlineAsset::File(file.clone());
+    assert_eq!(file_asset.face_index(), 3);
+    assert_eq!(file_asset.file(), Some(&file));
 
-    let memory = FontMemoryAsset::new("coretext:SFProText-Regular", Arc::new(vec![0, 1, 0, 0]), 0)
+    let memory = FontMemoryAsset::new("native:Regular", Arc::new(vec![0, 1, 0, 0]), 0)
         .expect("valid memory asset");
-    let memory_replay = FontReplay::Swash {
-        asset: FontOutlineAsset::Memory(memory),
-    };
-    assert_eq!(memory_replay.outline_asset().unwrap().face_index(), 0);
-    assert_eq!(memory_replay.file_asset(), None);
-    assert_eq!(
-        memory_replay.outline_asset().unwrap().bytes(),
-        Some(&[0, 1, 0, 0][..])
-    );
+    let memory_asset = FontOutlineAsset::Memory(memory);
+    assert_eq!(memory_asset.face_index(), 0);
+    assert_eq!(memory_asset.file(), None);
+    assert_eq!(memory_asset.bytes(), Some(&[0, 1, 0, 0][..]));
 
+    let memory_replay = FontReplay::Swash { asset: memory_asset };
     let encoded = serde_json::to_string(&memory_replay).expect("serialize memory replay");
     let decoded: FontReplay = serde_json::from_str(&encoded).expect("deserialize memory replay");
     assert_eq!(decoded, memory_replay);
@@ -59,7 +53,7 @@ fn outline_replay_always_carries_an_exact_asset() {
 fn font_assets_reject_missing_identity_or_bytes() {
     assert!(FontFileAsset::new("", 0).is_none());
     assert!(FontMemoryAsset::new("", Arc::new(vec![1]), 0).is_none());
-    assert!(FontMemoryAsset::new("coretext:empty", Arc::new(Vec::new()), 0).is_none());
+    assert!(FontMemoryAsset::new("native:empty", Arc::new(Vec::new()), 0).is_none());
 }
 
 #[test]
@@ -71,7 +65,7 @@ fn font_asset_deserialization_preserves_constructor_invariants() {
     );
     assert!(
         serde_json::from_str::<FontMemoryAsset>(
-            r#"{"key":"coretext:empty","bytes":[],"face_index":0}"#
+            r#"{"key":"native:empty","bytes":[],"face_index":0}"#
         )
         .is_err()
     );
@@ -177,27 +171,6 @@ fn resolved_font_serde_round_trip() {
     let font = sample_font(7);
     let json = serde_json::to_string(&font).unwrap();
     let back: ResolvedFont = serde_json::from_str(&json).unwrap();
-    assert_eq!(back, font);
-}
-
-#[test]
-fn fixed_bitmap_replay_round_trips_with_the_resolved_font() {
-    let mut font = sample_font(8);
-    font.replay = FontReplay::FreeTypeBitmap {
-        asset: FontFileAsset::new("/fonts/a.pcf", 0).unwrap(),
-        strike: BitmapStrikeKey {
-            index: 2,
-            x_ppem_26_6: 13 << 6,
-            y_ppem_26_6: 13 << 6,
-        },
-        sampling: GlyphSampling::Nearest,
-        spacing: FixedFontSpacing::MonospaceOrCharacterCell,
-    };
-    font.glyph_advance = ResolvedFontAdvance::FixedCell(FontAdvancePx::new(8.0).unwrap());
-
-    let json = serde_json::to_string(&font).unwrap();
-    let back: ResolvedFont = serde_json::from_str(&json).unwrap();
-
     assert_eq!(back, font);
 }
 

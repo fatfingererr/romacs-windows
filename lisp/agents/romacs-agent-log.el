@@ -122,6 +122,27 @@ or ended, a line of its output, a message ended."
     (when (buffer-live-p buffer)
       (kill-buffer buffer))))
 
+(defvar desktop-buffer-mode-handlers)
+(defvar warm-restart-left-out)
+(defvar warm-restart-handler-skipped)
+
+(defun romacs-agent-log-settle-recorded (id &optional undo)
+  "Settle session ID (or undo with UNDO) via `romacs-agent-settle-recorded'.
+On first settlement close ID's local chat unless it holds a draft
+or queue edit.  Return non-nil when the session exists."
+  (let* ((live (gethash id romacs-agent--sessions))
+         (chat (gethash id (romacs-agent-log-source-chats romacs-agent-log-local)))
+         (prior (or live (and (buffer-live-p chat)
+                              (buffer-local-value 'romacs-agent-log--session chat))))
+         (was-settled (and prior (romacs-agent-settled-p prior)))
+         (applied (romacs-agent-settle-recorded id undo)))
+    (when (and applied (not undo) (not was-settled) (buffer-live-p chat)
+               (with-current-buffer chat
+                 (and (not romacs-agent-log-queue--editing) (not romacs-agent-log--sending)
+                      (string-empty-p (romacs-agent-log--draft-raw)))))
+      (romacs-agent-log-close-chat id))
+    applied))
+
 (defun romacs-agent-log-chat (session &optional later source)
   "SESSION's chat buffer, made when it has none, and drawn from its
 records now, or with LATER when a window first shows it.  SOURCE is
@@ -245,22 +266,25 @@ session, this editor's by default."
 
 (defun romacs-agent-log-desktop-restore (_file _name misc)
   "The chat of MISC's session with its draft, drawn when a window first
-shows it through the real session (log pages plus ring), never a SQLite row."
+shows it through the real session (log pages plus ring), never a SQLite row.
+Return nil when the session is gone or settled without a non-blank draft."
   (when-let* ((id (plist-get misc :session))
               (session (or (romacs-agent-loaded id) (romacs-agent-get id)))
-              (buffer (romacs-agent-log-chat session t)))
-    (with-current-buffer buffer
-      ;; A chat sending its draft has one already: the one it sends.
-      (let ((draft (or (plist-get misc :draft) "")))
-        (unless (or romacs-agent-log--sending (string-empty-p draft))
-          (romacs-agent-log--edit-draft
-           (lambda () (save-excursion (goto-char (point-max)) (insert draft))))
-          (when romacs-agent-log--floating
-            (romacs-agent-composer-sync-pill (current-buffer))))))
-    buffer))
+              (draft (or (plist-get misc :draft) "")))
+    (if (and (romacs-agent-settled-p session) (string-blank-p draft))
+        (progn (when (eq (bound-and-true-p warm-restart-handler-skipped) 'armed)
+                 (setq warm-restart-handler-skipped t))
+               nil)
+      (when-let* ((buffer (romacs-agent-log-chat session t)))
+        (with-current-buffer buffer
+          ;; A chat sending its draft has one already: the one it sends.
+          (unless (or romacs-agent-log--sending (string-empty-p draft))
+            (romacs-agent-log--edit-draft
+             (lambda () (save-excursion (goto-char (point-max)) (insert draft))))
+            (when romacs-agent-log--floating
+              (romacs-agent-composer-sync-pill (current-buffer)))))
+        buffer))))
 
-(defvar desktop-buffer-mode-handlers)
-(defvar warm-restart-left-out)
 (add-to-list 'desktop-buffer-mode-handlers '(romacs-agent-log-mode . romacs-agent-log-desktop-restore))
 ;; A desktop or warm-restart image saved before the old chat view went
 ;; names its mode: its session and draft come back in this chat.

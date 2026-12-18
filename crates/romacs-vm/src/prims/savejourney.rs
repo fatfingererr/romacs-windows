@@ -10,14 +10,8 @@ fn get_truename_buffer(cx, filename: Value) {
         if !cx.lifecycle_live_p(buffer) { continue; }
         let truename = cx.buffer_local_read(field, buffer)?;
         let Ok(actual) = cx.string_view(truename) else { continue; };
-        let (bytes, chars) = if let Ok(name) = cx.symbol_name(filename) {
-            let chars = name.chars().count();
-            (name.into_bytes(), chars)
-        } else {
-            let view = cx.string_view(filename)?;
-            (view.bytes, view.chars)
-        };
-        if actual.bytes == bytes && actual.chars == chars { return Ok(buffer); }
+        // A symbol's name as `symbol-name' gives it, never its escaped key.
+        if cx.with_text(filename, |name| (name.bytes, name.chars) == (&actual.bytes[..], actual.chars))? { return Ok(buffer); }
     }
     Ok(Value::NIL)
 }}

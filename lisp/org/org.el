@@ -5177,6 +5177,8 @@ The following commands are available:
 		      org-ellipsis)))
     (setq buffer-display-table org-display-table))
   (org-set-font-lock-defaults)
+  ;; Romacs: a typed key's frame does not wait for its fontification.
+  (setq-local romacs-fontify-after-frame t)
   (when (and org-tag-faces (not org-tags-special-faces-re))
     ;; tag faces set outside customize.... force initialization.
     (org-set-tag-faces 'org-tag-faces org-tag-faces))
@@ -16929,6 +16931,11 @@ Set `org-speed-command' to the appropriate command as a side effect."
 		'org-speed-command-hook
 		(make-string 1 (aref kv (1- (length kv)))))))))
 
+(defun org--table-line-p ()
+  "Non-nil when point's line starts, after indentation, with `|'.
+The cheap precondition of `org-at-table-p'."
+  (save-excursion (forward-line 0) (skip-chars-forward " \t") (eq (char-after) ?|)))
+
 (defun org-self-insert-command (N)
   "Like `self-insert-command', use `overwrite-mode' for whitespace in tables.
 If the cursor is in a table looking at whitespace, the whitespace is
@@ -16949,6 +16956,7 @@ overwritten, and the table is not marked as requiring realignment."
    ((and
      (= N 1)
      (not (org-region-active-p))
+     (org--table-line-p)
      (org-at-table-p)
      (progn
        ;; Check if we blank the field, and if that triggers align.
@@ -16981,7 +16989,9 @@ overwritten, and the table is not marked as requiring realignment."
     ;; Interactively, point should never be inside invisible regions
     (org-fold-core-suppress-folding-fix
       (self-insert-command N)
-      (when org-auto-align-tags (org-fix-tags-on-the-fly)))
+      ;; Only a headline carries tags: prose lines skip the tag regexp.
+      (when (and org-auto-align-tags (eq (char-after (line-beginning-position)) ?*))
+        (org-fix-tags-on-the-fly)))
     (when org-self-insert-cluster-for-undo
       (if (not (eq last-command 'org-self-insert-command))
 	  (setq org-self-insert-command-undo-counter 1)
@@ -18348,6 +18358,41 @@ INTERACTIVE, which can trigger indentation if
       (org-newline-and-indent arg)
     (newline arg interactive)))
 
+(defun org--return-plain-p ()
+  "Non-nil when RET at point needs no Org element context: plain prose.
+The line is no table, headline or list item, nor, while point is not at
+its end, a possible item continuation (indented); when
+`org-return-follows-link' is set, it holds no link, timestamp or
+citation syntax, is inside no bracket left open above it in its
+paragraph, and no radio target exists.  `org-return' then only
+inserts its newline, skipping the parse."
+  (save-excursion
+    (let ((eol (eolp)))
+      (forward-line 0)
+      (and (not (looking-at-p "\\*\\|[ \t]*[|+]"))
+           (or eol (not (or (looking-at-p "[ \t]") (looking-at-p (org-item-re)))))
+           (not (and org-return-follows-link
+                     (or org-target-link-regexp
+                         (re-search-forward "[][<>:@]" (line-end-position) t)
+                         (org--return-in-open-bracket-p))))))))
+
+(defun org--return-in-open-bracket-p ()
+  "Non-nil when a bracket link or citation opened earlier in point's
+paragraph is still open."
+  (save-excursion
+    (let ((limit (save-excursion
+                   (if (re-search-backward "^[ \t]*$" nil t) (match-end 0) (point-min))))
+          (depth 0))
+      (while (and (>= depth 0) (re-search-backward "[][]" limit t))
+        (setq depth (+ depth (if (eq (char-after) ?\]) 1 -1))))
+      (< depth 0))))
+
+(defun org--return-newline (indent arg interactive)
+  "Insert `org-return''s plain newline with INDENT, ARG and INTERACTIVE.
+Do not auto-fill when point is in an Org property drawer."
+  (let ((auto-fill-function (and (not (org-at-property-p)) auto-fill-function)))
+    (org--newline indent arg interactive)))
+
 (defun org-return (&optional indent arg interactive)
   "Goto next table row or insert a newline.
 
@@ -18363,6 +18408,12 @@ However, it will not happen if point is in a table or on a \"dead\"
 object (e.g., within a comment).  In these case, you need to use
 `org-open-at-point' directly."
   (interactive "i\nP\np")
+  (if (org--return-plain-p)
+      (org--return-newline indent arg interactive)
+    (org--return-in-context indent arg interactive)))
+
+(defun org--return-in-context (indent arg interactive)
+  "Do `org-return''s work with INDENT, ARG and INTERACTIVE at parsed context."
   (let* ((context (if org-return-follows-link (org-element-context)
 		    (org-element-at-point)))
          (element-type (org-element-type context)))
@@ -18429,11 +18480,7 @@ object (e.g., within a comment).  In these case, you need to use
 	     (delete-and-extract-region (point) (line-end-position))))
 	(org--newline indent arg interactive)
 	(save-excursion (insert trailing-data))))
-     (t
-      ;; Do not auto-fill when point is in an Org property drawer.
-      (let ((auto-fill-function (and (not (org-at-property-p))
-				     auto-fill-function)))
-	(org--newline indent arg interactive))))))
+     (t (org--return-newline indent arg interactive)))))
 
 (defun org-return-and-maybe-indent ()
   "Goto next table row, or insert a newline, maybe indented.

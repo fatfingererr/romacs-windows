@@ -22,6 +22,7 @@
 (declare-function romacs-mail-tag-message "romacs-mail" (message-id add remove))
 (declare-function romacs-mail-search "romacs-mail-search" (query))
 (declare-function romacs-mail-account-maildir "romacs-mail-bridge" (name maildir &optional root))
+(declare-function romacs-mail-account-get "romacs-mail-bridge" (plist key &optional fallback))
 (declare-function romacs-mail-known-folders "romacs-mail-bridge" ())
 (declare-function romacs-mail-view-context "romacs-mail-bridge" (buffer))
 
@@ -156,8 +157,8 @@ Never loads `romacs-mail' when it is not already loaded."
                   "name" name "address" (or (plist-get plist :address) "")
                   "display" (or (plist-get plist :name) "")
                   "maildir" (romacs-mail-account-maildir name (plist-get plist :maildir) romacs-mail-root)
-                  "can_send" (if (plist-get plist :smtp) t :false)
-                  "can_sync" (if (plist-get plist :imap) t :false)
+                  "can_send" (if (romacs-mail-account-get plist :smtp) t :false)
+                  "can_sync" (if (romacs-mail-account-get plist :imap) t :false)
                   "state" (or (and (hash-table-p st) (gethash "state" st)) "idle")
                   "error" (or (and (hash-table-p st) (gethash "error" st)) :null)
                   "last" (or last :null)

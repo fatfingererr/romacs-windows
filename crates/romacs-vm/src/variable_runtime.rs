@@ -234,9 +234,7 @@ impl Vm {
             || slot == self.known_slots[K::MostNegativeFixnum as usize]
     }
     pub(super) fn lazy_automatic_slot(&self, slot: usize) -> bool {
-        use crate::known::Known as K;
-        slot == self.known_slots[K::TruncateLines as usize]
-            || slot == self.known_slots[K::CaseSymbolsAsWords as usize]
+        crate::known::LAZY_AUTOMATIC.iter().any(|&k| slot == self.known_slots[k as usize])
     }
     /// Whether SLOT is a keyword GNU makes constant: only a `:' name interned
     /// in the obarray is SYMBOL_NOWRITE (lread.c intern_sym); an uninterned

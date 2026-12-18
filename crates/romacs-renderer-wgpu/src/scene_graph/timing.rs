@@ -6,6 +6,7 @@
 //! waiting. GPU ticks are not a host clock: only durations leave here.
 
 use super::draw::TargetId;
+use crate::root_gpu_timing::{TimestampQueries, duration_ns};
 use std::sync::{Arc, Mutex};
 
 /// Targets one render can time; a longer list goes untimed.
@@ -26,9 +27,7 @@ enum State {
 }
 
 pub(super) struct SceneTimer {
-    queries: wgpu::QuerySet,
-    resolved: wgpu::Buffer,
-    readback: wgpu::Buffer,
+    queries: TimestampQueries,
     period_ns: f32,
     state: Arc<Mutex<State>>,
 }
@@ -38,25 +37,8 @@ impl SceneTimer {
         if !device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
             return None;
         }
-        let bytes = u64::from(MAX_TARGETS) * 2 * 8;
         Some(Self {
-            queries: device.create_query_set(&wgpu::QuerySetDescriptor {
-                label: Some("scene pass timestamps"),
-                ty: wgpu::QueryType::Timestamp,
-                count: MAX_TARGETS * 2,
-            }),
-            resolved: device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("scene timestamp resolve"),
-                size: bytes,
-                usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
-                mapped_at_creation: false,
-            }),
-            readback: device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("scene timestamp readback"),
-                size: bytes,
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            }),
+            queries: TimestampQueries::new(device, "scene pass timestamps", MAX_TARGETS),
             period_ns: queue.get_timestamp_period(),
             state: Arc::new(Mutex::new(State::Idle)),
         })
@@ -69,18 +51,11 @@ impl SceneTimer {
     }
 
     pub fn writes(&self, index: usize) -> wgpu::RenderPassTimestampWrites<'_> {
-        let base = index as u32 * 2;
-        wgpu::RenderPassTimestampWrites {
-            query_set: &self.queries,
-            beginning_of_pass_write_index: Some(base),
-            end_of_pass_write_index: Some(base + 1),
-        }
+        self.queries.writes(index as u32)
     }
 
     pub fn resolve(&self, encoder: &mut wgpu::CommandEncoder, targets: Vec<TargetId>) {
-        let count = targets.len() as u32 * 2;
-        encoder.resolve_query_set(&self.queries, 0..count, &self.resolved, 0);
-        encoder.copy_buffer_to_buffer(&self.resolved, 0, &self.readback, 0, u64::from(count) * 8);
+        self.queries.resolve(encoder, targets.len() as u32);
         *self.lock() = State::Recorded(targets);
     }
 
@@ -97,10 +72,11 @@ impl SceneTimer {
             }
         };
         let state = self.state.clone();
-        let readback = self.readback.clone();
+        let readback = self.queries.readback.clone();
         let period_ns = self.period_ns;
         let bytes = targets.len() as u64 * 16;
-        self.readback
+        self.queries
+            .readback
             .slice(..bytes)
             .map_async(wgpu::MapMode::Read, move |result| {
                 let timings = result.ok().and_then(|()| {
@@ -136,10 +112,9 @@ fn durations(targets: &[TargetId], ticks: &[u64], period_ns: f32) -> Vec<TargetT
         .iter()
         .zip(ticks.chunks_exact(2))
         .filter_map(|(target, pair)| {
-            let ns = pair[1].checked_sub(pair[0])? as f64 * f64::from(period_ns);
-            (period_ns > 0.0 && ns.is_finite()).then(|| TargetTiming {
+            Some(TargetTiming {
                 target: *target,
-                gpu_ns: ns.round() as u64,
+                gpu_ns: duration_ns(pair[0], pair[1], period_ns)?,
             })
         })
         .collect()

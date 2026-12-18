@@ -2,8 +2,12 @@
 //! Values live only inside this synchronous call; returned graphs use the
 //! existing traced cons/object arenas and the caller's register roots.
 use super::*;
+#[path = "print_body.rs"]
+mod print_body;
 #[path = "print_options.rs"]
 mod print_options;
+#[path = "print_shorthand.rs"]
+mod print_shorthand;
 use print_options::PrintOption;
 
 impl Vm {
@@ -402,7 +406,7 @@ impl Vm {
 
     // Properties use byte coordinates; printed intervals use Lisp characters.
     // This snapshot copies keys and Values without allocating Lisp data.
-    fn print_string_properties(&self, value: Value) -> Vec<(usize, usize, Vec<(crate::properties::Key, Value)>)> {
+    fn print_string_properties(&self, value: Value) -> Vec<crate::properties::Interval> {
         let Some(data::Object::String(s) | data::Object::RawString(s)) = self.object_if(value) else { return Vec::new(); };
         if s.properties.is_empty() { return Vec::new(); }
         let offsets: Vec<_> = (0..=s.len()).map(|i| s.byte_offset(coordinates::CharOffset(i)).unwrap()).collect();
@@ -503,7 +507,7 @@ impl Vm {
                         crate::symkey::ESC => { out.push(c); out.push(c); }
                         _ => out.push(c),
                     }
-                } else { return Err("not-unicode-string: printer extended character".into()); }
+                } else { crate::symkey::push_char(&mut out, code); hex = false; }
             }
         }
         if quoted { out.push('\"'); }
@@ -516,154 +520,6 @@ impl Vm {
         let Some(data::Object::Process(process)) = self.object_if(value) else { return None };
         let name = crate::symkey::escape_text(&self.process_name_text(process)).into_owned();
         Some(if quoted { format!("#<process {name}>") } else { name })
-    }
-    fn print_body(&self, value: Value, quoted: bool, options: &PrintOptions, depth: usize) -> Result<String> {
-        use std::fmt::Write;
-        if depth > 100 { return Err("print nesting limit exceeded".into()); }
-        if let Some(view) = self.str_view(value) {
-            let properties = if quoted { self.print_string_properties(value) } else { Vec::new() };
-            let mut out = self.print_string_text(view, quoted, options)?;
-            if !properties.is_empty() {
-                out.insert_str(0, "#(");
-                for (start, end, plist) in properties {
-                    let printed = if options.level.is_some_and(|n| depth as i64 + 2 > n) {
-                        "...".to_owned()
-                    } else {
-                        let count = plist.len() * 2;
-                        let limit = options.length.unwrap_or(count).min(count);
-                        let mut parts = Vec::with_capacity(limit);
-                        for (key, v) in plist {
-                            if parts.len() >= limit { break; }
-                            parts.push(self.print_object(key.symbol(), true, options, depth + 2)?);
-                            if parts.len() >= limit { break; }
-                            parts.push(self.print_object(v, true, options, depth + 2)?);
-                        }
-                        if limit < count { parts.push("...".into()); }
-                        format!("({})", parts.join(" "))
-                    };
-                    write!(out, " {start} {end} {printed}").unwrap();
-                }
-                out.push(')');
-            }
-            return Ok(out);
-        }
-        if value.tag() == 3 {
-            if options.level.is_some_and(|n| depth as i64 + 1 > n) { return Ok("...".into()); }
-            let (car, cdr) = self.cons_pair(value)?;
-            if options.quoted {
-                if let Ok((arg, end)) = self.cons_pair(cdr) {
-                    if end == Value::NIL {
-                        // Only the interned `quote' and `function', not namesakes.
-                        let interned = |name: &str| self.names.get(name).is_some_and(|&slot| car == Value::reference(slot + 1, 7));
-                        let prefix = if interned("quote") { Some("'") } else if interned("function") { Some("#'") } else { None };
-                        if let Some(prefix) = prefix {
-                            // print.c's shorthand is tail recursion: the quoted
-                            // object takes this list's depth, so it is not on
-                            // the path, and a quote cycle is bounded by depth.
-                            let own = {
-                                let mut graph = options.graph.borrow_mut();
-                                graph.nesting -= 1;
-                                graph.quotes += 1;
-                                graph.path.pop()
-                            };
-                            let printed = self.print_object(arg, quoted, options, depth);
-                            let mut graph = options.graph.borrow_mut();
-                            graph.nesting += 1;
-                            graph.quotes -= 1;
-                            graph.path.extend(own);
-                            return Ok(format!("{prefix}{}", printed?));
-                        }
-                    }
-                }
-            }
-            let mut parts = Vec::new();
-            let mut tail = value;
-            let mut seen = HashSet::default();
-            while tail.tag() == 3 {
-                if options.length.is_some_and(|n| parts.len() >= n) { parts.push("...".into()); return Ok(format!("({})", parts.join(" "))); }
-                if !seen.insert(tail.0) { return Err("circular list printing requires print-circle".into()); }
-                let (car, cdr) = self.cons_pair(tail)?;
-                parts.push(self.print_object(car, quoted, options, depth + 1)?);
-                tail = cdr;
-                if tail.tag() == 3 && options.graph.borrow().shared((0, tail.0)) {
-                    parts.push(format!(". {}", self.print_object(tail, quoted, options, depth + 1)?));
-                    tail = Value::NIL;
-                }
-            }
-            if tail != Value::NIL { parts.push(format!(". {}", self.print_object(tail, quoted, options, depth + 1)?)); }
-            return Ok(format!("({})", parts.join(" ")));
-        }
-        if let Some(object @ (data::Object::Vector(values) | data::Object::Record(values))) = self.object_if(value) {
-            let n = options.length.unwrap_or(values.len()).min(values.len());
-            let mut parts = values[..n].iter().map(|&v| self.print_object(v, quoted, options, depth + 1)).collect::<Result<Vec<_>>>()?;
-            if n < values.len() { parts.push("...".into()); }
-            return Ok(if matches!(object, data::Object::Record(_)) {
-                format!("#s({})", parts.join(" "))
-            } else {
-                format!("[{}]", parts.join(" "))
-            });
-        }
-        if let Some(data::Object::HashTable(t)) = self.object_if(value) {
-            let bytes = self.print_table(t, options.length, |vm, v| vm.print_object(v, quoted, options, depth + 1).map(String::into_bytes))?;
-            return String::from_utf8(bytes).map_err(|e| e.to_string());
-        }
-        if let Some(data::Object::Float(n)) = self.object_if(value) {
-            if n.is_nan() {
-                return Ok(format!("{}{}.0e+NaN", if n.is_sign_negative() { "-" } else { "" }, n.to_bits() & 0x0007_ffff_ffff_ffff));
-            }
-        }
-        if self.print_unreadable(value) {
-            match &options.unreadable {
-                Unreadable::Ignored => {}
-                Unreadable::Met(objects) => objects.borrow_mut().push(value),
-                Unreadable::Answered(answers, next) => {
-                    let answer = answers.get(next.get()).copied().unwrap_or(Value::NIL);
-                    next.set(next.get() + 1);
-                    if self.str_view(answer).is_some() { return self.print_body(answer, false, options, depth); }
-                    if answer != Value::NIL { return Ok(String::new()); }
-                }
-                Unreadable::Refused => return Err("VM2 print-unreadable-function from this printer is unsupported".into()),
-            }
-        }
-        // Text from Lisp data joins output decoded as symbol keys (symkey.rs).
-        if let Ok(state) = self.buffer_state(value) {
-            return Ok(match &state.name {
-                Some(name) if quoted => format!("#<buffer {}>", crate::symkey::escape_text(&crate::buffer::buffer_name_shown(name))),
-                Some(name) => crate::symkey::escape_text(&crate::buffer::buffer_name_shown(name)).into_owned(),
-                None => "#<killed buffer>".into(),
-            });
-        }
-        if let Some(text) = self.marker_text(value, true) { return Ok(text); }
-        if let Some(name) = value.index_if(7).and_then(|n| n.checked_sub(1)).and_then(|n| self.symbol_names.get(n)) {
-            let prefix = if options.gensym && self.printed_as_gensym(value) { "#:" } else { "" };
-            if name.is_empty() { return Ok(if prefix.is_empty() { "##" } else { prefix }.into()); }
-            if !quoted { return Ok(format!("{prefix}{name}")); }
-            let unsigned = name.strip_prefix(['+', '-']).unwrap_or(name);
-            let numeric = unsigned.starts_with(|c: char| c.is_ascii_digit() || c == '.') && name.parse::<f64>().is_ok();
-            let confusing = numeric || name.starts_with('?') || (name.starts_with('.') && !name.chars().nth(1).is_some_and(char::is_alphabetic));
-            let mut text = String::from(prefix);
-            for (i, c) in name.chars().enumerate() {
-                if (i == 0 && confusing) || c <= ' ' || c == '\u{a0}' || "\"\\';#(),`[]".contains(c) { text.push('\\'); }
-                text.push(c);
-            }
-            return Ok(text);
-        }
-        if let Some(data::Object::Obarray(table)) = self.object_if(value) {
-            return Ok(format!("#<obarray n={}>", self.obarray_count(table)));
-        }
-        if let Some(text) = self.print_positioned(value, quoted, options, depth)? { return Ok(text); }
-        if let Some(text) = self.printed_process(value, quoted) { return Ok(text); }
-        if let Some(data::Object::CharTable(table)) = self.object_if(value) {
-            return self.print_char_table_slots("#^", &table.print_slots(), quoted, options, depth);
-        }
-        if let Some(data::Object::SubCharTable(node)) = self.object_if(value) {
-            return self.print_sub_char_table_body(node, quoted, options, depth);
-        }
-        if let Some(text) = self.print_display_object(value, options, depth)? { return Ok(text); }
-        if matches!(self.object_if(value), Some(data::Object::SyntaxTable(_))) {
-            return Err("printing this object representation is not supported".into());
-        }
-        self.display(value).map(|text| crate::symkey::escape_text(&text).into_owned())
     }
 
     /// print.c's `PVEC_SYMBOL_WITH_POS`, whatever `symbols-with-pos-enabled`
@@ -744,10 +600,11 @@ impl Vm {
 /// NESTING is the print depth; PATH the objects being printed at each depth
 /// (print.c being_printed), which a container met again prints as #DEPTH
 /// without print-circle; QUOTES counts the quote shorthands in progress,
-/// which take no depth of their own but still bound the recursion.
+/// which take no depth of their own but still bound the recursion;
+/// BACKQUOTES the backquotes being printed (print.c new_backquote_output).
 /// MARKS is print.c's number table for print-circle; INSERTED lists the
 /// Lisp keys preprocessing added to it, in order.
-struct PrintGraph { marks: HashMap<(u8, u64), CircleMark>, inserted: Vec<Value>, nesting: usize, path: Vec<u64>, quotes: usize }
+struct PrintGraph { marks: HashMap<(u8, u64), CircleMark>, inserted: Vec<Value>, nesting: usize, path: Vec<u64>, quotes: usize, backquotes: usize }
 /// A Vprint_number_table value: `t' seen once, -N shared and unprinted,
 /// N printed, or any other value a caller stored.
 #[derive(Clone, Copy, PartialEq)]

@@ -35,9 +35,6 @@ impl StrBytes {
             Self::Heap(bytes) => bytes,
         }
     }
-    pub(crate) fn capacity(&self) -> usize {
-        match self { Self::Inline(..) => INLINE_BYTES, Self::Heap(bytes) => bytes.capacity() }
-    }
     /// The heap vector, moving inline bytes there first: for an edit
     /// that may grow them.
     fn spill(&mut self) -> &mut Vec<u8> {

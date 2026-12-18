@@ -12,6 +12,7 @@ use crate::{Form, Result, Value, Vm, data::Object};
 mod build;
 mod chunk;
 mod parse;
+pub(crate) use build::numeric_token;
 use parse::Input;
 
 /// The native stack a read keeps free before it reads a form, and the

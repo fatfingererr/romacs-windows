@@ -5,13 +5,13 @@
 //! Its target holds premultiplied colour over a transparent clear, so the
 //! frame composites it premultiplied: what the scene leaves undrawn shows the
 //! frame beneath at the frame's own opacity.
-//! Its targets are charged to media_budget's Surface accounting under the
-//! placement's id, never evictable.
+//! Its targets are charged to the shader-surface cache's media budget charges
+//! under the placement's id, never evictable.
 
 use rustc_hash::FxHashMap;
 
 use super::WgpuRenderer;
-use crate::scene_graph::{CacheSources, SceneInputs, ScenePass, SceneStats, draw::DrawList};
+use crate::scene_graph::{CacheSources, ScenePass, SceneStats, draw::DrawList};
 use crate::shader_surface_cache::ShaderSurfaceCache;
 use crate::WgpuGlyphAtlas;
 
@@ -24,12 +24,13 @@ pub(crate) struct ScenePlacements {
 impl WgpuRenderer {
     /// Draw `list` as placement `id` at the device scale and install its root
     /// target as surface `id`. The list's samples may name the renderer's
-    /// images and shader surfaces; `atlas` is the window's glyph atlas.
+    /// images and shader surfaces; `atlas` lends its texture bind group
+    /// layout to a new placement's pass.
     pub fn render_scene_placement(
         &mut self,
         id: u32,
         list: &DrawList,
-        atlas: &mut WgpuGlyphAtlas,
+        atlas: &WgpuGlyphAtlas,
     ) -> Result<SceneStats, String> {
         let root = list.targets.last().ok_or("scene draw list has no targets")?.id;
         let (pass, installed) = self.scene_placements.passes.entry(id).or_insert_with(|| {
@@ -49,7 +50,7 @@ impl WgpuRenderer {
                 &mut encoder,
                 list,
                 self.scale_factor,
-                SceneInputs { atlas, fonts: &|_| None, sources: &sources },
+                &sources,
             )
             .map_err(|e| e.to_string())?;
         self.queue.submit([encoder.finish()]);
@@ -71,8 +72,7 @@ impl WgpuRenderer {
             self.caches.surface.install_prepared(id, prepared);
             *installed = Some(size);
             let bytes = pass.resident_bytes() as usize;
-            self.media_budget.unregister(crate::media_budget::MediaType::Surface, id);
-            self.media_budget.register(crate::media_budget::MediaType::Surface, id, bytes);
+            self.caches.surface.charges.charge(id, bytes, false);
         }
         Ok(stats)
     }

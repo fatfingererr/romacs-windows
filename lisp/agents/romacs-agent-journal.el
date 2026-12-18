@@ -491,7 +491,7 @@ prompt a cold summary may not hold."
         (setf (romacs-agent-completed-seq session) done
               (romacs-agent-done-seq session) done))
       (when (and (not keep-seq) (integerp turns) (> turns (romacs-agent-turns session)))
-        (setf (romacs-agent-turns session) turns))
+        (romacs-agent--turns-counted session turns))
       (when (integerp request)
         (setf (romacs-agent-inputs session) (max (romacs-agent-inputs session) request)))
       (when (stringp failed) (setf (romacs-agent-failed session) failed))

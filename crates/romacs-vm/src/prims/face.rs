@@ -254,13 +254,11 @@ fn internal_get_lisp_face_attribute(cx, face: Value, attribute: Value; optional 
     if vector == Value::NIL { return Err(signal(cx, "Invalid face", resolved)); }
     if cx.kind(face) != Kind::Symbol { return Err(Fault::Wrong("symbolp", face)); }
     if cx.kind(attribute) != Kind::Symbol { return Err(Fault::Wrong("symbolp", attribute)); }
-    for (index, name) in LFACE_ATTRIBUTES.iter().enumerate() {
-        if attribute == cx.intern(name) {
-            let value = cx.vector_get(vector, Value::integer((index + 1) as i64).unwrap())?;
-            return Ok(if value == cx.intern(":ignore-defface") { cx.intern("unspecified") } else { value });
-        }
-    }
-    Err(signal(cx, "Invalid face attribute name", attribute))
+    let keys = cx.face_keys();
+    let Some(slot) = keys.slot_of(attribute) else { return Err(signal(cx, "Invalid face attribute name", attribute)) };
+    let index = i64::try_from(slot).ok().and_then(Value::fixnum).ok_or_else(|| Fault::Wrong("fixnump", attribute))?;
+    let value = cx.vector_get(vector, index)?;
+    Ok(if value == keys.ignore_defface { keys.unspecified } else { value })
 }}
 
 defsubr! { name = "face-attribute-relative-p", gnu = "xfaces.c:4193", effect = Pure,
@@ -370,7 +368,7 @@ fn inheritance_cycle(cx: &mut Leaf<'_>, frame: Value, face: Value, child: Value,
     if depth > 256 { return Ok(false); }
     let keys = cx.face_keys();
     let special = |_: &mut Leaf<'_>, v: Value| v == Value::NIL || is_special(&keys, v);
-    let mut check = |cx: &mut Leaf<'_>, member: Value| -> std::result::Result<Option<bool>, Fault> {
+    let check = |cx: &mut Leaf<'_>, member: Value| -> std::result::Result<Option<bool>, Fault> {
         let resolved = resolve(cx, member, false)?;
         let lface = if cx.kind(resolved) == Kind::Symbol { cx.face_lookup(resolved, frame)? } else { Value::NIL };
         if lface == Value::NIL { return Ok(None); }
@@ -482,10 +480,10 @@ pub(super) fn validate(cx: &mut Leaf<'_>, keys: &FaceKeys, face: Value, attr: Va
         },
         HEIGHT => if !special {
             if face == keys.default {
-                if !value.integer_value().is_some_and(|n| n > 0) {
+                if value.integer_value().is_none_or(|n| n <= 0) {
                     return Err(signal(cx, "Default face height not absolute and positive", value));
                 }
-            } else if !test_height(cx, value)?.is_some_and(|n| n > 0) {
+            } else if test_height(cx, value)?.is_none_or(|n| n <= 0) {
                 return Err(signal(cx, "Face height does not produce a positive integer", value));
             }
         },
@@ -747,9 +745,9 @@ fn merge_named_face(cx: &mut Leaf<'_>, face: Value, frame: Value, attrs: &mut [V
     let inherit = lface_slot(":inherit");
     let parent = cx.vector_get(lface, Value::integer(inherit as i64).unwrap())?;
     if parent != unspecified { merge_face_ref(cx, parent, frame, attrs, depth + 1)?; }
-    for index in 1..LFACE_VECTOR_SIZE {
+    for (index, attr) in attrs.iter_mut().enumerate().take(LFACE_VECTOR_SIZE).skip(1) {
         let value = cx.vector_get(lface, Value::integer(index as i64).unwrap())?;
-        if value != unspecified && index != inherit { attrs[index] = value; }
+        if value != unspecified && index != inherit { *attr = value; }
     }
     Ok(())
 }

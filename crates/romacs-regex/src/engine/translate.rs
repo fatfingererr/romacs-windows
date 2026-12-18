@@ -95,13 +95,6 @@ pub enum AsciiPreimage {
 }
 
 impl CaseTranslation {
-    /// The host table behind this translation, if any.  Hosts whose table
-    /// object needs tracing (romacs-core's moving collector roots the Lisp
-    /// char-table) recover their own type through [`CaseTable::as_any`].
-    pub fn case_table(&self) -> Option<&std::sync::Arc<dyn CaseTable>> {
-        self.table.as_ref()
-    }
-
     /// Which characters this translation maps into ASCII, as the matcher
     /// and the per-character scans read it NOW.
     ///

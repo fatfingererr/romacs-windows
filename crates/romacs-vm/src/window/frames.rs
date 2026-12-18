@@ -178,10 +178,14 @@ impl Windows<'_> {
     }
 
     /// frame.c `store_frame_param`: replace an existing entry's value, else
-    /// push a new entry onto the front.
+    /// push a new entry onto the front. The buffer lists are the frame's
+    /// own, never its alist's (frame.c:3957).
     pub(crate) fn store_frame_parameter(&mut self, frame: Value, key: Value, value: Value) -> std::result::Result<(), Fault> {
         self.live_frame(frame)?;
         let frame = if frame == Value::NIL { self.frame() } else { frame };
+        if let Some(buried) = ["buffer-list", "buried-buffer-list"].into_iter().position(|name| self.vm.intern(name) == key) {
+            return self.vm.set_frame_buffer_list(frame, buried == 1, value).map_err(internal);
+        }
         self.vm.display_state.frame_revision += 1;
         let parameters = &mut self.vm.frame_mut(frame).map_err(internal)?.parameters;
         match parameters.iter_mut().find(|(k, _)| *k == key) {
@@ -189,6 +193,28 @@ impl Windows<'_> {
             None => parameters.insert(0, (key, value)),
         }
         Ok(())
+    }
+
+    /// Live FRAME's `buffer-list` and `buried-buffer-list` entries, its own
+    /// lists (`frame_buffers.rs`).
+    pub(crate) fn frame_buffer_parameters(&mut self, frame: Value) -> std::result::Result<[(Value, Value); 2], Fault> {
+        let frame = self.decode_live_frame(frame)?;
+        let [list, buried] = self.vm.frame_buffer_lists(frame).map_err(internal)?;
+        Ok([(self.vm.intern("buffer-list"), list), (self.vm.intern("buried-buffer-list"), buried)])
+    }
+
+    /// `buffer-list` of live FRAME (buffer.c:424), a fresh list.
+    pub(crate) fn frame_buffer_list(&mut self, frame: Value) -> Out {
+        let frame = self.decode_live_frame(frame)?;
+        let order = self.vm.frame_buffer_order(frame).map_err(internal)?;
+        Ok(self.vm.list_value(&order))
+    }
+
+    /// The buffers `other-buffer` of live FRAME weighs, in order, a list.
+    pub(crate) fn other_buffer_candidates(&mut self, frame: Value) -> Out {
+        let vm = &*self.vm;
+        let candidates: Vec<Value> = vm.other_buffer_candidates(frame).map_err(internal)?.filter(|&b| vm.buffer_state(b).is_ok_and(|s| s.live)).collect();
+        Ok(self.vm.list_value(&candidates))
     }
 
     /// FRAME's stored parameter KEY (nil when unset), without copying its
@@ -261,6 +287,20 @@ impl Windows<'_> {
         let frame = if frame == Value::NIL { self.frame() } else { frame };
         let id = self.vm.frame(frame).map_err(internal)?.id;
         self.vm.with_window_system_host(|host| host.set_frame_alpha(id, alpha, limit));
+        Ok(())
+    }
+
+    /// The window system's `fullscreen` handler (pgtkfns.c
+    /// `pgtk_set_fullscreen`) for FRAME: VALUE asks its native window to be
+    /// fullscreen, maximized or neither (`FrameFullscreen::of_parameter`);
+    /// a value naming none of these is only stored.
+    pub(crate) fn set_frame_fullscreen(&mut self, frame: Value, value: Value) -> std::result::Result<(), Fault> {
+        self.live_frame(frame)?;
+        let frame = if frame == Value::NIL { self.frame() } else { frame };
+        let name = (value != Value::NIL).then(|| self.vm.symbol_name_of(value).unwrap_or_default());
+        let Some(state) = romacs_display_protocol::FrameFullscreen::of_parameter(name.as_deref()) else { return Ok(()) };
+        let id = self.vm.frame(frame).map_err(internal)?.id;
+        self.vm.with_window_system_host(|host| host.set_frame_fullscreen(id, state));
         Ok(())
     }
 

@@ -45,7 +45,7 @@ fn bold_rows_measure_and_lay_out_as_gnu() {
             // The GUI lays the frame out before each question, as its
             // redisplay does (GNU's `redisplay' in the probe).
             let snapshot = vm.frame_snapshot(1280, 800).unwrap();
-            let (_, ends) = engine.borrow_mut().layout_frame(&snapshot, 1, None).unwrap();
+            let (_, ends) = engine.borrow_mut().layout_frame(&std::rc::Rc::new(snapshot.clone()), 1, None).unwrap();
             vm.display_apply_layout(&ends).unwrap();
             let answer = if form.starts_with("(setq ") {
                 vm.eval_source(form).map(|_| "-".to_string())

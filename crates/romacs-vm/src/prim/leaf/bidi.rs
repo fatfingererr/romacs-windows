@@ -22,7 +22,7 @@ impl Leaf<'_> {
     }
 
     fn paragraph_direction_here(&mut self, buffer: Value) -> super::super::Out {
-        let mut var = |leaf: &mut Self, name: &str| -> std::result::Result<Value, Fault> {
+        let var = |leaf: &mut Self, name: &str| -> std::result::Result<Value, Fault> {
             let symbol = leaf.intern(name);
             Ok(leaf.variable_value(symbol)?.unwrap_or(Value::NIL))
         };
@@ -32,14 +32,15 @@ impl Leaf<'_> {
         }
         let given = var(self, "bidi-paragraph-direction")?;
         if given != Value::NIL { return Ok(given); }
-        let mut regexp = |leaf: &mut Self, name: &str, default: &str| -> std::result::Result<Value, Fault> {
+        let regexp = |leaf: &mut Self, name: &str, default: &str| -> std::result::Result<Value, Fault> {
             let value = var(leaf, name)?;
             Ok(if leaf.is_readable_string(value) { value }
                 else { leaf.vm.allocate_object(Object::String(Box::new(crate::data::LispString::new(default)))) })
         };
+        // The trailing blank's pattern is no option: always the default.
         let patterns = [regexp(self, "bidi-paragraph-start-re", bidi::START_RE)?,
             regexp(self, "bidi-paragraph-separate-re", bidi::SEPARATE_RE)?,
-            regexp(self, "#:vm2-bidi-trailing-blank", bidi::TRAILING_BLANK_RE)?];
+            self.vm.allocate_object(Object::String(Box::new(crate::data::LispString::new(bidi::TRAILING_BLANK_RE))))];
         let direction = self.vm.with_buffer_looking_at(&patterns, |text, point, looks| {
             bidi::paragraph_direction(text, point, &mut |re, at| looks(re as usize, at))
         })?;

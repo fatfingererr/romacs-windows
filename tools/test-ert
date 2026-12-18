@@ -4,10 +4,11 @@
 As GNU's test/Makefile.in runs its own: each test file in a fresh process with
 a private HOME and the run's short, private XDG_RUNTIME_DIR, under SELECTOR,
 the default leaving out expensive and unstable tests.  With neither --module
-nor --file, every bundled package with suites runs.  A suite is a file under
+nor --file, every suite runs.  A suite is a file under
 test/packages (the bundled packages') or
 test/romacs/lisp (Romacs's own Lisp's) that defines a test; the rest are
-support files its suites require.  The run first prepares one batch world in a
+support files its suites require.  Tests imported from another selected
+suite run in their defining file.  The run first prepares one batch world in a
 store, which every file then restores rather than booting GNU's Lisp from
 source; a host that builds none runs each file from source.
 
@@ -95,21 +96,33 @@ def module_suites(module, bases):
     return sorted({p for tests in SUITES for pattern in patterns for p in tests.rglob(pattern) if is_suite(p)})
 
 
-def all_suites(bases):
-    return [p for d in packages(bases) for p in suites_under(d)]
+def all_suites():
+    return [p for root in SUITES for p in suites_under(root)]
+
+
+def suite_selector(selector, path, files):
+    """Lisp form keeping imported tests unless their suite has its own process."""
+    others = ' '.join(json.dumps(str(p), ensure_ascii=False) for p in files if p != path)
+    if not others:
+        return f"'{selector}"
+    # ert-run-tests-batch treats a top-level nil as t.
+    return (f"(list 'and (or '{selector} t) '(satisfies (lambda (test) "
+            f"(not (member (ert-test-file-name test) '({others}))))))")
 
 
 def driver(path, selector):
     quote = json.dumps(str(path), ensure_ascii=False)
     reporter = (ROOT / 'test/gnu/harness/romacs-real-ert-reporter.el').read_text()
     return (f"(setq load-prefer-newer t)\n(require 'ert)\n(load {quote} nil t t)\n"
-            f"(setq ert-scoreboard-selector '{selector})\n(kill-emacs (progn {reporter}))\n")
+            f"(setq ert-scoreboard-selector {selector})\n(kill-emacs (progn {reporter}))\n")
 
 
 def host_environment(home, runtime_dir, binary, store, compiled=False):
     """A file's private HOME, with worlds off unless the run has a world STORE: a
-    throwaway HOME would only start a world builder of its own.  COMPILED loads
-    libraries compiled, through the store's compiled-Lisp store."""
+    throwaway HOME would only start a world builder of its own.  The STORE is
+    also in ROMACS_WORLD_STORE, so a Romacs a test starts restores the same
+    world.  COMPILED loads libraries compiled, through the store's compiled-Lisp
+    store."""
     env = {k: v for k, v in os.environ.items() if k not in SCRUBBED}
     runtime = binary.parent / 'lisp'
     env.setdefault('ROMACS_LISP_DIR', str(runtime if runtime.is_dir() else ROOT / 'lisp'))
@@ -118,8 +131,10 @@ def host_environment(home, runtime_dir, binary, store, compiled=False):
                ROMACS_COMPILED_LISP='on' if compiled and store else 'off')
     if store is None:
         env['ROMACS_WORLD'] = 'off'
+        env.pop('ROMACS_WORLD_STORE', None)
     else:
         env.pop('ROMACS_WORLD', None)
+        env['ROMACS_WORLD_STORE'] = str(store)
     for key in XDG:
         directory = home / key.lower()
         directory.mkdir()
@@ -248,7 +263,7 @@ def selection(args, bases):
         return sorted({p.resolve() for p in files})
     if args.module:
         return module_suites(args.module, bases)
-    return all_suites(bases)
+    return all_suites()
 
 
 def runtime_directory():
@@ -269,8 +284,9 @@ def run_files(args, files, binary, load_paths, interrupted):
         print(f'ERT batch world: prepared in {time.monotonic() - before:.2f}s' if store else
               f'ERT batch world: none ({why}); each file boots from source', flush=True)
         with ThreadPoolExecutor(args.jobs) as pool:
-            futures = [pool.submit(run_suite, p, args.selector, binary, args.timeout, load_paths, store,
-                                   runtime_dir, args.compiled, interrupted) for p in files]
+            futures = [pool.submit(run_suite, p, suite_selector(args.selector, p, files), binary,
+                                   args.timeout, load_paths, store, runtime_dir, args.compiled, interrupted)
+                       for p in files]
             results = []
             for future in futures:
                 result = future.result()

@@ -313,7 +313,7 @@ impl Chartab {
 }
 fn key(cx: &mut Leaf<'_>, from: usize, to: i64) -> Value {
     let from = Value::integer(from as i64).unwrap();
-    let to = Value::integer(to as i64).unwrap();
+    let to = Value::integer(to).unwrap();
     if from == to { from } else { cx.cons(from, to) }
 }
 #[derive(Clone, romacs_snapshot::Snapshot)]

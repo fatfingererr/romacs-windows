@@ -65,5 +65,32 @@ not to launch, and a unit without one is said to have none."
               (when (equal (nth 3 record) invocation) record))))
       (file-error nil))))
 
+;; A unit started without the hook (a user's `systemd-run') has no record.
+;; systemd keeps its own while the unit stays loaded: a failed one does,
+;; with the invocation's ID.  An unloaded one reads as systemd's defaults
+;; (success, status 0) whatever it did, so it says something only through
+;; its CollectMode: `inactive' (the default) unloads a unit only when it
+;; did not fail (it exited 0, or was stopped), while `inactive-or-failed'
+;; (--collect) unloads either.
+
+(defconst romacs-agent-watch--exit-codes '(("1" . "exited") ("2" . "killed") ("3" . "dumped"))
+  "systemd's ExecMainCode, a CLD_* code, as an exit record names it.")
+
+(defun romacs-agent-watch--systemd-record (watch status)
+  "The exit record of WATCH's invocation from systemd's STATUS of its unit
+\(`romacs-agent-watch--states'), or nil: what systemd kept of that
+invocation while the unit is loaded, its CODE nil when no main process
+exited (an ExecStartPre that failed), or (RESULT \"unloaded\" nil ID)
+for one unloaded that systemd unloads only when it did not fail."
+  (let ((invocation (plist-get watch :invocation)))
+    (cond ((null invocation) nil)
+          ((equal (plist-get status :invocation) invocation)
+           (when-let* ((result (plist-get status :result)))
+             (let ((code (cdr (assoc (plist-get status :code) romacs-agent-watch--exit-codes))))
+               (list result code (and code (plist-get status :status)) invocation))))
+          ((and (equal (plist-get status :load) "not-found") (null (plist-get status :invocation))
+                (equal (plist-get watch :collect) "inactive"))
+           (list "success" "unloaded" nil invocation)))))
+
 (provide 'romacs-agent-watch-exit)
 ;;; romacs-agent-watch-exit.el ends here

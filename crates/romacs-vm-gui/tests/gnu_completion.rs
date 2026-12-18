@@ -70,7 +70,7 @@ fn quoted(text: &str) -> String {
 
 /// Run the command of KEYS as the GUI's outer loop does.
 fn keys(vm: &mut Vm, codes: &[i64]) -> Option<romacs_vm::CommandOutcome> {
-    let (mut commands, mut presentation) = (command::Commands::default(), presentation::Presentation::new());
+    let (mut commands, mut presentation) = (command::Commands::default(), presentation::Presentation::default());
     let mut outcome = None;
     for &code in codes {
         outcome = presentation.command(vm, &mut commands, CommandEvent::Character(code)).unwrap();

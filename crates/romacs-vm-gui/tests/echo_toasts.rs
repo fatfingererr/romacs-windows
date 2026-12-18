@@ -42,7 +42,7 @@ impl Session {
     /// Lay the frame out as the GUI does, so toasts are placed.
     fn paint(&mut self) {
         let snapshot = self.vm.frame_snapshot(1280, 800).unwrap();
-        let (_, ends) = self.engine.borrow_mut().layout_frame(&snapshot, 1, None).unwrap();
+        let (_, ends) = self.engine.borrow_mut().layout_frame(&std::rc::Rc::new(snapshot.clone()), 1, None).unwrap();
         self.vm.display_apply_layout(&ends).unwrap();
     }
 
@@ -98,7 +98,7 @@ fn session() -> Session {
         (advice-add 'romacs-layer--toast-stack :before (lambda (&rest _) (push 'stack toast-calls)))
         (advice-add 'romacs-layer-hide :before (lambda (&rest _) (push 'hide toast-calls)))
         (add-hook 'minibuffer-setup-hook (lambda () (push (length romacs-layer--toasts) toast-minibuffer)) 90))").unwrap();
-    Session { vm, engine, keys, presentation: presentation::Presentation::new() }
+    Session { vm, engine, keys, presentation: presentation::Presentation::default() }
 }
 
 /// The newest toast's timer, as seconds.

@@ -1,6 +1,6 @@
 //! Immutable image geometry shared by layout, async decoding, and rendering.
 
-use crate::types::{ImageId, ImageLoadToken};
+use crate::types::ImageId;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -9,28 +9,6 @@ mod sizing;
 
 pub use animation::*;
 pub use sizing::*;
-
-/// One renderer-side image lifecycle fact.
-///
-/// A decode completion belongs to one particular load attempt, while eviction
-/// belongs to the stable image identity. Encoding that distinction
-/// in the variants makes stale completion handling mandatory and prevents an
-/// impossible `DecodeCompleted` event without an attempt token.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ImageStateEvent {
-    DecodeCompleted(ImageLoadToken),
-    Evicted(ImageId),
-}
-
-impl ImageStateEvent {
-    #[must_use]
-    pub const fn image(self) -> ImageId {
-        match self {
-            Self::DecodeCompleted(load) => load.image(),
-            Self::Evicted(image) => image,
-        }
-    }
-}
 
 /// Image identities retained by accepted or queued render presentations.
 ///
@@ -71,8 +49,8 @@ impl FromIterator<ImageId> for RetainedImageSet {
 /// One buffer, named by the Lisp side and read by the renderer, so the two are
 /// the same bytes rather than two copies of them: a request's identity holds a
 /// handle to what the decode job reads, and every hop between them — the load
-/// command, the decode queue, the row-wise decoders, the whole-image fallback
-/// an abandoned banded attempt takes — clones the handle instead of the image.
+/// command, the decode job, each format the decode chain falls back to —
+/// clones the handle instead of the image.
 ///
 /// A handle to the [`Vec`] rather than an `Arc<[u8]>`, which is the tidier type
 /// and is not reachable from an owned buffer without the copy this exists to

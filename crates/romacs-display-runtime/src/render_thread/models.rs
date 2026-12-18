@@ -2,9 +2,10 @@
 //! renderer-independent [`ModelStore`], the renderer that implements its GPU
 //! host, the frame loop and the ordered input channel.
 //!
-//! The store survives renderer loss. Every event it produces goes out
-//! through `comms.send_input`, the channel keys and mouse events use, after
-//! the state change it reports.
+//! The store survives renderer loss. Every event it produces goes out on
+//! the channel keys and mouse events use, after the state change it
+//! reports, in order behind the surface pointer events before it and
+//! never waiting on a full queue (`send_in_order`).
 
 use std::collections::HashSet;
 use std::time::Instant;
@@ -38,10 +39,10 @@ impl RenderApp {
 
     /// Send every pending model event to the evaluator, in order.
     pub(super) fn flush_model_events(&mut self) {
-        for (id, event) in self.models.take_events() {
-            self.comms
-                .send_input(crate::thread_comm::InputEvent::Model { id, event });
-        }
+        let events: Vec<_> = self.models.take_events().into_iter()
+            .map(|(id, event)| self.comms.prepared_input(crate::thread_comm::InputEvent::Model { id, event }))
+            .collect();
+        self.send_in_order(events);
     }
 
     /// Finished loads, uploads a renderer lacks, wheel deadlines and picks,

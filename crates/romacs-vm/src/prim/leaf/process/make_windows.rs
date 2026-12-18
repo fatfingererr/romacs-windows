@@ -165,8 +165,9 @@ impl Leaf<'_> {
     /// deleted children takes its exit. Its wait watches its exit by a
     /// source of its own (`host::pidfd_open`), the spawn's closed here.
     #[expect(clippy::too_many_arguments, reason = "Unix's, which takes them all")]
-    pub(crate) fn call_process_spawn(&mut self, argv: &[Vec<u8>], env: &[Vec<u8>], dir: &[u8], infile: &[u8],
-                                     output: CallOutput, error: CallOutput, wait: bool, verbatim: bool) -> Result<Option<(i32, Option<Endpoint>)>> {
+    pub(crate) fn call_process_spawn(&mut self, call: CallSpec) -> Result<Option<(i32, Option<Endpoint>)>> {
+        let CallSpec { argv, env, dir, infile, output, error, wait, verbatim } = call;
+        let (argv, env, dir, infile) = (&argv[..], &env[..], &dir[..], &infile[..]);
         let Some((program, rest)) = argv.split_first() else { return Err(Fault::Error("No program to run".into())) };
         let input = crate::host::file_path(infile.to_vec()).and_then(|path| proc_windows::child_input(&path)).map_err(|e| {
             let name = self.make_string(infile.to_vec(), false);

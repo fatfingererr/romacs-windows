@@ -7,18 +7,18 @@
 //! 1-based ones; `TextBody` offsets are 0-based.
 pub(crate) mod ahead;
 pub(crate) mod native;
+pub(crate) mod owner;
 pub(crate) mod query_memo;
 pub(crate) mod view;
 mod query;
 
 use crate::text::{FrozenText, TextBody};
-use std::sync::OnceLock;
 use crate::Value;
 use native::{TSInputEdit, TSPoint, Tree};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc;
+use std::sync::{OnceLock, mpsc};
 
 /// A grammar linked into the executable (ledger/divergences VM2-TREESIT-BUNDLED):
 /// GNU's language symbol name, its `tree_sitter_LANG` function, and the
@@ -135,7 +135,7 @@ pub(crate) struct EarlySlot;
 impl EarlySlot {
     /// A slot, unless too many are running.
     pub(crate) fn take() -> Option<Self> {
-        EARLY_RUNNING.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| (n < EARLY_LIMIT).then_some(n + 1)).ok().map(|_| EarlySlot)
+        EARLY_RUNNING.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| (n < EARLY_LIMIT).then_some(n + 1)).ok().map(|_| EarlySlot)
     }
 }
 /// Whether no thread holds a frozen text, which shares its rope's reference

@@ -1010,6 +1010,55 @@ fn a_parked_turn_reads_its_own_process(wait: &str) {
     text(&mut vm, "(progn (delete-process t-cat) (delete-process t-echo))");
 }
 
+/// A command's send to a peer that reads nothing parks at the send's wait:
+/// the VM goes on, and the host's idle rounds leave the send's queue to it
+/// even once the peer reads (romacs#427), so the peer's answer to the
+/// whole send reaches no filter before the send returns (romacs#426).
+/// Before, the parked turn took its send's binding with it, and an idle
+/// round wrote the queue and ran the answer's filter.
+#[test]
+fn a_parked_send_keeps_its_queue_from_the_idle_rounds() {
+    use romacs_vm::{CommandEvent, CommandStep};
+    let (mut vm, keys, _) = host_in_a("nil");
+    let gate = std::env::temp_dir().join(format!("romacs-parked-send-{}", std::process::id()));
+    let _ = std::fs::remove_file(&gate);
+    text(&mut vm, &format!("(progn (setq t-said nil t-heard 'unsent)
+        (setq t-peer (make-process :name \"peer\" :connection-type 'pipe :noquery t :coding 'no-conversion
+                       :command '(\"sh\" \"-c\" \"while [ ! -e {gate} ]; do sleep 0.02; done; head -c 1048576 >/dev/null; echo answer; exec sleep 30\")
+                       :filter (lambda (_ s) (setq t-said (concat t-said s)))))
+        (global-set-key [f8] (lambda () (interactive)
+                               (process-send-string t-peer (make-string 1048576 ?z))
+                               (setq t-heard t-said))))", gate = gate.display()));
+    keys.press(CommandEvent::Named("f8".into()));
+    let CommandStep::Waiting(Wait::Poll { mut fds, .. }) = vm.run_command_turn(TurnId(2)).unwrap() else { panic!("the send parks") };
+    assert_eq!(text(&mut vm, "(list (+ 1 2) t-heard)"), "(3 unsent)", "the VM runs on while the send waits");
+    let unsent = text(&mut vm, "(romacs-process-unsent-bytes t-peer)");
+    std::fs::write(&gate, "").unwrap();
+    let end = Instant::now() + std::time::Duration::from_millis(500);
+    while Instant::now() < end {
+        text(&mut vm, "(romacs--process-idle)");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(text(&mut vm, "(list t-said (romacs-process-unsent-bytes t-peer))"), format!("(nil {unsent})"), "an idle round wrote the send's queue");
+    let deadline = Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        assert!(Instant::now() < deadline, "the send never ended");
+        let polled = romacs_vm::poll_now(&fds).unwrap();
+        if polled.iter().all(|&events| events == 0) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        match vm.resume_command_turn(TurnId(2), Woke::Polled(polled)).unwrap() {
+            CommandStep::Ended(_) => break,
+            CommandStep::Waiting(Wait::Poll { fds: next, .. }) => fds = next,
+            CommandStep::Waiting(wait) => panic!("the send waits on {wait:?}"),
+        }
+    }
+    assert_eq!(text(&mut vm, "t-heard"), "nil", "the answer came inside the send");
+    text(&mut vm, "(while (not t-said) (accept-process-output t-peer 1))");
+    assert_eq!(text(&mut vm, "(prog1 t-said (delete-process t-peer))"), r#""answer\n""#);
+    let _ = std::fs::remove_file(&gate);
+}
+
 #[test]
 fn a_parked_wait_on_just_its_process_keeps_its_output() {
     a_parked_turn_reads_its_own_process("(accept-process-output t-cat nil nil t)");

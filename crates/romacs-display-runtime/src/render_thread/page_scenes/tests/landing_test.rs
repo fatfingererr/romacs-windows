@@ -140,7 +140,6 @@ fn the_placement_draws_the_mark_then_the_wordmark_over_nothing() {
         Paint::Rect(r) => format!("rect {:?}", r.fill.map(|c| c.a)),
         Paint::Sample(s) => format!("sample {:?}", s.source),
         Paint::Path(_) => "path".to_owned(),
-        other => format!("{other:?}"),
     }).collect();
     assert_eq!(kinds, [
         format!("sample {:?}", romacs_scene::draw::Source::Surface(MARK_SURFACE)),
@@ -209,7 +208,7 @@ fn the_shaders_compile_against_the_surface_contract() {
 mod gpu {
     use super::*;
     use romacs_renderer_wgpu::image_cache::ImageCache;
-    use romacs_renderer_wgpu::scene_graph::{CacheSources, SceneInputs, ScenePass};
+    use romacs_renderer_wgpu::scene_graph::{CacheSources, ScenePass};
     use romacs_renderer_wgpu::shader_surface::{SurfaceShaderLanguage, SurfaceUniformInit};
     use romacs_renderer_wgpu::shader_surface_cache::ShaderSurfaceCache;
     use romacs_renderer_wgpu::WgpuGlyphAtlas;
@@ -222,7 +221,6 @@ mod gpu {
         queue: wgpu::Queue,
         images: ImageCache,
         surfaces: ShaderSurfaceCache,
-        atlas: WgpuGlyphAtlas,
         pub pass: ScenePass,
         mark_size: Option<(u32, u32)>,
     }
@@ -273,9 +271,8 @@ mod gpu {
                            SurfaceShaderLanguage::Wgsl, field_wgsl(), &[], width, height, 1.0, false, None, None)
             .expect("field surface");
         render_surfaces(&device, &queue, &mut surfaces);
-        let atlas = WgpuGlyphAtlas::new(&device);
-        let pass = ScenePass::new(&device, &queue, atlas.bind_group_layout());
-        Some(Gpu { device, queue, images, surfaces, atlas, pass, mark_size: None })
+        let pass = ScenePass::new(&device, &queue, WgpuGlyphAtlas::new(&device).bind_group_layout());
+        Some(Gpu { device, queue, images, surfaces, pass, mark_size: None })
     }
 
     fn render_surfaces(device: &wgpu::Device, queue: &wgpu::Queue, surfaces: &mut ShaderSurfaceCache) {
@@ -371,7 +368,7 @@ mod gpu {
         let sources = CacheSources { images: Some(&gpu.images), surfaces: Some(&gpu.surfaces) };
         let stats = gpu.pass
             .render(&gpu.device, &gpu.queue, &mut encoder, &list, 1.0,
-                    SceneInputs { atlas: &mut gpu.atlas, fonts: &|_| None, sources: &sources })
+                    &sources)
             .expect("the landing list is valid");
         assert!(stats.skipped.is_empty(), "skipped {:?}", stats.skipped);
         gpu.queue.submit([encoder.finish()]);
@@ -501,8 +498,21 @@ mod gpu {
         (page_frame.width, page_frame.height) = (w as f32, h as f32);
         page_frame.background = page;
         page_frame.background_alpha = ALPHA;
-        page_frame.set_face(FaceId::new(3), romacs_display_protocol::Color::WHITE, Some(page),
-                       400, false, 0, None, 0, None, 0, None);
+        page_frame.set_face_with_font(
+            FaceId::new(3),
+            romacs_display_protocol::Color::WHITE,
+            Some(page),
+            "monospace",
+            400,
+            false,
+            14.0,
+            0,
+            None,
+            0,
+            None,
+            0,
+            None,
+        );
         let animation = TextAnimation { window: 1, top: 0, cols: cols.into(), rows, anchor: None, rise: None, row_byte: None, fps: 25, moving: false, still: true,
                                         kind: TextAnimationKind::Logo { cell_aspect: 9.0 / 22.0, epoch: 0, colours: Default::default() } };
         let mut renderer = WgpuRenderer::with_device(std::sync::Arc::new(device.clone()),
@@ -513,7 +523,7 @@ mod gpu {
         renderer.process_shader_surfaces();
         scene.draw(&mut renderer, &mut atlas);
         let at = block(&page_frame, &animation).expect("a block");
-        page_frame.glyphs.push(scene.glyph(&at).expect("the landing draws as a scene"));
+        page_frame.rows.push(scene.glyph(&at).expect("the landing draws as a scene"));
         let placed = scene.shown.expect("a placement") + at.origin.to_vec2();
 
         let target = device.create_texture(&wgpu::TextureDescriptor {
@@ -536,7 +546,7 @@ mod gpu {
             GeometrySize::<LogicalPixels>::from_px(page_frame.width, page_frame.height).expect("size"),
         ));
         renderer.render_frame_glyphs(&target.create_view(&Default::default()), &page_frame, &mut atlas, mapping,
-                                     false, None);
+                                     false);
         let shown = read(&device, &queue, &target);
 
         // The page, away from the landing and at the placement's edges.
@@ -616,7 +626,7 @@ mod gpu {
             let mut painted = frame.clone();
             animations.paint(&mut painted);
             assert!(animations.take_retired().is_empty(), "the scene is never retired (top {top})");
-            let placements: Vec<u32> = painted.glyphs.iter().filter_map(|g| match g {
+            let placements: Vec<u32> = painted.glyph_list().iter().filter_map(|g| match g {
                 FrameGlyph::Surface { surface_id, .. } => Some(surface_id.get()),
                 _ => None,
             }).collect();

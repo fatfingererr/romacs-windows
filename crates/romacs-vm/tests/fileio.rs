@@ -497,7 +497,7 @@ fn the_visited_file_name_survives_a_moving_collection() {
     let bits = format!("{before:?}");
     let rooted = before.root();
     vm.collect_garbage();
-    let after = rooted.get(&mut vm).unwrap();
+    let after = rooted.get(&vm).unwrap();
     assert_ne!(format!("{after:?}"), bits, "the collection did not move the name; the test proves nothing");
     let live = eval(&mut vm, "(with-current-buffer romacs-gc-b (list buffer-file-name (equal (buffer-string) \"* Heading\nA body\n\")))");
     assert_eq!(live, format!("({} t)", lisp(&f)));

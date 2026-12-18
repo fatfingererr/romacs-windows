@@ -2,7 +2,7 @@
 //! candidate sorts, each over a whole candidate list in one call.
 use super::*;
 use crate::orderless::Style;
-use crate::prim::leaf::{OrderlessPass, OrderlessSpec};
+use crate::prim::leaf::{NativeSpec, OrderlessPass, OrderlessSpec};
 use std::collections::HashMap;
 
 // The CANDIDATES that match every one of COMPONENTS, matched as the
@@ -124,7 +124,7 @@ fn pass(cx: &mut Leaf<'_>, components: Value, ignore_case: Value) -> std::result
     cx.orderless_pass(specs, ignore_case != Value::NIL)
 }
 
-fn native(cx: &mut Leaf<'_>, style: Value, text: Value) -> std::result::Result<Option<(Style, Vec<Vec<u32>>)>, Fault> {
+fn native(cx: &mut Leaf<'_>, style: Value, text: Value) -> std::result::Result<Option<NativeSpec>, Fault> {
     let style = match cx.symbol_name(style)?.as_str() {
         "literal" => Style::Literal,
         "literal-prefix" => Style::LiteralPrefix,

@@ -21,7 +21,7 @@ fn replace_match(cx, newtext: Value; optional fixedcase: Value, literal: Value, 
         return Ok(Step::Done(cx.replace_match(newtext, fixedcase, literal, string, subexp)?));
     }
     let (sub, start, end, case, text) = cx.buffer_replacement(newtext, fixedcase, literal, subexp)?;
-    let newpoint = start + cx.string_view(text)?.chars;
+    let newpoint = start + cx.string_shape(text)?.0;
     let args = vec![fixnum(start as i64), fixnum(end as i64), text, Value::TRUE];
     let saved = vec![fixnum(sub as i64), fixnum(newpoint as i64), fixnum(i64::from(case))];
     Ok(Step::Call { f: cx.intern("romacs--replace-range"), args, then: replaced, saved })
@@ -91,8 +91,9 @@ fn string_search(cx, needle: Value, haystack: Value; optional start_pos: Value) 
     // the characters before it with the canonical GNU decoder (raw-byte
     // characters, surrogates and five-byte characters are characters here).
     let rest = cx.string_view_from(haystack, start)?;
-    let found = if pattern.is_empty() { Some(0) } else {
-        rest.bytes().windows(pattern.len()).position(|window| window == &*pattern)
+    let found = match *pattern {
+        [byte] => memchr::memchr(byte, rest.bytes()),
+        _ => memchr::memmem::find(rest.bytes(), &pattern),
     };
     Ok(match found {
         None => Value::NIL,

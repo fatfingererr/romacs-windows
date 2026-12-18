@@ -82,8 +82,8 @@ fn a_session_round_trips_through_an_image_into_a_new_process() {
     assert_eq!(tagged(&written, "UNDO"), r#"(("alpha one\nalpha two\nalpha three\nadded λ" nil) ("a\nb" (2)))"#,
                "undo removes the last insertion, and brings a deleted hard newline back hard");
     assert_eq!(tagged(&restored, "UNDO"), tagged(&written, "UNDO"), "undo in a restored buffer undoes as it did");
-    assert_eq!(tagged(&restored, "LOST"), "(\"*proc*\" \"*regen*\" \"wrt-sleep\" 119)",
-               "the process buffer, the regenerable view, the process and the window-configuration register are named");
+    assert_eq!(tagged(&restored, "LOST"), "(\"*Messages*\" \"*proc*\" \"*regen*\" \"wrt-sleep\" 119)",
+               "the regenerable log and view, the process buffer, the process and the window-configuration register are named");
     assert_eq!(tagged(&restored, "ATTACHED"), "(\"*wrt-view*\")", "the handler-owned buffer attached at activation");
     assert_eq!(tagged(&restored, "KEPT"), "(nil t)", "a complete restore keeps the image as restored.image");
 }

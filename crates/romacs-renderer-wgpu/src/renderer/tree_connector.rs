@@ -171,8 +171,8 @@ impl WgpuRenderer {
     /// chrome rows' when CHROME, moved by OFFSET, to VERTICES: the
     /// rounded-rect pipeline's solid style, a fill as a ring wider than its box.
     pub(super) fn append_tree_connectors(&self, vertices: &mut Vec<RoundedRectVertex>, frame: &FrameGlyphBuffer, chrome: bool, (dx, dy): (f32, f32)) {
-        for glyph in &frame.glyphs {
-            let FrameGlyph::Stretch { x, y, width, height, row_role, clip_rect, tree: Some(tree), .. } = glyph else { continue };
+        for glyph in frame.rows.glyphs_where(|flags| flags.marks) {
+            let FrameGlyph::Stretch { x, y, width, height, row_role, clip_rect, tree: Some(tree), .. } = &*glyph else { continue };
             if row_role.is_chrome() != chrome { continue; }
             let cell = Rect::new(x + dx, y + dy, *width, *height);
             let clip = clip_rect.map(|c| Rect::new(c.x + dx, c.y + dy, c.width, c.height));
@@ -186,13 +186,13 @@ impl WgpuRenderer {
         }
     }
 
-    /// Draw the root frame's reply tree connectors of its text rows, or of
-    /// its chrome rows when `want_overlay`, over their rows' backgrounds.
+    /// Draw a frame's reply tree connectors of its text rows, or of its
+    /// chrome rows when `want_overlay`, over their rows' backgrounds.
     pub(super) fn draw_tree_connectors(&mut self, ctx: &mut super::frame_pass::FramePassCtx<'_, '_>, want_overlay: bool) {
         let mut vertices = Vec::new();
-        self.append_tree_connectors(&mut vertices, ctx.params.frame_glyphs, want_overlay, (0.0, 0.0));
+        self.append_tree_connectors(&mut vertices, ctx.params.frame_glyphs, want_overlay, ctx.params.offset);
         if let Some(upload) = self.arenas.rounded.upload(&self.device, &self.queue, &vertices) {
-            ctx.pass.set_pipeline(&self.pipelines.rounded_rect);
+            ctx.pass.set_pipeline(ctx.pipes.rounded_rect());
             ctx.pass.set_vertex_buffer(0, upload.buffer_slice());
             ctx.pass.draw(0..u32::try_from(vertices.len()).unwrap_or(u32::MAX), 0..1);
         }

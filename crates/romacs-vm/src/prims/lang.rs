@@ -15,12 +15,14 @@ fn atom(cx, object: Value) {
 }}
 
 // GNU data.c:541: t iff OBJECT is a closure whose code slot is a cons, i.e.
-// an interpreted function. VM2 loads no .elc and has no byte-code objects, so
-// every closure it builds from Lisp source -- eagerly or lazily compiled
-// (R215) -- is one GNU would hold interpreted; a primitive is a subr. GNU
-// itself answers t for eagerly macroexpanded closures too, so this does NOT
-// report whether a body is still unexpanded. loadup.el:181 branches on it.
+// an interpreted function. Every closure VM2 builds from Lisp source --
+// eagerly or lazily compiled (R215) -- is one GNU would hold interpreted;
+// one of code loaded from a compiled-Lisp artifact is compiled, as a `.elc'
+// load's is (`compiled-function-p', VM2-BYTECODE1). GNU itself
+// answers t for eagerly macroexpanded closures too, so this does NOT report
+// whether a body is still unexpanded. loadup.el:181 branches on it.
 defsubr! { name = "interpreted-function-p", gnu = "data.c:541", effect = Pure,
 fn interpreted_function_p(cx, object: Value) {
-    Ok(if cx.kind(object) == crate::prim::leaf::Kind::Closure { Value::TRUE } else { Value::NIL })
+    let interpreted = cx.kind(object) == crate::prim::leaf::Kind::Closure && !cx.artifact_closure(object);
+    Ok(if interpreted { Value::TRUE } else { Value::NIL })
 }}

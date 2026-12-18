@@ -31,6 +31,44 @@ impl RectVertex {
     }
 }
 
+/// One solid rectangle, drawn as an instanced quad: four strip vertices the
+/// vertex shader places from its bounds, where a vertex list needs six.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
+pub(crate) struct RectInstance {
+    /// `[left, top, right, bottom]` in logical pixels.
+    pub bounds: [f32; 4],
+    pub color: [f32; 4],
+}
+
+impl RectInstance {
+    const ATTRIBUTES: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4];
+
+    pub fn desc() -> wgpu::VertexBufferLayout<'static> {
+        instance_layout::<Self>(&Self::ATTRIBUTES)
+    }
+}
+
+/// How a stream encodes a solid rectangle: as six triangle-list vertices,
+/// or as one instance.
+pub(crate) trait SolidRect: Sized {
+    /// Append the rectangle BOUNDS, `[left, top, right, bottom]`, in COLOR.
+    fn push_solid(out: &mut Vec<Self>, bounds: [f32; 4], color: [f32; 4]);
+}
+
+impl SolidRect for RectVertex {
+    fn push_solid(out: &mut Vec<Self>, [x0, y0, x1, y1]: [f32; 4], color: [f32; 4]) {
+        let corners = [[x0, y0], [x1, y0], [x0, y1], [x1, y0], [x1, y1], [x0, y1]];
+        out.extend(corners.map(|position| Self { position, color }));
+    }
+}
+
+impl SolidRect for RectInstance {
+    fn push_solid(out: &mut Vec<Self>, bounds: [f32; 4], color: [f32; 4]) {
+        out.push(Self { bounds, color });
+    }
+}
+
 /// Vertex for textured quads (images, video, webkit).
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
@@ -98,51 +136,42 @@ impl GlyphVertex {
     }
 }
 
-/// Linear foreground/background paint required by grayscale and LCD coverage.
-/// Unlike image quads, a coverage quad cannot omit its background.
+/// One grayscale or LCD coverage glyph, drawn as an instanced quad: four
+/// strip vertices the vertex shader places from these, where a vertex list
+/// would repeat them six times. Unlike an image quad, a coverage quad
+/// cannot omit its background: grayscale and LCD coverage both compose the
+/// linear foreground over it.
 #[repr(C)]
-#[derive(Copy, Clone, Debug, Pod, Zeroable)]
-pub(crate) struct CoverageGlyphVertex {
-    pub position: [f32; 2],
-    pub tex_coords: [f32; 2],
+#[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
+pub(crate) struct CoverageGlyphInstance {
+    /// `[left, top, right, bottom]` in logical pixels.
+    pub bounds: [f32; 4],
+    /// `[u_min, v_min, u_max, v_max]`: the atlas texels at those corners.
+    pub uv: [f32; 4],
     pub fg_color: [f32; 4],
     pub bg_color: [f32; 4],
 }
 
-impl CoverageGlyphVertex {
+impl CoverageGlyphInstance {
+    const ATTRIBUTES: [wgpu::VertexAttribute; 4] =
+        wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4];
+
     pub fn desc() -> wgpu::VertexBufferLayout<'static> {
-        wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<CoverageGlyphVertex>() as wgpu::BufferAddress,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &[
-                wgpu::VertexAttribute {
-                    offset: 0,
-                    shader_location: 0,
-                    format: wgpu::VertexFormat::Float32x2,
-                },
-                wgpu::VertexAttribute {
-                    offset: std::mem::size_of::<[f32; 2]>() as wgpu::BufferAddress,
-                    shader_location: 1,
-                    format: wgpu::VertexFormat::Float32x2,
-                },
-                wgpu::VertexAttribute {
-                    offset: (std::mem::size_of::<[f32; 2]>() + std::mem::size_of::<[f32; 2]>())
-                        as wgpu::BufferAddress,
-                    shader_location: 2,
-                    format: wgpu::VertexFormat::Float32x4,
-                },
-                wgpu::VertexAttribute {
-                    offset: (std::mem::size_of::<[f32; 2]>()
-                        + std::mem::size_of::<[f32; 2]>()
-                        + std::mem::size_of::<[f32; 4]>())
-                        as wgpu::BufferAddress,
-                    shader_location: 3,
-                    format: wgpu::VertexFormat::Float32x4,
-                },
-            ],
-        }
+        instance_layout::<Self>(&Self::ATTRIBUTES)
     }
 }
+
+/// A buffer of one T per instance, read through ATTRIBUTES.
+fn instance_layout<T>(attributes: &'static [wgpu::VertexAttribute]) -> wgpu::VertexBufferLayout<'static> {
+    wgpu::VertexBufferLayout {
+        array_stride: std::mem::size_of::<T>() as wgpu::BufferAddress,
+        step_mode: wgpu::VertexStepMode::Instance,
+        attributes,
+    }
+}
+
+/// The vertices of an instanced quad: a four-vertex triangle strip.
+pub(crate) const QUAD_VERTICES: std::ops::Range<u32> = 0..4;
 
 /// Vertex for SDF rounded rectangle borders.
 ///
@@ -236,21 +265,41 @@ impl RoundedRectVertex {
 
 /// Uniforms passed to shaders.
 ///
-/// Layout must match the WGSL `Uniforms` structs field for field. Shaders
-/// that read only `screen_size` are unaffected by the extra bytes — a
-/// larger buffer binds fine.
+/// Layout must match the WGSL `Uniforms` struct (`shaders/common.wgsl`)
+/// field for field.
 #[repr(C)]
-#[derive(Copy, Clone, Debug, Pod, Zeroable)]
+#[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
 pub struct Uniforms {
     pub screen_size: [f32; 2],
-    /// Elapsed time in seconds since renderer creation (for animated effects)
-    pub time: f32,
     /// Global multiplier on every alpha this draw produces.
     ///
     /// The child-frame composition path scales a translucent frame's whole
     /// picture — background, border, shadow and glyphs alike — by one
     /// value; everything else passes 1.0.
     pub content_alpha: f32,
+    /// How round `clip_rect`'s corners are, in device pixels; negative
+    /// when the draw is not cut at all.
+    pub clip_radius: f32,
+    /// The box (left, top, right, bottom), in target device pixels, the
+    /// draw's fragments are cut to: a rounded child frame's inside.
+    pub clip_rect: [f32; 4],
+}
+
+impl Uniforms {
+    /// A draw onto a target `screen_size` logical pixels large, every
+    /// alpha it produces scaled by `content_alpha`, uncut.
+    #[must_use]
+    pub const fn new(screen_size: [f32; 2], content_alpha: f32) -> Self {
+        Self { screen_size, content_alpha, clip_radius: -1.0, clip_rect: [0.0; 4] }
+    }
+
+    /// The same draw cut to RECT, (left, top, right, bottom) in device
+    /// pixels, its corners RADIUS device pixels round (square when not
+    /// positive).
+    #[must_use]
+    pub const fn clipped(self, rect: [f32; 4], radius: f32) -> Self {
+        Self { clip_rect: rect, clip_radius: radius.max(0.0), ..self }
+    }
 }
 
 #[cfg(test)]

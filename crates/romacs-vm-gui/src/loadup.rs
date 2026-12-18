@@ -91,14 +91,16 @@ pub enum Total {
     ReaderStopped { at: usize, error: String },
 }
 
+pub type Span = (usize, usize, usize);
+/// A file loaded (by `require` or `load`) while a site ran: forms evaluated, first failing `line N form K: error`.
+pub type Nested = (String, usize, Option<String>);
+
 #[derive(Clone, Debug, romacs_snapshot::Snapshot)]
 pub struct Row {
     pub site: Site,
     pub outcome: Outcome,
-    /// Files loaded (by `require` or `load`) while this site ran, other than
-    /// the site's own file, in order: forms evaluated, and the first failing
-    /// form's `line N form K: error` if one failed.
-    pub nested: Vec<(String, usize, Option<String>)>,
+    /// The files other than its own loaded while this site ran, in order.
+    pub nested: Vec<Nested>,
 }
 
 /// A top-level loadup.el form that signalled (it is not a load site's own
@@ -216,17 +218,16 @@ fn one_line(text: &str, max: usize) -> String {
 }
 
 /// Top-level form spans of `source` and the load sites inside them.
-/// Returns `(spans, sites)`; a span is `(start, end, line)` of one top-level form.
-pub fn load_sites(source: &str) -> Result<(Vec<(usize, usize, usize)>, Vec<Site>), String> {
+pub fn load_sites(source: &str) -> Result<(Vec<Span>, Vec<Site>), String> {
     scan_forms(source, true)
 }
 
-/// Read top-level form boundaries without interpreting nested load calls.
-pub fn form_spans(source: &str) -> Result<Vec<(usize, usize, usize)>, String> {
+/// Read top-level form spans `(start, end, line)` without interpreting nested load calls.
+pub fn form_spans(source: &str) -> Result<Vec<Span>, String> {
     scan_forms(source, false).map(|(spans, _)| spans)
 }
 
-fn scan_forms(source: &str, collect_loads: bool) -> Result<(Vec<(usize, usize, usize)>, Vec<Site>), String> {
+fn scan_forms(source: &str, collect_loads: bool) -> Result<(Vec<Span>, Vec<Site>), String> {
     let bytes = source.as_bytes();
     let mut spans = vec![];
     let mut sites = vec![];
@@ -757,10 +758,9 @@ fn nested_name<'a>(file: &'a str, gnu: &Path) -> &'a str {
 }
 
 /// Split a site's step window into its own file's steps and nested files.
-fn split_steps(window: &[Done], path: &Path, gnu: &Path) -> (Vec<Done>, Vec<(String, usize, Option<String>)>) {
+fn split_steps(window: &[Done], path: &Path, gnu: &Path) -> (Vec<Done>, Vec<Nested>) {
     let own_name = path.to_string_lossy();
-    let mut own = vec![];
-    let mut nested: Vec<(String, usize, Option<String>)> = vec![];
+    let (mut own, mut nested): (Vec<Done>, Vec<Nested>) = (vec![], vec![]);
     let mut started = false;
     for step in window {
         let file = step.file.as_str();

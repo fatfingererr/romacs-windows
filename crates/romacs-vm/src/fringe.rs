@@ -168,7 +168,7 @@ impl Vm {
     /// default value; an entry of nil shows none, t defers to the default.
     fn logical_bitmap(&mut self, buffer: Value, indicator: &str, side: Side, face: FaceHandle, table: &TableRef) -> Result<Option<FringeBitmap>> {
         let key = self.intern(indicator);
-        let slot = self.slot("fringe-indicator-alist");
+        let slot = self.known_slot(crate::known::Known::FringeIndicatorAlist);
         let local = self.value_in_buffer(slot, buffer)?;
         let default = self.default_value(slot)?;
         for alist in [local, default] {

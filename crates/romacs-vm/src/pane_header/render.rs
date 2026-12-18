@@ -18,7 +18,7 @@ const ICON_REGION: usize = 3; const ICON_RECORD: usize = 4; const ICON_OVERWRITE
 
 pub(super) struct BarFaces {
     key: (u64, u64), base_name: &'static str, palette: Vec<Face>,
-    by_name: Vec<(String, Option<FaceHandle>)>, colors: Vec<(String, Option<([u8; 3], [u8; 3])>)>,
+    by_name: Vec<(String, Option<FaceHandle>)>, colors: Vec<(String, Option<ColorPair>)>,
     dimmed: Vec<(FaceHandle, FaceHandle)>,
 }
 impl BarFaces {
@@ -94,12 +94,18 @@ fn blend(from: [u8; 3], to: [u8; 3], percent: u16) -> [u8; 3] {
 
 type ProcKey = (u64, u64, (u64, u64));
 type SlowKey = (u64, u64, u64, u64, usize);
+type MajorKey = (u64, u64, u64, u64, u64, u64);
+type ProcessKey = (u64, u64, u64, ProcKey, u64, u64);
+/// Foreground and background, as RGB.
+type ColorPair = ([u8; 3], [u8; 3]);
+/// A bar's geometry facts (`bar_geometry_facts`).
+type Geometry = (usize, usize, usize, usize, usize, usize, usize, Option<(usize, usize)>);
 
 #[derive(Default)]
 pub(super) struct SlowCache {
     pub(super) global_mode: Option<(SlowKey, Band)>, pub(super) minor_modes: Option<(SlowKey, Band)>,
-    pub(super) major_mode: Option<((u64, u64, u64, u64, u64, u64), Band)>,
-    pub(super) process: Option<((u64, u64, u64, ProcKey, u64, u64), Band)>,
+    pub(super) major_mode: Option<(MajorKey, Band)>,
+    pub(super) process: Option<(ProcessKey, Band)>,
     pub(super) header_line: Option<(super::embed::LineKey, Band)>,
 }
 impl SlowCache {
@@ -326,7 +332,7 @@ impl Vm {
 
     #[allow(clippy::too_many_arguments)]
     fn bar_geometry_facts(&mut self, buf: Value, start_pos: usize, point_pos: usize, mark_pos: Option<usize>, displayed: usize,
-                          need_pos: bool, line_numbers: bool) -> Result<(usize, usize, usize, usize, usize, usize, usize, Option<(usize, usize)>)> {
+                          need_pos: bool, line_numbers: bool) -> Result<Geometry> {
         let mut need_rule = None;
         let (line, mut col, start, end, begv, zv, z, region) = {
             let b = self.shown_text(buf)?;
@@ -657,6 +663,7 @@ impl Vm {
     /// The `buffer` segment or one of its parts (`mode-icon`,
     /// `buffer-name`, `narrow`, `modified`): `buffer` on a pill of
     /// `romacs-pane-header-tab`'s background.
+    #[expect(clippy::too_many_arguments, reason = "the bar's paint state, as its sibling segment pushers take it")]
     fn push_buf_part(&mut self, which: Builtin, facts: &Facts, icons: &[String; 7], faces: &mut BarFaces, buf: Value, table: &super::super::TableRef, out: &mut PieceOut) -> Result<()> {
         let ft = self.face_table(table);
         let [dim, modified] = ["romacs-pane-header-dim", "romacs-pane-header-modified"].map(|n| faces.resolve(self, ft, n));

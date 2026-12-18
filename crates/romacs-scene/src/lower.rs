@@ -11,11 +11,11 @@ use std::sync::Arc;
 use kurbo::{Rect, Size};
 
 use crate::draw::{
-    self, CellsPaint, DrawList, Fill, Item, Paint, PathPaint, PathStroke, RectPaint, SamplePaint,
-    Source, Target, TargetId, TextPaint,
+    self, DrawList, Fill, Item, Paint, PathPaint, PathStroke, RectPaint, SamplePaint, Source,
+    Target, TargetId,
 };
 use crate::graph;
-use crate::layout::{Content, Solved};
+use crate::layout::Solved;
 use crate::node::{Channel, Color, Fit, ImageSource, Kind, NodeId, SceneId};
 use crate::scene::Scene;
 use crate::walk::{Placed, walk};
@@ -47,7 +47,7 @@ pub fn lower(scene: &Scene, solved: &Solved, resolve: &mut dyn Resolve) -> DrawL
         }
         let out = items.entry(p.target).or_default();
         out.extend(
-            paints(scene.id, &p, solved, resolve)
+            paints(scene.id, &p, resolve)
                 .into_iter()
                 .map(|(paint, clip)| Item {
                     node: p.id.0,
@@ -98,12 +98,7 @@ fn unbind_unrendered(mut item: Item, rendered: &BTreeSet<TargetId>) -> Item {
 }
 
 /// A node's paints, each with a clip override when it needs one.
-fn paints(
-    scene: SceneId,
-    p: &Placed<'_>,
-    solved: &Solved,
-    resolve: &mut dyn Resolve,
-) -> Vec<(Paint, Option<Rect>)> {
+fn paints(scene: SceneId, p: &Placed<'_>, resolve: &mut dyn Resolve) -> Vec<(Paint, Option<Rect>)> {
     let bounds = Rect::from_origin_size((0.0, 0.0), p.size);
     let some = |c: Color| (c.a > 0.0).then_some(c);
     let sample = |source, rect| {
@@ -170,45 +165,6 @@ fn paints(
                     ),
                     fill,
                     stroke,
-                }),
-                None,
-            )]
-        }
-        Kind::Text(t) => match solved.content.get(&p.id) {
-            Some(Content::Lines(lines)) => lines
-                .iter()
-                .map(|line| {
-                    let paint = Paint::Text(TextPaint {
-                        origin: kurbo::Point::new(0.0, line.baseline),
-                        text: line.text.clone(),
-                        font: t.font.clone(),
-                        color: t.color,
-                    });
-                    (paint, None)
-                })
-                .collect(),
-            _ => Vec::new(),
-        },
-        Kind::Cells(g) => {
-            let Some(Content::Cell(cell)) = solved.content.get(&p.id) else {
-                return Vec::new();
-            };
-            let n = usize::from(g.cols) * usize::from(g.rows);
-            let shades = if g.shades.is_empty() {
-                vec![0; n].into()
-            } else {
-                g.shades.clone()
-            };
-            vec![(
-                Paint::Cells(CellsPaint {
-                    origin: kurbo::Point::ZERO,
-                    cols: g.cols,
-                    rows: g.rows,
-                    cell: *cell,
-                    glyphs: g.glyphs.clone(),
-                    shades,
-                    palette: g.palette.clone(),
-                    font: g.font.clone(),
                 }),
                 None,
             )]

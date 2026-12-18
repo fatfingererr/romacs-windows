@@ -58,6 +58,7 @@ def _override_oracle(value):
 
 ORACLE = None
 LABWC = os.environ.get('ROMACS_TEST_LABWC', shutil.which('labwc') or 'labwc')
+WTYPE = os.environ.get('ROMACS_TEST_WTYPE', shutil.which('wtype') or 'wtype')
 GNU_GUI = os.environ.get('ROMACS_GNU_GUI_BINARY', shutil.which('emacs') or 'emacs')
 DISPLAY_TOOLS = os.environ.get('ROMACS_DISPLAY_TOOLS', str(pathlib.Path(shutil.which('weston') or '/usr/bin/weston').parent))
 GUI_FONTCONFIG = os.environ.get('ROMACS_GATE_FONTCONFIG', '/etc/fonts/fonts.conf')
@@ -84,7 +85,7 @@ DISPLAY_PACKAGES = {
     'romacs-layout', 'romacs-vm-gui',
 }
 GATE_PROFILE = ['--config', 'profile.gate.inherits="release"', '--config', 'profile.gate.lto="off"',
-                '--config', 'profile.gate.codegen-units=256', '--config', 'profile.gate.incremental=false']
+                '--config', 'profile.gate.codegen-units=16', '--config', 'profile.gate.incremental=false']
 
 
 def sh(*cmd, **kw):
@@ -241,7 +242,7 @@ def environment_identity(src, inputs=None):
     tools = {'cargo': str(pathlib.Path(TOOLCHAIN) / 'cargo'),
              'rustc': str(pathlib.Path(TOOLCHAIN) / 'rustc'),
              'cargo-nextest': str(pathlib.Path(NEXTEST) / 'cargo-nextest'),
-             'sccache': SCCACHE, 'labwc': LABWC, 'gnu-gui': GNU_GUI,
+             'sccache': SCCACHE, 'labwc': LABWC, 'wtype': WTYPE, 'gnu-gui': GNU_GUI,
              'gui-fontconfig': GUI_FONTCONFIG,
              **{name: str(pathlib.Path(DISPLAY_TOOLS) / name)
                 for name in ('weston', 'Xvfb', 'xauth', 'xdpyinfo')}}
@@ -413,7 +414,7 @@ def test_env(root, home, names=None):
              MAIL=f'{home}/home/mail',  # mspools.el needs a spool path before startup.
              CARGO_HOME=str(HOME / '.cargo'), CARGO_NET_OFFLINE='true', CARGO_WORKSPACE_DIR=str(root),
              RUST_MIN_STACK='134217728', ROMACS_FORCE_ORACLE_PATH=ORACLE,
-             ROMACS_TEST_LABWC=LABWC, ROMACS_GNU_GUI_BINARY=GNU_GUI,
+             ROMACS_TEST_LABWC=LABWC, ROMACS_TEST_WTYPE=WTYPE, ROMACS_GNU_GUI_BINARY=GNU_GUI,
              FONTCONFIG_FILE=GUI_FONTCONFIG,
              ROMACS_GNU_GUI_FONTCONFIG=GUI_FONTCONFIG)
     return e

@@ -15,9 +15,9 @@ drivers, the MCP bridge, and the chat/board UI.
 - Focused submodules: `lisp/agents/romacs-agent-driver.el` (JSON-RPC/mode/image),
   `lisp/agents/romacs-agent-pools.el` (pools/usage/auth), `lisp/agents/romacs-agent-queue.el`
   (queue/draft), `lisp/agents/romacs-agent-kept.el` (snapshots), `lisp/agents/romacs-agent-fold.el`
-  (folding), `lisp/agents/romacs-agent-wake.el` (wakes/asks), `lisp/agents/romacs-agent-reap.el`,
-  `lisp/agents/romacs-agent-delegate.el`, `lisp/agents/romacs-agent-task-read.el`,
-  `lisp/agents/romacs-agent-tools.el`, `lisp/agents/romacs-agent-context.el` (context),
+  (folding), `lisp/agents/romacs-agent-wake.el` (wakes/asks; read back by `lisp/agents/romacs-agent-incoming.el`), `lisp/agents/romacs-agent-reap.el`,
+  `lisp/agents/romacs-agent-delegate.el`, `lisp/agents/romacs-agent-sent.el`, `lisp/agents/romacs-agent-task-read.el`,
+  `lisp/agents/romacs-agent-tools.el`, `lisp/agents/romacs-agent-diagnose.el` (failed eval as data), `lisp/agents/romacs-agent-context.el` (context),
   `lisp/agents/romacs-agent-rows.el` (rows), and leaf bridges (`lisp/agents/romacs-agent-gnosis.el`,
   `lisp/agents/romacs-agent-documents.el`, `lisp/agents/romacs-agent-browser.el`, `lisp/agents/romacs-agent-mail.el`, `lisp/agents/romacs-agent-term.el`). Chat log DAG:
   `lisp/agents/romacs-agent-log-core.el` -> `lisp/agents/romacs-agent-log-blocks.el` ->
@@ -30,12 +30,12 @@ drivers, the MCP bridge, and the chat/board UI.
 
 ## Contracts
 
-- Drivers decode records purely via `:decode` and `:decode-context`
-  (`romacs-agent--decode-driver-record`); every driver has `:decode`.
-- Workers discover registered driver features dynamically via
-  `romacs-agent--driver-features`; adding a new harness requires only its
-  driver file, a glyph in `lisp/agents/romacs-agent-glyphs.el`, and a
-  `require` at the end of `lisp/agents/romacs-agent.el`.
+- Public session API, held stable: `lisp/agents/romacs-agent-api.el` (autoloaded); agents and Lisp
+  outside this directory read sessions through it, never through `--` internals.
+- Drivers decode records purely via `:decode`, which every driver has, and `:decode-context`
+  (`romacs-agent--decode-driver-record`).
+- Workers discover driver features via `romacs-agent--driver-features`; a new harness needs only its driver
+  file, a glyph in `lisp/agents/romacs-agent-glyphs.el`, and a `require` at the end of `lisp/agents/romacs-agent.el`.
 - All hooks in `lisp/agents/` run through `romacs-agent--run-hook` so draft
   admission defers observers (`romacs-agent-submit-admission-tests.el`).
 - Chat reasoning (`lisp/agents/romacs-agent-log-blocks.el`) keeps full text in

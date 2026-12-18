@@ -5,7 +5,7 @@
 //! `prims/treesit.rs`.
 use super::*;
 use crate::coordinates::{ByteOffset, CharOffset};
-use crate::treesit::{self as ts, native, Linecol};
+use crate::treesit::{self as ts, native, owner::needs_multibyte, Linecol};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -161,11 +161,14 @@ impl Leaf<'_> {
             _ => None,
         }
     }
-    fn ts_buffer_text_mut(&mut self, buffer: Value) -> Option<&mut crate::text::Text> {
-        let index = buffer.object_index_if()?;
-        match self.vm.objects.entry_mut(index) {
-            data::Object::Buffer(b) => Some(b),
-            _ => None,
+    /// BUFFER's text, which a unibyte buffer does not have.
+    fn ts_text(&self, buffer: Value) -> R<&crate::text::Text> {
+        self.ts_buffer_text(buffer).ok_or_else(needs_multibyte)
+    }
+    fn ts_text_mut(&mut self, buffer: Value) -> R<&mut crate::text::Text> {
+        match self.vm.objects.entry_mut(buffer.object_index_if().ok_or_else(needs_multibyte)?) {
+            data::Object::Buffer(b) => Ok(b),
+            _ => Err(needs_multibyte()),
         }
     }
     fn ts_base(&self, buffer: Value) -> Value {
@@ -181,29 +184,28 @@ impl Leaf<'_> {
             Some(data::Object::Buffer(_)) => Ok(buffer),
             // A unibyte buffer's text is not a rope: VM2 parses multibyte
             // buffers only (VM2-TREESIT-RUNTIME).
-            Some(data::Object::ByteBuffer(_)) => Err(Fault::Error("Tree-sitter needs a multibyte buffer".into())),
+            Some(data::Object::ByteBuffer(_)) => Err(needs_multibyte()),
             _ => Err(Fault::Wrong("bufferp", buffer)),
         }
     }
     pub(crate) fn ts_live(&self, buffer: Value) -> bool {
         self.lifecycle_live_p(buffer)
     }
-    fn ts_region(&self, buffer: Value) -> Region {
-        let text = self.ts_buffer_text(buffer).expect("a multibyte buffer");
-        let a = text.accessible();
-        Region { begv_byte: a.start.0 as i64 + 1, zv_byte: a.end.0 as i64 + 1 }
+    fn ts_region(&self, buffer: Value) -> R<Region> {
+        let a = self.ts_text(buffer)?.accessible();
+        Ok(Region { begv_byte: a.start.0 as i64 + 1, zv_byte: a.end.0 as i64 + 1 })
     }
     /// BUF_BYTEPOS_TO_CHARPOS for a 1-based byte.
-    fn ts_char(&self, buffer: Value, byte: i64) -> i64 {
-        let text = self.ts_buffer_text(buffer).expect("a multibyte buffer");
+    fn ts_char(&self, buffer: Value, byte: i64) -> R<i64> {
+        let text = self.ts_text(buffer)?;
         let byte = (byte - 1).clamp(0, text.len_bytes() as i64) as usize;
-        text.char_of_byte(ByteOffset(byte)).map_or(1, |c| c.0 as i64 + 1)
+        Ok(text.char_of_byte(ByteOffset(byte)).map_or(1, |c| c.0 as i64 + 1))
     }
     /// BUF_CHARPOS_TO_BYTEPOS for a 1-based character.
-    fn ts_byte(&self, buffer: Value, pos: i64) -> i64 {
-        let text = self.ts_buffer_text(buffer).expect("a multibyte buffer");
+    fn ts_byte(&self, buffer: Value, pos: i64) -> R<i64> {
+        let text = self.ts_text(buffer)?;
         let pos = (pos - 1).clamp(0, text.len_chars() as i64) as usize;
-        text.byte_of_char(CharOffset(pos)).map_or(1, |b| b.0 as i64 + 1)
+        Ok(text.byte_of_char(CharOffset(pos)).map_or(1, |b| b.0 as i64 + 1))
     }
     /// `ts_position` + `ts_byte` in one buffer lookup.
     fn ts_position_byte(&mut self, pos: Value, buffer: Value) -> R<i64> {
@@ -221,7 +223,7 @@ impl Leaf<'_> {
         let to_pos = |n: usize| i64::try_from(n).unwrap_or(i64::MAX - 1) + 1;
         let b = decode(self, beg)?;
         let e = if beg == end { b } else { decode(self, end)? };
-        let text = self.ts_buffer_text(buffer).expect("a multibyte buffer");
+        let text = self.ts_text(buffer)?;
         let a = text.accessible();
         let begv = if a.start.0 == 0 { 1 } else { text.char_of_byte(a.start).map_or(1, |c| to_pos(c.0)) };
         let zv = if a.end.0 == text.len_bytes() { to_pos(text.len_chars()) } else { text.char_of_byte(a.end).map_or(1, |c| to_pos(c.0)) };
@@ -239,8 +241,8 @@ impl Leaf<'_> {
             Kind::Marker => self.marker_position(pos).flatten().ok_or_else(|| Fault::Error("Marker does not point anywhere".into()))?,
             _ => return Err(Fault::Wrong("integer-or-marker-p", pos)),
         };
-        let region = self.ts_region(buffer);
-        let (begv, zv) = (self.ts_char(buffer, region.begv_byte), self.ts_char(buffer, region.zv_byte));
+        let region = self.ts_region(buffer)?;
+        let (begv, zv) = (self.ts_char(buffer, region.begv_byte)?, self.ts_char(buffer, region.zv_byte)?);
         if n < begv || n > zv { return Err(Fault::Range1(pos)); }
         Ok(n)
     }
@@ -377,16 +379,16 @@ impl Leaf<'_> {
         }
         Ok(())
     }
-    fn ts_registry(&self, base: Value) -> &ts::Registry {
-        &self.ts_buffer_text(base).expect("a multibyte buffer").treesit
+    fn ts_registry(&self, base: Value) -> R<&ts::Registry> {
+        Ok(&self.ts_text(base)?.treesit)
     }
-    fn ts_registry_mut(&mut self, base: Value) -> &mut ts::Registry {
-        &mut self.ts_buffer_text_mut(base).expect("a multibyte buffer").treesit
+    fn ts_registry_mut(&mut self, base: Value) -> R<&mut ts::Registry> {
+        Ok(&mut self.ts_text_mut(base)?.treesit)
     }
 
     /// BASE's parser of LANGUAGE and TAG for BUFFER, one to reuse, if any.
     fn ts_reused_parser(&self, base: Value, buffer: Value, language: Value, tag: Value) -> Option<Value> {
-        self.ts_registry(base).parsers.iter().map(|(p, _)| *p).find(|&p| {
+        self.ts_registry(base).ok()?.parsers.iter().map(|(p, _)| *p).find(|&p| {
             self.ts_parser(p).is_ok_and(|p| p.tag == tag && p.language == language && p.buffer == buffer)
         })
     }
@@ -411,9 +413,9 @@ impl Leaf<'_> {
         native.set_language(&lang);
         let tracking = self.ts_value("treesit-languages-require-line-column-tracking")?;
         let tracks = self.ts_list_values(tracking).contains(&remapped);
-        let region = self.ts_region(buffer);
+        let region = self.ts_region(buffer)?;
+        let text = self.ts_text(buffer)?;
         let linecols = tracks.then(|| {
-            let text = self.ts_buffer_text(buffer).expect("a multibyte buffer");
             let beg = ts::linecol_of_pos(text, region.begv_byte, ts::BOB_LINECOL);
             (beg, ts::linecol_of_pos(text, region.zv_byte, beg))
         });
@@ -431,7 +433,7 @@ impl Leaf<'_> {
             deleted: false,
             within_reparse: false,
         }));
-        let text = self.ts_buffer_text_mut(base).expect("a multibyte buffer");
+        let text = self.ts_text_mut(base)?;
         if tracks && text.ts_linecols[0].bytepos == 0 {
             text.ts_linecols = [ts::BOB_LINECOL; 3];
         }
@@ -442,8 +444,8 @@ impl Leaf<'_> {
     pub(crate) fn ts_parser_delete(&mut self, parser: Value) -> Out {
         self.ts_check_parser(parser)?;
         let base = self.ts_base(self.ts_parser(parser)?.buffer);
-        if self.ts_buffer_text(base).is_some() {
-            self.ts_registry_mut(base).parsers.retain(|(p, _)| *p != parser);
+        if let Ok(registry) = self.ts_registry_mut(base) {
+            registry.parsers.retain(|(p, _)| *p != parser);
         }
         self.ts_parser_mut(parser).deleted = true;
         Ok(Value::NIL)
@@ -452,7 +454,7 @@ impl Leaf<'_> {
     pub(crate) fn ts_parser_list(&mut self, buffer: Value, language: Value, tag: Value) -> Out {
         let buffer = self.ts_buffer_arg(buffer)?;
         let base = self.ts_base(buffer);
-        let parsers: Vec<Value> = self.ts_registry(base).parsers.iter().map(|(p, _)| *p).filter(|&p| {
+        let parsers: Vec<Value> = self.ts_registry(base)?.parsers.iter().map(|(p, _)| *p).filter(|&p| {
             self.ts_parser(p).is_ok_and(|p| (language == Value::NIL || p.language == language) && (tag == Value::TRUE || p.tag == tag) && p.buffer == buffer)
         }).collect();
         Ok(self.ts_list(&parsers))
@@ -493,9 +495,9 @@ impl Leaf<'_> {
         if !self.ts_live(buffer) {
             return Ok(());
         }
-        let region = self.ts_region(buffer);
-        let linecols = (self.ts_linecols(buffer)[0].bytepos != 0).then(|| {
-            let text = self.ts_buffer_text(buffer).expect("a multibyte buffer");
+        let region = self.ts_region(buffer)?;
+        let text = self.ts_text(buffer)?;
+        let linecols = (text.ts_linecols[0].bytepos != 0).then(|| {
             let caches = text.ts_linecols;
             (ts::linecol_of_pos(text, region.begv_byte, caches[0]), ts::linecol_of_pos(text, region.zv_byte, caches[2]))
         });
@@ -510,7 +512,7 @@ impl Leaf<'_> {
         if ranges == Value::NIL {
             return Ok(());
         }
-        let (begv, zv) = (self.ts_char(buffer, region.begv_byte), self.ts_char(buffer, region.zv_byte));
+        let (begv, zv) = (self.ts_char(buffer, region.begv_byte)?, self.ts_char(buffer, region.zv_byte)?);
         let (mut head, mut previous, mut tail) = (ranges, Value::NIL, ranges);
         while let Some((range, next)) = self.pair(tail) {
             let (b, e) = self.pair(range).map(|(b, e)| (b.integer_value().unwrap_or(0), e.integer_value().unwrap_or(0))).unwrap_or((0, 0));
@@ -531,19 +533,19 @@ impl Leaf<'_> {
             head = self.cons(zero, Value::NIL);
         }
         self.ts_parser_mut(parser).last_set_ranges = head;
-        let bytes = self.ts_byte_ranges(parser, head);
+        let bytes = self.ts_byte_ranges(parser, head)?;
         self.ts_parser(parser)?.native.borrow_mut().set_included_ranges(&bytes);
         Ok(())
     }
     /// treesit_make_ts_ranges: RANGES (characters) as offsets from the
     /// parser's visible beginning.
-    fn ts_byte_ranges(&self, parser: Value, ranges: Value) -> Vec<(u32, u32)> {
-        let p = self.ts_parser(parser).ok().expect("a parser");
+    fn ts_byte_ranges(&self, parser: Value, ranges: Value) -> R<Vec<(u32, u32)>> {
+        let p = self.ts_parser(parser)?;
         let (buffer, beg) = (p.buffer, p.core.borrow().visible.0);
         self.ts_list_values(ranges).into_iter().filter_map(|r| self.pair(r)).map(|(b, e)| {
-            let b = self.ts_byte(buffer, b.integer_value().unwrap_or(1)) - beg;
-            let e = self.ts_byte(buffer, e.integer_value().unwrap_or(1)) - beg;
-            (b as u32, e as u32)
+            let b = self.ts_byte(buffer, b.integer_value().unwrap_or(1))? - beg;
+            let e = self.ts_byte(buffer, e.integer_value().unwrap_or(1))? - beg;
+            Ok((b as u32, e as u32))
         }).collect()
     }
 
@@ -567,7 +569,7 @@ impl Leaf<'_> {
         if !native.sees_all(length) {
             return None;
         }
-        let parsers = &self.ts_registry(self.ts_base(p.buffer)).parsers;
+        let parsers = &self.ts_registry(self.ts_base(p.buffer)).ok()?.parsers;
         parsers.iter().find_map(|(other, other_core)| {
             if *other == parser {
                 return None;
@@ -579,9 +581,7 @@ impl Leaf<'_> {
             let n = o.native.borrow();
             (n.language() == native.language() && n.sees_all(length)).then(|| {
                 let mut copy = tree.duplicate();
-                // buffer-swap-text moves the registry with the text, while
-                // parser Lisp objects keep their buffer identities.
-                if c.linecols != core.linecols || !parsers.iter().any(|(member, _)| *member == parser) {
+                if c.linecols != core.linecols {
                     copy.forget_revision();
                 }
                 copy
@@ -596,7 +596,7 @@ impl Leaf<'_> {
         let buffer = self.ts_buffer_arg(Value::NIL)?;
         let base = self.ts_base(buffer);
         if language == Value::NIL {
-            self.ts_registry_mut(base).early = None;
+            self.ts_registry_mut(base)?.early = None;
             return Ok(Value::NIL);
         }
         self.ts_symbol(language)?;
@@ -604,19 +604,19 @@ impl Leaf<'_> {
         if self.vm.treesit_shared(buffer).map_err(Fault::Error)? {
             return Ok(Value::NIL);
         }
-        let registry = self.ts_registry(base);
+        let registry = self.ts_registry(base)?;
         if !registry.parsers.is_empty() || registry.early.is_some() {
             return Ok(Value::NIL);
         }
         let remapped = self.ts_remap(language)?;
         let Ok((lang, _)) = self.ts_load(remapped)? else { return Ok(Value::NIL) };
         let Some(slot) = ts::EarlySlot::take() else { return Ok(Value::NIL) };
-        let region = self.ts_region(buffer);
+        let region = self.ts_region(buffer)?;
         let visible = (region.begv_byte, region.zv_byte);
-        let frozen = self.ts_buffer_text(base).expect("a multibyte buffer").frozen();
+        let frozen = self.ts_text(base)?.frozen();
         let early = ts::Early::start(slot, lang, frozen, visible, self.vm.process_jobs.wake());
         let started = early.is_some();
-        self.ts_registry_mut(base).early = early;
+        self.ts_registry_mut(base)?.early = early;
         Ok(flag(started))
     }
     /// `romacs--treesit-parsing-p': whether the current buffer's early parse
@@ -636,7 +636,7 @@ impl Leaf<'_> {
         let p = self.ts_parser(parser).ok()?;
         let (buffer, core, native) = (p.buffer, p.core.clone(), p.native.clone());
         let base = self.ts_base(buffer);
-        let early = self.ts_registry_mut(base).early.take()?;
+        let early = self.ts_registry_mut(base).ok()?.early.take()?;
         ts::note_early_landed();
         let (core, native) = (core.borrow(), native.borrow());
         let visible = core.visible;
@@ -661,7 +661,7 @@ impl Leaf<'_> {
         let (core, base, native) = (p.core.clone(), self.ts_base(p.buffer), p.native.clone());
         // With no parse thread to wait for, the native parser owns the
         // input poll. It keeps an inhibited press pending at its source.
-        if core.borrow().ahead.is_none() && (core.borrow().tree.is_some() || self.ts_registry(base).early.is_none()) {
+        if core.borrow().ahead.is_none() && (core.borrow().tree.is_some() || self.ts_registry(base)?.early.is_none()) {
             return self.vm.worker_quit().map_or(Ok(()), Err);
         }
         let slice = crate::quit::QUIT_SLICE;
@@ -674,7 +674,7 @@ impl Leaf<'_> {
                 let native = native.borrow();
                 let (language, sees_all) = (native.language(), native.sees_all(u32::try_from(length).unwrap_or(u32::MAX)));
                 // HOST(pure): waits on a thread of this process, no outside peer (rule 5)
-                !self.ts_registry_mut(base).early.as_mut().is_some_and(|early| early.pending_for(language.as_ref(), sees_all) && !early.wait(slice))
+                !self.ts_registry_mut(base)?.early.as_mut().is_some_and(|early| early.pending_for(language.as_ref(), sees_all) && !early.wait(slice))
             };
             // A press during the slice that got the tree quits too.
             if self.vm.quit_input_pending() {
@@ -727,31 +727,31 @@ impl Leaf<'_> {
         if p.within_reparse || p.last_set_ranges != Value::NIL || !self.ts_live(p.buffer) { return false; }
         let len = self.ts_buffer_text(self.ts_base(p.buffer)).map_or(0, |t| t.len_bytes());
         if u32::try_from(len).is_err() { return false; }
-        let region = self.ts_region(p.buffer);
+        let Ok(region) = self.ts_region(p.buffer) else { return false };
         let c = p.core.borrow();
         !c.need_reparse && c.tree.is_some() && c.visible == (region.begv_byte, region.zv_byte)
     }
 
     /// treesit_ensure_parsed up to its notifiers: the changed ranges when it
     /// parsed, None when no parse was due. A parse leaves the parser
-    /// `within_reparse' for its notifiers (`ts_reparse_done').
+    /// `within_reparse' for its notifiers (`ts_reparse_done'); an error, not.
     pub(crate) fn ts_reparse(&mut self, parser: Value) -> R<Option<Value>> {
         if self.ts_reparse_clean(parser) || self.ts_parser(parser)?.within_reparse {
             return Ok(None);
         }
-        self.ts_parser_mut(parser).within_reparse = true;
         let buffer = self.ts_parser(parser)?.buffer;
         self.ts_check_size(self.ts_base(buffer))?;
         self.ts_sync_visible(parser)?;
         let core = self.ts_parser(parser)?.core.clone();
-        if !core.borrow().need_reparse {
-            self.ts_parser_mut(parser).within_reparse = false;
-            return Ok(None);
-        }
-        if let Err(quit) = self.ts_wait_threads(parser) {
-            self.ts_parser_mut(parser).within_reparse = false;
-            return Err(quit);
-        }
+        if !core.borrow().need_reparse { return Ok(None); }
+        self.ts_parser_mut(parser).within_reparse = true;
+        let parsed = self.ts_reparse_within(parser, buffer, &core);
+        if parsed.is_err() { self.ts_parser_mut(parser).within_reparse = false; }
+        parsed.map(Some)
+    }
+    /// `ts_reparse` past its checks, PARSER of BUFFER `within_reparse`.
+    fn ts_reparse_within(&mut self, parser: Value, buffer: Value, core: &Rc<RefCell<ts::Core>>) -> R<Value> {
+        self.ts_wait_threads(parser)?;
         // A copy of the old tree to parse from and compare with (its subtrees
         // shared, its included ranges copied), and the
         // core keeps its own until the new one replaces it.
@@ -775,7 +775,7 @@ impl Leaf<'_> {
             c.waiting_slot = false;
         }
         self.ts_parser_mut(parser).timestamp += 1;
-        Ok(Some(self.ts_reparse_ranges(buffer, visible.0, changed)))
+        self.ts_reparse_ranges(buffer, visible.0, changed)
     }
 
     fn ts_reparse_tree(&mut self, parser: Value, buffer: Value, visible: (i64, i64),
@@ -817,21 +817,19 @@ impl Leaf<'_> {
         }
     }
 
-    fn ts_reparse_ranges(&mut self, buffer: Value, visible_beg: i64, changed: Option<Vec<(u32, u32)>>) -> Value {
-        match changed {
-            Some(changed) => {
-                let pairs: Vec<Value> = changed.into_iter().map(|(b, e)| {
-                    let (b, e) = (self.ts_char(buffer, visible_beg + i64::from(b)), self.ts_char(buffer, visible_beg + i64::from(e)));
-                    self.cons(fixnum(b), fixnum(e))
-                }).collect();
-                self.ts_list(&pairs)
-            }
-            None => {
-                let region = self.ts_region(buffer);
-                let whole = self.cons(fixnum(self.ts_char(buffer, region.begv_byte)), fixnum(self.ts_char(buffer, region.zv_byte)));
-                self.cons(whole, Value::NIL)
-            }
+    fn ts_reparse_ranges(&mut self, buffer: Value, visible_beg: i64, changed: Option<Vec<(u32, u32)>>) -> R<Value> {
+        let Some(changed) = changed else {
+            let region = self.ts_region(buffer)?;
+            let (begv, zv) = (self.ts_char(buffer, region.begv_byte)?, self.ts_char(buffer, region.zv_byte)?);
+            let whole = self.cons(fixnum(begv), fixnum(zv));
+            return Ok(self.cons(whole, Value::NIL));
+        };
+        let mut pairs = Vec::with_capacity(changed.len());
+        for (b, e) in changed {
+            let (b, e) = (self.ts_char(buffer, visible_beg + i64::from(b))?, self.ts_char(buffer, visible_beg + i64::from(e))?);
+            pairs.push(self.cons(fixnum(b), fixnum(e)));
         }
+        Ok(self.ts_list(&pairs))
     }
     pub(crate) fn ts_reparse_done(&mut self, parser: Value) {
         if self.ts_parser(parser).is_ok() {
@@ -868,7 +866,7 @@ impl Leaf<'_> {
         self.ts_check_size(buffer)?;
         self.ts_sync_visible(parser)?;
         self.ts_parser_mut(parser).last_set_ranges = ranges;
-        let bytes = self.ts_byte_ranges(parser, ranges);
+        let bytes = self.ts_byte_ranges(parser, ranges)?;
         if !self.ts_parser(parser)?.native.borrow_mut().set_included_ranges(&bytes) {
             return Err(self.ts_message("treesit-range-invalid", "Something went wrong when setting ranges", &[ranges]));
         }
@@ -881,8 +879,8 @@ impl Leaf<'_> {
     /// treesit_check_range_argument, in the current buffer.
     fn ts_check_ranges(&mut self, ranges: Value) -> R<()> {
         let buffer = self.current_buffer()?;
-        let region = self.ts_region(buffer);
-        let (begv, zv) = (self.ts_char(buffer, region.begv_byte), self.ts_char(buffer, region.zv_byte));
+        let region = self.ts_region(buffer)?;
+        let (begv, zv) = (self.ts_char(buffer, region.begv_byte)?, self.ts_char(buffer, region.zv_byte)?);
         let mut last = begv;
         let mut tail = ranges;
         while tail != Value::NIL {
@@ -964,7 +962,7 @@ impl Leaf<'_> {
         (p.buffer, p.core.borrow().visible.0)
     }
     /// A node's tree offset as a buffer position.
-    pub(crate) fn ts_offset_pos(&self, n: &ts::Node, offset: u32) -> i64 {
+    pub(crate) fn ts_offset_pos(&self, n: &ts::Node, offset: u32) -> R<i64> {
         let (buffer, beg) = self.ts_parser_buffer(n.parser);
         self.ts_char(buffer, beg + i64::from(offset))
     }
@@ -990,7 +988,7 @@ impl Leaf<'_> {
         if node == Value::NIL { return Ok(Value::NIL); }
         let (ts_node, buffer, beg) = self.ts_validate_node_buf(node)?;
         let offset = if end { ts_node.end() } else { ts_node.start() };
-        Ok(fixnum(self.ts_char(buffer, beg + i64::from(offset))))
+        Ok(fixnum(self.ts_char(buffer, beg + i64::from(offset))?))
     }
     pub(crate) fn ts_node_string(&mut self, node: Value) -> Out {
         if node == Value::NIL { return Ok(Value::NIL); }
@@ -1439,7 +1437,7 @@ impl Leaf<'_> {
         };
         let range = match (beg, end) {
             (Some(b), Some(e)) => {
-                let (b, e) = (self.ts_byte(buffer, b), self.ts_byte(buffer, e));
+                let (b, e) = (self.ts_byte(buffer, b)?, self.ts_byte(buffer, e)?);
                 if b == visible_beg && e == visible_beg {
                     return Ok(Next::Done(Value::NIL));
                 }
@@ -1527,13 +1525,13 @@ impl Leaf<'_> {
         (buffer, (beg - 1 + i64::from(n.node.start())) as usize)
     }
     /// The text NODE spans in its buffer, GNU's internal bytes.
-    fn ts_node_text(&self, node: Value) -> Vec<u8> {
+    fn ts_node_text(&self, node: Value) -> R<Vec<u8>> {
         let n = self.ts_node(node).ok().expect("a node");
         let (buffer, beg) = self.ts_parser_buffer(n.parser);
-        let text = self.ts_buffer_text(buffer).expect("a multibyte buffer");
+        let text = self.ts_text(buffer)?;
         let (s, e) = ((beg - 1 + i64::from(n.node.start())) as usize, (beg - 1 + i64::from(n.node.end())) as usize);
         let (s, e) = (s.min(text.len_bytes()), e.min(text.len_bytes()));
-        text.internal(ByteOffset(s)..ByteOffset(e.max(s))).map(|c| c.into_owned()).unwrap_or_default()
+        Ok(text.internal(ByteOffset(s)..ByteOffset(e.max(s))).map(|c| c.into_owned()).unwrap_or_default())
     }
 
     /// treesit_predicate_capture_name_to_node: the last capture named by
@@ -1572,7 +1570,7 @@ impl Leaf<'_> {
                         ts::Arg::String(s) => s.clone(),
                         ts::Arg::Capture(i) => {
                             let node = node!(*i);
-                            self.ts_node_text(node)
+                            self.ts_node_text(node)?
                         }
                     });
                 }
@@ -1587,7 +1585,7 @@ impl Leaf<'_> {
                     _ => return Ok(Err(vec![self.string("Predicate `match?' takes a regexp and a node capture (order doesn't matter), but got"), count])),
                 };
                 let node = node!(capture);
-                let text = self.ts_node_text(node);
+                let text = self.ts_node_text(node)?;
                 let span = self.ts_node_span(node);
                 let regexp = self.ts_text_value(regexp);
                 let multibyte = !text.is_ascii();
@@ -2267,8 +2265,8 @@ impl Leaf<'_> {
     pub(crate) fn ts_linecol_at(&mut self, pos: Value) -> Out {
         let buffer = self.current_buffer()?;
         let pos = self.ts_position(pos, buffer)?;
-        let byte = self.ts_byte(buffer, pos);
-        let text = self.ts_buffer_text(buffer).expect("a multibyte buffer");
+        let byte = self.ts_byte(buffer, pos)?;
+        let text = self.ts_text(buffer)?;
         let linecol = ts::linecol_of_pos(text, byte, text.ts_linecols[1]);
         Ok(self.cons(fixnum(linecol.line), fixnum(linecol.col)))
     }
@@ -2279,7 +2277,7 @@ impl Leaf<'_> {
             *field = v.integer_value().unwrap_or(0);
         }
         let buffer = self.current_buffer()?;
-        let text = self.ts_buffer_text_mut(buffer).ok_or_else(|| Fault::Error("Tree-sitter needs a multibyte buffer".into()))?;
+        let text = self.ts_text_mut(buffer)?;
         text.ts_linecols[1] = Linecol { line: fields[0], col: fields[1], bytepos: fields[2] };
         Ok(Value::NIL)
     }
@@ -2297,8 +2295,8 @@ impl Leaf<'_> {
     /// temporary buffer forgets PARSER, so its edits no longer reach it.
     pub(crate) fn ts_detach(&mut self, parser: Value) -> Out {
         let base = self.ts_base(self.ts_parser(parser)?.buffer);
-        if self.ts_buffer_text(base).is_some() {
-            self.ts_registry_mut(base).parsers.clear();
+        if let Ok(registry) = self.ts_registry_mut(base) {
+            registry.parsers.clear();
         }
         Ok(Value::NIL)
     }

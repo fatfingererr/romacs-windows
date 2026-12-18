@@ -416,7 +416,7 @@ fn wrap_loose(
     {
         return (row, next, point);
     }
-    let (row, next, point, _) = drawn(&mut walk, &standing, restart, &Ask { clip, point, ..Ask::default() });
+    let (row, next, point, _) = drawn(&mut walk, &standing, restart, &Ask { clip, point, ..Ask::default() }, false);
     (row, next, point)
 }
 

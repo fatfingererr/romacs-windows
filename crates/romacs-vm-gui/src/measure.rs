@@ -97,10 +97,10 @@ mod tests {
             let window = &snapshot.windows[0];
             let (id, window_width, window_height) = (window.snapshot.id, window.snapshot.width, window.snapshot.height);
             let color = romacs_display_protocol::Color::from_pixel(0xffffff);
-            let (frame, ends) = self.engine.borrow_mut().layout_frame(&snapshot, 1, Some((id, color))).unwrap();
+            let (frame, ends) = self.engine.borrow_mut().layout_frame(&std::rc::Rc::new(snapshot.clone()), 1, Some((id, color))).unwrap();
             self.vm.display_apply_layout(&ends).unwrap();
             // A TAB's stretch stands for it as '\t'.
-            let glyphs = frame.glyphs.iter().filter_map(|g| match g {
+            let glyphs = frame.glyph_list().iter().filter_map(|g| match g {
                 FrameGlyph::Char { window_id, char, x, y, width, height, row_role, .. } if window_id.get() == id as i64 =>
                     Some((*char, *x, *y, *width, *height, *row_role)),
                 FrameGlyph::Stretch { window_id, x, y, width, height, row_role, .. } if window_id.get() == id as i64 =>
@@ -633,7 +633,7 @@ mod tests {
                   (dotimes (i {lines}) (insert (format "line %06d of some prose\n" i))) (goto-char 1) (set-window-start nil 1)
                   (setq transient-mark-mode t))"#)).unwrap();
                 let snapshot = vm.frame_snapshot(960, 800).unwrap();
-                let (_, ends) = engine.borrow_mut().layout_frame(&snapshot, 1, None).unwrap();
+                let (_, ends) = engine.borrow_mut().layout_frame(&std::rc::Rc::new(snapshot.clone()), 1, None).unwrap();
                 vm.display_apply_layout(&ends).unwrap();
                 vm.set_host_input(Some(Box::new(Keys([24, 104, 134_217_847].into()))));
                 assert!(vm.host_command().unwrap().signal.is_none());

@@ -45,10 +45,8 @@ fn lookup(cx: &Leaf<'_>, name: &[u8], mut tail: Value) -> std::result::Result<Op
     // GNU's SDATA: a copy of each cost ~80K a call over ~200 entries.
     let (mut tortoise, mut steps) = (tail, 0u64);
     while let Some((entry, rest)) = cx.pair(tail) {
-        if let Some(entry) = cx.string_ref(entry) {
-            if let Some(value) = entry_value(entry.bytes, name) {
-                return Ok(Some(value.map(<[u8]>::to_vec)));
-            }
+        if let Some(entry) = cx.string_ref(entry) && let Some(value) = entry_value(entry.bytes, name) {
+            return Ok(Some(value.map(<[u8]>::to_vec)));
         }
         tail = rest;
         if tail == tortoise { return Err(Fault::Circular(tail)); }

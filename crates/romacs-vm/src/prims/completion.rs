@@ -618,15 +618,16 @@ fn gotoh(pattern: &[u32], candidate: &[u32]) -> Option<(i64, Vec<i64>)> {
     let mut start = 0;
     for (i, &p) in pattern.iter().enumerate() {
         let i = i as isize;
-        let mut seen = false;
+        let mut first = None;
         for j in start..candidate.len() {
             let j = j as isize;
             if candidate[j as usize] == p {
-                if !seen { seen = true; start = j as usize; }
+                first.get_or_insert(j as usize);
                 m[at(i, j)] = m[at(i - 1, j - 1)].min(d[at(i - 1, j - 1)]);
             }
             d[at(i, j)] = (m[at(i, j - 1)] + GAP_OPEN).min(d[at(i, j - 1)] + GAP_EXTEND);
         }
+        start = first.unwrap_or(start);
     }
     let last = pattern.len() as isize - 1;
     // The first cheapest match of the last pattern character.

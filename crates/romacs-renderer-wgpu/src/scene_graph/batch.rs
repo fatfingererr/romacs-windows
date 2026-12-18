@@ -4,10 +4,7 @@
 //! paint order is kept exactly.
 
 use super::draw::Source;
-use crate::glyph_atlas::AnyAtlasEntry;
-use crate::glyph_atlas::types::GlyphMaterialKind;
-use crate::vertex::{GlyphVertex, RectVertex, RoundedRectVertex};
-use romacs_display_protocol::font::GlyphSampling;
+use crate::vertex::{RectVertex, RoundedRectVertex};
 use std::ops::Range;
 
 /// Device-pixel scissor `[x, y, width, height]`, never empty.
@@ -21,8 +18,6 @@ pub(super) enum Pipe {
     Sample(Source),
     /// Indexed path triangles from `fills`.
     Fill,
-    /// Glyph quads from `glyphs`, bound to one atlas page.
-    Glyph(AnyAtlasEntry),
 }
 
 impl Pipe {
@@ -30,14 +25,9 @@ impl Pipe {
         match (self, other) {
             (Pipe::Rect, Pipe::Rect) | (Pipe::Fill, Pipe::Fill) => true,
             (Pipe::Sample(a), Pipe::Sample(b)) => a == b,
-            (Pipe::Glyph(a), Pipe::Glyph(b)) => glyph_binding(a) == glyph_binding(b),
             _ => false,
         }
     }
-}
-
-pub(super) fn glyph_binding(entry: AnyAtlasEntry) -> (GlyphMaterialKind, u32, GlyphSampling) {
-    entry.binding_id_value()
 }
 
 #[derive(Clone, Debug)]
@@ -53,7 +43,6 @@ pub(super) struct Batch {
     pub rects: Vec<RoundedRectVertex>,
     pub fills: Vec<RectVertex>,
     pub fill_indices: Vec<u32>,
-    pub glyphs: Vec<GlyphVertex>,
     pub cmds: Vec<Cmd>,
 }
 
@@ -67,17 +56,6 @@ impl Batch {
         let start = self.rects.len() as u32;
         self.rects.extend(quads);
         self.push(pipe, scissor, start..self.rects.len() as u32);
-    }
-
-    pub(crate) fn push_glyphs(
-        &mut self,
-        entry: AnyAtlasEntry,
-        scissor: Scissor,
-        quad: [GlyphVertex; 6],
-    ) {
-        let start = self.glyphs.len() as u32;
-        self.glyphs.extend(quad);
-        self.push(Pipe::Glyph(entry), scissor, start..self.glyphs.len() as u32);
     }
 
     /// Record the indices appended to `fill_indices` since `start`.

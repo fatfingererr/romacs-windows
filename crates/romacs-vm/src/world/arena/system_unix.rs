@@ -73,35 +73,35 @@ pub(super) fn start(locked: &mut Locked) -> u8 {
 
 /// A builder's backing file: unlinked, in memory, RESERVE bytes long and
 /// sparse, so only pages the arena touched hold blocks. None when there is
-/// none: a builder without one cannot publish (`write_image`). The path is
-/// a C string, so the open allocates nothing.
+/// none: a builder without one cannot publish (`write_image`). Use a memfd
+/// so touching a page cannot exhaust a small /dev/shm mount and raise SIGBUS.
 fn backing_file(reserve: usize) -> Option<OwnedFd> {
-    let flags = rustix::fs::OFlags::TMPFILE | rustix::fs::OFlags::RDWR | rustix::fs::OFlags::CLOEXEC;
-    // HOST(rustix::file, pure): in-process memory: a builder backs its arena with an unlinked memory file
-    // at its first allocation, before host.rs can run, which no other process sees; no Lisp value depends on it
-    let fd = rustix::fs::open(c"/dev/shm", flags, rustix::fs::Mode::from_raw_mode(0o600)).ok()?;
+    // HOST(rustix::file, pure): private arena memory before host.rs can run. The static name needs no allocation.
+    let fd = rustix::fs::memfd_create(c"romacs-world", rustix::fs::MemfdFlags::CLOEXEC).ok()?;
     // HOST(rustix::file, pure): in-process memory: sizing the arena's unlinked memory file, which no
     // other process sees; no Lisp value depends on it
     rustix::fs::ftruncate(&fd, reserve as u64).ok()?;
     Some(fd)
 }
 
-/// Give the pages from AT, LEN bytes, back to the system. Their content is
-/// the allocator's no longer: memory below the zero mark is zeroed when a
+/// Give the whole OS pages inside AT..AT+LEN back to the system, returning
+/// how many bytes were released. Memory below the zero mark is zeroed when a
 /// zeroed block is asked for.
-pub(super) fn release(words: Words, at: usize, len: usize) {
+pub(super) fn release(words: Words, at: usize, len: usize) -> usize {
     words.check(at, len);
-    if let Some(backing) = BACKING.get().filter(|_| in_backing(at)) {
+    let Some((at, len)) = whole_os_pages(at, len) else { return 0 };
+    let ok = if let Some(backing) = BACKING.get().filter(|_| in_backing(at)) {
         let offset = (at - words.start) as u64;
         let punch = rustix::fs::FallocateFlags::PUNCH_HOLE | rustix::fs::FallocateFlags::KEEP_SIZE;
         // HOST(pure): in-process memory: punches holes in the arena's unlinked backing file, which no other process sees
-        let _ = rustix::fs::fallocate(backing, punch, offset, len as u64);
+        rustix::fs::fallocate(backing, punch, offset, len as u64).is_ok()
     } else {
         // UNSAFE(madvise on memory this module maps has no safe wrapper: rustix's is unsafe)
-        // SAFETY: the LEN bytes from AT are free pages of the arena
-        // (`check`, and the free-list code's invariant), which nothing reads.
-        unsafe { libc::madvise(at as *mut libc::c_void, len, libc::MADV_DONTNEED) };
-    }
+        // SAFETY: the LEN bytes from AT are whole OS pages inside free arena
+        // pages (`whole_os_pages`, `check`, and the free-list code's invariant), which nothing reads.
+        unsafe { libc::madvise(at as *mut libc::c_void, len, libc::MADV_DONTNEED) == 0 }
+    };
+    if ok { len } else { 0 }
 }
 
 /// Whether AT is in the arena the backing file maps: a builder's only one.
@@ -162,7 +162,7 @@ fn map_image_fd(fd: BorrowedFd<'_>) -> Option<Restore> {
     let image: Header = bytemuck::pod_read_unaligned(&bytes);
     let (base, len) = (image.base, image.image.len);
     // A truncated or extended file is no image: mapped, it would fault.
-    if image.magic != MAGIC || len == 0 || len % PAGE != 0 || stat.st_size as usize != len
+    if image.magic != MAGIC || len == 0 || len % super::map::os_page() != 0 || stat.st_size as usize != len
         || base % ALIGN != 0 || base < WINDOW.0 || base.saturating_add(len) > WINDOW.1 || !(base..=base + len).contains(&image.top)
     {
         return Some(Restore::Format);
@@ -239,10 +239,10 @@ fn guard_executable(old: usize) -> Guard {
 
 /// The kernel's page size, where it is larger than the arena's.
 pub(super) fn kernel_page() -> usize {
-    // HOST(rustix::query, pure): the kernel's page size, the unit a discard drops; read from the
-    // auxiliary vector, it allocates nothing, and no Lisp value depends on it
-    rustix::param::page_size().max(PAGE)
+    super::map::os_page()
 }
+
+pub(super) use super::map::whole_os_pages;
 
 /// Whether a heap table may take its one large reservation (`table.rs`): not
 /// where the heap is an image, nor under an address-space limit, which the
@@ -258,11 +258,9 @@ pub fn may_reserve() -> bool {
 /// capacity. The pages come back zeroed, or as the arena file last held them.
 pub(crate) fn release_spare<T>(spare: &mut [std::mem::MaybeUninit<T>]) {
     let base = spare.as_mut_ptr().cast::<u8>();
-    let start = base.addr().next_multiple_of(PAGE);
-    let end = (base.addr() + std::mem::size_of_val(spare)) / PAGE * PAGE;
-    if end > start {
+    if let Some((start, len)) = whole_os_pages(base.addr(), std::mem::size_of_val(spare)) {
         // UNSAFE(madvise on memory has no safe wrapper: rustix's is unsafe)
-        // SAFETY: the aligned range lies in the exclusive spare slice.
-        unsafe { libc::madvise(base.with_addr(start).cast(), end - start, libc::MADV_DONTNEED) };
+        // SAFETY: the OS-page-aligned range lies wholly in the exclusive spare slice.
+        unsafe { libc::madvise(base.with_addr(start).cast(), len, libc::MADV_DONTNEED) };
     }
 }

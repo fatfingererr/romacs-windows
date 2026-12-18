@@ -22,7 +22,7 @@ fn bar(id: i64, x: f32, active: bool) -> WindowCursor {
 
 fn draw(h: &mut Harness, frame: &FrameGlyphBuffer, label: &str) -> Vec<u8> {
     let (texture, view) = make_tex(&h.renderer, label);
-    h.renderer.render_frame_glyphs(&view, frame, &mut h.atlas, mapping_for(frame, W, H), true, None);
+    h.renderer.render_frame_glyphs(&view, frame, &mut h.atlas, mapping_for(frame, W, H), true);
     read_tex(&h.renderer, &texture)
 }
 
@@ -57,15 +57,16 @@ pub(super) fn tall_header_frame(style: CursorStyle, cursor_fg: Option<Color>) ->
     let mut frame = FrameGlyphBuffer::with_size(W as f32, H as f32);
     (frame.char_width, frame.char_height) = (7.0, 12.0);
     frame.background = Color::rgb(0.10, 0.12, 0.16);
-    frame.set_face(FaceId::default(), Color::rgb(0.9, 0.9, 0.9), None, 400, false, 0, None, 0, None, 0, None);
-    frame.set_draw_context(window, GlyphRowRole::HeaderLine, None);
-    frame.add_char('H', 0.0, 0.0, 7.0, 14.0, 11.0, false);
-    frame.set_draw_context(window, GlyphRowRole::Text, None);
-    let (top, next) = (frame.slot_row(16.0), frame.slot_row(28.0));
+    frame.set_face_with_font(FaceId::default(), Color::rgb(0.9, 0.9, 0.9), None, "monospace", 400, false, 14.0, 0, None, 0, None, 0, None);
+    let mut frame_b = romacs_display_protocol::FrameGlyphBuilder::new(&mut frame);
+    frame_b.set_draw_context(window, GlyphRowRole::HeaderLine, None);
+    frame_b.add_char('H', (0.0, 0.0, frame_b.slot_row(0.0)), (7.0, 14.0, 11.0), FaceId::default(), romacs_display_protocol::BoxVerticalEdges::Both);
+    frame_b.set_draw_context(window, GlyphRowRole::Text, None);
+    let (top, next) = (frame_b.slot_row(16.0), frame_b.slot_row(28.0));
     let face = FaceId::default();
-    frame.add_char_on_row('M', (0.0, 18.0, top), (7.0, 10.0, 7.0), face, BoxVerticalEdges::Both);
-    frame.add_char_on_row('a', (7.0, 16.0, top), (7.0, 12.0, 9.0), face, BoxVerticalEdges::Both);
-    frame.add_char_on_row('b', (0.0, 28.0, next), (7.0, 12.0, 9.0), face, BoxVerticalEdges::Both);
+    frame_b.add_char('M', (0.0, 18.0, top), (7.0, 10.0, 7.0), face, BoxVerticalEdges::Both);
+    frame_b.add_char('a', (7.0, 16.0, top), (7.0, 12.0, 9.0), face, BoxVerticalEdges::Both);
+    frame_b.add_char('b', (0.0, 28.0, next), (7.0, 12.0, 9.0), face, BoxVerticalEdges::Both);
     if let Some(cursor_fg) = cursor_fg {
         frame.window_cursors.push(WindowCursor {
             window_id: window,
@@ -92,10 +93,11 @@ pub(super) fn scrolled_frame(cursor_fg: Color) -> FrameGlyphBuffer {
     let mut frame = FrameGlyphBuffer::with_size(W as f32, H as f32);
     (frame.char_width, frame.char_height) = (10.0, 12.0);
     frame.background = Color::rgb(0.10, 0.12, 0.16);
-    frame.set_face(FaceId::default(), Color::rgb(0.9, 0.9, 0.9), None, 400, false, 0, None, 0, None, 0, None);
-    frame.set_draw_context(window, GlyphRowRole::Text, Some(romacs_display_protocol::Rect::new(8.0, 0.0, W as f32 - 8.0, H as f32)));
-    frame.add_char('M', 5.0, 16.0, 10.0, 12.0, 9.0, false);
-    frame.add_char('M', 15.0, 16.0, 10.0, 12.0, 9.0, false);
+    frame.set_face_with_font(FaceId::default(), Color::rgb(0.9, 0.9, 0.9), None, "monospace", 400, false, 14.0, 0, None, 0, None, 0, None);
+    let mut frame_b = romacs_display_protocol::FrameGlyphBuilder::new(&mut frame);
+    frame_b.set_draw_context(window, GlyphRowRole::Text, Some(romacs_display_protocol::Rect::new(8.0, 0.0, W as f32 - 8.0, H as f32)));
+    frame_b.add_char('M', (5.0, 16.0, frame_b.slot_row(16.0)), (10.0, 12.0, 9.0), FaceId::default(), romacs_display_protocol::BoxVerticalEdges::Both);
+    frame_b.add_char('M', (15.0, 16.0, frame_b.slot_row(16.0)), (10.0, 12.0, 9.0), FaceId::default(), romacs_display_protocol::BoxVerticalEdges::Both);
     frame.window_cursors.push(WindowCursor {
         window_id: window,
         x: 8.0,
@@ -158,4 +160,60 @@ fn a_cursor_under_a_tall_header_line_stays_on_its_row() {
     let white = draw(&mut h, &tall_header_frame(CursorStyle::FilledBox, Some(Color::WHITE)), "fg-white");
     assert!(differs_in_rows(&black, &white, (18, 28)), "row 0's glyph takes the cursor's foreground");
     assert!(!differs_in_rows(&black, &white, (28, 40)), "row 1's glyph keeps its own");
+}
+
+/// FRAMES in turn, each its cursor moved from the last, the glyphs the
+/// same: through rows each as the whole pass draws it, and no row
+/// tessellated after the first frame, the cursor painted as rows are placed.
+fn cursor_moves_through_rows(frames: &[&FrameGlyphBuffer]) {
+    let Some(mut h) = try_harness() else {
+        return;
+    };
+    h.renderer.cursor_look = CursorLookConfig { style: CursorLookStyle::Plain, ..Default::default() };
+    let mut rows = romacs_renderer_wgpu::RowCache::default();
+    for (at, frame) in frames.iter().enumerate() {
+        let drawn = super::row_cache_test::rows_equal_whole(&mut h, &mut rows, frame, 1.0, true, &format!("frame {at}"));
+        if at > 0 {
+            assert_eq!(drawn.tessellated, 0, "frame {at}: a cursor move tessellates no row");
+        }
+    }
+}
+
+/// A box cursor moving off the short-ascent glyph under a tall header line
+/// and back: the glyph it left in its own colours and the one it reached in
+/// the cursor's.
+#[test]
+fn a_cursor_moving_under_a_tall_header_line_is_drawn_through_rows_as_whole() {
+    let on_icon = tall_header_frame(CursorStyle::FilledBox, Some(Color::BLACK));
+    let mut on_a = on_icon.clone();
+    let cursor = &mut on_a.window_cursors[0];
+    (cursor.x, cursor.y, cursor.width, cursor.height) = (7.0, 16.0, 7.0, 12.0);
+    cursor.char_cell = Some(romacs_display_protocol::CharCell { x: 7.0, width: 7.0, byte: None });
+    cursor_moves_through_rows(&[&on_icon, &on_icon, &on_a, &on_icon]);
+}
+
+/// A box narrower and shorter than the character it covers (a box run's
+/// side, a glyph taller than point's row): the whole pass draws all of the
+/// character in the cursor's colours, and so must the rows.
+#[test]
+fn a_box_smaller_than_its_character_is_drawn_through_rows_as_whole() {
+    let mut frame = filled_box_frame();
+    let cursor = &mut frame.window_cursors[0];
+    (cursor.x, cursor.width, cursor.height) = (19.0, 2.0, 4.0);
+    let mut moved = frame.clone();
+    moved.window_cursors[0].x = 60.0;
+    moved.window_cursors[0].char_cell = None;
+    cursor_moves_through_rows(&[&frame, &frame, &moved, &frame]);
+}
+
+/// A box clamped to the text area's edge off the character it shows on,
+/// partly scrolled out on the left, and moved there from the character
+/// after it.
+#[test]
+fn a_cursor_clamped_off_its_character_is_drawn_through_rows_as_whole() {
+    let on_b = scrolled_frame(Color::BLACK);
+    let mut on_c = on_b.clone();
+    let cursor = &mut on_c.window_cursors[0];
+    (cursor.x, cursor.char_cell) = (15.0, Some(romacs_display_protocol::CharCell { x: 15.0, width: 10.0, byte: None }));
+    cursor_moves_through_rows(&[&on_c, &on_c, &on_b, &on_c]);
 }

@@ -154,7 +154,15 @@ pub(super) fn release_control(e: &mut Engine<'_>, control: &Control) {
 /// its selected condition target through eval/load and cleanup unchanged.
 /// The pending escape (`e.escape`) is engine state, traced, while the hook,
 /// the handlers and the debugger run Lisp. Whether one replaced it.
-pub(super) fn prepare_signal<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, hooked: bool, failed_depth: Option<usize>) -> bool {
+pub(super) fn prepare_signal<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, hooked: bool, failed_depth: Option<usize>) -> bool {
+    prepare(m, gc, hooked, failed_depth, true)
+}
+
+/// `prepare_signal`, the debugger considered only when DEBUGGER: an escape
+/// that replaced the error in `call_debugger` is prepared without it, as
+/// GNU's arises under `call_debugger`'s `inhibit-debugger`, so a helper that
+/// fails each time it runs is called once (romacs#440).
+fn prepare<'b>(m: &mut Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, hooked: bool, failed_depth: Option<usize>, debugger: bool) -> bool {
     // Only a signal is the hook's, and only one not yet normalized searched:
     // a throw or a region's normal end routes with no Lisp at all.
     let signal = m.leaf((), |e, ()| matches!(e.escape, Some(Escape::Signal(..))));
@@ -173,8 +181,8 @@ pub(super) fn prepare_signal<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b
     });
     if signalled {
         replaced |= search(m, gc.by_ref());
-        if !replaced && m.leaf((), |e, ()| debugger_wanted(e)) && call_debugger(m, gc.by_ref(), failed_depth) {
-            prepare_signal(m, gc, false, None);
+        if debugger && !replaced && m.leaf((), |e, ()| debugger_wanted(e)) && call_debugger(m, gc.by_ref(), failed_depth) {
+            prepare(m, gc, false, None, false);
             replaced = true;
         }
     }

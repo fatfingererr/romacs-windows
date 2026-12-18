@@ -4,8 +4,7 @@
 //! `re_match_2_internal`'s `fail:` label) so `C-g` aborts a pathological
 //! match.  The quit flag belongs to the host's evaluator, not to any text the
 //! engine reads, so it is a hook rather than a trait method: each thread that
-//! runs host code installs its probe once (romacs-core does so whenever it
-//! activates an evaluator's thread locals), and a thread with no probe never
+//! runs host code installs its probe once, and a thread with no probe never
 //! quits.
 //!
 //! The probe is a plain `fn` reading the host's own thread-local flag; it must

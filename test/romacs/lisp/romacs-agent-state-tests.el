@@ -82,7 +82,7 @@
         (should (= state-rank (cl-incf rank))))))
   ;; What wants the user outranks what runs, which outranks what finished.
   (should (equal (seq-filter #'romacs-agent-ui--news-p (mapcar #'car romacs-agent-ui--states))
-                 '(approval question failed working waiting completed)))
+                 '(approval question failed working waiting limited completed)))
   (should-not (nth 1 (romacs-agent-ui--state-of 'settled))))
 
 (ert-deftest romacs-agent-state-task-words ()

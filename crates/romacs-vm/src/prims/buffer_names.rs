@@ -21,13 +21,8 @@ fn generate(cx: &mut Leaf<'_>, name: Value, ignore: Value) -> Out {
         return Ok(name);
     }
     let view = cx.string_view(name)?;
-    let ignored = if let Ok(text) = cx.symbol_name(ignore) {
-        let chars = text.chars().count();
-        (text.into_bytes(), chars)
-    } else {
-        let text = cx.string_view(ignore)?;
-        (text.bytes, text.chars)
-    };
+    // A symbol's name as `symbol-name' gives it, never its escaped key.
+    let ignored = cx.with_text(ignore, |text| (text.bytes.to_vec(), text.chars))?;
     let allowed = |bytes: &[u8], chars: usize| bytes == ignored.0 && chars == ignored.1;
     let multibyte = view.is_multibyte();
     let exists = |cx: &Leaf<'_>, bytes: &[u8]| {
@@ -122,7 +117,7 @@ fn renamed(cx: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next {
 defsubr! { name = "bury-buffer-internal", gnu = "buffer.c:2251", effect = Global,
 fn bury_buffer_internal(cx, buffer: Value) -> Step {
     if !matches!(cx.kind(buffer), Kind::Buffer | Kind::ByteBuffer) { return Err(Fault::Wrong("bufferp", buffer)); }
-    cx.bury_buffer_model(buffer);
+    cx.bury_buffer_model(buffer)?;
     if cx.buffer_state(buffer).is_some_and(|s| !s.inhibit_buffer_hooks) {
         let hook = cx.intern("buffer-list-update-hook");
         return Ok(Step::Call { f: cx.intern("run-hooks"), args: vec![hook], then: done_nil, saved: vec![] });

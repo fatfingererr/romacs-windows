@@ -55,6 +55,9 @@ thread_local! {
     static BUSY_COLOR_RESOLUTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// A cons of `FONT_ALTERNATIVES`' spines, with the car and cdr it held, as bits.
+type CellBits = (u64, u64, u64);
+
 #[derive(romacs_snapshot::Snapshot)]
 pub(super) struct DisplayState {
     /// What lies beneath the default face: its attributes are all absolute.
@@ -92,7 +95,7 @@ pub(super) struct DisplayState {
     /// FONT_ALTERNATIVES' families (`Vm::font_alternatives_moved'): its
     /// value, and each cons of its spines with the car and cdr it then
     /// held, as bits.
-    alternative_cells: Option<(u64, Vec<(u64, u64, u64)>)>,
+    alternative_cells: Option<(u64, Vec<CellBits>)>,
     pub(super) fontsets: crate::fontsets::Registry,
     /// Last publication **per window**, keyed by the window's stable id. One
     /// shared snapshot made every window compare against whichever window

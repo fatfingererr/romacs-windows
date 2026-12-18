@@ -54,8 +54,11 @@ known! {
     SpecialForm = "special-form",
     PrimitiveFunction = "primitive-function",
     InterpretedFunction = "interpreted-function",
+    CompiledClosure = "compiled-closure",
     // The list heads `functionp` and the hook walk test for.
     Lambda = "lambda",
+    // A macro's function cell head (`Vm::define_function`).
+    Macro = "macro",
     Autoload = "autoload",
     // What window queries and window-change read (window.rs, window_change.rs).
     ModeLineFormat = "mode-line-format",
@@ -476,6 +479,7 @@ known! {
     DisplayTable = "display-table",
     // What laying a window's rows out reads (display.rs, motion.rs, fringe.rs).
     TruncateLines = "truncate-lines",
+    CaseFoldSearch = "case-fold-search",
     TruncatePartialWidthWindows = "truncate-partial-width-windows",
     WordWrap = "word-wrap",
     SelectiveDisplay = "selective-display",
@@ -539,6 +543,36 @@ known! {
     KmacroKeyboardQuit = "kmacro-keyboard-quit",
     CompletionInRegionMode = "completion-in-region-mode",
     DebugOnQuit = "debug-on-quit",
+    // What every key's redisplay and its frame and pane walks read
+    // (frame.rs, host_input.rs, window/layout.rs, mini_window.rs, display/).
+    FrameList = crate::frame::FRAME_LIST,
+    PaneHeader = "romacs-pane-header",
+    PaneHeaderDerived = "romacs-pane-header--derived",
+    PreRedisplayFunction = "pre-redisplay-function",
+    PreRedisplayFunctions = "pre-redisplay-functions",
+    RunPreRedisplayFunctions = "redisplay--pre-redisplay-functions",
+    UpdateRegionHighlight = "redisplay--update-region-highlight",
+    HighlightRegionFunction = "redisplay-highlight-region-function",
+    NativeRegion = "romacs--native-region",
+    InternalRegionOverlay = "internal-region-overlay",
+    NativeRegionToken = "romacs-native-region",
+    InhibitRedisplay = "inhibit-redisplay",
+    ResizeMiniWindows = "resize-mini-windows",
+    AdhocScrollInResizeMiniWindows = "redisplay-adhoc-scroll-in-resize-mini-windows",
+    MaxMiniWindowHeight = "max-mini-window-height",
+    GrowOnly = "grow-only",
+    Priority = "priority",
+    UnderlineMinimumOffset = "underline-minimum-offset",
+    UnderlineAtDescentLine = "x-underline-at-descent-line",
+    UseUnderlinePositionProperties = "x-use-underline-position-properties",
+    FringeIndicatorAlist = "fringe-indicator-alist",
+    DisplayCheck = "romacs-display-check",
+    FrameTitleFormat = "frame-title-format",
+    MultipleFrames = "multiple-frames",
+    AnimateElements = "romacs-animate--elements",
+    FontifyAfterFrame = "romacs-fontify-after-frame",
+    FontificationFunctions = "fontification-functions",
+    SelfInsertCommand = "self-insert-command",
     // Startup-captured core slots (previously ad-hoc `*_slot` fields on `Vm`).
     CurrentBuffer = "#:vm2-current-buffer",
     ChangeHold = crate::change_hold::HOLD,
@@ -559,6 +593,11 @@ known! {
     KeyNull = ":null",
     KeyFalse = ":false",
 }
+
+/// The built-ins GNU keeps per buffer, local once set, that the VM makes
+/// automatically local at their first lookup (`Vm::binding`), so cold VM
+/// and code-image construction declare none.
+pub(crate) const LAZY_AUTOMATIC: [Known; 3] = [Known::TruncateLines, Known::CaseSymbolsAsWords, Known::CaseFoldSearch];
 
 impl Known {
     /// The symbol's name.

@@ -199,6 +199,7 @@ impl Guard {
 }
 /// The conditions a guard's condition case catches.
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(test), expect(dead_code, reason = "no host guard catches t or `error' yet; protected_call_test does"))]
 pub(crate) enum Catches {
     /// None: no condition case.
     Nothing,
@@ -269,7 +270,6 @@ pub(crate) struct PrimDesc {
     pub min: usize,
     pub max: Option<usize>,
     pub effect: Effect,
-    pub gnu: &'static str,
     pub file: &'static str,
     pub line: u32,
     pub body: Body,
@@ -671,10 +671,6 @@ mod leaf {
         /// The model's name for the buffer name string VALUE.
         pub fn buffer_name_text(&self, value: Value) -> std::result::Result<String, Fault> {
             self.vm.buffer_name_text(value).ok_or_else(|| Fault::Wrong("stringp", value))
-        }
-        /// The Lisp string of the model's buffer name NAME.
-        pub fn buffer_name_value(&mut self, name: &str) -> Value {
-            self.vm.buffer_name_value(name)
         }
         pub fn buffer_name_exists(&self, name: &str) -> bool {
             (name == "*scratch*" && self.vm.scratch_unmade()) || self.vm.buffer_name_slot(name)
@@ -1646,11 +1642,10 @@ mod leaf {
         /// Leaf allocation cannot compact, so RAW stays valid until returned.
         pub fn symbol_definition(&mut self, v: Value) -> std::result::Result<Value, Fault> {
             let raw = self.symbol_function(v)?;
-            if self.cell_slot(v)?.is_some_and(|slot| self.vm.is_macro(slot)) {
-                let tag = self.intern("macro");
-                Ok(self.cons(tag, raw))
-            } else {
-                Ok(raw)
+            // A macro's cell is the `(macro . EXPANDER)` cons it was defined with.
+            match self.cell_slot(v)? {
+                Some(slot) if self.vm.is_macro(slot) => Ok(self.vm.slots[slot].macro_cell),
+                _ => Ok(raw),
             }
         }
         /// Writes a function cell without executing or validating a callable descriptor.
@@ -1688,8 +1683,9 @@ mod leaf {
                 target = self.vm.sympos_bare(self.symbol_function(target)?);
             }
             // Keep compiler/dispatch cache invalidation identical to defalias.
+            let cell = if is_macro { crate::symbols::MacroCell::Given(value) } else { crate::symbols::MacroCell::No };
             self.vm
-                .define_function(slot, definition, is_macro)
+                .define_function(slot, definition, cell)
                 .expect("function version exhausted");
             Ok(value)
         }
@@ -1851,6 +1847,7 @@ mod leaf {
             }
         }
         /// Snapshot of the default obarray; excludes uninterned/generated slots.
+        #[cfg(test)]
         pub fn obarray_symbols(&self) -> Vec<Value> {
             let mut symbols = vec![Value::NIL, Value::TRUE];
             symbols.extend(
@@ -2171,8 +2168,7 @@ mod leaf {
             self.vm.with_region_chunks(start, end, scan).map_err(Fault::Error)
         }
     }
-    // Buffer text for prims/fileio.rs (src/prim/leaf/fileio.rs). A child
-    // module, so it sees `vm`.
+    // The leaves in src/prim/leaf/: child modules, so they see `vm`.
     mod map_keymap;
     mod keymap_copy;
     mod active_keymaps;
@@ -2188,6 +2184,7 @@ mod leaf {
     mod animate;
     mod load_progress;
     mod model;
+    mod surface;
     mod document;
     mod browser;
     mod browser_wait;
@@ -2244,7 +2241,7 @@ mod leaf {
     mod font;
     mod value_order;
     mod completion;
-    pub(crate) use completion::{OrderlessPass, OrderlessSpec};
+    pub(crate) use completion::{NativeSpec, OrderlessPass, OrderlessSpec};
     pub(crate) use insert_rows::PrintedRows;
     mod backtrace;
     mod profiler;
@@ -2263,7 +2260,7 @@ mod leaf {
     mod process; mod process_output; mod process_wait; mod process_framing;
     mod call_process_wait;
     mod gnutls;
-    pub(crate) use process::{CallOutput, Select, Target, strerror};
+    pub(crate) use process::{CallOutput, CallSpec, Select, Target, strerror};
     pub(crate) use call_process_wait::call_process;
     #[cfg(test)]
     pub(crate) use call_process_wait::{ChildEnd, call_process_reap, call_process_stop, wait_child};
@@ -2302,7 +2299,7 @@ thread_local! {
 pub(crate) fn name_lookups() -> usize {
     NAME_LOOKUPS.with(std::cell::Cell::get)
 }
-pub(crate) use leaf::{Leaf, Kind, NearParen, SyntaxOp, SyntaxOutcome, CallOutput, Target, strerror, TextSizeArgs, Elements, FaceKey, FaceKeys, FaceProps, Shown, ShownKind, LineLabels};
+pub(crate) use leaf::{Leaf, Kind, NearParen, SyntaxOp, SyntaxOutcome, CallOutput, CallSpec, Target, strerror, TextSizeArgs, Elements, FaceKey, FaceKeys, FaceProps, Shown, ShownKind, LineLabels};
 #[cfg(test)]
 pub(crate) use leaf::{NO_RUNS, RUN_CHARS};
 
@@ -2388,27 +2385,17 @@ impl Arg for Integer {
             .ok_or_else(|| Fault::Wrong("integerp", v))
     }
 }
-/// CHECK_LIST: nil or a cons.
-pub(crate) struct List(pub Value);
-impl Arg for List {
-    #[inline(always)]
-    fn check(_: &Leaf<'_>, v: Value) -> std::result::Result<Self, Fault> {
-        if v == Value::NIL || v.tag() == 3 {
-            Ok(List(v))
-        } else {
-            Err(Fault::Wrong("listp", v))
-        }
-    }
-}
 
 /// Declare required arguments, then `; optional a: Ty, b: Ty`, then
 /// `; rest args` (MANY). Omitted optional arguments are checked as nil;
 /// rest is an uncoerced `&[Value]`. Both suffixes work with T1 and `-> Step` T2.
 /// Arity and the adapter's left-to-right checks are derived from the signature.
 macro_rules! defsubr {
+    // Either tier's body may declare an expected lint, `#[expect(LINT,
+    // reason = "...")]`: one that cannot fail, say.
     (name = $name:literal, gnu = $gnu:literal, effect = $eff:ident,
-     fn $id:ident ($($params:tt)*) -> Step $body:block) => {
-        $crate::prim::defsubr!(@emit $name, $gnu, $eff, Call, Next, [], $id, ($($params)*), $body);
+     $(#[$meta:meta])? fn $id:ident ($($params:tt)*) -> Step $body:block) => {
+        $crate::prim::defsubr!(@emit $name, $gnu, $eff, Call, Next, [$($meta)?], $id, ($($params)*), $body);
     };
     // A reading primitive: the header gives its arity, and its arguments
     // stay in the engine's registers (`ReadCall`), for its leaves to read.
@@ -2422,7 +2409,6 @@ macro_rules! defsubr {
                 min: [stringify!($cx), $(stringify!($arg)),*].len() - 1,
                 max: Some([stringify!($cx), $(stringify!($arg),)* $($(stringify!($opt)),+)?].len() - 1),
                 effect: $crate::prim::Effect::$eff,
-                gnu: $gnu,
                 file: file!(),
                 line: line!(),
                 body: $crate::prim::Body::Reader(super::$id),
@@ -2430,14 +2416,8 @@ macro_rules! defsubr {
         }
     };
     (name = $name:literal, gnu = $gnu:literal, effect = $eff:ident,
-     fn $id:ident ($($params:tt)*) $body:block) => {
-        $crate::prim::defsubr!(@emit $name, $gnu, $eff, Leaf, Out, [], $id, ($($params)*), $body);
-    };
-    // A primitive whose body declares an expected lint, `#[expect(LINT,
-    // reason = "...")]`: one that cannot fail, say.
-    (name = $name:literal, gnu = $gnu:literal, effect = $eff:ident,
-     #[$meta:meta] fn $id:ident ($($params:tt)*) $body:block) => {
-        $crate::prim::defsubr!(@emit $name, $gnu, $eff, Leaf, Out, [$meta], $id, ($($params)*), $body);
+     $(#[$meta:meta])? fn $id:ident ($($params:tt)*) $body:block) => {
+        $crate::prim::defsubr!(@emit $name, $gnu, $eff, Leaf, Out, [$($meta)?], $id, ($($params)*), $body);
     };
     (@max $count:expr) => { Some($count) };
     (@max $count:expr, $rest:ident) => { None };
@@ -2458,7 +2438,6 @@ macro_rules! defsubr {
                     [stringify!($cx), $(stringify!($arg),)* $($(stringify!($opt)),+)?].len() - 1
                     $(, $rest)?),
                 effect: $crate::prim::Effect::$eff,
-                gnu: $gnu,
                 file: file!(),
                 line: line!(),
                 body: $crate::prim::Body::$tier(adapter),
@@ -2816,11 +2795,10 @@ impl Vm {
         self.entry_step(Err(fault), target, args)
     }
     /// Run a T2 continuation with the callback's value and the saved registers.
+    /// Like `leaf_value`, keep its indirect call separate from opcode dispatch.
+    #[inline(never)]
     pub(crate) fn resume_generated(
-        &mut self,
-        then: Then,
-        result: Value,
-        saved: &[Value],
+        &mut self, then: Then, result: Value, saved: &[Value],
     ) -> std::result::Result<Step, Option<(Value, Value)>> {
         crate::gap_probe::within(self, move || "(continuation)", |vm| no_collection(vm, |vm| then(&mut Leaf::new(vm), result, saved)))
             .map_err(|fault| self.step_fault(fault))
@@ -3013,6 +2991,14 @@ mod tests {
             panic!("expected leaf")
         };
         assert!(matches!(body(&mut Leaf::new(&mut vm), &[]), Ok(Value::NIL)));
+    }
+
+    /// `CHECK_LIST`: nil or a cons.
+    pub(crate) struct List(Value);
+    impl Arg for List {
+        fn check(_: &Leaf<'_>, v: Value) -> std::result::Result<Self, Fault> {
+            if v == Value::NIL || v.tag() == 3 { Ok(List(v)) } else { Err(Fault::Wrong("listp", v)) }
+        }
     }
 
     defsubr! { name = "romacs--optional-leaf-test", gnu = "data.c:1", effect = Pure,

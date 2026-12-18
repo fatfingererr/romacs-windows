@@ -12,16 +12,15 @@ fn make_child_buf(
     z_order: i32,
 ) -> FrameGlyphBuffer {
     let mut buf = FrameGlyphBuffer::with_size(width, height);
-    buf.set_frame_identity(
+    crate::render_thread::place_frame(
+        &mut buf,
         romacs_display_protocol::DisplayFrameId::new(frame_id),
         romacs_display_protocol::DisplayFrameId::new(TEST_ROOT_FRAME_ID),
         parent_x,
         parent_y,
         z_order,
-        false,
         0.0,
         romacs_display_protocol::Color::BLACK,
-        false,
         1.0,
     );
     buf
@@ -30,16 +29,15 @@ fn make_child_buf(
 fn make_manager() -> ChildFrameManager {
     let mut manager = ChildFrameManager::new();
     let mut root = FrameGlyphBuffer::with_size(10_000.0, 10_000.0);
-    root.set_frame_identity(
+    crate::render_thread::place_frame(
+        &mut root,
         romacs_display_protocol::DisplayFrameId::new(TEST_ROOT_FRAME_ID),
         romacs_display_protocol::DisplayFrameId::new(0),
         0.0,
         0.0,
         i32::MIN,
-        false,
         0.0,
         romacs_display_protocol::Color::BLACK,
-        false,
         1.0,
     );
     manager.set_root_frame(Some(&root));
@@ -141,21 +139,16 @@ fn update_frame_replaces_existing_frame() {
 }
 
 #[test]
-fn update_frame_keeps_ingest_seq_for_identical_frame() {
+fn update_frame_refreshes_liveness_for_identical_frame() {
     let mut mgr = make_manager();
     let buf = make_child_buf(42, 30.0, 40.0, 200.0, 80.0, 2);
 
     mgr.update_frame(buf.clone());
-    let first = mgr.frames.get(&42).unwrap().ingest_seq;
     mgr.tick();
 
     mgr.update_frame(buf);
 
     let entry = mgr.frames.get(&42).unwrap();
-    assert_eq!(
-        entry.ingest_seq, first,
-        "an unchanged child frame must not look newly installed every render tick"
-    );
     assert_eq!(
         entry.last_updated, 1,
         "the manager may refresh liveness without invalidating the rendered payload"
@@ -178,46 +171,43 @@ fn nested_child_composes_parent_relative_offsets_once_and_clips_to_root() {
     let mut mgr = make_manager();
     let mut root = FrameGlyphBuffer::with_size(200.0, 160.0);
     root.presentation_id = romacs_display_protocol::PresentationId::new(1);
-    root.set_frame_identity(
+    crate::render_thread::place_frame(
+        &mut root,
         romacs_display_protocol::DisplayFrameId::new(10),
         romacs_display_protocol::DisplayFrameId::new(0),
         0.0,
         0.0,
         0,
-        false,
         0.0,
         romacs_display_protocol::Color::BLACK,
-        false,
         1.0,
     );
     mgr.set_root_frame(Some(&root));
     let mut parent = make_child_buf(20, 100.0, 80.0, 120.0, 100.0, 2);
     parent.presentation_id = romacs_display_protocol::PresentationId::new(2);
-    parent.set_frame_identity(
+    crate::render_thread::place_frame(
+        &mut parent,
         romacs_display_protocol::DisplayFrameId::new(20),
         root.frame_placement.frame(),
         100.0,
         80.0,
         2,
-        false,
         0.0,
         romacs_display_protocol::Color::BLACK,
-        false,
         1.0,
     );
     mgr.update_frame(parent);
     let mut nested = make_child_buf(30, 15.0, 12.0, 100.0, 80.0, 4);
     nested.presentation_id = romacs_display_protocol::PresentationId::new(3);
-    nested.set_frame_identity(
+    crate::render_thread::place_frame(
+        &mut nested,
         romacs_display_protocol::DisplayFrameId::new(30),
         romacs_display_protocol::DisplayFrameId::new(20),
         15.0,
         12.0,
         4,
-        false,
         0.0,
         romacs_display_protocol::Color::BLACK,
-        false,
         1.0,
     );
     mgr.update_frame(nested);
@@ -245,30 +235,28 @@ fn nested_child_composes_parent_relative_offsets_once_and_clips_to_root() {
 fn fully_clipped_child_is_not_hittable() {
     let mut mgr = make_manager();
     let mut root = FrameGlyphBuffer::with_size(100.0, 100.0);
-    root.set_frame_identity(
+    crate::render_thread::place_frame(
+        &mut root,
         romacs_display_protocol::DisplayFrameId::new(10),
         romacs_display_protocol::DisplayFrameId::new(0),
         0.0,
         0.0,
         0,
-        false,
         0.0,
         romacs_display_protocol::Color::BLACK,
-        false,
         1.0,
     );
     mgr.set_root_frame(Some(&root));
     let mut child = make_child_buf(20, 150.0, 0.0, 40.0, 40.0, 1);
-    child.set_frame_identity(
+    crate::render_thread::place_frame(
+        &mut child,
         romacs_display_protocol::DisplayFrameId::new(20),
         romacs_display_protocol::DisplayFrameId::new(10),
         150.0,
         0.0,
         1,
-        false,
         0.0,
         romacs_display_protocol::Color::BLACK,
-        false,
         1.0,
     );
     assert!(mgr.update_frame(child));
@@ -280,31 +268,29 @@ fn fully_clipped_child_is_not_hittable() {
 fn negative_child_origin_is_preserved_and_hit_testing_uses_the_clipped_extent() {
     let mut mgr = make_manager();
     let mut root = FrameGlyphBuffer::with_size(100.0, 100.0);
-    root.set_frame_identity(
+    crate::render_thread::place_frame(
+        &mut root,
         romacs_display_protocol::DisplayFrameId::new(10),
         romacs_display_protocol::DisplayFrameId::new(0),
         0.0,
         0.0,
         0,
-        false,
         0.0,
         romacs_display_protocol::Color::BLACK,
-        false,
         1.0,
     );
     mgr.set_root_frame(Some(&root));
 
     let mut child = make_child_buf(20, -5.0, -7.0, 40.0, 30.0, 1);
-    child.set_frame_identity(
+    crate::render_thread::place_frame(
+        &mut child,
         romacs_display_protocol::DisplayFrameId::new(20),
         romacs_display_protocol::DisplayFrameId::new(10),
         -5.0,
         -7.0,
         1,
-        false,
         0.0,
         romacs_display_protocol::Color::BLACK,
-        false,
         1.0,
     );
 
@@ -324,16 +310,15 @@ fn negative_child_origin_is_preserved_and_hit_testing_uses_the_clipped_extent() 
 fn missing_parent_is_rejected_instead_of_rewritten_as_a_root() {
     let mut mgr = make_manager();
     let mut orphan = make_child_buf(30, 15.0, 12.0, 100.0, 80.0, 4);
-    orphan.set_frame_identity(
+    crate::render_thread::place_frame(
+        &mut orphan,
         romacs_display_protocol::DisplayFrameId::new(30),
         romacs_display_protocol::DisplayFrameId::new(20),
         15.0,
         12.0,
         4,
-        false,
         0.0,
         romacs_display_protocol::Color::BLACK,
-        false,
         1.0,
     );
 
@@ -348,16 +333,15 @@ fn overflowing_derived_child_origin_is_rejected_without_panicking() {
     assert!(mgr.update_frame(parent));
 
     let mut nested = make_child_buf(30, f32::MAX, 0.0, 10.0, 10.0, 2);
-    nested.set_frame_identity(
+    crate::render_thread::place_frame(
+        &mut nested,
         romacs_display_protocol::DisplayFrameId::new(30),
         romacs_display_protocol::DisplayFrameId::new(20),
         f32::MAX,
         0.0,
         2,
-        false,
         0.0,
         romacs_display_protocol::Color::BLACK,
-        false,
         1.0,
     );
 
@@ -369,59 +353,55 @@ fn overflowing_derived_child_origin_is_rejected_without_panicking() {
 fn cyclic_replacement_is_rejected_transactionally() {
     let mut mgr = make_manager();
     let mut root = FrameGlyphBuffer::with_size(200.0, 160.0);
-    root.set_frame_identity(
+    crate::render_thread::place_frame(
+        &mut root,
         romacs_display_protocol::DisplayFrameId::new(10),
         romacs_display_protocol::DisplayFrameId::new(0),
         0.0,
         0.0,
         0,
-        false,
         0.0,
         romacs_display_protocol::Color::BLACK,
-        false,
         1.0,
     );
     mgr.set_root_frame(Some(&root));
     let mut parent = make_child_buf(20, 100.0, 80.0, 100.0, 80.0, 1);
-    parent.set_frame_identity(
+    crate::render_thread::place_frame(
+        &mut parent,
         romacs_display_protocol::DisplayFrameId::new(20),
         romacs_display_protocol::DisplayFrameId::new(10),
         100.0,
         80.0,
         1,
-        false,
         0.0,
         romacs_display_protocol::Color::BLACK,
-        false,
         1.0,
     );
     assert!(mgr.update_frame(parent));
     let mut nested = make_child_buf(30, 15.0, 12.0, 80.0, 60.0, 2);
-    nested.set_frame_identity(
+    crate::render_thread::place_frame(
+        &mut nested,
         romacs_display_protocol::DisplayFrameId::new(30),
         romacs_display_protocol::DisplayFrameId::new(20),
         15.0,
         12.0,
         2,
-        false,
         0.0,
         romacs_display_protocol::Color::BLACK,
-        false,
         1.0,
     );
     assert!(mgr.update_frame(nested));
 
     let mut cyclic_parent = make_child_buf(20, 100.0, 80.0, 100.0, 80.0, 1);
-    cyclic_parent.set_frame_identity(
+    crate::render_thread::place_frame(
+        &mut cyclic_parent,
         romacs_display_protocol::DisplayFrameId::new(20),
         romacs_display_protocol::DisplayFrameId::new(30),
         100.0,
         80.0,
         1,
-        false,
         0.0,
         romacs_display_protocol::Color::BLACK,
-        false,
         1.0,
     );
     assert!(!mgr.update_frame(cyclic_parent));
@@ -444,44 +424,41 @@ fn cyclic_replacement_is_rejected_transactionally() {
 fn removing_parent_cascades_to_all_descendants() {
     let mut mgr = make_manager();
     let mut root = FrameGlyphBuffer::with_size(200.0, 160.0);
-    root.set_frame_identity(
+    crate::render_thread::place_frame(
+        &mut root,
         romacs_display_protocol::DisplayFrameId::new(10),
         romacs_display_protocol::DisplayFrameId::new(0),
         0.0,
         0.0,
         0,
-        false,
         0.0,
         romacs_display_protocol::Color::BLACK,
-        false,
         1.0,
     );
     mgr.set_root_frame(Some(&root));
     let mut parent = make_child_buf(20, 100.0, 80.0, 100.0, 80.0, 1);
-    parent.set_frame_identity(
+    crate::render_thread::place_frame(
+        &mut parent,
         romacs_display_protocol::DisplayFrameId::new(20),
         romacs_display_protocol::DisplayFrameId::new(10),
         100.0,
         80.0,
         1,
-        false,
         0.0,
         romacs_display_protocol::Color::BLACK,
-        false,
         1.0,
     );
     assert!(mgr.update_frame(parent));
     let mut nested = make_child_buf(30, 15.0, 12.0, 80.0, 60.0, 2);
-    nested.set_frame_identity(
+    crate::render_thread::place_frame(
+        &mut nested,
         romacs_display_protocol::DisplayFrameId::new(30),
         romacs_display_protocol::DisplayFrameId::new(20),
         15.0,
         12.0,
         2,
-        false,
         0.0,
         romacs_display_protocol::Color::BLACK,
-        false,
         1.0,
     );
     assert!(mgr.update_frame(nested));

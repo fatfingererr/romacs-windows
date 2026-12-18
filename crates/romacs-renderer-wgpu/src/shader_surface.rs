@@ -193,12 +193,12 @@ surface_uniform_block! {
     pub i_frame: f32 => "iFrame" / "iFrameF", MemberType::F32;
 
     /// Explicit padding to the 16-byte alignment std140 gives the array below.
-    pad0: f32 => "_neo_pad0" / "_neo_pad0", MemberType::F32;
+    pad0: f32 => "_romacs_pad0" / "_romacs_pad0", MemberType::F32;
 
     /// User uniform slots, in the order the shader declared them; reached
     /// through the generated `u_<name>()` accessors, never by index.
     pub custom: [[f32; 4]; SURFACE_USER_UNIFORM_SLOTS]
-        => "custom" / "neo_custom", MemberType::Vec4Array(SURFACE_USER_UNIFORM_SLOTS);
+        => "custom" / "romacs_custom", MemberType::Vec4Array(SURFACE_USER_UNIFORM_SLOTS);
 }
 
 /// Members the prelude bodies name outside the block declaration itself.
@@ -322,7 +322,7 @@ fn member_doc(member: &UniformMember, out: &mut String) {
 }
 
 fn wgsl_uniform_struct() -> String {
-    let mut out = String::from("struct NeoUniforms {\n");
+    let mut out = String::from("struct RomacsUniforms {\n");
     for member in SURFACE_UNIFORM_BLOCK {
         member_doc(member, &mut out);
         out.push_str(&format!(
@@ -336,7 +336,7 @@ fn wgsl_uniform_struct() -> String {
 }
 
 fn glsl_uniform_block() -> String {
-    let mut out = String::from("layout(set = 0, binding = 0, std140) uniform NeoUniforms {\n");
+    let mut out = String::from("layout(set = 0, binding = 0, std140) uniform RomacsUniforms {\n");
     for member in SURFACE_UNIFORM_BLOCK {
         member_doc(member, &mut out);
         out.push_str(&format!(
@@ -370,7 +370,7 @@ fn compose_surface_wgsl_v1(user_source: &str, uniforms: &[(String, u8)]) -> Stri
     src.push_str("// ---- romacs shader-surface prelude v1 (generated) ----\n");
     src.push_str(&wgsl_uniform_struct());
     src.push_str(
-        "@group(0) @binding(0) var<uniform> u: NeoUniforms;\n\
+        "@group(0) @binding(0) var<uniform> u: RomacsUniforms;\n\
          // Channel input (Shadertoy-style): another surface's texture bound\n\
          // via `:channel0 ID`; unbound channels sample transparent black.\n\
          @group(0) @binding(1) var iChannel0: texture_2d<f32>;\n\
@@ -387,15 +387,15 @@ fn compose_surface_wgsl_v1(user_source: &str, uniforms: &[(String, u8)]) -> Stri
     let resolution = SURFACE_UNIFORM_BLOCK[RESOLUTION_MEMBER].wgsl_name;
     src.push_str(&format!(
         "@vertex\n\
-         fn neo_vs_main(@builtin(vertex_index) neo_vi: u32) -> @builtin(position) vec4<f32> {{\n\
-         \x20   var neo_pos = array<vec2<f32>, 3>(\n\
+         fn romacs_vs_main(@builtin(vertex_index) romacs_vi: u32) -> @builtin(position) vec4<f32> {{\n\
+         \x20   var romacs_pos = array<vec2<f32>, 3>(\n\
          \x20       vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));\n\
-         \x20   return vec4<f32>(neo_pos[neo_vi], 0.0, 1.0);\n\
+         \x20   return vec4<f32>(romacs_pos[romacs_vi], 0.0, 1.0);\n\
          }}\n\
          @fragment\n\
-         fn neo_fs_main(@builtin(position) neo_pos: vec4<f32>) -> @location(0) vec4<f32> {{\n\
+         fn romacs_fs_main(@builtin(position) romacs_pos: vec4<f32>) -> @location(0) vec4<f32> {{\n\
          \x20   // Shadertoy fragCoord convention: origin bottom-left, y up.\n\
-         \x20   return mainImage(vec2<f32>(neo_pos.x, u.{resolution}.y - neo_pos.y));\n\
+         \x20   return mainImage(vec2<f32>(romacs_pos.x, u.{resolution}.y - romacs_pos.y));\n\
          }}\n\
          // ---- user source ----\n"
     ));
@@ -502,7 +502,7 @@ fn compose_surface_glsl_v1(user_source: &str, uniforms: &[(String, u8)]) -> Stri
         ));
     }
     src.push_str(
-        "layout(location = 0) out vec4 neo_frag_color;\n\
+        "layout(location = 0) out vec4 romacs_frag_color;\n\
          // ---- user source ----\n",
     );
     src.push_str(user_source);
@@ -511,7 +511,7 @@ fn compose_surface_glsl_v1(user_source: &str, uniforms: &[(String, u8)]) -> Stri
          // ---- footer (generated) ----\n\
          void main() {{\n\
          \x20   // Shadertoy fragCoord convention: origin bottom-left, y up.\n\
-         \x20   mainImage(neo_frag_color, vec2(gl_FragCoord.x, {resolution}.y - gl_FragCoord.y));\n\
+         \x20   mainImage(romacs_frag_color, vec2(gl_FragCoord.x, {resolution}.y - gl_FragCoord.y));\n\
          }}\n"
     ));
     src

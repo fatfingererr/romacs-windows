@@ -434,11 +434,7 @@ pub fn cpu_sampler(interval: u64, ticks: std::sync::Arc<std::sync::atomic::Atomi
     let period = Duration::from_nanos(interval.max(100_000));
     std::thread::Builder::new().name("romacs-profiler".into()).stack_size(64 * 1024).spawn(move || {
         let mut due = Instant::now() + period;
-        loop {
-            match stopped.recv_timeout(due.saturating_duration_since(Instant::now())) {
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                _ => break,
-            }
+        while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = stopped.recv_timeout(due.saturating_duration_since(Instant::now())) {
             due = next_sample(due, Instant::now(), period);
             // The profiled thread is gone: its clock no longer reads.
             let Some(running) = running() else { break };

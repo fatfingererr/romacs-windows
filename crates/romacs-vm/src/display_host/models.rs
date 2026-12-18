@@ -27,6 +27,10 @@ impl Surfaces {
     pub(crate) fn insert(&mut self, id: u32, meshes: usize) {
         self.models.insert(id, meshes);
     }
+    /// Whether ID is a live surface, with or without meshes.
+    pub(crate) fn contains(&self, id: u32) -> bool {
+        self.models.contains_key(&id)
+    }
     /// Model ID's mesh count, None once freed.
     pub(crate) fn meshes(&self, id: u32) -> Option<usize> {
         self.models.get(&id).copied()

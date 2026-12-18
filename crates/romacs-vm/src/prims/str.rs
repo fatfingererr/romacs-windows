@@ -1,12 +1,9 @@
-//! GNU string leaves. Representation-preserving reads never borrow heap storage.
+//! GNU string leaves. A read takes what it needs of a string in place,
+//! never held across an allocation.
 use super::*;
 use crate::lstring::{char_string, BYTE8_OFFSET, MAX_CHAR};
 use crate::prim::leaf::Kind;
 use std::result::Result;
-
-fn string_chars(cx: &Leaf<'_>, value: Value) -> Result<Vec<u32>, Fault> {
-    Ok(cx.string_view(value)?.chars().collect())
-}
 
 /// VALUE's code when it is a character; builds no error.
 fn char_code(value: Value) -> Option<u32> {
@@ -114,7 +111,8 @@ fn widen_string(cx: &mut Leaf<'_>, value: Value) -> Out {
 
 defsubr! { name = "string-bytes", gnu = "fns.c:string-bytes", effect = Pure,
 fn string_bytes(cx, string: Value) {
-    Ok(Value::integer(cx.string_view(string)?.bytes().len() as i64).unwrap())
+    let bytes = cx.string_ref(string).ok_or_else(|| Fault::Wrong("stringp", string))?.bytes().len();
+    Ok(Value::integer(bytes as i64).unwrap())
 }}
 
 defsubr! { name = "characterp", gnu = "character.c:characterp", effect = Pure,
@@ -149,9 +147,8 @@ fn string_make_multibyte(cx, string: Value) {
 
 defsubr! { name = "string-make-unibyte", gnu = "fns.c:string-make-unibyte", effect = Pure,
 fn string_make_unibyte(cx, string: Value) {
-    let view = cx.string_view(string)?;
-    if !view.is_multibyte() { return Ok(string); }
-    let bytes = encode_chars(view.chars(), false);
+    if !cx.string_shape(string)?.1 { return Ok(string); }
+    let bytes = encode_chars(cx.string_view(string)?.chars(), false);
     Ok(cx.make_string(bytes, false))
 }}
 
@@ -268,8 +265,8 @@ fn string_lessp(cx, first: Value, second: Value) {
 
 defsubr! { name = "string-to-char", gnu = "editfns.c:176", effect = Pure,
 fn string_to_char(cx, string: Value) {
-    let chars = string_chars(cx, string)?;
-    Ok(Value::integer(i64::from(chars.first().copied().unwrap_or(0))).unwrap())
+    // The first character, read in place: an empty string's is 0.
+    Ok(Value::integer(i64::from(cx.string_char(string, 0)?.unwrap_or(0))).unwrap())
 }}
 
 // GNU length_internal takes an int even though its callers hold EMACS_INT.
@@ -294,7 +291,7 @@ fn length_internal(cx: &Leaf<'_>, mut tail: Value, bound: i64) -> Result<i64, Fa
 fn sequence_length(cx: &Leaf<'_>, value: Value) -> Result<i64, Fault> {
     if value == Value::NIL { return Ok(0); }
     match cx.kind(value) {
-        Kind::String | Kind::Bytes => Ok(cx.string_view(value)?.len() as i64),
+        Kind::String | Kind::Bytes => Ok(cx.string_shape(value)?.0 as i64),
         Kind::Vector => Ok(cx.vector_len(value)? as i64),
         _ => Err(Fault::Wrong("sequencep", value)),
     }

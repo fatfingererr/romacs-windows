@@ -14,7 +14,7 @@ use crate::engine::class::{
     PosixClassCaseMode, posix_class_matches, regex_char_to_unibyte, regex_scalar_char,
     regex_unibyte_to_char,
 };
-use crate::engine::opcode::RegexOp;
+use crate::engine::opcode::{CHARSET_ASCII_CLASSES, RegexOp};
 use crate::engine::pattern::CompiledPattern;
 use crate::engine::syntax::SyntaxLookup;
 use crate::engine::translate::{CaseTranslation, re_tr};
@@ -185,28 +185,17 @@ pub fn match_charset_at(
         let translated = re_tr(translate, first_byte as u32);
         if translated < 0x80 {
             let negate = bytecode[charset_op_pos] == RegexOp::CharsetNot as u8;
-            let bitmap_len = bytecode[charset_op_pos + 1] as usize & 0x7F;
+            let header = bytecode[charset_op_pos + 1];
+            let bitmap_len = (header & !CHARSET_ASCII_CLASSES) as usize;
             let bitmap_start = charset_op_pos + 2;
             let c = translated as usize;
             let bitmap_hit =
                 (c / 8) < bitmap_len && (bytecode[bitmap_start + c / 8] >> (c % 8)) & 1 != 0;
+            // An unflagged charset's classes admit no ASCII character its
+            // bitmap lacks: a miss is final, with no class-bit lookup.
             let in_set = bitmap_hit
-                || pattern
-                    .charset_class_bits
-                    .get(&charset_op_pos)
-                    .copied()
-                    .map(|bits| {
-                        let class_case_mode =
-                            PosixClassCaseMode::from_translation(translate.as_ref());
-                        posix_class_matches(
-                            first_byte as u32,
-                            bits,
-                            Some(d),
-                            syntax,
-                            class_case_mode,
-                        )
-                    })
-                    .unwrap_or(false);
+                || (header & CHARSET_ASCII_CLASSES != 0
+                    && ascii_class_hit(pattern, charset_op_pos, first_byte, d, translate.as_ref(), syntax));
             return if negate != in_set { Some(1) } else { None };
         }
     }
@@ -221,6 +210,23 @@ pub fn match_charset_at(
         translate,
         syntax,
     )
+}
+
+/// Whether the classes of the flagged charset at `charset_op_pos` admit the
+/// untranslated ASCII byte at `d`.
+#[inline]
+fn ascii_class_hit(
+    pattern: &CompiledPattern,
+    charset_op_pos: usize,
+    byte: u8,
+    d: usize,
+    translate: Option<&CaseTranslation>,
+    syntax: &dyn SyntaxLookup,
+) -> bool {
+    pattern.charset_class_bits.get(&charset_op_pos).is_some_and(|&bits| {
+        let case_mode = PosixClassCaseMode::from_translation(translate);
+        posix_class_matches(u32::from(byte), bits, Some(d), syntax, case_mode)
+    })
 }
 
 /// Non-ASCII / translation-escapes-ASCII remainder of the charset test.
@@ -426,9 +432,6 @@ fn assert_word_boundary(
         .and_then(|p| re_char_and_syntax(text, p, target_multibyte, syntax));
     let current = re_char_and_syntax(text, d, target_multibyte, syntax);
     match (previous, current) {
-        (Some((c1, SyntaxClass::Word)), Some((c2, SyntaxClass::Word))) => {
-            syntax.emacs_word_boundary_between(c1, c2)
-        }
         (Some((_, previous)), Some((_, current))) => {
             (previous == SyntaxClass::Word) != (current == SyntaxClass::Word)
         }
@@ -444,20 +447,13 @@ fn assert_word_beg(
     target_multibyte: bool,
     syntax: &dyn SyntaxLookup,
 ) -> bool {
-    let Some((c2, SyntaxClass::Word)) = re_char_and_syntax(text, d, target_multibyte, syntax)
+    let Some((_, SyntaxClass::Word)) = re_char_and_syntax(text, d, target_multibyte, syntax)
     else {
         return false;
     };
-    let Some(previous) = re_prev_char_start(text, d, target_multibyte)
+    re_prev_char_start(text, d, target_multibyte)
         .and_then(|p| re_char_and_syntax(text, p, target_multibyte, syntax))
-    else {
-        return true;
-    };
-    match previous {
-        (_, class) if class != SyntaxClass::Word => true,
-        (c1, SyntaxClass::Word) => syntax.emacs_word_boundary_between(c1, c2),
-        _ => false,
-    }
+        .is_none_or(|(_, class)| class != SyntaxClass::Word)
 }
 
 /// `\>` word end.
@@ -473,17 +469,11 @@ fn assert_word_end(
     else {
         return false;
     };
-    let (c1, SyntaxClass::Word) = previous else {
+    let (_, SyntaxClass::Word) = previous else {
         return false;
     };
-    let Some(current) = re_char_and_syntax(text, d, target_multibyte, syntax) else {
-        return true;
-    };
-    match current {
-        (_, class) if class != SyntaxClass::Word => true,
-        (c2, SyntaxClass::Word) => syntax.emacs_word_boundary_between(c1, c2),
-        _ => false,
-    }
+    re_char_and_syntax(text, d, target_multibyte, syntax)
+        .is_none_or(|(_, class)| class != SyntaxClass::Word)
 }
 
 /// `\_<` symbol beginning.

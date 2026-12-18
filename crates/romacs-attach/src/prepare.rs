@@ -9,7 +9,7 @@ use image::ImageEncoder;
 use image::metadata::Orientation;
 use romacs_display_protocol::image_diagnostic::{ImageDiagnostic, ImageDiagnosticSubject, ImageFormatName, ImageLoadIdentity};
 use romacs_display_protocol::{
-    AxisSize, ImageAnimationPolicy, ImageFrameIndex, ImageNativeExtent, ImageRealization, ImageRotation, ImageSequenceId,
+    AxisSize, ImageFrameIndex, ImageNativeExtent, ImageRealization, ImageRotation, ImageSequenceId,
     ImageSizeLimit, ImageSizeSpec,
 };
 use romacs_imaging::decode::{SemanticImageDecoder, SemanticImageRequest, SemanticImageSource};
@@ -132,7 +132,6 @@ fn pixels(src: &Path, format: &str, max_edge: Option<u32>, limit: ImageSizeLimit
         realization: ImageRealization::new(1.0, 1.0, 1.0),
         colors: Default::default(),
         mask: Default::default(),
-        animation: ImageAnimationPolicy::disabled(),
         frame: ImageFrameIndex::new(0),
         sequence: ImageSequenceId::new(1).expect("nonzero"),
         limit,

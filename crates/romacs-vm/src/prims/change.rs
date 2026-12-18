@@ -200,9 +200,8 @@ fn modify(cx: &mut Leaf<'_>, saved: &mut [Value]) -> Answer<Option<(Value, Vec<V
     loop {
         if let Some((f, rest)) = cx.pair(saved[FUNCTIONS]) {
             saved[FUNCTIONS] = rest;
-            if saved[PRESERVE] != Value::NIL && saved[HELD] == Value::NIL {
-                if let Some(at) = cx.hold_position(position(saved[PRESERVE])?)? { saved[HELD] = fixnum(at as i64); }
-            }
+            if saved[PRESERVE] != Value::NIL && saved[HELD] == Value::NIL
+                && let Some(at) = cx.hold_position(position(saved[PRESERVE])?)? { saved[HELD] = fixnum(at as i64); }
             return Ok(Some((f, vec![saved[BEG], saved[END]])));
         }
         let Some((functions, rest)) = cx.pair(saved[HOOKS]) else { break };
@@ -612,6 +611,7 @@ const T_IN_FRONT: i64 = 3;
 const T_DONE: i64 = 4;
 
 defsubr! { name = "romacs--signal-after-change", gnu = "insdel.c:2381", effect = Global,
+#[expect(clippy::too_many_arguments, reason = "a fixed-arity primitive: its parameters are its Lisp arguments")]
 fn signal_after_change(cx, beg: Value, end: Value, length: Value, behind: Value, in_front: Value, overlays: Value, bound: Value) -> Step {
     if bound == Value::NIL && !bind_inhibition(cx)? {
         return bounce(cx, Known::SignalAfterChange, vec![beg, end, length, behind, in_front, overlays, bound]);

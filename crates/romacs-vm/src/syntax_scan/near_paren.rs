@@ -28,7 +28,7 @@ pub(crate) fn unescaped<T: Text>(text: &T, bounds: Bounds, pos: i64) -> bool {
         escapes += 1;
         at = before;
     }
-    escapes % 2 == 0
+    escapes.is_multiple_of(2)
 }
 
 /// `show-paren--categorize-paren': the unescaped paren after POS, if any.

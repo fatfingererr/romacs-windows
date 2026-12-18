@@ -20,8 +20,9 @@ Mail UI for the `romacs-mail` daemon (NDJSON, `doc/mail-protocol.org`); thread l
 - `lisp/mail/romacs-mail-search.el`: the `romacs-list-rows-mode` thread list; `s`
   previews as typed, `/` and `l` filter in place over the base query (`L` clears),
   with `romacs-mail-find.el`'s reader (`addresses`, `tag:`, `date:`; `hits`).
-- `lisp/mail/romacs-mail-show.el`: viewer (flat, or one message opened from a tree),
-  quote folding, `part` fetching, `mm-decode`/EPG crypto; `romacs-mail-thread-view` picks.
+- `lisp/mail/romacs-mail-show.el`: viewer (flat, or one message from a tree), quote folding,
+  `part`, `mm-decode`/EPG crypto; single messages open flat, else `romacs-mail-thread-view`.
+- `lisp/mail/romacs-mail-html.el`: HTML email rendering in `romacs-browser` (`html` RPC, local PGP hardening, `romacs-mail-html-view-mode`).
 - `lisp/mail/romacs-mail-tree.el`: `tree` rows in a `romacs-rows-sequence` list, reply
   graph (`lisp/mail/romacs-mail-tree-format.el`); a filter (the daemon's `filter`, or a
   search's `matches`) dims unmatched snippets; `RET` opens the message and marks read.
@@ -37,7 +38,7 @@ Mail UI for the `romacs-mail` daemon (NDJSON, `doc/mail-protocol.org`); thread l
   forms in user init.
 - Keys follow notmuch 0.40's maps and meanings; extras sit on keys notmuch
   leaves free; the keymaps are the reference.  Deviations: show's `TAB` is
-  next button and `RET` folds; tree fold `H`/`TAB`, only-author `O`; clear filter `L`;
+  next button, `RET` opens/folds, `H` opens HTML; tree fold `H`/`TAB`, only-author `O`; clear filter `L`;
   flat/tree `T`; flag/spam under `k`; unread jumps `}` `{`.  Not done: `e`, `B` `F` `b`, `Z` `U`.
 
 ## Tests

@@ -86,11 +86,6 @@ fixtures! {
     /// The static M PLUS 1 Code Thin face, for nearest-weight matching
     /// without an installed Regular sibling.
     mplus_1_code_thin => "MPLUS1Code-Thin.ttf";
-    /// LXGW WenKai Nerd Font Regular 1.522, the reporter's exact family.
-    lxgw_wenkai_nerd_regular_1_522 => "lxgw-wenkai-nerd-1.522/LXGWWenKaiNerdFont-Regular.ttf";
-    /// Nerd Fonts v3.4.0 `Symbols Nerd Font Mono`, whose cmap has no ASCII,
-    /// not even U+0020.
-    symbols_nerd_font_mono_3_4_0 => "SymbolsNerdFontMono-Regular-v3.4.0.ttf";
     /// Nerd Fonts v3.4.0 `JetBrainsMono Nerd Font` Regular: a text monospace
     /// face that also carries the Nerd Font icons.
     jetbrains_mono_nerd_font_regular_3_4_0 => "JetBrainsMonoNerdFont-Regular-v3.4.0.ttf";

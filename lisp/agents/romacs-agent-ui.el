@@ -21,6 +21,7 @@
 (require 'romacs-agent)
 (require 'romacs-agent-summary)
 (require 'romacs-agent-glyphs)
+(require 'romacs-agent-ui-marks)
 (require 'romacs-key-hint)
 (require 'romacs-agent-rows)
 (require 'romacs-agent-ask)
@@ -52,6 +53,7 @@
 (declare-function romacs-agent-switch-all "romacs-agent-switch" ())
 (declare-function romacs-agent-resume-time "romacs-agent-reap" (session))
 (declare-function romacs-agent-watch-unit "romacs-agent-watch" (session))
+(declare-function romacs-agent-watch-waits "romacs-agent-watch" (session))
 (declare-function romacs-agent-watch-label "romacs-agent-watch" (unit))
 (declare-function romacs-agent-index-unloaded-sessions "romacs-agent-index" (&optional parent))
 
@@ -65,19 +67,9 @@ said stands apart from what agents and sessions said.")
 fork), said by no one: the quietest row.")
 (defface romacs-agent-rule '((t :inherit romacs-ui-rule))
   "The rule closing a turn and above the composer: the kit's rule colour.")
-(defface romacs-agent-running '((t :inherit romacs-working-running))
-  "What is running: a tool's mark, the live rule.  The working thread's
-colour, which no theme's syntax faces can make read as an error.")
-(defface romacs-agent-dim '((t :inherit shadow))
-  "Settled rows, thinking, folded output and metadata.")
-;; Its colour derived with the chat's other dim faces, now it is defined.
+;; `romacs-agent-dim' (`romacs-agent-ui-marks') derived with the chat's
+;; other dim faces, now they are defined.
 (romacs-agent-log--derive)
-(defface romacs-agent-done '((t :inherit success))
-  "A settled mark.")
-(defface romacs-agent-approval '((t :inherit romacs-working-waiting :weight bold))
-  "An approval the harness waits for.")
-(defface romacs-agent-error '((t :inherit error))
-  "A failed tool call or turn.")
 (defface romacs-agent-model '((t :inherit font-lock-type-face))
   "The model in a chat's header.")
 (defface romacs-agent-model-next '((t :inherit romacs-agent-model :slant italic))
@@ -659,7 +651,9 @@ failed...) where the frame can draw it: the word shows on hover."
      (failed failure "Failed" romacs-agent-error)
      (working working "Working" romacs-agent-running)
      (waiting waiting "Waiting on its workers" romacs-agent-running)
+     (queued message "Waiting on its queued messages" romacs-agent-running)
      (watching watching "Waiting on job" romacs-agent-running)
+     (limited limited "At its usage limit" romacs-agent-limited)
      (completed completed "Completed" romacs-agent-done)
      ;; Nothing to say: no glyph.
      (idle nil "Idle" romacs-agent-dim)
@@ -672,7 +666,7 @@ failed...) where the frame can draw it: the word shows on hover."
 RANK), GLYPH its mark's role (`romacs-agent-glyph-alist'), RANK its
 place here.")
 
-(defconst romacs-agent-ui--live-keys '(approval question working waiting watching)
+(defconst romacs-agent-ui--live-keys '(approval question working waiting queued watching)
   "The states something still goes on in.")
 
 (defun romacs-agent-ui--state-of (key &optional unit)
@@ -688,7 +682,7 @@ place here.")
 
 (defun romacs-agent-ui--news-p (key)
   "Whether state KEY reports news about a turn or its workers."
-  (and (not (eq key 'watching))
+  (and (not (memq key '(queued watching)))
        (< (romacs-agent-ui--rank key) (romacs-agent-ui--rank 'idle))))
 
 (defun romacs-agent-ui--live-rows-p (rows)
@@ -709,11 +703,16 @@ place here.")
 its workers' as their rows were last made.  What goes on comes first,
 then a settled session says nothing more.  A delegated session's
 completion went to its parent: not news to the user."
-  (let ((state (romacs-agent-state session)))
+  (let* ((state (romacs-agent-state session))
+         (next (not (or (eq state 'ended) (romacs-agent-failed session) (romacs-agent-cancelled session)))))
     (cond ((eql (romacs-agent-settled-seq session) romacs-agent--inactive-settlement) 'settled)
           ((eq state 'waiting-approval)
            (let ((questions (romacs-agent-questions session)))
              (if (and questions (not (seq-difference (romacs-agent-asks session) questions))) 'question 'approval)))
+          ;; Its turn ended failed at the limit: the limit says more.
+          ((and (romacs-agent-limited session) (not (memq state '(starting running)))
+                (not (romacs-agent-cancelled session)) (not (romacs-agent-settled-p session)))
+           'limited)
           ;; Cancelled, its failure is the user's own doing.
           ((and (romacs-agent-failed session) (romacs-agent-unseen-p session) (not (romacs-agent-cancelled session)))
            'failed)
@@ -722,7 +721,9 @@ completion went to its parent: not news to the user."
           ((memq state '(starting running)) 'working)
           ((romacs-agent-plan-offer-waits session) 'question)
           ((eq state 'history) 'history)
-          ((and (not (eq state 'ended)) (romacs-agent-watch-unit session)) 'watching)
+          ;; Failed or cancelled, what its next turns wait on says less.
+          ((and next (> (or (romacs-agent-queue-length session) 0) 0)) 'queued)
+          ((and next (romacs-agent-watch-waits session)) 'watching)
           ((romacs-agent-ui--workers-live-p session) 'waiting)
           ((romacs-agent-settled-p session) 'settled)
           ((romacs-agent-cancelled session) 'ended)
@@ -746,6 +747,7 @@ task's row says it, as a state key."
   (pcase word
     ((or "running" "starting") 'working)
     ("waiting" 'approval)
+    ("limited" 'limited)
     ("failed" 'failed)
     ("completed" 'completed)
     ((or "idle" "detached") (intern word))
@@ -788,61 +790,6 @@ its word."
                                           (romacs-agent-ui--count state count))))
                                  romacs-agent-ui--states))))
     (and parts (mapconcat #'identity parts (propertize (if romacs-agent-glyphs " " " · ") 'face 'romacs-agent-dim)))))
-
-;;; A state's mark
-;;
-;; One mark for each kind of state, the same in every view of agents (the
-;; board's rows, a chat's chips): what waits for the user ◆, failed ✗,
-;; working ●, done ✓, nothing more ·.
-
-(defface romacs-agent-chip '((t :weight bold :inverse-video t))
-  "A state chip: a short word on its state's colour, set off from text.")
-(defface romacs-agent-chip-done '((t :inherit (success romacs-agent-chip)))
-  "A chip of something that finished well.")
-(defface romacs-agent-chip-failed '((t :inherit (error romacs-agent-chip)))
-  "A chip of something that failed.")
-(defface romacs-agent-chip-working '((t :inherit (romacs-working-running romacs-agent-chip)))
-  "A chip of something still working.")
-(defface romacs-agent-chip-you '((t :inherit (romacs-working-waiting romacs-agent-chip)))
-  "A chip of something waiting for the user.")
-(defconst romacs-agent-ui--marks
-  '((you chip-you romacs-agent-approval romacs-agent-chip-you "needs you")
-    (failed failed romacs-agent-error romacs-agent-chip-failed "failed")
-    (working chip-working romacs-agent-running romacs-agent-chip-working "working")
-    (done ok romacs-agent-done romacs-agent-chip-done "done")
-    (idle task-idle romacs-agent-dim nil "idle"))
-  "Each kind of state (`romacs-agent-ui--chip-kind') as (KIND MARK FACE
-CHIP-FACE WORD), MARK its glyph's role (`romacs-agent-glyph-alist'),
-what wants the user first: the one mark every view of agents says it
-by.")
-
-(defun romacs-agent-ui--chip-kind (key)
-  "The kind of state KEY (`romacs-agent-ui--states'): `you' waits for the
-user, `failed', `working', `done' finished well and unseen, `idle' says
-nothing more."
-  (pcase key
-    ((or 'approval 'question) 'you)
-    ((or 'failed 'unstarted) 'failed)
-    ((or 'working 'watching 'waiting) 'working)
-    ('completed 'done)
-    (_ 'idle)))
-
-(defun romacs-agent-ui--mark (kind)
-  "KIND's mark (`romacs-agent-ui--marks') in its face, its word on hover."
-  (pcase-let ((`(,_ ,mark ,face ,_ ,word) (assq kind romacs-agent-ui--marks)))
-    (propertize (romacs-agent-glyph mark) 'face face 'help-echo word)))
-
-(defun romacs-agent-ui--kind-counts (keys)
-  "State KEYS as each kind's mark and count, what wants the user first
-\(◆1 ●2 ✗1 ✓3), or nil when none counts; `idle' is not counted."
-  (let ((kinds (mapcar #'romacs-agent-ui--chip-kind keys)))
-    (and-let* ((parts (delq nil (mapcar (lambda (entry)
-                                          (let ((count (cl-count (car entry) kinds)))
-                                            (and (> count 0) (not (eq (car entry) 'idle))
-                                                 (concat (romacs-agent-ui--mark (car entry))
-                                                         (propertize (number-to-string count) 'face (nth 2 entry))))))
-                                        romacs-agent-ui--marks))))
-      (string-join parts " "))))
 
 ;; Restored sessions raised no events for the board.
 (add-hook 'romacs-agent-restored-hook #'romacs-agent-ui--batch)

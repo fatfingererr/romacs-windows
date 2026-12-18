@@ -1,10 +1,10 @@
 [Desktop Entry]
 Type=Application
-Name=romacs
+Name=Romacs
 GenericName=Lisp machine
 Comment=Development Lisp editor; builds from the launcher checkout
 Exec=romacs %F
-Icon=text-editor
+Icon=romacs
 Terminal=false
 Categories=Development;TextEditor;
 MimeType=text/plain;text/org;

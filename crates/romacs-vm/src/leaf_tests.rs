@@ -181,7 +181,6 @@ fn leaf_symbols_and_default_obarray_preserve_identity_and_cells() {
     assert_eq!(symbols.iter().filter(|&&v| v == Value::TRUE).count(), 1);
     assert!(!symbols.contains(&generated));
     assert!(!symbols.contains(&Value::UNBOUND));
-    drop(cx);
     assert_eq!(vm.eval_source_raw("(leaf-new-symbol '(4 5))").unwrap(), int(4));
     // Warm a call site, replace its cell, and prove cache invalidation.
     vm.eval_source_raw("(defun leaf-caller (x) (leaf-new-symbol x))").unwrap();

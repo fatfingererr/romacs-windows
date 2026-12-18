@@ -229,12 +229,33 @@ fn gnu_printable(code: u32) -> bool {
     }
 }
 
+/// GNU `alphabeticp` (character.c): Lu, Ll, Lt, Lm, Lo, Mn, Mc, Me, Nl
+/// (UTS #18).  Codes beyond Unicode have no category.
 fn gnu_alphabetic_char(code: u32) -> bool {
-    emacs_char::char_general_category(code).is_some_and(emacs_char::alphabeticp)
+    use unicode_general_category::GeneralCategory as G;
+    char::from_u32(code).is_some_and(|c| {
+        matches!(
+            unicode_general_category::get_general_category(c),
+            G::UppercaseLetter
+                | G::LowercaseLetter
+                | G::TitlecaseLetter
+                | G::ModifierLetter
+                | G::OtherLetter
+                | G::NonspacingMark
+                | G::SpacingMark
+                | G::EnclosingMark
+                | G::LetterNumber
+        )
+    })
 }
 
+/// GNU `alphanumericp` (character.c): [`gnu_alphabetic_char`] and Nd.
 fn gnu_alphanumeric_char(code: u32) -> bool {
-    emacs_char::char_general_category(code).is_some_and(emacs_char::alphanumericp)
+    gnu_alphabetic_char(code)
+        || char::from_u32(code).is_some_and(|c| {
+            unicode_general_category::get_general_category(c)
+                == unicode_general_category::GeneralCategory::DecimalNumber
+        })
 }
 
 /// Runtime POSIX character-class membership for charset `class_bits`.
@@ -279,6 +300,17 @@ impl PosixClassCaseMode {
 /// `bits`: `[:space:]` and `[:word:]` always, `[:punct:]` for non-ASCII.
 pub(crate) fn posix_class_bits_read_syntax(bits: u32) -> bool {
     bits & (CHARSET_CLASS_BIT_SPACE | CHARSET_CLASS_BIT_WORD | CHARSET_CLASS_BIT_PUNCT) != 0
+}
+
+/// Whether the classes BITS of a charset may admit an ASCII character its
+/// bitmap lacks, so that a bitmap miss must still ask
+/// [`posix_class_matches`].  `[:space:]` and `[:word:]` read the syntax
+/// table at match time; under a case translation, `[:lower:]`/`[:upper:]`
+/// accept the other case and the bitmap holds only translated members.
+/// Every other class's ASCII members are exactly the bits
+/// `apply_posix_class` set, so with no translation the bitmap alone decides.
+pub(crate) fn class_bits_widen_ascii_bitmap(bits: u32, folded: bool) -> bool {
+    bits != 0 && (folded || bits & (CHARSET_CLASS_BIT_SPACE | CHARSET_CLASS_BIT_WORD) != 0)
 }
 
 /// Whether a character in one of the classes BITS can be a newline:

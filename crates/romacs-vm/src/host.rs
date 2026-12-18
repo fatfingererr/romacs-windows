@@ -30,8 +30,10 @@ mod identity;
 mod inspect;
 mod isolate;
 mod process;
+#[cfg(unix)]
+mod quit_wake;
 mod record;
-mod runtime_epoch;
+pub(crate) mod runtime_epoch;
 mod store;
 #[cfg(unix)]
 mod sys;
@@ -125,6 +127,8 @@ pub(crate) use isolate::fork_threaded;
 #[cfg(unix)]
 pub use isolate::{catch_isolate_signals, catch_user_signals, parent_pid, pidfd_send_signal, set_parent_death_signal};
 
+#[cfg(unix)]
+pub use quit_wake::{QuitWake, forget_quit_wake, made_quit_wake, quit_wake};
 pub use process::{
     Family, Priority, Processors, account_names, child, close_standard_stream, command,
     command_line_max, connect, connect_nonblocking, current_dir, current_exe, daemon, die_with_parent,
@@ -151,7 +155,7 @@ pub use record::{
     keyed, leave_build, leave_record, mode, replay, same_fact, unrecorded,
 };
 pub(crate) use record::{
-    at_baked_host, dumping, enter_site, in_startup, note_uncaptured, record, reseed_output, reseed_reads, startups, switch_startup,
+    at_baked_host, dumping, enter_site, in_recipe, in_startup, note_uncaptured, record, reseed_output, reseed_reads, startups, switch_startup,
 };
 
 pub use store::{

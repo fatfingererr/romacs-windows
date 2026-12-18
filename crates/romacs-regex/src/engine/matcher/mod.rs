@@ -107,7 +107,13 @@ impl Drop for MatchScratchLease {
     // `re_search` changes register allocation throughout its candidate loops.
     #[inline(never)]
     fn drop(&mut self) {
-        crate::tls_scope::TlsScope::restore_now(&MATCH_SCRATCH, self.scratch.take());
+        // An unavailable key or a borrowed slot drops the scratch instead.
+        let scratch = self.scratch.take();
+        let _ = MATCH_SCRATCH.try_with(|cell| {
+            if let Ok(mut slot) = cell.try_borrow_mut() {
+                *slot = scratch;
+            }
+        });
     }
 }
 

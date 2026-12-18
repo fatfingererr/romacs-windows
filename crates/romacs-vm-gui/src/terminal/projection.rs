@@ -604,9 +604,8 @@ mod tests {
             let mut projection = Projection::default();
             let capture = |term: &mut alacritty_terminal::Term<VoidListener>, publisher: &mut Publisher, cols, rev| {
                 let state = State { columns: cols, rows: 4, running: true, ..State::default() };
-                let (primary, alternate) = term.grids_mut();
                 publisher
-                    .capture(primary, alternate, false, true, state, rev, |row, columns| {
+                    .capture(term.grids_mut(), false, true, state, rev, |row, columns| {
                         (0..columns)
                             .map(|col| {
                                 let cell = &row[Column(col)];

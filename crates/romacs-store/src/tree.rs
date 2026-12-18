@@ -96,6 +96,10 @@ where
 }
 
 type Link<T> = Option<Arc<Node<T>>>;
+/// An item and the offset it starts at.
+pub(crate) type Placed<'a, T> = (&'a T, usize);
+/// The edge byte a range search stopped at, and the item there unless a whole subtree matched.
+pub(crate) type Hit<'a, T> = (usize, Option<Placed<'a, T>>);
 
 #[inline(always)]
 fn total<T: Summarized>(link: Option<&Arc<Node<T>>>) -> usize {
@@ -366,7 +370,7 @@ pub(crate) enum SubtreeDecision {
         classify: &impl Fn(&T::Summary) -> SubtreeDecision,
         item_ok: &impl Fn(&T) -> bool,
         visits: &mut usize,
-    ) -> Option<(usize, Option<(&'a T, usize)>)> {
+    ) -> Option<Hit<'a, T>> {
         let n = link?;
         let sub_end = base + n.summary.len();
         if sub_end <= start || base >= end { return None; }
@@ -465,7 +469,7 @@ impl<T: Summarized> Tree<T> {
         end: usize,
         classify: impl Fn(&T::Summary) -> SubtreeDecision,
         item_ok: impl Fn(&T) -> bool,
-    ) -> (Option<(usize, Option<(&T, usize)>)>, usize) {
+    ) -> (Option<Hit<'_, T>>, usize) {
         if start >= end { return (None, 0); }
         let mut visits = 0;
         let hit = if forward {
@@ -478,7 +482,7 @@ impl<T: Summarized> Tree<T> {
 
     /// Byte descent with optional compile-time successor tracking (`NEXT`).
     #[inline]
-    fn seek_inner<const NEXT: bool>(&self, at: usize) -> Option<((&T, usize), Option<(&T, usize)>)> {
+    fn seek_inner<const NEXT: bool>(&self, at: usize) -> Option<(Placed<'_, T>, Option<Placed<'_, T>>)> {
         let mut link = &self.root;
         let mut base = 0usize;
         let mut next_anc: Option<(&Node<T>, usize)> = None;
@@ -521,7 +525,7 @@ impl<T: Summarized> Tree<T> {
 
     /// The item holding offset AT and its in-order successor in one descent.
     #[inline]
-    pub(crate) fn seek_pair(&self, at: usize) -> Option<((&T, usize), Option<(&T, usize)>)> {
+    pub(crate) fn seek_pair(&self, at: usize) -> Option<(Placed<'_, T>, Option<Placed<'_, T>>)> {
         self.seek_inner::<true>(at)
     }
 

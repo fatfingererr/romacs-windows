@@ -1,7 +1,5 @@
-use super::startup::{
-    self, InitialWindow, InitialWindowReceiver, RenderLoopError,
-};
-use super::{RenderApp, SharedImageRenderState, SharedMonitorInfo, surface_readback};
+use super::startup::{self, InitialWindowSize, RenderLoopError};
+use super::RenderApp;
 use crate::render_thread::frame_windows::{FrameLifecycle, GuiFrameNativeWindowState};
 use crate::render_thread::state::RenderGpuContext;
 use crate::thread_comm::{InputEvent, RenderComms};
@@ -59,18 +57,18 @@ impl RenderApp {
     }
 
     /// A renderer is up on a new device: the models it draws and the
-    /// browser's frames it imports use it from now on.
+    /// other processes' frames it imports use it from now on.
     fn note_renderer_ready(&mut self) {
         self.note_models_renderer_ready();
         #[cfg(target_os = "linux")]
-        self.note_browser_device_ready();
+        self.note_external_frames_device_ready();
     }
 
     /// The renderer and its device are gone (a loss, or the loop's end).
     pub(super) fn note_renderer_lost(&mut self) {
         self.note_models_renderer_lost();
         #[cfg(target_os = "linux")]
-        self.note_browser_device_lost();
+        self.note_external_frames_device_lost();
     }
 
     pub(super) fn install_wgpu(&mut self, prepared: super::gpu_startup::PreparedGpu) {
@@ -140,62 +138,11 @@ impl RenderApp {
         let raw_scale_factor = window.scale_factor();
         let effective_scale = self.comms.pixel_policy.effective_scale(raw_scale_factor);
 
-        let caps = surface.get_capabilities(&adapter);
-        let format = caps
-            .formats
-            .iter()
-            .copied()
-            .find(|f| f.is_srgb())
-            .unwrap_or(caps.formats[0]);
-
-        let alpha_mode = composite_alpha_mode(&caps.alpha_modes);
-        let surface_usage = surface_readback::surface_usage_for_debug_readback(
-            caps.usages,
-            &mut self.debug_first_frame_readback_pending,
-            &mut self.debug_surface_readback_frames_remaining,
-        );
-
-        {
-            let primary = self.frame_windows.primary_window_mut().unwrap();
-            if let FrameLifecycle::Pending {
-                width: pw,
-                height: ph,
-                scale_factor: sf,
-                ..
-            } = &mut primary.lifecycle
-            {
-                *pw = phys.width;
-                *ph = phys.height;
-                *sf = effective_scale;
-            }
-        }
-
-        let (pending_width, pending_height) = self
-            .frame_windows
-            .primary_window()
-            .unwrap()
-            .lifecycle
-            .native_size();
-        let pending_scale_factor = self
-            .frame_windows
-            .primary_window()
-            .unwrap()
-            .lifecycle
-            .scale_factor();
-
-        let config = wgpu::SurfaceConfiguration {
-            usage: surface_usage,
-            format,
-            color_space: wgpu::SurfaceColorSpace::Auto,
-            width: pending_width,
-            height: pending_height,
-            present_mode: crate::presentation::pacing::present_mode(&caps.present_modes),
-            alpha_mode,
-            view_formats: vec![],
-            desired_maximum_frame_latency: crate::presentation::pacing::MAXIMUM_FRAME_LATENCY,
-        };
-        surface.configure(&device, &config);
-        romacs_renderer_wgpu::diagnostics::surface_fingerprint(&adapter, &surface, &config);
+        // The surface as the window has it now, not as it was asked for.
+        let (pending_width, pending_height, pending_scale_factor) =
+            (phys.width, phys.height, effective_scale);
+        let config = configure_surface(&surface, &adapter, &device, phys);
+        let format = config.format;
 
         let renderer = WgpuRenderer::with_device(
             device.clone(),
@@ -224,13 +171,10 @@ impl RenderApp {
             renderer.set_media_budget_limit(max_bytes);
         }
         self.renderer = Some(renderer);
-        self.publish_image_cache_usage();
         self.note_renderer_ready();
 
-        self.frame_windows
-            .populate_primary_native(self.comms.pixel_policy, GuiFrameNativeWindowState {
-                window_chrome: Default::default(),
-                content_insets: Default::default(),
+        self.activate_primary(
+            GuiFrameNativeWindowState {
                 window,
                 surface: Some(surface),
                 surface_backend: adapter_info.backend,
@@ -238,18 +182,22 @@ impl RenderApp {
                 width: pending_width,
                 height: pending_height,
                 scale_factor: pending_scale_factor,
-                chrome: {
-                    let primary = self.frame_windows.primary_window().unwrap();
-                    primary.lifecycle.chrome().clone()
-                },
-                // Hints may have changed while the GPU was starting, after
-                // the window was created; apply the next request regardless.
-                applied_geometry_hints: None,
-            });
+            },
+            &device,
+        );
+        self.install_backend_profile(backend_profile);
 
-        if let Some(state) = self.frame_windows.primary_window()
-            && let FrameLifecycle::Active { native, .. } = &state.lifecycle
-        {
+    }
+
+    /// Make NATIVE the primary window's, tell the evaluator its size, and
+    /// give it a glyph atlas on DEVICE.
+    fn activate_primary(&mut self, native: GuiFrameNativeWindowState, device: &wgpu::Device) {
+        let scale_factor = native.scale_factor;
+        // Hints may have changed while the GPU was starting, after the
+        // window was created; apply the next request regardless.
+        self.frame_windows.populate_primary_native(self.comms.pixel_policy, native);
+        let Some(state) = self.frame_windows.primary_window_mut() else { return };
+        if let FrameLifecycle::Active { native } = &state.lifecycle {
             // Reconcile native resize/scale changes received while adapter or
             // device acquisition was pending, including default-inset windows.
             let (width, height) = native.content_size();
@@ -262,13 +210,44 @@ impl RenderApp {
                 emacs_frame_id: state.render.emacs_frame_id,
             });
         }
-        self.frame_windows
-            .primary_window_mut()
-            .unwrap()
-            .render
-            .populate_glyph_atlas(&device, pending_scale_factor);
-        self.install_backend_profile(backend_profile);
+        state.render.populate_glyph_atlas(device, scale_factor);
+    }
 
+    /// Make the pending primary window on the running GPU: a server's
+    /// window asked for again after its last one closed. One attempt: a
+    /// failure drops the pending window, and its waiter hears why.
+    pub(super) fn realize_pending_primary(&mut self, event_loop: &dyn ActiveEventLoop) {
+        let Some(gpu) = self.gpu.as_ref() else { return };
+        let Some(FrameLifecycle::Pending { width, height, title, .. }) =
+            self.frame_windows.primary_window().map(|primary| &primary.lifecycle)
+        else {
+            return;
+        };
+        let attrs = super::lifecycle::primary_window_attributes(
+            self.comms.pixel_policy,
+            event_loop,
+            title,
+            (*width, *height),
+            false,
+        );
+        let device = Arc::clone(&gpu.device);
+        let made = event_loop
+            .create_window(attrs)
+            .map_err(|error| error.to_string())
+            .and_then(|window| native_window_on(gpu, self.comms.pixel_policy, Arc::from(window)));
+        let frame = self.frame_windows.primary_event_frame_id();
+        match made {
+            Ok(native) => {
+                self.window_icon.apply(native.window.as_ref(), &event_loop.owned_display_handle());
+                tracing::info!("Created primary window for frame 0x{frame:x} on the running GPU");
+                self.activate_primary(native, &device);
+            }
+            Err(error) => {
+                tracing::error!("Failed to create window for frame 0x{frame:x}: {error}");
+                self.frame_windows.reject_ready(frame, &format!("Native window/surface creation failed for frame {frame}: {error}"));
+                self.retire_primary_window();
+            }
+        }
     }
 
     /// Rebuild the entire GPU stack after the wgpu device was lost (a user
@@ -288,11 +267,10 @@ impl RenderApp {
         );
 
         // Renderer first: pipelines and every media cache (image, video,
-        // shader surfaces, frame post shader) hold old-device
+        // shader surfaces) hold old-device
         // objects.
         self.renderer = None;
         self.note_renderer_lost();
-        self.publish_image_cache_usage();
 
         // Per-window GPU-resident compositor state. `current_frame` (CPU
         // glyph data) is deliberately kept.
@@ -318,8 +296,8 @@ impl RenderApp {
         // New instance/adapter/device/queue + primary surface + renderer;
         // also re-registers the device-lost callback and repopulates the
         // primary glyph atlas (cleared above). populate_primary_native is
-        // replace-safe: it re-keys the same winit window id and preserves
-        // the Active lifecycle's IME/mouse state.
+        // replace-safe: it re-keys the same winit window id, and the
+        // window's IME/mouse state lives beside its lifecycle.
         self.init_wgpu(event_loop, primary_window);
 
         if self.gpu.is_none() {
@@ -333,19 +311,6 @@ impl RenderApp {
             return false;
         }
 
-        // Secondary top-level windows: their surfaces belong to the dropped
-        // instance and can never be configured against the new device;
-        // recreate them on the new instance and rebuild their glyph atlases.
-        if let Some(gpu) = self.gpu.as_ref()
-            && !self.frame_windows.recreate_secondary_native_surfaces(
-                &gpu.instance,
-                &gpu.device,
-                &gpu.adapter,
-            ) {
-                self.device_lost.mark_lost_now();
-                return false;
-            }
-
         // Everything re-renders from the kept CPU frames on the next pass.
         self.frame_windows.mark_top_level_dirty();
         self.frame_windows
@@ -353,11 +318,60 @@ impl RenderApp {
 
         // Tell the evaluator: declarative surfaces re-create on the
         // next redisplay walk, video memo IDs remain stable for the restored
-        // native sessions, the frame shader/images are re-uploaded, and a
+        // native sessions, images are re-uploaded, and a
         // full redisplay is forced.
         self.comms.tell(crate::thread_comm::Fact::DisplayReset);
         true
     }
+}
+
+/// WINDOW with a surface on GPU, its scale taken through PIXELS.
+fn native_window_on(
+    gpu: &RenderGpuContext,
+    pixels: super::PixelPolicy,
+    window: Arc<dyn Window>,
+) -> Result<GuiFrameNativeWindowState, String> {
+    super::frame_windows::NativeTextInputPolicy::for_gui_frame().apply_to_window(window.as_ref());
+    let surface = gpu.instance.create_surface(window.clone()).map_err(|error| error.to_string())?;
+    let phys = window.surface_size();
+    let config =
+        configure_surface(&surface, &gpu.adapter, &gpu.device, phys);
+    Ok(GuiFrameNativeWindowState {
+        scale_factor: pixels.effective_scale(window.scale_factor()),
+        window,
+        surface: Some(surface),
+        surface_backend: gpu.adapter.get_info().backend,
+        surface_config: config,
+        width: phys.width,
+        height: phys.height,
+    })
+}
+
+/// SURFACE configured on DEVICE for USAGE at the window's physical SIZE:
+/// an sRGB format when it offers one, the pacing's present mode and the
+/// composite mode `composite_alpha_mode' picks.
+fn configure_surface(
+    surface: &wgpu::Surface<'static>,
+    adapter: &wgpu::Adapter,
+    device: &wgpu::Device,
+    size: winit::dpi::PhysicalSize<u32>,
+) -> wgpu::SurfaceConfiguration {
+    let caps = surface.get_capabilities(adapter);
+    let format = caps.formats.iter().copied().find(|f| f.is_srgb()).unwrap_or(caps.formats[0]);
+    let config = wgpu::SurfaceConfiguration {
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        format,
+        color_space: wgpu::SurfaceColorSpace::Auto,
+        width: size.width,
+        height: size.height,
+        present_mode: crate::presentation::pacing::present_mode(&caps.present_modes),
+        alpha_mode: composite_alpha_mode(&caps.alpha_modes),
+        view_formats: vec![],
+        desired_maximum_frame_latency: crate::presentation::pacing::MAXIMUM_FRAME_LATENCY,
+    };
+    surface.configure(device, &config);
+    romacs_renderer_wgpu::diagnostics::surface_fingerprint(adapter, surface, &config);
+    config
 }
 
 /// The surface's composite mode: pre-multiplied alpha, which `alpha' and
@@ -419,60 +433,25 @@ pub(crate) fn build_render_event_loop_wayland_stream(
         .map_err(|error| format!("Cannot open Wayland socket {}: {error}", socket.display()))
 }
 
-fn run_render_loop_with_startup(
+/// Run the render loop on the current OS thread, opening its first window
+/// at SIZE. Product GUI startup uses this path so winit ownership stays on
+/// the process main thread; evaluator-to-render traffic must wake it via
+/// EventLoopProxy.
+pub(crate) fn run_render_loop_current_thread(
     event_loop: EventLoop,
     comms: RenderComms,
-    initial: InitialWindow,
+    size: InitialWindowSize,
     title: String,
-    image_metadata: SharedImageRenderState,
-    shared_monitors: SharedMonitorInfo,
-    poll_when_idle: bool,
 ) -> Result<super::RenderLoopExit, RenderLoopError> {
-    tracing::info!("Render thread starting");
-
-
     tracing::info!("Render thread entering winit event loop");
     let exit_input = comms.input_tx.clone();
     let interrupt = comms.input_interrupt.clone();
-    let result = startup::run(event_loop, initial, move |size| {
-        RenderApp::new(
-            comms,
-            size.width,
-            size.height,
-            title,
-            image_metadata,
-            shared_monitors,
-            poll_when_idle,
-        )
-    });
+    let result = startup::run(event_loop, RenderApp::new(comms, size.width, size.height, title));
     // Notify Emacs that the render thread is exiting so it can shut down gracefully.
     // This handles cases like Wayland connection loss (ExitFailure(1)) where the
     // window disappears without an explicit close request.
     tracing::info!("Render thread exiting, sending WindowClose to Emacs");
     if let Some(hook) = interrupt { hook.window_closed(); }
     let _ = exit_input.send(InputEvent::WindowClose { emacs_frame_id: 0 });
-
     result
-}
-
-/// Run the render loop on the current OS thread. Product GUI startup uses
-/// this path so winit ownership stays on the process main
-/// thread; evaluator-to-render traffic must wake it via EventLoopProxy.
-pub(crate) fn run_render_loop_current_thread(
-    event_loop: EventLoop,
-    comms: RenderComms,
-    initial: InitialWindowReceiver,
-    title: String,
-    image_metadata: SharedImageRenderState,
-    shared_monitors: SharedMonitorInfo,
-) -> Result<super::RenderLoopExit, RenderLoopError> {
-    run_render_loop_with_startup(
-        event_loop,
-        comms,
-        InitialWindow::Waiting(initial),
-        title,
-        image_metadata,
-        shared_monitors,
-        false,
-    )
 }

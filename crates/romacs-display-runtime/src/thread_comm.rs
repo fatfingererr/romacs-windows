@@ -11,12 +11,15 @@ use std::time::Instant;
 mod command_channel;
 pub(crate) use command_channel::{CommandReceiver, CommandSender, command_channel};
 mod frame_opacity;
-use crate::host_types::GuiFrameGeometryHints;
 pub(crate) use frame_opacity::FrameOpacityState;
+mod input_delivery;
+use input_delivery::pointer_delivery;
+pub(crate) use input_delivery::is_lossy_input_event;
+pub use input_delivery::{InputCutoff, input_generation, is_discardable_user_input};
 use romacs_display_protocol::{
     ImageId, ImageLoadToken,
 };
-pub use romacs_display_protocol::{ImageStateEvent, PopupMenuItem, VisualConfig};
+pub use romacs_display_protocol::VisualConfig;
 
 /// Selection addressed by a clipboard request.
 ///
@@ -25,19 +28,6 @@ pub use romacs_display_protocol::{ImageStateEvent, PopupMenuItem, VisualConfig};
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum ClipboardSelection {
     Clipboard,
-}
-
-/// Monitor information transported from the frontend to the evaluator.
-#[derive(Debug, Clone, PartialEq)]
-pub struct MonitorInfo {
-    pub x: i32,
-    pub y: i32,
-    pub width: i32,
-    pub height: i32,
-    pub scale: f64,
-    pub width_mm: i32,
-    pub height_mm: i32,
-    pub name: Option<String>,
 }
 
 /// Frame-local logical coordinates shared by one pointer action and its
@@ -128,23 +118,6 @@ pub enum InputEvent {
         /// Emacs frame_id of the window that gained/lost focus
         emacs_frame_id: u64,
     },
-    /// Monitor configuration changed on the active terminal.
-    MonitorsChanged {
-        monitors: Vec<MonitorInfo>,
-    },
-    /// Image decoding completed or renderer residency was lost.
-    ImageStateChanged {
-        event: ImageStateEvent,
-    },
-    /// A shader surface failed to build on the render thread AFTER the Lisp
-    /// thread's naga pre-validation accepted it (the naga-accepts /
-    /// wgpu-rejects edge, e.g. a device limit). Carries the surface id and the
-    /// renderer's error so the evaluator can surface it to Lisp instead of the
-    /// failure only living in a log line + a silently-blank quad.
-    SurfaceCreateFailed {
-        id: u32,
-        error: String,
-    },
     /// Something the render thread reports about document view `id`.
     Document {
         id: u32,
@@ -156,47 +129,19 @@ pub enum InputEvent {
         id: u32,
         event: romacs_display_protocol::model::ModelEvent,
     },
-    /// A current full-frame shader request passed evaluator-side validation
-    /// but was rejected later by the active device or a concurrently changed
-    /// quality policy. The evaluator reports this through
-    /// `romacs-frame-shader-error-functions`.
-    FrameShaderFailed {
-        error: String,
-    },
-    /// Popup menu selection made (index into menu items, -1 = cancelled)
-    MenuSelection {
-        index: i32,
-        token: Option<romacs_display_protocol::menu::MenuToken>,
-    },
-    /// File(s) dropped onto the window.
-    ///
-    /// Carries no position. GNU builds a drop's position with
-    /// `make_lispy_position` (src/keyboard.c, `DRAG_N_DROP_EVENT`) — the same
-    /// posn a mouse click gets, naming the window, the part of it, and the
-    /// buffer position under the pointer — so the eventual target here is the
-    /// presentation-qualified `PointerTarget` that `PositionedPointer` carries,
-    /// not a pair of surface coordinates. A pair sitting here would be the wrong
-    /// answer waiting to be used: it is the pointer's position on the root
-    /// surface, while everything a drop has to be resolved against belongs to
-    /// the presentation.
-    FileDrop {
-        paths: Vec<String>,
-    },
+    /// A key's press or release by its place on the keyboard, while the
+    /// evaluator asked for them (`ConfigCommand::KeyEdges`).
+    KeyEdge(romacs_display_protocol::key_edge::KeyEdge),
+    /// External surface stream `stream_id`'s import thread ended, as `reason` says.
+    SurfaceStreamEnded { stream_id: u64, reason: romacs_display_protocol::SurfaceStreamEnd },
+    /// The pointer over a surface the evaluator subscribed to, or captured.
+    SurfacePointer(romacs_display_protocol::surface_pointer::SurfacePointerEvent),
     /// Renderer installed this presentation as its drawing and hit-test source.
     /// This editor-snapshot lifetime event is neither GPU submission nor native
     /// display confirmation. Ingestion emits it independently of frame pacing.
     PresentationActivated {
         presentation: u64,
         emacs_frame_id: u64,
-    },
-    /// Renderer rejected or superseded this presentation before activation.
-    PresentationDiscarded {
-        presentation: u64,
-        emacs_frame_id: u64,
-    },
-    /// Renderer no longer displays or generates hits for this presentation.
-    PresentationRetired {
-        presentation: u64,
     },
 }
 
@@ -241,7 +186,7 @@ pub enum Fact {
     /// The wgpu device was lost (user shader hang → driver reset) and the
     /// render thread rebuilt its GPU state from scratch. Every renderer-side
     /// media object (decoded images, videos, shader
-    /// surfaces, the frame post shader) is gone; the evaluator must
+    /// surfaces) is gone; the evaluator must
     /// re-resolve them and force a full redisplay.
     DisplayReset,
     /// The renderer evicted this image though nothing retired it.
@@ -285,107 +230,6 @@ impl From<FrameRef> for u64 {
     }
 }
 
-
-
-/// Whether EVENT may be dropped when its queue is full: pointer motion,
-/// whose next motion replaces it.  Every other input event is lossless.
-pub(crate) fn is_lossy_input_event(event: &InputEvent) -> bool {
-    match event {
-        InputEvent::Tracked { event, .. } => is_lossy_input_event(event),
-        InputEvent::PositionedPointer(PositionedPointerInput { action: PointerAction::Move { .. }, .. }) => true,
-        _ => false,
-    }
-}
-
-/// Whether `discard-input` drops EVENT: user key, pointer, menu and file-drop
-/// events are discardable; window, focus, resize, monitor, image, surface,
-/// model, document and presentation notifications stay queued.
-#[must_use]
-pub fn is_discardable_user_input(event: &InputEvent) -> bool {
-    match event {
-        InputEvent::Tracked { event, .. } => is_discardable_user_input(event),
-        InputEvent::Key { .. }
-        | InputEvent::PositionedPointer(_)
-        | InputEvent::MenuSelection { .. }
-        | InputEvent::FileDrop { .. } => true,
-        InputEvent::WindowResize { .. }
-        | InputEvent::WindowClose { .. }
-        | InputEvent::WindowFocus { .. }
-        | InputEvent::MonitorsChanged { .. }
-        | InputEvent::ImageStateChanged { .. }
-        | InputEvent::SurfaceCreateFailed { .. }
-        | InputEvent::Document { .. }
-        | InputEvent::Model { .. }
-        | InputEvent::FrameShaderFailed { .. }
-        | InputEvent::PresentationActivated { .. }
-        | InputEvent::PresentationDiscarded { .. }
-        | InputEvent::PresentationRetired { .. } => false,
-    }
-}
-
-/// The discard generation carried by EVENT, or 0 when untagged.
-#[must_use]
-pub fn input_generation(event: &InputEvent) -> u64 {
-    match event {
-        InputEvent::Tracked { delivery, .. } => delivery.generation(),
-        _ => 0,
-    }
-}
-
-/// Shared `discard-input` generation across the render thread, input bridge
-/// and evaluator: read at ingress (one Acquire load, no RMW) and incremented
-/// only on `discard-input`. User input from an earlier generation drops
-/// wherever it sits in the pipeline, while system events and later input pass.
-#[derive(Debug)]
-pub struct InputCutoff {
-    generation: std::sync::atomic::AtomicU64,
-}
-
-impl Default for InputCutoff {
-    fn default() -> Self {
-        Self { generation: std::sync::atomic::AtomicU64::new(1) }
-    }
-}
-
-impl InputCutoff {
-    /// Current discard generation read at input ingress (1-based; 0 = untagged).
-    #[must_use]
-    pub fn current(&self) -> u64 {
-        self.generation.load(std::sync::atomic::Ordering::Acquire)
-    }
-
-    /// Advance the discard generation so user input stamped earlier drops.
-    pub fn discard_now(&self) -> u64 {
-        self.generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1
-    }
-
-    /// Whether EVENT was stamped in an earlier generation than `current()`.
-    #[must_use]
-    pub fn is_discarded(&self, event: &InputEvent) -> bool {
-        let generation = input_generation(event);
-        generation != 0 && is_discardable_user_input(event) && generation < self.current()
-    }
-
-    /// Whether EVENT already queued at `discard-input` time drops at GENERATION:
-    /// untagged synthetic user input (`generation == 0`) drops too, while
-    /// current/later generations (`generation >= GENERATION`) and system events stay.
-    #[must_use]
-    pub fn is_discarded_at(event: &InputEvent, generation: u64) -> bool {
-        if !is_discardable_user_input(event) { return false; }
-        let event_gen = input_generation(event);
-        event_gen == 0 || event_gen < generation
-    }
-}
-
-/// Whether EVENT is a pointer's button or wheel, whose click count reads
-/// when the platform delivered it, however late it is read.
-fn is_pointer_action(event: &InputEvent) -> bool {
-    matches!(
-        event,
-        InputEvent::PositionedPointer(PositionedPointerInput { action: PointerAction::Button { .. } | PointerAction::Scroll { .. }, .. })
-    )
-}
-
 /// Lifecycle commands for the render thread.
 #[derive(Debug)]
 pub(crate) enum LifecycleCommand {
@@ -402,27 +246,14 @@ pub(crate) enum WindowCommand {
     SetFrameAlpha { frame: u64, alpha: [f32; 2], limit: f32 },
     /// Set a top-level frame's window title
     SetWindowTitle { frame: FrameRef, title: String },
-    /// Update geometry hints for a specific GUI frame window.
-    /// `frame.raw_id() == 0` also targets the adopted primary window.
-    SetFrameGeometryHints {
-        frame: FrameRef,
-        geometry_hints: GuiFrameGeometryHints,
-    },
-    /// Create a new OS window for a top-level Emacs frame
-    CreateWindow {
-        frame: FrameRef,
-        width: u32,
-        height: u32,
-        title: String,
-        geometry_hints: GuiFrameGeometryHints,
-    },
+    /// Make a top-level frame's window fullscreen, maximized or neither.
+    SetFullscreen { frame: FrameRef, state: romacs_display_protocol::FrameFullscreen },
     /// One bounded admission owns creation, readiness and independent rollback.
     RealizeFrame {
         frame: FrameRef,
         width: u32,
         height: u32,
         title: String,
-        geometry_hints: GuiFrameGeometryHints,
         visual: Option<VisualConfig>,
         adopt_primary: bool,
         // Deferred realization owns readiness; legacy ownership is admission-only.
@@ -467,7 +298,8 @@ pub(crate) enum AssetCommand {
         req: u64,
         change: romacs_display_protocol::model::ModelChange,
     },
-    /// Free native model `id` once no presented frame draws it.
+    /// Free surface `id` (a native model's, a document view's or another
+    /// process's pictures') once no presented frame draws it.
     ModelFree { id: u32 },
     /// Show the document in `path` in a new view `id`, `width` by `height`
     /// logical pixels; it opens on the engine's threads.
@@ -488,18 +320,13 @@ pub(crate) enum AssetCommand {
     /// a healthy device. Sent by the hidden `romacs--debug-lose-device`
     /// builtin; never used in production paths.
     DebugSimulateDeviceLoss,
-    /// The browser helper's frame socket (`crate::browser_frames`); it
-    /// replaces the last.
+    /// Stream `stream_id`'s socket (`crate::external_frames`); it replaces
+    /// the stream's last.
     #[cfg(target_os = "linux")]
-    BrowserFramesAttach { stream: std::os::unix::net::UnixStream },
-    /// Free SURFACE, which a browser page bound again showed as before.
-    #[cfg_attr(not(target_os = "linux"), expect(dead_code, reason = "only the Linux browser binds surfaces"))]
-    BrowserFree { surface: u32 },
-    /// Browser PAGE's paints are dropped and its surface freed.
-    BrowserUnbind {
-        #[cfg_attr(not(target_os = "linux"), expect(dead_code, reason = "no browser paints off Linux, so nothing reads the page"))]
-        page: u64,
-    },
+    ExternalFramesAttach { stream_id: u64, stream: std::os::unix::net::UnixStream },
+    /// Stream `stream_id` is detached: its import thread ends.
+    #[cfg(target_os = "linux")]
+    ExternalFramesDetach { stream_id: u64 },
 }
 
 
@@ -512,6 +339,11 @@ pub(crate) enum AssetCommand {
 pub(crate) enum ConfigCommand {
     /// Replace the complete, already validated visual configuration snapshot.
     SetVisualConfig(VisualConfig),
+    /// Whether each key's press and release also goes to the evaluator as
+    /// an [`InputEvent::KeyEdge`]: the selected buffer asked for them.
+    KeyEdges(bool),
+    /// Surface pointer subscription and capture (`render_thread::surface_pointer`).
+    Pointer(crate::render_thread::PointerCommand),
 }
 
 /// Clipboard requests routed through the display owner to its serialized worker.
@@ -632,7 +464,7 @@ impl ThreadComms {
             input_interrupt: None,
             busy_completion_watch: Arc::default(),
             #[cfg(target_os = "linux")]
-            browser_bindings: Arc::default(),
+            external_bindings: Arc::default(),
             keep_alive_without_frames: false,
             pixel_policy: crate::render_thread::PixelPolicy::Physical,
             maximize_primary: false,
@@ -686,10 +518,10 @@ pub(crate) struct RenderComms {
     /// The embedder's quit for a busy evaluator, when it has one.
     pub input_interrupt: Option<Arc<dyn InputInterrupt>>,
     pub(crate) busy_completion_watch: Arc<std::sync::atomic::AtomicBool>,
-    /// The browser's page→surface bindings, which the session's sender
-    /// sets as it binds (`PaintSender::bind_browser_surface`).
+    /// The (stream, producer)→surface bindings, which the session's
+    /// sender sets as it binds (`PaintSender::bind_external_surface`).
     #[cfg(target_os = "linux")]
-    pub(crate) browser_bindings: Arc<crate::browser_frames::Shared>,
+    pub(crate) external_bindings: Arc<crate::external_frames::Shared>,
     /// Daemon root, rather than the primary native frame, owns display lifetime.
     pub keep_alive_without_frames: bool,
     pub cmd_rx: CommandReceiver,
@@ -699,13 +531,7 @@ pub(crate) struct RenderComms {
 
 impl RenderComms {
     fn should_log_delivery(event: &InputEvent) -> bool {
-        matches!(
-            event,
-            InputEvent::WindowResize { .. }
-                | InputEvent::WindowClose { .. }
-                | InputEvent::WindowFocus { .. }
-                | InputEvent::MonitorsChanged { .. }
-        )
+        matches!(event, InputEvent::WindowResize { .. } | InputEvent::WindowClose { .. } | InputEvent::WindowFocus { .. })
     }
 
     fn event_name(event: &InputEvent) -> &'static str {
@@ -720,17 +546,12 @@ impl RenderComms {
             InputEvent::WindowResize { .. } => "window-resize",
             InputEvent::WindowClose { .. } => "window-close",
             InputEvent::WindowFocus { .. } => "window-focus",
-            InputEvent::MonitorsChanged { .. } => "monitors-changed",
-            InputEvent::ImageStateChanged { .. } => "image-state-changed",
-            InputEvent::SurfaceCreateFailed { .. } => "surface-create-failed",
             InputEvent::Model { .. } => "model",
             InputEvent::Document { .. } => "document",
-            InputEvent::FrameShaderFailed { .. } => "frame-shader-failed",
-            InputEvent::MenuSelection { .. } => "menu-selection",
-            InputEvent::FileDrop { .. } => "file-drop",
+            InputEvent::KeyEdge(_) => "key-edge",
+            InputEvent::SurfaceStreamEnded { .. } => "surface-stream-ended",
+            InputEvent::SurfacePointer(_) => "surface-pointer",
             InputEvent::PresentationActivated { .. } => "presentation-activated",
-            InputEvent::PresentationDiscarded { .. } => "presentation-discarded",
-            InputEvent::PresentationRetired { .. } => "presentation-retired",
         }
     }
 
@@ -759,11 +580,25 @@ impl RenderComms {
         if let InputEvent::WindowResize { width, height, emacs_frame_id, .. } = event {
             self.tell(Fact::WindowSize { frame: emacs_frame_id, width, height });
         }
-        let delivery = is_pointer_action(&event).then(|| {
-            romacs_display_protocol::input_progress::InputDelivery::with_ingress(Some(romacs_display_protocol::frame_time::observe_platform_now()))
-        });
+        let delivery = pointer_delivery(&event);
         let terminal = matches!(event, InputEvent::WindowClose { emacs_frame_id: 0 });
         self.queue_input(event, delivery, terminal);
+    }
+
+    /// EVENT as `send_input` queues it, traced and stamped, for a sender
+    /// that queues it itself without waiting on a full queue.
+    pub(crate) fn prepared_input(&self, event: InputEvent) -> InputEvent {
+        let delivery = pointer_delivery(&event);
+        self.stamped(event, delivery)
+    }
+
+    /// EVENT traced, and with DELIVERY, stamped as the queue takes it.
+    fn stamped(&self, event: InputEvent, delivery: Option<romacs_display_protocol::input_progress::InputDelivery>) -> InputEvent {
+        crate::presentation_feedback::trace_input_received(&event);
+        match self.stamp_delivery(&event, delivery) {
+            Some(delivery) => InputEvent::Tracked { delivery, event: Box::new(event) },
+            None => event,
+        }
     }
 
     pub(super) fn send_window_close(&self, emacs_frame_id: u64, terminal: bool) {
@@ -772,19 +607,31 @@ impl RenderComms {
 
     /// Native key repeats use evaluator consumption, not bridge dequeueing,
     /// to bound their backlog. Physical presses still use lossless delivery.
+    #[cfg(test)]
     pub(super) fn send_key_input_with_receipt(
         &self,
         event: InputEvent,
         ingress: Option<romacs_display_protocol::frame_time::EventTime>,
     ) -> Option<romacs_display_protocol::input_progress::InputReceipt> {
+        let (event, receipt) = self.prepared_key_input(event, ingress)?;
+        self.send_prepared(event);
+        receipt
+    }
+
+    /// Key EVENT, which the platform delivered at INGRESS, ready to queue,
+    /// with the receipt of a press: none when the quit hook took it.
+    pub(super) fn prepared_key_input(
+        &self,
+        event: InputEvent,
+        ingress: Option<romacs_display_protocol::frame_time::EventTime>,
+    ) -> Option<(InputEvent, Option<romacs_display_protocol::input_progress::InputReceipt>)> {
         if self.input_interrupt.as_ref().is_some_and(|hook| hook.interrupt(&event)) {
             return None;
         }
         let delivery = matches!(&event, InputEvent::Key { pressed: true, .. })
             .then(|| romacs_display_protocol::input_progress::InputDelivery::with_ingress(ingress));
         let receipt = delivery.as_ref().map(|delivery| delivery.receipt());
-        self.queue_input(event, delivery, false);
-        receipt
+        Some((self.stamped(event, delivery), receipt))
     }
 
     fn stamp_delivery(
@@ -804,11 +651,7 @@ impl RenderComms {
         delivery: Option<romacs_display_protocol::input_progress::InputDelivery>,
         terminal: bool,
     ) {
-        crate::presentation_feedback::trace_input_received(&event);
-        let event = match self.stamp_delivery(&event, delivery) {
-            Some(delivery) => InputEvent::Tracked { delivery, event: Box::new(event) },
-            None => event,
-        };
+        let event = self.stamped(event, delivery);
         let log_delivery = Self::should_log_delivery(&event);
         let event_name = Self::event_name(&event);
         if is_lossy_input_event(&event) {
@@ -837,6 +680,16 @@ impl RenderComms {
         // A full keyboard queue must not keep the close behind the turn
         // that needs it before it can read another event.
         if terminal && let Some(hook) = &self.input_interrupt { hook.window_closed(); }
+        self.deliver(event, log_delivery, event_name);
+    }
+
+    /// EVENT, ready to queue (`prepared_input`), lossless: waits for room.
+    pub(crate) fn send_prepared(&self, event: InputEvent) {
+        let (log_delivery, event_name) = (Self::should_log_delivery(&event), Self::event_name(&event));
+        self.deliver(event, log_delivery, event_name);
+    }
+
+    fn deliver(&self, event: InputEvent, log_delivery: bool, event_name: &str) {
         match self.input_tx.send(event) {
             Ok(()) => {
                 if log_delivery {

@@ -9,14 +9,19 @@
 //!   `notifications/initialized';
 //! - when the server goes away, each call it had sent and not seen answered
 //!   is answered `outcome unknown' (it may have run: the harness asks
-//!   `romacs_call_outcome'); a call made while no server listens, or queued
-//!   to one that went away before taking it, is held and sent once a server
-//!   does listen, and answered `not executed' (safe to repeat) if none has
-//!   within `HOLD` (a harness started a moment ahead of its server, a
-//!   resumed session's route relinked), or, while a restart of the server
-//!   is under way (FILE, its pending record, exists), within the reply
-//!   timeout: a restart however slow, never an hour's wait for a server
-//!   that crashed or never started;
+//!   `romacs_call_outcome'), but a tool call is first asked of the next
+//!   server, within `HOLD` or the reply timeout as a held call waits
+//!   (`outcome`): one that never ran is sent again, one that did is
+//!   answered its recorded outcome; a call made while no server listens,
+//!   or queued to one that went away before taking it, is held and sent
+//!   once a server does listen, and answered `not executed' (safe to
+//!   repeat) if none has within `HOLD` (a harness started a moment ahead
+//!   of its server, a resumed session's route relinked), or, while a
+//!   restart of the server is under way (FILE, its pending record,
+//!   exists), within the reply timeout: a restart however slow, never an
+//!   hour's wait for a server that crashed or never started;
+//! - a replayed call joins the held calls: calls in flight together are in
+//!   no order the harness can rely on;
 //! - held calls go in the order they came; one the harness cancels before a
 //!   server takes it is dropped, never sent and never answered;
 //! - a call unanswered past the reply timeout (the editor busy) is
@@ -61,11 +66,13 @@
 mod calls;
 mod handshake;
 mod id;
+mod outcome;
 mod raw;
 
 use calls::{Call, Calls, Place};
 use handshake::{Handshake, Tag};
 use id::Id;
+use outcome::{Looked, STOPPED, unknown};
 use serde_json::{Value as Json, json};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -280,11 +287,6 @@ fn list_changed() -> String {
     json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}).to_string()
 }
 
-fn unknown(id: &Id, why: &str) -> String {
-    format!("outcome unknown: {why} (request id {id}). Call romacs_identity, then romacs_call_outcome with this id, \
-             and read the state again before repeating it.")
-}
-
 const OVERSIZED: &str = "not executed: the request is longer than Romacs reads (131072 bytes); nothing was done.";
 const NOT_EXECUTED: &str = "not executed: Romacs is not running or is restarting; nothing was done. Retry shortly.";
 const WITHDRAWN: &str = "not executed: Romacs was busy past the reply timeout and the call was withdrawn before it \
@@ -480,10 +482,15 @@ impl Relay {
     }
 
     /// Send the held calls to the server now listening, in the order they
-    /// came; those its queue has no room for stay held for the next tick.
+    /// came, and ask it about the lost ones (`outcome`); what its queue has
+    /// no room for waits for the next tick.
     fn send_held(state: &mut State) {
-        for wire in state.calls.select(Call::held) {
+        for wire in state.calls.select(|call| call.held() || call.lost()) {
             let Some(call) = state.calls.get(&wire) else { continue };
+            if call.lost() {
+                if !Self::ask(state, &wire) { return; }
+                continue;
+            }
             let (text, token) = (call.text.clone(), call.token);
             if !Self::send(state, text, Some((wire.clone(), token))) { return; }
             if let Some(call) = state.calls.get_mut(&wire) { call.place = Place::Queued; }
@@ -491,7 +498,7 @@ impl Relay {
     }
 
     /// One line from the server.
-    fn from_server(&self, line: &str) {
+    fn server_line(&self, line: &str) {
         let message = raw::read(line);
         let id = message.as_ref().and_then(|_| Id::of(line)).filter(|id| !id.is_null());
         // Notifications, and the server's own requests, are the harness's.
@@ -523,6 +530,11 @@ impl Relay {
         let taken = message.is_some_and(|m| m.get("result").is_some());
         let replay = state.upstream.as_ref().map(|upstream| internal_id("initialize", upstream.number));
         if replay.as_ref() == Some(id) { return state.handshake.answered(Tag::Replay, taken); }
+        if let Some(looked) = self.looked_up(&mut state, id, message) {
+            drop(state);
+            if let Looked::Answer(answer) = looked { self.to_harness(&answer); }
+            return;
+        }
         if state.probe.as_ref() == Some(id) {
             state.probe = None;
             if taken && std::mem::take(&mut state.provisional) {
@@ -556,6 +568,7 @@ impl Relay {
         let restarting = self.config.restart_pending.as_ref().is_some_and(|file| file.exists());
         if restarting { state.restart_seen = Some(now); }
         self.withdraw_late(&mut state, now, restarting, &mut answers);
+        self.settle_lost(&mut state, now, restarting, &mut answers);
         Self::expire(&mut state, now, &mut answers);
         drop(state);
         for answer in answers { self.to_harness(&answer); }
@@ -594,7 +607,7 @@ impl Relay {
         let restart_seen = state.restart_seen;
         let late = state.calls.select(|call| {
             let held_since = restart_seen.map_or(call.sent, |seen| seen.max(call.sent));
-            !call.discovery() && call.cancel.is_none()
+            !call.discovery() && !call.lost() && call.cancel.is_none()
                 && (now.duration_since(call.sent) >= self.config.reply_timeout
                     || (call.held() && !restarting && now.duration_since(held_since) >= HOLD))
         });
@@ -644,13 +657,16 @@ impl Relay {
             state.cancels.clear();
             (state.probe, state.rewire_next) = (None, false);
             state.handshake.lost();
+            let now = Instant::now();
             for mut call in state.calls.take_all() {
                 if call.answered { continue; }
                 listed |= call.method == "tools/list";
                 if call.discovery() {
                     answers.push(Self::settled(&call));
+                } else if Self::ask_later(&mut state, &mut call, now) {
+                    state.calls.insert(call);
                 } else if call.written() {
-                    answers.push(refusal(&call.id, &call.method, &unknown(&call.wire, "Romacs stopped while this call ran")));
+                    answers.push(refusal(&call.id, &call.method, &unknown(&call.wire, STOPPED)));
                 } else {
                     // Never taken: held for the next server, under a new
                     // token, so the old connection's writer skips it.
@@ -675,7 +691,8 @@ impl Relay {
                     // Answered here: sent, it leaves, its reply dropped.
                     state.calls.remove(wire);
                     state.rewire_next = true;
-                } else {
+                } else if !call.lost() {
+                    // A lost call's line is its question (`outcome`).
                     call.place = Place::Written;
                 }
             }
@@ -711,7 +728,7 @@ impl Relay {
         std::thread::spawn(move || relay.write_lines(waiting, stream));
         let relay = self.clone();
         std::thread::spawn(move || {
-            for line in BufReader::new(reading).lines().map_while(Result::ok) { relay.from_server(&line); }
+            for line in BufReader::new(reading).lines().map_while(Result::ok) { relay.server_line(&line); }
             relay.lost(number);
         });
         true

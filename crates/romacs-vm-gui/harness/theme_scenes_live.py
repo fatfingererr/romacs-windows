@@ -41,6 +41,7 @@ import tempfile
 import time
 
 import live_oracle as live
+import private_runtime
 import notmuch_fixture
 
 HERE = Path(__file__).resolve().parent
@@ -167,7 +168,7 @@ def session(engine, binary, theme, args, out):
         (root / 'sample.diff').write_text(diff)
         notmuch = shutil.which('notmuch') and (SITE_LISP / 'notmuch.el').exists()
         env = {'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'HOME': str(home), 'LANG': 'C.UTF-8',
-               'XDG_RUNTIME_DIR': str(root), 'XDG_CONFIG_HOME': str(home / 'config'),
+               **private_runtime.runtime_env(root), 'XDG_CONFIG_HOME': str(home / 'config'),
                'XDG_CACHE_HOME': str(home / 'cache'), 'XDG_DATA_HOME': str(home / 'data'),
                'XDG_STATE_HOME': str(home / 'state'), 'TMPDIR': str(root),
                'WLR_BACKENDS': 'headless', 'WLR_RENDERER': 'pixman', 'WLR_HEADLESS_OUTPUTS': '1',
@@ -206,9 +207,9 @@ def session(engine, binary, theme, args, out):
         log_path = out / 'binary.stderr'
         try:
             with (out / 'compositor.log').open('w') as clog, log_path.open('w') as log:
-                procs.append(subprocess.Popen([args.labwc, '-C', str(config)], env=env | wlr, stdout=clog, stderr=clog))
+                procs.append(subprocess.Popen([args.labwc, '-C', str(config)], env=private_runtime.compositor_env(env, root) | wlr, stdout=clog, stderr=clog))
                 wait(lambda: any(p.is_socket() for p in root.glob('wayland-*')), 15, 'compositor')
-                env['WAYLAND_DISPLAY'] = next(p.name for p in root.glob('wayland-*') if p.is_socket())
+                env['WAYLAND_DISPLAY'] = str(next(p for p in root.glob('wayland-*') if p.is_socket()))
                 subprocess.run([args.wlr_randr, '--output', 'HEADLESS-1', '--custom-mode', args.mode,
                                 '--scale', str(args.scale)], env=env, check=True, timeout=15)
                 procs.append(subprocess.Popen(['/usr/bin/wtype', '-s', '600000', '-k', 'Shift_L'], env=env,

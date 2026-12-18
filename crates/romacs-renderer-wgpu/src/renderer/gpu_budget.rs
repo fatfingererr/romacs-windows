@@ -20,12 +20,6 @@
 //!   that was freed reports zero on the next frame rather than staying charged
 //!   forever.
 //!
-//! The renderer's own stencil clip target is the one census entry that is not
-//! re-reported per frame, because it does not need to be: it has a single
-//! allocation site, `WgpuRenderer::install_stencil_targets`, which charges it
-//! in the same statement that replaces it. Set semantics do the rest — there
-//! is nothing for a re-report to correct.
-//!
 //! [`SnapshotPool`]: super::snapshot_pool::SnapshotPool
 
 use std::collections::BTreeMap;
@@ -34,20 +28,10 @@ use std::num::NonZeroU64;
 use super::full_frame_texture::FullFrameTexture;
 
 /// Who holds an unpooled full-frame texture.
-///
-/// Not every one of them belongs to a frame window. The stencil clip target is
-/// a single texture the renderer resizes to whichever window it is drawing, so
-/// charging it to a window would make it disappear from the census the moment
-/// that window closed — while the texture is still allocated, still
-/// full-frame sized, and about to be resized for the next window. Naming the
-/// two kinds of owner separately is what makes that mistake unrepresentable
-/// rather than a convention about which `u64` to pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum GpuBudgetOwner {
     /// One GUI frame window, keyed by its Emacs frame id.
     FrameWindow(u64),
-    /// The renderer itself, for textures shared by every window it draws.
-    Renderer,
 }
 
 /// A full-frame GPU allocation the pool does not hand out, and therefore
@@ -67,9 +51,6 @@ pub enum UnpooledTexture {
     /// frames. Its owning struct still holds a raw texture, so its size is
     /// reported rather than leased.
     RetainedStaticScene,
-    /// The root glyph pass's retained picture one frame window blits when a
-    /// scene commit repeats its root (a key typed into a layer).
-    RetainedRootScene,
     /// Every resident glyph-atlas page of one frame window.
     ///
     /// This is also how filled-box cursor cells reach the budget. A retained
@@ -77,17 +58,6 @@ pub enum UnpooledTexture {
     /// bytes of its own; what it actually does is pin atlas glyphs, so the
     /// pages it holds resident are counted here and not twice.
     GlyphAtlas,
-    /// The renderer's `Stencil8` clip target, used to clip child frames to
-    /// rounded corners.
-    ///
-    /// One texture for the whole renderer, recreated at the size of whichever
-    /// window is being drawn — so at a large single window it is full-frame
-    /// sized and permanently resident, which is exactly the shape of thing
-    /// this budget exists to count. It is a byte per texel rather than four,
-    /// which is why it was easy to leave out and why leaving it out was still
-    /// a hole: the ceiling is a ceiling, and a megabyte nobody counts is a
-    /// megabyte the pool believes it can lease twice.
-    StencilClip,
 }
 
 /// Why a request for GPU memory was refused.

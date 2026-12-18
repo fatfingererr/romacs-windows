@@ -23,6 +23,7 @@ import tempfile
 import time
 
 from live_oracle import stop
+import private_runtime
 
 HARNESS = Path(__file__).resolve().parent
 ROOT = HARNESS.parents[2]
@@ -293,7 +294,7 @@ class Engine:
             raise RuntimeError(f'{self.name} compositor: socket path {socket_path} > {SOCKET_PATH_MAX} bytes '
                                f'under {self.root}; give a shorter work directory')
         self.processes.append(subprocess.Popen([f'{tools}/labwc', '-C', str(self.root / 'labwc')],
-                                               env=dict(self.env, XDG_RUNTIME_DIR=str(self.root)),
+                                               env=private_runtime.compositor_env(self.env, self.root),
                                                stdout=log, stderr=log))
         socket = wait(lambda: next((p for p in self.root.glob('wayland-*') if p.is_socket()), None),
                       15, f'{self.name} compositor', self.processes[0])
@@ -480,19 +481,17 @@ def private_tree(engine, base, tools, prefix=None):
     directory and the compositor environment, named PREFIX (default
     ENGINE-) and a random suffix.  Returns (ROOT, HOME, ENV).
     The editor's runtime directory is ROOT/run, apart from HOME and the
-    work directory as /run/user is on a real system: a file under it is a
-    memory-only file to the editor (lisp/session/romacs-ram-files.el), with
-    no backup, no auto-save and no place in a restart's session image.
-    Engine keeps the compositor's socket in ROOT, four bytes shorter."""
+    work directory; Engine keeps the compositor's socket in ROOT
+    (private_runtime)."""
     root = Path(tempfile.mkdtemp(prefix=prefix or f'{engine}-', dir=base))
     root.chmod(0o700)
     home = root / 'home'
-    for directory in ('home', 'work', 'probe', 'tmp', 'run', 'home/.config', 'home/.cache', 'home/.local/share',
+    for directory in ('home', 'work', 'probe', 'tmp', 'home/.config', 'home/.cache', 'home/.local/share',
                       'home/.local/state'):
         (root / directory).mkdir(parents=True)
-    (root / 'run').chmod(0o700)
+    private_runtime.editor_runtime(root)
     env = {'PATH': f'{tools}:{os.environ["PATH"]}', 'HOME': str(home), 'LANG': 'C.UTF-8', 'ROMACS_DIAGNOSTICS': '1',
-           'XDG_RUNTIME_DIR': str(root / 'run'), 'XDG_CONFIG_HOME': str(home / '.config'),
+           **private_runtime.runtime_env(root), 'XDG_CONFIG_HOME': str(home / '.config'),
            'XDG_CACHE_HOME': str(home / '.cache'), 'XDG_DATA_HOME': str(home / '.local/share'),
            'XDG_STATE_HOME': str(home / '.local/state'), 'TMPDIR': str(root / 'tmp'),
            'WLR_BACKENDS': 'headless', 'WLR_RENDERER': 'pixman', 'WLR_HEADLESS_OUTPUTS': '1',

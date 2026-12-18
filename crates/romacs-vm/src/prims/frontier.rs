@@ -4,7 +4,6 @@
 //! Verified by value in `tests/frontier5.rs`. Every body is a T1 leaf: it reads its arguments into
 //! owned Rust data and allocates its one result; nothing collects in between.
 use super::*;
-use crate::lstring::char_string;
 use std::result::Result;
 
 // `memory-signal-data' (alloc.c:7508): `MEMORY_FULL' in gc.rs; VM2 has no such
@@ -110,7 +109,7 @@ defsubr! { name = "propertize", gnu = "editfns.c:3296", effect = Pure,
 fn propertize(cx, string: Value; rest properties) {
     // Number of args must be odd; the data names the SYMBOL (editfns.c:3309).
     let nargs = 1 + properties.len();
-    if nargs % 2 == 0 {
+    if nargs.is_multiple_of(2) {
         let name = cx.intern("propertize");
         return Err(Fault::WrongNumberOfArguments(name, Value::integer(nargs as i64).unwrap()));
     }

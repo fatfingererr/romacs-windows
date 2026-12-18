@@ -199,7 +199,7 @@ impl TextAnimation {
     pub fn anchored_block(&self, frame: &FrameGlyphBuffer) -> Option<(Rect, Option<Rect>, f32)> {
         let (top, height) = self.rise?;
         let byte = self.row_byte?;
-        let (x, y, width, clip) = frame.glyphs.iter().find_map(|glyph| match glyph {
+        let (x, y, width, clip) = frame.glyphs().find_map(|glyph| match &glyph {
             FrameGlyph::Char { slot_id, row_role, x, y, width, clip_rect, byte: Some(b), .. }
                 if *b == byte && row_role.is_text_row() && slot_id.window_id.get().cast_unsigned() == self.window
                     && *y > top - 0.5 && *y < top + height.max(1.0) => Some((*x, *y, *width, *clip_rect)),
@@ -218,7 +218,7 @@ impl TextAnimation {
     /// frame's first window, sizes its columns.
     #[expect(clippy::cast_precision_loss, reason = "a block is a few cells across")]
     fn laid_width(&self, frame: &FrameGlyphBuffer, (x, y): (f32, f32), cell: f32) -> f32 {
-        let mut row: Vec<(f32, f32, bool)> = frame.glyphs.iter().filter_map(|glyph| match glyph {
+        let mut row: Vec<(f32, f32, bool)> = frame.glyphs().filter_map(|glyph| match &glyph {
             FrameGlyph::Char { slot_id, row_role, x: gx, y: gy, width, .. }
             | FrameGlyph::Stretch { slot_id, row_role, x: gx, y: gy, width, .. }
                 if row_role.is_text_row() && slot_id.window_id.get().cast_unsigned() == self.window
@@ -263,9 +263,7 @@ pub fn clear_within(frame: &mut FrameGlyphBuffer, window: u64, rect: Rect) {
     };
     let plain = plain_faces(frame);
     frame.retain_glyphs(|glyph| !(inside(glyph) && char_face(glyph).is_some_and(|id| plain.contains(&id))));
-    for glyph in &mut frame.glyphs {
-        if inside(glyph) && let FrameGlyph::Char { char, .. } = glyph { *char = ' '; }
-    }
+    frame.edit_glyphs(|glyph| if inside(glyph) && let FrameGlyph::Char { char, .. } = glyph { *char = ' '; });
 }
 
 /// The faces of FRAME that paint nothing past its own background.
@@ -274,8 +272,7 @@ pub(super) fn plain_faces(frame: &FrameGlyphBuffer) -> std::collections::HashSet
         | FaceAttributes::INVERSE | FaceAttributes::BOX;
     let background = frame.background;
     frame.faces.iter()
-        .filter(|(_, face)| face.background == background && !face.attributes.intersects(decorated)
-                && face.stipple.is_none() && face.background_gradient.is_none())
+        .filter(|(_, face)| face.background == background && !face.attributes.intersects(decorated))
         .map(|(id, _)| *id).collect()
 }
 

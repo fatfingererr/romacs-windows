@@ -17,15 +17,39 @@ const CASE: &str = "(progn
 
 #[test]
 fn advised_commands_match_pinned_gnu() {
+    compare_with_gnu(CASE);
+}
+
+#[test]
+fn advising_a_macro_updates_its_expander_and_its_aliases() {
+    compare_with_gnu("(progn
+      (defmacro adv-m (x) (list 'list x))
+      (defalias 'adv-alias 'adv-m)
+      (defun adv-vector (x) (list 'vector x))
+      (defun adv-observe ()
+        (garbage-collect)
+        (list (macroexpand '(adv-m 1)) (macroexpand '(adv-alias 1))
+              (funcall (cdr (symbol-function 'adv-m)) 1)
+              (eval '(adv-alias 2) t)))
+      (let ((cell (symbol-function 'adv-m)))
+        (advice-add 'adv-m :override #'adv-vector)
+        (list (eq cell (symbol-function 'adv-m)) (adv-observe)
+              (progn (advice-remove 'adv-m #'adv-vector) (adv-observe))
+              (progn (advice-add 'adv-alias :override #'adv-vector) (adv-observe))
+              (progn (defmacro adv-m (x) (list '1+ x)) (adv-observe))
+              (progn (advice-remove 'adv-alias #'adv-vector) (adv-observe)))))");
+}
+
+fn compare_with_gnu(source: &'static str) {
     let binary = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");
     let output = std::process::Command::new(&binary)
-        .args(["-Q", "--batch", "--eval", &format!("(princ (prin1-to-string {CASE}))")])
+        .args(["-Q", "--batch", "--eval", &format!("(princ (prin1-to-string {source}))")])
         .output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let expected = String::from_utf8(output.stdout).unwrap();
     let actual = std::thread::Builder::new().stack_size(256 << 20).spawn(move || {
         let mut vm = gnu_lisp(&[]);
-        vm.eval_source(&format!("(prin1-to-string {CASE})")).and_then(|v| v.display())
+        vm.eval_source(&format!("(prin1-to-string {source})")).and_then(|v| v.display())
             .map(|s| serde_json::from_str::<String>(&s).unwrap_or(s))
     }).unwrap().join().unwrap();
     assert_eq!(actual.as_deref(), Ok(expected.as_str()));

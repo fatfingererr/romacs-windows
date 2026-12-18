@@ -18,6 +18,10 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 
+/// A shared cache of unset span offsets: (generation, start, end).
+// CELL(Plain): caches unset span offsets and generation only; holds no Lisp Value.
+type UnsetCell = std::cell::Cell<(u64, usize, usize)>;
+
 const CHUNK_SHIFT: u32 = 10;
 const CHUNK_LEN: usize = 1 << CHUNK_SHIFT;
 const CHUNK_MASK: usize = CHUNK_LEN - 1;
@@ -341,7 +345,7 @@ pub(crate) struct StoreKeyReader<'a> {
     // CELL(Passing): A reader borrowing its runs, so no collection runs while it holds the run it read.
     cached: std::cell::Cell<(usize, usize, Option<Value>)>,
     // CELL(Plain): caches unset span offsets and generation only; holds no Lisp Value.
-    shared_unset: Option<(&'a std::cell::Cell<(u64, usize, usize)>, u64)>,
+    shared_unset: Option<(&'a UnsetCell, u64)>,
 }
 
 impl<'a> StoreKeyReader<'a> {

@@ -79,7 +79,7 @@ fn differences(reused: &WindowSnapshot, rebuilt: &ShownText, faces: &[Face]) -> 
 impl Vm {
     /// Whether `romacs-display-check` is on: its value outside any buffer.
     pub(super) fn display_check(&mut self) -> bool {
-        let slot = self.slot("romacs-display-check");
+        let slot = self.known_slot(crate::known::Known::DisplayCheck);
         !matches!(self.var(slot), Value::NIL | Value::UNBOUND)
     }
     /// Under `romacs-display-check`, compare REUSED, the snapshot reuse

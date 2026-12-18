@@ -3,8 +3,9 @@
 use super::super::glyph_atlas::WgpuGlyphAtlas;
 use super::super::vertex::{GlyphVertex, RectVertex, RoundedRectVertex};
 use super::WgpuRenderer;
+use super::glyph_pass::RoundedClip;
 use romacs_display_protocol::frame_glyphs::FrameGlyphBuffer;
-use romacs_display_protocol::types::Color;
+use romacs_display_protocol::types::{Color, Rect};
 use romacs_display_protocol::RootSurfaceRect;
 
 /// A child picture whose opacity and required composition resources were checked.
@@ -136,7 +137,7 @@ impl WgpuRenderer {
     ) {
         let logical_w = surface_width as f32 / self.scale_factor;
         let logical_h = surface_height as f32 / self.scale_factor;
-        let draw = self.parameters([logical_w, logical_h], 0.0);
+        let draw = self.parameters([logical_w, logical_h]);
 
         let (r, g, b, a) = (1.0_f32, 1.0_f32, 1.0_f32, alpha.clamp(0.0, 1.0));
         let color = [r, g, b, a];
@@ -200,9 +201,9 @@ impl WgpuRenderer {
 
     /// Render a child frame as a floating overlay on top of the parent frame.
     ///
-    /// Draws shadow, background fill, and rounded border, delegates all glyph
-    /// rendering (text, cursors, images, etc.) to `render_frame_content()`,
-    /// then draws the square outer border.
+    /// Draws shadow, background fill, and rounded border, then delegates all
+    /// glyph rendering (text, cursors, images, etc.) to the glyph pass the
+    /// root frame draws through (`render_child_content`).
     /// Uses LoadOp::Load to composite on top of whatever was rendered before.
     ///
     /// `alpha` scales the frame's whole picture — background, border, shadow
@@ -381,7 +382,7 @@ impl WgpuRenderer {
     ) {
         let logical_w = surface_width as f32 / self.scale_factor;
         let logical_h = surface_height as f32 / self.scale_factor;
-        let draw = self.parameters_with_alpha([logical_w, logical_h], 0.0, alpha);
+        let draw = self.parameters_with_alpha([logical_w, logical_h], alpha);
 
         let bw = child.border_width;
         let frame_w = child.width;
@@ -404,7 +405,7 @@ impl WgpuRenderer {
             offset_x,
             offset_y,
             bw,
-            child.glyphs.len(),
+            child.len(),
         );
 
         // A layer's lighting falls outside its rect: a soft shadow below it
@@ -638,102 +639,23 @@ impl WgpuRenderer {
             self.submit_commands(std::iter::once(encoder.finish()));
         }
 
-        // Content draws inside the rim, clear of its corners.
-        if corner_radius > 0.0 {
-            let rim = rim_width(child, corner_radius).unwrap_or(0.0);
-            let inside = (offset_x + rim, offset_y + rim, frame_w - 2.0 * rim, frame_h - 2.0 * rim);
-            self.write_rounded_stencil(view, &draw, scissor, inside, (corner_radius - rim).max(0.0));
-        }
-
-        self.render_frame_content(
-            view,
-            child,
-            glyph_atlas,
-            surface_width,
-            surface_height,
-            offset_x,
-            offset_y,
-            cursor_visible,
-            corner_radius,
-            Some(scissor),
+        let content = super::glyph_pass::ChildContent {
+            surface: (surface_width, surface_height),
+            offset: (offset_x, offset_y),
             alpha,
-        );
-
-        let outer_bw = child.outer_border_width
-            .max(0.0)
-            .min(frame_w.max(0.0) / 2.0)
-            .min(frame_h.max(0.0) / 2.0);
-        if outer_bw > 0.0 {
-            let mut outer_border_verts: Vec<RectVertex> = Vec::new();
-            self.add_rect(
-                &mut outer_border_verts,
-                offset_x,
-                offset_y,
-                frame_w,
-                outer_bw,
-                &child.outer_border_color,
-            );
-            self.add_rect(
-                &mut outer_border_verts,
-                offset_x,
-                offset_y + frame_h - outer_bw,
-                frame_w,
-                outer_bw,
-                &child.outer_border_color,
-            );
-            self.add_rect(
-                &mut outer_border_verts,
-                offset_x,
-                offset_y,
-                outer_bw,
-                frame_h,
-                &child.outer_border_color,
-            );
-            self.add_rect(
-                &mut outer_border_verts,
-                offset_x + frame_w - outer_bw,
-                offset_y,
-                outer_bw,
-                frame_h,
-                &child.outer_border_color,
-            );
-            let mut encoder = self
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("Child Frame Outer Border Encoder"),
-                });
-            {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("Child Frame Outer Border Pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
-                        },
-                        depth_slice: None,
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                pass.set_scissor_rect(scissor.0, scissor.1, scissor.2, scissor.3);
-                if let Some(upload) =
-                    self.arenas
-                        .rect
-                        .upload(&self.device, &self.queue, &outer_border_verts)
-                {
-                    pass.set_pipeline(&self.pipelines.rect);
-                    pass.set_bind_group(0, draw.binding(), &[]);
-                    pass.set_vertex_buffer(0, upload.buffer_slice());
-                    pass.draw(0..outer_border_verts.len() as u32, 0..1);
-                }
-            }
-            self.submit_commands(std::iter::once(encoder.finish()));
-        }
+            scissor: Some(scissor),
+            clip: (corner_radius > 0.0).then(|| content_clip(child, (offset_x, offset_y), corner_radius)),
+        };
+        self.render_child_content(view, child, glyph_atlas, cursor_visible, &content);
     }
+}
+
+/// Where CHILD's content draws when its corners are RADIUS round and its
+/// origin lands at OFFSET: inside its rim, clear of its corners.
+fn content_clip(child: &FrameGlyphBuffer, (x, y): (f32, f32), radius: f32) -> RoundedClip {
+    let rim = rim_width(child, radius).unwrap_or(0.0);
+    let rect = Rect::new(x + rim, y + rim, child.width - 2.0 * rim, child.height - 2.0 * rim);
+    RoundedClip { rect, radius: radius - rim }
 }
 
 /// How wide the rim CHILD, its corners RADIUS round, draws at its edge:
@@ -743,46 +665,6 @@ fn rim_width(child: &FrameGlyphBuffer, radius: f32) -> Option<f32> {
     let (bw, outline) = (child.border_width, child.layer.outline.is_some());
     let drawn = bw > 0.0 || outline || (radius > 0.0 && child.layer.glow.is_none());
     drawn.then_some(if bw > 0.0 && !outline { bw } else { 1.0 })
-}
-
-impl WgpuRenderer {
-    /// Clip what draws next on VIEW within SCISSOR to the box (x, y, width,
-    /// height) with corners RADIUS round: the stencil holds 1 where a pixel
-    /// lies wholly inside it, 0 elsewhere.
-    fn write_rounded_stencil(&mut self, view: &wgpu::TextureView, draw: &super::draw::DrawParameters,
-                             scissor: (u32, u32, u32, u32), (x, y, width, height): (f32, f32, f32, f32), radius: f32) {
-        let mut verts: Vec<RoundedRectVertex> = Vec::new();
-        self.add_rounded_rect(&mut verts, x, y, width, height, 0.0, radius, &Color::new(1.0, 1.0, 1.0, 1.0));
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("Stencil Write Encoder") });
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Stencil Write Pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view,
-                    resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: self.stencil.texture.view(),
-                    depth_ops: None,
-                    stencil_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0), store: wgpu::StoreOp::Store }),
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_scissor_rect(scissor.0, scissor.1, scissor.2, scissor.3);
-            if !verts.is_empty() && let Some(upload) = self.arenas.rounded.upload(&self.device, &self.queue, &verts) {
-                pass.set_pipeline(&self.pipelines.stencil_write);
-                pass.set_bind_group(0, draw.binding(), &[]);
-                pass.set_vertex_buffer(0, upload.buffer_slice());
-                pass.set_stencil_reference(1);
-                pass.draw(0..verts.len() as u32, 0..1);
-            }
-        }
-        self.submit_commands(std::iter::once(encoder.finish()));
-    }
 }
 
 #[cfg(test)]

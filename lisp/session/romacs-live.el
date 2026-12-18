@@ -685,21 +685,21 @@ FILES loaded, then LIBRARY."
 
 ;;;; Options, variables, faces
 
-(defun romacs-live--untouched-option-p (var)
-  "Whether option VAR has the value its standard gives and nobody set it."
+(defun romacs-live--untouched-option-p (var standard)
+  "Whether option VAR has the value its STANDARD gives and nobody set it."
   (and (not (or (get var 'saved-value) (get var 'customized-value) (get var 'theme-value)))
        (default-boundp var)
-       (condition-case nil (equal (default-value var) (eval (car (get var 'standard-value)) t)) (error nil))))
+       (condition-case nil (equal (default-value var) (eval (car standard) t)) (error nil))))
 
 (defun romacs-live--before-values (entry record)
   "What ENTRY's file holds now that its load could leave wrong: options
-with their standard, faces with their spec, and literal `defvar's whose
-literal RECORD's diff changes."
+with the standard before a failed load (`romacs-live-standard'), faces
+with their spec, and literal `defvar's whose literal RECORD's diff changes."
   (let* ((old-defs (car (romacs-live-forms-definitions (plist-get record :old-forms))))
          (new-defs (car (romacs-live-forms-definitions (plist-get record :forms)))))
     (list :options (cl-loop for item in (cdr entry)
-                            when (and (symbolp item) (get item 'standard-value))
-                            collect (list item (get item 'standard-value) (romacs-live--untouched-option-p item)))
+                            for standard = (and (symbolp item) (or (get item 'romacs-live-standard) (get item 'standard-value)))
+                            when standard collect (list item (put item 'romacs-live-standard standard) (romacs-live--untouched-option-p item standard)))
           ;; `defface' names a face in load-history only when it first
           ;; defines it: the old text names it on every later update.
           :faces (cl-loop for face in (delete-dups
@@ -729,7 +729,7 @@ literal RECORD's diff changes."
 report rows."
   (append
    (cl-loop for (var old untouched) in (plist-get saved :options)
-            for new = (get var 'standard-value)
+            for new = (get var 'standard-value) do (put var 'romacs-live-standard nil)
             unless (equal old new)
             collect (if untouched
                         (condition-case err

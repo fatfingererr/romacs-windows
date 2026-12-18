@@ -109,12 +109,10 @@ impl Vm {
     }
     fn inspect_items(&self, items: &[Value], depth: usize, nodes: &mut usize, out: &mut String) {
         out.push_str(r#"{"vector":["#);
-        let mut shown = 0;
-        for &item in items {
+        for (shown, &item) in items.iter().enumerate() {
             if *nodes == 0 { break; }
             if shown > 0 { out.push(','); }
             self.inspect_value(item, depth - 1, nodes, out);
-            shown += 1;
         }
         out.push_str(&format!(r#"],"len":{}}}"#, items.len()));
     }

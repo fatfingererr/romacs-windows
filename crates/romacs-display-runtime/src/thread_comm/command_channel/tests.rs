@@ -467,7 +467,7 @@ fn a_paint_replaces_only_its_own_frames_unread_paint() {
     use romacs_display_protocol::{DisplayFrameId, FrameGlyphBuffer, types::Color};
     let paint = |frame: u64, width: f32| {
         let mut buffer = FrameGlyphBuffer::with_size(width, 10.0);
-        buffer.set_frame_identity(DisplayFrameId::new(frame), DisplayFrameId::new(0), 0.0, 0.0, 0, false, 0.0, Color::BLACK, false, 1.0);
+        crate::render_thread::place_frame(&mut buffer, DisplayFrameId::new(frame), DisplayFrameId::new(0), 0.0, 0.0, 0, 0.0, Color::BLACK, 1.0);
         RenderCommand::Paint(Box::new(buffer.into()))
     };
     let drawn = |command: RenderCommand| match command {
@@ -481,4 +481,35 @@ fn a_paint_replaces_only_its_own_frames_unread_paint() {
     sender.try_send(paint(2, 210.0)).unwrap();
     let order: Vec<_> = std::iter::from_fn(|| receiver.try_recv().ok()).map(drawn).collect();
     assert_eq!(order, [(1, 110), (2, 210)], "each frame's newest, in the order sent");
+}
+
+/// Captures asked for against a stalled render thread, however many and
+/// for whichever surfaces, leave one waiting, the newest, in its place
+/// behind what came before it: each one it supersedes is handed back.
+#[test]
+fn at_most_one_capture_waits_the_newest() {
+    use crate::render_thread::PointerCommand;
+    use crate::thread_comm::ConfigCommand;
+    let (tx, rx) = command_channel(4);
+    let capture = |generation: u64| RenderCommand::Config(ConfigCommand::Pointer(PointerCommand::Capture {
+        surface_id: 1 + u32::from(generation.is_multiple_of(2)),
+        generation,
+        refusal: None,
+    }));
+    let generation_of = |command: Option<RenderCommand>| match command {
+        Some(RenderCommand::Config(ConfigCommand::Pointer(PointerCommand::Capture { generation, .. }))) => Some(generation),
+        _ => None,
+    };
+    tx.try_send(asset(1)).unwrap();
+    assert_eq!(generation_of(tx.try_send_superseding(capture(1)).unwrap()), None);
+    tx.try_send(asset(2)).unwrap();
+    for generation in 2..=100 {
+        assert_eq!(generation_of(tx.try_send_superseding(capture(generation)).unwrap()), Some(generation - 1));
+        assert!(tx.len() <= 3, "{} wait", tx.len());
+    }
+    let queued: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).map(|command| match command {
+        RenderCommand::Asset(_) => "asset".to_owned(),
+        command => format!("capture {:?}", generation_of(Some(command))),
+    }).collect();
+    assert_eq!(queued, ["asset", "asset", "capture Some(100)"]);
 }

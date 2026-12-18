@@ -33,7 +33,7 @@ impl WgpuRenderer {
         background.a *= opacity;
         let mut draw = self.begin_draw(placement.target);
         let size = draw.target.surface.logical_size();
-        draw.parameters = draw.renderer.parameters_with_alpha([size.width(), size.height()], 0.0, opacity);
+        draw.parameters = draw.renderer.parameters_with_alpha([size.width(), size.height()], opacity);
         draw.renderer.paint_blit(
             draw.target,
             &draw.parameters,
@@ -49,7 +49,7 @@ impl WgpuRenderer {
             "draw target must match the renderer's pipeline format"
         );
         let size = target.surface.logical_size();
-        let parameters = self.parameters([size.width(), size.height()], 0.0);
+        let parameters = self.parameters([size.width(), size.height()]);
         DrawContext {
             renderer: self,
             target,

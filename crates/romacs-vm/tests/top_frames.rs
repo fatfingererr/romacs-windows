@@ -165,7 +165,7 @@ fn handle_switch_frame_selects_the_frame() {
 /// are laid out anew.
 #[test]
 fn a_resize_lays_out_the_frame_it_names() {
-    let mut vm = two_frames(|_, g| vec![(HostEvent::Resize { width: 500, height: 300 }, g), (key('x'), 1)]);
+    let mut vm = two_frames(|_, g| vec![(HostEvent::Resize { width: 500, height: 300, scale: 1.0 }, g), (key('x'), 1)]);
     let before = eval(&mut vm, "(list (frame-native-width F) (frame-native-height F))");
     assert_eq!(eval(&mut vm, "(read-event)"), "120");
     assert_eq!(eval(&mut vm, "(list (frame-native-width G) (frame-native-height G))"), "(500 300)");

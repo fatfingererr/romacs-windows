@@ -13,8 +13,7 @@
 //!   [`romacs_display_protocol::font::ResolvedCharGlyph`] bindings.
 //!
 //! No Lisp value crosses this boundary, and none can: the crate does not
-//! depend on any evaluator. Layout and rendering both depend on it, which is
-//! why the renderer's font helpers live here too.
+//! depend on any evaluator. Layout and rendering both depend on it.
 //!
 //! Foreign calls stay in their safe wrappers, `fc` (Fontconfig) and
 //! `probe::variations` (`FreeType`'s variation calls); unsafe code anywhere
@@ -24,7 +23,6 @@
 
 pub mod cluster;
 pub mod entity;
-pub mod font_match;
 #[cfg(unix)]
 #[expect(unsafe_code, reason = "the Fontconfig C API, wrapped once for the catalog")]
 mod fc;
@@ -33,7 +31,7 @@ mod fontconfig_catalog;
 #[cfg(windows)]
 mod windows_catalog;
 /// The platform's font catalog: Fontconfig on Unix, the Windows font folders
-/// (through fontdb) on Windows. Both answer the same questions.
+/// (read table by table) on Windows. Both answer the same questions.
 #[cfg(unix)]
 pub(crate) use fontconfig_catalog as catalog;
 #[cfg(windows)]
@@ -44,7 +42,6 @@ pub mod probe;
 mod resolver;
 mod style;
 pub mod subpixel;
-pub mod system;
 
 pub use romacs_layout_input::{Alternatives, FontDef, Fontset, FontsetMode, FontsetState, FontsetTarget, OpenedDefFont, OtfSpec};
 pub use frame::{PublishedFace, publish_face_text};

@@ -511,7 +511,7 @@ fn fontify_applied(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 fn fontify_apply(cx: &mut Leaf<'_>, task: Value) -> Next {
     while let Some((face, node, overriding, start, end)) = cx.ts_fontify_next(task) {
         let n = cx.ts_check_node(node)?;
-        let (node_start, node_end) = (cx.ts_offset_pos(&n, n.node.start()), cx.ts_offset_pos(&n, n.node.end()));
+        let (node_start, node_end) = (cx.ts_offset_pos(&n, n.node.start())?, cx.ts_offset_pos(&n, n.node.end())?);
         let call = |f: Value, args: Vec<Value>| Ok(Step::Call { f, args, then: fontify_applied, saved: vec![task] });
         if super::face::facep(cx, face)? {
             if start >= node_end || node_start >= end {

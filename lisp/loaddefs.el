@@ -18316,6 +18316,11 @@ With a numeric prefix, show all headlines up to that level.
 (register-definition-prefixes "org-refile" '("org-"))
 
 
+;;; Generated autoloads from org/org-romacs.el
+
+(register-definition-prefixes "org-romacs" '("org-romacs-"))
+
+
 ;;; Generated autoloads from org/org-src.el
 
 (register-definition-prefixes "org-src" '("org-"))

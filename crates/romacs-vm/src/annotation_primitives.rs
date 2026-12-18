@@ -1298,14 +1298,12 @@ impl Vm {
                 "raw text-property interval boundaries (LIMIT t) are not implemented".into(),
             ));
         }
-        let limit = if limit == Value::NIL {
-            None
-        } else {
-            Some(self.text_property_position(limit)?)
-        };
+        let limit = self.property_limit(limit)?;
         let object = self.property_query_object(object)?;
-        let (_, bytes, _) = self.property_query_cursor(object, position, false)?;
-        let next = self.property_next_text_boundary(object, bytes.start, bytes.end);
+        let (pos, bytes, end) = self.property_query_cursor(object, position, false)?;
+        // The walk stops at LIMIT, as GNU's does, not at the end of OBJECT.
+        let stop = limit.and_then(|l| self.property_run_bytes(object, pos, l.clamp(pos, end))).map_or(bytes.end, |r| r.end);
+        let next = self.property_next_text_boundary(object, bytes.start, stop);
         let next = self.property_query_scalar(object, next)?;
         let end = self.property_query_scalar(object, bytes.end)?;
         if next < end && limit.is_none_or(|limit| next < limit) {
@@ -1913,6 +1911,7 @@ impl Vm {
         let (low, start) = self.property_text_start(object)?;
         let lower = limit.unwrap_or(start);
         if pos <= start { return none(); }
+        let low = limit.and_then(|l| self.property_run_bytes(object, l.clamp(start, pos), pos)).map_or(low, |r| r.start);
         if let Some(prop) = prop
             && let Some(runs) = self.object_prop_runs(object)
         {
@@ -2051,25 +2050,12 @@ impl Vm {
         byte: ByteOffset,
     ) -> std::result::Result<i64, crate::prim::Fault> {
         use crate::prim::Fault;
-        if let Some(string) = self.str_view(object) {
-            if !string.is_multibyte() {
-                return Ok(byte.0 as i64);
-            }
-            let mut prefix = string
-                .bytes()
-                .get(..byte.0)
-                .ok_or_else(|| Fault::Error("invalid property boundary".into()))?;
-            let mut count = 0;
-            while !prefix.is_empty() {
-                let (_, width) = crate::lstring::decode_char(prefix).ok_or_else(|| {
-                    Fault::Error("property boundary is not a character boundary".into())
-                })?;
-                prefix = &prefix[width..];
-                count += 1;
-            }
-            return Ok(count);
-        }
         match self.object(object).map_err(Fault::Error)? {
+            // From the string's cursors, which the walk's last lookup left
+            // near BYTE: not by decoding the string from its start.
+            Object::String(s) | Object::RawString(s) => s.char_of_byte(byte.0).and_then(|c| i64::try_from(c).ok())
+                .ok_or_else(|| Fault::Error("property boundary is not a character boundary".into())),
+            Object::Bytes(_) => Ok(byte.0 as i64),
             Object::Buffer(buffer) => Ok(buffer.char_of_byte(byte).map_err(Fault::Error)?.0 as i64 + 1),
             Object::ByteBuffer(_) => Ok(byte.0 as i64 + 1),
             _ => unreachable!(),

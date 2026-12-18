@@ -3,11 +3,10 @@ use super::hook_walk;
 
 defsubr! { name = "bufferp", gnu = "data.c:481", effect = Reads,
 fn bufferp(cx, object: Value) { Ok(if cx.lifecycle_buffer_p(object) { Value::TRUE } else { Value::NIL }) }}
-// A FRAME's own buffers come first; VM2 keeps none (VM2-FRAME1), so a
-// live frame's list is the buffer list.
+// A FRAME's own buffers come first and its buried ones last (frame_buffers.rs).
 defsubr! { name = "buffer-list", gnu = "buffer.c:424", effect = Reads,
 fn buffer_list(cx; optional frame: Value) {
-    if frame != Value::NIL { cx.windows().decode_live_frame(frame)?; }
+    if frame != Value::NIL { return cx.windows().frame_buffer_list(frame); }
     Ok(cx.lifecycle_list())
 }}
 
@@ -290,7 +289,7 @@ fn other_choice(cx: &mut Leaf<'_>, buffer: Value) -> std::result::Result<Option<
     let frame = cx.windows().decode_live_frame(Value::NIL)?;
     let key = cx.known_symbol(Known::BufferPredicate);
     if cx.windows().stored_frame_parameter(frame, key)? != Value::NIL { return Ok(None); }
-    cx.other_buffer_unpredicated(buffer, false)
+    cx.other_buffer_unpredicated(buffer, false, frame)
 }
 
 /// OTHER, `other-buffer''s choice for the current BUFFER: BUFFER itself
@@ -346,11 +345,10 @@ fn kill_called(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
     kill_run(cx, saved)
 }
 
-// The first candidate (`other_buffer_candidate') in the buffer list that
-// FRAME's `buffer-predicate' accepts, preferring one no visible window shows
-// unless VISIBLE-OK; else `get-scratch-buffer-create''s, nil if it signals.
-// VM2 keeps no frame buffer list (VM2-FRAME1), so the buffer list alone is
-// scanned, read once at entry. With no predicate no Lisp runs during the
+// The first candidate (`other_buffer_candidate') in FRAME's buffer list, then
+// the buffer list, that FRAME's `buffer-predicate' accepts, preferring one no
+// visible window shows unless VISIBLE-OK; else `get-scratch-buffer-create''s,
+// nil if it signals. Both lists are read once, at entry. With no predicate no Lisp runs during the
 // scan, so one walk of the windows finds the visible buffers; with one, each
 // candidate is put to it in order and its windows are asked after it
 // answers, as GNU's loop does.
@@ -360,10 +358,10 @@ fn other_buffer(cx; optional buffer: Value, visible_ok: Value, frame: Value) -> 
     let key = cx.known_symbol(Known::BufferPredicate);
     let pred = cx.windows().stored_frame_parameter(frame, key)?;
     if pred != Value::NIL {
-        let order = cx.lifecycle_list();
+        let order = cx.windows().other_buffer_candidates(frame)?;
         return other_buffer_ask(cx, [buffer, visible_ok, pred, Value::NIL, order]);
     }
-    match cx.other_buffer_unpredicated(buffer, visible_ok != Value::NIL)? {
+    match cx.other_buffer_unpredicated(buffer, visible_ok != Value::NIL, frame)? {
         Some(b) => Ok(Step::Done(b)),
         None => other_buffer_fallback(cx),
     }

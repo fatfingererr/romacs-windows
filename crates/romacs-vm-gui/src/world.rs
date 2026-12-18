@@ -267,21 +267,31 @@ pub fn installed() -> Option<(World, Box<Vm>, Carry)> {
 }
 
 /// In a worker isolate: the world of KEY in STORE, restored as its session
-/// restored it. From the installation's store ([`installed_store`]) read
-/// only, its records not asked again and nothing written there, as a launch
-/// reads it ([`installed`]), when this executable and Lisp tree key it as
-/// KEY; from any other store checked and used as `World::restore_only` does.
+/// restored it, when this executable and Lisp tree key it as KEY: a worker
+/// exec'd after its executable was replaced by another build's refuses it.
+/// From the installation's store ([`installed_store`]) read only, its
+/// records not asked again and nothing written there, as a launch reads it
+/// ([`installed`]); from any other store checked and used as
+/// `World::restore_only` does.
 #[cfg(unix)]
-pub fn adopt(store: PathBuf, key: [u8; 32]) -> Result<(Box<Vm>, Carry), String> {
+pub fn adopt(store: &Path, key: [u8; 32]) -> Result<(Box<Vm>, Carry), String> {
     let installed = installed_store().and_then(|installed| std::fs::canonicalize(installed).ok());
-    if installed.is_some() && std::fs::canonicalize(&store).ok() == installed {
-        let (world, vm, carry) = World::restore_read_only::<Carry>(&store, recipe()?).map_err(|reason| reason.to_string())?;
-        if world.key != key {
-            return Err(format!("the installation's world is {}, not {}", hex(&world.key), hex(&key)));
-        }
+    if installed.is_some() && std::fs::canonicalize(store).ok() == installed {
+        let (world, vm, carry) = World::restore_read_only::<Carry>(store, recipe()?).map_err(|reason| reason.to_string())?;
+        ours(&world, &key)?;
         return Ok((vm, carry));
     }
-    World { store, key, recipe: Vec::new() }.restore_only::<Carry>().map_err(|reason| reason.to_string())
+    // Keyed read only: a worker makes, changes, locks or writes nothing in a
+    // store to learn whether its world is this executable's.
+    let world = World::keyed(store, recipe()?).map_err(|e| e.to_string())?;
+    ours(&world, &key)?;
+    world.restore_only::<Carry>().map_err(|reason| reason.to_string())
+}
+
+/// Refused unless WORLD, as this executable and Lisp tree key it, is KEY.
+#[cfg(unix)]
+fn ours(world: &World, key: &[u8; 32]) -> Result<(), String> {
+    if world.key == *key { Ok(()) } else { Err(format!("{} is not the world of this executable and Lisp tree", hex(key))) }
 }
 
 /// In a worker isolate: map the live image FILE of its spawner's session

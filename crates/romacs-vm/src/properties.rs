@@ -89,6 +89,11 @@ builtin_keys! {
 }
 
 /// One character's properties, read by key.
+/// A text property set as the printer and Lisp see it: (KEY, VALUE) pairs.
+pub(crate) type PropList = Vec<(Key, Value)>;
+/// A property interval: START, END and its properties.
+pub(crate) type Interval = (usize, usize, PropList);
+
 pub(crate) trait Plist {
     fn property(&self, key: Key) -> Option<Value>;
 }
@@ -103,6 +108,12 @@ impl Plist for Vec<(Key, Value)> {
     fn property(&self, key: Key) -> Option<Value> {
         self.as_slice().property(key)
     }
+}
+
+/// GNU `intervals_equal`: plists A and B hold the same keys, each with an
+/// `eq` value, in whatever order.
+pub(crate) fn same_plist(a: &[(Key, Value)], b: &[(Key, Value)]) -> bool {
+    a.len() == b.len() && a.iter().all(|pair| b.contains(pair))
 }
 
 /// Byte ranges where the `syntax-table' property changed, as the text's

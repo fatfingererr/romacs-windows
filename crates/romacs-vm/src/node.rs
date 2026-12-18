@@ -437,7 +437,7 @@ impl Vm {
     /// Whether a datum `setq''s ARGS pair bindable symbols with value forms,
     /// so none of `let_forms::malformed_setq''s signals applies.
     fn setq_well_formed(&self, args: &[Node<'_>]) -> bool {
-        args.len() % 2 == 0 && args.chunks_exact(2).all(|pair| self.node_bindable(pair[0]))
+        args.len().is_multiple_of(2) && args.chunks_exact(2).all(|pair| self.node_bindable(pair[0]))
     }
     /// Whether NODE is a symbol that may be bound or set.
     fn node_bindable(&self, node: Node<'_>) -> bool {

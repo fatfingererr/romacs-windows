@@ -566,6 +566,7 @@ impl Vm {
             pending: None,
             dynamic: Some(dynamic),
             environment: Some(environment),
+            artifact: false,
         });
         Ok((function, names))
     }
@@ -651,12 +652,10 @@ impl Vm {
                 let mut specials = LocalSpecials::default();
                 for pair in self.list_values(a[2])? {
                     if pair.tag() != 3 {
-                        if pair != Value::TRUE {
-                            if let Ok(name) = self.expansion_form(pair, 0).and_then(|f| f.name()) {
-                                if let Some(s) = name.source() {
-                                    specials.insert(s.to_owned());
-                                }
-                            }
+                        if pair != Value::TRUE
+                            && let Ok(name) = self.expansion_form(pair, 0).and_then(|f| f.name())
+                            && let Some(s) = name.source() {
+                            specials.insert(s.to_owned());
                         }
                         continue;
                     }
@@ -738,13 +737,12 @@ impl Vm {
                         let (function, names) = self.function(&[], &[crate::node::Node::F(&form)], &outer, &specials)?;
                         let captures = names.iter().map(|name| values[name]).collect();
                         let body = self.list_value(&[spec]);
-                        let thunk = self.alloc_closure(Closure {
+                        self.alloc_closure(Closure {
                             function,
                             captures,
                             metadata: vec![Value::NIL, body, a[2]],
                             document: Value::NIL,
-                        });
-                        thunk
+                        })
                     };
                     self.register_interactive_spec(result, slot_value, thunk)?;
                 }

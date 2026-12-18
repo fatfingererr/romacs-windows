@@ -353,18 +353,170 @@ recorded in a private directory; `delivered' collects what wakes it."
       (romacs-agent-tools--deliver parent "Delegated task x completed" #'ignore))
     (should (equal (mapcar #'romacs-agent-item-text admitted) '("Delegated task x completed")))))
 
+;; romacs#311: a wake goes in its parent's queue at once, a turn of its
+;; own after the one at work, never batched outside it till that ends.
+
 (ert-deftest romacs-agent-delegate-a-working-parent-is-woken-after ()
   (romacs-agent-delegate-tests--family ((a nil))
-    (setf (romacs-agent-state parent) 'running)
-    (romacs-agent--summary-stale (romacs-agent-id parent))
+    (let ((kinds nil))
+      (cl-letf (((symbol-function 'romacs-agent-tools--deliver)
+                 (lambda (_session text _done &optional _valid _messages kind)
+                   (push text delivered) (push kind kinds))))
+        (setf (romacs-agent-state parent) 'running)
+        (romacs-agent--summary-stale (romacs-agent-id parent))
+        (romacs-agent-delegate-tests--end a 5 "A done")
+        (romacs-agent-tools--flush parent)
+        ;; Queued now, while it works: as a turn after it.
+        (should (= (length delivered) 1))
+        (should (equal kinds '(next)))
+        (should-not (gethash (romacs-agent-id parent) romacs-agent-tools--pending))))))
+
+(ert-deftest romacs-agent-delegate-only-a-brought-back-parent-is-flushed-on-its-event ()
+  ;; Its turn's end no longer flushes it: what waited is in its queue.
+  (romacs-agent-delegate-tests--family ((a nil))
+    (let ((soon nil))
+      (cl-letf (((symbol-function 'romacs-agent-tools--wake-soon) (lambda (session) (push session soon))))
+        (puthash (romacs-agent-id parent) (list (list a 5 "held" nil)) romacs-agent-tools--pending)
+        (romacs-agent-tools--on-event parent '(:type done))
+        (should-not soon)
+        (romacs-agent-tools--on-event parent '(:type settled))
+        (should (equal soon (list parent)))))))
+
+(defmacro romacs-agent-delegate-tests--queued-wakes (&rest body)
+  "BODY in a family of tasks `a' and `b' whose wakes go through `parent''s
+own queue, PARENT attached, ready and running; `written' collects
+\(TEXT . MESSAGES) each write to it, newest first."
+  (declare (indent 0))
+  `(let ((deliver (symbol-function 'romacs-agent-tools--deliver)))
+     (romacs-agent-delegate-tests--family ((a nil) (b nil))
+       (romacs-agent-test-attach parent t)
+       (setf (romacs-agent-state parent) 'running)
+       (romacs-agent--summary-stale (romacs-agent-id parent))
+       (let ((written nil) (romacs-agent-tools--copies (make-hash-table :test #'equal)))
+         (cl-letf (((symbol-function 'romacs-agent-tools--deliver) deliver)
+                   ((symbol-function 'romacs-agent--input)
+                    (lambda (_task text &optional _images messages &rest _) (push (cons text messages) written))))
+           ,@body)))))
+
+(ert-deftest romacs-agent-delegate-a-wake-enters-a-busy-parent-s-queue-at-once ()
+  (romacs-agent-delegate-tests--queued-wakes
+    (puthash (romacs-agent-id parent) (list (list a b "queue" "the interface is X")) romacs-agent-tools--copies)
     (romacs-agent-delegate-tests--end a 5 "A done")
     (romacs-agent-tools--flush parent)
-    (should-not delivered)
-    ;; Its turn ends: what waited wakes it.
-    (setf (romacs-agent-state parent) 'idle)
-    (romacs-agent--summary-stale (romacs-agent-id parent))
+    (let ((item (car (romacs-agent-queue parent))))
+      (should (= (romacs-agent-queue-length parent) 1))
+      (should (eq (romacs-agent-item-kind item) 'next))
+      ;; No steer of the turn at work: a turn after it.
+      (should-not (romacs-agent-item-turn item))
+      (should-not written)
+      ;; Its copy rides it alone.
+      (should-not (gethash (romacs-agent-id parent) romacs-agent-tools--copies)))
+    ;; Another end while it still works: a second wake, its copies none again.
+    (romacs-agent-delegate-tests--end b 6 "B done")
     (romacs-agent-tools--flush parent)
-    (should (= (length delivered) 1))))
+    (should (= (romacs-agent-queue-length parent) 2))
+    (should-not written)
+    ;; Its turn ends: both go in the one turn after it, the copy once.
+    (setf (romacs-agent-state parent) 'idle)
+    (romacs-agent--dispatch parent)
+    (should (= (length written) 1))
+    (should (equal (mapcar (lambda (w) (plist-get w :result)) (romacs-agent-tools--wakes-parse (caar written)))
+                   (list "A done" (format "To task %s (b), queue:\nthe interface is X" (romacs-agent-id b)) "B done")))
+    (should (= (cl-count "sent" (mapcar (lambda (m) (plist-get (plist-get m :wake) :state)) (cdar written))
+                         :test #'equal)
+               1))
+    (should-not (romacs-agent-queue parent))
+    (should-not (romacs-agent-tools--wanted-p a 5))
+    (should-not (romacs-agent-tools--wanted-p b 6))))
+
+(ert-deftest romacs-agent-delegate-a-queued-wake-answered-meanwhile-is-dropped ()
+  ;; Asked as it would go: its end answered meanwhile (a wait's), it goes
+  ;; not, and the copy it carried waits for the next wake.
+  (romacs-agent-delegate-tests--queued-wakes
+    (puthash (romacs-agent-id parent) (list (list a b "queue" "the interface is X")) romacs-agent-tools--copies)
+    (romacs-agent-delegate-tests--end a 5 "A done")
+    (romacs-agent-tools--flush parent)
+    (should (= (romacs-agent-queue-length parent) 1))
+    (romacs-agent-tools--mark-answered a 5)
+    (setf (romacs-agent-state parent) 'idle)
+    (romacs-agent--dispatch parent)
+    (should-not written)
+    (should-not (romacs-agent-queue parent))
+    (should (= (length (gethash (romacs-agent-id parent) romacs-agent-tools--copies)) 1))))
+
+(defun romacs-agent-delegate-tests--results (written)
+  "The results of the wake WRITTEN (TEXT . MESSAGES) delivers, in order."
+  (mapcar (lambda (w) (plist-get w :result)) (romacs-agent-tools--wakes-parse (car written))))
+
+(ert-deftest romacs-agent-delegate-a-queued-wake-sends-only-ends-still-wanted ()
+  ;; Two ends in one wake, one answered meanwhile: the wake goes with the
+  ;; end still wanted alone, its text and messages that end's.
+  (romacs-agent-delegate-tests--queued-wakes
+    (romacs-agent-delegate-tests--end a 5 "A done")
+    (romacs-agent-delegate-tests--end b 6 "B done")
+    (romacs-agent-tools--flush parent)
+    (should (= (romacs-agent-queue-length parent) 1))
+    (romacs-agent-tools--mark-answered a 5)
+    (setf (romacs-agent-state parent) 'idle)
+    (romacs-agent--dispatch parent)
+    (should (equal (mapcar #'romacs-agent-delegate-tests--results written) '(("B done"))))
+    (should (equal (mapcar (lambda (m) (plist-get m :text)) (cdar written)) '("B done")))
+    (should-not (romacs-agent-tools--wanted-p b 6))
+    (should-not (gethash (romacs-agent-id parent) romacs-agent-tools--pending))))
+
+(ert-deftest romacs-agent-delegate-a-stale-batch-keeps-its-place-behind-a-newer-end ()
+  ;; (A#1 + B) queued, then (A#2): B answered meanwhile, the first wake
+  ;; goes in its place with A#1 alone, never after A#2, whose delivery
+  ;; would count A#1 delivered.
+  (romacs-agent-delegate-tests--queued-wakes
+    (romacs-agent-delegate-tests--end a 5 "A#1")
+    (romacs-agent-delegate-tests--end b 6 "B")
+    (romacs-agent-tools--flush parent)
+    (romacs-agent-delegate-tests--end a 7 "A#2")
+    (romacs-agent-tools--flush parent)
+    (should (= (romacs-agent-queue-length parent) 2))
+    (romacs-agent-tools--mark-answered b 6)
+    (setf (romacs-agent-state parent) 'idle)
+    (romacs-agent--dispatch parent)
+    (should (equal (mapcar #'romacs-agent-delegate-tests--results written) '(("A#1" "A#2"))))
+    (should-not (romacs-agent-queue parent))
+    (should-not (gethash (romacs-agent-id parent) romacs-agent-tools--pending))
+    (should-not (romacs-agent-tools--wanted-p a 5))
+    (should-not (romacs-agent-tools--wanted-p a 7))))
+
+(ert-deftest romacs-agent-delegate-a-settled-parent-s-queued-wake-waits ()
+  ;; Settled while it works, its wake queued: its turn's end sends it not,
+  ;; and its end waits till it is brought back.
+  (romacs-agent-delegate-tests--queued-wakes
+    (romacs-agent-delegate-tests--end a 5 "A done")
+    (romacs-agent-tools--flush parent)
+    (should (= (romacs-agent-queue-length parent) 1))
+    (romacs-agent-settle parent)
+    (should (romacs-agent-settled-p parent))
+    (setf (romacs-agent-state parent) 'idle)
+    (romacs-agent--dispatch parent)
+    (should-not written)
+    (should-not (romacs-agent-queue parent))
+    (should (romacs-agent-tools--wanted-p a 5))
+    (should (gethash (romacs-agent-id parent) romacs-agent-tools--pending))
+    ;; Brought back: its `settled' event wakes it soon, as here at once.
+    (romacs-agent-settle parent t)
+    (romacs-agent-tools--flush parent)
+    (romacs-agent--dispatch parent)
+    (should (equal (mapcar #'romacs-agent-delegate-tests--results written) '(("A done"))))))
+
+(ert-deftest romacs-agent-delegate-a-queued-wake-keeps-all-batching ()
+  ;; An \"all\" task's end waits for its last sibling's, busy parent or not.
+  (romacs-agent-delegate-tests--family ((one "all") (two "all"))
+    (setf (romacs-agent-state parent) 'running)
+    (romacs-agent--summary-stale (romacs-agent-id parent))
+    (romacs-agent-delegate-tests--end one 5 "first")
+    (romacs-agent-tools--flush parent)
+    (should-not delivered)
+    (romacs-agent-delegate-tests--end two 6 "second")
+    (romacs-agent-tools--flush parent)
+    (should (equal (mapcar (lambda (w) (plist-get w :result)) (romacs-agent-tools--wakes-parse (car delivered)))
+                   '("first" "second")))))
 
 (ert-deftest romacs-agent-delegate-wake-rules ()
   (romacs-agent-delegate-tests--family ((ok "failure") (bad "failure") (quiet "none") (one "all") (two "all"))
@@ -575,7 +727,7 @@ message's record for TEXT, `interrupted' each interrupted."
   (romacs-agent-delegate-tests--sending parent
     (send a "stale")
     (setf (romacs-agent-state a) 'idle)
-    (send a "fresh" "replace")
+    (should (equal (gethash "delivery" (send a "fresh" "replace")) "sent"))
     (should (equal (mapcar #'cdr written) '("fresh")))
     (should (= (romacs-agent-queue-length a) 0))))
 
@@ -610,10 +762,12 @@ message's record for TEXT, `interrupted' each interrupted."
     (should (= (length (gethash (romacs-agent-id parent) romacs-agent-tools--copies)) 1))))
 
 (ert-deftest romacs-agent-delegate-a-copy-waits-for-its-wake-delivered ()
-  ;; The wake carrying a copy never reached the parent: the next carries it.
+  ;; The wake carrying a copy was dropped unwanted as it would go (its end
+  ;; answered meanwhile): the next carries it.
   (romacs-agent-delegate-tests--sending a
     (send b "X")
-    (cl-letf (((symbol-function 'romacs-agent-tools--deliver) (lambda (&rest _) nil)))
+    (cl-letf (((symbol-function 'romacs-agent-tools--deliver)
+               (lambda (_session _text _done valid &rest _) (romacs-agent-tools--mark-answered b 7) (funcall valid))))
       (romacs-agent-delegate-tests--end b 7 "B done")
       (romacs-agent-tools--flush parent))
     (romacs-agent-delegate-tests--end b 9 "B again")
@@ -831,7 +985,8 @@ message's record for TEXT, `interrupted' each interrupted."
       (should (equal (plist-get message :id) "m-u-1"))
       (should (equal (plist-get (plist-get message :from) :address) "dotfiles [ab12]"))
       (should (equal (plist-get (plist-get message :from) :name) "dotfiles"))
-      (should (eq (romacs-agent-received-message session "m-u-1") message))
+      ;; Kept to be answered, stamped with the turn that took it and its record's seq.
+      (should (equal (romacs-agent-received-message session "m-u-1") (append message '(:turn 1 :at 1))))
       (should (equal (romacs-agent--message-reply-line message)
                      "Reply to this message with SendMessage(to=\"dotfiles [ab12]\", message=...)."))
       ;; romacs_task_reply names the call to make instead.
@@ -1212,3 +1367,88 @@ message's record for TEXT, `interrupted' each interrupted."
       (should (equal (mapcar #'romacs-agent-id (romacs-agent-tools--subtree other))
                      (list (romacs-agent-id other) (romacs-agent-id a) (romacs-agent-id writer))))
       (dolist (session (list other writer)) (delete-directory (romacs-agent-dir session) t)))))
+
+;; romacs#408: what became of a sender's messages, in the task's status.
+
+(ert-deftest romacs-agent-delegate-a-cold-ack-restamps-a-received-message-s-turn ()
+  ;; A cold summary replayed the last turn alone: once its ack says the
+  ;; turns in full, the message that turn took says the turn's whole number.
+  (romacs-agent-delegate-tests--sending parent
+    (let ((id (gethash "messageId" (send a "check X"))))
+      (drain a)
+      (romacs-agent-delegate-tests--receive a (cdar messages) "check X")
+      (setf (romacs-agent-turns a) 1)
+      (romacs-agent--apply-ring-attached
+       a nil (romacs-mcp--object "attached" t "coldSummary" t "turns" 60 "state" "idle"))
+      (should (= (romacs-agent-turns a) 60))
+      (should (equal (romacs-agent-delegate-tests--sent a) `((,id "delivered" 60 :null)))))))
+
+(defun romacs-agent-delegate-tests--sent (task)
+  "What romacs_task_status says of the caller's messages to TASK, each
+\(MESSAGE-ID STATE TURN REPLY-ID), in its order."
+  (mapcar (lambda (row) (list (gethash "messageId" row) (gethash "state" row) (gethash "turn" row) (gethash "replyId" row)))
+          (gethash "sentMessages" (romacs-agent-tools--status-of (romacs-mcp--object "taskId" (romacs-agent-id task))))))
+
+(ert-deftest romacs-agent-delegate-a-sent-message-is-queued-then-delivered-then-replied ()
+  (romacs-agent-delegate-tests--sending parent
+    (setf (romacs-agent-driver-state parent) (list :ready t))
+    (let* ((id (gethash "messageId" (send a "check X"))))
+      ;; Its turn at work: queued behind it.
+      (should (equal (romacs-agent-delegate-tests--sent a) `((,id "queued" :null :null))))
+      ;; Written: delivered, its turn not yet journaled.
+      (drain a)
+      (should (equal (romacs-agent-delegate-tests--sent a) `((,id "delivered" :null :null))))
+      ;; Journaled back: the turn that took it, one past those it ended.
+      (setf (romacs-agent-turns a) 2)
+      (romacs-agent-delegate-tests--receive a (cdar messages) "check X")
+      (should (equal (romacs-agent-delegate-tests--sent a) `((,id "delivered" 3 :null))))
+      ;; Answered: replied, with the answer's id, as soon as it is written to the sender.
+      (cl-letf (((symbol-function 'romacs-agent-tools--caller) (lambda () (romacs-agent-id a))))
+        (let ((answer (gethash "messageId" (romacs-agent-tools--reply (romacs-mcp--object "messageId" id "text" "done")))))
+          (should (equal (romacs-agent-delegate-tests--sent a) nil))
+          (setf (romacs-agent-state parent) 'idle)
+          (romacs-agent--dispatch parent)
+          (cl-letf (((symbol-function 'romacs-agent-tools--caller) (lambda () (romacs-agent-id parent))))
+            (should (equal (romacs-agent-delegate-tests--sent a) `((,id "replied" 3 ,answer))))))))))
+
+(ert-deftest romacs-agent-delegate-a-replaced-message-is-superseded ()
+  (romacs-agent-delegate-tests--sending parent
+    (let* ((one (gethash "messageId" (send a "one")))
+           (two (gethash "messageId" (send a "two" "replace"))))
+      (should (equal (romacs-agent-delegate-tests--sent a) `((,two "queued" :null :null) (,one "superseded" :null :null))))
+      (drain a)
+      (should (equal (romacs-agent-delegate-tests--sent a) `((,two "delivered" :null :null) (,one "superseded" :null :null)))))))
+
+(ert-deftest romacs-agent-delegate-a-cancelled-task-s-message-is-dropped ()
+  (romacs-agent-delegate-tests--sending parent
+    (let ((id (gethash "messageId" (send a "one"))))
+      (cl-letf (((symbol-function 'romacs-agent-store-queued-clear) #'ignore))
+        (romacs-agent--clear-queue a))
+      (should (equal (romacs-agent-delegate-tests--sent a) `((,id "dropped" :null :null)))))))
+
+(ert-deftest romacs-agent-delegate-a-sender-sees-only-its-own-messages ()
+  ;; A sibling's message to the same task, and a task's result, are none of
+  ;; the caller's.
+  (romacs-agent-delegate-tests--sending parent
+    (let ((mine (gethash "messageId" (send a "from the parent")))
+          (theirs (cl-letf (((symbol-function 'romacs-agent-tools--caller) (lambda () (romacs-agent-id b))))
+                    (gethash "messageId" (send a "from b")))))
+      (should (equal (mapcar #'car (romacs-agent-delegate-tests--sent a)) (list mine)))
+      (cl-letf (((symbol-function 'romacs-agent-tools--caller) (lambda () (romacs-agent-id b))))
+        (should (equal (mapcar #'car (romacs-agent-delegate-tests--sent a)) (list theirs))))
+      ;; Another task: nothing of the parent's.
+      (should-not (romacs-agent-delegate-tests--sent b)))))
+
+(ert-deftest romacs-agent-delegate-two-senders-messages-are-each-delivered ()
+  ;; Kept across a restart or not, sent messages waiting for a turn's end
+  ;; go in one turn (romacs#171), each sender's read delivered.
+  (romacs-agent-delegate-tests--sending parent
+    (let ((mine (gethash "messageId" (send a "from the parent")))
+          (theirs (cl-letf (((symbol-function 'romacs-agent-tools--caller) (lambda () (romacs-agent-id b))))
+                    (gethash "messageId" (send a "from b")))))
+      (cl-flet ((theirs-read () (cl-letf (((symbol-function 'romacs-agent-tools--caller) (lambda () (romacs-agent-id b))))
+                                  (romacs-agent-delegate-tests--sent a))))
+        (drain a)
+        (should-not (romacs-agent-queue a))
+        (should (equal (romacs-agent-delegate-tests--sent a) `((,mine "delivered" :null :null))))
+        (should (equal (theirs-read) `((,theirs "delivered" :null :null))))))))

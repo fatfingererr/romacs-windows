@@ -59,10 +59,9 @@ fn word_done(cx: &mut Leaf<'_>, word: Value, end: i64) -> Next {
 
 fn casify_edit(cx: &mut Leaf<'_>, before: Value, saved: &[Value]) -> Next {
     let overlays = super::insdel::found_overlays(cx, before);
-    cx.change_deactivates_mark(saved[3] != Value::NIL)?;
     let (start, end) = (saved[0].integer_value().expect("start"), saved[1].integer_value().expect("end"));
     let word = saved[4];
-    let Some((first, last, added)) = cx.casify_region_edit(start, end, region_case(saved[2]))? else {
+    let Some((first, last, added)) = cx.casify_region_edit(start, end, region_case(saved[2]), saved[3] != Value::NIL)? else {
         return word_done(cx, word, end);
     };
     let new_end = end + added;

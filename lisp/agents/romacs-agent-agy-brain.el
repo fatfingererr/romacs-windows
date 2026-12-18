@@ -48,6 +48,20 @@
     (let ((trimmed (string-trim value)))
       (unless (string-empty-p trimmed) trimmed))))
 
+(defun romacs-agent--agy-first-line (text)
+  "First non-blank trimmed line of TEXT, or nil."
+  (when (and (stringp text) (string-match "\\`[ \t\n\r]*\\([^\n\r]+\\)" text))
+    (let ((line (string-trim (match-string 1 text))))
+      (unless (string-empty-p line) line))))
+
+(defun romacs-agent--agy-bg-title (raw-name input)
+  "What the row of tool RAW-NAME, run in the background with INPUT, says:
+its description, else its command's first line, else RAW-NAME."
+  (let ((input (and (hash-table-p input) input)))
+    (or (romacs-agent--agy-non-blank (and input (romacs-agent--value (gethash "description" input))))
+        (romacs-agent--agy-first-line (and input (romacs-agent--value (gethash "command" input))))
+        raw-name)))
+
 (defun romacs-agent--agy-keep-seen (seen ids)
   "Return SEEN with non-nil string IDS added and deduped."
   (let ((next seen))
@@ -59,13 +73,22 @@
   "Promote `:bg-candidates' in STATE out of `:open-tools' into `:bg-tools'.
 Return a handshake state patch plist when any candidate moved, or nil."
   (when-let* ((cands (plist-get state :bg-candidates)))
-    (let ((open (cl-remove-if (lambda (id) (member id cands)) (plist-get state :open-tools)))
-          (bg (romacs-agent--agy-keep-seen (plist-get state :bg-tools) cands)))
+    (let ((open (cl-remove-if (lambda (id) (assoc id cands)) (plist-get state :open-tools)))
+          (bg (romacs-agent--agy-keep-seen (plist-get state :bg-tools) (mapcar #'car cands))))
       (list :open-tools open :bg-candidates nil :bg-tools bg))))
 
-(defun romacs-agent--agy-tool-bg-patch (state id raw-name ended)
+(defun romacs-agent--agy-bg-started (state)
+  "The worker `task' events of the `:bg-candidates' in STATE that move to
+the background (`romacs-agent--agy-promote-bg-tools'): a command running
+there is a worker of its session, its row in the chat, until it ends."
+  (mapcar (lambda (cand)
+            (list :type 'task :id (car cand) :state 'started :background t :title (cdr cand)))
+          (reverse (plist-get state :bg-candidates))))
+
+(defun romacs-agent--agy-tool-bg-patch (state id raw-name ended &optional title)
   "Build `:open-tools', `:bg-candidates', and `:bg-tools' patch for tool ID.
-RAW-NAME is the normalized tool name; ENDED is non-nil when the call ended."
+RAW-NAME is the normalized tool name; ENDED is non-nil when the call ended.
+A candidate is (ID . TITLE), TITLE what its row says once in the background."
   (let* ((open (plist-get state :open-tools))
          (cands (plist-get state :bg-candidates))
          (bg (plist-get state :bg-tools))
@@ -73,11 +96,11 @@ RAW-NAME is the normalized tool name; ENDED is non-nil when the call ended."
          (next-open (cond (ended (remove id open))
                           ((or in-bg (member id open)) open)
                           (t (cons id open))))
-         (next-cands (cond (ended (remove id cands))
+         (next-cands (cond (ended (cl-remove id cands :key #'car :test #'equal))
                            ((and (not in-bg)
                                  (member raw-name romacs-agent--agy-bg-tool-names)
-                                 (not (member id cands)))
-                            (cons id cands))
+                                 (not (assoc id cands)))
+                            (cons (cons id (or title raw-name)) cands))
                            (t cands)))
          (next-bg (if ended (remove id bg) bg)))
     (append (unless (equal next-open open) (list :open-tools next-open))

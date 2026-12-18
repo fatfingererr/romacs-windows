@@ -3,13 +3,13 @@
 //! list is evaluated as GNU compiles it. The advice is in place before
 //! bytecomp.el loads, so its own load-time calls see it. cc-defs.el's
 //! `(if (byte-code-function-p f) f (byte-compile f))' is the consumer.
-use romacs_vm::Vm;
+use romacs_vm::{Local, Vm};
 #[path = "support/gnu_ert_vm.rs"]
 mod gnu_ert_vm;
 
 fn query(vm: &mut Vm, form: &str) -> String {
     let source = format!("(condition-case e (prin1-to-string {form}) (error (format \"signal %S\" e)))");
-    match vm.eval_source(&source).and_then(|v| v.display()) {
+    match vm.eval_source(&source).and_then(Local::display) {
         Ok(text) => serde_json::from_str::<String>(&text).unwrap_or(text),
         Err(error) => format!("VM error: {error}"),
     }
@@ -82,9 +82,6 @@ fn byte_compile_of_a_lambda_list_evaluates_eval_when_compile_once() {
     // An alias made before the form that calls it, as byte-run.el makes
     // `inline' (VM2-SPECIAL-ALIAS1).
     query(&mut vm, "(defalias 'bfv-progn (symbol-function 'progn))");
-    for (form, expected) in [
-        ("(list (bfv-progn 1 2) (let ((x 1)) (inline (setq x 5) x)) (special-form-p 'inline))", "(2 5 t)"),
-    ] {
-        assert_eq!(query(&mut vm, form), expected, "{form}");
-    }
+    let form = "(list (bfv-progn 1 2) (let ((x 1)) (inline (setq x 5) x)) (special-form-p 'inline))";
+    assert_eq!(query(&mut vm, form), "(2 5 t)", "{form}");
 }

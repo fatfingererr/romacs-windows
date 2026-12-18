@@ -16,6 +16,50 @@
 
 ;;; Code:
 
+(defvar romacs-custom--settling nil
+  "While an outermost theme operation runs (`romacs-custom--settle'), a
+cons whose cdr lists the functions deferred to its end.")
+
+(defun romacs-custom-when-settled (function)
+  "Call FUNCTION once the outermost `load-theme', `enable-theme' or
+`disable-theme' in progress has run, however often it is asked meanwhile;
+outside one, now.  Their hooks run for `user', for the themes a hook
+disables and for a reloaded theme's old copy, so a function deriving
+faces from the themes', asked by each, runs once."
+  (cond ((null romacs-custom--settling) (funcall function))
+        ((not (memq function (cdr romacs-custom--settling)))
+         (setcdr romacs-custom--settling (append (cdr romacs-custom--settling) (list function))))))
+
+(defun romacs-custom--settle (thunk)
+  "Call THUNK, then what theme hooks deferred meanwhile
+\(`romacs-custom-when-settled'), even if it fails, unless an outer call
+runs them."
+  (let ((deferred (and (null romacs-custom--settling) (list 'settling))))
+    (unwind-protect
+        (let ((romacs-custom--settling (or romacs-custom--settling deferred)))
+          (funcall thunk))
+      (mapc #'funcall (cdr deferred)))))
+
+;; Clear legacy `interactive-form' property or settle advice on live reload.
+(when (fboundp 'romacs-custom--settle-load-theme)
+  (advice-remove 'load-theme 'romacs-custom--settle-load-theme))
+(put 'load-theme 'interactive-form nil)
+
+(defvar romacs-custom--orig-load-theme
+  (if (boundp 'romacs-custom--orig-load-theme)
+      romacs-custom--orig-load-theme
+    (symbol-function 'load-theme))
+  "GNU `load-theme' function saved before `romacs-custom' wraps it.")
+
+(defun load-theme (theme &optional no-confirm no-enable)
+  "Load Custom theme named THEME from its file and possibly enable it.
+Runs GNU `load-theme' inside `romacs-custom--settle' so derived faces
+rebuild once, and reads THEME interactively with `romacs-theme-preview-read'."
+  (interactive (romacs-theme-preview-read))
+  (romacs-custom--settle
+   (lambda ()
+     (funcall romacs-custom--orig-load-theme theme no-confirm no-enable))))
+
 (defun enable-theme (theme)
   "Reenable all variable and face settings defined by THEME.
 THEME should be either `user', or a theme loaded via `load-theme'.
@@ -33,6 +77,13 @@ After THEME has been enabled, runs `enable-theme-functions'."
 		       obarray (lambda (sym) (get sym 'theme-settings)) t))))
   (unless (custom-theme-p theme)
     (error "Undefined Custom theme %s" theme))
+  (romacs-custom--settle
+   (lambda ()
+     (romacs-custom--enable-settings theme)
+     (romacs-custom--enabled theme))))
+
+(defun romacs-custom--enable-settings (theme)
+  "Recalculate the variables and faces THEME sets, enabling it."
   (let ((tail (get theme 'theme-settings)) ; '(prop symbol theme value)
         ;; We are enabling the theme, so don't inhibit enabling it.  (Bug#34027)
         (custom--inhibit-theme-enable nil))
@@ -65,7 +116,12 @@ After THEME has been enabled, runs `enable-theme-functions'."
           ;; Ignore `custom-enabled-themes' and `custom-safe-themes'.
           (unless (memq symbol '(custom-enabled-themes custom-safe-themes))
             (custom-theme-recalc-variable symbol))))
-      (setq tail (cdr tail))))
+      (setq tail (cdr tail)))))
+
+(defun romacs-custom--enabled (theme)
+  "Put THEME, just enabled, first among `custom-enabled-themes' under
+`user', then run `enable-theme-functions' for it.  `enable-theme' runs
+what they defer (`romacs-custom-when-settled') after, even if one fails."
   (unless (eq theme 'user)
     (setq custom-enabled-themes
 	  (cons theme (remq theme custom-enabled-themes)))
@@ -85,42 +141,50 @@ After THEME has been disabled, runs `disable-theme-functions'."
                        (mapcar #'symbol-name custom-enabled-themes)
 		       nil t))))
   (when (custom-theme-enabled-p theme)
-    (let ((tail (get theme 'theme-settings)))
-      (while (setq tail (romacs--theme-disable-faces theme tail))
-	(let* ((s (car tail))
-	       (prop   (car s))
-	       (symbol (cadr s))
-	       (val (assq-delete-all theme (get symbol prop))))
-          (put symbol prop val)
-	  (when (eq prop 'theme-value)
-            (custom-theme-recalc-variable symbol)
-            ;; We might have to reset the stashed value of the variable, if
-            ;; no other theme is customizing it.  Without this, loading a theme
-            ;; that has a setting for an unbound user option and then disabling
-            ;; it will leave this lingering setting for the option, and if then
-            ;; Emacs evaluates the defcustom the saved-value might be used to
-            ;; set the variable.  (Bug#20766)
-            (unless (get symbol 'theme-value)
-              (put symbol 'saved-value nil))))
-        (setq tail (cdr tail))))
-    ;; Recompute faces on all frames.
-    (dolist (frame (frame-list))
-      ;; We must reset the fg and bg color frame parameters, or
-      ;; `face-set-after-frame-default' will use the existing
-      ;; parameters, which could be from the disabled theme.
-      (set-frame-parameter frame 'background-color
-                           (custom--frame-color-default
-                            frame :background "background" "Background"
-                            "unspecified-bg" "white"))
-      (set-frame-parameter frame 'foreground-color
-                           (custom--frame-color-default
-                            frame :foreground "foreground" "Foreground"
-                            "unspecified-fg" "black"))
-      (face-set-after-frame-default frame))
-    (setq custom-enabled-themes
-          (delq theme custom-enabled-themes))
-    ;; Allow callers to react to the disabling.
-    (run-hook-with-args 'disable-theme-functions theme)))
+    (romacs-custom--settle
+     (lambda ()
+       (romacs-custom--disable-settings theme)
+       (romacs-custom--reset-frame-colours)
+       (setq custom-enabled-themes (delq theme custom-enabled-themes))
+       ;; Allow callers to react to the disabling.
+       (run-hook-with-args 'disable-theme-functions theme)))))
+
+(defun romacs-custom--disable-settings (theme)
+  "Take THEME's variable and face settings away."
+  (let ((tail (get theme 'theme-settings)))
+    (while (setq tail (romacs--theme-disable-faces theme tail))
+      (let* ((s (car tail))
+             (prop (car s))
+             (symbol (cadr s))
+             (val (assq-delete-all theme (get symbol prop))))
+        (put symbol prop val)
+        (when (eq prop 'theme-value)
+          (custom-theme-recalc-variable symbol)
+          ;; We might have to reset the stashed value of the variable, if
+          ;; no other theme is customizing it.  Without this, loading a theme
+          ;; that has a setting for an unbound user option and then disabling
+          ;; it will leave this lingering setting for the option, and if then
+          ;; Emacs evaluates the defcustom the saved-value might be used to
+          ;; set the variable.  (Bug#20766)
+          (unless (get symbol 'theme-value)
+            (put symbol 'saved-value nil))))
+      (setq tail (cdr tail)))))
+
+(defun romacs-custom--reset-frame-colours ()
+  "Recompute faces on all frames, after a theme is disabled."
+  (dolist (frame (frame-list))
+    ;; We must reset the fg and bg color frame parameters, or
+    ;; `face-set-after-frame-default' will use the existing
+    ;; parameters, which could be from the disabled theme.
+    (set-frame-parameter frame 'background-color
+                         (custom--frame-color-default
+                          frame :background "background" "Background"
+                          "unspecified-bg" "white"))
+    (set-frame-parameter frame 'foreground-color
+                         (custom--frame-color-default
+                          frame :foreground "foreground" "Foreground"
+                          "unspecified-fg" "black"))
+    (face-set-after-frame-default frame)))
 
 ;;;; Previewing a theme
 
@@ -305,8 +369,6 @@ what the reader chose, `load-theme' goes on to load."
             (minibuffer-with-setup-hook (:append #'romacs-theme-preview--setup)
               (completing-read prompt names))))))
      nil nil)))
-
-(put 'load-theme 'interactive-form '(interactive (romacs-theme-preview-read)))
 
 (provide 'romacs-custom)
 ;;; romacs-custom.el ends here

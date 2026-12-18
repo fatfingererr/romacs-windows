@@ -2,19 +2,17 @@
 //! premultiplied blending, over the renderer's existing vertex layouts.
 
 use super::targets::{SAMPLE_COUNT, TARGET_FORMAT};
-use crate::vertex::{GlyphVertex, RectVertex, RoundedRectVertex};
+use crate::vertex::{RectVertex, RoundedRectVertex};
 
 pub(super) struct Pipelines {
     pub uniform_layout: wgpu::BindGroupLayout,
-    /// Texture + filtering sampler: the glyph atlas's layout, reused for
-    /// sampled targets, images and surfaces.
+    /// Texture + filtering sampler (the glyph atlas's layout) for sampled
+    /// targets, images and surfaces.
     pub texture_layout: wgpu::BindGroupLayout,
     pub sampler: wgpu::Sampler,
     pub rect: wgpu::RenderPipeline,
     pub sample: wgpu::RenderPipeline,
     pub fill: wgpu::RenderPipeline,
-    pub glyph_mask: wgpu::RenderPipeline,
-    pub glyph_color: wgpu::RenderPipeline,
 }
 
 impl Pipelines {
@@ -61,20 +59,6 @@ impl Pipelines {
                 "vs_fill",
                 "fs_fill",
                 RectVertex::desc(),
-            ),
-            glyph_mask: make(
-                "scene glyph mask",
-                &textured,
-                "vs_glyph",
-                "fs_glyph_mask",
-                GlyphVertex::desc(),
-            ),
-            glyph_color: make(
-                "scene glyph color",
-                &textured,
-                "vs_glyph",
-                "fs_glyph_color",
-                GlyphVertex::desc(),
             ),
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("scene source sampler"),

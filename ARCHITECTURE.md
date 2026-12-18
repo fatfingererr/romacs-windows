@@ -55,9 +55,10 @@ over `AF_UNIX` sockets (`CONTRACT.md`), the agents' on Windows over named pipes.
 | Faces, themes, fonts | `crates/romacs-face`, `crates/romacs-font` |
 | Drawing | `crates/romacs-display-runtime` (the render thread), `romacs-renderer-wgpu`, `romacs-scene` |
 | Images | `crates/romacs-imaging` |
+| 3D models: OBJ parsing, scene budgets, camera fitting, scene manifests | `crates/romacs-model` (pure, no I/O); the GPU side in `crates/romacs-renderer-wgpu/src/model/` |
 | Documents (PDF engine) | `crates/romacs-documents` |
 | The browser helper, the one process that loads libcef | `crates/romacs-browser`; its records and runtime staging in `crates/romacs-browser-proto` |
-| The browser's frames: DMA-BUF import into the renderer's device, and the thread that copies each paint | `crates/romacs-dmabuf`; `crates/romacs-display-runtime/src/browser_frames.rs` |
+| Other processes' pictures (the browser's frames, `surface-frames` peers): DMA-BUF import into the renderer's device, shared-memory uploads, and the thread per stream that copies each paint | `crates/romacs-dmabuf`; `crates/romacs-display-runtime/src/external_frames.rs`; the wire class `crates/romacs-record/src/surface.rs`, described in `doc/external-surfaces.org` |
 | The mode line's icon font, the logo | `crates/romacs-icon-font`, `crates/romacs-logo` |
 | Agents (MCP relay, sessions) | `crates/romacs-mcp`, `lisp/agents/`; over a tailnet `crates/romacs-relay`; attachments' outgoing copies `crates/romacs-attach`; harness logs read as transcript pages `crates/romacs-vm/src/agent_log/` |
 | Built-in mail: the index, search, sync and send daemon, and its UI | `crates/romacs-mail`, `lisp/mail/` |
@@ -72,7 +73,7 @@ over `AF_UNIX` sockets (`CONTRACT.md`), the agents' on Windows over named pipes.
 | Bundled packages' test suites | `test/packages/<name>/` (`make check`) |
 | Benchmark inputs | `test/bench/` |
 | Scripts and tools, with their tests | `tools/` (commands), `tools/lib/` (modules), `tools/tests/` |
-| Test harness crates | `crates/romacs-infra` (isolated display sessions), `crates/romacs-gui-tests` (GUI scenarios), `crates/romacs-gui-oracle` (scene checks over captures), `crates/romacs-test-fonts` (pinned font fixtures), `crates/romacs-vm-test-build` and `crates/romacs-vm-gui-test-build` (test module lists made at build) |
+| Test harness crates | `crates/romacs-infra` (isolated display sessions), `crates/romacs-gui-oracle` (scene checks over captures), `crates/romacs-test-fonts` (pinned font fixtures), `crates/romacs-vm-test-build` and `crates/romacs-vm-gui-test-build` (test module lists made at build) |
 | Decisions checks enforce | `ledger/`: pins, censuses, `divergences/` |
 | Where Romacs differs from GNU, and why | `ledger/divergences/<ID>.md` |
 | Packaging | `nix/`, `flake.nix`, `tools/package-release` |
@@ -107,8 +108,8 @@ not.
   the snapshot types of `romacs-layout-input` and the host traits; it depends
   on no renderer, layout engine, font, video or webview crate.
 - `romacs-display-protocol`, `romacs-layout-input`, `romacs-layout`,
-  `romacs-face`, `romacs-font` and `romacs-regex` hold no evaluator and are
-  tested without a VM.
+  `romacs-face`, `romacs-font`, `romacs-model` and `romacs-regex` hold no
+  evaluator and are tested without a VM.
 - `test/gnu/test/` is byte-identical to GNU's test suite at the pin, less
   its declared exclusions; `tools/check-derived` verifies it.
 - A deliberate difference from GNU is one file in `ledger/divergences/`.

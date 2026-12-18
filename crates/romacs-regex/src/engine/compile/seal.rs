@@ -28,16 +28,13 @@ pub(crate) fn validate_sealed_buffer(pattern: &CompiledPattern) -> bool {
     let mut pc = 0usize;
     while pc < len {
         is_boundary[pc] = true;
-        let Some(op) = RegexOp::from_byte(bytecode[pc]) else {
+        if RegexOp::from_byte(bytecode[pc]).is_none() {
             return false;
-        };
+        }
         let Some(op_len) = opcode_len(bytecode, pc) else {
             return false;
         };
         if pc + op_len > len {
-            return false;
-        }
-        if matches!(op, RegexOp::Charset | RegexOp::CharsetNot) && bytecode[pc + 1] & 0x80 != 0 {
             return false;
         }
         pc += op_len;

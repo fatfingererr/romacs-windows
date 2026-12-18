@@ -200,6 +200,8 @@ and load nothing when none is."
 (load "romacs-help.el" nil t t)
 ;; GNU's eval.c `funcall-with-delayed-message', over a timer.
 (load "romacs-eval.el" nil t t)
+;; GNU primitives absent by design signal why, not `void-function'.
+(load "romacs-absent.el" nil t t)
 (load "font-core.el" nil t t)
 (load "emacs-lisp/syntax.el" nil t t)
 ;; The syntax summaries' switches (ledger/divergences VM2-SYNTAX-SUMMARIES).
@@ -436,6 +438,17 @@ no wrapper forms."
                   (funcall thunk)
                 (eval (car (or saved (get symbol 'standard-value)))))))
     (funcall (or (get symbol 'custom-set) #'set-default) symbol val)))
+(defun romacs--messages-buffer-start ()
+  "Make the *Messages* buffer every session starts with, as GNU does.
+emacs.c main logs an empty message, which makes the buffer, so
+`kill-buffer' and `other-buffer' may fall back on it and batch has it
+too; normal-top-level (startup.el:736) puts it in `messages-buffer-mode'
+with *scratch*'s directory.  Romacs's log (lisp/vm/message.el) would
+otherwise make it only at the first message."
+  (let ((dir default-directory))
+    (with-current-buffer (get-buffer-create messages-buffer-name)
+      (messages-buffer-mode)
+      (setq default-directory (or dir (expand-file-name "~/"))))))
 (defun romacs-batch-startup ()
   "Take the per-process steps of startup.el's `command-line', as batch does.
 The per-user directory is found as `normal-top-level' finds it, then the
@@ -459,6 +472,7 @@ and `after-init-time' its clock."
         ;; The frame init_display made; a window session has none
         ;; (lisp/session/romacs-gui-loadup.el).
         (setq terminal-frame (selected-frame))
+        (romacs--messages-buffer-start)
         (romacs--startup-environment)
         (let ((user-emacs-directory-warning nil))
           (mapc #'romacs--reevaluate-delayed-setting romacs-loadup-delayed-init-variables))

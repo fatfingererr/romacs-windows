@@ -11,7 +11,7 @@ pub(crate) mod seal;
 
 use crate::case_table::EmacsText;
 use crate::engine::class::{regex_char_to_unibyte, regex_unibyte_to_char};
-use crate::engine::compile::charset::compile_charset;
+use crate::engine::compile::charset::{compile_charset, flag_ascii_class_charsets};
 use crate::engine::compile::repeat::{
     compile_interval, compile_repetition, parse_interval, split_trailing_exactn_atom_if_needed,
 };
@@ -102,7 +102,6 @@ pub fn regex_compile_lisp_with_translation(
     buf.multibyte = pattern.is_multibyte();
     buf.target_multibyte = pattern.is_multibyte();
     buf.translate = translation;
-    let _case_fold = buf.translate.is_some();
 
     let pattern_bytes = pattern.emacs_bytes();
     let plen = pattern_bytes.len();
@@ -795,6 +794,7 @@ pub fn regex_compile_lisp_with_translation(
     // smart-jump resolution so it sees final `on_failure_jump`s, and before
     // fastmap population so the fastmap walk observes the fused op.
     fuse_syntaxspec_alternations(&mut buf);
+    flag_ascii_class_charsets(&mut buf);
 
     // Populate the fastmap for search-time position skipping.  The
     // standard syntax table stands in for `[[:word:]]`/`[[:space:]]`

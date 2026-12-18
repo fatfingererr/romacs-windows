@@ -118,7 +118,7 @@ fn frame_alist(cx: &mut Leaf<'_>, frame: Value, font: bool) -> std::result::Resu
     let name_key = cx.intern("name");
     let name = stored.iter().find(|(k, _)| *k == name_key).map_or(Value::NIL, |(_, v)| *v);
     let mut alist: Vec<(Value, Value)> = stored.into_iter().filter(|(k, _)| *k != name_key).collect();
-    let mut store = |alist: &mut Vec<(Value, Value)>, key: Value, value: Value| match alist.iter_mut().find(|(k, _)| *k == key) {
+    let store = |alist: &mut Vec<(Value, Value)>, key: Value, value: Value| match alist.iter_mut().find(|(k, _)| *k == key) {
         Some(entry) => entry.1 = value,
         None => alist.insert(0, (key, value)),
     };
@@ -181,14 +181,11 @@ fn frame_alist(cx: &mut Leaf<'_>, frame: Value, font: bool) -> std::result::Resu
         }
         store(&mut alist, cx.intern("menu-bar-lines"), Value::integer(0).unwrap());
         store(&mut alist, cx.intern("tab-bar-lines"), Value::integer(0).unwrap());
-        store(&mut alist, cx.intern("buffer-list"), Value::NIL);
-        store(&mut alist, cx.intern("buried-buffer-list"), Value::NIL);
+        for (key, value) in cx.windows().frame_buffer_parameters(frame)? { store(&mut alist, key, value); }
         return Ok(alist);
     }
     store(&mut alist, cx.intern("unsplittable"), Value::NIL);
-    // VM2 keeps no per-frame buffer selection history (VM2-FRAME1).
-    store(&mut alist, cx.intern("buffer-list"), Value::NIL);
-    store(&mut alist, cx.intern("buried-buffer-list"), Value::NIL);
+    for (key, value) in cx.windows().frame_buffer_parameters(frame)? { store(&mut alist, key, value); }
     // make_initial_frame: one menu-bar line while menu-bar-mode is on.
     let menu = cx.intern("menu-bar-mode");
     let lines = if cx.variable_value(menu)?.is_some_and(|v| v != Value::NIL) { 1 } else { 0 };
@@ -252,11 +249,10 @@ fn alpha_lower_limit(cx: &mut Leaf<'_>) -> std::result::Result<f32, Fault> {
 /// opacity of the backgrounds the frame paints; `left-fringe' and
 /// `right-fringe' its fringes; `right-divider-width', `bottom-divider-width'
 /// and `internal-border-width' the gaps between and around its windows;
-/// `tab-bar-lines' its tab bar; `romacs-pane-header' its panes' headers,
-/// `pill' or `strip', else none (VM2-PANE-HEADER), and
-/// `romacs-pane-header-header-line' where their header lines go. Other parameters, and every parameter of a
-/// frame without a window system, are only stored; but an owner's frames,
-/// laid out for its master's display, take their fringes.
+/// `tab-bar-lines' its tab bar; `romacs-pane-header' its panes' headers, `pill' or `strip', else
+/// none (VM2-PANE-HEADER), and `romacs-pane-header-header-line' where their header lines go;
+/// `fullscreen' its native window's state. Other parameters, and every parameter of a frame
+/// without a window system, are only stored; but an owner's frames, laid out for its master's display, take their fringes.
 fn handle_frame_parameter(cx: &mut Leaf<'_>, frame: Value, key: Value, value: Value) -> std::result::Result<(), Fault> {
     if cx.kind(key) != leaf::Kind::Symbol { return Ok(()); }
     let fringe = [cx.intern("left-fringe"), cx.intern("right-fringe")].iter().position(|&k| k == key);
@@ -270,6 +266,8 @@ fn handle_frame_parameter(cx: &mut Leaf<'_>, frame: Value, key: Value, value: Va
         cx.windows().set_frame_divider(frame, side, natnum(value)?)
     } else if key == cx.intern("internal-border-width") {
         cx.windows().set_frame_internal_border(frame, natnum(value)?)
+    } else if key == cx.intern("fullscreen") {
+        cx.windows().set_frame_fullscreen(frame, value)
     } else if key == cx.intern("tab-bar-lines") {
         // pgtk_set_tab_bar_lines (pgtkfns.c:444): an integer >= 0, else 0.
         let lines = value.integer_value().filter(|&n| n >= 0).map_or(0, |n| n.min(i64::from(i32::MAX)) as u32);
@@ -280,8 +278,7 @@ fn handle_frame_parameter(cx: &mut Leaf<'_>, frame: Value, key: Value, value: Va
         let background = opacity(cx, value)?.unwrap_or(1.0);
         cx.windows().set_frame_background_alpha(frame, background)
     } else if key == cx.intern("alpha") {
-        let alpha = alpha_pair(cx, value)?;
-        let limit = alpha_lower_limit(cx)?;
+        let (alpha, limit) = (alpha_pair(cx, value)?, alpha_lower_limit(cx)?);
         cx.windows().set_frame_alpha(frame, alpha, limit)
     } else if let Some(attribute) = [(cx.intern("foreground-color"), ":foreground"), (cx.intern("background-color"), ":background")]
         .iter().find(|(k, _)| *k == key).map(|&(_, attribute)| attribute)

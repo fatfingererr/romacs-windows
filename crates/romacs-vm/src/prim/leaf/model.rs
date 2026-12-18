@@ -8,6 +8,7 @@ use romacs_display_protocol::model::{
     MODEL_EDGE_RANGE, MODEL_MAX_HIGHLIGHT_LAYERS, MODEL_MAX_MESHES, ModelChange, ModelHighlightLayer, ModelMeshDisplay,
     ModelMeshMode, ModelMeshSpec, ModelTarget, ModelView,
 };
+use romacs_display_protocol::{SurfaceFilter, SurfaceFit, SurfacePresentation};
 
 /// The most elements a target plist has: :mesh :kind :face :barycentric
 /// :tolerance, each with its value.
@@ -282,38 +283,57 @@ impl Leaf<'_> {
 
     /// The slot a `(surface :id ID :width WIDTH :height HEIGHT)` display
     /// spec shows: WIDTH x HEIGHT pixels standing on the baseline, holding
-    /// live surface ID.  None for a malformed spec or a freed surface,
-    /// whose text then shows instead.
+    /// live surface ID, fit as `:fit`, `:aspect` and `:filter` say.  None
+    /// for a malformed spec or a freed surface, whose text then shows instead.
     pub(crate) fn surface_glyph(&self, spec: Value) -> Option<romacs_layout_input::InlineImage> {
         let plist = self.vm.list_values(spec).ok()?;
         let plist = plist.get(1..)?;
         let id = u32::try_from(self.model_plist_get(plist, ":id")?.integer_value()?).ok()?;
         let edge = |key| self.model_plist_get(plist, key)?.integer_value().filter(|n| SURFACE_EDGE_RANGE.contains(n));
         let (width, height) = (edge(":width")?, edge(":height")?);
+        let presentation = self.surface_presentation(plist)?;
         self.vm.ui_ref(|ui| ui.display.as_ref().and_then(|d| d.surfaces.meshes(id))).flatten()?;
         Some(romacs_layout_input::InlineImage {
-            byte: 0, image: 0, surface: id, width, ascent: height, descent: 0, body_x: 0, body_y: 0,
+            byte: 0, image: 0, surface: id, presentation, width, ascent: height, descent: 0, body_x: 0, body_y: 0,
             source: (0, 0, width, height), full: (width, height), relief: 0, relief_background: None,
         })
     }
 
-    /// `romacs-surface-destroy` ID: free a live surface; a freed or unknown
-    /// one is left alone, so a finalizer after an explicit destroy is safe.
-    /// ID must be a fixnum.
-    pub(crate) fn surface_destroy(&mut self, id: Value) -> Out {
-        let n = id.integer_value().ok_or_else(|| Fault::Wrong("fixnump", id))?;
-        let Ok(id) = u32::try_from(n) else { return Ok(Value::NIL) };
-        let freed = self.vm.with_display(|display| {
-            let freed = display.surfaces.remove(id);
-            if freed { display.host.free_surface(id); }
-            freed
-        }).unwrap_or(false);
-        if freed {
-            // Its glyphs show their text from the next redisplay: every
-            // window republishes, as after `force-window-update' nil.
-            self.vm.display_state.free_realized_faces();
-            return Ok(Value::TRUE);
-        }
-        Ok(Value::NIL)
+    /// A surface spec PLIST's `:fit`, `:aspect` and `:filter`, each nil or
+    /// absent for the default; None when one is not a value it takes.
+    fn surface_presentation(&self, plist: &[Value]) -> Option<SurfacePresentation> {
+        let given = |key| self.model_plist_get(plist, key).filter(|&v| v != Value::NIL);
+        // Absent: Some(None); a symbol: Some(Some(NAME)); anything else: None.
+        let name = |key| match given(key) {
+            None => Some(None),
+            Some(value) => self.symbol_name(value).ok().map(Some),
+        };
+        let aspect = match given(":aspect") {
+            None => None,
+            Some(value) => Some(self.model_number(value, "aspect").ok().filter(|r| r.is_finite() && *r > 0.0)?),
+        };
+        #[expect(clippy::cast_possible_truncation, reason = "an aspect ratio needs no more than f32")]
+        let aspect = aspect.map(|r| r as f32);
+        Some(SurfacePresentation { fit: surface_fit(name(":fit")?.as_deref())?, aspect, filter: surface_filter(name(":filter")?.as_deref())? })
+    }
+}
+
+/// The fit a `:fit` symbol NAME names, `Default` without one.
+fn surface_fit(name: Option<&str>) -> Option<SurfaceFit> {
+    match name {
+        None => Some(SurfaceFit::Default),
+        Some("native") => Some(SurfaceFit::Native),
+        Some("contain") => Some(SurfaceFit::Contain),
+        Some("fill") => Some(SurfaceFit::Fill),
+        Some(_) => None,
+    }
+}
+
+/// The filter a `:filter` symbol NAME names, linear without one.
+fn surface_filter(name: Option<&str>) -> Option<SurfaceFilter> {
+    match name {
+        None | Some("linear") => Some(SurfaceFilter::Linear),
+        Some("nearest") => Some(SurfaceFilter::Nearest),
+        Some(_) => None,
     }
 }

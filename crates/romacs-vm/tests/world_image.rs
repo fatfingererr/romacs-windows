@@ -118,6 +118,7 @@ fn act_in_role() -> bool {
         }
         Ok("probe") => probe(),
         Ok("probe-race") => probe_race(),
+        Ok("alloc-race") => alloc_race(&store.unwrap()),
         Ok("launch-reserved") => launch_reserved(&store.unwrap()),
         Ok("pages") => pages(&store.unwrap()),
         Ok("heap") => heap(&store.unwrap()),
@@ -308,6 +309,33 @@ fn probe_race() {
     outcomes.sort();
     println!("WORLD-IMAGE {}", json!({"outcomes": outcomes, "restore": format!("{:?}", arena::restore_outcome()),
                                        "kept": arena::mapped_image().is_some()}));
+}
+
+/// Adopt the image in STORE while threads allocate small blocks without
+/// pause: whether a block any of them got lies in the image. One that read
+/// the route before the adoption and waited for the lock while it mapped
+/// the image must take its block from anywhere but the image.
+fn alloc_race(store: &Path) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let file = std::fs::File::open(image(store)).unwrap();
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let threads: Vec<_> = (0..4).map(|_| {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            let mut got = Vec::with_capacity(1 << 20);
+            while !stop.load(Ordering::Relaxed) && got.len() < got.capacity() {
+                got.push(std::hint::black_box(Box::new([0u8; 64])).as_ref().as_ptr() as usize);
+            }
+            got
+        })
+    }).collect();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let restore = format!("{:?}", arena::adopt(&file));
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    stop.store(true, Ordering::Relaxed);
+    let (base, reserve) = arena::current_range().unwrap();
+    let taken = threads.into_iter().flat_map(|t| t.join().unwrap()).filter(|at| (base..base + reserve).contains(at)).count();
+    println!("WORLD-IMAGE {}", json!({"restore": restore, "taken_from_image": taken}));
 }
 
 /// Where the image in STORE was made: its arena's base, from its header.
@@ -684,7 +712,7 @@ fn block() -> usize {
 
 /// The whole kernel pages within the LEN bytes at AT, by number.
 fn whole_pages(at: usize, len: usize) -> std::ops::Range<usize> {
-    at.next_multiple_of(page()) / page()..(at + len) / page()
+    at.div_ceil(page())..(at + len) / page()
 }
 
 /// How many of the whole kernel pages within the LEN bytes at AT are this
@@ -784,6 +812,10 @@ fn a_restored_process_allocates_from_the_system_and_an_arena_returns_a_freed_pea
     let store = scratch.join("store");
     assert_eq!(outcome(&mut child_of(HEAP, "launch", &store)), restored());
     assert_eq!(outcome(&mut child_of(HEAP, "heap", &store)), json!({"outside": true, "used_kept": true}).to_string());
+    // Allocations racing the adoption take no block of the image.
+    for _ in 0..3 {
+        assert_eq!(outcome(&mut child_of(HEAP, "alloc-race", &store)), json!({"restore": "Mapped", "taken_from_image": 0}).to_string());
+    }
     assert_eq!(outcome(&mut child_of(HEAP, "trim", &store)), json!({"returned": true, "slack": true, "collected": true}).to_string());
     let _ = std::fs::remove_dir_all(&scratch);
 }
@@ -1360,6 +1392,27 @@ fn a_store_is_refused_under_a_home_or_cache_others_could_replace() {
     let store = home.join("cache/romacs/worlds");
     assert_eq!(outcome(child_of(ANCESTORS, "launch", &store).env("HOME", &home).env("XDG_CACHE_HOME", home.join("cache"))), restored());
     let _ = std::fs::remove_dir_all(&scratch);
+}
+
+/// A restored process starts every live buffer it holds in its startup
+/// directory, not only `*scratch*` and the minibuffer as GNU's `init_buffer`
+/// does (VM2-WORLD3): a multibyte buffer and a unibyte one alike, neither
+/// of them `*scratch*` (romacs#315).
+#[test]
+fn a_restored_world_starts_every_live_buffer_in_its_startup_directory() {
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    let eval = |vm: &mut Vm, source: &str| vm.eval_source(source).unwrap().display().unwrap();
+    let startup = eval(&mut vm, "default-directory");
+    let made = "(dolist (name '(\"multi\" \"bytes\") enable-multibyte-characters)
+                 (set-buffer (get-buffer-create name))
+                 (when (equal name \"bytes\") (set-buffer-multibyte nil))
+                 (setq default-directory \"/elsewhere/\"))";
+    assert_eq!(eval(&mut vm, made), "nil", "the last buffer made is unibyte");
+    vm.world_reinit();
+    let seen = "(mapcar (lambda (name) (with-current-buffer name (list enable-multibyte-characters default-directory)))
+                        '(\"multi\" \"bytes\"))";
+    assert_eq!(eval(&mut vm, seen), format!("((t {startup}) (nil {startup}))"));
 }
 
 #[path = "support/o7m_written_image.rs"]

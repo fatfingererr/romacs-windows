@@ -25,11 +25,6 @@ pub(super) struct RequestCode {
 }
 
 impl RequestCode {
-    /// Whether function ID is free for an install to reuse, for tests.
-    #[cfg(test)]
-    pub(super) fn is_free(&self, id: usize) -> bool {
-        self.free.contains(&id)
-    }
     /// The function ids free for a request to take.
     pub(super) fn free_ids(&self) -> &[usize] {
         &self.free
@@ -212,7 +207,8 @@ impl Vm {
             self.request_code.since_collection += 1;
         }
         // The body is live with the function that held it.
-        for id in self.request_code.compiled[start..].to_vec() {
+        let compiled = self.request_code.compiled[start..].to_vec();
+        for id in compiled {
             self.uncount_code(id);
         }
         self.request_code.compiling = previous;
@@ -243,6 +239,7 @@ impl Vm {
                 params: None,
                 key: None,
                 macros: Box::default(),
+                artifact: false,
             },
         );
         if self.request_code.live[id] && !self.request_code.permanent[id] {
@@ -375,8 +372,8 @@ impl Vm {
             program.retire_code(marks);
         }
         // The work follows what died, not what lives.
-        for id in 0..marks.len() {
-            if !marks[id] && self.request_code.live[id] {
+        for (id, &marked) in marks.iter().enumerate() {
+            if !marked && self.request_code.live[id] {
                 self.drop_request_function(id);
             }
         }

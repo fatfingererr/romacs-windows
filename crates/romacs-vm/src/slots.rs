@@ -38,6 +38,10 @@ pub(crate) struct Slot {
     pub(crate) written_since_restore: bool,
     /// Whether `function` holds a macro expander rather than a callable.
     pub(crate) is_macro: bool,
+    /// A macro's function cell as GNU's `symbol-function` reads it: the
+    /// `(macro . EXPANDER)` cons, whose cdr is `function`. Nil unless
+    /// `is_macro`; written with it by `Vm::define_function` alone.
+    pub(crate) macro_cell: Value,
     /// A built-in condition whose properties are not on `plist` yet
     /// (`Vm::observe_condition`).
     pub(crate) condition_pending: bool,
@@ -79,6 +83,7 @@ impl Slot {
             declared_special: false,
             written_since_restore: false,
             is_macro: false,
+            macro_cell: Value::NIL,
             condition_pending: false,
             home: Home::Kept,
         }
@@ -297,9 +302,11 @@ mod tests {
     use super::Slot;
     use crate::{Value, Vm};
 
+    /// `is_macro` sits in padding; a macro's cell (`macro_cell`) is the one
+    /// word added to the four cells and the version.
     #[test]
-    fn slot_size_unchanged_with_is_macro() {
-        assert_eq!(std::mem::size_of::<Slot>(), 40);
+    fn slot_size_holds_its_cells_and_a_macros_cons() {
+        assert_eq!(std::mem::size_of::<Slot>(), 48);
     }
 
     #[test]

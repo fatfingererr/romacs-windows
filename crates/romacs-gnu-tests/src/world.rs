@@ -222,6 +222,12 @@ fn build(world: &World, args: &crate::Args, count: usize) -> ! {
         // HOST(escape): ends the process: its parent sees the status
         std::process::exit(3);
     }
+    // At the end of loadup each restored process runs its own startup.
+    // Later preloads in the image, if any, must see startup already run,
+    // just as when the whole chain is loaded from source.
+    if count == 1 {
+        host::end_at_dump_point();
+    }
     let built = world.build(|| {
         let mut vm = crate::fresh_vm(&crate::Args { load_path: world_load_path(&args.load_path, &args.preload), ..args.clone() });
         let mut chain = vec![];

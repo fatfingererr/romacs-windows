@@ -25,12 +25,29 @@ class DesktopInstallTests(unittest.TestCase):
             desktop = applications / "romacs.desktop"
             original = desktop.read_bytes()
             self.assertEqual(launcher.resolve(), Path(__file__).resolve().parents[1] / "romacs")
+            icon = root / 'icons/hicolor/scalable/apps/romacs.svg'
+            assets = Path(__file__).resolve().parents[2] / 'crates/romacs-display-runtime/assets'
+            for key in ('Name=Romacs', 'StartupWMClass=romacs', 'Icon=romacs'):
+                self.assertIn(key, original.decode().splitlines())
+                self.assertIn(key, (assets / 'romacs.desktop').read_text().splitlines())
+            self.assertEqual(icon.read_bytes(), (assets / 'window-icon.svg').read_bytes())
             entries = [line for line in original.decode().splitlines() if line.startswith("Exec=")]
             command = "Exec=" + installer.exec_quote(launcher)
             self.assertEqual(entries, [command + " %F", command + " --gnu-lisp", command + " --trace-latency"])
             with self.assertRaises(FileExistsError):
                 installer.install(prefix, applications)
             self.assertEqual(desktop.read_bytes(), original)
+
+    def test_preserves_an_existing_icon(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            icon = root / 'icons/hicolor/scalable/apps/romacs.svg'
+            icon.parent.mkdir(parents=True)
+            icon.write_text('custom icon')
+            with self.assertRaises(FileExistsError):
+                installer.install(root, root / 'applications')
+            self.assertEqual(icon.read_text(), 'custom icon')
+            self.assertFalse((root / 'bin/romacs').exists())
 
     def test_invalid_exec_prefix_is_refused_before_writing(self):
         with tempfile.TemporaryDirectory() as temporary:

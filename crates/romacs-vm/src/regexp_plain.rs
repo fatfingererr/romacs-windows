@@ -48,7 +48,7 @@ const FILE_NAME_PATTERNS: usize = 64;
 impl Vm {
     #[inline(always)]
     fn regexp_plain_slot(&self, pattern: Value, posix: bool, key: Translation) -> Option<usize> {
-        let view = self.str_view(pattern)?;
+        let view = self.str_view(pattern).filter(|view| self.regexp_spaces_unset(view.bytes()))?;
         let multibyte = view.is_multibyte();
         self.mutator_rest.regexp_cache.find(view.bytes(), |entry| entry.multibyte == multibyte
             && entry.posix == posix && entry.translation == key && entry.syntax.is_none() && !entry.reads_lookup)
@@ -64,7 +64,7 @@ impl Vm {
     }
 
     fn file_name_pattern_slot(&self, pattern: Value) -> Option<usize> {
-        let view = self.str_view(pattern)?;
+        let view = self.str_view(pattern).filter(|view| self.regexp_spaces_unset(view.bytes()))?;
         let (bytes, multibyte) = (view.bytes(), view.is_multibyte());
         self.file_name_patterns.entries.iter().position(|e| e.multibyte == multibyte && *e.bytes == *bytes)
     }
@@ -73,7 +73,7 @@ impl Vm {
     /// table so later walks go straight to the cached search. Invalid
     /// patterns return None so the cached search signals.
     fn file_name_pattern_kept(&mut self, pattern: Value) -> Option<usize> {
-        let view = self.str_view(pattern)?;
+        let view = self.str_view(pattern).filter(|view| self.regexp_spaces_unset(view.bytes()))?;
         let (bytes, multibyte) = (view.bytes().to_vec(), view.is_multibyte());
         #[cfg(test)]
         FILE_NAME_COMPILED.with(|c| c.set(c.get() + 1));

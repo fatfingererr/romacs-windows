@@ -24,7 +24,12 @@ static DELAY_MS: AtomicU64 = AtomicU64::new(2000);
 /// Files loaded from source for want of an artifact, oldest first, each
 /// with the `load-path` of its load, and the set of them, so a file waits
 /// once however often it misses.
-static MISSES: Mutex<Option<(VecDeque<(PathBuf, Vec<String>)>, std::collections::HashSet<PathBuf>)>> = Mutex::new(None);
+static MISSES: Mutex<Option<Misses>> = Mutex::new(None);
+#[derive(Default)]
+struct Misses {
+    queue: VecDeque<(PathBuf, Vec<String>)>,
+    waiting: std::collections::HashSet<PathBuf>,
+}
 
 fn base() -> std::time::Instant {
     static BASE: OnceLock<std::time::Instant> = OnceLock::new();
@@ -50,7 +55,7 @@ fn idleness() -> Option<Duration> {
 /// worker compiles it first.
 pub(super) fn note_miss(path: &Path, load_path: &[String]) {
     let mut misses = MISSES.lock().unwrap();
-    let (queue, waiting) = misses.get_or_insert_default();
+    let Misses { queue, waiting } = misses.get_or_insert_default();
     if waiting.insert(path.to_owned()) {
         queue.push_back((path.to_owned(), load_path.to_vec()));
     }
@@ -90,7 +95,7 @@ fn run(load_path: Vec<String>) {
         }
         // A miss is compiled whatever the store holds: the load found no
         // artifact whose inputs hold. A candidate only when its key has none.
-        let missed = MISSES.lock().unwrap().as_mut().and_then(|(queue, waiting)| {
+        let missed = MISSES.lock().unwrap().as_mut().and_then(|Misses { queue, waiting }| {
             let next = queue.pop_front()?;
             waiting.remove(&next.0);
             Some(next)
@@ -138,7 +143,7 @@ fn spawn_compile(configured: &Configured, path: &Path, load_path: &[String]) {
     environment.push((BACKGROUND.into(), "1".into()));
     let store = &configured.config.store;
     let _ = host::create_dir_all(store::generation(store));
-    let stderr = host::open_output(&store::generation(store).join("compile.log"), host::OpenOptions::new().append(true).create(true))
+    let stderr = host::open_output(store::generation(store).join("compile.log"), host::OpenOptions::new().append(true).create(true))
         .map(std::process::Stdio::from)
         .unwrap_or_else(|_| std::process::Stdio::null());
     let Ok(mut command) = host::command(&program) else { return };

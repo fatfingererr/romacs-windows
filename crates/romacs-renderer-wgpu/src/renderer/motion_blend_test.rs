@@ -87,7 +87,7 @@ fn an_opaque_pills_edge_blends_its_coverage_once() {
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
     let pill = romacs_display_protocol::RoundedFill { bounds: Rect::new(10.5, 2.0, 40.0, 12.0), radius: 0.0, color: Color::WHITE, border: None, opaque: true };
     let opaque = renderer.add_rounded_fills(&mut vec![], &[pill], (0.0, 0.0));
-    let draw = renderer.parameters_with_alpha([64.0, 16.0], 0.0, 1.0);
+    let draw = renderer.parameters_with_alpha([64.0, 16.0], 1.0);
     let mut encoder = renderer.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

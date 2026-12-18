@@ -77,6 +77,7 @@ impl State {
         if config.as_ref() != Some(&current) {
             *config = Some(current);
             *generation += 1;
+            crate::subpixel::invalidate_cache();
             for (_, added) in files.iter_mut() {
                 *added = false;
             }
@@ -129,10 +130,18 @@ pub(crate) fn register_font_file(path: &std::path::Path) -> bool {
         return false;
     };
     let mut state = serialize();
-    let added = state.prepare().is_some_and(|config| fc::add_app_font_file(config, &file));
+    if state.prepare().is_none() {
+        return false;
+    }
+    // A file the configuration holds already lists nothing new.
+    if state.files.iter().any(|(held, added)| *added && *held == file) {
+        return true;
+    }
+    let added = state.config.as_ref().is_some_and(|config| fc::add_app_font_file(config, &file));
     if added {
         state.files.push((file, true));
         state.generation += 1;
+        crate::subpixel::invalidate_cache();
     }
     added
 }

@@ -13,9 +13,8 @@ fn launch_env(vm: &mut Vm, name: &str) -> Option<Vec<u8>> {
     let mut tail = vm.untracked(slot, |vm| vm.variable_value(slot)).ok()?;
     let prefix = format!("{name}=");
     while let Ok((entry, rest)) = vm.cons_pair(tail) {
-        if let Some(bytes) = vm.str_view(entry).map(|v| v.bytes().to_vec()) {
-            if let Some(value) = bytes.strip_prefix(prefix.as_bytes()) { return Some(value.to_vec()); }
-        }
+        if let Some(bytes) = vm.str_view(entry).map(|v| v.bytes().to_vec())
+            && let Some(value) = bytes.strip_prefix(prefix.as_bytes()) { return Some(value.to_vec()); }
         tail = rest;
     }
     None

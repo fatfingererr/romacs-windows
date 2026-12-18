@@ -34,7 +34,7 @@ fn placed(x: u32, snapshot: WindowSnapshot) -> PlacedWindowSnapshot {
 
 /// The clip each text character of window ID in FRAME inks under.
 fn clips(frame: &FrameGlyphBuffer, id: i64) -> Vec<(char, Rect)> {
-    frame.glyphs.iter().filter_map(|g| match g {
+    frame.glyph_list().iter().filter_map(|g| match g {
         FrameGlyph::Char { char, window_id, row_role: GlyphRowRole::Text, .. } if window_id.get() == id => Some((*char, g.ink_clip()?)),
         _ => None,
     }).collect()
@@ -56,12 +56,12 @@ fn layer(window: WindowSnapshot, border: u32, radius: u32) -> ChildFrameSnapshot
 #[test]
 fn a_breathing_mark_at_column_zero_reaches_into_the_left_fringe() {
     let mut engine = romacs_layout::LayoutEngine::new().unwrap();
-    let frame = engine.layout_frame(&root(116, vec![placed(8, window(1, "\u{1F1D}λλη\nab", 8))], vec![]), 1, None).unwrap().0;
+    let frame = engine.layout_frame(&std::rc::Rc::new(root(116, vec![placed(8, window(1, "\u{1F1D}λλη\nab", 8))], vec![])), 1, None).unwrap().0;
     // The text area is 8..108; the fringes 0..8 and 108..116 are the window's.
     let clip = clip_of(&frame, 1, '\u{1F1D}');
     assert_eq!((clip.x, clip.x + clip.width), (1.0, 115.0), "{clip:?}");
     // Every position stays the text area's.
-    let x = frame.glyphs.iter().find_map(|g| match g { FrameGlyph::Char { char: '\u{1F1D}', x, .. } => Some(*x), _ => None });
+    let x = frame.glyph_list().iter().find_map(|g| match g { FrameGlyph::Char { char: '\u{1F1D}', x, .. } => Some(*x), _ => None });
     assert_eq!(x, Some(8.0));
 }
 
@@ -70,7 +70,7 @@ fn a_scrolled_row_clips_at_the_text_area() {
     let mut engine = romacs_layout::LayoutEngine::new().unwrap();
     let mut scrolled = window(1, "\u{1F1D}λλη and more text past the edge\nab", 8);
     scrolled.hscroll = Hscroll { rows: 0, point_row: 20 };
-    let frame = engine.layout_frame(&root(116, vec![placed(8, scrolled)], vec![]), 1, None).unwrap().0;
+    let frame = engine.layout_frame(&std::rc::Rc::new(root(116, vec![placed(8, scrolled)], vec![])), 1, None).unwrap().0;
     // Point's row is scrolled and truncated: cut on both sides.
     let cut = clip_of(&frame, 1, 'm');
     assert_eq!((cut.x, cut.x + cut.width), (8.0, 108.0), "{cut:?}");
@@ -89,7 +89,7 @@ fn a_column_zero_icon_reaches_into_a_glass_layers_padding() {
     let clip = clip_of(child, 3, '\u{f07b}');
     assert_eq!((clip.x, clip.x + clip.width), (1.0, 119.0), "{clip:?}");
     assert!(clip.x > 0.0 && clip.x + clip.width < child.width, "the ink stays inside the card: {clip:?}");
-    assert_eq!(child.glyphs.iter().find_map(|g| match g { FrameGlyph::Char { char: '\u{f07b}', x, .. } => Some(*x), _ => None }), Some(10.0));
+    assert_eq!(child.glyph_list().iter().find_map(|g| match g { FrameGlyph::Char { char: '\u{f07b}', x, .. } => Some(*x), _ => None }), Some(10.0));
 }
 
 #[test]
@@ -110,7 +110,7 @@ fn side_by_side_windows_keep_their_ink_apart() {
     left.chrome.right_divider = 1;
     let mut right = window(2, "\u{1F1D}cd", 8);
     right.chrome.border = Some(FaceHandle(0));
-    let frame = engine.layout_frame(&root(233, vec![placed(8, left), placed(125, right)], vec![]), 1, None).unwrap().0;
+    let frame = engine.layout_frame(&std::rc::Rc::new(root(233, vec![placed(8, left), placed(125, right)], vec![])), 1, None).unwrap().0;
     for (_, clip) in clips(&frame, 1) { assert_eq!((clip.x, clip.x + clip.width), (1.0, 115.0), "{clip:?}"); }
     for (_, clip) in clips(&frame, 2) { assert_eq!((clip.x, clip.x + clip.width), (118.0, 232.0), "{clip:?}"); }
 }
@@ -125,9 +125,10 @@ fn face_paint_keeps_the_text_area() {
     boxed.faces.push(face);
     boxed.text.face_runs = vec![FaceRun { bytes: 0..1, face: FaceHandle(1) }];
     boxed.stretches = vec![Stretch { byte: 0, width: StretchWidth::Width { width: 1, zero_ok: false }, tree: None, rule: None }];
-    let frame = engine.layout_frame(&root(116, vec![placed(8, boxed)], vec![]), 1, None).unwrap().0;
+    let frame = engine.layout_frame(&std::rc::Rc::new(root(116, vec![placed(8, boxed)], vec![])), 1, None).unwrap().0;
     let area = Some(Rect::new(8.0, 0.0, 100.0, 60.0));
-    let text: Vec<_> = frame.glyphs.iter().filter(|g| g.row_role() == Some(GlyphRowRole::Text) && g.window_id().is_some_and(|w| w.get() == 1)
+    let glyphs = frame.glyph_list();
+    let text: Vec<_> = glyphs.iter().filter(|g| g.row_role() == Some(GlyphRowRole::Text) && g.window_id().is_some_and(|w| w.get() == 1)
         && !matches!(g, FrameGlyph::FringeBitmap { .. } | FrameGlyph::Border { .. })).collect();
     assert!(text.iter().any(|g| matches!(g, FrameGlyph::Stretch { .. })), "{text:?}");
     for glyph in &text { assert_eq!(glyph.clip_rect(), area, "{glyph:?}"); }

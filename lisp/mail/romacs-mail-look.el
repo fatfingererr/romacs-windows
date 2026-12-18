@@ -376,8 +376,8 @@ kept readable at CONTRAST."
                              '(:inherit default)))
     (romacs-mail--derive-neutral-faces)))
 
-(add-hook 'enable-theme-functions #'romacs-mail--derive-faces)
-(add-hook 'disable-theme-functions #'romacs-mail--derive-faces)
+;; After the kit's faces, `romacs-list-row' among them, which it reads.
+(add-hook 'romacs-chrome-faces-functions #'romacs-mail--derive-faces 90)
 (romacs-mail--derive-faces)
 
 (defun romacs-mail-attribution-p (line)

@@ -106,38 +106,6 @@ pub struct FringeBitmapData {
     pub align: u8,
 }
 
-/// Stipple pattern: XBM bitmap data for tiled background patterns
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct StipplePattern {
-    /// Pattern width in pixels
-    pub width: u32,
-    /// Pattern height in pixels
-    pub height: u32,
-    /// Raw XBM bits: row-by-row, each row is (width+7)/8 bytes, LSB-first
-    pub bits: Vec<u8>,
-}
-
-impl StipplePattern {
-    /// The standard built-in mono bitmaps `:stipple` accepts by name, matching
-    /// the X11 `bitmaps` GNU loads (and compiles in). Portable — no file lookup
-    /// — so `:stipple "gray3"` (also `face-default-stipple`'s default) works on
-    /// every platform. Bits are XBM: row-major, `(width+7)/8` bytes/row,
-    /// LSB-first.
-    pub fn builtin(name: &str) -> Option<Self> {
-        let (width, height, bits): (u32, u32, &[u8]) = match name {
-            "gray" | "gray1" => (2, 2, &[0x01, 0x02]),
-            "gray3" => (4, 4, &[0x01, 0x00, 0x04, 0x00]),
-            "light_gray" => (4, 2, &[0x08, 0x02]),
-            _ => return None,
-        };
-        Some(Self {
-            width,
-            height,
-            bits: bits.to_vec(),
-        })
-    }
-}
-
 /// A root-frame window drawn as a pane (ledger/divergences VM2-PANE-CHROME),
 /// over its glyphs: BOUNDS its box in logical pixels, its corners rounded
 /// to RADIUS into the frame background, an EDGE one device pixel wide

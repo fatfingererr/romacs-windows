@@ -340,7 +340,7 @@ impl Vm {
             .filter(|&(_, count)| count > 0)
             .map(|(name, count)| (vec![self.intern(name), Value::NIL], count))
             .collect();
-        let entries = log.entries.into_iter().map(|(trace, count)| (trace.into_vec(), count)).chain(special);
+        let entries: Vec<(Vec<Value>, i64)> = log.entries.into_iter().map(|(trace, count)| (trace.iter().map(|&f| self.lisp_frame_function(f)).collect(), count)).chain(special).collect();
         for (trace, count) in entries {
             let key = self.allocate_object(data::Object::Vector(trace));
             let count = Value::integer(count).expect("profiler counts are fixnums");

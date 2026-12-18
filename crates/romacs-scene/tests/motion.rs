@@ -1,9 +1,11 @@
 //! Property motion on the scene's document clock.
 
+mod common;
+
 use std::time::Duration;
 
+use common::linear;
 use romacs_scene::diff::{Diff, Op};
-use romacs_scene::fixtures::linear;
 use romacs_scene::motion::{Animate, MediaClock, Policy, Repeat};
 use romacs_scene::node::{Camera, Color, Kind, ModelNode, NodeId, NodeSpec, RectNode, SceneId};
 use romacs_scene::prop::{Prop, Value};

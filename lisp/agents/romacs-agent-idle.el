@@ -18,7 +18,8 @@
 (defcustom romacs-agent-idle-compaction nil
   "Whether a large idle thread is compacted just before its
 prompt cache expires: its last request's time and the cache's life that
-request reported (an hour, or five minutes)."
+request reported (an hour, or five minutes).  Setting it, `setq' too,
+starts or stops the tick that compacts."
   :type 'boolean :group 'romacs-agent)
 
 (defconst romacs-agent-idle--min-tokens 200000
@@ -74,8 +75,22 @@ to start while it is still warm.")
 
 (defvar romacs-agent-idle--timer nil)
 
-(unless (timerp romacs-agent-idle--timer)
-  (setq romacs-agent-idle--timer (run-at-time 30 30 #'romacs-agent-idle--tick)))
+(defun romacs-agent-idle--schedule (on)
+  "Run the compaction tick while ON, and only then."
+  (cond ((and on (not (timerp romacs-agent-idle--timer)))
+         (setq romacs-agent-idle--timer (run-at-time 30 30 #'romacs-agent-idle--tick)))
+        ((and (not on) (timerp romacs-agent-idle--timer))
+         (cancel-timer romacs-agent-idle--timer)
+         (setq romacs-agent-idle--timer nil))))
+
+(defun romacs-agent-idle--watch (_symbol value operation where)
+  "Start or stop the tick as OPERATION gives the option's global VALUE;
+a buffer-local binding (WHERE) leaves it."
+  (unless where (romacs-agent-idle--schedule (and (not (eq operation 'makunbound)) value))))
+
+;; Off by default: loading starts nothing, unless the option was set before.
+(add-variable-watcher 'romacs-agent-idle-compaction #'romacs-agent-idle--watch)
+(romacs-agent-idle--schedule romacs-agent-idle-compaction)
 
 (provide 'romacs-agent-idle)
 ;;; romacs-agent-idle.el ends here

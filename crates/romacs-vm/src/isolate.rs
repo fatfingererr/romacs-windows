@@ -709,7 +709,7 @@ impl Vm {
         if !self.process_interrupt_pending() || !self.isolate_quit_taken() {
             return None;
         }
-        self.mutator.quit_unwinding = true;
+        self.mutator.mark_quit();
         Some(crate::prim::Fault::Signal(self.intern("quit"), Value::NIL))
     }
 

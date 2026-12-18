@@ -107,7 +107,7 @@ fn overlaid_kinds_are_read_with_their_faces_and_anchored_on_their_text() {
 
 /// The x of the first CH window WINDOW shows in FRAME.
 fn char_x(frame: &romacs_display_protocol::FrameGlyphBuffer, window: u64, ch: char) -> f32 {
-    frame.glyphs.iter().find_map(|g| match g {
+    frame.glyph_list().iter().find_map(|g| match g {
         romacs_display_protocol::FrameGlyph::Char { char, x, slot_id, .. }
             if *char == ch && u64::try_from(slot_id.window_id.get()) == Ok(window) => Some(*x),
         _ => None,
@@ -146,7 +146,7 @@ fn overlays_land_on_their_anchor_in_the_root_and_in_a_child_frame() {
     assert_eq!(animations.len(), 2, "both windows show their animation: {animations:?}");
     // Painted as the GUI paints: with fonts.
     let mut engine = romacs_layout::LayoutEngine::new().unwrap();
-    let (root, mut ends) = engine.layout_frame(&snapshot, 1, None).unwrap();
+    let (root, mut ends) = engine.layout_frame(&std::rc::Rc::new(snapshot.clone()), 1, None).unwrap();
     let (children, child_ends) = engine.layout_children(&snapshot, 1, None).unwrap();
     ends.extend(child_ends);
     let placed = romacs_vm::placed_animations(&animations, &ends);

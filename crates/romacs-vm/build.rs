@@ -541,6 +541,10 @@ fn primitive_docs(rows: &[PrimitiveRow]) -> String {
              pub(crate) const PRIMITIVE_DOCS: &[(&str, &str)] = &[\n{docs}];\n")
 }
 
+fn write_if_changed(path: &Path, content: &str) {
+    if fs::read(path).ok().as_deref() != Some(content.as_bytes()) { fs::write(path, content).unwrap(); }
+}
+
 fn generate_primitives(root: &Path, out: &Path) {
     let dir = root.join("src/prims");
     let mut files = Vec::new();
@@ -701,18 +705,10 @@ fn generate_primitives(root: &Path, out: &Path) {
     let manifest: Vec<_> = rows.iter().filter(|r| r.gate.is_none()).map(|r| format!(
         "{{\"name\":{},\"rust\":{},\"ident\":{},\"gnu\":{},\"effect\":{},\"min\":{},\"max\":{}}}",
         json_string(&r.name), json_string(&format!("{}:{}", r.source, r.line)), json_string(&r.ident), json_string(&r.gnu), json_string(&r.effect), r.arity, r.max.map_or_else(|| json_string("many"), |n| n.to_string()))).collect();
-    fs::write(out.join("primitive_docs.rs"), primitive_docs(&rows)).unwrap();
-    fs::write(out.join("prims_mods.rs"), modules).unwrap();
-    fs::write(
-        out.join("generated_prims.rs"),
-        format!("pub(crate) static GENERATED: &[PrimDesc] = &[\n{table}];\n"),
-    )
-    .unwrap();
-    fs::write(
-        out.join("primitives.json"),
-        format!("[{}]\n", manifest.join(",\n")),
-    )
-    .unwrap();
+    write_if_changed(&out.join("primitive_docs.rs"), &primitive_docs(&rows));
+    write_if_changed(&out.join("prims_mods.rs"), &modules);
+    write_if_changed(&out.join("generated_prims.rs"), &format!("pub(crate) static GENERATED: &[PrimDesc] = &[\n{table}];\n"));
+    write_if_changed(&out.join("primitives.json"), &format!("[{}]\n", manifest.join(",\n")));
 }
 
 /// TOKENS without the items `#[cfg(test)]' or `#[test]' marks: test code
@@ -755,6 +751,13 @@ fn production_tokens(tokens: &[Token]) -> Vec<&Token> {
 /// variable over a list of names (or of tuples headed by one).  (NAME,
 /// FILE relative to the source tree, LINE of its name's literal, that
 /// literal), the first for each name, for `romacs--rust-definition'.
+fn legacy_sites(root: &Path) -> String {
+    fs::read_to_string(root.join("src/lib.rs")).unwrap().lines().enumerate().filter_map(|(n, line)| {
+        let end = line.trim_start().strip_prefix("(\"")?.find("\", Primitive::")?;
+        Some(format!("    ({:?}, {}),\n", &line.trim_start()[2..2 + end], n + 1))
+    }).collect()
+}
+
 fn generate_variable_sites(root: &Path, out: &Path) {
     fn walk(dir: &Path, files: &mut Vec<std::path::PathBuf>) {
         let mut paths: Vec<_> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
@@ -764,12 +767,13 @@ fn generate_variable_sites(root: &Path, out: &Path) {
             else if path.extension().is_some_and(|e| e == "rs") && !path.file_name().unwrap().to_string_lossy().contains("test") { files.push(path); }
         }
     }
-    let mut files = vec![];
+    let (mut files, mut seen, mut rows) = (vec![], std::collections::HashSet::new(), String::new());
     walk(&root.join("src"), &mut files);
-    let (mut seen, mut rows) = (std::collections::HashSet::new(), String::new());
     for path in files {
+        let src = fs::read_to_string(&path).unwrap();
+        if !src.contains("CVariable") && !src.contains("declare_special_raw") { continue; }
         let relative = format!("crates/romacs-vm/{}", path.strip_prefix(root).unwrap().display());
-        let all = tokens(&path, &fs::read_to_string(&path).unwrap());
+        let all = tokens(&path, &src);
         let toks = production_tokens(&all);
         let text = |i: usize| toks.get(i).map_or("", |t| t.text.as_str());
         let string = |i: usize| toks.get(i).and_then(|t| t.string.clone());
@@ -777,9 +781,8 @@ fn generate_variable_sites(root: &Path, out: &Path) {
             if seen.insert(name.clone()) { rows.push_str(&format!("    ({name:?}, {relative:?}, {line}, {:?}),\n", format!("{name:?}"))); }
         };
         for i in 0..toks.len() {
-            if text(i) == "CVariable" && text(i + 1) == "{" && text(i + 2) == "name" && text(i + 3) == ":" {
-                if let Some(name) = string(i + 4) { add(name, toks[i + 4].line); }
-            }
+            if text(i) == "CVariable" && text(i + 1) == "{" && text(i + 2) == "name" && text(i + 3) == ":"
+                && let Some(name) = string(i + 4) { add(name, toks[i + 4].line); }
             if text(i) != "declare_special_raw" || text(i + 1) != "(" { continue; }
             if let Some(name) = string(i + 2) { add(name, toks[i + 2].line); continue; }
             // `for NAME in [...]' or `for (NAME, ..) in [...]' before it.
@@ -797,26 +800,20 @@ fn generate_variable_sites(root: &Path, out: &Path) {
             } else { continue };
             let tuples = text(head + 1) == "(";
             let mut depth = 0;
-            for j in open..toks.len() {
+            for (j, tok) in toks.iter().enumerate().skip(open) {
                 match text(j) {
                     "[" | "(" => depth += 1,
                     "]" | ")" => { depth -= 1; if depth == 0 { break; } }
                     _ => {}
                 }
                 let first = if tuples { depth == 2 && text(j - 1) == "(" } else { depth == 1 };
-                if first { if let Some(name) = string(j) { add(name, toks[j].line); } }
+                if first && let Some(name) = string(j) { add(name, tok.line); }
             }
         }
     }
-    // A legacy primitive's row in lib.rs's PRIMITIVES: ("NAME", Primitive::X).
-    let mut legacy = String::new();
-    for (n, line) in fs::read_to_string(root.join("src/lib.rs")).unwrap().lines().enumerate() {
-        let Some(rest) = line.trim_start().strip_prefix("(\"") else { continue };
-        let Some(end) = rest.find("\", Primitive::") else { continue };
-        legacy.push_str(&format!("    ({:?}, {}),\n", &rest[..end], n + 1));
-    }
-    fs::write(out.join("variable_sites.rs"), format!("pub(crate) static VARIABLE_SITES: &[(&str, &str, u32, &str)] = &[\n{rows}];\n\
-        pub(crate) static LEGACY_SITES: &[(&str, u32)] = &[\n{legacy}];\n")).unwrap();
+    let legacy = legacy_sites(root);
+    write_if_changed(&out.join("variable_sites.rs"), &format!("pub(crate) static VARIABLE_SITES: &[(&str, &str, u32, &str)] = &[\n{rows}];\n\
+        pub(crate) static LEGACY_SITES: &[(&str, u32)] = &[\n{legacy}];\n"));
 }
 
 #[cfg(test)]

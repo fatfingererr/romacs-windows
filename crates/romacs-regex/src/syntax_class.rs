@@ -1,8 +1,7 @@
 //! GNU syntax classes as the matcher reads them.
 //!
-//! Moved verbatim from romacs-core's syntax module (which re-exports these),
-//! because `\sC`, `\w`, and the syntax-reading assertions compare against
-//! them.  GNU reference: `src/syntax.h` (`enum syntaxcode`), `src/syntax.c`
+//! They live here because `\sC`, `\w`, and the syntax-reading assertions
+//! compare against them.  GNU reference: `src/syntax.h` (`enum syntaxcode`), `src/syntax.c`
 //! (`syntax_spec_code`, `init_syntax_once`).
 
 use num_enum::{IntoPrimitive, TryFromPrimitive};

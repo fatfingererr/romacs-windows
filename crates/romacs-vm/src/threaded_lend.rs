@@ -346,11 +346,13 @@ pub(crate) fn redisplay<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'
         vm.freeze_host_frame()
     }, b, then)
 }
+/// A frame resize: (FRAME, WIDTH, HEIGHT), as `resize` takes it.
+pub(crate) type Resize = (Option<u64>, u32, u32);
 /// The top-level frame whose id is FRAME (None, the selected frame's)
 /// resized to WIDTH and HEIGHT: its root window first, whose Lisp may
 /// collect, as a request; then the frame's geometry, at the line height and
 /// column width it had before. A frame gone meanwhile is left.
-pub(crate) fn resize<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, (frame, width, height): (Option<u64>, u32, u32)) -> Result<()> {
+pub(crate) fn resize<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, (frame, width, height): Resize) -> Result<()> {
     m.request(&EngineKey, gc, |vm| {
         let cell = (vm.window_state.line, vm.window_state.column);
         let frame = vm.ensure_windows().and_then(|()| match frame {

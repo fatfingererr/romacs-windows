@@ -440,16 +440,14 @@ string, an overlay."
 
 (ert-deftest romacs-agent-header-refreshes-a-workers-tooltip-without-a-count-change ()
   (romacs-agent-header-tests--with
-    (let ((worker "First worker"))
-      (cl-letf (((symbol-function 'romacs-agent-children-summary)
-                 (lambda (_) (propertize "Workers" 'help-echo worker))))
-        (romacs-agent-ui--header-refresh session)
-        (should (equal (get-text-property (string-search "Workers" header-line-format) 'help-echo header-line-format)
-                       "First worker"))
-        (setq worker "Next worker")
-        (romacs-agent-ui--header-refresh session)
-        (should (equal (get-text-property (string-search "Workers" header-line-format) 'help-echo header-line-format)
-                       "Next worker"))))))
+    (dolist (worker '("First worker" "Next worker"))
+      (setf (romacs-agent-children-summary session)
+            (propertize "Workers" 'help-echo worker))
+      (romacs-agent-ui--header-refresh session)
+      (let ((at (string-search "Workers" header-line-format)))
+        (should at)
+        (should (equal (get-text-property at 'help-echo header-line-format)
+                       worker))))))
 
 (ert-deftest romacs-agent-header-unchanged-is-not-written ()
   (romacs-agent-header-tests--with

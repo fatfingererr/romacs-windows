@@ -78,11 +78,8 @@ fn fallback_orders_differ_by_script_over_the_same_faces() {
         eprintln!("skipped: {missing} is not installed here");
         return;
     }
-    let mut db = fontdb::Database::new();
-    for file in files {
-        db.load_font_file(file).unwrap();
-    }
-    let mut state = State { db, faces: Vec::new(), registered: Vec::new(), generation: 1, sorts: BTreeMap::new() };
+    let found: Vec<_> = files.iter().flat_map(|file| faces::file_faces(std::path::Path::new(file))).collect();
+    let mut state = State { found, faces: Vec::new(), registered: Vec::new(), generation: 1, sorts: BTreeMap::new() };
     state.index();
     assert_eq!(state.covering(0x3002), state.covering(0x30FC), "both characters have the same covering faces");
     let families = |faces: &[ListedFace]| faces.iter().map(|face| face.family.clone()).collect::<Vec<_>>();

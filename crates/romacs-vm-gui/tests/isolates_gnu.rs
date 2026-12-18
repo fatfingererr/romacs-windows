@@ -68,6 +68,22 @@ fn copy_tree(from: &Path, to: &Path) {
 
 const PREAMBLE: &str = "(setq isolate-boot 'source isolate-pool-size 1)";
 
+/// The key of the world `--world-build` with LAUNCH prepares in STORE, run
+/// by EXE from HOME: the batch world's when BATCH, else the GUI's.
+fn prepared_world(exe: &Path, store: &Path, home: &Path, launch: &str, batch: bool) -> String {
+    let prepared = Command::new(exe).arg("--world-store").arg(store).args(["--world-build", launch])
+        .env("HOME", home).env("XDG_CACHE_HOME", home.join("cache"))
+        .env("XDG_CONFIG_HOME", home.join("config")).env("XDG_STATE_HOME", home.join("state"))
+        .env_remove("ROMACS_WORLD").env_remove("WAYLAND_DISPLAY").env_remove("DISPLAY")
+        .output().expect("world build");
+    let report = String::from_utf8_lossy(&prepared.stderr).into_owned();
+    report.lines().filter_map(|l| l.strip_prefix("romacs-world: "))
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .find(|e| e["mode"] == "prepared" && (e["launch"] == "batch") == batch)
+        .and_then(|e| e["key"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| panic!("no prepared world ({launch}): {report}"))
+}
+
 fn process_exists(pid: i64) -> bool {
     std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "))
 }
@@ -409,9 +425,10 @@ fn an_idle_worker_ends_on_sigterm_without_waiting_for_sigkill() {
     assert_eq!(out.trim(), "(quick t live nil)", "{err}");
 }
 
-/// A worker handed the batch world, whose carry is not the GUI's, refuses
-/// it: once restored as the GUI's carry it read bytes past the VM as one.
-/// Its job settles with `isolate-world-unavailable` naming both carries and
+/// A worker handed the batch world, which is not the world its executable
+/// and Lisp tree key (and whose carry is not the GUI's: once restored as the
+/// GUI's carry it read bytes past the VM as one), refuses it by its key.
+/// Its job settles with `isolate-world-unavailable` naming the key and
 /// the world, `isolate-error-functions` hears the same, the world is
 /// forgotten, and the job's retry and the next worker boot from source and
 /// answer, their futures saying they run without it; with zygotes, the
@@ -428,20 +445,11 @@ fn a_worker_handed_the_batch_world_refuses_it_and_the_next_boots_from_source() {
     std::fs::create_dir_all(scratch.join("home")).unwrap();
     // This build's batch world, by the key its preparation reports: the
     // installation may keep an earlier build's beside it.
-    let prepared = Command::new(exe).arg("--world-store").arg(&installed).args(["--world-build", "--batch"])
-        .env("HOME", scratch.join("home")).env("XDG_CACHE_HOME", scratch.join("home/cache"))
-        .env("XDG_CONFIG_HOME", scratch.join("home/config")).env("XDG_STATE_HOME", scratch.join("home/state"))
-        .env_remove("ROMACS_WORLD").env_remove("WAYLAND_DISPLAY").env_remove("DISPLAY")
-        .output().expect("world build");
-    let report = String::from_utf8_lossy(&prepared.stderr).into_owned();
-    let key = report.lines().filter_map(|l| l.strip_prefix("romacs-world: "))
-        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-        .find(|e| e["mode"] == "prepared").and_then(|e| e["key"].as_str().map(str::to_owned))
-        .unwrap_or_else(|| panic!("no prepared batch world: {report}"));
+    let key = prepared_world(exe, &installed, &scratch.join("home"), "--batch", true);
     let store = scratch.join("worlds");
     let linked = Command::new("cp").arg("-al").arg(&installed).arg(&store).status().expect("cp");
     assert!(linked.success(), "linking {}", installed.display());
-    let want = r#"isolate world unavailable: {"image":"made for the carry (); this process needs romacs_vm_gui::world::Carry"}"#;
+    let want = format!("isolate world unavailable: {key} is not the world of this executable and Lisp tree");
     for zygotes in ["nil", "t"] {
         let script = format!("(progn {PREAMBLE}
           (let ((world (cons {store:?} {key:?})) (heard nil))
@@ -464,6 +472,56 @@ fn a_worker_handed_the_batch_world_refuses_it_and_the_next_boots_from_source() {
         // The next job runs from source, and its future says so (romacs#362).
         assert_eq!(out.trim(), format!("({first} nil t (3 t))"), "zygotes {zygotes}: {err}");
     }
+    let _ = std::fs::remove_dir_all(&scratch);
+}
+
+/// A worker exec'd after its executable was replaced by another build's
+/// refuses its spawner's world, as its own executable and Lisp tree key it:
+/// the key is computed again, never taken on the spawner's word
+/// (romacs#292). The executable is a copy of this one laid out as an
+/// installation, which makes the world and adopts it from the store left
+/// read only (0500) and locked by another process, changing nothing there;
+/// then the same file holds a byte more, as another build's would differ,
+/// and is refused.
+#[test]
+fn a_worker_whose_executable_was_replaced_refuses_its_spawners_world() {
+    let scratch = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("isolates-gnu-{}-replaced", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(scratch.join("home")).unwrap();
+    std::fs::create_dir_all(scratch.join("bin")).unwrap();
+    std::fs::create_dir_all(scratch.join("share")).unwrap();
+    std::os::unix::fs::symlink(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."), scratch.join("share/romacs")).unwrap();
+    let worker = scratch.join("bin/romacs-vm-gui");
+    std::fs::copy(installed::romacs(), &worker).unwrap();
+    let store = scratch.join("worlds");
+    let key = prepared_world(&worker, &store, &scratch.join("home"), "--loadup", false);
+    let spawn = |want: &str| batch(&format!("(progn {PREAMBLE}
+      (let ((world (cons {store:?} {key:?})) (isolate-worker-program {worker:?}))
+        (setq isolate-boot 'world isolate-world world isolate-zygotes nil)
+        (prin1 (let ((future (isolate-spawn '+ 1 2)))
+                 (condition-case e (list (isolate-await future 120) (isolate-future-degraded future) (equal isolate-world world))
+                   (isolate-error (list (car e) (equal (nth 2 e) (list {want:?} world)))))))
+        (isolate-kill-all)))", store = store.display().to_string(), worker = worker.display().to_string()), Path::new("/"));
+    let want = format!("isolate world unavailable: {key} is not the world of this executable and Lisp tree");
+    let mode = |m: u32| std::fs::set_permissions(&store, std::os::unix::fs::PermissionsExt::from_mode(m)).unwrap();
+    mode(0o500);
+    let held = std::fs::File::open(&store).unwrap();
+    held.lock().unwrap();
+    let (ok, out, err) = spawn(&want);
+    drop(held);
+    let left = std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&store).unwrap().permissions()) & 0o777;
+    mode(0o700);
+    assert!(ok && out.trim() == "(3 nil t)", "the executable the world was made by did not adopt it: {out} {err}");
+    assert_eq!(left, 0o500, "adopting the world changed its store's mode");
+    // Replaced, as an installer replaces it: a new file renamed over the old.
+    let mut bytes = std::fs::read(&worker).unwrap();
+    bytes.push(0);
+    std::fs::write(scratch.join("bin/new"), bytes).unwrap();
+    std::fs::set_permissions(scratch.join("bin/new"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::rename(scratch.join("bin/new"), &worker).unwrap();
+    let (ok, out, err) = spawn(&want);
+    assert!(ok, "batch failed: {err}");
+    assert_eq!(out.trim(), "(isolate-world-unavailable t)", "{err}");
     let _ = std::fs::remove_dir_all(&scratch);
 }
 

@@ -193,7 +193,7 @@ fn private_dir(dir: &Path) -> std::result::Result<(), String> {
 /// The bytes of the files under DIR, whatever they are.
 fn tree_bytes(dir: &Path) -> u64 {
     host::read_dir(dir).into_iter().flatten().flatten().map(|entry| {
-        match host::symlink_metadata(&entry.path()) {
+        match host::symlink_metadata(entry.path()) {
             Ok(meta) if meta.file_type().is_dir() => tree_bytes(&entry.path()),
             Ok(meta) => meta.len(),
             Err(_) => 0,

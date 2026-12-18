@@ -58,20 +58,15 @@ impl Default for FontCatalogGeneration {
 )]
 pub struct ResolvedFontId(pub u32);
 
-/// Which platform font catalog discovered an identity.
+/// Which font catalog discovered an identity.
 ///
 /// This is diagnostic provenance. It deliberately does not participate in
 /// [`ResolvedFontIdentity`] equality or hashing: two catalogs can discover
 /// the same exact file, collection face, and variable-font instance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-#[non_exhaustive]
 pub enum FontBackendKind {
     /// Linux fontconfig / fontdb file identities.
     Fontconfig,
-    /// macOS CoreText descriptors.
-    CoreText,
-    /// Windows DirectWrite face identities.
-    DirectWrite,
 }
 
 /// One variation-axis coordinate of a variable font instance.
@@ -187,7 +182,7 @@ impl<'de> serde::Deserialize<'de> for FontVariationSet {
 
 /// Exact, platform-openable font identity.
 ///
-/// Not "file path only": macOS/Windows may need native descriptors, so
+/// Not "file path only": a font already resident in memory has no file, so
 /// `stable_key` is the durable cross-snapshot cache key and `file_path`
 /// is populated whenever a backend exposes a durable local file.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -303,7 +298,7 @@ impl ResolvedFontIdentity {
 
     /// Selector accepted by FreeType, including named-instance bits.
     pub fn freetype_selector(&self) -> Option<u32> {
-        (self.backend == FontBackendKind::Fontconfig).then(|| self.face_selector.raw())
+        Some(self.face_selector.raw())
     }
 
     /// Face index understood by font-file parsers such as fontdb and
@@ -314,10 +309,7 @@ impl ResolvedFontIdentity {
     /// the identity boundary prevents layout and rendering from confusing a
     /// Fontconfig selector such as `0x0007_0000` with collection face 458752.
     pub fn file_face_index(&self) -> u32 {
-        match self.backend {
-            FontBackendKind::Fontconfig => self.face_selector.raw() & 0x0000_ffff,
-            FontBackendKind::CoreText | FontBackendKind::DirectWrite => self.face_selector.raw(),
-        }
+        self.face_selector.raw() & 0x0000_ffff
     }
 }
 

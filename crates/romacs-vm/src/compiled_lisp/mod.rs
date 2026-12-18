@@ -346,8 +346,9 @@ fn installed_lisp(path: &Path) -> bool {
     }
 }
 
-fn compile_command(configured: &Configured, path: &Path, load_path: &[String])
-    -> Option<(OsString, Vec<OsString>, Vec<(OsString, OsString)>)> {
+type Invocation = (OsString, Vec<OsString>, Vec<(OsString, OsString)>);
+type Unit = (usize, usize, usize, usize, Vec<u8>);
+fn compile_command(configured: &Configured, path: &Path, load_path: &[String]) -> Option<Invocation> {
     let name = path.to_string_lossy();
     if configured.chain.lines().any(|file| file == name) {
         return None;
@@ -803,8 +804,7 @@ fn inputs_hold(&mut self, store: &Path, artifact: &store::Artifact, load_path: &
     /// Walk SOURCE and compile what it emits: the units, or why the walk
     /// refused it (Ok(Err)); Err for a signal or a form that failed to
     /// compile.
-    fn compile_walk(&mut self, source: &Path, names: &mut unit::Names)
-        -> Result<std::result::Result<Vec<(usize, usize, usize, usize, Vec<u8>)>, String>> {
+    fn compile_walk(&mut self, source: &Path, names: &mut unit::Names) -> Result<std::result::Result<Vec<Unit>, String>> {
         // REENTRY(eval_source_raw, clean): each call's value is used before the next call; :eof is in the initial obarray, whose symbols are never reclaimed
         self.eval_source_raw("(require 'romacs-compile)")?;
         let file = serde_json::to_string(&source.to_string_lossy()).map_err(|e| e.to_string())?;
@@ -843,7 +843,7 @@ fn inputs_hold(&mut self, store: &Path, artifact: &store::Artifact, load_path: &
                     Ok(data) => data,
                     // A constant a unit cannot keep: the file is source by design.
                     Err(reason) if reason.starts_with(unit::UNSERIALISABLE) => return Ok(Err(format!("line {}: {reason}", line?))),
-                    Err(reason) => return Err(format!("line {}: {reason}", line?).into()),
+                    Err(reason) => return Err(format!("line {}: {reason}", line?)),
                 };
                 units.push((ordinal?, byte?, end?, line?, data));
             }

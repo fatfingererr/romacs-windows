@@ -101,9 +101,8 @@ defsubr! { name = "expt", gnu = "floatfns.c:219", effect = Pure,
 fn expt(cx, arg1: Value, arg2: Value) {
     let x = number(cx, arg1)?;
     let y = number(cx, arg2)?;
-    if let (Some(base), Some(exponent)) = (cx.bigint_value(arg1), cx.bigint_value(arg2)) {
-        if exponent >= num_bigint::BigInt::from(0) { return expt_integer(cx, base, exponent); }
-    }
+    if let (Some(base), Some(exponent)) = (cx.bigint_value(arg1), cx.bigint_value(arg2))
+        && exponent >= num_bigint::BigInt::from(0) { return expt_integer(cx, base, exponent); }
     Ok(cx.float(x.powf(y)))
 }}
 

@@ -833,16 +833,15 @@ all transcripts."
            (romacs-agent-summary-children-rows summary)))
 
 (defun romacs-agent-board-settle ()
-  "Hide this thread in Settled and close its chat, or restore a settled one."
+  "Hide this thread in Settled or restore it.  Keep unfinished drafts open."
   (interactive nil romacs-agent-board-mode)
   (romacs-agent-board--acting)
   (let* ((row (romacs-list-row))
          (summary (or (plist-get row :summary) (user-error "No thread on this line")))
          (id (romacs-agent-summary-id summary))
          (was-settled (eq (plist-get row :key) 'settled)))
-    (unless (romacs-agent-settle-recorded id was-settled) (user-error "That thread is gone"))
+    (unless (romacs-agent-log-settle-recorded id was-settled) (user-error "That thread is gone"))
     (unless was-settled
-      (romacs-agent-log-close-chat id)
       (push (list id) romacs-agent-board--settled-undo))
     (romacs-agent-board--redraw t)
     (unless was-settled
@@ -891,8 +890,7 @@ all transcripts."
     (unless finished (user-error "No finished threads"))
     (when (y-or-n-p (format "Settle %d finished thread%s? " (length finished) (if (cdr finished) "s" "")))
       (dolist (id finished)
-        (romacs-agent-settle-recorded id)
-        (romacs-agent-log-close-chat id))
+        (romacs-agent-log-settle-recorded id))
       (push finished romacs-agent-board--settled-undo)
       (romacs-agent-board--redraw t)
       (message "%s" (romacs-key-hint

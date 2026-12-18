@@ -755,21 +755,15 @@ PROC, then run and \"open\" (its handshake waited for the connection)."
       (romacs--proc-set proc 'status 'run)
       (romacs--exec-sentinel proc "open\n")))))
 
-(defvar romacs--sending-processes nil
-  "The processes a synchronous send is writing, innermost first.
-The waits leave their queues to that send (`romacs--send-process'), as
-GNU's wait never writes a write_queue: only the send writes, and it
-returns as soon as the last write succeeds, so a peer's answer to it
-reaches no filter before the send returns.  The send's own wait, given
-its process as SEND-PROC, ends once that process can take more
-\(`romacs--proc-select' returns `writable').  Not in GNU.")
-
 (defun romacs--send-process (proc string)
   "send_process: encode STRING as PROC's encoding requires, and write it.
 While the channel is full, wait at most 20 ms, until PROC can take
 more, reading output and running filters and timers as GNU's wait
-does, but write PROC only here (`romacs--sending-processes'), returning
-right after the last write."
+does, returning right after the last write, so a peer's answer reaches
+no filter before the send returns.  As GNU's write_queue, what the
+channel holds is written only by a send (`romacs--proc-send'): a send
+that quits leaves the rest for the next send to PROC, and the send's own
+wait, given PROC as SEND-PROC, ends once PROC can take more."
   (if (eq (process-type proc) 'network) (romacs--wait-while-connecting proc))
   (let ((bytes string))
     (if (multibyte-string-p string)
@@ -777,23 +771,24 @@ right after the last write."
           (romacs--proc-set proc 'encode coding)
           (setq bytes (encode-coding-string string coding t))))
     (if (not (romacs--proc-send proc bytes))
-        (let ((romacs--sending-processes (cons proc romacs--sending-processes)))
-          (while (not (romacs--proc-send proc nil))
-            (romacs--wait-reading-process-output 0.02 nil 0 nil proc))))))
+        (while (not (romacs--proc-send proc nil))
+          (romacs--wait-reading-process-output 0.02 nil 0 nil proc)))))
 
 (defun process-send-string (process string)
-  "Send PROCESS the contents of STRING as input.  GNU process.c Fprocess_send_string."
+  "Send PROCESS the contents of STRING as input.  GNU process.c Fprocess_send_string.
+As GNU's, it waits while PROCESS's channel is full (a command's turn parks
+there); `romacs-process-send-nowait' never waits."
   (or (stringp string) (signal 'wrong-type-argument (list 'stringp string)))
   (romacs--send-process (romacs--get-process process) string)
   nil)
 
 (defun romacs-process-send-nowait (process &optional string)
   "Send PROCESS STRING, or with STRING nil what it holds unsent, never
-waiting: t when all of it is written, else nil, the rest held by its
-channel, behind what it already held, and written as its peer reads,
-whenever Romacs waits (`romacs--proc-send').  A caller that must not wait
-on its peer (a server with many clients) sends through this and bounds
-what a slow peer may leave unread with `romacs-process-unsent-bytes'
+waiting: t when all of it is written, TLS records included, else nil,
+the rest held by its channel, behind what it already held, and written
+as its peer reads, whenever Romacs waits (`romacs--proc-send').  A
+caller that must not wait on its peer (many clients) sends through this
+and bounds what a slow peer leaves unread with `romacs-process-unsent-bytes'
 \(romacs#324).  A network PROCESS still connecting is waited for, as for
 any send: call it on an accepted or connected one."
   (let ((proc (romacs--get-process process)))
@@ -802,7 +797,8 @@ any send: call it on an accepted or connected one."
                                 (let ((coding (romacs--complement-process-encoding-system (romacs--proc-get proc 'encode))))
                                   (romacs--proc-set proc 'encode coding)
                                   (encode-coding-string string coding t))
-                              string))))
+                              string)
+                      t)))
 
 (defun process-send-region (process start end)
   "Send current contents of region as input to PROCESS.  GNU process.c Fprocess_send_region."
@@ -857,9 +853,9 @@ as the next output, but a frame being skipped as over its limit."
   (romacs--proc-framing (romacs--get-process process)))
 
 (defun romacs-process-unsent-bytes (process)
-  "The bytes PROCESS holds unsent: written as its peer reads, whenever
-Romacs waits (`romacs-process-send-nowait').  Its own queue: records a
-TLS session has made of bytes already taken are not counted."
+  "The bytes PROCESS's own queue holds unsent, written as its peer reads,
+whenever Romacs waits; a TLS session's records are not counted: they are
+out once `romacs-process-send-nowait' with no STRING answers t."
   (romacs--proc-unsent (romacs--get-process process)))
 
 ;;;; Default filter and sentinel

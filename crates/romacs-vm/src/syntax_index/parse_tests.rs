@@ -382,7 +382,7 @@ fn a_fresh_tree_cut_whole_matches_one_cut_leaf_by_leaf() {
         let slot = u8::try_from(rng.below(CONTEXTS)).unwrap();
         let mut whole = SyntaxIndex { leaf, root: Some(Node::raw(len)), ..SyntaxIndex::default() };
         let mut by_leaf = SyntaxIndex { leaf, root: Some(Node::raw(len)), ..SyntaxIndex::default() };
-        whole.cut_fresh(&scanner, slot);
+        whole.cut_fresh(&scanner, slot).unwrap();
         while by_leaf.ready(&scanner, slot, (0, len)) {}
         let (mut a, mut b) = (Vec::new(), Vec::new());
         leaves_of(whole.root.as_ref().unwrap(), &mut a);
@@ -390,4 +390,126 @@ fn a_fresh_tree_cut_whole_matches_one_cut_leaf_by_leaf() {
         assert_eq!(a, b, "case {case}, leaf {leaf}, slot {slot}, text {:?}", String::from_utf8_lossy(&bytes));
         assert_eq!(whole.root.as_ref().unwrap().chars, len);
     }
+}
+
+/// PLAIN whose scans stop for a quit poll once at the step LEFT counts
+/// down to, a counted loop's ask spending its 1024 steps, and never with
+/// LEFT at 0.
+struct Quitting<'a, F: Fn(u8) -> i32> {
+    plain: &'a Plain<F>,
+    // CELL(Plain): a test text's step budget, no Value.
+    left: std::cell::Cell<u64>,
+}
+impl<F: Fn(u8) -> i32> crate::syntax_scan::Text for Quitting<'_, F> {
+    fn char_at(&self, at: Pos) -> u32 { self.plain.char_at(at) }
+    fn inc(&self, at: Pos) -> Pos { self.plain.inc(at) }
+    fn dec(&self, at: Pos) -> Pos { self.plain.dec(at) }
+    fn pos(&self, charpos: i64) -> Pos { self.plain.pos(charpos) }
+    fn syntax(&self, at: Pos) -> i32 { self.plain.syntax(at) }
+    fn table_syntax(&self, c: u32) -> i32 { self.plain.table_syntax(c) }
+    fn stop_due(&self) -> bool {
+        self.spend(1)
+    }
+    fn stop_uncounted(&self) -> bool {
+        self.spend(1024)
+    }
+}
+impl<F: Fn(u8) -> i32> Quitting<'_, F> {
+    fn spend(&self, steps: u64) -> bool {
+        let left = self.left.get();
+        self.left.set(left.saturating_sub(steps));
+        left != 0 && left <= steps
+    }
+}
+
+/// A served parse a quit poll stops, again and again a few steps into its
+/// run: each stop leaves the caller's state as it was and keeps the
+/// summaries of the leaves it read whole, so each run goes on from them,
+/// the text is scanned once with a leaf more for each stop, and the parse
+/// that ends is the uninterrupted one's, as are later parses.
+#[test]
+fn a_parse_a_poll_stops_keeps_its_leaves_and_goes_on() {
+    let mut rng = Rng(0x0005_70b5_0e11);
+    let text = nested_text(&mut rng, 20_000);
+    let table = with_parens(random_table(&mut rng));
+    let plain = Plain { text: text.clone(), table: |c: u8| table[usize::from(c)] };
+    let context = Context { table: 1, writes: 0, escaped_ends: false, properties: false };
+    let end = position(text.len());
+    let parse = |index: &mut SyntaxIndex, left: u64, to: i64| {
+        let quitting = Quitting { plain: &plain, left: std::cell::Cell::new(left) };
+        let ppss = BTreeMap::new();
+        let mut scanner = Scanner { begv: plain.pos(1), zv: plain.pos(i64::MAX), text: &quitting, options: Options::default(), ppss: &ppss, defun_start: None, modiff: 1 };
+        let mut state = ParseState::default();
+        let served = index.parse(&mut scanner, text.len(), context.clone(), 1, to, &mut state);
+        (served, state)
+    };
+    let mut whole = SyntaxIndex { leaf: 100, ..SyntaxIndex::default() };
+    let (served, expected) = parse(&mut whole, 0, end);
+    assert_eq!(served, Ok(true));
+    let mut plain_state = ParseState::default();
+    let ppss = BTreeMap::new();
+    let mut scanner = Scanner { begv: plain.pos(1), zv: plain.pos(i64::MAX), text: &plain, options: Options::default(), ppss: &ppss, defun_start: None, modiff: 1 };
+    scanner.scan_sexps_forward(&mut plain_state, plain.pos(1), end, i64::MIN, false, 0).unwrap();
+    assert_eq!(expected, plain_state);
+    let scans = whole.stats.leaf_scans;
+    assert!(scans > 150, "{scans} leaves scanned");
+
+    let mut index = SyntaxIndex { leaf: 100, ..SyntaxIndex::default() };
+    // Cut first: a cut a poll stops starts again (`a_poll_while_a_fresh_text_is_cut_leaves_it_raw`).
+    assert_eq!(parse(&mut index, 0, 2), (Ok(false), ParseState::default()));
+    assert_eq!(index.stats.leaf_scans, 0);
+    let mut stops = 0;
+    let state = loop {
+        let before = index.stats.leaf_scans;
+        match parse(&mut index, 1 + rng.below(400) as u64, end) {
+            (Err(crate::syntax_scan::Halt::Poll), state) => {
+                assert_eq!(state, ParseState::default(), "a stopped parse leaves its state");
+                let read = index.stats.leaf_scans - before;
+                // A leaf of 100 characters takes 100 steps or more.
+                assert!(read <= 5, "stop {stops}: a run of at most 400 steps read {read} leaves");
+                stops += 1;
+            }
+            (served, state) => {
+                assert_eq!(served, Ok(true));
+                break state;
+            }
+        }
+    };
+    assert!(stops > 100, "{stops} stops");
+    assert_eq!(state, expected);
+    assert!(index.stats.leaf_scans <= scans + stops, "{} leaves scanned, {scans} uninterrupted, {stops} stops", index.stats.leaf_scans);
+    for to in [end / 3, end / 2, end - 7] {
+        assert_eq!(parse(&mut index, 0, to), parse(&mut whole, 0, to), "to {to}");
+    }
+}
+
+/// A fresh text of escapes, where a cut finds no safe place for a whole
+/// leaf: a quit poll during its cutting stops the parse with the tree
+/// still one raw leaf, and the parse run again cuts it as one never
+/// stopped does.
+#[test]
+fn a_poll_while_a_fresh_text_is_cut_leaves_it_raw() {
+    let text: Vec<u8> = b"\\\\\\\\\\\\\\\\\\\\\\\\(x) ".repeat(4000);
+    let plain = Plain { text: text.clone(), table: |c: u8| match c { b'\\' => SESCAPE, b'(' => SOPEN, b')' => SCLOSE, b' ' => SWHITESPACE, _ => SWORD } };
+    let context = Context { table: 1, writes: 0, escaped_ends: false, properties: false };
+    let end = position(text.len());
+    let parse = |index: &mut SyntaxIndex, left: u64| {
+        let quitting = Quitting { plain: &plain, left: std::cell::Cell::new(left) };
+        let ppss = BTreeMap::new();
+        let mut scanner = Scanner { begv: plain.pos(1), zv: plain.pos(i64::MAX), text: &quitting, options: Options::default(), ppss: &ppss, defun_start: None, modiff: 1 };
+        let mut state = ParseState::default();
+        let served = index.parse(&mut scanner, text.len(), context.clone(), 1, end, &mut state);
+        (served, state)
+    };
+    let mut whole = SyntaxIndex { leaf: 100, ..SyntaxIndex::default() };
+    let expected = parse(&mut whole, 0);
+    assert!(whole.leaves() > 500, "{} leaves", whole.leaves());
+    let mut index = SyntaxIndex { leaf: 100, ..SyntaxIndex::default() };
+    // Its fifth leaf's ask stops it.
+    let (stopped, state) = parse(&mut index, 5 * 1024);
+    assert_eq!((stopped, state), (Err(crate::syntax_scan::Halt::Poll), ParseState::default()));
+    assert!(index.root.as_ref().is_some_and(|root| root.is_leaf() && root.raw) && !index.cut_whole, "a stopped cut leaves the raw leaf");
+    assert_eq!(index.stats.leaf_scans, 0);
+    assert_eq!(parse(&mut index, 0), expected);
+    assert_eq!(index.leaves(), whole.leaves());
 }

@@ -24,6 +24,10 @@ themes, and agents work on first launch.
   the GNU test suite — existing packages and init files carry over if you have
   them.
 
+Yes, [Doom runs in a Romacs buffer](https://github.com/romacs-org/romacs-doom).
+The game runs in a separate C process, with one Emacs Lisp file connecting
+it to Romacs through the [external surface protocol](doc/external-surfaces.org).
+
 For a full overview of Romacs's design and repository layout, see
 [ARCHITECTURE.md](ARCHITECTURE.md).
 

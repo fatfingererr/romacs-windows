@@ -1,8 +1,11 @@
-//! Thread display (`show`) and MIME attachment extraction (`part`).
+//! Thread display (`show`), MIME attachment extraction (`part`) and the
+//! hardened HTML document (`html`).
 
-use crate::mime::{extract_part, parse_for_show};
+use crate::mime::{HtmlPrivacyPolicy, extract_html_document, extract_part, parse_for_show};
 use crate::model::{MAX_INLINE_BODY_BYTES, MAX_LINE_BYTES, MailError, ShowMessage};
 use rusqlite::Connection;
+use std::io::Write as _;
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -57,12 +60,12 @@ fn show_rows(conn: &Connection, db_rows: Vec<DbMsgRow>, tmp_dir: &Path) -> Resul
         let tags = load_message_tags(conn, row.id)?;
         let path = find_message_file(conn, row.id)?;
         let parsed = std::fs::read(&path).ok().map(|b| parse_for_show(&b));
-        let (body, body_file, encrypted, signed, attachments) = match parsed {
+        let (body, body_file, encrypted, signed, has_html, attachments) = match parsed {
             Some(p) => {
                 let (b, bf) = spill_body_if_large(row.id, p.body, tmp_dir)?;
-                (b, bf, row.encrypted || p.encrypted, row.signed || p.signed, p.attachments)
+                (b, bf, row.encrypted || p.encrypted, row.signed || p.signed, p.has_html, p.attachments)
             }
-            None => (Some(String::new()), None, row.encrypted, row.signed, Vec::new()),
+            None => (Some(String::new()), None, row.encrypted, row.signed, false, Vec::new()),
         };
         out.push(ShowMessage {
             id: row.id,
@@ -78,6 +81,7 @@ fn show_rows(conn: &Connection, db_rows: Vec<DbMsgRow>, tmp_dir: &Path) -> Resul
             body_file,
             encrypted,
             signed,
+            has_html,
             attachments,
         });
     }
@@ -142,6 +146,51 @@ pub fn extract_message_part(
     let out_path = tmp_dir.join(format!("part-{message_id}-{part_no}-{seq}-{safe_name}"));
     std::fs::write(&out_path, &extracted.data)?;
     Ok(out_path)
+}
+
+/// Write `message_id`'s hardened HTML document under `policy` to a unique
+/// private (0600) file in `tmp_dir` and return its path.
+///
+/// # Errors
+/// Returns `MailError::NotFound` (no such message, or no HTML part),
+/// `MailError::Db`, or `MailError::Io`.
+pub fn extract_message_html(
+    conn: &Connection,
+    message_id: i64,
+    policy: HtmlPrivacyPolicy,
+    tmp_dir: &Path,
+) -> Result<PathBuf, MailError> {
+    let path = find_message_file(conn, message_id)?;
+    if path.is_empty() {
+        return Err(MailError::NotFound(format!("message {message_id} not found")));
+    }
+    let bytes = std::fs::read(&path)?;
+    let html = extract_html_document(&bytes, policy)
+        .ok_or_else(|| MailError::NotFound(format!("message {message_id} has no HTML part")))?;
+    write_private_html(message_id, html.as_bytes(), tmp_dir)
+}
+
+fn write_private_html(message_id: i64, html: &[u8], tmp_dir: &Path) -> Result<PathBuf, MailError> {
+    std::fs::create_dir_all(tmp_dir)?;
+    let pid = std::process::id();
+    for _ in 0..1024 {
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let out_path = tmp_dir.join(format!("html-{message_id}-{pid}-{seq}.html"));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&out_path)
+        {
+            Ok(mut file) => {
+                file.write_all(html)?;
+                return Ok(out_path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Err(MailError::Internal("could not allocate unique HTML temp file".into()))
 }
 
 fn spill_body_if_large(
@@ -227,5 +276,29 @@ fn sanitize_filename(name: &str) -> String {
         "attachment".into()
     } else {
         clean
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn write_private_html_creates_unique_0600_files_without_overwriting() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pid = std::process::id();
+        let next_seq = TMP_SEQ.load(Ordering::Relaxed);
+        let pre = dir.path().join(format!("html-42-{pid}-{next_seq}.html"));
+        std::fs::write(&pre, b"existing").expect("seed existing");
+        let p1 = write_private_html(42, b"<p>one</p>", dir.path()).expect("first");
+        let p2 = write_private_html(42, b"<p>two</p>", dir.path()).expect("second");
+        assert_ne!(p1, pre);
+        assert_ne!(p1, p2);
+        assert_eq!(std::fs::read(&pre).expect("read pre"), b"existing");
+        assert_eq!(std::fs::read(&p1).expect("read p1"), b"<p>one</p>");
+        assert_eq!(std::fs::read(&p2).expect("read p2"), b"<p>two</p>");
+        let mode = std::fs::metadata(&p1).expect("meta").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
     }
 }

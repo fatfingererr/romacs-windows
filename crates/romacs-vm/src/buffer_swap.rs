@@ -17,7 +17,7 @@ struct Identity {
     display_id: u64,
     live: bool,
     inhibit_buffer_hooks: bool,
-    window_named: bool,
+    kill_hints: bytes::KillHints,
     order_node: Option<u32>,
     terminal: Option<u64>,
     per_buffer: crate::forwarded::PerBuffer,
@@ -38,7 +38,7 @@ fn take_identity(object: &mut Object) -> Identity {
                 display_id: state.display_id,
                 live: state.live,
                 inhibit_buffer_hooks: state.inhibit_buffer_hooks,
-                window_named: state.window_named,
+                kill_hints: state.kill_hints,
                 order_node: state.order_node,
                 terminal: state.terminal,
                 per_buffer: std::mem::take(&mut $b.per_buffer),
@@ -64,7 +64,7 @@ fn put_identity(object: &mut Object, id: Identity) {
             $b.state.display_id = id.display_id;
             $b.state.live = id.live;
             $b.state.inhibit_buffer_hooks = id.inhibit_buffer_hooks;
-            $b.state.window_named = id.window_named;
+            $b.state.kill_hints = id.kill_hints;
             $b.state.order_node = id.order_node;
             $b.state.terminal = id.terminal;
             $b.per_buffer = id.per_buffer;
@@ -132,10 +132,8 @@ impl Vm {
         members.sort_unstable();
         members.dedup();
         if ia != ib {
-            self.objects.swap(ia, ib);
-            let (a, b) = (take_identity(self.objects.entry_mut(ia)), take_identity(self.objects.entry_mut(ib)));
-            put_identity(self.objects.entry_mut(ia), b);
-            put_identity(self.objects.entry_mut(ib), a);
+            self.trade_texts(ia, ib);
+            self.treesit_swapped((ia, current), (ib, other));
             // The identities came back; the text's variables go with it.
             let slots: Vec<u16> = TEXT_VARIABLES.iter().filter_map(|name| match crate::forwarded::Forwarded::lookup(name) {
                 Some(crate::forwarded::Fwd::Buffer(i)) => Some(i),
@@ -210,7 +208,10 @@ impl Vm {
         self.swap_buffer_storage(ia, ib, &indirect);
         let mut outgoing = self.anchor_outgoing_indirects(dormant, snapshots)?;
         self.retarget_terminal_referrers(&members, primary, dormant, &mut outgoing, &incoming_indirects);
-        self.rebind_indirect_buffers(ia, &indirect, &mut incoming_indirects)?;
+        let rebound = self.rebind_indirect_buffers(ia, &indirect, &mut incoming_indirects);
+        // After the rebind, which restores each indirect buffer's narrowing.
+        self.treesit_swapped((ia, primary), (ib, dormant));
+        rebound?;
         for index in [ia, ib] {
             state(self.objects.entry_mut(index)).record_change(true);
         }
@@ -368,11 +369,18 @@ impl Vm {
         }
     }
 
+    /// Trade the texts of the buffers at A and B (indices): the two objects
+    /// trade places in the arena, and their identities go back. Their
+    /// tree-sitter parsers go back after (`treesit_swapped`).
+    fn trade_texts(&mut self, a: usize, b: usize) {
+        self.objects.swap(a, b);
+        let (of_b, of_a) = (take_identity(self.objects.entry_mut(a)), take_identity(self.objects.entry_mut(b)));
+        put_identity(self.objects.entry_mut(a), of_a);
+        put_identity(self.objects.entry_mut(b), of_b);
+    }
+
     fn swap_buffer_storage(&mut self, ia: usize, ib: usize, indirect: &[Value]) {
-        self.objects.swap(ia, ib);
-        let (a, b) = (take_identity(self.objects.entry_mut(ia)), take_identity(self.objects.entry_mut(ib)));
-        put_identity(self.objects.entry_mut(ia), b);
-        put_identity(self.objects.entry_mut(ib), a);
+        self.trade_texts(ia, ib);
         if let Object::Buffer(buf) = self.objects.entry_mut(ia) {
             buf.indirect = indirect.to_vec();
         }

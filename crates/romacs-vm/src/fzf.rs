@@ -263,16 +263,16 @@ pub(crate) fn fuzzy_v2(s: &mut Scratch, text: &[u32], classes: &[Class], pattern
     reset(&mut s.c, width * m);
     s.h[..width].copy_from_slice(&s.h0[f0..=last]);
     s.c[..width].copy_from_slice(&s.c0[f0..=last]);
-    for pidx in 1..m {
-        let (fi, pchar, row) = (s.f[pidx], pattern[pidx], pidx * width);
+    for (pidx, &pchar) in pattern.iter().enumerate().skip(1) {
+        let (fi, row) = (s.f[pidx], pidx * width);
         let mut in_gap = false;
         s.h[row + fi - f0 - 1] = 0;
-        for col in fi..=last {
+        for (col, &tc) in t.iter().enumerate().take(last + 1).skip(fi) {
             let j = col - f0;
             let gap = if in_gap { SCORE_GAP_EXTENSION } else { SCORE_GAP_START };
             let s2 = s.h[row + j - 1] + gap;
             let (mut s1, mut consecutive) = (0i16, 0i16);
-            if pchar == t[col] {
+            if pchar == tc {
                 s1 = s.h[row - width + j - 1] + SCORE_MATCH;
                 let mut b = s.b[col];
                 consecutive = s.c[row - width + j - 1] + 1;

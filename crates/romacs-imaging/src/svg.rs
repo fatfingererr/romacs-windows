@@ -11,7 +11,9 @@ use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Component, Path, PathBuf};
 use std::str::FromStr;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
+
+mod fonts;
 
 use crate::decode::constrain_raster_extent;
 use romacs_display_protocol::{
@@ -199,7 +201,7 @@ fn load(
     // content first, then give the original document that measured viewport
     // so percentages (typically a 100% background) paint correctly.
     let measurement_data = suppress_unresolved_percentages(data.as_ref())?;
-    let options = svg_options(&geometry, resources);
+    let options = svg_options(data.as_ref(), &geometry, resources);
     let measurement_tree = usvg::Tree::from_data(measurement_data.as_ref(), &options).ok()?;
     let intrinsic = fallback_dimensions(&measurement_tree)?;
     load_with_dimensions(data, geometry, intrinsic, resources, color_mode)
@@ -215,7 +217,7 @@ fn load_with_dimensions(
     let data = inject_root_face_color(data, &geometry, color_mode);
     let (natural_width, natural_height) = intrinsic.dimensions();
     let (data, geometry) = normalize_root_dimensions(data, geometry, natural_width, natural_height);
-    let options = svg_options(&geometry, resources);
+    let options = svg_options(data.as_ref(), &geometry, resources);
     let tree = usvg::Tree::from_data(data.as_ref(), &options).ok()?;
     Some(LoadedSvg { tree, intrinsic })
 }
@@ -721,7 +723,7 @@ impl RootGeometry {
     }
 }
 
-fn svg_options(geometry: &RootGeometry, resources: &SvgResourceContext) -> usvg::Options<'static> {
+fn svg_options(data: &[u8], geometry: &RootGeometry, resources: &SvgResourceContext) -> usvg::Options<'static> {
     let defaults = usvg::Options::default();
     let default_size =
         if geometry.view_box.is_none() && (geometry.width.is_none() || geometry.height.is_none()) {
@@ -731,20 +733,11 @@ fn svg_options(geometry: &RootGeometry, resources: &SvgResourceContext) -> usvg:
         };
     usvg::Options {
         dpi: DEFAULT_DPI as f32,
-        fontdb: shared_font_database(),
+        fontdb: fonts::font_database(data),
         image_href_resolver: restricted_image_href_resolver(resources),
         default_size,
         ..defaults
     }
-}
-
-fn shared_font_database() -> Arc<usvg::fontdb::Database> {
-    static FONT_DATABASE: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
-    Arc::clone(FONT_DATABASE.get_or_init(|| {
-        let mut database = usvg::fontdb::Database::new();
-        database.load_system_fonts();
-        Arc::new(database)
-    }))
 }
 
 fn restricted_image_href_resolver(

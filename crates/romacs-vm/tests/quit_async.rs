@@ -86,6 +86,41 @@ fn a_long_nreverse_quits() {
     assert_eq!(quit, "quit");
 }
 
+/// `parse-partial-sexp` over 10 MB whose syntax summaries are not built
+/// yet: C-g ends the build, wherever the press lands in it, before it is
+/// done, and the parse run again goes on from what it made to the
+/// scanner's state and GNU's. The bound between two polls, a leaf or
+/// `POLL_STEPS` steps, is `syntax_index::parse_tests`'s; here the press is
+/// timed as the other quits here are.
+#[test]
+fn a_syntax_summary_build_over_ten_megabytes_quits() {
+    let (mut vm, signal) = busy_vm();
+    let marker = std::env::temp_dir().join(format!("quit-async-ppss-{}.ran", std::process::id()));
+    let _cleanup = Cleanup([marker.clone()]);
+    eval(&mut vm, r#"(progn (set-buffer (get-buffer-create "quit-async-ppss"))
+                       (let ((chunk (apply #'concat (make-list 100 "(defun f (x) \"s\" (list x 'y)) (g [1 2])\n"))))
+                         (dotimes (_ 2500) (insert chunk))))"#);
+    assert_eq!(eval(&mut vm, "(>= (buffer-size) 10000000)"), "t");
+    let quit = quit_after_marker(&mut vm, &signal, &format!(
+        "(condition-case nil (progn (write-region \"\" nil {:?}) (parse-partial-sexp (point-min) (point-max)) 'done) (quit 'quit))",
+        marker.display().to_string()), &marker);
+    assert_eq!(quit, "quit");
+    // The press may land before the cut or the first leaf: then nothing is made.
+    let built = eval(&mut vm, "(let ((stats (romacs-syntax-summaries-stats))) (list (plist-get stats :leaf-scans) (plist-get stats :leaves)))");
+    let [scans, leaves] = built.trim_matches(['(', ')']).split(' ').map(|n| n.parse::<u64>().unwrap()).collect::<Vec<_>>()[..] else { panic!("{built}") };
+    assert!(leaves <= 1 || scans < leaves, "{built}: leaf scans, leaves");
+    // Checked against the scanner as it is served (`romacs-syntax-summaries-check').
+    let served = eval(&mut vm, "(progn (setq romacs-syntax-summaries-check t)
+                                       (prog1 (parse-partial-sexp (point-min) (point-max)) (setq romacs-syntax-summaries-check nil)))");
+    assert_eq!(eval(&mut vm, "(plist-get (romacs-syntax-summaries-stats) :served)"), "1");
+    let plain = eval(&mut vm, "(progn (setq romacs-inhibit-syntax-summaries t)
+                                      (prog1 (parse-partial-sexp (point-min) (point-max)) (setq romacs-inhibit-syntax-summaries nil)))");
+    assert_eq!(eval(&mut vm, "(plist-get (romacs-syntax-summaries-stats) :served)"), "1");
+    assert_eq!(served, plain);
+    // Pinned GNU's, on the same text.
+    assert_eq!(served, "(0 nil 9999991 nil nil nil 0 nil nil nil nil)");
+}
+
 /// `mapc` of a leaf over a long list: the callee makes no frame, so only
 /// the mapping loop's back edge (`MapNext`) can poll. C-g ends it within
 /// 100 ms.
@@ -705,6 +740,63 @@ fn a_quit_ending_a_wait_is_the_next_key() {
     assert!(!vm.take_quit_key(), "once");
 }
 
+/// A wait C-g ends through an unwind-protect: a cleanup's own error that
+/// replaces the quit is the wait's error and leaves no quit for the next
+/// read (romacs#144), and a quit the cleanup itself raises, or resumes,
+/// still ends the wait as one, also after the cleanup caught an error of
+/// its own, as pinned GNU (45b0f769) ends it.
+#[test]
+fn a_cleanup_error_replacing_a_quit_is_the_waits_error() {
+    let (mut vm, signal) = busy_vm();
+    let wait = |vm: &mut Vm, source: &str| {
+        let presser = press(&signal, Duration::from_millis(100), 1);
+        let outcome = vm.eval_as_wait(source).map(|value| value.map(|value| value.display().unwrap()));
+        presser.join().unwrap();
+        (outcome, vm.take_quit_key())
+    };
+    for replaced in ["(unwind-protect (while t) (error \"cleanup\"))",
+                     "(unwind-protect (unwind-protect (while t) (error \"cleanup\")) (ignore))",
+                     "(unwind-protect (unwind-protect (while t) (error \"cleanup\")) (condition-case nil (error \"caught\") (error nil)))"] {
+        let (outcome, quit) = wait(&mut vm, replaced);
+        assert!(outcome.as_ref().is_err_and(|e| e.contains("cleanup")), "{replaced}: {outcome:?}");
+        assert!(!quit, "{replaced}: no quit pending");
+    }
+    for quit in ["(unwind-protect (while t) (ignore))", "(unwind-protect nil (while t))",
+                 "(unwind-protect (error \"body\") (while t))",
+                 "(unwind-protect (while t) (condition-case nil (error \"caught\") (error nil)))"] {
+        assert_eq!(wait(&mut vm, quit), (Ok(None), true), "{quit}");
+    }
+}
+
+/// A macro a quit interrupts whose cleanup signals: the cleanup's error
+/// leaves the expansion, raised at the form's reach without running the
+/// macro again, as pinned GNU (45b0f769) gives `((error "cleanup") 1)`.
+#[test]
+fn a_cleanup_error_replacing_a_quit_in_an_expansion_runs_the_macro_once() {
+    let (mut vm, _signal) = busy_vm();
+    let source = r#"(progn (defvar rt-n 0)
+      (defmacro rt-m () (setq rt-n (1+ rt-n))
+        (unwind-protect (let ((i 0)) (while t (when (> (setq i (1+ i)) 1000) (setq quit-flag t))))
+          (error "cleanup")))
+      (list (condition-case e (eval '(rt-m) t) (error e) (quit 'quit)) rt-n))"#;
+    assert_eq!(eval(&mut vm, source), "((error \"cleanup\") 1)");
+}
+
+/// Two expansions a quit leaves, the first by its cleanup's error: the
+/// second's plain quit leaves the first's error the wait's, as pinned GNU
+/// (45b0f769), which never expands the second, signals it.
+#[test]
+fn a_later_expansions_quit_keeps_an_earlier_cleanup_error() {
+    let (mut vm, _signal) = busy_vm();
+    let source = r#"(progn
+      (defmacro rt-a () (unwind-protect (let ((i 0)) (while t (when (> (setq i (1+ i)) 1000) (setq quit-flag t)))) (error "cleanup")))
+      (defmacro rt-b () (let ((i 0)) (while t (when (> (setq i (1+ i)) 1000) (setq quit-flag t)))))
+      (eval '(progn (rt-a) (rt-b)) t))"#;
+    let outcome = vm.eval_as_wait(source).map(|value| value.map(|value| value.display().unwrap()));
+    assert!(outcome.as_ref().is_err_and(|e| e.contains("cleanup")), "{outcome:?}");
+    assert!(!vm.take_quit_key(), "no quit pending");
+}
+
 /// Text long enough that one motion over it outlasts the press.
 const LONG_BUFFER: &str = "(progn (insert (make-string 30000000 ?\\n)) (goto-char 1))";
 
@@ -982,4 +1074,48 @@ fn forced_quit_entering_read_event_unwinds_under_inhibit_quit() {
     assert!(fired.load(Ordering::Acquire), "watch_processes ran before pause_busy");
     assert!(unwound, "forced quit at pause_busy must unwind instead of returning key 7 under inhibit-quit");
     assert_eq!(eval(&mut vm, "inhibit-quit"), "nil");
+}
+
+/// A buffer of about 10 MB of lowercase lines, undo off, current; and the
+/// `buffer-hash` of each text FORMS (region commands over the whole
+/// buffer, in a copy) leave.
+fn ten_megabytes_of_lines(vm: &mut Vm, name: &str, forms: &[&str]) -> Vec<String> {
+    eval(vm, &format!(r#"(progn (set-buffer (get-buffer-create "{name}")) (setq buffer-undo-list t)
+                         (let ((line "hello world, once again\n")) (dotimes (_ 440000) (insert line))))"#));
+    assert_eq!(eval(vm, "(>= (buffer-size) 10000000)"), "t");
+    let mut hashes = vec![eval(vm, "(buffer-hash)")];
+    for form in forms {
+        hashes.push(eval(vm, &format!("(let ((b (current-buffer))) (with-temp-buffer (insert-buffer-substring b) {form} (buffer-hash)))")));
+    }
+    hashes
+}
+
+/// Region casing over 10 MB, on its fast path and its general one: C-g
+/// ends it within 100 ms of the press, the text whole in a state one of the
+/// commands leaves (each reads the region before its change starts).
+#[test]
+fn ten_megabyte_region_casing_quits() {
+    for (case, back) in [("upcase-region", "downcase-region"), ("capitalize-region", "downcase-region")] {
+        let (mut vm, signal) = busy_vm();
+        let done = format!("({case} 1 (point-max))");
+        let states = ten_megabytes_of_lines(&mut vm, "quit-async-casing", &[&done]);
+        let quit = quit_into(&mut vm, &signal, &format!(
+            "(condition-case nil (progn (dotimes (_ 50) ({case} 1 (point-max)) ({back} 1 (point-max))) 'done) (quit 'quit))"));
+        assert_eq!(quit, "quit", "{case}");
+        let now = eval(&mut vm, "(buffer-hash)");
+        assert!(states.contains(&now), "{case}: the text is in no state the commands leave");
+    }
+}
+
+/// `subst-char-in-region` over 10 MB: C-g ends it within 100 ms of the
+/// press, every character substituted or none (the scans before its change
+/// poll; its writes, as GNU's, do not, and are short).
+#[test]
+fn ten_megabyte_subst_char_quits() {
+    let (mut vm, signal) = busy_vm();
+    let states = ten_megabytes_of_lines(&mut vm, "quit-async-subst", &["(subst-char-in-region 1 (point-max) ?w ?W)"]);
+    let quit = quit_into(&mut vm, &signal,
+        "(condition-case nil (progn (dotimes (_ 200) (subst-char-in-region 1 (point-max) ?w ?W) (subst-char-in-region 1 (point-max) ?W ?w)) 'done) (quit 'quit))");
+    assert_eq!(quit, "quit");
+    assert!(states.contains(&eval(&mut vm, "(buffer-hash)")), "the text is half substituted");
 }

@@ -25,7 +25,7 @@ fn romacs_secure_hash(cx, algorithm: Value, bytes: Value; optional binary: Value
 }}
 
 // PBKDF2's first block, what SCRAM's Hi() is (RFC 5802): thousands of HMACs
-// a login must not run as Lisp on the main VM.  PASSWORD and SALT are encoded
+// a login must not run as Lisp on the main VM, a C-g stopping a huge count.  PASSWORD and SALT are encoded
 // (unibyte) strings, ALGORITHM `sha1', `sha256' or `sha512'; a binary string.
 defsubr! { name = "romacs-pbkdf2-hmac", gnu = "romacs:digest", effect = Pure,
 fn romacs_pbkdf2_hmac(cx, algorithm: Value, password: Value, salt: Value, iterations: Value) {
@@ -40,7 +40,9 @@ fn romacs_pbkdf2_hmac(cx, algorithm: Value, password: Value, salt: Value, iterat
     };
     let password = encoded(cx, password)?;
     let salt = encoded(cx, salt)?;
-    let Some(block) = crate::digest::pbkdf2_hmac(&name, &password, &salt, count as u64) else {
+    let iterations = count as u64;
+    let block = cx.quittable(|cx| hashed(cx, |_, stop| Ok(crate::digest::pbkdf2_hmac_until(&name, &password, &salt, iterations, stop))))?;
+    let Some(block) = block else {
         return Err(Fault::Error(format!("Invalid algorithm arg: {name}")));
     };
     Ok(cx.make_string(block, false))

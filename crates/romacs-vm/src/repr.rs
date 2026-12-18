@@ -205,9 +205,17 @@ pub(crate) struct Value(pub(crate) u64);
 /// one across a collection point (`brand`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Imm(Value);
-// SAFETY: `Imm::new` admits only values no collection frees or moves.
+// SAFETY: `new` admits only values no collection frees or moves, and
+// `literal` and `NIL` admit only fixnums, nil and t.
 unsafe impl brand::Plain for Imm {}
 impl Imm {
+    pub(crate) const NIL: Self = Self(Value::NIL);
+
+    /// An inline literal needs no VM lookup and holds no symbol or primitive.
+    pub(crate) fn literal(value: Value) -> Option<Self> {
+        (value.integer_value().is_some() || matches!(value, Value::NIL | Value::TRUE)).then_some(Self(value))
+    }
+
     pub(crate) fn new(vm: &Vm, value: Value) -> Option<Self> {
         let fixed = match value.tag() {
             1 | 6 => true,

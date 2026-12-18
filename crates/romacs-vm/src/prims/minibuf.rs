@@ -30,6 +30,7 @@
 use super::*;
 
 defsubr! { name = "read-from-minibuffer", gnu = "minibuf.c:1309", effect = Global,
+#[expect(clippy::too_many_arguments, reason = "a fixed-arity primitive: its parameters are its Lisp arguments")]
 fn read_from_minibuffer(cx, prompt: Value; optional initial_contents: Value, keymap: Value,
                         read: Value, hist: Value, default_value: Value,
                         inherit_input_method: Value) -> Step {

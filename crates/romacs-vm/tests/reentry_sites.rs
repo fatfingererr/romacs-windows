@@ -340,12 +340,11 @@ fn misnamed_test_modules(source: &str) -> Vec<String> {
             continue;
         }
         let item = ["pub(crate) ", "pub(super) ", "pub "].iter().find_map(|p| rest.strip_prefix(p)).unwrap_or(rest);
-        if let Some(name) = item.strip_prefix("mod ").and_then(|m| m.strip_suffix(';')) {
-            if attributes.iter().any(|a| a == "cfg(test)") {
-                let file = attributes.iter().find_map(|a| a.strip_prefix("path=")).map_or(format!("{name}.rs"), |p| p.trim_matches('"').to_owned());
-                if !file.rsplit('/').next().unwrap_or(&file).ends_with("_tests.rs") {
-                    out.push(file);
-                }
+        if let Some(name) = item.strip_prefix("mod ").and_then(|m| m.strip_suffix(';'))
+            && attributes.iter().any(|a| a == "cfg(test)") {
+            let file = attributes.iter().find_map(|a| a.strip_prefix("path=")).map_or(format!("{name}.rs"), |p| p.trim_matches('"').to_owned());
+            if !file.rsplit('/').next().unwrap_or(&file).ends_with("_tests.rs") {
+                out.push(file);
             }
         }
         attributes.clear();

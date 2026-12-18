@@ -134,7 +134,7 @@ fn snapshot(rng: &mut Rng, id: u64) -> WindowSnapshot {
         match rng.below(12) {
             0 => stretches.push(Stretch { byte, width: *rng.pick(&[StretchWidth::Width { width: 30, zero_ok: false }, StretchWidth::Width { width: 0, zero_ok: true },
                 StretchWidth::AlignTo(200), StretchWidth::AlignTo(10), StretchWidth::Width { width: 900, zero_ok: true }]), tree: rng.chance(50).then(|| tree(rng)), rule: None }),
-            1 => images.push(InlineImage { byte, image: 1 + small(rng.below(2)), surface: 0, width: 40, ascent: *rng.pick(&[10, 30, 50]), descent: 4, body_x: 1, body_y: 1,
+            1 => images.push(InlineImage { byte, image: 1 + small(rng.below(2)), surface: 0, presentation: romacs_display_protocol::SurfacePresentation::default(), width: 40, ascent: *rng.pick(&[10, 30, 50]), descent: 4, body_x: 1, body_y: 1,
                 source: (0, 0, 38, 30), full: (38, 30), relief: *rng.pick(&[0, 0, 2, -1]), relief_background: None }),
             _ => {}
         }
@@ -187,13 +187,13 @@ fn frame(windows: Vec<WindowSnapshot>) -> FrameSnapshot {
 fn both(engine: &mut LayoutEngine, frame: &FrameSnapshot, presentation: u64) {
     let selected = frame.windows[0].snapshot.id;
     engine.lay_out(frame, &romacs_layout_input::OneColumn).unwrap();
-    engine.layout_frame(frame, presentation, Some((selected, Color::from_pixel(0x00ff_ffff)))).unwrap();
+    engine.layout_frame(&std::rc::Rc::new(frame.clone()), presentation, Some((selected, Color::from_pixel(0x00ff_ffff)))).unwrap();
 }
 
 /// Generated windows in a glass layer, whose padding their ink may reach.
 #[test]
 fn generated_windows_in_a_glass_layer_lay_out_as_whole() {
-    let mut engine = LayoutEngine::new().unwrap();
+    let mut engine = crate::test_fonts::engine();
     for seed in 1..60u64 {
         let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
         let window = snapshot(&mut rng, 2);
@@ -210,7 +210,7 @@ fn generated_windows_in_a_glass_layer_lay_out_as_whole() {
 
 #[test]
 fn generated_windows_lay_out_as_whole() {
-    let mut engine = LayoutEngine::new().unwrap();
+    let mut engine = crate::test_fonts::engine();
     for seed in 1..400u64 {
         let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
         let count = rng.below(2) + 1;
@@ -223,7 +223,7 @@ fn generated_windows_lay_out_as_whole() {
 /// character, inside rows and lines, and point is on each.
 #[test]
 fn every_start_and_point_lays_out_as_whole() {
-    let mut engine = LayoutEngine::new().unwrap();
+    let mut engine = crate::test_fonts::engine();
     for seed in 1..12u64 {
         let mut rng = Rng(seed.wrapping_mul(0x2545_f491) | 1);
         let base = snapshot(&mut rng, 1);
@@ -245,7 +245,7 @@ fn edits_to_a_long_line_lay_out_as_whole() {
                                  (13, LineWrap::Window, true), (19, LineWrap::Word, true), (23, LineWrap::Word, false)] {
         let word = |rng: &mut Rng| if simple { simple_word(rng) } else { word(rng) };
         let mut rng = Rng(seed);
-        let mut engine = LayoutEngine::new().unwrap();
+        let mut engine = crate::test_fonts::engine();
         let mut window = snapshot(&mut rng, 1);
         (window.wrap, window.hscroll, window.height, window.start_byte, window.vscroll_px) = (wrap, Hscroll::default(), 700, 0, 0);
         let long = (0..300).map(|i| word(&mut Rng(i + seed))).collect::<Vec<_>>().join(if seed % 3 == 1 { " \t" } else { " " });
@@ -291,7 +291,7 @@ fn edits_to_a_long_line_lay_out_as_whole() {
 /// An append to a long line wraps its last rows only.
 #[test]
 fn an_append_wraps_its_last_rows() {
-    let mut engine = LayoutEngine::new().unwrap();
+    let mut engine = crate::test_fonts::engine();
     let mut rng = Rng(17);
     let mut window = snapshot(&mut rng, 1);
     let long: String = (0..2000).map(|i| ["reply", "streams", "a", "row"][i % 4]).collect::<Vec<_>>().join(" ");
@@ -318,7 +318,7 @@ fn an_append_wraps_its_last_rows() {
 /// must equal a whole layout.
 #[test]
 fn point_moves_lay_out_as_whole() {
-    let mut engine = LayoutEngine::new().unwrap();
+    let mut engine = crate::test_fonts::engine();
     for seed in 1..40u64 {
         let mut rng = Rng(seed.wrapping_mul(0x5851_f42d_4c95_7f2d) | 1);
         let mut window = snapshot(&mut rng, 1);
@@ -342,7 +342,7 @@ fn point_moves_lay_out_as_whole() {
 /// earlier version's, taken again, and nothing overflows finding them.
 #[test]
 fn a_deletion_a_tab_absorbs_takes_the_rows_after_it_again() {
-    let mut engine = LayoutEngine::new().unwrap();
+    let mut engine = crate::test_fonts::engine();
     let mut rng = Rng(29);
     let mut window = snapshot(&mut rng, 1);
     (window.wrap, window.hscroll, window.height, window.width, window.start_byte, window.vscroll_px) = (LineWrap::Window, Hscroll::default(), 700, 600, 0, 0);
@@ -362,7 +362,7 @@ fn a_deletion_a_tab_absorbs_takes_the_rows_after_it_again() {
 /// stay bounded, and each frame still lays out as whole.
 #[test]
 fn faces_of_new_colours_stay_bounded() {
-    let mut engine = LayoutEngine::new().unwrap();
+    let mut engine = crate::test_fonts::engine();
     let mut rng = Rng(31);
     let mut window = snapshot(&mut rng, 1);
     window.text = TextSlice { utf8: "a fading line\nand another".into(), face_runs: vec![FaceRun { bytes: 2..8, face: FaceHandle(1) }], raw: vec![], extends: vec![] };
@@ -382,7 +382,7 @@ fn faces_of_new_colours_stay_bounded() {
 /// must not take from the earlier version.
 #[test]
 fn edits_under_a_label_inside_a_line_lay_out_as_whole() {
-    let mut engine = LayoutEngine::new().unwrap();
+    let mut engine = crate::test_fonts::engine();
     let mut rng = Rng(37);
     let mut window = snapshot(&mut rng, 1);
     (window.wrap, window.hscroll, window.height, window.width, window.start_byte, window.vscroll_px) = (LineWrap::Word, Hscroll::default(), 700, 600, 0, 0);
@@ -410,7 +410,7 @@ fn edits_under_a_label_inside_a_line_lay_out_as_whole() {
 /// frame is laid out again rather than its windows' glyphs kept.
 #[test]
 fn point_moves_while_the_face_table_grows_lay_out_as_whole() {
-    let mut engine = LayoutEngine::new().unwrap();
+    let mut engine = crate::test_fonts::engine();
     let mut rng = Rng(41);
     let mut window = snapshot(&mut rng, 1);
     window.mode_line = Some(TextSlice { utf8: "-:--  band".into(), face_runs: vec![], raw: vec![], extends: vec![] });
@@ -428,7 +428,7 @@ fn point_moves_while_the_face_table_grows_lay_out_as_whole() {
 /// a whole layout (`both`).
 #[test]
 fn sent_frames_share_glyphs_and_keep_them_through_cursor_edits() {
-    let mut engine = LayoutEngine::new().unwrap();
+    let mut engine = crate::test_fonts::engine();
     let mut rng = Rng(77);
     let mut window = snapshot(&mut rng, 1);
     window.mode_line = Some(TextSlice { utf8: "-:--  band".into(), face_runs: vec![], raw: vec![], extends: vec![] });
@@ -439,22 +439,56 @@ fn sent_frames_share_glyphs_and_keep_them_through_cursor_edits() {
         window.point_byte = point;
         window.cursor_off = step % 3 == 2;
         let frame = frame(vec![window.clone()]);
-        let (painted, _) = engine.layout_frame(&frame, step as u64 + 1, cursor).unwrap();
+        let (painted, _) = engine.layout_frame(&std::rc::Rc::new(frame.clone()), step as u64 + 1, cursor).unwrap();
         let kept = &engine.last.as_ref().unwrap().frame;
-        assert!(painted.glyphs.shares(&kept.glyphs), "step {step}: the frame sent is not a copy of the one kept");
-        sent.push((painted.glyphs.to_vec(), painted));
+        assert!(painted.rows.shares(&kept.rows), "step {step}: the frame sent is not a copy of the one kept");
+        sent.push((painted.glyph_list(), painted));
         for (n, (glyphs, earlier)) in sent.iter().enumerate() {
-            assert_eq!(&earlier.glyphs.to_vec(), glyphs, "step {step}: frame {n} sent earlier changed");
+            assert_eq!(&earlier.glyph_list(), glyphs, "step {step}: frame {n} sent earlier changed");
         }
         both(&mut engine, &frame, 100 + step as u64);
     }
     // A frame sent and then edited by its receiver leaves the engine's alone.
-    let (mut painted, _) = engine.layout_frame(&frame(vec![window.clone()]), 200, cursor).unwrap();
-    let kept = engine.last.as_ref().unwrap().frame.glyphs.to_vec();
-    painted.glyphs.clear();
-    assert_eq!(engine.last.as_ref().unwrap().frame.glyphs.to_vec(), kept);
-    let (again, _) = engine.layout_frame(&frame(vec![window]), 201, cursor).unwrap();
-    assert_eq!(again.glyphs.to_vec(), kept, "the next blink frame has the kept glyphs");
+    let (mut painted, _) = engine.layout_frame(&std::rc::Rc::new(frame(vec![window.clone()])), 200, cursor).unwrap();
+    let kept = engine.last.as_ref().unwrap().frame.glyph_list();
+    painted.rows.clear();
+    assert_eq!(engine.last.as_ref().unwrap().frame.glyph_list(), kept);
+    let (again, _) = engine.layout_frame(&std::rc::Rc::new(frame(vec![window])), 201, cursor).unwrap();
+    assert_eq!(again.glyph_list(), kept, "the next blink frame has the kept glyphs");
+}
+
+/// The rows FRAME places from its lines' caches.
+fn placed_rows(frame: &romacs_display_protocol::FrameGlyphBuffer) -> Vec<std::sync::Arc<romacs_display_protocol::display_rows::DisplayRow>> {
+    frame.rows.rows().filter_map(|row| match row {
+        romacs_display_protocol::FrameRow::Placed(placed) => Some(std::sync::Arc::clone(&placed.row)),
+        romacs_display_protocol::FrameRow::Loose { .. } => None,
+    }).collect()
+}
+
+/// A line no edit reached shows again the rows its cache kept, each under
+/// the id it had; a row walked for a window whose start is inside one of
+/// them is frozen for that layout alone, and has none.
+#[test]
+fn rows_no_edit_reached_keep_their_ids() {
+    let mut engine = crate::test_fonts::engine();
+    let mut window = snapshot(&mut Rng(5), 1);
+    (window.wrap, window.width, window.height, window.hscroll, window.vscroll_px) = (LineWrap::Word, 333, 700, Hscroll::default(), 0);
+    (window.stretches, window.images, window.wrap_flips, window.line_numbers) = (vec![], vec![], vec![], None);
+    let long = (0..80).map(|i| simple_word(&mut Rng(i))).collect::<Vec<_>>().join(" ");
+    window.text = TextSlice { utf8: format!("{long}
+tail"), face_runs: vec![], raw: vec![], extends: vec![] };
+    (window.start_byte, window.point_byte) = (0, 0);
+    let mut lay_out = |window: &WindowSnapshot, presentation| placed_rows(&engine.layout_frame(&std::rc::Rc::new(frame(vec![window.clone()])), presentation, None).unwrap().0);
+    let before = lay_out(&window, 1);
+    assert!(before.len() > 3 && before.iter().all(|row| row.id.lasts()), "a long line wrapped into kept rows");
+    window.text.utf8.push('!');
+    let after = lay_out(&window, 2);
+    let long_rows = before.len() - 1;
+    assert!(before[..long_rows].iter().zip(&after).all(|(a, b)| std::sync::Arc::ptr_eq(a, b)), "the long line's rows are the ones kept");
+    window.start_byte = window.text.utf8.find(' ').unwrap() + 1;
+    let inside = lay_out(&window, 3);
+    assert!(!inside[0].id.lasts(), "a row begun inside a kept one is its layout's alone");
+    assert!(inside[1..].iter().any(|row| before.iter().any(|kept| std::sync::Arc::ptr_eq(row, kept))), "the rows after it meet the kept ones");
 }
 
 /// FRAME, 30 pixels taller, with window 1's pane header across its foot:
@@ -479,17 +513,17 @@ fn barred(window: &WindowSnapshot, text: &str) -> FrameSnapshot {
 /// glyphs the last frame's.
 #[test]
 fn a_changed_bar_alone_walks_no_window() {
-    let mut engine = LayoutEngine::new().unwrap();
+    let mut engine = crate::test_fonts::engine();
     let window = snapshot(&mut Rng(5), 1);
     let cursor = Some((1, Color::from_pixel(0x00ff_ffff)));
-    let (first, _) = engine.layout_frame(&barred(&window, "12:00"), 1, cursor).unwrap();
+    let (first, _) = engine.layout_frame(&std::rc::Rc::new(barred(&window, "12:00")), 1, cursor).unwrap();
     // Checked against the whole layout (`Store::check`).
-    let (painted, _) = engine.layout_frame(&barred(&window, "12:01"), 2, cursor).unwrap();
-    assert!(painted.glyphs.shares(&first.glyphs));
+    let (painted, _) = engine.layout_frame(&std::rc::Rc::new(barred(&window, "12:01")), 2, cursor).unwrap();
+    assert!(painted.rows.shares(&first.rows));
     assert_eq!(painted.window_cursors, first.window_cursors);
     engine.store.check = false;
     let walked = engine.counts().0;
-    engine.layout_frame(&barred(&window, "12:02"), 3, cursor).unwrap();
+    engine.layout_frame(&std::rc::Rc::new(barred(&window, "12:02")), 3, cursor).unwrap();
     assert_eq!(engine.counts().0, walked, "a window was walked");
 }
 
@@ -498,7 +532,7 @@ fn a_changed_bar_alone_walks_no_window() {
 /// windows' glyphs are the ones sent, not a copy of them.
 #[test]
 fn a_moved_point_repaints_the_bar_and_shares_the_windows_glyphs() {
-    let mut engine = LayoutEngine::new().unwrap();
+    let mut engine = crate::test_fonts::engine();
     let mut rng = Rng(5);
     let mut window = snapshot(&mut rng, 1);
     let cursor = Some((1, Color::from_pixel(0x00ff_ffff)));
@@ -507,11 +541,11 @@ fn a_moved_point_repaints_the_bar_and_shares_the_windows_glyphs() {
     for (step, &point) in bounds.iter().take(4).enumerate() {
         window.point_byte = point;
         let frame = barred(&window, &format!("{point}:0   *scratch*"));
-        let (painted, _) = engine.layout_frame(&frame, step as u64 + 1, cursor).unwrap();
+        let (painted, _) = engine.layout_frame(&std::rc::Rc::new(frame.clone()), step as u64 + 1, cursor).unwrap();
         if let Some(held) = &held {
-            assert!(painted.glyphs.shares(held), "step {step}: the windows' glyphs were copied");
+            assert!(painted.rows.shares(held), "step {step}: the windows' glyphs were copied");
         }
-        held = Some(painted.glyphs);
+        held = Some(painted.rows.clone());
         both(&mut engine, &frame, 100 + step as u64);
     }
 }
@@ -523,7 +557,7 @@ fn a_moved_point_repaints_the_bar_and_shares_the_windows_glyphs() {
 #[test]
 fn header_icon_survives_max_faces_clear() {
     use romacs_layout_input::{BandMarks, Pill, Segment};
-    let mut engine = LayoutEngine::new().unwrap();
+    let mut engine = crate::test_fonts::engine();
     assert!(engine.store.check, "Store::check must be enabled under cfg(test)");
     let mut window = snapshot(&mut Rng(9), 1);
     window.text = TextSlice { utf8: "abcdef".into(), face_runs: vec![], raw: vec![], extends: vec![] };
@@ -568,19 +602,19 @@ fn header_icon_survives_max_faces_clear() {
     };
     let cursor = Some((1, Color::from_pixel(0x00ff_ffff)));
     // Paint 1: a header with an icon and a pill.
-    let (first, _) = engine.layout_frame(&make(0, " 1:10 *", [1, 2, 3], true), 1, cursor).unwrap();
+    let (first, _) = engine.layout_frame(&std::rc::Rc::new(make(0, " 1:10 *", [1, 2, 3], true)), 1, cursor).unwrap();
     check_fonts(&first, true);
     // Cross MAX_FACES so Paint 2's Store::rules clears store.faces and store.faces.fonts.
     cross_max_faces(&mut engine);
     // Paint 2 (cursors_moved): the header's icon + pill foreground change.
-    let (changed, _) = engine.layout_frame(&make(1, " 1:11 *", [9, 8, 7], true), 2, cursor).unwrap();
+    let (changed, _) = engine.layout_frame(&std::rc::Rc::new(make(1, " 1:11 *", [9, 8, 7], true)), 2, cursor).unwrap();
     check_fonts(&changed, true);
     // Paint 3: icon leaves (icon font pruned from frame.fonts).
-    let (without_icon, _) = engine.layout_frame(&make(2, " 1:12  ", [9, 8, 7], false), 3, cursor).unwrap();
+    let (without_icon, _) = engine.layout_frame(&std::rc::Rc::new(make(2, " 1:12  ", [9, 8, 7], false)), 3, cursor).unwrap();
     check_fonts(&without_icon, false);
     // Cross MAX_FACES again, then Paint 4 brings the icon back on the reuse path.
     cross_max_faces(&mut engine);
-    let (returned, _) = engine.layout_frame(&make(3, " 1:13 *", [9, 8, 7], true), 4, cursor).unwrap();
+    let (returned, _) = engine.layout_frame(&std::rc::Rc::new(make(3, " 1:13 *", [9, 8, 7], true)), 4, cursor).unwrap();
     check_fonts(&returned, true);
     assert_eq!(engine.store.mismatches, 0);
 }
@@ -590,7 +624,7 @@ fn header_icon_survives_max_faces_clear() {
 /// and faces the same.
 #[test]
 fn a_changed_tree_alone_paints_the_new_connector() {
-    let mut engine = LayoutEngine::new().unwrap();
+    let mut engine = crate::test_fonts::engine();
     let mut window = snapshot(&mut Rng(9), 1);
     (window.text, window.start_byte, window.point_byte) = (TextSlice { utf8: "  ab\n  cd\n".into(), face_runs: vec![], raw: vec![], extends: vec![] }, 0, 0);
     (window.images, window.wrap_flips, window.line_numbers) = (vec![], vec![], None);
@@ -598,8 +632,8 @@ fn a_changed_tree_alone_paints_the_new_connector() {
         active_branch: lit != 0, node: TreeNodeKind::Ring, rail_color: [90; 3], active_color: [20, 90, 200], node_color: [200, 40, 40] };
     let width = StretchWidth::Width { width: 30, zero_ok: false };
     let drawn = |engine: &mut LayoutEngine, window: &WindowSnapshot| -> Vec<romacs_display_protocol::TreeConnector> {
-        let (painted, _) = engine.layout_frame(&frame(vec![window.clone()]), 1, None).unwrap();
-        painted.glyphs.iter().filter_map(|glyph| match glyph {
+        let (painted, _) = engine.layout_frame(&std::rc::Rc::new(frame(vec![window.clone()])), 1, None).unwrap();
+        painted.glyph_list().iter().filter_map(|glyph| match glyph {
             romacs_display_protocol::FrameGlyph::Stretch { tree: Some(tree), .. } => Some(**tree), _ => None }).collect()
     };
     for lit in [0, 0b1, 0] {
@@ -618,7 +652,7 @@ fn a_changed_tree_alone_paints_the_new_connector() {
 /// dropping cleanly once the settled row scrolls completely above the viewport.
 #[test]
 fn a_tree_connector_survives_vscroll_on_a_tall_row() {
-    let mut engine = LayoutEngine::new().unwrap();
+    let mut engine = crate::test_fonts::engine();
     let mut window = snapshot(&mut Rng(11), 1);
     let base = face("Liberation Mono", 14.0);
     let tall = face("Liberation Mono", 34.0);
@@ -644,19 +678,19 @@ fn a_tree_connector_survives_vscroll_on_a_tall_row() {
     // Unscrolled: connector spans full tall row up to row 2.
     window.vscroll_px = 0;
     both(&mut engine, &frame(vec![window.clone()]), 1);
-    let (painted, _) = engine.layout_frame(&frame(vec![window.clone()]), 1, None).unwrap();
-    let row2_y = painted.glyphs.iter().find_map(|g| match g {
+    let (painted, _) = engine.layout_frame(&std::rc::Rc::new(frame(vec![window.clone()])), 1, None).unwrap();
+    let row2_y = painted.glyph_list().iter().find_map(|g| match g {
         romacs_display_protocol::FrameGlyph::Char { char: 'a', y, .. } => Some(*y), _ => None,
     }).unwrap();
-    let (ty, th) = painted.glyphs.iter().find_map(|g| match g {
+    let (ty, th) = painted.glyph_list().iter().find_map(|g| match g {
         romacs_display_protocol::FrameGlyph::Stretch { y, height, tree: Some(_), .. } => Some((*y, *height)), _ => None,
     }).unwrap();
     assert_eq!((ty, th), (0.0, row2_y));
     // Partially scrolled past face 0's height (~17px) while tall row (~40px) is still visible.
     window.vscroll_px = 24;
     both(&mut engine, &frame(vec![window.clone()]), 2);
-    let (scrolled, _) = engine.layout_frame(&frame(vec![window.clone()]), 2, None).unwrap();
-    let (sy, sh) = scrolled.glyphs.iter().find_map(|g| match g {
+    let (scrolled, _) = engine.layout_frame(&std::rc::Rc::new(frame(vec![window.clone()])), 2, None).unwrap();
+    let (sy, sh) = scrolled.glyph_list().iter().find_map(|g| match g {
         romacs_display_protocol::FrameGlyph::Stretch { y, height, tree: Some(_), .. } => Some((*y, *height)), _ => None,
     }).unwrap();
     assert_eq!((sy, sh), (-24.0, row2_y));
@@ -664,8 +698,8 @@ fn a_tree_connector_survives_vscroll_on_a_tall_row() {
     window.vscroll_px = 64;
     assert!(f64::from(window.vscroll_px) > f64::from(row2_y));
     both(&mut engine, &frame(vec![window.clone()]), 3);
-    let (gone, _) = engine.layout_frame(&frame(vec![window.clone()]), 3, None).unwrap();
-    assert!(gone.glyphs.iter().all(|g| !matches!(g, romacs_display_protocol::FrameGlyph::Stretch { tree: Some(_), .. })));
+    let (gone, _) = engine.layout_frame(&std::rc::Rc::new(frame(vec![window.clone()])), 3, None).unwrap();
+    assert!(gone.glyph_list().iter().all(|g| !matches!(g, romacs_display_protocol::FrameGlyph::Stretch { tree: Some(_), .. })));
 }
 
 /// A `(space :align-to right :rule hairline)` in a truncating window with
@@ -674,18 +708,38 @@ fn a_tree_connector_survives_vscroll_on_a_tall_row() {
 #[test]
 fn an_edge_aligned_rule_survives_a_truncating_window_without_a_fringe() {
     use romacs_layout_input::RuleStyle;
-    let mut engine = LayoutEngine::new().unwrap();
+    let mut engine = crate::test_fonts::engine();
     let mut window = snapshot(&mut Rng(13), 1);
     (window.faces, window.width, window.wrap, window.chrome) = (vec![face("Liberation Mono", 20.0)], 120, LineWrap::Truncate, WindowChrome::default());
     (window.text, window.start_byte, window.point_byte) = (TextSlice { utf8: "ab \ncd".into(), face_runs: vec![], raw: vec![], extends: vec![] }, 0, 0);
     (window.images, window.wrap_flips, window.line_numbers, window.mode_line, window.header_line) = (vec![], vec![], None, None, None);
     window.stretches = vec![Stretch { byte: 2, width: StretchWidth::AlignTo(120), tree: None, rule: Some(RuleStyle::Hairline) }];
     both(&mut engine, &frame(vec![window.clone()]), 1);
-    let (painted, _) = engine.layout_frame(&frame(vec![window]), 1, None).unwrap();
-    let rule = painted.glyphs.iter().find_map(|g| match g {
+    let (painted, _) = engine.layout_frame(&std::rc::Rc::new(frame(vec![window])), 1, None).unwrap();
+    let rule = painted.glyph_list().iter().find_map(|g| match g {
         romacs_display_protocol::FrameGlyph::Stretch { x, width, rule: Some(_), .. } => Some((*x, *width)), _ => None,
     });
     // Liberation Mono at 20px: 12px columns; the `$' column starts at 108.
     assert_eq!(rule, Some((24.0, 84.0)), "the rule ends at the truncation glyph's column");
-    assert!(!painted.glyphs.iter().any(|g| matches!(g, romacs_display_protocol::FrameGlyph::Char { char: '$', .. })));
+    assert!(!painted.glyph_list().iter().any(|g| matches!(g, romacs_display_protocol::FrameGlyph::Char { char: '$', .. })));
+}
+
+/// A line of more faces than three inks a slot once fit in a `u16`,
+/// scrolled across that count: each character, and each glyphless
+/// character's digits and box, inked in its own face's.
+#[test]
+fn a_line_of_many_faces_inks_each_glyph_its_own() {
+    const FACES: usize = 21_900;
+    let mut engine = crate::test_fonts::engine();
+    let mut window = snapshot(&mut Rng(37), 1);
+    (window.wrap, window.height, window.width, window.start_byte, window.point_byte, window.vscroll_px) = (LineWrap::Truncate, 60, 600, 0, 0, 0);
+    (window.stretches, window.images, window.wrap_flips, window.line_numbers, window.mode_line, window.header_line) = (vec![], vec![], vec![], None, None, None);
+    window.faces = (0..=FACES).map(|i| { let [r, g, b, _] = small(i).to_le_bytes(); Face { foreground: [r, g, b], ..face("Liberation Mono", 16.0) } }).collect();
+    let utf8: String = (0..FACES).map(|i| if i >= 21_835 && i % 2 == 0 { '\u{0378}' } else { 'x' }).collect();
+    let face_runs = utf8.char_indices().enumerate().map(|(i, (byte, c))| FaceRun { bytes: byte..byte + c.len_utf8(), face: FaceHandle(1 + small(i)) }).collect();
+    window.text = TextSlice { utf8, face_runs, raw: vec![], extends: vec![] };
+    let (shown, _) = engine.layout_frame(&std::rc::Rc::new(frame(vec![window.clone()])), 1, None).unwrap();
+    let advance = shown.glyph_list().iter().find_map(|glyph| match glyph { romacs_display_protocol::FrameGlyph::Char { width, .. } => Some(*width), _ => None }).unwrap();
+    window.hscroll = Hscroll::uniform(small(crate::px::cells(21_830.0 * advance)));
+    both(&mut engine, &frame(vec![window]), 2);
 }

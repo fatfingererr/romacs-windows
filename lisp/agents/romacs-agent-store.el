@@ -126,16 +126,25 @@ from the bytes before alone, or nil."
         (and (re-search-backward "\"seq\":\\([0-9]+\\),\"t\":[-+.0-9eE]+}$\\|^{\"seq\":\\([0-9]+\\)," nil t)
              (string-to-number (or (match-string 1) (match-string 2))))))))
 
-;;; Pure 23-element session row projection helpers
+;;; Pure session row projection helpers: 23 columns, then its config
+;;; directory, its harness's own conversation id and its import's path
 
 (defun romacs-agent-store-row-parent (row)
   "The id of the session that delegated the one ROW is, or nil."
   (nth 7 row))
 
+(defun romacs-agent-store-row-title (row)
+  "The title of the session ROW is."
+  (nth 5 row))
+
+(defun romacs-agent-store-row-harness-session (row)
+  "The harness's own conversation id of the session ROW is, or nil."
+  (nth 24 row))
+
 (defun romacs-agent-store--row-of (row)
   "The `romacs-agent' record constructed from session ROW alone."
   (pcase-let* ((`(,id ,dir ,harness ,provider ,model ,title ,cwd ,parent ,state ,last ,cost ,input ,done ,seen ,settled
-                  ,effort ,plan ,mode ,used ,window ,resume ,failed ,offer . ,_)
+                  ,effort ,plan ,mode ,used ,window ,resume ,failed ,offer ,_config-dir ,native . ,_)
                 row)
                (harness (intern (if (and (stringp harness) (not (string-empty-p harness))) harness "unknown"))))
     (romacs-agent--make :id id :dir dir :harness harness :provider provider :model model
@@ -145,7 +154,7 @@ from the bytes before alone, or nil."
                         :state (intern (or state "detached")) :last-time last :cost cost
                         :input-seq input :done-seq (or done 0) :seen-seq seen :settled-seq settled
                         :failed (eql failed 1) :permission-mode mode :context-used used
-                        :context-window window :plan-offer offer)))
+                        :context-window window :plan-offer offer :harness-session native)))
 
 (defun romacs-agent-store--row-settled-p (row)
   "Whether 23-element ROW is settled."
@@ -167,7 +176,9 @@ from the bytes before alone, or nil."
                       "images" (vconcat (romacs-agent-item-images item))
                       "messages" (vconcat (mapcar #'romacs-agent--message-json (romacs-agent-item-messages item)))
                       "own" (or (romacs-agent-item-own item) :null)
-                      "user" (if (romacs-agent-item-user item) t :false)))
+                      "user" (if (romacs-agent-item-user item) t :false)
+                      ;; An interrupt's: still first, and alone, after a restart.
+                      "front" (if (romacs-agent-item-front item) t :false)))
 
 (defun romacs-agent-store--item-from-object (id position object)
   "Decode a queued item from ID, POSITION, and parsed JSON OBJECT strictly."
@@ -175,7 +186,8 @@ from the bytes before alone, or nil."
         (user (gethash "user" object))
         (own (gethash "own" object))
         (images (gethash "images" object))
-        (messages (gethash "messages" object)))
+        (messages (gethash "messages" object))
+        (front (gethash "front" object)))
     (unless (and (stringp id) (not (string-empty-p id)))
       (error "queued.json entry missing string id"))
     (unless (numberp position)
@@ -190,6 +202,9 @@ from the bytes before alone, or nil."
       (error "queued.json entry has invalid images field"))
     (unless (or (null messages) (vectorp messages))
       (error "queued.json entry has invalid messages field"))
+    ;; None in a row kept before it was kept.
+    (unless (memq front '(nil t :false))
+      (error "queued.json entry has invalid front field"))
     (romacs-agent-item text
                        :images (append images nil)
                        :messages (mapcar (lambda (kept)
@@ -199,7 +214,7 @@ from the bytes before alone, or nil."
                                                message)))
                                          messages)
                        :kind 'next :own (romacs-agent--value own)
-                       :user (eq user t)
+                       :user (eq user t) :front (eq front t)
                        :id id :position position :kept t)))
 
 (defun romacs-agent-store--queued-write-file (file items)
@@ -302,6 +317,21 @@ Calls DONE with `(ok t)' or `(error ERR)'."
                (list item))))
    done))
 
+(defun romacs-agent-store-queued-update (id &rest items)
+  "Replace the kept rows among ITEMS for session ID in one write.
+Signal a user error if any kept row is missing or cannot be saved."
+  (when-let* ((kept (cl-remove-if-not #'romacs-agent-item-kept items)))
+    (let ((answer (romacs-agent-store--queued-mutate
+                   id (lambda (rows _file)
+                        (dolist (item kept)
+                          (let* ((key (romacs-agent-item-id item))
+                                 (old (cl-find key rows :key #'romacs-agent-item-id :test #'equal)))
+                            (unless old (error "Missing queued message %s" key))
+                            (setq rows (cons item (delq old rows)))))
+                        rows))))
+      (when (eq (car answer) 'error)
+        (user-error "Message still queued unchanged: %s" (error-message-string (cadr answer)))))))
+
 (defun romacs-agent-store--queued-places (id places)
   "Move each kept item of session ID in PLACES, (ITEM-ID . POSITION), to its
 new position in `DIR/queued.json'."
@@ -340,6 +370,58 @@ new position in `DIR/queued.json'."
   "Warning message for task ID (TITLE) whose kept TEXTS could not be checked."
   (format "Messages queued for task %s (%s) may not have reached it, its records unread: %s.  They wait, unsent, for a later load that can tell whether they were; none is sent twice."
           id title (mapconcat (lambda (text) (format "%S" (car (split-string (or text "") "\n")))) texts ", ")))
+
+(declare-function romacs-agent-events-p "romacs-agent-events" (session))
+(declare-function romacs-agent-events--db "romacs-agent-events" ())
+
+(defun romacs-agent--sent-queued (session ids)
+  "What SESSION's records say of IDS, kept messages of its: (SENT . UNSURE),
+those an input record names (romacsQueued, or romacsJoined among those
+written with it; written as an editor ended, its kept row not yet let go)
+and those whose lookup failed.  Looked for as they are written, never by
+reading its records here: in SQLite by a query of its own inputs, an old
+chat's, which joins none, and in its journal by a search of its bytes
+\(`romacs-agent--journal-has', no grep: Windows has none).  One its key
+names was sent; one named otherwise may be among those joined: unsure."
+  ;; Its id a UUID: as JSON, itself in quotes.
+  (let* ((key (lambda (id) (format "\"romacsQueued\":\"%s\"" id)))
+         ;; Whether its records are in SQLite too; not known, every lookup is unsure.
+         (imported (condition-case nil (romacs-agent-events-p session) (error 'unknown)))
+         (db (and imported (ignore-errors (romacs-agent-events--db))))
+         ;; Each: t sent, nil not, `unsure' its lookup failed.
+         (in-store
+          (lambda (id)
+            (cond ((null imported) nil)
+                  ((or (eq imported 'unknown) (null db)) 'unsure)
+                  (t (condition-case nil
+                         (and (sqlite-select db "select 1 from events where session = ? and kind = 'in' and instr(record, ?) > 0 limit 1"
+                                             (list (romacs-agent-id session) (funcall key id)))
+                              t)
+                       (error 'unsure))))))
+         (journal (and (romacs-agent-dir session) (expand-file-name "journal.jsonl" (romacs-agent-dir session))))
+         (in-journal
+          (lambda (id)
+            ;; No directory, or no journal in one it can read: never written.
+            (cond ((null journal) nil)
+                  ((file-exists-p journal)
+                   (let ((queued (romacs-agent--journal-has journal (funcall key id))))
+                     (if (eq queued t) t
+                       (let ((named (romacs-agent--journal-has journal (format "\"%s\"" id))))
+                         (and (or (eq named t) (eq named 'unsure) (eq queued 'unsure)) 'unsure)))))
+                  ((file-accessible-directory-p (romacs-agent-dir session)) nil)
+                  (t 'unsure))))
+         ;; An old chat resumed has its inputs past SQLite's in its journal.
+         (look (lambda (id)
+                 (let ((stored (funcall in-store id)))
+                   (if (eq stored t) t
+                     (let ((journaled (funcall in-journal id)))
+                       (if (eq journaled t) t (and (or stored journaled) 'unsure)))))))
+        (sent nil) (unsure nil))
+    (dolist (id ids)
+      (let ((said (funcall look id)))
+        (cond ((eq said t) (push id sent))
+              ((eq said 'unsure) (push id unsure)))))
+    (cons sent unsure)))
 
 (defun romacs-agent-store--sent-of (session kept)
   "What SESSION's records say of KEPT, messages kept for it, as
@@ -387,8 +469,18 @@ new position in `DIR/queued.json'."
               (dolist (item order) (romacs-agent--enqueue session item)))
             (romacs-agent--changed session))
           (romacs-agent--dispatch session)
+          (run-at-time 0 nil #'romacs-agent-store--resume-restored session)
           (when (cl-find romacs-agent--limit-continue kept :key #'romacs-agent-item-own :test #'equal)
             (romacs-agent--go-on session)))))))
+
+(defun romacs-agent-store--resume-restored (session)
+  "Resume SESSION, its kept messages restored, when it was stopped with
+them waiting (`romacs-agent--resume-promised'): a restart lost the resume
+its stop promised them.  One ended otherwise says they wait for a resume
+in its chat (romacs#313).  A resume refused is said on SESSION."
+  (when (eq (romacs-agent-loaded (romacs-agent-id session)) session)
+    (condition-case err (romacs-agent--resume-promised session)
+      (error (romacs-agent--raise session (list :type 'error :text (error-message-string err)))))))
 
 (add-hook 'romacs-agent-loaded-functions #'romacs-agent-store--requeue)
 ;; A session with messages kept waiting is loaded as a restore runs.

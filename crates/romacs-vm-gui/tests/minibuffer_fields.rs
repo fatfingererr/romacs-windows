@@ -54,7 +54,7 @@ fn minibuffer_motion_keeps_to_the_input_field() {
             &[5, META | 'b' as i64], &probe, &[META | 'b' as i64, META | 'b' as i64], &probe,
             &[2], &probe, &[1, 5], &probe, &[7]].concat();
         vm.set_host_input(Some(Box::new(Keys(script.into_iter().map(|c| HostEvent::Key(CommandEvent::Character(c))).collect()))));
-        let (mut commands, mut presentation) = (command::Commands::default(), presentation::Presentation::new());
+        let (mut commands, mut presentation) = (command::Commands::default(), presentation::Presentation::default());
         let mut outcome = None;
         for code in [24, 6] {
             outcome = presentation.command(&mut vm, &mut commands, CommandEvent::Character(code)).unwrap();

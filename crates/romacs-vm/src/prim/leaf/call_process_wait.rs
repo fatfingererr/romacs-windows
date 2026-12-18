@@ -247,7 +247,7 @@ impl Leaf<'_> {
     /// token already raised) signals a plain quit, which an expansion treats
     /// as any error.
     pub(crate) fn call_process_requit(&mut self, token: Value) -> Fault {
-        if self.take_requit(token) { self.vm.mutator.quit_unwinding = true; }
+        if self.take_requit(token) { self.vm.mutator.mark_quit(); }
         Fault::Signal(self.sym("quit"), Value::NIL)
     }
 

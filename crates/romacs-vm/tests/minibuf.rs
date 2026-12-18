@@ -65,7 +65,7 @@ fn collection_during_prompt_keeps_arguments_and_bytes() {
                  (r2 (let ((minibuffer-local-map romacs-map)) (read-string p nil nil d)))) \
              (list r1 p i d (eq r2 d) r2)))",
     );
-    let mut run = |command: &str| {
+    let run = |command: &str| {
         let mut vm = Vm::new();
         vm.set_collection_floor(1);
         eval(&mut vm, &format!("(defun romacs-churn () (interactive) {command})"));

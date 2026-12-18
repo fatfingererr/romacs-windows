@@ -4,6 +4,7 @@
 use super::*;
 
 defsubr! { name = "completing-read", gnu = "minibuf.c:1986", effect = Global,
+#[expect(clippy::too_many_arguments, reason = "a fixed-arity primitive: its parameters are its Lisp arguments")]
 fn completing_read(cx, prompt: Value, collection: Value; optional predicate: Value,
                    require_match: Value, initial_input: Value, hist: Value,
                    def: Value, inherit_input_method: Value) -> Step {

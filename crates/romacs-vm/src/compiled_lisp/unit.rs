@@ -366,12 +366,15 @@ fn object_kind(o: &Object) -> &'static str {
     }
 }
 
+/// A string's property intervals: START, END and each (key, value) reference.
+type RefIntervals = Vec<(usize, usize, Vec<(usize, Ref)>)>;
+
 /// A decoded node, its references still unresolved.
 enum Node {
     Cons(Ref, Ref),
     Float(f64),
     Bignum(Vec<u8>),
-    String(bool, Vec<u8>, Vec<(usize, usize, Vec<(usize, Ref)>)>),
+    String(bool, Vec<u8>, RefIntervals),
     Bytes(Vec<u8>),
     Vector(Vec<Ref>),
     Record(Vec<Ref>),
@@ -438,9 +441,12 @@ impl Install<'_> {
         let nodes = (0..n).map(|_| read_node(r)).collect::<Result<Vec<_>>>()?;
         let n = r.count()?;
         let symbols = Symbols { names: self.slots, uninterned: &uninterned, specials: Some(self.specials) };
-        let (headers, refs): (Vec<Function>, Vec<Option<BodyRefs>>) = (0..n)
+        let (mut headers, refs): (Vec<Function>, Vec<Option<BodyRefs>>) = (0..n)
             .map(|_| function_codec::read_function(r, self.bytes, symbols, vm).map(|(f, l)| (f, Some(l))))
             .collect::<Result<Vec<_>>>()?.into_iter().unzip();
+        for function in &mut headers {
+            function.artifact = true;
+        }
         let entry = r.n()?;
         validate(&headers, &refs, &nodes, entry)?;
         let (ids, _) = function_codec::install(vm, headers, refs, self.bytes, self.slots, |vm, ids| {

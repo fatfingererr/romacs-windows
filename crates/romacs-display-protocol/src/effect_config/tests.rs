@@ -228,3 +228,23 @@ fn every_effect_name_has_a_schema_covering_exactly_its_properties() {
          them: {missing:?}"
     );
 }
+
+#[test]
+fn face_transition_milliseconds_are_a_bounded_whole_number() {
+    let config = VisualConfig::default();
+    assert_eq!(config.motion.face_transition_ms, 90);
+    let set = |value| config.apply_effects(&[EffectOperation::set("motion", [("face-transition-ms", value)])]);
+    assert_eq!(set(EffectValue::Integer(0)).unwrap().motion.face_transition_ms, 0, "0 turns it off");
+    assert_eq!(set(EffectValue::Integer(500)).unwrap().motion.face_transition_ms, 500);
+    for refused in [EffectValue::Integer(501), EffectValue::Integer(-1), EffectValue::Number(90.0), EffectValue::Bool(true)] {
+        let error = set(refused.clone()).unwrap_err().to_string();
+        assert!(error.contains("expects a whole number of milliseconds from 0 to 500"), "{refused:?}: {error}");
+    }
+}
+
+#[test]
+fn a_motion_snapshot_from_before_face_transitions_reads_the_default() {
+    let config: crate::visual_config::MotionConfig = serde_json::from_str(r#"{"reduced":true}"#).unwrap();
+    assert!(config.reduced);
+    assert_eq!(config.face_transition_ms, 90);
+}

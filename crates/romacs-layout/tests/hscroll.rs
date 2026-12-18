@@ -47,9 +47,9 @@ fn lay_out(snapshot: WindowSnapshot) -> LaidOut {
     let x = snapshot.chrome.left_fringe;
     let frame = frame_of(snapshot);
     let color = romacs_display_protocol::Color::from_pixel(0xffffff);
-    let (painted, mut ends) = romacs_layout::LayoutEngine::new().unwrap().layout_frame(&frame, 1, Some((1, color))).unwrap();
+    let (painted, mut ends) = romacs_layout::LayoutEngine::new().unwrap().layout_frame(&std::rc::Rc::new(frame.clone()), 1, Some((1, color))).unwrap();
     let mut rows: Vec<(i64, Vec<(i64, char)>)> = vec![];
-    for g in &painted.glyphs {
+    for g in &painted.glyph_list() {
         if let FrameGlyph::Char { char, x, y, row_role: GlyphRowRole::Text, .. } = g {
             match rows.iter_mut().find(|(at, _)| *at == *y as i64) {
                 Some((_, row)) => row.push((*x as i64, *char)),
@@ -59,7 +59,7 @@ fn lay_out(snapshot: WindowSnapshot) -> LaidOut {
     }
     let rows = rows.into_iter().map(|(_, mut row)| { row.sort(); row.into_iter().map(|(_, c)| c).collect() }).collect();
     let cursor = painted.window_cursors.first().map(|c| (c.x - x as f32, c.width));
-    let marks = painted.glyphs.iter().filter_map(|g| match g {
+    let marks = painted.glyph_list().iter().filter_map(|g| match g {
         FrameGlyph::FringeBitmap { bitmap_index, side, .. } => Some((*bitmap_index, *side)),
         _ => None,
     }).collect();
@@ -111,7 +111,7 @@ fn inverted(snapshot: WindowSnapshot) -> Vec<char> {
 /// The characters FRAME's active cursor draws inverse.
 fn covered(frame: &romacs_display_protocol::FrameGlyphBuffer) -> Vec<char> {
     let cursor = frame.active_cursor().unwrap();
-    frame.glyphs.iter().filter(|g| cursor.covers(g)).filter_map(|g| match g {
+    frame.glyph_list().iter().filter(|g| cursor.covers(g)).filter_map(|g| match g {
         FrameGlyph::Char { char, .. } => Some(*char),
         _ => None,
     }).collect()
@@ -133,7 +133,7 @@ fn a_left_truncation_glyph_stays_on_its_own_row() {
     snapshot.faces.push(Face { decor: Decor { boxed: Some(BoxLine { vertical: 1, horizontal: 6, color: None, style: 1 }), ..Default::default() }, ..face() });
     snapshot.text.face_runs = vec![FaceRun { bytes: 13..20, face: FaceHandle(1) }];
     let frame = romacs_layout::layout(&snapshot, 1).unwrap();
-    let marks: Vec<f32> = frame.glyphs.iter().filter_map(|g| match g {
+    let marks: Vec<f32> = frame.glyph_list().iter().filter_map(|g| match g {
         FrameGlyph::Char { char: '$', x, y, .. } if *x == 0.0 => Some(*y),
         _ => None,
     }).collect();
@@ -159,7 +159,7 @@ fn a_cursor_clamped_off_a_partly_scrolled_character_shows_on_it() {
     let color = romacs_display_protocol::Color::WHITE;
     let on_b = frame_of(half(window("abcdefghijklmnopqrstuvwxyz\n", 1, (0, 0), true)));
     let (frame, _) = romacs_layout::layout_frame_with_cursors(&on_b, 1, 1, color).unwrap();
-    let char_x = |want: char| frame.glyphs.iter().find_map(|g| match g {
+    let char_x = |want: char| frame.glyph_list().iter().find_map(|g| match g {
         FrameGlyph::Char { char, x, row_role: GlyphRowRole::Text, .. } if *char == want => Some(*x),
         _ => None,
     });
@@ -172,13 +172,13 @@ fn a_cursor_clamped_off_a_partly_scrolled_character_shows_on_it() {
     // From point on e, a move to b places only the cursor anew.
     let mut engine = romacs_layout::LayoutEngine::new().unwrap();
     let on_e = frame_of(half(window("abcdefghijklmnopqrstuvwxyz\n", 4, (0, 0), true)));
-    let (first, _) = engine.layout_frame(&on_e, 1, Some((1, color))).unwrap();
-    let (moved, _) = engine.layout_frame(&on_b, 2, Some((1, color))).unwrap();
+    let (first, _) = engine.layout_frame(&std::rc::Rc::new(on_e.clone()), 1, Some((1, color))).unwrap();
+    let (moved, _) = engine.layout_frame(&std::rc::Rc::new(on_b.clone()), 2, Some((1, color))).unwrap();
     assert_eq!(moved.layout_identity, first.layout_identity, "the cursor alone was placed");
     assert_eq!(moved.window_cursors, frame.window_cursors, "as a whole layout places it");
     // On a, wholly scrolled out, the cursor shows on b, the first in view.
     let on_a = frame_of(half(window("abcdefghijklmnopqrstuvwxyz\n", 0, (0, 0), true)));
-    let (moved, _) = engine.layout_frame(&on_a, 3, Some((1, color))).unwrap();
+    let (moved, _) = engine.layout_frame(&std::rc::Rc::new(on_a.clone()), 3, Some((1, color))).unwrap();
     let (whole, _) = romacs_layout::layout_frame_with_cursors(&on_a, 3, 1, color).unwrap();
     assert_eq!(moved.layout_identity, first.layout_identity, "the cursor alone was placed");
     assert_eq!((covered(&moved), moved.window_cursors.clone()), (vec!['b'], whole.window_cursors));
@@ -208,8 +208,8 @@ fn inverted_both_ways(at: impl Fn(usize) -> WindowSnapshot, from: usize, point: 
     let id = at(point).id;
     let (whole, _) = romacs_layout::layout_frame_with_cursors(&frame_of(at(point)), 1, id, color).unwrap();
     let mut engine = romacs_layout::LayoutEngine::new().unwrap();
-    let (first, _) = engine.layout_frame(&frame_of(at(from)), 1, Some((id, color))).unwrap();
-    let (moved, _) = engine.layout_frame(&frame_of(at(point)), 2, Some((id, color))).unwrap();
+    let (first, _) = engine.layout_frame(&std::rc::Rc::new(frame_of(at(from))), 1, Some((id, color))).unwrap();
+    let (moved, _) = engine.layout_frame(&std::rc::Rc::new(frame_of(at(point))), 2, Some((id, color))).unwrap();
     assert_eq!(moved.layout_identity, first.layout_identity, "the cursor alone was placed");
     assert_eq!(moved.window_cursors, whole.window_cursors, "as a whole layout places it");
     covered(&whole)
@@ -228,7 +228,7 @@ fn point_scrolled_out_settles_on_the_short_glyph_first_in_view() {
     let insert = r#""a" (propertize "b" 'face '(:height 0.7)) (propertize "c" 'face '(:box (:line-width 9))) "def\n""#;
     let probe = vm_window(insert, 8, 0, 0);
     let (frame, _) = romacs_layout::layout_frame_with_cursors(&frame_of(probe.clone()), 1, probe.id, romacs_display_protocol::Color::WHITE).unwrap();
-    let at = |want: char| frame.glyphs.iter().find_map(|g| match g {
+    let at = |want: char| frame.glyph_list().iter().find_map(|g| match g {
         FrameGlyph::Char { char, x, y, row_role: GlyphRowRole::Text, .. } if *char == want => Some((*x, *y)),
         _ => None,
     }).unwrap();
@@ -246,11 +246,11 @@ fn point_inside_a_composition_scrolled_out_shows_on_the_first_glyph_in_view() {
     let insert = r#""❤︎bcdef\n""#;
     let probe = vm_window(insert, 8, 0, 0);
     let (frame, _) = romacs_layout::layout_frame_with_cursors(&frame_of(probe.clone()), 1, probe.id, romacs_display_protocol::Color::WHITE).unwrap();
-    let b = frame.glyphs.iter().find_map(|g| match g {
+    let b = frame.glyph_list().iter().find_map(|g| match g {
         FrameGlyph::Char { char: 'b', x, .. } => Some(*x),
         _ => None,
     }).unwrap();
-    assert!(frame.glyphs.iter().any(|g| matches!(g, FrameGlyph::Char { composed: Some(text), .. } if &**text == "\u{2764}\u{fe0e}")), "one composed glyph");
+    assert!(frame.glyph_list().iter().any(|g| matches!(g, FrameGlyph::Char { composed: Some(text), .. } if &**text == "\u{2764}\u{fe0e}")), "one composed glyph");
     let scroll = whole_px(b - 8.0);
     assert_eq!(inverted_both_ways(|point| vm_window(insert, 8, scroll, point), 7, 3), vec!['b']);
 }
@@ -262,7 +262,7 @@ fn point_inside_a_composition_scrolled_out_shows_on_the_first_glyph_in_view() {
 fn point_scrolled_out_inverts_the_first_glyph_of_a_control_character() {
     let at = |point| window("a\u{1}bcd\n", point, (1, 1), true);
     let (frame, _) = romacs_layout::layout_frame_with_cursors(&frame_of(at(1)), 1, 1, romacs_display_protocol::Color::WHITE).unwrap();
-    let bytes: Vec<(char, Option<u32>)> = frame.glyphs.iter().filter_map(|g| match g {
+    let bytes: Vec<(char, Option<u32>)> = frame.glyph_list().iter().filter_map(|g| match g {
         FrameGlyph::Char { char, byte, row_role: GlyphRowRole::Text, .. } => Some((*char, *byte)),
         _ => None,
     }).take(2).collect();
@@ -280,7 +280,7 @@ fn point_scrolled_out_onto_the_left_mark_sits_where_the_mark_does() {
     let probe = vm_window(insert, 0, 0, 0);
     let color = romacs_display_protocol::Color::WHITE;
     let (frame, _) = romacs_layout::layout_frame_with_cursors(&frame_of(probe.clone()), 1, probe.id, color).unwrap();
-    let at = |frame: &romacs_display_protocol::FrameGlyphBuffer, want: char| frame.glyphs.iter().find_map(|g| match g {
+    let at = |frame: &romacs_display_protocol::FrameGlyphBuffer, want: char| frame.glyph_list().iter().find_map(|g| match g {
         FrameGlyph::Char { char, x, y, row_role: GlyphRowRole::Text, .. } if *char == want => Some((*x, *y)),
         _ => None,
     }).unwrap();
@@ -300,7 +300,7 @@ fn point_under_the_left_mark_takes_the_marks_box() {
     let insert = r#"(propertize "a" 'face '(:height 1.4)) "bcdef\n""#;
     let probe = vm_window(insert, 0, 0, 1);
     let color = romacs_display_protocol::Color::WHITE;
-    let box_of = |frame: &romacs_display_protocol::FrameGlyphBuffer, want: char| frame.glyphs.iter().find_map(|g| match g {
+    let box_of = |frame: &romacs_display_protocol::FrameGlyphBuffer, want: char| frame.glyph_list().iter().find_map(|g| match g {
         FrameGlyph::Char { char, x, y, width, height, row_role: GlyphRowRole::Text, .. } if *char == want => Some((*x, *y, *width, *height)),
         _ => None,
     }).unwrap();

@@ -198,8 +198,7 @@ impl Registry {
 
 impl Vm {
     fn charset_cons(&mut self, car: Value, cdr: Value) -> Value {
-        let value = self.alloc_cons(car, cdr);
-        value
+        self.alloc_cons(car, cdr)
     }
     #[inline(always)]
     pub(super) fn prepend_charset_name(&mut self, list_slot: usize, name: Value) {
@@ -354,6 +353,26 @@ impl Vm {
             self.prepend_charset_name(list_slot, name);
         }
     }
+}
+
+/// map_char_table_for_charset over a mapping TABLE's characters: maximal
+/// runs of succeeding characters, keeping only those whose CODE lies in
+/// FROM..TO when the walk is PARTIAL.
+pub(crate) fn char_runs(chars: impl Iterator<Item = u32>, partial: bool, from: u32, to: u32, code: impl Fn(u32) -> Option<u32>) -> Vec<(u32, u32)> {
+    let mut runs = Vec::new();
+    let mut open: Option<(u32, u32)> = None;
+    for c in chars {
+        if partial && !code(c).is_some_and(|code| from <= code && code <= to) {
+            runs.extend(open.take());
+            continue;
+        }
+        open = match open {
+            Some((start, end)) if end + 1 == c => Some((start, c)),
+            other => { runs.extend(other); Some((c, c)) }
+        };
+    }
+    runs.extend(open);
+    runs
 }
 
 #[cfg(test)]
@@ -543,24 +562,4 @@ mod definition_tests {
         assert_eq!(before, (vm.charsets.records.len(), vm.charsets.iso.clone(), vm.charsets.mule.clone(), vm.charsets.ordered.clone()), "late failure must not publish");
         assert_ne!(vm.charsets.native_record(old).unwrap().fast_map[(70000 >> 15) + 62], 0);
     }
-}
-
-/// map_char_table_for_charset over a mapping TABLE's characters: maximal
-/// runs of succeeding characters, keeping only those whose CODE lies in
-/// FROM..TO when the walk is PARTIAL.
-pub(crate) fn char_runs(chars: impl Iterator<Item = u32>, partial: bool, from: u32, to: u32, code: impl Fn(u32) -> Option<u32>) -> Vec<(u32, u32)> {
-    let mut runs = Vec::new();
-    let mut open: Option<(u32, u32)> = None;
-    for c in chars {
-        if partial && !code(c).is_some_and(|code| from <= code && code <= to) {
-            runs.extend(open.take());
-            continue;
-        }
-        open = match open {
-            Some((start, end)) if end + 1 == c => Some((start, c)),
-            other => { runs.extend(other); Some((c, c)) }
-        };
-    }
-    runs.extend(open);
-    runs
 }

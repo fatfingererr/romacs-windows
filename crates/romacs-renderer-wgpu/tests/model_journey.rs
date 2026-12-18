@@ -51,9 +51,10 @@ fn mapping(frame: &FrameGlyphBuffer) -> PresentMapping {
 fn frame(with_model: bool) -> FrameGlyphBuffer {
     let mut frame = FrameGlyphBuffer::with_size(W as f32, H as f32);
     frame.background = Color::BLACK;
-    frame.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::Text, None);
+    let mut frame_b = romacs_display_protocol::FrameGlyphBuilder::new(&mut frame);
+    frame_b.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::Text, None);
     if with_model {
-        frame.add_surface(SurfaceId::new(MODEL), 8.0, 8.0, 32.0, 32.0);
+        frame_b.add_surface((SurfaceId::new(MODEL), romacs_display_protocol::SurfacePresentation::default()), (8.0, 8.0, frame_b.slot_row(8.0)), (32.0, 32.0), romacs_display_protocol::FaceId::new(0));
     }
     frame
 }
@@ -149,7 +150,6 @@ fn render_root(
         atlas,
         mapping(&frame),
         false,
-        None,
     );
     (texture, r.take_drawn_surfaces())
 }
@@ -169,7 +169,6 @@ fn render_child(
         atlas,
         mapping(&root),
         false,
-        None,
     );
     r.take_drawn_surfaces();
     r.collect_referenced_surfaces();

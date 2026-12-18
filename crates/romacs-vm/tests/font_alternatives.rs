@@ -124,7 +124,7 @@ fn family_raw_root_is_return_identity_traced_and_live_for_snapshot() {
     let returned = vm.eval_source(r#"(setq family-result
       (let ((obarray (obarray-make)))
         (internal-set-alternative-font-family-alist '(("PrivateFont")))))"#).unwrap().root();
-    assert!(returned.get(&vm).unwrap().eq(vm.font_alternative_family_root()), "FAMILY_RAW_ROOT_EXACT_RETURN_IDENTITY");
+    assert!(returned.get(&vm).unwrap() == vm.font_alternative_family_root(), "FAMILY_RAW_ROOT_EXACT_RETURN_IDENTITY");
     drop(returned);
     assert_eq!(vm.font_alternative_family_root().display().unwrap(), "((PrivateFont))");
     vm.collect_garbage();

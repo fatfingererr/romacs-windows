@@ -9,6 +9,11 @@ use super::*;
 use romacs_store::AnchorId;
 use crate::coordinates::{ByteOffset, CharOffset};
 
+/// A text's property runs: character START and END, and the properties.
+type PropRuns = Vec<(i64, i64, Vec<(crate::properties::Key, Value)>)>;
+/// Two regions as given (each ordered) and in buffer order.
+type Spans = ([i64; 4], [i64; 4]);
+
 /// transpose_markers' move of the character position AT for regions
 /// S1..E1 and S2..E2 (S1 <= E1 <= S2 <= E2).
 fn transposed(at: i64, [s1, e1, s2, e2]: [i64; 4]) -> i64 {
@@ -34,7 +39,7 @@ impl Leaf<'_> {
     /// validate_region on both regions, then their order, the overlap
     /// error and the no-op: the regions as given, each ordered, and in
     /// buffer order [S1, E1, S2, E2]; None when nothing changes.
-    pub fn transpose_regions_span(&mut self, startr1: Value, endr1: Value, startr2: Value, endr2: Value) -> std::result::Result<Option<([i64; 4], [i64; 4])>, Fault> {
+    pub fn transpose_regions_span(&mut self, startr1: Value, endr1: Value, startr2: Value, endr2: Value) -> std::result::Result<Option<Spans>, Fault> {
         let (a1, b1) = self.validate_region(startr1, endr1)?;
         let (a2, b2) = self.validate_region(startr2, endr2)?;
         let [s1, e1, s2, e2] = if a2 < b1 { [a2, b2, a1, b1] } else { [a1, b1, a2, b2] };
@@ -136,7 +141,7 @@ impl Leaf<'_> {
     fn record_properties_cleared(&mut self, index: usize, from: i64, to: i64) -> std::result::Result<(), Fault> {
         if from == to || self.vm.undo_list_of(index) == Value::TRUE { return Ok(()); }
         let pool = &self.vm.store_pool;
-        let collect_runs = |store: &crate::text::StoreBuf, range: std::ops::Range<usize>, char_at: &dyn Fn(usize) -> crate::Result<i64>| -> crate::Result<Vec<(i64, i64, Vec<(crate::properties::Key, Value)>)>> {
+        let collect_runs = |store: &crate::text::StoreBuf, range: std::ops::Range<usize>, char_at: &dyn Fn(usize) -> crate::Result<i64>| -> crate::Result<PropRuns> {
             if store.props_is_empty() {
                 return Ok(Vec::new());
             }
@@ -148,7 +153,7 @@ impl Leaf<'_> {
                 })
                 .collect()
         };
-        let runs: Vec<(i64, i64, Vec<(crate::properties::Key, Value)>)> = match &self.vm.objects[index] {
+        let runs: PropRuns = match &self.vm.objects[index] {
             data::Object::Buffer(b) => {
                 let range = b.byte_of_char(CharOffset((from - 1) as usize)).map_err(Fault::Error)?.0
                     ..b.byte_of_char(CharOffset((to - 1) as usize)).map_err(Fault::Error)?.0;

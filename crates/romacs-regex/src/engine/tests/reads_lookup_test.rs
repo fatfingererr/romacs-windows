@@ -4,7 +4,7 @@
 
 use crate::engine::compile::regex_compile;
 use crate::engine::search::re_search;
-use crate::engine::syntax::{DefaultSyntaxLookup, SyntaxCacheKey, SyntaxLookup};
+use crate::engine::syntax::{DefaultSyntaxLookup, SyntaxLookup};
 use crate::syntax_class::SyntaxClass;
 
 /// The standard table inverted: a word constituent is punctuation, anything
@@ -17,12 +17,6 @@ impl SyntaxLookup for Hostile {
     }
     fn char_has_category(&self, c: char, cat: u8) -> bool {
         !DefaultSyntaxLookup.char_has_category(c, cat)
-    }
-    fn cache_key(&self) -> SyntaxCacheKey {
-        SyntaxCacheKey::External { id: 1, epoch: 0 }
-    }
-    fn table_write_tick(&self) -> u64 {
-        0
     }
     fn position_dependent(&self) -> bool {
         false
@@ -38,12 +32,6 @@ impl SyntaxLookup for AllWord {
     }
     fn char_has_category(&self, _c: char, _cat: u8) -> bool {
         true
-    }
-    fn cache_key(&self) -> SyntaxCacheKey {
-        SyntaxCacheKey::External { id: 2, epoch: 0 }
-    }
-    fn table_write_tick(&self) -> u64 {
-        0
     }
     fn position_dependent(&self) -> bool {
         false

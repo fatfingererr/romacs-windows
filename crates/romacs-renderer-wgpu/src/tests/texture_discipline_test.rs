@@ -4,7 +4,7 @@
 //! Two budgets bound this crate's textures and they bound different things.
 //! `GpuBudget` bounds the full-frame textures whose size follows a frame
 //! window — the ones that cost tens of megabytes each and are resident for as
-//! long as the window is. `media_budget` bounds the content-sized ones —
+//! long as the window is. The media budget bounds the content-sized ones —
 //! decoded images, video frames, WebView surfaces, imported DMA-BUFs, atlas
 //! pages — whose size follows what is being displayed rather than how big the
 //! window is.
@@ -68,8 +68,8 @@ fn allowlist() -> BTreeMap<&'static str, &'static str> {
         ),
         (
             "src/image_cache.rs",
-            "Sized to the decoded raster, bounded by media_budget's Image \
-             accounting and the cache's own LRU.",
+            "Sized to the decoded raster, bounded by the cache's own LRU and \
+             counted toward the media budget the surface charges are held to.",
         ),
         (
             "src/renderer/svg_mask.rs",
@@ -78,22 +78,17 @@ fn allowlist() -> BTreeMap<&'static str, &'static str> {
              and MAX_TEXTURE_EDGE, independent of document images.",
         ),
         (
-            "src/video_cache.rs",
-            "Sized to the decoded video frame, bounded by media_budget's Video \
-             accounting.",
-        ),
-        (
             "src/shader_surface_cache.rs",
             "Sized to the shader surface's own clamped extent (MAX_SURFACE_SIZE), \
-             bounded by media_budget's Surface accounting and its eviction driver.",
+             bounded by the cache's media budget charges and their eviction driver.",
         ),
         (
             "src/scene_graph/targets.rs",
             "Scene targets and their MSAA attachments, sized to a placement's \
              logical size times the device scale and refused above the \
              device's max_texture_dimension_2d (targets::validate); a page \
-             scene's placement is charged to media_budget's Surface accounting \
-             under its surface id (renderer/scene_placements.rs).",
+             scene's placement is charged to the shader-surface cache's media \
+             budget charges under its surface id (renderer/scene_placements.rs).",
         ),
         (
             "src/model/gpu.rs",

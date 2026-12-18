@@ -226,7 +226,7 @@ impl<T: Text> Scanner<'_, T> {
     pub(crate) fn lists(&mut self, scan: Scan, sexpflag: bool) -> Result<Option<i64>, Stopped<Box<Scan>>> {
         let Scan {
             mut at, mut from, mut count, mut depth, min_depth, mut mathexit, mut last_good, mut c, mut syntax, mut code,
-            mut comstyle, mut comnested, mut mark, mut forw, mut low, mut assigned,
+            mut comstyle, mut comnested, mark, mut forw, mut low, mut assigned,
         } = scan;
         let stop = if count > 0 { self.zv.char } else { self.begv.char };
         let symbol = sexpflag && self.options.multibyte_syntax_as_symbol;

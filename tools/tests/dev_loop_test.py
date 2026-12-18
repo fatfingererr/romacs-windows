@@ -82,7 +82,8 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(result, 0)
         self.assertEqual(len(calls), 1)
         command, child_env = calls[0]
-        self.assertEqual(command[:4], ["cargo", "nextest", "run", "--config"])
+        self.assertEqual(command[:5], ["cargo", "nextest", "run", "--cargo-profile", "dev-fast"])
+        self.assertNotIn("--config", command)
         # The caller's environment, but a TMPDIR of the run's own, gone after it.
         tmpdir = Path(child_env["TMPDIR"])
         self.assertEqual(tmpdir.parent, Path(self.cache.name))
@@ -128,10 +129,10 @@ class RunnerTests(unittest.TestCase):
         result, calls, text, _ = self.invoke(["--test", "absent"])
         self.assertEqual((result, calls), (1, []))
 
-    def test_rustflag_override_is_refused(self):
-        result, calls, text, _ = self.invoke(extra_env={"RUSTFLAGS": "-C opt-level=3"})
-        self.assertEqual((result, calls), (1, []))
-        self.assertIn("unset rustflag overrides", text)
+    def test_ambient_rustflags_are_preserved(self):
+        result, calls, _, _ = self.invoke(extra_env={"RUSTFLAGS": "-C opt-level=3"})
+        self.assertEqual(result, 0)
+        self.assertEqual(calls[0][1]["RUSTFLAGS"], "-C opt-level=3")
 
     def test_default_target_directory_is_left_to_cargo(self):
         result, calls, _, _ = self.invoke(extra_env={"CARGO_TARGET_DIR": None})

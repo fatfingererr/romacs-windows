@@ -1,8 +1,11 @@
 use sha2::{Digest, Sha256};
 use std::{fs, path::Path};
 
+#[cfg(not(test))]
 #[path = "src/host/runtime_epoch.rs"]
 mod runtime_epoch;
+#[cfg(test)]
+use crate::host::runtime_epoch;
 
 pub fn build_hash(workspace: &Path) -> Sha256 {
     let directory = workspace.join(runtime_epoch::DIRECTORY);

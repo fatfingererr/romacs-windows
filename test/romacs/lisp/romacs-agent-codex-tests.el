@@ -307,6 +307,42 @@ journals what its harness writes."
         (out "method" "thread/status/changed" "params" (romacs-mcp--object))
         (should (eq (last-written) retry))))))
 
+(ert-deftest romacs-agent-codex-another-thread-s-turn-is-not-the-reply ()
+  ;; romacs#163, as a journal of 2026-11-14 has it: once the delegated
+  ;; turn ended with its verdict, Codex ran its memory consolidation on a
+  ;; thread of its own, over the same connection.  That turn's reply and
+  ;; end belong to no turn of the session's.
+  (let ((events nil))
+    (romacs-agent-codex-tests--with ()
+      (romacs-agent-codex-tests--ready session)
+      (let ((romacs-agent-event-functions (list (lambda (_ event) (push event events)))))
+        (romacs-agent-send session "review it")
+        (echo)
+        (notify "turn/started" "threadId" "th" "turn" (romacs-mcp--object "id" "t1"))
+        (notify "item/completed" "threadId" "th" "turnId" "t1"
+                "item" (romacs-mcp--object "type" "agentMessage" "id" "m1" "phase" "final_answer"
+                                           "text" "Verdict: PASS"))
+        (notify "turn/completed" "threadId" "th" "turn" (romacs-mcp--object "id" "t1" "status" "completed"))
+        (let ((turns (romacs-agent-turns session)))
+          (notify "thread/status/changed" "threadId" "mem" "status" (romacs-mcp--object "type" "active"))
+          (notify "turn/started" "threadId" "mem" "turn" (romacs-mcp--object "id" "t9"))
+          (notify "item/started" "threadId" "mem" "turnId" "t9"
+                  "item" (romacs-mcp--object "type" "agentMessage" "id" "m9" "text" ""))
+          (notify "item/agentMessage/delta" "threadId" "mem" "turnId" "t9" "itemId" "m9" "delta" "Memory")
+          (notify "item/completed" "threadId" "mem" "turnId" "t9"
+                  "item" (romacs-mcp--object "type" "agentMessage" "id" "m9" "phase" "final_answer"
+                                             "text" "Memory groups consolidated"))
+          (notify "turn/completed" "threadId" "mem" "turn" (romacs-mcp--object "id" "t9" "status" "completed"))
+          (should (= (romacs-agent-turns session) turns))))
+      (let ((ends (seq-filter (lambda (event) (eq (plist-get event :type) 'done)) events)))
+        (should (= (length ends) 1))
+        (should (equal (plist-get (car ends) :text) "Verdict: PASS")))
+      (should-not (seq-some (lambda (event) (member (plist-get event :text) '("Memory" "Memory groups consolidated")))
+                            events))
+      (should (equal (romacs-agent-reply session) "Verdict: PASS"))
+      (should (eq (romacs-agent-state session) 'idle))
+      (should-not (plist-get (romacs-agent-driver-state session) :turn)))))
+
 (defun romacs-agent-codex-tests--asked (events)
   "The request id of the last approval among EVENTS."
   (plist-get (cl-find 'approval events :key (lambda (e) (plist-get e :type))) :request-id))

@@ -45,6 +45,7 @@ use super::*;
 use crate::prim::Fault;
 use crate::world::Access;
 use crate::local_vars::LocalVars;
+pub(crate) type FileVisit = (Value, Vec<u8>, Option<(u64, u128)>, Option<Vec<u8>>);
 
 /// GNU `Lisp_Fwd` kinds (lisp.h). The payload indexes the matching vector
 /// of [`Forwarded`], or for `Stream` the input stream's cells.
@@ -1738,7 +1739,7 @@ impl Vm {
     /// Callers are leaf primitives: no collection occurs while Values are held.
     /// Each visit's `buffer-file-name' as host bytes (ENCODE_FILE), its
     /// identity and its saved truename.
-    pub(crate) fn file_visits(&self) -> Vec<(Value, Vec<u8>, Option<(u64, u128)>, Option<Vec<u8>>)> {
+    pub(crate) fn file_visits(&self) -> Vec<FileVisit> {
         let Some(Fwd::Buffer(i)) = Forwarded::lookup("buffer-file-name") else { return Vec::new() };
         // In the buffer list's order, as get-file-buffer walks Vbuffer_alist.
         let mut buffers = self.buffer_order();
@@ -2160,7 +2161,6 @@ impl Vm {
         }
     }
 }
-
 
 #[cfg(test)]
 #[path = "forwarded_tests.rs"]

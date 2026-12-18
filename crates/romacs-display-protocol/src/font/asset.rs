@@ -5,64 +5,6 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-/// Stable identity of the fixed bitmap strike selected during realization.
-/// The ppem values use FreeType's 26.6 representation and let the renderer
-/// reject a stale or mismatched face instead of silently selecting another
-/// strike at replay time.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub struct BitmapStrikeKey {
-    pub index: u32,
-    pub x_ppem_26_6: i64,
-    pub y_ppem_26_6: i64,
-}
-
-/// Sampling policy attached to a realized glyph source.
-#[derive(
-    Clone,
-    Copy,
-    Debug,
-    Default,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Hash,
-    serde::Serialize,
-    serde::Deserialize,
-)]
-pub enum GlyphSampling {
-    #[default]
-    Linear,
-    Nearest,
-}
-
-/// GNU `ftfont_open`'s horizontal-metric policy for a fixed font.
-///
-/// This is part of replay identity: the render thread must reopen the exact
-/// instance with the same spacing semantics selected by layout.
-#[derive(
-    Clone,
-    Copy,
-    Debug,
-    Default,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Hash,
-    serde::Serialize,
-    serde::Deserialize,
-)]
-pub enum FixedFontSpacing {
-    /// GNU proportional and dual-width entities measure printable ASCII and
-    /// retain the actual space-glyph advance.
-    #[default]
-    ProportionalOrDual,
-    /// GNU mono and charcell entities use the face maximum advance for both
-    /// average and space width.
-    MonospaceOrCharacterCell,
-}
-
 /// Durable instructions for reopening one exact resolved font on the render
 /// thread. Process-local font handles never cross the display protocol.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize)]
@@ -202,7 +144,9 @@ impl Hash for FontMemoryAsset {
     }
 }
 
-/// Exact byte source accepted by the shared fontdb/Swash adapter.
+/// The exact bytes of one outline face: a file or a native memory payload,
+/// which the renderer hands to Swash and `HarfRust` with no font database
+/// in between.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum FontOutlineAsset {
     File(FontFileAsset),
@@ -233,49 +177,8 @@ impl FontOutlineAsset {
 }
 
 /// Durable, valid-by-construction instructions for reopening one exact
-/// resolved font on the render thread.
-///
-/// Each variant owns the only kind of source its adapter accepts. This makes
-/// an outline replay without bytes, or a FreeType bitmap replay without a
-/// file, unrepresentable.
+/// resolved font on the render thread: the outline bytes Swash rasterizes.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum FontReplay {
-    Swash {
-        asset: FontOutlineAsset,
-    },
-    FreeTypeBitmap {
-        asset: FontFileAsset,
-        strike: BitmapStrikeKey,
-        sampling: GlyphSampling,
-        #[serde(default)]
-        spacing: FixedFontSpacing,
-    },
-}
-
-impl FontReplay {
-    pub const fn sampling(&self) -> GlyphSampling {
-        match self {
-            Self::Swash { .. } => GlyphSampling::Linear,
-            Self::FreeTypeBitmap { sampling, .. } => *sampling,
-        }
-    }
-
-    pub const fn outline_asset(&self) -> Option<&FontOutlineAsset> {
-        match self {
-            Self::Swash { asset } => Some(asset),
-            Self::FreeTypeBitmap { .. } => None,
-        }
-    }
-
-    pub const fn file_asset(&self) -> Option<&FontFileAsset> {
-        match self {
-            Self::Swash {
-                asset: FontOutlineAsset::File(asset),
-            }
-            | Self::FreeTypeBitmap { asset, .. } => Some(asset),
-            Self::Swash {
-                asset: FontOutlineAsset::Memory(_),
-            } => None,
-        }
-    }
+    Swash { asset: FontOutlineAsset },
 }

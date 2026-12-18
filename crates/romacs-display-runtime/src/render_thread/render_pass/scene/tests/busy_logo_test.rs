@@ -28,7 +28,7 @@ fn ink(picture: &[u8]) -> Vec<(u32, u32)> {
 fn busy_logo_changes_only_during_a_burst_and_restores_the_still_pixels() {
     let mut renderer = romacs_renderer_wgpu::gpu_policy::test_gpu::renderer(W, H)
         .expect("GPU required for the busy logo");
-    let mut render = GuiFrameRenderState::new_without_device(42, false);
+    let mut render = GuiFrameRenderState::new_without_device(42);
     render.overlays.busy_motion = true;
     let mut frame = FrameGlyphBuffer::with_size(W as f32, H as f32);
     frame.char_width = 8.0;
@@ -70,7 +70,7 @@ fn busy_logo_changes_only_during_a_burst_and_restores_the_still_pixels() {
 fn busy_logo_plate_covers_cut_cells_on_both_edges() {
     let mut renderer = romacs_renderer_wgpu::gpu_policy::test_gpu::renderer(W, H)
         .expect("GPU required for the busy logo");
-    let mut render = GuiFrameRenderState::new_without_device(42, false);
+    let mut render = GuiFrameRenderState::new_without_device(42);
     let mut frame = FrameGlyphBuffer::with_size(W as f32, H as f32);
     frame.char_width = 8.0;
     frame.background = Color::BLACK;
@@ -81,9 +81,10 @@ fn busy_logo_plate_covers_cut_cells_on_both_edges() {
     let sample = FrameSample::new(start, Duration::ZERO);
     let empty = capture(&mut renderer, &mut render, &frame, sample);
     frame.presentation_id = romacs_display_protocol::PresentationId::new(1);
-    frame.add_char('q', 32.0, 14.0, 8.0, 14.0, 11.0, false);
-    frame.add_char('界', 24.0, 28.0, 16.0, 14.0, 11.0, false);
-    frame.add_char('界', 60.0, 28.0, 20.0, 14.0, 11.0, false);
+    let mut frame_b = romacs_display_protocol::FrameGlyphBuilder::new(&mut frame);
+    frame_b.add_char('q', (32.0, 14.0, frame_b.slot_row(14.0)), (8.0, 14.0, 11.0), romacs_display_protocol::FaceId::new(0), romacs_display_protocol::BoxVerticalEdges::Both);
+    frame_b.add_char('界', (24.0, 28.0, frame_b.slot_row(28.0)), (16.0, 14.0, 11.0), romacs_display_protocol::FaceId::new(0), romacs_display_protocol::BoxVerticalEdges::Both);
+    frame_b.add_char('界', (60.0, 28.0, frame_b.slot_row(28.0)), (20.0, 14.0, 11.0), romacs_display_protocol::FaceId::new(0), romacs_display_protocol::BoxVerticalEdges::Both);
     let with_text = capture(&mut renderer, &mut render, &frame, sample);
     let alpha = |x, y| with_text[((y * W + x) * 4 + 3) as usize];
     assert_eq!((alpha(31, 20), alpha(32, 20)), (0, 255));

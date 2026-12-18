@@ -117,6 +117,12 @@ pub fn register_bundled_fonts() -> Vec<String> {
 #[path = "residency.rs"]
 pub mod residency;
 
+/// Characters' fonts by face (`FaceFont::key`) and character, with the glyph.
+type CharFonts = HashMap<((String, u32, u16, bool, u16), char), Option<(OpenedFont, u32)>>;
+/// An `alpha` setter for the window (`set_frame_alpha`): display id, active and inactive alpha, limit.
+type AlphaHook = Box<dyn FnMut(u64, [f32; 2], f32)>;
+type VisualHook = Box<dyn FnMut(&romacs_display_protocol::VisualConfig)>;
+
 pub struct Display {
     name: String,
     resolver: FontResolver,
@@ -124,7 +130,7 @@ pub struct Display {
     /// family, pixel size and character: `frame-parameters' asks for the
     /// frame's font each time.
     opened: HashMap<(String, u32, i64), Option<OpenedFont>>,
-    chars: HashMap<((String, u32, u16, bool, u16), char), Option<(OpenedFont, u32)>>,
+    chars: CharFonts,
     /// Each family's fonts as `family_fonts' listed them from `catalog', one
     /// listing per family asked for (empty for one not installed), kept
     /// until Fontconfig reloads its catalog or the font cache is cleared.
@@ -132,8 +138,8 @@ pub struct Display {
     catalog: Option<entity::Catalog>,
     /// Where `alpha' setters go, with the frame's display id: the window's
     /// opacity state.
-    alpha_hook: Option<Box<dyn FnMut(u64, [f32; 2], f32)>>,
-    visual_hook: Option<Box<dyn FnMut(&romacs_display_protocol::VisualConfig)>>,
+    alpha_hook: Option<AlphaHook>,
+    visual_hook: Option<VisualHook>,
     lose_device_hook: Option<Box<dyn FnMut() -> bool>>,
     /// The window's render thread, which draws native models.
     models: Option<std::sync::Arc<romacs_display_runtime::paint_host::PaintSender>>,
@@ -257,7 +263,7 @@ impl Display {
     /// error GNU's loader gives for bytes plainly of another type.
     fn prepare(&mut self, query: romacs_vm::ImageQuery) -> Result<(u64, romacs_imaging::decode::SemanticImageRequest), String> {
         use romacs_display_protocol::image_diagnostic::{ImageDiagnosticSubject, ImageFormatName, ImageLoadIdentity};
-        use romacs_display_protocol::{EncodedBytes, ImageAnimationPolicy, ImageSequenceId};
+        use romacs_display_protocol::{EncodedBytes, ImageSequenceId};
         use romacs_imaging::decode::{SemanticImageRequest, SemanticImageSource};
         // The renderer's image ids are 32 bits; the VM's take the upper half,
         // apart from those the renderer allocates for itself (its toolbar).
@@ -293,7 +299,7 @@ impl Display {
         }
         Ok((id, SemanticImageRequest {
             source, size: query.size, rotation: query.rotation, realization: query.realization, colors: query.colors,
-            mask: query.mask, animation: ImageAnimationPolicy::disabled(), frame: query.frame,
+            mask: query.mask, frame: query.frame,
             sequence: ImageSequenceId::new(id).expect("image ids start at 1"), limit: query.limit,
             identity: ImageLoadIdentity::new(ImageFormatName::from_lisp_type(&query.kind), subject),
         }))
@@ -532,14 +538,8 @@ impl romacs_vm::DisplayHost for Display {
     fn model_available(&self) -> bool {
         self.models.as_ref().is_some_and(|sender| sender.model_renderer_live())
     }
-    fn create_model(&mut self, id: u32, model: romacs_vm::ModelCreate) -> Result<(), String> {
-        let sender = self.models.as_ref().ok_or(romacs_vm::NO_MODELS)?;
-        sent(sender.create_model(id, model.meshes, model.view, model.background, model.size))
-    }
-    fn update_model(&mut self, id: u32, req: u64, change: romacs_display_protocol::model::ModelChange) -> Result<(), String> {
-        let sender = self.models.as_ref().ok_or(romacs_vm::NO_MODELS)?;
-        sent(sender.update_model(id, req, change))
-    }
+    fn create_model(&mut self, id: u32, model: romacs_vm::ModelCreate) -> Result<(), String> { sent(self.models.as_ref().ok_or(romacs_vm::NO_MODELS)?.create_model(id, model.meshes, model.view, model.background, model.size)) }
+    fn update_model(&mut self, id: u32, req: u64, change: romacs_display_protocol::model::ModelChange) -> Result<(), String> { sent(self.models.as_ref().ok_or(romacs_vm::NO_MODELS)?.update_model(id, req, change)) }
     fn create_document(&mut self, id: u32, document: romacs_vm::DocumentCreate) -> Result<(), String> {
         let sender = self.models.as_ref().ok_or(romacs_vm::NO_MODELS)?;
         sent(sender.create_document(id, document.path, document.password, document.size))
@@ -548,14 +548,24 @@ impl romacs_vm::DisplayHost for Display {
         let sender = self.models.as_ref().ok_or(romacs_vm::NO_MODELS)?;
         sent(sender.update_document(id, change))
     }
-    fn bind_browser_surface(&mut self, page: u64, id: u32) -> Result<(), String> {
-        let sender = self.models.as_ref().ok_or(romacs_vm::NO_MODELS)?;
-        sent(sender.bind_browser_surface(page, id))
-    }
-    fn unbind_browser_surface(&mut self, page: u64) {
-        // Sent after the next frame, which no longer draws it (residency.rs).
-        self.decoded.borrow_mut().unbind_browser(page);
-    }
+    // The paint sender takes other processes' surfaces on Linux alone (external_frames); elsewhere DisplayHost's defaults.
+    #[cfg(target_os = "linux")]
+    fn bind_browser_surface(&mut self, page: u64, id: u32) -> Result<(), String> { self.bind_external_surface(self.models.as_ref().ok_or(romacs_vm::NO_MODELS)?.browser_stream(), page, id) }
+    fn set_key_edges(&mut self, on: bool) { if let Some(sender) = self.models.as_ref() { let _ = sender.set_key_edges(on); } }
+    fn set_frame_fullscreen(&mut self, frame: u64, state: romacs_display_protocol::FrameFullscreen) { if let Some(sender) = self.models.as_ref() { let _ = sender.set_fullscreen(frame, state); } }
+    fn set_surface_pointers(&mut self, on: bool) { if let Some(sender) = self.models.as_ref() { let _ = sender.set_surface_pointers(on); } }
+    fn capture_pointer(&mut self, surface: u32, generation: u64) -> Result<Option<u64>, String> { self.models.as_ref().ok_or(romacs_vm::NO_MODELS)?.capture_pointer(surface, generation) }
+    fn release_pointer(&mut self, reason: romacs_display_protocol::surface_pointer::PointerResetReason) { if let Some(sender) = self.models.as_ref() { let _ = sender.release_pointer(reason); } }
+    #[cfg(target_os = "linux")]
+    fn attach_surface_stream(&mut self, stream: std::os::unix::net::UnixStream) -> Result<u64, String> { self.models.as_ref().ok_or(romacs_vm::NO_MODELS)?.attach_external_frames(stream) }
+    #[cfg(target_os = "linux")]
+    fn detach_surface_stream(&mut self, stream: u64) -> Result<bool, String> { self.models.as_ref().map_or(Ok(false), |sender| sender.detach_external_frames(stream)) }
+    #[cfg(target_os = "linux")]
+    fn surface_stream_attached(&mut self, stream: u64) -> bool { self.models.as_ref().is_some_and(|sender| sender.external_frames_attached(stream)) }
+    #[cfg(target_os = "linux")]
+    fn bind_external_surface(&mut self, stream: u64, producer: u64, id: u32) -> Result<(), String> { self.models.as_ref().ok_or(romacs_vm::NO_MODELS)?.bind_external_surface(stream, producer, id); Ok(()) }
+    #[cfg(target_os = "linux")]
+    fn unbind_external_surface(&mut self, stream: u64, producer: u64) { if let Some(sender) = self.models.as_ref() { sender.unbind_external_surface(stream, producer); } }
     fn free_surface(&mut self, id: u32) {
         // Sent after the next frame, which no longer draws it (residency.rs).
         self.decoded.borrow_mut().free_surface(id);

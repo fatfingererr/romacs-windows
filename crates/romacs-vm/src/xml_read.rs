@@ -1111,10 +1111,9 @@ impl Reader<'_> {
                             }
                         } else {
                             let defined = self.attribute_entity(&name)?;
-                            if !ended && value.is_empty() && defined {
-                                if let Some(Entity::Internal(text)) = self.doc().entities.get(&name) {
-                                    value.clone_from(text);
-                                }
+                            if !ended && value.is_empty() && defined
+                                && let Some(Entity::Internal(text)) = self.doc().entities.get(&name) {
+                                value.clone_from(text);
                             }
                             ended = true;
                         }
@@ -1280,7 +1279,7 @@ impl Reader<'_> {
         }
         match doc.mixed.get(element) {
             Some(&mixed) => !mixed,
-            None => next_is_tag && !(children.is_empty() && next_is_end) && !is_text(children.last()) && !is_text(children.first()),
+            None => !(!next_is_tag || (children.is_empty() && next_is_end) || is_text(children.last()) || is_text(children.first())),
         }
     }
 }

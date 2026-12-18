@@ -5,6 +5,7 @@
 //! what each header shows, and what a click there finds.
 use romacs_vm::Vm;
 #[path = "support/gui_probe.rs"]
+#[expect(dead_code, reason = "uses the session, not the probe runner")]
 mod gui_probe;
 #[path = "support/tree_lisp.rs"]
 mod tree_lisp;
@@ -1410,7 +1411,7 @@ fn a_floating_flag_is_hit_as_painted() {
     let mut painted = None;
     for _ in 0..2 {
         let shown = snapshot(&mut vm);
-        let (frame, ends) = engine.borrow_mut().layout_frame(&shown, 1, None).unwrap();
+        let (frame, ends) = engine.borrow_mut().layout_frame(&std::rc::Rc::new(shown.clone()), 1, None).unwrap();
         vm.display_apply_layout(&ends).unwrap();
         painted = Some(frame);
     }

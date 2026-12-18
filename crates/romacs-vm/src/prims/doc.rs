@@ -139,7 +139,7 @@ fn internal_subr_documentation(cx, function: Value) {
     let position = doc_file(cx)?.and_then(|path| cx.doc_file_read(&path))
         .and_then(|file| file.subr_position(name)).unwrap_or(0);
     if position == 0 && let Some(doc) = romacs_doc(name) { return Ok(cx.string(doc)); }
-    Ok(Value::integer(position as i64).map_err(Fault::Error)?)
+    Value::integer(position as i64).map_err(Fault::Error)
 }}
 
 /// The DOC lookup and substitute-command-keys tail shared by both entries.
@@ -197,7 +197,7 @@ fn documentation(cx, function: Value; optional raw: Value) -> Step {
         fun = cx.symbol_definition(fun)?;
     }
     if fun == Value::NIL { return Err(Fault::Signal(cx.intern("void-function"), cx.cons(function, Value::NIL))); }
-    if let Some((head, body)) = cx.pair(fun) { if head == cx.intern("macro") { fun = body; } }
+    if let Some((head, body)) = cx.pair(fun) && head == cx.intern("macro") { fun = body; }
     Ok(Step::Call { f: property, args: vec![fun], then: documented, saved: vec![raw] })
 }}
 fn documented(cx: &mut Leaf<'_>, doc: Value, saved: &[Value]) -> Next { finish(cx, doc, saved[0], false) }

@@ -33,6 +33,16 @@ those of the depths below it by their names."
             (append romacs--minibuffer-list (list (get-buffer-create (format " *Minibuf-%d*" depth))))
             depth (1+ depth))))
   (setcar (nthcdr level romacs--minibuffer-list) buffer))
+
+(defun romacs--minibuffer-afresh ()
+  "Start the current minibuffer afresh for a prompt: without the overlays
+its last use left (minibuf.c get_minibuffer), and not yet shown, so the
+prompt's showing is its first (minibuf.c:1068)."
+  (let ((overlays (overlays-in (point-min) (point-max))))
+    (while overlays
+      (delete-overlay (car overlays))
+      (setq overlays (cdr overlays))))
+  (setq buffer-display-count 0 buffer-display-time nil))
 ;; simple.el:2008; read_minibuf binds it while the prompt is active.
 (defvar minibuffer-default nil)
 
@@ -158,7 +168,6 @@ INHERIT is INHERIT-INPUT-METHOD."
          (outer-keys (this-command-keys-vector))
          (outer-loop-levels romacs--minibuf-loop-levels)
          (level (1+ outer-level))
-         (reused (get-buffer (format " *Minibuf-%d*" level)))
          (buffer (get-buffer-create (format " *Minibuf-%d*" level)))
          (calling-buffer (current-buffer))
          (calling-window (selected-window))
@@ -185,13 +194,7 @@ INHERIT is INHERIT-INPUT-METHOD."
     (unwind-protect
         (progn
           (set-buffer buffer)
-          ;; minibuf.c get_minibuffer: a minibuffer used before starts
-          ;; afresh, without the overlays its last use left.
-          (when reused
-            (let ((overlays (overlays-in (point-min) (point-max))))
-              (while overlays
-                (delete-overlay (car overlays))
-                (setq overlays (cdr overlays)))))
+          (romacs--minibuffer-afresh)
           ;; set_minibuffer_mode: `minibuffer-mode' resets its local state.
           (when (fboundp 'minibuffer-mode) (minibuffer-mode))
           ;; minibuf.c:796-822: lines never truncate, and the directory is

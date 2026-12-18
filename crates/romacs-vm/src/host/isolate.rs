@@ -315,7 +315,7 @@ pub fn user_signal_waiting(mask: u8) -> bool {
 // HOST(take): takes a signal the host delivered: consumed, nonblocking
 pub fn take_user_signals(mask: u8) -> bool {
     USER_SIGNALS.iter().enumerate().filter(|&(i, count)| {
-        mask & 1 << i != 0 && count.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok()
+        mask & 1 << i != 0 && count.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok()
     }).count() != 0
 }
 
@@ -332,7 +332,7 @@ pub fn catch_user_signals() -> io::Result<()> {
 // HOST(take): takes a signal the host delivered: consumed, nonblocking
 pub fn take_user_signal() -> Option<&'static str> {
     USER_SIGNALS.iter().zip(USER_SIGNAL_NAMES).find_map(|(count, event)| {
-        count.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+        count.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
             .ok().map(|_| event)
     })
 }
@@ -361,6 +361,8 @@ pub fn take_terminate_quit() -> bool {
 /// standard input, this process's stderr. Its standard output is null: a
 /// worker's Lisp is batch, but the output it would write (`ding''s BEL,
 /// `princ' to t) is no one's, and this process's may be a session's log.
+/// It runs this process's runtime tree, named to it as `ROMACS_RUNTIME_ROOT`,
+/// wherever PROGRAM lies: workers are accepted by build, not by place.
 /// Its pid; the caller reaps.
 /// Spawned, never forked, as a world builder is (`World::start_builder`):
 /// no pre_exec, so no driver's atfork handler runs.
@@ -369,6 +371,7 @@ pub fn take_terminate_quit() -> bool {
 pub fn spawn_isolate(program: &Path, args: &[OsString], socket: OwnedFd) -> io::Result<i32> {
     let mut command = command(program)?;
     command.arg("--isolate").arg("0").args(args).stdin(socket).stdout(std::process::Stdio::null());
+    if let Ok(root) = super::env::found_runtime() { command.env("ROMACS_RUNTIME_ROOT", root); }
     Ok(command.spawn()?.id() as i32)
 }
 

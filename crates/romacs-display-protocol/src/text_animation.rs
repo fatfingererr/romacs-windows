@@ -189,21 +189,16 @@ pub fn paint(frame: &mut FrameGlyphBuffer, animation: &TextAnimation, cells: &[r
     let block = |slot: &DisplaySlotId| cell_of(animation, (first_row, first_col), slot);
     // Each cell's glyph, and one glyph per row to model missing cells on.
     let mut at: Vec<Option<usize>> = vec![None; cells.len()];
-    let mut model: Vec<Option<usize>> = vec![None; rows];
-    for (i, glyph) in frame.glyphs.iter().enumerate() {
-        if let Some(slot_id) = in_window(glyph)
+    let mut model: Vec<Option<FrameGlyph>> = vec![None; rows];
+    for (i, glyph) in frame.glyphs().enumerate() {
+        if let Some(slot_id) = in_window(&glyph)
             && let Some(cell) = block(&slot_id)
         {
             at[cell] = Some(i);
-            model[cell / cols].get_or_insert(i);
+            model[cell / cols].get_or_insert(glyph);
         }
     }
-    let Some(base) = model
-        .iter()
-        .flatten()
-        .next()
-        .and_then(|&i| face_of(&frame.glyphs[i]))
-    else {
+    let Some(base) = model.iter().flatten().next().and_then(face_of) else {
         return;
     };
     let Some(face) = frame.faces.get(&base).cloned() else {
@@ -227,23 +222,12 @@ pub fn paint(frame: &mut FrameGlyphBuffer, animation: &TextAnimation, cells: &[r
         }
     }
     let char_width = frame.char_width;
+    // The cells' new characters and faces, by their glyphs' indexes.
+    let mut painted: std::collections::HashMap<usize, (char, FaceId)> = std::collections::HashMap::new();
     for (cell, &(ch, colour)) in cells.iter().enumerate() {
-        let index = match at[cell] {
-            Some(index) => index,
-            None => {
-                let Some(model) = model[cell / cols] else {
-                    continue;
-                };
-                let mut glyph = frame.glyphs[model].clone();
-                if let FrameGlyph::Char { x, slot_id, .. } = &mut glyph {
-                    let col = first_col + (cell % cols) as u16;
-                    *x += (f32::from(col) - f32::from(slot_id.col)) * char_width;
-                    slot_id.col = col;
-                }
-                frame.glyphs.push(glyph);
-                frame.glyphs.len() - 1
-            }
-        };
+        if at[cell].is_none() && model[cell / cols].is_none() {
+            continue;
+        }
         let face_id = match colour {
             None => base,
             Some(rgb) => match coloured.iter().find(|(c, _)| *c == rgb) {
@@ -264,14 +248,17 @@ pub fn paint(frame: &mut FrameGlyphBuffer, animation: &TextAnimation, cells: &[r
                 }
             },
         };
-        if let FrameGlyph::Char {
-            char,
-            face_id: glyph_face,
-            ..
-        } = &mut frame.glyphs[index]
-        {
-            *char = ch;
-            *glyph_face = face_id;
+        match (at[cell], model[cell / cols].clone()) {
+            (Some(index), _) => _ = painted.insert(index, (ch, face_id)),
+            (None, Some(mut glyph)) => {
+                if let FrameGlyph::Char { x, slot_id, char, face_id: glyph_face, .. } = &mut glyph {
+                    let col = first_col + (cell % cols) as u16;
+                    *x += (f32::from(col) - f32::from(slot_id.col)) * char_width;
+                    (slot_id.col, *char, *glyph_face) = (col, ch, face_id);
+                }
+                frame.rows.push(glyph);
+            }
+            (None, None) => {}
         }
         if face_id != base
             && let Some(&glyph) = resolved.get(&ch)
@@ -283,6 +270,12 @@ pub fn paint(frame: &mut FrameGlyphBuffer, animation: &TextAnimation, cells: &[r
                 .insert(ch, glyph);
         }
     }
+    let span = painted.keys().min().map_or(0..0, |&first| first..painted.keys().max().map_or(first, |&last| last + 1));
+    frame.rows.update(span, |index, glyph| {
+        if let (Some(&(ch, face)), FrameGlyph::Char { char, face_id, .. }) = (painted.get(&index), glyph) {
+            (*char, *face_id) = (ch, face);
+        }
+    });
 }
 
 /// GLYPH's slot, when it is a text cell of ANIMATION's window.
@@ -321,8 +314,8 @@ pub fn located(frame: &FrameGlyphBuffer, animation: &TextAnimation) -> Option<Te
     // character, by row and column from the window's first.
     let mut rows: Vec<u32> = vec![];
     let mut owned = std::collections::HashSet::new();
-    for glyph in &frame.glyphs {
-        if let FrameGlyph::Char { slot_id, char, y, row_role, composed: None, .. } = glyph
+    for glyph in frame.glyphs() {
+        if let FrameGlyph::Char { slot_id, char, y, row_role, composed: None, .. } = &glyph
             && row_role.is_text_row()
             && slot_id.window_id.get() as u64 == animation.window
         {
@@ -342,7 +335,7 @@ pub fn located(frame: &FrameGlyphBuffer, animation: &TextAnimation) -> Option<Te
 /// ANIMATION's window's first text row and column in FRAME, where its
 /// block is placed from.
 fn origin(frame: &FrameGlyphBuffer, animation: &TextAnimation) -> Option<(u32, u16)> {
-    frame.glyphs.iter().filter_map(|glyph| text_slot(glyph, animation)).fold(None, |origin: Option<(u32, u16)>, slot| {
+    frame.glyphs().filter_map(|glyph| text_slot(&glyph, animation)).fold(None, |origin: Option<(u32, u16)>, slot| {
         Some(origin.map_or((slot.row, slot.col), |(r, c)| (r.min(slot.row), c.min(slot.col))))
     })
 }
@@ -357,7 +350,7 @@ fn cell_of(animation: &TextAnimation, (first_row, first_col): (u32, u16), slot: 
 
 /// Clear ANIMATION's block in FRAME for a scene drawn over it: a cell
 /// whose face paints nothing past the frame's own background (its
-/// background, and no box, line, inverse video, stipple or gradient) is
+/// background, and no box, line, or inverse video) is
 /// taken out; any other is blanked, its face kept, as `paint` with blank
 /// cells does.  The same pixels as blanking every cell, and a frame of the
 /// block's other glyphs alone where its faces are plain, not a glyph for
@@ -367,9 +360,7 @@ pub fn clear(frame: &mut FrameGlyphBuffer, animation: &TextAnimation) {
     let in_block = |glyph: &FrameGlyph| text_slot(glyph, animation).and_then(|slot| cell_of(animation, origin, &slot)).is_some();
     let plain = motion::plain_faces(frame);
     frame.retain_glyphs(|glyph| !(in_block(glyph) && face_of(glyph).is_some_and(|id| plain.contains(&id))));
-    for glyph in &mut frame.glyphs {
-        if in_block(glyph) && let FrameGlyph::Char { char, .. } = glyph { *char = ' '; }
-    }
+    frame.edit_glyphs(|glyph| if in_block(glyph) && let FrameGlyph::Char { char, .. } = glyph { *char = ' '; });
 }
 
 fn face_of(glyph: &FrameGlyph) -> Option<FaceId> {

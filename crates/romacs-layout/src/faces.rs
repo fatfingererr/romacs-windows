@@ -400,8 +400,7 @@ impl Realized {
         let line = |line: Option<romacs_layout_input::Line>| line.map_or((0, None), |l| (l.style, l.color.map(color)));
         let ((underline, underline_color), (strike, strike_color), (overline, overline_color)) =
             (line(face.decor.underline), line(face.decor.strike), line(face.decor.overline));
-        frame.set_face_with_font(id, self.foreground, Some(self.background), &request.family, face.weight, face.italic, request.pixel_size,
-            underline, underline_color, strike, strike_color, overline, overline_color, false);
+        frame.set_face_with_font(id, self.foreground, Some(self.background), &request.family, face.weight, face.italic, request.pixel_size, underline, underline_color, strike, strike_color, overline, overline_color);
         frame.fonts.entry(primary.id).or_insert_with(|| primary.clone());
         let placement = underline_placement(face, primary, rules);
         let Some(published) = frame.faces.get_mut(&id) else { return };
@@ -550,7 +549,7 @@ pub(crate) fn bind_glyphless(real: &Realized, (index, id): (usize, FaceId), (der
         }
     }
     let face = &real.face;
-    frame.set_face_with_font(line, real.foreground, Some(real.foreground), &face.family, face.weight, face.italic, face.pixel_size, 0, None, 0, None, 0, None, false);
+    frame.set_face_with_font(line, real.foreground, Some(real.foreground), &face.family, face.weight, face.italic, face.pixel_size, 0, None, 0, None, 0, None);
     let shown_in = glyphless::Faces { digits: digit_face.as_ref().map(|d| (digits, d.metrics.2)), line, spare };
     for &ch in unresolved {
         if let Bound::Glyphless(_, _, glyph) = real.bound(ch, faces, resolver) {

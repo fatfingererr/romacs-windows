@@ -69,7 +69,7 @@ pub fn ends_idle(event: &InputEvent, painted: Option<&romacs_layout_input::Frame
     match event {
         InputEvent::Tracked { event, .. } => ends_idle(event, painted),
         &InputEvent::Key { ref key, modifiers, pressed: true, emacs_frame_id } => crate::native::translate(
-            InputEvent::Key { key: key.clone(), modifiers, pressed: true, emacs_frame_id },
+            InputEvent::Key { key: *key, modifiers, pressed: true, emacs_frame_id },
         ).is_some(),
         event => crate::native::on_window(event, painted) && crate::native::translate(event.clone()).is_some(),
     }

@@ -12,6 +12,9 @@ use crate::syntax_scan::{Halt, Options, Pos, Scan, Stopped, SCLOSE, SMATH, SOPEN
 use std::cell::Cell;
 use std::collections::BTreeMap;
 
+/// What a scan asks at each stop: (FROM, TO, the properties it may change).
+type Callback<'a> = dyn FnMut(i64, i64, &mut Vec<Option<i32>>) -> Answer + 'a;
+
 /// ASCII text whose `syntax-table' properties a callback may change
 /// between runs, whose scans are asked to poll every POLLS steps.
 struct Live<'a> {
@@ -96,7 +99,7 @@ struct Ran {
 /// where properties are not honoured.
 fn run(mut index: Option<&mut SyntaxIndex>, text: &[u8], table: &[i32; 128], properties: &mut Vec<Option<i32>>,
        (options, mut done, polls): (Options, Option<i64>, Option<u64>), call: Call,
-       callback: &mut dyn FnMut(i64, i64, &mut Vec<Option<i32>>) -> Answer) -> Ran {
+       callback: &mut Callback<'_>) -> Ran {
     let (mut resume, mut stops) = (None::<Scan>, Vec::new());
     let ppss = BTreeMap::new();
     let steps = Cell::new(0);
@@ -410,7 +413,7 @@ fn a_fifth_table_takes_the_least_recently_used_slot() {
     let mut index = SyntaxIndex { leaf, ..SyntaxIndex::default() };
     let call = Call { from: 1, count: 100, depth: 0, sexpflag: true };
     let ppss = BTreeMap::new();
-    let mut scan = |index: &mut SyntaxIndex, text: &[u8], k: usize, writes: u64| {
+    let scan = |index: &mut SyntaxIndex, text: &[u8], k: usize, writes: u64| {
         let properties = vec![None; text.len()];
         let live = Live { text, table: &tables[k], properties: &properties, polls: None, steps: Cell::new(0) };
         let mut scanner = Scanner { begv: live.pos(1), zv: live.pos(i64::MAX), text: &live, options: Options::default(), ppss: &ppss, defun_start: None, modiff: 1 };
@@ -506,7 +509,7 @@ fn random_callback(seed: u64, leaf: usize, table: &[i32; 128], calls: &Cell<u64>
 
 #[test]
 fn randomized_forward_scans_match_the_plain_scanner() {
-    randomized_forward(0x5_1a_f01d_5ca1_e5, 160);
+    randomized_forward(0x0005_1af0_1d5c_a1e5, 160);
 }
 
 #[test]

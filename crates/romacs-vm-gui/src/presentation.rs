@@ -119,6 +119,7 @@ pub fn render_stall() -> Duration {
         std::env::var("ROMACS_RENDER_STALL_MS").ok().and_then(|ms| ms.parse().ok()).unwrap_or(2000)))
 }
 
+#[derive(Default)]
 pub struct Presentation {
     dirty: bool,
     /// How many times a frame was asked for (`changed`).
@@ -131,8 +132,6 @@ pub struct Presentation {
 }
 
 impl Presentation {
-    pub fn new() -> Self { Self { dirty: false, changes: 0, in_flight: None, warned: false } }
-
     pub fn changed(&mut self) { self.dirty = true; self.changes += 1; }
 
     /// How many times a frame was asked for: a frame built after only one
@@ -328,11 +327,11 @@ mod tests {
     /// once. One that was submitted is owed once its paint retires.
     #[test]
     fn an_owed_frame_is_built_at_once_unless_a_paint_is_in_flight() {
-        let mut live = Presentation::new();
+        let mut live = Presentation::default();
         live.changed();
         live.unchanged();
         assert!(live.owe(), "an unchanged kept frame owes the next at once");
-        let mut live = Presentation::new();
+        let mut live = Presentation::default();
         live.changed();
         live.submitted(1, Instant::now());
         assert!(!live.owe() && live.pending(), "a submitted one owes it once its paint retires");
@@ -364,7 +363,7 @@ mod tests {
             (global-set-key [presentation-prompt] 'presentation-prompt)
         "#).unwrap();
         let mut commands = crate::command::Commands::default();
-        let mut presentation = Presentation::new();
+        let mut presentation = Presentation::default();
         let event = || romacs_vm::CommandEvent::Named("presentation-prompt".into());
         let quit = presentation.command(&mut vm, &mut commands, event());
         assert_eq!(crate::echo::text(&mut vm).unwrap(), "Quit", "{quit:?}");
@@ -390,7 +389,7 @@ mod tests {
         let mut vm = workspace();
         vm.set_echo_area_host(true);
         vm.set_host_input(Some(Box::new(PromptKeys([110].into()))));
-        let mut presentation = Presentation::new();
+        let mut presentation = Presentation::default();
         vm.eval_source("(setq buffer-file-name \"/nonexistent/close-question\") (insert \"unsaved\") (message \"Quit\")").unwrap();
         crate::echo::show_current_message(&mut vm).unwrap();
         assert!(!presentation.window_close(&mut vm).unwrap(), "a modified file asks first");
@@ -419,7 +418,7 @@ mod tests {
     #[test]
     fn finite_input_batch_does_not_starve_dirty_presentation_under_continuous_arrivals() {
         let mut pending = std::collections::VecDeque::new();
-        let mut presentation = Presentation::new();
+        let mut presentation = Presentation::default();
         let mut arrivals = std::iter::repeat_with(|| native_key(97));
         admit(&mut pending, &mut arrivals, 3);
         assert_eq!(pending.len(), 3);
@@ -441,7 +440,7 @@ mod tests {
     fn busy_renderer_does_not_lose_or_reorder_native_commands() {
         let mut vm = workspace();
         let mut commands = crate::command::Commands::default();
-        let mut presentation = Presentation::new();
+        let mut presentation = Presentation::default();
         presentation.submitted(1, Instant::now());
         let collections = vm.heap_stats().collections;
         for event in ['a' as i64, 'Δ' as i64, 2, 'λ' as i64].into_iter().map(native_key) {
@@ -465,21 +464,21 @@ mod tests {
     fn owned_presentation_keeps_text_point_and_layout_consistent_across_gc_and_later_input() {
         let mut vm = workspace();
         let mut commands = crate::command::Commands::default();
-        let mut presentation = Presentation::new();
+        let mut presentation = Presentation::default();
         for code in ['a' as i64, 'Δ' as i64, 2, 'λ' as i64] {
             presentation.command(&mut vm, &mut commands, key(code)).unwrap();
         }
         let snapshot = vm.frame_snapshot(1200, 800).unwrap();
         let mut engine = romacs_layout::LayoutEngine::new().unwrap();
-        let (before, _) = engine.layout_frame(&snapshot, 2, None).unwrap();
+        let (before, _) = engine.layout_frame(&std::rc::Rc::new(snapshot.clone()), 2, None).unwrap();
         presentation.submitted(2, Instant::now());
         presentation.command(&mut vm, &mut commands, key('!' as i64)).unwrap();
         vm.collect_garbage();
         assert_eq!(snapshot.windows[0].snapshot.text.utf8, "aλΔ");
         assert_eq!(snapshot.windows[0].snapshot.point_byte, 3);
-        let (after, _) = engine.layout_frame(&snapshot, 2, None).unwrap();
+        let (after, _) = engine.layout_frame(&std::rc::Rc::new(snapshot.clone()), 2, None).unwrap();
         assert_eq!(format!("{:?}", before.window_cursors), format!("{:?}", after.window_cursors));
-        assert_eq!(format!("{:?}", before.glyphs), format!("{:?}", after.glyphs));
+        assert_eq!(format!("{:?}", before.glyph_list()), format!("{:?}", after.glyph_list()));
         let next = vm.frame_snapshot(1200, 800).unwrap();
         assert_eq!(next.windows[0].snapshot.text.utf8, "aλ!Δ");
         assert_eq!(next.windows[0].snapshot.point_byte, 4);
@@ -493,7 +492,7 @@ mod tests {
         let mut vm = workspace();
         vm.eval_source("(defun presentation-fail () (interactive) (insert \"!\") (error \"failed\")) (global-set-key [102] 'presentation-fail)").unwrap();
         let mut commands = crate::command::Commands::default();
-        let mut presentation = Presentation::new();
+        let mut presentation = Presentation::default();
         let outcome = presentation.command(&mut vm, &mut commands, key(102)).unwrap().unwrap();
         assert_eq!(outcome.signal.unwrap().condition, "error");
         assert!(presentation.ready());
@@ -508,7 +507,7 @@ mod tests {
     #[test]
     fn an_undrawn_paint_stalls_without_ending_and_releases_when_drawn() {
         let stall = Duration::from_millis(20);
-        let mut presentation = Presentation::new();
+        let mut presentation = Presentation::default();
         presentation.submitted(7, Instant::now());
         assert!(!presentation.stalled(stall) && presentation.stall_warning(stall).is_none());
         assert!(presentation.wait(stall).is_some_and(|left| left > Duration::from_millis(1) && left <= stall), "waits for the stall, not a poll");
@@ -528,7 +527,7 @@ mod tests {
     #[test]
     fn commands_coalesce_before_snapshot_and_wait_for_matching_completion() {
         let now = Instant::now();
-        let mut presentation = Presentation::new();
+        let mut presentation = Presentation::default();
         presentation.submitted(1, now);
         presentation.changed();
         presentation.changed();
@@ -660,7 +659,7 @@ mod tests {
 
         // Also cover window_close opening a confirmation when unread events exist directly.
         vm.eval_source("(setq unread-command-events (list ?a))").unwrap();
-        let mut presentation = Presentation::new();
+        let mut presentation = Presentation::default();
         assert!(!presentation.window_close(&mut vm).unwrap(), "modified file asks first");
         assert_eq!(vm.variable_non_nil("romacs-gui-pending"), Some(true));
         assert!(!vm.unread_pending(), "confirmation clears unread queues so it is not cancelled");

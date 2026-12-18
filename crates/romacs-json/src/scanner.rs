@@ -145,6 +145,8 @@ enum Phase {
     Value,
     Key,
     Colon,
+    /// Past `[` or `{`: whether the container is empty is read next.
+    Open(Container),
     AfterValue,
     EmptyEnd(Container),
     Done,
@@ -198,6 +200,37 @@ impl Scanner {
         event.map_err(|kind| self.fail(kind))
     }
 
+    /// Skip at most LIMIT bytes of the whitespace, and of the `:` or `,`
+    /// between tokens, before the next token, as `next` would: whether it
+    /// stopped at LIMIT with input left. A caller that polls between calls
+    /// keeps a long run of whitespace from holding one `next`. Past the
+    /// value, its suffix is left as it is.
+    pub fn skip_space_within(&mut self, input: &[u8], limit: usize) -> bool {
+        !matches!(self.phase, Phase::Done | Phase::Failed(_)) && self.skip_within(input, limit)
+    }
+
+    /// Past the value, skip at most LIMIT bytes of the whitespace that
+    /// `finish` allows after it: whether it stopped at LIMIT with input left.
+    pub fn skip_suffix_within(&mut self, input: &[u8], limit: usize) -> bool {
+        matches!(self.phase, Phase::Done) && self.skip_within(input, limit)
+    }
+
+    fn skip_within(&mut self, input: &[u8], limit: usize) -> bool {
+        let end = input.len().min(self.at.saturating_add(limit));
+        let mut cursor = Cursor { input: &input[..end], at: self.at };
+        loop {
+            cursor.skip_space();
+            match (self.phase, cursor.peek(), self.stack.top()) {
+                (Phase::Colon, Some(b':'), _) => self.phase = Phase::Value,
+                (Phase::AfterValue, Some(b','), Some(container)) => self.phase = container.item(),
+                _ => break,
+            }
+            cursor.at += 1;
+        }
+        self.at = cursor.at;
+        self.at == end && end < input.len()
+    }
+
     /// Require exactly one value followed by JSON whitespace.
     pub fn finish(&mut self, input: &[u8]) -> Result<(), Error> {
         while self.next(input)?.is_some() {}
@@ -231,6 +264,7 @@ impl Scanner {
                     cursor.require(b':')?;
                     self.phase = Phase::Value;
                 }
+                Phase::Open(container) => self.enter(cursor, container)?,
                 Phase::AfterValue => {
                     if let Some(event) = self.follow(cursor)? {
                         return Ok(Some(event));
@@ -254,8 +288,8 @@ impl Scanner {
         cursor.skip_space();
         let start = cursor.at;
         let kind = match cursor.take()? {
-            b'{' => return self.open(cursor, start, Container::Object, EventKind::ObjectStart),
-            b'[' => return self.open(cursor, start, Container::Array, EventKind::ArrayStart),
+            b'{' => return Ok(self.open(start, Container::Object, EventKind::ObjectStart)),
+            b'[' => return Ok(self.open(start, Container::Array, EventKind::ArrayStart)),
             b'"' => EventKind::String(cursor.string(self.surrogates)?),
             b'n' => cursor.literal(b"ull", EventKind::Null)?,
             b't' => cursor.literal(b"rue", EventKind::True)?,
@@ -271,13 +305,19 @@ impl Scanner {
         })
     }
 
-    fn open(
-        &mut self,
-        cursor: &mut Cursor<'_>,
-        start: usize,
-        container: Container,
-        kind: EventKind,
-    ) -> Result<Event, ErrorKind> {
+    /// The start of CONTAINER; its whitespace is the next call's, so that a
+    /// bounded skip can take it.
+    fn open(&mut self, start: usize, container: Container, kind: EventKind) -> Event {
+        self.phase = Phase::Open(container);
+        Event {
+            kind,
+            start,
+            end: start + 1,
+        }
+    }
+
+    /// Past CONTAINER's opener: empty, or an item that costs nesting.
+    fn enter(&mut self, cursor: &mut Cursor<'_>, container: Container) -> Result<(), ErrorKind> {
         cursor.skip_space();
         let next = cursor.peek().ok_or(ErrorKind::Eof)?;
         if next == container.close() {
@@ -290,11 +330,7 @@ impl Scanner {
             self.stack.push(container);
             self.phase = container.item();
         }
-        Ok(Event {
-            kind,
-            start,
-            end: start + 1,
-        })
+        Ok(())
     }
 
     fn key(&mut self, cursor: &mut Cursor<'_>) -> Result<Event, ErrorKind> {
@@ -602,5 +638,34 @@ mod tests {
         let invalid = br#""\uD800\u00G0""#;
         let mut scanner = Scanner::with_surrogates(0, Surrogates::Repair);
         assert_eq!(scanner.next(invalid), Err(Error { kind: ErrorKind::Escape, position: 12 }));
+    }
+
+    /// Whitespace skipped a byte at a time between tokens gives the same
+    /// events and end as `next` alone, and leaves a value's suffix alone.
+    #[test]
+    fn bounded_skips_give_the_same_events() {
+        let input = b"  { \"a\" :\t[ 1 ,\n 2 ] , \"b\" : [ ] ,\"c\":{ },\"d\":[ [ 3 ] ] }  tail";
+        let events = |skip: bool| {
+            let mut scanner = Scanner::new(4);
+            let mut seen = Vec::new();
+            loop {
+                while skip && scanner.skip_space_within(input, 1) {}
+                match scanner.next(input).unwrap() {
+                    Some(event) => seen.push((event.start, event.end)),
+                    None => return (seen, scanner.position(), scanner.skip_space_within(input, 1), scanner.position()),
+                }
+            }
+        };
+        let (plain, skipped) = (events(false), events(true));
+        assert_eq!(plain, skipped);
+        assert_eq!((skipped.2, skipped.3), (false, skipped.1));
+        let mut scanner = Scanner::new(4);
+        while scanner.next(input).unwrap().is_some() {}
+        while scanner.skip_suffix_within(input, 1) {}
+        assert_eq!(&input[scanner.position()..], b"tail");
+        let mut whole = Scanner::new(4);
+        while whole.skip_space_within(b"[ 1 ]   ", 1) || whole.next(b"[ 1 ]   ").unwrap().is_some() {}
+        while whole.skip_suffix_within(b"[ 1 ]   ", 1) {}
+        assert_eq!((whole.position(), whole.finish(b"[ 1 ]   ")), (8, Ok(())));
     }
 }

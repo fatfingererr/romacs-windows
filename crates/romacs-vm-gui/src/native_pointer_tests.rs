@@ -165,7 +165,7 @@ fn paint(vm: &mut Vm, host: &crate::measure::Host) {
     let (_, ends) = host
         .engine
         .borrow_mut()
-        .layout_frame(&snapshot, 1, None)
+        .layout_frame(&std::rc::Rc::new(snapshot.clone()), 1, None)
         .unwrap();
     vm.display_apply_layout(&ends).unwrap();
 }

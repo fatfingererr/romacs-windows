@@ -40,7 +40,7 @@ fn alternative_snapshot_skipped_round_trip_reaches_retained_resolver() {
             },
         }],
     };
-    engine.layout_frame(&snapshot, 1, None).unwrap();
+    engine.layout_frame(&std::rc::Rc::new(snapshot.clone()), 1, None).unwrap();
     let before = snapshot.clone();
     snapshot
         .font_alternatives
@@ -54,7 +54,7 @@ fn alternative_snapshot_skipped_round_trip_reaches_retained_resolver() {
         snapshot.font_alternatives.revision(),
         before.font_alternatives.revision()
     );
-    engine.layout_frame(&snapshot, 2, None).unwrap();
+    engine.layout_frame(&std::rc::Rc::new(snapshot.clone()), 2, None).unwrap();
     assert_eq!(
         engine.store.fonts().alternative_state(),
         &snapshot.font_alternatives,

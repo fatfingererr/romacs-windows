@@ -561,16 +561,40 @@ which keeps a =romacs-ui-section-heading= chevron true.
   classic text.
 - *Org-modern:* a horizontal rule is =(space :width text :rule hairline)= in
   =org-modern-horizontal-rule=, which =romacs-org-modern= makes inherit
-  =romacs-ui-rule=; =org-modern-tag= inherits =romacs-ui-chip=, at body
-  height; a checkbox it styles stands in for the unordered bullet before
-  it.  In buffers it styles, a checked box takes =romacs-ui-success=, an
-  open one the text's own colour, every level folds behind one filled
-  triangle, and =#+title:= hides (=org-hidden-keywords=) before a title
-  remapped above level 1 (=romacs-org-modern-title-height=, 1.45), each
-  option while it keeps its standard value.  Where a theme draws level 1
-  in the text's colour and level 2 in a colour, level 1 takes
-  =romacs-ui-accent=, bold (=romacs-org-modern-level-1=, a buffer-local
-  remap), so it leads.
+  =romacs-ui-rule=; =org-modern-tag= and folded line-count badges inherit
+  =romacs-ui-pill-muted= as unified soft lifted pills (excluded from native
+  spell-check via =romacs-spell-exclude-faces=); a checkbox it styles stands
+  in for the unordered bullet before it.  In buffers it styles:
+  - *Tables (=lisp/ui/romacs-org-table.el=):* responsive classic booktabs
+    grids flush with the window width (proportional wrapped columns with
+    wide-arrow accounting, lifted header band with a flush 1px accent bottom
+    border collapsing the =|---|= blank row, theme-matched zebra bands with
+    an Oklch dark lightness floor, airy column gutters, and high-contrast
+    active-row band).  Editing or typing a table opens it raw with full-contrast
+    cell text and dimmed pipes/rules, crystallizing with a staggered settle
+    cascade when leaving.
+  - *Headings, blocks & polish (=lisp/ui/romacs-org-chrome.el=):* fixed-axis
+    GPU SDF orb markers (larger hollow ring folded, filled orb expanded,
+    haloed =match= orb on the active level-1 section; smaller hollow ring on
+    level 2 distinct from =–= list dashes), continuous 3px GPU left rails on
+    blocks with undertone-matched surfaces and quiet rail-only bottom caps
+    that reveal raw =#+end_*= text at point, dimmed emphasis markers
+    (with reveal-at-point when =org-hide-emphasis-markers= is set),
+    dimmed completed checklist items, and prose pathway arrows (=->= as =→=).
+  - *GPU motion & newline transitions (=lisp/ui/romacs-org-motion.el=):*
+    brief active-section entry beacon, one-shot GPU =rule-sweep= on
+    =-----<RET>=, title/heading/block commit washes on =RET=, and subtle
+    GPU flashes on unfold and checkbox/TODO completion.
+  - =#+title:= is a property like =#+author:= and =#+date:=: it stays
+    visible and directly editable, its title in the theme's title colour
+    and weight at body height (=romacs-org-modern-title=, in place of the
+    theme's taller =org-document-title=; a buffer's own title remaps come
+    back when the mode lets it go) while headings keep their stepped heights;
+    metadata keywords, =#+title:= among them, and block labels share
+    one theme-derived dimmed face (=romacs-org-chrome-meta-label=), and
+    =romacs-org-modern-level-1= / =romacs-org-modern-level-2= harmonize
+    plain-text or error-red theme heading slots onto non-error kit accents;
+    each option applies only while it keeps its standard value.
 - *VC status:* header pills inherit =romacs-ui-pill=; ref chips through =romacs-ui-chip=,
   =romacs-ui-fit-chips=, a hairline between the header block and the
   sections, and =romacs-ui-section-heading= headings; clean, ahead and

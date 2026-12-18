@@ -24,10 +24,18 @@
 
 (defvar gnosis-review--running)
 (defvar gnosis-nodes-dir)
+(defvar gnosis-dir)
+(defvar gnosis-db)
 (declare-function gnosis--ensure-db "gnosis-db" ())
 (declare-function gnosis-select "gnosis-db" (value table &optional restrictions flatten))
 (declare-function gnosis-weak-nodes "gnosis-weak" (&optional node-ids threshold today))
 (declare-function gnosis-leeches "gnosis-leech" (&key ids include-suspended all db))
+(declare-function gnosis--today-int "gnosis-db" ())
+(declare-function gnosis-review-count-due "gnosis-review" (&optional scope tags))
+(declare-function gnosis-review-count-overdue "gnosis-review" ())
+(declare-function gnosis-exam-status "gnosis-exam" (&optional db today))
+(declare-function gnosis-scheduler-active-retention "gnosis-scheduler" (&optional db))
+(declare-function gnosis-scheduler-fit-parameters "gnosis-scheduler" (&optional db))
 (declare-function gnosis-inbox-check "gnosis-inbox" (drafts))
 (declare-function gnosis-agent-romacs--current-node "gnosis-agent-romacs" ())
 (declare-function gnosis-org-get-id "gnosis-org" ())
@@ -228,7 +236,7 @@ ACTION-ARGS maps each action name to its list of allowed argument keys."
        (let ((value (funcall handler action arguments)))
          (if (stringp value) value (romacs-agent-gnosis--json value)))))))
 
-;;; Study tool (lazy-loads `gnosis-agent', `gnosis-weak', or `gnosis-leech')
+;;; Study tool (lazy-loads only the Gnosis library each action needs)
 
 (defun romacs-agent-gnosis--pos-limit (arguments)
   "Return optional positive integer `limit' from ARGUMENTS, or nil."
@@ -260,8 +268,50 @@ ACTION-ARGS maps each action name to its list of allowed argument keys."
                                    (romacs-agent-gnosis--arg arguments "threshold")))
          (filtered (if tag (romacs-agent-gnosis--filter-weak-by-tag nodes tag) nodes)))
     (list :api-version 1 :total (length filtered)
-          :nodes (vconcat (mapcar (lambda (n) (plist-put (copy-sequence n) :items (vconcat (plist-get n :items))))
-                                  (if limit (seq-take filtered limit) filtered))))))
+          :nodes (romacs-agent-gnosis--weak-json filtered limit))))
+
+(defun romacs-agent-gnosis--weak-json (nodes limit)
+  "Return weak NODES, the first LIMIT when non-nil, as a JSON-safe vector."
+  (vconcat (mapcar (lambda (n) (plist-put (copy-sequence n) :items (vconcat (plist-get n :items))))
+                   (if limit (seq-take nodes limit) nodes))))
+
+(defconst romacs-agent-gnosis--schedule-weak 5
+  "Weakest nodes `gnosis_study' action `schedule' returns without a `limit'.")
+
+(defun romacs-agent-gnosis--fit-json (fit)
+  "Return `gnosis-scheduler-fit-parameters' result FIT as JSON-safe data."
+  (list :parameters (plist-get fit :parameters) :items (plist-get fit :items)
+        :fitted (symbol-name (plist-get fit :fitted))))
+
+(defun romacs-agent-gnosis--existing-db ()
+  "Return the Gnosis connection for a read-only query, creating no collection.
+Signal `user-error' when no connection is open and `gnosis-dir' holds no
+database yet."
+  (unless (or gnosis-db (file-exists-p (expand-file-name "gnosis.db" gnosis-dir)))
+    (user-error "No Gnosis collection in %s yet" gnosis-dir))
+  (gnosis--ensure-db))
+
+(defun romacs-agent-gnosis--study-schedule (arguments)
+  "Handle `gnosis_study' action `schedule' with JSON ARGUMENTS.
+Read-only: every value is Gnosis's own function's, and a missing collection
+is refused, not created.  The FSRS fit runs the optimizer over the whole
+review history, so it is computed only for `fit'."
+  (let ((limit (or (romacs-agent-gnosis--pos-limit arguments) romacs-agent-gnosis--schedule-weak)))
+    (require 'gnosis-review)
+    (require 'gnosis-weak)
+    (romacs-agent-gnosis--schedule (romacs-agent-gnosis--existing-db) limit
+                                   (eq (gethash "fit" arguments) t))))
+
+(defun romacs-agent-gnosis--schedule (db limit fit)
+  "Return open DB's schedule: LIMIT weakest nodes, and the fit when FIT."
+  (let ((weak (gnosis-weak-nodes)))
+    (list :api-version 1 :today (gnosis--today-int)
+          :due (gnosis-review-count-due) :overdue (gnosis-review-count-overdue)
+          :retention (gnosis-scheduler-active-retention db)
+          :exams (vconcat (gnosis-exam-status db))
+          :weak-total (length weak)
+          :weak (romacs-agent-gnosis--weak-json weak limit)
+          :fit (and fit (romacs-agent-gnosis--fit-json (gnosis-scheduler-fit-parameters db))))))
 
 (defun romacs-agent-gnosis--leech-item (item)
   "Convert one `gnosis-leeches' ITEM plist to JSON-safe API v1 data."
@@ -301,6 +351,7 @@ ACTION-ARGS maps each action name to its list of allowed argument keys."
   (pcase action
     ("weak" (romacs-agent-gnosis--study-weak arguments))
     ("leeches" (romacs-agent-gnosis--study-leeches arguments))
+    ("schedule" (romacs-agent-gnosis--study-schedule arguments))
     (_
      (require 'gnosis-agent)
      (pcase action
@@ -342,18 +393,21 @@ results (per-item outcomes of practice or tutoring session-id), resume (schedule
 cancel (cancel pending/interrupted session-id keeping evidence), sessions (discover retained sessions: \
 optional limit 1..50, cursor token, kind agent-review|practice|due), weak (weak nodes ordered weakest \
 first: optional topic, topic-ids, tag, threshold, limit), leeches (failing leech cards with recent wrong \
-answers and rework state: optional thema-ids, tag, topic, include-suspended, limit)."
+answers and rework state: optional thema-ids, tag, topic, include-suspended, limit), schedule (read-only \
+learner schedule: due and overdue counts, active desired retention, exam coverage, the weakest nodes \
+up to limit (default 5) of weak-total, and with fit=true the FSRS fit report, slow on long histories)."
  '(("start_practice" "thema-ids" "topic-ids" "limit" "policy")
    ("start_practice_groups" "tags" "thema-groups" "limit" "policy")
    ("start_review_groups" "tags" "thema-groups" "limit") ("current")
    ("status" "session-id") ("results" "session-id") ("resume" "session-id") ("cancel" "session-id")
    ("sessions" "limit" "cursor" "kind")
    ("weak" "topic" "topic-ids" "tag" "threshold" "limit")
-   ("leeches" "thema-ids" "tag" "topic" "include-suspended" "limit"))
+   ("leeches" "thema-ids" "tag" "topic" "include-suspended" "limit")
+   ("schedule" "limit" "fit"))
  '(("session-id" . "string") ("limit" . "integer") ("cursor" . "string") ("kind" . "string")
    ("policy" . "object") ("thema-ids" . "array") ("topic-ids" . "array") ("tags" . "array")
    ("thema-groups" . "array") ("tag" . "string") ("topic" . "string") ("threshold" . "number")
-   ("include-suspended" . "boolean"))
+   ("include-suspended" . "boolean") ("fit" . "boolean"))
  #'romacs-agent-gnosis--study)
 
 ;;; Tutor tool (lazy-loads `gnosis-agent-review')
@@ -683,7 +737,7 @@ plan-token), card_save (save plan-token idempotently)."
 Keep notes as Org files with stable `[[id:...][...]]' links. Stage flashcards for learner \
 approval via `gnosis_cards` (`action: \"propose\"`, check duplicates first with `action: \"check\"`; \
 never `create` unless explicitly asked); the learner reviews drafts in `M-x gnosis-inbox`. \
-Use `gnosis_study`, `gnosis_content`, `gnosis_model`, and `romacs_context` for live study state."
+Use `gnosis_study` (`action: \"schedule\"` for what is due), `gnosis_content`, `gnosis_model`, and `romacs_context` for live study state."
   "Static directory note injected for agent sessions in `gnosis-nodes-dir'.")
 
 ;;;###autoload

@@ -291,7 +291,7 @@ impl CodeRefs for CodeWalk<'_> {
     }
     fn name(&mut self, name: &str) -> usize {
         let vm = self.data.vm;
-        if let Some(&slot) = vm.names.get(name) && vm.in_initial_obarray(slot) {
+        if let Some(&slot) = vm.names.get(name) && vm.named_slot(slot) {
             return self.descriptor(Value::reference(slot + 1, 7));
         }
         if let Some(&d) = self.names.get(name) { return d; }
@@ -663,7 +663,7 @@ impl Vm {
         for ((name, interned), symbol) in names.iter().zip(&mut symbols) {
             let value = match *symbol {
                 Some(value) => value,
-                None if *interned => self.intern(name),
+                None if *interned => self.named_symbol(name),
                 None => self.uninterned_symbol(name),
             };
             *symbol = Some(value);

@@ -10,7 +10,7 @@ include!(concat!(env!("OUT_DIR"), "/prims_mods.rs"));
 
 /// The VM's own Lisp, which `Vm::install_lisp_prelude` evaluates from the
 /// runtime tree's lisp/, in this order:
-pub(crate) const PRELUDES: [&str; 17] = [
+pub(crate) const PRELUDES: [&str; 18] = [
     // `safe_run_hooks`, for the prelude and the keyboard half alike.
     "vm/hooks.el",
     // T3 tier: Lisp loops that call Lisp per element, over leaf cursors.
@@ -42,6 +42,9 @@ pub(crate) const PRELUDES: [&str; 17] = [
     "vm/dired.el",
     "vm/treesit.el",
     "vm/keyboard.el",
+    // The special events a surface's buffer reads: key edges, the pointer
+    // over surfaces, a surface stream's end.
+    "vm/surface-events.el",
     "vm/minibuf.el",
 ];
 

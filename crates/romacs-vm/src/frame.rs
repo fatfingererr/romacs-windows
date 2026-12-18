@@ -14,11 +14,12 @@ pub(crate) const UNREAD_SWITCH_FRAME: &str = "#:vm2-unread-switch-frame";
 /// (frame.c gui_set_left_fringe).
 pub(crate) const DEFAULT_FRINGE: u32 = 8;
 /// Live frames, newest first: GNU's `Vframe_list' (frame.c:1438).
-const FRAME_LIST: &str = "#:vm2-frame-list";
+pub(crate) const FRAME_LIST: &str = "#:vm2-frame-list";
 #[path = "frame_geometry.rs"]
 mod geometry;
 pub(super) use geometry::TopGeometry;
 pub(crate) use geometry::{PaneHeaderLineMode, PaneHeaderParams, PaneHeaderStyle};
+#[path = "frame_buffers.rs"] mod buffers;
 #[derive(Clone, romacs_snapshot::Snapshot)]
 // GC_PUBLIC: frame accessors
 pub(super) struct Frame {
@@ -73,12 +74,24 @@ pub(super) struct Frame {
     pub pane_header: PaneHeaderParams,
     /// A top-level frame's native geometry.
     pub native: TopGeometry,
+    /// Its own buffer order, its `buffer-list` parameters (`frame_buffers.rs`).
+    pub buffers: buffers::FrameBuffers,
 }
 
 impl Frame {
+    /// A live frame showing ROOT over MINIBUFFER on TERMINAL, a child of
+    /// PARENT unless it is nil, and visible if it is: one place yet.
+    fn new([root, minibuffer, terminal, parent]: [Value; 4], parameters: Vec<(Value, Value)>, id: u64, buffers: buffers::FrameBuffers) -> Self {
+        Self {
+            root, selected: root, minibuffer, terminal, parameters, live: true, id, parent, buffers,
+            left: 0, top: 0, width: 0, height: 0, border: 0, visible: parent == Value::NIL, z: id as i64, focus: Value::NIL,
+            alpha_background: 1.0, hosts_minibuffer: false, fringes: [DEFAULT_FRINGE; 2], tab_bar_lines: 0, dividers: [0; 2],
+            pane_header: PaneHeaderParams::default(), native: TopGeometry::default(), iconified: false,
+        }
+    }
     pub fn visit_values(&mut self, f: &mut impl FnMut(&mut Value)) {
-        for v in [&mut self.root, &mut self.selected, &mut self.minibuffer,
-                  &mut self.terminal, &mut self.parent, &mut self.focus] { f(v); }
+        for v in [&mut self.root, &mut self.selected, &mut self.minibuffer, &mut self.terminal, &mut self.parent,
+                  &mut self.focus, &mut self.buffers.list, &mut self.buffers.buried] { f(v); }
         for (k, v) in &mut self.parameters { f(k); f(v); }
     }
     pub fn storage_bytes(&self) -> usize {
@@ -166,7 +179,7 @@ impl Vm {
     }
     /// Live frames, newest first, read in place: no copy of the list.
     pub(super) fn frame_list(&self) -> impl Iterator<Item = Value> + '_ {
-        let mut tail = self.names.get(FRAME_LIST).map_or(Value::NIL, |&i| self.var(i));
+        let mut tail = self.known_slot_peek(crate::known::Known::FrameList).map_or(Value::NIL, |i| self.var(i));
         std::iter::from_fn(move || {
             let (frame, rest) = self.cons_pair_if(tail)?;
             tail = rest;
@@ -175,7 +188,7 @@ impl Vm {
     }
     fn set_frames(&mut self, frames: &[Value]) {
         let list = self.list_value(frames);
-        let slot = self.slot(FRAME_LIST);
+        let slot = self.known_slot(crate::known::Known::FrameList);
         self.set_var(slot, list);
     }
     /// FRAME's parent chain, nearest first.
@@ -193,13 +206,8 @@ impl Vm {
         })));
         // make_initial_frame (frame.c:1441) names the initial frame F1.
         let name = (self.intern("name"), self.make_lisp_string(b"F1".to_vec(), false));
-        let frame = self.allocate_object(Object::Frame(Box::new(Frame {
-            root, selected: root, minibuffer, terminal,
-            parameters: vec![name], live: true, id: 1, parent: Value::NIL,
-            left: 0, top: 0, width: 0, height: 0, border: 0, visible: true, z: 0, focus: Value::NIL,
-            alpha_background: 1.0, hosts_minibuffer: false, fringes: [DEFAULT_FRINGE; 2], tab_bar_lines: 0, dividers: [0; 2], pane_header: PaneHeaderParams::default(),
-            native: TopGeometry::default(), iconified: false,
-        })));
+        let buffers = { let shown = self.window(root)?.buffer; self.frame_buffers_showing(shown) };
+        let frame = self.allocate_object(Object::Frame(Box::new(Frame { z: 0, ..Frame::new([root, minibuffer, terminal, Value::NIL], vec![name], 1, buffers) })));
         let Object::Terminal(t) = self.object_mut(terminal)? else { unreachable!() };
         t.frame = frame;
         let slot = self.known_slot(crate::known::Known::SelectedFrame);
@@ -219,15 +227,11 @@ impl Vm {
         self.ensure_windows()?;
         let parent_frame = self.frame(parent)?;
         let (minibuffer, terminal) = (parent_frame.minibuffer, parent_frame.terminal);
-        let root = self.allocate_window(buffer)?;
+        let root = self.allocate_window_showing(buffer)?;
         self.window_state.next_frame += 1;
         let id = self.window_state.next_frame;
-        let frame = self.allocate_object(Object::Frame(Box::new(Frame {
-            root, selected: root, minibuffer, terminal, parameters, live: true, id, parent,
-            left: 0, top: 0, width: 0, height: 0, border: 0, visible: false, z: id as i64, focus: Value::NIL, alpha_background: 1.0,
-            hosts_minibuffer: false, fringes: [DEFAULT_FRINGE; 2], tab_bar_lines: 0, dividers: [0; 2], pane_header: PaneHeaderParams::default(),
-            native: TopGeometry::default(), iconified: false,
-        })));
+        let buffers = self.frame_buffers_showing(buffer);
+        let frame = self.allocate_object(Object::Frame(Box::new(Frame::new([root, minibuffer, terminal, parent], parameters, id, buffers))));
         self.window_mut(root)?.frame = frame;
         let mut frames = self.frames();
         frames.insert(0, frame);
@@ -244,7 +248,7 @@ impl Vm {
                                      parameters: Vec<(Value, Value)>) -> Result<Value> {
         self.ensure_windows()?;
         let terminal = self.frame(self.selected_top_frame())?.terminal;
-        let root = self.allocate_window(buffer)?;
+        let root = self.allocate_window_showing(buffer)?;
         let minibuffer = match mini {
             Some(window) => window,
             None => {
@@ -260,12 +264,8 @@ impl Vm {
         };
         self.window_state.next_frame += 1;
         let id = self.window_state.next_frame;
-        let frame = self.allocate_object(Object::Frame(Box::new(Frame {
-            root, selected: root, minibuffer, terminal, parameters, live: true, id, parent: Value::NIL,
-            left: 0, top: 0, width: 0, height: 0, border: 0, visible: true, z: id as i64, focus: Value::NIL, alpha_background: 1.0,
-            hosts_minibuffer: false, fringes: [DEFAULT_FRINGE; 2], tab_bar_lines: 0, dividers: [0; 2], pane_header: PaneHeaderParams::default(),
-            native: TopGeometry::default(), iconified: false,
-        })));
+        let buffers = self.frame_buffers_showing(buffer);
+        let frame = self.allocate_object(Object::Frame(Box::new(Frame::new([root, minibuffer, terminal, Value::NIL], parameters, id, buffers))));
         self.window_mut(root)?.frame = frame;
         if mini.is_none() { self.window_mut(minibuffer)?.frame = frame; }
         let mut frames = self.frames();
@@ -387,7 +387,7 @@ impl Vm {
         if self.window(minibuffer).is_ok_and(|w| w.frame == frame) { self.retire_window(minibuffer)?; }
         let f = self.frame_mut(frame)?;
         (f.live, f.visible, f.iconified) = (false, false, false);
-        (f.root, f.selected) = (Value::NIL, Value::NIL);
+        (f.root, f.selected, f.buffers) = (Value::NIL, Value::NIL, buffers::FrameBuffers::NONE);
         let frames: Vec<Value> = self.frames().into_iter().filter(|&f| f != frame).collect();
         self.set_frames(&frames);
         self.display_state.invalidate();
@@ -514,8 +514,7 @@ impl Vm {
         let f = self.frame_mut(frame)?;
         f.live = false;
         f.visible = false;
-        f.root = Value::NIL;
-        f.selected = Value::NIL;
+        (f.root, f.selected, f.buffers) = (Value::NIL, Value::NIL, buffers::FrameBuffers::NONE);
         let frames: Vec<Value> = self.frames().into_iter().filter(|&f| f != frame).collect();
         self.set_frames(&frames);
         self.display_state.invalidate();

@@ -138,12 +138,14 @@ fn remote_exec_path(cx, filename: Value; optional extra: Value) {
 
 // Run PROGRAM with ARGS synchronously in remote DIR with optional ENV and STDIN; return (STATUS STDOUT STDERR).
 defsubr! { name = "romacs--remote-exec", gnu = "romacs:remote", effect = Global,
+#[expect(clippy::too_many_arguments, reason = "a fixed-arity primitive: its parameters are its Lisp arguments")]
 fn remote_exec(cx, dir: Value, program: Value, args: Value; optional env: Value, stdin: Value, capture_stdout: Value, capture_stderr: Value) {
     cx.remote_exec(dir, program, args, env, stdin, capture_stdout != Value::NIL, capture_stderr != Value::NIL)
 }}
 
 // Spawn a multiplexed remote process in DIR running ARGV and attach its bridged descriptors to Emacs process PROC.
 defsubr! { name = "romacs--remote-proc-spawn", gnu = "romacs:remote", effect = Global,
+#[expect(clippy::too_many_arguments, reason = "a fixed-arity primitive: its parameters are its Lisp arguments")]
 fn remote_proc_spawn(cx, proc: Value, dir: Value, argv: Value; optional env: Value, pty_cols: Value, pty_rows: Value, stderrproc: Value) {
     cx.remote_proc_spawn(proc, dir, argv, env, pty_cols, pty_rows, stderrproc)
 }}

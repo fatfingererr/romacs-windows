@@ -11,7 +11,7 @@ impl Leaf<'_> {
     /// applies.
     pub(crate) fn effect_set(&mut self, effect: Value, properties: &[Value]) -> Out {
         let effect = self.symbol_name(effect)?;
-        if properties.len() % 2 != 0 {
+        if !properties.len().is_multiple_of(2) {
             return Err(Fault::Error(format!("romacs--effect-set: `{effect}' needs a value for each property")));
         }
         let properties = properties

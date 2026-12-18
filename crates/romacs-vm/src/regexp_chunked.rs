@@ -80,11 +80,15 @@ fn rel_point(point: usize, ws: usize, we: usize) -> usize {
     if point >= ws && point <= we { point - ws } else { usize::MAX }
 }
 
+/// A chunk's bytes and the window (START, END) of the text they are.
+type Chunk<'a> = (&'a [u8], usize, usize);
+
+/// A search's pattern, the syntax it reads and how a chunk rebases it.
 #[derive(Clone, Copy)]
-struct Query<'a> {
-    pat: &'a CompiledPattern,
-    syntax: &'a dyn SyntaxLookup,
-    rebase: &'a dyn Fn(usize),
+pub(crate) struct Query<'a> {
+    pub(crate) pat: &'a CompiledPattern,
+    pub(crate) syntax: &'a dyn SyntaxLookup,
+    pub(crate) rebase: &'a dyn Fn(usize),
 }
 
 /// Chunked regex search state over one buffer's accessible text `low..high`.
@@ -127,7 +131,7 @@ impl<'a> ChunkSearch<'a> {
     }
 
     #[inline]
-    fn chunk_bytes(&self, cur: &mut Cursor<'a>, at: usize) -> Option<(&'a [u8], usize, usize)> {
+    fn chunk_bytes(&self, cur: &mut Cursor<'a>, at: usize) -> Option<Chunk<'a>> {
         clipped_chunk(cur, self.low, self.high, at)
     }
 
@@ -179,9 +183,7 @@ impl<'a> ChunkSearch<'a> {
     }
 
     /// Run `looking-at` or `count.unsigned_abs()` forward/backward searches.
-    pub(crate) fn run_repeat(&mut self, pat: &CompiledPattern, syntax: &dyn SyntaxLookup, rebase: &dyn Fn(usize),
-                             looking: bool, count: i64, limit: usize, point: &mut usize) -> (Option<MatchRegisters>, bool) {
-        let q = Query { pat, syntax, rebase };
+    pub(crate) fn run_repeat(&mut self, q: Query<'_>, looking: bool, count: i64, limit: usize, point: &mut usize) -> (Option<MatchRegisters>, bool) {
         let (mut cur, mut matched) = (self.text.cursor(), None);
         for _ in 0..count.unsigned_abs() {
             self.overflow = false;
@@ -208,7 +210,7 @@ impl<'a> ChunkSearch<'a> {
                     if out.is_none() { self.check_overflow(); }
                     return out;
                 }
-                self.step_fwd_chunk(cur, q, bytes, ws, we, at, limit)
+                self.step_fwd_chunk(cur, q, (bytes, ws, we), at, limit)
             } else {
                 self.step_fwd_raw(cur, q, at, limit)
             };
@@ -217,7 +219,7 @@ impl<'a> ChunkSearch<'a> {
         None
     }
 
-    fn step_fwd_chunk(&mut self, cur: &mut Cursor<'a>, q: Query<'_>, bytes: &'a [u8], ws: usize, we: usize, at: usize, limit: usize) -> Result<Option<(usize, MatchRegisters)>, usize> {
+    fn step_fwd_chunk(&mut self, cur: &mut Cursor<'a>, q: Query<'_>, (bytes, ws, we): Chunk<'a>, at: usize, limit: usize) -> Result<Option<(usize, MatchRegisters)>, usize> {
         if at == ws && at > self.low {
             if !q.pat.fastmap_rejects_first_byte(bytes.first().copied()) {
                 if let Some((_, r)) = self.match_q(cur, q, at, limit) { return Ok(Some((at, r))); }
@@ -298,7 +300,7 @@ impl<'a> ChunkSearch<'a> {
         loop {
             let probe = if at > self.low { at - 1 } else { self.low };
             let step = if let Some((bytes, ws, we)) = self.chunk_bytes(cur, probe) {
-                self.step_bwd_chunk(cur, q, bytes, ws, we, at, origin, limit, &mut hits)
+                self.step_bwd_chunk(cur, q, (bytes, ws, we), at, (origin, limit), &mut hits)
             } else {
                 return self.search_backward_suffix(cur, q, at, origin, limit);
             };
@@ -306,7 +308,7 @@ impl<'a> ChunkSearch<'a> {
         }
     }
 
-    fn step_bwd_chunk(&mut self, cur: &mut Cursor<'a>, q: Query<'_>, bytes: &'a [u8], ws: usize, we: usize, at: usize, origin: usize, limit: usize, hits: &mut usize) -> Result<Option<(usize, MatchRegisters)>, usize> {
+    fn step_bwd_chunk(&mut self, cur: &mut Cursor<'a>, q: Query<'_>, (bytes, ws, we): Chunk<'a>, at: usize, (origin, limit): (usize, usize), hits: &mut usize) -> Result<Option<(usize, MatchRegisters)>, usize> {
         let lo = ws.max(limit);
         let interior_lo = if lo == ws && lo > self.low { self.ceil(cur, ws + 1) } else { lo };
         let (sub, horizon) = if we >= origin && at == origin && (origin == self.high || origin + SEARCH_MARGIN <= we) {

@@ -11,13 +11,12 @@ pub(super) fn frame(window: u64, rows: u32, cols: u16) -> FrameGlyphBuffer {
     for row in 0..rows {
         for col in 0..cols {
             let (x, y) = (5.0 + f32::from(col) * 9.0, 20.0 + row as f32 * 22.0);
-            frame.glyphs.push(FrameGlyph::Char {
+            frame.rows.push(FrameGlyph::Char {
                 window_id: DisplayWindowId::new(window as i64),
                 row_role: GlyphRowRole::Text,
                 clip_rect: None,
                 ink_clip: None,
                 slot_id: DisplaySlotId { window_id: DisplayWindowId::new(window as i64), row, col },
-                bidi_level: 0,
                 char: ' ',
                 composed: None,
                 x,

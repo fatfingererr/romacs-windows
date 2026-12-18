@@ -95,11 +95,11 @@ fn a_thread_is_placed_on_its_laid_row_and_never_over_other_text() {
                                        ("that wrapped once", 4, 64.0), ("⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤ running", 5, 80.0)];
     let mut frame = FrameGlyphBuffer::new();
     frame.char_width = 8.0;
-    frame.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::Text, None);
+    let mut frame_b = romacs_display_protocol::FrameGlyphBuilder::new(&mut frame);
+    frame_b.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::Text, None);
     for (line, grid_row, y) in rows {
         for (c, ch) in line.chars().enumerate() {
-            frame.add_char_on_row(ch, (c as f32 * 8.0, 100.0 + y, grid_row), (8.0, 16.0, 12.0),
-                                  FaceId::new(0), BoxVerticalEdges::Both);
+            frame_b.add_char(ch, (c as f32 * 8.0, 100.0 + y, grid_row), (8.0, 16.0, 12.0), FaceId::new(0), BoxVerticalEdges::Both);
         }
     }
     // The layout's rows, the text area's top at 100 px in the frame.
@@ -138,16 +138,17 @@ fn window_text(window: u64) -> FrameGlyphBuffer {
     use romacs_display_protocol::types::{DisplayWindowId, FaceId};
     let mut frame = FrameGlyphBuffer::new();
     frame.char_width = 8.0;
-    frame.set_draw_context(DisplayWindowId::new(window.try_into().unwrap()), GlyphRowRole::Text, None);
+    let mut frame_b = romacs_display_protocol::FrameGlyphBuilder::new(&mut frame);
+    frame_b.set_draw_context(DisplayWindowId::new(window.try_into().unwrap()), GlyphRowRole::Text, None);
     for (c, ch) in (0u16..).zip("ab R cd".chars()) {
-        frame.add_char_on_row(ch, (f32::from(c) * 8.0, 100.0, 3), (8.0, 16.0, 12.0), FaceId::new(0), BoxVerticalEdges::Both);
-        if let Some(FrameGlyph::Char { byte, .. }) = frame.glyphs.last_mut() { *byte = Some(u32::from(c)); }
+        frame_b.add_char(ch, (f32::from(c) * 8.0, 100.0, 3), (8.0, 16.0, 12.0), FaceId::new(0), BoxVerticalEdges::Both);
+        frame_b.edit_last_glyph(|glyph| if let FrameGlyph::Char { byte, .. } = glyph { *byte = Some(u32::from(c)); });
     }
     frame
 }
 
 fn chars(frame: &FrameGlyphBuffer) -> String {
-    frame.glyphs.iter().filter_map(|g| match g { FrameGlyph::Char { char, .. } => Some(*char), _ => None }).collect()
+    frame.glyph_list().iter().filter_map(|g| match g { FrameGlyph::Char { char, .. } => Some(*char), _ => None }).collect()
 }
 
 #[test]
@@ -241,7 +242,7 @@ fn a_clipped_overlay_stops_asking_for_frames_until_it_shows_again() {
     let moved = animations.running[&1].moved;
     // Its row placed, but its anchor's glyph cut off the window's side.
     let mut clipped = window_text(1);
-    clipped.glyphs.retain(|g| !matches!(g, FrameGlyph::Char { byte: Some(3), .. }));
+    clipped.retain_glyphs(|g| !matches!(g, FrameGlyph::Char { byte: Some(3), .. }));
     animations.paint(&mut clipped);
     assert_eq!(animations.drawn(1), Some(Drawn::Hidden));
     let later = start + Duration::from_secs(2);

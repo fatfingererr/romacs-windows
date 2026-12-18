@@ -93,7 +93,7 @@ impl Frames for romacs_display_runtime::paint_host::PaintSender {
     fn display(&self) -> Option<(u64, Vec<(u32, u64)>)> { self.browser_display() }
 
     fn attach(&self, stream: UnixStream) -> Result<(), String> {
-        self.attach_browser_frames(stream)?.then_some(()).ok_or_else(|| "the display's channel is full".to_owned())
+        self.reattach_external_frames(self.browser_stream(), stream)?.then_some(()).ok_or_else(|| "the display's channel is full".to_owned())
     }
 }
 

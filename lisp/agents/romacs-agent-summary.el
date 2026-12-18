@@ -27,9 +27,11 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'romacs-mcp)
 (require 'romacs-agent)
 (require 'romacs-agent-store)
 (require 'romacs-agent-index)
+(require 'romacs-agent-sent)
 
 (declare-function romacs-agent-resume-time "romacs-agent-reap" (session))
 (declare-function romacs-agent-tools--wake-rule "romacs-agent-wake" (child))
@@ -37,6 +39,7 @@
 (declare-function romacs-agent-ui--shown-key "romacs-agent-ui" (key parent done failed))
 (declare-function romacs-agent-ui--state-key "romacs-agent-ui" (session))
 (declare-function romacs-agent-watch-unit "romacs-agent-watch" (session))
+(declare-function romacs-agent-watch-waits "romacs-agent-watch" (session))
 
 (cl-defstruct (romacs-agent-summary (:type list) :named
                                     (:constructor romacs-agent-summary--make)
@@ -55,7 +58,7 @@
   waiting-count queue-length attached
   ;; The plan it offers to proceed with, by its event's seq, in plan
   ;; mode only (`romacs-agent-plan-offered'); what waits on its user,
-  ;; `approval', `question' or `plan', and how many; its state's key
+  ;; `approval', `question', `plan' or `queue-edit', and how many; its state's key
   ;; (`romacs-agent-ui--states'); the unit it watches; the tool its
   ;; running turn called last; the model it is to run (else the one it
   ;; runs), and the effort its harness reported for the model it runs.
@@ -74,8 +77,12 @@
   ;; Where it could go on from there is read when asked, never kept
   ;; (`romacs-agent-summary-alternatives').  Whether its last end still
   ;; waits to be delivered to its parent (`romacs-agent-tools--wanted-p').
+  ;; The messages other sessions sent it, with what became of each
+  ;; (`romacs-agent-sent-of').  The units and files it watches
+  ;; (`romacs-agent-watch-waits').  What waits in its queue
+  ;; (`romacs-agent-sent-queued'), last: a peer's older layout lacks it.
   plan-offer-waits turns reply cancelled role worktree branch conversation
-  requested-model wake-rule limited undelivered)
+  requested-model wake-rule limited undelivered messages watches queued)
 
 (defun romacs-agent-summary--plain (value)
   "VALUE with every string in it, at any depth, without text properties:
@@ -212,12 +219,16 @@ every view of it shows it, KNOWN whether its parent is known.")
 answers (`romacs-agent--user-answers-p'), a `question' when its state
 KEY says so, else `approval', while it is DOING `waiting'; and the plan
 it OFFERs to proceed with while that waits on the user
-\(`romacs-agent-plan-offer-waits'), `plan' when nothing else waits."
+\(`romacs-agent-plan-offer-waits'), else `queue-edit' when an edit
+holds the head of an idle session's queue."
   (let ((asks (cl-loop for id being the hash-keys of (romacs-agent-approvals session)
-                       count (romacs-agent--user-answers-p session id))))
+                       count (romacs-agent--user-answers-p session id)))
+        (editing (and (eq (romacs-agent-state session) 'idle)
+                      (eq (romacs-agent-item-held (car (romacs-agent-queue session))) t))))
     (cons (cond ((eq doing 'waiting) (if (eq key 'question) 'question 'approval))
-                (offer 'plan))
-          (+ asks (if offer 1 0)))))
+                (offer 'plan)
+                (editing 'queue-edit))
+          (+ asks (if offer 1 0) (if editing 1 0)))))
 
 (defun romacs-agent-summary--reported-effort (session)
   "The effort SESSION's harness reported for its running model, or nil."
@@ -256,6 +267,7 @@ its parent is known."
             :pending-selection (romacs-agent--without (romacs-agent-pending-selection session) '(:timer))
             :waiting-count (hash-table-count (romacs-agent-approvals session))
             :queue-length (romacs-agent-queue-length session)
+            :messages (romacs-agent-sent-of session) :queued (romacs-agent-sent-queued session)
             :attached (romacs-agent--attached-p id)
             :plan-offer (romacs-agent-plan-offered session)
             :user-wait-kind (car waits) :user-wait-count (cdr waits)
@@ -282,7 +294,8 @@ its user: as data, its reply shared, not copied
           (romacs-agent-summary-wake-rule summary) (romacs-agent-summary--plain (romacs-agent-tools--wake-rule session))
           (romacs-agent-summary-limited summary)
           (romacs-agent-summary--plain (romacs-agent--without (romacs-agent-limited session) '(:moving :moving-since)))
-          (romacs-agent-summary-reply summary) (romacs-agent-summary--shared (romacs-agent-reply session)))
+          (romacs-agent-summary-reply summary) (romacs-agent-summary--shared (romacs-agent-reply session))
+          (romacs-agent-summary-watches summary) (romacs-agent-summary--plain (romacs-agent-watch-waits session)))
     ;; Its cancellation read first, above.
     ;; Of the ends it keeps for its parent alone: a seq a note advanced is
     ;; none, and one with no ends kept reads no file.
@@ -381,6 +394,126 @@ are passed over on disk (`romacs-agent-index-unloaded'), never read."
                             collect (romacs-agent-summary--loaded-entry session known))
                    (mapcar (lambda (row) (romacs-agent-summary--row-entry row known))
                            (romacs-agent-index-unloaded parent))))))
+
+;;; A task's status, as its tools say it
+;;
+;; Running, waiting with what it waits on (its user, the units and files
+;; it watches, its queued messages), limited at its account's usage limit
+;; with the reset, failed, cancelled, and completed only when nothing
+;; remains: romacs_task_status, romacs_task_list and a wait read it here.
+
+(defun romacs-agent-summary-parent-messages (summary)
+  "Return the messages SUMMARY's current parent sent to this session."
+  (when-let* ((parent (romacs-agent-summary-parent summary)))
+    (seq-filter (lambda (entry) (equal (plist-get entry :from) parent))
+                (romacs-agent-summary-messages summary))))
+
+(defun romacs-agent-tools--status (summary)
+  "The task status of the session SUMMARY says (`romacs-agent-summary'), in
+T3 Code's words: a plan it offers waits on its user as an approval does.
+Stopped at its account's usage limit it is limited; idle with what it
+waits on (`romacs-agent-tools--waits') it is waiting, not completed."
+  (let ((state (romacs-agent-summary-state summary)))
+    (cond ((romacs-agent-summary-cancelled summary) "cancelled")
+          ((romacs-agent-tools--asks-user-p summary) "waiting")
+          ;; Never started: failed, whatever waits for it, its state saying
+          ;; so (not detached).
+          ((eq state 'unstarted) "failed")
+          ((memq state '(starting running)) "running")
+          ;; A limit's stop ends its turn failed: the limit says more, till
+          ;; its user settles it.
+          ((and (romacs-agent-summary-limited summary) (not (romacs-agent-tools--settled-p summary))) "limited")
+          ((romacs-agent-summary-failed summary) "failed")
+          ;; Its turn over, the tasks it delegated still at work: its own
+          ;; task is not done (T3 Code's waiting_for_children), whatever
+          ;; else it waits on.
+          ((romacs-agent-tools--delegates-working-p summary) "running")
+          ((romacs-agent-tools--waits summary) "waiting")
+          ((> (romacs-agent-summary-turns summary) 0) "completed")
+          ((eq state 'ended) "failed")
+          (t (symbol-name state)))))
+
+(defun romacs-agent-tools--delegates-working-p (summary)
+  "Whether a task the session SUMMARY says delegated will yet wake that
+session with its end: it is at work, or its end waits to be delivered.
+A turn of the session's ending then is not its own task's end.  Only a
+task whose every end wakes it (rule end or all) counts: one that wakes
+it only on failure, or never, may end and leave it asleep."
+  (cl-some (lambda (row)
+             (when-let* ((id (plist-get row :id)) (child (romacs-agent-summary id)))
+               (and (member (or (romacs-agent-summary-wake-rule child) "end") '("end" "all"))
+                    (or (romacs-agent-tools--at-work-p child)
+                        ;; Ended, its end not yet in this session's harness.
+                        (romacs-agent-summary-undelivered child)))))
+           (romacs-agent-summary-children-rows summary)))
+
+(defun romacs-agent-tools--waits (summary)
+  "What the task SUMMARY says waits on besides its user, as (:units UNITS
+:files FILES :queued COUNT), each key only with some: the units and files
+it watches (`romacs-agent-watch-waits') and its queued messages.  Nil
+when nothing does."
+  (let ((queued (or (romacs-agent-summary-queue-length summary) 0)))
+    (append (romacs-agent-summary-watches summary) (and (> queued 0) (list :queued queued)))))
+
+(defun romacs-agent-tools--settled-p (summary)
+  "Whether the session SUMMARY says is settled (`romacs-agent-settled-p')."
+  (when-let* ((settled (romacs-agent-summary-settled-seq summary)))
+    (or (eql settled romacs-agent--inactive-settlement)
+        (>= settled (max (or (romacs-agent-summary-input-seq summary) 0)
+                         (or (romacs-agent-summary-done-seq summary) 0))))))
+
+(defun romacs-agent-tools--asks-user-p (summary)
+  "Whether SUMMARY waits on approval, a plan decision or a queue edit."
+  (or (eq (romacs-agent-summary-state summary) 'waiting-approval)
+      (eq (romacs-agent-summary-user-wait-kind summary) 'queue-edit)
+      (and (romacs-agent-summary-plan-offer-waits summary) t)))
+
+(defun romacs-agent-tools--goes-by-itself-p (summary status)
+  "Whether the task SUMMARY says, its status STATUS, goes on with no one
+acting: running, or waiting not on its user with messages queued, which
+run before any watch of its fires."
+  (or (equal status "running")
+      (and (equal status "waiting") (not (romacs-agent-tools--asks-user-p summary))
+           (plist-get (romacs-agent-tools--waits summary) :queued) t)))
+
+(defun romacs-agent-tools--at-work-p (summary)
+  "Whether the task SUMMARY says is still at its turn's work: it goes by
+itself (`romacs-agent-tools--goes-by-itself-p') or waits on its user.  An
+\"all\" task that is holds its parent's wake.  Waiting on its watches
+alone, its turn is over: its end went to its parent, and a watch that
+fires wakes it anew."
+  (let ((status (romacs-agent-tools--status summary)))
+    (or (romacs-agent-tools--goes-by-itself-p summary status)
+        (and (equal status "waiting") (romacs-agent-tools--asks-user-p summary)))))
+
+(defun romacs-agent-tools--waiting-on (summary status)
+  "What the task SUMMARY says, its status STATUS, waits on, as a task
+record says it: user (approval, question, plan or queue-edit), units, files and
+queuedMessages, each only when it waits on some; null unless waiting."
+  (if (not (equal status "waiting")) :null
+    (let ((waits (romacs-agent-tools--waits summary)) (object (romacs-mcp--object)))
+      (when (romacs-agent-tools--asks-user-p summary)
+        (puthash "user" (symbol-name (or (romacs-agent-summary-user-wait-kind summary) 'approval)) object))
+      (pcase-dolist (`(,key . ,name) '((:units . "units") (:files . "files")))
+        (when-let* ((values (plist-get waits key))) (puthash name (vconcat values) object)))
+      (when-let* ((queued (plist-get waits :queued))) (puthash "queuedMessages" queued object))
+      object)))
+
+(defun romacs-agent-tools--limit-object (summary)
+  "The last end at its instance's usage limit of the session SUMMARY says,
+with when it resets, when it resumes by itself (resumesAt, null when it
+does not) and the instances that have room, as a task record says it; or
+null."
+  (if-let* ((limited (romacs-agent-summary-limited summary)))
+      (romacs-mcp--object
+       "provider" (plist-get limited :provider) "model" (or (plist-get limited :model) :null)
+       "text" (or (plist-get limited :text) :null)
+       "window" (or (plist-get limited :window) :null) "resets" (or (plist-get limited :resets) :null)
+       "resumesAt" (or (romacs-agent-summary-resume-at summary) :null)
+       "alternatives" (vconcat (mapcar (lambda (a) (romacs-mcp--object "provider" (plist-get a :provider)
+                                                                       "lossless" (if (plist-get a :lossless) t :false)))
+                                       (romacs-agent-summary-alternatives summary))))
+    :null))
 
 (provide 'romacs-agent-summary)
 ;;; romacs-agent-summary.el ends here

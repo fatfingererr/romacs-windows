@@ -8,8 +8,9 @@
 //! as roots (`visit_values`), as it did the Lisp list this replaces. It walks
 //! the links, never the arena: the arena keeps the session's peak number of
 //! nodes, and a collection's work must be the live buffers', not that
-//! history's. A name slot (`#:vm2-buffer:NAME`) is a symbol Lisp can set, so
-//! it roots nothing the order may rely on.
+//! history's. A name slot (`#:vm2-buffer:NAME`) is the VM's own symbol,
+//! which no Lisp name reaches (names.rs), but the order roots its buffers
+//! itself and relies on no name slot.
 use crate::Value;
 
 #[derive(Clone, Debug, Default, romacs_snapshot::Snapshot)]

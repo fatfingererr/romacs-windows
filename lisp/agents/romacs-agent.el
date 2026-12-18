@@ -49,8 +49,6 @@
 (declare-function romacs-agent-pool-pick "romacs-agent-pools" (harness &optional except))
 (declare-function romacs-agent-machines-start "romacs-agent-remote" ())
 (declare-function romacs-agent-index-session "romacs-agent-index" (id))
-(declare-function romacs-agent-item "romacs-agent-queue" (text &rest keys))
-(declare-function romacs-agent-item-own "romacs-agent-queue" (item))
 (declare-function romacs-agent--held-p "romacs-agent-queue" (session))
 (declare-function romacs-agent--admit "romacs-agent-queue" (session item &optional first keep))
 (declare-function romacs-agent--dequeue "romacs-agent-queue" (session item))

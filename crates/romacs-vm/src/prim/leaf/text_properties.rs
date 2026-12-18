@@ -6,7 +6,8 @@ use crate::buffer::PropertyEdit;
 /// and the run's plist, and in a multibyte buffer markers at both ends (the
 /// end one advancing) that show whether the hooks moved or resized I (nil in
 /// a unibyte buffer, which has no markers; there any text change counts).
-pub(crate) struct Retry { pub chars: u64, pub plist: Value, pub start: Value, pub end: Value, pub position: i64, pub length: i64 }
+/// HOOKS says modification hooks were not inhibited.
+pub(crate) struct Retry { pub chars: u64, pub plist: Value, pub start: Value, pub end: Value, pub position: i64, pub length: i64, pub hooks: bool }
 
 /// What a property primitive does next: it is finished, or the change hooks
 /// must run around it (`romacs--before-change' ... `romacs--after-change').
@@ -74,7 +75,7 @@ impl Leaf<'_> {
                 let (start, end) = if matches!(self.vm.object_if(buffer), Some(data::Object::Buffer(_))) {
                     (self.vm.watch_marker(buffer, position, false)?, self.vm.watch_marker(buffer, position + length, true)?)
                 } else { (Value::NIL, Value::NIL) };
-                let retry = Retry { chars, plist, start, end, position, length };
+                let retry = Retry { chars, plist, start, end, position, length, hooks: !prepared.inhibited };
                 Ok(PropertyBegin::Hooks { buffer, start: plan.start, end: plan.end, prepared, retry })
             }
         }
@@ -87,10 +88,9 @@ impl Leaf<'_> {
     /// when text moved (characters modified), or when the hooks split it:
     /// add, remove and face watch I's position (a hook that changed the
     /// properties at I's start and ended inside it), set also I's length
-    /// (any shorter run); remove-list never re-scans (WATCHES false). HOOKS
-    /// says modification hooks were not inhibited. Some is the after
-    /// hooks' BEG and END.
-    pub(crate) fn property_finish(&mut self, edit: &PropertyEdit, start: Value, end: Value, buffer: Value, retry: Retry, watches: bool, hooks: bool) -> std::result::Result<Option<(i64, i64)>, Fault> {
+    /// (any shorter run); remove-list never re-scans (WATCHES false). Some is
+    /// the after hooks' BEG and END.
+    pub(crate) fn property_finish(&mut self, edit: &PropertyEdit, start: Value, end: Value, buffer: Value, retry: Retry, watches: bool) -> std::result::Result<Option<(i64, i64)>, Fault> {
         // I moved or changed length: the markers moved apart, or (unibyte) text changed.
         let moved = if retry.start == Value::NIL {
             self.vm.buffer_state(buffer).map_err(Fault::Error)?.chars_modiff != retry.chars
@@ -109,7 +109,7 @@ impl Leaf<'_> {
             }
         };
         let plan = self.vm.property_plan(edit, start, end, buffer, !rescan)?;
-        self.vm.property_modify_tail(buffer, hooks)?;
+        self.vm.property_modify_tail(buffer, retry.hooks)?;
         let Some(plan) = plan else { return Ok(None) };
         let positions = (plan.start, plan.end);
         let undo = self.vm.keeps_undo(buffer)?;

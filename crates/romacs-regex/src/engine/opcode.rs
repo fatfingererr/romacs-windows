@@ -183,6 +183,15 @@ impl RegexOp {
 // Bytecode helpers
 // ---------------------------------------------------------------------------
 
+/// The high bit of a charset's length byte (the byte after `Charset` or
+/// `CharsetNot`, whose low seven bits are its bitmap's length): set when the
+/// charset's POSIX classes may admit an ASCII character its bitmap lacks
+/// ([`class_bits_widen_ascii_bitmap`](crate::engine::class::class_bits_widen_ascii_bitmap)),
+/// so an ASCII bitmap miss of any other charset fails with no class lookup.
+/// GNU's same bit flags a trailing range table, which Romacs keeps beside the
+/// bytecode instead.
+pub(crate) const CHARSET_ASCII_CLASSES: u8 = 0x80;
+
 /// Store a 2-byte signed offset at position in bytecode buffer.
 pub(crate) fn store_number(buf: &mut [u8], pos: usize, number: i16) {
     let bytes = number.to_le_bytes();

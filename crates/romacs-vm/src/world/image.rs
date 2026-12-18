@@ -143,13 +143,21 @@ impl Vm {
         // environment after restore, as Vm::new builds them
         self.initialize_environment_slot("process-environment");
         self.reseed_environment_variables();
-        // GNU init_buffer: every buffer starts in the startup directory.
+        // Every live buffer starts in the startup directory, multibyte and
+        // unibyte alike: a world's buffers belong to the process that
+        // restores it. GNU's init_buffer re-homes only *scratch* and the
+        // minibuffer, the few buffers its dump holds (VM2-WORLD3).
         let directory = self.startup_directory_value();
         for buffer in 0..self.objects.len() {
-            if matches!(&self.objects[buffer], crate::data::Object::Buffer(b) if b.state.live) {
-                self.set_directory_of(buffer, directory);
-            }
+            let live = match &self.objects[buffer] {
+                crate::data::Object::Buffer(b) => b.state.live,
+                crate::data::Object::ByteBuffer(b) => b.state.live,
+                _ => false,
+            };
+            if live { self.set_directory_of(buffer, directory); }
         }
+        // A world whose windows cannot be read keeps their buffers unstamped.
+        let _ = self.stamp_restored_showings();
         self.process_reinit();
     }
 

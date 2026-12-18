@@ -299,55 +299,6 @@ impl From<i32> for BoxLineWidth {
     }
 }
 
-/// Fancy box border style — a Romacs extension to GNU's box faces.
-///
-/// The numeric codes are the wire values used by the C-side
-/// `fill_face_data()` (`FaceDataFFI::box_border_style`) and by the
-/// GPU border shader's style id.
-#[repr(u32)]
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Default,
-    IntoPrimitive,
-    TryFromPrimitive,
-    serde::Serialize,
-    serde::Deserialize,
-)]
-#[non_exhaustive]
-pub enum BoxBorderStyle {
-    #[default]
-    Solid = 0,
-    Rainbow = 1,
-    AnimatedRainbow = 2,
-    Gradient = 3,
-    Glow = 4,
-    Neon = 5,
-    Dashed = 6,
-    Comet = 7,
-    Iridescent = 8,
-    Fire = 9,
-    Heartbeat = 10,
-}
-
-impl BoxBorderStyle {
-    pub fn from_gnu_code(code: u32) -> Option<Self> {
-        Self::try_from(code).ok()
-    }
-
-    pub fn gnu_code(self) -> u32 {
-        self.into()
-    }
-
-    /// True for any animated/fancy style (everything except plain solid).
-    pub fn is_fancy(self) -> bool {
-        self != Self::Solid
-    }
-}
-
 /// One past the last GNU basic face id; dynamic face ids start here.
 pub(crate) const FIRST_DYNAMIC_FACE_ID: u32 = 20;
 
@@ -360,7 +311,6 @@ impl FaceId {
 }
 
 /// A face defines text styling (colors, font, decorations)
-#[repr(C)]
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Face {
     /// Face ID
@@ -410,40 +360,13 @@ pub struct Face {
     /// `box_line_width''s magnitude.
     pub box_vertical_line_width: Option<BoxLineWidth>,
 
-    /// Box corner radius (0 = sharp corners)
-    pub box_corner_radius: i32,
-
-    /// Fancy border style; see [`BoxBorderStyle`].
-    pub box_border_style: BoxBorderStyle,
-
-    /// Animation speed multiplier for fancy border effects (default 1.0)
-    pub box_border_speed: f32,
-
-    /// Secondary box color (for gradient, neon, etc.)
-    pub box_color2: Option<Color>,
-
-    /// Absolute path to the resolved font file (from Fontconfig), if available.
-    /// Used to pre-load the exact font file into cosmic-text's fontdb.
-    pub font_file_path: Option<String>,
-
     /// Font metrics from Emacs's realized font
     /// Font ascent (FONT_BASE) in pixels
     pub font_ascent: i32,
     /// Font descent (FONT_DESCENT) in pixels
     pub font_descent: i32,
-    /// Underline position below baseline (font->underline_position).
-    ///
-    /// This legacy scalar remains in the stable `#[repr(C)]` prefix. New code
-    /// uses [`Self::underline_placement`] so descent-line placement cannot be
-    /// confused with a font metric.
-    pub underline_position: i32,
     /// Underline thickness (font->underline_thickness)
     pub underline_thickness: i32,
-
-    /// Optional GPU-rendered gradient background.
-    /// If present, this overrides the solid `background` color during rendering.
-    /// GPU fragment shader evaluates the gradient per-pixel with no CPU overhead.
-    pub background_gradient: Option<Box<crate::gradient::Gradient>>,
 
     /// Lisp face name this realized face came from (e.g.
     /// "font-lock-keyword-face"), when known. `None` for anonymous faces
@@ -455,14 +378,6 @@ pub struct Face {
     /// renderer must rasterize with exactly this font instead of re-running
     /// semantic selection from `font_family`/`font_weight`/attributes.
     pub default_resolved_font_id: Option<crate::font::ResolvedFontId>,
-
-    /// Stipple bitmap painted as the glyph background (GNU `face->stipple`).
-    /// When present the renderer tiles this XBM pattern over the glyph's
-    /// background rect, painting 1-bits in the face foreground over the solid
-    /// background (`highlight-indent-guides`/`indent-bars` rely on this).
-    /// Boxed to keep `Face` small, matching `background_gradient`.
-    #[serde(default)]
-    pub stipple: Option<Box<crate::frame_glyphs::StipplePattern>>,
 
     /// Typed GNU-compatible vertical placement policy.
     #[serde(default)]
@@ -487,19 +402,11 @@ impl Default for Face {
             box_type: BoxType::None,
             box_line_width: BoxLineWidth::default(),
             box_vertical_line_width: None,
-            box_corner_radius: 0,
-            box_border_style: BoxBorderStyle::Solid,
-            box_border_speed: 1.0,
-            box_color2: None,
-            font_file_path: None,
             font_ascent: 0,
             font_descent: 0,
-            underline_position: 1,
             underline_thickness: 1,
-            background_gradient: None,
             lisp_name: None,
             default_resolved_font_id: None,
-            stipple: None,
             underline_placement: UnderlinePosition::default(),
         }
     }

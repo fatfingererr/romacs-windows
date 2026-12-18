@@ -3,8 +3,8 @@
 //! One thread, FIFO, at most [`MAX_QUEUED_LOADS`] requests waiting. It reads
 //! and parses OBJ files and builds the [`ModelScene`]; it never touches wgpu.
 //! Results come back on a channel the render thread drains; while any load
-//! is pending the render loop polls (the `has_pending_images` pattern), so
-//! an idle editor still completes a load.
+//! is pending the render loop polls, so an idle editor still completes a
+//! load.
 //!
 //! Cancellation is a flag per request, polled between 1 MB reads, inside the
 //! incremental parse (also within one long line) and through scene

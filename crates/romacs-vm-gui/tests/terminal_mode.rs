@@ -300,7 +300,7 @@ fn a_binding_in_the_mode_map_wins_over_the_program() {
     let (mut vm,state)=setup(); open(&mut vm);
     vm.eval_source("(define-key romacs-term-mode-map [?\\M-p] 'ignore) (romacs-term-update-keymaps)").unwrap();
     let m_p = CommandEvent::Character(META | 'p' as i64);
-    type_keys(&mut vm, &state, keys(&[m_p.clone()]), 1);
+    type_keys(&mut vm, &state, keys(std::slice::from_ref(&m_p)), 1);
     assert!(sent(&state).is_empty(), "THE_USER_S_M_P_WINS_IN_INPUT_MODE");
     type_keys(&mut vm, &state, keys(&[CommandEvent::Character(3), CommandEvent::Character(10), m_p]), 2);
     assert!(sent(&state).is_empty(), "AND_IN_FREE_MODE");

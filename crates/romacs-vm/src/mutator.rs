@@ -187,6 +187,12 @@ pub(crate) struct Mutator {
     /// macro raised after catching a quit (`quit_watched').
     // GC_CLASS(Free)
     pub(crate) quit_unwinding: bool,
+    /// What leaves is a cleanup's own escape, not the quit `quit_unwinding`
+    /// marks: `Vm::as_wait` reports it as the Lisp's error. A protect
+    /// region's landing sets it (`cleanup_begins`), its resume restores it
+    /// (`cleanup_ends`), and `mark_quit` clears it.
+    // GC_CLASS(Free)
+    pub(crate) quit_replaced: bool,
     /// The writer notifying watchers is an engine write suspended for it,
     /// whose own Values the write roots (`threaded::watched_write`).
     // GC_CLASS(Free)
@@ -300,6 +306,7 @@ impl Mutator {
             propagate_next: Default::default(),
             quit: gap_probe::as_hosted(std::sync::Arc::default()),
             quit_unwinding: Default::default(),
+            quit_replaced: Default::default(),
             rooted_write: Default::default(),
             parkable: false,
             turn_window: None,
@@ -373,4 +380,36 @@ pub(crate) struct MutatorRest {
     /// (`threaded::Frame::exit_flag`), for `Vm::debug_hooks_changed`.
     // GC_CLASS(Free)
     pub(crate) flagged_frames: usize,
+}
+
+impl Mutator {
+    /// A quit from C-g starts to unwind: itself, no cleanup's replacement.
+    pub(crate) fn mark_quit(&mut self) {
+        self.quit_unwinding = true;
+        self.quit_replaced = false;
+    }
+
+    /// A protect region's cleanup begins: any escape that leaves it, but
+    /// the exit it resumes or a fresh quit, replaces that exit. The marks
+    /// its resume restores.
+    pub(crate) fn cleanup_begins(&mut self) -> QuitMarks {
+        let marks = QuitMarks { unwinding: self.quit_unwinding, replaced: self.quit_replaced };
+        self.quit_replaced = true;
+        marks
+    }
+
+    /// A protect region's cleanup ends and its exit goes on with the marks
+    /// it landed with: a quit the cleanup caught a signal under still
+    /// unwinds, as the one it was.
+    pub(crate) fn cleanup_ends(&mut self, marks: QuitMarks) {
+        self.quit_unwinding = marks.unwinding;
+        self.quit_replaced = marks.replaced;
+    }
+}
+
+/// `quit_unwinding` and `quit_replaced` as a protect region landed.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct QuitMarks {
+    unwinding: bool,
+    replaced: bool,
 }

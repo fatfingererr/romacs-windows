@@ -169,7 +169,7 @@ fn reused_snapshots_follow_bitmaps_and_margins() {
     let mut vm = session(true);
     eval(&mut vm, "(define-fringe-bitmap 'dot [1] nil 8) (set-default 'fringe-indicator-alist '((continuation dot dot)))");
     eval(&mut vm, "(set-window-margins nil 1 2)");
-    let mut snap = |vm: &mut Vm, form: &str| {
+    let snap = |vm: &mut Vm, form: &str| {
         eval(vm, form);
         vm.frame_snapshot(1216, 876).unwrap().windows.remove(0)
     };

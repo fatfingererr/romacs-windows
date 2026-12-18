@@ -20,10 +20,10 @@
 //!
 //! Textures whose size follows *content* rather than the window — glyph-atlas
 //! pages, decoded images, video frames, WebView surfaces, imported DMA-BUFs —
-//! are deliberately not this type. They are bounded by
-//! [`media_budget`](crate::media_budget) and by the atlas's own page census,
-//! and forcing them through a full-frame ceiling would constrain the wrong
-//! thing. `texture_discipline_test.rs` is what keeps that distinction a
+//! are deliberately not this type. They are bounded by the media budget
+//! (shader-surface charges plus image bytes) and by the atlas's own page
+//! census, and forcing them through a full-frame ceiling would constrain the
+//! wrong thing. `texture_discipline_test.rs` is what keeps that distinction a
 //! stated decision per file rather than an accident.
 //!
 //! [`GpuBudget`]: super::gpu_budget::GpuBudget

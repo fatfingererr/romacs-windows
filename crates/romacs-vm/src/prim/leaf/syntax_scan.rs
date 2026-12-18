@@ -777,15 +777,14 @@ impl Leaf<'_> {
         Ok(self.cons(int(dir), int(outside)))
     }
 
-    /// parse_sexp_propertize's check after `internal--syntax-propertize'.
-    pub(crate) fn syntax_propertize_check(&mut self, charpos: i64, chars_modiff: i64) -> std::result::Result<(), Fault> {
+    /// `parse_sexp_propertize`'s check after `internal--syntax-propertize` ARG
+    /// for CHARPOS: ARG, at most the ZV before the call, bounds it as that ZV.
+    pub(crate) fn syntax_propertize_check(&mut self, (arg, charpos): (i64, i64), chars_modiff: i64) -> std::result::Result<(), Fault> {
         if self.syntax_chars_modiff()? != chars_modiff {
             return Err(Fault::Error("internal--syntax-propertize modified the buffer!".into()));
         }
         let done = self.syntax_var("syntax-propertize--done")?.integer_value().unwrap_or(-1);
-        let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        let zv = self.syntax_bounds(index)?.1.char;
-        if done <= charpos && done < zv {
+        if done <= charpos && done < arg {
             return Err(Fault::Error("internal--syntax-propertize did not move syntax-propertize--done".into()));
         }
         Ok(())
@@ -1004,8 +1003,7 @@ impl Leaf<'_> {
             Some(Decline::Arguments)
         } else if self.vm.summary_variables().map_err(Fault::Error)?[0] {
             Some(Decline::Inhibited)
-        } else if let Some(done) = options.propertize_done.filter(|&done| done <= to)
-            && done < self.syntax_bounds(index)?.1.char {
+        } else if options.propertize_done.is_some_and(|done| done <= to) {
             // update_forward stops for Lisp at `syntax-propertize--done' and
             // past it, short of ZV, and forw_comment updates at TO itself.
             Some(Decline::Properties)
@@ -1121,6 +1119,8 @@ impl Leaf<'_> {
     fn syntax_options(&mut self, saved: Option<i64>) -> std::result::Result<(i64, scan::Options), Fault> {
         // `crate::regexp::SCAN_VARIABLES': six flags, then `syntax-propertize--done'.
         let [flag_values @ .., done] = self.vm.scan_variables().map_err(Fault::Error)?;
+        let index = self.vm.buffer_index().map_err(Fault::Error)?;
+        let zv = self.syntax_bounds(index)?.1.char;
         let set = |value: Value| value != Value::NIL && value != Value::UNBOUND;
         let flags = saved.unwrap_or_else(|| {
             flag_values.iter().enumerate().fold(0, |flags, (bit, &value)| if set(value) { flags | 1 << bit } else { flags })
@@ -1131,35 +1131,34 @@ impl Leaf<'_> {
             comment_end_can_be_escaped: flag(2),
             multibyte_syntax_as_symbol: flag(3),
             open_paren_in_column_0_is_defun_start: flag(4),
-            comment_use_syntax_ppss: flag(5),
-            propertize_done: flag(0).then(|| done.integer_value().unwrap_or(-1)),
+            comment_use_syntax_ppss: flag(5), propertize_zv: Some(zv),
+            propertize_done: flag(0).then(|| match done.integer_value().unwrap_or(-1) { done if done < zv => done, _ => i64::MAX }),
         };
         Ok((flags, options))
     }
 
     /// The summaries' parse of SPAN (character positions) of the buffer at
     /// INDEX under TABLE, from STATE into STATE: false, STATE as it was,
-    /// where they do not serve it. Under `romacs-syntax-summaries-check' the
-    /// scanner parses too, and a difference signals.
+    /// where they do not serve it (`SyntaxIndex::parse_checked`). A poll
+    /// runs with the summaries borrowed by nothing, then the parse again.
     fn summarized(&mut self, index: usize, table: Value, served: &Served, options: scan::Options,
                   (from, to): (i64, i64), state: &mut ParseState) -> std::result::Result<bool, Fault> {
         let (begv, zv, _) = self.syntax_bounds(index)?;
-        let view = View::new(self.vm, index, table, options.propertize_done.is_some(), false);
-        let Body::Multibyte(text, _) = &view.body else { return Ok(false) };
         let ppss = BTreeMap::new();
-        let mut scanner = Scanner { text: &view, begv, zv, options, ppss: &ppss, defun_start: None, modiff: 0 };
-        let stopped = |_| Fault::Error("syntax summaries: a served parse stopped for Lisp".into());
-        let start = state.clone();
-        let summarized = text.syntax.borrow_mut()
-            .parse(&mut scanner, text.len_chars(), served.context.clone(), from, to, state).map_err(stopped)?;
-        if summarized && served.check {
-            let mut plain = start;
-            scanner.scan_sexps_forward(&mut plain, scan::Text::pos(&view, from), to, i64::MIN, false, 0).map_err(stopped)?;
-            if plain != *state {
-                return Err(Fault::Error(format!("romacs-syntax-summaries-check: {from}..{to}: summaries {state:?}, scanner {plain:?}")));
+        loop {
+            {
+                let view = View::new(self.vm, index, table, options.propertize_done.is_some(), true);
+                let Body::Multibyte(text, _) = &view.body else { return Ok(false) };
+                let mut scanner = Scanner { text: &view, begv, zv, options, ppss: &ppss, defun_start: None, modiff: 0 };
+                let parsed = text.syntax.borrow_mut().parse_checked(&mut scanner, text.len_chars(), served.context.clone(), (from, to), state, served.check);
+                match parsed {
+                    Err(Halt::Poll) => {}
+                    Err(_) => return Err(Fault::Error("syntax summaries: a served parse stopped for Lisp".into())),
+                    Ok(checked) => return checked.map_err(Fault::Error),
+                }
             }
+            self.vm.native_poll()?;
         }
-        Ok(summarized)
     }
 
     fn initial_summary(&mut self, parse: Option<&ParseArgs>,
@@ -1377,6 +1376,37 @@ mod tests {
         assert_eq!(shown("t"), "(2 (2) 0 0)");
     }
 
+    /// A propertize function that narrows below the scan's end: GNU's
+    /// `parse_sexp_propertize` asks for propertization only short of the live
+    /// ZV, but checks the call's result against the ZV before it. Pinned
+    /// GNU (45b0f769) gives these results; Romacs called the function again
+    /// up to the first run's ZV (50, 53 and 11 calls) and never signalled.
+    #[test]
+    fn a_propertize_function_that_narrows_is_held_to_the_live_zv() {
+        let mut vm = Vm::new();
+        vm.install_lisp_prelude().unwrap();
+        let shape = |narrow_from: i64, narrowed_done: &str| format!(r"(with-temp-buffer
+          (insert (make-string 100 ?a))
+          (set (make-local-variable 'parse-sexp-lookup-properties) t)
+          (set (make-local-variable 'syntax-propertize--done) 1)
+          (let ((end (point-max)) (calls nil))
+            (fset 'internal--syntax-propertize
+                  (lambda (pos)
+                    (push pos calls)
+                    (if (< pos {narrow_from}) (setq syntax-propertize--done (1+ pos))
+                      (narrow-to-region (point-min) (- end 10))
+                      (setq syntax-propertize--done {narrowed_done}))))
+            (list (condition-case err (save-restriction (car (parse-partial-sexp 1 end))) (error err))
+                  (length calls) (car calls))))");
+        let mut shown = |narrow_from: i64, narrowed_done: &str| {
+            let result = vm.eval_source_raw(&shape(narrow_from, narrowed_done)).unwrap();
+            vm.display(result).unwrap()
+        };
+        assert_eq!(shown(0, "(1+ pos)"), "(0 45 90)");
+        assert_eq!(shown(95, "91"), "((error \"internal--syntax-propertize did not move syntax-propertize--done\") 48 96)");
+        assert_eq!(shown(0, "(- end 10)"), "(0 1 2)");
+    }
+
     /// A served parse of part of a long text cuts and checks the whole
     /// text at once, as its cost, so that later parses over the rest find
     /// the partition made.
@@ -1413,7 +1443,7 @@ mod tests {
             let mut leaf = super::Leaf { vm: &mut vm };
             leaf.quittable(|leaf| leaf.syntax_scan(super::Op::ScanSexps, &args, Value::NIL, Value::NIL))
         };
-        assert!(matches!(outcome, Err(_)), "the scan quits");
+        assert!(outcome.is_err(), "the scan quits");
         let index = vm.buffer_index().unwrap();
         let leaves = super::buffer_text(&vm, index).syntax.borrow().leaves();
         assert_eq!(leaves, 0, "no leaf is cut");
@@ -1455,7 +1485,7 @@ mod tests {
             let mut leaf = super::Leaf { vm: &mut vm };
             leaf.quittable(|leaf| leaf.syntax_scan(super::Op::ScanSexps, &args, Value::NIL, Value::NIL))
         };
-        assert!(matches!(outcome, Err(_)), "the scan stops for the event before its setup's stop for Lisp");
+        assert!(outcome.is_err(), "the scan stops for the event before its setup's stop for Lisp");
     }
 
     /// A SIGUSR1 a safepoint saw while `debug-on-event' was nil stays
@@ -1498,7 +1528,7 @@ mod tests {
             let mut leaf = super::Leaf { vm: &mut vm };
             leaf.quittable(|leaf| leaf.syntax_scan(super::Op::ScanSexps, &args, Value::NIL, Value::NIL))
         };
-        assert!(matches!(outcome, Err(_)), "the scan stops for the queued event before its setup's stop for Lisp");
+        assert!(outcome.is_err(), "the scan stops for the queued event before its setup's stop for Lisp");
     }
 
     /// A quit pending when a scan whose count no text can use up starts is
@@ -1518,7 +1548,7 @@ mod tests {
             let mut leaf = super::Leaf { vm: &mut vm };
             leaf.quittable(|leaf| leaf.syntax_scan(super::Op::ScanSexps, &args, Value::NIL, Value::NIL))
         };
-        assert!(matches!(outcome, Err(_)), "the scan quits");
+        assert!(outcome.is_err(), "the scan quits");
         let index = vm.buffer_index().unwrap();
         let quits = super::buffer_text(&vm, index).syntax.borrow().stats.list_declined[super::Decline::Quit as usize];
         assert_eq!(quits, 1, "the indexed entry counted the quit");

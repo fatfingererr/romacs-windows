@@ -111,9 +111,7 @@ fn main() {
                     entry["forms_completed"] = steps.iter().filter(|s| s["status"] == "ok").count().into();
                     let mut files = Vec::new();
                     for step in steps {
-                        if let Some(file) = step["file"].as_str() {
-                            if !files.contains(&file) { files.push(file); }
-                        }
+                        if let Some(file) = step["file"].as_str() && !files.contains(&file) { files.push(file); }
                     }
                     entry["executed_loads"] = files.iter().map(|file| {
                         let own: Vec<_> = steps.iter().filter(|s| s["file"] == *file).collect();
@@ -186,38 +184,36 @@ fn main() {
         }
         cause["source"].as_str().map(str::to_owned)
     });
-    if report["ok"] == false {
-        if let Some(source) = cause {
-            let replay = format!("(condition-case census--replay {source} (error census--replay))");
-            let replayed = vm.catching(|vm| vm.eval_source(&replay).and_then(|v| v.display()));
-            if let Ok(replay_result) = replayed {
-                let text = match replay_result { Ok(text) => text, Err(error) => error };
-                report["diagnostic_condition"] = text.clone().into();
-                if text == "(void-function)" || text == "void or non-function" {
-                    // Candidate-only call attribution. These sentinels run only
-                    // after the verdict; fboundp-sensitive code can diverge, so
-                    // Python never labels this a confirmed missing symbol.
-                    // The candidates are the symbols of every file a step was
-                    // read from (a completed step keeps no text of its own).
-                    let files: std::collections::BTreeSet<&str> = report["steps"].as_array().unwrap().iter()
-                        .filter_map(|step| step["file"].as_str()).collect();
-                    let mut tokens = std::collections::BTreeSet::new();
-                    for file in files {
-                        // Lossy: the scan wants ASCII symbol names, whatever the file's coding.
-                        let text = String::from_utf8_lossy(&romacs_vm::host::read_file(file).unwrap_or_default()).into_owned();
-                        for token in text.split(|c: char| !c.is_ascii_alphanumeric() && !"-+*/<>=!?_:".contains(c)) {
-                            if !token.is_empty() && token.as_bytes()[0].is_ascii_alphabetic() { tokens.insert(token.to_owned()); }
-                        }
+    if report["ok"] == false && let Some(source) = cause {
+        let replay = format!("(condition-case census--replay {source} (error census--replay))");
+        let replayed = vm.catching(|vm| vm.eval_source(&replay).and_then(|v| v.display()));
+        if let Ok(replay_result) = replayed {
+            let text = match replay_result { Ok(text) => text, Err(error) => error };
+            report["diagnostic_condition"] = text.clone().into();
+            if text == "(void-function)" || text == "void or non-function" {
+                // Candidate-only call attribution. These sentinels run only
+                // after the verdict; fboundp-sensitive code can diverge, so
+                // Python never labels this a confirmed missing symbol.
+                // The candidates are the symbols of every file a step was
+                // read from (a completed step keeps no text of its own).
+                let files: std::collections::BTreeSet<&str> = report["steps"].as_array().unwrap().iter()
+                    .filter_map(|step| step["file"].as_str()).collect();
+                let mut tokens = std::collections::BTreeSet::new();
+                for file in files {
+                    // Lossy: the scan wants ASCII symbol names, whatever the file's coding.
+                    let text = String::from_utf8_lossy(&romacs_vm::host::read_file(file).unwrap_or_default()).into_owned();
+                    for token in text.split(|c: char| !c.is_ascii_alphanumeric() && !"-+*/<>=!?_:".contains(c)) {
+                        if !token.is_empty() && token.as_bytes()[0].is_ascii_alphabetic() { tokens.insert(token.to_owned()); }
                     }
-                    for token in tokens {
-                        let name = serde_json::to_string(&token).unwrap();
-                        let marker = serde_json::to_string(&format!("CENSUS-MISSING-FUNCTION:{token}")).unwrap();
-                        let stub = format!("(let ((s (intern {name}))) (unless (fboundp s) (fset s (lambda (&rest census--args) (error {marker})))))");
-                        let _ = vm.eval_source(&stub);
-                    }
-                    if let Ok(result) = vm.catching(|vm| vm.eval_source(&replay).and_then(|v| v.display())) {
-                        report["candidate_replay"] = result.unwrap_or_else(|e| e).into();
-                    }
+                }
+                for token in tokens {
+                    let name = serde_json::to_string(&token).unwrap();
+                    let marker = serde_json::to_string(&format!("CENSUS-MISSING-FUNCTION:{token}")).unwrap();
+                    let stub = format!("(let ((s (intern {name}))) (unless (fboundp s) (fset s (lambda (&rest census--args) (error {marker})))))");
+                    let _ = vm.eval_source(&stub);
+                }
+                if let Ok(result) = vm.catching(|vm| vm.eval_source(&replay).and_then(|v| v.display())) {
+                    report["candidate_replay"] = result.unwrap_or_else(|e| e).into();
                 }
             }
         }

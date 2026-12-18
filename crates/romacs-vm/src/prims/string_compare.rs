@@ -4,6 +4,7 @@ use crate::prim::leaf::Span;
 use std::cmp::Ordering;
 
 defsubr! { name = "compare-strings", gnu = "fns.c:361", effect = Reads,
+#[expect(clippy::too_many_arguments, reason = "a fixed-arity primitive: its parameters are its Lisp arguments")]
 fn compare_strings(cx, first: Value, from: Value, to: Value, second: Value,
                    other_from: Value, other_to: Value; optional fold: Value) {
     let (length, other_length) = (chars(cx, first)?, chars(cx, second)?);

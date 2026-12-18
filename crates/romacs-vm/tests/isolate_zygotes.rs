@@ -676,7 +676,13 @@ fn the_pools_width_follows_the_processors_its_zygote_is_pinned_to() {
     let out = eval(&mut vm, "(let ((f (isolate-spawn '(lambda () (emacs-pid))))) (isolate-await f 10))");
     let child: i64 = out.parse().unwrap_or_else(|_| panic!("{out}"));
     assert_ne!(child, spare, "the job ran on the spare from before the pin");
-    let fresh: i64 = eval(&mut vm, "(progn (romacs--isolate-pump 0.3) (nth 3 (isolate-zygote nil)))").parse().unwrap();
+    // The fresh spare starts when it starts: under load, well after a fixed pump.
+    let fresh = eval(&mut vm, &format!("(let ((end (+ (float-time) 30)) spare)
+                                          (while (and (not (and (integerp (setq spare (nth 3 (isolate-zygote nil)))) (/= spare {spare})))
+                                                      (< (float-time) end))
+                                            (romacs--isolate-pump 0.02))
+                                          (if (and (integerp spare) (/= spare {spare})) spare (list 'timeout (isolate-zygote nil))))"));
+    let fresh: i64 = fresh.parse().unwrap_or_else(|_| panic!("no fresh spare after the pinned one within 30 s: {fresh}"));
     assert_eq!(cpus(fresh), pin.replace(',', "-"));
     // A second zygote, not pinned, keeps its own width and spare.
     let other = eval(&mut vm, "(let ((end (+ (float-time) 20)))

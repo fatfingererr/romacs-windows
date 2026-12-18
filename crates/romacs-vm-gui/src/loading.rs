@@ -268,16 +268,39 @@ pub struct Loading {
     stop: Stop,
     thread: Option<std::thread::JoinHandle<u64>>,
     profile: Option<PathBuf>,
+    /// Whether the first frame painted, once asked: the painter's answer.
+    first: std::sync::mpsc::Receiver<bool>,
+    painted: std::cell::OnceCell<bool>,
+    /// The presentation after every one the painter may have submitted:
+    /// where the session starts should the painter panic.
+    next: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Loading {
+    /// Whether the screen's first frame painted, waiting for it to be.
+    pub fn shown(&self) -> bool {
+        *self.painted.get_or_init(|| self.first.recv().unwrap_or(false))
+    }
+
     /// End the screen; the presentation the session's own frames start
     /// at, after every one this screen may have submitted.  This launch's
     /// events become the next one's pace.
     pub fn finish(mut self) -> u64 {
         self.stop.signal();
-        let presentation = self.thread.take().map_or(1, |thread| thread.join().expect("loading painter panicked"));
-        if let Some(report) = report().take() && let Some(path) = self.profile.take() {
+        let joined = self.thread.take().map(std::thread::JoinHandle::join);
+        // After the join the painter's answer is in, or it never will be.
+        let shown = self.shown();
+        let presentation = match joined {
+            None => 1,
+            Some(Ok(presentation)) => presentation,
+            Some(Err(_)) => {
+                eprintln!("romacs: the launch screen's painter panicked");
+                if !shown { frame_event(Some("loading painter stopped")); }
+                report().take();
+                self.next.load(std::sync::atomic::Ordering::SeqCst)
+            }
+        };
+        if let Some(report) = report().take() && shown && let Some(path) = self.profile.take() {
             let mut events = report.seen;
             events.push(("first-frame".to_owned(), report.began.elapsed().as_secs_f64()));
             // Beside the first frame, not before it.
@@ -446,10 +469,27 @@ fn screen_face(family: String, size: f32) -> Face {
     }
 }
 
+/// `romacs-world`'s `loading-frame`: the first frame painted, or ERROR.
+fn frame_event(error: Option<&str>) {
+    romacs_vm::host::event_line("romacs-world", &serde_json::json!({"event": "loading-frame", "painted": error.is_none(), "error": error}));
+}
+
+/// Say whether the screen's first frame PAINTED: on stderr (`romacs-world`'s
+/// `loading-frame`) and to the session through TX ([`Loading::shown`]).
+/// One that failed takes the screen's report with it.
+fn first_frame(painted: &Result<(), String>, tx: &std::sync::mpsc::Sender<bool>) {
+    frame_event(painted.as_ref().err().map(String::as_str));
+    let _ = tx.send(painted.is_ok());
+    if painted.is_err() { report().take(); }
+}
+
 /// Show the screen as presentation 1, before any VM can, laid out by an
 /// engine of its own on a thread of its own in FAMILY at SIZE pixels
-/// (`screen_face`); it keeps reporting until [`Loading::finish`].  Painted
-/// means submitted: the first frame never waits for the GPU to start.
+/// (`screen_face`), once the bundled fonts are registered; it keeps
+/// reporting until [`Loading::finish`].  The caller goes on meanwhile; the
+/// painter says whether the first frame painted (`romacs-world`'s
+/// `loading-frame`, [`Loading::shown`]).  Painted means submitted: the
+/// first frame never waits for the GPU to start.
 /// PROFILE paces the bar, and this launch's events are written there when
 /// it ends.
 pub fn start(sender: Arc<PaintSender>, width: u32, height: u32, (family, size): (String, f32), profile: Option<PathBuf>) -> Result<Loading, String> {
@@ -458,6 +498,8 @@ pub fn start(sender: Arc<PaintSender>, width: u32, height: u32, (family, size): 
     *report() = Some(Report::new(expected));
     let stop = Stop::default();
     let stopped = stop.clone();
+    let next = Arc::new(std::sync::atomic::AtomicU64::new(2));
+    let submitted = next.clone();
     let (first_tx, first) = std::sync::mpsc::channel();
     let thread = std::thread::Builder::new().name("romacs-loading".into()).spawn(move || {
         let mut engine = None;
@@ -466,13 +508,13 @@ pub fn start(sender: Arc<PaintSender>, width: u32, height: u32, (family, size): 
         // under it are laid out again until they show.
         let mut scales: HashMap<(u32, u32), f64> = HashMap::new();
         let mut paint = |presentation: u64, (width, height): (u32, u32), t: f64, now: &Now| -> Result<(), String> {
-            let engine = match &mut engine { Some(engine) => engine, None => engine.insert(romacs_layout::LayoutEngine::new()?) };
+            let engine = match &mut engine { Some(engine) => engine, None => engine.insert(crate::bundled_fonts::layout_engine()?) };
             let cell = engine.frame_metrics(&face)?;
             let scale = scales.entry((width, height)).or_insert(1.0);
             let mut tries = 0;
             loop {
-                let screen = snapshot(&face, (width, height), cell, &Shown { t, scale: *scale, label: &now.label, filled: now.filled, steps: &now.steps,
-                                                                              error: now.error.as_deref() });
+                let screen = std::rc::Rc::new(snapshot(&face, (width, height), cell, &Shown { t, scale: *scale, label: &now.label, filled: now.filled, steps: &now.steps,
+                                                                              error: now.error.as_deref() }));
                 let length = screen.windows[0].snapshot.text.utf8.len();
                 let (frame, ends) = engine.layout_frame(&screen, presentation, None)?;
                 tries += 1;
@@ -485,9 +527,9 @@ pub fn start(sender: Arc<PaintSender>, width: u32, height: u32, (family, size): 
         let (mut t, mut presentation, mut shown) = (0.0, 1, size());
         let mut now = view().unwrap_or_default();
         let painted = paint(presentation, shown, t, &now);
-        let failed = painted.is_err();
-        let _ = first_tx.send(painted);
-        if failed { return presentation; }
+        first_frame(&painted, &first_tx);
+        // A first frame that failed may still have been submitted.
+        if painted.is_err() { return presentation + 1; }
         let mut last = Instant::now();
         while !stopped.is_stopped() {
             let animates = crate::presentation::display_animates(&sender);
@@ -506,6 +548,7 @@ pub fn start(sender: Arc<PaintSender>, width: u32, height: u32, (family, size): 
             // Counted before it is painted: a frame submitted and not
             // rendered in time still holds its presentation.
             presentation += 1;
+            submitted.store(presentation + 1, std::sync::atomic::Ordering::SeqCst);
             if paint(presentation, shown, t, &now).is_err() { break; }
             // Paced by the renderer: the next frame waits for this one, a
             // slow one only slows the motion. In slices, so a stop (the
@@ -518,11 +561,7 @@ pub fn start(sender: Arc<PaintSender>, width: u32, height: u32, (family, size): 
         }
         presentation + 1
     }).map_err(|e| e.to_string())?;
-    if let Err(error) = first.recv().map_err(|_| "loading painter stopped".to_owned()).and_then(|painted| painted) {
-        report().take();
-        return Err(error);
-    }
-    Ok(Loading { stop, thread: Some(thread), profile })
+    Ok(Loading { stop, thread: Some(thread), profile, first, painted: std::cell::OnceCell::new(), next })
 }
 
 #[cfg(test)]
@@ -639,7 +678,7 @@ mod tests {
                      Step { stage: "restore".into(), label: "Restoring buffers".into(), count: None, failed: true }];
         let screen = snapshot(&face, (1280, 900), cell, &Shown { t: 0.0, scale: 1.0, label: "Loading your init: org", filled: 0.5,
                                                                steps: &steps, error: None });
-        let (frame, _) = engine.layout_frame(&screen, 1, None).unwrap();
+        let (frame, _) = engine.layout_frame(&std::rc::Rc::new(screen.clone()), 1, None).unwrap();
         let drawn: Vec<(char, bool)> = frame.char_fonts.iter().flat_map(|(id, chars)| {
             let own = frame.faces.get(id).and_then(|face| face.default_resolved_font_id);
             chars.iter().map(move |(&ch, glyph)| (ch, Some(glyph.resolved_font_id) == own))

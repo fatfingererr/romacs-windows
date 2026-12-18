@@ -22,6 +22,9 @@ pub(crate) const BUDGET: usize = 32 << 20;
 /// The hints a window keeps before it starts over.
 const HINTS: usize = 4096;
 
+/// Contexts kept per line before evicting the least recently used one.
+const MAX_CONTEXTS: usize = 8;
+
 /// A line's rows in one context: those found so far and, until the line's
 /// last row is found, the state the next one starts from.
 struct Layout {
@@ -230,12 +233,20 @@ impl Cache {
 
     /// The layout of KEY's line in CONTEXT, begun if it has none: from the
     /// rows of an earlier version of the line (`Entry::earlier`), where one
-    /// is kept, else from the line's start. At most two contexts are kept
-    /// for a line.
+    /// is kept, else from the line's start. At most `MAX_CONTEXTS` contexts
+    /// are kept for a line, least recently used first out.
     pub(crate) fn layout(&mut self, key: u64, context: &Context) -> usize {
-        let entry = &self.entries[&key];
-        if let Some(at) = entry.layouts.iter().position(|layout| layout.context == *context) { return at; }
-        let rise = { let default = entry.line.faces[0].metrics; (default.0, default.1) };
+        if let Some(entry) = self.entries.get_mut(&key)
+            && let Some(at) = entry.layouts.iter().position(|layout| layout.context == *context)
+        {
+            let last = entry.layouts.len() - 1;
+            if at != last {
+                let hit = entry.layouts.remove(at);
+                entry.layouts.push(hit);
+            }
+            return last;
+        }
+        let rise = { let default = self.entries[&key].line.faces[0].metrics; (default.0, default.1) };
         let resumed = self.resumed(key, context);
         // The version it resumed from is dead unless shown again: first out.
         if let Some((old, _)) = &resumed && let Some(entry) = self.entries.get_mut(old) { entry.used = 0; }
@@ -246,7 +257,7 @@ impl Cache {
         // The earlier version's rows kept to be met again count too.
         let grown: usize = layout.rows.iter().chain(layout.resume.iter().flat_map(|resume| &resume.rows)).map(Row::bytes).sum();
         let entry = self.entries.get_mut(&key).expect("its entry");
-        if entry.layouts.len() == 2 {
+        if entry.layouts.len() == MAX_CONTEXTS {
             let dropped: usize = entry.layouts.remove(0).rows.iter().map(Row::bytes).sum();
             entry.bytes -= dropped;
             self.bytes -= dropped;
@@ -320,7 +331,7 @@ impl Cache {
         if paint && row.ops.is_none() {
             let mut walk = Walk { line: &line, context: &context, faces, fonts: fonts.reborrow() };
             let standing = walk.standing(&row.restart, false);
-            let (drawn, _, _, _) = drawn(&mut walk, &standing, &row.restart, &Ask::default());
+            let (drawn, _, _, _) = drawn(&mut walk, &standing, &row.restart, &Ask::default(), true);
             let grown = drawn.bytes() - row.bytes();
             *row = drawn;
             entry.bytes += grown;
@@ -360,17 +371,19 @@ impl Cache {
 fn wrap(walk: &mut Walk, restart: &Restart) -> (Row, Option<Restart>) {
     let standing = walk.standing(restart, false);
     if let Walked::Row { row, next, unsettled: false, .. } = walk.row(&standing, restart, Ask::default()) { return (row, next); }
-    let (row, next, _, _) = drawn(walk, &standing, restart, &Ask::default());
+    let (row, next, _, _) = drawn(walk, &standing, restart, &Ask::default(), true);
     (row, next)
 }
 
 /// The row of WALK's line from STANDING with its glyphs, what follows it,
-/// point on it when asked, and how it began.
-pub(crate) fn drawn(walk: &mut Walk, standing: &Standing, restart: &Restart, ask: &Ask) -> (Row, Option<Restart>, Option<Pointed>, Started) {
+/// point on it when asked, and how it began; its glyphs under an id of
+/// their own when it is LASTING, a row the cache keeps.
+pub(crate) fn drawn(walk: &mut Walk, standing: &Standing, restart: &Restart, ask: &Ask, lasting: bool) -> (Row, Option<Restart>, Option<Pointed>, Started) {
     let mut ops = vec![];
     let walked = walk.row(standing, restart, Ask { ops: Some(&mut ops), clip: ask.clip, point: ask.point, until: ask.until, goal: None, starting: ask.starting });
     let Walked::Row { mut row, next, point, started, .. } = walked else { unreachable!("a walk with no stop answers a row") };
-    row.ops = Some(ops.into());
+    let frozen = crate::frozen::freeze(&ops, walk.line);
+    row.ops = Some(std::sync::Arc::new(if lasting { frozen.lasting() } else { frozen }));
     (row, next, point, started)
 }
 

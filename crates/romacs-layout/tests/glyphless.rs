@@ -30,7 +30,7 @@ fn frame(text: &str, no_font: NoFont) -> FrameSnapshot {
 }
 
 fn lay_out(text: &str, no_font: NoFont) -> FrameGlyphBuffer {
-    LayoutEngine::new().unwrap().layout_frame(&frame(text, no_font), 1, None).expect("a character no font has never stops layout").0
+    LayoutEngine::new().unwrap().layout_frame(&std::rc::Rc::new(frame(text, no_font)), 1, None).expect("a character no font has never stops layout").0
 }
 
 fn measured(text: &str, no_font: NoFont) -> Vec<u32> {
@@ -41,7 +41,7 @@ fn measured(text: &str, no_font: NoFont) -> Vec<u32> {
 
 /// The text row's characters: each one's x and width.
 fn chars(frame: &FrameGlyphBuffer) -> Vec<(char, f32, f32, f32)> {
-    frame.glyphs.iter().filter_map(|g| match g {
+    frame.glyph_list().iter().filter_map(|g| match g {
         FrameGlyph::Char { char, x, y, width, row_role: romacs_display_protocol::GlyphRowRole::Text, .. } => Some((*char, *x, *y, *width)),
         _ => None,
     }).collect()
@@ -50,7 +50,7 @@ fn chars(frame: &FrameGlyphBuffer) -> Vec<(char, f32, f32, f32)> {
 /// The stretches in the text row whose face's background is FG: the box's bars.
 fn bars(frame: &FrameGlyphBuffer, fg: [u8; 3]) -> Vec<(f32, f32, f32, f32)> {
     let fg = romacs_display_protocol::Color::from_pixel((u32::from(fg[0]) << 16) | (u32::from(fg[1]) << 8) | u32::from(fg[2]));
-    frame.glyphs.iter().filter_map(|g| match g {
+    frame.glyph_list().iter().filter_map(|g| match g {
         FrameGlyph::Stretch { x, y, width, height, face_id, row_role: romacs_display_protocol::GlyphRowRole::Text, .. }
             if frame.faces.get(face_id).is_some_and(|f| f.background == fg) => Some((*x, *y, *width, *height)),
         _ => None,
@@ -77,9 +77,9 @@ fn hex_code_paints_a_box_of_the_code_as_wide_as_measured() {
     assert!(bars.iter().all(|&(x, _, w, h)| x >= x0 && x + w <= b.1 && (w == 1.0 || h == 1.0)), "{bars:?}");
     assert!(bars.iter().any(|&(x, _, w, _)| x == x0 && w == widths[1] as f32), "{bars:?}");
     // The mode line shows one too.
-    assert!(frame.glyphs.iter().any(|g| matches!(g, FrameGlyph::Char { char: '7', row_role: romacs_display_protocol::GlyphRowRole::ModeLine, .. })));
+    assert!(frame.glyph_list().iter().any(|g| matches!(g, FrameGlyph::Char { char: '7', row_role: romacs_display_protocol::GlyphRowRole::ModeLine, .. })));
     // Nothing is drawn for the character itself.
-    assert!(!frame.glyphs.iter().any(|g| matches!(g, FrameGlyph::Char { char: NONE, .. })));
+    assert!(!frame.glyph_list().iter().any(|g| matches!(g, FrameGlyph::Char { char: NONE, .. })));
 }
 
 #[test]
@@ -124,12 +124,12 @@ fn the_bars_clicks_find_one_glyph_per_character() {
     let header = PaneHeaderSnapshot { window: 1, x: 0, y: 60, width: 400, height: 20, text: slice(&text), face: FaceHandle(0),
         marks, shape: romacs_layout_input::HeaderShape::Pill, rule: None, accent: None };
     snapshot.pane_headers = Some(PaneHeaders { faces: vec![face("Liberation Mono")], headers: vec![header.clone()] });
-    let painted = LayoutEngine::new().unwrap().layout_frame(&snapshot, 1, None).unwrap().0;
+    let painted = LayoutEngine::new().unwrap().layout_frame(&std::rc::Rc::new(snapshot.clone()), 1, None).unwrap().0;
     let tabs = romacs_layout::tab_bar_extents(&painted);
     assert_eq!(tabs.len(), text.chars().count(), "{tabs:?}");
     assert!(tabs[1].1 > tabs[0].1 && tabs[2].0 >= tabs[1].0 + tabs[1].1, "the box's extent lies between its neighbours': {tabs:?}");
     // A header's characters, the hex box one glyph, each where its place is.
-    let shown: Vec<(f32, f32)> = painted.glyphs.iter().filter_map(|g| match g {
+    let shown: Vec<(f32, f32)> = painted.glyph_list().iter().filter_map(|g| match g {
         romacs_display_protocol::FrameGlyph::Char { row_role: romacs_display_protocol::GlyphRowRole::TabLine, x, width, .. } => Some((*x, *width)),
         _ => None,
     }).collect();
@@ -142,8 +142,8 @@ fn a_retained_engine_lays_out_again_for_another_method() {
     let mut engine = LayoutEngine::new().unwrap();
     let text = format!("a{NONE}b");
     let digits = |frame: &FrameGlyphBuffer| chars(frame).len();
-    let hex = engine.layout_frame(&frame(&text, NoFont::HexCode), 1, None).unwrap().0;
-    let thin = engine.layout_frame(&frame(&text, NoFont::ThinSpace), 2, None).unwrap().0;
+    let hex = engine.layout_frame(&std::rc::Rc::new(frame(&text, NoFont::HexCode)), 1, None).unwrap().0;
+    let thin = engine.layout_frame(&std::rc::Rc::new(frame(&text, NoFont::ThinSpace)), 2, None).unwrap().0;
     assert_eq!((digits(&hex), digits(&thin)), (6, 2));
 }
 
@@ -158,7 +158,7 @@ fn a_glyphless_character_ending_a_box_run_closes_it() {
     snapshot.mode_line = None;
     snapshot.text.face_runs = vec![FaceRun { bytes: 0..text.len(), face: FaceHandle(1) }];
     let frame = romacs_layout::layout(&snapshot, 1).unwrap();
-    let run: Vec<_> = frame.glyphs.iter()
+    let run: Vec<_> = frame.glyph_list().iter()
         .filter(|g| g.face_id() == Some(FaceId::new(1)) && g.row_role() == Some(GlyphRowRole::Text))
         .map(|g| (matches!(g, FrameGlyph::Stretch { .. }), g.box_vertical_edges())).collect();
     assert_eq!(run.first().map(|g| g.1), Some(Some(BoxVerticalEdges::Left)), "{run:?}");
@@ -179,8 +179,8 @@ fn a_glyphless_character_stays_inside_a_boxed_tab_bar_run() {
                        ..face("Liberation Mono") };
     let mut snapshot = frame("x", NoFont::ThinSpace);
     snapshot.tab_bar = Some(TabBarSnapshot { height: 20, text: slice(&text), face: FaceHandle(0), faces: vec![boxed] });
-    let painted = LayoutEngine::new().unwrap().layout_frame(&snapshot, 1, None).unwrap().0;
-    let cells: Vec<_> = painted.glyphs.iter().filter_map(|glyph| match glyph {
+    let painted = LayoutEngine::new().unwrap().layout_frame(&std::rc::Rc::new(snapshot.clone()), 1, None).unwrap().0;
+    let cells: Vec<_> = painted.glyph_list().iter().filter_map(|glyph| match glyph {
         FrameGlyph::Char { box_vertical_edges, row_role: GlyphRowRole::TabBar, .. }
         | FrameGlyph::Stretch { box_vertical_edges, row_role: GlyphRowRole::TabBar, .. } => Some(*box_vertical_edges),
         _ => None,

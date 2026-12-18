@@ -7,11 +7,11 @@
 
 use crate::emacs_char;
 use crate::engine::class::{
-    CHARSET_CLASS_BIT_SPACE, CHARSET_CLASS_BIT_WORD, parse_posix_char_class, posix_class_bit,
-    regex_char_to_unibyte, regex_unibyte_to_char,
+    CHARSET_CLASS_BIT_SPACE, CHARSET_CLASS_BIT_WORD, class_bits_widen_ascii_bitmap,
+    parse_posix_char_class, posix_class_bit, regex_char_to_unibyte, regex_unibyte_to_char,
 };
 use crate::engine::compile::{RegexCompileError, decode_pattern_char};
-use crate::engine::opcode::RegexOp;
+use crate::engine::opcode::{CHARSET_ASCII_CLASSES, RegexOp};
 use crate::engine::pattern::CompiledPattern;
 use crate::engine::translate::CaseTranslation;
 
@@ -246,6 +246,20 @@ pub(crate) fn compile_charset(
     }
 
     Ok(())
+}
+
+/// Set [`CHARSET_ASCII_CLASSES`] on every charset whose classes may admit an
+/// ASCII character its bitmap lacks.  Runs once the bytecode is final, so
+/// the flags follow the class-bit table through every splice and rewrite.
+pub(crate) fn flag_ascii_class_charsets(buf: &mut CompiledPattern) {
+    let folded = buf.translate.is_some();
+    for (&pos, &bits) in &buf.charset_class_bits {
+        if class_bits_widen_ascii_bitmap(bits, folded)
+            && let Some(header) = buf.buffer.get_mut(pos + 1)
+        {
+            *header |= CHARSET_ASCII_CLASSES;
+        }
+    }
 }
 
 fn add_charset_char(

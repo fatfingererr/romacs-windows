@@ -88,13 +88,12 @@ impl Leaf<'_> {
     fn charset_unsigned(&self, v: Value) -> std::result::Result<u32, Fault> {
         let value = if let Some((hi, tail)) = self.pair(v) {
             let hi = hi.integer_value().and_then(|n| u64::try_from(n).ok());
-            let low = if let Some((mid, lo)) = self.pair(tail) {
+            if let Some((mid, lo)) = self.pair(tail) {
                 match (mid.integer_value(), lo.integer_value()) {
                     (Some(mid), Some(lo)) if (0..1<<24).contains(&mid) && (0..65536).contains(&lo) => hi.filter(|h| *h <= u64::MAX >> 40).map(|h| h << 40).map(|h| h | (mid as u64)<<16 | lo as u64).or_else(|| hi.filter(|_| mid < 65536).and_then(|h| h.checked_mul(65536).map(|h| h | mid as u64))),
                     _ => hi.and_then(|h| mid.integer_value().filter(|n| (0..65536).contains(n)).and_then(|l| h.checked_mul(65536).map(|h| h | l as u64))),
                 }
-            } else { hi.and_then(|h| tail.integer_value().filter(|n| (0..65536).contains(n)).and_then(|l| h.checked_mul(65536).map(|h| h | l as u64))) };
-            low
+            } else { hi.and_then(|h| tail.integer_value().filter(|n| (0..65536).contains(n)).and_then(|l| h.checked_mul(65536).map(|h| h | l as u64))) }
         } else if let Some(n) = v.integer_value() { u64::try_from(n).ok() }
         else if let Some(data::Object::Float(n)) = self.vm.object_if(v) {
             if *n >= 0.0 && *n <= u32::MAX as f64 && n.fract() == 0.0 { Some(*n as u64) } else { None }

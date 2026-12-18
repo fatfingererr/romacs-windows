@@ -3,134 +3,66 @@ use super::frame_windows::{FrameLifecycle, NativeTextInputPolicy};
 use super::state::{
     RenderGpuContext,
 };
-use crate::thread_comm::InputEvent;
 use romacs_display_protocol::frame_time::EventTime;
 use std::sync::Arc;
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
 
+/// How the primary window is made: TITLE, SIZE in editor pixels as PIXELS
+/// counts them, MAXIMIZED or not, transparent, with the platform's identity.
+pub(super) fn primary_window_attributes(
+    pixels: super::PixelPolicy,
+    event_loop: &dyn ActiveEventLoop,
+    title: &str,
+    (width, height): (u32, u32),
+    maximized: bool,
+) -> winit::window::WindowAttributes {
+    let attrs = winit::window::WindowAttributes::default()
+        .with_title(title)
+        .with_surface_size(pixels.window_size(width, height))
+        .with_maximized(maximized)
+        .with_transparent(true);
+    crate::window_identity::apply_platform_window_identity(attrs, event_loop)
+}
+
 impl RenderApp {
-    fn collect_monitor_snapshot(
-        event_loop: &dyn ActiveEventLoop,
-    ) -> Vec<crate::thread_comm::MonitorInfo> {
-        let mut monitors = Vec::new();
-        for monitor in event_loop.available_monitors() {
-            let pos = monitor.position().unwrap_or_default();
-            let Some(mode) = monitor.current_video_mode() else {
-                continue;
-            };
-            let size = mode.size();
-            let scale = monitor.scale_factor();
-            let name = monitor.name().map(|name| name.into_owned());
-            let width_mm = if scale > 0.0 {
-                (size.width as f64 * 25.4 / (96.0 * scale)) as i32
-            } else {
-                0
-            };
-            let height_mm = if scale > 0.0 {
-                (size.height as f64 * 25.4 / (96.0 * scale)) as i32
-            } else {
-                0
-            };
-            monitors.push(crate::thread_comm::MonitorInfo {
-                x: pos.x,
-                y: pos.y,
-                width: size.width as i32,
-                height: size.height as i32,
-                scale,
-                width_mm,
-                height_mm,
-                name,
-            });
-        }
-        monitors
-    }
-
-    fn refresh_monitor_snapshot(
-        &mut self,
-        event_loop: &dyn ActiveEventLoop,
-        emit_change_event: bool,
-    ) {
-        let snapshot = Self::collect_monitor_snapshot(event_loop);
-        let had_snapshot = self.monitors_populated;
-        let changed = !had_snapshot || self.last_monitor_snapshot != snapshot;
-
-        if !changed {
+    /// Log the primary window's state the first time surfaces may be made.
+    fn note_first_resume(&mut self) {
+        if self.lifecycle_flags.resumed_seen {
             return;
         }
-
-        self.last_monitor_snapshot = snapshot.clone();
-        self.monitors_populated = true;
-
-        for monitor in &snapshot {
-            tracing::info!(
-                "Monitor: {:?} pos=({},{}) size={}x{} scale={} mm={}x{}",
-                monitor.name,
-                monitor.x,
-                monitor.y,
-                monitor.width,
-                monitor.height,
-                monitor.scale,
-                monitor.width_mm,
-                monitor.height_mm
-            );
-        }
-
-        if let Some(ref shared) = self.shared_monitors {
-            let (ref lock, ref cvar) = **shared;
-            if let Ok(mut shared) = lock.lock() {
-                *shared = snapshot.clone();
-                cvar.notify_all();
-            }
-        }
-
-        if !had_snapshot || emit_change_event {
-            self.comms
-                .send_input(InputEvent::MonitorsChanged { monitors: snapshot });
-        }
+        let primary = self.frame_windows.primary_window();
+        let (width, height) = primary.map_or((0, 0), |ws| ws.native_size());
+        tracing::info!(
+            "Render thread resumed: primary_window_exists={} size={}x{} title={:?}",
+            primary.and_then(|ws| ws.window()).is_some(),
+            width,
+            height,
+            primary.and_then(|primary| primary.lifecycle.pending_title())
+        );
+        self.lifecycle_flags.resumed_seen = true;
     }
 
     pub(super) fn handle_resumed(&mut self, event_loop: &dyn ActiveEventLoop) {
-        if !self.lifecycle_flags.resumed_seen {
-            tracing::info!(
-                "Render thread resumed: primary_window_exists={} size={}x{} title={:?}",
-                self.frame_windows
-                    .primary_window()
-                    .and_then(|ws| ws.window())
-                    .is_some(),
-                self.frame_windows
-                    .primary_window()
-                    .map_or((0, 0), |ws| ws.native_size())
-                    .0,
-                self.frame_windows
-                    .primary_window()
-                    .map_or((0, 0), |ws| ws.native_size())
-                    .1,
-                self.frame_windows
-                    .primary_window()
-                    .map(|primary| &primary.chrome().title)
-            );
-            self.lifecycle_flags.resumed_seen = true;
-        }
+        self.note_first_resume();
+        // With the GPU up, a pending primary is made on it instead
+        // (`realize_pending_primary`).
         let needs_native = self
             .frame_windows
             .primary_window()
             .is_some_and(|ws| !ws.lifecycle.is_active());
-        if needs_native && self.gpu_startup.is_none() {
-            let (width, height, title, decorations_enabled) = {
+        if needs_native && self.gpu_startup.is_none() && self.gpu.is_none() {
+            let (width, height, title) = {
                 let primary = self.frame_windows.primary_window().unwrap();
                 let (w, h) = primary.lifecycle.native_size();
-                let chrome = primary.lifecycle.chrome();
-                (w, h, chrome.title.clone(), chrome.decorations_enabled)
+                (w, h, primary.lifecycle.pending_title().unwrap_or_default().to_owned())
             };
-            let attrs = winit::window::WindowAttributes::default()
-                .with_title(&title)
-                .with_surface_size(self.comms.pixel_policy.window_size(width, height))
-                .with_maximized(self.comms.maximize_primary)
-                .with_decorations(decorations_enabled)
-                .with_transparent(true);
-            let attrs =
-                crate::window_chrome::WindowChromeController::prepare(attrs, decorations_enabled);
-            let attrs = crate::window_identity::apply_platform_window_identity(attrs, event_loop);
+            let attrs = primary_window_attributes(
+                self.comms.pixel_policy,
+                event_loop,
+                &title,
+                (width, height),
+                self.comms.maximize_primary,
+            );
 
             tracing::info!(
                 "Render thread creating primary window: emacs_pixels={}x{} title={:?}",
@@ -168,13 +100,7 @@ impl RenderApp {
                         effective_scale
                     );
 
-                    let phys =
-                        crate::window_chrome::WindowChromeController::request_initial_content_size(
-                            window.as_ref(),
-                            decorations_enabled,
-                            self.comms.pixel_policy.window_size(width, height)
-                                .to_physical(raw_scale_factor),
-                        );
+                    let phys = window.surface_size();
                     {
                         let primary = self.frame_windows.primary_window_mut().unwrap();
                         if let FrameLifecycle::Pending {
@@ -218,7 +144,6 @@ impl RenderApp {
             }
         }
 
-        self.refresh_monitor_snapshot(event_loop, false);
     }
 
     /// The loop wake's work for the surfaces other threads feed: models,
@@ -228,18 +153,32 @@ impl RenderApp {
         self.service_models(now);
         self.render_dirty_documents(now.into_instant());
         #[cfg(target_os = "linux")]
-        self.service_browser_frames();
+        self.service_external_frames();
         self.redraw_written_surfaces();
     }
 
     /// Mark dirty and redraw each top-level window whose last picture
     /// showed a surface installed, written or freed since the last call;
-    /// the rest keep their scene and their retained raster.
+    /// the rest keep their scene and their retained raster. The frame is
+    /// the scheduler's, under `DemandReason::ExternalSurface`, declared
+    /// before the redraw is asked.
     pub(super) fn redraw_written_surfaces(&mut self) {
+        use super::frame_sched::{Cadence, DemandReason, FrameDemand, Invalidation};
         let Some(renderer) = self.renderer.as_mut() else { return };
         let written = renderer.take_written_surfaces();
         if written.is_empty() {
             return;
+        }
+        let now = romacs_display_protocol::frame_time::observe_platform_now();
+        let demand = FrameDemand {
+            invalidation: Invalidation::Repaint,
+            cadence: Cadence::NextPresentation,
+            reason: DemandReason::ExternalSurface,
+        };
+        for (key, window_state) in &self.frame_windows.windows {
+            if window_state.render.compositor.shows_any(&written) {
+                self.frame_coordinator.submit_demand(key.native_id(), demand, now);
+            }
         }
         self.frame_windows.redraw_windows_showing(&written);
     }
@@ -343,7 +282,6 @@ impl RenderApp {
             return;
         }
         self.service_surfaces(now);
-        self.refresh_monitor_snapshot(event_loop, true);
         self.complete_pending_scale_changes();
         self.presentation_observer.dispatch_pending();
         if self.process_commands_with_waker(Some(event_loop.create_proxy())) {
@@ -352,25 +290,8 @@ impl RenderApp {
             return;
         }
 
-        if let Some(gpu) = &self.gpu {
-            self.frame_windows.process_creates(
-                event_loop,
-                &self.comms,
-                &mut self.window_icon,
-                &gpu.instance,
-                &gpu.device,
-                &gpu.adapter,
-            );
-        }
-        let destroyed = self.frame_windows.process_destroys();
-        for frame_id in &destroyed {
-            self.note_models_window_destroyed(*frame_id);
-        }
-        if let Some(renderer) = self.renderer.as_mut() {
-            for frame_id in destroyed {
-                renderer.forget_gpu_budget_frame_window(frame_id);
-            }
-        }
+        self.realize_pending_primary(event_loop);
+        self.frame_windows.settle_ready();
 
         self.refresh_frame_state();
 
@@ -379,12 +300,9 @@ impl RenderApp {
         // explicit retirements, or LRU pressure may physically release them.
         self.synchronize_image_residency();
 
-        // Decoder workers cannot wake winit directly. Poll their result channel
-        // while work is pending so decoded image metadata and pixels become visible.
-        self.process_pending_images();
+        self.evict_images();
 
         self.update_overlay_motion(now);
-        self.frame_windows.mark_active_top_level_visuals_dirty();
 
         // Stage 2 of the frame scheduling plan: legacy activity latches are
         // reconciled into the persistent frame coordinator, which owns
@@ -441,14 +359,15 @@ impl RenderApp {
             let poll = now.plus(super::documents::ENGINE_POLL).into_instant();
             deadline = Some(deadline.map_or(poll, |d| d.min(poll)));
         }
-        if self.has_pending_images() {
-            const IMAGE_DECODE_POLL_INTERVAL: std::time::Duration =
-                std::time::Duration::from_millis(16);
-            let image_poll = now.plus(IMAGE_DECODE_POLL_INTERVAL).into_instant();
-            deadline = Some(deadline.map_or(image_poll, |d| d.min(image_poll)));
-        }
         if let Some(animation) = self.service_text_animations(now.into_instant()) {
             deadline = Some(deadline.map_or(animation, |d| d.min(animation)));
+        }
+        if let Some(face) = self.service_face_transitions(now.into_instant()) {
+            deadline = Some(deadline.map_or(face, |d| d.min(face)));
+        }
+        if let Some(pointer) = self.surface_pointers.deadline() {
+            let pointer = pointer.into_instant();
+            deadline = Some(deadline.map_or(pointer, |d| d.min(pointer)));
         }
         if let Some(busy) = self.busy_toast_deadline() {
             let busy = busy.into_instant();
@@ -462,6 +381,19 @@ impl RenderApp {
         deadline
     }
 
+    /// Redraw the primary window when its face transitions are due a frame;
+    /// when the next one is due.
+    fn service_face_transitions(&mut self, now: std::time::Instant) -> Option<std::time::Instant> {
+        let window = self.frame_windows.primary_window_mut()?;
+        let compositor = &mut window.render.compositor;
+        if compositor.face_transitions.tick(now) {
+            compositor.current_scene_generation = super::frame_state::next_scene_generation();
+            window.render.mark_dirty();
+            window.request_redraw();
+        }
+        window.render.compositor.face_transitions.deadline()
+    }
+
     /// Draw a scene the evaluator just sent, now. The platform holds a redraw
     /// until the last frame's callback. A commit before the compositor's
     /// next frame can replace the queued image. A key's scene draws when the surface
@@ -470,7 +402,7 @@ impl RenderApp {
     /// redraw already asked for still brings its tick, which this draw has
     /// served (`FrameCoordinator::tick_served_ahead`).
     fn draw_fresh_scene(&mut self, now: EventTime) {
-        use super::frame_sched::{Cadence, Damage, DemandReason, FrameDemand, Invalidation, LayerMask, NativeWindowId, SceneArrival};
+        use super::frame_sched::{Cadence, DemandReason, FrameDemand, Invalidation, NativeWindowId, SceneArrival};
         use super::state::SceneDraw;
         let SceneDraw::Arrived { input } = self.scene else {
             return;
@@ -493,10 +425,7 @@ impl RenderApp {
         self.frame_coordinator.submit_demand(
             id,
             FrameDemand {
-                invalidation: Invalidation::RepaintLayers {
-                    layers: LayerMask::all(),
-                    damage: Damage::FullLayer,
-                },
+                invalidation: Invalidation::Repaint,
                 cadence: Cadence::NextPresentation,
                 reason: DemandReason::Redisplay,
             },
@@ -516,29 +445,17 @@ impl RenderApp {
     /// active poll.
     fn declare_frame_demands(&mut self, now: EventTime) {
         use super::frame_sched::{
-            Cadence, Damage, DemandReason, FrameDemand, Invalidation, LayerMask, NativeWindowId,
-            PacingAction,
+            Cadence, DemandReason, FrameDemand, Invalidation, NativeWindowId, PacingAction,
         };
-        const LEGACY_IDLE_POLL: std::time::Duration = std::time::Duration::from_millis(16);
-        /// Loop-global demands (idle poll) with no specific frame window.
-        /// Compat-only; deleted when poll_when_idle's owners migrate.
-        const LOOP_WINDOW: NativeWindowId = NativeWindowId(u64::MAX);
 
         // The coordinator is keyed by the event frame id: 0 for the primary
         // window before Emacs adopts it, the Emacs frame id afterwards
         // (matching RedrawRequested dispatch).
-        let legacy_repaint = Invalidation::RepaintLayers {
-            layers: LayerMask::all(),
-            damage: Damage::FullLayer,
-        };
+        let legacy_repaint = Invalidation::Repaint;
 
         // Shader-surface signals remain process-wide. Video is
         // presentation-indexed below and never wakes unrelated windows.
         let surfaces_active = self.has_active_shader_surfaces();
-        let frame_shader_installed = self
-            .renderer
-            .as_ref()
-            .is_some_and(|renderer| renderer.has_frame_post());
         // Destroyed windows must not keep waking the loop.
         let live: std::collections::HashSet<NativeWindowId> = self
             .frame_windows
@@ -547,7 +464,7 @@ impl RenderApp {
             .map(|key| key.native_id())
             .collect();
         self.frame_coordinator
-            .prune_windows(|id| id == LOOP_WINDOW || live.contains(&id));
+            .prune_windows(|id| live.contains(&id));
 
         for (key, window_state) in &self.frame_windows.windows {
             let id = key.native_id();
@@ -559,31 +476,15 @@ impl RenderApp {
                 continue;
             }
             let max_rate = Self::window_max_rate(window_state);
-            let dynamic_animation_rate = self.render_policy.dynamic_animation_rate(max_rate);
-            let dynamic_effects_allowed = dynamic_animation_rate.is_some();
-            let dynamic_animation_rate = dynamic_animation_rate.unwrap_or(max_rate);
-            let frame_shader_active = self.render_policy.frame_post_scheduler_active(
-                frame_shader_installed,
-                window_state.render.compositor.current_frame.is_some()
-                    && window_state.render.present_mapping().is_some(),
-            );
 
             // Stage 6: each active animation family (and dirty content)
             // submits its own typed demand so diagnostics can attribute the
             // demand, rather than one opaque catch-all.
-            let fx = &window_state.render.compositor.renderer_effects;
-            let effect_demands = [
-                (
-                    window_state.has_presentable_dirty_content(),
-                    DemandReason::Redisplay,
-                    max_rate,
-                ),
-                (
-                    dynamic_effects_allowed && fx.needs_redraw(),
-                    DemandReason::AnimatedBorder,
-                    dynamic_animation_rate,
-                ),
-            ];
+            let effect_demands = [(
+                window_state.has_presentable_dirty_content(),
+                DemandReason::Redisplay,
+                max_rate,
+            )];
             let mut action = PacingAction::Sleep;
             for (active, reason, rate) in effect_demands {
                 if active {
@@ -637,45 +538,9 @@ impl RenderApp {
                 }
             }
 
-            // A full-frame shader samples the retained scene at a new
-            // presentation time; editor content and glyph geometry have not
-            // changed. Keep that demand compositor-only so animated post
-            // processing never rebuilds the scene at display cadence.
-            if frame_shader_active {
-                let shader_action = self.frame_coordinator.submit_demand(
-                    id,
-                    FrameDemand {
-                        invalidation: Invalidation::CompositeOnly {
-                            layers: LayerMask::FRAME_POST,
-                        },
-                        cadence: Cadence::MaxRate(max_rate),
-                        reason: DemandReason::FrameShader,
-                    },
-                    now,
-                );
-                if shader_action == PacingAction::RequestRedraw {
-                    action = PacingAction::RequestRedraw;
-                }
-            } else {
-                self.frame_coordinator
-                    .retract(id, DemandReason::FrameShader);
-            }
-
             if action == PacingAction::RequestRedraw {
                 window_state.request_redraw();
             }
-        }
-
-        if self.lifecycle_flags.poll_when_idle {
-            self.frame_coordinator.submit_demand(
-                LOOP_WINDOW,
-                FrameDemand {
-                    invalidation: legacy_repaint,
-                    cadence: Cadence::At(now.plus(LEGACY_IDLE_POLL)),
-                    reason: DemandReason::Redisplay,
-                },
-                now,
-            );
         }
     }
 
@@ -712,17 +577,9 @@ impl RenderApp {
     pub(super) fn observe_pending_content(&mut self, surface: winit::dpi::PhysicalSize<u32>) {
         if let Some(pending) = &self.gpu_startup {
             let window = pending.window();
-            let decorated = self
-                .frame_windows
-                .primary_window()
-                .unwrap()
-                .chrome()
-                .decorations_enabled;
-            let insets = crate::window_chrome::WindowChromeController::insets(window, decorated);
-            let content = insets.content_size(surface.width, surface.height);
             let (width, height) = super::state::emacs_pixels_from_window_size(
-                content.0,
-                content.1,
+                surface.width,
+                surface.height,
                 self.comms.pixel_policy.effective_scale(window.scale_factor()),
             );
             self.pending_content_size.observe_content(width, height);
@@ -783,9 +640,9 @@ impl RenderApp {
             Err("display is shutting down".to_owned()),
         ));
 
-        // The browser's import thread ends, and its textures go, before the device.
+        // The import threads end, and their textures go, before the device.
         #[cfg(target_os = "linux")]
-        self.shutdown_browser_frames();
+        self.shutdown_external_frames();
         drop(self.renderer.take());
         self.note_renderer_lost();
         // Drop adopted primary state (surface holds wl_surface proxy if on Wayland)

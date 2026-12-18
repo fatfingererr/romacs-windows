@@ -56,9 +56,7 @@ enum Pattern { Wildcard, Regexp, Literal }
 /// patterns walk what they must.
 fn query(cx: &mut Leaf<'_>, name: Value, how: Pattern) -> std::result::Result<Option<usize>, Fault> {
     let lower = downcased(cx, name)?;
-    if how != Pattern::Regexp {
-        if let Some(id) = cx.fontsets().named(&lower) { return Ok(Some(id)); }
-    }
+    if how != Pattern::Regexp && let Some(id) = cx.fontsets().named(&lower) { return Ok(Some(id)); }
     let mut full = None;
     let aliases = super::fileio::var(cx, "fontset-alias-alist")?;
     if how != Pattern::Regexp && aliases != cx.hidden_value(INDEXED_ALIASES) {

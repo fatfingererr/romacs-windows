@@ -75,6 +75,28 @@ fn a_free_entry_is_found_past_a_long_live_run() {
     }
 }
 
+/// The first allocation after a sweep in place costs the same however
+/// many live entries lie below the first hole (romacs#197): the sweep
+/// leaves the cursor on the lowest open card, so it reads that card alone
+/// rather than search from the first entry. A full's and a minor's.
+#[test]
+fn the_first_allocation_after_a_sweep_starts_at_the_lowest_open_card() {
+    for live_below in [CARD * 4, CARD * 4096] {
+        let mut t = table(live_below as u64 + CARD as u64 * 2);
+        let live: Vec<usize> = (0..t.len()).filter(|&i| !(live_below..live_below + CARD).contains(&i)).collect();
+        assert_eq!(sweep(&mut t, &live), CARD);
+        assert_eq!(t.cursor, live_below, "the hint the sweep left, below {live_below} live");
+        assert_eq!((t.alloc(1), t.alloc(2)), (live_below, live_below + 1));
+    }
+    let mut t: Table<Value> = Table::default();
+    t.extend((0..CARD * 4096).map(|_| Value::NIL));
+    age(&mut t);
+    let young: Vec<usize> = (0..CARD).map(|_| t.alloc(Value::NIL)).collect();
+    t.cursor = usize::MAX / CARD * CARD;
+    assert_eq!(minor_sweep(&mut t, &[]).freed, CARD);
+    assert_eq!(t.cursor, young[0], "a minor's hint: the card its young died in");
+}
+
 #[test]
 fn a_dead_tail_is_cut_however_it_falls_in_a_word() {
     for keep in 1..24 {

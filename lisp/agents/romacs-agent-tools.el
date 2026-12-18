@@ -11,12 +11,7 @@
 ;; session makes to a file keeps that file's earlier content (its pre-image,
 ;; under the session's directory), and nothing is saved unless asked.
 ;;
-;; Every call a session makes is recorded in its directory's call log
-;; before it runs and again when it ends (a deferred call when its answer
-;; is ready), so after a server restart the harness can ask
-;; `romacs_call_outcome' whether a call whose reply was lost ran: `not
-;; executed', `unknown' (it was running, or is too old to be known) or
-;; `done' with the result.  A call is never run again on its own.
+;; A session's calls are logged, to cross a restart (`romacs-agent-tools--outcome').
 
 ;;; Code:
 (require 'cl-lib)
@@ -31,11 +26,7 @@
 (require 'romacs-agent-wake)
 (require 'romacs-agent-reap)
 (require 'romacs-agent-delegate)
-
-(defcustom romacs-agent-eval-budget 0
-  "Milliseconds an agent's `romacs_eval' may run before it is quit, as
-by C-g, at its next safepoint.  0 means no budget."
-  :type 'integer :group 'romacs-agent)
+(require 'romacs-agent-diagnose)
 
 ;; A session's calls are a log, calls.jsonl in its directory: one line per
 ;; state a call reaches, appended (no rewrite per call).  A new server
@@ -46,41 +37,38 @@ by C-g, at its next safepoint.  0 means no budget."
 (defconst romacs-agent-tools--kept 1024
   "Calls a new server keeps from a session's log.")
 
+(defconst romacs-agent-tools--dropped "older calls are no longer recorded")
+
 (defvar romacs-agent-tools--calls (make-hash-table :test #'equal)
   "Session id to its calls: a table from a call's key to its record, and
-`:forgotten' t when older calls were dropped.")
-
-(defvar romacs-agent-tools--generation 0
-  "The last evaluation's deadline generation.")
+`:forgotten', why a call not found may yet have run, if one may have.")
 
 ;;; Call records
 
-(defun romacs-agent-tools--dir (session-id)
-  (expand-file-name session-id (romacs-agent--state-root)))
+(defun romacs-agent-tools--dir (session-id) (expand-file-name session-id (romacs-agent--state-root)))
 
-(defun romacs-agent-tools--log-file (session-id)
-  (expand-file-name "calls.jsonl" (romacs-agent-tools--dir session-id)))
+(defun romacs-agent-tools--log-file (session-id) (expand-file-name "calls.jsonl" (romacs-agent-tools--dir session-id)))
 
 (defun romacs-agent-tools--load (session-id)
-  "SESSION-ID's calls as its log left them, compacted when long."
-  (let ((table (make-hash-table :test #'equal)) (order nil)
-        (file (romacs-agent-tools--log-file session-id)))
-    (when (file-readable-p file)
+  "SESSION-ID's calls as its log left them (`:forgotten'), compacted when long."
+  (let ((table (make-hash-table :test #'equal)) (order nil) (file (romacs-agent-tools--log-file session-id)))
+    (if (not (file-readable-p file))
+        (puthash :forgotten "Romacs has no call log for this session" table)
       (with-temp-buffer
         (let ((coding-system-for-read 'utf-8)) (insert-file-contents file))
         (goto-char (point-min))
         (while (not (eobp))
-          (when-let* ((line (ignore-errors (json-parse-string (buffer-substring (point) (line-end-position))
-                                                              :object-type 'hash-table)))
-                      (key (gethash "key" line)))
-            (if (equal key "forgotten")
-                (puthash :forgotten t table)
-              (unless (gethash key table) (push key order))
-              (puthash key line table)))
+          (let* ((text (buffer-substring (point) (line-end-position)))
+                 (line (ignore-errors (json-parse-string text :object-type 'hash-table)))
+                 (key (and (hash-table-p line) (gethash "key" line))))
+            (cond ((string-blank-p text))
+                  ((not (stringp key)) (puthash :forgotten "a line of the call log is damaged" table))
+                  ((equal key "forgotten") (puthash :forgotten romacs-agent-tools--dropped table))
+                  (t (unless (gethash key table) (push key order)) (puthash key line table))))
           (forward-line 1)))
       (when (> (length order) romacs-agent-tools--kept)
         (dolist (key (nthcdr romacs-agent-tools--kept order)) (remhash key table))
-        (puthash :forgotten t table)
+        (puthash :forgotten romacs-agent-tools--dropped table)
         ;; A private file renamed over the log: an interrupted compaction
         ;; leaves the log as it was.
         (let ((coding-system-for-write 'utf-8-unix))
@@ -91,8 +79,9 @@ by C-g, at its next safepoint.  0 means no budget."
                     (insert (romacs-agent--json (gethash key table)) "\n")))))))
     table))
 
-(defun romacs-agent-tools--table (session-id)
-  (or (gethash session-id romacs-agent-tools--calls)
+(defun romacs-agent-tools--table (session-id &optional fresh)
+  (or (and (not (and fresh (file-readable-p (romacs-agent-tools--log-file session-id))))
+           (gethash session-id romacs-agent-tools--calls))
       (puthash session-id (romacs-agent-tools--load session-id) romacs-agent-tools--calls)))
 
 (defun romacs-agent-tools--note (session-id key record)
@@ -130,11 +119,11 @@ ID, so a resumed harness reusing ids never reads another's record."
                                          "result" (romacs-agent-tools--text value))))
 
 (defun romacs-agent-tools--call (peer id name run)
-  "Run the tool call RUN for PEER, recorded when PEER is a session's
-relay: `running' on disk first, then `done' with its result.  A deferred
-call stays running until its answer is ready."
+  "Run the tool call NAME, RUN, for PEER, recorded when PEER is a session's
+relay (but romacs_call_outcome, which reads the record): `running' first,
+then `done' with its result.  A deferred call runs until it answers."
   (let ((session (and (processp peer) (process-get peer 'romacs-agent-session))))
-    (if (not (and session id))
+    (if (not (and session id (not (equal name "romacs_call_outcome"))))
         (funcall run)
       (let ((key (romacs-agent-tools--key peer id)) (start (float-time)) (done nil))
         (romacs-agent-tools--note session key (romacs-mcp--object "state" "running" "tool" name "at" start))
@@ -160,13 +149,17 @@ call stays running until its answer is ready."
 (setq romacs-mcp-call-function #'romacs-agent-tools--call)
 
 (defun romacs-agent-tools--outcome (arguments)
+  "Answer romacs_call_outcome for ARGUMENTS' id, its log read again.
+Across a Romacs restart, romacs_eval and other tool calls wait in the
+session's relay (romacs-mcp); the relay asks this of one running then:
+`not executed' is sent again, else answered.  Then romacs_identity."
   (let* ((peer (plist-get romacs-mcp--active :peer))
          (session (process-get peer 'romacs-agent-session))
-         (table (and session (romacs-agent-tools--table session)))
+         (table (and session (romacs-agent-tools--table session t)))
          (record (and table (gethash (romacs-agent-tools--key peer (gethash "id" arguments)) table))))
     (cond ((not session) (romacs-mcp--object "outcome" "unknown" "reason" "not an agent session"))
           ((and (not record) (gethash :forgotten table))
-           (romacs-mcp--object "outcome" "unknown" "reason" "older calls are no longer recorded"))
+           (romacs-mcp--object "outcome" "unknown" "reason" (gethash :forgotten table)))
           ((not record) (romacs-mcp--object "outcome" "not executed"))
           ((equal (gethash "state" record) "running")
            (romacs-mcp--object "outcome" "unknown" "reason" "it was running when Romacs stopped"))
@@ -259,18 +252,10 @@ call stays running until its answer is ready."
 
 ;;; Evaluation
 
-(defun romacs-agent-tools--bounded (arguments run)
-  "Call RUN within ARGUMENTS' budget: quit, as by C-g, when it runs out."
-  (let ((budget (let ((b (gethash "budgetMs" arguments))) (if (integerp b) b romacs-agent-eval-budget)))
-        (generation (cl-incf romacs-agent-tools--generation)))
-    (when (> budget 0) (romacs--call-deadline generation budget))
-    (unwind-protect (funcall run)
-      (romacs--call-deadline nil))))
-
 (defun romacs-agent-tools--eval (arguments)
-  "`romacs_eval' with a budget."
+  "`romacs_eval' with a budget and a diagnosed failure."
   (romacs-mcp--instance arguments)
-  (romacs-agent-tools--bounded
+  (romacs-agent-diagnose-call
    arguments
    ;; A command the agent's code starts gets no editor launch variable
    ;; either (`romacs-agent--editor-variable-p').
@@ -521,7 +506,7 @@ wake file says `verdict' is told by the restart's supervisor instead
 the user sees what an agent changed.  VERB names it."
   (romacs-mcp--instance arguments)
   (require 'romacs-option)
-  (let ((outcome (romacs-agent-tools--bounded
+  (let ((outcome (romacs-agent-budget-call
                   arguments
                   (lambda () (funcall write (romacs-agent-tools--option-symbol arguments)
                                       (romacs-agent-tools--option-value arguments))))))
@@ -534,10 +519,10 @@ the user sees what an agent changed.  VERB names it."
 (romacs-mcp-register-tool
  "romacs_eval"
  "Evaluate Emacs Lisp in the running editor (its buffers, frames and state) and return the last value printed. \
-Runs at a wait point of the editor's command loop; C-g or budgetMs (default 0, none) quits it at its next \
-safepoint. instance (from romacs_identity) is optional: given, a call that would reach a restarted Romacs is \
-refused. Never safe to repeat after an unknown outcome: on `Romacs instance mismatch', call romacs_identity, \
-then romacs_call_outcome for your in-flight ids."
+Runs at a wait point of the editor's command loop; C-g or budgetMs (default 0, none) quits it at its next safepoint. \
+A failure answers its message, then a JSON diagnosis (failingForm, frames, likelyCause, nextStep, devGuideQuery). \
+instance (from romacs_identity) is optional: across a Romacs restart a call is held, sent again if it never ran, or \
+answered what it did; never repeat blind after `outcome unknown' or `Romacs instance mismatch': call romacs_call_outcome."
  (romacs-mcp--schema '(("instance" . "string") ("code" . "string") ("budgetMs" . "integer")) '("code"))
  #'romacs-agent-tools--eval)
 
@@ -566,9 +551,9 @@ file's earlier content is kept for this session."
 
 (romacs-mcp-register-tool
  "romacs_call_outcome"
- "After a Romacs restart answered a call `outcome unknown': what happened to the call with request id ID: \
-`not executed' (safe to repeat), `unknown' (it was running; read the state again before repeating) or `done' \
-with its result."
+ "After a call answered `outcome unknown' (the relay asks this itself after a restart): what happened to the call \
+with request id ID: `not executed' (safe to repeat), `unknown' (it was running; read the state again before \
+repeating) or `done' with its result."
  (romacs-mcp--object "type" "object" "properties"
                      (romacs-mcp--object "id" (romacs-mcp--object))
                      "required" ["id"] "additionalProperties" :false)
@@ -634,17 +619,16 @@ result. Talk to a running task with romacs_task_send; romacs_task_list finds you
 
 (romacs-mcp-register-tool
  "romacs_task_status"
- "A delegated task's status (running, waiting, completed, failed, cancelled), provider, model, turns, cost and its \
-last result, whole: the tools that act on a task answer only its length (resultChars). What it does now: stateKey (as \
-its chat shows it: working, waiting, watching, approval, question, completed, failed, idle...), activity, activeTool \
-(its running turn's tool), turnStartedAt, lastActivityAt, watchUnit, contextUsed of contextWindow, and workers: its \
-delegated threads (taskId) and its harness's own subagents and commands, each with kind, title, state and stateKey. \
-romacs_task_read reads its messages and tool calls."
+ "A delegated task's status (running; waiting, waitingOn naming its user, watched units and files or queuedMessages; limited at its usage \
+limit, limit.resets when; completed once nothing remains; failed; cancelled), provider, model, turns, cost and its last result, whole: the \
+tools that act on a task answer only its length (resultChars). What it does now: stateKey (as its chat shows it: working, waiting, \
+watching, limited, approval, question, completed, failed, idle...), activity, activeTool (its running turn's tool), turnStartedAt, \
+lastActivityAt, watchUnit, contextUsed of contextWindow, and workers: its delegated threads (taskId) and its harness's own subagents and \
+commands, each with kind, title, state and stateKey. sentMessages: your messages to it, waiting ones first, each {messageId, messageNumber, \
+state (queued, delivered, superseded by a replace, dropped, replied), turn (its turn that took it), replyId}. Sent numbered messages by its \
+parent: lastMessageRead, the last its last result's turn had (null: none known), and unreadMessages, those that result predates. queued: what waits for it, oldest first, each {firstLine, from, messageNumber, sentAt}; at its turn's end they go together as one turn. romacs_task_read reads its history."
  (romacs-mcp--schema '(("instance" . "string") ("taskId" . "string")) '("taskId"))
- (lambda (arguments)
-   (romacs-mcp--instance arguments)
-   (romacs-agent-tools--told (romacs-agent-tools--resolve (gethash "taskId" arguments))
-                             (lambda (id) (romacs-agent-tools--task (romacs-agent-summary id)))))
+ #'romacs-agent-tools--status-of
  (romacs-mcp--object "readOnlyHint" t))
 
 (romacs-mcp-register-tool
@@ -680,12 +664,11 @@ they hold as the log grows."
 boundary. Send a message to a task you delegated, or to another task of your own parent (your parent gets a copy with its \
 next wake, never woken for it); any other session is refused. It reads it as a <romacs-message> naming you, and \
 answers as its last line says: your own task by its turn's reply when that wakes you (wake end or all), else by romacs_task_reply; inReplyTo links this one to a message it answers. An idle task gets \
-it at once; one whose harness ended is resumed for it. mode queue (default); replace: in place of your messages still \
-waiting for it; interrupt: its turn cut short, then this first. A task's next turn end wakes its parent with its reply \
-by its wake rule: end your turn then, do \
-not poll. Answers the messageId, its delivery (steered into the running turn, interrupting it, queued behind it, or \
-sent as its next turn now: a steer no turn can take is queued or sent) and the task's short record (taskId, status, \
-title, provider, model, next, resultChars), never its last result: romacs_task_status reads that."
+it at once; one whose harness ended is resumed for it. mode queue (default: all waiting go together as its next turn, the newest superseding the rest where they conflict); replace: in place of your messages still waiting for it; \
+interrupt: its turn cut short, then this first. A task's next turn end wakes its parent with its reply by its wake rule: end your \
+turn then, do not poll. Answers the messageId (and messageNumber: a parent's messages to its task are numbered 1, 2, 3..., the task sees each, and \
+results and wakes name the last they had), its delivery (steered into the running turn, interrupting it, queued behind it, or sent as its next turn now: a steer no turn can take is queued or sent) and the task's short record \
+(taskId, status, title, provider, model, next, resultChars, lastMessageRead, unreadMessages, queued), never its last result: romacs_task_status reads that."
  (romacs-mcp--object
   "type" "object"
   "properties" (romacs-mcp--object

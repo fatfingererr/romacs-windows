@@ -294,7 +294,7 @@ impl Vm {
             let reference = self.window(reference)?;
             (reference.buffer, reference.left_margin, reference.right_margin, reference.fringes, reference.fringes_outside_margins)
         };
-        let new = self.allocate_window(buffer)?;
+        let new = self.allocate_window_showing(buffer)?;
         {
             let n = self.window_mut(new)?;
             n.x = w.x;

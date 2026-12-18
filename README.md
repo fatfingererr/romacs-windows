@@ -25,6 +25,10 @@ themes, and agents work on first launch.
   the GNU test suite — existing packages and init files carry over if you have
   them.
 
+Yes, [Doom runs in a Romacs buffer](https://github.com/romacs-org/romacs-doom).
+The game runs in a separate C process, with one Emacs Lisp file connecting
+it to Romacs through the [external surface protocol](doc/external-surfaces.org).
+
 For a full overview of Romacs's design and repository layout, see
 [ARCHITECTURE.md](ARCHITECTURE.md).
 
@@ -134,17 +138,17 @@ Method, per-task results and losses: [crates/romacs-vm-gui/harness/README.md](cr
 curl -fsSL https://thanosapollo.org/romacs/install.sh | bash
 ```
 
-Romacs runs on x86_64 Linux with glibc 2.39 or newer, such as Ubuntu 24.04,
-Debian 13 and Arch, in a Wayland or X11 session with a Vulkan driver.  The installer
+Romacs runs on x86_64 and aarch64 Linux with glibc 2.39 or newer, such as Ubuntu 24.04,
+Debian 13 and Arch, in a Wayland or X11 session with a Vulkan driver (on aarch64,
+startup world images require a 47- or 48-bit VA kernel; narrower VA kernels fall
+back to booting from source).  The installer
 checks the download against its `SHA256SUMS`, installs under `~/.local`, and
 asks before using `sudo`, only to add missing system libraries.
 
-Options go after `bash -s --`.  `--nightly` installs the rolling build of
-`beta`, the development branch, and `--uninstall` removes Romacs and leaves
+Options go after `bash -s --`.  `--uninstall` removes Romacs and leaves
 your init and data:
 
 ```sh
-curl -fsSL https://thanosapollo.org/romacs/install.sh | bash -s -- --nightly
 curl -fsSL https://thanosapollo.org/romacs/install.sh | bash -s -- --uninstall
 ```
 
@@ -159,5 +163,9 @@ From the repository root:
 cargo build --release --locked -p romacs-vm-gui
 tools/romacs
 ```
+
+To register this checkout with your desktop and show its icon in the dock,
+run `python3 tools/install-desktop`. Keep the checkout in place while using
+its launcher.
 
 See [NOTICE](NOTICE) for Romacs's relation to GNU Emacs.

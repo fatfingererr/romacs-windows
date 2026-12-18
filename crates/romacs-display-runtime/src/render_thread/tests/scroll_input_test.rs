@@ -6,7 +6,6 @@ fn target() -> ScrollTarget {
         frame: 1,
         height: 64.0,
         scale: 2.0,
-        x11_factor: 1.0,
         modifiers: 0,
         device: Some(DeviceId::from_raw(4)),
     }
@@ -31,19 +30,18 @@ fn native_pixels_are_scaled_once_and_tiny_motion_is_conserved() {
 }
 
 #[test]
-fn xi2_units_use_logical_viewport_and_only_x11_factor() {
+fn xi2_units_use_logical_viewport() {
     let mut input = ScrollInput::default();
-    let mut t = target();
-    t.x11_factor = 0.5;
+    let t = target();
     assert_eq!(
         input.convert(
             MouseScrollDelta::ContinuousLineDelta(0.125, -2.0),
             t,
             TouchPhase::Moved
         ),
-        Some(ScrollDelta::Pixels { x: 1.0, y: -16.0 })
+        Some(ScrollDelta::Pixels { x: 2.0, y: -32.0 })
     );
-    // A native pixel distance is independent of the X11 wheel-distance policy.
+    // A native pixel distance is independent of the viewport.
     assert_eq!(
         input.convert(
             MouseScrollDelta::PixelDelta(PhysicalPosition::new(2.0, -4.0)),

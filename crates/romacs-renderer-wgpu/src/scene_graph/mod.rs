@@ -3,15 +3,13 @@
 //! Every target of the list renders in list order (the list's dependency
 //! order, so a target group is complete before anything samples it) into a
 //! 4× multisampled attachment, resolved once into the target's sRGB texture.
-//! Within a target, items draw in paint order through five pipelines over the
+//! Within a target, items draw in paint order through three pipelines over the
 //! renderer's existing vertex layouts:
 //!
 //! - rects: SDF terms on [`RoundedRectVertex`](crate::vertex::RoundedRectVertex)
 //!   (shadow, glow, fill and stroke of one distance field);
 //! - paths: lyon triangles on [`RectVertex`](crate::vertex::RectVertex), cached
 //!   per node revision;
-//! - text and cells: the frame's glyph atlas on
-//!   [`GlyphVertex`](crate::vertex::GlyphVertex);
 //! - samples of earlier targets, images and shader surfaces through the
 //!   same rounded-rect distance.
 //!
@@ -25,21 +23,11 @@ mod paths;
 mod pipelines;
 mod rects;
 mod targets;
-mod text;
 mod timing;
 
-#[cfg(test)]
-#[path = "tests/fixtures_test.rs"]
-mod fixtures_test;
-
 pub use romacs_scene::draw;
-pub(crate) use text::FontLookup;
-#[cfg(test)]
-pub(crate) use text::SceneFont;
 pub(crate) use timing::TargetTiming;
 
-use crate::glyph_atlas::WgpuGlyphAtlas;
-use crate::glyph_atlas::types::GlyphMaterialKind;
 use crate::image_cache::ImageCache;
 use crate::shader_surface_cache::ShaderSurfaceCache;
 use batch::{Batch, Pipe, Scissor};
@@ -67,7 +55,6 @@ pub enum SceneError {
 /// An item the pass skipped, and why; the rest of the list still draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Skipped {
-    UnresolvedFont(NodeId),
     MissingSource(NodeId),
 }
 
@@ -116,15 +103,6 @@ impl SceneSources for CacheSources<'_> {
     }
 }
 
-/// Everything a render reads besides the list.
-pub struct SceneInputs<'a> {
-    /// At the pass's device scale; its pages must stay pinned until the
-    /// encoder is submitted, as for the frame's own glyphs.
-    pub atlas: &'a mut WgpuGlyphAtlas,
-    pub fonts: &'a FontLookup<'a>,
-    pub sources: &'a dyn SceneSources,
-}
-
 /// Draws one placement's lists. Target ids are scene node ids and a render
 /// releases the targets its list does not name, so each placement keeps its
 /// own pass.
@@ -137,15 +115,15 @@ pub struct ScenePass {
 }
 
 impl ScenePass {
-    /// `atlas_layout` is the glyph atlas's bind group layout, shared by every
-    /// sampled texture.
+    /// `texture_layout` is the renderer's texture + sampler bind group
+    /// layout (the glyph atlas's), shared by every sampled texture.
     pub fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        atlas_layout: &wgpu::BindGroupLayout,
+        texture_layout: &wgpu::BindGroupLayout,
     ) -> Self {
         Self {
-            pipelines: pipelines::Pipelines::new(device, atlas_layout),
+            pipelines: pipelines::Pipelines::new(device, texture_layout),
             paths: paths::PathCache::default(),
             targets: targets::TargetPool::default(),
             timer: timing::SceneTimer::new(device, queue),
@@ -162,7 +140,7 @@ impl ScenePass {
         encoder: &mut wgpu::CommandEncoder,
         list: &draw::DrawList,
         scale: f32,
-        inputs: SceneInputs<'_>,
+        sources: &dyn SceneSources,
     ) -> Result<SceneStats, SceneError> {
         let scale = f64::from(scale);
         let sizes = targets::validate(list, scale, self.max_dimension)?;
@@ -172,23 +150,8 @@ impl ScenePass {
             .timer
             .as_ref()
             .is_some_and(|t| t.begin(list.targets.len()));
-        let mut glyphs = text::GlyphContext {
-            atlas: inputs.atlas,
-            device,
-            queue,
-            scale,
-        };
         for (index, (target, size)) in list.targets.iter().zip(sizes).enumerate() {
-            let batch = build(
-                target,
-                size,
-                scale,
-                &mut glyphs,
-                inputs.fonts,
-                inputs.sources,
-                &mut self.paths,
-                &mut stats,
-            );
+            let batch = build(target, size, scale, sources, &mut self.paths, &mut stats);
             self.targets
                 .ensure(device, &self.pipelines.uniform_layout, target.id, size);
             let timestamps = self
@@ -202,14 +165,13 @@ impl ScenePass {
                 encoder,
                 &self.pipelines,
                 &self.targets,
-                glyphs.atlas,
-                inputs.sources,
+                sources,
                 target,
                 &batch,
                 timestamps,
             );
             stats.draws += batch.cmds.len() as u32;
-            stats.vertices += (batch.rects.len() + batch.fills.len() + batch.glyphs.len()) as u32;
+            stats.vertices += (batch.rects.len() + batch.fills.len()) as u32;
         }
         let live: FxHashSet<TargetId> = list.targets.iter().map(|t| t.id).collect();
         self.targets.retain(&live);
@@ -234,11 +196,6 @@ impl ScenePass {
         self.timer.as_ref()?.take()
     }
 
-    #[cfg(test)]
-    pub(crate) fn timing_available(&self) -> bool {
-        self.timer.is_some()
-    }
-
     pub fn view(&self, id: TargetId) -> Option<&wgpu::TextureView> {
         Some(&self.targets.get(id)?.view)
     }
@@ -254,13 +211,10 @@ impl ScenePass {
 }
 
 /// One target's geometry, in paint order.
-#[allow(clippy::too_many_arguments)]
 fn build(
     target: &Target,
     size: [u32; 2],
     scale: f64,
-    glyphs: &mut text::GlyphContext<'_>,
-    fonts: &FontLookup<'_>,
     sources: &dyn SceneSources,
     paths: &mut paths::PathCache,
     stats: &mut SceneStats,
@@ -293,18 +247,6 @@ fn build(
                 );
                 batch.push_fill(scissor, start);
             }
-            Paint::Text(paint) => match fonts(&paint.font) {
-                Some(font) => text::emit_text(
-                    glyphs, &font, paint, transform, opacity, scissor, &mut batch,
-                ),
-                None => stats.skipped.push(Skipped::UnresolvedFont(item.node)),
-            },
-            Paint::Cells(paint) => match fonts(&paint.font) {
-                Some(font) => text::emit_cells(
-                    glyphs, &font, paint, transform, opacity, scissor, &mut batch,
-                ),
-                None => stats.skipped.push(Skipped::UnresolvedFont(item.node)),
-            },
             Paint::Sample(paint) => {
                 let present = matches!(paint.source, Source::Target(_))
                     || sources.view(paint.source).is_some();
@@ -350,7 +292,6 @@ fn encode(
     encoder: &mut wgpu::CommandEncoder,
     pipelines: &pipelines::Pipelines,
     pool: &targets::TargetPool,
-    atlas: &WgpuGlyphAtlas,
     sources: &dyn SceneSources,
     target: &Target,
     batch: &Batch,
@@ -359,11 +300,7 @@ fn encode(
     let Some(texture) = pool.get(target.id) else {
         return;
     };
-    let uniforms = crate::vertex::Uniforms {
-        screen_size: [texture.size[0] as f32, texture.size[1] as f32],
-        time: 0.0,
-        content_alpha: 1.0,
-    };
+    let uniforms = crate::vertex::Uniforms::new([texture.size[0] as f32, texture.size[1] as f32], 1.0);
     queue.write_buffer(&texture.uniforms, 0, bytemuck::bytes_of(&uniforms));
     let buffer = |label, contents: &[u8], usage| {
         (!contents.is_empty()).then(|| {
@@ -382,7 +319,6 @@ fn encode(
         bytemuck::cast_slice(&batch.fill_indices),
         wgpu::BufferUsages::INDEX,
     );
-    let glyph_vertices = buffer("scene glyphs", bytemuck::cast_slice(&batch.glyphs), vertex);
     let samples = sample_bind_groups(device, pipelines, pool, sources, batch);
 
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -429,23 +365,6 @@ fn encode(
                 pass.set_vertex_buffer(0, fills.slice(..));
                 pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(cmd.range.clone(), 0, 0..1);
-            }
-            Pipe::Glyph(entry) => {
-                let (Some(glyph_vertices), Ok(group)) =
-                    (&glyph_vertices, atlas.atlas_bind_group(entry))
-                else {
-                    continue;
-                };
-                let pipeline = match entry.material_kind() {
-                    GlyphMaterialKind::ColorRgba => &pipelines.glyph_color,
-                    GlyphMaterialKind::AlphaMask | GlyphMaterialKind::SubpixelMask => {
-                        &pipelines.glyph_mask
-                    }
-                };
-                pass.set_pipeline(pipeline);
-                pass.set_bind_group(1, group, &[]);
-                pass.set_vertex_buffer(0, glyph_vertices.slice(..));
-                pass.draw(cmd.range.clone(), 0..1);
             }
         }
     }

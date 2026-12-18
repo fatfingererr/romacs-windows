@@ -533,7 +533,7 @@ impl Node {
         self.ts().end_byte() as u32
     }
     pub(crate) fn child_count(self, named: bool) -> u32 {
-        if named { self.ts().named_child_count() as u32 } else { self.ts().child_count() as u32 }
+        if named { self.ts().named_child_count() as u32 } else { self.ts().child_count() }
     }
     pub(crate) fn child(self, index: u32, named: bool) -> Option<Node> {
         if named { self.0.named_child(index) } else { self.0.child(index) }.map(Node)

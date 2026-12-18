@@ -64,7 +64,8 @@ pub const RUNTIME_RECORD: &str = "romacs-runtime-root";
 
 /// The runtime tree (lisp/, etc/), found from where the
 /// executable is, never from where it was once built:
-///   1. `ROMACS_RUNTIME_ROOT`, said outright (the Nix wrapper sets it);
+///   1. `ROMACS_RUNTIME_ROOT`, said outright (the Nix wrapper sets it, and a
+///      spawner its workers': `spawn_isolate`);
 ///   2. `share/romacs` beside the executable's `bin/` (an installation, or an
 ///      unpacked release, wherever it lives), or the executable's own
 ///      directory when the tree was laid out around it (a test install);
@@ -115,7 +116,7 @@ pub fn runtime_lisp(path: &str) -> Result<PathBuf, String> {
 /// true name ([`true_tree`]): every file of the tree is then named one way
 /// in every session, as what is keyed by the names of the files a build
 /// read (a compile identity, `world::store::lisp_digest`) needs.
-fn found_runtime() -> Result<PathBuf, String> {
+pub(super) fn found_runtime() -> Result<PathBuf, String> {
     static FOUND: std::sync::OnceLock<Result<PathBuf, String>> = std::sync::OnceLock::new();
     let root = FOUND.get_or_init(|| located_runtime().map(|root| true_tree(&root))).as_ref().map_err(String::clone)?;
     if building() {

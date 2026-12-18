@@ -363,7 +363,7 @@ fn a_quit_whose_output_is_not_inserted_leaves_no_c_g_quit_behind() {
         assert_eq!(value.as_deref(), Ok("read-only"), "round {round}: the insertion's error ends the call");
     }
     std::fs::remove_dir_all(&base).unwrap();
-    let left = vm.eval_source("(length (symbol-value (intern \"#:vm2-call-process-quits\")))").and_then(romacs_vm::Local::display);
+    let left = outstanding_quits(&mut vm);
     assert_eq!(left.as_deref(), Ok("0"), "a token outlived its call");
     vm.eval_source("(defmacro quit-stale () (romacs--call-process-quit))").unwrap();
     let value = vm.eval_source("(eval '(if nil (quit-stale) 'else) t)").and_then(romacs_vm::Local::display);
@@ -393,7 +393,7 @@ fn a_throw_out_of_call_process_s_run_leaves_no_token_behind() {
     }
     std::fs::remove_dir_all(&base).unwrap();
     vm.eval_source("(advice-remove 'romacs--call-process-run #'quit-test-throw)").unwrap();
-    let left = vm.eval_source("(length (symbol-value (intern \"#:vm2-call-process-quits\")))").and_then(romacs_vm::Local::display);
+    let left = outstanding_quits(&mut vm);
     assert_eq!(left.as_deref(), Ok("0"), "a token outlived its call");
 }
 
@@ -553,4 +553,12 @@ fn a_quit_held_by_a_timer_ends_the_wait() {
     let _ = vm.eval_source("(delete-process held-quit-child)");
     std::fs::remove_dir_all(&base).unwrap();
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// How many call-process quit tokens are outstanding: the length of the
+/// VM's own `#:vm2-call-process-quits`, which no Lisp name reaches.
+fn outstanding_quits(vm: &mut romacs_vm::Vm) -> romacs_vm::Result<String> {
+    let quits = vm.private_symbol("#:vm2-call-process-quits").expect("a call made the quit list").root();
+    vm.declare_special_rooted("process-test-quits", &quits)?;
+    vm.eval_source("(length (symbol-value process-test-quits))").and_then(romacs_vm::Local::display)
 }

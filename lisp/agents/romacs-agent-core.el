@@ -759,15 +759,37 @@ Nonnegative values in older records acknowledge activity through that seq.")
 (defconst romacs-agent--received-limit 64
   "How many of the messages a session received it keeps to answer.")
 
-(defun romacs-agent--received (session messages)
+(defun romacs-agent--received (session messages &optional at)
   "Keep MESSAGES (`romacs-agent-make-message'), one delivery's to SESSION,
 to be answered: all of them, however many, and the latest of those
-before while `romacs-agent--received-limit' lasts."
-  (let* ((ids (mapcar (lambda (m) (plist-get m :id)) messages))
-         (earlier (cl-remove-if (lambda (m) (member (plist-get m :id) ids)) (romacs-agent-received session))))
+before while `romacs-agent--received-limit' lasts, besides every one its
+parent numbered (`romacs-agent-sent-numbered'): which its turns had, its
+parent reads by them however many others came after.  Each is stamped
+with :turn, the number of the turn that takes it: one past the turns
+SESSION has ended, as its `turns' counts them; and :at, AT, the journal
+seq of the input record that gave them to its harness: a turn that
+ended at a later seq had them."
+  (let* ((turn (1+ (romacs-agent-turns session)))
+         (messages (mapcar (lambda (m) (plist-put (plist-put (copy-sequence m) :turn turn) :at at)) messages))
+         (ids (mapcar (lambda (m) (plist-get m :id)) messages))
+         (earlier (cl-remove-if (lambda (m) (member (plist-get m :id) ids)) (romacs-agent-received session)))
+         (room (- romacs-agent--received-limit (length messages))))
     (setf (romacs-agent-received session)
           (append (reverse messages)
-                  (seq-take earlier (max 0 (- romacs-agent--received-limit (length messages))))))))
+                  (cl-remove-if-not (lambda (m) (or (plist-get m :number) (>= (cl-decf room) 0))) earlier)))))
+
+(defun romacs-agent--turns-counted (session count)
+  "Say SESSION's turns are COUNT, more than it counted: its records' tail
+alone was read (a long journal's, a cold summary's, a ring's), and the
+turns before it are counted now (a full count, a host's status).  Each
+message it received meanwhile, stamped by the tail's count
+\(`romacs-agent--received'), is stamped by COUNT's instead."
+  (let ((by (- count (romacs-agent-turns session))))
+    (setf (romacs-agent-turns session) count
+          (romacs-agent-received session)
+          (mapcar (lambda (m) (if (plist-get m :turn) (plist-put (copy-sequence m) :turn (+ by (plist-get m :turn))) m))
+                  (romacs-agent-received session)))
+    (romacs-agent--summary-stale (romacs-agent-id session))))
 
 (defun romacs-agent-received-message (session id)
   "The message SESSION received under ID (`romacs-agent-make-message'), or nil."
@@ -781,6 +803,34 @@ supervisor) or one began and never came up (its startup unanswered),
 which is left to come up later or be stopped by hand.  Counted from the
 launch itself."
   :type 'number :group 'romacs-agent)
+
+;; A message waiting for a harness, an item of its session's `queue': the
+;; queue (romacs-agent-queue.el) admits, writes and lets go of them.
+
+(cl-defstruct (romacs-agent-item (:type list) (:copier nil)
+                                 (:constructor romacs-agent-item
+                                               (text &key images messages delivered valid (kind 'now) own token id position kept user front)))
+  "A message waiting for its harness.  KIND says when it may go: `now', a
+steer into the turn under way as it was sent (TURN, that turn's number,
+set at admission) while that turn runs and its harness can steer it,
+else as a new turn; `next' only as a new turn.  OWN, Romacs's own
+prompt (`romacs-agent--input'), goes as a new turn through the hold whose
+TOKEN it carries.  VALID, when given, is asked as it would go: nil drops
+it.  DELIVERED is called once it is written.  IMAGES and MESSAGES as
+`romacs-agent--input' says.  One that is all data (no DELIVERED, no
+VALID, no TOKEN) is kept across a restart (`romacs-agent--keep-item'):
+ID names it, POSITION orders it, KEPT says its record is there.  FRONT:
+put ahead of what waited (`romacs-agent--enqueue-first').  USER: its user
+wrote it in a chat, theirs to change (`romacs-agent-queue-own-p').  HELD:
+the user edits it, so it and what waits behind it wait
+\(`romacs-agent-queue-hold'); `sending' from the moment the dispatcher
+takes it, `written' once it is, no longer theirs to change
+\(`romacs-agent--written')."
+  text images messages delivered valid kind own token turn id position kept front user held)
+
+(defvar romacs-agent-dequeued-functions nil
+  "Functions of a session and an item just taken out of its queue
+\(`romacs-agent--dequeue'): written (its `held' says `written') or not.")
 
 (defvar romacs-agent-caught-up-functions nil
   "Functions of a session whose journal's replay is over: what its records

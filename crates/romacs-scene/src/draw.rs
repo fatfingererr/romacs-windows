@@ -16,7 +16,7 @@
 //! - Colours are sRGB-encoded with straight alpha, components in `0..=1`, so
 //!   motion can interpolate them without quantising.
 
-use kurbo::{Affine, BezPath, Point, Rect, Size, Vec2};
+use kurbo::{Affine, BezPath, Rect, Size, Vec2};
 use std::sync::Arc;
 
 /// A node's id inside its scene.
@@ -60,8 +60,6 @@ pub struct Item {
 pub enum Paint {
     Rect(RectPaint),
     Path(PathPaint),
-    Text(TextPaint),
-    Cells(CellsPaint),
     Sample(SamplePaint),
 }
 
@@ -154,44 +152,6 @@ pub enum Cap {
     Butt,
     Round,
     Square,
-}
-
-/// One line of text, shaped and rasterised by the renderer's glyph atlas.
-#[derive(Clone, Debug, PartialEq)]
-pub struct TextPaint {
-    /// Start of the baseline.
-    pub origin: Point,
-    pub text: Arc<str>,
-    pub font: Font,
-    pub color: Color,
-}
-
-/// A font as the wire carries it; the renderer resolves it to a realised
-/// font through the frame's font table.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Font {
-    pub family: Arc<str>,
-    /// Pixel size.
-    pub size: f64,
-    pub weight: u16,
-    pub italic: bool,
-}
-
-/// A character grid (braille, half blocks, ramps) drawn with the glyph atlas.
-#[derive(Clone, Debug, PartialEq)]
-pub struct CellsPaint {
-    /// Top-left corner of cell (0, 0).
-    pub origin: Point,
-    pub cols: u16,
-    pub rows: u16,
-    /// Advance of one cell.
-    pub cell: Size,
-    /// Row-major, `cols × rows` characters; a space draws nothing.
-    pub glyphs: Arc<[char]>,
-    /// Row-major palette indices, one per cell.
-    pub shades: Arc<[u8]>,
-    pub palette: Arc<[Color]>,
-    pub font: Font,
 }
 
 /// A texture drawn into `rect`, clipped to `radius` rounded corners.

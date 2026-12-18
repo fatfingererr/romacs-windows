@@ -239,12 +239,11 @@ impl WgpuRenderer {
         );
         let inks = atlas.map_or_else(Vec::new, |atlas| self.busy_text_ink(frame, atlas, region));
         frame
-            .glyphs
-            .iter()
+            .glyphs()
             .enumerate()
             .filter_map(|(index, glyph)| {
                 plate_extension(
-                    glyph,
+                    &glyph,
                     inks.get(index).copied().flatten(),
                     area,
                     bounds,
@@ -402,8 +401,9 @@ mod tests {
     #[test]
     fn busy_logo_snap_includes_ink_past_the_cell() {
         let mut frame = FrameGlyphBuffer::with_size(100.0, 50.0);
-        frame.add_char('f', 55.0, 15.0, 8.0, 14.0, 11.0, false);
-        let glyph = frame.glyphs.iter().last().unwrap();
+        let mut frame_b = romacs_display_protocol::FrameGlyphBuilder::new(&mut frame);
+        frame_b.add_char('f', (55.0, 15.0, frame_b.slot_row(15.0)), (8.0, 14.0, 11.0), romacs_display_protocol::FaceId::new(0), romacs_display_protocol::BoxVerticalEdges::Both);
+        let glyph = &frame.rows.last().unwrap();
         let area = Rect::new(0.0, 0.0, 100.0, 50.0);
         let plate = Rect::new(30.0, 10.0, 35.0, 30.0);
         assert_eq!(plate_extension(glyph, None, area, plate, 1.0), None);

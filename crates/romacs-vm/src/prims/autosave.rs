@@ -10,6 +10,13 @@ use super::*;
 /// auto-save file is created with while `do-auto-save' runs.
 pub(super) const AUTO_SAVING: &str = "#:vm2-auto-saving";
 
+/// GNU `auto_saving': the mode bits an auto-save file is created with while
+/// `do-auto-save' writes, else None.
+pub(super) fn auto_saving(cx: &mut Leaf<'_>) -> std::result::Result<Option<u32>, Fault> {
+    let auto_saving = cx.vm_mut().own_symbol(AUTO_SAVING);
+    Ok(cx.variable_value(auto_saving)?.and_then(Value::integer_value).map(|bits| bits as u32))
+}
+
 defsubr! { name = "do-auto-save", gnu = "fileio.c:6315", effect = Global,
 fn do_auto_save(cx; optional no_message: Value, current_only: Value) -> Step {
     // The loop runs `auto-save-hook' as keyboard.c safe_run_hooks does,
@@ -53,7 +60,7 @@ fn remote_modes(cx: &mut Leaf<'_>, modes: Value, _: &[Value]) -> Next {
 }
 
 fn write_auto_save(cx: &mut Leaf<'_>, bits: Value, _: &[Value]) -> Next {
-    let auto_saving = cx.intern(AUTO_SAVING);
+    let auto_saving = cx.vm_mut().own_symbol(AUTO_SAVING);
     cx.store_variable(auto_saving, bits)?;
     let name = super::fileio::var(cx, "buffer-auto-save-file-name")?;
     let visit = if super::fileio::var(cx, "auto-save-visited-file-name")? == Value::NIL { cx.intern("lambda") } else { Value::TRUE };
@@ -64,7 +71,7 @@ fn write_auto_save(cx: &mut Leaf<'_>, bits: Value, _: &[Value]) -> Next {
 // Internal: do_auto_save_unwind's `auto_saving = 0'.
 defsubr! { name = "romacs--auto-save-done", gnu = "fileio.c:6283", effect = Global,
 fn auto_save_done(cx) {
-    let auto_saving = cx.intern(AUTO_SAVING);
+    let auto_saving = cx.vm_mut().own_symbol(AUTO_SAVING);
     cx.store_variable(auto_saving, Value::NIL)?;
     Ok(Value::NIL)
 }}

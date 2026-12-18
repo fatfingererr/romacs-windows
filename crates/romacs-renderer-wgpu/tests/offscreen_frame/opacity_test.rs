@@ -5,16 +5,12 @@ mod child_result;
 
 use super::*;
 
-use romacs_renderer_wgpu::{
-    SnapshotSize,
-    shader_surface::{SurfaceContract, SurfaceShaderLanguage, compose_surface_wgsl},
-};
+use romacs_renderer_wgpu::SnapshotSize;
 
 #[test]
-fn native_inset_clear_matches_completed_content_opacity() {
-    use romacs_display_protocol::ContentInsets;
+fn native_content_keeps_completed_content_opacity() {
     use romacs_renderer_wgpu::renderer::{NativeContentPlacement, RenderTarget};
-    let seed = romacs_renderer_wgpu::gpu_policy::test_gpu::renderer(W, H).expect("GPU required for native inset regression");
+    let seed = romacs_renderer_wgpu::gpu_policy::test_gpu::renderer(W, H).expect("GPU required for native content regression");
     for format in [
         wgpu::TextureFormat::Bgra8UnormSrgb,
         wgpu::TextureFormat::Bgra8Unorm,
@@ -50,11 +46,9 @@ fn native_inset_clear_matches_completed_content_opacity() {
             atlas,
         };
         let surface = mapping_for(&FrameGlyphBuffer::with_size(W as f32, H as f32), W, H)
-            .surface()
-            .with_content_insets(ContentInsets::new(4, 8, 4, 4));
-        let content = surface.content_surface().unwrap();
-        let cw = content.device_width().get();
-        let ch = content.device_height().get();
+            .surface();
+        let cw = surface.device_width().get();
+        let ch = surface.device_height().get();
         let source = h
             .renderer
             .acquire_snapshot(SnapshotSize::new(cw, ch).unwrap())
@@ -68,7 +62,6 @@ fn native_inset_clear_matches_completed_content_opacity() {
                 &mut h.atlas,
                 mapping_for(&frame, cw, ch),
                 false,
-                None,
             );
             for alpha in [1.0, 0.5, 0.25] {
                 let placement =
@@ -77,15 +70,7 @@ fn native_inset_clear_matches_completed_content_opacity() {
                 h.renderer
                     .place_native_content_with_opacity(placement, frame.background, alpha);
                 let pixels = read_back(&h);
-                let inset = px(&pixels, 2, 2);
                 let center = px(&pixels, 48, 32);
-                eprintln!(
-                    "native inset {format:?} opacity {alpha}: inset {inset:?}, content {center:?}"
-                );
-                assert!(
-                    inset.iter().zip(center).all(|(a, b)| a.abs_diff(b) <= 1),
-                    "native inset and content must share storage convention: {format:?}/{alpha}: {inset:?} != {center:?}"
-                );
                 let straight = if format.is_srgb() {
                     background.linear_to_srgb()
                 } else {
@@ -113,12 +98,14 @@ fn picture() -> FrameGlyphBuffer {
     let mut frame = FrameGlyphBuffer::with_size(W as f32, H as f32);
     frame.background = Color::BLACK;
     frame.background_alpha = 0.5;
-    frame.set_face(
+    frame.set_face_with_font(
         FaceId::new(0),
         Color::WHITE,
         Some(Color::BLACK),
-        400,
+        "monospace",
+        700,
         false,
+        18.0,
         0,
         None,
         0,
@@ -126,8 +113,9 @@ fn picture() -> FrameGlyphBuffer {
         0,
         None,
     );
-    frame.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::Text, None);
-    frame.add_char('M', 20.0, 16.0, 16.0, 24.0, 20.0, false);
+    let mut frame_b = romacs_display_protocol::FrameGlyphBuilder::new(&mut frame);
+    frame_b.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::Text, None);
+    frame_b.add_char('M', (20.0, 16.0, frame_b.slot_row(16.0)), (16.0, 24.0, 20.0), FaceId::new(0), romacs_display_protocol::BoxVerticalEdges::Both);
     frame
 }
 
@@ -138,7 +126,6 @@ fn render(h: &mut Harness, frame: &FrameGlyphBuffer, view: &wgpu::TextureView) {
         &mut h.atlas,
         mapping_for(frame, W, H),
         false,
-        None,
     );
 }
 
@@ -150,33 +137,6 @@ fn opaque_text(buf: &[u8]) -> usize {
             p[0] > 245 && p[1] > 245 && p[2] > 245 && p[3] == 255
         })
         .count()
-}
-
-#[test]
-fn background_alpha_survives_identity_frame_post() {
-    let Some(mut h) = try_harness() else {
-        eprintln!("SKIP: no GPU adapter");
-        return;
-    };
-    let frame = picture();
-    let src = h
-        .renderer
-        .acquire_snapshot(SnapshotSize::new(W, H).unwrap())
-        .unwrap();
-    render(&mut h, &frame, src.view());
-    let source = compose_surface_wgsl(
-        "fn mainImage(p: vec2<f32>) -> vec4<f32> { return textureSample(iChannel0, iChannel0Sampler, vec2<f32>(p.x, u.iResolution.y-p.y)/u.iResolution.xy); }",
-        &[],
-        SurfaceContract::V1,
-    );
-    h.renderer
-        .set_frame_post(SurfaceShaderLanguage::Wgsl, &source, &[])
-        .unwrap();
-    h.renderer
-        .frame_post_to_view(src.view(), &h.view, W, H, (0.0, 0.0));
-    let pixels = read_back(&h);
-    assert!((127..=129).contains(&px(&pixels, 80, 50)[3]));
-    assert!(opaque_text(&pixels) > 0);
 }
 
 #[test]
@@ -197,7 +157,6 @@ fn child_background_alpha_and_frame_opacity_apply_once() {
                 &mut h.atlas,
                 mapping_for(&parent, W, H),
                 false,
-                None,
             );
             h.renderer
                 .render_child_frame(
@@ -285,65 +244,6 @@ fn colored_uncovered_child_fill_matches_square_and_rounded() {
             centers.push(center);
         }
         assert_eq!(centers[0], centers[1]);
-    }
-}
-
-#[test]
-fn child_char_and_stretch_stipple_is_foreground_at_zero_background() {
-    use romacs_display_protocol::StipplePattern;
-    let mut h = try_harness().expect("GPU adapter required for stipple regression");
-    let mut parent = FrameGlyphBuffer::with_size(W as f32, H as f32);
-    parent.background_alpha = 0.0;
-    for stretch in [false, true] {
-        for background_alpha in [0.0, 0.5] {
-            let mut child = parent.clone();
-            child.background = Color::BLACK;
-            child.background_alpha = background_alpha;
-            child.set_face(
-                FaceId::new(1),
-                Color::WHITE,
-                Some(Color::BLACK),
-                400,
-                false,
-                0,
-                None,
-                0,
-                None,
-                0,
-                None,
-            );
-            child.faces.get_mut(&FaceId::new(1)).unwrap().stipple =
-                Some(Box::new(StipplePattern {
-                    width: 1,
-                    height: 1,
-                    bits: vec![1],
-                }));
-            child.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::Text, None);
-            if stretch {
-                child.add_stretch(20.0, 16.0, 20.0, 20.0, Color::BLACK, FaceId::new(1), false);
-            } else {
-                child.add_char(' ', 20.0, 16.0, 20.0, 20.0, 16.0, false);
-            }
-            for radius in [0.0, 8.0] {
-                for alpha in [1.0, 0.5] {
-                    let view = h.view.clone();
-                    render(&mut h, &parent, &view);
-                    draw_popup(&mut h, &child, radius, alpha);
-                    let pixels = read_back(&h);
-                    let p = px(&pixels, 25, 20);
-                    let expected = if alpha == 1.0 { 255 } else { 187 };
-                    assert!(
-                        p[0].abs_diff(expected) <= 1 && p[1] == p[0] && p[2] == p[0],
-                        "{stretch}/{background_alpha}/{radius}/{alpha}: {p:?}"
-                    );
-                    assert!(p[3].abs_diff((255.0_f32 * alpha).round() as u8) <= 1);
-                    assert_eq!(
-                        px(&pixels, 10, 10)[3],
-                        (255.0 * background_alpha * alpha).round() as u8
-                    );
-                }
-            }
-        }
     }
 }
 

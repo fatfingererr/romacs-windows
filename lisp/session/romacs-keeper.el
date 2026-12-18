@@ -119,14 +119,20 @@ Its :incarnation tells this keeper from another one: a handle saved
 under one incarnation names nothing in another.")
 
 (defun romacs-keeper--attach-socket (socket)
-  "Attach to the keeper at SOCKET, starting one if none answers."
-  (setq romacs-keeper-attachment (romacs-keeper--attach-socket-1 socket)))
+  "Attach to the keeper at SOCKET, starting one if none answers.
+The attachment's plist also names the :socket."
+  (setq romacs-keeper-attachment
+        (append (romacs-keeper--attach-socket-1 socket) (list :socket socket))))
+
+(defun romacs-keeper--unless-attached ()
+  "Signal an error naming the keeper's pid and socket if this session is attached."
+  (when-let* ((pid (romacs-keeper-attached-p)))
+    (error "This session is attached to the keeper with pid %d at %s; detach first"
+           pid (plist-get romacs-keeper-attachment :socket))))
 
 (defun romacs-keeper--attach-socket-1 (socket)
   "Attach to the keeper at SOCKET, starting one if none answers."
-  (when (romacs-keeper-attached-p)
-    (error "This session is attached to the keeper with pid %d; detach first"
-           (romacs-keeper-attached-p)))
+  (romacs-keeper--unless-attached)
   (or (ignore-errors (romacs--keeper-call 'attach socket))
       (progn
         (romacs-keeper--start socket)
@@ -137,23 +143,49 @@ under one incarnation names nothing in another.")
             (unless attached (sleep-for 0.025)))
           (or attached (romacs--keeper-call 'attach socket))))))
 
-(define-error 'romacs-keeper-unreachable "Cannot attach to this session's keeper" 'file-error)
+(define-error 'romacs-keeper-error "Keeper error" 'file-error)
+(define-error 'romacs-keeper-unreachable "Cannot attach to this session's keeper" 'romacs-keeper-error)
+(define-error 'romacs-keeper-unconfigured "The keeper refused this session's settings" 'romacs-keeper-error)
+
+(defun romacs-keeper--configure (socket idle-ms)
+  "Have the keeper at SOCKET, just attached, idle IDLE-MS when left alone.
+Its refusal signals `romacs-keeper-unconfigured', naming SOCKET and the
+cause; whatever ends this early, a quit too, detaches the session."
+  (let ((configured nil))
+    (unwind-protect
+        (condition-case err
+            (progn (romacs--keeper-call 'configure idle-ms)
+                   (setq configured t))
+          (error (signal 'romacs-keeper-unconfigured
+                         (list "The keeper refused this session's settings" socket
+                               (error-message-string err)))))
+      (unless configured
+        (ignore-errors (romacs-keeper-detach))
+        (setq romacs-keeper-attachment nil)))))
 
 (defun romacs-keeper-attach (&optional name)
   "Attach this session to the keeper of session NAME, starting it if needed.
-Return a plist with the keeper's :pid and its :incarnation, which is new
-in a new keeper and unchanged when a keeper replaces itself in place.
-Any failure signals `romacs-keeper-unreachable', naming the socket and
-the cause."
-  (let ((socket nil))
+Return a plist with the keeper's :pid, its :incarnation, which is new in
+a new keeper and unchanged when a keeper replaces itself in place, and
+its :socket.  A session attached already is told so, and a
+`romacs-keeper-idle-seconds' that is no natural number signals
+`wrong-type-argument'.  A keeper that cannot be reached signals
+`romacs-keeper-unreachable', and one that refuses this session's settings
+`romacs-keeper-unconfigured', which leaves the session detached; each
+names the socket and the cause."
+  (romacs-keeper--unless-attached)
+  (let ((idle-ms (* 1000 romacs-keeper-idle-seconds))
+        (socket nil) attachment)
+    (unless (natnump idle-ms)
+      (signal 'wrong-type-argument (list 'natnump romacs-keeper-idle-seconds)))
     (condition-case err
-        (progn
-          (setq socket (romacs-keeper-socket name))
-          (prog1 (romacs-keeper--attach-socket socket)
-            (romacs--keeper-call 'configure (* 1000 romacs-keeper-idle-seconds))))
+        (setq socket (romacs-keeper-socket name)
+              attachment (romacs-keeper--attach-socket socket))
       (error (signal 'romacs-keeper-unreachable
                      (delq nil (list "Cannot attach to this session's keeper" socket
-                                     (error-message-string err))))))))
+                                     (error-message-string err))))))
+    (romacs-keeper--configure socket idle-ms)
+    attachment))
 
 (defun romacs-keeper-detach (&optional quit)
   "Detach from the keeper.

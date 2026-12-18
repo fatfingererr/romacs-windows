@@ -43,7 +43,11 @@ fn run_in(tree: &Path, preloads: &[PathBuf], scratch: &Path, store: &Path, dir: 
     let target = dir.join("target.el");
     let name = dir.file_name().unwrap().to_string_lossy().into_owned();
     fs::write(dir.join("wr-sibling.el"), format!("(defvar wr-sibling-run {name:?})\n(provide 'wr-sibling)\n")).unwrap();
-    fs::write(&target, "(require 'wr-sibling)\n").unwrap();
+    fs::write(&target, "(unless (and after-init-time
+                                 (eq 'messages-buffer-mode
+                                     (buffer-local-value 'major-mode (get-buffer messages-buffer-name))))
+                         (error \"Missing batch startup\"))
+                       (require 'wr-sibling)\n").unwrap();
     let harness = dir.join("harness.el");
     fs::write(&harness, "(defun ert-run-tests-batch (_selector) t)\n").unwrap();
     let reporter = dir.join("reporter.el");
@@ -116,7 +120,8 @@ fn a_world_whose_preloads_change_load_path_is_not_published() {
         std::os::unix::fs::symlink(entry.path(), tree.join("lisp/session").join(entry.file_name())).unwrap();
     }
     let push = tree.join("lisp/session/wr-push.el");
-    fs::write(&push, format!("(push {:?} load-path)\n", tree.join("lisp").display().to_string())).unwrap();
+    fs::write(&push, format!("(unless after-init-time (error \"Preload before startup\"))\n(push {:?} load-path)\n",
+                             tree.join("lisp").display().to_string())).unwrap();
     let store = scratch.join("store");
     fs::create_dir_all(&store).unwrap();
     fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();

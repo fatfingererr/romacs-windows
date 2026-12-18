@@ -333,6 +333,13 @@ pub(crate) fn in_startup() -> bool {
     with_build(|b| b.phase == Phase::Startup).unwrap_or(false)
 }
 
+/// Whether a world build's recipe is running: what a P fact read here
+/// gives is the build host's, which no world may keep.
+// HOST(pure): the world build's recorder: thread-local state, no host access
+pub(crate) fn in_recipe() -> bool {
+    capturing() && with_build(|b| b.phase == Phase::Recipe).unwrap_or(false)
+}
+
 /// `romacs--startup-phase`: enter or leave startup. The bootstrap's single
 /// run may switch, then once an interactive session's file; any other
 /// switch is noted and changes nothing. True when the phase changed.
@@ -381,7 +388,7 @@ pub(crate) fn enter_site(site: impl FnOnce() -> Site) -> SiteGuard {
         return SiteGuard(None);
     }
     let site = Rc::new(site());
-    SiteGuard(with_build(|b| std::mem::replace(&mut b.site, Some(site))))
+    SiteGuard(with_build(|b| b.site.replace(site)))
 }
 
 /// Whether a query of PATH is keyed. A relative PATH resolves against the

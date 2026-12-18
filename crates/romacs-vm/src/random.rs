@@ -71,7 +71,7 @@ impl Random {
     /// get_random: FIXNUM_BITS random bits.
     pub(crate) fn bits(&mut self) -> u64 {
         let mut value = 0u64;
-        for _ in 0..(FIXNUM_BITS + RAND_BITS - 1) / RAND_BITS {
+        for _ in 0..FIXNUM_BITS.div_ceil(RAND_BITS) {
             value = self.next() ^ (value << RAND_BITS) ^ (value >> (64 - RAND_BITS));
         }
         value ^= value >> (64 - FIXNUM_BITS);
@@ -80,7 +80,7 @@ impl Random {
     /// get_random_ulong.
     fn ulong(&mut self) -> u64 {
         let mut value = 0u64;
-        for _ in 0..(64 + RAND_BITS - 1) / RAND_BITS {
+        for _ in 0..64_u32.div_ceil(RAND_BITS) {
             value = self.next() ^ (value << RAND_BITS) ^ (value >> (64 - RAND_BITS));
         }
         value

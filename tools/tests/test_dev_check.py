@@ -534,6 +534,13 @@ class Everything(unittest.TestCase):
         self.assertNotIn('package(', filters)
         self.assertEqual({package for package, _, _ in separate}, {'romacs-vm', 'romacs-vm-gui'})
 
+    def test_the_rest_is_incomplete_and_names_the_command_that_runs_it(self):
+        # romacs#385: never a pass, never "none needed"; exit 2 and the gate's command.
+        (status, summary, findings), _ = self.run_with(0)
+        self.assertEqual(findings, ['fix: run `python3 tools/gate full` for the whole suite here'])
+        self.assertNotIn('none needed', summary + ' '.join(findings))
+        self.assertEqual(check.report([('tests', status, summary, findings)])[1], 2)
+
     def test_a_broken_structural_rule_fails_the_stage(self):
         (status, _, _), _ = self.run_with(4)
         self.assertEqual(status, 'FAIL')

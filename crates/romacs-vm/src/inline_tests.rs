@@ -163,6 +163,9 @@ fn inline_and_generic_agree() {
     for (args, body, call) in [
         ("x", "x", "'(a b)"),
         ("", "17", ""),
+        ("", "nil", ""),
+        ("", "t", ""),
+        ("x", "(+ -13 x)", "55"),
         ("x", "(1+ x)", "41"),
         ("x", "(1- x)", "43"),
         ("x y", "(+ x y)", "20 22"),
@@ -272,6 +275,7 @@ fn inline_type_and_overflow_bailouts_preserve_generic_results() {
 fn inline_rejects_heap_literals_optional_rest_and_nested_calls() {
     for definition in [
         "(defun in-g () '(7 8))",
+        "(defun in-g () 'a-symbol)",
         "(defun in-g () \"literal\")",
         "(defun in-g (&optional x) x)",
         "(defun in-g (&rest x) x)",

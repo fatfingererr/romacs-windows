@@ -131,13 +131,14 @@ impl WgpuRenderer {
     fn draw_pane_vertices(&mut self, render_pass: &mut wgpu::RenderPass<'_>, vertices: &PaneVertices,
                           draw: &super::draw::DrawParameters) -> usize {
         render_pass.set_bind_group(0, draw.binding(), &[]);
-        self.draw_rect_vertex_layer(render_pass, &vertices.dims);
+        let pipelines = std::sync::Arc::clone(&self.pipelines);
+        self.draw_rect_vertex_layer(render_pass, &pipelines.rect, &vertices.dims);
         if let Some(upload) = self.arenas.rounded.upload(&self.device, &self.queue, &vertices.rounded) {
             render_pass.set_pipeline(&self.pipelines.rounded_rect);
             render_pass.set_vertex_buffer(0, upload.buffer_slice());
             render_pass.draw(0..vertices.rounded.len() as u32, 0..1);
         }
-        self.draw_rect_vertex_layer(render_pass, &vertices.edges);
+        self.draw_rect_vertex_layer(render_pass, &pipelines.rect, &vertices.edges);
         (vertices.dims.len() + vertices.edges.len() + vertices.rounded.len()) / 6
     }
 

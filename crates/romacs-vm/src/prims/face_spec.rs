@@ -469,12 +469,12 @@ fn result_held(keys: &FaceKeys, memo: &[Value], at: usize, lface: &[Value]) -> b
 
 enum Memoed { Done, Replay { record: bool } }
 
-/// A defface-only face's recalculation from its memo, where its inputs and
-/// the frame class are ones a replay has already answered: the same
-/// vector, or the recorded slots stored, which is what the replay writes.
-/// The live vector is the check, so nothing has to report writing to it.
-fn from_memo(cx: &mut Leaf<'_>, keys: &FaceKeys, class: &Class, face: Value, frame: Value, lface: Value, props: &FaceProps, resources: Value, shown: bool)
-    -> std::result::Result<Memoed, Fault> {
+/// A defface-only face's recalculation from its memo, in place of REPLAY when
+/// its inputs and frame class are ones a replay has already answered: the same
+/// vector, or the recorded slots stored, which is what the replay writes. The
+/// live vector is the check, so nothing has to report writing to it.
+fn from_memo(cx: &mut Leaf<'_>, replay: &Replay, props: &FaceProps, resources: Value) -> std::result::Result<Memoed, Fault> {
+    let (keys, class, face, frame, lface) = (&replay.keys, &replay.class, replay.face, replay.frame, replay.lface);
     let memos = cx.face_memos(frame, false)?;
     if memos == Value::NIL { return Ok(Memoed::Replay { record: true }); }
     let memo = cx.face_memo(memos, face);
@@ -489,7 +489,7 @@ fn from_memo(cx: &mut Leaf<'_>, keys: &FaceKeys, class: &Class, face: Value, fra
     if held[at + RESULT_VALIDATE] != Value::NIL { return Ok(Memoed::Replay { record: true }); }
     let mut writes = [Value::NIL; LFACE_VECTOR_SIZE];
     writes.copy_from_slice(&held[at + RESULT_SLOTS..at + RESULT_SLOTS + LFACE_VECTOR_SIZE]);
-    if shown { cx.clear_face_cache(); }
+    if replay.shown { cx.clear_face_cache(); }
     for (index, &value) in writes.iter().enumerate().skip(1) {
         if value != keys.unwritten { cx.vector_set(lface, slot_value(index), value)?; }
     }
@@ -546,13 +546,13 @@ fn recalc_in(cx: &mut Leaf<'_>, keys: &FaceKeys, class: &mut Class, face: Value,
     let shown = super::face::displayed_faces(cx, frame)? && props.no_inherit == Value::NIL;
     let resources = cx.variable_value(keys.face_x_resources)?.unwrap_or(Value::NIL);
     let mut record = false;
+    let mut replay = Replay { keys: *keys, class: *class, face, frame, lface, effects, shown, invalidated: false, reentered: false, written: 0, inherits: 0 };
     if !effects && props.theme_face == Value::NIL && props.over == Value::NIL {
-        match from_memo(cx, keys, class, face, frame, lface, &props, resources, shown)? {
+        match from_memo(cx, &replay, &props, resources)? {
             Memoed::Done => return Ok(Value::NIL),
             Memoed::Replay { record: wanted } => record = wanted,
         }
     }
-    let mut replay = Replay { keys: *keys, class: *class, face, frame, lface, effects, shown, invalidated: false, reentered: false, written: 0, inherits: 0 };
     replay.run(cx, &props)?;
     *class = replay.class_now(cx)?;
     if record { record_memo(cx, &replay, &props, resources)?; }
@@ -709,12 +709,12 @@ fn romacs_face_restore(cx, face: Value, frame: Value, saved: Value) {
         }
         None => None,
     };
-    for index in 1..LFACE_VECTOR_SIZE.min(held.len()) {
+    for (index, &value) in held.iter().enumerate().take(LFACE_VECTOR_SIZE).skip(1) {
         let current = cx.vector_get(lface, slot_value(index))?;
-        if cx.equal(current, held[index]).map_err(|_| Fault::Circular(current))? { continue; }
+        if cx.equal(current, value).map_err(|_| Fault::Circular(current))? { continue; }
         match &mut replay {
-            Some(replay) => replay.store(cx, index, held[index])?,
-            None => { cx.vector_set(lface, slot_value(index), held[index])?; }
+            Some(replay) => replay.store(cx, index, value)?,
+            None => { cx.vector_set(lface, slot_value(index), value)?; }
         }
     }
     Ok(Value::NIL)
@@ -746,11 +746,16 @@ fn romacs_recalc_all_faces(cx, frame: Value) {
     Ok(Value::NIL)
 }}
 
-/// Whether FACE on FRAME is left alone when the background mode changes.
-fn locally_modified(cx: &mut Leaf<'_>, keys: &FaceKeys, class: &Class, face: Value, frame: Value, shown: Value, own: Value, memos: Value) -> std::result::Result<bool, Fault> {
+/// `romacs--faces-modified-on''s scan of FRAME: the selected frame's faces
+/// (SHOWN), FRAME's own (OWN) and its memos, the same for every face.
+struct ModifiedScan { keys: FaceKeys, class: Class, frame: Value, shown: Value, own: Value, memos: Value }
+
+/// Whether FACE on SCAN's frame is left alone when the background mode changes.
+fn locally_modified(cx: &mut Leaf<'_>, scan: &ModifiedScan, face: Value) -> std::result::Result<bool, Fault> {
+    let (keys, class, frame) = (&scan.keys, &scan.class, scan.frame);
     let props = cx.face_props(face)?;
     if props.over != Value::NIL { return Ok(false); }
-    let lface = cx.face_memo(shown, face);
+    let lface = cx.face_memo(scan.shown, face);
     if lface == Value::NIL { return Ok(true); }
     let spec = [props.customized, props.saved, props.defface].into_iter().find(|&spec| spec != Value::NIL).unwrap_or(Value::NIL);
     let matched = |cx: &mut Leaf<'_>| -> std::result::Result<bool, Fault> {
@@ -759,12 +764,12 @@ fn locally_modified(cx: &mut Leaf<'_>, keys: &FaceKeys, class: &Class, face: Val
     };
     // The memo keeps GNU's answer for the vector a replay left.
     let resources = cx.variable_value(keys.face_x_resources)?.unwrap_or(Value::NIL);
-    let memo = if memos == Value::NIL || props.theme_face != Value::NIL { Value::NIL } else { cx.face_memo(memos, face) };
+    let memo = if scan.memos == Value::NIL || props.theme_face != Value::NIL { Value::NIL } else { cx.face_memo(scan.memos, face) };
     let known = cx.vector_slots(memo).filter(|held| memo_current(held, &props, resources) && held[MEMO_STABLE] != Value::NIL)
         .and_then(|held| memo_result(held, class).map(|at| (at, held[at + RESULT_MATCH])));
     let Some((at, answer)) = known else { return Ok(!matched(cx)?) };
     // The memo is FRAME's: the answer stands while FRAME's vector does.
-    let target = if own == Value::NIL { Value::NIL } else { cx.face_memo(own, face) };
+    let target = if scan.own == Value::NIL { Value::NIL } else { cx.face_memo(scan.own, face) };
     let held = cx.vector_slots(memo).expect("a memo is a vector");
     let Some(vector) = cx.vector_slots(target) else { return Ok(!matched(cx)?) };
     if !result_held(keys, held, at, vector) { return Ok(!matched(cx)?); }
@@ -781,23 +786,18 @@ fn locally_modified(cx: &mut Leaf<'_>, keys: &FaceKeys, class: &Class, face: Val
 // faces.
 defsubr! { name = "romacs--faces-modified-on", gnu = "romacs:faces", effect = Reads,
 fn romacs_faces_modified_on(cx, frame: Value) {
-    // `frame-set-background-mode''s scan: faces that don't match their
-    // specs were modified on FRAME, and a mode change leaves them alone. A
-    // frame showing another's faces recalculates none, so has none to keep.
     let keys = cx.face_keys();
     let frame = cx.face_frame(frame, true)?;
     if cx.frame_shares_faces(frame)? { return Ok(Value::NIL); }
     let selected = cx.face_frame(Value::NIL, true)?;
     let owner = cx.face_owner(selected)?;
-    let shown = cx.face_table(owner, true)?;
-    let own = cx.face_table(frame, false)?;
-    let memos = cx.face_memos(frame, false)?;
-    let class = frame_class(cx, &keys, frame)?;
+    let (shown, own, memos) = (cx.face_table(owner, true)?, cx.face_table(frame, false)?, cx.face_memos(frame, false)?);
+    let scan = ModifiedScan { class: frame_class(cx, &keys, frame)?, keys, frame, shown, own, memos };
     let mut faces = cx.face_ids()?;
     faces.sort_unstable_by_key(|&(id, _)| std::cmp::Reverse(id));
     let mut modified = Value::NIL;
     for (_, face) in faces {
-        if locally_modified(cx, &keys, &class, face, frame, shown, own, memos)? { modified = cx.cons(face, modified); }
+        if locally_modified(cx, &scan, face)? { modified = cx.cons(face, modified); }
         cx.face_loop_quit()?;
     }
     Ok(modified)

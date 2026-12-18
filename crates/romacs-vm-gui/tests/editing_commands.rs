@@ -212,7 +212,7 @@ fn editing_failures_quit_and_one_key_registers_preserve_the_document() {
     }
     assert_eq!(printed(&mut vm, "(get-register ?z)"), "\"first λ\"", "REGISTER_READER_ACCEPTS_ONE_KEY_WITHOUT_RETURN");
     vm.eval_source("(goto-char 2) (set-mark 6)").unwrap();
-    let mut presentation = presentation::Presentation::new();
+    let mut presentation = presentation::Presentation::default();
     presentation.command(&mut vm, &mut commands, CommandEvent::Character(65)).unwrap();
     assert_eq!(printed(&mut vm, "mark-active"), "nil", "ORDINARY_EDIT_DEACTIVATES_REGION");
 }
@@ -247,7 +247,7 @@ fn eval_expression_and_buffer_motion_are_real_editor_commands() {
                "(t eval-expression t beginning-of-buffer)", "EDITING_EVAL_AND_BUFFER_MOTION_BOUND");
     input(&mut vm, "(+ 20 22)\r");
     let mut commands = command::Commands::default();
-    let mut presentation = presentation::Presentation::new();
+    let mut presentation = presentation::Presentation::default();
     let result = presentation.command(&mut vm, &mut commands, CommandEvent::Character(134217786)).unwrap().unwrap();
     assert!(result.signal.is_none(), "EVAL_EXPRESSION_EXECUTES: {result:?}");
     assert_eq!(printed(&mut vm, "(list (car values) (point) (buffer-string))"), "(42 5 \"first λ\\nsecond\\n\")", "EVAL_EXPRESSION_PRESERVES_DOCUMENT");

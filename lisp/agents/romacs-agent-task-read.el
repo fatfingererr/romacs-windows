@@ -77,6 +77,19 @@ watches, its context used of its window, and its workers
      "contextWindow" (funcall null (romacs-agent-summary-context-window summary))
      "workers" (vconcat (mapcar #'romacs-agent-task-read--worker (romacs-agent-summary-children-rows summary))))))
 
+(defun romacs-agent-task-read-messages (summary)
+  "What the session SUMMARY says of the messages sent it, as an object:
+queued, those waiting for it (`romacs-agent-sent-queued-json'); and,
+when its parent sent it any numbered (`romacs-agent-sent-read'),
+lastMessageRead, the last its last result's turn had (null: none known),
+and unreadMessages, those that result predates."
+  (let ((object (romacs-mcp--object "queued" (romacs-agent-sent-queued-json (romacs-agent-summary-queued summary)))))
+    (when-let* ((read (romacs-agent-sent-read (romacs-agent-summary-parent-messages summary)
+                                              (romacs-agent-summary-done-seq summary))))
+      (puthash "lastMessageRead" (if (memql (car read) '(nil 0)) :null (car read)) object)
+      (puthash "unreadMessages" (vconcat (cdr read)) object))
+    object))
+
 (defun romacs-agent-task-read-workers-active (summary)
   "How many of the session SUMMARY says's workers still go on: their state
 key one of `romacs-agent-ui--live-keys'."

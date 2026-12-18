@@ -170,7 +170,7 @@ impl Vm {
         // buffer-local value is its buffer's (`PerBuffer`).
         for (slot, s) in self.slots.iter().enumerate() {
             if s.home.reclaimable() { continue; }
-            values.extend([s.function, s.plist, s.raw_value(), self.slots.names()[slot]]);
+            values.extend([s.function, s.macro_cell, s.plist, s.raw_value(), self.slots.names()[slot]]);
             if let Some(Some(VariableRedirect::Alias(target))) = self.variable_redirects.get(slot) {
                 values.push(Value::reference(target + 1, 7));
             }
@@ -232,7 +232,7 @@ impl Vm {
                 let slot = v.payload() as usize - 1;
                 if self.reclaimable(slot) && r.symbols.insert(slot) {
                     let s = &self.slots[slot];
-                    values.extend([self.slots.names()[slot], s.raw_value(), s.function, s.plist]);
+                    values.extend([self.slots.names()[slot], s.raw_value(), s.function, s.macro_cell, s.plist]);
                     if let Some(Some(VariableRedirect::Alias(target))) = self.variable_redirects.get(slot) {
                         values.push(Value::reference(target + 1, 7));
                     }

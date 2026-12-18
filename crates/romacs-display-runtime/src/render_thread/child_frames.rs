@@ -35,9 +35,6 @@ pub(crate) struct ChildFrameEntry {
     pub z_path: Vec<i32>,
     /// Frame counter when this entry was last updated
     pub last_updated: u64,
-    /// Unique per-install stamp; the face aggregation signature uses it to
-    /// detect that this entry's frame payload was replaced.
-    pub ingest_seq: u64,
     /// How far its first appearance has eased in.
     pub reveal: reveal::Reveal,
     /// What the render pass last drew of it; None when its last pass did
@@ -141,7 +138,7 @@ impl ChildFrameManager {
         let z_order = buf.frame_placement.z_order();
         let existing = self.frames.get_mut(&frame_id.get());
 
-        let glyph_count = buf.glyphs.len();
+        let glyph_count = buf.len();
         if let Some(entry) = existing
             && entry.frame == buf
         {
@@ -208,7 +205,6 @@ impl ChildFrameManager {
             clip_in_root: placed.clip_in_root(),
             z_path: placed.z_path().to_vec(),
             last_updated: self.frame_counter,
-            ingest_seq: super::frame_state::next_scene_generation(),
             reveal: carried.reveal,
             last_drawn: carried.last_drawn,
         };
@@ -254,19 +250,6 @@ impl ChildFrameManager {
                 return subtree;
             }
         }
-    }
-
-    pub(crate) fn subtree_presentations(&self, frame_id: u64) -> Vec<u64> {
-        let mut presentations = self
-            .subtree_frame_ids(frame_id)
-            .into_iter()
-            .filter_map(|id| self.frames.get(&id))
-            .map(|entry| entry.frame.presentation_id.get())
-            .filter(|presentation| *presentation != 0)
-            .collect::<Vec<_>>();
-        presentations.sort_unstable();
-        presentations.dedup();
-        presentations
     }
 
     /// Remove child frames not updated in the last `max_age` poll cycles.

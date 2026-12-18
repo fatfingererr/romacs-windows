@@ -21,6 +21,8 @@
 (defvar rlt-uk-map)
 (defvar rlt-op-limit)
 (defvar rlt-op-set)
+(defvar rlt-or-limit)
+(defvar rlt-or-set)
 (defvar rlt-dv-table)
 (defvar rlt-dv-count)
 (defvar rlt-dv-width)
@@ -660,6 +662,36 @@ and a build of that commit: a plist `:top', `:src', `:build', `:commit'."
     (romacs-live-tests--git (plist-get fx :src) "checkout" "--" "lisp")
     (romacs-live-tests--update fx)
     (should (= (funcall 'rlt-pb-f) 1))
+    (should-not romacs-live-ledger)))
+
+(ert-deftest romacs-live-a-retried-revert-gives-an-option-the-builds-default ()
+  ;; A revert that signals after its `defcustom's ran leaves the build's
+  ;; standard with the patch's value: the retry compares with the
+  ;; standard seen before the first attempt, not the one the failure left.
+  (romacs-live-tests--with fx
+      `(("lisp/rlt-or.el" . ,(romacs-live-tests--file "rlt-or"
+                                 "(defcustom rlt-or-limit 1 \"A limit.\" :type 'integer :group 'romacs-live)"
+                                 "(defcustom rlt-or-set 1 \"Set by the user.\" :type 'integer :group 'romacs-live)"
+                                 "(when (bound-and-true-p rlt-or-fail) (error \"broken\"))")))
+    (defvar rlt-or-fail nil)
+    (require 'rlt-or)
+    (setopt rlt-or-set 7)
+    (romacs-live-tests--edit fx "lisp/rlt-or.el"
+                             (romacs-live-tests--file "rlt-or"
+                                 "(defcustom rlt-or-limit 2 \"A limit.\" :type 'integer :group 'romacs-live)"
+                                 "(defcustom rlt-or-set 2 \"Set by the user.\" :type 'integer :group 'romacs-live)"
+                                 "(when (bound-and-true-p rlt-or-fail) (error \"broken\"))"))
+    (romacs-live-tests--update fx)
+    (should (= rlt-or-limit 2))
+    (romacs-live-tests--git (plist-get fx :src) "checkout" "--" "lisp")
+    (setq rlt-or-fail t)
+    (should (equal (plist-get (romacs-live-tests--update fx) :failed) "lisp/rlt-or.el"))
+    (should (eq (plist-get (car (plist-get romacs-live-ledger :entries)) :state) 'partial))
+    (setq rlt-or-fail nil)
+    (romacs-live-tests--update fx)
+    (should (= rlt-or-limit 1))
+    (should (= rlt-or-set 7))
+    (should-not (get 'rlt-or-limit 'romacs-live-standard))
     (should-not romacs-live-ledger)))
 
 (ert-deftest romacs-live-a-quit-in-a-load-leaves-it-partial ()

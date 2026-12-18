@@ -10,8 +10,9 @@
 //! extents for ascent/descent.
 //!
 //! This module reproduces that with FreeType directly:
-//! - per-glyph width = hinted `FT_Load_Char(FT_LOAD_DEFAULT)` advance,
-//!   rounded from 26.6 to integer pixels (cairo hint-metrics equivalent);
+//! - per-glyph width = the `FT_LOAD_TARGET_LIGHT` advance (Cairo's load
+//!   under Fontconfig's default hintslight), rounded from 26.6 to integer
+//!   pixels (cairo hint-metrics equivalent);
 //! - ascent/descent = rounded FT size metrics (what cairo's font extents
 //!   report for an FT backend with hint-metrics on).
 //!
@@ -38,39 +39,6 @@ pub struct FontPxMetrics {
     pub average_width: i32,
     /// ftcrfont_open's `underline_position' and `underline_thickness'.
     pub underline: romacs_display_protocol::font::FontUnderline,
-}
-
-/// Hinted horizontal advances measured in device pixels for ASCII printable
-/// glyphs of one exact opened font instance.
-///
-/// GNU's Cairo display backend stores these integer advances on the opened
-/// font and xdisp uses them directly for ordinary characters.  Keeping the
-/// coordinate domain in the type prevents a HiDPI device width from being
-/// mistaken for logical layout geometry.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DeviceAsciiAdvances {
-    device_pixel_size: u32,
-    widths: [i32; 128],
-}
-
-impl DeviceAsciiAdvances {
-    #[must_use]
-    pub const fn device_pixel_size(&self) -> u32 {
-        self.device_pixel_size
-    }
-
-    /// Convert one printable ASCII advance to the logical-pixel domain used
-    /// by the display matrix.
-    #[must_use]
-    pub fn logical_advance(
-        &self,
-        ch: char,
-        device_scale: romacs_display_protocol::geometry::DeviceScale,
-    ) -> Option<f32> {
-        let index = usize::try_from(u32::from(ch)).ok()?;
-        let width = *self.widths.get(index)?;
-        (width > 0).then(|| width as f32 / device_scale.get())
-    }
 }
 
 use freetype::Library;
@@ -110,40 +78,6 @@ fn probe_px_metrics(
     None
 }
 
-/// Open one exact Fontconfig/FreeType face at its device-pixel size
-/// and capture the per-glyph advances GNU's Cairo backend gives xdisp
-/// for ASCII printables.
-pub fn probe_device_ascii_advances(
-    file: &str,
-    face_selector: u32,
-    device_pixel_size: u32,
-    wght: Option<f32>,
-) -> Option<DeviceAsciiAdvances> {
-    let library = Library::init().ok()?;
-    let mut face = library.new_face(file, face_selector as isize).ok()?;
-    if let Some(wght) = wght {
-        apply_wght_axis(&library, &mut face, wght);
-    }
-    let device_pixel_size = device_pixel_size.max(1);
-    face.set_pixel_sizes(device_pixel_size, device_pixel_size).ok()?;
-
-    let mut widths = [0; 128];
-    let load_flags = LoadFlag::TARGET_LIGHT;
-    for byte in 32u8..127 {
-        if face.load_char(usize::from(byte), load_flags).is_err()
-            && face.load_glyph(0, load_flags).is_err()
-        {
-            continue;
-        }
-        let advance = face.glyph().advance().x;
-        widths[usize::from(byte)] = ((advance + 32) >> 6) as i32;
-    }
-    Some(DeviceAsciiAdvances {
-        device_pixel_size,
-        widths,
-    })
-}
-
 /// The `wght` design-axis values of a variable font's fvar NAMED
 /// INSTANCES (OT axis units == CSS weight), sorted ascending and
 /// deduped. Empty for a non-variable font or one whose instances omit
@@ -151,8 +85,8 @@ pub fn probe_device_ascii_advances(
 ///
 /// GNU/fontconfig expose named instances as separate font entities,
 /// so weight resolution snaps a request to the nearest instance
-/// rather than synthesizing an arbitrary axis value
-/// (font_match::resolve_requested_weight).
+/// rather than synthesizing an arbitrary axis value (the renderer's
+/// emergency weight matching snaps to these).
 pub fn named_instance_wght_values(file: &str, face_index: u32) -> Vec<u16> {
     let Ok(library) = Library::init() else {
         return Vec::new();
@@ -209,19 +143,6 @@ pub fn named_instance_variation_coords(
         .filter(|&(axis, value)| *value != axis.default)
         .filter_map(|(axis, value)| FontVariationCoord::try_new(axis.tag as u32, *value as f32 / 65536.0))
         .collect()
-}
-
-/// PostScript name of the exact FreeType face or named instance.
-///
-/// `face_selector` intentionally keeps Fontconfig's high named-instance
-/// bits; opening that selector is what makes FreeType report names such
-/// as `NotoSans-Bold` instead of the variable file's default name.
-pub fn postscript_name(file: &str, face_selector: u32) -> Option<String> {
-    let library = Library::init().ok()?;
-    library
-        .new_face(file, face_selector as isize)
-        .ok()?
-        .postscript_name()
 }
 
 /// Set the `wght` design axis (OT axis units == CSS weight), leaving

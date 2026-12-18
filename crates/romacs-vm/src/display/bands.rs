@@ -4,6 +4,11 @@ use super::{FaceTable, TableRef, mode_line};
 use crate::{Form, Result, Value, Vm, coordinates::ByteOffset, data::{self, Object}, properties::Key};
 use romacs_layout_input::{BandStretches, FaceHandle, FaceRun, Stretch, StretchWidth, TextSlice};
 
+/// Values over byte ranges.
+type Ranged<T> = Vec<(std::ops::Range<usize>, T)>;
+/// A projected form's object, or the form itself (by address) to evaluate.
+type Identity = std::result::Result<Value, *const Form>;
+
 /// The bands redisplay built for a window, before their faces.
 #[derive(Default)]
 pub(super) struct Bands {
@@ -31,8 +36,8 @@ pub(super) fn band_slice(vm: &Vm, table: &FaceTable, band: mode_line::Band, base
 /// one placeholder space, the stretch at its byte. `format-mode-line'
 /// keeps them; a subject with a control character in a header line is
 /// drawn, never refused.
-pub(super) fn shown_band<T>(text: &str, runs: Vec<(std::ops::Range<usize>, T)>, spaces: &[(std::ops::Range<usize>, StretchWidth)])
-                 -> (String, Vec<(std::ops::Range<usize>, T)>, Vec<Stretch>) {
+pub(super) fn shown_band<T>(text: &str, runs: Ranged<T>, spaces: &[(std::ops::Range<usize>, StretchWidth)])
+                 -> (String, Ranged<T>, Vec<Stretch>) {
     if spaces.is_empty() && !text.chars().any(char::is_control) {
         return (text.to_owned(), runs, vec![]);
     }
@@ -152,7 +157,7 @@ impl Vm {
     /// have one; an integer, no properties. Batch formats nothing.
     pub(crate) fn format_mode_line(&mut self, args: &[Value]) -> Result<Value> {
         let (format, face, window, buffer) = self.resolve_format_mode_line_args(args)?;
-        let noninteractive = self.slot("noninteractive");
+        let noninteractive = self.known_slot(crate::known::Known::Noninteractive);
         let target = if face.integer_value().is_some() || matches!(self.object_if(face), Some(Object::Bignum(_))) {
             mode_line::Target::NoProp
         } else {
@@ -231,10 +236,10 @@ impl Vm {
         // A run is the adjacent pieces whose value is one object: a string's
         // own property is the object it carries (split at every face or
         // help boundary), a `:propertize''s the datum all its pieces share.
-        let identity = |vm: &mut Vm, form: &std::sync::Arc<Form>| -> Result<std::result::Result<Value, *const Form>> {
+        let identity = |vm: &mut Vm, form: &std::sync::Arc<Form>| -> Result<Identity> {
             Ok(match &**form { Form::Object(object) => Ok(object.value(vm)?), _ => Err(std::sync::Arc::as_ptr(form)) })
         };
-        let mut runs: Vec<(std::ops::Range<usize>, &std::sync::Arc<Form>, std::result::Result<Value, *const Form>)> = vec![];
+        let mut runs: Vec<(std::ops::Range<usize>, &std::sync::Arc<Form>, Identity)> = vec![];
         for (range, projected) in props {
             let Some((_, form)) = projected.iter().find(|(name, _)| *name == "display") else { continue };
             let id = identity(self, form)?;

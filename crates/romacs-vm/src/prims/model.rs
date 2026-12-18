@@ -1,17 +1,17 @@
 //! Native 3D models drawn by the GPU renderer (lisp/graphics/romacs-model.el,
 //! prim/leaf/model.rs) and pure Rust scene validation / camera visibility
-//! shared via `romacs_display_protocol::model`.
+//! shared via `romacs_model`.
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
-use romacs_display_protocol::model::obj::{
+use romacs_model::obj::{
     MAX_OBJ_FILE_BYTES, ObjError, ObjLimits, ObjMesh, ObjParser, READ_CHUNK,
 };
-use romacs_display_protocol::model::scene::{
+use romacs_model::scene::{
     BarycentricError, MAX_MODEL_TRIANGLES, MAX_MODEL_VERTICES, SceneError, barycentric,
     validate_mesh_triangles,
 };
-use romacs_display_protocol::model::validate::{
+use romacs_model::validate::{
     CameraRequest, MAX_MANIFEST_BYTES, OrderedJson, SceneBudget, SceneValidationError,
     ValidatedScene, format_revision_lisp, parse_manifest, validate_scene_geometry_cancellable,
 };
@@ -72,10 +72,6 @@ fn romacs_model_resize(cx, id: Value, req: Value, width: Value, height: Value) {
 // Request REQ: keep model ID's last picture and stop its interaction.
 defsubr! { name = "romacs-model--freeze", gnu = "romacs:display", effect = Global,
 fn romacs_model_freeze(cx, id: Value, req: Value) { cx.model_freeze(id, req) }}
-
-// Free surface ID now: t if it was live, nil if already freed or unknown.
-defsubr! { name = "romacs-surface-destroy", gnu = "romacs:display", effect = Global,
-fn romacs_surface_destroy(cx, id: Value) { cx.surface_destroy(id) }}
 
 // Validate scene JSON FILE and all referenced OBJ geometry in one pass.
 // Optional LICENSE and SOURCE override manifest provenance.  When TARGET,

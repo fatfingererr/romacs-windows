@@ -53,42 +53,48 @@ pub(crate) fn capitalized(cx: &mut Leaf<'_>, object: Value, initials: bool) -> O
 /// the syntax prefix flag (PREFIXES) starts no word.
 pub(crate) fn capitalized_chars(cx: &mut Leaf<'_>, chars: &[u32], prefixes: Option<&[bool]>, initials: bool) -> std::result::Result<Vec<CaseMapping>, Fault> {
     let words = word_flags(cx, chars)?;
-    let (multibyte, up, down) = cx.capitalization_readers(initials)?;
-    let mut inword = false;
-    let mut cased = Vec::with_capacity(chars.len());
-    for (i, &code) in chars.iter().enumerate() {
-        let special = |full: &'static [u32]| (full.len() > 1).then(|| CaseMapping::Expansion(full.to_vec()));
-        let row = mapping(code);
-        let out = if inword {
-            if let Some(down) = &down {
-                let mapped = row.and_then(|r| special(r.3)).map_or_else(
-                    || down.character(code, multibyte).map(CaseMapping::One), Ok)?;
-                if code == 0x3a3 && mapped.as_slice() != [code] && !words.get(i + 1).copied().unwrap_or(false) {
-                    CaseMapping::One(0x3c2)
+    let (mut inword, mut i) = (false, 0);
+    // Polled between chunks, each with its own readers.
+    cx.per_code_polled(chars, |cx, part| {
+        let (multibyte, up, down) = cx.capitalization_readers(initials)?;
+        let mut cased = Vec::with_capacity(part.len());
+        for &code in part {
+            let special = |full: &'static [u32]| (full.len() > 1).then(|| CaseMapping::Expansion(full.to_vec()));
+            let row = mapping(code);
+            let out = if inword {
+                if let Some(down) = &down {
+                    let mapped = row.and_then(|r| special(r.3)).map_or_else(
+                        || down.character(code, multibyte).map(CaseMapping::One), Ok)?;
+                    if code == 0x3a3 && mapped.as_slice() != [code] && !words.get(i + 1).copied().unwrap_or(false) {
+                        CaseMapping::One(0x3c2)
+                    } else {
+                        mapped
+                    }
                 } else {
-                    mapped
+                    CaseMapping::One(code)
                 }
             } else {
-                CaseMapping::One(code)
-            }
-        } else {
-            row.and_then(|r| special(r.2)).map_or_else(
-                || word_start(code, |code| up.character(code, multibyte)).map(CaseMapping::One), Ok)?
-        };
-        cased.push(out);
-        inword = words[i] && (inword || !prefixes.is_some_and(|p| p[i]));
-    }
-    Ok(cased)
+                row.and_then(|r| special(r.2)).map_or_else(
+                    || word_start(code, |code| up.character(code, multibyte)).map(CaseMapping::One), Ok)?
+            };
+            cased.push(out);
+            inword = words[i] && (inword || !prefixes.is_some_and(|p| p[i]));
+            i += 1;
+        }
+        Ok(cased)
+    })
 }
 
 /// Whether each of CHARS is a word character to casefiddle.c: the
 /// current syntax table, else GNU's standard syntax.
 pub(crate) fn word_flags(cx: &mut Leaf<'_>, chars: &[u32]) -> std::result::Result<Vec<bool>, Fault> {
-    let defaults: Vec<u8> = chars.iter().map(|&code| {
-        let i = WORD_RANGES.partition_point(|row| row.1 < code);
-        WORD_RANGES[i].2
-    }).collect();
-    cx.casing_word_flags(chars, &defaults)
+    cx.per_code_polled(chars, |cx, part| {
+        let defaults: Vec<u8> = part.iter().map(|&code| {
+            let i = WORD_RANGES.partition_point(|row| row.1 < code);
+            WORD_RANGES[i].2
+        }).collect();
+        cx.casing_word_flags(part, &defaults)
+    })
 }
 
 defsubr! { name = "capitalize", gnu = "casefiddle.c:400", effect = Reads,

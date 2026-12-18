@@ -3,7 +3,7 @@
 use crate::db::index::update_message_excluded_mask;
 use crate::db::search::params_to_values;
 use crate::db::threads::refresh_one_thread;
-use crate::maildir::{apply_flag_rename, plan_flag_rename};
+use crate::maildir::{apply_flag_rename, is_archive_export_folder, plan_flag_rename};
 use crate::model::MailError;
 use crate::query::compiler::compile_message_where;
 use rusqlite::{Connection, params};
@@ -195,15 +195,18 @@ fn mirror_maildir_flags(tx: &Connection, msg_id: i64) -> Result<(), MailError> {
         out
     };
     let paths = {
-        let mut stmt = tx.prepare_cached("SELECT path FROM files WHERE message_id = ?1")?;
-        let iter = stmt.query_map([msg_id], |r| r.get::<_, String>(0))?;
+        let mut stmt = tx.prepare_cached("SELECT folder, path FROM files WHERE message_id = ?1")?;
+        let iter = stmt.query_map([msg_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
         let mut out = Vec::new();
         for p in iter {
             out.push(p?);
         }
         out
     };
-    for old_str in paths {
+    for (folder, old_str) in paths {
+        if is_archive_export_folder(&folder) {
+            continue;
+        }
         let old_path = Path::new(&old_str);
         if !old_path.is_file() {
             continue;

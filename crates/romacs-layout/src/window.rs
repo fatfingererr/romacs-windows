@@ -9,10 +9,10 @@ use crate::fringe::{self, RowMarks};
 use crate::line::{LineText, LineView, Lines};
 use crate::rows::{Cache, drawn};
 use crate::faces::Faces;
-use crate::wrap::{Ask, Clip, Context, Fill, Ink, Mode, Op, Pointed, Restart, Row as Wrapped, Started, Walk, Walked, settled_cursor};
-use crate::{CursorRect, Metrics, add_cursor, ink, px};
-use romacs_display_protocol::frame_glyphs::GlyphRowRole;
-use romacs_display_protocol::{Color, DisplayWindowId, FaceId, FrameGlyph, FrameGlyphBuffer, Rect};
+use crate::wrap::{Ask, Clip, Context, Mode, Pointed, Restart, Row as Wrapped, Started, Walk, Walked, settled_cursor};
+use crate::{CursorRect, Metrics, add_cursor, frozen, ink, px};
+use romacs_display_protocol::frame_glyphs::{FrameGlyphBuilder, GlyphRowRole};
+use romacs_display_protocol::{Color, DisplayWindowId, FaceId, Rect};
 use std::ops::Not;
 use crate::faces::Fonts;
 use romacs_layout_input::{FaceHandle, Hscroll, LineNumbers, LineWrap, PointPlace, Row, TextSlice, WindowEnd, WindowSnapshot};
@@ -280,7 +280,7 @@ pub(crate) enum Paint { No, Whole, Cursor }
 /// FRAME, paint it there at OX, OY, its ink reaching into PADDING beside
 /// its box, or as PAINT says only its cursor, with CURSOR where it owns one.
 // SMELL(long-function): the window's one pass, from its inputs to its paint, kept in its order.
-pub(crate) fn append_window(snapshot: &WindowSnapshot, mut frame: Option<&mut FrameGlyphBuffer>, kept: &mut Kept, (ox, oy): (f32, f32), padding: ink::Room,
+pub(crate) fn append_window(snapshot: &WindowSnapshot, mut frame: Option<&mut FrameGlyphBuilder<'_>>, kept: &mut Kept, (ox, oy): (f32, f32), padding: ink::Room,
                             cursor: Option<(bool, Color)>, paint: Paint) -> Result<WindowEnd, String> {
     // A body width of zero is legal: an empty body paints nothing and
     // displays nothing, which makes window-end equal window-start.
@@ -344,16 +344,15 @@ pub(crate) fn append_window(snapshot: &WindowSnapshot, mut frame: Option<&mut Fr
         return Ok(view.end);
     }
     let (metrics, glyphless) = published.expect("a paint published its faces");
-    let ids = Ids { base: face_base, len: u32::try_from(snapshot.faces.len()).map_err(|e| e.to_string())? };
-    let (area, room) = (Rect::new(ox, oy, px::of(snapshot.width), body_height), ink::Room::of(&snapshot.chrome, padding));
+    let ids = frozen::Ids { base: face_base, len: u32::try_from(snapshot.faces.len()).map_err(|e| e.to_string())? };
+    let area = Rect::new(ox, oy, px::of(snapshot.width), body_height);
+    let placing = frozen::Window { id: window, area, room: ink::Room::of(&snapshot.chrome, padding), ids };
     for placed in &view.placed {
-        let slots = pass.slots(&placed.seen);
         let origin = (ox - placed.shift, oy + placed.y);
-        let from = frame.glyphs.len();
-        if let Some(ops) = &placed.row.ops { emit(frame, ops, origin, slots, ids, &kept.cache.line(placed.seen.key), kept.fonts); }
-        ink::clip_row(frame, from, area, room, placed.shift > 0.0, !placed.row.continued && placed.row.truncated);
+        let cut = (placed.shift > 0.0, !placed.row.continued && placed.row.truncated);
+        if let Some(row) = &placed.row.ops { frozen::place(frame, (row, pass.slots(&placed.seen)), (origin, cut.0, cut.1), &placing, kept.fonts); }
         if placed.left_mark {
-            crate::glyph(frame, left_glyph, ox + placed.x0, oy + placed.y, metrics[0], FaceId::new(face_base))?;
+            crate::glyph(frame, left_glyph, ox + placed.x0, oy + placed.y, metrics[0], FaceId::new(face_base));
         }
     }
     let rows = &view.end.rows;
@@ -372,7 +371,7 @@ pub(crate) fn append_window(snapshot: &WindowSnapshot, mut frame: Option<&mut Fr
             let mut at = 0.0;
             for c in label.unwrap_or(blanks.as_str()).chars() {
                 let width = crate::advance(frame, id, c, cell);
-                if at < px::of(snapshot.width) { crate::glyph_of(frame, c, ox + at, oy + row.y, width, (ascent, height), id)?; }
+                if at < px::of(snapshot.width) { crate::glyph_of(frame, c, ox + at, oy + row.y, width, (ascent, height), id); }
                 at += width;
             }
         }
@@ -406,84 +405,6 @@ fn window_metrics(pass: &mut Pass, index: usize, published: Option<&[Metrics]>, 
     // A character of the bands or the text shows in nearly every face a
     // window names; only one that none does answers zeros.
     if index == 0 || pass.keeps(index) || pass.shown(kept)?[index].used { pass.metrics(index, kept) } else { Ok((0.0, 0.0, 0.0, 0.0)) }
-}
-
-/// The face ids a window's table takes in its frame: BASE its first, LEN
-/// its length.
-#[derive(Clone, Copy)]
-struct Ids {
-    base: u32,
-    len: u32,
-}
-
-impl Ids {
-    /// The id INK names: the face at its slot's table index (SLOTS), or
-    /// that face's digit or box-line face, published above the table's
-    /// band copies.
-    fn of(self, ink: Ink, slots: &[u32]) -> FaceId {
-        let derived = self.base + 3 * self.len;
-        match ink {
-            Ink::Face(slot) => FaceId::new(self.base + slots[slot as usize]),
-            Ink::Digits(slot) => FaceId::new(derived + 2 * slots[slot as usize]),
-            Ink::Line(slot) => FaceId::new(derived + 2 * slots[slot as usize] + 1),
-        }
-    }
-}
-
-/// Paint OPS, a row's glyphs, in FRAME with the row's origin at ORIGIN,
-/// its line LINE's slots at the table indexes SLOTS.
-fn emit(frame: &mut FrameGlyphBuffer, ops: &[Op], (ex, ey): (f32, f32), slots: &[u32], ids: Ids, line: &LineText, fonts: &mut Fonts<'_>) {
-    let fill = |fill: Fill| match fill {
-        Fill::Background(slot) => line.faces[slot as usize].background,
-        Fill::Foreground(slot) => line.faces[slot as usize].foreground,
-        Fill::Pixel(pixel) => Color::from_pixel(pixel),
-    };
-    // The grid row of the row's top, where most of its glyphs are.
-    let top = frame.slot_row(ey);
-    for op in ops {
-        match op {
-            Op::Char { ch, x, y, dy, width, height, ascent, ink, edges, byte: shows } => {
-                let row = if *y == 0.0 { top } else { frame.slot_row(ey + y) };
-                frame.add_char_on_row(*ch, (ex + x, ey + y, row), (*width, *height, *ascent), ids.of(*ink, slots), *edges);
-                if let Some(FrameGlyph::Char { y, baseline, byte, .. }) = frame.glyphs.last_mut() { *byte = *shows; if *dy != 0.0 { *y += dy; *baseline += dy; } }
-            }
-            Op::Composed { text, ch, x, dy, width, height, ascent, slot, edges, byte: shows } => {
-                let id = ids.of(Ink::Face(*slot), slots);
-                if let Some(resolver) = fonts.resolver() { crate::publish_selected_glyph(frame, resolver, id, text); }
-                frame.add_composed_char(text, *ch, ex + x, ey, *width, *height, *ascent, false);
-                if let Some(FrameGlyph::Char { y, baseline, face_id, box_vertical_edges, byte, .. }) = frame.glyphs.last_mut() {
-                    (*face_id, *box_vertical_edges, *byte) = (id, *edges, *shows);
-                    if *dy != 0.0 { *y += dy; *baseline += dy; }
-                }
-            }
-            Op::Stretch { x, y, dy, width, height, fill: colour, ink, edges, tree: drawn, rule: ruled } => {
-                frame.add_stretch(ex + x, ey + y, *width, *height, fill(*colour), ids.of(*ink, slots), false);
-                if let Some(FrameGlyph::Stretch { y, box_vertical_edges, tree, rule, .. }) = frame.glyphs.last_mut() {
-                    (*box_vertical_edges, *tree, *rule) = (*edges, drawn.clone(), *ruled);
-                    if *dy != 0.0 { *y += dy; }
-                }
-            }
-            Op::Image { image, x, y, dy, width, height, source, slot, face } => {
-                frame.add_image(romacs_display_protocol::ImageId::new(*image), ex + x, ey + y, *width, *height);
-                // The face's background under the image is its body's; the
-                // slot's stretch paints the margins, where a relief goes.
-                if let Some(FrameGlyph::Image { y, source_rect, slot_rect, box_rect, face_id, .. }) = frame.glyphs.last_mut() {
-                    *source_rect = romacs_display_protocol::image::ImageSourceRect::new(source[0], source[1], source[2], source[3])
-                        .unwrap_or(romacs_display_protocol::image::ImageSourceRect::FULL);
-                    *slot_rect = Rect::new(ex + slot[0], ey + slot[1], slot[2], slot[3]);
-                    *face_id = ids.of(Ink::Face(*face), slots);
-                    if *dy != 0.0 { *y += dy; slot_rect.y += dy; box_rect.y += dy; }
-                }
-            }
-            Op::Surface { surface, x, y, dy, width, height, face } => {
-                frame.add_surface(romacs_display_protocol::SurfaceId::new(*surface), ex + x, ey + y, *width, *height);
-                if let Some(FrameGlyph::Surface { y, face_id, .. }) = frame.glyphs.last_mut() {
-                    *face_id = ids.of(Ink::Face(*face), slots);
-                    if *dy != 0.0 { *y += dy; }
-                }
-            }
-        }
-    }
 }
 
 /// The context SEEN's line is laid out in for this window.
@@ -577,7 +498,7 @@ impl Shown {
         let point = self.point;
         self.walk(kept, |walk| {
             let standing = walk.standing(restart, mixed);
-            let (row, next, pointed, _) = drawn(walk, &standing, restart, &Ask { clip, point, ..Ask::default() });
+            let (row, next, pointed, _) = drawn(walk, &standing, restart, &Ask { clip, point, ..Ask::default() }, false);
             (row, next, pointed)
         })
     }
@@ -666,12 +587,12 @@ fn start_inside(shown: &Shown, kept: &mut Kept, at: usize, top: f32) -> Start {
     let point = shown.point;
     let restart = Restart { at, ..held.restart };
     let (row, next, pointed, started) = shown.walk(kept, |walk| {
-        drawn(walk, &standing, &restart, &Ask { clip: Some(Clip { y: top, body: shown.body }), point, starting: true, ..Ask::default() })
+        drawn(walk, &standing, &restart, &Ask { clip: Some(Clip { y: top, body: shown.body }), point, starting: true, ..Ask::default() }, false)
     });
     let y = if started == Started::Never && shown.seen.newline.not() { top + raw_above } else { top };
     let (row, pointed) = if y == top { (row, pointed) } else {
         // The pen's y differs from where it was walked: walk it there.
-        let (row, _, pointed, _) = shown.walk(kept, |walk| drawn(walk, &standing, &restart, &Ask { clip: Some(Clip { y, body: shown.body }), point, starting: true, ..Ask::default() }));
+        let (row, _, pointed, _) = shown.walk(kept, |walk| drawn(walk, &standing, &restart, &Ask { clip: Some(Clip { y, body: shown.body }), point, starting: true, ..Ask::default() }, false));
         (row, pointed)
     };
     let next = shown.after(kept, next);

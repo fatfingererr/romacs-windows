@@ -75,13 +75,16 @@ impl RenderApp {
         &mut self,
         waker: Option<winit::event_loop::EventLoopProxy>,
     ) -> bool {
-        // A frame socket attached in this drain is read at once.
-        #[cfg(target_os = "linux")]
         if let Some(waker) = &waker {
-            self.note_browser_waker(waker);
+            // A frame socket attached in this drain is read at once.
+            #[cfg(target_os = "linux")]
+            self.note_external_frames_waker(waker);
+            // So is the answer to which pointer a grab holds.
+            if self.surface_pointers.client_pointers.wants_wake() {
+                let waker = waker.clone();
+                self.surface_pointers.client_pointers.wake_with(move || waker.wake_up());
+            }
         }
-        #[cfg(not(target_os = "linux"))]
-        let _ = waker;
         if self.comms.cmd_rx.take_shutdown() {
             self.lifecycle_flags
                 .request_shutdown(super::state::RenderShutdownReason::EvaluatorShutdown);

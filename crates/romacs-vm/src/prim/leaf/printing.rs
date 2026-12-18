@@ -99,14 +99,12 @@ impl Leaf<'_> {
     fn printing<T>(&mut self, mut overrides: Value, stream: Value,
                    print: impl FnOnce(&mut Vm, Value, PrintTarget) -> crate::Result<T>) -> std::result::Result<T, Fault> {
         let buffer = self.print_buffer(stream)?;
-        if let Some(buffer) = buffer {
-            if self.kind(buffer) == Kind::ByteBuffer {
-                let mut settings = if overrides == Value::TRUE { vec![overrides] }
-                    else { self.vm.list_values(overrides).map_err(Fault::Error)? };
-                let key = self.intern("escape-multibyte");
-                settings.push(self.cons(key, Value::TRUE));
-                overrides = self.vm.list_value(&settings);
-            }
+        if let Some(buffer) = buffer && self.kind(buffer) == Kind::ByteBuffer {
+            let mut settings = if overrides == Value::TRUE { vec![overrides] }
+                else { self.vm.list_values(overrides).map_err(Fault::Error)? };
+            let key = self.intern("escape-multibyte");
+            settings.push(self.cons(key, Value::TRUE));
+            overrides = self.vm.list_value(&settings);
         }
         let current = if buffer.is_some() { Some(self.current_buffer()?) } else { None };
         if let Some(buffer) = buffer { self.vm.set_buffer_cell(buffer); }

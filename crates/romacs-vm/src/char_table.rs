@@ -535,11 +535,10 @@ impl Vm {
         let mut value = t.get(index)?;
         // GNU sub_char_table_ref uncompresses the block in place; reading
         // it without storing keeps this lookup read-only.
-        if self.is_uniprop_table(t) {
-            if let Some(codes) = self.uniprop_compressed(value) {
-                value = uniprop_block(&codes)?[index % 128];
-                if value == Value::NIL { value = t.default; }
-            }
+        if self.is_uniprop_table(t)
+            && let Some(codes) = self.uniprop_compressed(value) {
+            value = uniprop_block(&codes)?[index % 128];
+            if value == Value::NIL { value = t.default; }
         }
         Ok(value)
     }
@@ -972,10 +971,6 @@ fn row_read() {
 pub(crate) fn reads() -> [usize; 2] {
     [&tests::READS, &tests::ROW_READS].map(|count| count.with(std::cell::Cell::get))
 }
-#[cfg(test)]
-pub(crate) fn writes_here() -> usize {
-    tests::WROTE.with(std::cell::Cell::get)
-}
 
 use crate::epoch::born;
 
@@ -1299,17 +1294,16 @@ impl CharTable {
                 self.touched();
                 return Ok(());
             }
-            if let CharTableSlot::Node(node) = &self.ascii {
-                if !self.ascii.same(Self::root_ascii(&self.root)) {
-                    if node.depth != 3 || node.min_char != 0 || from >= node.slots.len() {
-                        return Err("invalid ASCII sub-char-table".into());
-                    }
-                    let mut slots = node.slots.clone();
-                    slots[from] = value;
-                    self.touched();
-                    self.ascii = CharTableSlot::Node(CharTableNode::made(3, 0, slots));
-                    return Ok(());
+            if let CharTableSlot::Node(node) = &self.ascii
+                && !self.ascii.same(Self::root_ascii(&self.root)) {
+                if node.depth != 3 || node.min_char != 0 || from >= node.slots.len() {
+                    return Err("invalid ASCII sub-char-table".into());
                 }
+                let mut slots = node.slots.clone();
+                slots[from] = value;
+                self.touched();
+                self.ascii = CharTableSlot::Node(CharTableNode::made(3, 0, slots));
+                return Ok(());
             }
         }
         // A refused single write finds the bad node before it writes a slot.

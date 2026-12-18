@@ -248,12 +248,15 @@ fn ready(streams: &[Stream], exited: Option<&std::os::fd::OwnedFd>, deadline: In
     let _ = rustix::event::poll(&mut fds, timeout.as_ref());
 }
 
+/// A command's exit status and output, or why it gave none.
+type Answer = Result<(i32, String), String>;
+
 /// Run COMMAND for at most LIMIT, its output read meanwhile on this thread:
 /// its status and its output, or why not.  Once it ends, what its streams
 /// hold then is its output (`Stream::finish`): a descendant holding them
 /// open or writing on is not waited for.  Past LIMIT it is killed and
 /// reaped.
-fn run(mut command: std::process::Command, limit: Duration) -> Result<(i32, String), String> {
+fn run(mut command: std::process::Command, limit: Duration) -> Answer {
     let mut child = command.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped())
         .spawn().map_err(|e| e.to_string())?;
     let streams = [child.stdout.take().map(Stream::new), child.stderr.take().map(Stream::new)];
@@ -367,7 +370,7 @@ fn judge(plan: &Plan, side: &Side, image: &Path, label: &str, record: &mut Recor
 
 /// One health ANSWER that took TOOK, read as SIDE's: the session's answer
 /// when it gave one, and what keeps it from counting as up (None: nothing).
-fn assess(answer: Result<(i32, String), String>, took: Duration, side: &Side) -> (Option<Json>, Option<String>) {
+fn assess(answer: Answer, took: Duration, side: &Side) -> (Option<Json>, Option<String>) {
     match answer {
         Ok((0, out)) => match lisp_string(&out).and_then(|text| serde_json::from_str::<Json>(&text).ok()) {
             Some(health) => {
@@ -612,7 +615,7 @@ mod tests {
         let quick = Duration::from_millis(50);
         let mut no_init = up.clone();
         no_init["init"] = json!(false);
-        let answers: Vec<(Result<(i32, String), String>, Duration)> = vec![
+        let answers: Vec<(Answer, Duration)> = vec![
             (Err("no answer within 30s".into()), Duration::from_secs(30)),
             (Ok((1, "no server listens".into())), quick),
             (Ok((1, "no server listens".into())), quick),

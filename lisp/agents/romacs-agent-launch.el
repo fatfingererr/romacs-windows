@@ -35,7 +35,6 @@
 (declare-function romacs-agent--time-text "romacs-agent-pools" (time))
 (declare-function romacs-agent--turn-under-way-p "romacs-agent-queue" (session))
 (declare-function romacs-agent--valid-stamp-p "romacs-agent-pools" (stamp))
-(declare-function romacs-agent-item "romacs-agent-queue" (text &rest keys))
 (declare-function romacs-agent-tools--wakes-p "romacs-agent-wake")
 
 ;;; Prompt delivery and per-turn harnesses
@@ -66,6 +65,28 @@ channel each: the turn's reply when it reaches the sender
                    (romacs-agent--attribute (plist-get message :id))))
           (t "Its sender is outside Romacs and has no reply route: it reads only your turn's reply."))))
 
+(defun romacs-agent--envelope-order (message)
+  "The attributes saying MESSAGE's number, as its receiver's parent
+numbers its messages, when it was sent (`romacs-agent-sent-numbered'),
+and the numbers of those with it in one turn it supersedes where they
+conflict (`romacs-agent--superseding')."
+  (concat (if-let* ((number (plist-get message :number))) (format " number=\"%d\"" number) "")
+          (if-let* ((sent (plist-get message :sent)))
+              (format-time-string " sent=\"%F %T\"" (seconds-to-time sent)) "")
+          (if-let* ((older (plist-get message :supersedes)))
+              (format " supersedes=\"%s where they conflict\"" (mapconcat #'number-to-string older ", ")) "")))
+
+(defun romacs-agent--superseding (messages)
+  "MESSAGES, one turn's, its newest saying which of the rest it supersedes
+\(:supersedes) when all are its parent's numbered ones, two or more; none
+does when another sender's is among them."
+  (if (or (null (cdr messages)) (not (cl-every (lambda (m) (plist-get m :number)) messages))) messages
+    (let ((numbers (sort (mapcar (lambda (m) (plist-get m :number)) messages) #'<)))
+      (mapcar (lambda (m) (if (eql (plist-get m :number) (car (last numbers)))
+                              (append m (list :supersedes (butlast numbers)))
+                            m))
+              messages))))
+
 (defun romacs-agent--message-envelope (message text &optional receiver)
   "TEXT as its harness reads it when it comes from another session:
 wrapped in a <romacs-message> naming MESSAGE (`romacs-agent-make-message'),
@@ -80,6 +101,7 @@ The body cannot close the envelope early."
             ;; Its user wrote it, in that session's chat.
             (if (plist-get from :by-user) " by-user=\"true\"" "")
             (if reply (format " in-reply-to=\"%s\"" (romacs-agent--attribute reply)) "")
+            (romacs-agent--envelope-order message)
             ">\n" (replace-regexp-in-string "</romacs-message" "<\\/romacs-message" text t t)
             "\n</romacs-message>\n" (romacs-agent--message-reply-line message receiver))))
 
@@ -90,7 +112,8 @@ message from another session in its envelope; a delegated task's results
 answer each."
   (if (cl-some (lambda (m) (plist-get m :wake)) messages)
       (concat text "\n\n" (mapconcat (lambda (m) (romacs-agent--message-reply-line m receiver)) messages "\n"))
-    (mapconcat (lambda (m) (romacs-agent--message-envelope m (or (plist-get m :text) text) receiver)) messages "\n\n")))
+    (mapconcat (lambda (m) (romacs-agent--message-envelope m (or (plist-get m :text) text) receiver))
+               (romacs-agent--superseding messages) "\n\n")))
 
 (defun romacs-agent--prepare-prompt (text messages time &optional session)
   "Return (PROMPT . MESSAGES) for TEXT and MESSAGES stamped with TIME, the
@@ -131,10 +154,11 @@ did; named by SEQ, so one made again for that limit is the same one."
                             (lambda () (romacs-agent--run-hook 'romacs-agent-input-functions
                                                                session (plist-get request :id)))))
 
-(defun romacs-agent--input (session text &optional images messages own queued)
+(defun romacs-agent--input (session text &optional images messages own queued joined)
   "Write TEXT to SESSION's persistent harness, with the attached IMAGES.
 MESSAGES, when given, are deliveries from other sessions.  OWN names a
-prompt Romacs supplies.  QUEUED names the persisted queue entry.
+prompt Romacs supplies.  QUEUED names the persisted queue entry, JOINED
+those joined with it (`romacs-agent--write-queue-group').
 The harness reads the delivery envelopes and any renewal brief.  The
 journal keeps the original text, file paths, and metadata for replay.
 Both encodings use the same request id and turn uuid."
@@ -146,7 +170,7 @@ Both encodings use the same request id and turn uuid."
          (prompt (romacs-agent--prepare-prompt text messages (float-time) session))
          (brief (and (or (not own) (equal own romacs-agent--renew-continuation))
                      (romacs-agent-brief session)))
-         (request (list :id id :own own :queued queued :images images :messages (cdr prompt) :brief brief))
+         (request (list :id id :own own :queued queued :joined joined :images images :messages (cdr prompt) :brief brief))
          ;; Resolve the parent before handing the request to the transport.
          (answering (romacs-agent--turn-answers own (cdr prompt) (romacs-agent-answering session)))
          (turn-uuid nil))
@@ -539,15 +563,51 @@ the seq of SOURCE's the fork's last such note took it to, 0 for none."
   (romacs-mcp--object "type" "fork" "from" (romacs-agent-id source) "title" (romacs-agent-title source)
                       "seq" (romacs-agent-seq source) "turns" (romacs-agent-turns source) "after" after))
 
+(defun romacs-agent--fold-unseen (session)
+  "Fold into SESSION what its last supervisor journaled past the record
+last seen here (`romacs-agent--read-on-from-seen'): a note it wrote and
+exited before this server read it back is let go
+\(`romacs-agent--held-echoed') and applied, not held to go again."
+  (romacs-agent--read-on-from-seen session)
+  (romacs-agent--read-journal session (lambda (record) (romacs-agent--record session record))
+                              (romacs-agent-journal-start session)))
+
+(defun romacs-agent--drop-held-forks (session)
+  "Let go of SESSION's held fork notes: none was written, and the one
+queued now says how far the fork goes."
+  (let* ((id (romacs-agent-id session))
+         (rest (cl-remove-if (lambda (note) (equal (gethash "type" note) "fork"))
+                             (gethash id romacs-agent--held-notes))))
+    (if rest (puthash id rest romacs-agent--held-notes) (remhash id romacs-agent--held-notes))))
+
+(defun romacs-agent--fork-reach (session)
+  "How far SESSION's fork goes, as (FROM SEQ AFTER): its source's id FROM,
+the seq of FROM's its newest fork note takes it to, and AFTER, the seq
+its last note written took it to.  A note still held was never written:
+it is the newest, and keeps its own AFTER; else the one journaled
+\(:forked) is."
+  (if-let* ((held (cl-find "fork" (gethash (romacs-agent-id session) romacs-agent--held-notes)
+                           :key (lambda (note) (gethash "type" note)) :test #'equal :from-end t)))
+      (list (gethash "from" held) (gethash "seq" held) (gethash "after" held))
+    (when-let* ((forked (plist-get (romacs-agent-options session) :forked)))
+      (list (car forked) (cadr forked) (cadr forked)))))
+
 (defun romacs-agent--refork (session)
   "SESSION's next run forks its source again: when the source went on since
-SESSION's last fork note, a new one says how far the fork now goes."
+SESSION's newest fork note (`romacs-agent--fork-reach'), a new one says
+how far the fork now goes.  What its last supervisor journaled is folded
+first (`romacs-agent--fold-unseen'): a fork note it wrote is SESSION's
+last, never one to write again, and a first message it wrote ends the
+forking; one still held was never written and the new one takes its place."
   (when-let* ((forking (romacs-agent--harness-get session :forks))
+              ((plist-get (romacs-agent-options session) :fork))
+              ((progn (romacs-agent--fold-unseen session) t))
               ((funcall forking session))
-              (forked (plist-get (romacs-agent-options session) :forked))
-              (source (romacs-agent-get (car forked)))
-              ((> (romacs-agent-seq source) (cadr forked))))
-    (romacs-agent--note session (romacs-agent--fork-note source (cadr forked)))))
+              (reach (romacs-agent--fork-reach session))
+              (source (romacs-agent-get (car reach)))
+              ((> (romacs-agent-seq source) (cadr reach))))
+    (romacs-agent--drop-held-forks session)
+    (romacs-agent--note session (romacs-agent--fork-note source (nth 2 reach)))))
 
 (defun romacs-agent--continuation (session)
   "Choose how SESSION can continue, without starting or attaching it."

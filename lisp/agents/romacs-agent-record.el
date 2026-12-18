@@ -45,6 +45,8 @@ preserves legacy `claudeSession' decoding."
                   :in-reply-to (romacs-agent--value (gethash "inReplyTo" object))
                   :text (romacs-agent--value (gethash "text" object))
                   :time (romacs-agent--value (gethash "t" object)))
+            (and (integerp (gethash "number" object)) (list :number (gethash "number" object)))
+            (and (numberp (gethash "sent" object)) (list :sent (gethash "sent" object)))
             (and (hash-table-p wake)
                  (list :wake (append (list :state (gethash "state" wake) :chars (gethash "chars" wake))
                                      (and (stringp (gethash "to" wake)) (list :to (gethash "to" wake)))))))))

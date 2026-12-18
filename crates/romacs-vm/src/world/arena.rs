@@ -64,7 +64,7 @@ pub use system::image_key;
 pub use system::executable_base;
 pub use system::{may_reserve, reserved};
 pub(crate) use system::release_spare;
-use system::{FALLBACK, kernel_page, map_image, release, start};
+use system::{FALLBACK, kernel_page, map_image, release, start, whole_os_pages};
 #[cfg(unix)]
 use system::{RESERVE, reserve};
 #[cfg(unix)]
@@ -267,12 +267,6 @@ static FIRST_ARENA: Slot = Slot::new();
 /// from then on, in place of the first.
 static IMAGE_ARENA: Slot = Slot::new();
 
-/// The arena allocations come from, once one is published: the image,
-/// once one is adopted.
-#[inline]
-fn current_arena() -> Option<Published> {
-    IMAGE_ARENA.published().or_else(|| FIRST_ARENA.published())
-}
 /// A builder's arena is a shared mapping of this unlinked file, and an
 /// image is copied from the file (`write_image`); unset elsewhere.
 static BACKING: std::sync::OnceLock<Endpoint> = std::sync::OnceLock::new();
@@ -676,10 +670,7 @@ fn give_pages(heap: &mut Heap<'_>, at: usize, pages: usize) {
         trim_top(heap, TRIM_SLACK);
         return;
     }
-    let released = pages >= RELEASE_PAGES;
-    if released {
-        release(heap.words(), at + PAGE, (pages - 1) * PAGE);
-    }
+    let released = pages >= RELEASE_PAGES && release(heap.words(), at + PAGE, (pages - 1) * PAGE) > 0;
     push_run(heap, at, pages, released);
 }
 
@@ -695,10 +686,12 @@ fn grew(heap: &mut Heap<'_>) {
 /// a restored image reads its file's bytes again, not zeros.
 fn trim_top(heap: &mut Heap<'_>, slack: usize) {
     if heap.dirty > heap.top + slack {
-        let keep = heap.top + TRIM_KEEP.min(slack);
-        let dirty = heap.dirty;
-        release(heap.words(), keep, dirty - keep);
-        heap.dirty = keep;
+        let page = kernel_page();
+        let keep = (heap.top + TRIM_KEEP.min(slack)).next_multiple_of(page);
+        let end = heap.dirty.next_multiple_of(page).min(heap.base + heap.reserve);
+        if end > keep && release(heap.words(), keep, end - keep) == end - keep {
+            heap.dirty = keep;
+        }
     }
 }
 
@@ -795,7 +788,6 @@ fn refuse(step: u8, errno: i32, reserved: bool) -> Restore {
     Restore::Map
 }
 
-
 /// What refused the image's range, once `adopt` has (`Restore::Map`): the
 /// step, the error number of the moment, 0 for none, and whether the range
 /// was within this process's reservation of the window.
@@ -885,10 +877,11 @@ fn started() -> bool {
     STATE.load(Ordering::Acquire) == ARENA
 }
 
-/// The range the arena's allocations come from: where it starts and how
-/// much address space it holds. None when the heap is the system's.
+/// The arena's range, the image's once one is adopted: where it starts and
+/// how much address space it holds. None when the heap is the system's.
 pub fn current_range() -> Option<(usize, usize)> {
-    if active() { current_arena().map(|arena| (arena.base, arena.reserve)) } else { None }
+    let arena = IMAGE_ARENA.published().or_else(|| FIRST_ARENA.published());
+    if active() { arena.map(|arena| (arena.base, arena.reserve)) } else { None }
 }
 
 /// Where the arena's bytes are: the span handed out from its start
@@ -960,8 +953,9 @@ fn count(heap: &Heap<'_>, c: &mut Census) {
         while at != 0 {
             let run = heap.run(at);
             if run.released {
-                c.runs_released += (run.pages - 1) * PAGE;
-                c.runs_kept += PAGE;
+                let rel = whole_os_pages(at + PAGE, (run.pages - 1) * PAGE).map_or(0, |(_, l)| l);
+                c.runs_released += rel;
+                c.runs_kept += run.pages * PAGE - rel;
             } else {
                 c.runs_kept += run.pages * PAGE;
             }
@@ -991,8 +985,7 @@ pub fn trim() {
             let mut at = heap.runs[b];
             while at != 0 {
                 let run = heap.run(at);
-                if !run.released && run.pages > 1 {
-                    release(heap.words(), at + PAGE, (run.pages - 1) * PAGE);
+                if !run.released && run.pages > 1 && release(heap.words(), at + PAGE, (run.pages - 1) * PAGE) > 0 {
                     heap.set_run(at, Run { released: true, ..run });
                 }
                 at = run.next;
@@ -1126,11 +1119,11 @@ fn free_pages_of_class(words: Words, list: usize, size: usize, runs: &mut usize)
 fn block_pages(at: usize, len: usize, size: usize) -> (usize, usize) {
     let end_of = |offset: usize| at + offset.div_ceil(size) * size;
     let mut start = at.next_multiple_of(PAGE);
-    while start < at + len && (start - at) % size != 0 {
+    while start < at + len && !(start - at).is_multiple_of(size) {
         start = end_of(start - at).next_multiple_of(PAGE);
     }
     let mut end = (at + len) / PAGE * PAGE;
-    while end > start && (end - at) % size != 0 {
+    while end > start && !(end - at).is_multiple_of(size) {
         end = (at + (end - at) / size * size) / PAGE * PAGE;
     }
     (start, end.max(start))
@@ -1153,16 +1146,18 @@ fn join_runs(words: Words, runs: usize) -> Joined {
         let (mut pages, mut next) = (first.pages, first.next);
         // The pages still resident past the joined run's head, as one span
         // while they are contiguous: what a run gave back already stays so.
+        let sub_page_fringes = kernel_page() > PAGE;
         let mut resident = Resident::default();
-        resident.add(words, at + PAGE, if first.released { 0 } else { first.pages - 1 });
+        resident.add(words, at + PAGE, if first.released && !sub_page_fringes { 0 } else { first.pages - 1 });
         while next != 0 && at + pages * PAGE == next {
             let neighbour = words.run(next);
-            resident.add(words, next, if neighbour.released { 1 } else { neighbour.pages });
+            resident.add(words, next, if neighbour.released && !sub_page_fringes { 1 } else { neighbour.pages });
             pages += neighbour.pages;
             next = neighbour.next;
         }
         resident.release(words);
-        words.set_run(at, Run { pages, next: 0, released: pages > 1 });
+        let released = !resident.failed && pages > 1 && whole_os_pages(at + PAGE, (pages - 1) * PAGE).is_some();
+        words.set_run(at, Run { pages, next: 0, released });
         if next == 0 {
             joined.highest = at;
         } else {
@@ -1181,6 +1176,7 @@ fn join_runs(words: Words, runs: usize) -> Joined {
 struct Resident {
     at: usize,
     len: usize,
+    failed: bool,
 }
 
 impl Resident {
@@ -1196,10 +1192,10 @@ impl Resident {
         }
         self.len += pages * PAGE;
     }
-    /// Give back the span gathered.
+    /// Give back the span gathered, recording if any releasable span failed.
     fn release(&mut self, words: Words) {
-        if self.len > 0 {
-            release(words, self.at, self.len);
+        if self.len > 0 && whole_os_pages(self.at, self.len).is_some() && release(words, self.at, self.len) == 0 {
+            self.failed = true;
         }
         self.len = 0;
     }
@@ -1251,13 +1247,16 @@ pub fn mapped_image() -> Option<ImageFields> {
     Locked::take().heap(&IMAGE_ARENA).map(|heap| heap.image)
 }
 
-/// A block for LAYOUT from the current arena, 0 when it is spent, with the
-/// zero mark as it was: memory at or above it was never handed out.
+/// A block for LAYOUT from the first arena, 0 when it is spent, with the
+/// zero mark as it was: memory at or above it was never handed out. A
+/// thread that waited for the lock while an image was adopted takes the
+/// first arena's, never the image's (`adopted_image`): free, where a
+/// fallback to the platform's cost 1% of a boot from source.
 #[inline(always)]
 #[expect(clippy::inline_always, reason = "every allocation runs it: plain #[inline] cost 0.95% more instructions:u on a boot from source, 17.65 G against 17.49 G")]
 fn allocate(layout: Layout) -> (usize, usize) {
     let mut locked = Locked::take();
-    let Some(arena) = current_arena() else { return (0, 0) };
+    let Some(arena) = FIRST_ARENA.published() else { return (0, 0) };
     allocate_with(&mut locked, arena, layout)
 }
 
@@ -1292,11 +1291,9 @@ fn adopted_image(arena: Published) -> bool {
 /// rest of the block stays as it is: nothing reads it, and no free list
 /// holds it.
 fn release_within<L: Lock>(arena: Published, at: usize, len: usize) {
-    let page = kernel_page();
-    let (start, end) = (at.next_multiple_of(page), (at + len) / page * page);
-    if end > start {
+    if let Some((start, len)) = whole_os_pages(at, len) {
         let mut locked = LockedOn::<L>::take();
-        release(locked.view(arena).words(), start, end - start);
+        release(locked.view(arena).words(), start, len);
     }
 }
 
@@ -1529,7 +1526,7 @@ mod tests {
             for align in [1, 8, 16, 32, 64, 256, 4096] {
                 if let Some(class) = class_of(size, align) {
                     let block = class_size(class);
-                    assert!(block >= size && block % align == 0, "{size} {align} -> {block}");
+                    assert!(block >= size && block.is_multiple_of(align), "{size} {align} -> {block}");
                     if class > 0 && align <= 16 {
                         assert!(class_size(class - 1) < size.next_multiple_of(16), "{size}: {block} is not the least");
                     }

@@ -54,8 +54,8 @@ fn a_lease_returns_its_slot_to_the_pool_once_the_last_holder_drops_it() {
 
 #[test]
 fn a_second_lease_of_the_same_size_reuses_the_slot_the_first_one_freed() {
-    // If this fails, a full-frame lease taken every frame (the frame post
-    // source, the native content target) allocates a fresh texture (14.75 MB
+    // If this fails, a full-frame lease taken every frame (the native
+    // content target) allocates a fresh texture (14.75 MB
     // at 2560x1440) each time instead of reusing its slot.
     let mut pool = pool(1 << 30);
     let first = acquire(&mut pool, size(16, 16)).expect("the first lease fits");

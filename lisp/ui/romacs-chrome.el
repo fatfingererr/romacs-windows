@@ -31,6 +31,8 @@
 
 (require 'romacs-faces)
 
+(declare-function romacs-custom-when-settled "romacs-custom" (function))
+
 (defgroup romacs-chrome nil
   "How the root frame's windows are drawn as panes."
   :group 'frames
@@ -252,19 +254,23 @@ background, which the headers are drawn on, else the default foreground."
 set (`romacs-chrome--set-faces'): faces derived from them in turn (a
 menu's keys from the glow and the glass) follow.")
 
+(defvar romacs-chrome--deriving nil
+  "Non-nil while `romacs-chrome--set-faces' publishes the style: it runs
+`romacs-chrome-faces-functions' itself, once, after.")
+
 (defun romacs-chrome--set-faces (&rest _)
-  "Make `romacs-chrome-derived-faces' the faces' default specs, run
-`romacs-chrome-faces-functions', then publish the style, whose lighting
-follows the faces (`romacs-chrome--style-sync').  A theme's spec for a
-face still wins \(faces.el `face-spec-recalc').  Run from
-`enable-theme-functions' and `disable-theme-functions', at startup and
+  "Make `romacs-chrome-derived-faces' the faces' default specs, publish
+the style, whose lighting follows them (`romacs-chrome--style-sync'),
+then run `romacs-chrome-faces-functions' once.  A theme's spec for a
+face still wins \(faces.el `face-spec-recalc').  Run once a theme is
+enabled or disabled (`romacs-chrome--theme-changed'), at startup and
 after the init."
   (pcase-dolist (`(,face . ,attributes) (romacs-chrome-derived-faces))
     (let ((spec `((t ,@attributes))))
       (when (and (facep face) (not (equal spec (get face 'face-defface-spec))))
         (face-spec-set face spec 'face-defface-spec))))
-  (run-hooks 'romacs-chrome-faces-functions)
-  (romacs-chrome--style-sync))
+  (let ((romacs-chrome--deriving t)) (romacs-chrome--style-sync))
+  (run-hooks 'romacs-chrome-faces-functions))
 
 (defun romacs-chrome--parameters (classic)
   "The root frame's chrome parameters, GNU's look when CLASSIC, which no
@@ -305,7 +311,11 @@ window system only."
         (romacs-layer--toast-stack)))
     (unless (equal romacs-chrome--last-dim next-dim)
       (setq romacs-chrome--last-dim next-dim)
-      (run-hooks 'romacs-chrome-faces-functions))))
+      ;; A theme's `romacs-pane-dim' derives with its faces, once it settles.
+      (unless romacs-chrome--deriving
+        (if (fboundp 'romacs-custom-when-settled)
+            (romacs-custom-when-settled #'romacs-chrome--set-faces)
+          (romacs-chrome--set-faces))))))
 
 (defun romacs-chrome--style-sync (&rest _)
   "Publish the style in force, if it changed: once a theme's faces are
@@ -374,8 +384,16 @@ window's edges know nothing of."
           :pane-header (frame-parameter frame 'romacs-pane-header)
           :pane-header-header-line (frame-parameter frame 'romacs-pane-header-header-line))))
 
-(add-hook 'enable-theme-functions #'romacs-chrome--set-faces)
-(add-hook 'disable-theme-functions #'romacs-chrome--set-faces)
+(defun romacs-chrome--theme-changed (&rest _)
+  "Run from `enable-theme-functions' and `disable-theme-functions':
+`romacs-chrome--set-faces' once the theme switch in progress has settled
+\(`romacs-custom-when-settled'), at once outside one."
+  (if (fboundp 'romacs-custom-when-settled)
+      (romacs-custom-when-settled #'romacs-chrome--set-faces)
+    (romacs-chrome--set-faces)))
+
+(add-hook 'enable-theme-functions #'romacs-chrome--theme-changed)
+(add-hook 'disable-theme-functions #'romacs-chrome--theme-changed)
 (add-hook 'after-init-hook #'romacs-chrome-refresh)
 
 (provide 'romacs-chrome)

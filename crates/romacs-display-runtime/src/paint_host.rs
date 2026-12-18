@@ -2,7 +2,7 @@
 //! `FrameGlyphBuffer` owns both font tables; no evaluator or font handle crosses
 //! the native-thread boundary. Construct and run on the process main thread.
 
-use crate::render_thread::{self, DisplaySelection, InitialWindowReply, InitialWindowSize};
+use crate::render_thread::{self, DisplaySelection, InitialWindowSize};
 use crate::thread_comm::{
     ClipboardCommand, ClipboardSelection, EmacsComms, FrameRef, LifecycleCommand, RenderCommand,
     RenderComms, ThreadComms, WindowCommand,
@@ -18,8 +18,7 @@ pub use crate::input_bridge::PaintDiagnostic;
 pub struct PaintHost {
     event_loop: render_thread::RenderEventLoop,
     render: RenderComms,
-    initial: render_thread::InitialWindowReceiver,
-    _lifetime: render_thread::InitialWindowLifetime,
+    size: InitialWindowSize,
     title: String,
 }
 
@@ -34,10 +33,16 @@ pub struct PaintSender {
     requests: std::sync::atomic::AtomicU64,
     busy_completion_watch: std::sync::Arc<std::sync::atomic::AtomicBool>,
     input_cutoff: std::sync::Arc<crate::thread_comm::InputCutoff>,
-    /// The browser's page→surface bindings, the render thread's.
+    /// The (stream, producer)→surface bindings, the render thread's.
     #[cfg(target_os = "linux")]
-    browser_bindings: std::sync::Arc<crate::browser_frames::Shared>,
+    external_bindings: std::sync::Arc<crate::external_frames::Shared>,
+    /// The browser helper's stream, the same for every helper it starts.
+    #[cfg(target_os = "linux")]
+    browser_stream: crate::external_frames::StreamId,
 }
+
+#[cfg(target_os = "linux")]
+mod external_surfaces;
 
 impl PaintHost {
     /// Connect to this exact compositor, never the user's ambient X11 display.
@@ -67,10 +72,6 @@ impl PaintHost {
         }
         let event_loop = render_thread::build_render_event_loop(display)?;
         let proxy = event_loop.create_proxy();
-        let (reply, initial) = InitialWindowReply::channel(proxy.clone());
-        let lifetime = reply
-            .ready(InitialWindowSize { width, height })
-            .ok_or("initial window receiver closed")?;
         let (EmacsComms { cmd_tx, input_rx, facts_rx }, mut render) = ThreadComms::new().split();
         let input_cutoff = std::sync::Arc::new(crate::thread_comm::InputCutoff::default());
         // The evaluator reads the render thread's events through its bridge.
@@ -92,13 +93,14 @@ impl PaintHost {
         }
         let busy_completion_watch = render.busy_completion_watch.clone();
         #[cfg(target_os = "linux")]
-        let browser_bindings = render.browser_bindings.clone();
+        let external_bindings = render.external_bindings.clone();
+        #[cfg(target_os = "linux")]
+        let browser_stream = external_bindings.new_stream();
         Ok((
             Self {
                 event_loop,
                 render,
-                initial,
-                _lifetime: lifetime,
+                size: InitialWindowSize { width, height },
                 title,
             },
             PaintSender {
@@ -110,7 +112,9 @@ impl PaintHost {
                 busy_completion_watch,
                 input_cutoff,
                 #[cfg(target_os = "linux")]
-                browser_bindings,
+                external_bindings,
+                #[cfg(target_os = "linux")]
+                browser_stream,
             },
         ))
     }
@@ -131,10 +135,8 @@ impl PaintHost {
         render_thread::run_render_loop_current_thread(
             self.event_loop,
             self.render,
-            self.initial,
+            self.size,
             self.title,
-            std::sync::Arc::default(),
-            std::sync::Arc::default(),
         )
     }
 }
@@ -432,51 +434,6 @@ impl PaintSender {
         self.send_asset(crate::thread_comm::AssetCommand::ModelFree { id })
     }
 
-    /// The browser helper's frame socket: the display reads its paints
-    /// from now on, and the last socket's thread ends. False while the
-    /// channel is full.
-    ///
-    /// # Errors
-    /// The render thread is gone.
-    #[cfg(target_os = "linux")]
-    pub fn attach_browser_frames(&self, stream: std::os::unix::net::UnixStream) -> Result<bool, String> {
-        romacs_display_protocol::call_count::count("sender.attach_browser_frames");
-        self.send_asset(crate::thread_comm::AssetCommand::BrowserFramesAttach { stream })
-    }
-
-    /// Paints of browser PAGE draw as SURFACE, from the next one on: bound
-    /// here and now, so the page, shown next, paints into it. A surface
-    /// the page showed as before goes to the render thread to be freed;
-    /// false when the full channel refused it.
-    ///
-    /// # Errors
-    /// The render thread is gone.
-    #[cfg(target_os = "linux")]
-    pub fn bind_browser_surface(&self, page: u64, surface: u32) -> Result<bool, String> {
-        romacs_display_protocol::call_count::count("sender.bind_browser_surface");
-        match self.browser_bindings.bind(page, surface).filter(|old| *old != surface) {
-            Some(old) => self.send_asset(crate::thread_comm::AssetCommand::BrowserFree { surface: old }),
-            None => Ok(true),
-        }
-    }
-
-    /// No browser paints off Linux: nothing to bind.
-    ///
-    /// # Errors
-    /// Never.
-    #[cfg(not(target_os = "linux"))]
-    pub fn bind_browser_surface(&self, _page: u64, _surface: u32) -> Result<bool, String> { Ok(true) }
-
-    /// Browser PAGE's paints are dropped and its surface freed. False while
-    /// the channel is full.
-    ///
-    /// # Errors
-    /// The render thread is gone.
-    pub fn unbind_browser_surface(&self, page: u64) -> Result<bool, String> {
-        romacs_display_protocol::call_count::count("sender.unbind_browser_surface");
-        self.send_asset(crate::thread_comm::AssetCommand::BrowserUnbind { page })
-    }
-
     /// The renderer device's DRM render node and the DMA-BUF (fourcc,
     /// modifier) pairs it imports, for the browser helper's
     /// `Request::Display`. It never waits: the render thread tells it as
@@ -554,16 +511,12 @@ impl PaintSender {
                 proxy.wake_up();
             }
         }));
-        let none = crate::host_types::GuiFrameGeometryHints {
-            base_width: 0, base_height: 0, min_width: 0, min_height: 0, width_inc: 0, height_inc: 0,
-        };
         let result = self.commands
             .try_send(RenderCommand::Window(WindowCommand::RealizeFrame {
                 frame: FrameRef::Frame(frame),
                 width,
                 height,
                 title,
-                geometry_hints: none,
                 visual: None,
                 adopt_primary: true,
                 request: Some(request),
@@ -598,6 +551,20 @@ impl PaintSender {
         result
     }
 
+    /// Ask FRAME's native window to be STATE (its `fullscreen` parameter).
+    /// Sent rather than tried: a dropped request would leave the window as it was.
+    ///
+    /// # Errors
+    /// The render thread is gone.
+    pub fn set_fullscreen(&self, frame: u64, state: romacs_display_protocol::FrameFullscreen) -> Result<(), String> {
+        romacs_display_protocol::call_count::count("sender.set_fullscreen");
+        let result = self.commands
+            .send(RenderCommand::Window(WindowCommand::SetFullscreen { frame: FrameRef::Frame(frame), state }))
+            .map_err(|error| error.to_string());
+        self.proxy.wake_up();
+        result
+    }
+
     /// Close a server's window of FRAME; the render loop and the GPU stay.
     pub fn hide(&self, frame: u64) -> Result<(), String> {
         romacs_display_protocol::call_count::count("sender.hide");
@@ -615,6 +582,67 @@ impl PaintSender {
         romacs_display_protocol::call_count::count("sender.set_visual_config");
         let result = self.commands
             .send(RenderCommand::Config(crate::thread_comm::ConfigCommand::SetVisualConfig(config)))
+            .map_err(|error| error.to_string());
+        self.proxy.wake_up();
+        result
+    }
+
+    /// Whether each key's press and release also comes back as an
+    /// `InputEvent::KeyEdge`: the selected buffer wants them.
+    ///
+    /// # Errors
+    /// The render thread is gone.
+    pub fn set_key_edges(&self, on: bool) -> Result<(), String> {
+        romacs_display_protocol::call_count::count("sender.set_key_edges");
+        let result = self.commands
+            .send(RenderCommand::Config(crate::thread_comm::ConfigCommand::KeyEdges(on)))
+            .map_err(|error| error.to_string());
+        self.proxy.wake_up();
+        result
+    }
+
+    /// Whether the pointer over a surface also comes back as an
+    /// `InputEvent::SurfacePointer`: the selected buffer wants it.
+    ///
+    /// # Errors
+    /// The render thread is gone.
+    pub fn set_surface_pointers(&self, on: bool) -> Result<(), String> {
+        romacs_display_protocol::call_count::count("sender.set_surface_pointers");
+        self.send_pointer(crate::render_thread::PointerCommand::Subscribe(on))
+    }
+
+    /// Capture the pointer for SURFACE as GENERATION: the render thread
+    /// answers with a `capture` event of it, active or failed. A capture
+    /// asked for before, still waiting, is superseded, never taken nor
+    /// answered: its generation, if any. Never waits on a full channel.
+    ///
+    /// # Errors
+    /// The render thread is gone.
+    pub fn capture_pointer(&self, surface_id: u32, generation: u64) -> Result<Option<u64>, String> {
+        use crate::render_thread::PointerCommand;
+        romacs_display_protocol::call_count::count("sender.capture_pointer");
+        let capture = PointerCommand::Capture { surface_id, generation, refusal: None };
+        let command = RenderCommand::Config(crate::thread_comm::ConfigCommand::Pointer(capture));
+        let replaced = self.commands.try_send_superseding(command).map_err(|error| error.to_string());
+        self.proxy.wake_up();
+        Ok(match replaced? {
+            Some(RenderCommand::Config(crate::thread_comm::ConfigCommand::Pointer(PointerCommand::Capture { generation, .. }))) => Some(generation),
+            _ => None,
+        })
+    }
+
+    /// Let any pointer capture go for REASON, which the surface hears.
+    ///
+    /// # Errors
+    /// The render thread is gone.
+    pub fn release_pointer(&self, reason: romacs_display_protocol::surface_pointer::PointerResetReason) -> Result<(), String> {
+        romacs_display_protocol::call_count::count("sender.release_pointer");
+        self.send_pointer(crate::render_thread::PointerCommand::Release(reason))
+    }
+
+    fn send_pointer(&self, command: crate::render_thread::PointerCommand) -> Result<(), String> {
+        let result = self.commands
+            .send(RenderCommand::Config(crate::thread_comm::ConfigCommand::Pointer(command)))
             .map_err(|error| error.to_string());
         self.proxy.wake_up();
         result

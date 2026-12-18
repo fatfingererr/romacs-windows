@@ -16,7 +16,7 @@ pub(crate) use signal_handlers::{Guarded, member as conditions_member};
 use signal_handlers::{prepare_signal, release_control, speculative, DEBUGGER_HELPER};
 #[path = "threaded_lend.rs"]
 mod lend;
-pub(crate) use lend::{bind_from, block, call_frame, call_frame_guarded, call_frame_keeping_escape, call_source, compile_rooted, eval_text, expand_toplevel, redisplay, resize, run_function, toplevel, unbind_to, unwind_replacing_to, unwind_to, write_from};
+pub(crate) use lend::{bind_from, block, call_frame, call_frame_guarded, call_frame_keeping_escape, call_source, compile_rooted, eval_text, expand_toplevel, redisplay, resize, Resize, run_function, toplevel, unbind_to, unwind_replacing_to, unwind_to, write_from};
 #[cfg(test)]
 pub(crate) use lend::test_requests::collect_now;
 use crate::brand::{orchestrate, Gc, Plain};
@@ -148,8 +148,8 @@ mod control_tests {
             program.entries.push(entry);
             program.inline_bodies.push(Some(InlineBody {
                 primitive: None,
-                left: InlineOperand::Integer(10 + site as i64),
-                right: InlineOperand::Nil,
+                left: InlineOperand::Immediate(Imm::literal(Value::integer(10 + site as i64).unwrap()).unwrap()),
+                right: InlineOperand::Immediate(Imm::NIL),
             }));
         }
         program.code.push(Code::for_test(instructions[..2].to_vec()));
@@ -251,6 +251,7 @@ mod control_tests {
                 ControlKind::Resume {
                     exit: Escape::Normal(Value::TRUE),
                     diagnostic: None,
+                    marks: crate::mutator::QuitMarks::default(),
                 },
                 "invalid image resume depth",
             ),
@@ -334,6 +335,7 @@ mod control_tests {
                 kind: ControlKind::Resume {
                     exit: Escape::Throw(tag, payload),
                     diagnostic: None,
+                    marks: crate::mutator::QuitMarks::default(),
                 },
                 dest: 0,
                 target: 0,
@@ -369,6 +371,7 @@ mod control_tests {
                 kind: ControlKind::Resume {
                     exit: Escape::Normal(payload),
                     diagnostic: None,
+                    marks: crate::mutator::QuitMarks::default(),
                 },
                 dest: 0,
                 target: 0,
@@ -380,6 +383,7 @@ mod control_tests {
             kind: ControlKind::Resume {
                 exit: Escape::Signal(conditions, payload),
                 diagnostic: None,
+                marks: crate::mutator::QuitMarks::default(),
             },
             dest: 0,
             target: 0,
@@ -459,15 +463,24 @@ struct EntryCache {
 #[derive(Clone, Copy)]
 enum InlineOperand {
     Argument(usize),
-    Integer(i64),
-    Nil,
-    True,
+    Immediate(Imm),
 }
 #[derive(Clone, Copy)]
 struct InlineBody {
     primitive: Option<Primitive>,
     left: InlineOperand,
     right: InlineOperand,
+}
+
+fn inline_primitive(vm: &Vm, slot: usize, argc: usize, sealed: bool) -> Option<Primitive> {
+    let target = if sealed { sealed::target(&vm.symbol_names[slot], argc)? } else { vm.slots[slot].function };
+    let primitive = prim::legacy(target)?;
+    let arity = match primitive {
+        Primitive::Inc | Primitive::Dec | Primitive::Null => 1,
+        Primitive::Add | Primitive::Sub | Primitive::Mul | Primitive::Less | Primitive::Equal | Primitive::Eq => 2,
+        _ => return None,
+    };
+    (argc == arity && (sealed || !vm.is_macro(slot))).then_some(primitive)
 }
 
 // Recognize at most three setup/primitive ops and a return. One pure primitive
@@ -484,73 +497,32 @@ fn inline_body(vm: &Vm, function: usize) -> Option<InlineBody> {
     for (n, operand) in operands.iter_mut().take(f.arity).enumerate() {
         *operand = Some(InlineOperand::Argument(n));
     }
-    let mut body = None;
-    let mut result_reg = None;
+    let mut result = None;
     for (index, op) in f.code.iter().enumerate() {
         match *op {
-            Op::Const(dst, value) => {
-                operands[dst] = Some(if let Some(n) = value.integer_value() {
-                    InlineOperand::Integer(n)
-                } else if value == Value::NIL {
-                    InlineOperand::Nil
-                } else if value == Value::TRUE {
-                    InlineOperand::True
-                } else {
-                    return None;
-                });
-                if result_reg == Some(dst) {
-                    return None;
-                }
+            Op::Const(dst, value) if !matches!(result, Some((reg, _)) if reg == dst) => {
+                operands[dst] = Some(InlineOperand::Immediate(Imm::literal(value)?));
             }
-            Op::Move(dst, src) => {
-                if result_reg == Some(src) {
-                    result_reg = Some(dst);
-                } else {
-                    operands[dst] = operands[src];
-                    if result_reg == Some(dst) {
-                        return None;
-                    }
-                }
-            }
+            Op::Move(dst, src) => match &mut result {
+                Some((reg, _)) if *reg == src => *reg = dst,
+                Some((reg, _)) if *reg == dst => return None,
+                _ => operands[dst] = operands[src],
+            },
             Op::Direct(dst, slot, start, argc)
-            | Op::Sealed(dst, slot, start, argc) if body.is_none() => {
-                let sealed = matches!(*op, Op::Sealed(..));
-                let target = if sealed { sealed::target(&vm.symbol_names[slot], argc)? } else { vm.slots[slot].function };
-                let primitive = prim::legacy(target)?;
-                let arity = match primitive {
-                    Primitive::Inc | Primitive::Dec | Primitive::Null => 1,
-                    Primitive::Add
-                    | Primitive::Sub
-                    | Primitive::Mul
-                    | Primitive::Less
-                    | Primitive::Equal
-                    | Primitive::Eq => 2,
-                    _ => return None,
-                };
-                if argc != arity || !sealed && vm.is_macro(slot) {
-                    return None;
-                }
-                body = Some(InlineBody {
+            | Op::Sealed(dst, slot, start, argc) if result.is_none() => {
+                let primitive = inline_primitive(vm, slot, argc, matches!(*op, Op::Sealed(..)))?;
+                let body = InlineBody {
                     primitive: Some(primitive),
                     left: operands[start]?,
-                    right: if argc == 2 {
-                        operands[start + 1]?
-                    } else {
-                        InlineOperand::Nil
-                    },
-                });
-                result_reg = Some(dst);
+                    right: if argc == 2 { operands[start + 1]? } else { InlineOperand::Immediate(Imm::NIL) },
+                };
+                result = Some((dst, body));
                 operands[dst] = None;
             }
             Op::Return(src) if index + 1 == f.code.len() => {
-                return if let Some(body) = body {
-                    (result_reg == Some(src)).then_some(body)
-                } else {
-                    Some(InlineBody {
-                        primitive: None,
-                        left: operands[src]?,
-                        right: InlineOperand::Nil,
-                    })
+                return match result {
+                    Some((reg, body)) => (reg == src).then_some(body),
+                    None => Some(InlineBody { primitive: None, left: operands[src]?, right: InlineOperand::Immediate(Imm::NIL) }),
                 };
             }
             _ => return None,
@@ -571,9 +543,7 @@ impl InlineBody {
     fn evaluate(&self, args: &[Value], positioned: bool) -> Option<Value> {
         let read = |operand| match operand {
             InlineOperand::Argument(n) => args.get(n).copied(),
-            InlineOperand::Integer(n) => Value::integer(n).ok(),
-            InlineOperand::Nil => Some(Value::NIL),
-            InlineOperand::True => Some(Value::TRUE),
+            InlineOperand::Immediate(value) => Some(value.get()),
         };
         let x = read(self.left)?;
         let Some(p) = self.primitive else {
@@ -1130,10 +1100,8 @@ enum ControlKind {
     Protect {
         end: usize,
     },
-    Resume {
-        exit: Escape,
-        diagnostic: Option<String>,
-    },
+    /// MARKS: the quit marks as the cleanup found them, which its resume restores.
+    Resume { exit: Escape, diagnostic: Option<String>, marks: crate::mutator::QuitMarks },
 }
 impl Control {
     fn is_cleanup(&self) -> bool {
@@ -1217,13 +1185,13 @@ pub(super) fn call_debugger<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>
         let Some(&Escape::Error { conditions, object, .. }) = e.escape.as_ref() else { unreachable!("a pending error") };
         let sym = |name: &str| Form::Sym(name.into());
         let bind = |name: &str, value: &str| Form::List(vec![sym(name), sym(value)]);
-        let test = Form::List(vec![sym(DEBUGGER_HELPER), quoted(e.vm, conditions), quoted(e.vm, object)]);
+        let helper = Form::List(vec![sym(DEBUGGER_HELPER), quoted(e.vm, conditions), quoted(e.vm, object)]);
         let call = Form::List(vec![sym("funcall"), sym("debugger"), Form::List(vec![sym("quote"), sym("error")]), quoted(e.vm, object)]);
         let bindings = Form::List(vec![bind("debugger-may-continue", "t"), bind("inhibit-redisplay", "nil"),
                                        bind("inhibit-debugger", "t"), bind("inhibit-changing-match-data", "nil")]);
-        // GNU tests eligibility in C: the helper's calls are no stops for a
-        // `debug-on-next-call' (debug-on-event's). The debugger runs after the
-        // hold, so it may arm the variable again (`d').
+        // GNU tests eligibility in C: a failure of the helper's (a broken autoload) enters no debugger, which would call it again, and its calls are
+        // no stops for a `debug-on-next-call' (debug-on-event's). The debugger runs after the hold, so it may arm the variable again (`d').
+        let test = Form::List(vec![sym("let"), Form::List(vec![bind("inhibit-debugger", "t")]), helper]);
         e.vm.profiler.held += 1;
         (test, Form::List(vec![sym("let"), bindings, call]))
     });
@@ -1338,15 +1306,10 @@ fn land(e: &mut Engine<'_>, original: &Option<String>) -> Option<usize> {
     match control.kind {
         ControlKind::Protect { end } => {
             // Its cleanup runs until `Op::ResumeExit' pops the record.
+            let marks = e.vm.mutator.cleanup_begins();
             e.controls.push(Control {
-                kind: ControlKind::Resume {
-                    exit: escape,
-                    diagnostic: original.clone(),
-                },
-                dest: control.dest,
-                target: end,
-                dynamic: control.dynamic,
-                registry: None,
+                kind: ControlKind::Resume { exit: escape, diagnostic: original.clone(), marks },
+                dest: control.dest, target: end, dynamic: control.dynamic, registry: None,
             });
         }
         ControlKind::Catch(_) | ControlKind::Condition(_) => {
@@ -2435,7 +2398,7 @@ fn poll_quit(e: &mut Engine<'_>, word: u32) -> bool {
     crate::gap_probe::safepoint(Some(e.vm));
     if word & crate::quit::TURN_EXIT != 0 && !e.in_cleanup() && !e.vm.aftermath_held() {
         if word & crate::quit::TURN_CLOSED != 0 { e.vm.note_owner_terminal_closed(); }
-        e.vm.mutator.quit_unwinding = true;
+        e.vm.mutator.mark_quit();
         raise(e, "quit", &[]);
         return true;
     }
@@ -2449,7 +2412,7 @@ fn poll_quit(e: &mut Engine<'_>, word: u32) -> bool {
 fn interrupt_quit(e: &mut Engine<'_>) -> Option<Value> {
     if e.vm.process_interrupt_pending() && e.vm.isolate_quit_taken() {
         // A signal, not an engine failure: `condition-case' catches it.
-        e.vm.mutator.quit_unwinding = true;
+        e.vm.mutator.mark_quit();
         return Some(raise(e, "quit", &[]));
     }
     let escape = e.vm.maybe_quit()?;
@@ -2955,8 +2918,8 @@ fn direct_generic(mut e: Eng<'_, '_>, pc: Pc<'_>) -> Value {
     if target == Value::UNBOUND || target == Value::NIL {
         return raise_called(en, "void-function", slot_idx);
     }
-    // An autoload cell is resolved from its symbol, which it must name.
-    if target.tag_is(7) || target.tag_is(3) && (autoload(en, target) || lambda_list(en, target)) {
+    // An autoload cell is resolved from its symbol, which it must name; `t` is a symbol too.
+    if target.tag_is(7) || target == Value::TRUE || target.tag_is(3) && (autoload(en, target) || lambda_list(en, target)) {
         return invoke_full(e, pc, Value::reference(slot_idx + 1, 7), start, argc);
     }
     // GNU eval.c:3158-3160 names the called SYMBOL, not its cell's value.
@@ -4069,9 +4032,8 @@ fn take_step<'x>(
             // goes on, as `Op::ResumeExit` resumes a protect region's.
             if pc.is_k(1) && e.controls.len() > e.controls_base
                 && e.controls.last().is_some_and(Control::is_cleanup) {
-                let Some(Control { kind: ControlKind::Resume { exit, diagnostic }, .. }) = e.controls.pop() else {
-                    unreachable!("a cleanup's record resumes");
-                };
+                let Some(Control { kind: ControlKind::Resume { exit, diagnostic, marks }, .. }) = e.controls.pop() else { unreachable!("a cleanup's record resumes") };
+                e.vm.mutator.cleanup_ends(marks);
                 e.escape = Some(exit);
                 e.escape_hooked = true;
                 e.error = diagnostic;
@@ -4379,7 +4341,7 @@ fn t2_remember_leaf(e: &mut Engine<'_>, function: Value, target: Value, argc: us
 /// `None` after recording the fault.
 #[inline(always)]
 fn resolve_function(e: &mut Engine<'_>, target: Value) -> Option<Value> {
-    if !symbol_entry(target) {
+    if !symbol_entry(target) && target != Value::TRUE {
         return Some(target);
     }
     let Some((slot, _)) = remembered_slot(e, target) else {
@@ -4553,8 +4515,7 @@ fn remember_leaf(e: &mut Engine<'_>, site: usize, symbol: Value, target: Value, 
 fn t2_resolve(e: &mut Engine<'_>, target: Value) -> Option<Value> {
     let mut target = target;
     let mut aliases = 0;
-    while target.tag_is(7) && target != Value::UNBOUND {
-        let slot = target.payload() as usize - 1;
+    while let Some(slot) = called_slot(e.vm, target) {
         let Some(entry) = e.vm.slots.get(slot) else {
             fail(e, "invalid symbol");
             return None;
@@ -4571,6 +4532,12 @@ fn t2_resolve(e: &mut Engine<'_>, target: Value) -> Option<Value> {
         }
     }
     Some(target)
+}
+/// The slot whose function cell a call of TARGET reads: a symbol's, and
+/// `t`'s, which is no slot reference, by its name (`Leaf::cell_slot`).
+fn called_slot(vm: &Vm, target: Value) -> Option<usize> {
+    if target == Value::TRUE { return vm.names.get("t").copied(); }
+    (target.tag_is(7) && target != Value::UNBOUND).then(|| target.payload() as usize - 1)
 }
 /// Spread `apply`'s arguments at AT, the caller's end, where the callee's
 /// window will start; `None` after recording the error. A spread the file
@@ -5829,9 +5796,10 @@ fn cold_exit_control(e: &mut Engine<'_>, op: Op) -> Result<()> {
             let Some(control) = e.controls.pop() else {
                 return Err("invalid image resume depth".into());
             };
-            let ControlKind::Resume { exit, diagnostic } = control.kind else {
+            let ControlKind::Resume { exit, diagnostic, marks } = control.kind else {
                 return Err("invalid image resume region".into());
             };
+            e.vm.mutator.cleanup_ends(marks);
             match exit {
                 Escape::Normal(value) => {
                     e.set_reg(control.dest, value);
@@ -5929,7 +5897,7 @@ fn cold_step(e: &mut Engine<'_>, pc: Pc<'_>) -> Option<bool> {
                 // A native `defun` is GNU's defalias (autoload queue record).
                 e.vm.autoload_note_defalias(slot);
                 let value = e.reg(reg);
-                e.vm.define_function(slot, value, matches!(op, Op::DefineMacro(..)))?;
+                e.vm.define_function(slot, value, if matches!(op, Op::DefineMacro(..)) { crate::symbols::MacroCell::Made } else { crate::symbols::MacroCell::No })?;
             }
             Op::Const(..) | Op::Move(..) | Op::Cell(..) | Op::SetGlobal(..) | Op::Bind(..)
             | Op::Unbind(..) | Op::Closure(..) | Op::ReadCell(..) | Op::WriteCell(..)
@@ -6061,10 +6029,10 @@ mod register_tests {
         assert_eq!(vm.execute_raw(function).unwrap().as_integer().unwrap(), 6);
         let plus = vm.names["+"];
         let primitive = vm.slots[plus].function;
-        vm.define_function(plus, vm.slots[vm.names["replacement"]].function, false)
+        vm.define_function(plus, vm.slots[vm.names["replacement"]].function, crate::symbols::MacroCell::No)
             .unwrap();
         assert_eq!(vm.execute_raw(function).unwrap().as_integer().unwrap(), 42);
-        vm.define_function(plus, primitive, false).unwrap();
+        vm.define_function(plus, primitive, crate::symbols::MacroCell::No).unwrap();
         assert_eq!(vm.execute_raw(function).unwrap().as_integer().unwrap(), 6);
     }
 

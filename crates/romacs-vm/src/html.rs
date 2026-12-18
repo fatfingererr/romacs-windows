@@ -8,6 +8,9 @@
 //! hold its answers). Nothing here calls Lisp.
 use crate::html_entities::ENTITIES;
 
+/// A tag's attributes: (NAME, VALUE) pairs in order.
+type Attributes = Vec<(String, String)>;
+
 /// One node of the document.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Node {
@@ -331,7 +334,7 @@ impl Builder {
 
 /// A start tag's attributes from S (after its name): (ATTRS, SELF_CLOSING,
 /// bytes used through `>'), or None when the input ends inside the tag.
-fn attributes(s: &str) -> Option<(Vec<(String, String)>, bool, usize)> {
+fn attributes(s: &str) -> Option<(Attributes, bool, usize)> {
     let b = s.as_bytes();
     let mut i = 0;
     let mut attrs: Vec<(String, String)> = Vec::new();

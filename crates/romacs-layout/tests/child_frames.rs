@@ -5,7 +5,7 @@ use romacs_display_protocol::{DisplayFrameId, FrameGlyph};
 use romacs_vm::Vm;
 
 fn chars(frame: &romacs_display_protocol::FrameGlyphBuffer) -> Vec<(char, f32, f32)> {
-    frame.glyphs.iter().filter_map(|g| match g {
+    frame.glyph_list().iter().filter_map(|g| match g {
         FrameGlyph::Char { char, x, y, .. } => Some((*char, *x, *y)),
         _ => None,
     }).collect()
@@ -26,8 +26,8 @@ fn a_child_frame_is_laid_out_apart_over_an_unchanged_root() {
     let after = vm.frame_snapshot(400, 300).unwrap();
     assert_eq!(after.children.len(), 1);
     let mut engine = romacs_layout::LayoutEngine::new().unwrap();
-    let (root_before, _) = engine.layout_frame(&before, 7, None).unwrap();
-    let (root_after, _) = engine.layout_frame(&after, 8, None).unwrap();
+    let (root_before, _) = engine.layout_frame(&std::rc::Rc::new(before.clone()), 7, None).unwrap();
+    let (root_after, _) = engine.layout_frame(&std::rc::Rc::new(after.clone()), 8, None).unwrap();
     assert_eq!(chars(&root_before), chars(&root_after), "a child frame moved the root frame's glyphs");
     let (children, ends) = engine.layout_children(&after, 8, None).unwrap();
     let child = &children[0];
@@ -35,6 +35,8 @@ fn a_child_frame_is_laid_out_apart_over_an_unchanged_root() {
     assert_eq!(placement.parent(), Some(DisplayFrameId::new(1)));
     assert_ne!(placement.frame(), DisplayFrameId::new(1));
     assert_eq!(placement.presentation(), root_after.presentation_id);
+    assert_eq!(root_after.font_catalog_generation, romacs_font::FontResolver::catalog_generation(), "the root carries the live catalog");
+    assert_eq!(child.font_catalog_generation, root_after.font_catalog_generation, "a layer is drawn under its root's catalog");
     let rect = placement.outer_in_parent();
     assert_eq!((rect.x(), rect.y(), rect.width(), rect.height()),
                (30.0, 5.0, (10 * column + 2) as f32, (2 * line + 2) as f32));
@@ -63,13 +65,13 @@ fn a_layer_publishes_its_selection_band() {
                     (set-window-buffer (frame-root-window c) \"popup\")").unwrap();
     let mut engine = romacs_layout::LayoutEngine::new().unwrap();
     let snapshot = vm.frame_snapshot(400, 300).unwrap();
-    let (root, _) = engine.layout_frame(&snapshot, 2, None).unwrap();
+    let (root, _) = engine.layout_frame(&std::rc::Rc::new(snapshot.clone()), 2, None).unwrap();
     let child = &snapshot.children[0];
     // Unset (romacs-layer.el not loaded): no selection.
     assert_eq!(child.selection, None);
     vm.eval_source("(modify-frame-parameters c '((romacs-layer-selection . 1)))").unwrap();
     let snapshot = vm.frame_snapshot(400, 300).unwrap();
-    let (again, _) = engine.layout_frame(&snapshot, 3, None).unwrap();
+    let (again, _) = engine.layout_frame(&std::rc::Rc::new(snapshot.clone()), 3, None).unwrap();
     assert_ne!(root.layout_identity, 0);
     assert_eq!(again.layout_identity, root.layout_identity, "an unchanged root is the same layout");
     let (children, _) = engine.layout_children(&snapshot, 3, None).unwrap();
@@ -98,7 +100,7 @@ fn a_layer_publishes_its_selection_band() {
                (12.0, Some([18.0, 6.0, 0.55]), Some(romacs_display_protocol::Color::from_pixel(0xd48a20))));
     assert_eq!(child.border_width, 0.0);
     // Its text's ink reaches into the padding, all but the layer's edge pixel.
-    let clip = child.glyphs.iter().find_map(|g| match g { FrameGlyph::Char { char: 'o', .. } => g.ink_clip(), _ => None }).unwrap();
+    let clip = child.glyph_list().iter().find_map(|g| match g { FrameGlyph::Char { char: 'o', .. } => g.ink_clip(), _ => None }).unwrap();
     assert_eq!((clip.x, clip.x + clip.width), (1.0, child.width - 1.0), "{clip:?}");
     // A layer that names no radius takes the style's, whichever is in force,
     // so a style published later reaches a layer already shown.
@@ -110,6 +112,6 @@ fn a_layer_publishes_its_selection_band() {
     vm.eval_source("(modify-frame-parameters c '((romacs-layer-radius . 12)))").unwrap();
     assert_eq!(radius(&mut vm), 12);
     let glass = romacs_display_protocol::Color::from_pixel(0x102030);
-    assert!(child.glyphs.iter().any(|g| matches!(g, FrameGlyph::Char { char: 'o', face_id, .. }
+    assert!(child.glyph_list().iter().any(|g| matches!(g, FrameGlyph::Char { char: 'o', face_id, .. }
         if child.resolved_face(*face_id).bg == glass)), "text shows the frame's background");
 }

@@ -4,12 +4,10 @@
 mod native_boundary;
 #[path = "pane_size_boundary_test.rs"]
 mod pane_size_boundary;
-#[path = "retained_owner_test.rs"]
-mod retained_owner;
 #[path = "frame_submission_test.rs"]
 mod frame_submission;
-#[path = "root_picture_reset_test.rs"]
-mod root_picture_reset;
+#[path = "root_rows_reset_test.rs"]
+mod root_rows_reset;
 #[path = "window_switch_test.rs"]
 mod window_switch;
 #[path = "busy_logo_test.rs"]
@@ -47,7 +45,6 @@ fn draw_root(
         render.compositor.glyph_atlas.as_mut().unwrap(),
         mapping(root, W, H),
         false,
-        None,
     );
 }
 #[test]
@@ -60,39 +57,36 @@ fn mixed_policy_child_admission_tracks_applied_highlight_under_held_pressure() {
     let mut renderer =
         romacs_renderer_wgpu::gpu_policy::test_gpu::renderer(W, H).expect("GPU required for applied-alpha admission");
     let origin = observe_platform_now();
-    let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0, false);
+    let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0);
     let mut root = picture(42, 0, W as f32);
     root.height = H as f32;
-    root.set_frame_identity(
+    crate::render_thread::place_frame(
+        &mut root,
         DisplayFrameId::new(42),
         DisplayFrameId::new(0),
         0.0,
         0.0,
         0,
-        false,
         0.0,
         Color::BLACK,
-        false,
         1.0,
     );
     root.background_alpha = 0.0;
     render.set_current_frame(Some(root.clone()));
-    let mut child = picture(43, 42, 64.0);
-    child.frame_alpha = [1.0, 0.5];
+    let child = picture(43, 42, 64.0);
     assert!(render.compositor.child_frames.update_frame(child.clone()));
     // A topmost opaque sibling must remain in its original geometry and z-order.
     let mut sibling = picture(44, 42, 16.0);
     sibling.background = Color::BLUE;
-    sibling.set_frame_identity(
+    crate::render_thread::place_frame(
+        &mut sibling,
         DisplayFrameId::new(44),
         DisplayFrameId::new(42),
         56.0,
         8.0,
         2,
-        false,
         0.0,
         Color::BLACK,
-        false,
         1.0,
     );
     assert!(render.compositor.child_frames.update_frame(sibling.clone()));
@@ -187,14 +181,6 @@ fn mixed_policy_child_admission_tracks_applied_highlight_under_held_pressure() {
     controls.focus(42, false);
     controls.accept(43, [-1.0; 2], 0.0);
     render.apply_frame_opacity(&controls);
-    render
-        .compositor
-        .child_frames
-        .frames
-        .get_mut(&43)
-        .unwrap()
-        .frame
-        .frame_alpha = [-1.0; 2];
     assert_eq!(
         render.compositor.child_frames.frames[&43].applied_frame_alpha,
         0.5
@@ -241,7 +227,6 @@ fn mixed_policy_child_admission_tracks_applied_highlight_under_held_pressure() {
     .unwrap();
     let data = pixels(&renderer, &target);
     assert!((127..=129).contains(&px(&data, 48, 40)[3]));
-    assert_eq!(px(&data, 25, 25), [255; 4], "foreground remains opaque");
     assert_eq!(px(&data, 60, 40), [0, 0, 255, 255]);
 }
 
@@ -254,18 +239,17 @@ fn a_layer_shows_its_full_glow_on_its_first_frame_and_asks_for_no_more() {
     let mut renderer =
         romacs_renderer_wgpu::gpu_policy::test_gpu::renderer(W, H).expect("GPU required for layer glow regression");
     let origin = observe_platform_now();
-    let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0, false);
+    let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0);
     let mut root = FrameGlyphBuffer::with_size(W as f32, H as f32);
-    root.set_frame_identity(
+    crate::render_thread::place_frame(
+        &mut root,
         DisplayFrameId::new(42),
         DisplayFrameId::new(0),
         0.0,
         0.0,
         0,
-        false,
         0.0,
         Color::BLACK,
-        false,
         1.0,
     );
     render.set_current_frame(Some(root.clone()));
@@ -301,7 +285,7 @@ use super::super::tests::in_gpu_budget_child;
 use romacs_display_protocol::frame_time::{FrameSample, observe_platform_now};
 use romacs_display_protocol::{
     Color, DeviceScale, DisplayWindowId, FaceId, FrameGlyphBuffer, GeometrySize, GlyphRowRole,
-    LogicalPixels, PresentMapping, PresentationExtent, StipplePattern, SurfaceState,
+    LogicalPixels, PresentMapping, PresentationExtent, SurfaceState,
 };
 use romacs_renderer_wgpu::SnapshotSize;
 use std::time::Duration;
@@ -323,25 +307,26 @@ fn mapping(frame: &FrameGlyphBuffer, w: u32, h: u32) -> PresentMapping {
 }
 fn picture(id: u64, parent: u64, width: f32) -> FrameGlyphBuffer {
     let mut frame = FrameGlyphBuffer::with_size(width, 48.0);
-    frame.set_frame_identity(
+    crate::render_thread::place_frame(
+        &mut frame,
         DisplayFrameId::new(id),
         DisplayFrameId::new(parent),
         8.0,
         8.0,
         1,
-        false,
         0.0,
         Color::BLACK,
-        false,
         1.0,
     );
     frame.background = Color::GREEN;
-    frame.set_face(
+    frame.set_face_with_font(
         FaceId::new(1),
         Color::WHITE,
         Some(Color::GREEN),
+        "monospace",
         400,
         false,
+        14.0,
         0,
         None,
         0,
@@ -349,13 +334,9 @@ fn picture(id: u64, parent: u64, width: f32) -> FrameGlyphBuffer {
         0,
         None,
     );
-    frame.faces.get_mut(&FaceId::new(1)).unwrap().stipple = Some(Box::new(StipplePattern {
-        width: 1,
-        height: 1,
-        bits: vec![1],
-    }));
-    frame.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::Text, None);
-    frame.add_stretch(12.0, 12.0, 16.0, 16.0, Color::GREEN, FaceId::new(1), false);
+    let mut frame_b = romacs_display_protocol::FrameGlyphBuilder::new(&mut frame);
+    frame_b.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::Text, None);
+    frame_b.add_stretch((12.0, 12.0, frame_b.slot_row(12.0)), (16.0, 16.0), Color::GREEN, FaceId::new(1), romacs_display_protocol::frame_glyphs::StretchLook::default());
     frame
 }
 fn pixels(renderer: &WgpuRenderer, target: &wgpu::Texture) -> Vec<u8> {
@@ -415,19 +396,18 @@ fn px(data: &[u8], x: u32, y: u32) -> [u8; 4] {
 fn missing_child_scratch_returns_retry_without_drawing_and_recovers() {
     let mut renderer =
         romacs_renderer_wgpu::gpu_policy::test_gpu::renderer(W, H).expect("GPU required for preparation regression");
-    let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0, false);
+    let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0);
     let mut root = picture(42, 0, W as f32);
     root.height = H as f32;
-    root.set_frame_identity(
+    crate::render_thread::place_frame(
+        &mut root,
         DisplayFrameId::new(42),
         DisplayFrameId::new(0),
         0.0,
         0.0,
         0,
-        false,
         0.0,
         Color::BLACK,
-        false,
         1.0,
     );
     root.background = Color::BLUE;
@@ -439,7 +419,7 @@ fn missing_child_scratch_returns_retry_without_drawing_and_recovers() {
     let view = texture.create_view(&Default::default());
     draw_root(&mut renderer, &mut render, &view, &root);
     let before = pixels(&renderer, &texture);
-    let style = ChildFrameStyle::default();
+    let style = crate::render_thread::state::CHILD_FRAME_STYLE;
     assert!(matches!(
         render_frame_content_overlays(
             &mut renderer,

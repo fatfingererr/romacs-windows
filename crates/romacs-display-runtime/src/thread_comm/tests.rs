@@ -1,7 +1,4 @@
 use super::*;
-use romacs_display_protocol::{
-    ImageId, ImageStateEvent,
-};
 
 fn unpresented_pointer(x: f32, y: f32, target_frame_id: u64, action: PointerAction) -> InputEvent {
     InputEvent::PositionedPointer(PositionedPointerInput {
@@ -128,7 +125,7 @@ fn thread_comms_input_channel_bounded_capacity() {
 }
 
 #[test]
-fn presentation_lifecycle_events_roundtrip_without_losing_frame_identity() {
+fn presentation_activation_roundtrips_without_losing_frame_identity() {
     let comms = ThreadComms::new();
 
     comms
@@ -138,25 +135,11 @@ fn presentation_lifecycle_events_roundtrip_without_losing_frame_identity() {
             emacs_frame_id: 0x1_0000_0000,
         })
         .unwrap();
-    comms
-        .input_tx
-        .send(InputEvent::PresentationDiscarded {
-            presentation: 42,
-            emacs_frame_id: 0x1_0000_0000,
-        })
-        .unwrap();
 
     assert!(matches!(
         comms.input_rx.try_recv().unwrap(),
         InputEvent::PresentationActivated {
             presentation: 41,
-            emacs_frame_id: 0x1_0000_0000,
-        }
-    ));
-    assert!(matches!(
-        comms.input_rx.try_recv().unwrap(),
-        InputEvent::PresentationDiscarded {
-            presentation: 42,
             emacs_frame_id: 0x1_0000_0000,
         }
     ));
@@ -399,63 +382,6 @@ fn input_event_window_focus_construction() {
 }
 
 #[test]
-fn input_event_image_terminal_state_changed_construction() {
-    let state = ImageStateEvent::Evicted(ImageId::new(7));
-    let event = InputEvent::ImageStateChanged { event: state };
-    match event {
-        InputEvent::ImageStateChanged { event } => {
-            assert_eq!(event, state);
-        }
-        _ => panic!("Wrong variant"),
-    }
-}
-
-#[test]
-fn input_event_menu_selection_construction() {
-    let selected = InputEvent::MenuSelection {
-        index: 3,
-        token: None,
-    };
-    match selected {
-        InputEvent::MenuSelection { index, .. } => assert_eq!(index, 3),
-        _ => panic!("Wrong variant"),
-    }
-
-    let cancelled = InputEvent::MenuSelection {
-        index: -1,
-        token: None,
-    };
-    assert!(!is_lossy_input_event(&cancelled));
-    match cancelled {
-        InputEvent::MenuSelection { index, .. } => assert_eq!(index, -1),
-        _ => panic!("Wrong variant"),
-    }
-}
-
-#[test]
-fn a_file_drop_reports_the_dropped_paths_and_nothing_that_stands_in_for_a_posn() {
-    // A drop's position is GNU's `make_lispy_position` posn, resolved against
-    // the presentation the way `PositionedPointer`'s target resolves a click. If this
-    // variant regained a bare coordinate pair, the day drops are wired to a
-    // window position the nearest thing to hand would be the pointer's raw
-    // surface coordinates, which name no presentation.
-    let event = InputEvent::FileDrop {
-        paths: vec![
-            "/home/user/file.txt".to_string(),
-            "/tmp/image.png".to_string(),
-        ],
-    };
-    match event {
-        InputEvent::FileDrop { paths } => {
-            assert_eq!(paths.len(), 2);
-            assert_eq!(paths[0], "/home/user/file.txt");
-            assert_eq!(paths[1], "/tmp/image.png");
-        }
-        _ => panic!("Wrong variant"),
-    }
-}
-
-#[test]
 fn input_event_clone() {
     let original = InputEvent::Key {
         key: crate::host_types::FrontendKey::Keysym(42),
@@ -536,32 +462,6 @@ fn render_command_set_window_title() {
 }
 
 #[test]
-fn render_command_set_frame_geometry_hints() {
-    let geometry_hints = GuiFrameGeometryHints {
-        base_width: 42,
-        base_height: 58,
-        min_width: 42,
-        min_height: 58,
-        width_inc: 26,
-        height_inc: 58,
-    };
-    let cmd = RenderCommand::Window(WindowCommand::SetFrameGeometryHints {
-        frame: FrameRef::Primary,
-        geometry_hints,
-    });
-    match cmd {
-        RenderCommand::Window(WindowCommand::SetFrameGeometryHints {
-            frame,
-            geometry_hints: actual_hints,
-        }) => {
-            assert_eq!(frame.raw_id(), 0);
-            assert_eq!(actual_hints, geometry_hints);
-        }
-        other => panic!("Expected SetFrameGeometryHints, got {:?}", other),
-    }
-}
-
-#[test]
 fn render_command_request_attention() {
     let cmd = RenderCommand::Window(WindowCommand::RequestAttention { frame: crate::thread_comm::FrameRef::Frame(1), urgent: true });
     match cmd {
@@ -576,41 +476,6 @@ fn render_command_update_visual_config() {
     match cmd {
         RenderCommand::Config(ConfigCommand::SetVisualConfig(_)) => {}
         other => panic!("Expected SetVisualConfig, got {:?}", other),
-    }
-}
-
-#[test]
-fn render_command_create_window() {
-    let geometry_hints = GuiFrameGeometryHints {
-        base_width: 42,
-        base_height: 58,
-        min_width: 42,
-        min_height: 58,
-        width_inc: 26,
-        height_inc: 58,
-    };
-    let cmd = RenderCommand::Window(WindowCommand::CreateWindow {
-        frame: FrameRef::Frame(99),
-        width: 1024,
-        height: 768,
-        title: "New Frame".to_string(),
-        geometry_hints,
-    });
-    match cmd {
-        RenderCommand::Window(WindowCommand::CreateWindow {
-            frame,
-            width,
-            height,
-            title,
-            geometry_hints: actual_hints,
-        }) => {
-            assert_eq!(frame.raw_id(), 99);
-            assert_eq!(width, 1024);
-            assert_eq!(height, 768);
-            assert_eq!(title, "New Frame");
-            assert_eq!(actual_hints, geometry_hints);
-        }
-        other => panic!("Expected CreateWindow, got {:?}", other),
     }
 }
 
@@ -632,91 +497,6 @@ fn render_command_debug() {
     let cmd = RenderCommand::Lifecycle(LifecycleCommand::Shutdown);
     let debug = format!("{:?}", cmd);
     assert!(debug.contains("Shutdown"), "Debug output: {}", debug);
-}
-
-// ===================================================================
-// PopupMenuItem
-// ===================================================================
-
-#[test]
-fn popup_menu_item_construction() {
-    let item = PopupMenuItem {
-        kind: romacs_display_protocol::menu::MenuItemKind::Command {
-            availability: romacs_display_protocol::menu::MenuAvailability::Enabled,
-            indicator: romacs_display_protocol::menu::MenuIndicator::None,
-        },
-        help: None,
-        label: "Save".to_string(),
-        shortcut: "C-x C-s".to_string(),
-        depth: 0,
-    };
-    assert_eq!(item.label, "Save");
-    assert_eq!(item.shortcut, "C-x C-s");
-    assert!(item.enabled());
-    assert!(!item.separator());
-    assert!(!item.submenu());
-    assert_eq!(item.depth, 0);
-}
-
-#[test]
-fn popup_menu_item_separator() {
-    let sep = PopupMenuItem {
-        kind: romacs_display_protocol::menu::MenuItemKind::Separator,
-        help: None,
-        label: String::new(),
-        shortcut: String::new(),
-        depth: 0,
-    };
-    assert!(sep.separator());
-    assert!(!sep.enabled());
-}
-
-#[test]
-fn popup_menu_item_submenu() {
-    let sub = PopupMenuItem {
-        kind: romacs_display_protocol::menu::MenuItemKind::Submenu {
-            availability: romacs_display_protocol::menu::MenuAvailability::Enabled,
-        },
-        help: None,
-        label: "Recent Files".to_string(),
-        shortcut: String::new(),
-        depth: 1,
-    };
-    assert!(sub.submenu());
-    assert_eq!(sub.depth, 1);
-}
-
-#[test]
-fn popup_menu_item_clone() {
-    let item = PopupMenuItem {
-        kind: romacs_display_protocol::menu::MenuItemKind::Command {
-            availability: romacs_display_protocol::menu::MenuAvailability::Enabled,
-            indicator: romacs_display_protocol::menu::MenuIndicator::None,
-        },
-        help: None,
-        label: "Test".to_string(),
-        shortcut: "M-x".to_string(),
-        depth: 2,
-    };
-    let cloned = item.clone();
-    assert_eq!(cloned.label, "Test");
-    assert_eq!(cloned.depth, 2);
-}
-
-#[test]
-fn popup_menu_item_debug() {
-    let item = PopupMenuItem {
-        kind: romacs_display_protocol::menu::MenuItemKind::Command {
-            availability: romacs_display_protocol::menu::MenuAvailability::Enabled,
-            indicator: romacs_display_protocol::menu::MenuIndicator::None,
-        },
-        help: None,
-        label: "Debug".to_string(),
-        shortcut: String::new(),
-        depth: 0,
-    };
-    let debug = format!("{:?}", item);
-    assert!(debug.contains("PopupMenuItem"), "Debug output: {}", debug);
 }
 
 // ===================================================================
@@ -987,8 +767,8 @@ fn the_seam_carries_plain_data_but_its_listed_exceptions() {
          "S2b: key receipts as a control-page word"),
         ("RenderComms", "pubinput_interrupt:Option<Arc<dynInputInterrupt>>", "S2b: the quit test on the control page"),
         ("RenderComms", "busy_completion_watch:Arc<std::sync::atomic::AtomicBool>", "S2b: the busy mark's completion on the control page"),
-        ("RenderComms", "browser_bindings:Arc<crate::browser_frames::Shared>",
-         "S4: the browser's page→surface table in a shared-memory region"),
+        ("RenderComms", "external_bindings:Arc<crate::external_frames::Shared>",
+         "S4: the (stream, producer)→surface table in a shared-memory region"),
     ];
     let (found, seen) = seam_violations(include_str!("../thread_comm.rs"),
         &["PaintScene", "RenderCommand", "InputEvent", "Fact", "Reply"], &["EmacsComms", "RenderComms", "ThreadComms"]);
@@ -998,7 +778,7 @@ fn the_seam_carries_plain_data_but_its_listed_exceptions() {
     for (name, field, by) in EXCEPTIONS {
         assert!(found.iter().any(|(known, text)| known == name && text == field), "{name}: `{field}` is gone ({by}): take it off the list");
     }
-    assert!(seen.iter().any(|name| name == "MonitorInfo") && seen.iter().any(|name| name == "WindowCommand"),
+    assert!(seen.iter().any(|name| name == "PointerPosition") && seen.iter().any(|name| name == "WindowCommand"),
             "payload types are followed: {seen:?}");
 }
 

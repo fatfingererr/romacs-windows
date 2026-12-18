@@ -70,9 +70,9 @@ its fontification puts org-modern's display properties on the text."
       (should (eq (get-text-property (match-beginning 0) 'invisible) 'org-modern)))))
 
 (ert-deftest romacs-org-modern-draws-the-kits-chips-boxes-and-rules ()
-  "Tags are the kit's chips, a checkbox stands in for its bullet, and a
+  "Tags are the kit's soft pills, a checkbox stands in for its bullet, and a
 rule is the kit's hairline."
-  (should (eq (face-attribute 'org-modern-tag :inherit) 'romacs-ui-chip))
+  (should (eq (face-attribute 'org-modern-tag :inherit) 'romacs-ui-pill-muted))
   (should (eq (face-attribute 'org-modern-horizontal-rule :inherit) 'romacs-ui-rule))
   (romacs-org-modern-tests--with-mode t
     (romacs-org-modern-tests--in-org
@@ -94,8 +94,9 @@ rule is the kit's hairline."
 
 (ert-deftest romacs-org-modern-colours-boxes-folds-alike-and-hides-the-title-keyword ()
   "A checked box is in the kit's success colour, an open one in the
-text's own; one filled triangle folds every level; `#+title:' hides; and
-each goes when the mode lets the buffer go."
+text's own; Romacs heading chrome replaces org-modern's triangles;
+`#+title:' stays editable in a styled masthead; and each goes when the
+mode lets the buffer go."
   (romacs-org-modern-tests--with-mode t
     (romacs-org-modern-tests--in-org
       (font-lock-ensure)
@@ -105,15 +106,21 @@ each goes when the mode lets the buffer go."
                        (ensure-list (get-text-property 0 'face (get-text-property (match-beginning 0) 'display))))))
         (should (memq 'romacs-org-modern-checkbox-done (funcall face-at "[X]")))
         (should (memq 'romacs-org-modern-checkbox (funcall face-at "[ ]"))))
-      (should (equal org-modern-fold-stars '(("▶" . "▼"))))
-      (should (equal org-hidden-keywords '(title)))
+      (should (bound-and-true-p romacs-org-chrome-mode))
+      (should (bound-and-true-p romacs-org-table-mode))
+      (should-not org-modern-star)
+      (should-not org-modern-table)
       (goto-char (point-min))
       (search-forward "title:")
-      (should (get-text-property (match-beginning 0) 'invisible))
-      (should (get-text-property (1- (point)) 'invisible))
+      (should-not (get-text-property (match-beginning 0) 'invisible))
+      (should (cl-some (lambda (o) (and (eq (overlay-get o 'romacs-org-chrome) 'title)
+                                        (eq (overlay-get o 'face) 'romacs-org-chrome-meta-label)))
+                       (overlays-at (line-beginning-position))))
       (romacs-org-modern-mode -1)
-      (should-not (local-variable-p 'org-modern-fold-stars))
-      (should-not (local-variable-p 'org-hidden-keywords)))))
+      (should-not (bound-and-true-p romacs-org-chrome-mode))
+      (should-not (bound-and-true-p romacs-org-table-mode))
+      (should-not (local-variable-p 'org-modern-star))
+      (should-not (local-variable-p 'org-modern-table)))))
 
 (ert-deftest romacs-org-modern-leaves-a-box-it-does-not-style-and-its-bullet ()
   "Styling only checked boxes, an open box keeps its bullet (S8)."
@@ -134,16 +141,53 @@ each goes when the mode lets the buffer go."
       (romacs-org-modern-tests--in-org
         (should-not (local-variable-p 'org-modern-fold-stars))))))
 
-(ert-deftest romacs-org-modern-title-is-sized-above-level-one ()
-  ;; The typography draws the title (heading 0) at 1.15 and level 1 at
-  ;; 1.35; a styled buffer lifts its title past that, and lets it go.
-  (should (> (* 1.15 romacs-org-modern-title-height) 1.35))
+(ert-deftest romacs-org-modern-title-is-at-body-height ()
+  ;; Themes draw the title taller (Modus: 1.15) than `#+author:' and
+  ;; `#+date:'.  A styled buffer replaces the title's face, so nothing of
+  ;; that height multiplies in, keeps it bold, and gives it back after.
+  (should (eq (face-attribute 'romacs-org-modern-title :height) 'unspecified))
+  (should (eq (face-attribute 'romacs-org-modern-title :weight) 'bold))
   (romacs-org-modern-tests--with-mode t
     (romacs-org-modern-tests--in-org
-      (should (member (list :height romacs-org-modern-title-height)
-                      (cdr (assq 'org-document-title face-remapping-alist))))
+      (should (equal (assq 'org-document-title face-remapping-alist)
+                     '(org-document-title romacs-org-modern-title)))
+      (should (assq 'org-level-1 face-remapping-alist))
       (romacs-org-modern-mode -1)
-      (should-not (cdr (assq 'org-document-title face-remapping-alist))))))
+      (should-not (assq 'org-document-title face-remapping-alist))
+      (should-not (assq 'org-level-1 face-remapping-alist)))))
+
+(ert-deftest romacs-org-modern-title-keeps-the-themes-title-colour ()
+  ;; Modus draws the title (fg-heading-0) and `#+author:' in different
+  ;; colours; the body-height title keeps the title's own.
+  (let ((title-fg (face-attribute 'org-document-title :foreground))
+        (info-fg (face-attribute 'org-document-info :foreground)))
+    (unwind-protect
+        (progn
+          (set-face-attribute 'org-document-title nil :foreground "#0077cc")
+          (set-face-attribute 'org-document-info nil :foreground "#884400")
+          (romacs-org-modern-tests--with-mode t
+            (romacs-org-modern-tests--in-org
+              (should (equal (face-foreground 'romacs-org-modern-title) "#0077cc"))
+              (should (eq (face-attribute 'romacs-org-modern-title :height) 'unspecified))
+              (should (eq (face-attribute 'romacs-org-modern-title :weight) 'bold)))))
+      (set-face-attribute 'org-document-title nil :foreground title-fg)
+      (set-face-attribute 'org-document-info nil :foreground info-fg)
+      (romacs-org-modern--title-face))))
+
+(ert-deftest romacs-org-modern-gives-back-a-users-own-title-remaps ()
+  ;; A buffer's own base and relative remaps of the title survive the
+  ;; mode styling it and letting it go.
+  (romacs-org-modern-tests--with-mode nil
+    (romacs-org-modern-tests--in-org
+      (face-remap-add-relative 'org-document-title :slant 'italic)
+      (face-remap-set-base 'org-document-title '(:foreground "green" :height 1.3))
+      (let ((own (copy-tree (assq 'org-document-title face-remapping-alist))))
+        (romacs-org-modern-mode 1)
+        (should (equal (assq 'org-document-title face-remapping-alist)
+                       '(org-document-title (:slant italic) romacs-org-modern-title)))
+        (romacs-org-modern-mode -1)
+        (should (equal (assq 'org-document-title face-remapping-alist) own))
+        (should (equal own '(org-document-title (:slant italic) (:foreground "green" :height 1.3))))))))
 
 (ert-deftest romacs-org-modern-level-one-leads-level-two ()
   ;; A theme drawing level 1 in the text's colour and level 2 in amber
@@ -417,6 +461,270 @@ as it is: a rebuild would close the columns."
       (font-lock-ensure)
       (should (featurep 'org-modern))))
   (should-not (get-buffer "*Warnings*")))
+
+;;;; Romacs Org Tables
+
+(ert-deftest romacs-org-table-solves-fitting-and-overflowing-widths ()
+  "Tables fitting budget keep natural widths; wide tables wrap overflowing columns."
+  (require 'romacs-org-table)
+  (should (equal (romacs-org-table-solve-widths '(10 12 15) '(10 12 15) 80)
+                 '(10 12 15)))
+  (let ((fitted (romacs-org-table-solve-widths '(28 54 55) '(16 6 41) 108)))
+    ;; Overhead for 3 cols is 8, so content budget is 100.
+    (should (<= (apply #'+ fitted) 100))
+    ;; Column 1 (28 <= 33 fair share) keeps its natural width.
+    (should (= (nth 0 fitted) 28))
+    ;; Columns 2 and 3 wrap proportionally without starving either.
+    (should (>= (nth 1 fitted) 18))
+    (should (>= (nth 2 fitted) 35))))
+
+(ert-deftest romacs-org-table-formats-inline-and-wraps-preserving-faces ()
+  "Cells hide emphasis markers, prettify arrows, and keep faces across wrapped lines."
+  (require 'romacs-org-table)
+  (let* ((cell (romacs-org-table-format-cell "*Superior oblique* -> CN IV"))
+         (lines (romacs-org-table-wrap-cell cell 12)))
+    (should (string-match-p "Superior oblique" cell))
+    (should-not (string-match-p "\\*" cell))
+    (should (string-match-p "→" cell))
+    (should (eq (get-text-property 0 'face cell) 'bold))
+    (should (>= (length lines) 2))
+    (should (cl-every (lambda (l) (<= (string-width l) 12)) lines))
+    (should (eq (get-text-property 0 'face (car lines)) 'bold)))
+  ;; Spaced slashes and pluses are literal operators, never italic/strike markup.
+  (let ((ops (romacs-org-table-format-cell "CPU / GTK / X11 and a + b + c")))
+    (should (equal (substring-no-properties ops) "CPU / GTK / X11 and a + b + c"))))
+
+(ert-deftest romacs-org-table-renders-overlays-and-toggles-raw-editing ()
+  "Tables render with header, hline, and zebra overlays, unwrap on edit, and clean up."
+  (require 'romacs-org-table)
+  (romacs-org-modern-tests--with-mode t
+    (with-temp-buffer
+      (insert "* Extraocular muscles\n\n"
+              "| Muscle | Innervation | Action |\n"
+              "|--------+-------------+--------|\n"
+              "| *Superior rectus* | CN III | Elevation, intorsion |\n"
+              "| *Lateral rectus*  | *CN VI* | Abduction |\n")
+      (org-mode)
+      (should (bound-and-true-p romacs-org-table-mode))
+      (goto-char (point-min))
+      (search-forward "| Muscle")
+      (let ((hdr-ov (cl-find-if (lambda (o) (overlay-get o 'romacs-org-table))
+                                (overlays-at (line-beginning-position)))))
+        (should hdr-ov)
+        (should (eq (plist-get (overlay-get hdr-ov 'romacs-org-table-meta) :kind) 'header-ruled))
+        (should (stringp (overlay-get hdr-ov 'display))))
+      ;; Toggle raw editing opens the table, then leaving re-fits it.
+      (romacs-org-table-toggle-raw)
+      (should-not (cl-find-if (lambda (o) (overlay-get o 'romacs-org-table))
+                              (overlays-at (line-beginning-position))))
+      (goto-char (point-min))
+      (run-hooks 'post-command-hook)
+      (search-forward "| Muscle")
+      (should (cl-find-if (lambda (o) (overlay-get o 'romacs-org-table))
+                          (overlays-at (line-beginning-position))))
+      ;; Turning the mode off removes every table overlay.
+      (romacs-org-modern-mode -1)
+      (should-not (cl-some (lambda (o) (overlay-get o 'romacs-org-table))
+                           (overlays-in (point-min) (point-max)))))))
+
+;;;; Romacs Org Chrome (Headings, Blocks, Study Polish)
+
+(ert-deftest romacs-org-chrome-narrowed-refresh-keeps-whole-document ()
+  "Refresh and cycle in a subtree without losing the rest of the chrome."
+  (require 'romacs-org-chrome)
+  (with-temp-buffer
+    (buffer-enable-undo)
+    (insert "#+title: Notes\n* First\n#+begin_quote\nA\n#+end_quote\n"
+            (make-string 3000 ?x) "\n* Later\n#+begin_quote\nB\n#+end_quote\n")
+    (org-mode)
+    (romacs-org-chrome-mode 1)
+    (let ((text (buffer-string))
+          (undo buffer-undo-list))
+      (dolist (heading '("* Later" "* First"))
+        (goto-char (point-min))
+        (search-forward heading)
+        (org-narrow-to-subtree)
+        (let ((bounds (list (point-min) (point) (point-max))))
+          (romacs-org-chrome-refresh)
+          (romacs-org-chrome--on-cycle 'subtree)
+          (should (equal bounds (list (point-min) (point) (point-max)))))
+        (widen)
+        (should (equal text (buffer-string)))
+        (should (eq undo buffer-undo-list))
+        (let ((kinds (mapcar (lambda (ov) (overlay-get ov 'romacs-org-chrome))
+                             (overlays-in (point-min) (point-max)))))
+          (should (= (cl-count 'title kinds) 1))
+          (should (= (cl-count 'heading kinds) 2))
+          (should (= (cl-count 'block-end kinds) 2)))))))
+
+(ert-deftest romacs-org-chrome-styles-headings-blocks-and-arrows ()
+  "Headings get geometric markers and level-1 trailing rules; blocks get rails;
+prose arrows prettify while src blocks stay untouched; mode off restores all."
+  (require 'romacs-org-chrome)
+  (romacs-org-modern-tests--with-mode t
+    (with-temp-buffer
+      (insert "* Lens\n"
+              "+ *Accommodation*: contracts -> relaxes\n"
+              "** Fibrous layer\n"
+              "#+begin_quote\nStudy note\n#+end_quote\n"
+              "#+begin_src rust\nfn f() -> i32 { 1 }\n#+end_src\n")
+      (org-mode)
+      (font-lock-ensure)
+      (should (bound-and-true-p romacs-org-chrome-mode))
+      ;; Level 1 heading has marker overlay and keeps its title/eol clean.
+      (goto-char (point-min))
+      (let ((ovs (cl-remove-if-not (lambda (o) (eq (overlay-get o 'romacs-org-chrome) 'heading))
+                                   (overlays-in (line-beginning-position) (line-end-position)))))
+        (should (= (length ovs) 1)))
+      ;; Prose arrow is prettified; src block arrow is untouched.
+      (goto-char (point-min))
+      (search-forward "->")
+      (should (equal (get-text-property (match-beginning 0) 'display) "→"))
+      (search-forward "fn f() ")
+      (search-forward "->")
+      (should-not (get-text-property (match-beginning 0) 'display))
+      ;; Blocks have continuous-rail overlays.
+      (goto-char (point-min))
+      (search-forward "Study note")
+      (should (cl-some (lambda (o) (eq (overlay-get o 'romacs-org-chrome) 'block))
+                       (overlays-at (point))))
+      ;; Turning the mode off clears every overlay and prose arrow display.
+      (romacs-org-modern-mode -1)
+      (should-not (cl-some (lambda (o) (overlay-get o 'romacs-org-chrome))
+                           (overlays-in (point-min) (point-max))))
+      (goto-char (point-min))
+      (search-forward "->")
+      (should-not (get-text-property (match-beginning 0) 'display)))))
+
+(ert-deftest romacs-org-chrome-dims-emphasis-markers-by-default ()
+  "Emphasis markers stay visible and dimmed by default; code and comments stay untouched."
+  (require 'romacs-org-chrome)
+  (romacs-org-modern-tests--with-mode t
+    (with-temp-buffer
+      (insert "* Heading\n"
+              "+ *Optic vesicle* and /cup/ and =code=\n"
+              "# *commented*\n"
+              "#+begin_src rust\nlet x = *a + *b;\n#+end_src\n")
+      (org-mode)
+      (font-lock-ensure)
+      (should-not org-hide-emphasis-markers)
+      (let ((faces-at (lambda (pos) (ensure-list (get-text-property pos 'face)))))
+        (goto-char (point-min))
+        (search-forward "*Optic vesicle*")
+        (let ((beg (match-beginning 0)) (end (match-end 0)))
+          (should-not (get-text-property beg 'invisible))
+          (should (memq 'romacs-org-chrome-emphasis-marker (funcall faces-at beg)))
+          (should (memq 'romacs-org-chrome-emphasis-marker (funcall faces-at (1- end))))
+          (should-not (memq 'romacs-org-chrome-emphasis-marker (funcall faces-at (1+ beg))))
+          (should (memq 'bold (funcall faces-at (1+ beg)))))
+        (search-forward "/cup/")
+        (should (memq 'romacs-org-chrome-emphasis-marker (funcall faces-at (match-beginning 0))))
+        (should (memq 'italic (funcall faces-at (1+ (match-beginning 0)))))
+        (search-forward "=code=")
+        (should (memq 'romacs-org-chrome-emphasis-marker (funcall faces-at (match-beginning 0))))
+        (search-forward "*commented*")
+        (should-not (memq 'romacs-org-chrome-emphasis-marker (funcall faces-at (match-beginning 0))))
+        (search-forward "*a")
+        (should-not (memq 'romacs-org-chrome-emphasis-marker (funcall faces-at (match-beginning 0))))
+        (romacs-org-modern-mode -1)
+        (font-lock-ensure)
+        (goto-char (point-min))
+        (search-forward "*Optic vesicle*")
+        (should-not (memq 'romacs-org-chrome-emphasis-marker (funcall faces-at (match-beginning 0))))))))
+
+(ert-deftest romacs-org-chrome-reveals-emphasis-markers-at-point ()
+  "Hidden emphasis markers reveal when point enters the span and re-hide on exit."
+  (require 'romacs-org-chrome)
+  (let ((org-hide-emphasis-markers t))
+    (romacs-org-modern-tests--with-mode t
+      (with-temp-buffer
+        (insert "* Heading\n+ *Optic vesicle* -> lens\n")
+        (org-mode)
+        (font-lock-ensure)
+        (goto-char (point-min))
+        (search-forward "*Optic")
+        (let ((star (match-beginning 0)))
+          (goto-char (point-min))
+          (run-hooks 'post-command-hook)
+          (should (get-text-property star 'invisible))
+          ;; Move inside the bold span: markers reveal.
+          (goto-char (+ star 2))
+          (run-hooks 'post-command-hook)
+          (should-not (get-text-property star 'invisible))
+          ;; Leave the bold span: markers re-hide.
+          (goto-char (point-min))
+          (run-hooks 'post-command-hook)
+          (should (get-text-property star 'invisible)))))))
+
+(ert-deftest romacs-org-table-newline-exits-raw-editing ()
+  "Inserting a newline after the last row of a raw-edited table crystallizes it."
+  (require 'romacs-org-table)
+  (romacs-org-modern-tests--with-mode t
+    (with-temp-buffer
+      (insert "| Col | Value |\n|-----+-------|\n| A   | 1     |")
+      (org-mode)
+      (goto-char (point-min))
+      (search-forward "| A")
+      (let ((this-command 'self-insert-command))
+        (run-hooks 'pre-command-hook))
+      (should romacs-org-table--editing)
+      ;; Press RET at the end of the last row to move onto a fresh line below.
+      (end-of-line)
+      (insert "\n")
+      (run-hooks 'post-command-hook)
+      (should-not romacs-org-table--editing)
+      (should (cl-some (lambda (o) (overlay-get o 'romacs-org-table))
+                       (overlays-in (point-min) (point-max)))))))
+
+(ert-deftest romacs-org-table-accounts-for-wide-arrow-glyphs ()
+  "Cells containing typographic arrows reserve extra width to prevent soft-wrap."
+  (require 'romacs-org-table)
+  (let* ((cell (romacs-org-table-format-cell "alpha -> beta"))
+         (lines (romacs-org-table-wrap-cell cell 12)))
+    (should (> (romacs-org-table--display-width cell) (string-width cell)))
+    (should (= (length lines) 2))))
+
+(ert-deftest romacs-org-chrome-block-end-cap-reveals-at-point ()
+  "Block closing fences render a quiet cap away from point and reveal raw at point."
+  (require 'romacs-org-chrome)
+  (romacs-org-modern-tests--with-mode t
+    (with-temp-buffer
+      (insert "* Section\n#+begin_quote\nHello\n#+end_quote\n")
+      (org-mode)
+      (goto-char (point-min))
+      (run-hooks 'post-command-hook)
+      (let ((cap (cl-find-if (lambda (o) (eq (overlay-get o 'romacs-org-chrome) 'block-end))
+                             (overlays-in (point-min) (point-max)))))
+        (should cap)
+        (should (equal (overlay-get cap 'display) " "))
+        ;; Move point onto #+end_quote: raw text reveals in place.
+        (goto-char (overlay-start cap))
+        (run-hooks 'post-command-hook)
+        (should-not (overlay-get cap 'display))
+        ;; Leave #+end_quote: quiet cap returns.
+        (goto-char (point-min))
+        (run-hooks 'post-command-hook)
+        (should (equal (overlay-get cap 'display) " "))))))
+
+(ert-deftest romacs-org-motion-classifies-newline-commits ()
+  "Newline classifier detects title, heading, block-end, and horizontal rules."
+  (require 'romacs-org-chrome)
+  (with-temp-buffer
+    (insert "#+title: Systems Notes\n* Heading\n#+end_quote\n-----\nPlain prose\n")
+    (let ((check (lambda (pat expected)
+                   (goto-char (point-min))
+                   (re-search-forward pat)
+                   (let ((eol (line-end-position)))
+                     (should (eq (romacs-org-motion-classify-newline eol (1+ eol) 0) expected))))))
+      (funcall check "^#\\+title:" 'title)
+      (funcall check "^\\* Heading" 'heading)
+      (funcall check "^#\\+end_quote" 'block-end)
+      (funcall check "^-----" 'rule)
+      (funcall check "^Plain prose" nil))
+    ;; Typing words inside #+title: is not a structural rebuild.
+    (goto-char (point-min))
+    (search-forward "Notes")
+    (should-not (romacs-org-chrome--structural-change-p (point) (point) 0))))
 
 (provide 'romacs-org-modern-tests)
 ;;; romacs-org-modern-tests.el ends here

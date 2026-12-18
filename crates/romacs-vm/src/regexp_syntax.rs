@@ -198,7 +198,6 @@ pub(crate) struct VmSyntax<'a> {
     /// a search reads the property and unset bounds from one cached reader.
     // CELL(Plain)
     reader: Option<(std::cell::Cell<usize>, crate::store_val::StoreKeyReader<'a>)>,
-    id: usize,
 }
 /// The current buffer's category table, else the standard one; none before
 /// either exists (a bare VM), when the built-in default stands in.
@@ -215,10 +214,6 @@ fn category_table(vm: &Vm) -> Option<Value> {
 
 impl<'a> VmSyntax<'a> {
     pub(crate) fn new(vm: &'a Vm, source: SyntaxSource) -> Self {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        // A fresh identity per call keeps the engine's TLS caches from
-        // confusing separate VMs or table contents.
-        static NEXT: AtomicUsize = AtomicUsize::new(1);
         // A source names a subject only when it has `syntax-table'
         // properties to read (`Vm::regexp_syntax_source').
         let reader = source.subject.and_then(|s| {
@@ -238,7 +233,6 @@ impl<'a> VmSyntax<'a> {
             ascii: [const { std::cell::Cell::new(None) }; 128],
             reader,
             categories: std::cell::OnceCell::new(),
-            id: NEXT.fetch_add(1, Ordering::Relaxed),
         }
     }
     /// Rebase the `syntax-table` property reader to a new slice start without
@@ -305,18 +299,6 @@ impl SyntaxLookup for VmSyntax<'_> {
             _ => false,
         }
     }
-    fn word_boundary_between(&self, a: char, b: char) -> bool {
-        regex::DefaultSyntaxLookup.word_boundary_between(a, b)
-    }
-    fn cache_key(&self) -> regex::SyntaxCacheKey {
-        regex::SyntaxCacheKey::Table {
-            id: self.id,
-            epoch: 0,
-        }
-    }
-    fn table_write_tick(&self) -> u64 {
-        0
-    }
     fn position_dependent(&self) -> bool {
         self.reader.is_some()
     }
@@ -359,7 +341,7 @@ impl Vm {
     /// The standard syntax table, made into SLOT at its first use.
     #[cold]
     fn make_standard_syntax(&mut self, slot: usize) {
-        let purpose = self.intern("syntax-table");
+        let purpose = self.syntax_table_symbol();
         // This symbol is interned during primitive registration. Defer its
         // predefined metadata with the table to keep VM startup heap-free.
         let purpose_slot = purpose.index(7).unwrap() - 1;
@@ -453,25 +435,18 @@ impl Vm {
             }
             let root = self.var(slot);
             let index = root.index(0).unwrap() - 1;
-            if let Object::Vector(values) = &self.objects[index] {
-                if values[code as usize] != Value::NIL { return values[code as usize]; }
-            }
+            if let Object::Vector(values) = &self.objects[index]
+                && values[code as usize] != Value::NIL { return values[code as usize]; }
             let entry = self.list_value(&[Value::integer(code).unwrap()]);
             if let Object::Vector(values) = self.objects.entry_mut(index) { values[code as usize] = entry; }
             return entry;
         }
-        let value = self.alloc_cons(Value::integer(code).unwrap(), matching);
-        value
+        self.alloc_cons(Value::integer(code).unwrap(), matching)
     }
     /// TABLE when it is a syntax table; builds no error.
     fn syntax_table_of(&self, table: Value) -> Option<&CharTable> {
-        // The purpose symbol: the search slots have it once a search ran.
-        let purpose = match &self.mutator_rest.regexp_cache.slots {
-            Some(slots) => Some(slots.syntax_table),
-            None => self.names.get("syntax-table").copied(),
-        };
         match self.object_if(table) {
-            Some(Object::CharTable(t)) if purpose.is_some_and(|slot| t.purpose() == Value::reference(slot + 1, 7)) => Some(t),
+            Some(Object::CharTable(t)) if t.purpose() == self.syntax_table_symbol() => Some(t),
             _ => None,
         }
     }

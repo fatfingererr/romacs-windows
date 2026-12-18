@@ -83,25 +83,34 @@ impl<D: sha2::Digest + Clone> Hmac<D> {
 }
 
 /// RFC 8018 PBKDF2's first block under HMAC-D, which BLOCK is D's block size:
-/// SCRAM's Hi(str, salt, i) (RFC 5802).
-fn pbkdf2_block<D: sha2::Digest + Clone>(block: usize, password: &[u8], salt: &[u8], iterations: u64) -> Vec<u8> {
+/// SCRAM's Hi(str, salt, i) (RFC 5802), with STOP asked every
+/// `PBKDF2_RUN` iterations.
+fn pbkdf2_block<D: sha2::Digest + Clone>(block: usize, password: &[u8], salt: &[u8], iterations: u64, stop: &dyn Fn() -> bool)
+    -> Result<Vec<u8>, crate::quit::Stopped> {
     let hmac = Hmac::<D>::new(block, password);
     let mut u = hmac.mac(&[salt, &1u32.to_be_bytes()].concat());
     let mut result = u.clone();
-    for _ in 1..iterations {
+    for i in 1..iterations {
+        if i % PBKDF2_RUN == 0 && stop() { return Err(crate::quit::Stopped); }
         u = hmac.mac(&u);
         result.iter_mut().zip(&u).for_each(|(byte, next)| *byte ^= next);
     }
-    result
+    Ok(result)
 }
 
+/// Iterations between two looks at a stop: a millisecond or so.
+const PBKDF2_RUN: u64 = 1 << 10;
+
 /// PBKDF2's first block for PASSWORD and SALT under ALGORITHM's HMAC, the
-/// SHA-1 and SHA-2 ones SCRAM names; ITERATIONS is at least 1.
-pub(crate) fn pbkdf2_hmac(algorithm: &str, password: &[u8], salt: &[u8], iterations: u64) -> Option<Vec<u8>> {
+/// SHA-1 and SHA-2 ones SCRAM names; ITERATIONS is at least 1. STOP is
+/// asked between runs of iterations (a quit probe): None for no such
+/// algorithm.
+pub(crate) fn pbkdf2_hmac_until(algorithm: &str, password: &[u8], salt: &[u8], iterations: u64, stop: &dyn Fn() -> bool)
+    -> Option<Result<Vec<u8>, crate::quit::Stopped>> {
     Some(match algorithm {
-        "sha1" => pbkdf2_block::<sha1::Sha1>(64, password, salt, iterations),
-        "sha256" => pbkdf2_block::<sha2::Sha256>(64, password, salt, iterations),
-        "sha512" => pbkdf2_block::<sha2::Sha512>(128, password, salt, iterations),
+        "sha1" => pbkdf2_block::<sha1::Sha1>(64, password, salt, iterations, stop),
+        "sha256" => pbkdf2_block::<sha2::Sha256>(64, password, salt, iterations, stop),
+        "sha512" => pbkdf2_block::<sha2::Sha512>(128, password, salt, iterations, stop),
         _ => return None,
     })
 }
@@ -153,7 +162,9 @@ pub(crate) fn digest_until(algorithm: &str, bytes: &[u8], stop: &dyn Fn() -> boo
 
 #[cfg(test)]
 mod pbkdf2_tests {
-    use super::pbkdf2_hmac;
+    fn pbkdf2_hmac(algorithm: &str, password: &[u8], salt: &[u8], iterations: u64) -> Option<Vec<u8>> {
+        super::pbkdf2_hmac_until(algorithm, password, salt, iterations, &|| false).and_then(Result::ok)
+    }
     fn hex(bytes: &[u8]) -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() }
 
     // RFC 6070's PBKDF2-HMAC-SHA1 vectors (dkLen 20).

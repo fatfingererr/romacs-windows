@@ -77,6 +77,7 @@ fn define_coding_system_alias(cx, alias: Value, coding: Value) -> Step {
     operation(cx,5,&[alias,coding])
 }}
 defsubr! { name = "define-coding-system-internal", gnu = "coding.c:10981", effect = Global,
+#[expect(clippy::too_many_arguments, reason = "a fixed-arity primitive: its parameters are its Lisp arguments")]
 fn define_coding_system_internal(cx, name: Value, mnemonic: Value, coding_type: Value,
     charset_list: Value, ascii_compatible: Value, decode_translation: Value,
     encode_translation: Value, post_read: Value, pre_write: Value, default_char: Value,
@@ -91,23 +92,21 @@ fn define_next(cx: &mut Leaf<'_>, args: Vec<Value>, next: usize) -> Next {
     // BOM pairs are the only definition fields that can force lazy codings.
     // Validate the ordinary fields in the leaf in GNU order. For an actual
     // pair, realize only missing members without consulting mutable function cells.
-    if args.len() >= 14 && (args[2] == cx.intern("utf-8") || args[2] == cx.intern("utf-16")) {
-        if let Some((a, b)) = cx.pair(args[13]) {
-            if next == 0 {
-                cx.coding_validate_prefix(&args)?;
+    if args.len() >= 14 && (args[2] == cx.intern("utf-8") || args[2] == cx.intern("utf-16")) && let Some((a, b)) = cx.pair(args[13]) {
+        if next == 0 {
+            cx.coding_validate_prefix(&args)?;
+        }
+        for index in next..2 {
+            let name = if index == 0 { a } else { b };
+            if cx.coding_spec(name)? != Value::NIL {
+                continue;
             }
-            for index in next..2 {
-                let name = if index == 0 { a } else { b };
-                if cx.coding_spec(name)? != Value::NIL {
-                    continue;
-                }
-                if name == Value::NIL {
-                    return Err(Fault::Wrong("coding-system-p", name));
-                }
-                let mut saved = vec![Value::integer((index + 1) as i64).unwrap(), name];
-                saved.extend_from_slice(&args);
-                return realize(cx, name, saved, defined_bom);
+            if name == Value::NIL {
+                return Err(Fault::Wrong("coding-system-p", name));
             }
+            let mut saved = vec![Value::integer((index + 1) as i64).unwrap(), name];
+            saved.extend_from_slice(&args);
+            return realize(cx, name, saved, defined_bom);
         }
     }
     cx.coding_define(&args).map(Step::Done)
@@ -303,7 +302,7 @@ fn set_safe_terminal_coding_system_internal(cx, coding: Value) {
     // whatever later encodes for a terminal (safe_terminal_coding).
     if cx.kind(coding) != leaf::Kind::Symbol { return Err(Fault::Wrong("symbolp", coding)); }
     let coding = cx.coding_check(coding)?;
-    let slot = cx.intern("#:vm2-safe-terminal-coding");
+    let slot = cx.vm_mut().own_symbol("#:vm2-safe-terminal-coding");
     cx.store_variable(slot, coding)?;
     Ok(Value::NIL)
 }}

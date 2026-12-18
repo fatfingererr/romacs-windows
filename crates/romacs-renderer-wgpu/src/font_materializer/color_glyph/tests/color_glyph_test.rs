@@ -1,4 +1,5 @@
 use super::*;
+use super::test_support::exact;
 use romacs_display_protocol::font::{FontMemoryAsset, FontOutlineAsset};
 use std::sync::Arc;
 
@@ -57,8 +58,7 @@ fn colrv1_emoji_rasterizes_colored_pixels() {
     let mut rasterizer = ColorGlyphRasterizer::new();
     let glyph = glyph_id(&asset, '\u{1F347}');
     let raster = rasterizer
-        .rasterize(&asset, &request(glyph, 32.0))
-        .expect("COLRv1 source opens")
+        .rasterize(&exact(&asset), &request(glyph, 32.0))
         .expect("grapes paint through the COLRv1 graph");
 
     assert_eq!(raster.source, ColorGlyphSource::Colr);
@@ -100,12 +100,10 @@ fn colrv1_emoji_keeps_its_advance_scale_across_sizes() {
     let mut rasterizer = ColorGlyphRasterizer::new();
     let glyph = glyph_id(&asset, '\u{1F600}');
     let small = rasterizer
-        .rasterize(&asset, &request(glyph, 16.0))
-        .expect("color source")
+        .rasterize(&exact(&asset), &request(glyph, 16.0))
         .expect("smiling face paints");
     let large = rasterizer
-        .rasterize(&asset, &request(glyph, 64.0))
-        .expect("color source")
+        .rasterize(&exact(&asset), &request(glyph, 64.0))
         .expect("smiling face paints");
     // The face's emoji are square-ish; quadrupling the size must roughly
     // quadruple the raster, and the placement must scale with it.
@@ -131,7 +129,7 @@ fn bitmap_emoji_faces_have_no_layered_color_source() {
     // Embedded color strikes belong to Swash's source chain; this rasterizer
     // must report "not mine" instead of painting from the wrong table.
     assert_eq!(
-        rasterizer.rasterize(&asset, &request(0, 32.0)).unwrap(),
+        rasterizer.rasterize(&exact(&asset), &request(0, 32.0)),
         None
     );
 }
@@ -145,7 +143,7 @@ fn faces_without_any_color_table_stay_on_the_outline_path() {
     );
     let mut rasterizer = ColorGlyphRasterizer::new();
     assert_eq!(
-        rasterizer.rasterize(&asset, &request(0, 32.0)).unwrap(),
+        rasterizer.rasterize(&exact(&asset), &request(0, 32.0)),
         None
     );
 }
@@ -155,21 +153,19 @@ fn rasterizing_is_deterministic_and_cached() {
     let asset = colrv1_asset();
     let mut rasterizer = ColorGlyphRasterizer::new();
     let glyph = glyph_id(&asset, '\u{1F347}');
+    let face = exact(&asset);
     let first = rasterizer
-        .rasterize(&asset, &request(glyph, 32.0))
-        .unwrap()
+        .rasterize(&face, &request(glyph, 32.0))
         .unwrap();
     let second = rasterizer
-        .rasterize(&asset, &request(glyph, 32.0))
-        .unwrap()
+        .rasterize(&face, &request(glyph, 32.0))
         .unwrap();
     assert_eq!(first, second, "repeated rasterization must be identical");
 
     // A generation change must not serve stale bytes.
     rasterizer.clear();
     let third = rasterizer
-        .rasterize(&asset, &request(glyph, 32.0))
-        .unwrap()
+        .rasterize(&face, &request(glyph, 32.0))
         .unwrap();
     assert_eq!(first, third);
 }
@@ -182,8 +178,7 @@ fn zero_and_invalid_sizes_paint_nothing() {
     for px_size in [0.0, -8.0, f32::NAN, f32::INFINITY] {
         assert_eq!(
             rasterizer
-                .rasterize(&asset, &request(glyph, px_size))
-                .unwrap(),
+                .rasterize(&exact(&asset), &request(glyph, px_size)),
             None,
             "size {px_size} must not rasterize"
         );
@@ -205,7 +200,7 @@ fn colrv1_variations_change_the_paint() {
         let mut rasterizer = ColorGlyphRasterizer::new();
         rasterizer
             .rasterize(
-                &asset,
+                &exact(&asset),
                 &ColorGlyphRequest {
                     glyph_id: glyph,
                     px_size: 64.0,
@@ -213,7 +208,6 @@ fn colrv1_variations_change_the_paint() {
                     ..ColorGlyphRequest::default()
                 },
             )
-            .expect("Nabla opens")
             .expect("the glyph paints")
     };
     let light = rasterize(0.0);

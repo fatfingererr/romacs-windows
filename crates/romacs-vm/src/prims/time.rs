@@ -1,8 +1,17 @@
 //! GNU src/timefns.c timestamp encoding; no floating-point conversion.
 use super::*;
 
+/// Nanoseconds since the epoch on the host clock, negative before it: every
+/// nanosecond kept, the magnitude of a reading before the epoch included.
+pub(crate) fn now_nanos() -> i128 {
+    match crate::host::clock().duration_since(std::time::UNIX_EPOCH) {
+        Ok(duration) => duration.as_nanos() as i128,
+        Err(error) => -(error.duration().as_nanos() as i128),
+    }
+}
+
 // GNU timespec_ticks (timefns.c:720), bounded by VM2's fixnum substrate.
-fn ticks_value(nanos: i128) -> std::result::Result<Value, Fault> {
+pub(super) fn ticks_value(nanos: i128) -> std::result::Result<Value, Fault> {
     i64::try_from(nanos)
         .ok()
         .and_then(|n| Value::integer(n).ok())
@@ -12,7 +21,7 @@ fn ticks_value(nanos: i128) -> std::result::Result<Value, Fault> {
 }
 
 // GNU make_lisp_time (timefns.c:820), hi_time/lo_time (:382/:389).
-fn list_fields(nanos: i128) -> std::result::Result<[i64; 4], Fault> {
+pub(super) fn list_fields(nanos: i128) -> std::result::Result<[i64; 4], Fault> {
     let seconds = nanos.div_euclid(1_000_000_000);
     let ns = nanos.rem_euclid(1_000_000_000) as i64;
     let hi = i64::try_from(seconds.div_euclid(65536))
@@ -31,14 +40,7 @@ fn list_fields(nanos: i128) -> std::result::Result<[i64; 4], Fault> {
 
 defsubr! { name = "current-time", gnu = "timefns.c:1817", effect = Global,
 fn current_time(cx) {
-    use std::time::UNIX_EPOCH;
-    // duration_since's error carries the magnitude before the epoch. Preserve
-    // every nanosecond, including negative subsecond readings; never use f64.
-    let nanos = match crate::host::clock().duration_since(UNIX_EPOCH) {
-        Ok(duration) => duration.as_nanos() as i128,
-        Err(error) => -(error.duration().as_nanos() as i128),
-    };
-    lisp_time(cx, nanos)
+    lisp_time(cx, now_nanos())
 }}
 
 // GNU sysdep.c:4527: the user and system time the process has used, as
@@ -78,10 +80,7 @@ fn time_integer(cx: &Leaf<'_>, v: Value) -> std::result::Result<i128, Fault> {
 }
 fn stamp(cx: &Leaf<'_>, value: Value, seconds_only: bool) -> std::result::Result<Stamp, Fault> {
     if value == Value::NIL {
-        let n = match crate::host::clock().duration_since(std::time::UNIX_EPOCH) {
-            Ok(d) => d.as_nanos() as i128, Err(e) => -(e.duration().as_nanos() as i128),
-        };
-        return Ok(Stamp { ticks: n, hz: 1_000_000_000 });
+        return Ok(Stamp { ticks: now_nanos(), hz: 1_000_000_000 });
     }
     if let Some((high, low)) = cx.pair(value) {
         if let Some((low, tail)) = cx.pair(low) {
@@ -287,10 +286,8 @@ fn time_convert(cx, time: Value; optional form: Value) {
         if cx.bigint_value(time).is_some() { return Ok(time); }
         return Ok(cx.bigint(floor_ratio(stamp.ticks, &stamp.hz)));
     }
-    if let Some((_, tail)) = cx.pair(time) {
-        if (form == Value::TRUE && cx.pair(tail).is_none()) || form == tail {
-            return Ok(time);
-        }
+    if let Some((_, tail)) = cx.pair(time) && ((form == Value::TRUE && cx.pair(tail).is_none()) || form == tail) {
+        return Ok(time);
     }
     if form == Value::TRUE { return Ok(exact_pair(cx, stamp)); }
     let hz = cx.bigint_value(form).filter(|n| *n > BigInt::from(0))
@@ -421,8 +418,8 @@ fn numeric_zone(offset: i64) -> Zone {
     let n = offset.unsigned_abs();
     let sign = if offset < 0 { '-' } else { '+' };
     let name = if offset == 0 { "GMT".into() }
-        else if n % 3600 == 0 { format!("{sign}{:02}", n/3600) }
-        else if n % 60 == 0 { format!("{sign}{:02}{:02}", n/3600,n/60%60) }
+        else if n.is_multiple_of(3600) { format!("{sign}{:02}", n/3600) }
+        else if n.is_multiple_of(60) { format!("{sign}{:02}{:02}", n/3600,n/60%60) }
         else { format!("{sign}{:02}{:02}{:02}", n/3600,n/60%60,n%60) };
     Zone { offset, name, dst: false }
 }
@@ -588,8 +585,8 @@ fn format_calendar(format: &str, c: &Calendar, z: &Zone, seconds: i64, nanos: i6
                 let n=z.offset.unsigned_abs(); let sign=if z.offset<0 {'-'} else {'+'};
                 match colons { 0=>format!("{sign}{:02}{:02}",n/3600,n/60%60), 1=>format!("{sign}{:02}:{:02}",n/3600,n/60%60),
                     2=>format!("{sign}{:02}:{:02}:{:02}",n/3600,n/60%60,n%60),
-                    3 if n%3600==0=>format!("{sign}{:02}",n/3600),
-                    3 if n%60==0=>format!("{sign}{:02}:{:02}",n/3600,n/60%60),
+                    3 if n.is_multiple_of(3600)=>format!("{sign}{:02}",n/3600),
+                    3 if n.is_multiple_of(60)=>format!("{sign}{:02}:{:02}",n/3600,n/60%60),
                     3=>format!("{sign}{:02}:{:02}:{:02}",n/3600,n/60%60,n%60), _=>chars[begin..i].iter().collect() }
             },
             'N'=> { let w=if width==0 {9} else {width}; let mut s=format!("{nanos:09}"); s.truncate(w); while s.len()<w { s.push('0'); } s },

@@ -200,7 +200,7 @@ fn set_file_modes_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) 
 defsubr! { name = "default-file-modes", gnu = "fileio.c:3730", effect = Reads,
 fn default_file_modes(cx) {
     let _ = cx;
-    Ok(Value::integer(i64::from(!umask()? & 0o777)).map_err(Fault::Error)?)
+    Value::integer(i64::from(!umask()? & 0o777)).map_err(Fault::Error)
 }}
 defsubr! { name = "set-default-file-modes", gnu = "fileio.c:3700", effect = Global,
 fn set_default_file_modes(cx, mode: Value) {
@@ -849,8 +849,8 @@ fn acl_text(entries: &[AclEntry], names: impl Fn(bool, u32) -> Option<String>) -
             _ => "other:".to_owned(),
         };
         text.push_str(&format!("{qualified}:{}", acl_perms(perm)));
-        if let Some(mask) = mask.filter(|_| matches!(tag, ACL_USER | ACL_GROUP_OBJ | ACL_GROUP)) {
-            if perm & !mask != 0 { text.push_str(&format!("\t#effective:{}", acl_perms(perm & mask))); }
+        if let Some(mask) = mask.filter(|_| matches!(tag, ACL_USER | ACL_GROUP_OBJ | ACL_GROUP)) && perm & !mask != 0 {
+            text.push_str(&format!("\t#effective:{}", acl_perms(perm & mask)));
         }
         text.push('\n');
     }

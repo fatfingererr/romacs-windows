@@ -277,12 +277,12 @@ class Select(unittest.TestCase):
     def test_default_and_explicit_non_landing_keep_the_original_json_bytes(self):
         # Digests of the original selector's JSON, including field order and whitespace.
         cases = {
-            'crates/romacs-vm/src/gc.rs': '55f3811b8547193f57535725b121911c2b39654a0b040a5e0e8555ef633930f1',
-            'lisp/vm/insdel.el': 'cfd482e605dabf700ade1b7720523ff441563f07b8719edde83a18760b2c587a',
-            'crates/romacs-vm-gui/src/loading.rs': '8f16fd4e3dc702bd6f83a534e686b6a3d63aac7a094b4983ae3f9235f1bda547',
+            'crates/romacs-vm/src/gc.rs': 'cfe12c66af22fb94d455a4c3e7be6d0022d5d1bc314660574c6798417447cc50',
+            'lisp/vm/insdel.el': '67fc06bd95f6c65c9fa5fb5a18fc2e3893a84193768cbb7b01209dcc48f5a5e7',
+            'crates/romacs-vm-gui/src/loading.rs': '64020e1a8da5fb65b9660a7de67bf6d70fc6ad7a8c29b669b4a4723244422364',
             'crates/romacs-vm-gui/harness/live_oracle.py': '85add523a815d87a0618cb009358b603d3f6ccf2fe3bd5d3393ecb92ec65af0b',
-            'lisp/emacs-lisp/macroexp.el': '2f51f5c89f6ea77298c8e2b2f725cf0a7a805aa8f43e3f76cbf78cb6e8af3ff4',
-            'crates/romacs-vm/src/compiled_lisp/tree.rs': '1fdddcf02193021fd55c5938fac103601c3159f6a3ac315cbcd6a2bd53e8048c',
+            'lisp/emacs-lisp/macroexp.el': '4accf966af910ef02d23c1557e05cc099e974db26e251a6a2ada9c639e49f9b5',
+            'crates/romacs-vm/src/compiled_lisp/tree.rs': '8d4521cb995ba4076c08b9b86a102e7e3522bf6208668dba14a6405bb8bfc69e',
         }
         for path, digest in cases.items():
             with self.subTest(path):

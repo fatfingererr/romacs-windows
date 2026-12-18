@@ -88,11 +88,10 @@ impl Leaf<'_> {
         if (pty_in || pty_out) && let Ok((master, name)) = crate::host::allocate_pty() {
             let tty = crate::host::open_tty(&name).map_err(|e| self.file_errno("Opening pty", &e))?;
             sp::set_nonblocking(master.as_fd()).map_err(|e| self.file_errno("Opening pty", &e))?;
-            let mut channel = Channel::default();
-            channel.outfd = Some(sp::dup(&master).map_err(|e| self.file_errno("Opening pty", &e))?);
-            channel.infd = Some(master);
-            channel.child_stdin = Some(tty);
-            channel.reading = self.process(proc)?.get(Slot::Filter) != Value::TRUE;
+            let channel = Channel {
+                outfd: Some(sp::dup(&master).map_err(|e| self.file_errno("Opening pty", &e))?), infd: Some(master),
+                child_stdin: Some(tty), reading: self.process(proc)?.get(Slot::Filter) != Value::TRUE, ..Channel::default()
+            };
             let name = self.make_string(name, false);
             let run = self.sym("run");
             let p = self.process_mut(proc);
@@ -137,7 +136,7 @@ impl Leaf<'_> {
             });
             if let Some((ch, group)) = terminal {
                 if let Some(ch) = ch.filter(|&c| c != 0xff && c != 0) {
-                    self.process_send(proc, Some(vec![ch]))?;
+                    self.process_send(proc, Some(vec![ch]), Writer::Waits)?;
                     return Ok(Value::NIL);
                 }
                 gid = group.unwrap_or(pid);
@@ -219,14 +218,10 @@ impl Leaf<'_> {
         };
         sp::set_nonblocking(fd.as_fd()).map_err(|e| self.file_errno("Setting socket", &e))?;
         let local = sp::socket_address(fd.as_fd(), true).ok().flatten();
-        let mut channel = Channel::default();
-        channel.outfd = Some(sp::dup(&fd).map_err(|e| self.file_errno("Setting socket", &e))?);
-        channel.infd = Some(fd);
+        let outfd = Some(sp::dup(&fd).map_err(|e| self.file_errno("Setting socket", &e))?);
         let filter = self.process(proc)?.get(Slot::Filter);
-        channel.reading = server || (filter != Value::TRUE && !nowait);
-        if nowait {
-            channel.connecting = Some(rest);
-        }
+        let channel = Channel { outfd, infd: Some(fd), reading: server || (filter != Value::TRUE && !nowait),
+                                connecting: nowait.then_some(rest), ..Channel::default() };
         self.attach_channel(proc, channel);
         let port = match local {
             Some(sp::Address::V4(_, port) | sp::Address::V6(_, port)) => fixnum(port.into()),
@@ -311,9 +306,10 @@ impl Leaf<'_> {
     /// comes from (OUTPUT `pipe'), for `call_process_wait'.
     /// Windows's verbatim shell line (the last argument) has no counterpart.
     #[expect(clippy::too_many_arguments, reason = "the call's own: Windows also takes its shell line")]
-    pub(crate) fn call_process_spawn(&mut self, argv: &[Vec<u8>], env: &[Vec<u8>], dir: &[u8], infile: &[u8],
-                                     output: CallOutput, error: CallOutput, wait: bool, _: bool) -> Result<Option<(i32, Option<OwnedFd>)>> {
+    pub(crate) fn call_process_spawn(&mut self, call: CallSpec) -> Result<Option<(i32, Option<OwnedFd>)>> {
         use std::os::unix::ffi::OsStrExt;
+        let CallSpec { argv, env, dir, infile, output, error, wait, verbatim: _ } = call;
+        let (argv, env, dir, infile) = (&argv[..], &env[..], &dir[..], &infile[..]);
         let path = |b: &[u8]| std::path::PathBuf::from(std::ffi::OsStr::from_bytes(b));
         let input = crate::host::open_child_input(path(infile)).map_err(|e| {
             let name = self.make_string(infile.to_vec(), false);

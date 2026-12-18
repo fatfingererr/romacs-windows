@@ -416,7 +416,8 @@ impl TypingPicture {
     /// The buffer bytes display RANGE shows, strings left out.
     fn to_buffer(&self, range: Range<usize>) -> Vec<Range<usize>> {
         if self.segments.is_empty() {
-            return vec![self.base + range.start..self.base + range.end];
+            let shown = self.base + range.start..self.base + range.end;
+            return vec![shown];
         }
         self.segments.iter().filter_map(|s| {
             let (start, end) = (range.start.max(s.display), range.end.min(s.display + s.len));

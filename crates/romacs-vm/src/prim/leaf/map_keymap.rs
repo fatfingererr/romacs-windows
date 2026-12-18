@@ -146,13 +146,9 @@ impl Leaf<'_> {
 
     pub(crate) fn map_is_head(&self, value: Value) -> bool {
         // The tag first: a walk asks this of every binding, and only a
-        // symbol is worth the lookup by name.
+        // symbol is worth comparing with `keymap', the VM's own symbol.
         value.tag() == 7
-            && self
-                .vm
-                .names
-                .get("keymap")
-                .is_some_and(|&n| value == Value::reference(n + 1, 7))
+            && self.vm.known_slot_peek(crate::known::Known::Keymap).is_some_and(|n| value == Value::reference(n + 1, 7))
     }
     pub(crate) fn map_table_root(&self, value: Value) -> char_table::CharTableNodeHandle {
         let data::Object::CharTable(t) = self.vm.object_if(value).expect("rooted chartab") else {

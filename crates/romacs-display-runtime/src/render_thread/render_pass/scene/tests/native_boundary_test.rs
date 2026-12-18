@@ -2,11 +2,6 @@
 use super::super::super::composition_targets::{native_content_target, prepare_frame_targets};
 use super::*;
 use romacs_renderer_wgpu::renderer::{NativeContentPlacement, RenderTarget};
-pub(super) fn full_plan() -> crate::render_thread::render_quality::RenderFeaturePlan {
-    crate::render_thread::render_quality::RenderFeaturePlan {
-        apply_frame_post: false,
-    }
-}
 
 #[test]
 fn obsolete_native_owner_retires_before_required_child_under_same_pressure() {
@@ -16,19 +11,18 @@ fn obsolete_native_owner_retires_before_required_child_under_same_pressure() {
         return;
     }
     let mut renderer = romacs_renderer_wgpu::gpu_policy::test_gpu::renderer(W, H).expect("GPU required");
-    let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0, false);
+    let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0);
     let mut root = picture(42, 0, W as f32);
     root.height = H as f32;
-    root.set_frame_identity(
+    crate::render_thread::place_frame(
+        &mut root,
         DisplayFrameId::new(42),
         DisplayFrameId::new(0),
         0.0,
         0.0,
         0,
-        false,
         0.0,
         Color::BLACK,
-        false,
         1.0,
     );
     root.background = Color::BLACK;
@@ -38,16 +32,15 @@ fn obsolete_native_owner_retires_before_required_child_under_same_pressure() {
     assert!(render.compositor.child_frames.update_frame(child.clone()));
     let mut sibling = picture(44, 42, 16.0);
     sibling.background = Color::BLUE;
-    sibling.set_frame_identity(
+    crate::render_thread::place_frame(
+        &mut sibling,
         DisplayFrameId::new(44),
         DisplayFrameId::new(42),
         56.0,
         8.0,
         2,
-        false,
         0.0,
         Color::BLACK,
-        false,
         1.0,
     );
     assert!(render.compositor.child_frames.update_frame(sibling.clone()));
@@ -112,7 +105,7 @@ fn obsolete_native_owner_retires_before_required_child_under_same_pressure() {
         render.native_content_src.as_ref().map(|p| p.id())
     );
     assert!(matches!(
-        prepare_frame_targets(&mut renderer, &mut render, surface, &full_plan()),
+        prepare_frame_targets(&mut renderer, &mut render, surface),
         Err(super::super::super::surface::FrameRenderFailure::WindowNotReady)
     ));
     assert_eq!(render.native_content_src.as_ref().unwrap().id(), old_id);
@@ -123,7 +116,7 @@ fn obsolete_native_owner_retires_before_required_child_under_same_pressure() {
         let super::super::super::composition_targets::FrameTargets {
             picture,
             native,
-        } = prepare_frame_targets(&mut renderer, &mut render, surface, &full_plan())
+        } = prepare_frame_targets(&mut renderer, &mut render, surface)
             .expect("obsolete native owner must retire BEFORE mandatory child reservation");
         assert!(native.is_none() && render.native_content_src.is_none());
         let picture = picture.expect("fractional child must never be omitted");

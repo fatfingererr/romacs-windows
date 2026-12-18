@@ -2,6 +2,26 @@
 use crate::{Result, Value, coordinates::ByteOffset, text::StoreBuf};
 use romacs_store::Piece;
 use std::{borrow::Cow, ops::Range};
+/// What a buffer's kill may skip: the walks over the places that never
+/// held it. Each flag is sticky, never cleared, a conservative choice: a
+/// buffer once held takes the full walk at its kill.
+#[derive(Clone, Copy, Debug, Default, romacs_snapshot::Snapshot)]
+pub(crate) struct KillHints(u8);
+impl KillHints {
+    /// A window has named this buffer: shown it, held it in its previous or
+    /// next buffers, or in a `quit-restore` parameter (`Vm::note_window_named`),
+    /// so its kill runs `replace-buffer-in-windows`. Skipping that walk for
+    /// an unnamed buffer is safe only while no other Rust path makes a
+    /// window name a buffer.
+    const WINDOW_NAMED: u8 = 1;
+    /// A frame's buffer list or buried list has held it (`frame_buffers.rs`):
+    /// a kill of a buffer never listed, a temp buffer's, walks no frame's lists.
+    const FRAME_LISTED: u8 = 2;
+    pub(crate) fn window_named(self) -> bool { self.0 & Self::WINDOW_NAMED != 0 }
+    pub(crate) fn set_window_named(&mut self) { self.0 |= Self::WINDOW_NAMED; }
+    pub(crate) fn frame_listed(self) -> bool { self.0 & Self::FRAME_LISTED != 0 }
+    pub(crate) fn set_frame_listed(&mut self) { self.0 |= Self::FRAME_LISTED; }
+}
 /// Non-Lisp buffer identity and modification state; contains no moving Values.
 #[derive(Clone, Debug, romacs_snapshot::Snapshot)]
 pub(crate) struct BufferState {
@@ -13,13 +33,7 @@ pub(crate) struct BufferState {
     pub(crate) display_id: u64,
     pub(crate) live: bool,
     pub(crate) inhibit_buffer_hooks: bool,
-    /// A window has named this buffer: shown it, held it in its previous or
-    /// next buffers, or in a `quit-restore` parameter (`Vm::note_window_named`).
-    /// Deliberately sticky: never cleared, so a buffer once named takes the
-    /// full `replace-buffer-in-windows` at its kill, a conservative choice.
-    /// A kill that skips that walk for an unnamed buffer is safe only while no
-    /// other Rust path makes a window name a buffer.
-    pub(crate) window_named: bool,
+    pub(crate) kill_hints: KillHints,
     /// Its node in the buffer list's order (`Vm::buffer_order`), while it is
     /// in that list.
     pub(crate) order_node: Option<u32>,
@@ -39,7 +53,7 @@ pub(crate) struct BufferState {
 }
 impl Default for BufferState {
     fn default() -> Self {
-        Self { name: None, name_slot: None, display_id: 0, live: true, inhibit_buffer_hooks: false, window_named: false, order_node: None, modification: Default::default(), defun_start: None, terminal: None, mode_line_tick: 0 }
+        Self { name: None, name_slot: None, display_id: 0, live: true, inhibit_buffer_hooks: false, kill_hints: KillHints::default(), order_node: None, modification: Default::default(), defun_start: None, terminal: None, mode_line_tick: 0 }
     }
 }
 impl BufferState {
@@ -58,10 +72,10 @@ impl BufferState {
 }
 impl std::ops::Deref for BufferState {
     type Target = crate::modification::Modification;
-    fn deref(&self) -> &Self::Target { &*self.modification }
+    fn deref(&self) -> &Self::Target { &self.modification }
 }
 impl std::ops::DerefMut for BufferState {
-    fn deref_mut(&mut self) -> &mut Self::Target { &mut *self.modification }
+    fn deref_mut(&mut self) -> &mut Self::Target { &mut self.modification }
 }
 #[derive(Clone, romacs_snapshot::Snapshot)]
 // GC_PUBLIC: buffer accessors
@@ -180,14 +194,14 @@ impl ByteBuffer {
         let _ = crate::text::apply_store_replace(&mut self.store, r, piece, before_markers)?;
         Ok(())
     }
-    /// Merge inherited sticky pairs under any own properties already on RANGE.
+    /// Merge inherited sticky pairs under any own properties already on RANGE, each own one first (none inherited: reversed).
     pub(crate) fn prop_inherit(
         &mut self,
         range: Range<usize>,
         inherited: &[(crate::properties::Key, crate::store_val::StoreVal)],
         uninterned: bool,
     ) {
-        if range.is_empty() || inherited.is_empty() {
+        if range.is_empty() || (inherited.is_empty() && self.store.props_is_empty()) {
             return;
         }
         self.had_intervals = true;

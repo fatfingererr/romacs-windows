@@ -255,8 +255,15 @@ Record each chat shown in `shown' as (SESSION ACTION)."
               (should-not (romacs-agent-settled-p (romacs-agent-get "a")))
               (romacs-agent-board-toggle-settled)
               ;; S: every finished thread at once.
-              (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) t)))
-                (romacs-agent-board-settle-finished))
+              (let ((chat (romacs-agent-log-chat (romacs-agent-get "a") t)))
+                (unwind-protect
+                    (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) t)))
+                      (with-current-buffer chat
+                        (romacs-agent-log--edit-draft (lambda () (goto-char (point-max)) (insert "batch draft"))))
+                      (romacs-agent-board-settle-finished)
+                      (should (buffer-live-p chat))
+                      (should (equal "batch draft" (with-current-buffer chat (romacs-agent-log--draft-raw)))))
+                  (when (buffer-live-p chat) (kill-buffer chat))))
               (should (romacs-agent-settled-p (romacs-agent-get "a")))
               (should (romacs-agent-settled-p (romacs-agent-get "b")))))
         (delete-directory dir t)))))

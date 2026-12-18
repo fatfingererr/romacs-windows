@@ -654,10 +654,8 @@ pub fn initialize_chain(vm: &mut Vm, launch: Launch, font: Option<&str>, dir: &s
     // The bundled packages are installed, not preloaded: their autoloads
     // come next, as `package-activate-all' runs before site and user init.
     // --gnu-lisp, like `emacs -Q', activates no packages.
-    if launch == Launch::Loadup {
-        if let Some(autoloads) = bundled_autoloads(dir)? {
-            vm.load_file(&autoloads).map_err(|e| format!("{}: {e}", autoloads.display()))?;
-        }
+    if launch == Launch::Loadup && let Some(autoloads) = bundled_autoloads(dir)? {
+        vm.load_file(&autoloads).map_err(|e| format!("{}: {e}", autoloads.display()))?;
     }
     Ok(loadup)
 }
@@ -1441,7 +1439,7 @@ mod tests {
         let mut vm = Vm::new();
         vm.set_frame_geometry(1200, 800, 20, 10).unwrap();
         vm.set_collection_floor(1);
-        initialize_files(&mut vm, &[file.clone()]).unwrap();
+        initialize_files(&mut vm, std::slice::from_ref(&file)).unwrap();
         assert_eq!(printed(&mut vm, "buffer-file-name"), lisp_string(file.to_str().unwrap()), "filename must not be ignored");
         assert_eq!(printed(&mut vm, "(buffer-string)"), "\"first\\nsecond\\nthird\\n\"");
         if let Ok(mutant) = std::env::var("ROMACS_FILEIO_GUI_MUTANT") {
@@ -1462,7 +1460,7 @@ mod tests {
 
     fn fileio_native_keys(vm: &mut Vm, keys: &[i64]) {
         let mut commands = crate::command::Commands::default();
-        let mut presentation = crate::presentation::Presentation::new();
+        let mut presentation = crate::presentation::Presentation::default();
         for code in keys {
             let outcome = presentation.command(vm, &mut commands, CommandEvent::Character(*code)).unwrap();
             if let Some(outcome) = outcome { println!("native key={code}: {outcome:?}"); }
@@ -1621,7 +1619,7 @@ mod tests {
     fn fileio_gui_native_close_prompts_and_keeps_pending_redraw() {
         let (mut vm, file) = fileio_fixture("native-close");
         printed(&mut vm, "(insert \"unsaved\")");
-        let mut presentation = crate::presentation::Presentation::new();
+        let mut presentation = crate::presentation::Presentation::default();
         presentation.submitted(1, std::time::Instant::now());
         assert!(!presentation.window_close(&mut vm).unwrap(), "native WindowClose bypassed unsaved confirmation");
         assert_eq!(printed(&mut vm, "romacs-gui-quit-requested"), "nil");
@@ -1661,7 +1659,7 @@ mod tests {
                 if interleave == "hidden" {
                     printed(&mut vm, "(set-buffer (get-buffer-create \"*scratch*\")) (set-window-buffer (selected-window) (current-buffer))");
                 }
-                let mut presentation = crate::presentation::Presentation::new();
+                let mut presentation = crate::presentation::Presentation::default();
                 let mut commands = crate::command::Commands::default();
                 if native_close {
                     assert!(!presentation.window_close(&mut vm).unwrap());
@@ -1898,7 +1896,7 @@ mod tests {
             assert_eq!(printed(&mut vm, "(point)"), point, "{argument}: {text:?}");
         }
         printed(&mut vm, "(setq romacs-gui-preserve-mode-line t) (set-default 'mode-line-format '(\"GNU sentinel\"))");
-        visit_files(&mut vm, &[file.clone()]).unwrap();
+        visit_files(&mut vm, std::slice::from_ref(&file)).unwrap();
         assert_eq!(printed(&mut vm, "(default-value 'mode-line-format)"), "(\"GNU sentinel\")");
         for name in ["++2", "+2:+3", "+2:", "+:3"] {
             assert!(parse_position_number(name).is_none());
@@ -1907,7 +1905,7 @@ mod tests {
         }
         let mut gnu_only = Vm::new();
         gnu_only.eval_source(GUI_SUPPORT).unwrap();
-        assert!(crate::presentation::Presentation::new().window_close(&mut gnu_only).unwrap(), "GNU-only launch must still allow native window close without GUI stand-ins");
+        assert!(crate::presentation::Presentation::default().window_close(&mut gnu_only).unwrap(), "GNU-only launch must still allow native window close without GUI stand-ins");
     }
 
     #[test]
@@ -2068,7 +2066,7 @@ mod tests {
         let mut vm = Vm::new();
         vm.set_frame_geometry(1200, 800, 20, 10).unwrap();
         vm.set_collection_floor(1);
-        initialize_files(&mut vm, &[file.clone()]).unwrap();
+        initialize_files(&mut vm, std::slice::from_ref(&file)).unwrap();
         // GNU's `emacs FILE` shows the file in the whole frame: no demo split.
         let snapshot = vm.frame_snapshot(1200, 800).unwrap();
         assert_eq!(snapshot.windows.len(), 2, "one window plus the minibuffer");
@@ -2832,7 +2830,7 @@ mod tests {
             let record = if keys.is_empty() { "(startup-order-record)".to_owned() } else {
                 let codes: Vec<i64> = keys.split(' ').map(|key| key.parse().unwrap()).collect();
                 let bindings = printed(&mut vm, &format!("(startup-order-bindings '({keys}))"));
-                let (mut commands, mut presentation) = (crate::command::Commands::default(), crate::presentation::Presentation::new());
+                let (mut commands, mut presentation) = (crate::command::Commands::default(), crate::presentation::Presentation::default());
                 for code in codes {
                     presentation.command(&mut vm, &mut commands, romacs_vm::CommandEvent::Character(code)).unwrap();
                     printed(&mut vm, &format!("(startup-order-key-note {code})"));
@@ -2964,7 +2962,7 @@ mod tests {
             let gnosis = lisp_dir().canonicalize().unwrap().join("packages/gnosis");
             let bundled = ask(&mut vm, &format!("(and (member {} load-path) t)", lisp_string(&gnosis.to_string_lossy())));
             let mut live = vec![ask(&mut vm, SELECTED_TAIL)];
-            let (mut commands, mut presentation) = (crate::command::Commands::default(), crate::presentation::Presentation::new());
+            let (mut commands, mut presentation) = (crate::command::Commands::default(), crate::presentation::Presentation::default());
             let mut press = |vm: &mut Vm, keys: &[i64]| -> Vec<String> {
                 keys.iter().filter_map(|k| presentation.command(vm, &mut commands, romacs_vm::CommandEvent::Character(*k)).unwrap())
                     .map(|o| format!("{}{}", o.command.unwrap_or_default(), o.signal.map(|s| format!(" SIGNAL {}", s.condition)).unwrap_or_default()))

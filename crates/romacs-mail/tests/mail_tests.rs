@@ -1983,3 +1983,473 @@ fn rescan_preserves_index_and_retries_after_transient_dir_read_error() {
     assert_eq!(f_after_id, f_orig_id);
     assert!(message_tags(&conn, "ufile@example.org").contains(&"keep-file".to_owned()));
 }
+
+const HTML_MAIL: &str = "Message-ID: <html1@example.test>\r\n\
+     From: Ann <ann@example.test>\r\n\
+     To: Bob <bob@example.test>\r\n\
+     Subject: Rich Mail\r\n\
+     Date: Fri, 05 Dec 2026 08:00:00 +0000\r\n\
+     Content-Type: multipart/related; boundary=\"r\"\r\n\r\n\
+     --r\r\nContent-Type: text/html; charset=utf-8\r\n\r\n\
+     <html><head><meta http-equiv=\"refresh\" content=\"0;url=https://evil.example/\"></head>\
+     <body><p>rich_html_token</p><img src=\"cid:logo@example.test\">\
+     <script>alert(1)</script></body></html>\r\n\
+     --r\r\nContent-Type: image/png\r\nContent-ID: <logo@example.test>\r\n\
+     Content-Disposition: inline\r\nContent-Transfer-Encoding: base64\r\n\r\niVBORw0K\r\n--r--\r\n";
+
+fn message_db_id(index: &Path, message_id: &str) -> i64 {
+    let conn = romacs_mail::db::schema::open_reader(index).expect("reader");
+    conn.query_row("SELECT id FROM messages WHERE message_id = ?1", [message_id], |r| r.get(0))
+        .expect("message row")
+}
+
+fn html_file(client: &mut MailClient, params: &Value) -> String {
+    let res = client.call("html", params).expect("html");
+    let path = Path::new(res["path"].as_str().expect("path")).to_owned();
+    assert!(path.is_absolute());
+    assert_eq!(path.parent(), Some(Path::new(res["tmp_dir"].as_str().expect("tmp_dir"))));
+    let mode = std::fs::metadata(&path).expect("html file").permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+    std::fs::read_to_string(path).expect("read html")
+}
+
+#[test]
+fn daemon_show_has_html_and_html_renders_hardened_document() {
+    let tmp = TempDir::new().expect("tempdir");
+    let mail_root = tmp.path().join("Mail");
+    write_msg(&mail_root, "Inbox/cur", "3000.1:2,S", HTML_MAIL);
+    write_msg(
+        &mail_root,
+        "Inbox/cur",
+        "3001.2:2,S",
+        "Message-ID: <plain1@example.test>\r\nFrom: Ann <ann@example.test>\r\n\
+         Subject: Plain Mail\r\nDate: Fri, 05 Dec 2026 09:00:00 +0000\r\n\r\nJust text.\r\n",
+    );
+    let paths = ServerPaths {
+        index_path: tmp.path().join("data/index.sqlite"),
+        socket_path: tmp.path().join("run/mail.sock"),
+        tmp_dir: tmp.path().join("run/tmp"),
+    };
+    let handle = start_server(paths.clone()).expect("start").expect("bind");
+    let mut client = MailClient::connect(&paths.socket_path).expect("connect");
+    assert!(client.hello().capabilities.iter().any(|c| c == "html"));
+    let root = mail_root.to_string_lossy();
+    client.call("configure", &json!({ "root": root, "ignore": [], "readonly": true, "accounts": [] })).unwrap();
+    let indexed = (0..100).any(|_| {
+        let st = client.call("status", &json!({})).unwrap();
+        let done = st["index"]["messages"].as_i64() == Some(2) && st["index"]["indexing"].is_null();
+        if !done {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        done
+    });
+    assert!(indexed, "daemon did not index both messages");
+    let html_id = message_db_id(&paths.index_path, "html1@example.test");
+    let plain_id = message_db_id(&paths.index_path, "plain1@example.test");
+
+    let shown = client.call("show", &json!({ "message": html_id })).unwrap();
+    assert_eq!(shown["messages"][0]["has_html"], true);
+    let shown = client.call("show", &json!({ "message": plain_id })).unwrap();
+    assert_eq!(shown["messages"][0]["has_html"], false);
+
+    let strict = html_file(&mut client, &json!({ "message": html_id }));
+    assert!(strict.starts_with("<meta charset=\"utf-8\">"), "{strict}");
+    assert!(strict.contains("rich_html_token"));
+    assert!(strict.contains("<img src=\"data:image/png;base64,iVBORw0K\">"));
+    assert!(!strict.contains("refresh") && !strict.contains("<script"));
+    assert!(strict.contains("img-src data:; ") && strict.contains("script-src 'none'; form-action 'none'"));
+
+    let open = html_file(
+        &mut client,
+        &json!({ "message": html_id, "allow_scripts": true, "allow_remote_media": true, "block_forms": false }),
+    );
+    assert!(open.contains("<script>alert(1)</script>"));
+    assert!(open.contains("img-src data: https: http:"));
+    assert!(open.contains("script-src 'unsafe-inline' data: https: http:"));
+    assert!(!open.contains("form-action"));
+
+    let missing = client.call("html", &json!({ "message": plain_id })).unwrap_err();
+    assert_eq!(missing.kind(), "not_found");
+    let bad = client.call("html", &json!({ "message": html_id, "allow_scripts": "yes" })).unwrap_err();
+    assert_eq!(bad.kind(), "invalid");
+    assert_eq!(client.call("html", &json!({})).unwrap_err().kind(), "invalid");
+    handle.stop();
+}
+
+#[test]
+fn spam_training_excludes_archive_exports_but_keeps_imap_archive_and_eligible_paths() {
+    let tmp = TempDir::new().expect("tempdir");
+    let mail_root = tmp.path().join("Mail");
+    let db_path = tmp.path().join("index.sqlite");
+    seed_spam_fixture_maildir(&mail_root);
+    // Standalone *-archive export messages (including a sent post) must be excluded.
+    for i in 0..5 {
+        write_msg(
+            &mail_root,
+            "emacs-devel-archive/cur",
+            &format!("archive-{i}:2,S"),
+            &format!(
+                "Message-ID: <list-archive-{i}@gnu.org>\r\n\
+                 From: Dev{i} <dev{i}@gnu.org>\r\n\
+                 To: emacs-devel@gnu.org\r\n\
+                 Subject: Plain text archive thread {i}\r\n\
+                 Date: Wed, 03 Dec 2026 10:0{i}:00 +0000\r\n\r\n\
+                 Archived mailing list discussion body {i}.\r\n"
+            ),
+        );
+    }
+    write_msg(
+        &mail_root,
+        "emacs-devel-archive/cur",
+        "archive-only-sent:2,S",
+        "Message-ID: <archive-only-sent@example.org>\r\n\
+         From: Me <me@example.org>\r\n\
+         To: emacs-devel@gnu.org\r\n\
+         Subject: Archive only sent post\r\n\
+         Date: Wed, 03 Dec 2026 10:20:00 +0000\r\n\r\n\
+         Unique token archiveonlysenttok.\r\n",
+    );
+    // Dual-copy message: archive copy has mangled token, Inbox copy has real ham token.
+    write_msg(
+        &mail_root,
+        "emacs-devel-archive/cur",
+        "dual-copy:2,S",
+        "Message-ID: <dual-copy@example.org>\r\n\
+         From: Bob <bob@example.org>\r\n\
+         To: Me <me@example.org>\r\n\
+         Subject: Dual copy\r\n\
+         Date: Wed, 03 Dec 2026 10:25:00 +0000\r\n\r\n\
+         Archive copy token archivecopyonlytok.\r\n",
+    );
+    write_msg(
+        &mail_root,
+        "Acct/Inbox/cur",
+        "dual-copy-inbox:2,S",
+        "Message-ID: <dual-copy@example.org>\r\n\
+         From: Bob <bob@example.org>\r\n\
+         To: Me <me@example.org>\r\n\
+         Subject: Dual copy\r\n\
+         Date: Wed, 03 Dec 2026 10:25:00 +0000\r\n\r\n\
+         Inbox copy token inboxcopyonlytok.\r\n",
+    );
+    // Managed IMAP folders (including Archive and 2025-archive) are personal ham.
+    write_msg(
+        &mail_root,
+        "Acct/Archive/cur",
+        "imap-archive-1:2,S",
+        "Message-ID: <imap-archive-1@example.org>\r\n\
+         From: Carol <carol@example.org>\r\n\
+         To: Me <me@example.org>\r\n\
+         Subject: Filed personal mail\r\n\
+         Date: Wed, 03 Dec 2026 10:30:00 +0000\r\n\r\n\
+         Personal filed ham token imaparchivehamtok.\r\n",
+    );
+    write_msg(
+        &mail_root,
+        "Acct/2025-archive/cur",
+        "imap-year-archive-1:2,S",
+        "Message-ID: <imap-year-archive-1@example.org>\r\n\
+         From: Dana <dana@example.org>\r\n\
+         To: Me <me@example.org>\r\n\
+         Subject: Yearly filed mail\r\n\
+         Date: Wed, 03 Dec 2026 10:35:00 +0000\r\n\r\n\
+         Yearly filed ham token imapyeararchivetok.\r\n",
+    );
+    let cfg = MailConfig {
+        root: mail_root.to_string_lossy().into_owned(),
+        readonly: true,
+        accounts: vec![json!({ "name": "Acct", "address": "me@example.org", "maildir": "Acct" })],
+        ..MailConfig::default()
+    };
+    let mut conn = open_writer(&db_path).expect("open db");
+    index_maildir(&mut conn, &cfg, |_, _| {}).expect("initial index");
+
+    let stats = romacs_mail::spam::train_initial(&mut conn).expect("train");
+    // 8 seed ham + 1 dual-copy Inbox + 1 Acct/Archive + 1 Acct/2025-archive = 11 ham.
+    assert_eq!((stats.ham, stats.spam), (11, 6));
+    let tok_counts = |c: &rusqlite::Connection, tok: &str| -> Option<(i64, i64)> {
+        c.query_row("SELECT spam, ham FROM spam_tokens WHERE token = ?1", [tok], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .ok()
+    };
+    assert_eq!(tok_counts(&conn, "b:imaparchivehamtok"), Some((0, 1)));
+    assert_eq!(tok_counts(&conn, "b:imapyeararchivetok"), Some((0, 1)));
+    assert_eq!(tok_counts(&conn, "b:inboxcopyonlytok"), Some((0, 1)));
+    assert_eq!(tok_counts(&conn, "b:archivecopyonlytok"), None);
+    assert_eq!(tok_counts(&conn, "b:archiveonlysenttok"), None);
+
+    // Retraining dual-copy from ham -> spam must read the exact same Inbox copy.
+    apply_tags(
+        &mut conn,
+        "id:dual-copy@example.org",
+        &["spam".into()],
+        &["inbox".into()],
+        1_800_000_000,
+        0,
+        true,
+    )
+    .expect("retrain dual-copy to spam");
+    assert_eq!(
+        tok_counts(&conn, "b:inboxcopyonlytok"),
+        Some((1, 0)),
+        "retraining must subtract original Inbox ham tokens, not archive copy"
+    );
+    assert_eq!(tok_counts(&conn, "b:archivecopyonlytok"), None);
+}
+
+fn sync_mail_copy(conn: &mut rusqlite::Connection, cfg: &MailConfig, folder: &str, raw: &str) -> usize {
+    use romacs_mail::sync::store::{SyncCommit, apply_commit};
+    let local_folder = format!("Acct/{folder}");
+    let path = write_msg(Path::new(&cfg.root), &format!("{local_folder}/new"), "5000.1", raw);
+    let mut batch = SyncCommit {
+        account: "Acct".into(),
+        folder: folder.into(),
+        local_folder,
+        uidvalidity: 1,
+        highest: 1,
+        new_files: vec![path],
+        ..SyncCommit::default()
+    };
+    apply_commit(conn, cfg, &mut batch).unwrap().inbox_arrivals
+}
+
+#[test]
+fn inbox_rescue_ignores_only_standalone_exports() {
+    let raw = "Message-ID: <rescue@example.test>\r\nFrom: Alice <a@example.test>\r\nSubject: Post\r\n\r\nBody\r\n";
+    let clock = Clock { now: 1_800_000_000, utc_offset: 0 };
+    for (folder, export_first) in [("list-archive", false), ("list-archive", true), ("Acct/2025-archive", false)] {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("Mail");
+        let cfg = MailConfig {
+            root: root.to_string_lossy().into_owned(),
+            readonly: false,
+            ..MailConfig::default()
+        };
+        let mut conn = open_writer(&tmp.path().join("index.sqlite")).unwrap();
+        let copy = write_msg(&root, &format!("{folder}/new"), "other", raw);
+        if export_first {
+            index_maildir(&mut conn, &cfg, |_, _| {}).unwrap();
+        }
+        assert_eq!(sync_mail_copy(&mut conn, &cfg, "Junk", raw), 0);
+        index_maildir(&mut conn, &cfg, |_, _| {}).unwrap();
+        assert_eq!(message_tags(&conn, "rescue@example.test"), ["spam", "unread"]);
+        let rescued = folder == "list-archive";
+        for pass in 0..2 {
+            let arrivals = sync_mail_copy(&mut conn, &cfg, "Inbox", raw);
+            if rescued && pass == 0 {
+                assert_eq!(arrivals, 1);
+            }
+            let tags = message_tags(&conn, "rescue@example.test");
+            assert_eq!(tags.iter().any(|tag| tag == "spam"), !rescued);
+            let query = execute_search(&mut conn, None, "tag:inbox", clock, 1, None).unwrap();
+            assert_eq!(read_thread_page(&conn, &query, 10).unwrap().len(), usize::from(rescued));
+            assert_eq!(execute_count(&conn, None, "tag:inbox", clock).unwrap(), i64::from(rescued));
+            assert_eq!(std::fs::read_to_string(&copy).unwrap(), raw);
+            index_maildir(&mut conn, &cfg, |_, _| {}).unwrap();
+        }
+    }
+}
+
+#[test]
+fn archive_copy_does_not_clobber_inbox_flags_in_any_index_or_sync_path() {
+    let tmp = TempDir::new().expect("tempdir");
+    let mail_root = tmp.path().join("Mail");
+    let db_path = tmp.path().join("index.sqlite");
+    let cfg = MailConfig {
+        root: mail_root.to_string_lossy().into_owned(),
+        readonly: false,
+        ..MailConfig::default()
+    };
+
+    // 1. Bulk initial index with both archive :2,S and unread+flagged Inbox copy present.
+    let bulk_raw = "Message-ID: <bulk-dual@example.org>\r\n\
+                    From: Bob <bob@example.org>\r\n\
+                    To: Me <me@example.org>\r\n\
+                    Subject: Bulk dual\r\n\r\nBulk body.\r\n";
+    write_msg(&mail_root, "emacs-devel-archive/cur", "bulk-arch:2,S", bulk_raw);
+    write_msg(&mail_root, "Acct/Inbox/cur", "bulk-inbox:2,F", bulk_raw);
+
+    // 2. Order 1: unread arrives in Inbox first; later rescan adds :2,S copy in *-archive.
+    let inbox_first_raw = "Message-ID: <inbox-first@example.org>\r\n\
+                           From: Philip <philip@example.org>\r\n\
+                           To: Me <me@example.org>\r\n\
+                           Subject: Re: thread\r\n\r\nReply body.\r\n";
+    write_msg(&mail_root, "Acct/Inbox/new", "1000.1", inbox_first_raw);
+    let mut conn = open_writer(&db_path).expect("open db");
+    index_maildir(&mut conn, &cfg, |_, _| {}).expect("initial index");
+    assert_eq!(message_tags(&conn, "bulk-dual@example.org"), vec!["flagged", "inbox", "unread"]);
+    assert_eq!(message_tags(&conn, "inbox-first@example.org"), vec!["inbox", "unread"]);
+
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    write_msg(&mail_root, "emacs-devel-archive/cur", "hash1:2,S", inbox_first_raw);
+    index_maildir(&mut conn, &cfg, |_, _| {}).expect("rescan after archive export");
+    assert_eq!(
+        message_tags(&conn, "inbox-first@example.org"),
+        vec!["inbox", "unread"],
+        "archive :2,S copy must not mark inbox copy read"
+    );
+
+    // 3. Archive indexed first; later IMAP sync delivers Inbox copy with unread + flagged + replied.
+    let sync_raw = "Message-ID: <archive-then-sync@example.org>\r\n\
+                    From: Eli <eli@example.org>\r\n\
+                    To: Me <me@example.org>\r\n\
+                    Subject: Re: thread 2\r\n\r\nReply body 2.\r\n";
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let archive_path = write_msg(&mail_root, "emacs-devel-archive/cur", "hash2:2,S", sync_raw);
+    index_maildir(&mut conn, &cfg, |_, _| {}).expect("index archive first");
+    assert!(message_tags(&conn, "archive-then-sync@example.org").is_empty());
+
+    let synced_inbox = write_msg(&mail_root, "Acct/Inbox/cur", "2000.1:2,FR", sync_raw);
+    let mut commit = romacs_mail::sync::store::SyncCommit {
+        account: "Acct".into(),
+        folder: "INBOX".into(),
+        local_folder: "Acct/Inbox".into(),
+        uidvalidity: 1,
+        highest: 1,
+        new_files: vec![synced_inbox.clone()],
+        ..romacs_mail::sync::store::SyncCommit::default()
+    };
+    let out = romacs_mail::sync::store::apply_commit(&mut conn, &cfg, &mut commit).expect("commit");
+    assert_eq!(out.inbox_arrivals, 1);
+    assert_eq!(
+        message_tags(&conn, "archive-then-sync@example.org"),
+        vec!["flagged", "inbox", "replied", "unread"]
+    );
+    assert!(synced_inbox.exists(), "synced inbox flags must stay intact on disk");
+    assert!(archive_path.exists(), "archive :2,S file must stay untouched");
+
+    // 4. Archive indexed first; later local rescan discovers unread+flagged Inbox copy.
+    let rescan_raw = "Message-ID: <archive-then-rescan@example.org>\r\n\
+                      From: Stefan <stefan@example.org>\r\n\
+                      To: Me <me@example.org>\r\n\
+                      Subject: Re: thread 3\r\n\r\nReply body 3.\r\n";
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    write_msg(&mail_root, "emacs-devel-archive/cur", "hash3:2,S", rescan_raw);
+    index_maildir(&mut conn, &cfg, |_, _| {}).expect("index archive before local delivery");
+    assert!(message_tags(&conn, "archive-then-rescan@example.org").is_empty());
+
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    write_msg(&mail_root, "Acct/Inbox/cur", "2001.1:2,F", rescan_raw);
+    index_maildir(&mut conn, &cfg, |_, _| {}).expect("rescan local inbox delivery");
+    assert_eq!(
+        message_tags(&conn, "archive-then-rescan@example.org"),
+        vec!["flagged", "inbox", "unread"]
+    );
+
+    // 5. Managed IMAP folders (Archive and 2025-archive) keep existing flag reconciliation.
+    for (folder, mid, base) in [
+        ("Acct/Archive/cur", "managed-archive@example.org", "3000.1"),
+        ("Acct/2025-archive/cur", "managed-year-archive@example.org", "3002.1"),
+    ] {
+        let raw = format!(
+            "Message-ID: <{mid}>\r\nFrom: Carol <carol@example.org>\r\n\
+             To: Me <me@example.org>\r\nSubject: Managed {folder}\r\n\r\nBody.\r\n"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        write_msg(&mail_root, folder, &format!("{base}:2,S"), &raw);
+        index_maildir(&mut conn, &cfg, |_, _| {}).expect("index managed folder");
+        let managed_inbox = write_msg(&mail_root, "Acct/Inbox/new", &format!("{base}.in"), &raw);
+        let mut c = romacs_mail::sync::store::SyncCommit {
+            account: "Acct".into(),
+            folder: "INBOX".into(),
+            local_folder: "Acct/Inbox".into(),
+            uidvalidity: 1,
+            highest: 2,
+            new_files: vec![managed_inbox.clone()],
+            ..romacs_mail::sync::store::SyncCommit::default()
+        };
+        romacs_mail::sync::store::apply_commit(&mut conn, &cfg, &mut c).expect("commit managed");
+        assert_eq!(message_tags(&conn, mid), vec!["inbox"]);
+        assert!(!managed_inbox.exists(), "{folder} copy must still reconcile flags");
+    }
+
+    // 6. Export indexed first -> non-Inbox managed sync (Acct/Archive with F) -> later Inbox sync.
+    let via_arch_raw = "Message-ID: <export-then-managed-then-inbox@example.org>\r\n\
+                        From: Eli <eli@example.org>\r\n\
+                        To: Me <me@example.org>\r\n\
+                        Subject: Via managed folder\r\n\r\nBody.\r\n";
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    write_msg(&mail_root, "emacs-devel-archive/cur", "hash4:2,S", via_arch_raw);
+    index_maildir(&mut conn, &cfg, |_, _| {}).expect("index export first");
+    let synced_arch = write_msg(&mail_root, "Acct/Archive/cur", "4000.1:2,FS", via_arch_raw);
+    let mut c_arch = romacs_mail::sync::store::SyncCommit {
+        account: "Acct".into(),
+        folder: "Archive".into(),
+        local_folder: "Acct/Archive".into(),
+        uidvalidity: 2,
+        highest: 1,
+        new_files: vec![synced_arch.clone()],
+        ..romacs_mail::sync::store::SyncCommit::default()
+    };
+    romacs_mail::sync::store::apply_commit(&mut conn, &cfg, &mut c_arch).expect("commit arch");
+    assert_eq!(
+        message_tags(&conn, "export-then-managed-then-inbox@example.org"),
+        vec!["flagged", "inbox"]
+    );
+    assert!(synced_arch.exists(), "managed sync over export must keep server flags");
+
+    // 7. Message first synced into Junk, then rescued to INBOX on server, drops `spam` tag.
+    let junk_raw = "Message-ID: <junk-rescue@example.org>\r\n\
+                    From: Billing <billing@example.org>\r\n\
+                    To: Me <me@example.org>\r\n\
+                    Subject: Important receipt\r\n\r\nReceipt body.\r\n";
+    let junk_file = write_msg(&mail_root, "Acct/Junk/new", "5000.1", junk_raw);
+    let mut c_junk = romacs_mail::sync::store::SyncCommit {
+        account: "Acct".into(),
+        folder: "Junk".into(),
+        local_folder: "Acct/Junk".into(),
+        uidvalidity: 3,
+        highest: 1,
+        new_files: vec![junk_file],
+        ..romacs_mail::sync::store::SyncCommit::default()
+    };
+    romacs_mail::sync::store::apply_commit(&mut conn, &cfg, &mut c_junk).expect("commit junk");
+    assert_eq!(message_tags(&conn, "junk-rescue@example.org"), vec!["spam", "unread"]);
+
+    let rescued_file = write_msg(&mail_root, "Acct/Inbox/new", "5001.1", junk_raw);
+    let mut c_rescue = romacs_mail::sync::store::SyncCommit {
+        account: "Acct".into(),
+        folder: "INBOX".into(),
+        local_folder: "Acct/Inbox".into(),
+        uidvalidity: 1,
+        highest: 3,
+        new_files: vec![rescued_file],
+        ..romacs_mail::sync::store::SyncCommit::default()
+    };
+    let out_rescue = romacs_mail::sync::store::apply_commit(&mut conn, &cfg, &mut c_rescue).expect("commit rescue");
+    assert_eq!(out_rescue.inbox_arrivals, 1);
+    assert_eq!(message_tags(&conn, "junk-rescue@example.org"), vec!["inbox", "unread"]);
+
+    // 8. Flag mirroring (reading/flagging a dual-copy message) never renames the read-only export file.
+    apply_tags(
+        &mut conn,
+        "id:archive-then-sync@example.org",
+        &[],
+        &["unread".into()],
+        1_800_000_000,
+        0,
+        false,
+    )
+    .expect("mark dual-copy read");
+    assert!(archive_path.exists(), "flag mirroring must not rename *-archive export");
+    assert_eq!(
+        message_tags(&conn, "archive-then-sync@example.org"),
+        vec!["flagged", "inbox", "replied"]
+    );
+
+    // 9. Standalone export-only in-folder rename still updates its Maildir flags.
+    let export_only_raw = "Message-ID: <export-only-rename@example.org>\r\n\
+                           From: List <list@gnu.org>\r\n\
+                           To: emacs-devel@gnu.org\r\n\
+                           Subject: Export only\r\n\r\nBody.\r\n";
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let exp_unread = write_msg(&mail_root, "emacs-devel-archive/new", "exp1", export_only_raw);
+    index_maildir(&mut conn, &cfg, |_, _| {}).expect("index export-only unread");
+    assert_eq!(message_tags(&conn, "export-only-rename@example.org"), vec!["unread"]);
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let exp_read = mail_root.join("emacs-devel-archive/cur/exp1:2,S");
+    std::fs::rename(&exp_unread, &exp_read).unwrap();
+    index_maildir(&mut conn, &cfg, |_, _| {}).expect("rescan export-only rename");
+    assert!(message_tags(&conn, "export-only-rename@example.org").is_empty());
+}

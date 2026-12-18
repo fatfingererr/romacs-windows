@@ -332,7 +332,7 @@ mod tests {
         let slot = vm.slot(&format!("#:vm2-buffer:{name}"));
         let buffer = vm.var(slot);
         vm.set_var(slot, Value::UNBOUND);
-        vm.unlist_buffer(buffer);
+        vm.unlist_buffer(buffer).unwrap();
     }
 
     #[test]

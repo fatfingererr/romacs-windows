@@ -58,6 +58,8 @@ impl Conversion {
 }
 
 type ConversionResult = std::result::Result<Conversion, Fault>;
+/// Decoded tokens, and the (from, to, charset id) runs `ADD_CHARSET_DATA` records.
+type DecodedRuns = std::result::Result<(Vec<CodingToken>, Vec<(usize, usize, usize)>), Fault>;
 
 impl Leaf<'_> {
     /// Valid UTF-8 has the same byte positions in the listing and the Lisp
@@ -249,7 +251,7 @@ impl Leaf<'_> {
         if pass.stopped { return Ok(Conversion::Stopped); }
         let mut bytes = Vec::new();
         match codec {
-            Codec::Utf16 => self.coding_encode_utf16(attrs, bom, &tokens, mode, &mut bytes)?,
+            Codec::Utf16 => self.coding_encode_utf16(attrs, bom, &tokens, mode, &mut bytes, pass)?,
             Codec::Charset => self.coding_encode_charset(attrs, &tokens, &mut bytes)?,
             Codec::Iso2022 => bytes = self.coding_encode_iso_2022(attrs, &tokens, mode == 2)?,
             Codec::Mule => bytes = self.coding_encode_emacs_mule(attrs, &tokens)?,
@@ -267,13 +269,13 @@ impl Leaf<'_> {
                 }
             }
         }
-        Ok(Conversion::plain(system.name, bytes, false))
+        Ok(if pass.stopped { Conversion::Stopped } else { Conversion::plain(system.name, bytes, false) })
     }
 
     fn coding_decode_tokens(&mut self, system: StringCoding, codec: Codec, bom: Value, tokens: Vec<CodingToken>, pass: &mut Pass) -> ConversionResult {
         let attrs = system.attrs;
         // UTF-16 line ends are characters, found and converted after decoding.
-        let tokens = if codec == Codec::Utf16 { self.coding_decode_utf16(attrs, bom, &tokens, &mut pass.stream)? } else { tokens };
+        let tokens = if codec == Codec::Utf16 { self.coding_decode_utf16(attrs, bom, &tokens, pass)? } else { tokens };
         let detected = if !system.inhibit_eol && self.kind(system.eol) == Kind::Vector { coding_eol(&tokens) } else { None };
         let mode = detected.unwrap_or_else(|| self.coding_eol_mode(system));
         let precise = if let Some(mode) = detected { self.vector_get(system.eol, num(mode as i64))? } else { system.name };
@@ -314,39 +316,18 @@ impl Leaf<'_> {
     /// a broken one yields its two bytes as characters (and, as in GNU, a
     /// non-surrogate after it leaves the high half pending); an odd final
     /// byte stays a raw byte and a final pending high surrogate is dropped.
-    fn coding_decode_utf16(&mut self, attrs: Value, bom: Value, tokens: &[CodingToken], stream: &mut Option<coding_safe::StreamPass>) -> std::result::Result<Vec<CodingToken>, Fault> {
+    fn coding_decode_utf16(&mut self, attrs: Value, bom: Value, tokens: &[CodingToken], pass: &mut Pass) -> std::result::Result<Vec<CodingToken>, Fault> {
         let big = self.vector_get(attrs, num(25))? == self.intern("big");
-        Ok(coding_safe::decode_utf16_tokens(tokens, big, bom == Value::TRUE, stream))
+        Ok(coding_safe::decode_utf16_tokens(tokens, big, bom == Value::TRUE, pass))
     }
     /// coding.c encode_coding_utf_16: a BOM unless the system has none,
     /// then each character as one unit or a surrogate pair; raw bytes and
     /// other non-Unicode characters become the default character. Line ends
     /// convert as characters.
-    fn coding_encode_utf16(&mut self, attrs: Value, bom: Value, tokens: &[CodingToken], mode: usize, bytes: &mut Vec<u8>) -> std::result::Result<(), Fault> {
+    fn coding_encode_utf16(&mut self, attrs: Value, bom: Value, tokens: &[CodingToken], mode: usize, bytes: &mut Vec<u8>, pass: &mut Pass) -> std::result::Result<(), Fault> {
         let big = self.vector_get(attrs, num(25))? == self.intern("big");
         let default = self.vector_get(attrs, num(11))?.integer_value().unwrap_or(32) as u32;
-        let mut emit = |u: u32| {
-            let pair = [(u >> 8) as u8, u as u8];
-            bytes.extend(if big { pair } else { [pair[1], pair[0]] });
-        };
-        if bom != Value::NIL { emit(0xFEFF); }
-        for &token in tokens {
-            let c = match token {
-                CodingToken::Byte(b) if b < 128 => u32::from(b),
-                CodingToken::Byte(_) => default,
-                CodingToken::Character(c) if c > 0x10FFFF => default,
-                CodingToken::Character(c) => c,
-            };
-            if c == u32::from(b'\n') && mode != 0 {
-                emit(u32::from(b'\r'));
-                if mode == 2 { continue; }
-            }
-            if c < 0x10000 { emit(c); } else {
-                let c = c - 0x10000;
-                emit((c >> 10) + 0xD800);
-                emit((c & 0x3FF) + 0xDC00);
-            }
-        }
+        coding_safe::encode_utf16_tokens(tokens, (big, default, bom != Value::NIL), mode, bytes, pass);
         Ok(())
     }
     /// coding.c decode_coding_charset: each byte's charset-valids entry
@@ -355,7 +336,7 @@ impl Leaf<'_> {
     /// decodes stays a raw byte.
     /// Also returns ADD_CHARSET_DATA's runs: (from, to, charset id) over
     /// output characters, a run continuing across undecodable bytes.
-    fn coding_decode_charset(&mut self, attrs: Value, tokens: &[CodingToken]) -> std::result::Result<(Vec<CodingToken>, Vec<(usize, usize, usize)>), Fault> {
+    fn coding_decode_charset(&mut self, attrs: Value, tokens: &[CodingToken]) -> DecodedRuns {
         let valids = self.vector_get(attrs, num(16))?;
         let ascii = self.named_charset_id("ascii")?;
         let (mut runs, mut last_id, mut last_offset) = (Vec::new(), ascii, 0);
@@ -394,7 +375,7 @@ impl Leaf<'_> {
     /// EOL-decoded bytes: the charset list is (ROMAN KANA KANJI [KANJI2]) or
     /// (ROMAN BIG5); a byte that starts no valid code is a raw byte. Each
     /// run of one non-ASCII charset is recorded for its `charset' property.
-    fn coding_decode_double(&mut self, attrs: Value, tokens: &[CodingToken], sjis: bool, stream: &mut Option<coding_safe::StreamPass>) -> std::result::Result<(Vec<CodingToken>, Vec<(usize, usize, usize)>), Fault> {
+    fn coding_decode_double(&mut self, attrs: Value, tokens: &[CodingToken], sjis: bool, stream: &mut Option<coding_safe::StreamPass>) -> DecodedRuns {
         let list: Vec<usize> = self.coding_items(self.vector_get(attrs, num(4))?)?.iter().filter_map(|v| v.integer_value()).map(|n| n as usize).collect();
         let ascii = self.named_charset_id("ascii")?;
         let byte = |at: usize| match tokens.get(at) { Some(CodingToken::Byte(b)) => Some(*b), _ => None };
@@ -662,7 +643,7 @@ impl Pass {
         Self { stop, stopped: false, stream: None }
     }
     /// Whether the pass goes on past this chunk.
-    fn check(&mut self) -> bool {
+    pub(super) fn check(&mut self) -> bool {
         if !self.stopped { self.stopped = self.stop.due(); }
         !self.stopped
     }
@@ -1139,11 +1120,9 @@ impl Leaf<'_> {
             if !seen.insert(tail.0) {
                 return Err(Fault::Circular(old));
             }
-            if let Some((key, _)) = self.pair(item) {
-                if self.string_text(key).ok().as_deref() == Some(&text) {
-                    found = true;
-                    break;
-                }
+            if let Some((key, _)) = self.pair(item) && self.string_text(key).ok().as_deref() == Some(&text) {
+                found = true;
+                break;
             }
             tail = rest;
         }
@@ -2039,8 +2018,8 @@ fn detect_eol(bytes: &[u8], utf16: bool) -> u8 {
         at += step;
         if high != 0 || (c != b'\n' && c != b'\r') { continue }
         let this = if c == b'\n' { EOL_SEEN_LF }
-            else if utf16 && (at + 1 >= bytes.len() || bytes[at] != 0 || bytes[at + 1] != b'\n') { EOL_SEEN_CR }
-            else if !utf16 && bytes.get(at) != Some(&b'\n') { EOL_SEEN_CR }
+            else if (utf16 && (at + 1 >= bytes.len() || bytes[at] != 0 || bytes[at + 1] != b'\n'))
+                || (!utf16 && bytes.get(at) != Some(&b'\n')) { EOL_SEEN_CR }
             else { at += step; EOL_SEEN_CRLF };
         if seen == 0 {
             seen = this;
@@ -2150,7 +2129,7 @@ fn detect_iso_2022(bytes: &[u8], head_ascii: usize, cx: &IsoContext, info: &mut 
                     let invalid = |c: u8, rejected: &mut u32| if c >= 0x80 { *rejected |= MASK_ISO_7BIT | MASK_ISO_7_ELSE };
                     let id = if (b'('..=b'/').contains(&c) {
                         let Some(c1) = next(&mut at) else { break true };
-                        match (c1 >= b' ' && c1 < 0x80).then(|| cx.charset(1, c >= b',', c1)).flatten() {
+                        match (b' '..0x80).contains(&c1).then(|| cx.charset(1, c >= b',', c1)).flatten() {
                             Some(id) => id,
                             None => { invalid(c1, &mut rejected); continue }
                         }
@@ -2160,7 +2139,7 @@ fn detect_iso_2022(bytes: &[u8], head_ascii: usize, cx: &IsoContext, info: &mut 
                             match cx.charset(2, false, c) { Some(id) => id, None => continue }
                         } else if (b'('..=b'/').contains(&c) {
                             let Some(c1) = next(&mut at) else { break true };
-                            match (c1 >= b' ' && c1 < 0x80).then(|| cx.charset(2, c >= b',', c1)).flatten() {
+                            match (b' '..0x80).contains(&c1).then(|| cx.charset(2, c >= b',', c1)).flatten() {
                                 Some(id) => id,
                                 None => { invalid(c1, &mut rejected); continue }
                             }
@@ -2411,7 +2390,6 @@ fn detect_head_ascii(bytes: &[u8], pass: &mut Pass) -> usize {
 
 /// Initial scan of BYTES for `detect_scan`: finds leading ASCII count, null
 /// bytes, 8-bit bytes, ISO-2022 escapes, and EOL bits, polling `pass`.
-#[expect(clippy::too_many_arguments, reason = "pure scan helper split out of detect_scan")]
 fn detect_head_scan(
     bytes: &[u8],
     inhibit_nbd: bool,

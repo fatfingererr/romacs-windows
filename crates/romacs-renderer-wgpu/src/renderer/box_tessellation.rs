@@ -1,16 +1,16 @@
 //! Shared box-span tessellation for top-level and child-frame render paths.
 //!
 //! Layout owns box-run topology.  This module is the single renderer seam that
-//! turns that topology into sharp/3D/rounded geometry, so child frames cannot
+//! turns that topology into sharp/3D geometry, so child frames cannot
 //! drift from the primary frame when a new edge policy is added.
 
 use romacs_display_protocol::DeviceScale;
 use romacs_display_protocol::face::{BoxType, Face};
 use romacs_display_protocol::types::{Color, Rect};
 
-use super::super::vertex::{RectVertex, RoundedRectVertex};
+use super::super::vertex::RectInstance;
 use super::WgpuRenderer;
-use super::frame_pass::{BoxPaintPolicy, BoxSpan};
+use super::frame_pass::BoxSpan;
 
 fn offset_clip(clip: Option<Rect>, offset_x: f32, offset_y: f32) -> Option<Rect> {
     clip.map(|clip| Rect {
@@ -62,12 +62,12 @@ fn lighter_color(color: Color, factor: f64, delta: i64) -> Color {
 impl WgpuRenderer {
     pub(super) fn append_required_box_background_fill_geometry(
         &self,
-        vertices: &mut Vec<RectVertex>,
+        vertices: &mut Vec<RectInstance>,
         span: &BoxSpan,
         offset_x: f32,
         offset_y: f32,
     ) {
-        if !span.requires_background_fill || span.policy != BoxPaintPolicy::Sharp {
+        if !span.requires_background_fill {
             return;
         }
         let Some(background) = span.bg.as_ref() else {
@@ -82,60 +82,23 @@ impl WgpuRenderer {
             span.height,
             background,
         );
-        super::clip::clip_new_rect_vertices(
+        super::clip::clip_new_rects(
             vertices,
             start,
             offset_clip(span.clip, offset_x, offset_y).as_ref(),
         );
     }
 
-    pub(super) fn append_rounded_box_fill_geometry(
-        &self,
-        vertices: &mut Vec<RoundedRectVertex>,
-        span: &BoxSpan,
-        face: &Face,
-        offset_x: f32,
-        offset_y: f32,
-    ) {
-        let Some(background) = span.bg.as_ref() else {
-            return;
-        };
-        if face.box_corner_radius <= 0 {
-            return;
-        }
-        let start = vertices.len();
-        let radius = (face.box_corner_radius as f32)
-            .min(span.height * 0.45)
-            .min(span.width * 0.45);
-        self.add_rounded_rect_with_box_vertical_edges(
-            vertices,
-            span.x + offset_x,
-            span.y + offset_y,
-            span.width,
-            span.height,
-            span.height.max(span.width),
-            radius,
-            background,
-            span.box_vertical_edges,
-        );
-        super::clip::clip_new_rounded_vertices(
-            vertices,
-            start,
-            offset_clip(span.clip, offset_x, offset_y).as_ref(),
-        );
-    }
-
-    /// Append one span's border and report whether it is animated.
+    /// Append one span's border.
     pub(super) fn append_box_border_geometry(
         &self,
-        sharp: &mut Vec<RectVertex>,
-        rounded: &mut Vec<RoundedRectVertex>,
+        sharp: &mut Vec<RectInstance>,
         span: &BoxSpan,
         face: &Face,
         device_scale: DeviceScale,
         offset_x: f32,
         offset_y: f32,
-    ) -> bool {
+    ) {
         let box_color = *face.box_color.as_ref().unwrap_or(&face.foreground);
         let border_width = face
             .box_line_width
@@ -149,30 +112,6 @@ impl WgpuRenderer {
         let clip = offset_clip(span.clip, offset_x, offset_y);
         let x = span.x + offset_x;
         let y = span.y + offset_y;
-
-        if face.box_corner_radius > 0 {
-            let start = rounded.len();
-            let radius = (face.box_corner_radius as f32)
-                .min(span.height * 0.45)
-                .min(span.width * 0.45);
-            let color2 = face.box_color2.as_ref().unwrap_or(&box_color);
-            self.add_rounded_rect_styled_with_box_vertical_edges(
-                rounded,
-                x,
-                y,
-                span.width,
-                span.height,
-                border_width,
-                radius,
-                &box_color,
-                face.box_border_style.gnu_code(),
-                face.box_border_speed,
-                color2,
-                span.box_vertical_edges,
-            );
-            super::clip::clip_new_rounded_vertices(rounded, start, clip.as_ref());
-            return face.box_border_style.is_fancy();
-        }
 
         let start = sharp.len();
         let (top_left, bottom_right) = sharp_edge_colors(face, box_color);
@@ -198,8 +137,7 @@ impl WgpuRenderer {
                 &bottom_right,
             );
         }
-        super::clip::clip_new_rect_vertices(sharp, start, clip.as_ref());
-        false
+        super::clip::clip_new_rects(sharp, start, clip.as_ref());
     }
 }
 

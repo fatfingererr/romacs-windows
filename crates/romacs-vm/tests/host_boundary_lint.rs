@@ -440,9 +440,8 @@ fn outline(v: &Views) -> Outline {
             }
             _ => (),
         }
-        if !matches!(tok, Tok::Ident(..)) || !matches!(word(tok), "pub" | "crate" | "super" | "in" | "mod") {
-            if !matches!(tok, Tok::Punct(b'(' | b')')) { path_attr = None; }
-        }
+        if (!matches!(tok, Tok::Ident(..)) || !matches!(word(tok), "pub" | "crate" | "super" | "in" | "mod"))
+            && !matches!(tok, Tok::Punct(b'(' | b')')) { path_attr = None; }
         i += 1;
     }
     out

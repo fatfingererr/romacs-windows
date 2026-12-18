@@ -182,7 +182,7 @@ fn pending_input_resize_and_close() {
     assert_eq!(eval(&mut vm, "(read-string \"P: \")"), "\"p\"");
     assert!(seen.borrow().mini.is_empty(), "no redisplay while input is pending");
 
-    let (mut vm, seen) = vm_with(vec![HostEvent::Resize { width: 640, height: 480 }, key('r'), RET], false);
+    let (mut vm, seen) = vm_with(vec![HostEvent::Resize { width: 640, height: 480, scale: 1.0 }, key('r'), RET], false);
     assert_eq!(eval(&mut vm, "(read-string \"P: \")"), "\"r\"");
     assert_eq!(seen.borrow().widths, [800, 640, 640]);
 

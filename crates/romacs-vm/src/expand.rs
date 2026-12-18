@@ -37,7 +37,7 @@ struct Fresh;
 pub(super) fn generated_id() -> crate::GeneratedName {
     crate::GeneratedName(
         NEXT_TEMP
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .expect("generated symbol identity exhausted"),
     )
 }

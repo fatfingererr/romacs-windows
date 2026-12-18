@@ -43,7 +43,7 @@
 (declare-function romacs-agent-log-rounds-incoming "romacs-agent-log-rounds" (event incoming))
 (declare-function romacs-agent-log-rounds-end "romacs-agent-log-rounds" ())
 (declare-function romacs-agent-log-turns-rolled-back "romacs-agent-log-turns" (event))
-(declare-function romacs-agent-incoming-of "romacs-agent-wake" (text))
+(declare-function romacs-agent-incoming-of "romacs-agent-incoming" (text))
 (declare-function romacs-agent-ui--header-text "romacs-agent-ui" (inputs))
 (declare-function romacs-agent-ui-chip-of "romacs-agent-ui" (chat))
 (declare-function romacs-agent-ui--header-inputs "romacs-agent-ui" (session &optional summary))

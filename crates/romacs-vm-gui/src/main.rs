@@ -27,7 +27,7 @@ fn diagnostic_line(value: &serde_json::Value) {
     romacs_vm_gui::stderr::line(&value.to_string());
 }
 
-use romacs_vm_gui::{command, echo, fonts, grammars, host_wait, live_image, loading, loadup, measure, native, presentation, quit, startup};
+use romacs_vm_gui::{bundled_fonts, command, echo, fonts, grammars, host_wait, live_image, loading, loadup, measure, native, presentation, quit, startup};
 mod latency;
 mod title;
 mod selected_window;
@@ -186,7 +186,7 @@ mod lent_tests {
     fn a_read_inside_lisp_sees_and_returns_the_loops_presentation_state() {
         let host = std::rc::Rc::new(std::cell::RefCell::new(prompt::Shared::default()));
         host.borrow_mut().presentation = 7;
-        let mut live = presentation::Presentation::new();
+        let mut live = presentation::Presentation::default();
         live.submitted(7, Instant::now());
         let (mut width, mut height) = (10, 20);
         queue(&host).push_back(InputEvent::WindowClose { emacs_frame_id: 0 });
@@ -221,7 +221,7 @@ mod lent_tests {
         let host = std::rc::Rc::new(std::cell::RefCell::new(prompt::Shared::default()));
         let key = |c| InputEvent::Key { key: FrontendKey::Character(c), modifiers: 0, pressed: true, emacs_frame_id: 1 };
         queue(&host).push_back(key('a'));
-        let (mut live, mut width, mut height) = (presentation::Presentation::new(), 10, 20);
+        let (mut live, mut width, mut height) = (presentation::Presentation::default(), 10, 20);
         let lent = Lent { live: &mut live, width: &mut width, height: &mut height };
         let (seen, _) = lent.run(&host, |_| {
             let mut queue = queue(&host);
@@ -240,7 +240,7 @@ mod lent_tests {
     fn a_prompts_undrawn_paint_becomes_the_loops_in_flight() {
         let host = std::rc::Rc::new(std::cell::RefCell::new(prompt::Shared::default()));
         let now = Instant::now();
-        let mut live = presentation::Presentation::new();
+        let mut live = presentation::Presentation::default();
         host.borrow_mut().presentation = 7;
         live.submitted(7, now);
         let (mut width, mut height) = (10, 20);
@@ -263,7 +263,7 @@ mod lent_tests {
     fn an_undrawn_prompt_paint_leaves_the_loops_in_flight() {
         let host = std::rc::Rc::new(std::cell::RefCell::new(prompt::Shared::default()));
         let since = Instant::now();
-        let mut live = presentation::Presentation::new();
+        let mut live = presentation::Presentation::default();
         host.borrow_mut().presentation = 7;
         live.submitted(7, since);
         let (mut width, mut height) = (10, 20);
@@ -291,7 +291,7 @@ mod lent_tests {
         let host = std::rc::Rc::new(std::cell::RefCell::new(prompt::Shared::default()));
         host.borrow_mut().presentation = 3;
         let shown = Shown { frame: frame(&mut vm, false, 1200, 800).unwrap(), ends: vec![], presentation: 3, tab_bar: vec![] };
-        let mut live = presentation::Presentation::new();
+        let mut live = presentation::Presentation::default();
         let (mut width, mut height) = (10, 20);
         let lent = Lent { live: &mut live, width: &mut width, height: &mut height };
         // The callback's prompt: one presentation, then a dismissal that changes nothing.
@@ -753,13 +753,12 @@ fn snapshot(vm: &mut Vm, g1: bool, width: u32, height: u32) -> Result<romacs_lay
 /// `--help`.
 const USAGE: &str = "\
 usage: romacs-vm-gui [--loadup | --gnu-lisp | --no-gnu-lisp] [OPTION...] [FILE...]
+  --version             print the Romacs release and exit
   --loadup              run GNU's loadup chain; a live launch boots from its world
   --world-store DIR     keep worlds in DIR (default $XDG_CACHE_HOME/romacs/worlds)
-  --world-build         make the worlds a live --loadup launch and a --batch
-                        session would boot from usable, with no window, and
-                        exit (what an installer runs); before --batch, the
-                        batch world alone (an installation's, in
-                        --world-store EXECUTABLE.worlds)
+  --world-build         prepare the live and batch worlds without opening
+                        a window, then exit. Before --batch, prepare only
+                        the batch world in the selected store.
   --world-census        print what the base world of a live --loadup launch
                         holds, kind by kind (JSON), reading the store only
   --world-reset         forget the store's failed builds and what builds could
@@ -822,10 +821,10 @@ fn run() -> Result<Option<exit::Exit>, String> {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     services::before_session(&argv)?;
     grammars::register();
-    // Before any font resolver is built (ledger/divergences VM2-FONT-BUNDLED).
-    for problem in fonts::register_bundled_fonts() {
-        eprintln!("romacs: {problem}");
-    }
+    // Fontconfig's configuration loads and the bundled fonts register on a
+    // helper while the window and the world open; each font resolver waits
+    // for them (`bundled_fonts::bundled_fonts_registered`).
+    bundled_fonts::register_bundled_fonts_soon();
     let mut args = argv.into_iter();
     #[cfg_attr(windows, expect(unused_mut, reason = "--serve is refused on Windows (services::before_session)"))]
     let mut serve = None;
@@ -873,6 +872,7 @@ fn run() -> Result<Option<exit::Exit>, String> {
             "--world-reset" => world_reset = Some(false),
             "--world-reset=all" => world_reset = Some(true),
             "--help" => { print!("{USAGE}"); return Ok(None); }
+            "--version" => { println!("Romacs {}", env!("CARGO_PKG_VERSION")); return Ok(None); }
             "--wayland" => { socket = Some(args.next().ok_or("missing socket")?); live = false; },
             "--geometry" => geometry = Some(parse_geometry(&args.next().ok_or("missing geometry WIDTHxHEIGHT")?)?),
             "--live" => live = true,
@@ -881,12 +881,8 @@ fn run() -> Result<Option<exit::Exit>, String> {
             "--trace-latency" => trace_latency = true,
             "--trace-scene" => trace_scene = true,
             "--gc-floor" => {
-                floor = Some(
-                    args.next()
-                        .ok_or("missing GC floor")?
-                        .parse::<usize>()
-                        .map_err(|e| e.to_string())?,
-                )
+                let value = args.next().ok_or("missing GC floor")?;
+                floor = Some(value.parse::<usize>().map_err(|e| e.to_string())?);
             }
             "--gc-between-snapshot-and-paint" => force_gc = true,
             "--g1" => g1 = true,
@@ -1011,10 +1007,6 @@ fn run() -> Result<Option<exit::Exit>, String> {
     // The session from here: its every end says why.
     exit::install();
     let display = DisplaySelection::from_env(socket.as_deref().map(std::ffi::OsStr::new))?;
-    // Fontconfig's configuration loads on a helper while the window and the
-    // world open: the evaluator's first font question finds it loaded, or
-    // waits for it.
-    if live { std::thread::spawn(romacs_font::load_catalog); }
     if serve.is_some() && !live { return Err("--serve needs a live session".into()); }
     // A server runs GNU's server.el and its own Lisp on GNU's (romacs-server.el).
     if serve.is_some() && launch == startup::Launch::Workspace {
@@ -1042,17 +1034,16 @@ fn run() -> Result<Option<exit::Exit>, String> {
         // The main VM's one-second rule, watched from its start (watchdog.rs).
         if live && let Some(threshold) = romacs_vm_gui::watchdog::threshold() { romacs_vm_gui::watchdog::start(threshold, input_epoch); }
         let sender = std::sync::Arc::new(sender);
-        let mut first_presentation = 1;
         // The launch screen, from the window's first moment until the
         // session's first frame (loading.rs), in the font the session's
         // default face will have; a server shows it in the window a client
-        // asked for at its start.
+        // asked for at its start. Its painter says whether its first frame
+        // painted; the world opens meanwhile.
         let loading = if live && (!serving || serve_frame) {
             let started = loading::start(sender.clone(), width, height, world::LaunchFont::session().screen(), loading::profile_path());
-            romacs_vm::host::event_line("romacs-world", &serde_json::json!({"event": "loading-frame", "painted": started.is_ok(),
-                                                               "error": started.as_ref().err()}));
-            // A first frame that failed may still have been submitted.
-            if started.is_err() { first_presentation = 2; }
+            if let Err(error) = &started {
+                romacs_vm::host::event_line("romacs-world", &serde_json::json!({"event": "loading-frame", "painted": false, "error": error}));
+            }
             started.ok()
         } else { None };
         // The installation's world serves first, unless a store was named:
@@ -1086,7 +1077,7 @@ fn run() -> Result<Option<exit::Exit>, String> {
         startup::mark_phase(if restored.is_some() { "world-restored" } else { "world-none" });
         // What both loops share (prompt.rs), the launch screen with it: a
         // startup that fails keeps its screen (`hold_failed_startup`).
-        let host = std::rc::Rc::new(std::cell::RefCell::new(prompt::Shared { presentation: first_presentation, loading, ..Default::default() }));
+        let host = std::rc::Rc::new(std::cell::RefCell::new(prompt::Shared { presentation: 1, loading, ..Default::default() }));
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             evaluate(&sender, &display, floor, force_gc, g1, live, launch, width, height, load_user_init, quick, restored,
                      isolate_world, store_problem, &host, quit, prune, serve, serve_landing, &mut early_window)
@@ -1220,7 +1211,7 @@ const FAILED_SIGNAL_LOOK: std::time::Duration = std::time::Duration::from_millis
 fn failed_screen(host: &std::cell::RefCell<prompt::Shared>, early_window: &mut Option<crossbeam_channel::Receiver<Result<(), String>>>,
                  error: &str) -> Option<loading::Loading> {
     // No screen to show: no wait for a window to show it in.
-    if host.borrow().loading.is_none() { return None; }
+    host.borrow().loading.as_ref().filter(|loading| loading.shown())?;
     // A window asked for at the start is not yet shown, only being made.
     let early = early_window.take().map(|ready| made(&ready));
     if early == Some(false) { return None; }
@@ -1331,39 +1322,41 @@ enum Wait {
     Bounded,
 }
 
-fn paint(
-    engine: &mut romacs_layout::LayoutEngine,
-    vm: &mut Vm,
-    sender: &PaintSender,
-    images: &residency::Shared,
-    presentation: u64,
-    force_gc: bool,
-    floor: Option<usize>,
-    shown: Frame,
-    host: &std::cell::RefCell<prompt::Shared>,
-    wait: Wait,
-    timings: &mut Option<latency::Paint>,
-) -> Result<Shown, String> {
-    if force_gc {
-        // Only this explicit root is retained. The snapshot has no heap handles.
-        vm.set_collection_floor(1_000_000);
-        let witness = vm.eval_source("(progn (vector 9) (copy-sequence \"g1a-gc-witness\"))")?;
-        // Debug prints the tagged bits: observable, never usable as a handle.
-        let bits = format!("{witness:?}");
-        let witness = witness.root();
-        let before = vm.heap_stats().collections;
-        vm.collect_garbage();
-        let after = vm.heap_stats().collections;
-        vm.set_collection_floor(floor.unwrap_or(1_000_000));
-        let current = witness.get(vm)?;
-        let moved = format!("{current:?}") != bits;
-        if after <= before || !moved || current.display()? != "\"g1a-gc-witness\"" {
-            return Err("forced collector did not preserve the rooted witness".into());
-        }
-        crate::diagnostic_line(&json!({"diagnostic":"gc-between-snapshot-and-paint","presentation":presentation,
-            "collections_before":before,"collections_after":after,"witness_moved":moved})
-        );
+/// `--gc-between-snapshot-and-paint`: collect before PRESENTATION's paint
+/// and check a rooted witness survived and moved.
+fn collect_with_witness(vm: &mut Vm, presentation: u64, floor: Option<usize>) -> Result<(), String> {
+    // Only this explicit root is retained. The snapshot has no heap handles.
+    vm.set_collection_floor(1_000_000);
+    let witness = vm.eval_source("(progn (vector 9) (copy-sequence \"g1a-gc-witness\"))")?;
+    // Debug prints the tagged bits: observable, never usable as a handle.
+    let bits = format!("{witness:?}");
+    let witness = witness.root();
+    let before = vm.heap_stats().collections;
+    vm.collect_garbage();
+    let after = vm.heap_stats().collections;
+    vm.set_collection_floor(floor.unwrap_or(1_000_000));
+    let current = witness.get(vm)?;
+    let moved = format!("{current:?}") != bits;
+    if after <= before || !moved || current.display()? != "\"g1a-gc-witness\"" {
+        return Err("forced collector did not preserve the rooted witness".into());
     }
+    crate::diagnostic_line(&json!({"diagnostic":"gc-between-snapshot-and-paint","presentation":presentation,
+        "collections_before":before,"collections_after":after,"witness_moved":moved})
+    );
+    Ok(())
+}
+
+/// What every paint of a session shares.
+#[derive(Clone, Copy)]
+struct Paints<'a> {
+    sender: &'a PaintSender, images: &'a residency::Shared, host: &'a std::cell::RefCell<prompt::Shared>,
+    force_gc: bool, floor: Option<usize>,
+}
+
+fn paint(engine: &mut romacs_layout::LayoutEngine, vm: &mut Vm, paints: Paints, presentation: u64, shown: Frame, wait: Wait,
+         timings: &mut Option<latency::Paint>) -> Result<Shown, String> {
+    let Paints { sender, images, host, force_gc, floor } = paints;
+    if force_gc { collect_with_witness(vm, presentation, floor)?; }
     let layout_start = Instant::now();
     let (snapshot, selected) = (&shown.snapshot, shown.selected);
     let cursor = selected.map(|selected| (selected, cursor_colour(snapshot)));
@@ -1388,8 +1381,8 @@ fn paint(
         "points":snapshot.windows.iter().map(|w| json!({"id":w.snapshot.id,"point_byte":vm.published_buffer_byte(w.snapshot.id, w.snapshot.point_byte)})).collect::<Vec<_>>() })); }
     let glyphs: Vec<_> = std::iter::once(&frame).chain(&children).filter(|_| SCENE_DUMPS.load(std::sync::atomic::Ordering::Relaxed)).flat_map(|frame| {
         let (id, origin) = (frame.frame_placement.frame().get(), frame.frame_placement.outer_in_parent());
-        frame.glyphs.iter().filter_map(move |glyph| {
-            if let romacs_display_protocol::FrameGlyph::Char { char, composed, row_role, face_id, x, y, clip_rect, .. } = glyph {
+        frame.glyphs().filter_map(move |glyph| {
+            if let romacs_display_protocol::FrameGlyph::Char { char, composed, row_role, face_id, x, y, clip_rect, .. } = &glyph {
                 let face = &frame.faces[face_id];
                 Some(json!({"char":char,"composed":composed,"role":format!("{row_role:?}"),"foreground":hex(face.foreground),
                     "background":hex(face.background),"x":x + origin.x(),"y":y + origin.y(),"clip":clip_rect,"frame":id}))
@@ -1465,7 +1458,7 @@ fn command_input(event: InputEvent, live: bool, painted: &romacs_layout_input::F
     if matches!(event, InputEvent::PositionedPointer(_)) && !(live && read) { return (None, None); }
     let raw = match &event {
         &InputEvent::Key { ref key, modifiers, pressed, emacs_frame_id } if live =>
-            Some(InputEvent::Key { key: key.clone(), modifiers, pressed, emacs_frame_id }),
+            Some(InputEvent::Key { key: *key, modifiers, pressed, emacs_frame_id }),
         InputEvent::PositionedPointer(_) => Some(event.clone()),
         _ => None,
     };
@@ -1494,18 +1487,18 @@ fn paint_prompt(
     sender: &PaintSender,
     images: &residency::Shared,
     presentation: u64,
-    frame: &romacs_vm::HostFrame<'_>,
+    (frame, snapshot): (&romacs_vm::HostFrame<'_>, &std::rc::Rc<romacs_layout_input::FrameSnapshot>),
 ) -> Result<(usize, Vec<romacs_vm::WindowEnd>, SubmissionReceipt), String> {
-    let cursor = Some((frame.selected, cursor_colour(&frame.frame)));
-    let (glyphs, mut ends) = engine.layout_frame(&frame.frame, presentation, cursor)?;
-    let (children, child_ends) = engine.layout_children(&frame.frame, presentation, cursor)?;
+    let cursor = Some((frame.selected, cursor_colour(snapshot)));
+    let (glyphs, mut ends) = engine.layout_frame(snapshot, presentation, cursor)?;
+    let (children, child_ends) = engine.layout_children(snapshot, presentation, cursor)?;
     ends.extend(child_ends);
-    let count = glyphs.glyphs.len();
+    let count = glyphs.len();
     let observed = SCENE_DUMPS.load(std::sync::atomic::Ordering::Relaxed).then(|| {
         std::iter::once(&glyphs).chain(&children).flat_map(|frame| {
             let (id, origin) = (frame.frame_placement.frame().get(), frame.frame_placement.outer_in_parent());
-            frame.glyphs.iter().filter_map(move |glyph| {
-                if let romacs_display_protocol::FrameGlyph::Char { char, row_role, x, y, clip_rect, .. } = glyph {
+            frame.glyphs().filter_map(move |glyph| {
+                if let romacs_display_protocol::FrameGlyph::Char { char, row_role, x, y, clip_rect, .. } = &glyph {
                     Some(json!({"char":char,"role":format!("{row_role:?}"),"x":x + origin.x(),"y":y + origin.y(),"clip":clip_rect,"frame":id}))
                 } else { None }
             })
@@ -1693,7 +1686,7 @@ fn evaluate(
     }
     // After the world's first Lisp error is taken: an engine that fails to
     // start ends a session whose screen shows that error first.
-    let engine = std::rc::Rc::new(std::cell::RefCell::new(romacs_layout::LayoutEngine::new()?));
+    let engine = std::rc::Rc::new(std::cell::RefCell::new(bundled_fonts::layout_engine()?));
     startup::mark_phase("layout-engine");
     // Measuring primitives ask the engine that paints (VM2-WTPS1).
     vm.set_layout_host(Some(Box::new(measure::Host { engine: engine.clone() })));
@@ -1750,36 +1743,34 @@ fn evaluate(
         // Each step goes on past a quit; Romacs's own defaults before them
         // are not quit (a C-g then waits as a key).
         if live { vm.enter_busy(); }
-        if load_user_init && launch != startup::Launch::GnuOnly {
-            if let Some(path) = user_init::path() {
-                // `load-path' before the packages and the init add to it: a
-                // directory they add may shadow a library loaded already
-                // (lisp/session/romacs-user-shadows.el).
-                if let Err(error) = vm.eval_source("(setq romacs--load-path-at-start load-path)") {
-                    eprintln!("romacs: user shadows: {error}");
-                }
-                if let Err(error) = user_init::identify(&mut vm, &path) {
-                    eprintln!("romacs: init name: {error}");
-                }
-                // GNU's step before the init (startup.el:1560): installed
-                // packages activate.
-                if let Err(error) = vm.eval_source("(romacs--activate-packages)") {
-                    eprintln!("romacs: packages: {error}");
-                }
-                if let Err(error) = user_init::load(&mut vm, &path) {
-                    eprintln!("romacs: init failed: {error}");
-                    // As GNU's startup says it (startup.el `startup--load-user-init-file'):
-                    // a *Warnings* buffer the first frame shows, with the
-                    // backtrace a button away, and the launch screen's init
-                    // stage failed (lisp/session/romacs-init-load.el).
-                    let warned = vm.eval_source(&format!("(romacs-init-failed {})", startup::lisp_string(&error)));
-                    if warned.is_err() { let _ = echo::show(&mut vm, "Error loading init.el; see stderr for details"); }
-                }
-                // A user's copy of a library loaded before the init wins, as
-                // in a session that first loaded it now.
-                if let Err(error) = vm.eval_source("(progn (require 'romacs-user-shadows) (romacs--load-user-shadows romacs--load-path-at-start))") {
-                    eprintln!("romacs: user shadows: {error}");
-                }
+        if load_user_init && launch != startup::Launch::GnuOnly && let Some(path) = user_init::path() {
+            // `load-path' before the packages and the init add to it: a
+            // directory they add may shadow a library loaded already
+            // (lisp/session/romacs-user-shadows.el).
+            if let Err(error) = vm.eval_source("(setq romacs--load-path-at-start load-path)") {
+                eprintln!("romacs: user shadows: {error}");
+            }
+            if let Err(error) = user_init::identify(&mut vm, &path) {
+                eprintln!("romacs: init name: {error}");
+            }
+            // GNU's step before the init (startup.el:1560): installed
+            // packages activate.
+            if let Err(error) = vm.eval_source("(romacs--activate-packages)") {
+                eprintln!("romacs: packages: {error}");
+            }
+            if let Err(error) = user_init::load(&mut vm, &path) {
+                eprintln!("romacs: init failed: {error}");
+                // As GNU's startup says it (startup.el `startup--load-user-init-file'):
+                // a *Warnings* buffer the first frame shows, with the
+                // backtrace a button away, and the launch screen's init
+                // stage failed (lisp/session/romacs-init-load.el).
+                let warned = vm.eval_source(&format!("(romacs-init-failed {})", startup::lisp_string(&error)));
+                if warned.is_err() { let _ = echo::show(&mut vm, "Error loading init.el; see stderr for details"); }
+            }
+            // A user's copy of a library loaded before the init wins, as
+            // in a session that first loaded it now.
+            if let Err(error) = vm.eval_source("(progn (require 'romacs-user-shadows) (romacs--load-user-shadows romacs--load-path-at-start))") {
+                eprintln!("romacs: user shadows: {error}");
             }
         }
         startup::mark_phase("user-init");
@@ -1873,15 +1864,15 @@ fn evaluate(
     if let (Some(Ok(())), Some(server)) = (&early, host.borrow_mut().server.as_mut()) { server.shown = true; }
     // The session's first paint takes the window from the launch screen.
     host.borrow_mut().end_loading();
+    let paints = Paints { sender, images: &images, host: &host, force_gc, floor };
     let mut previous = if serve.is_some() && !host.borrow().window_shown() {
         Shown { frame: initial, ends: Vec::new(), presentation: last_presentation(), tab_bar: Vec::new() }
     } else {
-        paint(&mut engine.borrow_mut(), &mut vm, sender, &images, last_presentation(), force_gc, floor, initial, &host,
-              if live { Wait::Bounded } else { Wait::Rendered }, &mut paint_timings)?
+        paint(&mut engine.borrow_mut(), &mut vm, paints, last_presentation(), initial, if live { Wait::Bounded } else { Wait::Rendered }, &mut paint_timings)?
     };
     title::consider(&mut vm, sender, &host);
     let mut trigger = trigger::Trigger::new(&mut vm, host.borrow().window_shown())?;
-    let mut live_presentation = presentation::Presentation::new();
+    let mut live_presentation = presentation::Presentation::default();
     if live && host.borrow().window_shown() {
         // In flight, drawn or not: the loop retires it when it sees it drawn
         // (a `paint' line, and the first-paint phase), or tells it stalled
@@ -1949,12 +1940,7 @@ fn evaluate(
             };
             let (received, command_start);
             // A command to run, and the host key starting it if one does.
-            let translated: Option<Option<romacs_vm::CommandEvent>> = if event.is_none() {
-                vm.timer_stop_idle();
-                (received, command_start) = (None, Instant::now());
-                Some(None)
-            } else {
-                let event = event.expect("host input");
+            let translated: Option<Option<romacs_vm::CommandEvent>> = if let Some(event) = event {
                 if prompt::closes(&event) {
                     // A server's closed window may report its end twice.
                     if !host.borrow().window_shown() { continue; }
@@ -1970,7 +1956,7 @@ fn evaluate(
                 command_start = Instant::now();
                 if live && let InputEvent::WindowResize { width: w, height: h, scale_factor, .. } = event {
                     // A HiDPI output: images decode at its device pixels.
-                    if vm.set_device_scale(scale_factor as f32) { live_presentation.changed(); }
+                    if vm.set_device_scale(prompt::device_scale(scale_factor)) { live_presentation.changed(); }
                     if w > 0 && h > 0 && (width, height) != (w, h) {
                         width = w; height = h;
                         if let Some(server) = host.borrow_mut().server.as_mut() { server.size = (w, h); }
@@ -1990,12 +1976,11 @@ fn evaluate(
                     live_presentation.changed();
                     continue;
                 }
-                // A native model's or document view's event runs its
-                // special-event binding, then the frame repaints. Its
-                // callbacks may read input: they get the keys queued ahead.
-                if live && matches!(event, InputEvent::Model { .. } | InputEvent::Document { .. }) {
+                // A surface's special event (`prompt::surface_special`) runs its binding, then the
+                // frame repaints. Its callbacks may read input: the keys queued ahead.
+                if live && prompt::surface_special(&event) {
                     let lent = Lent { live: &mut live_presentation, width: &mut width, height: &mut height };
-                    if run_surface_event(&mut vm, &host, lent, &event, sender)? {
+                    if run_surface_event(&mut vm, &host, lent, &event, (sender, &mut trigger, &previous))? {
                         return shutdown_editor(&mut vm, sender, exit::Exit::new("window-close", "", 0));
                     }
                     continue;
@@ -2033,6 +2018,10 @@ fn evaluate(
                 let (raw, key) = command_input(event, live, &previous.frame.snapshot, held);
                 if let (Some(_), Some(raw)) = (&key, raw) { queue(&host).push_front(tracked(raw, delivery)); }
                 key.map(Some)
+            } else {
+                vm.timer_stop_idle();
+                (received, command_start) = (None, Instant::now());
+                Some(None)
             };
             if let Some(first) = translated {
                 trigger.command();
@@ -2060,7 +2049,7 @@ fn evaluate(
                     title::consider(&mut vm, sender, &host);
                     let snapshot_ns = snapshot_start.elapsed().as_nanos();
                     let presentation = next_presentation(&host)?;
-                    previous = paint(&mut engine.borrow_mut(), &mut vm, sender, &images, presentation, force_gc, floor, next, &host, Wait::Rendered, &mut paint_timings)?;
+                    previous = paint(&mut engine.borrow_mut(), &mut vm, paints, presentation, next, Wait::Rendered, &mut paint_timings)?;
                     Some(snapshot_ns)
                 } else { None };
                 if tracing() && !live {
@@ -2143,7 +2132,7 @@ fn evaluate(
                 };
                 trigger.changed(&mut vm, &live_presentation);
                 let presentation = next_presentation(&host)?;
-                previous = paint(&mut engine.borrow_mut(), &mut vm, sender, &images, presentation, force_gc, floor, next, &host, Wait::No, &mut paint_timings)?;
+                previous = paint(&mut engine.borrow_mut(), &mut vm, paints, presentation, next, Wait::No, &mut paint_timings)?;
                 trigger.accept(&mut vm)?;
                 // The evaluator's part: the frame's snapshot, layout and
                 // submission; the render thread draws it meanwhile.
@@ -2241,7 +2230,7 @@ fn evaluate(
         let lost = images.borrow().must_repaint(sender.as_ref());
         if let Some(next) = changed_frame(&mut vm, &previous, next, last_presentation(), lost)? {
             let presentation = next_presentation(&host)?;
-            previous = paint(&mut engine.borrow_mut(), &mut vm, sender, &images, presentation, force_gc, floor, next, &host, Wait::Rendered, &mut paint_timings)?;
+            previous = paint(&mut engine.borrow_mut(), &mut vm, paints, presentation, next, Wait::Rendered, &mut paint_timings)?;
         }
         match result {
             Err(error) => reply(json!({"error":error,"presentation":last_presentation()}))?,
@@ -2265,27 +2254,24 @@ fn leave_evaluator_busy(vm: &mut Vm, sender: &PaintSender) {
     sender.evaluator_idle();
 }
 
-/// Run a model or document special event, returning whether to shut down.
+/// Run a model's, document's, key edge's, surface pointer's or surface stream end's special event; whether to shut down. An edge or pointer handler that changed nothing shown (a game forwarding input) asks no frame (trigger.rs).
 fn run_surface_event(
     vm: &mut Vm,
     host: &std::rc::Rc<std::cell::RefCell<prompt::Shared>>,
     lent: Lent<'_>,
     event: &InputEvent,
-    sender: &PaintSender,
+    (sender, trigger, previous): (&PaintSender, &mut trigger::Trigger, &Shown),
 ) -> Result<bool, String> {
     let Lent { live, width, height } = lent;
     vm.enter_non_command_busy();
-    let (result, closed) = Lent { live, width, height }.run(host, |_| match event {
-        InputEvent::Model { id, event } => vm.run_model_event(*id, event),
-        InputEvent::Document { id, event } => vm.run_document_event(*id, event),
-        _ => Ok(()),
-    });
+    let (result, closed) = Lent { live, width, height }.run(host, |_| prompt::run_special(vm, event));
     leave_evaluator_busy(vm, sender);
     if let Err(error) = result { echo::show(vm, &error)?; }
-    if closed && close_window(vm, host, Lent { live, width, height })? {
-        return Ok(true);
-    }
-    live.changed();
+    if closed && close_window(vm, host, Lent { live, width, height })? { return Ok(true); }
+    if matches!(event, InputEvent::KeyEdge(_) | InputEvent::SurfacePointer(_)) {
+        if vm.echo_area_message_unshown() { echo::sync_current_message(vm)?; } // as after timers
+        trigger.after_lisp(vm, false, live, previous, sender, host)?;
+    } else { live.changed(); }
     Ok(false)
 }
 
@@ -2342,7 +2328,7 @@ impl Lent<'_> {
         // painted whole under a fresh presentation; the old one's in-flight
         // paint will never draw.
         if std::mem::take(&mut shared.window_changed) {
-            *self.live = presentation::Presentation::new();
+            *self.live = presentation::Presentation::default();
             shared.presentation += 1;
         }
         if shared.presentation != before { self.live.changed(); }

@@ -77,6 +77,16 @@ impl Ring {
     }
 }
 
+/// The length of the file FD names, which must be sealed against
+/// shrinking and growing.
+fn sealed_len(fd: BorrowedFd<'_>) -> io::Result<usize> {
+    let needed = SealFlags::SHRINK | SealFlags::GROW;
+    if rustix::fs::fcntl_get_seals(fd).map_or(true, |seals| !seals.contains(needed)) {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "region descriptor is not sealed against resizing"));
+    }
+    usize::try_from(std::fs::File::from(fd.try_clone_to_owned()?).metadata()?.len()).map_err(io::Error::other)
+}
+
 /// A shared mapping of a whole region, unmapped on drop. Bytes cross it
 /// only by copies through raw pointers ([`RegionWriter::put`],
 /// [`RegionReader::copy`]): another process may write it at any time, so
@@ -174,16 +184,33 @@ impl RegionReader {
     /// `PermissionDenied` for an unsealed descriptor, `InvalidData` for an
     /// empty one, or the system's refusal to map it.
     pub fn open(fd: BorrowedFd<'_>) -> io::Result<Self> {
-        let needed = SealFlags::SHRINK | SealFlags::GROW;
-        if rustix::fs::fcntl_get_seals(fd).map_or(true, |seals| !seals.contains(needed)) {
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "region descriptor is not sealed against resizing"));
-        }
-        let len = usize::try_from(std::fs::File::from(fd.try_clone_to_owned()?).metadata()?.len()).map_err(io::Error::other)?;
+        let len = sealed_len(fd)?;
         if len == 0 {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "region is empty"));
         }
         Ok(Self { map: Mapping::new(fd, len, false)? })
     }
+
+    /// Map the first LEN bytes of the region FD names, read-only, as
+    /// [`Self::open`] maps it whole.
+    ///
+    /// # Errors
+    /// As [`Self::open`], and `InvalidData` for a LEN of zero or past the
+    /// file's end.
+    pub fn open_len(fd: BorrowedFd<'_>, len: usize) -> io::Result<Self> {
+        if len == 0 || len > sealed_len(fd)? {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "region is shorter than its size"));
+        }
+        Ok(Self { map: Mapping::new(fd, len, false)? })
+    }
+
+    /// Bytes mapped.
+    #[must_use]
+    pub fn len(&self) -> usize { self.map.0.len() }
+
+    /// Whether nothing is mapped; never, for an open region.
+    #[must_use]
+    pub fn is_empty(&self) -> bool { self.map.0.len() == 0 }
 
     /// The bytes of SPAN, copied out. The caller then acknowledges SPAN to
     /// the writer and validates the copy; the region may change after that.
@@ -251,6 +278,17 @@ mod tests {
         let fd = rustix::fs::memfd_create(c"unsealed", MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING).unwrap();
         std::fs::File::from(fd.try_clone().unwrap()).set_len(4096).unwrap();
         assert_eq!(RegionReader::open(fd.as_fd()).err().map(|e| e.kind()), Some(io::ErrorKind::PermissionDenied));
+    }
+
+    #[test]
+    fn a_prefix_maps_only_within_the_file() {
+        let writer = RegionWriter::create(4096).unwrap();
+        let reader = RegionReader::open_len(writer.fd(), 1024).unwrap();
+        assert_eq!(reader.len(), 1024);
+        assert_eq!(reader.copy(Span { offset: 1000, len: 25 }), Err(Error::Span(Span { offset: 1000, len: 25 })));
+        for len in [0, 4097] {
+            assert_eq!(RegionReader::open_len(writer.fd(), len).err().map(|e| e.kind()), Some(io::ErrorKind::InvalidData), "{len}");
+        }
     }
 
     #[test]

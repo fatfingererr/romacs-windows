@@ -562,13 +562,14 @@ pub struct Stretch { pub byte: usize, pub width: StretchWidth, pub tree: Option<
 /// RELIEF is `:relief' (raised when positive), its colors from
 /// RELIEF_BACKGROUND (0xRRGGBB), else the face's background.
 /// A `(surface :id ID ...)` specification is laid out the same way, IMAGE
-/// 0 and SURFACE its native surface (a model): the renderer composites
-/// that surface in the slot.  SURFACE is 0 for an image.
+/// 0 and SURFACE its native surface, which the renderer composites in the
+/// slot as PRESENTATION fits it.  SURFACE is 0 for an image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub struct InlineImage {
     pub byte: usize,
     pub image: u32,
     pub surface: u32,
+    pub presentation: romacs_display_protocol::SurfacePresentation,
     pub width: i64,
     pub ascent: i64,
     pub descent: i64,

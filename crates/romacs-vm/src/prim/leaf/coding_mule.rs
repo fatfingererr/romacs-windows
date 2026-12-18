@@ -177,7 +177,7 @@ impl Leaf<'_> {
             let charset: i32 = match c1 {
                 0x20 | 0x7F => if id0 < 0 || !self.charset_chars96(id0 as usize) { ascii } else { id0 },
                 0x21..=0x7E => if id0 < 0 { ascii } else { id0 },
-                0xA0 | 0xFF | 0xA1..=0xFE => {
+                0xA0..=0xFF => {
                     if matches!(c1, 0xA0 | 0xFF) && (id1 < 0 || !self.charset_chars96(id1 as usize) || iso.flags & SEVEN_BITS != 0) { invalid!(); }
                     if id1 < 0 { invalid!(); }
                     id1
@@ -616,9 +616,9 @@ impl Leaf<'_> {
             // EMACS_MULE_LEADING_CODES.
             match mule_id {
                 ..0xA0 => out.push(mule_id as u8),
-                ..0xE0 => out.extend([0x9A, mule_id as u8]),
-                ..0xF0 => out.extend([0x9B, mule_id as u8]),
-                ..0xF5 => out.extend([0x9C, mule_id as u8]),
+                0xA0..0xE0 => out.extend([0x9A, mule_id as u8]),
+                0xE0..0xF0 => out.extend([0x9B, mule_id as u8]),
+                0xF0..0xF5 => out.extend([0x9C, mule_id as u8]),
                 _ => out.extend([0x9D, mule_id as u8]),
             }
             if dimension == 1 { out.push((code | 0x80) as u8); }

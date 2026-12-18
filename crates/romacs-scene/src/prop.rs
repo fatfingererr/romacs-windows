@@ -1,19 +1,18 @@
 //! Node properties: the keys a `set` op names, their values, and the typecheck.
 //!
 //! `get` and `set` are the only code that knows which kind carries which
-//! property, so the diff validator, the motion sampler and the codec all go
-//! through them.
+//! property, so the diff validator and the motion sampler both go through
+//! them.
 
 use std::sync::Arc;
 
 use kurbo::BezPath;
 
 use crate::node::{
-    AnchorId, Cap, Cells, Channel, Color, Dim, FillRule, Fit, Flex, Font, ImageSource, Join, Kind,
-    Node,
+    AnchorId, Cap, Channel, Color, Dim, FillRule, Fit, Flex, ImageSource, Join, Kind, Node,
 };
 
-/// A property key. The discriminant is the wire tag (§2.7).
+/// A property key.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum Prop {
     X,
@@ -50,10 +49,6 @@ pub enum Prop {
     Cap,
     Dash,
     DashOffset,
-    Text,
-    Font,
-    Color,
-    Wrap,
     Source,
     Fit,
     ShaderSource,
@@ -65,7 +60,6 @@ pub enum Prop {
     CameraYaw,
     CameraPitch,
     CameraDistance,
-    Cells,
 }
 
 impl Prop {
@@ -94,14 +88,12 @@ pub enum Value {
     Floats(Arc<[f32]>),
     Flex(Option<Flex>),
     Anchor(Option<AnchorId>),
-    Font(Font),
     Image(ImageSource),
     Fit(Fit),
     Rule(FillRule),
     Join(Join),
     Cap(Cap),
     Channels(Arc<[Channel]>),
-    Cells(Cells),
 }
 
 impl Value {
@@ -173,10 +165,6 @@ pub fn get(node: &Node, prop: Prop) -> Option<Value> {
         (Prop::Cap, Kind::Path(p)) => Some(Value::Cap(p.cap)),
         (Prop::Dash, Kind::Path(p)) => Some(Value::Floats(p.dash.clone())),
         (Prop::DashOffset, Kind::Path(p)) => num(p.dash_offset),
-        (Prop::Text, Kind::Text(x)) => Some(Value::Str(x.text.clone())),
-        (Prop::Font, Kind::Text(x)) => Some(Value::Font(x.font.clone())),
-        (Prop::Color, Kind::Text(x)) => Some(Value::Color(x.color)),
-        (Prop::Wrap, Kind::Text(x)) => Some(Value::Bool(x.wrap)),
         (Prop::Source, Kind::Image(i)) => Some(Value::Image(i.source.clone())),
         (Prop::Fit, Kind::Image(i)) => Some(Value::Fit(i.fit)),
         (Prop::ShaderSource, Kind::Shader(s)) => Some(Value::Str(s.source.clone())),
@@ -190,7 +178,6 @@ pub fn get(node: &Node, prop: Prop) -> Option<Value> {
         (Prop::CameraYaw, Kind::Model(m)) => num(m.camera.yaw),
         (Prop::CameraPitch, Kind::Model(m)) => num(m.camera.pitch),
         (Prop::CameraDistance, Kind::Model(m)) => num(m.camera.distance),
-        (Prop::Cells, Kind::Cells(g)) => Some(Value::Cells(g.clone())),
         _ => None,
     }
 }
@@ -241,10 +228,6 @@ pub fn set(node: &mut Node, prop: Prop, value: Value) -> Result<(), PropError> {
         (Prop::Cap, Kind::Path(p), Value::Cap(v)) => p.cap = v,
         (Prop::Dash, Kind::Path(p), Value::Floats(v)) => p.dash = v,
         (Prop::DashOffset, Kind::Path(p), Value::Num(v)) => p.dash_offset = v,
-        (Prop::Text, Kind::Text(x), Value::Str(v)) => x.text = v,
-        (Prop::Font, Kind::Text(x), Value::Font(v)) => x.font = v,
-        (Prop::Color, Kind::Text(x), Value::Color(v)) => x.color = v,
-        (Prop::Wrap, Kind::Text(x), Value::Bool(v)) => x.wrap = v,
         (Prop::Source, Kind::Image(i), Value::Image(v)) => i.source = v,
         (Prop::Fit, Kind::Image(i), Value::Fit(v)) => i.fit = v,
         (Prop::ShaderSource, Kind::Shader(s), Value::Str(v)) => s.source = v,
@@ -256,7 +239,6 @@ pub fn set(node: &mut Node, prop: Prop, value: Value) -> Result<(), PropError> {
         (Prop::CameraYaw, Kind::Model(m), Value::Num(v)) => m.camera.yaw = v,
         (Prop::CameraPitch, Kind::Model(m), Value::Num(v)) => m.camera.pitch = v,
         (Prop::CameraDistance, Kind::Model(m), Value::Num(v)) => m.camera.distance = v,
-        (Prop::Cells, Kind::Cells(g), Value::Cells(v)) => *g = v,
         _ => return Err(PropError::WrongType),
     }
     Ok(())
@@ -297,8 +279,6 @@ fn check(prop: Prop, value: &Value) -> Result<(), PropError> {
             ok(v.iter().all(|x| x.is_finite())
                 && (prop != Prop::Dash || v.iter().all(|x| *x >= 0.0)))
         }
-        (Prop::Font, Value::Font(f)) => ok(f.size.is_finite() && f.size > 0.0),
-        (Prop::Cells, Value::Cells(g)) => ok(cells_valid(g)),
         (_, Value::Color(c)) => ok([c.r, c.g, c.b, c.a].iter().all(|x| (0.0..=1.0).contains(x))),
         (Prop::PathData, Value::Path(p)) => ok(p
             .elements()
@@ -317,18 +297,6 @@ fn path_el_points(el: kurbo::PathEl) -> Vec<kurbo::Point> {
         PathEl::CurveTo(a, b, c) => vec![a, b, c],
         PathEl::ClosePath => vec![],
     }
-}
-
-/// A grid's shape agrees with its contents.
-#[must_use]
-pub(crate) fn cells_valid(g: &Cells) -> bool {
-    let n = usize::from(g.cols) * usize::from(g.rows);
-    g.glyphs.len() == n
-        && (g.shades.is_empty() || g.shades.len() == n)
-        && !g.palette.is_empty()
-        && g.shades.iter().all(|s| usize::from(*s) < g.palette.len())
-        && g.font.size.is_finite()
-        && g.font.size > 0.0
 }
 
 /// Every property a kind carries, for validating a whole inserted node.
@@ -371,7 +339,6 @@ pub(crate) fn props_of(kind: &Kind) -> Vec<Prop> {
             Prop::Dash,
             Prop::DashOffset,
         ],
-        Kind::Text(_) => &[Prop::Font, Prop::Color],
         Kind::Image(_) => &[],
         Kind::Model(_) => &[
             Prop::Mesh,
@@ -380,7 +347,6 @@ pub(crate) fn props_of(kind: &Kind) -> Vec<Prop> {
             Prop::CameraDistance,
         ],
         Kind::Shader(_) => &[Prop::Uniforms, Prop::Fps],
-        Kind::Cells(_) => &[Prop::Cells],
     };
     common.into_iter().chain(own.iter().copied()).collect()
 }

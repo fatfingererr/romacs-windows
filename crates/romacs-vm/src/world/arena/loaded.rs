@@ -4,7 +4,7 @@
 //! process's executable (`executable`). What the arena needs of them is
 //! their identity (`Library::build_id`, `Library::constant_segments`) and
 //! where they lie, never a copy.
-use super::{state, PAGE};
+use super::{map, state};
 use std::ffi::CStr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -240,8 +240,9 @@ pub(super) fn executable() -> Option<(usize, std::ops::Range<usize>)> {
     let headers = unsafe { std::slice::from_raw_parts(phdr as *const libc::Elf64_Phdr, count) };
     let base = phdr - to_usize(headers.iter().find(|h| h.p_type == libc::PT_PHDR)?.p_vaddr);
     let loads = || headers.iter().filter(|h| h.p_type == libc::PT_LOAD);
-    let low = loads().map(|h| to_usize(h.p_vaddr) / PAGE * PAGE).min()?;
-    let high = loads().map(|h| to_usize(h.p_vaddr + h.p_memsz)).max()?.next_multiple_of(PAGE);
+    let page = map::os_page();
+    let low = loads().map(|h| to_usize(h.p_vaddr) / page * page).min()?;
+    let high = loads().map(|h| to_usize(h.p_vaddr + h.p_memsz)).max()?.next_multiple_of(page);
     Some((base, low..high))
 }
 

@@ -10,19 +10,19 @@ use crate::{Result, Vm};
 use std::collections::BTreeMap;
 
 trait CharacterCode {
-    fn is_ascii_whitespace(self) -> bool;
-    fn is_ascii_alphanumeric(self) -> bool;
-    fn is_ascii_digit(self) -> bool;
+    fn is_ascii_whitespace(&self) -> bool;
+    fn is_ascii_alphanumeric(&self) -> bool;
+    fn is_ascii_digit(&self) -> bool;
     fn to_digit(self, radix: u32) -> Option<u32>;
 }
 impl CharacterCode for u32 {
-    fn is_ascii_whitespace(self) -> bool {
+    fn is_ascii_whitespace(&self) -> bool {
         matches!(self, 9..=13 | 32)
     }
-    fn is_ascii_alphanumeric(self) -> bool {
-        matches!(self,48..=57|65..=90|97..=122)
+    fn is_ascii_alphanumeric(&self) -> bool {
+        matches!(self, 48..=57 | 65..=90 | 97..=122)
     }
-    fn is_ascii_digit(self) -> bool {
+    fn is_ascii_digit(&self) -> bool {
         matches!(self, 48..=57)
     }
     fn to_digit(self, radix: u32) -> Option<u32> {
@@ -507,8 +507,8 @@ impl Reader<'_, '_, '_, '_, '_> {
         let start = self.at - 1;
         let escaped = self.symbol_token(first)?;
         let name = key_text(&self.token)?;
-        let atom = self.m.leaf((name, escaped, self.shorthands), build::atom)?;
-        self.located(atom, start)
+        let atom = self.m.leaf((name, escaped, self.shorthands), build::atom);
+        self.built(atom).and_then(|atom| self.located(atom, start))
     }
     /// The atom rooted at ROOT, read at START: a symbol, with its position
     /// while positioning symbols.
@@ -559,10 +559,9 @@ impl Reader<'_, '_, '_, '_, '_> {
         let next = self.get();
         match next {
             Ok(c) => {
-                if let Some(c) = c {
-                    if let Err(e) = self.unget(c) {
-                        self.error = Some(e);
-                    }
+                if let Some(c) = c
+                    && let Err(e) = self.unget(c) {
+                    self.error = Some(e);
                 }
                 Self::dot_follows(c)
             }
@@ -700,7 +699,7 @@ impl Reader<'_, '_, '_, '_, '_> {
         }
         let mut digits = 0;
         let mut valid = true;
-        while let Some(c) = self.peek().filter(|c| c.is_ascii_alphanumeric()) {
+        while let Some(c) = self.peek().filter(CharacterCode::is_ascii_alphanumeric) {
             self.next()?;
             digits += 1;
             valid &= c.to_digit(radix).is_some();
@@ -715,7 +714,7 @@ impl Reader<'_, '_, '_, '_, '_> {
     fn numbered_dispatch(&mut self, first: u32, depth: usize) -> Result<usize> {
         let mut number = (first - 48) as u64;
         let mut prefix = format!("#{}", char::from_u32(first).unwrap());
-        while let Some(c) = self.peek().filter(|c| c.is_ascii_digit()) {
+        while let Some(c) = self.peek().filter(CharacterCode::is_ascii_digit) {
             self.next()?;
             prefix.push(char::from_u32(c).unwrap());
             number = number
@@ -957,8 +956,8 @@ impl Reader<'_, '_, '_, '_, '_> {
             self.at += taken;
             if self.steps.tick() { self.poll()?; }
             let name = key_text(&self.token)?;
-            let atom = self.m.leaf((name, false, self.shorthands), build::atom)?;
-            self.items.push(atom);
+            let atom = self.m.leaf((name, false, self.shorthands), build::atom);
+            self.built(atom).map(|atom| self.items.push(atom))?;
         }
     }
     /// Whether a test collects between subforms (`form`), which an atom
@@ -1083,7 +1082,7 @@ impl Reader<'_, '_, '_, '_, '_> {
         120 | 88 => self.radix_integer(16),
         c @ 48..=57 => self.numbered_dispatch(c, depth),
         // ## -- the interned symbol whose name is empty.
-        35 => Ok(self.m.leaf(("", true), build::symbol)),
+        35 => { let symbol = self.m.leaf(("", true), build::symbol); self.built(symbol) }
         // #:X uninterned, #_X without shorthand: a
         // symbol whatever the token looks like; nothing after it is
         // the empty name.
@@ -1095,7 +1094,7 @@ impl Reader<'_, '_, '_, '_, '_> {
             };
             let name = key_text(&self.token)?;
             let symbol = self.m.leaf((name, !uninterned), build::symbol);
-            self.located(symbol, start)
+            self.built(symbol).and_then(|symbol| self.located(symbol, start))
         }
         33 => loop { // #! starts an executable file's first line: skip it, and any such lines after it, in a loop
             while self.peek().is_some_and(|c| c != 10) { self.next()?; }

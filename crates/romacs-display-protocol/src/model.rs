@@ -5,11 +5,7 @@
 //! the evaluator owns mesh names and callbacks; these types are what crosses
 //! between them, in both directions.
 
-pub mod camera;
 pub mod display;
-pub mod obj;
-pub mod scene;
-pub mod validate;
 
 pub use display::{MODEL_BONE_RGB, MODEL_GHOST_ALPHA, ModelMeshDisplay, ModelMeshMode};
 
@@ -301,9 +297,6 @@ impl ModelEvent {
         }
     }
 }
-
-#[cfg(test)]
-mod geometry_tests;
 
 #[cfg(test)]
 mod tests {

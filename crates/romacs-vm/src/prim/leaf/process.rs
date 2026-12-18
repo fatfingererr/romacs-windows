@@ -6,7 +6,7 @@ use super::*;
 use romacs_store::Bias;
 use crate::annotations::Marker;
 use crate::prim::Out;
-use crate::subprocess::{self as sp, Channel, Process, Slot};
+use crate::subprocess::{self as sp, Channel, Process, Slot, Writer};
 use crate::subprocess::endpoint::{Held, READABLE, WRITABLE, WaitSource};
 
 #[cfg(unix)]
@@ -17,6 +17,8 @@ mod make;
 mod make;
 
 type Result<T> = std::result::Result<T, Fault>;
+/// The descriptors a process select polls, and the owner and meaning of each.
+type SelectSet = (Vec<(WaitSource, i16)>, Vec<(Value, Wake)>);
 
 /// Vprocess_alist: ((NAME . PROCESS) ...), newest first.
 const ALIST: &str = crate::subprocess::PROCESS_ALIST;
@@ -551,18 +553,14 @@ impl Leaf<'_> {
     }
     /// The descriptors the wait selects on, with what each readiness means:
     /// WAIT_PROC's alone when JUST_THIS, else every process's.
-    /// A process a synchronous send is writing (`romacs--sending-processes')
-    /// is left to that send: its queue is not the wait's to write, and only
-    /// the send's own wait, given it as SEND_PROC, polls it, to end once it
-    /// can take more.
-    fn select_set(&mut self, wait_proc: Value, just_this: bool, send_proc: Value) -> (Vec<(WaitSource, i16)>, Vec<(Value, Wake)>) {
+    /// A queue a send left (`Writer::Send`) is no wait's to write: only the
+    /// send's own wait, given its process as SEND_PROC, polls it, to end once
+    /// it can take more.
+    fn select_set(&mut self, wait_proc: Value, just_this: bool, send_proc: Value) -> SelectSet {
         let mut fds: Vec<(WaitSource, i16)> = Vec::new();
         let mut owners: Vec<(Value, Wake)> = Vec::new();
         let candidates = if wait_proc != Value::NIL && just_this { vec![wait_proc] } else { self.process_values() };
-        let sending = self.intern("romacs--sending-processes");
-        let sending = self.variable_value(sending).ok().flatten().unwrap_or(Value::NIL);
         for proc in candidates {
-            let synchronous = self.list_has(sending, proc);
             let Some(channel) = self.channel(proc) else { continue };
             let connecting = channel.connecting.is_some();
             if connecting && let Some(fd) = &channel.infd {
@@ -578,9 +576,12 @@ impl Leaf<'_> {
                 fds.push((fd.source(), READABLE));
                 owners.push((proc, Wake::Read));
             }
-            let records = channel.tls.as_deref().is_some_and(|s| s.active && s.stage == crate::tls::stage::READY && s.wants_write());
-            let wake = if !synchronous { Some(Wake::Write) } else { (proc == send_proc).then_some(Wake::Writable) };
-            if let Some(wake) = wake && (!channel.pending.is_empty() || records) && let Some(fd) = &channel.outfd {
+            let wake = if proc == send_proc {
+                Some(Wake::Writable)
+            } else {
+                (channel.writer == Writer::Waits).then_some(Wake::Write)
+            };
+            if let Some(wake) = wake && channel.unwritten() && let Some(fd) = &channel.outfd {
                 fds.push((fd.source(), WRITABLE));
                 owners.push((proc, wake));
             }
@@ -591,16 +592,6 @@ impl Leaf<'_> {
         }
         // A parked turn's own process is its wait's alone (`WaitRecord::held`).
         fds.into_iter().zip(owners).filter(|((fd, _), _)| !self.vm.held_by_parked_turn(*fd)).unzip()
-    }
-    /// Whether LIST holds ITEM (`memq').
-    fn list_has(&self, mut list: Value, item: Value) -> bool {
-        while let Some((car, rest)) = self.pair(list) {
-            if car == item {
-                return true;
-            }
-            list = rest;
-        }
-        false
     }
     /// What the wait selected: a finished connection, else the readable
     /// process to read, chosen as wait_reading_process_output chooses.
@@ -875,8 +866,10 @@ impl Leaf<'_> {
     }
 
     /// send_process's writes of BYTES (nil: only the queue): t when all was
-    /// written, nil when the rest is queued because the channel is full.
-    pub(crate) fn process_send(&mut self, proc: Value, bytes: Option<Vec<u8>>) -> Out {
+    /// written, a TLS session's records included, nil when the rest waits
+    /// because the channel is full (`Channel::unwritten`), for WRITER to
+    /// write.
+    pub(crate) fn process_send(&mut self, proc: Value, bytes: Option<Vec<u8>>, writer: Writer) -> Out {
         self.update_status(proc);
         let status = self.process(proc)?.get(Slot::Status);
         if status != self.intern("run") {
@@ -893,7 +886,7 @@ impl Leaf<'_> {
             channel.pending.extend(&bytes);
         }
         self.process_flush(proc)?;
-        Ok(if self.channel(proc).is_some_and(|c| c.pending.is_empty()) { Value::TRUE } else { Value::NIL })
+        Ok(if self.channel_mut(proc).is_some_and(|c| c.settle(writer)) { Value::TRUE } else { Value::NIL })
     }
     pub(super) fn process_flush(&mut self, proc: Value) -> Result<()> {
         let Some(channel) = self.channel_mut(proc) else { return Ok(()) };
@@ -934,7 +927,7 @@ impl Leaf<'_> {
     pub(crate) fn process_send_eof(&mut self, proc: Value) -> Result<()> {
         if self.process(proc)?.pty_in {
             let eof = self.channel(proc).and_then(|c| c.outfd.as_ref()).map_or(4, |fd| sp::tty_eof_char(fd.lend()));
-            self.process_send(proc, Some(vec![eof]))?;
+            self.process_send(proc, Some(vec![eof]), Writer::Waits)?;
             return Ok(());
         }
         let network = self.process_type_is(proc, "network");
@@ -1032,9 +1025,8 @@ impl Leaf<'_> {
         };
         sp::set_nonblocking(fd.lend()).map_err(|e| self.file_errno("Setting socket", &e))?;
         let local = sp::socket_address(fd.lend(), true).ok().flatten();
-        let mut channel = Channel::default();
-        channel.outfd = Some(sp::dup(&fd).map_err(|e| self.file_errno("Setting socket", &e))?);
-        channel.infd = Some(fd);
+        let outfd = Some(sp::dup(&fd).map_err(|e| self.file_errno("Setting socket", &e))?);
+        let channel = Channel { outfd, infd: Some(fd), ..Channel::default() };
         let serial = self.vm.subprocesses.insert(channel);
         self.vm.subprocesses.connect_counter += 1;
         let (host, service, suffix) = match &remote {
@@ -1144,7 +1136,7 @@ enum Wake {
     Read,
     Write,
     /// A synchronous send's process can take more: its wait ends, for
-    /// the send to write (`romacs--sending-processes').
+    /// the send to write (`Writer::Send`).
     Writable,
     Connect,
     /// A non-blocking client's TLS handshake can go on.
@@ -1166,6 +1158,14 @@ pub(crate) enum CallOutput {
     Same,
     File(Vec<u8>),
 }
+
+/// `call_process`'s child: ARGV run in DIR with ENV and INFILE on its stdin.
+/// OUTPUT is `pipe' (collect), `discard', or a file; ERROR is t (as output),
+/// nil (discard) or a file. WAIT: the caller waits for the child.
+pub(crate) struct CallSpec { pub argv: Vec<Vec<u8>>, pub env: Vec<Vec<u8>>, pub dir: Vec<u8>, pub infile: Vec<u8>,
+                             pub output: CallOutput, pub error: CallOutput, pub wait: bool,
+                             /// Windows: ARGV as one command line, given as it is (`call-process`'s VERBATIM).
+                             pub verbatim: bool }
 
 /// emacs_strerror.
 pub(crate) fn strerror(errno: i32) -> String {

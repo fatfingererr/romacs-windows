@@ -18,7 +18,7 @@ fn window(text: &str, face_runs: Vec<FaceRun>) -> WindowSnapshot {
 }
 
 fn glyph<T>(frame: &FrameGlyphBuffer, row: u32, col: u16, f: impl Fn(&FrameGlyph) -> Option<T>) -> T {
-    frame.glyphs.iter().find(|g| matches!(g, FrameGlyph::Char { slot_id, .. } if slot_id.window_id.get() == 7 && slot_id.row == row && slot_id.col == col))
+    frame.glyph_list().iter().find(|g| matches!(g, FrameGlyph::Char { slot_id, .. } if slot_id.window_id.get() == 7 && slot_id.row == row && slot_id.col == col))
         .and_then(f).unwrap()
 }
 
@@ -27,7 +27,7 @@ fn face(g: &FrameGlyph) -> Option<romacs_display_protocol::FaceId> {
 }
 
 fn shown(frame: &FrameGlyphBuffer, row: u32) -> String {
-    let mut cells: Vec<(u16, char)> = frame.glyphs.iter().filter_map(|g| match g {
+    let mut cells: Vec<(u16, char)> = frame.glyph_list().iter().filter_map(|g| match g {
         FrameGlyph::Char { slot_id, char, .. } if slot_id.window_id.get() == 7 && slot_id.row == row => Some((slot_id.col, *char)),
         _ => None,
     }).collect();
@@ -71,12 +71,12 @@ fn a_scene_takes_its_blocks_cells_out_and_leaves_the_rest() {
     // The block's cells draw nothing past the frame's background: a scene
     // over the block covers them, and they go rather than being blanked.
     let mut frame = romacs_layout::layout(&window("abcd\n x\nbelow", vec![]), 1).unwrap();
-    let before = frame.glyphs.len();
+    let before = frame.len();
     clear(&mut frame, &logo(0, 4, 2));
     assert_eq!(shown(&frame, 0), "");
     assert_eq!(shown(&frame, 1), "");
     assert_eq!(shown(&frame, 2), "below");
-    assert!(frame.glyphs.len() < before);
+    assert!(frame.len() < before);
     // A cell that paints something of its own (a background, a box) stays,
     // blanked: the scene may not cover it.
     for decorate in [|f: &mut romacs_display_protocol::Face| f.background = Color::rgb(0.5, 0.0, 0.0),
@@ -109,12 +109,12 @@ fn a_window_below_and_right_of_the_frame_corner_shows_its_block() {
         background_alpha: 1.0, children: vec![], tab_bar: None, chrome: Default::default(), pane_headers: None,
         windows: vec![romacs_layout_input::PlacedWindowSnapshot { buffer_id: None, x: 300, y: 400, snapshot }],
     };
-    let (mut frame, _) = romacs_layout::LayoutEngine::new().unwrap().layout_frame(&frame_snapshot, 1, None).unwrap();
+    let (mut frame, _) = romacs_layout::LayoutEngine::new().unwrap().layout_frame(&std::rc::Rc::new(frame_snapshot.clone()), 1, None).unwrap();
     let mut animation = logo(0, 4, 2);
     animation.window = 9;
     paint(&mut frame, &animation, &cells("@@@@::::"));
     let rows: Vec<String> = {
-        let mut cells: Vec<(u32, u16, char)> = frame.glyphs.iter().filter_map(|g| match g {
+        let mut cells: Vec<(u32, u16, char)> = frame.glyph_list().iter().filter_map(|g| match g {
             FrameGlyph::Char { slot_id, char, .. } if slot_id.window_id.get() == 9 => Some((slot_id.row, slot_id.col, *char)),
             _ => None,
         }).collect();

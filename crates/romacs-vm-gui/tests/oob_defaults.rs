@@ -26,7 +26,7 @@ fn quoted(text: &str) -> String {
 
 /// Type TEXT as the GUI's outer loop runs each key's command.
 fn typed(vm: &mut Vm, text: &str) {
-    let (mut commands, mut presentation) = (command::Commands::default(), presentation::Presentation::new());
+    let (mut commands, mut presentation) = (command::Commands::default(), presentation::Presentation::default());
     for c in text.chars() {
         presentation.command(vm, &mut commands, CommandEvent::Character(c as i64)).unwrap();
     }
@@ -125,7 +125,7 @@ fn an_interactive_session_turns_the_defaults_on_and_the_switch_turns_them_off() 
             HostEvent::Key(CommandEvent::Character((1 << 27) | 'p' as i64)),
             HostEvent::Key(CommandEvent::Character(10)),
         ])))));
-        let (mut commands, mut presentation) = (command::Commands::default(), presentation::Presentation::new());
+        let (mut commands, mut presentation) = (command::Commands::default(), presentation::Presentation::default());
         presentation.command(&mut vm, &mut commands, CommandEvent::Character((1 << 27) | 'x' as i64)).unwrap();
         report.push(printed(&mut vm, &format!("(list (bound-and-true-p oob-history-ran) savehist-mode romacs-defaults--pending
             (and (member (recentf-expand-file-name {}) recentf-list) t))", quoted(&visited.display().to_string()))));

@@ -90,6 +90,17 @@ impl Vm {
             annotations::PlistFault::Circular(v) => Fault { condition: "circular-list", values: vec![v] },
         })
     }
+    /// What `get` signals for FAULT, met reading `overriding-plist-environment`.
+    fn get_fault(&mut self, fault: prim::Fault) -> Fault {
+        match fault {
+            prim::Fault::Wrong(predicate, value) => Fault::wrong(self.intern_symbol(predicate), value),
+            prim::Fault::Circular(list) => Fault { condition: "circular-list", values: vec![list] },
+            other => {
+                let text = if let prim::Fault::Error(text) = other { text } else { "get failed".into() };
+                Fault { condition: "error", values: vec![self.make_lisp_string(text.into_bytes(), true)] }
+            }
+        }
+    }
     /// CONDITION's property KEY, nil for a non-symbol.
     fn condition_property(&mut self, condition: Value, key: Known) -> Value {
         self.observe_condition(condition);
@@ -162,7 +173,7 @@ impl Vm {
             if self.tracking.is_some() {
                 self.tracked_property(x, Some(y), world::Access::Read, None);
             }
-            return Ok(self.symbol_property(x, y).expect("checked symbol"));
+            return self.get_property(x, y).map_err(|fault| self.get_fault(fault));
         }
         if p == Put {
             let value = self.mutator.stack[start + 2];

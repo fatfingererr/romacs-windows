@@ -645,9 +645,6 @@ impl Vm {
         let index = buffer.index(0).map_err(Fault::Error)? - 1;
         let unmodified = !self.buffer_state(buffer).map_err(Fault::Error)?.modified();
         let point = self.point_char()?;
-        let unibyte = matches!(self.objects[index], Object::ByteBuffer(_));
-        // A unibyte buffer without properties has nothing to inherit.
-        let inherit = inherit && !(unibyte && !self.buffer_has_intervals(buffer));
         match (inherit, before_markers) {
             (false, false) => self.edit_kernel(&[arg], |vm, n| vm.buffer_primitive(Primitive::Insert, 0, n))?,
             (false, true) => self.edit_kernel(&[arg], |vm, n| vm.outside_quit_scope(|vm| vm.primitive(Primitive::InsertBeforeMarkers, 0, n)))?,

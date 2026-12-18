@@ -96,7 +96,7 @@ impl Vm {
                         break;
                     }
                 }
-                self.define_function(slot, definition, is_macro)?;
+                self.define_function(slot, definition, if is_macro { symbols::MacroCell::Given(a[1]) } else { symbols::MacroCell::No })?;
                 // data.c defalias: LOADHIST_ATTACH ((defun . SYMBOL)), which
                 // `symbol-file' reads.
                 let defun = self.intern("defun");

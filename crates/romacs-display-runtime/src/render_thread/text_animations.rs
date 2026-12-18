@@ -283,7 +283,7 @@ impl Running {
             // The scene covers the block: its cells are taken out, not
             // blanked, so a tick draws the scene and the rest alone.
             clear(frame, &self.animation);
-            frame.glyphs.push(glyph);
+            frame.rows.push(glyph);
             return;
         }
         let moved = self.moved;
@@ -336,7 +336,7 @@ impl Running {
 
 /// Whether FRAME shows window WINDOW's text.
 fn shows_window(frame: &FrameGlyphBuffer, window: u64) -> bool {
-    frame.glyphs.iter().any(|glyph| matches!(glyph,
+    frame.glyphs().any(|glyph| matches!(glyph,
         FrameGlyph::Char { slot_id, row_role, .. } if row_role.is_text_row() && slot_id.window_id.get().cast_unsigned() == window))
 }
 

@@ -499,7 +499,8 @@ pub(super) fn history(store: &Path) -> Vec<PathBuf> {
 #[cfg(unix)]
 pub(crate) fn source_digest(store: &Path, source: &Path) -> std::io::Result<[u8; 32]> {
     use std::os::unix::fs::MetadataExt;
-    static MEMO: std::sync::Mutex<Option<std::collections::HashMap<PathBuf, (String, [u8; 32])>>> = std::sync::Mutex::new(None);
+    type Stamp = (String, [u8; 32]);
+    static MEMO: std::sync::Mutex<Option<std::collections::HashMap<PathBuf, Stamp>>> = std::sync::Mutex::new(None);
     let file = host::open_world_file(source)?;
     let meta = host::file_metadata(&file)?;
     let identity = format!("{}-{}-{}-{}.{}-{}.{}", meta.dev(), meta.ino(), meta.size(), meta.mtime(), meta.mtime_nsec(),

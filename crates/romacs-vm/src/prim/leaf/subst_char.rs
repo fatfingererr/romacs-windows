@@ -2,7 +2,7 @@
 //! place inside modify_text's bracket (prims/subst_char.rs), each recorded
 //! as record_change does unless NOUNDO.
 use super::*;
-use crate::coordinates::{ByteOffset, CharOffset};
+use crate::coordinates::CharOffset;
 
 impl Leaf<'_> {
     /// validate_region and the characters' checks, then the character
@@ -35,6 +35,9 @@ impl Leaf<'_> {
         }
         let position = |at: i64| usize::try_from(at - 1).map_err(|_| Fault::Error("Args out of range".into()));
         let span = position(lo)?..position(hi)?;
+        // A unibyte buffer compares bytes: FROMCHAR's low octet, as GNU's
+        // `fromstr[0] = fromc'.
+        let from_c = if multibyte { from_c } else { from_c & 0xff };
         let chunk = if multibyte { super::quit_poll::POLL_STEPS as usize } else { 1 << 16 };
         Ok((self.find_subst_hits(index, span, from_c, chunk)?, hi))
     }
@@ -72,25 +75,50 @@ impl Leaf<'_> {
         Ok(())
     }
 
-    /// The rewrite of each character at HITS to TO, recorded as a deletion
-    /// and an insertion (record_change) unless NOUNDO.
+    /// The rewrite of each character at HITS (positions, ascending) to TO,
+    /// recorded as a deletion and an insertion (record_change) unless
+    /// NOUNDO: the records first, each reading the character it replaces,
+    /// then one overwrite from the first hit to the last, as casing writes a
+    /// region, which tree-sitter takes as one edit.
     pub fn subst_char_write(&mut self, hits: &[i64], to: Value, noundo: bool) -> std::result::Result<(), Fault> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        let to_c = to.integer_value().expect("checked character") as u32;
-        let mut encoded = [0; 5];
-        let width = crate::lstring::char_string(to_c, &mut encoded);
-        let text = &encoded[..width];
-        let byte_buf = [to_c as u8];
-        // NOPOLL: the hits, each a same-width overwrite; inside modify_text's
-        // bracket, which a quit would leave without its after-change call.
-        for &at in hits {
-            if !noundo { self.vm.record_change(index, at).map_err(Fault::Error)?; }
-            let mut target = self.vm.text_at_mut(index).map_err(Fault::Error)?;
-            let replacement = if target.read().multibyte() { text } else { &byte_buf };
-            let byte = target.read().byte_of_char(CharOffset((at - 1) as usize)).map_err(Fault::Error)?;
-            target.overwrite(byte..ByteOffset(byte.0 + replacement.len()), replacement).map_err(Fault::Error)?;
+        let (Some(&first), Some(&last)) = (hits.first(), hits.last()) else { return Ok(()) };
+        if !noundo {
+            // NOPOLL: the hits' records; inside modify_text's bracket, which a
+            // quit would leave without its after-change call.
+            for &at in hits {
+                self.vm.record_change(index, at).map_err(Fault::Error)?;
+            }
         }
+        let to_c = to.integer_value().expect("checked character") as u32;
+        let mut target = self.vm.text_at_mut(index).map_err(Fault::Error)?;
+        let text = target.read();
+        let multibyte = text.multibyte();
+        let offset = |at: i64| usize::try_from(at - 1).map_err(|_| Fault::Error("Args out of range".into()));
+        let span = text.byte_of_char(CharOffset(offset(first)?)).map_err(Fault::Error)?
+            ..text.byte_of_char(CharOffset(offset(last)? + 1)).map_err(Fault::Error)?;
+        let mut bytes = text.internal_bytes(span.clone()).map_err(Fault::Error)?.into_owned();
+        let mut encoded = [to_c as u8, 0, 0, 0, 0];
+        let width = if multibyte { crate::lstring::char_string(to_c, &mut encoded) } else { 1 };
+        let replacement = &encoded[..width];
+        substitute_hits(&mut bytes, multibyte, hits, replacement);
+        target.overwrite(span, &bytes).map_err(Fault::Error)?;
         self.vm.display_state.version += 1;
         Ok(())
+    }
+}
+
+/// BYTES, the text from the first of HITS to the last, with the character
+/// at each of HITS replaced by REPLACEMENT, as many bytes long.
+fn substitute_hits(bytes: &mut [u8], multibyte: bool, hits: &[i64], replacement: &[u8]) {
+    let Some(&first) = hits.first() else { return };
+    let (mut at, mut position) = (0, first);
+    // NOPOLL: the span's characters once, inside modify_text's bracket.
+    for &hit in hits {
+        while position < hit {
+            at += if multibyte { crate::lstring::string_char(&bytes[at..]).1 } else { 1 };
+            position += 1;
+        }
+        bytes[at..at + replacement.len()].copy_from_slice(replacement);
     }
 }

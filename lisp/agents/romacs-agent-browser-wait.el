@@ -263,11 +263,18 @@ plist), waits for a load to start; ASKED when a question stopped it."
         (t 0)))
 
 (defun romacs-agent-browser--routed-p (watch head)
-  "Whether a click WATCH waits for routed its page to another URL, its
-document's HEAD's, without a load: another page, not another fragment."
-  (let ((before (plist-get (plist-get watch :before) :url)))
-    (and (plist-get watch :routes) (not (plist-get watch :started)) before
-         (not (equal (car (split-string (plist-get head :url) "#")) (car (split-string before "#")))))))
+  "Whether WATCH routed to a new URL in the same document, per HEAD.
+Document tokens distinguish a real replacement from load notifications
+during a route.  Without tokens, rely on the notifications."
+  (let* ((before (plist-get watch :before))
+         (url (plist-get before :url))
+         (token (plist-get before :token)))
+    (and (plist-get watch :routes) url
+         (if (and token (plist-get head :token))
+             (equal token (plist-get head :token))
+           (not (plist-get watch :started)))
+         (not (equal (car (split-string (plist-get head :url) "#"))
+                     (car (split-string url "#")))))))
 
 (defun romacs-agent-browser--new-document-p (url before)
   "Whether loading URL leaves a page at URL BEFORE (nil for a new page)
@@ -410,7 +417,11 @@ the page."
     (let* ((head (and (not note) (romacs-agent-browser--head (car watch) nil (or (plist-get (cdr watch) :press)
                                                                                    (plist-get (cdr watch) :fields)))))
            (now (float-time))
-           (settled (or (null head) (romacs-agent-browser--settle (cdr watch) head now))))
+           (by (plist-get (cdr watch) :settle-by))
+           (settled (cond (head (romacs-agent-browser--settle (cdr watch) head now))
+                          ((and (not note) (plist-get (cdr watch) :routes) (< now by))
+                           (min by (+ now romacs-agent-browser--look-again)))
+                          (t t))))
       (if (memq settled '(t capped))
           (list (romacs-agent-browser--reply
                  watch head (or note (and head (romacs-agent-browser--settle-note (cdr watch) head)))))

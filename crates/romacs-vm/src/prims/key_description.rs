@@ -63,57 +63,106 @@ fn events(cx: &Leaf<'_>, sequence: Value) -> std::result::Result<Vec<Value>, Fau
     Err(Fault::Wrong("sequencep", sequence))
 }
 
-fn describe(cx: &Leaf<'_>, mut key: Value, no_angles: bool) -> std::result::Result<Vec<u8>, Fault> {
+/// A description's bytes, and whether GNU makes them a multibyte string.
+type Described = (Vec<u8>, bool);
+
+/// A key's description: an event symbol, which GNU describes without angles
+/// by `symbol-name`'s own string, or text.
+enum Description { Name(Value), Text(Described) }
+
+impl Description {
+    fn text(self, cx: &Leaf<'_>) -> Described {
+        match self {
+            Self::Name(symbol) => symbol_name_text(cx, symbol).map_or_else(Default::default, |name| (name.bytes, name.multibyte)),
+            Self::Text(described) => described,
+        }
+    }
+}
+
+fn describe(cx: &Leaf<'_>, mut key: Value, no_angles: bool) -> std::result::Result<Description, Fault> {
     if let Some((head, tail)) = cx.pair(key) {
         if head.integer_value().is_some() && tail.integer_value().is_some() {
-            let mut out = describe(cx, head, no_angles)?;
+            let (mut out, _) = describe(cx, head, no_angles)?.text(cx);
             out.extend_from_slice(b"..");
-            out.extend(describe(cx, tail, no_angles)?);
-            return Ok(out);
+            out.extend(describe(cx, tail, no_angles)?.text(cx).0);
+            return Ok(Description::Text((out, true)));
         }
-        // Lucid-style event lists contain modifier symbols and a final event.
-        let modifier = |v| cx.symbol_name(v).ok().and_then(|s| match s.as_str() {
-            "alt" => Some(ALT), "super" => Some(SUPER), "hyper" => Some(HYPER),
-            "shift" => Some(SHIFT), "control" => Some(CTRL), "meta" => Some(META), _ => None,
-        });
-        if modifier(head).is_some() {
-            let items = events(cx, key)?;
-            let mut bits = 0;
-            let mut base = None;
-            for item in items {
-                if let Some(bit) = modifier(item) { bits |= bit; } else { base = Some(item); }
-            }
-            if let Some(base) = base {
-                let character = base.integer_value().or_else(|| {
-                    let name = cx.symbol_name(base).ok()?;
-                    let mut chars = name.chars();
-                    let c = chars.next()?;
-                    chars.next().is_none().then_some(i64::from(c as u32))
-                });
-                if let Some(mut c) = character {
-                    if bits & SHIFT != 0 && (97..=122).contains(&c) { c -= 32; bits &= !SHIFT; }
-                    if bits & CTRL != 0 && (64..=95).contains(&c) {
-                        if (65..=90).contains(&c) { bits |= SHIFT; }
-                        c &= 31; bits &= !CTRL;
-                    } else if bits & CTRL != 0 && ((97..=122).contains(&c) || c < 32) {
-                        c &= 31; bits &= !CTRL;
-                    }
-                    return Ok(character_description(c | bits));
-                }
-                let mut name = String::new();
-                for (bit, label) in [(ALT,"A-"),(CTRL,"C-"),(HYPER,"H-"),(META,"M-"),(SHIFT,"S-"),(SUPER,"s-")] {
-                    if bits & bit != 0 { name.push_str(label); }
-                }
-                name.push_str(&cx.symbol_name(base)?);
-                return Ok(symbol_description(&name, no_angles));
-            }
-        }
+        if let Some(described) = describe_modified(cx, key, no_angles)? { return Ok(Description::Text(described)); }
         key = head;
     }
-    if let Some(c) = key.integer_value() { return Ok(character_description(c)); }
-    if let Ok(name) = cx.symbol_name(key) { return Ok(symbol_description(&name, no_angles)); }
-    if let Ok(view) = cx.string_view(key) { return Ok(view.bytes); }
+    if let Some(c) = key.integer_value() { return Ok(Description::Text((character_description(c), true))); }
+    if let Some(name) = symbol_name_text(cx, key) {
+        // GNU gives the symbol's name itself without angles, else build_string's.
+        return Ok(if no_angles { Description::Name(key) } else { Description::Text(built(symbol_description(&name.bytes))) });
+    }
+    if let Ok(view) = cx.string_view(key) { return Ok(Description::Text((view.bytes, view.multibyte))); }
     Err(Fault::Error("KEY must be an integer, cons, symbol, or string".into()))
+}
+
+/// A Lucid-style event list, modifier symbols and a final event, described
+/// as `event-convert-list` makes it an event: a base symbol of one
+/// character is that character, its name's first byte (SREF). None when
+/// KEY is no such list.
+fn describe_modified(cx: &Leaf<'_>, key: Value, no_angles: bool) -> std::result::Result<Option<Described>, Fault> {
+    let modifier = |v| cx.symbol_name(v).ok().and_then(|s| match s.as_str() {
+        "alt" => Some(ALT), "super" => Some(SUPER), "hyper" => Some(HYPER),
+        "shift" => Some(SHIFT), "control" => Some(CTRL), "meta" => Some(META), _ => None,
+    });
+    if cx.pair(key).is_none_or(|(head, _)| modifier(head).is_none()) { return Ok(None); }
+    let mut bits = 0;
+    let mut base = None;
+    for item in events(cx, key)? {
+        if let Some(bit) = modifier(item) { bits |= bit; } else { base = Some(item); }
+    }
+    let Some(base) = base else { return Ok(None) };
+    let name = match base.integer_value() {
+        Some(c) => return Ok(Some((modified_character(c, bits), true))),
+        None => symbol_name_text(cx, base).ok_or_else(|| Fault::Wrong("symbolp", base))?,
+    };
+    if name.chars == 1 { return Ok(Some((modified_character(i64::from(name.bytes[0]), bits), true))); }
+    let mut bytes = Vec::new();
+    for (bit, label) in [(ALT,"A-"),(CTRL,"C-"),(HYPER,"H-"),(META,"M-"),(SHIFT,"S-"),(SUPER,"s-")] {
+        if bits & bit != 0 { bytes.extend_from_slice(label.as_bytes()); }
+    }
+    bytes.extend(name.bytes);
+    Ok(Some(if no_angles { (bytes, name.multibyte) } else { built(symbol_description(&bytes)) }))
+}
+
+/// Character C under modifier BITS, described as `event-convert-list`
+/// folds them: shift into an upper-case letter, control into a control
+/// character.
+fn modified_character(mut c: i64, mut bits: i64) -> Vec<u8> {
+    if bits & SHIFT != 0 && (97..=122).contains(&c) { c -= 32; bits &= !SHIFT; }
+    if bits & CTRL != 0 && (64..=95).contains(&c) {
+        if (65..=90).contains(&c) { bits |= SHIFT; }
+        c &= 31; bits &= !CTRL;
+    } else if bits & CTRL != 0 && ((97..=122).contains(&c) || c < 32) {
+        c &= 31; bits &= !CTRL;
+    }
+    character_description(c | bits)
+}
+
+/// Symbol V's name as `symbol-name` gives it (`Leaf::read_symbol_name`),
+/// never its escaped key; None when V is no symbol.
+fn symbol_name_text(cx: &Leaf<'_>, v: Value) -> Option<crate::lstring::OwnedStr> {
+    let key = cx.symbol_key(v)?;
+    Some(cx.read_symbol_name(v, key, |name| name.to_owned()))
+}
+
+/// BYTES as GNU's `build_string` makes them a string: multibyte only when
+/// they hold a multibyte sequence and nothing a multibyte string could not
+/// (a raw byte's own two-byte form reads as invalid there).
+fn built(bytes: Vec<u8>) -> Described {
+    let mut rest = &bytes[..];
+    let mut multibyte = false;
+    while let Some(&lead) = rest.first() {
+        if lead < 0x80 { rest = &rest[1..]; continue; }
+        match crate::lstring::decode_char(rest) {
+            Some((_, width)) if lead > 0xc1 => { multibyte = true; rest = &rest[width..]; }
+            _ => { multibyte = false; break; }
+        }
+    }
+    (bytes, multibyte)
 }
 
 /// NAME, a symbol event, in angle brackets with its modifier prefix outside
@@ -121,9 +170,7 @@ fn describe(cx: &Leaf<'_>, mut key: Value, no_angles: bool) -> std::result::Resu
 /// `C-<M-m>'), which `key-valid-p' refuses; here every prefix is outside
 /// (`C-<m>', `C-M-<m>'), so a GUI key's description is what `keymap-set'
 /// takes (ledger/divergences/VM2-GUI-KEYS).
-fn symbol_description(name: &str, no_angles: bool) -> Vec<u8> {
-    if no_angles { return name.as_bytes().to_vec(); }
-    let bytes = name.as_bytes();
+fn symbol_description(bytes: &[u8]) -> Vec<u8> {
     let mut i = 0;
     while i + 2 < bytes.len() && bytes[i + 1] == b'-' && b"CMSsHA".contains(&bytes[i]) { i += 2; }
     let mut out = bytes[..i].to_vec();
@@ -132,8 +179,10 @@ fn symbol_description(name: &str, no_angles: bool) -> Vec<u8> {
 
 defsubr! { name = "single-key-description", gnu = "keymap.c:2307", effect = Pure,
 fn single_key_description(cx, key: Value; optional no_angles: Value) {
-    let bytes = describe(cx, key, no_angles != Value::NIL)?;
-    Ok(cx.make_string(bytes, true))
+    match describe(cx, key, no_angles != Value::NIL)? {
+        Description::Name(symbol) => cx.symbol_name_value(symbol),
+        Description::Text((bytes, multibyte)) => Ok(cx.make_string(bytes, multibyte)),
+    }
 }}
 
 defsubr! { name = "key-description", gnu = "keymap.c:2092", effect = Reads,
@@ -147,18 +196,35 @@ fn key_description(cx, keys: Value; optional prefix: Value) {
     for mut key in all {
         if add_meta {
             if key == meta_prefix || key.integer_value().is_none_or(|c| c & META != 0) {
-                parts.push(describe(cx, meta_prefix, false)?);
+                parts.push(describe(cx, meta_prefix, false)?.text(cx));
                 if key == meta_prefix { continue; }
             } else { key = Value::integer(key.integer_value().unwrap() | META).unwrap(); }
             add_meta = false;
         } else if key == meta_prefix { add_meta = true; continue; }
-        parts.push(describe(cx, key, false)?);
+        parts.push(describe(cx, key, false)?.text(cx));
     }
-    if add_meta { parts.push(describe(cx, meta_prefix, false)?); }
-    let bytes = parts.join(&b' ');
-    let multibyte = !bytes.is_empty();
+    if add_meta { parts.push(describe(cx, meta_prefix, false)?.text(cx)); }
+    let (bytes, multibyte) = concatenated(&parts);
     Ok(cx.make_string(bytes, multibyte))
 }}
+
+/// PARTS joined by spaces as `concat` joins them: multibyte when any part
+/// is, a unibyte part's octets then raw-byte characters.
+fn concatenated(parts: &[Described]) -> Described {
+    let multibyte = parts.iter().any(|&(_, multibyte)| multibyte);
+    let mut out = Vec::new();
+    for (i, (bytes, part_multibyte)) in parts.iter().enumerate() {
+        if i > 0 { out.push(b' '); }
+        if !multibyte || *part_multibyte { out.extend_from_slice(bytes); continue; }
+        for &byte in bytes {
+            let mut buffer = [0; 2];
+            let code = if byte < 0x80 { u32::from(byte) } else { crate::lstring::BYTE8_OFFSET + u32::from(byte) };
+            let width = crate::lstring::char_string(code, &mut buffer);
+            out.extend_from_slice(&buffer[..width]);
+        }
+    }
+    (out, multibyte)
+}
 
 #[cfg(test)]
 mod tests {

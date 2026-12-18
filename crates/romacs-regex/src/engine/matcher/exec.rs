@@ -18,6 +18,11 @@ use crate::engine::opcode::{RegexOp, extract_number_u16};
 use crate::engine::pattern::{CompiledPattern, MatchRegisters};
 use crate::engine::syntax::SyntaxLookup;
 
+/// Back edges between two quit polls of one match.  `quit_pending` reads
+/// the host's probe once per 32 polls, so a `C-g` waits at most 2,048 loop
+/// iterations: tens of microseconds.
+const QUIT_STRIDE: u32 = 64;
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn re_match_loop<const SEALED: bool>(
     scratch: &mut MatchScratch,
@@ -175,6 +180,21 @@ pub(crate) fn re_match_loop<const SEALED: bool>(
             if goto_fail(&mut pc, &mut d, frames, undo, regstart, regend, counters).is_none() {
                 total_failure = true;
                 break $label;
+            }
+        };
+    }
+
+    // `poll_quit!()`, at every back edge (GNU polls `maybe_quit` at each
+    // jump): asks the host at an attempt's first poll (a one-jump `^\\|$`
+    // has no other), then once per QUIT_STRIDE, counting in a local, not
+    // `quit_pending`'s thread-local, whose load-store chain bounded loops.
+    let mut quit_left: u32 = 1;
+    macro_rules! poll_quit {
+        () => {
+            quit_left -= 1;
+            if quit_left == 0 {
+                quit_left = QUIT_STRIDE;
+                if crate::host::quit_pending() { return None; }
             }
         };
     }
@@ -480,9 +500,7 @@ pub(crate) fn re_match_loop<const SEALED: bool>(
                     let exit = ((ofj_pc as i64) + 3 + bc_num!(ofj_pc + 1) as i64) as usize;
                     'fused_exactn: loop {
                         push_failure_point!(ofj_pc, exit, FailureInput::Restore(d));
-                        if crate::host::quit_pending() {
-                            return None;
-                        }
+                        poll_quit!();
                         let mut lit_off = 0usize;
                         let mut dd = d;
                         while lit_off < count {
@@ -521,9 +539,7 @@ pub(crate) fn re_match_loop<const SEALED: bool>(
                     && ((pc as i64) + 3 + bc_num!(pc + 1) as i64) as usize == op_pc
                 {
                     'ks_exactn: loop {
-                        if crate::host::quit_pending() {
-                            return None;
-                        }
+                        poll_quit!();
                         let mut lit_off = 0usize;
                         let mut dd = d;
                         while lit_off < count {
@@ -568,9 +584,7 @@ pub(crate) fn re_match_loop<const SEALED: bool>(
                     let exit = ((ofj_pc as i64) + 3 + bc_num!(ofj_pc + 1) as i64) as usize;
                     'star_exactn: loop {
                         push_failure_point!(ofj_pc, exit, FailureInput::Restore(d));
-                        if crate::host::quit_pending() {
-                            return None;
-                        }
+                        poll_quit!();
                         let mut lit_off = 0usize;
                         let mut dd = d;
                         while lit_off < count {
@@ -616,9 +630,7 @@ pub(crate) fn re_match_loop<const SEALED: bool>(
                             let exit = ((ofj_pc as i64) + 3 + bc_num!(ofj_pc + 1) as i64) as usize;
                             loop {
                                 push_failure_point!(ofj_pc, exit, FailureInput::Restore(d));
-                                if crate::host::quit_pending() {
-                                    return None;
-                                }
+                                poll_quit!();
                                 match match_anychar_at(text, d, stop, target_multibyte, translate) {
                                     Some(len) => d += len,
                                     None => break,
@@ -635,9 +647,7 @@ pub(crate) fn re_match_loop<const SEALED: bool>(
                             && ((pc as i64) + 3 + bc_num!(pc + 1) as i64) as usize == op_pc
                         {
                             loop {
-                                if crate::host::quit_pending() {
-                                    return None;
-                                }
+                                poll_quit!();
                                 match match_anychar_at(text, d, stop, target_multibyte, translate) {
                                     Some(len) => d += len,
                                     None => break,
@@ -659,9 +669,7 @@ pub(crate) fn re_match_loop<const SEALED: bool>(
                             let exit = ((ofj_pc as i64) + 3 + bc_num!(ofj_pc + 1) as i64) as usize;
                             loop {
                                 push_failure_point!(ofj_pc, exit, FailureInput::Restore(d));
-                                if crate::host::quit_pending() {
-                                    return None;
-                                }
+                                poll_quit!();
                                 match match_anychar_at(text, d, stop, target_multibyte, translate) {
                                     Some(len) => d += len,
                                     None => break,
@@ -716,9 +724,7 @@ pub(crate) fn re_match_loop<const SEALED: bool>(
                             let exit = ((ofj_pc as i64) + 3 + bc_num!(ofj_pc + 1) as i64) as usize;
                             loop {
                                 push_failure_point!(ofj_pc, exit, FailureInput::Restore(d));
-                                if crate::host::quit_pending() {
-                                    return None;
-                                }
+                                poll_quit!();
                                 match match_charset_at(
                                     pattern,
                                     charset_op_pos,
@@ -744,9 +750,7 @@ pub(crate) fn re_match_loop<const SEALED: bool>(
                             && ((pc as i64) + 3 + bc_num!(pc + 1) as i64) as usize == charset_op_pos
                         {
                             loop {
-                                if crate::host::quit_pending() {
-                                    return None;
-                                }
+                                poll_quit!();
                                 match match_charset_at(
                                     pattern,
                                     charset_op_pos,
@@ -778,9 +782,7 @@ pub(crate) fn re_match_loop<const SEALED: bool>(
                             let exit = ((ofj_pc as i64) + 3 + bc_num!(ofj_pc + 1) as i64) as usize;
                             loop {
                                 push_failure_point!(ofj_pc, exit, FailureInput::Restore(d));
-                                if crate::host::quit_pending() {
-                                    return None;
-                                }
+                                poll_quit!();
                                 match match_charset_at(
                                     pattern,
                                     charset_op_pos,
@@ -998,9 +1000,7 @@ pub(crate) fn re_match_loop<const SEALED: bool>(
                 // dispatch loop. Gives interactive `C-g` a chance to
                 // abort a pathological regex that would otherwise run
                 // for many seconds on a large input.
-                if crate::host::quit_pending() {
-                    return None;
-                }
+                poll_quit!();
                 let offset = bc_num!(pc);
                 pc = ((pc as i64) + 2 + (offset as i64)) as usize;
             }

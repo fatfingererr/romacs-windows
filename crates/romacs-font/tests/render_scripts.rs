@@ -9,7 +9,7 @@
 use romacs_display_protocol::frame_glyphs::{FrameGlyphBuffer, GlyphRowRole};
 use romacs_display_protocol::types::{Color, DisplayWindowId, FaceId};
 use romacs_display_protocol::{
-    DeviceScale, GeometrySize, LogicalPixels, PresentMapping, PresentationExtent, SurfaceState,
+    BoxVerticalEdges, DeviceScale, GeometrySize, LogicalPixels, PresentMapping, PresentationExtent, SurfaceState,
 };
 use romacs_font::{
     CharResolutionSource, FontDef, FontRequest, FontResolver, Fontset, FontsetMode, FontsetState,
@@ -162,8 +162,9 @@ fn scene(resolver: &mut FontResolver, lines: &[Vec<&str>]) -> Scene {
     let mut frame = FrameGlyphBuffer::with_size(W as f32, H as f32);
     frame.background = Color::BLACK;
     let face = FaceId::new(1);
-    frame.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::Text, None);
-    frame.set_face_with_font(
+    let mut frame_b = romacs_display_protocol::FrameGlyphBuilder::new(&mut frame);
+    frame_b.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::Text, None);
+    frame_b.set_face_with_font(
         face,
         Color::WHITE,
         None,
@@ -177,11 +178,10 @@ fn scene(resolver: &mut FontResolver, lines: &[Vec<&str>]) -> Scene {
         None,
         0,
         None,
-        false,
     );
     let request = FontRequest::new(FAMILY, PX);
     let all: String = lines.iter().flatten().copied().collect();
-    let published = publish_face_text(resolver, &mut frame, face, &request, &all)
+    let published = publish_face_text(resolver, &mut frame_b, face, &request, &all)
         .expect("the fixture family resolves");
     assert!(
         published.unresolved.is_empty(),
@@ -189,7 +189,7 @@ fn scene(resolver: &mut FontResolver, lines: &[Vec<&str>]) -> Scene {
         published.unresolved
     );
 
-    let primary = frame.fonts[&published.primary].clone();
+    let primary = frame_b.fonts[&published.primary].clone();
     let line_height = (primary.ascent_px + primary.descent_px).ceil();
     let cell = primary
         .glyph_advance
@@ -202,24 +202,21 @@ fn scene(resolver: &mut FontResolver, lines: &[Vec<&str>]) -> Scene {
         for cluster in clusters {
             let mut chars = cluster.chars();
             let first = chars.next().expect("non-empty cluster");
-            let advance = frame
+            let advance = frame_b
                 .char_fonts
                 .get(&face)
                 .and_then(|by_char| by_char.get(&first))
                 .map_or(cell, |glyph| glyph.advance_px.max(cell));
             if chars.next().is_some() {
-                frame.add_composed_char(
-                    cluster,
-                    first,
-                    x,
-                    y,
-                    advance,
-                    line_height,
-                    primary.ascent_px,
-                    false,
+                frame_b.add_composed_char(
+                    (cluster, first),
+                    (x, y, frame_b.slot_row(y)),
+                    (advance, line_height, primary.ascent_px),
+                    face,
+                    BoxVerticalEdges::Both,
                 );
             } else {
-                frame.add_char(first, x, y, advance, line_height, primary.ascent_px, false);
+                frame_b.add_char(first, (x, y, frame_b.slot_row(y)), (advance, line_height, primary.ascent_px), face, romacs_display_protocol::BoxVerticalEdges::Both);
             }
             x += advance;
         }
@@ -272,7 +269,7 @@ fn render(frame: &FrameGlyphBuffer) -> Rendered {
         ),
     );
     renderer.render_frame_glyphs(
-        &view, frame, &mut atlas, mapping, false, None,
+        &view, frame, &mut atlas, mapping, false,
     );
     Rendered {
         pixels: read_back(&renderer, &target),

@@ -48,20 +48,27 @@ impl Vm {
     }
     /// A fresh symbol outside the obarray, as `make-symbol' makes.
     pub(crate) fn uninterned_symbol(&mut self, name: &str) -> Value {
-        let string = if name.is_ascii() {
+        let string = self.symbol_name_string(name);
+        self.uninterned_named(name.to_owned(), string)
+    }
+    /// The Lisp string a symbol named by the key NAME holds as its name.
+    fn symbol_name_string(&mut self, name: &str) -> Value {
+        if name.is_ascii() {
             self.make_lisp_string(name.as_bytes().to_vec(), false)
         } else {
             crate::symkey::with_name(name, |view| self.make_lisp_string(view.bytes.to_vec(), view.multibyte))
-        };
-        self.uninterned_named(name.to_owned(), string)
+        }
     }
-    /// Interning is stable for this VM's lifetime, independent of moving GC.
+    /// The symbol the Lisp name NAME (key text) interns, as GNU's `intern`:
+    /// never one of the VM's own (`own_symbol`), whatever NAME spells
+    /// (`symkey::from_lisp`). Interning is stable for this VM's lifetime,
+    /// independent of moving GC.
     pub(crate) fn intern(&mut self, name: &str) -> Value {
         match name {
             "nil" => Value::NIL,
             "t" => Value::TRUE,
             _ => {
-                let slot = self.slot(name);
+                let slot = self.slot(&crate::symkey::from_lisp(name.into()));
                 Value::reference(slot + 1, 7)
             }
         }
@@ -292,10 +299,29 @@ pub(super) fn unibyte_source(vm: &Vm, root: usize) -> bool {
     })
 }
 
-/// The symbol NAME interned, or made uninterned.
-pub(super) fn symbol(vm: &mut Vm, (name, interned): (&str, bool)) -> usize {
-    let symbol = if interned { vm.intern(name) } else { vm.uninterned_symbol(name) };
-    keep(vm, symbol)
+/// The symbol NAME interned (`read_symbol`), or made uninterned.
+pub(super) fn symbol(vm: &mut Vm, (name, interned): (&str, bool)) -> Built {
+    let symbol = if interned { read_symbol(vm, name)? } else { vm.uninterned_symbol(name) };
+    Ok(keep(vm, symbol))
+}
+/// NAME interned in the obarray `obarray` holds, as lread.c `intern_sym`
+/// interns into `Vobarray`: the initial obarray's symbol by name; another's,
+/// made there when it holds none (`nil` and `t` included). Only a symbol
+/// asks, so a number reads whatever `obarray` holds.
+fn read_symbol(vm: &mut Vm, name: &str) -> std::result::Result<Value, (String, Option<usize>)> {
+    let Some(table) = vm.reading_obarray() else { return Ok(vm.intern(name)) };
+    let string = vm.symbol_name_string(name);
+    vm.resolve_obarray(table).and_then(|table| vm.obarray_intern(table, string)).map_err(|fault| match fault {
+        crate::prim::Fault::Wrong(predicate, value) => {
+            let symbol = vm.intern(predicate);
+            (format!("wrong-type-argument {predicate}"), Some(condition(vm, "wrong-type-argument", &[symbol, value])))
+        }
+        crate::prim::Fault::Signal(condition, data) => {
+            let pair = vm.alloc_cons(condition, data);
+            ("obarray signalled".into(), Some(keep(vm, pair)))
+        }
+        _ => ("obarray refused the read".into(), None),
+    })
 }
 /// lread.c `locate_syms`: the atom rooted at ROOT, when a symbol other than
 /// nil, replaced in its root by a symbol with position AT.
@@ -325,47 +351,78 @@ pub(super) fn shorthands(vm: &mut Vm, (): ()) -> bool {
 /// A token read as a number when it spells one, else as a symbol, under
 /// `read-symbol-shorthands` when SHORTHANDS (`shorthands`); ESCAPED, a
 /// symbol whatever it spells.
-pub(super) fn atom(vm: &mut Vm, (token, escaped, shorthands): (&str, bool, bool)) -> Result<usize> {
-    if !escaped {
-        // GNU also accepts decimal integers with a trailing dot.
-        let integer = token.strip_suffix('.').unwrap_or(token);
-        let digits = integer.strip_prefix(['+', '-']).unwrap_or(integer);
-        if !digits.is_empty() && digits.bytes().all(|c| c.is_ascii_digit()) {
-            // A fixnum when it fits, else a bignum.
-            let value = match integer.parse::<i64>().ok().and_then(|n| Value::integer(n).ok()) {
-                Some(value) => value,
-                None => {
-                    let n: num_bigint::BigInt = integer.parse().map_err(|_| "invalid integer")?;
-                    vm.bigint(n)
-                }
-            };
-            return Ok(keep(vm, value));
-        }
-        // A lone `.' token here was followed by `)` or `]`, which GNU's dot
-        // test excludes (`dot_follows`): it is the symbol `.`, so `(a .)` is a
-        // list of `a` and `.`. Numeric-looking floats/bignums are not interned
-        // as symbols. Rust also parses "nan" and "inf" as floats; GNU interns
-        // those names. Only numeric-leading tokens can be numbers.
-        let unsigned = token.strip_prefix(['+', '-']).unwrap_or(token);
-        let numeric_leading = unsigned.starts_with(|c: char| c.is_ascii_digit())
-            || unsigned.strip_prefix('.').is_some_and(|s| s.starts_with(|c: char| c.is_ascii_digit()));
-        if numeric_leading && (token.contains('.') || token.contains(['e', 'E'])) {
-            let special = match token {
-                "1.0e+INF" | "+1.0e+INF" => Some(f64::INFINITY),
-                "-1.0e+INF" => Some(f64::NEG_INFINITY),
-                "0.0e+NaN" | "+0.0e+NaN" => Some(f64::NAN),
-                "-0.0e+NaN" => Some(-f64::NAN),
-                _ => None,
-            };
-            if let Some(n) = special.or_else(|| token.parse::<f64>().ok()) {
-                let value = vm.allocate_object(Object::Float(n));
-                return Ok(keep(vm, value));
-            }
-        }
-    }
-    let longhand = if shorthands { vm.shorthand_longhand(token)? } else { None };
-    let symbol = vm.intern(longhand.as_deref().unwrap_or(token));
+pub(super) fn atom(vm: &mut Vm, (token, escaped, shorthands): (&str, bool, bool)) -> Built {
+    if !escaped && let Some(number) = number(vm, token).map_err(|e| (e, None))? { return Ok(number); }
+    let longhand = if shorthands { vm.shorthand_longhand(token).map_err(|e| (e, None))? } else { None };
+    let symbol = read_symbol(vm, longhand.as_deref().unwrap_or(token))?;
     Ok(keep(vm, symbol))
+}
+/// The printer must quote a symbol when its name would read as a number.
+pub(crate) fn numeric_token(token: &str) -> bool {
+    decimal_integer(token).is_some() || float_token(token).is_some()
+}
+
+fn decimal_integer(token: &str) -> Option<&str> {
+    // GNU also accepts decimal integers with a trailing dot.
+    let integer = token.strip_suffix('.').unwrap_or(token);
+    let digits = integer.strip_prefix(['+', '-']).unwrap_or(integer);
+    (!digits.is_empty() && digits.bytes().all(|c| c.is_ascii_digit())).then_some(integer)
+}
+
+/// The number TOKEN spells, rooted, or None.
+fn number(vm: &mut Vm, token: &str) -> Result<Option<usize>> {
+    if let Some(integer) = decimal_integer(token) {
+        // A fixnum when it fits, else a bignum.
+        let value = match integer.parse::<i64>().ok().and_then(|n| Value::integer(n).ok()) {
+            Some(value) => value,
+            None => {
+                let n: num_bigint::BigInt = integer.parse().map_err(|_| "invalid integer")?;
+                vm.bigint(n)
+            }
+        };
+        return Ok(Some(keep(vm, value)));
+    }
+    Ok(float_token(token).map(|n| {
+        let value = vm.allocate_object(Object::Float(n));
+        keep(vm, value)
+    }))
+}
+
+fn float_token(token: &str) -> Option<f64> {
+    // A lone `.' token here was followed by `)` or `]`, which GNU's dot
+    // test excludes (`dot_follows`): it is the symbol `.`, so `(a .)` is a
+    // list of `a` and `.`. Numeric-looking floats/bignums are not interned
+    // as symbols. Rust also parses "nan" and "inf" as floats; GNU interns
+    // those names. Only numeric-leading tokens can be numbers.
+    let unsigned = token.strip_prefix(['+', '-']).unwrap_or(token);
+    let numeric_leading = unsigned.starts_with(|c: char| c.is_ascii_digit())
+        || unsigned.strip_prefix('.').is_some_and(|s| s.starts_with(|c: char| c.is_ascii_digit()));
+    if numeric_leading && token.contains(['.', 'e', 'E']) {
+        special_float(token).or_else(|| token.parse::<f64>().ok())
+    } else {
+        None
+    }
+}
+/// GNU `string_to_number`'s infinities and NaNs: digits, a fraction or
+/// not, then `e+INF`, or `e+NaN`, a quiet NaN whose payload is the low 51
+/// bits of the leading integer (with none, GNU's `digit_to_number`'s -2 for
+/// the first character), its sign the token's.
+fn special_float(token: &str) -> Option<f64> {
+    let unsigned = token.strip_prefix(['+', '-']).unwrap_or(token);
+    let (significand, exponent) = unsigned.split_once(['e', 'E'])?;
+    let (lead, trail) = significand.split_once('.').unwrap_or((significand, ""));
+    if !(lead.bytes().chain(trail.bytes()).all(|c| c.is_ascii_digit()) && (!lead.is_empty() || !trail.is_empty())) {
+        return None;
+    }
+    let n = if lead.is_empty() { u64::MAX - 1 } else {
+        lead.bytes().fold(0u64, |n, c| n.wrapping_mul(10).wrapping_add(u64::from(c - b'0')))
+    };
+    let value = match exponent {
+        "+INF" => f64::INFINITY,
+        "+NaN" => f64::from_bits(0x7ff8_0000_0000_0000 | (n & 0x0007_ffff_ffff_ffff)),
+        _ => return None,
+    };
+    Some(if token.starts_with('-') { -value } else { value })
 }
 /// The string literal of the characters S: multibyte when UNICODE (GNU
 /// `read_string_literal`: only for a character above 127 that is not a raw byte).

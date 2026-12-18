@@ -4,21 +4,15 @@
 // parameters (geometry, colors, atlas/pipeline handles); folding them into
 // structs is a separate refactor, so this bulk category is allowed crate-wide.
 #![allow(clippy::too_many_arguments)]
-// Unsafe code lives in `font_materializer`'s FreeType slice wrappers alone,
-// behind safe functions.
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 
 pub mod gpu_policy;
 pub mod cost;
 pub mod diagnostics;
 pub mod font_materializer;
-pub(crate) mod frame_post;
 pub mod glyph_atlas;
 pub mod image_cache;
-pub use romacs_imaging::{
-    image_bands, image_probe, image_scale, image_sequence, svg, svg_animation, xbm, xpm,
-};
-pub(crate) mod media_budget;
+pub use romacs_imaging::{image_probe, image_sequence, svg, xbm, xpm};
 pub mod model;
 pub mod document;
 pub mod renderer;
@@ -29,16 +23,15 @@ pub mod shader_surface_cache;
 #[cfg(test)]
 #[path = "tests/texture_discipline_test.rs"]
 mod texture_discipline_test;
-pub use image_bands::{BandPlacement, DecodedBand, RasterBand, RowRange, TextureRows};
 pub use svg::SvgResourceContext;
 pub mod vertex;
 
 
 pub use gpu_policy::{choose_adapter, new_instance, request_renderer_device};
-pub use image_cache::{FilledRows, ImageCache, ImageCacheEvent, ImageMetadata, ImageState};
+pub use image_cache::{ImageCache, ImageMetadata};
 pub use image_probe::{ImageProbeSource, admit, probe_image_layout};
 pub use renderer::{
-    BudgetExceeded, FullFrameTexture, GpuBudgetOwner, PaintTarget, Painted, RendererFrameEffects, RootPicture, SnapshotLease, SnapshotSize,
+    BudgetExceeded, FullFrameTexture, GpuBudgetOwner, RowCache, SnapshotLease, SnapshotSize,
     UnpooledTexture, WgpuRenderer, texture_bytes,
 };
 pub use shader_surface::{

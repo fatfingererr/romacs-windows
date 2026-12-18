@@ -685,10 +685,12 @@ impl Vm {
         slot
     }
     /// The symbol SLOT's cell aliases, None where its chain ends: at a
-    /// macro, or a cell that holds no symbol.
+    /// macro, or a cell that holds no symbol. `t` is a symbol like another.
     fn alias_step(&self, slot: usize) -> Option<usize> {
         let f = self.slots[slot].function;
-        let ends = f.tag() != 7 || f == Value::NIL || f == Value::UNBOUND || self.is_macro(slot);
+        if self.is_macro(slot) { return None; }
+        if f == Value::TRUE { return self.names.get("t").copied(); }
+        let ends = f.tag() != 7 || f == Value::NIL || f == Value::UNBOUND;
         (!ends).then(|| f.payload() as usize - 1)
     }
     /// Record an expansion through HEAD's cell, just resolved to END: every

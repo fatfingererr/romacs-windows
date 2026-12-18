@@ -152,11 +152,9 @@ pub(crate) fn function_p(cx: &mut Leaf<'_>, object: Value) -> std::result::Resul
                 if object == slow && symbolp(cx, object) { return Ok(false); }
             }
         }
-        if let Some((head, mut rest)) = cx.pair(object) {
-            if head == cx.known_symbol(crate::known::Known::Autoload) {
-                for _ in 0..3 { match cx.pair(rest) { Some((_, next)) => rest = next, None => break } }
-                return Ok(!cx.pair(rest).is_some_and(|(kind, _)| kind != Value::NIL));
-            }
+        if let Some((head, mut rest)) = cx.pair(object) && head == cx.known_symbol(crate::known::Known::Autoload) {
+            for _ in 0..3 { match cx.pair(rest) { Some((_, next)) => rest = next, None => break } }
+            return Ok(!cx.pair(rest).is_some_and(|(kind, _)| kind != Value::NIL));
         }
     }
     Ok(match cx.kind(object) {

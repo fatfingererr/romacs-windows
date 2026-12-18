@@ -57,16 +57,16 @@ pub(crate) struct Block {
 /// ANIMATION's block in FRAME: placed from one of its text glyphs, as
 /// `text_animation::paint` places its cells.
 pub(crate) fn block(frame: &FrameGlyphBuffer, animation: &TextAnimation) -> Option<Block> {
-    let in_window = |glyph: &&FrameGlyph| matches!(glyph,
+    let in_window = |glyph: &FrameGlyph| matches!(glyph,
         FrameGlyph::Char { slot_id, row_role, composed: None, .. }
             if row_role.is_text_row() && slot_id.window_id.get() as u64 == animation.window);
-    let first = frame.glyphs.iter().filter(in_window).fold(None, |origin: Option<(u32, u16)>, glyph| {
+    let first = frame.glyphs().filter(|glyph| in_window(glyph)).fold(None, |origin: Option<(u32, u16)>, glyph| {
         let FrameGlyph::Char { slot_id, .. } = glyph else { return origin };
         Some(origin.map_or((slot_id.row, slot_id.col), |(r, c)| (r.min(slot_id.row), c.min(slot_id.col))))
     })?;
     // A glyph inside the block: its row and column fix the block's corner.
-    frame.glyphs.iter().filter(in_window).find_map(|glyph| {
-        let FrameGlyph::Char { slot_id, x, y, height, clip_rect, face_id, window_id, .. } = glyph else { return None };
+    frame.glyphs().filter(|glyph| in_window(glyph)).find_map(|glyph| {
+        let FrameGlyph::Char { slot_id, x, y, height, clip_rect, face_id, window_id, .. } = &glyph else { return None };
         let row = i64::from(slot_id.row) - i64::from(first.0) - i64::from(animation.top);
         let col = i64::from(slot_id.col) - i64::from(first.1);
         ((0..i64::from(animation.rows)).contains(&row) && (0..i64::from(animation.cols)).contains(&col)).then(|| {
@@ -244,6 +244,7 @@ impl PageScene {
             clip_rect: block.clip,
             slot_id: None,
             surface_id: SurfaceId::new(self.surfaces.placement),
+            presentation: romacs_display_protocol::SurfacePresentation::default(),
             x: (block.origin.x + shown.x0) as f32,
             y: (block.origin.y + shown.y0) as f32,
             width: shown.width() as f32,

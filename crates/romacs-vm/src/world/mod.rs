@@ -35,6 +35,7 @@ use crate::data::Object;
 use crate::forwarded::Fwd;
 use crate::{Value, VariableRedirect, Vm, host};
 use serde_json::json;
+type Digest = Result<String, &'static str>;
 
 /// A tracked value's root (§6.2). `Observed` is no root: a variable startup
 /// may read.
@@ -88,13 +89,13 @@ pub(crate) struct Tracking {
     seen: rustc_hash::FxHashSet<Input>,
     /// Each input's content digest as startup ended, or the kind of object
     /// that made it undigestable.
-    digests: Vec<Result<String, &'static str>>,
+    digests: Vec<Digest>,
     /// The variables startup wrote, each once, and their content digests
     /// as it ended; and the last superseded run's.
     outputs: Vec<usize>,
-    output_digests: Vec<(usize, Result<String, &'static str>)>,
+    output_digests: Vec<(usize, Digest)>,
     /// Each as the superseded run left it and as the next run began.
-    pub(super) previous_outputs: Vec<(usize, Result<String, &'static str>, Result<String, &'static str>)>,
+    pub(super) previous_outputs: Vec<(usize, Digest, Digest)>,
 }
 
 /// A tracked variable: its root, the redirect the tracking keeps, and the
@@ -249,8 +250,7 @@ impl Vm {
         tracking.seen.clear();
         tracking.digests.clear();
         tracking.outputs.clear();
-        let previous = std::mem::take(&mut tracking.output_digests);
-        let previous = previous.into_iter().map(|(slot, first)| (slot, first, self.input_digest(Input::Variable(slot)))).collect();
+        let previous = std::mem::take(&mut tracking.output_digests).into_iter().map(|(slot, first)| (slot, first, self.input_digest(Input::Variable(slot)))).collect();
         self.tracking_mut().previous_outputs = previous;
         for slot in earlier {
             if let Some(cell) = self.tracking_mut().cells.remove(&slot) {
@@ -605,7 +605,7 @@ impl Vm {
         }
     }
 
-    fn input_digest(&mut self, input: Input) -> Result<String, &'static str> {
+    fn input_digest(&mut self, input: Input) -> Digest {
         let value = match input {
             Input::Variable(slot) => self.untracked(slot, |vm| vm.default_value(slot)).unwrap_or(Value::UNBOUND),
             Input::Property(slot, key) => self.plist_lookup(self.slots[slot].plist, Value::reference(key + 1, 7)),
@@ -626,7 +626,7 @@ impl Vm {
     /// on an arena index, which a collection moves. An object whose
     /// observable state this cannot read, such as a buffer, a marker or a
     /// process, is an error naming its kind.
-    fn content_digest(&self, value: Value) -> Result<String, &'static str> {
+    fn content_digest(&self, value: Value) -> Digest {
         use sha2::Digest;
         let mut hasher = sha2::Sha256::new();
         let mut seen = rustc_hash::FxHashMap::default();

@@ -69,6 +69,7 @@ class GraphicalOracleEnvironment(unittest.TestCase):
     def test_full_gate_provisions_pinned_compositor(self):
         environment = gate.test_env(pathlib.Path('/source'), pathlib.Path('/private'), names=set())
         self.assertEqual(environment.get('ROMACS_TEST_LABWC'), gate.LABWC)
+        self.assertEqual(environment.get('ROMACS_TEST_WTYPE'), gate.WTYPE)
 
     def test_mailbox_is_private_even_if_source_declares_mail(self):
         with tempfile.TemporaryDirectory() as tmp:

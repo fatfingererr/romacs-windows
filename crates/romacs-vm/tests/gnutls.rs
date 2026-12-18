@@ -339,6 +339,47 @@ fn large_echoes(mut vm: Vm) {
     }
 }
 
+/// A TLS server for one connection that reads slowly, so the client's
+/// socket stays full, and reports the plaintext bytes it read before the
+/// end of input.
+fn start_slow_counter() -> (u16, std::sync::mpsc::Receiver<usize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let config = server_config();
+    let (count, counted) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut tls = rustls::StreamOwned::new(rustls::ServerConnection::new(config).unwrap(), stream);
+        let (mut total, mut buf) = (0, [0u8; 16384]);
+        // The end comes as the socket's end, with no close_notify: an error.
+        while let Ok(n @ 1..) = tls.read(&mut buf) {
+            total += n;
+            std::thread::sleep(std::time::Duration::from_micros(500));
+        }
+        let _ = count.send(total);
+    });
+    (port, counted)
+}
+
+/// A large send's last records reach the peer before an EOF sent straight
+/// after it (romacs#428): the send returns once the session's records are
+/// written, not when it has taken the bytes.
+#[test]
+fn an_eof_after_a_large_send_cuts_nothing() {
+    bounded(std::time::Duration::from_mins(2), |mut vm| {
+        const SIZE: usize = 8 << 20;
+        let (port, counted) = start_slow_counter();
+        let ca = fixture("ca.pem").display().to_string();
+        vm.eval_source(&format!(r#"(let ((p (make-network-process :name "eof" :host "127.0.0.1" :service {port} :coding 'binary :noquery t)))
+            (gnutls-boot p 'gnutls-x509pki (list :hostname "localhost" :trustfiles (list {ca:?}) :verify-error t))
+            (process-send-string p (make-string {SIZE} ?a))
+            (process-send-eof p)
+            (setq eof-test-process p))"#)).unwrap();
+        let got = counted.recv_timeout(std::time::Duration::from_mins(1)).unwrap();
+        vm.eval_source("(delete-process eof-test-process)").unwrap();
+        assert_eq!(got, SIZE, "the peer read {got} of {SIZE} bytes before the end");
+    });
+}
 
 /// A :nowait connection that boots TLS through :tls-parameters opens and
 /// tells its sentinel, every time: twenty, each bounded, so a lost event

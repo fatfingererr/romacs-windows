@@ -5,19 +5,15 @@
 use romacs_display_protocol::image::EncodedBytes;
 use romacs_display_protocol::image_diagnostic::{ImageDiagnostic, ImageLoadIdentity};
 use romacs_display_protocol::{
-    ImageAnimationPolicy, ImageColorContext, ImageEmbeddedMetadata,
+    ImageColorContext, ImageEmbeddedMetadata,
     ImageFrameIndex, ImageHeuristicMask, ImageLayoutExtent, ImageMaskKind, ImageMaskPolicy, ImageNativeExtent,
     ImageRasterExtent, ImageRealization, ImageReportedExtent, ImageRotation, ImageSequenceId,
     ImageSequenceRetirement, ImageSizeSpec, ResolvedImageGeometry,
 };
-use std::ops::ControlFlow;
 use std::sync::atomic::Ordering;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
-use crate::image_bands::{
-    BandFilling, BandSource, BandStep, BandedDecoder, DecodedBand, classify_alpha, classify_source_alpha, png_intrinsic_alpha,
-};
 use crate::image_sequence::{ImageSequenceCache, ImageSequenceResolution};
 
 /// Decode image bytes without the `image` crate's 512 MiB default allocation cap.
@@ -28,11 +24,6 @@ fn decode_image_bytes(data: &[u8]) -> image::ImageResult<image::DynamicImage> {
 }
 
 pub const MAX_TEXTURE_SIZE: u32 = 4096;
-
-/// Where a banded decode hands each band as it lands. Its answer decides
-/// whether the attempt goes on: `Break` abandons it, and the caller then gets
-/// the image decoded whole, never the prefix the bands reached.
-pub type BandSink<'a> = &'a mut dyn FnMut(DecodedBand) -> ControlFlow<()>;
 
 /// Clamp to the renderer's texture limit, preserving aspect ratio.
 ///
@@ -63,13 +54,6 @@ pub fn constrain_raster_extent(extent: ImageRasterExtent) -> ImageRasterExtent {
 }
 
 /// The geometry a decode realizes to, raster clamped by the texture limit.
-///
-/// One function rather than a line in each caller, because two callers must
-/// agree about it: `NativePixels::realize_bitmap` scales the whole image onto
-/// this raster, and a banded decode builds the raster it writes into from it
-/// (`image_bands::BandPlan::target`). A decode writing under a different raster
-/// than the upload that finishes it would leave the texture holding rows from
-/// two scales, which nothing downstream could detect.
 pub fn realized_geometry(
     extent: ImageNativeExtent,
     size: ImageSizeSpec,
@@ -79,24 +63,6 @@ pub fn realized_geometry(
     geometry.with_raster(constrain_raster_extent(geometry.raster()))
 }
 
-
-/// What one attempt at a banded decode produced.
-///
-/// The two ways of not completing are separate arms because they mean
-/// different things to a reader — one is a source that never had a row-wise
-/// decoder, the other a decoder that stopped part-way — even though the caller
-/// does the same thing with both.
-pub enum BandedAttempt {
-    /// Every row was decoded, into the raster the image is realized to.
-    Complete(DecodedPixels),
-    /// The source has no row-wise decoder at this size, or none for its format,
-    /// or no band of it has anywhere to go: decode the whole image.
-    NotBandable,
-    /// A row-wise decode that could not finish. The bands it published are
-    /// abandoned; decoding the whole image is the only way to end up with a
-    /// whole one.
-    Abandoned,
-}
 
 /// Pixels directly emitted by a decoder before an image spec is realized.
 pub struct NativePixels {
@@ -111,14 +77,6 @@ pub struct DecodedPixels {
     pub rgba: Vec<u8>,
     pub mask: ImageMaskKind,
     pub embedded: ImageEmbeddedMetadata,
-}
-
-/// Whether an opt-in computed sequence owns frame selection for this load.
-pub enum ComputedSequenceDecode {
-    NotAnimated,
-    Frame(DecodedPixels),
-    /// The sequence exists, but its requested frame cannot be realized.
-    Unavailable,
 }
 
 impl NativePixels {
@@ -203,6 +161,43 @@ impl NativePixels {
             mask,
             embedded: self.embedded,
         })
+    }
+}
+
+/// The mask identity of an RGBA buffer, as GNU's `:mask` reads it.
+///
+/// Continuous alpha is a different fact from a clipping mask, and the
+/// distinction is made from the decoded source pixels rather than from
+/// interpolated ones: the renderer may store both as RGBA, but storage must not
+/// collapse them into one semantic state.
+pub fn classify_alpha(rgba: &[u8]) -> ImageMaskKind {
+    let mut has_transparent = false;
+    for alpha in rgba.iter().skip(3).step_by(4).copied() {
+        match alpha {
+            255 => {}
+            0 => has_transparent = true,
+            _ => return ImageMaskKind::AlphaChannel,
+        }
+    }
+    if has_transparent {
+        ImageMaskKind::Clipping
+    } else {
+        ImageMaskKind::None
+    }
+}
+
+/// Intrinsic PNG alpha is an image channel, even if its samples are binary.
+pub fn png_intrinsic_alpha(info: &png::Info<'_>) -> bool {
+    matches!(
+        info.color_type,
+        png::ColorType::Rgba | png::ColorType::GrayscaleAlpha
+    ) && info.trns.is_none()
+}
+
+pub fn classify_source_alpha(rgba: &[u8], intrinsic_alpha: bool) -> ImageMaskKind {
+    match classify_alpha(rgba) {
+        ImageMaskKind::Clipping if intrinsic_alpha => ImageMaskKind::AlphaChannel,
+        kind => kind,
     }
 }
 
@@ -317,7 +312,6 @@ pub struct SemanticImageRequest {
     pub realization: ImageRealization,
     pub colors: ImageColorContext,
     pub mask: ImageMaskPolicy,
-    pub animation: ImageAnimationPolicy,
     pub frame: ImageFrameIndex,
     pub sequence: ImageSequenceId,
     pub limit: romacs_display_protocol::ImageSizeLimit,
@@ -381,7 +375,7 @@ impl SemanticImageDecoder {
 
     /// Fully decode and realize pixels using the production decoder chain.
     /// Admission and decoding use the same byte snapshot. Metadata is computed
-    /// only after the whole decode finishes; bands and headers are not answers.
+    /// only after the whole decode finishes; a header is not an answer.
     pub fn decode(&self, request: SemanticImageRequest) -> Result<ImageMetadata, ImageDiagnostic> {
         self.decode_pixels(request).map(|decoded| decoded.metadata)
     }
@@ -397,7 +391,6 @@ impl SemanticImageDecoder {
             realization,
             colors,
             mask,
-            animation,
             frame,
             sequence,
             limit,
@@ -430,12 +423,10 @@ impl SemanticImageDecoder {
                 colors,
                 realization,
                 mask,
-                animation,
                 frame,
                 resources,
                 &self.sequences,
                 sequence,
-                None,
             )
         }));
         self.sequences.publish_size_snapshot(&self.sequence_bytes);
@@ -459,10 +450,9 @@ impl SemanticImageDecoder {
 /// What a decode job can still say about a source once the decode chain has
 /// collapsed every reason to `None`.
 ///
-/// The chain that answers `Option` — banded attempt, whole-image decode, XPM,
-/// XBM, SVG — loses its reason at every fallback: a banded attempt that cannot
-/// finish hands the same bytes to the whole-image path, which hands them to
-/// the next format. GNU does not have this problem because each of its loaders
+/// The chain that answers `Option` — raster decode, XPM, XBM, SVG — loses its
+/// reason at every fallback: each format that cannot read the bytes hands them
+/// to the next. GNU does not have this problem because each of its loaders
 /// checks its own signature and reports its own decoder's message, so the
 /// reason is recovered here from the two facts that survive: which source was
 /// asked for, and what its bytes turned out to be.
@@ -471,9 +461,6 @@ pub enum DecodeFailureSource {
     File { path: String },
     /// A `:data` source, whose bytes are already in hand.
     Bytes { data: EncodedBytes },
-    /// Raw pixels handed over by a caller, with no encoded format to name and
-    /// no GNU loader behind them.
-    Raw,
 }
 
 impl DecodeFailureSource {
@@ -494,7 +481,6 @@ impl DecodeFailureSource {
                 Ok(bytes) => Self::from_bytes(identity, &bytes),
             },
             Self::Bytes { data } => Self::from_bytes(identity, data.as_slice()),
-            Self::Raw => ImageDiagnostic::NotDrawable,
         }
     }
 
@@ -525,7 +511,7 @@ impl DecodeFailureSource {
 }
 
 
-/// The CPU decoder chain: every format, banded or whole, to realized pixels.
+/// The CPU decoder chain: every format to realized pixels.
 pub struct Decode;
 
 impl Decode {
@@ -538,12 +524,10 @@ impl Decode {
         colors: ImageColorContext,
         realization: ImageRealization,
         mask: ImageMaskPolicy,
-        animation: ImageAnimationPolicy,
         frame: ImageFrameIndex,
         resources: crate::svg::SvgResourceContext,
         sequence_cache: &ImageSequenceCache,
         sequence: ImageSequenceId,
-        sink: Option<BandSink<'_>>,
     ) -> Option<DecodedPixels> {
         if let Some(pixels) = Self::decode_raster_data(
             data.clone(),
@@ -554,38 +538,8 @@ impl Decode {
             rotation,
             realization,
             mask,
-            sink,
         ) {
             return Some(pixels);
-        }
-        // Computed animation: an SVG document under an enabled policy
-        // materializes its frames on the sample grid, and `frame` selects
-        // the slot exactly as `:index` selects a GIF frame.
-        //
-        // The policy gate is load-bearing, not an optimization: sequence
-        // identity follows the resolve source, not the policy, so an entry
-        // a previous `:animation` load warmed serves *animated* pixels on a
-        // cache hit. A disabled request must take the static path below
-        // unconditionally — cold or warm — or the GNU-compatible default
-        // would depend on load order.
-        if animation.is_enabled() {
-            match Self::decode_computed_sequence_data(
-                data.clone(),
-                frame,
-                sequence_cache,
-                sequence,
-                size,
-                rotation,
-                realization,
-                colors,
-                mask,
-                &resources,
-                animation,
-            ) {
-                ComputedSequenceDecode::Frame(pixels) => return Some(pixels),
-                ComputedSequenceDecode::Unavailable => return None,
-                ComputedSequenceDecode::NotAnimated => {}
-            }
         }
         if !frame.is_first() {
             return Self::decode_svg_data(
@@ -638,7 +592,6 @@ impl Decode {
         rotation: ImageRotation,
         realization: ImageRealization,
         mask_policy: ImageMaskPolicy,
-        sink: Option<BandSink<'_>>,
     ) -> Option<DecodedPixels> {
         match sequence_cache.resolve(sequence, &data, frame) {
             ImageSequenceResolution::Frame(frame) => {
@@ -653,160 +606,33 @@ impl Decode {
             }
             ImageSequenceResolution::MissingFrame => None,
             ImageSequenceResolution::NotAnimated => {
-                Self::decode_still_image(data, size, rotation, realization, mask_policy, sink)
+                Self::decode_still_image(data, size, rotation, realization, mask_policy)
             }
         }
     }
 
-    /// Decode one frame of a computed animation through the sequence cache.
-    ///
-    /// The SVG sampler answers "not animated" for every document the
-    /// policy does not materialize (disabled policy, no plan, no loop), so
-    /// this arm falling through is the ordinary static path, and the
-    /// fallback ladder still ends at GNU's single-frame behavior.
-    #[allow(clippy::too_many_arguments, reason = "the realization quartet (size, rotation, realization, mask) travels separately through Decode; one request type across Decode's API is a follow-up")]
-    fn decode_computed_sequence_data(
-        data: EncodedBytes,
-        frame: ImageFrameIndex,
-        sequence_cache: &ImageSequenceCache,
-        sequence: ImageSequenceId,
-        size: ImageSizeSpec,
-        rotation: ImageRotation,
-        realization: ImageRealization,
-        colors: ImageColorContext,
-        mask: ImageMaskPolicy,
-        resources: &crate::svg::SvgResourceContext,
-        policy: ImageAnimationPolicy,
-    ) -> ComputedSequenceDecode {
-        match sequence_cache.resolve_svg(sequence, &data, frame, colors, resources, policy) {
-            ImageSequenceResolution::Frame(frame) => {
-                let (width, height) = frame.dimensions();
-                let (rgba, embedded) = frame.into_parts();
-                NativePixels {
-                    extent: ImageNativeExtent::new(width, height),
-                    rgba,
-                    embedded,
-                }
-                .realize_bitmap(size, rotation, realization, mask)
-                .map(ComputedSequenceDecode::Frame)
-                .unwrap_or(ComputedSequenceDecode::Unavailable)
-            }
-            ImageSequenceResolution::MissingFrame => ComputedSequenceDecode::Unavailable,
-            ImageSequenceResolution::NotAnimated => ComputedSequenceDecode::NotAnimated,
-        }
-    }
-
-    /// Decode a still raster source, row-wise where the source allows it.
-    ///
-    /// The two arms of [`BandSource`] are the whole decision: a source with a
-    /// row-wise decoder above the size threshold is decoded band by band,
-    /// straight into the raster its texture holds, and everything else — every
-    /// other format, every source below the threshold, and any row-wise decode
-    /// that could not finish — is decoded whole and realized afterwards, which
-    /// is what this code did for every source before banding existed.
+    /// Decode a still raster source whole, then realize it.
     pub fn decode_still_image(
         data: EncodedBytes,
         size: ImageSizeSpec,
         rotation: ImageRotation,
         realization: ImageRealization,
         mask_policy: ImageMaskPolicy,
-        sink: Option<BandSink<'_>>,
     ) -> Option<DecodedPixels> {
-        match Self::attempt_banded(
-            data.clone(),
+        let intrinsic_alpha = data.starts_with(b"\x89PNG\r\n\x1a\n")
+            && png::Decoder::new(std::io::Cursor::new(data.clone()))
+                .read_info()
+                .is_ok_and(|reader| png_intrinsic_alpha(reader.info()));
+        Self::decode_whole(data)?.realize_bitmap_with_intrinsic_alpha(
             size,
+            rotation,
             realization,
-            BandFilling::of(rotation, mask_policy),
-            sink,
-        ) {
-            BandedAttempt::Complete(pixels) => Some(pixels),
-            BandedAttempt::NotBandable | BandedAttempt::Abandoned => {
-                let intrinsic_alpha = if data.starts_with(b"\x89PNG\r\n\x1a\n") {
-                    png::Decoder::new(std::io::Cursor::new(data.clone()))
-                        .read_info()
-                        .map(|reader| png_intrinsic_alpha(reader.info()))
-                        .unwrap_or(false)
-                } else {
-                    false
-                };
-                Self::decode_whole(data)?.realize_bitmap_with_intrinsic_alpha(
-                    size,
-                    rotation,
-                    realization,
-                    mask_policy,
-                    intrinsic_alpha,
-                )
-            }
-        }
+            mask_policy,
+            intrinsic_alpha,
+        )
     }
 
-    /// One attempt at a banded decode.
-    ///
-    /// The whole attempt resolves to one raster, from the *header's* extent
-    /// through the same `realized_geometry` the finished upload resolves from
-    /// the decoded one, and the source writes its rows into it as it reads
-    /// them. Step 1 pins those two extents equal, so the raster is the raster
-    /// the finished upload would write; if a header ever disagreed with its own
-    /// pixels, the source's own row count would differ from the height the
-    /// target was built for and the attempt is abandoned rather than published.
-    pub fn attempt_banded(
-        data: EncodedBytes,
-        size: ImageSizeSpec,
-        realization: ImageRealization,
-        filling: BandFilling,
-        mut sink: Option<BandSink<'_>>,
-    ) -> BandedAttempt {
-        // A band has a destination only where the texture can be built up from
-        // the top: an unrotated realization whose mask policy leaves the pixels
-        // alone. Where it has none — a turn lands a band's rows in the raster's
-        // columns, and a mask that rewrites pixels needs all of them first —
-        // there is nothing to write a band into as it arrives, and the only way
-        // to hold the rows until the end is the native-size buffer this step
-        // exists to remove. Such a source takes the whole-image path, which is
-        // what it took before banding and what it still looks like on screen:
-        // empty until the decode completes, then whole.
-        if filling == BandFilling::Deferred {
-            return BandedAttempt::NotBandable;
-        }
-        let mut source = match BandSource::open(data, size, realization) {
-            BandSource::Banded(source) => source,
-            BandSource::Whole => return BandedAttempt::NotBandable,
-        };
-        loop {
-            match source.next_band() {
-                BandStep::Band(band) => {
-                    if let Some(sink) = sink.as_deref_mut()
-                        && sink(band).is_break()
-                    {
-                        return BandedAttempt::Abandoned;
-                    }
-                }
-                // A completed source is the only one that yields pixels, so a
-                // prefix cannot escape as an image.
-                BandStep::Done => {
-                    let Some(pixels) = source.into_raster() else {
-                        return BandedAttempt::Abandoned;
-                    };
-                    let geometry = realized_geometry(pixels.native(), size, realization);
-                    debug_assert_eq!(
-                        geometry.raster(),
-                        pixels.raster(),
-                        "a decode fills the raster its realization resolves"
-                    );
-                    let mask = pixels.mask();
-                    return BandedAttempt::Complete(DecodedPixels {
-                        geometry,
-                        rgba: pixels.into_rgba(),
-                        mask,
-                        embedded: ImageEmbeddedMetadata::default(),
-                    });
-                }
-                BandStep::Failed => return BandedAttempt::Abandoned,
-            }
-        }
-    }
-
-    /// Whole-image decode (fallback when banded decode is abandoned).
+    /// Whole-image decode through the `image` crate.
     pub fn decode_whole(data: EncodedBytes) -> Option<NativePixels> {
         Self::process_image(decode_image_bytes(&data).ok()?)
     }
@@ -899,108 +725,4 @@ impl Decode {
             rgba.into_raw(),
         ))
     }
-    pub fn convert_argb32_to_rgba(
-        data: &[u8],
-        width: u32,
-        height: u32,
-        stride: u32,
-    ) -> Option<(u32, u32, Vec<u8>)> {
-        let bytes_per_pixel = 4u32;
-        let expected_min_size = (height.saturating_sub(1)) * stride + width * bytes_per_pixel;
-        if data.len() < expected_min_size as usize {
-            tracing::warn!(
-                "ARGB32 data too small: got {} bytes, expected at least {} for {}x{} with stride {}",
-                data.len(),
-                expected_min_size,
-                width,
-                height,
-                stride
-            );
-            return None;
-        }
-
-        // Convert ARGB32 to RGBA
-        let mut rgba = vec![0u8; (width * height * 4) as usize];
-        for y in 0..height {
-            let row_start = (y * stride) as usize;
-            for x in 0..width {
-                let pixel_start = row_start + (x * bytes_per_pixel) as usize;
-                let a = data[pixel_start];
-                let r = data[pixel_start + 1];
-                let g = data[pixel_start + 2];
-                let b = data[pixel_start + 3];
-                let idx = ((y * width + x) * 4) as usize;
-                rgba[idx] = r;
-                rgba[idx + 1] = g;
-                rgba[idx + 2] = b;
-                rgba[idx + 3] = a;
-            }
-        }
-
-        // Apply size constraints if needed
-        let (cw, ch) = constrain_dimensions(width, height);
-        if cw != width || ch != height {
-            // Need to resize - use image crate
-            let img = image::RgbaImage::from_raw(width, height, rgba)?;
-            let resized =
-                image::imageops::resize(&img, cw, ch, image::imageops::FilterType::Lanczos3);
-            Some((cw, ch, resized.into_raw()))
-        } else {
-            Some((width, height, rgba))
-        }
-    }
-
-    /// Convert RGB24 raw pixel data to RGBA
-    /// Input format: R,G,B byte order (3 bytes per pixel)
-    /// Output format: R,G,B,A byte order (4 bytes per pixel, alpha=255)
-    pub fn convert_rgb24_to_rgba(
-        data: &[u8],
-        width: u32,
-        height: u32,
-        stride: u32,
-    ) -> Option<(u32, u32, Vec<u8>)> {
-        let bytes_per_pixel = 3u32;
-        let expected_min_size = (height.saturating_sub(1)) * stride + width * bytes_per_pixel;
-        if data.len() < expected_min_size as usize {
-            tracing::warn!(
-                "RGB24 data too small: got {} bytes, expected at least {} for {}x{} with stride {}",
-                data.len(),
-                expected_min_size,
-                width,
-                height,
-                stride
-            );
-            return None;
-        }
-
-        // Convert RGB24 to RGBA (add alpha=255)
-        let mut rgba = vec![0u8; (width * height * 4) as usize];
-        for y in 0..height {
-            let row_start = (y * stride) as usize;
-            for x in 0..width {
-                let pixel_start = row_start + (x * bytes_per_pixel) as usize;
-                let r = data[pixel_start];
-                let g = data[pixel_start + 1];
-                let b = data[pixel_start + 2];
-                let idx = ((y * width + x) * 4) as usize;
-                rgba[idx] = r;
-                rgba[idx + 1] = g;
-                rgba[idx + 2] = b;
-                rgba[idx + 3] = 255;
-            }
-        }
-
-        // Apply size constraints if needed
-        let (cw, ch) = constrain_dimensions(width, height);
-        if cw != width || ch != height {
-            // Need to resize - use image crate
-            let img = image::RgbaImage::from_raw(width, height, rgba)?;
-            let resized =
-                image::imageops::resize(&img, cw, ch, image::imageops::FilterType::Lanczos3);
-            Some((cw, ch, resized.into_raw()))
-        } else {
-            Some((width, height, rgba))
-        }
-    }
-
 }

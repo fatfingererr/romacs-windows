@@ -4,6 +4,9 @@ use super::*;
 mod column_scan;
 use column_scan::ScanEnd;
 
+/// A line's text, point's byte offset in it, its byte start and how a character advances.
+type LineText = (String, usize, usize, fn(char) -> usize);
+
 impl Leaf<'_> {
     /// SANE_TAB_WIDTH of the current buffer.
     pub(crate) fn tab_width(&mut self) -> std::result::Result<usize, Fault> {
@@ -14,7 +17,7 @@ impl Leaf<'_> {
     /// Point's line within the accessible text, point's byte offset in it,
     /// the line's absolute byte start, and how a character of it advances
     /// in the buffer: by its own bytes, or in a unibyte buffer by one.
-    fn line_text(&mut self) -> std::result::Result<(String, usize, usize, fn(char) -> usize), Fault> {
+    fn line_text(&mut self) -> std::result::Result<LineText, Fault> {
         use crate::text::Newlines as _;
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
         let (line, start, point) = match &self.vm.objects[index] {
@@ -205,7 +208,7 @@ impl Leaf<'_> {
         // GNU deliberately treats negative fixnums, floats and bignums as
         // property values, not positions (FIXNATP, rather than INTEGERP).
         let marker = self.marker_position(pos);
-        if !pos.integer_value().is_some_and(|n| n >= 0) && marker.is_none() {
+        if pos.integer_value().is_none_or(|n| n < 0) && marker.is_none() {
             return Ok(pos);
         }
         let n = match marker {

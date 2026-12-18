@@ -186,7 +186,7 @@ impl Vm {
     }
 
     fn splice_string(&mut self, string: Value, at: usize, out: &mut Spliced) -> Result<()> {
-        let (face, cursor) = (self.display_symbol("face"), self.display_symbol("cursor"));
+        let (face, cursor) = (self.known_symbol(crate::known::Known::Face), self.known_symbol(crate::known::Known::Cursor));
         let chars: Vec<u32> = self.str_view(string).ok_or("overlay string required")?.chars().collect();
         for (i, c) in chars.into_iter().enumerate() {
             let start = out.text.len();
@@ -211,7 +211,7 @@ impl Vm {
     /// of overlays ending there and the before-strings of those starting there.
     fn overlay_strings(&mut self, window: Value, buffer: Value) -> Result<Vec<(usize, Vec<Value>)>> {
         let (before, after, priority) =
-            (self.display_symbol("before-string"), self.display_symbol("after-string"), self.display_symbol("priority"));
+            (self.known_symbol(crate::known::Known::BeforeString), self.known_symbol(crate::known::Known::AfterString), self.known_symbol(crate::known::Known::Priority));
         let Ok(b) = self.shown_text(buffer) else { return Err("text buffer required".into()) };
         let end = b.len_bytes();
         let mut overlays = vec![];
@@ -252,10 +252,10 @@ impl Vm {
     /// MINI is top-level frame ROOT's mini-window; ROOT's native height
     /// bounds it.
     pub(crate) fn resize_mini_window(&mut self, root: Value, mini: Value) -> Result<bool> {
-        let value = |vm: &mut Self, name: &str| { let slot = vm.slot(name); vm.variable_value(slot) };
-        let mode = value(self, "resize-mini-windows")?;
-        if value(self, "inhibit-redisplay")? != Value::NIL { return Ok(false); }
-        let adhoc = value(self, "redisplay-adhoc-scroll-in-resize-mini-windows")? != Value::NIL;
+        let value = |vm: &mut Self, k: crate::known::Known| { let slot = vm.known_slot(k); vm.variable_value(slot) };
+        let mode = value(self, crate::known::Known::ResizeMiniWindows)?;
+        if value(self, crate::known::Known::InhibitRedisplay)? != Value::NIL { return Ok(false); }
+        let adhoc = value(self, crate::known::Known::AdhocScrollInResizeMiniWindows)? != Value::NIL;
         let (buffer, marker, width) = { let w = self.window(mini)?; (w.buffer, w.start, w.width) };
         let Ok(b) = self.shown_text(buffer) else { return Err("text buffer required".into()) };
         // A placeholder counts the columns of the character it stands for.
@@ -266,7 +266,7 @@ impl Vm {
         let spliced = self.splice_overlay_strings(mini, buffer, &text)?;
         let unit = self.window_state.line.max(1);
         let total = self.top_geometry(root)?.height;
-        let limit = value(self, "max-mini-window-height")?;
+        let limit = value(self, crate::known::Known::MaxMiniWindowHeight)?;
         let max = match self.object_if(limit) {
             Some(Object::Float(f)) => (f * f64::from(total)) as i64,
             _ => limit.integer_value().map_or(i64::from(total / 4), |n| n.saturating_mul(i64::from(unit))),
@@ -304,7 +304,7 @@ impl Vm {
         let old = self.top_geometry(root)?.mini_lines;
         // grow-only's shrink to one line, then the next cycle's growth
         // (window.c shrink_mini_window), in one step.
-        let exact = mode != self.display_symbol("grow-only") || empty || !self.minibuffer_active();
+        let exact = mode != self.known_symbol(crate::known::Known::GrowOnly) || empty || !self.minibuffer_active();
         if height > old || (exact && height != old) {
             self.top_geometry_mut(root)?.mini_lines = height;
             return Ok(true);

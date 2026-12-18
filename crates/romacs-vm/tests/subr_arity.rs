@@ -51,8 +51,14 @@ fn subr_arity_reports_current_native_handler_bounds() {
         ("#:vm2-closure-document", "(2 . 3)"),
     ] {
         let mut vm = Vm::new();
-        let source = format!("(subr-arity (symbol-function (intern \"{name}\")))");
-        let actual = vm.eval_source(&source).and_then(|value| value.display());
+        // The VM's own subrs (`#:vm2-...`) no Lisp name reaches: handed in.
+        let symbol = match vm.private_symbol(name) {
+            Some(symbol) => symbol.root(),
+            None => vm.eval_source(&format!("(intern \"{name}\")")).unwrap().root(),
+        };
+        vm.declare_special_rooted("subr-arity-test-symbol", &symbol).unwrap();
+        let source = "(subr-arity (symbol-function subr-arity-test-symbol))";
+        let actual = vm.eval_source(source).and_then(|value| value.display());
         assert_eq!(actual.as_deref(), Ok(expected), "{name}");
     }
 }

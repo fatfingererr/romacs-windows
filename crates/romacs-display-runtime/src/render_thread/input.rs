@@ -1,12 +1,12 @@
-//! Input translation and window chrome hit-testing.
+//! Input translation.
 
 use crate::host_types::FrontendKey;
+use crate::thread_comm::InputEvent;
 use romacs_display_protocol::TransportModifierBit;
-use winit::keyboard::{Key, NamedKey, NativeKey};
+use romacs_display_protocol::key_edge::KeyEdge;
+use winit::keyboard::{Key, KeyCode, NamedKey, NativeKey, PhysicalKey};
 
 use super::RenderApp;
-use super::frame_windows::GuiFrameWindowState;
-use super::state::WindowChrome;
 
 impl RenderApp {
     /// Preserve the toolkit's distinction between text and key identities.
@@ -311,137 +311,96 @@ impl RenderApp {
         };
         Some(printable.map_or(FrontendKey::Keysym(ch as u32), FrontendKey::Character))
     }
+}
 
-    /// Detect if the mouse is on a resize edge of a borderless window.
-    /// Returns the resize direction if within the border zone, or None.
-    pub(super) fn detect_resize_edge_for_chrome(
-        chrome: &WindowChrome,
-        logical_width: f32,
-        logical_height: f32,
-        x: f32,
-        y: f32,
-    ) -> Option<winit::window::ResizeDirection> {
-        use winit::window::ResizeDirection;
-        if chrome.decorations_enabled {
-            return None;
+/// The W3C `KeyboardEvent.code` of each physical key a key edge names
+/// (`crate::thread_comm::InputEvent::KeyEdge`). winit's `MetaLeft` and
+/// `MetaRight` are the Super keys outside macOS, and named so.
+const KEY_CODES: &[(KeyCode, &str)] = &[
+    (KeyCode::KeyA, "KeyA"), (KeyCode::KeyB, "KeyB"), (KeyCode::KeyC, "KeyC"), (KeyCode::KeyD, "KeyD"),
+    (KeyCode::KeyE, "KeyE"), (KeyCode::KeyF, "KeyF"), (KeyCode::KeyG, "KeyG"), (KeyCode::KeyH, "KeyH"),
+    (KeyCode::KeyI, "KeyI"), (KeyCode::KeyJ, "KeyJ"), (KeyCode::KeyK, "KeyK"), (KeyCode::KeyL, "KeyL"),
+    (KeyCode::KeyM, "KeyM"), (KeyCode::KeyN, "KeyN"), (KeyCode::KeyO, "KeyO"), (KeyCode::KeyP, "KeyP"),
+    (KeyCode::KeyQ, "KeyQ"), (KeyCode::KeyR, "KeyR"), (KeyCode::KeyS, "KeyS"), (KeyCode::KeyT, "KeyT"),
+    (KeyCode::KeyU, "KeyU"), (KeyCode::KeyV, "KeyV"), (KeyCode::KeyW, "KeyW"), (KeyCode::KeyX, "KeyX"),
+    (KeyCode::KeyY, "KeyY"), (KeyCode::KeyZ, "KeyZ"), (KeyCode::Digit0, "Digit0"), (KeyCode::Digit1, "Digit1"),
+    (KeyCode::Digit2, "Digit2"), (KeyCode::Digit3, "Digit3"), (KeyCode::Digit4, "Digit4"), (KeyCode::Digit5, "Digit5"),
+    (KeyCode::Digit6, "Digit6"), (KeyCode::Digit7, "Digit7"), (KeyCode::Digit8, "Digit8"), (KeyCode::Digit9, "Digit9"),
+    (KeyCode::ArrowUp, "ArrowUp"), (KeyCode::ArrowDown, "ArrowDown"), (KeyCode::ArrowLeft, "ArrowLeft"), (KeyCode::ArrowRight, "ArrowRight"),
+    (KeyCode::Space, "Space"), (KeyCode::Enter, "Enter"), (KeyCode::Escape, "Escape"), (KeyCode::Tab, "Tab"),
+    (KeyCode::Backspace, "Backspace"), (KeyCode::ControlLeft, "ControlLeft"), (KeyCode::ControlRight, "ControlRight"), (KeyCode::ShiftLeft, "ShiftLeft"),
+    (KeyCode::ShiftRight, "ShiftRight"), (KeyCode::AltLeft, "AltLeft"), (KeyCode::AltRight, "AltRight"), (KeyCode::Minus, "Minus"),
+    (KeyCode::Equal, "Equal"), (KeyCode::BracketLeft, "BracketLeft"), (KeyCode::BracketRight, "BracketRight"), (KeyCode::Backquote, "Backquote"),
+    (KeyCode::Comma, "Comma"), (KeyCode::Period, "Period"), (KeyCode::Slash, "Slash"), (KeyCode::Semicolon, "Semicolon"),
+    (KeyCode::Quote, "Quote"), (KeyCode::Backslash, "Backslash"), (KeyCode::Pause, "Pause"), (KeyCode::Insert, "Insert"),
+    (KeyCode::Delete, "Delete"), (KeyCode::Home, "Home"), (KeyCode::End, "End"), (KeyCode::PageUp, "PageUp"),
+    (KeyCode::PageDown, "PageDown"), (KeyCode::MetaLeft, "SuperLeft"), (KeyCode::MetaRight, "SuperRight"), (KeyCode::F1, "F1"),
+    (KeyCode::F2, "F2"), (KeyCode::F3, "F3"), (KeyCode::F4, "F4"), (KeyCode::F5, "F5"),
+    (KeyCode::F6, "F6"), (KeyCode::F7, "F7"), (KeyCode::F8, "F8"), (KeyCode::F9, "F9"),
+    (KeyCode::F10, "F10"), (KeyCode::F11, "F11"), (KeyCode::F12, "F12"),
+];
+
+/// The modifier keys a key edge names, each a bit of the set of those
+/// held, beside the modifier its family is. Alt is meta, as GNU's default
+/// makes it.
+const MODIFIER_KEYS: [(KeyCode, TransportModifierBit); 8] = [
+    (KeyCode::ShiftLeft, TransportModifierBit::Shift), (KeyCode::ShiftRight, TransportModifierBit::Shift),
+    (KeyCode::ControlLeft, TransportModifierBit::Ctrl), (KeyCode::ControlRight, TransportModifierBit::Ctrl),
+    (KeyCode::AltLeft, TransportModifierBit::Meta), (KeyCode::AltRight, TransportModifierBit::Meta),
+    (KeyCode::MetaLeft, TransportModifierBit::Super), (KeyCode::MetaRight, TransportModifierBit::Super),
+];
+
+/// The modifiers a key edge of CODE says held, from MASK, the platform's,
+/// and HELD, the modifier keys the edges saw down; and HELD after it. A
+/// modifier key's edge sets its family's bit while either of its keys is
+/// down, and clears it once neither is, whenever the platform's
+/// `ModifiersChanged` comes (on Wayland, after the key).
+fn edge_modifiers(mask: u32, held: u8, code: KeyCode, pressed: bool) -> (u32, u8) {
+    let Some(index) = MODIFIER_KEYS.iter().position(|(key, _)| *key == code) else { return (mask, held) };
+    let held = if pressed { held | 1 << index } else { held & !(1 << index) };
+    let family = MODIFIER_KEYS[index].1;
+    let down = MODIFIER_KEYS.iter().enumerate().any(|(other, (_, bit))| *bit == family && held & 1 << other != 0);
+    (if down { mask | family.mask() } else { mask & !family.mask() }, held)
+}
+
+/// KEY's W3C `KeyboardEvent.code`, for a key edge: `None` for a key the
+/// table does not name.
+pub(super) fn physical_key_code(key: PhysicalKey) -> Option<&'static str> {
+    let PhysicalKey::Code(code) = key else { return None };
+    KEY_CODES.iter().find(|(known, _)| *known == code).map(|&(_, name)| name)
+}
+
+impl RenderApp {
+    /// KEY's press or release, a REPEAT one or not, as a key edge for the
+    /// evaluator: only while it asked for them, and of a key the table
+    /// names. It goes besides the key's ordinary event.
+    pub(super) fn send_key_edge(&mut self, key: PhysicalKey, pressed: bool, repeat: bool) {
+        // A modifier can go down or up in a buffer that wants no edges.
+        let PhysicalKey::Code(code) = key else { return };
+        let (modifiers, held) = edge_modifiers(self.modifiers, self.edge_modifier_keys, code, pressed);
+        self.edge_modifier_keys = held;
+        if !self.key_edges {
+            return;
         }
-        let w = logical_width;
-        let h = logical_height;
-        let border = 5.0_f32;
-        let on_left = x < border;
-        let on_right = x >= w - border;
-        let on_top = y < border;
-        let on_bottom = y >= h - border;
-        match (on_left, on_right, on_top, on_bottom) {
-            (true, _, true, _) => Some(ResizeDirection::NorthWest),
-            (_, true, true, _) => Some(ResizeDirection::NorthEast),
-            (true, _, _, true) => Some(ResizeDirection::SouthWest),
-            (_, true, _, true) => Some(ResizeDirection::SouthEast),
-            (true, _, _, _) => Some(ResizeDirection::West),
-            (_, true, _, _) => Some(ResizeDirection::East),
-            (_, _, true, _) => Some(ResizeDirection::North),
-            (_, _, _, true) => Some(ResizeDirection::South),
-            _ => None,
+        let Some(code) = physical_key_code(key) else { return };
+        let event = self.comms.prepared_input(InputEvent::KeyEdge(KeyEdge { code: Some(code), pressed, repeat, modifiers }));
+        self.send_after_pointer(event);
+    }
+
+    /// The window lost focus: every key the evaluator heard held is let
+    /// go, as it will hear no release of them.
+    pub(super) fn reset_key_edges(&mut self) {
+        if self.key_edges {
+            let event = self.comms.prepared_input(InputEvent::KeyEdge(KeyEdge::RESET));
+            self.send_after_pointer(event);
         }
     }
 
-    /// Detect if the mouse is on a resize edge of the primary borderless window.
-    /// Returns the resize direction if within the border zone, or None.
-    #[cfg(test)]
-    pub(super) fn detect_resize_edge(
-        &self,
-        x: f32,
-        y: f32,
-    ) -> Option<winit::window::ResizeDirection> {
-        let (logical_width, logical_height) =
-            self.frame_windows
-                .primary_window()
-                .map_or((0.0, 0.0), |ws| {
-                    let (w, h) = ws.native_size();
-                    let s = ws.scale_factor() as f32;
-                    (w as f32 / s, h as f32 / s)
-                });
-        Self::detect_resize_edge_for_chrome(
-            self.frame_windows
-                .primary_window()
-                .expect("primary window state")
-                .chrome(),
-            logical_width,
-            logical_height,
-            x,
-            y,
-        )
-    }
-
-    /// Title bar button width in logical pixels.
-    pub(super) const TITLEBAR_BUTTON_WIDTH: f32 = 46.0;
-
-    /// Check if a point is in the custom title bar area.
-    /// Returns: 0 = not in title bar, 1 = drag area, 2 = close, 3 = maximize, 4 = minimize
-    pub(super) fn titlebar_hit_test_for_chrome(
-        chrome: &WindowChrome,
-        logical_width: f32,
-        x: f32,
-        y: f32,
-    ) -> u32 {
-        if chrome.decorations_enabled || chrome.titlebar_height <= 0.0 {
-            return 0;
-        }
-        let w = logical_width;
-        let tb_h = chrome.titlebar_height;
-        if y >= tb_h {
-            return 0; // Below title bar
-        }
-        // Buttons are on the right: [minimize] [maximize] [close]
-        let btn_w = Self::TITLEBAR_BUTTON_WIDTH;
-        let close_x = w - btn_w;
-        let max_x = w - btn_w * 2.0;
-        let min_x = w - btn_w * 3.0;
-        if x >= close_x {
-            2 // Close
-        } else if x >= max_x {
-            3 // Maximize
-        } else if x >= min_x {
-            4 // Minimize
-        } else {
-            1 // Drag area
-        }
-    }
-
-    /// Check if a point is in the primary custom title bar area.
-    /// Returns: 0 = not in title bar, 1 = drag area, 2 = close, 3 = maximize, 4 = minimize
-    #[cfg(test)]
-    pub(super) fn titlebar_hit_test(&self, x: f32, y: f32) -> u32 {
-        let (logical_width, _) = self
-            .frame_windows
-            .primary_window()
-            .map_or((0.0, 0.0), |ws| {
-                let (w, h) = ws.native_size();
-                let s = ws.scale_factor() as f32;
-                (w as f32 / s, h as f32 / s)
-            });
-        Self::titlebar_hit_test_for_chrome(
-            self.frame_windows
-                .primary_window()
-                .expect("primary window state")
-                .chrome(),
-            logical_width,
-            x,
-            y,
-        )
-    }
-
-    pub(super) fn frame_window_titlebar_hit_test(
-        window_state: &GuiFrameWindowState,
-        x: f32,
-        y: f32,
-    ) -> u32 {
-        Self::titlebar_hit_test_for_chrome(
-            window_state.chrome(),
-            window_state.native_size().0 as f32 / window_state.scale_factor() as f32,
-            x,
-            y,
-        )
+    /// Focus left: what this window's own key events said is held is
+    /// stale, and the evaluator lets every key edge go.
+    pub(super) fn forget_held_keys(&mut self) {
+        self.edge_modifier_keys = 0;
+        self.reset_key_edges();
     }
 }
 

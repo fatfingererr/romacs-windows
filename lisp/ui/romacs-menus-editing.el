@@ -57,6 +57,9 @@
   :group "Structure & Outline"
   org-cycle "Cycle visibility"
   org-meta-return "Insert heading or item"
+  org-toggle-checkbox
+  ("Toggle checkbox"
+   :if (lambda () (or (use-region-p) (org-at-item-p) (org-at-heading-p))))
   org-narrow-to-subtree "Narrow to subtree"
   :group "TODO & Schedule"
   org-todo "Change TODO state"
@@ -66,19 +69,26 @@
   :group "Links & Attach"
   org-insert-link "Insert link"
   org-open-at-point "Open link"
+  org-link-preview "Preview images"
   org-attach "Manage attachments"
   :row
   :group "Navigate & Headings"
   org-next-visible-heading "Next heading"
   org-previous-visible-heading "Previous heading"
   org-up-heading "Parent heading"
+  org-goto "Jump to heading"
   :group "Blocks & Tables"
+  org-insert-structure-template "Insert block"
   org-edit-special "Edit block"
   org-ctrl-c-ctrl-c "Run or refresh"
   org-table-field-info ("Show table field" :if #'org-at-table-p)
+  romacs-org-table-toggle-raw
+  ("Toggle raw table"
+   :if (lambda () (and (bound-and-true-p romacs-org-table-mode) (org-at-table-p))))
   :group "Clock & Export"
   org-clock-in "Clock in"
   org-clock-out "Clock out"
+  org-latex-preview "Preview LaTeX"
   org-export-dispatch "Export document")
 
 (keymap-popup-define romacs-menus-prog-map

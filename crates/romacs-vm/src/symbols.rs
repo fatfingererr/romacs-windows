@@ -3,11 +3,33 @@
 use crate::{GeneratedName, Result, Slot, SpecialKind, Value, Vm, data, known, names, obarray, prim, slots};
 pub(crate) mod with_pos;
 
+/// Whether a function cell's definition is a macro, and its `(macro .
+/// EXPANDER)` cons, which `symbol-function` returns (`Vm::define_function`).
+#[derive(Clone, Copy)]
+pub(crate) enum MacroCell {
+    /// Not a macro.
+    No,
+    /// A macro whose cons its definer was given (`fset`, `defalias`), kept
+    /// as GNU's function cell keeps it.
+    Given(Value),
+    /// A macro defined natively (`defmacro`): its cons is made once, here.
+    Made,
+}
+
 impl Vm {
     /// Publish a semantic function-cell write atomically with both invalidators.
     /// Slot stamps retain precise source-macro dependencies; the world epoch
     /// guards speculative dispatch, including intervening writes to other slots.
-    pub(crate) fn define_function(&mut self, slot: usize, value: Value, is_macro: bool) -> Result<()> {
+    /// VALUE is the callable or the macro's expander; `MACRO_CELL` its cons.
+    pub(crate) fn define_function(&mut self, slot: usize, value: Value, macro_cell: MacroCell) -> Result<()> {
+        let macro_cell = match macro_cell {
+            MacroCell::No => Value::NIL,
+            MacroCell::Given(cell) => cell,
+            MacroCell::Made => {
+                let tag = self.known_symbol(known::Known::Macro);
+                self.alloc_cons(tag, value)
+            }
+        };
         if self.tracking.is_some() {
             self.tracked_function(slot);
         }
@@ -22,7 +44,8 @@ impl Vm {
         let old = std::mem::replace(&mut self.slots[slot].function, value);
         self.charge_definition(old, value);
         let previous = std::mem::replace(&mut self.slots[slot].version, version);
-        self.slots[slot].is_macro = is_macro;
+        self.slots[slot].is_macro = macro_cell != Value::NIL;
+        self.slots[slot].macro_cell = macro_cell;
         self.world_version = world;
         self.command_set.changed(slot);
         if self.macro_record.named(slot) {
@@ -31,7 +54,7 @@ impl Vm {
         Ok(())
     }
 
-    /// Record whether `names' maps SLOT's name to SLOT.
+    /// Record whether `names` maps SLOT's name to SLOT.
     pub(crate) fn set_initial_obarray(&mut self, slot: usize, interned: bool) {
         self.slots.set_home(slot, if interned { slots::Home::Initial } else { slots::Home::Kept });
         // A void symbol's interning changes no command.
@@ -53,6 +76,33 @@ impl Vm {
         self.slots.get(slot).is_some_and(|s| s.home.reclaimable())
     }
 
+    /// The VM's own symbol NAME (`names::is_private`), made if need be:
+    /// what Rust hands its own state by, where `intern` gives Lisp's.
+    pub(crate) fn own_symbol(&mut self, name: &str) -> Value {
+        debug_assert!(names::is_private(name), "{name:?} is no VM name");
+        Value::reference(self.slot(name) + 1, 7)
+    }
+
+    /// Whether SYMBOL is one of the VM's own, which Lisp must not be handed.
+    pub(crate) fn vm_symbol(&self, symbol: Value) -> bool {
+        symbol.index_if(7).and_then(|n| n.checked_sub(1)).is_some_and(|slot| self.own_slot(slot))
+    }
+    /// Whether SLOT is one of the VM's own symbols: its private name names it.
+    pub(crate) fn own_slot(&self, slot: usize) -> bool {
+        self.symbol_names.get(slot).is_some_and(|name| names::is_private(name) && self.names.get(name) == Some(&slot))
+    }
+    /// Whether SLOT's symbol is found by its name on any VM of this build:
+    /// interned in the initial obarray, or one of the VM's own. A transfer
+    /// names such a symbol (`named_symbol`), and makes any other afresh.
+    pub(crate) fn named_slot(&self, slot: usize) -> bool {
+        self.in_initial_obarray(slot) || self.own_slot(slot)
+    }
+    /// The symbol key text NAME names here (`named_slot`): Lisp's by `intern`,
+    /// or the VM's own.
+    pub(crate) fn named_symbol(&mut self, name: &str) -> Value {
+        if names::is_private(name) { self.own_symbol(name) } else { self.intern(name) }
+    }
+
     pub(crate) fn slot(&mut self, name: &str) -> usize {
         match self.names.get(name) {
             Some(&i) => i,
@@ -60,13 +110,20 @@ impl Vm {
         }
     }
 
-    /// The slot of a new symbol interned in the initial obarray, named NAME
-    /// (key text) whose key (names.rs) is KEY: no name names it yet.
+    /// The slot of a new symbol named NAME (key text) whose key (names.rs) is
+    /// KEY: no name names it yet. It is interned in the initial obarray, or,
+    /// one of the VM's own (`names::is_private`), kept in none.
     pub(crate) fn new_slot(&mut self, name: &str, key: Box<[u8]>) -> usize {
         let i = self.slots.len();
-        self.names.insert_key(key, i);
+        let home = if names::is_private(name) {
+            self.names.insert_private(name, i);
+            slots::Home::Kept
+        } else {
+            self.names.insert_key(key, i);
+            slots::Home::Initial
+        };
         self.symbol_names.push(name.to_owned());
-        self.slots.push(Slot::with_home(slots::Home::Initial));
+        self.slots.push(Slot::with_home(home));
         let was_unmade = self.unmade_specials.remove(name);
         if was_unmade { self.slots.set_special(i, true); }
         self.initialize_variable_redirect(name, i);

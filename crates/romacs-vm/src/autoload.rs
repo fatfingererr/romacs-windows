@@ -92,8 +92,7 @@ impl Vm {
                 return Ok(Value::NIL);
             }
             if is_macro {
-                let tag = self.intern("macro");
-                return Ok(self.alloc_cons(tag, f));
+                return Ok(cell.macro_cell);
             }
             v = f;
             steps += 1;
@@ -235,7 +234,7 @@ impl Vm {
                         Ok((tag, body)) if self.symbol_named(tag, "macro") => (body, true),
                         _ => (old, false),
                     };
-                    self.define_function(slot, definition, is_macro).expect("function version exhausted");
+                    self.define_function(slot, definition, if is_macro { symbols::MacroCell::Given(old) } else { symbols::MacroCell::No }).expect("function version exhausted");
                 }
             }
             tail = next;
@@ -257,12 +256,7 @@ impl Vm {
         if old == Value::UNBOUND || old == Value::NIL {
             return;
         }
-        let old = if is_macro {
-            let tag = self.intern("macro");
-            self.alloc_cons(tag, old)
-        } else {
-            old
-        };
+        let old = if is_macro { cell.macro_cell } else { old };
         let record = self.alloc_cons(Value::reference(slot + 1, 7), old);
         let tail = self.var(queue);
         let tail = if tail == Value::TRUE { Value::NIL } else { tail };

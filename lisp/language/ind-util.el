@@ -673,6 +673,15 @@ Each encodes as the table says; decoding gives another character
 for its bytes.  A table entry whose bytes are ASCII (a character
 with no ISCII form) is not decoded either.")
 
+(defconst indian-is13194-halant-forms
+  '(("\u094d\u200c" . "\xe8\xe8")   ; explicit halant: virama and ZWNJ
+    ("\u094d\u200d" . "\xe8\xe9"))  ; soft halant: virama and ZWJ
+  "Two-character Devanagari sequences and their ISCII bytes, as (TEXT . BYTES).
+IS 13194 writes an explicit halant as halant twice and a soft halant
+as halant and nukta; Unicode codes them as virama followed by ZWNJ
+and by ZWJ.  Both conversions match these before the table's single
+characters.")
+
 (dlet
     ;;Unicode vs IS13194  ;; only Devanagari is supported now.
     ((ucs-devanagari-to-is13194-alist
@@ -829,6 +838,9 @@ with no ISCII form) is not decoded either.")
        (unless (or (string-match-p "\\`[[:ascii:]]*\\'" (cdr x))
                    (memq (car x) indian-is13194-decode-exclusions))
          (puthash (string-to-multibyte (cdr x)) (char-to-string (car x)) (eval hashtable))))
+     (when (eq script 'devanagari)
+       (dolist (x indian-is13194-halant-forms)
+         (puthash (string-to-multibyte (cdr x)) (car x) (eval hashtable))))
       (set regexp (indian-is13194-regexp-of-hashtbl-keys (eval hashtable))))))
 
 (defvar is13194-default-repertory 'devanagari)
@@ -871,7 +883,8 @@ with no ISCII form) is not decoded either.")
 
 (defvar indian-ucs-to-is13194-regexp
   ;; only Devanagari is supported now.
-  (concat "[" (char-to-string #x0900)
+  (concat (regexp-opt (mapcar #'car indian-is13194-halant-forms))
+          "\\|[" (char-to-string #x0900)
           "-" (char-to-string #x097f) "]")
   "Regexp that matches to conversion.")
 
@@ -888,8 +901,9 @@ Return new end position."
 	(while (re-search-forward indian-ucs-to-is13194-regexp nil t)
 	  (replace-match
 	   (string-to-multibyte
-	    (get-char-code-property (string-to-char (match-string 0))
-				    'iscii))
+	    (or (cdr (assoc (match-string 0) indian-is13194-halant-forms))
+	        (get-char-code-property (string-to-char (match-string 0))
+				        'iscii)))
 	   t t));; )
       (point-max))))
 

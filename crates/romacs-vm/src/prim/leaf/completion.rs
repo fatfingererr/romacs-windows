@@ -2,18 +2,21 @@ use super::*;
 use crate::regexp::Translation;
 use romacs_regex::{CaseTable, CaseTranslation};
 
+/// A canon table's case ranges: START, END and what they map to (negative: themselves).
+type CaseRanges = std::sync::Arc<Vec<(u32, u32, i64)>>;
+/// Each component's match spans, or None where it did not match.
+type ComponentSpans = Vec<Option<Vec<(usize, usize)>>>;
+
 #[derive(Debug)]
 struct CompletionCase {
-    ranges: std::sync::Arc<Vec<(u32, u32, i64)>>,
+    ranges: CaseRanges,
 }
 
 impl CaseTable for CompletionCase {
     fn translate(&self, code: u32) -> u32 {
         let at = self.ranges.partition_point(|&(start, _, _)| start <= code);
-        if let Some(&(_, end, mapped)) = at.checked_sub(1).and_then(|i| self.ranges.get(i)) {
-            if code <= end {
-                return if mapped < 0 { code } else { mapped as u32 };
-            }
+        if let Some(&(_, end, mapped)) = at.checked_sub(1).and_then(|i| self.ranges.get(i)) && code <= end {
+            return if mapped < 0 { code } else { mapped as u32 };
         }
         CaseTranslation::canonicalize_char(code)
     }
@@ -22,9 +25,6 @@ impl CaseTable for CompletionCase {
     }
     fn folds_into_ascii(&self, _: u64, _: bool) -> Option<bool> {
         Some(true)
-    }
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
     }
 }
 
@@ -95,7 +95,7 @@ impl Leaf<'_> {
     /// resumes after each call. A predicate that changes the table's
     /// entries in place during the walk is not seen until the next walk.
     fn walk_case_ranges(&mut self, canon: Value, walk: Option<u64>)
-        -> std::result::Result<std::sync::Arc<Vec<(u32, u32, i64)>>, Fault> {
+        -> std::result::Result<CaseRanges, Fault> {
         let root = match self.vm.object_if(canon) {
             Some(data::Object::CharTable(table)) => std::sync::Arc::as_ptr(table.root()) as usize,
             _ => 0,
@@ -206,8 +206,10 @@ struct OrderlessRegexps {
 /// pieces (character codes) when it has one.
 pub(crate) struct OrderlessSpec {
     pub regexp: Value,
-    pub native: Option<(crate::orderless::Style, Vec<Vec<u32>>)>,
+    pub native: Option<NativeSpec>,
 }
+/// A component's native matcher: its style and its words' characters.
+pub(crate) type NativeSpec = (crate::orderless::Style, Vec<Vec<u32>>);
 
 impl Leaf<'_> {
     /// SPECS ready to match, ignoring case when FOLD as `all-completions'
@@ -272,7 +274,7 @@ impl Leaf<'_> {
     /// match when no group took part; None for a component that does not
     /// match.  When ALL, stop at the first such.
     pub(crate) fn orderless_find(&mut self, pass: &mut OrderlessPass, string: Value, all: bool)
-        -> std::result::Result<Vec<Option<Vec<(usize, usize)>>>, Fault> {
+        -> std::result::Result<ComponentSpans, Fault> {
         let (ascii, unibyte_raw) = self.orderless_text(pass, string)?;
         let mut found = Vec::with_capacity(pass.natives.len());
         for i in 0..pass.natives.len() {

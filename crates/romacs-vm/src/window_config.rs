@@ -132,10 +132,9 @@ impl Vm {
         // A circular value saves nothing, as GNU resets it.
         for _ in 0..4096 {
             let Ok((entry, rest)) = self.cons_pair(tail) else { return Ok(out) };
-            if let Ok((parameter, persistence)) = self.cons_pair(entry) {
-                if persistence != Value::NIL {
-                    out.push(parameter);
-                }
+            if let Ok((parameter, persistence)) = self.cons_pair(entry)
+                && persistence != Value::NIL {
+                out.push(parameter);
             }
             tail = rest;
         }
@@ -397,7 +396,7 @@ impl Vm {
             self.window_mut(window)?.use_time = count;
             let buffer = self.window(window)?.buffer;
             self.set_buffer_cell(buffer);
-            self.record_buffer_model(buffer);
+            self.record_buffer_model(buffer)?;
             recorded = Some(buffer);
         }
         self.display_state.version += 1;

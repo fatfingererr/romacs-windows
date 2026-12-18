@@ -1,12 +1,10 @@
 //! UI overlay rendering methods for WgpuRenderer.
 
 use super::super::glyph_atlas::{
-    AnyAtlasEntry, GlyphAtlasHandle, GlyphKey, GlyphMaterialKind, SubpixelRequest, WgpuGlyphAtlas,
+    AnyAtlasEntry, GlyphAtlasHandle, GlyphMaterialKind, SubpixelRequest, WgpuGlyphAtlas,
 };
-use super::super::vertex::{GlyphVertex, RectVertex, RoundedRectVertex, Uniforms};
+use super::super::vertex::{GlyphVertex, RectVertex};
 use super::WgpuRenderer;
-use cosmic_text::SubpixelBin;
-use romacs_display_protocol::font::GlyphSampling;
 use romacs_display_protocol::types::{Color, FaceId};
 
 /// One line in the existing overlay glyph atlas. Positions and bounds are
@@ -28,6 +26,15 @@ impl BadgeLine {
     }
 }
 
+/// The face text asked for with none draws in, with the face id and size
+/// bits its glyph keys carry.
+fn default_face_key(atlas: &WgpuGlyphAtlas) -> (Option<std::sync::Arc<romacs_display_protocol::Face>>, FaceId, u32) {
+    let face = atlas.default_face();
+    let (face_id, font_size_bits) =
+        face.as_deref().map_or((FaceId::new(0), 0.0_f32.to_bits()), |face| (face.id, face.font_size.to_bits()));
+    (face, face_id, font_size_bits)
+}
+
 impl WgpuRenderer {
     pub(super) fn shape_badge_line(
         &self,
@@ -40,22 +47,16 @@ impl WgpuRenderer {
         for (text, ink) in pieces {
             // The composed atlas retains the shaped runs and pins the
             // pages on a cache hit, even across a long still interval.
-            let handles = atlas.get_or_create_composed_atlas(
+            let handle = atlas.get_or_create_composed_atlas(
                 &self.device, &self.queue, text, face.id, face.font_size.to_bits(),
-                Some(face), SubpixelBin::Zero, SubpixelBin::Zero, SubpixelRequest::Disabled,
+                Some(face), SubpixelRequest::Disabled,
             )?;
-            let first = handles.first()?.entry.metrics().bearing_x.min(0.0);
-            let origin = line.width - first;
-            let mut end = origin;
-            for handle in handles {
-                let metrics = handle.entry.metrics();
-                let rect = handle.entry.rect();
-                line.top = line.top.min(-metrics.bearing_y);
-                line.bottom = line.bottom.max(rect.height() as f32 - metrics.bearing_y);
-                end = end.max(origin + metrics.bearing_x + rect.width() as f32);
-                line.glyphs.push((handle, origin, [ink.r, ink.g, ink.b, 1.0]));
-            }
-            line.width = end + gap;
+            let (metrics, rect) = (handle.entry.metrics(), handle.entry.rect());
+            let origin = line.width - metrics.bearing_x.min(0.0);
+            line.top = line.top.min(-metrics.bearing_y);
+            line.bottom = line.bottom.max(rect.height() as f32 - metrics.bearing_y);
+            line.glyphs.push((handle, origin, [ink.r, ink.g, ink.b, 1.0]));
+            line.width = (origin + metrics.bearing_x + rect.width() as f32).max(origin) + gap;
         }
         line.width -= gap;
         Some(line)
@@ -74,7 +75,7 @@ impl WgpuRenderer {
         let mut glyphs = line.glyphs.into_iter()
             .map(|(handle, x, color)| (handle, (origin[0] + x) / scale, y, color))
             .collect::<Vec<_>>();
-        let draw = self.parameters(screen.map(|edge| edge / scale), 0.0);
+        let draw = self.parameters(screen.map(|edge| edge / scale));
         self.render_overlay_glyphs(view, &mut glyphs, atlas, &draw);
     }
 
@@ -106,7 +107,7 @@ impl WgpuRenderer {
         }
 
         let mut vertices: Vec<GlyphVertex> = Vec::with_capacity(glyphs.len() * 6);
-        let mut page_ids: Vec<(GlyphMaterialKind, u32, GlyphSampling)> =
+        let mut page_ids: Vec<(GlyphMaterialKind, u32)> =
             Vec::with_capacity(glyphs.len());
 
         let font_ascent = glyph_atlas.default_font_ascent();
@@ -157,7 +158,7 @@ impl WgpuRenderer {
                     color: *color,
                 },
             ]);
-            page_ids.push(entry.binding_id_value());
+            page_ids.push(entry.page_id_value());
         }
 
         let Some(buffer) = self
@@ -199,7 +200,7 @@ impl WgpuRenderer {
             while i < glyphs.len() {
                 let (handle, _, _, _) = &glyphs[i];
                 let entry = handle.entry;
-                let page_id = entry.binding_id_value();
+                let page_id = entry.page_id_value();
                 let batch_start = vert_idx;
                 vert_idx += 6;
                 i += 1;
@@ -226,267 +227,6 @@ impl WgpuRenderer {
         self.submit_commands(Some(encoder.finish()));
     }
 
-    /// Render a custom title bar overlay for borderless/undecorated windows.
-    /// Draws a dark bar at the top with the window title and close/maximize/minimize buttons.
-    pub fn render_custom_titlebar(
-        &mut self,
-        view: &wgpu::TextureView,
-        title: &str,
-        titlebar_height: f32,
-        hover: u32,
-        frame_bg: Option<(f32, f32, f32)>,
-        glyph_atlas: &mut WgpuGlyphAtlas,
-        surface_width: u32,
-        surface_height: u32,
-    ) {
-        let logical_w = surface_width as f32 / self.scale_factor;
-        let logical_h = surface_height as f32 / self.scale_factor;
-        let uniforms = Uniforms {
-            screen_size: [logical_w, logical_h],
-            time: 0.0,
-            content_alpha: 1.0,
-        };
-        let draw = self.parameters(uniforms.screen_size, uniforms.time);
-
-        let tb_h = titlebar_height;
-        let btn_w = 46.0_f32;
-
-        // Derive colors from frame background (already in linear space) or fallback
-        let bg_color = if let Some((r, g, b)) = frame_bg {
-            // Slightly darken the frame bg for the title bar
-            Color::new(r * 0.85, g * 0.85, b * 0.85, 0.95)
-        } else {
-            Color::new(0.12, 0.12, 0.14, 0.95).srgb_to_linear()
-        };
-        // Determine if theme is light or dark based on luminance
-        let luminance = bg_color.r * 0.299 + bg_color.g * 0.587 + bg_color.b * 0.114;
-        let is_light = luminance > 0.3;
-
-        let border_color = if is_light {
-            Color::new(bg_color.r * 0.8, bg_color.g * 0.8, bg_color.b * 0.8, 1.0)
-        } else {
-            Color::new(
-                (bg_color.r + 0.05).min(1.0),
-                (bg_color.g + 0.05).min(1.0),
-                (bg_color.b + 0.05).min(1.0),
-                1.0,
-            )
-        };
-        let close_hover_color = Color::new(0.9, 0.2, 0.2, 0.9).srgb_to_linear();
-        let btn_hover_color = if is_light {
-            Color::new(0.0, 0.0, 0.0, 0.1)
-        } else {
-            Color::new(1.0, 1.0, 1.0, 0.1)
-        };
-        let text_color = if is_light {
-            let c = Color::new(0.15, 0.15, 0.15, 1.0).srgb_to_linear();
-            [c.r, c.g, c.b, c.a]
-        } else {
-            let c = Color::new(0.8, 0.8, 0.82, 1.0).srgb_to_linear();
-            [c.r, c.g, c.b, c.a]
-        };
-        let btn_icon_color = if is_light {
-            let c = Color::new(0.3, 0.3, 0.3, 1.0).srgb_to_linear();
-            [c.r, c.g, c.b, c.a]
-        } else {
-            let c = Color::new(0.7, 0.7, 0.72, 1.0).srgb_to_linear();
-            [c.r, c.g, c.b, c.a]
-        };
-        let close_icon_hover = {
-            let c = Color::new(1.0, 1.0, 1.0, 1.0).srgb_to_linear();
-            [c.r, c.g, c.b, c.a]
-        };
-
-        // === Pass 1: Background and button rectangles ===
-        let mut rect_vertices: Vec<RectVertex> = Vec::new();
-
-        // Title bar background
-        self.add_rect(&mut rect_vertices, 0.0, 0.0, logical_w, tb_h, &bg_color);
-
-        // Bottom border (1px)
-        self.add_rect(
-            &mut rect_vertices,
-            0.0,
-            tb_h - 1.0,
-            logical_w,
-            1.0,
-            &border_color,
-        );
-
-        // Button positions
-        let close_x = logical_w - btn_w;
-        let max_x = logical_w - btn_w * 2.0;
-        let min_x = logical_w - btn_w * 3.0;
-
-        // Button hover highlights
-        // hover: 0=none, 2=close, 3=maximize, 4=minimize
-        if hover == 2 {
-            self.add_rect(
-                &mut rect_vertices,
-                close_x,
-                0.0,
-                btn_w,
-                tb_h,
-                &close_hover_color,
-            );
-        } else if hover == 3 {
-            self.add_rect(
-                &mut rect_vertices,
-                max_x,
-                0.0,
-                btn_w,
-                tb_h,
-                &btn_hover_color,
-            );
-        } else if hover == 4 {
-            self.add_rect(
-                &mut rect_vertices,
-                min_x,
-                0.0,
-                btn_w,
-                tb_h,
-                &btn_hover_color,
-            );
-        }
-
-        // Subtle button separator lines
-        let sep_color = Color::new(0.2, 0.2, 0.22, 0.5).srgb_to_linear();
-        self.add_rect(
-            &mut rect_vertices,
-            close_x,
-            4.0,
-            1.0,
-            tb_h - 8.0,
-            &sep_color,
-        );
-        self.add_rect(&mut rect_vertices, max_x, 4.0, 1.0, tb_h - 8.0, &sep_color);
-        self.add_rect(&mut rect_vertices, min_x, 4.0, 1.0, tb_h - 8.0, &sep_color);
-
-        // Render rect pass
-        if let Some(rect_buffer) =
-            self.arenas
-                .rect
-                .upload(&self.device, &self.queue, &rect_vertices)
-        {
-            let mut encoder = self
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("Titlebar Rect Encoder"),
-                });
-            {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("Titlebar Rect Pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
-                        },
-                        depth_slice: None,
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                pass.set_pipeline(&self.pipelines.rect);
-                pass.set_bind_group(0, draw.binding(), &[]);
-                pass.set_vertex_buffer(0, rect_buffer.buffer_slice());
-                pass.draw(0..rect_vertices.len() as u32, 0..1);
-            }
-            self.submit_commands(Some(encoder.finish()));
-        }
-
-        // === Pass 2: Title text and button icons ===
-        let font_size = glyph_atlas.default_font_size();
-        let char_width = glyph_atlas.default_char_width();
-        let font_size_bits = 0.0_f32.to_bits();
-        let mut overlay_glyphs: Vec<(GlyphAtlasHandle, f32, f32, [f32; 4])> = Vec::new();
-
-        // Center title text
-        let title_pixel_width = title.chars().count() as f32 * char_width;
-        let title_x = (logical_w - title_pixel_width) / 2.0;
-        let title_y = (tb_h - font_size) / 2.0;
-
-        for (ci, ch) in title.chars().enumerate() {
-            let key = GlyphKey::new(ch as u32, FaceId::new(0), font_size_bits, SubpixelBin::Zero, SubpixelBin::Zero);
-            if let Some(handle) = glyph_atlas.get_or_create_atlas(
-                &self.device,
-                &self.queue,
-                &key,
-                None,
-                SubpixelRequest::Disabled,
-            ) {
-                overlay_glyphs.push((
-                    handle,
-                    title_x + ci as f32 * char_width,
-                    title_y,
-                    text_color,
-                ));
-            }
-        }
-
-        // Button icons: minimize (─), maximize (□), close (×)
-        let btn_center_y = (tb_h - font_size) / 2.0;
-        let min_color = if hover == 4 {
-            text_color
-        } else {
-            btn_icon_color
-        };
-        let max_color = if hover == 3 {
-            text_color
-        } else {
-            btn_icon_color
-        };
-        let close_color = if hover == 2 {
-            close_icon_hover
-        } else {
-            btn_icon_color
-        };
-
-        // Minimize: ─ (U+2500)
-        let min_icon_x = min_x + (btn_w - char_width) / 2.0;
-        let min_key = GlyphKey::new(0x2500, FaceId::new(0), font_size_bits, SubpixelBin::Zero, SubpixelBin::Zero);
-        if let Some(handle) = glyph_atlas.get_or_create_atlas(
-            &self.device,
-            &self.queue,
-            &min_key,
-            None,
-            SubpixelRequest::Disabled,
-        ) {
-            overlay_glyphs.push((handle, min_icon_x, btn_center_y, min_color));
-        }
-
-        // Maximize: □ (U+25A1)
-        let max_icon_x = max_x + (btn_w - char_width) / 2.0;
-        let max_key = GlyphKey::new(0x25A1, FaceId::new(0), font_size_bits, SubpixelBin::Zero, SubpixelBin::Zero);
-        if let Some(handle) = glyph_atlas.get_or_create_atlas(
-            &self.device,
-            &self.queue,
-            &max_key,
-            None,
-            SubpixelRequest::Disabled,
-        ) {
-            overlay_glyphs.push((handle, max_icon_x, btn_center_y, max_color));
-        }
-
-        // Close: × (U+00D7)
-        let close_icon_x = close_x + (btn_w - char_width) / 2.0;
-        let close_key = GlyphKey::new(0x00D7, FaceId::new(0), font_size_bits, SubpixelBin::Zero, SubpixelBin::Zero);
-        if let Some(handle) = glyph_atlas.get_or_create_atlas(
-            &self.device,
-            &self.queue,
-            &close_key,
-            None,
-            SubpixelRequest::Disabled,
-        ) {
-            overlay_glyphs.push((handle, close_icon_x, btn_center_y, close_color));
-        }
-
-        self.render_overlay_glyphs(view, &mut overlay_glyphs, glyph_atlas, &draw);
-    }
-
     /// Render IME preedit text at the cursor position with underline.
     pub fn render_ime_preedit(
         &mut self,
@@ -505,36 +245,26 @@ impl WgpuRenderer {
 
         let logical_w = surface_width as f32 / self.scale_factor;
         let logical_h = surface_height as f32 / self.scale_factor;
-        let uniforms = Uniforms {
-            screen_size: [logical_w, logical_h],
-            time: 0.0,
-            content_alpha: 1.0,
-        };
-        let draw = self.parameters(uniforms.screen_size, uniforms.time);
+        let draw = self.parameters([logical_w, logical_h]);
 
-        let font_size_bits = 0.0_f32.to_bits();
         // A preedit update is one replaceable Unicode text run.  Shape it as
         // a whole, just like ordinary frame text: advancing once per Rust
         // `char` is incorrect for fallback CJK fonts, combining marks,
-        // ligatures, emoji sequences, and bidirectional scripts.
+        // ligatures, emoji sequences, and bidirectional scripts.  It draws in
+        // the frame's default face, in the font layout resolved for it.
+        let (face, face_id, font_size_bits) = default_face_key(glyph_atlas);
         let shaped_preedit = glyph_atlas.get_or_create_composed_atlas(
             &self.device,
             &self.queue,
             preedit_text,
-            FaceId::new(0),
+            face_id,
             font_size_bits,
-            None,
-            SubpixelBin::Zero,
-            SubpixelBin::Zero,
+            face.as_deref(),
             SubpixelRequest::Disabled,
         );
-        let preedit_width = shaped_preedit.as_ref().map_or_else(
+        let preedit_width = shaped_preedit.map_or_else(
             || preedit_text.chars().count() as f32 * glyph_atlas.default_char_width(),
-            |handles| {
-                handles
-                    .first()
-                    .map_or(0.0, |handle| handle.advance_width / self.scale_factor)
-            },
+            |handle| handle.advance_width / self.scale_factor,
         );
 
         // Background and underline rects
@@ -599,243 +329,8 @@ impl WgpuRenderer {
             let c = Color::new(1.0, 1.0, 1.0, 1.0).srgb_to_linear();
             [c.r, c.g, c.b, c.a]
         };
-        let mut overlay_glyphs: Vec<(GlyphAtlasHandle, f32, f32, [f32; 4])> = shaped_preedit
-            .map(|handles| {
-                handles
-                    .into_iter()
-                    .map(|handle| (handle, px + 2.0, py, text_color))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut overlay_glyphs: Vec<(GlyphAtlasHandle, f32, f32, [f32; 4])> =
+            shaped_preedit.map(|handle| (handle, px + 2.0, py, text_color)).into_iter().collect();
         self.render_overlay_glyphs(view, &mut overlay_glyphs, glyph_atlas, &draw);
-    }
-
-    /// Render a visual bell flash overlay (semi-transparent white rectangle fading out).
-    /// Render an FPS counter overlay in the top-right corner.
-    /// Render a corner mask to clip the window to a rounded rectangle.
-    /// Uses dst = dst * src_alpha blend mode to zero out pixels outside
-    /// the rounded rect shape.
-    pub fn render_corner_mask(
-        &mut self,
-        view: &wgpu::TextureView,
-        corner_radius: f32,
-        surface_width: u32,
-        surface_height: u32,
-    ) {
-        let logical_w = surface_width as f32 / self.scale_factor;
-        let logical_h = surface_height as f32 / self.scale_factor;
-        let uniforms = Uniforms {
-            screen_size: [logical_w, logical_h],
-            time: 0.0,
-            content_alpha: 1.0,
-        };
-        let draw = self.parameters(uniforms.screen_size, uniforms.time);
-
-        // Filled rounded rect covering the whole frame with alpha=1 inside, 0 outside.
-        // border_width=0 triggers filled mode in the shader.
-        let mut vertices: Vec<RoundedRectVertex> = Vec::new();
-        self.add_rounded_rect(
-            &mut vertices,
-            0.0,
-            0.0,
-            logical_w,
-            logical_h,
-            0.0, // border_width=0 → filled mode
-            corner_radius,
-            &Color::new(1.0, 1.0, 1.0, 1.0), // white, alpha=1
-        );
-
-        let Some(buffer) = self
-            .arenas
-            .rounded
-            .upload(&self.device, &self.queue, &vertices)
-        else {
-            return;
-        };
-
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Corner Mask Encoder"),
-            });
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Corner Mask Pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(&self.pipelines.corner_mask);
-            pass.set_bind_group(0, draw.binding(), &[]);
-            pass.set_vertex_buffer(0, buffer.buffer_slice());
-            pass.draw(0..vertices.len() as u32, 0..1);
-        }
-        self.submit_commands(Some(encoder.finish()));
-    }
-
-    pub fn render_fps_overlay(
-        &mut self,
-        view: &wgpu::TextureView,
-        lines: &[String],
-        glyph_atlas: &mut WgpuGlyphAtlas,
-        surface_width: u32,
-        surface_height: u32,
-    ) {
-        if lines.is_empty() {
-            return;
-        }
-
-        let logical_w = surface_width as f32 / self.scale_factor;
-        let logical_h = surface_height as f32 / self.scale_factor;
-        let draw = self.parameters([logical_w, logical_h], 0.0);
-        let char_width = glyph_atlas.default_char_width();
-        let line_height = glyph_atlas.default_line_height();
-        let (padding, line_spacing) = (4.0, 2.0);
-        let columns = lines.iter().map(|line| line.chars().count()).max().unwrap_or(0);
-        let num_lines = lines.len() as f32;
-        let badge_w = columns as f32 * char_width + padding * 2.0;
-        let badge_h = num_lines * line_height + (num_lines - 1.0) * line_spacing + padding * 2.0;
-        let badge_x = logical_w - badge_w - 4.0;
-        let badge_y = 4.0;
-        let badge = romacs_display_protocol::Rect::new(badge_x, badge_y, badge_w, badge_h);
-        self.draw_fps_badge_backing(view, badge, &draw);
-
-        let mut overlay_glyphs: Vec<(GlyphAtlasHandle, f32, f32, [f32; 4])> = Vec::new();
-        for (li, line) in lines.iter().enumerate() {
-            let y = badge_y + padding + li as f32 * (line_height + line_spacing);
-            for (ci, ch) in line.chars().enumerate() {
-                let key = GlyphKey::new(ch as u32, FaceId::new(0), 0.0_f32.to_bits(), SubpixelBin::Zero, SubpixelBin::Zero);
-                if let Some(handle) = glyph_atlas.get_or_create_atlas(
-                    &self.device,
-                    &self.queue,
-                    &key,
-                    None,
-                    SubpixelRequest::Disabled,
-                ) {
-                    overlay_glyphs.push((
-                        handle,
-                        badge_x + padding + ci as f32 * char_width,
-                        y,
-                        [0.0, 1.0, 0.0, 1.0],
-                    ));
-                }
-            }
-        }
-        self.render_overlay_glyphs(view, &mut overlay_glyphs, glyph_atlas, &draw);
-    }
-
-    fn draw_fps_badge_backing(
-        &mut self,
-        view: &wgpu::TextureView,
-        badge: romacs_display_protocol::Rect,
-        draw: &super::draw::DrawParameters,
-    ) {
-        let bg = Color::new(0.0, 0.0, 0.0, 0.6);
-        let mut rect_vertices: Vec<RectVertex> = Vec::new();
-        self.add_rect(&mut rect_vertices, badge.x, badge.y, badge.width, badge.height, &bg);
-
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Badge Rect Encoder"),
-            });
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Badge Rect Pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_bind_group(0, draw.binding(), &[]);
-            self.draw_rect_vertex_layer(&mut pass, &rect_vertices);
-        }
-        self.submit_commands(Some(encoder.finish()));
-    }
-
-    pub fn render_visual_bell(
-        &mut self,
-        view: &wgpu::TextureView,
-        surface_width: u32,
-        surface_height: u32,
-        alpha: f32,
-    ) {
-        let logical_w = surface_width as f32 / self.scale_factor;
-        let logical_h = surface_height as f32 / self.scale_factor;
-        let uniforms = Uniforms {
-            screen_size: [logical_w, logical_h],
-            time: 0.0,
-            content_alpha: 1.0,
-        };
-        let draw = self.parameters(uniforms.screen_size, uniforms.time);
-
-        // Semi-transparent white overlay in linear space
-        let flash_color = Color::new(1.0, 1.0, 1.0, alpha).srgb_to_linear();
-
-        let mut rect_vertices: Vec<RectVertex> = Vec::new();
-        self.add_rect(
-            &mut rect_vertices,
-            0.0,
-            0.0,
-            logical_w,
-            logical_h,
-            &flash_color,
-        );
-
-        let Some(rect_buffer) = self
-            .arenas
-            .rect
-            .upload(&self.device, &self.queue, &rect_vertices)
-        else {
-            return;
-        };
-
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Visual Bell Encoder"),
-            });
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Visual Bell Pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(&self.pipelines.rect);
-            pass.set_bind_group(0, draw.binding(), &[]);
-            pass.set_vertex_buffer(0, rect_buffer.buffer_slice());
-            pass.draw(0..rect_vertices.len() as u32, 0..1);
-        }
-        self.submit_commands(Some(encoder.finish()));
     }
 }

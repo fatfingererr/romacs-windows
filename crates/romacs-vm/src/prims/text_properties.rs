@@ -75,9 +75,9 @@ fn changed(cx: &mut Leaf<'_>, before: Value, saved: &[Value]) -> Next {
     let edit = edit_of(cx, saved[0], saved[3])?;
     let chars = cx.bigint_value(saved[5]).and_then(|n| u64::try_from(n).ok()).expect("chars register");
     let retry = Retry { chars, plist: saved[6], start: saved[7], end: saved[8],
-        position: saved[9].integer_value().unwrap(), length: saved[10].integer_value().unwrap() };
+        position: saved[9].integer_value().unwrap(), length: saved[10].integer_value().unwrap(), hooks: saved[11] == Value::NIL };
     let watches = saved[0].integer_value() != Some(6);
-    let Some((beg, end)) = cx.property_finish(&edit, saved[1], saved[2], saved[4], retry, watches, saved[11] == Value::NIL)? else {
+    let Some((beg, end)) = cx.property_finish(&edit, saved[1], saved[2], saved[4], retry, watches)? else {
         return Ok(Step::Done(Value::NIL));
     };
     let overlays = super::insdel::found_overlays(cx, before);

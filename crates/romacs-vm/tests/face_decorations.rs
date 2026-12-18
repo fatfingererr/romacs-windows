@@ -9,6 +9,7 @@
 use romacs_layout_input::{Face, Line, WindowSnapshot};
 use romacs_vm::Vm;
 #[path = "support/gui_probe.rs"]
+#[expect(dead_code, reason = "uses the session, not the probe runner")]
 mod gui_probe;
 use gui_probe::gnu_session;
 

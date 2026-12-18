@@ -164,7 +164,7 @@ the existing edit buffer."
   :package-version '(Org . "8.0")
   :type 'boolean)
 
-(defcustom org-src-window-setup 'reorganize-frame
+(defcustom org-src-window-setup 'split-window-below
   "How the source code edit buffer should be displayed.
 Possible values for this option are:
 
@@ -234,6 +234,20 @@ The shells are associated with `sh-mode'."
     ("sqlite" . sql)
     ("toml" . conf-toml)
     ("shell" . sh)
+    ;; Each language whose grammar Romacs ships edits in its tree-sitter
+    ;; mode: through its regex mode, which `major-mode-remap-defaults'
+    ;; turns into the ts mode as a visited file's (romacs-ts-modes.el),
+    ;; or directly where Romacs has no regex mode for it.
+    ("html" . mhtml)
+    ("json" . js-json)
+    ("go" . go-ts)
+    ("kotlin" . kotlin-ts)
+    ("rust" . rust-ts)
+    ("ts" . typescript-ts)
+    ("typescript" . typescript-ts)
+    ("tsx" . tsx-ts)
+    ("yaml" . yaml-ts)
+    ("yml" . yaml-ts)
     ,@(org-src--get-known-shells))
   "Alist mapping languages to their major mode.
 
@@ -1043,6 +1057,23 @@ Raise an error when current buffer is not a source editing buffer."
   (unless (org-src-edit-buffer-p) (error "Not in a source buffer"))
   org-src--source-type)
 
+(defvar-local org-src--split-window nil
+  "Window created by `org-src--switch-in-split' for this edit buffer, or nil.")
+(put 'org-src--split-window 'permanent-local t)
+
+(defun org-src--switch-in-split (buffer context side)
+  "Switch to BUFFER in a window split off the selected one on SIDE.
+On exit (CONTEXT `exit'), delete the selected window only when this edit
+buffer created it.  A window too small to split shows BUFFER itself, and
+an existing window is never deleted on exit."
+  (if (eq context 'exit)
+      (when (and (eq (selected-window) org-src--split-window) (not (one-window-p)))
+        (ignore-errors (delete-window)))
+    (let ((window (ignore-errors (split-window nil nil side))))
+      (when window (select-window window))
+      (with-current-buffer buffer (setq-local org-src--split-window window))))
+  (pop-to-buffer-same-window buffer))
+
 (defun org-src-switch-to-buffer (buffer context)
   "Switch to BUFFER considering CONTEXT and `org-src-window-setup'."
   (pcase org-src-window-setup
@@ -1054,16 +1085,8 @@ Raise an error when current buffer is not a source editing buffer."
      (let ((cur-win (selected-window)))
        (switch-to-buffer-other-window buffer)
        (when (eq context 'exit) (quit-restore-window cur-win))))
-    (`split-window-below
-     (if (eq context 'exit)
-	 (delete-window)
-       (select-window (split-window-vertically)))
-     (pop-to-buffer-same-window buffer))
-    (`split-window-right
-     (if (eq context 'exit)
-	 (delete-window)
-       (select-window (split-window-horizontally)))
-     (pop-to-buffer-same-window buffer))
+    (`split-window-below (org-src--switch-in-split buffer context 'below))
+    (`split-window-right (org-src--switch-in-split buffer context 'right))
     (`other-frame
      (pcase context
        (`exit

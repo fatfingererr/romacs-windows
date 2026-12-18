@@ -284,7 +284,7 @@ mod tests {
         vm.set_frame_geometry(1200, 800, 20, 10).unwrap();
         crate::startup::initialize(&mut vm).unwrap();
         crate::eval_last_sexp::install(&mut vm).unwrap();
-        (vm, Default::default(), crate::presentation::Presentation::new())
+        (vm, Default::default(), crate::presentation::Presentation::default())
     }
 
     /// The workspace takes subr.el's `undefined' over keyboard.el's
@@ -433,7 +433,7 @@ mod tests {
             && matches!(r.outcome, crate::loadup::Outcome::Complete { .. })), "{}", loadup.table());
         assert!(loadup.rows.iter().flat_map(|r| &r.nested).any(|n| n.0 == "emacs-lisp/pcase.el"), "{}", loadup.table());
         assert!(started.bindings.is_empty(), "--gnu-lisp installs no stand-ins");
-        let (mut commands, mut presentation) = (crate::command::Commands::default(), crate::presentation::Presentation::new());
+        let (mut commands, mut presentation) = (crate::command::Commands::default(), crate::presentation::Presentation::default());
         // GNU's global-map is subr.el's, not VM2's built-in one.
         let map = vm.eval_source("(eq (lookup-key global-map [6]) 'forward-char)").unwrap();
         assert_eq!(map.display().unwrap(), "t");

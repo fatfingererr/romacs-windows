@@ -105,7 +105,7 @@ impl Leaf<'_> {
     }
     /// Whether a kill of BUFFER calls `replace-buffer-in-windows`
     /// (buffer.c:2044): it is defined, and a window has named BUFFER
-    /// (`BufferState::window_named`) or the function cell holds anything but
+    /// (`KillHints::window_named`) or the function cell holds anything but
     /// the definition window.el made. Advice or a redefinition expects every kill, as
     /// GNU calls it at each; window.el's own does nothing for a buffer no
     /// window names but walk the windows.
@@ -115,7 +115,7 @@ impl Leaf<'_> {
         if function == Value::NIL { return false; }
         let slot = self.vm.known_slot(crate::known::Known::WindowReplacer);
         function != self.vm.var(slot)
-            || self.vm.buffer_state(buffer).is_ok_and(|s| s.window_named)
+            || self.vm.buffer_state(buffer).is_ok_and(|s| s.kill_hints.window_named())
     }
     /// DEFINITION, window.el's own `replace-buffer-in-windows`, recorded as
     /// window.el makes it: the function a kill may skip while the cell holds
@@ -130,15 +130,16 @@ impl Leaf<'_> {
     pub fn other_buffer_candidate(&self, b: Value, buffer: Value) -> bool {
         b != buffer && self.vm.buffer_state(b).is_ok_and(|s| s.live && !s.name.as_deref().is_some_and(|n| n.starts_with(' ')))
     }
-    /// `other-buffer''s choice against BUFFER with no frame predicate
-    /// (buffer.c Fother_buffer): the first candidate no visible window shows,
-    /// unless VISIBLE-OK, else the first candidate. None when there is no
-    /// candidate, where `other-buffer' falls back to `*scratch*'. No Lisp
-    /// runs, so one walk of the windows finds the visible buffers.
-    pub fn other_buffer_unpredicated(&mut self, buffer: Value, visible_ok: bool) -> std::result::Result<Option<Value>, Fault> {
+    /// `other-buffer`'s choice against BUFFER with no FRAME predicate
+    /// (buffer.c Fother_buffer): of FRAME's list, then the buffer list, the
+    /// first candidate no visible window shows, unless VISIBLE-OK, else the
+    /// first candidate. None when there is no candidate, where `other-buffer`
+    /// falls back to `*scratch*`. No Lisp runs, so one walk of the windows
+    /// finds the visible buffers.
+    pub fn other_buffer_unpredicated(&mut self, buffer: Value, visible_ok: bool, frame: Value) -> std::result::Result<Option<Value>, Fault> {
         let visible = if visible_ok { Vec::new() } else { self.windows().visible_buffers()? };
         let mut notsogood = None;
-        for b in self.vm.buffer_order.iter() {
+        for b in self.vm.other_buffer_candidates(frame).map_err(Fault::Error)? {
             if !self.other_buffer_candidate(b, buffer) { continue; }
             if !visible.contains(&b) { return Ok(Some(b)); }
             notsogood.get_or_insert(b);
@@ -176,7 +177,7 @@ impl Leaf<'_> {
         let frame = self.windows().decode_live_frame(Value::NIL)?;
         let key = self.known_symbol(Known::BufferPredicate);
         if self.windows().stored_frame_parameter(frame, key)? != Value::NIL { return Ok(None); }
-        self.other_buffer_unpredicated(buffer, false)
+        self.other_buffer_unpredicated(buffer, false, frame)
     }
     /// Whether a kill of BUFFER asks `kill-buffer--possibly-save' (buffer.c
     /// Fkill_buffer): an interactive session, no keyboard macro running,
@@ -244,7 +245,7 @@ impl Leaf<'_> {
     pub(crate) fn buffer_name_of(&mut self, buffer: Value) -> Out {
         self.vm.buffer_name_of(buffer).map_err(Fault::Error)
     }
-    pub(crate) fn bury_buffer_model(&mut self, buffer: Value) { self.vm.bury_buffer_model(buffer); }
+    pub(crate) fn bury_buffer_model(&mut self, buffer: Value) -> std::result::Result<(), Fault> { self.vm.bury_buffer_model(buffer).map_err(Fault::Error) }
     /// The buffer list with LEAD first, in that order, then every other
     /// buffer in its present order: a whole order in one rebuild.
     pub(crate) fn lead_buffer_order(&mut self, lead: &[Value]) {

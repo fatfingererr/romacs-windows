@@ -2,7 +2,7 @@
 
 use super::RenderApp;
 use super::frame_windows::{
-    ActivePresentationTransition, GuiFrameRenderState,
+    GuiFrameRenderState, newly_active_presentation,
 };
 use crate::render_thread::cursor::CursorTarget;
 
@@ -27,10 +27,6 @@ impl RenderApp {
                 current.presentation_id.get() >= frame.presentation_id.get()
             })
         {
-            self.comms.send_input(crate::thread_comm::InputEvent::PresentationDiscarded {
-                presentation: frame.presentation_id.get(),
-                emacs_frame_id: frame.frame_placement.frame().get(),
-            });
             return;
         }
         // Seam P already owns its font projection: no matrix materialization
@@ -65,34 +61,29 @@ impl RenderApp {
 
     fn ingest_primary_paint(&mut self, frame: romacs_display_protocol::frame_glyphs::FrameGlyphBuffer) {
         let frame_id = frame.frame_placement.frame();
+        let face_transition = self.render_policy.face_transition();
         if let Some(primary_frame) = self
             .frame_windows
             .primary_window_mut()
             .map(|ws| &mut ws.render)
         {
+            let transitions = &mut primary_frame.compositor.face_transitions;
+            match face_transition {
+                Some(duration) => {
+                    let now = romacs_display_protocol::frame_time::observe_platform_now().into_instant();
+                    transitions.observe(&frame, now, duration);
+                }
+                None => transitions.settle(),
+            }
             let presentation = Self::ingest_top_level_render_frame(primary_frame, frame);
-            if let Some(transition) = presentation {
+            if let Some(activated) = presentation {
                 self.comms.send_input(
                     crate::thread_comm::InputEvent::PresentationActivated {
-                        presentation: transition.activated.get(),
+                        presentation: activated.get(),
                         emacs_frame_id: frame_id.get(),
                     },
                 );
-                if let Some(replaced) = transition.replaced {
-                    self.comms.send_input(
-                        crate::thread_comm::InputEvent::PresentationRetired {
-                            presentation: replaced.get(),
-                        },
-                    );
-                }
             }
-        } else {
-            self.comms.send_input(
-                crate::thread_comm::InputEvent::PresentationDiscarded {
-                    presentation: frame.presentation_id.get(),
-                    emacs_frame_id: frame_id.get(),
-                },
-            );
         }
     }
 
@@ -110,47 +101,24 @@ impl RenderApp {
                 .get(&frame_id.get())
                 .map(|entry| entry.frame.presentation_id);
             let new_presentation = frame.presentation_id;
-            if ws.render.update_child_frame(frame) {
-                if let Some(transition) = ActivePresentationTransition::between(
-                    old_presentation,
-                    new_presentation,
-                ) {
-                    self.comms.send_input(
-                        crate::thread_comm::InputEvent::PresentationActivated {
-                            presentation: transition.activated.get(),
-                            emacs_frame_id: frame_id.get(),
-                        },
-                    );
-                    if let Some(replaced) = transition.replaced {
-                        self.comms.send_input(
-                            crate::thread_comm::InputEvent::PresentationRetired {
-                                presentation: replaced.get(),
-                            },
-                        );
-                    }
-                }
-            } else if old_presentation != Some(new_presentation) {
+            if ws.render.update_child_frame(frame)
+                && let Some(activated) =
+                    newly_active_presentation(old_presentation, new_presentation)
+            {
                 self.comms.send_input(
-                    crate::thread_comm::InputEvent::PresentationDiscarded {
-                        presentation: new_presentation.get(),
+                    crate::thread_comm::InputEvent::PresentationActivated {
+                        presentation: activated.get(),
                         emacs_frame_id: frame_id.get(),
                     },
                 );
             }
-        } else {
-            self.comms.send_input(
-                crate::thread_comm::InputEvent::PresentationDiscarded {
-                    presentation: frame.presentation_id.get(),
-                    emacs_frame_id: frame_id.get(),
-                },
-            );
         }
     }
 
     fn ingest_top_level_render_frame(
         render: &mut GuiFrameRenderState,
         frame: romacs_display_protocol::frame_glyphs::FrameGlyphBuffer,
-    ) -> Option<ActivePresentationTransition> {
+    ) -> Option<romacs_display_protocol::PresentationId> {
         let presentation = render.set_current_frame(Some(frame));
         Self::sync_render_cursor(render);
         render.mark_dirty();

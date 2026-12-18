@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """tools/git-setup, on a fixture repository: the retired merge drivers it
 removes, and the hook that lets beta only move forward and master only at a
-release."""
+release, and the hook that refuses commits in the parked main checkout."""
 import os
 from pathlib import Path
 import shutil
@@ -24,6 +24,14 @@ def run(root, *args, check=True, env=None):
 
 def git(root, *args, **kwargs):
     return run(root, 'git', *args, **kwargs)
+
+
+def main_commit_allowed(allowed=True):
+    """The environment, with ROMACS_ALLOW_MAIN_COMMIT=1 only when ALLOWED."""
+    env = {k: v for k, v in os.environ.items() if k != 'ROMACS_ALLOW_MAIN_COMMIT'}
+    if allowed:
+        env['ROMACS_ALLOW_MAIN_COMMIT'] = '1'
+    return env
 
 
 class GitSetupTests(unittest.TestCase):
@@ -53,7 +61,8 @@ class GitSetupTests(unittest.TestCase):
         return result.returncode, result.stdout
 
     def commit(self, message):
-        git(self.root, 'commit', '-q', '--allow-empty', '-m', message)
+        """Commit MESSAGE in the fixture's main checkout, as meant."""
+        git(self.root, 'commit', '-q', '--allow-empty', '-m', message, env=main_commit_allowed())
         return git(self.root, 'rev-parse', 'HEAD').stdout.strip()
 
     def test_setup_removes_the_retired_merge_drivers(self):
@@ -115,6 +124,31 @@ class GitSetupTests(unittest.TestCase):
         said = git(lane, 'update-ref', 'refs/heads/beta', later, ahead).stdout
         self.assertEqual(git(self.root, 'rev-parse', 'HEAD').stdout.strip(), ahead)
         self.assertIn('stays behind beta', said)
+
+    def test_commits_go_to_linked_worktrees_not_the_main_checkout(self):
+        base = git(self.root, 'rev-parse', 'HEAD').stdout.strip()
+        git(self.root, 'branch', 'beta', base)
+        run(self.root, sys.executable, 'tools/git-setup')
+        self.assertTrue((self.root / '.git/hooks/pre-commit').exists())
+        git(self.root, 'checkout', '-q', '-b', 'stray')
+        refused = git(self.root, 'commit', '-q', '--allow-empty', '-m', 'In main',
+                      check=False, env=main_commit_allowed(False))
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn('linked worktree', refused.stdout)
+        self.assertEqual(git(self.root, 'rev-parse', 'HEAD').stdout.strip(), base)
+        self.commit('Meant for main')                                       # ROMACS_ALLOW_MAIN_COMMIT=1
+        self.assertNotEqual(git(self.root, 'rev-parse', 'HEAD').stdout.strip(), base)
+        lane = Path(self.tmp.name) / 'lane'
+        git(self.root, 'worktree', 'add', '-q', '-b', 'lane', str(lane), 'beta')
+        linked = git(lane, 'commit', '-q', '--allow-empty', '-m', 'Lane work',
+                     check=False, env=main_commit_allowed(False))
+        self.assertEqual(linked.returncode, 0, linked.stdout)
+
+    def test_core_hooks_path_leaves_the_hooks_uninstalled(self):
+        git(self.root, 'config', '--local', 'core.hooksPath', 'elsewhere')
+        said = run(self.root, sys.executable, 'tools/git-setup').stdout
+        self.assertIn('pre-commit', said)
+        self.assertFalse((self.root / '.git/hooks/pre-commit').exists())
 
     def commit_in(self, tree, message):
         git(tree, 'commit', '-q', '--allow-empty', '-m', message)
