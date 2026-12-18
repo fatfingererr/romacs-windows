@@ -23,7 +23,7 @@
     {
       "id": "p2",
       "type": "backend",
-      "label": "Romacs 機器"
+      "label": "Romacs Lisp 機器模擬器"
     },
     {
       "id": "p3",

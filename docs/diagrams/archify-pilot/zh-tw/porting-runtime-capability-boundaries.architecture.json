@@ -18,7 +18,7 @@
     {
       "id": "n0",
       "type": "backend",
-      "label": "原生 VM 求值"
+      "label": "原生虛擬機器求值"
     },
     {
       "id": "n1",
@@ -38,7 +38,7 @@
     {
       "id": "n4",
       "type": "backend",
-      "label": "背景工作 VM 啟動"
+      "label": "背景工作虛擬機器啟動"
     },
     {
       "id": "n5",

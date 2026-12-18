@@ -13,7 +13,7 @@
 
 - 無需執行 Lisp 即可測試儲存行為。
 - 狀態變更規則與字型和算繪保持獨立。
-- 凍結輸入可以跨越快照與背景工作 VM 邊界，而無需共用任意 VM 物件。
+- 凍結輸入可以跨越快照與背景工作虛擬機器邊界，而無需共用任意虛擬機器物件。
 
 <ArchifyDiagram name="architecture-runtime-editor-state" />
 

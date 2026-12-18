@@ -1,6 +1,6 @@
 # Emacs Lisp
 
-Emacs Lisp 是命令、模式、策略與擴充性的執行階段語言。GNU Lisp 提供相容性語料庫；Romacs Lisp 增加機器特有功能。
+Emacs Lisp 是命令、模式、策略與擴充性的執行階段語言。GNU Lisp 提供相容性語料庫；Romacs Lisp 增加模擬器特有功能。
 
 **Lisp 負責：**
 

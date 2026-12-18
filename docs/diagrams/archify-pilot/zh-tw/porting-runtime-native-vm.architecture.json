@@ -2,7 +2,7 @@
   "schema_version": 1,
   "diagram_type": "architecture",
   "meta": {
-    "title": "原生 VM 求值",
+    "title": "原生虛擬機器求值",
     "locale": "zh-TW",
     "output": "docs/public/diagrams/archify-pilot/zh-tw/porting-runtime-native-vm.html",
     "quality_profile": "showcase",

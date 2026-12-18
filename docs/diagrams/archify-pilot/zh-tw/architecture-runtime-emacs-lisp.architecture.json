@@ -43,7 +43,7 @@
     {
       "id": "n5",
       "type": "backend",
-      "label": "原生 VM 原始函式"
+      "label": "原生虛擬機器原始函式"
     }
   ],
   "connections": [

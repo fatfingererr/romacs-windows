@@ -15,8 +15,8 @@
       "page": "architecture/system-layers.md",
       "alt": {
         "en": "Dependencies among Lisp policy, pure data and protocol crates, the VM, editor state, presentation, and host traits.",
-        "zh": "Lisp 策略、纯数据与协议 crate、虚拟机、编辑器状态、呈现与宿主 trait 之间的依赖关系。",
-        "zh-tw": "Lisp 策略、純資料與協定 crate、VM、編輯器狀態、呈現與主機 trait 之間的依賴關係。"
+        "zh": "Lisp 策略、纯数据与协议 crate、Romacs 虚拟机、编辑器状态、呈现与宿主 trait 之间的依赖关系。",
+        "zh-tw": "Lisp 策略、純資料與協定 crate、Romacs 虛擬機器、編輯器狀態、呈現與主機 trait 之間的依賴關係。"
       }
     },
     "decision-rules": {
@@ -34,7 +34,7 @@
       "alt": {
         "en": "Sequence from the application host through the Main VM, editor store, layout, and render thread.",
         "zh": "从应用宿主经过主虚拟机、编辑器存储、布局到渲染线程的交互时序。",
-        "zh-tw": "從應用程式主機經過主 VM、編輯器儲存、版面配置到算繪執行緒的互動時序。"
+        "zh-tw": "從應用程式主機經過主虛擬機器、編輯器儲存、版面配置到算繪執行緒的互動時序。"
       }
     },
     "frame-pipeline": {
@@ -43,7 +43,7 @@
       "alt": {
         "en": "Sequence of immutable frame data from the Main VM through the display protocol and layout to the GPU renderer.",
         "zh": "不可变帧数据从主虚拟机经过显示协议与布局到 GPU 渲染器的处理时序。",
-        "zh-tw": "不可變影格資料從主 VM 經過顯示協定與版面配置到 GPU 算繪器的處理時序。"
+        "zh-tw": "不可變影格資料從主虛擬機器經過顯示協定與版面配置到 GPU 算繪器的處理時序。"
       }
     },
     "atomic-save": {
@@ -88,7 +88,7 @@
       "alt": {
         "en": "Concurrency and Responsiveness. Architecture diagram with Work item, Mutates arbitrary Lisp state?, Owning VM, Consumes frozen input?, Worker VM or native component, Independent runtime or failure domain?, External process, Narrow host-owned execution.",
         "zh": "并发与响应性。包含工作项、修改任意 Lisp 状态？、所属虚拟机、消费冻结输入？、工作虚拟机或原生组件、独立运行时或故障域？、外部进程、范围狭窄的宿主执行的架构图。",
-        "zh-tw": "並行與回應性。包含工作項、修改任意 Lisp 狀態？、所屬 VM、使用凍結輸入？、背景工作 VM 或原生元件、獨立執行階段或失敗域？、外部處理程序、範圍狹窄的主機執行的架構圖。"
+        "zh-tw": "並行與回應性。包含工作項、修改任意 Lisp 狀態？、所屬虛擬機器、使用凍結輸入？、背景工作虛擬機器或原生元件、獨立執行階段或失敗域？、外部處理程序、範圍狹窄的主機執行的架構圖。"
       }
     },
     "architecture-concurrency-parking": {
@@ -97,7 +97,7 @@
       "alt": {
         "en": "Parking Instead of Nested Blocking. Sequence diagram with Host scheduler, Main VM, I/O source.",
         "zh": "用挂起取代嵌套阻塞。包含宿主调度器、主虚拟机、I/O 来源的时序图。",
-        "zh-tw": "用暫停取代巢狀阻塞。包含主機排程器、主 VM、I/O 來源的時序圖。"
+        "zh-tw": "用暫停取代巢狀阻塞。包含主機排程器、主虛擬機器、I/O 來源的時序圖。"
       }
     },
     "architecture-concurrency-worker-isolation": {
@@ -106,7 +106,7 @@
       "alt": {
         "en": "Worker Isolation. Architecture diagram with Versioned frozen request, Worker VM, Versioned result, Still matches owner state?, Apply at sequential boundary, Discard as stale.",
         "zh": "工作线程隔离。包含带版本的冻结请求、工作虚拟机、带版本的结果、仍匹配所有者状态？、在顺序边界应用、作为过期结果丢弃的架构图。",
-        "zh-tw": "背景工作隔離。包含具版本的凍結請求、背景工作 VM、具版本的結果、仍相符擁有者狀態？、在循序邊界套用、作為過期結果丟棄的架構圖。"
+        "zh-tw": "背景工作隔離。包含具版本的凍結請求、背景工作虛擬機器、具版本的結果、仍相符擁有者狀態？、在循序邊界套用、作為過期結果丟棄的架構圖。"
       }
     },
     "architecture-index": {
@@ -115,7 +115,7 @@
       "alt": {
         "en": "Romacs Architecture. Architecture diagram with Host input, Application host, Main Lisp VM, GNU and Romacs Lisp, Versioned editor state, Immutable frame snapshot, Pure layout, Render thread and GPU, Optional external services.",
         "zh": "Romacs 架构。包含宿主输入、应用宿主、主 Lisp 虚拟机、GNU 与 Romacs Lisp、带版本的编辑器状态、不可变帧快照、纯布局、渲染线程与 GPU、可选外部服务的架构图。",
-        "zh-tw": "Romacs 架構。包含主機輸入、應用程式主機、主 Lisp VM、GNU 與 Romacs Lisp、具版本的編輯器狀態、不可變影格快照、純版面配置、算繪執行緒與 GPU、選用的外部服務的架構圖。"
+        "zh-tw": "Romacs 架構。包含主機輸入、應用程式主機、主 Lisp 虛擬機器、GNU 與 Romacs Lisp、具版本的編輯器狀態、不可變影格快照、純版面配置、算繪執行緒與 GPU、選用的外部服務的架構圖。"
       }
     },
     "architecture-invariants-change-checklist": {
@@ -142,7 +142,7 @@
       "alt": {
         "en": "Dependency Invariants. Architecture diagram with VM, Display protocol, Host traits, Application host, Pure layout, Scene and renderer contracts.",
         "zh": "依赖不变量。包含虚拟机、显示协议、宿主 trait、应用宿主、纯布局、场景与渲染器契约的架构图。",
-        "zh-tw": "相依性不變條件。包含VM、顯示協定、主機 trait、應用程式主機、純版面配置、場景與算繪器契約的架構圖。"
+        "zh-tw": "相依性不變條件。包含虛擬機器、顯示協定、主機 trait、應用程式主機、純版面配置、場景與算繪器契約的架構圖。"
       }
     },
     "architecture-invariants-index": {
@@ -205,7 +205,7 @@
       "alt": {
         "en": "Display Host Boundary. Architecture diagram with Native window and input events, Host translation, Shared VM command path, Native window surface, Display runtime, Shared frame contract.",
         "zh": "显示宿主边界。包含原生窗口与输入事件、宿主转换、共享虚拟机命令路径、原生窗口表面、显示运行时、共享帧契约的架构图。",
-        "zh-tw": "顯示主機邊界。包含原生視窗與輸入事件、主機轉換、共用 VM 命令路徑、原生視窗表面、顯示執行階段、共用影格契約的架構圖。"
+        "zh-tw": "顯示主機邊界。包含原生視窗與輸入事件、主機轉換、共用虛擬機器命令路徑、原生視窗表面、顯示執行階段、共用影格契約的架構圖。"
       }
     },
     "architecture-rendering-index": {
@@ -214,7 +214,7 @@
       "alt": {
         "en": "Display and Rendering. Architecture diagram with Main VM, Display protocol, Owned layout input, Pure layout, Scene data, Display runtime, wgpu and GPU surface.",
         "zh": "显示与渲染。包含主虚拟机、显示协议、归布局所有的输入、纯布局、场景数据、显示运行时、wgpu 与 GPU 表面的架构图。",
-        "zh-tw": "顯示與算繪。包含主 VM、顯示協定、由版面配置擁有的輸入、純版面配置、場景資料、顯示執行階段、wgpu 與 GPU 表面的架構圖。"
+        "zh-tw": "顯示與算繪。包含主虛擬機器、顯示協定、由版面配置擁有的輸入、純版面配置、場景資料、顯示執行階段、wgpu 與 GPU 表面的架構圖。"
       }
     },
     "architecture-repository-map-index": {
@@ -241,7 +241,7 @@
       "alt": {
         "en": "Emacs Lisp. Architecture diagram with GNU Lisp compatibility source, Loadup, Romacs-specific Lisp, User initialization, Commands and modes, Native VM primitives.",
         "zh": "Emacs Lisp。包含GNU Lisp 兼容性来源、Loadup、Romacs 专用 Lisp、用户初始化、命令与模式、原生虚拟机原语的架构图。",
-        "zh-tw": "Emacs Lisp。包含GNU Lisp 相容性來源、Loadup、Romacs 專用 Lisp、使用者初始化、命令與模式、原生 VM 原始函式的架構圖。"
+        "zh-tw": "Emacs Lisp。包含GNU Lisp 相容性來源、Loadup、Romacs 專用 Lisp、使用者初始化、命令與模式、原生虛擬機器原始函式的架構圖。"
       }
     },
     "architecture-runtime-index": {
@@ -249,8 +249,8 @@
       "page": "architecture/runtime/index.md",
       "alt": {
         "en": "Runtime and Lisp Machine. Architecture diagram with Emacs Lisp policy, Reader and compiler, Evaluator and primitives, Object memory and GC, Editor store and core, Turns and waits, Snapshots and worker VMs.",
-        "zh": "运行时与 Lisp 机器。包含Emacs Lisp 策略、读取器与编译器、求值器与原语、对象内存与 GC、编辑器存储与核心、执行轮与等待、快照与工作虚拟机的架构图。",
-        "zh-tw": "執行階段與 Lisp 機器。包含Emacs Lisp 策略、讀取器與編譯器、求值器與原始函式、物件記憶體與 GC、編輯器儲存與核心、執行回合與等待、快照與背景工作 VM的架構圖。"
+        "zh": "Emacs Lisp 运行时与 Lisp 机器模拟器。包含Emacs Lisp 策略、读取器与编译器、求值器与原语、对象内存与 GC、编辑器存储与核心、执行轮与等待、快照与工作虚拟机的架构图。",
+        "zh-tw": "Emacs Lisp 執行階段與 Lisp 機器模擬器。包含Emacs Lisp 策略、讀取器與編譯器、求值器與原始函式、物件記憶體與 GC、編輯器儲存與核心、執行回合與等待、快照與背景工作虛擬機器的架構圖。"
       }
     },
     "architecture-runtime-live-images": {
@@ -267,8 +267,8 @@
       "page": "architecture/runtime/rust-machine.md",
       "alt": {
         "en": "Rust Machine. Architecture diagram with romacs_vm::Vm, Object memory and GC, Reader, Evaluator and compiler, Primitives, Buffers and text, Processes and timers, Syntax infrastructure.",
-        "zh": "Rust 机器。包含romacs_vm::Vm、对象内存与 GC、读取器、求值器与编译器、原语、缓冲区与文本、进程与定时器、语法基础设施的架构图。",
-        "zh-tw": "Rust 機器。包含romacs_vm::Vm、物件記憶體與 GC、讀取器、求值器與編譯器、原始函式、緩衝區與文字、處理程序與計時器、語法基礎設施的架構圖。"
+        "zh": "Rust 虚拟机。包含romacs_vm::Vm、对象内存与 GC、读取器、求值器与编译器、原语、缓冲区与文本、进程与定时器、语法基础设施的架构图。",
+        "zh-tw": "Rust 虛擬機器。包含romacs_vm::Vm、物件記憶體與 GC、讀取器、求值器與編譯器、原始函式、緩衝區與文字、處理程序與計時器、語法基礎設施的架構圖。"
       }
     },
     "architecture-runtime-worker-vms": {
@@ -277,7 +277,7 @@
       "alt": {
         "en": "Worker VMs. Sequence diagram with Main VM, Frozen snapshot, Worker VM.",
         "zh": "工作虚拟机。包含主虚拟机、冻结快照、工作虚拟机的时序图。",
-        "zh-tw": "背景工作 VM。包含主 VM、凍結快照、背景工作 VM的時序圖。"
+        "zh-tw": "背景工作虛擬機器。包含主虛擬機器、凍結快照、背景工作虛擬機器的時序圖。"
       }
     },
     "architecture-services-examples": {
@@ -295,7 +295,7 @@
       "alt": {
         "en": "Process and Service Boundaries. Architecture diagram with Capability, Hot path or direct VM state?, In-process Rust, User policy or composition?, Emacs Lisp, Short, pure, stable C ABI?, libffi, External service.",
         "zh": "进程与服务边界。包含能力、热路径或直接访问虚拟机状态？、进程内 Rust、用户策略或组合？、Emacs Lisp、简短、纯函数、稳定 C ABI？、libffi、外部服务的架构图。",
-        "zh-tw": "處理程序與服務邊界。包含能力、熱路徑或直接存取 VM 狀態？、處理程序內 Rust、使用者策略或組合？、Emacs Lisp、簡短、純函式、穩定 C ABI？、libffi、外部服務的架構圖。"
+        "zh-tw": "處理程序與服務邊界。包含能力、熱路徑或直接存取虛擬機器狀態？、處理程序內 Rust、使用者策略或組合？、Emacs Lisp、簡短、純函式、穩定 C ABI？、libffi、外部服務的架構圖。"
       }
     },
     "architecture-services-service-contract": {
@@ -411,8 +411,8 @@
       "page": "porting/agents/relay-delegation.md",
       "alt": {
         "en": "MCP Relay and Delegation. Sequence diagram with Agent harness, MCP relay, Romacs machine, Delegated worktree session.",
-        "zh": "MCP 中继与委托。包含代理测试框架、MCP 中继、Romacs 机器、被委托的 worktree 会话的时序图。",
-        "zh-tw": "MCP 中繼與委派。包含AI 代理執行框架、MCP 中繼、Romacs 機器、被委派的 worktree 工作階段的時序圖。"
+        "zh": "MCP 中继与委托。包含代理测试框架、MCP 中继、Romacs Lisp 机器模拟器、被委托的 worktree 会话的时序图。",
+        "zh-tw": "MCP 中繼與委派。包含AI 代理執行框架、MCP 中繼、Romacs Lisp 機器模擬器、被委派的 worktree 工作階段的時序圖。"
       }
     },
     "porting-agents-replay-reattachment": {
@@ -430,7 +430,7 @@
       "alt": {
         "en": "Allocator and Memory Policy. Architecture diagram with jemalloc policy, VM object allocation, Shared file-heap contract, Worker VM startup, Image mapping requirements.",
         "zh": "分配器与内存策略。包含jemalloc 策略、虚拟机对象分配、共享文件堆契约、工作虚拟机启动、映像映射要求的架构图。",
-        "zh-tw": "配置器與記憶體策略。包含jemalloc 策略、VM 物件分配、共用檔案堆積契約、背景工作 VM 啟動、映像對應要求的架構圖。"
+        "zh-tw": "配置器與記憶體策略。包含jemalloc 策略、虛擬機器物件分配、共用檔案堆積契約、背景工作虛擬機器啟動、映像對應要求的架構圖。"
       }
     },
     "porting-foundation-canonical-paths": {
@@ -511,7 +511,7 @@
       "alt": {
         "en": "Graphical Host. Architecture diagram with winit window, Windows host, Microsoft IME, Clipboard and mouse, Shared VM commands, Immutable frame, wgpu and Vulkan, Native save capabilities.",
         "zh": "图形宿主。包含winit 窗口、Windows 宿主、Microsoft IME、剪贴板与鼠标、共享虚拟机命令、不可变帧、wgpu 与 Vulkan、原生保存能力的架构图。",
-        "zh-tw": "圖形主機。包含winit 視窗、Windows 主機、Microsoft IME、剪貼簿與滑鼠、共用 VM 命令、不可變影格、wgpu 與 Vulkan、原生儲存能力的架構圖。"
+        "zh-tw": "圖形主機。包含winit 視窗、Windows 主機、Microsoft IME、剪貼簿與滑鼠、共用虛擬機器命令、不可變影格、wgpu 與 Vulkan、原生儲存能力的架構圖。"
       }
     },
     "porting-gui-save-integration": {
@@ -529,7 +529,7 @@
       "alt": {
         "en": "Window and GPU Host. Sequence diagram with winit event stream, Host, Main VM, Display runtime, Vulkan surface.",
         "zh": "窗口与 GPU 宿主。包含winit 事件流、宿主、主虚拟机、显示运行时、Vulkan 表面的时序图。",
-        "zh-tw": "視窗與 GPU 主機。包含winit 事件流、主機、主 VM、顯示執行階段、Vulkan 表面的時序圖。"
+        "zh-tw": "視窗與 GPU 主機。包含winit 事件流、主機、主虛擬機器、顯示執行階段、Vulkan 表面的時序圖。"
       }
     },
     "porting-index": {
@@ -538,7 +538,7 @@
       "alt": {
         "en": "Native Windows Design. Architecture diagram with Porting principles, Paths, build, and memory, Identity, files, and VM runtime, Window, input, and display host, Native process runtime, Agent and local-service contracts, Immutable capability matrix.",
         "zh": "原生 Windows 设计。包含移植原则、路径、构建与内存、身份、文件与虚拟机运行时、窗口、输入与显示宿主、原生进程运行时、代理与本地服务契约、不可变能力矩阵的架构图。",
-        "zh-tw": "原生 Windows 設計。包含移植原則、路徑、建置與記憶體、身分、檔案與 VM 執行階段、視窗、輸入與顯示主機、原生處理程序執行階段、AI 代理與本機服務契約、不可變能力矩陣的架構圖。"
+        "zh-tw": "原生 Windows 設計。包含移植原則、路徑、建置與記憶體、身分、檔案與虛擬機器執行階段、視窗、輸入與顯示主機、原生處理程序執行階段、AI 代理與本機服務契約、不可變能力矩陣的架構圖。"
       }
     },
     "porting-invariants": {
@@ -556,7 +556,7 @@
       "alt": {
         "en": "Asynchronous Process Runtime. Architecture diagram with Lisp process request, Shared process model, Native process adapter, Completion registry, Owning VM applies effects.",
         "zh": "异步进程运行时。包含Lisp 进程请求、共享进程模型、原生进程适配器、完成项注册表、所属虚拟机应用效果的架构图。",
-        "zh-tw": "非同步處理程序執行階段。包含Lisp 處理程序請求、共用處理程序模型、原生處理程序配接器、完成項目登錄、所屬 VM 套用效果的架構圖。"
+        "zh-tw": "非同步處理程序執行階段。包含Lisp 處理程序請求、共用處理程序模型、原生處理程序配接器、完成項目登錄、所屬虛擬機器套用效果的架構圖。"
       }
     },
     "porting-processes-capability-boundary": {
@@ -574,7 +574,7 @@
       "alt": {
         "en": "Completion Registry. Sequence diagram with Process runtime, IOCP registry, Native handle, Main VM.",
         "zh": "完成项注册表。包含进程运行时、IOCP 注册表、原生句柄、主虚拟机的时序图。",
-        "zh-tw": "完成項目登錄。包含處理程序執行階段、IOCP 登錄、原生控制代碼、主 VM的時序圖。"
+        "zh-tw": "完成項目登錄。包含處理程序執行階段、IOCP 登錄、原生控制代碼、主虛擬機器的時序圖。"
       }
     },
     "porting-processes-home-directory": {
@@ -619,7 +619,7 @@
       "alt": {
         "en": "Runtime Capability Boundaries. Architecture diagram with Native VM evaluation, Core Lisp behavior, Native host capabilities, Shared file-heap semantics, Worker VM startup, Fixed-address mapping semantics, Live images.",
         "zh": "运行时能力边界。包含原生虚拟机求值、Core Lisp 行为、原生宿主能力、共享文件堆语义、工作虚拟机启动、固定地址映射语义、活动映像的架构图。",
-        "zh-tw": "執行階段能力邊界。包含原生 VM 求值、Core Lisp 行為、原生主機能力、共用檔案堆積語意、背景工作 VM 啟動、固定位址對應語意、使用中映像的架構圖。"
+        "zh-tw": "執行階段能力邊界。包含原生虛擬機器求值、Core Lisp 行為、原生主機能力、共用檔案堆積語意、背景工作虛擬機器啟動、固定位址對應語意、使用中映像的架構圖。"
       }
     },
     "porting-runtime-editor-locks": {
@@ -637,7 +637,7 @@
       "alt": {
         "en": "Native Runtime. Architecture diagram with Sources, endpoints, SID, and ACL, WTF-8 and canonical paths, File and user identity, Replacement, locks, and backups, Generation-tagged sources, Native VM evaluation, Bounded stack growth, Core Lisp compatibility.",
         "zh": "原生运行时。包含来源、端点、SID 与 ACL、WTF-8 与规范路径、文件与用户身份、替换、锁与备份、带代次标签的来源、原生虚拟机求值、有界栈增长、Core Lisp 兼容性的架构图。",
-        "zh-tw": "原生執行階段。包含來源、端點、SID 與 ACL、WTF-8 與標準化路徑、檔案與使用者身分、取代、鎖與備份、帶世代標籤的來源、原生 VM 求值、有上限的堆疊成長、Core Lisp 相容性的架構圖。"
+        "zh-tw": "原生執行階段。包含來源、端點、SID 與 ACL、WTF-8 與標準化路徑、檔案與使用者身分、取代、鎖與備份、帶世代標籤的來源、原生虛擬機器求值、有上限的堆疊成長、Core Lisp 相容性的架構圖。"
       }
     },
     "porting-runtime-lisp-compatibility": {
@@ -655,7 +655,7 @@
       "alt": {
         "en": "Native Library Loading. Architecture diagram with Requested library, Constrained resolution, Architecture and dependency validation, Native DLL handle, libffi call boundary, Synchronous VM execution.",
         "zh": "原生库加载。包含请求的库、受限解析、架构与依赖验证、原生 DLL 句柄、libffi 调用边界、同步虚拟机执行的架构图。",
-        "zh-tw": "原生程式庫載入。包含請求的程式庫、受限解析、架構與依賴驗證、原生 DLL 控制代碼、libffi 呼叫邊界、同步 VM 執行的架構圖。"
+        "zh-tw": "原生程式庫載入。包含請求的程式庫、受限解析、架構與依賴驗證、原生 DLL 控制代碼、libffi 呼叫邊界、同步虛擬機器執行的架構圖。"
       }
     },
     "porting-runtime-native-vm": {
@@ -664,7 +664,7 @@
       "alt": {
         "en": "Native VM Evaluation. Architecture diagram with Windows application host, Shared Lisp load path, Shared reader, Shared evaluator and compiler, Shared object memory and collector, Native primitives, Windows capability boundaries.",
         "zh": "原生虚拟机求值。包含Windows 应用宿主、共享 Lisp 加载路径、共享读取器、共享求值器与编译器、共享对象内存与回收器、原生原语、Windows 能力边界的架构图。",
-        "zh-tw": "原生 VM 求值。包含Windows 應用程式主機、共用 Lisp 載入路徑、共用讀取器、共用求值器與編譯器、共用物件記憶體與回收器、原生原始函式、Windows 能力邊界的架構圖。"
+        "zh-tw": "原生虛擬機器求值。包含Windows 應用程式主機、共用 Lisp 載入路徑、共用讀取器、共用求值器與編譯器、共用物件記憶體與回收器、原生原始函式、Windows 能力邊界的架構圖。"
       }
     },
     "porting-runtime-source-endpoint-security": {
@@ -673,7 +673,7 @@
       "alt": {
         "en": "Source and Endpoint Security. Architecture diagram with Source or endpoint request, Resolve native object, Same-user SID, Explicit ACL, Protected file or endpoint, VM capability boundary.",
         "zh": "源码与端点安全。包含来源或端点请求、解析原生对象、同用户 SID、显式 ACL、受保护文件或端点、虚拟机能力边界的架构图。",
-        "zh-tw": "原始碼與端點安全性。包含來源或端點請求、解析原生物件、同一使用者 SID、顯式 ACL、受保護檔案或端點、VM 能力邊界的架構圖。"
+        "zh-tw": "原始碼與端點安全性。包含來源或端點請求、解析原生物件、同一使用者 SID、顯式 ACL、受保護檔案或端點、虛擬機器能力邊界的架構圖。"
       }
     },
     "porting-runtime-source-generations": {

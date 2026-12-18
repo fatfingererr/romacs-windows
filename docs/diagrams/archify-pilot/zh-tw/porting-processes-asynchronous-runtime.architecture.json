@@ -38,7 +38,7 @@
     {
       "id": "n4",
       "type": "security",
-      "label": "所屬 VM 套用效果"
+      "label": "所屬虛擬機器套用效果"
     }
   ],
   "connections": [

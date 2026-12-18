@@ -4,7 +4,7 @@
 
 | 領域 | 位置 |
 | --- | --- |
-| VM 與顯示交換 | `crates/romacs-display-protocol` |
+| 虛擬機器與顯示交換 | `crates/romacs-display-protocol` |
 | 自有輸入與版面配置處理 | `crates/romacs-layout-input`、`crates/romacs-layout` |
 | 字型樣式、主題、字型 | `crates/romacs-face`、`crates/romacs-font` |
 | 算繪執行緒、場景、GPU 繪製 | `crates/romacs-display-runtime`、`crates/romacs-scene`、`crates/romacs-renderer-wgpu` |

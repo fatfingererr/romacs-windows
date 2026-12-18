@@ -1,6 +1,6 @@
 # 執行階段能力邊界
 
-VM 求值、共用記憶體、背景工作 VM 啟動與使用中映像是獨立能力層。一層的證據不能證明其他層。
+虛擬機器求值、共用記憶體、背景工作虛擬機器啟動與使用中映像是獨立能力層。一層的證據不能證明其他層。
 
 <ArchifyDiagram name="porting-runtime-capability-boundaries" />
 

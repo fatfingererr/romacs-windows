@@ -1,6 +1,6 @@
 # 进程与服务边界
 
-核心机器保持自包含。外部运行时与独立状态通过显式 C ABI 或进程边界集成，而不是成为隐藏的构建依赖。
+核心 Lisp 机器模拟器保持自包含。外部运行时与独立状态通过显式 C ABI 或进程边界集成，而不是成为隐藏的构建依赖。
 
 <ArchifyDiagram name="architecture-services-index" />
 

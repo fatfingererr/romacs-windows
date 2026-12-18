@@ -1,6 +1,6 @@
-# Rust 機器
+# Rust 虛擬機器
 
-`romacs_vm::Vm` 型別表示一台 Lisp 機器。Rust 實作那些正確性依賴原生所有權、記憶體配置或可預測底層行為的設施。
+`romacs_vm::Vm` 型別表示一個 Romacs 虛擬機器。Rust 實作那些正確性依賴原生所有權、記憶體配置或可預測底層行為的設施。
 
 <ArchifyDiagram name="architecture-runtime-rust-machine" />
 

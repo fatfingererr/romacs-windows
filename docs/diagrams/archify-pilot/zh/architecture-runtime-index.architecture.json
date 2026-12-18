@@ -2,7 +2,7 @@
   "schema_version": 1,
   "diagram_type": "architecture",
   "meta": {
-    "title": "运行时与 Lisp 机器",
+    "title": "Emacs Lisp 运行时与 Lisp 机器模拟器",
     "locale": "zh-CN",
     "output": "docs/public/diagrams/archify-pilot/zh/architecture-runtime-index.html",
     "quality_profile": "showcase",

@@ -1,8 +1,10 @@
 # Primary Interaction Path
 
-A single input crosses three ownership domains: the host schedules work, the VM changes editor state, and the display consumes an immutable result.
+A single input crosses three ownership domains: the host schedules work, the VM changes editor state, and the display consumes the result.
 
 <ArchifyDiagram name="interaction-path" />
+
+**Think of the immutable snapshot as a photograph of the editor at one instant.** The buffer can keep changing afterward, but that photograph does not change. Layout and rendering read the same stable version, so they need neither Lisp callbacks nor protection against text changing halfway through a paint. The trade-off is that snapshots must be prepared and transferred, and an obsolete frame should be discarded rather than patched.
 
 **State changes stop at the snapshot.** Layout and rendering cannot call back into buffer mutation. A slow paint therefore delays presentation rather than rewriting editor history.
 

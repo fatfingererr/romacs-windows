@@ -28,7 +28,7 @@
     {
       "id": "n2",
       "type": "messagebus",
-      "label": "共用 VM 命令路徑"
+      "label": "共用虛擬機器命令路徑"
     },
     {
       "id": "n3",

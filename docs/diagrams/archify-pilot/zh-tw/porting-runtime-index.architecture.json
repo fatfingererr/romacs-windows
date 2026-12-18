@@ -43,7 +43,7 @@
     {
       "id": "n5",
       "type": "backend",
-      "label": "原生 VM 求值"
+      "label": "原生虛擬機器求值"
     },
     {
       "id": "n6",

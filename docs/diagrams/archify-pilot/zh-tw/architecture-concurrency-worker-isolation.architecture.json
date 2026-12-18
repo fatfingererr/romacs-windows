@@ -23,7 +23,7 @@
     {
       "id": "n1",
       "type": "backend",
-      "label": "背景工作 VM"
+      "label": "背景工作虛擬機器"
     },
     {
       "id": "n2",

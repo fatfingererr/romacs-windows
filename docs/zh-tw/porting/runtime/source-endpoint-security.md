@@ -1,6 +1,6 @@
 # 原始碼與端點安全性
 
-來源與端點是具有身分和存取規則的能力，而不是經由 VM 傳遞、未分類的路徑字串。
+來源與端點是具有身分和存取規則的能力，而不是經由虛擬機器傳遞、未分類的路徑字串。
 
 <ArchifyDiagram name="porting-runtime-source-endpoint-security" />
 

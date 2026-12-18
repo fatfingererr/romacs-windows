@@ -28,7 +28,7 @@
     {
       "id": "n2",
       "type": "backend",
-      "label": "主 Lisp VM"
+      "label": "主 Lisp 虛擬機器"
     },
     {
       "id": "n3",

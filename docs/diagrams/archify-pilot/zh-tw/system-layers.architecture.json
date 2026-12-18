@@ -20,7 +20,7 @@
     {
       "id": "vm",
       "type": "backend",
-      "label": "VM"
+      "label": "Romacs 虛擬機器"
     },
     {
       "id": "store",

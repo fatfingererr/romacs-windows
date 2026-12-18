@@ -20,7 +20,7 @@
     {
       "id": "vm",
       "type": "backend",
-      "label": "虚拟机"
+      "label": "Romacs 虚拟机"
     },
     {
       "id": "store",

@@ -2,7 +2,7 @@
 
 允許的相依性應指向契約與純元件。純元件絕不能取得對應用程式主機的反向相依性。
 
-**VM 相依性。** `romacs-vm` 透過 `romacs-display-protocol`、來自 `romacs-layout-input` 的自有輸入及主機 trait 使用顯示功能。它不相依於任何算繪器、版面配置引擎、字型、影片或 webview crate。
+**虛擬機器相依性。** `romacs-vm` 透過 `romacs-display-protocol`、來自 `romacs-layout-input` 的自有輸入及主機 trait 使用顯示功能。它不相依於任何算繪器、版面配置引擎、字型、影片或 webview crate。
 
 **純元件。** 顯示協定、版面配置輸入、版面配置、字型樣式、字型、模型與正規表示式都不含求值器。儲存與核心讓編輯器狀態和執行回合原始函式獨立於求值與呈現。
 

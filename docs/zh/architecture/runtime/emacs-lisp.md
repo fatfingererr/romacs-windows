@@ -1,6 +1,6 @@
 # Emacs Lisp
 
-Emacs Lisp 是命令、模式、策略与可扩展性的运行时语言。GNU Lisp 提供兼容性语料；Romacs Lisp 增加机器特有功能。
+Emacs Lisp 是命令、模式、策略与可扩展性的运行时语言。GNU Lisp 提供兼容性语料；Romacs Lisp 增加模拟器特有功能。
 
 **Lisp 负责：**
 

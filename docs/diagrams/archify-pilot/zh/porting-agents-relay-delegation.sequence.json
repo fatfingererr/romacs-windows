@@ -23,7 +23,7 @@
     {
       "id": "p2",
       "type": "backend",
-      "label": "Romacs 机器"
+      "label": "Romacs Lisp 机器模拟器"
     },
     {
       "id": "p3",

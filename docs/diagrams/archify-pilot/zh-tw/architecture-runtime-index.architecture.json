@@ -2,7 +2,7 @@
   "schema_version": 1,
   "diagram_type": "architecture",
   "meta": {
-    "title": "執行階段與 Lisp 機器",
+    "title": "Emacs Lisp 執行階段與 Lisp 機器模擬器",
     "locale": "zh-TW",
     "output": "docs/public/diagrams/archify-pilot/zh-tw/architecture-runtime-index.html",
     "quality_profile": "showcase",
@@ -48,7 +48,7 @@
     {
       "id": "n6",
       "type": "database",
-      "label": "快照與背景工作 VM"
+      "label": "快照與背景工作虛擬機器"
     }
   ],
   "connections": [

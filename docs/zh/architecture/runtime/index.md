@@ -1,13 +1,13 @@
-# 运行时与 Lisp 机器
+# Emacs Lisp 运行时与 Lisp 机器模拟器
 
-运行时是一台真正的 Emacs Lisp 机器，而不是附加在传统编辑器上的脚本接口。本章各页从语言职责逐步讲到状态所有权与执行。
+Emacs Lisp 运行时是真正的 Emacs Lisp 机器模拟器的核心，而不是附加在传统编辑器上的脚本接口。本章各页从语言职责逐步讲到状态所有权与执行。
 
 <ArchifyDiagram name="architecture-runtime-index" />
 
 **阅读路径。**
 
 1. [职责划分](/zh/architecture/runtime/responsibility-split)
-2. [Rust 机器](/zh/architecture/runtime/rust-machine)
+2. [Rust 虚拟机](/zh/architecture/runtime/rust-machine)
 3. [Emacs Lisp](/zh/architecture/runtime/emacs-lisp)
 4. [编辑器状态](/zh/architecture/runtime/editor-state)
 5. [执行轮与等待](/zh/architecture/runtime/turns-and-waits)

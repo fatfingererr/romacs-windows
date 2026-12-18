@@ -25,6 +25,10 @@ export default [
         "link": "/architecture/reading-guide"
       },
       {
+        "text": "Immutable Frames in Romacs",
+        "link": "/architecture/learning-from-emacs"
+      },
+      {
         "text": "Runtime and Lisp Machine",
         "link": "/architecture/runtime/",
         "collapsed": true,

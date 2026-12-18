@@ -28,7 +28,7 @@
     {
       "id": "n2",
       "type": "security",
-      "label": "所屬 VM"
+      "label": "所屬虛擬機器"
     },
     {
       "id": "n3",
@@ -38,7 +38,7 @@
     {
       "id": "n4",
       "type": "backend",
-      "label": "背景工作 VM 或原生元件"
+      "label": "背景工作虛擬機器或原生元件"
     },
     {
       "id": "n5",

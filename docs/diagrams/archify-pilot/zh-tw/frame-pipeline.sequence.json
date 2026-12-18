@@ -12,7 +12,7 @@
     {
       "id": "vm",
       "type": "backend",
-      "label": "主 VM"
+      "label": "主虛擬機器"
     },
     {
       "id": "protocol",

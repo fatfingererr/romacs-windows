@@ -2,7 +2,7 @@
   "schema_version": 1,
   "diagram_type": "sequence",
   "meta": {
-    "title": "背景工作 VM",
+    "title": "背景工作虛擬機器",
     "locale": "zh-TW",
     "output": "docs/public/diagrams/archify-pilot/zh-tw/architecture-runtime-worker-vms.html",
     "quality_profile": "showcase",
@@ -13,7 +13,7 @@
     {
       "id": "p0",
       "type": "backend",
-      "label": "主 VM"
+      "label": "主虛擬機器"
     },
     {
       "id": "p1",
@@ -23,7 +23,7 @@
     {
       "id": "p2",
       "type": "backend",
-      "label": "背景工作 VM"
+      "label": "背景工作虛擬機器"
     }
   ],
   "messages": [

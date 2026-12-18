@@ -43,7 +43,7 @@
     {
       "id": "n5",
       "type": "backend",
-      "label": "同步 VM 執行"
+      "label": "同步虛擬機器執行"
     }
   ],
   "connections": [

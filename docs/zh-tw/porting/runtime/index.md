@@ -1,6 +1,6 @@
 # 原生執行階段
 
-原生執行階段設計把 Windows 身分、安全性、檔案與完成來源連結到共用 VM。閱讀路徑從能力開始，以 Lisp 層證據結束。
+原生執行階段設計把 Windows 身分、安全性、檔案與完成來源連結到共用虛擬機器。閱讀路徑從能力開始，以 Lisp 層證據結束。
 
 <ArchifyDiagram name="porting-runtime-index" />
 
@@ -15,7 +15,7 @@
 7. [時區語意](/zh-tw/porting/runtime/timezones)
 8. [原生程式庫載入](/zh-tw/porting/runtime/native-library-loading)
 9. [原始碼世代](/zh-tw/porting/runtime/source-generations)
-10. [原生 VM 求值](/zh-tw/porting/runtime/native-vm)
+10. [原生虛擬機器求值](/zh-tw/porting/runtime/native-vm)
 11. [執行階段一致性](/zh-tw/porting/runtime/runtime-parity)
 12. [有上限的堆疊成長](/zh-tw/porting/runtime/stack-growth)
 13. [Core Lisp 相容性](/zh-tw/porting/runtime/lisp-compatibility)

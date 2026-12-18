@@ -1,6 +1,6 @@
-# 原生 VM 求值
+# 原生虛擬機器求值
 
-Windows 應用連結真正的 Romacs 讀取器、求值器、回收器、原始函式與 Lisp 載入路徑。批次與圖形入口共用同一個 VM 實作。
+Windows 應用連結真正的 Romacs 讀取器、求值器、回收器、原始函式與 Lisp 載入路徑。批次與圖形入口共用同一個虛擬機器實作。
 
 <ArchifyDiagram name="porting-runtime-native-vm" />
 

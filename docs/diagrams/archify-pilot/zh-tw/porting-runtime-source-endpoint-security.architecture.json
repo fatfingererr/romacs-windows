@@ -43,7 +43,7 @@
     {
       "id": "n5",
       "type": "security",
-      "label": "VM 能力邊界"
+      "label": "虛擬機器能力邊界"
     }
   ],
   "connections": [

@@ -23,7 +23,7 @@
     {
       "id": "n1",
       "type": "backend",
-      "label": "VM 物件分配"
+      "label": "虛擬機器物件分配"
     },
     {
       "id": "n2",
@@ -33,7 +33,7 @@
     {
       "id": "n3",
       "type": "backend",
-      "label": "背景工作 VM 啟動"
+      "label": "背景工作虛擬機器啟動"
     },
     {
       "id": "n4",

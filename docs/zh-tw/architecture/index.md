@@ -1,6 +1,6 @@
 # Romacs 架構
 
-Romacs 是以 Rust 編寫，並以 Emacs Lisp 作為程式設計介面的圖形化 Lisp 機器。本指南從整體系統出發，逐步說明讓各子系統保持獨立的契約。
+Romacs 是以 Rust 編寫，並以 Emacs Lisp 作為程式設計介面的圖形化 Lisp 機器模擬器。本指南從整體系統出發，逐步說明讓各子系統保持獨立的契約。
 
 <ArchifyDiagram name="architecture-index" />
 
@@ -13,7 +13,7 @@ Romacs 是以 Rust 編寫，並以 Emacs Lisp 作為程式設計介面的圖形�
 
 **深入章節。**
 
-- [執行階段與 Lisp 機器](/zh-tw/architecture/runtime/)——求值、語言、狀態、等待、映像與隔離執行個體。
+- [Emacs Lisp 執行階段與 Lisp 機器模擬器](/zh-tw/architecture/runtime/)——求值、語言、狀態、等待、映像與隔離執行個體。
 - [顯示與算繪](/zh-tw/architecture/rendering/)——快照、版面配置、主機、外部表面與背壓。
 - [並行與回應性](/zh-tw/architecture/concurrency/)——循序與並行執行中的所有權。
 - [處理程序與服務邊界](/zh-tw/architecture/services/)——Rust、Lisp、C ABI 與外部處理程序之間的選擇。

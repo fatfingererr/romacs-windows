@@ -1,18 +1,18 @@
-# 執行階段與 Lisp 機器
+# Emacs Lisp 執行階段與 Lisp 機器模擬器
 
-執行階段是一台真正的 Emacs Lisp 機器，而不是附加在傳統編輯器上的指令碼介面。本章各頁從語言職責逐步講到狀態所有權與執行。
+Emacs Lisp 執行階段是真正的 Emacs Lisp 機器模擬器的核心，而不是附加在傳統編輯器上的指令碼介面。本章各頁從語言職責逐步講到狀態所有權與執行。
 
 <ArchifyDiagram name="architecture-runtime-index" />
 
 **閱讀路徑。**
 
 1. [職責劃分](/zh-tw/architecture/runtime/responsibility-split)
-2. [Rust 機器](/zh-tw/architecture/runtime/rust-machine)
+2. [Rust 虛擬機器](/zh-tw/architecture/runtime/rust-machine)
 3. [Emacs Lisp](/zh-tw/architecture/runtime/emacs-lisp)
 4. [編輯器狀態](/zh-tw/architecture/runtime/editor-state)
 5. [執行回合與等待](/zh-tw/architecture/runtime/turns-and-waits)
 6. [使用中映像](/zh-tw/architecture/runtime/live-images)
-7. [背景工作 VM](/zh-tw/architecture/runtime/worker-vms)
+7. [背景工作虛擬機器](/zh-tw/architecture/runtime/worker-vms)
 8. [相容性與驗證](/zh-tw/architecture/runtime/compatibility)
 
 ---

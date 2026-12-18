@@ -23,7 +23,7 @@
     {
       "id": "p2",
       "type": "backend",
-      "label": "主 VM"
+      "label": "主虛擬機器"
     },
     {
       "id": "p3",
