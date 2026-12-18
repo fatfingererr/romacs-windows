@@ -37,11 +37,16 @@ needed for separate worktrees and for going back to a checkpoint.
   M-x romacs-agent-start   start a session in this folder
   M-x romacs-agents        all sessions
 
-Romacs asks you before an agent runs a command or changes a file, until you
-choose otherwise. To let agents do everything without asking, put this in your
+Romacs asks you before an agent runs a command or changes a file, when the
+agent's program asks Romacs. Claude Code and Codex have permission settings of
+their own: what they allow by those, Romacs is not asked. An agent that started
+another may answer that one's questions for it; Romacs records that an agent
+answered, not you. To let agents do everything without asking, put this in your
 init file before you start one:
 
   (setq romacs-agent-approval-policy 'allow)
+
+None of this is a sandbox: agents run as you, with all your rights.
 
 Claude Code is used unless your init file names others:
 
