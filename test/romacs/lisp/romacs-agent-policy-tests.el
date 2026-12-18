@@ -417,5 +417,15 @@ collects what it answers; timers run at once."
       (romacs-agent--raise session hold)
       (should-not (member "r3" (romacs-agent-asks session))))))
 
+(ert-deftest romacs-agent-policy-a-hold-tells-the-parent-what-it-asks ()
+  ;; A task's call put to its user by the run's hold is told to its parent
+  ;; agent as one asked as it came; a replay's tells no one.
+  (dolist (live '(t nil))
+    (romacs-agent-policy-tests--with live
+      (let ((told 0))
+        (cl-letf (((symbol-function 'romacs-agent-tools--ask-parent-pending) (lambda (_s) (cl-incf told))))
+          (romacs-agent--raise session '(:type approval-held :approval ask)))
+        (should (= told (if live 1 0)))))))
+
 (provide 'romacs-agent-policy-tests)
 ;;; romacs-agent-policy-tests.el ends here

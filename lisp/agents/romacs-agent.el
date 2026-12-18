@@ -43,6 +43,7 @@
 (function-put 'romacs-agent-stopped 'compiler-macro nil)
 
 (defvar romacs-agent--quiet)
+(declare-function romacs-agent-tools--ask-parent-pending "romacs-agent-wake" (session))
 (declare-function romacs-agent-show "romacs-agent-log")
 (declare-function romacs-agent-pool "romacs-agent-pools" (harness))
 (declare-function romacs-agent-pool-pick "romacs-agent-pools" (harness &optional except))
@@ -230,6 +231,14 @@ made again on catching up."
 
 (add-hook 'romacs-agent-event-functions #'romacs-agent--hold-approval)
 (add-hook 'romacs-agent-caught-up-functions #'romacs-agent--hold-approval)
+
+(defun romacs-agent--ask-parent-held (session event)
+  "Tell SESSION's parent agent, live, what EVENT, its run's hold, put to its
+user: as a request asked as it came (`romacs-agent-tools--ask-parent-pending')."
+  (when (and (eq (plist-get event :type) 'approval-held) (romacs-agent--live-p session))
+    (romacs-agent-tools--ask-parent-pending session)))
+
+(add-hook 'romacs-agent-event-functions #'romacs-agent--ask-parent-held)
 
 ;;; Session metadata and settlement
 
