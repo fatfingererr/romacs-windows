@@ -192,18 +192,29 @@ separator says it (`romacs-agent-log--doing')."
   "The approval policy SESSION's tool calls are answered under: `allow'
 only while this editor's `romacs-agent-approval-policy' is `allow' and so
 is its run's own (`:approval' in its driver state, from its records: its
-launching editor's, made `ask' by a `policy' note of any editor that asked
-its user a tool call); else `ask', for a run whose records say none too."
+launching editor's, made `ask' by a `policy' note of any editor whose own
+policy asks and that met a tool call, `romacs-agent--hold-approval'); else
+`ask', for a run whose records say none too."
   (if (and (eq romacs-agent-approval-policy 'allow)
            (eq (plist-get (romacs-agent-driver-state session) :approval) 'allow))
       'allow
     'ask))
 
 (defun romacs-agent--user-answers-p (session id)
-  "Whether SESSION's request ID is its user's to answer: any under a
-policy but `allow' (`romacs-agent--policy'), else one its run asks
-\(`romacs-agent-asks')."
-  (or (not (eq (romacs-agent--policy session) 'allow)) (member id (romacs-agent-asks session))))
+  "Whether SESSION's request ID is its user's to answer: one its run asks
+\(`romacs-agent-asks'), or under a policy but `allow' (`romacs-agent--policy')
+any but a tool call held back until its run's hold is recorded, asked of
+no one yet (`romacs-agent--held-back-p')."
+  (or (member id (romacs-agent-asks session))
+      (and (not (eq (romacs-agent--policy session) 'allow))
+           (not (romacs-agent--held-back-p session id)))))
+
+(defun romacs-agent--held-back-p (session id)
+  "Whether SESSION's waiting request ID is a tool call no user is asked,
+held back until its run's hold is recorded (`romacs-agent--awaits-hold-p')."
+  (when-let* (((not (member id (romacs-agent-asks session))))
+              (request (gethash id (romacs-agent-approvals session))))
+    (romacs-agent--awaits-hold-p session (romacs-agent-request-event session id request))))
 
 (defun romacs-agent--tool-call-p (event)
   "Whether approval EVENT asks to run a tool: not a question, nor a plan
@@ -228,10 +239,11 @@ asked what the records still let another editor allow."
 
 (defun romacs-agent--unasked-tool-calls (session)
   "The ids of the tool calls SESSION's harness waits on that no user is
-asked (`romacs-agent-asks'), the oldest first."
-  (let ((ids nil))
+asked (`romacs-agent-asks') and no answer is on its way to (`:answered'),
+the oldest first."
+  (let ((ids nil) (answered (plist-get (romacs-agent-driver-state session) :answered)))
     (maphash (lambda (id request)
-               (when (and (not (member id (romacs-agent-asks session)))
+               (when (and (not (member id (romacs-agent-asks session))) (not (member id answered))
                           (romacs-agent--tool-call-p (romacs-agent-request-event session id request)))
                  (push id ids)))
              (romacs-agent-approvals session))
@@ -247,12 +259,15 @@ questions when QUESTIONS; SESSION waits on them."
 
 (defun romacs-agent--apply-held-event (session event)
   "SESSION's run asks from EVENT on, a `policy' note's
-\(`romacs-agent--policy'): one never makes it looser.  Each tool call
-waiting that no user was asked is put to its user now."
-  (when (eq (plist-get event :approval) 'ask)
-    (setf (romacs-agent-driver-state session) (plist-put (romacs-agent-driver-state session) :approval 'ask))
-    (dolist (id (romacs-agent--unasked-tool-calls session))
-      (romacs-agent--ask-user session id))))
+\(`romacs-agent--policy'), unless the note names another run: one never
+makes it looser.  While a turn is under way, each tool call waiting that
+no user was asked is put to its user now."
+  (let ((state (romacs-agent-driver-state session)) (run (plist-get event :run)))
+    (when (and (eq (plist-get event :approval) 'ask) (or (null run) (equal run (plist-get state :run))))
+      (setf (romacs-agent-driver-state session) (plist-put state :approval 'ask))
+      (unless (memq (romacs-agent-state session) '(idle ended unstarted))
+        (dolist (id (romacs-agent--unasked-tool-calls session))
+          (romacs-agent--ask-user session id))))))
 
 (defun romacs-agent--allow-tool-calls (session)
   "Answer every request SESSION's harness waits on that no user is asked

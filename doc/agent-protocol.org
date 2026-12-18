@@ -595,12 +595,17 @@ paging ever holds live delivery back.
   - It allows a tool call only while the run's own policy allows it too,
     as its records say: the =run= note's =approval=, the launching
     editor's, =ask= while it resumes a turn left unfinished under a run
-    that did not say =allow=; then a note ={"type":"policy","approval":"ask"}=,
-    journaled by an editor that asked its user a tool call of a run that
-    allowed (=romacs-agent--hold-approval=).  Every editor folds them in
-    order, so one that attaches later, with whatever policy, answers
-    nothing its session's user was asked.  A run whose records say none
-    asks.  A note never makes a run looser; a later launch may.
+    that did not say =allow=; then a note
+    ={"type":"policy","approval":"ask","run":SEQ}=, journaled by an editor
+    whose own policy asks when it meets a tool call of a run that allowed
+    (=romacs-agent--hold-approval=), naming the run's =run= note.  That call
+    is put to a user only once the note's record comes back: until then it
+    is no request of a client's (=pending= leaves it out, its =approval=
+    event says =policy=).  Every editor folds the notes in order, a
+    supervisor replays the run's last one at every attachment, so one that
+    attaches later, with whatever policy, answers nothing a user was
+    asked.  A run whose records say none asks.  A note never makes a run
+    looser, nor another run stricter; a later launch may.
 
 ** Commands
 - *State-root owner lock.*  One writer owns an agents state root at a time,

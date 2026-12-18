@@ -76,8 +76,7 @@ says what the chat's session says after each."
         ('ring-reattach
          (when (> (or (plist-get event :host-seq) 0) romacs-agent-log--seq)
            (romacs-agent-log--refill-ring session)))
-        ;; The run's hold: what it put to the user is drawn waiting.
-        ('approval-held (romacs-agent-log--sync-asks session))
+        ('approval-held (romacs-agent-log--held session))
         (_ (romacs-agent-log-draw session event)))
       (romacs-agent-log--progress event)
       (when (and seq (plist-get event :last)) (setq romacs-agent-log--seq seq))
@@ -87,6 +86,17 @@ says what the chat's session says after each."
     (romacs-agent-log--header-show)))
 
 (add-hook 'romacs-agent-event-functions #'romacs-agent-log--on-event)
+
+(defun romacs-agent-log--held (session)
+  "SESSION's run held (`romacs-agent--apply-held-event'): what it put to its
+user is drawn waiting, and live, in a chat no window shows, the echo area
+says so too."
+  (let ((before (length romacs-agent-log--asks)))
+    (romacs-agent-log--sync-asks session)
+    (when (and (> (length romacs-agent-log--asks) before) (romacs-agent--live-p session)
+               (not (get-buffer-window (current-buffer) 'visible)))
+      (message "%s %s waits on you: %s" (propertize (romacs-agent-glyph 'asks) 'face 'romacs-agent-log-ask)
+               (romacs-agent-title session) (substitute-command-keys "\\[romacs-agents] shows it")))))
 
 (defun romacs-agent-log--progress (event)
   "Step the working thread on for EVENT when it is progress: a call begun

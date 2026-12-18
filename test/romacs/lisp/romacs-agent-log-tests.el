@@ -1057,6 +1057,10 @@ IDS, `started' and `ended', units of SEQ starting and ending `t9'."
         (romacs-agent--raise session '(:type approval :request-id "r" :tool "Bash"))
         (draw :type 'approval :request-id "r" :tool "Bash")
         (should-not romacs-agent-log--asks)
+        ;; Held back, a fill before the hold draws it as nothing either.
+        (when (eq policy 'ask)
+          (romacs-agent-log--sync-asks session)
+          (should-not romacs-agent-log--asks))
         (dotimes (_ 2)
           (romacs-agent--raise session hold)
           (romacs-agent-log--draw-live session hold))

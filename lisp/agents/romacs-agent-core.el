@@ -276,8 +276,8 @@ next read.")
 user sets this: so with -Q, or an init that failed first), the user is asked;
 `allow', every tool call, at once, unasked (as T3 Code's full access), in any
 permission mode, but in a run its records say asks: one launched asking, held
-by an editor that asked its user (`romacs-agent--policy'), or taking up a turn
-that asked.  A question or a plan is always the user's.  Neither is a
+by an editor that asks (`romacs-agent--policy'), or taking up a turn that
+asked.  A question or a plan is always the user's.  Neither is a
 sandbox: what a harness's own settings allow it runs without asking Romacs."
   :type '(choice (const :tag "Ask" ask) (const :tag "Allow every tool call" allow))
   :group 'romacs-agent)

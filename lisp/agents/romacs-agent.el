@@ -188,8 +188,8 @@ or taken back."
   "Allow SESSION's request ID that no user is asked, under the `allow'
 policy: only while it still waits.  Romacs denies nothing on its user's
 behalf: what it does not allow waits on the user."
-  (when (and (romacs-agent--live-p session) (gethash id (romacs-agent-approvals session))
-             (not (romacs-agent--user-answers-p session id)))
+  (when (and (romacs-agent--live-p session) (eq (romacs-agent--policy session) 'allow)
+             (gethash id (romacs-agent-approvals session)) (not (romacs-agent--user-answers-p session id)))
     (condition-case err
         (romacs-agent-respond session id t nil 'policy)
       (error (message "Romacs could not answer %s: %s" id (error-message-string err))))))
@@ -203,8 +203,10 @@ a tool call the run would let Romacs allow and it asks
 none, on catching up, any such call still waiting.  The call is put to
 its user when the note's record comes back (`romacs-agent--apply-held-event'),
 and every editor that reads the records after, whatever its own policy,
-asks it too.  Once a run, only from its live records.  A note that cannot
-be sent holds the run here alone, its calls put to its user all the same."
+asks it too.  Once a run, only from its live records, the note naming the
+run.  A call is never put to its user here first: a note that could not
+be written is sent again through the next attachment, and one refused is
+made again on catching up."
   (let ((state (romacs-agent-driver-state session)))
     (when (and (romacs-agent--live-p session) (not (plist-get state :holding))
                (if event
@@ -213,9 +215,18 @@ be sent holds the run here alone, its calls put to its user all the same."
                       (romacs-agent--unasked-tool-calls session))))
       (setf (romacs-agent-driver-state session) (plist-put state :holding t))
       (condition-case err
-          (romacs-agent--note session (romacs-mcp--object "type" "policy" "approval" "ask"))
+          (romacs-agent--note session (apply #'romacs-mcp--object "type" "policy" "approval" "ask"
+                                             (and (plist-get state :run) (list "run" (plist-get state :run)))))
         (error (message "Romacs could not record that %s asks: %s" (romacs-agent-title session) (error-message-string err))
-               (romacs-agent--raise session (list :type 'approval-held :approval 'ask)))))))
+               (unless (romacs-agent--policy-held-p session)
+                 (setf (romacs-agent-driver-state session)
+                       (plist-put (romacs-agent-driver-state session) :holding nil))))))))
+
+(defun romacs-agent--policy-held-p (session)
+  "Whether a `policy' note of SESSION's waits to be written
+\(`romacs-agent--note'), sent again through its next attachment."
+  (cl-some (lambda (note) (equal (gethash "type" note) "policy"))
+           (gethash (romacs-agent-id session) romacs-agent--held-notes)))
 
 (add-hook 'romacs-agent-event-functions #'romacs-agent--hold-approval)
 (add-hook 'romacs-agent-caught-up-functions #'romacs-agent--hold-approval)

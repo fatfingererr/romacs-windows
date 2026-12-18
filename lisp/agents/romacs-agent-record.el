@@ -166,7 +166,8 @@ a task it delegated is an agent's, its record's `user' of older builds too."
                    ;; The approval policy it was launched under, when said.
                    (list :approval (pcase (gethash "approval" note) ("allow" 'allow) ("ask" 'ask)))))
     ;; An editor asked its user a tool call of this run: it asks from here.
-    ("policy" (list :type 'approval-held :approval (and (equal (gethash "approval" note) "ask") 'ask)))
+    ("policy" (list :type 'approval-held :approval (and (equal (gethash "approval" note) "ask") 'ask)
+                    :run (gethash "run" note)))
     ("answer" (romacs-agent--record-answer note))
     ("selection" (list :type 'selection
                        :from (romacs-agent--selection-of (gethash "from" note))

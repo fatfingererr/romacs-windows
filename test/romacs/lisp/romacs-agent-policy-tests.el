@@ -358,16 +358,64 @@ collects what it answers; timers run at once."
         (should-not (romacs-agent-asks session))
         (should-not answered)))))
 
-(ert-deftest romacs-agent-policy-a-hold-not-sent-still-asks ()
-  ;; A hold that cannot be sent holds the run here alone: its call is put
-  ;; to the user all the same, not lost.
+(ert-deftest romacs-agent-policy-a-hold-not-written-asks-no-one-yet ()
+  ;; A hold refused (detached: another editor may be attached) is asked of
+  ;; no one here first, nor answered by a policy: it is made again on
+  ;; catching up, and its call is asked once its record comes back.  One
+  ;; whose write failed is kept, sent again through the next attachment.
   (romacs-agent-policy-tests--with t
-    (cl-letf (((symbol-function 'romacs-agent--note) (lambda (&rest _) (error "No host"))))
-      (let ((romacs-agent-approval-policy 'ask) (inhibit-message t))
+    (let ((romacs-agent-approval-policy 'ask) (inhibit-message t) (notes nil))
+      (cl-letf (((symbol-function 'romacs-agent--note) (lambda (&rest _) (error "Detached"))))
         (romacs-agent-policy-tests--ask session "r1")
-        (should (equal (romacs-agent-asks session) '("r1")))
-        (should (eq (romacs-agent--policy session) 'ask))
-        (should-not answered)))))
+        (should-not (romacs-agent-asks session))
+        (should-not (romacs-agent--user-answers-p session "r1"))
+        (should-not (plist-get (romacs-agent-driver-state session) :holding))
+        (romacs-agent--allow-tool-calls session))
+      (cl-letf (((symbol-function 'romacs-agent--note) (lambda (_s note) (push note notes))))
+        (romacs-agent--run-hook 'romacs-agent-caught-up-functions session)
+        (should (= (length notes) 1))
+        (should-not (romacs-agent-asks session))
+        (romacs-agent--raise session (car (romacs-agent--record-note-events (car notes))))
+        (should (equal (romacs-agent-asks session) '("r1"))))
+      (should-not answered)))
+  (romacs-agent-policy-tests--with t
+    (let ((romacs-agent-approval-policy 'ask) (inhibit-message t) (romacs-agent--held-notes (make-hash-table :test #'equal)))
+      (cl-letf (((symbol-function 'romacs-agent--note)
+                 (lambda (s note) (puthash (romacs-agent-id s) (list note) romacs-agent--held-notes) (error "Broken pipe"))))
+        (romacs-agent-policy-tests--ask session "r1")
+        (should (plist-get (romacs-agent-driver-state session) :holding))
+        (should-not (romacs-agent-asks session))))))
+
+(ert-deftest romacs-agent-policy-a-hold-holds-its-own-run-alone ()
+  ;; A hold names its run: one of another run tightens nothing (an old run's
+  ;; note sent late); one naming none, or this run, does.
+  (romacs-agent-policy-tests--with nil
+    (let ((romacs-agent-approval-policy 'allow))
+      (dolist (case '((4 . allow) (5 . ask)))
+        (romacs-agent--raise session (append (car (romacs-agent--record-note-events
+                                                    (romacs-mcp--object "type" "run" "approval" "allow")))
+                                             '(:seq 5)))
+        (romacs-agent--raise session (car (romacs-agent--record-note-events
+                                           (romacs-mcp--object "type" "policy" "approval" "ask" "run" (car case)))))
+        (should (eq (romacs-agent--policy session) (cdr case)))))))
+
+(ert-deftest romacs-agent-policy-a-hold-asks-only-what-still-waits ()
+  ;; A call whose answer is on its way, or one left from a turn that
+  ;; ended, is not asked by a hold.
+  (romacs-agent-policy-tests--with nil
+    (let ((romacs-agent-approval-policy 'allow)
+          (hold (car (romacs-agent--record-note-events (romacs-mcp--object "type" "policy" "approval" "ask")))))
+      (romacs-agent-policy-tests--run session "allow")
+      (romacs-agent-policy-tests--ask session "r1")
+      (romacs-agent-policy-tests--ask session "r2")
+      (setf (romacs-agent-driver-state session) (plist-put (romacs-agent-driver-state session) :answered '("r1")))
+      (romacs-agent--raise session hold)
+      (should (equal (romacs-agent-asks session) '("r2")))
+      (romacs-agent-policy-tests--run session "allow")
+      (romacs-agent-policy-tests--ask session "r3")
+      (setf (romacs-agent-state session) 'idle)
+      (romacs-agent--raise session hold)
+      (should-not (member "r3" (romacs-agent-asks session))))))
 
 (provide 'romacs-agent-policy-tests)
 ;;; romacs-agent-policy-tests.el ends here

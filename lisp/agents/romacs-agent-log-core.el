@@ -393,6 +393,11 @@ waits on (`romacs-agent-log-source-approvals').")
   "Release SOURCE's resources for the chat of session ID."
   nil)
 
+(cl-defgeneric romacs-agent-log-source-held-back-p (_source _session _id _request)
+  "Whether SOURCE holds SESSION's waiting REQUEST, of ID, back from its
+user until its run's hold is recorded: none, but in this editor."
+  nil)
+
 (cl-defgeneric romacs-agent-log-source-answers-p (_source _session _event)
   "Whether this editor does not put SESSION's approval EVENT to its user
 as it comes, as SOURCE has it: it answers it by its policy, or asks once

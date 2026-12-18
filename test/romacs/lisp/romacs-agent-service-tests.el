@@ -2270,3 +2270,18 @@ a state root of its own, and a service of its own on `socket'."
          (lambda (_r e) (setq err e)))
         (should (wait err))
         (should (equal (gethash "kind" (gethash "data" err)) "bad-params"))))))
+
+(ert-deftest romacs-agent-service-holds-back-a-call-awaiting-its-hold ()
+  ;; A tool call of a run launched under `allow', in an editor that asks:
+  ;; no client is to put it to its user until the run's hold is recorded.
+  (romacs-agent-service-tests--with
+    (let ((session (romacs-agent--make :id "held" :harness 'claude :state 'running))
+          (romacs-agent-approval-policy 'ask)
+          (event '(:type approval :request-id "r" :tool "Bash")))
+      (setf (romacs-agent-driver-state session) (list :approval 'allow))
+      (puthash "r" (romacs-agent-rpc-object "method" "can_use_tool" "tool_name" "Bash") (romacs-agent-approvals session))
+      (should (plist-get (car (romacs-agent-service--asked session (list event))) :policy))
+      (should (zerop (hash-table-count (romacs-agent-service--requests session))))
+      (romacs-agent--apply-held-event session '(:approval ask))
+      (should-not (plist-get (car (romacs-agent-service--asked session (list event))) :policy))
+      (should (= 1 (hash-table-count (romacs-agent-service--requests session)))))))

@@ -48,6 +48,7 @@
 (declare-function romacs-agent--harness-get "romacs-agent-drivers" (session key))
 (declare-function romacs-agent--auto-answer-p "romacs-agent-state" (session event))
 (declare-function romacs-agent--awaits-hold-p "romacs-agent-state" (session event))
+(declare-function romacs-agent--held-back-p "romacs-agent-state" (session id))
 (declare-function romacs-agent--read-journal "romacs-agent-relay" (session function &optional from end skip))
 (declare-function romacs-agent--value "romacs-agent-record" (value))
 (declare-function romacs-agent--fetch-ring "romacs-agent-journal" (session))
@@ -177,6 +178,10 @@ drew forgotten, its markers let go, its composer kept."
 
 (cl-defmethod romacs-agent-log-source-chats ((_source romacs-agent-log-local-source))
   romacs-agent-log--chats)
+
+(cl-defmethod romacs-agent-log-source-held-back-p ((_source romacs-agent-log-local-source) session id _request)
+  "Whether SESSION's request ID waits for its run's hold (`romacs-agent--held-back-p')."
+  (romacs-agent--held-back-p session id))
 
 (cl-defmethod romacs-agent-log-source-answers-p ((_source romacs-agent-log-local-source) session event)
   "Whether this editor answers SESSION's approval EVENT by its policy, or
@@ -693,7 +698,8 @@ records drew: a block no longer waited on settled, one waited on drawn."
           (romacs-agent-log--writing
             (save-excursion (goto-char (cdr ended)) (insert (romacs-agent-log--sealed (car ended))))))))
     (maphash (lambda (id request)
-               (unless (romacs-agent-log--ask-of id)
+               (unless (or (romacs-agent-log--ask-of id)
+                           (romacs-agent-log-source-held-back-p romacs-agent-log--source session id request))
                  (romacs-agent-log--ask-block (romacs-agent-log-source-request-event romacs-agent-log--source session id request))))
              approvals)))
 

@@ -816,12 +816,12 @@ and encodable where they stand in it (a harness's JSON may nest too deep)."
 (defun romacs-agent-service--asked (session events)
   "EVENTS with what the protocol says of SESSION's requests: the run each
 approval, answer and who gave it was asked in, and whether this editor's
-policy answers an approval (the policy runs here alone)."
+policy answers an approval or holds it back (`romacs-agent--awaits-hold-p')."
   (mapcar (lambda (event)
             (if (memq (plist-get event :type) '(approval answered attributed))
                 (append event (list :run (plist-get (romacs-agent-driver-state session) :run))
                         (and (eq (plist-get event :type) 'approval)
-                             (list :policy (romacs-agent--auto-answer-p session event))))
+                             (list :policy (or (romacs-agent--auto-answer-p session event) (romacs-agent--awaits-hold-p session event)))))
               event))
           events))
 
@@ -1495,19 +1495,19 @@ queued at DEADLINE (a repeat then reads it again,
     request))
 
 (defun romacs-agent-service--requests (session &optional events kept)
-  "Project SESSION's pending approvals, reusing the unchanged entries in KEPT.
+  "Project SESSION's pending approvals but those held back
+\(`romacs-agent--held-back-p'), reusing the unchanged entries in KEPT.
 Use EVENTS' own approval when available, with its time."
-  (let* ((approvals (romacs-agent-approvals session))
-         (unchanged (and kept (= (hash-table-count kept) (hash-table-count approvals))
-                         (cl-loop for id being the hash-keys in approvals using (hash-values raw)
-                                  always (romacs-agent-service--request-kept kept id raw)))))
+  (let* ((pending (cl-loop for id being the hash-keys in (romacs-agent-approvals session) using (hash-values raw)
+                           unless (romacs-agent--held-back-p session id) collect (cons id raw)))
+         (unchanged (and kept (= (hash-table-count kept) (length pending))
+                         (cl-loop for (id . raw) in pending always (romacs-agent-service--request-kept kept id raw)))))
     (if unchanged kept
       (let ((requests (make-hash-table :test #'equal)))
-        (maphash (lambda (id raw)
-                   (puthash id (or (romacs-agent-service--request-kept kept id raw)
-                                   (romacs-agent-service--request-project session id raw events))
-                            requests))
-                 approvals)
+        (pcase-dolist (`(,id . ,raw) pending)
+          (puthash id (or (romacs-agent-service--request-kept kept id raw)
+                          (romacs-agent-service--request-project session id raw events))
+                   requests))
         requests))))
 
 (defun romacs-agent-service--bounded-request (request)
