@@ -244,5 +244,31 @@ collects what it answers; timers run at once."
                        :user))
     (should (plist-get (car (romacs-agent--decode-driver-record session 'out (funcall ask "AskUserQuestion"))) :user))))
 
+(ert-deftest romacs-agent-policy-a-ring-turn-cut-off-stays-unfinished ()
+  ;; A detached ring host's session whose supervisor is gone (signed out,
+  ;; crashed) is read back from its `status.json' alone: a turn its host
+  ;; began and did not end is unfinished, as a journal's prompt would say,
+  ;; so a run an `allow' editor resumes on it asks.
+  (let* ((dir (file-name-as-directory (make-temp-file "romacs-ring-" t)))
+         (session (romacs-agent--make :id "g" :harness 'codex :dir dir)))
+    (unwind-protect
+        (cl-letf (((symbol-function 'romacs-agent--supervisor-listens-p) #'ignore)
+                  ((symbol-function 'romacs-agent--host-pid-gone-p) (lambda (_) t))
+                  ((symbol-function 'romacs-agent--unsupervised) #'ignore))
+          (with-temp-file (expand-file-name "host.json" dir) (insert "{\"ring\":true}"))
+          (cl-flet ((resumed (turn done)
+                      (with-temp-file (expand-file-name "status.json" dir)
+                        (insert (format "{\"state\":\"ask\",\"seq\":9,\"turnSeq\":%s,\"doneSeq\":%d,\"turns\":2}"
+                                        turn done)))
+                      (setf (romacs-agent-input-seq session) nil (romacs-agent-completed-seq session) 0
+                            (romacs-agent-done-seq session) 0 (romacs-agent-driver-state session) nil)
+                      (romacs-agent--load-rest session (make-hash-table :test #'equal))
+                      (let ((romacs-agent-approval-policy 'allow)) (romacs-agent--run-approval session))))
+            (should (eq (resumed 7 4) 'ask))
+            (should (eq (romacs-agent-state session) 'ended))
+            (should (eq (resumed 3 4) 'allow))
+            (should (eq (resumed "null" 4) 'allow))))
+      (delete-directory dir t))))
+
 (provide 'romacs-agent-policy-tests)
 ;;; romacs-agent-policy-tests.el ends here

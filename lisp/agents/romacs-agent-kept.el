@@ -703,6 +703,15 @@ query finds it.  Non-nil when handled."
       (romacs-agent--read-journal session (lambda (rec) (romacs-agent--record session rec)) from))
     t))
 
+(defun romacs-agent--status-turn (session status)
+  "Take the turn STATUS says SESSION's ring host began and did not end as
+SESSION's last prompt, as that prompt's record in a journal would: a run
+resumed on it then asks (`romacs-agent--run-approval')."
+  (let ((turn (gethash "turnSeq" status)))
+    (when (and (integerp turn) (> turn (romacs-agent-completed-seq session))
+               (> turn (or (romacs-agent-input-seq session) 0)))
+      (setf (romacs-agent-input-seq session) turn))))
+
 (defun romacs-agent--load-rest (session manifest)
   "SESSION, made from MANIFEST and its kept state back: attached when its
 supervisor runs, else its journal read on here."
@@ -716,6 +725,7 @@ supervisor runs, else its journal read on here."
            ((when-let* (((romacs-agent--ring-host-p session))
                         (status (romacs-agent--read-status session)))
               (let ((st (romacs-agent--apply-status session status)))
+                (romacs-agent--status-turn session status)
                 (setf (romacs-agent-state session)
                       (if (or (eq st 'ended) (romacs-agent--host-pid-gone-p session))
                           'ended
