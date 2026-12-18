@@ -25,22 +25,39 @@ class Package(unittest.TestCase):
         self.assertEqual(tool.named(tree), {('romacs-mcp', '0.1.2'), ('serde_json', '1.0.154'), ('winit', '0.31.0-beta.2')})
 
     def test_a_licence_text_is_given_once_with_all_who_carry_it(self):
+        # A text deeper in a package is the code's it carries, never the
+        # package's own: one with no other has none, unless it was fetched.
         with tempfile.TemporaryDirectory() as folder:
-            for name, text in (('a', 'one'), ('b', 'one\r\n'), ('c', None)):
-                (Path(folder) / name / 'c-source').mkdir(parents=True)
-                if text:
-                    (Path(folder) / name / 'c-source/COPYING').write_text(text, newline='')
-            rows, texts, bare = tool.third_party([package(name, f'{folder}/{name}') for name in 'abc'])
-        self.assertEqual((len(rows), texts, bare), (3, {'one': ['a 1 (COPYING)', 'b 1 (COPYING)']}, ['c 1']))
+            root = Path(folder)
+            for name, path, text in (('a', 'COPYING', 'one'), ('b', 'COPYING', 'one\r\n'), ('c', 'c-source/COPYING', 'two'),
+                                     ('d', 'c-source/COPYING', 'two'), ('tree-sitter-x', 'src/x.c', ''), ('e', 'README', '')):
+                (root / name / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / name / path).write_text(text, newline='')
+            (root / 'supplied').mkdir()
+            (root / 'supplied/d-1.LICENSE-MIT').write_text('three')
+            (root / 'grammars').mkdir()
+            (root / 'grammars/tree-sitter-x.LICENSE').write_text('x')
+            old = tool.SUPPLIED, tool.GRAMMARS
+            tool.SUPPLIED, tool.GRAMMARS = root / 'supplied', root / 'grammars'
+            try:
+                rows, texts, grammars, bare = tool.third_party([package(name, f'{folder}/{name}') for name in ('a', 'b', 'c', 'd', 'tree-sitter-x', 'e')])
+            finally:
+                tool.SUPPLIED, tool.GRAMMARS = old
+        self.assertEqual(len(rows), 6)
+        self.assertEqual(texts, {'one': ['a 1 (COPYING)', 'b 1 (COPYING)'], 'two': ['code c 1 carries (c-source/COPYING)', 'code d 1 carries (c-source/COPYING)'],
+                                 'three': ['d 1 (d-1.LICENSE-MIT)']})
+        self.assertEqual((grammars, bare), (['tree-sitter-x 1'], ['c 1', 'e 1']))
 
     def test_a_licence_is_known_by_its_name_or_its_folder(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            for name in ('LGPL-3.0-or-later.txt', 'MPL-2.0.txt', 'docs/FTL.TXT', 'LICENSES/MIT.txt', 'license.rs', 'README.md', 'oflags.txt'):
-                (root / name).parent.mkdir(exist_ok=True)
+            for name in ('LGPL-3.0-or-later.txt', 'MPL-2.0.txt', 'docs/FTL.TXT', 'LICENSES/MIT.txt', 'license.rs', 'README.md', 'oflags.txt',
+                         'src/polyfill/once_cell/LICENSE-APACHE'):
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
                 (root / name).write_text(name)
-            found = [path.name for path in tool.licence_files(package('a', folder))]
-        self.assertEqual(sorted(found), ['FTL.TXT', 'LGPL-3.0-or-later.txt', 'MIT.txt', 'MPL-2.0.txt'])
+            own, carried = tool.licence_files(package('a', folder))
+        self.assertEqual(sorted(path.name for path in own), ['LGPL-3.0-or-later.txt', 'MIT.txt', 'MPL-2.0.txt'])
+        self.assertEqual(sorted(path.name for path in carried), ['FTL.TXT', 'LICENSE-APACHE'])
 
     def test_a_file_naming_the_builder_s_home_is_found_however_it_is_written(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -94,4 +94,8 @@ Licence
 Romacs is free software under the GNU General Public License, version 3 or
 later (COPYING). It is a modified version of GNU Emacs (NOTICE). Other parts
 have their own licences (licenses\, share\romacs\etc, share\romacs\assets).
+Portions of this software are copyright (C) 2023 The FreeType Project
+(www.freetype.org). All rights reserved. The tables in share\romacs\lisp made
+from the Unicode Character Database are under Unicode's licence (Unicode-3.0,
+whose text is in licenses\THIRD-PARTY.txt).
 BUILD-INFO.txt names the source revision these programs were built from.

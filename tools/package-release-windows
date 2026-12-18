@@ -47,10 +47,12 @@ LAUNCHER = ('@setlocal\r\n'
             '@"%~dp0bin\\romacs-vm-gui.exe" --loadup %*\r\n'
             '@if not "%errorlevel%"=="0" if "%~1"=="" pause\r\n'
             '@exit /b %errorlevel%\r\n')
-# The packages in the programs that bring no licence text, each looked at: the
-# grammars' are in etc/tree-sitter/LICENSES, the others only state theirs.
-WITHOUT_TEXT = {'alloc-stdlib', 'clipboard-win', 'harfrust', 'libffi', 'lyon', 'lyon_algorithms', 'lyon_geom', 'lyon_path', 'lyon_tessellation',
-                'nutype', 'pathfinder_geometry', 'pathfinder_simd', 'profiling', 'spirv', 'taffy', 'zune-inflate'}
+# The own licence texts of packages in the programs that ship none, each fetched
+# from the package's repository at the commit its release was made from, as
+# NAME-VERSION.FILE (SOURCES.tsv there says where); the tree-sitter grammars'
+# are in etc/tree-sitter/LICENSES.
+SUPPLIED = REPO / 'etc/third-party/LICENSES'
+GRAMMARS = REPO / 'etc/tree-sitter/LICENSES'
 LICENCE = re.compile(r'(licen[cs]e|copying|copyright|notice|unlicense|([al]?gpl|mpl|ofl|ftl)\b)', re.I)
 
 
@@ -117,31 +119,40 @@ def is_licence(path):
 
 
 def licence_files(package):
-    """PACKAGE's licence texts: in its own folder, two levels deep for the C
-    it carries, else in the checkout of the repository it came from."""
+    """PACKAGE's own licence texts and those of the code it carries.  Its own
+    are at the top of its folder or in a LICENSES folder there (as REUSE lays
+    them out), else at the top of the git checkout it came from; deeper ones,
+    four levels at most, belong to code it carries (a C library, tables)."""
     folder = Path(package['manifest_path']).parent
-    found = [path for pattern in ('*', '*/*', '*/*/*') for path in folder.glob(pattern) if is_licence(path)]
+    own = {path for pattern in ('*', 'LICENSES/*', 'licenses/*') for path in folder.glob(pattern) if is_licence(path)}
     above = folder.parent
-    while not found and 'checkouts' in above.parts[:-2]:
-        found = [path for path in above.iterdir() if is_licence(path)]
+    while not own and 'checkouts' in above.parts[:-2]:
+        own = {path for path in above.iterdir() if is_licence(path)}
         above = above.parent
-    return sorted(set(found))
+    carried = {path for pattern in ('*/*', '*/*/*', '*/*/*/*') for path in folder.glob(pattern) if is_licence(path)} - own
+    return sorted(own), sorted(carried)
 
 
 def third_party(packages):
     """What the programs are made of besides Romacs: each package with its
-    licence, then each licence text once, with those that carry it."""
-    rows, texts, bare = [], {}, []
+    licence and source; each licence text once, with the packages it is
+    theirs (fetched for one that ships none: SUPPLIED) and the code carried
+    under it; the grammars, whose texts are in GRAMMARS; and the packages
+    whose own text is nowhere in reach."""
+    rows, texts, grammars, bare = [], {}, [], []
     for package in packages:
         label = f"{package['name']} {package['version']}"
         rows.append(f"{label}\t{package['license'] or 'see its text'}\t{package['repository'] or ''}")
-        files = licence_files(package)
-        if not files:
-            bare.append(label)
-        for path in files:
+        own, carried = licence_files(package)
+        own = own or sorted(SUPPLIED.glob(f"{package['name']}-{package['version']}.*"))
+        if not own:
+            (grammars if (GRAMMARS / f"{package['name'].removesuffix('-ng')}.LICENSE").is_file() else bare).append(label)
+        folder = Path(package['manifest_path']).parent
+        for path, who in ([(path, f'{label} ({path.name})') for path in own]
+                          + [(path, f'code {label} carries ({path.relative_to(folder).as_posix()})') for path in carried]):
             text = path.read_text(encoding='utf-8', errors='replace').replace('\r\n', '\n').strip()
-            texts.setdefault(text, []).append(f'{label} ({path.name})')
-    return rows, texts, bare
+            texts.setdefault(text, []).append(who)
+    return rows, texts, grammars, bare
 
 
 def write_licences(stage):
@@ -152,16 +163,16 @@ def write_licences(stage):
     metadata = json.loads(run('cargo', 'metadata', '--format-version', '1', '--locked', '--offline', '--filter-platform', TARGET))
     own = set(metadata['workspace_members'])
     packages = [p for p in linked(metadata) if p['id'] not in own or 'vendor' in Path(p['manifest_path']).parts]
-    rows, texts, bare = third_party(packages)
-    grammar = lambda name: (REPO / 'etc/tree-sitter/LICENSES' / f"{name.removesuffix('-ng')}.LICENSE").is_file()
-    unknown = [label for label in bare if label.split()[0] not in WITHOUT_TEXT and not grammar(label.split()[0])]
-    if unknown:
-        raise SystemExit(f"package-release-windows: no licence text in {', '.join(unknown)}: find it, or look at it and name it in WITHOUT_TEXT")
+    rows, texts, grammars, bare = third_party(packages)
+    if bare:
+        raise SystemExit(f"package-release-windows: no licence text of {', '.join(bare)}: fetch it from its repository at its release's commit "
+                         f"into {SUPPLIED.relative_to(REPO).as_posix()}, as SOURCES.tsv there says of the others")
     with open(folder / 'THIRD-PARTY.txt', 'w', encoding='utf-8', newline='\r\n') as out:
         out.write('The packages linked into the programs in bin/, each with its licence and source.\n\n' + '\n'.join(rows) + '\n')
-        if bare:
-            out.write('\nNo licence text was found in these packages; their licence is as named above, and the tree-sitter\n'
-                      'grammars\' texts are in share/romacs/etc/tree-sitter/LICENSES:\n' + '\n'.join(bare) + '\n')
+        if grammars:
+            out.write('\nThe tree-sitter grammars\' licence texts are in share/romacs/etc/tree-sitter/LICENSES:\n' + '\n'.join(grammars) + '\n')
+        out.write('\nA text named NAME-VERSION.FILE is the package\'s own, which it does not ship: taken from its repository at the\n'
+                  'commit of its release, or the nearest one there, as share/romacs/etc/third-party/LICENSES/SOURCES.tsv says.\n')
         for text, who in sorted(texts.items(), key=lambda item: item[1]):
             out.write('\n' + '=' * 78 + '\n' + '\n'.join(who) + '\n' + '-' * 78 + '\n' + text + '\n')
     # Where the icons' notice looks for the texts it names.
@@ -170,7 +181,7 @@ def write_licences(stage):
         shutil.copyfile(REPO / 'assets' / name, folder / name)
     rust = Path(run('rustc', '--print', 'sysroot').strip()) / 'share/doc/rust'
     shutil.copyfile(rust / 'COPYRIGHT-library.html', folder / 'rust-COPYRIGHT-library.html')
-    return len(rows), bare
+    return len(rows), grammars
 
 
 def changed():
@@ -216,7 +227,7 @@ def main(arguments):
         raise SystemExit('package-release-windows: the checkout has changes, so its source is no commit: name it a preview')
     copy_programs(stage, bin_dir)
     copy_tree(stage)
-    count, bare = write_licences(stage)
+    count, grammars = write_licences(stage)
     build_info(stage, name)
     named = named_home(stage, Path.home())
     if named:
@@ -225,7 +236,7 @@ def main(arguments):
     (stage / 'MANIFEST.txt').write_text('\n'.join(listed) + '\n', encoding='utf-8', newline='\n')
     archive(stage, packed)
     (out / f'{name}.SHA256SUMS').write_text(f'{digest(packed)}  {packed.name}\n', encoding='ascii', newline='\n')
-    print(f'package-release-windows: {len(listed) + 1} files, {count} third-party packages, {len(bare)} with no licence text of their own')
+    print(f'package-release-windows: {len(listed) + 1} files, {count} third-party packages, {len(grammars)} of them grammars whose texts are in etc')
     print(f'package-release-windows: wrote {packed}, {packed.stat().st_size} bytes')
 
 
