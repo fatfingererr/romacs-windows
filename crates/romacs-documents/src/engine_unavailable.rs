@@ -16,14 +16,25 @@ use crate::{DocId, DocInfo, Error, Heading, Link, Pixels, Rect, RenderJob, Selec
 #[derive(Clone, Default)]
 pub struct Engine(());
 
-/// A queued render, which [`JobHandle::cancel`] withdraws.
+/// Queued work, a render or a search, which [`JobHandle::cancel`] withdraws.
 #[derive(Clone, Debug)]
 pub struct JobHandle(Arc<AtomicBool>);
 
 impl JobHandle {
-    /// Withdraws the job: a cancelled job never calls back.
+    /// Withdraws the work: nothing cancelled calls back.
     pub fn cancel(&self) {
         self.0.store(true, Ordering::Release);
+    }
+}
+
+/// A document held open by [`Engine::lease`], of which there is none here.
+pub struct Lease(std::convert::Infallible);
+
+impl Lease {
+    /// What the open learnt of the document.
+    #[must_use]
+    pub fn info(&self) -> &DocInfo {
+        match self.0 {}
     }
 }
 
@@ -46,6 +57,11 @@ impl Engine {
 
     /// Refused: no document can be opened in this build.
     pub fn open(&self, _path: &Path, _password: Option<&str>) -> Result<DocInfo, Error> {
+        Err(Error::Unavailable)
+    }
+
+    /// Refused, as [`Engine::open`].
+    pub fn lease(&self, _path: &Path, _password: Option<&str>) -> Result<Lease, Error> {
         Err(Error::Unavailable)
     }
 
@@ -82,6 +98,29 @@ impl Engine {
 
     pub fn search(&self, _id: DocId, _page: u32, _needle: &str) -> Result<Vec<Vec<Rect>>, Error> {
         Err(Error::Unavailable)
+    }
+
+    /// Refused: `done` is called for each page with [`Error::Unavailable`]
+    /// on a thread of its own, unless the search is cancelled first.
+    #[expect(clippy::must_use_candidate, reason = "a caller may queue a search it never cancels")]
+    pub fn search_pages(
+        &self,
+        _id: DocId,
+        pages: &[u32],
+        _needle: &str,
+        done: impl Fn(u32, Result<Vec<Vec<Rect>>, Error>) + Send + Sync + 'static,
+    ) -> JobHandle {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let (flag, pages) = (Arc::clone(&cancelled), pages.to_vec());
+        std::thread::spawn(move || {
+            for page in pages {
+                if flag.load(Ordering::Acquire) {
+                    return;
+                }
+                done(page, Err(Error::Unavailable));
+            }
+        });
+        JobHandle(cancelled)
     }
 
     pub fn select(&self, _id: DocId, _page: u32, _from: (f32, f32), _to: (f32, f32)) -> Result<Selection, Error> {

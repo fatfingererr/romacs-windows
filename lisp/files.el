@@ -1020,6 +1020,43 @@ The path separator is colon in GNU and GNU-like systems."
         (error "No such directory found via CDPATH environment variable: %s" dir)
       (error "No such directory: %s" dir)))))
 
+(defun directory-files-recursively--collect (dir regexp include-directories
+                                                 predicate follow-symlinks acc)
+  "Collect matching files under DIR into reversed accumulator ACC."
+  (let* ((files nil)
+         (dir (directory-file-name dir))
+         ;; When DIR is "/", remote file names like "/method:" could
+         ;; also be offered.  We shall suppress them.
+         (tramp-mode (and tramp-mode (file-remote-p (expand-file-name dir)))))
+    (dolist (file (sort (file-name-all-completions "" dir) #'string<))
+      (unless (member file '("./" "../"))
+        (if (directory-name-p file)
+            (let* ((leaf (substring file 0 (1- (length file))))
+                   (full-file (concat dir "/" leaf)))
+              ;; Don't follow symlinks to other directories unless asked.
+              (when (and (or follow-symlinks
+                             (not (file-symlink-p full-file)))
+                         ;; Allow filtering subdirectories.
+                         (or (eq predicate nil)
+                             (eq predicate t)
+                             (funcall predicate full-file)))
+                (setq acc
+                      (if (eq predicate t)
+                          (or (ignore-error file-error
+                                (directory-files-recursively--collect
+                                 full-file regexp include-directories
+                                 predicate follow-symlinks acc))
+                              acc)
+                        (directory-files-recursively--collect
+                         full-file regexp include-directories
+                         predicate follow-symlinks acc))))
+              (when (and include-directories
+                         (string-match regexp leaf))
+                (push full-file acc)))
+          (when (string-match regexp file)
+            (push (concat dir "/" file) files)))))
+    (nconc files acc)))
+
 (defun directory-files-recursively (dir regexp
                                         &optional include-directories predicate
                                         follow-symlinks)
@@ -1042,42 +1079,9 @@ subdirectory is to be descended into).
 If FOLLOW-SYMLINKS is non-nil, symbolic links that point to
 directories are followed.  Note that this can lead to infinite
 recursion."
-  (let* ((result nil)
-	 (files nil)
-         (dir (directory-file-name dir))
-	 ;; When DIR is "/", remote file names like "/method:" could
-	 ;; also be offered.  We shall suppress them.
-	 (tramp-mode (and tramp-mode (file-remote-p (expand-file-name dir)))))
-    (dolist (file (sort (file-name-all-completions "" dir)
-			'string<))
-      (unless (member file '("./" "../"))
-	(if (directory-name-p file)
-	    (let* ((leaf (substring file 0 (1- (length file))))
-		   (full-file (concat dir "/" leaf)))
-	      ;; Don't follow symlinks to other directories.
-	      (when (and (or (not (file-symlink-p full-file))
-                             (and (file-symlink-p full-file)
-                                  follow-symlinks))
-                         ;; Allow filtering subdirectories.
-                         (or (eq predicate nil)
-                             (eq predicate t)
-                             (funcall predicate full-file)))
-                (let ((sub-files
-                       (if (eq predicate t)
-                           (ignore-error file-error
-                             (directory-files-recursively
-			      full-file regexp include-directories
-                              predicate follow-symlinks))
-                         (directory-files-recursively
-			  full-file regexp include-directories
-                          predicate follow-symlinks))))
-		  (setq result (nconc result sub-files))))
-	      (when (and include-directories
-			 (string-match regexp leaf))
-		(setq result (nconc result (list full-file)))))
-	  (when (string-match regexp file)
-	    (push (concat dir "/" file) files)))))
-    (nconc result (nreverse files))))
+  (nreverse
+   (directory-files-recursively--collect
+    dir regexp include-directories predicate follow-symlinks nil)))
 
 (defun directory-empty-p (dir)
   "Return t if DIR names an existing directory containing no other files.
@@ -6334,6 +6338,8 @@ Before and after saving the buffer, this function runs
     (if buffer-file-coding-system-explicit
 	(setcar buffer-file-coding-system-explicit last-coding-system-used))))
 
+(declare-function romacs-save-by-rename "romacs-save" (modes &optional read-only-ok))
+
 ;; This returns a value (MODES EXTENDED-ATTRIBUTES BACKUPNAME), like
 ;; backup-buffer.
 (defun basic-save-buffer-2 ()
@@ -6374,111 +6380,9 @@ Before and after saving the buffer, this function runs
                        (error (concat "Directory %s write-protected; "
                                       "cannot break hardlink when saving")
                               dir))))
-	  ;; Write temp name, then rename it.
-	  ;; This requires write access to the containing dir,
-	  ;; which is why we don't try it if we don't have that access.
-	  (let ((realname buffer-file-name)
-		tempname
-		(old-modtime (visited-file-modtime)))
-	    ;; Create temp files with strict access rights.  It's easy to
-	    ;; loosen them later, whereas it's impossible to close the
-	    ;; time-window of loose permissions otherwise.
-	    (condition-case err
-		(progn
-		  ;; Romacs: on Windows the target's modes are read before
-		  ;; its text is written: that may fail where its rules
-		  ;; cannot be read, and then the buffer is not saved.
-		  (when (eq system-type 'windows-nt)
-		    (setq setmodes
-			  (or setmodes
-			      (list (or (file-modes buffer-file-name)
-					(logand ?\666 (default-file-modes)))
-				    (with-demoted-errors
-					"Error getting extended attributes: %s"
-				      (file-extended-attributes buffer-file-name))
-				    buffer-file-name))))
-		  (clear-visited-file-modtime)
-		  ;; Call write-region in the appropriate way
-		  ;; for saving the buffer.
-		  (setq tempname
-			(make-temp-file
-                         ;; The MSDOS 8+3 restricted namespace cannot be
-                         ;; relied upon to produce a different file name
-                         ;; if we append ".tmp".
-	                 (if (and (eq system-type 'ms-dos)
-		                  (not (msdos-long-file-names)))
-                             (expand-file-name "tmp" dir)
-                           (concat buffer-file-name ".tmp"))))
-		  ;; Pass in nil&nil rather than point-min&max
-		  ;; cause we're saving the whole buffer.
-		  ;; write-region-annotate-functions may use it.
-		  (write-region nil nil tempname nil realname
-				buffer-file-truename)
-		  (when save-silently (message nil)))
-	      ;; If we failed, restore the buffer's modtime.
-	      (error (set-visited-file-modtime old-modtime)
-		     (when replace-backup (setq buffer-backed-up nil))
-		     (signal err)))
-	    ;; Since we have created an entirely new file,
-	    ;; make sure it gets the right permission bits set.
-	    (setq setmodes
-                  (or setmodes
-                      (list (or (file-modes buffer-file-name)
-				(logand ?\666 (default-file-modes)))
-                            (with-demoted-errors
-                                "Error getting extended attributes: %s"
-			      (file-extended-attributes buffer-file-name))
-			    buffer-file-name)))
-	    ;; We succeeded in writing the temp file,
-	    ;; so rename it.
-	    (let ((target (if (and file-preserve-symlinks-on-save
-                                   (file-symlink-p buffer-file-name))
-                              ;; Write to the file that the symlink
-                              ;; points to.
-                              (file-chase-links buffer-file-name)
-                            buffer-file-name)))
-              (if (and (eq system-type 'windows-nt)
-                       (fboundp 'romacs-replace-file)
-                       (not (file-remote-p target)))
-                  ;; Romacs: Windows's replacement keeps TARGET's access
-                  ;; rules, marks and streams; a new TARGET gets its
-                  ;; directory's.  The backup, if any, is the old file.
-                  (progn
-                    (condition-case err
-                        (let ((left (romacs-replace-file
-                                     tempname target replace-backup
-                                     tempsetmodes)))
-                          (when left
-                            (message "The old text of %s is left in %s"
-                                     target left))
-                          ;; The backup is made: the old versions go.
-                          (when replace-backup
-                            (dolist (old (nth 4 setmodes))
-                              (condition-case nil (delete-file old)
-                                (file-error nil))))
-                          ;; Its rules are its own, or its folder's as the
-                          ;; umask allows: no mode after.
-                          (setq setmodes (list (car setmodes)
-                                               (nth 1 setmodes)
-                                               (nth 2 setmodes)
-                                               'replace)))
-                      ;; What is at TARGET's name ends the error's data.
-                      (error
-                       (let ((left (car (last err))))
-                         (unless (eq left 'replaced)
-                           ;; Not saved, though `write-region' visited the
-                           ;; new text above.
-                           (set-visited-file-modtime old-modtime)
-                           (set-buffer-modified-p t))
-                         ;; The backup is to be made again where the old
-                         ;; file is as it was (an error without the mark
-                         ;; replaced nothing), not where it may be at the
-                         ;; backup's name.
-                         (when (and replace-backup
-                                    (not (memq left '(replaced elsewhere))))
-                           (setq buffer-backed-up nil)))
-                       (signal (car err) (cdr err)))))
-                (rename-file tempname target t))))
+          (progn
+            (require 'romacs-save)
+            (setq setmodes (romacs-save-by-rename setmodes tempsetmodes)))
 	;; If file not writable, see if we can make it writable
 	;; temporarily while we write it (its original modes will be
 	;; restored in 'basic-save-buffer' or, in case of an error, in

@@ -68,7 +68,7 @@ impl ImageResidencyLifecycle {
 
 /// GPU texture cache for decoded images.
 pub struct ImageCache {
-    /// Cached textures: id -> CachedImage
+    /// Cached textures: id -> `CachedImage`
     textures: HashMap<ImageId, CachedImage>,
     residency: ImageResidencyLifecycle,
     /// Assets pinned by accepted or queued render presentations.
@@ -95,30 +95,6 @@ fn lru_unpresented_victim(
         .filter(|(image, _)| !retained.contains(*image))
         .min_by_key(|&(id, stamp)| (stamp, id))
         .map(|(id, _)| id)
-}
-
-fn image_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("Image Bind Group Layout"),
-        entries: &[
-            wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 1,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                count: None,
-            },
-        ],
-    })
 }
 
 /// The sampler images and surfaces are drawn through, FILTER scaling.
@@ -161,12 +137,13 @@ fn write_raster(queue: &wgpu::Queue, texture: &wgpu::Texture, raster: ImageRaste
 
 impl ImageCache {
     /// Create a new image cache
+    #[must_use]
     pub fn new(device: &wgpu::Device) -> Self {
         Self {
             textures: HashMap::new(),
             residency: ImageResidencyLifecycle::default(),
             retained_images: RetainedImageSet::default(),
-            bind_group_layout: image_bind_group_layout(device),
+            bind_group_layout: crate::sampled_texture::layout(device, "Image Bind Group Layout"),
             sampler: image_sampler(device, wgpu::FilterMode::Linear),
             nearest_sampler: image_sampler(device, wgpu::FilterMode::Nearest),
             total_memory: 0,

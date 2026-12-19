@@ -1,4 +1,6 @@
-//! What an arena asks of the system, on Windows, where none starts yet.
+//! What an arena asks of the system, on Windows, where none starts yet: the
+//! Windows twin of `sys.rs`, and of what Unix's `map.rs` and the module
+//! above answer themselves.
 //!
 //! An arena is a range mapped readable and writable whole and touched page
 //! by page, which Linux backs with memory as it is touched. Windows can
@@ -11,12 +13,17 @@
 //! `realloc` reach `FALLBACK` alone and no block changes hands. An arena
 //! that starts later than the first block, or an adopted image, would need
 //! that looked at again.
-#[expect(clippy::wildcard_imports, reason = "a part of the module above, split by system")]
-use super::*;
+use super::{Locked, Ordering, PAGE, STATE, SYSTEM, Words};
+use crate::subprocess::endpoint::EndpointRef;
+
+/// No world images, and no arena: the production allocator serves the heap
+/// and a world refuses.
+#[must_use]
+pub fn images_possible() -> bool { false }
 
 /// Who serves a process whose arena did not start: here, every process, so
 /// the allocator a restored one has on Linux.
-pub(super) const FALLBACK: romacs_allocator::PlatformAllocator = PLATFORM;
+pub(super) const FALLBACK: romacs_allocator::PlatformAllocator = romacs_allocator::PLATFORM_ALLOCATOR;
 
 /// No range is reserved.
 pub fn reserved(_: usize, _: usize) -> bool {
@@ -40,10 +47,9 @@ pub(super) fn release(words: Words, _: usize, _: usize) -> usize {
     match words.none.0 {}
 }
 
-/// No image is mapped: what Linux answers in a process without an arena.
-#[expect(clippy::unnecessary_wraps, reason = "Unix's, which may find another image adopted")]
-pub(super) fn map_image(_: &std::fs::File) -> Option<Restore> {
-    Some(refuse(1, 0, false))
+/// Refused: there is no memory file to punch.
+pub(super) fn punch(_: EndpointRef<'_>, _: u64, _: u64) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
 }
 
 /// Where this process's executable loaded, for an image's record: 0, as on
@@ -54,11 +60,11 @@ pub fn executable_base() -> usize {
 }
 
 /// The kernel's page size, which is the arena's on x86-64.
-pub(super) fn kernel_page() -> usize {
+pub(super) fn os_page() -> usize {
     PAGE
 }
 
-/// The whole pages (`kernel_page`) inside the LEN bytes at AT, as (start,
+/// The whole pages (`os_page`) inside the LEN bytes at AT, as (start,
 /// len), or None: as Unix asks of its kernel's page.
 pub(super) fn whole_os_pages(at: usize, len: usize) -> Option<(usize, usize)> {
     let start = at.checked_next_multiple_of(PAGE)?;

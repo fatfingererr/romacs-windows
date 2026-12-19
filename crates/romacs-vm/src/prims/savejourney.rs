@@ -1,5 +1,5 @@
 //! Native GNU fileio.c primitives reached by the real file-visiting journey.
-use super::*;
+use super::{Fault, Leaf, Next, Out, Step, Value};
 
 defsubr! { name = "get-truename-buffer", gnu = "buffer.c:524", effect = Global,
 fn get_truename_buffer(cx, filename: Value) {
@@ -16,25 +16,11 @@ fn get_truename_buffer(cx, filename: Value) {
     Ok(Value::NIL)
 }}
 
-
-fn attribute_time(cx: &mut Leaf<'_>, seconds: i64, nanos: i64) -> std::result::Result<Value, Fault> {
-    let variable = cx.intern("current-time-list");
-    if cx.variable_value(variable)?.unwrap_or(Value::NIL) == Value::NIL {
-        let ticks = cx.bigint((i128::from(seconds) * 1_000_000_000 + i128::from(nanos)).into());
-        return Ok(cx.cons(ticks, Value::integer(1_000_000_000).unwrap()));
-    }
-    let mut list = Value::NIL;
-    for field in [seconds.div_euclid(65536), seconds.rem_euclid(65536), nanos / 1000, nanos % 1000 * 1000].into_iter().rev() {
-        let field = cx.bigint(field.into());
-        list = cx.cons(field, list);
-    }
-    Ok(list)
-}
-
 #[cfg(unix)]
 fn file_mode_string(mode: u32) -> Vec<u8> {
     let mut out = b"----------".to_vec();
-    out[0] = match mode & libc::S_IFMT { libc::S_IFDIR => b'd', libc::S_IFLNK => b'l', libc::S_IFCHR => b'c', libc::S_IFBLK => b'b', libc::S_IFIFO => b'p', libc::S_IFSOCK => b's', _ => b'-' };
+    // POSIX's S_IF* values, the same on Linux and macOS (whose libc types them u16).
+    out[0] = match mode & 0o170_000 { 0o040_000 => b'd', 0o120_000 => b'l', 0o020_000 => b'c', 0o060_000 => b'b', 0o010_000 => b'p', 0o140_000 => b's', _ => b'-' };
     for (i, (mask, letter)) in [(0o400,b'r'),(0o200,b'w'),(0o100,b'x'),(0o040,b'r'),(0o020,b'w'),(0o010,b'x'),(0o004,b'r'),(0o002,b'w'),(0o001,b'x')].into_iter().enumerate() {
         if mode & mask != 0 { out[i + 1] = letter; }
     }
@@ -45,15 +31,15 @@ fn file_mode_string(mode: u32) -> Vec<u8> {
 }
 
 defsubr! { name = "file-attributes", gnu = "dired.c:953", effect = Global,
-fn file_attributes(cx, filename: Value; optional id_format: Value) -> Step {
+fn file_attributes(cx, filename: Value; optional id_format: Value) -> Next {
     // dired.c:974: internal_condition_case_2 (Fexpand_file_name, FILENAME,
     // Qnil, Qt, Fidentity): any condition, a handler's among them, is the
     // value, and a value that is not a string answers nil.
     match super::expand_file_name::expand(cx, filename, Value::NIL) {
-        Ok(Some(expanded)) => attributes_expanded(cx, expanded, &[id_format]),
+        Ok(Some(expanded)) => attributes_expanded(cx, expanded, &[id_format, filename]),
         Ok(None) => {
             let form = catching_expansion(cx, filename);
-            Ok(Step::Call { f: cx.intern("eval"), args: vec![form, Value::TRUE], then: attributes_expanded, saved: vec![id_format] })
+            Ok(Step::Call { f: cx.intern("eval"), args: vec![form, Value::TRUE], then: attributes_expanded, saved: vec![id_format, filename] })
         }
         Err(_) => Ok(Step::Done(Value::NIL)),
     }
@@ -61,15 +47,14 @@ fn file_attributes(cx, filename: Value; optional id_format: Value) -> Step {
 
 /// (condition-case err (expand-file-name 'NAME nil) (t err))
 fn catching_expansion(cx: &mut Leaf<'_>, name: Value) -> Value {
-    let list = |cx: &mut Leaf<'_>, items: &[Value]| items.iter().rev().fold(Value::NIL, |tail, &head| cx.cons(head, tail));
     let quote = cx.intern("quote");
-    let quoted = list(cx, &[quote, name]);
+    let quoted = cx.list(&[quote, name]);
     let expand = cx.intern("expand-file-name");
-    let call = list(cx, &[expand, quoted, Value::NIL]);
+    let call = cx.list(&[expand, quoted, Value::NIL]);
     let err = cx.intern("err");
-    let catch_all = list(cx, &[Value::TRUE, err]);
+    let catch_all = cx.list(&[Value::TRUE, err]);
     let condition_case = cx.intern("condition-case");
-    list(cx, &[condition_case, err, call, catch_all])
+    cx.list(&[condition_case, err, call, catch_all])
 }
 
 fn attributes_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> Next {
@@ -77,7 +62,7 @@ fn attributes_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> N
         return Ok(Step::Done(Value::NIL));
     }
     let id_format = saved[0];
-    let path = super::fileio::file_name_path(cx, expanded)?;
+    let path = cx.file_name_path(expanded)?;
     let operation = cx.intern("file-attributes");
     let handler = super::fileio::find_file_name_handler(cx, expanded, operation)?;
     if handler != Value::NIL {
@@ -86,83 +71,174 @@ fn attributes_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> N
         }
         let mut args = vec![operation, expanded];
         if id_format != Value::NIL { args.push(id_format); }
-        return Ok(Step::Call { f: handler, args, then: super::returned, saved: vec![] });
+        return Ok(Step::Call { f: handler, args, then: super::RETURNED, saved: vec![] });
     }
-    Ok(Step::Done(native_attributes(cx, &path, id_format)?))
+    let named = id_format != Value::NIL && id_format != cx.intern("integer");
+    // A Dired listing's account tables answer only its exact 'string call.
+    #[cfg(unix)]
+    let tables = if cx.symbol_key(id_format) == Some("string") { cx.file_attribute_name_tables(saved[1]) } else { None };
+    // They are keyed by number, and Windows numbers no accounts.
+    #[cfg(windows)]
+    let tables = None;
+    let resolve_now = named && tables.is_none();
+    if cx.can_park_file_io() {
+        return super::directory::file_attributes(cx, path, resolve_now, tables);
+    }
+    attributes_read(cx, read_attributes(&path, resolve_now, &|| false), tables)
 }
 
-/// The attributes of the file PATH names on Windows, not following a link,
-/// in ID-FORMAT, all asked of the one open file (`host::facts`); nil when
-/// it cannot be opened. Owner and group are SIDs as text, or with a
-/// string ID-FORMAT the accounts' names where they have one; `S-1-0-0`,
-/// nobody, when the rules cannot be read. INODE is the file's whole
-/// 128-bit number, DEVICE its volume's serial number, nil where the file
-/// system numbers no files.
-/// CTIME is the last change of the file's data or facts, as Windows keeps
-/// it. MODES is `host::facts`' (its `?` where a right cannot be told).
+/// Decode a link target like any other file name, including raw bytes.
+fn symlink_target(cx: &mut Leaf<'_>, path: &std::path::Path) -> Option<Value> {
+    let target = crate::host::read_link(path).ok()?;
+    Some(cx.file_name_value(crate::host::lisp_name(target.as_os_str())))
+}
+
+/// The host half of one entry. A named lookup can itself block on NSS, on
+/// Windows on a domain's server.
+pub(super) struct Attributes {
+    #[cfg(unix)]
+    metadata: std::fs::Metadata,
+    /// All asked of the one open file (`host::facts`).
+    #[cfg(windows)]
+    facts: crate::host::Facts,
+    link: Option<std::path::PathBuf>,
+    user: Option<Vec<u8>>,
+    group: Option<Vec<u8>>,
+}
+
+/// PATH's row, not following a symlink; NAMES looks up both account names.
+pub(super) fn read_attributes(path: &std::path::Path, names: bool, stop: &dyn Fn() -> bool) -> Option<Attributes> {
+    #[cfg(unix)]
+    let metadata = crate::host::symlink_metadata(path).ok()?;
+    #[cfg(unix)]
+    let is_link = metadata.file_type().is_symlink();
+    #[cfg(windows)]
+    let facts = crate::host::facts(path).ok()?;
+    #[cfg(windows)]
+    let is_link = facts.kind == crate::host::FileKind::Link;
+    let link = if is_link { Some(crate::host::read_link(path).ok()?) } else { None };
+    let mut row = Attributes {
+        #[cfg(unix)] metadata,
+        #[cfg(windows)] facts,
+        link, user: None, group: None,
+    };
+    if names { row.lookup_names(stop); }
+    Some(row)
+}
+
+impl Attributes {
+    /// Keep a listing's hits and resolve only the IDs it lacks.
+    #[cfg(unix)]
+    pub(super) fn lookup_names(&mut self, stop: &dyn Fn() -> bool) {
+        use std::os::unix::fs::MetadataExt;
+        if self.user.is_none() { self.user = Leaf::identity_name(self.metadata.uid(), false, stop); }
+        if self.group.is_none() { self.group = Leaf::identity_name(self.metadata.gid(), true, stop); }
+    }
+
+    /// The accounts' names, where Windows has one for their SIDs.
+    #[cfg(windows)]
+    pub(super) fn lookup_names(&mut self, stop: &dyn Fn() -> bool) {
+        let name = |sid: Option<&crate::host::Sid>| if stop() { None } else { sid.and_then(crate::host::name_of).map(String::into_bytes) };
+        self.user = name(self.facts.owner.as_ref());
+        self.group = name(self.facts.group.as_ref());
+    }
+}
+
+/// Only the turn can consult Dired's tables. One job covers both misses,
+/// carrying the original stat and any hit, with the tables on the turn.
+#[cfg(unix)]
+pub(super) fn attributes_read(cx: &mut Leaf<'_>, entry: Option<Attributes>, tables: Option<(Value, Value)>) -> Next {
+    use std::os::unix::fs::MetadataExt;
+    let Some(mut row) = entry else { return Ok(Step::Done(Value::NIL)) };
+    let mut save = None;
+    if let Some((users, groups)) = tables {
+        row.user = cx.cached_identity(row.metadata.uid(), users);
+        row.group = cx.cached_identity(row.metadata.gid(), groups);
+        if row.user.is_none() || row.group.is_none() {
+            let users = if row.user.is_none() { users } else { Value::NIL };
+            let groups = if row.group.is_none() { groups } else { Value::NIL };
+            if cx.can_park_file_io() {
+                return super::directory::lookup_names(cx, row, [users, groups]);
+            }
+            row.lookup_names(&|| false);
+            save = Some((users, groups));
+        }
+    }
+    Ok(Step::Done(attribute_list(cx, Some(row), save)?))
+}
+
+/// On Windows there are no tables to consult (`attributes_expanded`).
 #[cfg(windows)]
-pub(super) fn native_attributes(cx: &mut Leaf<'_>, path: &std::path::Path, id_format: Value) -> Out {
-    let integer = cx.intern("integer");
-    let named = id_format != Value::NIL && id_format != integer;
-    let Ok(facts) = crate::host::facts(path) else { return Ok(Value::NIL) };
-    let file_type = match facts.kind {
-        crate::host::FileKind::Directory => Value::TRUE,
-        crate::host::FileKind::File | crate::host::FileKind::Socket => Value::NIL,
-        crate::host::FileKind::Link => match crate::host::read_link(path) {
-            Ok(target) => super::fileio::file_name_value(cx, &crate::host::lisp_name(target.as_os_str())),
-            Err(_) => return Ok(Value::NIL),
-        },
+pub(super) fn attributes_read(cx: &mut Leaf<'_>, entry: Option<Attributes>, tables: Option<(Value, Value)>) -> Next {
+    Ok(Step::Done(attribute_list(cx, entry, tables)?))
+}
+
+/// ENTRY as `file-attributes` answers it on Windows, nil for no row. Owner
+/// and group are SIDs as text, or the accounts' names where they were looked
+/// up and have one; `S-1-0-0`, nobody, when the rules cannot be read. INODE
+/// is the file's whole 128-bit number, DEVICE its volume's serial number,
+/// nil where the file system numbers no files. CTIME is the last change of
+/// the file's data or facts, as Windows keeps it. MODES is `host::facts`'
+/// (its `?` where a right cannot be told).
+#[cfg(windows)]
+pub(super) fn attribute_list(cx: &mut Leaf<'_>, entry: Option<Attributes>, _: Option<(Value, Value)>) -> Out {
+    let Some(Attributes { facts, link, user, group }) = entry else { return Ok(Value::NIL) };
+    let file_type = if facts.kind == crate::host::FileKind::Directory {
+        Value::TRUE
+    } else if let Some(target) = link {
+        cx.file_name_value(crate::host::lisp_name(target.as_os_str()))
+    } else {
+        Value::NIL
     };
     let links = cx.bigint(facts.links.into());
-    let uid = principal(cx, facts.owner.as_ref(), named);
-    let gid = principal(cx, facts.group.as_ref(), named);
+    let uid = principal(cx, facts.owner.as_ref(), user);
+    let gid = principal(cx, facts.group.as_ref(), group);
     let [accessed, modified, changed] = facts.times;
-    let atime = attribute_time(cx, accessed.0, accessed.1)?;
-    let mtime = attribute_time(cx, modified.0, modified.1)?;
-    let ctime = attribute_time(cx, changed.0, changed.1)?;
+    let atime = cx.lisp_time(super::time_value::nanos(accessed.0, accessed.1))?;
+    let mtime = cx.lisp_time(super::time_value::nanos(modified.0, modified.1))?;
+    let ctime = cx.lisp_time(super::time_value::nanos(changed.0, changed.1))?;
     let size = cx.bigint(facts.size.into());
-    let mode = cx.make_string(facts.modes.into_bytes(), false);
     let inode = facts.id.map_or(Value::NIL, |id| cx.bigint(id.number().into()));
     let device = facts.id.map_or(Value::NIL, |id| cx.bigint(id.volume().into()));
+    let mode = cx.make_string(facts.modes.into_bytes(), false);
     let mut list = Value::NIL;
     for value in [file_type, links, uid, gid, atime, mtime, ctime, size, mode, Value::TRUE, inode, device].into_iter().rev() { list = cx.cons(value, list); }
     Ok(list)
 }
 
-/// An owner or group SID as `file-attributes` gives it on Windows: its text,
-/// or with NAMED the account's name where it has one. One that cannot be
-/// told is `S-1-0-0`, Windows's "nobody": a string, as GNU's contract has
+/// An owner or group SID as `file-attributes` gives it on Windows: the
+/// account's NAME when it was looked up, else the SID's text. One that cannot
+/// be told is `S-1-0-0`, Windows's "nobody": a string, as GNU's contract has
 /// it, and never equal to any user's `romacs-user-id`.
 #[cfg(windows)]
-fn principal(cx: &mut Leaf<'_>, sid: Option<&crate::host::Sid>, named: bool) -> Value {
+fn principal(cx: &mut Leaf<'_>, sid: Option<&crate::host::Sid>, name: Option<Vec<u8>>) -> Value {
     let Some(sid) = sid else { return cx.string("S-1-0-0") };
-    let text = if named { crate::host::name_of(sid).unwrap_or_else(|| sid.to_string()) } else { sid.to_string() };
-    cx.string(&text)
+    let Some(name) = name else { return cx.string(&sid.to_string()) };
+    let multibyte = !name.is_ascii();
+    cx.make_string(name, multibyte)
 }
 
-/// The attributes of the file PATH names, not following a symlink, in
-/// ID-FORMAT; nil when it cannot be examined.
+/// ENTRY as `file-attributes` answers it, nil for no row. Only a table
+/// that missed receives a name. An unresolved ID stays numeric.
 #[cfg(unix)]
-pub(super) fn native_attributes(cx: &mut Leaf<'_>, path: &std::path::Path, id_format: Value) -> Out {
+pub(super) fn attribute_list(cx: &mut Leaf<'_>, entry: Option<Attributes>, tables: Option<(Value, Value)>) -> Out {
+    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::MetadataExt;
-    let integer = cx.intern("integer");
-    let named = id_format != Value::NIL && id_format != integer;
-    let metadata = match crate::host::symlink_metadata(path) {
-        Ok(metadata) => metadata,
-        Err(_) => return Ok(Value::NIL),
+    let Some(Attributes { metadata, link, user, group }) = entry else { return Ok(Value::NIL) };
+    let file_type = if metadata.file_type().is_dir() {
+        Value::TRUE
+    } else if let Some(target) = link {
+        cx.file_name_value(target.as_os_str().as_bytes())
+    } else {
+        Value::NIL
     };
-    let file_type = if metadata.file_type().is_dir() { Value::TRUE }
-    else if metadata.file_type().is_symlink() {
-        let target = match crate::host::read_link(path) { Ok(target) => target, Err(_) => return Ok(Value::NIL) };
-        let target = target.to_str().ok_or_else(|| Fault::Error("VM2 file-attributes non-UTF-8 symlink target decoding unsupported".into()))?;
-        cx.make_string(target.as_bytes().to_vec(), !target.is_ascii())
-    } else { Value::NIL };
     let links = cx.bigint(metadata.nlink().into());
-    let uid = cx.file_attribute_identity(metadata.uid(), false, named);
-    let gid = cx.file_attribute_identity(metadata.gid(), true, named);
-    let atime = attribute_time(cx, metadata.atime(), metadata.atime_nsec())?;
-    let mtime = attribute_time(cx, metadata.mtime(), metadata.mtime_nsec())?;
-    let ctime = attribute_time(cx, metadata.ctime(), metadata.ctime_nsec())?;
+    let (users, groups) = tables.unwrap_or((Value::NIL, Value::NIL));
+    let uid = cx.file_attribute_identity(metadata.uid(), user, users)?;
+    let gid = cx.file_attribute_identity(metadata.gid(), group, groups)?;
+    let atime = cx.lisp_time(super::time_value::nanos(metadata.atime(), metadata.atime_nsec()))?;
+    let mtime = cx.lisp_time(super::time_value::nanos(metadata.mtime(), metadata.mtime_nsec()))?;
+    let ctime = cx.lisp_time(super::time_value::nanos(metadata.ctime(), metadata.ctime_nsec()))?;
     let size = cx.bigint(metadata.size().into());
     let mode = cx.make_string(file_mode_string(metadata.mode()), false);
     let inode = cx.bigint(metadata.ino().into());
@@ -170,21 +246,6 @@ pub(super) fn native_attributes(cx: &mut Leaf<'_>, path: &std::path::Path, id_fo
     let mut list = Value::NIL;
     for value in [file_type, links, uid, gid, atime, mtime, ctime, size, mode, Value::TRUE, inode, device].into_iter().rev() { list = cx.cons(value, list); }
     Ok(list)
-}
-
-fn symlink_expanded(cx: &mut Leaf<'_>, filename: Value, _: &[Value]) -> Next {
-    cx.string_bytes(filename)?;
-    let operation = cx.intern("file-symlink-p");
-    let handler = super::fileio::find_file_name_handler(cx, filename, operation)?;
-    if handler != Value::NIL {
-        return Ok(Step::Call { f: handler, args: vec![operation, filename], then: super::returned, saved: vec![] });
-    }
-    let path = super::fileio::file_name_path(cx, filename)?;
-    let target = match crate::host::read_link(path) {
-        Ok(target) => target,
-        Err(_) => return Ok(Step::Done(Value::NIL)),
-    };
-    Ok(Step::Done(super::fileio::file_name_value(cx, &crate::host::lisp_name(target.as_os_str()))))
 }
 
 /// Whether BYTE parts a file name: `/`, and on Windows `\` too.
@@ -204,87 +265,13 @@ fn shown(name: Vec<u8>) -> Vec<u8> {
     if cfg!(windows) { crate::host::file_names::lisp_form(&name) } else { name }
 }
 
-/// What `copy-file` keeps of FILE on its copy besides the bytes (fileio.c,
-/// `Fcopy_file`).
-pub(super) struct Kept {
-    /// FILE's mode bits, those the copy was made with, and the umask.
-    #[cfg_attr(windows, expect(dead_code, reason = "Unix mode bits: Windows's copy_modes copies the source's access rules instead"))]
-    pub mode: u32,
-    #[cfg_attr(windows, expect(dead_code, reason = "Unix mode bits: Windows's copy_modes copies the source's access rules instead"))]
-    pub new_mask: u32,
-    #[cfg_attr(windows, expect(dead_code, reason = "the Unix umask: Windows's copy_modes copies the source's access rules instead"))]
-    pub realmask: u32,
-    /// Whether the copy's name had a file, which keeps its own modes.
-    pub existed: bool,
-    /// PRESERVE-UID-GID, PRESERVE-PERMISSIONS.
-    #[cfg_attr(windows, expect(dead_code, reason = "Windows never changes a copy's owner (Task 007-C Group 3), so copy_modes does not read it"))]
-    pub owner: bool,
-    pub permissions: bool,
-}
-
-/// `copy-file`'s owner and modes on the copy OUTPUT of a file STATUS
-/// describes, as fileio.c has them; an error is its operation and cause.
-#[cfg(unix)]
-pub(super) fn copy_modes(output: &std::fs::File, status: &std::fs::Metadata, _: &crate::host::Input, _: [&std::path::Path; 2], kept: &Kept) -> std::result::Result<(), (&'static str, std::io::Error)> {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    let mut preserved = kept.mode & 0o7777;
-    let mut default = kept.mode & 0o777 & !kept.realmask;
-    if kept.owner && crate::host::fchown(output, Some(status.uid()), Some(status.gid())).is_err() {
-        if crate::host::fchown(output, None, Some(status.gid())).is_ok() {
-            preserved &= !0o4000;
-        } else {
-            // The group is wrong: drop set-id bits, give group the other bits.
-            preserved = (preserved & !0o6070) | ((preserved & 7) << 3);
-            default = (default & !0o70) | ((default & 7) << 3);
-        }
-    }
-    let mode = if kept.permissions {
-        Some(preserved)
-    } else if kept.existed || kept.new_mask & !kept.realmask == default {
-        None
-    } else {
-        Some(default)
-    };
-    if let Some(mode) = mode {
-        // HOST(escape): `write-region`'s mode on the file it wrote: metadata others see, with no inverse
-        output.set_permissions(std::fs::Permissions::from_mode(mode)).map_err(|e| ("Copying permissions to", e))?;
-    }
-    Ok(())
-}
-
-/// `copy-file`'s streams and permissions on Windows. The named streams come
-/// over (`host::copy_streams`; a volume that cannot keep them was refused
-/// before, `host::streams_fit`); hidden and system marks do not, as Unix
-/// has none. PRESERVE-PERMISSIONS puts SOURCE's
-/// access rules on TARGET, just these, asked after (`host::set_access_rules`).
-/// A new copy of a read-only file is read-only, as Unix carries its owner's
-/// write bit over. Owner and group are this user's, who made the copy:
-/// Windows gives nobody's file to another, and where PRESERVE-UID-GID asked
-/// the copy was made private (`Kept::new_mask`), as Unix makes it.
-#[cfg(windows)]
-pub(super) fn copy_modes(output: &std::fs::File, status: &std::fs::Metadata, input: &crate::host::Input, [source, target]: [&std::path::Path; 2], kept: &Kept) -> std::result::Result<(), (&'static str, std::io::Error)> {
-    // The named streams, as Windows's own copy carries them: the mark of a download stays with the copy.
-    crate::host::copy_streams(input, source, output, target).map_err(|e| ("Copying named streams to", e))?;
-    if kept.permissions {
-        let rules = crate::host::access_rules(source).map_err(|e| ("Copying permissions from", e))?;
-        crate::host::set_access_rules(target, &rules).map_err(|e| ("Copying permissions to", e))?;
-    }
-    if status.permissions().readonly() && (kept.permissions || !kept.existed) {
-        let mut marked = crate::host::file_metadata(output).map_err(|e| ("Copying permissions to", e))?.permissions();
-        marked.set_readonly(true);
-        // HOST(escape): the copy's read-only mark, as Unix's mode on the file it wrote: metadata others see
-        output.set_permissions(marked).map_err(|e| ("Copying permissions to", e))?;
-    }
-    Ok(())
-}
-
 /// `file-acl` on Windows: the access list of the file at PATH as text
 /// (SDDL), all of it; no POSIX list is made of it.
 #[cfg(windows)]
 pub(super) fn rules_acl(cx: &mut Leaf<'_>, path: &std::path::Path, absname: Value) -> Next {
     match crate::host::access_rules(path) {
         Ok(text) => Ok(Step::Done(cx.string(&text))),
-        Err(e) => super::filesave::acl_errno(cx, "Getting ACLs", absname, e),
+        Err(e) => super::filesave::acl_errno(cx, "Getting ACLs", absname, &e),
     }
 }
 
@@ -293,10 +280,10 @@ pub(super) fn rules_acl(cx: &mut Leaf<'_>, path: &std::path::Path, absname: Valu
 /// text Windows cannot read or a file system without rules.
 #[cfg(windows)]
 pub(super) fn set_rules_acl(cx: &mut Leaf<'_>, absname: Value, text: &str) -> Next {
-    match crate::host::set_access_rules(&super::fileio::file_name_path(cx, absname)?, text) {
+    match crate::host::set_access_rules(&cx.file_name_path(absname)?, text) {
         Ok(()) => Ok(Step::Done(Value::TRUE)),
         Err(e) if matches!(crate::host::c_number(&e), Some(libc::EINVAL | libc::ENOSYS | libc::ENOTSUP)) => Ok(Step::Done(Value::NIL)),
-        Err(e) => Err(super::filesave::errno(cx, "Setting ACL", &[absname], e)),
+        Err(e) => Err(super::file_error::errno(cx, "Setting ACL", &[absname], &e)),
     }
 }
 
@@ -316,7 +303,7 @@ pub(super) fn set_rules_acl(cx: &mut Leaf<'_>, absname: Value, text: &str) -> Ne
 // Value: nil, or the name of a file that holds the old FILE and could not
 // be removed. Windows only: elsewhere `rename-file' is the replacement.
 defsubr! { name = "romacs-replace-file", gnu = "romacs:save", effect = Global,
-fn romacs_replace_file(cx, newname: Value, file: Value; optional backup: Value, read_only_ok: Value) -> Step {
+fn romacs_replace_file(cx, newname: Value, file: Value; optional backup: Value, read_only_ok: Value) -> Next {
     let mut paths = Vec::new();
     for (at, name) in [newname, file, backup].into_iter().enumerate() {
         if at == 2 && name == Value::NIL { break; }
@@ -325,35 +312,45 @@ fn romacs_replace_file(cx, newname: Value, file: Value; optional backup: Value, 
             let error = std::io::Error::other("a name a file name handler serves is not replaced natively");
             return Err(replace_fault(cx, file, &crate::host::Failed { left: crate::host::Left::Unchanged, error }));
         };
-        paths.push(super::fileio::file_name_path(cx, expanded)?);
+        paths.push(cx.file_name_path(expanded)?);
     }
     let backup = paths.get(2).map(std::path::PathBuf::as_path);
     match crate::host::replace_file(&paths[0], &paths[1], backup, read_only_ok != Value::NIL) {
         Ok(None) => Ok(Step::Done(Value::NIL)),
-        Ok(Some(left)) => Ok(Step::Done(super::fileio::file_name_value(cx, &crate::host::lisp_name(left.as_os_str())))),
+        Ok(Some(left)) => Ok(Step::Done(cx.file_name_value(crate::host::lisp_name(left.as_os_str())))),
         Err(failed) => Err(replace_fault(cx, file, &failed)),
     }
 }}
 
-/// `romacs-replace-file`'s error: `file_errno`'s, its data ending in what
-/// FAILED left at FILE's name.
+/// `romacs-replace-file`'s error: `errno`'s, its data ending in what FAILED
+/// left at FILE's name.
 fn replace_fault(cx: &mut Leaf<'_>, file: Value, failed: &crate::host::Failed) -> Fault {
     use crate::host::Left;
     let left = cx.intern(match failed.left { Left::Unchanged => "unchanged", Left::Replaced => "replaced", Left::Elsewhere => "elsewhere" });
-    match super::fileio::file_errno(cx, "Replacing file", file, &failed.error) {
+    match super::file_error::errno(cx, "Replacing file", &[file], &failed.error) {
         Fault::Signal(condition, data) => {
             let (mut items, mut rest) = (Vec::new(), data);
             while let Some((item, next)) = cx.pair(rest) { items.push(item); rest = next; }
-            let mut list = cx.cons(left, Value::NIL);
-            for item in items.into_iter().rev() { list = cx.cons(item, list); }
-            Fault::Signal(condition, list)
+            items.push(left);
+            Fault::Signal(condition, cx.list(&items))
         }
         other => other,
     }
 }
 
+fn symlink_expanded(cx: &mut Leaf<'_>, filename: Value, _: &[Value]) -> Next {
+    cx.string_bytes(filename)?;
+    let operation = cx.intern("file-symlink-p");
+    let handler = super::fileio::find_file_name_handler(cx, filename, operation)?;
+    if handler != Value::NIL {
+        return Ok(Step::Call { f: handler, args: vec![operation, filename], then: super::RETURNED, saved: vec![] });
+    }
+    let path = cx.file_name_path(filename)?;
+    Ok(Step::Done(symlink_target(cx, &path).unwrap_or(Value::NIL)))
+}
+
 defsubr! { name = "file-symlink-p", gnu = "fileio.c:3162", effect = Global,
-fn file_symlink_p(cx, filename: Value) -> Step {
+fn file_symlink_p(cx, filename: Value) -> Next {
     if cx.string_bytes(filename)?.contains(&0) {
         return Err(Fault::Wrong("filenamep", filename));
     }
@@ -361,7 +358,7 @@ fn file_symlink_p(cx, filename: Value) -> Step {
 }}
 
 defsubr! { name = "file-name-nondirectory", gnu = "fileio.c:534", effect = Global,
-fn file_name_nondirectory(cx, filename: Value) -> Step {
+fn file_name_nondirectory(cx, filename: Value) -> Next {
     cx.string_bytes(filename)?;
     let operation = cx.intern("file-name-nondirectory");
     let handler = super::fileio::find_file_name_handler(cx, filename, operation)?;
@@ -407,7 +404,7 @@ fn file_name_concat(cx, directory: Value; rest components) {
 }}
 
 defsubr! { name = "file-name-as-directory", gnu = "fileio.c:634", effect = Global,
-fn file_name_as_directory(cx, file: Value) -> Step {
+fn file_name_as_directory(cx, file: Value) -> Next {
     cx.string_bytes(file)?;
     let operation = cx.intern("file-name-as-directory");
     let handler = super::fileio::find_file_name_handler(cx, file, operation)?;
@@ -415,7 +412,7 @@ fn file_name_as_directory(cx, file: Value) -> Step {
         return Ok(Step::Call { f: handler, args: vec![operation, file], then: directory_file_returned, saved: vec![] });
     }
     let multibyte = cx.string_view(file)?.is_multibyte();
-    let mut bytes = cx.string_bytes(file)?.to_vec();
+    let mut bytes = cx.string_bytes(file)?;
     if bytes.is_empty() { bytes.extend_from_slice(b"./"); }
     else if !bytes.last().is_some_and(|&b| separator(b)) { bytes.push(b'/'); }
     Ok(Step::Done(cx.make_string(shown(bytes), multibyte)))
@@ -427,7 +424,7 @@ fn directory_file_returned(cx: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next
 }
 
 defsubr! { name = "directory-file-name", gnu = "fileio.c:727", effect = Global,
-fn directory_file_name(cx, directory: Value) -> Step {
+fn directory_file_name(cx, directory: Value) -> Next {
     cx.string_bytes(directory)?;
     let operation = cx.intern("directory-file-name");
     let handler = super::fileio::find_file_name_handler(cx, directory, operation)?;
@@ -435,7 +432,7 @@ fn directory_file_name(cx, directory: Value) -> Step {
         return Ok(Step::Call { f: handler, args: vec![operation, directory], then: directory_file_returned, saved: vec![] });
     }
     let multibyte = cx.string_view(directory)?.is_multibyte();
-    let mut bytes = cx.string_bytes(directory)?.to_vec();
+    let mut bytes = cx.string_bytes(directory)?;
     // On Windows the slash after a drive stays: `c:/', not `c:'.
     let drive_root = |bytes: &[u8]| cfg!(windows) && bytes.len() > 2 && bytes[bytes.len() - 2] == b':';
     if !(bytes.len() == 2 && separator(bytes[0])) {
@@ -444,17 +441,17 @@ fn directory_file_name(cx, directory: Value) -> Step {
     Ok(Step::Done(cx.make_string(shown(bytes), multibyte)))
 }}
 
-fn directory_returned(cx: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next {
+const DIRECTORY_RETURNED: super::Then = |cx, value, _| {
     Ok(Step::Done(if cx.is_readable_string(value) { value } else { Value::NIL }))
-}
+};
 
 defsubr! { name = "file-name-directory", gnu = "fileio.c:509", effect = Global,
-fn file_name_directory(cx, filename: Value) -> Step {
+fn file_name_directory(cx, filename: Value) -> Next {
     cx.string_bytes(filename)?;
     let operation = cx.intern("file-name-directory");
     let handler = super::fileio::find_file_name_handler(cx, filename, operation)?;
     if handler != Value::NIL {
-        return Ok(Step::Call { f: handler, args: vec![operation, filename], then: directory_returned, saved: vec![] });
+        return Ok(Step::Call { f: handler, args: vec![operation, filename], then: DIRECTORY_RETURNED, saved: vec![] });
     }
     let view = cx.string_view(filename)?;
     let multibyte = view.is_multibyte();
@@ -466,8 +463,8 @@ fn file_name_directory(cx, filename: Value) -> Step {
     Ok(Step::Done(cx.make_string(bytes, multibyte)))
 }}
 
-/// A unibyte non-ASCII NAME is an encoded file name (ENCODE_FILE's output,
-/// which `set-auto-coding-function' receives). VM2 file names are UTF-8, so
+/// A unibyte non-ASCII NAME is an encoded file name (`ENCODE_FILE`'s output,
+/// which `set-auto-coding-function` receives). Romacs file names are UTF-8, so
 /// its bytes name the same file as the multibyte string they spell.
 fn decoded_name(cx: &mut Leaf<'_>, name: Value) -> std::result::Result<Value, Fault> {
     let view = cx.string_view(name)?;
@@ -475,11 +472,11 @@ fn decoded_name(cx: &mut Leaf<'_>, name: Value) -> std::result::Result<Value, Fa
     let bytes = view.bytes().to_vec();
     super::filename::utf8_file_names(cx, "file-name-case-insensitive-p")?;
     // DECODE_FILE: bytes that are not UTF-8 are raw-byte characters.
-    Ok(super::fileio::file_name_value(cx, &bytes))
+    Ok(cx.file_name_value(&bytes))
 }
 
 defsubr! { name = "file-name-case-insensitive-p", gnu = "fileio.c:2688", effect = Global,
-fn file_name_case_insensitive_p(cx, filename: Value) -> Step {
+fn file_name_case_insensitive_p(cx, filename: Value) -> Next {
     cx.string_bytes(filename)?;
     let filename = decoded_name(cx, filename)?;
     super::fileio::expanding(cx, filename, case_expanded, vec![])
@@ -489,10 +486,10 @@ fn case_expanded(cx: &mut Leaf<'_>, expanded: Value, _: &[Value]) -> Next {
     let operation = cx.intern("file-name-case-insensitive-p");
     let handler = super::fileio::find_file_name_handler(cx, expanded, operation)?;
     if handler != Value::NIL {
-        return Ok(Step::Call { f: handler, args: vec![operation, expanded], then: super::returned, saved: vec![] });
+        return Ok(Step::Call { f: handler, args: vec![operation, expanded], then: super::RETURNED, saved: vec![] });
     }
-    let path = super::fileio::file_name_path(cx, expanded)?;
-    Ok(Step::Done(if folds_case(&path) { Value::TRUE } else { Value::NIL }))
+    let path = cx.file_name_path(expanded)?;
+    Ok(Step::Done(Value::from_bool(folds_case(&path))))
 }
 
 // Deliberately differs from pinned GNU, whose GNU/Linux answer is nil by
@@ -503,7 +500,13 @@ fn case_expanded(cx: &mut Leaf<'_>, expanded: Value, _: &[Value]) -> Next {
 #[cfg(target_os = "linux")]
 fn folds_case(path: &std::path::Path) -> bool {
     let Some(directory) = containing_directory(path) else { return false };
-    classify_case(crate::host::filesystem_type(&directory), || crate::host::directory_flags(&directory))
+    classify_case(crate::host::filesystem_type(&directory).ok(), || crate::host::directory_flags(&directory))
+}
+
+// macOS asks the filesystem, as GNU does there (fileio.c, DARWIN_OS).
+#[cfg(target_os = "macos")]
+fn folds_case(path: &std::path::Path) -> bool {
+    containing_directory(path).is_some_and(|directory| crate::host::case_sensitive(&directory).is_ok_and(|sensitive| !sensitive))
 }
 
 // On Windows the directory is asked whether it tells names apart by case
@@ -513,14 +516,8 @@ fn folds_case(path: &std::path::Path) -> bool {
     containing_directory(path).is_none_or(|directory| !crate::host::case_sensitive(&directory).unwrap_or(false))
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
-fn folds_case(_: &std::path::Path) -> bool {
-    false
-}
-
 /// PATH when it is a directory, else the directory its name is in: the
 /// nearest that exists, as GNU's walk up the tree finds on trouble.
-#[cfg(any(target_os = "linux", windows))]
 fn containing_directory(mut path: &std::path::Path) -> Option<std::path::PathBuf> {
     loop {
         match crate::host::entry_type(path) {
@@ -531,39 +528,49 @@ fn containing_directory(mut path: &std::path::Path) -> Option<std::path::PathBuf
     }
 }
 
-// Filesystem magic numbers (statfs(2); linux/magic.h, else the driver).
-const MSDOS_SUPER_MAGIC: u32 = 0x4d44; // vfat and msdos
-const EXFAT_SUPER_MAGIC: u32 = 0x2011_bab0;
-const NTFS_SB_MAGIC: u32 = 0x5346_544e; // fs/ntfs, case-insensitive unless case_sensitive=yes
-const HFS_SUPER_MAGIC: u32 = 0x4244;
-const HFSPLUS_SUPER_MAGIC: u32 = 0x482b;
-const EXT4_SUPER_MAGIC: u32 = 0xef53; // ext2, ext3 and ext4
-const F2FS_SUPER_MAGIC: u32 = 0xf2f5_2010;
-const TMPFS_MAGIC: u32 = 0x0102_1994; // casefold since Linux 6.13
-/// linux/fs.h: "case-insensitive name lookup" on this directory.
-const FS_CASEFOLD_FL: u32 = 0x4000_0000;
+/// Linux's answer: by the filesystem's type, and for some types by the
+/// directory's casefold flag.
+#[cfg(target_os = "linux")]
+mod case_magic {
+    // Filesystem magic numbers (statfs(2); linux/magic.h, else the driver).
+    pub(super) const MSDOS_SUPER_MAGIC: u32 = 0x4d44; // vfat and msdos
+    pub(super) const EXFAT_SUPER_MAGIC: u32 = 0x2011_bab0;
+    pub(super) const NTFS_SB_MAGIC: u32 = 0x5346_544e; // fs/ntfs, case-insensitive unless case_sensitive=yes
+    pub(super) const HFS_SUPER_MAGIC: u32 = 0x4244;
+    pub(super) const HFSPLUS_SUPER_MAGIC: u32 = 0x482b;
+    pub(super) const EXT4_SUPER_MAGIC: u32 = 0xef53; // ext2, ext3 and ext4
+    pub(super) const F2FS_SUPER_MAGIC: u32 = 0xf2f5_2010;
+    pub(super) const TMPFS_MAGIC: u32 = 0x0102_1994; // casefold since Linux 6.13
+    /// linux/fs.h: "case-insensitive name lookup" on this directory.
+    pub(super) const FS_CASEFOLD_FL: u32 = 0x4000_0000;
 
-/// Whether a filesystem of type FS_TYPE folds case: by its type, or, where
-/// folding is a per-directory attribute, by the directory's FLAGS, asked
-/// only there. Any error answers nil, as GNU does when it cannot tell.
-fn classify_case(fs_type: std::io::Result<u32>, flags: impl FnOnce() -> std::io::Result<u32>) -> bool {
-    match fs_type {
-        Ok(MSDOS_SUPER_MAGIC | EXFAT_SUPER_MAGIC | NTFS_SB_MAGIC | HFS_SUPER_MAGIC | HFSPLUS_SUPER_MAGIC) => true,
-        Ok(EXT4_SUPER_MAGIC | F2FS_SUPER_MAGIC | TMPFS_MAGIC) => flags().is_ok_and(|f| f & FS_CASEFOLD_FL != 0),
-        _ => false,
+    /// Whether a filesystem of type `FS_TYPE` folds case: by its type, or, where
+    /// folding is a per-directory attribute, by the directory's FLAGS, asked
+    /// only there. Any error answers nil, as GNU does when it cannot tell.
+    pub(super) fn classify_case(fs_type: Option<u32>, flags: impl FnOnce() -> std::io::Result<u32>) -> bool {
+        match fs_type {
+            Some(MSDOS_SUPER_MAGIC | EXFAT_SUPER_MAGIC | NTFS_SB_MAGIC | HFS_SUPER_MAGIC | HFSPLUS_SUPER_MAGIC) => true,
+            Some(EXT4_SUPER_MAGIC | F2FS_SUPER_MAGIC | TMPFS_MAGIC) => flags().is_ok_and(|f| f & FS_CASEFOLD_FL != 0),
+            _ => false,
+        }
     }
 }
+#[cfg(target_os = "linux")]
+use case_magic::classify_case;
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod case_tests {
-    use super::*;
+    use super::case_magic::{
+        EXFAT_SUPER_MAGIC, EXT4_SUPER_MAGIC, F2FS_SUPER_MAGIC, FS_CASEFOLD_FL, HFS_SUPER_MAGIC,
+        HFSPLUS_SUPER_MAGIC, MSDOS_SUPER_MAGIC, NTFS_SB_MAGIC, TMPFS_MAGIC, classify_case,
+    };
     fn error(errno: i32) -> std::io::Result<u32> { Err(std::io::Error::from_raw_os_error(errno)) }
     fn unasked() -> std::io::Result<u32> { panic!("flags asked of a filesystem without casefold") }
 
     #[test]
     fn a_folding_filesystem_type_answers_t_without_flags() {
         for magic in [MSDOS_SUPER_MAGIC, EXFAT_SUPER_MAGIC, NTFS_SB_MAGIC, HFS_SUPER_MAGIC, HFSPLUS_SUPER_MAGIC] {
-            assert!(classify_case(Ok(magic), unasked), "{magic:#x}");
+            assert!(classify_case(Some(magic), unasked), "{magic:#x}");
         }
     }
 
@@ -572,17 +579,17 @@ mod case_tests {
         // btrfs, xfs, ntfs3 (case-sensitive unless mounted nocase), CIFS,
         // SMB2 (the server and mount options decide), FUSE.
         for magic in [0x9123_683e, 0x5846_5342, 0x7366_746e, 0xff53_4d42, 0xfe53_4d42, 0x6573_5546] {
-            assert!(!classify_case(Ok(magic), unasked), "{magic:#x}");
+            assert!(!classify_case(Some(magic), unasked), "{magic:#x}");
         }
     }
 
     #[test]
     fn a_casefold_capable_filesystem_answers_from_the_directory_flag() {
         for magic in [EXT4_SUPER_MAGIC, F2FS_SUPER_MAGIC, TMPFS_MAGIC] {
-            assert!(classify_case(Ok(magic), || Ok(FS_CASEFOLD_FL | 0x80000)), "{magic:#x}");
-            assert!(!classify_case(Ok(magic), || Ok(0x80000)), "{magic:#x}");
+            assert!(classify_case(Some(magic), || Ok(FS_CASEFOLD_FL | 0x80000)), "{magic:#x}");
+            assert!(!classify_case(Some(magic), || Ok(0x80000)), "{magic:#x}");
             for errno in [libc::ENOTTY, libc::EPERM, libc::EACCES, libc::ELOOP] {
-                assert!(!classify_case(Ok(magic), || error(errno)), "{magic:#x} {errno}");
+                assert!(!classify_case(Some(magic), || error(errno)), "{magic:#x} {errno}");
             }
         }
     }
@@ -590,7 +597,7 @@ mod case_tests {
     #[test]
     fn a_statfs_error_answers_nil() {
         for errno in [libc::EACCES, libc::ENOENT, libc::ENOSYS] {
-            assert!(!classify_case(error(errno), unasked), "{errno}");
+            assert!(!classify_case(error(errno).ok(), unasked), "{errno}");
         }
     }
 }

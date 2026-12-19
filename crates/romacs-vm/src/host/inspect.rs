@@ -7,7 +7,7 @@
 //! starts a listener.
 use std::cell::Cell;
 use std::io;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -48,7 +48,7 @@ pub struct InspectAnswer {
 }
 
 fn inspect_lock<T>(mutex: &'static Mutex<T>) -> MutexGuard<'static, T> {
-    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Which thread answers inspections: the evaluator's, the one that started
@@ -61,7 +61,7 @@ static INSPECT_TARGET: AtomicU64 = AtomicU64::new(0);
 thread_local! {
     static INSPECT_HERE: Cell<u64> = const { Cell::new(0) };
 }
-/// The stall watchdog asks for inspections (`inspect_watch').
+/// The stall watchdog asks for inspections (`inspect_watch`).
 static INSPECT_WATCHED: AtomicBool = AtomicBool::new(false);
 
 /// Whether the calling thread is the watched evaluator thread (`blocking::evaluator_here`).
@@ -108,7 +108,7 @@ pub fn inspect_request() {
 }
 
 /// Make the calling thread the one that answers inspections, for a request
-/// another thread raises (`inspect_raise').
+/// another thread raises (`inspect_raise`).
 #[cfg(test)]
 pub fn inspect_target() {
     inspect_target_here();
@@ -122,13 +122,14 @@ pub fn inspect_enable(on: bool) {
 
 /// The JSON of the newest answer.
 #[cfg(test)]
+#[must_use]
 pub fn inspect_answer() -> Option<String> {
     inspect_lock(&INSPECT_SLOT).as_ref().map(|snapshot| snapshot.json.to_string())
 }
 
 /// The stall watchdog watches the calling thread, the evaluator's: it
 /// answers inspections, unless a listener already named one
-/// (`inspect_listen'), and native loops poll for them (`inspect_enabled'),
+/// (`inspect_listen`), and native loops poll for them (`inspect_enabled`),
 /// with a listener or without, for as long as the process runs.
 // HOST(pure): sets flags shared between this process's threads; the watchdog thread is the GUI's
 pub fn inspect_watch() {
@@ -144,16 +145,18 @@ pub(super) fn forget_inherited() {
     INSPECT_ENABLED.store(false, Ordering::SeqCst);
     INSPECT_WATCHED.store(false, Ordering::SeqCst);
     STALL_SAMPLE_THREAD.store(0, Ordering::SeqCst);
-    STALL_SAMPLE_CLOCK.store(i64::MIN, Ordering::SeqCst);
+    #[cfg(unix)]
+    STALL_SAMPLE_CLOCK.keep(None);
     crate::stall_sample::clear();
 }
 
 /// The evaluator's thread id, whose `/proc` state the stall watchdog reads
 /// (`stall_sample_watch`); 0 for none.
 static STALL_SAMPLE_THREAD: AtomicI32 = AtomicI32::new(0);
-/// The evaluator's CPU-time clock (`clockid_t` widened to `i64`, `i64::MIN`
-/// when unwatched), read lock-free from the watchdog's thread.
-static STALL_SAMPLE_CLOCK: AtomicI64 = AtomicI64::new(i64::MIN);
+/// The evaluator's CPU-time clock while watched, read from the watchdog's
+/// thread.
+#[cfg(unix)]
+static STALL_SAMPLE_CLOCK: sys::WatchedClock = sys::WatchedClock::new();
 
 /// Let the stall watchdog read the calling evaluator thread's `/proc` state
 /// and CPU clock (no signal is installed or sent).
@@ -165,9 +168,8 @@ static STALL_SAMPLE_CLOCK: AtomicI64 = AtomicI64::new(i64::MIN);
 #[cfg(unix)]
 pub fn stall_sample_watch() -> io::Result<()> {
     gate(|| "stall sampler".into())?;
-    let clock = sys::ThreadCpuClock::of_this_thread()?;
-    STALL_SAMPLE_CLOCK.store(i64::from(clock.0), Ordering::SeqCst);
-    STALL_SAMPLE_THREAD.store(rustix::thread::gettid().as_raw_nonzero().get(), Ordering::SeqCst);
+    STALL_SAMPLE_CLOCK.keep(Some(sys::ThreadCpuClock::of_this_thread()?));
+    STALL_SAMPLE_THREAD.store(super::sys::thread_id(), Ordering::SeqCst);
     Ok(())
 }
 
@@ -183,7 +185,8 @@ pub fn stall_sample_watch() -> io::Result<()> {
 // HOST(pure): clears in-process thread-watch and active-native atomics
 pub fn stall_sample_unwatch() {
     STALL_SAMPLE_THREAD.store(0, Ordering::SeqCst);
-    STALL_SAMPLE_CLOCK.store(i64::MIN, Ordering::SeqCst);
+    #[cfg(unix)]
+    STALL_SAMPLE_CLOCK.keep(None);
     crate::stall_sample::clear();
 }
 
@@ -211,9 +214,7 @@ pub fn stall_sample_state() -> Option<(char, String)> {
 #[must_use]
 pub fn stall_sample_cpu() -> Option<Duration> {
     if STALL_SAMPLE_THREAD.load(Ordering::Acquire) == 0 { return None; }
-    let raw = STALL_SAMPLE_CLOCK.load(Ordering::Acquire);
-    let clock = libc::clockid_t::try_from(raw).ok()?;
-    let (seconds, nanos) = sys::ThreadCpuClock(clock).now()?;
+    let (seconds, nanos) = STALL_SAMPLE_CLOCK.now()?;
     Some(Duration::new(u64::try_from(seconds).ok()?, u32::try_from(nanos).ok()?))
 }
 
@@ -241,7 +242,7 @@ pub fn inspect_answer_since(generation: u64) -> Option<InspectAnswer> {
 }
 
 /// The main VM's stalls the watchdog recorded, as JSON lines, until the
-/// usage log takes them (`romacs--take-stalls'), at most [`STALLS_KEPT`].
+/// usage log takes them (`romacs--take-stalls`), at most [`STALLS_KEPT`].
 static STALLS: Mutex<(Vec<String>, u64)> = Mutex::new((Vec::new(), 0));
 /// The record of a stall still going, while one is.
 static ONGOING_STALL: Mutex<Option<String>> = Mutex::new(None);
@@ -261,12 +262,12 @@ pub fn note_stall(line: String) {
 
 /// What brings the stall records up to date at once (the watchdog's look),
 /// for a take while the session ends, and what the evaluator's meters
-/// counted since the last take (the watchdog's `main' record).
+/// counted since the last take (the watchdog's `main` record).
 struct StallHooks { look: fn(), totals: fn() -> String }
 static STALL_LOOK: OnceLock<StallHooks> = OnceLock::new();
 
 /// Let LOOK bring the stall records up to date before the session's last
-/// take, and TOTALS make each take's `main' record (`take_stalls').
+/// take, and TOTALS make each take's `main` record (`take_stalls`).
 // HOST(pure): keeps the watchdog's functions: no host access
 pub fn on_stall_take(look: fn(), totals: fn() -> String) { let _ = STALL_LOOK.set(StallHooks { look, totals }); }
 

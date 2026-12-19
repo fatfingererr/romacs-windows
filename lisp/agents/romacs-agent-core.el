@@ -4,11 +4,10 @@
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
 ;;; Commentary:
-;; Base layer (Layer 0) of the `romacs-agent' DAG:
-;;   core -> drivers -> providers -> transport -> journal -> romacs-agent.
-;; Owns the `romacs-agent' customization group and core options, the
-;; `romacs-agent' struct, session registry tables and pure predicates,
-;; observer-deferral primitives, and low-level path, UUID and JSON helpers.
+;; Session records, provider settings, the session registry and basic
+;; predicates. Hooks run through `romacs-agent--run-hook' so accepting
+;; a draft can postpone observers until the session is consistent.
+;; The package entry point is romacs-agent.el.
 
 ;;; Code:
 (require 'cl-lib)
@@ -260,17 +259,6 @@ called from a timer, so none is lost."
         (while rest (romacs-agent--call-guarded "an observer" (pop rest)))
       (when rest (run-at-time 0 nil #'romacs-agent--run-held rest)))))
 
-(defvar romacs-agent--summaries (make-hash-table :test #'equal)
-  "Each session's summary as last made (`romacs-agent-summary'), by id:
-\(STAMP KNOWN . SUMMARY), STAMP what it was made from, KNOWN whether its
-parent was known.  Dropped when a fact of
-the session changes (`romacs-agent--summary-stale'), and made again when
-next read.")
-
-(defun romacs-agent--summary-stale (id)
-  "Session ID's summary no longer says it: made again when next read."
-  (remhash id romacs-agent--summaries))
-
 (defcustom romacs-agent-approval-policy 'ask
   "What Romacs answers when a harness asks to run a tool: `ask' (until the
 user sets this: so with -Q, or an init that failed first), the user is asked;
@@ -378,10 +366,22 @@ started: a request repeated after a lost reply finds its session.")
 (defvar romacs-agent--children (make-hash-table :test #'equal)
   "A session's id to the sessions delegated from it.")
 
+(defvar romacs-agent--contacts (make-hash-table :test #'eq :weakness 'key)
+  "Root session to (DRAFT-ID . PEER-ID) for one user-requested message.
+Only a live draft write grants permission.  Replaying events never does.")
+
 (defvar romacs-agent-requested-functions nil
   "Functions called with a parent's id and a client request id for the id
 of the session it started so, when no loaded session is indexed by them:
 one a start left a row (`romacs-agent-store-requested').")
+
+(defun romacs-agent-context-percent (session)
+  "Integer context usage percentage for SESSION, or nil when unknown."
+  (when-let* ((session)
+              (used (romacs-agent-context-used session))
+              (window (or (plist-get (romacs-agent-driver-state session) :window) (romacs-agent-context-window session)))
+              ((and (numberp used) (numberp window) (> window 0))))
+    (min 100 (max 0 (round (* 100.0 (/ (float used) window)))))))
 
 (defun romacs-agent-sessions ()
   "Every known session, newest first."
@@ -485,15 +485,6 @@ live records (a redraw, a parent's wake, a manifest write) waits for its
 end, `romacs-agent-caught-up-functions', and is done once then."
   (and (process-live-p (romacs-agent-connection session)) (not (romacs-agent-caught-up session))))
 
-(defvar romacs-agent--recovering-ends (make-hash-table :test #'eq :weakness 'key)
-  "Sessions whose older turn ends owed their parent are still being read
-back from their journal (`romacs-agent--recover-owed-ends').")
-
-(defun romacs-agent--recovering-ends-p (session)
-  "Whether SESSION's older owed turn ends are still being read back: its
-ends wait to go to its parent till they are all there, in order."
-  (and (gethash session romacs-agent--recovering-ends) t))
-
 ;;;###autoload
 (progn
   (defun romacs-agent--state-root ()
@@ -534,6 +525,19 @@ directory, or this system makes no local socket, it is beside the state
   (defun romacs-agent--mark-files (dir &optional count)
     "List up to COUNT obligation mark names in DIR, or all if COUNT is nil."
     (directory-files dir nil "\\`[0-9a-f]" count count)))
+
+;; What waits on a session is marked in one directory, a file a mark, so
+;; a start knows which to load by listing it: never a session's own
+;; directory, however many sessions are recorded.
+
+(defun romacs-agent-mark (id kind on)
+  "Mark that KIND waits on the session ID names, ON, or no longer."
+  (let ((file (expand-file-name (format "%s.%s" id kind) (romacs-agent--marks-dir))))
+    (if on
+        (unless (file-exists-p file)
+          (make-directory (file-name-directory file) t)
+          (write-region "" nil file nil 'silent))
+      (when (file-exists-p file) (delete-file file)))))
 
 (defun romacs-agent--short (id) (substring id 0 (min 8 (length id))))
 
@@ -625,12 +629,6 @@ comes up.  Without local sockets no relay runs."
 session is taken never to have started: a loaded host starts a unit
 slowly.")
 
-(defun romacs-agent--uuid ()
-  "A random version 4 UUID, as Claude Code's --session-id takes it."
-  (format "%04x%04x-%04x-4%03x-%04x-%04x%04x%04x"
-          (random 65536) (random 65536) (random 65536) (random 4096)
-          (logior #x8000 (random 16384)) (random 65536) (random 65536) (random 65536)))
-
 (defun romacs-agent--json (object)
   "OBJECT as JSON text: `json-serialize' gives UTF-8 bytes, this the
 characters they encode, to put in a buffer, a string or more JSON.
@@ -670,6 +668,13 @@ editor a write and a rename, which a loaded disk makes long."
     (or (car (last (cl-remove-if (lambda (line) (string-match-p "\\`Process .* finished\\'" line))
                                  (split-string (buffer-string) "\n" t "[ \t]+"))))
         "it said nothing")))
+
+(defun romacs-agent--same-path-p (a b)
+  "Whether paths A and B refer to the same file."
+  (and (stringp a) (stringp b)
+       (or (equal (expand-file-name a) (expand-file-name b))
+           (and (file-exists-p a) (file-exists-p b)
+                (equal (file-truename a) (file-truename b))))))
 
 (defun romacs-agent--private-directory (directory)
   (make-directory directory t)
@@ -778,19 +783,6 @@ ended at a later seq had them."
           (append (reverse messages)
                   (cl-remove-if-not (lambda (m) (or (plist-get m :number) (>= (cl-decf room) 0))) earlier)))))
 
-(defun romacs-agent--turns-counted (session count)
-  "Say SESSION's turns are COUNT, more than it counted: its records' tail
-alone was read (a long journal's, a cold summary's, a ring's), and the
-turns before it are counted now (a full count, a host's status).  Each
-message it received meanwhile, stamped by the tail's count
-\(`romacs-agent--received'), is stamped by COUNT's instead."
-  (let ((by (- count (romacs-agent-turns session))))
-    (setf (romacs-agent-turns session) count
-          (romacs-agent-received session)
-          (mapcar (lambda (m) (if (plist-get m :turn) (plist-put (copy-sequence m) :turn (+ by (plist-get m :turn))) m))
-                  (romacs-agent-received session)))
-    (romacs-agent--summary-stale (romacs-agent-id session))))
-
 (defun romacs-agent-received-message (session id)
   "The message SESSION received under ID (`romacs-agent-make-message'), or nil."
   (cl-find id (romacs-agent-received session) :key (lambda (m) (plist-get m :id)) :test #'equal))
@@ -809,11 +801,12 @@ launch itself."
 
 (cl-defstruct (romacs-agent-item (:type list) (:copier nil)
                                  (:constructor romacs-agent-item
-                                               (text &key images messages delivered valid (kind 'now) own token id position kept user front)))
+                                               (text &key images messages delivered valid (kind 'now) own token id position kept user front held)))
   "A message waiting for its harness.  KIND says when it may go: `now', a
 steer into the turn under way as it was sent (TURN, that turn's number,
 set at admission) while that turn runs and its harness can steer it,
-else as a new turn; `next' only as a new turn.  OWN, Romacs's own
+else as a new turn.  A `next' item waits for a new turn unless a parked
+turn accepts it or a running turn can take delegated results.  OWN, Romacs's own
 prompt (`romacs-agent--input'), goes as a new turn through the hold whose
 TOKEN it carries.  VALID, when given, is asked as it would go: nil drops
 it.  DELIVERED is called once it is written.  IMAGES and MESSAGES as
@@ -824,7 +817,8 @@ put ahead of what waited (`romacs-agent--enqueue-first').  USER: its user
 wrote it in a chat, theirs to change (`romacs-agent-queue-own-p').  HELD:
 the user edits it, so it and what waits behind it wait
 \(`romacs-agent-queue-hold'); `sending' from the moment the dispatcher
-takes it, `written' once it is, no longer theirs to change
+takes it.  A ring keeps `sending' on disk until it can remove the
+row.  Once `written' the message is no longer theirs to change
 \(`romacs-agent--written')."
   text images messages delivered valid kind own token turn id position kept front user held)
 

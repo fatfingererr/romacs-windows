@@ -10,6 +10,8 @@
 //! Whether a session's supervisor runs is asked on Windows of the lock it
 //! holds, never of a pid, which another process may have by then.
 use super::Stamp;
+#[cfg(unix)]
+use super::super::stat;
 use std::fs::File;
 use std::io;
 #[cfg(unix)]
@@ -38,9 +40,8 @@ pub(super) type FileNumber = u128;
 /// Open `root` as a directory fd, or `None` when `root` does not exist.
 #[cfg(unix)]
 pub(super) fn open_root(root: &Path) -> io::Result<Option<Root>> {
-    let flags = rustix::fs::OFlags::PATH | rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::CLOEXEC;
     // HOST(rustix::file, acquisition): open agent state root directory for relative statx and reads
-    match rustix::fs::open(root, flags, rustix::fs::Mode::empty()) {
+    match rustix::fs::open(root, stat::ROOT, rustix::fs::Mode::empty()) {
         Ok(fd) => Ok(Some(fd)),
         Err(rustix::io::Errno::NOENT | rustix::io::Errno::NOTDIR) => Ok(None),
         Err(err) => Err(io::Error::from(err)),
@@ -50,16 +51,13 @@ pub(super) fn open_root(root: &Path) -> io::Result<Option<Root>> {
 /// Read the `mtime` of `rel` under `root_fd` using `statx`, or `None` if absent.
 #[cfg(unix)]
 pub(super) fn statx_mtime(root_fd: &Root, rel: &str) -> Option<Stamp> {
-    // HOST(rustix::file, pure): read session metadata mtime without opening the file
-    let st = rustix::fs::statx(root_fd, rel, rustix::fs::AtFlags::empty(), rustix::fs::StatxFlags::MTIME).ok()?;
-    Some((st.stx_mtime.tv_sec, i64::from(st.stx_mtime.tv_nsec)))
+    stat::at(root_fd, rel, stat::Want::Mtime).map(|st| st.mtime)
 }
 
 /// Whether `rel` exists under `root_fd`.
 #[cfg(unix)]
 pub(super) fn statx_exists(root_fd: &Root, rel: &str) -> bool {
-    // HOST(rustix::file, pure): check presence of session marker file without opening it
-    rustix::fs::statx(root_fd, rel, rustix::fs::AtFlags::empty(), rustix::fs::StatxFlags::TYPE).is_ok()
+    stat::at(root_fd, rel, stat::Want::Type).is_some()
 }
 
 /// Read raw bytes of `rel` under `root_fd` into `buf`, returning true on success.
@@ -74,13 +72,10 @@ pub(super) fn read_bytes_at(root_fd: &Root, rel: &str, buf: &mut Vec<u8>) -> boo
     File::from(fd).read_to_end(buf).is_ok()
 }
 
-/// Read `(mtime, ino, size)` of `rel` under `root_fd` in one `statx` call.
+/// Read `(mtime, ino, size)` of `rel` under `root_fd` in one call.
 #[cfg(unix)]
 pub(super) fn statx_meta(root_fd: &Root, rel: &str) -> Option<(Stamp, FileNumber, u64)> {
-    let mask = rustix::fs::StatxFlags::MTIME | rustix::fs::StatxFlags::INO | rustix::fs::StatxFlags::SIZE;
-    // HOST(rustix::file, pure): read session metadata mtime, inode and size without opening the file
-    let st = rustix::fs::statx(root_fd, rel, rustix::fs::AtFlags::empty(), mask).ok()?;
-    Some(((st.stx_mtime.tv_sec, i64::from(st.stx_mtime.tv_nsec)), st.stx_ino, st.stx_size))
+    stat::at(root_fd, rel, stat::Want::Meta).map(|st| (st.mtime, st.ino, st.size))
 }
 
 /// Acquire a non-blocking exclusive `flock` on `root/owner.lock` (`0o600`).

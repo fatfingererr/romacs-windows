@@ -15,7 +15,7 @@ pub(crate) use frame_opacity::FrameOpacityState;
 mod input_delivery;
 use input_delivery::pointer_delivery;
 pub(crate) use input_delivery::is_lossy_input_event;
-pub use input_delivery::{InputCutoff, input_generation, is_discardable_user_input};
+pub use input_delivery::{InputCutoff, input_generation, is_discardable_user_input, user_input_root};
 use romacs_display_protocol::{
     ImageId, ImageLoadToken,
 };
@@ -97,7 +97,7 @@ pub enum InputEvent {
         key: crate::host_types::FrontendKey,
         modifiers: u32,
         pressed: bool,
-        /// Emacs frame_id of the window that produced the key event
+        /// Emacs `frame_id` of the window that produced the key event
         emacs_frame_id: u64,
     },
     PositionedPointer(PositionedPointerInput),
@@ -106,16 +106,18 @@ pub enum InputEvent {
         height: u32,
         /// Physical device pixels per logical Emacs pixel.
         scale_factor: f64,
-        /// Emacs frame_id of the window that resized
+        /// Emacs `frame_id` of the window that resized
         emacs_frame_id: u64,
     },
+    /// Creating the native window failed. This never requests shutdown.
+    WindowFailed { emacs_frame_id: u64 },
     WindowClose {
-        /// Emacs frame_id of the window being closed
+        /// Emacs `frame_id` of the window being closed
         emacs_frame_id: u64,
     },
     WindowFocus {
         focused: bool,
-        /// Emacs frame_id of the window that gained/lost focus
+        /// Emacs `frame_id` of the window that gained/lost focus
         emacs_frame_id: u64,
     },
     /// Something the render thread reports about document view `id`.
@@ -171,14 +173,14 @@ pub enum Fact {
     /// Whether a GPU renderer is live, so a native model can be drawn.
     ModelRenderer { live: bool },
     /// Where the pointer is over FRAME's window, in logical pixels: what a
-    /// display answers GNU's `mouse_position_hook' with.  Nothing once the
+    /// display answers GNU's `mouse_position_hook` with.  Nothing once the
     /// pointer left that window.
     PointerOver { frame: u64, at: Option<(i32, i32)> },
     /// FRAME's window is now WIDTH by HEIGHT logical pixels: its resize,
     /// told as a fact too, for a painter that draws before the evaluator
     /// reads input (the launch screen).
     WindowSize { frame: u64, width: u32, height: u32 },
-    /// How a held key repeated, for the usage log's `repeat' record.
+    /// How a held key repeated, for the usage log's `repeat` record.
     KeyRepeatTiming(crate::input_bridge::RepeatTiming),
     /// The answer to the evaluator's request REQUEST (a window made, a
     /// clipboard read or write).  The input bridge hands it to the waiter.
@@ -200,6 +202,9 @@ pub enum Fact {
     /// render node and its (fourcc, modifier) pairs. `None` without a
     /// device, or on one that cannot import DMA-BUFs.
     BrowserDisplay(Option<(u64, Vec<(u32, u64)>)>),
+    /// The monitors as the window system last reported them, each with
+    /// the native root frames on it (`render_thread::monitors`).
+    Monitors(Vec<romacs_display_protocol::Monitor>),
 }
 
 /// Frame reference in commands flowing from Emacs to the render thread.
@@ -240,12 +245,14 @@ pub(crate) enum LifecycleCommand {
 /// Window and chrome management commands.
 #[derive(Debug)]
 pub(crate) enum WindowCommand {
+    ReportMonitors,
     /// GNU's whole-frame active/inactive ALPHA for FRAME, with the lower
-    /// LIMIT (`frame-alpha-lower-limit'): the display applies it now and
+    /// LIMIT (`frame-alpha-lower-limit`): the display applies it now and
     /// on every focus change.
     SetFrameAlpha { frame: u64, alpha: [f32; 2], limit: f32 },
     /// Set a top-level frame's window title
     SetWindowTitle { frame: FrameRef, title: String },
+    SetMinimized { frame: u64, minimized: bool },
     /// Make a top-level frame's window fullscreen, maximized or neither.
     SetFullscreen { frame: FrameRef, state: romacs_display_protocol::FrameFullscreen },
     /// One bounded admission owns creation, readiness and independent rollback.
@@ -463,6 +470,7 @@ impl ThreadComms {
         let render = RenderComms {
             input_interrupt: None,
             busy_completion_watch: Arc::default(),
+            monitors_wanted: true,
             #[cfg(target_os = "linux")]
             external_bindings: Arc::default(),
             keep_alive_without_frames: false,
@@ -492,7 +500,7 @@ pub(crate) struct EmacsComms {
 
 /// The evaluator's out-of-band quit, as the render thread sees it. GNU
 /// keyboard.c never queues the quit character typed while Lisp runs: it
-/// sets `quit-flag' at once (handle_interrupt). The embedder decides which
+/// sets `quit-flag` at once (`handle_interrupt`). The embedder decides which
 /// key event is that character and counts it for a busy evaluator.
 pub trait InputInterrupt: Send + Sync {
     /// Whether the key EVENT was taken as an interrupt instead of being
@@ -502,12 +510,8 @@ pub trait InputInterrupt: Send + Sync {
     fn input_generation(&self) -> u64 { 0 }
     /// The last native window requested a close.
     fn window_closed(&self) {}
-    /// How long the busy mark's work has run, while it does: the
-    /// evaluator's span since it last left a wait for input, or a command
-    /// parked at a wait since it first parked (`busy_owners`).
-    fn busy_for_at(&self, now: romacs_display_protocol::frame_time::EventTime) -> Option<std::time::Duration>;
-    /// Opaque buffer IDs of running and parked commands.
-    fn busy_owners(&self) -> Vec<u64> { Vec::new() }
+    /// One clock per busy buffer, sampled after arming the completion watch.
+    fn busy_marks(&self, now: romacs_display_protocol::frame_time::EventTime) -> Vec<romacs_display_protocol::busy_logo::BusyMark>;
 }
 
 /// Render thread communication handle
@@ -518,6 +522,9 @@ pub(crate) struct RenderComms {
     /// The embedder's quit for a busy evaluator, when it has one.
     pub input_interrupt: Option<Arc<dyn InputInterrupt>>,
     pub(crate) busy_completion_watch: Arc<std::sync::atomic::AtomicBool>,
+    /// A fresh `Fact::Monitors` is wanted: set by a query or a window's
+    /// activation, taken once per event-loop pass (`render_thread::monitors`).
+    pub(crate) monitors_wanted: bool,
     /// The (stream, producer)→surface bindings, which the session's
     /// sender sets as it binds (`PaintSender::bind_external_surface`).
     #[cfg(target_os = "linux")]
@@ -530,6 +537,36 @@ pub(crate) struct RenderComms {
 }
 
 impl RenderComms {
+    /// Record a pressed key's or a scroll's platform receive time in the
+    /// presentation trace, when one is open.
+    fn trace_input_received(event: &InputEvent) {
+        #[cfg(not(target_os = "linux"))]
+        let _ = event;
+        #[cfg(target_os = "linux")]
+        if romacs_display_protocol::present_trace::enabled() {
+            let frame = match event {
+                InputEvent::Key {
+                    pressed: true,
+                    emacs_frame_id,
+                    ..
+                } => *emacs_frame_id,
+                InputEvent::PositionedPointer(PositionedPointerInput {
+                    position,
+                    action: PointerAction::Scroll { .. },
+                    ..
+                }) => position.target_frame_id,
+                _ => return,
+            };
+            // The compositor's clock ID must match before subtraction.
+            let time = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+            romacs_display_protocol::present_trace::input_received(
+                frame,
+                libc::CLOCK_MONOTONIC as u32,
+                time.tv_sec.cast_unsigned() * 1_000_000_000 + time.tv_nsec.cast_unsigned(),
+            );
+        }
+    }
+
     fn should_log_delivery(event: &InputEvent) -> bool {
         matches!(event, InputEvent::WindowResize { .. } | InputEvent::WindowClose { .. } | InputEvent::WindowFocus { .. })
     }
@@ -544,6 +581,7 @@ impl RenderComms {
                 PointerAction::Scroll { .. } => "positioned-pointer-scroll",
             },
             InputEvent::WindowResize { .. } => "window-resize",
+            InputEvent::WindowFailed { .. } => "window-failed",
             InputEvent::WindowClose { .. } => "window-close",
             InputEvent::WindowFocus { .. } => "window-focus",
             InputEvent::Model { .. } => "model",
@@ -555,13 +593,8 @@ impl RenderComms {
         }
     }
 
-    /// How long the evaluator has been busy, while it is (`InputInterrupt`).
-    pub(crate) fn evaluator_busy_for(&self, now: romacs_display_protocol::frame_time::EventTime) -> Option<std::time::Duration> {
-        self.input_interrupt.as_ref().and_then(|hook| hook.busy_for_at(now))
-    }
-
-    pub(crate) fn evaluator_busy_owners(&self) -> Vec<u64> {
-        self.input_interrupt.as_ref().map_or_else(Vec::new, |hook| hook.busy_owners())
+    pub(crate) fn busy_marks(&self, now: romacs_display_protocol::frame_time::EventTime) -> Vec<romacs_display_protocol::busy_logo::BusyMark> {
+        self.input_interrupt.as_ref().map_or_else(Vec::new, |hook| hook.busy_marks(now))
     }
 
     /// Tell the evaluator's input bridge FACT.  Never blocks: the bridge
@@ -594,7 +627,7 @@ impl RenderComms {
 
     /// EVENT traced, and with DELIVERY, stamped as the queue takes it.
     fn stamped(&self, event: InputEvent, delivery: Option<romacs_display_protocol::input_progress::InputDelivery>) -> InputEvent {
-        crate::presentation_feedback::trace_input_received(&event);
+        Self::trace_input_received(&event);
         match self.stamp_delivery(&event, delivery) {
             Some(delivery) => InputEvent::Tracked { delivery, event: Box::new(event) },
             None => event,
@@ -630,7 +663,7 @@ impl RenderComms {
         }
         let delivery = matches!(&event, InputEvent::Key { pressed: true, .. })
             .then(|| romacs_display_protocol::input_progress::InputDelivery::with_ingress(ingress));
-        let receipt = delivery.as_ref().map(|delivery| delivery.receipt());
+        let receipt = delivery.as_ref().map(romacs_display_protocol::input_progress::InputDelivery::receipt);
         Some((self.stamped(event, delivery), receipt))
     }
 
@@ -651,6 +684,10 @@ impl RenderComms {
         delivery: Option<romacs_display_protocol::input_progress::InputDelivery>,
         terminal: bool,
     ) {
+        // A failed window's end orders with the render facts before it on their stream.
+        if let InputEvent::WindowFailed { emacs_frame_id } = event {
+            self.tell(Fact::FrameClosed(emacs_frame_id));
+        }
         let event = self.stamped(event, delivery);
         let log_delivery = Self::should_log_delivery(&event);
         let event_name = Self::event_name(&event);

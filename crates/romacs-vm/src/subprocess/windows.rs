@@ -130,12 +130,11 @@ pub(crate) fn change(w: i32) -> Change {
 
 /// How wait status W says a process ended: by which signal, or with which
 /// exit code.
-#[expect(clippy::unnecessary_wraps, reason = "Unix's shape")]
-pub(crate) fn ending(w: i32) -> Option<(&'static str, i32)> {
-    Some(match change(w) {
+pub(crate) fn ending(w: i32) -> (&'static str, i32) {
+    match change(w) {
         Change::Signaled { signal, .. } => ("signal", signal),
         _ => ("exit", w),
-    })
+    }
 }
 
 /// Whether DIR can be a process's directory: one whose entries this user may
@@ -154,6 +153,17 @@ pub(crate) fn accessible_directory(dir: &[u8]) -> io::Result<()> {
 /// The null device, as an output's end: a source that takes every byte.
 pub(crate) fn null_end() -> io::Result<Endpoint> {
     proc_windows::add_null().map(|key| Endpoint::Source(Registration(key)))
+}
+
+/// An end a wait names that is readable once `wake`d, until read: a wake
+/// source of the registry's.
+pub(crate) fn wake_end() -> io::Result<Endpoint> {
+    proc_windows::add_wake().map(|key| Endpoint::Source(Registration(key)))
+}
+
+/// Make the `wake_end` END readable.
+pub(crate) fn wake(end: EndpointRef<'_>) {
+    if let Endpoint::Source(source) = end { proc_windows::wake(source.0); }
 }
 
 /// A thread waiting, for a host's blocking wait, until one of a set of

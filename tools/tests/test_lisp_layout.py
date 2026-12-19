@@ -8,6 +8,7 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools/lib'))
+import lisp_functions as lisp  # noqa: E402
 import lisp_layout  # noqa: E402
 GUI_MODULES = (
     'startup', 'find-file', 'buffer-switch', 'workspace-completion',
@@ -15,6 +16,11 @@ GUI_MODULES = (
 )
 
 
+
+VERTICO_SOURCE = (
+    ((';; Portions Copyright (C) 2021-2026 Free Software Foundation, Inc.,', None),),
+    ('derived from vertico.el by', 'vertico commit c60d802'),
+)
 
 # Owned Lisp derived from FSF-copyrighted code, which keeps that notice as
 # the GPL requires: file -> ((notice, the tree file it comes from, if any),
@@ -47,9 +53,9 @@ DERIVED_LISP = {
     'lisp/completion/romacs-orderless.el': (
         ((';; Portions Copyright (C) 2021-2026 Free Software Foundation, Inc.,', None),),
         ('derived from orderless.el by', 'orderless commit e271a8e')),
-    'lisp/completion/romacs-complete.el': (
-        ((';; Portions Copyright (C) 2021-2026 Free Software Foundation, Inc.,', None),),
-        ('derived from vertico.el by', 'vertico commit c60d802')),
+    'lisp/completion/romacs-complete.el': VERTICO_SOURCE,
+    'lisp/completion/romacs-complete-state.el': VERTICO_SOURCE,
+    'lisp/completion/romacs-complete-panel.el': VERTICO_SOURCE,
     'lisp/ui/romacs-theme.el': (
         ((';; Portions Copyright (C) 2010-2026 Free Software Foundation, Inc., from\n;; GNU Emacs lisp/color.el', None),),
         ()),
@@ -62,6 +68,32 @@ class LispLayoutTests(unittest.TestCase):
     def romacs_files(self):
         """Romacs's own Lisp: the runtime files the bundled-autoloads scan holds, and the VM's halves."""
         return sorted([*lisp_layout.scanned_files(ROOT), *(ROOT / 'lisp/vm').glob('*.el')])
+
+    def test_private_helpers_have_one_owner_in_a_subsystem(self):
+        """Catch copied logic. Commands and simple forwarding hooks can have distinct identities."""
+        def shape(node):
+            return node.prefix, node.text, tuple(map(shape, node.kids))
+
+        layout = lisp_layout.layout(ROOT)
+        owners = {}
+        for path in self.romacs_files():
+            if not lisp.own(layout, path.relative_to(ROOT)):
+                continue
+            # A subsystem owns all its subdirectories, as in romacs-lint-modules.
+            subsystem = path.parent.relative_to(ROOT).parts[:2]
+            for form in lisp.definitions(lisp.read(lisp.read_file(path))):
+                if lisp.head(form) not in ('defun', 'cl-defun', 'defsubst') or '--' not in lisp.name_of(form):
+                    continue
+                doc = lisp.docstring(form)
+                body = [node for node in form.kids[3:] if node is not doc]
+                if not body or any(lisp.head(node) == 'interactive' for node in body):
+                    continue
+                if len(body) == 1 and not any(lisp.head(k) and not lisp.literal(k) for k in body[0].kids):
+                    continue
+                key = subsystem, lisp.head(form), shape(form.kids[2]), tuple(map(shape, body))
+                here = f'{path.relative_to(ROOT)} {lisp.name_of(form)}'
+                first = owners.setdefault(key, here)
+                self.assertEqual(first, here, f'{here} copies {first}. Share one helper.')
 
     def test_runtime_roots_are_explicit(self):
         layout = lisp_layout.layout(ROOT)
@@ -88,15 +120,15 @@ class LispLayoutTests(unittest.TestCase):
                 children[:] = [name for name in children if name not in ('target', '__pycache__')]
                 for name in files:
                     file = pathlib.Path(parent) / name
-                    # This test and the move's own test hold the retired trees as data.
-                    if file in (pathlib.Path(__file__), ROOT / 'tools/tests/test_lisp_tree.py') or file.suffix not in ('.py', '.sh', '.rs', '.nix'):
+                    # This test holds the retired trees as data.
+                    if file == pathlib.Path(__file__) or file.suffix not in ('.py', '.sh', '.rs', '.nix'):
                         continue
                     with self.subTest(file=file.relative_to(ROOT)):
                         self.assertNotRegex(file.read_text(), stale, 'STALE_LISP_ROOT')
 
     def test_bundled_packages_are_in_lisp_packages(self):
         for relative in ('gnosis/gnosis.el', 'keymap-popup/keymap-popup.el',
-                         'org-modern/org-modern.el', 'README.md'):
+                         'goto-chg/goto-chg.el', 'README.md'):
             self.assertTrue((ROOT / 'lisp/packages' / relative).is_file(), f'BUNDLED_PACKAGE_MISSING: {relative}')
 
     def test_owned_lisp_has_minimal_honest_headers(self):
@@ -121,12 +153,14 @@ class LispLayoutTests(unittest.TestCase):
                 self.assertNotIn('This file is part of Romacs.', source)
 
     def test_ported_rust_keeps_its_notice(self):
-        # src/fzf.rs ports fzf's matcher (MIT), which requires its notice.
-        source = (ROOT / 'crates/romacs-vm/src/fzf.rs').read_text()
-        self.assertTrue(source.startswith('// SPDX-License-Identifier: MIT\n'))
-        self.assertIn('// Copyright (c) 2013-2026 Junegunn Choi', source)
-        self.assertIn('commit\n// 26ff936df038b6a62ec42cf18db27b2ea2bb8ec3', source)
-        self.assertIn('// The above copyright notice and this permission notice shall be included in', source)
+        core = ROOT / 'crates/romacs-core/src'
+        for name in ('fzf.rs', 'fzf/algorithm.rs', 'fzf/tests.rs'):
+            with self.subTest(name=name):
+                source = (core / name).read_text()
+                self.assertTrue(source.startswith('// SPDX-License-Identifier: MIT\n'))
+                self.assertIn('// Copyright (c) 2013-2026 Junegunn Choi', source)
+                self.assertIn('commit\n// 26ff936df038b6a62ec42cf18db27b2ea2bb8ec3', source)
+                self.assertIn('// The above copyright notice and this permission notice shall be included in', source)
 
 
 if __name__ == '__main__':

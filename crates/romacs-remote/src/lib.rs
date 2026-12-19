@@ -15,6 +15,8 @@ pub mod client;
 /// signals and file modes, and no Romacs on Windows is served by one.
 #[cfg(unix)]
 pub mod server;
+#[cfg(unix)]
+mod sys;
 
 /// Zero-dependency Python 3 fallback agent speaking `RMTR` (`Codec::Json`).
 pub const FALLBACK_PYTHON_AGENT: &str = include_str!("fallback_agent.py");

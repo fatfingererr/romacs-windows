@@ -1,6 +1,6 @@
 //! Render thread implementation.
 //!
-//! Owns winit event loop, wgpu, GLib/WebKit. Runs at native VSync.
+//! Owns winit event loop, wgpu, GLib/WebKit. Runs at native `VSync`.
 
 mod app_handler;
 mod asset_commands;
@@ -34,6 +34,7 @@ mod legacy_frame_admission_test;
 mod lifecycle;
 mod media;
 mod models;
+mod monitors;
 mod documents;
 mod page_scenes;
 mod pointer_capture;

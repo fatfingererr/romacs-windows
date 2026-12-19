@@ -12,8 +12,13 @@
 //! outlives the arena. A block of the arena is freed into it whichever
 //! thread frees it while a pass holds it, and nothing outside the copy
 //! refers into it, so emptying it frees the copy whole.
-use super::*;
-use crate::subprocess::endpoint::{Endpoint, EndpointRef, Held};
+use super::{
+    ARENA, AtomicBool, HEADER_BYTES, ImageFields, Layout, Lock, LockedOn, MAGIC,
+    Ordering, Published, ROUTE, SAVING, Slot, allocate_with, state,
+};
+#[cfg(unix)]
+use super::{AsFd, BUILD, map, reserve};
+use crate::subprocess::endpoint::{Endpoint, Held};
 
 /// The save arena's lock: its own, so a copy's steps, which allocate there
 /// alone, never wait on a thread that took the allocator's and was
@@ -157,22 +162,17 @@ fn hold_open(emptied: bool) -> Result<(), String> {
 /// address in BUILD, published with its header's range.
 #[cfg(unix)]
 fn map_save() -> Result<(), String> {
-    use std::os::fd::AsFd;
     let reserve = reserve().ok_or("no room under the address-space limit")?;
-    let flags = rustix::fs::MemfdFlags::CLOEXEC;
-    // HOST(rustix::file, pure): in-process memory: the save arena's memory file, which no other process
-    // sees; no Lisp value depends on it
-    let fd = rustix::fs::memfd_create(c"romacs-save-arena", flags).map_err(|e| format!("save arena: {e}"))?;
+    let fd = super::sys::memory_file(c"romacs-save-arena").map_err(|e| format!("save arena: {e}"))?;
     // HOST(rustix::file, pure): in-process memory: sizing the save arena's memory file
     rustix::fs::ftruncate(&fd, reserve as u64).map_err(|e| format!("save arena: {e}"))?;
     let mut locked = LockedOn::<Saving>::take();
     for _ in 0..8 {
         let mut random = [0u8; size_of::<usize>()];
-        // HOST(rustix::query, pure): a random address for the save arena; no Lisp value depends on it
-        if rustix::rand::getrandom(&mut random, rustix::rand::GetRandomFlags::empty()) != Ok(random.len()) {
+        if !super::sys::random(&mut random) {
             break;
         }
-        let base = map::base_in(map::BUILD.0, map::BUILD.1, reserve, usize::from_ne_bytes(random));
+        let base = map::base_in(BUILD.0, BUILD.1, reserve, usize::from_ne_bytes(random));
         if let Ok(mapping) = map::map(&map::place(base, reserve), base, reserve, &map::Of::File { fd: fd.as_fd(), shared: true }) {
             mapping.keep();
             SAVE_ARENA.publish(base, reserve);
@@ -233,22 +233,7 @@ const PIECE: usize = 32 << 20;
 fn drop_pages(from: usize, to: usize) -> bool {
     let backing = SAVE_BACKING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some(fd) = backing.as_ref() else { return false };
-    (from..to).step_by(PIECE).all(|at| punch(fd.lend(), at as u64, PIECE.min(to - at) as u64))
-}
-
-/// Drop LEN bytes' pages from offset AT of the memory file FD. Whether it did.
-#[cfg(unix)]
-fn punch(fd: EndpointRef<'_>, at: u64, len: u64) -> bool {
-    let punch = rustix::fs::FallocateFlags::PUNCH_HOLE | rustix::fs::FallocateFlags::KEEP_SIZE;
-    // HOST(pure): in-process memory: punches holes in the save arena's memory file, which no other process sees
-    rustix::fs::fallocate(fd, punch, at, len).is_ok()
-}
-
-/// Drop a memory file's pages: there is no such file on Windows yet, so
-/// none are dropped.
-#[cfg(windows)]
-fn punch(_: EndpointRef<'_>, _: u64, _: u64) -> bool {
-    false
+    (from..to).step_by(PIECE).all(|at| super::sys::punch(fd.lend(), at as u64, PIECE.min(to - at) as u64).is_ok())
 }
 
 /// Write the save arena to FILE as an image with FIELDS (its length is set

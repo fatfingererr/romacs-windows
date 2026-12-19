@@ -1,8 +1,8 @@
 //! GNU fileio.c's POSIX searchable-directory predicate.
-use super::*;
+use super::{Fault, Leaf, Next, Step, Value};
 
 defsubr! { name = "file-accessible-directory-p", gnu = "fileio.c:3255", effect = Global,
-fn file_accessible_directory_p(cx, filename: Value) -> Step {
+fn file_accessible_directory_p(cx, filename: Value) -> Next {
     if cx.string_text(filename)?.contains('\0') {
         return Err(Fault::Wrong("filenamep", filename));
     }
@@ -15,7 +15,7 @@ fn accessible_expanded(cx: &mut Leaf<'_>, expanded: Value, _: &[Value]) -> Next 
         // The name as Windows is given it (`file_name_path'), which has no
         // `/.': whether it is a directory. Which rights make one accessible
         // there is not asked yet.
-        let path = super::fileio::file_name_path(cx, expanded)?;
+        let path = cx.file_name_path(expanded)?;
         return Ok(Step::Done(if crate::host::probe(crate::host::Probe::IsDir, &path) { Value::TRUE } else { Value::NIL }));
     }
     let path = cx.string_text(expanded)?;

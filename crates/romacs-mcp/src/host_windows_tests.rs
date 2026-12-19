@@ -357,7 +357,7 @@ fn a_harness_asked_to_stop_ends() {
         let stdin = Arc::new(Mutex::new(child.stdin.take()));
         let stop = Arc::new(crate::Stop::new(stdin.clone()));
         let shared = crate::Shared { seq: 0, store: crate::Store::open(&place.0).unwrap(), attached: None, next_attachment: 0, stdin: stdin.clone(), closed: false };
-        crate::serve_all(listen(Some(&place.file())).unwrap(), Arc::new(Mutex::new(shared)), Some(stop.clone()));
+        crate::accept_clients(listen(Some(&place.file())).unwrap(), Arc::new(Mutex::new(shared)), Some(stop.clone()));
         let mut attached = reach(&place.file());
         writeln!(attached, r#"{{"attach":{{"from":1,"steal":false}}}}"#).unwrap();
         if line > 0 {

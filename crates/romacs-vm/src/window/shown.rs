@@ -19,9 +19,14 @@ impl Vm {
         // host's, and GNU shows `*scratch*' afresh at each startup
         // (window.c `init_window_once_for_pdumper'), stamping its own.
         if !crate::host::in_recipe() {
-            let now = self.lisp_time_now()?;
-            self.set_per_buffer_of(index, "buffer-display-time", now);
+            self.stamp_display_time(index)?;
         }
+        Ok(())
+    }
+
+    fn stamp_display_time(&mut self, index: usize) -> Result<()> {
+        let now = crate::prim::Leaf::new(self).current_time_value().map_err(crate::forwarded::fault_text)?;
+        self.set_per_buffer_of(index, "buffer-display-time", now);
         Ok(())
     }
 
@@ -34,16 +39,15 @@ impl Vm {
     pub(crate) fn stamp_restored_showings(&mut self) -> Result<()> {
         if self.window_root_peek(ROOT) == Value::UNBOUND { return Ok(()); }
         let mut windows = Vec::new();
-        for frame in self.frames() {
+        for frame in self.frame_list() {
             let root = self.frame(frame)?.root;
             self.window_leaves(root, &mut windows)?;
         }
         for window in windows {
             let buffer = self.window(window)?.buffer;
             if buffer == Value::NIL { continue; }
-            let index = buffer.index(0)?.checked_sub(1).ok_or("buffer required")?;
-            let now = self.lisp_time_now()?;
-            self.set_per_buffer_of(index, "buffer-display-time", now);
+            let index = buffer.object_index()?;
+            self.stamp_display_time(index)?;
         }
         Ok(())
     }

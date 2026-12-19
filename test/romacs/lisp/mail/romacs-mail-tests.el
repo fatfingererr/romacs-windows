@@ -899,6 +899,20 @@ and `fake-toasts'."
           (romacs-mail-tests--graphs shown)
           (sort (hash-table-keys context) #'<))))
 
+(ert-deftest romacs-mail-lists-follow-point-with-one-row-highlight ()
+  (dolist (mode '(romacs-mail-tree-mode romacs-mail-search-mode))
+    (with-temp-buffer
+      (funcall mode)
+      (let ((inhibit-read-only t))
+        (insert (propertize "first\nsecond\n" 'romacs-list-id 1)))
+      (goto-char (point-min))
+      (run-hooks 'romacs-list-highlight-hook)
+      (should-not (bound-and-true-p hl-line-mode))
+      (should (= (overlay-start (car romacs-mail-find--marks)) (point)))
+      (forward-line)
+      (run-hooks 'romacs-list-highlight-hook)
+      (should (= (overlay-start (car romacs-mail-find--marks)) (point))))))
+
 (ert-deftest romacs-mail-tree-rows-navigation-and-summary ()
   (let* ((rows (romacs-mail-tests--tree-rows))
          (collapsed (make-hash-table)))
@@ -3034,6 +3048,17 @@ multi-message threads and explicit tree commands still open tree view."
           (should (eq (current-buffer) inbox-buf))
           (romacs-mail-search-tree)
           (should (derived-mode-p 'romacs-mail-tree-mode)))))))
+
+(ert-deftest romacs-mail-error-event-is-reported ()
+  "A daemon `error' event reaches the user as an error notification."
+  (let (seen)
+    (cl-letf (((symbol-function 'romacs-mail--notify)
+               (lambda (text &optional kind &rest _) (push (list text kind) seen))))
+      (let ((params (make-hash-table :test 'equal)))
+        (puthash "op" "spam-train" params)
+        (puthash "message" "busy" params)
+        (romacs-mail--handle-event "error" params)))
+    (should (equal seen '(("Mail spam-train failed: busy" error))))))
 
 (provide 'romacs-mail-tests)
 ;;; romacs-mail-tests.el ends here

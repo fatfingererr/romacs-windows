@@ -28,15 +28,7 @@ fn frame_ime_preedit_overlay<'a>(
     let preedit = preedit?;
 
     let target = target?;
-    let (offset_x, offset_y) = if target.frame_id != root_frame_id {
-        child_frames
-            .frames
-            .get(&target.frame_id)
-            .map(|entry| (entry.abs_x, entry.abs_y))
-            .unwrap_or((0.0, 0.0))
-    } else {
-        (0.0, 0.0)
-    };
+    let (offset_x, offset_y) = child_frames.ime_offset(root_frame_id, target.frame_id);
 
     Some(GuiFrameImeOverlay {
         text: &preedit.text,
@@ -102,9 +94,12 @@ pub(in crate::render_thread::render_pass) fn draw_busy(
         .then(|| romacs_display_protocol::busy_logo::BusyLogoSample::at(age).glitch)
         .flatten();
     render.overlays.busy_glitched = glitch.is_some();
-    for area in frame.busy_logo_areas(&render.overlays.busy_owners) {
-        let caption = render.compositor.glyph_atlas.as_mut()
-            .map(|atlas| (crate::render_thread::busy_toast::LABEL, atlas));
-        renderer.render_busy_logo(surface_view, (frame, area), size, glitch, caption, &mut render.overlays.busy_plate);
+    for mark in &render.overlays.busy_marks {
+        let elapsed = renderer.frame_sample().since_at_presentation(mark.since);
+        let label = if mark.computing { "Evaluating" } else { "Waiting" };
+        for area in frame.busy_logo_areas(mark.owner.as_slice()) {
+            let caption = render.compositor.glyph_atlas.as_mut().map(|atlas| (label, elapsed, atlas));
+            renderer.render_busy_logo(surface_view, (frame, area), size, glitch, caption, &mut render.overlays.busy_plate);
+        }
     }
 }

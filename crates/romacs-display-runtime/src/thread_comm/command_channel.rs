@@ -1,7 +1,8 @@
 //! Capacity-bounded command transport with CPU-only startup extraction.
 //! Shutdown is one independent coalescing bit; len includes that pending bit.
 //! A paint replaces a paint not yet taken (the newest frame is what draws),
-//! and carries the key it replaced (`PaintScene::input`).
+//! and carries the key it replaced (`PaintScene::input`). Each native root
+//! may queue its one paint even when the ordinary slots are all in use.
 //!
 //! Deferred startup already applies window/configuration/clipboard commands
 //! ahead of staged GPU work. Extract the same commands without moving or
@@ -10,7 +11,7 @@
 #[cfg(test)]
 mod tests;
 
-use super::{LifecycleCommand, RenderCommand};
+use super::{LifecycleCommand, RenderCommand, WindowCommand};
 use crossbeam_channel::{SendError, TryRecvError, TrySendError};
 #[cfg(test)]
 use crossbeam_channel::{Receiver, Sender, bounded};
@@ -19,7 +20,9 @@ use crossbeam_channel::{RecvError, RecvTimeoutError};
 #[cfg(test)]
 use std::time::{Duration, Instant};
 use std::collections::VecDeque;
-use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::sync::{Arc, Condvar, Mutex};
+#[cfg(test)]
+use std::sync::Weak;
 
 struct Pending {
     queue: VecDeque<RenderCommand>,
@@ -31,28 +34,19 @@ struct Shared {
     space: Condvar,
     capacity: usize,
 }
-/// What every sender holds, so the receiver sees the last one go through
-/// its `Weak`. Tests also wait on it; production polls the queue.
-#[cfg(test)]
-type Wake = Sender<()>;
-#[cfg(not(test))]
-type Wake = ();
 
-#[cfg(test)]
-fn notify(wake: &Wake) {
-    let _ = wake.try_send(());
-}
-#[cfg(not(test))]
-const fn notify(_: &Wake) {}
-
+/// Only the receiver and each live sender own Shared. Tests also wait on
+/// a notification channel, while production polls the queue.
 #[derive(Clone)]
 pub(crate) struct CommandSender {
     shared: Arc<Shared>,
-    wake: Arc<Wake>,
+    #[cfg(test)]
+    wake: Arc<Sender<()>>,
 }
 pub(crate) struct CommandReceiver {
     shared: Arc<Shared>,
-    wake: Weak<Wake>,
+    #[cfg(test)]
+    wake: Weak<Sender<()>>,
     #[cfg(test)]
     available: Receiver<()>,
 }
@@ -71,16 +65,17 @@ pub(crate) fn command_channel(capacity: usize) -> (CommandSender, CommandReceive
     });
     #[cfg(test)]
     let (wake, available) = bounded(1);
-    #[cfg(not(test))]
-    let wake = ();
+    #[cfg(test)]
     let wake = Arc::new(wake);
     (
         CommandSender {
             shared: shared.clone(),
+            #[cfg(test)]
             wake: wake.clone(),
         },
         CommandReceiver {
             shared,
+            #[cfg(test)]
             wake: Arc::downgrade(&wake),
             #[cfg(test)]
             available,
@@ -88,25 +83,30 @@ pub(crate) fn command_channel(capacity: usize) -> (CommandSender, CommandReceive
     )
 }
 
+fn monitor_request(command: &RenderCommand) -> bool {
+    matches!(command, RenderCommand::Window(super::WindowCommand::ReportMonitors))
+}
+
 impl CommandSender {
     pub fn try_send(&self, command: RenderCommand) -> Result<(), TrySendError<RenderCommand>> {
-        self.try_send_within(command, self.shared.capacity)
+        self.admit(command, None).map(drop)
     }
     /// As `try_send`, but `Full` once LIMIT commands wait: a producer that
     /// must leave the rest of the channel to others.
     pub fn try_send_within(&self, command: RenderCommand, limit: usize) -> Result<(), TrySendError<RenderCommand>> {
-        self.admit(command, limit).map(drop)
+        self.admit(command, Some(limit.min(self.shared.capacity))).map(drop)
     }
-    /// As `try_send`: a pointer capture still queued that COMMAND, a later
-    /// one, supersedes, if any; it is never taken.
+    /// Return the queued request this one supersedes so its caller
+    /// can retire the answer that will never come.
     pub fn try_send_superseding(&self, command: RenderCommand) -> Result<Option<RenderCommand>, TrySendError<RenderCommand>> {
-        self.admit(command, self.shared.capacity)
+        self.admit(command, None)
     }
-    fn admit(&self, mut command: RenderCommand, limit: usize) -> Result<Option<RenderCommand>, TrySendError<RenderCommand>> {
+    fn admit(&self, mut command: RenderCommand, limit: Option<usize>) -> Result<Option<RenderCommand>, TrySendError<RenderCommand>> {
         let mut pending = self.shared.pending.lock().unwrap();
         if !pending.receiver_alive {
             return Err(TrySendError::Disconnected(command));
         }
+        if monitor_request(&command) && pending.queue.iter().any(monitor_request) { return Ok(None); }
         let mut replaced = None;
         if matches!(&command, RenderCommand::Lifecycle(LifecycleCommand::Shutdown)) {
             // Cancellation is one coalescing bit, independent of FIFO capacity.
@@ -117,23 +117,26 @@ impl CommandSender {
             // what was sent since, so its producer never waits for drawing
             // and the renderer draws each frame's newest.  Another frame's
             // paint is never replaced.
-            let superseded = paint_frame(&command)
+            let frame = paint_frame(&command);
+            let superseded = frame
                 .and_then(|frame| pending.queue.iter().position(|queued| paint_frame(queued) == Some(frame)));
-            if !exempt_from_capacity(&command)
-                && pending.queue.len() - usize::from(superseded.is_some()) >= limit.min(self.shared.capacity)
-            {
+            // Assets may fill every ordinary slot. Each root still has
+            // one paint. A producer's explicit limit always counts it.
+            let full = match limit {
+                Some(limit) => pending.queue.len() - usize::from(superseded.is_some()) >= limit,
+                None => frame.is_none() && pending.queue.len() >= self.shared.capacity,
+            };
+            if full && !exempt_from_capacity(&command) {
                 return Err(TrySendError::Full(command));
             }
             if let Some(index) = superseded { carry_input(pending.queue.remove(index), &mut command); }
-            // At most one capture waits: the newer supersedes it.
-            if is_capture(&command) && let Some(index) = pending.queue.iter().position(is_capture) {
-                replaced = pending.queue.remove(index);
-            }
+            if frame.is_none() { replaced = supersede(&mut pending.queue, &command); }
             pending.queue.push_back(command);
             coalesce_exempt(&mut pending.queue);
         }
         // Publish and notify under the same lock.
-        notify(&self.wake);
+        #[cfg(test)]
+        let _ = self.wake.try_send(());
         Ok(replaced)
     }
     pub fn send(&self, mut command: RenderCommand) -> Result<(), SendError<RenderCommand>> {
@@ -173,18 +176,32 @@ fn paint_frame(command: &RenderCommand) -> Option<u64> {
     }
 }
 
-/// Commands too small and rare to bound and never to be refused or kept
-/// waiting, though they keep their place in order: a frame's opacity
-/// setting (each setter counts, GNU's nil keeps the last scalar applied),
-/// a window's destruction and a pointer capture, which is queued before a
-/// quit key that comes after it, and so refused (`CommandReceiver::refuse_captures`).
-/// A producer of them never blocks on a render thread that may itself
-/// wait on the producer's input.
+/// Keep the latest request per native root. An untaken realization
+/// has no window yet, so only its reply needs retiring. Configuration
+/// carried by a realization must never be dropped.
+fn supersede(queue: &mut VecDeque<RenderCommand>, command: &RenderCommand) -> Option<RenderCommand> {
+    use WindowCommand::{RealizeFrame, SetMinimized, SetWindowTitle};
+    let index = match command {
+        RenderCommand::Window(RealizeFrame { frame, visual: None, .. }) => queue.iter().position(|old|
+            matches!(old, RenderCommand::Window(RealizeFrame { frame: id, visual: None, .. }) if id == frame)),
+        RenderCommand::Window(SetMinimized { frame, .. }) => queue.iter().position(|old|
+            matches!(old, RenderCommand::Window(SetMinimized { frame: id, .. }) if id == frame)),
+        RenderCommand::Window(SetWindowTitle { frame, .. }) => queue.iter().position(|old|
+            matches!(old, RenderCommand::Window(SetWindowTitle { frame: id, .. }) if id == frame)),
+        _ if is_capture(command) => queue.iter().position(is_capture),
+        _ => None,
+    };
+    queue.remove(index?)
+}
+
+/// A root's lifecycle and latest settings must reach it even under
+/// asset pressure. The queue bounds these by coalescing per root.
 fn exempt_from_capacity(command: &RenderCommand) -> bool {
-    matches!(
-        command,
-        RenderCommand::Window(super::WindowCommand::SetFrameAlpha { .. } | super::WindowCommand::DestroyWindow { .. })
-    ) || is_capture(command)
+    use WindowCommand::{DestroyWindow, RealizeFrame, SetFrameAlpha, SetMinimized, SetWindowTitle};
+    matches!(command, RenderCommand::Window(
+        DestroyWindow { .. } | RealizeFrame { visual: None, .. } | SetFrameAlpha { .. }
+        | SetMinimized { .. } | SetWindowTitle { .. }
+    )) || is_capture(command)
 }
 
 fn is_capture(command: &RenderCommand) -> bool {
@@ -243,17 +260,19 @@ impl CommandReceiver {
     ) -> Result<RenderCommand, TryRecvError> {
         let mut pending = self.shared.pending.lock().unwrap();
         if std::mem::take(&mut pending.shutdown) {
+            #[cfg(test)]
             self.rearm(&pending);
             return Ok(RenderCommand::Lifecycle(LifecycleCommand::Shutdown));
         }
         if let Some(index) = select(&pending.queue) {
             let command = pending.queue.remove(index).unwrap();
             self.shared.space.notify_all();
+            #[cfg(test)]
             self.rearm(&pending);
             return Ok(command);
         }
         // Unserviceable startup work still belongs to this stream.
-        if pending.queue.is_empty() && self.wake.strong_count() == 0 {
+        if pending.queue.is_empty() && Arc::strong_count(&self.shared) == 1 {
             Err(TryRecvError::Disconnected)
         } else {
             Err(TryRecvError::Empty)
@@ -262,16 +281,18 @@ impl CommandReceiver {
     pub fn try_recv(&self) -> Result<RenderCommand, TryRecvError> {
         self.take(|queue| (!queue.is_empty()).then_some(0))
     }
+    #[cfg(test)]
     fn rearm(&self, pending: &Pending) {
         if (!pending.queue.is_empty() || pending.shutdown)
             && let Some(wake) = self.wake.upgrade()
         {
-            notify(&wake);
+            let _ = wake.try_send(());
         }
     }
     pub(crate) fn take_shutdown(&self) -> bool {
         let mut pending = self.shared.pending.lock().unwrap();
         let shutdown = std::mem::take(&mut pending.shutdown);
+        #[cfg(test)]
         if shutdown {
             self.rearm(&pending);
         }

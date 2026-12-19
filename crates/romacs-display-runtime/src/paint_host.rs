@@ -2,12 +2,16 @@
 //! `FrameGlyphBuffer` owns both font tables; no evaluator or font handle crosses
 //! the native-thread boundary. Construct and run on the process main thread.
 
-use crate::render_thread::{self, DisplaySelection, InitialWindowSize};
+use crate::render_thread::{self, InitialWindowSize};
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+use crate::render_thread::DisplaySelection;
 use crate::thread_comm::{
-    ClipboardCommand, ClipboardSelection, EmacsComms, FrameRef, LifecycleCommand, RenderCommand,
-    RenderComms, ThreadComms, WindowCommand,
+    ClipboardCommand, ClipboardSelection, FrameRef, LifecycleCommand, RenderCommand, RenderComms,
+    Reply, WindowCommand,
 };
-use romacs_display_protocol::FrameGlyphBuffer;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+use crate::thread_comm::{EmacsComms, ThreadComms};
+use romacs_display_protocol::{FrameGlyphBuffer, Px};
 
 /// The id of the evaluator's initial frame, `F1`: the frame a session's
 /// first window shows. Every other frame has the id the evaluator gave it.
@@ -46,6 +50,9 @@ mod external_surfaces;
 
 impl PaintHost {
     /// Connect to this exact compositor, never the user's ambient X11 display.
+    ///
+    /// # Errors
+    /// The socket cannot be resolved or [`Self::new`] fails.
     #[cfg(target_os = "linux")]
     pub fn wayland(
         socket: &std::path::Path,
@@ -57,9 +64,13 @@ impl PaintHost {
         Self::new(&display, width, height, title, false)
     }
 
-    /// A server's host: no window until [`PaintSender::realize`] asks
-    /// for one, and the session outlives each window it shows. The GPU
-    /// starts with the first window and stays for the next.
+    /// In server mode [`PaintSender::realize`] opens the first window.
+    /// The session and GPU outlive individual windows.
+    ///
+    /// # Errors
+    /// A dimension is zero, the event loop or input bridge cannot start,
+    /// or the initial frame cannot be queued.
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     pub fn new(
         display: &DisplaySelection,
         width: u32,
@@ -131,6 +142,10 @@ impl PaintHost {
         self.render.maximize_primary = true;
     }
 
+    /// Run the native event loop on this thread.
+    ///
+    /// # Errors
+    /// Display startup was interrupted or the native event loop failed.
     pub fn run(self) -> Result<render_thread::RenderLoopExit, render_thread::RenderLoopError> {
         render_thread::run_render_loop_current_thread(
             self.event_loop,
@@ -219,16 +234,19 @@ impl PaintSender {
         self.facts.software_adapter()
     }
 
-    /// Read CLIPBOARD text through the existing display-owned worker. Only the
-    /// evaluator waits, for at most one second; native I/O never runs here or
-    /// on the render thread. Absence of text is distinct from transport errors.
+    /// Ask the display worker for CLIPBOARD text. Only the evaluator waits,
+    /// for up to one second. Missing text gives `Ok(None)`, while an empty
+    /// string is a successful text reply.
+    ///
+    /// # Errors
+    /// The request cannot be queued, fails in the worker, times out or has no valid reply.
     pub fn clipboard_text(&self) -> Result<Option<String>, String> {
         romacs_display_protocol::call_count::count("sender.clipboard_text");
         self.clipboard_request(
             |expires_at, request| ClipboardCommand::GetText { selection: ClipboardSelection::Clipboard, expires_at, request },
             |reply| match reply {
-                crate::thread_comm::Reply::Text(text) => text,
-                other => Err(format!("clipboard read answered {other:?}")),
+                Reply::Text(text) => text,
+                other @ Reply::Done(_) => Err(format!("clipboard read answered {other:?}")),
             },
         )
     }
@@ -236,6 +254,9 @@ impl PaintSender {
     /// Publish owned CLIPBOARD text through the same worker. A timeout is not
     /// a background-command result or proof of cancellation: native work that
     /// already started may finish later; queued expired requests are rejected.
+    ///
+    /// # Errors
+    /// The request cannot be queued, fails in the worker, times out or has no valid reply.
     pub fn set_clipboard_text(&self, text: &str) -> Result<(), String> {
         romacs_display_protocol::call_count::count("sender.set_clipboard_text");
         self.clipboard_request(
@@ -246,8 +267,8 @@ impl PaintSender {
                 request,
             },
             |reply| match reply {
-                crate::thread_comm::Reply::Done(done) => done,
-                other => Err(format!("clipboard write answered {other:?}")),
+                Reply::Done(done) => done,
+                other @ Reply::Text(_) => Err(format!("clipboard write answered {other:?}")),
             },
         )
     }
@@ -257,7 +278,7 @@ impl PaintSender {
     fn clipboard_request<T: Send + 'static>(
         &self,
         command: impl FnOnce(std::time::Instant, u64) -> ClipboardCommand,
-        answer: fn(crate::thread_comm::Reply) -> Result<T, String>,
+        answer: fn(Reply) -> Result<T, String>,
     ) -> Result<T, String> {
         let expires_at = std::time::Instant::now() + std::time::Duration::from_secs(1);
         let (reply, response) = crossbeam_channel::bounded(1);
@@ -274,10 +295,11 @@ impl PaintSender {
         })?
     }
 
-    /// Wait for a successfully rendered presentation of FRAME, not merely
-    /// ingress activation: PRESENTATION or a later one, since this bounded
-    /// snapshot retains only the latest. No sample exists before the frame's
-    /// first successful render.
+    /// Wait for FRAME to render PRESENTATION or a later revision.
+    /// The snapshot holds only the latest successful render.
+    ///
+    /// # Errors
+    /// No matching presentation has been reported by the deadline.
     pub fn wait_for_render(
         &self,
         frame: u64,
@@ -288,10 +310,11 @@ impl PaintSender {
         self.facts.wait_for_render(frame, presentation, timeout)
     }
 
-    /// Queue one complete top-level frame, including `fonts` and
-    /// `char_fonts`. Returns backpressure rather than silently dropping a
-    /// repaint. The producer must use a fresh nonzero presentation ID for
-    /// every revision.
+    /// Queue a complete top-level frame, including `fonts` and `char_fonts`.
+    /// Use a fresh nonzero presentation ID for every revision.
+    ///
+    /// # Errors
+    /// The root geometry or presentation is invalid, or the paint cannot be queued.
     pub fn submit(&self, frame: FrameGlyphBuffer) -> Result<(), String> {
         self.submit_scene(frame, Vec::new(), Vec::new(), false)
     }
@@ -303,6 +326,9 @@ impl PaintSender {
     /// scene showed and this one does not is removed. INPUT when the scene
     /// is the first to show a native key's effect: the renderer draws it
     /// as it arrives rather than at the display's next refresh.
+    ///
+    /// # Errors
+    /// The scene has invalid geometry, ancestry or presentation IDs, or cannot be queued.
     pub fn submit_scene(
         &self,
         frame: FrameGlyphBuffer,
@@ -314,17 +340,16 @@ impl PaintSender {
         validate_frame(&frame)?;
         validate_children(&frame, &children)?;
         let scene = crate::thread_comm::PaintScene { root: frame, children, text_animations, input };
-        let result = self.commands
-            .try_send(RenderCommand::Paint(Box::new(scene)))
-            .map_err(|error| error.to_string());
-        self.proxy.wake_up();
-        result
+        self.try_send(RenderCommand::Paint(Box::new(scene)))
     }
 
     /// Make DECODED, pixels already decoded, resident in the renderer's
     /// image cache as IMAGE (load ATTEMPT, from 1): the renderer only
     /// uploads them, before any later-sent frame draws IMAGE.  False, and
     /// nothing sent, while the command channel is full.
+    ///
+    /// # Errors
+    /// ATTEMPT is zero or the render thread is gone.
     pub fn load_image(&self, image: u32, attempt: u64,
                       decoded: std::sync::Arc<romacs_renderer_wgpu::image_cache::SemanticImageDecoded>) -> Result<bool, String> {
         use romacs_display_protocol::{ImageId, ImageLoadAttempt, ImageLoadToken};
@@ -336,6 +361,9 @@ impl PaintSender {
 
     /// Release IMAGE's texture once no presented frame draws it.  False,
     /// and nothing sent, while the command channel is full.
+    ///
+    /// # Errors
+    /// The render thread is gone.
     pub fn retire_image(&self, image: u32) -> Result<bool, String> {
         romacs_display_protocol::call_count::count("sender.retire_image");
         self.send_asset(crate::thread_comm::AssetCommand::ImageRetire { image: romacs_display_protocol::ImageId::new(image) })
@@ -356,6 +384,9 @@ impl PaintSender {
 
     /// Debug: rebuild the GPU state as after a device loss
     /// (`romacs--debug-lose-device`). Whether the request went.
+    ///
+    /// # Errors
+    /// The render thread is gone.
     pub fn debug_lose_device(&self) -> Result<bool, String> {
         romacs_display_protocol::call_count::count("sender.debug_lose_device");
         self.send_asset(crate::thread_comm::AssetCommand::DebugSimulateDeviceLoss)
@@ -471,24 +502,38 @@ impl PaintSender {
         result
     }
 
-    /// Apply FRAME's `alpha' setter, a top-level frame's or a child's: ALPHA
+    fn try_send(&self, command: RenderCommand) -> Result<(), String> {
+        let result = self.commands.try_send(command).map_err(|error| error.to_string());
+        self.proxy.wake_up();
+        result
+    }
+
+    fn send(&self, command: RenderCommand) -> Result<(), String> {
+        let result = self.commands.send(command).map_err(|error| error.to_string());
+        self.proxy.wake_up();
+        result
+    }
+
+    /// Apply FRAME's `alpha` setter, a top-level frame's or a child's: ALPHA
     /// while active and inactive (negative leaves its opacity alone),
     /// raised to LIMIT.
+    ///
+    /// # Errors
+    /// The render thread is gone.
     pub fn set_frame_alpha(&self, frame: u64, alpha: [f32; 2], limit: f32) -> Result<(), String> {
         romacs_display_protocol::call_count::count("sender.set_frame_alpha");
         // Never refused for room (`exempt_from_capacity`): the display owns
         // the state, so a dropped command would be a lost setting.
-        let result = self.commands
-            .try_send(RenderCommand::Window(WindowCommand::SetFrameAlpha { frame, alpha, limit }))
-            .map_err(|error| error.to_string());
-        self.proxy.wake_up();
-        result
+        self.try_send(RenderCommand::Window(WindowCommand::SetFrameAlpha { frame, alpha, limit }))
     }
 
     /// A server's window for FRAME, WIDTH by HEIGHT: made when none shows,
     /// asked for the focus when one does. The receiver answers once the
     /// window and its surface exist (or failed), within 30 s; paint the
     /// frame after that.
+    ///
+    /// # Errors
+    /// The request could not be queued. The receiver reports creation failures.
     pub fn realize(
         &self,
         frame: u64,
@@ -503,8 +548,8 @@ impl PaintSender {
         let (commands, proxy) = (self.commands.clone(), self.proxy.clone());
         self.facts.expect(request, Box::new(move |answer| {
             let made = match answer {
-                crate::thread_comm::Reply::Done(made) => made,
-                other => Err(format!("window realization answered {other:?}")),
+                Reply::Done(made) => made,
+                other @ Reply::Text(_) => Err(format!("window realization answered {other:?}")),
             };
             if reply.send(made.clone()).is_err() && made.is_ok() {
                 let _ = commands.try_send(RenderCommand::Window(WindowCommand::DestroyWindow { frame: FrameRef::Frame(frame) }));
@@ -512,19 +557,35 @@ impl PaintSender {
             }
         }));
         let result = self.commands
-            .try_send(RenderCommand::Window(WindowCommand::RealizeFrame {
+            .try_send_superseding(RenderCommand::Window(WindowCommand::RealizeFrame {
                 frame: FrameRef::Frame(frame),
                 width,
                 height,
                 title,
                 visual: None,
-                adopt_primary: true,
+                adopt_primary: frame == INITIAL_FRAME,
                 request: Some(request),
             }))
             .map_err(|error| error.to_string());
-        if result.is_err() { self.facts.forget(request); }
+        match result {
+            Ok(Some(RenderCommand::Window(WindowCommand::RealizeFrame { request: Some(old), .. }))) => self.facts.forget(old),
+            Err(_) => self.facts.forget(request),
+            _ => {}
+        }
         self.proxy.wake_up();
-        result.map(|()| ready)
+        result.map(|_| ready)
+    }
+
+    /// The monitors and the native root frames on each, in the editor's
+    /// pixels, as the window system last reported them: never waits. Each
+    /// call requests a refresh if the queue has room. The render thread
+    /// reports at most once per pass (`render_thread::monitors`).
+    pub fn monitors(&self) -> Vec<romacs_display_protocol::Monitor> {
+        romacs_display_protocol::call_count::count("sender.monitors");
+        if self.commands.try_send(RenderCommand::Window(WindowCommand::ReportMonitors)).is_ok() {
+            self.proxy.wake_up();
+        }
+        self.facts.monitors()
     }
 
     /// The frame whose window the pointer is over, and where in it, if it
@@ -541,14 +602,13 @@ impl PaintSender {
         self.facts.take_key_repeats()
     }
 
-    /// Title FRAME's window (xdisp.c gui_consider_frame_title).
+    /// Title FRAME's window (xdisp.c `gui_consider_frame_title`).
+    ///
+    /// # Errors
+    /// The window command cannot be queued.
     pub fn set_title(&self, frame: u64, title: String) -> Result<(), String> {
         romacs_display_protocol::call_count::count("sender.set_title");
-        let result = self.commands
-            .try_send(RenderCommand::Window(WindowCommand::SetWindowTitle { frame: FrameRef::Frame(frame), title }))
-            .map_err(|error| error.to_string());
-        self.proxy.wake_up();
-        result
+        self.try_send(RenderCommand::Window(WindowCommand::SetWindowTitle { frame: FrameRef::Frame(frame), title }))
     }
 
     /// Ask FRAME's native window to be STATE (its `fullscreen` parameter).
@@ -558,33 +618,36 @@ impl PaintSender {
     /// The render thread is gone.
     pub fn set_fullscreen(&self, frame: u64, state: romacs_display_protocol::FrameFullscreen) -> Result<(), String> {
         romacs_display_protocol::call_count::count("sender.set_fullscreen");
-        let result = self.commands
-            .send(RenderCommand::Window(WindowCommand::SetFullscreen { frame: FrameRef::Frame(frame), state }))
-            .map_err(|error| error.to_string());
-        self.proxy.wake_up();
-        result
+        self.send(RenderCommand::Window(WindowCommand::SetFullscreen { frame: FrameRef::Frame(frame), state }))
+    }
+
+    /// Apply a change of FRAME's iconified state to its native window.
+    ///
+    /// # Errors
+    /// Returns an error if the window command cannot be queued.
+    pub fn set_minimized(&self, frame: u64, minimized: bool) -> Result<(), String> {
+        romacs_display_protocol::call_count::count("sender.set_minimized");
+        self.try_send(RenderCommand::Window(WindowCommand::SetMinimized { frame, minimized }))
     }
 
     /// Close a server's window of FRAME; the render loop and the GPU stay.
+    ///
+    /// # Errors
+    /// The window command cannot be queued.
     pub fn hide(&self, frame: u64) -> Result<(), String> {
         romacs_display_protocol::call_count::count("sender.hide");
-        let result = self.commands
-            .try_send(RenderCommand::Window(WindowCommand::DestroyWindow { frame: FrameRef::Frame(frame) }))
-            .map_err(|error| error.to_string());
-        self.proxy.wake_up();
-        result
+        self.try_send(RenderCommand::Window(WindowCommand::DestroyWindow { frame: FrameRef::Frame(frame) }))
     }
 
     /// Show CONFIG, the visual configuration Lisp asked for, on every
     /// window from the next paint. Sent rather than tried: a dropped
     /// configuration would leave an option silently without effect.
+    ///
+    /// # Errors
+    /// The render thread is gone.
     pub fn set_visual_config(&self, config: romacs_display_protocol::VisualConfig) -> Result<(), String> {
         romacs_display_protocol::call_count::count("sender.set_visual_config");
-        let result = self.commands
-            .send(RenderCommand::Config(crate::thread_comm::ConfigCommand::SetVisualConfig(config)))
-            .map_err(|error| error.to_string());
-        self.proxy.wake_up();
-        result
+        self.send(RenderCommand::Config(crate::thread_comm::ConfigCommand::SetVisualConfig(config)))
     }
 
     /// Whether each key's press and release also comes back as an
@@ -594,11 +657,7 @@ impl PaintSender {
     /// The render thread is gone.
     pub fn set_key_edges(&self, on: bool) -> Result<(), String> {
         romacs_display_protocol::call_count::count("sender.set_key_edges");
-        let result = self.commands
-            .send(RenderCommand::Config(crate::thread_comm::ConfigCommand::KeyEdges(on)))
-            .map_err(|error| error.to_string());
-        self.proxy.wake_up();
-        result
+        self.send(RenderCommand::Config(crate::thread_comm::ConfigCommand::KeyEdges(on)))
     }
 
     /// Whether the pointer over a surface also comes back as an
@@ -641,21 +700,16 @@ impl PaintSender {
     }
 
     fn send_pointer(&self, command: crate::render_thread::PointerCommand) -> Result<(), String> {
-        let result = self.commands
-            .send(RenderCommand::Config(crate::thread_comm::ConfigCommand::Pointer(command)))
-            .map_err(|error| error.to_string());
-        self.proxy.wake_up();
-        result
+        self.send(RenderCommand::Config(crate::thread_comm::ConfigCommand::Pointer(command)))
     }
 
     /// Ask the compositor to bring FRAME's window to the user.
+    ///
+    /// # Errors
+    /// The window command cannot be queued.
     pub fn raise(&self, frame: u64) -> Result<(), String> {
         romacs_display_protocol::call_count::count("sender.raise");
-        let result = self.commands
-            .try_send(RenderCommand::Window(WindowCommand::RequestAttention { frame: FrameRef::Frame(frame), urgent: false }))
-            .map_err(|error| error.to_string());
-        self.proxy.wake_up();
-        result
+        self.try_send(RenderCommand::Window(WindowCommand::RequestAttention { frame: FrameRef::Frame(frame), urgent: false }))
     }
 
     pub fn input(&self) -> &crossbeam_channel::Receiver<crate::thread_comm::InputEvent> {
@@ -664,10 +718,10 @@ impl PaintSender {
     }
 
     /// Advance the input ingress discard cutoff (`discard-input`), dropping
-    /// user input stamped at or before now across the bridge and evaluator.
-    pub fn discard_input(&self) -> u64 {
+    /// old user input other than a parked prompt's, even in the bridge.
+    pub fn discard_input(&self, roots: &[u64]) -> u64 {
         romacs_display_protocol::call_count::count("sender.discard_input");
-        self.input_cutoff.discard_now()
+        self.input_cutoff.discard_except(roots)
     }
 
     /// Whether EVENT was stamped at or before the current `discard-input` cutoff.
@@ -682,13 +736,13 @@ impl PaintSender {
         &self.input_cutoff
     }
 
+    /// Request shutdown even when the ordinary command queue is full.
+    ///
+    /// # Errors
+    /// The render thread is gone.
     pub fn shutdown(&self) -> Result<(), String> {
         romacs_display_protocol::call_count::count("sender.shutdown");
-        let result = self.commands
-            .try_send(RenderCommand::Lifecycle(LifecycleCommand::Shutdown))
-            .map_err(|error| error.to_string());
-        self.proxy.wake_up();
-        result
+        self.try_send(RenderCommand::Lifecycle(LifecycleCommand::Shutdown))
     }
 }
 
@@ -707,7 +761,7 @@ pub(crate) fn validate_children(root: &FrameGlyphBuffer, children: &[FrameGlyphB
     for child in children {
         let placement = child.frame_placement;
         let id = placement.frame().get();
-        let parented = placement.parent().map(|p| p.get()).is_some_and(|p| p == root_id || ids.contains(&p));
+        let parented = placement.parent().map(romacs_display_protocol::DisplayFrameId::get).is_some_and(|p| p == root_id || ids.contains(&p));
         if id == root_id
             || !parented
             || !ids.insert(id)
@@ -731,8 +785,8 @@ pub(crate) fn validate_frame(frame: &FrameGlyphBuffer) -> Result<(), String> {
         || frame.height <= 0.0
         || rect.x() != 0.0
         || rect.y() != 0.0
-        || rect.width() != frame.width
-        || rect.height() != frame.height
+        || Px(rect.width()) != Px(frame.width)
+        || Px(rect.height()) != Px(frame.height)
     {
         return Err("paint host requires coherent positive root geometry".into());
     }

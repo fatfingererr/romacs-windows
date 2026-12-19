@@ -37,8 +37,9 @@ def release(root, damaged=False, name=NAME, extra_checksums=()):
     """Write a release under ROOT/latest/download and return ROOT."""
     tree = root / 'tree' / name
     (tree / 'bin').mkdir(parents=True)
-    (tree / 'bin/romacs').write_text(STUB)
-    (tree / 'bin/romacs').chmod(0o755)
+    for program in ('romacs', 'romacs-mcp', 'romacs-relay'):
+        (tree / 'bin' / program).write_text(STUB)
+        (tree / 'bin' / program).chmod(0o755)
     for path in ('share/applications/romacs.desktop', 'share/icons/hicolor/scalable/apps/romacs.svg'):
         (tree / path).parent.mkdir(parents=True)
         (tree / path).write_text('Exec=romacs %F\n')
@@ -239,7 +240,8 @@ class InstallTests(unittest.TestCase):
         for args in ((), ('--no-compile',)):
             run = self.run_script(*args)
             self.assertEqual(run.returncode, 0, run.stderr)
-            self.assertEqual((self.home / '.local/bin/romacs').resolve(), self.prefix / 'bin/romacs')
+            for program in ('romacs', 'romacs-mcp', 'romacs-relay'):
+                self.assertEqual((self.home / '.local/bin' / program).resolve(), self.prefix / 'bin' / program)
             self.assertTrue((self.home / '.local/share/applications/romacs.desktop').exists())
             self.assertFalse((self.home / 'romacs-calls').exists(), 'the installer ran the binary')
         entry = (self.home / '.local/share/applications/romacs.desktop').read_text()
@@ -262,6 +264,17 @@ class InstallTests(unittest.TestCase):
                 self.assertFalse(desktop.exists())
                 self.assertFalse(icon.exists())
 
+    def test_existing_icon_theme_is_refreshed_when_its_icon_changes(self):
+        data = self.root / 'desktop data'
+        theme = data / 'icons/hicolor'
+        (theme / 'scalable/apps').mkdir(parents=True)
+        os.utime(theme, (1, 1))
+        for action in ('--no-cef', '--no-cef', '--uninstall'):
+            previous = int(theme.stat().st_mtime)
+            run = self.run_script(action, env_extra={'XDG_DATA_HOME': str(data)})
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertGreater(int(theme.stat().st_mtime), previous, action)
+
     def test_upgrade_moves_legacy_desktop_files_to_xdg(self):
         xdg = self.root / 'desktop data'
         env = {'XDG_DATA_HOME': str(xdg)}
@@ -270,9 +283,14 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(self.run_script('--no-cef').returncode, 0)
         expected = {p: (old / p).read_bytes() for p in files}
         stubs = self.root / 'interrupt'
-        stub(stubs, 'update-desktop-database', 'kill -INT $PPID\n')
+        stub(stubs, 'update-desktop-database',
+             'stat -c %Y "$HOME/.local/share/icons/hicolor" "$XDG_DATA_HOME/icons/hicolor" >before\n'
+             'kill -INT $PPID\n')
         run = self.run_script('--no-cef', path=f'{stubs}{os.pathsep}{self.base_path}', env_extra=env)
         self.assertEqual(run.returncode, 130, run.stderr)
+        before = (self.root / 'before').read_text().splitlines()
+        for data_home, stamp in zip((old, xdg), before, strict=True):
+            self.assertGreater(int((data_home / 'icons/hicolor').stat().st_mtime), int(stamp))
         for path, data in expected.items():
             self.assertEqual((old / path).read_bytes(), data)
             self.assertFalse((xdg / path).exists())
@@ -317,6 +335,8 @@ class InstallTests(unittest.TestCase):
                 run = self.run_script('--uninstall', path=path, env_extra=env)
                 self.assertNotEqual(run.returncode, 0)
                 self.assertIn(b'cmp', run.stderr)
+                for program in ('romacs-mcp', 'romacs-relay'):
+                    self.assertEqual((self.home / '.local/bin' / program).resolve(), self.prefix / 'bin' / program)
                 self.assertEqual(self.installed_state(), before)
 
     def test_a_reinstall_leaves_nothing_of_the_old_tree(self):
@@ -357,6 +377,15 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(self.run_script('--uninstall').returncode, 0)
         self.assertEqual(launcher.read_text(), 'mine\n')
 
+    def test_foreign_companion_is_preserved(self):
+        relay = self.home / '.local/bin/romacs-relay'
+        relay.parent.mkdir(parents=True)
+        relay.symlink_to('elsewhere')
+        self.assertNotEqual(self.run_script('--no-cef').returncode, 0)
+        self.assertFalse(self.prefix.exists())
+        self.assertEqual(self.run_script('--uninstall').returncode, 0)
+        self.assertEqual(os.readlink(relay), 'elsewhere')
+
     def test_uninstall_removes_only_what_it_placed(self):
         self.run_script('--no-compile')
         init = self.home / '.config/romacs/init.el'
@@ -364,7 +393,8 @@ class InstallTests(unittest.TestCase):
         init.write_text(';; mine\n')
         self.assertEqual(self.run_script('--uninstall').returncode, 0)
         self.assertFalse(self.prefix.exists())
-        self.assertFalse((self.home / '.local/bin/romacs').is_symlink())
+        for program in ('romacs', 'romacs-mcp', 'romacs-relay'):
+            self.assertFalse((self.home / '.local/bin' / program).is_symlink())
         self.assertFalse((self.home / '.local/share/applications/romacs.desktop').exists())
         self.assertTrue(init.exists())
 
@@ -1312,6 +1342,8 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(run.returncode, 130, run.stderr)
         self.assertIn(b'rolled back; nothing was installed', run.stderr)
         self.assertEqual(self.installed_state(), (None, None, None, None))
+        for program in ('romacs-mcp', 'romacs-relay'):
+            self.assertFalse((self.home / '.local/bin' / program).is_symlink())
         self.assertEqual(list(self.prefix.parent.iterdir()), [])
         # An upgrade leaves the earlier one as it was.
         self.assertEqual(self.run_script('--no-compile').returncode, 0)

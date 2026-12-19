@@ -7,11 +7,21 @@
 //! inserted characters live in the buffer's rope, which the collector does not
 //! move. The only Lisp objects the file primitives keep are the strings they
 //! store in per-buffer variables (`buffer-file-name`), which the buffer's own
-//! `visit_values` traces (forwarded.rs COLLECTOR CONTRACT).
-use super::*;
-use crate::coordinates::ByteOffset;
+//! `visit_values_but` traces (`forwarded/per_buffer.rs`).
+use super::{Fault, Kind, Leaf, Value, data};
+use crate::coordinates::{ByteOffset, text_count};
 use crate::properties::Key;
+use crate::prim::prims::directory::Answer;
+use crate::prim::prims::temp_file::Created;
+use crate::worker_jobs::{JobTickets, Pool, Stop};
 mod stream;
+pub(in crate::prim) use stream::{PreparedWrite, STALL_LIMIT, WriteCursor};
+
+/// Keep the system message without the suffix Rust adds for an OS error; on
+/// Windows in C's words where it would use the user's language (`host::words`).
+pub(in crate::prim) fn io_text(error: &std::io::Error) -> String {
+    crate::host::words(error)
+}
 
 /// Extract `VisitedModtime` from OS file metadata.
 pub(crate) fn metadata_modtime(meta: &std::fs::Metadata) -> crate::forwarded::VisitedModtime {
@@ -46,7 +56,7 @@ pub(crate) fn visited_modtime_matches(state: crate::forwarded::VisitedModtime, p
 /// What GNU's insert/write code reads about `current_buffer` before it acts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct BufferShape {
-    /// Unibyte (`enable-multibyte-characters` nil): a VM2 `ByteBuffer`.
+    /// Unibyte (`enable-multibyte-characters` nil): a `ByteBuffer`.
     pub unibyte: bool,
     /// `BEG == Z`: the whole buffer, ignoring narrowing, is empty.
     pub empty: bool,
@@ -77,7 +87,7 @@ fn move_empty_markers(
 
 /// A marker taken out with its buffer's text: its id, its character offset, its bias.
 type TakenMarker = (romacs_store::AnchorId, usize, romacs_store::Bias);
-/// A visit: its buffer, `buffer-file-name' as host bytes, its identity and its saved truename.
+/// A visit: its buffer, `buffer-file-name` as host bytes, its identity and its saved truename.
 type FileVisit = (Value, Vec<u8>, Option<(u64, u128)>, Option<Vec<u8>>);
 
 /// The markers of the buffer OBJECT, each at its character offset.
@@ -94,6 +104,32 @@ fn taken_markers(object: &data::Object) -> crate::Result<Vec<TakenMarker>> {
 }
 
 impl Leaf<'_> {
+    /// `ENCODE_FILE`: the host bytes of the file name VALUE.
+    pub fn file_name_bytes(&self, value: Value) -> std::result::Result<Vec<u8>, Fault> {
+        self.vm.file_name_bytes(value).ok_or_else(|| Fault::Wrong("stringp", value))
+    }
+
+    /// A host path owns the bytes returned by `ENCODE_FILE`. On Windows a
+    /// name no Windows file can have (`file_names::to_windows`) signals
+    /// `file-error` with why, and never stands for another file.
+    pub(in crate::prim) fn file_name_path(&mut self, value: Value) -> std::result::Result<std::path::PathBuf, Fault> {
+        crate::host::file_path(self.file_name_bytes(value)?).map_err(|why| {
+            let what = self.string("Invalid file name");
+            let why = self.string(&why.to_string());
+            let data = self.list(&[what, why, value]);
+            Fault::Signal(self.intern("file-error"), data)
+        })
+    }
+
+    /// `DECODE_FILE` keeps ASCII unibyte and preserves invalid bytes as raw characters.
+    pub(in crate::prim) fn file_name_value<'a>(&mut self, bytes: impl Into<std::borrow::Cow<'a, [u8]>>) -> Value {
+        let bytes = bytes.into();
+        if bytes.is_ascii() {
+            return self.make_string(bytes.into_owned(), false);
+        }
+        self.make_string(crate::text::octets_as_multibyte(&bytes).0, true)
+    }
+
     /// Whether the regexp cache already establishes a file name pattern's validity.
     #[inline]
     pub fn file_name_pattern_cached(&self, pattern: Value) -> bool {
@@ -113,18 +149,12 @@ impl Leaf<'_> {
         self.vm.string_match_no_data(pattern, string, crate::regexp::Translation::None, None)
     }
 
-    /// BUFFER's visited modtime state and its `buffer-file-name' string.
+    /// BUFFER's visited modtime state and its `buffer-file-name` string.
     pub fn fileio_modtime(&mut self, buffer: Value) -> std::result::Result<(crate::forwarded::VisitedModtime, Option<Value>), Fault> {
         let current = self.current_buffer()?;
         let target = if buffer == Value::NIL { current } else { buffer };
-        let index = target.index(0).ok().and_then(|i| i.checked_sub(1))
-            .filter(|&i| matches!(self.vm.objects.get(i), Some(data::Object::Buffer(_) | data::Object::ByteBuffer(_))))
-            .ok_or_else(|| Fault::Wrong("bufferp", target))?;
-        let state = match &self.vm.objects[index] {
-            data::Object::Buffer(b) => b.per_buffer.1,
-            data::Object::ByteBuffer(b) => b.per_buffer.1,
-            _ => unreachable!(),
-        };
+        let state = target.object_index_if().and_then(|i| self.vm.objects.per_buffer(i))
+            .ok_or_else(|| Fault::Wrong("bufferp", target))?.modtime;
         // T1 leaf: no callbacks or collection. Restore even on variable errors.
         self.vm.set_buffer_cell(target);
         let symbol = self.intern("buffer-file-name");
@@ -135,11 +165,8 @@ impl Leaf<'_> {
 
     pub fn fileio_set_modtime(&mut self, state: crate::forwarded::VisitedModtime) -> std::result::Result<(), Fault> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        match self.vm.objects.entry_mut(index) {
-            data::Object::Buffer(b) => b.per_buffer.1 = state,
-            data::Object::ByteBuffer(b) => b.per_buffer.1 = state,
-            _ => unreachable!(),
-        }
+        let Some(locals) = self.vm.objects.per_buffer_mut(index) else { unreachable!() };
+        locals.modtime = state;
         Ok(())
     }
 
@@ -154,21 +181,14 @@ impl Leaf<'_> {
     }
 
     /// FILE's writes forced to disk.
-    pub fn fileio_sync_output(&mut self, file: &std::fs::File) -> std::io::Result<()> {
+    pub fn fileio_sync_output(file: &std::fs::File) -> std::io::Result<()> {
         // HOST(escape): forces a file's writes to disk: no inverse
-        file.sync_all()
+        crate::host::blocking("sync-output", "escape", || file.sync_all())
     }
 
     /// FILE closed.
-    pub fn fileio_close_output(&mut self, file: std::fs::File) -> std::io::Result<()> {
-        crate::host::close_file(file)
-    }
-
-    /// GNU `Fcurrent_buffer`, creating VM2's lazy `*scratch*` like every
-    /// buffer primitive does.
-    pub fn current_buffer(&mut self) -> std::result::Result<Value, Fault> {
-        self.vm.buffer_index().map_err(Fault::Error)?;
-        Ok(self.vm.buffer_cell())
+    pub fn fileio_close_output(file: std::fs::File) -> std::io::Result<()> {
+        crate::host::blocking("close-output", "escape", || crate::host::close_file(file))
     }
 
     pub fn buffer_shape(&mut self) -> std::result::Result<BufferShape, Fault> {
@@ -247,7 +267,7 @@ impl Leaf<'_> {
         Ok(self.vm.list_values(list).map_err(Fault::Error)?.contains(&value))
     }
 
-    /// GNU verify_interval_modification's insertion boundary checks, including
+    /// GNU `verify_interval_modification`'s insertion boundary checks, including
     /// read-only supplied by a category and selective inhibit-read-only lists.
     pub fn fileio_check_insertion(&mut self, inhibit: Value) -> std::result::Result<(), Fault> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
@@ -256,7 +276,7 @@ impl Leaf<'_> {
         self.check_insertion_read_only(at, inhibit)
     }
 
-    /// verify_interval_modification for an insertion at AT: a `read-only'
+    /// `verify_interval_modification` for an insertion at AT: a `read-only`
     /// character on either side whose property would stick to the new text.
     pub fn check_insertion_read_only(&mut self, at: ByteOffset, inhibit: Value) -> std::result::Result<(), Fault> {
         if inhibit != Value::NIL && self.kind(inhibit) != Kind::Cons { return Ok(()) }
@@ -283,8 +303,8 @@ impl Leaf<'_> {
                 .props_ref_at(pos.0)
                 .and_then(|(s, _)| s.get(crate::store_val::store_key(Key::READ_ONLY)))
                 .map_or(Value::NIL, |p| self.vm.store_pool.resolve(&p.value));
-            let sticks = member(self, ro)? || (direct == Value::NIL && member(self, cat)?);
-            if front == sticks {
+            let applies = member(self, ro)? || (direct == Value::NIL && member(self, cat)?);
+            if front == applies {
                 let condition = self.intern("text-read-only");
                 let data = if matches!(self.kind(value), Kind::String | Kind::Bytes) { self.cons(value, Value::NIL) } else { Value::NIL };
                 return Err(Fault::Signal(condition, data));
@@ -294,7 +314,7 @@ impl Leaf<'_> {
     }
 
     /// Insert decoded text at point of the current buffer and leave point
-    /// BEFORE it, as `insert-file-contents' does (it inserts into the gap at
+    /// BEFORE it, as `insert-file-contents` does (it inserts into the gap at
     /// PT and never moves PT). BYTES are internal multibyte text when
     /// MULTIBYTE, else octets. Returns the number of characters inserted.
     pub fn insert_before_point(&mut self, bytes: &[u8], multibyte: bool) -> std::result::Result<usize, Fault> {
@@ -317,7 +337,7 @@ impl Leaf<'_> {
         let (inserted, at) = inserted?;
         if inserted > 0 {
             self.vm.display_state.version += 1;
-            self.vm.record_insert(index, at, inserted as i64, unmodified).map_err(Fault::Error)?;
+            self.vm.record_insert(index, at, text_count(inserted), unmodified).map_err(Fault::Error)?;
         }
         Ok(inserted)
     }
@@ -395,15 +415,12 @@ impl Leaf<'_> {
     }
 
     /// Flatten a `FileChunks` value into a unibyte Lisp string for fallback decoding.
-    pub fn file_chunks_into_string(&mut self, value: Value) -> std::result::Result<Value, Fault> {
-        let Some(piece) = self.take_file_chunks(value) else {
-            return Ok(value);
-        };
-        Ok(self.make_string(piece.to_raw_vec(), false))
+    pub fn file_chunks_into_string(&mut self, value: Value) -> Value {
+        self.take_file_chunks(value).map_or(value, |piece| self.make_string(piece.to_raw_vec(), false))
     }
 
-    /// The text properties of decoded STRING (the `charset' runs of a
-    /// charset decoder, coding.c produce_charset) onto the text just
+    /// The text properties of decoded STRING (the `charset` runs of a
+    /// charset decoder, coding.c `produce_charset`) onto the text just
     /// inserted at point of the current multibyte buffer, byte for byte.
     pub fn fileio_copy_string_properties(&mut self, string: Value) -> std::result::Result<(), Fault> {
         let Some(data::Object::String(s) | data::Object::RawString(s)) = self.vm.object_if(string) else { return Ok(()) };
@@ -417,7 +434,7 @@ impl Leaf<'_> {
         Ok(())
     }
 
-    /// GNU `bset_enable_multibyte_characters' on the current buffer while it
+    /// GNU `bset_enable_multibyte_characters` on the current buffer while it
     /// holds no text: only the representation changes. A unibyte buffer holds
     /// no markers, so the empty multibyte buffer, whose markers and overlays
     /// all stay at BEG, is held aside until the toggle back.
@@ -427,10 +444,9 @@ impl Leaf<'_> {
         let replacement = match &self.vm.objects[index] {
             data::Object::Buffer(t) if !multibyte => {
                 if t.len_bytes() != 0 {
-                    return Err(fileio_refusal("insert-file-contents unibyte toggle of a buffer with text"));
+                    return Err(Fault::unsupported("insert-file-contents unibyte toggle of a buffer with text"));
                 }
-                let mut b = t.binary();
-                b.state = t.state.clone();
+                let (mut b, _) = t.binary();
                 b.case_tables = t.case_tables;
                 b.local_keymap = t.local_keymap;
                 // Its markers, all at its start, live in the unibyte buffer
@@ -446,7 +462,7 @@ impl Leaf<'_> {
             }
             data::Object::ByteBuffer(b) if multibyte => {
                 if !b.is_empty() {
-                    return Err(fileio_refusal("insert-file-contents multibyte toggle of a buffer with text"));
+                    return Err(Fault::unsupported("insert-file-contents multibyte toggle of a buffer with text"));
                 }
                 let mut a: crate::annotations::AnnotatedBuffer = match &b.held {
                     Some(held) => (**held).clone(),
@@ -465,17 +481,18 @@ impl Leaf<'_> {
             }
             _ => return Ok(()),
         };
-        self.vm.treesit_toggle_held(index, self.vm.buffer_cell(), replacement);
+        let conses = self.vm.conses.with_regions(&self.vm.regions);
+        self.vm.objects.treesit_toggle_held(index, self.vm.buffer_cell(), replacement, conses);
         Ok(())
     }
 
     /// `fileio_set_multibyte_flag` to unibyte for good, as visiting by a
     /// for-unibyte coding leaves the buffer: the parsers its held multibyte
-    /// text kept are deleted (`Vm::treesit_retire_held`).
+    /// text kept are deleted (`treesit_retire_held`).
     pub fn fileio_commit_unibyte(&mut self) -> std::result::Result<(), Fault> {
         self.fileio_set_multibyte_flag(false)?;
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        self.vm.treesit_retire_held(index, self.vm.buffer_cell());
+        self.vm.objects.treesit_retire_held(index, self.vm.buffer_cell());
         Ok(())
     }
 
@@ -516,12 +533,12 @@ impl Leaf<'_> {
     }
 
     /// The unibyte toggle's refusal of a multibyte current buffer that
-    /// shares its text, before anything changes (DIVERGENCES.md VM2-INDIRECT1).
+    /// shares its text, before anything changes (ledger/divergences/VM2-INDIRECT1.md).
     pub fn fileio_refuse_shared(&mut self) -> std::result::Result<(), Fault> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
         match &self.vm.objects[index] {
             data::Object::Buffer(t) if t.base != Value::NIL || !t.indirect.is_empty() =>
-                Err(fileio_refusal("insert-file-contents unibyte toggle of a buffer sharing its text")),
+                Err(Fault::unsupported("insert-file-contents unibyte toggle of a buffer sharing its text")),
             _ => Ok(()),
         }
     }
@@ -540,12 +557,12 @@ impl Leaf<'_> {
         Ok((text, at, markers))
     }
 
-    /// GNU insert_from_gap_1 into the empty current unibyte buffer from a store PIECE.
+    /// GNU `insert_from_gap_1` into the empty current unibyte buffer from a store PIECE.
     pub fn fileio_fill_piece(&mut self, piece: romacs_store::Piece) -> std::result::Result<(), Fault> {
         self.vm.current_text_mut().and_then(|mut t| t.fill_raw_piece(piece)).map_err(Fault::Error)
     }
 
-    /// decide_coding_unwind's zero-copy text extraction: returns either a
+    /// `decide_coding_unwind`'s zero-copy text extraction: returns either a
     /// unibyte `Piece` or multibyte internal bytes.
     pub fn fileio_take_piece(&mut self) -> std::result::Result<crate::text_access::TakenBufferText, Fault> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
@@ -555,9 +572,9 @@ impl Leaf<'_> {
         taken.map_err(Fault::Error)
     }
 
-    /// GNU insert_from_gap_1 into the empty current unibyte buffer: BYTES
+    /// GNU `insert_from_gap_1` into the empty current unibyte buffer: BYTES
     /// become its text with point at BEG, recording neither a modification
-    /// nor undo (decide_coding_unwind takes them back).
+    /// nor undo (`decide_coding_unwind` takes them back).
     pub fn fileio_fill_raw(&mut self, bytes: &[u8]) -> std::result::Result<(), Fault> {
         self.vm.current_text_mut().and_then(|mut t| t.fill_raw(bytes)).map_err(Fault::Error)
     }
@@ -577,18 +594,65 @@ impl Leaf<'_> {
         self.vm.fault(fault)
     }
 
-    /// GNU `Ffboundp`: the function cell is not void.
-    pub fn fboundp(&self, symbol: Value) -> bool {
-        self.symbol_function(symbol).is_ok_and(|f| f != Value::NIL)
-    }
-
     /// GNU `bset_<field> (current_buffer, VALUE)` for a per-buffer C variable.
     pub fn bset(&mut self, name: &str, value: Value) -> std::result::Result<(), Fault> {
         self.vm.bset_current(name, value)
     }
 }
 
-fn fileio_refusal(what: &str) -> Fault {
-    Fault::Error(format!("VM2 {what} is unsupported"))
+impl super::job_wait::Parked for Answer {
+    const SITE: &'static str = "directory";
+    const WAITING: &'static str = "Reading directory";
+    fn waits(vm: &mut crate::Vm) -> &mut JobTickets<Self> {
+        &mut vm.directory_jobs
+    }
+    fn finish(self, cx: &mut Leaf<'_>, args: &[Value]) -> crate::prim::Next {
+        self.resume(cx, args)
+    }
 }
 
+impl super::job_wait::Parked for Created {
+    const SITE: &'static str = "make-temp-file";
+    const WAITING: &'static str = "Creating temporary file";
+    fn commits(args: &[Value]) -> bool { args[3].integer_value() != Some(0) }
+    fn waits(vm: &mut crate::Vm) -> &mut JobTickets<Self> {
+        &mut vm.temp_file_jobs
+    }
+    fn finish(self, cx: &mut Leaf<'_>, args: &[Value]) -> crate::prim::Next {
+        self.resume(cx, args)
+    }
+}
+
+impl Leaf<'_> {
+    pub(crate) fn can_park_file_io(&self) -> bool {
+        self.vm.may_park() && self.vm.turn_blocks_at().is_none()
+            && !self.vm.isolate_has_parent() && crate::host::mode() == crate::host::Mode::Off
+    }
+
+    /// Directory scans and temporary names use separate pools. Even a
+    /// blocked volume on every scan thread must leave a local create free.
+    pub(crate) fn directory_job(&mut self, work: impl FnOnce(Stop<'_>) -> Answer + Send + 'static,
+                                args: &[Value]) -> crate::prim::Next {
+        static POOL: std::sync::OnceLock<Option<Pool>> = std::sync::OnceLock::new();
+        self.file_job(POOL.get_or_init(|| Pool::new("directory", 2)).as_ref(), work, Answer::failed, args)
+    }
+
+    pub(crate) fn temp_file_job(&mut self, work: impl FnOnce(Stop<'_>) -> Created + Send + 'static,
+                                args: &[Value]) -> crate::prim::Next {
+        static POOL: std::sync::OnceLock<Option<Pool>> = std::sync::OnceLock::new();
+        self.file_job(POOL.get_or_init(|| Pool::new("temp-file", 1)).as_ref(), work, Created::failed, args)
+    }
+
+    fn file_job<T: super::job_wait::Parked>(&mut self, pool: Option<&Pool>,
+                                            work: impl FnOnce(Stop<'_>) -> T + Send + 'static,
+                                            failed: fn() -> T, args: &[Value]) -> crate::prim::Next {
+        let pool = pool.ok_or_else(|| Fault::Error(format!("{}: worker unavailable", T::WAITING)))?;
+        let ticket = pool.start(work, failed).map_err(|error| Fault::Error(format!("{}: {error}", T::WAITING)))?;
+        self.job_park(ticket, args)
+    }
+
+    /// PATTERN when a directory worker can match it (`table_free_pattern`).
+    pub(crate) fn directory_pattern(&self, pattern: Value) -> Option<Box<romacs_regex::CompiledPattern>> {
+        self.vm.table_free_pattern(pattern)
+    }
+}

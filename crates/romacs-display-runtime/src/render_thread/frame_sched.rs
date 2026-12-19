@@ -101,7 +101,7 @@ pub(crate) enum DemandReason {
     Expose,
     /// A tick the coordinator did not ask for: the platform invalidated the
     /// surface (expose, resize, first map) or a runtime recovery path called
-    /// request_redraw on the window directly. Distinct from Expose, which
+    /// `request_redraw` on the window directly. Distinct from Expose, which
     /// attributes the coordinator's own re-queue of work a present failed to
     /// deliver.
     PlatformRedraw,
@@ -161,6 +161,10 @@ pub(crate) struct FrameDemand {
     pub reason: DemandReason,
 }
 
+pub(super) fn frame_interval(hz: NonZeroU16) -> Duration {
+    Duration::from_secs_f64(1.0 / f64::from(hz.get()))
+}
+
 /// One opportunity to produce a frame: timing input, not an instruction to
 /// rebuild editor state.
 #[derive(Debug, Clone, Copy)]
@@ -182,10 +186,19 @@ pub(crate) struct FramePlan {
     pub tick: FrameTick,
     /// The work this tick performs.
     pub work: Invalidation,
-    pub should_present: bool,
     /// Which demands this frame satisfies. Attribution only — the work class
     /// already encodes what must be drawn.
     pub reasons: DemandReasonSet,
+}
+
+impl FramePlan {
+    fn idle(tick: FrameTick) -> Self {
+        Self { tick, work: Invalidation::None, reasons: DemandReasonSet::empty() }
+    }
+
+    pub(super) fn should_present(&self) -> bool {
+        self.work != Invalidation::None
+    }
 }
 
 /// What the caller should do next for this window. The event loop executes
@@ -288,21 +301,17 @@ const TIMEOUT_BACKOFF: Duration = Duration::from_millis(50);
 /// constant time.
 fn next_max_rate_phase(anchor: EventTime, now: EventTime, period: Duration) -> EventTime {
     debug_assert!(anchor <= now);
-    let elapsed = now.saturating_since(anchor);
-    let remainder_nanos = elapsed.as_nanos() % period.as_nanos();
-    let until_next = if remainder_nanos == 0 {
-        period
-    } else {
-        period - Duration::from_nanos(remainder_nanos as u64)
-    };
-    now.plus(until_next)
+    let elapsed = now.saturating_since(anchor).as_nanos();
+    let nanos = period.as_nanos();
+    // On a phase boundary the next deadline is a full period away.
+    now.plus(Duration::from_nanos_u128(nanos - elapsed % nanos))
 }
 
 #[derive(Debug, Clone, Copy)]
 struct ScheduledDemand {
     at: EventTime,
     invalidation: Invalidation,
-    /// MaxRate period for phase-anchored rescheduling; None for At().
+    /// `MaxRate` period for phase-anchored rescheduling; None for `At()`.
     period: Option<Duration>,
 }
 
@@ -332,10 +341,6 @@ impl DueDemand {
     fn is_empty(&self) -> bool {
         self.invalidation == Invalidation::None
     }
-
-    fn take(&mut self) -> DueDemand {
-        std::mem::take(self)
-    }
 }
 
 #[derive(Debug, Default)]
@@ -344,11 +349,11 @@ struct WindowSched {
     occluded: bool,
     /// One outstanding platform redraw request (coalescing token).
     request_pending: bool,
-    /// Demand consumed by the next begin_frame.
+    /// Demand consumed by the next `begin_frame`.
     due: DueDemand,
     /// Future deadline demands, at most one per reason.
     scheduled: EnumMap<DemandReason, Option<ScheduledDemand>>,
-    /// Phase anchors for MaxRate reasons: next allowed fire time.
+    /// Phase anchors for `MaxRate` reasons: next allowed fire time.
     anchors: EnumMap<DemandReason, Option<MaxRateAnchor>>,
     /// When the next scene may draw ahead of the platform's pacing.
     next_scene_at: Option<EventTime>,
@@ -370,8 +375,64 @@ impl WindowSched {
         !self.due.is_empty() || self.scheduled.values().any(Option::is_some)
     }
 
-    fn set_anchor(&mut self, reason: DemandReason, at: EventTime, period: Duration) {
+    /// A future phase defers this demand. Otherwise it fires now and
+    /// advances the grid, starting a fresh one if the rate changed.
+    fn rate_deadline(&mut self, reason: DemandReason, hz: NonZeroU16, now: EventTime) -> Option<MaxRateAnchor> {
+        let period = frame_interval(hz);
+        let previous = self.anchors[reason];
+        let at = if let Some(anchor) = previous.filter(|anchor| anchor.period == period) {
+            if anchor.at > now {
+                return Some(anchor);
+            }
+            next_max_rate_phase(anchor.at, now, period)
+        } else {
+            now.plus(period)
+        };
+        // Consume an expired or superseded phase exactly once. A first
+        // submission can coexist with a one-shot deadline.
+        if previous.is_some() {
+            self.scheduled[reason] = None;
+        }
         self.anchors[reason] = Some(MaxRateAnchor { at, period });
+        None
+    }
+
+    fn defer(
+        &mut self,
+        reason: DemandReason,
+        invalidation: Invalidation,
+        at: EventTime,
+        period: Option<Duration>,
+    ) -> PacingAction {
+        if invalidation != Invalidation::None {
+            self.scheduled[reason] = Some(ScheduledDemand { at, invalidation, period });
+        }
+        PacingAction::WakeAt(at)
+    }
+
+    /// Both a tick and an event-loop wake consume every ripe deadline.
+    fn collect_ripe(&mut self, now: EventTime) -> bool {
+        let mut ripe = false;
+        for (reason, slot) in &mut self.scheduled {
+            let Some(demand) = slot.take_if(|demand| demand.at <= now) else {
+                continue;
+            };
+            self.due.merge(demand.invalidation, reason);
+            if let Some(period) = demand.period {
+                let at = next_max_rate_phase(demand.at, now, period);
+                self.anchors[reason] = Some(MaxRateAnchor { at, period });
+            }
+            ripe = true;
+        }
+        ripe
+    }
+
+    fn drive(&mut self) -> PacingAction {
+        if !self.eligible() || self.request_pending {
+            return PacingAction::Sleep;
+        }
+        self.request_pending = true;
+        PacingAction::RequestRedraw
     }
 }
 
@@ -421,99 +482,34 @@ impl FrameCoordinator {
         demand: FrameDemand,
         now: EventTime,
     ) -> PacingAction {
-        if demand.invalidation == Invalidation::None {
+        let FrameDemand { invalidation, cadence, reason } = demand;
+        if invalidation == Invalidation::None {
             return PacingAction::Sleep;
         }
         tracing::trace!(
             target: "romacs::demand_trace",
-            "submit id={id:?} reason={:?} cadence={:?} inval={:?}",
-            demand.reason,
-            demand.cadence,
-            demand.invalidation
+            "submit id={id:?} reason={reason:?} cadence={cadence:?} inval={invalidation:?}"
         );
         let ws = self.window(id);
-        match demand.cadence {
-            Cadence::NextPresentation => {
-                ws.due.merge(demand.invalidation, demand.reason);
-                Self::drive(ws)
-            }
-            Cadence::At(at) if at <= now => {
-                // This declaration consumes the deadline, so an earlier
-                // record of the same reason must go with it: left behind it
-                // is permanently ripe, and every pass would re-arm an
-                // already-elapsed wake. Same hazard the MaxRate
-                // expired-anchor branch below clears explicitly.
-                ws.scheduled[demand.reason] = None;
-                ws.due.merge(demand.invalidation, demand.reason);
-                Self::drive(ws)
-            }
-            Cadence::At(at) => {
-                ws.scheduled[demand.reason] = Some(ScheduledDemand {
-                    at,
-                    invalidation: demand.invalidation,
-                    period: None,
-                });
-                PacingAction::WakeAt(at)
-            }
+        match cadence {
+            Cadence::NextPresentation => {}
+            Cadence::At(at) if at > now => return ws.defer(reason, invalidation, at, None),
+            // Redeclaring a ripe deadline consumes its old record too.
+            Cadence::At(_) => ws.scheduled[reason] = None,
             Cadence::MaxRate(hz) => {
-                let period = Duration::from_secs_f64(1.0 / f64::from(hz.get()));
-                match ws.anchors[demand.reason] {
-                    // First submission (or anchor already reached): fire now
-                    // and anchor the phase grid at now + period.
-                    None => {
-                        ws.set_anchor(demand.reason, now.plus(period), period);
-                        ws.due.merge(demand.invalidation, demand.reason);
-                        Self::drive(ws)
-                    }
-                    // Configuration changed: discard the old deadline, fire
-                    // once now, and establish the new phase grid immediately.
-                    Some(anchor) if anchor.period != period => {
-                        ws.scheduled[demand.reason] = None;
-                        ws.set_anchor(demand.reason, now.plus(period), period);
-                        ws.due.merge(demand.invalidation, demand.reason);
-                        Self::drive(ws)
-                    }
-                    Some(anchor) if anchor.at <= now => {
-                        let next = next_max_rate_phase(anchor.at, now, period);
-                        // This declaration itself consumes the expired phase.
-                        // Remove the matching WaitUntil record so begin_frame
-                        // cannot consume it again against the newly-future
-                        // anchor.
-                        ws.scheduled[demand.reason] = None;
-                        ws.set_anchor(demand.reason, next, period);
-                        ws.due.merge(demand.invalidation, demand.reason);
-                        Self::drive(ws)
-                    }
-                    // Anchor in the future: schedule on the existing phase
-                    // grid; resubmission is idempotent.
-                    Some(anchor) => {
-                        ws.scheduled[demand.reason] = Some(ScheduledDemand {
-                            at: anchor.at,
-                            invalidation: demand.invalidation,
-                            period: Some(period),
-                        });
-                        PacingAction::WakeAt(anchor.at)
-                    }
+                if let Some(anchor) = ws.rate_deadline(reason, hz, now) {
+                    return ws.defer(reason, invalidation, anchor.at, Some(anchor.period));
                 }
             }
         }
-    }
-
-    fn drive(ws: &mut WindowSched) -> PacingAction {
-        if !ws.eligible() {
-            return PacingAction::Sleep;
-        }
-        if ws.request_pending {
-            return PacingAction::Sleep;
-        }
-        ws.request_pending = true;
-        PacingAction::RequestRedraw
+        ws.due.merge(invalidation, reason);
+        ws.drive()
     }
 
     /// May a scene that just arrived draw at once, ahead of the platform's
     /// pacing? A key's scene does, on a surface whose newest image replaces
     /// a queued one: it is what the user waits for, and drawing it builds no
-    /// queue. Any other one a period does (`scene_drawn'): the evaluator
+    /// queue. Any other one a period does (`scene_drawn`): the evaluator
     /// paints when its last paint has drawn, so this is what holds a stream
     /// of scenes (streaming output, a timer's) to the display's rate. On FIFO
     /// a key's scene takes the slot too, since a second present inside the
@@ -559,28 +555,17 @@ impl FrameCoordinator {
         // tick consumes the whole backlog as one plan; MaxRate anchors
         // advance by whole periods (from the scheduled record's own deadline,
         // not from mutable anchor state) so the phase grid survives.
-        Self::collect_ripe(ws, tick.frame_time);
+        ws.collect_ripe(tick.frame_time);
 
         if !ws.eligible() {
             // Retain demand; never present while ineligible.
-            return FramePlan {
-                tick,
-                work: Invalidation::None,
-                should_present: false,
-                reasons: DemandReasonSet::empty(),
-            };
+            return FramePlan::idle(tick);
         }
 
-        let due = ws.due.take();
-        let work = due.invalidation;
+        let due = std::mem::take(&mut ws.due);
         // A tick with work of its own spends the redraw a scene drew ahead of.
-        ws.served_ahead &= work == Invalidation::None;
-        FramePlan {
-            tick,
-            work,
-            should_present: work != Invalidation::None,
-            reasons: due.reasons,
-        }
+        ws.served_ahead &= due.is_empty();
+        FramePlan { tick, work: due.invalidation, reasons: due.reasons }
     }
 
     /// Grant a frame for a platform-delivered redraw that no demand explains.
@@ -609,17 +594,11 @@ impl FrameCoordinator {
         let ws = self.window(id);
         let served = std::mem::take(&mut ws.served_ahead);
         if !ws.eligible() || (served && !dirty) {
-            return FramePlan {
-                tick,
-                work: Invalidation::None,
-                should_present: false,
-                reasons: DemandReasonSet::empty(),
-            };
+            return FramePlan::idle(tick);
         }
         FramePlan {
             tick,
             work: Invalidation::Repaint,
-            should_present: true,
             reasons: [DemandReason::PlatformRedraw].into_iter().collect(),
         }
     }
@@ -639,12 +618,9 @@ impl FrameCoordinator {
             ws.occluded
         );
         match result {
-            SubmissionResult::Submitted => {}
-            SubmissionResult::AwaitingContent => {
-                // The plan has been consumed.  A committed frame arriving on
-                // the display channel will submit Redisplay and drive the next
-                // presentation; there is nothing useful to retry before then.
-            }
+            // The plan was consumed. Even when awaiting content, the next
+            // committed frame will submit Redisplay, so there is no retry.
+            SubmissionResult::Submitted | SubmissionResult::AwaitingContent => {}
             SubmissionResult::Skipped => {
                 // The plan's work never reached the screen; re-queue it.
                 ws.due.merge(plan.work, DemandReason::Expose);
@@ -658,24 +634,16 @@ impl FrameCoordinator {
                 // Retained content is gone; a full repaint is required once
                 // the runtime reconfigures the surface.
                 ws.due.merge(Invalidation::Repaint, DemandReason::Expose);
-                return Self::drive(ws);
             }
             SubmissionResult::Timeout => {
                 // Bounded retry; never an immediate spin. The retry is
                 // scheduled (not just returned) so next_wake_deadline() keeps
                 // the recovery alive even if the caller drops the action.
-                if plan.work != Invalidation::None {
-                    ws.scheduled[DemandReason::Expose] = Some(ScheduledDemand {
-                        at: now.plus(TIMEOUT_BACKOFF),
-                        invalidation: plan.work,
-                        period: None,
-                    });
-                }
-                return PacingAction::WakeAt(now.plus(TIMEOUT_BACKOFF));
+                return ws.defer(DemandReason::Expose, plan.work, now.plus(TIMEOUT_BACKOFF), None);
             }
         }
         if !ws.due.is_empty() {
-            return Self::drive(ws);
+            return ws.drive();
         }
         match ws.earliest_deadline() {
             Some(at) => PacingAction::WakeAt(at),
@@ -696,35 +664,14 @@ impl FrameCoordinator {
             ws.served_ahead = false;
         }
         if !was_eligible && !occluded && ws.has_any_demand() {
-            return Self::drive(ws);
+            return ws.drive();
         }
         PacingAction::Sleep
     }
 
     /// Whether a window is eligible to present (not occluded).
     pub(crate) fn is_eligible(&self, id: NativeWindowId) -> bool {
-        self.windows
-            .get(&id)
-            .map(|ws| ws.eligible())
-            .unwrap_or(true)
-    }
-
-    /// Fold every deadline that has come due into the window's due work,
-    /// exactly as [`begin_frame`](Self::begin_frame) does for a tick.
-    fn collect_ripe(ws: &mut WindowSched, now: EventTime) -> bool {
-        let mut ripe = false;
-        for (reason, slot) in &mut ws.scheduled {
-            let Some(demand) = slot.take_if(|demand| demand.at <= now) else {
-                continue;
-            };
-            ws.due.merge(demand.invalidation, reason);
-            if let Some(period) = demand.period {
-                let at = next_max_rate_phase(demand.at, now, period);
-                ws.anchors[reason] = Some(MaxRateAnchor { at, period });
-            }
-            ripe = true;
-        }
-        ripe
+        self.windows.get(&id).is_none_or(WindowSched::eligible)
     }
 
     /// Service the schedule for one event-loop pass and report the next wake.
@@ -744,7 +691,7 @@ impl FrameCoordinator {
     pub(crate) fn service_deadlines(&mut self, now: EventTime) -> DeadlineService {
         let mut redraw = Vec::new();
         for (id, ws) in &mut self.windows {
-            if Self::collect_ripe(ws, now) && Self::drive(ws) == PacingAction::RequestRedraw {
+            if ws.collect_ripe(now) && ws.drive() == PacingAction::RequestRedraw {
                 redraw.push(*id);
             }
         }
@@ -767,7 +714,7 @@ impl FrameCoordinator {
         self.windows
             .values()
             .filter(|ws| ws.eligible())
-            .filter_map(|ws| ws.earliest_deadline())
+            .filter_map(WindowSched::earliest_deadline)
             .min()
     }
 
@@ -784,10 +731,7 @@ impl FrameCoordinator {
 
     /// Whether a redraw request is outstanding for this window.
     pub(crate) fn request_pending(&self, id: NativeWindowId) -> bool {
-        self.windows
-            .get(&id)
-            .map(|ws| ws.request_pending)
-            .unwrap_or(false)
+        self.windows.get(&id).is_some_and(|ws| ws.request_pending)
     }
 }
 

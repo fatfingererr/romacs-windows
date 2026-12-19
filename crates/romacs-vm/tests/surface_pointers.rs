@@ -10,6 +10,7 @@ use romacs_display_protocol::surface_pointer::{PointerCaptureState, PointerReset
 use romacs_vm::{Staleness, Vm};
 use std::cell::RefCell;
 use std::rc::Rc;
+include!("support/eval_signal.rs");
 
 /// What the display was told, in order.
 #[derive(Debug, PartialEq)]
@@ -64,10 +65,7 @@ fn surfaces(vm: &mut Vm, n: u32) {
 }
 
 fn eval(vm: &mut Vm, source: &str) -> String {
-    match vm.eval_source(source) {
-        Ok(value) => value.display().unwrap(),
-        Err(e) => format!("ERROR {e}"),
-    }
+    eval_signal(vm, source, "ERROR")
 }
 
 /// Buffers "a" and "b", each with its own functions, which push what
@@ -224,7 +222,7 @@ fn only_a_live_surface_is_captured() {
 /// the frame current: the GUI asks the trigger, which builds no frame.
 /// The game's window shows no band, as `romacs-surface-view-toggle-fullscreen`
 /// leaves it: a mode line's Lisp may show anything, so a window with one
-/// is always redisplayed (`display_trigger.rs`). A handler that edits the
+/// is always redisplayed (`display/display_trigger.rs`). A handler that edits the
 /// buffer is seen.
 #[test]
 fn forwarding_input_needs_no_redisplay() {

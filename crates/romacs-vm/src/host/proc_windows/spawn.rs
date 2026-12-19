@@ -1,5 +1,5 @@
 //! Starting a child: `CreateProcessW`, the counterpart of the Unix spawn
-//! (`subprocess/unix.rs` `spawn`), whose child gets the three descriptors it
+//! (`subprocess.rs` `spawn`), whose child gets the three descriptors it
 //! is given and nothing else.
 //!
 //! - **Only the named handles are inherited.** Each standard handle is given

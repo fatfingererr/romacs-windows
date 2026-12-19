@@ -17,6 +17,9 @@ path = "src/host.rs"
 romacs-json = { path = "../romacs-json" }
 serde_json = { workspace = true, features = ["float_roundtrip", "raw_value"] }
 
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["process"] }
+
 # Where the companions and the editor meet on Windows (romacs_record::pipe), and
 # Windows's own calls no crate wraps safely: a pipe's overlapped reads and
 # writes (pipe_stream.rs), and for host_windows.rs the inherit flag and the

@@ -10,7 +10,7 @@
 ;; blink, long lines wrapped at words in every buffer but tables and lists,
 ;; buffers that follow their files, relative line numbers in
 ;; programming buffers, tree-sitter modes for the languages whose
-;; grammars Romacs ships, Org buffers styled by org-modern, Org links
+;; grammars Romacs ships, built-in Org presentation, Org links
 ;; that open documents and web pages in Romacs's own viewers, backups kept
 ;; out of the directories being edited and no lock files written there,
 ;; unsaved buffers checkpointed while idle in place of auto-save files
@@ -63,7 +63,7 @@
 (require 'romacs-ram-files)
 (require 'romacs-checkpoint)
 (require 'romacs-search)
-(require 'romacs-org-modern)
+(require 'org-display)
 (require 'org-romacs)
 (require 'treesit)
 (declare-function romacs-mail "romacs-mail-home" ())
@@ -77,6 +77,7 @@
     ;; auth-source.el: it loads eieio.
     (auth-source auth-sources ("~/.authinfo" "~/.authinfo.gpg" "~/.netrc") sexp)
     (org org-startup-truncated t boolean)
+    (org org-startup-folded showeverything sexp)
     (org org-file-apps ((auto-mode . emacs) (directory . emacs) ("\\.mm\\'" . default)
                         ("\\.x?html?\\'" . default) ("\\.pdf\\'" . default))
          sexp)
@@ -141,6 +142,7 @@ GNU's, which `romacs-defaults-mode' off gives back."
     (word-wrap t)
     (truncate-partial-width-windows nil)
     (org-startup-truncated nil)
+    (org-startup-folded 'nofold)
     (global-visual-line-mode t)
     ;; A steady cursor, never blinked away while the eye looks for it.
     (blink-cursor-mode nil)
@@ -191,9 +193,7 @@ GNU's, which `romacs-defaults-mode' off gives back."
     ;; whatever this switch says: lisp/progmodes/romacs-ts-modes.el.
     ;; A search shows its matches in a floater (lisp/ui/romacs-search.el).
     (romacs-search-mode t)
-    ;; Org buffers in org-modern's look (lisp/ui/romacs-org-modern.el),
-    ;; which loads with the first Org buffer.
-    (romacs-org-modern-mode t)
+    (org-presentation t)
     ;; Org's file links open documents, at the page a link names, and web
     ;; pages in Romacs's own viewers (lisp/org/org-romacs.el).  RET follows
     ;; a link; shift selects where no Org command claims the key; M-RET

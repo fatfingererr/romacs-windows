@@ -17,7 +17,7 @@ use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem;
 use windows_sys::Win32::System::{ProcessStatus, SystemInformation, Threading};
 
-use super::fs::Found;
+use super::fs::output::Found;
 use super::identity::FileId;
 
 /// A Windows call's nonzero-or-error result.
@@ -99,7 +99,7 @@ pub(super) fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
 
 /// REPLACED replaced by REPLACEMENT, which takes its access rules, marks and
 /// named streams, the old file going to BACKUP. Not one step: on some
-/// failures part is done (`fs::recovery`). No flag lets a failure to carry
+/// failures part is done (`fs::output::recovery`). No flag lets a failure to carry
 /// the rules or the rest over pass.
 pub(super) fn replace_file(replaced: &Path, replacement: &Path, backup: &Path) -> io::Result<()> {
     let (replaced, replacement, backup) = (wide(replaced)?, wide(replacement)?, wide(backup)?);

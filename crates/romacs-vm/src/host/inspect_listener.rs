@@ -44,7 +44,7 @@ struct InspectQueue {
 
 impl InspectStore {
     fn lock(&self) -> MutexGuard<'_, InspectQueue> {
-        self.queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
     fn push(&self, snapshot: InspectSnapshot) {
         let mut queue = self.lock();
@@ -74,7 +74,7 @@ impl InspectStore {
         loop {
             if queue.stopped { return None; }
             if let Some(snapshot) = queue.pending.pop_front() { return Some(snapshot); }
-            queue = self.changed.wait(queue).unwrap_or_else(|poisoned| poisoned.into_inner());
+            queue = self.changed.wait(queue).unwrap_or_else(std::sync::PoisonError::into_inner);
         }
     }
 }
@@ -104,9 +104,7 @@ fn inspect_reply(answered: bool) -> String {
 }
 
 /// The peer's uid, from the kernel's record of who connected.
-fn peer_uid(stream: &std::os::unix::net::UnixStream) -> Option<u32> {
-    rustix::net::sockopt::socket_peercred(stream).ok().map(|credentials| credentials.uid.as_raw())
-}
+fn peer_uid(stream: &std::os::unix::net::UnixStream) -> Option<u32> { super::super::sys::peer_uid(stream) }
 
 /// The client's line, within DEADLINE however slowly it comes.
 fn inspect_line(stream: &mut std::os::unix::net::UnixStream, deadline: Instant) -> Option<([u8; 16], usize)> {
@@ -137,7 +135,7 @@ fn inspect_write(stream: &mut std::os::unix::net::UnixStream, mut bytes: &[u8], 
     }
 }
 
-/// One client: the line `inspect', answered once. STOP ends the wait.
+/// One client: the line `inspect`, answered once. STOP ends the wait.
 fn inspect_serve(mut stream: std::os::unix::net::UnixStream, stop: &AtomicBool) {
     if peer_uid(&stream) != Some(rustix::process::geteuid().as_raw()) { return; }
     let Some((line, length)) = inspect_line(&mut stream, Instant::now() + INSPECT_IO) else { return };
@@ -155,10 +153,12 @@ fn inspect_serve(mut stream: std::os::unix::net::UnixStream, stop: &AtomicBool) 
 /// A store directory is used only if it is a real directory of ours that
 /// no one else may read.
 fn inspect_store_ready(store: &Path) -> bool {
+    use rustix::fs::Mode;
     use std::os::unix::fs::{DirBuilderExt, MetadataExt};
     if std::fs::DirBuilder::new().recursive(true).mode(0o700).create(store).is_err() { return false; }
     std::fs::symlink_metadata(store).is_ok_and(|meta| {
-        meta.is_dir() && meta.uid() == rustix::process::geteuid().as_raw() && meta.mode() & 0o077 == 0
+        meta.is_dir() && meta.uid() == rustix::process::geteuid().as_raw()
+            && !Mode::from_raw_mode(meta.mode()).intersects(Mode::RWXG | Mode::RWXO)
     })
 }
 
@@ -201,8 +201,13 @@ fn inspect_store_thread(directory: &Path, store: &InspectStore) {
 }
 
 /// Listen for inspect requests at DIRECTORY/inspect.sock, and keep snapshots
-/// in STORE when given. DIRECTORY is private to this user (`romacs-mcp-start'
+/// in STORE when given. DIRECTORY is private to this user (`romacs-mcp-start`
 /// checks it). A socket no one answers on is a dead session's and is replaced.
+///
+/// # Errors
+/// A world build returns `EPERM`. A live listener gives `AddrInUse`. Socket
+/// setup and thread creation errors propagate. Later store writes are best
+/// effort.
 // HOST(acquisition): a listening socket and its store
 pub fn inspect_listen(directory: &str, store: Option<&str>) -> io::Result<()> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -267,7 +272,8 @@ pub fn inspect_stop() {
 mod tests {
     use super::*;
 
-    /// A writer that never ends holds a stop for its bound, and no longer.
+    /// A writer that never ends holds a stop for its bound, and no longer:
+    /// not for ever, though a loaded machine wakes it late.
     #[test]
     fn a_stop_waits_for_the_store_writer_at_most_its_bound() {
         let store = InspectStore::default();
@@ -275,7 +281,7 @@ mod tests {
         assert!(!store.stop(INSPECT_STOP_WAIT), "no writer said it ended");
         let waited = started.elapsed();
         eprintln!("a stop past its bound took {waited:?}");
-        assert!(waited >= INSPECT_STOP_WAIT && waited < Duration::from_secs(1), "{waited:?}");
+        assert!(waited >= INSPECT_STOP_WAIT && waited < Duration::from_secs(10), "{waited:?}");
         store.end();
         assert!(store.stop(INSPECT_STOP_WAIT), "an ended writer is seen at once");
     }

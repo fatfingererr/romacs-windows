@@ -91,7 +91,7 @@ pub fn open_store_file(path: impl AsRef<Path>, how: StoreOpen) -> io::Result<Fil
 fn put(path: &Path) -> io::Result<()> {
     let mut template = path.as_os_str().to_owned();
     template.push(".XXXXXX");
-    let (apart, file) = super::super::fs::temp_file(Path::new(&template))?;
+    let (apart, file) = super::super::fs::output::temp_file(Path::new(&template))?;
     drop(file);
     let put = super::super::sys::rename_noreplace(&apart, path);
     if put.is_err() { let _ = std::fs::remove_file(&apart); }

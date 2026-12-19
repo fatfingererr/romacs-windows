@@ -1,7 +1,10 @@
 //! Writing an arena as an image: its used prefix copied by the kernel
 //! from the memory file behind it, with its free blocks zeroed first
 //! (`write_image`, a builder's; `save::write_save`, a session's).
-use super::*;
+use super::{
+    BACKING, BINS, CLASSES, FIRST_ARENA, Heap, IMAGE_ARENA, ImageFields, Locked,
+    PAGE, RUN_HEAD, Run, active, class_size, map,
+};
 use crate::subprocess::endpoint::{EndpointRef, Held};
 
 /// Write the arena to FILE as an image with FIELDS (its length is set
@@ -14,10 +17,14 @@ use crate::subprocess::endpoint::{EndpointRef, Held};
 /// here loads heap memory as Rust values: the heap holds padding and
 /// unused capacity no Rust value initialized, and reading those bytes,
 /// even to test them for zero, would be undefined behaviour. The file's
-/// extents (SEEK_DATA) say which pages hold data, and copy_file_range,
+/// extents (`SEEK_DATA`) say which pages hold data, and `copy_file_range`,
 /// or pread into a buffer this function owns, moves it. The allocator's
 /// own loads here are of words it stored: the free-list links and run
 /// heads `scrub` follows.
+///
+/// # Errors
+/// The heap must be a builder's arena with room for the padded image.
+/// Copying or sizing the output file can also fail.
 ///
 /// # Safety
 /// FIELDS.root must be the address of a live allocation the image's reader
@@ -55,7 +62,7 @@ pub unsafe fn write_image(file: &std::fs::File, mut fields: ImageFields) -> std:
 /// never copied into the image. Allocates nothing (called under the arena lock).
 pub(super) fn padded_len(heap: &mut Heap<'_>) -> Option<usize> {
     let used = heap.top - heap.base;
-    let len = used.next_multiple_of(super::kernel_page());
+    let len = used.next_multiple_of(map::os_page());
     if len >= heap.reserve {
         return None;
     }
@@ -88,12 +95,12 @@ pub(super) fn scrub(heap: &mut Heap<'_>, backing: EndpointRef<'_>) {
             if run.pages > 1 {
                 let tail_at = at + PAGE;
                 let tail_len = (run.pages - 1) * PAGE;
-                let released = if let Some((rel_at, rel_len)) = super::whole_os_pages(tail_at, tail_len) {
+                let released = if let Some((rel_at, rel_len)) = map::whole_os_pages(tail_at, tail_len) {
                     if rel_at > tail_at {
                         heap.zero(tail_at, rel_at - tail_at);
                     }
                     let offset = (rel_at - heap.base) as u64;
-                    let punched = punch_hole(backing, offset, rel_len as u64);
+                    let punched = super::sys::punch(backing, offset, rel_len as u64).is_ok();
                     if !punched {
                         heap.zero(rel_at, rel_len);
                     }
@@ -138,20 +145,7 @@ pub(super) fn copy_extents(from: EndpointRef<'_>, to: &std::fs::File, len: usize
     Ok(rustix::fs::ftruncate(to, len)?)
 }
 
-/// Punch a hole of LEN bytes at OFFSET in BACKING, the arena's memory file:
-/// false where none is punched, its bytes then zeroed by the caller.
-#[cfg(unix)]
-fn punch_hole(backing: EndpointRef<'_>, offset: u64, len: u64) -> bool {
-    let punch = rustix::fs::FallocateFlags::PUNCH_HOLE | rustix::fs::FallocateFlags::KEEP_SIZE;
-    // HOST(pure): in-process memory: punches holes in the arena's unlinked backing file, which no other process sees
-    rustix::fs::fallocate(backing, punch, offset, len).is_ok()
-}
 
-/// No memory file to punch on Windows yet: the caller zeroes the bytes.
-#[cfg(windows)]
-fn punch_hole(_: EndpointRef<'_>, _: u64, _: u64) -> bool {
-    false
-}
 
 /// Copy a memory file's extents: there is no such file on Windows yet.
 #[cfg(windows)]
@@ -170,9 +164,7 @@ fn copy_range(from: EndpointRef<'_>, to: EndpointRef<'_>, start: u64, end: u64) 
     while at < end {
         let (mut input, mut output) = (at, at);
         let want = usize::try_from(end - at).unwrap_or(usize::MAX);
-        // HOST(rustix::file, thread, escape): copies the builder arena's backing file into the image file the builder
-        // opened through host
-        match rustix::fs::copy_file_range(from, Some(&mut input), to, Some(&mut output), want) {
+        match super::sys::copy_file_range(from, &mut input, to, &mut output, want) {
             Ok(0) => return Err(ended()),
             Ok(n) => {
                 at += n as u64;

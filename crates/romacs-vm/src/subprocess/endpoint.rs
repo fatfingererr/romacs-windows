@@ -82,7 +82,7 @@ pub(crate) const INVALID: i16 = libc::POLLNVAL;
 /// (poll(2)'s `POLLNVAL`), a key no registration holds on Windows. A wait
 /// answering it wakes its turn, which asks the sources' owners again.
 #[cfg(windows)]
-pub(crate) const INVALID: i16 = 8;
+pub const INVALID: i16 = 8;
 
 /// A plain handle's file. Only the file watcher and the workers turn an
 /// endpoint into a file, and Windows refuses both before they make one

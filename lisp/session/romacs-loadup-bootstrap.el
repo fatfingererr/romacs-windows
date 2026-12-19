@@ -1,4 +1,4 @@
-;;; romacs-loadup-bootstrap.el --- GNU loadup as source, for package suites
+;;; romacs-loadup-bootstrap.el --- GNU loadup as source, for package suites  -*- lexical-binding: t -*-
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
@@ -122,8 +122,8 @@ and the reader use by default.")
 (load "indent.el" nil t t)
 ;; GNU cl-generic, loaded through Romacs's type-query bridge.
 (require 'romacs-cl-generic)
-;; cl-print's closure method walks body slots VM2 closures do not expose
-;; (VM2-CLOSEQ1).
+;; Print closures in *Backtrace* and ERT without exposing their slots
+;; (VM2-CLOSEQ1, VM2-ERT-BATCH1).
 (with-eval-after-load 'cl-print (require 'romacs-cl-print))
 ;; One walk for every frame's locals (ledger/divergences DBG-GET-FRAMES).
 (with-eval-after-load 'backtrace (require 'romacs-backtrace))
@@ -144,19 +144,9 @@ and the reader use by default.")
 (require 'romacs-function-documentation)
 (load "emacs-lisp/seq.el" nil t t)
 (load "emacs-lisp/nadvice.el" nil t t)
-;; VM2 code is compiled when defined: `byte-compile' of a function value
-;; returns it (VM2-BYTECOMP1).
+;; Romacs compiles functions when defined, so `byte-compile' returns an
+;; existing function value unchanged (VM2-BYTECOMP1).
 (require 'romacs-bytecomp)
-;; GNU cl-print reads an interpreted function's slots, which Romacs's
-;; closures keep private (VM2-ERT-BATCH1): whenever cl-print loads (debug.el's
-;; *Backtrace*, ERT), they print through the owned method instead.
-(with-eval-after-load 'cl-print (require 'romacs-cl-print))
-;; One walk for every frame's locals (ledger/divergences DBG-GET-FRAMES).
-(with-eval-after-load 'backtrace (require 'romacs-backtrace))
-;; SCRAM's key derivation natively (VM2-SCRAM1).
-(with-eval-after-load 'sasl-scram-rfc (require 'romacs-sasl-scram))
-;; Gnus's shipped data is in `data-directory' (VM2-ETC1).
-(with-eval-after-load 'nnheader (require 'romacs-nnheader))
 ;; package.el and package-vc.el install; their long work runs in a worker VM
 ;; in a session (romacs-package.el).  GNU's own test suite, which
 ;; `EMACS_TEST_DIRECTORY' marks, tests them as they are.
@@ -490,6 +480,12 @@ A session that takes its own after the chain's sets it to them
 Preloaded so batch invocations avoid compiling the top-level wrapper form
 on every process start."
   (catch 'top-level
+    ;; The host moves startup switches ahead of the actions, as sort_args does.
+    (while (member (car args) '("--no-site-file" "-no-site-file"
+                                "--no-x-resources" "-no-x-resources"))
+      (if (member (pop args) '("--no-site-file" "-no-site-file"))
+          (setq site-run-file nil)
+        (setq inhibit-x-resources t)))
     (setq command-line-args (cons (expand-file-name invocation-name invocation-directory) (copy-sequence args))
           command-line-default-directory default-directory)
     (if quick

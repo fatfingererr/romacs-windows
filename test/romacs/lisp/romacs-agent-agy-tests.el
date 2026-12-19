@@ -2338,11 +2338,13 @@ reports not signed in, run without a display and with a failing browser."
                 "content" (romacs-mcp--object "type" "text" "text" "Build moved to the background."))
         (update "sessionUpdate" "agent_message_chunk"
                 "content" (romacs-mcp--object "type" "text" "text" "Waiting on the --release build now."))
-        ;; Two children's results come while the turn still works: they wait.
+        ;; Two results arrive before the attachment catches up.
+        (setf (romacs-agent-caught-up session) nil)
         (dolist (id '("m-1" "m-2"))
           (romacs-agent--admit session (romacs-agent-item (concat "Delegated task " id) :kind 'next
                                                           :messages (list (funcall message id)))))
         (should (= (length (romacs-agent-queue session)) 2))
+        (setf (romacs-agent-caught-up session) t)
         (update "sessionUpdate" "usage_update" "used" 312014 "size" 1048576)
         (should (romacs-agent--background-waiting-p session))
         ;; The build runs: a worker of the session, a line of its chat.
@@ -2374,6 +2376,12 @@ reports not signed in, run without a display and with a failing browser."
         (romacs-agent-ui--summarize-children session)
         (should-not (string-match-p "Commands"
                                     (romacs-agent-log-activity-lines (romacs-agent-children-rows session) 80)))))))
+
+(ert-deftest romacs-agent-agy-background-command-uses-the-chat-title ()
+  (let ((input (romacs-mcp--object "command" "/usr/bin/bash -lc 'set -eo pipefail; make quick'")))
+    (should (equal (romacs-agent--agy-bg-title "run_command" input) "make quick"))
+    (puthash "description" "Check changes" input)
+    (should (equal (romacs-agent--agy-bg-title "run_command" input) "Check changes"))))
 
 (ert-deftest romacs-agent-agy-a-background-command-ends-with-its-turn ()
   ;; A turn interrupted while its command runs: its row ends with the turn.

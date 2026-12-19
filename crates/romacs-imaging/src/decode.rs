@@ -4,15 +4,16 @@
 
 use romacs_display_protocol::image::EncodedBytes;
 use romacs_display_protocol::image_diagnostic::{ImageDiagnostic, ImageLoadIdentity};
+use romacs_display_protocol::px;
 use romacs_display_protocol::{
-    ImageColorContext, ImageEmbeddedMetadata,
-    ImageFrameIndex, ImageHeuristicMask, ImageLayoutExtent, ImageMaskKind, ImageMaskPolicy, ImageNativeExtent,
+    ImageColorContext, ImageEmbeddedMetadata, ImageFrameIndex, ImageHeuristicMask,
+    ImageIntrinsicExtent, ImageLayoutExtent, ImageMaskKind, ImageMaskPolicy, ImageNativeExtent,
     ImageRasterExtent, ImageRealization, ImageReportedExtent, ImageRotation, ImageSequenceId,
     ImageSequenceRetirement, ImageSizeSpec, ResolvedImageGeometry,
 };
-use std::sync::atomic::Ordering;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::image_sequence::{ImageSequenceCache, ImageSequenceResolution};
 
@@ -30,6 +31,7 @@ pub const MAX_TEXTURE_SIZE: u32 = 4096;
 /// This is a GPU constraint only — GNU's `:max-width`/`:max-height` are applied
 /// by `ImageSizeSpec::desired`, which knows the native size and so can keep the
 /// aspect ratio against the right numbers.
+#[must_use]
 pub fn constrain_dimensions(width: u32, height: u32) -> (u32, u32) {
     let mut width = width;
     let mut height = height;
@@ -37,25 +39,36 @@ pub fn constrain_dimensions(width: u32, height: u32) -> (u32, u32) {
     let height_limit = MAX_TEXTURE_SIZE;
 
     if width > width_limit {
-        height = (f64::from(height) * f64::from(width_limit) / f64::from(width)) as u32;
+        height = px::extent64(f64::from(height) * f64::from(width_limit) / f64::from(width));
         width = width_limit;
     }
     if height > height_limit {
-        width = (f64::from(width) * f64::from(height_limit) / f64::from(height)) as u32;
+        width = px::extent64(f64::from(width) * f64::from(height_limit) / f64::from(height));
         height = height_limit;
     }
 
     (width.max(1), height.max(1))
 }
 
+#[must_use]
 pub fn constrain_raster_extent(extent: ImageRasterExtent) -> ImageRasterExtent {
     let (width, height) = constrain_dimensions(extent.width(), extent.height());
     ImageRasterExtent::new(width, height)
 }
 
 /// The geometry a decode realizes to, raster clamped by the texture limit.
+#[must_use]
 pub fn realized_geometry(
     extent: ImageNativeExtent,
+    size: ImageSizeSpec,
+    realization: ImageRealization,
+) -> ResolvedImageGeometry {
+    upright_geometry(extent.into(), size, realization)
+}
+
+/// Keep fractional SVG dimensions until GNU's sizing rules have run.
+pub(crate) fn upright_geometry(
+    extent: ImageIntrinsicExtent,
     size: ImageSizeSpec,
     realization: ImageRealization,
 ) -> ResolvedImageGeometry {
@@ -63,6 +76,23 @@ pub fn realized_geometry(
     geometry.with_raster(constrain_raster_extent(geometry.raster()))
 }
 
+/// GNU sizes the upright image before turning it (src/image.c:3169-3201).
+/// Turn the finished raster and all three extents together.
+pub(crate) fn orient_raster(
+    geometry: ResolvedImageGeometry,
+    rgba: Vec<u8>,
+    rotation: ImageRotation,
+) -> Option<(ResolvedImageGeometry, Vec<u8>)> {
+    let turn: fn(&image::RgbaImage) -> image::RgbaImage = match rotation {
+        ImageRotation::None => return Some((geometry, rgba)),
+        ImageRotation::Quarter => image::imageops::rotate90,
+        ImageRotation::Half => image::imageops::rotate180,
+        ImageRotation::ThreeQuarter => image::imageops::rotate270,
+    };
+    let (width, height) = geometry.raster().dimensions();
+    let source = image::RgbaImage::from_raw(width, height, rgba)?;
+    Some((geometry.oriented(rotation), turn(&source).into_raw()))
+}
 
 /// Pixels directly emitted by a decoder before an image spec is realized.
 pub struct NativePixels {
@@ -80,6 +110,7 @@ pub struct DecodedPixels {
 }
 
 impl NativePixels {
+    #[must_use]
     pub fn raster(width: u32, height: u32, rgba: Vec<u8>) -> Self {
         Self {
             extent: ImageNativeExtent::new(width, height),
@@ -88,6 +119,7 @@ impl NativePixels {
         }
     }
 
+    #[must_use]
     pub fn from_raster_tuple((width, height, rgba): (u32, u32, Vec<u8>)) -> Self {
         Self::raster(width, height, rgba)
     }
@@ -99,6 +131,7 @@ impl NativePixels {
     /// before decoding, so `:width`/`:height`/`:max-*` are applied here rather
     /// than as a bounding box handed to the decoder. With `AxisSize::Native` on
     /// both axes this reduces to `layout_dimension`, the previous behavior.
+    #[must_use]
     pub fn realize_bitmap(
         self,
         size: ImageSizeSpec,
@@ -109,6 +142,7 @@ impl NativePixels {
         self.realize_bitmap_with_intrinsic_alpha(size, rotation, realization, mask_policy, false)
     }
 
+    #[must_use]
     pub fn realize_bitmap_with_intrinsic_alpha(
         mut self,
         size: ImageSizeSpec,
@@ -139,24 +173,9 @@ impl NativePixels {
             )
             .into_raw()
         };
-        // GNU rotates AFTER sizing, so `:width` sizes the upright image and the
-        // turn then exchanges the axes (src/image.c:3169-3201). Quarter turns
-        // are lossless, which is exactly why GNU only offers multiples of 90.
-        let rgba = match rotation {
-            ImageRotation::None => rgba,
-            turn => {
-                let source = image::RgbaImage::from_raw(raster_width, raster_height, rgba)?;
-                let turned = match turn {
-                    ImageRotation::Quarter => image::imageops::rotate90(&source),
-                    ImageRotation::Half => image::imageops::rotate180(&source),
-                    ImageRotation::ThreeQuarter => image::imageops::rotate270(&source),
-                    ImageRotation::None => unreachable!("handled above"),
-                };
-                turned.into_raw()
-            }
-        };
+        let (geometry, rgba) = orient_raster(geometry, rgba, rotation)?;
         Some(DecodedPixels {
-            geometry: geometry.oriented(rotation),
+            geometry,
             rgba,
             mask,
             embedded: self.embedded,
@@ -170,6 +189,7 @@ impl NativePixels {
 /// distinction is made from the decoded source pixels rather than from
 /// interpolated ones: the renderer may store both as RGBA, but storage must not
 /// collapse them into one semantic state.
+#[must_use]
 pub fn classify_alpha(rgba: &[u8]) -> ImageMaskKind {
     let mut has_transparent = false;
     for alpha in rgba.iter().skip(3).step_by(4).copied() {
@@ -187,6 +207,7 @@ pub fn classify_alpha(rgba: &[u8]) -> ImageMaskKind {
 }
 
 /// Intrinsic PNG alpha is an image channel, even if its samples are binary.
+#[must_use]
 pub fn png_intrinsic_alpha(info: &png::Info<'_>) -> bool {
     matches!(
         info.color_type,
@@ -194,6 +215,7 @@ pub fn png_intrinsic_alpha(info: &png::Info<'_>) -> bool {
     ) && info.trns.is_none()
 }
 
+#[must_use]
 pub fn classify_source_alpha(rgba: &[u8], intrinsic_alpha: bool) -> ImageMaskKind {
     match classify_alpha(rgba) {
         ImageMaskKind::Clipping if intrinsic_alpha => ImageMaskKind::AlphaChannel,
@@ -201,17 +223,24 @@ pub fn classify_source_alpha(rgba: &[u8], intrinsic_alpha: bool) -> ImageMaskKin
     }
 }
 
-pub fn most_frequent_corner_rgb(rgba: &[u8], (width, height): (u32, u32)) -> [u8; 3] {
-    let pixel = |x: u32, y: u32| {
-        let offset = ((y * width + x) * 4) as usize;
-        [rgba[offset], rgba[offset + 1], rgba[offset + 2]]
-    };
+#[must_use]
+pub fn most_frequent_corner_rgb(rgba: &[u8], dimensions: (u32, u32)) -> [u8; 3] {
+    most_frequent_corner(dimensions, |i| [rgba[i], rgba[i + 1], rgba[i + 2]])
+}
+
+/// Sample RGBA byte offsets clockwise from the top left. The first corner
+/// with the winning count breaks ties for both RGB and transparency.
+fn most_frequent_corner<T: Copy + Eq>(
+    (width, height): (u32, u32),
+    sample: impl Fn(usize) -> T,
+) -> T {
     let corners = [
-        pixel(0, 0),
-        pixel(width - 1, 0),
-        pixel(width - 1, height - 1),
-        pixel(0, height - 1),
-    ];
+        (0, 0),
+        (width - 1, 0),
+        (width - 1, height - 1),
+        (0, height - 1),
+    ]
+    .map(|(x, y)| sample(((y * width + x) * 4) as usize));
     let mut best = corners[0];
     let mut best_count = 0;
     for candidate in corners {
@@ -227,8 +256,9 @@ pub fn most_frequent_corner_rgb(rgba: &[u8], (width, height): (u32, u32)) -> [u8
     best
 }
 
+#[must_use]
 pub fn rgb16_to_rgb8(rgb: [u16; 3]) -> [u8; 3] {
-    rgb.map(|component| ((u32::from(component) + 128) / 257) as u8)
+    rgb.map(|component| u8::try_from((u32::from(component) + 128) / 257).unwrap_or(u8::MAX))
 }
 
 /// Apply GNU's image-mask policy at the decoder boundary.
@@ -328,9 +358,24 @@ pub struct SemanticImageDecoded {
 }
 
 impl SemanticImageDecoded {
+    fn from_pixels(pixels: DecodedPixels) -> Self {
+        Self {
+            metadata: Decode::metadata_from_rgba(
+                pixels.geometry,
+                &pixels.rgba,
+                pixels.mask,
+                pixels.embedded,
+            ),
+            geometry: pixels.geometry,
+            data: pixels.rgba,
+        }
+    }
+
+    #[must_use]
     pub fn metadata(&self) -> &ImageMetadata {
         &self.metadata
     }
+    #[must_use]
     pub fn size_bytes(&self) -> usize {
         self.data.len()
     }
@@ -340,28 +385,24 @@ impl SemanticImageDecoded {
 /// and retirement are independent of renderer residency and GPU reset.
 pub struct SemanticImageDecoder {
     pub sequences: Arc<ImageSequenceCache>,
-    pub sequence_bytes: std::sync::atomic::AtomicU64,
+    pub sequence_bytes: AtomicU64,
 }
 
 impl Default for SemanticImageDecoder {
     fn default() -> Self {
         Self {
             sequences: Arc::new(ImageSequenceCache::new()),
-            sequence_bytes: Default::default(),
+            sequence_bytes: AtomicU64::default(),
         }
     }
 }
 
 /// Reservation made before submission, so retirement fences even queued jobs.
-pub struct SemanticImageSequenceReservation {
-    pub _reservation: crate::image_sequence::ImageSequenceReservation,
-}
+pub use crate::image_sequence::ImageSequenceReservation as SemanticImageSequenceReservation;
 
 impl SemanticImageDecoder {
     pub fn reserve_sequence(&self, sequence: ImageSequenceId) -> SemanticImageSequenceReservation {
-        SemanticImageSequenceReservation {
-            _reservation: self.sequences.reserve(sequence),
-        }
+        self.sequences.reserve(sequence)
     }
 
     pub fn retire(&self, retirement: ImageSequenceRetirement) {
@@ -376,32 +417,28 @@ impl SemanticImageDecoder {
     /// Fully decode and realize pixels using the production decoder chain.
     /// Admission and decoding use the same byte snapshot. Metadata is computed
     /// only after the whole decode finishes; a header is not an answer.
+    ///
+    /// # Errors
+    /// Returns the source, size or decoding diagnostic from [`Self::decode_pixels`].
     pub fn decode(&self, request: SemanticImageRequest) -> Result<ImageMetadata, ImageDiagnostic> {
         self.decode_pixels(request).map(|decoded| decoded.metadata)
     }
 
+    /// Decode the admitted source and return both pixels and metadata.
+    ///
+    /// # Errors
+    /// Reports unreadable sources, inadmissible dimensions or a failed decode.
     pub fn decode_pixels(
         &self,
         request: SemanticImageRequest,
     ) -> Result<SemanticImageDecoded, ImageDiagnostic> {
-        let SemanticImageRequest {
-            source,
-            size,
-            rotation,
-            realization,
-            colors,
-            mask,
-            frame,
-            sequence,
-            limit,
-            identity,
-        } = request;
-        let (failure, data, resources) = match source {
+        let identity = &request.identity;
+        let (failure, data, resources) = match request.source {
             SemanticImageSource::File(path) => {
                 let failure = DecodeFailureSource::File { path: path.clone() };
                 let data = std::fs::read(&path)
                     .map(EncodedBytes::new)
-                    .map_err(|_| failure.diagnostic(&identity))?;
+                    .map_err(|_| failure.diagnostic(identity))?;
                 (failure, data, crate::svg::SvgResourceContext::BaseUri(path))
             }
             SemanticImageSource::Data { data, resources } => (
@@ -410,42 +447,35 @@ impl SemanticImageDecoder {
                 resources,
             ),
         };
-        if crate::image_probe::admit(crate::image_probe::ImageProbeSource::Data(&data), limit)
-            .is_err()
+        if crate::image_probe::admit(
+            crate::image_probe::ImageProbeSource::Data(&data),
+            request.limit,
+        )
+        .is_err()
         {
             return Err(ImageDiagnostic::InvalidSize);
         }
         let result = catch_unwind(AssertUnwindSafe(|| {
             Decode::decode_data(
                 data,
-                size,
-                rotation,
-                colors,
-                realization,
-                mask,
-                frame,
+                request.size,
+                request.rotation,
+                request.colors,
+                request.realization,
+                request.mask,
+                request.frame,
                 resources,
                 &self.sequences,
-                sequence,
+                request.sequence,
             )
         }));
         self.sequences.publish_size_snapshot(&self.sequence_bytes);
         match result {
-            Ok(Some(pixels)) => Ok(SemanticImageDecoded {
-                metadata: Decode::metadata_from_rgba(
-                    pixels.geometry,
-                    &pixels.rgba,
-                    pixels.mask,
-                    pixels.embedded,
-                ),
-                geometry: pixels.geometry,
-                data: pixels.rgba,
-            }),
-            Ok(None) | Err(_) => Err(failure.diagnostic(&identity)),
+            Ok(Some(pixels)) => Ok(SemanticImageDecoded::from_pixels(pixels)),
+            Ok(None) | Err(_) => Err(failure.diagnostic(identity)),
         }
     }
 }
-
 
 /// What a decode job can still say about a source once the decode chain has
 /// collapsed every reason to `None`.
@@ -464,6 +494,7 @@ pub enum DecodeFailureSource {
 }
 
 impl DecodeFailureSource {
+    #[must_use]
     pub fn diagnostic(&self, identity: &ImageLoadIdentity) -> ImageDiagnostic {
         // A source that arrived without a specification has no declared type
         // and no printed spec, so there is no GNU sentence that is true of it.
@@ -484,6 +515,7 @@ impl DecodeFailureSource {
         }
     }
 
+    #[must_use]
     pub fn from_bytes(identity: &ImageLoadIdentity, data: &[u8]) -> ImageDiagnostic {
         if image::guess_format(data).is_err() {
             return identity.wrong_format();
@@ -510,7 +542,6 @@ impl DecodeFailureSource {
     }
 }
 
-
 /// The CPU decoder chain: every format to realized pixels.
 pub struct Decode;
 
@@ -518,7 +549,7 @@ impl Decode {
     /// Decode image data with size constraints
     #[allow(clippy::too_many_arguments)]
     pub fn decode_data(
-        data: EncodedBytes,
+        data: impl AsRef<[u8]>,
         size: ImageSizeSpec,
         rotation: ImageRotation,
         colors: ImageColorContext,
@@ -529,51 +560,32 @@ impl Decode {
         sequence_cache: &ImageSequenceCache,
         sequence: ImageSequenceId,
     ) -> Option<DecodedPixels> {
-        if let Some(pixels) = Self::decode_raster_data(
-            data.clone(),
-            frame,
-            sequence_cache,
-            sequence,
-            size,
-            rotation,
-            realization,
-            mask,
-        ) {
+        let data = data.as_ref();
+        let animation = sequence_cache.resolve(sequence, data, frame);
+        if let Some(pixels) =
+            Self::decode_raster_data(data, animation, size, rotation, realization, mask)
+        {
             return Some(pixels);
         }
-        if !frame.is_first() {
-            return Self::decode_svg_data(
-                &data,
-                size,
-                rotation,
-                realization,
-                colors,
-                mask,
-                resources,
-            );
-        }
-        // Fallbacks for the byte-oriented formats `image` cannot read; see the
-        // file arm for why XPM takes the frame foreground.
-        let fg = colors.foreground().rgba8();
-        let bg = colors.background_rgba8();
-        if let Some(result) = crate::xpm::decode_xpm_data(&data, colors.frame_foreground().rgb8()) {
-            return NativePixels::from_raster_tuple(result).realize_bitmap(
+        // Only frame zero can use a static XPM or XBM fallback.
+        if frame.is_first()
+            && let Some(bitmap) =
+                crate::xpm::decode_xpm_data(data, colors.frame_foreground().rgb8()).or_else(|| {
+                    crate::xbm::decode_xbm_data(
+                        data,
+                        colors.foreground().rgba8(),
+                        colors.background_rgba8(),
+                    )
+                })
+        {
+            return NativePixels::from_raster_tuple(bitmap).realize_bitmap(
                 size,
                 rotation,
                 realization,
                 mask,
             );
         }
-        if let Some(result) = crate::xbm::decode_xbm_data(&data, fg, bg) {
-            return NativePixels::from_raster_tuple(result).realize_bitmap(
-                size,
-                rotation,
-                realization,
-                mask,
-            );
-        }
-        // Fallback: try SVG via the shared vector backend.
-        Self::decode_svg_data(&data, size, rotation, realization, colors, mask, resources)
+        Self::decode_svg_data(data, size, rotation, realization, colors, mask, resources)
     }
 
     /// Decode a raster source while preserving multi-frame semantics.
@@ -582,18 +594,15 @@ impl Decode {
     /// drops both frame selection and animation metadata. Route animated
     /// formats through `AnimationDecoder` first, then use the still-image path
     /// only for frame zero.
-    #[allow(clippy::too_many_arguments, reason = "the realization quartet (size, rotation, realization, mask) travels separately through Decode; one request type across Decode's API is a follow-up")]
     fn decode_raster_data(
-        data: EncodedBytes,
-        frame: ImageFrameIndex,
-        sequence_cache: &ImageSequenceCache,
-        sequence: ImageSequenceId,
+        data: &[u8],
+        animation: ImageSequenceResolution,
         size: ImageSizeSpec,
         rotation: ImageRotation,
         realization: ImageRealization,
         mask_policy: ImageMaskPolicy,
     ) -> Option<DecodedPixels> {
-        match sequence_cache.resolve(sequence, &data, frame) {
+        match animation {
             ImageSequenceResolution::Frame(frame) => {
                 let (width, height) = frame.dimensions();
                 let (rgba, embedded) = frame.into_parts();
@@ -612,15 +621,17 @@ impl Decode {
     }
 
     /// Decode a still raster source whole, then realize it.
+    #[must_use]
     pub fn decode_still_image(
-        data: EncodedBytes,
+        data: impl AsRef<[u8]>,
         size: ImageSizeSpec,
         rotation: ImageRotation,
         realization: ImageRealization,
         mask_policy: ImageMaskPolicy,
     ) -> Option<DecodedPixels> {
+        let data = data.as_ref();
         let intrinsic_alpha = data.starts_with(b"\x89PNG\r\n\x1a\n")
-            && png::Decoder::new(std::io::Cursor::new(data.clone()))
+            && png::Decoder::new(std::io::Cursor::new(data))
                 .read_info()
                 .is_ok_and(|reader| png_intrinsic_alpha(reader.info()));
         Self::decode_whole(data)?.realize_bitmap_with_intrinsic_alpha(
@@ -633,64 +644,32 @@ impl Decode {
     }
 
     /// Whole-image decode through the `image` crate.
-    pub fn decode_whole(data: EncodedBytes) -> Option<NativePixels> {
-        Self::process_image(decode_image_bytes(&data).ok()?)
+    #[must_use]
+    pub fn decode_whole(data: impl AsRef<[u8]>) -> Option<NativePixels> {
+        Self::process_image(decode_image_bytes(data.as_ref()).ok()?)
     }
 
+    #[must_use]
     pub fn metadata_from_rgba(
         geometry: ResolvedImageGeometry,
         rgba: &[u8],
         mask_kind: ImageMaskKind,
         embedded: ImageEmbeddedMetadata,
     ) -> ImageMetadata {
-        let (raster_width, raster_height) = geometry.raster().dimensions();
-        let pixel = |x: u32, y: u32| {
-            let offset = ((y * raster_width + x) * 4) as usize;
-            [
-                rgba[offset],
-                rgba[offset + 1],
-                rgba[offset + 2],
-                rgba[offset + 3],
-            ]
-        };
-        let corners = [
-            pixel(0, 0),
-            pixel(raster_width - 1, 0),
-            pixel(raster_width - 1, raster_height - 1),
-            pixel(0, raster_height - 1),
-        ];
-        let most_frequent = |values: [[u8; 4]; 4], key: fn([u8; 4]) -> u32| {
-            let mut best = values[0];
-            let mut best_count = 0;
-            for candidate in values {
-                let count = values
-                    .iter()
-                    .filter(|value| key(**value) == key(candidate))
-                    .count();
-                if count > best_count {
-                    best = candidate;
-                    best_count = count;
-                }
-            }
-            best
-        };
-        let background = most_frequent(corners, |pixel| {
-            (u32::from(pixel[0]) << 16) | (u32::from(pixel[1]) << 8) | u32::from(pixel[2])
-        });
-        let mask = most_frequent(corners, |pixel| u32::from(pixel[3] == 0));
+        let dimensions = geometry.raster().dimensions();
+        let [red, green, blue] = most_frequent_corner_rgb(rgba, dimensions);
         ImageMetadata {
             layout: geometry.layout(),
             reported: geometry.reported(),
-            background: (u32::from(background[0]) << 16)
-                | (u32::from(background[1]) << 8)
-                | u32::from(background[2]),
-            background_transparent: mask[3] == 0,
+            background: u32::from_be_bytes([0, red, green, blue]),
+            background_transparent: most_frequent_corner(dimensions, |i| rgba[i + 3] == 0),
             mask: mask_kind,
             embedded,
         }
     }
 
     /// Decode SVG data through the platform SVG backend, returning RGBA pixels.
+    #[must_use]
     pub fn decode_svg_data(
         data: &[u8],
         size: ImageSizeSpec,
@@ -714,11 +693,11 @@ impl Decode {
         })
     }
 
-    /// Process decoded image: resize if needed, convert to RGBA
     /// Decode to NATIVE pixels. Sizing happens in `realize_bitmap`, which is
     /// the only place that knows both the native size and the requested one.
+    #[must_use]
     pub fn process_image(img: image::DynamicImage) -> Option<NativePixels> {
-        let rgba = img.to_rgba8();
+        let rgba = img.into_rgba8();
         Some(NativePixels::raster(
             rgba.width(),
             rgba.height(),
@@ -726,3 +705,7 @@ impl Decode {
         ))
     }
 }
+
+#[cfg(test)]
+#[path = "decode/tests/decode_test.rs"]
+mod tests;

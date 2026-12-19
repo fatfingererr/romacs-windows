@@ -1,6 +1,7 @@
 //! The primary window's native side: the winit window and its wgpu surface,
 //! and how text input is enabled on it.
 
+use romacs_display_protocol::px;
 use std::sync::Arc;
 
 use winit::dpi::{PhysicalPosition, PhysicalSize};
@@ -26,6 +27,25 @@ pub(crate) struct GuiFrameNativeWindowState {
 }
 
 impl GuiFrameNativeWindowState {
+    /// Start with the physical dimensions used to configure this surface.
+    pub(in crate::render_thread) fn configured(
+        window: Arc<dyn Window>,
+        surface: wgpu::Surface<'static>,
+        surface_config: wgpu::SurfaceConfiguration,
+        surface_backend: wgpu::Backend,
+        scale_factor: f64,
+    ) -> Self {
+        Self {
+            window,
+            surface: Some(surface),
+            surface_backend,
+            width: surface_config.width,
+            height: surface_config.height,
+            surface_config,
+            scale_factor,
+        }
+    }
+
     /// Whether the compositor blends this surface's alpha; on an opaque
     /// surface frame transparency would only darken the frame.
     pub(in crate::render_thread) fn composites_alpha(&self) -> bool {
@@ -49,7 +69,7 @@ impl GuiFrameNativeWindowState {
         SurfaceState::from_device_size(
             self.width,
             self.height,
-            DeviceScale::new(self.scale_factor as f32).expect("validated native scale"),
+            DeviceScale::new(px::narrow(self.scale_factor)).expect("validated native scale"),
         )
         .expect("validated native surface")
     }
@@ -64,37 +84,20 @@ impl GuiFrameNativeWindowState {
         device: &wgpu::Device,
         instance: &wgpu::Instance,
     ) -> bool {
-        if self.surface.is_none() {
-            return false;
-        }
+        let Some(surface) = self.surface.as_mut() else { return false };
+        let mut replaced = false;
         if self.surface_backend == wgpu::Backend::Gl {
-            let rebuilt = instance
-                .create_surface(self.window.clone())
-                .map_err(|error| {
-                    tracing::warn!("surface rebuild after resize failed: {error:?}");
-                    error
-                });
-            match rebuilt {
-                Ok(surface) => {
-                    self.surface = Some(surface);
-                    self.surface
-                        .as_ref()
-                        .expect("configured surface")
-                        .configure(device, &self.surface_config);
-                    return true;
+            match instance.create_surface(self.window.clone()) {
+                Ok(new) => {
+                    *surface = new;
+                    replaced = true;
                 }
-                Err(_) => {
-                    // Fall through to the in-place reconfigure: a stale-
-                    // geometry surface is still better than losing the
-                    // window's present path entirely.
-                }
+                // A stale surface is better than losing the present path.
+                Err(error) => tracing::warn!("surface rebuild after resize failed: {error:?}"),
             }
         }
-        self.surface
-            .as_ref()
-            .expect("configured surface")
-            .configure(device, &self.surface_config);
-        false
+        surface.configure(device, &self.surface_config);
+        replaced
     }
 }
 
@@ -129,13 +132,13 @@ impl NativeTextInputPolicy {
                 .with_hint_and_purpose(ImeHint::NONE, ImePurpose::Normal)
                 .with_cursor_area(
                     PhysicalPosition::new(
-                        self.initial_cursor_area.x as f64,
-                        self.initial_cursor_area.y as f64,
+                        f64::from(self.initial_cursor_area.x),
+                        f64::from(self.initial_cursor_area.y),
                     )
                     .into(),
                     PhysicalSize::new(
-                        self.initial_cursor_area.width as f64,
-                        self.initial_cursor_area.height as f64,
+                        f64::from(self.initial_cursor_area.width),
+                        f64::from(self.initial_cursor_area.height),
                     )
                     .into(),
                 );

@@ -7,11 +7,11 @@
 ;; buffers, built on `romacs-ui-motion':
 ;;
 ;; - Active level-1 section beacon with timed settle callback;
-;; - One-shot GPU washes (`flash') over heading, title, or block ranges;
+;; - One-shot GPU washes (`flash') over heading or title ranges;
 ;; - One-shot GPU `rule-sweep' gliding along a newly committed `-----' rule;
-;; - Pure newline commit classifier (`title', `heading', `block-end', `rule').
+;; - Pure newline commit classifier (`title', `heading', `rule').
 ;;
-;; Holds zero upward references to `romacs-org-chrome': callers pass narrow
+;; Holds zero upward references to `org-display-headings': callers pass narrow
 ;; arguments and callbacks so the module dependency graph stays strictly one-way.
 
 ;;; Code:
@@ -137,11 +137,20 @@ ANCHOR-FN receives the anchor marker; ON-SETTLE runs after SETTLE-SECONDS."
                                (when (buffer-live-p buf)
                                  (with-current-buffer buf (romacs-org-motion-stop-sweep)))))))))))
 
+;;;; Indirect clones
+
+(defun romacs-org-motion-forget ()
+  "Drop motion handles an indirect clone copied from its base buffer.
+Leave the base's timers, animations and markers running."
+  (setq romacs-org-motion--beacon-id nil romacs-org-motion--beacon-timer nil
+        romacs-org-motion--sweep-id nil romacs-org-motion--sweep-timer nil
+        romacs-org-motion--sweep-span nil romacs-org-motion--pending nil))
+
 ;;;; Newline commit classifier & queue
 
 (defun romacs-org-motion-classify-newline (beg end old-len)
   "Classify a single newline commit in BEG..END (replacing OLD-LEN chars).
-Return `title', `heading', `block-end', `rule', or nil."
+Return `title', `heading', `rule', or nil."
   (when (and (zerop old-len)
              (save-excursion (goto-char beg) (search-forward "\n" end t)))
     (save-excursion
@@ -151,7 +160,6 @@ Return `title', `heading', `block-end', `rule', or nil."
         (cond
          ((looking-at-p "^[ \t]*#\\+title:[ \t]*\\S-") 'title)
          ((looking-at-p "^\\*+ +\\S-") 'heading)
-         ((looking-at-p "^[ \t]*#\\+end_[^ \t\n]+") 'block-end)
          ((looking-at-p "^[ \t]*-\\{5,\\}[ \t]*$") 'rule))))))
 
 (defun romacs-org-motion-queue-newline (beg end old-len)

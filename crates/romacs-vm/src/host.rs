@@ -30,10 +30,18 @@ mod identity;
 mod inspect;
 mod isolate;
 mod process;
+#[cfg(target_os = "macos")]
+mod proc_table;
+#[cfg(target_os = "macos")]
+mod darwin;
+mod notify;
+#[cfg(unix)]
+mod platform;
 #[cfg(unix)]
 mod quit_wake;
 mod record;
 pub(crate) mod runtime_epoch;
+mod socket;
 mod store;
 #[cfg(unix)]
 mod sys;
@@ -76,14 +84,23 @@ pub(crate) use env::RUNTIME_EPOCH;
 pub use error::{c_error, c_number, error_text, words};
 
 pub use fs::{
-    DirEntry, FsUsage, Ids, Input, OpenOptions, Probe, ReadDir, absolute, access, canonicalize, chmod, clone_file, close_file, create_dir, private_file,
-    create_dir_all, entry_type, fchown, file_metadata, hard_link, inotify_add_watch, inotify_init, inotify_read, inotify_rm_watch, metadata,
-    names_working_directory, open_input, open_output, probe, read_dir, read_file, read_link, read_to_string, remove_dir, remove_file, rename,
-    rename_noreplace, set_times, statvfs, symlink, symlink_metadata, sync_all, sync_dir, temp_file, truncate, write,
+    DirEntry, FsUsage, Ids, Input, OpenOptions, Probe, ReadDir, absolute, access, canonicalize, entry_type, file_metadata, file_mode,
+    metadata, names_working_directory, open_input, probe, read_dir, read_file, read_link, read_to_string, statvfs, symlink_metadata,
 };
-pub use fs::{Failed, Found, Left, Recovery, file_mode, recovery, replace_file};
+pub use fs::output::{
+    chmod, clone_file, close_file, create_dir, create_dir_all, fchown, hard_link, open_output, remove_dir, remove_file, rename,
+    rename_noreplace, set_times, symlink, sync_all, sync_dir, temp_file, truncate, write,
+};
+// A file replaced whole, and what a failed replacement left (`replace_file`).
+pub use fs::output::{Failed, Found, Left, Recovery, private_file, recovery, replace_file};
 #[cfg(unix)]
-pub use fs::{directory_flags, filesystem_type, open_child_input, posix_acl, random_source, set_posix_acl};
+pub use fs::{open_child_input, posix_acl, random_source};
+#[cfg(unix)]
+pub use fs::output::set_posix_acl;
+#[cfg(target_os = "macos")]
+pub use fs::case_sensitive;
+#[cfg(target_os = "linux")]
+pub use fs::{directory_flags, filesystem_type};
 #[cfg(windows)]
 pub use fs::{NO_FOLLOW, access_rules, case_sensitive, copy_streams, replace_file_by, set_access_rules, set_umask, streams_fit, umask};
 
@@ -104,6 +121,8 @@ pub use liveness::{HeldLock, Liveness, LockText, hold_lock, lock_gone, lock_made
 #[cfg(windows)]
 pub use zone::{ZoneAt, ZoneTable, named_zone, system_zone};
 
+pub use notify::{inotify_add_watch, inotify_init, inotify_possible, inotify_read, inotify_rm_watch};
+
 pub use inspect::{
     InspectAnswer, inspect_answer_since, inspect_enabled, inspect_generation, inspect_listen, inspect_pending, inspect_publish, inspect_raise,
     inspect_stop, inspect_watch, note_ongoing_stall, note_stall, on_stall_take, stall_sample_cpu, stall_sample_state, stall_sample_unwatch,
@@ -119,7 +138,7 @@ pub use isolate::{
     fork_isolate, forked_child, forked_child_reset, interrupt_pending, isolate_wake_fd, limit_termination, open_gate, other_threads,
     process_pss, recv_packet, safepoint_pending, send_packet, set_nonblocking,
     socketpair, spawn_isolate, take_interrupt, take_terminate_quit, take_user_signal, take_user_signals, terminate_pending, thread_affinity,
-    thread_id, user_signal_waiting,
+    thread_id, user_signal_waiting, workers_possible,
 };
 // The signals a worker and a session take, and a mark twin's fork.
 #[cfg(unix)]
@@ -129,26 +148,28 @@ pub use isolate::{catch_isolate_signals, catch_user_signals, parent_pid, pidfd_s
 
 #[cfg(unix)]
 pub use quit_wake::{QuitWake, forget_quit_wake, made_quit_wake, quit_wake};
+
 pub use process::{
-    Family, Priority, Processors, account_names, child, close_standard_stream, command,
-    command_line_max, connect, connect_nonblocking, current_dir, current_exe, daemon, die_with_parent,
-    event_line, eventfd, foreign, group_by_gid, group_by_name,
-    listen, lookup_addresses, lower_priority, messages_to_stderr, os_release, pid, pidfd_open, pipe, processors, resolve,
-    set_daemon, set_messages_to_stderr, set_process_name, signal_text, sqlite_open, system_name,
+    Priority, Processors, account_names, child, close_standard_stream, command, command_line_max, current_dir, current_exe, daemon,
+    die_with_parent, event_line, eventfd, foreign, group_by_gid, group_by_name, lower_priority, messages_to_stderr, os_release, pid,
+    pidfd_open, pipe, processors, set_daemon, set_messages_to_stderr, set_process_name, signal_text, sqlite_open, system_name,
     termination_signal, user_by_name, user_by_uid, with_signals_blocked,
 };
-// What makes and signals processes, terminals and sockets, and a session's
-// keeper (`crate::keeper`): Windows has none of it yet.
-pub(crate) use process::LOCAL_SOCKET_PATH_MAX;
+// What makes and signals processes and terminals: Windows's is `proc_windows`.
+#[cfg(unix)]
+pub use process::{allocate_pty, catch_termination_signals, kill, open_tty, set_thread_name, set_umask, spawn_child, umask};
+pub(crate) use socket::LOCAL_SOCKET_PATH_MAX;
+pub use socket::{Family, connect, connect_nonblocking, listen, lookup_addresses, resolve};
+// Local sockets, and a session's keeper (`crate::keeper`), which Windows has not.
+#[cfg(unix)]
+pub use socket::{accept, connect_local, connect_local_nonblocking, keeper_attach, keeper_exec, keeper_heal, keeper_reconnect, listen_local};
 #[cfg(windows)]
-pub(crate) use process::{accept, connect_local, listen_local};
+pub(crate) use socket::{accept, connect_local, listen_local};
 #[cfg(windows)]
 pub(crate) use proc_windows::{connect_pipe, listen_pipe};
-#[cfg(unix)]
-pub use process::{
-    accept, allocate_pty, catch_termination_signals, connect_local, connect_local_nonblocking, keeper_attach, keeper_exec,
-    keeper_heal, keeper_reconnect, kill, listen_local, open_tty, set_thread_name, set_umask, spawn_child, umask,
-};
+
+#[cfg(target_os = "macos")]
+pub use proc_table::{ProcessRecord, Task, Usage, process_ids, process_record, process_state};
 
 pub use record::{
     Fact, FactClass, Mode, P_ENV, Pinned, Site, SiteGuard, begin_recipe, class, encoded, end_at_dump_point, enter_build, enter_record, form_site,
@@ -159,8 +180,8 @@ pub(crate) use record::{
 };
 
 pub use store::{
-    Flock, StoreOpen, agent_log_gate, close_on_exec, lock, open_store_dir, open_store_file, open_world_file, read_sealed, read_store_file,
-    sealed_memfd, write_store_file,
+    Flock, StoreOpen, agent_log_gate, close_on_exec, lock, open_own_executable, open_store_dir, open_store_file, open_world_file,
+    read_sealed, read_store_file, sealed_memfd, world_images_possible, write_store_file,
 };
 #[cfg(unix)]
 pub use store::{make_store_private, open_store_file_at, store_dir_is_empty};

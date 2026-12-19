@@ -3,7 +3,7 @@
 use super::*;
 use std::os::fd::{AsFd, FromRawFd, OwnedFd};
 
-/// How long a worker has to end after SIGTERM, past `isolate-kill-timeout',
+/// How long a worker has to end after SIGTERM, past `isolate-kill-timeout`,
 /// the spawner's own escalation while it lives.
 const TERMINATION_SECONDS: u32 = 2;
 
@@ -31,6 +31,10 @@ pub(super) fn strength(signal: i32) -> i32 {
 /// spawner PARENT checked against the pid this process has now (a parent
 /// gone before the prctl leaves another), the isolate signals caught, and
 /// descriptor FD taken as the control socket.
+///
+/// # Errors
+///
+/// Fails if the parent is gone or signal setup fails.
 pub fn worker_socket(fd: i32, parent: Option<i32>) -> std::result::Result<OwnedFd, String> {
     // Before any VM: a zygote must hold no thread, and an isolate inherits
     // whatever asks for them.

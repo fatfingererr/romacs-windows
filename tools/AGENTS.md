@@ -2,21 +2,21 @@
 Checks and runners for branches and builds.
 
 ## Boundary
-- A check lives here as a command a person, a lane and a build run alike; its
-  rules and lists live in `tools/lib/`, each with its tests in `tools/tests/`.
-- `tools/lib/impact.py` is the one map from changed paths to what must run: the
-  Rust tests (whole packages, single test files), the live harnesses, the
-  runtime Lisp for the Lisp tier, and the structural rules (`STRUCTURAL`,
-  `SLOW_RULES`, `CRATE_RULES`, `HARNESSES`). `tools/gate`, `tools/dev-check` and
-  the train's tier 1 ask it; `python3 -B tools/lib/impact.py plan` prints it for
-  a shell. A rule about what reaches what goes there, with a case in
-  `tools/tests/test_impact.py`; no tool keeps a path list of its own.
-- `tools/lib/test_modules.py` folds a package's test files (romacs-vm's,
-  romacs-vm-gui's: `PACKAGES`, `FOLDED`) into one executable, `all`, or in
-  romacs-vm `gnu` for a file that boots GNU's Lisp; `targets PACKAGE` names
-  what a check builds.
-- `tools/gate` runs its inner half from a frozen copy of itself outside the
-  tree, so that half imports nothing from `tools/lib/`.
+- Commands live in `tools/`, shared rules in `tools/lib/`, tests in `tools/tests/`.
+- `tools/lib/git_changes.py` lists paths since the merge base for a worktree
+  or a frozen tree. Include both sides of renames.
+- `tools/lib/impact.py` alone maps paths to Python suites, Rust packages and
+  tests, live harnesses, runtime Lisp and structural rules (`STRUCTURAL`,
+  `SLOW_RULES`, `CRATE_RULES`, `HARNESSES`). Add a rule there with a case in
+  `tools/tests/test_impact.py`. The gate and dev-check use the same map.
+  Run `python3 -B tools/lib/impact.py plan` to see the selection.
+- `tools/lib/test_modules.py` folds romacs-vm and romacs-vm-gui test files into
+  `all`, or `gnu` for VM tests that boot GNU Lisp. Use `targets PACKAGE` to
+  list the build targets.
+- `tools/gate` runs its frozen inner script outside the tree. That script
+  imports nothing from `tools/lib/`. The gate, dev-check, dev-loop and
+  check-derived read missing tool paths from environment.d/40-romacs-pins.conf.
+  Explicit settings win.
 
 ## Contracts
 - A finding gives where, what and after `; fix:` how, on one line.
@@ -46,6 +46,9 @@ Checks and runners for branches and builds.
 - Use Git's NUL-delimited output (`-z`) when reusing paths to avoid Git quoting.
 
 ## Decisions
+- `make quick` uses the same map for focused checks. Only the edit loop
+  omits dependent crates and automatic structural checks. A standalone tool
+  in `PYTHON_ONLY` reaches its Python suite in the small gate and dev-check.
 - `tools/dev-check` runs what `impact.py` selects but `SLOW_RULES` (they run the compiler). For
   everything it runs the structural and non-incremental tests only, then exits 2 naming
   `python3 tools/gate full`: the whole workspace is the gate's, under its memory cap.

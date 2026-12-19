@@ -1,6 +1,6 @@
 //! Symbol slot allocation, initial obarray membership, function cell
 //! definition, and special-variable declaration.
-use crate::{GeneratedName, Result, Slot, SpecialKind, Value, Vm, data, known, names, obarray, prim, slots};
+use crate::{GeneratedName, Name, Result, Slot, SpecialKind, Value, Vm, data, known, names, obarray, prim, slots};
 pub(crate) mod with_pos;
 
 /// Whether a function cell's definition is a macro, and its `(macro .
@@ -42,9 +42,9 @@ impl Vm {
             .checked_add(1)
             .ok_or("function version overflow")?;
         let old = std::mem::replace(&mut self.slots[slot].function, value);
-        self.charge_definition(old, value);
+        let (old, new) = (self.cell_code(old), self.cell_code(value));
+        self.request_code.charge_definition(&self.functions, old, new);
         let previous = std::mem::replace(&mut self.slots[slot].version, version);
-        self.slots[slot].is_macro = macro_cell != Value::NIL;
         self.slots[slot].macro_cell = macro_cell;
         self.world_version = world;
         self.command_set.changed(slot);
@@ -54,9 +54,24 @@ impl Vm {
         Ok(())
     }
 
-    /// Record whether `names` maps SLOT's name to SLOT.
-    pub(crate) fn set_initial_obarray(&mut self, slot: usize, interned: bool) {
-        self.slots.set_home(slot, if interned { slots::Home::Initial } else { slots::Home::Kept });
+    /// The function a function cell's VALUE runs: a private closure's,
+    /// also as a macro's `(macro . CLOSURE)`.
+    fn cell_code(&self, value: Value) -> Option<usize> {
+        let value = match self.cons_pair_if(value) {
+            Some((head, tail)) if head == Value::reference(self.names.get("macro").copied()? + 1, 7) => tail,
+            _ => value,
+        };
+        if Self::image_value(value) {
+            return None;
+        }
+        let closure = value.index_if(4)?;
+        Some(self.closures.get(closure)?.function)
+    }
+
+    /// SLOT lost its name in the initial obarray, but code still owns it.
+    pub(crate) fn detach_initial_symbol(&mut self, slot: usize) {
+        self.slots.assign_identity(slot, crate::expand::generated_id());
+        self.slots.set_home(slot, slots::Home::Kept);
         // A void symbol's interning changes no command.
         if self.slots.get(slot).is_some_and(|s| !matches!(s.function, Value::NIL | Value::UNBOUND)) {
             self.command_set.changed(slot);
@@ -71,7 +86,7 @@ impl Vm {
 
     /// Whether SLOT's symbol is one the collector reclaims once unreached:
     /// of an obarray of its own, or uninterned.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn reclaimable(&self, slot: usize) -> bool {
         self.slots.get(slot).is_some_and(|s| s.home.reclaimable())
     }
@@ -124,16 +139,16 @@ impl Vm {
         };
         self.symbol_names.push(name.to_owned());
         self.slots.push(Slot::with_home(home));
-        let was_unmade = self.unmade_specials.remove(name);
+        let was_unmade = self.specials.unmade.remove(name);
         if was_unmade { self.slots.set_special(i, true); }
         self.initialize_variable_redirect(name, i);
         self.initialize_annotation_slot(name, i);
         self.initialize_case_table_slot(name, i);
-        self.initialize_face_slot(name, i);
+        prim::Leaf::new(self).initialize_face_slot(name, i);
         self.initialize_environment_slot(name);
         self.initialize_c_special(name, i);
         if name == "charset-list" { self.ensure_charsets(); }
-        prim::initialize_coding_slot(self, name);
+        prim::Leaf::new(self).initialize_coding_slot(name);
         if was_unmade && name == "features" {
             // fns.c:6827: `features' starts as `(emacs)', materialized on
             // first intern so `Vm::new' leaves the heap empty.
@@ -144,8 +159,8 @@ impl Vm {
         // The first `obarray' is the variable, its slot kept as GNU's
         // `Vobarray' is its symbol's; one interned after it was uninterned
         // is a plain symbol, as in GNU.
-        if name == "obarray" && self.known_slots[known::Known::Obarray as usize] == usize::MAX {
-            self.known_slots[known::Known::Obarray as usize] = i;
+        if name == "obarray" && self.slots.known[known::Known::Obarray as usize] == usize::MAX {
+            self.slots.known[known::Known::Obarray as usize] = i;
             let cell_value = self.allocate_object(data::Object::Obarray(Box::new(obarray::Obarray::new(3, true))));
             self.set_var(i, cell_value);
             self.slots.set_special(i, true);
@@ -153,18 +168,28 @@ impl Vm {
         i
     }
 
+    pub(crate) fn name_slot(&mut self, name: &Name) -> usize {
+        match name {
+            Name::Source(source) => self.slot(source),
+            Name::Generated(id) => self.intern_generated(*id),
+        }
+    }
+
+    /// Retain the identity of an uninterned symbol, even when its spelling
+    /// matches an interned one. Compiler temporaries acquire a slot on demand.
+    pub(crate) fn intern_generated(&mut self, id: GeneratedName) -> usize {
+        if let Some(slot) = self.slots.generated_slot(id) {
+            return slot;
+        }
+        let slot = self.slots.len();
+        self.symbol_names.push(format!("#:vm2-temp-{id}"));
+        self.slots.push(Slot::new());
+        self.slots.assign_identity(slot, id);
+        slot
+    }
+
     pub(crate) fn generated_symbol(&mut self, id: GeneratedName) -> Value {
-        let slot = if let Some(&slot) = self.generated_symbols.get(&id) {
-            slot
-        } else {
-            let slot = self.slots.len();
-            self.symbol_names.push(format!("#:vm2-temp-{id}"));
-            self.slots.push(Slot::new());
-            self.generated_symbols.insert(id, slot);
-            self.generated_slots.insert(slot, id);
-            slot
-        };
-        Value::reference(slot + 1, 7)
+        Value::reference(self.intern_generated(id) + 1, 7)
     }
 
     /// How the compiler treats NAME, for cache validity: the two kinds of

@@ -23,7 +23,6 @@ pub(crate) struct Pipelines {
     pub(crate) grayscale_glyph: DeferredResource<wgpu::RenderPipeline>,
     pub(crate) subpixel_glyph: DeferredResource<wgpu::RenderPipeline>,
     pub(crate) image: DeferredResource<wgpu::RenderPipeline>,
-    pub(super) surface_copy: DeferredResource<wgpu::RenderPipeline>,
     pub(super) native_copy: DeferredResource<wgpu::RenderPipeline>,
     pub(crate) composition: DeferredResource<wgpu::RenderPipeline>,
     pub(crate) opaque_image: DeferredResource<wgpu::RenderPipeline>,
@@ -74,7 +73,7 @@ pub(crate) struct VertexArenas {
     pub(crate) glyph: FrameVertexArena<GlyphVertex>,
     pub(crate) coverage: FrameVertexArena<CoverageGlyphInstance>,
     /// Textured quads drawn through the image pipelines (inline/floating
-    /// images, videos, WebViews, blits, transition quads).
+    /// images, videos, `WebViews`, blits, transition quads).
     pub(crate) image: FrameVertexArena<GlyphVertex>,
     /// Solid-color vertex quads (overlays, rules, panes, effects).
     pub(crate) rect: FrameVertexArena<RectVertex>,
@@ -150,7 +149,6 @@ mod deferred_tests {
             ("grayscale_glyph", &renderer.pipelines.grayscale_glyph),
             ("subpixel_glyph", &renderer.pipelines.subpixel_glyph),
             ("image", &renderer.pipelines.image),
-            ("surface_copy", &renderer.pipelines.surface_copy),
             ("native_copy", &renderer.pipelines.native_copy),
             ("composition", &renderer.pipelines.composition),
             ("opaque_image", &renderer.pipelines.opaque_image),
@@ -162,7 +160,7 @@ mod deferred_tests {
             .device
             .push_error_scope(wgpu::ErrorFilter::Validation);
         for (name, pipeline) in pipelines {
-            let _ = std::ops::Deref::deref(pipeline);
+            let _: &wgpu::RenderPipeline = pipeline;
             assert!(pipeline.is_ready(), "{name} did not finish compilation");
         }
         assert!(pollster::block_on(errors.pop()).is_none());

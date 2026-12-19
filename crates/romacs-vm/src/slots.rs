@@ -10,7 +10,7 @@
 //! card does not compile. The collector's own rewrite (`collector_iter_mut`) changes where
 //! values are, not which, and marks nothing. Mutable slot access also sets
 //! the symbol's written-since-restore bit, which outlives collections.
-use crate::Value;
+use crate::{GeneratedName, HashMap, Value, known};
 
 /// Slots to a card.
 const CARD: usize = 64;
@@ -36,15 +36,12 @@ pub(crate) struct Slot {
     /// variable binds it dynamically.
     pub(crate) declared_special: bool,
     pub(crate) written_since_restore: bool,
-    /// Whether `function` holds a macro expander rather than a callable.
-    pub(crate) is_macro: bool,
-    /// A macro's function cell as GNU's `symbol-function` reads it: the
-    /// `(macro . EXPANDER)` cons, whose cdr is `function`. Nil unless
-    /// `is_macro`; written with it by `Vm::define_function` alone.
+    /// The `(macro . EXPANDER)` cons returned by `symbol-function`, or
+    /// nil for a non-macro. Its cdr is `function` (see `Vm::define_function`).
     pub(crate) macro_cell: Value,
-    /// A built-in condition whose properties are not on `plist` yet
-    /// (`Vm::observe_condition`).
-    pub(crate) condition_pending: bool,
+    /// A built-in symbol whose initial properties aren't on `plist` yet
+    /// (`Vm::observe_builtin_plist`).
+    pub(crate) builtin_plist_pending: bool,
     /// Which obarray holds the symbol, and so whether the collector may
     /// reclaim it.
     pub(crate) home: Home,
@@ -67,12 +64,18 @@ pub(crate) enum Home {
 }
 impl Home {
     /// Whether the collector reclaims the symbol once unreached.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn reclaimable(self) -> bool {
         matches!(self, Home::Custom | Home::Uninterned)
     }
 }
 impl Slot {
+    /// Whether the stored definition is a macro, even when expansion is inhibited.
+    #[inline]
+    pub(crate) fn is_macro(&self) -> bool {
+        self.macro_cell != Value::NIL
+    }
+
     pub(crate) const fn new() -> Self {
         Self {
             value: Value::UNBOUND,
@@ -82,9 +85,8 @@ impl Slot {
             localness: crate::Localness::Never,
             declared_special: false,
             written_since_restore: false,
-            is_macro: false,
             macro_cell: Value::NIL,
-            condition_pending: false,
+            builtin_plist_pending: false,
             home: Home::Kept,
         }
     }
@@ -97,13 +99,13 @@ impl Slot {
 impl Slot {
     /// The value cell as stored, past the funnel: what the collector
     /// reads (`PAST_THE_BARRIER` holds its files).
-    #[inline(always)]
+    #[inline]
     pub(crate) fn raw_value(&self) -> Value {
         self.value
     }
     /// As `raw_value`, to rewrite in place (the collector's forwarding, the
     /// restore's relocation).
-    #[inline(always)]
+    #[inline]
     pub(crate) fn raw_value_mut(&mut self) -> &mut Value {
         &mut self.value
     }
@@ -113,57 +115,63 @@ impl crate::Vm {
     /// SLOT's value cell: the stored value, no buffer-local, forwarding or
     /// watcher (`Vm::variable_value` reads those on top of it). Every read of
     /// a value cell enters here.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn var(&self, slot: usize) -> Value {
         self.slots[slot].value
     }
     /// Store VALUE in SLOT's value cell, through the slot's write handout
     /// (its card, its written bit). Every write enters here.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn set_var(&mut self, slot: usize, value: Value) {
         self.slots[slot].value = value;
     }
     /// Attempt the same store, leaving bounds failures to the caller.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn try_set_var(&mut self, slot: usize, value: Value) -> bool {
         let Some(slot) = self.slots.write_handout(slot) else { return false };
         slot.value = value;
         true
     }
     /// Store VALUE in SLOT's value cell, as `set_var`; the value it held.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn replace_var(&mut self, slot: usize, value: Value) -> Value {
         std::mem::replace(&mut self.slots[slot].value, value)
     }
     /// The current buffer's cell: the buffer its slot holds, nil before the
     /// first one.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn buffer_cell(&self) -> Value {
-        self.slots[self.known_captured(crate::known::Known::CurrentBuffer)].value
+        self.var(self.known_captured(crate::known::Known::CurrentBuffer))
     }
     /// Make VALUE the current buffer's cell's value.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn set_buffer_cell(&mut self, value: Value) {
-        let slot = self.known_captured(crate::known::Known::CurrentBuffer);
-        self.slots[slot].value = value;
+        self.set_var(self.known_captured(crate::known::Known::CurrentBuffer), value);
     }
     /// As `set_buffer_cell`; the value it held.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn replace_buffer_cell(&mut self, value: Value) -> Value {
-        let slot = self.known_captured(crate::known::Known::CurrentBuffer);
-        std::mem::replace(&mut self.slots[slot].value, value)
+        self.replace_var(self.known_captured(crate::known::Known::CurrentBuffer), value)
     }
     /// Whether SLOT's function cell holds a macro expander, while user macros
     /// are not temporarily inhibited (`annotations.rs`).
-    #[inline(always)]
+    #[inline]
     pub(crate) fn is_macro(&self, slot: usize) -> bool {
-        !self.macros_inhibited && self.slots.get(slot).is_some_and(|cell| cell.is_macro)
+        !self.macros_inhibited && self.slots.get(slot).is_some_and(Slot::is_macro)
     }
 }
 
-#[derive(Default, romacs_snapshot::Snapshot)]
+#[derive(romacs_snapshot::Snapshot)]
 pub(crate) struct Slots {
     list: Vec<Slot>,
+    /// Slots reserved for reuse by a custom obarray or `make-symbol`.
+    free: Vec<usize>,
+    /// Rust's built-in names, resolved on first use (`usize::MAX` until then).
+    pub(crate) known: [usize; known::KNOWN_COUNT],
+    /// `nil` and `t` have no slot. Their names are unconditional roots.
+    pub(crate) constant_names: [Value; 2],
+    by_id: HashMap<GeneratedName, usize>,
+    by_slot: HashMap<usize, GeneratedName>,
     /// By slot, the Lisp string its symbol was made with or `symbol-name`
     /// kept (UNBOUND for none yet): a heap value of the slot, under its
     /// card, marked and moved with it.
@@ -173,22 +181,37 @@ pub(crate) struct Slots {
     cards: Vec<u8>,
 }
 
+impl Default for Slots {
+    fn default() -> Self {
+        Self {
+            list: Vec::new(),
+            free: Vec::new(),
+            known: [usize::MAX; known::KNOWN_COUNT],
+            constant_names: [Value::UNBOUND; 2],
+            by_id: HashMap::default(),
+            by_slot: HashMap::default(),
+            names: Vec::new(),
+            cards: Vec::new(),
+        }
+    }
+}
+
 impl std::ops::Deref for Slots {
     type Target = [Slot];
-    #[inline(always)]
+    #[inline]
     fn deref(&self) -> &[Slot] {
         &self.list
     }
 }
 impl std::ops::Index<usize> for Slots {
     type Output = Slot;
-    #[inline(always)]
+    #[inline]
     fn index(&self, i: usize) -> &Slot {
         &self.list[i]
     }
 }
 impl std::ops::IndexMut<usize> for Slots {
-    #[inline(always)]
+    #[inline]
     fn index_mut(&mut self, i: usize) -> &mut Slot {
         self.write_handout(i).expect("a slot and its write card")
     }
@@ -202,15 +225,44 @@ impl<'a> IntoIterator for &'a Slots {
 }
 
 impl Slots {
-    /// Slot I as the collector writes it (`reclaim_obarray_symbols`), past
-    /// the barrier's hooks.
-    pub(crate) fn collector_slot_mut(&mut self, i: usize) -> &mut Slot {
-        &mut self[i]
+    /// Syntax retained for future expansion must keep naming this symbol
+    /// after a new symbol takes its spelling in the initial obarray.
+    pub(crate) fn assign_identity(&mut self, slot: usize, id: GeneratedName) {
+        self.by_id.insert(id, slot);
+        self.by_slot.insert(slot, id);
+    }
+    pub(crate) fn identity(&self, slot: usize) -> Option<GeneratedName> {
+        self.by_slot.get(&slot).copied()
+    }
+    pub(crate) fn generated_slot(&self, id: GeneratedName) -> Option<usize> {
+        self.by_id.get(&id).copied()
+    }
+    pub(crate) fn has_generated(&self) -> bool {
+        !self.by_slot.is_empty()
+    }
+    pub(crate) fn free_slots(&self) -> &[usize] {
+        &self.free
+    }
+    pub(crate) fn reuse(&mut self, home: Home) -> Option<usize> {
+        let slot = self.free.pop()?;
+        self.set_home(slot, home);
+        Some(slot)
+    }
+    /// Invalidate cached calls and both directions of the old identity
+    /// before the collector makes this slot available for reuse.
+    pub(crate) fn collector_reclaim_symbol(&mut self, slot: usize) {
+        let version = self[slot].version.checked_add(1).expect("symbol version exhausted");
+        self[slot] = Slot { version, ..Slot::new() };
+        self.set_name(slot, Value::UNBOUND);
+        if let Some(id) = self.by_slot.remove(&slot) {
+            self.by_id.remove(&id);
+        }
+        self.free.push(slot);
     }
     /// Slot I, about to be written: its card set and its symbol marked
     /// written since the world's restore (`romacs--written-p`). Every
     /// handout of a writable slot ends here.
-    #[inline(always)]
+    #[inline]
     fn write_handout(&mut self, i: usize) -> Option<&mut Slot> {
         let slot = self.list.get_mut(i)?;
         *self.cards.get_mut(i / CARD)? = 1;
@@ -218,7 +270,7 @@ impl Slots {
         Some(slot)
     }
     /// Slot I as the VM's own startup state writes it (a built-in
-    /// condition's, `Vm::observe_condition`): its card set, as for any
+    /// symbol's, `Vm::observe_builtin_plist`): its card set, as for any
     /// write, but no write since the restore, which only Lisp makes.
     pub(crate) fn startup_slot_mut(&mut self, i: usize) -> &mut Slot {
         self.cards[i / CARD] = 1;
@@ -291,9 +343,9 @@ impl Slots {
     pub(crate) fn collector_iter_mut(&mut self) -> std::slice::IterMut<'_, Slot> {
         self.list.iter_mut()
     }
-    /// Every slot's name, for the collector to rewrite.
-    pub(crate) fn collector_names_mut(&mut self) -> std::slice::IterMut<'_, Value> {
-        self.names.iter_mut()
+    /// All name roots, including `nil` and `t`, for the collector to rewrite.
+    pub(crate) fn collector_names_mut(&mut self) -> impl Iterator<Item = &mut Value> {
+        self.names.iter_mut().chain(&mut self.constant_names)
     }
 }
 
@@ -302,8 +354,7 @@ mod tests {
     use super::Slot;
     use crate::{Value, Vm};
 
-    /// `is_macro` sits in padding; a macro's cell (`macro_cell`) is the one
-    /// word added to the four cells and the version.
+    /// The macro cons adds one word to the four cells and the version.
     #[test]
     fn slot_size_holds_its_cells_and_a_macros_cons() {
         assert_eq!(std::mem::size_of::<Slot>(), 48);
@@ -317,12 +368,19 @@ mod tests {
         let temp = vm.slot("c5-temp-sym");
         let slot = vm.var(temp).index_if(7).unwrap() - 1;
         assert!(vm.is_macro(slot));
+        let old_id = vm.slots.identity(slot).unwrap();
+        assert_eq!(vm.slots.generated_slot(old_id), Some(slot));
         vm.eval_source("(setq c5-temp-sym nil)").unwrap();
         vm.collect_garbage();
         assert!(!vm.is_macro(slot));
+        assert_eq!(vm.slots.identity(slot), None);
+        assert_eq!(vm.slots.generated_slot(old_id), None);
         vm.eval_source("(setq c5-temp-sym (make-symbol \"fresh\"))").unwrap();
         let fresh_slot = vm.var(temp).index_if(7).unwrap() - 1;
         assert_eq!(fresh_slot, slot);
+        let fresh_id = vm.slots.identity(slot).unwrap();
+        assert_ne!(fresh_id, old_id);
+        assert_eq!(vm.slots.generated_slot(fresh_id), Some(slot));
         assert!(!vm.is_macro(fresh_slot));
         assert_eq!(vm.slots[fresh_slot].function, Value::UNBOUND);
         assert_eq!(vm.eval_source("(symbol-function c5-temp-sym)").unwrap().display().unwrap(), "nil");

@@ -6,7 +6,7 @@ use winit::window::WindowId;
 
 impl RenderApp {
     /// Called only for the exact currently pending native window. Late events
-    /// for an older WindowId never enter this boundary.
+    /// for an older `WindowId` never enter this boundary.
     pub(super) fn retire_pending_primary(&mut self) {
         let frame = self.frame_windows.primary_event_frame_id();
         self.cancel_gpu_startup();
@@ -82,7 +82,7 @@ impl ApplicationHandler for RenderApp {
         self.flush_surface_pointer(romacs_display_protocol::frame_time::observe_platform_now());
         self.handle_about_to_wait(event_loop);
         // Readiness decided in this pass goes out with it.
-        self.send_answers();
+        self.send_answers(event_loop);
     }
 
     fn proxy_wake_up(&mut self, _event_loop: &dyn ActiveEventLoop) {

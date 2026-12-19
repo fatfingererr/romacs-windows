@@ -1,6 +1,6 @@
 //! What makes a process or a pipe on Windows, and signals or ends one: a
 //! child started with `CreateProcessW` on pipes, as Unix's
-//! (`make_unix.rs`) on its descriptors, and `call-process`'s child on its
+//! (`spawn.rs`) on its descriptors, and `call-process`'s child on its
 //! input file and its output, and a local stream socket, listening or
 //! connected, on the wait registry. A terminal and an Internet socket are
 //! refused yet, with the `file-error` a failed one signals.
@@ -9,6 +9,7 @@
 //! pty can be allocated: `process-tty-name` then says nil.
 #[expect(clippy::wildcard_imports, reason = "a part of the module above, split by system")]
 use super::*;
+use crate::subprocess::Address;
 use crate::host::proc_windows;
 use crate::subprocess::endpoint::{Endpoint, Registration};
 use std::os::windows::io::OwnedHandle;
@@ -38,7 +39,7 @@ impl Leaf<'_> {
         let mut channel = Channel::default();
         channel.infd = Some(self.source(proc_windows::add_reader(output.ours), "Creating pipe")?);
         channel.outfd = Some(self.source(proc_windows::add_writer(input.ours), "Creating pipe")?);
-        let run = self.sym("run");
+        let run = self.intern("run");
         self.process_mut(proc).set(Slot::Status, run);
         let stdio = [&input.theirs, &output.theirs, error.as_ref().unwrap_or(&output.theirs)];
         let spec = proc_windows::Spawn { program, args, env, dir, stdio, verbatim, apart: false };
@@ -52,24 +53,14 @@ impl Leaf<'_> {
         };
         channel.pidfd = Some(Endpoint::Source(exit));
         channel.pid = pid;
-        let filter = self.process(proc)?.get(Slot::Filter);
-        let command = self.process(proc)?.get(Slot::Command);
-        channel.reading = filter != Value::TRUE && command != Value::TRUE;
-        let p = self.process_mut(proc);
-        p.pid = i64::from(pid);
-        p.alive = true;
-        p.pty_in = false;
-        p.pty_out = false;
+        self.process_mut(proc).started(&mut channel, i64::from(pid), None, false, false);
         self.attach_channel(proc, channel);
-        if stderrproc != Value::NIL && let Some(c) = self.channel_mut(stderrproc) {
-            c.child_stdout = None;
-        }
+        if let Some(c) = self.channel_mut(stderrproc) { c.child_stdout = None; }
         Ok(proc)
     }
     /// STDERRPROC's pipe's write end, a duplicate for the child, as Unix's
     /// spawn takes it: its own output end closed first.
     fn stderr_end(&mut self, stderrproc: Value) -> Result<Option<OwnedHandle>> {
-        if stderrproc == Value::NIL { return Ok(None); }
         let end = self.channel_mut(stderrproc).and_then(|c| {
             c.outfd = None;
             c.child_stdin = None;
@@ -98,7 +89,11 @@ impl Leaf<'_> {
         self.attach_channel(proc, channel);
         Ok(proc)
     }
-    /// The network half of make-network-process, as Unix's (`make_unix.rs`)
+    /// The null device, as an output's end (`process_send_eof`).
+    pub(super) fn open_null(&mut self) -> Result<Endpoint> {
+        sp::null_end().map_err(|e| self.file_errno("Opening null device", &e))
+    }
+    /// The network half of make-network-process, as Unix's (`network.rs`)
     /// for a local stream socket, or a named pipe found through a file: listen
     /// (SERVER) or connect at its path, its sources in the wait registry. Returns (LOCAL REMOTE PORT), or
     /// (failed . ERROR) for a :nowait connection that failed. A :nowait one
@@ -115,7 +110,7 @@ impl Leaf<'_> {
                     .and_then(|file| if server { crate::host::listen_pipe(&file) } else { crate::host::connect_pipe(&file) });
                 (name, made)
             }
-            Target::Local(name) if server && name.len() > max =>
+            Target::Local(name) if name.len() > max =>
                 return Err(Fault::Error(format!("Service name too long: {} ({} bytes, maximum {max})", String::from_utf8_lossy(&name), name.len()))),
             Target::Local(name) => {
                 let made = crate::host::file_path(name.clone())
@@ -138,9 +133,9 @@ impl Leaf<'_> {
         channel.reading = server || (filter != Value::TRUE && !nowait);
         if nowait { channel.connecting = Some(Vec::new()); }
         self.attach_channel(proc, channel);
-        let path = self.address_lisp(&sp::Address::Local(name));
+        let path = self.address_lisp(Some(Address::Local(name)));
         if server { return Ok(self.list(&[path, Value::NIL, Value::NIL])); }
-        let own = own.map_or(Value::NIL, |a| self.address_lisp(&a));
+        let own = self.address_lisp(own);
         Ok(self.list(&[own, path, Value::NIL]))
     }
     /// A client connection that failed with ERROR: GNU's file error, which a
@@ -149,14 +144,14 @@ impl Leaf<'_> {
         let fault = self.file_errno_data("make client process failed", error, contact);
         match fault {
             Fault::Signal(condition, data) if nowait => {
-                let failed = self.sym("failed");
+                let failed = self.intern("failed");
                 let error = self.cons(condition, data);
                 Ok(self.cons(failed, error))
             }
             fault => Err(fault),
         }
     }
-    /// call_process's child, as Unix's (`make_unix.rs`): ARGV with ENV in
+    /// call_process's child, as Unix's (`spawn.rs`): ARGV with ENV in
     /// DIR reading INFILE (a Lisp name, `null-device` too), its output to a
     /// pipe, the null device or a file made anew, its errors with it or to
     /// their own; in a job of its own. Its pid and output pipe; or None when
@@ -164,8 +159,7 @@ impl Leaf<'_> {
     /// outlives the call and this session, as Linux's, and the reaper of
     /// deleted children takes its exit. Its wait watches its exit by a
     /// source of its own (`host::pidfd_open`), the spawn's closed here.
-    #[expect(clippy::too_many_arguments, reason = "Unix's, which takes them all")]
-    pub(crate) fn call_process_spawn(&mut self, call: CallSpec) -> Result<Option<(i32, Option<Endpoint>)>> {
+    pub(in crate::prim::leaf) fn call_process_spawn(&mut self, call: CallSpec) -> Result<Option<(i32, Option<Endpoint>)>> {
         let CallSpec { argv, env, dir, infile, output, error, wait, verbatim } = call;
         let (argv, env, dir, infile) = (&argv[..], &env[..], &dir[..], &infile[..]);
         let Some((program, rest)) = argv.split_first() else { return Err(Fault::Error("No program to run".into())) };
@@ -179,7 +173,7 @@ impl Leaf<'_> {
             reader = Some(self.source(proc_windows::add_reader(pipe.ours), "Creating process pipe")?);
             pipe.theirs
         };
-        let err = match error { CallOutput::Same => None, spec => self.child_output(spec, "Cannot redirect stderr")? };
+        let err = self.child_output(error, "Cannot redirect stderr")?;
         let stdio = [&input, &out, err.as_ref().unwrap_or(&out)];
         let spec = proc_windows::Spawn { program, args: rest, env, dir, stdio, verbatim, apart: !wait };
         let (pid, exit) = proc_windows::spawn(&spec).map_err(|e| self.file_errno("Spawning child process", &e))?;
@@ -197,7 +191,7 @@ impl Leaf<'_> {
     }
     /// A call-process child's output end for SPEC: the null device for a
     /// discard, the file SPEC names made anew (the error of WHAT if it
-    /// cannot be), or None for a pipe.
+    /// cannot be), or None for the normal output stream.
     fn child_output(&mut self, spec: CallOutput, what: &str) -> Result<Option<OwnedHandle>> {
         Ok(match spec {
             CallOutput::Discard => Some(crate::host::open_output(r"\\.\NUL", crate::host::OpenOptions::new().write(true))
@@ -205,7 +199,7 @@ impl Leaf<'_> {
             CallOutput::File(name) => Some(crate::host::file_path(name.clone())
                 .and_then(|path| crate::host::open_output(path, crate::host::OpenOptions::new().write(true).create(true).truncate(true)))
                 .map_err(|e| { let file = self.make_string(name, false); self.file_errno_value(what, &e, file) })?.into()),
-            CallOutput::Pipe | CallOutput::Same => None,
+            CallOutput::Output => None,
         })
     }
     /// process_send_signal: SIGNO to PROC's child, if it runs, through what
@@ -214,7 +208,8 @@ impl Leaf<'_> {
     /// done another way.
     pub(crate) fn process_send_signal(&mut self, proc: Value, signo: i32, _: Value) -> Out {
         self.signal_target(proc)?;
-        let (pid, alive) = { let p = self.process(proc)?; (p.pid as i32, p.alive) };
+        let (pid, alive) = { let p = self.process(proc)?; (p.pid, p.alive) };
+        let pid = i32::try_from(pid).map_err(|_| Fault::Error("Invalid process ID".into()))?;
         if alive && let Err(error) = sp::signal(pid, signo) {
             if error.kind() == std::io::ErrorKind::Unsupported { return Err(Fault::Error(error.to_string())); }
             return Err(self.file_errno("Signalling a process", &error));
@@ -224,10 +219,11 @@ impl Leaf<'_> {
     /// delete-process's kill of a real process: its job ended, its input
     /// aborted (a write in flight cancelled), its exit left to the reaper.
     pub(crate) fn process_kill_for_delete(&mut self, proc: Value) -> Result<bool> {
-        self.process_mut(proc).raw_status = None;
-        let (alive, pid) = { let p = self.process(proc)?; (p.alive, p.pid as i32) };
-        if alive {
-            self.process_mut(proc).alive = false;
+        let p = self.process_mut(proc);
+        p.raw_status = None;
+        let pid = p.pid;
+        if std::mem::take(&mut p.alive) {
+            let pid = i32::try_from(pid).map_err(|_| Fault::Error("Invalid process ID".into()))?;
             let _ = sp::signal(pid, KILL);
             if let Some(Some(Endpoint::Source(input))) = self.channel_mut(proc).map(|c| c.outfd.take()) {
                 proc_windows::abort(input.0);
@@ -238,8 +234,8 @@ impl Leaf<'_> {
         let status = self.process(proc)?.get(Slot::Status);
         let symbol = self.pair(status).map_or(status, |(head, _)| head);
         if symbol != self.intern("signal") && symbol != self.intern("exit") {
-            let signal = self.sym("signal");
-            let status = self.list(&[signal, fixnum(KILL.into())]);
+            let signal = self.intern("signal");
+            let status = self.list(&[signal, Value::expect_fixnum(KILL)]);
             self.process_mut(proc).set(Slot::Status, status);
         }
         self.process_tick(proc);

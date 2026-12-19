@@ -1,4 +1,4 @@
-;;; romacs-mcp-arguments.el --- What a refused tool argument says -*- lexical-binding: t; -*-
+;;; romacs-mcp-arguments.el --- Reading tool arguments, and refusing them -*- lexical-binding: t; -*-
 
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
@@ -6,7 +6,7 @@
 ;;; Commentary:
 
 ;; A tool call naming an argument its schema does not take is refused,
-;; never run with the argument dropped (romacs-mcp.el `romacs-mcp--arguments').
+;; never run with the argument dropped (romacs-mcp-protocol.el `romacs-mcp--arguments').
 ;; The refusal says what to send instead: a close field when one is near,
 ;; else the fields taken.  A client whose tool list came from another build
 ;; or an earlier session of the server sends fields that list shows and
@@ -17,6 +17,11 @@
 
 (require 'cl-lib)
 (require 'subr-x)
+
+(defun romacs-mcp-arg (arguments name)
+  "ARGUMENTS' NAME, JSON null as nil."
+  (let ((value (gethash name arguments)))
+    (unless (eq value :null) value)))
 
 (defconst romacs-mcp--argument-aliases
   '(("log" . "output") ("logFile" . "output"))

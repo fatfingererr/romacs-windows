@@ -23,7 +23,7 @@ fn twin_parsers_parse_an_edit_once() {
             (prog1 (twin-string p) (treesit-parser-delete p))))) \
         (twin-string twin-a) (twin-string twin-b) (setq seen-a nil seen-b nil))");
     vm.eval_source(&setup).unwrap();
-    let check = |vm: &mut Vm, form: &str| vm.eval_source(form).and_then(|v| v.display()).unwrap();
+    let check = |vm: &mut Vm, form: &str| super::eval_display(vm, form).unwrap();
     let compared = romacs_vm::treesit_comparisons_on_this_thread;
     // One edit, the parsers asked in turn: both trees are the text's parse,
     // and each parser is told the same change once.
@@ -121,6 +121,25 @@ fn twin_parsers_of_a_swapped_buffer_report_their_whole_text() {
         assert_eq!(romacs_vm::treesit_comparisons_on_this_thread() - before, 0);
         vm.eval_source("(kill-buffer x) (kill-buffer y)").unwrap();
     }
+}
+
+#[test]
+fn a_swapped_parser_reads_frozen_ranges_at_the_new_byte_offsets() {
+    let mut vm = gnu_lisp(&[]);
+    let answer = super::eval_display(&mut vm, &format!(r#"(progn {SYSTEM_SETUP}
+        (require 'treesit)
+        (let ((other (get-buffer-create "other")))
+          (with-current-buffer other (insert "/*é*/\nint b;\nint c;\n"))
+          (with-temp-buffer
+            (insert "/*a*/\nint a;\n")
+            (let ((p (treesit-parser-create 'c)))
+              (treesit-parser-set-included-ranges p (freeze '((7 . 13))))
+              (let ((old (treesit-parser-root-node p)))
+                (buffer-swap-text other)
+                (list (treesit-node-check old 'outdated)
+                      (frozen-p (treesit-parser-included-ranges p))
+                      (treesit-node-text (treesit-parser-root-node p))))))))"#));
+    assert_eq!(answer.as_deref(), Ok(r#"(t t "int b;")"#));
 }
 
 #[test]

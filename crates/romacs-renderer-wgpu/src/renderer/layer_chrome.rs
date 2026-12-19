@@ -1,6 +1,7 @@
 //! Cursor and window border phases of `render_frame_glyphs`
 //! (z-order steps 2-3 collection and step 8 draws).
 
+use super::geometry::add_rect;
 use romacs_display_protocol::frame_glyphs::FrameGlyph;
 
 use super::super::vertex::RectInstance;
@@ -8,16 +9,6 @@ use super::WgpuRenderer;
 use super::frame_pass::{ChromeLayerVertices, FrameParams, FramePassCtx};
 
 impl WgpuRenderer {
-    /// Collect cursor rects (inverse-video bg, front cursors) and window
-    /// borders.
-    pub(super) fn collect_chrome_layers(&mut self, params: &FrameParams<'_>) -> ChromeLayerVertices {
-        let mut borders = Vec::new();
-        for glyph in params.frame_glyphs.rows.loose_glyphs() {
-            self.push_border(&mut borders, glyph, params.offset);
-        }
-        self.chrome_layers(params, borders)
-    }
-
     /// The cursor layers of PARAMS' frame, over BORDERS, its window borders.
     /// A filled box cursor's body draws before the text, so the character
     /// under it draws over it inverse; bar, hbar and hollow cursors draw
@@ -33,7 +24,7 @@ impl WgpuRenderer {
     }
 
     /// Add GLYPH, when a window border, to OUT, cut to its clip's rows.
-    pub(super) fn push_border(&self, out: &mut Vec<RectInstance>, glyph: &FrameGlyph, (dx, dy): (f32, f32)) {
+    pub(super) fn push_border(out: &mut Vec<RectInstance>, glyph: &FrameGlyph, (dx, dy): (f32, f32)) {
         let FrameGlyph::Border { x, y, width, height, color, clip_rect, .. } = glyph else { return };
         let (mut top, mut height) = (*y, *height);
         if let Some(clip) = clip_rect {
@@ -42,7 +33,7 @@ impl WgpuRenderer {
             height = bottom - top;
         }
         if height > 0.0 {
-            self.add_rect(out, *x + dx, top + dy, *width, height, color);
+            add_rect(out, *x + dx, top + dy, *width, height, color);
         }
     }
 
@@ -75,10 +66,7 @@ impl WgpuRenderer {
         self.draw_quad_layer(&mut ctx.pass, ctx.pipes.quad(), cursor_bg_vertices);
     }
 
-    /// The light around lit cursors, drawn with the cursors, after text: the
-    /// cursor-only fast path draws over a retained cursorless scene, so light
-    /// drawn anywhere else would sit behind text in one frame and over it in
-    /// the next.
+    /// The light around lit cursors, drawn with the cursors, after text.
     pub(super) fn draw_cursor_glow(
         &mut self,
         render_pass: &mut wgpu::RenderPass<'_>,
@@ -88,7 +76,7 @@ impl WgpuRenderer {
         let Some(upload) = self.arenas.rounded.upload(&self.device, &self.queue, glow) else { return };
         render_pass.set_pipeline(pipeline);
         render_pass.set_vertex_buffer(0, upload.buffer_slice());
-        render_pass.draw(0..glow.len() as u32, 0..1);
+        render_pass.draw(0..crate::vertex::draw_count(glow), 0..1);
     }
 
     /// Draw front cursors and window borders (after text).

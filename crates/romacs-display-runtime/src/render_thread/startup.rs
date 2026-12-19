@@ -65,7 +65,7 @@ pub(super) struct StartingApp {
     phase: Phase,
     can_create_surfaces: bool,
     outcome: Rc<RefCell<Outcome>>,
-    /// The running app's shutdown cause, once it has one (`run').
+    /// The running app's shutdown cause, once it has one (`run`).
     ended: Rc<std::cell::Cell<Option<super::RenderShutdownReason>>>,
 }
 
@@ -123,7 +123,7 @@ impl ApplicationHandler for StartingApp {
         }
         // Readiness decided in this pass goes out with it.
         if let Phase::Preparing(app) | Phase::Running(app) = &mut self.phase {
-            app.send_answers();
+            app.send_answers(event_loop);
         }
     }
 }
