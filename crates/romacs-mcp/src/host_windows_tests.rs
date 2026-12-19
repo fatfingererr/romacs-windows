@@ -2,7 +2,7 @@
 //! what order, and what waits on what. Its sink here is memory, or one held.
 //! The editor's pipes kept from the processes the host starts. And the pipe
 //! its servers attach over.
-use super::{Listener, Outgoing, PipeStream, QUEUED, Stream, close_endpoint, inherit_flag, keep_editor_pipes, listen, listen_local, pipe};
+use super::{Ends, Outgoing, PipeStream, QUEUED, STOP_GRACE, Stream, close_endpoint, inherit_flag, keep_editor_pipes, listen_at, listen_local, pipe, wait_while_kept};
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
 use std::os::windows::io::AsRawHandle;
@@ -177,7 +177,7 @@ fn both(place: &Place) -> (PipeStream, PipeStream) {
 #[test]
 fn servers_attach_over_the_pipe_one_after_another() {
     let place = Place::new("turns");
-    let listener = Arc::new(listen(Some(&place.file())).unwrap());
+    let listener = Arc::new(listen_at(Some(&place.file())).unwrap());
     let serving = listener.clone();
     std::thread::spawn(move || {
         for stream in serving.incoming().map_while(Result::ok) {
@@ -313,7 +313,7 @@ fn both_ways_at_once_and_whole() {
 #[test]
 fn a_host_about_to_end_takes_its_file_away() {
     let place = Place::new("end");
-    let Listener::Pipe(_listening) = listen(Some(&place.file())).unwrap() else { panic!("no pipe") };
+    let Ends::Pipe(_listening) = listen_at(Some(&place.file())).unwrap().ends else { panic!("no pipe") };
     close_endpoint(Some(&place.file()));
     assert!(std::fs::symlink_metadata(place.file()).is_err());
     assert!(pipe::connect(&place.file(), Duration::ZERO).is_err());
@@ -355,9 +355,10 @@ fn a_harness_asked_to_stop_ends() {
         let mut child = std::process::Command::new(program).args(arguments)
             .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).spawn().unwrap();
         let stdin = Arc::new(Mutex::new(child.stdin.take()));
-        let stop = Arc::new(crate::Stop::new(stdin.clone()));
+        let listening = listen_at(Some(&place.file())).unwrap();
+        let stop = listening.stop.clone();
         let shared = crate::Shared { seq: 0, store: crate::Store::open(&place.0).unwrap(), attached: None, next_attachment: 0, stdin: stdin.clone(), closed: false };
-        crate::accept_clients(listen(Some(&place.file())).unwrap(), Arc::new(Mutex::new(shared)), Some(stop.clone()));
+        crate::accept_clients(listening, Arc::new(Mutex::new(shared)), true);
         let mut attached = reach(&place.file());
         writeln!(attached, r#"{{"attach":{{"from":1,"steal":false}}}}"#).unwrap();
         if line > 0 {
@@ -366,8 +367,8 @@ fn a_harness_asked_to_stop_ends() {
         }
         let started = Instant::now();
         writeln!(reach(&place.file()), r#"{{"stop":true}}"#).unwrap();
-        crate::wait_while_kept(&mut child, &place.0, &stop).unwrap();
-        assert_eq!(started.elapsed() >= crate::host_stop::STOP_GRACE, !ends_by_itself, "{program} took {:?}", started.elapsed());
+        wait_while_kept(&mut child, &place.0, &stop, &stdin).unwrap();
+        assert_eq!(started.elapsed() >= STOP_GRACE, !ends_by_itself, "{program} took {:?}", started.elapsed());
         close_endpoint(Some(&place.file()));
     }
 }

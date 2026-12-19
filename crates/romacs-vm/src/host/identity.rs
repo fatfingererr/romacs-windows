@@ -13,15 +13,10 @@
 #[cfg(any(windows, test))]
 #[path = "identity_rules.rs"]
 mod rules;
-#[cfg(unix)]
-#[path = "identity_unix.rs"]
-mod unix;
 #[cfg(windows)]
 #[path = "identity_windows.rs"]
 mod windows;
 
-#[cfg(unix)]
-pub use unix::{egid, euid, gid, uid};
 #[cfg(windows)]
 pub use rules::Sid;
 #[cfg(windows)]

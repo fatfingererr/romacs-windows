@@ -35,6 +35,10 @@ const ALL: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
 /// `open_input`'s flag to refuse a link in the file's place.
 pub const NO_FOLLOW: i32 = 1;
 
+#[path = "fs/options_windows.rs"]
+mod options;
+pub use options::OpenOptions;
+
 /// The path PATH's bytes are.
 pub(super) fn named(path: &CStr) -> io::Result<Cow<'static, Path>> {
     file_path(path.to_bytes().to_vec()).map(Cow::Owned)
@@ -85,19 +89,49 @@ pub(super) use identity::has_own_rules as has_acl;
 /// Asked of Windows itself: the file is opened for just these rights, and closed. One another program holds may still be
 /// used by its rules, which is what is asked. To run a file is here the right to; that Windows also goes by its name is for
 /// what runs it. A local socket's endpoint, which only `connect` follows, is asked of as itself, as Linux asks of a socket.
-pub(super) fn access(path: &CStr, mode: i32, _: Ids) -> io::Result<()> {
+fn may(path: &Path, mode: i32) -> io::Result<()> {
     let asked = [(4, FILE_READ_DATA), (2, FILE_WRITE_DATA | FILE_APPEND_DATA), (1, FILE_EXECUTE)];
-    let (rights, path) = (asked.iter().filter(|(bit, _)| mode & bit != 0).fold(FILE_READ_ATTRIBUTES, |all, (_, right)| all | right), named(path)?);
-    match open(&path, rights, false) {
+    let rights = asked.iter().filter(|(bit, _)| mode & bit != 0).fold(FILE_READ_ATTRIBUTES, |all, (_, right)| all | right);
+    match open(path, rights, false) {
         Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION.cast_signed()) => Ok(()),
-        Err(_) if identity::is_socket(&path) => open(&path, rights, true).map(drop),
+        Err(_) if identity::is_socket(path) => open(path, rights, true).map(drop),
         opened => opened.map(drop),
     }
 }
 
+/// access(2) (`may`): IDS tells nothing here, where a process is one user.
+///
+/// # Errors
+/// The open's that asked.
+// HOST(pure): a stat, a listing or a path query
+pub fn access(path: &CStr, mode: i32, ids: Ids) -> io::Result<()> {
+    let path = named(path)?;
+    let result = crate::host_calls::counted("access", || may(&path, mode));
+    if building() {
+        let observed = match &result { Ok(()) => json!("ok"), Err(e) => errno(e) };
+        probed(&format!("access {mode} {ids:?}"), &path, observed);
+    }
+    result
+}
+
+/// The size and free space of PATH's disk (`usage`).
+///
+/// # Errors
+/// The query's.
+// HOST(pure): a stat, a listing or a path query
+pub fn statvfs(path: &CStr) -> io::Result<FsUsage> {
+    let path = named(path)?;
+    let result = crate::host_calls::counted("statvfs", || usage(&path));
+    if building() {
+        let observed = match &result { Ok(u) => json!([u.block, u.blocks, u.free, u.available]), Err(e) => errno(e) };
+        probed("statvfs", &path, observed);
+    }
+    result
+}
+
 /// In bytes: Windows says no more. It asks of a directory.
-pub(super) fn statvfs(path: &CStr) -> io::Result<FsUsage> {
-    let path = std::path::absolute(&*named(path)?)?;
+fn usage(path: &Path) -> io::Result<FsUsage> {
+    let path = std::path::absolute(path)?;
     let dir = if std::fs::metadata(&path)?.is_dir() { &*path } else { path.parent().unwrap_or(&path) };
     let [available, blocks, free] = sys::disk_space(dir)?;
     Ok(FsUsage { block: 1, fragment: 1, blocks, free, available })
@@ -139,100 +173,6 @@ pub fn set_umask(mask: u32) {
 /// others in lets nobody in.
 fn shuts(mode: u32) -> bool {
     mode & !UMASK.load(Ordering::SeqCst) & 0o004 == 0
-}
-
-/// How a file is opened and made: std's options, and the mode of a new file,
-/// which std has none of on Windows.
-#[derive(Clone, Debug)]
-pub struct OpenOptions {
-    std: std::fs::OpenOptions,
-    make: Make,
-    append: bool,
-    read: bool,
-    mode: u32,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Make {
-    No,
-    Missing,
-    New,
-}
-
-impl Default for OpenOptions {
-    // HOST(pure): options in memory
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// As std's of the same names.
-impl OpenOptions {
-    // HOST(pure): options in memory
-    #[must_use]
-    pub fn new() -> Self {
-        Self { std: std::fs::OpenOptions::new(), make: Make::No, append: false, read: false, mode: 0o666 }
-    }
-    // HOST(pure): options in memory
-    pub fn read(&mut self, on: bool) -> &mut Self {
-        self.std.read(on);
-        self.read = on;
-        self
-    }
-    // HOST(pure): options in memory
-    pub fn write(&mut self, on: bool) -> &mut Self {
-        self.std.write(on);
-        self
-    }
-    // HOST(pure): options in memory
-    pub fn append(&mut self, on: bool) -> &mut Self {
-        self.std.append(on);
-        self.append = on;
-        self
-    }
-    // HOST(pure): options in memory
-    pub fn truncate(&mut self, on: bool) -> &mut Self {
-        self.std.truncate(on);
-        self
-    }
-    // HOST(pure): options in memory
-    pub fn create(&mut self, on: bool) -> &mut Self {
-        self.std.create(on);
-        if self.make != Make::New { self.make = if on { Make::Missing } else { Make::No }; }
-        self
-    }
-    // HOST(pure): options in memory
-    pub fn create_new(&mut self, on: bool) -> &mut Self {
-        self.std.create_new(on);
-        self.make = if on { Make::New } else { Make::No };
-        self
-    }
-    /// The mode a file is made with, before the umask. One that keeps others
-    /// from reading makes it this user's alone; any other gives it the rules
-    /// of its directory. A file that is there keeps its own.
-    // HOST(pure): options in memory
-    pub fn mode(&mut self, mode: u32) -> &mut Self {
-        self.mode = mode;
-        self
-    }
-
-    /// PATH opened with these options.
-    ///
-    /// # Errors
-    /// The call's own, and `PermissionDenied` when a file that is to shut
-    /// others out would not.
-    // HOST(acquisition): opens PATH, which may create it
-    pub fn open(&self, path: impl AsRef<Path>) -> io::Result<File> {
-        let path = path.as_ref();
-        if self.make != Make::No { creatable(path)?; }
-        if self.make == Make::No || !shuts(self.mode) { return self.std.open(path); }
-        let writing = if self.append { FILE_GENERIC_WRITE & !FILE_WRITE_DATA } else { FILE_GENERIC_WRITE };
-        let made = identity::make_private(path, if self.read { writing | FILE_GENERIC_READ } else { writing }, ALL);
-        match made {
-            Err(error) if self.make == Make::Missing && is(&error, libc::EEXIST) => self.std.clone().create(false).open(path),
-            made => made,
-        }
-    }
 }
 
 /// Whether ERROR is C's NUMBER.
@@ -424,8 +364,13 @@ pub(super) fn open_mode(file: &File, path: &Path) -> io::Result<u32> {
     identity::mode_of(file, path)
 }
 
-/// PATH's mode bits, worked out; a link's own unless FOLLOW.
-pub(super) fn file_mode(path: &Path, follow: bool) -> io::Result<u32> {
+/// PATH's mode bits, worked out from its rules (`identity::mode_of`); a
+/// link's own unless FOLLOW.
+///
+/// # Errors
+/// The open's, and where the rules cannot be read.
+// HOST(pure): a stat of one open file
+pub fn file_mode(path: &Path, follow: bool) -> io::Result<u32> {
     crate::host_calls::counted("mode", || identity::mode_of(&open(path, READ_CONTROL | FILE_READ_ATTRIBUTES, !follow)?, path))
 }
 

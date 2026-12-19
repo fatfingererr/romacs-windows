@@ -183,14 +183,6 @@ fn kind(number: i32) -> io::ErrorKind {
     }
 }
 
-/// The C library's text for the error ERRNO (`emacs_strerror`).
-// HOST(pure): a process, user or system query
-#[cfg(unix)]
-#[must_use]
-pub fn error_text(errno: i32) -> String {
-    super::sys::error_text(errno)
-}
-
 /// glibc's text for C's NUMBER (`emacs_strerror`): Windows's C library words
 /// some otherwise.
 // HOST(pure): reads a table in memory

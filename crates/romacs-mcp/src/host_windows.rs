@@ -1,6 +1,7 @@
-//! The supervisor's transport on Windows, in place of `host_unix.rs`'s. What
-//! a server and the host say, journal and replay are `host.rs`'s, unchanged;
-//! this file carries the bytes. Two ways, as `CONTRACT.md`'s supervision has:
+//! The supervisor's transport on Windows, in place of `host.rs`'s socket, and
+//! what ends its harness. What a server and the host say, journal and replay
+//! are `host.rs`'s, but for one line more; this file carries the bytes. Two
+//! ways, as `CONTRACT.md`'s supervision has:
 //!
 //! - `detached`: `--socket`, a named pipe found through the file it names, which
 //!   any server of this user's attaches over, one after another, as over the
@@ -9,6 +10,13 @@
 //!   (`own_harness`), which ends with it, as a user unit's processes do.
 //! - `child`: `--stdio`. Its one server is the editor that started it, on the
 //!   host's own stdin and stdout, and it ends with that editor.
+//!
+//! The line more: `{"stop":true}`, a connection's one line, ends the harness,
+//! for an editor that cannot signal the host (a pid is no authority over a
+//! process here): its stdin is closed, it is ended when that does not end it
+//! (`STOP_GRACE`), and its exit is journaled as any other. It needs no
+//! attachment, as that one may be busy with a line the harness does not read,
+//! or another's; over stdio, the one connection there is, it is a line of it.
 //!
 //! Over stdio:
 //!
@@ -36,7 +44,9 @@ use romacs_record::pipe;
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ExitStatus};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -206,8 +216,13 @@ impl Read for Stream {
     }
 }
 
-/// Where servers attach.
-pub(crate) enum Listener {
+/// Where servers attach, and the stop any of them may ask for.
+pub(crate) struct Listener {
+    ends: Ends,
+    pub(crate) stop: Arc<Stop>,
+}
+
+pub(crate) enum Ends {
     /// stdio's one attachment, taken once.
     Stdio(Mutex<Option<Stream>>),
     Pipe(Attaching),
@@ -222,9 +237,9 @@ pub(crate) struct Attaching {
 impl Listener {
     /// Each server as it comes: stdio's one, or the pipe's, for ever.
     pub(crate) fn incoming(&self) -> impl Iterator<Item = io::Result<Stream>> + '_ {
-        std::iter::from_fn(move || match self {
-            Self::Stdio(one) => one.lock().unwrap_or_else(PoisonError::into_inner).take().map(Ok),
-            Self::Pipe(attaching) => Some(Ok(Stream::Pipe(attaching.next_server()))),
+        std::iter::from_fn(move || match &self.ends {
+            Ends::Stdio(one) => one.lock().unwrap_or_else(PoisonError::into_inner).take().map(Ok),
+            Ends::Pipe(attaching) => Some(Ok(Stream::Pipe(attaching.next_server()))),
         })
     }
 }
@@ -274,19 +289,29 @@ impl Attaching {
 }
 
 /// Listen at the endpoint SOCKET is to be the file of, or for stdio's one
-/// server (`--stdio`).
-pub(crate) fn listen(socket: Option<&Path>) -> Result<Listener, String> {
-    let Some(socket) = socket else { return listen_stdio() };
-    listen_local(socket).map(Listener::Pipe).map_err(|error| format!("{}: {error}", socket.display()))
+/// server (`--stdio`). First the host keeps what is its own from the harness
+/// it is to start (`keep_editor_pipes`), and that harness in its job.
+pub(crate) fn listen(socket: &Option<PathBuf>) -> Result<Listener, String> {
+    keep_editor_pipes()?;
+    own_harness(socket.is_some())?;
+    listen_at(socket.as_deref())
+}
+
+fn listen_at(socket: Option<&Path>) -> Result<Listener, String> {
+    let ends = match socket {
+        None => listen_stdio()?,
+        Some(socket) => listen_local(socket).map(Ends::Pipe).map_err(|error| format!("{}: {error}", socket.display()))?,
+    };
+    Ok(Listener { ends, stop: Arc::default() })
 }
 
 /// The attachment on stdin and stdout, its writer started.
-fn listen_stdio() -> Result<Listener, String> {
+fn listen_stdio() -> Result<Ends, String> {
     let outgoing = Arc::new(Outgoing::default());
     if OUTGOING.set(outgoing.clone()).is_err() { return Err("stdio is attached once".into()); }
     let writing = outgoing.clone();
     std::thread::Builder::new().name("stdout".into()).spawn(move || writing.write_out(io::stdout().lock())).map_err(|e| e.to_string())?;
-    Ok(Listener::Stdio(Mutex::new(Some(Stream::Stdio(outgoing)))))
+    Ok(Ends::Stdio(Mutex::new(Some(Stream::Stdio(outgoing)))))
 }
 
 /// A pipe listening, PATH its file, replacing only a file whose server is
@@ -310,6 +335,55 @@ fn listen_local(path: &Path) -> io::Result<Attaching> {
     Ok(Attaching { server, waiting: Mutex::new(first) })
 }
 
+/// How often the host looks at its harness and its session's directory.
+const WATCH: Duration = Duration::from_millis(250);
+
+/// How long a harness asked to stop has to end by itself, its stdin closed,
+/// before it is ended.
+const STOP_GRACE: Duration = Duration::from_secs(2);
+
+/// A stop asked for. Kept apart from the host's `Shared`, whose lock a
+/// journal that cannot be written holds while it tries again: neither that,
+/// nor a line the harness does not read, holds up a stop.
+#[derive(Default)]
+pub(crate) struct Stop(AtomicBool);
+
+impl Stop {
+    pub(crate) fn ask(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+/// Whether REQUEST asks to end the harness.
+pub(crate) fn is_stop(request: &serde_json::Value) -> bool {
+    request.get("stop").and_then(serde_json::Value::as_bool) == Some(true)
+}
+
+/// The harness's exit status, as `host.rs`'s of this name: one whose session's
+/// directory was removed is ended. One asked to STOP has `STOP_GRACE` to end,
+/// its STDIN closed, unless a writer holds that (blocked on a harness that
+/// reads nothing): then it is ended when its grace is over.
+pub(crate) fn wait_while_kept(child: &mut Child, dir: &Path, stop: &Stop, stdin: &Mutex<Option<ChildStdin>>) -> Result<ExitStatus, String> {
+    let mut stopping: Option<Instant> = None;
+    loop {
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? { return Ok(status); }
+        // Gone only when it is confirmed gone: an error reading it (a
+        // moment's I/O trouble) is no end of the session.
+        if std::fs::metadata(dir).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) {
+            let _ = child.kill();
+        }
+        match stopping {
+            Some(since) if since.elapsed() >= STOP_GRACE => { let _ = child.kill(); }
+            None if stop.0.load(Ordering::Acquire) => {
+                if let Ok(mut stdin) = stdin.try_lock() { drop(stdin.take()); }
+                stopping = Some(Instant::now());
+            }
+            _ => {}
+        }
+        std::thread::sleep(WATCH);
+    }
+}
+
 /// The job that holds what this host started, for as long as it lives.
 static HARNESS: OnceLock<OwnedHandle> = OnceLock::new();
 
@@ -319,7 +393,7 @@ static HARNESS: OnceLock<OwnedHandle> = OnceLock::new();
 /// may break away when it asks, as from the editor's jobs. Over stdio the
 /// editor's job for this host is that job already (DETACHED false).
 #[expect(unsafe_code, reason = "no crate in Cargo.lock makes a job object")]
-pub(crate) fn own_harness(detached: bool) -> Result<(), String> {
+fn own_harness(detached: bool) -> Result<(), String> {
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
         JobObjectExtendedLimitInformation, SetInformationJobObject,
@@ -356,11 +430,6 @@ pub(crate) fn create_private(dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))
 }
 
-/// The harness's exit code, which Windows always gives.
-pub(crate) fn exit_code(status: std::process::ExitStatus) -> i32 {
-    status.code().unwrap_or(-1)
-}
-
 /// Wait while more than `QUEUED` bytes wait for the editor, unless it was let
 /// go or the harness has ended. Called outside the host's lock.
 pub(crate) fn throttle() {
@@ -387,7 +456,7 @@ pub(crate) fn close_endpoint(socket: Option<&Path>) {
 /// host that has ended. The harness's own pipes and file std makes
 /// inheritable for it alone. Run before any thread or child; a handle whose
 /// flag cannot be cleared refuses the start.
-pub(crate) fn keep_editor_pipes() -> Result<(), String> {
+fn keep_editor_pipes() -> Result<(), String> {
     let handles = [("stdin", io::stdin().as_raw_handle()), ("stdout", io::stdout().as_raw_handle()),
                    ("stderr", io::stderr().as_raw_handle())];
     for (name, handle) in handles {

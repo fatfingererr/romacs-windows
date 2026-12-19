@@ -1,16 +1,37 @@
 //! File creation, updates and removal, including descriptor-based copies.
-use std::ffi::CStr;
+#[cfg(unix)]
+use std::ffi::{CStr, OsStr, OsString};
+#[cfg(unix)]
+use std::fs::{File, OpenOptions};
+#[cfg(windows)]
 use std::fs::File;
 use std::io;
+#[cfg(unix)]
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+#[cfg(unix)]
+use std::os::unix::fs::DirBuilderExt;
+#[cfg_attr(windows, expect(unused_imports, reason = "PathBuf: a temporary file's name, made in `output_windows.rs`"))]
 use std::path::{Path, PathBuf};
 
 #[cfg(unix)]
-use super::path_c_string;
-use super::{Input, OpenOptions, side};
-#[cfg(unix)]
-use crate::host::os;
+use super::{Input, path_c_string};
+#[cfg(windows)]
+pub use super::side::OpenOptions;
 use crate::host::record::{gate, wrote};
-use crate::host::{bytes, sys};
+#[cfg_attr(windows, expect(unused_imports, reason = "os: rustix's errors, which are Unix's"))]
+use crate::host::{bytes, os, sys};
+
+#[path = "replace.rs"]
+mod replace;
+pub use replace::{Failed, Found, Left, Recovery, recovery};
+#[cfg(windows)]
+#[path = "output_windows.rs"]
+mod windows;
+#[cfg(windows)]
+pub use windows::{
+    chmod, clone_file, create_dir, create_dir_all, fchown, hard_link, private_file, remove_dir, remove_file, rename, rename_noreplace, replace_file, set_times,
+    symlink, sync_all, sync_dir, temp_file, write,
+};
 
 /// Set the POSIX access ACL of the file PATH names to VALUE, in its
 /// `system.posix_acl_access` form.
@@ -31,9 +52,11 @@ pub fn set_posix_acl(path: &Path, value: &[u8]) -> io::Result<()> {
 /// # Errors
 /// A world build returns `EPERM`. The host `sync` call reports no errors.
 // HOST(escape): forces disk writes (sync, fsync): a host write with no inverse
+#[cfg(unix)]
 pub fn sync_all() -> io::Result<()> {
     gate(|| "sync".into())?;
-    side::sync_all()
+    rustix::fs::sync();
+    Ok(())
 }
 
 /// PATH opened with OPTIONS for writing only: reads go through `Input`.
@@ -63,9 +86,9 @@ pub fn clone_file(dest: &File, source: &Input) -> bool {
 }
 
 /// macOS's `clonefile` creates a new file, so an open destination needs
-/// the caller's ordinary read and write loop. So does Windows's.
+/// the caller's ordinary read and write loop.
 // HOST(escape): changes an output file's content
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 #[must_use]
 pub fn clone_file(_: &File, _: &Input) -> bool {
     false
@@ -77,10 +100,11 @@ pub fn clone_file(_: &File, _: &Input) -> bool {
 /// A world build returns `EPERM`. Opening or writing may fail after the file
 /// has been created or truncated.
 // HOST(acquisition): writes a whole file, creating it when absent (`write-region` to a new file)
+#[cfg(unix)]
 pub fn write(path: impl AsRef<Path>, data: impl AsRef<[u8]>) -> io::Result<()> {
     wrote(path.as_ref());
     gate(|| format!("write {}", bytes(path.as_ref())))?;
-    crate::host_calls::counted("write", || side::write(path.as_ref(), data.as_ref()))
+    crate::host_calls::counted("write", || std::fs::write(&path, &data))
 }
 
 /// Move FROM to TO, replacing an existing entry when the host permits.
@@ -89,11 +113,11 @@ pub fn write(path: impl AsRef<Path>, data: impl AsRef<[u8]>) -> io::Result<()> {
 /// A world build returns `EPERM`. Otherwise propagates rename errors, including
 /// moves across filesystems.
 // HOST(escape): a rename or delete others see
+#[cfg(unix)]
 pub fn rename(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
     wrote(from.as_ref());
     wrote(to.as_ref());
     gate(|| format!("rename {} {}", bytes(from.as_ref()), bytes(to.as_ref())))?;
-    side::creatable(to.as_ref())?;
     crate::host_calls::counted("rename", || std::fs::rename(&from, &to))
 }
 
@@ -103,9 +127,10 @@ pub fn rename(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
 /// A world build returns `EPERM`. Otherwise returns errors opening or syncing
 /// DIR.
 // HOST(escape): forces disk writes (sync, fsync): a host write with no inverse
+#[cfg(unix)]
 pub fn sync_dir(dir: impl AsRef<Path>) -> io::Result<()> {
     gate(|| format!("sync directory {}", bytes(dir.as_ref())))?;
-    side::sync_dir(dir.as_ref())
+    File::open(dir)?.sync_all()
 }
 
 /// Unlink PATH, removing a symlink itself when present.
@@ -114,10 +139,11 @@ pub fn sync_dir(dir: impl AsRef<Path>) -> io::Result<()> {
 /// A world build returns `EPERM`. Otherwise propagates unlink errors, including
 /// a missing name.
 // HOST(escape): a rename or delete others see
+#[cfg(unix)]
 pub fn remove_file(path: impl AsRef<Path>) -> io::Result<()> {
     wrote(path.as_ref());
     gate(|| format!("delete {}", bytes(path.as_ref())))?;
-    crate::host_calls::counted("remove-file", || side::remove_file(path.as_ref()))
+    crate::host_calls::counted("remove-file", || std::fs::remove_file(&path))
 }
 
 /// Remove the empty directory at PATH.
@@ -126,10 +152,11 @@ pub fn remove_file(path: impl AsRef<Path>) -> io::Result<()> {
 /// A world build returns `EPERM`. Otherwise propagates `rmdir` errors,
 /// including a nonempty directory.
 // HOST(escape): a rename or delete others see
+#[cfg(unix)]
 pub fn remove_dir(path: impl AsRef<Path>) -> io::Result<()> {
     wrote(path.as_ref());
     gate(|| format!("delete directory {}", bytes(path.as_ref())))?;
-    crate::host_calls::counted("remove-dir", || side::remove_dir(path.as_ref()))
+    crate::host_calls::counted("remove-dir", || std::fs::remove_dir(&path))
 }
 
 /// mkdir with MODE before the umask.
@@ -138,10 +165,11 @@ pub fn remove_dir(path: impl AsRef<Path>) -> io::Result<()> {
 /// A world build returns `EPERM`. Otherwise propagates `mkdir` errors,
 /// including an existing destination.
 // HOST(acquisition): makes a file or directory name
+#[cfg(unix)]
 pub fn create_dir(path: impl AsRef<Path>, mode: u32) -> io::Result<()> {
     wrote(path.as_ref());
     gate(|| format!("make directory {}", bytes(path.as_ref())))?;
-    crate::host_calls::counted("mkdir", || side::create_dir(path.as_ref(), mode))
+    crate::host_calls::counted("mkdir", || std::fs::DirBuilder::new().mode(mode).create(&path))
 }
 
 /// Create PATH and any missing parent directories.
@@ -150,10 +178,11 @@ pub fn create_dir(path: impl AsRef<Path>, mode: u32) -> io::Result<()> {
 /// A world build returns `EPERM`. A failed creation can leave earlier
 /// components in place.
 // HOST(acquisition): makes a file or directory name
+#[cfg(unix)]
 pub fn create_dir_all(path: impl AsRef<Path>) -> io::Result<()> {
     wrote(path.as_ref());
     gate(|| format!("make directory {}", bytes(path.as_ref())))?;
-    crate::host_calls::counted("mkdir-all", || side::create_dir_all(path.as_ref()))
+    crate::host_calls::counted("mkdir-all", || std::fs::create_dir_all(&path))
 }
 
 /// Give ORIGINAL an additional name LINK.
@@ -162,10 +191,10 @@ pub fn create_dir_all(path: impl AsRef<Path>) -> io::Result<()> {
 /// A world build returns `EPERM`. Otherwise propagates link errors, including
 /// an existing LINK or a cross-filesystem request.
 // HOST(acquisition): makes a file or directory name
+#[cfg(unix)]
 pub fn hard_link(original: impl AsRef<Path>, link: impl AsRef<Path>) -> io::Result<()> {
     wrote(link.as_ref());
     gate(|| format!("link {}", bytes(link.as_ref())))?;
-    side::creatable(link.as_ref())?;
     crate::host_calls::counted("link", || std::fs::hard_link(&original, &link))
 }
 
@@ -175,11 +204,11 @@ pub fn hard_link(original: impl AsRef<Path>, link: impl AsRef<Path>) -> io::Resu
 /// A world build returns `EPERM`. Otherwise propagates symlink creation errors,
 /// including an existing LINK.
 // HOST(acquisition): makes a file or directory name
+#[cfg(unix)]
 pub fn symlink(target: impl AsRef<Path>, link: impl AsRef<Path>) -> io::Result<()> {
     wrote(link.as_ref());
     gate(|| format!("symlink {}", bytes(link.as_ref())))?;
-    side::creatable(link.as_ref())?;
-    crate::host_calls::counted("symlink", || side::symlink(target.as_ref(), link.as_ref()))
+    crate::host_calls::counted("symlink", || std::os::unix::fs::symlink(&target, &link))
 }
 
 /// ftruncate FILE to empty: `copy-file`'s replacement of an existing
@@ -197,33 +226,38 @@ pub fn truncate(file: &File) -> io::Result<()> {
 /// # Errors
 /// Propagates `fchown` errors, including insufficient permission.
 // HOST(escape): changes a file's metadata others see
+#[cfg(unix)]
 pub fn fchown(file: &File, uid: Option<u32>, gid: Option<u32>) -> io::Result<()> {
-    crate::host_calls::counted("fchown", || side::fchown(file, uid, gid))
+    crate::host_calls::counted("fchown", || std::os::unix::fs::fchown(file, uid, gid))
 }
 
-/// fchmodat: PATH's mode bits, a symlink's own under NOFOLLOW. On Windows a
-/// mode only ever takes rights away (`fs_windows.rs`).
+/// fchmodat: PATH's mode bits, a symlink's own under NOFOLLOW.
 ///
 /// # Errors
 /// A world build returns `EPERM`. Otherwise propagates `fchmodat` errors,
 /// including unsupported symlink mode changes.
 // HOST(escape): changes a file's metadata others see
+#[cfg(unix)]
 pub fn chmod(path: &CStr, mode: u32, nofollow: bool) -> io::Result<()> {
-    wrote(&side::named(path)?);
+    wrote(Path::new(OsStr::from_bytes(path.to_bytes())));
     gate(|| format!("chmod {}", String::from_utf8_lossy(path.to_bytes())))?;
-    crate::host_calls::counted("chmod", || side::chmod(path, mode, nofollow))
+    crate::host_calls::counted("chmod", || sys::chmod(path, mode, nofollow))
 }
 
 /// Whether the file PATH names, links followed, is this user's alone,
 /// asked of the one open file: owned by the effective user and open to
-/// nobody else (on Unix by its mode and access list; on Windows by its
-/// rules, SYSTEM and Administrators aside). Who owns it is not enough.
+/// nobody else by its mode and access list. Who owns it is not enough.
 ///
 /// # Errors
 /// The open's and the queries': it cannot be told, which is never false.
 // HOST(pure): a stat of one open file
+#[cfg(unix)]
+#[expect(clippy::verbose_bit_mask, reason = "the group's and others' bits, as a mode is written in octal")]
 pub fn private_file(path: &Path) -> io::Result<bool> {
-    crate::host_calls::counted("private", || side::private_file(path))
+    use std::os::unix::fs::MetadataExt;
+    let file = Input(File::open(path)?, None, None);
+    let meta = file.0.metadata()?;
+    Ok(meta.uid() == crate::host::euid() && meta.mode() & 0o077 == 0 && !file.has_acl())
 }
 
 /// renameat2 with `RENAME_NOREPLACE`: EEXIST rather than replace TO.
@@ -232,11 +266,20 @@ pub fn private_file(path: &Path) -> io::Result<bool> {
 /// A world build returns `EPERM`. Otherwise propagates `renameat2` errors,
 /// including `EEXIST` when TO is taken.
 // HOST(escape): a rename or delete others see
+#[cfg(unix)]
 pub fn rename_noreplace(from: &CStr, to: &CStr) -> io::Result<()> {
-    wrote(&side::named(to)?);
+    wrote(Path::new(OsStr::from_bytes(to.to_bytes())));
     gate(|| format!("rename {}", String::from_utf8_lossy(to.to_bytes())))?;
-    side::creatable(&side::named(to)?)?;
-    crate::host_calls::counted("rename", || side::rename_noreplace(from, to))
+    crate::host_calls::counted("rename", || rustix::fs::renameat_with(rustix::fs::CWD, from, rustix::fs::CWD, to, rustix::fs::RenameFlags::NOREPLACE).map_err(os))
+}
+
+/// utimensat: both of PATH's times set to STAMP, a symlink's own under
+/// NOFOLLOW.
+#[cfg(unix)]
+fn utimensat(path: &CStr, stamp: rustix::fs::Timespec, nofollow: bool) -> io::Result<()> {
+    let flags = if nofollow { rustix::fs::AtFlags::SYMLINK_NOFOLLOW } else { rustix::fs::AtFlags::empty() };
+    let times = rustix::fs::Timestamps { last_access: stamp, last_modification: stamp };
+    rustix::fs::utimensat(rustix::fs::CWD, path, &times, flags).map_err(os)
 }
 
 /// utimensat: both of PATH's times set to TIME (seconds, nanoseconds), or
@@ -246,10 +289,15 @@ pub fn rename_noreplace(from: &CStr, to: &CStr) -> io::Result<()> {
 /// A world build returns `EPERM`. Otherwise propagates `utimensat` errors,
 /// including invalid nanoseconds.
 // HOST(escape): changes a file's metadata others see
+#[cfg(unix)]
 pub fn set_times(path: &CStr, time: Option<(i64, i64)>, nofollow: bool) -> io::Result<()> {
-    wrote(&side::named(path)?);
+    wrote(Path::new(OsStr::from_bytes(path.to_bytes())));
     gate(|| format!("set times {}", String::from_utf8_lossy(path.to_bytes())))?;
-    crate::host_calls::counted("set-times", || side::set_times(path, time, nofollow))
+    let stamp = match time {
+        Some((seconds, nanos)) => rustix::fs::Timespec { tv_sec: seconds, tv_nsec: nanos },
+        None => rustix::fs::Timespec { tv_sec: 0, tv_nsec: rustix::fs::UTIME_NOW },
+    };
+    crate::host_calls::counted("set-times", || utimensat(path, stamp, nofollow))
 }
 
 /// mkostemp: a new close-on-exec file named TEMPLATE with its trailing
@@ -260,88 +308,24 @@ pub fn set_times(path: &CStr, time: Option<(i64, i64)>, nofollow: bool) -> io::R
 /// `EINVAL`. Propagates randomness and creation errors, including `EEXIST`
 /// after repeated name collisions.
 // HOST(acquisition): makes a file or directory name
+#[cfg(unix)]
 pub fn temp_file(template: &Path) -> io::Result<(PathBuf, File)> {
     gate(|| format!("temporary file {}", bytes(template)))?;
-    side::temp_file(template)
+    let (name, file) = sys::temp_file(template.as_os_str().as_bytes())?;
+    Ok((PathBuf::from(OsString::from_vec(name)), file))
 }
 
-// Replacing a file whole (Windows's `ReplaceFileW`).
-
-/// What stands at one of a replacement's names after it, by the identities
-/// read before; `Other` is another file, or one that cannot be told.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Found {
-    Missing,
-    Old,
-    New,
-    Other,
-}
-
-/// What is done once a replacement was tried.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Recovery {
-    /// The new file has the name, the old one the backup's: done.
-    Replaced,
-    /// Nothing moved: the old file has its name, the new one its own.
-    Unchanged,
-    /// The name is empty, the old file at the backup's: back, replacing nothing.
-    PutBack,
-    /// Anything else: nothing touched, and where each is said.
-    Stuck,
-}
-
-/// What to do after a replacement, from what was FOUND at the file's name,
-/// the backup's and the new file's, in that order. Only the one undoing that
-/// is sure is made (`Recovery::PutBack`); no file is deleted to tidy up.
-// HOST(pure): decides in memory, from what was seen
-#[must_use]
-pub fn recovery(found: [Found; 3]) -> Recovery {
-    use Found::{Missing, New, Old};
-    match found {
-        [New, Old, Missing] => Recovery::Replaced,
-        [Old, _, New] => Recovery::Unchanged,
-        [Missing, Old, New | Missing] => Recovery::PutBack,
-        _ => Recovery::Stuck,
-    }
-}
-
-/// What a replacement that failed left at FILE's name.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Left {
-    /// The old file, as before; nothing changed for good.
-    Unchanged,
-    /// The new text, with something after it gone wrong.
-    Replaced,
-    /// Neither, or not known: the old file may be at the backup's name.
-    Elsewhere,
-}
-
-/// A replacement that failed: what it LEFT, and why.
-#[derive(Debug)]
-pub struct Failed {
-    pub left: Left,
-    pub error: io::Error,
-}
-
-/// Replace FILE by the file named NEW, this user's and beside it, so that
-/// FILE keeps its owner, access rules, marks and named streams
-/// (`ReplaceFileW`); the old file goes to BACKUP, or to a name of its own
-/// that is then removed by its identity. A FILE that is read-only, or that
-/// this user may not write, is replaced only with `read_only_ok`; one that
-/// is another's, never. Where there is no FILE, NEW takes its name, and its
-/// directory's rules unless the umask shuts others out. A failure is undone
-/// only where that is sure (`recovery`); what it left at FILE's name is told
-/// (`Left`), and its error says where each file is. Some: a name that holds
-/// the old file and could not be removed. On Unix: unsupported, as a rename
-/// does this there.
+/// Replacing a file whole, which keeps its owner and access rules on Windows
+/// (`output_windows.rs`): unsupported here, where a rename is the
+/// replacement and the Lisp that asked puts the modes and access list back.
 ///
 /// # Errors
-/// Each step's, and each refusal above.
-// HOST(escape): a rename or delete others see
-pub fn replace_file(new: &Path, file: &Path, backup: Option<&Path>, read_only_ok: bool) -> Result<Option<PathBuf>, Failed> {
-    wrote(file);
-    gate(|| format!("replace {}", bytes(file))).map_err(|error| Failed { left: Left::Unchanged, error })?;
-    crate::host_calls::counted("replace", || side::replace_file(new, file, backup, read_only_ok))
+/// Always.
+// HOST(pure): refuses; does nothing
+#[cfg(unix)]
+pub fn replace_file(_: &Path, _: &Path, _: Option<&Path>, _: bool) -> Result<Option<PathBuf>, Failed> {
+    let error = io::Error::new(io::ErrorKind::Unsupported, "A replacement that keeps a file's access rules is Windows's; here a rename is");
+    Err(Failed { left: Left::Unchanged, error })
 }
 
 /// close(2) of FILE, with its error, which dropping it discards.
@@ -351,28 +335,4 @@ pub fn replace_file(new: &Path, file: &Path, backup: Option<&Path>, read_only_ok
 // HOST(escape): closes a descriptor, with no inverse (the closing rule)
 pub fn close_file(file: File) -> io::Result<()> {
     sys::close_owned(file.into())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Found, Recovery, recovery};
-
-    /// After a replacement only the old file at the backup's name, with its
-    /// own name empty, is moved; everything else is left as it stands.
-    #[test]
-    fn a_failed_replacement_is_undone_only_where_that_is_sure() {
-        use Found::{Missing, New, Old, Other};
-        assert_eq!(recovery([New, Old, Missing]), Recovery::Replaced);
-        // 1175, 1176 with a backup name, a file in use: nothing moved.
-        assert_eq!(recovery([Old, Missing, New]), Recovery::Unchanged);
-        assert_eq!(recovery([Old, Other, New]), Recovery::Unchanged);
-        // 1177: the old file under the backup's name, the new one where it was.
-        assert_eq!(recovery([Missing, Old, New]), Recovery::PutBack);
-        assert_eq!(recovery([Missing, Old, Missing]), Recovery::PutBack);
-        // Another file at the name, or the old one gone: touch nothing.
-        for found in [[Other, Old, New], [Missing, Missing, New], [Missing, Other, New], [New, Missing, Missing], [New, Other, Missing],
-                      [Old, Old, Missing], [Missing, Missing, Missing], [Other, Other, Other]] {
-            assert_eq!(recovery(found), Recovery::Stuck, "{found:?}");
-        }
-    }
 }

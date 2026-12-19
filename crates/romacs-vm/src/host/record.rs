@@ -5,9 +5,13 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::fs::Metadata;
 use std::io;
+#[cfg(unix)]
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::SystemTime;
+#[cfg(windows)]
+use super::NameBytes;
 
 use super::bytes;
 
@@ -63,7 +67,7 @@ pub fn enter_record() {
 pub fn leave_record() -> Vec<Json> {
     MODE.set(Mode::Off);
     let Some(build) = BUILD.take() else { return vec![] };
-    let written: HashSet<&[u8]> = build.written.iter().map(|p| p.as_os_str().as_encoded_bytes()).collect();
+    let written: HashSet<&[u8]> = build.written.iter().map(|p| p.as_os_str().as_bytes()).collect();
     build.records.into_iter()
         .filter(|r| keyed(r) || r["kind"] == "loaded" || r["kind"] == "resolved")
         .filter(|r| !decoded(&r["path"]).is_some_and(|path| written.contains(path.as_slice())))
@@ -508,7 +512,7 @@ pub fn encoded(data: &[u8]) -> Json {
 }
 
 pub(super) fn path_json(path: &Path) -> Json {
-    encoded(path.as_os_str().as_encoded_bytes())
+    encoded(path.as_os_str().as_bytes())
 }
 
 pub(super) fn errno(error: &io::Error) -> Json {
@@ -545,8 +549,14 @@ pub(super) fn probed(kind: &str, path: &Path, result: Json) {
 
 /// The facts of a stat that Lisp can observe.
 pub(super) fn stat_json(meta: &io::Result<Metadata>) -> Json {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
     match meta {
+        #[cfg(windows)]
         Ok(m) => super::fs::stat_facts(m),
+        #[cfg(unix)]
+        Ok(m) => json!({"mode": m.mode(), "len": m.len(), "mtime": [m.mtime(), m.mtime_nsec()],
+                        "dev": m.dev(), "ino": m.ino(), "nlink": m.nlink(), "uid": m.uid(), "gid": m.gid()}),
         Err(e) => errno(e),
     }
 }
@@ -683,20 +693,18 @@ fn replay_env(record: &Json) -> Option<()> {
 
 /// `replay`'s host fact question for FACT.
 fn replay_host(fact: &str) -> Option<()> {
-    #[cfg(unix)]
-    use super::identity;
     use super::process;
     match fact {
         "exe" => { let _ = process::current_exe(); }
         "runtime-root" => { let _ = super::env::runtime_root(); }
         #[cfg(unix)]
-        "uid" => { let _ = identity::uid(); }
+        "uid" => { let _ = process::uid(); }
         #[cfg(unix)]
-        "euid" => { let _ = identity::euid(); }
+        "euid" => { let _ = process::euid(); }
         #[cfg(unix)]
-        "gid" => { let _ = identity::gid(); }
+        "gid" => { let _ = process::gid(); }
         #[cfg(unix)]
-        "egid" => { let _ = identity::egid(); }
+        "egid" => { let _ = process::egid(); }
         "system-name" => { let _ = process::system_name(); }
         _ => return None,
     }

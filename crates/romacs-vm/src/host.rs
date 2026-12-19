@@ -81,10 +81,12 @@ pub use env::{
 };
 pub(crate) use env::RUNTIME_EPOCH;
 
-pub use error::{c_error, c_number, error_text, words};
+pub use error::{c_error, c_number, words};
+#[cfg(windows)]
+pub use error::error_text;
 
 pub use fs::{
-    DirEntry, FsUsage, Ids, Input, OpenOptions, Probe, ReadDir, absolute, access, canonicalize, entry_type, file_metadata, file_mode,
+    DirEntry, FsUsage, Ids, Input, Probe, ReadDir, absolute, access, canonicalize, entry_type, file_metadata, file_mode,
     metadata, names_working_directory, open_input, probe, read_dir, read_file, read_link, read_to_string, statvfs, symlink_metadata,
 };
 pub use fs::output::{
@@ -93,6 +95,10 @@ pub use fs::output::{
 };
 // A file replaced whole, and what a failed replacement left (`replace_file`).
 pub use fs::output::{Failed, Found, Left, Recovery, private_file, recovery, replace_file};
+#[cfg(windows)]
+pub use fs::output::OpenOptions;
+#[cfg(unix)]
+pub use std::fs::OpenOptions;
 #[cfg(unix)]
 pub use fs::{open_child_input, posix_acl, random_source};
 #[cfg(unix)]
@@ -105,8 +111,6 @@ pub use fs::{directory_flags, filesystem_type};
 pub use fs::{NO_FOLLOW, access_rules, case_sensitive, copy_streams, replace_file_by, set_access_rules, set_umask, streams_fit, umask};
 
 pub(crate) use identity::is_local_endpoint;
-#[cfg(unix)]
-pub use identity::{egid, euid, gid, uid};
 #[cfg(windows)]
 pub use identity::{
     Account, Facts, FileId, FileKind, HeldDir, Sid, facts, file_id, hold_private_dir, me, name_of, own_account, owner, private, runs_by_name,
@@ -157,7 +161,9 @@ pub use process::{
 };
 // What makes and signals processes and terminals: Windows's is `proc_windows`.
 #[cfg(unix)]
-pub use process::{allocate_pty, catch_termination_signals, kill, open_tty, set_thread_name, set_umask, spawn_child, umask};
+pub use process::{
+    allocate_pty, catch_termination_signals, egid, error_text, euid, gid, kill, open_tty, set_thread_name, set_umask, spawn_child, uid, umask,
+};
 pub(crate) use socket::LOCAL_SOCKET_PATH_MAX;
 pub use socket::{Family, connect, connect_nonblocking, listen, lookup_addresses, resolve};
 // Local sockets, and a session's keeper (`crate::keeper`), which Windows has not.
@@ -252,6 +258,20 @@ pub(crate) fn lisp_name(path: &std::ffi::OsStr) -> Vec<u8> {
 pub(crate) fn lisp_name(path: &std::ffi::OsStr) -> Vec<u8> {
     use std::os::windows::ffi::OsStrExt;
     crate::host::file_names::from_windows(&path.encode_wide().collect::<Vec<_>>())
+}
+
+/// Unix's `OsStrExt::as_bytes` under its name, for what compares a name with
+/// ASCII or keeps it in a record this program alone reads.
+#[cfg(windows)]
+pub(crate) trait NameBytes {
+    fn as_bytes(&self) -> &[u8];
+}
+#[cfg(windows)]
+impl NameBytes for std::ffi::OsStr {
+    // HOST(pure): reads a string in memory
+    fn as_bytes(&self) -> &[u8] {
+        self.as_encoded_bytes()
+    }
 }
 
 /// The bytes of the host string TEXT, an environment variable's name or

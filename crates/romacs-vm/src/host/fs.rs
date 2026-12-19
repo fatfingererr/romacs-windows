@@ -1,10 +1,11 @@
 //! Filesystem queries, reads (`Input`) and directory listings (`ReadDir`).
 //! File writes live in `output` and file notifications in `host::notify`.
-//! What Windows asks otherwise than Unix is in its system's side
-//! (`fs_unix.rs`, `fs_windows.rs`).
+//! What Windows asks otherwise than Unix is in `fs_windows.rs`.
 use serde_json::{Value as Json, json};
-use std::ffi::{CStr, OsString};
-use std::fs::{File, FileType, Metadata};
+#[cfg_attr(windows, expect(unused_imports, reason = "CStr: what is asked of a name in C's form is in `fs_windows.rs`"))]
+use std::ffi::{CStr, OsStr, OsString};
+#[cfg_attr(windows, expect(unused_imports, reason = "Windows opens by options of Romacs's own"))]
+use std::fs::{File, FileType, Metadata, OpenOptions};
 use std::io;
 #[cfg(unix)]
 use std::os::fd::OwnedFd;
@@ -13,29 +14,25 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use super::blocking::blocking;
-use super::error::{c_error, c_number};
+#[cfg_attr(windows, expect(unused_imports, reason = "gate: a child's input is opened in `proc_windows`"))]
 use super::record::{
-    Fact, building, capturing, encoded, errno, file_read, keyed_path, p_read, path_json, probed, record, reseed_reads, stat_json,
+    Fact, building, capturing, encoded, errno, file_read, gate, keyed_path, p_read, path_json, probed, record, reseed_reads, stat_json,
 };
-#[cfg(unix)]
-use super::record::gate;
-#[cfg(unix)]
-use super::os;
-use super::{bytes, sys};
+#[cfg(windows)]
+use super::{NameBytes, error::c_number};
+#[cfg_attr(windows, expect(unused_imports, reason = "os: rustix's errors, which are Unix's"))]
+use super::{bytes, os, sys};
 
-#[cfg(unix)]
-#[path = "fs_unix.rs"]
-mod side;
 #[cfg(windows)]
 #[path = "fs_windows.rs"]
 mod side;
-
-pub use side::OpenOptions;
 #[cfg(windows)]
-pub use side::{NO_FOLLOW, access_rules, case_sensitive, copy_streams, replace_file_by, set_access_rules, set_umask, streams_fit, umask};
+pub use side::{
+    NO_FOLLOW, access, access_rules, case_sensitive, copy_streams, file_mode, replace_file_by, set_access_rules, set_umask, statvfs, streams_fit,
+    umask,
+};
 #[cfg(windows)]
-pub(super) use side::is;
-pub(super) use side::stat_facts;
+pub(super) use side::{is, stat_facts};
 
 mod chunks;
 pub(super) mod output;
@@ -55,6 +52,9 @@ pub fn read_file(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
 /// `read_file` past its count: for a host function that counts its own.
 pub(super) fn read_path(path: &Path) -> io::Result<Vec<u8>> {
     credential_in_build(path)?;
+    #[cfg(unix)]
+    let result = crate::host_calls::counted("read-file", || blocking("read-file", "block", || std::fs::read(path)));
+    #[cfg(windows)]
     let result = crate::host_calls::counted("read-file", || blocking("read-file", "block", || side::read(path)));
     if building() {
         file_read(path, &result);
@@ -70,6 +70,9 @@ pub(super) fn read_path(path: &Path) -> io::Result<Vec<u8>> {
 // HOST(block): reads by path: a FIFO, socket or device can block
 pub fn read_to_string(path: impl AsRef<Path>) -> io::Result<String> {
     credential_in_build(path.as_ref())?;
+    #[cfg(unix)]
+    let result = crate::host_calls::counted("read-file", || blocking("read-file", "block", || std::fs::read_to_string(&path)));
+    #[cfg(windows)]
     let result = crate::host_calls::counted("read-file", || blocking("read-file", "block", || side::read_to_string(path.as_ref())));
     if building() {
         file_read(path.as_ref(), &result);
@@ -119,8 +122,8 @@ pub fn metadata(path: impl AsRef<Path>) -> io::Result<Metadata> {
 /// nothing of either stat is recorded, as a copy or restore of the store
 /// gives the builder's pinned directory another device and inode.
 // HOST(pure): stats DIR and the working directory
-#[cfg(unix)]
 #[must_use]
+#[cfg(unix)]
 pub fn names_working_directory(dir: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     let stat = |path: &Path| {
@@ -175,15 +178,18 @@ struct Captured {
 impl Captured {
     /// At most LIMIT bytes from AT, moving AT past them.
     fn take(&mut self, limit: usize) -> io::Result<&[u8]> {
-        let content = self.content.as_deref().map_err(|&errno| c_error(errno))?;
+        #[cfg(unix)]
+        let content = self.content.as_deref().map_err(|&errno| io::Error::from_raw_os_error(errno))?;
+        #[cfg(windows)]
+        let content = self.content.as_deref().map_err(|&errno| super::c_error(errno))?;
         let from = self.at.min(content.len());
         self.at = from + limit.min(content.len() - from);
         Ok(&content[from..self.at])
     }
 }
 
-/// open(2) of PATH for reading, with FLAGS: on Unix its own (`O_NONBLOCK`,
-/// `O_NOFOLLOW` …), on Windows none or `NO_FOLLOW`.
+/// open(2) of PATH for reading, with FLAGS (`O_NONBLOCK`, `O_NOFOLLOW` …); on
+/// Windows none or `NO_FOLLOW`.
 ///
 /// # Errors
 /// A world build refuses credential files with `EPERM`. Open errors are
@@ -192,7 +198,12 @@ impl Captured {
 // HOST(block): opens by path, nonblocking only when FLAGS asks: a FIFO's open can block; a regular
 // file is pure
 pub fn open_input(path: impl AsRef<Path>, flags: i32) -> io::Result<Input> {
+    #[cfg(unix)]
+    use std::os::unix::fs::OpenOptionsExt;
     credential_in_build(path.as_ref())?;
+    #[cfg(unix)]
+    let result = crate::host_calls::counted("open", || blocking("open", "block", || OpenOptions::new().read(true).custom_flags(flags).open(&path)));
+    #[cfg(windows)]
     let result = crate::host_calls::counted("open", || blocking("open", "block", || side::open_input(path.as_ref(), flags)));
     if !building() {
         return result.map(|file| Input(file, None, None));
@@ -208,6 +219,9 @@ pub fn open_input(path: impl AsRef<Path>, flags: i32) -> io::Result<Input> {
             let mut content = Vec::new();
             let read = io::Read::read_to_end(&mut &file, &mut content).map(|_| content);
             file_read(path, &read);
+            #[cfg(unix)]
+            let content = read.map_err(|e| e.raw_os_error().unwrap_or(libc::EIO));
+            #[cfg(windows)]
             let content = read.map_err(|e| c_number(&e).unwrap_or(libc::EIO));
             Ok(Input(file, Some(path.to_owned()), Some(Captured { content, at: 0 })))
         }
@@ -227,11 +241,11 @@ pub fn open_input(path: impl AsRef<Path>, flags: i32) -> io::Result<Input> {
 /// authinfo or netrc file (auth-source's defaults and their variants, a
 /// `.gpg` one too), a file in a password-store tree, or in a `GnuPG` home.
 fn credential_path(path: &Path) -> bool {
-    let name = path.file_name().map(super::os_bytes).unwrap_or_default();
-    let bare = name.strip_prefix(b".").or_else(|| name.strip_prefix(b"_")).unwrap_or(&name);
+    let name = path.file_name().map_or(&b""[..], OsStr::as_bytes);
+    let bare = name.strip_prefix(b".").or_else(|| name.strip_prefix(b"_")).unwrap_or(name);
     let file = [&b"authinfo"[..], b"netrc"].iter()
         .any(|stem| bare.strip_prefix(*stem).is_some_and(|rest| rest.is_empty() || rest[0] == b'.'));
-    let tree = path.components().any(|c| matches!(&super::os_bytes(c.as_os_str())[..], b".password-store" | b"password-store" | b".gnupg"));
+    let tree = path.components().any(|c| matches!(c.as_os_str().as_bytes(), b".password-store" | b"password-store" | b".gnupg"));
     // The GnuPG home a credential read is under: no Lisp value depends on it.
     let gnupg = std::env::var_os("GNUPGHOME").is_some_and(|home| !home.is_empty() && path.starts_with(home));
     file || tree || gnupg
@@ -245,7 +259,7 @@ fn credential_in_build(path: &Path) -> io::Result<()> {
         return Ok(());
     }
     record("secret-read", json!({"path": path_json(path)}));
-    Err(c_error(libc::EPERM))
+    Err(super::c_error(libc::EPERM))
 }
 
 /// The kernel's random source, `/dev/urandom`.
@@ -381,12 +395,22 @@ impl Input {
         side::open_mode(&self.0, path)
     }
 
-    /// Whether the file carries an extended (POSIX or `NFSv4`) ACL; on
-    /// Windows, access rules of its own.
+    /// Whether the file has access rules of its own, as Unix's an ACL.
     // HOST(pure): a stat, a listing or a path query
+    #[cfg(windows)]
     #[must_use]
     pub fn has_acl(&self) -> bool {
         crate::host_calls::counted("has-acl", || side::has_acl(&self.0))
+    }
+
+    /// Whether the file carries an extended (POSIX or `NFSv4`) ACL.
+    // HOST(pure): a stat, a listing or a path query
+    #[must_use]
+    #[cfg(unix)]
+    pub fn has_acl(&self) -> bool {
+        crate::host_calls::counted("has-acl", || [c"system.posix_acl_access", c"system.nfs4_acl"].iter().any(|attribute| {
+            rustix::fs::fgetxattr_query(&self.0, *attribute).is_ok()
+        }))
     }
 
     /// close(2), with its error.
@@ -469,7 +493,7 @@ impl Iterator for ReadDir {
         let next = crate::host_calls::counted("readdir", || self.0.next());
         if let Some(listing) = self.1.as_mut().filter(|l| l.end.is_none()) {
             match &next {
-                Some(Ok(entry)) => listing.names.push(encoded(entry.file_name().as_encoded_bytes())),
+                Some(Ok(entry)) => listing.names.push(encoded(entry.file_name().as_bytes())),
                 Some(Err(e)) => listing.end = Some(errno(e)),
                 None => listing.end = Some(json!("end")),
             }
@@ -585,24 +609,31 @@ pub enum Ids {
 /// Returns the `faccessat` error for denied access, invalid flags or an
 /// inaccessible path.
 // HOST(pure): a stat, a listing or a path query
+#[cfg(unix)]
 pub fn access(path: &CStr, mode: i32, ids: Ids) -> io::Result<()> {
-    let named = side::named(path)?;
-    let result = crate::host_calls::counted("access", || side::access(path, mode, ids));
+    let flags = match ids { Ids::Effective => rustix::fs::AtFlags::EACCESS, Ids::Real => rustix::fs::AtFlags::empty() };
+    #[cfg(target_os = "linux")]
+    let bits = mode.cast_unsigned();
+    #[cfg(target_os = "macos")]
+    let bits = mode;
+    let access = || rustix::fs::accessat(rustix::fs::CWD, path, rustix::fs::Access::from_bits_retain(bits), flags).map_err(os);
+    let result = crate::host_calls::counted("access", access);
     if building() {
         let observed = match &result { Ok(()) => json!("ok"), Err(e) => errno(e) };
-        probed(&format!("access {mode} {ids:?}"), &named, observed);
+        probed(&format!("access {mode} {ids:?}"), Path::new(OsStr::from_bytes(path.to_bytes())), observed);
     }
     result
 }
 
-/// The mode bits of what PATH names, a link followed under FOLLOW: Unix's
-/// own; on Windows worked out from its rules (`identity::mode_of`).
+/// The mode bits of what PATH names, a link followed under FOLLOW.
 ///
 /// # Errors
-/// The stat's; on Windows also where the rules cannot be read.
+/// The stat's.
 // HOST(pure): a stat of one open file
+#[cfg(unix)]
 pub fn file_mode(path: &Path, follow: bool) -> io::Result<u32> {
-    side::file_mode(path, follow)
+    use std::os::unix::fs::MetadataExt;
+    Ok(if follow { metadata(path) } else { symlink_metadata(path) }?.mode() & 0o7777)
 }
 
 /// A filesystem's size and free space (statvfs(3)), in fragments of
@@ -622,15 +653,18 @@ pub struct FsUsage {
 /// # Errors
 /// Returns the `statvfs` error if the filesystem cannot be queried.
 // HOST(pure): a stat, a listing or a path query
+#[cfg(unix)]
 pub fn statvfs(path: &CStr) -> io::Result<FsUsage> {
-    let named = side::named(path)?;
-    let result = crate::host_calls::counted("statvfs", || side::statvfs(path));
+    let result = crate::host_calls::counted("statvfs", || {
+        rustix::fs::statvfs(path).map_err(os)
+            .map(|u| FsUsage { block: u.f_bsize, fragment: u.f_frsize, blocks: u.f_blocks, free: u.f_bfree, available: u.f_bavail })
+    });
     if building() {
         let observed = match &result {
             Ok(u) => json!([u.block, u.blocks, u.free, u.available]),
             Err(e) => errno(e),
         };
-        probed("statvfs", &named, observed);
+        probed("statvfs", Path::new(OsStr::from_bytes(path.to_bytes())), observed);
     }
     result
 }
