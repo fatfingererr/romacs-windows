@@ -20,6 +20,8 @@ const SITES: &[(&str, usize, &str)] = &[
     ("crates/romacs-vm/src/gc_mark.rs", 4, "tests of a panic inside the collector, which nests no engine"),
     ("crates/romacs-vm/src/handle.rs", 1, "a test of a host panicking in an idle mark, which nests no engine"),
     ("crates/romacs-vm/src/host/blocking.rs", 1, "a test of a metered host call that panics emptying its slot, with no VM"),
+    ("crates/romacs-vm/src/host/proc_windows/registry.rs", 1,
+     "the top of Windows's wait reactor, a thread that holds no VM: a panic fails the registry, and every wait on it answers broken"),
     ("crates/romacs-vm/src/prim/dispatch_tests.rs", 2, "tests of the declaration parser, with no VM"),
     ("crates/romacs-vm/src/spell/service.rs", 1,
      "the spell thread's check, which holds dictionaries and no VM: a panic in one answers with nothing flagged"),
@@ -113,7 +115,7 @@ fn sources(root: &Path, packages: &[PathBuf]) -> Vec<(String, String)> {
         // What is not UTF-8 is not Rust the compiler would take.
         let text = std::fs::read_to_string(file).ok()?;
         let code: Vec<&str> = text.lines().filter(|line| !line.trim_start().starts_with("//")).collect();
-        Some((file.strip_prefix(root).ok()?.to_string_lossy().into_owned(), code.join("\n")))
+        Some((file.strip_prefix(root).ok()?.to_string_lossy().replace('\\', "/"), code.join("\n")))
     }).collect()
 }
 
