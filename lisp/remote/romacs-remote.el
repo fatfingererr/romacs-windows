@@ -201,10 +201,23 @@
   "Handle `file-attributes' for remote FILENAME in ID-FORMAT."
   (romacs--remote-stat (expand-file-name filename) nil id-format))
 
+(defun romacs-remote--mode-bits (string)
+  "Return the mode bits of STRING, as `file-attributes' writes them.
+`file-modes-symbolic-to-number' reads another notation, such as
+\"u=rw\", and makes nothing of \"-rw-r--r--\"."
+  (let ((bits 0)
+        (special '((3 ?s ?S #o4000) (6 ?s ?S #o2000) (9 ?t ?T #o1000))))
+    (dotimes (i 9)
+      (setq bits (logior (ash bits 1) (if (memq (aref string (1+ i)) '(?- ?S ?T)) 0 1))))
+    (pcase-dolist (`(,at ,with ,without ,bit) special)
+      (when (memq (aref string at) (list with without))
+        (setq bits (logior bits bit))))
+    bits))
+
 (defun romacs-remote--file-modes (filename &optional flag)
   "Handle `file-modes' for remote FILENAME with optional FLAG."
   (when-let* ((attr (romacs--remote-stat (expand-file-name filename) (not (eq flag 'nofollow)))))
-    (file-modes-symbolic-to-number (nth 8 attr))))
+    (romacs-remote--mode-bits (nth 8 attr))))
 
 (defun romacs-remote--file-newer-than-file-p (file1 file2)
   "Handle `file-newer-than-file-p' for FILE1 and FILE2."

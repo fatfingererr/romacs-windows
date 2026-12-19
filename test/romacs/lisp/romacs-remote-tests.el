@@ -31,6 +31,13 @@
     (should (equal (tramp-file-name-localname vec) "/srv/app"))
     (should (equal (tramp-make-tramp-file-name vec) "/ssh:alice@box#2200:/srv/app"))))
 
+(ert-deftest romacs-remote-test-mode-bits ()
+  "The modes of a remote file are the ones its attributes show.
+A visited file whose modes read as 0 would be read-only."
+  (pcase-dolist (`(,string . ,bits) '(("-rw-r--r--" . #o644) ("drwxr-xr-x" . #o755) ("----------" . 0)
+                                      ("-rwsr-Sr-t" . #o7745) ("drwxrwxrwT" . #o1776)))
+    (should (equal (romacs-remote--mode-bits string) bits))))
+
 (ert-deftest romacs-remote-test-mock-file-io-dir-and-vc ()
   "End-to-end file I/O, directory listing, Dired, and VC probe over `/mock:'."
   (let* ((tmp (make-temp-file "romacs-remote-ert-" t))
@@ -47,6 +54,7 @@
           (should (file-directory-p rdir))
           (should (file-readable-p rfile))
           (should (file-writable-p rfile))
+          (should-not (zerop (logand (file-modes rfile) #o200)))
           (with-temp-buffer
             (insert-file-contents rfile t)
             (should (equal (buffer-string) "line one\nline two\n"))
