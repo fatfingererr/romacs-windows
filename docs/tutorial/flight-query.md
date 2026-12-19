@@ -1,84 +1,79 @@
 # Lesson 4: Query a Flight Without Waiting in Place
 
-This lesson combines the previous ideas in one Elisp-shaped example: query a flight, let other editor work continue while the network request is pending, then publish only the newest requested result.
+This lesson combines the previous ideas using the verified `url-retrieve` API: start an asynchronous request and let the original command finish. Editing continues during the network wait; the main VM later runs a completion callback and publishes only the newest requested result.
 
-::: warning Teaching pseudocode
-`romacs-await` and the flight helper functions below are illustrative names, not verified Romacs APIs. The lesson is about execution order and ownership, not copy-and-paste network code.
+::: info Scope of the example
+The command accepts a flight-status service URL and places the raw HTTP response in `*Flight Status*`. The actual endpoint, authentication, and response format belong to the flight service; this lesson does not invent a flight-data parser.
 :::
 
-## 1. The command
+## 1. A command you can study directly
 
 ```lisp
+(require 'url)
+
 (defvar my-flight-request-serial 0)
 
-(defun my-query-flight (flight-number)
-  (interactive "sFlight number: ")
-
-  ;; A newer command invalidates older requests.
+(defun my-query-flight (url)
+  (interactive "sFlight status URL: ")
   (setq my-flight-request-serial
         (1+ my-flight-request-serial))
-
-  (let ((request-id my-flight-request-serial)
-        (request
-         (my-start-flight-request flight-number)))
-
-    (message "Querying %s ..." flight-number)
-
-    ;; Teaching-only parking point.
-    (let ((response (romacs-await request)))
-
-      ;; Resume only to publish the latest requested result.
-      (when (= request-id my-flight-request-serial)
-        (with-current-buffer (get-buffer-create "*Flight Status*")
-          (erase-buffer)
-          (insert
-           (format "Flight: %s\nStatus: %s\nETA: %s\n"
-                   (my-flight-number response)
-                   (my-flight-status response)
-                   (my-flight-eta response))))
-        (display-buffer "*Flight Status*")))))
+  (let ((request-id my-flight-request-serial))
+    (message "Querying flight status ...")
+    (url-retrieve
+     url
+     (lambda (status id)
+       (when (= id my-flight-request-serial)
+         (if (plist-get status :error)
+             (message "Flight query failed: %S"
+                      (plist-get status :error))
+           (let ((response (current-buffer)))
+             (with-current-buffer (get-buffer-create "*Flight Status*")
+               (erase-buffer)
+               (insert-buffer-substring response)
+               (goto-char (point-min)))
+             (display-buffer "*Flight Status*")))))
+     (list request-id))))
 ```
 
-A successful result might be:
+Every function here is real:
 
-```text
-Flight: BR712
-Status: On time
-ETA: 14:35
-```
+- `url-retrieve` starts an asynchronous request and invokes a callback on completion.
+- The callback's first argument is `status`; its `id` argument comes from the third argument to `url-retrieve`, `CBARGS`, which receives `(list request-id)`.
+- `plist-get` checks `:error`. On success, the callback's current buffer is the response buffer.
+- `insert-buffer-substring` copies the response into the result buffer, and `display-buffer` shows it.
+
+This example **does not park the original command**. The original command finishes when `url-retrieve` returns; the completion callback runs later.
 
 ## 2. Follow the execution
 
 ```text
 1. Main VM runs my-query-flight
-2. The command starts an external flight request
-3. Elisp reaches romacs-await
-4. The VM saves the turn; the host remembers its turn ID
-5. The main VM handles other editor commands
-6. The flight service responds
-7. The host resumes the saved turn with its completion
-8. Elisp continues after romacs-await
-9. The main VM validates request-id and updates *Flight Status*
-10. A new display snapshot is prepared
+2. url-retrieve starts an external HTTP request
+3. The original command ends; no waiting turn is retained
+4. The main VM handles other editor commands
+5. The flight service responds
+6. The main VM runs the completion callback at an appropriate boundary
+7. The callback validates request-id and updates *Flight Status*
+8. A new display snapshot is prepared
 ```
 
 ```text
 Main VM:
-Query BR712 → park → user edits → resume → display result
+Start query → command ends → user edits → run callback → display result
 
 External:
-             flight request in flight ─→ response
+              HTTP request in flight ─→ response
 ```
 
-The command is not running in parallel with editing on the main VM. It yields at the explicit waiting point and resumes later.
+The original command and editing commands do not run in parallel on the main VM. Network work happens externally, and the callback is sequenced with other main-VM work.
 
 ## 3. Why check the serial?
 
 Suppose you issue two queries:
 
 ```text
-First: BR712
-Second: CI100
+First: the status URL for BR712
+Second: the status URL for CI100
 ```
 
 The network answers in this order:
@@ -91,22 +86,21 @@ BR712 arrives second
 Without an identity check, the late BR712 response could overwrite the newer CI100 result.
 
 ```lisp
-(when (= request-id my-flight-request-serial)
+(when (= id my-flight-request-serial)
   ...)
 ```
 
-This condition means: **publish only if this is still the user's latest request**. The second command increments the serial, so the first result is stale when it eventually resumes.
+This condition means: **publish only if this is still the user's latest request**. The second command increments the serial, so the first response is stale by the time its callback runs. `CBARGS` carries each request's own `request-id` into its callback without relying on a captured lexical closure.
 
 ## 4. Who owns each step?
 
 | Step | Owner |
 | --- | --- |
-| Start the command and capture the request ID | Main VM |
-| Perform the HTTP request | External request runtime or process |
-| Save and resume the parked computation | VM and host |
+| Start the command and create the request ID | Main VM |
+| Perform the HTTP request | URL request runtime and external process |
 | Receive unrelated keyboard input while waiting | Host |
-| Execute unrelated editing commands while waiting | Main VM after the first turn parks |
-| Decide whether the result is current | Main VM after resume |
+| Execute unrelated editing commands while waiting | Main VM after the original command ends |
+| Decide whether the result is current | Main VM running the callback |
 | Modify `*Flight Status*` | Main VM |
 | Draw the updated buffer | Presentation after a new snapshot |
 
@@ -114,33 +108,38 @@ The flight service never edits the result buffer directly. The host's receipt of
 
 ## 5. Compare with a synchronous command
 
-A synchronous version would conceptually look like:
+Romacs also provides the real synchronous interface `url-retrieve-synchronously`:
 
 ```lisp
-(let ((response (my-flight-request-sync "BR712")))
-  (display-flight-result response))
+(let ((response (url-retrieve-synchronously url nil nil 10)))
+  (when response
+    (with-current-buffer response
+      (goto-char (point-min))
+      (message "%s" (buffer-string)))))
 ```
 
-If the synchronous request occupies the main VM for two seconds, unrelated commands that need that VM wait too. Adding the word “park” around it would not help: the underlying operation must support asynchronous completion and the VM must allow parking at that run boundary.
+The final `10` is the timeout in seconds. Its wait loop uses `accept-process-output`; in a parkable turn, these supported waiting points can automatically park so the host can run other work. This is not a guarantee of non-blocking behavior in every context: the current run must permit parking, and the program still keeps the original command alive to wait for the response.
+
+The main example uses the simpler asynchronous callback model: the original command ends, so its turn need not be saved and resumed.
 
 ## 6. Why not a worker VM?
 
-The expensive part is waiting for a remote service, not CPU computation inside Romacs. A CPU worker would not make the network answer sooner.
+The expensive part is waiting for a remote service, not CPU computation inside Romacs. A CPU worker would not make the network answer sooner, and the main example does not need to park the original command either.
 
-If the service later returned a huge frozen dataset requiring expensive pure analysis, that separate analysis step could be a worker candidate. The main VM would still validate and apply the final result.
+If the service later returned a huge frozen dataset requiring expensive pure analysis, that separate analysis step could use `isolate-spawn`. The main VM would still validate and apply the final result.
 
 ## 7. Try extending the example
 
-1. Add a second result buffer per flight. Which identity should be checked before updating each one?
-2. Add cancellation when a newer query starts. What still needs to happen if cancellation races with completion?
-3. Add a timeout. Which layer should resume the turn, and what should the Elisp do after resume?
+1. Keep a separate result buffer per query. Which identity should be checked before updating each one?
+2. Cancel the old request when a newer query starts. Why is the serial check still necessary if cancellation races with completion?
+3. Add a timeout and clean up failed response buffers. Which layer should own each action?
 4. Show `Querying…` in the mode line. What interim value should remain until the newest response is valid?
 
 ## Self-check
 
-1. Why can the user edit while `my-query-flight` is waiting?
+1. Why can the original command finish after `url-retrieve` starts the request?
 2. Why does the BR712 result get ignored after a newer CI100 query?
 3. Why cannot the external flight service update `*Flight Status*` directly?
-4. Why does this example use parking rather than a CPU worker?
+4. Why does the main example need neither a worker VM nor a parked original command?
 
 Return to the [tutorial home](/tutorial/) or read [Turns and Waits](/architecture/runtime/turns-and-waits) for the architecture contract.

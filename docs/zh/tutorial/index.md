@@ -11,13 +11,13 @@
 | [第 1 课：不可变帧](/zh/tutorial/immutable-frames) | 旧画面正在绘制时，编辑器怎样继续变化？ | 稳定显示版本、过期帧，以及为什么丢帧不会丢编辑 |
 | [第 2 课：执行环境](/zh/tutorial/execution-environment) | 谁执行命令、后台计算或绘制画面？ | 宿主、主 VM、编辑器状态、worker、渲染器与外部进程的角色 |
 | [第 3 课：计算或等待](/zh/tutorial/computation-or-waiting) | 慢工作该用 worker VM 还是 parked turn？ | CPU 与 I/O 瓶颈、冻结输入和明确等待点 |
-| [第 4 课：航班查询](/zh/tutorial/flight-query) | 一个完整的异步命令长什么样？ | 发起请求、停驻、恢复、检查新鲜度并更新 buffer |
+| [第 4 课：航班查询](/zh/tutorial/flight-query) | 一个完整的异步命令长什么样？ | 发起请求、执行完成 callback、检查新鲜度并更新 buffer |
 
 ## 怎样学习
 
 1. 每次读一课，用自己的话画出流程。
 2. 先回答自测，再进入下一课。
-3. 不要死记示例中的假想 API 名称，重点是所有权与顺序。
+3. 不要只背 API 名称，重点是所有权、等待点与结果新鲜度。
 4. 心智模型清楚后，再读架构契约。
 
 ## 教学与架构指南

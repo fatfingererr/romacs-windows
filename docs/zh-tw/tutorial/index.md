@@ -11,13 +11,13 @@
 | [第 1 課：不可變影格](/zh-tw/tutorial/immutable-frames) | 舊畫面正在繪製時，編輯器怎樣繼續變化？ | 穩定顯示版本、過期影格，以及為什麼丟影格不會丟編輯 |
 | [第 2 課：執行環境](/zh-tw/tutorial/execution-environment) | 誰執行命令、背景計算或繪製畫面？ | 主機、主 VM、編輯器狀態、worker、算繪器與外部處理程序的角色 |
 | [第 3 課：計算或等待](/zh-tw/tutorial/computation-or-waiting) | 慢工作該用 worker VM 還是 parked turn？ | CPU 與 I/O 瓶頸、凍結輸入和明確等待點 |
-| [第 4 課：航班查詢](/zh-tw/tutorial/flight-query) | 一個完整的非同步命令長什麼樣？ | 發起請求、停駐、恢復、檢查新鮮度並更新 buffer |
+| [第 4 課：航班查詢](/zh-tw/tutorial/flight-query) | 一個完整的非同步命令長什麼樣？ | 發起請求、執行完成 callback、檢查新鮮度並更新 buffer |
 
 ## 怎樣學習
 
 1. 每次讀一課，用自己的話畫出流程。
 2. 先回答自測，再進入下一課。
-3. 不要死記範例中的假想 API 名稱，重點是所有權與順序。
+3. 不要只背 API 名稱，重點是所有權、等待點與結果新鮮度。
 4. 心智模型清楚後，再讀架構契約。
 
 ## 教學與架構指南
