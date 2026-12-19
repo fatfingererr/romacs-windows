@@ -22,7 +22,6 @@ const MOST_LINKS: usize = 3;
 /// (COMPONENTS + 1) steps, the name's components and every target's seen
 /// together. A walk that might spend more is GNU's to answer, its error
 /// included.
-#[cfg(unix)]
 const GNU_STEPS: usize = 100;
 
 defsubr! { name = "romacs--file-truename-local", gnu = "files.el:1393", effect = Global,
@@ -158,15 +157,18 @@ fn parent(resolved: &mut Vec<u8>) {
 /// The true name of the absolute Windows name NAME, Lisp's bytes: the
 /// longest part of it that exists, as Windows names it on its disk once
 /// links are followed (the spelling of each part and long names for short
-/// ones), and the rest as written. None when NAME is not a drive's or a
-/// share's, or not even its root is there.
+/// ones), and the rest as written. A link whose target is not there is
+/// followed all the same, as GNU's walk does. None when NAME is not a drive's
+/// or a share's, not even its root is there, or its links go round: the Lisp
+/// walk says so.
 #[cfg(windows)]
 fn windows_truename(name: &[u8]) -> Option<Vec<u8>> {
     use crate::host::file_names::{Kind, expand, kind, root_length};
     if !matches!(kind(name), Kind::Drive | Kind::Unc) { return None; }
     let name = expand(name, b"", None, &mut |_| None).unwrap_or_else(|| name.to_vec());
-    let root = root_length(&name);
+    let mut root = root_length(&name);
     let closed = name.len() > root + 1 && name.last() == Some(&b'/');
+    let mut links = 0;
     let mut known = if closed { name[..name.len() - 1].to_vec() } else { name };
     let mut rest: Vec<Vec<u8>> = Vec::new();
     loop {
@@ -181,6 +183,14 @@ fn windows_truename(name: &[u8]) -> Option<Vec<u8>> {
         }
         if known.len() <= root + 1 { return None; }
         let cut = known.iter().rposition(|&b| b == b'/')?;
+        if let Some(target) = crate::host::file_path(known.clone()).ok().and_then(|path| crate::host::read_link(path).ok()) {
+            links += 1;
+            if links > GNU_STEPS { return None; }
+            let target = crate::host::lisp_name(target.as_os_str());
+            known = expand(&target, &known[..=cut], None, &mut |_| None).unwrap_or(target);
+            root = root_length(&known);
+            continue;
+        }
         rest.push(known[cut + 1..].to_vec());
         known.truncate(if cut == root { cut + 1 } else { cut });
     }
@@ -247,5 +257,38 @@ mod tests {
         assert_eq!(walk("/bad", table), None);
         // A name that is not UTF-8 text.
         assert_eq!(truename(b"/a/\xff", links(table)), None);
+    }
+}
+
+#[cfg(windows)]
+#[cfg(test)]
+mod windows_tests {
+    use super::windows_truename;
+    use std::os::windows::fs::symlink_file;
+    use std::path::Path;
+
+    fn name(path: &Path) -> String {
+        path.to_str().unwrap().replace('\\', "/")
+    }
+
+    /// GNU's answers for links to what is not there: the file a save would
+    /// make, through one link or more, absolute or beside, and none for a
+    /// circle.
+    #[test]
+    fn a_link_to_nothing_is_followed() {
+        let dir = std::env::temp_dir().join(format!("romacs-truename-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("real")).unwrap();
+        let real = String::from_utf8(windows_truename(name(&dir).as_bytes()).unwrap()).unwrap();
+        for (target, link) in [("real\\gone.txt", "beside"), ("beside", "chain"), ("round", "other"), ("other", "round")] {
+            symlink_file(target, dir.join(link)).unwrap();
+        }
+        symlink_file(dir.join("real\\gone.txt"), dir.join("absolute")).unwrap();
+        let of = |link: &str| windows_truename(name(&dir.join(link)).as_bytes()).map(|name| String::from_utf8(name).unwrap());
+        for link in ["beside", "chain", "absolute"] {
+            assert_eq!(of(link), Some(format!("{real}/real/gone.txt")), "{link}");
+        }
+        assert_eq!(of("real/gone.txt"), Some(format!("{real}/real/gone.txt")));
+        assert_eq!(of("round"), None);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
