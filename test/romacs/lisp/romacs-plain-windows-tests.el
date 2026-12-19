@@ -53,6 +53,37 @@
   (dolist (directory '("c:/a/" "~/"))
     (let ((default-directory directory) (exec-path nil)) (should-not (executable-find "no-such-program")))))
 
+(ert-deftest romacs-plain-windows-a-marked-file-is-saved-twice-unasked ()
+  ;; A download carries a named stream.  Windows's replacement writes it to
+  ;; the new text, which moved the file's time past the one its buffer
+  ;; visits: the next save asked about a change nobody made.
+  (skip-unless (eq system-type 'windows-nt))
+  (let* ((directory (file-name-as-directory (make-temp-file "romacs-plain-" t)))
+         (file (expand-file-name "marked.txt" directory)) (mark (concat file ":Zone.Identifier"))
+         ;; A file in the temporary directory has no backup otherwise.
+         (make-backup-files t) (backup-enable-predicate #'always))
+    (unwind-protect
+        (progn
+          (write-region "one\n" nil file nil 'silent)
+          (with-temp-buffer
+            (should (eql 0 (call-process "cmd.exe" nil t nil "/c" (concat "echo from-elsewhere>" (subst-char-in-string ?/ ?\\ mark))))))
+          (with-current-buffer (find-file-noselect file)
+            (unwind-protect
+                (dolist (text '("two\n" "three\n"))
+                  (goto-char (point-max))
+                  (insert text)
+                  (save-buffer)
+                  (should (verify-visited-file-modtime)))
+              (set-buffer-modified-p nil)
+              (kill-buffer)))
+          (with-temp-buffer
+            (insert-file-contents file)
+            (should (equal (buffer-string) "one\ntwo\nthree\n"))
+            (erase-buffer)
+            (should (eql 0 (call-process "cmd.exe" nil t nil "/c" (concat "findstr from <" (subst-char-in-string ?/ ?\\ mark)))))
+            (should (string-search "from-elsewhere" (buffer-string)))))
+      (delete-directory directory t))))
+
 ;; Windows passes four arguments in registers: in an optimized build each call
 ;; of native code below kept a frame until the next poll, and the program died.
 (ert-deftest romacs-plain-windows-native-calls-between-polls-use-no-more-stack ()

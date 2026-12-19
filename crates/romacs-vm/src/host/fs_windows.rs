@@ -453,6 +453,9 @@ struct Ready {
     old_id: identity::FileId,
     new_id: identity::FileId,
     rules: String,
+    /// The new file's length and when it was last written, as whoever wrote
+    /// it read them (`keep_time`).
+    written: (u64, SystemTime),
     backup: PathBuf,
     /// The backup's name is one of ours (`spare_name`), to be removed.
     spare: bool,
@@ -547,6 +550,7 @@ fn merged(outcome: Result<(), Failed>, failures: &[String], file: &Path) -> Resu
 fn prepare(new: &Path, file: &Path, backup: Option<&Path>, read_only_ok: bool) -> io::Result<Prepared> {
     let fresh = open(new, READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES | DELETE, true)?;
     let new_id = ours(&fresh)?;
+    let written = fresh.metadata().and_then(|meta| Ok((meta.len(), meta.modified()?)))?;
     // Held to list it (an open for attributes alone shares nothing), denying deletes: no rename of it or above.
     let dir = std::fs::OpenOptions::new().access_mode(FILE_READ_DATA | FILE_READ_ATTRIBUTES).share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(file.parent().ok_or_else(|| c_error(libc::EINVAL))?)?;
@@ -579,7 +583,7 @@ fn prepare(new: &Path, file: &Path, backup: Option<&Path>, read_only_ok: bool) -
     let (backup, spare) = match backup { Some(backup) => (backup.to_owned(), false), None => (sys::spare_name(file)?, true) };
     let old_backup = read_only_backup(&backup)?;
     if sys::identity_at(file)? != Some(old_id) { return Err(io::Error::other(format!("{} was replaced by another meanwhile: nothing was done", shown(file)))); }
-    Ok(Prepared::Ready(Ready { old_id, new_id, rules, backup, spare, closed, old_backup, _dir: dir }))
+    Ok(Prepared::Ready(Ready { old_id, new_id, rules, written, backup, spare, closed, old_backup, _dir: dir }))
 }
 
 /// The identity of an older backup at BACKUP with the read-only mark, which
@@ -625,6 +629,8 @@ fn settle(file: &Path, new: &Path, ready: &Ready, seen: [Found; 3], tried: io::R
         Recovery::Replaced => {
             // Checked first, then Windows's own word: either failing keeps the old file.
             keep_rules(file, ready).map_err(|error| failed(Left::Replaced, error))?;
+            // The text is in place: a time not put back costs one needless question at the next save.
+            let _ = keep_time(file, ready);
             // The files are where success puts them, yet Windows said otherwise: its streams and marks are not sure.
             tried.map_err(|error| failed(Left::Replaced, io::Error::other(format!("{} was replaced, but Windows reported {error}", shown(file)))))
         }
@@ -670,6 +676,18 @@ fn keep_rules(file: &Path, ready: &Ready) -> io::Result<()> {
     if identity::owner(&now)? != identity::me()? { return Err(io::Error::other("its owner is not the old file's")); }
     if identity::rules_text(&now)? != ready.rules { identity::set_rules_text(&now, &ready.rules)?; }
     Ok(())
+}
+
+/// ReplaceFileW carries the old file's named streams (a download's mark) over
+/// by writing them to the new one, which moves its write time on: put back,
+/// so that a buffer that read it before the replacement visits the file as it
+/// is. Not where the text's length changed: somebody wrote it since.
+fn keep_time(file: &Path, ready: &Ready) -> io::Result<()> {
+    let now = open(file, FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES, true)?;
+    let (len, time) = ready.written;
+    let meta = now.metadata()?;
+    if identity::file_id(&now)? != ready.new_id || meta.len() != len || meta.modified()? == time { return Ok(()); }
+    now.set_times(FileTimes::new().set_modified(time))
 }
 
 /// After a replacement that worked and was checked: the backup that was only
