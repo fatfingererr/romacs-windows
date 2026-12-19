@@ -123,6 +123,10 @@ pub(crate) static C_SPECIALS: &[CVariable] = &[
     CVariable { name: "etags-program-name", gnu: "callproc.c:2173", kind: Kind::Lisp(Init::Str("etags")) },
     CVariable { name: "eol-mnemonic-dos", gnu: "coding.c:12096", kind: Kind::Lisp(Init::Str("\\")) },
     CVariable { name: "eol-mnemonic-mac", gnu: "coding.c:12101", kind: Kind::Lisp(Init::Str("/")) },
+    // GNU's bindings.el sets it on each system; the workspace loads no
+    // bindings.el, so `romacs--find-program` has Windows's list from here.
+    #[cfg(windows)]
+    CVariable { name: "exec-suffixes", gnu: "callproc.c:2109", kind: Kind::Lisp(Init::List(&[Init::Str(".exe"), Init::Str(".com"), Init::Str(".bat"), Init::Str(".cmd"), Init::Str(".btm"), Init::Str("")])) },
     CVariable { name: "expose-hidden-buffer", gnu: "frame.c:7750", kind: Kind::Lisp(Init::Nil) },
     CVariable { name: "face-remapping-alist", gnu: "xfaces.c:7718", kind: Kind::Lisp(Init::Nil) },
     CVariable { name: "fast-but-imprecise-scrolling", gnu: "window.c:9586", kind: Kind::Bool(false) },
@@ -286,7 +290,10 @@ pub(crate) static C_SPECIALS: &[CVariable] = &[
     CVariable { name: "select-active-regions", gnu: "keyboard.c:14350", kind: Kind::Lisp(Init::True) },
     CVariable { name: "selection-coding-system", gnu: "w32select.c:1324", kind: Kind::Lisp(Init::Nil) },
     CVariable { name: "shared-game-score-directory", gnu: "callproc.c:2134", kind: Kind::Lisp(Init::Nil) },
+    #[cfg(not(windows))]
     CVariable { name: "shell-file-name", gnu: "callproc.c:2096", kind: Kind::Lisp(Init::Getenv("SHELL", "/bin/sh")) },
+    #[cfg(windows)]
+    CVariable { name: "shell-file-name", gnu: "callproc.c:2096", kind: Kind::Lisp(Init::SystemShell) },
     CVariable { name: "show-trailing-whitespace", gnu: "xdisp.c:38640", kind: Kind::Lisp(Init::Nil) },
     CVariable { name: "signal-process-functions", gnu: "process.c:8977", kind: Kind::Lisp(Init::List(&[Init::Symbol("internal-default-signal-process")])) },
     CVariable { name: "special-mirror-table", gnu: "xdisp.c:39379", kind: Kind::Lisp(Init::CharTable(&CharTableInit { purpose: None, extras: &[], init: Init::Nil, ranges: &[] })) },

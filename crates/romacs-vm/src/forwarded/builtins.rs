@@ -29,6 +29,10 @@ pub(crate) enum Init {
     /// `build_string` (getenv (NAME) ?: FALLBACK), read at startup: in every
     /// process, so a world holds none (`Vm::reseed_environment_variables`).
     Getenv(&'static str, &'static str),
+    /// `shell-file-name` on Windows: SHELL, else the system's command
+    /// interpreter, which ComSpec names, else cmd.exe found on `exec-path`.
+    #[cfg(windows)]
+    SystemShell,
     SystemName,
     SourceDirectory,
     /// A proper list of the given elements.

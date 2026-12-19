@@ -4558,7 +4558,9 @@ which is defined in the `warnings' library.\n")
 Maximum length of the history list is determined by the value
 of `history-length', which see.")
 
-(defvar shell-command-switch "-c"
+(defvar shell-command-switch
+  ;; Romacs: with no SHELL, Windows's shell is its own (cmd.exe).
+  (if (and (eq system-type 'windows-nt) (not (getenv-internal "SHELL"))) "/c" "-c")
   "Switch used to have the shell execute its command line argument.")
 
 (defvar shell-command-default-error-buffer nil

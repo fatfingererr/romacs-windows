@@ -103,6 +103,12 @@ impl Vm {
                 let text = crate::host::per_process_env(name).and_then(|v| v.into_string().ok()).unwrap_or_else(|| fallback.to_owned());
                 self.initial_string(&text)
             }
+            #[cfg(windows)]
+            Init::SystemShell => {
+                let named = ["SHELL", "ComSpec"].iter().find_map(|name| crate::host::per_process_env(name));
+                let name = named.map_or_else(|| b"cmd.exe".to_vec(), |path| crate::host::lisp_name(&path));
+                self.file_name_string(name)
+            }
             Init::SystemName => prim::prims::sysname::initial_value(self),
             Init::SourceDirectory => match crate::host::source_directory().and_then(|dir| String::from_utf8(crate::host::lisp_name(dir.as_os_str())).ok().map(|d| format!("{}/", d.trim_end_matches('/')))) {
                 Some(text) => self.initial_string(&text),

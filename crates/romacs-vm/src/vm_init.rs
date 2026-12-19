@@ -157,37 +157,12 @@ impl Vm {
         }
     }
 
-    /// callproc.c's exec-suffixes, which GNU's bindings.el sets on each
-    /// system: the workspace loads no bindings.el, so Windows's list is
-    /// given here for `romacs--find-program`; loadup's setq keeps it.
-    #[cfg(windows)]
-    fn declare_callproc_specials(&mut self) {
-        let suffixes: Vec<Value> = [".exe", ".com", ".bat", ".cmd", ".btm", ""].iter().map(|s| self.make_lisp_string(s.as_bytes().to_vec(), false)).collect();
-        let suffixes = self.list_value(&suffixes);
-        self.declare_special_raw("exec-suffixes", suffixes);
-        // init_callproc's shell is SHELL, else /bin/sh (forwarded/specials.rs).
-        // With no SHELL, Windows names its command interpreter in
-        // ComSpec, else cmd.exe found on `exec-path`; such a system
-        // shell takes `/c`, the first value of `shell-command-switch`,
-        // which simple.el's defcustom keeps. A SHELL set keeps both.
-        if crate::host::per_process_env("SHELL").is_none() {
-            let shell = crate::host::per_process_env("ComSpec").map_or_else(|| b"cmd.exe".to_vec(), |path| crate::host::lisp_name(&path));
-            let multibyte = !shell.is_ascii();
-            let shell = self.make_lisp_string(shell, multibyte);
-            self.declare_special_raw("shell-file-name", shell);
-            let switch = self.make_lisp_string(b"/c".to_vec(), false);
-            self.declare_special_raw("shell-command-switch", switch);
-        }
-    }
-
     fn declare_editor_specials(&mut self) {
         self.declare_special_raw("inhibit-eol-conversion", Value::NIL);
         self.declare_special_raw("text-quoting-style", Value::NIL);
         self.declare_special_raw("internal--text-quoting-flag", Value::TRUE);
         self.declare_text_property_specials();
         self.declare_special_raw("font-lock-defaults", Value::NIL);
-        #[cfg(windows)]
-        self.declare_callproc_specials();
         // keyboard.c:13843: the command that entered the innermost
         // minibuffer, which read_minibuf binds (lisp/vm/minibuf.el).
         self.declare_special_raw("current-minibuffer-command", Value::NIL);
