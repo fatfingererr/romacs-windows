@@ -122,11 +122,70 @@ Romacs 也提供實際的同步介面 `url-retrieve-synchronously`：
 
 本課主要範例採用更簡單的非同步 callback：原命令先結束，因此不需要為它保存與恢復 turn。
 
-## 6. 為什麼不用 worker VM？
+## 6. 為什麼航班查詢不用 worker VM？
 
 昂貴部分是等待遠端服務，不是 Romacs 內部的 CPU 計算。CPU worker 不會讓網路更快回應，主要範例也不需要讓原命令 parked。
 
 如果服務之後回傳大型凍結資料集，需要昂貴的純分析，那個獨立分析步驟可以用 `isolate-spawn` 交給 worker。主 VM 仍要驗證並套用最終結果。
+
+### 對照範例：用 worker 計算質數
+
+「計算不超過 N 的質數數量」是計算機領域常見的 CPU 密集任務。以下使用**埃拉托斯特尼篩法**：建立布林向量，從每個質數的平方開始，把它的倍數標記成非質數，最後計算仍為質數的位置。
+
+```lisp
+(defun my-count-primes (n)
+  (interactive "nCount primes through N: ")
+  (message "Counting primes through %d ..." n)
+  (isolate-on-done
+   (isolate-spawn
+    '(lambda (limit)
+       (if (< limit 2)
+           0
+         (let ((sieve (make-vector (1+ limit) t))
+               (p 2)
+               (count 0))
+           (aset sieve 0 nil)
+           (aset sieve 1 nil)
+           (while (<= (* p p) limit)
+             (when (aref sieve p)
+               (let ((multiple (* p p)))
+                 (while (<= multiple limit)
+                   (aset sieve multiple nil)
+                   (setq multiple (+ multiple p)))))
+             (setq p (1+ p)))
+           (setq p 2)
+           (while (<= p limit)
+             (when (aref sieve p)
+               (setq count (1+ count)))
+             (setq p (1+ p)))
+           count)))
+    n)
+   (lambda (job)
+     (message "Primes: %d" (isolate-await job 0)))))
+```
+
+執行 `M-x my-count-primes RET 100000 RET`，完成後會在 echo area 顯示：
+
+```text
+Primes: 9592
+```
+
+這個任務符合 worker 的三個條件：
+
+1. **輸入可凍結**：只有整數 `n`，worker 不需要讀取會變化的 buffer。
+2. **計算純粹且昂貴**：篩選向量與迴圈都是 CPU 工作；向量只存在於 worker 的計算中。
+3. **輸出是資料**：只回傳一個整數，不直接修改權威編輯器狀態。
+
+執行順序如下：
+
+```text
+主 VM：接收 N → isolate-spawn → 註冊 callback → 原命令結束 → 其他編輯 → 顯示數量
+Worker：             建立篩選向量 → CPU 計算 ───────────────→ 回傳整數
+```
+
+`isolate-spawn` 回傳 future；`isolate-on-done` 註冊完成 callback，所以原命令可以先結束。Worker 計算時，主 VM 可以處理其他編輯命令。完成後，主 VM 在適當等待點執行 callback，並以 `(isolate-await job 0)` 取出已完成的結果。
+
+這個範例只顯示訊息，沒有把結果套用到某個 buffer，因此不需要 buffer 版本檢查。如果改成更新「目前報告」或 mode line，就仍要加入請求身分與新鮮度檢查，避免舊計算覆蓋新結果。
 
 ## 7. 嘗試擴充範例
 

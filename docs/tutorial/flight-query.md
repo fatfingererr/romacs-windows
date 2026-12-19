@@ -122,11 +122,70 @@ The final `10` is the timeout in seconds. Its wait loop uses `accept-process-out
 
 The main example uses the simpler asynchronous callback model: the original command ends, so its turn need not be saved and resumed.
 
-## 6. Why not a worker VM?
+## 6. Why does the flight query not use a worker VM?
 
 The expensive part is waiting for a remote service, not CPU computation inside Romacs. A CPU worker would not make the network answer sooner, and the main example does not need to park the original command either.
 
 If the service later returned a huge frozen dataset requiring expensive pure analysis, that separate analysis step could use `isolate-spawn`. The main VM would still validate and apply the final result.
+
+### Contrast: count primes in a worker
+
+Counting the primes up to N is a classic CPU-bound computer-science task. This example uses the **Sieve of Eratosthenes**: allocate a Boolean vector, mark multiples of each prime as composite starting at its square, then count the entries that remain prime.
+
+```lisp
+(defun my-count-primes (n)
+  (interactive "nCount primes through N: ")
+  (message "Counting primes through %d ..." n)
+  (isolate-on-done
+   (isolate-spawn
+    '(lambda (limit)
+       (if (< limit 2)
+           0
+         (let ((sieve (make-vector (1+ limit) t))
+               (p 2)
+               (count 0))
+           (aset sieve 0 nil)
+           (aset sieve 1 nil)
+           (while (<= (* p p) limit)
+             (when (aref sieve p)
+               (let ((multiple (* p p)))
+                 (while (<= multiple limit)
+                   (aset sieve multiple nil)
+                   (setq multiple (+ multiple p)))))
+             (setq p (1+ p)))
+           (setq p 2)
+           (while (<= p limit)
+             (when (aref sieve p)
+               (setq count (1+ count)))
+             (setq p (1+ p)))
+           count)))
+    n)
+   (lambda (job)
+     (message "Primes: %d" (isolate-await job 0)))))
+```
+
+Run `M-x my-count-primes RET 100000 RET`. On completion, the echo area displays:
+
+```text
+Primes: 9592
+```
+
+This task meets three worker requirements:
+
+1. **Frozen input**: the only input is the integer `n`; the worker does not read a changing buffer.
+2. **Pure, expensive computation**: the sieve vector and loops are CPU work, and the vector belongs to the worker's computation.
+3. **Data output**: it returns one integer rather than directly mutating authoritative editor state.
+
+The execution order is:
+
+```text
+Main VM: accept N → isolate-spawn → register callback → command ends → other edits → show count
+Worker:               allocate sieve → CPU computation ───────────────→ return integer
+```
+
+`isolate-spawn` returns a future, and `isolate-on-done` registers a completion callback, so the original command can finish. While the worker computes, the main VM can process other editing commands. On completion, the main VM runs the callback at an appropriate waiting point and obtains the finished result with `(isolate-await job 0)`.
+
+This example only displays a message and does not apply the result to a buffer, so it needs no buffer-version check. If it updated a “current report” or the mode line, it would still need request identity and freshness checks to prevent an old computation from overwriting a newer result.
 
 ## 7. Try extending the example
 

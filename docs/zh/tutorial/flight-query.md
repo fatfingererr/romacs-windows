@@ -122,11 +122,70 @@ Romacs 也提供实际的同步接口 `url-retrieve-synchronously`：
 
 本课主要示例采用更简单的异步 callback：原命令先结束，因此不需要为它保存与恢复 turn。
 
-## 6. 为什么不用 worker VM？
+## 6. 为什么航班查询不用 worker VM？
 
 昂贵部分是等待远程服务，不是 Romacs 内部的 CPU 计算。CPU worker 不会让网络更快响应，主要示例也不需要让原命令 parked。
 
 如果服务之后返回大型冻结数据集，需要昂贵的纯分析，那个独立分析步骤可以用 `isolate-spawn` 交给 worker。主 VM 仍要验证并应用最终结果。
+
+### 对照示例：用 worker 计算质数
+
+“计算不超过 N 的质数数量”是计算机领域常见的 CPU 密集任务。以下使用**埃拉托斯特尼筛法**：建立布尔向量，从每个质数的平方开始，把它的倍数标记成非质数，最后计算仍为质数的位置。
+
+```lisp
+(defun my-count-primes (n)
+  (interactive "nCount primes through N: ")
+  (message "Counting primes through %d ..." n)
+  (isolate-on-done
+   (isolate-spawn
+    '(lambda (limit)
+       (if (< limit 2)
+           0
+         (let ((sieve (make-vector (1+ limit) t))
+               (p 2)
+               (count 0))
+           (aset sieve 0 nil)
+           (aset sieve 1 nil)
+           (while (<= (* p p) limit)
+             (when (aref sieve p)
+               (let ((multiple (* p p)))
+                 (while (<= multiple limit)
+                   (aset sieve multiple nil)
+                   (setq multiple (+ multiple p)))))
+             (setq p (1+ p)))
+           (setq p 2)
+           (while (<= p limit)
+             (when (aref sieve p)
+               (setq count (1+ count)))
+             (setq p (1+ p)))
+           count)))
+    n)
+   (lambda (job)
+     (message "Primes: %d" (isolate-await job 0)))))
+```
+
+执行 `M-x my-count-primes RET 100000 RET`，完成后会在 echo area 显示：
+
+```text
+Primes: 9592
+```
+
+这个任务符合 worker 的三个条件：
+
+1. **输入可冻结**：只有整数 `n`，worker 不需要读取会变化的 buffer。
+2. **计算纯粹且昂贵**：筛选向量与循环都是 CPU 工作；向量只存在于 worker 的计算中。
+3. **输出是数据**：只返回一个整数，不直接修改权威编辑器状态。
+
+执行顺序如下：
+
+```text
+主 VM：接收 N → isolate-spawn → 注册 callback → 原命令结束 → 其他编辑 → 显示数量
+Worker：             建立筛选向量 → CPU 计算 ───────────────→ 返回整数
+```
+
+`isolate-spawn` 返回 future；`isolate-on-done` 注册完成 callback，所以原命令可以先结束。Worker 计算时，主 VM 可以处理其他编辑命令。完成后，主 VM 在适当等待点执行 callback，并以 `(isolate-await job 0)` 取出已完成的结果。
+
+这个示例只显示消息，没有把结果应用到某个 buffer，因此不需要 buffer 版本检查。如果改成更新“当前报告”或 mode line，就仍要加入请求身份与新鲜度检查，避免旧计算覆盖新结果。
 
 ## 7. 尝试扩展示例
 
