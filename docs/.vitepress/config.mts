@@ -1,4 +1,5 @@
 import { defineConfig } from 'vitepress'
+import tutorial from './sidebar-tutorial.mjs'
 import architecture from './sidebar-architecture.mjs'
 import porting from './sidebar-porting.mjs'
 import project from './sidebar-project.mjs'
@@ -38,8 +39,8 @@ export default defineConfig({
       },
       themeConfig: {
         nav: [
+          { text: '教学', link: '/zh/tutorial/' },
           { text: '架构', link: '/zh/architecture/' },
-          { text: '移植设计', link: '/zh/porting/' },
           { text: '下载', link: '/zh/download/' }
         ],
         sidebar: zhSidebar,
@@ -91,8 +92,8 @@ export default defineConfig({
       },
       themeConfig: {
         nav: [
+          { text: '教學', link: '/zh-tw/tutorial/' },
           { text: '架構', link: '/zh-tw/architecture/' },
-          { text: '移植設計', link: '/zh-tw/porting/' },
           { text: '下載', link: '/zh-tw/download/' }
         ],
         sidebar: zhTwSidebar,
@@ -127,11 +128,11 @@ export default defineConfig({
   },
   themeConfig: {
     nav: [
+      { text: 'Tutorial', link: '/tutorial/' },
       { text: 'Architecture', link: '/architecture/' },
-      { text: 'Porting', link: '/porting/' },
       { text: 'Download', link: '/download/' }
     ],
-    sidebar: [...architecture, ...porting, ...project],
+    sidebar: [...tutorial, ...architecture, ...porting, ...project],
     socialLinks: [
       { icon: 'github', link: 'https://github.com/fatfingererr/romacs-windows' }
     ],

@@ -1,8 +1,15 @@
+import tutorial from './sidebar-tutorial.mjs'
 import architecture from './sidebar-architecture.mjs'
 import porting from './sidebar-porting.mjs'
 import project from './sidebar-project.mjs'
 
 const labels = {
+  Tutorial: '教學',
+  'Tutorial Home': '教學首頁',
+  '1. Immutable Frames': '第 1 課：不可變影格',
+  '2. The Execution Environment': '第 2 課：執行環境',
+  '3. Computation or Waiting': '第 3 課：計算或等待',
+  '4. Flight Query': '第 4 課：航班查詢',
   Architecture: '架構',
   Overview: '概覽',
   'System Layers': '系統分層',
@@ -130,4 +137,4 @@ function localize(items) {
   }))
 }
 
-export default localize([...architecture, ...porting, ...project])
+export default localize([...tutorial, ...architecture, ...porting, ...project])
