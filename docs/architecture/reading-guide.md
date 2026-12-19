@@ -4,6 +4,7 @@ The detailed chapters answer different questions. Reading them in dependency ord
 
 <ArchifyDiagram name="architecture-reading-guide" />
 
+- For a guided introduction, begin with [Immutable Frames in Romacs](/architecture/learning-from-emacs) and [The Romacs Execution Environment](/architecture/execution-environment).
 - Start with [Rust Machine](/architecture/runtime/rust-machine) and [Emacs Lisp](/architecture/runtime/emacs-lisp) for the responsibility split.
 - Continue to [Turns and Waits](/architecture/runtime/turns-and-waits) and [Buffer Claims](/architecture/concurrency/buffer-claims) for execution semantics.
 - Follow [Frame Pipeline](/architecture/rendering/frame-pipeline) to understand presentation.

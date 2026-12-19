@@ -29,6 +29,10 @@ export default [
         "link": "/architecture/learning-from-emacs"
       },
       {
+        "text": "The Romacs Execution Environment",
+        "link": "/architecture/execution-environment"
+      },
+      {
         "text": "Runtime and Lisp Machine",
         "link": "/architecture/runtime/",
         "collapsed": true,

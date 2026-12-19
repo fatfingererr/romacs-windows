@@ -8,8 +8,10 @@ Romacs 是以 Rust 編寫，並以 Emacs Lisp 作為程式設計介面的圖形�
 
 1. [系統分層](/zh-tw/architecture/system-layers)介紹各元件及其職責。
 2. [主要互動路徑](/zh-tw/architecture/interaction-path)跟隨一次輸入完成編輯與繪製。
-3. [設計原則](/zh-tw/architecture/design-principles)解釋元件劃分背後的規則。
-4. [閱讀指南](/zh-tw/architecture/reading-guide)梳理各個深入章節。
+3. [Romacs 的不可變影格](/zh-tw/architecture/learning-from-emacs)介紹穩定的顯示邊界。
+4. [Romacs 的執行環境](/zh-tw/architecture/execution-environment)梳理所有者、執行者與等待。
+5. [設計原則](/zh-tw/architecture/design-principles)解釋元件劃分背後的規則。
+6. [閱讀指南](/zh-tw/architecture/reading-guide)梳理各個深入章節。
 
 **深入章節。**
 

@@ -186,6 +186,7 @@ Romacs 保留 Lisp 顯示準備。它改變的是準備完成後的邊界，不�
 ### 繼續閱讀
 
 - [主要互動路徑](/zh-tw/architecture/interaction-path)
+- [Romacs 的執行環境](/zh-tw/architecture/execution-environment)
 - [影格處理管線](/zh-tw/architecture/rendering/frame-pipeline)
 - [背景工作隔離](/zh-tw/architecture/concurrency/worker-isolation)
 - [`VM2-REDISPLAY2.md`](https://github.com/romacs-org/romacs/blob/d82d94c377c90f641ef8d65ccf5aee1ad1c421ac/ledger/divergences/VM2-REDISPLAY2.md)：已記錄的 redisplay 差異

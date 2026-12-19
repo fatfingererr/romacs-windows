@@ -8,8 +8,10 @@ Romacs 是一套以 Rust 编写、以 Emacs Lisp 编程的图形化 Lisp 机器�
 
 1. [系统分层](/zh/architecture/system-layers)介绍各组件及其职责。
 2. [主要交互路径](/zh/architecture/interaction-path)跟随一次输入完成编辑与绘制。
-3. [设计原则](/zh/architecture/design-principles)解释组件划分背后的规则。
-4. [阅读指南](/zh/architecture/reading-guide)梳理各个深入章节。
+3. [Romacs 的不可变帧](/zh/architecture/learning-from-emacs)介绍稳定的显示边界。
+4. [Romacs 的执行环境](/zh/architecture/execution-environment)梳理所有者、执行者与等待。
+5. [设计原则](/zh/architecture/design-principles)解释组件划分背后的规则。
+6. [阅读指南](/zh/architecture/reading-guide)梳理各个深入章节。
 
 **深入章节。**
 

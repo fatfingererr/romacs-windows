@@ -4,6 +4,7 @@
 
 <ArchifyDiagram name="architecture-reading-guide" />
 
+- 入门导读者可先读 [Romacs 的不可变帧](/zh/architecture/learning-from-emacs)与 [Romacs 的执行环境](/zh/architecture/execution-environment)。
 - 从 [Rust 虚拟机](/zh/architecture/runtime/rust-machine)与 [Emacs Lisp](/zh/architecture/runtime/emacs-lisp)开始，理解职责划分。
 - 继续阅读[执行轮与等待](/zh/architecture/runtime/turns-and-waits)及[缓冲区权声明](/zh/architecture/concurrency/buffer-claims)，理解执行语义。
 - 跟随[帧处理管线](/zh/architecture/rendering/frame-pipeline)理解呈现过程。

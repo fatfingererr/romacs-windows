@@ -10,6 +10,7 @@ const labels = {
   'Design Principles': '设计原则',
   'Reading Guide': '阅读指南',
   'Immutable Frames in Romacs': 'Romacs 的不可变帧',
+  'The Romacs Execution Environment': 'Romacs 的执行环境',
   'Runtime and Lisp Machine': 'Emacs Lisp 运行时与 Lisp 机器模拟器',
   'Responsibility Split': '职责划分',
   'Rust Machine': 'Rust 虚拟机',

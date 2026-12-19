@@ -1,0 +1,121 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Romacs Execution Environment",
+    "locale": "en",
+    "output": "docs/public/diagrams/archify-pilot/en/execution-environment.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "host",
+      "type": "backend",
+      "label": "Application host"
+    },
+    {
+      "id": "main-vm",
+      "type": "security",
+      "label": "Main / owning VM"
+    },
+    {
+      "id": "store",
+      "type": "database",
+      "label": "Versioned editor state"
+    },
+    {
+      "id": "worker",
+      "type": "backend",
+      "label": "Worker VM isolate"
+    },
+    {
+      "id": "snapshot",
+      "type": "database",
+      "label": "Immutable FrameSnapshot"
+    },
+    {
+      "id": "renderer",
+      "type": "frontend",
+      "label": "Render thread and GPU"
+    },
+    {
+      "id": "process",
+      "type": "external",
+      "label": "External process"
+    },
+    {
+      "id": "parked",
+      "type": "backend",
+      "label": "Host-parked turn"
+    }
+  ],
+  "connections": [
+    {
+      "id": "host-main",
+      "from": "host",
+      "to": "main-vm",
+      "label": "Schedule"
+    },
+    {
+      "id": "main-store",
+      "from": "main-vm",
+      "to": "store",
+      "label": "Mutate"
+    },
+    {
+      "id": "main-worker",
+      "from": "main-vm",
+      "to": "worker",
+      "label": "Frozen input"
+    },
+    {
+      "id": "worker-main",
+      "from": "worker",
+      "to": "main-vm",
+      "label": "Versioned result"
+    },
+    {
+      "id": "main-snapshot",
+      "from": "main-vm",
+      "to": "snapshot",
+      "label": "Prepare"
+    },
+    {
+      "id": "snapshot-renderer",
+      "from": "snapshot",
+      "to": "renderer",
+      "label": "Consume"
+    },
+    {
+      "id": "main-process",
+      "from": "main-vm",
+      "to": "process",
+      "label": "Start"
+    },
+    {
+      "id": "process-main",
+      "from": "process",
+      "to": "main-vm",
+      "label": "Events"
+    },
+    {
+      "id": "main-parked",
+      "from": "main-vm",
+      "to": "parked",
+      "label": "I/O wait"
+    },
+    {
+      "id": "host-parked",
+      "from": "host",
+      "to": "parked",
+      "label": "Resume"
+    }
+  ]
+}

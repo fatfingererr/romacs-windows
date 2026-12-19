@@ -186,6 +186,7 @@ Adopting a Romacs-like boundary in GNU would therefore require preserving or del
 ### Continue reading
 
 - [Primary Interaction Path](/architecture/interaction-path)
+- [The Romacs Execution Environment](/architecture/execution-environment)
 - [Frame Pipeline](/architecture/rendering/frame-pipeline)
 - [Worker Isolation](/architecture/concurrency/worker-isolation)
 - [`VM2-REDISPLAY2.md`](https://github.com/romacs-org/romacs/blob/d82d94c377c90f641ef8d65ccf5aee1ad1c421ac/ledger/divergences/VM2-REDISPLAY2.md) for recorded redisplay differences

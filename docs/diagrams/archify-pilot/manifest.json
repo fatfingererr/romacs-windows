@@ -46,6 +46,15 @@
         "zh-tw": "不可變影格資料從主虛擬機器經過顯示協定與版面配置到 GPU 算繪器的處理時序。"
       }
     },
+    "execution-environment": {
+      "type": "architecture",
+      "page": "architecture/execution-environment.md",
+      "alt": {
+        "en": "Execution environment connecting the application host, owning VM, versioned editor state, worker isolate, immutable snapshot, renderer, external process, and host-parked turn.",
+        "zh": "连接应用宿主、主虚拟机、有版本的编辑器状态、工作虚拟机隔离体、不可变快照、渲染器、外部进程与宿主停驻执行轮的执行环境图。",
+        "zh-tw": "連接應用程式主機、主虛擬機器、具版本的編輯器狀態、背景工作虛擬機器、不可變快照、算繪器、外部處理程序與主機停駐執行回合的執行環境圖。"
+      }
+    },
     "atomic-save": {
       "type": "sequence",
       "page": "porting/runtime/atomic-save.md",

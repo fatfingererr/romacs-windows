@@ -1,0 +1,121 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Romacs 执行环境",
+    "locale": "zh-CN",
+    "output": "docs/public/diagrams/archify-pilot/zh/execution-environment.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "legend": {
+      "mode": "hidden"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "host",
+      "type": "backend",
+      "label": "应用宿主"
+    },
+    {
+      "id": "main-vm",
+      "type": "security",
+      "label": "主虚拟机"
+    },
+    {
+      "id": "store",
+      "type": "database",
+      "label": "有版本的编辑器状态"
+    },
+    {
+      "id": "worker",
+      "type": "backend",
+      "label": "工作虚拟机隔离体"
+    },
+    {
+      "id": "snapshot",
+      "type": "database",
+      "label": "不可变 FrameSnapshot"
+    },
+    {
+      "id": "renderer",
+      "type": "frontend",
+      "label": "渲染线程与 GPU"
+    },
+    {
+      "id": "process",
+      "type": "external",
+      "label": "外部进程"
+    },
+    {
+      "id": "parked",
+      "type": "backend",
+      "label": "宿主停驻执行轮"
+    }
+  ],
+  "connections": [
+    {
+      "id": "host-main",
+      "from": "host",
+      "to": "main-vm",
+      "label": "调度"
+    },
+    {
+      "id": "main-store",
+      "from": "main-vm",
+      "to": "store",
+      "label": "修改"
+    },
+    {
+      "id": "main-worker",
+      "from": "main-vm",
+      "to": "worker",
+      "label": "冻结输入"
+    },
+    {
+      "id": "worker-main",
+      "from": "worker",
+      "to": "main-vm",
+      "label": "有版本的结果"
+    },
+    {
+      "id": "main-snapshot",
+      "from": "main-vm",
+      "to": "snapshot",
+      "label": "准备"
+    },
+    {
+      "id": "snapshot-renderer",
+      "from": "snapshot",
+      "to": "renderer",
+      "label": "消费"
+    },
+    {
+      "id": "main-process",
+      "from": "main-vm",
+      "to": "process",
+      "label": "启动"
+    },
+    {
+      "id": "process-main",
+      "from": "process",
+      "to": "main-vm",
+      "label": "事件"
+    },
+    {
+      "id": "main-parked",
+      "from": "main-vm",
+      "to": "parked",
+      "label": "I/O 等待"
+    },
+    {
+      "id": "host-parked",
+      "from": "host",
+      "to": "parked",
+      "label": "恢复"
+    }
+  ]
+}

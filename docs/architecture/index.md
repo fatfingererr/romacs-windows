@@ -8,8 +8,10 @@ Romacs is a graphical Lisp machine written in Rust and programmed in Emacs Lisp.
 
 1. [System Layers](/architecture/system-layers) names the components and their responsibilities.
 2. [Primary Interaction Path](/architecture/interaction-path) follows one input through editing and painting.
-3. [Design Principles](/architecture/design-principles) explains the rules behind the component choices.
-4. [Reading Guide](/architecture/reading-guide) maps the detailed chapters.
+3. [Immutable Frames in Romacs](/architecture/learning-from-emacs) introduces the stable display boundary.
+4. [The Romacs Execution Environment](/architecture/execution-environment) maps the owners, execution actors, and waits.
+5. [Design Principles](/architecture/design-principles) explains the rules behind the component choices.
+6. [Reading Guide](/architecture/reading-guide) maps the detailed chapters.
 
 **Detailed chapters.**
 
