@@ -213,6 +213,12 @@ held back until its run's hold is recorded (`romacs-agent--awaits-hold-p')."
               (request (gethash id (romacs-agent-approvals session))))
     (romacs-agent--awaits-hold-p session (romacs-agent-request-event session id request))))
 
+(defun romacs-agent--waiting-count (session)
+  "How many of SESSION's requests wait on an answer: none held back for its
+run's hold (`romacs-agent--held-back-p'), which nobody can give yet."
+  (cl-loop for id being the hash-keys of (romacs-agent-approvals session)
+           count (not (romacs-agent--held-back-p session id))))
+
 (defun romacs-agent--tool-call-p (event)
   "Whether approval EVENT asks to run a tool: not a question, nor a plan
 presented, nor anything else only its user answers."

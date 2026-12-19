@@ -35,6 +35,7 @@
 (require 'romacs-agent-pools)
 (require 'romacs-agent-index)
 (require 'romacs-agent-sent)
+(require 'romacs-agent-state)
 (require 'romacs-agent-ends)
 
 (defun romacs-agent-summary--plain (value)
@@ -219,7 +220,7 @@ its parent is known."
             :children-summary (romacs-agent-children-summary session)
             :children-rows (mapcar #'romacs-agent-summary--worker (romacs-agent-children-rows session))
             :pending-selection (romacs-agent--without (romacs-agent-pending-selection session) '(:timer))
-            :waiting-count (hash-table-count (romacs-agent-approvals session))
+            :waiting-count (romacs-agent--waiting-count session)
             :queue-length (romacs-agent-queue-length session)
             :messages (romacs-agent-sent-of session) :queued (romacs-agent-sent-queued session)
             :attached (romacs-agent--attached-p id)

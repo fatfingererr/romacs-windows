@@ -23,8 +23,10 @@ and `answer' is how the user answers."
 
 (ert-deftest romacs-agent-session-grant-asks-before-handing-over-the-editor ()
   ;; A tool of this editor's that can change it: allowed for the session
-  ;; only once its user says yes; allowed once, nothing more is asked.
-  (dolist (tool '("mcp__romacs__romacs_send_keys" "mcp__romacs__romacs_file_write" "mcp__romacs__romacs_task_answer"))
+  ;; only once its user says yes; allowed once, nothing more is asked.  So
+  ;; is one this editor has not loaded, and one named as Antigravity does.
+  (dolist (tool '("mcp__romacs__romacs_send_keys" "mcp__romacs__romacs_file_write" "mcp__romacs__romacs_task_answer"
+                  "mcp__romacs__no_such_tool_here" "romacs:romacs_send_keys" "romacs:term_run"))
     (let ((answer 'no))
       (romacs-agent-session-grant-tests--with tool
         (should-error (romacs-agent-log--allow-ask t) :type 'user-error)

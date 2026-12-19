@@ -451,6 +451,8 @@ collects what it answers; timers run at once."
         (romacs-agent-approval-policy 'ask))
     (puthash "r1" t (romacs-agent-approvals session))
     (should (romacs-agent--held-back-p session "r1"))
+    ;; Nor does it count as waiting on one.
+    (should (eql 0 (romacs-agent--waiting-count session)))
     (should-error (romacs-agent-respond session "r1" t nil 'agent) :type 'user-error)
     (should-error (romacs-agent-respond session "r1" t nil (list :kind 'agent)) :type 'user-error)))
 

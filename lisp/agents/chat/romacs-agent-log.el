@@ -364,16 +364,21 @@ the session.  Questions open their answering layer."
 (defun romacs-agent-log--editor-tool (id)
   "The tool request ID of this chat asks for, when it is one of this
 editor's own (`romacs-mcp-tools', as harnesses name them, mcp__romacs__
-first) not marked read-only: one that can change this editor, what
-Romacs asks included.  Its name, else nil."
+or romacs: first) not marked read-only, or named so and not known here:
+one that can change this editor, what Romacs asks included.  Its name,
+else nil."
   (when-let* ((request (gethash id (romacs-agent-log--act #'romacs-agent-log-source-approvals)))
               (tool (plist-get (romacs-agent-log--act #'romacs-agent-log-source-request-event id request) :tool))
               ((stringp tool))
-              (name (string-remove-prefix "mcp__romacs__" tool))
-              (entry (assoc name romacs-mcp-tools)))
-    (let ((annotations (plist-get (cdr entry) :annotations)))
-      (unless (and (hash-table-p annotations) (eq (gethash "readOnlyHint" annotations) t))
-        name))))
+              (name (string-remove-prefix "romacs:" (string-remove-prefix "mcp__romacs__" tool))))
+    ;; The whole registry is there once the agents' tools are.
+    (unless (or (equal name tool) (assoc name romacs-mcp-tools))
+      (require 'romacs-agent-tools))
+    (if-let* ((entry (assoc name romacs-mcp-tools)))
+        (let ((annotations (plist-get (cdr entry) :annotations)))
+          (unless (and (hash-table-p annotations) (eq (gethash "readOnlyHint" annotations) t))
+            name))
+      (unless (equal name tool) name))))
 
 (defun romacs-agent-log--allow-ask (always)
   "Allow the request at point, else the oldest pending; with ALWAYS, for
