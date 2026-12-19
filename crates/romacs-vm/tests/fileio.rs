@@ -9,11 +9,17 @@
 //! printer escapes the newline where GNU prints it raw, a printer difference
 //! that is not the primitive's.
 use romacs_vm::Vm;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt as _};
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt as _, symlink};
+#[cfg(windows)]
+use os_windows::{MetadataExt, symlink};
 use std::path::PathBuf;
 include!("support/eval_signal.rs");
 #[path = "support/own_test.rs"]
 mod own_test;
+#[cfg(windows)]
+#[path = "support/os_windows.rs"]
+mod os_windows;
 
 /// The printed value, or the VM's error, so a missing or wrong primitive
 /// fails at the assertion that names the GNU answer.
@@ -108,6 +114,7 @@ fn reviewed_must_report_target_close_failure_before_visit_success() {
     }
 }
 
+#[cfg(unix)] // a FIFO
 #[test]
 fn reviewed_must_bound_stalled_fifo_write_in_completed_subprocess() {
     if std::env::var_os("ROMACS_FILEIO_STALLED_FIFO_CHILD").is_none() {
@@ -260,7 +267,7 @@ fn reviewed_readonly_and_ordering_boundaries() {
     let f = d.join("input");
     std::fs::write(&f, b"X").unwrap();
     let link = d.join("link");
-    std::os::unix::fs::symlink(&d, &link).unwrap();
+    symlink(&d, &link).unwrap();
     let mut vm = Vm::new();
     for (setup, expected) in [
         ("(put 'fio-cat 'read-only t) (put-text-property 1 3 'category 'fio-cat) (put-text-property 1 3 'read-only nil)", "ok"),
@@ -555,6 +562,7 @@ fn the_visited_file_name_survives_a_moving_collection() {
 
 /// FIFO writes with a reader deliver bytes; input remains fail-closed and a
 /// write with no reader returns ENXIO rather than blocking indefinitely.
+#[cfg(unix)] // a FIFO
 #[test]
 fn fifo_writes_deliver_to_readers_and_fail_closed_without_one() {
     use std::io::Read as _;

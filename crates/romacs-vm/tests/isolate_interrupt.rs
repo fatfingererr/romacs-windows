@@ -1,6 +1,7 @@
 //! The engine's safepoint turns an isolate interrupt (SIGUSR1) into `quit'
 //! inside CPU-bound Lisp, honouring `inhibit-quit', and a termination
 //! (SIGTERM) into one `quit' whatever `inhibit-quit' says.
+#![cfg(unix)] // an isolate's signals
 #[path = "support/own_test.rs"]
 mod own_test;
 

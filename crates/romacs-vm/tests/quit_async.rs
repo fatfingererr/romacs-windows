@@ -1058,7 +1058,7 @@ fn forced_quit_entering_read_event_unwinds_under_inhibit_quit() {
     impl HostInput for InterruptAtPause {
         fn input_pending(&mut self) -> bool { false }
         fn redisplay(&mut self, _: HostFrame) -> Result<Vec<WindowEnd>, String> { Ok(vec![]) }
-        fn watch_processes(&mut self, _: &[(std::os::fd::RawFd, i16)]) {
+        fn watch_processes(&mut self, _: &[(romacs_core::turn::WaitSource, i16)]) {
             if !self.1.swap(true, Ordering::AcqRel) {
                 assert!(!self.0.interrupt(), "first C-g defers");
                 assert!(self.0.interrupt(), "second C-g sets FORCE_QUIT right before pause_busy");

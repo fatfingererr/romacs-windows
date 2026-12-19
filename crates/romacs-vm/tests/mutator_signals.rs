@@ -2,6 +2,7 @@
 //! a second VM made without them never takes a pending `sigusr1' from the
 //! process's mailbox, and a `C-g' pressed through one VM's word quits that
 //! VM alone. It raises a real signal, so it runs again in a child of its own.
+#![cfg(unix)] // SIGUSR1 and SIGUSR2
 #[path = "support/own_test.rs"]
 mod own_test;
 use romacs_vm::Vm;

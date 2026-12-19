@@ -2,6 +2,13 @@
 //! query of a recipe is recorded with its site and classified, a per-process
 //! fact read outside startup is noted, and an effect is not performed and fails.
 use romacs_vm::Vm;
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
+#[cfg(windows)]
+use os_windows::symlink;
+#[cfg(windows)]
+#[path = "support/os_windows.rs"]
+mod os_windows;
 use romacs_vm::host::{self, FactClass, Fact, Pinned, Site};
 use serde_json::{Value as Json, json};
 use std::path::{Path, PathBuf};
@@ -250,7 +257,7 @@ fn machine_and_user_facts_are_host_records() {
 fn file_reads_probes_and_canonical_names_are_recorded() {
     let dir = scratch("files");
     let data = write(&dir.join("data.txt"), "world\n");
-    std::os::unix::fs::symlink(&data, dir.join("link")).unwrap();
+    symlink(&data, dir.join("link")).unwrap();
     let file = write(&dir.join("files.el"), &format!(
         "(with-temp-buffer (insert-file-contents {data}))\n(condition-case nil (with-temp-buffer (insert-file-contents {missing})) (file-missing nil))\n(file-exists-p {missing})\n(file-symlink-p {link})\n",
         data = lisp(&data), missing = lisp(&dir.join("missing")), link = lisp(&dir.join("link"))));

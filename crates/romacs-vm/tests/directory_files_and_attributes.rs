@@ -3,6 +3,7 @@
 use romacs_vm::Vm;
 use std::process::Command;
 
+#[cfg(unix)] // modes and sizes compared with the pinned GNU
 #[test]
 fn directory_files_and_attributes_matches_gnu() {
     let root = std::env::temp_dir().join(format!("romacs-dfa-{}", std::process::id()));

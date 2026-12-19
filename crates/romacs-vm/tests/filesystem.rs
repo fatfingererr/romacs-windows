@@ -26,6 +26,7 @@ fn filesystem_usage_and_named_attribute_ids_follow_native_contracts() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[cfg(unix)] // a target of bytes that are no text
 #[test]
 fn symlink_attributes_preserve_non_utf8_target_bytes() {
     use std::ffi::OsStr;

@@ -164,15 +164,21 @@ fn sized(id: u64, width: u32, height: u32) -> romacs_vm::ImageFacts {
     romacs_vm::ImageFacts { width, height, ..facts(id, false) }
 }
 
+/// The bit a wait that can be read answers with.
+#[cfg(unix)]
+const READABLE: i16 = libc::POLLIN;
+#[cfg(windows)]
+const READABLE: i16 = romacs_vm::WAIT_READABLE;
+
 /// A query waits for the host to settle or drop its pending entry.
-fn parked(step: &Step) -> &[(i32, i16)] {
+fn parked(step: &Step) -> &[(romacs_core::turn::WaitSource, i16)] {
     let Step::Waiting(romacs_core::Wait::Poll { fds, deadline: None }) = step else { panic!("no decode wake: {step:?}") };
     assert_eq!(fds.len(), 1);
     fds
 }
 
 fn ready(step: &Step) -> bool {
-    romacs_vm::poll_now(parked(step)).unwrap()[0] & libc::POLLIN != 0
+    romacs_vm::poll_now(parked(step)).unwrap()[0] & READABLE != 0
 }
 
 fn wake(vm: &mut Vm, id: u64) -> Step {

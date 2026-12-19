@@ -9,6 +9,11 @@
 //! traces, paces collection by its size.
 #[path = "support/own_test.rs"]
 mod own_test;
+#[cfg(windows)]
+#[path = "support/os_windows.rs"]
+mod os_windows;
+#[cfg(windows)]
+use os_windows::rss_kb;
 
 use romacs_vm::Vm;
 

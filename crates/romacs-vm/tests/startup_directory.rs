@@ -31,6 +31,7 @@ fn romacs(cwd: &Path, pwd: &Path, expression: &str) -> String {
 
 /// `emacs_wd` is the startup pathname: renaming the directory afterwards does
 /// not change it. A directory spelled with a leading `(` is unreachable.
+#[cfg(unix)] // Linux's name for a directory out of reach
 #[test]
 fn startup_directory_is_taken_at_startup_and_unreachable_is_rejected() {
     let base = std::env::temp_dir().join(format!("rt-startup-snapshot-{}", std::process::id()));
@@ -56,6 +57,7 @@ fn startup_directory_is_taken_at_startup_and_unreachable_is_rejected() {
 
 const EXPRESSION: &str = r#"(list (let ((process-environment (cons "HOME=" process-environment))) (list (expand-file-name "~/x") (expand-file-name "~"))) (let ((process-environment (cons "HOME=rel/h" process-environment))) (expand-file-name "~/y")))"#;
 
+#[cfg(unix)] // PWD, which Windows does not set
 #[test]
 fn relative_home_joins_the_startup_directory_spelled_as_pwd() {
     let gnu = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");

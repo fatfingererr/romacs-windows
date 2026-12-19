@@ -1,4 +1,5 @@
 use romacs_vm::Vm;
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 include!("support/eval_signal.rs");
@@ -28,6 +29,7 @@ impl Drop for Fixture {
     }
 }
 
+#[cfg(unix)] // mode bits
 #[test]
 fn filesave_writable_and_modes() {
     let f = Fixture::new("modes");
@@ -201,6 +203,7 @@ fn filesave_temp_name_does_not_create_or_expand() {
     );
 }
 
+#[cfg(unix)] // mode bits
 #[test]
 fn filesave_faults_and_handler_reentry() {
     let mut vm = Vm::new();

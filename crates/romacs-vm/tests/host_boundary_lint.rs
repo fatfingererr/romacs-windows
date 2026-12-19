@@ -581,7 +581,7 @@ fn roots(krate: &Path) -> Vec<PathBuf> {
     if krate.ends_with("crates/romacs-vm") {
         let test = |s: &str| s.contains("/tests/") || s.ends_with("/tests.rs") || s.ends_with("_test.rs") || s.ends_with("_tests.rs");
         roots.extend(source_files::under(&src.join("prims"), Some("rs")).into_iter().filter(|p| {
-            let s = p.to_string_lossy();
+            let s = p.to_string_lossy().replace('\\', "/");
             !s.ends_with("src/prims/mod.rs") && !test(&s)
         }));
     }
@@ -598,7 +598,7 @@ fn scan(base: &Path, roots: Vec<PathBuf>) -> (Vec<Violation>, Vec<Tag>, Vec<Row>
     while let Some((file, dir)) = work.pop() {
         if !seen.insert(file.clone()) { continue; }
         let src = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
-        let rel = file.strip_prefix(base).unwrap().to_string_lossy().into_owned();
+        let rel = file.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/");
         let (found, said, outline, listed) = file_scan(&rel, &src);
         sites.extend(found);
         comments.extend(said);
@@ -1176,7 +1176,7 @@ fn lint_flags_each_planted_violation() {
         .map(|v| (v.path, v.line, v.api.to_owned())).collect();
     let mut expected = BTreeSet::new();
     for path in source_files::under(&base.join("src"), None) {
-        let rel = path.strip_prefix(&base).unwrap().to_string_lossy().into_owned();
+        let rel = path.strip_prefix(&base).unwrap().to_string_lossy().replace('\\', "/");
         for (n, line) in std::fs::read_to_string(&path).unwrap().lines().enumerate() {
             if let Some((_, apis)) = line.split_once("// expect: ") {
                 expected.extend(apis.split_whitespace().map(|a| (rel.clone(), n + 1, a.to_owned())));

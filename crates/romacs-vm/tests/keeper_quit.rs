@@ -1,6 +1,7 @@
 //! A keeper that does not answer stops no command: C-g ends any wait on
 //! it, as it ends every other wait of a busy evaluator (`quit_async.rs`),
 //! and leaves the session attached with what it holds.
+#![cfg(unix)] // the keeper, which Windows has not
 use romacs_keeper::proto::{kind, Row};
 use romacs_keeper::spawn::Status;
 use romacs_record::{Decoder, Handle, Record, Writer};

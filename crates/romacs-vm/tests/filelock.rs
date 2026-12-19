@@ -143,6 +143,7 @@ fn real_lock_ownership_and_modified_guards() {
     assert_eq!(eval(&mut vm, &format!("(progn (lock-buffer) (unlock-buffer) (file-locked-p {q}))")), "nil");
     assert!(std::fs::symlink_metadata(&lock).is_err());
 }
+#[cfg(unix)] // a lock that is a symbolic link; Windows's is a file
 #[test]
 fn foreign_stale_empty_malformed_and_regular_locks() {
     use std::os::unix::fs::symlink;
@@ -164,6 +165,7 @@ fn foreign_stale_empty_malformed_and_regular_locks() {
     assert_eq!(eval(&mut vm, &format!("(file-locked-p {q})")), "nil");
     assert!(std::fs::symlink_metadata(&lock).is_err());
 }
+#[cfg(unix)] // a lock that is a symbolic link; Windows's is a file
 #[test]
 fn conflict_callback_can_decline_or_steal() {
     use std::os::unix::fs::symlink;

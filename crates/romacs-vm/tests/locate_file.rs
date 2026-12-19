@@ -72,6 +72,7 @@ fn locate_file_function_predicates_match_pinned_gnu() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[cfg(unix)] // mode bits
 #[test]
 fn locate_file_access_mode_predicates_match_pinned_gnu() {
     use std::os::unix::fs::PermissionsExt;

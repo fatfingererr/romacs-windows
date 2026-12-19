@@ -108,6 +108,7 @@ fn dynamic_environment_binding_and_gc_preserve_exact_values() {
     assert_eq!(vm.eval_source(source).unwrap().display().unwrap(), "t");
 }
 
+#[cfg(unix)] // a value of bytes that are no text
 #[test]
 fn environment_snapshot_is_local_to_each_vm() {
     use std::os::unix::ffi::OsStringExt;

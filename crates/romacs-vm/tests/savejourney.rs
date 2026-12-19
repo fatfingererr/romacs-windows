@@ -1,14 +1,21 @@
 use romacs_vm::Vm;
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
+#[cfg(windows)]
+use os_windows::symlink;
 include!("support/eval_signal.rs");
 #[cfg(target_os = "linux")]
 #[path = "support/own_test.rs"]
 mod own_test;
+#[cfg(windows)]
+#[path = "support/os_windows.rs"]
+mod os_windows;
 
 include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/pinned_gnu.rs"));
 
 fn review_symlink_nul_case(collapse: bool) {
     let fixture = Fixture::new();
-    std::os::unix::fs::symlink("missing-target", fixture.probe.join("valid-symlink")).unwrap();
+    symlink("missing-target", fixture.probe.join("valid-symlink")).unwrap();
     let suffix = if collapse { "/../valid-symlink" } else { "" };
     let source = format!(
         "(let ((original (concat {} (string 0) {}))) (condition-case e (file-symlink-p original) (error (list (car e) (nth 1 e) (equal (nth 2 e) original)))))",
@@ -50,11 +57,12 @@ impl Fixture {
     }
 
     fn new_in(base: &std::path::Path) -> Self {
+        #[cfg(unix)]
         use std::os::unix::fs::PermissionsExt;
-        let scratch = tempfile::Builder::new()
-            .permissions(std::fs::Permissions::from_mode(0o700))
-            .tempdir_in(base)
-            .unwrap();
+        let mut scratch = tempfile::Builder::new();
+        #[cfg(unix)]
+        scratch.permissions(std::fs::Permissions::from_mode(0o700));
+        let scratch = scratch.tempdir_in(base).unwrap();
         let probe = scratch.path().join("probe");
         std::fs::create_dir(&probe).unwrap();
         Self { _scratch: scratch, probe }
@@ -298,6 +306,7 @@ fn filename_case_handler_gets_expanded_name() {
         "(file-name-case-insensitive-p \"/tmp/case-probe\")"
     );
 }
+#[cfg(unix)] // mode bits
 #[test]
 fn file_attributes_contract() {
     use std::os::unix::fs::PermissionsExt;
@@ -320,7 +329,7 @@ fn file_attributes_contract() {
 fn file_symlink_contract() {
     let fixture = Fixture::new();
     std::fs::write(fixture.probe.join("a"), b"original").unwrap();
-    std::os::unix::fs::symlink("missing-target", fixture.probe.join("link")).unwrap();
+    symlink("missing-target", fixture.probe.join("link")).unwrap();
     let mut vm = Vm::new();
     for (name, expected) in [("a", "nil"), ("missing", "nil"), ("link", "\"missing-target\"")] {
         assert_eq!(eval(&mut vm, &format!("(file-symlink-p {})", serde_json::to_string(&fixture.probe.join(name)).unwrap())), expected, "SYMLINK_TARGET {name}");

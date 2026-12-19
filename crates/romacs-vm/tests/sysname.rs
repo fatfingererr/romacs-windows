@@ -27,6 +27,8 @@ fn system_name_initial_host() {
     // macOS has no /proc: the kernel's nodename, by uname.
     #[cfg(target_os = "macos")]
     let host = rustix::system::uname().nodename().to_string_lossy().into_owned();
+    #[cfg(windows)]
+    let host = String::from_utf8(std::process::Command::new("hostname").output().unwrap().stdout).unwrap().trim().to_owned();
     let host = host.strip_suffix('\n').unwrap_or(&host).replace([' ', '\t'], "-");
     let mut vm = Vm::new();
     let source = format!("(equal (system-name) {})", serde_json::to_string(&host).unwrap());

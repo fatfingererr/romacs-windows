@@ -1,4 +1,12 @@
 use romacs_vm::Vm;
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
+#[cfg(windows)]
+use os_windows::symlink;
+
+#[cfg(windows)]
+#[path = "support/os_windows.rs"]
+mod os_windows;
 include!("support/eval_signal.rs");
 fn eval(vm: &mut Vm, source: &str) -> String {
     eval_signal(vm, source, "ERROR")
@@ -13,7 +21,7 @@ fn file_identity_native_aliases_and_replacement() {
     let sym = root.join("sym");
     std::fs::write(&file, "disk").unwrap();
     std::fs::hard_link(&file, &hard).unwrap();
-    std::os::unix::fs::symlink(&file, &sym).unwrap();
+    symlink(&file, &sym).unwrap();
     let quote = |p: &std::path::Path| serde_json::to_string(p.to_str().unwrap()).unwrap();
     let mut vm = Vm::new();
     vm.set_gc_moving(true);

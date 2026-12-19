@@ -4,6 +4,7 @@
 //! refuses an unset, relative or non-pin oracle, judged by what the binary
 //! itself reports: the pin is `mirror_commit` in
 //! `ledger/parity-reference.toml`.
+#![cfg(unix)] // a shell script stands for GNU
 use std::path::PathBuf;
 use std::process::{Command, Output};
 

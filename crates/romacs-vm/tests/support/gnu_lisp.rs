@@ -10,7 +10,9 @@
 //! to rebuild the world. The boot runs from source in other targets, when
 //! an image is already mapped, when restore fails, or when `ROMACS_WORLD=off`.
 use romacs_vm::{Vm, host};
+#[cfg(unix)]
 use romacs_vm::world::arena;
+#[cfg(unix)]
 use romacs_vm::world::store::{self, Launch, World};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -51,6 +53,7 @@ fn boot_with(root: &Path, source: &str, world: bool) -> Result<Vm, String> {
     Ok(vm)
 }
 
+#[cfg(unix)]
 fn world_store() -> PathBuf {
     if store::building() {
         // The launcher resolved the store before changing the builder's cwd.
@@ -62,6 +65,13 @@ fn world_store() -> PathBuf {
     )
 }
 
+/// No world images on Windows: the boot runs from source.
+#[cfg(windows)]
+fn test_world(_: &Path, _: &str) -> Option<Vm> {
+    None
+}
+
+#[cfg(unix)]
 fn test_world(root: &Path, source: &str) -> Option<Vm> {
     if !host::one_test_process() || !arena::serves_heap() || arena::mapped_image().is_some() {
         return None;
@@ -97,6 +107,7 @@ fn builder_args(source: &str) -> Vec<OsString> {
          format!("{BUILDER_SOURCE_ARG}{}", serde_json::json!(source)).into()]
 }
 
+#[cfg(unix)]
 fn build_world(world: &World, root: &Path, source: &str) -> ! {
     if let Err(error) = world.prune_family_to_current() {
         eprintln!("test world: prune failed: {error}");
