@@ -251,6 +251,7 @@ fn a_pending_quit_stops_a_list_scan_before_its_setup() {
 /// stops it before its setup, as a pending C-g does: the entry's cheap
 /// guard sees the signal mailbox too. It raises a real signal, so it
 /// runs again in a child of its own.
+#[cfg(unix)] // SIGUSR2
 #[test]
 fn a_pending_debug_event_stops_a_list_scan_before_its_setup() {
     const CHILD: &str = "ROMACS_SYNTAX_DEBUG_EVENT_CHILD";
@@ -291,6 +292,7 @@ fn a_pending_debug_event_stops_a_list_scan_before_its_setup() {
 /// short list scan's entry stops for it before its setup, as the full
 /// probe would (Sol's r5 case). It raises a real signal, so it runs in
 /// a child of its own.
+#[cfg(unix)] // SIGUSR2
 #[test]
 fn a_debug_event_queued_across_a_safepoint_stops_a_list_scan_at_entry() {
     const CHILD: &str = "ROMACS_SYNTAX_QUEUED_EVENT_CHILD";

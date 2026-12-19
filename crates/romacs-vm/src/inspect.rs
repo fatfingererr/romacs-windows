@@ -331,6 +331,7 @@ pub(crate) mod tests {
     /// A stop finds the store's writer pruning a full store: the writer ends
     /// at its next file call rather than finish, and the store stays as the
     /// stop left it.
+    #[cfg(unix)] // mode bits
     #[test]
     fn a_stop_ends_a_long_prune_at_once() {
         use std::os::unix::fs::PermissionsExt;
@@ -428,6 +429,7 @@ pub(crate) mod tests {
     /// A `Step::Call` primitive (`romacs--write-region-body`) clears
     /// `ACTIVE_NATIVE` while its Lisp callback runs and restores its own
     /// primitive id while its resumed Rust continuation (`write_locked`) stalls.
+    #[cfg(unix)] // a FIFO
     #[test]
     fn a_resumed_step_continuation_publishes_its_primitive() {
         use std::io::Read as _;

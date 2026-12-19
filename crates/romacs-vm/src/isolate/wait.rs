@@ -179,7 +179,7 @@ impl Isolates {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))] // worker VMs are Unix's
 mod tests {
     use super::*;
     use std::os::fd::AsRawFd;

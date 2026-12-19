@@ -651,7 +651,6 @@ pub fn find_requested<S: BuildHasher>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustix::fs::{Timespec, Timestamps};
     use serde_json::json;
     use tempfile::TempDir;
 
@@ -690,9 +689,9 @@ mod tests {
     }
 
     fn set_mtime(path: &Path, secs: i64, nsec: i64) {
-        let ts = Timespec { tv_sec: secs, tv_nsec: nsec };
-        let times = Timestamps { last_access: ts, last_modification: ts };
-        rustix::fs::utimensat(rustix::fs::CWD, path, &times, rustix::fs::AtFlags::empty()).unwrap();
+        let at = std::time::UNIX_EPOCH + std::time::Duration::new(secs.try_into().unwrap(), nsec.try_into().unwrap());
+        let times = std::fs::FileTimes::new().set_accessed(at).set_modified(at);
+        std::fs::OpenOptions::new().write(true).open(path).unwrap().set_times(times).unwrap();
     }
 
     fn write_session(
@@ -947,27 +946,28 @@ mod tests {
         let (_, place) = rows_since(tmp.path(), None, &|| false).unwrap();
         let stopped = tmp.path().join("aa000001/stopped");
         std::fs::write(&stopped, "").unwrap();
-        set_mtime(&stopped, 1_700_000_020, 5);
+        set_mtime(&stopped, 1_700_000_020, 500);
         let (changed, next) = rows_since(tmp.path(), Some(&place), &|| false).unwrap();
         assert_eq!(changed, vec!["aa000001"]);
-        assert_eq!(next.stamp, (1_700_000_020, 5));
+        assert_eq!(next.stamp, (1_700_000_020, 500));
 
+        // Hundreds of nanoseconds: the finest NTFS keeps.
         // Write host.json at t=30, poll, then write status.json at the EXACT same mtime t=30.
         let host_json = tmp.path().join("aa000001/host.json");
         std::fs::write(&host_json, json!({"hostRun": "r-tie"}).to_string()).unwrap();
-        set_mtime(&host_json, 1_700_000_030, 7);
+        set_mtime(&host_json, 1_700_000_030, 700);
         let (changed2, next2) = rows_since(tmp.path(), Some(&next), &|| false).unwrap();
         assert_eq!(changed2, vec!["aa000001"]);
-        assert_eq!(next2.stamp, (1_700_000_030, 7));
+        assert_eq!(next2.stamp, (1_700_000_030, 700));
 
         let status_json = tmp.path().join("aa000001/status.json");
         let status_tmp = tmp.path().join("aa000001/status.tmp");
         std::fs::write(&status_tmp, json!({"hostRun": "r-tie", "state": "starting"}).to_string()).unwrap();
         std::fs::rename(&status_tmp, &status_json).unwrap();
-        set_mtime(&status_json, 1_700_000_030, 7);
+        set_mtime(&status_json, 1_700_000_030, 700);
         let (changed3, next3) = rows_since(tmp.path(), Some(&next2), &|| false).unwrap();
         assert_eq!(changed3, vec!["aa000001"]);
-        assert_eq!(next3.stamp, (1_700_000_030, 7));
+        assert_eq!(next3.stamp, (1_700_000_030, 700));
 
         // Unchanged poll at the same floor reports nothing.
         let (changed4, _) = rows_since(tmp.path(), Some(&next3), &|| false).unwrap();
@@ -976,7 +976,7 @@ mod tests {
         // Atomic rename of status.json itself at the same mtime (new inode) still reports changed.
         std::fs::write(&status_tmp, json!({"hostRun": "r-tie", "state": "idle"}).to_string()).unwrap();
         std::fs::rename(&status_tmp, &status_json).unwrap();
-        set_mtime(&status_json, 1_700_000_030, 7);
+        set_mtime(&status_json, 1_700_000_030, 700);
         let (changed5, _) = rows_since(tmp.path(), Some(&next3), &|| false).unwrap();
         assert_eq!(changed5, vec!["aa000001"]);
     }

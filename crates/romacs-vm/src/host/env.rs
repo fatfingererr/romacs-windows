@@ -445,6 +445,7 @@ mod tests {
     /// A tree has one name however it is named: itself, a link to it, and
     /// an installation's top directory linking its lisp/ and etc/ are the
     /// tree; a directory linking them into two trees is itself.
+    #[cfg(unix)] // symbolic links made without a privilege
     #[test]
     fn a_runtime_tree_is_named_by_where_its_lisp_and_etc_lie() {
         let dir = std::env::temp_dir().join(format!("romacs-true-tree-{}", std::process::id()));
@@ -532,6 +533,7 @@ mod tests {
     /// tree; the variable comes first. The build's own checkout only for a
     /// runtime tree that is that checkout, or none: an installation never
     /// names the checkout it was built from.
+    #[cfg(unix)] // symbolic links made without a privilege
     #[test]
     fn source_directory_follows_the_runtime_trees_link() {
         let dir = std::env::temp_dir().join(format!("romacs-source-link-{}", std::process::id()));

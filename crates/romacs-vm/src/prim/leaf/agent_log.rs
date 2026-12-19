@@ -580,9 +580,9 @@ mod tests {
     }
 
     fn touch(path: &Path, secs: i64) {
-        let ts = rustix::fs::Timespec { tv_sec: secs, tv_nsec: 0 };
-        let times = rustix::fs::Timestamps { last_access: ts, last_modification: ts };
-        rustix::fs::utimensat(rustix::fs::CWD, path, &times, rustix::fs::AtFlags::empty()).unwrap();
+        let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs.try_into().unwrap());
+        let times = std::fs::FileTimes::new().set_accessed(at).set_modified(at);
+        std::fs::OpenOptions::new().write(true).open(path).unwrap().set_times(times).unwrap();
     }
 
     /// `romacs--agent-rows-since`'s answer as Lisp prints it.

@@ -484,6 +484,7 @@ fn a_tree_decides_held_artifacts_itself() {
 /// A compile process's record names its artifact in the store both
 /// processes share, says whether it held already, and keeps the
 /// `load-path` searched; a file outside the store has none.
+#[cfg(unix)] // a file name of bytes that are no text
 #[test]
 fn a_compile_record_round_trips_through_its_text() {
     use std::os::unix::ffi::OsStrExt;

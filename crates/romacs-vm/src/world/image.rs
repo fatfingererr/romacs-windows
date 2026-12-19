@@ -455,6 +455,7 @@ mod tests {
     /// A sparse image in memory (tmpfs) comes out whole, every page its
     /// own, so no later touch of it needs the filesystem's room; on another
     /// filesystem its holes stay. Each is tried where one is at hand.
+    #[cfg(unix)] // tmpfs and file holes
     #[test]
     fn an_image_in_memory_has_no_holes_and_one_elsewhere_keeps_them() {
         use std::os::unix::fs::MetadataExt;

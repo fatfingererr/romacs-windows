@@ -80,6 +80,7 @@ fn entries_of(dir: &Path, prefix: &str, ancestors: &mut HashSet<Identity>, found
 mod tests {
     use super::*;
 
+    #[cfg(unix)] // symbolic links made without a privilege
     #[test]
     fn entries_are_the_gpg_files_by_relative_name() {
         let root = std::env::temp_dir().join(format!("romacs-pass-store-{}", std::process::id()));

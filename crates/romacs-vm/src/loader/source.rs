@@ -342,6 +342,7 @@ mod tests {
         assert_eq!(super::find_source(&roots, name, true), Some((bare, false)));
     }
 
+    #[cfg(unix)] // symbolic links made without a privilege
     #[test]
     fn recursion_counts_canonical_files_and_reports_the_innermost_first() {
         let mut vm = crate::Vm::new();
