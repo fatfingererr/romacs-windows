@@ -3,27 +3,21 @@
 pub mod cache;
 pub mod conn;
 pub mod ops;
-#[cfg_attr(windows, expect(dead_code, reason = "nothing on Windows connects, so no remote process is spawned"))]
 mod procs;
 #[cfg(unix)]
 pub mod pty_bridge;
 pub mod tailscale;
-#[cfg(unix)]
-pub mod transport;
-#[cfg(windows)]
-#[path = "transport_windows.rs"]
 pub mod transport;
 
 use std::collections::{HashMap, VecDeque};
-#[cfg(unix)]
 use std::fs::File;
-#[cfg(unix)]
 use std::io::Read;
 #[cfg(unix)]
 use std::os::fd::OwnedFd;
+#[cfg(windows)]
+use std::os::windows::io::OwnedHandle as OwnedFd;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
-#[cfg(unix)]
 use std::thread;
 use std::time::Duration;
 
@@ -67,7 +61,6 @@ pub struct QueuedWatchEvent {
 
 /// Local pipe ends bridging a remote multiplexed process directly into
 /// `romacs-vm`'s normal `subprocess.rs` channel table or `romacs-term` helper.
-#[cfg(unix)]
 pub struct RemoteProcBridge {
     pub conn_key: String,
     pub proc_id: u64,
@@ -78,6 +71,12 @@ pub struct RemoteProcBridge {
     pub stderr_read: Option<OwnedFd>,
 }
 
+/// Makes a pipe, our end first, whose bytes flow to us when the argument
+/// says so. Our end is the caller's to wait on, which on Windows takes an
+/// overlapped one of its own making.
+#[cfg(windows)]
+pub type MakePipe = fn(bool) -> std::io::Result<(OwnedFd, OwnedFd)>;
+
 type WatchQueue = Arc<Mutex<VecDeque<QueuedWatchEvent>>>;
 
 pub struct RemoteManager {
@@ -85,6 +84,8 @@ pub struct RemoteManager {
     procs: ProcTable,
     watches: WatchQueue,
     cache_ttl: Duration,
+    #[cfg(windows)]
+    make_pipe: MakePipe,
 }
 
 impl Default for RemoteManager {
@@ -100,7 +101,16 @@ impl RemoteManager {
             procs: ProcTable::default(),
             watches: Arc::new(Mutex::new(VecDeque::new())),
             cache_ttl,
+            #[cfg(windows)]
+            make_pipe: |_| Err(std::io::ErrorKind::Unsupported.into()),
         }
+    }
+
+    /// With remote processes' local pipes made by MAKE.
+    #[cfg(windows)]
+    #[must_use]
+    pub fn with_pipes(self, make: MakePipe) -> Self {
+        Self { make_pipe: make, ..self }
     }
 
     pub fn is_connected(&self, remote: &RemotePath) -> bool {
@@ -418,7 +428,6 @@ impl RemoteManager {
 
     /// Spawn a multiplexed remote process (pipe or PTY) and return local OS pipe
     /// descriptors so `romacs-vm` or `romacs-term` can read/write it natively.
-    #[cfg(unix)]
     pub fn spawn_process(
         &self,
         remote: &RemotePath,
@@ -430,7 +439,10 @@ impl RemoteManager {
     ) -> Result<RemoteProcBridge, RpcError> {
         let conn = self.get_or_connect(remote)?;
         let cwd = if remote.localname.is_empty() { conn.hello.home.clone() } else { remote.localname.clone() };
+        #[cfg(unix)]
         let ((out_r, out_w), (in_r, in_w), err) = bridge_pipes(separate_stderr)?;
+        #[cfg(windows)]
+        let ((out_r, out_w), (in_r, in_w), err) = bridge_pipes(self.make_pipe, separate_stderr)?;
         let spawn = procs::spawning(&self.procs, &conn.key);
         let (proc_id, remote_pid, tty_name) = match conn.call(Request::ProcSpawn {
             program, args, cwd, env, pty, separate_stderr,
@@ -441,7 +453,7 @@ impl RemoteManager {
         let (err_r, err_w) = err.map_or((None, None), |(r, w)| (Some(r), Some(File::from(w))));
         let conn_key = conn.key.clone();
         if let Err(error) = spawn.claim(proc_id, File::from(out_w), err_w) {
-            let _ = conn.fire_and_forget(Request::ProcSignal { proc_id, signal: rustix::process::Signal::KILL.as_raw() });
+            let _ = conn.fire_and_forget(Request::ProcSignal { proc_id, signal: KILL });
             return Err(RpcError::from_io(&error));
         }
         spawn_stdin_forwarder(Arc::clone(&conn), proc_id, in_r);
@@ -517,13 +529,27 @@ impl RemoteManager {
     }
 }
 
+/// SIGKILL's number, which the remote agent reads.
+#[cfg(unix)]
+const KILL: i32 = rustix::process::Signal::KILL.as_raw();
+#[cfg(windows)]
+const KILL: i32 = 9;
+
 #[cfg(unix)]
 fn make_cloexec_pipe() -> Result<(OwnedFd, OwnedFd), RpcError> {
     crate::sys::pipe(false).map_err(|e| RpcError::from_io(&e))
 }
 
-#[cfg(unix)]
 type Pipe = (OwnedFd, OwnedFd);
+
+/// A bridged process's local pipes, as Unix's below, by MAKE.
+#[cfg(windows)]
+fn bridge_pipes(make: MakePipe, separate_stderr: bool) -> Result<(Pipe, Pipe, Option<Pipe>), RpcError> {
+    let make = |ours_reads| make(ours_reads).map_err(|e| RpcError::from_io(&e));
+    let err = if separate_stderr { Some(make(true)?) } else { None };
+    let (ours, theirs) = make(false)?;
+    Ok((make(true)?, (theirs, ours), err))
+}
 
 /// A bridged process's local pipes: its output, its input and, when it is
 /// kept apart, its stderr.
@@ -533,7 +559,6 @@ fn bridge_pipes(separate_stderr: bool) -> Result<(Pipe, Pipe, Option<Pipe>), Rpc
     Ok((make_cloexec_pipe()?, make_cloexec_pipe()?, err))
 }
 
-#[cfg(unix)]
 fn spawn_stdin_forwarder(conn: Arc<RemoteConn>, proc_id: u64, in_r: OwnedFd) {
     let _ = thread::Builder::new().name(format!("romacs-rpin-{proc_id}")).spawn(move || {
         let mut reader = File::from(in_r);

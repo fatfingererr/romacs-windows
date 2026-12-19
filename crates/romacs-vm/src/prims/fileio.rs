@@ -255,7 +255,7 @@ fn handler_excludes_operation(cx: &Leaf<'_>, operation: Value, mut operations: V
 
 /// GNU fileio.c:370: greatest match position wins, first entry wins ties.
 /// Matching does not change match data or honor case-fold-search.
-pub(super) fn find_file_name_handler(cx: &mut Leaf<'_>, filename: Value, operation: Value) -> Out {
+pub(in crate::prim) fn find_file_name_handler(cx: &mut Leaf<'_>, filename: Value, operation: Value) -> Out {
     if !cx.is_string(filename) { return Err(Fault::Wrong("stringp", filename)); }
     let operations_key = cx.intern("operations");
     let inhibited = if cx.variable_or_nil("inhibit-file-name-operation")? == operation {

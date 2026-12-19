@@ -146,7 +146,6 @@ pub(super) fn take_exit(table: &ProcTable, key: &ProcKey) -> Option<ExitStatus> 
     Some(status)
 }
 
-#[cfg(unix)]
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -167,7 +166,11 @@ mod tests {
     /// A pipe's read end and its write end as a File.
     fn pipe() -> (std::io::PipeReader, File) {
         let (read, write) = std::io::pipe().unwrap();
-        (read, File::from(std::os::fd::OwnedFd::from(write)))
+        #[cfg(unix)]
+        let write = std::os::fd::OwnedFd::from(write);
+        #[cfg(windows)]
+        let write = std::os::windows::io::OwnedHandle::from(write);
+        (read, File::from(write))
     }
 
     #[test]

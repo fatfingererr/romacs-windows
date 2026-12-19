@@ -111,9 +111,19 @@ impl Leaf<'_> {
 
     /// A host path owns the bytes returned by `ENCODE_FILE`. On Windows a
     /// name no Windows file can have (`file_names::to_windows`) signals
-    /// `file-error` with why, and never stands for another file.
+    /// `file-error` with why, and never stands for another file. But a name
+    /// with no drive that a file name handler answers for, as `/ssh:box:/f`,
+    /// is a path to nothing: GNU's primitives make the path, which cannot
+    /// fail there, before they ask for the handler.
     pub(in crate::prim) fn file_name_path(&mut self, value: Value) -> std::result::Result<std::path::PathBuf, Fault> {
-        crate::host::file_path(self.file_name_bytes(value)?).map_err(|why| {
+        let path = crate::host::file_path(self.file_name_bytes(value)?);
+        #[cfg(windows)]
+        if path.is_err() && crate::host::file_names::kind(&self.file_name_bytes(value)?) == crate::host::file_names::Kind::RootRelative
+            && crate::prim::prims::fileio::find_file_name_handler(self, value, Value::NIL)? != Value::NIL
+        {
+            return Ok(crate::host::file_names::nowhere());
+        }
+        path.map_err(|why| {
             let what = self.string("Invalid file name");
             let why = self.string(&why.to_string());
             let data = self.list(&[what, why, value]);

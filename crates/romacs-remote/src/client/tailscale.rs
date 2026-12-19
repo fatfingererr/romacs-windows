@@ -1,20 +1,27 @@
 //! Tailscale peer discovery and `~/.ssh/config` host listing.
 use std::collections::BTreeSet;
 use std::fs;
-#[cfg(unix)]
 use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::PathBuf;
 use std::process::Command;
-#[cfg(unix)]
 use std::time::{SystemTime, UNIX_EPOCH};
 
-#[cfg(unix)]
 const UNREACHABLE_TTL_SECS: u64 = 600;
 
+/// Windows has no mode to give: what is made in [`endpoint_cache_path`]'s
+/// folder there has that folder's rules, which let in this user alone.
+#[cfg(windows)]
+trait Mode {
+    fn mode(&mut self, _mode: u32) -> &mut Self { self }
+}
+#[cfg(windows)]
+impl Mode for fs::DirBuilder {}
+#[cfg(windows)]
+impl Mode for fs::OpenOptions {}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg(unix)]
 pub struct CachedEndpoint {
     pub addr: String,
     pub port: u16,
@@ -22,16 +29,21 @@ pub struct CachedEndpoint {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg(unix)]
 pub enum EndpointState {
     Reachable(CachedEndpoint),
     Unreachable,
     Missing,
 }
 
-#[cfg(unix)]
 fn now_epoch_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// In the user's own folder, whatever `XDG_CACHE_HOME` says: the file holds
+/// tokens, and no mode keeps it private elsewhere.
+#[cfg(windows)]
+pub(super) fn endpoint_cache_path() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|dir| PathBuf::from(dir).join("romacs").join("remote-endpoints.json"))
 }
 
 #[cfg(unix)]
@@ -42,7 +54,6 @@ fn endpoint_cache_path() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache/romacs/remote-endpoints.json"))
 }
 
-#[cfg(unix)]
 pub fn load_endpoint_state(key: &str) -> EndpointState {
     let Some(path) = endpoint_cache_path() else { return EndpointState::Missing };
     let Ok(text) = fs::read_to_string(path) else { return EndpointState::Missing };
@@ -57,7 +68,6 @@ pub fn load_endpoint_state(key: &str) -> EndpointState {
     EndpointState::Reachable(CachedEndpoint { addr: addr.to_owned(), port: port as u16, token_hex: token.to_owned() })
 }
 
-#[cfg(unix)]
 fn write_endpoint_entry(key: &str, value: serde_json::Value) {
     let Some(path) = endpoint_cache_path() else { return };
     if let Some(parent) = path.parent() {
@@ -76,12 +86,10 @@ fn write_endpoint_entry(key: &str, value: serde_json::Value) {
     }
 }
 
-#[cfg(unix)]
 pub fn save_cached_endpoint(key: &str, ep: &CachedEndpoint) {
     write_endpoint_entry(key, serde_json::json!({ "addr": ep.addr, "port": ep.port, "token": ep.token_hex }));
 }
 
-#[cfg(unix)]
 pub fn mark_endpoint_unreachable(key: &str) {
     write_endpoint_entry(key, serde_json::json!({ "unreachable_until": now_epoch_secs() + UNREACHABLE_TTL_SECS }));
 }
@@ -98,7 +106,10 @@ pub struct TailscalePeer {
 
 /// Discover live and offline peers from `tailscale status --json`.
 pub fn discover_tailscale_peers() -> Vec<TailscalePeer> {
-    let Ok(out) = Command::new("tailscale").args(["status", "--json"]).output() else {
+    let mut status = Command::new("tailscale");
+    #[cfg(windows)]
+    super::transport::no_window(&mut status);
+    let Ok(out) = status.args(["status", "--json"]).output() else {
         return Vec::new();
     };
     if !out.status.success() {
@@ -149,7 +160,10 @@ pub fn resolve_tailscale_ip(host: &str) -> Option<String> {
 
 /// Extract concrete `Host` aliases from `~/.ssh/config` (skipping wildcards).
 pub fn discover_ssh_config_hosts() -> Vec<String> {
+    #[cfg(unix)]
     let Some(home) = std::env::var_os("HOME") else { return Vec::new() };
+    #[cfg(windows)] // where its ssh looks, whatever HOME says
+    let Some(home) = std::env::var_os("USERPROFILE") else { return Vec::new() };
     let path = PathBuf::from(home).join(".ssh/config");
     let Ok(text) = fs::read_to_string(path) else { return Vec::new() };
     let mut hosts = BTreeSet::new();

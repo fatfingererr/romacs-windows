@@ -23,7 +23,7 @@ impl Leaf<'_> {
         self.file_errno_data(doing, &crate::host::unavailable(what), data)
     }
     /// A source made of the registry's KEY, or the error of DOING.
-    fn source(&mut self, key: std::io::Result<crate::subprocess::endpoint::WaitSource>, doing: &str) -> Result<Endpoint> {
+    pub(in crate::prim::leaf) fn source(&mut self, key: std::io::Result<crate::subprocess::endpoint::WaitSource>, doing: &str) -> Result<Endpoint> {
         key.map(|key| Endpoint::Source(Registration(key))).map_err(|e| self.file_errno(doing, &e))
     }
     /// create_process: spawn ARGV (encoded strings, the program's absolute
@@ -208,6 +208,8 @@ impl Leaf<'_> {
     /// done another way.
     pub(crate) fn process_send_signal(&mut self, proc: Value, signo: i32, _: Value) -> Out {
         self.signal_target(proc)?;
+        // Its pid is another machine's.
+        if self.remote_try_signal(proc, signo).is_some() { return Ok(Value::NIL); }
         let (pid, alive) = { let p = self.process(proc)?; (p.pid, p.alive) };
         let pid = i32::try_from(pid).map_err(|_| Fault::Error("Invalid process ID".into()))?;
         if alive && let Err(error) = sp::signal(pid, signo) {
@@ -222,7 +224,7 @@ impl Leaf<'_> {
         let p = self.process_mut(proc);
         p.raw_status = None;
         let pid = p.pid;
-        if std::mem::take(&mut p.alive) {
+        if std::mem::take(&mut p.alive) && self.remote_try_signal(proc, KILL).is_none() {
             let pid = i32::try_from(pid).map_err(|_| Fault::Error("Invalid process ID".into()))?;
             let _ = sp::signal(pid, KILL);
             if let Some(Some(Endpoint::Source(input))) = self.channel_mut(proc).map(|c| c.outfd.take()) {
@@ -241,10 +243,10 @@ impl Leaf<'_> {
         self.process_tick(proc);
         Ok(true)
     }
-    /// Fset_process_window_size: nil, as on Unix for a process with no
-    /// terminal.
-    pub(crate) fn process_window_size(&mut self, proc: Value, _: u16, _: u16) -> Out {
+    /// Fset_process_window_size: a remote process's terminal; else nil, as on
+    /// Unix for a process with no terminal.
+    pub(crate) fn process_window_size(&mut self, proc: Value, height: u16, width: u16) -> Out {
         self.process(proc)?;
-        Ok(Value::NIL)
+        Ok(self.remote_try_window_size(proc, width, height).unwrap_or(Value::NIL))
     }
 }

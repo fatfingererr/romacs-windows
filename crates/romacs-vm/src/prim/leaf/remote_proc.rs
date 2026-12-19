@@ -9,11 +9,21 @@ use std::os::fd::AsFd;
 
 use romacs_remote_proto::msg::WatchEventKind;
 
-use crate::subprocess::Slot;
-#[cfg(unix)]
-use crate::subprocess::{self as sp, Channel};
+use crate::subprocess::{self as sp, Channel, Slot};
 
 use super::{Fault, Leaf, Out, Value};
+
+/// A `RemoteProcBridge` whose ends are the wait registry's.
+#[cfg(windows)]
+struct Sources {
+    conn_key: String,
+    proc_id: u64,
+    remote_pid: u32,
+    tty_name: Option<String>,
+    stdout_read: sp::endpoint::Endpoint,
+    stdin_write: sp::endpoint::Endpoint,
+    stderr_read: Option<sp::endpoint::Endpoint>,
+}
 
 fn fixnum(n: i64) -> Value {
     Value::integer(n).unwrap_or(Value::NIL)
@@ -60,7 +70,6 @@ impl Leaf<'_> {
         Ok(self.list(&[status_v, out_v, err_v]))
     }
 
-    #[cfg(unix)]
     pub(crate) fn remote_proc_spawn(
         &mut self,
         proc: Value,
@@ -90,7 +99,6 @@ impl Leaf<'_> {
         self.attach_remote_bridge(proc, bridge, pty.is_some(), stderrproc)
     }
 
-    #[cfg(unix)]
     fn attach_remote_bridge(
         &mut self,
         proc: Value,
@@ -98,8 +106,13 @@ impl Leaf<'_> {
         is_pty: bool,
         stderrproc: Value,
     ) -> Out {
+        #[cfg(windows)]
+        let bridge = self.remote_sources(bridge)?;
+        #[cfg(unix)]
         sp::set_nonblocking(bridge.stdout_read.as_fd()).map_err(|e| Fault::Error(e.to_string()))?;
+        #[cfg(unix)]
         sp::set_nonblocking(bridge.stdin_write.as_fd()).map_err(|e| Fault::Error(e.to_string()))?;
+        #[cfg(unix)]
         if let Some(ref err_fd) = bridge.stderr_read {
             sp::set_nonblocking(err_fd.as_fd()).map_err(|e| Fault::Error(e.to_string()))?;
         }
@@ -128,21 +141,16 @@ impl Leaf<'_> {
         Ok(proc)
     }
 
-    /// Refused: a process's descriptors are what this would return, and no
-    /// remote host can be reached from Windows yet.
+    /// BRIDGE with its ends registered, for a wait to name.
     #[cfg(windows)]
-    pub(crate) fn remote_proc_spawn(
-        &mut self,
-        _proc: Value,
-        dir: Value,
-        _argv: Value,
-        _env: Value,
-        _pty_cols: Value,
-        _pty_rows: Value,
-        _stderrproc: Value,
-    ) -> Out {
-        let rp = self.parse_remote_arg(dir)?;
-        Err(self.rpc_fault("Starting remote process", &rp.format(), romacs_remote::client::transport::unavailable()))
+    fn remote_sources(&mut self, bridge: romacs_remote::client::RemoteProcBridge) -> std::result::Result<Sources, Fault> {
+        use crate::host::proc_windows::{add_reader, add_writer};
+        Ok(Sources {
+            conn_key: bridge.conn_key, proc_id: bridge.proc_id, remote_pid: bridge.remote_pid, tty_name: bridge.tty_name,
+            stdout_read: self.source(add_reader(bridge.stdout_read), "Creating pipe")?,
+            stdin_write: self.source(add_writer(bridge.stdin_write), "Creating pipe")?,
+            stderr_read: bridge.stderr_read.map(|end| self.source(add_reader(end), "Creating pipe")).transpose()?,
+        })
     }
 
     pub(super) fn remote_finish_if_eof(&mut self, proc: Value) {
@@ -257,10 +265,13 @@ impl Leaf<'_> {
     }
 }
 
-#[cfg(unix)]
 #[cfg(test)]
 mod tests {
-    use super::{Leaf, Value, sp};
+    #[cfg(windows)]
+    use crate::host::proc_windows;
+    #[cfg(unix)]
+    use super::sp;
+    use super::{Leaf, Value};
     use std::time::{Duration, Instant};
 
     fn process(cx: &mut Leaf<'_>, name: &str) -> Value {
@@ -271,13 +282,20 @@ mod tests {
 
     fn waitable_child(cx: &mut Leaf<'_>) -> std::io::Result<(Value, i32)> {
         let proc = process(cx, "local");
+        #[cfg(unix)]
         let argv = [b"/bin/sh".to_vec(), b"-c".to_vec(), b"exit 37".to_vec()];
-        assert!(cx.process_spawn(proc, &argv, &[], b"/", Value::NIL, false).is_ok());
+        #[cfg(windows)]
+        let argv = [b"c:/Windows/System32/cmd.exe".to_vec(), b"/d".to_vec(), b"/c".to_vec(), b"exit 37".to_vec()];
+        assert!(cx.process_spawn(proc, &argv, &[], if cfg!(windows) { b"c:/" } else { b"/" }, Value::NIL, false).is_ok());
         let Some(channel) = cx.channel_mut(proc) else { panic!("missing local channel") };
         channel.pidfd = None; // Local ownership must survive a failed pidfd_open.
         let pid = channel.pid;
         let deadline = Instant::now() + Duration::from_secs(10);
-        while !sp::child_exited(pid)? {
+        #[cfg(unix)]
+        let exited = || sp::child_exited(pid);
+        #[cfg(windows)]
+        let exited = || std::io::Result::Ok(proc_windows::exited_now(pid.cast_unsigned()));
+        while !exited()? {
             assert!(Instant::now() < deadline, "timed out waiting for child exit");
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -286,7 +304,10 @@ mod tests {
 
     fn attach_bridge(cx: &mut Leaf<'_>, remote_pid: u32) -> std::io::Result<Value> {
         let remote = process(cx, "bridge");
+        #[cfg(unix)]
         let (stdout_read, stdin_write) = crate::host::pipe()?;
+        #[cfg(windows)]
+        let (stdout_read, stdin_write) = (proc_windows::pipe(true)?.ours, proc_windows::pipe(false)?.ours);
         let bridge = romacs_remote::client::RemoteProcBridge {
             conn_key: "fixture".into(), proc_id: 1, remote_pid,
             tty_name: None, stdout_read, stdin_write, stderr_read: None,

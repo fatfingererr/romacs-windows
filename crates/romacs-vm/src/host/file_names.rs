@@ -66,6 +66,14 @@ impl fmt::Display for Refused {
     }
 }
 
+/// A path under a device there is none of: opening it, or making it, finds no
+/// such file, as Linux finds none of another machine's name.
+// HOST(pure): makes a path in memory
+#[cfg(windows)]
+pub(crate) fn nowhere() -> std::path::PathBuf {
+    r"\\?\romacs-names-no-file\none".into()
+}
+
 /// What a Windows name is, by its beginning. `\` counts as `/`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
