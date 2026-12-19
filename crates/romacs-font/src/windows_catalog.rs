@@ -360,6 +360,10 @@ pub(crate) fn register_font_file(path: &std::path::Path) -> bool {
         return false;
     };
     let mut state = serialize();
+    // A file registered before lists nothing new.
+    if state.registered.contains(&file) {
+        return true;
+    }
     let read = faces::file_faces(&path);
     if read.is_empty() {
         return false;

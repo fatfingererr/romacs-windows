@@ -32,6 +32,18 @@ fn only_names_freetype_can_open_are_listed() {
     assert_eq!(openable(std::path::Path::new(r"C:\Users\王小明\AppData\Local\Microsoft\Windows\Fonts\x.ttf")), None);
 }
 
+/// The generation stands still too: a frame laid out under another is laid
+/// out again whole.
+#[test]
+fn a_file_registered_again_lists_nothing_new() {
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/fonts/Iosevka-Regular.ttf");
+    assert!(register_font_file(&file));
+    let (faces, before) = { let state = serialize(); (state.faces.len(), state.generation) };
+    assert!(register_font_file(&file));
+    let state = serialize();
+    assert_eq!((state.faces.len(), state.generation), (faces, before));
+}
+
 /// A fallback order depends on the character's script: a Han character and
 /// a kana one that the same faces cover must not share a cached order.
 /// Where other faces cover them, the coverage alone keeps the two apart, and
