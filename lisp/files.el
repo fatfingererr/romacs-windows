@@ -6382,7 +6382,17 @@ Before and after saving the buffer, this function runs
                               dir))))
           (progn
             (require 'romacs-save)
-            (setq setmodes (romacs-save-by-rename setmodes tempsetmodes)))
+            (setq setmodes
+                  (condition-case err
+                      (romacs-save-by-rename setmodes tempsetmodes)
+                    ;; Romacs: Windows would not replace the old file, which
+                    ;; is as it was: another program holds it open, say.  As
+                    ;; where a backup cannot be made by renaming, copy the
+                    ;; backup and write in place.
+                    (file-error
+                     (if (and replace-backup (eq (car (last err)) 'unchanged))
+                         (let ((backup-by-copying t)) (basic-save-buffer-2))
+                       (signal (car err) (cdr err)))))))
 	;; If file not writable, see if we can make it writable
 	;; temporarily while we write it (its original modes will be
 	;; restored in 'basic-save-buffer' or, in case of an error, in

@@ -453,9 +453,9 @@ struct Ready {
     old_id: identity::FileId,
     new_id: identity::FileId,
     rules: String,
-    /// The new file's length and when it was last written, as whoever wrote
-    /// it read them (`keep_time`).
-    written: (u64, SystemTime),
+    /// Where FILE has named streams, the new file's length and when it was
+    /// last written, as whoever wrote it read them (`keep_time`).
+    written: Option<(u64, SystemTime)>,
     backup: PathBuf,
     /// The backup's name is one of ours (`spare_name`), to be removed.
     spare: bool,
@@ -578,6 +578,7 @@ fn prepare(new: &Path, file: &Path, backup: Option<&Path>, read_only_ok: bool) -
     // ReplaceFileW refuses a read-only file: its mark is lifted only where that gives nobody else anything.
     if closed { identity::may_clear_read_only(&old)?; }
     let (old_id, rules) = (identity::file_id(&old)?, identity::rules_text(&old)?);
+    let written = (!sys::streams_of(&old, file)?.is_empty()).then_some(written);
     // The new text becomes readable by just those who may read FILE, before it has FILE's name.
     identity::set_rules_text(&fresh, &rules)?;
     let (backup, spare) = match backup { Some(backup) => (backup.to_owned(), false), None => (sys::spare_name(file)?, true) };
@@ -681,10 +682,11 @@ fn keep_rules(file: &Path, ready: &Ready) -> io::Result<()> {
 /// ReplaceFileW carries the old file's named streams (a download's mark) over
 /// by writing them to the new one, which moves its write time on: put back,
 /// so that a buffer that read it before the replacement visits the file as it
-/// is. Not where the text's length changed: somebody wrote it since.
+/// is. Not where the old file had none, nor where the text's length changed:
+/// then somebody wrote it since.
 fn keep_time(file: &Path, ready: &Ready) -> io::Result<()> {
+    let Some((len, time)) = ready.written else { return Ok(()) };
     let now = open(file, FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES, true)?;
-    let (len, time) = ready.written;
     let meta = now.metadata()?;
     if identity::file_id(&now)? != ready.new_id || meta.len() != len || meta.modified()? == time { return Ok(()); }
     now.set_times(FileTimes::new().set_modified(time))

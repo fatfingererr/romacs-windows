@@ -84,6 +84,39 @@
             (should (string-search "from-elsewhere" (buffer-string)))))
       (delete-directory directory t))))
 
+(ert-deftest romacs-plain-windows-a-file-held-by-a-program-is-saved-in-place ()
+  ;; Most programs let others write a file they hold open, but not rename it:
+  ;; the old file cannot be replaced then, and is written in place, its backup
+  ;; a copy, as where GNU cannot rename the backup.
+  (skip-unless (and (eq system-type 'windows-nt) (executable-find "powershell")))
+  (let* ((directory (file-name-as-directory (make-temp-file "romacs-plain-" t)))
+         (file (expand-file-name "held.txt" directory)) (make-backup-files t) (backup-enable-predicate #'always) (holder nil))
+    (unwind-protect
+        (progn
+          (write-region "one\n" nil file nil 'silent)
+          (with-current-buffer (find-file-noselect file)
+            (unwind-protect
+                (progn
+                  (setq holder (make-process :name "holder" :connection-type 'pipe :filter (lambda (p _) (process-put p 'holds t))
+                                             :command (list "powershell" "-NoProfile" "-Command"
+                                                            (format "$f=[IO.File]::Open('%s','Open','Read','ReadWrite');'held';[Console]::In.ReadLine()" file))))
+                  (with-timeout (60 (ert-fail "The file was never held"))
+                    (while (not (process-get holder 'holds)) (accept-process-output holder 0.1)))
+                  (goto-char (point-max))
+                  (insert "two\n")
+                  (save-buffer)
+                  (should-not (buffer-modified-p))
+                  (should (verify-visited-file-modtime)))
+              (set-buffer-modified-p nil)
+              (kill-buffer)))
+          (should (equal (directory-files directory nil "held") '("held.txt" "held.txt~")))
+          (dolist (it `((,file . "one\ntwo\n") (,(concat file "~") . "one\n")))
+            (should (equal (with-temp-buffer (insert-file-contents (car it)) (buffer-string)) (cdr it)))))
+      (when holder (delete-process holder))
+      (with-timeout (5) (while (process-live-p holder) (accept-process-output holder 0.1)))
+      (sleep-for 0.2)
+      (delete-directory directory t))))
+
 ;; Windows passes four arguments in registers: in an optimized build each call
 ;; of native code below kept a frame until the next poll, and the program died.
 (ert-deftest romacs-plain-windows-native-calls-between-polls-use-no-more-stack ()

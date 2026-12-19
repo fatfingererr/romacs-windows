@@ -74,6 +74,9 @@ a replacement that failed with TEMP's text already at TARGET."
        (let ((what (car (last err))))
          (when (memq what '(replaced elsewhere))
            (setq romacs-save--backup nil))
+         ;; The old file and the buffer's text are whole: nothing to recover.
+         (when (eq what 'unchanged)
+           (ignore-errors (delete-file temp)))
          (if (eq what 'replaced) err (signal (car err) (cdr err))))))))
 
 (defun romacs-save--install (pending temp file &optional read-only-ok)
