@@ -52,7 +52,7 @@ pub(crate) struct ListedFace {
 
 impl ListedFace {
     pub fn is_monospace(&self) -> bool {
-        self.spacing.is_some_and(|spacing| spacing >= 100)
+        self.spacing.or_else(|| serialize().spacing(&self.file, self.selector)).is_some_and(|spacing| spacing >= 100)
     }
 }
 
@@ -70,7 +70,7 @@ pub(crate) struct State {
     /// Every face read, in the order read: a face's place here is its id.
     found: Vec<faces::Face>,
     /// The faces in catalog order: the registered files' first, each with the
-    /// Unicode coverage of its `cmap`, read when first asked.
+    /// Unicode coverage of its `cmap` and its spacing, read when first asked.
     faces: Vec<Entry>,
     /// The files `register_font_file` added.
     registered: Vec<String>,
@@ -94,19 +94,53 @@ struct Entry {
     coverage: Option<Coverage>,
 }
 
-/// A face's mapped code points, as sorted disjoint inclusive ranges.
-struct Coverage(Vec<(u32, u32)>);
+/// A face's mapped code points, as sorted disjoint inclusive ranges, and its
+/// spacing.
+struct Coverage(Vec<(u32, u32)>, Spacing);
+
+/// The distinct advances of a face's mapped characters, as many as it takes
+/// to tell its `FC_SPACING`, which Fontconfig measures (`FcFreeTypeSpacing`)
+/// and no table states: `post`'s isFixedPitch is set in fonts whose
+/// ideographs are two cells wide and clear in some of one width.
+#[derive(Default)]
+struct Spacing(Vec<u16>);
+
+impl Spacing {
+    /// Two advances a thirty-third apart are one.
+    fn same(a: u16, b: u16) -> bool {
+        a.abs_diff(b) <= a.max(b) / 33
+    }
+
+    fn add(&mut self, advance: u16) {
+        if self.0.len() < 3 && advance != 0 && !self.0.iter().any(|&seen| Self::same(seen, advance)) {
+            self.0.push(advance);
+        }
+    }
+
+    /// `FC_MONO`, `FC_DUAL` for one width and its double, or none.
+    fn fontconfig(&self) -> Option<i32> {
+        match self.0[..] {
+            [] | [_] => Some(100),
+            [a, b] if Self::same(a.min(b).saturating_mul(2), a.max(b)) => Some(90),
+            _ => None,
+        }
+    }
+}
 
 impl Coverage {
     fn read(face: &faces::Face) -> Self {
-        let mut points = Vec::new();
-        if let Some(data) = faces::cmap(face)
+        let (mut points, mut spacing) = (Vec::new(), Spacing::default());
+        if let Some((data, advances)) = faces::cmap(face)
             && let Some(cmap) = ttf_parser::cmap::Table::parse(&data)
         {
-            for subtable in cmap.subtables.into_iter().filter(ttf_parser::cmap::Subtable::is_unicode) {
+            let unicode = cmap.subtables.into_iter().any(|subtable| subtable.is_unicode());
+            for subtable in cmap.subtables.into_iter().filter(|subtable| subtable.is_unicode() || (!unicode && symbol(subtable))) {
                 subtable.codepoints(|point| {
-                    if subtable.glyph_index(point).is_some_and(|glyph| glyph.0 != 0) {
-                        points.push(point);
+                    if let Some(glyph) = subtable.glyph_index(point).filter(|glyph| glyph.0 != 0) {
+                        spacing.add(advances.of(glyph.0));
+                        if unicode {
+                            points.push(point);
+                        }
                     }
                 });
             }
@@ -120,13 +154,19 @@ impl Coverage {
                 _ => ranges.push((point, point)),
             }
         }
-        Self(ranges)
+        Self(ranges, spacing)
     }
 
     fn has(&self, ch: u32) -> bool {
         let i = self.0.partition_point(|&(_, end)| end < ch);
         self.0.get(i).is_some_and(|&(start, _)| start <= ch)
     }
+}
+
+/// Whether SUBTABLE is a symbol font's (Windows's encoding 0), which maps no
+/// Unicode.
+fn symbol(subtable: &ttf_parser::cmap::Subtable) -> bool {
+    subtable.platform_id == ttf_parser::PlatformId::Windows && subtable.encoding_id == 0
 }
 
 impl State {
@@ -146,10 +186,19 @@ impl State {
         self.sorts.clear();
     }
 
-    fn covers(&mut self, index: usize, ch: u32) -> bool {
+    fn coverage(&mut self, index: usize) -> &Coverage {
         let State { found, faces, .. } = self;
         let entry = &mut faces[index];
-        entry.coverage.get_or_insert_with(|| Coverage::read(&found[entry.id])).has(ch)
+        entry.coverage.get_or_insert_with(|| Coverage::read(&found[entry.id]))
+    }
+
+    fn spacing(&mut self, file: &str, selector: u32) -> Option<i32> {
+        let index = self.faces.iter().position(|entry| entry.face.selector == selector && entry.face.file == file)?;
+        self.coverage(index).1.fontconfig()
+    }
+
+    fn covers(&mut self, index: usize, ch: u32) -> bool {
+        self.coverage(index).has(ch)
     }
 
     fn installed(&self, family: &str) -> Option<String> {
@@ -177,7 +226,9 @@ impl State {
             };
             let Some(name) = named else { continue };
             if chars.iter().all(|&ch| self.covers(index, ch)) {
-                out.push((index, ListedFace { family: name, ..self.faces[index].face.clone() }));
+                // What it takes a read to tell is left out (`ListedFace::is_monospace`).
+                let spacing = self.faces[index].coverage.as_ref().and_then(|read| read.1.fontconfig());
+                out.push((index, ListedFace { family: name, spacing, ..self.faces[index].face.clone() }));
             }
         }
         out
@@ -236,7 +287,8 @@ fn entry(id: usize, found: &faces::Face) -> Option<Entry> {
         weight,
         slant,
         width,
-        spacing: found.monospaced.then_some(100),
+        // Read with the coverage, as the face is listed (`State::listed`).
+        spacing: None,
         foundry: None,
         fc_style: (fontconfig_weight(weight), fontconfig_slant(slant), fontconfig_width(width)),
     };
@@ -400,7 +452,9 @@ pub(crate) fn match_family(generic: &str) -> Option<String> {
 /// to faces whose `cmap` maps REQUIRED when given, registered files first.
 pub(crate) fn list_faces(family: Option<&str>, required: Option<char>) -> Vec<ListedFace> {
     let chars: Vec<u32> = required.map(u32::from).into_iter().collect();
-    serialize().listed(family, &chars).into_iter().map(|(_, face)| face).collect()
+    let mut state = serialize();
+    let listed = state.listed(family, &chars);
+    listed.into_iter().map(|(index, face)| ListedFace { spacing: state.coverage(index).1.fontconfig(), ..face }).collect()
 }
 
 /// What `ftfont_spec_pattern` asks of a listing for a font-spec.

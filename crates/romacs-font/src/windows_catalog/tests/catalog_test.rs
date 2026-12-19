@@ -17,10 +17,45 @@ fn fontconfig_numerics_round_trip_through_the_style_buckets() {
 
 #[test]
 fn coverage_answers_inside_and_between_ranges() {
-    let coverage = Coverage(vec![(0x20, 0x7E), (0x4E00, 0x4E10)]);
+    let coverage = Coverage(vec![(0x20, 0x7E), (0x4E00, 0x4E10)], Spacing::default());
     assert!(coverage.has(0x41));
     assert!(coverage.has(0x4E00) && coverage.has(0x4E10));
     assert!(!coverage.has(0x7F) && !coverage.has(0x1F) && !coverage.has(0x4E11));
+}
+
+#[test]
+fn spacing_is_measured_as_fontconfig_does() {
+    let of = |advances: &[u16]| {
+        let mut spacing = Spacing::default();
+        advances.iter().for_each(|&advance| spacing.add(advance));
+        spacing.fontconfig()
+    };
+    assert_eq!(of(&[600, 0, 600, 615]), Some(100), "one width; none and a near one do not count");
+    assert_eq!(of(&[500, 1000, 500]), Some(90), "one width and its double");
+    assert_eq!(of(&[500, 800]), None);
+    assert_eq!(of(&[500, 1000, 250]), None);
+    assert_eq!(of(&[]), Some(100), "no outline's advance at all");
+}
+
+/// What Fontconfig 2.13.1 says of the same files: their `post` tables say the
+/// opposite of both.
+#[test]
+fn the_bundled_font_is_dual_width_and_a_nerd_font_is_one_width() {
+    let spacing = |file: &std::path::Path| Coverage::read(&faces::file_faces(file)[0]).1.fontconfig();
+    assert_eq!(spacing(&romacs_test_fonts::bundled_iosevka()[0]), Some(90));
+    assert_eq!(spacing(romacs_test_fonts::jetbrains_mono_nerd_font_regular_3_4_0()), Some(100));
+}
+
+/// A listing of every face reads none of them, and a face from it still
+/// tells its spacing.
+#[test]
+fn a_face_listed_unread_tells_its_spacing() {
+    assert!(register_font_file(&romacs_test_fonts::bundled_iosevka()[0]));
+    let face = list_faces(Some("Iosevka"), None).into_iter().find(|face| face.weight == 400).unwrap();
+    assert_eq!(face.spacing, Some(90));
+    assert!(!ListedFace { spacing: None, ..face }.is_monospace(), "asked of the catalog");
+    let consolas = list_faces(Some("Consolas"), None).remove(0);
+    assert!(ListedFace { spacing: None, ..consolas }.is_monospace());
 }
 
 /// A name that is not ASCII and opens is the editor's to show: its manifest,

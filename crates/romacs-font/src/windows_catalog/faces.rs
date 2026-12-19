@@ -29,9 +29,10 @@ pub(super) struct Face {
     pub(super) weight: u16,
     /// `OS/2`'s width class, 1 to 9, 5 without the table.
     pub(super) width: u16,
-    pub(super) monospaced: bool,
-    /// Where its `cmap` is in its file: offset and length.
+    /// Where its `cmap`, `hhea` and `hmtx` are in its file: offset and length.
     cmap: Option<(u64, u64)>,
+    hhea: Option<(u64, u64)>,
+    hmtx: Option<(u64, u64)>,
 }
 
 /// The font folders GDI and DirectWrite read: `%SYSTEMROOT%\Fonts`, then
@@ -114,20 +115,35 @@ fn face(file: &mut File, path: &Path, index: u32, offset: u64) -> Option<Face> {
     let (families, post_script_name) = names(&read_table(file, table(b"name"))?)?;
     let (mut slant, weight, width) = read_table(file, table(b"OS/2")).as_deref().map_or((FontSlantKind::Normal, 400, 5), os2);
     let post = read_table(file, table(b"post"));
-    // As fontdb: `post`'s isFixedPitch (offset 12) and italic angle (4) not zero.
-    let set = |at: std::ops::Range<usize>| post.as_ref().is_some_and(|p| p.get(at) != Some(&[0, 0, 0, 0][..]));
-    let monospaced = set(12..16);
-    if slant == FontSlantKind::Normal && set(4..8) {
+    // As fontdb: `post`'s italic angle (4) not zero.
+    if slant == FontSlantKind::Normal && post.is_some_and(|p| p.get(4..8) != Some(&[0, 0, 0, 0][..])) {
         slant = FontSlantKind::Italic;
     }
-    Some(Face { path: path.to_owned(), index, families, post_script_name, slant, weight, width, monospaced, cmap: table(b"cmap") })
+    Some(Face { path: path.to_owned(), index, families, post_script_name, slant, weight, width, cmap: table(b"cmap"), hhea: table(b"hhea"), hmtx: table(b"hmtx") })
 }
 
-/// FACE's `cmap` table's bytes.
-pub(super) fn cmap(face: &Face) -> Option<Vec<u8>> {
+/// FACE's `cmap` table's bytes, and its glyphs' advances.
+pub(super) fn cmap(face: &Face) -> Option<(Vec<u8>, Advances)> {
     // HOST(std::fs::File::open, pure): reads a font file's cmap, its coverage asked
     let mut file = File::open(&face.path).ok()?;
-    read_table(&mut file, face.cmap)
+    let cmap = read_table(&mut file, face.cmap)?;
+    let count = read_table(&mut file, face.hhea).and_then(|hhea| hhea.get(34..36).map(be16)).unwrap_or(0);
+    let mut advances = read_table(&mut file, face.hmtx).unwrap_or_default();
+    advances.truncate(usize::from(count) * 4);
+    Some((cmap, Advances(advances)))
+}
+
+/// `hmtx`'s long metrics: an advance and a side bearing a glyph. The glyphs
+/// past them have the last one's advance.
+pub(super) struct Advances(Vec<u8>);
+
+impl Advances {
+    /// GLYPH's advance in font units; 0 when none is known.
+    pub(super) fn of(&self, glyph: u16) -> u16 {
+        let metrics = self.0.chunks_exact(4);
+        let last = metrics.len().saturating_sub(1);
+        self.0.chunks_exact(4).nth(usize::from(glyph).min(last)).map_or(0, be16)
+    }
 }
 
 /// `OS/2`'s style, weight class and width class.
@@ -219,8 +235,8 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/fonts").join(name)
     }
 
-    /// A face reads as fontdb read it: its family, PostScript name, weight,
-    /// slant and pitch, and its cmap's coverage.
+    /// A face reads as fontdb read it: its family, PostScript name, weight
+    /// and slant, and its cmap's coverage; and its glyphs' advances.
     #[test]
     fn a_file_s_face_reads_its_names_and_style() {
         let regular = file_faces(&asset("Iosevka-Regular.ttf"));
@@ -228,10 +244,12 @@ mod tests {
         let face = &regular[0];
         assert_eq!((face.families[0].as_str(), face.index, face.weight, face.slant), ("Iosevka", 0, 400, FontSlantKind::Normal));
         assert_eq!(face.post_script_name, "Iosevka");
-        assert!(face.monospaced);
-        let bytes = cmap(face).expect("its cmap");
+        let (bytes, advances) = cmap(face).expect("its cmap");
         let table = ttf_parser::cmap::Table::parse(&bytes).expect("parses");
-        assert!(table.subtables.into_iter().any(|s| s.is_unicode() && s.glyph_index(u32::from('A')).is_some()));
+        let glyph = |ch: char| table.subtables.into_iter().filter(|s| s.is_unicode()).find_map(|s| s.glyph_index(u32::from(ch))).unwrap();
+        assert_eq!(advances.of(glyph('A').0), advances.of(glyph('i').0));
+        assert!(advances.of(glyph('A').0) > 0);
+        assert_eq!(Advances(Vec::new()).of(3), 0, "no metrics");
         let bold_italic = &file_faces(&asset("Iosevka-BoldItalic.ttf"))[0];
         assert_eq!((bold_italic.weight, bold_italic.slant), (700, FontSlantKind::Italic));
     }
