@@ -2,6 +2,7 @@
 //! client's disconnect, keep draining output into a ring, replay it to the
 //! next client and hang up on `PtyClose`; session processes still die with
 //! their client. The last test drives the real `pty-bridge` binary.
+#![cfg(unix)] // the daemon and its PTYs, which Windows has not
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};

@@ -1,6 +1,7 @@
 //! End-to-end integration tests for `romacs-remote`:
 //! 1. Native Rust server via `mock` transport (files, cache, inotify, exec, PTY)
 //! 2. Zero-dependency Python 3 fallback agent over real pipes
+#![cfg(unix)] // no remote connection on Windows yet: its client refuses each, as its unit tests hold
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
