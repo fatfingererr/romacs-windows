@@ -95,7 +95,8 @@ pub(super) fn parse_proc_stat(text: &str) -> Option<(u8, u64)> {
     Some((state, start_ticks))
 }
 
-#[cfg(all(test, unix))]
+#[cfg(unix)]
+#[cfg(test)]
 mod tests {
     use super::process_alive;
 

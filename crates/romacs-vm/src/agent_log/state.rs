@@ -1,6 +1,5 @@
-//! The agents' state directory as the rows are read from it (`rows.rs`): the
-//! directory opened once, its files by their names under it, and the lock of
-//! its one owner.
+//! The agents' state directory as the rows are read from it (`rows.rs`) on
+//! Windows, and on every system whether a session's supervisor has ended.
 //!
 //! On Windows the directory is held open, so it is neither renamed nor
 //! deleted while it is read, and its files are read by their names under it;
@@ -9,18 +8,12 @@
 //!
 //! Whether a session's supervisor runs is asked on Windows of the lock it
 //! holds, never of a pid, which another process may have by then.
+#[cfg(windows)]
 use super::Stamp;
-#[cfg(unix)]
-use super::super::stat;
+#[cfg(windows)]
 use std::fs::File;
 use std::io;
-#[cfg(unix)]
-use std::io::Read;
 use std::path::Path;
-
-/// The directory, open.
-#[cfg(unix)]
-pub(super) type Root = rustix::fd::OwnedFd;
 
 /// The directory, held open (no sharing of its deletion, so no rename), and
 /// the name its files are read under.
@@ -36,68 +29,6 @@ pub(super) type FileNumber = u64;
 /// A file's number on its file system, as `statx_meta` gives it: all of it.
 #[cfg(windows)]
 pub(super) type FileNumber = u128;
-
-/// Open `root` as a directory fd, or `None` when `root` does not exist.
-#[cfg(unix)]
-pub(super) fn open_root(root: &Path) -> io::Result<Option<Root>> {
-    // HOST(rustix::file, acquisition): open agent state root directory for relative statx and reads
-    match rustix::fs::open(root, stat::ROOT, rustix::fs::Mode::empty()) {
-        Ok(fd) => Ok(Some(fd)),
-        Err(rustix::io::Errno::NOENT | rustix::io::Errno::NOTDIR) => Ok(None),
-        Err(err) => Err(io::Error::from(err)),
-    }
-}
-
-/// Read the `mtime` of `rel` under `root_fd` using `statx`, or `None` if absent.
-#[cfg(unix)]
-pub(super) fn statx_mtime(root_fd: &Root, rel: &str) -> Option<Stamp> {
-    stat::at(root_fd, rel, stat::Want::Mtime).map(|st| st.mtime)
-}
-
-/// Whether `rel` exists under `root_fd`.
-#[cfg(unix)]
-pub(super) fn statx_exists(root_fd: &Root, rel: &str) -> bool {
-    stat::at(root_fd, rel, stat::Want::Type).is_some()
-}
-
-/// Read raw bytes of `rel` under `root_fd` into `buf`, returning true on success.
-#[cfg(unix)]
-pub(super) fn read_bytes_at(root_fd: &Root, rel: &str, buf: &mut Vec<u8>) -> bool {
-    let flags = rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC | rustix::fs::OFlags::NONBLOCK;
-    // HOST(rustix::file, acquisition): open session metadata file non-blocking relative to root fd
-    let Ok(fd) = rustix::fs::openat(root_fd, rel, flags, rustix::fs::Mode::empty()) else {
-        return false;
-    };
-    buf.clear();
-    File::from(fd).read_to_end(buf).is_ok()
-}
-
-/// Read `(mtime, ino, size)` of `rel` under `root_fd` in one call.
-#[cfg(unix)]
-pub(super) fn statx_meta(root_fd: &Root, rel: &str) -> Option<(Stamp, FileNumber, u64)> {
-    stat::at(root_fd, rel, stat::Want::Meta).map(|st| (st.mtime, st.ino, st.size))
-}
-
-/// Acquire a non-blocking exclusive `flock` on `root/owner.lock` (`0o600`).
-/// Returns `Ok(Some(file))` when acquired, or `Ok(None)` when another process holds it.
-///
-/// # Errors
-/// Returns an I/O error if `root` cannot be created or `owner.lock` cannot be opened.
-#[cfg(unix)]
-pub fn try_lock_owner(root: &Path) -> io::Result<Option<File>> {
-    // HOST(std::fs, escape): ensure agents state root exists before opening owner.lock
-    std::fs::create_dir_all(root)?;
-    let lock_path = root.join("owner.lock");
-    let flags = rustix::fs::OFlags::RDWR | rustix::fs::OFlags::CREATE | rustix::fs::OFlags::CLOEXEC;
-    let mode = rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR;
-    // HOST(rustix::file, acquisition): open agents state root owner.lock for exclusive flock
-    let fd = rustix::fs::open(&lock_path, flags, mode).map_err(io::Error::from)?;
-    match rustix::fs::flock(&fd, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
-        Ok(()) => Ok(Some(File::from(fd))),
-        Err(rustix::io::Errno::WOULDBLOCK) => Ok(None),
-        Err(err) => Err(io::Error::from(err)),
-    }
-}
 
 /// Hold `root` open as a directory, or `None` when it does not exist (nor is
 /// a directory). A link in its place is refused, as no directory to read.
@@ -203,7 +134,7 @@ const HOST_LOCK: &str = "host.lock";
 /// (`rows::host_pid_alive`). One whose lock cannot be asked of counts as
 /// running.
 #[cfg(unix)]
-pub(super) fn host_runs_by_lock(_: &Root, _: &str, _: &serde_json::Value) -> Option<bool> {
+pub(super) fn host_runs_by_lock(_: &rustix::fd::OwnedFd, _: &str, _: &serde_json::Value) -> Option<bool> {
     None
 }
 

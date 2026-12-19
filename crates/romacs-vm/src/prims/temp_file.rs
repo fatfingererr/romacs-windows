@@ -178,7 +178,8 @@ pub(super) fn make_temp(cx: &mut Leaf<'_>, args: [Value; 3], dir_flag: Value) ->
     .resume(cx, &args)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(unix)]
+#[cfg(test)]
 mod tests {
     //! A held creation parks its turn; a peer runs and the heap moves; a
     //! press waits for the committed create and is taken after it.

@@ -186,7 +186,8 @@ fn windows_truename(name: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(unix)]
+#[cfg(test)]
 mod tests {
     use super::truename;
 

@@ -13,15 +13,19 @@ use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 /// through `Stdin::read` would leave a second buffer behind it.
 struct RawStdin(std::io::Stdin);
 
+#[cfg(unix)]
 impl Read for RawStdin {
     fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
         // HOST(block): stdin is ready after the batch reader's VM wait.
-        #[cfg(unix)]
-        let read = rustix::io::read(&self.0, bytes)?;
-        // HOST(block): no wait source names stdin on Windows, so this read is the wait.
-        #[cfg(windows)]
-        let read = self.0.read(bytes)?;
-        Ok(read)
+        Ok(rustix::io::read(&self.0, bytes)?)
+    }
+}
+
+/// No wait source names stdin on Windows, so this read is the wait.
+#[cfg(windows)]
+impl Read for RawStdin {
+    fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+        self.0.read(bytes)
     }
 }
 

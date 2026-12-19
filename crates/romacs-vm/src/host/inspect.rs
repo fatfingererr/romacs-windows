@@ -6,10 +6,19 @@
 //! reply. Each process has one evaluator, and only a session's own process
 //! starts a listener.
 use std::cell::Cell;
+#[cfg(unix)]
+use std::collections::VecDeque;
+#[cfg(unix)]
+use std::fs::OpenOptions;
+#[cfg(unix)]
 use std::io;
+#[cfg(unix)]
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
-use std::time::{Duration, Instant};
+#[cfg_attr(windows, expect(unused_imports, reason = "the listener's, which Windows has not"))]
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+#[cfg_attr(windows, expect(unused_imports, reason = "the listener's, which Windows has not"))]
+use std::time::{Duration, Instant, SystemTime};
 
 use super::blocking;
 #[cfg(unix)]
@@ -17,16 +26,36 @@ use super::record::gate;
 #[cfg(unix)]
 use super::sys;
 
-#[cfg(unix)]
-#[path = "inspect_listener.rs"]
-mod listener;
-#[cfg(unix)]
-pub use listener::{inspect_listen, inspect_stop};
+#[cfg(windows)]
+#[path = "inspect_windows.rs"]
+mod side;
+#[cfg(windows)]
+pub use side::{inspect_listen, inspect_stop, stall_sample_cpu, stall_sample_watch};
 
 static INSPECT_ENABLED: AtomicBool = AtomicBool::new(false);
 static INSPECT_REQUESTED: AtomicU64 = AtomicU64::new(0);
 static INSPECT_SERVED: AtomicU64 = AtomicU64::new(0);
 static INSPECT_SLOT: Mutex<Option<InspectSnapshot>> = Mutex::new(None);
+#[cfg(unix)]
+static INSPECT_LISTENER: Mutex<Option<InspectListener>> = Mutex::new(None);
+/// How long a client waits for the evaluator's next safe point.
+#[cfg(unix)]
+const INSPECT_WAIT: Duration = Duration::from_secs(2);
+/// How long a client has to send its line, and to take the reply. Absolute,
+/// as one client at a time is served.
+#[cfg(unix)]
+const INSPECT_IO: Duration = Duration::from_millis(500);
+/// Snapshots waiting for the store; past it the oldest goes.
+#[cfg(unix)]
+const INSPECT_PENDING: usize = 4;
+/// The snapshot files kept.
+#[cfg(unix)]
+const INSPECT_KEEP: usize = 8;
+/// How long a stop waits for the store's writer, well inside the one-second
+/// rule: on a sound disk it ends in milliseconds ([`inspect_stop`]).
+#[cfg(unix)]
+const INSPECT_STOP_WAIT: Duration = Duration::from_millis(500);
+
 #[derive(Clone)]
 struct InspectSnapshot {
     generation: u64,
@@ -45,6 +74,73 @@ pub struct InspectAnswer {
     pub span: u64,
     pub at: Instant,
     pub cpu: Option<Duration>,
+}
+
+/// One listener's store queue, so a stopped writer never takes a later
+/// listener's snapshots.
+#[derive(Default)]
+#[cfg(unix)]
+struct InspectStore {
+    // CELL(Plain)
+    queue: Mutex<InspectQueue>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+#[cfg(unix)]
+struct InspectQueue {
+    pending: VecDeque<InspectSnapshot>,
+    stopped: bool,
+    /// The writer has ended: it makes no file call any more.
+    ended: bool,
+}
+
+#[cfg(unix)]
+impl InspectStore {
+    fn lock(&self) -> MutexGuard<'_, InspectQueue> {
+        self.queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+    fn push(&self, snapshot: InspectSnapshot) {
+        let mut queue = self.lock();
+        if queue.pending.len() >= INSPECT_PENDING { queue.pending.pop_front(); }
+        queue.pending.push_back(snapshot);
+        self.changed.notify_one();
+    }
+    fn stopped(&self) -> bool {
+        self.lock().stopped
+    }
+    fn end(&self) {
+        self.lock().ended = true;
+        self.changed.notify_all();
+    }
+    /// Stop the writer, and wait up to WAIT for it to end: whether it did.
+    fn stop(&self, wait: Duration) -> bool {
+        let mut queue = self.lock();
+        queue.stopped = true;
+        self.changed.notify_all();
+        queue = self.changed.wait_timeout_while(queue, wait, |queue| !queue.ended)
+            .map_or_else(|poisoned| poisoned.into_inner().0, |(queue, _)| queue);
+        queue.ended
+    }
+    /// The next snapshot to save, or None once stopped.
+    fn next(&self) -> Option<InspectSnapshot> {
+        let mut queue = self.lock();
+        loop {
+            if queue.stopped { return None; }
+            if let Some(snapshot) = queue.pending.pop_front() { return Some(snapshot); }
+            queue = self.changed.wait(queue).unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+}
+
+#[cfg(unix)]
+struct InspectListener {
+    path: PathBuf,
+    /// The socket's device and inode: a path another process has since
+    /// taken is not unlinked.
+    identity: (u64, u64),
+    stop: Arc<AtomicBool>,
+    store: Option<Arc<InspectStore>>,
 }
 
 fn inspect_lock<T>(mutex: &'static Mutex<T>) -> MutexGuard<'static, T> {
@@ -173,13 +269,6 @@ pub fn stall_sample_watch() -> io::Result<()> {
     Ok(())
 }
 
-/// Refused: nothing on Windows reads another thread's state yet.
-// HOST(pure): keeps nothing
-#[cfg(windows)]
-pub fn stall_sample_watch() -> io::Result<()> {
-    Err(super::unavailable("Watching for stalls is"))
-}
-
 /// Stop watching the evaluator thread at session teardown and clear the
 /// active native marker.
 // HOST(pure): clears in-process thread-watch and active-native atomics
@@ -210,20 +299,12 @@ pub fn stall_sample_state() -> Option<(char, String)> {
 
 /// The evaluator thread's CPU time, read from any thread, once watched.
 // HOST(acquisition): reads the evaluator thread's CPU-time clock
-#[cfg(unix)]
 #[must_use]
+#[cfg(unix)]
 pub fn stall_sample_cpu() -> Option<Duration> {
     if STALL_SAMPLE_THREAD.load(Ordering::Acquire) == 0 { return None; }
     let (seconds, nanos) = STALL_SAMPLE_CLOCK.now()?;
     Some(Duration::new(u64::try_from(seconds).ok()?, u32::try_from(nanos).ok()?))
-}
-
-/// None: no thread is watched on Windows (`stall_sample_watch`).
-// HOST(pure): asks nothing
-#[cfg(windows)]
-#[must_use]
-pub fn stall_sample_cpu() -> Option<Duration> {
-    None
 }
 
 /// Raise a request, as the stall watchdog does from its own thread, for
@@ -302,21 +383,210 @@ pub fn inspect_publish(generation: u64, json: String) {
     *inspect_lock(&INSPECT_SLOT) = Some(snapshot.clone());
     INSPECT_SERVED.store(generation, Ordering::SeqCst);
     #[cfg(unix)]
-    listener::keep(snapshot);
+    if let Some(store) = inspect_lock(&INSPECT_LISTENER).as_ref().and_then(|listener| listener.store.as_ref()) {
+        store.push(snapshot);
+    }
 }
 
-/// Listen for inspect requests: refused. It answers this user alone, whom
-/// the kernel names on a Unix socket; a pipe that asks as much is not built.
+#[cfg(unix)]
+fn inspect_reply(answered: bool) -> String {
+    let status = if answered { r#""status":"ok""# } else { r#""status":"busy","detail":"no safe point""# };
+    match &*inspect_lock(&INSPECT_SLOT) {
+        Some(s) => format!(r#"{{"v":1,{status},"generation":{},"age_ms":{},"snapshot":{}}}"#, s.generation, s.at.elapsed().as_millis(), s.json),
+        None => format!(r#"{{"v":1,{status},"snapshot":null}}"#),
+    }
+}
+
+/// The peer's uid, from the kernel's record of who connected.
+#[cfg(unix)]
+fn peer_uid(stream: &std::os::unix::net::UnixStream) -> Option<u32> { super::sys::peer_uid(stream) }
+
+/// The client's line, within DEADLINE however slowly it comes.
+#[cfg(unix)]
+fn inspect_line(stream: &mut std::os::unix::net::UnixStream, deadline: Instant) -> Option<([u8; 16], usize)> {
+    use std::io::Read;
+    let mut line = [0u8; 16];
+    let mut length = 0;
+    while length < line.len() && !line[..length].contains(&b'\n') {
+        let left = deadline.checked_duration_since(Instant::now()).filter(|left| !left.is_zero())?;
+        stream.set_read_timeout(Some(left)).ok()?;
+        match stream.read(&mut line[length..]) {
+            Ok(n) if n > 0 => length += n,
+            _ => return None,
+        }
+    }
+    Some((line, length))
+}
+
+/// BYTES to the client, within DEADLINE however slowly it reads.
+#[cfg(unix)]
+fn inspect_write(stream: &mut std::os::unix::net::UnixStream, mut bytes: &[u8], deadline: Instant) {
+    use std::io::Write;
+    while !bytes.is_empty() {
+        let Some(left) = deadline.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()) else { return };
+        if stream.set_write_timeout(Some(left)).is_err() { return; }
+        match stream.write(bytes) {
+            Ok(n) if n > 0 => bytes = &bytes[n..],
+            _ => return,
+        }
+    }
+}
+
+/// One client: the line `inspect`, answered once. STOP ends the wait.
+#[cfg(unix)]
+fn inspect_serve(mut stream: std::os::unix::net::UnixStream, stop: &AtomicBool) {
+    if peer_uid(&stream) != Some(rustix::process::geteuid().as_raw()) { return; }
+    let Some((line, length)) = inspect_line(&mut stream, Instant::now() + INSPECT_IO) else { return };
+    if &line[..length] != b"inspect\n" { return; }
+    let generation = INSPECT_REQUESTED.fetch_add(1, Ordering::SeqCst) + 1;
+    let deadline = Instant::now() + INSPECT_WAIT;
+    while INSPECT_SERVED.load(Ordering::SeqCst) < generation && Instant::now() < deadline && !stop.load(Ordering::SeqCst) {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let mut reply = inspect_reply(INSPECT_SERVED.load(Ordering::SeqCst) >= generation);
+    reply.push('\n');
+    inspect_write(&mut stream, reply.as_bytes(), Instant::now() + INSPECT_IO);
+}
+
+/// A store directory is used only if it is a real directory of ours that
+/// no one else may read.
+#[cfg(unix)]
+fn inspect_store_ready(store: &Path) -> bool {
+    use rustix::fs::Mode;
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    if std::fs::DirBuilder::new().recursive(true).mode(0o700).create(store).is_err() { return false; }
+    std::fs::symlink_metadata(store).is_ok_and(|meta| {
+        meta.is_dir() && meta.uid() == rustix::process::geteuid().as_raw()
+            && !Mode::from_raw_mode(meta.mode()).intersects(Mode::RWXG | Mode::RWXO)
+    })
+}
+
+/// Save SNAPSHOT in STORE, then keep the newest [`INSPECT_KEEP`]. Each file
+/// call after the first looks at LIVE first: stopped, none follows, and an
+/// unfinished snapshot's temporary file goes.
+#[cfg(unix)]
+fn inspect_save(store: &Path, snapshot: &InspectSnapshot, live: &InspectStore) -> io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let pid = std::process::id();
+    let time = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let name = format!("inspect-{pid}-{}.json", snapshot.generation);
+    let temporary = store.join(format!(".{name}.tmp"));
+    let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temporary)?;
+    write!(file, r#"{{"v":1,"pid":{pid},"time":{time},"generation":{},"snapshot":{}}}"#, snapshot.generation, snapshot.json)?;
+    file.sync_all()?;
+    if live.stopped() { return std::fs::remove_file(&temporary); }
+    std::fs::rename(&temporary, store.join(name))?;
+    let mut saved: Vec<(SystemTime, PathBuf)> = std::fs::read_dir(store)?.filter_map(Result::ok)
+        .take_while(|_| !live.stopped())
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("inspect-"))
+        .filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.path())))
+        .collect();
+    saved.sort();
+    let surplus = saved.len().saturating_sub(INSPECT_KEEP);
+    for (_, path) in &saved[..surplus] {
+        if live.stopped() { break; }
+        let _ = std::fs::remove_file(path);
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn inspect_store_thread(directory: &Path, store: &InspectStore) {
+    if !store.stopped() && inspect_store_ready(directory) {
+        while let Some(snapshot) = store.next() {
+            let _ = inspect_save(directory, &snapshot, store);
+        }
+    }
+    store.end();
+}
+
+/// Listen for inspect requests at DIRECTORY/inspect.sock, and keep snapshots
+/// in STORE when given. DIRECTORY is private to this user (`romacs-mcp-start`
+/// checks it). A socket no one answers on is a dead session's and is replaced.
 ///
 /// # Errors
-/// Always.
-// HOST(pure): does nothing
-#[cfg(windows)]
-pub fn inspect_listen(_: &str, _: Option<&str>) -> io::Result<()> {
-    Err(super::unavailable("Inspection is"))
+/// A world build returns `EPERM`. A live listener gives `AddrInUse`. Socket
+/// setup and thread creation errors propagate. Later store writes are best
+/// effort.
+// HOST(acquisition): a listening socket and its store
+#[cfg(unix)]
+pub fn inspect_listen(directory: &str, store: Option<&str>) -> io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::os::unix::net::{UnixListener, UnixStream};
+    gate(|| "inspect listener".into())?;
+    inspect_stop();
+    let path = Path::new(directory).join("inspect.sock");
+    match UnixStream::connect(&path) {
+        Ok(_) => return Err(io::Error::from(io::ErrorKind::AddrInUse)),
+        Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => std::fs::remove_file(&path)?,
+        Err(_) => {}
+    }
+    let listener = UnixListener::bind(&path)?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    let meta = std::fs::symlink_metadata(&path)?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let accepting = stop.clone();
+    std::thread::Builder::new().name("romacs-inspect".into()).spawn(move || {
+        for stream in listener.incoming() {
+            if accepting.load(Ordering::SeqCst) { return; }
+            if let Ok(stream) = stream { inspect_serve(stream, &accepting); }
+        }
+    })?;
+    let store = match store.map(PathBuf::from) {
+        Some(directory) => {
+            let store = Arc::<InspectStore>::default();
+            let storing = store.clone();
+            std::thread::Builder::new().name("romacs-inspect-store".into())
+                .spawn(move || inspect_store_thread(&directory, &storing))?;
+            Some(store)
+        }
+        None => None,
+    };
+    *inspect_lock(&INSPECT_LISTENER) = Some(InspectListener { path, identity: (meta.dev(), meta.ino()), stop, store });
+    inspect_target_here();
+    INSPECT_ENABLED.store(true, Ordering::SeqCst);
+    Ok(())
 }
 
-/// Nothing: there is no listener to stop.
-// HOST(pure): does nothing
-#[cfg(windows)]
-pub fn inspect_stop() {}
+/// Stop listening: the threads end and the socket goes, if it is still ours.
+/// The store's writer has ended when this returns, so its directory can be
+/// removed (a test's private state is, at once): it looks at its stop before
+/// each file call, and this waits for it at most [`INSPECT_STOP_WAIT`]. Past
+/// that, a file system stalled in the one call under way, this returns anyway;
+/// that call may still complete, and the writer then ends making nothing more
+/// (it removes its own unfinished temporary file).
+// HOST(acquisition): connects to the listener to wake it (a socket, rule 1: acquisition first),
+// then removes its file
+#[cfg(unix)]
+pub fn inspect_stop() {
+    use std::os::unix::fs::MetadataExt;
+    let Some(listener) = inspect_lock(&INSPECT_LISTENER).take() else { return };
+    INSPECT_ENABLED.store(false, Ordering::SeqCst);
+    listener.stop.store(true, Ordering::SeqCst);
+    if let Some(store) = &listener.store { store.stop(INSPECT_STOP_WAIT); }
+    // The accept loop looks at its flag once a connection wakes it.
+    let _ = std::os::unix::net::UnixStream::connect(&listener.path);
+    let ours = std::fs::symlink_metadata(&listener.path).is_ok_and(|meta| (meta.dev(), meta.ino()) == listener.identity);
+    if ours { let _ = std::fs::remove_file(&listener.path); }
+}
+
+#[cfg(unix)]
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A writer that never ends holds a stop for its bound, and no longer:
+    /// not for ever, though a loaded machine wakes it late.
+    #[test]
+    fn a_stop_waits_for_the_store_writer_at_most_its_bound() {
+        let store = InspectStore::default();
+        let started = Instant::now();
+        assert!(!store.stop(INSPECT_STOP_WAIT), "no writer said it ended");
+        let waited = started.elapsed();
+        eprintln!("a stop past its bound took {waited:?}");
+        assert!(waited >= INSPECT_STOP_WAIT && waited < Duration::from_secs(10), "{waited:?}");
+        store.end();
+        assert!(store.stop(INSPECT_STOP_WAIT), "an ended writer is seen at once");
+    }
+}

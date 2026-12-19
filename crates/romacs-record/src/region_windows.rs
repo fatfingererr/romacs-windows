@@ -1,8 +1,5 @@
-//! A payload's place in a shared region, as records carry it.
-//!
-//! Apart from [`crate::region`], which needs Unix: a record that names a
-//! span is read alike everywhere.
-
+//! What a record says of a region (`region.rs`): Windows has no regions yet,
+//! only their place in a record.
 use crate::{Error, Reader, Writer};
 
 /// A payload's place in a region.

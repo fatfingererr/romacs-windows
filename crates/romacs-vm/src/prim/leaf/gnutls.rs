@@ -318,7 +318,8 @@ impl Leaf<'_> {
     }
 }
 
-#[cfg(all(test, unix))] // file names as raw bytes
+#[cfg(unix)] // file names as raw bytes
+#[cfg(test)]
 mod tests {
     use super::{Leaf, OsStrExt, Value};
 

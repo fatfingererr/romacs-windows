@@ -11,7 +11,8 @@ use crate::quit::QuitSignal;
 use std::sync::Arc;
 
 // Its children are `sleep` and `sh`, its events signals.
-#[cfg(all(test, unix))]
+#[cfg(unix)]
+#[cfg(test)]
 mod process_tests;
 #[cfg(test)]
 mod sequence_tests;

@@ -262,7 +262,8 @@ fn write_contents(output: &mut File, bytes: &[u8]) -> std::io::Result<()> {
     output.write_all(bytes)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(unix)]
+#[cfg(test)]
 mod copy_write_tests {
     /// A copy's write errs as `write_all` does: on a device that takes no
     /// byte, and on a pipe that took a prefix and then filled.

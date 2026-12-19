@@ -23,6 +23,8 @@
 //! engine's safepoints turn into `quit` (`threaded/poll.rs`).
 use super::{HashMap, Result, Value, Vm};
 use crate::frozen::{Backing, FreezeError};
+#[cfg(unix)]
+use std::os::fd::{FromRawFd, OwnedFd};
 use crate::subprocess::endpoint::{Endpoint, EndpointRef, Held, READABLE, WaitSource};
 
 mod memory;
@@ -37,6 +39,12 @@ mod wait;
 
 pub(crate) use peer::{Kind, child_reaped, child_spawned, job_memory_exit};
 use peer::{Delivery, Frame, Payload, Peer, inline_text};
+
+/// How long a worker has to end after SIGTERM, past `isolate-kill-timeout`,
+/// the spawner's own escalation while it lives.
+#[cfg(unix)]
+const TERMINATION_SECONDS: u32 = 2;
+#[cfg(windows)]
 pub use serve::worker_socket;
 
 /// How a worker ended: its wait status, or unknown (a forked worker,
@@ -571,6 +579,33 @@ impl Vm {
         let pids: Vec<_> = worker.children.keys().copied().map(Value::expect_fixnum).collect();
         self.list_value(&pids)
     }
+}
+
+/// A worker's start: SIGTERM once its spawner's thread is gone, the
+/// spawner PARENT checked against the pid this process has now (a parent
+/// gone before the prctl leaves another), the isolate signals caught, and
+/// descriptor FD taken as the control socket.
+///
+/// # Errors
+///
+/// Fails if the parent is gone or signal setup fails.
+#[cfg(unix)]
+pub fn worker_socket(fd: i32, parent: Option<i32>) -> std::result::Result<OwnedFd, String> {
+    // Before any VM: a zygote must hold no thread, and an isolate inherits
+    // whatever asks for them.
+    crate::gc_mark::forbid_threads();
+    // HOST(thread): the isolate worker's own startup, before its VM serves
+    crate::host::set_parent_death_signal(libc::SIGTERM).map_err(|e| e.to_string())?;
+    if let Some(parent) = parent && crate::host::parent_pid() != parent {
+        return Err(format!("isolate worker: parent {parent} is gone"));
+    }
+    // HOST(thread): the isolate worker's own startup, before its VM serves
+    crate::host::catch_isolate_signals().map_err(|e| e.to_string())?;
+    crate::host::limit_termination(TERMINATION_SECONDS);
+    // UNSAFE(a descriptor inherited by number has no safe owner: from_raw_fd is unsafe)
+    // SAFETY: the launcher put the socket at FD and nothing else owns it, so
+    // this one owner closes it once.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
 /// A worker that cannot boot as its spawner asked, for REASON: its hello

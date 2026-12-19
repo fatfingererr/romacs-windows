@@ -790,7 +790,8 @@ fn main() {
     std::process::exit(code);
 }
 
-#[cfg(all(test, unix))]
+#[cfg(unix)]
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::os::unix::net::UnixStream;

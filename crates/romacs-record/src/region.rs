@@ -20,8 +20,23 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 
 use memmap2::{MmapOptions, MmapRaw};
 
-use crate::Error;
-pub use crate::span::Span;
+use crate::{Error, Reader, Writer};
+
+/// A payload's place in a region.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Span {
+    pub offset: u64,
+    pub len: u64,
+}
+
+impl Span {
+    #[must_use]
+    pub fn write(self, writer: Writer) -> Writer { writer.u64(self.offset).u64(self.len) }
+
+    /// # Errors
+    /// [`Error::Truncated`].
+    pub fn read(reader: &mut Reader<'_>) -> Result<Self, Error> { Ok(Self { offset: reader.u64()?, len: reader.u64()? }) }
+}
 
 const ALIGN: u64 = 8;
 

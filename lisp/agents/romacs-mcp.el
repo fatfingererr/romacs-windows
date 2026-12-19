@@ -3,7 +3,7 @@
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
 ;;; Commentary:
-;; Explicitly start a dedicated private local endpoint, separate from server.el.
+;; Explicitly start a dedicated private Unix endpoint, separate from server.el.
 ;; NDJSON is a custom local transport; the romacs-mcp stdio relay copies bytes.
 ;; Owner eval is unrestricted, synchronous and never promises rollback or CPU
 ;; preemption.  Filters frame and enqueue; one guarded timer admits tool calls.
@@ -340,6 +340,56 @@ other's.  An error leaves FILE as it was, and no temporary behind."
           (set-file-modes temporary #o600)
           (rename-file temporary file t))
       (error (ignore-errors (delete-file temporary)) (signal (car err) (cdr err))))))
+
+(defun romacs-mcp--socket-id (socket)
+  "Return the filesystem identity of SOCKET, excluding mutable timestamps."
+  (when-let* ((attributes (file-attributes socket 'integer)))
+    (list (file-attribute-inode-number attributes)
+          (file-attribute-device-number attributes))))
+
+(defun romacs-mcp--node-snapshot (attributes)
+  "Return the node identity and status-change time in ATTRIBUTES.
+Unlike `romacs-mcp--socket-id', this also distinguishes a new node that
+reuses a deleted node's inode number."
+  (and attributes
+       (list (file-attribute-inode-number attributes)
+             (file-attribute-device-number attributes)
+             (file-attribute-status-change-time attributes))))
+
+(defun romacs-mcp--owned-socket-snapshot (socket)
+  "Return a snapshot of SOCKET if it is an endpoint the editor's owner owns.
+Type, owner and identity come from one `file-attributes' call, which
+does not follow symlinks, so they all describe the same node."
+  (let ((attributes (file-attributes socket 'integer)))
+    (and attributes
+         (romacs-mcp-endpoint-node-p attributes socket)
+         (equal (file-attribute-user-id attributes) (romacs-user-id))
+         (romacs-mcp--node-snapshot attributes))))
+
+(defun romacs-mcp--stale-socket-id (socket)
+  "Return a snapshot of SOCKET if it is an owned endpoint with no listener.
+A symlink or any other node is never stale.  Like GNU `server-running-p',
+probe by connecting, but stricter: only a refused connection means the
+listener is gone; any other failure (such as permission denied on a live
+socket) leaves the node alone.  The node snapshot is taken before the
+probe, so the caller can check that the node it deletes is the one probed."
+  (let ((identity (romacs-mcp--owned-socket-snapshot socket)))
+    (and identity
+         (condition-case err
+             (progn
+               (delete-process
+                (make-network-process :name "romacs-mcp-probe" :noquery t
+                                      :family (romacs-mcp-endpoint-family socket) :service socket))
+               nil)
+           (file-error
+            ;; ERR is (file-error CONTEXT REASON . CONTACT); the contact
+            ;; names the socket, so read only the reason.  A localized
+            ;; reason fails closed.
+            (let ((reason (nth 2 err)))
+              (and (eq (car err) 'file-error)
+                   (stringp reason)
+                   (string-match-p "refused" reason)
+                   identity)))))))
 
 (defun romacs-mcp--prepare-socket (socket occupied changed)
   "Prepare SOCKET for a listener, removing only a stale socket we own.

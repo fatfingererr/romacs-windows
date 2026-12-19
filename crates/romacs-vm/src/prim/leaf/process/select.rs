@@ -240,7 +240,8 @@ impl Vm {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(unix)]
+#[cfg(test)]
 mod tests {
     use super::{Leaf, Value, Vm, sp};
     use std::os::fd::AsFd;

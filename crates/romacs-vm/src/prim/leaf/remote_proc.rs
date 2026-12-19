@@ -257,7 +257,8 @@ impl Leaf<'_> {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(unix)]
+#[cfg(test)]
 mod tests {
     use super::{Leaf, Value, sp};
     use std::time::{Duration, Instant};

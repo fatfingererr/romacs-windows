@@ -370,7 +370,7 @@ fn saved_sources(saved: &[Value]) -> Faulty<Vec<(crate::subprocess::endpoint::Wa
     if !saved.len().is_multiple_of(2) {
         return Err(Fault::Error(format!("A parked wait saved {} values for its sources, not pairs", saved.len())));
     }
-    let integer = |v: Value| v.integer_value().ok_or(Fault::Wrong("fixnump", v));
+    let integer = |v: Value| v.integer_value().ok_or_else(|| Fault::Wrong("fixnump", v));
     saved.chunks_exact(2).map(|pair| {
         let (number, events) = (integer(pair[0])?, integer(pair[1])?);
         let source = romacs_core::turn::source_from_number(number)

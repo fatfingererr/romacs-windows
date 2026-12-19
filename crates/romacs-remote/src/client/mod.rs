@@ -2,8 +2,6 @@
 //! remote process pipe bridge, and file-watch event queue.
 pub mod cache;
 pub mod conn;
-#[cfg(unix)]
-pub mod endpoints;
 pub mod ops;
 #[cfg_attr(windows, expect(dead_code, reason = "nothing on Windows connects, so no remote process is spawned"))]
 mod procs;

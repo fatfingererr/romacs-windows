@@ -23,7 +23,7 @@
 //!   Romacs surface.
 //!
 //! The last two need descriptors and sealed memory, and are there on Unix
-//! alone. [`span`], what a record says of a region, is there everywhere. On
+//! alone; what a record says of a region ([`Span`]) is there everywhere. On
 //! Windows `pipe` is where two processes meet: a named pipe found through a
 //! file, which carries the agents' lines; no records go over it yet.
 //!
@@ -44,9 +44,8 @@ pub mod hello;
 #[cfg(windows)]
 pub mod pipe;
 pub mod record;
-#[cfg(unix)]
+#[cfg_attr(windows, path = "region_windows.rs")]
 pub mod region;
-pub mod span;
 pub mod surface;
 #[cfg(unix)]
 mod sys;
@@ -56,8 +55,9 @@ pub use handle::{Handle, HandleAllocator};
 pub use hello::{Agreement, ClassRange, Hello};
 pub use record::{Decoder, Record};
 #[cfg(unix)]
-pub use region::{RegionReader, RegionWriter};
-pub use span::Span;
+pub use region::{RegionReader, RegionWriter, Span};
+#[cfg(windows)]
+pub use region::Span;
 
 /// What a peer's bytes can get wrong.
 #[derive(Clone, Debug, PartialEq, Eq)]

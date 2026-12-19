@@ -7,7 +7,7 @@
 
 use romacs_record::{ClassRange, Error, Handle, Reader, Writer};
 
-use crate::spec::Status;
+use crate::spawn::Status;
 
 pub const CLASS: u16 = 1;
 pub const NAME: &str = "keeper";
@@ -120,7 +120,7 @@ impl Row {
 mod tests {
     use super::*;
 
-    /// As for a spec ([`crate::spec`]): the bytes are the agreement.
+    /// As for a spec ([`crate::spawn`]): the bytes are the agreement.
     #[test]
     fn a_row_is_the_same_bytes_everywhere_and_reads_back() {
         let row = Row {

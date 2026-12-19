@@ -2,10 +2,20 @@
 //! write it. A scan that sees a new stamp in its last directory must
 //! not advance past a write it missed in its first directory.
 use super::{SincePlace, Stamp, Stop, dir_names, open_root, rel_path, stopped};
-use super::state::{FileNumber, statx_meta};
+#[cfg(unix)]
+use rustix::fd::OwnedFd;
+#[cfg(windows)]
+use super::state::statx_meta;
+use super::state::FileNumber;
 use std::collections::HashSet;
 use std::io;
 use std::path::Path;
+
+/// Read `(mtime, ino, size)` of `rel` under `root_fd` in one call.
+#[cfg(unix)]
+fn statx_meta(root_fd: &OwnedFd, rel: &str) -> Option<(Stamp, u64, u64)> {
+    super::super::stat::at(root_fd, rel, super::super::stat::Want::Meta).map(|st| (st.mtime, st.ino, st.size))
+}
 
 const WATCHED_SUFFIXES: [&str; 6] = [
     "/status.json",

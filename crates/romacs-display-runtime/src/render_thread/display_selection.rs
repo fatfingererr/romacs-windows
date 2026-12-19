@@ -150,6 +150,7 @@ fn select(
 }
 
 // `select' and what it chooses between are Unix's.
-#[cfg(all(test, unix))]
+#[cfg(unix)]
+#[cfg(test)]
 #[path = "tests/display_selection_test.rs"]
 mod tests;

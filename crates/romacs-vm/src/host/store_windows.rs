@@ -142,3 +142,24 @@ pub fn sealed_memfd(_: &[u8]) -> io::Result<File> {
 pub fn read_sealed(_: &File) -> io::Result<Vec<u8>> {
     Err(unavailable("Sealed memory is"))
 }
+
+/// A world's key names this process's executable by /proc, which Windows
+/// lacks: world images are not available there, and a world says so.
+///
+/// # Errors
+///
+/// Always `Unsupported`.
+// HOST(pure): refuses, touching nothing
+pub fn open_own_executable() -> io::Result<File> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "world images are not available on this system"))
+}
+
+#[cfg(test)]
+mod tests {
+    /// As on macOS (`store.rs`): refused, not a missing file.
+    #[test]
+    fn a_world_key_is_refused_without_proc() {
+        let error = super::open_own_executable().unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+    }
+}

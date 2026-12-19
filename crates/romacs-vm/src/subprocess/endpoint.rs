@@ -66,7 +66,7 @@ pub(crate) const BROKEN: i16 = libc::POLLERR | libc::POLLHUP;
 /// are also WSAPoll's `POLLERR`, `POLLHUP` and `POLLNVAL`: a waiter that
 /// asks WSAPoll translates them, never passes them on.)
 #[cfg(windows)]
-pub(crate) const READABLE: i16 = 1;
+pub const READABLE: i16 = 1;
 #[cfg(windows)]
 pub(crate) const WRITABLE: i16 = 2;
 /// The events of a source whose other end failed or went.

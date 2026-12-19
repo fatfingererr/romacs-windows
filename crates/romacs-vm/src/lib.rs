@@ -103,7 +103,7 @@ pub use command::{CommandEvent, CommandOutcome, CommandSignal, PointerAction, Po
 pub use park::CommandStep;
 pub use command_loop::IdleRound;
 pub use host_input::{HostEvent, HostFrame, HostInput, NativeWindow, PeerScene, QUIT_CHAR};
-pub use subprocess::{ProcessWatch, poll_now, ready_now}; #[cfg(windows)] pub use subprocess::endpoint::{BROKEN as WAIT_BROKEN, INVALID as WAIT_INVALID};
+pub use subprocess::{ProcessWatch, poll_now, ready_now}; #[cfg(windows)] pub use subprocess::endpoint::{BROKEN as WAIT_BROKEN, INVALID as WAIT_INVALID, READABLE as WAIT_READABLE};
 pub use layout_host::LayoutHost;
 pub use display::{cursor_colour, placed_animations};
 pub use display_host::{DECODE_QUIT, DisplayHost, DocumentCreate, FaceFont, FontEntity, FontQuery, GlyphMetrics, ModelCreate, NO_MODELS, OpenedFont, OtfTable};

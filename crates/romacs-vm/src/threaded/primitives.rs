@@ -248,7 +248,10 @@ pub(super) fn cached_primitive(
             e.budget = 0;
         }
         e.set_reg(pc.a(), value);
-        return if e.vm.mutator.deferred_writes.is_empty() { dispatch_hot(e, Hot::After(pc)) } else { drain_after(e, pc) };
+        if e.vm.mutator.deferred_writes.is_empty() {
+            return dispatch_hot(e, Hot::After(pc));
+        }
+        return drain_after(e, pc);
     }
     enter_native::<false>(&mut e, pc, target, start, argc);
     let Some(value) = measured_primitive_value(&mut e, p, base + start, argc, desc) else {
