@@ -1,5 +1,6 @@
 //! The engine against a small PDF written here: three pages of Helvetica
 //! text, an outline, a `GoTo` and a URI link, and page labels.
+#![cfg(not(windows))] // one test writes its own file with MuPDF, which is not built there
 
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
