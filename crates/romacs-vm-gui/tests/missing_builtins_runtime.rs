@@ -79,6 +79,7 @@ fn runtime_builtins_match_pinned_gnu() {
 /// `suspend-emacs` stops the process group, between its two hooks, as
 /// keyboard.c does. No oracle: GNU reads its terminal's size here and has
 /// none in batch.
+#[cfg(unix)] // job control
 #[test]
 fn suspend_emacs_stops_between_its_hooks() {
     use std::os::unix::process::CommandExt;

@@ -5,6 +5,7 @@
 //! fails silently from the user's side, so the claim is checked here against
 //! the real binary, not against the text of the entry alone.
 
+#![cfg(unix)] // a desktop file; on Windows its session would open a window
 const ENTRY: &str = include_str!("../../romacs-display-runtime/assets/romacs.desktop");
 const FILE_CODES: [&str; 4] = ["%f", "%F", "%u", "%U"];
 

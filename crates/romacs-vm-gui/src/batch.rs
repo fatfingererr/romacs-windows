@@ -640,6 +640,7 @@ mod tests {
 
     /// A runtime root reached through a symlink names its themes by their
     /// true path, as a load of a theme names its file.
+    #[cfg(unix)] // an installation for a world
     #[test]
     fn the_installations_themes_are_named_by_their_true_path() {
         let root = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("romacs-installation-lisp-{}", std::process::id()));
@@ -656,6 +657,7 @@ mod tests {
     /// A compile process keys by the manifest of the world it restored,
     /// whatever was published since; any other process, or one that
     /// restored another store's world, by the published manifest.
+    #[cfg(unix)] // a world
     #[test]
     fn a_compile_process_keys_by_the_world_it_restored() {
         let store = std::env::temp_dir().join(format!("romacs-compile-identity-{}", std::process::id()));

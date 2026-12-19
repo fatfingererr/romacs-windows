@@ -1,6 +1,7 @@
 //! A busy session stays inspectable (debugger.md §11.1): its evaluator spins
 //! in Lisp under `inhibit-quit', and a client of `inspect.sock', on no thread
 //! of the evaluator, still gets the call stack; the spin goes on unchanged.
+#![cfg(unix)] // a session's inspection socket, which Windows has not
 #[path = "support/installed.rs"]
 mod installed;
 use std::io::{Read, Write};

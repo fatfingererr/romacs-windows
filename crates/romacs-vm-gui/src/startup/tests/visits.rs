@@ -354,7 +354,7 @@ fn file_identity_gui_hardlink_reuses_native_visit() {
     printed(&mut vm, "(setq identity-original (current-buffer)) (insert \"live\")");
     let sym = file.with_file_name("symlink.org");
     let _ = std::fs::remove_file(&sym);
-    std::os::unix::fs::symlink(&file, &sym).unwrap();
+    symlink(&file, &sym).unwrap();
     for alias in [hard, sym, file.parent().unwrap().join("./notes.org")] {
         visit_files(&mut vm, &[alias]).unwrap();
         assert_eq!(printed(&mut vm, "(eq identity-original (current-buffer))"), "t", "IDENTITY_GUI_HARDLINK_REUSES_NATIVE_BUFFER");
@@ -377,6 +377,7 @@ fn file_identity_gui_adopts_direct_lisp_visit_and_checks_quit() {
     assert_eq!(printed(&mut vm, "(and (memq identity-direct romacs-gui-visits) (romacs-gui-dirty-p) t)"), "t", "IDENTITY_GUI_ADOPTED_VISIT_REMAINS_DIRTY");
 }
 
+#[cfg(unix)] // mode bits
 #[test]
 fn file_identity_gui_unreadable_duplicate_reports_without_aborting() {
     use std::os::unix::fs::PermissionsExt;

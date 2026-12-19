@@ -75,7 +75,7 @@ fn runtime_load_path_finds_bundled_lisp_beside_gnu_lisp() {
     let root = std::env::temp_dir().join(format!("romacs-loadpath-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("lisp/emacs-lisp")).unwrap();
-    std::os::unix::fs::symlink(dir.join("bundled.json"), root.join("lisp/bundled.json")).unwrap();
+    symlink(dir.join("bundled.json"), root.join("lisp/bundled.json")).unwrap();
     assert_eq!(runtime_load_path(&root.join("lisp")).unwrap(), vec![root.join("lisp"), root.join("lisp/emacs-lisp")]);
     for directory in ["lisp/agents/service", "lisp/ui", "lisp/packages/websocket", "lisp/vm"] {
         std::fs::create_dir_all(root.join(directory)).unwrap();
@@ -96,7 +96,7 @@ fn synthetic_name_collision_keeps_gnu_first_before_and_after_loadup() {
     std::fs::create_dir_all(&gnu).unwrap();
     std::fs::create_dir_all(&owned).unwrap();
     let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lisp");
-    std::os::unix::fs::symlink(source.join("bundled.json"), gnu.join("bundled.json")).unwrap();
+    symlink(source.join("bundled.json"), gnu.join("bundled.json")).unwrap();
     std::fs::write(gnu.join("loadup.el"), "").unwrap();
     std::fs::write(gnu.join("collision.el"), "(provide 'collision)").unwrap();
     std::fs::write(owned.join("collision.el"), "(error \"wrong owner\")").unwrap();
@@ -122,7 +122,7 @@ fn loadup_finds_bundled_lisp_through_a_symlinked_lisp_dir() {
     let root = std::env::temp_dir().join(format!("romacs-loadup-link-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
-    std::os::unix::fs::symlink(&real, root.join("lisp")).unwrap();
+    symlink(&real, root.join("lisp")).unwrap();
     let link = root.join("lisp");
     let gnosis = real.join("packages/gnosis");
     let found = on_evaluator(move || {
@@ -250,7 +250,7 @@ fn loadup_takes_romacs_lisp_from_the_runtime_tree_beside_gnu_lisp() {
     let root = lisp.parent().unwrap().to_path_buf();
     let gnu = root.join("gnu");
     std::fs::create_dir_all(&gnu).unwrap();
-    for (file, _) in GNU_EDITING { std::os::unix::fs::symlink(source.join(file), gnu.join(file)).unwrap(); }
+    for (file, _) in GNU_EDITING { symlink(source.join(file), gnu.join(file)).unwrap(); }
     std::fs::write(gnu.join("bundled.json"), "not json").unwrap();
     let ran = on_evaluator(move || {
         let mut vm = Vm::new();
@@ -275,13 +275,13 @@ fn a_workspace_runs_the_lisp_of_the_tree_it_was_given() {
         std::fs::create_dir_all(&dir).unwrap();
         for entry in std::fs::read_dir(&source).unwrap() {
             let entry = entry.unwrap();
-            std::os::unix::fs::symlink(entry.path(), dir.join(entry.file_name())).unwrap();
+            symlink(entry.path(), dir.join(entry.file_name())).unwrap();
         }
         let dired = std::fs::read_to_string(source.join("romacs-dired.el")).unwrap() + &format!("\n(defvar romacs-test-tree {mark:?})\n");
         std::fs::remove_file(dir.join("romacs-dired.el")).unwrap();
         std::fs::write(dir.join("romacs-dired.el"), dired).unwrap();
     }
-    std::os::unix::fs::symlink(source.join("../etc"), root.join("etc")).unwrap();
+    symlink(source.join("../etc"), root.join("etc")).unwrap();
     let dir = root.join("sources");
     let ran = on_evaluator(move || {
         let mut vm = Vm::new();

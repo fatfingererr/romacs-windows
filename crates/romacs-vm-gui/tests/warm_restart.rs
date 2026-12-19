@@ -135,6 +135,7 @@ fn a_damaged_image_or_a_failing_mode_keeps_the_image_and_the_text() {
     assert_eq!(tagged(&out, "HANDLER"), "(fundamental-mode t)", "a failing handler leaves what it saved as text");
 }
 
+#[cfg(unix)] // a lock that is a symbolic link; Windows's is a file
 #[test]
 fn a_restored_unsaved_file_is_locked_and_another_editors_lock_asks_at_the_next_edit() {
     let dir = dir("locks");

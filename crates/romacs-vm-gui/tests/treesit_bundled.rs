@@ -113,6 +113,7 @@ fn an_override_hides_the_bundled_grammar() {
 /// opens but has no `tree_sitter_json`, so loading json reports GNU's
 /// symbol-error instead of finding the bundled json. In a batch session of
 /// the executable, whose grammar cache is its own.
+#[cfg(unix)] // a library from /proc, by its Linux name
 #[test]
 fn a_library_in_the_users_grammar_directory_comes_first() {
     let user = scratch("shadow");

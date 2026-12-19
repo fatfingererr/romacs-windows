@@ -1,4 +1,8 @@
 use super::*;
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
+#[cfg(windows)]
+use crate::os_windows::symlink;
 use crate::evaluator::on_evaluator;
 
 #[test]
@@ -254,7 +258,7 @@ fn subdirs_fixture(name: &str) -> PathBuf {
         std::fs::create_dir_all(lisp.join(d)).unwrap();
     }
     std::fs::write(lisp.join("zfile"), "").unwrap();
-    std::os::unix::fs::symlink(lisp.join("alpha"), lisp.join("link")).unwrap();
+    symlink(lisp.join("alpha"), lisp.join("link")).unwrap();
     lisp.canonicalize().unwrap()
 }
 
@@ -342,8 +346,8 @@ fn apply_subdirs_follows_gnus_build_through_symlinks() {
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("lisp/b/c")).unwrap();
     std::fs::create_dir_all(root.join("lisp/cedet/semantic")).unwrap();
-    std::os::unix::fs::symlink("cedet", root.join("lisp/alias")).unwrap();
-    std::os::unix::fs::symlink("b", root.join("lisp/balias")).unwrap();
+    symlink("cedet", root.join("lisp/alias")).unwrap();
+    symlink("b", root.join("lisp/balias")).unwrap();
     let lisp = root.join("lisp").canonicalize().unwrap();
     let at = |rel: &str| if rel == "." { lisp.to_string_lossy().into_owned() } else { lisp.join(rel).to_string_lossy().into_owned() };
     let (path, _, _) = apply_subdirs(vec![at(".")], &lisp);
@@ -359,6 +363,7 @@ fn apply_subdirs_follows_gnus_build_through_symlinks() {
 /// lisp/Makefile.in word-splits a path with whitespace, so no file is
 /// written there. The port applies none of such a directory's file and
 /// reports it: never a directory GNU would not add, never a silent omission.
+#[cfg(unix)] // names Windows cannot hold
 #[test]
 fn apply_subdirs_applies_nothing_outside_its_domain_and_says_so() {
     use std::os::unix::ffi::OsStrExt;

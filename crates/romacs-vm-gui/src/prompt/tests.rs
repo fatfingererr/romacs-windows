@@ -275,6 +275,7 @@ fn special_events_are_not_pending_input() {
 /// A read that first gets an event a prompt ignores (a key release)
 /// goes on watching its processes: output that arrives next ends the
 /// read at once, not at its time limit.
+#[cfg(unix)] // a socket's descriptor for a process's output
 #[test]
 fn an_ignored_event_keeps_the_processes_watched() {
     use romacs_display_runtime::host_types::FrontendKey;

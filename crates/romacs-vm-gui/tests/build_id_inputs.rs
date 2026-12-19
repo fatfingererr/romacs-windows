@@ -6,6 +6,13 @@
 mod inputs;
 
 use std::fs;
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
+#[cfg(windows)]
+use os_windows::symlink;
+#[cfg(windows)]
+#[path = "../../romacs-vm/tests/support/os_windows.rs"]
+mod os_windows;
 use std::path::Path;
 
 /// The bytes the id hashes of WORKSPACE's files, with the Cargo home `cargo_home`.
@@ -181,7 +188,7 @@ fn a_path_dependency_the_users_cargo_configuration_names_moves_the_id() {
 fn a_symbolic_link_cycle_ends_the_walk() {
     let (dir, root) = patched();
     let top = dir.path().canonicalize().unwrap();
-    std::os::unix::fs::symlink("..", top.join("checkout/grammar/src/up")).unwrap();
+    symlink("..", top.join("checkout/grammar/src/up")).unwrap();
     let sources = inputs::sources(&root, None).unwrap();
     let grammar: Vec<&str> = sources.files.iter().map(|(name, _)| name.as_str()).filter(|name| name.starts_with("path-dependency grammar/")).collect();
     assert_eq!(grammar, ["path-dependency grammar/Cargo.toml", "path-dependency grammar/src/parser.c",

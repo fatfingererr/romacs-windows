@@ -140,6 +140,7 @@ fn a_terminal_over_gnu_lisp_routes_keys_and_keeps_the_minibuffer_s() {
 
 
 
+#[cfg(unix)]
 fn real_terminal() -> Vm {
     let mut vm = Vm::new();
     vm.set_frame_geometry(1200, 800, 20, 10).unwrap();
@@ -170,6 +171,7 @@ fn wait_for_terminal(vm: &mut Vm, buffer: &str, text: &str) -> bool {
     }
 }
 
+#[cfg(unix)] // the terminal helper
 #[test]
 fn alternate_screen_preserves_buffer_identity_and_routes_keys() {
     let mut vm = real_terminal();
@@ -183,6 +185,7 @@ fn alternate_screen_preserves_buffer_identity_and_routes_keys() {
     wait_for_terminal(&mut vm, active, "KEY_h");
 }
 
+#[cfg(unix)] // the terminal helper
 #[test]
 fn pending_screen_change_blocks_keys_until_the_screen_is_shown() {
     let mut vm = real_terminal();
@@ -208,6 +211,7 @@ fn pending_screen_change_blocks_keys_until_the_screen_is_shown() {
     wait_for_terminal(&mut vm, active, "SEEN_h");
 }
 
+#[cfg(unix)] // the terminal helper
 #[test]
 fn terminal_input_rechecks_the_window_after_reading_or_transforming() {
     let mut vm = real_terminal();
@@ -227,6 +231,7 @@ fn terminal_input_rechecks_the_window_after_reading_or_transforming() {
           (condition-case nil (romacs-term--paste "x" (romacs-term--input-origin)) (user-error 'cancelled)))"#), "cancelled");
 }
 
+#[cfg(unix)] // the terminal helper
 #[test]
 fn terminal_publication_respects_scrollback_in_another_frame() {
     let mut vm = real_terminal();
@@ -255,6 +260,7 @@ fn terminal_publication_respects_scrollback_in_another_frame() {
     assert_eq!(printed(&mut vm, row), "\"FRAME_0030\"");
 }
 
+#[cfg(unix)] // the terminal helper
 #[test]
 fn alternate_refresh_keeps_the_dormant_primary_places() {
     let mut vm = real_terminal();
@@ -286,6 +292,7 @@ fn alternate_refresh_keeps_the_dormant_primary_places() {
         "(t \"kept\" \"ROW_0250\")");
 }
 
+#[cfg(unix)] // the terminal helper
 #[test]
 fn terminal_refresh_publishes_complete_history() {
     let mut vm = real_terminal();
@@ -304,6 +311,7 @@ fn terminal_refresh_publishes_complete_history() {
     }
 }
 
+#[cfg(unix)] // the terminal helper
 #[test]
 fn terminal_publication_repaints_a_visible_clone_once_and_leaves_hidden_text_alone() {
     let mut vm = real_terminal();
@@ -327,6 +335,7 @@ fn terminal_publication_repaints_a_visible_clone_once_and_leaves_hidden_text_alo
     assert!(!wait_for_terminal(&mut vm, "clone", "CLONE_HIDDEN"), "no window shows the shared text");
 }
 
+#[cfg(unix)] // the terminal helper
 #[test]
 fn returning_from_alternate_screen_restores_horizontal_scroll() {
     let mut vm = real_terminal();
@@ -342,6 +351,7 @@ fn returning_from_alternate_screen_restores_horizontal_scroll() {
     assert_eq!(printed(&mut vm, "(window-hscroll pane)"), "17");
 }
 
+#[cfg(unix)] // the terminal helper
 #[test]
 fn alternate_screen_keeps_buffer_locals_intact() {
     let mut vm = real_terminal();

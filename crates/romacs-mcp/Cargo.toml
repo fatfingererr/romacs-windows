@@ -23,7 +23,7 @@ rustix = { workspace = true, features = ["process"] }
 # Where the companions and the editor meet on Windows (romacs_record::pipe), and
 # Windows's own calls no crate wraps safely: a pipe's overlapped reads and
 # writes (pipe_stream.rs), and for host_windows.rs the inherit flag and the
-# harness's job. The version and features romacs-vm builds.
+# harness's job. The version and features the VM builds.
 [target.'cfg(windows)'.dependencies]
 romacs-record = { path = "../romacs-record" }
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Threading"] }

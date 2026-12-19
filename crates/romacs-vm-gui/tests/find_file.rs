@@ -3,6 +3,13 @@ mod editing;
 #[path = "find_file/fixture.rs"]
 mod fixture;
 
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
+#[cfg(windows)]
+use os_windows::symlink;
+#[cfg(windows)]
+#[path = "../../romacs-vm/tests/support/os_windows.rs"]
+mod os_windows;
 use editing::printed;
 use fixture::{Fixture, attach, quoted};
 use romacs_vm::CommandEvent;
@@ -589,7 +596,7 @@ fn dired_long_rows_use_gnu_metadata_columns_and_filename_faces() {
     let fixture = Fixture::new("dired-long");
     std::fs::write(fixture.root.join("ordinary.txt"), "sentinel\n").unwrap();
     std::fs::create_dir(fixture.root.join("child")).unwrap();
-    std::os::unix::fs::symlink("ordinary.txt", fixture.root.join("link")).unwrap();
+    symlink("ordinary.txt", fixture.root.join("link")).unwrap();
     let mut vm = fixture.vm();
     assert_eq!(printed(&mut vm, "(progn (dired default-directory) (goto-char (point-min)) (looking-at (concat \"  \" (substring dired-directory 0 -1) \": (\")))"), "t", "DIRED_GNU_HEADER");
     assert_eq!(printed(&mut vm, "(progn (dired-goto-file \"ordinary.txt\") (list (get-text-property (point) 'dired-filename) (looking-at \"ordinary.txt\") (save-excursion (beginning-of-line) (looking-at \"  -rw\"))))"), "(t t t)", "DIRED_GNU_LONG_ROW");

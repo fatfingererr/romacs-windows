@@ -10,10 +10,10 @@
 #[path = "support/own_test.rs"]
 mod own_test;
 #[cfg(windows)]
-#[path = "support/os_windows.rs"]
-mod os_windows;
+#[path = "support/rss_windows.rs"]
+mod rss_windows;
 #[cfg(windows)]
-use os_windows::rss_kb;
+use rss_windows::rss_kb;
 
 use romacs_vm::Vm;
 

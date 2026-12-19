@@ -1,4 +1,10 @@
+#[cfg(unix)]
 use std::os::unix::process::ExitStatusExt;
+#[cfg(windows)]
+use os_windows::ExitStatusExt;
+#[cfg(windows)]
+#[path = "../../romacs-vm/tests/support/os_windows.rs"]
+mod os_windows;
 
 const CHILD: &str = "ROMACS_GUI_EVALUATOR_STACK_CHILD";
 const COMPLETE: &str = "romacs-evaluator-stack-workload-complete";

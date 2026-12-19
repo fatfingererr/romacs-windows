@@ -7,6 +7,10 @@ mod runtime_tree;
 mod session;
 use crate::test_home::private_home;
 use romacs_vm::CommandEvent;
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
+#[cfg(windows)]
+use crate::os_windows::symlink;
 
 fn printed(vm: &mut Vm, source: &str) -> String {
     let value = vm
@@ -325,7 +329,7 @@ fn scratch_runtime(name: &str, bootstrap: &str, files: &[(&str, &str)]) -> std::
     for path in launch_lisp().chain(["bundled.json"]).chain(GNU_EDITING.iter().map(|(file, _)| *file)) {
         let link = gnu.join(path);
         std::fs::create_dir_all(link.parent().unwrap()).unwrap();
-        std::os::unix::fs::symlink(source.join(path), link).unwrap();
+        symlink(source.join(path), link).unwrap();
     }
     for (file, text) in files {
         // A file of the tree's own replaces its link, never the source.

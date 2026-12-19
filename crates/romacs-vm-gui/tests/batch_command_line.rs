@@ -13,6 +13,13 @@
 //! `--world-build` made.
 #[path = "support/installed.rs"]
 mod installed;
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
+#[cfg(windows)]
+use os_windows::symlink;
+#[cfg(windows)]
+#[path = "../../romacs-vm/tests/support/os_windows.rs"]
+mod os_windows;
 use std::path::Path;
 use std::process::Command;
 
@@ -164,9 +171,9 @@ fn a_batch_workspace_fails_on_a_lisp_file_that_signals() {
     std::fs::create_dir_all(&lisp).unwrap();
     for entry in std::fs::read_dir(root.join("lisp")).unwrap() {
         let entry = entry.unwrap();
-        std::os::unix::fs::symlink(entry.path(), lisp.join(entry.file_name())).unwrap();
+        symlink(entry.path(), lisp.join(entry.file_name())).unwrap();
     }
-    std::os::unix::fs::symlink(root.join("etc"), dir.join("etc")).unwrap();
+    symlink(root.join("etc"), dir.join("etc")).unwrap();
     let dired = std::fs::read_to_string(root.join("lisp/romacs-dired.el")).unwrap() + "\n(error \"broken on purpose\")\n";
     std::fs::remove_file(lisp.join("romacs-dired.el")).unwrap();
     std::fs::write(lisp.join("romacs-dired.el"), dired).unwrap();
@@ -235,6 +242,7 @@ fn a_batch_file_sees_a_late_macro_and_its_redefinition() {
         "(undefined-var undefined-var)((updated undefined-var) (updated undefined-var))");
 }
 
+#[cfg(unix)] // worlds
 #[test]
 fn batch_command_line_matches_pinned_gnu() {
     let gnu = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");
@@ -345,6 +353,7 @@ fn batch_without_worlds_boots_from_source_as_pinned_gnu_does() {
 /// every locale, which holds none (the startup steps run after restore),
 /// so sessions alternating LANG=C and C.UTF-8 all restore it once built,
 /// rebuilding nothing, and answer as pinned GNU does.
+#[cfg(unix)] // worlds
 #[test]
 fn batch_prepares_one_world_for_every_locale_in_an_existing_store() {
     let gnu = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");

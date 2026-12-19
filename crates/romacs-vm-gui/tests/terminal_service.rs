@@ -1,3 +1,4 @@
+#![cfg(unix)] // the terminal helper, which Windows has not
 use romacs_vm::{
     KITTY_DISAMBIGUATE, KITTY_REPORT_ALL_KEYS, TerminalAttachStatus, TerminalBatch,
     TerminalCursorShape, TerminalHost, TerminalInputState, TerminalPublication, TerminalStyleRun,

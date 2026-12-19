@@ -1,6 +1,7 @@
 //! `--world-reset`: the store's failure records forgotten, or with `=all`
 //! the store itself, before any display is needed.
 
+#![cfg(unix)] // worlds; a session without one opens a window on Windows, where no display is never the case
 use std::os::unix::fs::PermissionsExt;
 
 /// A store in a private cache, with a world's files, a failure record and
