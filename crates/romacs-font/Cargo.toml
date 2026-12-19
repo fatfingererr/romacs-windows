@@ -20,8 +20,8 @@ tracing.workspace = true
 ttf-parser.workspace = true
 freetype-rs.workspace = true
 
-# Fontconfig is the catalog on Unix; Windows reads its font folders itself
-# (src/windows_catalog.rs).
+# Fontconfig is the catalog on Unix, its build asking the system for it;
+# Windows reads its font folders itself (src/windows_catalog.rs).
 [target.'cfg(unix)'.dependencies]
 fontconfig.workspace = true
 yeslogic-fontconfig-sys.workspace = true

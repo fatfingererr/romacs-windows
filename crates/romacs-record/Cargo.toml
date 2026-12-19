@@ -7,8 +7,7 @@ license.workspace = true
 repository.workspace = true
 description = "Flat, versioned records between Romacs's processes: header, hello, handles, shared regions"
 
-# What the Unix channel and the shared regions are made of.
-[target.'cfg(unix)'.dependencies]
+[dependencies]
 memmap2.workspace = true
 rustix = { workspace = true, features = ["fs", "net"] }
 

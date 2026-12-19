@@ -3,7 +3,7 @@ name = "romacs-mcp"
 version.workspace = true
 edition = "2024"
 license = "GPL-3.0-or-later"
-description = "Stdio to local socket relay for MCP, and the agent session supervisor"
+description = "Stdio to Unix socket relay for MCP, and the agent session supervisor"
 
 [[bin]]
 name = "romacs-mcp"
