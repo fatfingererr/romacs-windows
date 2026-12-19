@@ -1,53 +1,53 @@
-//! The local stream a relay reaches its editor through, and where a route
-//! leads.
+//! The local stream a relay reaches its editor through on Windows, and where
+//! a route leads, under the names the relays have for Unix's.
 //!
-//! On Unix a `UnixStream` to the path, a route being a link the connect
-//! follows. On Windows a named pipe, found through a file (`romacs_record::pipe`):
-//! a route `KEY.sock` is the file `KEY.route` beside it (lisp/agents's
-//! `romacs-agent--lead`), its one line the name of the editor's own file in
-//! the runtime directory's `editor/`, read at each connect; the bytes are
-//! `pipe_stream.rs`'s.
-use std::io;
+//! Where Unix has a `UnixStream` to the path, a route being a link the
+//! connect follows, here it is a named pipe, found through a file
+//! (`romacs_record::pipe`): a route `KEY.sock` is the file `KEY.route` beside
+//! it (lisp/agents's `romacs-agent--lead`), its one line the name of the
+//! editor's own file in the runtime directory's `editor/`, read at each
+//! connect; the bytes are `pipe_stream.rs`'s.
+use std::io::{self, Read, Write};
 use std::path::Path;
 
-#[cfg(windows)]
 #[path = "pipe_stream.rs"]
 mod pipe_stream;
 
-#[cfg(unix)]
-pub(crate) use std::os::unix::net::UnixStream as Stream;
-#[cfg(windows)]
 pub(crate) use pipe_stream::PipeStream as Stream;
-
-/// A stream connected to the socket PATH names, or that its route leads to.
-#[cfg(unix)]
-pub(crate) fn connect(path: &Path) -> io::Result<Stream> {
-    Stream::connect(path)
-}
 
 /// How long a connect waits while the editor has no room: as both relays try
 /// again, or tell the harness, it is short.
-#[cfg(windows)]
 const ROOM: std::time::Duration = std::time::Duration::from_millis(250);
 
-/// A stream connected to the endpoint PATH is the file of, or that its route
-/// leads to.
-#[cfg(windows)]
-pub(crate) fn connect(path: &Path) -> io::Result<Stream> {
-    Stream::new(romacs_record::pipe::connect(&route::endpoint(path)?, ROOM)?)
+impl Stream {
+    /// A stream connected to the endpoint PATH is the file of, or that its
+    /// route leads to.
+    pub(crate) fn connect(path: impl AsRef<Path>) -> io::Result<Self> {
+        Self::new(romacs_record::pipe::connect(&route::endpoint(path.as_ref())?, ROOM)?)
+    }
 }
 
-/// What the path is now, so a relinked route is seen: a link's or socket's
-/// inode and change time; on Windows the route file's (or else the path's)
-/// creation and last write, which a replaced route file changes.
-#[cfg(unix)]
-pub(crate) fn identity(path: &Path) -> Option<(u64, i64, i64)> {
-    use std::os::unix::fs::MetadataExt;
-    std::fs::symlink_metadata(path).ok().map(|m| (m.ino(), m.ctime(), m.ctime_nsec()))
+/// As `UnixStream`'s, for one thread that reads beside one that writes: each
+/// call by a clone, which has its own place for what it starts.
+impl Read for &Stream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.try_clone()?.read(buf)
+    }
 }
 
-#[cfg(windows)]
-pub(crate) fn identity(path: &Path) -> Option<(u64, i64, i64)> {
+impl Write for &Stream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.try_clone()?.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// What the path is now, so a relinked route is seen: the route file's (or
+/// else the path's) creation and last write, which a replaced one changes.
+pub(crate) fn path_identity(path: &Path) -> Option<(u64, i64, i64)> {
     use std::os::windows::fs::MetadataExt;
     let route = path.with_extension("route");
     let meta = std::fs::symlink_metadata(&route).or_else(|_| std::fs::symlink_metadata(path)).ok()?;
@@ -56,7 +56,6 @@ pub(crate) fn identity(path: &Path) -> Option<(u64, i64, i64)> {
 
 /// Windows's route files: read whole or refused, never followed through a
 /// link, never leading outside the runtime directory they are in.
-#[cfg(windows)]
 #[forbid(unsafe_code)]
 pub(crate) mod route {
     use std::io::{self, Read};
@@ -100,9 +99,9 @@ pub(crate) mod route {
 }
 
 /// Where a route leads on Windows, and the stream that reaches it.
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
-    use super::{connect, route};
+    use super::{Stream, route};
     use romacs_record::pipe::Server;
     use std::io::{self, Read, Write};
     use std::path::PathBuf;
@@ -146,14 +145,14 @@ mod tests {
         for editor in ["11.pipe", "222.pipe"] {
             let (server, first) = Server::new().unwrap();
             server.publish(&root.0.join("editor").join(editor)).unwrap();
-            let mut relay = connect(&root.route(&format!("{editor}\n"))).unwrap();
-            let mut there = super::Stream::new(first).unwrap();
+            let mut relay = Stream::connect(root.route(&format!("{editor}\n"))).unwrap();
+            let mut there = Stream::new(first).unwrap();
             relay.write_all(editor.as_bytes()).unwrap();
             let mut said = vec![0; editor.len()];
             there.read_exact(&mut said).unwrap();
             assert_eq!(said, editor.as_bytes());
         }
         // The editor has ended; its file and the route are still there.
-        assert_eq!(connect(&root.0.join("route/KEY.sock")).err().unwrap().raw_os_error(), Some(romacs_record::pipe::REFUSED));
+        assert_eq!(Stream::connect(root.0.join("route/KEY.sock")).err().unwrap().raw_os_error(), Some(romacs_record::pipe::REFUSED));
     }
 }

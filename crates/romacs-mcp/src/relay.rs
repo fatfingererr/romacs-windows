@@ -6,7 +6,10 @@
 
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
-use crate::local::Stream;
+#[cfg(unix)]
+use std::os::unix::net::UnixStream;
+#[cfg(windows)]
+use crate::local::Stream as UnixStream;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::thread;
@@ -100,7 +103,7 @@ fn copy_chunks(
     }
 }
 
-struct Connection(Stream);
+struct Connection(UnixStream);
 impl Drop for Connection {
     fn drop(&mut self) {
         let _ = self.0.shutdown(Shutdown::Both);
@@ -161,13 +164,13 @@ fn supervise(events: &Receiver<Event>, timeout: Duration) -> Result<(), String> 
 }
 
 fn relay(config: Config) -> Result<(), String> {
-    // Even connect can block on a full local listener backlog. Bound it without
+    // Even connect can block on a full Unix listener backlog. Bound it without
     // FFI or changing inherited descriptors' flags (which affect their owners).
     let (connected_tx, connected_rx) = mpsc::sync_channel(1);
     thread::Builder::new()
         .name("mcp-connect".into())
         .spawn(move || {
-            let _ = connected_tx.send(crate::local::connect(&config.socket));
+            let _ = connected_tx.send(UnixStream::connect(config.socket));
         })
         .map_err(|e| format!("connect worker: {e}"))?;
     let stream = connected_rx
@@ -175,11 +178,11 @@ fn relay(config: Config) -> Result<(), String> {
         .map_err(|e| format!("connect deadline/worker: {e}"))?
         .map_err(|e| format!("connect: {e}"))?;
     let connection = Connection(stream);
-    let mut inbound = connection
+    let inbound = connection
         .0
         .try_clone()
         .map_err(|e| format!("clone inbound socket: {e}"))?;
-    let mut outbound = connection
+    let outbound = connection
         .0
         .try_clone()
         .map_err(|e| format!("clone outbound socket: {e}"))?;
@@ -188,7 +191,7 @@ fn relay(config: Config) -> Result<(), String> {
     thread::Builder::new()
         .name("mcp-input".into())
         .spawn(move || {
-            match copy_chunks(io::stdin().lock(), &mut inbound, Direction::Upstream, &input_tx) {
+            match copy_chunks(io::stdin().lock(), &inbound, Direction::Upstream, &input_tx) {
                 Ok(()) => {
                     // No half-close: the supervisor closes once replies stop.
                     let _ = input_tx.send(Event::InputEof);
@@ -203,7 +206,7 @@ fn relay(config: Config) -> Result<(), String> {
     thread::Builder::new()
         .name("mcp-output".into())
         .spawn(move || {
-            let event = match copy_chunks(&mut outbound, io::stdout().lock(), Direction::Stdout, &tx) {
+            let event = match copy_chunks(&outbound, io::stdout().lock(), Direction::Stdout, &tx) {
                 Ok(()) => Event::PeerEof,
                 Err(e) => Event::Error(format!("socket to stdout: {e}")),
             };

@@ -271,14 +271,15 @@ mod tests {
 
     /// A relay with no server, a call lost under harness id 7, and the
     /// question about it queued to a writer: the editor's end of it.
-    /// Unix: the writer's stream is one end of a socket pair, which the
-    /// relay's pipe stream has no counterpart of in tests on Windows yet.
-    #[cfg(unix)]
     fn queued_question(cancel: bool) -> (Relay, Id, String) {
         use std::io::Read;
+        #[cfg(unix)]
         use std::os::unix::net::UnixStream;
+        #[cfg(windows)]
+        use crate::local::Stream as UnixStream;
         let relay = relay(30);
         let (sent, mut editor) = UnixStream::pair().unwrap();
+        editor.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
         let mut lost = call(r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"t"}}"#, "w");
         let wire = lost.wire.clone();
         let lines = {
@@ -303,7 +304,6 @@ mod tests {
         (relay, wire, text)
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_question_about_a_call_cancelled_is_never_sent() {
         let (relay, wire, text) = queued_question(false);

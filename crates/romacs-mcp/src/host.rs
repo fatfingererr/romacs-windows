@@ -260,19 +260,25 @@ impl Store {
     /// the journal; on disk before this returns when SYNC.
     fn keep(&mut self, records: &[Record], sync: bool) -> Result<(), String> {
         match self {
-            Store::Journal { file, cut, len, ring, .. } => {
+            Store::Journal { file, #[cfg(windows)] path, cut, len, ring, .. } => {
                 // A write that fails part way (a full disk) is undone, so its
                 // retry appends a whole line, never one after a fragment; a
                 // cut that failed too is made before anything more is written.
                 if let Some(start) = *cut {
+                    #[cfg(unix)]
                     file.set_len(start).map_err(|e| e.to_string())?;
+                    #[cfg(windows)]
+                    platform::cut(path, start).map_err(|e| e.to_string())?;
                     *cut = None;
                     *len = start;
                 }
                 let start = *len;
                 let lines = record_lines(records);
                 if let Err(error) = file.write_all(lines.as_bytes()) {
+                    #[cfg(unix)]
                     if file.set_len(start).is_err() { *cut = Some(start); }
+                    #[cfg(windows)]
+                    if platform::cut(path, start).is_err() { *cut = Some(start); }
                     return Err(error.to_string());
                 }
                 *len = start + lines.len() as u64;
@@ -853,10 +859,71 @@ fn main() {
     std::process::exit(code);
 }
 
-#[cfg(unix)]
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    use windows::{parse, serve, wait_while_kept};
+    #[cfg(windows)]
+    use platform::WATCH;
+
+    /// The same calls with a stop no one asks for, which Windows's take too;
+    /// and what a pipe, which closes both ways at once, has for a half-close.
+    #[cfg(windows)]
+    mod windows {
+        use super::*;
+
+        /// `/k` is absolute on Unix alone: on drive C: here.
+        pub(super) fn parse(args: Vec<String>) -> Result<Config, String> {
+            super::super::parse(args.into_iter().map(|arg| if arg.len() == 2 && arg.starts_with('/') { format!("c:{arg}") } else { arg }).collect())
+        }
+
+        pub(super) fn serve(shared: &Mutex<Shared>, stream: UnixStream, harness: bool) {
+            super::super::serve(shared, stream, harness, &platform::Stop::default());
+        }
+
+        pub(super) fn wait_while_kept(child: &mut std::process::Child, dir: &Path) -> Result<std::process::ExitStatus, String> {
+            platform::wait_while_kept(child, dir, &platform::Stop::default(), &Mutex::default())
+        }
+
+        /// What OURS is sent, COUNT lines, read before it is closed.
+        pub(super) fn heard_then_shut(ours: UnixStream, count: usize) -> std::io::Cursor<Vec<u8>> {
+            ours.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+            let mut lines = BufReader::new(ours.try_clone().unwrap());
+            let mut heard = Vec::new();
+            for _ in 0..count { lines.read_until(b'\n', &mut heard).unwrap(); }
+            ours.shutdown(std::net::Shutdown::Both).unwrap();
+            std::io::Cursor::new(heard)
+        }
+    }
+
+    /// A harness that reads its stdin to its end, and writes it.
+    fn cat() -> Command {
+        #[cfg(unix)]
+        return Command::new("cat");
+        #[cfg(windows)]
+        {
+            let mut findstr = Command::new("findstr");
+            findstr.arg("^");
+            findstr
+        }
+    }
+
+    /// The command of a harness that writes FILE.
+    fn cat_of(file: &Path) -> Vec<String> {
+        let words: &[&str] = if cfg!(windows) { &["cmd.exe", "/d", "/c", "type"] } else { &["cat"] };
+        words.iter().copied().chain(file.to_str()).map(String::from).collect()
+    }
+
+    /// The socket of a host in DIR, as its configuration holds it.
+    #[cfg(unix)]
+    fn socket_in(dir: &Path) -> PathBuf {
+        dir.join("k")
+    }
+    #[cfg(windows)]
+    fn socket_in(dir: &Path) -> Option<PathBuf> {
+        Some(dir.join("k"))
+    }
 
     fn test_session(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("romacs-splice-{name}-{}", std::process::id()));
@@ -935,9 +1002,9 @@ mod tests {
         let input = dir.join("feed");
         std::fs::write(&input, b"{\"text\":\"before \xff after\"}\r\n").unwrap();
         let config = Config {
-            dir: dir.clone(), socket: dir.join("k"), input: None, note: None,
+            dir: dir.clone(), socket: socket_in(&dir), input: None, note: None,
             input_images: None, input_tag: None, ring: false, log: None, seq_floor: 0,
-            notes_only: false, argv: vec!["cat".into(), input.to_str().unwrap().into()],
+            notes_only: false, argv: cat_of(&input),
         };
         assert_eq!(run(&config).unwrap(), 0);
         let text = std::fs::read_to_string(dir.join("journal.jsonl")).unwrap();
@@ -952,9 +1019,9 @@ mod tests {
         let input = dir.join("feed");
         std::fs::write(&input, b"{\"text\":\"after the import\"}\n").unwrap();
         let config = Config {
-            dir: dir.clone(), socket: dir.join("k"), input: None, note: None,
+            dir: dir.clone(), socket: socket_in(&dir), input: None, note: None,
             input_images: None, input_tag: None, ring: false, log: None, seq_floor: 80,
-            notes_only: false, argv: vec!["cat".into(), input.to_str().unwrap().into()],
+            notes_only: false, argv: cat_of(&input),
         };
         assert_eq!(run(&config).unwrap(), 0);
         let text = std::fs::read_to_string(dir.join("journal.jsonl")).unwrap();
@@ -968,7 +1035,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("romacs-agent-host-gone-{}", std::process::id()));
         create_private(&dir).unwrap();
         // A harness that waits on its stdin, as an idle agent does.
-        let mut child = Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+        let mut child = cat().stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
         let _stdin = child.stdin.take();
         let removed = dir.clone();
         std::thread::spawn(move || { std::thread::sleep(WATCH * 2); std::fs::remove_dir_all(&removed).unwrap(); });
@@ -1037,7 +1104,10 @@ mod tests {
         writeln!(ours, r#"{{"attach":{{"from":1,"steal":false}}}}"#).unwrap();
         writeln!(ours, r#"{{"write":"{{\"type\":\"control_request\"}}"}}"#).unwrap();
         writeln!(ours, r#"{{"note":{{"type":"plan"}}}}"#).unwrap();
+        #[cfg(unix)]
         ours.shutdown(std::net::Shutdown::Write).unwrap();
+        #[cfg(windows)]
+        let ours = windows::heard_then_shut(ours, 2);
         serving.join().unwrap();
         // Its acknowledgement says what it is.
         let acknowledged: Json = BufReader::new(ours).lines().map_while(Result::ok)
@@ -1070,7 +1140,10 @@ mod tests {
         let serving = std::thread::spawn(move || serve(&shared, server, false));
         writeln!(ours, r#"{{"attach":{{"from":1,"steal":false}}}}"#).unwrap();
         writeln!(ours, r#"{{"note":{{"type":"plan","on":false}}}}"#).unwrap();
+        #[cfg(unix)]
         ours.shutdown(std::net::Shutdown::Write).unwrap();
+        #[cfg(windows)]
+        let ours = windows::heard_then_shut(ours, 2);
         serving.join().unwrap();
         let sent: Vec<Json> = BufReader::new(ours).lines().map_while(Result::ok)
             .filter_map(|l| serde_json::from_str::<Json>(&l).ok()).collect();
@@ -1184,7 +1257,7 @@ mod tests {
             let path = dir.join("journal.jsonl");
             std::fs::write(&path, "").unwrap();
             let journal = OpenOptions::new().append(true).open(&path).unwrap();
-            let mut child = harness.then(|| Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap());
+            let mut child = harness.then(|| cat().stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap());
             let stdin = child.as_mut().and_then(|child| child.stdin.take());
             let shared = Arc::new(Mutex::new(Shared { seq: 0, store: Store::journal(journal, path.clone()).unwrap(), attached: None,
                                                       next_attachment: 0, stdin: Arc::new(Mutex::new(stdin)), closed: false }));
@@ -1220,7 +1293,7 @@ mod tests {
         let received = dir.join("received");
         let journal = OpenOptions::new().append(true).open(&path).unwrap();
         // A descendant still holding the harness's stdin: what reaches it is kept.
-        let mut child = Command::new("cat").stdin(Stdio::piped()).stdout(File::create(&received).unwrap()).spawn().unwrap();
+        let mut child = cat().stdin(Stdio::piped()).stdout(File::create(&received).unwrap()).spawn().unwrap();
         let shared = Arc::new(Mutex::new(Shared { seq: 0, store: Store::journal(journal, path.clone()).unwrap(), attached: None,
                                                   next_attachment: 0, stdin: Arc::new(Mutex::new(child.stdin.take())), closed: false }));
         let (server, mut ours) = UnixStream::pair().unwrap();

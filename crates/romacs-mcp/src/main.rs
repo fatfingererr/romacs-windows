@@ -1,31 +1,42 @@
-// Denied on Windows, where `pipe_stream`'s calls are declared one by one
-// (`#[expect(unsafe_code)]`); forbidden everywhere else, and in the relay
-// and the reconnecting relay on every system.
-#![cfg_attr(windows, deny(unsafe_code))]
-#![cfg_attr(not(windows), forbid(unsafe_code))]
+#![cfg_attr(unix, forbid(unsafe_code))]
+#![cfg_attr(windows, deny(unsafe_code))] // `pipe_stream.rs` declares its calls one by one
+#[cfg(windows)]
+#[path = "local_windows.rs"]
 mod local;
+#[cfg(any(unix, windows))]
+#[forbid(unsafe_code)]
+mod relay;
+#[cfg(any(unix, windows))]
 #[forbid(unsafe_code)]
 mod reconnect;
-mod relay;
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|arg| arg == "--inspect") {
-        std::process::exit(inspect(&args));
+    #[cfg(any(unix, windows))]
+    {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        if args.iter().any(|arg| arg == "--inspect") {
+            std::process::exit(inspect(&args));
+        }
+        if args.iter().any(|arg| arg == "--reconnect") {
+            let Some(config) = reconnecting(&args) else {
+                eprintln!("usage: romacs-mcp (--socket ABSOLUTE-PATH | --server NAME) --reconnect --session ID [--reply-timeout SECONDS] [--restart-pending FILE]");
+                std::process::exit(1);
+            };
+            reconnect::main(config);
+        }
+        relay::main();
     }
-    if args.iter().any(|arg| arg == "--reconnect") {
-        let Some(config) = reconnecting(&args) else {
-            eprintln!("usage: romacs-mcp (--socket ABSOLUTE-PATH | --server NAME) --reconnect --session ID [--reply-timeout SECONDS] [--restart-pending FILE]");
-            std::process::exit(1);
-        };
-        reconnect::main(config);
+    #[cfg(not(any(unix, windows)))]
+    {
+        eprintln!("romacs-mcp: Unix sockets are unsupported on this platform");
+        std::process::exit(1);
     }
-    relay::main();
 }
 
 /// `--inspect (--socket PATH | --server NAME)`: ask a session for a snapshot
 /// of its call stack and print the answer. The endpoint beside the session's
 /// socket is served off its evaluator, so this answers while MCP cannot.
+#[cfg(any(unix, windows))]
 fn inspect(args: &[String]) -> i32 {
     use std::io::Write;
     let mut socket = None;
@@ -102,6 +113,7 @@ fn runtime_base(runtime: Option<std::path::PathBuf>, temporary: Option<std::path
 
 /// `--socket PATH | --server NAME', `--reconnect --session ID [--reply-timeout S] [--restart-pending FILE]',
 /// in any order.
+#[cfg(any(unix, windows))]
 fn reconnecting(args: &[String]) -> Option<reconnect::Config> {
     let (mut socket, mut session, mut restart_pending) = (None, None, None);
     let mut reply_timeout = std::time::Duration::from_mins(2);

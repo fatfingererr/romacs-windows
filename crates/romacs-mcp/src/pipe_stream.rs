@@ -42,6 +42,10 @@ pub(crate) struct PipeStream {
     done: OwnedHandle,
     /// How long a write of this clone's, and of those made of it, may take.
     pub(crate) write_timeout: Option<Duration>,
+    /// How long a read of this clone's may take, in ms; 0 for ever. A test's
+    /// alone: a server waits for its editor as long as it takes.
+    #[cfg(test)]
+    read_timeout: std::sync::atomic::AtomicU32,
 }
 
 /// How an operation ended.
@@ -56,11 +60,50 @@ impl PipeStream {
     /// HANDLE, a connected pipe's overlapped end.
     pub(crate) fn new(handle: OwnedHandle) -> io::Result<Self> {
         let ends = Ends { handle: Mutex::new(Some(Arc::new(handle))), shut: event()? };
-        Ok(Self { ends: Arc::new(ends), done: event()?, write_timeout: None })
+        Ok(Self {
+            ends: Arc::new(ends), done: event()?, write_timeout: None,
+            #[cfg(test)]
+            read_timeout: std::sync::atomic::AtomicU32::new(0),
+        })
     }
 
     pub(crate) fn try_clone(&self) -> io::Result<Self> {
-        Ok(Self { ends: self.ends.clone(), done: event()?, write_timeout: self.write_timeout })
+        Ok(Self {
+            ends: self.ends.clone(), done: event()?, write_timeout: self.write_timeout,
+            #[cfg(test)]
+            read_timeout: std::sync::atomic::AtomicU32::new(self.read_timeout.load(std::sync::atomic::Ordering::Relaxed)),
+        })
+    }
+
+    /// `UnixStream`'s of this name, so that a record missing fails a test and
+    /// never hangs it.
+    #[cfg(test)]
+    #[expect(clippy::unnecessary_wraps, reason = "Unix's, which can fail")]
+    pub(crate) fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        let millis = timeout.map_or(0, |timeout| u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX));
+        self.read_timeout.store(millis, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// How long a read waits.
+    #[cfg_attr(not(test), expect(clippy::unused_self, reason = "for ever, but in a test"))]
+    fn reading(&self) -> Option<Duration> {
+        #[cfg(test)]
+        return Some(self.read_timeout.load(std::sync::atomic::Ordering::Relaxed)).filter(|&millis| millis != 0).map(|millis| Duration::from_millis(millis.into()));
+        #[cfg(not(test))]
+        None
+    }
+
+    /// Both ends of one connection, as `UnixStream`'s of this name.
+    #[cfg(test)]
+    pub(crate) fn pair() -> io::Result<(Self, Self)> {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let file = std::env::temp_dir().join(format!("romacs-pair-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        let (server, ours) = romacs_record::pipe::Server::new()?;
+        server.publish(&file)?;
+        let theirs = romacs_record::pipe::connect(&file, Duration::from_secs(5));
+        std::fs::remove_file(&file)?;
+        Ok((Self::new(ours)?, Self::new(theirs?)?))
     }
 
     /// End the connection, for the peer too, whatever clones there are: a
@@ -140,7 +183,7 @@ impl Read for PipeStream {
         loop {
             // UNSAFE(std has no overlapped reads)
             // SAFETY: ROOM bytes of BUF, which `run` does not outlast; an open overlapped handle and its operation's place.
-            match self.run(None, |handle, place| unsafe { ReadFile(handle, at, room, std::ptr::null_mut(), place) }) {
+            match self.run(self.reading(), |handle, place| unsafe { ReadFile(handle, at, room, std::ptr::null_mut(), place) }) {
                 // A peer's empty write is no end.
                 Ended::Moved(0) => {}
                 Ended::Moved(read) => return Ok(read),

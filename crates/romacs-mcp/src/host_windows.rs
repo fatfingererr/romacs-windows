@@ -167,6 +167,17 @@ impl Stream {
         }
     }
 
+    /// Both ends of one connection over a pipe, for `host.rs`'s tests.
+    #[cfg(test)]
+    pub(crate) fn pair() -> io::Result<(Self, Self)> {
+        PipeStream::pair().map(|(server, ours)| (Self::Pipe(server), Self::Pipe(ours)))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        if let Self::Pipe(stream) = self { stream.set_read_timeout(timeout) } else { Ok(()) }
+    }
+
     /// Let the server go: what waits for it is dropped, and nothing more is
     /// written.
     pub(crate) fn shutdown(&self, how: std::net::Shutdown) -> io::Result<()> {
@@ -336,7 +347,7 @@ fn listen_local(path: &Path) -> io::Result<Attaching> {
 }
 
 /// How often the host looks at its harness and its session's directory.
-const WATCH: Duration = Duration::from_millis(250);
+pub(crate) const WATCH: Duration = Duration::from_millis(250);
 
 /// How long a harness asked to stop has to end by itself, its stdin closed,
 /// before it is ended.
@@ -439,6 +450,12 @@ pub(crate) fn throttle() {
 /// The harness has ended: its last output is read without waiting.
 pub(crate) fn harness_ended() {
     if let Some(outgoing) = OUTGOING.get() { outgoing.end_harness(); }
+}
+
+/// Cut the journal PATH back to LENGTH bytes. Its own handle only appends,
+/// which is no right to cut on Windows, so another does.
+pub(crate) fn cut(path: &Path, length: u64) -> io::Result<()> {
+    std::fs::OpenOptions::new().write(true).open(path)?.set_len(length)
 }
 
 /// Take the endpoint's file away, so no server attaches to a host about to end; over
