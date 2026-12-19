@@ -5,6 +5,7 @@
 //! with nothing to read); it is not left as an event for an input read that
 //! never comes. Unlike C-g it quits under `inhibit-quit` too, which the
 //! handler clears.
+#![cfg(unix)] // SIGUSR2; without it these sessions spin for ever
 #[path = "support/installed.rs"]
 mod installed;
 use std::process::{Command, Stdio};
