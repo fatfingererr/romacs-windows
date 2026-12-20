@@ -1,208 +1,133 @@
-use log::{info, warn};
+use log::warn;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::io::{Error, Result};
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::io::IntoRawHandle;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, IntoRawHandle, OwnedHandle};
+use std::sync::Arc;
 use std::{mem, ptr};
 
-use windows_sys::Win32::Foundation::{HANDLE, S_OK};
-use windows_sys::Win32::System::Console::{
-    COORD, ClosePseudoConsole, CreatePseudoConsole, HPCON, ResizePseudoConsole,
-};
-use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-use windows_sys::core::{HRESULT, PWSTR};
-use windows_sys::{s, w};
+use windows_sys::Win32::Foundation::HANDLE;
+use windows_sys::Win32::System::Console::{COORD, SetConsoleCtrlHandler};
+use windows_sys::core::PWSTR;
 
 use windows_sys::Win32::System::Threading::{
-    CREATE_UNICODE_ENVIRONMENT, CreateProcessW, EXTENDED_STARTUPINFO_PRESENT,
-    InitializeProcThreadAttributeList, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION,
+    CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
+    EXTENDED_STARTUPINFO_PRESENT, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
+    PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION,
     STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW, UpdateProcThreadAttribute,
 };
 
-use crate::event::{OnResize, WindowSize};
+use crate::event::WindowSize;
 use crate::tty::Options;
 use crate::tty::windows::blocking::{UnblockedReader, UnblockedWriter};
 use crate::tty::windows::child::ChildExitWatcher;
+use crate::tty::windows::console::{Console, Session, counting_job};
 use crate::tty::windows::{Pty, cmdline, win32_string};
 
 const PIPE_CAPACITY: usize = crate::event_loop::READ_BUFFER_SIZE;
 
-/// Load the pseudoconsole API from conpty.dll if possible, otherwise use the
-/// standard Windows API.
-///
-/// The conpty.dll from the Windows Terminal project
-/// supports loading OpenConsole.exe, which offers many improvements and
-/// bugfixes compared to the standard conpty that ships with Windows.
-///
-/// The conpty.dll and OpenConsole.exe files will be searched in PATH and in
-/// the directory where Alacritty's executable is located.
-type CreatePseudoConsoleFn =
-    unsafe extern "system" fn(COORD, HANDLE, HANDLE, u32, *mut HPCON) -> HRESULT;
-type ResizePseudoConsoleFn = unsafe extern "system" fn(HPCON, COORD) -> HRESULT;
-type ClosePseudoConsoleFn = unsafe extern "system" fn(HPCON);
+/// Romacs: the attribute list of one `CreateProcessW`, deleted when done with.
+struct Attributes(Box<[usize]>);
 
-struct ConptyApi {
-    create: CreatePseudoConsoleFn,
-    resize: ResizePseudoConsoleFn,
-    close: ClosePseudoConsoleFn,
-}
-
-impl ConptyApi {
-    fn new() -> Self {
-        match Self::load_conpty() {
-            Some(conpty) => {
-                info!("Using conpty.dll for pseudoconsole");
-                conpty
-            },
-            None => {
-                // Cannot load conpty.dll - use the standard Windows API.
-                info!("Using Windows API for pseudoconsole");
-                Self {
-                    create: CreatePseudoConsole,
-                    resize: ResizePseudoConsole,
-                    close: ClosePseudoConsole,
-                }
-            },
-        }
+impl Attributes {
+    fn new(count: u32) -> Result<Self> {
+        let mut size = 0;
+        // SAFETY: the documented way to ask the size: no list, and a size to fill.
+        unsafe { InitializeProcThreadAttributeList(ptr::null_mut(), count, 0, &mut size) };
+        let mut list: Box<[usize]> = vec![0; size.div_ceil(mem::size_of::<usize>())].into();
+        // SAFETY: a buffer of at least SIZE bytes, aligned as the list wants.
+        let made = unsafe {
+            InitializeProcThreadAttributeList(list.as_mut_ptr().cast(), count, 0, &mut size)
+        };
+        // No Attributes before it succeeds: only an initialized list is deleted.
+        if made == 0 { Err(Error::last_os_error()) } else { Ok(Self(list)) }
     }
 
-    /// Try loading ConptyApi from conpty.dll library.
-    fn load_conpty() -> Option<Self> {
-        type LoadedFn = unsafe extern "system" fn() -> isize;
-        unsafe {
-            let hmodule = LoadLibraryW(w!("conpty.dll"));
-            if hmodule.is_null() {
-                return None;
-            }
-            let create_fn = GetProcAddress(hmodule, s!("CreatePseudoConsole"))?;
-            let resize_fn = GetProcAddress(hmodule, s!("ResizePseudoConsole"))?;
-            let close_fn = GetProcAddress(hmodule, s!("ClosePseudoConsole"))?;
+    fn list(&mut self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
+        self.0.as_mut_ptr().cast()
+    }
 
-            Some(Self {
-                create: mem::transmute::<LoadedFn, CreatePseudoConsoleFn>(create_fn),
-                resize: mem::transmute::<LoadedFn, ResizePseudoConsoleFn>(resize_fn),
-                close: mem::transmute::<LoadedFn, ClosePseudoConsoleFn>(close_fn),
-            })
-        }
+    /// Set ATTRIBUTE to the SIZE bytes at VALUE, which stay there until the process is made.
+    fn set(&mut self, attribute: u32, value: *const std::ffi::c_void, size: usize) -> Result<()> {
+        // SAFETY: an initialized list with room for it; the callers' VALUEs outlive the list.
+        let set = unsafe {
+            UpdateProcThreadAttribute(
+                self.list(),
+                0,
+                attribute as usize,
+                value,
+                size,
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        };
+        if set == 0 { Err(Error::last_os_error()) } else { Ok(()) }
     }
 }
 
-/// RAII Pseudoconsole.
-pub struct Conpty {
-    pub handle: HPCON,
-    api: ConptyApi,
-}
-
-impl Drop for Conpty {
+impl Drop for Attributes {
     fn drop(&mut self) {
-        // XXX: This will block until the conout pipe is drained. Will cause a deadlock if the
-        // conout pipe has already been dropped by this point.
-        //
-        // See PR #3084 and https://docs.microsoft.com/en-us/windows/console/closepseudoconsole.
-        unsafe { (self.api.close)(self.handle) }
+        // SAFETY: initialized in `new`, deleted only here.
+        unsafe { DeleteProcThreadAttributeList(self.list()) }
     }
 }
 
-// The ConPTY handle can be sent between threads.
-unsafe impl Send for Conpty {}
-
+/// Romacs: whatever fails here is an error, and what was made before it is closed.
 pub fn new(config: &Options, window_size: WindowSize) -> Result<Pty> {
-    let api = ConptyApi::new();
-    let mut pty_handle: HPCON = 0;
-
     // Passing 0 as the size parameter allows the "system default" buffer
     // size to be used. There may be small performance and memory advantages
     // to be gained by tuning this in the future, but it's likely a reasonable
     // start point.
-    let (conout, conout_pty_handle) = miow::pipe::anonymous(0)?;
-    let (conin_pty_handle, conin) = miow::pipe::anonymous(0)?;
-
-    // Create the Pseudo Console, using the pipes.
-    let result = unsafe {
-        (api.create)(
-            window_size.into(),
-            conin_pty_handle.into_raw_handle() as HANDLE,
-            conout_pty_handle.into_raw_handle() as HANDLE,
-            0,
-            &mut pty_handle as *mut _,
+    let (conout, conout_pty) = miow::pipe::anonymous(0)?;
+    let (conin_pty, conin) = miow::pipe::anonymous(0)?;
+    // SAFETY: the raw handles of two pipe ends given up, owned from here.
+    let (conin_pty, conout_pty) = unsafe {
+        (
+            OwnedHandle::from_raw_handle(conin_pty.into_raw_handle()),
+            OwnedHandle::from_raw_handle(conout_pty.into_raw_handle()),
         )
     };
 
-    assert_eq!(result, S_OK);
+    let console = Arc::new(Console::new(window_size.into(), &conin_pty, &conout_pty)?);
+    let job = counting_job()?;
+    let process = start(config, &console, &job)?;
+    // The console has its own: with ours open, its end would never be read.
+    drop((conin_pty, conout_pty));
 
-    let mut success;
+    // The shell runs now, so its console is never closed here, where nothing reads what it writes.
+    let child_watcher = process
+        .try_clone()
+        .and_then(ChildExitWatcher::new)
+        .inspect_err(|_| console.close_soon())?;
+    let conin = UnblockedWriter::new(conin, PIPE_CAPACITY);
+    let conout = UnblockedReader::new(conout, PIPE_CAPACITY);
+    let session = Arc::new(Session { console, process, job });
 
-    // Prepare child process startup info.
+    Ok(Pty::new(session, conout, conin, child_watcher))
+}
 
-    let mut size: usize = 0;
-
+/// Romacs: CONFIG's program on CONSOLE, in JOB from its first moment.
+fn start(config: &Options, console: &Console, job: &OwnedHandle) -> Result<OwnedHandle> {
+    // SAFETY: plain numbers and pointers, all null.
     let mut startup_info_ex: STARTUPINFOEXW = unsafe { mem::zeroed() };
-
     startup_info_ex.StartupInfo.lpTitle = std::ptr::null_mut() as PWSTR;
-
     startup_info_ex.StartupInfo.cb = mem::size_of::<STARTUPINFOEXW>() as u32;
 
     // Setting this flag but leaving all the handles as default (null) ensures the
     // PTY process does not inherit any handles from this Alacritty process.
     startup_info_ex.StartupInfo.dwFlags |= STARTF_USESTDHANDLES;
 
-    // Create the appropriately sized thread attribute list.
-    unsafe {
-        let failure =
-            InitializeProcThreadAttributeList(ptr::null_mut(), 1, 0, &mut size as *mut usize) > 0;
-
-        // This call was expected to return false.
-        if failure {
-            return Err(Error::last_os_error());
-        }
-    }
-
-    let mut attr_list: Box<[u8]> = vec![0; size].into_boxed_slice();
-
-    // Set startup info's attribute list & initialize it
-    //
-    // Lint failure is spurious; it's because winapi's definition of PROC_THREAD_ATTRIBUTE_LIST
-    // implies it is one pointer in size (32 or 64 bits) but really this is just a dummy value.
-    // Casting a *mut u8 (pointer to 8 bit type) might therefore not be aligned correctly in
-    // the compiler's eyes.
-    #[allow(clippy::cast_ptr_alignment)]
-    {
-        startup_info_ex.lpAttributeList = attr_list.as_mut_ptr() as _;
-    }
-
-    unsafe {
-        success = InitializeProcThreadAttributeList(
-            startup_info_ex.lpAttributeList,
-            1,
-            0,
-            &mut size as *mut usize,
-        ) > 0;
-
-        if !success {
-            return Err(Error::last_os_error());
-        }
-    }
-
-    // Set thread attribute list's Pseudo Console to the specified ConPTY.
-    unsafe {
-        success = UpdateProcThreadAttribute(
-            startup_info_ex.lpAttributeList,
-            0,
-            PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE as usize,
-            pty_handle as *mut std::ffi::c_void,
-            mem::size_of::<HPCON>(),
-            ptr::null_mut(),
-            ptr::null_mut(),
-        ) > 0;
-
-        if !success {
-            return Err(Error::last_os_error());
-        }
-    }
+    let jobs: [HANDLE; 1] = [job.as_raw_handle()];
+    let mut attributes = Attributes::new(2)?;
+    attributes.set(
+        PROC_THREAD_ATTRIBUTE_JOB_LIST,
+        jobs.as_ptr().cast(),
+        mem::size_of_val(&jobs),
+    )?;
 
     // Prepare child process creation arguments.
-    let cmdline = win32_string(&cmdline(config));
+    let mut cmdline = win32_string(&cmdline(config));
     let cwd = config.working_directory.as_ref().map(win32_string);
     let mut creation_flags = EXTENDED_STARTUPINFO_PRESENT;
     let custom_env_block = convert_custom_env(&config.env);
@@ -214,33 +139,47 @@ pub fn new(config: &Options, window_size: WindowSize) -> Result<Pty> {
         None => ptr::null_mut(),
     };
 
-    let mut proc_info: PROCESS_INFORMATION = unsafe { mem::zeroed() };
-    unsafe {
-        success = CreateProcessW(
-            ptr::null(),
-            cmdline.as_ptr() as PWSTR,
-            ptr::null_mut(),
-            ptr::null_mut(),
-            false as i32,
-            creation_flags,
-            custom_env_block_pointer,
-            cwd.as_ref().map_or_else(ptr::null, |s| s.as_ptr()),
-            &mut startup_info_ex.StartupInfo as *mut STARTUPINFOW,
-            &mut proc_info as *mut PROCESS_INFORMATION,
-        ) > 0;
+    // A process started in a group of its own, as this one is, hears no Ctrl-C, and what it starts
+    // inherits that: no program in the terminal could be interrupted.
+    // SAFETY: no handler, only this process's own flag.
+    unsafe { SetConsoleCtrlHandler(None, 0) };
 
-        if !success {
+    let made = console.with(|handle| {
+        // The attribute's value is the handle itself, not where it is.
+        attributes.set(
+            PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
+            ptr::without_provenance(handle as usize),
+            mem::size_of_val(&handle),
+        )?;
+        startup_info_ex.lpAttributeList = attributes.list();
+        // SAFETY: plain numbers and pointers, all null.
+        let mut made: PROCESS_INFORMATION = unsafe { mem::zeroed() };
+        // SAFETY: a mutable NUL-terminated line, a terminated block and folder or none, an initialized
+        // list, and the console and the job it names, all alive across the call; nothing is inherited.
+        let success = unsafe {
+            CreateProcessW(
+                ptr::null(),
+                cmdline.as_mut_ptr(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                false as i32,
+                creation_flags,
+                custom_env_block_pointer,
+                cwd.as_ref().map_or_else(ptr::null, |s| s.as_ptr()),
+                &startup_info_ex.StartupInfo as *const STARTUPINFOW,
+                &mut made,
+            )
+        };
+        if success == 0 {
             return Err(Error::last_os_error());
         }
-    }
-
-    let conin = UnblockedWriter::new(conin, PIPE_CAPACITY);
-    let conout = UnblockedReader::new(conout, PIPE_CAPACITY);
-
-    let child_watcher = ChildExitWatcher::new(proc_info.hProcess)?;
-    let conpty = Conpty { handle: pty_handle as HPCON, api };
-
-    Ok(Pty::new(conpty, conout, conin, child_watcher))
+        // SAFETY: the two handles the call returned, owned from here; the thread's is closed at once.
+        Ok(unsafe {
+            drop(OwnedHandle::from_raw_handle(made.hThread));
+            OwnedHandle::from_raw_handle(made.hProcess)
+        })
+    });
+    made.unwrap_or_else(|| Err(Error::other("the pseudoconsole is closed")))
 }
 
 // Windows environment variables are case-insensitive, and the caller is responsible for
@@ -253,16 +192,12 @@ fn convert_custom_env(custom_env: &HashMap<String, String>) -> Option<Vec<u16>> 
         return None;
     }
 
-    let mut converted_block = Vec::new();
+    let mut entries = Vec::new();
     let mut all_env_keys = HashSet::new();
     for (custom_key, custom_value) in custom_env {
         let custom_key_os = OsStr::new(custom_key);
         if all_env_keys.insert(custom_key_os.to_ascii_uppercase()) {
-            add_windows_env_key_value_to_block(
-                &mut converted_block,
-                custom_key_os,
-                OsStr::new(&custom_value),
-            );
+            entries.push((custom_key_os.to_owned(), OsStr::new(&custom_value).to_owned()));
         } else {
             warn!(
                 "Omitting environment variable pair with duplicate key: \
@@ -274,14 +209,16 @@ fn convert_custom_env(custom_env: &HashMap<String, String>) -> Option<Vec<u16>> 
     // Pull the current process environment after, to avoid overwriting the user provided one.
     for (inherited_key, inherited_value) in std::env::vars_os() {
         if all_env_keys.insert(inherited_key.to_ascii_uppercase()) {
-            add_windows_env_key_value_to_block(
-                &mut converted_block,
-                &inherited_key,
-                &inherited_value,
-            );
+            entries.push((inherited_key, inherited_value));
         }
     }
 
+    // Romacs: in the order Windows asks for, by name without regard to case.
+    entries.sort_by_cached_key(|(key, _)| key.to_ascii_uppercase());
+    let mut converted_block = Vec::new();
+    for (key, value) in &entries {
+        add_windows_env_key_value_to_block(&mut converted_block, key, value);
+    }
     converted_block.push(0);
     Some(converted_block)
 }
@@ -300,17 +237,12 @@ fn add_windows_env_key_value_to_block(block: &mut Vec<u16>, key: &OsStr, value: 
     block.push(0);
 }
 
-impl OnResize for Conpty {
-    fn on_resize(&mut self, window_size: WindowSize) {
-        let result = unsafe { (self.api.resize)(self.handle, window_size.into()) };
-        assert_eq!(result, S_OK);
-    }
-}
-
 impl From<WindowSize> for COORD {
     fn from(window_size: WindowSize) -> Self {
         let lines = window_size.num_lines;
         let columns = window_size.num_cols;
-        COORD { X: columns as i16, Y: lines as i16 }
+        // Romacs: a side past the longest is the longest. A console of 32,767 takes its shell down with it.
+        let side = |cells: u16| i16::try_from(cells).unwrap_or(i16::MAX).min(i16::MAX - 1);
+        COORD { X: side(columns), Y: side(lines) }
     }
 }

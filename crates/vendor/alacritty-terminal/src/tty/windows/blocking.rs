@@ -45,6 +45,9 @@ pub struct UnblockedReader<R> {
     /// Is this the first time registering?
     first_register: bool,
 
+    /// Romacs: the event to send once, when all there will ever be is read.
+    end: Option<Event>,
+
     /// We logically own the reader, but we don't actually use it.
     _reader: PhantomData<R>,
 }
@@ -97,7 +100,7 @@ impl<R: Read + Send + 'static> UnblockedReader<R> {
             }
         });
 
-        Self { interest, pipe: reader, first_register: true, _reader: PhantomData }
+        Self { interest, pipe: reader, first_register: true, end: None, _reader: PhantomData }
     }
 
     /// Register interest in the reader.
@@ -118,13 +121,44 @@ impl<R: Read + Send + 'static> UnblockedReader<R> {
         *interest = None;
     }
 
+    /// Romacs: send EVENT, too, to the poller registered, once the source is at its end and all of it read.
+    pub fn tell_end(&mut self, event: Event) {
+        self.end = Some(event);
+    }
+
+    /// Romacs: whether the source is at its end and all of it read.
+    pub fn is_finished(&self) -> bool {
+        self.pipe.is_closed() && self.pipe.is_empty()
+    }
+
+    /// Romacs: send EVENT to the poller registered, if one is.
+    fn post(&self, event: Event) {
+        if let Some(interest) = self.interest.interest.lock().unwrap().as_ref() {
+            interest.poller.post(CompletionPacket::new(event)).ok();
+        }
+    }
+
     /// Try to read from the reader.
     pub fn try_read(&mut self, buf: &mut [u8]) -> usize {
         let waker = Waker::from(self.interest.clone());
+        let mut context = Context::from_waker(&waker);
 
-        match self.pipe.poll_drain_bytes(&mut Context::from_waker(&waker), buf) {
+        match self.pipe.poll_drain_bytes(&mut context, buf) {
             Poll::Pending => 0,
-            Poll::Ready(n) => n,
+            Poll::Ready(0) if !buf.is_empty() => {
+                if let Some(end) = self.end.take() {
+                    self.post(end);
+                }
+                0
+            },
+            Poll::Ready(n) => {
+                // Romacs: the event loop can stop here with more to come, and nothing would call it
+                // back: a read that gave something left no waker. Ask for one, or for another turn.
+                if self.pipe.poll(&mut context).is_ready() {
+                    waker.wake();
+                }
+                n
+            },
         }
     }
 }
