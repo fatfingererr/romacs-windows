@@ -4,6 +4,8 @@
 mod commands;
 pub mod helper;
 pub mod osc;
+#[cfg(windows)]
+mod pipes_windows;
 mod projection;
 pub mod proto;
 mod publication;

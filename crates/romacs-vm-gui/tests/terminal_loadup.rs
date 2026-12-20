@@ -141,6 +141,10 @@ fn a_terminal_over_gnu_lisp_routes_keys_and_keeps_the_minibuffer_s() {
 
 
 #[cfg(unix)]
+const SHELL: &str = "/bin/sh";
+#[cfg(windows)]
+const SHELL: &str = "cmd";
+
 fn real_terminal() -> Vm {
     let mut vm = Vm::new();
     vm.set_frame_geometry(1200, 800, 20, 10).unwrap();
@@ -148,12 +152,47 @@ fn real_terminal() -> Vm {
     let home = home::private_home(&mut vm, "terminal-publication");
     startup::initialize_files(&mut vm, &[]).unwrap();
     let directory = serde_json::to_string(&format!("{}/", home.display())).unwrap();
-    vm.eval_source(&format!("(setq romacs-keeper-enabled nil default-directory {directory}) (setq terminal (romacs-term \"/bin/sh\"))")).unwrap();
+    vm.eval_source(&format!("(setq romacs-keeper-enabled nil default-directory {directory}) (setq terminal (romacs-term \"{SHELL}\"))")).unwrap();
     vm
 }
 
 fn send(vm: &mut Vm, bytes: &[u8]) {
+    #[cfg(windows)]
+    let bytes = &typed(vm, std::str::from_utf8(bytes).unwrap());
     vm.terminal_send(1, bytes).unwrap();
+}
+
+/// What to type on Windows for TEXT: its lines ended by a return, as a console
+/// makes none of a line feed; and for one of these tests' scripts for /bin/sh,
+/// the command that runs the same in PowerShell, which echoes no key, keeps
+/// those typed early, and is one program from the first word to the last.
+#[cfg(windows)]
+fn typed(vm: &mut Vm, text: &str) -> Vec<u8> {
+    if !text.starts_with("stty ") {
+        return text.replace('\n', "\r").into_bytes();
+    }
+    let said = |format: &str, word: &str| {
+        let format = format.replace("\\033", "\x1b").replace("\\r", "").replace("\\n", "\r\n");
+        format!("[Console]::Write('{}')\r\n", format.replace("%s", if word == "\"$key\"" { "' + $key + '" } else { word }))
+    };
+    let script: String = text.trim_end().split(';').map(str::trim).map(|command| match command.split_once(' ') {
+        _ if command == "key=$(dd bs=1 count=1 2>/dev/null)" => "$key = [Console]::ReadKey($true).KeyChar\r\n".into(),
+        Some(("stty", _)) => String::new(),
+        Some(("read", _)) => "while ([Console]::ReadKey($true).Key -ne 'Enter') {}\r\n".into(),
+        Some(("printf", rest)) => {
+            let (format, word) = rest.strip_prefix('\'').and_then(|rest| rest.split_once('\'')).unwrap();
+            said(format, word.trim())
+        }
+        Some(("seq", rest)) => {
+            let (format, count) = rest.strip_prefix("-f '").and_then(|rest| rest.split_once("' ")).unwrap();
+            let name = format.strip_suffix("%04g").unwrap();
+            said(&(1..=count.parse::<u32>().unwrap()).map(|n| format!("{name}{n:04}\\n")).collect::<String>(), "")
+        }
+        _ => panic!("no translation of {command:?}"),
+    }).collect();
+    let folder = printed(vm, "default-directory");
+    std::fs::write(std::path::Path::new(folder.trim_matches('"')).join("run.ps1"), script).unwrap();
+    b"powershell -NoProfile -ExecutionPolicy Bypass -File run.ps1\r".to_vec()
 }
 
 fn terminal_has(vm: &mut Vm, buffer: &str, text: &str) -> bool {
@@ -162,7 +201,7 @@ fn terminal_has(vm: &mut Vm, buffer: &str, text: &str) -> bool {
 }
 
 fn wait_for_terminal(vm: &mut Vm, buffer: &str, text: &str) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(8);
+    let deadline = Instant::now() + Duration::from_secs(if cfg!(windows) { 30 } else { 8 });
     loop {
         let repaint = vm.poll_terminal_output().unwrap();
         if terminal_has(vm, buffer, text) { return repaint; }
@@ -171,7 +210,6 @@ fn wait_for_terminal(vm: &mut Vm, buffer: &str, text: &str) -> bool {
     }
 }
 
-#[cfg(unix)] // the terminal helper
 #[test]
 fn alternate_screen_preserves_buffer_identity_and_routes_keys() {
     let mut vm = real_terminal();
@@ -185,7 +223,6 @@ fn alternate_screen_preserves_buffer_identity_and_routes_keys() {
     wait_for_terminal(&mut vm, active, "KEY_h");
 }
 
-#[cfg(unix)] // the terminal helper
 #[test]
 fn pending_screen_change_blocks_keys_until_the_screen_is_shown() {
     let mut vm = real_terminal();
@@ -211,13 +248,12 @@ fn pending_screen_change_blocks_keys_until_the_screen_is_shown() {
     wait_for_terminal(&mut vm, active, "SEEN_h");
 }
 
-#[cfg(unix)] // the terminal helper
 #[test]
 fn terminal_input_rechecks_the_window_after_reading_or_transforming() {
     let mut vm = real_terminal();
-    vm.eval_source(r#"(setq other (romacs-term "/bin/sh" 2))
+    vm.eval_source(&format!(r#"(setq other (romacs-term "{SHELL}" 2))
                       (defvar yank-transform-functions nil)
-                      (switch-to-buffer terminal)"#).unwrap();
+                      (switch-to-buffer terminal)"#)).unwrap();
     assert_eq!(printed(&mut vm, r"
         (let ((original (symbol-function 'read-event)))
           (unwind-protect
@@ -231,7 +267,6 @@ fn terminal_input_rechecks_the_window_after_reading_or_transforming() {
           (condition-case nil (romacs-term--paste "x" (romacs-term--input-origin)) (user-error 'cancelled)))"#), "cancelled");
 }
 
-#[cfg(unix)] // the terminal helper
 #[test]
 fn terminal_publication_respects_scrollback_in_another_frame() {
     let mut vm = real_terminal();
@@ -260,7 +295,6 @@ fn terminal_publication_respects_scrollback_in_another_frame() {
     assert_eq!(printed(&mut vm, row), "\"FRAME_0030\"");
 }
 
-#[cfg(unix)] // the terminal helper
 #[test]
 fn alternate_refresh_keeps_the_dormant_primary_places() {
     let mut vm = real_terminal();
@@ -292,7 +326,6 @@ fn alternate_refresh_keeps_the_dormant_primary_places() {
         "(t \"kept\" \"ROW_0250\")");
 }
 
-#[cfg(unix)] // the terminal helper
 #[test]
 fn terminal_refresh_publishes_complete_history() {
     let mut vm = real_terminal();
@@ -311,7 +344,6 @@ fn terminal_refresh_publishes_complete_history() {
     }
 }
 
-#[cfg(unix)] // the terminal helper
 #[test]
 fn terminal_publication_repaints_a_visible_clone_once_and_leaves_hidden_text_alone() {
     let mut vm = real_terminal();
@@ -335,7 +367,6 @@ fn terminal_publication_repaints_a_visible_clone_once_and_leaves_hidden_text_alo
     assert!(!wait_for_terminal(&mut vm, "clone", "CLONE_HIDDEN"), "no window shows the shared text");
 }
 
-#[cfg(unix)] // the terminal helper
 #[test]
 fn returning_from_alternate_screen_restores_horizontal_scroll() {
     let mut vm = real_terminal();
@@ -351,7 +382,6 @@ fn returning_from_alternate_screen_restores_horizontal_scroll() {
     assert_eq!(printed(&mut vm, "(window-hscroll pane)"), "17");
 }
 
-#[cfg(unix)] // the terminal helper
 #[test]
 fn alternate_screen_keeps_buffer_locals_intact() {
     let mut vm = real_terminal();

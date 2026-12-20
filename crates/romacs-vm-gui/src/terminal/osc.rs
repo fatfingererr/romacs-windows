@@ -9,6 +9,7 @@
 //!
 //! - `7;file://HOST/PATH` (also `kitty-shell-cwd://`): the working directory,
 //!   PATH percent-decoded; an empty or relative PATH is refused.
+//!   On Windows also `9;9;PATH`, as Microsoft has its shells report it.
 //! - `133;A`, `133;B`, `133;C`, `133;D[;EXIT]`: a prompt starts, its input
 //!   starts, its output starts, the command finished.
 //! - `9;4;STATE[;PERCENT]`: a progress bar (0 clear, 1 normal, 2 error,
@@ -305,6 +306,12 @@ fn parse_cwd(url: &str) -> Option<Osc> {
     let slash = rest.find('/')?;
     let (host, path) = rest.split_at(slash);
     let path = percent_decode(path)?;
+    // `file:///C:/x` names `C:/x`.
+    #[cfg(windows)]
+    let path = match path.as_bytes() {
+        [b'/', drive, b':', ..] if drive.is_ascii_alphabetic() => path[1..].to_owned(),
+        _ => path,
+    };
     if path.contains('\0') || path.chars().any(char::is_control) {
         return None;
     }
@@ -326,6 +333,13 @@ fn parse_mark(rest: &str) -> Option<Mark> {
 fn parse_nine(rest: &str) -> Option<Osc> {
     if let Some(progress) = rest.strip_prefix("4;") {
         return parse_progress(progress);
+    }
+    // What Microsoft has a shell on Windows report, with or without quotes.
+    #[cfg(windows)]
+    if let Some(path) = rest.strip_prefix("9;") {
+        let path = path.trim_matches('"').replace('\\', "/");
+        let whole = path.starts_with("//") || path.as_bytes().get(1..3) == Some(b":/");
+        return (whole && !path.chars().any(char::is_control)).then_some(Osc::Cwd { path, host: None });
     }
     if rest.split_once(';').is_some_and(|(command, _)| CONEMU.contains(&command)) {
         return None;
@@ -472,6 +486,20 @@ mod tests {
         assert_eq!(decode("7;file://localhost/srv"), cwd("/srv", None));
         assert_eq!(decode("7;kitty-shell-cwd://h/x"), cwd("/x", Some("h")));
         for bad in ["7;file://box", "7;file://", "7;http://x/y", "7;/tmp", "7;file:///a%00b", "7;file:///%ff"] {
+            assert_eq!(decode(bad), None, "{bad}");
+        }
+    }
+
+    /// A folder as a shell on Windows reports it.
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_with_a_drive_or_a_share_is_taken() {
+        let cwd = |path: &str| Some(Osc::Cwd { path: path.into(), host: None });
+        assert_eq!(decode("7;file:///C:/a%20b"), cwd("C:/a b"));
+        assert_eq!(decode("9;9;C:\\a b\\"), cwd("C:/a b/"));
+        assert_eq!(decode("9;9;\"C:\\a b\""), cwd("C:/a b"));
+        assert_eq!(decode("9;9;\\\\box\\share"), cwd("//box/share"));
+        for bad in ["9;9;", "9;9;a", "9;9;C:", "9;9;C:\\a\tb"] {
             assert_eq!(decode(bad), None, "{bad}");
         }
     }

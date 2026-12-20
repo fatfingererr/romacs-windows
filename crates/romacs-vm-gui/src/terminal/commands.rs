@@ -2,13 +2,17 @@
 //! deferred connection so session attach never blocks the evaluator thread.
 
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Condvar, Mutex};
 
 use crossbeam_channel::{Receiver, Select, Sender, TryRecvError, TrySendError, bounded};
 use romacs_record::record;
+#[cfg(unix)]
 use rustix::net::{SendFlags, send};
 
+#[cfg(windows)]
+use super::pipes_windows::Stream as UnixStream;
 use super::proto::{CLASS, kind};
 
 /// A send that never waits, and raises no SIGPIPE: `MSG_NOSIGNAL` on Linux.
@@ -32,6 +36,7 @@ fn packet(kind: u16, payload: &[u8]) -> Vec<u8> {
 
 enum Command {
     Record(u16, Vec<u8>),
+    #[cfg(unix)]
     Flush,
 }
 
@@ -69,6 +74,7 @@ impl Wire {
                 self.stream.write_all(&packet(kind, &bytes))?;
                 Ok(kind != kind::CLOSE)
             }
+            #[cfg(unix)]
             Command::Flush => Ok(true),
         }
     }
@@ -89,7 +95,8 @@ pub(crate) struct Commands {
 
 impl Commands {
     fn channels(state: WireState) -> (Self, Receiver<Command>, Receiver<Command>) {
-        let (input, keys) = bounded(64);
+        // On Windows no key is written inline (`try_key`): those a Unix socket would hold wait here.
+        let (input, keys) = bounded(if cfg!(windows) { 1024 } else { 64 });
         let (control, updates) = bounded(4);
         let wire = Arc::new((Mutex::new(state), Condvar::new()));
         (Self { input, control, wire }, keys, updates)
@@ -156,7 +163,15 @@ impl Commands {
         queue(tx, Command::Record(kind, bytes))
     }
 
+    /// Windows: a pipe has no write that never waits, so each key goes by the writer's thread.
+    #[cfg(windows)]
+    #[expect(clippy::unused_self, clippy::unnecessary_wraps, reason = "the Unix one's signature")]
+    fn try_key(&self, _: u16, _: &[u8]) -> Result<bool, String> {
+        Ok(false)
+    }
+
     /// Write a short key directly on the editor thread when the wire is idle.
+    #[cfg(unix)]
     fn try_key(&self, kind: u16, bytes: &[u8]) -> Result<bool, String> {
         let Ok(mut state) = self.wire.0.try_lock() else { return Ok(false) };
         let WireState::Connected(wire) = &mut *state else { return Ok(false) };
