@@ -212,6 +212,9 @@ fn dependencies(workspace: &Path, cargo_home: Option<&Path>, inputs: &[PathBuf],
     for (name, root) in path_dependencies(workspace, manifests.into_iter().chain(configurations).collect()) {
         let mut found = Vec::new();
         walk(&root, &root, foreign, &mut found, watched, seen)?;
+        // Named as on every other system, so the order and the id are theirs.
+        #[cfg(windows)]
+        let found: Vec<PathBuf> = found.into_iter().map(|relative| relative.to_string_lossy().replace('\\', "/").into()).collect();
         files.extend(found.into_iter().map(|relative| (format!("path-dependency {name}/{}", relative.display()), root.join(relative))));
         watched.push(root);
         known.push(name);

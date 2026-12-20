@@ -630,6 +630,8 @@ fn split_steps(window: &[Done], path: &Path, gnu: &Path) -> (Vec<Done>, Vec<Nest
             own.push(step.clone());
         } else {
             let short = nested_name(file, gnu).to_owned();
+            #[cfg(windows)]
+            let short = short.replace('\\', "/");
             let ok = step.ok;
             let failure = (!ok).then(|| format!("line {} form {}: {}", step.line, step.ordinal,
                                                  step.error.as_deref().unwrap_or("(entered, never finished)")));

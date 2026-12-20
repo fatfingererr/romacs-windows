@@ -142,6 +142,9 @@ fn chain_failures(vm: &mut Vm, loadup: &crate::loadup::Loadup, search: &[std::pa
 /// [`lisp_error_fields`] reads back: the place is the drive's data, never
 /// one the message's text names.
 fn placed(message: &str, file: &std::path::Path, line: usize, form: usize) -> String {
+    // As Lisp and its user know the file.
+    #[cfg(windows)]
+    let file = std::path::PathBuf::from(romacs_vm::host::exact_text(file.as_os_str()).unwrap_or_else(|_| file.display().to_string()));
     format!("{}: line {line} form {form}: {message}", file.display())
 }
 
@@ -295,7 +298,12 @@ pub fn initialize_chain(vm: &mut Vm, launch: Launch, font: Option<&str>, dir: &s
         // loadup.el and GNU's subdirs.el step (done by the drive) compute
         // GNU's own load-path; the bundled Lisp follows it.
         let loadup = crate::loadup::drive(vm, dir)?;
+        #[cfg(unix)]
         let bundled: Vec<String> = bundled_load_path(dir)?.iter().map(|p| lisp_string(&p.to_string_lossy())).collect();
+        // Named as Lisp names them: through a link to its folder (an install's
+        // `current`), the tree's own name is one only Windows's calls take.
+        #[cfg(windows)]
+        let bundled = bundled_load_path(dir)?.iter().map(|p| romacs_vm::host::exact_text(p.as_os_str()).map(|p| lisp_string(&p))).collect::<Result<Vec<String>, String>>()?;
         if !bundled.is_empty() {
             vm.eval_source(&format!("(setq load-path (append load-path (list {})))", bundled.join(" ")))?;
         }

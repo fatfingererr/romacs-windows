@@ -84,6 +84,11 @@ fn romacs_rust_definition(cx, object: Value, kind: Value) {
         }
     };
     let Some((file, line, text)) = found else { return Ok(Value::NIL) };
+    // Windows's file!() has its own slashes, and the place the crate was built in.
+    #[cfg(windows)]
+    let file = file.replace('\\', "/");
+    #[cfg(windows)]
+    let file = file.rfind("crates/romacs-vm/").map_or(file.as_str(), |i| &file[i..]);
     let line = match line { Some(n) => Value::integer(n).unwrap(), None => Value::NIL };
     let (file, text) = (cx.make_string(file.as_bytes().to_vec(), true), cx.make_string(text.as_bytes().to_vec(), true));
     let tail = cx.cons(text, Value::NIL);

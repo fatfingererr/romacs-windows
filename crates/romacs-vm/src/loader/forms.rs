@@ -126,6 +126,9 @@ impl File {
             return Ok(());
         };
         let text = self.text(path, pos);
+        // As Lisp and its user know the file, not as Windows's calls do (`\\?\`).
+        #[cfg(windows)]
+        let path = Path::new(&crate::host::lisp_text(path.as_os_str())).to_owned();
         let site = format!("{}: line {} form {}: {}", path.display(), pos.line, pos.ordinal,
                               text.trim().chars().take(180).collect::<String>());
         let message = format!("{site}: {error}");
@@ -143,6 +146,9 @@ fn read_failed(m: &mut Mx<'_, '_, Vm>, file: usize, path: &Path, source: &[u8], 
         let step = vm.loader.enter_step(file, ordinal, byte, line);
         vm.loader.finish_step(step, Some((error, String::new())));
     });
+    // As Lisp and its user know the file, not as Windows's calls do (`\\?\`).
+    #[cfg(windows)]
+    let path = Path::new(&crate::host::lisp_text(path.as_os_str())).to_owned();
     format!("{}: line {line} form {ordinal}: reader: {error}", path.display())
 }
 

@@ -454,7 +454,10 @@ mod tests {
             (defun al-q-error-caller () (condition-case e (eval '(al-q-error 7)) (error (car (cdr e)))))").unwrap();
         let shown = vm.eval_source_raw("(list (al-q-error-caller) (al-q-error-caller))").unwrap();
         let shown = vm.display(shown).unwrap();
+        #[cfg(unix)]
         let wanted = format!("{}/al-q-error.el: line 1 form 1: (error \\\"al-q-error fails\\\"): al-q-error fails", dir.canonicalize().unwrap().display());
+        #[cfg(windows)]
+        let wanted = format!("{}/al-q-error.el: line 1 form 1: (error \\\"al-q-error fails\\\"): al-q-error fails", crate::host::lisp_text(dir.canonicalize().unwrap().as_os_str()));
         assert_eq!(shown, format!("(\"{wanted}\" \"{wanted}\")"), "a load's error stays its text");
         assert!(vm.mutator.propagated_escape.is_none(), "no escape is left behind");
     }
