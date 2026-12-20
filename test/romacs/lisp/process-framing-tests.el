@@ -129,9 +129,12 @@ PROCESS, a listener, has no output of its own to wait for."
 ;; its filter before the send returns, as GNU's wait reads it while a send
 ;; waits; the answer to the whole send comes after.  A timer the send's
 ;; wait runs first holds it while the child writes and reads, so its one
-;; poll finds both the output and room for the rest.
+;; poll finds both the output and room for the rest.  The send must be one
+;; that waits.  Linux's pipe takes 64 KiB; Windows's takes that and one
+;; more write of 64 KiB still on its way (proc_windows/registry.rs), so it
+;; can take all of 70000 bytes at once, before the child has begun.
 (ert-deftest process-framing-a-large-send-hears-what-came-first ()
-  (let* ((size 70000)
+  (let* ((size (if (eq system-type 'windows-nt) (* 200 1024) 70000))
          (said nil)
          (process (make-process :name "process-framing-progress"
                                 :command (list "sh" "-c" (format "echo progress; head -c %d >/dev/null; echo answer; sleep 5" size))

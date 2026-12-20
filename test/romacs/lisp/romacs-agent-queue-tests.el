@@ -1206,10 +1206,13 @@ error event raised on a session, newest first, and `sent' each line written."
                                           root ready))))
         (unwind-protect
             (progn
-              (let ((deadline (+ (float-time) 40.0)))
-                (while (and (< (float-time) deadline)
-                            (not (equal (ignore-errors (with-temp-buffer (insert-file-contents ready) (buffer-string))) "ok")))
-                  (sleep-for 0.02)))
+              ;; Until it says it holds the lock, however long it takes to
+              ;; start, or it ends: without that, nothing below is asked.
+              (let ((deadline (+ (float-time) 300.0))
+                    (holds (lambda () (equal (ignore-errors (with-temp-buffer (insert-file-contents ready) (buffer-string))) "ok"))))
+                (while (and (< (float-time) deadline) (process-live-p proc) (not (funcall holds)))
+                  (sleep-for 0.02))
+                (should (funcall holds)))
               ;; Reads still work while another process holds owner.lock.
               (should (equal (mapcar #'romacs-agent-item-text (romacs-agent-store-queued id)) '("hello")))
               ;; Writes fail with a clear owner-lock error.
