@@ -32,7 +32,7 @@ fn a_temporary_name_can_be_one_that_windows_names_cannot_hold() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
     for prefix in ["/ssh:box:/tmp/x.tmp", " *log*", "c:/no such folder/x"] {
-        assert_eq!(eval(&mut vm, &format!("(let ((n (make-temp-name {prefix:?}))) (list (string-prefix-p {prefix:?} n) (length n)))")),
+        assert_eq!(eval(&mut vm, &format!("(let ((n (make-temp-name {prefix:?}))) (list (equal (substring n 0 {}) {prefix:?}) (length n)))", prefix.len())),
                    format!("(t {})", prefix.len() + 6), "{prefix}");
     }
 }
