@@ -47,10 +47,16 @@ installed the same buffer records (installed VISIT FILE CODING) there.")
         (set-visited-file-modtime old-time)))))
 
 (defun romacs-save--replaces-p (file)
-  "Return non-nil if FILE is saved by Windows's replacement, not a rename."
+  "Return non-nil if FILE is saved by Windows's replacement, not a rename.
+A name that a file name handler serves is renamed by the handler, as on
+any other system.  Where the old file is to become the backup it is not:
+the replacement refuses such a name and leaves the file as it was, and
+`basic-save-buffer-2' then copies the backup and saves again."
   (and (eq system-type 'windows-nt)
        (fboundp 'romacs-replace-file)
-       (not (file-remote-p file))))
+       (not (file-remote-p file))
+       (or romacs-save--backup
+           (not (find-file-name-handler file 'rename-file)))))
 
 (defun romacs-save--move (temp target read-only-ok)
   "Give TEMP the name TARGET, over any file there.

@@ -18,6 +18,12 @@ fn visiting_f() -> (Vm, tempfile::TempDir, PathBuf, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let (f, g) = (root.join("f.txt"), root.join("g.txt"));
+    // Named as Lisp names them, which the hooks compare with.
+    #[cfg(windows)]
+    let (f, g) = {
+        let named = |path: PathBuf| PathBuf::from(super::super::os_windows::lisp_path(path.to_str().unwrap()));
+        (named(f), named(g))
+    };
     std::fs::write(&f, "").unwrap();
     let mut vm = bootstrap(true, true, 0);
     text(&mut vm, &format!(r#"(progn
@@ -152,6 +158,19 @@ fn parked_replacement(mode: &str, quitting: bool) {
                 (when (memq t-replace '(fail ack-fail ack-delegate))
                   (signal 'file-error '("Could not rename"))))
               (t-real-rename old new overwrite))))"#));
+    // Windows puts the new file in the old one's place by a step of its own
+    // (files.el), where no handler serves the name.
+    #[cfg(windows)]
+    text(&mut vm, r#"(progn
+      (fset 't-real-replace (symbol-function 'romacs-replace-file))
+      (fset 'romacs-replace-file
+            (lambda (old new &optional backup read-only-ok)
+              (when (equal new t-f)
+                (setq t-temp old)
+                (sleep-for 0.02)
+                (when (memq t-replace '(fail ack-fail ack-delegate))
+                  (signal 'file-error '("Could not rename"))))
+              (t-real-replace old new backup read-only-ok))))"#);
     let id = TurnId(1);
     let step = vm.run_turn(id, "(setq t-result (condition-case err
                       (progn (with-current-buffer t-fb (save-buffer)) 'ok)
@@ -227,6 +246,13 @@ fn the_renamed_file_supplies_the_time_after_a_handler_writes_it() {
 /// callback sees the destination as it is and explicitly saves Y to it.
 fn replacing_again(site: &str) -> (String, Vec<u8>, usize) {
     let (mut vm, dir, f, _) = visiting_f();
+    #[cfg(windows)]
+    text(&mut vm, r#"(progn
+      (fset 't-replace-file (symbol-function 'romacs-replace-file))
+      (fset 'romacs-replace-file
+            (lambda (old new &optional backup read-only-ok)
+              (when (equal new t-f) (t-nested 'rename))
+              (t-replace-file old new backup read-only-ok))))"#);
     let status = text(&mut vm, &format!(r#"(progn
       (setq t-pause nil t-nest '{site} t-inner nil)
       (setq-local file-precious-flag t)
