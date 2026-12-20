@@ -114,10 +114,17 @@
         ('localname (nth 4 parts))
         (_ (nth 5 parts))))))
 
+(defun romacs-remote--here-p (name)
+  "Return non-nil when NAME is this Windows machine's, by its drive.
+Beside a remote directory \"/etc\" is the other machine's, but no Unix has
+a drive: \"c:/Users\" is here, wherever it is named."
+  (and (eq system-type 'windows-nt) (string-match-p "\\`[a-zA-Z]:[/\\]" name)))
+
 (defun romacs-remote--expand-file-name (name &optional default-dir)
   "Handle `expand-file-name' for remote NAME and DEFAULT-DIR."
   (let ((dir (or default-dir default-directory)))
-    (if (or (romacs-remote-file-p name) (romacs-remote-file-p dir))
+    (if (and (not (romacs-remote--here-p name))
+             (or (romacs-remote-file-p name) (romacs-remote-file-p dir)))
         (romacs--remote-expand-file-name name dir)
       (let ((inhibit-file-name-handlers (cons #'romacs-remote-file-name-handler inhibit-file-name-handlers))
             (inhibit-file-name-operation 'expand-file-name))

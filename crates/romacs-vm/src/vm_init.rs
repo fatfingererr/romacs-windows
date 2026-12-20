@@ -80,6 +80,7 @@ impl Vm {
             remote: std::sync::Arc::new(romacs_remote::client::RemoteManager::default()),
             #[cfg(windows)] // a remote process's ends are the wait registry's, as a child's are
             remote: std::sync::Arc::new(romacs_remote::client::RemoteManager::default()
+                .with_private_files(romacs_remote::client::PrivateFiles { make: crate::host::make_private_file, open: crate::host::open_private_file })
                 .with_pipes(|ours_reads| crate::host::proc_windows::pipe(ours_reads).map(|pipe| (pipe.ours, pipe.theirs)))),
             agent_logs: prim::AgentLogs::default(),
             directory_jobs: crate::worker_jobs::JobTickets::default(),

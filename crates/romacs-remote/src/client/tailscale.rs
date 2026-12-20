@@ -10,17 +10,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const UNREACHABLE_TTL_SECS: u64 = 600;
 
-/// Windows has no mode to give: what is made in [`endpoint_cache_path`]'s
-/// folder there has that folder's rules, which let in this user alone.
-#[cfg(windows)]
-trait Mode {
-    fn mode(&mut self, _mode: u32) -> &mut Self { self }
-}
-#[cfg(windows)]
-impl Mode for fs::DirBuilder {}
-#[cfg(windows)]
-impl Mode for fs::OpenOptions {}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CachedEndpoint {
     pub addr: String,
@@ -39,11 +28,12 @@ fn now_epoch_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-/// In the user's own folder, whatever `XDG_CACHE_HOME` says: the file holds
-/// tokens, and no mode keeps it private elsewhere.
+/// Where Windows's programs keep what is this machine's and this user's; the
+/// file's own rules, not the folder's, keep it private (`private_windows.rs`).
 #[cfg(windows)]
 pub(super) fn endpoint_cache_path() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|dir| PathBuf::from(dir).join("romacs").join("remote-endpoints.json"))
+    let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
+    dir.is_absolute().then(|| dir.join("romacs").join("remote-endpoints.json"))
 }
 
 #[cfg(unix)]
@@ -55,6 +45,8 @@ fn endpoint_cache_path() -> Option<PathBuf> {
 }
 
 pub fn load_endpoint_state(key: &str) -> EndpointState {
+    #[cfg(windows)]
+    use super::private as fs;
     let Some(path) = endpoint_cache_path() else { return EndpointState::Missing };
     let Ok(text) = fs::read_to_string(path) else { return EndpointState::Missing };
     let Ok(root) = serde_json::from_str::<serde_json::Value>(&text) else { return EndpointState::Missing };
@@ -69,6 +61,8 @@ pub fn load_endpoint_state(key: &str) -> EndpointState {
 }
 
 fn write_endpoint_entry(key: &str, value: serde_json::Value) {
+    #[cfg(windows)]
+    use super::private as fs;
     let Some(path) = endpoint_cache_path() else { return };
     if let Some(parent) = path.parent() {
         let _ = fs::DirBuilder::new().recursive(true).mode(0o700).create(parent);

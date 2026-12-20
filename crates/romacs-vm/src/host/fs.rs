@@ -28,7 +28,7 @@ use super::{bytes, os, sys};
 mod side;
 #[cfg(windows)]
 pub use side::{
-    NO_FOLLOW, access, access_rules, case_sensitive, copy_streams, file_mode, replace_file_by, set_access_rules, set_umask, statvfs, streams_fit,
+    NO_FOLLOW, access, access_rules, case_sensitive, copy_streams, file_mode, make_private_file, open_private_file, replace_file_by, set_access_rules, set_umask, statvfs, streams_fit,
     umask,
 };
 #[cfg(windows)]

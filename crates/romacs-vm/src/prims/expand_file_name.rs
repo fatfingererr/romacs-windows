@@ -22,6 +22,12 @@ fn handled(cx: &mut Leaf<'_>, matched: Value, name: Value, default: Value) -> st
     let handler = find_file_name_handler(cx, matched, operation)?;
     if handler == Value::NIL { return Ok(None); }
     if cx.is_native_remote_handler(handler)? {
+        // Beside a remote directory `/etc' is the other machine's, but no
+        // Unix has a drive: `c:/Users' is here, wherever it is named.
+        #[cfg(windows)]
+        if matches!(crate::host::file_names::kind(&crate::host::file_names::forward(&cx.string_bytes(name)?)), crate::host::file_names::Kind::Drive) {
+            return Ok(None);
+        }
         let dir = if default == Value::NIL { cx.variable_or_nil("default-directory")? } else { default };
         return Ok(Some(Ok(Step::Done(cx.remote_expand_file_name(name, dir)?))));
     }

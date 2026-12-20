@@ -108,7 +108,7 @@ pub use fs::case_sensitive;
 #[cfg(target_os = "linux")]
 pub use fs::{directory_flags, filesystem_type};
 #[cfg(windows)]
-pub use fs::{NO_FOLLOW, access_rules, case_sensitive, copy_streams, replace_file_by, set_access_rules, set_umask, streams_fit, umask};
+pub use fs::{NO_FOLLOW, access_rules, case_sensitive, copy_streams, make_private_file, open_private_file, replace_file_by, set_access_rules, set_umask, streams_fit, umask};
 
 pub(crate) use identity::is_local_endpoint;
 #[cfg(windows)]

@@ -191,6 +191,28 @@ pub(super) fn private_file(path: &Path) -> io::Result<bool> {
     identity::is_private(&open(path, READ_CONTROL | FILE_READ_ATTRIBUTES, false)?)
 }
 
+/// A file made at PATH to write, where nothing may be, this user's alone
+/// from the start, whatever its directory's rules are.
+///
+/// # Errors
+/// The call's own, and `PermissionDenied` where no such file can be kept.
+// HOST(acquisition): makes a file name
+pub fn make_private_file(path: &Path) -> io::Result<File> {
+    identity::make_private(path, FILE_GENERIC_WRITE, ALL)
+}
+
+/// The file PATH names, itself and no link to one, opened to read: only
+/// while it is this user's alone.
+///
+/// # Errors
+/// The call's own, and `PermissionDenied` when another may read or change it.
+// HOST(acquisition): opens PATH
+pub fn open_private_file(path: &Path) -> io::Result<File> {
+    let file = open_input(path, NO_FOLLOW)?;
+    identity::private(&file)?;
+    Ok(file)
+}
+
 /// FILE_CS_FLAG_CASE_SENSITIVE_DIR (winnt.h): the directory tells names
 /// apart by case.
 const CASE_SENSITIVE_DIR: u32 = 1;

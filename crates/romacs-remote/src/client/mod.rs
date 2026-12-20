@@ -3,11 +3,16 @@
 pub mod cache;
 pub mod conn;
 pub mod ops;
+#[cfg(windows)]
+#[path = "private_windows.rs"]
+mod private;
 mod procs;
 #[cfg(unix)]
 pub mod pty_bridge;
 pub mod tailscale;
 pub mod transport;
+#[cfg(windows)]
+pub use private::PrivateFiles;
 
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
@@ -104,6 +109,14 @@ impl RemoteManager {
             #[cfg(windows)]
             make_pipe: |_| Err(std::io::ErrorKind::Unsupported.into()),
         }
+    }
+
+    /// With the file of endpoints' tokens kept by FILES.
+    #[cfg(windows)]
+    #[must_use]
+    pub fn with_private_files(self, files: PrivateFiles) -> Self {
+        private::keep(files);
+        self
     }
 
     /// With remote processes' local pipes made by MAKE.
