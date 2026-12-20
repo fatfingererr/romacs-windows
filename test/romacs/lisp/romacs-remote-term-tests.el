@@ -23,6 +23,35 @@
     (should (member "2200" cmd))
     (should (string-match-p "cd /srv/" (car (last cmd))))))
 
+(ert-deftest romacs-remote-term-test-remote-words-are-quoted-for-the-shell-there ()
+  "A remote directory or shell of any name is one word to the shell there.
+That is a POSIX one, whatever this system's quotes for its own."
+  (dolist (name '("/srv/$(touch x)" "/srv/`touch x`" "/srv/a;touch x" "/srv/it's" "/srv/a\"b" "/srv/a\\b" "/srv/two words" "/srv/a&b|c>d"))
+    (let* ((shell-file-name (if (eq system-type 'windows-nt) (getenv "ComSpec") shell-file-name))
+           (sent (car (last (romacs-remote-term--command name (concat "/ssh:box:" name "/") nil nil)))))
+      (should (equal sent (format "cd %s/ 2>/dev/null; exec %s -l"
+                                  (shell-quote-argument name t) (shell-quote-argument name t))))
+      (should-not (string-search "\"/srv" sent)))))
+
+(ert-deftest romacs-remote-term-test-a-home-is-the-shell-s-there ()
+  "A folder in a home is read by the shell there, and the rest of its name is not."
+  (pcase-dolist (`(,local . ,word) '(("~" . "~") ("~/" . "~/") ("~/src/" . "~/src/") ("~bob/a b/" . "~bob/a\\ b/")
+                                     ("~/$(touch x)/" . "~/\\$\\(touch\\ x\\)/") ("" . "~")
+                                     ("~$(touch x)/" . "\\~\\$\\(touch\\ x\\)/") ("/a/~/" . "/a/\\~/")))
+    (should (string-prefix-p (format "cd %s 2>/dev/null; " word)
+                             (car (last (romacs-remote-term--command nil (concat "/ssh:box:" local) nil nil)))))))
+
+(ert-deftest romacs-remote-term-test-plain-session-takes-the-same-way ()
+  "The plain session goes by the hosts its name goes by, and by no other."
+  (let ((cmd (romacs-remote-term--command nil "/ssh:me@gate#22|ssh:[fe80::1]|ssh:box#2200:/srv/" nil nil)))
+    (should (equal (cadr (member "-J" cmd)) "me@gate:22,[fe80::1]"))
+    (should (equal (cadr (member "-p" cmd)) "2200"))
+    (should (equal (car (last cmd 2)) "box")))
+  (should-not (member "-J" (romacs-remote-term--command nil "/ssh:box:/srv/" nil nil)))
+  ;; A host that ssh would take for an option is none, at any place.
+  (dolist (name '("/ssh:-oProxyCommand=x:/srv/" "/ssh:-oProxyCommand=x|ssh:box:/srv/" "/ssh:box|ssh:-v:/srv/" "/docker:--privileged:/srv/" "/srv/"))
+    (should-error (romacs-remote-term--command nil name nil nil) :type 'user-error)))
+
 (ert-deftest romacs-remote-term-test-bridge-falls-back-to-plain-session ()
   "With a bridge the command runs `pty-bridge', the plain session after --."
   (let* ((dir "/ssh:box:/srv/")

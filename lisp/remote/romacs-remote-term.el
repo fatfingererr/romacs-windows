@@ -65,27 +65,52 @@ A fetch's answer fills the buffer only while it is still the latest.")
     (make-directory dir t)
     (format "ControlPath=%s/ssh-%%C" dir)))
 
+(defun romacs-remote--term-jumps (directory)
+  "Return the hosts on the way to remote DIRECTORY's, as ssh's -J has them, or nil."
+  (let ((hops (split-string (substring (nth 5 (romacs-remote-parse directory)) 1 -1) "|")))
+    (and (cdr hops)
+         (mapconcat (lambda (hop)
+                      (pcase-let ((`(,_ ,user ,host ,port) (romacs-remote-parse (format "/%s:/" hop))))
+                        (concat (and user (concat user "@"))
+                                (if (string-search ":" host) (format "[%s]" host) host)
+                                (and port (format ":%s" port)))))
+                    (butlast hops) ","))))
+
+(defun romacs-remote--term-folder (local)
+  "Return folder LOCAL of a remote name as the shell there is to read it.
+All of it is quoted but a home it begins with, `~' or `~USER', which
+only that shell knows."
+  (let ((home (if (string-match "\\`~\\(?:[a-zA-Z_][a-zA-Z0-9_.-]*\\)?\\(?:/\\|\\'\\)" local) (match-end 0) 0)))
+    (concat (substring local 0 home)
+            (and (< home (length local)) (shell-quote-argument (substring local home) t)))))
+
 (defun romacs-remote--term-command (shell directory)
   "Build (PROGRAM . ARGS) launching remote interactive SHELL in DIRECTORY.
 This is the plain session, ending with its link."
-  (let* ((parts (romacs-remote-parse directory))
+  (let* ((parts (or (romacs-remote-parse directory) (user-error "Not a remote directory: %s" directory)))
          (method (nth 0 parts))
          (user (nth 1 parts))
          (host (nth 2 parts))
          (port (nth 3 parts))
          (local (let ((l (nth 4 parts))) (if (string-empty-p l) "~" l)))
+         ;; Read by the shell there, whatever this system's is.
          (sh-cmd (format "cd %s 2>/dev/null; exec %s -l"
-                         (shell-quote-argument local)
+                         (romacs-remote--term-folder local)
                          (if (and (stringp shell) (not (string-empty-p shell)))
-                             (shell-quote-argument shell)
+                             (shell-quote-argument shell t)
                            "${SHELL:-/bin/sh}"))))
     (pcase method
       ((or "docker" "podman")
        (list method "exec" "-it" host "sh" "-c" sh-cmd))
       (_
        (let ((dest (if user (format "%s@%s" user host) host))
-             (args (list "-t" "-o" "ControlMaster=auto" "-o" "ControlPersist=600"
-                         "-o" (romacs-remote--ssh-control-path))))
+             (jumps (romacs-remote--term-jumps directory))
+             ;; Microsoft's ssh shares no connection.
+             (args (if (eq system-type 'windows-nt)
+                       (list "-t" "-o" "ControlMaster=no" "-o" "ControlPath=none")
+                     (list "-t" "-o" "ControlMaster=auto" "-o" "ControlPersist=600"
+                           "-o" (romacs-remote--ssh-control-path)))))
+         (when jumps (setq args (append args (list "-J" jumps))))
          (when port (setq args (append args (list "-p" (number-to-string port)))))
          (cons "ssh" (append args (list dest sh-cmd))))))))
 
@@ -145,7 +170,9 @@ after buffer NAME."
          (target (or target (list "--name" (romacs-remote-term--pty-name
                                              name (romacs-remote-term--base-name dir)))))
          (cmd (romacs-remote-term--command shell dir target bridge))
-         (buf (let ((default-directory (expand-file-name "~")))
+         ;; From a remote buffer `~' is the home there, which no program here can start in.
+         (buf (let* ((default-directory temporary-file-directory)
+                     (default-directory (expand-file-name "~")))
                 (apply #'romacs-term-run-command name (car cmd) (cdr cmd)))))
     (with-current-buffer buf
       (setq default-directory (file-name-as-directory dir))
@@ -160,7 +187,9 @@ numeric ARG N names terminal N.  The session runs in a persistent PTY of
 the remote daemon when it can, so a terminal whose link dropped reopens
 onto the same shell with its recent output."
   (interactive (list nil default-directory current-prefix-arg))
-  (let* ((dir (expand-file-name (or directory default-directory)))
+  (let* ((dir (or directory default-directory))
+         ;; Expanding a remote name can ask its host for a home, and wait for it: ssh does, in the terminal.
+         (dir (if (romacs-remote-file-p dir) dir (expand-file-name dir)))
          (base (romacs-remote-term--base-name dir))
          (name (cond ((numberp arg) (format "%s<%d>" base arg))
                      (arg (generate-new-buffer-name base))
