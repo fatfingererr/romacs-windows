@@ -86,12 +86,24 @@ Its supervisor still runs, and was started by an earlier Romacs, or by one
 opened "as administrator" while this one is not, or the other way round. Stop
 the session where it was started, or sign out of Windows. Its history stays.
 
+Terminals
+---------
+`M-x romacs-term' opens your command prompt. For another shell set
+`romacs-term-shell', to "powershell" say. Closing a terminal ends the shell
+and the console programs in it; a program with a window of its own goes on.
+In a folder of another machine (/ssh:HOST:/...) the terminal is there, by the
+ssh that comes with Windows. It ends when the connection does.
+
+What Windows itself keeps to itself: the mouse in terminal programs, and
+curly underlines. The terminal's folder follows `cd' only where the shell
+reports it, as Microsoft describes for Windows Terminal.
+
 Not there yet on Windows
 ------------------------
-Terminals inside Romacs, network connections from Lisp (and so packages from
-archives, mail and remote files), the browser, worker machines and saved
-images of the machine, which make starting faster on Linux. Romacs says so
-when you ask for one, and in a PDF file's window.
+Terminals that outlive Romacs, network connections from Lisp (and so packages
+from archives, and mail), the browser, worker machines and saved images of the
+machine, which make starting faster on Linux. Romacs says so when you ask for
+one, and in a PDF file's window.
 
 Text that older console programs write in the language of the system, such as
 Chinese from `dir', may show wrong. Programs that write UTF-8 are right.
