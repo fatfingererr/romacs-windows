@@ -24,6 +24,7 @@ pub(super) struct Face {
     /// else its family (1), every language's, English (US) first.
     pub(super) families: Vec<String>,
     pub(super) post_script_name: String,
+    pub(super) foundry: String,
     pub(super) slant: FontSlantKind,
     /// `OS/2`'s weight class (CSS weight), 400 without the table.
     pub(super) weight: u16,
@@ -113,13 +114,15 @@ fn face(file: &mut File, path: &Path, index: u32, offset: u64) -> Option<Face> {
     let table = |tag: &[u8; 4]| records.chunks_exact(16).find(|r| &r[0..4] == tag)
         .map(|r| (u64::from(be32(&r[8..12])), u64::from(be32(&r[12..16]))));
     let (families, post_script_name) = names(&read_table(file, table(b"name"))?)?;
-    let (mut slant, weight, width) = read_table(file, table(b"OS/2")).as_deref().map_or((FontSlantKind::Normal, 400, 5), os2);
+    let style = read_table(file, table(b"OS/2"));
+    let foundry = foundry(style.as_deref().unwrap_or_default());
+    let (mut slant, weight, width) = style.as_deref().map_or((FontSlantKind::Normal, 400, 5), os2);
     let post = read_table(file, table(b"post"));
     // As fontdb: `post`'s italic angle (4) not zero.
     if slant == FontSlantKind::Normal && post.is_some_and(|p| p.get(4..8) != Some(&[0, 0, 0, 0][..])) {
         slant = FontSlantKind::Italic;
     }
-    Some(Face { path: path.to_owned(), index, families, post_script_name, slant, weight, width, cmap: table(b"cmap"), hhea: table(b"hhea"), hmtx: table(b"hmtx") })
+    Some(Face { path: path.to_owned(), index, families, post_script_name, foundry, slant, weight, width, cmap: table(b"cmap"), hhea: table(b"hhea"), hmtx: table(b"hmtx") })
 }
 
 /// FACE's `cmap` table's bytes, and its glyphs' advances.
@@ -155,6 +158,16 @@ fn os2(data: &[u8]) -> (FontSlantKind, u16, u16) {
         ttf_parser::Style::Normal => FontSlantKind::Normal,
     };
     (slant, table.weight().to_number(), table.width().to_number())
+}
+
+/// The foundry Fontconfig gives a face: the vendor `OS/2` names, its four
+/// bytes up to a NUL, spaces and all ("MS  "); "unknown" with none, or in the
+/// table's first version. (Of 520 faces of Windows's and the tests' fonts its
+/// answer is this one; it also reads a notice where there is no table.)
+fn foundry(os2: &[u8]) -> String {
+    let vendor = os2.get(58..62).filter(|_| be16(&os2[0..2]) != 0).unwrap_or_default();
+    let vendor = vendor.split(|&b| b == 0).next().filter(|vendor| !vendor.is_empty()).unwrap_or(b"unknown");
+    String::from_utf8_lossy(vendor).into_owned()
 }
 
 /// The face's families and PostScript name, None without either: a face

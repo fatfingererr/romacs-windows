@@ -60,6 +60,20 @@ fn a_face_listed_unread_tells_its_spacing() {
 
 /// A name that is not ASCII and opens is the editor's to show: its manifest,
 /// not this program's, makes narrow names UTF-8.
+/// The vendor in a font's `OS/2` table, as Fontconfig has it; a spec that
+/// names one lists its faces alone.
+#[test]
+fn a_foundry_is_the_font_s_vendor() {
+    let faces = |foundry: Option<&str>| {
+        let spec = ListSpec { family: Some("Consolas".into()), foundry: foundry.map(Into::into), chars: vec![], langs: vec![] };
+        list_constrained(&spec).unwrap().faces
+    };
+    let all = faces(None);
+    assert!(!all.is_empty() && all.iter().all(|(_, face)| face.foundry.as_deref() == Some("MS  ")));
+    assert_eq!(faces(Some("ms  ")).len(), all.len());
+    assert!(faces(Some("TWR")).is_empty());
+}
+
 #[test]
 fn only_names_freetype_can_open_are_listed() {
     let ascii = std::path::Path::new(r"C:\Windows\Fonts\arial.ttf");

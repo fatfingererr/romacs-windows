@@ -19,8 +19,7 @@
 //!   then the rest in catalog order.
 //!
 //! What it does not answer as Fontconfig would, said where it matters:
-//! no face has a foundry, so a spec naming one lists nothing; languages are
-//! checked through a sample character of a few scripts' languages
+//! languages are checked through a sample character of a few scripts' languages
 //! (`lang_samples`), not orthographies.
 use romacs_display_protocol::font::FontSlantKind;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -43,7 +42,7 @@ pub(crate) struct ListedFace {
     pub slant: FontSlantKind,
     pub width: u16,
     pub spacing: Option<i32>,
-    /// No foundry is known on Windows; `fc_style` is the face's weight, slant
+    /// `foundry` is the font's vendor (`faces::foundry`); `fc_style` is the face's weight, slant
     /// and width in Fontconfig's numerics, as GNU's ftfont.c reads them for a
     /// font-entity.
     pub foundry: Option<String>,
@@ -289,7 +288,7 @@ fn entry(id: usize, found: &faces::Face) -> Option<Entry> {
         width,
         // Read with the coverage, as the face is listed (`State::listed`).
         spacing: None,
-        foundry: None,
+        foundry: Some(found.foundry.clone()),
         fc_style: (fontconfig_weight(weight), fontconfig_slant(slant), fontconfig_width(width)),
     };
     Some(Entry { id, face, families, coverage: None })
@@ -544,15 +543,15 @@ impl FaceList {
 #[expect(clippy::unnecessary_wraps, reason = "the signature it shares with fontconfig_catalog's, where Fontconfig can refuse a pattern")]
 pub(crate) fn list_constrained(spec: &ListSpec) -> Option<FaceList> {
     let mut state = serialize();
-    if spec.foundry.is_some() {
-        // No face has a foundry here: a spec that names one lists nothing.
-        return Some(FaceList::default());
-    }
     let mut chars = spec.chars.clone();
     for lang in &spec.langs {
         chars.extend_from_slice(lang_samples(lang));
     }
-    let listed = state.listed(spec.family.as_deref(), &chars);
+    let mut listed = state.listed(spec.family.as_deref(), &chars);
+    if let Some(foundry) = &spec.foundry {
+        // Without regard to case, as Fontconfig compares it.
+        listed.retain(|(_, face)| face.foundry.as_ref().is_some_and(|name| name.eq_ignore_ascii_case(foundry)));
+    }
     Some(FaceList::new(listed.into_iter().map(|(index, face)| (state.faces[index].id, face)).collect()))
 }
 
