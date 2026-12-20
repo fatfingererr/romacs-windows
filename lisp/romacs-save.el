@@ -85,14 +85,18 @@ a replacement that failed with TEMP's text already at TARGET."
            (ignore-errors (delete-file temp)))
          (if (eq what 'replaced) err (signal (car err) (cdr err))))))))
 
+(defun romacs-save--target (file)
+  "Return the name whose file a save of FILE replaces: FILE, or its link's."
+  (if (and file-preserve-symlinks-on-save (file-symlink-p file))
+      (file-chase-links file)
+    file))
+
 (defun romacs-save--install (pending temp file &optional read-only-ok)
   "Install TEMP at FILE if the PENDING write still owns this visit.
 READ-ONLY-OK is as `romacs-save--move' takes it."
   (let* ((stamp (car pending))
          (late nil)
-         (target (if (and file-preserve-symlinks-on-save (file-symlink-p file))
-                     (file-chase-links file)
-                   file))
+         (target (romacs-save--target file))
          (time (file-attribute-modification-time (file-attributes temp))))
     (unless (and stamp time (equal buffer-file-name file))
       (error "File changed during save of %s" file))
@@ -154,7 +158,7 @@ READ-ONLY-OK lets it replace a read-only file."
             (dolist (old (nth 4 modes))
               (condition-case nil (delete-file old)
                 (file-error nil))))
-          (if (romacs-save--replaces-p file)
+          (if (romacs-save--replaces-p (romacs-save--target file))
               (append (take 3 attributes) '(replace))
             attributes))
       ;; No backup was made, so the next save is to make it.
