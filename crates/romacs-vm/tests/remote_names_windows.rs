@@ -26,6 +26,17 @@ fn a_name_with_a_drive_stays_here_beside_a_remote_directory() {
     }
 }
 
+/// A save of a remote file by replacement makes its temporary file so.
+#[test]
+fn a_temporary_name_can_be_one_that_windows_names_cannot_hold() {
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    for prefix in ["/ssh:box:/tmp/x.tmp", " *log*", "c:/no such folder/x"] {
+        assert_eq!(eval(&mut vm, &format!("(let ((n (make-temp-name {prefix:?}))) (list (string-prefix-p {prefix:?} n) (length n)))")),
+                   format!("(t {})", prefix.len() + 6), "{prefix}");
+    }
+}
+
 /// The folder lets everyone read, and gives that to what is made in it. Run
 /// again alone with that folder for `%LOCALAPPDATA%`, which only a process
 /// of its own can be given.

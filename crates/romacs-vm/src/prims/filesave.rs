@@ -257,7 +257,8 @@ fn make_temp_name(cx, prefix: Value) {
         let path = std::str::from_utf8(&candidate).expect("UTF-8 prefix plus ASCII suffix");
         match host::symlink_metadata(path) {
             Ok(_) => {}
-            Err(e) if crate::host::c_number(&e) == Some(libc::ENOENT) => {
+            // 123, ERROR_INVALID_NAME: no file here has such a name, as one a handler is to make, "/ssh:box:/x".
+            Err(e) if crate::host::c_number(&e) == Some(libc::ENOENT) || cfg!(windows) && e.raw_os_error() == Some(123) => {
                 return Ok(cx.make_string(candidate, !text.is_ascii()));
             }
             Err(e) => return Err(errno(cx, "Creating file name with prefix", &[prefix], &e)),
