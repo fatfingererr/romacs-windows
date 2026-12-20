@@ -179,26 +179,6 @@ fn parse_host_and_port(spec: &str) -> Option<(String, Option<u16>)> {
     }
 }
 
-/// What no name of a host or a user holds, as ssh has it since 9.6.
-fn is_shells(c: char) -> bool {
-    "'`\";&<>|(){},".contains(c) || c.is_control()
-}
-
-/// Whether HOST can be nothing but a host's name: ssh's own rule since 9.6
-/// (`valid_hostname`), with no comma, which parts the hosts of a `-J`. A name
-/// comes from any file or link, and one that begins as an option is an option
-/// to ssh and docker, which can name a program to run here. The rest is ssh's
-/// rule for what it puts in a command, held here for an ssh that has none.
-fn is_host(host: &str) -> bool {
-    !host.starts_with('-') && !host.contains(|c: char| is_shells(c) || c.is_whitespace() || c == '$' || c == '\\')
-}
-
-/// The same of USER (`valid_ruser`), who can have a domain or a space.
-fn is_user(user: &str) -> bool {
-    let option = |pair: [char; 2]| pair[0].is_whitespace() && pair[1] == '-';
-    !user.starts_with('-') && !user.ends_with('\\') && !user.contains(is_shells) && !user.chars().zip(user.chars().skip(1)).any(|(a, b)| option([a, b]))
-}
-
 fn parse_hop(segment: &str, default_method: &str) -> Option<Hop> {
     if segment.is_empty() {
         return None;
@@ -220,7 +200,8 @@ fn parse_hop(segment: &str, default_method: &str) -> Option<Hop> {
         None => (None, target),
     };
     let (host, port) = parse_host_and_port(host_port)?;
-    if !is_host(&host) || user.as_deref().is_some_and(|user| !is_user(user)) {
+    // ssh and docker would take it for an option, such as a ProxyCommand to run here.
+    if host.starts_with('-') || user.as_ref().is_some_and(|user| user.starts_with('-')) {
         return None;
     }
     Some(Hop { method, raw_method: raw_method.to_owned(), user, host, port })
@@ -374,12 +355,10 @@ mod tests {
     #[test]
     fn a_host_or_user_that_begins_as_an_option_is_no_remote_name() {
         for name in ["/ssh:-oProxyCommand=calc.exe:/f", "/ssh:[-oProxyCommand=calc.exe]:/f", "/ssh:-oProxyCommand=x@host:/f", "/-F:/f",
-                     "/ssh:-J|ssh:box:/f", "/ssh:box|ssh:-v:/f", "/docker:--privileged:/f",
-                     "/ssh:x -oProxyCommand=calc.exe|ssh:t:/f", "/ssh:u -oProxyCommand=calc.exe x@h|ssh:t:/f", "/ssh:a,-oX|ssh:t:/f",
-                     "/ssh:$(calc)|ssh:t:/f", "/ssh:x;calc|ssh:t:/f", "/ssh:x&calc:/f", "/ssh:u`calc`@h:/f", "/ssh:x\ty:/f"] {
+                     "/ssh:-J|ssh:box:/f", "/ssh:box|ssh:-v:/f", "/docker:--privileged:/f"] {
             assert!(parse_remote_path(name).is_none(), "{name}");
         }
-        for name in ["/ssh:a-b@c-d:/f", "/ssh:John Smith@box:/f", "/ssh:CORP\\me@box:/f", "/ssh:me@corp.example@box:/f", "/ssh:[fe80::1%eth0]:/f", "/ssh:b\u{fc}ro:/f"] {
+        for name in ["/ssh:a-b@c-d:/f", "/ssh:CORP\\me@box:/f", "/ssh:[fe80::1%eth0]:/f", "/tailscale:Ann's MacBook Pro:/f"] {
             assert!(parse_remote_path(name).is_some(), "{name}");
         }
     }

@@ -428,15 +428,22 @@ drive: \"c:/Users\" is here, wherever it is named."
     (write-region . romacs-remote--write-region))
   "Dispatch alist from Emacs file-name operations to `romacs-remote' handlers.")
 
-;;;###autoload
-(defun romacs-remote--refused-p (name)
-  "Return non-nil when NAME looks remote and is not, its host being none.
-Such a name, as \"/ssh:-v:/f\", is an ordinary one, of no file."
-  (and (stringp name) (string-match-p romacs-remote-file-name-regexp name) (not (romacs-remote-parse name))))
+(defconst romacs-remote--name-queries
+  '(directory-file-name file-accessible-directory-p file-attributes file-directory-p file-executable-p
+    file-exists-p file-modes file-name-as-directory file-name-directory file-name-nondirectory
+    file-readable-p file-regular-p file-symlink-p file-truename file-writable-p)
+  "Operations that only ask about the name which is their first argument.")
 
+(defun romacs-remote--refused-p (operation name)
+  "Return non-nil when OPERATION asks about NAME, which looks remote and is not.
+Such a name, as \"/ssh:-v:/f\", has no host, and is an ordinary one.  Other
+operations have other first arguments: `write-region' a file's text."
+  (and (memq operation romacs-remote--name-queries) (not (romacs-remote-parse name))))
+
+;;;###autoload
 (defun romacs-remote-file-name-handler (operation &rest args)
   "Dispatch Emacs file-name OPERATION on ARGS to the native remote client."
-  (if (or (not romacs-remote-mode) (romacs-remote--refused-p (car args)))
+  (if (or (not romacs-remote-mode) (romacs-remote--refused-p operation (car args)))
       (let ((inhibit-file-name-handlers (cons #'romacs-remote-file-name-handler inhibit-file-name-handlers))
             (inhibit-file-name-operation operation))
         (apply operation args))

@@ -45,6 +45,15 @@ Each operation takes it as it would with no remote files at all."
     (let ((default-directory "/ssh:-v:/f/"))
       (should (equal (expand-file-name "g") (expand-file-name name))))))
 
+(ert-deftest romacs-remote-test-text-that-looks-remote-is-text ()
+  "Text to write, or a command to run, is no name, whatever it looks like."
+  (let ((text "/* -*- Mode: C -*- */"))
+    (should (string-match-p romacs-remote-file-name-regexp text))
+    (cl-letf (((symbol-function 'romacs-remote--write-region) #'list)
+              ((symbol-function 'romacs-remote--process-file) #'list))
+      (should (equal (romacs-remote-file-name-handler 'write-region text nil "/ssh:box:/f") (list text nil "/ssh:box:/f")))
+      (should (equal (romacs-remote-file-name-handler 'process-file text) (list text))))))
+
 (ert-deftest romacs-remote-test-mode-bits ()
   "The modes of a remote file are the ones its attributes show.
 A visited file whose modes read as 0 would be read-only."

@@ -138,12 +138,12 @@ impl Leaf<'_> {
     /// none (`parse_remote_path`) is left to the handler, as an ordinary name.
     pub(crate) fn is_native_remote_handler(&mut self, handler: Value, name: Value) -> std::result::Result<bool, Fault> {
         let sym = self.intern("romacs-remote-file-name-handler");
-        if handler != sym || self.remote_file_p(name)? == Value::NIL {
+        if handler != sym {
             return Ok(false);
         }
         let mode_sym = self.intern("romacs-remote-mode");
         let mode_on = self.variable_value(mode_sym)?.is_none_or(|v| v != Value::NIL);
-        Ok(mode_on)
+        Ok(mode_on && self.remote_file_p(name)? != Value::NIL)
     }
 
     pub(crate) fn remote_read_file_text(
