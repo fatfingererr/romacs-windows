@@ -33,6 +33,17 @@ fn a_plain_name_is_given_only_where_it_names_the_same_file() {
 }
 
 #[test]
+fn only_cmd_itself_is_given_its_command_as_written() {
+    let run = |name: &str| program_line(name.as_bytes(), &[b"/C".to_vec(), b"echo \"a b\"".to_vec()]).unwrap();
+    for name in ["c:/windows/system32/cmd.exe", "c:\\Windows\\System32\\CMD.EXE"] {
+        assert!(run(name).ends_with("\"echo \"a b\"\""), "{}", run(name));
+    }
+    for name in ["c:/git/git-cmd.exe", "c:/tools/notcmd.exe"] {
+        assert!(run(name).ends_with(" /C \"echo \\\"a b\\\"\""), "{}", run(name));
+    }
+}
+
+#[test]
 fn each_kind_of_program_gets_its_own_line() {
     let text = |units: &[u16]| String::from_utf16(units.strip_suffix(&[0]).unwrap_or(units)).unwrap();
     let run = |name: &str, verbatim: bool| {

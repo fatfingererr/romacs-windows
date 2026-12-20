@@ -28,6 +28,14 @@ pub(super) fn new() -> io::Result<OwnedHandle> {
     Ok(job)
 }
 
+/// A new job for one process alone: it ends that one when its last handle
+/// closes, and what the process starts is in no job of ours.
+pub(super) fn lone() -> io::Result<OwnedHandle> {
+    let job = new()?;
+    limit(&job, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK)?;
+    Ok(job)
+}
+
 /// Closing JOB no longer ends what is in it: after the child's normal exit.
 pub(super) fn release(job: &OwnedHandle) -> io::Result<()> {
     limit(job, JOB_OBJECT_LIMIT_BREAKAWAY_OK)

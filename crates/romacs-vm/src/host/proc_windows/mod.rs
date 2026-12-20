@@ -11,10 +11,12 @@
 //! | `children`: each child's process handle and job until it is reaped | the kernel's unreaped child, pinning its pid |
 //! | `socket`: a local stream socket, by Winsock | `std::os::unix::net` |
 //! | `romacs_record::pipe`: the agents' endpoint, a named pipe | the same |
+//! | `helper`: a process that serves this one over two pipes | `romacs_keeper::spawn` with a socket |
 //! | `io`: a source's overlapped reads and writes, on a pipe or a socket | read(2) and write(2) |
 //!
 //! None of it runs Lisp or holds a Lisp value.
 mod children;
+mod helper;
 mod io;
 mod job;
 mod local_pipe;
@@ -25,6 +27,7 @@ mod socket;
 mod spawn;
 
 pub(crate) use children::{TERMINATED, ended, exited_now, forget, interrupt, let_go, terminate, wait, watch};
+pub use helper::{Helper, start_helper};
 pub(crate) use job::outlived;
 pub(crate) use local_pipe::{connect_pipe, listen_pipe};
 pub(crate) use pipe::{child_input, pipe};
@@ -33,4 +36,5 @@ pub(crate) use registry::{
     socket_name, socket_writer, wake, write,
 };
 pub(crate) use socket::{connect, listen};
+pub use spawn::program_line;
 pub(crate) use spawn::{Spawn, spawn};

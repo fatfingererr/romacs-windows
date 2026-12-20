@@ -92,7 +92,7 @@ pub(crate) fn spawn(spec: &Spawn<'_>) -> io::Result<(u32, SourceKey)> {
 }
 
 /// `CreateProcessW` for SPEC, in JOB: the child's process handle and id.
-fn start(spec: &Spawn<'_>, job: &OwnedHandle) -> io::Result<(OwnedHandle, u32)> {
+pub(super) fn start(spec: &Spawn<'_>, job: &OwnedHandle) -> io::Result<(OwnedHandle, u32)> {
     let program = program_path(spec.program)?;
     let args = spec.args.iter().map(|arg| units(arg).ok_or_else(|| refused("an argument is not text Windows can take")))
         .collect::<io::Result<Vec<Vec<u16>>>>()?;
@@ -177,6 +177,30 @@ fn command(name: &[u8], program: Vec<u16>, args: &[Vec<u16>], verbatim: bool) ->
         args => quote::command_line(&program, args)?,
     };
     Ok((program, line))
+}
+
+/// The whole command line that runs PROGRAM, a full Lisp name, with ARGS,
+/// for `CreateProcessW` given no application name: its first word is a full
+/// path in quotes, so nothing is searched. By `command`'s rules: a batch file
+/// runs through this system's cmd.exe, and cmd.exe given `/c' or `/k' and one
+/// command has that command as it was written.
+///
+/// # Errors
+/// A name or argument Windows cannot be given, or that the program's rule
+/// cannot carry.
+// HOST(pure): asks for the system folder's name
+pub fn program_line(program: &[u8], args: &[Vec<u8>]) -> io::Result<String> {
+    let args = args.iter().map(|arg| units(arg).ok_or_else(|| refused("an argument is not text Windows can take")))
+        .collect::<io::Result<Vec<Vec<u16>>>>()?;
+    let file = program.rsplit(|byte| b"/\\".contains(byte)).next().unwrap_or(program);
+    let prompt = file.eq_ignore_ascii_case(b"cmd.exe") && args.len() == 2;
+    let verbatim = prompt && ["/c", "/k"].contains(&String::from_utf16_lossy(&args[0]).to_ascii_lowercase().as_str());
+    let (application, mut line) = command(program, program_path(program)?, &args, verbatim)?;
+    line.pop();
+    let line = String::from_utf16(&line).map_err(io::Error::other)?;
+    // `batch_line` names cmd.exe bare, its full path being the application's name.
+    let Some(rest) = line.strip_prefix("cmd.exe ") else { return Ok(line) };
+    Ok(format!("\"{}\" {rest}", String::from_utf16(&application).map_err(io::Error::other)?))
 }
 
 /// This system's cmd.exe, in the system folder Windows reports, as std

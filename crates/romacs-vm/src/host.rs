@@ -173,6 +173,9 @@ pub use socket::{accept, connect_local, connect_local_nonblocking, keeper_attach
 pub(crate) use socket::{accept, connect_local, listen_local};
 #[cfg(windows)]
 pub(crate) use proc_windows::{connect_pipe, listen_pipe};
+// A terminal's helper, and the line that runs its shell.
+#[cfg(windows)]
+pub use proc_windows::{Helper, program_line, start_helper};
 
 #[cfg(target_os = "macos")]
 pub use proc_table::{ProcessRecord, Task, Usage, process_ids, process_record, process_state};
