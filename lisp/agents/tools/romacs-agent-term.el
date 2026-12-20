@@ -216,8 +216,13 @@ Signals `user-error' if BUFFER is not running."
   "Return the shell executable used to run an initial `term_open' command."
   (or (and (stringp shell) (not (string-empty-p shell)) shell)
       (and (stringp romacs-term-shell) (not (string-empty-p romacs-term-shell)) romacs-term-shell)
+      (and (eq system-type 'windows-nt) (getenv "ComSpec"))
       (let ((env (getenv "SHELL"))) (and (stringp env) (not (string-empty-p env)) env))
       "/bin/sh"))
+
+(defun romacs-agent-term--command-switch (shell)
+  "Return the option by which SHELL takes a command to run."
+  (if (string-match-p "\\(?:\\`\\|[/\\]\\)cmd\\(?:\\.exe\\)?\\'" (downcase shell)) "/c" "-c"))
 
 (defun romacs-agent-term--open (arguments)
   "Open a `romacs-term' buffer according to ARGUMENTS without stealing focus."
@@ -230,9 +235,10 @@ Signals `user-error' if BUFFER is not running."
          (rows (romacs-agent-term--check-dimension (or (romacs-mcp-arg arguments "rows") 24) "rows" 1))
          (has-cmd (and (stringp command) (not (string-empty-p command))))
          (buf-name (generate-new-buffer-name (or raw-name "*romacs-term*")))
+         (runner (and has-cmd (romacs-agent-term--command-shell shell)))
          (buffer (if has-cmd
                      (romacs-term-create-command-buffer
-                      buf-name (romacs-agent-term--command-shell shell) (list "-c" command) dir cols rows focus)
+                      buf-name runner (list (romacs-agent-term--command-switch runner) command) dir cols rows focus)
                    (romacs-term-create-buffer buf-name shell dir cols rows focus))))
     (with-current-buffer buffer
       (setq romacs-agent-term--size (cons cols rows))

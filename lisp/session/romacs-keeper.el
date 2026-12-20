@@ -28,7 +28,9 @@
   "The process that holds what outlives a session."
   :group 'processes)
 
-(defcustom romacs-keeper-enabled (not noninteractive)
+(defcustom romacs-keeper-enabled
+  ;; There is no keeper on Windows yet.
+  (and (not noninteractive) (not (eq system-type 'windows-nt)))
   "Whether this session keeps its resources in a keeper.
 When nil, nothing outlives the session process."
   :type 'boolean)

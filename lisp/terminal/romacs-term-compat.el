@@ -35,13 +35,19 @@
 
 (defun romacs-term--command-script (program args)
   "Create a self-removing executable wrapper script running PROGRAM with ARGS.
-The wrapper ignores any flags appended by the terminal helper (such as `-i')."
+The wrapper ignores any flags appended by the terminal helper (such as `-i').
+On Windows it is no script: the terminal helper itself reads PROGRAM and
+ARGS from it, each whole, and removes it (helper_windows.rs)."
   (let ((file (make-temp-file "romacs-term-cmd-"))
         (ok nil))
     (unwind-protect
-        (let ((cmd (mapconcat #'shell-quote-argument (cons program args) " ")))
+        (let ((cmd (mapconcat #'shell-quote-argument (cons program args) " "))
+              (windows (eq system-type 'windows-nt))
+              (coding-system-for-write (if (eq system-type 'windows-nt) 'utf-8-unix coding-system-for-write)))
           (with-temp-file file
-            (insert "#!/bin/sh\nrm -f -- \"$0\"\nexec " cmd "\n"))
+            (insert (if windows
+                        (concat "#!romacs-term-command\n" (mapconcat #'identity (cons program args) "\0"))
+                      (concat "#!/bin/sh\nrm -f -- \"$0\"\nexec " cmd "\n"))))
           (set-file-modes file #o700)
           (setq ok t)
           file)
