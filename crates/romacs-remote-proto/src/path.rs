@@ -200,6 +200,10 @@ fn parse_hop(segment: &str, default_method: &str) -> Option<Hop> {
         None => (None, target),
     };
     let (host, port) = parse_host_and_port(host_port)?;
+    // ssh and docker would take it for an option, such as a ProxyCommand to run here.
+    if host.starts_with('-') || user.as_ref().is_some_and(|user| user.starts_with('-')) {
+        return None;
+    }
     Some(Hop { method, raw_method: raw_method.to_owned(), user, host, port })
 }
 
@@ -345,6 +349,16 @@ mod tests {
         assert!(parse_remote_path("/etc/hosts").is_none());
         assert!(parse_remote_path("/:/ssh:notremote:/x").is_none());
         assert!(parse_remote_path("//double/slash").is_none());
+    }
+
+    /// A name in a file or a link is no way to give ssh an option.
+    #[test]
+    fn a_host_or_user_that_begins_as_an_option_is_no_remote_name() {
+        for name in ["/ssh:-oProxyCommand=calc.exe:/f", "/ssh:[-oProxyCommand=calc.exe]:/f", "/ssh:-oProxyCommand=x@host:/f", "/-F:/f",
+                     "/ssh:-J|ssh:box:/f", "/ssh:box|ssh:-v:/f", "/docker:--privileged:/f"] {
+            assert!(parse_remote_path(name).is_none(), "{name}");
+        }
+        assert!(parse_remote_path("/ssh:a-b@c-d:/f").is_some());
     }
 
     #[test]
