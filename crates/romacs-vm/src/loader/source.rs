@@ -342,7 +342,6 @@ mod tests {
         assert_eq!(super::find_source(&roots, name, true), Some((bare, false)));
     }
 
-    #[cfg(unix)] // symbolic links made without a privilege
     #[test]
     fn recursion_counts_canonical_files_and_reports_the_innermost_first() {
         let mut vm = crate::Vm::new();
@@ -350,7 +349,10 @@ mod tests {
         let source = dir.path().join("pkg.el");
         let alias = dir.path().join("alias.el");
         std::fs::write(&source, "").unwrap();
+        #[cfg(unix)]
         std::os::unix::fs::symlink(&source, &alias).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_file(&source, &alias).unwrap();
         let path = source.canonicalize().unwrap();
         vm.loader.active.paths = vec![path.clone(); 3];
         assert_eq!(vm.admitted_load(&alias).unwrap().1, path);
@@ -358,6 +360,10 @@ mod tests {
         let active = vm.loader.active.paths.clone();
         let file = path.to_str().unwrap();
         assert_eq!(vm.admitted_load(&alias).unwrap_err(), format!("Recursive load: {file}"));
+        #[cfg(windows)]
+        let file = crate::host::lisp_text(path.as_os_str());
+        #[cfg(windows)]
+        let file = file.as_str();
         let Some(crate::threaded::Escape::Signal(_, data)) = vm.mutator.propagated_escape else { panic!("no recursive load signal") };
         let names = vm.list_values(data).unwrap().into_iter().map(|v| vm.source_string(v).unwrap()).collect::<Vec<_>>();
         assert_eq!(names, ["Recursive load", file, "inner", file, "outer", file, file, file]);

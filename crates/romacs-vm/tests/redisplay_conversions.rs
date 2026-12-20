@@ -723,6 +723,11 @@ fn shows_image(s: &mut Session, file: &str) {
 }
 fn scratch(name: &str) -> String {
     let dir = std::env::temp_dir().join(format!("redisplay-image-{}-{name}", std::process::id()));
+    // Written into Lisp strings, with Lisp's slashes.
+    #[cfg(windows)]
+    let dir = dir.to_str().unwrap().replace('\\', "/");
+    #[cfg(windows)]
+    let dir = std::path::Path::new(&dir);
     dir.display().to_string()
 }
 #[test]

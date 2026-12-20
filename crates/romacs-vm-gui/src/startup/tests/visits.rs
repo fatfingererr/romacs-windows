@@ -294,7 +294,8 @@ fn fileio_modtime_command_save_prompts_and_skips_content_reads() {
     // detected by GNU. The production C-x C-s route must never read it.
     std::fs::write(&file, vec![b'z'; original.len()]).unwrap();
     let stamp = meta.modified().unwrap();
-    std::fs::File::open(&file).unwrap().set_times(std::fs::FileTimes::new().set_modified(stamp)).unwrap();
+    // Windows sets a file's times through a handle that may write.
+    std::fs::File::options().read(true).write(cfg!(windows)).open(&file).unwrap().set_times(std::fs::FileTimes::new().set_modified(stamp)).unwrap();
     printed(&mut vm, "(fset 'insert-file-contents (lambda (&rest args) (signal 'error '(\"CONTENT_READ_FORBIDDEN\")))) nil");
     fileio_native_keys(&mut vm, &[24, 19]);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "localfirst\nsecond\nthird\n", "MTIME_COMMAND_NO_CONTENT_READ");
@@ -310,7 +311,7 @@ fn fileio_modtime_command_save_prompts_and_skips_content_reads() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "localagainfirst\nsecond\nthird\n", "MTIME_CONFIRMED_SAVE");
     assert_eq!(printed(&mut vm, "(verify-visited-file-modtime)"), "t");
     assert_eq!(printed(&mut vm, "(with-current-buffer (window-buffer (minibuffer-window)) (buffer-string))"),
-               format!("\"Wrote {}\"", file.display()), "MTIME_CONFIRMED_NOT_CANCELLED");
+               format!("\"Wrote {}\"", lisp_string(file.to_str().unwrap()).trim_matches('"')), "MTIME_CONFIRMED_NOT_CANCELLED");
     println!("C-x C-s saved unchanged metadata with CONTENT_READ_FORBIDDEN; supersession n/y through native command dispatch");
 }
 
@@ -355,6 +356,9 @@ fn file_identity_gui_hardlink_reuses_native_visit() {
     let sym = file.with_file_name("symlink.org");
     let _ = std::fs::remove_file(&sym);
     symlink(&file, &sym).unwrap();
+    // Off in files.el on Windows, as GNU has it there: asked for here.
+    #[cfg(windows)]
+    printed(&mut vm, "(progn (defvar buffer-file-numbers-unique t) (setq buffer-file-numbers-unique t))");
     for alias in [hard, sym, file.parent().unwrap().join("./notes.org")] {
         visit_files(&mut vm, &[alias]).unwrap();
         assert_eq!(printed(&mut vm, "(eq identity-original (current-buffer))"), "t", "IDENTITY_GUI_HARDLINK_REUSES_NATIVE_BUFFER");
@@ -372,25 +376,40 @@ fn file_identity_gui_adopts_direct_lisp_visit_and_checks_quit() {
     let _ = std::fs::remove_file(&hard);
     std::fs::hard_link(&direct, &hard).unwrap();
     printed(&mut vm, &format!("(setq identity-direct (get-buffer-create (generate-new-buffer-name \"direct\"))) (set-buffer identity-direct) (insert-file-contents {} t) (insert \"live\")", lisp_string(direct.to_str().unwrap())));
+    // Off in files.el on Windows, as GNU has it there: asked for here.
+    #[cfg(windows)]
+    printed(&mut vm, "(progn (defvar buffer-file-numbers-unique t) (setq buffer-file-numbers-unique t))");
     visit_files(&mut vm, &[hard]).unwrap();
     assert_eq!(printed(&mut vm, "(eq identity-direct (current-buffer))"), "t", "IDENTITY_GUI_ADOPTS_DIRECT_LISP_VISIT");
     assert_eq!(printed(&mut vm, "(and (memq identity-direct romacs-gui-visits) (romacs-gui-dirty-p) t)"), "t", "IDENTITY_GUI_ADOPTED_VISIT_REMAINS_DIRTY");
 }
 
-#[cfg(unix)] // mode bits
 #[test]
 fn file_identity_gui_unreadable_duplicate_reports_without_aborting() {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
+    // Everyone, by its SID, is denied the reading of it, or no longer.
+    #[cfg(windows)]
+    let rule = |file: &std::path::Path, args: [&str; 2]| {
+        let told = std::process::Command::new("icacls").arg(file).args(args).output().unwrap();
+        assert!(told.status.success(), "{told:?}");
+    };
     let (mut vm, file) = fileio_fixture("identity-unreadable");
     let denied = file.with_file_name("denied.org");
     let hard = file.with_file_name("denied-hard.org");
     std::fs::write(&denied, "denied").unwrap();
     let _ = std::fs::remove_file(&hard);
     std::fs::hard_link(&denied, &hard).unwrap();
+    #[cfg(unix)]
     std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0o000)).unwrap();
+    #[cfg(windows)]
+    rule(&denied, ["/deny", "*S-1-1-0:(RD)"]);
     assert!(std::fs::read(&denied).is_err(), "IDENTITY_DENIED_FIXTURE_REALLY_UNREADABLE");
     let result = visit_files(&mut vm, &[denied.clone(), denied.clone(), hard]);
+    #[cfg(unix)]
     std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0o600)).unwrap();
+    #[cfg(windows)]
+    rule(&denied, ["/remove:d", "*S-1-1-0"]);
     assert!(result.is_ok(), "IDENTITY_GUI_DUPLICATE_PERMISSION_ERROR_MUST_NOT_ABORT: {result:?}");
     assert_eq!(printed(&mut vm, "(length romacs-gui-visit-errors)"), "3", "IDENTITY_GUI_EACH_DENIED_VISIT_RECORDED");
 }

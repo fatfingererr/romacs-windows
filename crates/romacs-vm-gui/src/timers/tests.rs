@@ -502,6 +502,10 @@ fn a_streaming_process_starves_neither_keys_nor_timers() {
         printed(vm, "(setq timer-list nil timer-idle-list nil bytes 0)");
         // Output for 5 s, faster than its filter, which works on each
         // chunk as a parser does, takes it: the pipe is never empty.
+        #[cfg(windows)]
+        printed(vm, "(make-process :name \"stream\" :command '(\"cmd\" \"/d\" \"/c\" \"for /l %i in () do @echo 0123456789abcdef\")
+                            :filter (lambda (_ s) (dotimes (_ 3000) (setq bytes (+ bytes 0))) (setq bytes (+ bytes (length s)))))");
+        #[cfg(unix)]
         printed(vm, "(make-process :name \"stream\" :command '(\"timeout\" \"5\" \"yes\" \"0123456789abcdef\")
                             :filter (lambda (_ s) (dotimes (_ 3000) (setq bytes (+ bytes 0))) (setq bytes (+ bytes (length s)))))");
         std::thread::sleep(Duration::from_millis(100));

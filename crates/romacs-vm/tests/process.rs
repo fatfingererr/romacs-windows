@@ -284,6 +284,7 @@ fn press_once_drained(signal: &std::sync::Arc<romacs_vm::QuitSignal>, marker: &P
 /// must end within 100 ms of the press in a restored session.
 #[test]
 fn a_quit_in_call_process_keeps_the_output_read() {
+    #[cfg(unix)]
     use romacs_vm::world::{arena, store};
     use std::time::{Duration, Instant};
     let (mut vm, signal, base) = busy_gnu_vm("quit");
@@ -299,7 +300,12 @@ fn a_quit_in_call_process_keeps_the_output_read() {
     std::fs::remove_dir_all(&base).unwrap();
     assert_eq!(value.as_deref(), Ok("(quit 131072)"));
     let latency = ended.saturating_duration_since(pressed_at);
+    // No world images on Windows: the boot ran from source.
+    #[cfg(windows)]
+    let restored = false;
+    #[cfg(unix)]
     let restored = arena::restore_outcome() == arena::Restore::Mapped;
+    #[cfg(unix)]
     if romacs_vm::host::one_test_process() && arena::serves_heap() && !store::disabled() {
         assert!(restored, "the latency trial requires a restored test world");
     }
@@ -422,6 +428,11 @@ fn dropped_vm_children_are_reaped() {
 
 /// Whether PID is still a process, a zombie included: kill(2)'s signal 0.
 fn present(pid: u32) -> bool {
+    // tasklist names the process, or says that none has the number.
+    #[cfg(windows)]
+    return String::from_utf8_lossy(&std::process::Command::new("tasklist").args(["/nh", "/fo", "csv", "/fi", &format!("PID eq {pid}")]).output().unwrap().stdout)
+        .contains(&format!("\"{pid}\""));
+    #[cfg(unix)]
     rustix::process::Pid::from_raw(pid.try_into().unwrap()).is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok())
 }
 
@@ -499,12 +510,20 @@ fn default_filter_output_spends_a_dispatch() {
     assert_eq!(spent("nil"), r#"(4 "abc")"#);
 }
 
-#[cfg(target_os = "linux")] // Linux's: it waits on a worker VM, which macOS lacks.
+#[cfg(any(target_os = "linux", windows))] // Linux's: it waits on a worker VM, which macOS lacks.
 #[test]
 fn a_quit_held_by_a_timer_ends_the_wait() {
     use std::time::{Duration, Instant};
     let (mut vm, signal, base) = busy_gnu_vm("held-quit");
     let begun = base.join("begun");
+    // Windows has no worker VM yet, nor `sleep`: what its waits watch is a ping.
+    #[cfg(windows)]
+    vm.eval_source(&format!(r#"(progn (setq default-directory "c:/")
+        (defun held-quit-work () (let ((end (+ (float-time) 0.02))) (while (< (float-time) end) (file-exists-p "c:/held-quit/none") (file-attributes "c:/"))))
+        (defun held-quit-begun () (write-region "" nil {:?} nil 'silent))
+        (setq held-quit-child (make-process :name "held-quit" :command '("cmd" "/d" "/c" "ping -n 600 127.0.0.1 > nul") :noquery t :connection-type 'pipe)))"#,
+        begun.display().to_string())).unwrap();
+    #[cfg(unix)]
     vm.eval_source(&format!(r#"(progn (setq default-directory "/")
         (defun held-quit-work () (let ((end (+ (float-time) 0.02))) (while (< (float-time) end) (file-exists-p "/held-quit/none") (file-attributes "/"))))
         (defun held-quit-begun () (write-region "" nil {:?} nil 'silent))
@@ -519,6 +538,11 @@ fn a_quit_held_by_a_timer_ends_the_wait() {
         ("sleep-for", "(sleep-for 20)"),
     ];
     let busy_timer = "(run-at-time 0.025 0.025 #'held-quit-work)";
+    #[cfg(windows)]
+    let waits = [waits[1], waits[2], waits[3], waits[4]];
+    #[cfg(windows)]
+    let busy_filter = "(make-process :name \"held-quit-stream\" :command '(\"cmd\" \"/d\" \"/c\" \"for /l %i in () do @echo y\") :noquery t :connection-type 'pipe :filter (lambda (&rest _) (held-quit-work)))";
+    #[cfg(unix)]
     let busy_filter = "(make-process :name \"held-quit-stream\" :command '(\"yes\") :noquery t :connection-type 'pipe :filter (lambda (&rest _) (held-quit-work)))";
     let mut failures = Vec::new();
     for (source, setup) in [("a timer", busy_timer), ("a filter", busy_filter), ("nothing", "nil")] {

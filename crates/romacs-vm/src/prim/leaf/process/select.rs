@@ -240,10 +240,10 @@ impl Vm {
     }
 }
 
-#[cfg(unix)]
 #[cfg(test)]
 mod tests {
     use super::{Leaf, Value, Vm, sp};
+    #[cfg(unix)]
     use std::os::fd::AsFd;
 
     fn pipe(cx: &mut Leaf<'_>) -> Value {
@@ -264,7 +264,20 @@ mod tests {
         let (waited, _) = cx.select_set(nil, false, nil, None, false);
         assert!(cx.process_channels_quiet());
         let Some(writer) = cx.channel(ready).and_then(|c| c.child_stdout.as_ref()) else { panic!("pipe writer") };
+        #[cfg(unix)]
         assert_eq!(sp::write(writer.as_fd(), b"x")?, 1);
+        // A child's end is the child's plain handle on Windows.
+        #[cfg(windows)]
+        {
+            let sp::endpoint::Endpoint::Handle(end) = writer else { panic!("a child's end") };
+            assert_eq!(std::io::Write::write(&mut std::fs::File::from(end.try_clone()?), b"x")?, 1);
+        }
+        // A write reaches the other end by the kernel's thread on Windows.
+        #[cfg(windows)]
+        for _ in 0..5000 {
+            if !cx.process_channels_quiet() { break; }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         assert!(!cx.process_channels_quiet());
         let events = sp::poll_now(&waited)?;
         assert_eq!(events.len(), 2);

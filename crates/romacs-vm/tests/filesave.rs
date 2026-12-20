@@ -10,6 +10,8 @@ fn eval(vm: &mut Vm, source: &str) -> String {
 fn q(p: &Path) -> String {
     serde_json::to_string(p.to_str().unwrap()).unwrap()
 }
+#[cfg(windows)]
+use eval as filesave_eval;
 struct Fixture(PathBuf);
 impl Fixture {
     fn new(name: &str) -> Self {
@@ -203,9 +205,13 @@ fn filesave_temp_name_does_not_create_or_expand() {
     );
 }
 
-#[cfg(unix)] // mode bits
 #[test]
 fn filesave_faults_and_handler_reentry() {
+    /// A name said back, without the drive that Windows expands it onto.
+    #[cfg(windows)]
+    fn eval(vm: &mut Vm, source: &str) -> String {
+        self::filesave_eval(vm, source).replace("\"c:/", "\"/")
+    }
     let mut vm = Vm::new();
     for form in [
         "(file-writable-p 1)",
@@ -270,7 +276,15 @@ fn filesave_faults_and_handler_reentry() {
     let f = Fixture::new("handler");
     let file = f.path("file");
     std::fs::write(&file, "handler").unwrap();
+    #[cfg(unix)]
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
+    // The folder's access rules give the file its mode on Windows.
+    #[cfg(windows)]
+    let mode = eval(&mut Vm::new(), &format!("(file-modes {})", q(&file)));
+    #[cfg(windows)]
+    assert!(mode.parse::<u32>().is_ok_and(|mode| mode & 0o600 == 0o600), "{mode}");
+    #[cfg(unix)]
+    let mode = "416";
     assert_eq!(
         eval(
             &mut vm,
@@ -280,7 +294,7 @@ fn filesave_faults_and_handler_reentry() {
     );
     assert_eq!(
         eval(&mut vm, &format!("(file-modes {})", q(&file))),
-        "416",
+        mode,
         "HANDLER_REENTRY_INHIBITED"
     );
 }

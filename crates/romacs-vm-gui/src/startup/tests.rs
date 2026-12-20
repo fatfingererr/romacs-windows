@@ -12,6 +12,12 @@ use std::os::unix::fs::symlink;
 #[cfg(windows)]
 use crate::os_windows::symlink;
 
+/// A path's text as Lisp has it on Windows.
+#[cfg(windows)]
+fn lisp_string(text: &str) -> String {
+    super::arguments::lisp_string(&crate::os_windows::lisp_path(text))
+}
+
 fn printed(vm: &mut Vm, source: &str) -> String {
     let value = vm
         .eval_source(source)

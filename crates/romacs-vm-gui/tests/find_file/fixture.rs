@@ -2,6 +2,9 @@ use romacs_vm::{CommandEvent, HostEvent, HostFrame, HostInput, Vm};
 use std::{cell::RefCell, collections::VecDeque, path::PathBuf, rc::Rc};
 
 pub(super) fn quoted(value: &str) -> String {
+    // A path's text as Lisp has it.
+    #[cfg(windows)]
+    let value = &super::os_windows::lisp_path(value);
     serde_json::to_string(value).unwrap()
 }
 pub(super) struct Fixture {

@@ -146,10 +146,14 @@ fn a_contained_surface_hits_only_its_picture() {
 /// pointer over its glyph is over no surface; one with a texture is hit as
 /// the renderer places it. (Its device is the DMA-BUF importer's, Linux's
 /// alone.)
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn a_surface_with_no_texture_is_no_hit() {
-    let Some((device, queue)) = crate::external_frames::helper_tests::importing_device() else {
+    #[cfg(target_os = "linux")]
+    use crate::external_frames::helper_tests::importing_device;
+    #[cfg(windows)]
+    let importing_device = || romacs_renderer_wgpu::gpu_policy::test_gpu::renderer_device("Romacs Surface Hit Test");
+    let Some((device, queue)) = importing_device() else {
         println!("skipped: no GPU");
         return;
     };

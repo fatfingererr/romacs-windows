@@ -390,6 +390,9 @@ fn a_romacs_file_that_signals_is_reported_not_fatal() {
 fn loadup_load_path_finds_every_gnu_file_before_bundled_lisp() {
     let dir = lisp_dir().canonicalize().unwrap();
     let bundled = bundled_load_path(&dir).unwrap();
+    // `load-path` has them as Lisp names them.
+    #[cfg(windows)]
+    let bundled: Vec<std::path::PathBuf> = bundled.iter().map(|p| crate::os_windows::lisp_path(&p.to_string_lossy()).into()).collect();
     let in_vm = dir.clone();
     let romacs = bundled.clone();
     let (obsolete, path, collisions) = on_evaluator(move || {

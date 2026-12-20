@@ -59,6 +59,7 @@ impl Fixture {
     fn new_in(base: &std::path::Path) -> Self {
         #[cfg(unix)]
         use std::os::unix::fs::PermissionsExt;
+        #[cfg_attr(windows, expect(unused_mut, reason = "only a mode is set on it"))]
         let mut scratch = tempfile::Builder::new();
         #[cfg(unix)]
         scratch.permissions(std::fs::Permissions::from_mode(0o700));
@@ -288,6 +289,31 @@ fn filename_case_asks_the_filesystem() {
     let calls: Vec<String> = names.iter().map(|name| format!("(file-name-case-insensitive-p {})", serde_json::to_string(name).unwrap())).collect();
     let answer = if folds { "t" } else { "nil" };
     assert_eq!(eval(&mut Vm::new(), &format!("(list {})", calls.join(" "))), format!("({answer} {answer} {answer})"));
+}
+/// Windows asks the directory: a name in another case is the same file, but
+/// in a directory told to tell case apart (as `fsutil` and WSL tell one).
+#[cfg(windows)]
+#[test]
+fn filename_case_asks_the_filesystem() {
+    let fixture = Fixture::new();
+    std::fs::write(fixture.probe.join("Abc"), b"").unwrap();
+    assert!(fixture.probe.join("ABC").exists(), "the directory folds case");
+    let asked = |names: &[std::path::PathBuf]| {
+        let calls: Vec<String> = names.iter().map(|name| format!("(file-name-case-insensitive-p {})", serde_json::to_string(name).unwrap())).collect();
+        eval(&mut Vm::new(), &format!("(list {})", calls.join(" ")))
+    };
+    assert_eq!(asked(&[fixture.probe.clone(), fixture.probe.join("Abc"), fixture.probe.join("missing/nested")]), "(t t t)");
+    let apart = fixture.probe.join("apart");
+    std::fs::create_dir(&apart).unwrap();
+    let told = std::process::Command::new("fsutil").args(["file", "setCaseSensitiveInfo"]).arg(&apart).arg("enable").output().unwrap();
+    // Some Windows lets only an administrator tell one so.
+    if !told.status.success() {
+        println!("a directory that tells case apart: not asked, {}", String::from_utf8_lossy(&told.stdout));
+        return;
+    }
+    std::fs::write(apart.join("Abc"), b"").unwrap();
+    assert!(!apart.join("ABC").exists(), "the directory tells case apart");
+    assert_eq!(asked(&[apart.clone(), apart.join("Abc"), apart.join("missing/nested"), fixture.probe.clone()]), "(nil nil nil t)");
 }
 #[test]
 fn filename_case_handler_gets_expanded_name() {

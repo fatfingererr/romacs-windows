@@ -153,6 +153,26 @@ mod tests {
         assert!(matches!(sample(), Wake::Process));
     }
 
+    /// As Unix's, its process a child that says back what it is told.
+    #[cfg(windows)]
+    #[test]
+    fn expired_wait_samples_keys_then_native_then_process_output() {
+        let _guard = crate::watchdog::lock_tests();
+        let wake = HostWake::default();
+        let ready = wake.ready();
+        let (keys, input) = bounded(1);
+        let mut children = crate::children::Children::new(1);
+        let processes = children.sources();
+        let sample = || wait(&input, &ready, Some(Duration::ZERO), &processes);
+        assert!(matches!(sample(), Wake::Timeout));
+        children.speak(0);
+        wake.wake();
+        keys.send(InputEvent::WindowClose { emacs_frame_id: 0 }).unwrap();
+        assert!(matches!(sample(), Wake::Input(_)));
+        assert!(matches!(sample(), Wake::Native));
+        assert!(matches!(sample(), Wake::Process));
+    }
+
     #[test]
     fn input_has_priority_and_idle_waits_timeout_cleanly() {
         let _guard = crate::watchdog::lock_tests();

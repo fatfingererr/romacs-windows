@@ -334,12 +334,10 @@ pub(super) fn list_directory(cx: &mut Leaf<'_>, directory: Value, file: Value, s
 pub(super) mod wait_tests {
     //! Directory listings that wait off the editor (`filename.rs`): a held
     //! listing parks its turn, peers run, and its release answers in place.
-    #[cfg(unix)]
     use romacs_core::{Step, TurnId, Wait, Woke};
     #[cfg(unix)]
     use std::os::unix::ffi::OsStrExt;
     use std::path::Path;
-    #[cfg(unix)]
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
@@ -373,16 +371,30 @@ pub(super) mod wait_tests {
     }
 
     /// DIR with a, b, c.txt (5 bytes), the directory d.txt, é and byte 0xff,
-    /// which no Windows name holds: the tests of it are Unix's.
-    #[cfg(unix)]
+    /// which no Windows name holds: ÿ there.
     fn corpus(dir: &Path) -> String {
         std::fs::write(dir.parent().unwrap().join("test-hold"), "").unwrap();
         std::fs::create_dir_all(dir.join("d.txt")).unwrap();
+        #[cfg(windows)]
+        for name in ["b", "a", "\u{e9}", "\u{ff}"] {
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+        #[cfg(unix)]
         for name in [&b"b"[..], b"a", "\u{e9}".as_bytes(), b"\xff"] {
             std::fs::write(dir.join(std::ffi::OsStr::from_bytes(name)), "").unwrap();
         }
         std::fs::write(dir.join("c.txt"), "hello").unwrap();
+        #[cfg(windows)]
+        return format!("{:?}", lisp(dir));
+        #[cfg(unix)]
         format!("{:?}", dir.to_str().unwrap())
+    }
+
+    /// PATH as Lisp expands it on Windows: its slashes, a small drive letter.
+    #[cfg(windows)]
+    fn lisp(path: &Path) -> String {
+        let name = path.to_str().unwrap().replace('\\', "/");
+        name[..1].to_lowercase() + &name[1..]
     }
 
     pub(crate) fn appears(path: &Path) {
@@ -391,7 +403,6 @@ pub(super) mod wait_tests {
     }
 
     /// Run FORM as ID, asserting it parked inside the held listing of DIR.
-    #[cfg(unix)]
     fn parked(vm: &mut crate::Vm, id: TurnId, form: &str, dir: &Path) -> Step {
         let step = vm.run_turn(id, form).unwrap();
         assert!(matches!(step, Step::Waiting(Wait::Poll { .. })), "the listing ran in place: {step:?}");
@@ -400,7 +411,6 @@ pub(super) mod wait_tests {
     }
 
     /// Resume ID until it ends, collecting between wakes; answer its parks.
-    #[cfg(unix)]
     fn resumed(vm: &mut crate::Vm, id: TurnId, mut step: Step) -> usize {
         let mut parks = 0;
         while let Step::Waiting(Wait::Poll { fds, .. }) = &step {
@@ -418,8 +428,12 @@ pub(super) mod wait_tests {
     }
 
     /// LISTING held while a peer runs and the heap collects, then released.
-    #[cfg(unix)]
     fn held_then_released(listing: &str, check: &str, expected: &str) {
+        #[cfg(windows)]
+        let expected = expected.replace("4194303", "255");
+        // A user is a SID, text, on Windows.
+        #[cfg(windows)]
+        let check = &check.replace("integerp", "stringp");
         let tmp = tempfile::TempDir::new().unwrap();
         let dir = tmp.path().join("held");
         let form = format!("(setq r {})", listing.replace("DIR", &corpus(&dir)));
@@ -432,14 +446,12 @@ pub(super) mod wait_tests {
         assert_eq!(text(&mut vm, check), expected);
     }
 
-    #[cfg(unix)]
     #[test]
     fn directory_files_waits_and_answers_sorted_exact_bytes() {
         held_then_released(r#"(directory-files DIR nil "\\`[^.]")"#, "(mapcar (lambda (s) (append s nil)) r)",
             "((97) (98) (99 46 116 120 116) (100 46 116 120 116) (233) (4194303))");
     }
 
-    #[cfg(unix)]
     #[test]
     fn directory_files_and_attributes_waits_and_answers_attributes() {
         held_then_released(r#"(directory-files-and-attributes DIR nil "\\.txt\\'" nil 'integer)"#,
@@ -448,7 +460,6 @@ pub(super) mod wait_tests {
             "(((\"c.txt\") (\"d.txt\" . t)) 5 t)");
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_quit_stops_the_held_listing_and_another_runs_after() {
         let tmp = tempfile::TempDir::new().unwrap();
@@ -491,7 +502,6 @@ pub(super) mod wait_tests {
         assert_eq!(text(&mut vm, &check), r#"("xxx" (97 4194303 122) 3 12 t t)"#);
     }
 
-    #[cfg(unix)]
     #[test]
     fn file_attributes_quits_while_held_then_answers_nil_for_a_missing_file() {
         let tmp = tempfile::TempDir::new().unwrap();
@@ -517,7 +527,6 @@ pub(super) mod wait_tests {
 
     /// Completion scans (`filename.rs`) of a held directory: the empty
     /// prefix and a case-sensitive prefix park like a listing.
-    #[cfg(unix)]
     mod completions {
         use super::{appears, corpus, held_then_released, parked, resumed, text, vm};
         use romacs_core::{Step, TurnId, Woke};
@@ -547,7 +556,10 @@ pub(super) mod wait_tests {
             let tmp = tempfile::TempDir::new().unwrap();
             std::fs::write(tmp.path().join("test-hold"), "").unwrap();
             let missing = tmp.path().join("held-missing");
+            #[cfg(unix)]
             let slashed = format!("{:?}", format!("{}/", missing.display()));
+            #[cfg(windows)]
+            let slashed = format!("{:?}", super::lisp(&missing) + "/");
             let form = format!(r#"(setq r (let ({PLAIN}) (condition-case e (file-name-all-completions "" {slashed})
                 (file-missing (list (car e) (nth 1 e) (equal (nth 3 e) {slashed}))))))"#);
             let mut vm = vm();
@@ -599,11 +611,12 @@ pub(super) mod wait_tests {
     /// Dired's account-name tables (`romacs-dired.el`) under a parked
     /// `file-attributes`: built in the turn, they outlive collection and
     /// answer fresh strings, each table only for its own ID.
-    #[cfg(unix)]
     mod name_tables {
         use super::{parked, resumed, text, vm};
+        #[cfg_attr(windows, expect(unused_imports, reason = "the tests of ids that are numbers"))]
         use romacs_core::{Step, TurnId};
 
+        #[cfg(unix)] // ids that are numbers
         /// One held `(file-attributes f 'string)` under Dired's fresh tables
         /// after PRIME fills them, collecting while a peer runs. Leaves
         /// (ATTRIBUTES USERS . GROUPS) in `r` beside `ids` and the tableless
@@ -640,6 +653,7 @@ pub(super) mod wait_tests {
             assert_eq!(text(&mut vm, r#"(list (stringp (nth 2 r)) (intern-soft "romacs--file-attribute-names"))"#), "(t nil)");
         }
 
+        #[cfg(unix)] // ids that are numbers
         #[test]
         fn primed_names_answer_only_their_own_ids_as_fresh_strings_in_one_park() {
             let (mut vm, parks) = named(r#"(puthash (nth 2 ids) (copy-sequence "uλ") (car names))
@@ -655,6 +669,7 @@ pub(super) mod wait_tests {
             assert_eq!(parks, 1, "a primed name needs no second job");
         }
 
+        #[cfg(unix)] // ids that are numbers
         #[test]
         fn a_group_lookup_keeps_the_cached_user_and_the_original_row() {
             let (mut vm, _) = named(r#"(puthash (nth 2 ids) (copy-sequence "userλ") (car names))"#);
@@ -666,6 +681,7 @@ pub(super) mod wait_tests {
             assert_eq!(text(&mut vm, check), "(t t t nil nil t)");
         }
 
+        #[cfg(unix)] // ids that are numbers
         #[test]
         fn fresh_tables_keep_host_names_and_answer_fresh_copies() {
             let (mut vm, parks) = named("");

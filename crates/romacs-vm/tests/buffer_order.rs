@@ -8,9 +8,21 @@ mod gnu_lisp;
 #[path = "support/gnu_batch.rs"]
 mod gnu_batch;
 use gnu_lisp::gnu_lisp;
+#[cfg(unix)]
 use romacs_vm::world::store::World;
 use std::path::Path;
 include!("support/eval_printed.rs");
+
+/// No world images on Windows, so the test of one boots from source, as on
+/// macOS, and never asks this.
+#[cfg(windows)]
+struct World;
+#[cfg(windows)]
+impl World {
+    fn for_test<T>(_: std::path::PathBuf, _: &[String], _: impl FnOnce() -> Result<(romacs_vm::Vm, T), String>) -> Result<(romacs_vm::Vm, T), String> {
+        Err("no world images on Windows".into())
+    }
+}
 
 /// The names of the `bo-` buffers in `buffer-list`'s order: only those, as
 /// each engine may make buffers of its own as it runs.

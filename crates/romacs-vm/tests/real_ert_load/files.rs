@@ -1,5 +1,10 @@
 //! Rebuild each filesystem fixture before each evaluator reads or modifies it.
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
+#[cfg(windows)]
+use super::os_windows::{MetadataExt, PermissionsExt, symlink};
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
 use std::path::Path;
 
 pub(super) fn links(dir: &Path) {
@@ -13,7 +18,7 @@ pub(super) fn links(dir: &Path) {
         std::fs::File::options().write(true).open(dir.join(name)).unwrap().set_times(times).unwrap();
     }
     for (target, name) in [("a", "ln"), ("sub", "dl"), ("absent", "dangling")] {
-        std::os::unix::fs::symlink(target, dir.join(name)).unwrap();
+        symlink(target, dir.join(name)).unwrap();
     }
 }
 
@@ -82,7 +87,7 @@ pub(super) fn handlers(dir: &Path) {
     for (name, text) in [("rt-h-a", "hello\n"), ("rt-h-sub/inner", "inner\n"), ("plain", "plain\n")] {
         std::fs::write(dir.join(name), text).unwrap();
     }
-    std::os::unix::fs::symlink("rt-h-a", dir.join("rt-h-link")).unwrap();
+    symlink("rt-h-a", dir.join("rt-h-link")).unwrap();
 }
 
 pub(super) fn handlers_snapshot(dir: &Path) -> Vec<String> {

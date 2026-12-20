@@ -17,7 +17,6 @@ use romacs_display_protocol::font::{
 };
 use romacs_display_protocol::types::{FaceId, Px};
 
-#[cfg(unix)]
 fn resolved_test_font(family: &str, weight: u16, size: f32) -> Option<ResolvedFont> {
     let request = romacs_font::FontRequest::new(family, size).with_weight(weight);
     romacs_font::FontResolver::new()
@@ -83,7 +82,6 @@ pub(super) fn test_resolved_font(
 }
 
 /// Keep the resolver's weight and exact file identity, with known test metrics.
-#[cfg(unix)]
 fn primary_face(resolved: ResolvedFont, pixel_size: f32) -> ResolvedFont {
     let asset = FontFileAsset::from_identity(&resolved.identity).expect("file-backed primary face");
     ResolvedFont {
@@ -380,7 +378,7 @@ fn frame_font_installation_invalidates_atlas_on_catalog_generation_change() {
     assert_eq!(atlas.cached_char_width, None, "a new catalog clears it");
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn renderer_keeps_missing_ascii_on_primary_font() {
     use super::SingleCharGlyph;
@@ -422,7 +420,6 @@ fn renderer_keeps_missing_ascii_on_primary_font() {
     assert!(result.pixel_data.contains(&255));
 }
 
-#[cfg(unix)]
 #[test]
 fn renderer_uses_layouts_published_fixed_cell_advance() {
     use super::SingleCharGlyph;
@@ -449,7 +446,6 @@ fn renderer_uses_layouts_published_fixed_cell_advance() {
     assert_eq!(Px(glyph.x_advance), Px(cell));
 }
 
-#[cfg(unix)]
 #[test]
 #[tracing_test::traced_test]
 fn renderer_replays_named_instance_weight_on_the_exact_raw_face() {
@@ -483,7 +479,6 @@ fn renderer_replays_named_instance_weight_on_the_exact_raw_face() {
 /// A bold face set in a family that has no bold one is emboldened, as
 /// fontconfig's `embolden' has cairo do for GNU; a regular request on the
 /// same face, or a bold request on a bold face, is drawn as the face is.
-#[cfg(unix)]
 #[test]
 #[tracing_test::traced_test]
 fn a_bold_request_on_a_regular_face_is_emboldened() {

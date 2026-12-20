@@ -271,8 +271,10 @@ fn advice_cannot_skip_the_copy_before_the_delete() {
 
 /// A reader process the test owns: killed and reaped if it is still
 /// running when dropped, so a failed case never leaves it blocked in open.
+#[cfg(unix)]
 struct Reader(std::process::Child);
 
+#[cfg(unix)]
 impl Reader {
     /// Its exit status within five seconds, else None (it is then killed).
     fn finish(&mut self) -> Option<std::process::ExitStatus> {
@@ -285,6 +287,7 @@ impl Reader {
     }
 }
 
+#[cfg(unix)]
 impl Drop for Reader {
     fn drop(&mut self) {
         if self.0.try_wait().ok().flatten().is_none() {
@@ -298,6 +301,7 @@ impl Drop for Reader {
 /// it and leaves it a FIFO, as GNU's does (Sol r2 S4): only a regular
 /// destination is truncated. An engine that never opens the FIFO fails the
 /// case within five seconds rather than hanging it (Sol r3 S6).
+#[cfg(unix)] // a FIFO
 #[test]
 fn copy_file_onto_a_fifo_writes_through_it() {
     let mut vm = gnu_lisp::gnu_lisp(&[]);

@@ -127,6 +127,9 @@ fn values(name: &str, expressions: &[String], gnu: bool) -> (Vec<Result<String, 
     let source = |index: usize, expression: &str, side: &str| {
         let directory = base.join(format!("{index}-{side}"));
         std::fs::create_dir_all(&directory).unwrap();
+        // Written into a Lisp string, with Lisp's slashes.
+        #[cfg(windows)]
+        let directory = std::path::PathBuf::from(directory.to_str().unwrap().replace('\\', "/"));
         format!("(progn (setq default-directory \"{}/\") (prin1-to-string (condition-case e {expression} (error (list 'signal (car e))))))", directory.display())
     };
     vm.eval_source(PROLOGUE).unwrap();

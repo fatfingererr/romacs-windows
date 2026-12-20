@@ -419,7 +419,10 @@ mod tests {
         vm.set_collection_floor(1);
         vm.set_frame_geometry(1600, 1000, 20, 10).unwrap();
         crate::startup::initialize(&mut vm).unwrap();
+        #[cfg(unix)]
         let path = serde_json::to_string(file.to_str().unwrap()).unwrap();
+        #[cfg(windows)]
+        let path = serde_json::to_string(&crate::os_windows::lisp_path(file.to_str().unwrap())).unwrap();
         vm.eval_source(&format!("(romacs-gui-visit-file {path} \"notes.org\")")).unwrap();
         let shown = vm.eval_source(&format!(
             "(with-current-buffer (window-buffer (selected-window)) (list (equal buffer-file-name {path}) (equal (buffer-string) \"* Heading\\nλ body\\n\") (point)))")).unwrap();

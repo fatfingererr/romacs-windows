@@ -177,6 +177,28 @@ mod tests {
         ]);
     }
 
+    /// As Unix's, over two processes, as no source is both read and written.
+    #[cfg(windows)]
+    #[test]
+    fn shared_process_readiness_reaches_each_turn_in_its_own_descriptor_order() {
+        // Each process has a source for its output, and one for its end.
+        let (mut speaker, mut silent) = (crate::children::Children::new(1), crate::children::Children::new(1));
+        let (one, other) = (speaker.sources()[0], silent.sources()[0]);
+        let mut waits = TurnWaits::default();
+        let (a, b) = (waits.next_id(), waits.next_id());
+        waits.park(a, Wait::Poll { fds: vec![one], deadline: None });
+        waits.park(b, Wait::Poll { fds: vec![other, one], deadline: None });
+        assert_eq!(waits.fds().len(), 2, "a source two turns wait for is waited for once");
+        assert!(!waits.poll_ready());
+        speaker.speak(0);
+        assert!(waits.poll_ready());
+        let ready = waits.take_ready(Instant::now(), &[], &[]);
+        let [(first, Woke::Polled(alone)), (second, Woke::Polled(shared))] = &ready[..] else { panic!("both turns woke: {ready:?}") };
+        assert_eq!((*first, *second), (a, b));
+        assert_eq!((alone.len(), shared.len(), shared[0]), (1, 2, 0));
+        assert!(alone[0] & romacs_vm::WAIT_READABLE != 0 && shared[1] & romacs_vm::WAIT_READABLE != 0, "{ready:?}");
+    }
+
     #[test]
     fn a_claim_wakes_only_the_turn_waiting_for_that_buffer_in_handed_order() {
         let mut waits = TurnWaits::default();

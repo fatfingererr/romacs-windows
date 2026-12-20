@@ -178,15 +178,32 @@ pub(super) fn make_temp(cx: &mut Leaf<'_>, args: [Value; 3], dir_flag: Value) ->
     .resume(cx, &args)
 }
 
-#[cfg(unix)]
 #[cfg(test)]
 mod tests {
     //! A held creation parks its turn; a peer runs and the heap moves; a
     //! press waits for the committed create and is taken after it.
     use super::super::directory::wait_tests::{appears, text, vm};
     use romacs_core::{Step, TurnId, Wait, Woke};
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
+
+    /// A temporary directory named with Lisp's slashes.
+    #[cfg(windows)]
+    mod tempfile {
+        pub(super) struct TempDir { _dir: ::tempfile::TempDir, name: std::path::PathBuf }
+
+        impl TempDir {
+            pub(super) fn new() -> std::io::Result<Self> {
+                let dir = ::tempfile::TempDir::new()?;
+                let name = dir.path().to_str().unwrap().replace('\\', "/").into();
+                Ok(Self { _dir: dir, name })
+            }
+            pub(super) fn path(&self) -> &std::path::Path {
+                &self.name
+            }
+        }
+    }
 
     /// TMP marked for holding, with the empty directory TMP/held.
     fn held(tmp: &Path) -> String {
@@ -252,6 +269,7 @@ mod tests {
         assert!(file.starts_with(prefix.trim_matches('"')) && extension == Some(std::ffi::OsStr::new("txt")));
         assert_eq!(file.len(), prefix.len() - 2 + 6 + 4);
         assert_eq!(std::fs::read(file).unwrap(), b"xxx");
+        #[cfg(unix)]
         assert_eq!(
             std::fs::metadata(file).unwrap().permissions().mode() & 0o777,
             0o600

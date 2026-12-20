@@ -2,6 +2,9 @@ use std::path::Path;
 include!("support/eval_printed.rs");
 #[path = "real_ert_load/cases.rs"]
 mod cases;
+#[cfg(windows)]
+#[path = "support/os_windows.rs"]
+mod os_windows;
 #[path = "real_ert_load/files.rs"]
 mod files;
 #[path = "support/gnu_ert_vm.rs"]

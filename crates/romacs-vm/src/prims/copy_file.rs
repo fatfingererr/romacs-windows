@@ -294,3 +294,39 @@ mod copy_write_tests {
         assert_eq!(&read[..5], b"bytes");
     }
 }
+
+#[cfg(windows)]
+#[cfg(test)]
+mod copy_write_windows_tests {
+    use std::io::Read;
+
+    fn pipe() -> (std::io::PipeReader, std::fs::File) {
+        let (reader, writer) = std::io::pipe().unwrap();
+        (reader, std::os::windows::io::OwnedHandle::from(writer).into())
+    }
+
+    /// A copy's write errs as `write_all` does: a pipe whose reader took a
+    /// prefix and went.
+    #[test]
+    fn a_copys_write_errs_as_write_all_does() {
+        let (mut reader, mut writer) = pipe();
+        let prefix = std::thread::spawn(move || {
+            let mut prefix = [0; 1];
+            reader.read_exact(&mut prefix).map(|()| prefix)
+        });
+        let failed = super::write_contents(&mut writer, &vec![b'x'; 1 << 20]);
+        assert_eq!(failed.map_err(|e| e.kind()), Err(std::io::ErrorKind::BrokenPipe));
+        assert_eq!(prefix.join().unwrap().unwrap(), *b"x", "the prefix written before the error");
+    }
+
+    /// Bytes that fit are written whole.
+    #[test]
+    fn a_copys_write_writes_its_bytes() {
+        let (mut reader, mut writer) = pipe();
+        super::write_contents(&mut writer, b"bytes").unwrap();
+        drop(writer);
+        let mut read = Vec::new();
+        reader.read_to_end(&mut read).unwrap();
+        assert_eq!(read, b"bytes");
+    }
+}

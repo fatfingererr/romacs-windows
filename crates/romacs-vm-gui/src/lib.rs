@@ -55,6 +55,10 @@ mod test_world;
 #[cfg(test)]
 #[path = "../../romacs-vm/tests/support/os_windows.rs"]
 mod os_windows;
+#[cfg(windows)]
+#[cfg(test)]
+#[path = "../tests/support/children_windows.rs"]
+mod children;
 
 #[cfg(test)]
 #[path = "../tests/support/evaluator.rs"]

@@ -111,6 +111,8 @@ fn a_boot_under_home_keeps_nothing_of_the_builders_session() {
     let (booted, started) = on_evaluator(|| {
         let dir = lisp_dir().canonicalize().unwrap();
         let builder = dir.ancestors().nth(2).unwrap().to_string_lossy().into_owned();
+        #[cfg(windows)]
+        let builder = crate::os_windows::lisp_path(&builder);
         let mut vm = Vm::new();
         vm.set_frame_geometry(1200, 800, 20, 10).unwrap();
         vm.eval_source(&format!("(setq process-environment (cons {} process-environment))", lisp_string(&format!("HOME={builder}")))).unwrap();

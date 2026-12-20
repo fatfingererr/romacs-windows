@@ -117,6 +117,8 @@ fn the_drive_stops_before_normal_top_level() {
         let expected: Vec<String> = ["", "b", "a", "obsolete"].iter()
             .map(|name| if name.is_empty() { dir.clone() } else { dir.join(name) })
             .map(|path| path.to_string_lossy().into_owned()).collect();
+        #[cfg(windows)]
+        let expected: Vec<String> = expected.iter().map(|path| crate::os_windows::lisp_path(path)).collect();
         // As the reader reads it: with a comment inside, and GNU 27.1's
         // one-argument spelling.
         for form in ["(eval top-level t)", "(eval top-level ; the dialect\n t)", "(eval top-level)"] {
@@ -128,6 +130,8 @@ fn the_drive_stops_before_normal_top_level() {
             assert_eq!(ran, "nil", "normal-top-level ran during the drive: {form}");
             assert!(report.form_failures.is_empty(), "{form}: {:?}", report.form_failures);
             assert_eq!(load_path_of(&mut vm), expected, "{form}");
+            #[cfg(windows)]
+            let dir = std::path::PathBuf::from(crate::os_windows::lisp_path(&dir.to_string_lossy()));
             assert_eq!(report.subdirs, [dir.to_string_lossy().into_owned()], "{form}");
             assert_eq!(report.load_path_len, expected.len(), "{form}");
         }
@@ -226,7 +230,10 @@ fn loadup_load_path_reaches_gnu_subdirectories_in_gnu_order() {
                      ask("(locate-file-internal \"quail/latin-pre\" load-path '(\".elc\" \".el\"))"));
         (found.0, found.1, found.2, found.3, load_path_of(&mut vm))
     });
+    #[cfg(unix)]
     let quoted = |rel: &str| format!("{:?}", dir.join(rel).to_string_lossy());
+    #[cfg(windows)]
+    let quoted = |rel: &str| format!("{:?}", crate::os_windows::lisp_path(&dir.join(rel).to_string_lossy()));
     assert_eq!(org, quoted("org/org.el"), "Org is not findable after loadup: load-path {path:?}");
     assert_eq!(calendar, quoted("calendar/calendar.el"), "{path:?}");
     // GNU: term/ is excluded by update-subdirs; leim/ gets no subdirs.el
@@ -237,6 +244,8 @@ fn loadup_load_path_reaches_gnu_subdirectories_in_gnu_order() {
     assert_eq!(nested, quoted("leim/quail/latin-pre.el"), "{path:?}");
     let mut expected = vec![dir.to_string_lossy().into_owned()];
     expected.extend(GNU_SUBDIRS.iter().chain(LOADUP_SUBDIRS.iter()).map(|s| dir.join(s).to_string_lossy().into_owned()));
+    #[cfg(windows)]
+    let expected: Vec<String> = expected.iter().map(|path| crate::os_windows::lisp_path(path)).collect();
     assert_eq!(path.len(), 24, "{path:#?}");
     assert_eq!(path, expected, "load-path after loadup (a directory outside the GNU pin in lisp/ changes it too)");
 }

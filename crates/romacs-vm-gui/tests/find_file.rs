@@ -737,9 +737,9 @@ fn dired_native_keys_browse_refresh_and_return() {
     assert_eq!(printed(&mut vm, "(list major-mode buffer-file-name (buffer-modified-p))"), "(dired-mode nil nil)");
 }
 
-#[cfg(unix)]
 #[test]
 fn dired_symlinks_failed_refresh_and_dead_quit_target() {
+    #[cfg(unix)]
     use std::os::unix::fs::symlink;
     let fixture = Fixture::new("dired-safety");
     std::fs::create_dir(fixture.root.join("child")).unwrap();

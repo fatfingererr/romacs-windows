@@ -238,11 +238,15 @@ fn a_captured_button_past_five_goes_nowhere() {
 /// A shader's click made before a capture ends when its button comes up
 /// while captured: its `iMouse.zw` turn negative, as uncaptured. (Its
 /// device is the DMA-BUF importer's, Linux's alone.)
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn a_shader_click_made_before_a_capture_ends_with_its_release() {
     use winit::event::ElementState::{Pressed, Released};
-    let Some((device, queue)) = crate::external_frames::helper_tests::importing_device() else {
+    #[cfg(target_os = "linux")]
+    use crate::external_frames::helper_tests::importing_device;
+    #[cfg(windows)]
+    let importing_device = || romacs_renderer_wgpu::gpu_policy::test_gpu::renderer_device("Romacs Shader Click Test");
+    let Some((device, queue)) = importing_device() else {
         println!("skipped: no GPU");
         return;
     };

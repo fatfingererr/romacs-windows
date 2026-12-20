@@ -80,7 +80,6 @@ fn entries_of(dir: &Path, prefix: &str, ancestors: &mut HashSet<Identity>, found
 mod tests {
     use super::*;
 
-    #[cfg(unix)] // symbolic links made without a privilege
     #[test]
     fn entries_are_the_gpg_files_by_relative_name() {
         let root = std::env::temp_dir().join(format!("romacs-pass-store-{}", std::process::id()));
@@ -92,9 +91,15 @@ mod tests {
                      "notes.txt", ".git/objects/x.gpg", ".hidden.gpg", ".gpg"] {
             std::fs::write(root.join(file), b"").unwrap();
         }
+        #[cfg(unix)]
         std::os::unix::fs::symlink(root.join("email"), root.join("mail-link")).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_dir(root.join("email"), root.join("mail-link")).unwrap();
         // A link back into the walk is not followed.
+        #[cfg(unix)]
         std::os::unix::fs::symlink(&root, root.join("email/loop")).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_dir(&root, root.join("email/loop")).unwrap();
         let names = entries(&root).unwrap();
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(names, ["email/a", "mail-link/a", "top", "xmpp/chat.example.org/me"]);

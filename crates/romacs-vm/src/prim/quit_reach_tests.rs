@@ -14,6 +14,9 @@ use std::sync::Arc;
 #[cfg(unix)]
 #[cfg(test)]
 mod process_tests;
+#[cfg(windows)]
+#[cfg(test)]
+mod process_windows_tests;
 #[cfg(test)]
 mod sequence_tests;
 #[cfg(test)]

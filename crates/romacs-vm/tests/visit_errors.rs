@@ -2,8 +2,8 @@
 //! open had (fileio.c's `notfound`): the condition and words that
 //! `insert-file-contents` without VISIT signals at once. The error is kept as
 //! C's number and words, so it cannot change on the way.
-#![cfg(unix)]
 use romacs_vm::Vm;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
 fn eval(vm: &mut Vm, source: &str) -> String {
@@ -13,6 +13,8 @@ fn eval(vm: &mut Vm, source: &str) -> String {
 /// The error without VISIT, whether it equals the one with VISIT, whether
 /// the visit was made, as one list.
 fn both_ways(vm: &mut Vm, file: &str) -> String {
+    #[cfg(windows)]
+    let file = &file.replace('\\', "/");
     eval(vm, &format!(
         r#"(let ((once (with-temp-buffer (condition-case err (insert-file-contents "{file}") (file-error err))))
                  (visit (with-temp-buffer
@@ -28,16 +30,21 @@ fn a_visit_signals_the_error_its_open_had() {
     std::fs::create_dir_all(&dir).unwrap();
     let locked = dir.join("locked");
     std::fs::write(&locked, "x").unwrap();
+    #[cfg(unix)]
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // Everyone, by its SID, is denied the reading of it.
+    #[cfg(windows)]
+    assert!(std::process::Command::new("icacls").arg(&locked).args(["/deny", "*S-1-1-0:(RD)"]).output().unwrap().status.success());
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
     let missing = both_ways(&mut vm, dir.join("missing").to_str().unwrap());
     assert_eq!(missing, r#"(file-missing "Opening input file" "No such file or directory" t t)"#);
     // Root reads any file, so the refusal is asked only of another user.
-    if eval(&mut vm, "(user-uid)") != "0" {
+    if cfg!(windows) || eval(&mut vm, "(user-uid)") != "0" {
         let denied = both_ways(&mut vm, locked.to_str().unwrap());
         assert_eq!(denied, r#"(permission-denied "Opening input file" "Permission denied" t t)"#);
     }
+    #[cfg(unix)]
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o600)).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -49,6 +56,8 @@ fn file_system_info_is_nil_for_a_missing_name() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
     let missing = std::env::temp_dir().join(format!("romacs-no-such-{}", std::process::id())).join("x");
+    #[cfg(windows)]
+    let missing = std::path::PathBuf::from(missing.to_str().unwrap().replace('\\', "/"));
     let shown = eval(&mut vm, &format!(r#"(list (file-system-info "{}") (length (file-system-info "/")))"#, missing.to_str().unwrap()));
     assert_eq!(shown, "(nil 3)");
 }

@@ -445,7 +445,6 @@ mod tests {
     /// A tree has one name however it is named: itself, a link to it, and
     /// an installation's top directory linking its lisp/ and etc/ are the
     /// tree; a directory linking them into two trees is itself.
-    #[cfg(unix)] // symbolic links made without a privilege
     #[test]
     fn a_runtime_tree_is_named_by_where_its_lisp_and_etc_lie() {
         let dir = std::env::temp_dir().join(format!("romacs-true-tree-{}", std::process::id()));
@@ -453,24 +452,45 @@ mod tests {
         let tree = dir.join("install/share/romacs");
         for sub in ["lisp", "etc"] {
             std::fs::create_dir_all(tree.join(sub)).unwrap();
+            #[cfg(unix)]
             std::os::unix::fs::symlink(Path::new("share/romacs").join(sub), dir.join("install").join(sub)).unwrap();
+            #[cfg(windows)]
+            std::os::windows::fs::symlink_dir(Path::new(r"share\romacs").join(sub), dir.join("install").join(sub)).unwrap();
         }
+        #[cfg(unix)]
         std::os::unix::fs::symlink(&tree, dir.join("link")).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_dir(&tree, dir.join("link")).unwrap();
+        #[cfg(unix)]
         std::os::unix::fs::symlink(dir.join("install"), dir.join("current")).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_dir(dir.join("install"), dir.join("current")).unwrap();
         let tree = std::fs::canonicalize(&tree).unwrap();
         for name in ["install/share/romacs", "link", "install", "current"] {
             assert_eq!(true_tree(&dir.join(name)), tree, "{name}");
         }
         std::fs::create_dir_all(dir.join("other/etc")).unwrap();
         std::fs::create_dir(dir.join("mixed")).unwrap();
+        #[cfg(unix)]
         std::os::unix::fs::symlink(tree.join("lisp"), dir.join("mixed/lisp")).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_dir(tree.join("lisp"), dir.join("mixed/lisp")).unwrap();
+        #[cfg(unix)]
         std::os::unix::fs::symlink(dir.join("other/etc"), dir.join("mixed/etc")).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_dir(dir.join("other/etc"), dir.join("mixed/etc")).unwrap();
         assert_eq!(true_tree(&dir.join("mixed")), std::fs::canonicalize(dir.join("mixed")).unwrap());
         std::fs::create_dir_all(dir.join("renamed/custom-lisp")).unwrap();
         std::fs::create_dir(dir.join("renamed/etc")).unwrap();
         std::fs::create_dir(dir.join("aliased")).unwrap();
+        #[cfg(unix)]
         std::os::unix::fs::symlink(dir.join("renamed/custom-lisp"), dir.join("aliased/lisp")).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_dir(dir.join("renamed/custom-lisp"), dir.join("aliased/lisp")).unwrap();
+        #[cfg(unix)]
         std::os::unix::fs::symlink(dir.join("renamed/etc"), dir.join("aliased/etc")).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_dir(dir.join("renamed/etc"), dir.join("aliased/etc")).unwrap();
         assert_eq!(true_tree(&dir.join("aliased")), std::fs::canonicalize(dir.join("aliased")).unwrap(), "lisp/ under another name");
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -533,7 +553,6 @@ mod tests {
     /// tree; the variable comes first. The build's own checkout only for a
     /// runtime tree that is that checkout, or none: an installation never
     /// names the checkout it was built from.
-    #[cfg(unix)] // symbolic links made without a privilege
     #[test]
     fn source_directory_follows_the_runtime_trees_link() {
         let dir = std::env::temp_dir().join(format!("romacs-source-link-{}", std::process::id()));
@@ -547,7 +566,10 @@ mod tests {
         std::fs::create_dir(build.join(".git")).unwrap();
         let runtime = dir.join("runtime");
         std::fs::create_dir(&runtime).unwrap();
+        #[cfg(unix)]
         std::os::unix::fs::symlink(&checkout, runtime.join(SOURCE_LINK)).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_dir(&checkout, runtime.join(SOURCE_LINK)).unwrap();
         let found = |value: Option<&Path>, runtime: &Path| {
             source_directory_from(value.map(|v| v.as_os_str().to_owned()), || Some(runtime.to_path_buf()), &build)
         };

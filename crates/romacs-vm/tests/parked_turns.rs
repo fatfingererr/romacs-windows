@@ -13,6 +13,9 @@ mod prompt_waits;
 mod gnu_lisp;
 #[path = "support/own_test.rs"]
 mod own_test;
+#[cfg(windows)]
+#[path = "support/os_windows.rs"]
+mod os_windows;
 
 use romacs_core::{ClaimKey, Step, TurnId, Wait, Woke};
 use romacs_vm::Vm;
@@ -1145,7 +1148,11 @@ fn a_parked_turn_reads_its_own_process(wait: &str) {
                                (setq t-other 'answered))))"));
     keys.press(CommandEvent::Named("f8".into()));
     let CommandStep::Waiting(Wait::Poll { fds, .. }) = vm.run_command_turn(TurnId(2)).unwrap() else { panic!("the command parks at its wait") };
-    let ready = |fds: &[(i32, i16)]| romacs_vm::poll_now(fds).unwrap().iter().any(|&events| events != 0);
+    #[cfg(unix)]
+    type Source = i32;
+    #[cfg(windows)]
+    type Source = romacs_core::turn::WaitSource;
+    let ready = |fds: &[(Source, i16)]| romacs_vm::poll_now(fds).unwrap().iter().any(|&events| events != 0);
     for _ in 0..250 {
         if ready(&fds) { break; }
         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -1175,6 +1182,9 @@ fn a_parked_send_keeps_its_queue_from_the_idle_rounds() {
     use romacs_vm::{CommandEvent, CommandStep};
     let (mut vm, keys, _) = host_in_a("nil");
     let gate = std::env::temp_dir().join(format!("romacs-parked-send-{}", std::process::id()));
+    // Named in the peer's script and a Lisp string, with their slashes.
+    #[cfg(windows)]
+    let gate = std::path::PathBuf::from(gate.to_str().unwrap().replace('\\', "/"));
     let _ = std::fs::remove_file(&gate);
     text(&mut vm, &format!("(progn (setq t-said nil t-heard 'unsent)
         (setq t-peer (make-process :name \"peer\" :connection-type 'pipe :noquery t :coding 'no-conversion
@@ -2414,7 +2424,10 @@ fn sharing_a_library(peer: &str, abort: bool, result: &str) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("t-shared.el");
     let alias = dir.path().join("t-alias.el");
+    #[cfg(unix)]
     std::os::unix::fs::symlink(&path, &alias).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_file(&path, &alias).unwrap();
     std::fs::write(&path, "(setq t-runs (1+ t-runs))
         (when (= t-runs 1) (sleep-for 0.02))
         (defun t-auto (x) (list x t-runs))

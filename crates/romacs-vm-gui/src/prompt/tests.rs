@@ -299,6 +299,26 @@ fn an_ignored_event_keeps_the_processes_watched() {
     drop(wrote.join());
 }
 
+#[cfg(windows)]
+#[path = "../../tests/support/children_windows.rs"]
+mod children;
+
+/// As Unix's, its process a child that speaks after a second.
+#[cfg(windows)]
+#[test]
+fn an_ignored_event_keeps_the_processes_watched() {
+    use romacs_display_runtime::host_types::FrontendKey;
+    let (keys, input) = crossbeam_channel::unbounded::<InputEvent>();
+    let (_terminals, terminal) = crossbeam_channel::bounded::<()>(1);
+    keys.send(InputEvent::Key { key: FrontendKey::Character('a'), modifiers: 0, pressed: false, emacs_frame_id: 0 }).unwrap();
+    let mut children = children::Children::running(1, r#"("cmd" "/d" "/c" "ping -n 2 127.0.0.1 > nul & echo output")"#);
+    let shared = RefCell::new(Shared::default());
+    let start = std::time::Instant::now();
+    let event = next_event(&shared, &input, None, &terminal, Some(Duration::from_secs(20)), &children.sources());
+    assert!(matches!(event, Ok(HostEvent::Process)), "{event:?}");
+    assert!(start.elapsed() < Duration::from_secs(10), "the read waited {:?}", start.elapsed());
+}
+
 /// A focus change during a Lisp read reaches the read as GNU's special
 /// event instead of being dropped (keyboard.el runs its binding).
 #[test]

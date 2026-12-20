@@ -113,12 +113,14 @@ fn an_override_hides_the_bundled_grammar() {
 /// opens but has no `tree_sitter_json`, so loading json reports GNU's
 /// symbol-error instead of finding the bundled json. In a batch session of
 /// the executable, whose grammar cache is its own.
-#[cfg(unix)] // a library from /proc, by its Linux name
 #[test]
 fn a_library_in_the_users_grammar_directory_comes_first() {
     let user = scratch("shadow");
     std::fs::create_dir_all(user.join("tree-sitter")).unwrap();
+    #[cfg(unix)]
     std::os::unix::fs::symlink(library_without_json(&user), user.join("tree-sitter/libtree-sitter-json.so")).unwrap();
+    #[cfg(windows)]
+    std::fs::copy(library_without_json(&user), user.join("tree-sitter/libtree-sitter-json.dll")).unwrap();
     let form = format!("(progn (setq user-emacs-directory {:?})
         (princ (list (car (cdr (treesit-language-available-p 'json t))) (treesit-language-available-p 'python))))",
         format!("{}/", user.display()));
@@ -146,6 +148,12 @@ fn library_without_json(dir: &Path) -> PathBuf {
     let linked = std::process::Command::new("cc").args(["-dynamiclib", "-x", "c", "/dev/null", "-o"]).arg(&library).status().unwrap();
     assert!(linked.success(), "cc -dynamiclib");
     library
+}
+
+/// A library that opens but has no `tree_sitter_json`: one of Windows's own.
+#[cfg(windows)]
+fn library_without_json(_: &Path) -> PathBuf {
+    r"C:\Windows\System32\version.dll".into()
 }
 
 /// Each bundled grammar matches its `treesit-language-source-alist` recipe.
