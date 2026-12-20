@@ -133,10 +133,12 @@ impl Leaf<'_> {
     }
 
     /// True when HANDLER is our built-in `romacs-remote-file-name-handler' and
-    /// `romacs-remote-mode' is enabled (allows zero-Lisp Rust fast-path dispatch).
-    pub(crate) fn is_native_remote_handler(&mut self, handler: Value) -> std::result::Result<bool, Fault> {
+    /// `romacs-remote-mode' is enabled (allows zero-Lisp Rust fast-path dispatch),
+    /// and NAME, which it handles, is a remote file's: one whose host can be
+    /// none (`parse_remote_path`) is left to the handler, as an ordinary name.
+    pub(crate) fn is_native_remote_handler(&mut self, handler: Value, name: Value) -> std::result::Result<bool, Fault> {
         let sym = self.intern("romacs-remote-file-name-handler");
-        if handler != sym {
+        if handler != sym || self.remote_file_p(name)? == Value::NIL {
             return Ok(false);
         }
         let mode_sym = self.intern("romacs-remote-mode");

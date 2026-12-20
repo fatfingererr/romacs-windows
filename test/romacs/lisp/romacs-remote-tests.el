@@ -31,6 +31,20 @@
     (should (equal (tramp-file-name-localname vec) "/srv/app"))
     (should (equal (tramp-make-tramp-file-name vec) "/ssh:alice@box#2200:/srv/app"))))
 
+(ert-deftest romacs-remote-test-refused-host-is-an-ordinary-name ()
+  "A name whose host would be an option to ssh is no remote file's.
+Each operation takes it as it would with no remote files at all."
+  (let* ((name "/ssh:-v:/f/g")
+         (outcome (lambda (operation) (condition-case err (funcall operation name) (file-error err)))))
+    (should (string-match-p romacs-remote-file-name-regexp name))
+    (should-not (file-remote-p name))
+    (dolist (operation '(file-name-directory file-name-nondirectory file-name-as-directory directory-file-name
+                         expand-file-name file-exists-p file-attributes))
+      (should (equal (cons operation (funcall outcome operation))
+                     (cons operation (let ((romacs-remote-mode nil)) (funcall outcome operation))))))
+    (let ((default-directory "/ssh:-v:/f/"))
+      (should (equal (expand-file-name "g") (expand-file-name name))))))
+
 (ert-deftest romacs-remote-test-mode-bits ()
   "The modes of a remote file are the ones its attributes show.
 A visited file whose modes read as 0 would be read-only."

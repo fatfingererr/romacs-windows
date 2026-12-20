@@ -116,8 +116,9 @@
 
 (defun romacs-remote--here-p (name)
   "Return non-nil when NAME is this Windows machine's, by its drive.
-Beside a remote directory \"/etc\" is the other machine's, but no Unix has
-a drive: \"c:/Users\" is here, wherever it is named."
+Beside a remote directory \"/etc\" is the other machine's, and so is
+\"//server/share\", which Unix reads as \"/server/share\"; but no Unix has a
+drive: \"c:/Users\" is here, wherever it is named."
   (and (eq system-type 'windows-nt) (string-match-p "\\`[a-zA-Z]:[/\\]" name)))
 
 (defun romacs-remote--expand-file-name (name &optional default-dir)
@@ -428,9 +429,14 @@ a drive: \"c:/Users\" is here, wherever it is named."
   "Dispatch alist from Emacs file-name operations to `romacs-remote' handlers.")
 
 ;;;###autoload
+(defun romacs-remote--refused-p (name)
+  "Return non-nil when NAME looks remote and is not, its host being none.
+Such a name, as \"/ssh:-v:/f\", is an ordinary one, of no file."
+  (and (stringp name) (string-match-p romacs-remote-file-name-regexp name) (not (romacs-remote-parse name))))
+
 (defun romacs-remote-file-name-handler (operation &rest args)
   "Dispatch Emacs file-name OPERATION on ARGS to the native remote client."
-  (if (not romacs-remote-mode)
+  (if (or (not romacs-remote-mode) (romacs-remote--refused-p (car args)))
       (let ((inhibit-file-name-handlers (cons #'romacs-remote-file-name-handler inhibit-file-name-handlers))
             (inhibit-file-name-operation operation))
         (apply operation args))

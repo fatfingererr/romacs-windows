@@ -21,7 +21,7 @@ fn handled(cx: &mut Leaf<'_>, matched: Value, name: Value, default: Value) -> st
     let operation = cx.intern("expand-file-name");
     let handler = find_file_name_handler(cx, matched, operation)?;
     if handler == Value::NIL { return Ok(None); }
-    if cx.is_native_remote_handler(handler)? {
+    if cx.is_native_remote_handler(handler, matched)? {
         // Beside a remote directory `/etc' is the other machine's, but no
         // Unix has a drive: `c:/Users' is here, wherever it is named.
         #[cfg(windows)]
