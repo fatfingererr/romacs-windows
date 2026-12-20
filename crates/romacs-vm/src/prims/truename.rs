@@ -187,7 +187,11 @@ fn windows_truename(name: &[u8]) -> Option<Vec<u8>> {
             links += 1;
             if links > GNU_STEPS { return None; }
             let target = crate::host::lisp_name(target.as_os_str());
-            known = expand(&target, &known[..=cut], None, &mut |_| None).unwrap_or(target);
+            // Beside the link as it lies on the disk, not as it was reached: its folder can be behind a link too.
+            let mut beside = crate::host::file_path(known[..=cut].to_vec()).ok().and_then(|dir| crate::host::canonicalize(dir).ok())
+                .map_or_else(|| known[..=cut].to_vec(), |dir| crate::host::lisp_name(dir.as_os_str()));
+            if beside.last() != Some(&b'/') { beside.push(b'/'); }
+            known = expand(&target, &beside, None, &mut |_| None).unwrap_or(target);
             root = root_length(&known);
             continue;
         }
@@ -289,6 +293,17 @@ mod windows_tests {
         }
         assert_eq!(of("real/gone.txt"), Some(format!("{real}/real/gone.txt")));
         assert_eq!(of("round"), None);
+        // A link to nothing in a folder that is reached through a link: its
+        // target is beside the link itself, not beside the way to it.
+        std::fs::create_dir_all(dir.join("shared\\cfg")).unwrap();
+        std::fs::create_dir_all(dir.join("proj")).unwrap();
+        std::os::windows::fs::symlink_dir(dir.join("shared\\cfg"), dir.join("proj\\cfg")).unwrap();
+        symlink_file("..\\private\\local.el", dir.join("shared\\cfg\\local.el")).unwrap();
+        assert_eq!(of("proj/cfg/local.el"), Some(format!("{real}/shared/private/local.el")));
+        // The same file as Windows makes when it writes through the link.
+        std::fs::create_dir_all(dir.join("shared\\private")).unwrap();
+        std::fs::write(dir.join("proj\\cfg\\local.el"), "x").unwrap();
+        assert!(dir.join("shared\\private\\local.el").exists() && !dir.join("proj\\private").exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
