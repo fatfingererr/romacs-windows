@@ -48,6 +48,7 @@ installed the same buffer records (installed VISIT FILE CODING) there.")
 
 (defun romacs-save--replaces-p (file)
   "Return non-nil if FILE is saved by Windows's replacement, not a rename.
+A link that a save keeps is asked about by the file it leads to.
 A name that a file name handler serves is renamed by the handler, as on
 any other system.  Where the old file is to become the backup it is not:
 the replacement refuses such a name and leaves the file as it was, and
@@ -56,7 +57,9 @@ the replacement refuses such a name and leaves the file as it was, and
        (fboundp 'romacs-replace-file)
        (not (file-remote-p file))
        (or romacs-save--backup
-           (not (find-file-name-handler file 'rename-file)))))
+           (not (find-file-name-handler
+                 (if file-preserve-symlinks-on-save (file-chase-links file) file)
+                 'rename-file)))))
 
 (defun romacs-save--move (temp target read-only-ok)
   "Give TEMP the name TARGET, over any file there.
@@ -85,18 +88,14 @@ a replacement that failed with TEMP's text already at TARGET."
            (ignore-errors (delete-file temp)))
          (if (eq what 'replaced) err (signal (car err) (cdr err))))))))
 
-(defun romacs-save--target (file)
-  "Return the name whose file a save of FILE replaces: FILE, or its link's."
-  (if (and file-preserve-symlinks-on-save (file-symlink-p file))
-      (file-chase-links file)
-    file))
-
 (defun romacs-save--install (pending temp file &optional read-only-ok)
   "Install TEMP at FILE if the PENDING write still owns this visit.
 READ-ONLY-OK is as `romacs-save--move' takes it."
   (let* ((stamp (car pending))
          (late nil)
-         (target (romacs-save--target file))
+         (target (if (and file-preserve-symlinks-on-save (file-symlink-p file))
+                     (file-chase-links file)
+                   file))
          (time (file-attribute-modification-time (file-attributes temp))))
     (unless (and stamp time (equal buffer-file-name file))
       (error "File changed during save of %s" file))
@@ -158,7 +157,7 @@ READ-ONLY-OK lets it replace a read-only file."
             (dolist (old (nth 4 modes))
               (condition-case nil (delete-file old)
                 (file-error nil))))
-          (if (romacs-save--replaces-p (romacs-save--target file))
+          (if (romacs-save--replaces-p file)
               (append (take 3 attributes) '(replace))
             attributes))
       ;; No backup was made, so the next save is to make it.
