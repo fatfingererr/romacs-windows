@@ -73,7 +73,7 @@ impl Vm {
         let form = self.rooted(frame, i);
         if head == self.known_slot(Known::Backquote) && self.standard_backquote(function) {
             let datum = if source { self.source_form(form, 0) } else { self.expansion_form(form, 0) };
-            if let Ok(Form::List(items)) = datum
+            if let Ok(Form::List(ref items)) = datum
                 && let [_, template] = items.as_slice()
                 && let Ok(part) = expand::Walk::standard().template(template, 0)
             {

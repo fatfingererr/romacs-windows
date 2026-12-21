@@ -236,8 +236,9 @@ impl Vm {
 
     pub(crate) fn expr(&mut self, b: &mut Builder, f: &Form) -> Result<usize> {
         // GNU macro output can be much deeper than the reader's source
-        // nesting. Each step has native stack, grown within the compile's
-        // bound (`compile_step`), not the Lisp evaluation budget.
+        // nesting. A step is counted against `NESTING_LIMIT`, and has native
+        // stack, grown when short (`compile_step`), whatever the thread.
+        let _step = eval_depth::compile_step_open()?;
         if eval_depth::compile_room() { self.expr_inner(b, f) } else { self.expr_stepped(b, f) }
     }
 
@@ -391,8 +392,53 @@ impl Vm {
         self.expr_unexpanded(b, f)
     }
 
+    /// F compiled by a loop over its operands when it is an `and`, an `or`
+    /// or a `cond`, as a datum compiles one (`datum_rewrite`): its width never
+    /// becomes depth, as `expand`'s `if` chains made it, nor memory by the
+    /// square of the width, as their copies of the operands left. A `cond`
+    /// with a clause that is no proper list is cut there (`expr_cond_cut`).
+    fn expr_wide(&mut self, b: &mut Builder, f: &Form) -> Option<Result<usize>> {
+        let Form::List(items) = f else { return None };
+        let Some((Form::Sym(head), args)) = items.split_first() else { return None };
+        if !matches!(head.as_str(), "and" | "or" | "cond") {
+            return None;
+        }
+        let nodes = node::form_nodes(args);
+        match (head == "cond").then(|| nodes.iter().position(|&clause| self.node_items(clause).is_err())) {
+            Some(Some(cut)) => self.expr_cond_cut(b, items, cut),
+            _ => Some(self.datum_rewrite(b, Node::F(f), head, &nodes)),
+        }
+    }
+
+    /// A `cond` whose clause CUT (of ITEMS, its head first) is no proper
+    /// list, as `(cond CLAUSES... (t (cond REST...)))`: the clauses before
+    /// CUT by `datum_rewrite`'s loop, or, when CUT is the first, that clause
+    /// alone by `expand`'s rewrite, which signals for it or runs it as GNU's
+    /// `Fcond` does. The rest is a `cond` again, so a `cond` nests by its
+    /// clauses that are no lists, never by its width. None for a `cond` of
+    /// that one clause, which `expand` takes as it is.
+    fn expr_cond_cut(&mut self, b: &mut Builder, items: &[Form], cut: usize) -> Option<Result<usize>> {
+        let first = cut.max(1);
+        if first + 1 == items.len() {
+            return None;
+        }
+        let rest = Form::List(std::iter::once(sym("cond")).chain(items[first + 1..].iter().cloned()).collect());
+        let split = Form::List(items[..=first].iter().cloned().chain([Form::List(vec![sym("t"), rest])]).collect());
+        if cut > 0 {
+            let Form::List(parts) = &split else { return None };
+            return Some(self.datum_rewrite(b, Node::F(&split), "cond", &node::form_nodes(&parts[1..])));
+        }
+        Some(expand::expand(&split).and_then(|expanded| match expanded {
+            Some(form) => self.expr_owned(b, form),
+            None => Err("cond has no expansion".into()),
+        }))
+    }
+
     /// F, no call of a Lisp macro, compiled.
     pub(crate) fn expr_unexpanded(&mut self, b: &mut Builder, f: &Form) -> Result<usize> {
+        if let Some(result) = self.expr_wide(b, f) {
+            return result;
+        }
         if let Some(expanded) = expand::expand(f)? {
             return self.expr_owned(b, expanded);
         }

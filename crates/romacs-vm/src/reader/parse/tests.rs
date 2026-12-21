@@ -336,9 +336,9 @@ fn deep_datums_become_forms_on_a_small_thread() {
         let (value, _) = vm.read_source_raw(&deep).unwrap().unwrap();
         let mut form = vm.eval_datum_form(value).unwrap();
         let mut depth = 0;
-        while let crate::Form::List(mut items) = form {
+        while matches!(form, crate::Form::List(_)) {
             depth += 1;
-            form = items.pop().unwrap();
+            form = form.take_items().pop().unwrap();
         }
         (depth, evaluated(&mut vm, "(+ 1 2)"))
     }).unwrap().join().unwrap();

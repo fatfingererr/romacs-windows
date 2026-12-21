@@ -324,8 +324,16 @@ fn header_items(spec: &[BarItem], look: Option<HeaderLook>) -> impl Iterator<Ite
     spec.iter().filter(move |i| host || !i.frame_wide()).chain(extra)
 }
 
+/// FORM with the parts of a `mode-name` the header leaves out cleared, a
+/// level at a time on native stack grown when short (`eval_depth::grown`):
+/// a converted `mode-name` nests as deep as its datum did.
 fn humanise_mode_name(form: Form) -> Form {
-    let Form::List(mut items) = form else { return form };
+    crate::eval_depth::grown(|| humanise_mode_level(form))
+}
+
+fn humanise_mode_level(mut form: Form) -> Form {
+    if !matches!(form, Form::List(_)) { return form; }
+    let mut items = form.take_items();
     match items.first() {
         Some(Form::Sym(s)) if s == "lexical-binding" && items.len() >= 2 => { items[1] = Form::String(String::new()); Form::List(items) }
         Some(Form::Sym(s)) if s == ":eval" => Form::List(items),

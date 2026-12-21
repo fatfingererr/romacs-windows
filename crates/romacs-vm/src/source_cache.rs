@@ -335,11 +335,12 @@ impl Vm {
     /// holding an uninterned symbol or an object with no spelling has no
     /// structural key (the stamp writes neither): None.
     pub(super) fn cached_datum(&mut self, form: &Form) -> Result<Option<usize>> {
+        let Some(depth) = stamp_depth(std::slice::from_ref(form)) else { return Ok(None) };
         if contains_identity(form) {
             return Ok(None);
         }
         // NUL never starts source text, so datum keys stay apart from it.
-        let source = format!("\0datum\0{}", form_stamp(std::slice::from_ref(form)));
+        let source = format!("\0datum\0{}", form_stamp(std::slice::from_ref(form), depth));
         if let Some(f) = self.cached_submission(&source) {
             return Ok(Some(f));
         }
@@ -398,7 +399,7 @@ impl Vm {
                 forms.push(self.source_form(value, 0).ok()?);
             }
         }
-        Some(form_stamp(&forms))
+        stamp_depth(&forms).map(|depth| form_stamp(&forms, depth))
     }
     pub(super) fn expand_macro(&mut self, form: &Form) -> Result<Option<Form>> {
         let Form::List(items) = form else {
@@ -619,17 +620,52 @@ impl Vm {
     }
 }
 /// Whether FORM names something by identity rather than by spelling: an
-/// uninterned symbol or an object with no source spelling.
+/// uninterned symbol or an object with no source spelling. A level at a
+/// time on native stack grown when short (`eval_depth::grown`): a form
+/// nests as deep as its datum (`eval_depth::NESTING_LIMIT`).
 fn contains_identity(form: &Form) -> bool {
-    match form {
+    crate::eval_depth::grown(|| match form {
         Form::Object(_) | Form::Generated(_) => true,
         Form::List(items) | Form::Vector(items) => items.iter().any(contains_identity),
         Form::Dotted(items, tail) => items.iter().any(contains_identity) || contains_identity(tail),
         _ => false,
-    }
+    })
 }
-fn form_stamp(forms: &[Form]) -> String {
-    serde_json::Value::Array(forms.iter().map(form_json).collect()).to_string()
+/// How deep a form may nest to have a stamp: `form_json`, the JSON it makes
+/// and its drop recurse once a level with no growth. A deeper form has no
+/// key, so it is not cached.
+const STAMP_DEPTH: usize = 256;
+/// How deep FORMS nest, by a loop: a leaf at the top is 1. None past
+/// `STAMP_DEPTH`.
+fn stamp_depth(forms: &[Form]) -> Option<usize> {
+    let mut pending: Vec<(&Form, usize)> = forms.iter().map(|f| (f, 1)).collect();
+    let mut deepest = 0;
+    while let Some((form, depth)) = pending.pop() {
+        if depth > STAMP_DEPTH {
+            return None;
+        }
+        deepest = deepest.max(depth);
+        match form {
+            Form::List(items) | Form::Vector(items) => pending.extend(items.iter().map(|f| (f, depth + 1))),
+            Form::Dotted(items, tail) => {
+                pending.extend(items.iter().map(|f| (f, depth + 1)));
+                pending.push((tail, depth + 1));
+            }
+            _ => {}
+        }
+    }
+    Some(deepest)
+}
+/// The native stack a level of a stamp may take: `form_json`, the JSON it
+/// makes and that JSON's drop recurse a level at a time with no growth,
+/// some 4 KiB a level in an unoptimized build; twice that.
+const STAMP_LEVEL: usize = 8 * 1024;
+/// FORMS's structural key, FORMS nesting DEPTH levels (`stamp_depth`): run
+/// with room for that depth, grown when less is left, so a shallow form
+/// (most) runs in place and a deep one never overflows.
+fn form_stamp(forms: &[Form], depth: usize) -> String {
+    let room = 64 * 1024 + depth * STAMP_LEVEL;
+    stacker::maybe_grow(room, 2 * room, || serde_json::Value::Array(forms.iter().map(form_json).collect()).to_string())
 }
 fn form_json(f: &Form) -> serde_json::Value {
     use serde_json::{Value as J, json};
@@ -645,8 +681,10 @@ fn form_json(f: &Form) -> serde_json::Value {
         Form::Dotted(a, t) => json!(["d", a.iter().map(form_json).collect::<Vec<_>>(), form_json(t)]),
     }
 }
+/// The symbols F names, into OUT, a level at a time on native stack grown
+/// when short, as `contains_identity`.
 fn collect_symbols(f: &Form, out: &mut NameSet<String>) {
-    match f {
+    crate::eval_depth::grown(|| match f {
         Form::Sym(s) => {
             out.insert(s.clone());
         }
@@ -662,5 +700,5 @@ fn collect_symbols(f: &Form, out: &mut NameSet<String>) {
             collect_symbols(t, out);
         }
         _ => {}
-    }
+    })
 }

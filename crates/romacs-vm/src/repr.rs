@@ -121,21 +121,54 @@ impl Form {
     pub(crate) fn is_leaf(&self) -> bool {
         !matches!(self, Self::List(_) | Self::Vector(_) | Self::Dotted(..))
     }
-    /// Drop the form by a loop over its subforms, where `drop` recurses once a
-    /// level: for a form the compiler made, which can nest deeper than any
-    /// stack (`Vm::expr_owned`). Leaves drop at once, so the loop holds only
-    /// the subforms that hold others.
-    pub(crate) fn discard(self) {
-        let mut pending = vec![self];
-        while let Some(form) = pending.pop() {
-            match form {
-                Self::List(items) | Self::Vector(items) => pending.extend(items.into_iter().filter(|f| !f.is_leaf())),
-                Self::Dotted(items, tail) => {
-                    pending.extend(items.into_iter().filter(|f| !f.is_leaf()));
-                    pending.push(*tail);
-                }
-                _ => {}
+    /// The items of a list, a vector or a dotted list, taken out (the form
+    /// keeps none): a form drops by a loop (`Drop`), so it is taken apart by
+    /// borrowing, not by moving out of it. Empty for another form.
+    pub(crate) fn take_items(&mut self) -> Vec<Form> {
+        match self {
+            Self::List(items) | Self::Vector(items) | Self::Dotted(items, _) => std::mem::take(items),
+            _ => Vec::new(),
+        }
+    }
+    /// A dotted list's tail, taken out as `take_items` takes its items.
+    pub(crate) fn take_tail(&mut self) -> Option<Form> {
+        match self {
+            Self::Dotted(_, tail) => Some(std::mem::replace(&mut **tail, Self::Int(0))),
+            _ => None,
+        }
+    }
+    /// The subforms, taken out: the form is left with none.
+    fn take_children(&mut self, into: &mut Vec<Form>) {
+        match self {
+            Self::List(items) | Self::Vector(items) => into.append(items),
+            Self::Dotted(items, tail) => {
+                into.append(items);
+                into.push(std::mem::replace(&mut **tail, Self::Int(0)));
             }
+            _ => {}
+        }
+    }
+}
+
+/// A form nests as deep as its datum (16,384 levels, `eval_depth`), deeper
+/// than a small thread's stack would hold one frame of `drop` a level: each
+/// subform's own subforms are taken out before it goes, so no drop recurses
+/// more than once. A form with no list, vector or dotted list in it drops
+/// with no allocation.
+impl Drop for Form {
+    fn drop(&mut self) {
+        let nested = match self {
+            Self::List(items) | Self::Vector(items) => items.iter().any(|f| !f.is_leaf()),
+            Self::Dotted(items, tail) => !tail.is_leaf() || items.iter().any(|f| !f.is_leaf()),
+            _ => false,
+        };
+        if !nested {
+            return;
+        }
+        let mut pending = Vec::new();
+        self.take_children(&mut pending);
+        while let Some(mut form) = pending.pop() {
+            form.take_children(&mut pending);
         }
     }
 }

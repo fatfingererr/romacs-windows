@@ -131,9 +131,10 @@ impl Vm {
         // A body `eval' compiles keeps each quoted object itself, as GNU's
         // interpreter evaluates the very structure it was handed.
         let body = if lazy.evaluated { self.eval_datum_form(lazy.body)? } else { self.expansion_form(lazy.body, 0)? };
-        let body = match body {
-            Form::List(forms) => forms,
-            Form::Sym(nil) if nil == "nil" => vec![],
+        let mut body = body;
+        let body = match &mut body {
+            Form::List(forms) => std::mem::take(forms),
+            Form::Sym(nil) if nil.as_str() == "nil" => vec![],
             _ => return Err("invalid lazy body".into()),
         };
         let outer = lazy.outer();

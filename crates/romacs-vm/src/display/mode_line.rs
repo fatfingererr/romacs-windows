@@ -94,10 +94,16 @@ fn mode_spec_percent(c: char, s: &SpecState) -> String {
     }
 }
 
-fn split(form: Form) -> Option<(Form, Form)> {
-    match form {
-        Form::List(mut xs) if !xs.is_empty() => Some((xs.remove(0), if xs.is_empty() { Form::Sym("nil".into()) } else { Form::List(xs) })),
-        Form::Dotted(mut xs, tail) if !xs.is_empty() => Some((xs.remove(0), if xs.is_empty() { *tail } else { Form::Dotted(xs, tail) })),
+fn split(mut form: Form) -> Option<(Form, Form)> {
+    match &form {
+        Form::List(xs) if !xs.is_empty() => {
+            let mut xs = form.take_items();
+            Some((xs.remove(0), if xs.is_empty() { Form::Sym("nil".into()) } else { Form::List(xs) }))
+        }
+        Form::Dotted(xs, _) if !xs.is_empty() => {
+            let (mut xs, tail) = (form.take_items(), form.take_tail()?);
+            Some((xs.remove(0), if xs.is_empty() { tail } else { Form::Dotted(xs, Box::new(tail)) }))
+        }
         _ => None,
     }
 }
@@ -340,7 +346,7 @@ impl Vm {
     fn mode_line_list(&mut self, band: &mut Band, state: &SpecState, car: Form, cdr: Form,
                       element: &mut Element<'_>) -> Result<Step> {
         Ok(match car {
-            Form::Sym(s) if s == ":eval" => {
+            Form::Sym(ref s) if s == ":eval" => {
                 if element.risky { return Ok(Step::Done(0)); }
                 let Some((expr, _)) = split(cdr) else { return Ok(Step::Done(0)) };
                 if self.is_pane_header_marker_eval(&expr)? {
@@ -354,7 +360,7 @@ impl Vm {
                 };
                 Step::Done(self.mode_line_element(band, state, spec, *element)?)
             }
-            Form::Sym(s) if s == ":propertize" => {
+            Form::Sym(ref s) if s == ":propertize" => {
                 if element.risky { return Ok(Step::Done(0)); }
                 let Some((inner, plist)) = split(cdr) else { return Ok(Step::Done(0)) };
                 let props = propertize_of(&plist, band.projected);
@@ -375,7 +381,8 @@ impl Vm {
                 Step::Tail(cdr)
             }
             car if matches!(&car, Form::String(_) | Form::Bytes(_) | Form::List(_) | Form::Dotted(..)) || self.ml_string(&car)?.is_some() => {
-                let rest = match cdr { Form::List(items) | Form::Dotted(items, _) => items, _ => Vec::new() };
+                let mut cdr = cdr;
+                let rest = if matches!(cdr, Form::List(_) | Form::Dotted(..)) { cdr.take_items() } else { Vec::new() };
                 let last = rest.len();
                 let mut n = 0;
                 for (i, item) in std::iter::once(car).chain(rest).enumerate() {
